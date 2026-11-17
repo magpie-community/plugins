@@ -452,6 +452,7 @@
   { "package": "@magpie-community/agent-openfish", "name": "OpenFish", "kind": "agent", "community": true,
     "icon": "https://raw.githubusercontent.com/Eas00000n/OpenFish/main/design/logo/whale/tile.svg",
     "summary": { "en": "OpenFish (Eas00000n/OpenFish) on magpie's Agents page: pick one of magpie's models for it and the plugin points ~/.openfish/config.json's custom OpenAI-compatible provider at magpie's gateway, with utilityModel and vision following; switching it off restores the previous provider values. Restart OpenFish after a change.", "zh": "把 OpenFish（Eas00000n/OpenFish）加到 magpie 的 Agent 页：选择 magpie 的模型后，插件把 ~/.openfish/config.json 的自定义 OpenAI 兼容服务商指向 magpie 网关，utilityModel 与 vision 随模型更新；关掉开关即恢复原来的服务商配置。切换后需重启 OpenFish。" } }
-
+,  { "package": "@magpie-community/opencode-deeprelay-auth", "name": "DeepRelay", "icon": "https://deeprelay.ai/icon.svg", "providers": ["deeprelay"], "community": true,
+    "summary": { "en": "DeepRelay (deeprelay.ai) subscription: live plan models, monthly and weekly token usage, USD balance, with an API key.", "zh": "DeepRelay (deeprelay.ai) 订阅：实时套餐模型、月/周 token 用量与美元余额，使用 API key 登录。" } }
 ]
 }
