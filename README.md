@@ -40,7 +40,7 @@ vendor service and makes its requests. The packages work in OpenCode and in
 | [commandcode](packages/commandcode) | Command Code plans (Pro, GOAT, Max, Ultra, Go, Teams Pro) | `commandcode-plan` |
 | [copilot](packages/copilot) | GitHub Copilot on GitHub.com or GitHub Enterprise, with premium request or credit quotas | `github-copilot` |
 | [cursor](packages/cursor) | Cursor subscriptions (Pro, Pro+, Ultra, Teams), on the API cursor-agent talks to | `cursor` |
-| [deeprelay](packages/deeprelay) | DeepRelay (deeprelay.ai) subscription: live plan models, monthly/weekly token usage and USD balance, with an API key | `deeprelay` |
+| [deeprelay](packages/deeprelay) | DeepRelay (deeprelay.ai) subscription: live plan models, monthly/weekly token usage, search allowance and USD balance, with an API key | `deeprelay` |
 | [devin](packages/devin) | Devin subscription (the devin CLI's account) | `devin` |
 | [elevenlabs](packages/elevenlabs) | ElevenLabs text-to-speech with your API key: the account's TTS models on OpenAI's /v1/audio/speech | `elevenlabs` |
 | [factory](packages/factory) | Factory (Droid) subscription | `factory` |
