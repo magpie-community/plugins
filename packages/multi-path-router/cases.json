@@ -6,6 +6,18 @@
     },
     "options": {
       "schedule": {
+        "offpeak": {
+          "days": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "start": "12:00",
+          "end": "14:00",
+          "tz": 8
+        },
         "offpeak_mapping": {
           "smart-router": "deepseek/deepseek-reasoner"
         }
@@ -34,12 +46,24 @@
     }
   },
   {
-    "name": "weekday lunch preset window (12:30 CST) routes to deepseek-reasoner",
+    "name": "weekday lunch window (12:30 CST) routes to deepseek-reasoner",
     "ctx": {
       "now": "2026-10-19T04:30:00Z"
     },
     "options": {
       "schedule": {
+        "offpeak": {
+          "days": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "start": "12:00",
+          "end": "14:00",
+          "tz": 8
+        },
         "offpeak_mapping": {
           "smart-router": "deepseek/deepseek-reasoner"
         }
@@ -68,12 +92,24 @@
     }
   },
   {
-    "name": "weekday night preset window (21:00 CST) routes to deepseek-reasoner",
+    "name": "weekday night window (21:00 CST) routes to deepseek-reasoner",
     "ctx": {
       "now": "2026-10-19T13:00:00Z"
     },
     "options": {
       "schedule": {
+        "offpeak": {
+          "days": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "start": "18:00",
+          "end": "09:00",
+          "tz": 8
+        },
         "offpeak_mapping": {
           "smart-router": "deepseek/deepseek-reasoner"
         }
@@ -99,12 +135,21 @@
     }
   },
   {
-    "name": "weekend all-day preset window (Saturday 15:00 CST) routes to deepseek-reasoner",
+    "name": "weekend all-day window (Saturday 15:00 CST) routes to deepseek-reasoner",
     "ctx": {
       "now": "2026-10-24T07:00:00Z"
     },
     "options": {
       "schedule": {
+        "offpeak": {
+          "days": [
+            0,
+            6
+          ],
+          "start": "00:00",
+          "end": "00:00",
+          "tz": 8
+        },
         "offpeak_mapping": {
           "smart-router": "deepseek/deepseek-reasoner"
         }
@@ -130,13 +175,22 @@
     }
   },
   {
-    "name": "cst_deepseek_offpeak false on Saturday does not use offpeak_mapping",
+    "name": "schedule disabled on Saturday does not use offpeak_mapping",
     "ctx": {
       "now": "2026-10-24T07:00:00Z"
     },
     "options": {
       "schedule": {
-        "cst_deepseek_offpeak": false,
+        "enabled": false,
+        "offpeak": {
+          "days": [
+            0,
+            6
+          ],
+          "start": "00:00",
+          "end": "00:00",
+          "tz": 8
+        },
         "offpeak_mapping": {
           "smart-router": "deepseek/deepseek-reasoner"
         }
@@ -165,13 +219,22 @@
     }
   },
   {
-    "name": "cst_deepseek_offpeak false with no mapping leaves the model alone",
+    "name": "schedule disabled with no mapping leaves the model alone",
     "ctx": {
       "now": "2026-10-24T07:00:00Z"
     },
     "options": {
       "schedule": {
-        "cst_deepseek_offpeak": false,
+        "enabled": false,
+        "offpeak": {
+          "days": [
+            0,
+            6
+          ],
+          "start": "00:00",
+          "end": "00:00",
+          "tz": 8
+        },
         "offpeak_mapping": {
           "smart-router": "deepseek/deepseek-reasoner"
         }
@@ -187,7 +250,7 @@
     }
   },
   {
-    "name": "a user offpeak window routes a Monday morning that the preset calls peak",
+    "name": "a user offpeak window routes a Monday morning",
     "ctx": {
       "now": "2026-10-19T01:30:00Z"
     },

@@ -19,14 +19,10 @@
 //     "mapping": { "smart-router": "default-model" }
 //   }
 //
-// The schedule is opt-in: offpeak_mapping only applies while the schedule
-// says off-peak is on. Setting "cst_deepseek_offpeak": false turns the
-// schedule off entirely. "cst_deepseek_offpeak": true enables a fixed
-// preset window in China Standard Time (UTC+8): weekends all day, and
-// weekdays outside 09:00-12:00 and 14:00-18:00 (so 12:00-14:00 and
-// 18:00-09:00). It is only a preset chosen by the user; it makes no claim
-// about a vendor's current pricing. "offpeak" sets your own windows and
-// takes precedence over the preset.
+// The schedule is opt-in: offpeak_mapping only applies inside a window
+// you give in "offpeak" (days, start/end HH:MM, tz). With no "offpeak"
+// window the schedule never fires. Setting "schedule.enabled": false
+// turns the schedule off entirely.
 
 const IMAGE_TYPES = new Set(["image", "image_url", "input_image"])
 const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k)
@@ -40,23 +36,6 @@ function localTime(date, offsetHours) {
     minutes: shifted.getUTCHours() * 60 + shifted.getUTCMinutes(),
   }
 }
-
-// The optional preset window: weekends all day, weekdays 12:00-14:00 and
-// 18:00-09:00 in UTC+8.
-export function isOffPeakPreset(d) {
-  const date = d instanceof Date ? d : new Date(d)
-  if (isNaN(date.getTime())) return false
-
-  const { day, minutes } = localTime(date, 8)
-  if (day === 0 || day === 6) return true
-
-  const morningPeak = minutes >= 9 * 60 && minutes < 12 * 60
-  const afternoonPeak = minutes >= 14 * 60 && minutes < 18 * 60
-  return !(morningPeak || afternoonPeak)
-}
-
-// Kept for callers of the earlier version; the name above says what it is.
-export const isDeepSeekOffPeak = isOffPeakPreset
 
 function parseClock(v) {
   if (typeof v !== "string") return null
@@ -98,18 +77,14 @@ function inWindow(w, date) {
 
 function offPeakNow(schedule, d) {
   if (!schedule || typeof schedule !== "object") return false
-  if (schedule.cst_deepseek_offpeak === false) return false
+  if (schedule.enabled === false) return false
+  if (schedule.offpeak === undefined || schedule.offpeak === null) return false
 
   const date = d instanceof Date ? d : new Date(d)
   if (isNaN(date.getTime())) return false
 
-  if (schedule.offpeak !== undefined && schedule.offpeak !== null) {
-    const windows = Array.isArray(schedule.offpeak) ? schedule.offpeak : [schedule.offpeak]
-    return windows.some((w) => inWindow(w, date))
-  }
-  // The preset, used when asked for, and also when only offpeak_mapping
-  // was set, as before the preset had a switch.
-  return isOffPeakPreset(date)
+  const windows = Array.isArray(schedule.offpeak) ? schedule.offpeak : [schedule.offpeak]
+  return windows.some((w) => inWindow(w, date))
 }
 
 // true when a part, or a tool result/function output nested in it, carries

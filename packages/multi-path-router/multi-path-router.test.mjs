@@ -5,41 +5,8 @@ import { test, expect } from "bun:test"
 // 1. Run standard cases.json through the magpie middleware runner
 check(import.meta.dir, mod)
 
-// 2. The optional preset window, in UTC+8 wherever the test runs
-test("preset off-peak window in CST", () => {
-  // Monday 2026-10-19 10:00 CST (UTC 02:00Z) -> morning peak
-  expect(mod.isOffPeakPreset("2026-10-19T02:00:00Z")).toBe(false)
-
-  // Monday 11:59 CST -> morning peak
-  expect(mod.isOffPeakPreset("2026-10-19T03:59:00Z")).toBe(false)
-
-  // Monday 12:00 CST -> lunch
-  expect(mod.isOffPeakPreset("2026-10-19T04:00:00Z")).toBe(true)
-
-  // Monday 13:30 CST -> lunch
-  expect(mod.isOffPeakPreset("2026-10-19T05:30:00Z")).toBe(true)
-
-  // Monday 14:00 CST -> afternoon peak
-  expect(mod.isOffPeakPreset("2026-10-19T06:00:00Z")).toBe(false)
-
-  // Monday 17:59 CST -> afternoon peak
-  expect(mod.isOffPeakPreset("2026-10-19T09:59:00Z")).toBe(false)
-
-  // Monday 18:00 CST -> night
-  expect(mod.isOffPeakPreset("2026-10-19T10:00:00Z")).toBe(true)
-
-  // Tuesday 02:00 CST -> night
-  expect(mod.isOffPeakPreset("2026-10-19T18:00:00Z")).toBe(true)
-
-  // Saturday 10:00 CST and Sunday 15:00 CST -> weekends all day
-  expect(mod.isOffPeakPreset("2026-10-24T02:00:00Z")).toBe(true)
-  expect(mod.isOffPeakPreset("2026-10-25T07:00:00Z")).toBe(true)
-
-  // the old name still points at the preset
-  expect(mod.isDeepSeekOffPeak("2026-10-24T02:00:00Z")).toBe(true)
-})
-
-// 3. The schedule is opt-in, and a user window replaces the preset
+// 3. The schedule is opt-in: offpeak_mapping only fires inside a
+// user-given offpeak window, and schedule.enabled: false turns it off.
 const at = (now, schedule) => {
   const body = { model: "smart-router", messages: [] }
   const options = { schedule, mapping: { "smart-router": "plain" } }
@@ -47,13 +14,14 @@ const at = (now, schedule) => {
   return body.model
 }
 
-test("offpeak_mapping needs the schedule to say off-peak", () => {
+test("offpeak_mapping needs an explicit offpeak window", () => {
   const mapping = { "smart-router": "cheap" }
   const sat = "2026-10-24T07:00:00Z"
-  expect(at(sat, { offpeak_mapping: mapping })).toBe("cheap")
-  expect(at(sat, { cst_deepseek_offpeak: true, offpeak_mapping: mapping })).toBe("cheap")
-  expect(at(sat, { cst_deepseek_offpeak: false, offpeak_mapping: mapping })).toBe("plain")
-  expect(at(sat, { cst_deepseek_offpeak: false })).toBe("plain")
+  const weekend = { days: [0, 6], start: "00:00", end: "00:00", tz: 8 }
+  expect(at(sat, { offpeak_mapping: mapping })).toBe("plain")
+  expect(at(sat, { offpeak: weekend, offpeak_mapping: mapping })).toBe("cheap")
+  expect(at(sat, { enabled: false, offpeak: weekend, offpeak_mapping: mapping })).toBe("plain")
+  expect(at(sat, { enabled: false, offpeak_mapping: mapping })).toBe("plain")
 })
 
 test("a user window sets its own days, hours and offset", () => {

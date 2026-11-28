@@ -51,11 +51,10 @@ When a request carries an image, it is sent to this model instead. Images are fo
 
 ### `schedule.offpeak_mapping` and `schedule.offpeak`
 
-During an off-peak window, `offpeak_mapping` is used instead of `mapping`. It is only used while the schedule says off-peak is on, and `cst_deepseek_offpeak: false` turns it off whatever else is set:
+During an off-peak window, `offpeak_mapping` is used instead of `mapping`. The window must be given in `schedule.offpeak`; with no window the schedule never fires. `schedule.enabled: false` turns the schedule off, whatever else is set:
 
 - **`schedule.offpeak`** is a window you choose: `{ "days": [1,2,3,4,5], "start": "00:30", "end": "08:30", "tz": 8 }`. `days` are `0` (Sunday) to `6`; omit it for every day. `start`/`end` are `HH:MM`; when `end` is earlier than `start` the window crosses midnight and the early hours belong to the previous day's entry. `tz` is a UTC offset in hours, default `8`. Give a list of windows for several of them.
-- **`schedule.cst_deepseek_offpeak: true`** turns on a preset used when no `offpeak` window is given: in UTC+8, weekends all day and weekdays outside 09:00–12:00 and 14:00–18:00. It is only a preset window someone chose to configure; it does not claim to match any vendor's current pricing, and you should check your provider's prices before relying on it. `cst_deepseek_offpeak: false` turns the schedule off, whatever else is set.
-- Omitting both while setting `offpeak_mapping` keeps the older behaviour and uses the preset.
+- **`schedule.enabled: false`** turns the schedule off entirely; omit it (or set it to `true`) to leave the schedule on.
 
 The window is evaluated against the current time. Tests pass a date through the call context instead, and a `now` value in the plugin options is ignored, so it cannot freeze the schedule.
 
