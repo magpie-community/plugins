@@ -123,7 +123,7 @@ itself.
     written in the same queue. Qoder's own names stay as they are.
   - Kimi Code's identity line, `You are Kimi Code, an interactive general AI
     agent running on a user's computer.`, goes as `You are a coding agent, ...`
-    (since 0.2.80): Qoder CN puts a request whose system prompt opens with
+    (since 0.2.81): Qoder CN puts a request whose system prompt opens with
     that line in the same 10605 / p2 / `RESOURCE_LIMIT` queue. The rest of the
     prompt and your messages go as written.
   - Messages become text and image blocks.
