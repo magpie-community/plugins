@@ -387,12 +387,22 @@ function renew(site, a, save) {
       if (!got?.accessToken) throw Object.assign(new Error("WorkBuddy gave no refreshed token"), { bare: true })
       const next = merge(a, got)
       renewed.set(key, { next, at: Date.now() })
-      await save?.(next)
+      // saved only when WorkBuddy gave another token: a refresh that hands
+      // back the same one changes nothing worth a save, and a save in a
+      // models listing has magpie read every sign-in again (plugins#1670)
+      if (renewedTokens(a, next)) await save?.(next)
       return next
     })().finally(() => renewing.delete(key))
     renewing.set(key, r)
   }
   return r.then((next) => merged(a, next))
+}
+
+// renewedTokens is whether next, what a refresh of a gave, holds another
+// token than a: its expiry alone, worked out again from the answer, is
+// no new sign-in.
+function renewedTokens(a, next) {
+  return ["access", "refresh", "domain", "tokenType"].some((k) => (a?.[k] ?? "") !== (next?.[k] ?? ""))
 }
 
 // merged is a with the tokens another's refresh gave over it.
@@ -423,7 +433,11 @@ async function fresh(site, client, a) {
         await client?.auth?.set?.({ path: { id: site.id }, body: next })
       } catch {}
     })
-    aheadHeld.delete(key)
+    // an ahead renewal that gave the same access token back renewed
+    // nothing: it is held as a failed one is, so the next use (a listing
+    // of models, a request) doesn't ask WorkBuddy again at once
+    if (early && next.access === a.access) aheadFailed(key)
+    else aheadHeld.delete(key)
     return next
   } catch (e) {
     if (early) aheadFailed(key)
@@ -5898,6 +5912,50 @@ function messagesHint(site, model) {
   return `${site.name} serves ${model || "this model"} on chat completions only, not on Anthropic's Messages API (/v1/messages): send it as a chat completions request (in OpenCode, the provider's OpenAI-compatible API), where its reasoning signature goes back too`
 }
 
+// saidOf is the msg of WorkBuddy's own error envelope ({code, msg,
+// requestId, extError, displayMsg}) with what its extError says beyond
+// that msg: the model provider's message, the param it names, and its
+// code, in WorkBuddy's words as it said them. magpie reads msg alone
+// (provider.apiError), so a 400 11133 went to the agent as the bare
+// "Invalid request parameters", whatever else WorkBuddy said of it
+// (plugins#1697, aEgoist). 11133 has more than one cause (a tool schema,
+// plugins#122; an empty tool call id, magpie#2611; an image WorkBuddy's
+// own client strips on 11125/11133/11135, its GIF), so nothing is guessed
+// here: what WorkBuddy didn't say stays unsaid. null when extError adds
+// nothing to msg, as 11153's and 11102's say msg again: their body goes as
+// it came. extError's own code (400001 on every one seen) says nothing
+// alone, so it goes only beside a message or param. Each part is cut at
+// SAID_MAX runes; extError's Request and Response never go.
+const SAID_MAX = 300
+function saidOf(v) {
+  if (!v || typeof v !== "object" || Array.isArray(v) || v.error !== undefined || typeof v.msg !== "string" || !v.msg.trim()) return null
+  const x = v.extError
+  if (!x || typeof x !== "object") return null
+  const clip = (s) => {
+    const r = [...String(s).trim().replace(/\s+/g, " ")]
+    return r.length > SAID_MAX ? r.slice(0, SAID_MAX).join("") + "…" : r.join("")
+  }
+  const msg = v.msg.trim()
+  const said = typeof x.message === "string" ? clip(x.message) : ""
+  const more = said && !msg.toLowerCase().includes(said.toLowerCase()) ? said : ""
+  const named = []
+  if (typeof x.param === "string" && x.param.trim()) named.push(`param ${clip(x.param)}`)
+  const code = typeof x.code === "string" || typeof x.code === "number" ? clip(x.code) : ""
+  if (!more && !named.length) return null
+  if (code && code !== String(v.code)) named.push(`model provider's code ${code}`)
+  return msg + (more ? `: ${more}` : "") + (named.length ? ` (${named.join(", ")})` : "")
+}
+
+// requestIdOf is the id WorkBuddy gave a failed request in its body, in
+// whichever envelope it came: for the user to quote to WorkBuddy, as
+// magpie reads it (error.request_id, requestId).
+function requestIdOf(v, at) {
+  for (const id of [v?.requestId, v?.request_id, at?.requestId, at?.request_id, at?.data?.requestId, v?.data?.requestId]) {
+    if (typeof id === "string" && id.trim()) return id.trim()
+  }
+  return ""
+}
+
 // explained is res with REFUSED_HINT, RESTRICTED_HINT or EXHAUSTED_HINT added to that refusal's message.
 // Each refusal says the sign-in is kept: a 401 never comes here, it is
 // signedOut's. elseHint (messagesHint) is added to any other failure, which
@@ -5926,12 +5984,15 @@ async function explained(res, elseHint = "") {
   const isRefused = REFUSED.test(text)
   const isRestricted = !isRefused && (codes.includes(RESTRICTED_CODE) || RESTRICTED_TEXT.test(text))
   const isExhausted = !isRestricted && (codes.includes(14018) || EXHAUSTED_TEXT.test(text))
-  if (!isRefused && !isRestricted && !isExhausted && !elseHint) return again(text)
+  const said = saidOf(v)
+  // the envelope as it came, its msg saying what extError adds (saidOf)
+  if (!isRefused && !isRestricted && !isExhausted && !elseHint) return again(said ? JSON.stringify({ ...v, msg: said }) : text)
 
   let msg = text.trim()
   if (at && typeof at.message === "string") msg = at.message
   else if (typeof at?.data?.msg === "string") msg = at.data.msg
   else if (typeof v?.error === "string") msg = v.error
+  else if (said) msg = said
   else if (typeof v?.msg === "string" && v.msg) msg = v.msg // WorkBuddy's own {"code", "msg"}
   else if (typeof v?.data?.msg === "string") msg = v.data.msg
 
@@ -5950,11 +6011,14 @@ async function explained(res, elseHint = "") {
   headers.delete("content-encoding")
   headers.set("X-Magpie-Sign-In", "kept")
   const status = other && res.status >= 500 ? 400 : res.status
-  return new Response(JSON.stringify({ error: { message: msg, type, code: errCode } }), { status, statusText: status === res.status ? res.statusText : "Bad Request", headers })
+  // the request id WorkBuddy gave it goes too, for the user to quote
+  const requestId = requestIdOf(v, at)
+  const error = { message: msg, type, code: errCode, ...(requestId ? { request_id: requestId } : {}) }
+  return new Response(JSON.stringify({ error }), { status, statusText: status === res.status ? res.statusText : "Bad Request", headers })
 }
 
 export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_ESTIMATED_WINDOWS, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
+export const _internal = { SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_ESTIMATED_WINDOWS, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }

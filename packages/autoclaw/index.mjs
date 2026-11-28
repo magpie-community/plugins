@@ -1631,6 +1631,190 @@ function checkinOutcome(r) {
   return { outcome: "failed", message: String(r.message ?? r.msg ?? "签到失败") };
 }
 
+// ---------------------------------------------------------------------------
+// 连续签到卡片（AutoClaw 2.6 起的第二套签到：7 天连签，每日积分 + 连签档位）
+// ---------------------------------------------------------------------------
+//
+// 与 task-list/task-complete 的 daily_signin（每日签到 +400）是两套账：2.6 客户端
+// 的签到卡片走 identity_gateway 的 /asset-operation/api/v1/checkin/{card,claim}，
+// 流水记作「每日签到奖励」。以下全部读自官方 2.6.0（国内）/ 2.6.1（海外）的
+// dist/main.cjs（class TIt 的 readToday/claim、CIt 卡片解析、_fn 领取解析、
+// 错误码表 VNe），没有凭空推断的端点。
+const CHECKIN_CARD_PATH = "/asset-operation/api/v1/checkin/card";
+const CHECKIN_CLAIM_PATH = "/asset-operation/api/v1/checkin/claim";
+const CHECKIN_CODES = {
+  unauthenticated: 410000,
+  notEligible: 650301,
+  processing: 650302,
+  identityUnavailable: 650303,
+  alreadyClaimed: 650304,
+};
+// 2.6 客户端的 X-Version：国内包 2.6.0，海外包 2.6.1（各自 package.json）。
+const CHECKIN_CN_VERSION = "2.6.0";
+const CHECKIN_GLOBAL_VERSION = "2.6.1";
+// 请求经 Electron 的 session.fetch 发出，带 Chromium 默认 UA（app 名 zwork）。
+const CHECKIN_CHROME = "152.0.7977.130";
+const CHECKIN_ELECTRON = "44.7.0";
+
+/** identity_gateway 的 httpOrigin：国内 release 是加速域名，海外 overseas_release 是 autoglm.ai。
+ * 国内的 autoglm-api.zhipuai.cn 也有这条路由（匿名探测同样回 410000），只作备用。 */
+function checkinCardHosts(providerId) {
+  return providerId === "autoclaw-cn" ? [MANAGED_HOST, CN_HOST] : [GLOBAL_HOST];
+}
+
+/** Electron 44 里 session.fetch 的默认 User-Agent（Chromium UA + zwork/<版本> + Electron/<版本>）。 */
+function zworkUserAgent(version, platform = process.platform) {
+  const os = platform === "darwin" ? "Macintosh; Intel Mac OS X 10_15_7"
+    : platform === "win32" ? "Windows NT 10.0; Win64; x64"
+      : "X11; Linux x86_64";
+  return `Mozilla/5.0 (${os}) AppleWebKit/537.36 (KHTML, like Gecko) zwork/${version} Chrome/${CHECKIN_CHROME} Electron/${CHECKIN_ELECTRON} Safari/537.36`;
+}
+
+/** 2.6 客户端对 identity_gateway 的请求头（托管请求头 + 每次一个 X-Request-ID）。 */
+function checkinHeaders(accessToken, cn) {
+  const version = cn ? CHECKIN_CN_VERSION : CHECKIN_GLOBAL_VERSION;
+  const ts = String(Math.floor(Date.now() / 1000));
+  const h = {
+    "Accept": "application/json",
+    "User-Agent": zworkUserAgent(version),
+    "X-Version": version,
+    "X-Tm": PLATFORM_TM,
+    "X-Product": PRODUCT,
+    "X-Auth-Appid": APP_ID,
+    "X-Auth-TimeStamp": ts,
+    "X-Auth-Sign": md5Hex(`${APP_ID}&${ts}&${APP_KEY}`),
+    "X-Lang": "zh-CN",
+    "X-Channel": OFFICIAL_CHANNEL,
+    "X-Request-ID": randomUUID(),
+    "x-trace-id": randomUUID(),
+  };
+  if (accessToken) h["Authorization"] = `Bearer ${accessToken}`;
+  return h;
+}
+
+/** 依次问各 host：网络错误/5xx/非 JSON 换下一个；有 envelope 就返回 {env}，全哑返回 null。 */
+async function checkinCall(hosts, path, init) {
+  for (const h of hosts) {
+    try {
+      const res = await fetch(`${h}${path}`, { ...init, headers: init.headers(), signal: AbortSignal.timeout(15_000) });
+      if (res.status >= 500) continue;
+      const env = await res.json().catch(() => null);
+      if (!env || typeof env !== "object" || typeof env.code !== "number") {
+        if (res.ok) return { env: null, status: res.status };
+        continue;
+      }
+      return { env, status: res.status };
+    } catch { /* 换下一个 host */ }
+  }
+  return null;
+}
+
+/** 卡片/领取 envelope 的 data 里的数字字段（非负有限数，否则 undefined）。 */
+function cardNumber(v) {
+  const n = Number(v);
+  return v != null && Number.isFinite(n) && n >= 0 ? n : undefined;
+}
+
+/** 连签天数：领取/卡片里的 streak.current_streak_days（0 视为缺省）。 */
+function cardStreak(streak) {
+  return optNumber(streak?.current_streak_days);
+}
+
+/** 非零 code → 卡片部分的 outcome（650301 不可领，650304 已领，其余稍后重试）。 */
+function cardRefusal(env, what) {
+  const { code, message } = said(env);
+  if (code === CHECKIN_CODES.notEligible) return { outcome: "ineligible", message: `连续签到不可领${message ? `（${message}）` : ""}` };
+  if (code === CHECKIN_CODES.alreadyClaimed) return { outcome: "done" };
+  return { outcome: "failed", message: `连续签到${what}失败：${message || "未知错误"}（${code}）` };
+}
+
+/**
+ * 连续签到卡片：读今日卡片，未领则领取（client_request_id 幂等；服务端按
+ * biz_date 防重，已领回 650304 或 items 全 replayed）。返回契约 outcome：
+ * claimed/done 带 credit（今日卡片到账总额）与 streak；卡片对该账号隐藏
+ * （card_visible 非 true，实验组 A）→ inactive；不可领 → ineligible；
+ * 处理中/身份不可用/未登录/无响应/无法解析 → failed（magpie 30 分钟后重试）。
+ */
+async function checkinCard(accessToken, providerId) {
+  const hosts = checkinCardHosts(providerId);
+  const cn = providerId === "autoclaw-cn";
+  const read = await checkinCall(hosts, CHECKIN_CARD_PATH, { method: "GET", headers: () => checkinHeaders(accessToken, cn) });
+  if (!read) return { outcome: "failed", message: "连续签到卡片无响应" };
+  if (!read.env) return { outcome: "failed", message: "连续签到卡片无法解析" };
+  if (read.env.code !== 0) return cardRefusal(read.env, "卡片读取");
+  const card = read.env.data && typeof read.env.data === "object" ? read.env.data : null;
+  if (!card || typeof card.biz_date !== "string" || !card.biz_date) {
+    return { outcome: "failed", message: "连续签到卡片无法解析" };
+  }
+  if (card.card_visible !== true) return { outcome: "inactive" };
+  const streakBefore = card.daily?.streak;
+  if (card.claim_status === "claimed") {
+    return { outcome: "done", credit: optNumber(card.claimed_amount), streak: cardStreak(streakBefore) };
+  }
+  if (card.claim_status === "processing") return { outcome: "failed", message: "连续签到奖励发放中，稍后再查" };
+
+  const key = randomUUID();
+  const claimed = await checkinCall(hosts, CHECKIN_CLAIM_PATH, {
+    method: "POST",
+    headers: () => ({ ...checkinHeaders(accessToken, cn), "Content-Type": "application/json" }),
+    body: JSON.stringify({ client_request_id: key }),
+  });
+  if (!claimed) return { outcome: "failed", message: "连续签到领取无响应" };
+  if (!claimed.env) return { outcome: "failed", message: "连续签到领取结果无法解析" };
+  if (claimed.env.code !== 0) {
+    const r = cardRefusal(claimed.env, "领取");
+    if (r.outcome !== "done") return r;
+    // 650304：别处（官方客户端/上一轮）已领过。卡片是领之前读的，再读一次拿
+    // 今日到账额与连签天数（官方客户端领取后同样会再读卡片）；读不到就只报 done。
+    const again = await checkinCall(hosts, CHECKIN_CARD_PATH, { method: "GET", headers: () => checkinHeaders(accessToken, cn) });
+    const now = again?.env?.code === 0 && again.env.data && typeof again.env.data === "object" ? again.env.data : null;
+    return { outcome: "done", credit: optNumber(now?.claimed_amount), streak: cardStreak(now?.daily?.streak) ?? cardStreak(streakBefore) };
+  }
+  const d = claimed.env.data && typeof claimed.env.data === "object" ? claimed.env.data : {};
+  const items = Array.isArray(d.items) ? d.items.filter((x) => x && typeof x === "object") : [];
+  const amount = cardNumber(d.claimed_amount);
+  const streak = cardStreak(d.streak) ?? optNumber(streakBefore?.projected_current_streak_days) ?? cardStreak(streakBefore);
+  if (d.result === "partial_success") {
+    // 部分奖励没发出去：报 failed 让 magpie 稍后再来（领取幂等，已发的不会重复）。
+    return { outcome: "failed", credit: optNumber(amount), streak, message: `连续签到部分到账${amount ? ` +${amount}` : ""}，其余稍后重试` };
+  }
+  if (d.result !== "success") return { outcome: "failed", message: `连续签到领取失败（${String(d.result ?? "无结果")}）` };
+  if (items.length > 0 && items.every((x) => x.replayed === true)) {
+    return { outcome: "done", credit: optNumber(amount), streak };
+  }
+  return {
+    outcome: "claimed",
+    credit: optNumber(amount),
+    streak,
+    message: `连续签到${amount ? ` +${amount}` : ""}${streak ? ` · 连签 ${streak} 天` : ""}`,
+  };
+}
+
+/**
+ * 两套签到的结果合成一张卡：任一 failed → failed（magpie 重试；另一套幂等，
+ * 下次读到已领即 done），否则 claimed > done > ineligible > inactive。credit 是
+ * 两套今日到账之和；streak 取每日签到的连续天数，没有再取卡片连签。
+ * 失败/新领到的消息都保留，绝不让一套的结果盖掉另一套。
+ */
+function mergeCheckin(task, card) {
+  const rank = { failed: 0, claimed: 1, done: 2, ineligible: 3, inactive: 4 };
+  const parts = [task, card].filter(Boolean);
+  const outcome = parts.map((p) => p.outcome).sort((a, b) => (rank[a] ?? 0) - (rank[b] ?? 0))[0] ?? "failed";
+  let credit;
+  for (const p of parts) {
+    if (p.credit && (p.outcome === "claimed" || p.outcome === "done" || p.outcome === "failed")) credit = (credit ?? 0) + p.credit;
+  }
+  const streak = task?.streak ?? card?.streak;
+  const messages = parts
+    .filter((p) => p.message && (p.outcome === "failed" || p.outcome === "claimed" || p.outcome === outcome))
+    .map((p) => p.message);
+  const out = { outcome };
+  if (credit) out.credit = credit;
+  if (streak) out.streak = streak;
+  if (messages.length) out.message = messages.join(" · ");
+  return out;
+}
+
 /**
  * POST /userapi/v1/user-info — 官方桌面客户端在建立登录态时会调用的端点。
  *
@@ -2280,52 +2464,73 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
           // （无 uid 账号键含 RT 哈希，renewOnce 换 RT），各删各的，覆盖新旧。
           if (uiReached) campaignCache.delete(signinAccountKey(providerId, auth));
 
-          // ② 每日签到：双 host 都查不到任务时抛错（failed → 30 分钟后重试），
+          // ② 连续签到卡片（2.6 的第二套签到，与 daily_signin 分账）。先于
+          //    每日签到：每日签到的 401 会抛出去续期重试整轮，卡片已拿到的结果
+          //    （claimed/done/不可领）留在外层 cardPart 里，重试时不再领第二次；
+          //    只有 failed 才在下一轮重来。
+          if (!cardPart || cardPart.outcome === "failed") {
+            cardPart = await checkinCard(token, providerId).catch((e) => ({ outcome: "failed", message: `连续签到失败：${e?.message ?? e}` }));
+          }
+
+          // ③ 每日签到：双 host 都查不到任务时这一套记 failed（30 分钟后重试），
           //    绝不把查询失败误报成「当前没有签到活动」把当天判死（#3326）。
           //    空数组也算「host 回答了」（真没有签到任务），但 500/非 envelope
           //    不算——两个 host 都哑了就抛错。主 host 空列表时继续问备用 host
           //    （备用 host 上可能有任务；主 host 空 ≠ 整个账号没有）。
-          let task = null;
-          let lastErr = null;
-          let expiredErr = null;
-          let answered = 0;
-          for (const h of hosts) {
-            try {
-              const tasks = await taskList(token, h);
-              if (!Array.isArray(tasks)) continue; // 本 host 无响应（5xx/非 envelope）
-              answered++;
-              const t = tasks.find((x) => x?.task_id === "daily_signin") ?? null;
-              if (t) { task = t; break; }
-            } catch (e) {
-              lastErr = lastErr ?? e;
-              // 混合失败时保住 expired 标记：主 host 401、备用 host 网络抖动，
-              // 丢了标记就永远不会 refresh（账号被误标失败一整天）。
-              if (e?.signIn === "expired") expiredErr = expiredErr ?? e;
-              if (e?.banned) break;
+          const daily = async () => {
+            let task = null;
+            let lastErr = null;
+            let expiredErr = null;
+            let answered = 0;
+            for (const h of hosts) {
+              try {
+                const tasks = await taskList(token, h);
+                if (!Array.isArray(tasks)) continue; // 本 host 无响应（5xx/非 envelope）
+                answered++;
+                const t = tasks.find((x) => x?.task_id === "daily_signin") ?? null;
+                if (t) { task = t; break; }
+              } catch (e) {
+                lastErr = lastErr ?? e;
+                // 混合失败时保住 expired 标记：主 host 401、备用 host 网络抖动，
+                // 丢了标记就永远不会 refresh（账号被误标失败一整天）。
+                if (e?.signIn === "expired") expiredErr = expiredErr ?? e;
+                if (e?.banned) break;
+              }
             }
+            if (!task && expiredErr) throw expiredErr;
+            if (!task && answered === 0) throw lastErr ?? new Error("AutoClaw task-list 双 host 无响应");
+            if (!task) return { outcome: "inactive", message: "当前没有签到活动" };
+            if (String(task.status ?? "") === "completed") {
+              return { outcome: "done", credit: optNumber(task.reward_points) };
+            }
+            // 补签（主 host 优先，null/网络错误换备用 host；服务端幂等）。dailySignin
+            // 对一切失败一律返回 null（封禁/失效的判定在 taskList，先于此处发生），
+            // 两个 host 都拿不到结果 → checkinOutcome(null) → failed，30 分钟后重试。
+            const r = await dailySignin(token, hosts[0]).catch(() => null)
+              ?? await dailySignin(token, hosts[1] ?? hosts[0]).catch(() => null);
+            return checkinOutcome(r);
+          };
+
+          // 每日签到的封禁/额度用尽/登录失效照旧抛出（账号问题、续期重试）；
+          // 其余失败（双 host 无响应、网络错误）只算这一套 failed，不能盖掉
+          // 卡片已领到的连签奖励。
+          let taskPart;
+          try {
+            taskPart = await daily();
+          } catch (e) {
+            if (e?.banned || e?.signIn === "kept" || e?.signIn === "expired") throw e;
+            taskPart = { outcome: "failed", message: `每日签到失败：${e?.message ?? e}` };
           }
-          if (!task && expiredErr) throw expiredErr;
-          if (!task && answered === 0) throw lastErr ?? new Error("AutoClaw task-list 双 host 无响应");
           // 「活动奖励未触发」只追加、不覆盖：签到的真实结果（已签到 +N / 失败
           // 原因 / 当前没有活动）必须原样上卡，登录事件的缺失只补在后面。
-          const note = (result) => {
-            if (uiReached) return result;
-            const extra = "活动奖励未触发（登录未上报）";
-            return { ...result, message: result.message ? `${result.message} · ${extra}` : extra };
-          };
-          if (!task) return note({ outcome: "inactive", message: "当前没有签到活动" });
-          if (String(task.status ?? "") === "completed") {
-            return note({ outcome: "done", credit: optNumber(task.reward_points) });
-          }
-          // 补签（主 host 优先，null/网络错误换备用 host；服务端幂等）。dailySignin
-          // 对一切失败一律返回 null（封禁/失效的判定在 taskList，先于此处发生），
-          // 两个 host 都拿不到结果 → checkinOutcome(null) → failed，30 分钟后重试。
-          const r = await dailySignin(token, hosts[0]).catch(() => null)
-            ?? await dailySignin(token, hosts[1] ?? hosts[0]).catch(() => null);
-          return note(checkinOutcome(r));
+          const result = mergeCheckin(taskPart, cardPart);
+          if (uiReached) return result;
+          const extra = "活动奖励未触发（登录未上报）";
+          return { ...result, message: result.message ? `${result.message} · ${extra}` : extra };
         };
 
         let uiReached = false;
+        let cardPart = null;
         try {
           return await attempt();
         } catch (e) {
@@ -2834,6 +3039,7 @@ export const _internal = {
   clearModelQuota: () => { modelQuotaMemo.clear(); catalogFacts.clear(); },
   platformTm, setOfficialChatHeaders, conversationSessionId, stainlessOs, stainlessArch, md5Hex, jwtClaim, tokenFields, codeValue, bizHeaders, bareToken, newDeviceId,
   dailySignin, signinStatus, maybeSignin, signinAccountKey, signinConfig, checkinOutcome, refreshTokens,
+  checkinCard, mergeCheckin, checkinHeaders, checkinCardHosts, zworkUserAgent, CHECKIN_CARD_PATH, CHECKIN_CLAIM_PATH,
   refreshShared, rememberRotated, magpieCfgDir,
   clearRefreshGates: () => refreshGates.clear(),
   clearRotatedMemo: () => rotatedMemo.clear(),
