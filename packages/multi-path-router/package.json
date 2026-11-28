@@ -25,21 +25,14 @@
     "middleware": "./multi-path-router.middleware.js",
     "options": {
       "constraints": {
-        "vision": "group/tier-multimodal-runtime",
-        "tokens_gte": {
-          "threshold": 64000,
-          "target": "group/tier-extended-context"
-        }
+        "vision": "local-qwen/Qwen3-27B",
+        "tokens_gte": { "threshold": 64000, "target": "grok/grok-4@500k" }
       },
       "schedule": {
         "offpeak": { "days": [0, 6], "start": "00:30", "end": "08:30", "tz": 8 },
-        "offpeak_mapping": {
-          "smart-router": "group/tier-dynamic-value"
-        }
+        "offpeak_mapping": { "smart-router": "deepseek/deepseek-chat" }
       },
-      "mapping": {
-        "smart-router": "group/tier-fast-reflex"
-      }
+      "mapping": { "smart-router": "deepseek/deepseek-reasoner" }
     }
   }
 }

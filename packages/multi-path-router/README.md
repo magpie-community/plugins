@@ -29,7 +29,7 @@ Install it from magpie's **Plugins › Discover**, or with `magpie plugin add @m
 }
 ```
 
-Every part is optional; the middleware leaves the request alone when nothing matches.
+Every part is optional; the middleware leaves the request alone when nothing matches. The vision and token gates apply to every model a request asks for, not only to names listed in `mapping`.
 
 ### `mapping`
 
