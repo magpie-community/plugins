@@ -98,13 +98,13 @@ were silently downgraded.
 
 ## Live verification status
 
-Anonymous live smoke tests passed on 2026-11-29: the unsigned `otAQ7b`
-reply parsed as `gemini-auto`, and one unsigned `StreamGenerate` request
-returned `pong` with upstream model `4 Hydrogen`. The signed-in account
-path has not been verified in this development session because interactive
-Google sign-in is required. Treat paid-plan lock metadata, account-specific
-thinking levels, and renewal behavior as subject to confirmation against a
-real signed-in Gemini web account.
+Live smoke tests passed on 2026-11-29. Unsigned `otAQ7b` parsed as
+`gemini-auto`, and unsigned `StreamGenerate` returned `pong` from
+`4 Hydrogen`. A signed-in Google AI Pro account exposed Auto, Hydrogen,
+Neon and Carbon rows; `jSf9Qc` reported the Pro tier with current and
+weekly usage windows, and a high-effort Hydrogen request returned `pong`
+from `4 Hydrogen High`. Long-term cookie renewal still depends on Google's
+current browser/session behavior.
 
 ---
 
@@ -121,4 +121,4 @@ real signed-in Gemini web account.
 - `low` / `medium` / `high` 思考档映射到 Gemini 网页版的线值 `1 / 4 / 2`；
 - usage hook 通过 `jSf9Qc` 读取真实套餐（Free/Plus/Pro/Ultra）、5 小时与每周用量窗口、重置时间和 AI credits；按官方权益矩阵自动隐藏低于 Pro 的 Neon、低于 Ultra 的 Carbon，手动调用会说明当前与所需套餐。
 
-登录浏览器配置与原插件分离，位于 `gemini-web-plus-browser`；不会读取或修改你日常浏览器。登录态续期、临时对话、流式工具调用和 60 万字符上限与原插件一致。2026-11-29 已完成匿名实网冒烟：未登录 `otAQ7b` 可解析出 `gemini-auto`，一次未登录 `StreamGenerate` 返回 `pong`（上游模型 `4 Hydrogen`）。需要人工 Google 登录的账号清单、付费锁、思考档和续期路径尚未实测。
+登录浏览器配置与原插件分离，位于 `gemini-web-plus-browser`；不会读取或修改你日常浏览器。登录态续期、临时对话、流式工具调用和 60 万字符上限与原插件一致。2026-11-29 已完成实网冒烟：未登录 `otAQ7b` 可解析出 `gemini-auto`，未登录生成返回 `pong`；Google AI Pro 登录账号成功读取 Auto/Hydrogen/Neon/Carbon 目录、Pro 套餐与 5 小时/每周用量窗口，High 思考档 Hydrogen 返回 `4 Hydrogen High`。长期 cookie 续期仍取决于 Google 当前浏览器会话行为。
