@@ -2002,7 +2002,7 @@ test("agy safety monitor journal counts Calling LLM rows once per turn", async (
   }
 })
 
-for (const change of ["in-place truncate", "rename and recreate"]) {
+for (const change of ["in-place truncate", "rename and recreate", "same-inode truncate and regrow"]) {
   test(`agy safety log regression: pre-check fallback after ${change} cancels the turn`, async () => {
     await withKit({ env: { AGY_BRIDGE_CAPACITY_POLL_MS: "50" } }, async (kit) => {
       kit.defaultPrompt = async (agent) => {
@@ -2010,9 +2010,20 @@ for (const change of ["in-place truncate", "rename and recreate"]) {
           const file = agyLogOf(kit)
           fs.appendFileSync(file, "\nunfinished diagnostic from this prompt")
           await sleep(120)
-          const oldSize = fs.statSync(file).size
-          if (change === "rename and recreate") fs.renameSync(file, file + ".old")
-          fs.writeFileSync(file, FALLBACK_LOG + (change === "rename and recreate" ? "b".repeat(oldSize) + "\n" : ""))
+          const before = fs.statSync(file)
+          let suffix = ""
+          if (change === "rename and recreate") {
+            fs.renameSync(file, file + ".old")
+            suffix = "b".repeat(before.size) + "\n"
+          } else if (change === "same-inode truncate and regrow") {
+            suffix = "diagnostic ".repeat(200) + "\n"
+          }
+          fs.writeFileSync(file, FALLBACK_LOG + suffix)
+          if (change === "same-inode truncate and regrow") {
+            const after = fs.statSync(file)
+            assert.equal(after.ino, before.ino)
+            assert.ok(after.size > before.size)
+          }
           await Promise.race([agent.waitCancel(), sleep(350)])
         }
         await agent.text("answer")
@@ -2025,7 +2036,9 @@ for (const change of ["in-place truncate", "rename and recreate"]) {
       messages.push({ role: "assistant", content: "answer" }, { role: "user", content: "again" })
       const response = await kit.request(baseBody({ messages, stream: false }))
       assert.equal(response.status, 429)
-      assert.match((await response.json()).error.message, /safety pre-check was rate limited/)
+      const { error } = await response.json()
+      assert.equal(error.type, "rate_limit_error")
+      assert.match(error.message, /safety pre-check was rate limited/)
       assert.ok(kit.acpLog.some(({ method }) => method === "session/cancel"))
     })
   })
@@ -2115,22 +2128,37 @@ test("agy safety log regression: a deferred tool timeout journals the final coun
   }
 })
 
-test("agy safety log regression: the quota ending with a reset takes precedence over the pre-check fallback", async () => {
-  await withKit({ env: { AGY_BRIDGE_CAPACITY_POLL_MS: "50" } }, async (kit) => {
-    kit.defaultPrompt = async (agent) => {
-      fs.appendFileSync(agyLogOf(kit), FALLBACK_LOG)
-      await agent.text(QUOTA)
-      await sleep(150)
-      return { stopReason: "end_turn" }
+for (const split of [false, true]) {
+  test(`agy safety log regression: the ${split ? "split " : ""}quota ending with a reset takes precedence over the pre-check fallback`, async () => {
+    for (const ending of split ? ["reset", "ordinary text", "prompt end"] : ["reset"]) {
+      await withKit({ env: { AGY_BRIDGE_CAPACITY_POLL_MS: "50" } }, async (kit) => {
+        kit.defaultPrompt = async (agent) => {
+          const at = QUOTA.indexOf("1h18m40s.")
+          if (split) await agent.text(QUOTA.slice(0, at))
+          fs.appendFileSync(agyLogOf(kit), FALLBACK_LOG)
+          if (split) await sleep(160)
+          if (ending === "reset") {
+            await agent.text(split ? QUOTA.slice(at) : QUOTA)
+            await sleep(150)
+          } else if (ending === "ordinary text") {
+            await agent.text("an unspecified amount of time.")
+            await Promise.race([agent.waitCancel(), sleep(350)])
+          }
+          return { stopReason: "end_turn" }
+        }
+        const response = await kit.request(baseBody({ messages: [{ role: "user", content: "hello" }], stream: false }))
+        assert.equal(response.status, 429)
+        assert.deepEqual((await response.json()).error, {
+          type: "rate_limit_error",
+          message: ending === "reset"
+            ? "agy bridge: Antigravity quota reached: " + QUOTA_LINE.replace(/^⚠ /, "")
+            : "agy bridge: Antigravity safety pre-check was rate limited (code 429)",
+        })
+        assert.equal(kit.acpLog.some(({ method }) => method === "session/cancel"), ending === "ordinary text")
+      })
     }
-    const response = await kit.request(baseBody({ messages: [{ role: "user", content: "hello" }], stream: false }))
-    assert.equal(response.status, 429)
-    assert.deepEqual((await response.json()).error, {
-      type: "rate_limit_error", message: "agy bridge: Antigravity quota reached: " + QUOTA_LINE.replace(/^⚠ /, ""),
-    })
-    assert.ok(kit.acpLog.every(({ method }) => method !== "session/cancel"))
   })
-})
+}
 
 // ---------------------------------------------------------------- one opening, several models at once
 

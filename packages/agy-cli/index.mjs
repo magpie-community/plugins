@@ -94,6 +94,7 @@ const STDERR_TAIL = 32 * 1024
 const CONTROL_LINE_LIMIT = 16 * 1024 * 1024
 const ACP_LINE_LIMIT = 64 * 1024 * 1024
 const LOG_TAIL_BYTES = 256 * 1024
+const LOG_CURSOR_TAIL_BYTES = 64
 const NPM_ANTHROPIC = "@ai-sdk/anthropic"
 const PING_INTERVAL_MS = 15_000
 // agy commits a model call to its conversation store just after the call ends.
@@ -207,7 +208,7 @@ const CAP_RETRIES_CORE = "Retries remaining: "
 const CAP_RETRIES_LINE = /^Retries remaining: ?\d+\.?$/
 // agy's lines as they start a reply or a line, with no newline before them:
 // a chunk that ends on the start of one is held (plugins#1454).
-const LINE_CORES = [...AGENT_ERROR_CORES, ...QUOTA_CORES, BUSY_CORE, ATTEMPT_CORE, RETRY_CORE, NOTICE_CORE]
+const LINE_CORES = [...AGENT_ERROR_CORES, BUSY_CORE, ATTEMPT_CORE, RETRY_CORE, NOTICE_CORE]
 const HOLD_MAX = Math.max(
   ...AGENT_ERROR_MARKERS.map((marker) => marker.length), CAP_MARKER.length, CAP_TAIL_CORE.length, ...QUOTA_MARKERS.map((marker) => marker.length), BUSY_MARKER.length,
 ) - 1
@@ -2229,20 +2230,29 @@ class Turn {
 
   // Where in text the part withheld for now starts: text.length when none is.
   heldFrom(text) {
+    this.heldQuota = false
     if (this.openBanner >= 0) return this.openBanner
     for (const core of AGENT_ERROR_CORES) {
       const marker = text.lastIndexOf(core)
       if (marker >= 0 && !text.slice(marker + core.length).trim()) return this.lineFrom(text, marker)
     }
-    const quota = Math.max(this.quotaEnding(text), this.quotaEnding(text, BUSY_CORE))
-    if (quota >= 0) return quota
+    const quota = this.quotaEnding(text)
+    const ending = Math.max(quota, this.quotaEnding(text, BUSY_CORE))
+    if (ending >= 0) {
+      this.heldQuota = ending === quota
+      return ending
+    }
     for (let keep = Math.min(text.length, HOLD_MAX); keep > 0; keep--) {
-      const tail = text.slice(-keep)
-      if (AGENT_ERROR_MARKERS.some((marker) => marker.startsWith(tail)) || QUOTA_MARKERS.some((marker) => marker.startsWith(tail)) ||
+      const at = text.length - keep
+      const tail = text.slice(at)
+      const startsLine = this.startsLine(text, at)
+      this.heldQuota = QUOTA_MARKERS.some((marker) => marker.startsWith(tail)) ||
+        (startsLine && QUOTA_CORES.some((core) => core.startsWith(tail)))
+      if (this.heldQuota || AGENT_ERROR_MARKERS.some((marker) => marker.startsWith(tail)) ||
         BUSY_MARKER.startsWith(tail) || (keep > 1 && (RETRY_MARKER.startsWith(tail) || ATTEMPT_MARKER.startsWith(tail) ||
           NOTICE_MARKER.startsWith(tail) || CAP_MARKER.startsWith(tail))) ||
-        (this.startsLine(text, text.length - keep) && LINE_CORES.some((core) => core.startsWith(tail)))) {
-        return text.length - keep
+        (startsLine && LINE_CORES.some((core) => core.startsWith(tail)))) {
+        return at
       }
     }
     return text.length
@@ -3020,6 +3030,7 @@ class Proc {
       for (const cmd of params.update.availableCommands) {
         if (typeof cmd?.name === "string" && cmd.name) this.slashCommands.add(cmd.name)
       }
+      this.turn?.logWatch?.onUpdate()
       return
     }
     if (params?.sessionId !== this.sessionId) return
@@ -3027,6 +3038,7 @@ class Proc {
       this.configOptions = params.update.configOptions
       this.currentSelectionKey = null
       inAccount(this.home, () => noteOfferedModels(this.configOptions))
+      this.turn?.logWatch?.onUpdate()
       return
     }
     // a seed's prompt is history: whatever agy says to it goes nowhere
@@ -3063,6 +3075,7 @@ class Proc {
         turn.push({ type: "thinking", text })
       }
     }
+    turn.logWatch?.onUpdate()
   }
 
   estimatePromptTokens(body) {
@@ -3512,6 +3525,16 @@ class Proc {
     const counts = { sir_flash_lite_calls: 0, severe_internal_risks_agy_calls: 0, fallbacks: 0 }
     const { sessionId, convKey, sessionReason, logPath } = this
     let cursor, reading, closing, fallback
+    const checkFallback = (allowPartial) => {
+      if (!fallback || closing || this.turn !== turn || turn.done || turn.cancelRequested) return
+      // Let ACP confirm a held quota ending so the existing error can carry its reset.
+      const quota = turn.quotaEnding(turn.heldText)
+      if (quota >= 0 && /Resets in [0-9hms]+|Your quota will reset after [0-9hms]+/i.test(turn.heldText.slice(quota))) return
+      // An incomplete ending gets until the next update or the prompt response.
+      if (allowPartial && turn.heldText && turn.heldQuota) return
+      if (turn.promptInFlight || this.seeding) this.conn.notify("session/cancel", { sessionId })
+      this.fail(new AgentTurnError("agy bridge: Antigravity safety pre-check was rate limited (code 429)", "rate_limit_error")).catch(() => {})
+    }
     const scan = async () => {
       if (!cursor) return
       for await (const text of logLines(logPath, cursor)) {
@@ -3527,12 +3550,7 @@ class Proc {
           }
         }
       }
-      if (!fallback || closing || this.turn !== turn || turn.done || turn.cancelRequested) return
-      // Let ACP confirm a held quota ending so the existing error can carry its reset.
-      const quota = turn.quotaEnding(turn.heldText)
-      if (quota >= 0 && /Resets in [0-9hms]+|Your quota will reset after [0-9hms]+/i.test(turn.heldText.slice(quota))) return
-      if (turn.promptInFlight || this.seeding) this.conn.notify("session/cancel", { sessionId })
-      this.fail(new AgentTurnError("agy bridge: Antigravity safety pre-check was rate limited (code 429)", "rate_limit_error")).catch(() => {})
+      checkFallback(turn.promptInFlight)
     }
     const read = (fn) => {
       reading = fn().finally(() => { reading = null })
@@ -3555,6 +3573,9 @@ class Proc {
           fallback = false
           return cursor.offset
         })
+      },
+      onUpdate() {
+        checkFallback(false)
       },
       async flush() {
         await reading
@@ -4123,9 +4144,23 @@ function addUsage(total, usage) {
 }
 
 async function logCursor(file) {
-  const stat = await fs.promises.stat(file).catch(() => null)
-  return { offset: stat?.size ?? 0, dev: stat?.dev, ino: stat?.ino, partial: [],
-    checkLineStart: Boolean(stat?.size), discard: false }
+  const cursor = { offset: 0, dev: undefined, ino: undefined, partial: [], tail: Buffer.alloc(0), discard: false }
+  try {
+    const handle = await fs.promises.open(file, "r")
+    try {
+      const { size, dev, ino } = await handle.stat()
+      Object.assign(cursor, { offset: size, dev, ino })
+      if (size) {
+        const tail = Buffer.alloc(Math.min(size, LOG_CURSOR_TAIL_BYTES))
+        const { bytesRead } = await handle.read(tail, 0, tail.length, size - tail.length)
+        if (bytesRead === tail.length) cursor.tail = tail
+        cursor.discard = tail[tail.length - 1] !== 0x0a
+      }
+    } finally {
+      await handle.close()
+    }
+  } catch {}
+  return cursor
 }
 
 // What agy logged since offset, its last LOG_TAIL_BYTES at most.
@@ -4168,7 +4203,7 @@ async function retryLogLines(file, offset) {
   }
 }
 
-// Read each new byte once, carrying an unfinished line into the next read.
+// Read new bytes with a short overlap to detect a truncate that already regrew.
 async function* logLines(file, cursor) {
   try {
     const stat = await fs.promises.stat(file)
@@ -4177,17 +4212,26 @@ async function* logLines(file, cursor) {
     try {
       const { size, dev, ino } = await handle.stat()
       if (dev !== cursor.dev || ino !== cursor.ino || size < cursor.offset) {
-        Object.assign(cursor, { offset: 0, dev, ino, partial: [], checkLineStart: false, discard: false })
+        Object.assign(cursor, { offset: 0, dev, ino, partial: [], tail: Buffer.alloc(0), discard: false })
       }
-      if (size <= cursor.offset) return
-      if (cursor.checkLineStart) {
-        const previous = Buffer.alloc(1)
-        await handle.read(previous, 0, 1, cursor.offset - 1)
-        cursor.discard = previous[0] !== 0x0a
-        cursor.checkLineStart = false
-      }
-      for await (let chunk of handle.createReadStream({ start: cursor.offset, end: size - 1, autoClose: false })) {
+      let overlap = cursor.tail.length
+      while (cursor.offset < size) {
+        const start = cursor.offset - overlap
+        const buffer = Buffer.allocUnsafe(Math.min(size - start, 64 * 1024))
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, start)
+        const bytes = buffer.subarray(0, bytesRead)
+        if (overlap && !bytes.subarray(0, overlap).equals(cursor.tail)) {
+          Object.assign(cursor, { offset: 0, partial: [], tail: Buffer.alloc(0), discard: false })
+          overlap = 0
+          continue
+        }
+        if (bytesRead <= overlap) break
+        let chunk = bytes.subarray(overlap)
+        overlap = 0
         cursor.offset += chunk.length
+        cursor.tail = bytesRead >= LOG_CURSOR_TAIL_BYTES
+          ? Buffer.from(bytes.subarray(-LOG_CURSOR_TAIL_BYTES))
+          : Buffer.concat([cursor.tail.subarray(chunk.length - LOG_CURSOR_TAIL_BYTES), chunk])
         if (cursor.discard) {
           const first = chunk.indexOf(0x0a)
           if (first < 0) continue
