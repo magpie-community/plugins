@@ -1908,6 +1908,11 @@ test("a 429 retry logged before the prompt, or a retry of another error, doesn't
   })
 })
 
+const GLOG = "I1125 09:01:18.087145  355050 llm_monitor.go:706] "
+const FALLBACK_LOG = GLOG + "Monitor severe_internal_risks_agy: parent sir_flash_lite failed, running it anyway\n"
+const LITE_CALL_LOG = GLOG + "LLM Monitor sir_flash_lite: Calling LLM (model: MODEL_TIER_FLASH_LITE)\n"
+const SEVERE_CALL_LOG = GLOG + "LLM Monitor severe_internal_risks_agy: Calling LLM (model: gemini-4-hydrogen-sonar)\n"
+
 test("agy safety pre-check fallback cancels the turn with a bare rate limit", async () => {
   for (const stream of [false, true]) {
     const stderr = captureStderr()
@@ -1963,15 +1968,13 @@ test("agy safety monitor journal counts Calling LLM rows once per turn", async (
   try {
     await withKit({}, async (kit) => {
       kit.defaultPrompt = async (agent) => {
-        const lite = "LLM Monitor sir_flash_lite: Calling LLM (model: MODEL_TIER_FLASH_LITE)\n"
-        const severe = "LLM Monitor severe_internal_risks_agy: Calling LLM (model: gemini-4-hydrogen-sonar)\n"
         if (agent.index === 0) {
-          fs.appendFileSync(agyLogOf(kit), `I1125 13:27:37.072566 6120 monitor.go:316] ${lite}` +
-            "diagnostic " + "a".repeat(300_000) + "\n" + lite + severe +
+          fs.appendFileSync(agyLogOf(kit), LITE_CALL_LOG +
+            "diagnostic " + "a".repeat(300_000) + "\n" + LITE_CALL_LOG + SEVERE_CALL_LOG +
             "LLM Monitor sir_flash_lite: Evaluation complete. Triggered: true\n" +
-            "Monitor severe_internal_risks_agy SKIPPED\n" + `diagnostic quotes ${severe}`)
+            "Monitor severe_internal_risks_agy SKIPPED\n" + `diagnostic quotes ${SEVERE_CALL_LOG}`)
         } else if (agent.index === 1) {
-          fs.appendFileSync(agyLogOf(kit), severe)
+          fs.appendFileSync(agyLogOf(kit), SEVERE_CALL_LOG.replace(/^I/, "W"))
         }
         await agent.text("answer")
         return { stopReason: "end_turn" }
@@ -1997,6 +2000,136 @@ test("agy safety monitor journal counts Calling LLM rows once per turn", async (
   } finally {
     stderr.restore()
   }
+})
+
+for (const change of ["in-place truncate", "rename and recreate"]) {
+  test(`agy safety log regression: pre-check fallback after ${change} cancels the turn`, async () => {
+    await withKit({ env: { AGY_BRIDGE_CAPACITY_POLL_MS: "50" } }, async (kit) => {
+      kit.defaultPrompt = async (agent) => {
+        if (agent.index === 1) {
+          const file = agyLogOf(kit)
+          fs.appendFileSync(file, "\nunfinished diagnostic from this prompt")
+          await sleep(120)
+          const oldSize = fs.statSync(file).size
+          if (change === "rename and recreate") fs.renameSync(file, file + ".old")
+          fs.writeFileSync(file, FALLBACK_LOG + (change === "rename and recreate" ? "b".repeat(oldSize) + "\n" : ""))
+          await Promise.race([agent.waitCancel(), sleep(350)])
+        }
+        await agent.text("answer")
+        return { stopReason: "end_turn" }
+      }
+      const messages = [{ role: "user", content: "hello" }]
+      assert.equal(replyText(await readSse(await kit.request(baseBody({ messages })))), "answer")
+      await kit.turns[0].settled
+      fs.writeFileSync(agyLogOf(kit), "old diagnostics " + "a".repeat(1000) + "\nunfinished")
+      messages.push({ role: "assistant", content: "answer" }, { role: "user", content: "again" })
+      const response = await kit.request(baseBody({ messages, stream: false }))
+      assert.equal(response.status, 429)
+      assert.match((await response.json()).error.message, /safety pre-check was rate limited/)
+      assert.ok(kit.acpLog.some(({ method }) => method === "session/cancel"))
+    })
+  })
+}
+
+test("agy safety log regression: the next turn discards the tail of an earlier line", async () => {
+  const stderr = captureStderr()
+  try {
+    await withKit({}, async (kit) => {
+      kit.defaultPrompt = async (agent) => {
+        if (agent.index === 1) fs.appendFileSync(agyLogOf(kit), FALLBACK_LOG +
+          "parent sir_flash_lite failed, running it anyway\nLLM Monitor sir_flash_lite: Calling LLM\n")
+        await agent.text("answer")
+        return { stopReason: "end_turn" }
+      }
+      const messages = [{ role: "user", content: "hello" }]
+      assert.equal(replyText(await readSse(await kit.request(baseBody({ messages })))), "answer")
+      await kit.turns[0].settled
+      fs.appendFileSync(agyLogOf(kit), "earlier diagnostic quoted ")
+      messages.push({ role: "assistant", content: "answer" }, { role: "user", content: "again" })
+      const response = await kit.request(baseBody({ messages, stream: false }))
+      assert.equal(response.status, 200, await response.text())
+      await kit.turns[1].settled
+      assert.ok(kit.acpLog.every(({ method }) => method !== "session/cancel"))
+      assert.ok(stderr.lines.every(({ action }) => action !== "safety_monitors"))
+    })
+  } finally {
+    stderr.restore()
+  }
+})
+
+test("agy safety log regression: an old 429 logged during model setup stays outside the next prompt", async () => {
+  await withKit({ env: { AGY_BRIDGE_CAPACITY_POLL_MS: "100" } }, async (kit) => {
+    kit.defaultPrompt = async (agent) => {
+      if (agent.index === 1) await sleep(250)
+      await agent.text("answer")
+      return { stopReason: "end_turn" }
+    }
+    const messages = [{ role: "user", content: "hello" }]
+    assert.equal(replyText(await readSse(await kit.request(baseBody({ messages })))), "answer")
+    const [turn] = kit.turns
+    await turn.settled
+    const { proc } = turn
+    proc.currentSelectionKey = proc.currentModel = null
+    const request = proc.conn.request.bind(proc.conn)
+    let wroteRetry = false
+    proc.conn.request = (method, ...args) => {
+      if (method === "session/set_model") {
+        fs.appendFileSync(agyLogOf(kit), REFUSED_RETRY(1))
+        wroteRetry = true
+      }
+      return request(method, ...args)
+    }
+    messages.push({ role: "assistant", content: "answer" }, { role: "user", content: "again" })
+    const response = await kit.request(baseBody({ messages, stream: false }))
+    assert.ok(wroteRetry)
+    assert.equal(response.status, 200, await response.text())
+  })
+})
+
+test("agy safety log regression: a deferred tool timeout journals the final counts", async () => {
+  const stderr = captureStderr()
+  try {
+    await withKit({ env: {
+      AGY_BRIDGE_CAPACITY_POLL_MS: "30000", AGY_BRIDGE_IDE_CALL_DEADLINE_MS: "40", AGY_BRIDGE_TOOL_TIMEOUT_MS: "300",
+    } }, async (kit) => {
+      kit.defaultPrompt = async (agent) => {
+        await agent.tool("Read", { path: "/slow" })
+        return { stopReason: "end_turn" }
+      }
+      const first = await readSse(await kit.request(baseBody()))
+      assert.equal(first.stopReason, "tool_use")
+      const [turn] = kit.turns
+      for (let i = 0; i < 40 && !turn.lateWaiters.length; i++) await sleep(5)
+      assert.equal(turn.lateWaiters.length, 1)
+      assert.equal(turn.promptInFlight, false)
+      fs.appendFileSync(agyLogOf(kit), LITE_CALL_LOG + SEVERE_CALL_LOG)
+      await turn.settled
+      assert.equal(turn.proc.dead, true)
+      assert.match(turn.events.find(({ type }) => type === "error")?.error.message ?? "", /timed out waiting for a client tool result/)
+      const rows = stderr.lines.filter(({ action }) => action === "safety_monitors")
+      assert.deepEqual(rows.map(({ sir_flash_lite_calls, severe_internal_risks_agy_calls, fallbacks }) =>
+        [sir_flash_lite_calls, severe_internal_risks_agy_calls, fallbacks]), [[1, 1, 0]])
+    })
+  } finally {
+    stderr.restore()
+  }
+})
+
+test("agy safety log regression: the quota ending with a reset takes precedence over the pre-check fallback", async () => {
+  await withKit({ env: { AGY_BRIDGE_CAPACITY_POLL_MS: "50" } }, async (kit) => {
+    kit.defaultPrompt = async (agent) => {
+      fs.appendFileSync(agyLogOf(kit), FALLBACK_LOG)
+      await agent.text(QUOTA)
+      await sleep(150)
+      return { stopReason: "end_turn" }
+    }
+    const response = await kit.request(baseBody({ messages: [{ role: "user", content: "hello" }], stream: false }))
+    assert.equal(response.status, 429)
+    assert.deepEqual((await response.json()).error, {
+      type: "rate_limit_error", message: "agy bridge: Antigravity quota reached: " + QUOTA_LINE.replace(/^⚠ /, ""),
+    })
+    assert.ok(kit.acpLog.every(({ method }) => method !== "session/cancel"))
+  })
 })
 
 // ---------------------------------------------------------------- one opening, several models at once

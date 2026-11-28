@@ -3099,7 +3099,8 @@ class Proc {
     this.hasSentFirstTurn = true
     try {
       for (const parts of seeds) {
-        if (turn.cancelRequested || this.dead || this.stopping) return false
+        await turn.logWatch.beginPrompt()
+        if (turn.done || turn.cancelRequested || this.dead || this.stopping) return false
         turn.arm()
         this.sessionPrompts++
         let ended = false
@@ -3249,7 +3250,7 @@ class Proc {
     let logWatch
     try {
       turn.arm()
-      logWatch = this.#watchTurnLog(turn, await fileSize(this.logPath))
+      logWatch = turn.logWatch = this.#watchTurnLog(turn)
       if (model) await this.#setModel(model, selection)
       if (seeds.length) {
         let seeded = false
@@ -3279,8 +3280,7 @@ class Proc {
       let usage = null
       let lateCalls = null
       for (;;) {
-        turn.logOffset = await fileSize(this.logPath)
-        if (turn.promptCount) await logWatch.flush()
+        turn.logOffset = await logWatch.beginPrompt()
         if (turn.done) return
         // A cancel that arrived before the prompt would be ignored by agy.
         if (turn.cancelRequested) {
@@ -3303,6 +3303,7 @@ class Proc {
         this.sessionPrompts++
         if (turn.promptSentAt == null) turn.promptSentAt = Date.now()
         let result, respondedAt
+        const retryWatch = this.#watchRetries(turn)
         try {
           result = await this.conn.request("session/prompt", {
             sessionId: this.sessionId,
@@ -3311,6 +3312,7 @@ class Proc {
           respondedAt = Date.now()
         } finally {
           turn.promptInFlight = false
+          clearInterval(retryWatch)
           await logWatch.flush()
         }
         if (turn.done) return
@@ -3353,6 +3355,7 @@ class Proc {
             "; send the request again, or try another model")
         }
         if (!late.length) {
+          await logWatch.close()
           turn.complete({ ...(result ?? {}), usage })
           return
         }
@@ -3374,6 +3377,7 @@ class Proc {
         // the conversation's opening failed: its retry is that opening again,
         // not a new conversation (#1563)
         this.failedOpening = !turn.baseHistory.length
+        await logWatch?.close()
         turn.fail(error)
         return
       }
@@ -3479,18 +3483,42 @@ class Proc {
   // failed (lanmao on linux.do, herryhengAI on X, 11-22). The retry of a "no
   // capacity" 503 (noCapacity) ends the turn only while nothing has reached
   // the client, so a reply is never cut off for it.
-  #watchTurnLog(turn, offset) {
-    const cursor = { offset, partial: [] }
+  #watchRetries(turn) {
+    let reading = false
+    let from = turn.logOffset
+    const quiet = () => !turn.done && turn.firstOutputAt == null && !turn.calls.length
+    const timer = setInterval(async () => {
+      if (reading || turn.done) return
+      reading = true
+      try {
+        const read = await retryLogLines(this.logPath, from)
+        from = read.next
+        const details = agentErrorsIn(read.text)
+        const refused = details.find((detail) => refused429(detail))
+        if (refused) this.refuseTurn(turn, refused)
+        else {
+          const busy = details.findLast((detail) => noCapacity(detail))
+          if (busy && quiet()) this.capacityTurn(turn, busy)
+        }
+      } finally {
+        reading = false
+      }
+    }, CAPACITY_POLL_MS)
+    timer.unref?.()
+    return timer
+  }
+
+  #watchTurnLog(turn) {
     const counts = { sir_flash_lite_calls: 0, severe_internal_risks_agy_calls: 0, fallbacks: 0 }
-    const { sessionId, convKey, sessionReason } = this
-    let reading
+    const { sessionId, convKey, sessionReason, logPath } = this
+    let cursor, reading, closing, fallback
     const scan = async () => {
-      const prompt = turn.promptInFlight ? this.sessionPrompts : null
-      let fallback = false
-      let refused, busy
-      for await (const text of logLines(this.logPath, cursor)) {
+      if (!cursor) return
+      for await (const text of logLines(logPath, cursor)) {
         for (const line of text.split("\n")) {
-          const message = line.replace(/^[IWEF]\d{4} [^\]\n]+\] /, "")
+          const prefix = /^[IWEF]\d{4} \d{2}:\d{2}:\d{2}\.\d{6} +\d+ [^\s\]]+:\d+\] /.exec(line)
+          if (!prefix) continue
+          const message = line.slice(prefix[0].length)
           const call = /^LLM Monitor (sir_flash_lite|severe_internal_risks_agy): Calling LLM(?:\s|$)/.exec(message)
           if (call) counts[`${call[1]}_calls`]++
           if (/(?:^|: )parent sir_flash_lite failed(?:, running it anyway)?\s*$/.test(message)) {
@@ -3498,40 +3526,50 @@ class Proc {
             fallback = true
           }
         }
-        if (prompt !== null) {
-          const details = agentErrorsIn(text)
-          refused ||= details.find(refused429)
-          busy = details.findLast(noCapacity) || busy
-        }
       }
-      if (this.turn !== turn || turn.done || turn.cancelRequested) return
-      if (fallback) {
-        if (turn.promptInFlight || this.seeding) this.conn.notify("session/cancel", { sessionId })
-        this.fail(new AgentTurnError("agy bridge: Antigravity safety pre-check was rate limited (code 429)", "rate_limit_error")).catch(() => {})
-      } else if (turn.promptInFlight && this.sessionPrompts === prompt) {
-        if (refused) this.refuseTurn(turn, refused)
-        else if (busy && turn.firstOutputAt == null && !turn.calls.length) this.capacityTurn(turn, busy)
-      }
+      if (!fallback || closing || this.turn !== turn || turn.done || turn.cancelRequested) return
+      // Let ACP confirm a held quota ending so the existing error can carry its reset.
+      const quota = turn.quotaEnding(turn.heldText)
+      if (quota >= 0 && /Resets in [0-9hms]+|Your quota will reset after [0-9hms]+/i.test(turn.heldText.slice(quota))) return
+      if (turn.promptInFlight || this.seeding) this.conn.notify("session/cancel", { sessionId })
+      this.fail(new AgentTurnError("agy bridge: Antigravity safety pre-check was rate limited (code 429)", "rate_limit_error")).catch(() => {})
+    }
+    const read = (fn) => {
+      reading = fn().finally(() => { reading = null })
+      return reading
     }
     const timer = setInterval(() => {
-      if (!reading && !turn.done) reading = scan().finally(() => { reading = null })
+      if (cursor && !reading && !turn.done) read(scan)
     }, CAPACITY_POLL_MS)
     timer.unref?.()
     return {
+      async beginPrompt() {
+        await reading
+        if (closing || turn.done) return 0
+        return read(async () => {
+          await scan()
+          if (closing || turn.done) return 0
+          const next = await logCursor(logPath)
+          if (closing || turn.done) return 0
+          cursor = next
+          fallback = false
+          return cursor.offset
+        })
+      },
       async flush() {
         await reading
-        reading = scan().finally(() => { reading = null })
-        await reading
+        if (!closing) await read(scan)
       },
-      close: async () => {
+      close: () => closing ??= (async () => {
         clearInterval(timer)
-        if (reading) await reading
+        await reading
+        await scan()
         if (Object.values(counts).some(Boolean)) {
           logSessionEvent({ convKey }, sessionReason ?? null, {
             account_id: this.home ? path.basename(this.home) : "agy", session_id: sessionId, ...counts,
           }, "safety_monitors")
         }
-      },
+      })(),
     }
   }
 
@@ -3909,6 +3947,7 @@ class Proc {
   }
 
   async #stop() {
+    const logWatch = this.turn?.logWatch
     if (this.turn && this.sessionId && !this.keepsParkedStep(this.turn) && !this.rebaseParked) unparkSession(this.convKey, this.sessionId)
     this.stopping = true
     this.turn?.fail(new Error("stopped"))
@@ -3944,6 +3983,7 @@ class Proc {
       }
     }
     this.child = null
+    if (logWatch) await logWatch.close()
     // A resumed session's agy starts again in this folder; never remove it
     // from under one that already has.
     if (this.workspace && this.rebaseParked) {
@@ -4082,8 +4122,10 @@ function addUsage(total, usage) {
   return out
 }
 
-async function fileSize(file) {
-  try { return (await fs.promises.stat(file)).size } catch { return 0 }
+async function logCursor(file) {
+  const stat = await fs.promises.stat(file).catch(() => null)
+  return { offset: stat?.size ?? 0, dev: stat?.dev, ino: stat?.ino, partial: [],
+    checkLineStart: Boolean(stat?.size), discard: false }
 }
 
 // What agy logged since offset, its last LOG_TAIL_BYTES at most.
@@ -4104,16 +4146,54 @@ async function logTail(file, offset) {
   }
 }
 
+// The whole lines agy logged from offset (its last LOG_TAIL_BYTES at most),
+// and the offset after them: a line still being written is read next time.
+async function retryLogLines(file, offset) {
+  try {
+    if ((await fs.promises.stat(file)).size <= offset) return { text: "", next: offset }
+    const handle = await fs.promises.open(file, "r")
+    try {
+      const size = (await handle.stat()).size
+      const start = Math.max(offset, size - LOG_TAIL_BYTES)
+      const buffer = Buffer.alloc(Math.max(0, size - start))
+      await handle.read(buffer, 0, buffer.length, start)
+      const last = buffer.lastIndexOf(0x0a)
+      if (last < 0) return { text: "", next: offset }
+      return { text: buffer.subarray(0, last + 1).toString("utf8"), next: start + last + 1 }
+    } finally {
+      await handle.close()
+    }
+  } catch {
+    return { text: "", next: offset }
+  }
+}
+
 // Read each new byte once, carrying an unfinished line into the next read.
 async function* logLines(file, cursor) {
   try {
-    if ((await fs.promises.stat(file)).size <= cursor.offset) return
+    const stat = await fs.promises.stat(file)
+    if (stat.size === cursor.offset && stat.dev === cursor.dev && stat.ino === cursor.ino) return
     const handle = await fs.promises.open(file, "r")
     try {
-      const end = (await handle.stat()).size - 1
-      if (end < cursor.offset) return
-      for await (const chunk of handle.createReadStream({ start: cursor.offset, end, autoClose: false })) {
+      const { size, dev, ino } = await handle.stat()
+      if (dev !== cursor.dev || ino !== cursor.ino || size < cursor.offset) {
+        Object.assign(cursor, { offset: 0, dev, ino, partial: [], checkLineStart: false, discard: false })
+      }
+      if (size <= cursor.offset) return
+      if (cursor.checkLineStart) {
+        const previous = Buffer.alloc(1)
+        await handle.read(previous, 0, 1, cursor.offset - 1)
+        cursor.discard = previous[0] !== 0x0a
+        cursor.checkLineStart = false
+      }
+      for await (let chunk of handle.createReadStream({ start: cursor.offset, end: size - 1, autoClose: false })) {
         cursor.offset += chunk.length
+        if (cursor.discard) {
+          const first = chunk.indexOf(0x0a)
+          if (first < 0) continue
+          chunk = chunk.subarray(first + 1)
+          cursor.discard = false
+        }
         const last = chunk.lastIndexOf(0x0a)
         if (last < 0) {
           cursor.partial.push(chunk)
