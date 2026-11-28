@@ -54,6 +54,7 @@ for (const [name, mocks] of [
   ["image-slim.mjs", false],
   ["transient-history.mjs", false],
   ["prompt-suggestion.mjs", false],
+  ["agent-summary.mjs", false],
   ["seed-replay.mjs", false],
   ["session-continuity.mjs", false],
   ["park-reread.mjs", false],

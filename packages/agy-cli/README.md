@@ -265,6 +265,8 @@ macOS 上，以 LaunchDaemon 方式运行的 Magpie 不在你的登录会话里�
 | `AGY_BRIDGE_REBASE_HOLDER_WAIT_MS` | 6000 | 停在相同几行的会话，等停下它的旧 agy 退出的最长时间；超过就在新会话里重放 |
 | `AGY_BRIDGE_STRICT_REPLAY` | 关闭 | 设为 `1` 时，新会话的重放只要会省掉或截断对话的任何部分就拒绝：请求得到 400「prompt is too long」（`context_length_exceeded`，不重试），什么都不发给 agy，客户端可以先压缩，而不是让模型只看到一部分历史就回答 |
 | `AGY_BRIDGE_SEED_REPLAY` | 开启 | 设为 `0` 时重放只发一条 `AGY_BRIDGE_MAX_PROMPT_BYTES` 大小的提示词，即 0.1.139 之前的做法 |
+| `AGY_BRIDGE_AGENT_SUMMARY` | `full` | 设为 `short-notes` 时，Claude Code 子 agent 的进度标签（AgentSummary）改由一个不带任何工具的一次性 agy 根据简短笔记回答：任务、每一步的工具和主要参数，不含任何工具输出，最多 2 KiB。Claude Code 自己的短格式（`<task>…`）原样交给同一个 helper。不碰 worker 的会话，用量照常记录。只对 Claude Code（及 Claude Desktop）发来的请求生效 |
+| `AGY_BRIDGE_AGENT_SUMMARY_TIMEOUT_MS` | 90000 | 这个一次性 agy 最多用多久 |
 | `AGY_BRIDGE_USAGE_TIMEOUT_MS` | 45000 | agy 自己读额度的时间预算，最高 120000 |
 | `AGY_BRIDGE_STORED_SIGNIN` | 未设置 | 设为 `skip` 时插件不读 agy 存的登录 |
 | `AGY_BRIDGE_MCP_TRACE` | 未设置 | 把 MCP 通道流量写入指定文件，仅用于排查 |

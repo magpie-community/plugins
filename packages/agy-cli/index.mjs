@@ -24,6 +24,7 @@ import { cloakUser, DEFAULT_SLASH_COMMANDS, defuseSlashCommands, hint, outgoing,
 import { modelUsageCursor, modelUsageAfter, sessionDbPath } from "./step-usage.mjs"
 import { IMAGE_MODEL_ID, handleImageFetch, imageModelEntry, imageRoute } from "./image.mjs"
 import { reapOneshotChildren } from "./oneshot-acp.mjs"
+import { agentSummaryMode, agentSummaryRewrite, runAgentSummary } from "./agent-summary.mjs"
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { appGatewayOn as gatewayIn, gatewayFreeDir } from "./gateway-free.mjs"
 import { agyTooOld } from "./agy-version.mjs"
@@ -9609,7 +9610,7 @@ function streamResponse(proc, turn, body, signal, toolResultStep = null) {
   })
 }
 
-function bufferedAnthropicResponse(body, { msgId, model, content, stopReason }) {
+function bufferedAnthropicResponse(body, { msgId, model, content, stopReason, usage = null }) {
   const encoder = new TextEncoder()
   const stream = new ReadableStream({
     start(controller) {
@@ -9684,7 +9685,7 @@ function bufferedAnthropicResponse(body, { msgId, model, content, stopReason }) 
       send("message_delta", {
         type: "message_delta",
         delta: { stop_reason: stopReason, stop_sequence: null },
-        usage: { input_tokens: 0, output_tokens: 0 },
+        usage: usage ?? { input_tokens: 0, output_tokens: 0 },
       })
       send("message_stop", { type: "message_stop" })
       controller.close()
@@ -10236,6 +10237,33 @@ export const AntigravityBridgePlugin = async () => {
               return jsonError(400, `agy bridge: video or audio input to ${requestedModel} is not supported. Choose a Gemini model`, undefined, { noRetry: true })
             }
             const selection = { model: requestedModel, effort: requestedEffort(body, saidEffort) }
+            // Claude Code's AgentSummary in short notes (opt-in, plugins#1701):
+            // answered by a one-shot, tool-free agy on the resolved model,
+            // before anything reads the worker's history or tool results
+            const summary = agentSummaryRewrite(body, {
+              mode: agentSummaryMode(),
+              callerAgent: requestHeader(fetchInput, init, "x-magpie-caller-agent"),
+              subagent: requestHeader(fetchInput, init, "x-magpie-subagent"),
+            })
+            if (summary) {
+              logBridgeEvent(null, null, "agent_summary", summary.kind, { convKey },
+                { full_bytes: summary.fullBytes, short_bytes: summary.shortBytes, ...(summary.steps != null ? { steps: summary.steps } : {}) })
+              try {
+                const done = await runAgentSummary(summary, {
+                  model,
+                  signal: init?.signal ?? fetchInput?.signal,
+                  deps: { agyPath: agy, agyTooOld, clientInfo: CLIENT_INFO, noDefaultCustomizationsArgs, telemetryArgs, geminiDirArgs, refusalNow, classifyAgyFailure },
+                })
+                return bufferedAnthropicResponse(body, {
+                  msgId: "msg_" + randomUUID().replace(/-/g, "").slice(0, 24),
+                  model: rawModel, content: [{ type: "text", text: done.label }], stopReason: "end_turn",
+                  usage: translateUsage(done.usage),
+                })
+              } catch (error) {
+                return jsonError(error?.statusCode ?? 502, error?.message || String(error), error?.code,
+                  { headers: { ...(error?.noRetry ? NO_RETRY_HEADERS : {}), ...(error?.headers ?? {}) } })
+              }
+            }
             // the key before the model line left it (0.1.142 and older)
             const legacyConvKey = (home ? `acct:${path.basename(home)}:` : "") + conversationKey(body, sessionScope, callerWorkDir || "", true)
             const trailing = trailingMessages(body)
