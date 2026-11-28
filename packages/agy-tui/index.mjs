@@ -4,6 +4,8 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { startLogin } from "./login.mjs"
+import { writeDefaultAgentFiles } from "./default-agent.mjs"
+import { agyTooOld, MIN_AGY_VERSION } from "./agy-version.mjs"
 
 // agy-tui: Antigravity's models through agy's own interactive mode. Each
 // request starts the real `agy` TUI in a terminal magpie gives it (`magpie
@@ -15,13 +17,16 @@ import { startLogin } from "./login.mjs"
 // Each account has a home of its own (accountsDir), where agy keeps its
 // sign-in as a file (SSH_CONNECTION, as in the agy-cli plugin), so the
 // user's own ~/.gemini, skills and MCP servers are never used. agy runs
-// with an agent of the request's own whose tools are none: v1 answers in
-// text; the caller's tools are not offered to the model.
+// on its default agent (default-agent.mjs; a custom agent's session costs
+// about four times the quota from agy 1.5.17, plugins#1684), told to answer
+// in text, with a tool gate that turns every one of agy's tools down: v1
+// answers in text; the caller's tools are not offered to the model.
 
 export const PROVIDER_ID = "agy-tui"
 const PROVIDER_NAME = "Antigravity (agy TUI)"
 const NPM = "@ai-sdk/openai-compatible"
-const AGENT_NAME = "text-only"
+// what the session's AGENTS.md says; its tool gate allows nothing
+const INSTRUCTIONS = "Answer in text. Every tool is turned off in this session."
 const AGY_MANUAL = "https://antigravity.google/docs/cli"
 
 // What agy 1.5's footer says: waiting for a message, and in a turn.
@@ -156,6 +161,34 @@ export function parseModels(stdout) {
   return out
 }
 
+// agyVersion is what `agy --version` says, read once for each agy binary (a
+// new one at the same path is read again); null when agy doesn't say.
+const versions = new Map()
+export async function agyVersion(agy) {
+  let key = agy
+  try {
+    const st = fs.statSync(agy)
+    key = `${agy}\0${st.size}\0${st.mtimeMs}`
+  } catch {}
+  if (!versions.has(key)) {
+    versions.set(key, run(agy, ["--version"], { env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" } }).then((r) => {
+      const v = r.code === 0 ? /\b\d+\.\d+\.\d+\b/.exec(r.stdout)?.[0] ?? null : null
+      if (!v) versions.delete(key)
+      return v
+    }))
+  }
+  return versions.get(key)
+}
+
+// agyRefusal is why this agy can't run a turn, or null. The default agent's
+// instructions and tool gate were checked on agy 1.5.19; an agy that can't
+// say its version isn't taken for one that can.
+export async function agyRefusal(agy) {
+  const version = await agyVersion(agy)
+  if (!version) return `agy didn't say its version (agy --version), so it can't be checked against ${MIN_AGY_VERSION}, the oldest this plugin runs on. Update agy (agy update).`
+  return agyTooOld(version)
+}
+
 async function listModels(agy, home) {
   // the account's provider, not a modelProvider a settings file names
   const args = (await agyHelp(agy)).includes("--settings") ? ["--settings", '{"modelProvider":""}', "models"] : ["models"]
@@ -212,22 +245,6 @@ export function promptOf(messages) {
 }
 
 // ---- one turn in agy's TUI
-
-function agentDefinition() {
-  return [
-    "---",
-    `name: ${AGENT_NAME}`,
-    "description: Answers in text",
-    "mainAgent: true",
-    "subagent: false",
-    "tools: []",
-    "inheritMcp: false",
-    "inheritCustomizations: false",
-    "---",
-    "Answer in text.",
-    "",
-  ].join("\n")
-}
 
 const claimed = new Set()
 
@@ -293,18 +310,28 @@ export async function startTurn({ agy, home, model, prompt, signal, helper = pro
   if (!helper) throw new Failure(501, "this magpie has no tui-helper: update magpie")
   settleHome(home)
   const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-")))
-  const agentDir = path.join(ws, ".agents", "agents", AGENT_NAME)
-  fs.mkdirSync(agentDir, { recursive: true })
-  fs.writeFileSync(path.join(agentDir, "agent.md"), agentDefinition(), { mode: 0o600 })
+  // agy's default agent, never --agent: the instructions in AGENTS.md, agy's
+  // bundled skills left out, and a PreToolUse hook that denies every tool
+  // call (what the old agent's `tools: []` did)
+  let hookEnv
+  try {
+    hookEnv = await writeDefaultAgentFiles(ws, { instructions: INSTRUCTIONS, allowed: [], geminiDir: path.join(home, ".gemini") })
+  } catch (error) {
+    fs.rmSync(ws, { recursive: true, force: true })
+    throw new Failure(500, `agy-tui couldn't ready the turn's folder: ${error.message}`)
+  }
   const brain = path.join(home, ".gemini", "antigravity-cli", "brain")
   let before
   try { before = new Set(fs.readdirSync(brain)) } catch { before = new Set() }
 
   // the folder is trusted for this session only (never saved)
   const settings = { trustedWorkspaces: [ws] }
-  const args = ["--settings", JSON.stringify(settings), "--agent", AGENT_NAME]
+  const args = ["--settings", JSON.stringify(settings)]
+  // agy's own default customizations stay out, as the old agent's
+  // inheritCustomizations: false kept them
+  if ((await agyHelp(agy)).includes("--include-default-customizations")) args.push("--include-default-customizations=false")
   if (model) args.push("--model", model)
-  const child = spawn(helper, ["tui-helper"], { env: agyEnv(home), cwd: ws, stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
+  const child = spawn(helper, ["tui-helper"], { env: { ...agyEnv(home), ...hookEnv }, cwd: ws, stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
   let screen = ""
   let ended = null
   let errorLine = ""
@@ -474,6 +501,8 @@ export async function handle(home, input, init = {}) {
   if (!fs.existsSync(tokenFile(home))) return jsonError(401, "agy-tui: the account's agy is signed out; sign in again", { "X-Magpie-Sign-In": "expired" })
   const agy = findAgy()
   if (!agy) return jsonError(503, `agy CLI not found on this machine: ${AGY_MANUAL}`)
+  const refusal = await agyRefusal(agy)
+  if (refusal) return jsonError(503, refusal)
   const signal = init.signal ?? input?.signal
   const id = `chatcmpl-${randomBytes(12).toString("hex")}`
   const model = String(body.model ?? "")

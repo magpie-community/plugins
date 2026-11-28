@@ -74,6 +74,84 @@ describe("answerOf", () => {
   })
 })
 
+// agy's default agent, never a custom one: from agy 1.5.17 a session of a
+// custom agent (--agent, .agents/agents/*) costs about four times the quota
+// (plugins#1684, as agy-cli's #1683). A fake agy (its --version and --help)
+// behind a fake tui-helper (test/fake-tui-helper.mjs), which records what it
+// was asked to start and the turn's folder as agy would find it.
+describe.skipIf(process.platform === "win32")("a turn on agy's default agent", () => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-default-")))
+  const state = path.join(tmp, "state")
+  const home = path.join(state, "magpie-agy-tui", "accounts", "abcdef0123456789")
+  const record = path.join(tmp, "record.json")
+  const sh = (name, body) => {
+    const file = path.join(tmp, name)
+    fs.writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 })
+    return file
+  }
+  const fakeAgy = (name, version) => sh(name, [
+    `case "$1" in`,
+    `  --version) echo ${version} ;;`,
+    `  --help) echo "Usage: agy [flags]"; echo "      --include-default-customizations   load agy's default customizations (default true)" ;;`,
+    `  *) echo "the fake agy runs only behind the fake helper" >&2; exit 1 ;;`,
+    `esac`,
+  ].join("\n"))
+  const current = fakeAgy("agy-1.5.19", "1.5.19")
+  const old = fakeAgy("agy-1.5.17", "1.5.17")
+  const silent = fakeAgy("agy-silent", "")
+  const helper = sh("magpie", `exec '${process.execPath}' '${path.join(import.meta.dir, "test", "fake-tui-helper.mjs")}' "$@"`)
+  const saved = {}
+  const set = (k, v) => { saved[k] = process.env[k]; process.env[k] = v }
+
+  beforeAll(() => {
+    fs.mkdirSync(path.dirname(tokenFile(home)), { recursive: true })
+    fs.writeFileSync(tokenFile(home), "")
+    set("XDG_STATE_HOME", state)
+    set("MAGPIE_EXE", helper)
+    set("FAKE_TUI_RECORD", record)
+  })
+  afterAll(() => {
+    for (const [k, v] of Object.entries(saved)) v === undefined ? delete process.env[k] : (process.env[k] = v)
+    fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  const ask = (agy) => {
+    set("AGY_PATH", agy)
+    fs.rmSync(record, { force: true })
+    return handle(home, "agy-tui://local/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model: "gemini-3.1-pro-low", messages: [{ role: "user", content: "hello on the default agent" }] }),
+    })
+  }
+
+  test("no turn passes --agent or writes .agents/agents; AGENTS.md says to answer in text, and every tool is denied", async () => {
+    const res = await ask(current)
+    expect(res.status).toBe(200)
+    expect((await res.json()).choices[0].message.content).toBe("the fake's answer")
+    const r = JSON.parse(fs.readFileSync(record, "utf8"))
+    expect(r.path).toBe(current)
+    expect(r.args.some((a) => a === "--agent" || a.startsWith("--agent="))).toBe(false)
+    expect(r.files.some((f) => f.startsWith(".agents/agents"))).toBe(false)
+    expect(r.files.some((f) => f.endsWith("agent.md"))).toBe(false)
+    // what the old agent gave: text only, no tools, no customizations
+    expect(r.agentsMd).toContain("Answer in text.")
+    expect(JSON.parse(r.skills).exclude).toContain("antigravity-guide")
+    expect(r.args).toContain("--include-default-customizations=false")
+    expect(r.hook).toHaveLength(1)
+    expect(r.hook[0].decision).toBe("deny")
+    expect(r.hook[0].reason).toMatch(/^run_command is turned off in this session/)
+  }, 30_000)
+
+  test("an agy older than 1.5.19, or one that won't say its version, is refused before a turn starts", async () => {
+    for (const agy of [old, silent]) {
+      const res = await ask(agy)
+      expect(res.status).toBe(503)
+      expect((await res.json()).error.message).toMatch(/Update agy/)
+      expect(fs.existsSync(record)).toBe(false)
+    }
+  }, 30_000)
+})
+
 // The real agy (AGY_TUI_TEST_AGY) in magpie's terminal (MAGPIE_EXE, a magpie
 // with tui-helper), in an account home of a temp XDG_STATE_HOME, on an API
 // key against a fake Gemini on loopback. Every other host goes to a proxy
