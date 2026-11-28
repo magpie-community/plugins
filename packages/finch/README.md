@@ -16,7 +16,7 @@ Finch requires a known positive integer context window for every model, so `conn
 
 ## Known limits
 
-- Distributed from a local path for now, so it stays out of Magpie's automatic update of community packages.
+- Needs Finch 1.8.1 or later: older versions don't read the integration file, so they ignore it.
 - Finch's MCP format is not among Magpie's `MCPFormats`, so the Library MCP section does not apply to this agent.
 
 ## Development
