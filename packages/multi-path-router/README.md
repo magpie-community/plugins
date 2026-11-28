@@ -47,7 +47,7 @@ When a request carries an image, it is sent to this model instead. Images are fo
 
 ### `constraints.tokens_gte`
 
-`{ "threshold": 64000, "target": "..." }`, or a plain number for the threshold. When the request's estimated size reaches the threshold, it is sent to the target. The estimate is the characters of text in the system prompt, message text, and tool output (Anthropic `tool_result` content and Responses `function_call_output`, string or parts), divided by four. Images are not counted. It is a rough estimate, not a tokenizer.
+`{ "threshold": 64000, "target": "..." }`, or a plain number for the threshold. When the request's estimated size reaches the threshold, it is sent to the target. The estimate is the characters of text in the system prompt, message text, tool-call arguments, and tool output, divided by four. The system prompt means Anthropic `system`, Responses `instructions`, and Gemini `systemInstruction`. Tool-call arguments are Anthropic `tool_use.input` and Responses `function_call.arguments`; a plain-string Responses `input` counts as well. Images are not counted. It is a rough estimate, not a tokenizer.
 
 ### `schedule.offpeak_mapping` and `schedule.offpeak`
 

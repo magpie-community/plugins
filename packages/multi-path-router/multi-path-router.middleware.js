@@ -125,9 +125,25 @@ function hasImage(body) {
   return false
 }
 
+// Characters of text in any JSON value: every string leaf, so a tool
+// call's arguments count even when they arrive as a JSON object.
+function stringLeaves(v) {
+  if (typeof v === "string") return v.length
+  if (Array.isArray(v)) {
+    let n = 0
+    for (const item of v) n += stringLeaves(item)
+    return n
+  }
+  if (!v || typeof v !== "object") return 0
+  let n = 0
+  for (const key of Object.keys(v)) n += stringLeaves(v[key])
+  return n
+}
+
 // Characters of text in a message part, including Anthropic tool_result
-// content and Responses function_call_output, which hold most of an agent's
-// context once tools start running. Images are not counted.
+// content, Responses function_call_output, and tool-call arguments, which
+// hold most of an agent's context once tools start running. Images are
+// not counted.
 function textLength(content) {
   if (typeof content === "string") return content.length
   if (Array.isArray(content)) {
@@ -149,19 +165,26 @@ function textLength(content) {
   if (content.type === "tool_result" || content.type === "function_call_output") {
     n += textLength(content.output)
   }
+  // Tool-call arguments hold agent context too: Anthropic tool_use.input
+  // (usually a JSON object) and Responses function_call.arguments
+  // (usually a JSON string).
+  if (content.type === "tool_use") n += stringLeaves(content.input)
+  if (content.type === "function_call") n += stringLeaves(content.arguments)
   return n
 }
 
 function estimateTokens(body) {
   if (!body || typeof body !== "object") return 0
-  let chars = textLength(body.system)
+  // The system prompt, in each provider's shape.
+  let chars = textLength(body.system) + textLength(body.instructions) + textLength(body.systemInstruction)
 
   if (Array.isArray(body.messages)) {
     for (const m of body.messages) chars += textLength(m?.content)
   }
   if (Array.isArray(body.input)) {
-    for (const item of body.input) chars += textLength(item?.content) + textLength(item?.output)
+    for (const item of body.input) chars += textLength(item?.content) + textLength(item?.output) + stringLeaves(item?.arguments)
   }
+  if (typeof body.input === "string") chars += body.input.length
   if (Array.isArray(body.contents)) {
     for (const c of body.contents) chars += textLength(c?.parts)
   }

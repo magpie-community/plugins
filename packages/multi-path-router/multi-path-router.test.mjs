@@ -60,6 +60,35 @@ test("options.now does not freeze the schedule", () => {
   expect(at2(mon, sat)).toBe("plain")
 })
 
+// 5. The token gate counts every system prompt and tool-call arguments,
+// not just Anthropic `system` and message text.
+test("the token gate counts system prompts and tool-call arguments", () => {
+  const big = "x".repeat(400000) // 100000 tokens at the default 64000 threshold
+  const routed = (body) => {
+    const b = { model: "smart-router", ...body }
+    mod.onRequest(b, {
+      options: {
+        constraints: { tokens_gte: { threshold: 64000, target: "long" } },
+        mapping: { "smart-router": "plain" },
+      },
+      state: {},
+    })
+    return b.model
+  }
+  // a small payload stays on the plain mapping
+  expect(routed({ system: "hi", messages: [] })).toBe("plain")
+  // Responses instructions (Codex's system prompt)
+  expect(routed({ instructions: big, messages: [] })).toBe("long")
+  // Gemini systemInstruction
+  expect(routed({ systemInstruction: { parts: [{ text: big }] }, contents: [{ parts: [{ text: "hi" }] }] })).toBe("long")
+  // Anthropic tool_use.input
+  expect(routed({ messages: [{ role: "assistant", content: [{ type: "tool_use", id: "1", name: "t", input: { q: big } }] }] })).toBe("long")
+  // Responses function_call.arguments, as an input item
+  expect(routed({ input: [{ type: "function_call", call_id: "1", name: "t", arguments: big }] })).toBe("long")
+  // a plain-string Responses input
+  expect(routed({ input: big })).toBe("long")
+})
+
 test("mapping reads own string targets only", () => {
   const run = (model, mapping) => {
     const body = { model, messages: [] }
