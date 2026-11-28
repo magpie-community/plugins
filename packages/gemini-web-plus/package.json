@@ -1,0 +1,38 @@
+{
+  "name": "@magpie-community/opencode-gemini-web-plus-auth",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "files": [
+    "index.mjs",
+    "gemini.mjs",
+    "browser.mjs",
+    "openai.mjs",
+    "prompt.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "description": "Gemini web app as a model provider, plus explicit session health, fast local model validation, paid-lock errors and thinking-effort mapping",
+  "magpie": {
+    "name": "Gemini 网页版 Plus",
+    "icon": "gemini-color",
+    "maxConcurrency": 2,
+    "maxAccounts": 4,
+    "summary": {
+      "en": "Not Google's API: the Gemini web app through your own browser sign-in or as a visitor, with live per-account models, real plan/quota usage, automatic Neon/Carbon entitlement gating, fast local model validation, explicit expired-session errors, temporary chats, streaming tool calls and thinking-effort mapping. Unofficial.",
+      "zh": "不是 Google 的 API：通过插件独立浏览器登录 Gemini 网页版或以访客使用；按账号读取真实模型清单和套餐/用量，自动识别 Neon/Carbon 权益锁，本地快速校验模型名，明确区分会话失效与清单失败，临时对话不进历史，支持流式工具调用与思考档位映射。非官方。"
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/gemini-web-plus"
+  },
+  "keywords": ["magpie", "magpie-plugin", "opencode-plugin", "gemini", "gemini-web"],
+  "license": "MIT",
+  "exports": {
+    ".": "./opencode2.mjs"
+  }
+}
