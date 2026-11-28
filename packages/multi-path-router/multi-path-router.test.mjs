@@ -42,8 +42,8 @@ test("preset off-peak window in CST", () => {
 // 3. The schedule is opt-in, and a user window replaces the preset
 const at = (now, schedule) => {
   const body = { model: "smart-router", messages: [] }
-  const options = { now, schedule, mapping: { "smart-router": "plain" } }
-  mod.onRequest(body, { options, state: {} })
+  const options = { schedule, mapping: { "smart-router": "plain" } }
+  mod.onRequest(body, { now, options, state: {} })
   return body.model
 }
 
@@ -70,6 +70,26 @@ test("a user window sets its own days, hours and offset", () => {
   expect(at("2026-10-18T23:00:00Z", { offpeak: [{ start: "10:00", end: "11:00" }, { start: "00:30", end: "08:30" }], offpeak_mapping: monday })).toBe("cheap")
   // a malformed window never matches
   expect(at("2026-10-18T23:00:00Z", { offpeak: { start: "25:00", end: "08:30" }, offpeak_mapping: monday })).toBe("plain")
+})
+
+// 4. The schedule clock comes from the call context, not the options:
+// a date in options.now must never freeze the schedule.
+test("options.now does not freeze the schedule", () => {
+  const weekend = { days: [0, 6], start: "00:00", end: "00:00", tz: 8 }
+  const at2 = (ctxNow, optionsNow) => {
+    const body = { model: "smart-router", messages: [] }
+    const options = {
+      now: optionsNow,
+      schedule: { offpeak: weekend, offpeak_mapping: { "smart-router": "cheap" } },
+      mapping: { "smart-router": "plain" },
+    }
+    mod.onRequest(body, { now: ctxNow, options, state: {} })
+    return body.model
+  }
+  const sat = "2026-10-24T07:00:00Z" // Saturday 15:00 CST, inside the weekend window
+  const mon = "2026-10-19T02:00:00Z" // Monday 10:00 CST, outside it
+  expect(at2(sat, mon)).toBe("cheap")
+  expect(at2(mon, sat)).toBe("plain")
 })
 
 test("mapping reads own string targets only", () => {

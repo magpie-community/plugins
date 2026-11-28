@@ -241,8 +241,10 @@ export function onRequest(body, ctx) {
   }
 
   // 3. Schedule gate: only while the schedule itself says off-peak.
+  // The clock comes from the call context (tests pass a date there);
+  // options.now is ignored, so a user cannot freeze the schedule.
   const schedule = options.schedule
-  if (!target && schedule?.offpeak_mapping && offPeakNow(schedule, options.now || new Date())) {
+  if (!target && schedule?.offpeak_mapping && offPeakNow(schedule, ctx.now ?? new Date())) {
     target = resolveMap(original, schedule.offpeak_mapping)
   }
 

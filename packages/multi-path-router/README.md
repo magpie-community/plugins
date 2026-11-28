@@ -57,7 +57,7 @@ During an off-peak window, `offpeak_mapping` is used instead of `mapping`. It is
 - **`schedule.cst_deepseek_offpeak: true`** turns on a preset used when no `offpeak` window is given: in UTC+8, weekends all day and weekdays outside 09:00–12:00 and 14:00–18:00. It is only a preset window someone chose to configure; it does not claim to match any vendor's current pricing, and you should check your provider's prices before relying on it. `cst_deepseek_offpeak: false` turns the schedule off, whatever else is set.
 - Omitting both while setting `offpeak_mapping` keeps the older behaviour and uses the preset.
 
-The window is evaluated with `options.now` when a test passes a date, and with the current time otherwise.
+The window is evaluated against the current time. Tests pass a date through the call context instead, and a `now` value in the plugin options is ignored, so it cannot freeze the schedule.
 
 ### `keep_upstream_name`
 
