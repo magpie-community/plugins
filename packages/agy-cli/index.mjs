@@ -3531,6 +3531,7 @@ class Proc {
       const quota = turn.quotaEnding(turn.heldText)
       if (quota >= 0 && /Resets in [0-9hms]+|Your quota will reset after [0-9hms]+/i.test(turn.heldText.slice(quota))) return
       // An incomplete ending gets until the next update or the prompt response.
+      // shortcut: the fallback waits for one more ACP update only, so a quota notice split into three or more chunks ends as a bare 429 without its reset time; wait until the held text resolves if agy is seen splitting it that way
       if (allowPartial && turn.heldText && turn.heldQuota) return
       if (turn.promptInFlight || this.seeding) this.conn.notify("session/cancel", { sessionId })
       this.fail(new AgentTurnError("agy bridge: Antigravity safety pre-check was rate limited (code 429)", "rate_limit_error")).catch(() => {})
@@ -4207,6 +4208,7 @@ async function retryLogLines(file, offset) {
 async function* logLines(file, cursor) {
   try {
     const stat = await fs.promises.stat(file)
+    // shortcut: a same-inode rewrite back to exactly the old size is not noticed until the file grows; revisit if agy ever rewrites its --log-file in place mid-session
     if (stat.size === cursor.offset && stat.dev === cursor.dev && stat.ino === cursor.ino) return
     const handle = await fs.promises.open(file, "r")
     try {

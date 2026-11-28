@@ -356,7 +356,8 @@ URL、`/learn.`、`/Learn`、`` `/learn` `` 和 `/skill:learn` 在 agy 看来不
   余量，agy 的重试也都碰上了 503）时，按 `overloaded_error`（非流式为 HTTP 503）结束本轮，
   不让账号歇着，magpie 会再试或改问别处。（由 ifccod 发现并移植自他的补丁。）
 - **安全预检限流**：agy 记下初筛失败并改交复审时，插件会取消当前轮次，返回
-  `rate_limit_error`（非流式为 HTTP 429）。同一轮若也有带重置时间的额度用完提示，就返回该提示并保留重置时间，否则返回没有重置时间的 429。
+  `rate_limit_error`（非流式为 HTTP 429）。插件准备取消本轮时，如果同一轮的额度用完提示已经到齐，
+  或只差最后一段，就返回该提示并保留重置时间。其余情况返回没有重置时间的 429。
   有初筛、复审或改交时，轮次结束会在插件日志里记录账号 ID、会话 ID 和各自的次数。
 - **回复只有思考、没有正文也没有工具调用**（billion-context 报 "the turn degenerated
   again after the continuation nudge"）：模型的一次回复空了时，agy 会写一行

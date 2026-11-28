@@ -534,8 +534,9 @@ without it. Paths, URLs, `/learn.`, `/Learn`, `` `/learn` `` and
   elsewhere. Found by ifccod, and ported from their patch.
 - **Safety pre-check rate limit.** When agy logs that the initial check failed
   and it is falling back to the second review, the plugin cancels the turn and
-  returns `rate_limit_error` (HTTP 429 without streaming). If agy also reports
-  quota exhaustion with a reset time in the same turn, the plugin returns that
+  returns `rate_limit_error` (HTTP 429 without streaming). If a quota exhaustion
+  notice with a reset time has already arrived in the same turn or needs only one
+  more chunk when the plugin is about to cancel the turn, the plugin returns the
   notice with its reset time. Otherwise it returns a 429 with no reset time.
   At the end of a turn with monitor activity, the
   plugin logs the account ID, session ID, and counts for both checks and fallbacks.
