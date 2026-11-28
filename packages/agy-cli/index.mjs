@@ -4220,6 +4220,7 @@ async function* logLines(file, cursor) {
         const buffer = Buffer.allocUnsafe(Math.min(size - start, 64 * 1024))
         const { bytesRead } = await handle.read(buffer, 0, buffer.length, start)
         const bytes = buffer.subarray(0, bytesRead)
+        // shortcut: a same-inode rewrite that regrows past the old offset within one poll and repeats the same 64 bytes there is read as a continuation, so that turn is not stopped early (it behaves as before this check); revisit if agy ever rewrites its --log-file in place mid-session
         if (overlap && !bytes.subarray(0, overlap).equals(cursor.tail)) {
           Object.assign(cursor, { offset: 0, partial: [], tail: Buffer.alloc(0), discard: false })
           overlap = 0
