@@ -532,6 +532,11 @@ without it. Paths, URLs, `/learn.`, `/Learn`, `` `/learn` `` and
   same 503) ends the turn as `overloaded_error` (HTTP 503 without
   streaming), so the account is not rested and magpie tries again or
   elsewhere. Found by ifccod, and ported from their patch.
+- **Safety pre-check rate limit.** When agy logs that the initial check failed
+  and it is falling back to the second review, the plugin cancels the turn and
+  returns `rate_limit_error` (HTTP 429 without streaming). Magpie handles it as
+  a 429 with no reset time. At the end of a turn with monitor activity, the
+  plugin logs the account ID, session ID, and counts for both checks and fallbacks.
 - **A reply with only thinking, no text and no tool call** (billion-context's
   "the turn degenerated again after the continuation nudge"): when one of the
   model's replies comes back empty, agy writes "⚠ Model produced invalid

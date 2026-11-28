@@ -1908,6 +1908,97 @@ test("a 429 retry logged before the prompt, or a retry of another error, doesn't
   })
 })
 
+test("agy safety pre-check fallback cancels the turn with a bare rate limit", async () => {
+  for (const stream of [false, true]) {
+    const stderr = captureStderr()
+    try {
+      await withKit({ env: { AGY_BRIDGE_CAPACITY_POLL_MS: "50" } }, async (kit) => {
+        let cancelled = false
+        kit.defaultPrompt = async (agent) => {
+          await agent.text("Looking. ")
+          const log = agyLogOf(kit)
+          fs.appendFileSync(log, "I1125 13:27:37.072566 6120 monitor.go:316] Monitor severe_internal_risks_agy: parent sir_flash_")
+          await sleep(150)
+          fs.appendFileSync(log, "lite failed, running it anyway\n")
+          let giveUp
+          try {
+            await Promise.race([agent.waitCancel().then(() => { cancelled = true }),
+              new Promise((resolve) => { giveUp = setTimeout(resolve, 1_500) })])
+          } finally {
+            clearTimeout(giveUp)
+          }
+          return { stopReason: "end_turn" }
+        }
+        const response = await kit.request(baseBody({ messages: [{ role: "user", content: "hello" }], stream }))
+        let error
+        if (stream) {
+          const parsed = await readSse(response)
+          assert.equal(replyText(parsed), "Looking. ")
+          error = parsed.error
+        } else {
+          assert.equal(response.status, 429)
+          assert.equal(response.headers.get("retry-after"), null)
+          assert.equal(response.headers.get("x-should-retry"), null)
+          error = (await response.json()).error
+        }
+        assert.deepEqual(error, {
+          type: "rate_limit_error", message: "agy bridge: Antigravity safety pre-check was rate limited (code 429)",
+        })
+        const turn = kit.turns[0]
+        await turn.settled
+        assert.equal(cancelled, true)
+        assert.ok(kit.acpLog.some(({ method, params }) =>
+          method === "session/cancel" && params.sessionId === turn.proc.sessionId))
+        const rows = stderr.lines.filter(({ action }) => action === "safety_monitors")
+        assert.deepEqual(rows.map(({ fallbacks }) => fallbacks), [1])
+      })
+    } finally {
+      stderr.restore()
+    }
+  }
+})
+
+test("agy safety monitor journal counts Calling LLM rows once per turn", async () => {
+  const stderr = captureStderr()
+  try {
+    await withKit({}, async (kit) => {
+      kit.defaultPrompt = async (agent) => {
+        const lite = "LLM Monitor sir_flash_lite: Calling LLM (model: MODEL_TIER_FLASH_LITE)\n"
+        const severe = "LLM Monitor severe_internal_risks_agy: Calling LLM (model: gemini-4-hydrogen-sonar)\n"
+        if (agent.index === 0) {
+          fs.appendFileSync(agyLogOf(kit), `I1125 13:27:37.072566 6120 monitor.go:316] ${lite}` +
+            "diagnostic " + "a".repeat(300_000) + "\n" + lite + severe +
+            "LLM Monitor sir_flash_lite: Evaluation complete. Triggered: true\n" +
+            "Monitor severe_internal_risks_agy SKIPPED\n" + `diagnostic quotes ${severe}`)
+        } else if (agent.index === 1) {
+          fs.appendFileSync(agyLogOf(kit), severe)
+        }
+        await agent.text("answer")
+        return { stopReason: "end_turn" }
+      }
+      const messages = [{ role: "user", content: "hello" }]
+      for (let index = 0; index < 3; index++) {
+        const parsed = await readSse(await kit.request(baseBody({ messages })))
+        assert.equal(parsed.error, null)
+        assert.equal(parsed.stopReason, "end_turn")
+        assert.equal(replyText(parsed), "answer")
+        await kit.turns[index].settled
+        if (index === 0) fs.appendFileSync(agyLogOf(kit), "parent sir_flash_lite failed, running it anyway\n")
+        messages.push({ role: "assistant", content: "answer" }, { role: "user", content: `again ${index}` })
+      }
+      const ids = kit.acpLog.filter(({ method }) => method === "session/prompt").map(({ params }) => params.sessionId)
+      assert.equal(new Set(ids).size, 1)
+      const rows = stderr.lines.filter(({ action }) => action === "safety_monitors")
+      assert.deepEqual(rows.map(({ account_id, session_id, sir_flash_lite_calls, severe_internal_risks_agy_calls, fallbacks }) =>
+        [account_id, session_id, sir_flash_lite_calls, severe_internal_risks_agy_calls, fallbacks]), [
+        ["agy", ids[0], 2, 1, 0], ["agy", ids[0], 0, 1, 0],
+      ])
+    })
+  } finally {
+    stderr.restore()
+  }
+})
+
 // ---------------------------------------------------------------- one opening, several models at once
 
 // magpie's "Test models" sends every model the same smallest request, four at a

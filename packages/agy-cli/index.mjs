@@ -3246,8 +3246,10 @@ class Proc {
   }
 
   async #runTurn(turn, content, model, selection, seeds = []) {
+    let logWatch
     try {
       turn.arm()
+      logWatch = this.#watchTurnLog(turn, await fileSize(this.logPath))
       if (model) await this.#setModel(model, selection)
       if (seeds.length) {
         let seeded = false
@@ -3256,7 +3258,9 @@ class Proc {
         } finally {
           // a session holding part of the history is never continued
           if (!seeded) this.historyInvalid = true
+          await logWatch.flush()
         }
+        if (turn.done) return
         if (!seeded) {
           turn.complete({ stopReason: "cancelled" })
           return
@@ -3276,6 +3280,8 @@ class Proc {
       let lateCalls = null
       for (;;) {
         turn.logOffset = await fileSize(this.logPath)
+        if (turn.promptCount) await logWatch.flush()
+        if (turn.done) return
         // A cancel that arrived before the prompt would be ignored by agy.
         if (turn.cancelRequested) {
           if (this.hasSentFirstTurn) this.unsentPrompt = promptParts
@@ -3296,23 +3302,23 @@ class Proc {
         turn.promptInFlight = true
         this.sessionPrompts++
         if (turn.promptSentAt == null) turn.promptSentAt = Date.now()
-        let result
-        const retryWatch = this.#watchRetries(turn)
+        let result, respondedAt
         try {
           result = await this.conn.request("session/prompt", {
             sessionId: this.sessionId,
             prompt: promptParts.length ? promptParts : [{ type: "text", text: "" }],
           })
+          respondedAt = Date.now()
         } finally {
           turn.promptInFlight = false
-          clearInterval(retryWatch)
+          await logWatch.flush()
         }
+        if (turn.done) return
         if (promptNumber === 1) {
           // how long agy took to answer, beside the session row's start-up steps
-          const now = Date.now()
           logSessionEvent(this, this.sessionReason ?? null, {
             ttft_ms: turn.firstOutputAt != null ? turn.firstOutputAt - turn.promptSentAt : null,
-            prompt_ms: now - turn.promptSentAt,
+            prompt_ms: respondedAt - turn.promptSentAt,
           }, "prompt")
         }
         usage = turn.recordPromptUsage(promptNumber, result?.usage)
@@ -3376,6 +3382,7 @@ class Proc {
       await this.stop().catch(() => {})
     } finally {
       clearTimeout(turn.timer)
+      if (logWatch) await logWatch.close()
       this.lastUsed = Date.now()
       turn.settle()
       if (turn.cancelRequested) this.finalizeTurn(turn)
@@ -3472,29 +3479,60 @@ class Proc {
   // failed (lanmao on linux.do, herryhengAI on X, 11-22). The retry of a "no
   // capacity" 503 (noCapacity) ends the turn only while nothing has reached
   // the client, so a reply is never cut off for it.
-  #watchRetries(turn) {
-    let reading = false
-    let from = turn.logOffset
-    const quiet = () => !turn.done && turn.firstOutputAt == null && !turn.calls.length
-    const timer = setInterval(async () => {
-      if (reading || turn.done) return
-      reading = true
-      try {
-        const read = await logLines(this.logPath, from)
-        from = read.next
-        const details = agentErrorsIn(read.text)
-        const refused = details.find((detail) => refused429(detail))
-        if (refused) this.refuseTurn(turn, refused)
-        else {
-          const busy = details.findLast((detail) => noCapacity(detail))
-          if (busy && quiet()) this.capacityTurn(turn, busy)
+  #watchTurnLog(turn, offset) {
+    const cursor = { offset, partial: [] }
+    const counts = { sir_flash_lite_calls: 0, severe_internal_risks_agy_calls: 0, fallbacks: 0 }
+    const { sessionId, convKey, sessionReason } = this
+    let reading
+    const scan = async () => {
+      const prompt = turn.promptInFlight ? this.sessionPrompts : null
+      let fallback = false
+      let refused, busy
+      for await (const text of logLines(this.logPath, cursor)) {
+        for (const line of text.split("\n")) {
+          const message = line.replace(/^[IWEF]\d{4} [^\]\n]+\] /, "")
+          const call = /^LLM Monitor (sir_flash_lite|severe_internal_risks_agy): Calling LLM(?:\s|$)/.exec(message)
+          if (call) counts[`${call[1]}_calls`]++
+          if (/(?:^|: )parent sir_flash_lite failed(?:, running it anyway)?\s*$/.test(message)) {
+            counts.fallbacks++
+            fallback = true
+          }
         }
-      } finally {
-        reading = false
+        if (prompt !== null) {
+          const details = agentErrorsIn(text)
+          refused ||= details.find(refused429)
+          busy = details.findLast(noCapacity) || busy
+        }
       }
+      if (this.turn !== turn || turn.done || turn.cancelRequested) return
+      if (fallback) {
+        if (turn.promptInFlight || this.seeding) this.conn.notify("session/cancel", { sessionId })
+        this.fail(new AgentTurnError("agy bridge: Antigravity safety pre-check was rate limited (code 429)", "rate_limit_error")).catch(() => {})
+      } else if (turn.promptInFlight && this.sessionPrompts === prompt) {
+        if (refused) this.refuseTurn(turn, refused)
+        else if (busy && turn.firstOutputAt == null && !turn.calls.length) this.capacityTurn(turn, busy)
+      }
+    }
+    const timer = setInterval(() => {
+      if (!reading && !turn.done) reading = scan().finally(() => { reading = null })
     }, CAPACITY_POLL_MS)
     timer.unref?.()
-    return timer
+    return {
+      async flush() {
+        await reading
+        reading = scan().finally(() => { reading = null })
+        await reading
+      },
+      close: async () => {
+        clearInterval(timer)
+        if (reading) await reading
+        if (Object.values(counts).some(Boolean)) {
+          logSessionEvent({ convKey }, sessionReason ?? null, {
+            account_id: this.home ? path.basename(this.home) : "agy", session_id: sessionId, ...counts,
+          }, "safety_monitors")
+        }
+      },
+    }
   }
 
   capacityTurn(turn, detail) {
@@ -4066,26 +4104,30 @@ async function logTail(file, offset) {
   }
 }
 
-// The whole lines agy logged from offset (its last LOG_TAIL_BYTES at most),
-// and the offset after them: a line still being written is read next time.
-async function logLines(file, offset) {
+// Read each new byte once, carrying an unfinished line into the next read.
+async function* logLines(file, cursor) {
   try {
-    if ((await fs.promises.stat(file)).size <= offset) return { text: "", next: offset }
+    if ((await fs.promises.stat(file)).size <= cursor.offset) return
     const handle = await fs.promises.open(file, "r")
     try {
-      const size = (await handle.stat()).size
-      const start = Math.max(offset, size - LOG_TAIL_BYTES)
-      const buffer = Buffer.alloc(Math.max(0, size - start))
-      await handle.read(buffer, 0, buffer.length, start)
-      const last = buffer.lastIndexOf(0x0a)
-      if (last < 0) return { text: "", next: offset }
-      return { text: buffer.subarray(0, last + 1).toString("utf8"), next: start + last + 1 }
+      const end = (await handle.stat()).size - 1
+      if (end < cursor.offset) return
+      for await (const chunk of handle.createReadStream({ start: cursor.offset, end, autoClose: false })) {
+        cursor.offset += chunk.length
+        const last = chunk.lastIndexOf(0x0a)
+        if (last < 0) {
+          cursor.partial.push(chunk)
+          continue
+        }
+        const lines = chunk.subarray(0, last + 1)
+        const text = (cursor.partial.length ? Buffer.concat([...cursor.partial, lines]) : lines).toString("utf8")
+        cursor.partial = last + 1 < chunk.length ? [chunk.subarray(last + 1)] : []
+        yield text
+      }
     } finally {
       await handle.close()
     }
-  } catch {
-    return { text: "", next: offset }
-  }
+  } catch {}
 }
 
 // The upstream errors in text, agy's log, in the order agy logged them
@@ -5055,16 +5097,17 @@ function logBridgeEvent(proc, turn, action, reason, meta = {}, extra = {}) {
   try { process.stderr.write("[agy-bridge] " + JSON.stringify(row) + "\n") } catch {}
 }
 
-// One row per new agy session, on a budget of its own so it never crowds out
-// the tool-state rows above.
+// Session diagnostics have their own budget. Safety monitor counts are per turn.
 let sessionWindowStart = 0
 let sessionWindowCount = 0
 
 function logSessionEvent(proc, reason, extra, action = "session_new") {
   if (process.env.AGY_BRIDGE_EVENTS === "0") return
   const now = Date.now()
-  if (now - sessionWindowStart >= EVENT_WINDOW_MS) { sessionWindowStart = now; sessionWindowCount = 0 }
-  if (sessionWindowCount++ >= EVENT_MAX_PER_WINDOW) return
+  if (action !== "safety_monitors") {
+    if (now - sessionWindowStart >= EVENT_WINDOW_MS) { sessionWindowStart = now; sessionWindowCount = 0 }
+    if (sessionWindowCount++ >= EVENT_MAX_PER_WINDOW) return
+  }
   const row = { event: "agy_bridge_session", host_epoch: HOST_EPOCH, ts: now,
     conv: proc?.convKey ? digest(proc.convKey).slice(0, 12) : null, action, reason, ...extra }
   try { process.stderr.write("[agy-bridge] " + JSON.stringify(row) + "\n") } catch {}

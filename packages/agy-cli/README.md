@@ -355,6 +355,9 @@ URL、`/learn.`、`/Learn`、`` `/learn` `` 和 `/skill:learn` 在 agy 看来不
   结尾是 "⚠ Our servers are experiencing high traffic right now …"（Google 这个模型暂时没有
   余量，agy 的重试也都碰上了 503）时，按 `overloaded_error`（非流式为 HTTP 503）结束本轮，
   不让账号歇着，magpie 会再试或改问别处。（由 ifccod 发现并移植自他的补丁。）
+- **安全预检限流**：agy 记下初筛失败并改交复审时，插件会取消当前轮次，返回
+  `rate_limit_error`（非流式为 HTTP 429），让 magpie 按没有重置时间的 429 处理。
+  有初筛、复审或改交时，轮次结束会在插件日志里记录账号 ID、会话 ID 和各自的次数。
 - **回复只有思考、没有正文也没有工具调用**（billion-context 报 "the turn degenerated
   again after the continuation nudge"）：模型的一次回复空了时，agy 会写一行
   "⚠ Model produced invalid output." 并重试；重试也空时，agy 以正常结束收尾。插件不把这样
