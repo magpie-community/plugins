@@ -146,6 +146,18 @@ const SITES = {
       status: { path: "/trae/api/v2/ug/checkin_credits/status" },
       claim: { path: "/trae/api/v2/ug/checkin_credits/claim" },
     },
+    // the account's plan, worked out as Trae CN's own site works it out
+    // (its userPayIdentity) from the credits page's packs: each pack that
+    // isn't hidden and whose product_type is a plan's, the highest plan
+    // first, then the latest to start; none is Free. Packs bought on top of
+    // a plan (Package, ProPlusPack, PayGo, PromoCode, SoloInvite: 2, 5, 7,
+    // 3, 9) say nothing of it. Each pair is [product_type, identity], the
+    // identity being what a model list's access.data.identity_list names
+    // (Free 0, Pro 1, Pro+ 2, Ultra 3, Trial 4, Lite 5, Express 100).
+    // Read off trae.cn's own bundle (2026-11-29), not a client of Trae
+    // Global's, whose billing is another page: Global has no table, so its
+    // accounts' plans are unknown and their lists are served whole.
+    plans: [[100, 100], [6, 3], [4, 2], [1, 1], [8, 5], [0, 0]],
     // where usage is asked, and which page it is (CN: credits)
     usage: {
       kind: "credits",
@@ -441,6 +453,9 @@ const DAY = 24 * 3600 * 1000
 // reads on every attempt would otherwise pay two 20s timeouts on each turn —
 // the branch costs the chat itself nothing to answer from.
 const REREAD_MS = 5 * 60 * 1000
+// how long a model Trae turned away for the account's plan stays out of
+// that account's list
+const PLAN_REFUSED_MS = 6 * 60 * 60 * 1000
 
 // a reply limit of 0 is one Trae doesn't say: magpie then takes models.dev's
 // for the model (magpie's catalog), where a made-up 32K told agents a far
@@ -3876,6 +3891,58 @@ const planOfText = (text) => {
 // function may give it for a model it doesn't serve.
 const keptRefusal = (why, next) => (why?.plan != null && next.plan == null ? why : next)
 
+// PLAN_NAMES are the identities as Trae's site names the plans
+const PLAN_NAMES = { 0: "Free", 1: "Pro", 2: "Pro+", 3: "Ultra", 4: "Trial", 5: "Lite", 100: "Express" }
+const planName = (id) => PLAN_NAMES[id] ?? `plan ${id}`
+// the plans from the least to the most, as a refusal lists them
+const PLAN_ORDER = [0, 4, 5, 1, 2, 3, 100]
+// how many of the plan's models a refusal names
+const PLAN_HAS_SHOWN = 6
+
+// identityOf is the account's plan as a model list's identity_list names
+// it, from the credits page's answer (ide_user_ent_usage) and the realm's
+// table (site.plans), as Trae CN's site works it out. null when either is
+// missing: an answer with no pack list is not read as Free.
+function identityOf(v, plans) {
+  const packs = v?.user_entitlement_pack_list ?? v?.data?.user_entitlement_pack_list
+  if (!Array.isArray(plans) || !plans.length || !Array.isArray(packs)) return null
+  const rank = (p) => {
+    const i = plans.findIndex(([type]) => type === Number(p?.entitlement_base_info?.product_type))
+    return i < 0 ? Infinity : i
+  }
+  const start = (p) => Number(p?.entitlement_base_info?.start_time) || 0
+  const held = packs.filter((p) => p && !p.is_hide && rank(p) < Infinity).sort((x, y) => rank(x) - rank(y) || start(y) - start(x))
+  if (held.length) return plans[rank(held[0])][1]
+  return plans.find(([type]) => type === 0)?.[1] ?? null
+}
+
+// identitiesOf is who a list's entry says may use its model: the
+// identities its display_contact_config's access.data.identity_list names
+// (Trae's IDE greys the model out for any other). null when it names none.
+function identitiesOf(m) {
+  let cfg = m?.display_contact_config
+  if (typeof cfg === "string") {
+    try {
+      cfg = JSON.parse(cfg)
+    } catch {
+      return null
+    }
+  }
+  const l = cfg?.access?.data?.identity_list
+  if (!Array.isArray(l)) return null
+  const ids = l.map(Number).filter(Number.isFinite)
+  return ids.length ? ids : null
+}
+
+// onPlan is whether the account's plan may use the entry's model: yes when
+// the plan is unknown, the entry names no identities, or it is the
+// enterprise's own model, which its seats are given whatever their plan
+const onPlan = (m, identity) => {
+  if (identity == null || enterpriseModel(m)) return true
+  const l = identitiesOf(m)
+  return !l || l.includes(identity)
+}
+
 // ---- the model lists ------------------------------------------------------------
 
 // chatModel: an entry of a function's list that is a model to chat with.
@@ -4404,6 +4471,47 @@ const makePlugin = (site) => async ({ client }) => {
     return { models: rec.done, expired: rec.expired }
   }
 
+  // each account's plan (identityOf), read from the credits page once per
+  // REREAD_MS beside its list: {at, p}. A read that fails leaves the plan
+  // unknown (null), which holds nothing back. An enterprise seat's models
+  // are its tenant's, so its plan isn't read.
+  const planAt = new Map()
+  const accountPlan = (a) => {
+    if (!site.plans || isEnterprise(a, site)) return Promise.resolve(null)
+    const who = a.uid || a.name || String(site.id)
+    const was = planAt.get(who)
+    if (was && Date.now() - was.at < REREAD_MS) return was.p
+    const p = (async () => {
+      try {
+        const r = await post(a, site.usage.host(site, a) + site.usage.path, site.usage.body)
+        const e = errorOf(r.v)
+        if (r.status !== 200 || (e.code && String(e.code) !== "0")) return null
+        return identityOf(r.v, site.plans)
+      } catch {
+        return null
+      }
+    })()
+    planAt.set(who, { at: Date.now(), p })
+    return p
+  }
+  // the models Trae turned away for each account's plan (1005 with a plan),
+  // by id as asked, with the plan the account was then read as and when:
+  // the account's list leaves them out, as the plan's identities would,
+  // for a list whose identities don't say so (plugins#1501: glm-5.4 listed,
+  // and refused). Forgotten after PLAN_REFUSED_MS, or once the account's
+  // plan reads otherwise.
+  const planRefused = new Map()
+  const refusedOnPlan = (who, id, identity) => {
+    const by = planRefused.get(who)
+    const r = by?.get(id)
+    if (!r) return false
+    if (Date.now() - r.at >= PLAN_REFUSED_MS || r.identity !== identity) {
+      by.delete(id)
+      return false
+    }
+    return true
+  }
+
   // the enterprise seats whose console turned a chat away (4245) in this
   // run, by account: the mark is kept with the sign-in too, and this holds
   // it when that save fails
@@ -4435,6 +4543,20 @@ const makePlugin = (site) => async ({ client }) => {
     let out = `${kind} ${id} asked through ${fns.join(", ")} on ${host.replace(/^https?:\/\//, "")}`
     if (!listed && liveEntry.size) out += `; this account's model list doesn't have ${id}, so Trae may not serve it under that id`
     else if (!enterpriseModel(entry) && twins.has(id)) out += `; this account's enterprise has a model of its own named ${id}, listed as ${twins.get(id)}`
+    return out
+  }
+
+  // planSays is what a plan's refusal of id adds: the account's plan, the
+  // plans the model's entry names, and the models this plan does have, as
+  // far as each is known. Worded so magpie reads it as the model's refusal
+  // (no quota or credit words): only that model rests on this account.
+  const planSays = (who, id, entry, identity) => {
+    let out = identity != null ? ` (${planName(identity)})` : ""
+    const on = identitiesOf(entry)
+    if (on) out += `; Trae offers ${id} on ${[...new Set(on)].sort((x, y) => PLAN_ORDER.indexOf(x) - PLAN_ORDER.indexOf(y)).map(planName).join(", ")}`
+    if (identity == null) return out
+    const has = [...liveEntry].filter(([k, m]) => k !== id && !enterpriseModel(m) && onPlan(m, identity) && !refusedOnPlan(who, k, identity)).map(([k]) => k)
+    if (has.length) out += `; this plan has ${has.slice(0, PLAN_HAS_SHOWN).join(", ")}${has.length > PLAN_HAS_SHOWN ? ` and ${has.length - PLAN_HAS_SHOWN} more` : ""}`
     return out
   }
 
@@ -5008,13 +5130,21 @@ const makePlugin = (site) => async ({ client }) => {
       async models(provider, { auth }) {
         if (auth?.type !== "oauth" || !auth.access) return provider.models
         try {
-          const { models: ms, expired } = await readList(await fresh(async () => auth), { strict: true })
+          const a = await fresh(async () => auth)
+          const [{ models: all, expired }, identity] = await Promise.all([readList(a, { strict: true }), accountPlan(a)])
           // a lapse must reach the host here, so the account is marked: a
           // request path deliberately lets it pass instead. A fresh instance:
           // the recorded one already served as a rejection inside the read, and
           // re-throwing that same object carries its unhandled state with it
           if (expired) throw new Expired(expired.message)
-          if (!ms.length) return provider.models
+          if (!all.length) return provider.models
+          // the models this account's plan has: Trae's list names every
+          // model to every account, and its IDE greys out those whose
+          // identities leave the plan out — asked anyway, Trae answers 1005
+          // (yetone/magpie: Kimi-K3.1-Pro on a Lite account, plan 5). One
+          // Trae turned away for this plan stays out too, its Max with it.
+          const who = a.uid || a.name || String(site.id)
+          const ms = all.filter((m) => onPlan(m, identity) && !refusedOnPlan(who, idOf(m), identity))
           const ids = new Set(ms.map(idOf))
           return Object.fromEntries(ms.flatMap((m) => {
             const id = idOf(m)
@@ -5025,7 +5155,7 @@ const makePlugin = (site) => async ({ client }) => {
             // served, not refused — but only where that was measured
             // (yetone/magpie#5809)
             if (max && WIDENED[site.id]?.has(id.toLowerCase())) own.limit = { ...own.limit, context: Math.max(own.limit.context, max.window) }
-            if (!max || ids.has(id + MAX)) return [[id, own]]
+            if (!max || ids.has(id + MAX) || refusedOnPlan(who, id + MAX, identity)) return [[id, own]]
             // its Max, a model of its own: the window and output Max mode gives
             const was = provider.models?.[id + MAX] ?? {}
             return [[id, own], [id + MAX, { ...own, ...was, id: id + MAX, name: own.name + " (Max)", limit: { context: max.window, output: max.most || own.limit.output }, api: { ...own.api, id: id + MAX } }]]
@@ -5260,7 +5390,17 @@ const makePlugin = (site) => async ({ client }) => {
               await save(toAuth(a, site))
               readAt.delete(who)
             }
-            if (why?.plan != null && last.status !== 401) last = errorResponse(403, `${site.realm}: the model is not available to this account's plan (code ${why.code}, plan ${why.plan}); ${await askedOf(a, base, entry, [...new Set(tried)], why.host)}`)
+            if (why?.plan != null && last.status !== 401) {
+              // the model this plan doesn't have: kept out of this account's
+              // list from now on, and the answer says which plans have it
+              // and which models this one does
+              const identity = await accountPlan(a)
+              const owner = a.uid || a.name || String(site.id)
+              const by = planRefused.get(owner) ?? new Map()
+              by.set(String(req.model), { at: Date.now(), identity })
+              planRefused.set(owner, by)
+              last = errorResponse(403, `${site.realm}: the model ${req.model} is not available to this account's plan${planSays(owner, base, entry, identity)} (code ${why.code}, plan ${why.plan}); ${await askedOf(a, base, entry, [...new Set(tried)], why.host)}`)
+            }
             else if (why && last.status !== 401 && last.status !== 429) last = failure(site, why.status, why.code, why.message, await askedOf(a, base, entry, [...new Set(tried)], why.host))
             if (!last.headers.has("X-Magpie-Sign-In")) last.headers.set("X-Magpie-Sign-In", signIn)
             return last
@@ -5279,4 +5419,4 @@ const makePlugin = (site) => async ({ client }) => {
 export const TraeCNAuthPlugin = makePlugin(SITES["trae-cn"])
 export const TraeGlobalAuthPlugin = makePlugin(SITES["trae-global"])
 
-export const _internal = { chatModel, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, dollarUsageOf, seatPoolOf, seatSpentOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, twinId }
+export const _internal = { chatModel, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, dollarUsageOf, seatPoolOf, seatSpentOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, twinId, identityOf, identitiesOf }
