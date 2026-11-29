@@ -1320,9 +1320,16 @@ test("a read longer than magpie waits says agy is still reading, and the next ca
   assert.equal(next.signIn, "kept")
   assert.equal(next.windows.length, 1)
   assert.equal(await runs(), 1, "the late answer is taken, agy isn't run again")
-  // taken once: the call after it reads again
+  // taken once: the call after it reads again. That run has the same
+  // waitMs (300ms) as the rest, which a loaded machine can spend before it
+  // ends (#1622): then the call after it takes the answer.
   f.env.TEST_MODE = ""
-  const again = await read()
+  const ran = new Promise(r => { settled = r })
+  let again = await read()
+  if (again.error === STILL_READING) {
+    await ran
+    again = await read()
+  }
   assert.equal(again.windows.length, 1)
   assert.equal(await runs(), 2)
   await f.assertClean()
