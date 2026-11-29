@@ -206,12 +206,16 @@ export function modelsForAccount(
 export interface AccountsInput extends ModelsInput {
   /** 归一后的额度条目（key 卡 viaKey=true、provider 已归一为 <p>） */
   quotas: QuotaEntry[];
+  /** 网关 /v1/magpie/accounts 列出的该供应商的订阅账号名（user）。额度卡只有厂商报额度的账号才有，
+   * ChatGPT API（chatgpt-api）这类读不到额度的订阅没有卡，只能从这里来；缺省 = 没有 */
+  logins?: string[];
 }
 
 /**
  * 供应商 P 的账号列表与「自动选账号」的可选模型：
  * - key 账号来自 providers.json 的启用 key（指纹去重），id = 指纹，label = key 名（无名用指纹）；
  * - 订阅账号来自额度卡（provider === P 且非 key 卡）的 user，去重，id = label = user；
+ *   网关账号列表里有、却没有额度卡的订阅账号（chatgpt-api：OpenAI 不报它的额度）也列出，没有窗口；
  * - 所有窗口剔除 unlimited 占位；模型列表与自动模型按三层规则现算。
  */
 export function accountsOf(
@@ -243,6 +247,19 @@ export function accountsOf(
       kind: "login",
       windows: windowsForAccount(provider, q.account, input.quotas, input.keyDir) ?? [],
       ...pickModels(provider, q.account, input),
+    });
+  }
+  // 没有额度卡的订阅账号：同名（不分大小写）已有卡的不重复；没有窗口，只能用定时/间隔触发
+  const carded = new Set([...seenUsers].map((u) => u.toLowerCase()));
+  for (const user of input.logins ?? []) {
+    if (!user || carded.has(user.toLowerCase())) continue;
+    carded.add(user.toLowerCase());
+    accounts.push({
+      id: user,
+      label: user,
+      kind: "login",
+      windows: [],
+      ...pickModels(provider, user, input),
     });
   }
   accounts.sort(byId);
