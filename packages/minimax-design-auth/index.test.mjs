@@ -1840,7 +1840,7 @@ describe("native image & video models + canonical naming", () => {
     )
     assert.equal(rReq.status, 200)
     const ttsSubs = sent.filter((s) => s.url.endsWith("/api/v2/audio/tts"))
-    assert.equal(ttsSubs[ttsSubs.length - 1].body.voice_id, "Young_Female")
+    assert.equal(ttsSubs[ttsSubs.length - 1].body.voice_id, "Lively_Girl")
     assert.equal(ttsSubs[ttsSubs.length - 1].body.text, "Via Request")
 
     await loaded.fetch(`${base}/audio/speech`, {
@@ -1848,7 +1848,7 @@ describe("native image & video models + canonical naming", () => {
       body: JSON.stringify({ model: "speech-2.8-hd", input: "Deep", voice: "onyx" }),
     })
     const ttsSubs2 = sent.filter((s) => s.url.endsWith("/api/v2/audio/tts"))
-    assert.equal(ttsSubs2[ttsSubs2.length - 1].body.voice_id, "Deep_Male")
+    assert.equal(ttsSubs2[ttsSubs2.length - 1].body.voice_id, "Deep_Voice_Man")
 
     // 2. SeedAudio 1.0 with instructions, speed/volume multipliers, opus format -> 48000Hz + audio reference upload
     const r2 = await loaded.fetch(`${base}/audio/speech`, {
@@ -1916,6 +1916,7 @@ describe("native image & video models + canonical naming", () => {
     const mp4Bytes = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32])
     const wavBytes = Buffer.from([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45])
     const oggBytes = Buffer.from([0x4f, 0x67, 0x67, 0x53, 0x00, 0x02, 0x00, 0x00])
+    const aacBytes = Buffer.from([0xff, 0xf1, 0x50, 0x80, 0x00, 0x1f, 0xfc])
     const sent = []
     const uploadedMimes = []
 
@@ -1966,11 +1967,12 @@ describe("native image & video models + canonical naming", () => {
       }
     }
 
-    // 1. Raw multipart Buffer uploads for webm, flac, mp4, wav, ogg, mp3 (regression for Bun's video/webm, audio/x-flac, video/mp4 guessing)
+    // 1. Raw multipart Buffer uploads for webm, flac, mp4, aac, wav, ogg, mp3 (regression for Bun's video/webm, audio/x-flac, video/mp4, audio/x-aac guessing)
     for (const [filename, partCt, bytes, expectedMime] of [
       ["recording.webm", "audio/webm", webmBytes, "audio/webm"],
       ["a.flac", "audio/flac", flacBytes, "audio/flac"],
       ["a.mp4", "audio/mp4", mp4Bytes, "audio/mp4"],
+      ["a.aac", "audio/aac", aacBytes, "audio/aac"],
       ["a.wav", "audio/wav", wavBytes, "audio/wav"],
       ["a.ogg", "audio/ogg", oggBytes, "audio/ogg"],
       ["clip.mp3", "application/octet-stream", mp3Bytes, "audio/mpeg"],

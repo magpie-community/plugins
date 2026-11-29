@@ -67,21 +67,22 @@ const SEEDAUDIO_FORMATS = {
   ogg_opus: { format: "ogg_opus", contentType: "audio/ogg" },
 }
 const DEFAULT_TTS_VOICE = "Friendly_Person"
-// Map standard OpenAI TTS voice names to MiniMax Design's verified system voices
-// so OpenAI SDKs and magpie chat read-aloud get distinct matching voices instead
-// of sending unrecognized OpenAI voice names upstream.
+// Map standard OpenAI TTS voice names to MiniMax's official public system voices
+// (live-verified on MiniMax Design's /api/v2/audio/tts; each produces distinct audio)
+// so OpenAI SDKs and magpie chat read-aloud get matching voices instead of failing
+// or falling back.
 const OPENAI_VOICE_MAP = {
   alloy: "Friendly_Person",
-  ash: "Deep_Male",
+  ash: "Deep_Voice_Man",
   ballad: "Friendly_Person",
-  coral: "Professional_Female",
-  echo: "Energetic_Male",
+  coral: "Wise_Woman",
+  echo: "Casual_Guy",
   fable: "Friendly_Person",
-  nova: "Young_Female",
-  onyx: "Deep_Male",
+  nova: "Lively_Girl",
+  onyx: "Deep_Voice_Man",
   sage: "Calm_Woman",
   shimmer: "Calm_Woman",
-  verse: "Energetic_Male",
+  verse: "Casual_Guy",
 }
 
 const GPT_IMAGE_2_SIZE_MAP = {
@@ -681,6 +682,7 @@ function normalizeAudioMime(value) {
   const aliases = {
     "video/webm": "audio/webm",
     "video/mp4": "audio/mp4",
+    "audio/x-aac": "audio/aac",
     "audio/x-flac": "audio/flac",
     "audio/x-wav": "audio/wav",
     "audio/x-m4a": "audio/mp4",
