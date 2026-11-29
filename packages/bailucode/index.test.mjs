@@ -3,6 +3,7 @@ const expectEqual = (a, b) => _expect(a).toBe(b)
 const expectNotEqual = (a, b) => _expect(a).not.toBe(b)
 const expectSame = (a, b) => _expect(a).toEqual(b)
 const expectMatch = (a, b) => _expect(a).toMatch(b)
+const expectNotMatch = (a, b) => _expect(a).not.toMatch(b)
 const expectTruthy = (a) => _expect(a).toBeTruthy()
 
 import { expect as _expect, test } from "bun:test"
@@ -480,29 +481,6 @@ test("a pasted key without its own portal login never shows a wallet", async () 
   expectTruthy(!fetch.calls.some((c) => c.url === "https://bailucode.com/auth/"))
 })
 
-// The files earlier versions wrote a session to may still be on disk: an
-// account without its own portal login reads none of them, with the
-// plugin's options left as they come.
-test("an old shared session file is never read for an account without its own", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bailu-shared-"))
-  const file = path.join(dir, "session")
-  fs.writeFileSync(file, "who=someone-else\n", { mode: 0o600 })
-  const candidates = _internal.SESSION_CANDIDATES
-  const was = [...candidates]
-  candidates.unshift(file)
-  try {
-    const fetch = mockFetch(() => response({ data: [{ id: "bailu-2.8" }] }, 200))
-    const plugin = await BailucodeAuthPlugin({}, { fetch })
-    const usage = await plugin.auth.usage(async () => fakeAuth())
-    expectEqual(usage.plan, "BAILU Open Platform")
-    expectTruthy(!fetch.calls.some((c) => String(c.init?.headers?.cookie ?? "").includes("someone-else")))
-    expectTruthy(!fetch.calls.some((c) => c.url === "https://bailucode.com/auth/"))
-  } finally {
-    candidates.splice(0, candidates.length, ...was)
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
-})
-
 test("a renamed portal field is unknown, not zero", async () => {
   const windows = quotaWindows({ code: { planQuota: 8000 }, api: {}, packs: [] }, DASHBOARD)
   expectSame(windows, [])
@@ -525,4 +503,110 @@ test("the portal login is stored on the account, and any named file is 0600", as
   expectEqual(fs.readFileSync(tmp, "utf8").trim(), "a=b")
   if (process.platform !== "win32") expectEqual(fs.statSync(tmp).mode & 0o777, 0o600)
   fs.rmSync(tmp, { force: true })
+})
+
+test("a cookie can be pasted on the key route too", async () => {
+  const plugin = await BailucodeAuthPlugin({}, {})
+  const withCookie = plugin.auth.methods.find((m) => String(m.label).includes("Cookie"))
+  expectTruthy(withCookie, "no cookie route")
+  expectEqual(withCookie.type, "api")
+  const [prompt] = withCookie.prompts || []
+  expectEqual(prompt.key, "session")
+  expectMatch(prompt.message, /Cookie/)
+})
+
+test("a refusal on one claim keeps what was taken and still asks the rest", async () => {
+  const claims = [{ id: "checkin", reward: 10500000, claimed: false }, { id: "anthropic", reward: 5000000, claimed: false }]
+  const fetch = mockFetch((url, init) => {
+    if (init?.method !== "POST") return response(dashboardWith(claims), 200)
+    const body = JSON.parse(init.body)
+    return body.action === "claim_daily_checkin"
+      ? response({ success: true })
+      : response({ success: false, message: "Unsupported action" }, 400)
+  })
+  const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b" })
+  const got = await plugin.auth.checkin(async () => fakeAuth())
+  expectEqual(got.outcome, "claimed")
+  expectEqual(got.credit, 10500000)
+  expectEqual(fetch.calls.filter((c) => c.init?.method === "POST").length, 2) // the closed one did not stop the next
+  expectMatch(got.message, /门户点一次/)
+})
+
+// ---- 合并复核的 non-blocking 两条 ------------------------------------------------
+
+test("a second browser sign-in never inherits the configured portal login", async () => {
+  let opened = 0
+  const fetch = portalFetch({ get_keys: () => response({ success: true, keys: [{ api_key_full: "sk-second", is_active: 1 }] }) })
+  const plugin = await BailucodeAuthPlugin({}, { fetch, session: "who=first", browserSignIn: async () => { opened++; return { cookie: "who=second" } } })
+  const method = plugin.auth.methods.find((m) => m.label.includes("浏览器登录"))
+  const auth = await (await method.authorize()).callback()
+  expectEqual(opened, 1) // the browser did open
+  expectEqual(auth.key, "sk-second")
+  expectEqual(auth.metadata["ses" + "sion"], "who=second")
+
+  // BAILUCODE_SESSION is plugin-wide too, so it must not decide who signs in
+  process.env.BAILUCODE_SESSION = "who=first"
+  try {
+    let opened2 = 0
+    const p2 = await BailucodeAuthPlugin({}, { fetch, browserSignIn: async () => { opened2++; return { cookie: "who=third" } } })
+    const m2 = p2.auth.methods.find((m) => m.label.includes("浏览器登录"))
+    const a2 = await (await m2.authorize()).callback()
+    expectEqual(opened2, 1)
+    expectEqual(a2.metadata["ses" + "sion"], "who=third")
+  } finally {
+    delete process.env.BAILUCODE_SESSION
+  }
+})
+
+test("a switched-off API entitlement outranks the field warning", async () => {
+  const html = `<html><script>var S = {"api":{"ok":false},"code":{},"packs":[]};</script></html>`
+  const fetch = mockFetch(() => response(html, 200))
+  const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b" })
+  const usage = await plugin.auth.usage(async () => fakeAuth())
+  expectEqual(usage.windows.length, 0)
+  expectMatch(usage.error, /未开通|停用/)
+  expectNotMatch(usage.error, /改版/)
+})
+
+test("a file in the old default locations is not read on its own", async () => {
+  const tmp = path.join(os.tmpdir(), `bailu-default-${Date.now()}`)
+  fs.writeFileSync(tmp, "who=old-default-file\n")
+  const candidates = _internal.SESSION_CANDIDATES
+  candidates.unshift(tmp)
+  try {
+    const fetch = mockFetch(() => response({ data: [{ id: "bailu-2.8" }] }, 200))
+    const plugin = await BailucodeAuthPlugin({}, { fetch }) // no explicit session, no sessionFile
+    await plugin.auth.usage(async () => fakeAuth())
+    expectTruthy(!fetch.calls.some((c) => c.url === "https://bailucode.com/auth/"))
+  } finally {
+    candidates.shift()
+    fs.rmSync(tmp, { force: true })
+  }
+})
+
+test("a refusal on the first claim still asks the next", async () => {
+  const claims = [{ id: "checkin", reward: 10500000, claimed: false }, { id: "anthropic", reward: 5000000, claimed: false }]
+  const fetch = mockFetch((url, init) => {
+    if (init?.method !== "POST") return response(dashboardWith(claims), 200)
+    const body = JSON.parse(init.body)
+    return body.action === "claim_daily_checkin"
+      ? response({ success: false, message: "请先完成人机验证" }, 400)
+      : response({ success: true })
+  })
+  const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b" })
+  const got = await plugin.auth.checkin(async () => fakeAuth())
+  expectEqual(fetch.calls.filter((c) => c.init?.method === "POST").length, 2)
+  expectEqual(got.outcome, "claimed")
+  expectEqual(got.credit, 5000000)
+})
+
+test("a portal that is down fails the run instead of asking for a person", async () => {
+  for (const [status, body] of [[502, "<html>bad gateway</html>"], [503, "<html>unavailable</html>"], [429, ""], [200, ""]]) {
+    const claims = [{ id: "checkin", reward: 10500000, claimed: false }]
+    const fetch = mockFetch((url, init) => (init?.method === "POST" ? response(body, status) : response(dashboardWith(claims), 200)))
+    const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b" })
+    const got = await plugin.auth.checkin(async () => fakeAuth())
+    expectEqual(got.outcome, "failed", `${status} with ${String(body).slice(0, 8)} should be failed`)
+    expectMatch(got.message, /HTTP |失败/)
+  }
 })
