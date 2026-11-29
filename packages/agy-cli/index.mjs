@@ -3535,8 +3535,8 @@ class Proc {
       // shortcut: the fallback waits for one more ACP update only, so a quota notice split into three or more chunks may lose its reset time; wait until the held text resolves if agy is seen splitting it that way
       if (allowPartial && turn.heldText && turn.heldQuota) return
       if (turn.promptInFlight || this.seeding) this.conn.notify("session/cancel", { sessionId })
-      const reset = QUOTA_RESET_RE.exec(fallback)?.[0]
-      const message = `agy bridge: Antigravity safety pre-check was rate limited (code 429${reset ? `, ${reset}` : ""})`
+      const reset = /(?:quota will reset after|resets in) ((?:\d+h)?(?:\d+m)?(?:\d+(?:\.\d+)?s)?)/i.exec(fallback)?.[1]
+      const message = `agy bridge: Antigravity safety pre-check was rate limited (code 429)${reset ? `. Your quota will reset after ${reset}.` : ""}`
       this.fail(new AgentTurnError(message, "rate_limit_error")).catch(() => {})
     }
     const scan = async () => {
@@ -3552,10 +3552,12 @@ class Proc {
             const reason = /\breason="(Failed:.*)"\s*$/.exec(message)?.[1]
             precheckRateLimit = reason && /\b(?:code 429|RESOURCE_EXHAUSTED)\b/i.test(reason) ? reason : null
           }
+          // shortcut: interleaved FINISHED and fallback lines from parallel tools can pair incorrectly, correlate by tool call if real logs show that interleaving
           if (/(?:^|: )parent sir_flash_lite failed(?:, running it anyway)?\s*$/.test(message)) {
             if (precheckRateLimit) {
               counts.rate_limit_fallbacks++
               fallback = precheckRateLimit
+              precheckRateLimit = null
             } else {
               counts.other_fallbacks++
             }

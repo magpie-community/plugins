@@ -1997,8 +1997,13 @@ for (const [scenario, log] of [
   })
 }
 
-test("agy safety pre-check fallback carries its quota reset", async () => {
-  for (const [code, reset] of [["code 429", "Your quota will reset after 2s"], ["RESOURCE_EXHAUSTED", "Resets in 1h18m40s"]]) {
+// Magpie's quotaResetAfter in internal/gateway/routing.go.
+const quotaResetAfter = /\b(?:quota will reset after|(?:individual|third-party) quota reached\b[^\n]{0,160}?\bresets in) ((?:\d+h)?(?:\d+m)?(?:\d+(?:\.\d+)?s)?)/i
+for (const [code, reset, duration] of [
+  ["code 429", "Your quota will reset after 80.5s", "80.5s"],
+  ["RESOURCE_EXHAUSTED", "Resets in 1h18m40s", "1h18m40s"],
+]) {
+  test(`agy safety pre-check fallback carries its quota reset of ${duration}`, async () => {
     await withKit({ env: { AGY_BRIDGE_CAPACITY_POLL_MS: "50" } }, async (kit) => {
       kit.defaultPrompt = async (agent) => {
         fs.appendFileSync(agyLogOf(kit), precheckFinished(`${code}: ${reset}.`) + FALLBACK_LOG)
@@ -2007,12 +2012,35 @@ test("agy safety pre-check fallback carries its quota reset", async () => {
       }
       const response = await kit.request(baseBody({ messages: [{ role: "user", content: "hello" }], stream: false }))
       assert.equal(response.status, 429)
-      assert.deepEqual((await response.json()).error, {
+      const { error } = await response.json()
+      assert.equal(quotaResetAfter.exec(error.message)?.[1], duration, error.message)
+      assert.deepEqual(error, {
         type: "rate_limit_error",
-        message: `agy bridge: Antigravity safety pre-check was rate limited (code 429, ${reset})`,
+        message: `agy bridge: Antigravity safety pre-check was rate limited (code 429). Your quota will reset after ${duration}.`,
       })
       assert.ok(kit.acpLog.some(({ method }) => method === "session/cancel"))
     })
+  })
+}
+
+test("agy safety pre-check fallback consumes a 429 FINISHED once", async () => {
+  const stderr = captureStderr()
+  try {
+    await withKit({ env: { AGY_BRIDGE_CAPACITY_POLL_MS: "50" } }, async (kit) => {
+      kit.defaultPrompt = async (agent) => {
+        fs.appendFileSync(agyLogOf(kit), PRECHECK_429_LOG + FALLBACK_LOG + FALLBACK_LOG)
+        await Promise.race([agent.waitCancel(), sleep(350)])
+        return { stopReason: "end_turn" }
+      }
+      const response = await kit.request(baseBody({ messages: [{ role: "user", content: "hello" }], stream: false }))
+      assert.equal(response.status, 429)
+      await kit.turns[0].settled
+      const rows = stderr.lines.filter(({ action }) => action === "safety_monitors")
+      assert.deepEqual(rows.map(({ rate_limit_fallbacks, other_fallbacks }) =>
+        [rate_limit_fallbacks, other_fallbacks]), [[1, 1]])
+    })
+  } finally {
+    stderr.restore()
   }
 })
 
@@ -2205,7 +2233,7 @@ for (const split of [false, true]) {
           type: "rate_limit_error",
           message: ending === "reset"
             ? "agy bridge: Antigravity quota reached: " + QUOTA_LINE.replace(/^⚠ /, "")
-            : "agy bridge: Antigravity safety pre-check was rate limited (code 429, Your quota will reset after 2s)",
+            : "agy bridge: Antigravity safety pre-check was rate limited (code 429). Your quota will reset after 2s.",
         })
         assert.equal(kit.acpLog.some(({ method }) => method === "session/cancel"), ending === "ordinary text")
       })
