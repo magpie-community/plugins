@@ -25,7 +25,6 @@ import {
   providersPath,
   useMagpieDir,
   versionsPath,
-  zcodeMidPath,
 } from "./paths.mjs"
 
 const PLUGIN_DIR = path.dirname(fileURLToPath(import.meta.url))
@@ -42,28 +41,23 @@ const PKG_VERSION = typeof PKG_META.version === "string" && PKG_META.version ? P
 let CONFIG_PATH = configPath()
 let PROVIDERS_PATH = providersPath()
 let VERSIONS_PATH = versionsPath()
-let ZCODE_DEVICE_MID_PATH = zcodeMidPath()
 
 let cache = { mtime: -1, cfg: null }
 let versionsCache = { mtime: -1, data: null }
 let providersUiCache = { mtime: -1, list: null, error: null } // read-only once cached
-let zcodeMidCache = { checkedAt: 0, mid: "" }
 let skippedUserHeaders = Object.create(null)
 
 function refreshPaths() {
   const nextCfg = configPath()
   const nextProv = providersPath()
   const nextVer = versionsPath()
-  const nextMid = zcodeMidPath()
-  if (nextCfg !== CONFIG_PATH || nextProv !== PROVIDERS_PATH || nextVer !== VERSIONS_PATH || nextMid !== ZCODE_DEVICE_MID_PATH) {
+  if (nextCfg !== CONFIG_PATH || nextProv !== PROVIDERS_PATH || nextVer !== VERSIONS_PATH) {
     CONFIG_PATH = nextCfg
     PROVIDERS_PATH = nextProv
     VERSIONS_PATH = nextVer
-    ZCODE_DEVICE_MID_PATH = nextMid
     cache = { mtime: -1, cfg: DEFAULTS }
     versionsCache = { mtime: -1, data: null }
     providersUiCache = { mtime: -1, list: null, error: null }
-    zcodeMidCache = { checkedAt: 0, mid: "" }
     skippedUserHeaders = Object.create(null)
   }
 }
@@ -141,18 +135,6 @@ const CODEX_OS_SEG = `${OS_TYPE} ${os.release()}; ${RUST_ARCH}`
 const TERMINAL =
   process.env.TERM_PROGRAM ||
   (process.env.WT_SESSION ? "WindowsTerminal" : os.platform() === "win32" ? "WindowsTerminal" : "xterm-256color")
-
-function getZcodeDeviceMid() {
-  const now = Date.now()
-  if (now - zcodeMidCache.checkedAt < 10_000) return zcodeMidCache.mid
-  zcodeMidCache.checkedAt = now
-  try {
-    zcodeMidCache.mid = fs.readFileSync(zcodeMidPath(), "utf8").trim()
-  } catch {
-    zcodeMidCache.mid = ""
-  }
-  return zcodeMidCache.mid
-}
 
 // Header sets matching the real clients. Built per call from the effective
 // versions, so a background version refresh changes the UA without a reload.
@@ -232,9 +214,6 @@ function builtinProfiles(V, sessionIds = {}) {
       },
     },
   }
-  // The real device id magpie's zcode-auth uses, when present.
-  const mid = getZcodeDeviceMid()
-  if (mid) profiles.zcode.headers.anthropic["X-Device-Mid"] = mid
   return profiles
 }
 
@@ -305,10 +284,17 @@ function normalize(raw) {
   c.excludeProviders = Array.isArray(c.excludeProviders) ? c.excludeProviders.map(String) : [...DEFAULTS.excludeProviders]
   c.providerOverrides = c.providerOverrides && typeof c.providerOverrides === "object" && !Array.isArray(c.providerOverrides) ? c.providerOverrides : {}
   c.overwriteUserHeaders = c.overwriteUserHeaders === true
-  c.profiles = c.profiles && typeof c.profiles === "object" && !Array.isArray(c.profiles) ? c.profiles : {}
+  const rawProfiles = raw && typeof raw === "object" && raw.profiles && typeof raw.profiles === "object" && !Array.isArray(raw.profiles) ? raw.profiles : null
+  c.profiles = sanitizeProfilesFromConfig(c.profiles)
   c.port = Number.isInteger(c.port) && c.port >= 0 && c.port <= 65535 ? c.port : DEFAULT_PORT
   c.log = ["always", "change", "off"].includes(c.log) ? c.log : "change"
   c.profile = typeof c.profile === "string" && c.profile !== "claude-code" ? c.profile : "off"
+  if (rawProfiles && Object.hasOwn(rawProfiles, c.profile) && !Object.hasOwn(c.profiles, c.profile)) c.profile = "off"
+  if (rawProfiles) {
+    for (const [provId, profName] of Object.entries(c.providerOverrides)) {
+      if (Object.hasOwn(rawProfiles, profName) && !Object.hasOwn(c.profiles, profName)) delete c.providerOverrides[provId]
+    }
+  }
   c.applied = c.applied && typeof c.applied === "object" && !Array.isArray(c.applied) ? c.applied : {}
   c.appliedHeaders = c.appliedHeaders && typeof c.appliedHeaders === "object" && !Array.isArray(c.appliedHeaders) ? c.appliedHeaders : {}
   const sessionIds = c.sessionIds ?? {}
@@ -787,11 +773,17 @@ async function chatHeaders(msg, out) {
         bindAttempt(false)
       } catch {}
     }
-    const providerID = String(msg?.message?.model?.providerID ?? msg?.provider?.info?.id ?? "")
-    if (providerID && cfg.excludeProviders.includes(providerID)) return
-    const wanted = wantedProfile(cfg, providerID)
+    const providerID = String(msg?.message?.model?.providerID ?? msg?.model?.providerID ?? msg?.provider?.info?.id ?? msg?.provider?.id ?? "")
+    if (!providerID || cfg.excludeProviders.includes(providerID)) return
+    // Global profile covers native providers only; plugin-served providers
+    // keep their vendor identity unless explicitly named in providerOverrides.
+    if (!Object.hasOwn(cfg.providerOverrides, providerID)) {
+      if (cfg.log === "always") note(`${providerID}: untouched (plugin-host provider requires explicit override)`, "info", false)
+      return
+    }
+    const wanted = cfg.providerOverrides[providerID]
     if (!wanted || wanted === "off") {
-      if (cfg.log === "always") note(`${providerID || "?"}: off (magpie default UA)`, "info", false)
+      if (cfg.log === "always") note(`${providerID}: off (magpie default UA)`, "info", false)
       return
     }
     const profile = effectiveProfiles(cfg)[wanted]
@@ -834,7 +826,39 @@ const FORBIDDEN_HEADERS = new Set([
   "transfer-encoding",
   "connection",
 ])
-const RESERVED_PROFILE_IDS = new Set(["off", "__proto__", "constructor", "prototype"])
+const RESERVED_PROFILE_IDS = new Set(["off", "claude-code", "__proto__", "constructor", "prototype"])
+
+function isDisallowedClaudeUa(ua) {
+  return typeof ua === "string" && /^(?:claude-cli|claude-code)\//i.test(ua.trimStart())
+}
+
+function disallowedClaudeHeaderReason(key, val) {
+  const lk = String(key).toLowerCase()
+  if (lk === "user-agent" && isDisallowedClaudeUa(val)) return `${key} 禁止伪装 Claude Code User-Agent`
+  if (lk === "x-anthropic-billing-header") return `禁止使用 Claude Code 计费头：${key}`
+  if (lk.startsWith("x-claude-code-")) return `禁止使用 Claude Code 请求头：${key}`
+  if (lk === "x-app" && String(val).trim().toLowerCase() === "cli") return `禁止伪装 Claude Code 客户端头：X-App: cli`
+  if (
+    lk === "anthropic-beta" &&
+    String(val)
+      .split(",")
+      .some((part) => part.trim().toLowerCase().startsWith("claude-code-"))
+  ) {
+    return `anthropic-beta 禁止包含 claude-code-* 标记`
+  }
+  return ""
+}
+
+function sanitizeProfilesFromConfig(rawProfiles) {
+  if (!rawProfiles || typeof rawProfiles !== "object" || Array.isArray(rawProfiles)) return {}
+  const out = {}
+  for (const [id, p] of Object.entries(rawProfiles)) {
+    try {
+      Object.assign(out, cleanProfiles({ [id]: p }))
+    } catch {}
+  }
+  return out
+}
 
 function cleanExcludes(v) {
   if (!Array.isArray(v)) throw new Error("excludeProviders 必须是数组")
@@ -878,6 +902,8 @@ function cleanHeadersGroup(v, where) {
     if (FORBIDDEN_HEADERS.has(k.toLowerCase())) throw new Error(`${where} 禁止覆盖受保护的请求头：${k}`)
     if (typeof val !== "string" || !val.length || val.length > 512 || CTL_RE.test(val))
       throw new Error(`${where}.${k} 的值必须是 1–512 字符且不含控制字符`)
+    const badHeader = disallowedClaudeHeaderReason(k, val)
+    if (badHeader) throw new Error(`${where}: ${badHeader}`)
     out[k] = val
   }
   return out
@@ -888,6 +914,7 @@ function cleanProfileForm(f, where) {
   const out = {}
   if (f.ua != null) {
     if (typeof f.ua !== "string" || !f.ua.length || f.ua.length > 512 || CTL_RE.test(f.ua)) throw new Error(`${where}.ua 必须是 1–512 字符且不含控制字符`)
+    if (isDisallowedClaudeUa(f.ua)) throw new Error(`${where}.ua 禁止伪装 Claude Code User-Agent`)
     out.ua = f.ua
   }
   if (f.headers) {
@@ -917,6 +944,7 @@ function cleanProfiles(v) {
       one.forms = forms
     } else {
       if (typeof p.ua !== "string" || !p.ua.length || p.ua.length > 512 || CTL_RE.test(p.ua)) throw new Error(`档案 ${id} 的 ua 必须是 1–512 字符且不含控制字符`)
+      if (isDisallowedClaudeUa(p.ua)) throw new Error(`档案 ${id} 的 ua 禁止伪装 Claude Code User-Agent`)
       one.ua = p.ua
       if (p.headers) {
         const g = {}
@@ -1250,8 +1278,6 @@ function detachLifecycleHooks() {
   if (!lifecycleHooked) return
   lifecycleHooked = false
   process.removeListener("exit", onProcessExit)
-  process.removeListener("SIGINT", onProcessSignal)
-  process.removeListener("SIGTERM", onProcessSignal)
 }
 
 function stop({ restore = false } = {}) {
@@ -1278,17 +1304,10 @@ function onProcessExit() {
   stop({ restore: true })
 }
 
-function onProcessSignal() {
-  stop({ restore: true })
-  process.exit(0)
-}
-
 function attachLifecycleHooks() {
   if (lifecycleHooked) return
   lifecycleHooked = true
   process.on("exit", onProcessExit)
-  process.on("SIGINT", onProcessSignal)
-  process.on("SIGTERM", onProcessSignal)
 }
 
 function scheduleStartupBindRetries() {

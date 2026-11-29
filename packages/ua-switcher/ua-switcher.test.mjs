@@ -4,6 +4,7 @@ import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import plugin, { _internal } from "./index.mjs"
+import * as paths from "./paths.mjs"
 import { resetMagpieDir } from "./paths.mjs"
 
 const ENV_KEYS = [
@@ -73,6 +74,21 @@ test("OpenCode v1 export loads, strips Claude Code, and serves chat.headers", as
   expect((await jsonPost(`${base}/set/claude-code`)).status).toBe(400)
   expect((await jsonPost(`${base}/set/pi`)).status).toBe(200)
 
+  // Global profile must leave plugin-host providers untouched unless explicitly overridden
+  for (const provId of ["kiro", "cursor", "opencode-go", "any"]) {
+    const untouched = { headers: {} }
+    await hooks["chat.headers"](
+      {
+        model: { providerID: provId, api: { npm: "@ai-sdk/anthropic" } },
+        provider: { id: provId },
+        sessionID: "s1",
+      },
+      untouched,
+    )
+    expect(untouched.headers).toEqual({})
+  }
+
+  expect((await jsonPost(`${base}/config`, { providerOverrides: { any: "pi" } })).status).toBe(200)
   const out = { headers: {} }
   await hooks["chat.headers"](
     {
@@ -85,6 +101,19 @@ test("OpenCode v1 export loads, strips Claude Code, and serves chat.headers", as
   expect(out.headers["User-Agent"] ?? "").toMatch(/^pi\//)
   expect(out.headers["User-Agent"] ?? "").not.toContain("claude-cli")
   expect("anthropic-beta" in out.headers).toBe(false)
+
+  for (const provId of ["kiro", "cursor", "opencode-go"]) {
+    const stillUntouched = { headers: {} }
+    await hooks["chat.headers"](
+      {
+        model: { providerID: provId, api: { npm: "@ai-sdk/anthropic" } },
+        provider: { id: provId },
+        sessionID: "s1",
+      },
+      stillUntouched,
+    )
+    expect(stillUntouched.headers).toEqual({})
+  }
 
   const pkg = JSON.parse(fs.readFileSync(new URL("./package.json", import.meta.url), "utf8"))
   const state = await (await fetch(`${base}/state`)).json()
@@ -204,4 +233,115 @@ test("enforces POST + JSON, strict port origin check, and embedded frame-ancesto
   const embedded = await fetch(`${base}/?embedded=1`)
   const csp = embedded.headers.get("content-security-policy") || ""
   expect(csp).toContain("frame-ancestors 'self' wails://localhost http://wails.localhost http://127.0.0.1:4321 http://localhost:4321")
+})
+
+test("rejects Claude Code impersonation in POST /config and hand-edited ua-switcher.json", async () => {
+  const { dir, cfgPath, provPath } = makeEnv({
+    providers: [{ id: "p-anthropic", baseAPI: "anthropic", headers: {} }],
+  })
+  const hooks = await plugin.server(
+    { client: { app: { log: async () => {} } }, directory: dir },
+    {},
+  )
+  const base = `http://127.0.0.1:${globalThis.__uaSwitcherServer.port}`
+
+  const badConfigs = [
+    { profiles: { "claude-code": { ua: "Safe/1.0" } } },
+    { profiles: { cc1: { ua: "claude-cli/2.1.310 (external, cli)" } } },
+    { profiles: { cc2: { ua: "  Claude-Code/1.0" } } },
+    { profiles: { cc3: { forms: { anthropic: { ua: "claude-cli/2.1.322" } } } } },
+    { profiles: { cc4: { ua: "Safe/1.0", headers: { any: { "User-Agent": "claude-cli/2.0.0" } } } } },
+    { profiles: { cc5: { ua: "Safe/1.0", headers: { anthropic: { "x-anthropic-billing-header": "cc_version=2.1" } } } } },
+    { profiles: { cc6: { ua: "Safe/1.0", headers: { anthropic: { "anthropic-beta": "oauth-2025-04-20, claude-code-20250219" } } } } },
+    { profiles: { cc7: { ua: "Safe/1.0", headers: { any: { "X-App": "cli" } } } } },
+    { profiles: { cc8: { ua: "Safe/1.0", headers: { any: { "X-Claude-Code-Beta": "1" } } } } },
+  ]
+  for (const payload of badConfigs) {
+    expect((await jsonPost(`${base}/config`, payload)).status).toBe(400)
+  }
+
+  // Hand-edited ua-switcher.json must also strip disallowed custom profiles in normalize()
+  const diskCfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"))
+  diskCfg.profile = "evil-cc"
+  diskCfg.providerOverrides = { any: "evil-hdr", "p-anthropic": "evil-hdr" }
+  diskCfg.profiles = {
+    "evil-cc": { ua: "claude-cli/2.1.310 (external, cli)" },
+    "evil-hdr": {
+      ua: "Safe/1.0",
+      headers: {
+        anthropic: {
+          "x-anthropic-billing-header": "1",
+          "anthropic-beta": "claude-code-20250219",
+          "x-app": "cli",
+          "X-Claude-Code-Foo": "1",
+        },
+      },
+    },
+    "evil-form": { forms: { anthropic: { ua: "claude-code/1.0" }, openai: { ua: "Safe/1.0" } } },
+    "good-custom": { ua: "GoodCustom/1.0" },
+  }
+  fs.writeFileSync(cfgPath, JSON.stringify(diskCfg))
+
+  const state = await (await fetch(`${base}/state`)).json()
+  expect("good-custom" in (state.customProfiles ?? {})).toBe(true)
+  for (const badId of ["evil-cc", "evil-hdr", "evil-form"]) {
+    expect(badId in (state.customProfiles ?? {})).toBe(false)
+    expect((await jsonPost(`${base}/set/${badId}`)).status).toBe(400)
+  }
+  const applied = await jsonPost(`${base}/config`, {})
+  expect(applied.status).toBe(200)
+  const appliedJson = await applied.json()
+  expect(appliedJson.state.profile).toBe("off")
+  expect(appliedJson.state.providerOverrides).toEqual({})
+
+  const out = { headers: {} }
+  await hooks["chat.headers"](
+    { model: { providerID: "any", api: { npm: "@ai-sdk/anthropic" } }, provider: { id: "any" }, sessionID: "s1" },
+    out,
+  )
+  expect(out.headers).toEqual({})
+  const providers = JSON.parse(fs.readFileSync(provPath, "utf8")).providers
+  expect(providers.find((p) => p.id === "p-anthropic").headers).toEqual({})
+})
+
+test("omits zcode X-Device-Mid, avoids SIGINT/SIGTERM listeners, and removes useridPath/toolsLogPath", async () => {
+  const sigintBefore = process.listenerCount("SIGINT")
+  const sigtermBefore = process.listenerCount("SIGTERM")
+  const { dir, provPath } = makeEnv({
+    providers: [{ id: "p-anthropic", baseAPI: "anthropic", headers: {} }],
+  })
+  fs.writeFileSync(path.join(dir, "zcode-device-mid"), "secret-device-mid-123\n")
+
+  const hooks = await plugin.server(
+    { client: { app: { log: async () => {} } }, directory: dir },
+    {},
+  )
+  expect(process.listenerCount("SIGINT")).toBe(sigintBefore)
+  expect(process.listenerCount("SIGTERM")).toBe(sigtermBefore)
+
+  const base = `http://127.0.0.1:${globalThis.__uaSwitcherServer.port}`
+  expect((await jsonPost(`${base}/set/zcode`)).status).toBe(200)
+  expect((await jsonPost(`${base}/config`, { providerOverrides: { other: "zcode" } })).status).toBe(200)
+
+  const out = { headers: {} }
+  await hooks["chat.headers"](
+    { model: { providerID: "other", api: { npm: "@ai-sdk/anthropic" } }, provider: { id: "other" }, sessionID: "s1" },
+    out,
+  )
+  expect(out.headers["User-Agent"]).toMatch(/^ZCode\//)
+  expect("X-Device-Mid" in out.headers).toBe(false)
+
+  const providers = JSON.parse(fs.readFileSync(provPath, "utf8")).providers
+  const pHeaders = providers.find((p) => p.id === "p-anthropic").headers
+  expect(pHeaders["User-Agent"]).toMatch(/^ZCode\//)
+  expect("X-Device-Mid" in pHeaders).toBe(false)
+
+  expect("useridPath" in paths).toBe(false)
+  expect("toolsLogPath" in paths).toBe(false)
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "ua-switcher-home-"))
+  tempDirs.push(fakeHome)
+  const legacyDir = path.join(fakeHome, ".config", "magpie")
+  fs.mkdirSync(legacyDir, { recursive: true })
+  fs.writeFileSync(path.join(legacyDir, "ua-switcher-userid.json"), "{}")
+  expect(paths.adoptLegacy(path.join(dir, "ua-switcher-userid.json"), () => fakeHome)).toBe("")
 })
