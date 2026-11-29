@@ -113,6 +113,42 @@ test("a turn that searched nothing is an error, not an empty list", async () => 
   })
 })
 
+// plugins#1361: an account whose quota is used up ends the turn on agy's
+// notice without searching. Said as a plain error, magpie asked no other
+// account; with 429 it rests this one and searches with the next.
+test("a turn that ended on the account's quota notice is a 429, not \"didn't search\"", async () => {
+  await withKit(async (kit) => {
+    kit.defaultPrompt = async (agent) => {
+      await agent.text("\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h18m40s.\n")
+      return { stopReason: "end_turn" }
+    }
+    const error = await kit.plugin.search.agy.execute({ query: "x" }, {}).then(() => null, (e) => e)
+    assert.equal(error?.status, 429)
+    assert.match(error.message, /Individual quota reached/)
+    assert.equal(error.retryAfter, String(1 * 3600 + 18 * 60 + 40))
+  })
+})
+
+// The model answering the query itself, about an error, is not agy's
+// notice: only a line of its own that starts with "⚠ " and ends the reply is
+test("a turn whose answer is about signing in or quota is still \"didn't search\"", async () => {
+  for (const text of [
+    "That message means you are not logged in to the GitHub CLI. Run `gh auth login`.",
+    "A gRPC RESOURCE_EXHAUSTED error (code 429) means the server's quota was used up.",
+    "Before you start:\n⚠ Please sign in to GitHub first.\nThen run gh pr list.",
+  ]) {
+    await withKit(async (kit) => {
+      kit.defaultPrompt = async (agent) => {
+        await agent.text(text)
+        return { stopReason: "end_turn" }
+      }
+      const error = await kit.plugin.search.agy.execute({ query: "x" }, {}).then(() => null, (e) => e)
+      assert.equal(error?.status, undefined)
+      assert.match(error.message, /didn't search the web/)
+    })
+  }
+})
+
 // plugins#1675: a search_web that failed, or ran and left no source to
 // read, is an error that says so, never pages without a source
 test("a search_web that failed is an error that says so", async () => {
