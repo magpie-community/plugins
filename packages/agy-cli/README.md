@@ -367,6 +367,10 @@ URL、`/learn.`、`/Learn`、`` `/learn` `` 和 `/skill:learn` 在 agy 看来不
   结尾是 "⚠ Our servers are experiencing high traffic right now …"（Google 这个模型暂时没有
   余量，agy 的重试也都碰上了 503）时，按 `overloaded_error`（非流式为 HTTP 503）结束本轮，
   不让账号歇着，magpie 会再试或改问别处。（由 ifccod 发现并移植自他的补丁。）
+  结尾是 "⚠ UNAUTHENTICATED (code 401): …" 或 "⚠ Authentication expired. Please log back in." 时
+  （常见于长驻 `agy acp` 进程在整小时 OAuth 刷新窗口仍持有旧内存 token），若尚未向客户端发出正文或工具调用，
+  插件会销毁旧进程并在新进程上自动重放一次以加载最新凭证；若仍失败或已产生部分输出，
+  则以 `authentication_error`（状态码 401）结束本轮并丢弃该进程，不再当作正常回复返回。
 - **安全预检限流**：只有 agy 记下初筛本身被限流（429）并改交复审时，插件才取消本轮，返回
   `rate_limit_error`（非流式为 HTTP 429），并带上初筛日志里的重置时间（如有）。如果同一轮 agy 的额度用完提示
   已带上重置时间，或重置时间在下一段到齐，就优先返回该提示。其他初筛失败只计数。有监控活动的轮次会按账号和会话记录
