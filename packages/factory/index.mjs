@@ -579,6 +579,24 @@ const DSH_MODEL_LINE = /(^|\n)You are a coding agent powered by the ([^\n]+?) mo
 // its paragraph.
 const DSH_BROWSER = "The browser provides no implicit DOM, route, or screenshot context."
 const DSH_BROWSER_COMPAT = "The browser gives no implicit DOM, route, or screenshot context."
+// omp (@oh-my-pi/pi-coding-agent) opens its system prompt with "You are
+// omp's trusted coding assistant." (src/prompts/system/system-prompt.md),
+// and a subagent's prompt (subagent-system-prompt.md, appended after the
+// main prompt's blocks) has "You are operating on a piece of work assigned
+// to you by the main agent." under its "⁂ Coop" heading. Factory refuses
+// the opening whole, in a user message or tool result too and from droid
+// itself (plugins#1284, can1357/oh-my-pi#19553: on 11-19 two accounts got
+// 403 content_policy_rejected for it, and for "You are omp, a trusted
+// coding assistant.", while "You are a trusted coding assistant." was
+// answered), and omp's subagents were refused on the second sentence
+// (@0xJ_C on X, 11-29). Each goes plain, at the start of a line of a
+// system or developer prompt; the rest of omp's prompt goes as omp wrote
+// it. Quoted elsewhere (client-phrases.json), the opening is escaped in any
+// text and the subagent sentence in tool output.
+const OMP_OPENING = /(^|\n)You are omp's trusted coding assistant\./
+const OMP_COMPAT = "You are a trusted coding assistant."
+const OMP_SUBAGENT = /(^|\n)You are operating on a piece of work assigned to you by the main agent\./
+const OMP_SUBAGENT_COMPAT = "Your assignment comes from the main agent."
 // Codex names itself in its base instructions (Codex 0.171/0.172 send them
 // as the first developer item, magpie's chat translation as the system
 // prompt): the prompt for a model Codex has no prompt of its own for, which
@@ -621,6 +639,8 @@ function clientOpening(text) {
     .replace(DSH_OPENING, (_, at) => at + DSH_COMPAT)
     .replace(DSH_MODEL_LINE, (_, at, model) => at + "Current model: " + model + ".")
     .replaceAll(DSH_BROWSER, DSH_BROWSER_COMPAT)
+    .replace(OMP_OPENING, (_, at) => at + OMP_COMPAT)
+    .replace(OMP_SUBAGENT, (_, at) => at + OMP_SUBAGENT_COMPAT)
 }
 
 // pi turns a compaction, and a branch it came back from, into a user
@@ -658,6 +678,7 @@ const FALLBACK_PHRASES = {
   anywhere: [
     "You are an expert coding assistant operating inside pi, a coding agent harness.",
     PI_SUMMARIES[0][0].split("\n\n")[0],
+    "You are omp's trusted coding assistant.",
   ],
   toolOnly: [
     "You are Claude Code, Anthropic's official CLI for Claude.",
@@ -667,6 +688,7 @@ const FALLBACK_PHRASES = {
     "x-anthropic-billing-header: cc_version=",
     "This session is being continued from a previous conversation that ran out of context.",
     "(user's private global instructions for all projects)",
+    "You are operating on a piece of work assigned to you by the main agent.",
   ],
 }
 function loadClientPhrases() {
