@@ -88,9 +88,10 @@ test("the lists are asked in one batch, as TRAE SOLO CN asks them, and DeepSeek 
   const hooks = await TraeCNAuthPlugin({ client: {} })
   const p = await given(hooks)
   const live = await hooks.provider.models(p, { auth: signedIn() })
-  // one ask, the client SOLO CN is
-  expect(f.seen.map((r) => r.path)).toEqual(["/api/ide/v1/batch_get_detail_param"])
-  const r = f.seen[0]
+  // one ask for the lists, the client SOLO CN is, beside the credits page
+  // the account's plan is read from (0.2.61)
+  expect(f.seen.map((r) => r.path).sort()).toEqual(["/api/ide/v1/batch_get_detail_param", "/trae/api/v2/pay/ide_user_ent_usage"])
+  const r = f.seen.find((r) => r.path === "/api/ide/v1/batch_get_detail_param")
   expect(r.json).toEqual({
     functions: ["chat_v3", "solo_work_lite", "solo_agent", "solo_agent_lite", "solo_coder"], agent_type: "", current_config_info: { config_name: "", is_custom_model: false },
     mode_type: 0, access_type: 0, ab_force_vids: "", ab_autotest_advanced_mode: 0, show_custom_model: true,

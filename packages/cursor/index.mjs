@@ -1668,6 +1668,17 @@ async function* frames(body) {
 
 const regional = (msg) => msg.toLowerCase().includes("region")
 
+// policyUnapproved is Cursor turning a model away until its data retention
+// policy is approved: "Review Data Policy: You must acknowledge Claude
+// Fable 5's data retention policy to use the model." (#1615). Cursor asks
+// it of a Fable model on an account, team or organization with Privacy
+// Mode on, in its dashboard (cursor.com/docs/models/claude-fable-5); the
+// account's other models are served as before.
+const policyUnapproved = (low) => low.includes("review data policy") || /acknowledge.{0,80}data retention polic/.test(low)
+// The Fable models (5, 5.1, 5.2) share one page; another model's is
+// somewhere in the dashboard.
+const policyPage = (low) => low.includes("fable") ? "https://cursor.com/dashboard/restricted_models/claude-fable-5" : "https://cursor.com/dashboard"
+
 // failure is the status and message for Cursor's Connect error, whose
 // details say it best: {"code", "message", "details": [{"debug": {"error",
 // "details": {"title", "detail"}}}]}, or the same under "error" at a
@@ -1700,13 +1711,31 @@ function statusOf(status, code, msg) {
   // Cursor labels this prompt refusal unauthenticated too. Asking the user
   // to sign in again would misdiagnose a request error as an account fault.
   if (low.includes("the provider refused to serve this request based on the content")) return out(400, msg)
+  // the model, not the account: magpie rests this model on this account
+  // alone ("model … not enabled"), and no sign-in mends it
+  if (policyUnapproved(low))
+    return out(403, msg.replace(/[.\s]+$/, "") + ` — this model is not enabled for this Cursor account until its data retention policy is approved: open ${policyPage(low)} signed in as this account (on a team, an admin approves it once for the whole team), then try again`)
   if (regional(msg)) return out(403, msg + " — Cursor serves your team only in some regions and turned this request away; signing in again won't change that")
   if (code === "permission_denied") return out(403, msg)
   if (code === "unauthenticated" || status === 401 || low.includes("expired"))
     return out(401, msg + " — sign in to Cursor again in magpie")
-  if (code === "resource_exhausted" || low.includes("quota") || low.includes("rate limit") || low.includes("usage limit"))
+  // "context limit" is a prompt-size refusal, not a quota; keep it out of
+  // the bare "limit" test so it still reaches the context-length 400 below.
+  const contextTooLong = low.includes("too long") || low.includes("context length") || low.includes("too many tokens")
+  // A limit named outright is a quota: "quota", "rate limit", "usage limit".
+  // The bare word "limit" is not: Cursor also says "capacity limit", "token
+  // limit" and "Tool call limit exceeded", each a different failure with its
+  // own branch below, so it may only veto the transient-503 test (#1290).
+  const limit = low.includes("quota") || low.includes("rate limit") || low.includes("usage limit")
+  // resource_exhausted is also Cursor's code when the model behind it does
+  // not answer ("Network Error ... temporary"). OpenCode treats the
+  // "usage limit reached" wording as provider.quota and does not retry, so a
+  // temporary failure is a 503; text that names a real limit stays a 429 (#1290).
+  if (code === "resource_exhausted" && !limit && !/\blimit\b/.test(low) && /network error|trouble connecting|temporar|try again/.test(low))
+    return out(503, msg)
+  if (code === "resource_exhausted" || limit)
     return out(429, "usage limit reached: " + msg)
-  if (low.includes("too long") || low.includes("context length") || low.includes("too many tokens"))
+  if (contextTooLong)
     return out(400, "input is too long for the model's context: " + msg)
   if (code === "invalid_argument") return out(400, msg)
   if (code === "unavailable") return out(503, msg)
@@ -2359,14 +2388,41 @@ function buildRun(msgs, lastUser, tools, model, conv = "", { maxMode = false, pa
   const user = pb().str(1, lastUser).str(2, mid).varint(4, 1).done() // mode: agent
   const turn = pb().bytes(1, pb().bytes(1, put(user)).str(10, mid)).done()
   state.bytes(8, put(turn)).varint(10, 1).str(22, "cli")
-  const defs = tools.map(toolDef)
+  const { rc, mcp } = contextOf(tools)
+  const action = pb().bytes(2, pb().bytes(2, rc)) // resume_action
+  const first = runRequest(state, action, mcp, model, conv, { maxMode, params })
+  return { first, blobs, sent: { text: lastUser, id: mid } }
+}
+
+// contextOf is a Run's RequestContext (the environment and the caller's
+// tools) and its McpTools, the same tools.
+function contextOf(tools) {
   const rc = pb().bytes(4, env())
   const mcp = pb()
-  for (const d of defs) {
+  for (const d of tools.map(toolDef)) {
     rc.bytes(7, d)
     mcp.bytes(1, d)
   }
-  const action = pb().bytes(2, pb().bytes(2, rc)) // resume_action
+  return { rc, mcp }
+}
+
+// buildResume is the first message of a Run that goes on from a kept turn's
+// checkpoint (plugins#1402), as cursor-agent begins a conversation's next
+// turn: the checkpoint as the conversation state, and a UserMessageAction
+// with the user's new words. The blobs are the kept turn's, served again
+// as Cursor asks for them; known are those made here, by their hash.
+function buildResume(kept, text, tools, model, conv = "", { maxMode = false, params = [] } = {}) {
+  const { entry } = kept
+  const mid = randomUUID()
+  const user = pb().str(1, text).str(2, mid).varint(4, 1) // mode: agent
+  const { rc, mcp } = contextOf(tools)
+  const action = pb().bytes(1, pb().bytes(1, user).bytes(2, rc)) // user_message_action
+  const first = runRequest(entry.state, action, mcp, model, conv, { maxMode, params })
+  return { first, blobs: new Map(entry.blobs), known: entry.known, sent: { text, id: mid } }
+}
+
+// runRequest is the AgentClientMessage with a Run's run_request.
+function runRequest(state, action, mcp, model, conv, { maxMode, params }) {
   // ModelDetails: model_id, display_model_id, display_name, max_mode (7);
   // RequestedModel: model_id, max_mode (2), parameters (3)
   const details = pb().str(1, model).str(3, model).str(4, model)
@@ -2385,7 +2441,7 @@ function buildRun(msgs, lastUser, tools, model, conv = "", { maxMode = false, pa
     .bytes(9, requested)
     .varint(19, 1) // inline images
     .varint(37, 1) // emit_model_call_usage: ModelCallCompletedUpdate (31) per step
-  return { first: pb().bytes(1, rr).done(), blobs }
+  return pb().bytes(1, rr).done()
 }
 
 // ---- the agent API ---------------------------------------------------------------------
@@ -2972,7 +3028,10 @@ async function runNative({ tok, base, id, tools, conv, convID, signal, maxMode, 
       }
     },
   }
-  const { first, blobs } = buildRun(conv.msgs, conv.last, tools, id, cid, { maxMode, params })
+  const { first, blobs, known, sent } = native.from
+    ? buildResume(native.from, native.from.text, tools, id, cid, { maxMode, params })
+    : buildRun(conv.msgs, conv.last, tools, id, cid, { maxMode, params })
+  native.sent = sent
   native.chatTools = tools
   native.attach(signal)
   if (native.error) {
@@ -3017,7 +3076,7 @@ async function runNative({ tok, base, id, tools, conv, convID, signal, maxMode, 
   }
   const transport = nativeTransport(req, close, (e) => native.fail({ status: e.status ?? 502, message: e.message }), native.limits)
   try {
-    native.bind(transport, blobs, conv.estimate)
+    native.bind(transport, blobs, conv.estimate, known)
     if (native.error) {
       nativeSessions.forget(native)
       return { error: native.error }
@@ -3645,6 +3704,11 @@ const maxOnly = new Set()
 // requires Max Mode to be enabled. …"
 const maxRequired = (msg) => /max[ _]mode[ _]required|requires max mode/i.test(String(msg ?? ""))
 
+// refusesAccount is a refusal of the account, not of the request: signed
+// out, its limit, its region or Max Mode. Asked again another way, it is
+// refused the same.
+const refusesAccount = (e) => [401, 403, 429].includes(e?.status) || regional(String(e?.message ?? "")) || maxRequired(e?.message)
+
 // answerOf runs a chat completion on Cursor and answers it as one, streamed
 // or not.
 async function answerOf(auth, chat, signal, session = "") {
@@ -3680,6 +3744,15 @@ async function answerOf(auth, chat, signal, session = "") {
       const native = prepared.fallback ? null : nativeSessions.create(prepared, { id, maxMode, params }, { pb, exec, usageOf, failure })
       const args = { tok, base, id, tools, conv, convID, signal, maxMode, params }
       let response = native ? await runNative({ ...args, native }) : await runOnce({ ...args, why: prepared.fallback || "retention capacity or reservation unavailable" })
+      // A Run that went on from a kept turn and failed before any output:
+      // Cursor refused the checkpoint, or lost what it names. The same
+      // request goes again from its own history, in this request, and the
+      // checkpoint is not used again (plugins#1402). A refusal of the
+      // account, its limit or its region is not about the checkpoint.
+      if (native?.from && response.error && !signal?.aborted && !refusesAccount(response.error)) {
+        prepared.refused = true
+        return once()
+      }
       const rebuild = async () => {
         const why = response.error?.continuityReason || "missing-batch-count"
         const fallback = await runOnce({ ...args, why })
@@ -3954,4 +4027,4 @@ export async function CursorAuthPlugin(input) {
 }
 
 // for tests
-export const _internal = { mine, ownConversation, callsOf, slugFor, fromCatalog, credits, kvReply, listFor, lists, keychain, keychainToken, nativeTransport, onDemandOf,resetH1: () => (h1Until = 0), onH1: () => Date.now() < h1Until, resetTeam: () => { teamRead.at = 0; teamRead.info = null }, expireTeam: () => (teamRead.at = 0),H2, H1, h2Blocked, open, openH1, openH2, STEP_WAIT, stepUsage, usageKey, ledger, owed, flights, misses, unreadable, countMisses, catalog, usable, request, modelsOf, tokensOf, maxRequired, conversationID, usageOf, sessionOf, SESSION, errorResponse, kept, poolBase, conversation, buildRun, decode, exec, fields, pb, pbValue, pbAny, frame, frames, failure, toolsOf, expiry }
+export const _internal = { mine, ownConversation, callsOf, slugFor, fromCatalog, credits, kvReply, listFor, lists, keychain, keychainToken, nativeTransport, onDemandOf,resetH1: () => (h1Until = 0), onH1: () => Date.now() < h1Until, resetTeam: () => { teamRead.at = 0; teamRead.info = null }, expireTeam: () => (teamRead.at = 0),H2, H1, h2Blocked, open, openH1, openH2, STEP_WAIT, stepUsage, usageKey, ledger, owed, flights, misses, unreadable, countMisses, catalog, usable, request, modelsOf, tokensOf, maxRequired, conversationID, usageOf, sessionOf, SESSION, errorResponse, kept, poolBase, conversation, buildRun, buildResume, decode, exec, fields, pb, pbValue, pbAny, frame, frames, failure, toolsOf, expiry }

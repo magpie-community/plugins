@@ -89,9 +89,19 @@ it, then reads it again:
 - A request, model list or usage read turned away waits on the CLI's
   renewal 15 seconds at most. The run goes on, and the next one to ask
   takes what it gave.
-- When the CLI no longer holds a sign-in in that home (`grok logout`),
-  the account has to be signed in again. When it couldn't renew a token
-  that has ended, magpie tries again later.
+- When the CLI no longer holds a sign-in in that home (`grok logout`, or
+  one it cleared after xAI refused it for good), or its run says only a
+  new sign-in helps (`Failed(ManualLogin)`, `needs a new sign-in`,
+  `invalid_grant`, a revoked refresh token), the sign-in has ended: magpie
+  shows the account as one to sign in again, and the CLI isn't run there
+  again until the home holds another token.
+- Any other run that couldn't renew (no network, `Failed(SelfHealing)`) is
+  tried again later, backing off: 1 minute after the first failure, then
+  2, 4 and so on, up to an hour between runs. Whatever asks meanwhile gets
+  the failure already met, without running the CLI. A renewal that works
+  starts the count again.
+- magpie's log gets what failed once for each state (failing, ended), not
+  on every try.
 - An `auth.json` that is empty or not JSON is most likely one the CLI is
   writing: it is read again for about half a second, then the last sign-in
   read whole there stands, as the CLI itself keeps its previous one. It is
