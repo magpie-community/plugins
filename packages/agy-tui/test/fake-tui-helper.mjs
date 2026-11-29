@@ -2,7 +2,7 @@
 // agy: it speaks the helper's JSON lines, records what it was asked to start
 // and the turn's folder as agy would find it (FAKE_TUI_RECORD), runs the
 // folder's PreToolUse hook on a run_command call as agy would, attaches a
-// paste of image paths as agy 1.5.19 does (FAKE_TUI_NO_MEDIA: takes it for
+// paste of image and video paths as agy 1.5.19 does (FAKE_TUI_NO_MEDIA: takes it for
 // text), and answers a typed message in agy's transcript the way agy 1.5
 // writes it, recording the message and what was attached
 // (FAKE_TUI_RECORD.turn).
@@ -19,10 +19,10 @@ let start = null
 const media = []
 
 // mediaOf is the files a paste names, when it names nothing else: one path
-// a line or quoted, each an image that is there
+// a line or quoted, each an image or a video that is there
 function mediaOf(paste) {
   const lines = paste.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => l.replace(/^'(.*)'$|^"(.*)"$/, (_, a, b) => a ?? b))
-  if (!lines.length || !lines.every((f) => path.isAbsolute(f) && /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(f) && fs.existsSync(f))) return null
+  if (!lines.length || !lines.every((f) => path.isAbsolute(f) && /\.(png|jpe?g|gif|webp|bmp|tiff?|svg|mp4|mov|webm|avi)$/i.test(f) && fs.existsSync(f))) return null
   return lines
 }
 

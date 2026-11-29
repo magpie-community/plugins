@@ -21,9 +21,10 @@ import { agyTooOld, MIN_AGY_VERSION } from "./agy-version.mjs"
 // about four times the quota from agy 1.5.17, plugins#1684), told to answer
 // in text, with a tool gate that turns every one of agy's tools down: it
 // answers in text; the caller's tools are not offered to the model. A
-// request's images are written to the turn's folder and their paths pasted
-// into the prompt before its text, which agy attaches as it does a file
-// dragged onto its terminal.
+// request's images and videos are written to the turn's folder and their
+// paths pasted into the prompt before its text, which agy attaches as it
+// does a file dragged onto its terminal; a file agy can't attach (a PDF,
+// audio) is refused, never dropped.
 
 export const PROVIDER_ID = "agy-tui"
 const PROVIDER_NAME = "Antigravity (agy TUI)"
@@ -213,76 +214,132 @@ function lastLine(text) {
 // ---- the conversation, as typed
 
 // What agy attaches when its path is pasted into the prompt, as a file
-// dragged onto the terminal is: the image types agy 1.5.19 takes so (a PDF,
-// audio or text file's path stays text, and so does a HEIC's).
-export const IMAGE_TYPES = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/bmp": "bmp", "image/svg+xml": "svg" }
-const MAX_IMAGE_BYTES = 20 * 1024 * 1024
-// where an image sat in the conversation, in the text pasted with it
-const imageMark = (n) => `[Image ${n}]`
-const IMAGE_MARK = /\[Image \d+\]/g
+// dragged onto the terminal is: the types agy 1.5.19's mimeTypeFromPath
+// knows, by extension (clipboard.go), and the most ReadMediaFile reads of
+// each, 50 MB of a video and 10 MB of anything else. Any other file's path
+// (a PDF, audio, text or code, a HEIC) stays text in the prompt.
+export const MEDIA_TYPES = {
+  "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/bmp": "bmp", "image/tiff": "tiff", "image/svg+xml": "svg",
+  "video/mp4": "mp4", "video/quicktime": "mov", "video/webm": "webm", "video/x-msvideo": "avi",
+}
+const SAME_TYPE = { "image/jpg": "image/jpeg", "image/tif": "image/tiff", "video/avi": "video/x-msvideo", "video/msvideo": "video/x-msvideo", "video/mov": "video/quicktime" }
+const MB = 1024 * 1024
+const maxBytes = (type) => (type.startsWith("video/") ? 50 : 10) * MB
+const kindOf = (type) => (type.startsWith("video/") ? "video" : "image")
+const TAKES = "agy's prompt attaches images (PNG, JPEG, GIF, WebP, BMP, TIFF, SVG) and videos (MP4, MOV, WebM, AVI) only"
+// where an image or a video sat in the conversation, in the text pasted
+// with it
+const mediaMark = (kind, n) => `[${kind === "video" ? "Video" : "Image"} ${n}]`
+const MEDIA_MARK = /\[(?:Image|Video) \d+\]/g
+// what magpie's gateway puts in a message for a file it can't send on
+// Chat (internal/gateway attachmentText): a PDF, a sound, a document
+const ATTACHMENT_NOTE = /\[attachment ([^\]\s:]+)(?::[^\]]*)?\]/
 
 const refuse = (message) => Object.assign(new Error(message), { status: 400 })
 
-// imageOf is a data: URL's image, or a refusal: agy is given a file, so a
-// link elsewhere would have to be fetched for it.
-function imageOf(url) {
+// what a type is called in a refusal
+function named(type) {
+  const t = String(type ?? "").toLowerCase()
+  if (!t) return "a file of no type"
+  if (t === "application/pdf") return "a PDF"
+  if (t.startsWith("audio/")) return `audio (${t})`
+  if (t.startsWith("image/")) return `an image of type ${t}`
+  if (t.startsWith("video/")) return `a video of type ${t}`
+  return `a file of type ${t}`
+}
+
+// mediaOf is a data: URL's image or video, or a refusal: agy is given a
+// file, so a link elsewhere would have to be fetched for it.
+function mediaOf(url, mediaType) {
   const m = /^data:([^;,]*)((?:;[^;,]*)*),(.*)$/s.exec(String(url ?? ""))
-  if (!m) throw refuse("agy-tui takes images sent inline (a data: URL), not a link to one")
-  const type = m[1].trim().toLowerCase() === "image/jpg" ? "image/jpeg" : m[1].trim().toLowerCase()
-  if (!IMAGE_TYPES[type]) throw refuse(`agy-tui takes PNG, JPEG, GIF, WebP, BMP or SVG images, not ${type || "an untyped one"}`)
+  if (!m) throw refuse(`agy-tui takes images and videos sent inline (a data: URL), not a link to one`)
+  let type = (m[1].trim() || String(mediaType ?? "").trim()).toLowerCase()
+  type = SAME_TYPE[type] ?? type
+  if (!MEDIA_TYPES[type]) throw refuse(`${TAKES}; the message has ${named(type)}`)
   const base64 = /;base64$/i.test(m[2])
   let data
   try {
     data = base64 ? Buffer.from(m[3], "base64") : Buffer.from(decodeURIComponent(m[3]), "utf8")
   } catch {
-    throw refuse("the message has an image that can't be read")
+    throw refuse(`the message has ${kindOf(type) === "video" ? "a video" : "an image"} that can't be read`)
   }
-  if (!data.length) throw refuse("the message has an empty image")
-  if (data.length > MAX_IMAGE_BYTES) throw refuse(`an image is ${Math.ceil(data.length / 1024 / 1024)} MB; agy-tui takes up to ${MAX_IMAGE_BYTES / 1024 / 1024} MB`)
+  if (!data.length) throw refuse(`the message has an empty ${kindOf(type)}`)
+  if (data.length > maxBytes(type)) throw refuse(`${kindOf(type) === "video" ? "a video" : "an image"} is ${Math.ceil(data.length / MB)} MB; agy attaches up to ${maxBytes(type) / MB} MB of one`)
   return { type, data }
 }
 
-// partsOf is a message's text, each image in it marked where it was and
-// added to images.
-function partsOf(content, images) {
+// the type agy gives a file of this name, as mimeTypeFromPath does
+function typeByName(name) {
+  const ext = path.extname(String(name ?? "")).slice(1).toLowerCase()
+  if (!ext) return undefined
+  return { jpeg: "image/jpeg", tif: "image/tiff" }[ext] ?? Object.keys(MEDIA_TYPES).find((t) => MEDIA_TYPES[t] === ext)
+}
+
+// the data: URL of a file part, in each shape a Chat body has one: Chat's
+// {file: {file_data}}, Responses' input_file, the AI SDK's {data, mediaType}
+function fileOf(part) {
+  const f = part.type === "input_file" ? part : part.file ?? part
+  const type = String(f.mediaType ?? f.media_type ?? f.mime_type ?? typeByName(f.filename) ?? "").toLowerCase()
+  const src = f.file_data ?? f.data ?? f.file_url ?? f.url
+  if (typeof src !== "string" || !src) {
+    throw refuse(`${TAKES}; the message has ${f.file_id ? "a file by its id" : named(type)}`)
+  }
+  if (src.startsWith("data:")) return mediaOf(src, type)
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(src)) {
+    if (!MEDIA_TYPES[SAME_TYPE[type] ?? type]) throw refuse(`${TAKES}; the message has ${named(type)}`)
+    return mediaOf(src)
+  }
+  return mediaOf(`data:${type};base64,${src}`)
+}
+
+// partsOf is a message's text, each image or video in it marked where it
+// was and added to media.
+function partsOf(content, media) {
   if (typeof content === "string") return content
   if (!Array.isArray(content)) return ""
   const out = []
+  const add = (m) => {
+    media.push(m)
+    out.push(mediaMark(kindOf(m.type), media.filter((x) => kindOf(x.type) === kindOf(m.type)).length))
+  }
   for (const part of content) {
-    if (part?.type === "text" || part?.type === "input_text") out.push(part.text ?? "")
-    else if (part?.type === "image_url" || part?.type === "input_image") {
-      const url = typeof part.image_url === "string" ? part.image_url : part.image_url?.url
-      images.push(imageOf(url))
-      out.push(imageMark(images.length))
-    } else if (part?.type === "file" && /^data:image\//i.test(part.file?.file_data ?? "")) {
-      images.push(imageOf(part.file.file_data))
-      out.push(imageMark(images.length))
-    } else if (part?.type) throw refuse(`agy-tui takes text and images only (the message has ${part.type === "file" ? "a file that is not an image" : part.type})`)
+    const type = part?.type
+    if (type === "text" || type === "input_text") out.push(part.text ?? "")
+    else if (type === "image_url" || type === "input_image") add(mediaOf(typeof part.image_url === "string" ? part.image_url : part.image_url?.url))
+    else if (type === "video_url" || type === "input_video") add(mediaOf(typeof part.video_url === "string" ? part.video_url : part.video_url?.url))
+    else if (type === "file" || type === "input_file") add(fileOf(part))
+    else if (type === "input_audio" || type === "audio") throw refuse(`${TAKES}; the message has audio${part.input_audio?.format ? ` (${part.input_audio.format})` : ""}`)
+    else if (type) throw refuse(`${TAKES}; the message has a ${type} part`)
   }
   return out.join("\n")
 }
 
-// turnOf is what goes into agy's prompt: the images, attached in the order
-// they came, and the text pasted after them, the last user message alone,
-// or with the instructions and the conversation before it.
+// turnOf is what goes into agy's prompt: the images and videos, attached in
+// the order they came, and the text pasted after them, the last user
+// message alone, or with the instructions and the conversation before it.
+// A file magpie could only name in words (ATTACHMENT_NOTE) in the last
+// user message is refused: the model would be told of a file it can't
+// see. One in an earlier turn stays, as what was said then.
 export function turnOf(messages) {
   if (!Array.isArray(messages) || !messages.length) throw refuse("no messages")
   const system = []
   const turns = []
-  const images = []
+  const media = []
   for (const m of messages) {
     if (m?.role === "system" || m?.role === "developer") {
-      const text = partsOf(m?.content, images).trim()
+      const text = partsOf(m?.content, media).trim()
       if (text) system.push(text)
     } else if (m?.role === "user" || m?.role === "assistant") {
-      const text = partsOf(m?.content, images).trim()
+      const text = partsOf(m?.content, media).trim()
       if (text) turns.push({ role: m.role, text })
     } else if (m?.role === "tool") {
       throw refuse("agy-tui runs no tools: the conversation has a tool result")
     }
   }
   if (!turns.length || turns.at(-1).role !== "user") throw refuse("the last message is not the user's")
-  if (!system.length && turns.length === 1) return { prompt: turns[0].text, images }
+  const note = ATTACHMENT_NOTE.exec(turns.at(-1).text)
+  if (note) throw refuse(`${TAKES}; the message has ${named(note[1])}`)
+  if (!system.length && turns.length === 1) return { prompt: turns[0].text, media }
   const parts = []
   if (system.length) parts.push(system.join("\n\n"))
   if (turns.length > 1) {
@@ -291,7 +348,7 @@ export function turnOf(messages) {
   } else {
     parts.push(turns[0].text)
   }
-  return { prompt: parts.join("\n\n"), images }
+  return { prompt: parts.join("\n\n"), media }
 }
 
 // promptOf is the text turnOf pastes.
@@ -299,14 +356,16 @@ export function promptOf(messages) {
   return turnOf(messages).prompt
 }
 
-// writeImages writes a turn's images into dir, named in order, and gives
-// their paths.
-export function writeImages(dir, images) {
-  if (!images.length) return []
+// writeMedia writes a turn's images and videos into dir, named in order
+// (image-1.png, video-1.mp4), and gives their paths.
+export function writeMedia(dir, media) {
+  if (!media.length) return []
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
-  return images.map((im, i) => {
-    const file = path.join(dir, `image-${i + 1}.${IMAGE_TYPES[im.type]}`)
-    fs.writeFileSync(file, im.data, { mode: 0o600 })
+  const count = { image: 0, video: 0 }
+  return media.map((m) => {
+    const kind = kindOf(m.type)
+    const file = path.join(dir, `${kind}-${++count[kind]}.${MEDIA_TYPES[m.type]}`)
+    fs.writeFileSync(file, m.data, { mode: 0o600 })
     return file
   })
 }
@@ -336,9 +395,9 @@ const claimed = new Set()
 // PLANNER_RESPONSE. The screen is not read for it: agy draws a refused
 // call there too.
 export function answerOf(brain, before, prompt, own = null) {
-  // its own words, not an image's mark, which other turns have too
+  // its own words, not an image's or a video's mark, which other turns have too
   const lines = prompt.split("\n").map((l) => l.trim())
-  const snip = (lines.find((l) => l.replace(IMAGE_MARK, "").trim()) ?? lines.find(Boolean))?.slice(0, 60) ?? ""
+  const snip = (lines.find((l) => l.replace(MEDIA_MARK, "").trim()) ?? lines.find(Boolean))?.slice(0, 60) ?? ""
   let ids = []
   try { ids = fs.readdirSync(brain) } catch {}
   for (const id of ids) {
@@ -391,7 +450,7 @@ class Failure extends Error {
 
 // startTurn starts agy in its terminal and types the prompt; it resolves
 // once agy has the message, with `answer`, a promise of its reply.
-export async function startTurn({ agy, home, model, prompt, images = [], signal, helper = process.env.MAGPIE_EXE }) {
+export async function startTurn({ agy, home, model, prompt, media = [], signal, helper = process.env.MAGPIE_EXE }) {
   if (!helper) throw new Failure(501, "this magpie has no tui-helper: update magpie")
   settleHome(home)
   const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-")))
@@ -402,10 +461,10 @@ export async function startTurn({ agy, home, model, prompt, images = [], signal,
   let files
   try {
     hookEnv = await writeDefaultAgentFiles(ws, { instructions: INSTRUCTIONS, allowed: [], geminiDir: path.join(home, ".gemini") })
-    // the images, in the turn's folder: agy copies each one it attaches
-    // into the conversation's own (forget removes it), and the folder goes
-    // with the turn
-    files = writeImages(path.join(ws, "attachments"), images)
+    // the images and videos, in the turn's folder: agy copies each one it
+    // attaches into the conversation's own (forget removes it), and the
+    // folder goes with the turn
+    files = writeMedia(path.join(ws, "attachments"), media)
   } catch (error) {
     fs.rmSync(ws, { recursive: true, force: true })
     throw new Failure(500, `agy-tui couldn't ready the turn's folder: ${error.message}`)
@@ -489,7 +548,7 @@ export async function startTurn({ agy, home, model, prompt, images = [], signal,
         await waitFor("attachment", () => attached(screen) >= files.length, attachTimeout())
       } catch (error) {
         if (error.status !== 504) throw error
-        throw new Failure(502, `agy didn't attach the ${files.length === 1 ? "image" : `${files.length} images`} (it shows ${attached(screen)})${screenTail(screen) ? `:\n${screenTail(screen)}` : ""}`)
+        throw new Failure(502, `agy didn't attach the ${files.length === 1 ? kindOf(media[0].type) : `${files.length} files`} (it shows ${attached(screen)})${screenTail(screen) ? `:\n${screenTail(screen)}` : ""}`)
       }
     }
     send({ write: `\x1b[200~${prompt}\x1b[201~` })
@@ -610,8 +669,10 @@ export async function handle(home, input, init = {}) {
   const model = String(body.model ?? "")
   let turn
   try {
-    const { prompt, images } = turnOf(body.messages)
-    turn = await startTurn({ agy, home, model, prompt, images, signal })
+    const { prompt, media } = turnOf(body.messages)
+    // agy attaches a video for any model, but only Gemini's see one
+    if (media.some((m) => kindOf(m.type) === "video") && !/^gemini-/.test(model)) throw refuse(`${model || "this model"} takes no video; a Gemini model does`)
+    turn = await startTurn({ agy, home, model, prompt, media, signal })
   } catch (error) {
     return jsonError(error.status ?? 502, error.message, error.headers)
   }
@@ -634,8 +695,9 @@ export function modelEntry(m) {
     npm: NPM,
     api: { id: m.id, url: "agy-tui://local", npm: NPM },
     limit: { context: 1_000_000, output: 65_536 },
-    // Gemini's and Claude's see the images agy attaches, as agy-cli says
-    ...(/^(?:gemini-|claude-)/.test(m.id) ? { capabilities: { attachment: true, input: { text: true, image: true }, output: { text: true } } } : {}),
+    // Gemini's and Claude's see the images agy attaches, as agy-cli says,
+    // and Gemini's the videos too
+    ...(/^(?:gemini-|claude-)/.test(m.id) ? { capabilities: { attachment: true, input: { text: true, image: true, video: m.id.startsWith("gemini-"), audio: false, pdf: false }, output: { text: true } } } : {}),
   }
 }
 

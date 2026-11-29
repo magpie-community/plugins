@@ -2,11 +2,15 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { agyEnv, answerOf, attached, handle, homeOfAuth, modelEntry, parseModels, pastedPaths, promptOf, screenTail, tokenFile, turnOf, writeImages } from "./index.mjs"
+import { agyEnv, answerOf, attached, handle, homeOfAuth, modelEntry, parseModels, pastedPaths, promptOf, screenTail, tokenFile, turnOf, writeMedia } from "./index.mjs"
 
 // a 1x1 PNG, and the same as a data: URL
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC", "base64")
 const pngURL = `data:image/png;base64,${PNG.toString("base64")}`
+// a few bytes standing for an MP4 (agy reads a video's bytes as they are)
+const MP4 = Buffer.from("AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDE=", "base64")
+const mp4URL = `data:video/mp4;base64,${MP4.toString("base64")}`
+const TAKES = /agy's prompt attaches images \(PNG, JPEG, GIF, WebP, BMP, TIFF, SVG\) and videos \(MP4, MOV, WebM, AVI\) only/
 
 describe("promptOf", () => {
   test("one user message is pasted as it is", () => {
@@ -23,8 +27,26 @@ describe("promptOf", () => {
   })
   test("a tool result, or a part agy can't attach, is refused, not dropped", () => {
     expect(() => promptOf([{ role: "user", content: "a" }, { role: "tool", content: "b" }])).toThrow(/tool/)
-    expect(() => promptOf([{ role: "user", content: [{ type: "input_audio", input_audio: { data: "AAAA", format: "wav" } }] }])).toThrow(/text and images only/)
-    expect(() => promptOf([{ role: "user", content: [{ type: "file", file: { file_data: "data:application/pdf;base64,JVBERi0=" } }] }])).toThrow(/not an image/)
+    const one = (part) => () => promptOf([{ role: "user", content: [{ type: "text", text: "read it" }, part] }])
+    expect(one({ type: "input_audio", input_audio: { data: "AAAA", format: "wav" } })).toThrow(/only; the message has audio \(wav\)$/)
+    expect(one({ type: "input_audio", input_audio: { data: "AAAA", format: "wav" } })).toThrow(TAKES)
+    expect(one({ type: "file", file: { file_data: "data:application/pdf;base64,JVBERi0=" } })).toThrow(/the message has a PDF$/)
+    expect(one({ type: "file", file: { file_data: "data:audio/mpeg;base64,AAAA" } })).toThrow(/the message has audio \(audio\/mpeg\)$/)
+    expect(one({ type: "file", file: { file_data: "data:text/plain;base64,aGk=" } })).toThrow(/a file of type text\/plain$/)
+    expect(one({ type: "file", file: { file_id: "file-123" } })).toThrow(/a file by its id$/)
+    expect(one({ type: "input_file", file_data: "data:application/pdf;base64,JVBERi0=", filename: "a.pdf" })).toThrow(/a PDF$/)
+    expect(one({ type: "file", data: "JVBERi0=", mediaType: "application/pdf" })).toThrow(/a PDF$/)
+    expect(one({ type: "document" })).toThrow(/a document part$/)
+  })
+  test("a file magpie could only name in words, in the last message, is refused; in an earlier one it stays", () => {
+    // what magpie's gateway puts in a Chat body for a file Chat can't carry
+    expect(() => promptOf([{ role: "user", content: "summarize this[attachment application/pdf]" }])).toThrow(/the message has a PDF$/)
+    expect(() => promptOf([{ role: "user", content: "[attachment audio/wav: https://example.invalid/a.wav]what is said" }])).toThrow(/audio \(audio\/wav\)$/)
+    expect(promptOf([
+      { role: "user", content: "summarize this[attachment application/pdf]" },
+      { role: "assistant", content: "It is a report." },
+      { role: "user", content: "thanks" },
+    ])).toBe("User: summarize this[attachment application/pdf]\n\nAssistant: It is a report.\n\nUser: thanks")
   })
   test("the last message is the user's", () => {
     expect(() => promptOf([{ role: "user", content: "a" }, { role: "assistant", content: "b" }])).toThrow(/user/)
@@ -35,9 +57,9 @@ describe("turnOf", () => {
   test("an image is attached, and marked where it was in the text", () => {
     const t = turnOf([{ role: "user", content: [{ type: "text", text: "What is in it?" }, { type: "image_url", image_url: { url: pngURL } }] }])
     expect(t.prompt).toBe("What is in it?\n[Image 1]")
-    expect(t.images).toHaveLength(1)
-    expect(t.images[0].type).toBe("image/png")
-    expect(Buffer.compare(t.images[0].data, PNG)).toBe(0)
+    expect(t.media).toHaveLength(1)
+    expect(t.media[0].type).toBe("image/png")
+    expect(Buffer.compare(t.media[0].data, PNG)).toBe(0)
   })
   test("every turn's images come, in the order they were sent", () => {
     const jpeg = `data:image/jpg;base64,${PNG.toString("base64")}`
@@ -47,7 +69,21 @@ describe("turnOf", () => {
       { role: "user", content: [{ type: "text", text: "and this?" }, { type: "input_image", image_url: jpeg }, { type: "file", file: { file_data: pngURL } }] },
     ])
     expect(t.prompt).toBe("User: [Image 1]\nfirst\n\nAssistant: a cat\n\nUser: and this?\n[Image 2]\n[Image 3]")
-    expect(t.images.map((im) => im.type)).toEqual(["image/png", "image/jpeg", "image/png"])
+    expect(t.media.map((im) => im.type)).toEqual(["image/png", "image/jpeg", "image/png"])
+  })
+  test("a video is attached as an image is, in each shape a Chat body has one, and marked apart", () => {
+    const t = turnOf([{ role: "user", content: [
+      { type: "text", text: "what happens" },
+      { type: "video_url", video_url: { url: mp4URL } },
+      { type: "image_url", image_url: { url: pngURL } },
+      { type: "file", file: { file_data: `data:video/quicktime;base64,${MP4.toString("base64")}` } },
+      { type: "file", data: MP4.toString("base64"), mediaType: "video/webm" },
+      { type: "file", file: { file_data: MP4.toString("base64"), filename: "clip.AVI" } },
+      { type: "file", file: { file_data: `data:image/tif;base64,${PNG.toString("base64")}` } },
+    ] }])
+    expect(t.prompt).toBe("what happens\n[Video 1]\n[Image 1]\n[Video 2]\n[Video 3]\n[Video 4]\n[Image 2]")
+    expect(t.media.map((m) => m.type)).toEqual(["video/mp4", "image/png", "video/quicktime", "video/webm", "video/x-msvideo", "image/tiff"])
+    expect(Buffer.compare(t.media[0].data, MP4)).toBe(0)
   })
   test("an image alone is a message", () => {
     expect(turnOf([{ role: "user", content: [{ type: "image_url", image_url: { url: pngURL } }] }]).prompt).toBe("[Image 1]")
@@ -55,25 +91,32 @@ describe("turnOf", () => {
   test("a link to an image, a type agy doesn't attach, or an empty or oversized one is refused", () => {
     const one = (url) => () => turnOf([{ role: "user", content: [{ type: "image_url", image_url: { url } }] }])
     expect(one("https://example.invalid/cat.png")).toThrow(/inline/)
-    expect(one("data:image/heic;base64,AAAA")).toThrow(/not image\/heic/)
+    expect(one("data:image/heic;base64,AAAA")).toThrow(/the message has an image of type image\/heic$/)
+    expect(one("data:video/x-matroska;base64,AAAA")).toThrow(/a video of type video\/x-matroska$/)
+    expect(() => turnOf([{ role: "user", content: [{ type: "video_url", video_url: { url: "https://example.invalid/a.mp4" } }] }])).toThrow(/inline/)
     expect(one("data:image/png;base64,")).toThrow(/empty/)
     expect(one("data:image/svg+xml,%E0%A4%A")).toThrow(/can't be read/)
-    expect(turnOf([{ role: "user", content: [{ type: "image_url", image_url: { url: "data:image/svg+xml,%3Csvg%2F%3E" } }] }]).images[0].data.toString()).toBe("<svg/>")
-    expect(one(`data:image/png;base64,${Buffer.alloc(21 * 1024 * 1024).toString("base64")}`)).toThrow(/up to 20 MB/)
+    expect(turnOf([{ role: "user", content: [{ type: "image_url", image_url: { url: "data:image/svg+xml,%3Csvg%2F%3E" } }] }]).media[0].data.toString()).toBe("<svg/>")
+    // agy's ReadMediaFile reads 10 MB of an image, 50 MB of a video
+    expect(one(`data:image/png;base64,${Buffer.alloc(10 * 1024 * 1024 + 1).toString("base64")}`)).toThrow(/an image is 11 MB; agy attaches up to 10 MB of one/)
+    expect(one(`data:image/png;base64,${Buffer.alloc(10 * 1024 * 1024).toString("base64")}`)).not.toThrow()
+    expect(one(`data:video/mp4;base64,${Buffer.alloc(50 * 1024 * 1024 + 1).toString("base64")}`)).toThrow(/a video is 51 MB; agy attaches up to 50 MB of one/)
+    expect(one(`data:video/mp4;base64,${Buffer.alloc(50 * 1024 * 1024).toString("base64")}`)).not.toThrow()
   })
   test("text alone is pasted as it was", () => {
-    expect(turnOf([{ role: "user", content: "hi" }])).toEqual({ prompt: "hi", images: [] })
+    expect(turnOf([{ role: "user", content: "hi" }])).toEqual({ prompt: "hi", media: [] })
   })
 })
 
 describe("attaching", () => {
-  test("each image is written to the turn's folder, named in order", () => {
+  test("each image and video is written to the turn's folder, named in order", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-images-"))
     try {
-      const files = writeImages(path.join(dir, "attachments"), [{ type: "image/png", data: PNG }, { type: "image/jpeg", data: PNG }])
-      expect(files.map((f) => path.relative(dir, f))).toEqual([path.join("attachments", "image-1.png"), path.join("attachments", "image-2.jpg")])
+      const files = writeMedia(path.join(dir, "attachments"), [{ type: "image/png", data: PNG }, { type: "video/quicktime", data: MP4 }, { type: "image/tiff", data: PNG }, { type: "video/x-msvideo", data: MP4 }])
+      expect(files.map((f) => path.relative(dir, f))).toEqual(["image-1.png", "video-1.mov", "image-2.tiff", "video-2.avi"].map((n) => path.join("attachments", n)))
       expect(Buffer.compare(fs.readFileSync(files[0]), PNG)).toBe(0)
-      expect(writeImages(path.join(dir, "none"), [])).toEqual([])
+      expect(Buffer.compare(fs.readFileSync(files[1]), MP4)).toBe(0)
+      expect(writeMedia(path.join(dir, "none"), [])).toEqual([])
       expect(fs.existsSync(path.join(dir, "none"))).toBe(false)
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
@@ -89,9 +132,9 @@ describe("attaching", () => {
     expect(attached("  ▸ 📎 3 media attached  (ctrl+o to expand)")).toBe(3)
     expect(attached("> /t/a/image-1.png")).toBe(0)
   })
-  test("Gemini's and Claude's models say they take images, others say nothing", () => {
-    expect(modelEntry({ id: "gemini-3.1-pro-low", name: "G" }).capabilities.input.image).toBe(true)
-    expect(modelEntry({ id: "claude-sonnet-4-6", name: "C" }).capabilities.input.image).toBe(true)
+  test("Gemini's and Claude's models say they take images, Gemini's videos too, others say nothing", () => {
+    expect(modelEntry({ id: "gemini-3.1-pro-low", name: "G" }).capabilities.input).toEqual({ text: true, image: true, video: true, audio: false, pdf: false })
+    expect(modelEntry({ id: "claude-sonnet-4-6", name: "C" }).capabilities.input).toEqual({ text: true, image: true, video: false, audio: false, pdf: false })
     expect(modelEntry({ id: "gpt-oss-120b-medium", name: "O" }).capabilities).toBeUndefined()
   })
 })
@@ -235,6 +278,33 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     expect(fs.existsSync(r.dir)).toBe(false)
   }, 30_000)
 
+  test("a video goes as an image does, pasted with it, and its file goes with the turn", async () => {
+    set("AGY_PATH", current)
+    fs.rmSync(`${record}.turn`, { force: true })
+    const res = await askImage([{ type: "text", text: "what happens" }, { type: "video_url", video_url: { url: mp4URL } }, { type: "image_url", image_url: { url: pngURL } }])
+    expect(res.status).toBe(200)
+    const turn = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+    expect(turn.prompt).toBe("what happens\n[Video 1]\n[Image 1]")
+    expect(turn.media).toEqual([{ name: "video-1.mp4", base64: MP4.toString("base64") }, { name: "image-1.png", base64: PNG.toString("base64") }])
+    expect(fs.existsSync(JSON.parse(fs.readFileSync(record, "utf8")).dir)).toBe(false)
+  }, 30_000)
+
+  test("a PDF, a sound, or a video for a model that sees none is refused before agy starts", async () => {
+    set("AGY_PATH", current)
+    const cases = [
+      ["gemini-3.1-pro-low", [{ type: "text", text: "summarize[attachment application/pdf]" }], /the message has a PDF$/],
+      ["gemini-3.1-pro-low", [{ type: "input_audio", input_audio: { data: "AAAA", format: "mp3" } }], /the message has audio \(mp3\)$/],
+      ["claude-sonnet-4-6", [{ type: "video_url", video_url: { url: mp4URL } }], /^claude-sonnet-4-6 takes no video; a Gemini model does$/],
+    ]
+    for (const [model, content, error] of cases) {
+      fs.rmSync(record, { force: true })
+      const res = await handle(home, "agy-tui://local/chat/completions", { method: "POST", body: JSON.stringify({ model, messages: [{ role: "user", content }] }) })
+      expect(res.status).toBe(400)
+      expect((await res.json()).error.message).toMatch(error)
+      expect(fs.existsSync(record)).toBe(false)
+    }
+  }, 30_000)
+
   test("an image agy takes for text stops the turn before anything is sent", async () => {
     set("AGY_PATH", current)
     set("FAKE_TUI_NO_MEDIA", "1")
@@ -347,6 +417,26 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     expect(body.choices[0].message.content).toBe("a one-pixel picture")
     expect(said.some((s) => s.includes("describe the picture") && !s.includes("image-1.png"))).toBe(true)
     // agy's copy of the upload is in the conversation, which goes with the turn
+    expect(fs.existsSync(brain) ? fs.readdirSync(brain) : []).toEqual([])
+  }, 180_000)
+
+  test("a video and a TIFF reach Gemini as what they were, and nothing of them is kept", async () => {
+    // a real one-second MP4 and TIFF (AGY_TUI_TEST_MEDIA), else the bytes
+    // stand-ins (agy reads a file's bytes as they are)
+    const dir = process.env.AGY_TUI_TEST_MEDIA
+    const mp4 = dir ? fs.readFileSync(path.join(dir, "clip.mp4")) : MP4
+    const tiff = dir ? fs.readFileSync(path.join(dir, "pix.tiff")) : PNG
+    const from = seen.length
+    const res = await ask([
+      { type: "text", text: "what happens in the clip" },
+      { type: "video_url", video_url: { url: `data:video/mp4;base64,${mp4.toString("base64")}` } },
+      { type: "image_url", image_url: { url: `data:image/tiff;base64,${tiff.toString("base64")}` } },
+    ], false)
+    expect(res.status).toBe(200)
+    // each request of the turn (its title's too) carries them; once each,
+    // agy's images before its videos (each kind is marked on its own)
+    expect([...new Set(seen.slice(from).map((d) => JSON.stringify([d.mimeType, d.data])))].map((j) => JSON.parse(j))).toEqual([["image/tiff", tiff.toString("base64")], ["video/mp4", mp4.toString("base64")]])
+    expect(said.some((s) => s.includes("what happens in the clip") && !s.includes("video-1.mp4"))).toBe(true)
     expect(fs.existsSync(brain) ? fs.readdirSync(brain) : []).toEqual([])
   }, 180_000)
 
