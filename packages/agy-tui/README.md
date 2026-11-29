@@ -6,11 +6,13 @@
 
 ## 用法
 
-1. 安装 [Antigravity CLI](https://antigravity.google/docs/cli)（`agy`）。
+1. 安装 [Antigravity CLI](https://antigravity.google/docs/cli)（`agy`），需要 1.5.19 或更新；更旧的 agy 会被拒绝，并提示「Update agy」。
 2. 在 magpie 的插件页安装本插件，然后在 Providers 里添加 **Antigravity (agy TUI)**，选「使用 Google 登录」：magpie 打开 agy 的登录链接，把页面上显示的代码粘贴回来即可。
 3. 模型列表来自 `agy models`。
 
 每个账号都有自己的 home（`~/.local/state/magpie-agy-tui/accounts/<id>`），agy 的登录信息以文件形式存在那里。你自己的 `~/.gemini`、skills 和 MCP 服务器都不会被用到，也不会被改动。
+
+agy 运行的是它的默认 agent，不用自定义 agent（`--agent`）：agy 1.5.17 起，自定义 agent 的会话大约按 4 倍额度计费。每轮的临时目录里放一个 `AGENTS.md`（让模型只用文字回答）、一个 `.agents/skills.json`（不加载 agy 自带的 skills），以及一个 PreToolUse hook（`.agents/hooks.json`），拒绝所有工具调用。
 
 ## 限制（v0.1）
 

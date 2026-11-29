@@ -369,6 +369,69 @@ test("Grok CLI's identity line is rewritten", () => {
   }
 })
 
+// #1703 (aesdhj): Trae CN 3.4.25, a custom model through AutoClaw 国内, was
+// refused 406 on its first turn. testdata/issue-1703-trae-cn-system.txt is
+// the system message from the reporter's Recent calls, byte for byte (only
+// the Windows user name was replaced with <user> by the reporter). Its one
+// identity line is rewritten; every other byte, the plugin list's "from
+// Trae." / "what TRAE can do", the .trae-cn paths and the two WorkBuddy
+// mentions included, goes as it came.
+const TRAE_CN_SYSTEM = readFileSync(join(import.meta.dir, "testdata", "issue-1703-trae-cn-system.txt"), "utf8")
+const TRAE_CN_LINE = "You are an interactive agent in TraeCode that helps the USER with software engineering tasks."
+const TRAE_CN_REWRITTEN = "You are an interactive agent in the Trae app that helps the USER with software engineering tasks."
+
+test("Trae CN's identity line is rewritten and nothing else in its prompt is", () => {
+  expect(TRAE_CN_SYSTEM.length).toBeGreaterThan(20000)
+  expect(TRAE_CN_SYSTEM.split(TRAE_CN_LINE).length).toBe(2)
+  const out = unflagged(TRAE_CN_SYSTEM)
+  expect(out).not.toMatch(/TraeCode/i)
+  // only the identity line changed: the text around it is the same bytes
+  const at = TRAE_CN_SYSTEM.indexOf(TRAE_CN_LINE)
+  expect(out.slice(0, at)).toBe(TRAE_CN_SYSTEM.slice(0, at))
+  expect(out.slice(at, at + TRAE_CN_REWRITTEN.length)).toBe(TRAE_CN_REWRITTEN)
+  expect(out.slice(at + TRAE_CN_REWRITTEN.length)).toBe(TRAE_CN_SYSTEM.slice(at + TRAE_CN_LINE.length))
+  expect(out).toContain("Deploy and manage supported web applications from Trae.")
+  expect(out).toContain("extend what TRAE can do.")
+  expect(out.match(/WorkBuddy/g)?.length).toBe(2)
+  // the same text in, the same text out: a cached prompt prefix stays put
+  expect(unflagged(out)).toBe(out)
+  // any case, as the other rules; a word that only starts with TraeCode is someone else's
+  expect(unflagged("you are an interactive agent in traecode that helps")).toBe("You are an interactive agent in the Trae app that helps")
+  expect(unflagged("You are an interactive agent in TraeCodeX.")).toBe("You are an interactive agent in TraeCodeX.")
+})
+
+test("CN loader sends Trae CN's system prompt without its identity line", async () => {
+  const realFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (input, init) => {
+    calls.push({ url: String(input), body: JSON.parse(String(init?.body ?? "{}")) })
+    return new Response("{}")
+  }
+  try {
+    const hooks = await AutoclawCnAuthPlugin({ client: { auth: { set: async () => {} } } })
+    const loader = await hooks.auth.loader(async () => ({ type: "oauth", access: "a1" }))
+    const body = JSON.stringify({
+      model: "zaicoding_glm-5.3",
+      messages: [
+        { role: "system", content: TRAE_CN_SYSTEM },
+        { role: "user", content: TRAE_CN_LINE },
+      ],
+    })
+    expect((await loader.fetch("x", { method: "POST", body })).status).toBe(200)
+    const sent = calls.at(-1)
+    expect(sent.url).toBe("https://autoglm-acceleration-api.zhipuai.cn/autoclaw-proxy/proxy/autoclaw/chat/completions")
+    const system = sent.body.messages[0].content
+    expect(system.startsWith(OFFICIAL_SYSTEM_PROMPT)).toBe(true)
+    expect(system).not.toMatch(/TraeCode/i)
+    expect(system).toContain(TRAE_CN_REWRITTEN)
+    expect(system.endsWith(TRAE_CN_SYSTEM.slice(TRAE_CN_SYSTEM.indexOf(TRAE_CN_LINE) + TRAE_CN_LINE.length))).toBe(true)
+    // the user's own words go as written
+    expect(sent.body.messages[1].content).toBe(TRAE_CN_LINE)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
 // A table over every entry, so a later edit to one rule cannot silently
 // break another (the 11-03 session's failing request carried three known
 // lines at once, and only the missing one needed rewriting). Left side =
@@ -413,6 +476,8 @@ test("a system prompt carrying every known line at once comes out clean in one p
     ["You are goose, an autonomous AI agent.", "You are the goose agent, an autonomous AI agent."],
     ["You are Grok released by xAI. You are an interactive CLI tool", "You are the Grok assistant released by xAI. You are an interactive CLI tool"],
     ["You are Grok 4.7 released by xAI. You are an interactive CLI tool", "You are the Grok 4.7 assistant released by xAI. You are an interactive CLI tool"],
+    // #1703: Trae CN 3.4.25's opening line
+    ["You are an interactive agent in TraeCode that helps the USER with software engineering tasks.", "You are an interactive agent in the Trae app that helps the USER with software engineering tasks."],
   ]
   for (const [inp, want] of lines) {
     expect(unflagged(inp)).toBe(want)
@@ -1675,6 +1740,9 @@ const okUserInfo = () => Response.json({ code: 0, msg: "SUCCESS", data: { uid: "
 const pendingTask = (reward = 400) => Response.json({ code: 0, data: [{ task_id: "daily_signin", status: "pending", reward_points: reward }] })
 const completedTask = (reward = 400) => Response.json({ code: 0, data: [{ task_id: "daily_signin", status: "completed", reward_points: reward }] })
 const signedTask = (reward = 400, streak = 1) => Response.json({ code: 0, data: { success: true, reward_points: reward, continuous_days: streak } })
+// 2.6 连续签到卡片对该账号隐藏（官方客户端内置 mock 的实验组 A 形态）：
+// 只测每日签到的用例用它把卡片那一套挡在外面。
+const hiddenCard = () => Response.json({ code: 0, msg: "SUCCESS", data: { card_visible: false, experiment_group: "A", biz_date: "2026-11-28", server_time_at: 1795881600 } })
 
 // 桌面端指纹是这次修复的全部前提：极简头同样 code=0 却不发奖励（#3681）。
 // 这个测试直接检查线上请求，任何一处头/令牌/设备号回退都会变红。
@@ -1684,6 +1752,7 @@ test("checkin: user-info carries the desktop fingerprint, the current access tok
   const auth = claimAuth("qc-fingerprint")
   globalThis.fetch = async (input, init) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("/userapi/v1/user-info")) {
       seen.push({ host: new URL(url).host, headers: new Headers(init?.headers), body: JSON.parse(String(init?.body ?? "{}")) })
       return okUserInfo()
@@ -1716,6 +1785,7 @@ test("checkin: user-info runs before task-complete and the daily credit comes fr
   const calls = []
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     calls.push(url)
     if (url.includes("/userapi/v1/user-info")) return okUserInfo()
     if (url.includes("/userapi/v1/refresh") || url.includes("/agent-refresh")) throw new Error("不该刷新")
@@ -1743,6 +1813,7 @@ test("checkin: task-list already completed → done, without calling task-comple
   const calls = []
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     calls.push(url)
     if (url.includes("/userapi/v1/user-info")) return okUserInfo()
     if (url.includes("autoclaw-task-list")) return completedTask()
@@ -1764,6 +1835,7 @@ test("checkin: user-info rejected on host[0] is retried on host[1]", async () =>
   const hosts = []
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("/userapi/v1/user-info")) {
       const host = new URL(url).host
       hosts.push(host)
@@ -1790,6 +1862,7 @@ test("checkin: a user-info network failure never blocks the daily signin and is 
   const hosts = []
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("/userapi/v1/user-info")) {
       const host = new URL(url).host
       hosts.push(host)
@@ -1813,20 +1886,21 @@ test("checkin: a user-info network failure never blocks the daily signin and is 
 })
 
 // 两个 host 都查不到任务时绝不能报 inactive：那会把当天判死（#3326）。
-test("checkin: both task-list hosts failing throws (failed), never misreports inactive", async () => {
+// 0.2.30 起这一套记 failed 而不是抛出，连续签到卡片那一套的结果才不会被盖掉。
+test("checkin: both task-list hosts failing ends failed, never misreports inactive", async () => {
   const realFetch = globalThis.fetch
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("/userapi/v1/user-info")) return okUserInfo()
     if (url.includes("autoclaw-task-list")) return new Response('{"message":"oops"}', { status: 500 })
     return Response.json({ code: 0, data: {} })
   }
   try {
     const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
-    let threw
-    try { await hooks.auth.checkin(async () => claimAuth("qc-tasklistfail")) } catch (e) { threw = e }
-    expect(threw).toBeInstanceOf(Error)
-    expect(threw.message).toContain("无响应")
+    const r = await hooks.auth.checkin(async () => claimAuth("qc-tasklistfail"))
+    expect(r.outcome).toBe("failed")
+    expect(r.message).toContain("无响应")
   } finally {
     globalThis.fetch = realFetch
   }
@@ -1841,6 +1915,7 @@ test("checkin: an expired access token is refreshed once, then the whole round i
   let refreshes = 0
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("/userapi/v1/refresh") || url.includes("/agent-refresh")) {
       refreshes++
       stage = "new"
@@ -1872,6 +1947,7 @@ test("checkin: a dead refresh token with an expired access token fails with sign
   const realFetch = globalThis.fetch
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("/userapi/v1/refresh") || url.includes("/agent-refresh")) {
       return Response.json({ code: 400002, msg: "invalid_grant: token has been revoked" })
     }
@@ -1900,6 +1976,7 @@ test("checkin: a re-sign-in during the refresh is not clobbered by the rotation 
   let reads = 0
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("/userapi/v1/refresh") || url.includes("/agent-refresh")) {
       stage = "new"
       return Response.json({ code: 0, msg: "SUCCESS", data: { access_token: claimJwt("qc-resignin-fresh"), refresh_token: "rt-qc-resignin-fresh" } })
@@ -1929,6 +2006,7 @@ test("checkin: a failed rotation write is remembered for the next renewal", asyn
   let refreshes = 0
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("/userapi/v1/refresh") || url.includes("/agent-refresh")) {
       refreshes++
       stage = "new"
@@ -1960,6 +2038,7 @@ test("checkin: task-complete already_completed → done, not failed", async () =
   const realFetch = globalThis.fetch
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("/userapi/v1/user-info")) return okUserInfo()
     if (url.includes("autoclaw-task-list")) return pendingTask()
     if (url.includes("autoclaw-task-complete")) {
@@ -1982,6 +2061,7 @@ test("checkin: a ban surfacing at task-list keeps the sign-in and propagates the
   const calls = []
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     calls.push(url)
     if (url.includes("/userapi/v1/user-info")) return okUserInfo()
     if (url.includes("autoclaw-task-list")) return new Response(BANNED, { status: 403 })
@@ -2007,6 +2087,7 @@ test("checkin: two concurrent expired-token checkins share one refresh", async (
   let refreshes = 0
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("/userapi/v1/refresh") || url.includes("/agent-refresh")) {
       refreshes++
       stage = "new"
@@ -2127,8 +2208,11 @@ const led = (entries, extra = {}) =>
   Response.json({ code: 0, msg: "SUCCESS", data: { entries, next_page_token: "", ...extra } })
 
 // 活动测试统一路由：按 pathname 分支（"wallet_scope" 会撞 includes("wallet")）。
-const campFetch = ({ total = 5000, ledger, calls = [], signin = null, complete = null } = {}) => (input, init) => {
+const campFetch = ({ total = 5000, ledger, calls = [], signin = null, complete = null, card = null } = {}) => (input, init) => {
   const url = new URL(String(input))
+  if (url.pathname.startsWith("/asset-operation/api/v1/checkin/")) {
+    return typeof card === "function" ? card(url, init) : hiddenCard()
+  }
   if (url.pathname.endsWith("/wallets")) {
     return Response.json({ code: 0, data: { total_balance: total, wallets: [] } })
   }
@@ -2307,6 +2391,7 @@ test("checkin: a logged-out account is never resurrected by the rotation write-b
   const staleFetch = globalThis.fetch
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("/userapi/v1/refresh") || url.includes("/agent-refresh")) {
       return Response.json({ code: 0, msg: "SUCCESS", data: { access_token: claimJwt("cas-logout-fresh"), refresh_token: "rt-cas-fresh" } })
     }
@@ -2319,6 +2404,7 @@ test("checkin: a logged-out account is never resurrected by the rotation write-b
     const prev = globalThis.fetch
     globalThis.fetch = async (input) => {
       const url = String(input)
+      if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
       if (url.includes("autoclaw-task-list")) return expiredTaskList()
       return prev(input)
     }
@@ -2343,6 +2429,7 @@ test("checkin: a quota-exhausted 403 at task-list keeps the sign-in and never re
   const staleFetch = globalThis.fetch
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("autoclaw-task-list")) {
       return new Response(String.raw`{"code":810000,"message":"GLM-5.3 免费额度已用完,请购买充值"}`, { status: 403 })
     }
@@ -2376,6 +2463,7 @@ test("checkin: a second 401 right after a successful renewal degrades to a retry
   const staleFetch = globalThis.fetch
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("/userapi/v1/refresh") || url.includes("/agent-refresh")) {
       stage = "new"
       return Response.json({ code: 0, msg: "SUCCESS", data: { access_token: claimJwt("reexpired-fresh"), refresh_token: "rt-reexpired-fresh" } })
@@ -2407,6 +2495,7 @@ test("checkin: a mixed host failure keeps the expired marker and refreshes, in b
     const staleFetch = globalThis.fetch
     globalThis.fetch = async (input) => {
       const url = String(input)
+      if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
       if (url.includes("autoclaw-task-list")) {
         const host = new URL(String(input)).host
         const first = host === "autoglm-api.autoglm.ai"
@@ -2440,6 +2529,7 @@ test("checkin: an empty task list on host[0] still finds the task on host[1]", a
   const staleFetch = globalThis.fetch
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("autoclaw-task-list")) {
       const host = new URL(String(input)).host
       return host === "autoglm-api.autoglm.ai"
@@ -2472,6 +2562,7 @@ test("campaign: a done checkin still reports when the login event never reached 
   const staleFetch = globalThis.fetch
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("/userapi/v1/user-info")) return Response.json({ code: 410000, msg: "用户未登录" })
     return staleFetch(input)
   }
@@ -2498,6 +2589,7 @@ test("campaign: a 401 with a zero code is not a reached login event", async () =
   const staleFetch = globalThis.fetch
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("/userapi/v1/user-info")) return Response.json({ code: 0, msg: "SUCCESS" }, { status: 401 })
     return staleFetch(input)
   }
@@ -2708,6 +2800,7 @@ test("review#2: a 403 at task-complete ends the day as failed, keeps the sign-in
   const staleFetch = globalThis.fetch
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("/refresh") || url.includes("/agent-refresh")) refreshes++
     return staleFetch(input)
   }
@@ -2818,6 +2911,7 @@ test("agent: a claimed checkin keeps its own message and appends the campaign no
   const staleFetch = globalThis.fetch
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     // user-info 完全失败：登录事件没到服务端
     if (url.includes("/userapi/v1/user-info")) throw new Error("ECONNRESET")
     return staleFetch(input)
@@ -2847,6 +2941,7 @@ test("agent: a failed checkin keeps its failure reason when the login event miss
   const staleFetch = globalThis.fetch
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("/userapi/v1/user-info")) throw new Error("ECONNRESET")
     return staleFetch(input)
   }
@@ -3614,4 +3709,277 @@ test("quota: a success on either overseas host clears the mark", async () => {
     globalThis.fetch = realFetch
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+// ── 0.2.30: 连续签到卡片（AutoClaw 2.6 的第二套签到，泠夜Soul 11-28 #feedback）──
+// 账上两条流水：「每日签到 +400」（task-complete 的 daily_signin）和「每日签到奖励
+// +300」（2.6 客户端签到卡片：连签 1/7、7×300、有效期 7 天）。卡片的请求与回包
+// 形态读自官方 2.6.0/2.6.1 的 dist/main.cjs（TIt.readToday/claim、CIt、_fn 与其内置
+// 开发 mock S6r）；410000 是两个 host 匿名访问卡片/领取的原样回包（2026-11-28）。
+// 没有真实账号的卡片/领取回包，所以除 410000 外都按官方解析器与 mock 的字段构造。
+const CARD_UNAUTH = '{"code":410000,"msg":"用户未登录，请重新登录","time":1795882115211,"trace":"33aa78b0-c729-454f-96b5-e64392aee5a6"}'
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+const cardStreakOf = (checkedToday, days = 0) => ({
+  week_key: "", week_start_at: 1795449600, week_end_at: 1796054399,
+  today_checked_in: checkedToday, current_streak_days: days, max_streak_days: days,
+  projected_current_streak_days: checkedToday ? days : days + 1, projected_max_streak_days: checkedToday ? days : days + 1,
+  tiers: [],
+  days: Array.from({ length: 7 }, (_, i) => ({ biz_date: `2026-11-${String(23 + i).padStart(2, "0")}`, amount: 300, bonus_amount: 0, status: i < 5 ? "missed" : i === 5 ? (checkedToday ? "checked" : "today") : "upcoming" })),
+})
+const dailyItem = (replayed = false) => ({ reward_source: "daily", reward_ref: "2026-11-28", title: "每日签到", status: "granted", amount: 300, expires_at: 1796486400, replayed })
+const visibleCard = ({ claimed = false } = {}) => ({
+  code: 0, msg: "SUCCESS",
+  data: {
+    card_visible: true, biz_date: "2026-11-28", server_time_at: 1795881600, day_end_at: 1795967999,
+    claim_status: claimed ? "claimed" : "unclaimed",
+    total_claimable_amount: claimed ? 0 : 300, claimed_amount: claimed ? 300 : 0,
+    identity: { stage: "new", payment: "free" },
+    vip_benefit: { text_type: "upgrade", text: "升级后每日签到可领 600 积分", jump_url: "" },
+    daily: { title: "每日签到", amount: 300, validity_seconds: 604800, expires_at: 0, streak: cardStreakOf(claimed, claimed ? 1 : 0) },
+    events: [], claimed_items: claimed ? [dailyItem(false)] : [],
+    cta: { claim_text: "立即领取", claimed_text: "已领取", popup_confirm_text: "确 定" },
+  },
+})
+const claimReply = ({ result = "success", replayed = false, items = [dailyItem(replayed)] } = {}) => {
+  const granted = items.filter((x) => x.status === "granted")
+  return {
+    code: 0, msg: "SUCCESS",
+    data: {
+      result, claim_status: granted.length ? "claimed" : "unclaimed", biz_date: "2026-11-28",
+      claimed_amount: granted.reduce((a, x) => a + x.amount, 0), retryable: granted.length !== items.length,
+      items,
+      popup_reward_groups: granted.length ? [{ group: "daily", title: "每日签到", amount: granted.reduce((a, x) => a + x.amount, 0) }] : [],
+      streak: cardStreakOf(true, 1),
+    },
+  }
+}
+
+/** 一个按路径回答的上游：task 那一套由 task/complete 决定，卡片那一套由 card/claim 决定。 */
+function cardUpstream({ task = () => pendingTask(), complete = () => signedTask(400, 1), card = () => Response.json(visibleCard()), claim = () => Response.json(claimReply()) } = {}) {
+  const seen = []
+  const fetch = async (input, init) => {
+    const url = new URL(String(input))
+    const headers = new Headers(init?.headers)
+    seen.push({ host: url.host, path: url.pathname, method: init?.method ?? "GET", headers, body: init?.body ? JSON.parse(String(init.body)) : null })
+    if (url.pathname === "/userapi/v1/user-info") return okUserInfo()
+    if (url.pathname.endsWith("/autoclaw-task-list")) return task(url)
+    if (url.pathname.endsWith("/autoclaw-task-complete")) return complete(url)
+    if (url.pathname === "/asset-operation/api/v1/checkin/card") return card(url)
+    if (url.pathname === "/asset-operation/api/v1/checkin/claim") return claim(url)
+    if (url.pathname.includes("refresh")) throw new Error("不该刷新")
+    return Response.json({ code: 0, data: {} })
+  }
+  return { fetch, seen, claims: () => seen.filter((s) => s.path.endsWith("/checkin/claim")), cards: () => seen.filter((s) => s.path.endsWith("/checkin/card")) }
+}
+
+async function withUpstream(up, fn) {
+  const realFetch = globalThis.fetch
+  globalThis.fetch = up.fetch
+  try { return await fn() } finally { globalThis.fetch = realFetch }
+}
+
+test("0.2.30: checkin claims both the daily task (+400) and the streak card (+300), credit is the day's total", async () => {
+  const up = cardUpstream()
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("card-both"))
+  })
+  expect(r.outcome).toBe("claimed")
+  expect(r.credit).toBe(700)
+  expect(r.streak).toBe(1)
+  expect(r.message).toContain("已签到 +400")
+  expect(r.message).toContain("连续签到 +300")
+  expect(up.claims().length).toBe(1)
+  expect(up.seen.some((s) => s.path.endsWith("/autoclaw-task-complete"))).toBe(true)
+})
+
+test("0.2.30: the card and claim go to identity_gateway with the 2.6 client's headers and a uuid client_request_id", async () => {
+  for (const [Plugin, host, version] of [
+    [AutoclawAuthPlugin, "autoglm-api.autoglm.ai", "2.6.1"],
+    [AutoclawCnAuthPlugin, "autoglm-acceleration-api.zhipuai.cn", "2.6.0"],
+  ]) {
+    const up = cardUpstream()
+    const auth = claimAuth(`card-headers-${version}`)
+    await withUpstream(up, async () => {
+      const hooks = await Plugin({ client: { auth: { set: async () => {} } } }, {})
+      return hooks.auth.checkin(async () => auth)
+    })
+    const [card] = up.cards()
+    const [claim] = up.claims()
+    expect(card.host).toBe(host)
+    expect(card.method).toBe("GET")
+    expect(claim.host).toBe(host)
+    expect(claim.method).toBe("POST")
+    expect(Object.keys(claim.body)).toEqual(["client_request_id"])
+    expect(claim.body.client_request_id).toMatch(UUID_RE)
+    for (const s of [card, claim]) {
+      expect(s.headers.get("Authorization")).toBe(`Bearer ${auth.access}`)
+      expect(s.headers.get("X-Request-ID")).toMatch(UUID_RE)
+      expect(s.headers.get("X-Version")).toBe(version)
+      expect(s.headers.get("X-Channel")).toBe("official")
+      expect(s.headers.get("X-Product")).toBe("autoclaw")
+      expect(s.headers.get("X-Auth-Appid")).toBe("100003")
+      expect(s.headers.get("User-Agent")).toContain(`zwork/${version} Chrome/152.0.7977.130 Electron/44.7.0`)
+    }
+    expect(card.headers.get("X-Request-ID")).not.toBe(claim.headers.get("X-Request-ID"))
+  }
+})
+
+test("0.2.30: a card already claimed today is done without a second claim, and its credit still counts", async () => {
+  const up = cardUpstream({ task: () => completedTask(400), card: () => Response.json(visibleCard({ claimed: true })) })
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("card-done"))
+  })
+  expect(r.outcome).toBe("done")
+  expect(r.credit).toBe(700)
+  expect(up.claims().length).toBe(0)
+})
+
+test("0.2.30: the daily task done earlier still lets the card claim today's +300", async () => {
+  const up = cardUpstream({ task: () => completedTask(400) })
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("card-task-done"))
+  })
+  expect(r.outcome).toBe("claimed")
+  expect(r.credit).toBe(700)
+  expect(r.message).toContain("连续签到 +300")
+  expect(up.claims().length).toBe(1)
+})
+
+test("0.2.30: a claim the server already granted (650304, or every item replayed) is done", async () => {
+  for (const [tag, claim] of [
+    ["code", () => Response.json({ code: 650304, msg: "今日已领取" })],
+    ["replayed", () => Response.json(claimReply({ replayed: true }))],
+  ]) {
+    // 卡片读的时候还没领，领取时别处已经领了：之后再读卡片就是已领。
+    let claimedElsewhere = false
+    const up = cardUpstream({
+      task: () => completedTask(400),
+      card: () => Response.json(visibleCard({ claimed: claimedElsewhere })),
+      claim: () => { claimedElsewhere = true; return claim() },
+    })
+    const r = await withUpstream(up, async () => {
+      const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+      return hooks.auth.checkin(async () => claimAuth(`card-replay-${tag}`))
+    })
+    expect(r.outcome).toBe("done")
+    expect(r.credit).toBe(700)
+    expect(r.streak).toBe(1)
+    expect(r.message).toBeUndefined()
+    expect(up.claims().length).toBe(1)
+  }
+})
+
+test("0.2.30: the task side failing never hides the card's claim, and the day is retried", async () => {
+  const up = cardUpstream({ task: () => new Response('{"message":"oops"}', { status: 500 }) })
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("card-task-down"))
+  })
+  expect(r.outcome).toBe("failed")
+  expect(r.credit).toBe(300)
+  expect(r.message).toContain("无响应")
+  expect(r.message).toContain("连续签到 +300")
+  expect(up.claims().length).toBe(1)
+})
+
+test("0.2.30: the card refusing the token (the real 410000 bytes) fails the day but keeps the task's +400", async () => {
+  const up = cardUpstream({ card: () => new Response(CARD_UNAUTH, { headers: { "content-type": "application/json" } }) })
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("card-410000"))
+  })
+  expect(r.outcome).toBe("failed")
+  expect(r.message).toContain("已签到 +400")
+  expect(r.message).toContain("用户未登录，请重新登录")
+  expect(r.message).toContain("410000")
+  expect(up.claims().length).toBe(0)
+})
+
+test("0.2.30: a claim that grants only part of the day is failed, so magpie comes back for the rest", async () => {
+  const items = [dailyItem(false), { reward_source: "event", reward_ref: "newbie_7d", title: "新人7天奖励", status: "failed", amount: 0, expires_at: 0, replayed: false }]
+  const up = cardUpstream({ task: () => completedTask(400), claim: () => Response.json(claimReply({ result: "partial_success", items })) })
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("card-partial"))
+  })
+  expect(r.outcome).toBe("failed")
+  expect(r.message).toContain("部分到账 +300")
+})
+
+test("0.2.30: a card hidden from the account (experiment group A) is read and never claimed", async () => {
+  const up = cardUpstream({ card: () => hiddenCard() })
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("card-hidden"))
+  })
+  expect(r.outcome).toBe("claimed")
+  expect(r.credit).toBe(400)
+  expect(up.cards().length).toBe(1)
+  expect(up.claims().length).toBe(0)
+})
+
+test("0.2.30: a claim refused as not eligible (650301) leaves the task's result standing", async () => {
+  const up = cardUpstream({ task: () => completedTask(400), claim: () => Response.json({ code: 650301, msg: "不满足领取条件" }) })
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("card-ineligible"))
+  })
+  expect(r.outcome).toBe("done")
+  expect(r.credit).toBe(400)
+  expect(up.claims().length).toBe(1)
+})
+
+test("0.2.30: a CN card whose acceleration host is down is read and claimed on autoglm-api.zhipuai.cn", async () => {
+  const up = cardUpstream({
+    card: (url) => url.host === "autoglm-acceleration-api.zhipuai.cn" ? new Response("bad gateway", { status: 502 }) : Response.json(visibleCard()),
+    claim: (url) => url.host === "autoglm-acceleration-api.zhipuai.cn" ? new Response("bad gateway", { status: 502 }) : Response.json(claimReply()),
+  })
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawCnAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("card-cn-fallback"))
+  })
+  expect(r.outcome).toBe("claimed")
+  expect(r.credit).toBe(700)
+  expect(up.claims().map((s) => s.host)).toEqual(["autoglm-acceleration-api.zhipuai.cn", "autoglm-api.zhipuai.cn"])
+  // 两次领取是同一次意图：同一个 client_request_id，服务端据此去重。
+  const keys = up.claims().map((s) => s.body.client_request_id)
+  expect(keys[0]).toBe(keys[1])
+  // 海外账号的卡片只在 autoglm.ai：不会被送到国内 host。
+  const up2 = cardUpstream({ card: () => new Response("bad gateway", { status: 502 }) })
+  const r2 = await withUpstream(up2, async () => {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("card-global-down"))
+  })
+  expect(r2.outcome).toBe("failed")
+  expect(r2.message).toContain("连续签到卡片无响应")
+  expect(up2.cards().map((s) => s.host)).toEqual(["autoglm-api.autoglm.ai"])
+})
+
+test("0.2.30: a round retried after a token refresh never claims the card a second time", async () => {
+  const freshAccess = claimJwt("card-renew-fresh")
+  let stage = "old"
+  let refreshes = 0
+  const up = cardUpstream({ task: () => stage === "new" ? pendingTask() : new Response("{}", { status: 401 }) })
+  const base = up.fetch
+  up.fetch = async (input, init) => {
+    const url = String(input)
+    if (url.includes("/userapi/v1/refresh") || url.includes("/agent-refresh")) {
+      refreshes++
+      stage = "new"
+      return Response.json({ code: 0, msg: "SUCCESS", data: { access_token: freshAccess, refresh_token: "rt-card-renew" } })
+    }
+    return base(input, init)
+  }
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => ({ data: true }) } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("card-renew"))
+  })
+  expect(refreshes).toBe(1)
+  expect(r.outcome).toBe("claimed")
+  expect(r.credit).toBe(700)
+  expect(up.claims().length).toBe(1)
+  expect(up.cards().length).toBe(1)
 })

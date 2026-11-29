@@ -49,6 +49,7 @@ export const IMAGE_FILE = path.join(REPO_DIR, "image.mjs")
 export const ONESHOT_ACP_FILE = path.join(REPO_DIR, "oneshot-acp.mjs")
 export const GATEWAY_FREE_FILE = path.join(REPO_DIR, "gateway-free.mjs")
 export const DEFAULT_AGENT_FILE = path.join(REPO_DIR, "default-agent.mjs")
+export const AGENT_SUMMARY_FILE = path.join(REPO_DIR, "agent-summary.mjs")
 export const MESSAGES_URL = "agy://local/v1/messages"
 export const COUNT_TOKENS_URL = "agy://local/v1/messages/count_tokens"
 export const CATALOG_TTL_MS = 5 * 60 * 1000
@@ -670,7 +671,7 @@ export async function createBridgeKit(options = {}) {
         return fakeServer
       },
     },
-    "node:os": { homedir: () => home, tmpdir: () => tmp },
+    "node:os": { homedir: () => home, tmpdir: () => options.tmpdir ?? tmp },
   }
   const runtime = new vm.SyntheticModule(RUNTIME_NAMES, function init() {
     this.setExport("Date", clock.Date)
@@ -702,6 +703,7 @@ export async function createBridgeKit(options = {}) {
   const oneshotAcpUrl = pathToFileURL(ONESHOT_ACP_FILE).href
   const gatewayFreeUrl = pathToFileURL(GATEWAY_FREE_FILE).href
   const defaultAgentUrl = pathToFileURL(DEFAULT_AGENT_FILE).href
+  const agentSummaryUrl = pathToFileURL(AGENT_SUMMARY_FILE).href
   const linker = (specifier) => {
     const key = specifier.startsWith("node:") || specifier.startsWith("./") || specifier === RUNTIME_SPECIFIER
       ? specifier
@@ -728,6 +730,7 @@ export async function createBridgeKit(options = {}) {
     else if (key === "./oneshot-acp.mjs") module = sourceModule(ONESHOT_ACP_FILE, "", oneshotAcpUrl)
     else if (key === "./gateway-free.mjs") module = sourceModule(GATEWAY_FREE_FILE, "", gatewayFreeUrl)
     else if (key === "./default-agent.mjs") module = sourceModule(DEFAULT_AGENT_FILE, "", defaultAgentUrl)
+    else if (key === "./agent-summary.mjs") module = sourceModule(AGENT_SUMMARY_FILE, "", agentSummaryUrl)
     else if (key === "./agy-version.mjs") {
       const file = path.join(REPO_DIR, "agy-version.mjs")
       module = sourceModule(file, "", pathToFileURL(file).href)

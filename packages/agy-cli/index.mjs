@@ -24,6 +24,7 @@ import { cloakUser, DEFAULT_SLASH_COMMANDS, defuseSlashCommands, hint, outgoing,
 import { modelUsageCursor, modelUsageAfter, sessionDbPath } from "./step-usage.mjs"
 import { IMAGE_MODEL_ID, handleImageFetch, imageModelEntry, imageRoute } from "./image.mjs"
 import { reapOneshotChildren } from "./oneshot-acp.mjs"
+import { agentSummaryMode, agentSummaryRewrite, runAgentSummary } from "./agent-summary.mjs"
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { appGatewayOn as gatewayIn, gatewayFreeDir } from "./gateway-free.mjs"
 import { agyTooOld } from "./agy-version.mjs"
@@ -94,6 +95,7 @@ const STDERR_TAIL = 32 * 1024
 const CONTROL_LINE_LIMIT = 16 * 1024 * 1024
 const ACP_LINE_LIMIT = 64 * 1024 * 1024
 const LOG_TAIL_BYTES = 256 * 1024
+const LOG_CURSOR_TAIL_BYTES = 64
 const NPM_ANTHROPIC = "@ai-sdk/anthropic"
 const PING_INTERVAL_MS = 15_000
 // agy commits a model call to its conversation store just after the call ends.
@@ -136,6 +138,7 @@ const QUOTA_CORES = [QUOTA_CORE, THIRD_PARTY_CORE]
 const QUOTA_MARKERS = QUOTA_CORES.map((core) => "\n" + core)
 const quotaReached = (detail) => /\b(?:individual|third-party) quota reached\b/i.test(detail || "")
 const QUOTA_DETAIL_RE = /QUOTA_EXHAUSTED|RESOURCE_EXHAUSTED|MODEL_CAPACITY_EXHAUSTED|code 429\b/i
+const QUOTA_RESET_RE = /Resets in [0-9hms]+|Your quota will reset after [0-9hms]+/i
 const CREDITS_CORE = AGENT_ERROR_CORES[2]
 const VERIFY_CORE = AGENT_ERROR_CORES[5]
 const DISABLED_CORE = AGENT_ERROR_CORES[6]
@@ -207,7 +210,7 @@ const CAP_RETRIES_CORE = "Retries remaining: "
 const CAP_RETRIES_LINE = /^Retries remaining: ?\d+\.?$/
 // agy's lines as they start a reply or a line, with no newline before them:
 // a chunk that ends on the start of one is held (plugins#1454).
-const LINE_CORES = [...AGENT_ERROR_CORES, ...QUOTA_CORES, BUSY_CORE, ATTEMPT_CORE, RETRY_CORE, NOTICE_CORE]
+const LINE_CORES = [...AGENT_ERROR_CORES, BUSY_CORE, ATTEMPT_CORE, RETRY_CORE, NOTICE_CORE]
 const HOLD_MAX = Math.max(
   ...AGENT_ERROR_MARKERS.map((marker) => marker.length), CAP_MARKER.length, CAP_TAIL_CORE.length, ...QUOTA_MARKERS.map((marker) => marker.length), BUSY_MARKER.length,
 ) - 1
@@ -257,6 +260,10 @@ const parked = new Map()
 const allProcs = new Set()
 const sessions = new Map()
 const toolCalls = new Map()
+// sessionId -> a stop in progress of the agy that holds it (Proc.stop)
+const stoppingSessions = new Map()
+// this host among the bridges that share the state file (rebaseHolderGone)
+const HOST_ID = `${process.pid}-${randomUUID().slice(0, 8)}`
 let cachedAgyPath
 let cachedAgySearchKey
 let controlServer
@@ -901,9 +908,10 @@ const SEARCH_AGENT_FILES = {
 }
 
 class SearchStatusError extends Error {
-  constructor(status, message) {
+  constructor(status, message, retryAfter) {
     super(message)
     this.status = status
+    if (retryAfter) this.retryAfter = retryAfter
   }
 }
 
@@ -1039,11 +1047,13 @@ async function searchAsAccount(query, count, email, abort) {
     child.stderr?.on?.("data", (d) => { stderr = (stderr + d).slice(-2000) })
     let sessionId = null
     let searched = null
+    let said = ""
     const found = new Promise((resolve) => { searched = resolve })
     conn = new AcpConnection(child, {
       onNotification: (method, params) => {
         const u = params?.update
         if (method !== "session/update" || params?.sessionId !== sessionId || !u) return
+        if (u.sessionUpdate === "agent_message_chunk" && u.content?.type === "text") said += u.content.text
         if (u.sessionUpdate !== "tool_call" && u.sessionUpdate !== "tool_call_update") return
         if (u.name === "search_web" && (u.status === "completed" || u.status === "failed")) searched(u.status)
       },
@@ -1101,6 +1111,15 @@ async function searchAsAccount(query, count, email, abort) {
       // none of its lines read as one (plugins#1675)
       const pages = output ? pagesOfSearchWeb(output, count) : []
       if (!pages.length) {
+        // agy ended the turn on its account's own refusal instead of
+        // searching: said with its status, so magpie rests this account and
+        // asks the next one, as it does a key. Only agy's notice, a line of
+        // its own that starts with "⚠ " and ends the reply, is read: the
+        // model's own answer about an error is not one
+        const last = said.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).at(-1)
+        const notice = last?.startsWith("⚠ ") ? last : null
+        const refused = how === "ended" && !output && notice ? classifyAgyFailure(notice) : null
+        if (refused) throw new SearchStatusError(refused.status, refused.message, resetSeconds(notice))
         const why = how === "failed" ? "agy's search_web failed"
           : how === "completed" || output ? "agy's search_web found no sources"
           : "agy didn't search the web"
@@ -1115,6 +1134,14 @@ async function searchAsAccount(query, count, email, abort) {
     if (child) killQuietly(child)
     if (workspace) fs.promises.rm(workspace, { recursive: true, force: true }).catch(() => {})
   }
+}
+
+// resetSeconds is the time agy's quota notice says the quota is back
+// ("Resets in 1h18m40s"), in seconds, as magpie reads a retryAfter
+function resetSeconds(notice) {
+  const m = /Resets in (?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?/.exec(notice)
+  const seconds = m ? (+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + (+m[3] || 0) : 0
+  return seconds ? String(seconds) : undefined
 }
 
 function catalogOf(entry) {
@@ -2228,20 +2255,29 @@ class Turn {
 
   // Where in text the part withheld for now starts: text.length when none is.
   heldFrom(text) {
+    this.heldQuota = false
     if (this.openBanner >= 0) return this.openBanner
     for (const core of AGENT_ERROR_CORES) {
       const marker = text.lastIndexOf(core)
       if (marker >= 0 && !text.slice(marker + core.length).trim()) return this.lineFrom(text, marker)
     }
-    const quota = Math.max(this.quotaEnding(text), this.quotaEnding(text, BUSY_CORE))
-    if (quota >= 0) return quota
+    const quota = this.quotaEnding(text)
+    const ending = Math.max(quota, this.quotaEnding(text, BUSY_CORE))
+    if (ending >= 0) {
+      this.heldQuota = ending === quota
+      return ending
+    }
     for (let keep = Math.min(text.length, HOLD_MAX); keep > 0; keep--) {
-      const tail = text.slice(-keep)
-      if (AGENT_ERROR_MARKERS.some((marker) => marker.startsWith(tail)) || QUOTA_MARKERS.some((marker) => marker.startsWith(tail)) ||
+      const at = text.length - keep
+      const tail = text.slice(at)
+      const startsLine = this.startsLine(text, at)
+      this.heldQuota = QUOTA_MARKERS.some((marker) => marker.startsWith(tail)) ||
+        (startsLine && QUOTA_CORES.some((core) => core.startsWith(tail)))
+      if (this.heldQuota || AGENT_ERROR_MARKERS.some((marker) => marker.startsWith(tail)) ||
         BUSY_MARKER.startsWith(tail) || (keep > 1 && (RETRY_MARKER.startsWith(tail) || ATTEMPT_MARKER.startsWith(tail) ||
           NOTICE_MARKER.startsWith(tail) || CAP_MARKER.startsWith(tail))) ||
-        (this.startsLine(text, text.length - keep) && LINE_CORES.some((core) => core.startsWith(tail)))) {
-        return text.length - keep
+        (startsLine && LINE_CORES.some((core) => core.startsWith(tail)))) {
+        return at
       }
     }
     return text.length
@@ -3019,6 +3055,7 @@ class Proc {
       for (const cmd of params.update.availableCommands) {
         if (typeof cmd?.name === "string" && cmd.name) this.slashCommands.add(cmd.name)
       }
+      this.turn?.logWatch?.onUpdate()
       return
     }
     if (params?.sessionId !== this.sessionId) return
@@ -3026,6 +3063,7 @@ class Proc {
       this.configOptions = params.update.configOptions
       this.currentSelectionKey = null
       inAccount(this.home, () => noteOfferedModels(this.configOptions))
+      this.turn?.logWatch?.onUpdate()
       return
     }
     // a seed's prompt is history: whatever agy says to it goes nowhere
@@ -3062,6 +3100,7 @@ class Proc {
         turn.push({ type: "thinking", text })
       }
     }
+    turn.logWatch?.onUpdate()
   }
 
   estimatePromptTokens(body) {
@@ -3077,6 +3116,10 @@ class Proc {
     }
     const turn = new Turn(this, messages)
     turn.model = model
+    // the rows agy holds once this turn's prompt went in, and once each
+    // step's results went in (recordToolResults): where a rebase may cut
+    // the session (sessionPrefix)
+    turn.rowMarks = [messages.map((message) => ({ ...message }))]
     this.turn = turn
     this.expectedMessages = messages.map((message) => ({ ...message }))
     this.historyInvalid = false
@@ -3094,7 +3137,8 @@ class Proc {
     this.hasSentFirstTurn = true
     try {
       for (const parts of seeds) {
-        if (turn.cancelRequested || this.dead || this.stopping) return false
+        await turn.logWatch.beginPrompt()
+        if (turn.done || turn.cancelRequested || this.dead || this.stopping) return false
         turn.arm()
         this.sessionPrompts++
         let ended = false
@@ -3228,6 +3272,9 @@ class Proc {
   recordToolResults(turn, messages) {
     if (this.turn !== turn) return
     this.expectedMessages = messages.map((message) => ({ ...message }))
+    turn.rowMarks?.push(this.expectedMessages.slice())
+    // the results agy took so far are in these rows (parkRebase)
+    for (const call of turn.calls) if (call.mcpResponded) call.marked = true
     parkStep(this)
   }
 
@@ -3238,8 +3285,10 @@ class Proc {
   }
 
   async #runTurn(turn, content, model, selection, seeds = []) {
+    let logWatch
     try {
       turn.arm()
+      logWatch = turn.logWatch = this.#watchTurnLog(turn)
       if (model) await this.#setModel(model, selection)
       if (seeds.length) {
         let seeded = false
@@ -3248,7 +3297,9 @@ class Proc {
         } finally {
           // a session holding part of the history is never continued
           if (!seeded) this.historyInvalid = true
+          await logWatch.flush()
         }
+        if (turn.done) return
         if (!seeded) {
           turn.complete({ stopReason: "cancelled" })
           return
@@ -3267,7 +3318,8 @@ class Proc {
       let usage = null
       let lateCalls = null
       for (;;) {
-        turn.logOffset = await fileSize(this.logPath)
+        turn.logOffset = await logWatch.beginPrompt()
+        if (turn.done) return
         // A cancel that arrived before the prompt would be ignored by agy.
         if (turn.cancelRequested) {
           if (this.hasSentFirstTurn) this.unsentPrompt = promptParts
@@ -3288,23 +3340,25 @@ class Proc {
         turn.promptInFlight = true
         this.sessionPrompts++
         if (turn.promptSentAt == null) turn.promptSentAt = Date.now()
-        let result
+        let result, respondedAt
         const retryWatch = this.#watchRetries(turn)
         try {
           result = await this.conn.request("session/prompt", {
             sessionId: this.sessionId,
             prompt: promptParts.length ? promptParts : [{ type: "text", text: "" }],
           })
+          respondedAt = Date.now()
         } finally {
           turn.promptInFlight = false
           clearInterval(retryWatch)
+          await logWatch.flush()
         }
+        if (turn.done) return
         if (promptNumber === 1) {
           // how long agy took to answer, beside the session row's start-up steps
-          const now = Date.now()
           logSessionEvent(this, this.sessionReason ?? null, {
             ttft_ms: turn.firstOutputAt != null ? turn.firstOutputAt - turn.promptSentAt : null,
-            prompt_ms: now - turn.promptSentAt,
+            prompt_ms: respondedAt - turn.promptSentAt,
           }, "prompt")
         }
         usage = turn.recordPromptUsage(promptNumber, result?.usage)
@@ -3339,6 +3393,7 @@ class Proc {
             "; send the request again, or try another model")
         }
         if (!late.length) {
+          await logWatch.close()
           turn.complete({ ...(result ?? {}), usage })
           return
         }
@@ -3360,6 +3415,7 @@ class Proc {
         // the conversation's opening failed: its retry is that opening again,
         // not a new conversation (#1563)
         this.failedOpening = !turn.baseHistory.length
+        await logWatch?.close()
         turn.fail(error)
         return
       }
@@ -3368,6 +3424,7 @@ class Proc {
       await this.stop().catch(() => {})
     } finally {
       clearTimeout(turn.timer)
+      if (logWatch) await logWatch.close()
       this.lastUsed = Date.now()
       turn.settle()
       if (turn.cancelRequested) this.finalizeTurn(turn)
@@ -3472,7 +3529,7 @@ class Proc {
       if (reading || turn.done) return
       reading = true
       try {
-        const read = await logLines(this.logPath, from)
+        const read = await retryLogLines(this.logPath, from)
         from = read.next
         const details = agentErrorsIn(read.text)
         const refused = details.find((detail) => refused429(detail))
@@ -3487,6 +3544,93 @@ class Proc {
     }, CAPACITY_POLL_MS)
     timer.unref?.()
     return timer
+  }
+
+  #watchTurnLog(turn) {
+    const counts = { sir_flash_lite_calls: 0, severe_internal_risks_agy_calls: 0, rate_limit_fallbacks: 0, other_fallbacks: 0 }
+    const { sessionId, convKey, sessionReason, logPath } = this
+    let cursor, reading, closing, precheckRateLimit, fallback
+    const checkFallback = (allowPartial) => {
+      if (!fallback || closing || this.turn !== turn || turn.done || turn.cancelRequested) return
+      if (process.env.AGY_BRIDGE_PRECHECK_CANCEL === "0") return
+      // Let ACP confirm a held quota ending so the existing error can carry its reset.
+      const quota = turn.quotaEnding(turn.heldText)
+      if (quota >= 0 && QUOTA_RESET_RE.test(turn.heldText.slice(quota))) return
+      // An incomplete ending gets until the next update or the prompt response.
+      // shortcut: the fallback waits for one more ACP update only, so a quota notice split into three or more chunks may lose its reset time; wait until the held text resolves if agy is seen splitting it that way
+      if (allowPartial && turn.heldText && turn.heldQuota) return
+      if (turn.promptInFlight || this.seeding) this.conn.notify("session/cancel", { sessionId })
+      const reset = /(?:quota will reset after|resets in) ((?:\d+h)?(?:\d+m)?(?:\d+(?:\.\d+)?s)?)/i.exec(fallback)?.[1]
+      const message = `agy bridge: Antigravity safety pre-check was rate limited (code 429)${reset ? `. Your quota will reset after ${reset}.` : ""}`
+      this.fail(new AgentTurnError(message, "rate_limit_error")).catch(() => {})
+    }
+    const scan = async () => {
+      if (!cursor) return
+      for await (const text of logLines(logPath, cursor)) {
+        for (const line of text.split("\n")) {
+          const prefix = /^[IWEF]\d{4} \d{2}:\d{2}:\d{2}\.\d{6} +\d+ [^\s\]]+:\d+\] /.exec(line)
+          if (!prefix) continue
+          const message = line.slice(prefix[0].length)
+          const call = /^LLM Monitor (sir_flash_lite|severe_internal_risks_agy): Calling LLM(?:\s|$)/.exec(message)
+          if (call) counts[`${call[1]}_calls`]++
+          if (message.startsWith("Monitor sir_flash_lite FINISHED:")) {
+            const reason = /\breason="(Failed:.*)"\s*$/.exec(message)?.[1]
+            precheckRateLimit = reason && /\b(?:code 429|RESOURCE_EXHAUSTED)\b/i.test(reason) ? reason : null
+          }
+          // shortcut: interleaved FINISHED and fallback lines from parallel tools can pair incorrectly, correlate by tool call if real logs show that interleaving
+          if (/(?:^|: )parent sir_flash_lite failed(?:, running it anyway)?\s*$/.test(message)) {
+            if (precheckRateLimit) {
+              counts.rate_limit_fallbacks++
+              fallback = precheckRateLimit
+              precheckRateLimit = null
+            } else {
+              counts.other_fallbacks++
+            }
+          }
+        }
+      }
+      checkFallback(turn.promptInFlight)
+    }
+    const read = (fn) => {
+      reading = fn().finally(() => { reading = null })
+      return reading
+    }
+    const timer = setInterval(() => {
+      if (cursor && !reading && !turn.done) read(scan)
+    }, CAPACITY_POLL_MS)
+    timer.unref?.()
+    return {
+      async beginPrompt() {
+        await reading
+        if (closing || turn.done) return 0
+        return read(async () => {
+          await scan()
+          if (closing || turn.done) return 0
+          const next = await logCursor(logPath)
+          if (closing || turn.done) return 0
+          cursor = next
+          precheckRateLimit = fallback = null
+          return cursor.offset
+        })
+      },
+      onUpdate() {
+        checkFallback(false)
+      },
+      async flush() {
+        await reading
+        if (!closing) await read(scan)
+      },
+      close: () => closing ??= (async () => {
+        clearInterval(timer)
+        await reading
+        await scan()
+        if (Object.values(counts).some(Boolean)) {
+          logSessionEvent({ convKey }, sessionReason ?? null, {
+            account_id: this.home ? path.basename(this.home) : "agy", session_id: sessionId, ...counts,
+          }, "safety_monitors")
+        }
+      })(),
+    }
   }
 
   capacityTurn(turn, detail) {
@@ -3750,6 +3894,12 @@ class Proc {
   #respondMcp(call, payload) {
     if (call.mcpResponded) return
     call.mcpResponded = true
+    // parked for a rebase (forgetCalls): agy hears nothing for the call, so
+    // its session stays at the parked rows; the socket goes with the agy
+    if (call.silenced) {
+      call.socket?.destroy()
+      return
+    }
     if (call.socket?.writable) call.socket.end(JSON.stringify(payload) + "\n")
     else call.socket?.destroy()
   }
@@ -3801,6 +3951,17 @@ class Proc {
     this.finalizeTurn(turn)
   }
 
+  // A turn whose session is parked for a rebase: its calls leave the
+  // registry at once, so a retry of the same results while agy stops finds
+  // no live call (and is not dropped again), and none is answered.
+  forgetCalls(turn) {
+    for (const call of turn.calls) {
+      clearTimeout(call.deadline)
+      call.silenced = true
+      if (call.id && toolCalls.get(call.id)?.call === call) toolCalls.delete(call.id)
+    }
+  }
+
   fail(error) {
     this.turn?.fail(error)
     dropFromPool(this)
@@ -3826,7 +3987,14 @@ class Proc {
 
   stop() {
     if (this.stopPromise) return this.stopPromise
+    const sessionId = this.sessionId
     this.stopPromise = this.#stop()
+    if (sessionId) {
+      const stopping = this.stopPromise.catch(() => {}).finally(() => {
+        if (stoppingSessions.get(sessionId) === stopping) stoppingSessions.delete(sessionId)
+      })
+      stoppingSessions.set(sessionId, stopping)
+    }
     return this.stopPromise
   }
 
@@ -3839,12 +4007,15 @@ class Proc {
   }
 
   async #stop() {
-    if (this.turn && this.sessionId && !this.keepsParkedStep(this.turn)) unparkSession(this.convKey, this.sessionId)
+    const logWatch = this.turn?.logWatch
+    if (this.turn && this.sessionId && !this.keepsParkedStep(this.turn) && !this.rebaseParked) unparkSession(this.convKey, this.sessionId)
     this.stopping = true
     this.turn?.fail(new Error("stopped"))
     this.#markDead(new Error("stopped"))
     sessions.delete(this.token)
-    if (this.turn) {
+    // parked for a rebase (parkRebase): agy must not take an error for an
+    // open call and go on past the parked rows; it is stopped as it waits
+    if (this.turn && !this.rebaseParked) {
       for (const call of this.turn.calls) {
         if (call.mcpSeen && !call.mcpResponded) {
           this.#respondMcp(call, { error: { code: -32603, message: "agy bridge: process stopped" } })
@@ -3872,9 +4043,29 @@ class Proc {
       }
     }
     this.child = null
+    if (logWatch) await logWatch.close()
     // A resumed session's agy starts again in this folder; never remove it
     // from under one that already has.
-    if (this.workspace && ![...allProcs].some((proc) => proc !== this && proc.workspace === this.workspace)) {
+    if (this.workspace && this.rebaseParked) {
+      // Parked for a rebase, the folder goes with the session: a host that
+      // took the entry resumes in it (once this agy is gone,
+      // rebaseHolderGone) and removes it when it is done. Checked and
+      // removed under the state file's lock, which a take holds too, so
+      // the folder never goes from under an agy that resumed in it.
+      if (![...allProcs].some((proc) => proc !== this && proc.workspace === this.workspace)) {
+        const { convKey, sessionId, workspace } = this
+        try {
+          withStateLock(sessionStateFile(), () => {
+            if (!readStateFile().some((entry) => entry?.key === convKey && entry.sessionId === sessionId && entry.rebase)) {
+              // taken by another host: never written back from this one's copy
+              if (parked.get(convKey)?.sessionId === sessionId) parked.delete(convKey)
+              return
+            }
+            fs.rmSync(workspace, { recursive: true, force: true })
+          })
+        } catch {}
+      }
+    } else if (this.workspace && ![...allProcs].some((proc) => proc !== this && proc.workspace === this.workspace)) {
       const removal = this.#removeWorkspace()
       workspaceRemovals.set(this.workspace, removal)
       await removal
@@ -3991,8 +4182,24 @@ function addUsage(total, usage) {
   return out
 }
 
-async function fileSize(file) {
-  try { return (await fs.promises.stat(file)).size } catch { return 0 }
+async function logCursor(file) {
+  const cursor = { offset: 0, dev: undefined, ino: undefined, partial: [], tail: Buffer.alloc(0), discard: false }
+  try {
+    const handle = await fs.promises.open(file, "r")
+    try {
+      const { size, dev, ino } = await handle.stat()
+      Object.assign(cursor, { offset: size, dev, ino })
+      if (size) {
+        const tail = Buffer.alloc(Math.min(size, LOG_CURSOR_TAIL_BYTES))
+        const { bytesRead } = await handle.read(tail, 0, tail.length, size - tail.length)
+        if (bytesRead === tail.length) cursor.tail = tail
+        cursor.discard = tail[tail.length - 1] !== 0x0a
+      }
+    } finally {
+      await handle.close()
+    }
+  } catch {}
+  return cursor
 }
 
 // What agy logged since offset, its last LOG_TAIL_BYTES at most.
@@ -4015,7 +4222,7 @@ async function logTail(file, offset) {
 
 // The whole lines agy logged from offset (its last LOG_TAIL_BYTES at most),
 // and the offset after them: a line still being written is read next time.
-async function logLines(file, offset) {
+async function retryLogLines(file, offset) {
   try {
     if ((await fs.promises.stat(file)).size <= offset) return { text: "", next: offset }
     const handle = await fs.promises.open(file, "r")
@@ -4033,6 +4240,59 @@ async function logLines(file, offset) {
   } catch {
     return { text: "", next: offset }
   }
+}
+
+// Read new bytes with a short overlap to detect a truncate that already regrew.
+async function* logLines(file, cursor) {
+  try {
+    const stat = await fs.promises.stat(file)
+    // shortcut: a same-inode rewrite back to exactly the old size is not noticed until the file grows; revisit if agy ever rewrites its --log-file in place mid-session
+    if (stat.size === cursor.offset && stat.dev === cursor.dev && stat.ino === cursor.ino) return
+    const handle = await fs.promises.open(file, "r")
+    try {
+      const { size, dev, ino } = await handle.stat()
+      if (dev !== cursor.dev || ino !== cursor.ino || size < cursor.offset) {
+        Object.assign(cursor, { offset: 0, dev, ino, partial: [], tail: Buffer.alloc(0), discard: false })
+      }
+      let overlap = cursor.tail.length
+      while (cursor.offset < size) {
+        const start = cursor.offset - overlap
+        const buffer = Buffer.allocUnsafe(Math.min(size - start, 64 * 1024))
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, start)
+        const bytes = buffer.subarray(0, bytesRead)
+        // shortcut: a same-inode rewrite that regrows past the old offset within one poll and repeats the same 64 bytes there is read as a continuation, so that turn is not stopped early (it behaves as before this check); revisit if agy ever rewrites its --log-file in place mid-session
+        if (overlap && !bytes.subarray(0, overlap).equals(cursor.tail)) {
+          Object.assign(cursor, { offset: 0, partial: [], tail: Buffer.alloc(0), discard: false })
+          overlap = 0
+          continue
+        }
+        if (bytesRead <= overlap) break
+        let chunk = bytes.subarray(overlap)
+        overlap = 0
+        cursor.offset += chunk.length
+        cursor.tail = bytesRead >= LOG_CURSOR_TAIL_BYTES
+          ? Buffer.from(bytes.subarray(-LOG_CURSOR_TAIL_BYTES))
+          : Buffer.concat([cursor.tail.subarray(chunk.length - LOG_CURSOR_TAIL_BYTES), chunk])
+        if (cursor.discard) {
+          const first = chunk.indexOf(0x0a)
+          if (first < 0) continue
+          chunk = chunk.subarray(first + 1)
+          cursor.discard = false
+        }
+        const last = chunk.lastIndexOf(0x0a)
+        if (last < 0) {
+          cursor.partial.push(chunk)
+          continue
+        }
+        const lines = chunk.subarray(0, last + 1)
+        const text = (cursor.partial.length ? Buffer.concat([...cursor.partial, lines]) : lines).toString("utf8")
+        cursor.partial = last + 1 < chunk.length ? [chunk.subarray(last + 1)] : []
+        yield text
+      }
+    } finally {
+      await handle.close()
+    }
+  } catch {}
 }
 
 // The upstream errors in text, agy's log, in the order agy logged them
@@ -4176,7 +4436,7 @@ function withStateLock(file, fn) {
 function saveParked() {
   const file = sessionStateFile()
   try {
-    withStateLock(file, () => {
+    return withStateLock(file, () => {
       const merged = new Map()
       for (const entry of readStateFile().filter(validEntry)) merged.set(entry.key, entry)
       for (const key of unparked) merged.delete(key)
@@ -4188,8 +4448,11 @@ function saveParked() {
       fs.writeFileSync(temp, JSON.stringify({ version: 1, entries }) + "\n", { mode: 0o600 })
       fs.renameSync(temp, file)
       unparked.clear()
-    })
-  } catch {}
+      return true
+    }) === true
+  } catch {
+    return false
+  }
 }
 
 function unpark(convKey) {
@@ -4232,16 +4495,17 @@ function unparkSession(convKey, sessionId) {
   if (own(parked.get(convKey)) || readStateFile().some(own)) unpark(convKey)
 }
 
-function writeParked(proc, midTurn) {
+function writeParked(proc, midTurn, rebase = null) {
   loadParked()
   parked.delete(proc.convKey)
   unparked.delete(proc.convKey)
+  const held = rebase?.rows ?? proc.expectedMessages
   parked.set(proc.convKey, {
     key: proc.convKey,
     sessionId: proc.sessionId,
-    historyHash: digest(historyKey(proc.expectedMessages)),
-    historyHashSansInputs: digest(historyKey(stripToolUseInputs(proc.expectedMessages))),
-    toolUseIdentitiesHash: digest(toolUseIdentitiesKey(proc.expectedMessages) ?? ""),
+    historyHash: digest(historyKey(held)),
+    historyHashSansInputs: digest(historyKey(stripToolUseInputs(held))),
+    toolUseIdentitiesHash: digest(toolUseIdentitiesKey(held) ?? ""),
     instructionsHash: digest(sentInstructionsIdentity(proc.instructions)),
     userCloak: USER_CLOAK,
     instructionsInSession: !!proc.instructionsInSession,
@@ -4249,11 +4513,145 @@ function writeParked(proc, midTurn) {
     workDir: proc.workDir,
     workspace: proc.workspace,
     media: proc.media,
-    ...midTurn ? { midTurn: true, count: proc.expectedMessages.length } : {},
+    // a rebase entry also names the request that left the session (taken
+    // only by one going on from it) and the agy still holding the session
+    // as it stops (rebaseHolderGone)
+    ...rebase ? {
+      rebase: true, count: rebase.rows.length, beyond: !!rebase.beyond,
+      requestHash: digest(historyKey(rebase.messages)), requestCount: rebase.messages.length,
+      stopping: true, holder: { pid: proc.child?.pid ?? null, host: HOST_ID },
+    }
+      : midTurn ? { midTurn: true, count: proc.expectedMessages.length } : {},
     at: Date.now(),
   })
   while (parked.size > MAX_PARKED) parked.delete(parked.keys().next().value)
   saveParked()
+  // Another host can take a rebase entry while this host is still stopping agy.
+  if (rebase) parked.delete(proc.convKey)
+}
+
+function samePrefix(rows, messages, count) {
+  const held = rows.slice(0, count)
+  const actual = messages.slice(0, count)
+  if (historyKey(held) === historyKey(actual)) return true
+  return sameToolUseIdentities(held, actual) &&
+    historyKey(stripToolUseInputs(held)) === historyKey(stripToolUseInputs(actual))
+}
+
+// The longest run of rows this session's agy holds that the client's
+// messages still begin with, at most `limit` of them: any prefix of what
+// the session was last known to hold (expectedMessages, the step's model
+// output included), or a row boundary a step recorded (turn.rowMarks: the
+// turn's prompt, each step's results). Null when none is shared.
+function sessionPrefix(proc, turn, messages, limit) {
+  let best = 0
+  let from = null
+  const expected = Array.isArray(proc.expectedMessages) ? proc.expectedMessages : []
+  // a prefix that matches has matching prefixes below it: the longest by halves
+  let lo = 0
+  let hi = Math.min(expected.length, limit)
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1
+    if (samePrefix(expected, messages, mid)) lo = mid
+    else hi = mid - 1
+  }
+  if (lo > 0) [best, from] = [lo, expected]
+  const marks = (Array.isArray(turn?.rowMarks) ? turn.rowMarks : [])
+    .filter((rows) => rows.length > best && rows.length <= limit)
+    .sort((a, b) => b.length - a.length)
+  for (const rows of marks) {
+    if (samePrefix(rows, messages, rows.length)) {
+      [best, from] = [rows.length, rows]
+      break
+    }
+  }
+  return from ? from.slice(0, best) : null
+}
+
+// What the client has after the shared rows and before its own last
+// messages goes into the rebased prompt as text, and stays in the session
+// beside the session's own copy. Past this, the whole replay is cheaper
+// to carry than the doubled tail.
+const REBASE_TAIL_MAX_BYTES = 64 * 1024
+
+// The tail (what the client has between the shared rows and its own last
+// messages) past 64KB, or past half the whole conversation: then the
+// replay costs less than the session carrying both copies.
+function rebaseTailTooBig(messages, count, historyLength) {
+  const tail = messages.slice(count, Math.max(count, historyLength))
+  if (!tail.length) return false
+  const bytes = Buffer.byteLength(JSON.stringify(tail))
+  return bytes > REBASE_TAIL_MAX_BYTES || bytes * 2 > Buffer.byteLength(JSON.stringify(messages))
+}
+
+// agy keeps one writer per session. The agy that parked a session for a
+// rebase stops after it parks, in this host or in one a reload is
+// retiring while this host already takes its requests; the session is
+// resumed only once that process is gone. Bounded: past the wait, or with
+// no pid to check from another host, the request opens a new session and
+// replays, never resuming beside the old agy. A pid the system gave to
+// another process reads as alive, and ends the same way.
+function rebaseHolderWaitMs() {
+  return configuredTimeout("AGY_BRIDGE_REBASE_HOLDER_WAIT_MS", 6_000)
+}
+
+async function rebaseHolderGone(resume) {
+  // counted in the time slept, not by the clock (a clock set back or
+  // frozen would never end the wait)
+  let left = rebaseHolderWaitMs()
+  const stopping = stoppingSessions.get(resume.sessionId)
+  if (stopping) {
+    let timer
+    const done = await Promise.race([
+      stopping.catch(() => {}).then(() => true),
+      new Promise((resolve) => { timer = setTimeout(resolve, left, false) }),
+    ])
+    clearTimeout(timer)
+    if (!done) return false
+  }
+  const pid = resume.holder?.pid
+  if (!Number.isSafeInteger(pid) || pid <= 0) return resume.holder?.host === HOST_ID
+  while (processExists(pid)) {
+    if (left <= 0) return false
+    const step = Math.min(50, left)
+    await new Promise((resolve) => setTimeout(resolve, step))
+    left -= step
+  }
+  return true
+}
+
+// A live session the request can't go on in (an interrupted or steered turn
+// that won't steer, a history that differs past the session's last step, a
+// grown catalog) was replaced by a new session with the whole conversation
+// replayed into it. agy's system prompt names the session (its conversation
+// id and artifact folder), so a new one shares no prefix with the old and
+// the replay is read uncached, every time.
+// Instead the session is parked at the rows it is known to hold that the
+// client's history begins with, and the next acquire resumes it in its own
+// folder and sends what the client has after them (renderRebasedParts).
+// False when there are no such rows; the caller then replays, as before.
+function parkRebase(proc, turn, messages, history, opts, convKey) {
+  if (!proc.resumable || !proc.sessionId || !proc.hasSentFirstTurn || proc.historyInvalid || proc.seeding ||
+    proc.dead || proc.stopping || proc.retiring || proc.convKey !== convKey ||
+    proc.workDir !== opts.workDir || proc.media !== opts.media ||
+    !sameInstructions(proc.instructions, opts.instructions) ||
+    !Array.isArray(messages) || !Array.isArray(history)) return null
+  // Results agy already took that no row mark holds (a steer that answered
+  // its calls and then failed, a call the bridge answered itself): the
+  // session went on from them, and a rebased prompt would send them again
+  // as if new.
+  if (turn?.steering || turn?.calls?.some((call) => call.mcpResponded && !call.marked)) return null
+  // the rows may reach into the request's own last messages (the results
+  // agy already took), never all of them: something must follow
+  const rows = sessionPrefix(proc, turn, messages, messages.length - 1)
+  if (!rows) return null
+  if (rebaseTailTooBig(messages, rows.length, history.length)) return null
+  // the session holds a step past the rows the client never kept
+  const expected = Array.isArray(proc.expectedMessages) ? proc.expectedMessages : []
+  const beyond = rows.length < expected.length || !samePrefix(expected, rows, rows.length)
+  writeParked(proc, false, { rows, beyond, messages })
+  proc.rebaseParked = true
+  return rows
 }
 
 // Only a folder this bridge makes: the state file is never a way to run agy
@@ -4263,6 +4661,16 @@ function resumeWorkspace(workspace) {
   const resolved = path.resolve(workspace)
   if (path.dirname(resolved) !== path.resolve(os.tmpdir())) return null
   return /^magpie-agy-bridge-[A-Za-z0-9]{6}$/.test(path.basename(resolved)) ? resolved : null
+}
+
+// A rebase entry (parkRebase) is the request's that left the session: the
+// messages go on from all of it.
+function rebaseRequestTakes(entry, opts) {
+  const messages = opts.messages
+  return Array.isArray(messages) && Number.isSafeInteger(entry.count) && entry.count >= 1 &&
+    entry.count < messages.length && Number.isSafeInteger(entry.requestCount) &&
+    entry.requestCount >= entry.count && entry.requestCount <= messages.length &&
+    entry.requestHash === digest(historyKey(messages.slice(0, entry.requestCount)))
 }
 
 // Why no parked session was taken goes in `miss.reason`: counts and names
@@ -4288,9 +4696,14 @@ function takeParked(convKey, opts, miss = {}) {
     miss.reason = "none"
     return null
   }
+  // a rebase entry stays for the request it is for
+  if (entry.rebase && !rebaseRequestTakes(entry, opts)) {
+    miss.reason = "rebase"
+    return null
+  }
   parked.delete(key)
   unparked.add(key)
-  saveParked()
+  const saved = saveParked()
   miss.reason = Date.now() - entry.at > RESUME_TTL_MS ? "expired"
     : entry.defaultAgent !== true ? "agent_mode"
     : (entry.workDir ?? null) !== (opts.workDir ?? null) ? "work_dir"
@@ -4303,6 +4716,34 @@ function takeParked(convKey, opts, miss = {}) {
     : null
   if (miss.reason) return null
   const workspace = resumeWorkspace(entry.workspace)
+  // Parked for a rebase (parkRebase): taken only by the request that left
+  // the live session, its retry, or the same request reaching a host that
+  // started while the old one was stopping the session, and one going on
+  // from it: messages that begin with the whole request, not just with the
+  // shared rows (another branch of the conversation under the same key
+  // shares those too).
+  if (entry.rebase) {
+    const prefix = opts.messages.slice(0, entry.count)
+    if (!sameParkedHistory(entry, prefix)) {
+      miss.reason = "history"
+      return null
+    }
+    // the client's tail may have grown since the session was parked
+    if (rebaseTailTooBig(opts.messages, entry.count, Array.isArray(opts.history) ? opts.history.length : opts.messages.length - 1)) {
+      miss.reason = "rebase_tail"
+      return null
+    }
+    // taken for good only once the state file says so: the host that parked
+    // it removes the folder unless it was taken (Proc #stop)
+    if (!saved) {
+      miss.reason = "state_busy"
+      return null
+    }
+    return {
+      sessionId: entry.sessionId, expectedMessages: prefix, workspace, rebase: true, beyond: entry.beyond !== false,
+      holder: entry.holder ?? null,
+    }
+  }
   // A step parked mid-turn is taken only by its results: the request goes
   // on from the parked history with the model's calls and their results.
   if (entry.midTurn || opts.resumeStep) {
@@ -4669,6 +5110,13 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
       // where the history first differs from the session's, with no text,
       // as drop_live logs it (yetone/magpie#7223)
       if (why === "history") historyDiff = firstHistoryDiff(existing.expectedMessages, matchedHistory)
+      // An idle session that went on past rows the client never kept (a
+      // side question answered after a step's results, then left out of
+      // the next request: plugins#1693) resumes at the rows both still
+      // share, as a live turn the client left does (parkRebase), instead of
+      // a new session that replays everything and reads nothing cached.
+      if (!isFreshConversation && (why === "history" || (why === "forced" && opts.resumeStep)) &&
+        parkRebase(existing, null, opts.messages, opts.history, opts, convKey)) opts.rebase = true
     }
     if (!forceNew && launch && (statelessRequest(opts)
       ? statelessDonor(existing, launch, opts.userId || "", opts.sessionScope || "", opts.workDir)
@@ -4686,8 +5134,15 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
   }
   // a tool result whose live call is gone (a restarted host) may still go
   // on in the session parked at its step (parkStep)
-  const parkMiss = { reason: isFreshConversation ? null : forceNew && !opts.resumeStep ? "forced" : null }
-  const resume = isFreshConversation || (forceNew && !opts.resumeStep) ? null : takeParked(convKey, opts, parkMiss)
+  // or the live session it left, parked for a rebase (parkRebase)
+  const parkMiss = { reason: isFreshConversation ? null : forceNew && !opts.resumeStep && !opts.rebase ? "forced" : null }
+  let resume = isFreshConversation || (forceNew && !opts.resumeStep && !opts.rebase) ? null : takeParked(convKey, opts, parkMiss)
+  // never two agy in one session: the one that parked it may still be
+  // stopping, in this host or another (rebaseHolderGone)
+  if (resume?.rebase && !(await rebaseHolderGone(resume))) {
+    parkMiss.reason = "holder_alive"
+    resume = null
+  } else if (resume) await stoppingSessions.get(resume.sessionId)?.catch(() => {})
   // a spare runs in a folder of its own, and a resumed session needs its own
   const spare = resume?.workspace ? null : await takeSpare(agyPath, opts.workDir, opts.media)
   while (!spare && allProcs.size >= maxProcs()) {
@@ -4715,16 +5170,18 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
   // traced to the check that failed (#1058). Counts only, never content.
   proc.sessionReason = why
   proc.resumedStep = !!(proc.resumed && resume?.step)
+  proc.resumedRebase = proc.resumed && resume?.rebase ? { beyond: resume.beyond } : null
   logSessionEvent(proc, why, {
     fresh: !!isFreshConversation, resumed: !!proc.resumed, spare: !!spare,
     parked: !!resume, history: Array.isArray(opts.history) ? opts.history.length : null,
     ...parkMiss.reason ? { park_miss: parkMiss.reason } : {},
     ...resume && !proc.resumed ? { resume_failed: proc.resumeFailure ?? "unknown" } : {},
     ...resume?.step ? { step: true } : {},
+    ...resume?.rebase ? { rebase: resume.expectedMessages.length } : {},
     ...historyDiff !== undefined ? { first_diff: historyDiff } : {},
     ...proc.phases,
   })
-  return { proc, history: proc.resumedStep ? resume.expectedMessages : opts.history }
+  return { proc, history: proc.resumedStep || proc.resumedRebase ? resume.expectedMessages : opts.history }
 }
 
 // Open a stateless request's session in an idle agy that answered one
@@ -4805,16 +5262,18 @@ function logBridgeEvent(proc, turn, action, reason, meta = {}, extra = {}) {
   try { process.stderr.write("[agy-bridge] " + JSON.stringify(row) + "\n") } catch {}
 }
 
-// One row per new agy session, on a budget of its own so it never crowds out
-// the tool-state rows above.
+// Session diagnostics have their own budget. Safety monitor counts are per turn.
 let sessionWindowStart = 0
 let sessionWindowCount = 0
 
 function logSessionEvent(proc, reason, extra, action = "session_new") {
   if (process.env.AGY_BRIDGE_EVENTS === "0") return
   const now = Date.now()
-  if (now - sessionWindowStart >= EVENT_WINDOW_MS) { sessionWindowStart = now; sessionWindowCount = 0 }
-  if (sessionWindowCount++ >= EVENT_MAX_PER_WINDOW) return
+  // Exempt the one row per turn with monitor activity so we count background review calls missing from agy's usage records.
+  if (action !== "safety_monitors") {
+    if (now - sessionWindowStart >= EVENT_WINDOW_MS) { sessionWindowStart = now; sessionWindowCount = 0 }
+    if (sessionWindowCount++ >= EVENT_MAX_PER_WINDOW) return
+  }
   const row = { event: "agy_bridge_session", host_epoch: HOST_EPOCH, ts: now,
     conv: proc?.convKey ? digest(proc.convKey).slice(0, 12) : null, action, reason, ...extra }
   try { process.stderr.write("[agy-bridge] " + JSON.stringify(row) + "\n") } catch {}
@@ -4922,7 +5381,8 @@ function droppedPendingCalls(turn, expected, base, history) {
 }
 
 // The client's rows are the session's, tool results included, with only user
-// text added after its last row: the step's tool results (plugins#1644).
+// text (and pictures) added after its last row: the step's tool results
+// (plugins#1644).
 function appendedUserText(want, got) {
   if (!want.length || got.length !== want.length) return false
   const n = want.length - 1
@@ -4940,7 +5400,9 @@ function appendedUserText(want, got) {
       !b[k].text.slice(a[k].text.length).trim()) return false
     extra = [b[k], ...extra]
   }
-  return extra.length > 0 && extra.every((block) => block.type === "text")
+  // a chat client's new message may carry pictures beside its text
+  return extra.some((block) => block.type === "text") &&
+    extra.every((block) => block.type === "text" || block.type === "image")
 }
 
 // Every tool_use of the turn's calls in messages has a tool_result after it.
@@ -8104,6 +8566,68 @@ function renderResumedStepParts(messages) {
     renderTurnMessagesParts(messages.filter((message) => message.role !== "assistant")))
 }
 
+// Where a rebased session and the client part, named by the last row they
+// share: the calls it carries or answers, by name and arguments (in a
+// tool loop "the results" alone could be any step's), else its opening
+// words.
+function rebaseCallSummary(block) {
+  let args = ""
+  try { args = JSON.stringify(block?.input ?? {}) ?? "" } catch {}
+  if (args.length > 80) args = `${args.slice(0, 80)}...`
+  return `${block?.name ?? "tool"} ${args}`.trim()
+}
+
+function rebaseAnchor(rows) {
+  const message = rows.at(-1)
+  const blocksOf = (row) => Array.isArray(row?.content) ? row.content : [{ type: "text", text: String(row?.content ?? "") }]
+  const blocks = blocksOf(message)
+  const own = message?.role === "assistant"
+  const plural = (list) => list.length > 1 ? "s" : ""
+  const results = blocks.filter((block) => block?.type === "tool_result")
+  if (results.length) {
+    const ids = new Set(results.map((block) => block.tool_use_id))
+    const calls = blocksOf(rows.at(-2)).filter((block) => block?.type === "tool_use" && ids.has(block.id))
+    if (calls.length) return `the results of your ${calls.map(rebaseCallSummary).join(", ")} call${plural(calls)}`
+  }
+  const calls = blocks.filter((block) => block?.type === "tool_use")
+  if (calls.length) return `your ${calls.map(rebaseCallSummary).join(", ")} call${plural(calls)}`
+  const text = blocks.filter((block) => block?.type === "text" && typeof block.text === "string")
+    .map((block) => block.text).join(" ").replace(/\s+/g, " ").trim()
+  if (text) {
+    const words = text.length > 80 ? `${text.slice(0, 80)}...` : text
+    return `${own ? "your message" : "the user's message"} that begins "${words}"`
+  }
+  if (results.length) return `the ${results.length} tool result${plural(results)} the client kept last`
+  return own ? "your last message the client kept" : "the user's last message the client kept"
+}
+
+// A session resumed for a rebase (parkRebase) holds the rows before
+// `after`, and, when `anchor` is given (those rows), steps of
+// its own past them that the client never kept: the prompt says where the
+// two part. What the client has after the rows goes in as the replay
+// renders it, with the request's own messages as the current turn.
+function renderRebasedParts(after, currentCount, anchor = null) {
+  const count = Math.max(0, Math.min(currentCount, after.length))
+  const tail = after.slice(0, after.length - count)
+  const current = after.slice(after.length - count)
+  const hasResults = current.some((message) => Array.isArray(message.content) &&
+    message.content.some((block) => block?.type === "tool_result"))
+  const note = anchor
+    ? `Everything in this session after ${rebaseAnchor(anchor)} is not in the client's conversation (the user interrupted or rewrote it); treat it as never done. `
+    : ""
+  if (!tail.length) {
+    const parts = hasResults ? renderResumedStepParts(current) : renderContinuedTurnParts(current)
+    return note ? mergePromptParts([{ type: "text", text: `${note}The conversation goes on from there:\n\n` }], parts) : parts
+  }
+  const out = []
+  appendPrompt(out, `${note}The conversation ${note ? "goes on from there" : "since then goes on"} as the client has it:\n\n<conversation_history>\n`)
+  for (const message of tail) appendPrompt(out, renderHistoryEntry(message))
+  appendPrompt(out, HISTORY_RECORD_NOTE + "</conversation_history>\n\n<current_turn>\n")
+  appendPrompt(out, toPromptParts(renderTurnMessagesSegments(current)))
+  appendPrompt(out, "\n</current_turn>")
+  return toPromptParts(out)
+}
+
 function validateBody(body) {
   if (!Array.isArray(body?.messages) || !body.messages.length) {
     throw new UnsupportedContent("a request without messages")
@@ -9294,7 +9818,7 @@ function streamResponse(proc, turn, body, signal, toolResultStep = null) {
   })
 }
 
-function bufferedAnthropicResponse(body, { msgId, model, content, stopReason }) {
+function bufferedAnthropicResponse(body, { msgId, model, content, stopReason, usage = null }) {
   const encoder = new TextEncoder()
   const stream = new ReadableStream({
     start(controller) {
@@ -9369,7 +9893,7 @@ function bufferedAnthropicResponse(body, { msgId, model, content, stopReason }) 
       send("message_delta", {
         type: "message_delta",
         delta: { stop_reason: stopReason, stop_sequence: null },
-        usage: { input_tokens: 0, output_tokens: 0 },
+        usage: usage ?? { input_tokens: 0, output_tokens: 0 },
       })
       send("message_stop", { type: "message_stop" })
       controller.close()
@@ -9413,6 +9937,11 @@ async function beginTurn(proc, history, body, callerWorkDir, model, selection, a
   if (!isFirstTurn && proc.resumedStep) {
     proc.resumedStep = false
     baseParts = renderResumedStepParts(messages.slice(history.length))
+  } else if (!isFirstTurn && proc.resumedRebase) {
+    const { beyond } = proc.resumedRebase
+    proc.resumedRebase = null
+    baseParts = renderRebasedParts(messages.slice(history.length), trailingMessages(body).messages.length,
+      beyond ? history : null)
   } else if (!isFirstTurn) {
     baseParts = renderContinuedTurnParts(flattened
       ? [flattened, ...messages.slice(1)]
@@ -9916,6 +10445,33 @@ export const AntigravityBridgePlugin = async () => {
               return jsonError(400, `agy bridge: video or audio input to ${requestedModel} is not supported. Choose a Gemini model`, undefined, { noRetry: true })
             }
             const selection = { model: requestedModel, effort: requestedEffort(body, saidEffort) }
+            // Claude Code's AgentSummary in short notes (opt-in, plugins#1701):
+            // answered by a one-shot, tool-free agy on the resolved model,
+            // before anything reads the worker's history or tool results
+            const summary = agentSummaryRewrite(body, {
+              mode: agentSummaryMode(),
+              callerAgent: requestHeader(fetchInput, init, "x-magpie-caller-agent"),
+              subagent: requestHeader(fetchInput, init, "x-magpie-subagent"),
+            })
+            if (summary) {
+              logBridgeEvent(null, null, "agent_summary", summary.kind, { convKey },
+                { full_bytes: summary.fullBytes, short_bytes: summary.shortBytes, ...(summary.steps != null ? { steps: summary.steps } : {}) })
+              try {
+                const done = await runAgentSummary(summary, {
+                  model,
+                  signal: init?.signal ?? fetchInput?.signal,
+                  deps: { agyPath: agy, agyTooOld, clientInfo: CLIENT_INFO, noDefaultCustomizationsArgs, telemetryArgs, geminiDirArgs, refusalNow, classifyAgyFailure },
+                })
+                return bufferedAnthropicResponse(body, {
+                  msgId: "msg_" + randomUUID().replace(/-/g, "").slice(0, 24),
+                  model: rawModel, content: [{ type: "text", text: done.label }], stopReason: "end_turn",
+                  usage: translateUsage(done.usage),
+                })
+              } catch (error) {
+                return jsonError(error?.statusCode ?? 502, error?.message || String(error), error?.code,
+                  { headers: { ...(error?.noRetry ? NO_RETRY_HEADERS : {}), ...(error?.headers ?? {}) } })
+              }
+            }
             // the key before the model line left it (0.1.142 and older)
             const legacyConvKey = (home ? `acct:${path.basename(home)}:` : "") + conversationKey(body, sessionScope, callerWorkDir || "", true)
             const trailing = trailingMessages(body)
@@ -10105,9 +10661,20 @@ export const AntigravityBridgePlugin = async () => {
                       first_diff: historyMatches ? null : firstHistoryDiff(proc.expectedMessages, trailingMessages(body).history),
                     })
                     acquireOpts.dropReason = dropReason
+                    // the same session, resumed at the rows it shares with
+                    // the client, instead of a new one (parkRebase)
+                    const rebaseRows = dropReason === "prefill" ? null
+                      : parkRebase(proc, turn, body.messages, trailingMessages(body).history, acquireOpts, convKey)
                     dropFromPool(proc)
-                    proc.abandonTurn(turn)
-                    await proc.stop()
+                    if (rebaseRows) {
+                      acquireOpts.rebase = true
+                      proc.forgetCalls(turn)
+                      await proc.stop()
+                      proc.abandonTurn(turn)
+                    } else {
+                      proc.abandonTurn(turn)
+                      await proc.stop()
+                    }
                   } else {
                     let toolResultStep = null
                     if (!proc.dead && !turn.done) {
@@ -10331,7 +10898,7 @@ function classifyAgyFailure(detail) {
       quotaReached(l) ||
       /You have exhausted your capacity/i.test(l),
     )
-    const resetMatch = /Resets in [0-9hms]+|Your quota will reset after [0-9hms]+/i.exec(text)?.[0]
+    const resetMatch = QUOTA_RESET_RE.exec(text)?.[0]
     const msg = line
       ? `agy bridge: Antigravity quota reached: ${line}`
       : resetMatch

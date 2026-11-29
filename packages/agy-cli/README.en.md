@@ -40,7 +40,13 @@ channel: Antigravity's models over ACP. The differences:
 - **Sessions**: Antigravity ACP opens a new session per request and carries the
   history as context. This plugin keeps a pool of agy processes, reuses one agy
   session for one conversation, and picks it up again with `session/resume`
-  after a restart; only when that fails does it replay the history. agy cuts
+  after a restart; only when that fails does it replay the history. A client
+  that interrupted or rewrote a step (a rejected tool call, an edited
+  history), or left out a one-off side question the idle session already
+  answered, gets no new session either: the session is resumed with
+  `session/resume` at the rows both sides still share, and only what
+  follows is sent, unless that is over 64 KiB or over half the
+  conversation, which replays as before. agy cuts
   one prompt at 128 KiB, so with agy 1.5.17 or later a longer replay (or a
   long paste) goes in over as many prompts as it takes, each but the last
   cancelled before the model answers it, up to the model's window
@@ -57,7 +63,10 @@ channel: Antigravity's models over ACP. The differences:
   and its `reason` to the plugin host's log; `park_miss` says why a
   session kept from before a restart was not taken (`none`, `expired`,
   `work_dir`, `instructions`, `history`, `agent_mode` for one an older
-  version left on a custom agent, ...), and `resume_failed` why
+  version left on a custom agent; `rebase`, `rebase_tail` and
+  `state_busy` for a session parked at the shared rows that wasn't taken,
+  `holder_alive` when the agy that parked it didn't exit within
+  `AGY_BRIDGE_REBASE_HOLDER_WAIT_MS`, ...), and `resume_failed` why
   agy's `session/resume` failed.
 - **Tool calls**: Antigravity ACP ends the turn with the call as the reply's
   `tool_calls`. This plugin feeds the client's result back into the same agy
@@ -145,7 +154,12 @@ MCP server. The control port listens on loopback only, with a token per process.
   link is Google's redirect (as agy gives it), and its text is what the summary
   says citing that source. A search as an account uses that account's agy
   sign-in. When `search_web` failed, never ran, or ran and left no source to
-  read, the search is an error that says which (since 0.1.160).
+  read, the search is an error that says which (since 0.1.160). When agy ends the
+  turn on its own notice instead of searching, the error carries the notice's
+  status: 429 for used-up quota or AI credits (with agy's reset time, when it
+  gives one, as `retryAfter`), 401 for signed out, 403 for a disabled,
+  unverified or refused account, 503 for busy. On 401, 403 and 429 magpie rests
+  this account for search and asks the next one (since 0.1.170).
 - **Usage visibility**: Magpie shows the agy subscription usage windows. Each
   model's window (its pool's most used one) is what Magpie's routing weighs the
   account by for that model, so a routing group puts it by what it has left,
@@ -361,6 +375,13 @@ account", which keeps its sign-in in a file.
 
 ## Environment variables
 
+The plugin gets these from magpie's own process, so set them before magpie starts, and restart magpie after changing one:
+
+- `magpie serve` from a shell: `export AGY_BRIDGE_PRECHECK_CANCEL=0` before starting it; with Docker, `-e AGY_BRIDGE_PRECHECK_CANCEL=0`.
+- The Magpie app on macOS (opened from Finder, the Dock or at login): run `launchctl setenv AGY_BRIDGE_PRECHECK_CANCEL 0`, then quit the app and open it again. An `export` in `~/.zshrc` doesn't reach the app, and `launchctl setenv` is gone after a restart of the Mac, so set it again then.
+- Windows: set it as a user environment variable (System Properties › Environment Variables, or `setx AGY_BRIDGE_PRECHECK_CANCEL 0`), then quit magpie from the tray and open it again.
+- The service `magpie daemon install` writes doesn't carry them yet. The only way today is to edit its file by hand: on macOS, `EnvironmentVariables` in `~/Library/LaunchAgents/com.yetone.magpie.serve.plist`; on Linux, a line `Environment="AGY_BRIDGE_PRECHECK_CANCEL=0"` in `~/.config/systemd/user/magpie.service`, then `systemctl --user daemon-reload`; then `magpie daemon restart`. Running `magpie daemon install` again writes the file anew, and the edit is lost.
+
 | Name | Default value | What it does |
 |---|---|---|
 | `AGY_PATH` | PATH lookup | Path to the agy executable |
@@ -374,6 +395,7 @@ account", which keeps its sign-in in a file.
 | `AGY_BRIDGE_IDLE_MS` | 600000 | How long a process may sit idle before it is reclaimed; the session can still resume |
 | `AGY_BRIDGE_SPARE` | on | Keeps one spare agy per account, started but with no session and no request sent, so a new conversation skips agy's start; set to `0` to turn it off |
 | `AGY_BRIDGE_STATELESS_REUSE` | on | A request that is not streamed, has no tools and only one message (describing an image, writing a title) opens its session in an idle agy that answered one such request, skipping the seconds agy's first session takes; that earlier conversation replays its history if it goes on. The same tool-less opening sent again, streamed or not, opens a new session in its own idle agy. Set to `0` to turn it off |
+| `AGY_BRIDGE_PRECHECK_CANCEL` | on | Set to `0` to keep the turn running when a rate-limited safety pre-check falls back to the second review |
 | `AGY_BRIDGE_RESUME_TTL_MS` | 21600000 | How long a reclaimed session stays resumable (6 hours) |
 | `AGY_BRIDGE_STATE_FILE` | `$XDG_STATE_HOME/magpie-agy-bridge/sessions.json` | Where resumable session records are kept |
 | `AGY_BRIDGE_IDE_CALL_DEADLINE_MS` | 150000 | After this long, a still-running client tool gets a "still running" reply |
@@ -381,8 +403,11 @@ account", which keeps its sign-in in a file.
 | `AGY_BRIDGE_DETACHED_EVICT_MS` | 30000 | How long a suspended tool turn whose client disconnected may keep its pool slot |
 | `AGY_BRIDGE_MAX_PROMPT_BYTES` | 114688 (112 KiB) | Byte budget for one prompt (agy cuts a prompt at 128 KiB) |
 | `AGY_BRIDGE_MAX_REPLAY_BYTES` | the model's window less its output and 32K tokens, at 2 bytes a token (384 KiB for a model the plugin doesn't know) | Byte budget for history replayed into a new session, over as many prompts as it takes (agy 1.5.17+); history past it is left out and the model is told |
+| `AGY_BRIDGE_REBASE_HOLDER_WAIT_MS` | 6000 | How long a request waits for the agy that parked a session at the shared rows to exit before resuming it; past it, the conversation replays into a new session |
 | `AGY_BRIDGE_STRICT_REPLAY` | off | Set to `1` to refuse a new session whose replay would leave out or cut any of the conversation: the request gets a 400 "prompt is too long" (`context_length_exceeded`, not retried) and nothing goes to agy, so the client can compact instead of the model answering from part of the history |
 | `AGY_BRIDGE_SEED_REPLAY` | on | Set to `0` to send a replay as one prompt of `AGY_BRIDGE_MAX_PROMPT_BYTES`, as before 0.1.139 |
+| `AGY_BRIDGE_AGENT_SUMMARY` | `full` | `short-notes` answers Claude Code's sub-agent progress label (AgentSummary) from short notes in a one-shot agy with no tools: the task, each step's tool and main argument, never a tool's output, at most 2 KiB. Claude Code's own short form (`<task>…`) goes to the same helper as written. The worker's session is not touched, and usage is recorded as usual. Only for requests from Claude Code (and Claude Desktop) |
+| `AGY_BRIDGE_AGENT_SUMMARY_TIMEOUT_MS` | 90000 | How long that one-shot agy may take |
 | `AGY_BRIDGE_USAGE_TIMEOUT_MS` | 45000 | Time agy gets for its own usage read, capped at 120000 |
 | `AGY_BRIDGE_STORED_SIGNIN` | unset | `skip` stops the plugin from reading agy's stored sign-in |
 | `AGY_BRIDGE_MCP_TRACE` | unset | Writes MCP channel traffic to the given file; for debugging only |
@@ -522,6 +547,19 @@ without it. Paths, URLs, `/learn.`, `/Learn`, `` `/learn` `` and
   same 503) ends the turn as `overloaded_error` (HTTP 503 without
   streaming), so the account is not rested and magpie tries again or
   elsewhere. Found by ifccod, and ported from their patch.
+- **Safety pre-check rate limit.** The plugin cancels the turn only when agy
+  logs that the initial check itself was rate limited (429) and is falling back
+  to the second review. It returns `rate_limit_error` (HTTP 429 without streaming)
+  with the reset time from the pre-check log, when available. An agy quota notice
+  from the same turn takes priority if its reset time is already present or
+  arrives in the next chunk.
+  Other pre-check failures are only counted. For turns with monitor activity,
+  the log counts both checks and both kinds of fallback by account and session.
+  If you have one agy account, requests go to another available provider while
+  the account rests. With no other provider, requests fail until it is available again.
+  If you have a single account, set `AGY_BRIDGE_PRECHECK_CANCEL=0` to keep the turn
+  running, but agy will fall back to the larger model for the second review at
+  every step while the pre-check is rate limited, using up quota faster.
 - **A reply with only thinking, no text and no tool call** (billion-context's
   "the turn degenerated again after the continuation nudge"): when one of the
   model's replies comes back empty, agy writes "⚠ Model produced invalid

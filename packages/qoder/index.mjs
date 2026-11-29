@@ -113,6 +113,17 @@ const asAgentSDK = (text) => text.replace(CLAUDE_CODE_LINE, AGENT_SDK_LINE)
 const HARNESS_OPENER = /(\bYou are (?:an?|the)\s[^\n.,]{0,60}?\b(?:agent|assistant))\s+(powered by|running on|running in|built on|based on)\b/gi
 const harnessComma = (text) => text.replace(HARNESS_OPENER, "$1, $2")
 
+// Qoder CN queues a request whose system prompt opens with Kimi Code's
+// identity, "You are Kimi Code, an interactive general AI agent running on a
+// user's computer.", in the same 10605 / p2 / RESOURCE_LIMIT hold as the
+// DeepSeek Harness opener above: queueCount 0, serviceAvailable false, and
+// the queue never moves. Kimi Code Desktop sends exactly that line (its
+// profile.bind systemPrompt), so a Kimi K3.1 Pro call through Qoder CN never
+// starts; the same request with a neutral opening answers at once. The match
+// is the identity at the start of a line only, so later mentions of Kimi Code
+// stay, and the user's own messages go as written.
+const KIMI_CODE_OPENER = /(^|\n)([ \t]*)You\s+are\s+Kimi(?:\s+Code)?\b/gi
+const neutralKimi = (text) => text.replace(KIMI_CODE_OPENER, "$1$2You are a coding agent")
 // Qoder CN parks a request in the same never-moving 10605 queue when its
 // system prompt holds another agent's name, as written, then a comma: "You
 // are ZCode, an interactive agent" (every ZCode request) and "You are
@@ -309,6 +320,12 @@ function expiresAt(jt) {
   }
   if (jt?.expires_in > 0) return Date.now() + jt.expires_in
   return Date.now() + DAY
+}
+
+// renewedTokens is whether next, what a renewal of a gave, holds another
+// token than a: a new end alone is no new sign-in.
+function renewedTokens(a, next) {
+  return ["access", "refresh", "deviceToken", "deviceRefresh"].some((k) => (a?.[k] ?? "") !== (next?.[k] ?? ""))
 }
 
 // whenSaid is the time a token's end field names, in milliseconds: a date,
@@ -1601,7 +1618,7 @@ const APP_CHAT = { stream: true, chat_task: "FREE_INPUT", is_reply: true, is_ret
 // passes itself last.
 function qoderBody(chat, m, named = "", task, site) {
   const given = (chat.messages ?? []).filter((x) => x.role === "system" || x.role === "developer").map((x) => textOf(x.content)).filter(Boolean).join("\n\n")
-  const system = nameAlone(harnessComma(asAgentSDK(given)))
+  const system = nameAlone(harnessComma(asAgentSDK(neutralKimi(given))))
   const tools = chat.tool_choice !== "none" ? (chat.tools ?? []).filter((t) => t?.type === "function" && t.function?.name) : []
   const baseSystem = site?.systemPrompt ?? QODER_SYS
   let sysText = system ? baseSystem + "\n\n" + system : baseSystem
@@ -3673,6 +3690,16 @@ const makePlugin = (site) => async ({ client }) => {
     return renewals.has(cred) || was
   }
 
+  // saveRenewed keeps what a renewal of a gave: saved only when it is
+  // another token (a refresh can hand back the one it was asked with, and
+  // a save that changes nothing has magpie read every sign-in again, from a
+  // models listing too: plugins#1670)
+  const saveRenewed = async (a, next) => {
+    if (!renewedTokens(a, next)) return
+    await client.auth.set({ path: { id: ID }, body: next })
+    renewals.add(next)
+  }
+
   // fresh is the account with a live job token, refreshed and saved near
   // its end.
   const fresh = (getAuth) =>
@@ -3684,8 +3711,7 @@ const makePlugin = (site) => async ({ client }) => {
       const a = latest(stored)
       if (a.expires - Date.now() > REFRESH_LEAD) return a
       const next = { ...a, ...(await renew(a)) }
-      await client.auth.set({ path: { id: ID }, body: next })
-      renewals.add(next)
+      await saveRenewed(a, next)
       return next
     })
 
@@ -3710,8 +3736,7 @@ const makePlugin = (site) => async ({ client }) => {
       const now = Date.now()
       for (const v of spent.values()) if (v.got.access === refused && now - v.at < RELOGIN_GAP) return undefined
       const next = { ...a, ...(await renew(a)) }
-      await client.auth.set({ path: { id: ID }, body: next })
-      renewals.add(next)
+      await saveRenewed(a, next)
       return next
     })
 
@@ -4500,7 +4525,10 @@ const makePlugin = (site) => async ({ client }) => {
             } catch (e) {
               if (e?.expired) throw Object.assign(new Error(e.message), { signIn: "expired" })
             }
-            if (next && next.access !== cred.access) {
+            // a renewal that gave the same token back renewed nothing: the
+            // free view is that account's list, as for a renewed token
+            if (next && next.access === cred.access) stillFree.add(cred.access)
+            else if (next) {
               if (renewals.has(next)) unsaid.add(listingKey(next))
               cred = next
               ms = await models(cred, true)
@@ -4584,4 +4612,4 @@ export async function QwenWorkEnterpriseAuthPlugin({ client }) {
 export const protocol = { makePlugin, deviceSignIn, openapi, siteOf }
 
 // for tests
-export const _internal = { spentOf, OUTPUT_CAPS, LEARNED_CAPS, outputCap, fetchListing, accountIdentity, deviceRefreshBody, qwenworkClientHeaders, freeView, maskPhone, phoneLabelOf, realEmailOf, orgOf, teamOf, cardNameOf, chatHeaders, machineOS, machineHostname, cosyHeaders, typedUnions, Splitter, campaignRuntime, RUNTIMES, campaignPage, campaignTarget, vpcInstance, vpcSite, dedicatedOrigin, dedicatedHost, dedicatedSite, lingmaRoots, lingmaDecode, lingmaSite, lingmaHeaders, LINGMA_MODELS, parseUsage, gfmt, when, failure, modelInfo, qoderBody, asAgentSDK, harnessComma, nameAlone, qoderMessages, kimiModel, cacheMarked, sessionOf, namedSession, taskOf, TASKS, TASK_MAX, TASK_IDLE, SESSION, SITES, decodeBody, events, QUEUE, queueState, queueReady }
+export const _internal = { spentOf, OUTPUT_CAPS, LEARNED_CAPS, outputCap, fetchListing, accountIdentity, deviceRefreshBody, qwenworkClientHeaders, freeView, maskPhone, phoneLabelOf, realEmailOf, orgOf, teamOf, cardNameOf, chatHeaders, machineOS, machineHostname, cosyHeaders, typedUnions, Splitter, campaignRuntime, RUNTIMES, campaignPage, campaignTarget, vpcInstance, vpcSite, dedicatedOrigin, dedicatedHost, dedicatedSite, lingmaRoots, lingmaDecode, lingmaSite, lingmaHeaders, LINGMA_MODELS, parseUsage, gfmt, when, failure, modelInfo, qoderBody, asAgentSDK, harnessComma, neutralKimi, nameAlone, qoderMessages, kimiModel, cacheMarked, sessionOf, namedSession, taskOf, TASKS, TASK_MAX, TASK_IDLE, SESSION, SITES, decodeBody, events, QUEUE, queueState, queueReady }

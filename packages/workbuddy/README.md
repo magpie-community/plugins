@@ -295,6 +295,15 @@ line is reworded to pass it, and how to turn such a line off in an agent that
 has a switch for it — so the error carries its own fix, for the person who
 reads it or the agent they paste it to. Neither refusal rests the account.
 
+Since 0.2.47 any other WorkBuddy error keeps what its `extError` said:
+its message (when `msg` doesn't say it already), the `param` it names and
+the model provider's own code go into `msg`, cut at 300 characters, and
+the rest of the envelope (`code`, `requestId`) goes as it came. `extError`'s
+`Request` and `Response` never go. Nothing is added to explain it: 11133
+"Invalid request parameters" has had several causes, so the plugin names
+none (#1697). An error explained with a hint keeps WorkBuddy's request id
+as `error.request_id`.
+
 The loader also translates OpenAI-compatible request spellings WorkBuddy
 doesn't take: `max_completion_tokens` becomes `max_tokens`, `developer`
 messages become `system`, an object `tool_choice` becomes WorkBuddy's
