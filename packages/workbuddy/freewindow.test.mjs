@@ -188,19 +188,38 @@ const cnRefusal = (reset, account = "me@example.com") =>
     err: `WorkBuddy: 您的使用量已超出频率限制，将在 ${reset} UTC+8 重置，您也可以切换其他模型继续使用。`,
   })
 
-test("the China build counts its own rows against 200M", async () => {
-  const rows = [cnRow("2026-11-02T02:32:00+08:00", { in: 1_000_000, cache: 188_000_000, out: 500_000 }), cnRow("2026-11-02T03:00:00+08:00", { in: 200 })]
-  const w = _internal.freeWindowOf(rows, "me@example.com", at("2026-11-02T12:00:00+08:00"), _internal.CN_ESTIMATED_WINDOWS[0])
-  expect(w.amount).toBe(189_500_200)
-  expect(w.limit).toBe(2e8)
-  expect(w.used).toBeCloseTo(94.75, 3)
-  expect(w.display).toBe("189.5M / ~200M")
-  expect(w.resetsAt).toBe(iso("2026-11-03T02:32:00+08:00"))
-  // the card says the cap is an estimate, and names its own model
-  expect(w.name).toBe("deepseek-v4.1-flash tokens (est.)")
-  expect(w.unit).toBe("")
-  expect(w.models).toEqual(["deepseek-v4.1-flash", "deepseek-v4.1-flash-sg"])
+// The China build's sum against its measured cap is not a card: only the
+// vendor's refusal is (CN_WINDOWS). Dazzle_sys on X (2026-11-30): two
+// accounts with every credit spent (0 / 1,000 and 0 / 7,147 left) read
+// "deepseek-v4.1-flash token（估算） 160,056,671 / 400,000,000 · 剩余 40.0%"
+// together, 239,943,329 of 4e8 used, for a model the China build charges
+// credits for (x0.11) and so no longer served them.
+test("the China build's sum makes no card, only its refusal does (Dazzle_sys on X)", async () => {
+  const now = at("2026-11-30T12:00:00+08:00")
+  const rows = [
+    cnRow("2026-11-30T02:32:00+08:00", { in: 1_200_000, cache: 117_000_000, out: 771_664, account: "a@example.com" }),
+    cnRow("2026-11-30T03:10:00+08:00", { in: 1_300_000, cache: 118_000_000, out: 1_671_665, account: "b@example.com" }),
+  ]
+  const a = _internal.freeWindowOf(rows, "a@example.com", now, _internal.CN_WINDOWS[0])
+  const b = _internal.freeWindowOf(rows, "b@example.com", now, _internal.CN_WINDOWS[0])
+  expect(a).toBeNull()
+  expect(b).toBeNull()
+  // the same rows on WorkBuddy AI, where deepseek is free and the token
+  // window is its only limit, still make its estimate
+  const ai = rows.map((r) => ({ ...r, provider: "workbuddy-ai" }))
+  expect(_internal.freeWindowOf(ai, "a@example.com", now).amount).toBe(118_971_664)
+  expect(_internal.freeWindowOf(ai, "b@example.com", now).amount).toBe(120_971_665)
+  // a refusal in force is still the card, for either account
+  const denied = _internal.freeWindowOf([...rows, { ...cnRefusal("2026-11-30 19:17:02", "a@example.com"), t: "2026-11-30T11:30:00+08:00" }], "a@example.com", now, _internal.CN_WINDOWS[0])
+  expect(denied).toMatchObject({ name: "deepseek-v4.1-flash tokens", used: 100, refused: true, resetsAt: iso("2026-11-30T19:17:02+08:00") })
+  expect(denied.amount).toBeUndefined()
+  expect(denied.aside).toBeUndefined()
+  expect(denied.models).toEqual(["deepseek-v4.1-flash", "deepseek-v4.1-flash-sg"])
 })
+
+// the China window counted as a sum, to test the chain its refusal is read
+// against: where the window began decides which refusal is still in force
+const cnCounted = () => ({ ..._internal.CN_WINDOWS[0], refusedOnly: false, name: "counted", short: "~200M", unit: "" })
 
 // one phone number can be signed in to both builds, and both write to one
 // ledger: each build's read must see its own rows alone, or one build's
@@ -214,9 +233,12 @@ test("the two builds' rows stay apart over one account", async () => {
   const ai = _internal.freeWindowOf(rows, "me@example.com", at("2026-11-02T12:00:00+08:00"))
   expect(ai.amount).toBe(40_000_000)
   expect(ai.limit).toBe(1e8)
-  const cn = _internal.freeWindowOf(rows, "me@example.com", at("2026-11-02T12:00:00+08:00"), _internal.CN_ESTIMATED_WINDOWS[0])
+  const cn = _internal.freeWindowOf(rows, "me@example.com", at("2026-11-02T12:00:00+08:00"), cnCounted())
   expect(cn.amount).toBe(98_000_000)
   expect(cn.limit).toBe(2e8)
+  // and WorkBuddy AI's refusal does not pin the China window
+  const aiDenied = { ...refusal("2026-11-02 19:00:00"), t: "2026-11-02T11:00:00+08:00" }
+  expect(_internal.freeWindowOf([...rows, aiDenied], "me@example.com", at("2026-11-02T12:00:00+08:00"), _internal.CN_WINDOWS[0])).toBeNull()
 })
 
 // the China build names its reset in Chinese, the time in the same shape and
@@ -236,7 +258,7 @@ test("a China account refused under the cap reads full", async () => {
     cnRow("2026-11-02T02:32:00+08:00", { in: 80_000_000 }),
     cnRefusal("2026-11-02 19:17:02"),
   ]
-  const w = _internal.freeWindowOf(rows, "me@example.com", at("2026-11-02T12:00:00+08:00"), _internal.CN_ESTIMATED_WINDOWS[0])
+  const w = _internal.freeWindowOf(rows, "me@example.com", at("2026-11-02T12:00:00+08:00"), _internal.CN_WINDOWS[0])
   expect(w.used).toBe(100)
   expect(w.refused).toBe(true)
   expect(w.aside).toBeUndefined() // the vendor's word stops the model
@@ -262,13 +284,15 @@ test("the China read stops on a Chinese refusal's edge", async () => {
   const fresh = cnRow("2026-11-02T02:32:00+08:00", { in: 300_000 })
   const root = writeLedger([JSON.stringify(spent), JSON.stringify(denied), JSON.stringify(fresh)])
   try {
-    const rows = await _internal.freeWindowRows("me@example.com", now, root, {}, join(root, "nohome"), _internal.CN_ESTIMATED_WINDOWS[0])
+    const rows = await _internal.freeWindowRows("me@example.com", now, root, {}, join(root, "nohome"), _internal.CN_WINDOWS[0])
     // the row that reveals the edge is kept — the read goes back to it and
     // stops — while the window the refusal closed reads nothing: the chain
     // opens at the next answered row, 300k of 200M, resetting 24h later
-    const w = _internal.freeWindowOf(rows, "me@example.com", now, _internal.CN_ESTIMATED_WINDOWS[0])
+    const w = _internal.freeWindowOf(rows, "me@example.com", now, cnCounted())
     expect(w.amount).toBe(300_000)
     expect(w.resetsAt).toBe(iso("2026-11-03T02:32:00+08:00"))
+    // the refusal's reset has passed: the China card is gone
+    expect(_internal.freeWindowOf(rows, "me@example.com", now, _internal.CN_WINDOWS[0])).toBeNull()
     expect(rows.every((r) => r.provider === "workbuddy")).toBe(true)
     // the AI read over the same ledger has nothing answered inside 24h and
     // stops at the day's bound: no window for the other build
@@ -285,7 +309,7 @@ test("the parse cache keys the build", async () => {
   const lines = [cnRow("2026-11-02T02:00:00+08:00", { in: 90_000_000 }), row("2026-11-02T02:10:00+08:00", { in: 40_000_000 })].map((r) => JSON.stringify(r))
   const root = writeLedger(lines)
   try {
-    const cn = await _internal.freeWindowRows("me@example.com", now, root, {}, join(root, "nohome"), _internal.CN_ESTIMATED_WINDOWS[0])
+    const cn = await _internal.freeWindowRows("me@example.com", now, root, {}, join(root, "nohome"), _internal.CN_WINDOWS[0])
     expect(cn.map((r) => r.provider)).toEqual(["workbuddy"])
     const ai = await _internal.freeWindowRows("me@example.com", now, root, {}, join(root, "nohome"))
     expect(ai.map((r) => r.provider)).toEqual(["workbuddy-ai"])
@@ -361,10 +385,10 @@ test("a routing trace keeps accounts, models and builds apart", async () => {
     expect(ai.amount).toBe(3_000_000)
     expect(ai.refused).toBeUndefined()
     const cn = _internal.freeWindowOf(
-      await _internal.freeWindowRows("me@example.com", now, root, {}, join(root, "nohome"), _internal.CN_ESTIMATED_WINDOWS[0]),
+      await _internal.freeWindowRows("me@example.com", now, root, {}, join(root, "nohome"), _internal.CN_WINDOWS[0]),
       "me@example.com",
       now,
-      _internal.CN_ESTIMATED_WINDOWS[0],
+      _internal.CN_WINDOWS[0],
     )
     expect(cn.used).toBe(100)
     expect(cn.name).toBe("deepseek-v4.1-flash tokens")
@@ -1121,7 +1145,7 @@ test("a busy account's ledger is read in time linear in its rows", async () => {
   Date.parse = (s) => (calls++, parse(s))
   try {
     const path = join(root, "usage.jsonl")
-    const got = _internal.readLedgerTail(path, statSync(path), now, undefined, "me@example.com", _internal.CN_ESTIMATED_WINDOWS[0])
+    const got = _internal.readLedgerTail(path, statSync(path), now, undefined, "me@example.com", _internal.CN_WINDOWS[0])
     expect(got.rows.length).toBe(6000)
     expect(calls).toBeLessThan(lines.length * 4)
   } finally {
@@ -1136,20 +1160,23 @@ test("a busy account's ledger is read in time linear in its rows", async () => {
 // aside, and never stops the model; only the vendor's refusal does, and
 // magpie's gateway rests the model on it until the reset it names. Both
 // builds, as both read the sum the same way.
-test("a window the vendor hasn't refused is set aside, on both builds (plugins#641)", async () => {
+test("a window the vendor hasn't refused is set aside on WorkBuddy AI, and no card on the China build (plugins#641)", async () => {
   const now = at("2026-11-02T14:00:00+08:00")
   // the reporter's sum, 187,701,367, in a window opened at 11:08:53
+  // the reporter's China sum, 187,701,367, makes no card at all now (the
+  // China build shows its refusal only, Dazzle_sys on X)
   const cn = _internal.freeWindowOf(
     [cnRow("2026-11-02T11:08:53+08:00", { in: 7_701_367, cache: 179_000_000, out: 1_000_000 }), cnRow("2026-11-02T12:00:00+08:00", { in: 0, cache: 0, out: 0, status: 499 })],
     "me@example.com",
     now,
-    _internal.CN_ESTIMATED_WINDOWS[0],
+    _internal.CN_WINDOWS[0],
   )
-  expect(cn.amount).toBe(187_701_367)
-  expect(cn.limit).toBe(2e8)
-  expect(cn.display).toBe("187.7M / ~200M")
-  expect(cn.aside).toBe(true)
-  expect(cn.refused).toBeUndefined()
+  expect(cn).toBeNull()
+  const ai = _internal.freeWindowOf([row("2026-11-02T11:08:53+08:00", { in: 87_701_367 })], "me@example.com", now)
+  expect(ai.amount).toBe(87_701_367)
+  expect(ai.display).toBe("87.7M / ~100M")
+  expect(ai.aside).toBe(true)
+  expect(ai.refused).toBeUndefined()
   // a sum over the cap is still only the sum
   const over = _internal.freeWindowOf([row("2026-11-02T11:00:00+08:00", { in: 120_000_000 })], "me@example.com", now)
   expect(over.used).toBe(100)
@@ -1159,7 +1186,7 @@ test("a window the vendor hasn't refused is set aside, on both builds (plugins#6
     [cnRow("2026-11-02T11:08:53+08:00", { in: 200_000_000 }), cnRefusal("2026-11-03 11:08:53")],
     "me@example.com",
     now,
-    _internal.CN_ESTIMATED_WINDOWS[0],
+    _internal.CN_WINDOWS[0],
   )
   expect(cnDenied.refused).toBe(true)
   expect(cnDenied.aside).toBeUndefined()

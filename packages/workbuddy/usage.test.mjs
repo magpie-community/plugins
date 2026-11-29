@@ -886,9 +886,41 @@ test("a WorkBuddy AI card carries the free model's window from the ledger", asyn
     serve({ "/billing/meter/get-user-resource-summary": () =>
       ok({ IsPaidUser: false, Packages: [{ CycleTotalCapacity: "500", CycleUsedCapacity: "0" }] }) })
     const cn = await usageOf(WorkBuddyAuthPlugin, { ...auth, domain: "" })
-    // the China card is the model's own, and says its cap is an estimate
-    expect(cn.windows.map((w) => w.name)).toEqual(["Credits", "deepseek-v4.1-flash tokens (est.)"])
-    expect(cn.windows[1]).toMatchObject({ amount: 90_000_000, limit: 2e8, unit: "", aside: true })
+    // the China build's sum is no card: only WorkBuddy's refusal is one
+    // (CN_WINDOWS, Dazzle_sys on X)
+    expect(cn.windows.map((w) => w.name)).toEqual(["Credits"])
+  } finally {
+    rmSync(ledger, { force: true })
+  }
+})
+
+// Dazzle_sys on X (2026-11-30): a China account with every credit spent
+// read "deepseek-v4.1-flash token（估算）" with 40% left beside it, for a
+// model the China build charges credits for. The China card is WorkBuddy's
+// refusal alone: none from the ledger's sum, the refusal's while in force.
+test("a China account's card has no token estimate, only WorkBuddy's refusal (Dazzle_sys on X)", async () => {
+  const dir = join(home, ".config", "magpie")
+  mkdirSync(dir, { recursive: true })
+  const ledger = join(dir, "usage.jsonl")
+  const t = new Date(Date.now() - 3600_000).toISOString()
+  const spent = JSON.stringify({ provider: "workbuddy", providerAccount: "me@example.com", model: "deepseek-v4.1-flash", t, status: 200, in: 1_200_000, cache_read: 117_000_000, out: 771_664 })
+  // the reset two hours ahead, as the China build says it (UTC+8)
+  const reset = new Date(Date.now() + 2 * 3600_000 + 8 * 3600_000).toISOString().slice(0, 19).replace("T", " ")
+  const denied = JSON.stringify({ provider: "workbuddy", providerAccount: "me@example.com", model: "deepseek-v4.1-flash", t: new Date(Date.now() - 60_000).toISOString(), status: 429,
+    err: `WorkBuddy: 您的使用量已超出频率限制，将在 ${reset} UTC+8 重置，您也可以切换其他模型继续使用。` })
+  const auth = { type: "oauth", access: "cn-access", expires: later(), uid: "cn7", accountId: "me@example.com", domain: "" }
+  try {
+    writeFileSync(ledger, spent + "\n")
+    serve({ "/billing/meter/get-user-resource-summary": () =>
+      ok({ IsPaidUser: false, Packages: [{ CycleTotalCapacity: "1000", CycleUsedCapacity: "1000" }] }) })
+    const out = await usageOf(WorkBuddyAuthPlugin, auth)
+    expect(out.windows.map((w) => w.name)).toEqual(["Credits"])
+    expect(out.windows[0]).toMatchObject({ used: 100, amount: 1000, limit: 1000 })
+    writeFileSync(ledger, spent + "\n" + denied + "\n")
+    const refused = await usageOf(WorkBuddyAuthPlugin, { ...auth, uid: "cn8" })
+    expect(refused.windows.map((w) => w.name)).toEqual(["Credits", "deepseek-v4.1-flash tokens"])
+    expect(refused.windows[1]).toMatchObject({ used: 100, refused: true, display: "" })
+    expect(refused.windows[1].amount).toBeUndefined()
   } finally {
     rmSync(ledger, { force: true })
   }

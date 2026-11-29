@@ -3243,7 +3243,7 @@ const compact = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/
 
 // The window WorkBuddy rate limits deepseek-v4.1-flash by, which its credit
 // meter does not show: WorkBuddy AI measured at about 1e8 over ten days, the
-// China build at about 2e8 on 2026-11-02 (see CN_ESTIMATED_WINDOWS).
+// China build at about 2e8 on 2026-11-02 (see CN_WINDOWS).
 //
 // A free account's usage() reports only the credits window, so a plan with
 // 160 credits untouched reads 0% while chats to deepseek-v4.1-flash are
@@ -3307,7 +3307,8 @@ const compact = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/
 //     full whatever the sum says. That is the one exact signal there is,
 //     and routing must not pass over it either.
 //
-// So the sum is an estimate, and it is shown, not routed on: its card is set
+// So the sum is an estimate, and on WorkBuddy AI it is shown, not routed on
+// (the China build shows only the refusal, see CN_WINDOWS): its card is set
 // aside (aside: true), which magpie draws beside the account and never counts
 // as its allowance. Only a refusal's card stops the model. The estimate used
 // to stop it as well, and it read a paid China account at 99% of a cap it had
@@ -3329,30 +3330,41 @@ const compact = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/
 // windows: the same phone number can be signed in to both, and their ledgers
 // stay apart — one build's spending must not fill the other's window.
 //
-// The China caps are measured on this machine from the vendor's own
-// refusals, never the vendor's word, and each is an estimate: 2e8 for
-// deepseek-v4.1-flash (two accounts refused at 200.39M and 200.49M on
-// 2026-11-02), with the card saying so (`~` and "(est.)"). The card is
-// shown only — set aside, plugins#641 — so a cap that goes stale costs a
-// wrong percentage, never a wrongly rested model; the first refusal of a
-// window pins the card full at the reset the vendor names.
+// The China build's windows show the vendor's refusal only (refusedOnly):
+// the card says 100% used until the reset WorkBuddy named, and nothing
+// before it. The ledger's sum against the measured cap was shown as an
+// estimate ("deepseek-v4.1-flash tokens (est.)", 0.2.12 to 0.2.48) and read
+// wrong for the accounts it was shown to:
 //
-// One entry per model, and only models that have been measured: a guessed
-// cap would read wrong every day. Add an entry when another model's window
-// is measured; remove one when the vendor stops applying it.
-const CN_ESTIMATED_WINDOWS = [
+//   - XiaoFeiyu9 (plugins#641): 99% of a cap never refused at, with 2,457
+//     credits left;
+//   - Dazzle_sys on X (2026-11-30): two accounts with every credit spent,
+//     0 / 1,000 and 0 / 7,147, read "160,056,671 / 400,000,000 · 40% left"
+//     together, for a model WorkBuddy charges credits for (x0.11) and so
+//     no longer serves them at all.
+//
+// On the China build the model is charged in credits, about 985 of them
+// over 2e8 tokens (#288's accounts, plugins#641), so the credits meter —
+// the vendor's own count, exact — is what runs out on a Free plan, beside
+// this window. The sum is this machine's ledger only (an account used in
+// WorkBuddy's own app or on another machine reads short: the reporter's
+// 8,147 spent credits would be about 1.6e9 tokens at that rate, were they
+// all spent on this model; the ledger had 2.4e8), and the cap was measured on two Free-plan accounts, never on a
+// paid one. It was set aside, never routed on, so nothing in routing
+// changes: a refusal still pins the card full, and the gateway still rests
+// this model on this account until the reset it names.
+//
+// The cap stays as what was measured (two accounts refused at 200.39M and
+// 200.49M on 2026-11-02); no card reads it.
+const CN_WINDOWS = [
   {
     provider: "workbuddy",
     model: "deepseek-v4.1-flash",
     aliases: ["deepseek-v4.1-flash-sg"],
     cap: 2e8,
-    name: "deepseek-v4.1-flash tokens (est.)",
+    refusedOnly: true,
     // the card WorkBuddy's refusal makes: nothing in it is estimated
     refusedName: "deepseek-v4.1-flash tokens",
-    short: "~200M",
-    // no unit: the name already says tokens, and magpie's narrow account
-    // cards cut a unit short ("tok…") beside the nine-digit numbers
-    unit: "",
   },
 ]
 // WorkBuddy AI's window is deepseek-v4.1-flash's while WorkBuddy AI serves
@@ -3568,6 +3580,8 @@ function freeWindowOf(rows, account, now = Date.now(), win = FREE_WINDOW_AI) {
   }
   if (live !== null) return card(0, live, true)
 
+  // the build's sum is not shown, only the vendor's refusal (CN_WINDOWS)
+  if (win.refusedOnly) return null
   return card(used, end, false)
 }
 
@@ -5828,18 +5842,18 @@ function makePlugin(site) {
           }
           const known = await spareFree(site, a, out.windows)
           // each measured model's own window, which the credit meter above
-          // does not show: what actually refuses a chat long before the
-          // credits are spent. WorkBuddy AI has one (deepseek, 1e8, ten days
-          // of refusals); the China build's are measured one model at a time
-          // (deepseek at about 2e8, 2026-11-02), each its own card. Shown
-          // only, set aside: the vendor's refusal is what stops a model
-          // (see the window definitions above)
+          // does not show. WorkBuddy AI has one (deepseek, free there, 1e8,
+          // ten days of refusals): the ledger's sum, shown only, set aside.
+          // The China build's (deepseek at about 2e8, charged in credits)
+          // is a card only while WorkBuddy's refusal is in force
+          // (CN_WINDOWS): the vendor's refusal is what stops a model (see
+          // the window definitions above)
           {
             const account = a.accountId || a.user || a.uid || ""
             // known is the list spareFree read for this poll: no request
             // of its own (none read: shown, as the card names its model and
             // says it is an estimate)
-            const wins = site.ai ? [FREE_WINDOW_AI].filter((w) => aiWindowApplies(known, w)) : CN_ESTIMATED_WINDOWS
+            const wins = site.ai ? [FREE_WINDOW_AI].filter((w) => aiWindowApplies(known, w)) : CN_WINDOWS
             for (const win of wins) {
               const rows = await freeWindowRows(account, Date.now(), process.cwd(), process.env, homedir(), win)
               const w = rows && freeWindowOf(rows, account, Date.now(), win)
@@ -6056,4 +6070,4 @@ export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_ESTIMATED_WINDOWS, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
+export const _internal = { SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
