@@ -260,6 +260,21 @@ async function invoke(name, args) {
 
 const textOf = result => (result.content || []).map(part => part.text || "").join("")
 
+// A step the test steers: real agy's next model call takes far longer than
+// the bridge takes to commit the MCP result and send session/cancel, so the
+// fake waits for that cancel instead of giving it invoke's 15ms, which a
+// loaded CI runner overran (plugins#1707). The bound only turns a bridge that
+// never cancels into a red check instead of a hang.
+function untilCancelled(ms = 10_000) {
+  const scope = activePromptScope
+  if (!scope || scope.cancelled) return Promise.resolve()
+  return new Promise(resolve => {
+    const onCancel = () => { clearTimeout(timer); scope.listeners.delete(onCancel); resolve() }
+    const timer = setTimeout(() => { scope.listeners.delete(onCancel); resolve() }, ms)
+    scope.listeners.add(onCancel)
+  })
+}
+
 function finish(reply, extra = {}) {
   const cached = extra.cached || 0
   const thought = extra.thought || 0
@@ -378,6 +393,8 @@ async function prompt(params) {
   if (text.includes("TWOSTEP")) {
     chunk("Before two-step.\n")
     await invoke("echo", { text: "first" })
+    // the smoke test steers this one after the first call
+    if (text.includes("TWOSTEP steer")) await untilCancelled()
     await invoke("echo", { text: "second" })
     chunk("After two-step.\n")
     return finish("Before two-step.\nAfter two-step.\n")
@@ -422,6 +439,7 @@ async function prompt(params) {
       if (result?.isError) return finish("ToolSearch failed")
       // the bridge ended this step after the result: agy stops before its
       // next model call
+      await untilCancelled()
       if (activePromptScope?.cancelled) return finish("")
     }
     if (!known.has("loaded_tool")) {
