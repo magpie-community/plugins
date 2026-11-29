@@ -28,7 +28,7 @@
 //
 // OpenCode speaks chat completions to it (@ai-sdk/openai-compatible); the
 // fetch here answers them.
-import { NATIVE_LIMITS, nativeSessions, NativeSessionError, nativeFields, nativeMcpArgs, pendingCalls, Quiet, setWebSearch, setWireTrace, StepCalls, webSearchAnswer, webSearchDir, webSearchQuery } from "./native-session.mjs"
+import { NATIVE_LIMITS, nativeSessions, NativeSessionError, nativeFields, nativeMcpArgs, pendingCalls, Quiet, resumeSaid, setCheckpointResume, setWebSearch, setWireTrace, StepCalls, webSearchAnswer, webSearchDir, webSearchQuery } from "./native-session.mjs"
 import { isDeepStrictEqual } from "node:util"
 import http2 from "node:http2"
 import { STATUS_CODES } from "node:http"
@@ -653,6 +653,14 @@ const WIRE_TRACE = "wire_trace"
 // does, whether it succeeded or failed. Off, Cursor's web search is refused
 // like its other tools.
 const WEB_SEARCH = "web_search_test"
+
+// CHECKPOINT_RESUME is a test switch (magpie's plugin options, off by
+// default) for plugins#1402: on, a conversation's next user turn goes on
+// from the checkpoint Cursor sent at the end of the turn before, with the
+// new message appended and a ResumeAction (buildResume), so Cursor's prompt
+// cache keeps the earlier turns' tool results. Off, every new user turn
+// goes from the request's history, as in 0.2.55.
+const CHECKPOINT_RESUME = "checkpoint_resume"
 
 // allowedTools is x-cursor-agent-allowed-tools: names of ToolCall's oneof
 // fields. Only the caller's tools (MCP), and Cursor's web search
@@ -1901,23 +1909,8 @@ function conversation(chat, tools) {
       continue
     }
     // the user's
-    const content = []
-    const parts = typeof m.content === "string" ? [{ type: "text", text: m.content }] : m.content ?? []
-    let first = ""
-    for (const p of parts) {
-      if (p?.type === "text" && p.text) {
-        content.push({ type: "text", text: p.text })
-        size += p.text.length
-        first ||= p.text
-      } else if (p?.type === "image_url") {
-        const u = typeof p.image_url === "string" ? p.image_url : p.image_url?.url ?? ""
-        const d = /^data:([^;,]+);base64,(.*)$/s.exec(u)
-        if (d) content.push({ type: "image", mimeType: d[1], image: { __type: "Uint8Array", hex: Buffer.from(d[2], "base64").toString("hex") } })
-        else content.push({ type: "text", text: `[attachment image: ${u}]` })
-      } else if (p?.type === "file") {
-        content.push({ type: "text", text: `[attachment ${p.file?.filename ?? "file"}]` })
-      }
-    }
+    const { content, first, chars } = userContent(m)
+    size += chars
     answer()
     if (first) last = first
     if (content.length) add({ role: "user", content })
@@ -1925,6 +1918,31 @@ function conversation(chat, tools) {
   answer()
   for (const t of tools) size += t.name.length + t.description.length + t.schemaText.length
   return { msgs: out, last, estimate: Math.floor(size / 4) }
+}
+
+// userContent is a user message as the history's root blob has it (the
+// content of its {role: "user"} JSON), its first text (a turn's
+// UserMessage text) and how many characters of text it has.
+function userContent(m) {
+  const content = []
+  const parts = typeof m.content === "string" ? [{ type: "text", text: m.content }] : m.content ?? []
+  let first = ""
+  let chars = 0
+  for (const p of parts) {
+    if (p?.type === "text" && p.text) {
+      content.push({ type: "text", text: p.text })
+      chars += p.text.length
+      first ||= p.text
+    } else if (p?.type === "image_url") {
+      const u = typeof p.image_url === "string" ? p.image_url : p.image_url?.url ?? ""
+      const d = /^data:([^;,]+);base64,(.*)$/s.exec(u)
+      if (d) content.push({ type: "image", mimeType: d[1], image: { __type: "Uint8Array", hex: Buffer.from(d[2], "base64").toString("hex") } })
+      else content.push({ type: "text", text: `[attachment image: ${u}]` })
+    } else if (p?.type === "file") {
+      content.push({ type: "text", text: `[attachment ${p.file?.filename ?? "file"}]` })
+    }
+  }
+  return { content, first, chars }
 }
 
 // ---- the request ---------------------------------------------------------------------
@@ -2388,14 +2406,61 @@ function buildRun(msgs, lastUser, tools, model, conv = "", { maxMode = false, pa
   const user = pb().str(1, lastUser).str(2, mid).varint(4, 1).done() // mode: agent
   const turn = pb().bytes(1, pb().bytes(1, put(user)).str(10, mid)).done()
   state.bytes(8, put(turn)).varint(10, 1).str(22, "cli")
-  const defs = tools.map(toolDef)
+  const { rc, mcp } = contextOf(tools)
+  const action = pb().bytes(2, pb().bytes(2, rc)) // resume_action
+  const first = runRequest(state, action, mcp, model, conv, { maxMode, params })
+  return { first, blobs, sent: { text: lastUser, id: mid } }
+}
+
+// contextOf is a Run's RequestContext (the environment and the caller's
+// tools) and its McpTools, the same tools.
+function contextOf(tools) {
   const rc = pb().bytes(4, env())
   const mcp = pb()
-  for (const d of defs) {
+  for (const d of tools.map(toolDef)) {
     rc.bytes(7, d)
     mcp.bytes(1, d)
   }
+  return { rc, mcp }
+}
+
+// buildResume is the first message of a Run that goes on from a kept turn's
+// checkpoint (plugins#1402; the Checkpoint resume option, off by default).
+// The state is the checkpoint's bytes as Cursor sent them (the caller's
+// system prompt in root_prompt_messages_json[0], Cursor's own assistant and
+// tool blobs after it, the turns), with the new user message appended as
+// the history's next root blob (1) and the next turn (8), as buildRun makes
+// a Run's one turn; and the action is a ResumeAction, as buildRun's.
+// jjaychen1e's probes on a real account (plugins#1402): a UserMessageAction
+// on the checkpoint makes Cursor write its own CLI prompt over the caller's
+// system prompt (0.2.53); appending only the turn makes Cursor add "Your
+// previous response was interrupted..." to the history and ignore the new
+// words; appending only the root blob puts the new turn's steps in the last
+// turn. The blobs are the kept turn's and the two new ones, served as
+// Cursor asks for them; known are those made here, by their hash.
+function buildResume(kept, tools, model, conv = "", { maxMode = false, params = [] } = {}) {
+  const { entry, message } = kept
+  const blobs = new Map(entry.blobs)
+  const known = new Set(entry.known)
+  const put = (b) => {
+    const id = createHash("sha256").update(b).digest()
+    blobs.set(id.toString("hex"), b)
+    known.add(id.toString("hex"))
+    return id
+  }
+  const { content, first } = userContent(message)
+  const mid = randomUUID()
+  const user = pb().str(1, first).str(2, mid).varint(4, 1).done() // mode: agent
+  const turn = pb().bytes(1, pb().bytes(1, put(user)).str(10, mid)).done()
+  const state = pb().push(entry.state).bytes(1, put(Buffer.from(JSON.stringify({ role: "user", content })))).bytes(8, put(turn))
+  const { rc, mcp } = contextOf(tools)
   const action = pb().bytes(2, pb().bytes(2, rc)) // resume_action
+  const firstMessage = runRequest(state, action, mcp, model, conv, { maxMode, params })
+  return { first: firstMessage, blobs, known, sent: { text: first, id: mid } }
+}
+
+// runRequest is the AgentClientMessage with a Run's run_request.
+function runRequest(state, action, mcp, model, conv, { maxMode, params }) {
   // ModelDetails: model_id, display_model_id, display_name, max_mode (7);
   // RequestedModel: model_id, max_mode (2), parameters (3)
   const details = pb().str(1, model).str(3, model).str(4, model)
@@ -2414,7 +2479,7 @@ function buildRun(msgs, lastUser, tools, model, conv = "", { maxMode = false, pa
     .bytes(9, requested)
     .varint(19, 1) // inline images
     .varint(37, 1) // emit_model_call_usage: ModelCallCompletedUpdate (31) per step
-  return { first: pb().bytes(1, rr).done(), blobs }
+  return pb().bytes(1, rr).done()
 }
 
 // ---- the agent API ---------------------------------------------------------------------
@@ -3001,7 +3066,10 @@ async function runNative({ tok, base, id, tools, conv, convID, signal, maxMode, 
       }
     },
   }
-  const { first, blobs } = buildRun(conv.msgs, conv.last, tools, id, cid, { maxMode, params })
+  const { first, blobs, known, sent } = native.from
+    ? buildResume(native.from, tools, id, cid, { maxMode, params })
+    : buildRun(conv.msgs, conv.last, tools, id, cid, { maxMode, params })
+  native.sent = sent
   native.chatTools = tools
   native.attach(signal)
   if (native.error) {
@@ -3046,7 +3114,7 @@ async function runNative({ tok, base, id, tools, conv, convID, signal, maxMode, 
   }
   const transport = nativeTransport(req, close, (e) => native.fail({ status: e.status ?? 502, message: e.message }), native.limits)
   try {
-    native.bind(transport, blobs, conv.estimate)
+    native.bind(transport, blobs, conv.estimate, known)
     if (native.error) {
       nativeSessions.forget(native)
       return { error: native.error }
@@ -3674,6 +3742,11 @@ const maxOnly = new Set()
 // requires Max Mode to be enabled. …"
 const maxRequired = (msg) => /max[ _]mode[ _]required|requires max mode/i.test(String(msg ?? ""))
 
+// refusesAccount is a refusal of the account, not of the request: signed
+// out, its limit, its region or Max Mode. Asked again another way, it is
+// refused the same.
+const refusesAccount = (e) => [401, 403, 429].includes(e?.status) || regional(String(e?.message ?? "")) || maxRequired(e?.message)
+
 // answerOf runs a chat completion on Cursor and answers it as one, streamed
 // or not.
 async function answerOf(auth, chat, signal, session = "") {
@@ -3709,10 +3782,19 @@ async function answerOf(auth, chat, signal, session = "") {
       const native = prepared.fallback ? null : nativeSessions.create(prepared, { id, maxMode, params }, { pb, exec, usageOf, failure })
       const args = { tok, base, id, tools, conv, convID, signal, maxMode, params }
       let response = native ? await runNative({ ...args, native }) : await runOnce({ ...args, why: prepared.fallback || "retention capacity or reservation unavailable" })
+      // A Run that went on from a kept turn and failed before any output:
+      // Cursor refused the checkpoint, or lost what it names. The same
+      // request goes again from its own history, in this request, and the
+      // checkpoint is not used again (plugins#1402). A refusal of the
+      // account, its limit or its region is not about the checkpoint.
+      if (native?.from && response.error && !signal?.aborted && !refusesAccount(response.error)) {
+        prepared.refused = true
+        return once()
+      }
       const rebuild = async () => {
         const why = response.error?.continuityReason || "missing-batch-count"
         const fallback = await runOnce({ ...args, why })
-        fallback.diagnostic = "stateless; bootstrap=imported-history; reason=" + why
+        fallback.diagnostic = "stateless; bootstrap=imported-history; reason=" + why + "; " + resumeSaid(native ?? prepared)
         return fallback
       }
       // A missing or conflicting native batch count may be retried once,
@@ -3720,7 +3802,7 @@ async function answerOf(auth, chat, signal, session = "") {
       // Never repeat an uncertain tool write or progressive stream output.
       if (response.error?.retentionIneligible && !signal?.aborted) response = await rebuild()
       else if (native) response.rebuild = rebuild
-      response.diagnostic ??= "stateless; bootstrap=imported-history; reason=" + (prepared.fallback || "retention capacity or reservation unavailable")
+      response.diagnostic ??= "stateless; bootstrap=imported-history; reason=" + (prepared.fallback || "retention capacity or reservation unavailable") + "; " + resumeSaid(native ?? prepared)
       return response
     }
     r = await once()
@@ -3778,7 +3860,7 @@ async function answerOf(auth, chat, signal, session = "") {
           const reason = e.error.continuityReason
           r = await r.rebuild()
           if (r.error) return errorResponse(r.error)
-          if (reason) r.diagnostic = "stateless; bootstrap=imported-history; reason=" + reason
+          if (reason) r.diagnostic = "stateless; bootstrap=imported-history; reason=" + reason + "; " + resumeSaid()
           events = r.events
           responseHeaders["X-Magpie-Cursor-Continuity"] = r.diagnostic
           retry = true
@@ -3852,6 +3934,14 @@ export async function CursorAuthPlugin(input) {
       return ""
     }
   })
+  // the checkpoint-resume test switch (plugins#1402), read at each request
+  setCheckpointResume(() => {
+    try {
+      return input?.magpie?.option?.(ID, CHECKPOINT_RESUME) === true
+    } catch {
+      return false
+    }
+  })
   // the web-search test switch (plugins#635): the same folder, "" while off
   setWebSearch(() => {
     try {
@@ -3912,6 +4002,12 @@ export async function CursorAuthPlugin(input) {
           label: "Cursor web search (test)",
           description:
             "A test for plugins#635: lets Cursor search the web itself and approves each search it asks for, and saves the trace of every request in which Cursor searched, as Wire trace does, whether it worked or not. Cursor's other tools stay refused.",
+        },
+        {
+          key: CHECKPOINT_RESUME,
+          label: "Checkpoint resume (test)",
+          description:
+            "A test for plugins#1402: a conversation's next message goes on from what Cursor kept of the turn before, so its tool results stay in Cursor's prompt cache. Anything else (an edited or compacted history, an image, a changed system prompt or tools) goes from the history as before. X-Magpie-Cursor-Continuity says whether it was used.",
         },
       ],
       // magpie's: how much of the plan's included usage is gone (the plan
@@ -3983,4 +4079,4 @@ export async function CursorAuthPlugin(input) {
 }
 
 // for tests
-export const _internal = { mine, ownConversation, callsOf, slugFor, fromCatalog, credits, kvReply, listFor, lists, keychain, keychainToken, nativeTransport, onDemandOf,resetH1: () => (h1Until = 0), onH1: () => Date.now() < h1Until, resetTeam: () => { teamRead.at = 0; teamRead.info = null }, expireTeam: () => (teamRead.at = 0),H2, H1, h2Blocked, open, openH1, openH2, STEP_WAIT, stepUsage, usageKey, ledger, owed, flights, misses, unreadable, countMisses, catalog, usable, request, modelsOf, tokensOf, maxRequired, conversationID, usageOf, sessionOf, SESSION, errorResponse, kept, poolBase, conversation, buildRun, decode, exec, fields, pb, pbValue, pbAny, frame, frames, failure, toolsOf, expiry }
+export const _internal = { mine, ownConversation, callsOf, slugFor, fromCatalog, credits, kvReply, listFor, lists, keychain, keychainToken, nativeTransport, onDemandOf,resetH1: () => (h1Until = 0), onH1: () => Date.now() < h1Until, resetTeam: () => { teamRead.at = 0; teamRead.info = null }, expireTeam: () => (teamRead.at = 0),H2, H1, h2Blocked, open, openH1, openH2, STEP_WAIT, stepUsage, usageKey, ledger, owed, flights, misses, unreadable, countMisses, catalog, usable, request, modelsOf, tokensOf, maxRequired, conversationID, usageOf, sessionOf, SESSION, errorResponse, kept, poolBase, conversation, buildRun, buildResume, decode, exec, fields, pb, pbValue, pbAny, frame, frames, failure, toolsOf, expiry }

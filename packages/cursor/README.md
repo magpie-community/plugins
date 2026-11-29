@@ -132,7 +132,9 @@ before. Cursor's server takes that as its own CLI's next turn and writes
 its built-in system prompt over the caller's, so the agent's rules were
 lost from the second turn on, and that turn's prompt cache missed
 (plugins#1402, 0.2.53 and 0.2.54). From history the caller's system prompt
-stays, and Cursor's prompt cache still holds the earlier turns.
+stays, and Cursor's prompt cache still holds the earlier turns. The
+**Checkpoint resume (test)** option below goes on from that checkpoint
+another way, with a ResumeAction.
 The pool holds at most 8 owners per account and 32 per process, with
 bounded history, blobs, arguments, and pending writes. When pending writes
 reach their bound (a long history asks for its blobs at once, and a slow link
@@ -444,6 +446,37 @@ as a Wire trace's, with no search terms or results in it.
 Sign in to the Cursor account linked in Grok Bot. A linked SuperGrok
 subscription grants Bot access without a paid Cursor plan; see
 [Grok Bot plans and billing](https://cursor.com/help/grok-bot/plans).
+
+### Checkpoint resume (test, #1402)
+
+**Checkpoint resume (test)** under **Plugin options**
+(`"checkpoint_resume": true`) is off by default. It is a test for
+[#1402](https://github.com/magpie-community/plugins/issues/1402), from
+jjaychen1e's probes on a real account. When on, the checkpoint Cursor sends
+at the end of a finished turn is kept, and the conversation's next user
+turn goes on from it: the checkpoint's bytes as Cursor sent them, then the
+new message as the next root prompt message and the next turn, with a
+ResumeAction (never a UserMessageAction, which loses the caller's system
+prompt). Cursor's own tool-call ids and signed thinking of the earlier
+turns stay as they were, so its prompt cache keeps their tool results.
+
+A checkpoint is kept only when the turn finished cleanly: no pending call,
+one more turn than before, every blob it names here, the user's words and
+the answer as they were sent and given. It is used once, within 30
+minutes, by the same account, conversation, tools, request fields, model
+and parameters, and only when the request is that history, that answer,
+and one new user message of text. Anything else (an edited or compacted
+history, an image, a fork, a changed system prompt or tools) goes from
+history as before. If Cursor fails a Run started from a checkpoint before
+any output, the same request goes again from history. At most 8 per
+account, 32 per process and 128 MiB are kept.
+
+`X-Magpie-Cursor-Continuity` ends with `checkpoint-resume=off` or
+`checkpoint-resume=on`. With it on, `bootstrap=checkpoint` is a turn that
+went on from a checkpoint, and `checkpoint=<why>` says why one didn't:
+`none`, `history`, `changed`, `model`, `expired`, `taken`, `refused`, or
+`unkept-<why>` when the turn before wasn't kept (`unkept-blob`: Cursor
+didn't send every blob its checkpoint names).
 
 ## Not included
 
