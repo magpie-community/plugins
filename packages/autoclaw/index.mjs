@@ -149,6 +149,15 @@ const FLAGGED = [
   // xAI" sentence is touched: a model name such as "You are Grok-Mini" is
   // not an agent's identity line.
   [/You are Grok((?: \d[\w.-]*)?) released by xAI/gi, "You are the Grok$1 assistant released by xAI"],
+  // #1703 (aesdhj): Trae CN 3.4.25 with a custom model opens "You are an
+  // interactive agent in TraeCode that helps the USER with software
+  // engineering tasks." (the reporter's Recent calls, byte for byte); every
+  // chat through AutoClaw 国内 was a 406. That line is the only one naming
+  // TraeCode, so the rewrite takes the product name out of it as well as
+  // the sentence's shape ("in the Trae app"); the rest of the prompt (its
+  // plugin list, paths, "from Trae.") is left as it is. The international
+  // Trae's wording hasn't been seen, so only this line is matched.
+  [/You are an interactive agent in TraeCode\b/gi, "You are an interactive agent in the Trae app"],
 ];
 
 function unflagged(text) {
@@ -181,7 +190,7 @@ function unflag(messages) {
 }
 
 const REFUSED_HINT =
-  "AutoClaw refuses chats whose system prompt carries another agent's identity line (Claude Code, Claude Agent SDK, Codex, opencode, Cursor, Cline, Qwen Code, ZCode, Grok CLI, pi, DeepSeek Harness, Hermes Agent); this plugin rewrites the ones it knows, so an unknown one needs another provider in this group";
+  "AutoClaw refuses chats whose system prompt carries another agent's identity line (Claude Code, Claude Agent SDK, Codex, opencode, Cursor, Cline, Qwen Code, ZCode, Grok CLI, pi, DeepSeek Harness, Hermes Agent, Trae); this plugin rewrites the ones it knows, so an unknown one needs another provider in this group";
 
 // A 406's diagnosis is the system prompt and nothing else. The dump is off
 // by default — the body is the user's conversation, and a system prompt is

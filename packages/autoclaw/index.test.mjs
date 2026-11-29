@@ -369,6 +369,69 @@ test("Grok CLI's identity line is rewritten", () => {
   }
 })
 
+// #1703 (aesdhj): Trae CN 3.4.25, a custom model through AutoClaw 国内, was
+// refused 406 on its first turn. testdata/issue-1703-trae-cn-system.txt is
+// the system message from the reporter's Recent calls, byte for byte (only
+// the Windows user name was replaced with <user> by the reporter). Its one
+// identity line is rewritten; every other byte, the plugin list's "from
+// Trae." / "what TRAE can do", the .trae-cn paths and the two WorkBuddy
+// mentions included, goes as it came.
+const TRAE_CN_SYSTEM = readFileSync(join(import.meta.dir, "testdata", "issue-1703-trae-cn-system.txt"), "utf8")
+const TRAE_CN_LINE = "You are an interactive agent in TraeCode that helps the USER with software engineering tasks."
+const TRAE_CN_REWRITTEN = "You are an interactive agent in the Trae app that helps the USER with software engineering tasks."
+
+test("Trae CN's identity line is rewritten and nothing else in its prompt is", () => {
+  expect(TRAE_CN_SYSTEM.length).toBeGreaterThan(20000)
+  expect(TRAE_CN_SYSTEM.split(TRAE_CN_LINE).length).toBe(2)
+  const out = unflagged(TRAE_CN_SYSTEM)
+  expect(out).not.toMatch(/TraeCode/i)
+  // only the identity line changed: the text around it is the same bytes
+  const at = TRAE_CN_SYSTEM.indexOf(TRAE_CN_LINE)
+  expect(out.slice(0, at)).toBe(TRAE_CN_SYSTEM.slice(0, at))
+  expect(out.slice(at, at + TRAE_CN_REWRITTEN.length)).toBe(TRAE_CN_REWRITTEN)
+  expect(out.slice(at + TRAE_CN_REWRITTEN.length)).toBe(TRAE_CN_SYSTEM.slice(at + TRAE_CN_LINE.length))
+  expect(out).toContain("Deploy and manage supported web applications from Trae.")
+  expect(out).toContain("extend what TRAE can do.")
+  expect(out.match(/WorkBuddy/g)?.length).toBe(2)
+  // the same text in, the same text out: a cached prompt prefix stays put
+  expect(unflagged(out)).toBe(out)
+  // any case, as the other rules; a word that only starts with TraeCode is someone else's
+  expect(unflagged("you are an interactive agent in traecode that helps")).toBe("You are an interactive agent in the Trae app that helps")
+  expect(unflagged("You are an interactive agent in TraeCodeX.")).toBe("You are an interactive agent in TraeCodeX.")
+})
+
+test("CN loader sends Trae CN's system prompt without its identity line", async () => {
+  const realFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (input, init) => {
+    calls.push({ url: String(input), body: JSON.parse(String(init?.body ?? "{}")) })
+    return new Response("{}")
+  }
+  try {
+    const hooks = await AutoclawCnAuthPlugin({ client: { auth: { set: async () => {} } } })
+    const loader = await hooks.auth.loader(async () => ({ type: "oauth", access: "a1" }))
+    const body = JSON.stringify({
+      model: "zaicoding_glm-5.3",
+      messages: [
+        { role: "system", content: TRAE_CN_SYSTEM },
+        { role: "user", content: TRAE_CN_LINE },
+      ],
+    })
+    expect((await loader.fetch("x", { method: "POST", body })).status).toBe(200)
+    const sent = calls.at(-1)
+    expect(sent.url).toBe("https://autoglm-acceleration-api.zhipuai.cn/autoclaw-proxy/proxy/autoclaw/chat/completions")
+    const system = sent.body.messages[0].content
+    expect(system.startsWith(OFFICIAL_SYSTEM_PROMPT)).toBe(true)
+    expect(system).not.toMatch(/TraeCode/i)
+    expect(system).toContain(TRAE_CN_REWRITTEN)
+    expect(system.endsWith(TRAE_CN_SYSTEM.slice(TRAE_CN_SYSTEM.indexOf(TRAE_CN_LINE) + TRAE_CN_LINE.length))).toBe(true)
+    // the user's own words go as written
+    expect(sent.body.messages[1].content).toBe(TRAE_CN_LINE)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
 // A table over every entry, so a later edit to one rule cannot silently
 // break another (the 11-03 session's failing request carried three known
 // lines at once, and only the missing one needed rewriting). Left side =
@@ -413,6 +476,8 @@ test("a system prompt carrying every known line at once comes out clean in one p
     ["You are goose, an autonomous AI agent.", "You are the goose agent, an autonomous AI agent."],
     ["You are Grok released by xAI. You are an interactive CLI tool", "You are the Grok assistant released by xAI. You are an interactive CLI tool"],
     ["You are Grok 4.7 released by xAI. You are an interactive CLI tool", "You are the Grok 4.7 assistant released by xAI. You are an interactive CLI tool"],
+    // #1703: Trae CN 3.4.25's opening line
+    ["You are an interactive agent in TraeCode that helps the USER with software engineering tasks.", "You are an interactive agent in the Trae app that helps the USER with software engineering tasks."],
   ]
   for (const [inp, want] of lines) {
     expect(unflagged(inp)).toBe(want)
