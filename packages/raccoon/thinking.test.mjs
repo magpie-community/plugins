@@ -435,4 +435,39 @@ test("a slow catalog never holds a chat request past the bound", async () => {
     // the read already in flight is shared: no second catalog request
     expect(counts.catalog).toBe(1)
   })
+  // two requests wait ~2s each; bun's 5s default leaves no room on a loaded machine
+}, 20_000)
+
+test("a catalog read that failed is not tried again on the next request", async () => {
+  let catalog = 0
+  const server = Bun.serve({
+    port: 0,
+    fetch(req) {
+      const u = new URL(req.url)
+      if (u.pathname.endsWith("/model_catalog")) {
+        catalog += 1
+        return new Response("{}", { status: 503 })
+      }
+      if (u.pathname.endsWith("/chat/completions")) return Response.json({ choices: [] })
+      return new Response("{}", { status: 404 })
+    },
+  })
+  const prev = process.env.RACCOON_MAIN_SITE_URL
+  process.env.RACCOON_MAIN_SITE_URL = `http://127.0.0.1:${server.port}`
+  try {
+    const loaded = await loaderFor()
+    const chat = () =>
+      loaded.fetch(`${loaded.baseURL}/chat/completions`, {
+        method: "POST",
+        body: JSON.stringify({ model: "sn-qwen4-max", messages: [] }),
+      })
+    expect((await chat()).status).toBe(200)
+    expect(catalog).toBe(1)
+    expect((await chat()).status).toBe(200)
+    expect(catalog).toBe(1)
+  } finally {
+    server.stop(true)
+    if (prev === undefined) delete process.env.RACCOON_MAIN_SITE_URL
+    else process.env.RACCOON_MAIN_SITE_URL = prev
+  }
 })
