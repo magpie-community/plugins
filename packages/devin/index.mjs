@@ -1786,12 +1786,17 @@ function encodeRequest(msgs, tools, chat, uid, key) {
   }
   const bytes = assemble([], chat.max || 128000) // the server holds max to the model's own
   pingOf.set(bytes, () => assemble([encodeMsg({ role: USER, text: "continue" })], 1))
-  sentOf.set(bytes, { signed: msgs.some((m) => m.thinking?.signature), tokens: estimate(msgs, toolParts) })
+  // what comes after the last cache mark, which no cache holds and every
+  // keepalive ping would send again (plugins#1727); undefined when nothing
+  // is marked, where a model's own caching may hold any of it
+  const last = msgs.findLastIndex((m) => m.cache)
+  sentOf.set(bytes, { signed: msgs.some((m) => m.thinking?.signature), tokens: estimate(msgs, toolParts), unmarked: last < 0 ? undefined : estimate(msgs.slice(last + 1), []) })
   return bytes
 }
 
 // sentOf is what each request carried that its failure is read by: any
-// signed thinking, and about how many tokens its prompt is (estimate)
+// signed thinking, and about how many tokens its prompt is (estimate),
+// and how many of them come after its last cache mark (unmarked)
 const sentOf = new WeakMap()
 
 // estimate is about how many tokens msgs and the tools offered come to,
@@ -2535,9 +2540,11 @@ async function completeMessages({ key, server, families, keep }, req, signal) {
 // GetChatMessage again every 285 s, with "continue" at the end and
 // max_tokens 1, which reads the cache and renews it. This is the same,
 // off by default (each ping is billed as a read of the whole context):
-// after any reply that read or wrote the cache, up to max pings, until the
-// conversation's next real request, a refusal (401, 402, 429) or two
-// pings in a row that read less than half their prompt from the cache.
+// after a reply that read or wrote the cache for at least half its prompt
+// (warm), up to max pings, until the conversation's next real request, a
+// refusal (401, 402, 429), a ping that leaves more than half its prompt
+// out of the cache, or two pings in a row that read less than half of it
+// from the cache.
 // Unlike the CLI's, it also runs while the user is reading, not only while
 // a tool or subagent works: magpie can't tell those apart, and the issue's
 // reporter wants both. The CLI's ping carries query_label
@@ -2760,6 +2767,11 @@ function scheduleKeepalive(keep, key, server, msg, sentAt = now()) {
     if (KEEPALIVE_STOP.has(r.status)) return stopKeepalive(id)
     const t = r.tokens
     const hit = r.status === 200 && t.cacheRead > 0 && t.cacheRead * 2 >= t.input + t.cacheRead + t.cacheWrite
+    // a ping that read little but wrote the rest (the cache had lapsed)
+    // made it warm again, and the next one reads it, so it gets one more;
+    // one that left most of its prompt uncached leaves it as it was, and
+    // every ping after would pay for that part again (plugins#1727)
+    if (r.status === 200 && !warm(t)) return stopKeepalive(id)
     k.misses = hit ? 0 : k.misses + 1
     if (k.misses >= 2 || k.n >= max) return stopKeepalive(id)
     next(at)
@@ -2767,13 +2779,26 @@ function scheduleKeepalive(keep, key, server, msg, sentAt = now()) {
   next(sentAt)
 }
 
+// warm is whether a request with these tokens (input being what no cache
+// held) left at least half its prompt in the cache, so that the same
+// request again, a ping, reads at least half of it from there. unmarked is
+// what came after the request's last cache mark, which no cache holds
+// whatever the usage says.
+function warm(t = {}, unmarked = 0) {
+  const cached = (t.cacheRead || 0) + (t.cacheWrite || 0)
+  return cached > 0 && cached >= Math.max(t.input || 0, unmarked || 0)
+}
+
 // keptAfter passes a reply's events on, and once it has finished (any stop:
 // a tool call waiting too) schedules the conversation's pings, when the
-// reply read or wrote the cache: a request with nothing cached has nothing
-// to keep.
+// reply left its prompt warm. A request with nothing cached has nothing to
+// keep, and one cached only a short way in (a compaction request whose
+// system is marked, its long conversation after it not) would have each
+// ping send the rest again as ordinary input: 60,000 tokens a ping to keep
+// 6,000 warm (plugins#1727, heyduanping).
 async function* keptAfter(it, keep, { key, server, msg, sentAt }) {
   for await (const e of it) {
-    if (e.stop && (e.tokens?.cacheRead || e.tokens?.cacheWrite)) scheduleKeepalive(keep, key, server, msg, sentAt)
+    if (e.stop && warm(e.tokens, sentOf.get(msg)?.unmarked)) scheduleKeepalive(keep, key, server, msg, sentAt)
     yield e
   }
 }
@@ -3518,4 +3543,4 @@ export async function DevinAuthPlugin({ client, magpie } = {}, options = {}) {
 }
 
 // for tests
-export const _internal = { describedTool, quietFor: (ms) => (QUIET = ms ?? 5 * 60_000), imageType, estimate, windowOf, TOO_LONG_AT, sigTypeOf, forgetSigTypes: () => sigTypes.clear(), forgetThoughts: () => thoughts.clear(), thoughtFor, keepaliveKey, keepaliveSettings, keepalivePing, scheduleKeepalive, stopKeepalive, stopAllKeepalive, keeping: () => [...keeps.keys()], useTimers: (t) => (timers = t ?? realTimers), KEEPALIVE, buildMessages, completeMessages, anthropicEffort, encodeMsg, parseFree, parsePrices, geminiSchema, freeIDs, outID, inID, objectRoot, seesImages, imagesFor, forgetSaid: () => said.clear(), parseModelConfigs, parseConfigFamilies, SNAPSHOT_IMAGES, withImages, forgetImages: () => (seen = null), effortOf, runtimeModel, configModel, live, build, failure, complete, parseFamilies, listed, variantFor, familiesOf, SNAPSHOT, parseStatus, readsHome, tierName, whoOfStatus, whoByKey, success, familiesFor, readCredentials, credentials, fields, frame, PB, events, frames, v2Chat, v2ToolParts, v2FileData, v2Effort, v2ResponseFormat, v2Usage, v2Auth, v2Credential, v2Models, devinLanguage, v2Setup, connKey }
+export const _internal = { describedTool, quietFor: (ms) => (QUIET = ms ?? 5 * 60_000), imageType, estimate, windowOf, TOO_LONG_AT, sigTypeOf, forgetSigTypes: () => sigTypes.clear(), forgetThoughts: () => thoughts.clear(), thoughtFor, keepaliveKey, keepaliveSettings, keepalivePing, scheduleKeepalive, warm, sentOf, stopKeepalive, stopAllKeepalive, keeping: () => [...keeps.keys()], useTimers: (t) => (timers = t ?? realTimers), KEEPALIVE, buildMessages, completeMessages, anthropicEffort, encodeMsg, parseFree, parsePrices, geminiSchema, freeIDs, outID, inID, objectRoot, seesImages, imagesFor, forgetSaid: () => said.clear(), parseModelConfigs, parseConfigFamilies, SNAPSHOT_IMAGES, withImages, forgetImages: () => (seen = null), effortOf, runtimeModel, configModel, live, build, failure, complete, parseFamilies, listed, variantFor, familiesOf, SNAPSHOT, parseStatus, readsHome, tierName, whoOfStatus, whoByKey, success, familiesFor, readCredentials, credentials, fields, frame, PB, events, frames, v2Chat, v2ToolParts, v2FileData, v2Effort, v2ResponseFormat, v2Usage, v2Auth, v2Credential, v2Models, devinLanguage, v2Setup, connKey }
