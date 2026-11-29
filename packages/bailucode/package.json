@@ -1,7 +1,7 @@
 {
   "name": "@magpie-community/opencode-bailucode-auth",
-  "version": "0.6.1",
-  "description": "BAILU AI (白鹿, bailucode.com) for OpenCode and magpie: an API key or a pasted portal cookie, live models, the 白鹿通行证 quota (credits, tokens, per-protocol packs) on the card, and the portal's daily check-in",
+  "version": "0.6.2",
+  "description": "BAILU AI (白鹿, bailucode.com) for OpenCode and magpie: an API key, a pasted portal cookie, or a browser sign-in that fetches the account's key; live models, the 白鹿通行证 quota (credits, tokens, per-protocol packs) on the card, and the portal's daily check-in",
   "type": "module",
   "main": "./opencode.mjs",
   "exports": {

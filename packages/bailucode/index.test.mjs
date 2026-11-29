@@ -583,3 +583,30 @@ test("a file in the old default locations is not read on its own", async () => {
     fs.rmSync(tmp, { force: true })
   }
 })
+
+test("a refusal on the first claim still asks the next", async () => {
+  const claims = [{ id: "checkin", reward: 10500000, claimed: false }, { id: "anthropic", reward: 5000000, claimed: false }]
+  const fetch = mockFetch((url, init) => {
+    if (init?.method !== "POST") return response(dashboardWith(claims), 200)
+    const body = JSON.parse(init.body)
+    return body.action === "claim_daily_checkin"
+      ? response({ success: false, message: "请先完成人机验证" }, 400)
+      : response({ success: true })
+  })
+  const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b" })
+  const got = await plugin.auth.checkin(async () => fakeAuth())
+  expectEqual(fetch.calls.filter((c) => c.init?.method === "POST").length, 2)
+  expectEqual(got.outcome, "claimed")
+  expectEqual(got.credit, 5000000)
+})
+
+test("a portal that is down fails the run instead of asking for a person", async () => {
+  for (const [status, body] of [[502, "<html>bad gateway</html>"], [503, "<html>unavailable</html>"], [429, ""], [200, ""]]) {
+    const claims = [{ id: "checkin", reward: 10500000, claimed: false }]
+    const fetch = mockFetch((url, init) => (init?.method === "POST" ? response(body, status) : response(dashboardWith(claims), 200)))
+    const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b" })
+    const got = await plugin.auth.checkin(async () => fakeAuth())
+    expectEqual(got.outcome, "failed", `${status} with ${String(body).slice(0, 8)} should be failed`)
+    expectMatch(got.message, /HTTP |失败/)
+  }
+})

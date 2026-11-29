@@ -764,10 +764,16 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
       for (const claim of pending) {
         const target = CLAIMS[claim.id]
         let data
+        let status = 0
         try {
-          ;({ data } = await claimOne(jar, target, ticket, fetchImpl))
+          ;({ status, data } = await claimOne(jar, target, ticket, fetchImpl))
         } catch (error) {
           failed.push(target.label + "（" + (error?.message || error) + "）")
+          continue
+        }
+        // 门户挂了 / 限流 / 回了空 body：这是「下次再试」，不是「要人去点」
+        if (status >= 500 || status === 429 || data == null) {
+          failed.push(target.label + "（HTTP " + status + "）")
           continue
         }
         if (data?.success || data?.already_claimed) {

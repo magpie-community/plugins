@@ -30,6 +30,7 @@ Three ways, all from the provider's own sign-in:
   never decides who a new account signs in as. Only an account with no *active*
   key gets one created (`create_key`, name `magpie`; a disabled key counts as
   none).
+
 ## What the card shows
 
 `GET /openapi/v1/models` gives the key's own model list (9 ids at the time of writing, all `bailu-*` / `yuyu-*`; the gateway's count is its own, and it served 27 earlier that day). The quota is
@@ -74,6 +75,7 @@ three daily items when it can, and reports what the portal said when it can't:
 
 `until` is the portal's next midnight (Asia/Shanghai), which is when the three
 open again.
+
 ## Notes
 
 - Cloudflare answers a browser-shaped user agent sent over a non-browser TLS
@@ -81,6 +83,7 @@ open again.
   request, which the gateway accepts.
 - The gateway has no per-key quota route (probed over a hundred paths), so
   without a portal session the card shows only whether the key is accepted.
+
 
 ## Test
 
