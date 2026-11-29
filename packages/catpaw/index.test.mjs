@@ -1356,13 +1356,26 @@ describe("contextInfo.usage passthrough", () => {
     cache_write_tokens: 0,
     credit_cost: 0,
   }
-  const frames = (usage) => [
-    { message: { content: [{ type: "text", text: "ok" }] } },
+  const EXPECTED = {
+    prompt_tokens: 19236,
+    completion_tokens: 18,
+    total_tokens: 19254,
+    cached_tokens: 19200,
+    prompt_tokens_details: { cached_tokens: 19200, cache_write_tokens: 0 },
+  }
+  const TOOL = { type: "function", function: { name: "Bash", description: "run a shell command", parameters: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } } }
+  const CALL_TEXT = JSON.stringify({ tool_calls: [{ name: "Bash", arguments: { command: "ls" } }] })
+  const frames = (usage, text = "ok") => [
+    { message: { content: [{ type: "text", text }] } },
     {
-      message: { content: [{ type: "text", text: "ok" }], finished: true },
+      message: { content: [{ type: "text", text }], finished: true },
       ...(usage ? { contextInfo: { usage } } : {}),
     },
   ]
+  const streamUsage = (text) => text.split("\n")
+    .filter((line) => line.startsWith("data: ") && line !== "data: [DONE]")
+    .map((line) => JSON.parse(line.slice(6)))
+    .filter((frame) => frame.usage)
   const ask = async (body) => {
     const loader = await plugin.auth.loader(getAuth)
     return loader.fetch("https://ai.catpaw.meituan.com/v1/chat/completions", {
@@ -1371,11 +1384,18 @@ describe("contextInfo.usage passthrough", () => {
     })
   }
 
-  test("prompt excludes cache_read: fold it back into the OpenAI prompt_tokens", () => {
-    expect(_internal.usageFromFrame({ contextInfo: { usage: USAGE } })).toEqual({
-      prompt_tokens: 19236,
+  test("cache reads and writes are both folded into OpenAI prompt_tokens", () => {
+    expect(_internal.usageFromFrame({ contextInfo: { usage: USAGE } })).toEqual(EXPECTED)
+  })
+
+  test("camelCase usage names are accepted too", () => {
+    const camel = { promptTokens: 36, completionTokens: 18, totalTokens: 19318, cacheReadTokens: 19200, cacheWriteTokens: 64 }
+    expect(_internal.usageFromFrame({ contextInfo: { usage: camel } })).toEqual({
+      prompt_tokens: 19300,
       completion_tokens: 18,
+      total_tokens: 19318,
       cached_tokens: 19200,
+      prompt_tokens_details: { cached_tokens: 19200, cache_write_tokens: 64 },
     })
   })
 
@@ -1387,11 +1407,13 @@ describe("contextInfo.usage passthrough", () => {
 
   test("forced tool_choice retries add both turns instead of overwriting", () => {
     const a = _internal.usageFromFrame({ contextInfo: { usage: USAGE } })
-    const b = _internal.usageFromFrame({ contextInfo: { usage: { ...USAGE, completion_tokens: 20 } } })
+    const b = _internal.usageFromFrame({ contextInfo: { usage: { ...USAGE, completion_tokens: 20, cache_write_tokens: 64, total_tokens: 19318 } } })
     expect(_internal.addUsage(a, b)).toEqual({
-      prompt_tokens: 38472,
+      prompt_tokens: 38536,
       completion_tokens: 38,
+      total_tokens: 38572,
       cached_tokens: 38400,
+      prompt_tokens_details: { cached_tokens: 38400, cache_write_tokens: 64 },
     })
     expect(_internal.addUsage(a, null)).toEqual(a)
   })
@@ -1401,19 +1423,17 @@ describe("contextInfo.usage passthrough", () => {
     const res = await ask({})
     expect(res.status).toBe(200)
     const body = await res.json()
-    expect(body.usage).toEqual({ prompt_tokens: 19236, completion_tokens: 18, cached_tokens: 19200 })
+    expect(body.usage).toEqual(EXPECTED)
   })
 
   test("stream replies emit a choices:[] usage frame before [DONE]", async () => {
     fake.state.turnFramesQueue = [frames(USAGE)]
     const res = await ask({ stream: true })
     const text = await res.text()
-    const parsed = text.split("\n").filter((l) => l.startsWith("data: ") && l !== "data: [DONE]")
-      .map((l) => JSON.parse(l.slice(6)))
-    const withUsage = parsed.filter((f) => f.usage)
-    expect(withUsage).toHaveLength(1)
-    expect(withUsage[0].choices).toEqual([])
-    expect(withUsage[0].usage).toEqual({ prompt_tokens: 19236, completion_tokens: 18, cached_tokens: 19200 })
+    const framesWithUsage = streamUsage(text)
+    expect(framesWithUsage).toHaveLength(1)
+    expect(framesWithUsage[0].choices).toEqual([])
+    expect(framesWithUsage[0].usage).toEqual(EXPECTED)
     expect(text).toContain("data: [DONE]")
     expect(text.indexOf('"usage"')).toBeLessThan(text.indexOf("[DONE]"))
   })
@@ -1423,5 +1443,48 @@ describe("contextInfo.usage passthrough", () => {
     const res = await ask({})
     const body = await res.json()
     expect(body.usage).toBeUndefined()
+  })
+
+  test("buffered tool calls carry usage through the plugin", async () => {
+    fake.state.turnFramesQueue = [frames(USAGE, CALL_TEXT)]
+    const res = await ask({ tools: [TOOL] })
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.choices[0].finish_reason).toBe("tool_calls")
+    expect(body.choices[0].message.tool_calls[0].function.name).toBe("Bash")
+    expect(body.usage).toEqual(EXPECTED)
+    expect(fake.state.rounds).toBe(1)
+  })
+
+  test("streamed tool calls emit a choices:[] usage frame before [DONE]", async () => {
+    fake.state.turnFramesQueue = [frames(USAGE, CALL_TEXT)]
+    const res = await ask({ tools: [TOOL], stream: true })
+    const text = await res.text()
+    expect(res.status).toBe(200)
+    expect(text).toContain('"finish_reason":"tool_calls"')
+    const framesWithUsage = streamUsage(text)
+    expect(framesWithUsage).toHaveLength(1)
+    expect(framesWithUsage[0].choices).toEqual([])
+    expect(framesWithUsage[0].usage).toEqual(EXPECTED)
+    expect(text.indexOf('"usage"')).toBeLessThan(text.indexOf("data: [DONE]"))
+  })
+
+  test("forced tool_choice retry adds both turns' usage through the plugin", async () => {
+    fake.state.turnFramesQueue = [
+      frames(USAGE, "我直接说明一下"),
+      frames({ ...USAGE, completion_tokens: 20, cache_write_tokens: 64, total_tokens: 19318 }, CALL_TEXT),
+    ]
+    const res = await ask({ tools: [TOOL], tool_choice: "required" })
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(fake.state.rounds).toBe(2)
+    expect(body.choices[0].message.tool_calls[0].function.name).toBe("Bash")
+    expect(body.usage).toEqual({
+      prompt_tokens: 38536,
+      completion_tokens: 38,
+      total_tokens: 38572,
+      cached_tokens: 38400,
+      prompt_tokens_details: { cached_tokens: 38400, cache_write_tokens: 64 },
+    })
   })
 })

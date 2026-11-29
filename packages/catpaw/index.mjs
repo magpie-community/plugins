@@ -180,28 +180,59 @@ const errorResponse = (status, message, fields = {}, headers = {}) =>
 
 // turn 的最后一帧（message.finished=true）带 contextInfo.usage —— 真机抓包
 // 实证 2026-11-28：prompt_tokens 36 / completion_tokens 63 /
-// cache_read_tokens 19200。上游的 prompt_tokens 不含 cache_read，而
-// OpenAI 口径含，所以这里先折回；否则网关会以为输入只有 36 token。
+// cache_read_tokens 19200。上游的 prompt_tokens 不含 cache_read 和
+// cache_write，而 OpenAI 口径都含，所以这里把两者都折回 prompt_tokens；
+// 否则网关会以为输入只有 36 token，Claude 写缓存的轮子还会漏算。
+// CatPaw 同时发 snake_case 和 camelCase 两种字段名，两种都收。
 // 旧的"会话协议不返回 token 数"注释是错的，别再照抄。
 function usageFromFrame(frame) {
-  const u = frame?.contextInfo?.usage
-  if (!u || typeof u !== "object") return null
-  const n = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0
-  const prompt = n(u.prompt_tokens)
-  const completion = n(u.completion_tokens)
-  const cached = n(u.cache_read_tokens)
-  if (!prompt && !completion && !cached) return null
-  return { prompt_tokens: prompt + cached, completion_tokens: completion, cached_tokens: cached }
+  const u = frame?.contextInfo?.usage ?? frame?.contextInfo
+  if (!u || typeof u !== "object" || Array.isArray(u)) return null
+  // 字段可能同时出现两种拼写，也可能一方是 0；取第一个正数，全为 0 才返回 0
+  const pick = (...keys) => {
+    const values = keys
+      .map((key) => u[key])
+      .filter((v) => typeof v === "number" && Number.isFinite(v) && v >= 0)
+      .map((v) => Math.floor(v))
+    return values.find((v) => v > 0) ?? 0
+  }
+  const prompt = pick("prompt_tokens", "promptTokens")
+  const completion = pick("completion_tokens", "completionTokens")
+  const cached = pick("cache_read_tokens", "cacheReadTokens")
+  const wrote = pick("cache_write_tokens", "cacheWriteTokens")
+  const total = pick("total_tokens", "totalTokens")
+  if (!prompt && !completion && !cached && !wrote && !total) return null
+  const promptTokens = prompt + cached + wrote
+  const completionTokens = completion
+  return {
+    prompt_tokens: promptTokens,
+    completion_tokens: completionTokens,
+    // 上游 total 已经是 prompt + read + write + completion，优先照抄
+    total_tokens: total || promptTokens + completionTokens,
+    // magpie 网关从顶层 cached_tokens 和 details 两处都能读到
+    cached_tokens: cached,
+    prompt_tokens_details: { cached_tokens: cached, cache_write_tokens: wrote },
+  }
 }
 
 // forced tool_choice 会再打一次上游，两次都烧 token；只记最后一次会少算
 function addUsage(a, b) {
   if (!a) return b
   if (!b) return a
+  const ad = a.prompt_tokens_details ?? {}
+  const bd = b.prompt_tokens_details ?? {}
+  const cached = (a.cached_tokens ?? ad.cached_tokens ?? 0) + (b.cached_tokens ?? bd.cached_tokens ?? 0)
+  const wrote = (ad.cache_write_tokens ?? 0) + (bd.cache_write_tokens ?? 0)
+  const prompt = a.prompt_tokens + b.prompt_tokens
+  const completion = a.completion_tokens + b.completion_tokens
   return {
-    prompt_tokens: a.prompt_tokens + b.prompt_tokens,
-    completion_tokens: a.completion_tokens + b.completion_tokens,
-    cached_tokens: (a.cached_tokens ?? 0) + (b.cached_tokens ?? 0),
+    prompt_tokens: prompt,
+    completion_tokens: completion,
+    total_tokens:
+      (a.total_tokens ?? (a.prompt_tokens + a.completion_tokens)) +
+      (b.total_tokens ?? (b.prompt_tokens + b.completion_tokens)),
+    cached_tokens: cached,
+    prompt_tokens_details: { cached_tokens: cached, cache_write_tokens: wrote },
   }
 }
 
