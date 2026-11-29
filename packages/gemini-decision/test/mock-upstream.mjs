@@ -4,7 +4,7 @@
 
 import http from 'node:http'
 
-export function startMockUpstream({ port = 0, validKey = 'test-key' } = {}) {
+export function startMockUpstream({ port = 0, validKey = 'test-key', hangModels = false } = {}) {
   const requests = []
 
   const server = http.createServer((req, res) => {
@@ -68,6 +68,11 @@ export function startMockUpstream({ port = 0, validKey = 'test-key' } = {}) {
       }
 
       if (req.method === 'GET' && req.url.includes('/models')) {
+        if (hangModels) {
+          // 挂起模式：永不响应，供超时兜底测试。
+          res.on('close', () => {})
+          return
+        }
         // 谷歌的真实形状：name 带 "models/" 前缀，列表里混着普通聊天/embedding 模型。
         // 第一页给 nextPageToken，第二页收尾，供分页逻辑测试。
         const isPage2 = req.url.includes('pageToken=page2')

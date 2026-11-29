@@ -498,10 +498,11 @@ function convertStatePart(item, assetBlocks) {
     const parsed = parseDataUrl(fileData);
     if (parsed) {
       // 谷歌 document 块只吃 application/pdf；文本类（csv/txt/md/html/json/xml）
-      // 解码成 text 块送入，其余二进制如实标注 mime_type 交给上游判定。
+      // 解码成 text 块送入；PDF 原样送入，其余二进制（docx 等）上游必拒，按 URL 形态同款策略丢弃。
       const text = decodeTextDocument(parsed.data, parsed.mime);
       if (text !== null) return { type: 'text', text };
-      return { type: 'document', data: parsed.data, mime_type: parsed.mime };
+      if (parsed.mime === 'application/pdf') return { type: 'document', data: parsed.data, mime_type: 'application/pdf' };
+      return null;
     }
     if (/^https?:\/\//.test(fileData)) {
       const mime = mimeFromUrlExt(fileData, DOC_EXT_MIME);
@@ -940,13 +941,16 @@ async function modelsHook(provider, ctx, shared) {
   const apiKey = await resolveApiKey(context.auth);
   if (!apiKey) return fallback;
 
-  // 逐页拉取（GET /v1beta/models 用 nextPageToken 分页）；每页请求带 10s 超时，
+  // 逐页拉取（GET /v1beta/models 用 nextPageToken 分页）；每页请求带超时（默认 10s），
   // 并与宿主传入的 ctx.signal 用 AbortSignal.any 组合，magpie 取消时请求随之中断。
   // 任何一页失败都整表回退静态登记，绝不返回半截列表。
   const hostSignal = context.signal instanceof AbortSignal ? context.signal : undefined;
+  // 超时默认 10s；shared.modelsTimeoutMs 可被宿主/测试调低，用于验证超时兜底。
+  const timeoutMs = Number.isFinite(shared?.modelsTimeoutMs) && shared.modelsTimeoutMs > 0
+    ? shared.modelsTimeoutMs : 10000;
   const pageSignal = () => {
     if (typeof AbortSignal === 'undefined' || typeof AbortSignal.timeout !== 'function') return hostSignal;
-    const timeoutSignal = AbortSignal.timeout(10000);
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
     if (hostSignal && typeof AbortSignal.any === 'function') return AbortSignal.any([hostSignal, timeoutSignal]);
     // 没有 AbortSignal.any 的老运行时退化为 host signal 优先（宿主取消比超时更要紧）。
     return hostSignal || timeoutSignal;
@@ -1016,6 +1020,10 @@ async function modelsHook(provider, ctx, shared) {
  */
 export default async function geminiDecisionPlugin(input, options) {
   const shared = { baseURL: resolveBaseURL(input, options) };
+  // options.modelsTimeoutMs：宿主或测试可调低 /v1beta/models 的超时（默认 10s）。
+  if (isPlainObject(options) && Number.isFinite(options.modelsTimeoutMs) && options.modelsTimeoutMs > 0) {
+    shared.modelsTimeoutMs = options.modelsTimeoutMs;
+  }
 
   return {
     config: (cfg) => configHook(cfg, shared),

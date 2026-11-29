@@ -478,6 +478,23 @@ test('models hook：正常路径带超时 signal，且与宿主 signal 组合后
   }
 })
 
+test('models hook：上游挂起 /models 时超时兜底返回静态表（删掉超时应变红）', async () => {
+  const mock = await startMockUpstream({ validKey: 'k', hangModels: true })
+  try {
+    const hooks = await plugin({}, { baseURL: mock.url, modelsTimeoutMs: 200 })
+    const started = Date.now()
+    const models = await hooks.provider.models(
+      { models: { existing: { id: 'existing' } } },
+      { auth: async () => ({ key: 'k' }) },
+    )
+    const elapsed = Date.now() - started
+    assert.deepEqual(models, { existing: { id: 'existing' } }, '超时后必须回退 fallback 列表')
+    assert.ok(elapsed < 5000, `挂起的上游不应无限等待（实测 ${elapsed}ms）`)
+  } finally {
+    await mock.close()
+  }
+})
+
 test('GEMINI_DECISION_BASE_URL 环境变量被忽略，无法把 key 重定向到任意主机', async () => {
   process.env.GEMINI_DECISION_BASE_URL = 'http://127.0.0.1:1/evil'
   try {
