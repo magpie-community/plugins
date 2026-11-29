@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.29
+
+- A model whose `endpoints` list holds only unknown entries keeps the family
+  default instead of `CHAT` (`endpointChoice` now ends `return eps.length ?
+  CHAT : null`), which the earlier revision changed without saying so.
+- `preferResponses` is `prefer_responses`: magpie's host takes an
+  `auth.options` key only when it matches `/^[a-z0-9_-]{1,40}$/`, and the
+  capital `R` made the switch one magpie dropped, so the option could never
+  be turned on. With it on, a model that offers `/responses` is asked there
+  (#271).
+
 ## 0.1.28
 
 - Command Code's own web search is a web search API in magpie (#1836,
