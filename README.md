@@ -194,7 +194,7 @@ These add a page to magpie's window, in the app and in `magpie web`, under Plugi
 
 | Package | Page | Reads |
 |---|---|---|
-| [magpie-digital-pet](https://github.com/manjughosa/magpie-digital-pet) | A virtual pet fed by successful gateway usage, with care, expeditions, evolution and a collection. Unofficial; developed and maintained by manjughosa in its own repository, with the npm package `magpie-digital-pet`. Sprite artwork is for noncommercial use; see the project's NOTICE. | none through the bridge; its local service reads Magpie's usage API and stores pet progress in a local SQLite database |
+| [magpie-digital-pet](https://github.com/manjughosa/magpie-digital-pet) | A virtual pet fed by successful gateway usage, with care, expeditions, evolution and a collection. Published as `magpie-digital-pet`. Sprite artwork is for noncommercial use; see the project's NOTICE. | none through the bridge; its local service reads Magpie's usage API and stores pet progress in a local SQLite database |
 | [feishu-sidebar](packages/feishu-sidebar) | Generate an AppLink to open Magpie Web in Feishu desktop’s left sidebar | none |
 | [usage](packages/usage) | Usage glance: calls, errors, tokens and cost for today, 7 or 30 days, and the models behind them | `usage:summary` |
 | [free-tokens](packages/free-tokens) | AIHOT's Token freebies in three tiers (already configured and usable / needs one more plugin / no plugin yet), with the plugin to install or the exact login step for each | none; its host part reads magpie's folder (providers/checkin) and fetches aihot.news/free-tokens.md (AIHOT's open entry for programs) once each time the plugin host starts |
