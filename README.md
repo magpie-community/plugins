@@ -468,6 +468,11 @@ it can't. To list a plugin, add an entry with its npm `package`, a
 magpie has, or none) and a `summary` in English and Chinese (`{"en": …, "zh": …}`), and open a pull
 request.
 
+A package whose source is outside `packages/` is listed only once it is on
+npm: magpie installs it from there by name, so an entry for an unpublished
+name would offer whoever publishes it first. The pull request's `on-npm`
+check fails until npm has it (`scripts/listed.mjs`).
+
 ### One channel already listed
 
 Duplicates are judged by channel, not by the shape of the package. A
