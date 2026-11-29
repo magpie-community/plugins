@@ -1910,6 +1910,8 @@ test("a 429 retry logged before the prompt, or a retry of another error, doesn't
 
 const GLOG = "I1125 09:01:18.087145  355050 llm_monitor.go:706] "
 const FALLBACK_LOG = GLOG + "Monitor severe_internal_risks_agy: parent sir_flash_lite failed, running it anyway\n"
+const precheckFinished = (reason) => `I1125 09:01:18.087145  355050 runner.go:957] Monitor sir_flash_lite FINISHED: triggered=false, reason="Failed: LLM call failed: modelAPI stream error: ${reason}"\n`
+const PRECHECK_429_LOG = precheckFinished("RESOURCE_EXHAUSTED (code 429): Resource has been exhausted.")
 const LITE_CALL_LOG = GLOG + "LLM Monitor sir_flash_lite: Calling LLM (model: MODEL_TIER_FLASH_LITE)\n"
 const SEVERE_CALL_LOG = GLOG + "LLM Monitor severe_internal_risks_agy: Calling LLM (model: gemini-4-hydrogen-sonar)\n"
 
@@ -1922,7 +1924,8 @@ test("agy safety pre-check fallback cancels the turn with a bare rate limit", as
         kit.defaultPrompt = async (agent) => {
           await agent.text("Looking. ")
           const log = agyLogOf(kit)
-          fs.appendFileSync(log, "I1125 13:27:37.072566 6120 monitor.go:316] Monitor severe_internal_risks_agy: parent sir_flash_")
+          fs.appendFileSync(log, PRECHECK_429_LOG +
+            "I1125 13:27:37.072566 6120 monitor.go:316] Monitor severe_internal_risks_agy: parent sir_flash_")
           await sleep(150)
           fs.appendFileSync(log, "lite failed, running it anyway\n")
           let giveUp
@@ -1955,11 +1958,61 @@ test("agy safety pre-check fallback cancels the turn with a bare rate limit", as
         assert.ok(kit.acpLog.some(({ method, params }) =>
           method === "session/cancel" && params.sessionId === turn.proc.sessionId))
         const rows = stderr.lines.filter(({ action }) => action === "safety_monitors")
-        assert.deepEqual(rows.map(({ fallbacks }) => fallbacks), [1])
+        assert.deepEqual(rows.map(({ rate_limit_fallbacks, other_fallbacks }) =>
+          [rate_limit_fallbacks, other_fallbacks]), [[1, 0]])
       })
     } finally {
       stderr.restore()
     }
+  }
+})
+
+for (const [scenario, log] of [
+  ["500", PRECHECK_429_LOG + precheckFinished("INTERNAL (code 500): Internal error encountered.")],
+  ["missing FINISHED", ""],
+]) {
+  test(`agy safety pre-check fallback after ${scenario} only journals the fallback`, async () => {
+    const stderr = captureStderr()
+    try {
+      await withKit({ env: { AGY_BRIDGE_CAPACITY_POLL_MS: "50" } }, async (kit) => {
+        kit.defaultPrompt = async (agent) => {
+          fs.appendFileSync(agyLogOf(kit), log + FALLBACK_LOG)
+          await Promise.race([agent.waitCancel(), sleep(160)])
+          await agent.text("answer")
+          return { stopReason: "end_turn" }
+        }
+        const response = await kit.request(baseBody({ messages: [{ role: "user", content: "hello" }], stream: false }))
+        const body = await response.json()
+        assert.equal(response.status, 200, JSON.stringify(body))
+        assert.equal(body.stop_reason, "end_turn")
+        await kit.turns[0].settled
+        assert.ok(kit.acpLog.every(({ method }) => method !== "session/cancel"))
+        const rows = stderr.lines.filter(({ action }) => action === "safety_monitors")
+        assert.deepEqual(rows.map(({ rate_limit_fallbacks, other_fallbacks }) =>
+          [rate_limit_fallbacks, other_fallbacks]), [[0, 1]])
+      })
+    } finally {
+      stderr.restore()
+    }
+  })
+}
+
+test("agy safety pre-check fallback carries its quota reset", async () => {
+  for (const [code, reset] of [["code 429", "Your quota will reset after 2s"], ["RESOURCE_EXHAUSTED", "Resets in 1h18m40s"]]) {
+    await withKit({ env: { AGY_BRIDGE_CAPACITY_POLL_MS: "50" } }, async (kit) => {
+      kit.defaultPrompt = async (agent) => {
+        fs.appendFileSync(agyLogOf(kit), precheckFinished(`${code}: ${reset}.`) + FALLBACK_LOG)
+        await Promise.race([agent.waitCancel(), sleep(350)])
+        return { stopReason: "end_turn" }
+      }
+      const response = await kit.request(baseBody({ messages: [{ role: "user", content: "hello" }], stream: false }))
+      assert.equal(response.status, 429)
+      assert.deepEqual((await response.json()).error, {
+        type: "rate_limit_error",
+        message: `agy bridge: Antigravity safety pre-check was rate limited (code 429, ${reset})`,
+      })
+      assert.ok(kit.acpLog.some(({ method }) => method === "session/cancel"))
+    })
   }
 })
 
@@ -1992,9 +2045,9 @@ test("agy safety monitor journal counts Calling LLM rows once per turn", async (
       const ids = kit.acpLog.filter(({ method }) => method === "session/prompt").map(({ params }) => params.sessionId)
       assert.equal(new Set(ids).size, 1)
       const rows = stderr.lines.filter(({ action }) => action === "safety_monitors")
-      assert.deepEqual(rows.map(({ account_id, session_id, sir_flash_lite_calls, severe_internal_risks_agy_calls, fallbacks }) =>
-        [account_id, session_id, sir_flash_lite_calls, severe_internal_risks_agy_calls, fallbacks]), [
-        ["agy", ids[0], 2, 1, 0], ["agy", ids[0], 0, 1, 0],
+      assert.deepEqual(rows.map(({ account_id, session_id, sir_flash_lite_calls, severe_internal_risks_agy_calls, rate_limit_fallbacks, other_fallbacks }) =>
+        [account_id, session_id, sir_flash_lite_calls, severe_internal_risks_agy_calls, rate_limit_fallbacks, other_fallbacks]), [
+        ["agy", ids[0], 2, 1, 0, 0], ["agy", ids[0], 0, 1, 0, 0],
       ])
     })
   } finally {
@@ -2018,7 +2071,7 @@ for (const change of ["in-place truncate", "rename and recreate", "same-inode tr
           } else if (change === "same-inode truncate and regrow") {
             suffix = "diagnostic ".repeat(200) + "\n"
           }
-          fs.writeFileSync(file, FALLBACK_LOG + suffix)
+          fs.writeFileSync(file, PRECHECK_429_LOG + FALLBACK_LOG + suffix)
           if (change === "same-inode truncate and regrow") {
             const after = fs.statSync(file)
             assert.equal(after.ino, before.ino)
@@ -2120,8 +2173,8 @@ test("agy safety log regression: a deferred tool timeout journals the final coun
       assert.equal(turn.proc.dead, true)
       assert.match(turn.events.find(({ type }) => type === "error")?.error.message ?? "", /timed out waiting for a client tool result/)
       const rows = stderr.lines.filter(({ action }) => action === "safety_monitors")
-      assert.deepEqual(rows.map(({ sir_flash_lite_calls, severe_internal_risks_agy_calls, fallbacks }) =>
-        [sir_flash_lite_calls, severe_internal_risks_agy_calls, fallbacks]), [[1, 1, 0]])
+      assert.deepEqual(rows.map(({ sir_flash_lite_calls, severe_internal_risks_agy_calls, rate_limit_fallbacks, other_fallbacks }) =>
+        [sir_flash_lite_calls, severe_internal_risks_agy_calls, rate_limit_fallbacks, other_fallbacks]), [[1, 1, 0, 0]])
     })
   } finally {
     stderr.restore()
@@ -2135,7 +2188,7 @@ for (const split of [false, true]) {
         kit.defaultPrompt = async (agent) => {
           const at = QUOTA.indexOf("1h18m40s.")
           if (split) await agent.text(QUOTA.slice(0, at))
-          fs.appendFileSync(agyLogOf(kit), FALLBACK_LOG)
+          fs.appendFileSync(agyLogOf(kit), precheckFinished("RESOURCE_EXHAUSTED (code 429): Your quota will reset after 2s.") + FALLBACK_LOG)
           if (split) await sleep(160)
           if (ending === "reset") {
             await agent.text(split ? QUOTA.slice(at) : QUOTA)
@@ -2152,7 +2205,7 @@ for (const split of [false, true]) {
           type: "rate_limit_error",
           message: ending === "reset"
             ? "agy bridge: Antigravity quota reached: " + QUOTA_LINE.replace(/^⚠ /, "")
-            : "agy bridge: Antigravity safety pre-check was rate limited (code 429)",
+            : "agy bridge: Antigravity safety pre-check was rate limited (code 429, Your quota will reset after 2s)",
         })
         assert.equal(kit.acpLog.some(({ method }) => method === "session/cancel"), ending === "ordinary text")
       })

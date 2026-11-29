@@ -532,14 +532,16 @@ without it. Paths, URLs, `/learn.`, `/Learn`, `` `/learn` `` and
   same 503) ends the turn as `overloaded_error` (HTTP 503 without
   streaming), so the account is not rested and magpie tries again or
   elsewhere. Found by ifccod, and ported from their patch.
-- **Safety pre-check rate limit.** When agy logs that the initial check failed
-  and it is falling back to the second review, the plugin cancels the turn and
-  returns `rate_limit_error` (HTTP 429 without streaming). If a quota exhaustion
-  notice with a reset time has already arrived in the same turn or needs only one
-  more chunk when the plugin is about to cancel the turn, the plugin returns the
-  notice with its reset time. Otherwise it returns a 429 with no reset time.
-  At the end of a turn with monitor activity, the
-  plugin logs the account ID, session ID, and counts for both checks and fallbacks.
+- **Safety pre-check rate limit.** The plugin cancels the turn only when agy
+  logs that the initial check itself was rate limited (429) and is falling back
+  to the second review. It returns `rate_limit_error` (HTTP 429 without streaming)
+  with the reset time from the pre-check log, when available. An agy quota notice
+  from the same turn takes priority if its reset time is already present or
+  arrives in the next chunk.
+  Other pre-check failures are only counted. For turns with monitor activity,
+  the log counts both checks and both kinds of fallback by account and session.
+  If you have one agy account, requests go to another available provider while
+  the account rests. With no other provider, requests fail until it is available again.
 - **A reply with only thinking, no text and no tool call** (billion-context's
   "the turn degenerated again after the continuation nudge"): when one of the
   model's replies comes back empty, agy writes "⚠ Model produced invalid

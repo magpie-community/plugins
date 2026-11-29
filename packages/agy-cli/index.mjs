@@ -137,6 +137,7 @@ const QUOTA_CORES = [QUOTA_CORE, THIRD_PARTY_CORE]
 const QUOTA_MARKERS = QUOTA_CORES.map((core) => "\n" + core)
 const quotaReached = (detail) => /\b(?:individual|third-party) quota reached\b/i.test(detail || "")
 const QUOTA_DETAIL_RE = /QUOTA_EXHAUSTED|RESOURCE_EXHAUSTED|MODEL_CAPACITY_EXHAUSTED|code 429\b/i
+const QUOTA_RESET_RE = /Resets in [0-9hms]+|Your quota will reset after [0-9hms]+/i
 const CREDITS_CORE = AGENT_ERROR_CORES[2]
 const VERIFY_CORE = AGENT_ERROR_CORES[5]
 const DISABLED_CORE = AGENT_ERROR_CORES[6]
@@ -3522,19 +3523,21 @@ class Proc {
   }
 
   #watchTurnLog(turn) {
-    const counts = { sir_flash_lite_calls: 0, severe_internal_risks_agy_calls: 0, fallbacks: 0 }
+    const counts = { sir_flash_lite_calls: 0, severe_internal_risks_agy_calls: 0, rate_limit_fallbacks: 0, other_fallbacks: 0 }
     const { sessionId, convKey, sessionReason, logPath } = this
-    let cursor, reading, closing, fallback
+    let cursor, reading, closing, precheckRateLimit, fallback
     const checkFallback = (allowPartial) => {
       if (!fallback || closing || this.turn !== turn || turn.done || turn.cancelRequested) return
       // Let ACP confirm a held quota ending so the existing error can carry its reset.
       const quota = turn.quotaEnding(turn.heldText)
-      if (quota >= 0 && /Resets in [0-9hms]+|Your quota will reset after [0-9hms]+/i.test(turn.heldText.slice(quota))) return
+      if (quota >= 0 && QUOTA_RESET_RE.test(turn.heldText.slice(quota))) return
       // An incomplete ending gets until the next update or the prompt response.
-      // shortcut: the fallback waits for one more ACP update only, so a quota notice split into three or more chunks ends as a bare 429 without its reset time; wait until the held text resolves if agy is seen splitting it that way
+      // shortcut: the fallback waits for one more ACP update only, so a quota notice split into three or more chunks may lose its reset time; wait until the held text resolves if agy is seen splitting it that way
       if (allowPartial && turn.heldText && turn.heldQuota) return
       if (turn.promptInFlight || this.seeding) this.conn.notify("session/cancel", { sessionId })
-      this.fail(new AgentTurnError("agy bridge: Antigravity safety pre-check was rate limited (code 429)", "rate_limit_error")).catch(() => {})
+      const reset = QUOTA_RESET_RE.exec(fallback)?.[0]
+      const message = `agy bridge: Antigravity safety pre-check was rate limited (code 429${reset ? `, ${reset}` : ""})`
+      this.fail(new AgentTurnError(message, "rate_limit_error")).catch(() => {})
     }
     const scan = async () => {
       if (!cursor) return
@@ -3545,9 +3548,17 @@ class Proc {
           const message = line.slice(prefix[0].length)
           const call = /^LLM Monitor (sir_flash_lite|severe_internal_risks_agy): Calling LLM(?:\s|$)/.exec(message)
           if (call) counts[`${call[1]}_calls`]++
+          if (message.startsWith("Monitor sir_flash_lite FINISHED:")) {
+            const reason = /\breason="(Failed:.*)"\s*$/.exec(message)?.[1]
+            precheckRateLimit = reason && /\b(?:code 429|RESOURCE_EXHAUSTED)\b/i.test(reason) ? reason : null
+          }
           if (/(?:^|: )parent sir_flash_lite failed(?:, running it anyway)?\s*$/.test(message)) {
-            counts.fallbacks++
-            fallback = true
+            if (precheckRateLimit) {
+              counts.rate_limit_fallbacks++
+              fallback = precheckRateLimit
+            } else {
+              counts.other_fallbacks++
+            }
           }
         }
       }
@@ -3571,7 +3582,7 @@ class Proc {
           const next = await logCursor(logPath)
           if (closing || turn.done) return 0
           cursor = next
-          fallback = false
+          precheckRateLimit = fallback = null
           return cursor.offset
         })
       },
@@ -10832,7 +10843,7 @@ function classifyAgyFailure(detail) {
       quotaReached(l) ||
       /You have exhausted your capacity/i.test(l),
     )
-    const resetMatch = /Resets in [0-9hms]+|Your quota will reset after [0-9hms]+/i.exec(text)?.[0]
+    const resetMatch = QUOTA_RESET_RE.exec(text)?.[0]
     const msg = line
       ? `agy bridge: Antigravity quota reached: ${line}`
       : resetMatch
