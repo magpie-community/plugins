@@ -9,7 +9,7 @@ test("the Responses switch is off until magpie says otherwise", async () => {
   await CommandCodePlugin({ client: {}, magpie: { option: () => false } })
   assert.equal(_internal.preferResponsesOn(), false)
 
-  await CommandCodePlugin({ client: {}, magpie: { option: (id, key) => key === "preferResponses" && id === "commandcode-plan" } })
+  await CommandCodePlugin({ client: {}, magpie: { option: (id, key) => key === "prefer_responses" && id === "commandcode-plan" } })
   assert.equal(_internal.preferResponsesOn(), true, "the provider's own key, and only it")
 
   await CommandCodePlugin({ client: {}, magpie: { option: () => { throw new Error("no such switch") } } })

@@ -1258,7 +1258,10 @@ function generateBody(chat, place = {}) {
 // ZDR is the header that asks for Zero Data Retention, and ZDR_OPTION the
 // provider's switch for it in magpie (auth.options, read through
 // input.magpie.option).
-const RESPONSES_OPTION = "preferResponses"
+// magpie's host takes a switch key only when it matches /^[a-z0-9_-]{1,40}$/
+// (internal/plugin/host.js, OPTION_KEY), so this one is lower case and underscored:
+// a capital letter made the switch one magpie dropped, and it could never be turned on
+const RESPONSES_OPTION = "prefer_responses"
 // the magpie the plugin was made with, for switches read at each request
 let madeWith = null
 // preferResponsesOn is magpie's switch for this provider (#271): a model that

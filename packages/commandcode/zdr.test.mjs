@@ -65,7 +65,7 @@ async function ask(magpie, plan, model = "deepseek/deepseek-v4-flash") {
 test("the plugin declares a Zero Data Retention switch, off unless turned on", async () => {
   const hooks = await CommandCodePlugin()
   const o = hooks.auth.options
-  expect(o.map((x) => x.key)).toEqual(["zdr", "preferResponses"])
+  expect(o.map((x) => x.key)).toEqual(["zdr", "prefer_responses"])
   expect(o[0].label).toBe("Zero Data Retention")
   expect(o[0].default).not.toBe(true)
   expect(o[0].description).toContain("x-cmd-zdr: 1")
