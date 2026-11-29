@@ -43,6 +43,13 @@ On a model that publishes `level_1/3/5` this becomes `minimal→1`, `low→3`,
 The effort name itself is never forwarded — the vendor reads it as a different
 knob and thinks *less* when it sees one.
 
+`off` is not a value the vendor honours: it does not stop a model that thinks by
+default (measured on `sn-deepseek-v4-1-flash-1017`: `raccoon_thinking_level: "off"`
+gave 452 reasoning tokens against 409 with no field at all). So `off` sends no
+level and lets the model's own default stand — that turns thinking off for a model
+whose catalog default is `off` (`sn-qwen4-max`, `sn-sensenova-6-8-flash-lite`) and
+leaves a model that thinks anyway thinking.
+
 ## 中文
 
 商汤小浣熊（SenseTime Raccoon / `xiaohuanxiong.com`）OpenCode & Magpie 提供商插件。
@@ -77,6 +84,8 @@ knob and thinks *less* when it sees one.
 | 关闭 off | — | `off`（仅当模型 `can_disable`） |
 
 在 `level_1/3/5` 的模型上实际发的是 `最低→1、低→3、中→3、高→5、最高→5`；在 `level_1/2/4/5` 上是 `1、2、4、4、5`。`reasoning_effort` 字段本身不会被转发——厂商把它当另一个开关，看到它反而会思考得更少。
+
+`off` 不是厂商认的取值：它关不掉本来就默认思考的模型（`sn-deepseek-v4-1-flash-1017` 实测，`raccoon_thinking_level: "off"` 得到 452 个思考 token，完全不传字段是 409）。所以 `off` 的做法是不发档位、交给模型自己的默认值——目录默认是 `off` 的模型（`sn-qwen4-max`、`sn-sensenova-6-8-flash-lite`）会因此不思考，而本来就会思考的模型仍然思考。
 
 
 ### Browser callback lifecycle

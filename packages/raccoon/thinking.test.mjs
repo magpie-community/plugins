@@ -360,3 +360,79 @@ test("a model is found however the catalog and the request spell it", () => {
   expect(thinkingOf("", models)).toBeNull()
   expect(thinkingOf("sn-qwen4-max", [])).toBeNull()
 })
+
+test("an effort the model cannot map still keeps reasoning_effort off the wire", () => {
+  const t = normalizeRaccoonThinking(THREE)
+  const body = JSON.stringify({ model: "sn-qwen4-max", messages: [], reasoning_effort: "turbo" })
+  const out = JSON.parse(applyThinkingLevel(body, t))
+  expect("reasoning_effort" in out).toBe(false)
+  expect("raccoon_thinking_level" in out).toBe(false)
+})
+
+test("the model list gives each model its level picker", async () => {
+  await withFakeVendor(async () => {
+    const hooks = await RaccoonAuthPlugin({ client: { auth: { set: async () => {} } } })
+    const tok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
+    const got = await hooks.provider.models(
+      { id: "raccoon", models: {} },
+      { auth: { type: "oauth", access: tok, refresh: "R1", expires: Date.now() + 3600_000 } },
+    )
+    expect(got["sn-qwen4-max"].capabilities.reasoning).toBe(true)
+    expect(got["sn-qwen4-max"].variants).toEqual(variantsFor(normalizeRaccoonThinking(THREE)))
+    expect(Object.keys(got["sn-qwen4-max"].variants)).toEqual(["off", "minimal", "low", "medium", "high", "max"])
+  })
+})
+
+// a vendor whose model_catalog takes far longer than a chat request may wait
+async function withSlowCatalog(run, { catalogDelayMs = 5000 } = {}) {
+  const counts = { catalog: 0, chat: 0 }
+  const server = Bun.serve({
+    port: 0,
+    async fetch(req) {
+      const u = new URL(req.url)
+      if (u.pathname.endsWith("/model_catalog")) {
+        counts.catalog += 1
+        await new Promise((r) => setTimeout(r, catalogDelayMs))
+        return Response.json({ code: 0, data: { categories: [{ type: "chat", models: [] }] } })
+      }
+      if (u.pathname.endsWith("/chat/completions")) {
+        counts.chat += 1
+        return Response.json({ choices: [{ message: { content: "ok" } }] })
+      }
+      return new Response("{}", { status: 404 })
+    },
+  })
+  const prev = process.env.RACCOON_MAIN_SITE_URL
+  process.env.RACCOON_MAIN_SITE_URL = `http://127.0.0.1:${server.port}`
+  try {
+    await run(counts)
+  } finally {
+    server.stop(true)
+    if (prev === undefined) delete process.env.RACCOON_MAIN_SITE_URL
+    else process.env.RACCOON_MAIN_SITE_URL = prev
+  }
+}
+
+test("a slow catalog never holds a chat request past the bound", async () => {
+  await withSlowCatalog(async (counts) => {
+    const loaded = await loaderFor()
+    const chat = () =>
+      loaded.fetch(`${loaded.baseURL}/chat/completions`, {
+        method: "POST",
+        body: JSON.stringify({ model: "sn-qwen4-max", messages: [] }),
+      })
+
+    const t0 = Date.now()
+    await chat()
+    const first = Date.now() - t0
+    expect(first).toBeLessThan(3_000)
+    expect(counts.catalog).toBe(1)
+
+    const t1 = Date.now()
+    await chat()
+    const second = Date.now() - t1
+    expect(second).toBeLessThan(3_000)
+    // the read already in flight is shared: no second catalog request
+    expect(counts.catalog).toBe(1)
+  })
+})

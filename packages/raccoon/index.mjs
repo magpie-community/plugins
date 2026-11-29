@@ -468,11 +468,14 @@ function levelForEffort(effort, thinking) {
   return ordered[index]?.value ?? null
 }
 
-// applyThinkingLevel rewrites a request body for the vendor: the effort name is
-// dropped (sending it measurably lowers thinking there) and the level is set.
+// applyThinkingLevel rewrites a request body for the vendor: the level is set for
+// the effort asked for, and the effort name never goes out — the vendor reads it
+// as a different knob and thinks measurably less when it sees one, so once the
+// model's levels are known the field is dropped even when no level matches.
 // Returns null when there is nothing to change.
 function applyThinkingLevel(bodyText, thinking) {
   if (typeof bodyText !== "string" || !bodyText.trim()) return null
+  if (!thinking || !levelsOf(thinking).length) return null
   let body
   try {
     body = JSON.parse(bodyText)
@@ -480,15 +483,17 @@ function applyThinkingLevel(bodyText, thinking) {
     return null
   }
   if (!body || typeof body !== "object" || Array.isArray(body)) return null
-  const level = levelForEffort(body.reasoning_effort, thinking)
-  if (!level) return null
   let changed = false
+  const level = levelForEffort(body.reasoning_effort, thinking)
   if (level === "off") {
+    // the vendor's "off" value does not stop a model that thinks by default
+    // (measured on sn-deepseek-v4-1-flash-1017: "off" 452 tokens, no field 409),
+    // so the best this can do is fall back to the model's own default.
     if ("raccoon_thinking_level" in body) {
       delete body.raccoon_thinking_level
       changed = true
     }
-  } else if (body.raccoon_thinking_level !== level) {
+  } else if (level && body.raccoon_thinking_level !== level) {
     body.raccoon_thinking_level = level
     changed = true
   }
@@ -592,6 +597,34 @@ async function fetchLiveModels(token) {
   if (!models.length) throw new Error("empty catalog")
   catalogCache = { origin: base, models, at: Date.now() }
   return models
+}
+
+// warmCatalog reads the catalog for a chat request that arrives before any model
+// listing. It waits at most WARM_WAIT_MS, and a read that failed is not tried
+// again for WARM_RETRY_MS, so a slow or failing catalog never holds every
+// request up for fetchLiveModels' 10s.
+const WARM_WAIT_MS = 2_000
+const WARM_RETRY_MS = 60_000
+let catalogWarm = { origin: "", retryAt: 0, pending: null }
+
+async function warmCatalog(token) {
+  const base = llmBase()
+  if (catalogCache.models && catalogCache.origin === base) return
+  if (catalogWarm.origin !== base) catalogWarm = { origin: base, retryAt: 0, pending: null }
+  const w = catalogWarm
+  if (!w.pending) {
+    if (Date.now() < w.retryAt) return
+    w.pending = fetchLiveModels(token)
+      .catch(() => {
+        w.retryAt = Date.now() + WARM_RETRY_MS
+      })
+      .finally(() => {
+        w.pending = null
+      })
+  }
+  let timer
+  await Promise.race([w.pending, new Promise((r) => (timer = setTimeout(r, WARM_WAIT_MS)))])
+  clearTimeout(timer)
 }
 
 // fellBack marks a list that isn't the account's own: magpie's plugin host
@@ -1536,11 +1569,7 @@ export const RaccoonAuthPlugin = async ({ client }) => {
             // The levels a model takes come from the catalog. Warm it here, and
             // again when the base URL changed, so a request that arrives before
             // any model listing still gets levelled.
-            if (!catalogCache.models || catalogCache.origin !== llmBase()) {
-              try {
-                await fetchLiveModels(a.access)
-              } catch {}
-            }
+            await warmCatalog(a.access)
             const thinking = thinkingOf(requestedModel)
             if (thinking) {
               const levelled = applyThinkingLevel(bodyText, thinking)
