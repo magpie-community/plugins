@@ -491,9 +491,23 @@ test('非 base64 的 data:text/plain URL percent-decode 后转成 text 块（不
   assert.equal(parsed.input[0].text, 'hello world')
 })
 
-test('models hook：上游挂起 /models 时超时兜底返回静态表（删掉超时应变红）', { timeout: 5000 }, async () => {
+test('非 base64 的 data URL 里落单的 % 原样保留（50% off 不被丢弃）', () => {
+  const { body } = _internal.normalizeDecisionBody(
+    enc({
+      state: [{ type: 'input_file', input_file: { file_data: 'data:text/plain,50% off' } }],
+      questions: {},
+      model: 'x',
+    }),
+  )
+  const parsed = JSON.parse(typeof body === 'string' ? body : new TextDecoder().decode(body))
+  assert.equal(parsed.input[0].type, 'text')
+  assert.equal(parsed.input[0].text, '50% off')
+})
+
+test('models hook：上游挂起 /models 时超时兜底返回静态表（删掉超时应变红）', { timeout: 5000 }, async (t) => {
   const mock = await startMockUpstream({ validKey: 'k', hangModels: true })
-  try {
+  t.after(() => mock.close())
+  {
     const hooks = await plugin({}, { baseURL: mock.url, modelsTimeoutMs: 200 })
     const started = Date.now()
     const models = await hooks.provider.models(
@@ -503,8 +517,6 @@ test('models hook：上游挂起 /models 时超时兜底返回静态表（删掉
     const elapsed = Date.now() - started
     assert.deepEqual(models, { existing: { id: 'existing' } }, '超时后必须回退 fallback 列表')
     assert.ok(elapsed < 5000, `挂起的上游不应无限等待（实测 ${elapsed}ms）`)
-  } finally {
-    await mock.close()
   }
 })
 

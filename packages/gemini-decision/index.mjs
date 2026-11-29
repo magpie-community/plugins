@@ -343,16 +343,22 @@ function parseDataUrl(url) {
   if (!/^[-\w.]+\/[-\w.+]+$/.test(mime)) return null;
   const isBase64 = meta.split(';').some((p) => p.trim().toLowerCase() === 'base64');
   if (isBase64) return { mime, data: url.slice(comma + 1) };
-  // 非 base64 的 data URL（data:text/plain,hello%20world）按 RFC 2397 是 percent-encoded 原文；
-  // 解码后转回 base64，下游（decodeTextDocument / 内联媒体块）不用区分两种编码。
-  try {
-    const bytes = new TextEncoder().encode(decodeURIComponent(url.slice(comma + 1)));
-    let binary = '';
-    for (const b of bytes) binary += String.fromCharCode(b);
-    return { mime, data: btoa(binary) };
-  } catch {
-    return null;
+  // 非 base64 的 data URL（data:text/plain,hello%20world）按 RFC 2397 是 percent-encoded 字节流：
+  // %XX 就是字节 0xXX，落单的 % 原样保留。逐字节解码（不按 UTF-8），latin1 / 二进制内容不再丢失。
+  const raw = new TextEncoder().encode(url.slice(comma + 1));
+  const bytes = [];
+  for (let i = 0; i < raw.length; i++) {
+    const hex = raw[i] === 0x25 && i + 2 < raw.length ? String.fromCharCode(raw[i + 1], raw[i + 2]) : '';
+    if (/^[0-9a-f]{2}$/i.test(hex)) {
+      bytes.push(parseInt(hex, 16));
+      i += 2;
+    } else {
+      bytes.push(raw[i]);
+    }
   }
+  let binary = '';
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return { mime, data: btoa(binary) };
 }
 
 /**
