@@ -930,19 +930,28 @@ async function twoRounds(a, account, chat = initial(), options) {
 // caller's system prompt, since Cursor's server writes its own CLI prompt
 // over the checkpoint's root prompt, and that turn's prompt cache is 0%.
 // The same turn from imported history keeps the system prompt and ~90% of
-// the prompt cached. Every new user turn goes from its own history.
+// the prompt cached. With Checkpoint resume off, every new user turn goes
+// from its own history.
+// input.magpie.option as magpie answers it (host.js optionValue): the
+// user's own value of a switch, else the default the plugin declares.
+// RESUME is Checkpoint resume turned on, OFF turned off
+// ("checkpoint_resume": false), UNSET a magpie where the user never set it.
+const declared = async (key) => (await CursorAuthPlugin()).auth.options.find((o) => o.key === key)?.default === true
+const magpieWith = (own) => ({ input: { magpie: { option: (id, key) => id === "cursor" && (typeof own[key] === "boolean" ? own[key] : key === "checkpoint_resume" && own.declared === true) } } })
+const RESUME = magpieWith({ checkpoint_resume: true })
+const OFF = magpieWith({ checkpoint_resume: false })
 const nextOf = (chat, reply, words = "second synthetic question") => ({ ...chat, messages: [...chat.messages, reply.choices[0].message, { role: "user", content: words }] })
 for (const stream of [false, true]) test(`new user turn: the caller's system prompt reaches Cursor on every turn${stream ? ", streamed" : ""} (plugins#1402)`, async () => {
   const a = await agent({ echo: true }), account = auth()
   const canary = "[CC-SYS-OK] canary " + randomUUID()
   const chat = initial({ messages: [{ role: "system", content: "synthetic rules " + canary }, { role: "user", content: "perform two synthetic calls" }] })
-  const { final, finalChat } = await twoRounds(a, account, chat)
+  const { final, finalChat } = await twoRounds(a, account, chat, OFF)
   expect(a.prompts[0]).toContain(canary)
   let history = finalChat, reply = final.body
   const turns = [[2, "second synthetic question"], [3, "third synthetic question"]]
   for (const [turn, words] of stream ? turns.slice(0, 1) : turns) {
     const next = nextOf(history, reply, words)
-    const res = await a.ask(account, stream ? { ...next, stream: true } : next)
+    const res = await a.ask(account, stream ? { ...next, stream: true } : next, OFF)
     expect(res.status).toBe(200)
     const diagnostic = stream ? res.headers.get("X-Magpie-Cursor-Continuity") : res.diagnostic
     expect(diagnostic).toMatch(/^same-run; bootstrap=imported-history; new-turn=stateless;/)
@@ -975,7 +984,6 @@ for (const stream of [false, true]) test(`new user turn: the caller's system pro
 // turns' tool results. The fake (options.real) keeps checkpoints as those
 // captures show them, and does what the probes found Cursor does with a
 // state that has only one of the two appended.
-const RESUME = { input: { magpie: { option: (id, key) => id === "cursor" && key === "checkpoint_resume" } } }
 const turnsOf = (state) => readWire(state).filter((f) => f.no === 8).length
 const canaryChat = (canary) => initial({ messages: [{ role: "system", content: "synthetic rules " + canary }, { role: "user", content: "perform two synthetic calls" }] })
 const RESUMED = /^same-run; bootstrap=checkpoint; new-turn=checkpoint; missing-owner=stateless; checkpoint-resume=on$/
@@ -1228,12 +1236,26 @@ test("checkpoint resume: a checkpoint without the turn as sent is not kept, and 
   historyOn(await a.ask(account, nextOf(finalChat, final.body), RESUME), "unkept-user")
 })
 
+// 0.2.57 (jjaychen1e on a real Cursor Enterprise account, plugins#1402):
+// on by default, in magpie when the user never set it and outside magpie
+for (const [where, input] of [["magpie, never set", "unset"], ["outside magpie", undefined]]) test(`checkpoint resume is on by default (${where})`, async () => {
+  expect(await declared("checkpoint_resume")).toBe(true)
+  const opts = input === "unset" ? magpieWith({ declared: await declared("checkpoint_resume") }) : {}
+  const a = await agent({ real: true }), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), opts)
+  expect(final.diagnostic).toMatch(/checkpoint-resume=on; checkpoint=none$/)
+  expect(nativeSessions.saved.size).toBe(1)
+  const kept = a.states.at(-1)
+  resumedOn(await a.ask(account, nextOf(finalChat, final.body), opts), "second synthetic question")
+  wentOn(a, kept, 2)
+})
+
 test("checkpoint resume: the option off is 0.2.55: nothing kept, every new turn from history", async () => {
   const a = await agent({ real: true }), account = auth()
-  const { final, finalChat } = await twoRounds(a, account)
+  const { final, finalChat } = await twoRounds(a, account, initial(), OFF)
   expect(final.diagnostic).toBe("same-run; bootstrap=imported-history; new-turn=stateless; missing-owner=stateless; checkpoint-resume=off")
   expect(nativeSessions.saved.size).toBe(0)
-  const res = await a.ask(account, nextOf(finalChat, final.body))
+  const res = await a.ask(account, nextOf(finalChat, final.body), OFF)
   expect(res.diagnostic).toBe("same-run; bootstrap=imported-history; new-turn=stateless; missing-owner=stateless; checkpoint-resume=off")
   expect(choice(res).message.content).toBe("rebuilt:second synthetic question")
   expect(turnsOf(a.sentStates.at(-1))).toBe(1)
@@ -1245,7 +1267,7 @@ test("checkpoint resume: turning the option off drops what was kept", async () =
   const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
   expect(nativeSessions.saved.size).toBe(1)
   const second = nextOf(finalChat, final.body)
-  const res = await a.ask(account, second)
+  const res = await a.ask(account, second, OFF)
   expect(res.diagnostic).toMatch(/new-turn=stateless; missing-owner=stateless; checkpoint-resume=off$/)
   expect(nativeSessions.saved.size).toBe(0)
   historyOn(await a.ask(account, nextOf(second, res.body, "third synthetic question"), RESUME), "none")

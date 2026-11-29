@@ -654,12 +654,14 @@ const WIRE_TRACE = "wire_trace"
 // like its other tools.
 const WEB_SEARCH = "web_search_test"
 
-// CHECKPOINT_RESUME is a test switch (magpie's plugin options, off by
-// default) for plugins#1402: on, a conversation's next user turn goes on
-// from the checkpoint Cursor sent at the end of the turn before, with the
-// new message appended and a ResumeAction (buildResume), so Cursor's prompt
-// cache keeps the earlier turns' tool results. Off, every new user turn
-// goes from the request's history, as in 0.2.55.
+// CHECKPOINT_RESUME is a switch (magpie's plugin options, on by default
+// since 0.2.57, after jjaychen1e's runs on a real account) for
+// plugins#1402: on, a conversation's next user turn goes on from the
+// checkpoint Cursor sent at the end of the turn before, with the new
+// message appended and a ResumeAction (buildResume), so Cursor's prompt
+// cache keeps the earlier turns' tool results. Off ("checkpoint_resume":
+// false), every new user turn goes from the request's history, as in
+// 0.2.55.
 const CHECKPOINT_RESUME = "checkpoint_resume"
 
 // allowedTools is x-cursor-agent-allowed-tools: names of ToolCall's oneof
@@ -2425,7 +2427,7 @@ function contextOf(tools) {
 }
 
 // buildResume is the first message of a Run that goes on from a kept turn's
-// checkpoint (plugins#1402; the Checkpoint resume option, off by default).
+// checkpoint (plugins#1402; the Checkpoint resume option, on by default).
 // The state is the checkpoint's bytes as Cursor sent them (the caller's
 // system prompt in root_prompt_messages_json[0], Cursor's own assistant and
 // tool blobs after it, the turns), with the new user message appended as
@@ -3934,10 +3936,11 @@ export async function CursorAuthPlugin(input) {
       return ""
     }
   })
-  // the checkpoint-resume test switch (plugins#1402), read at each request
+  // the checkpoint-resume switch (plugins#1402), read at each request: on
+  // unless the user turned it off (and outside magpie, which has no options)
   setCheckpointResume(() => {
     try {
-      return input?.magpie?.option?.(ID, CHECKPOINT_RESUME) === true
+      return input?.magpie?.option?.(ID, CHECKPOINT_RESUME) !== false
     } catch {
       return false
     }
@@ -4005,9 +4008,10 @@ export async function CursorAuthPlugin(input) {
         },
         {
           key: CHECKPOINT_RESUME,
-          label: "Checkpoint resume (test)",
+          label: "Checkpoint resume",
           description:
-            "A test for plugins#1402: a conversation's next message goes on from what Cursor kept of the turn before, so its tool results stay in Cursor's prompt cache. Anything else (an edited or compacted history, an image, a changed system prompt or tools) goes from the history as before. X-Magpie-Cursor-Continuity says whether it was used.",
+            "A conversation's next message goes on from what Cursor kept of the turn before, so its tool results stay in Cursor's prompt cache (plugins#1402). Anything else (an edited or compacted history, an image, a changed system prompt or tools) goes from the history. Off: every message goes from the history. X-Magpie-Cursor-Continuity says whether it was used.",
+          default: true,
         },
       ],
       // magpie's: how much of the plan's included usage is gone (the plan

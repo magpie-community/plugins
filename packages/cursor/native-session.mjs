@@ -5,7 +5,7 @@ import { join } from "node:path"
 // Retention is process-local and optional. A lost owner rebuilds Chat history
 // on a fresh Run; it never resubmits a result to an uncertain native exec.
 // A checkpoint is no restart handle for an exec. With the Checkpoint resume
-// option on (plugins#1402, off by default), a finished turn's last
+// option on (plugins#1402, on by default), a finished turn's last
 // checkpoint is kept for the conversation's next user turn, which goes on
 // from it only when its history is exactly what that checkpoint holds.
 export const NATIVE_LIMITS = {
@@ -281,12 +281,13 @@ export function setWireTrace(dir) {
 // trace whether it succeeded or failed. Every other tool of Cursor's own is
 // refused as before.
 let searchDir = () => ""
-// The checkpoint-resume switch (plugins#1402, off by default; the plugin's
-// "Checkpoint resume (test)" option), asked at each request. On, a finished
-// turn's checkpoint is kept and the conversation's next user turn goes on
-// from it (NativeSessionPool.save, buildResume). Off, nothing is kept and
-// every new user turn goes from the request's history, as in 0.2.55.
-let resumeOn = () => false
+// The checkpoint-resume switch (plugins#1402, on by default since 0.2.57;
+// the plugin's "Checkpoint resume" option), asked at each request. On, a
+// finished turn's checkpoint is kept and the conversation's next user turn
+// goes on from it (NativeSessionPool.save, buildResume). Off, nothing is
+// kept and every new user turn goes from the request's history, as in
+// 0.2.55.
+let resumeOn = () => true
 export function setCheckpointResume(on) {
   resumeOn = typeof on === "function" ? on : () => !!on
 }

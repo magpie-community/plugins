@@ -133,8 +133,8 @@ its built-in system prompt over the caller's, so the agent's rules were
 lost from the second turn on, and that turn's prompt cache missed
 (plugins#1402, 0.2.53 and 0.2.54). From history the caller's system prompt
 stays, and Cursor's prompt cache still holds the earlier turns. The
-**Checkpoint resume (test)** option below goes on from that checkpoint
-another way, with a ResumeAction.
+**Checkpoint resume** option below (on by default) goes on from that
+checkpoint another way, with a ResumeAction.
 The pool holds at most 8 owners per account and 32 per process, with
 bounded history, blobs, arguments, and pending writes. When pending writes
 reach their bound (a long history asks for its blobs at once, and a slow link
@@ -447,12 +447,17 @@ Sign in to the Cursor account linked in Grok Bot. A linked SuperGrok
 subscription grants Bot access without a paid Cursor plan; see
 [Grok Bot plans and billing](https://cursor.com/help/grok-bot/plans).
 
-### Checkpoint resume (test, #1402)
+### Checkpoint resume (#1402)
 
-**Checkpoint resume (test)** under **Plugin options**
-(`"checkpoint_resume": true`) is off by default. It is a test for
-[#1402](https://github.com/magpie-community/plugins/issues/1402), from
-jjaychen1e's probes on a real account. When on, the checkpoint Cursor sends
+**Checkpoint resume** under **Plugin options** is on by default since
+0.2.57; `"checkpoint_resume": false` turns it off, which is 0.2.55's
+behavior. It comes from
+[#1402](https://github.com/magpie-community/plugins/issues/1402) and
+jjaychen1e's probes on a real account, who then ran 0.2.56's test switch on
+a Cursor Enterprise account, directly and through magpie's gateway: no
+checkpoint left unkept, the system prompt byte for byte across turns, and
+95-99.7% of a turn after tool calls read from Cursor's prompt cache. When
+on, the checkpoint Cursor sends
 at the end of a finished turn is kept, and the conversation's next user
 turn goes on from it: the checkpoint's bytes as Cursor sent them, then the
 new message as the next root prompt message and the next turn, with a
@@ -481,7 +486,7 @@ didn't send every blob its checkpoint names).
 ## Not included
 
 - Web search: Cursor's own web search is refused like its other tools,
-  except under the test switch above.
+  except under the Cursor web search test switch above.
 - Switching between several accounts. OpenCode keeps one sign-in per
   provider.
 - The Responses and Messages APIs: only chat completions are answered.
