@@ -67,6 +67,22 @@ const SEEDAUDIO_FORMATS = {
   ogg_opus: { format: "ogg_opus", contentType: "audio/ogg" },
 }
 const DEFAULT_TTS_VOICE = "Friendly_Person"
+// Map standard OpenAI TTS voice names to MiniMax Design's verified system voices
+// so OpenAI SDKs and magpie chat read-aloud get distinct matching voices instead
+// of sending unrecognized OpenAI voice names upstream.
+const OPENAI_VOICE_MAP = {
+  alloy: "Friendly_Person",
+  ash: "Deep_Male",
+  ballad: "Friendly_Person",
+  coral: "Professional_Female",
+  echo: "Energetic_Male",
+  fable: "Friendly_Person",
+  nova: "Young_Female",
+  onyx: "Deep_Male",
+  sage: "Calm_Woman",
+  shimmer: "Calm_Woman",
+  verse: "Energetic_Male",
+}
 
 const GPT_IMAGE_2_SIZE_MAP = {
   "1k": {
@@ -590,7 +606,11 @@ async function bytesOf(body) {
 
 function jsonBody(body) {
   if (body == null || body === "") return {}
-  if (isRecord(body)) return body
+  if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) {
+    body = new TextDecoder().decode(body)
+  } else if (isRecord(body)) {
+    return body
+  }
   const text = typeof body === "string" ? body : new TextDecoder().decode(body)
   if (!text.trim()) return {}
   let parsed
@@ -653,6 +673,31 @@ export function mediaRef(value) {
     return mediaRef(url)
   }
   return undefined
+}
+
+function normalizeAudioMime(value) {
+  const base = String(value ?? "").split(";")[0].trim().toLowerCase()
+  if (!base || base === "application/octet-stream") return ""
+  const aliases = {
+    "video/webm": "audio/webm",
+    "video/mp4": "audio/mp4",
+    "audio/x-flac": "audio/flac",
+    "audio/x-wav": "audio/wav",
+    "audio/x-m4a": "audio/mp4",
+    "audio/m4a": "audio/mp4",
+    "audio/mp3": "audio/mpeg",
+  }
+  return aliases[base] ?? base
+}
+
+function safeDownloadHeaders(dlHeaders, fallbackContentType, signIn) {
+  const out = new Headers()
+  const ct = trimStr(dlHeaders?.get?.("content-type"))
+  out.set("content-type", ct && !ct.toLowerCase().startsWith("application/octet-stream") ? ct : fallbackContentType)
+  const cd = trimStr(dlHeaders?.get?.("content-disposition"))
+  if (cd) out.set("content-disposition", cd)
+  if (signIn) out.set("X-Magpie-Sign-In", signIn)
+  return out
 }
 
 function sniffAudioMime(bytes, filename = "") {
@@ -1336,16 +1381,28 @@ async function runSpeechSynthesis(spec, fields, { cloudPost, cloudGet, externalF
   if (spec.backend === "minimax_tts") {
     submitPath = "/api/v2/audio/tts"
     queryPath = "/api/v2/audio/tts/tasks"
+    const rawFmt = trimStr(opt("format") ?? fields.response_format).toLowerCase()
+    if (rawFmt && rawFmt !== "mp3") {
+      throw fail(
+        400,
+        `Unsupported response_format ${JSON.stringify(rawFmt)} for ${spec.id}; MiniMax Design's /api/v2/audio/tts only outputs mp3 (use seed-audio-1.0 for wav, pcm, or opus)`,
+      )
+    }
     const rawSpeed = opt("speed")
     let speed = 1
     if (rawSpeed !== undefined && rawSpeed !== null && rawSpeed !== "") {
       speed = Number(rawSpeed)
-      if (!Number.isFinite(speed) || speed <= 0) throw fail(400, "speed must be a positive number")
+      if (!Number.isFinite(speed) || speed < 0.5 || speed > 2) {
+        throw fail(400, "speed must be a number between 0.5 and 2")
+      }
     }
+    const explicitVoiceId = trimStr(extra.voice_id ?? fields.voice_id)
+    const rawVoice = trimStr(fields.voice)
+    const voiceId = explicitVoiceId || (rawVoice ? (OPENAI_VOICE_MAP[rawVoice.toLowerCase()] ?? rawVoice) : DEFAULT_TTS_VOICE)
     payload = {
       model: spec.modelName || spec.id,
       text: input,
-      voice_id: trimStr(opt("voice_id") ?? fields.voice) || DEFAULT_TTS_VOICE,
+      voice_id: voiceId,
       speed,
       language_boost: trimStr(opt("language_boost")) || "auto",
       subtitle_enable: Boolean(opt("subtitle_enable")),
@@ -1355,14 +1412,18 @@ async function runSpeechSynthesis(spec, fields, { cloudPost, cloudGet, externalF
     const vol = opt("vol") ?? opt("volume")
     if (vol !== undefined && vol !== null && vol !== "") {
       const n = Number(vol)
-      if (!Number.isFinite(n)) throw fail(400, "vol must be a finite number")
+      if (!Number.isFinite(n) || n <= 0 || n > 10) {
+        throw fail(400, "vol must be a number in (0, 10]")
+      }
       payload.vol = n
     }
     const pitch = opt("pitch")
     if (pitch !== undefined && pitch !== null && pitch !== "") {
       const n = Number(pitch)
-      if (!Number.isFinite(n)) throw fail(400, "pitch must be a finite number")
-      payload.pitch = n
+      if (!Number.isFinite(n) || n < -12 || n > 12) {
+        throw fail(400, "pitch must be an integer between -12 and 12")
+      }
+      payload.pitch = Math.round(n)
     }
     const pronunciation = parseJsonObjectOpt(opt("pronunciation_dict"), "pronunciation_dict")
     if (pronunciation) payload.pronunciation_dict = pronunciation
@@ -1438,13 +1499,7 @@ async function runSpeechSynthesis(spec, fields, { cloudPost, cloudGet, externalF
     maxWaitMs,
   })
   const dlRes = await fetchHttpsExternal(externalFetch, url, { signal, timeoutMs: DOWNLOAD_TIMEOUT_MS, label: "audio download" })
-  const outHeaders = new Headers(dlRes.headers)
-  outHeaders.delete("content-encoding")
-  outHeaders.delete("content-length")
-  if (!outHeaders.get("content-type") || outHeaders.get("content-type").startsWith("application/octet-stream")) {
-    outHeaders.set("content-type", expectedContentType)
-  }
-  return { body: dlRes.body, headers: outHeaders }
+  return { body: dlRes.body, headers: safeDownloadHeaders(dlRes.headers, expectedContentType) }
 }
 
 function formatTimestamp(sec, sep) {
@@ -1478,9 +1533,14 @@ async function runAudioTranscription(fields, files, { cloudPost, signal }) {
   if (filePart) {
     if (!filePart.bytes?.length) throw fail(400, "audio file is empty")
     if (filePart.bytes.length > MAX_UPLOAD_BYTES) throw fail(413, "audio file exceeds 64 MB limit")
-    const mime = normalizeMime(filePart.mime) || sniffAudioMime(filePart.bytes, filePart.filename)
-    if (!mime || !AUDIO_MIMES.has(mime)) {
-      throw fail(400, `Unsupported audio media type ${JSON.stringify(mime || "unknown")}`)
+    const normalized = normalizeAudioMime(filePart.mime)
+    let mime = AUDIO_MIMES.has(normalized) ? normalized : ""
+    if (!mime) {
+      const sniffed = sniffAudioMime(filePart.bytes, filePart.filename)
+      if (sniffed && AUDIO_MIMES.has(sniffed)) mime = sniffed
+    }
+    if (!mime) {
+      throw fail(400, `Unsupported audio media type ${JSON.stringify(normalized || filePart.mime || "unknown")}`)
     }
     const dataUri = `data:${mime};base64,${Buffer.from(filePart.bytes).toString("base64")}`
     audioUrl = await uploadDataUri(cloudPost, dataUri, "audio", signal)
@@ -1696,11 +1756,7 @@ export async function handleMediaFetch(
       throw fail(502, "MiniMax Design video completed without download URL")
     }
     const dlRes = await fetchHttpsExternal(externalFetch, downloadUrl, { signal, timeoutMs: DOWNLOAD_TIMEOUT_MS, label: "video download" })
-    const outHeaders = new Headers(dlRes.headers)
-    outHeaders.delete("content-encoding")
-    outHeaders.delete("content-length")
-    if (!outHeaders.get("content-type")) outHeaders.set("content-type", "video/mp4")
-    outHeaders.set("X-Magpie-Sign-In", lastSignIn)
+    const outHeaders = safeDownloadHeaders(dlRes.headers, "video/mp4", lastSignIn)
     return new Response(dlRes.body, { status: 200, headers: outHeaders })
   } catch (error) {
     if (signal?.aborted) throw error

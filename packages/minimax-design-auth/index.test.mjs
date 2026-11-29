@@ -1352,8 +1352,11 @@ describe("native image & video models + canonical naming", () => {
     assert.equal(models["speech-2.8-hd"].capabilities.output.text, false)
     assert.equal(models["seed-audio-1.0"].capabilities.output.audio, true)
     assert.equal(models["seed-audio-1.0"].capabilities.input.audio, true)
-    // Bootstrap transcription entry leaves output=[] so pluginTalks keeps it out of chat pickers too
+    // Transcription model stays present in live provider.models (even when /api/v1/models/config omits ASR) and keeps output.text=false
     assert.deepEqual(cfg.provider["minimax-design"].models["minimax-asr"].modalities, { input: ["audio"], output: [] })
+    assert.equal(models["minimax-asr"].capabilities.input.audio, true)
+    assert.equal(models["minimax-asr"].capabilities.output.text, false)
+    assert.equal(models["minimax-asr"].capabilities.output.audio, false)
   })
 
   test("POST /images/generations and /images/edits route all 5 image backends, upload multipart refs, refuse mask/local paths, and isolate CDN headers", async () => {
@@ -1537,7 +1540,10 @@ describe("native image & video models + canonical naming", () => {
       }
       if (u.startsWith("https://cdn.example.test/") && u.endsWith(".mp4")) {
         assert.equal(h.get("token"), null)
-        return new Response(mp4Bytes, { status: 200, headers: { "content-type": "video/mp4" } })
+        return new Response(mp4Bytes, {
+          status: 200,
+          headers: { "content-type": "video/mp4", "set-cookie": "cdn=video1", "x-cdn-secret": "leak" },
+        })
       }
       return new Response("not found", { status: 404 })
     }
@@ -1574,6 +1580,8 @@ describe("native image & video models + canonical naming", () => {
     const h3Content = await loaded.fetch(`${base}/videos/${encodeURIComponent(h3Job.id)}/content`, { method: "GET" })
     assert.equal(h3Content.status, 200)
     assert.equal(h3Content.headers.get("content-type"), "video/mp4")
+    assert.equal(h3Content.headers.get("set-cookie"), null)
+    assert.equal(h3Content.headers.get("x-cdn-secret"), null)
     assert.deepEqual(Buffer.from(await h3Content.arrayBuffer()), mp4Bytes)
 
     // 2. Seedance 2.5 (canonical seedance-2.5 -> model: seedance2.5)
@@ -1759,11 +1767,21 @@ describe("native image & video models + canonical naming", () => {
       }
       if (u === "https://cdn.example.test/speech.mp3") {
         assert.equal(h.get("token"), null)
-        return new Response(mp3Bytes, { status: 200, headers: { "content-type": "audio/mpeg" } })
+        return new Response(mp3Bytes, {
+          status: 200,
+          headers: {
+            "content-type": "audio/mpeg",
+            "set-cookie": "cdn=1; Path=/",
+            "x-cdn-internal": "should-strip",
+          },
+        })
       }
       if (u === "https://cdn.example.test/seed.ogg") {
         assert.equal(h.get("token"), null)
-        return new Response(oggBytes, { status: 200, headers: { "content-type": "application/octet-stream" } })
+        return new Response(oggBytes, {
+          status: 200,
+          headers: { "content-type": "application/octet-stream", "set-cookie": "cdn=2" },
+        })
       }
       return new Response("not found", { status: 404 })
     }
@@ -1777,22 +1795,25 @@ describe("native image & video models + canonical naming", () => {
     const loaded = await hooks.auth.loader(async () => ({ type: "api", key: validJwt }))
     const base = "https://hub.minimaxi.com/api/v1"
 
-    // 1. MiniMax speech-2.8-hd with voice, speed, emotion, vol, pitch, pronunciation_dict
+    // 1. MiniMax speech-2.8-hd with voice, speed, emotion, vol, pitch (rounded), pronunciation_dict; strips CDN set-cookie/internal headers
     const r1 = await loaded.fetch(`${base}/audio/speech`, {
       method: "POST",
       body: JSON.stringify({
         model: "minimax-design/speech-2.8-hd",
         input: "Hello MiniMax",
         voice: "Calm_Woman",
+        response_format: "mp3",
         speed: 1.2,
         emotion: "happy",
         vol: 1.1,
-        pitch: 2,
+        pitch: 2.4,
         pronunciation_dict: { tone: ["MiniMax/mi3 ni3"] },
       }),
     })
     assert.equal(r1.status, 200)
     assert.equal(r1.headers.get("content-type"), "audio/mpeg")
+    assert.equal(r1.headers.get("set-cookie"), null)
+    assert.equal(r1.headers.get("x-cdn-internal"), null)
     assert.equal(r1.headers.get("X-Magpie-Sign-In"), "kept")
     assert.deepEqual(Buffer.from(await r1.arrayBuffer()), mp3Bytes)
     const ttsSub = sent.find((s) => s.url.endsWith("/api/v2/audio/tts"))
@@ -1809,6 +1830,26 @@ describe("native image & video models + canonical naming", () => {
       pronunciation_dict: { tone: ["MiniMax/mi3 ni3"] },
     })
 
+    // 1b. OpenAI voice names map to MiniMax system voices, and Request object input decodes ArrayBuffer JSON body cleanly
+    const rReq = await loaded.fetch(
+      new Request(`${base}/audio/speech`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: "speech-2.8-hd", input: "Via Request", voice: "nova" }),
+      }),
+    )
+    assert.equal(rReq.status, 200)
+    const ttsSubs = sent.filter((s) => s.url.endsWith("/api/v2/audio/tts"))
+    assert.equal(ttsSubs[ttsSubs.length - 1].body.voice_id, "Young_Female")
+    assert.equal(ttsSubs[ttsSubs.length - 1].body.text, "Via Request")
+
+    await loaded.fetch(`${base}/audio/speech`, {
+      method: "POST",
+      body: JSON.stringify({ model: "speech-2.8-hd", input: "Deep", voice: "onyx" }),
+    })
+    const ttsSubs2 = sent.filter((s) => s.url.endsWith("/api/v2/audio/tts"))
+    assert.equal(ttsSubs2[ttsSubs2.length - 1].body.voice_id, "Deep_Male")
+
     // 2. SeedAudio 1.0 with instructions, speed/volume multipliers, opus format -> 48000Hz + audio reference upload
     const r2 = await loaded.fetch(`${base}/audio/speech`, {
       method: "POST",
@@ -1823,6 +1864,7 @@ describe("native image & video models + canonical naming", () => {
     })
     assert.equal(r2.status, 200)
     assert.equal(r2.headers.get("content-type"), "audio/ogg")
+    assert.equal(r2.headers.get("set-cookie"), null)
     assert.deepEqual(Buffer.from(await r2.arrayBuffer()), oggBytes)
     const seedSub = sent.find((s) => s.url.endsWith("/api/v2/audio/seedaudio/tts"))
     assert.deepEqual(seedSub.body, {
@@ -1836,9 +1878,16 @@ describe("native image & video models + canonical naming", () => {
       references: [{ audio_url: "https://cdn.example.test/ref-voice.mp3" }],
     })
 
-    // 3. Validation guards: empty input, unsupported SeedAudio format/sample_rate, mixed refs -> 400 with no upstream calls
+    // 3. Validation guards: empty input, non-mp3 format on speech-2.8-hd, out-of-range speed/pitch/vol, unsupported SeedAudio format/sample_rate, mixed refs -> 400 with no upstream calls
     const sentBeforeBad = sent.length
     assert.equal((await loaded.fetch(`${base}/audio/speech`, { method: "POST", body: JSON.stringify({ model: "speech-2.8-hd", input: "   " }) })).status, 400)
+    assert.equal((await loaded.fetch(`${base}/audio/speech`, { method: "POST", body: JSON.stringify({ model: "speech-2.8-hd", input: "hi", response_format: "wav" }) })).status, 400)
+    assert.equal((await loaded.fetch(`${base}/audio/speech`, { method: "POST", body: JSON.stringify({ model: "speech-2.8-hd", input: "hi", response_format: "opus" }) })).status, 400)
+    assert.equal((await loaded.fetch(`${base}/audio/speech`, { method: "POST", body: JSON.stringify({ model: "speech-2.8-hd", input: "hi", speed: 4 }) })).status, 400)
+    assert.equal((await loaded.fetch(`${base}/audio/speech`, { method: "POST", body: JSON.stringify({ model: "speech-2.8-hd", input: "hi", speed: 0.25 }) })).status, 400)
+    assert.equal((await loaded.fetch(`${base}/audio/speech`, { method: "POST", body: JSON.stringify({ model: "speech-2.8-hd", input: "hi", pitch: 15 }) })).status, 400)
+    assert.equal((await loaded.fetch(`${base}/audio/speech`, { method: "POST", body: JSON.stringify({ model: "speech-2.8-hd", input: "hi", vol: 0 }) })).status, 400)
+    assert.equal((await loaded.fetch(`${base}/audio/speech`, { method: "POST", body: JSON.stringify({ model: "speech-2.8-hd", input: "hi", vol: 11 }) })).status, 400)
     assert.equal((await loaded.fetch(`${base}/audio/speech`, { method: "POST", body: JSON.stringify({ model: "seed-audio-1.0", input: "hi", response_format: "flac" }) })).status, 400)
     assert.equal((await loaded.fetch(`${base}/audio/speech`, { method: "POST", body: JSON.stringify({ model: "seed-audio-1.0", input: "hi", response_format: "opus", sample_rate: 24000 }) })).status, 400)
     assert.equal(
@@ -1859,10 +1908,16 @@ describe("native image & video models + canonical naming", () => {
     assert.equal(sent.length, sentBeforeBad)
   })
 
-  test("POST /audio/transcriptions uploads audio, supports json/text/verbose_json/srt/vtt, enforces 413 size limit, and rejects unsafe URLs", async () => {
+  test("POST /audio/transcriptions uploads audio (including raw multipart webm/flac/mp4 under Bun), supports all formats, enforces 413, and rejects unsafe URLs", async () => {
     const validJwt = makeJwt({ exp: Math.floor(Date.now() / 1000) + 3600 })
     const mp3Bytes = Buffer.from([0x49, 0x44, 0x33, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xfb])
+    const webmBytes = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x00, 0x00, 0x00])
+    const flacBytes = Buffer.from([0x66, 0x4c, 0x61, 0x43, 0x00, 0x00, 0x00, 0x22])
+    const mp4Bytes = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32])
+    const wavBytes = Buffer.from([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45])
+    const oggBytes = Buffer.from([0x4f, 0x67, 0x67, 0x53, 0x00, 0x02, 0x00, 0x00])
     const sent = []
+    const uploadedMimes = []
 
     const fakeFetch = async (url, init = {}) => {
       const u = String(url)
@@ -1871,7 +1926,9 @@ describe("native image & video models + canonical naming", () => {
 
       if (u.endsWith("/api/v1/files/upload")) {
         assert.equal(bodyObj.file_prefix, "audio")
-        assert.match(bodyObj.file_data, /^data:audio\/mpeg;base64,/)
+        const m = /^data:([^;]+);base64,/.exec(bodyObj.file_data)
+        assert.ok(m, `expected data URI, got ${bodyObj.file_data?.slice(0, 40)}`)
+        uploadedMimes.push(m[1])
         return new Response(JSON.stringify({ url: "https://cdn.example.test/clip.mp3" }), { status: 200 })
       }
       if (u.endsWith("/api/v1/audio/asr")) {
@@ -1894,15 +1951,37 @@ describe("native image & video models + canonical naming", () => {
     const loaded = await hooks.auth.loader(async () => ({ type: "api", key: validJwt }))
     const base = "https://hub.minimaxi.com/api/v1"
 
-    // 1. Multipart upload with generic octet-stream MIME sniffed via ID3 header -> json
-    const f1 = new FormData()
-    f1.append("model", "minimax-design/minimax-asr")
-    f1.append("language", "en")
-    f1.append("file", new Blob([mp3Bytes], { type: "application/octet-stream" }), "clip.mp3")
-    const rJson = await loaded.fetch(`${base}/audio/transcriptions`, { method: "POST", body: f1 })
-    assert.equal(rJson.status, 200)
-    assert.equal(rJson.headers.get("X-Magpie-Sign-In"), "kept")
-    assert.deepEqual(await rJson.json(), { text: "Hello world. Second line." })
+    // Helper: raw multipart/form-data Buffer body matching magpie Go gateway -> plugin host fetch(url, { body: Buffer, headers })
+    const rawMultipart = (filename, contentType, bytes) => {
+      const boundary = "----MagpieAudioBoundary77"
+      const head = Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="model"\r\n\r\nminimax-design/minimax-asr\r\n` +
+          `--${boundary}\r\nContent-Disposition: form-data; name="language"\r\n\r\nen\r\n` +
+          `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: ${contentType}\r\n\r\n`,
+      )
+      const tail = Buffer.from(`\r\n--${boundary}--\r\n`)
+      return {
+        body: Buffer.concat([head, bytes, tail]),
+        headers: new Headers({ "content-type": `multipart/form-data; boundary=${boundary}` }),
+      }
+    }
+
+    // 1. Raw multipart Buffer uploads for webm, flac, mp4, wav, ogg, mp3 (regression for Bun's video/webm, audio/x-flac, video/mp4 guessing)
+    for (const [filename, partCt, bytes, expectedMime] of [
+      ["recording.webm", "audio/webm", webmBytes, "audio/webm"],
+      ["a.flac", "audio/flac", flacBytes, "audio/flac"],
+      ["a.mp4", "audio/mp4", mp4Bytes, "audio/mp4"],
+      ["a.wav", "audio/wav", wavBytes, "audio/wav"],
+      ["a.ogg", "audio/ogg", oggBytes, "audio/ogg"],
+      ["clip.mp3", "application/octet-stream", mp3Bytes, "audio/mpeg"],
+    ]) {
+      const { body: rawBody, headers: rawHeaders } = rawMultipart(filename, partCt, bytes)
+      const res = await loaded.fetch(`${base}/audio/transcriptions`, { method: "POST", headers: rawHeaders, body: rawBody })
+      assert.equal(res.status, 200, `${filename} failed with ${res.status}`)
+      assert.equal(res.headers.get("X-Magpie-Sign-In"), "kept")
+      assert.deepEqual(await res.json(), { text: "Hello world. Second line." })
+      assert.equal(uploadedMimes[uploadedMimes.length - 1], expectedMime, `${filename} uploaded wrong mime`)
+    }
     assert.deepEqual(sent.find((s) => s.url.endsWith("/api/v1/audio/asr")).body, {
       audio_url: "https://cdn.example.test/clip.mp3",
       language: "en",
