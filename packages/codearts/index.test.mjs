@@ -3530,6 +3530,35 @@ test("checkin tells a claim, a repeat and a real failure apart", async () => {
   assert.match(failed.message, /HTTP 500：boom/)
 })
 
+// plugins #1682 (WJMA-GIT): a new account that never opened 「个人体验版」.
+// The body is the reporter's, byte for byte.
+const OA_NO_PACKAGE_BODY =
+  '{"error_code":"OfficeAce.11020604","error_msg":"未订购套餐","request_id":"57b61a93c5950b2407de46336865a702"}'
+
+test("checkin of an account with no package says what to open and where, and is not a failure (#1682)", async () => {
+  const { record } = await officeAceAuthRecord({}, "iam::d1:user:hw1682")
+  const { fetcher, seen } = oaFetcher((url) =>
+    url.endsWith("/v1/subscription/bonus/claim") ? new Response(OA_NO_PACKAGE_BODY, { status: 403 }) : undefined,
+  )
+  const plugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: fetcher })
+  const out = await plugin.auth.checkin(async () => record)
+  assert.equal(out.outcome, "ineligible")
+  assert.match(out.message, /OfficeAce\.11020604 未订购套餐/)
+  assert.match(out.message, /果办（OfficeAce）客户端的套餐页免费开通「个人体验版」/)
+  assert.match(out.message, /立即签到/)
+  assert.doesNotMatch(out.message, /HTTP 403/)
+  // the trial is the user's to open: no order, no other call than the claim
+  assert.deepEqual(seen.map((s) => new URL(s.url).pathname), ["/v1/subscription/bonus/claim"])
+
+  // only that refusal: another 403 stays a failure, with its body
+  const other = '{"error_code":"OfficeAce.11020001","error_msg":"forbidden","request_id":"x"}'
+  const { fetcher: otherFetcher } = oaFetcher(() => new Response(other, { status: 403 }))
+  const otherPlugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: otherFetcher })
+  const failed = await otherPlugin.auth.checkin(async () => record)
+  assert.equal(failed.outcome, "failed")
+  assert.match(failed.message, /HTTP 403：.*OfficeAce\.11020001/)
+})
+
 test("checkin without a sign-in never calls the vendor", async () => {
   const { fetcher, seen } = oaFetcher()
   const plugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: fetcher })

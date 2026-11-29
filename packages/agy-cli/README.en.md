@@ -393,6 +393,8 @@ account", which keeps its sign-in in a file.
 | `AGY_BRIDGE_REBASE_HOLDER_WAIT_MS` | 6000 | How long a request waits for the agy that parked a session at the shared rows to exit before resuming it; past it, the conversation replays into a new session |
 | `AGY_BRIDGE_STRICT_REPLAY` | off | Set to `1` to refuse a new session whose replay would leave out or cut any of the conversation: the request gets a 400 "prompt is too long" (`context_length_exceeded`, not retried) and nothing goes to agy, so the client can compact instead of the model answering from part of the history |
 | `AGY_BRIDGE_SEED_REPLAY` | on | Set to `0` to send a replay as one prompt of `AGY_BRIDGE_MAX_PROMPT_BYTES`, as before 0.1.139 |
+| `AGY_BRIDGE_AGENT_SUMMARY` | `full` | `short-notes` answers Claude Code's sub-agent progress label (AgentSummary) from short notes in a one-shot agy with no tools: the task, each step's tool and main argument, never a tool's output, at most 2 KiB. Claude Code's own short form (`<task>…`) goes to the same helper as written. The worker's session is not touched, and usage is recorded as usual. Only for requests from Claude Code (and Claude Desktop) |
+| `AGY_BRIDGE_AGENT_SUMMARY_TIMEOUT_MS` | 90000 | How long that one-shot agy may take |
 | `AGY_BRIDGE_USAGE_TIMEOUT_MS` | 45000 | Time agy gets for its own usage read, capped at 120000 |
 | `AGY_BRIDGE_STORED_SIGNIN` | unset | `skip` stops the plugin from reading agy's stored sign-in |
 | `AGY_BRIDGE_MCP_TRACE` | unset | Writes MCP channel traffic to the given file; for debugging only |

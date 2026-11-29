@@ -11,6 +11,7 @@
     "proc.mjs",
     "index.mjs",
     "oneshot-acp.mjs",
+    "agent-summary.mjs",
     "default-agent.mjs",
     "agy-version.mjs",
     "tool-gate.mjs",

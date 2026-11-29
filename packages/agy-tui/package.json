@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/opencode-agy-tui-auth",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Magpie/OpenCode model provider that runs Antigravity's models through agy's own interactive mode: each request is typed into the real agy TUI and its answer read from agy's transcript",
   "type": "module",
   "main": "./opencode.mjs",
@@ -10,6 +10,9 @@
   "files": [
     "index.mjs",
     "login.mjs",
+    "default-agent.mjs",
+    "agy-version.mjs",
+    "tool-gate.mjs",
     "opencode.mjs",
     "opencode2.mjs",
     "README.md",
