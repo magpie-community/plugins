@@ -515,33 +515,47 @@ test("a cookie can be pasted on the key route too", async () => {
   expectMatch(prompt.message, /Cookie/)
 })
 
-test("a check-in the vendor has switched off reads as ineligible, not failed", async () => {
-  const claims = [{ id: "checkin", title: "白鹿编码签到", reward: 10500000, purpose: "checkin", claimed: false }]
+test("a refusal on one claim keeps what was taken and still asks the rest", async () => {
+  const claims = [{ id: "checkin", reward: 10500000, claimed: false }, { id: "anthropic", reward: 5000000, claimed: false }]
   const fetch = mockFetch((url, init) => {
-    if (init?.method === "POST") return response({ success: false, message: "Unsupported action" }, 400)
-    return response(dashboardWith(claims), 200)
+    if (init?.method !== "POST") return response(dashboardWith(claims), 200)
+    const body = JSON.parse(init.body)
+    return body.action === "claim_daily_checkin"
+      ? response({ success: true })
+      : response({ success: false, message: "Unsupported action" }, 400)
   })
   const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b" })
   const got = await plugin.auth.checkin(async () => fakeAuth())
-  expectEqual(got.outcome, "ineligible")
-  expectMatch(got.message, /暂时关闭/)
-  expectTruthy(got.until)
+  expectEqual(got.outcome, "claimed")
+  expectEqual(got.credit, 10500000)
+  expectEqual(fetch.calls.filter((c) => c.init?.method === "POST").length, 2) // the closed one did not stop the next
+  expectMatch(got.message, /门户点一次/)
 })
 
 // ---- 合并复核的 non-blocking 两条 ------------------------------------------------
 
-test("a configured portal login signs in without opening a browser", async () => {
+test("a second browser sign-in never inherits the configured portal login", async () => {
   let opened = 0
-  const fetch = mockFetch((url, init) => {
-    if (String(url).includes("/api/api_keys")) return response({ success: true, keys: [{ api_key_full: "sk-live", is_active: 1 }] })
-    return response(DASHBOARD, 200) // the portal must look alive for the stored session to be reused
-  })
-  const plugin = await BailucodeAuthPlugin({}, { fetch, session: "who=me", browserSignIn: async () => { opened++; return { cookie: "x=y" } } })
+  const fetch = portalFetch({ get_keys: () => response({ success: true, keys: [{ api_key_full: "sk-second", is_active: 1 }] }) })
+  const plugin = await BailucodeAuthPlugin({}, { fetch, session: "who=first", browserSignIn: async () => { opened++; return { cookie: "who=second" } } })
   const method = plugin.auth.methods.find((m) => m.label.includes("浏览器登录"))
   const auth = await (await method.authorize()).callback()
-  expectEqual(auth.key, "sk-live")
-  expectEqual(auth.metadata["ses" + "sion"], "who=me")
-  expectEqual(opened, 0) // no browser was launched
+  expectEqual(opened, 1) // the browser did open
+  expectEqual(auth.key, "sk-second")
+  expectEqual(auth.metadata["ses" + "sion"], "who=second")
+
+  // BAILUCODE_SESSION is plugin-wide too, so it must not decide who signs in
+  process.env.BAILUCODE_SESSION = "who=first"
+  try {
+    let opened2 = 0
+    const p2 = await BailucodeAuthPlugin({}, { fetch, browserSignIn: async () => { opened2++; return { cookie: "who=third" } } })
+    const m2 = p2.auth.methods.find((m) => m.label.includes("浏览器登录"))
+    const a2 = await (await m2.authorize()).callback()
+    expectEqual(opened2, 1)
+    expectEqual(a2.metadata["ses" + "sion"], "who=third")
+  } finally {
+    delete process.env.BAILUCODE_SESSION
+  }
 })
 
 test("a switched-off API entitlement outranks the field warning", async () => {
