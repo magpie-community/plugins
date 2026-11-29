@@ -1967,6 +1967,30 @@ test("agy safety pre-check fallback cancels the turn with a bare rate limit", as
   }
 })
 
+test("AGY_BRIDGE_PRECHECK_CANCEL=0 keeps an agy safety pre-check fallback running", async () => {
+  const stderr = captureStderr()
+  try {
+    await withKit({ env: { AGY_BRIDGE_CAPACITY_POLL_MS: "50", AGY_BRIDGE_PRECHECK_CANCEL: "0" } }, async (kit) => {
+      kit.defaultPrompt = async (agent) => {
+        fs.appendFileSync(agyLogOf(kit), PRECHECK_429_LOG + FALLBACK_LOG)
+        await Promise.race([agent.waitCancel(), sleep(160)])
+        await agent.text("answer")
+        return { stopReason: "end_turn" }
+      }
+      const response = await kit.request(baseBody({ messages: [{ role: "user", content: "hello" }], stream: false }))
+      const body = await response.json()
+      assert.equal(response.status, 200, JSON.stringify(body))
+      assert.equal(body.stop_reason, "end_turn")
+      await kit.turns[0].settled
+      assert.ok(kit.acpLog.every(({ method }) => method !== "session/cancel"))
+      const rows = stderr.lines.filter(({ action }) => action === "safety_monitors")
+      assert.deepEqual(rows.map(({ rate_limit_fallbacks }) => rate_limit_fallbacks), [1])
+    })
+  } finally {
+    stderr.restore()
+  }
+})
+
 for (const [scenario, log] of [
   ["500", PRECHECK_429_LOG + precheckFinished("INTERNAL (code 500): Internal error encountered.")],
   ["missing FINISHED", ""],

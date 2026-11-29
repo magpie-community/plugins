@@ -3529,6 +3529,7 @@ class Proc {
     let cursor, reading, closing, precheckRateLimit, fallback
     const checkFallback = (allowPartial) => {
       if (!fallback || closing || this.turn !== turn || turn.done || turn.cancelRequested) return
+      if (process.env.AGY_BRIDGE_PRECHECK_CANCEL === "0") return
       // Let ACP confirm a held quota ending so the existing error can carry its reset.
       const quota = turn.quotaEnding(turn.heldText)
       if (quota >= 0 && QUOTA_RESET_RE.test(turn.heldText.slice(quota))) return
@@ -5245,6 +5246,7 @@ let sessionWindowCount = 0
 function logSessionEvent(proc, reason, extra, action = "session_new") {
   if (process.env.AGY_BRIDGE_EVENTS === "0") return
   const now = Date.now()
+  // Exempt the one row per turn with monitor activity so we count background review calls missing from agy's usage records.
   if (action !== "safety_monitors") {
     if (now - sessionWindowStart >= EVENT_WINDOW_MS) { sessionWindowStart = now; sessionWindowCount = 0 }
     if (sessionWindowCount++ >= EVENT_MAX_PER_WINDOW) return
