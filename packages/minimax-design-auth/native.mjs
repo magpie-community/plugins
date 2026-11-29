@@ -225,6 +225,48 @@ const BOOTSTRAP_MEDIA = [
 const isRecord = (v) => Boolean(v && typeof v === "object" && !Array.isArray(v))
 const trimStr = (v) => (typeof v === "string" && v.trim() ? v.trim() : "")
 const fail = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra })
+// A lookup in a constant map keyed by what the caller sent: own keys only, so
+// "constructor" or "__proto__" is not found instead of matching Object's own.
+const ownValue = (map, key) => (Object.hasOwn(map, key) ? map[key] : undefined)
+
+// MiniMax's codes for a request at fault (platform.minimax.io/docs/api-reference/errorcode:
+// "change your input", "check the request parameters", "check the voice_id"). The
+// same request fails the same way on every account, so it is a 400, which magpie
+// doesn't try again on another account. Codes about the account (balance, plan,
+// rate, access to a voice) stay upstream faults.
+const MINIMAX_REQUEST_FAULT_CODES = new Set([
+  1026, // input content flagged as sensitive
+  1027, // output content flagged as sensitive
+  1040, // input audio sensitive
+  1042, // invisible character ratio limit
+  1046, // prompt rejected by identity policy
+  2013, // invalid parameters
+  20132, // invalid samples or voice_id
+  2014, // empty input
+  2043, // the model does not support this voice_id
+  2048, // prompt audio too long
+  2054, // voice id not exist
+])
+
+// The MiniMax code of a failed reply: in a field of its own, or written into its
+// message as "code=2054, msg=voice id not exist".
+function minimaxCode(resp) {
+  if (!isRecord(resp)) return undefined
+  const fields = [resp.base?.code, resp.base?.status_code, resp.base_resp?.status_code, resp.status_code, resp.code, resp.error_code, resp.error?.code]
+  for (const v of fields) {
+    const n = typeof v === "number" ? v : typeof v === "string" && /^\d+$/.test(v.trim()) ? Number(v) : NaN
+    if (Number.isInteger(n) && n !== 0) return n
+  }
+  const texts = [resp.base?.message, resp.base?.user_message, resp.base_resp?.status_msg, resp.message, resp.error_message, resp.error?.message]
+  for (const t of texts) {
+    const m = typeof t === "string" ? /\bcode\s*[=:]\s*(\d{4,5})\b/i.exec(t) : null
+    if (m) return Number(m[1])
+  }
+  return undefined
+}
+
+// The status for a reply MiniMax failed: 400 for a request at fault, else `otherwise`.
+const failStatus = (resp, otherwise = 502) => (MINIMAX_REQUEST_FAULT_CODES.has(minimaxCode(resp)) ? 400 : otherwise)
 
 function gcd(a, b) {
   a = Math.abs(a)
@@ -689,7 +731,7 @@ function normalizeAudioMime(value) {
     "audio/m4a": "audio/mp4",
     "audio/mp3": "audio/mpeg",
   }
-  return aliases[base] ?? base
+  return ownValue(aliases, base) ?? base
 }
 
 function safeDownloadHeaders(dlHeaders, fallbackContentType, signIn) {
@@ -942,7 +984,7 @@ async function pollImageTask(cloudGet, queryPath, taskId, { signal, sleep, nowMs
     const status = trimStr(resp?.status).toLowerCase()
     if (status === "failed" || status === "cancelled" || status === "canceled") {
       const errMsg = trimStr(resp?.base?.message) || trimStr(resp?.error_message) || trimStr(resp?.message) || `image task ${status}`
-      throw fail(502, errMsg)
+      throw fail(failStatus(resp), errMsg)
     }
     if (status === "success" || status === "completed") {
       const urls = extractImageUrls(resp)
@@ -1106,7 +1148,7 @@ async function submitVideo(spec, fields, { cloudPost, externalFetch, signal, now
     }
     const resp = await cloudPost("/api/v1/video/minimax-v3/generate", payload, { signal, timeoutMs: SUBMIT_TIMEOUT_MS, label: "minimax_v3 submit" })
     if (resp?.base_resp?.status_code && Number(resp.base_resp.status_code) !== 0) {
-      throw fail(502, trimStr(resp.base_resp.status_msg) || `MiniMax-H3 submit error (${resp.base_resp.status_code})`)
+      throw fail(failStatus(resp), trimStr(resp.base_resp.status_msg) || `MiniMax-H3 submit error (${resp.base_resp.status_code})`)
     }
     taskId = trimStr(resp?.task_id)
   } else if (spec.backend === "seedance") {
@@ -1362,7 +1404,7 @@ async function pollCloudV2Audio(submitPath, queryPath, payload, label, { cloudPo
       return { url, duration: typeof q?.duration === "number" ? q.duration : undefined }
     }
     if (st === "failed" || st === "cancelled" || st === "canceled") {
-      throw fail(502, trimStr(q?.base?.user_message) || trimStr(q?.base?.message) || trimStr(q?.message) || `${label} ${st}`)
+      throw fail(failStatus(q), trimStr(q?.base?.user_message) || trimStr(q?.base?.message) || trimStr(q?.base_resp?.status_msg) || trimStr(q?.message) || `${label} ${st}`)
     }
     if (nowMs() >= deadline) throw fail(504, `MiniMax Design ${label} timed out`)
     await sleep(pollIntervalMs)
@@ -1400,7 +1442,7 @@ async function runSpeechSynthesis(spec, fields, { cloudPost, cloudGet, externalF
     }
     const explicitVoiceId = trimStr(extra.voice_id ?? fields.voice_id)
     const rawVoice = trimStr(fields.voice)
-    const voiceId = explicitVoiceId || (rawVoice ? (OPENAI_VOICE_MAP[rawVoice.toLowerCase()] ?? rawVoice) : DEFAULT_TTS_VOICE)
+    const voiceId = explicitVoiceId || (rawVoice ? (ownValue(OPENAI_VOICE_MAP, rawVoice.toLowerCase()) ?? rawVoice) : DEFAULT_TTS_VOICE)
     payload = {
       model: spec.modelName || spec.id,
       text: input,
@@ -1451,7 +1493,7 @@ async function runSpeechSynthesis(spec, fields, { cloudPost, cloudGet, externalF
     }
     const rawFmt = trimStr(opt("format") ?? fields.response_format).toLowerCase()
     if (rawFmt) {
-      const mapped = SEEDAUDIO_FORMATS[rawFmt]
+      const mapped = ownValue(SEEDAUDIO_FORMATS, rawFmt)
       if (!mapped) throw fail(400, `Unsupported SeedAudio format ${JSON.stringify(rawFmt)}; expected mp3, wav, pcm, or opus`)
       payload.format = mapped.format
       expectedContentType = mapped.contentType
@@ -1656,13 +1698,15 @@ export async function handleMediaFetch(
     if (!res.ok) {
       const text = await res.text().catch(() => "")
       let msg = `${site.name} ${opts.label ?? path}: HTTP ${res.status}`
+      let parsed
       try {
-        const parsed = JSON.parse(text)
+        parsed = JSON.parse(text)
         msg = trimStr(parsed?.error?.message) || trimStr(parsed?.message) || trimStr(parsed?.base?.message) || msg
       } catch {
         if (text.trim()) msg = `${msg} (${text.trim().slice(0, 200)})`
       }
-      throw fail(res.status >= 400 && res.status < 600 ? res.status : 502, msg, { signIn: res.headers.get("X-Magpie-Sign-In") || "kept" })
+      const status = failStatus(parsed, res.status >= 400 && res.status < 600 ? res.status : 502)
+      throw fail(status, msg, { signIn: res.headers.get("X-Magpie-Sign-In") || "kept" })
     }
     const parsed = await res.json().catch(() => null)
     if (!isRecord(parsed)) throw fail(502, `${site.name} ${opts.label ?? path}: invalid JSON response`)

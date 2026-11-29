@@ -2048,3 +2048,137 @@ describe("native image & video models + canonical naming", () => {
     assert.equal(sent.length, sentBeforeGuards)
   })
 })
+
+// #1725: a request MiniMax refuses for itself (an unknown voice, code 2054) is a
+// 400 that magpie doesn't try on another account, and a voice named like an
+// Object key reaches MiniMax as written.
+describe("request faults and voice names (#1725)", () => {
+  const base = "https://hub.minimaxi.com/api/v1"
+
+  async function plugin(route) {
+    const sent = []
+    const fakeFetch = async (url, init = {}) => {
+      const u = String(url)
+      const bodyObj = typeof init.body === "string" && init.body.startsWith("{") ? JSON.parse(init.body) : null
+      sent.push({ url: u, method: init.method ?? "GET", body: bodyObj })
+      const out = route(u, bodyObj)
+      if (out) return out
+      if (u === "https://cdn.example.test/speech.mp3") {
+        return new Response(Buffer.from([0x49, 0x44, 0x33, 0x04]), { status: 200, headers: { "content-type": "audio/mpeg" } })
+      }
+      return new Response("not found", { status: 404 })
+    }
+    const hooks = createPlugin(SITES["minimax-design"], {
+      fetchImpl: fakeFetch,
+      versionCode: TEST_VERSION,
+      sleepImpl: async () => {},
+      pollIntervalMs: 1,
+    })
+    const loaded = await hooks.auth.loader(async () => ({ type: "api", key: makeJwt({ exp: Math.floor(Date.now() / 1000) + 3600 }) }))
+    return { loaded, sent }
+  }
+
+  const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status })
+  const speak = (loaded, body) =>
+    loaded.fetch(`${base}/audio/speech`, { method: "POST", body: JSON.stringify({ model: "speech-2.8-hd", input: "hi", ...body }) })
+
+  // Each shape a failed TTS task may carry the code in: its own field, or the
+  // message text as the #1629 run recorded it ("code=2054, msg=voice id not exist").
+  const shapes = {
+    "base.code": { status: "failed", base: { code: 2054, message: "voice id not exist" } },
+    "base_resp.status_code": { status: "failed", base_resp: { status_code: 2054, status_msg: "voice id not exist" } },
+    "the message": { status: "failed", base: { message: "code=2054, msg=voice id not exist" } },
+  }
+  for (const [where, failed] of Object.entries(shapes)) {
+    test(`an unknown voice (2054 in ${where}) is a 400 invalid_request_error, asked once`, async () => {
+      const { loaded, sent } = await plugin((u) => {
+        if (u.endsWith("/api/v2/audio/tts")) return json({ task_id: "tts-x" })
+        if (u.endsWith("/api/v2/audio/tts/tasks/tts-x")) return json(failed)
+      })
+      const res = await speak(loaded, { voice: "no_such_voice" })
+      assert.equal(res.status, 400)
+      const body = await res.json()
+      assert.equal(body.error.type, "invalid_request_error")
+      assert.match(body.error.message, /voice id not exist/)
+      assert.equal(res.headers.get("X-Magpie-Sign-In"), "kept")
+      assert.equal(sent.filter((s) => s.url.endsWith("/api/v2/audio/tts")).length, 1)
+      assert.equal(sent.filter((s) => s.url.endsWith("/api/v2/audio/tts/tasks/tts-x")).length, 1)
+    })
+  }
+
+  test("a failed TTS task about the account or with no code stays a 502 upstream_error", async () => {
+    for (const failed of [
+      { status: "failed", base: { code: 2053, message: "insufficient credit" } },
+      { status: "failed", base: { code: 2042, message: "You don't have access to this voice_id" } },
+      { status: "failed", base: { message: "something broke" } },
+      { status: "failed" },
+    ]) {
+      const { loaded } = await plugin((u) => {
+        if (u.endsWith("/api/v2/audio/tts")) return json({ task_id: "tts-y" })
+        if (u.endsWith("/api/v2/audio/tts/tasks/tts-y")) return json(failed)
+      })
+      const res = await speak(loaded, { voice: "alloy" })
+      assert.equal(res.status, 502, JSON.stringify(failed))
+      assert.equal((await res.json()).error.type, "upstream_error")
+    }
+  })
+
+  test("the siblings: a failed image task, a MiniMax-H3 submit and an HTTP error with a request-fault code are 400", async () => {
+    const image = await plugin((u) => {
+      if (u.endsWith("/api/v2/image/minimax/generate")) return json({ task_id: "img-x" })
+      if (u.endsWith("/api/v2/image/minimax/tasks/img-x")) return json({ status: "failed", base: { code: 1026, message: "input new_sensitive" } })
+    })
+    const ri = await image.loaded.fetch(`${base}/images/generations`, { method: "POST", body: JSON.stringify({ model: "MiniMax-H3-Image", prompt: "x" }) })
+    assert.equal(ri.status, 400)
+    assert.equal((await ri.json()).error.type, "invalid_request_error")
+
+    const h3 = await plugin((u) => {
+      if (u.endsWith("/api/v1/video/minimax-v3/generate")) return json({ base_resp: { status_code: 2013, status_msg: "invalid params" } })
+    })
+    const rv = await h3.loaded.fetch(`${base}/videos`, { method: "POST", body: JSON.stringify({ model: "MiniMax-H3", prompt: "x" }) })
+    assert.equal(rv.status, 400)
+    assert.equal((await rv.json()).error.type, "invalid_request_error")
+
+    const http = await plugin((u) => {
+      if (u.endsWith("/api/v2/audio/tts")) return json({ base: { code: 2054, message: "voice id not exist" } }, 500)
+    })
+    const rh = await speak(http.loaded, { voice: "no_such_voice" })
+    assert.equal(rh.status, 400)
+    assert.equal((await rh.json()).error.type, "invalid_request_error")
+
+    // An HTTP error with an account code keeps its status.
+    const balance = await plugin((u) => {
+      if (u.endsWith("/api/v2/audio/tts")) return json({ base: { code: 1008, message: "insufficient balance" } }, 500)
+    })
+    assert.equal((await speak(balance.loaded, { voice: "alloy" })).status, 500)
+  })
+
+  test("a voice named like an Object key reaches MiniMax as written", async () => {
+    const { loaded, sent } = await plugin((u) => {
+      if (u.endsWith("/api/v2/audio/tts")) return json({ task_id: "tts-ok" })
+      if (u.endsWith("/api/v2/audio/tts/tasks/tts-ok")) return json({ status: "success", audio_url: "https://cdn.example.test/speech.mp3" })
+    })
+    for (const voice of ["constructor", "__proto__", "toString", "hasOwnProperty", "Constructor"]) {
+      const res = await speak(loaded, { voice })
+      assert.equal(res.status, 200, voice)
+      const subs = sent.filter((s) => s.url.endsWith("/api/v2/audio/tts"))
+      assert.equal(subs.at(-1).body.voice_id, voice)
+    }
+    // The map still maps.
+    await speak(loaded, { voice: "Nova" })
+    assert.equal(sent.filter((s) => s.url.endsWith("/api/v2/audio/tts")).at(-1).body.voice_id, "Lively_Girl")
+  })
+
+  test("a SeedAudio format named like an Object key is refused, not sent without a format", async () => {
+    const { loaded, sent } = await plugin(() => null)
+    for (const fmt of ["constructor", "__proto__", "toString"]) {
+      const res = await loaded.fetch(`${base}/audio/speech`, {
+        method: "POST",
+        body: JSON.stringify({ model: "seed-audio-1.0", input: "hi", response_format: fmt }),
+      })
+      assert.equal(res.status, 400, fmt)
+      assert.match((await res.json()).error.message, /Unsupported SeedAudio format/)
+    }
+    assert.equal(sent.filter((s) => s.url.includes("/seedaudio/")).length, 0)
+  })
+})
