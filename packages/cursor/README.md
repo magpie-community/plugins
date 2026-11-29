@@ -116,13 +116,32 @@ reminder Claude Code sends beside a tool result reaches the plugin as a user
 message after it) also gets a retained Run of its own while a parent Run of
 the conversation still awaits results. That Run takes no reservation and
 leaves the parent alone; only its own calls' results resume it. Retention
-waits at most 120 seconds for a result batch and 15 minutes for a Run's total
-lifetime. A continuation arriving with less than 10 minutes of that lifetime
+waits at most 5 minutes for a result batch (a build or test run of more than
+two minutes no longer cuts the Run; plugins#1402) and 15 minutes for a Run's
+total lifetime. A continuation arriving with less than 10 minutes of that lifetime
 left rebuilds from supplied history on a fresh Run before submitting results
 to the old one, since one step can be a long answer. The absolute deadline
 still applies to an active segment; it is never extended by activity. A Run
 cut by it mid-answer ends with `native Run lifetime expired: the Run timed
 out; retry your request`, words agents ask again on.
+A conversation's next user turn goes on from the checkpoint Cursor sent at
+the end of the turn before, as cursor-agent does (plugins#1402): the Run's
+state is that checkpoint and its action a UserMessageAction with the new
+words, so the earlier turns are not sent again and Cursor's prompt cache
+still holds them. The checkpoint is kept only when it holds exactly the
+finished turn: no call pending, one more turn than it went on from, every
+blob it names, the user's words as they were sent, and the answer as the
+caller was given it. It is used only by the same account, conversation
+(session and first user message), tools, request fields and model
+parameters, and only when the request is the earlier history unchanged, then
+that answer, then user messages of text alone. An edit, a compaction,
+another answer, a tool call, an image or a system message goes from the
+request's history as before. A checkpoint is used once (a fork goes from
+history), kept 30 minutes, and at most 8 per account, 32 per process and
+128 MiB in all. When Cursor refuses a Run from a checkpoint before any
+output, the same request goes again from its history, with no error shown;
+a refusal of the account (signed out, its limit, its region, Max Mode)
+fails as it would have.
 The pool holds at most 8 owners per account and 32 per process, with
 bounded history, blobs, arguments, and pending writes. When pending writes
 reach their bound (a long history asks for its blobs at once, and a slow link
@@ -138,7 +157,7 @@ stateless: 60 seconds with no message at all, or 4 minutes with only
 Cursor's heartbeats (yetone/magpie#2672, where a Run sent some thinking and
 then nothing, and the reply waited until the agent gave up after 5 minutes).
 Only time spent waiting on Cursor counts: a retained Run waiting for the
-caller's tool results is bounded by the 120 seconds above instead. These
+caller's tool results is bounded by the 5 minutes above instead. These
 errors explicitly say `stream timed out`, so clients such as Pi that classify
 streamed errors by their message can apply their bounded retry policy. A timeout
 still fails the request; it never turns an incomplete answer into a success.
@@ -215,7 +234,9 @@ unknown. Missing or ambiguous debt expires after
 conversation, dropping the oldest on overflow. These counts are never guessed
 as prior usage. Stateless Runs otherwise keep the dashboard accounting above.
 `X-Magpie-Cursor-Continuity` identifies `same-run` or `stateless`, with the fallback
-reason where available. A missing native batch count can retry stateless once
+reason where available. A Run that went on from a kept checkpoint says
+`bootstrap=checkpoint`; one that went from history after Cursor refused the
+checkpoint says `checkpoint=refused`. A missing native batch count can retry stateless once
 before any output is exposed or native result submitted; progressive output is
 kept and its later errors are surfaced. A step's declared tool batch waits 30
 seconds from Cursor's latest call, count, text or heartbeat, so one long call
