@@ -1,6 +1,6 @@
 # loomywork
 
-> **magpie 侧边页插件** · v0.0.1
+> **magpie 侧边页插件** · v0.0.9
 >
 > Loomy 每日首登积分 + 8 项新手任务一键领取。
 > **上游**：[L0NE-6/Loomy-Daily](https://github.com/L0NE-6/Loomy-Daily) —— 协议常量由脚本自动解析同步，不手抄。
@@ -163,6 +163,21 @@ GET  /onboarding/tasks            → after 快照
 
 `earned` 仍会与任务分值交叉核对；**对不上时界面会显式提示**
 「上游积分增量与任务分值不一致」—— 这是唯一能及时发现上游改算法的信号。
+
+### 判据的三个边界（v0.0.8 审计修复）
+
+判据本身很简单，但「失败」的几种形状必须如实表达，否则会静默说谎：
+
+| 场景 | 错误做法 | 本插件的做法 |
+|---|---|---|
+| 回读失败 | 把 before 快照当 after 返回 | `after: null`、`afterDone: null`，缓存保持旧观测 |
+| 上游说 alreadyCompleted | 仍算进 claimed 与 expectedPoints | 排除，与 `already_done` 判据对齐 |
+| 会话失效 break | 剩余 key 直接消失 | 进 `skipped`，`results + skipped` 项数守恒 |
+| 上层包装 withAccount | 无条件 `{ok:true}`，失败被吞 | 透传内层 `ok`，401 才能显示成「登录失效」 |
+| `opts.keys` 重复 | 同一项 POST 两次、分值重复累加 | `Set` 去重，一致性检查才成立 |
+
+`pointsConfirmed` 与 `earnedMatchesTasks` 在**三条返回路径上同名同义**，
+不再出现「成功时字段叫 A、失败时叫 B」这种契约分裂。
 
 ## 安装
 

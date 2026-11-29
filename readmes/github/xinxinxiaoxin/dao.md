@@ -73,7 +73,9 @@ The plugin preserves the selected model, reasoning effort, cache-related fields,
 
 ## Settings and storage
 
-Magpie stores the API key. dao stores settings, scheduling metadata, manually added model IDs, and the last successful model list per account under `qiandao-gateway/` in Magpie's data directory. These files contain neither conversation bodies nor API keys. Model caches are scoped to the configured Base URL. The settings page shows active requests, queued requests, cooldown, and the current host's latest 20 results.
+Magpie stores the API key. dao stores settings, scheduling metadata, manually added model IDs, and the last successful model list per account under `qiandao-gateway/` in Magpie's data directory. These files contain neither conversation bodies nor API keys. Model caches are scoped to the configured Base URL.
+
+The dashboard uses the colors and default fonts Magpie shares with plugins and follows light and dark theme changes while open. Both tabs show occupied concurrency slots against the saved limit, queued requests, shared cooldown and the upstream error rate. A dash means there are no attempts to measure yet; 0% means attempts were recorded and none failed. The connection indicator refers to the local settings service, not to QianDao's availability. **连接与状态** holds the connection settings, optional manual models and the current host's latest 20 results.
 
 The **报错记录** tab shows each failure's local date and time, original numeric status or error code, attempt number and a plain-language explanation. It has category filters and lists 20 errors per page. The page shows the retry schedule, remaining shared cooldown, and each failure's earliest retry wait or observed wait if the next attempt has been recorded. The observed wait includes queueing. Older rows without a recorded wait display **未记录**. A later success in the same request marks the earlier failure as recovered. The percentage is based on the most recent 100 recorded upstream attempts, not on conversations or final request failures. The log survives host reloads and excludes client cancellations.
 
@@ -98,7 +100,7 @@ npm pack
 Pass a release archive as the final argument to test its contents:
 
 ```sh
-node tests/magpie-host.mjs /path/to/magpie /path/to/bun dao-0.1.0-rc.12.tgz
+node tests/magpie-host.mjs /path/to/magpie /path/to/bun dao-0.1.0-rc.13.tgz
 ```
 
 For comparison with the original gateway:

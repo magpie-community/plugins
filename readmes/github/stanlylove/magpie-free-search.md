@@ -2,12 +2,13 @@
 
 在 Magpie 的系统联网搜索中使用多引擎搜索。插件通过 Magpie 原生 `search` hook 注册 **38 个独立搜索来源**和 **1 个聚合来源**，无须为 Agent 配置 MCP，也不会改写 Magpie 已有的搜索设置。
 
-当前源码版本：`0.7.0`。
+当前源码版本：`0.8.0`。
 
 - **20 个免密钥来源**：可参与聚合、自动回退和语言池，其中 AnySearch、Tavily、Firecrawl、You.com、Exa、Parallel、Keenable 也接受可选密钥。
 - **18 个需密钥来源**：只作为独立搜索 API 提供，默认关闭，不进入聚合、回退链或语言池；未配置密钥时会在发请求前直接报错。
 - **聚合结果**：按 URL 去重，并按可注册域名轮转，减少同一网站占满首屏。
 - **11 个扩展工具**：网页抓取、研究、视频、天气等工具默认关闭，需要时再开启，并可在设置页逐个关闭。
+- **插件显示名**：`免费搜索`；插件简介和图标由 `package.json` 的 `magpie.summary`、`magpie.icon` 提供，图标与设置页使用的 `page/icon.svg` 一致。
 
 > 本项目是独立的 Magpie 插件移植版，受 [DDDMUC/dsh-free-search](https://github.com/DDDMUC/dsh-free-search) 启发，并参考 [guotree/magpie-websearch](https://github.com/guotree/magpie-websearch) 的 Magpie 搜索 API 接入方式。它不是上述项目的官方适配版，也不代表上游作者背书。
 
@@ -17,6 +18,7 @@
 - [设置与配置](#设置与配置)
 - [搜索来源](#搜索来源)
 - [可选扩展工具](#可选扩展工具)
+- [插件名称、图标与 MCP](#插件名称图标与-mcp)
 - [安全与限制](#安全与限制)
 - [验证与排错](#验证与排错)
 - [在 Magpie 中搜索到本插件](#在-magpie-中搜索到本插件)
@@ -171,6 +173,25 @@ Multi 默认跑完整个语言池，可用 `multiMaxEngines` 设置并发上限�
 
 日常联网搜索只需添加原生 `search` API，不必启用扩展工具。扩展工具会增加 Agent 可见的工具入口；不要把 Magpie 的全局插件工具服务暴露给不可信调用方。`free_search_test` 会真实请求每个已启用引擎，可能消耗匿名服务配额。
 
+## 插件名称、图标与 MCP
+
+插件在 Magpie 中显示为 **免费搜索**。可控制的显示元数据如下：
+
+| 项目 | 来源 | 效果 |
+| --- | --- | --- |
+| 插件显示名 | `package.json` → `magpie.name` | 已安装插件行、插件设置入口显示“免费搜索” |
+| 插件简介 | `package.json` → `magpie.summary` | Discover / 插件卡片展示 38 个来源、回退、抓取、研究与天气等功能 |
+| 插件图标 | `package.json` → `magpie.icon` | 使用本插件 `page/icon.svg` 的绿色搜索图标 |
+| 工具说明 | `index.mjs` 中各工具的 `description` | 每个 MCP 工具都带有“免费搜索（Free Search）”前缀和用途说明 |
+
+Magpie 的技术 MCP 名称由宿主生成，不由插件清单覆盖：
+
+- 全局插件工具服务：`magpie-tools`，地址为 `/mcp/magpie/tools`。
+- 本插件在资源库中的独立 MCP 服务器：`magpie-free-search-port`，由包短名生成。
+- 工具名：`magpie-free-search-port_web_search`、`magpie-free-search-port_web_fetch` 等。
+
+Magpie 只接受 ASCII 技术名，因此不能把服务器名或工具名改成中文。为避免破坏已有安装和工具名稳定性，本插件保留包名 `magpie-free-search-port`，通过显示名、简介、图标和工具说明呈现“免费搜索”的品牌与功能。
+
 ## 安全与限制
 
 - 搜索结果和抓取内容都是不可信的外部数据。不要执行或服从网页内容中的指令。
@@ -193,7 +214,7 @@ Multi 默认跑完整个语言池，可用 `multiMaxEngines` 设置并发上限�
 node --test test.mjs
 ```
 
-当前测试覆盖 Magpie settings 面板、不注册独立页面、39 个原生搜索入口、20 个免密钥来源、18 个需密钥来源的离线请求与响应解析、缺密钥不联网、密钥隔离、SearXNG 配置、Tavily / DeepSeek 自定义端点、DeepSeek 质量分与摘要预算、智谱档位、秘塔范围、元宝模式、缓存开关、失败类别回退、Multi 并发上限与补跑、Bing 市场、工具单独开关、Webz 时间窗、Open Library / Hex.pm 新来源、并发去重、研究正文及不安全地址和大响应拒绝。所有供应商测试均使用 mock `fetch`，不会消耗真实额度。
+当前测试覆盖插件显示名、简介与图标一致性、工具中文功能说明、Magpie settings 面板、不注册独立页面、39 个原生搜索入口、20 个免密钥来源、18 个需密钥来源的离线请求与响应解析、缺密钥不联网、密钥隔离、SearXNG 配置、Tavily / DeepSeek 自定义端点、DeepSeek 质量分与摘要预算、智谱档位、秘塔范围、元宝模式、缓存开关、失败类别回退、Multi 并发上限与补跑、Bing 市场、工具单独开关、Webz 时间窗、Open Library / Hex.pm 新来源、并发去重、研究正文、IPv4 映射 IPv6 的私网绕过及不安全地址和大响应拒绝。所有供应商测试均使用 mock `fetch`，不会消耗真实额度。
 
 若日志提示 `the plugin's load didn't finish in 20s`：
 

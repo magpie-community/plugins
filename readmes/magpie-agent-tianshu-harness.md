@@ -26,7 +26,7 @@
 
 ---
 
-## 为什么做 2.5.0？
+## 为什么需要双模块桥接？
 
 天枢在 **4.1.54+** 中升级了多端数据目录结构（Windows 桌面端便携目录 `TianshuData\.rivet`、桌面端 `launcher.json` 与平台默认目录）、引入了 `provider-keys.json` 缓存层与凭据迁移机制，并增强了本地回环/私网地址访问策略。传统单文件写入插件在 4.1.54+ 下会出现**路径不匹配、模型列表被旧缓存遮蔽、本地网关探测被拦截**等问题。
 
@@ -36,12 +36,12 @@
 
 ## 核心能力一览
 
-| 能力维度 | 2.5.0 带来的体验 |
+| 能力维度 | 核心体验 |
 | :--- | :--- |
-| **全形态自动发现** | 同步覆盖 Windows 桌面便携模式 `TianshuData\.rivet`、桌面端存储设置 `launcher.json`、`RIVET_HOME` 以及平台默认目录，**只装桌面端、没装 CLI 也能自动检出**。 |
-| **保留选模型 + 按软件分渠道** | 在 Magpie **Agents** 页和 `magpie tianshu <model>` 均可直接选模型；同步进天枢时自动按订阅前缀拆分为独立 `*-magpie` 渠道，条理清晰、绝不抢占用户手配的 `magpie` 键。 |
+| **全形态自动发现** | 同步覆盖 Windows 桌面便携模式 `TianshuData\.rivet`、macOS/Linux 桌面安装包探测、桌面端存储设置 `launcher.json`、`RIVET_HOME` 以及平台默认目录，**只装桌面端、没装 CLI 也能自动检出**。 |
+| **保留选模型 + 按软件分渠道** | 在 Magpie **Agents** 页和 `magpie tianshu <model>` 均可直接选模型；同步进天枢时自动按订阅前缀拆分为独立 `*-magpie` 渠道（支持中文前缀独立哈希隔离，也支持 `MAGPIE_TIANSHU_CHANNEL_MODE=single` 合并单渠道），绝不抢占用户手配的 `magpie` 键。 |
 | **彻底解决缓存遮蔽与私网拦截** | 联动刷新 `config.json` 与 `provider-keys.json`，严格保证 `provider.name === key` 并自动为本地回环 / 局域网网关注入 `endpointNetworkPolicy`；完整收敛 4.1.54 凭据迁移，不触发死循环重写。 |
-| **完整元数据 + 原子无损回滚** | 透传上下文窗口、钳制后 `maxTokens`、视觉能力、推理档位与每百万 token 定价；支持断电恢复日志与跨进程锁重试；取消接入或停用插件时一键恢复原有默认供应商与配置。 |
+| **完整多模态元数据 + 原子无损回滚** | 透传上下文窗口、钳制后 `maxTokens`、视觉 / 视频 / 生图（`supportsVision` / `supportsVideo` / `supportsImageGen`）、推理档位与每百万 token 定价；支持断电恢复日志、跨进程锁重试与一键体检 `doctor`；取消接入或停用插件时无损恢复原有配置。 |
 
 ---
 
@@ -71,7 +71,8 @@ Magpie 聚合的多个订阅源会按模型前缀自动归类到独立渠道，�
 | :--- | :--- | :--- |
 | `provider-a/model-pro` | `provider-a-magpie` | 按首个 `/` 前的订阅前缀规范化生成 |
 | `provider-b/model-fast` | `provider-b-magpie` | 各订阅独立分组，在天枢设置页一目了然 |
-| `auto/default` / 无前缀模型 | `auto-magpie` | 统一归入自动路由分组 |
+| `中文分组/model-1` | `ch-<hash8>-magpie` | 纯非 ASCII 前缀生成稳定 ASCII 哈希渠道键，互不混淆 |
+| `auto/default` / 无前缀模型 | `auto-magpie` | 统一归入自动路由分组（设为 `MAGPIE_TIANSHU_CHANNEL_MODE=single` 时全部合并至此） |
 | 你手配的 `custom-api` / `magpie` / `preset-x: null` | **原样保留** | 绝不占用 `magpie` 键，不覆盖自有供应商、不复活已删除的预设墓碑 |
 
 ---
@@ -112,7 +113,7 @@ magpie tianshu default                 # 断开接入并无损恢复天枢原有
 | :---: | :--- | :--- |
 | **1** | 插件显式覆写 | `MAGPIE_TIANSHU_CONFIG` / `MAGPIE_TIANSHU_HOMES`（支持多路径分隔） |
 | **2** | 天枢环境变量 | `RIVET_CONFIG_PATH` / `RIVET_HOME` |
-| **3** | Windows 桌面端便携模式 | `<安装目录>\TianshuData\.rivet`（自动扫描默认目录与注册表自定义目录，排除受限 `Program Files`） |
+| **3** | 桌面端安装包自动发现 | Windows 便携 `<安装目录>\TianshuData\.rivet`（含中英文注册表扫描，排除受限 `Program Files`）；macOS `/Applications/Tianshu.app`；Linux 桌面二进制 / `.desktop` / Flatpak |
 | **4** | 桌面端存储设置 | `app.tianshu.desktop/launcher.json` 中配置的 `rivetHome` |
 | **5** | 平台默认目录 | Windows：`%LOCALAPPDATA%\.rivet` · macOS / Linux：`~/.rivet` |
 
@@ -187,10 +188,21 @@ magpie tianshu default                 # 断开接入并无损恢复天枢原有
 随包附带零密钥泄露的 `magpie-tianshu` 命令行工具，便于随时查看多端同步状态：
 
 ```bash
-magpie-tianshu status     # 只读查看检出的数据根、文件状态与当前托管渠道
-magpie-tianshu sync       # 手动立即执行一次全目标同步
-magpie-tianshu restore    # 强制移除全部托管渠道并恢复天枢原配置
+magpie-tianshu status                 # 只读查看检出的数据根、文件状态与当前托管渠道
+magpie-tianshu doctor                 # 一键体检（数据根权限、缓存漂移、网关可达性与冲突插件，零密钥输出）
+magpie-tianshu doctor --json          # 输出结构化 JSON 诊断结果（可附加 --no-network 跳过端口探测）
+magpie-tianshu sync                   # 手动立即执行一次全目标同步
+magpie-tianshu restore                # 强制移除托管渠道并恢复天枢原配置（离线清理）
+magpie-tianshu restore --disconnect   # 恢复天枢原配置并同时断开 connection.json（防止运行中的 Magpie 重新写回）
 ```
+
+### 可选环境变量策略
+
+| 环境变量 | 说明 |
+| :--- | :--- |
+| `MAGPIE_TIANSHU_HOMES` / `MAGPIE_TIANSHU_CONFIG` | 显式指定一个或多个天枢 `.rivet` 目录 / `config.json` 路径（最高优先级） |
+| `MAGPIE_TIANSHU_EXCLUDE_PREFIXES` | 逗号分隔的订阅前缀黑名单（如 `beta,lab`），排除不想同步进天枢的分组（显式选中的默认模型仍会保留） |
+| `MAGPIE_TIANSHU_CHANNEL_MODE` | 默认 `split`（按订阅自动分渠道）；设为 `single` 时将所有模型合并至单一 `auto-magpie` 渠道 |
 
 ---
 
@@ -200,6 +212,8 @@ magpie-tianshu restore    # 强制移除全部托管渠道并恢复天枢原配�
   当你在 Magpie 中没有更换选中模型、仅发生订阅模型列表增删时，桥接会尊重你在天枢内手动切换的模型（除非你所选的托管模型已从 Magpie 下线）。
 - **绿色便携版解压在非标准盘符下检测不到怎么办？**
   设置环境变量 `MAGPIE_TIANSHU_HOMES`（例如 `<自定义安装目录>\TianshuData\.rivet`）或天枢自带的 `RIVET_HOME`，插件会优先同步该路径。
+- **卸载插件或 Magpie 异常强退后如何彻底清理？**
+  推荐在卸载或停用插件前先执行一次 `magpie tianshu default` 让桥接自动无损还原；若进程被强制终止导致残留，可随时运行 `magpie-tianshu restore --disconnect` 彻底清理托管渠道并断开连接意图。
 - **能否与其他天枢 Magpie 插件同时安装？**
   不能。所有天枢插件共用 Agent ID `tianshu`，请在同一台机器上仅保留一个天枢插件。
 

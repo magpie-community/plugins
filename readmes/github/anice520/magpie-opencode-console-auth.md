@@ -37,6 +37,8 @@ The package also ships OpenCode 1.x and 2.x entry points. Standalone OpenCode us
 
 The plugin uses OpenCode's device authorization with the public `opencode-cli` client ID and sends its own User-Agent. Model discovery reads the public catalog and applies the selected workspace's model settings. An empty settings object makes no changes; explicitly disabled models stay hidden. An invalid catalog leaves Magpie's previous list in place. Inference uses the protocol declared by the model and preserves conversation IDs; a standalone model test gets its own ID.
 
+When workspace configuration temporarily fails in standalone OpenCode, the provider can filter a fresh public catalog to the model IDs allowed by the last successful configuration for the same credentials and workspace. It uses current catalog details and checks newly listed models once the configuration refresh succeeds. The provider keeps up to eight sets of model IDs in memory for the lifetime of the plugin instance. The discovery hook reports authentication failures and invalid responses as errors.
+
 ## Development
 
 ```sh
@@ -50,3 +52,5 @@ The tests mock OpenCode responses and use synthetic accounts. For upstream chang
 在 Magpie 的「插件」中添加后，从服务商页面选择浏览器登录，核对设备码并选定工作区。使用 Go 订阅选 `opencode-go-account`，使用 Console 充值余额按量付费选 `opencode-console-account`。
 
 「用量」页显示 Go 的 5 小时、每周和每月额度及重置时间，以及可读的 Console 预算。预算剩余是还能支出的预算上限。可读取时也显示工作区预付余额、Go 付费周期结束时间、已确认的续费状态和 Extra Usage 开关；月度额度重置时间与续费日期彼此独立。这些可选信息来自未公开文档的 Console 界面接口，不可用或格式不符合预期时会省略，不影响额度和预算读取。
+
+独立运行 OpenCode 时，如果工作区配置暂时读取失败，插件可按同一凭据和工作区上次成功配置允许的模型 ID，过滤最新的公共模型目录。插件仍可读取最新的模型详情，并在配置恢复后检查新增模型。每个插件实例最多在内存中缓存八组模型 ID。模型发现接口会报告认证失败和无效响应。

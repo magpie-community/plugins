@@ -79,7 +79,8 @@ vibe-acp --version
 
 桥接怎么做的：
 
-- 每个会话一个 `vibe-acp` 子进程，各自独立的临时 `VIBE_HOME` 与 `config.toml`。
+- 每个会话一个 `vibe-acp` 子进程，各自独立的临时 `VIBE_HOME` 与 `config.toml`；会话存储根则按 API key 固定（默认 `~/.magpie-mistral-pool/<keyId>/sessions`，见下一条）。
+- 前缀缓存（[#1](https://github.com/zhuangzm/magpie-mistral-pool/issues/1)）：`vibe-acp` 会把会话存储根派生出的插件路径写进系统提示词，随机路径会让每个新子进程的前缀哈希都变、prompt cache 全 miss。插件按 key 哈希固定 `save_dir`，桥的 MCP server 名同样按 key 派生，跨子进程完全一致；想换成自己的位置就填 `options.sessionsDir`，它是基目录，实际存储根按 key 派生为 `<基目录>/<keyId>/sessions`，多账号互不混用（改了它缓存前缀会换一次，属预期）。
 - Magpie 的工具通过回环 Streamable-HTTP MCP server 暴露给 ACP；工具调用以普通 OpenAI `tool_calls` 回到 Magpie，下一条 `role: tool` 消息送回同一个 ACP 会话。
 - 内置 Vibe 工具（例如 `bash`）一律拒绝，只放行 `run_typescript`、`search_tool_functions` 与会话自身的 MCP 工具。
 - 工具耗时超过 `relayAfterMs` 时，桥先回一条 `[MAGPIE_RELAY]` 提示并暴露 `magpie_await_result`，模型等待而不用重跑工具。
@@ -99,6 +100,7 @@ vibe-acp --version
 | `maxBridges` | 4 | 按 key 区分的桥实例上限，LRU 回收空闲桥 |
 | `relayAfterMs` | 45000 | 多久后转为 relay 提示 |
 | `sessionTtlMs` | 600000 | 会话空闲多久回收 |
+| `sessionsDir` | 按 key 哈希派生 | ACP 会话存储基目录，实际存储根为 `<基目录>/<keyId>/sessions`（默认 `~/.magpie-mistral-pool/<keyId>/sessions`）；它决定系统提示词里的插件路径，运行期间保持稳定 |
 | `firstOutputMs` | 720000 | 首字节预算 |
 | `idleMs` | 300000 | 流式 chunk 之间的空闲预算 |
 | `includeApiSurface` | `false` | 是否放出 `codestral` / `ministral` / `pixtral` |
@@ -166,6 +168,19 @@ vibe-acp --version
 magpie group set <group> stays=session
 ```
 
+从 v0.1.3 起，客户端取消（499）与上游瞬时错误（429、超时、限流等）不再杀掉 ACP
+子进程：被放弃的回合只回滚本地游标，重试会在同一个温热会话上续跑，不再冷启动并重放全部上下文。
+
+从 v0.1.4 起，客户端在 context 高位（90%+）触发的压缩改写也不会冷启动：桥接器识别
+"fingerprint 未变、仅历史 digest 变化"的改写，把改写后的全量历史带一段说明回放进
+同一个温热子进程，前缀缓存与进程都保持热态；超过 1 MiB 的重放会显式返回 413
+REPLAY_OVERFLOW，不再静默截断把模型留在残缺上下文里。
+
+从 v0.1.5 起，两个残留边界也收口：温热子进程自身上下文顶满（上游返回
+CONTEXT_WINDOW / -31004）时自动冷重建干净的子进程，不再在满载会话上反复重试陷入
+死循环；增量续跑路径里放不进 1 MiB 提示预算的单条超长消息同样返回 413
+REPLAY_OVERFLOW 拒收，与重放路径口径一致，不再静默截断。
+
 ## 排错
 
 | 现象 | 处理 |
@@ -175,6 +190,8 @@ magpie group set <group> stays=session
 | `MAX_SESSIONS` | 默认 4 个并发 ACP 子进程；调小 `maxSessions`，或靠 `sessionTtlMs` 让空闲会话过期 |
 | `/billing/budget` 403 | 缺少组织用量权限时的预期行为，卡片只显示套餐 |
 | 429 | 走 Magpie 自己的重试语义，插件不发明冷却 |
+| 499 / 会话中断 | 客户端主动取消或其自身超时（网关日志里多数 <200ms 撤回，上游看不到原因）；v0.1.3 起不再杀 ACP 子进程，重试在温热会话上续跑 |
+| 413 REPLAY_OVERFLOW | 客户端压缩后的历史超过 1 MiB 重放预算，或增量路径单条消息放不进 1 MiB 提示预算；在客户端侧进一步精简后重试，子进程与缓存保持热态 |
 | 超时 | 调大 `firstOutputMs` / `idleMs`；首字节前超时是 `TRANSPORT_TIMEOUT_FIRST_OUTPUT`，流卡住是 `TRANSPORT_TIMEOUT_IDLE`；也要确认代理可达 |
 | 代理没生效 | 先看日志里的 `proxy: <source> <url>`，只有 `option` / `environment` / `windows` 才算命中；只配了 PAC 的系统代理不解析，会按直连处理，不确定就直接填 `proxyUrl`。Node 下还需要装 `undici` |
 | 面板还是旧额度 | GUI 缓存，重开设置页或重启 Magpie 插件宿主 |
@@ -184,7 +201,7 @@ magpie group set <group> stays=session
 - 不伪造 User-Agent、不模拟客户端指纹、不做多 key 轮换；多账号与轮换交给 Magpie 原生能力。
 - 出站请求头走白名单清洗，只保留必要字段，不透传宿主的杂项头。
 - 只读 `billing` / `whoami`，不在本地落额度缓存。
-- ACP 子进程用临时 `VIBE_HOME`，退出即清理（Windows 走 `taskkill /T` 兜底）。
+- ACP 子进程的运行时 `VIBE_HOME` 退出即清理（Windows 走 `taskkill /T` 兜底）；会话存储根是持久的，按 key 隔离在 `~/.magpie-mistral-pool/<keyId>/sessions`，只含 CLI 自身的会话记录，不含凭证。
 
 ## 测试
 
