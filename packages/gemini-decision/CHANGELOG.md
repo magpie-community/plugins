@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.3
+
+- Fix non-base64 data URLs (`data:text/plain,hello%20world`) being dropped: they are now percent-decoded per RFC 2397 and converted to base64, so text documents in that form reach Google as text blocks instead of disappearing.
+- Add a `{ timeout: 5000 }` to the models-hook hang test, so `npm test` fails fast instead of hanging if the upstream timeout ever breaks.
+- Version alignment: 0.1.2 is what was merged in #1631 (nothing had been published to npm); this release folds in the follow-ups.
+
 ## 0.1.2
 
 - Fix the provider hook missing its `id`: magpie's plugin host only calls provider hooks whose id matches the provider, so the entire live models hook was dead code. `id: 'gemini-decision'` is now returned, and the host's `ctx.signal` is combined with the 10s timeout through `AbortSignal.any` so magpie can cancel the request.

@@ -341,7 +341,18 @@ function parseDataUrl(url) {
   const semi = meta.indexOf(';');
   const mime = semi >= 0 ? meta.slice(0, semi) : meta;
   if (!/^[-\w.]+\/[-\w.+]+$/.test(mime)) return null;
-  return { mime, data: url.slice(comma + 1) };
+  const isBase64 = meta.split(';').some((p) => p.trim().toLowerCase() === 'base64');
+  if (isBase64) return { mime, data: url.slice(comma + 1) };
+  // 非 base64 的 data URL（data:text/plain,hello%20world）按 RFC 2397 是 percent-encoded 原文；
+  // 解码后转回 base64，下游（decodeTextDocument / 内联媒体块）不用区分两种编码。
+  try {
+    const bytes = new TextEncoder().encode(decodeURIComponent(url.slice(comma + 1)));
+    let binary = '';
+    for (const b of bytes) binary += String.fromCharCode(b);
+    return { mime, data: btoa(binary) };
+  } catch {
+    return null;
+  }
 }
 
 /**

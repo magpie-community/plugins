@@ -478,7 +478,20 @@ test('models hook：正常路径带超时 signal，且与宿主 signal 组合后
   }
 })
 
-test('models hook：上游挂起 /models 时超时兜底返回静态表（删掉超时应变红）', async () => {
+test('非 base64 的 data:text/plain URL percent-decode 后转成 text 块（不再被丢弃）', () => {
+  const { body } = _internal.normalizeDecisionBody(
+    enc({
+      state: [{ type: 'input_file', input_file: { file_data: 'data:text/plain,hello%20world' } }],
+      questions: {},
+      model: 'x',
+    }),
+  )
+  const parsed = JSON.parse(typeof body === 'string' ? body : new TextDecoder().decode(body))
+  assert.equal(parsed.input[0].type, 'text')
+  assert.equal(parsed.input[0].text, 'hello world')
+})
+
+test('models hook：上游挂起 /models 时超时兜底返回静态表（删掉超时应变红）', { timeout: 5000 }, async () => {
   const mock = await startMockUpstream({ validKey: 'k', hangModels: true })
   try {
     const hooks = await plugin({}, { baseURL: mock.url, modelsTimeoutMs: 200 })
