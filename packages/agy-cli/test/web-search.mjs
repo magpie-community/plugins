@@ -35,7 +35,9 @@ function stepsOf(spawn, sessionId) {
 function searches(kit, output = OUTPUT, seen = {}) {
   kit.defaultPrompt = async (agent) => {
     const spawn = kit.acpSpawns.at(-1)
-    seen.agent = fs.readFileSync(path.join(spawn.cwd, ".agents", "agents", "magpie-web-search", "agent.md"), "utf8")
+    seen.agent = fs.readFileSync(path.join(spawn.cwd, "AGENTS.md"), "utf8")
+    seen.hooks = JSON.parse(fs.readFileSync(path.join(spawn.cwd, ".agents", "hooks.json"), "utf8"))
+    seen.agentDefinition = fs.existsSync(path.join(spawn.cwd, ".agents", "agents"))
     seen.home = spawn.env.HOME
     agent.update({ sessionUpdate: "tool_call", toolCallId: "c1", name: "search_web", args: { query: "q" }, status: "in_progress", kind: "search" })
     const dir = path.join(stepsOf(spawn, agent.sessionId), "2")
@@ -71,10 +73,14 @@ test("a search is agy's search_web, its pages read from the step output", async 
     assert.match(pages[2].text, /Plugin definitions/)
     assert.doesNotMatch(pages[0].text, /Plugin definitions/)
     // the one tool, asked for the query as it is, planned on the lightest Flash
-    assert.match(seen.agent, /^tools: \[search_web\]$/m)
-    assert.match(seen.agent, /^inheritMcp: false$/m)
+    // on agy's default agent: the instructions a rule, search_web the one tool its gate lets through
+    assert.match(seen.agent, /^Call search_web once with the user's query, as it is\. Then stop\./)
+    assert.equal(seen.agentDefinition, false)
+    assert.match(seen.hooks["magpie-tool-gate"].PreToolUse[0].hooks[0].command, /tool-gate\.mjs' 'search_web'$/)
     const spawn = kit.acpSpawns.at(-1)
-    assert.deepEqual(spawn.args.slice(0, 3), ["acp", "--agent", "magpie-web-search"])
+    assert.equal(spawn.args[0], "acp")
+    assert.ok(!spawn.args.includes("--agent"))
+    assert.ok(!spawn.args.includes("--add-dir"))
     assert.ok(!spawn.args.includes("--dangerously-skip-permissions"))
     assert.deepEqual(kit.setModels, ["gemini-3.8-flash-low"])
     const prompt = kit.acpLog.find((e) => e.method === "session/prompt")
@@ -105,6 +111,42 @@ test("a turn that searched nothing is an error, not an empty list", async () => 
     }
     await assert.rejects(kit.plugin.search.agy.execute({ query: "x" }, {}), /didn't search the web/)
   })
+})
+
+// plugins#1361: an account whose quota is used up ends the turn on agy's
+// notice without searching. Said as a plain error, magpie asked no other
+// account; with 429 it rests this one and searches with the next.
+test("a turn that ended on the account's quota notice is a 429, not \"didn't search\"", async () => {
+  await withKit(async (kit) => {
+    kit.defaultPrompt = async (agent) => {
+      await agent.text("\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h18m40s.\n")
+      return { stopReason: "end_turn" }
+    }
+    const error = await kit.plugin.search.agy.execute({ query: "x" }, {}).then(() => null, (e) => e)
+    assert.equal(error?.status, 429)
+    assert.match(error.message, /Individual quota reached/)
+    assert.equal(error.retryAfter, String(1 * 3600 + 18 * 60 + 40))
+  })
+})
+
+// The model answering the query itself, about an error, is not agy's
+// notice: only a line of its own that starts with "⚠ " and ends the reply is
+test("a turn whose answer is about signing in or quota is still \"didn't search\"", async () => {
+  for (const text of [
+    "That message means you are not logged in to the GitHub CLI. Run `gh auth login`.",
+    "A gRPC RESOURCE_EXHAUSTED error (code 429) means the server's quota was used up.",
+    "Before you start:\n⚠ Please sign in to GitHub first.\nThen run gh pr list.",
+  ]) {
+    await withKit(async (kit) => {
+      kit.defaultPrompt = async (agent) => {
+        await agent.text(text)
+        return { stopReason: "end_turn" }
+      }
+      const error = await kit.plugin.search.agy.execute({ query: "x" }, {}).then(() => null, (e) => e)
+      assert.equal(error?.status, undefined)
+      assert.match(error.message, /didn't search the web/)
+    })
+  }
 })
 
 // plugins#1675: a search_web that failed, or ran and left no source to

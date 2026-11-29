@@ -40,7 +40,13 @@ channel: Antigravity's models over ACP. The differences:
 - **Sessions**: Antigravity ACP opens a new session per request and carries the
   history as context. This plugin keeps a pool of agy processes, reuses one agy
   session for one conversation, and picks it up again with `session/resume`
-  after a restart; only when that fails does it replay the history. agy cuts
+  after a restart; only when that fails does it replay the history. A client
+  that interrupted or rewrote a step (a rejected tool call, an edited
+  history), or left out a one-off side question the idle session already
+  answered, gets no new session either: the session is resumed with
+  `session/resume` at the rows both sides still share, and only what
+  follows is sent, unless that is over 64 KiB or over half the
+  conversation, which replays as before. agy cuts
   one prompt at 128 KiB, so with agy 1.5.17 or later a longer replay (or a
   long paste) goes in over as many prompts as it takes, each but the last
   cancelled before the model answers it, up to the model's window
@@ -56,7 +62,11 @@ channel: Antigravity's models over ACP. The differences:
   session writes an `agy_bridge_session` row with `"action":"session_new"`
   and its `reason` to the plugin host's log; `park_miss` says why a
   session kept from before a restart was not taken (`none`, `expired`,
-  `work_dir`, `instructions`, `history`, ...), and `resume_failed` why
+  `work_dir`, `instructions`, `history`, `agent_mode` for one an older
+  version left on a custom agent; `rebase`, `rebase_tail` and
+  `state_busy` for a session parked at the shared rows that wasn't taken,
+  `holder_alive` when the agy that parked it didn't exit within
+  `AGY_BRIDGE_REBASE_HOLDER_WAIT_MS`, ...), and `resume_failed` why
   agy's `session/resume` failed.
 - **Tool calls**: Antigravity ACP ends the turn with the call as the reply's
   `tool_calls`. This plugin feeds the client's result back into the same agy
@@ -70,9 +80,8 @@ agy reaches `--ide-mcp-port` by running `nc 127.0.0.1 <port>`. The plugin puts
 a private `nc` first on agy's PATH, which connects that line to the plugin's own
 MCP server. The control port listens on loopback only, with a token per process.
 
-- This rests on how agy dials, not on an interface agy promises. It was checked
-  on 1.4.12 and 1.5.0. On an agy older than 1.4.12 the plugin refuses the session
-  and says to update.
+- The tool bridge relies on how agy invokes `nc`. The plugin requires agy
+  1.5.19 or later and asks you to update if the handshake reports an older version.
 - The private `nc` applies only to the agy processes the plugin starts, but for
   those it stands in for every `nc` agy runs.
 - Every client tool is listed with `_meta: {"antigravity/alwaysLoad": true}`.
@@ -124,27 +133,33 @@ MCP server. The control port listens on loopback only, with a token per process.
   runs in, so a resumed session runs in its own temporary folder again and its
   cache still hits. The state file stores session IDs, hashes and that folder,
   never message text.
-- **Isolation**: your global MCP configuration is never read. Every agy process
-  runs with a temporary agent, and every permission request agy raises for its
-  own tools (shell, file edits, browser) is refused. A request for one of the
-  client's tools on the bridge's `ide-tools` server is allowed once, since that
-  tool runs in the client under the client's own permissions. Real actions
-  happen on the client side. Set `AGY_BRIDGE_ALLOW_AGY_TOOLS=1` to instead start
-  agy with `--dangerously-skip-permissions` and let its own tools through.
+- **Isolation**: the bridge starts agy's default agent in a temporary workspace
+  with no `--add-dir` and keeps global MCP configuration out of the session.
+  agy's built-in tools remain visible to the model. The workspace hook allows
+  client `ide-tools` calls and, for audio or video, agy's `read_file` or
+  `view_file`. The bridge still checks permissions. Client tools run in the
+  client under its own permissions. Set `AGY_BRIDGE_ALLOW_AGY_TOOLS=1` to start
+  the bridge session with `--dangerously-skip-permissions` and let agy's own
+  tools through.
 - **Assistant prefill**: requests that end with a text-only assistant message
   (SillyTavern presets, "continue"/"impersonate", bot frameworks) are served
   instead of rejected; the session ledger stays aligned across turns. See
   "Assistant prefill" below.
 - **Web search**: the plugin gives Magpie's web search `agy-cli:agy`
-  (`magpie search add agy-cli`), through agy's own `search_web`: it opens an
-  agy session whose one tool is `search_web`, asks it for the query, reads the
-  summary and sources from the step output agy keeps, and cancels the turn, so
-  the model writes no answer. agy runs the search on Google's side; the plugin
+  (`magpie search add agy-cli`), through agy's own `search_web`. It opens a
+  default-agent session whose workspace hook allows only `search_web`, asks
+  it to run the query, reads the summary and sources from the step output
+  agy keeps, and cancels the turn, so the model writes no answer. agy runs the search on Google's side; the plugin
   never calls Google itself. Each result's title is its source's domain, its
   link is Google's redirect (as agy gives it), and its text is what the summary
   says citing that source. A search as an account uses that account's agy
   sign-in. When `search_web` failed, never ran, or ran and left no source to
-  read, the search is an error that says which (since 0.1.160).
+  read, the search is an error that says which (since 0.1.160). When agy ends the
+  turn on its own notice instead of searching, the error carries the notice's
+  status: 429 for used-up quota or AI credits (with agy's reset time, when it
+  gives one, as `retryAfter`), 401 for signed out, 403 for a disabled,
+  unverified or refused account, 503 for busy. On 401, 403 and 429 magpie rests
+  this account for search and asks the next one (since 0.1.170).
 - **Usage visibility**: Magpie shows the agy subscription usage windows. Each
   model's window (its pool's most used one) is what Magpie's routing weighs the
   account by for that model, so a routing group puts it by what it has left,
@@ -182,15 +197,12 @@ turn); the models a client gets remain agy's decision.
   (`$XDG_DATA_HOME/magpie-agy-cli/agy`, else `~/.local/share/magpie-agy-cli/agy`;
   `%LOCALAPPDATA%\magpie-agy-cli\agy.exe` on Windows). In the container that
   folder is on the /config volume, so it survives a restart. An agy you
-  installed yourself comes first. Signing in from Magpie
-  needs agy 1.5.0 or later (`agy acp --login`); with an older one, run `agy` in
-  a terminal once to sign in. Text and tool calls have been verified on 1.4.12
-  and 1.5.0; image input needs 1.5.0.
+  installed yourself comes first.
 - A Magpie build with OpenCode-style provider plugin support. Usage reporting was
   verified on Magpie 0.1.1599.
-- agy older than 1.4.12 is refused for sessions (see "Tool bridge"), and older
-  than 1.1.11 for usage queries too, because those builds can treat `/usage` as
-  an ordinary model prompt.
+- Default-agent sessions and usage queries require agy 1.5.19 or later. When
+  the plugin detects an older version, it asks you to update and stops during
+  session initialization or the `/usage` version check.
 - **Auto-update**: the agy processes the plugin starts get
   `AGY_CLI_DISABLE_AUTO_UPDATE=true` by default, so the processes in the pool
   don't update one binary under each other. agy runs you start yourself are not
@@ -363,19 +375,27 @@ account", which keeps its sign-in in a file.
 
 ## Environment variables
 
+The plugin gets these from magpie's own process, so set them before magpie starts, and restart magpie after changing one:
+
+- `magpie serve` from a shell: `export AGY_BRIDGE_PRECHECK_CANCEL=0` before starting it; with Docker, `-e AGY_BRIDGE_PRECHECK_CANCEL=0`.
+- The Magpie app on macOS (opened from Finder, the Dock or at login): run `launchctl setenv AGY_BRIDGE_PRECHECK_CANCEL 0`, then quit the app and open it again. An `export` in `~/.zshrc` doesn't reach the app, and `launchctl setenv` is gone after a restart of the Mac, so set it again then.
+- Windows: set it as a user environment variable (System Properties › Environment Variables, or `setx AGY_BRIDGE_PRECHECK_CANCEL 0`), then quit magpie from the tray and open it again.
+- The service `magpie daemon install` writes doesn't carry them yet. The only way today is to edit its file by hand: on macOS, `EnvironmentVariables` in `~/Library/LaunchAgents/com.yetone.magpie.serve.plist`; on Linux, a line `Environment="AGY_BRIDGE_PRECHECK_CANCEL=0"` in `~/.config/systemd/user/magpie.service`, then `systemctl --user daemon-reload`; then `magpie daemon restart`. Running `magpie daemon install` again writes the file anew, and the edit is lost.
+
 | Name | Default value | What it does |
 |---|---|---|
 | `AGY_PATH` | PATH lookup | Path to the agy executable |
 | `AGY_BRIDGE_MAX_PROCS` | 16 | Maximum number of agy processes in the pool |
 | `AGY_BRIDGE_THINKING` | on | Set to `0` to stop forwarding thought summaries |
 | `AGY_BRIDGE_EFFORT` | unset | Force a thinking level: `minimal`, `low`, `medium`, `high`, `xhigh` or `max` |
-| `AGY_BRIDGE_MINIMAL_AGENT` | off | **⚠️ Ban risk, not recommended.** Set to `1` to drop agy's own prompt components, so requests upstream no longer look like the official agy client's; a user reported their account banned within hours of turning it on. See "Minimal agent" below |
+| `AGY_BRIDGE_MINIMAL_AGENT` | off | No longer has an effect: every agy session runs on agy's default agent, which has no switch to drop agy's own prompt components. Setting it logs a note once. See "Minimal agent" below |
 | `AGY_BRIDGE_TELEMETRY` | off (agy reports nothing) | The bridge starts agy with `--disable-telemetry` when agy's `acp --help` lists it; set to `1` to keep agy's own reporting |
 | `AGY_BRIDGE_ALLOW_AGY_TOOLS` | off | Set to `1` to start every `agy acp` with `--dangerously-skip-permissions`, so agy's own tools (shell, file edits, browser) auto-approve instead of the bridge refusing each `session/request_permission`. Client `ide-tools` still run under the client's own permissions. agy's tools run on the computer magpie runs on, with your user's rights, for every request that reaches this provider: a client on another machine, or anyone holding a gateway key, can run commands there. Leave off unless only you use it |
 | `AGY_BRIDGE_SYSTEM_APPEND` | off | Set to `1` to append the client's system prompt to agy's own instead of putting it in the first prompt; see below |
 | `AGY_BRIDGE_IDLE_MS` | 600000 | How long a process may sit idle before it is reclaimed; the session can still resume |
 | `AGY_BRIDGE_SPARE` | on | Keeps one spare agy per account, started but with no session and no request sent, so a new conversation skips agy's start; set to `0` to turn it off |
 | `AGY_BRIDGE_STATELESS_REUSE` | on | A request that is not streamed, has no tools and only one message (describing an image, writing a title) opens its session in an idle agy that answered one such request, skipping the seconds agy's first session takes; that earlier conversation replays its history if it goes on. The same tool-less opening sent again, streamed or not, opens a new session in its own idle agy. Set to `0` to turn it off |
+| `AGY_BRIDGE_PRECHECK_CANCEL` | on | Set to `0` to keep the turn running when a rate-limited safety pre-check falls back to the second review |
 | `AGY_BRIDGE_RESUME_TTL_MS` | 21600000 | How long a reclaimed session stays resumable (6 hours) |
 | `AGY_BRIDGE_STATE_FILE` | `$XDG_STATE_HOME/magpie-agy-bridge/sessions.json` | Where resumable session records are kept |
 | `AGY_BRIDGE_IDE_CALL_DEADLINE_MS` | 150000 | After this long, a still-running client tool gets a "still running" reply |
@@ -383,8 +403,11 @@ account", which keeps its sign-in in a file.
 | `AGY_BRIDGE_DETACHED_EVICT_MS` | 30000 | How long a suspended tool turn whose client disconnected may keep its pool slot |
 | `AGY_BRIDGE_MAX_PROMPT_BYTES` | 114688 (112 KiB) | Byte budget for one prompt (agy cuts a prompt at 128 KiB) |
 | `AGY_BRIDGE_MAX_REPLAY_BYTES` | the model's window less its output and 32K tokens, at 2 bytes a token (384 KiB for a model the plugin doesn't know) | Byte budget for history replayed into a new session, over as many prompts as it takes (agy 1.5.17+); history past it is left out and the model is told |
+| `AGY_BRIDGE_REBASE_HOLDER_WAIT_MS` | 6000 | How long a request waits for the agy that parked a session at the shared rows to exit before resuming it; past it, the conversation replays into a new session |
 | `AGY_BRIDGE_STRICT_REPLAY` | off | Set to `1` to refuse a new session whose replay would leave out or cut any of the conversation: the request gets a 400 "prompt is too long" (`context_length_exceeded`, not retried) and nothing goes to agy, so the client can compact instead of the model answering from part of the history |
 | `AGY_BRIDGE_SEED_REPLAY` | on | Set to `0` to send a replay as one prompt of `AGY_BRIDGE_MAX_PROMPT_BYTES`, as before 0.1.139 |
+| `AGY_BRIDGE_AGENT_SUMMARY` | `full` | `short-notes` answers Claude Code's sub-agent progress label (AgentSummary) from short notes in a one-shot agy with no tools: the task, each step's tool and main argument, never a tool's output, at most 2 KiB. Claude Code's own short form (`<task>…`) goes to the same helper as written. The worker's session is not touched, and usage is recorded as usual. Only for requests from Claude Code (and Claude Desktop) |
+| `AGY_BRIDGE_AGENT_SUMMARY_TIMEOUT_MS` | 90000 | How long that one-shot agy may take |
 | `AGY_BRIDGE_USAGE_TIMEOUT_MS` | 45000 | Time agy gets for its own usage read, capped at 120000 |
 | `AGY_BRIDGE_STORED_SIGNIN` | unset | `skip` stops the plugin from reading agy's stored sign-in |
 | `AGY_BRIDGE_MCP_TRACE` | unset | Writes MCP channel traffic to the given file; for debugging only |
@@ -392,16 +415,21 @@ account", which keeps its sign-in in a file.
 | `AGY_BRIDGE_PREFILL` | on | Set to `0` to restore the stock 400 reject for assistant prefill tails; see "Assistant prefill" |
 | `AGY_BRIDGE_PREFILL_CARRIER_NOTE` | English system note | The note line rendered before a prefill fragment (sent to the model) |
 
-## Minimal agent (`AGY_BRIDGE_MINIMAL_AGENT=1`)
+## Minimal agent (`AGY_BRIDGE_MINIMAL_AGENT=1`, no longer has an effect)
 
-> **⚠️ Ban risk, not recommended.** With it on, requests go upstream without
-> agy's own system prompt, so they no longer look like the official agy
-> client's, and the point of this plugin is that requests are sent by the
-> official client and look like it. A user reported their account was banned
-> within hours of turning it on. That is one report, not proof of cause, but
-> treat the risk as real. While it is on, the plugin prints the same warning to its
-> log, once a process. If you turned it on, unset it to go back to the
-> default.
+> From agy 1.5.17 a session of a custom agent (`--agent`) costs about four
+> times the quota (google-antigravity/antigravity-cli#1890), so every agy
+> session the plugin opens runs on agy's default agent: the bridge's
+> instructions go in the session folder's `AGENTS.md`, and a PreToolUse hook
+> in `.agents/hooks.json` enforces that workspace's tool allowlist. When
+> agy stays on its own `~/.gemini` (no keyring, so its sign-in is a file
+> there, or `AGY_BRIDGE_GEMINI_DIR=default`), the default agent also reads
+> `~/.gemini/GEMINI.md` and `~/.gemini/config/GEMINI.md` (where magpie's
+> Library writes agy's instructions), which the custom agent did not. The
+> plugin's own agy folder, the default, has neither. The
+> default agent has no switch like `excludeDefaultComponents`, so this
+> variable no longer has an effect; setting it logs a note once a process.
+> Unset it.
 
 By default agy runs every request with its own system prompt, and the
 client's system prompt goes as `<external_system_instructions>` at the start
@@ -457,14 +485,6 @@ model reads as the same word; a tool call that copies it goes to the client
 without it. Paths, URLs, `/learn.`, `/Learn`, `` `/learn` `` and
 `/skill:learn` aren't commands to agy and go as written.
 
-Set to `1`, the temporary agent carries `excludeDefaultComponents: true`. The
-request that goes upstream then has none of agy's own system prompt, only
-the plugin's one-line tool note and the client's system prompt (sent in one
-of the two ways above). The original author measured about 8,400 input
-tokens per model call with agy's prompt and about 500 without. The cost is
-that upstream no longer sees agy's own request shape, a ban risk (see the
-top of this section), which is why it is off and not recommended.
-
 ## Troubleshooting
 
 - **agy cannot be found**: click Sign in in Magpie to have it installed (Magpie
@@ -483,7 +503,7 @@ top of this section), which is why it is off and not recommended.
 - **HTTP 503**: the pool is full. Raise `AGY_BRIDGE_MAX_PROCS` and the Providers
   page Concurrency, or reduce the number of simultaneous sessions.
 - **Usage shows "Limits not available" or a version error**: that window has no
-  measurable data. For a version error, upgrade agy to 1.1.11 or later.
+  measurable data. For a version error, upgrade agy to 1.5.19 or later.
 - **Image requests return HTTP 400**: the running agy does not advertise image
   support (1.5.0 or later is needed). Only inline base64 is accepted; image URLs
   are rejected.
@@ -527,6 +547,27 @@ top of this section), which is why it is off and not recommended.
   same 503) ends the turn as `overloaded_error` (HTTP 503 without
   streaming), so the account is not rested and magpie tries again or
   elsewhere. Found by ifccod, and ported from their patch.
+  An ending starting "⚠ UNAUTHENTICATED (code 401)" or
+  "⚠ Authentication expired. Please log back in." (often seen when a
+  long-lived `agy acp` process still holds a stale in-memory token across
+  an hourly OAuth refresh) automatically drops the process and retries once on
+  a fresh process to load current credentials when nothing has been emitted
+  yet; if that retry still fails or output already started, it drops the
+  process and ends the turn as `authentication_error` (status 401, HTTP 401
+  without streaming) instead of passing the banner through as reply text.
+- **Safety pre-check rate limit.** The plugin cancels the turn only when agy
+  logs that the initial check itself was rate limited (429) and is falling back
+  to the second review. It returns `rate_limit_error` (HTTP 429 without streaming)
+  with the reset time from the pre-check log, when available. An agy quota notice
+  from the same turn takes priority if its reset time is already present or
+  arrives in the next chunk.
+  Other pre-check failures are only counted. For turns with monitor activity,
+  the log counts both checks and both kinds of fallback by account and session.
+  If you have one agy account, requests go to another available provider while
+  the account rests. With no other provider, requests fail until it is available again.
+  If you have a single account, set `AGY_BRIDGE_PRECHECK_CANCEL=0` to keep the turn
+  running, but agy will fall back to the larger model for the second review at
+  every step while the pre-check is rate limited, using up quota faster.
 - **A reply with only thinking, no text and no tool call** (billion-context's
   "the turn degenerated again after the continuation nudge"): when one of the
   model's replies comes back empty, agy writes "⚠ Model produced invalid

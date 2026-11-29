@@ -1257,6 +1257,11 @@ const SAMPLE_MODELS_CONFIG = {
     { id: "kling-avatar", model_name: "kling-avatar", name: "Kling Avatar", backend: "kling_avatar", params: { mode: { default: "std", options: ["std", "pro"] } } },
     { id: "veo-3.1-generate-001", model_name: "veo-3.1-generate-001", name: "Veo3.1", backend: "veo3", params: { duration: { default: "8", options: ["8"] }, resolution: { default: "720p", options: ["720p", "1080p"] }, aspect_ratio: { default: "16:9", options: ["16:9", "9:16"] } } },
   ],
+  audioModels: [
+    { id: "speech-2.8-hd", model_name: "speech-2.8-hd", name: "Speech-2.8-HD", backend: "minimax_tts" },
+    { id: "seed-audio-1.0", model_name: "seed-audio-1.0", name: "Seed Audio 1.0", backend: "seedaudio" },
+    { id: "music-3.0", model_name: "music-3.0", name: "Music-3.0", backend: "minimax_music" },
+  ],
 }
 
 describe("native image & video models + canonical naming", () => {
@@ -1289,9 +1294,15 @@ describe("native image & video models + canonical naming", () => {
 
     // MiniMax-H3-Image defaults to 2K (not 4K) so callers omitting size don't burn 4K credits
     assert.equal(byId["MiniMax-H3-Image"].defaultResolution, "2K")
-    // Hidden and unsupported backends are omitted
+    // Hidden and unsupported backends (including music backends without native gateway route) are omitted
     assert.equal(byId["hidden-img"], undefined)
     assert.equal(byId["unsupported-img"], undefined)
+    assert.equal(byId["music-3.0"], undefined)
+    // Supported TTS audio models are discovered with kind="audio"
+    assert.equal(byId["speech-2.8-hd"].kind, "audio")
+    assert.equal(byId["speech-2.8-hd"].backend, "minimax_tts")
+    assert.equal(byId["seed-audio-1.0"].kind, "audio")
+    assert.equal(byId["seed-audio-1.0"].backend, "seedaudio")
   })
 
   test("provider.models merges live chat models with live image & video models using magpie native capabilities", async () => {
@@ -1336,6 +1347,16 @@ describe("native image & video models + canonical naming", () => {
     assert.equal(models["seedance-2.5"].capabilities.output.video, true)
     assert.equal(models["MiniMax-H3"].capabilities.output.video, true)
     assert.equal(models["veo-3.1"].capabilities.output.video, true)
+    // TTS audio models declare output.audio=true, output.text=false so pluginTalks keeps them out of chat pickers
+    assert.equal(models["speech-2.8-hd"].capabilities.output.audio, true)
+    assert.equal(models["speech-2.8-hd"].capabilities.output.text, false)
+    assert.equal(models["seed-audio-1.0"].capabilities.output.audio, true)
+    assert.equal(models["seed-audio-1.0"].capabilities.input.audio, true)
+    // Transcription model stays present in live provider.models (even when /api/v1/models/config omits ASR) and keeps output.text=false
+    assert.deepEqual(cfg.provider["minimax-design"].models["minimax-asr"].modalities, { input: ["audio"], output: [] })
+    assert.equal(models["minimax-asr"].capabilities.input.audio, true)
+    assert.equal(models["minimax-asr"].capabilities.output.text, false)
+    assert.equal(models["minimax-asr"].capabilities.output.audio, false)
   })
 
   test("POST /images/generations and /images/edits route all 5 image backends, upload multipart refs, refuse mask/local paths, and isolate CDN headers", async () => {
@@ -1519,7 +1540,10 @@ describe("native image & video models + canonical naming", () => {
       }
       if (u.startsWith("https://cdn.example.test/") && u.endsWith(".mp4")) {
         assert.equal(h.get("token"), null)
-        return new Response(mp4Bytes, { status: 200, headers: { "content-type": "video/mp4" } })
+        return new Response(mp4Bytes, {
+          status: 200,
+          headers: { "content-type": "video/mp4", "set-cookie": "cdn=video1", "x-cdn-secret": "leak" },
+        })
       }
       return new Response("not found", { status: 404 })
     }
@@ -1556,6 +1580,8 @@ describe("native image & video models + canonical naming", () => {
     const h3Content = await loaded.fetch(`${base}/videos/${encodeURIComponent(h3Job.id)}/content`, { method: "GET" })
     assert.equal(h3Content.status, 200)
     assert.equal(h3Content.headers.get("content-type"), "video/mp4")
+    assert.equal(h3Content.headers.get("set-cookie"), null)
+    assert.equal(h3Content.headers.get("x-cdn-secret"), null)
     assert.deepEqual(Buffer.from(await h3Content.arrayBuffer()), mp4Bytes)
 
     // 2. Seedance 2.5 (canonical seedance-2.5 -> model: seedance2.5)
@@ -1711,5 +1737,448 @@ describe("native image & video models + canonical naming", () => {
     })
     assert.equal(resB.status, 400)
     assert.equal(sent.length, sentBeforeB)
+  })
+
+  test("POST /audio/speech routes speech-2.8-hd and seed-audio-1.0, validates params/refs, and isolates CDN headers", async () => {
+    const validJwt = makeJwt({ exp: Math.floor(Date.now() / 1000) + 3600 })
+    const mp3Bytes = Buffer.from([0x49, 0x44, 0x33, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xfb])
+    const oggBytes = Buffer.from([0x4f, 0x67, 0x67, 0x53, 0x00, 0x02, 0x00, 0x00])
+    const sent = []
+    let ttsPolls = 0
+
+    const fakeFetch = async (url, init = {}) => {
+      const u = String(url)
+      const h = new Headers(init.headers)
+      const bodyObj = typeof init.body === "string" && init.body.startsWith("{") ? JSON.parse(init.body) : null
+      sent.push({ url: u, method: init.method ?? "GET", token: h.get("token"), body: bodyObj })
+
+      if (u.endsWith("/api/v1/files/upload")) {
+        return new Response(JSON.stringify({ url: "https://cdn.example.test/ref-voice.mp3" }), { status: 200 })
+      }
+      if (u.endsWith("/api/v2/audio/tts")) return new Response(JSON.stringify({ task_id: "tts-1" }), { status: 200 })
+      if (u.endsWith("/api/v2/audio/tts/tasks/tts-1")) {
+        ttsPolls++
+        if (ttsPolls === 1) return new Response(JSON.stringify({ status: "processing" }), { status: 200 })
+        return new Response(JSON.stringify({ status: "success", audio_url: "https://cdn.example.test/speech.mp3", duration: 2.4 }), { status: 200 })
+      }
+      if (u.endsWith("/api/v2/audio/seedaudio/tts")) return new Response(JSON.stringify({ task_id: "seed-1" }), { status: 200 })
+      if (u.endsWith("/api/v2/audio/seedaudio/tts/tasks/seed-1")) {
+        return new Response(JSON.stringify({ status: "success", audio_url: "https://cdn.example.test/seed.ogg", duration: 3.1 }), { status: 200 })
+      }
+      if (u === "https://cdn.example.test/speech.mp3") {
+        assert.equal(h.get("token"), null)
+        return new Response(mp3Bytes, {
+          status: 200,
+          headers: {
+            "content-type": "audio/mpeg",
+            "set-cookie": "cdn=1; Path=/",
+            "x-cdn-internal": "should-strip",
+          },
+        })
+      }
+      if (u === "https://cdn.example.test/seed.ogg") {
+        assert.equal(h.get("token"), null)
+        return new Response(oggBytes, {
+          status: 200,
+          headers: { "content-type": "application/octet-stream", "set-cookie": "cdn=2" },
+        })
+      }
+      return new Response("not found", { status: 404 })
+    }
+
+    const hooks = createPlugin(SITES["minimax-design"], {
+      fetchImpl: fakeFetch,
+      versionCode: TEST_VERSION,
+      sleepImpl: async () => {},
+      pollIntervalMs: 1,
+    })
+    const loaded = await hooks.auth.loader(async () => ({ type: "api", key: validJwt }))
+    const base = "https://hub.minimaxi.com/api/v1"
+
+    // 1. MiniMax speech-2.8-hd with voice, speed, emotion, vol, pitch (rounded), pronunciation_dict; strips CDN set-cookie/internal headers
+    const r1 = await loaded.fetch(`${base}/audio/speech`, {
+      method: "POST",
+      body: JSON.stringify({
+        model: "minimax-design/speech-2.8-hd",
+        input: "Hello MiniMax",
+        voice: "Calm_Woman",
+        response_format: "mp3",
+        speed: 1.2,
+        emotion: "happy",
+        vol: 1.1,
+        pitch: 2.4,
+        pronunciation_dict: { tone: ["MiniMax/mi3 ni3"] },
+      }),
+    })
+    assert.equal(r1.status, 200)
+    assert.equal(r1.headers.get("content-type"), "audio/mpeg")
+    assert.equal(r1.headers.get("set-cookie"), null)
+    assert.equal(r1.headers.get("x-cdn-internal"), null)
+    assert.equal(r1.headers.get("X-Magpie-Sign-In"), "kept")
+    assert.deepEqual(Buffer.from(await r1.arrayBuffer()), mp3Bytes)
+    const ttsSub = sent.find((s) => s.url.endsWith("/api/v2/audio/tts"))
+    assert.deepEqual(ttsSub.body, {
+      model: "speech-2.8-hd",
+      text: "Hello MiniMax",
+      voice_id: "Calm_Woman",
+      speed: 1.2,
+      language_boost: "auto",
+      subtitle_enable: false,
+      emotion: "happy",
+      vol: 1.1,
+      pitch: 2,
+      pronunciation_dict: { tone: ["MiniMax/mi3 ni3"] },
+    })
+
+    // 1b. OpenAI voice names map to MiniMax system voices, and Request object input decodes ArrayBuffer JSON body cleanly
+    const rReq = await loaded.fetch(
+      new Request(`${base}/audio/speech`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: "speech-2.8-hd", input: "Via Request", voice: "nova" }),
+      }),
+    )
+    assert.equal(rReq.status, 200)
+    const ttsSubs = sent.filter((s) => s.url.endsWith("/api/v2/audio/tts"))
+    assert.equal(ttsSubs[ttsSubs.length - 1].body.voice_id, "Lively_Girl")
+    assert.equal(ttsSubs[ttsSubs.length - 1].body.text, "Via Request")
+
+    await loaded.fetch(`${base}/audio/speech`, {
+      method: "POST",
+      body: JSON.stringify({ model: "speech-2.8-hd", input: "Deep", voice: "onyx" }),
+    })
+    const ttsSubs2 = sent.filter((s) => s.url.endsWith("/api/v2/audio/tts"))
+    assert.equal(ttsSubs2[ttsSubs2.length - 1].body.voice_id, "Deep_Voice_Man")
+
+    // 2. SeedAudio 1.0 with instructions, speed/volume multipliers, opus format -> 48000Hz + audio reference upload
+    const r2 = await loaded.fetch(`${base}/audio/speech`, {
+      method: "POST",
+      body: JSON.stringify({
+        model: "seed-audio-1.0",
+        input: "Good evening.",
+        instructions: "Warm radio host voice",
+        speed: 1.25,
+        response_format: "opus",
+        extra: { volume: 0.8, pitch: -2, audio_urls: [`data:audio/mpeg;base64,${mp3Bytes.toString("base64")}`] },
+      }),
+    })
+    assert.equal(r2.status, 200)
+    assert.equal(r2.headers.get("content-type"), "audio/ogg")
+    assert.equal(r2.headers.get("set-cookie"), null)
+    assert.deepEqual(Buffer.from(await r2.arrayBuffer()), oggBytes)
+    const seedSub = sent.find((s) => s.url.endsWith("/api/v2/audio/seedaudio/tts"))
+    assert.deepEqual(seedSub.body, {
+      model: "seed-audio-1.0",
+      text_prompt: "Warm radio host voice\nGood evening.",
+      speech_rate: 25,
+      loudness_rate: -20,
+      pitch_rate: -2,
+      format: "ogg_opus",
+      sample_rate: 48000,
+      references: [{ audio_url: "https://cdn.example.test/ref-voice.mp3" }],
+    })
+
+    // 3. Validation guards: empty input, non-mp3 format on speech-2.8-hd, out-of-range speed/pitch/vol, unsupported SeedAudio format/sample_rate, mixed refs -> 400 with no upstream calls
+    const sentBeforeBad = sent.length
+    assert.equal((await loaded.fetch(`${base}/audio/speech`, { method: "POST", body: JSON.stringify({ model: "speech-2.8-hd", input: "   " }) })).status, 400)
+    assert.equal((await loaded.fetch(`${base}/audio/speech`, { method: "POST", body: JSON.stringify({ model: "speech-2.8-hd", input: "hi", response_format: "wav" }) })).status, 400)
+    assert.equal((await loaded.fetch(`${base}/audio/speech`, { method: "POST", body: JSON.stringify({ model: "speech-2.8-hd", input: "hi", response_format: "opus" }) })).status, 400)
+    assert.equal((await loaded.fetch(`${base}/audio/speech`, { method: "POST", body: JSON.stringify({ model: "speech-2.8-hd", input: "hi", speed: 4 }) })).status, 400)
+    assert.equal((await loaded.fetch(`${base}/audio/speech`, { method: "POST", body: JSON.stringify({ model: "speech-2.8-hd", input: "hi", speed: 0.25 }) })).status, 400)
+    assert.equal((await loaded.fetch(`${base}/audio/speech`, { method: "POST", body: JSON.stringify({ model: "speech-2.8-hd", input: "hi", pitch: 15 }) })).status, 400)
+    assert.equal((await loaded.fetch(`${base}/audio/speech`, { method: "POST", body: JSON.stringify({ model: "speech-2.8-hd", input: "hi", vol: 0 }) })).status, 400)
+    assert.equal((await loaded.fetch(`${base}/audio/speech`, { method: "POST", body: JSON.stringify({ model: "speech-2.8-hd", input: "hi", vol: 11 }) })).status, 400)
+    assert.equal((await loaded.fetch(`${base}/audio/speech`, { method: "POST", body: JSON.stringify({ model: "seed-audio-1.0", input: "hi", response_format: "flac" }) })).status, 400)
+    assert.equal((await loaded.fetch(`${base}/audio/speech`, { method: "POST", body: JSON.stringify({ model: "seed-audio-1.0", input: "hi", response_format: "opus", sample_rate: 24000 }) })).status, 400)
+    assert.equal(
+      (
+        await loaded.fetch(`${base}/audio/speech`, {
+          method: "POST",
+          body: JSON.stringify({
+            model: "seed-audio-1.0",
+            input: "hi",
+            audio_urls: ["https://cdn.example.test/a.mp3"],
+            image_urls: ["https://cdn.example.test/b.png"],
+          }),
+        })
+      ).status,
+      400,
+    )
+    assert.equal((await loaded.fetch(`${base}/audio/speech`, { method: "POST", body: JSON.stringify({ model: "unknown-tts", input: "hi" }) })).status, 400)
+    assert.equal(sent.length, sentBeforeBad)
+  })
+
+  test("POST /audio/transcriptions uploads audio (including raw multipart webm/flac/mp4 under Bun), supports all formats, enforces 413, and rejects unsafe URLs", async () => {
+    const validJwt = makeJwt({ exp: Math.floor(Date.now() / 1000) + 3600 })
+    const mp3Bytes = Buffer.from([0x49, 0x44, 0x33, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xfb])
+    const webmBytes = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x00, 0x00, 0x00])
+    const flacBytes = Buffer.from([0x66, 0x4c, 0x61, 0x43, 0x00, 0x00, 0x00, 0x22])
+    const mp4Bytes = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32])
+    const wavBytes = Buffer.from([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45])
+    const oggBytes = Buffer.from([0x4f, 0x67, 0x67, 0x53, 0x00, 0x02, 0x00, 0x00])
+    const aacBytes = Buffer.from([0xff, 0xf1, 0x50, 0x80, 0x00, 0x1f, 0xfc])
+    const sent = []
+    const uploadedMimes = []
+
+    const fakeFetch = async (url, init = {}) => {
+      const u = String(url)
+      const bodyObj = typeof init.body === "string" && init.body.startsWith("{") ? JSON.parse(init.body) : null
+      sent.push({ url: u, method: init.method ?? "GET", body: bodyObj })
+
+      if (u.endsWith("/api/v1/files/upload")) {
+        assert.equal(bodyObj.file_prefix, "audio")
+        const m = /^data:([^;]+);base64,/.exec(bodyObj.file_data)
+        assert.ok(m, `expected data URI, got ${bodyObj.file_data?.slice(0, 40)}`)
+        uploadedMimes.push(m[1])
+        return new Response(JSON.stringify({ url: "https://cdn.example.test/clip.mp3" }), { status: 200 })
+      }
+      if (u.endsWith("/api/v1/audio/asr")) {
+        return new Response(
+          JSON.stringify({
+            text: "Hello world. Second line.",
+            language: "en",
+            segments: [
+              { start: 0, end: 1.25, text: "Hello world.", words: [{ word: "Hello", start: 0, end: 0.5 }, { word: "world.", start: 0.5, end: 1.25 }] },
+              { start: 1.5, end: 3.0, text: "Second line." },
+            ],
+          }),
+          { status: 200 },
+        )
+      }
+      return new Response("not found", { status: 404 })
+    }
+
+    const hooks = createPlugin(SITES["minimax-design"], { fetchImpl: fakeFetch, versionCode: TEST_VERSION })
+    const loaded = await hooks.auth.loader(async () => ({ type: "api", key: validJwt }))
+    const base = "https://hub.minimaxi.com/api/v1"
+
+    // Helper: raw multipart/form-data Buffer body matching magpie Go gateway -> plugin host fetch(url, { body: Buffer, headers })
+    const rawMultipart = (filename, contentType, bytes) => {
+      const boundary = "----MagpieAudioBoundary77"
+      const head = Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="model"\r\n\r\nminimax-design/minimax-asr\r\n` +
+          `--${boundary}\r\nContent-Disposition: form-data; name="language"\r\n\r\nen\r\n` +
+          `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: ${contentType}\r\n\r\n`,
+      )
+      const tail = Buffer.from(`\r\n--${boundary}--\r\n`)
+      return {
+        body: Buffer.concat([head, bytes, tail]),
+        headers: new Headers({ "content-type": `multipart/form-data; boundary=${boundary}` }),
+      }
+    }
+
+    // 1. Raw multipart Buffer uploads for webm, flac, mp4, aac, wav, ogg, mp3 (regression for Bun's video/webm, audio/x-flac, video/mp4, audio/x-aac guessing)
+    for (const [filename, partCt, bytes, expectedMime] of [
+      ["recording.webm", "audio/webm", webmBytes, "audio/webm"],
+      ["a.flac", "audio/flac", flacBytes, "audio/flac"],
+      ["a.mp4", "audio/mp4", mp4Bytes, "audio/mp4"],
+      ["a.aac", "audio/aac", aacBytes, "audio/aac"],
+      ["a.wav", "audio/wav", wavBytes, "audio/wav"],
+      ["a.ogg", "audio/ogg", oggBytes, "audio/ogg"],
+      ["clip.mp3", "application/octet-stream", mp3Bytes, "audio/mpeg"],
+    ]) {
+      const { body: rawBody, headers: rawHeaders } = rawMultipart(filename, partCt, bytes)
+      const res = await loaded.fetch(`${base}/audio/transcriptions`, { method: "POST", headers: rawHeaders, body: rawBody })
+      assert.equal(res.status, 200, `${filename} failed with ${res.status}`)
+      assert.equal(res.headers.get("X-Magpie-Sign-In"), "kept")
+      assert.deepEqual(await res.json(), { text: "Hello world. Second line." })
+      assert.equal(uploadedMimes[uploadedMimes.length - 1], expectedMime, `${filename} uploaded wrong mime`)
+    }
+    assert.deepEqual(sent.find((s) => s.url.endsWith("/api/v1/audio/asr")).body, {
+      audio_url: "https://cdn.example.test/clip.mp3",
+      language: "en",
+      total_duration: 0,
+    })
+
+    // 2. HTTPS audio_url skips upload and formats text, verbose_json, srt, vtt
+    const sendFmt = async (fmt) => {
+      const f = new FormData()
+      f.append("model", "minimax-asr")
+      f.append("audio_url", "https://cdn.example.test/direct.mp3")
+      f.append("response_format", fmt)
+      return loaded.fetch(`${base}/audio/transcriptions`, { method: "POST", body: f })
+    }
+    const rText = await sendFmt("text")
+    assert.equal(rText.status, 200)
+    assert.equal(await rText.text(), "Hello world. Second line.")
+
+    const rVerbose = await sendFmt("verbose_json")
+    const jVerbose = await rVerbose.json()
+    assert.equal(jVerbose.task, "transcribe")
+    assert.equal(jVerbose.duration, 3)
+    assert.equal(jVerbose.segments.length, 2)
+    assert.equal(jVerbose.words.length, 2)
+
+    const rSrt = await sendFmt("srt")
+    assert.match(await rSrt.text(), /1\n00:00:00,000 --> 00:00:01,250\nHello world\./)
+
+    const rVtt = await sendFmt("vtt")
+    assert.match(await rVtt.text(), /^WEBVTT\n\n00:00:00\.000 --> 00:00:01\.250\nHello world\./)
+
+    // 3. Guards: missing audio -> 400, local file:// -> 400, bad format -> 400, non-audio file -> 400, >64MB upload -> 413
+    const sentBeforeGuards = sent.length
+    const fEmpty = new FormData()
+    fEmpty.append("model", "minimax-asr")
+    assert.equal((await loaded.fetch(`${base}/audio/transcriptions`, { method: "POST", body: fEmpty })).status, 400)
+
+    const fLocal = new FormData()
+    fLocal.append("model", "minimax-asr")
+    fLocal.append("audio_url", "file:///etc/passwd")
+    assert.equal((await loaded.fetch(`${base}/audio/transcriptions`, { method: "POST", body: fLocal })).status, 400)
+
+    const fBadFmt = new FormData()
+    fBadFmt.append("model", "minimax-asr")
+    fBadFmt.append("audio_url", "https://cdn.example.test/a.mp3")
+    fBadFmt.append("response_format", "xml")
+    assert.equal((await loaded.fetch(`${base}/audio/transcriptions`, { method: "POST", body: fBadFmt })).status, 400)
+
+    const fNonAudio = new FormData()
+    fNonAudio.append("model", "minimax-asr")
+    fNonAudio.append("file", new Blob([Buffer.from("not audio text")], { type: "text/plain" }), "note.txt")
+    assert.equal((await loaded.fetch(`${base}/audio/transcriptions`, { method: "POST", body: fNonAudio })).status, 400)
+
+    const oversized = new Uint8Array(_mediaInternal.MAX_UPLOAD_BYTES + 1)
+    oversized[0] = 0x49
+    oversized[1] = 0x44
+    oversized[2] = 0x33
+    const fBig = new FormData()
+    fBig.append("model", "minimax-asr")
+    fBig.append("file", new Blob([oversized], { type: "audio/mpeg" }), "huge.mp3")
+    assert.equal((await loaded.fetch(`${base}/audio/transcriptions`, { method: "POST", body: fBig })).status, 413)
+    assert.equal(sent.length, sentBeforeGuards)
+  })
+})
+
+// #1725: a request MiniMax refuses for itself (an unknown voice, code 2054) is a
+// 400 that magpie doesn't try on another account, and a voice named like an
+// Object key reaches MiniMax as written.
+describe("request faults and voice names (#1725)", () => {
+  const base = "https://hub.minimaxi.com/api/v1"
+
+  async function plugin(route) {
+    const sent = []
+    const fakeFetch = async (url, init = {}) => {
+      const u = String(url)
+      const bodyObj = typeof init.body === "string" && init.body.startsWith("{") ? JSON.parse(init.body) : null
+      sent.push({ url: u, method: init.method ?? "GET", body: bodyObj })
+      const out = route(u, bodyObj)
+      if (out) return out
+      if (u === "https://cdn.example.test/speech.mp3") {
+        return new Response(Buffer.from([0x49, 0x44, 0x33, 0x04]), { status: 200, headers: { "content-type": "audio/mpeg" } })
+      }
+      return new Response("not found", { status: 404 })
+    }
+    const hooks = createPlugin(SITES["minimax-design"], {
+      fetchImpl: fakeFetch,
+      versionCode: TEST_VERSION,
+      sleepImpl: async () => {},
+      pollIntervalMs: 1,
+    })
+    const loaded = await hooks.auth.loader(async () => ({ type: "api", key: makeJwt({ exp: Math.floor(Date.now() / 1000) + 3600 }) }))
+    return { loaded, sent }
+  }
+
+  const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status })
+  const speak = (loaded, body) =>
+    loaded.fetch(`${base}/audio/speech`, { method: "POST", body: JSON.stringify({ model: "speech-2.8-hd", input: "hi", ...body }) })
+
+  // Each shape a failed TTS task may carry the code in: its own field, or the
+  // message text as the #1629 run recorded it ("code=2054, msg=voice id not exist").
+  const shapes = {
+    "base.code": { status: "failed", base: { code: 2054, message: "voice id not exist" } },
+    "base_resp.status_code": { status: "failed", base_resp: { status_code: 2054, status_msg: "voice id not exist" } },
+    "the message": { status: "failed", base: { message: "code=2054, msg=voice id not exist" } },
+  }
+  for (const [where, failed] of Object.entries(shapes)) {
+    test(`an unknown voice (2054 in ${where}) is a 400 invalid_request_error, asked once`, async () => {
+      const { loaded, sent } = await plugin((u) => {
+        if (u.endsWith("/api/v2/audio/tts")) return json({ task_id: "tts-x" })
+        if (u.endsWith("/api/v2/audio/tts/tasks/tts-x")) return json(failed)
+      })
+      const res = await speak(loaded, { voice: "no_such_voice" })
+      assert.equal(res.status, 400)
+      const body = await res.json()
+      assert.equal(body.error.type, "invalid_request_error")
+      assert.match(body.error.message, /voice id not exist/)
+      assert.equal(res.headers.get("X-Magpie-Sign-In"), "kept")
+      assert.equal(sent.filter((s) => s.url.endsWith("/api/v2/audio/tts")).length, 1)
+      assert.equal(sent.filter((s) => s.url.endsWith("/api/v2/audio/tts/tasks/tts-x")).length, 1)
+    })
+  }
+
+  test("a failed TTS task about the account or with no code stays a 502 upstream_error", async () => {
+    for (const failed of [
+      { status: "failed", base: { code: 2053, message: "insufficient credit" } },
+      { status: "failed", base: { code: 2042, message: "You don't have access to this voice_id" } },
+      { status: "failed", base: { message: "something broke" } },
+      { status: "failed" },
+    ]) {
+      const { loaded } = await plugin((u) => {
+        if (u.endsWith("/api/v2/audio/tts")) return json({ task_id: "tts-y" })
+        if (u.endsWith("/api/v2/audio/tts/tasks/tts-y")) return json(failed)
+      })
+      const res = await speak(loaded, { voice: "alloy" })
+      assert.equal(res.status, 502, JSON.stringify(failed))
+      assert.equal((await res.json()).error.type, "upstream_error")
+    }
+  })
+
+  test("the siblings: a failed image task, a MiniMax-H3 submit and an HTTP error with a request-fault code are 400", async () => {
+    const image = await plugin((u) => {
+      if (u.endsWith("/api/v2/image/minimax/generate")) return json({ task_id: "img-x" })
+      if (u.endsWith("/api/v2/image/minimax/tasks/img-x")) return json({ status: "failed", base: { code: 1026, message: "input new_sensitive" } })
+    })
+    const ri = await image.loaded.fetch(`${base}/images/generations`, { method: "POST", body: JSON.stringify({ model: "MiniMax-H3-Image", prompt: "x" }) })
+    assert.equal(ri.status, 400)
+    assert.equal((await ri.json()).error.type, "invalid_request_error")
+
+    const h3 = await plugin((u) => {
+      if (u.endsWith("/api/v1/video/minimax-v3/generate")) return json({ base_resp: { status_code: 2013, status_msg: "invalid params" } })
+    })
+    const rv = await h3.loaded.fetch(`${base}/videos`, { method: "POST", body: JSON.stringify({ model: "MiniMax-H3", prompt: "x" }) })
+    assert.equal(rv.status, 400)
+    assert.equal((await rv.json()).error.type, "invalid_request_error")
+
+    const http = await plugin((u) => {
+      if (u.endsWith("/api/v2/audio/tts")) return json({ base: { code: 2054, message: "voice id not exist" } }, 500)
+    })
+    const rh = await speak(http.loaded, { voice: "no_such_voice" })
+    assert.equal(rh.status, 400)
+    assert.equal((await rh.json()).error.type, "invalid_request_error")
+
+    // An HTTP error with an account code keeps its status.
+    const balance = await plugin((u) => {
+      if (u.endsWith("/api/v2/audio/tts")) return json({ base: { code: 1008, message: "insufficient balance" } }, 500)
+    })
+    assert.equal((await speak(balance.loaded, { voice: "alloy" })).status, 500)
+  })
+
+  test("a voice named like an Object key reaches MiniMax as written", async () => {
+    const { loaded, sent } = await plugin((u) => {
+      if (u.endsWith("/api/v2/audio/tts")) return json({ task_id: "tts-ok" })
+      if (u.endsWith("/api/v2/audio/tts/tasks/tts-ok")) return json({ status: "success", audio_url: "https://cdn.example.test/speech.mp3" })
+    })
+    for (const voice of ["constructor", "__proto__", "toString", "hasOwnProperty", "Constructor"]) {
+      const res = await speak(loaded, { voice })
+      assert.equal(res.status, 200, voice)
+      const subs = sent.filter((s) => s.url.endsWith("/api/v2/audio/tts"))
+      assert.equal(subs.at(-1).body.voice_id, voice)
+    }
+    // The map still maps.
+    await speak(loaded, { voice: "Nova" })
+    assert.equal(sent.filter((s) => s.url.endsWith("/api/v2/audio/tts")).at(-1).body.voice_id, "Lively_Girl")
+  })
+
+  test("a SeedAudio format named like an Object key is refused, not sent without a format", async () => {
+    const { loaded, sent } = await plugin(() => null)
+    for (const fmt of ["constructor", "__proto__", "toString"]) {
+      const res = await loaded.fetch(`${base}/audio/speech`, {
+        method: "POST",
+        body: JSON.stringify({ model: "seed-audio-1.0", input: "hi", response_format: fmt }),
+      })
+      assert.equal(res.status, 400, fmt)
+      assert.match((await res.json()).error.message, /Unsupported SeedAudio format/)
+    }
+    assert.equal(sent.filter((s) => s.url.includes("/seedaudio/")).length, 0)
   })
 })
