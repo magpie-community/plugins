@@ -2,8 +2,6 @@
 
 Switch the **User-Agent (and companion identity headers) that [magpie](https://github.com/yetone/magpie) sends upstream**: present yourself as Codex CLI, pi, ZCode, opencode, Antigravity Hub, or your own custom client — one click, no magpie restart.
 
-中文文档见 [README.zh-CN.md](README.zh-CN.md)。
-
 ## Why two mechanisms
 
 magpie has two upstream paths, and this plugin covers both:
@@ -15,16 +13,8 @@ Protocol-aware: the plugin detects the wire protocol (`anthropic` / `openai-resp
 
 ## Install
 
-From a git checkout (no npm needed):
-
 ```bash
-magpie plugin add github:YOUR_GITHUB_HANDLE/magpie-ua-switcher
-```
-
-Or from a local folder:
-
-```bash
-magpie plugin add ./magpie-ua-switcher
+magpie plugin add @magpie-community/page-ua-switcher
 ```
 
 `plugin add` tells the running magpie to reload its plugin host — no app restart needed. Port handling is self-healing: on a conflict the plugin defers to another healthy instance of itself if one answers, keeps retrying, and the request hook re-attempts the bind if needed.
@@ -67,7 +57,7 @@ The OS segment of codex/pi/antigravity UAs is generated from the machine the plu
 | `antigravity` | `antigravity/hub/2.26.0 (aidev_client; os_type=windows; arch=amd64)` | none (the real Hub sends only its UA); `; cl=…` only for known builds |
 | `off` | no rewrite | stops rewriting UA/headers and restores Magpie defaults |
 
-## Configuration `~/.config/magpie/ua-switcher.json`
+## Configuration (`ua-switcher.json`)
 
 ```json
 {
