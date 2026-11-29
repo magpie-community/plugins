@@ -2,11 +2,11 @@
 
 **无需 Cursor 订阅也能用**：本插件把 **Magpie** 中配置的模型与路由组接入 Cursor 的模型菜单，默认隐藏 Cursor Auto 入口，保留 Cursor 原有登录与 Tab 补全；也可开启「显示 Cursor 官方模型」，让官方模型与 Magpie 模型同时可选。
 
-- **当前版本**：`0.2.41`（本地增强版）
+- **当前版本**：`0.2.42`（本地增强版）
 - **适配范围**：Cursor 3.28.x ～ 3.32.10（已实测）；控制台会读取本机实际版本，超出范围时标记「未验证」并建议先运行自检
 - **平台支持**：macOS（Apple Silicon 与 Intel x64，LaunchAgent 守护；Intel 引擎为 `bin/darwin-x64/cursor-magpie-bridge`）、Windows x64（启动文件夹 VBS 守护，被安全软件拦截时自动回退到 `HKCU` Run 注册表项，`bin/win32-x64/cursor-magpie-bridge.exe`，无需管理员权限即可常驻；首次信任证书需一次管理员确认）与 Linux x64/arm64（systemd 用户单元守护，`bin/linux-<arch>/cursor-magpie-bridge`；证书写入 Cursor `argv.json` 与用户 NSS 库，无需 root；无 systemd 用户实例时回退为分离进程）
 - **与上游的关系**：基于 [nodlles/magpie-agent-cursor-bridge](https://github.com/nodlles/magpie-agent-cursor-bridge) `v0.2.2` 与本机 fork 增补，原生核心来自 [leookun/cursor-byok v1.0.1](https://github.com/leookun/cursor-byok/tree/v1.0.1)；Linux 适配参考 [Ice0828/magpie-agent-cursor-bridge-linux](https://github.com/Ice0828/magpie-agent-cursor-bridge-linux)
-- **本仓库定位**：公开增强版，GitHub topic 已标记 `magpie-plugin`；可从 Magpie 插件页安装 `github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.2.41`，也支持本机源码安装
+- **本仓库定位**：公开增强版，GitHub topic 已标记 `magpie-plugin`；可从 Magpie 插件页安装 `github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.2.42`，也支持本机源码安装
 - **变更记录**：[CHANGELOG.md](CHANGELOG.md)
 
 ---
@@ -53,6 +53,7 @@ Cursor 的 Agent / Composer 默认只认自家订阅与官方后端。通过 Mag
 | Magpie 模型目录同步（每 15 秒） | ✅ |
 | 模型选择器隐藏 Cursor Auto（仅桥接目录模式） | ✅ |
 | Cursor 官方模型与 Magpie 模型共存（控制台开关，默认关闭） | ✅ 0.2.40 |
+| 控制台「请求协议」诊断（显示 HTTP/1.1 的实际原因） | ✅ 0.2.42 |
 | 模型显示名短名化（`Opus` 而非三段长名） | ✅ 0.2.4 |
 | 运行模式：默认 / 轻量（SQLite 不落盘） | ✅ 0.2.6 |
 | Multitask 后台子代理完成后父代理接管 | ✅ 0.2.7 |
@@ -228,7 +229,7 @@ Cursor 请求里的 `requested_model.model_id` 是桥接生成的 `model_hash`�
 从 Magpie 插件页安装（推荐）——在 **Magpie → Plugins** 添加固定版本地址：
 
 ```text
-github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.2.41
+github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.2.42
 ```
 
 安装后在终端运行一次包内初始化：
@@ -248,7 +249,7 @@ bash setup.command
 
 1. 校验二进制摘要与版本配对（`integrity.json` 分别固定插件版本 `version` 与随包引擎版本 `engineVersion`，分平台摘要见 `platforms`）；
 2. 复用已有证书，或在首次安装时生成本机 CA 并完成平台信任：macOS 请求系统授权、Windows 加入本机 Root、Linux 写入 Cursor `argv.json` 并尽力导入用户 NSS 库；
-3. 把完整版本目录 stage 到 `releases/0.2.41-xxxxxx`；载荷、引擎与运行时都未变化时直接复用已有目录，各平台只保留当前激活的 release；
+3. 把完整版本目录 stage 到 `releases/0.2.42-xxxxxx`；载荷、引擎与运行时都未变化时直接复用已有目录，各平台只保留当前激活的 release；
 4. 把 `~/.local/share/magpie-cursor-bridge` 注册为本地 Magpie 插件；
 5. 停止旧后台、切换服务定义（LaunchAgent / 启动文件夹或 Run 注册表项 / systemd 用户单元）、启动新后台。
 
@@ -333,7 +334,7 @@ bash setup.command status    # 输出 status.json 原文
 
 ```json
 {
-  "version": "0.2.41",
+  "version": "0.2.42",
   "state": "connected",
   "mode": "lite",
   "engineMode": "lite",
@@ -377,6 +378,8 @@ bash setup.command uninstall
 |---|---|---|
 | Composer 提示 “Connection stalled” | 协议不兼容（如 3.29+ 的 `data_binary`） | 确认运行版本 ≥ 0.2.3 |
 | 模型菜单为空 | 目录未同步 / Magpie 网关不可达 | 查 `status.json`、`engine.log`，确认 Magpie 在运行 |
+| Cursor 订阅的 Claude 等官方模型不在菜单里 | 「显示 Cursor 官方模型」默认关闭，桥接只发布 Magpie 目录 | 控制台 → 可编辑参数 → 接管与集成 → 显示 Cursor 官方模型 → 开启；引擎重启后**完全退出并重启 Cursor**（仅重载窗口不够） |
+| 为什么 Cursor 的请求是 HTTP/1.1？能改回 HTTP/2 吗 | 桥接依赖 HTTP/1.1，Cursor 的 AI 请求才会经过本地代理；此外 Cursor 服务端可能下发 `http2Config=FORCE_ALL_DISABLED`（`server_force_all`），优先级高于客户端设置，删掉 `cursor.general.disableHttp2` 也仍然是 HTTP/1.1 | 看控制台概览的「请求协议」：显示「HTTP/1.1 · Cursor 服务端强制」表示由 Cursor 策略决定，不是桥接限制；无需手动修改该设置 |
 | 开启「显示 Cursor 官方模型」后仍只有 Magpie 模型 | Cursor 未登录、官方目录请求失败或离线，已回退本地目录 | 确认 Cursor 已登录且能正常使用官方模型；查看 `engine.log` 中的 `Cursor catalog upstream unavailable` / `merge failed` |
 | 官方模型与 Magpie 模型如何区分计费 | 官方模型无角标，按 Cursor 订阅计费；Magpie 模型带 `MAGPIE` 角标，按 Magpie 计费 | 以菜单中是否带 `MAGPIE` 角标为准；不确定时先切到 Magpie 模型 |
 | 关闭官方模型后 Auto 消失 | 桥接目录模式会隐藏 Cursor 内置 Auto | 属预期；需要 Auto 时开启「显示 Cursor 官方模型」 |
@@ -606,7 +609,7 @@ node test/manual-lifecycle.mjs
 
 ### 5.1 差异总览
 
-| 项目 | 上游 0.2.2 | 增强版 0.2.41 | 机制 |
+| 项目 | 上游 0.2.2 | 增强版 0.2.42 | 机制 |
 |---|---|---|---|
 | Cursor 3.29+ / 3.30.20 | ❌ 30 秒后 “Connection stalled” | ✅ 正常对话 | 上行编码从 hex 文本改为原始 protobuf 字节 |
 | `BidiAppend` 载荷 | 只接受 `data`（tag 1，hex） | `data_binary`（tag 4）优先，`data` 兜底 | 同一消息的两种编码，共用一个解码器 |
@@ -615,7 +618,7 @@ node test/manual-lifecycle.mjs
 | Cursor 3.27 / 3.28.x | ✅ | ✅ | 公共路径未改动 |
 | 运行模式 | 仅文件库 | 默认 + 轻量（内存库） | 轻量模式不写 `bridge.db`，适合磁盘敏感或只做转发的场景 |
 | Multitask 后台子代理 | 完成后不接管，子代理停在 Stopped | 完成即唤醒父代理，状态回写 Success | 完成通知进入运行时，不再当作 unsupported action 丢弃 |
-| 分发方式 / 版本 | GitHub 插件页 / 0.2.2 | 本机 fork / 0.2.41 | 避免与上游 release 目录、摘要互相覆盖 |
+| 分发方式 / 版本 | GitHub 插件页 / 0.2.2 | 本机 fork / 0.2.42 | 避免与上游 release 目录、摘要互相覆盖 |
 
 ### 5.2 0.2.7：Multitask 后台子代理完成后的接管
 

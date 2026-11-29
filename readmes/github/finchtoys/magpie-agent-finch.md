@@ -28,8 +28,15 @@ A Magpie model's display name may carry an inner provider suffix, for example `C
 
 Finch requires a known positive integer context window for every model, so `connect()` skips models whose window is unknown. If nothing eligible is left, or the selected model is not in the eligible catalog, it throws a clear error instead of writing a document Finch would reject.
 
+## Thinking levels
+
+A model's advertised `efforts` map onto Finch's thinking fields: `thinkingModes` (`["on"]`, or `["on","off"]` when `none` is offered), `reasoningLevels` (the canonical subset of `low` / `medium` / `high` / `xhigh` / `max`) and `defaultReasoningEffort`. Finch then offers exactly the strengths the gateway really has, instead of a guessed default set.
+
+`supportsThinking` / `supportsThinkingModeSwitch` are still written for Finch builds that predate these fields. Newer builds derive both from `thinkingModes` and ignore any disagreement, so the two forms can coexist.
+
 ## Known limits
 
+- Per-model thinking strengths need Finch 1.8.3 or later; older builds ignore the three thinking fields and fall back to `supportsThinking` / `supportsThinkingModeSwitch`.
 - Finch's MCP format is not among Magpie's `MCPFormats`, so the Library MCP section does not apply to this agent.
 - Not published to npm, so Magpie installs the repository's current code rather than a versioned package.
 - The copy in [magpie-community/plugins](https://github.com/magpie-community/plugins) is the community package Magpie publishes and auto-updates from. Changes are made here first, then submitted there.
