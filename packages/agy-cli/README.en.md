@@ -547,6 +547,14 @@ without it. Paths, URLs, `/learn.`, `/Learn`, `` `/learn` `` and
   same 503) ends the turn as `overloaded_error` (HTTP 503 without
   streaming), so the account is not rested and magpie tries again or
   elsewhere. Found by ifccod, and ported from their patch.
+  An ending starting "⚠ UNAUTHENTICATED (code 401)" or
+  "⚠ Authentication expired. Please log back in." (often seen when a
+  long-lived `agy acp` process still holds a stale in-memory token across
+  an hourly OAuth refresh) automatically drops the process and retries once on
+  a fresh process to load current credentials when nothing has been emitted
+  yet; if that retry still fails or output already started, it drops the
+  process and ends the turn as `authentication_error` (status 401, HTTP 401
+  without streaming) instead of passing the banner through as reply text.
 - **Safety pre-check rate limit.** The plugin cancels the turn only when agy
   logs that the initial check itself was rate limited (429) and is falling back
   to the second review. It returns `rate_limit_error` (HTTP 429 without streaming)
