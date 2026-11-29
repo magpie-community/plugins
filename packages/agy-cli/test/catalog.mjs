@@ -607,9 +607,14 @@ test("会话开放的型号才列出：不等请求，探测会话就列出 Clau
     assert.equal(kit.acpLog.find(entry => entry.method === "initialize")?.params?.clientInfo?.name, "opencode-agy-cli-auth")
     assert.deepEqual(kit.acpSpawns.map(spawn => spawn.args), [["acp"]])
     assert.equal(kit.children.size, 0, "探测的 agy acp 应已退出")
+    // TTL 之内，目录 5 分钟一刷也不再探测：每次探测都要起一个 agy acp。
+    kit.clock.advance(CATALOG_TTL_MS)
+    await kit.models()
+    await settle(kit)
+    assert.equal(kit.acpSpawns.length, 1, "开放型号的 TTL 之内不该再探测")
     // 到了开放型号的 TTL 就再探测一次：学到的开放型号不能永远当真，
     // Google 在服务端换了开放的型号，目录要跟上（2026-11-27）。
-    kit.clock.advance(OFFERED_TTL_MS)
+    kit.clock.advance(OFFERED_TTL_MS - CATALOG_TTL_MS)
     await kit.models()
     await settle(kit)
     assert.equal(kit.acpSpawns.length, 2, "到了开放型号的 TTL 应当再探测一次")
