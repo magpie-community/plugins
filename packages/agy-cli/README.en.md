@@ -370,6 +370,13 @@ account", which keeps its sign-in in a file.
 
 ## Environment variables
 
+The plugin gets these from magpie's own process, so set them before magpie starts, and restart magpie after changing one:
+
+- `magpie serve` from a shell: `export AGY_BRIDGE_PRECHECK_CANCEL=0` before starting it; with Docker, `-e AGY_BRIDGE_PRECHECK_CANCEL=0`.
+- The Magpie app on macOS (opened from Finder, the Dock or at login): run `launchctl setenv AGY_BRIDGE_PRECHECK_CANCEL 0`, then quit the app and open it again. An `export` in `~/.zshrc` doesn't reach the app, and `launchctl setenv` is gone after a restart of the Mac, so set it again then.
+- Windows: set it as a user environment variable (System Properties › Environment Variables, or `setx AGY_BRIDGE_PRECHECK_CANCEL 0`), then quit magpie from the tray and open it again.
+- The service `magpie daemon install` writes doesn't carry them yet. The only way today is to edit its file by hand: on macOS, `EnvironmentVariables` in `~/Library/LaunchAgents/com.yetone.magpie.serve.plist`; on Linux, a line `Environment="AGY_BRIDGE_PRECHECK_CANCEL=0"` in `~/.config/systemd/user/magpie.service`, then `systemctl --user daemon-reload`; then `magpie daemon restart`. Running `magpie daemon install` again writes the file anew, and the edit is lost.
+
 | Name | Default value | What it does |
 |---|---|---|
 | `AGY_PATH` | PATH lookup | Path to the agy executable |

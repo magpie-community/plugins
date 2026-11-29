@@ -242,6 +242,13 @@ macOS 上，以 LaunchDaemon 方式运行的 Magpie 不在你的登录会话里�
 
 ## 环境变量
 
+插件从 magpie 的进程里拿到这些变量，所以要在 magpie 启动之前设好，改了之后重启 magpie 才生效：
+
+- 在终端里运行 `magpie serve`：启动前先 `export AGY_BRIDGE_PRECHECK_CANCEL=0`；用 Docker 时写成 `-e AGY_BRIDGE_PRECHECK_CANCEL=0`。
+- macOS 上的 Magpie 应用（从访达、程序坞或登录时打开）：运行 `launchctl setenv AGY_BRIDGE_PRECHECK_CANCEL 0`，然后退出应用再打开。写在 `~/.zshrc` 里的 `export` 到不了应用；`launchctl setenv` 在重启电脑后失效，需要再设一次。
+- Windows：设成用户环境变量（系统属性 › 环境变量，或 `setx AGY_BRIDGE_PRECHECK_CANCEL 0`），然后从托盘退出 magpie 再打开。
+- `magpie daemon install` 装的服务目前不会带上这些变量。只能手动编辑服务文件：macOS 是 `~/Library/LaunchAgents/com.yetone.magpie.serve.plist` 的 `EnvironmentVariables`，Linux 是在 `~/.config/systemd/user/magpie.service` 里加一行 `Environment="AGY_BRIDGE_PRECHECK_CANCEL=0"` 再 `systemctl --user daemon-reload`；然后 `magpie daemon restart`。再次运行 `magpie daemon install` 会重写这个文件，手动加的内容会丢掉。
+
 | 变量 | 默认值 | 作用 |
 |---|---|---|
 | `AGY_PATH` | 按 PATH 查找 | 指定 agy 可执行文件 |
