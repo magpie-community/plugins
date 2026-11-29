@@ -1,0 +1,67 @@
+{
+  "name": "@magpie-community/gateway-autopark",
+  "version": "0.1.0",
+  "description": "Turn a provider off when its models run out of balance or quota and it has nothing else to serve, then turn it back on once magpie reads its balance as back — check-in grants and window resets included",
+  "type": "module",
+  "files": [
+    "autopark.hooks.mjs",
+    "paths.mjs",
+    "README.md",
+    "autopark.test.mjs"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-hooks",
+    "quota",
+    "balance",
+    "credit",
+    "auto-disable",
+    "provider"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/autopark"
+  },
+  "magpie": {
+    "hooks": "./autopark.hooks.mjs",
+    "options": {
+      "enabled": true,
+      "dryRun": true,
+      "disableKeyProviders": true,
+      "disableSubscriptions": false,
+      "recover": true,
+      "patterns": [
+        "余额不足",
+        "额度不足",
+        "insufficient",
+        "out of credit",
+        "out of balance",
+        "no balance",
+        "no credit",
+        "payment required",
+        "余额",
+        "额度",
+        "credit.*(exhaust|0|empty)",
+        "quota.*(exhaust|insufficient)"
+      ],
+      "excludePatterns": [
+        "rate limit",
+        "rate_limit",
+        "too many requests",
+        "rpm",
+        "tpm"
+      ],
+      "matchStatuses": [
+        402
+      ],
+      "matchAny4xx": true,
+      "providers": [],
+      "except": []
+    }
+  },
+  "engines": {
+    "bun": ">=1.4.2"
+  }
+}
