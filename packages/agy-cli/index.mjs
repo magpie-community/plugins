@@ -908,9 +908,10 @@ const SEARCH_AGENT_FILES = {
 }
 
 class SearchStatusError extends Error {
-  constructor(status, message) {
+  constructor(status, message, retryAfter) {
     super(message)
     this.status = status
+    if (retryAfter) this.retryAfter = retryAfter
   }
 }
 
@@ -1046,11 +1047,13 @@ async function searchAsAccount(query, count, email, abort) {
     child.stderr?.on?.("data", (d) => { stderr = (stderr + d).slice(-2000) })
     let sessionId = null
     let searched = null
+    let said = ""
     const found = new Promise((resolve) => { searched = resolve })
     conn = new AcpConnection(child, {
       onNotification: (method, params) => {
         const u = params?.update
         if (method !== "session/update" || params?.sessionId !== sessionId || !u) return
+        if (u.sessionUpdate === "agent_message_chunk" && u.content?.type === "text") said += u.content.text
         if (u.sessionUpdate !== "tool_call" && u.sessionUpdate !== "tool_call_update") return
         if (u.name === "search_web" && (u.status === "completed" || u.status === "failed")) searched(u.status)
       },
@@ -1108,6 +1111,15 @@ async function searchAsAccount(query, count, email, abort) {
       // none of its lines read as one (plugins#1675)
       const pages = output ? pagesOfSearchWeb(output, count) : []
       if (!pages.length) {
+        // agy ended the turn on its account's own refusal instead of
+        // searching: said with its status, so magpie rests this account and
+        // asks the next one, as it does a key. Only agy's notice, a line of
+        // its own that starts with "⚠ " and ends the reply, is read: the
+        // model's own answer about an error is not one
+        const last = said.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).at(-1)
+        const notice = last?.startsWith("⚠ ") ? last : null
+        const refused = how === "ended" && !output && notice ? classifyAgyFailure(notice) : null
+        if (refused) throw new SearchStatusError(refused.status, refused.message, resetSeconds(notice))
         const why = how === "failed" ? "agy's search_web failed"
           : how === "completed" || output ? "agy's search_web found no sources"
           : "agy didn't search the web"
@@ -1122,6 +1134,14 @@ async function searchAsAccount(query, count, email, abort) {
     if (child) killQuietly(child)
     if (workspace) fs.promises.rm(workspace, { recursive: true, force: true }).catch(() => {})
   }
+}
+
+// resetSeconds is the time agy's quota notice says the quota is back
+// ("Resets in 1h18m40s"), in seconds, as magpie reads a retryAfter
+function resetSeconds(notice) {
+  const m = /Resets in (?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?/.exec(notice)
+  const seconds = m ? (+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + (+m[3] || 0) : 0
+  return seconds ? String(seconds) : undefined
 }
 
 function catalogOf(entry) {

@@ -154,7 +154,12 @@ MCP server. The control port listens on loopback only, with a token per process.
   link is Google's redirect (as agy gives it), and its text is what the summary
   says citing that source. A search as an account uses that account's agy
   sign-in. When `search_web` failed, never ran, or ran and left no source to
-  read, the search is an error that says which (since 0.1.160).
+  read, the search is an error that says which (since 0.1.160). When agy ends the
+  turn on its own notice instead of searching, the error carries the notice's
+  status: 429 for used-up quota or AI credits (with agy's reset time, when it
+  gives one, as `retryAfter`), 401 for signed out, 403 for a disabled,
+  unverified or refused account, 503 for busy. On 401, 403 and 429 magpie rests
+  this account for search and asks the next one (since 0.1.170).
 - **Usage visibility**: Magpie shows the agy subscription usage windows. Each
   model's window (its pool's most used one) is what Magpie's routing weighs the
   account by for that model, so a routing group puts it by what it has left,
