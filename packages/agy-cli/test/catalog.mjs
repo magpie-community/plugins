@@ -52,7 +52,7 @@ function usageThroughAgy(options, { asked, left = () => 0.9, refuse = () => fals
     return JSON.parse(Buffer.from(String(options.storedSignIn).trim().replace(/^go-keyring-base64:/, ""), "base64").toString()).id_token_email
   }
   return (_file, args, opts) => {
-    if (args[0] === "--version") return { code: 0, stdout: "1.5.12\n" }
+    if (args[0] === "--version") return { code: 0, stdout: "1.5.19\n" }
     if (args[0] !== "-p") return 1
     const email = readBy(opts)
     asked.push(email)
@@ -392,7 +392,7 @@ function writeSignIn(home, value) {
 // file (accountEnv), else the keyring, which is banned@'s
 function usageByAccount(asked) {
   return (_file, args, opts) => {
-    if (args[0] === "--version") return { code: 0, stdout: "1.5.18\n" }
+    if (args[0] === "--version") return { code: 0, stdout: "1.5.19\n" }
     if (args[0] !== "-p") return 1
     const home = opts?.env?.SSH_CONNECTION ? opts.env.HOME : null
     const email = home ? JSON.parse(fs.readFileSync(tokenFile(home), "utf8")).id_token_email : "banned@example.com"
@@ -659,6 +659,23 @@ test("会话后来开放的型号变了，目录随之更新", async () => {
   })
 })
 
+test("图片模型不进聊天目录：buildModelCatalog 排除 gemini-3.1-flash-image", async () => {
+  await withKit({}, async (kit) => {
+    const build = kit.module.__agyTestBuildModelCatalog
+    const catalog = build([
+      { id: "gemini-3.1-flash-image", name: "Gemini 3.1 Flash Image" },
+      { id: "gemini-3.1-flash-image-high", name: "Gemini 3.1 Flash Image (High)", effort: "high" },
+      { id: "gemini-3.1-flash-image-low", name: "Gemini 3.1 Flash Image (Low)", effort: "low" },
+      { id: "gemini-4-argon-high", name: "Gemini 4 Argon (High)", effort: "high" },
+      { id: "gemini-4-argon-low", name: "Gemini 4 Argon (Low)", effort: "low" },
+    ])
+    assert.equal(catalog.models.find(model => model.id === "gemini-3.1-flash-image"), undefined, "图片模型进了聊天目录")
+    assert.equal(catalog.rawIds.has("gemini-3.1-flash-image"), false, "图片模型进了路由目录")
+    assert.equal(catalog.routes.has("gemini-3.1-flash-image"), false, "图片模型进了路由")
+    assert.ok(catalog.models.find(model => model.id === "gemini-4-argon"), "正常型号被误删")
+  })
+})
+
 // 2026-11-27：Google 在服务端换了 agy acp 开放的型号（新来的 claude-4-6 /
 // gemini-3.1-flash-image，旧的 gemini-4-neon/carbon/argon 与 claude-5-5 不再
 // 开放），网关却一直列着旧的开放型号：学到的开放型号没有 TTL，列表没变
@@ -854,15 +871,15 @@ test("#1064 agyPath 变了，旧 agy 开放的型号不再列出，新 agy 重�
   })
 })
 
-test("握手报出的 agy 版本低于 1.4.12 时拒绝会话并说明原因", async () => {
-  await withKit({ agentVersion: "1.4.11" }, async (kit) => {
+test("握手报出的 agy 版本低于 1.5.19 时拒绝会话并说明原因", async () => {
+  await withKit({ agentVersion: "1.5.18" }, async (kit) => {
     kit.defaultPrompt = async (agent) => {
       await agent.text("ok")
       return { stopReason: "end_turn" }
     }
     const response = await kit.request(baseBody({ model: "agy-cli/gemini-4-argon", tools: [], messages: [{ role: "user", content: "hi" }] }))
     const text = response.status === 200 ? JSON.stringify((await readSse(response)).error) : await response.text()
-    assert.match(text, /agy 1\.4\.11 is older than 1\.4\.12/)
+    assert.match(text, /agy 1\.5\.18 is older than 1\.5\.19/)
     assert.equal(kit.acpLog.filter(entry => entry.method === "session/new").length, 0, "旧版本不应开会话")
   })
 })
@@ -1535,7 +1552,7 @@ test("#1591 app 接到 magpie 时，额度读的是 Google 账号的，不是 ga
   })).toString("base64") + "\n"
   const reads = []
   const onSpawn = (_file, args) => {
-    if (args[0] === "--version") return { code: 0, stdout: "1.5.18\n" }
+    if (args[0] === "--version") return { code: 0, stdout: "1.5.19\n" }
     if (!args.includes("/usage")) return 1
     reads.push(args)
     // agy on a gateway answers SUCCESS with no groups (agy 1.5.18)
@@ -1576,5 +1593,24 @@ test("config names the provider, keeping the user's own name", async () => {
     const own = { provider: { "agy-cli": { name: "My agy", npm: "x", options: { x: 1 } } } }
     await kit.plugin.config(own)
     assert.deepEqual(own.provider["agy-cli"], { name: "My agy", npm: "x", options: { x: 1 } })
+  })
+})
+
+// #1620：agy models 列出 gemini-3.1-flash-image 的 -high/-low 档位时，图片型号不能当聊天家族。
+// 否则 agy 自己的标题模型 gemini-3.1-flash-lite-preview（以及别的 flash 别名）
+// 会按 /flash/ 先匹配到图片家族，聊天请求被开到图片模型上。
+test("列表里有 flash-image 档位时，flash 别名仍落到聊天用的 flash 型号", async () => {
+  const rows = [
+    ["gemini-3.1-flash-image-high", "Gemini 3.1 Flash Image (High)"],
+    ["gemini-3.1-flash-image-low", "Gemini 3.1 Flash Image (Low)"],
+    ...BASE_MODEL_ROWS,
+  ]
+  await withKit({ modelsBehavior: { stdout: modelsOutput(rows) } }, async (kit) => {
+    kit.defaultPrompt = async (agent) => { await agent.text("ok"); return { stopReason: "end_turn" } }
+    for (const model of ["gemini-3.1-flash-lite-preview", "gemini-3.1-flash", "claude-haiku-4-5"]) {
+      const res = await kit.request(baseBody({ stream: false, model: "agy-cli/" + model }))
+      assert.equal(res.status, 200, await res.clone().text())
+      assert.match(kit.setModels.at(-1) ?? "", /^gemini-3\.8-flash-(?:low|high)$/, model + " → " + JSON.stringify(kit.setModels))
+    }
   })
 })

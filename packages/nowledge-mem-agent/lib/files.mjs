@@ -39,7 +39,9 @@ export async function withLock(stateFile, run) {
         if (e instanceof SyntaxError) stale = Date.now() - (await fs.stat(lock)).mtimeMs > 30000;
         else throw e;
       }
-      if (!stale) throw new Error('Another Nowledge sync is running; retry shortly.');
+      // busy: another process holds the journal now, which is no failure; the
+      // adapter tries again on a later poll (startAdapter)
+      if (!stale) throw Object.assign(new Error('Another Nowledge sync is running; retry shortly.'), { code: 'ELOCKED', busy: true });
       await fs.rm(lock, { force: true });
     }
   }
