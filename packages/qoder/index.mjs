@@ -2151,10 +2151,19 @@ function holdQueued(f, clientSignal) {
     if (closed) return res.body?.cancel().catch(() => {})
     if (!res.ok) {
       let message = res.statusText || `HTTP ${res.status}`
+      let code = res.status
+      let type
       try {
-        message = (await res.json())?.error?.message ?? message
+        const error = (await res.json())?.error
+        message = error?.message ?? message
+        // The queue already sent HTTP 200. Keep the refusal's wire fields
+        // instead of reducing it to the eventual response's HTTP status.
+        if (error?.type === "content_filter") {
+          type = error.type
+          code = error.code ?? code
+        }
       } catch {}
-      say(`data: ${JSON.stringify({ error: { message, code: res.status } })}\n\n`)
+      say(`data: ${JSON.stringify({ error: { message, ...(type ? { type } : {}), code } })}\n\n`)
       return end()
     }
     reader = res.body.getReader()
