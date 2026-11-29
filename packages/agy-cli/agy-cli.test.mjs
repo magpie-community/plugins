@@ -62,6 +62,7 @@ for (const [name, mocks] of [
   ["claude-code-sessions.mjs", false],
   ["media-input.mjs", false],
   ["default-agent.mjs", false],
+  ["workspace-handoff.mjs", false],
 ]) {
   test(`test/${name}`, () => {
     // bun's 5s default per test is a fixed wait these process-spawning tests

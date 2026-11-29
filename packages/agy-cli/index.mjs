@@ -2539,6 +2539,8 @@ class Turn {
     if (type === "tool_call_update" && update.status &&
       update.status !== "in_progress" && update.status !== "pending") {
       const wasActive = this.activeAcpToolCalls.delete(id)
+      // a call the gate couldn't start: the next one finds the folder again
+      if (update.status === "failed") this.proc.keepWorkspace()
       if (wasActive && update.status === "failed" && typeof update.rawOutput === "string" &&
         update.rawOutput.startsWith("tool call denied by pre-tool hook: ")) {
         this.proc.deniedHooks++
@@ -2783,14 +2785,16 @@ class Proc {
     await ensureControlServer()
     const bin = await ensureShimDir()
     sessions.set(this.token, this)
+    this.workspaceOwner = `${HOST_ID} ${this.token}`
     if (this.workspace) {
       // agy's prompt cache follows the folder it runs in: a session resumed
       // anywhere else replays its whole history uncached. It
       // starts again in its own folder, made again if it was removed.
       await workspaceRemovals.get(this.workspace)?.catch(() => {})
-      await fs.promises.mkdir(this.workspace, { recursive: true, mode: 0o700 })
+      claimWorkspace(this.workspace, this.workspaceOwner)
     } else {
       this.workspace = await fs.promises.mkdtemp(path.join(os.tmpdir(), "magpie-agy-bridge-"))
+      fs.writeFileSync(path.join(this.workspace, WORKSPACE_OWNER_FILE), this.workspaceOwner, { mode: 0o600 })
     }
     // Opt-in: AGY_BRIDGE_ALLOW_AGY_TOOLS=1 hands every session/request_permission
     // to agy's own --dangerously-skip-permissions, so agy's built-in tools (shell,
@@ -2802,6 +2806,7 @@ class Proc {
     const home = currentHome()
     const geminiDir = own.dir || path.join(home || os.homedir(), ".gemini")
     const hookEnv = await writeDefaultAgentFiles(this.workspace, { ...bridgeAgentFiles(this.media, allowAgyTools), geminiDir })
+    this.workspaceFiles = workspaceSnapshot(this.workspace)
     this.logPath = path.join(this.workspace, "agy-acp.log")
 
     const args = [
@@ -2864,6 +2869,31 @@ class Proc {
       onRequest: (method, params) => this.#onRequest(method, params),
       onProtocolError: (error) => this.fail(error),
     })
+  }
+
+  // agy starts the tool gate in the folder that holds hooks.json, by path,
+  // for every tool call: with that folder gone, the hook can't start
+  // ("fork/exec /bin/sh: no such file or directory", "The directory name
+  // is invalid." on Windows) and every call fails. Another host still on an
+  // older plugin, or a temp cleaner, can remove it from under a live agy;
+  // it is made again before each prompt and each step's results.
+  keepWorkspace() {
+    if (!this.workspace || !this.workspaceFiles || this.stopping || this.dead) return
+    // the claim only on a folder that was gone whole: one there names
+    // whichever agy claimed it since
+    const gone = !fs.existsSync(this.workspace)
+    let restored = 0
+    for (const [name, bytes] of this.workspaceFiles) {
+      const file = path.join(this.workspace, name)
+      if (name === WORKSPACE_OWNER_FILE && !gone) continue
+      if (fs.existsSync(file)) continue
+      try {
+        fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+        fs.writeFileSync(file, bytes, { mode: 0o600, flag: "wx" })
+        restored++
+      } catch {}
+    }
+    if (restored) logBridgeEvent(this, this.turn, "workspace_restored", "missing", {}, { files: restored })
   }
 
   async #withStartTimeout(step) {
@@ -3308,6 +3338,7 @@ class Proc {
   async steerInSession(turn, results, history) {
     if (this.dead || this.stopping || this.retiring || this.turn !== turn || turn.steering || turn.done ||
       turn.finalized || !Array.isArray(history)) return false
+    this.keepWorkspace()
     // agy offloads an image in an MCP result to a file the model can't open,
     // so the call is answered with its text and the image goes in the
     // steer's prompt (withoutAnswered keeps it there).
@@ -3356,6 +3387,7 @@ class Proc {
   async #runTurn(turn, content, model, selection, seeds = []) {
     let logWatch
     try {
+      this.keepWorkspace()
       turn.arm()
       logWatch = turn.logWatch = this.#watchTurnLog(turn)
       if (model) await this.#setModel(model, selection)
@@ -3396,6 +3428,7 @@ class Proc {
           return
         }
         turn.arm()
+        this.keepWorkspace()
         this.hasSentFirstTurn = true
         // the session is about to hold this turn's messages: a restart from
         // here resumes at them (parkStep), never at the turn before
@@ -3896,6 +3929,7 @@ class Proc {
     const turn = this.turn
     if (!turn || turn.finalized) throw new BusyError("agy bridge: no response is waiting for these tool results")
     turn.touchClient()
+    this.keepWorkspace()
     let delivered = 0
     for (const { call, result, rawKey } of this.validateResults(results).values()) {
       clearTimeout(call.deadline)
@@ -4129,6 +4163,7 @@ class Proc {
       // the folder never goes from under an agy that resumed in it.
       if (![...allProcs].some((proc) => proc !== this && proc.workspace === this.workspace)) {
         const { convKey, sessionId, workspace } = this
+        let aside = null
         try {
           withStateLock(sessionStateFile(), () => {
             if (!readStateFile().some((entry) => entry?.key === convKey && entry.sessionId === sessionId && entry.rebase)) {
@@ -4136,29 +4171,96 @@ class Proc {
               if (parked.get(convKey)?.sessionId === sessionId) parked.delete(convKey)
               return
             }
-            fs.rmSync(workspace, { recursive: true, force: true })
+            aside = takeWorkspaceLocked(workspace, this.workspaceOwner).aside
           })
         } catch {}
+        if (aside) await fs.promises.rm(aside, { recursive: true, force: true, maxRetries: 3 }).catch(() => {})
       }
     } else if (this.workspace && ![...allProcs].some((proc) => proc !== this && proc.workspace === this.workspace)) {
-      const removal = this.#removeWorkspace()
+      const removal = releaseWorkspace(this.workspace, this.workspaceOwner)
       workspaceRemovals.set(this.workspace, removal)
       await removal
       if (workspaceRemovals.get(this.workspace) === removal) workspaceRemovals.delete(this.workspace)
     }
     allProcs.delete(this)
   }
+}
 
-  async #removeWorkspace() {
-    for (let attempt = 0; attempt < 4; attempt++) {
-      try {
-        await fs.promises.rm(this.workspace, { recursive: true, force: true })
-        break
-      } catch (error) {
-        if (attempt === 3 || !["EBUSY", "EPERM", "ENOTEMPTY"].includes(error?.code)) break
-        await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)))
-      }
+// A session's folder names the agy that last started in it, the bridge
+// host and process (Proc.workspaceOwner). Another host resumes a parked
+// session in the same folder (agy's prompt cache follows it) while the
+// host that parked it may still be stopping its own agy there: magpie keeps
+// a host it replaced (a plugin update, a recycle) answering its calls for
+// up to ten minutes. That host removed the folder when its agy stopped,
+// from under the new host's agy, whose every tool call then failed: agy
+// starts the tool gate there (keepWorkspace). A folder is now removed only
+// by the agy that claimed it last, checked and moved aside under the state
+// file's lock, which a claim holds too.
+const WORKSPACE_OWNER_FILE = ".magpie-agy-owner"
+
+function claimWorkspace(workspace, owner) {
+  const claim = () => {
+    fs.mkdirSync(workspace, { recursive: true, mode: 0o700 })
+    fs.writeFileSync(path.join(workspace, WORKSPACE_OWNER_FILE), owner, { mode: 0o600 })
+    return true
+  }
+  if (!withStateLock(sessionStateFile(), claim)) claim()
+}
+
+// What #spawn wrote, for keepWorkspace to write again.
+function workspaceSnapshot(workspace) {
+  const files = new Map()
+  for (const name of [WORKSPACE_OWNER_FILE, "AGENTS.md", path.join(".agents", "skills.json"),
+    path.join(".agents", "hooks.json"), path.join(".agents", "tool-gate.cmd")]) {
+    try { files.set(name, fs.readFileSync(path.join(workspace, name))) } catch {}
+  }
+  return files
+}
+
+// Under the state file's lock: { aside } is the folder, moved out of the
+// way to be removed, when owner claimed it last; { kept } when another agy
+// did (or an older bridge's, which names none); { busy } when Windows
+// still holds it for an agy that just ended; {} when it is gone already.
+function takeWorkspaceLocked(workspace, owner) {
+  let held
+  try {
+    held = fs.readFileSync(path.join(workspace, WORKSPACE_OWNER_FILE), "utf8")
+  } catch (error) {
+    return error?.code === "ENOENT" && !fs.existsSync(workspace) ? {} : { kept: true }
+  }
+  if (!owner || held !== owner) return { kept: true }
+  const aside = `${workspace}.gone-${randomUUID().slice(0, 8)}`
+  try {
+    fs.renameSync(workspace, aside)
+  } catch (error) {
+    return ["EBUSY", "EPERM", "EACCES", "ENOTEMPTY"].includes(error?.code) ? { busy: true } : {}
+  }
+  return { aside }
+}
+
+async function releaseWorkspace(workspace, owner) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const taken = withStateLock(sessionStateFile(), () => takeWorkspaceLocked(workspace, owner))
+    if (taken && !taken.busy) {
+      if (taken.aside) await fs.promises.rm(taken.aside, { recursive: true, force: true, maxRetries: 3 }).catch(() => {})
+      return
     }
+    // the lock taken elsewhere, or the folder still held
+    await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)))
+  }
+}
+
+function releaseWorkspaceSync(workspace, owner, attempts) {
+  const wait = new Int32Array(new SharedArrayBuffer(4))
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const taken = withStateLock(sessionStateFile(), () => takeWorkspaceLocked(workspace, owner))
+    if (taken && !taken.busy) {
+      if (taken.aside) {
+        try { fs.rmSync(taken.aside, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }) } catch {}
+      }
+      return
+    }
+    Atomics.wait(wait, 0, 0, 50)
   }
 }
 
@@ -10046,6 +10148,7 @@ async function beginTurn(proc, history, body, callerWorkDir, model, selection, a
   let flattened = proc.pendingFlattenedTurn
   proc.pendingFlattenedTurn = null
   const isFirstTurn = !proc.hasSentFirstTurn
+  proc.keepWorkspace()
   // the prompt names each video or audio by its file; the session is still
   // matched by body.messages
   const messages = body.messages.map((message) => stageMedia(message, proc.workspace))
@@ -11072,9 +11175,7 @@ function reapOnExit() {
   }
   for (const proc of allProcs) {
     // A process that just ended can hold its cwd (the workspace) for a moment.
-    if (proc.workspace) {
-      try { fs.rmSync(proc.workspace, { recursive: true, force: true, maxRetries: windows ? 10 : 0, retryDelay: 50 }) } catch {}
-    }
+    if (proc.workspace) releaseWorkspaceSync(proc.workspace, proc.workspaceOwner, windows ? 10 : 2)
   }
   if (shimDir && shimDirOwned) {
     try { fs.rmSync(shimDir, { recursive: true, force: true }) } catch {}
