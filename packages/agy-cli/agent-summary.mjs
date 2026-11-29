@@ -96,12 +96,21 @@ function textPart(part) {
   return part?.type === "text" && typeof part.text === "string" ? part.text : null
 }
 
+// A message's parts: the Messages API's plain-string content is one text
+// part (Claude Code sends a sub-agent's first message so when streaming,
+// plugins#1701), anything else that isn't an array has none.
+function partsOf(content) {
+  if (typeof content === "string") return [{ type: "text", text: content }]
+  return Array.isArray(content) ? content : []
+}
+
 // The full form, as Claude Code 2.1.330 sends it (fixtures/claude-2.1.330,
 // agent-progress-*): the last user message's last part is a text part whose
 // first line is the ask, ending in "Do not use tools."; the first message is
-// the user's, holding the task beside the system reminders. A message that
-// only quotes the ask, a tool result holding it, or a task that is the ask
-// itself is not one.
+// the user's, holding the task beside the system reminders, as parts or as
+// one string (live streamed requests, plugins#1701). A message that only
+// quotes the ask, a tool result holding it, a string last message, or a task
+// that is the ask itself is not one.
 export function fullAgentSummary(body) {
   const messages = body?.messages
   if (!Array.isArray(messages) || !messages.length) return null
@@ -113,9 +122,13 @@ export function fullAgentSummary(body) {
   if (!firstLine.endsWith(NO_TOOLS)) return null
   if (utf8Bytes(ask) > ASK_MAX_BYTES) return null
   const first = messages[0]
-  if (first?.role !== "user" || !Array.isArray(first.content)) return null
-  const firstParts = messages.length === 1 ? first.content.slice(0, -1) : first.content
-  const task = firstParts.map(textPart).filter((text) => text != null && !isReminder(text))
+  if (first?.role !== "user") return null
+  const fromString = typeof first.content === "string"
+  if (!fromString && !Array.isArray(first.content)) return null
+  // with one message, the ask is its last part and the task what is before
+  const firstParts = messages.length === 1 ? first.content.slice(0, -1) : partsOf(first.content)
+  // a string's reminders, if any, are inline: they are cut out of it below
+  const task = firstParts.map(textPart).filter((text) => text != null && (fromString || !isReminder(text)))
     .map(withoutReminders).filter(Boolean).join("\n")
   if (!task) return null
   return { ask, task }
@@ -186,8 +199,7 @@ export function summaryNotes(body, found = fullAgentSummary(body)) {
   const calls = new Map()
   const events = []
   for (const message of messages) {
-    if (!Array.isArray(message?.content)) continue
-    for (const part of message.content) {
+    for (const part of partsOf(message?.content)) {
       if (message.role === "assistant" && part?.type === "tool_use" && typeof part.id === "string") {
         const call = { name: part.name, input: part.input, state: "started" }
         calls.set(part.id, call)
