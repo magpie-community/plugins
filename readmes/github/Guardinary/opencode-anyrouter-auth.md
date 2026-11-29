@@ -1,8 +1,8 @@
 # AnyRouter
 
-面向 **magpie** 的 AnyRouter（`https://anyrouter.top`）供应商插件：六种登录入口、余额与北京时间今日消耗、由宿主调度的每日签到，以及 Claude / GPT / Gemini 模型分派。
+面向 **magpie** 的 AnyRouter（`https://anyrouter.top`）供应商插件：六种登录入口、余额与北京时间今日消耗、可选站外用量同步，以及 Claude / GPT / Gemini 模型分派。
 
-**当前发布版本：0.2.4，通过独立 GitHub 仓库发布，不发布同名 npm 包。** 源码更新或 GitHub Release 不等于你的生产网关已升级。主要验证宿主为 Magpie 0.1.4795 + Bun 1.4.5；使用 OpenCode 风格的 hooks，但未独立验证原版 OpenCode 的加载器及专有扩展兼容性。
+**当前版本：0.2.5，通过独立 GitHub 仓库发布，不发布同名 npm 包。** 源码更新或 GitHub Release 不等于你的生产网关已升级。主要验证宿主为 Magpie 0.1.4795 + Bun 1.4.5；使用 OpenCode 风格的 hooks，但未独立验证原版 OpenCode 的加载器及专有扩展兼容性。
 
 运行时依赖 `tough-cookie` 6；本项目的 [锁文件](<pnpm-lock.yaml>) 固定了实际依赖。插件不执行远端 JavaScript，不启动代理／保活服务，不建立自己的账号池，不创建或轮换站点 Key，也不在推理 fetch 内自动重试。
 
@@ -13,12 +13,12 @@
 按 [Magpie 官方发布说明](<https://usemagpie.ai/docs/zh/plugins#发布与上架>)，此仓库根目录提交可直接加载的入口，不依赖发布时才生成的 dist。可以固定 Release 对应标签：
 
 ```sh
-magpie plugin add github:Guardinary/opencode-anyrouter-auth#v0.2.4
+magpie plugin add github:Guardinary/opencode-anyrouter-auth#v0.2.5
 magpie plugin login anyrouter
 magpie quota anyrouter --json
 ```
 
-不写 `#v0.2.4` 时安装默认分支代码。仓库的 `magpie-plugin` topic 用于“非官方插件 · GitHub”发现，**不代表官方审核或推荐列表收录**。本仓库没有把同名上游 npm 包当作自己的发布物。
+不写 `#v0.2.5` 时安装默认分支代码。仓库的 `magpie-plugin` topic 用于“非官方插件 · GitHub”发现，**不代表官方审核或推荐列表收录**。本仓库没有把同名上游 npm 包当作自己的发布物。
 
 ### 本地源码
 
@@ -42,11 +42,11 @@ magpie quota anyrouter --json
 
 | 入口 | 宿主类型 | 站点凭据 | 余额／今日消耗 | 签到能力 |
 | --- | --- | --- | --- | --- |
-| AnyRouter 账号密码 | `oauth` | 本站用户名与密码，登录后取得 Session | 有 | 有效会话可签到；选择保存密码后可在会话被拒绝时重新登录 |
-| GitHub 浏览器交接 | `oauth` | 浏览器登录 AnyRouter 后导入本站 Session | 有 | 有效会话可签到 |
-| LinuxDO 浏览器交接 | `oauth` | 同上，不回放被页面消费的 OAuth code | 有 | 有效会话可签到 |
-| 浏览器会话 | `oauth` | 本站 `/api/user/self` 的 cURL／JSON 导出 | 有 | 有效会话可签到 |
-| 系统访问令牌 | `oauth` | 本站系统令牌与正整数用户 ID | 有 | 不支持，无 Session Cookie |
+| AnyRouter 账号密码 | `oauth` | 本站用户名与密码，登录后取得新版短期 Bearer 或旧版 Session | 余额／累计；今日消耗需单独开启 | 新版是登录奖励，不另签到；旧版保留独立签到兼容 |
+| GitHub 浏览器交接 | `oauth` | 浏览器登录 AnyRouter 后导入本站 `self` 请求 | 余额／累计；今日消耗需单独开启 | 仅兼容旧 Cookie 签到 |
+| LinuxDO 浏览器交接 | `oauth` | 同上，不回放被页面消费的 OAuth code | 同上 | 同上 |
+| 浏览器会话 | `oauth` | 本站 `/api/user/self` 的 cURL／JSON 导出 | 同上 | 同上 |
+| 个人访问令牌（PAT）／旧版系统令牌 | `oauth` | `nap_` PAT 或旧版令牌＋正整数 UID | 余额／累计；PAT 默认查询今日消耗，旧令牌需手动开启 | 不支持 |
 | 模型 API Key | `api` | 已有模型 Key | 仅累计消费接口可用时显示累计消耗 | 不支持 |
 
 ### 已有模型 Key 与 ID
@@ -54,39 +54,42 @@ magpie quota anyrouter --json
 前五个入口都提供可选的 **已有模型 API Key** 和 **已有 Key ID**：
 
 - 直接填写完整 Key 时使用该 Key，不通过 ID 再查询或推断它的归属；保存不代表推理已验证。
-- 留空 Key、填写正整数 ID：只读 `GET /api/token/{id}`，目标不存在、停用、过期、耗尽、掩码、身份不符时失败，不替换成其他 Key。
-- 两者都留空：只读当前账号已有列表；仅有一条明确可用记录时选择它。多条、列表截断或没有可用 Key 时，可连接成 **余额／签到专用账号**，不会偷偷创建 Key。
+- 新版 PAT 或短期 Bearer 不读取模型 Key：填完整 Key 才启用推理，两个字段都留空可作为余额专用账号；只填 ID 不够。
+- 旧版登录留空 Key、只填正整数 ID 时，只读对应记录；目标不存在、停用、过期、耗尽、掩码或身份不符时失败。两个字段都留空，旧版只在完整列表中存在唯一可用记录时选用；否则保留余额能力，不创建 Key。
 - 裸 Key 的站点返回值会规范成 `sk-…`；含空白、掩码、控制字符或非 ASCII 的模型 Key 不被当作可用凭据。
 - 余额专用账号的账号模型列表为空；推理本地返回 HTTP 400 `anyrouter_missing_api_key`，不发送占位符。
 
-系统访问令牌不是模型 Key。插件不请求 `/api/user/token` 生成／重置系统令牌，也不创建、删除或轮换模型 Key。
+### 个人访问令牌（PAT）
+
+在 AnyRouter 控制台手动创建专用 PAT，设定过期时间。按 [New API 官方契约](<https://github.com/QuantumNous/new-api/blob/main/docs/authentication.md>)，`profile:read` 用于余额和累计消耗，`usage:read` 用于默认开启的今日消耗和手动开启的站外同步。只想查余额和累计消耗时，可只授予 `profile:read`，并关闭「查询站点今日消耗（PAT 账号）」。不需要 `api_key:read` 或全权限。
+
+在 Magpie 选择「个人访问令牌（PAT）／旧版系统令牌」，填入 `nap_` 开头的 PAT。新版 PAT 可留空用户 ID；插件从本站 `self` 获取并验证 UID，填写 UID 时必须一致。旧版系统令牌仍须填写正整数 UID。PAT 不用于推理、签到或读取模型密钥；需要推理时请另填完整模型 Key，不用 PAT 或仅填 Key ID 代替。插件不创建、删除或轮换令牌。
 
 ### 账号密码
 
-“是否保存本站密码用于会话失效后的签到登录？”只控制 **密码存储和后续续登**：
+新版仅在站点明确允许普通密码登录且不要求加密或 Turnstile 时发送一次认证请求；需要 MFA 或站点不明确支持时，改用浏览器或 PAT。新版会话只保存经 `self` 验证的短期 Bearer，**不保存密码或刷新 Cookie**，不额外调用签到或奖励接口。需要推理时另填完整模型 Key。
 
-- **否**：保存会话，不保存密码；有效 Cookie 仍有签到能力，过期后需要重新连接。
-- **是**：保存本站密码；只在签到预检明确拒绝会话时使用，网络／WAF／限流故障不会触发重新登录。
-
-是否调度签到由 magpie 的额度／账号设置控制，不由这个密码选择代替。首次密码连接需要状态预检、一次认证 POST、profile 校验与可选 Key 读取；不会在登录 callback 中额外调用奖励接口。站点要求 Turnstile 时，在发送密码前提示改用浏览器交接。
+表单的保存密码选项**仅用于旧版独立签到**：选择「否」仍可用有效旧 Cookie 签到；选择「是」仅在旧会话被明确拒绝时允许恢复。网络、WAF 或限流不触发恢复，检测到新版也不提交已保存密码。签到调度由 Magpie 设置控制，不由保存密码选项启用。
 
 ### GitHub / LinuxDO / 浏览器会话
 
-在 `https://anyrouter.top/login` 完成正常浏览器登录和人工验证。打开 DevTools → Network，找到本站 `GET /api/user/self`，复制 cURL（bash）并粘贴到 **本机 magpie 的交接框**。也接受：
+在 [AnyRouter 登录页](<https://anyrouter.top/sign-in>) 完成浏览器登录与人工验证。打开 DevTools → Network，进入个人资料页，找到成功的 `GET /api/user/self`，选择 **Copy as cURL (bash)**，立即粘贴到 **本机 Magpie 的交接框**。不要复制 `/api/user/auth/refresh`。新版也接受以下 JSON（占位文本不是真实凭据，`userId` 可选）：
 
 ```json
-{"cookie":"session=VALUE_FROM_YOUR_BROWSER; acw_tc=VALUE_FROM_YOUR_BROWSER","userId":"123"}
+{"authorization":"Bearer VALUE_FROM_SELF_REQUEST","userId":"123"}
 ```
 
-这是格式示例，不是真实凭据。必须替换成你自己的本站 Cookie 和正整数 UID。插件只解析文本，不执行 cURL、shell 命令或远程脚本；不接受 GitHub／LinuxDO 本身的 Cookie。可导入的浏览器客户端头仅用于本站接口，不进入模型请求。
+- 新版只导入短期 Bearer，用服务端响应核对 UID，**不导入浏览器 Cookie、不自动刷新**。如果 JWT 带有效的 `exp`，到期后停止额度请求和缓存复用；过期或被拒绝时，从浏览器新复制一次成功的 `self` 请求。旧格式 `{cookie,userId}` 仍可用于接受旧会话的后端，但旧 Cookie 不能转换成新版 Bearer。
+- 新版支持余额、累计消耗、可选的今日消耗与[无模型 Key 账号的站外同步](<#站外用量同步显式开启>)，不使用旧 Key 发现接口。需要推理时，在授权表单另填已有完整模型 Key；只填 Key ID 不够。若只需要推理，可使用独立的「模型 API Key」入口。
+- 插件只解析文本，不执行 cURL、shell 命令或远程脚本；站点凭据和浏览器客户端头不进入模型请求。
 
 **导出等同于登录凭据，不要发到聊天、Issue、公开日志或仓库。**
 
 ## 签到为何与登录有关
 
-AnyRouter 的已观察前端在取得本站登录态后调用 `POST /api/user/sign_in`，因此用户体感是“登录／刷新账号就签到了”。插件必须区分认证结果与奖励接口结果，不能把另一个魔改站点的登录奖励语义机械套过来。
+新版 AnyRouter **正常登录即触发登录奖励**，不需要登出重登，也没有额外签到步骤。它不是 New API 的独立 `/api/user/checkin`，因此 `checkin_enabled: false` 不代表登录奖励取消。只读导入、额度刷新和站外同步都不会触发登录；插件不代领，也不推断奖励到账。
 
-浏览器页面可能自行完成这一步；插件的登录 callback 和余额查询不额外执行它。插件只在宿主调用 `auth.checkin` 时签到，不创建后台调度器。
+以下是**旧版会话的兼容流程**（仅宿主调用 `auth.checkin` 时执行，不另建调度器）：
 
 ```text
 会话有效：GET /api/user/self → 一次 POST /api/user/sign_in
@@ -106,7 +109,7 @@ GET /api/user/self（被拒绝）→ GET /api/status → 一次 POST /api/user/l
 
 ## 余额、累计消耗与今日消耗
 
-站点账号默认只查询一次 `/api/user/self`：余额取 `quota`，累计消费取 `used_quota`。GUI 的 **查询站点今日消耗**（`site-today-spend`）默认关闭；开启后才额外查询北京时间今日 `type=2` 消费统计。
+站点账号通过 `/api/user/self` 读取余额 `quota` 和累计消耗 `used_quota`。使用 PAT 时，**查询站点今日消耗（PAT 账号）**默认开启；非 PAT 账号的同类开关默认关闭。只有对应开关开启时，才额外读取北京时间今日 `type=2` 消费统计。PAT 缺少 `usage:read` 时仍显示余额和累计消耗，并提示今日消耗缺少权限。
 
 - 同凭据并发额度读取合并；取消一个调用者不影响其他调用者，全部取消才停止共享请求。签到不合并结果。
 - 成功额度读取缓存 60 秒；缓存文本保留实际采样时间，不因刷新改写。新登录、Key／凭据更改、Cookie 到期和今日窗口跨北京时间午夜不会复用旧样本。
@@ -116,7 +119,7 @@ GET /api/user/self（被拒绝）→ GET /api/status → 一次 POST /api/user/l
 - 默认 `quotaPerUnit=500000`，同一个选定换算率用于金额文本与数值钱包；不自动把 `/api/status` 的值改写成用户配置。
 - 标准换算率保持单个 quota 的精度。非常规换算率最多展开 18 位小数后截断；不宣称所有分数都能用有限小数精确表示。合法安全整数换算率不会把单个非零 quota 显示成零。
 - 明确的 `0` 才是零；缺失、错误类型、非安全整数、不可完整汇总都显示不可用。负值不被插件伪装为零；宿主自身可能另有数值窗口展示策略。
-- `/api/log/self/stat` 被 WAF 拦截或无有效统计时，回退完整日志分页：100 条／页，最多 20 页。已知 WAF／404／405 统计路径在当前实例跳过 15 分钟，再到期尝试；不暂停余额／签到／日志路径，不把普通网络故障视为路径屏蔽。重复页／ID、总数变化、提前结束、越界时间、错误 UID、超过范围均不发布部分总数。
+- 新版浏览器 Bearer 先校验 `self` 的 UID，再直接分页汇总本人当日消费日志，不调用曾返回 HTML 的 `/api/log/self/stat`。旧认证保留 stat 优先、失败后回退日志的策略；已知 WAF／404／405 仅跳过 stat 15 分钟。分页每页 100 条、最多 20 页；分页不完整、重复 ID、账号或日期不符时，均不发布部分总数。
 - 调用者取消或统计接口限流不触发继续分页或另一次统计回退。
 - 今日失败只影响今日窗口；控制台会话过期不把独立模型 Key 标成失效，返回 `signIn: kept`。
 - 业务接口只读，但收到的 Cookie 轮换可以经宿主保存；不能把“只读余额接口”误解为“绝不更新本地会话”。
@@ -125,8 +128,8 @@ GET /api/user/self（被拒绝）→ GET /api/status → 一次 POST /api/user/l
 
 Magpie `auth.calls` 默认返回空列表，不发送请求。普通用户在 GUI 开启 **同步站外用量（自动排除当前 Key）**（`site-external-usage`）即可，无需填写外部 Key ID：
 
-- 仅本站会话／系统令牌账号可读；先校验当前 UID，再只读识别当前 Key ID 并排除其日志。已保存的 ID 仍需核对实际 Key；没有 ID 时读取完整有界列表。无法唯一识别、身份不符或列表截断时明确失败，不猜测来源。
-- 余额／签到专用账号没有当前模型 Key，读取全部完整日志；有模型 Key 的账号导入其他 Key 的日志，包括已有日志里的历史 Key ID。
+- **新版 PAT／短期 Bearer：仅支持未配置模型 Key 的账号。** 推荐使用 `profile:read` + `usage:read` 的 PAT。首次同步读取最近 24 小时的本人消费日志；已有游标落后不超过 7 天时按最多 24 小时一段补查。每次同步共用 20 页上限，全部查完才返回；超过 7 天或页数预算会报错，不会跳过历史。用稳定 `request_id` 的哈希去重，不把会变化的展示序号当 ID。目前没有可信的模型 Key 到日志 `token_id` 绑定，故带 Key 的新版账号、高级白名单和同 Key 匹配均不支持。
+- **旧版会话／系统令牌：** 无模型 Key 时读取全部完整日志；有 Key 时先核对真实 Key ID 再排除其日志。识别不唯一、身份不符、列表截断或怀疑收到新版展示序号时不导入。
 - 本站没有可靠客户端来源字段。**其他 Key 也可能被另一 Magpie 账号、进程或设备使用，自动同步仍可能重复计账；当前 Key 的站外消费默认不导入。** 开启前 GUI 会提示该限制。
 - 高级白名单继续兼容：`provider.anyrouter.externalUsageKeyIds`（最多十个唯一正整数）优先于 GUI 自动选择，且显式空数组关闭同步。指定 ID 必须只用于外部客户端，不用于任何 Magpie 账号；插件校验元数据并拒绝当前 ID／同一 Key／掩码。它是用途声明，不是站点来源证明。不创建或轮换 Key。
 - 可选 **同 Key 站外同步（尽力匹配）**（`site-external-same-key`）默认关闭，必须同时启用自动站外同步；高级白名单不受它影响。仅同步本实例开始追踪后、最近一小时的同 Key 日志，不补更早历史。按模型、普通／缓存 token 和本地请求时间区间（容差 5 秒）作互相唯一匹配；匹配到的本地调用不重复导入。
@@ -190,7 +193,8 @@ Magpie `auth.calls` 默认返回空列表，不发送请求。普通用户在 GU
 
 | Provider 开关 | 默认 | 作用 |
 | --- | --- | --- |
-| `site-today-spend` | **关** | 额外查询北京时间今日消耗；限流即停止 |
+| `site-today-spend` | **关** | 仅为非 PAT 账号额外查询北京时间今日消耗 |
+| `site-pat-today-spend` | **开** | 仅为 PAT 账号查询北京时间今日消耗；需要 `usage:read`，限流即停止 |
 | `site-external-usage` | **关** | 自动排除当前 Key 后同步其他 Key／余额专用账号日志；需确认来源与重复计账限制 |
 | `site-external-same-key` | **关** | 需同时开启站外同步；同 Key 最近用量尽力匹配，需确认重复／漏记风险 |
 | `send-codex-headers` | 开 | 仅 Responses 的 Codex 客户端头与兼容字段，不影响 Claude |
@@ -222,6 +226,7 @@ Magpie `auth.calls` 默认返回空列表，不发送请求。普通用户在 GU
 - 降级旧版本可能无法读取新 jar，需在旧版本重新导入本站会话；不要恢复旧 Cookie 来“修复”已经删除或失效的登录态。
 - 凭据仍由宿主存储，不增加独立密钥文件。宿主存储权限／加密方式取决于宿主和操作系统，其他同权限插件也属于信任边界。
 - JSON 诊断读取最多 64 KiB／2 秒克隆；SSE 前导最多 64 KiB／15 秒，出现内容或未知状态立即逐块交还。请求正文变换最多 4 MiB／2 秒克隆，不全量缓冲正常回答。
+- 上游明确报告负载上限时，主错误文案直接显示该原因；HTTP200 SSE 头下完整 JSON 错误也在有界读取结束后识别。真实 HTTP500 保留状态，没有错误正文的空回不猜成限流；不同请求或客户端的错误不能仅凭截图视作同一根因。
 - **只有插件生成的诊断文本做已知凭据脱敏**。成功输出、部分输出、未知数据和关闭诊断时的原始上游响应不被偷偷清洗；分享宿主日志或原始响应仍需自行脱敏。
 
 细节见[安全说明](<SECURITY.md>)与[实现契约](<DESIGN.md>)。

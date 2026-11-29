@@ -42,17 +42,19 @@ magpie plugin add ./magpie-plugin-xingchi
 `localStorage.auth_token` / `refresh_token`，再拿这个会话去面板的
 `/api/v1/keys` 挑一把（或新建一把）API key 供网关用。整个过程不需要你的密码。
 
-浏览器 profile 独立存放在：
+每次登录都会创建全新的独立浏览器 profile，存放在以下目录的 `login-*` 子目录中：
 
 | 平台 | 路径 |
 | --- | --- |
 | Windows | `%LOCALAPPDATA%\magpie\xingchi-browser` |
 | macOS / Linux | `~/.config/magpie/xingchi-browser` |
 
-所以登录过一次之后，下次登录通常不用再输密码。可以用环境变量改：
+每次都需要在新窗口里登录或选择账号，避免添加账号时自动接收上次的登录状态。
+窗口关闭后会尝试删除本次临时 profile；旧版本留下的 profile 不会被复用。
+已添加到 Magpie 的账号凭据仍各自保存，不受临时 profile 清理影响。可以用环境变量改：
 
 - `XINGCHI_BROWSER` —— 指定浏览器可执行文件（默认自动找 Chrome / Edge）
-- `XINGCHI_PROFILE` —— 指定 profile 目录
+- `XINGCHI_PROFILE` —— 指定临时 profile 的父目录，每次登录仍创建新的 `login-*` 子目录
 
 ### 为什么签到不能只靠 API key
 

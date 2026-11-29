@@ -39,6 +39,7 @@ magpie models
 - `protocol`：接口类型，可选 `responses`、`chat`、`anthropic`。
 - `models`：模型列表和别名。省略时尝试从接口获取。
 - `maxMessages`：历史超过多少条时压缩。省略或设为 `0` 时不压缩。
+- `contextWindowPrompt`：可选的节约上下文提示词，默认关闭。设为 `true` 使用内置提示词，也可填写非空字符串自定义内容，其中所有 `{n}` 会替换为当前供应商的 `maxMessages`。仅在 `maxMessages > 0` 时生效。
 - `compactionTargetRatio`：压缩后希望保留的消息数占 `maxMessages` 的比例，大于 `0` 且不超过 `1`，默认 `0.5`。安全边界或必须保留的内容可能使实际结果高于目标。
 - `maxRetainedRatio`：可选，大于 `0` 且不超过 `1`。安全切分无法将保留项数降到 `maxMessages` 的此比例时，允许强制压缩、摘要或打包到最后一项，包括当前输入和未完成的工具调用。强制摘要与打包附加继续执行的提示；打包仍保留加密项，无法保证压到此比例。省略此项则不启用强制压缩。
 - `compactionNotice`：设为 `true` 时按实际使用的压缩方式及保留消息数显示提示；默认关闭。
@@ -46,6 +47,15 @@ magpie models
 - `timeoutMs`：单事件静默超时，默认 `120000` 毫秒（2 分钟）；限制请求到首个上游事件及流式事件之间的等待时间，不限制整个请求总时长。压缩、摘要和推理分别应用其对应 timeout；`0` 表示不限。
 
 流式请求在压缩或摘要上游产生进度事件时会收到空 delta 保活；空 delta 不延长上游事件超时。连续的空文本消息会在计数和转发前移除，不占用 `maxMessages`。
+
+例如，在供应商配置中添加：
+
+```json
+"maxMessages": 80,
+"contextWindowPrompt": "当前自动压缩窗口为 {n} 条消息（工具调用和结果也计数）。超过窗口后历史会自动压缩，请减少工具调用轮次，尽量批量调用工具。"
+```
+
+提示词追加到正常推理请求的系统提示中，保留原有内容：Responses 使用 `instructions`，Chat Completions 使用 `system` 消息，Anthropic 使用 `system` 字段。注入在消息计数和压缩之后进行，不占 `maxMessages` 预算，不写入本地历史或压缩缓存，也不注入内部压缩、摘要或搜索请求；重放历史和恢复会话不会累计重复提示。
 
 更多选项见[配置示例中的注释](examples/options.jsonc)。
 

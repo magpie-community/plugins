@@ -5,6 +5,10 @@
 <h1 align="center">CASA Gemini 工具与缓存兼容</h1>
 
 <p align="center">面向 MagPie 的 CASA Gemini 兼容插件</p>
+
+**0.3.3 修复先正文后 Write 等工具缺参：** 兼容 CASA 已复现的相邻成对编码——声明工具的空对象之后，未声明的字面工具名 `tool` 携带完整参数。严格检查索引、到达顺序、唯一 ID 和原始 Schema 后恢复；签名、交错、截断或歧义情况不合并。正文保持真流式，恢复无需重新请求，也不改写工具参数。详见 [相邻工具编码修复与实测](./docs/CASA相邻工具编码修复.md)。
+
+**0.3.2 保留 Gemini 签名与完成状态：** 修复工具、文本及空文本思考签名在协议转换中丢失的问题，支持客户端丢弃扩展字段后的会话内恢复。点号前言不再提前阻断工具兜底；遇到续传标记或未支持的内容块明确失败，不误报完成。保持默认真流式，详见 [签名修复与续传边界](./docs/Gemini签名与续传边界.md)。包含四协议离线回归及独立真实请求验收脚本。
 <p align="center">
   <a href="https://usemagpie.ai/docs/plugins">MagPie 插件规范</a> ·
   <a href="./docs/架构设计.md">架构设计</a> ·
@@ -124,7 +128,7 @@ magpie plugin off github:alanbulan/magpie-casa-gemini-compat
 
 默认配置位于 [config.json](./config.json)，严格结构见 [config.schema.json](./config.schema.json)。需要自定义时，将配置复制到插件目录之外，通过 MagPie `plugins.json` 中该插件条目的 `options.configPath` 指向它；不要改动其他插件条目。完整示例见 [配置说明](./docs/配置说明.md)。
 
-默认使用轨道 B：`track:stream`、`streamVerified:true`、`streamToolMode:json_sequence`、`toolRetryTrack:sync`。正文实时输出；符合完整对象序列规则的工具错误在原流内恢复，其余工具异常仅在首业务帧前回退同步一次，使用已有 `toolCallRetries:1` 预算。每 8 秒的 `: keep-alive` 注释只用于保活。自定义配置不会自动迁移；需要纯同步时将通道设为 `track:sync`。详见[当前默认与验收](./docs/默认流式与工具兜底.md)。
+默认使用轨道 B：`track:stream`、`streamVerified:true`、`streamToolMode:casa`、`toolRetryTrack:sync`。正文实时输出；符合完整对象序列或 CASA 相邻配对规则的工具错误在原流内恢复，其余工具异常仅在首业务帧前回退同步一次，使用已有 `toolCallRetries:1` 预算。每 8 秒的 `: keep-alive` 注释只用于保活。自定义配置不会自动迁移；需要纯同步时将通道设为 `track:sync`。详见[当前默认与验收](./docs/默认流式与工具兜底.md)。
 
 默认读取 `$XDG_CONFIG_HOME/magpie/providers.json`，未设置时读取 `~/.config/magpie/providers.json`。日志位于该配置目录下的 `plugin-work/casa-gemini-compat/diagnostics.jsonl`；`options.runtimeDir` 可以改位置。日志记录哈希、计数、结构掩码与重试轨迹，不记录真实密钥、用户正文或工具参数。会话默认只在内存保存，重启后会重新冷校准；可选 `sessions.statePath` 会把会话正文写入权限受限的本地状态文件，需自行管理保留时间。
 

@@ -107,7 +107,7 @@ tail -f ~/.config/magpie/agy-native/daemon.log
 | `~/.config/magpie/agy-native/signature-vault.json` | magpie 模型在工具调用上的推理签名，最多 5000 条，保留 30 天 |
 | `~/.config/magpie/agy-native/backups/` | shell 配置文件首次修改前的备份 |
 
-**只在本机**：端点只监听 `127.0.0.1`，管理接口需要本地令牌。
+**只在本机**：端点只监听 `127.0.0.1`，也只接受本机 Antigravity 和 agy 的请求。Host 不是 `127.0.0.1` 或 `localhost` 的请求会被拒绝，带 `Origin` 或 `Sec-Fetch-Site` 的请求（浏览器发出的）也会被拒绝，所以网页没法借它调用 magpie 的模型。管理接口还需要本地令牌。
 
 ## 许可证
 
