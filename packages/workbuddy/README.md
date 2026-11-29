@@ -549,6 +549,18 @@ credits" window, with a "Total credits" by the same rule. A summary with
 only one kind keeps the one "Credits" window (akic404 on Discord; since
 0.2.16 the plan's bonus is extra too, Jiabubu on Discord).
 
+"Total credits" renews with the plan's credits, but the extra ones don't:
+each package ends on its own day. Since 0.2.48 the window says how many
+of the extra credits left end after the plan's reset (`outlasts`), from
+the package lists, so magpie's Use before expiry spreads only the rest
+over the hours to the reset, and Quota first counts the account as
+renewing when its extra credits run out once the plan's are spent
+(yegetables, #1731: a free account with its plan's 500 spent went first
+all day at 2.26%/h, though none of its 2,137.83 extra credits ended at
+the reset). A package whose end can't be read, and the daily slice, are
+taken as ending at the reset. A magpie that reads no `outlasts`
+spreads all that is left over those hours, as before.
+
 An enterprise (team) account's resource summary lists no packages. Its
 credits are read from the enterprise meter
 (`/billing/meter/get-enterprise-user-usage`), the one WorkBuddy's own usage
