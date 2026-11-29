@@ -20,15 +20,21 @@ const pluginVideo = "plugin://opendesign/v1/videos"
 const request = (body) => ({ method: "POST", body: JSON.stringify(body) })
 const reply = (body, status = 200, headers = {}) => new Response(typeof body === "string" ? body : JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } })
 
+// fakeVideoApi follows a redirect unless the request asks for "manual", and
+// sends every header on to the next host, as a fetch that keeps them would.
 function fakeVideoApi(handler) {
   const sent = []
   const fetch = async (input, init = {}) => {
-    const url = String(input)
     const headers = new Headers(init.headers)
     const body = typeof init.body === "string" && headers.get("content-type")?.includes("json") ? JSON.parse(init.body) : init.body
-    const call = { url, method: init.method, headers, body }
-    sent.push(call)
-    return handler(call, sent.length - 1)
+    for (let url = String(input), hop = 0; ; hop++) {
+      const call = { url, method: init.method, headers, body, redirect: init.redirect }
+      sent.push(call)
+      const res = await handler(call, sent.length - 1)
+      const location = init.redirect === "manual" || hop >= 5 ? null : res.headers.get("location")
+      if (!location || res.status < 300 || res.status > 399) return res
+      url = new URL(location, url).href
+    }
   }
   return { sent, fetch }
 }
@@ -148,8 +154,8 @@ test("a request with any invalid image is refused before anything is uploaded or
   const png = `data:image/png;base64,${Buffer.from("PNG").toString("base64")}`
   const bad = [
     { model: "wan-2.7", prompt: "x", input_reference: png, reference_images: ["asset_x"] },
-    { model: "magi-2", prompt: "x", input_reference: "https://images.example/a.png", reference_images: ["data:image/gif;base64,WA=="] },
-    { model: "magi-2", prompt: "x", input_reference: "https://images.example/a.png", generate_audio: false },
+    { model: "magi-2", prompt: "x", input_reference: png, reference_images: ["data:image/gif;base64,WA=="] },
+    { model: "magi-2", prompt: "x", input_reference: png, generate_audio: false },
     { model: "magi-2", prompt: "x", input_reference: "asset_a", reference_images: [{ asset_id: "asset_b", role: "first_frame" }] },
     { model: "magi-2", prompt: "x", reference_images: [{ asset_id: "asset_a", role: "mask" }] },
     { model: "magi-2", prompt: "x", input_reference: png, last_frame: "asset_last" },
@@ -182,32 +188,32 @@ test("data images upload bytes and commit before task submission", async () => {
   expect(api.sent[3].headers.get("idempotency-key")).toBe("fixed-key")
 })
 
-test("HTTPS images are downloaded then uploaded without the key; asset ids are reused without an upload", async () => {
-  const api = fakeVideoApi((call) => {
-    if (call.url === "https://images.example/first.png") return new Response(new Uint8Array([1, 2, 3]), { headers: { "content-type": "image/png" } })
-    if (call.url.endsWith("/uploads")) return reply({ asset_id: "asset_https", upload_url: "https://upload.example/two" }, 201)
-    if (call.url === "https://upload.example/two") return reply("")
-    if (call.url.endsWith("/commit")) return reply({})
-    return reply({ task_id: "vid_refs" }, 202)
-  })
-  await submit(api.fetch, {
-    model: "magi-2",
-    prompt: "animate",
-    input_reference: "https://images.example/first.png",
-    reference_images: [{ asset_id: "asset_already", role: "reference" }],
-  })
-  expect(api.sent.map((call) => [call.method, call.url, call.headers.get("authorization")])).toEqual([
-    ["GET", "https://images.example/first.png", null],
-    ["POST", `${BASE}/uploads`, "Bearer sk-test"],
-    ["PUT", "https://upload.example/two", null],
-    ["POST", `${BASE}/uploads/asset_https/commit`, "Bearer sk-test"],
-    ["POST", `${BASE}/videos/tasks`, "Bearer sk-test"],
-  ])
-  expect(api.sent.at(-1).body.images).toEqual([{ asset_id: "asset_https", role: "first_frame" }, { asset_id: "asset_already", role: "reference" }])
-  const onlyAsset = fakeVideoApi(() => reply({ task_id: "vid_asset" }, 202))
-  await submit(onlyAsset.fetch, { model: "magi-2", prompt: "animate", input_reference: "asset_direct" })
-  expect(onlyAsset.sent).toHaveLength(1)
-  expect(onlyAsset.sent[0].body.images).toEqual([{ asset_id: "asset_direct", role: "first_frame" }])
+test("image URLs are refused and never fetched; asset ids are reused without an upload", async () => {
+  const api = fakeVideoApi(() => reply({ asset_id: "never", upload_url: "https://upload.example/never", task_id: "never" }, 202))
+  const urls = [
+    { reference_images: ["https://192.168.1.10/internal-cam.jpg"] },
+    { input_reference: "http://127.0.0.1:8080/frame.png" },
+    { input_reference: "HTTPS://images.example/first.png" },
+    { reference_images: [{ image_url: { url: "https://169.254.169.254/latest/meta-data/" } }] },
+    { reference_images: [{ url: "https://[fd00::1]/cam.jpg", role: "reference" }] },
+    { reference_images: ["asset_ok", "https://100.64.0.1/frame.png"] },
+  ]
+  for (const images of urls) {
+    const res = await submit(api.fetch, { model: "magi-2", prompt: "animate", ...images })
+    expect(res.status).toBe(400)
+    expect((await res.json()).error.message).toContain("URLs are not downloaded")
+  }
+  const hooks = await OpenDesignAuthPlugin({})
+  const loaded = await hooks.auth.loader(async () => ({ access: "sk-test" }))
+  globalThis.fetch = api.fetch
+  const viaLoader = await loaded.fetch(pluginVideo, { method: "POST", body: JSON.stringify({ model: "magi-2", prompt: "x", reference_images: ["https://192.168.1.10/internal-cam.jpg"] }) })
+  expect(viaLoader.status).toBe(400)
+  expect(api.sent).toHaveLength(0)
+
+  const assets = fakeVideoApi(() => reply({ task_id: "vid_asset" }, 202))
+  await submit(assets.fetch, { model: "magi-2", prompt: "animate", input_reference: "asset_direct", reference_images: [{ asset_id: "asset_already", role: "reference" }] })
+  expect(assets.sent).toHaveLength(1)
+  expect(assets.sent[0].body.images).toEqual([{ asset_id: "asset_direct", role: "first_frame" }, { asset_id: "asset_already", role: "reference" }])
 })
 
 test("reference image roles and model-specific image limits are enforced", async () => {
@@ -299,11 +305,13 @@ test("a redirected download keeps the key on amr-link", async () => {
     [`${BASE}/videos/tasks/task_1/content`, "Bearer sk-test"],
     ["https://cdn.example/video.mp4?sig=1", null],
   ])
+  expect(api.sent.slice(1).map((call) => call.redirect)).toEqual(["manual", "manual"])
   const insecure = fakeVideoApi((call) => call.url.endsWith("/content")
     ? new Response(null, { status: 302, headers: { location: "http://cdn.example/video.mp4" } })
     : reply({ status: "succeeded" }))
   expect((await handleVideoFetch(`${pluginVideo}/magi-2%3A%3Atask_1/content`, {}, { key: "sk-test", fetch: insecure.fetch })).status).toBe(502)
   expect(insecure.sent).toHaveLength(2)
+  expect(insecure.sent[1].redirect).toBe("manual")
 })
 
 test("upstream 4xx answers pass through, 5xx become 502, and only 401 expires the sign-in", async () => {

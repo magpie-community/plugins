@@ -12,7 +12,7 @@ const SUBMIT_ATTEMPTS = 3
 const RETRY_STATUSES = new Set([502, 503, 504])
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 const MAX_REDIRECTS = 5
-const NOT_AN_IMAGE = "reference image must be an asset_id, an HTTPS URL or a data: URL"
+const NOT_AN_IMAGE = "reference image must be a data: URL, an uploaded file or an asset_id"
 
 export const VIDEO_MODELS = Object.freeze({
   "doubao-seedance-2-5-260628": { name: "Seedance 2.5", min: 4, max: 30, seconds: 5, resolutions: ["480p", "720p", "1080p"], ratios: ["adaptive", "16:9", "4:3", "1:1", "3:4", "9:16", "21:9"], images: 1 },
@@ -246,12 +246,12 @@ function checkCounts(model, spec, refs) {
   if (spec?.images === 1 && refs.some((ref) => ref.role !== "first_frame")) throw fail(400, `${model} accepts only a first_frame image (input_reference)`)
 }
 
+// checkSource never fetches an image URL: a request could name an address on
+// this computer's own network, and its answer would be uploaded to Open Design.
 function checkSource(ref) {
   if (ref.bytes) return { role: ref.role, ...imageBytes(ref.bytes, ref.mime) }
   const source = ref.source
-  if (/^https:\/\//i.test(source)) {
-    try { return { role: ref.role, url: new URL(source).href } } catch { throw fail(400, NOT_AN_IMAGE) }
-  }
+  if (/^https?:\/\//i.test(source)) throw fail(400, "reference image URLs are not downloaded; send the image as a data: URL or an uploaded file")
   if (/^data:/i.test(source)) return { role: ref.role, ...dataImage(source) }
   if (!source || /^[a-z][a-z0-9+.-]*:/i.test(source) || /[\\/\s]/.test(source) || /^\.+$/.test(source)) throw fail(400, NOT_AN_IMAGE)
   return { role: ref.role, asset: source }
@@ -259,15 +259,7 @@ function checkSource(ref) {
 
 async function assetOf(ref, send) {
   if (ref.asset) return ref.asset
-  const { bytes, mime } = ref.url ? await downloadImage(ref.url, send) : ref
-  return uploadBytes(bytes, mime, send)
-}
-
-async function downloadImage(url, send) {
-  const res = await send("GET", url, { label: "reference image download", accept: "image/*" })
-  if (!res.ok) throw fail(400, `reference image download answered HTTP ${res.status}`)
-  if (Number(res.headers.get("content-length")) > MAX_UPLOAD) throw fail(400, "reference image must be between 1 byte and 50 MiB")
-  return imageBytes(Buffer.from(await res.arrayBuffer()), res.headers.get("content-type"))
+  return uploadBytes(ref.bytes, ref.mime, send)
 }
 
 async function uploadBytes(bytes, mime, send) {
@@ -315,8 +307,8 @@ async function videoInput(body, headers) {
 
 // ---- upstream ------------------------------------------------------------------------
 
-// transport sends the account's key to amr-link alone: a reference image's
-// own host, a presigned upload URL and a redirected download never see it.
+// transport sends the account's key to amr-link alone: a presigned upload URL
+// and a redirected download never see it.
 function transport({ key, fetch, signal }) {
   return async (verb, target, { body, contentType, label, idempotencyKey, accept = "application/json", redirect = "follow" } = {}) => {
     const url = /^https:\/\//i.test(target) ? target : MEDIA + target

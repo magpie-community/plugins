@@ -139,10 +139,15 @@ task API, from a JSON or multipart body. `seconds`/`duration`, `size`,
 above, an explicit `ratio`, `resolution` or duration must be one the model
 offers, while a `size` such as `1024x1792` picks the closest ratio it
 offers. `input_reference` supplies a first frame; `reference_images`
-supplies additional references. Each can be an already committed asset id,
-an HTTPS image, a data URL or an uploaded file. Remote and inline images
-are uploaded with `POST /uploads`, a PUT of the bytes and `/commit` before
-the task is submitted. Seedance and Wan accept one first frame; MAGI-2
+supplies additional references. An image uploaded in magpie arrives as a
+data URL, and a multipart body can carry one as a file. The plugin uploads
+the image with `POST /uploads`, a PUT of the bytes and `/commit` before the
+task is submitted. An image URL (`http://` or `https://`) gets a 400 and is
+never downloaded, so a request can't have this computer fetch an address
+on its network and upload what it answers. That includes a URL a client
+sends through magpie: upload the image instead. A caller that uses the
+plugin directly, not through magpie, can also pass the id of an asset it
+has already committed. Seedance and Wan accept one first frame; MAGI-2
 accepts up to five references. MAGI-2 always produces audio, so
 `generate_audio:false` is refused. Every check runs before an image is
 uploaded or a paid task is created.
@@ -157,9 +162,8 @@ marks the sign-in expired), with the fields its validation rejected; its
 id keeps both the model and task id, so status and MP4 content can be read
 later without maintaining local state.
 
-The account's key goes to `amr-link.open-design.ai` only: a reference
-image's own host, the presigned upload URL and a download redirected to
-storage never receive it.
+The account's key goes to `amr-link.open-design.ai` only: the presigned
+upload URL and a download redirected to storage never receive it.
 
 `models.mjs` is the seed the provider has *before* anyone signs in. Refresh
 it from the live catalog with:
