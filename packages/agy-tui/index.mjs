@@ -19,8 +19,11 @@ import { agyTooOld, MIN_AGY_VERSION } from "./agy-version.mjs"
 // user's own ~/.gemini, skills and MCP servers are never used. agy runs
 // on its default agent (default-agent.mjs; a custom agent's session costs
 // about four times the quota from agy 1.5.17, plugins#1684), told to answer
-// in text, with a tool gate that turns every one of agy's tools down: v1
-// answers in text; the caller's tools are not offered to the model.
+// in text, with a tool gate that turns every one of agy's tools down: it
+// answers in text; the caller's tools are not offered to the model. A
+// request's images are written to the turn's folder and their paths pasted
+// into the prompt before its text, which agy attaches as it does a file
+// dragged onto its terminal.
 
 export const PROVIDER_ID = "agy-tui"
 const PROVIDER_NAME = "Antigravity (agy TUI)"
@@ -46,6 +49,11 @@ const PASTE_SETTLE_MS = 300
 // how long agy may sit at its prompt after a turn before the transcript has
 // its answer
 const IDLE_MS = 5_000
+
+function attachTimeout() {
+  const n = Number(process.env.AGY_TUI_ATTACH_TIMEOUT_MS)
+  return Number.isFinite(n) && n > 0 ? n : 15_000
+}
 
 function turnTimeout() {
   const n = Number(process.env.AGY_TUI_TURN_TIMEOUT_MS)
@@ -204,35 +212,77 @@ function lastLine(text) {
 
 // ---- the conversation, as typed
 
-function textOf(content) {
+// What agy attaches when its path is pasted into the prompt, as a file
+// dragged onto the terminal is: the image types agy 1.5.19 takes so (a PDF,
+// audio or text file's path stays text, and so does a HEIC's).
+export const IMAGE_TYPES = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/bmp": "bmp", "image/svg+xml": "svg" }
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024
+// where an image sat in the conversation, in the text pasted with it
+const imageMark = (n) => `[Image ${n}]`
+const IMAGE_MARK = /\[Image \d+\]/g
+
+const refuse = (message) => Object.assign(new Error(message), { status: 400 })
+
+// imageOf is a data: URL's image, or a refusal: agy is given a file, so a
+// link elsewhere would have to be fetched for it.
+function imageOf(url) {
+  const m = /^data:([^;,]*)((?:;[^;,]*)*),(.*)$/s.exec(String(url ?? ""))
+  if (!m) throw refuse("agy-tui takes images sent inline (a data: URL), not a link to one")
+  const type = m[1].trim().toLowerCase() === "image/jpg" ? "image/jpeg" : m[1].trim().toLowerCase()
+  if (!IMAGE_TYPES[type]) throw refuse(`agy-tui takes PNG, JPEG, GIF, WebP, BMP or SVG images, not ${type || "an untyped one"}`)
+  const base64 = /;base64$/i.test(m[2])
+  let data
+  try {
+    data = base64 ? Buffer.from(m[3], "base64") : Buffer.from(decodeURIComponent(m[3]), "utf8")
+  } catch {
+    throw refuse("the message has an image that can't be read")
+  }
+  if (!data.length) throw refuse("the message has an empty image")
+  if (data.length > MAX_IMAGE_BYTES) throw refuse(`an image is ${Math.ceil(data.length / 1024 / 1024)} MB; agy-tui takes up to ${MAX_IMAGE_BYTES / 1024 / 1024} MB`)
+  return { type, data }
+}
+
+// partsOf is a message's text, each image in it marked where it was and
+// added to images.
+function partsOf(content, images) {
   if (typeof content === "string") return content
   if (!Array.isArray(content)) return ""
   const out = []
   for (const part of content) {
     if (part?.type === "text" || part?.type === "input_text") out.push(part.text ?? "")
-    else if (part?.type) throw Object.assign(new Error(`agy-tui takes text only (the message has ${part.type})`), { status: 400 })
+    else if (part?.type === "image_url" || part?.type === "input_image") {
+      const url = typeof part.image_url === "string" ? part.image_url : part.image_url?.url
+      images.push(imageOf(url))
+      out.push(imageMark(images.length))
+    } else if (part?.type === "file" && /^data:image\//i.test(part.file?.file_data ?? "")) {
+      images.push(imageOf(part.file.file_data))
+      out.push(imageMark(images.length))
+    } else if (part?.type) throw refuse(`agy-tui takes text and images only (the message has ${part.type === "file" ? "a file that is not an image" : part.type})`)
   }
   return out.join("\n")
 }
 
-// promptOf is what is pasted into agy's prompt: the last user message
-// alone, or with the instructions and the conversation before it.
-export function promptOf(messages) {
-  if (!Array.isArray(messages) || !messages.length) throw Object.assign(new Error("no messages"), { status: 400 })
+// turnOf is what goes into agy's prompt: the images, attached in the order
+// they came, and the text pasted after them, the last user message alone,
+// or with the instructions and the conversation before it.
+export function turnOf(messages) {
+  if (!Array.isArray(messages) || !messages.length) throw refuse("no messages")
   const system = []
   const turns = []
+  const images = []
   for (const m of messages) {
-    const text = textOf(m?.content).trim()
     if (m?.role === "system" || m?.role === "developer") {
+      const text = partsOf(m?.content, images).trim()
       if (text) system.push(text)
     } else if (m?.role === "user" || m?.role === "assistant") {
+      const text = partsOf(m?.content, images).trim()
       if (text) turns.push({ role: m.role, text })
     } else if (m?.role === "tool") {
-      throw Object.assign(new Error("agy-tui runs no tools: the conversation has a tool result"), { status: 400 })
+      throw refuse("agy-tui runs no tools: the conversation has a tool result")
     }
   }
-  if (!turns.length || turns.at(-1).role !== "user") throw Object.assign(new Error("the last message is not the user's"), { status: 400 })
-  if (!system.length && turns.length === 1) return turns[0].text
+  if (!turns.length || turns.at(-1).role !== "user") throw refuse("the last message is not the user's")
+  if (!system.length && turns.length === 1) return { prompt: turns[0].text, images }
   const parts = []
   if (system.length) parts.push(system.join("\n\n"))
   if (turns.length > 1) {
@@ -241,7 +291,40 @@ export function promptOf(messages) {
   } else {
     parts.push(turns[0].text)
   }
-  return parts.join("\n\n")
+  return { prompt: parts.join("\n\n"), images }
+}
+
+// promptOf is the text turnOf pastes.
+export function promptOf(messages) {
+  return turnOf(messages).prompt
+}
+
+// writeImages writes a turn's images into dir, named in order, and gives
+// their paths.
+export function writeImages(dir, images) {
+  if (!images.length) return []
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  return images.map((im, i) => {
+    const file = path.join(dir, `image-${i + 1}.${IMAGE_TYPES[im.type]}`)
+    fs.writeFileSync(file, im.data, { mode: 0o600 })
+    return file
+  })
+}
+
+// pastedPaths is the paste that attaches the files: one path a line, each
+// quoted as a terminal quotes a dragged file's when it has a space.
+export function pastedPaths(files, platform = process.platform) {
+  return files.map((f) => {
+    if (!/[\s'"\\]/.test(f) || (platform === "win32" && !/[\s'"]/.test(f))) return f
+    return platform === "win32" ? `"${f}"` : `'${f.replace(/'/g, `'\\''`)}'`
+  }).join("\n")
+}
+
+// attached is how many files agy's prompt shows attached ("📎 2 media
+// attached"), 0 for none.
+export function attached(screen) {
+  const m = /📎\s*(\d+)\s+media attached/.exec(String(screen ?? ""))
+  return m ? Number(m[1]) : 0
 }
 
 // ---- one turn in agy's TUI
@@ -253,7 +336,9 @@ const claimed = new Set()
 // PLANNER_RESPONSE. The screen is not read for it: agy draws a refused
 // call there too.
 export function answerOf(brain, before, prompt, own = null) {
-  const snip = prompt.split("\n").map((l) => l.trim()).find(Boolean)?.slice(0, 60) ?? ""
+  // its own words, not an image's mark, which other turns have too
+  const lines = prompt.split("\n").map((l) => l.trim())
+  const snip = (lines.find((l) => l.replace(IMAGE_MARK, "").trim()) ?? lines.find(Boolean))?.slice(0, 60) ?? ""
   let ids = []
   try { ids = fs.readdirSync(brain) } catch {}
   for (const id of ids) {
@@ -306,7 +391,7 @@ class Failure extends Error {
 
 // startTurn starts agy in its terminal and types the prompt; it resolves
 // once agy has the message, with `answer`, a promise of its reply.
-export async function startTurn({ agy, home, model, prompt, signal, helper = process.env.MAGPIE_EXE }) {
+export async function startTurn({ agy, home, model, prompt, images = [], signal, helper = process.env.MAGPIE_EXE }) {
   if (!helper) throw new Failure(501, "this magpie has no tui-helper: update magpie")
   settleHome(home)
   const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-")))
@@ -314,8 +399,13 @@ export async function startTurn({ agy, home, model, prompt, signal, helper = pro
   // bundled skills left out, and a PreToolUse hook that denies every tool
   // call (what the old agent's `tools: []` did)
   let hookEnv
+  let files
   try {
     hookEnv = await writeDefaultAgentFiles(ws, { instructions: INSTRUCTIONS, allowed: [], geminiDir: path.join(home, ".gemini") })
+    // the images, in the turn's folder: agy copies each one it attaches
+    // into the conversation's own (forget removes it), and the folder goes
+    // with the turn
+    files = writeImages(path.join(ws, "attachments"), images)
   } catch (error) {
     fs.rmSync(ws, { recursive: true, force: true })
     throw new Failure(500, `agy-tui couldn't ready the turn's folder: ${error.message}`)
@@ -390,6 +480,18 @@ export async function startTurn({ agy, home, model, prompt, signal, helper = pro
   try {
     send({ start: { path: agy, args, dir: ws, replies: REPLIES } })
     await waitFor("prompt", ready, START_MS)
+    if (files.length) {
+      // pasted alone, the paths are attached, as files dragged onto the
+      // terminal are; the turn waits until agy shows every one attached,
+      // so a path agy took for text is never sent as the message
+      send({ write: `\x1b[200~${pastedPaths(files)}\x1b[201~` })
+      try {
+        await waitFor("attachment", () => attached(screen) >= files.length, attachTimeout())
+      } catch (error) {
+        if (error.status !== 504) throw error
+        throw new Failure(502, `agy didn't attach the ${files.length === 1 ? "image" : `${files.length} images`} (it shows ${attached(screen)})${screenTail(screen) ? `:\n${screenTail(screen)}` : ""}`)
+      }
+    }
     send({ write: `\x1b[200~${prompt}\x1b[201~` })
     await new Promise((r) => setTimeout(r, PASTE_SETTLE_MS))
     send({ write: "\r" })
@@ -508,8 +610,8 @@ export async function handle(home, input, init = {}) {
   const model = String(body.model ?? "")
   let turn
   try {
-    const prompt = promptOf(body.messages)
-    turn = await startTurn({ agy, home, model, prompt, signal })
+    const { prompt, images } = turnOf(body.messages)
+    turn = await startTurn({ agy, home, model, prompt, images, signal })
   } catch (error) {
     return jsonError(error.status ?? 502, error.message, error.headers)
   }
@@ -525,13 +627,15 @@ export async function handle(home, input, init = {}) {
 
 // ---- the plugin
 
-function modelEntry(m) {
+export function modelEntry(m) {
   return {
     id: m.id,
     name: m.name,
     npm: NPM,
     api: { id: m.id, url: "agy-tui://local", npm: NPM },
     limit: { context: 1_000_000, output: 65_536 },
+    // Gemini's and Claude's see the images agy attaches, as agy-cli says
+    ...(/^(?:gemini-|claude-)/.test(m.id) ? { capabilities: { attachment: true, input: { text: true, image: true }, output: { text: true } } } : {}),
   }
 }
 

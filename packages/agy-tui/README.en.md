@@ -16,7 +16,8 @@ agy runs on its default agent, never a custom one (`--agent`), which agy 1.5.17 
 
 ## Limits (v0.1)
 
-- Text only: the caller's tools are not offered to the model, and an image or a tool result is refused (400).
+- Text and images: the caller's tools are not offered to the model, and a tool result is refused (400).
+- Images (PNG, JPEG, GIF, WebP, BMP, SVG; up to 20 MB each, sent inline as a data: URL) go to agy as attachments, the way a file dragged into its prompt does, for Gemini and Claude models. Each is written to the turn's folder and deleted with it. A link to an image, a PDF or audio is refused (400): agy's prompt doesn't attach them.
 - Each request is a new agy conversation; the conversation before it is pasted with it as text.
 - The answer comes whole when the turn ends (a streamed request gets keep-alives first, then the answer).
 - It needs magpie v0.1.5027 or newer (with `tui-helper`). Not yet tried on Windows.
@@ -25,4 +26,5 @@ agy runs on its default agent, never a custom one (`--agent`), which agy 1.5.17 
 
 - `AGY_PATH`: where agy is.
 - `AGY_TUI_TURN_TIMEOUT_MS`: the longest a turn may take, 15 minutes by default.
-- `AGY_TUI_KEEP=1`: keep each turn's folder and agy's conversation, to look into a problem.
+- `AGY_TUI_ATTACH_TIMEOUT_MS`: how long agy may take to attach a turn's images, 15 seconds by default.
+- `AGY_TUI_KEEP=1`: keep each turn's folder (its images too) and agy's conversation, to look into a problem.

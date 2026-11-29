@@ -2,7 +2,11 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { agyEnv, answerOf, handle, homeOfAuth, parseModels, promptOf, screenTail, tokenFile } from "./index.mjs"
+import { agyEnv, answerOf, attached, handle, homeOfAuth, modelEntry, parseModels, pastedPaths, promptOf, screenTail, tokenFile, turnOf, writeImages } from "./index.mjs"
+
+// a 1x1 PNG, and the same as a data: URL
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC", "base64")
+const pngURL = `data:image/png;base64,${PNG.toString("base64")}`
 
 describe("promptOf", () => {
   test("one user message is pasted as it is", () => {
@@ -17,12 +21,78 @@ describe("promptOf", () => {
     ])
     expect(p).toBe("Be brief.\n\nUser: one\n\nAssistant: two\n\nUser: three")
   })
-  test("an image or a tool result is refused, not dropped", () => {
-    expect(() => promptOf([{ role: "user", content: [{ type: "image_url", image_url: { url: "x" } }] }])).toThrow(/text only/)
+  test("a tool result, or a part agy can't attach, is refused, not dropped", () => {
     expect(() => promptOf([{ role: "user", content: "a" }, { role: "tool", content: "b" }])).toThrow(/tool/)
+    expect(() => promptOf([{ role: "user", content: [{ type: "input_audio", input_audio: { data: "AAAA", format: "wav" } }] }])).toThrow(/text and images only/)
+    expect(() => promptOf([{ role: "user", content: [{ type: "file", file: { file_data: "data:application/pdf;base64,JVBERi0=" } }] }])).toThrow(/not an image/)
   })
   test("the last message is the user's", () => {
     expect(() => promptOf([{ role: "user", content: "a" }, { role: "assistant", content: "b" }])).toThrow(/user/)
+  })
+})
+
+describe("turnOf", () => {
+  test("an image is attached, and marked where it was in the text", () => {
+    const t = turnOf([{ role: "user", content: [{ type: "text", text: "What is in it?" }, { type: "image_url", image_url: { url: pngURL } }] }])
+    expect(t.prompt).toBe("What is in it?\n[Image 1]")
+    expect(t.images).toHaveLength(1)
+    expect(t.images[0].type).toBe("image/png")
+    expect(Buffer.compare(t.images[0].data, PNG)).toBe(0)
+  })
+  test("every turn's images come, in the order they were sent", () => {
+    const jpeg = `data:image/jpg;base64,${PNG.toString("base64")}`
+    const t = turnOf([
+      { role: "user", content: [{ type: "image_url", image_url: { url: pngURL } }, { type: "text", text: "first" }] },
+      { role: "assistant", content: "a cat" },
+      { role: "user", content: [{ type: "text", text: "and this?" }, { type: "input_image", image_url: jpeg }, { type: "file", file: { file_data: pngURL } }] },
+    ])
+    expect(t.prompt).toBe("User: [Image 1]\nfirst\n\nAssistant: a cat\n\nUser: and this?\n[Image 2]\n[Image 3]")
+    expect(t.images.map((im) => im.type)).toEqual(["image/png", "image/jpeg", "image/png"])
+  })
+  test("an image alone is a message", () => {
+    expect(turnOf([{ role: "user", content: [{ type: "image_url", image_url: { url: pngURL } }] }]).prompt).toBe("[Image 1]")
+  })
+  test("a link to an image, a type agy doesn't attach, or an empty or oversized one is refused", () => {
+    const one = (url) => () => turnOf([{ role: "user", content: [{ type: "image_url", image_url: { url } }] }])
+    expect(one("https://example.invalid/cat.png")).toThrow(/inline/)
+    expect(one("data:image/heic;base64,AAAA")).toThrow(/not image\/heic/)
+    expect(one("data:image/png;base64,")).toThrow(/empty/)
+    expect(one("data:image/svg+xml,%E0%A4%A")).toThrow(/can't be read/)
+    expect(turnOf([{ role: "user", content: [{ type: "image_url", image_url: { url: "data:image/svg+xml,%3Csvg%2F%3E" } }] }]).images[0].data.toString()).toBe("<svg/>")
+    expect(one(`data:image/png;base64,${Buffer.alloc(21 * 1024 * 1024).toString("base64")}`)).toThrow(/up to 20 MB/)
+  })
+  test("text alone is pasted as it was", () => {
+    expect(turnOf([{ role: "user", content: "hi" }])).toEqual({ prompt: "hi", images: [] })
+  })
+})
+
+describe("attaching", () => {
+  test("each image is written to the turn's folder, named in order", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-images-"))
+    try {
+      const files = writeImages(path.join(dir, "attachments"), [{ type: "image/png", data: PNG }, { type: "image/jpeg", data: PNG }])
+      expect(files.map((f) => path.relative(dir, f))).toEqual([path.join("attachments", "image-1.png"), path.join("attachments", "image-2.jpg")])
+      expect(Buffer.compare(fs.readFileSync(files[0]), PNG)).toBe(0)
+      expect(writeImages(path.join(dir, "none"), [])).toEqual([])
+      expect(fs.existsSync(path.join(dir, "none"))).toBe(false)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+  test("the paths are pasted one a line, quoted as a terminal quotes a dragged file's", () => {
+    expect(pastedPaths(["/t/a/image-1.png", "/t/a/image-2.jpg"], "darwin")).toBe("/t/a/image-1.png\n/t/a/image-2.jpg")
+    expect(pastedPaths(["/t/my dir/image-1.png", "/t/it's/x.png"], "linux")).toBe("'/t/my dir/image-1.png'\n'/t/it'\\''s/x.png'")
+    expect(pastedPaths(["C:\\Users\\a\\image-1.png", "C:\\Users\\a b\\image-2.png"], "win32")).toBe("C:\\Users\\a\\image-1.png\n\"C:\\Users\\a b\\image-2.png\"")
+  })
+  test("what agy's prompt shows attached is read from its screen", () => {
+    expect(attached("x\n  ▸ 📎 1 media attached (file, 80 B, image/png)  (ctrl+o to expand)\n>")).toBe(1)
+    expect(attached("  ▸ 📎 3 media attached  (ctrl+o to expand)")).toBe(3)
+    expect(attached("> /t/a/image-1.png")).toBe(0)
+  })
+  test("Gemini's and Claude's models say they take images, others say nothing", () => {
+    expect(modelEntry({ id: "gemini-3.1-pro-low", name: "G" }).capabilities.input.image).toBe(true)
+    expect(modelEntry({ id: "claude-sonnet-4-6", name: "C" }).capabilities.input.image).toBe(true)
+    expect(modelEntry({ id: "gpt-oss-120b-medium", name: "O" }).capabilities).toBeUndefined()
   })
 })
 
@@ -66,6 +136,9 @@ describe("answerOf", () => {
   conv("ours", [{ type: "USER_INPUT", content: "<USER_REQUEST>\nthe question\n</USER_REQUEST>" }, { type: "PLANNER_RESPONSE", content: "first" }, { type: "PLANNER_RESPONSE", content: "the answer" }])
   afterAll(() => fs.rmSync(brain, { recursive: true, force: true }))
 
+  test("a turn whose text starts with an image is found by its words, not the mark", () => {
+    expect(answerOf(brain, new Set(["old"]), "[Image 1]\nthe question")).toEqual({ id: "ours", answer: "the answer" })
+  })
   test("the turn's conversation is the new one with its words, and its last response", () => {
     expect(answerOf(brain, new Set(["old"]), "the question")).toEqual({ id: "ours", answer: "the answer" })
   })
@@ -142,6 +215,42 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     expect(r.hook[0].reason).toMatch(/^run_command is turned off in this session/)
   }, 30_000)
 
+  const askImage = (content) => handle(home, "agy-tui://local/chat/completions", {
+    method: "POST",
+    body: JSON.stringify({ model: "gemini-3.1-pro-low", messages: [{ role: "user", content }] }),
+  })
+
+  test("an image is pasted as its path before the text, agy attaches it, and its file goes with the turn", async () => {
+    set("AGY_PATH", current)
+    fs.rmSync(`${record}.turn`, { force: true })
+    const res = await askImage([{ type: "text", text: "what is in the picture" }, { type: "image_url", image_url: { url: pngURL } }])
+    expect(res.status).toBe(200)
+    expect((await res.json()).choices[0].message.content).toBe("the fake's answer")
+    const turn = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+    expect(turn.prompt).toBe("what is in the picture\n[Image 1]")
+    expect(turn.media).toEqual([{ name: "image-1.png", base64: PNG.toString("base64") }])
+    // the turn's folder, and the image in it, are gone
+    const r = JSON.parse(fs.readFileSync(record, "utf8"))
+    expect(r.files).toContain("attachments/image-1.png")
+    expect(fs.existsSync(r.dir)).toBe(false)
+  }, 30_000)
+
+  test("an image agy takes for text stops the turn before anything is sent", async () => {
+    set("AGY_PATH", current)
+    set("FAKE_TUI_NO_MEDIA", "1")
+    set("AGY_TUI_ATTACH_TIMEOUT_MS", "1500")
+    fs.rmSync(`${record}.turn`, { force: true })
+    try {
+      const res = await askImage([{ type: "text", text: "what is in the picture" }, { type: "image_url", image_url: { url: pngURL } }])
+      expect(res.status).toBe(502)
+      expect((await res.json()).error.message).toMatch(/^agy didn't attach the image \(it shows 0\)/)
+      expect(fs.existsSync(`${record}.turn`)).toBe(false)
+    } finally {
+      delete process.env.FAKE_TUI_NO_MEDIA
+      delete process.env.AGY_TUI_ATTACH_TIMEOUT_MS
+    }
+  }, 30_000)
+
   test("an agy older than 1.5.19, or one that won't say its version, is refused before a turn starts", async () => {
     for (const agy of [old, silent]) {
       const res = await ask(agy)
@@ -163,6 +272,7 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
   const home = path.join(state, "magpie-agy-tui", "accounts", id)
   const brain = path.join(home, ".gemini", "antigravity-cli", "brain")
   const said = []
+  const seen = []
   let fake
   const saved = {}
   const set = (k, v) => { saved[k] = process.env[k]; process.env[k] = v }
@@ -176,9 +286,13 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
         if (req.method !== "POST" || !url.pathname.includes("streamGenerateContent")) return Response.json({ models: [] })
         const body = await req.json()
         let last = ""
-        for (const c of body.contents ?? []) for (const p of c.parts ?? []) if (c.role === "user" && p.text) last = p.text
+        for (const c of body.contents ?? []) for (const p of c.parts ?? []) {
+          if (c.role === "user" && p.text) last = p.text
+          if (c.role === "user" && p.inlineData) seen.push(p.inlineData)
+        }
         said.push(last)
-        const reply = last.includes("hello agy-tui") ? "pong from the fake" : last.includes("say nothing") ? null : "a title"
+        const saw = seen.some((d) => d.mimeType === "image/png" && d.data === PNG.toString("base64"))
+        const reply = last.includes("describe the picture") ? (saw ? "a one-pixel picture" : "no picture came") : last.includes("hello agy-tui") ? "pong from the fake" : last.includes("say nothing") ? null : "a title"
         if (reply === null) return new Response(JSON.stringify({ error: { code: 400, message: "the fake refused", status: "INVALID_ARGUMENT" } }), { status: 400, headers: { "Content-Type": "application/json" } })
         const chunk = {
           candidates: [{ content: { role: "model", parts: [{ text: reply }] }, finishReason: "STOP", index: 0 }],
@@ -223,6 +337,16 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     expect(body.choices[0].message.content).toBe("pong from the fake")
     expect(said.some((s) => s.includes("hello agy-tui"))).toBe(true)
     // the turn's conversation is gone from the account's home
+    expect(fs.existsSync(brain) ? fs.readdirSync(brain) : []).toEqual([])
+  }, 180_000)
+
+  test("an image reaches Gemini as the image it was, beside the text, and nothing of it is kept", async () => {
+    const res = await ask([{ type: "text", text: "describe the picture" }, { type: "image_url", image_url: { url: pngURL } }], false)
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.choices[0].message.content).toBe("a one-pixel picture")
+    expect(said.some((s) => s.includes("describe the picture") && !s.includes("image-1.png"))).toBe(true)
+    // agy's copy of the upload is in the conversation, which goes with the turn
     expect(fs.existsSync(brain) ? fs.readdirSync(brain) : []).toEqual([])
   }, 180_000)
 
