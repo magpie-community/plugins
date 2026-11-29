@@ -126,24 +126,13 @@ to the old one, since one step can be a long answer. The absolute deadline
 still applies to an active segment; it is never extended by activity. A Run
 cut by it mid-answer ends with `native Run lifetime expired: the Run timed
 out; retry your request`, words agents ask again on.
-A conversation's next user turn goes on from the checkpoint Cursor sent at
-the end of the turn before, as cursor-agent does (plugins#1402): the Run's
-state is that checkpoint and its action a UserMessageAction with the new
-words, so the earlier turns are not sent again and Cursor's prompt cache
-still holds them. The checkpoint is kept only when it holds exactly the
-finished turn: no call pending, one more turn than it went on from, every
-blob it names, the user's words as they were sent, and the answer as the
-caller was given it. It is used only by the same account, conversation
-(session and first user message), tools, request fields and model
-parameters, and only when the request is the earlier history unchanged, then
-that answer, then user messages of text alone. An edit, a compaction,
-another answer, a tool call, an image or a system message goes from the
-request's history as before. A checkpoint is used once (a fork goes from
-history), kept 30 minutes, and at most 8 per account, 32 per process and
-128 MiB in all. When Cursor refuses a Run from a checkpoint before any
-output, the same request goes again from its history, with no error shown;
-a refusal of the account (signed out, its limit, its region, Max Mode)
-fails as it would have.
+A new user turn always goes from the request's own history, never as a
+UserMessageAction on the checkpoint Cursor sent at the end of the turn
+before. Cursor's server takes that as its own CLI's next turn and writes
+its built-in system prompt over the caller's, so the agent's rules were
+lost from the second turn on, and that turn's prompt cache missed
+(plugins#1402, 0.2.53 and 0.2.54). From history the caller's system prompt
+stays, and Cursor's prompt cache still holds the earlier turns.
 The pool holds at most 8 owners per account and 32 per process, with
 bounded history, blobs, arguments, and pending writes. When pending writes
 reach their bound (a long history asks for its blobs at once, and a slow link
@@ -236,9 +225,7 @@ unknown. Missing or ambiguous debt expires after
 conversation, dropping the oldest on overflow. These counts are never guessed
 as prior usage. Stateless Runs otherwise keep the dashboard accounting above.
 `X-Magpie-Cursor-Continuity` identifies `same-run` or `stateless`, with the fallback
-reason where available. A Run that went on from a kept checkpoint says
-`bootstrap=checkpoint`; one that went from history after Cursor refused the
-checkpoint says `checkpoint=refused`. A missing native batch count can retry stateless once
+reason where available. A missing native batch count can retry stateless once
 before any output is exposed or native result submitted; progressive output is
 kept and its later errors are surfaced. A step's declared tool batch waits 30
 seconds from Cursor's latest call, count, text or heartbeat, so one long call
