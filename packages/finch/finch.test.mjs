@@ -49,7 +49,43 @@ test("produces the schema v1 document and maps all model capabilities", () => {
   expect(output([haiku], haiku)).toEqual({
     schemaVersion: 1, id: "magpie", name: "magpie", protocol: "openai-completions",
     baseUrl: gateway.v1, apiKey: gateway.key, defaultModel: haiku.id,
-    models: [{ requestModel: haiku.id, name: "Claude Haiku 5.5", enabled: true, supportsVision: true, supportsThinking: true, contextLength: 200000 }],
+    models: [{
+      requestModel: haiku.id, name: "Claude Haiku 5.5", enabled: true,
+      supportsVision: true, supportsThinking: true, supportsThinkingModeSwitch: true,
+      thinkingModes: ["on"], reasoningLevels: ["low", "high"], defaultReasoningEffort: "low",
+      contextLength: 200000,
+    }],
+  })
+})
+
+test("maps efforts into canonical reasoningLevels, thinkingModes and defaultReasoningEffort", () => {
+  const models = [
+    { ...haiku, id: "agy/opus", name: "Opus", efforts: ["high", "low", "medium", "high", "unknown"] },
+    { ...haiku, id: "agy/neon", name: "Neon", efforts: ["none", "low", "medium", "high", "xhigh"] },
+    { ...haiku, id: "agy/max-only", name: "MaxOnly", efforts: ["max"] },
+    { ...haiku, id: "agy/none-only", name: "NoneOnly", efforts: ["none"] },
+    { ...haiku, id: "agy/minimal-only", name: "MinOnly", efforts: ["minimal"] },
+  ]
+  const emitted = output(models).models
+  expect(emitted[0]).toMatchObject({
+    supportsThinking: true, supportsThinkingModeSwitch: true,
+    thinkingModes: ["on"], reasoningLevels: ["low", "medium", "high"], defaultReasoningEffort: "medium",
+  })
+  expect(emitted[1]).toMatchObject({
+    supportsThinking: true, supportsThinkingModeSwitch: true,
+    thinkingModes: ["on", "off"], reasoningLevels: ["low", "medium", "high", "xhigh"], defaultReasoningEffort: "medium",
+  })
+  expect(emitted[2]).toMatchObject({
+    supportsThinking: true, supportsThinkingModeSwitch: true,
+    thinkingModes: ["on"], reasoningLevels: ["max"], defaultReasoningEffort: "max",
+  })
+  expect(emitted[3]).toEqual({
+    requestModel: "agy/none-only", name: "NoneOnly", enabled: true,
+    supportsVision: true, supportsThinking: false, contextLength: 200000,
+  })
+  expect(emitted[4]).toEqual({
+    requestModel: "agy/minimal-only", name: "MinOnly", enabled: true,
+    supportsVision: true, supportsThinking: true, contextLength: 200000,
   })
 })
 

@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/agent-finch",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Finch as a Magpie agent via its supported external model integration, with clean and unique model names",
   "type": "module",
   "files": ["finch.agent.js", "icon.svg", "README.md"],
