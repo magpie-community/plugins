@@ -30,14 +30,32 @@ same, works too:
    its App Paths entry or a running copy; on macOS from Spotlight, a running
    copy, or one folder down in `/Applications`, `~/Applications` and
    `/Volumes/*`.
-2. Each request opens a new 工作任务, switches it from 本地电脑 to 云电脑
-   (so Doubao's agent never reads or runs anything on your computer), picks
-   the model, and writes the whole request (system prompt, tools, every
-   turn) into the input as one message.
+2. Each request opens a new 工作任务, switches it from 本地电脑 to 云电脑,
+   picks the model, and writes the whole request (system prompt, tools,
+   every turn) into the input as one message.
 3. It reads the reply from the message Doubao renders, as it streams: the
    raw markdown, and the thinking as `reasoning_content`.
 4. The client's tools are asked for as text, `<tool_call>{"name": …,
    "arguments": …}</tool_call>`, and given back as `tool_calls`.
+5. **Text only, or nothing.** Doubao's agent is told it only writes text,
+   but it is an agent, and 云电脑 is not a wall: a 云电脑 task has been seen
+   going back to the computer the app runs on ("已切回 Mac 环境") and
+   editing, creating and deleting files in the project the client's own
+   agent was working on, so both did the task. Since 0.1.18 the plugin
+   watches every reply of the task as it streams. The moment Doubao's
+   agent does anything other than write (runs code, touches a file or a
+   folder, drives the computer or the browser, calls a tool or an MCP, asks
+   for a permission) or the task's mode leaves 云电脑, the plugin presses
+   the task's stop button and answers the request with an error
+   (`doubao_acted`, 502) instead of the reply. A request that ends any other
+   way before the reply does (the client stops it, a timeout) stops the task
+   too. Web search only reads, and is let through.
+
+   What it can't do: stop a step Doubao has already run before it shows up
+   in the reply. To keep Doubao away from your files altogether, turn off
+   设置 → 控制 → 可被同账号设备连接与控制 in the plugin's window and in every
+   Doubao app signed in to the same account, and don't attach a 项目 or a
+   folder to its tasks.
 
 Models: the plugin reads the 工作任务 model list from Doubao itself (the
 `brief_list` request the app's own page makes, through the app's page), so
@@ -151,8 +169,8 @@ claims nothing twice, and magpie reports that answer as done rather than claimed
   beside yours, in a second window.
 - **One request at a time.** There is one window.
 - **Every request is a new task** in your Doubao history.
-- **A request the client stops** stops being read, but Doubao finishes
-  its task in the cloud anyway.
+- **A request the client stops** stops Doubao's task too (its stop
+  button), so it doesn't go on unread.
 - **Slower** than an API: a task takes a few seconds to open, and the reply
   is read about seven times a second.
 - **Text only.** Images and files in a request are left out.
