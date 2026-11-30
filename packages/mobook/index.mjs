@@ -1,7 +1,7 @@
 // 书灵墨宝 MoBook（mobook.me）for OpenCode 与 magpie。
 //
-// 登录复用网页端登录态（Cookie 里的 _tk）：模型目录、墨滴积分、每日签到和成长计划
-// 任务都走同一份网页接口。对话不花 API Key：每次请求在墨宝里开一个临时会话，
+// 登录复用网页端登录态（Cookie 里的 _tk）：模型目录、墨滴积分与每日签到
+// 都走同一份网页接口。对话不花 API Key：每次请求在墨宝里开一个临时会话，
 // 把 messages 压成一段文本发给「墨宝」智能体，轮询消息列表直到拿到最终回答，
 // 结束时把会话删掉——网页端用 WebSocket 收流，这里用消息列表轮询达到同样效果。
 //
@@ -23,7 +23,6 @@ import {
   fetchRecordingQuota,
   fetchRecordingUsage,
   recordActivityChat,
-  runTasks,
   ensureBot,
   ensureDeviceBot,
   listBots,
@@ -39,12 +38,8 @@ import {
   speak,
   transcribePcm16k,
   claimCheckin,
-  claimTask,
   fetchBalance,
-  fetchTasks,
   fetchUser,
-  joinTask,
-  defaultInviteChannel,
   loginBySms,
   sendSmsCode,
   parseSession,
@@ -52,13 +47,11 @@ import {
 } from './api.mjs'
 import { allModels, bootstrapModels, curatedModels } from './models.mjs'
 import { deviceIdFrom, localHostName, resolveDevice, windowsClientName } from './device.mjs'
-import { claimDaily, readDoneAt, taskProgressText } from './task-state.mjs'
-import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, unlinkSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
 
 export const PROVIDER_ID = 'mobook'
 export const PROVIDER_NAME = '书灵墨宝 MoBook'
@@ -117,12 +110,14 @@ async function resolveHostDevice(uid) {
       mode: 'reuse',
       clientState: local,
       ...(deviceDetectOverride ? { detect: deviceDetectOverride } : {}),
+      fallbackSeed: fallbackSeed(),
     }).catch(() => null)
   }
   return resolveDevice({
     uid,
     mode: 'web',
     ...(deviceDetectOverride ? { detect: deviceDetectOverride } : {}),
+    fallbackSeed: fallbackSeed(),
   }).catch(() => null)
 }
 
@@ -636,30 +631,6 @@ export function sseResponse(cred, { model, prompt, agentId, signal, deps }) {
   })
 }
 
-// syncTasks 把能自动做的任务做掉：未领取的领取，已完成的领墨滴。
-// 需要“真的用一次专家/技能/批注”的任务，只能等用户在网页或客户端里做完再领。
-export async function syncTasks(cred, deps = {}) {
-  const list = await fetchTasks(cred, deps)
-  const joined = []
-  const claimed = []
-  let credit = 0
-  for (const task of list) {
-    try {
-      if (task.status === 'todo') {
-        await joinTask(cred, task.activityId, deps)
-        joined.push(task.title)
-      } else if (task.status === 'claimable' && task.userTaskId) {
-        const got = await claimTask(cred, task, deps)
-        credit += got.point
-        claimed.push(task.title)
-      }
-    } catch (error) {
-      if (error?.signIn === 'expired') throw error
-    }
-  }
-  return { joined, claimed, credit, total: list.length }
-}
-
 // imageModels 声明图片模型，magpie 会把它放进“图像模型”（设置 › 模型 › 图像），
 // 而不混进对话模型列表。照 minimax 的写法：完整 OpenCode Model、显式 api、
 // 不写 modalities/provider，output.text 为 false。
@@ -736,279 +707,53 @@ export function speechModels() {
 
 export const SHOW_ALL_MODELS = 'show_all_models'
 
-// 成长计划任务的运行状态按账号（uid）分目录：多账号登录时各自的日志与 pid 不打架。
-// 状态放在插件自己的目录，不借客户端的数据目录（没装客户端也能用）：
-//   有 magpie 配置目录 → <directory>/mobook-tasks；没有（OpenCode 宿主）→ ~/.mobook-plugin/tasks。
-const TASKS_DIR = 'mobook-tasks'
-const LEGACY_TASK_ROOT = path.join(os.homedir(), '.mobook-harness', TASKS_DIR)
-export function pluginTaskRoot(directory) {
+// 插件自己的状态目录：只放「今天是否已经发过活跃对话」的标记，不碰客户端的数据目录。
+//   有 magpie 配置目录 → <directory>/mobook；没有（OpenCode 宿主）→ ~/.mobook-plugin/state。
+const STATE_DIR = 'mobook'
+function pluginStateRoot(directory) {
   const base = String(directory ?? '').trim()
-  return base ? path.join(base, TASKS_DIR) : path.join(os.homedir(), '.mobook-plugin', 'tasks')
+  return base ? path.join(base, STATE_DIR) : path.join(os.homedir(), '.mobook-plugin', 'state')
 }
-let taskRoot = LEGACY_TASK_ROOT
-let taskRootExplicit = false
-const RUNNER = fileURLToPath(new URL('./task-runner.mjs', import.meta.url))
-
-// 测试用：把任务目录指到临时目录（显式设置后插件初始化不再覆盖）。
-export function setTaskRoot(dir) {
-  taskRoot = String(dir ?? '') || LEGACY_TASK_ROOT
-  taskRootExplicit = true
+let stateRoot = ''
+let stateRootExplicit = false
+// 测试用：把状态目录指到临时目录（显式设置后插件初始化不再覆盖）。
+export function setStateRoot(dir) {
+  stateRoot = String(dir ?? '')
+  stateRootExplicit = true
 }
-
-// migrateTaskRoot 老版本写在 ~/.mobook-harness/mobook-tasks，首次启动复制到插件自己的目录。
-function migrateTaskRoot(next) {
-  try {
-    if (existsSync(next) || !existsSync(LEGACY_TASK_ROOT)) return
-    cpSync(LEGACY_TASK_ROOT, next, { recursive: true })
-  } catch {}
+// dayKey 按墨宝用的北京时区算「今天」：跨时区/跨 UTC 零点都不会把日期算错。
+function dayKey(date = new Date()) {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date)
 }
-
-// 测试用：替掉后台 runner 的启动（单测里不能真的 spawn 子进程）。
-let taskRunnerOverride = null
-export function setTaskRunner(fn) {
-  taskRunnerOverride = typeof fn === 'function' ? fn : null
-}
-
-export function taskPaths(uid) {
+// claimActivityDay 给「一天只发一次活跃对话」打当天的标记：建成功就由这次调用来发，
+// 已存在（今天发过了）返回 null，失败要 release，让当天还能重试。
+function claimActivityDay(uid) {
+  if (!stateRoot) return { release: () => {} }
   const id = String(uid ?? '').trim().replace(/[^A-Za-z0-9_-]/g, '') || 'default'
-  const dir = path.join(taskRoot, id)
-  return {
-    dir,
-    log: path.join(dir, 'latest.jsonl'),
-    previous: path.join(dir, 'previous.jsonl'),
-    // runner 每 15 秒刷新一次；父进程看它判断 runner 是否还在跑（见 taskRunAlive）。
-    heartbeat: path.join(dir, 'run.heartbeat'),
-    // 当天任务全部完成时写这里；签到看到它就不再起任务线程。
-    done: path.join(dir, 'done.json'),
-  }
-}
-
-// HEARTBEAT_STALE_MS：心跳超过这个时间没更新，就认为 runner 已经不在了。
-// runner 每 15 秒写一次，90 秒（约 6 次）没更新足够区分「进程被杀」与「机器睡了一会儿」。
-const HEARTBEAT_STALE_MS = 90 * 1000
-
-function readTaskLog(uid, limit = 30) {
+  const dir = path.join(stateRoot, id)
+  const lock = path.join(dir, 'activity-' + dayKey() + '.lock')
   try {
-    const text = readFileSync(taskPaths(uid).log, 'utf8').trim()
-    if (!text) return []
-    return text.split('\n').slice(-limit).map((line) => { try { return JSON.parse(line) } catch { return { line } } })
-  } catch {
-    return []
-  }
-}
-// taskRunAlive 判断「这个账号的 runner 是不是还在跑」。
-// 不用 kill(pid,0) 判活：PID 会被系统回收再分配给别的进程，
-// 那时 kill(pid,0) 仍然成功，会把「别人的进程」当成「自己的 runner 还在跑」，
-// 于是今天的成长任务永远起不来。
-// 改看**心跳文件**：runner 自己每 15 秒刷新一次 run.heartbeat 的时间戳，
-// 父进程只认「心跳在 90 秒内更新过」的才算活着；进程被杀时心跳自然停更，过期即视为没在跑。
-export function taskRunAlive(uid) {
-  const paths = taskPaths(uid)
-  try {
-    // 看心跳里写的时间戳，不是文件 mtime：
-    // runner 每 15 秒重写一次文件，mtime 永远是「现在」，
-    // 进程被杀后 mtime 也会停在最后一次写入的那刻——但那次写入可能就在几分钟前，
-    // 判断不出「它已经死了多久」。心跳里记的是**当时**的时刻，进程死了就停在那一刻。
-    const stamp = Number(readFileSync(paths.heartbeat, 'utf8').trim()) || 0
-    if (!stamp) return false
-    return Date.now() - stamp < HEARTBEAT_STALE_MS
-  } catch {
-    return false
-  }
-}
-// ---- 后台 runner 的启动：必须离开 magpie 的 Job 对象 ----
-//
-// magpie 把插件宿主放进一个 Windows Job（实测宿主的 IsProcessInJob=True）。宿主退出时整个
-// Job 被回收，宿主的子进程一起消失——原来 spawn(detached) 的 runner 就是这么死的：心跳停在
-// 宿主退出那一刻、run.lock 残留、13 条任务只做完 2 条（2026-11-27 19:30 的真实事故）。
-//
-// 现在改由 WMI 创建进程：wscript（隐藏窗口）→ .cmd → runner。WMI 创建的进程父级是
-// WmiPrvSE.exe，既不在宿主的 Job 里、也不在宿主的进程树里（实测 inJob=False），宿主回收后
-// 继续跑；runner 需要的东西（代理/CA 环境、凭据）由 .cmd 和凭据文件带过去。
-// WMI 不可用时退回原来的直接 spawn：还能跑，只是活不过宿主回收。
-const LAUNCH_PS_TIMEOUT_MS = 15000
-const LAUNCH_STALE_MS = 2 * 3600 * 1000
-const CRED_STALE_MS = 10 * 60 * 1000
-const ENV_PASSTHROUGH = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'NODE_EXTRA_CA_CERTS', 'NODE_USE_SYSTEM_CA', 'NODE_USE_ENV_PROXY']
-
-// passThroughEnv 只带网络相关的环境变量：任务调度器/WMI 拉起的进程不会继承宿主的环境，
-// 代理和自签 CA 不带过去，runner 会连不上墨宝。
-function passThroughEnv(env = process.env) {
-  const out = {}
-  for (const key of ENV_PASSTHROUGH) {
-    const value = String(env[key] ?? '').replace(/"/g, '').replace(/%/g, '%%')
-    if (value) out[key] = value
-  }
-  return out
-}
-
-// sweepLauncherFiles 清掉上次留下的启动器与凭据文件（runner 正常起会自己删凭据）。
-export function sweepLauncherFiles(dir, now = Date.now()) {
-  try {
-    for (const name of readdirSync(dir)) {
-      if (!name.startsWith('launch-') && !name.startsWith('cred-')) continue
-      const full = path.join(dir, name)
-      const maxAge = name.startsWith('cred-') ? CRED_STALE_MS : LAUNCH_STALE_MS
-      try {
-        if (now - statSync(full).mtimeMs > maxAge) unlinkSync(full)
-      } catch {}
-    }
-  } catch {}
-}
-
-// writeTaskLaunchers 写三件套：.cmd 是真正的命令行与代理环境，.vbs 负责隐藏窗口，
-// .ps1 用 WMI 创建进程。凭据只放独立的 JSON 文件（路径写进命令行），不落进这三个文件。
-export function writeTaskLaunchers(paths, credPath, stamp = Date.now(), { execPath = process.execPath, runner = RUNNER, env = process.env } = {}) {
-  const base = path.join(paths.dir, 'launch-' + stamp)
-  const cmdPath = base + '.cmd'
-  const vbsPath = base + '.vbs'
-  const ps1Path = base + '.ps1'
-  const lines = ['@echo off']
-  for (const [key, value] of Object.entries(passThroughEnv(env))) lines.push('set "' + key + '=' + value + '"')
-  lines.push('"' + execPath + '" "' + runner + '" "' + paths.log + '" "' + paths.heartbeat + '" "' + credPath + '"')
-  writeFileSync(cmdPath, lines.join('\r\n') + '\r\n')
-  writeFileSync(vbsPath, 'CreateObject("WScript.Shell").Run """' + cmdPath + '""", 0, False\r\n')
-  const ps1 = [
-    'param([string]$vbs)',
-    "$ErrorActionPreference = 'Stop'",
-    "$cmd = 'wscript.exe \"' + $vbs + '\"'",
-    '$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd }',
-    'if (-not $r -or $r.ReturnValue -ne 0) { exit 1 }',
-    'exit 0',
-    '',
-  ].join('\r\n')
-  writeFileSync(ps1Path, ps1)
-  return { cmdPath, vbsPath, ps1Path }
-}
-
-// runPowerShell 等 powershell 退出，只关心成功与否（异步，不阻塞宿主的其它插件调用）。
-function runPowerShell(scriptPath, args = [], timeoutMs = LAUNCH_PS_TIMEOUT_MS) {
-  return new Promise((resolve) => {
-    let settled = false
-    const done = (ok) => {
-      if (settled) return
-      settled = true
-      resolve(ok)
-    }
-    let child
-    try {
-      child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath, ...args], { windowsHide: true, stdio: 'ignore' })
-    } catch {
-      done(false)
-      return
-    }
-    const timer = setTimeout(() => {
-      try { child.kill() } catch {}
-      done(false)
-    }, timeoutMs)
-    timer.unref?.()
-    child.on('error', () => { clearTimeout(timer); done(false) })
-    child.on('close', (code) => { clearTimeout(timer); done(code === 0) })
-  })
-}
-
-// startTaskRun 把这次账号的凭据交给 runner（不再让它去读本机客户端），日志也按 uid 分开。
-// 锁：run.lock 用 wx 独占创建，抢不到就说明已经有 runner 在跑（看心跳判断它是不是还活着）。
-// 不用 PID 判活——PID 会被回收再分配，kill(pid,0) 会把别人的进程当成自己的 runner，
-// 于是今天的任务永远起不来。改用 runner 自己刷新的心跳文件（见 taskRunAlive）。
-// 凭据写进 per-run 的 JSON 文件（mode 600），runner 读到就删；不再依赖环境变量，
-// 因为 WMI/任务计划拉起的进程拿不到宿主的环境。
-async function startTaskRun(cred) {
-  if (!String(cred?.tk ?? '').trim() || !String(cred?.uid ?? '').trim()) {
-    throw new MoBookError('启动成长计划任务需要有效的登录态和账号 uid')
-  }
-  const paths = taskPaths(cred.uid)
-  mkdirSync(paths.dir, { recursive: true })
-  const lockPath = path.join(paths.dir, 'run.lock')
-  const grab = () => { try { writeFileSync(lockPath, String(Date.now()), { flag: 'wx' }); return true } catch { return false } }
-  if (!grab()) {
-    // 抢不到锁：心跳是新的 → runner 还活着，不重复起；心跳过期 → 上次异常退出，清理后重抢。
-    if (taskRunAlive(cred?.uid)) return false
-    try { unlinkSync(lockPath) } catch {}
-    if (!grab()) return false
-  }
-  const stamp = Date.now()
-  try {
-    try { const old = readFileSync(paths.log, 'utf8'); if (old.trim()) writeFileSync(paths.previous, old) } catch {}
-    writeFileSync(paths.log, '')
-    // 心跳先写一次：父进程在 runner 真正起来之前就能看到「有东西在跑」。
-    writeFileSync(paths.heartbeat, String(stamp))
-    sweepLauncherFiles(paths.dir)
-    const credPath = path.join(paths.dir, 'cred-' + stamp + '.json')
-    writeFileSync(credPath, JSON.stringify(cred ?? {}), { mode: 0o600 })
-    const { vbsPath, ps1Path } = writeTaskLaunchers(paths, credPath, stamp)
-    // 在日志里留一行「怎么起的」：以后排查「runner 到底活没活过宿主回收」不用再猜。
-    const noteLaunch = (mode) => {
-      try { appendFileSync(paths.log, JSON.stringify({ time: new Date().toISOString(), step: 'launch', status: mode }) + '\n') } catch {}
-    }
-    if (await runPowerShell(ps1Path, [vbsPath])) {
-      noteLaunch('wmi-outside-job')
-      return true
-    }
-    // WMI 被策略禁用等：退回直接 spawn，至少这一次还能跑（活不过宿主回收，但不至于完全不做）。
-    const child = spawn(process.execPath, [RUNNER, paths.log, paths.heartbeat, credPath], {
-      detached: true,
-      stdio: 'ignore',
-      env: { ...process.env, MOBOOK_TASK_CRED: JSON.stringify(cred ?? {}) },
-    })
-    child.unref()
-    noteLaunch('direct-fallback')
-    return true
-  } catch (error) {
-    // 起不来就把心跳一并撤掉：否则接下来 90 秒都会被当成「已有任务在跑」，当天起不来新的。
-    try { unlinkSync(paths.heartbeat) } catch {}
-    try { unlinkSync(lockPath) } catch {}
-    throw error
-  }
-}
-
-// magpieCred 读 magpie 的账号存储（配置目录的 plugin-auth.json，与 minimax 插件同一模式），
-// 让工具跟着插件里登录的账号走：默认取主账号（裸 mobook，否则按名字排第一个 mobook#…）。
-// account 参数可显式指定账号；不属于本 provider 的账号一律拒绝。
-async function magpieCred(directory, account) {
-  if (!directory) return null
-  let store
-  try {
-    store = JSON.parse(await readFile(path.join(directory, 'plugin-auth.json'), 'utf8'))
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(lock, JSON.stringify({ pid: process.pid, at: Date.now() }), { flag: 'wx' })
+    return { release: () => { try { unlinkSync(lock) } catch {} } }
   } catch {
     return null
   }
-  if (!store || typeof store !== 'object') return null
-  const belongs = (key) => typeof key === 'string' && (key === PROVIDER_ID || key.startsWith(PROVIDER_ID + '#'))
-  if (account !== undefined && account !== '' && !belongs(account)) {
-    throw new MoBookError('account 必须是 mobook 或 mobook#… 账号')
-  }
-  const id = account || Object.keys(store).filter(belongs).sort((x, y) => (x === PROVIDER_ID ? -1 : y === PROVIDER_ID ? 1 : x < y ? -1 : x > y ? 1 : 0))[0]
-  if (!id || !Object.hasOwn(store, id)) return null
-  const cred = credOf(store[id])
-  if (!cred?.tk) return null
-  if (!cred.uid) {
-    try { cred.uid = String((await fetchUser(cred)).id) } catch { return null }
-  }
-  return { ...cred, accountKey: id }
 }
 
-// toolCred 解析工具用哪份凭据：magpie 账号存储优先（插件里登录的账号），
-// 没有 magpie 存储（纯 OpenCode 宿主）时退回本机桌面客户端登录态换用户令牌（只在内存里）。
-async function toolCred(directory, account) {
-  const fromStore = await magpieCred(directory, account)
-  if (fromStore) return { cred: fromStore, source: 'magpie', accountKey: fromStore.accountKey }
-  if (account) throw new MoBookError('magpie 账号存储不可用，无法按账号选择；请先在设置里登录墨宝')
-  const state = await readClientState({})
-  const token = await exchangeUserToken(state)
-  return {
-    source: 'desktop',
-    accountKey: '',
-    cred: {
-      tk: token.token,
-      apiKey: state.apiKey,
-      uid: state.uid,
-      name: '',
-      orgId: ORG_ID,
-      appId: 40,
-      platform: 'web',
-      botToken: state.botToken,
-    },
+// fallbackSeed 是硬件探测失败时的兜底种子：随机生成一次后写进状态目录，
+// 保证同一个账号在同一台机器上始终得到同一个设备号（不因为一次探测失败就换身份）。
+function fallbackSeed() {
+  if (!stateRoot) return ''
+  const file = path.join(stateRoot, 'device-seed')
+  try { return String(readFileSync(file, 'utf8')).trim() } catch {}
+  try {
+    mkdirSync(stateRoot, { recursive: true })
+    const seed = randomBytes(16).toString('hex')
+    writeFileSync(file, seed, { mode: 0o600 })
+    return seed
+  } catch {
+    return ''
   }
 }
 export const SKIP_ACTIVITY_CHAT = 'skip_activity_chat'
@@ -1038,9 +783,9 @@ async function ensureApiKey(cred, deps = {}) {
   return cred
 }
 
-// SIGN_IN_PAGE 是“粘贴 Cookie”方式先打开的页面：墨宝成长中心，登录入口就在那一页，
+// SIGN_IN_PAGE 是“粘贴 Cookie”方式先打开的页面：墨宝登录页，登录入口就在那一页，
 // 用户登录后可直接在浏览器里复制 Cookie 再粘回来。
-export const SIGN_IN_PAGE = 'https://mobook.me/growth-center'
+export const SIGN_IN_PAGE = 'https://mobook.me/login'
 
 // authorizeBySession 用一段 Cookie（_tk + _uid）完成登录：只复用登录态，不登录、不建设备。
 // magpie 的“粘贴 Cookie”流程和 OpenCode 的自有对话框都走这里。
@@ -1185,12 +930,8 @@ async function authorizeFromLocalClient() {
 }
 
 export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
-  // 任务状态目录：插件自己的位置（测试里用 setTaskRoot 显式指定时不覆盖）。
-  if (!taskRootExplicit) {
-    const next = pluginTaskRoot(directory)
-    migrateTaskRoot(next)
-    taskRoot = next
-  }
+  // 状态目录：只记「今天是否已经发过活跃对话」，测试里用 setStateRoot 显式指定时不覆盖。
+  if (!stateRootExplicit) stateRoot = pluginStateRoot(directory)
   // magpie 的插件开关：读当前值，改完不用重载（每次取模型时再读）。
   const showAllModels = () => {
     try {
@@ -1317,13 +1058,11 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
               return { url: '', instructions: message, method: 'auto', callback: async () => ({ type: 'failed', error: message }) }
             }
             const masked = phone.slice(0, 3) + '****' + phone.slice(-4)
-            const invite = defaultInviteChannel()
             return {
               url: '',
               method: 'code',
               instructions:
-                '验证码已发送至 ' + masked + '，输入短信验证码完成登录。与桌面端相同，本次登录会登记为一台客户端，不会顶掉已登录的网页或其它设备。' +
-                (invite ? '新账号首次登录会记到邀请渠道 ' + invite + '。' : ''),
+                '验证码已发送至 ' + masked + '，输入短信验证码完成登录。与桌面端相同，本次登录会登记为一台客户端，不会顶掉已登录的网页或其它设备。',
               callback: async (code) => {
                 // 客户端登记：deviceToken 只按手机号派生，因此同一个用户在任何机器上都是同一台客户端；
                 // 名称按真实 uid 算（登录后才知道），格式 DESKTOP-<MD5(uid) 前 7 位>。
@@ -1331,12 +1070,11 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
                 const deviceId = deviceIdFrom('phone:' + phone)
                 let result
                 try {
-                  // 邀请渠道跟着登录一起交给墨宝：新账号记到该渠道，老账号不受影响。
-                  result = await loginBySms(phone, String(code ?? ''), { channel: invite, deviceToken: deviceId })
+                  result = await loginBySms(phone, String(code ?? ''), { deviceToken: deviceId })
                 } catch (error) {
                   return { type: 'failed', error: '登录失败：' + (error?.message ?? error) }
                 }
-                // 请求作用域保持 web(40)：成长计划任务清单按 _appId 区分（40=15 项，200=12 项）。
+                // 请求作用域保持 web(40)。
                 // deviceToken 只负责把这次登录登记成客户端、不顶网页会话，不改变请求作用域。
                 const cred = { tk: result.token, uid: result.uid, orgId: ORG_ID, appId: 40, platform: 'web', agentId: DEFAULT_AGENT_ID, ...(deviceId ? { deviceId } : {}) }
                 const user = await fetchUser(cred).catch(() => null)
@@ -1344,7 +1082,7 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
                 const accountId = accountNameOf(user, masked)
                 // 客户端名称按用户固定：同一个 uid 永远得到同一个 DESKTOP-XXXXXXX。
                 const botName = windowsClientName(uid)
-                const preDevice = await resolveDevice({ uid, mode: 'web', ...(deviceDetectOverride ? { detect: deviceDetectOverride } : {}) }).catch(() => null)
+                const preDevice = await resolveDevice({ uid, mode: 'web', fallbackSeed: fallbackSeed(), ...(deviceDetectOverride ? { detect: deviceDetectOverride } : {}) }).catch(() => null)
                 // 会话/笔记仍用 web bot（成长任务是 web 功能）；客户端设备单独登记。
                 const bot = await ensureBot(cred).catch(() => null)
                 // 客户端登记：在桌面作用域下按稳定 deviceId 复用/登记一台设备（不顶网页端）。
@@ -1388,7 +1126,6 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
                     mobile: String(user?.mobile ?? masked),
                     site: OFFICIAL_SITE,
                     method: 'sms',
-                    channel: result.channel,
                     isNewUser: result.isNewUser,
                     ...(bot?.token ? { botToken: bot.token, botId: bot.id } : {}),
                     ...(apiKeyConfig
@@ -1597,14 +1334,12 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
             })
           }
         } catch {}
-        // 活跃地图：连续活跃天数 + 补登卡；成长计划没做完时再带一行「任务 x/y」。
+        // 活跃地图：连续活跃天数 + 补登卡。
         try {
           const active = await fetchActiveMap(cred)
-          let progress = ''
-          try { progress = taskProgressText(await fetchTasks(cred)) } catch {}
           windows.push({
             name: '活跃地图',
-            display: '连续活跃 ' + active.streak + ' 天 · 补登卡 x ' + active.makeupCards + (progress ? ' · ' + progress : ''),
+            display: '连续活跃 ' + active.streak + ' 天 · 补登卡 x ' + active.makeupCards,
             unit: '天',
             aside: true,
           })
@@ -1613,30 +1348,14 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
         const user = cred.name || cred.mobile || ''
         return { ...(user ? { user } : {}), windows }
       },
-      // 每日签到 + 成长计划任务：签到活动和任务清单都从账号实时读。
+      // 每日签到：签到活动从账号实时读。
       async checkin(getAuth) {
         const auth = await getAuth()
         const cred = credOf(auth)
         if (!cred?.tk) return { outcome: 'failed', message: '未登录墨宝' }
-        // 旧凭据可能没有 uid；先从当前会话解析，解析失败就不启动成长任务，绝不回退到本机另一个账号。
+        // 旧凭据可能没有 uid；先从当前会话解析，解析不到就不发活跃打卡，绝不回退到本机另一个账号。
         if (!cred.uid) {
           try { cred.uid = String((await fetchUser(cred)).id ?? '') } catch {}
-        }
-        // 两个线程同时起：签到流程照旧，成长计划任务交给后台 runner（互不等待、互不干扰）。
-        // 当天任务已经在 done.json 里标成全部完成，就不再起任务线程。
-        const paths = cred.uid ? taskPaths(cred.uid) : null
-        let taskNote = ''
-        if (!cred.uid) {
-          taskNote = '成长计划任务：账号 uid 无法解析，已安全跳过'
-        } else if (readDoneAt(paths.dir)) {
-          taskNote = '成长计划任务：今日已全部完成，跳过'
-        } else {
-          try {
-            const start = taskRunnerOverride ?? startTaskRun
-            taskNote = (await start(cred)) ? '成长计划任务：后台已开始' : '成长计划任务：已有任务在跑'
-          } catch (error) {
-            taskNote = '成长计划任务启动失败：' + (error?.message ?? error)
-          }
         }
         let activity
         try {
@@ -1648,10 +1367,9 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
         if (!activity) return { outcome: 'inactive', message: '墨宝当前没有进行中的签到活动' }
         const notes = []
         let credit = 0
-        // 签到本身由服务端管（一天只让领一次），签到线程与后台 runner 各领一次，
-        // 多出来的那次会被服务端拒掉——不会多花钱。所以这里不额外加锁：
-        // 加了反而会挡住当天的重试（例如第一次网络失败后还想再试）。
-        // 真正会双花墨滴的是下面那条活跃对话，服务端不管，交给当天的标记管。
+        // 签到本身由服务端管（一天只让领一次），这里不加锁：加了会挡住当天的重试
+        // （例如第一次网络失败后还想再试）。真正会重复花钱的是下面那条活跃对话，
+        // 服务端不管，交给当天的标记管。
         if (activity.claimedToday) {
           notes.push('今日已签到（本期 ' + activity.claimedDays + ' 天 / 已领 ' + activity.totalClaimed + ' 墨滴）')
         } else {
@@ -1661,16 +1379,16 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
             if (error?.signIn === 'expired') throw error
             claimError = error
           })
-          // 复查一次再定性：领取成功、或另一条线程（后台 runner）刚刚先领掉了，都算签到成功。
-          // 只有复查确认「今天仍未签到、总额也没涨」才是真的失败——否则两个线程抢着领时,
-          // 抢输的那一方会把一条「签到请求失败」写进卡片（这正是 1.16.0 想消掉的现象）。
+          // 复查一次再定性：领取成功、或服务端/另一次点击刚刚先领掉了，都算签到成功。
+          // 只有复查确认「今天仍未签到、总额也没涨」才是真的失败——否则抢着领时，
+          // 抢输的那一方会把一条「签到请求失败」写进卡片。
           const after = await checkinActivity(cred).catch(() => null)
           const gained = after ? Math.max(0, after.totalClaimed - before.totalClaimed) : 0
           if (gained > 0) {
             credit += gained
             notes.push('签到 +' + gained + ' 墨滴')
           } else if (after?.claimedToday === true) {
-            notes.push(claimError ? '签到已由后台任务完成' : '签到已提交')
+            notes.push(claimError ? '签到已提交（复查已生效）' : '签到已提交')
           } else if (claimError) {
             notes.push('签到请求失败：' + (claimError?.message ?? claimError))
           } else {
@@ -1678,22 +1396,11 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
           }
           // 签到失败不重试第二次（服务端一天只让领一次，重试也是白请求）。
         }
-        let tasks = { joined: [], claimed: [], credit: 0, total: 0 }
-        try {
-          tasks = await syncTasks(cred)
-        } catch (error) {
-          if (error?.signIn === 'expired') throw error
-          notes.push('任务同步失败：' + (error?.message ?? error))
-        }
-        credit += tasks.credit
-        if (tasks.claimed.length) notes.push('领取任务奖励 ' + tasks.claimed.length + ' 项（+' + tasks.credit + ' 墨滴）')
-        if (tasks.joined.length) notes.push('已领取任务 ' + tasks.joined.length + ' 项待完成')
         if (recordActivity()) {
-          // 活跃对话是真正花钱的那一步（服务端不管一天几次），后台 runner 也会做，
-          // 两个进程都做一遍 = 双倍墨滴。用当天的标记决定谁来做：
-          //   - 拿不到 → 今天已经有人做了，跳过；
-          //   - 拿得到 → 做；只有真的发出去了才留下标记，失败要释放（今天还能重试）。
-          const activityClaim = claimDaily(paths?.dir, 'activity')
+          // 活跃对话是真正花钱的那一步（服务端不管一天几次）：
+          //   - 拿不到当天标记 → 今天已经做过，跳过；
+          //   - 拿到 → 做；失败要释放，让当天还能重试。
+          const activityClaim = cred.uid ? claimActivityDay(cred.uid) : null
           try {
             if (!activityClaim) {
               notes.push('活跃地图：今日已活跃，跳过打卡对话')
@@ -1711,79 +1418,10 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
             activityClaim?.release()
           }
         }
-        if (taskNote) notes.push(taskNote)
         const message = notes.join('；')
         if (credit > 0) return { outcome: 'claimed', credit, message }
         return { outcome: 'done', message }
       },
     },
-    tool: {
-      task_status: {
-        description: '墨滴成长计划：列出全部任务、状态和奖励，只读，不花钱。默认操作插件里登录的主账号；没有插件账号时退回本机桌面客户端账号。',
-        args: {
-          type: 'object',
-          properties: { account: { type: 'string', description: '可选：指定账号（mobook 或 mobook#…）；默认主账号' } },
-          required: [],
-        },
-        async execute({ account } = {}) {
-          try {
-            const { cred, source, accountKey } = await toolCred(directory, account)
-            const paths = taskPaths(cred.uid)
-            const tasks = await fetchTasks(cred)
-            return {
-              ok: true,
-              account: { uid: String(cred.uid ?? ''), name: String(cred.name ?? ''), source, key: accountKey },
-              tasks: tasks.map((task) => ({ id: task.activityId, title: task.title, status: task.status, reward: task.reward })),
-              logPath: paths.log,
-              log: readTaskLog(cred.uid),
-            }
-          } catch (error) {
-            return { ok: false, error: String(error?.message ?? error) }
-          }
-        },
-      },
-      tasks: {
-        description:
-          '做墨滴成长计划任务：补领未领取任务、领已完成奖励（同步，几秒）；actions=true 时把可自动化的动作（签到、活跃对话、图片笔记、录音笔记、知识库、桌面端对话、定时任务、技能、小红书、专家会话）交给后台 runner：从易到难逐条执行，每条「读进度→运行→核验→先领奖→再清理」，相邻动作等待=该类真人最快时间+15–30 秒随机（最后一个不等），进度看返回的 logPath（JSONL）。结束自动删除本次创建的会话/笔记/知识库文件/定时任务；部分动作会临时安装产品并在结束时卸载。会花少量墨滴。默认操作插件里登录的主账号；没有插件账号时退回本机桌面客户端账号。',
-        args: {
-          type: 'object',
-          properties: {
-            actions: { type: 'boolean', description: '是否真的执行动作（默认 false，只领任务和奖励）' },
-            account: { type: 'string', description: '可选：指定账号（mobook 或 mobook#…）；默认主账号' },
-          },
-          required: [],
-        },
-        async execute({ actions = false, account } = {}) {
-          try {
-            const { cred, source, accountKey } = await toolCred(directory, account)
-            const paths = taskPaths(cred.uid)
-            if (actions === true) {
-              // 上一次运行的日志留在 previous.jsonl 里，供 agent 读取。
-              if (taskRunAlive(cred.uid)) return { ok: true, started: false, running: true, logPath: paths.log, log: readTaskLog(cred.uid) }
-              const started = await startTaskRun(cred)
-              if (!started) return { ok: true, started: false, running: true, logPath: paths.log, log: readTaskLog(cred.uid) }
-              await new Promise((r) => setTimeout(r, 600))
-              return { ok: true, started: true, running: true, account: { uid: String(cred.uid ?? ''), source, key: accountKey }, logPath: paths.log, log: readTaskLog(cred.uid) }
-            }
-            const out = await runTasks(cred)
-            return {
-              ok: true,
-              account: { uid: String(cred.uid ?? ''), source, key: accountKey },
-              joined: out.joined,
-              actions: out.actions,
-              claimed: out.claimed,
-              credit: out.credit,
-              cleanup: out.cleanup,
-              logPath: paths.log,
-              log: readTaskLog(cred.uid),
-              remaining: out.tasks.filter((task) => task.status !== 'claimed').map((task) => ({ id: task.activityId, title: task.title, status: task.status })),
-            }
-          } catch (error) {
-            return { ok: false, error: String(error?.message ?? error) }
-          }
-        },
-      },
-    },
   }
 }
-

@@ -114,7 +114,8 @@ function powerShellValue(className, property, exec) {
     'if ($value -is [array]) { $value = $value | Select-Object -First 1 }',
     'Write-Output $value',
   ].join('; ')
-  return run('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script], exec)
+  // 只读查询：不碰执行策略，也不改任何系统状态；读不到由下层兜底。
+  return run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], exec)
 }
 
 // 硬件探测结果在进程内缓存：登录流程会调它，而三个 PowerShell 各要几百毫秒到几秒。
@@ -157,15 +158,18 @@ async function detectHardwareUncached({ platform, exec, readDmi }) {
   return { uuid: usableSignal(uuid), sn: usableSignal(product) || usableSignal(board) }
 }
 
-// fallbackSignals 对应桌面端 FH()：拿不到硬件时给一个确定的替代（主机名 + 平台），避免每次变。
-export function fallbackSignals(platform = process.platform) {
-  return { uuid: createHash('sha256').update('host:' + localHostName() + '|' + platform, 'utf8').digest('hex'), sn: 'unknown' }
+// fallbackSignals 对应桌面端 FH()：拿不到硬件时给一个确定的替代，避免每次变。
+// seed 是插件在本地随机生成并持久化的兜底种子（见 index.mjs 的 fallbackSeed）：
+// 有 seed 时同机同号恒定，没有时退回主机名派生（纯 Node 宿主/测试用）。
+export function fallbackSignals(platform = process.platform, seed = '') {
+  const material = seed ? 'seed:' + String(seed) + '|' + platform : 'host:' + localHostName() + '|' + platform
+  return { uuid: createHash('sha256').update(material, 'utf8').digest('hex'), sn: 'unknown' }
 }
 
 // resolveDevice 决定这次登录用哪套设备信息；返回的字段写进凭据 metadata.device，只本地记录。
 //   mode='reuse'  复用本机客户端（mobook.json 的硬件指纹 + 本机 hostname）
 //   mode='web'    默认：按 (本机硬件, 账号) 派生，代表“网页版”这个接入端（兼容旧值 'cloud' / 'generated'）
-export async function resolveDevice({ uid, mode = 'web', clientState = null, platform = process.platform, exec = execFile, detect = detectHardware } = {}) {
+export async function resolveDevice({ uid, mode = 'web', clientState = null, platform = process.platform, exec = execFile, detect = detectHardware, fallbackSeed = '' } = {}) {
   const id = String(uid ?? '').trim()
   if (mode === 'reuse') {
     const stored = clientState?.hardware
@@ -184,7 +188,7 @@ export async function resolveDevice({ uid, mode = 'web', clientState = null, pla
   } catch {
     signals = null
   }
-  const usable = signals && (signals.uuid || signals.sn) ? signals : fallbackSignals(platform)
+  const usable = signals && (signals.uuid || signals.sn) ? signals : fallbackSignals(platform, fallbackSeed)
   const base = fingerprintOf(usable, platform)
   const fingerprint = accountFingerprint(base, id)
   return {

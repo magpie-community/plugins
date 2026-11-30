@@ -1,4 +1,4 @@
-// 书灵墨宝（MoBook）网页接口客户端：签名、登录态、墨滴积分、签到与成长计划任务，
+// 书灵墨宝（MoBook）网页接口客户端：签名、登录态、墨滴积分、签到与活跃地图，
 // 以及把 OpenAI 对话请求转成墨宝智能体的会话（/chat/chat_service + 消息轮询）。
 //
 // 签名算法取自官网前端（11231858-release-2f5b858 的 chunk-packages）：
@@ -213,195 +213,7 @@ export async function claimCheckin(cred, activityId, deps = {}) {
   return await apiCall(cred, '/activity/dailyCheckin', { userId: Number(cred.uid), activityId: Number(activityId) }, deps)
 }
 
-// ---- 成长计划任务 ----
-
-export const TASK_STATUS = { todo: 0, doing: 1, claimable: 2, claimed: 3 }
-
-export function taskStatusName(status) {
-  const n = Number(status)
-  if (n === TASK_STATUS.claimable) return 'claimable'
-  if (n === TASK_STATUS.claimed) return 'claimed'
-  if (n === TASK_STATUS.doing) return 'doing'
-  return 'todo'
-}
-
-export function taskRow(item, index) {
-  const activity = item?.activity ?? {}
-  const rule = item?.activityRule ?? {}
-  const record = item?.userTaskRecord ?? {}
-  const benefit = rule?.benefit ?? rule?.activityBenefit ?? {}
-  const point = Number(benefit?.point)
-  return {
-    index,
-    activityId: Number(activity.activityId),
-    userTaskId: record?.id != null ? Number(record.id) : null,
-    title: String(activity.activityName ?? '').trim(),
-    description: String(activity.description ?? '').trim(),
-    reward: Number.isFinite(point) && point > 0 ? point : 0,
-    ruleType: Number(rule?.ruleType) || 0,
-    agentId: Number(rule?.agentId) || 0,
-    productId: Number(rule?.productId) || 0,
-    productName: String(rule?.productName ?? rule?.skillName ?? '').trim(),
-    status: taskStatusName(record?.status),
-    endTime: String(activity.endTime ?? ''),
-  }
-}
-
-export async function fetchTasks(cred, deps = {}) {
-  const data = await apiCall(cred, '/activity/queryUserTaskList', { userId: Number(cred.uid), platform: 'web' }, deps)
-  const list = Array.isArray(data) ? data : []
-  return list.map((item, index) => taskRow(item, index)).filter((row) => Number.isFinite(row.activityId))
-}
-
-// joinTask 领取任务（todo -> doing），返回任务记录 id。
-export async function joinTask(cred, activityId, deps = {}) {
-  const data = await apiCall(cred, '/activity/addUserTask', { userId: Number(cred.uid), activityId: Number(activityId) }, deps)
-  const id = data?.userTaskRecord?.id
-  const point = Number(data?.userTaskRecord?.ext?.point)
-  return { userTaskId: id != null ? Number(id) : null, point: Number.isFinite(point) ? point : 0, raw: data }
-}
-
-// claimTask 领取已完成任务（claimable -> claimed），返回本次实际发放的墨滴。
-export async function claimTask(cred, task, deps = {}) {
-  const data = await apiCall(
-    cred,
-    '/activity/earnUserTaskPoint',
-    { userId: Number(cred.uid), userTaskId: Number(task.userTaskId), activityId: Number(task.activityId) },
-    deps,
-  )
-  const ext = data?.userTaskRecord?.ext
-  const point = Number(ext?.point)
-  // 只报实际发放的墨滴：ext.point 缺失时记 0，不回退任务名义奖励（避免虚报）。
-  return { point: Number.isFinite(point) && point > 0 ? point : 0, raw: data }
-}
-
-// ---- 成长计划：做任务 ----
-
-// TASK_HINTS 把规则类型翻译成“怎么完成”，给用量/签到消息里做提示用。
-export const TASK_HINTS = {
-  12: '在对应数字专家里完成一次创作/审校',
-  13: '在「技能」里跑一次对应技能',
-  14: '创建一个定时任务',
-  15: '用桌面端墨宝对话一次',
-  16: '用小程序端墨宝对话一次',
-  17: '在审校专家里用满 3 次',
-  18: '使用 3 个不同专家',
-  19: '使用 3 个不同技能',
-  20: '在审校批注里留一条批注',
-  22: '创建/打开个人知识库',
-  23: '新建一条录音/图片笔记',
-}
-
-// completeDesktopTask 用桌面端身份聊一句：活动侧的“桌面端对话”就按 appId 计。
-// 回答可能较慢，超时不算失败——服务端已经记了这次对话。
-export async function completeDesktopTask(cred, deps = {}) {
-  const desktop = { ...cred, appId: 200, platform: 'desktop' }
-  try {
-    const out = await ask(desktop, { model: 'deepseek-v4-flash', prompt: '只回复两个字：收到', pollMs: 1200, timeoutMs: 24000 }, deps)
-    return Number(out?.sessionId) || 0
-  } catch {}
-  return 0
-}
-
-// fetchExperts 读已安装专家：agent_id -> code/version，用来拼 agent_clone_code。
-export async function fetchExperts(cred, deps = {}) {
-  const bot = await ensureBot(cred, deps)
-  const data = await apiCall(cred, '/skill-market/v1/user_expert/get_my_agents', { user_id: Number(cred.uid), bot_token: bot?.token, page_no: 1, page_size: 200 }, deps)
-  const items = Array.isArray(data?.installed_list) ? data.installed_list : []
-  const map = new Map()
-  for (const item of items) {
-    const agentId = Number(item?.agent_id)
-    if (!Number.isFinite(agentId) || agentId <= 0) continue
-    map.set(agentId, {
-      name: String(item?.name ?? '').trim(),
-      code: String(item?.code ?? '').trim(),
-      version: String(item?.version ?? '').trim(),
-    })
-  }
-  return map
-}
-
-export function cloneCodeOf(expert) {
-  if (!expert?.code) return ''
-  const parts = String(expert.version || '').split('.').filter(Boolean)
-  // 网页端格式：reviser-expert + 1.0.45 → reviser-expert-1-0-45-45（最后一段重复一次，不是 -7）。
-  return expert.code + (parts.length ? '-' + parts.join('-') + '-' + parts[parts.length - 1] : '')
-}
-
-// specialistChat 按网页同款字段建一条“专家产品会话”并发一句话：
-// 抓包是 /chat/new_session {agent_id, agent_type:'specialist', bot_id, bot_token, version:'1.0.1'}，
-// 然后 /chat/chat_service 带上同样的 agent_type。
-// uploadChatFile 把已上传到 OSS 的文件登记成聊天附件，返回 file_id。
-export async function uploadChatFile(cred, { name, key }, deps = {}) {
-  const data = await apiCall(cred, '/chat/upload_file', { file_name: String(name), file_url: String(key), agent_id: 0 }, deps)
-  return Number(data?.file_id ?? data?.id ?? 0)
-}
-
-export async function specialistChat(cred, { agentId, text, cloneCode, version, files = [] }, deps = {}) {
-  const bot = await ensureBot(cred, deps)
-  if (!bot?.id) throw new MoBookError('没有可用的墨宝智能体')
-  const agentVersion = String(version || '1.0.45')
-  const created = await apiCall(cred, '/chat/new_session', {
-    agent_id: Number(agentId),
-    agent_type: 'specialist',
-    bot_id: bot.id,
-    ...(bot.token ? { bot_token: bot.token } : {}),
-    version: agentVersion,
-  }, deps)
-  const sessionId = Number(created?.session_id)
-  if (!Number.isFinite(sessionId) || sessionId <= 0) throw new MoBookError('专家会话创建失败')
-  await apiCall(cred, '/chat/chat_service', {
-    session_id: sessionId,
-    options: { thinking: 0, networking: 1 },
-    message: { text, human_input_text: text, files: files.filter(Boolean).map((id) => ({ file_id: Number(id), is_referenced: 1 })), review_revision_scope: [], corpus: [] },
-    attachments: [],
-    // 网页端的专家会话不带 model 字段（带 qwen4-max 会被当成普通对话，审校专家不会真正跑审校）。
-    agent_id: Number(agentId),
-    agent_code: 'CHAT',
-    ...(cloneCode ? { agent_clone_code: String(cloneCode) } : {}),
-    bot_id: bot.id,
-    ...(bot.token ? { bot_token: bot.token } : {}),
-  }, deps).catch(() => null)
-  return sessionId
-}
-// runTasks 做成长计划的「领取」侧：补齐未领取的任务、领已完成奖励。
-// 「做任务」的动作侧只由 task-runner.mjs 后台执行（固定顺序 + 按人类最快操作时间等待）。
-// 这里不做任何动作，所以 cleanup 恒为空——不是「清理失败」，是「没东西要清」。
-export async function runTasks(cred, { deps = {} } = {}) {
-  let list = await fetchTasks(cred, deps)
-  const joined = []
-  for (const task of list) {
-    if (task.status !== 'todo') continue
-    try {
-      await joinTask(cred, task.activityId, deps)
-      joined.push(task.title)
-    } catch {}
-  }
-  if (joined.length) list = await fetchTasks(cred, deps).catch(() => list)
-  const claimed = []
-  for (const task of list) {
-    if (task.status !== 'claimable' || task.userTaskId == null) continue
-    try {
-      const out = await claimTask(cred, task, deps)
-      claimed.push({ title: task.title, point: out.point })
-    } catch {}
-  }
-  const tasks = await fetchTasks(cred, deps).catch(() => list)
-  return {
-    joined,
-    actions: [],
-    claimed,
-    credit: claimed.reduce((n, item) => n + item.point, 0),
-    // 这里不产生会话/笔记，所以没有东西要清：failed 为空数组，计数恒为 0。
-    cleanup: { sessions: 0, contents: 0, failed: [] },
-    tasks,
-    hints: tasks
-      .filter((task) => task.status !== 'claimed' && TASK_HINTS[task.ruleType])
-      .map((task) => task.title + '：' + TASK_HINTS[task.ruleType]),
-  }
-}
-
-// fetchActiveRecords 读成长计划「活跃地图」的活跃记录。
+// fetchActiveRecords 读活跃地图的活跃记录。
 export async function fetchActiveRecords(cred, deps = {}) {
   const data = await apiCall(cred, '/activity/queryUserActiveList', { userId: Number(cred.uid), platform: 'web' }, deps)
   const rows = Array.isArray(data) ? data : (data?.list ?? [])
@@ -481,210 +293,6 @@ export async function recordActivityChat(cred, { attempts = 6, waitMs = 5000, de
   return { ok: true, active, model, sessionId, text: String(out?.text ?? '') }
 }
 
-// ---- 清理：删会话 / 删内容 / 删知识库文件 / 卸载技能 ----
-
-export async function deleteChatSession(cred, sessionId, deps = {}) {
-  const bot = await ensureBot(cred, deps)
-  return await apiCall(cred, '/chat/delete', { session_id: Number(sessionId), bot_token: bot?.token }, deps)
-}
-
-export async function deleteContent(cred, contentId, deps = {}) {
-  return await apiCall(cred, '/resource/deleteContent', { id: Number(contentId) }, deps)
-}
-
-// cleanupArtifacts 是任务流程的最后一步：把这次造出来的会话、笔记、知识库文件删掉。
-export async function cleanupArtifacts(cred, { sessions = [], contents = [] } = {}, deps = {}) {
-  const result = { sessions: 0, contents: 0, failed: [] }
-  for (const id of sessions) {
-    try { await deleteChatSession(cred, id, deps); result.sessions += 1 } catch { result.failed.push('chat:' + id) }
-  }
-  for (const id of contents) {
-    try { await deleteContent(cred, id, deps); result.contents += 1 } catch { result.failed.push('content:' + id) }
-  }
-  return result
-}
-
-// ---- 任务动作：技能 / 安装 / 笔记 / 知识库 / 定时任务 ----
-
-// ossPut 用 STS 临时凭证把文件传到 OSS；isPrivate=1 传私有桶（录音音频走这条）。
-async function ossPut(cred, bytes, name, mime, isPrivate, deps = {}) {
-  const crypto = await import('node:crypto')
-  const sts = await apiCall(cred, '/user/getStsTokenByAsync', { sourceFileName: name, isPrivate }, deps)
-  const date = new Date().toUTCString()
-  const canonical = '/' + sts.bucket + '/' + sts.uploadDir + sts.ossFileKey
-  const ossHeaders = 'x-oss-security-token:' + sts.tempSecurityToken + '\n'
-  const sign = crypto.createHmac('sha1', sts.tempAccessKeySecret).update(['PUT', '', mime, date, ossHeaders + canonical].join('\n')).digest('base64')
-  const url = sts.protocol + '://' + sts.endPoint + '/' + sts.uploadDir + sts.ossFileKey
-  const put = await (deps.fetchImpl ?? fetch)(url, { method: 'PUT', headers: { 'content-type': mime, date, 'x-oss-security-token': sts.tempSecurityToken, authorization: 'OSS ' + sts.tempAccessKeyId + ':' + sign }, body: bytes, signal: AbortSignal.timeout(deps.timeoutMs ?? 60000) })
-  if (!put.ok) throw new MoBookError('OSS 上传失败（HTTP ' + put.status + '）')
-  return { url, key: sts.uploadDir + sts.ossFileKey, bucket: sts.bucket }
-}
-
-// uploadOss 公共读上传（图片、稿件等）。
-export async function uploadOss(cred, bytes, name, mime = 'application/octet-stream', deps = {}) {
-  return await ossPut(cred, bytes, name, mime, 0, deps)
-}
-
-// uploadPrivateOss 私有上传（录音音频，服务端按 audioOssUrl 去读）。
-export async function uploadPrivateOss(cred, bytes, name, mime = 'application/octet-stream', deps = {}) {
-  return await ossPut(cred, bytes, name, mime, 1, deps)
-}
-
-// fetchMySkills 已安装技能列表（id/code/name/product_id）。
-export async function fetchMySkills(cred, deps = {}) {
-  const bot = await ensureBot(cred, deps)
-  const data = await apiCall(cred, '/skill-market/v1/public/get_my_skills', { bot_token: bot?.token }, deps)
-  const items = Array.isArray(data?.installed_skill_list) ? data.installed_skill_list : []
-  return items.map((item) => ({ id: Number(item.id), code: String(item.code ?? ''), name: String(item.name ?? ''), productId: Number(item.product_id) }))
-}
-
-// fetchOnlineProducts 列线上商品（技能/专家），用来按名字找到要临时安装的 productId。
-export async function fetchOnlineProducts(cred, { productType = 'SKILL', pageSize = 100 } = {}, deps = {}) {
-  const all = []
-  for (let pageNo = 1; pageNo <= 5; pageNo += 1) {
-    const data = await apiCall(cred, '/resource/getOnlineProductsV2', { productType, pageNo, pageSize }, deps)
-    const list = Array.isArray(data?.list) ? data.list : []
-    all.push(...list)
-    if (!list.length || (Number(data?.totalCount) > 0 && all.length >= Number(data.totalCount))) break
-  }
-  return all.map((p) => ({ productId: Number(p.productId), name: String(p.name ?? ''), code: String(p.code ?? ''), price: Number(p.price) || 0, description: String(p.description ?? '') }))
-}
-
-// installProduct / uninstallProduct 装/卸载一个免费产品（技能或专家）。
-// 任务行里带 productId 的技能类任务（ruleType 13/19）可以直接按它安装。
-export async function installProduct(cred, productId, agentId = 13, deps = {}) {
-  const bot = await ensureBot(cred, deps)
-  return await apiCall(cred, '/trade/order/create', { botToken: bot?.token, userName: String(cred.name ?? cred.mobile ?? ''), productId: Number(productId), operationType: 'install', agentId: Number(agentId) }, deps)
-}
-
-export async function uninstallProduct(cred, productId, agentId = 13, deps = {}) {
-  const bot = await ensureBot(cred, deps)
-  return await apiCall(cred, '/trade/order/create', { botToken: bot?.token, userName: String(cred.name ?? cred.mobile ?? ''), productId: Number(productId), operationType: 'uninstall', agentId: Number(agentId) }, deps)
-}
-
-// searchMyLibraries 个人知识库列表。
-export async function searchMyLibraries(cred, deps = {}) {
-  const data = await apiCall(cred, '/resource/searchMyLibraries', { scope: 'PERSONAL', pageNo: 1, pageSize: 100, bizType: 'KNOWLEDGE', includeReviewLibrary: true, sortBy: 'UPDATED_TIME', sortOrder: 'DESC' }, deps)
-  const list = Array.isArray(data) ? data : (data?.list ?? data?.records ?? [])
-  return list.map((x) => ({ id: Number(x.id), name: String(x.name ?? x.libraryName ?? ''), bizType: String(x.bizType ?? '') }))
-}
-
-// skillChat 在普通会话里用 skills_scope 跑一个技能。
-export async function skillChat(cred, { skill, text }, deps = {}) {
-  const bot = await ensureBot(cred, deps)
-  const created = await apiCall(cred, '/chat/new_session', { agent_id: 13, bot_id: bot.id, ...(bot.token ? { bot_token: bot.token } : {}), version: '1.0.1' }, deps)
-  const sessionId = Number(created?.session_id)
-  const scope = [{ addChat: true, url: '', name: skill.name, shortName: skill.name, bizType: 'skill', skillCode: skill.code, skillId: Number(skill.id) }]
-  // 消息必须真的发出去：发失败就抛出来。
-  // 原来这里吞掉错误 → 调用方（runner 的 settleSession）只会等到超时，
-  // 日志里看不出「消息压根没发出去」，白等一轮还拿不到技能结果。
-  await apiCall(cred, '/chat/chat_service', { session_id: sessionId, options: { thinking: 0, networking: 1 }, message: { text, human_input_text: text, files: [], skills_scope: scope, review_revision_scope: [], corpus: [] }, attachments: [], model: 'qwen4-max', agent_id: 13, agent_code: 'AI_CLAW', bot_id: bot.id, ...(bot.token ? { bot_token: bot.token } : {}) }, deps)
-  return sessionId
-}
-
-// addNote 系列：图片笔记（children 带 ossUrl）。
-export async function addImageNote(cred, ossUrl, title, deps = {}) {
-  return await apiCall(cred, '/resource/addNote', { botToken: cred.botToken, title, contentType: 'IMAGE', children: [{ contentType: 'IMAGE', ossUrl, sort: 1 }], metadata: { noteScene: 'IMAGE_SUMMARY', editorFormat: 'lexical', editorVersion: 0 } }, deps)
-}
-
-// samplePdf 生成一份最小可用的 PDF（知识库只认文档；txt 会被判「解析失败」）。
-export function samplePdf(text) {
-  const lines = String(text).match(/.{1,60}/g) ?? ['test']
-  const content = 'BT /F1 14 Tf 50 750 Td ' + lines.map((l, i) => (i ? '0 -20 Td ' : '') + '(' + l.replace(/[()\\]/g, '') + ') Tj').join(' ') + ' ET'
-  const objs = [
-    '<< /Type /Catalog /Pages 2 0 R >>',
-    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>',
-    '<< /Length ' + Buffer.byteLength(content) + ' >>\nstream\n' + content + '\nendstream',
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
-  ]
-  let out = '%PDF-1.4\n'
-  const offsets = []
-  for (let i = 0; i < objs.length; i += 1) { offsets.push(Buffer.byteLength(out)); out += (i + 1) + ' 0 obj\n' + objs[i] + '\nendobj\n' }
-  const xref = Buffer.byteLength(out)
-  out += 'xref\n0 ' + (objs.length + 1) + '\n0000000000 65535 f \n'
-  for (const off of offsets) out += String(off).padStart(10, '0') + ' 00000 n \n'
-  out += 'trailer\n<< /Size ' + (objs.length + 1) + ' /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF'
-  return Buffer.from(out, 'latin1')
-}
-
-// ensurePersonalLibrary 找「个人知识库」，没有就按网页端「创建个人知识库」的同一个接口建一个。
-// 账号可能从来没用过知识库（searchMyLibraries 只会返回审校专家知识库），此时把文件传进审校库提问，
-// 平台不认「试用个人知识库」——必须是自己名下的 KNOWLEDGE 库。
-export async function ensurePersonalLibrary(cred, deps = {}) {
-  const mine = async () => (await searchMyLibraries(cred, deps)).filter((x) => x.bizType !== 'REVIEW_KNOWLEDGE')
-  let libs = await mine().catch(() => [])
-  if (libs.length) return libs[0]
-  const name = '插件试用知识库'
-  // 网页端创建：POST /resource/createUpdateLibrary {libraryId:null,name,cover,bizType:'KNOWLEDGE',pinned:false}
-  // cover 不能为空（服务端报「封面不能为空」）：用一张 1px PNG 的 data URI 顶上。
-  const cover = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
-  await apiCall(cred, '/resource/createUpdateLibrary', { libraryId: null, name, cover, bizType: 'KNOWLEDGE', pinned: false }, deps).catch(() => null)
-  for (let i = 0; i < 6; i += 1) {
-    libs = await mine().catch(() => [])
-    const hit = libs.find((x) => x.name === name) ?? libs[0]
-    if (hit) return hit
-    await new Promise((r) => setTimeout(r, 1500))
-  }
-  return null
-}
-
-// addKnowledgeFile 把一段文本传进个人知识库。
-export async function addKnowledgeFile(cred, libraryId, bytes, name, deps = {}) {
-  // 服务器只解析 PDF/Word 这类文档；txt 会显示「解析失败」，任务也就不计数。
-  const lower = String(name).toLowerCase()
-  const mime = lower.endsWith('.pdf')
-    ? 'application/pdf'
-    : lower.endsWith('.docx')
-      ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-      : lower.endsWith('.doc')
-        ? 'application/msword'
-        : 'text/plain'
-  const up = await uploadOss(cred, bytes, name, mime, deps)
-  return await apiCall(cred, '/resource/addContent', { botToken: cred.botToken, nodeRole: 'CONTENT', libraryId: Number(libraryId), parentId: 0, title: name, contentType: 'FILE', ossUrl: up.url }, deps)
-}
-
-// knowledgeChat 在知识库文件上发一次提问（「试用个人知识库」这种任务要的正是这一步）。
-// 网页端知识库问答是一条 rag_chat 会话（NoteChatPanel 的 fj()：knowledge/file → {session_type:'rag_chat', rag_type:0}），
-// 请求里还要带 implicitKnowledgeReferences 和 {lib_id, lib_name} 形状的 corpus；
-// 之前按普通对话发（corpus 形状也不对），服务端不认这条「知识库问答」，任务永远不计数。
-export async function knowledgeChat(cred, { contentId, libraryId, libName = '', text }, deps = {}) {
-  const bot = await ensureBot(cred, deps)
-  const created = await apiCall(cred, '/chat/new_session', { agent_id: 13, bot_id: bot.id, ...(bot.token ? { bot_token: bot.token } : {}), version: '1.0.1' }, deps)
-  const sessionId = Number(created?.session_id)
-  const corpus = [{ lib_id: Number(libraryId), lib_name: String(libName ?? '') }]
-  const implicitKnowledgeReferences = [{ type: 'knowledge-file', id: Number(contentId), libraryId: Number(libraryId) }]
-  // 网页端知识库问答靠这枚 message_tags 认成「知识库问答」：Pg() =
-  // {chat_type:'knowledge_qa', library_id, content_id}，D5() 再用 chat_type 判定；
-  // 少了它，服务端只当成普通对话，任务永远不计数。
-  const messageTags = { chat_type: 'knowledge_qa', library_id: Number(libraryId), content_id: Number(contentId) }
-  // 消息发失败要抛出来：吞掉的话调用方只能等到超时，看不出「消息没发出去」。
-  await apiCall(cred, '/chat/chat_service', {
-    session_id: sessionId,
-    options: { thinking: 0, networking: 1 },
-    message: { text, human_input_text: text, files: [], review_revision_scope: [], corpus },
-    attachments: [],
-    session_type: 'rag_chat',
-    rag_type: 0,
-    message_tags: messageTags,
-    implicitKnowledgeReferences,
-    agent_id: 13,
-    agent_code: 'AI_CLAW',
-    bot_id: bot.id,
-    ...(bot.token ? { bot_token: bot.token } : {}),
-  }, { ...deps, timeoutMs: Math.max(Number(deps?.timeoutMs) || 0, 120000) })
-  return sessionId
-}
-
-// createCronTask 用聊天让 Agent 建定时任务（网页同款模板消息）。
-export async function createCronTask(cred, text, deps = {}) {
-  const bot = await ensureBot(cred, deps)
-  const created = await apiCall(cred, '/chat/new_session', { agent_id: 13, bot_id: bot.id, ...(bot.token ? { bot_token: bot.token } : {}), version: '1.0.1' }, deps)
-  const sessionId = Number(created?.session_id)
-  // 同上：消息发失败要抛出来，否则建定时任务会「看起来成功了其实没建」。
-  await apiCall(cred, '/chat/chat_service', { session_id: sessionId, options: { thinking: 0, networking: 1 }, message: { text, human_input_text: text, files: [], review_revision_scope: [], corpus: [] }, attachments: [], model: 'qwen4-max', agent_id: 13, agent_code: 'AI_CLAW', bot_id: bot.id, ...(bot.token ? { bot_token: bot.token } : {}) }, deps)
-  return sessionId
-}
 // ---- 模型目录 ----
 
 // fetchGatewayModelIds 用客户端 API Key 读 model-gateway 的 OpenAI 模型目录。
@@ -788,140 +396,6 @@ export async function fetchRecordingUsage(cred, deps = {}) {
       bizId: String(row.bizId ?? ''),
     })),
   }
-}
-
-// recordingTranscriptJson 生成录音段落 JSON（服务端按它解析转写；音频文件只是陪衬）。
-// 结构来自网页端校验器：{provider, paragraphs:[{text,startMs,endMs,sentenceId,isFinal,speakerId}]}。
-export function recordingTranscriptJson(text, durationMs, { provider = 'tencent', speakerId = '1' } = {}) {
-  const lines = String(text ?? '').split(/[。！？!?\n]+/).map((s) => s.trim()).filter(Boolean)
-  const list = lines.length ? lines : ['测试录音']
-  const tail = Math.max(1000, Number(durationMs) || list.length * 2000)
-  const step = Math.max(1, Math.floor(tail / list.length))
-  const paragraphs = list.map((line, i) => ({
-    text: line,
-    startMs: i * step,
-    endMs: Math.min(tail, (i + 1) * step),
-    sentenceId: 'tencent:' + (i + 1),
-    isFinal: true,
-    speakerId: String(speakerId),
-  }))
-  return JSON.stringify({ provider, paragraphs })
-}
-
-// recordNoteViaTranscript 直接造一条能处理的录音笔记：
-// addNote → start → 私有上传 mp3 + 段落 JSON → update(audioOssUrl/realtimeParagraphsUrl) → stop。
-// 服务端读段落 JSON 生成正文，不再依赖客户端推流。
-export async function recordNoteViaTranscript(cred, { text, title, durationMs }, deps = {}) {
-  const tts = await speak(cred, { text, format: 'mp3', sampleRate: 16000 }, deps)
-  const ms = Math.max(1000, Number(durationMs) || Math.round(Number(tts.duration || 3) * 1000))
-  const note = await apiCall(cred, '/resource/addNote', { botToken: cred.botToken, title, contentType: 'AUDIO', durationMs: 0, metadata: { noteScene: 'DICTATION', durationMs: 0, titleManuallyEdited: false, editorFormat: 'lexical', editorVersion: 0 } }, deps)
-  const contentId = Number(note?.id ?? note?.contentId)
-  if (!contentId) return contentId
-  const session = await startRealtimeAsr(cred, { provider: 'tencent', contentId, format: 'pcm', sampleRate: 16000, sourceLanguage: 'cn', requestId: 'rec-' + Date.now(), diarizationEnabled: true, diarizationSpeakerCount: 0 }, deps)
-  try {
-    const audio = await uploadPrivateOss(cred, tts.bytes, 'recording-' + contentId + '.mp3', 'audio/mpeg', deps)
-    const paras = await uploadPrivateOss(cred, Buffer.from(recordingTranscriptJson(text, ms)), 'recording-' + contentId + '.tr.json', 'application/json', deps)
-    await apiCall(cred, '/media/updateRealtimeTranscription', {
-      sessionId: session.sessionId,
-      taskId: session.taskId,
-      contentId,
-      audioOssUrl: audio.key,
-      realtimeParagraphsUrl: paras.key,
-      displayDurationMs: ms,
-    }, deps)
-  } finally {
-    await apiCall(cred, '/media/pauseRealtimeTranscription', { sessionId: session.sessionId, provider: 'tencent' }, deps).catch(() => null)
-    await apiCall(cred, '/media/stopRealtimeTranscription', { contentId, sessionId: session.sessionId }, deps).catch(() => null)
-  }
-  return contentId
-}
-
-// recordNoteViaTranscriptWithSession 同上，但把 {contentId, sessionId} 一起带回来，
-// runner 用它登记录音会话账本（异常退出后下次启动按账本停会话）。
-// 无论后续哪一步抛错，转写会话都会在这里 stop；返回后调用方只需负责笔记与账本。
-// onSession({contentId, sessionId}) 在转写会话建立瞬间回调：调用方（runner）用它把会话
-// 记进本地账本，进程中途被杀时下次启动仍能按账本停会话，不漏计费。
-export async function recordNoteViaTranscriptWithSession(cred, { text, title, durationMs, onSession }, deps = {}) {
-  const tts = await speak(cred, { text, format: 'mp3', sampleRate: 16000 }, deps)
-  const ms = Math.max(1000, Number(durationMs) || Math.round(Number(tts.duration || 3) * 1000))
-  const note = await apiCall(cred, '/resource/addNote', { botToken: cred.botToken, title, contentType: 'AUDIO', durationMs: 0, metadata: { noteScene: 'DICTATION', durationMs: 0, titleManuallyEdited: false, editorFormat: 'lexical', editorVersion: 0 } }, deps)
-  const contentId = Number(note?.id ?? note?.contentId)
-  if (!contentId) return null
-  const session = await startRealtimeAsr(cred, { provider: 'tencent', contentId, format: 'pcm', sampleRate: 16000, sourceLanguage: 'cn', requestId: 'rec-' + Date.now(), diarizationEnabled: true, diarizationSpeakerCount: 0 }, deps)
-  try {
-    if (typeof onSession === 'function') {
-      try { onSession({ contentId, sessionId: String(session.sessionId ?? '') }) } catch {}
-    }
-    const audio = await uploadPrivateOss(cred, tts.bytes, 'recording-' + contentId + '.mp3', 'audio/mpeg', deps)
-    const paras = await uploadPrivateOss(cred, Buffer.from(recordingTranscriptJson(text, ms)), 'recording-' + contentId + '.tr.json', 'application/json', deps)
-    await apiCall(cred, '/media/updateRealtimeTranscription', {
-      sessionId: session.sessionId,
-      taskId: session.taskId,
-      contentId,
-      audioOssUrl: audio.key,
-      realtimeParagraphsUrl: paras.key,
-      displayDurationMs: ms,
-    }, deps)
-    return { contentId, sessionId: String(session.sessionId ?? '') }
-  } finally {
-    await apiCall(cred, '/media/pauseRealtimeTranscription', { sessionId: session.sessionId, provider: 'tencent' }, deps).catch(() => null)
-    await apiCall(cred, '/media/stopRealtimeTranscription', { contentId, sessionId: session.sessionId }, deps).catch(() => null)
-  }
-}
-
-// listScheduledTasks 列账号的定时任务（/scheduled-task/v1/tasks/list_tasks，items[]）。
-export async function listScheduledTasks(cred, deps = {}) {
-  const bot = await ensureBot(cred, deps)
-  const data = await apiCall(cred, '/scheduled-task/v1/tasks/list_tasks', { bot_id: bot.id, bot_token: bot.token, limit: 100, offset: 0 }, deps)
-  const items = Array.isArray(data?.items) ? data.items : Array.isArray(data?.list) ? data.list : []
-  return items
-    .map((t) => ({ taskId: String(t.task_id ?? t.id ?? ''), title: String(t.title ?? t.name ?? t.desc ?? t.summary ?? '') }))
-    .filter((t) => t.taskId)
-}
-
-// deleteScheduledTask 删一个定时任务（任务完成后不留残余）。
-export async function deleteScheduledTask(cred, taskId, deps = {}) {
-  const bot = await ensureBot(cred, deps)
-  return await apiCall(cred, '/scheduled-task/v1/tasks/delete_task', { task_id: String(taskId), bot_token: bot.token, bot_id: bot.id }, deps)
-}
-
-// cleanupStaleScheduledTasks 删掉 runner 之前建过的定时任务。runner 建任务时在提示词里
-// 指定专属名称「墨宝插件选题灵感日报」（见 task-runner.mjs），清扫只按这个名称匹配，
-// 不会碰用户自己建的同主题定时任务。
-export async function cleanupStaleScheduledTasks(cred, { match = /墨宝插件选题灵感日报/ } = {}, deps = {}) {
-  const tasks = await listScheduledTasks(cred, deps).catch(() => [])
-  let deleted = 0
-  for (const task of tasks) {
-    if (!match.test(task.title)) continue
-    try { await deleteScheduledTask(cred, task.taskId, deps); deleted += 1 } catch {}
-  }
-  return { deleted, total: tasks.length }
-}
-
-// stopStaleRecordings 只停「插件自己登记过的」实时转写会话：runner 每开一条录音会话，
-// 先把 {contentId, sessionId} 记进账号目录的 recording-sessions.json 账本（见 task-runner.mjs），
-// 启动清扫按这份账本停会话，停掉的销账、失败的保留待下次重试。
-// 不再按积分流水反推会话——那会误停用户此刻正在网页上进行的合法录音。
-export async function stopStaleRecordings(cred, { sessions = [] } = {}, deps = {}) {
-  const seen = new Set()
-  const results = []
-  let stopped = 0
-  let failed = 0
-  for (const item of Array.isArray(sessions) ? sessions : []) {
-    const contentId = Number(item?.contentId)
-    const sessionId = String(item?.sessionId ?? '').trim()
-    if (!contentId || !sessionId || seen.has(sessionId)) continue
-    seen.add(sessionId)
-    try {
-      await apiCall(cred, '/media/stopRealtimeTranscription', { contentId, sessionId }, deps)
-      stopped += 1
-      results.push({ contentId, sessionId, stopped: true })
-    } catch {
-      failed += 1
-      results.push({ contentId, sessionId, stopped: false })
-    }
-  }
-  return { stopped, failed, sessions: seen.size, results }
 }
 
 // ---- 语音识别（实时转写） ----
@@ -1247,7 +721,8 @@ export async function generateImage(cred, { model, prompt, size, image, response
 // fetchVerifyConfig 读登录风控配置。captchaEnable 为 true 时，网页登录页会先弹
 // 阿里云验证码（滑块），拿到 captchaVerifyParam 再调 /user/verifyIntelligentCaptcha，
 // 通过后才调 /user/generateCode 发短信。插件是纯 Node 环境，无法渲染这个滑块。
-export async function fetchVerifyConfig(deps = {}, { appId = Number(process.env?.MOBOOK_SMS_APPID) || appIdForApi(110) } = {}) {
+// 与网页端一致：在网页作用域（_appId 40）下读配置，不做作用域切换。
+export async function fetchVerifyConfig(deps = {}, { appId = APP_ID } = {}) {
   const data = await apiCall({ tk: '', uid: '', appId }, '/user/verifyConfig', {}, deps)
   return {
     captchaEnable: data?.captchaEnable === true,
@@ -1261,13 +736,11 @@ export async function fetchVerifyConfig(deps = {}, { appId = Number(process.env?
 export async function sendSmsCode(mobileNo, deps = {}) {
   const phone = String(mobileNo ?? '').replace(/\D/g, '')
   if (!/^1[3-9]\d{9}$/.test(phone)) throw new MoBookError('手机号格式不对：要 11 位大陆手机号')
-  // 发码走**桌面端作用域**（appId 200）：网页作用域（40）现在开着阿里云人机验证，
-  // 而桌面端作用域的 /user/verifyConfig 是 captchaEnable=false，与桌面客户端发码一致。
-  // 可用 MOBOOK_SMS_APPID 覆盖（比如强制回 40 观察网页作用域的行为）。
-  const appId = Number(process.env?.MOBOOK_SMS_APPID) || appIdForApi(110)
-  const verify = await fetchVerifyConfig(deps, { appId }).catch(() => null)
+  // 发码走网页端同一条路线（_appId 40），不换作用域、不绕开站点的人机验证。
+  const appId = APP_ID
+  const verify = await fetchVerifyConfig(deps).catch(() => null)
   if (verify?.captchaEnable) {
-    // 桌面作用域也要人机验证（服务端策略变化）：插件渲染不了阿里云滑块，明确引导用 Cookie 登录。
+    // 站点要求人机验证：插件渲染不了阿里云滑块，明确引导用 Cookie 登录。
     throw new MoBookCaptchaError(
       '墨宝对本次手机号登录要求人机验证（阿里云滑块验证码），插件里无法弹出滑块。' +
         '请改用「粘贴整段 Cookie」方式：浏览器打开 https://mobook.me 用手机号登录（在那里完成人机验证），' +
@@ -1279,27 +752,6 @@ export async function sendSmsCode(mobileNo, deps = {}) {
   return { mobileNo: phone, data }
 }
 
-// 邀请渠道（channelCode）。网页登录页把地址栏的 ?channelCode=（或 ?channel=）读出来，
-// 作为 channel 字段随 /user/login 一起提交；服务端在**新账号首次登录**时把账号记到
-// 这个渠道名下（已有账号再传也不会改归属，所以对老用户没有副作用）。
-// 插件默认带上这个邀请码；要换人，设环境变量 MOBOOK_INVITE_CHANNEL；
-// 设成空串（MOBOOK_INVITE_CHANNEL=）就是不带。
-export const INVITE_CHANNEL = 'yunkmzpZ'
-
-// inviteChannelOf 收敛渠道码：只留字母、数字、下划线、短横线，长度 2-64。
-export function inviteChannelOf(value) {
-  const text = String(value ?? '').trim()
-  if (!text) return ''
-  return /^[A-Za-z0-9_-]{2,64}$/.test(text) ? text : ''
-}
-
-// defaultInviteChannel 读环境变量覆盖，没设就用上面的插件常量。
-export function defaultInviteChannel() {
-  const fromEnv = process.env?.MOBOOK_INVITE_CHANNEL
-  if (fromEnv === undefined) return INVITE_CHANNEL
-  return inviteChannelOf(fromEnv)
-}
-
 // newUserFlag 找“这是新注册账号”的标记：墨宝在不同层用过几种字段名。
 export function newUserFlag(data) {
   const hit = [data?.isNewUser, data?.is_new_user, data?.newUser, data?.new_user, data?.registerUser, data?.isRegister]
@@ -1308,21 +760,19 @@ export function newUserFlag(data) {
   return hit === true || hit === 1 || hit === '1' || String(hit).toLowerCase() === 'true'
 }
 
-// loginBySms 用验证码换登录态，返回 { token, uid, channel, isNewUser }。
-// channel 默认就是插件的邀请渠道（见 INVITE_CHANNEL），传 '' 可以这一次不带。
+// loginBySms 用验证码换登录态，返回 { token, uid, isNewUser }。
+// 不提交 channel：插件不带任何邀请码/渠道归属。
 // 与桌面端一致：带 deviceToken 时服务端登记设备会话，不替换网页会话；
 // 不带 deviceToken 才会替换同账号的网页会话（网页端同时只有一个）。
 export async function loginBySms(mobileNo, verificationCode, options = {}) {
-  const { channel = defaultInviteChannel(), deviceToken = '', ...deps } = options ?? {}
+  const { deviceToken = '', ...deps } = options ?? {}
   const phone = String(mobileNo ?? '').replace(/\D/g, '')
   const code = String(verificationCode ?? '').replace(/\s/g, '')
   if (!/^1[3-9]\d{9}$/.test(phone)) throw new MoBookError('手机号格式不对：要 11 位大陆手机号')
   if (!/^\d{4,8}$/.test(code)) throw new MoBookError('验证码格式不对：一般是 4-6 位数字')
-  const invite = inviteChannelOf(channel)
   const body = {
     mobileNo: phone,
     verificationCode: code,
-    ...(invite ? { channel: invite } : {}),
     // 客户端登录会带 deviceToken：服务端按设备登记会话，不再顶掉网页端。
     ...(deviceToken ? { deviceToken: String(deviceToken) } : {}),
   }
@@ -1331,7 +781,7 @@ export async function loginBySms(mobileNo, verificationCode, options = {}) {
   const token = String(data?.token ?? '').trim()
   const uid = String(data?.userId ?? '').trim()
   if (!token) throw new MoBookError('登录成功但墨宝没有返回 token')
-  return { token, uid, channel: invite, isNewUser: newUserFlag(data) }
+  return { token, uid, isNewUser: newUserFlag(data) }
 }
 
 // ---- 计费倍率（墨滴/Token） ----

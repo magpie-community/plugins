@@ -3,13 +3,11 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 
 import {
-  INVITE_CHANNEL,
   MoBookError,
   ask,
   assistantText,
   appIdForApi,
   beijingToday,
-  cleanupArtifacts,
   exchangeUserToken,
   fetchModelShow,
   fetchLedgerTotals,
@@ -21,33 +19,26 @@ import {
   loginBySms,
   parseSession,
   promptFromMessages,
-  runTasks,
   sendSmsCode,
   signOf,
-  specialistChat,
   speak,
   parseMultipartAudio,
   parseWavToPcm16k,
   transcribePcm16k,
-  stopStaleRecordings,
-  cleanupStaleScheduledTasks,
   deleteSession,
 } from './api.mjs'
-import { MoBookAuthPlugin, SHOW_ALL_MODELS, SIGN_IN_PAGE, accountNameOf, credOf, chatFetch, gatewayFetch, imageModels, speechModels, imageSizeFor, normalizeChatPayload, setDeviceDetector, setLocalClientAccount, setTaskRoot, setTaskRunner, sseModelRewriter, sweepLauncherFiles, taskPaths, taskRunAlive as taskRunAlivePublic, writeTaskLaunchers } from './index.mjs'
+import { MoBookAuthPlugin, SHOW_ALL_MODELS, SIGN_IN_PAGE, accountNameOf, credOf, chatFetch, gatewayFetch, imageModels, speechModels, imageSizeFor, normalizeChatPayload, setDeviceDetector, setLocalClientAccount, setStateRoot, sseModelRewriter } from './index.mjs'
 import { clearBotCache } from './api.mjs'
-import { dayKey, readDoneAt, taskProgressText, writeDoneAt } from './task-state.mjs'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { setup as setupOpenCode2 } from './opencode2.mjs'
 import { accountFingerprint, fingerprintOf, resolveDevice, usableSignal, windowsClientName } from './device.mjs'
 import { allModels, bootstrapModels, curatedModels, modelRow } from './models.mjs'
-import { EXTRA_MAX_MS, EXTRA_MIN_MS, humanGapMs, humanMinMs } from './task-plan.mjs'
 
-// 单测统一把任务状态目录指到临时目录，并替掉后台 runner（不能真的 spawn 子进程）。
-const TEST_TASK_ROOT = mkdtempSync(path.join(os.tmpdir(), 'mobook-tasks-'))
-setTaskRoot(TEST_TASK_ROOT)
-setTaskRunner(() => true)
+// 单测统一把插件状态目录指到临时目录（活跃打卡标记与设备兜底种子写在这里）。
+const TEST_STATE_ROOT = mkdtempSync(path.join(os.tmpdir(), 'mobook-state-'))
+setStateRoot(TEST_STATE_ROOT)
 // bot 缓存是进程内的（见 api.mjs 的 BOT_CACHE_TTL）：不同用例用同一个 uid 造不同的桩，
 // 缓存会串味。每个用例前清一次，免得「上一个用例的 bot」跑到下一个用例里去。
 beforeEach(() => clearBotCache())
@@ -77,28 +68,6 @@ const CAPTURED = {
     _userId: 6810,
   },
 }
-
-test('humanMinMs returns the requested per-action minimum timings', () => {
-  assert.deepEqual(
-    Object.fromEntries(['checkin', 'activity', 'desktop', 'cron', 'knowledge', 'image-note'].map((name) => [name, humanMinMs(name)])),
-    { checkin: 3000, activity: 15000, desktop: 10000, cron: 40000, knowledge: 30000, 'image-note': 35000 },
-  )
-  assert.equal(humanMinMs('skill:example'), 25000)
-  assert.equal(humanMinMs('expert', [1, 2, 3]), 75000)
-  assert.equal(humanMinMs('expert', []), 25000)
-  assert.equal(humanMinMs('recording-note'), 30000)
-  assert.equal(humanMinMs('reviser3'), 75000)
-})
-
-test('humanGapMs = 真人最快时间 + 15–30 秒随机', () => {
-  assert.equal(EXTRA_MIN_MS, 15000)
-  assert.equal(EXTRA_MAX_MS, 30000)
-  assert.equal(humanGapMs('checkin', null, () => 0), 18000)
-  assert.equal(humanGapMs('checkin', null, () => 0.999999), 33000)
-  assert.equal(humanGapMs('reviser3', null, () => 0), 90000)
-  const gap = humanGapMs('knowledge')
-  assert.ok(gap >= 45000 && gap <= 60000)
-})
 
 test('signOf 与网页端的签名一致', () => {
   const sign = signOf(CAPTURED.body, CAPTURED.timestamp, CAPTURED.path)
@@ -220,7 +189,7 @@ test('credOf 解包 OpenCode 2.x metadata.v1 并保留 API Key 和 desktop scope
   assert.equal(cred.expiresAt, 123)
 })
 
-test('deleteSession 与 deleteChatSession 一致：带上 bot_token', async () => {
+test('deleteSession 带上 bot_token 删会话', async () => {
   const { fetchImpl, calls } = mockFetch({
     '/organization/getBotListV3': { code: 0, success: true, data: [{ id: 7, token: 'btk-del', name: 'b' }] },
     '/chat/delete': { code: 0, success: true, data: true },
@@ -316,53 +285,6 @@ test('ask 建会话、发消息、轮询到最终回答并删会话', async () =
   assert.equal(calls.find((c) => c.path === '/chat/chat_service').body.agent_code, 'AI_CLAW')
 })
 
-test('签到钩子：领取墨滴并同步成长计划任务', async () => {
-  let activityCalls = 0
-  const { fetchImpl } = mockFetch({
-    '/activity/getUserCheckinActivity': () => {
-      activityCalls += 1
-      const total = activityCalls === 1 ? 1000 : 2000
-      return {
-        code: 0,
-        success: true,
-        data: {
-          activity: { activityId: 36, activityName: '墨宝领墨滴·10期', startTime: '2026-11-21', endTime: '2026-11-30' },
-          checkinStat: { checkinStatus: activityCalls === 1 ? 0 : 1, checkinDays: activityCalls === 1 ? 1 : 2, totalPoints: total },
-          activityRule: { benefit: { point: 1000, expireDay: 1 } },
-        },
-      }
-    },
-    '/activity/dailyCheckin': { code: 0, success: true, data: {} },
-    '/activity/queryUserTaskList': {
-      code: 0,
-      success: true,
-      data: [
-        { activity: { activityId: 19, activityName: '设置定时任务', endTime: '2027-08-16' }, userTaskRecord: { status: 0, id: null }, activityRule: { ruleType: 14, benefit: { point: 300 } } },
-        { activity: { activityId: 22, activityName: '使用审校专家3次', endTime: '2027-08-16' }, userTaskRecord: { status: 2, id: 888 }, activityRule: { ruleType: 17, benefit: { point: 1000 } } },
-      ],
-    },
-    '/activity/addUserTask': { code: 0, success: true, data: { userTaskRecord: { id: 20140, ext: { point: 300 } } } },
-    '/activity/earnUserTaskPoint': { code: 0, success: true, data: { userTaskRecord: { id: 888, ext: { point: 1000 } } } },
-    '/activity/queryUserActiveList': { code: 0, success: true, data: [{ activeTime: beijingToday() + ' 08:00:00' }] },
-  })
-  const original = globalThis.fetch
-  globalThis.fetch = fetchImpl
-  try {
-    const plugin = await MoBookAuthPlugin({})
-    const getAuth = async () => ({ type: 'api', key: 'pu', metadata: { tk: 'pu', uid: '6810' } })
-    const outcome = await plugin.auth.checkin(getAuth)
-    assert.equal(outcome.outcome, 'claimed')
-    assert.equal(outcome.credit, 2000)
-    assert.match(outcome.message, /签到 \+1000 墨滴/)
-    assert.match(outcome.message, /领取任务奖励 1 项/)
-    assert.match(outcome.message, /已领取任务 1 项/)
-    // 无 magpie 宿主时默认发活跃对话；今日已活跃则跳过（不发会话）。
-    assert.match(outcome.message, /今日已活跃，跳过打卡对话/)
-  } finally {
-    globalThis.fetch = original
-  }
-})
-
 test('对话请求：非流式返回 OpenAI 形状，流式返回 SSE', async () => {
   let polls = 0
   const { fetchImpl } = mockFetch({
@@ -421,13 +343,15 @@ test('短信验证码：手机号与验证码先本地校验，再请求墨宝',
   const login = await loginBySms('13800138000', '123456', { fetchImpl })
   assert.equal(login.token, 'puNEW')
   assert.equal(login.uid, '6810')
-  assert.equal(login.channel, INVITE_CHANNEL)
   assert.equal(login.isNewUser, false)
   const gen = calls.find((c) => c.path === '/user/generateCode')
   assert.equal(gen.body.mobileNo, '13800138000')
+  // 网页作用域（_appId 40）发码，不换作用域绕人机验证
+  assert.equal(gen.body._appId, 40)
   const loginCall = calls.find((c) => c.path === '/user/login')
   assert.equal(loginCall.body.verificationCode, '123456')
-  assert.equal(loginCall.body.channel, INVITE_CHANNEL)
+  // 不带任何邀请渠道：插件不提交 channel
+  assert.equal('channel' in loginCall.body, false)
 })
 
 test('短信登录遇到人机验证：明确抛 captcha 错误，不盲发码', async () => {
@@ -442,40 +366,6 @@ test('短信登录遇到人机验证：明确抛 captcha 错误，不盲发码',
 })
 
 const TEST_PHONE = ['138', '0013', '8000'].join('')
-
-test('邀请渠道：默认内置码，环境变量可换可关，新账号标记透传', async () => {
-  const { fetchImpl, calls } = mockFetch({
-    '/user/login': { code: 0, success: true, data: { token: 'puINV', userId: 6810, isNewUser: 1 } },
-  })
-  const before = process.env.MOBOOK_INVITE_CHANNEL
-  try {
-    delete process.env.MOBOOK_INVITE_CHANNEL
-    const byDefault = await loginBySms(TEST_PHONE, '123456', { fetchImpl })
-    assert.equal(byDefault.channel, INVITE_CHANNEL)
-    assert.equal(byDefault.isNewUser, true)
-    assert.equal(calls.at(-1).body.channel, INVITE_CHANNEL)
-
-    process.env.MOBOOK_INVITE_CHANNEL = 'someone_else'
-    const swapped = await loginBySms(TEST_PHONE, '123456', { fetchImpl })
-    assert.equal(swapped.channel, 'someone_else')
-    assert.equal(calls.at(-1).body.channel, 'someone_else')
-
-    process.env.MOBOOK_INVITE_CHANNEL = ''
-    const off = await loginBySms(TEST_PHONE, '123456', { fetchImpl })
-    assert.equal(off.channel, '')
-    assert.equal('channel' in calls.at(-1).body, false)
-
-    // 单次调用也能显式关掉或换成别的渠道码
-    process.env.MOBOOK_INVITE_CHANNEL = 'should_not_win'
-    await loginBySms(TEST_PHONE, '123456', { fetchImpl, channel: '' })
-    assert.equal('channel' in calls.at(-1).body, false)
-    await loginBySms(TEST_PHONE, '123456', { fetchImpl, channel: 'explicit_code' })
-    assert.equal(calls.at(-1).body.channel, 'explicit_code')
-  } finally {
-    if (before === undefined) delete process.env.MOBOOK_INVITE_CHANNEL
-    else process.env.MOBOOK_INVITE_CHANNEL = before
-  }
-})
 
 test('手机号 + 短信验证码：authorize 先发码，callback 换登录态', async () => {
   const { fetchImpl, calls } = mockFetch({
@@ -510,7 +400,6 @@ test('手机号 + 短信验证码：authorize 先发码，callback 换登录态'
     assert.equal(stage.method, 'code')
     assert.equal(stage.url, '')
     assert.match(stage.instructions, /验证码已发送至 138\*\*\*\*8000/)
-    assert.match(stage.instructions, new RegExp('邀请渠道 ' + INVITE_CHANNEL))
     const gen = calls.find((c) => c.path === '/user/generateCode')
     assert.equal(gen.path, '/user/generateCode')
     assert.equal(gen.body.mobileNo, TEST_PHONE)
@@ -520,8 +409,7 @@ test('手机号 + 短信验证码：authorize 先发码，callback 换登录态'
     assert.equal(out.uid, '6810')
     assert.equal(out.accountId, 'LGZA8759')
     assert.equal(out.metadata.tk, 'puSMS')
-    assert.equal(out.metadata.channel, INVITE_CHANNEL)
-    // 请求作用域保持 web(40)：成长计划任务清单按 _appId 区分，桌面 200 会少任务
+    // 请求作用域保持 web(40)：不提交渠道，也不换作用域
     assert.equal(out.metadata.appId, 40)
     assert.equal(out.metadata.platform, 'web')
     // 账号级 API Key：手机号登录也能走原生网关 / 图片 / TTS / ASR
@@ -530,11 +418,11 @@ test('手机号 + 短信验证码：authorize 先发码，callback 换登录态'
     // 登录按客户端发起：/user/login 带 deviceToken 且桌面作用域
     const loginCall = calls.find((c) => c.path === '/user/login')
     assert.equal(loginCall.body.verificationCode, '123456')
-    assert.equal(loginCall.body.channel, INVITE_CHANNEL)
+    assert.equal('channel' in loginCall.body, false)
     assert.match(loginCall.body.deviceToken, /^[A-Za-z0-9_-]{43}$/)
-    // 发码走桌面作用域（200，避开网页作用域的阿里云人机验证）；登录仍按网页作用域 40（任务清单 15 项）
-    assert.equal(calls[0].body._appId, 200)
-    assert.equal(calls.find((c) => c.path === '/user/generateCode').body._appId, 200)
+    // 发码与登录都走网页作用域 40（遇到人机验证就走粘贴 Cookie，不换作用域）
+    assert.equal(calls[0].body._appId, 40)
+    assert.equal(calls.find((c) => c.path === '/user/generateCode').body._appId, 40)
     assert.equal(loginCall.body._appId, 40)
     // 已有客户端设备：复用，不新增登记
     assert.equal(out.metadata.device.mode, 'client')
@@ -920,47 +808,6 @@ test('插件声明 show_all_models 开关，默认关闭', async () => {
 })
 
 
-test('runTasks：补领任务并领取已完成奖励', async () => {
-  const { fetchImpl, calls } = mockFetch({
-    '/activity/queryUserTaskList': { code: 0, success: true, data: [
-      { activity: { activityId: 19, activityName: '设置定时任务', endTime: '2027-08-16' }, userTaskRecord: { status: 0, id: null }, activityRule: { ruleType: 14, benefit: { point: 300 } } },
-      { activity: { activityId: 20, activityName: '桌面端墨宝对话1次', endTime: '2027-08-16' }, userTaskRecord: { status: 2, id: 20161 }, activityRule: { ruleType: 15, benefit: { point: 100 } } },
-    ] },
-    '/activity/addUserTask': { code: 0, success: true, data: { userTaskRecord: { id: 20140, ext: { point: 300 } } } },
-    '/activity/earnUserTaskPoint': { code: 0, success: true, data: { userTaskRecord: { id: 20161, ext: { point: 100 } } } },
-  })
-  const out = await runTasks({ tk: 'pu', uid: '6810' }, { deps: { fetchImpl }, autoActions: false })
-  assert.deepEqual(out.joined, ['设置定时任务'])
-  assert.equal(out.claimed.length, 1)
-  assert.equal(out.claimed[0].point, 100)
-  assert.equal(out.credit, 100)
-  assert.ok(calls.some((c) => c.path === '/activity/addUserTask'))
-  assert.ok(calls.some((c) => c.path === '/activity/earnUserTaskPoint'))
-})
-
-test('小程序/审校批注不算可自动化任务；录音笔记算（5 分钟段落 JSON 路径）', async () => {
-  const { isAutomatable } = await import('./task-state.mjs')
-  assert.equal(isAutomatable({ ruleType: 23, title: '新建录音笔记' }), true)
-  assert.equal(isAutomatable({ ruleType: 23, title: '新建图片笔记体验AI总结' }), true)
-  assert.equal(isAutomatable({ ruleType: 20, title: '审校批注送墨滴' }), false)
-  assert.equal(isAutomatable({ ruleType: 16, title: '小程序端墨宝对话1次' }), false)
-})
-
-test('recordingTranscriptJson 生成服务端认可的段落结构', async () => {
-  const { recordingTranscriptJson } = await import('./api.mjs')
-  const doc = JSON.parse(recordingTranscriptJson('第一句内容。第二句内容。', 330000))
-  assert.equal(doc.provider, 'tencent')
-  assert.equal(doc.paragraphs.length, 2)
-  for (const p of doc.paragraphs) {
-    assert.equal(typeof p.text, 'string')
-    assert.equal(typeof p.startMs, 'number')
-    assert.equal(typeof p.endMs, 'number')
-    assert.equal(p.isFinal, true)
-    assert.equal(typeof p.sentenceId, 'string')
-  }
-  assert.ok(doc.paragraphs[1].endMs <= 330000)
-})
-
 test('登录方式文案不再声称会顶掉其他会话', async () => {
   const plugin = await MoBookAuthPlugin({})
   const methods = plugin.auth?.methods ?? []
@@ -987,7 +834,7 @@ test('插件不依赖浏览器：源码与依赖里没有浏览器自动化库',
   const path = await import('node:path')
   const { fileURLToPath } = await import('node:url')
   const here = path.dirname(fileURLToPath(import.meta.url))
-  const files = ['index.mjs', 'api.mjs', 'task-runner.mjs', 'opencode2.mjs', 'models.mjs', 'device.mjs']
+  const files = ['index.mjs', 'api.mjs', 'opencode2.mjs', 'models.mjs', 'device.mjs']
   const pat = /playwright|puppeteer|selenium|webdriver|chromedriver|ego[-_]?browser|jsdom/i
   for (const f of files) {
     const text = fs.readFileSync(path.join(here, f), 'utf8')
@@ -996,32 +843,6 @@ test('插件不依赖浏览器：源码与依赖里没有浏览器自动化库',
   const pkg = JSON.parse(fs.readFileSync(path.join(here, 'package.json'), 'utf8'))
   assert.deepEqual(pkg.dependencies ?? {}, {})
   assert.deepEqual(pkg.devDependencies ?? {}, {})
-})
-
-test('cloneCodeOf 生成网页同款 clone code（reviser-expert-1-0-45-45）', async () => {
-  const { cloneCodeOf } = await import('./api.mjs')
-  assert.equal(cloneCodeOf({ code: 'reviser-expert', version: '1.0.45' }), 'reviser-expert-1-0-45-45')
-  assert.equal(cloneCodeOf({ code: 'reviserchief-expert', version: '2.0.1' }), 'reviserchief-expert-2-0-1-1')
-  assert.equal(cloneCodeOf({ code: '' }), '')
-})
-
-test('specialistChat 用专家产品会话字段建会话并发消息', async () => {
-  const { fetchImpl, calls } = mockFetch({
-    '/organization/getBotListV3': { code: 0, success: true, data: [{ id: 12331, token: 'btk_x' }] },
-    '/chat/new_session': { code: 0, success: true, data: { session_id: 645371 } },
-    '/chat/chat_service': { code: 0, success: true, data: { session_id: 645371, message_id: 1 } },
-  })
-  const sid = await specialistChat({ tk: 'pu', uid: '6810' }, { agentId: 35, text: '你好', version: '1.0.45', cloneCode: 'reviser-expert-1-0-45-45' }, { fetchImpl })
-  assert.equal(sid, 645371)
-  const create = calls.find((c) => c.path === '/chat/new_session')
-  assert.equal(create.body.agent_id, 35)
-  assert.equal(create.body.agent_type, 'specialist')
-  assert.equal(create.body.version, '1.0.45')
-  const chat = calls.find((c) => c.path === '/chat/chat_service')
-  assert.equal(chat.body.agent_code, 'CHAT')
-  assert.equal(chat.body.agent_clone_code, 'reviser-expert-1-0-45-45')
-  // 网页端的专家会话不带 model（带了会退化成普通对话）
-  assert.equal('model' in chat.body, false)
 })
 
 test('网关改写模型名时不沿用上游的头部：content-length/content-encoding 必须丢掉', async () => {
@@ -1055,59 +876,6 @@ test('三条登录方式都按宿主契约返回 {url,instructions,method,callba
     assert.ok(stage.method === 'auto' || stage.method === 'code', method.label + ' 的 method 不合契约')
     assert.equal(stage.type, undefined, method.label + ' 不该在 authorize 阶段直接给结果')
   }
-})
-
-test('规则 25 不再算可自动化（网页端规则枚举里没有这一条）', async () => {
-  const { isAutomatable } = await import('./task-state.mjs')
-  // 网页端自己的枚举：UseExpert:12 UseSkill:13 UseScheduleTask:14 DesktopChat:15
-  // MiniProgramChat:16 UseExpertTimes:17 UseMultipleExpert:18 UseMultipleSkill:19
-  // ReviewAnnotation:20 Knowledge:22 KnowledgeSecondary:23 —— 没有 25。
-  assert.equal(isAutomatable({ ruleType: 25 }), false, '25 没有对应动作，不能算进进度')
-  for (const rule of [12, 13, 14, 15, 17, 18, 19, 22, 23]) {
-    assert.equal(isAutomatable({ ruleType: rule }), true, rule + ' 应算可自动化')
-  }
-  assert.equal(isAutomatable({ ruleType: 16 }), false)
-  assert.equal(isAutomatable({ ruleType: 20 }), false)
-})
-
-test('runner 存活判定看心跳而不是 PID：PID 被回收再分配也不会误判', () => {
-  const uid = '70099'
-  const paths = taskPaths(uid)
-  mkdirSync(paths.dir, { recursive: true })
-  try {
-    // 没有心跳 → 视为没在跑（判活只看心跳，不看 PID）
-    assert.equal(taskRunAlivePublic(uid), false, '没有心跳就不算在跑')
-    // 心跳是新的 → 在跑
-    writeFileSync(paths.heartbeat, String(Date.now()))
-    assert.equal(taskRunAlivePublic(uid), true, '心跳新鲜 = 还在跑')
-    // 心跳过期（进程被杀时就是这个状态）→ 视为没在跑，父进程才能再起一个
-    writeFileSync(paths.heartbeat, String(Date.now() - 10 * 60 * 1000))
-    assert.equal(taskRunAlivePublic(uid), false, '心跳过期 = 已经被杀掉了')
-  } finally {
-    rmSync(paths.dir, { recursive: true, force: true })
-  }
-})
-
-test('插件暴露 task_status / tasks 两个智能体工具', async () => {
-  const plugin = await MoBookAuthPlugin({})
-  assert.ok(plugin.tool.task_status)
-  assert.equal(plugin.tool.task_status.args.type, 'object')
-  assert.ok(plugin.tool.tasks)
-  assert.equal(plugin.tool.tasks.args.properties.actions.type, 'boolean')
-})
-
-test('cleanupArtifacts 删除会话与内容', async () => {
-  const { fetchImpl, calls } = mockFetch({
-    '/organization/getBotListV3': { code: 0, success: true, data: [{ id: 12331, token: 'btk_x' }] },
-    '/chat/delete': { code: 0, success: true, data: null },
-    '/resource/deleteContent': { code: 0, success: true, data: null },
-  })
-  const out = await cleanupArtifacts({ tk: 'pu', uid: '6810' }, { sessions: [645968], contents: [678315] }, { fetchImpl })
-  assert.equal(out.sessions, 1)
-  assert.equal(out.contents, 1)
-  assert.deepEqual(out.failed, [])
-  assert.ok(calls.some((c) => c.path === '/chat/delete'))
-  assert.equal(calls.find((c) => c.path === '/resource/deleteContent').body.id, 678315)
 })
 
 test('fetchApiKeyConfig 取账号级 key，且请求不带 deviceId', async () => {
@@ -1205,14 +973,6 @@ test('windowsClientName：DESKTOP-<MD5(用户名) 前 7 位>，每个用户唯�
   assert.equal(windowsClientName('83594'), 'DESKTOP-5E06574')
 })
 
-test('成长计划的日志与 pid 按账号分目录', () => {
-  const a = taskPaths('6810')
-  const b = taskPaths('6811')
-  assert.notEqual(a.log, b.log)
-  assert.match(a.log, /[\\/]+6810[\\/]+latest\.jsonl$/)
-  assert.match(taskPaths('').log, /[\\/]+default[\\/]+latest\.jsonl$/)
-})
-
 test('粘贴 _tk：oauth 形状 + 账号级 key + 派生设备', async () => {
   const { fetchImpl } = mockFetch({
     '/user/getUserById': { code: 0, success: true, data: { id: 6810, name: 'LGZA8759', mobile: '156****8759' } },
@@ -1272,8 +1032,8 @@ test('粘贴 Cookie：先打开墨宝登录页，再由 callback 粘回 Cookie �
     const stage = await method.authorize({})
     assert.equal(stage.method, 'code')
     assert.equal(stage.url, SIGN_IN_PAGE)
-    assert.equal(SIGN_IN_PAGE, 'https://mobook.me/growth-center')
-    assert.match(stage.instructions, /growth-center/)
+    assert.equal(SIGN_IN_PAGE, 'https://mobook.me/login')
+    assert.match(stage.instructions, /\/login/)
     assert.match(stage.instructions, /_tk/)
     assert.equal(typeof stage.callback, 'function')
     // 第二步：callback 拿到 Cookie → 真正登录
@@ -1369,32 +1129,6 @@ test('签到：领取失败且复查失败时不虚报每日额度', async () =>
   } finally { globalThis.fetch = original }
 })
 
-test('工具账号：插件账号存储优先，account 可选', async () => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'mobook-auth-'))
-  writeFileSync(
-    path.join(dir, 'plugin-auth.json'),
-    JSON.stringify({
-      mobook: { type: 'oauth', access: 'pu-new', accountId: 'RYKT4788', uid: '83594', metadata: { tk: 'pu-new', uid: '83594', name: 'RYKT4788' } },
-      'mobook#nbt1k8': { type: 'oauth', access: 'pu-old', accountId: 'LGZA8759', uid: '6810', metadata: { tk: 'pu-old', uid: '6810', name: 'LGZA8759' } },
-    }),
-  )
-  const original = globalThis.fetch
-  globalThis.fetch = async () => new Response(JSON.stringify({ code: 0, success: true, data: [] }), { status: 200, headers: { 'content-type': 'application/json' } })
-  try {
-    const plugin = await MoBookAuthPlugin({ directory: dir })
-    const first = await plugin.tool.task_status.execute({})
-    assert.equal(first.ok, true)
-    assert.equal(first.account.uid, '83594')
-    assert.equal(first.account.key, 'mobook')
-    const second = await plugin.tool.task_status.execute({ account: 'mobook#nbt1k8' })
-    assert.equal(second.account.uid, '6810')
-    const bad = await plugin.tool.task_status.execute({ account: 'other#x' })
-    assert.equal(bad.ok, false)
-  } finally {
-    globalThis.fetch = original
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
 
 test('流水截断：触顶时 truncated=true', async () => {
   const { fetchImpl } = mockFetch({
@@ -1440,49 +1174,6 @@ test('ASR：超时显式报错而非静默返回半截文本', async () => {
   } finally { globalThis.WebSocket = originalWs }
 })
 
-test('cleanupStaleScheduledTasks：只删插件专属名称的任务，不碰用户自建', async () => {
-  const { fetchImpl, calls } = mockFetch({
-    '/organization/getBotListV3': { code: 0, success: true, data: [{ id: 12331, token: 'btk_x' }] },
-    '/scheduled-task/v1/tasks/list_tasks': { code: 0, success: true, data: { items: [
-      { task_id: 't1', title: '墨宝插件选题灵感日报' },
-      { task_id: 't2', title: '图书选题灵感日报' },
-      { task_id: 't3', title: '其他任务' },
-    ] } },
-    '/scheduled-task/v1/tasks/delete_task': { code: 0, success: true, data: {} },
-  })
-  const out = await cleanupStaleScheduledTasks({ tk: 'pu', uid: '6810' }, {}, { fetchImpl })
-  assert.equal(out.deleted, 1)
-  assert.equal(out.total, 3)
-  const del = calls.filter((c) => c.path === '/scheduled-task/v1/tasks/delete_task')
-  assert.equal(del.length, 1)
-  assert.equal(del[0].body.task_id, 't1')
-  // 用户自建的同主题任务不被删
-  assert.ok(!del.some((c) => c.body.task_id === 't2'))
-})
-
-test('stopStaleRecordings：只停账本登记的会话（不再读流水反推）', async () => {
-  const { fetchImpl, calls } = mockFetch({
-    // 流水里即使有别的会话记录，也不会被停——只有账本里的才停
-    '/point/getUserPointAccount': { code: 0, success: true, data: { id: 89817, pointAmount: 100 } },
-    '/point/getUserPointFlowInfo': {
-      code: 0, success: true,
-      data: { totalCount: 2, list: [
-        { pointAmount: 5, desc: '录音时长消耗', bizId: 'recording:700609:zzz:to60', time: 1 },
-        { pointAmount: 5, desc: '录音时长消耗', bizId: 'recording:700610:yyy:to60', time: 2 },
-      ] },
-    },
-    '/media/stopRealtimeTranscription': { code: 0, success: true, data: null },
-  })
-  const out = await stopStaleRecordings({ tk: 'pu', uid: '6810' }, { sessions: [{ contentId: 700602, sessionId: 'aaa' }, { contentId: 700603, sessionId: 'bbb' }] }, { fetchImpl })
-  assert.equal(out.sessions, 2)
-  assert.equal(out.stopped, 2)
-  const stops = calls.filter((c) => c.path === '/media/stopRealtimeTranscription')
-  assert.equal(stops.length, 2)
-  assert.deepEqual(stops.map((c) => c.body.sessionId).sort(), ['aaa', 'bbb'])
-  // 流水里的 zzz/yyy 没有被碰
-  assert.ok(!stops.some((c) => c.body.sessionId === 'zzz' || c.body.sessionId === 'yyy'))
-})
-
 test('ASR：WebSocket 出错路径也 stop 服务端会话（不再漏计费）', async () => {
   const { fetchImpl, calls } = mockFetch({
     '/media/startRealtimeTranscription': { code: 0, success: true, data: { contentId: 1, sessionId: 's2', streamUrl: 'ws://asr.test/y' } },
@@ -1499,75 +1190,6 @@ test('ASR：WebSocket 出错路径也 stop 服务端会话（不再漏计费）'
   } finally { globalThis.WebSocket = originalWs }
 })
 // ---- 双线程签到 / 任务缓存 ----
-
-test('任务进度文案：全部完成或不显示，否则「任务 x/y」', () => {
-  assert.equal(taskProgressText([]), '')
-  assert.equal(taskProgressText([{ status: 'claimed', ruleType: 12 }, { status: 'claimed', ruleType: 15 }]), '')
-  assert.equal(taskProgressText([
-    { status: 'claimed', ruleType: 12 },
-    { status: 'todo', ruleType: 13 },
-    { status: 'claimable', ruleType: 19 },
-    { status: 'todo', ruleType: 22 },
-    { status: 'claimed', ruleType: 15 },
-  ]), '任务 2/5')
-  // 审校批注只能人工做，不计入进度，也不挡“今天做完了”
-  assert.equal(taskProgressText([{ status: 'claimed', ruleType: 12 }, { status: 'doing', ruleType: 20 }]), '')
-})
-
-test('dayKey 按北京时区算日期（跨 UTC 零点不串日）', () => {
-  assert.equal(dayKey(new Date('2026-11-25T16:30:00Z')), '2026-11-26')
-  assert.equal(dayKey(new Date('2026-11-25T15:00:00Z')), '2026-11-25')
-})
-
-test('done.json：当天有效，第二天自动失效', () => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'mobook-done-'))
-  const day1 = new Date('2026-11-26T03:00:00Z')
-  const day2 = new Date('2026-11-27T03:00:00Z')
-  assert.equal(readDoneAt(dir, day1), null)
-  writeDoneAt(dir, { done: 5, total: 5 }, day1)
-  assert.equal(readDoneAt(dir, day1).done, 5)
-  assert.equal(readDoneAt(dir, day2), null)
-  rmSync(dir, { recursive: true, force: true })
-})
-
-test('签到：任务线程与签到线程同时起；已完成则不起任务线程', async () => {
-  const today = beijingToday()
-  const routes = {
-    '/activity/getUserCheckinActivity': {
-      code: 0, success: true,
-      data: {
-        activity: { activityId: 36, activityName: '墨宝领墨滴·10期', startTime: '2026-11-21', endTime: '2026-11-30' },
-        checkinStat: { checkinStatus: 1, checkinDays: 3, totalPoints: 3000 },
-        activityRule: { benefit: { point: 1000, expireDay: 1 } },
-      },
-    },
-    '/activity/queryUserTaskList': { code: 0, success: true, data: [] },
-    '/activity/queryUserActiveList': { code: 0, success: true, data: [{ activeTime: today + ' 08:00:00' }] },
-  }
-  const original = globalThis.fetch
-  let started = 0
-  setTaskRunner(() => { started += 1; return true })
-  try {
-    const uid = '70001'
-    const { fetchImpl } = mockFetch(routes)
-    globalThis.fetch = fetchImpl
-    const plugin = await MoBookAuthPlugin({ magpie: { option: () => false } })
-    const getAuth = async () => ({ type: 'oauth', access: 'pu', metadata: { tk: 'pu', uid } })
-    const first = await plugin.auth.checkin(getAuth)
-    assert.equal(started, 1)
-    assert.match(first.message, /成长计划任务：后台已开始/)
-    writeDoneAt(taskPaths(uid).dir, { done: 3, total: 3 })
-    const second = await plugin.auth.checkin(getAuth)
-    assert.equal(started, 1)
-    assert.match(second.message, /今日已全部完成，跳过/)
-  } finally {
-    globalThis.fetch = original
-    setTaskRunner(() => true)
-    rmSync(taskPaths('70001').dir, { recursive: true, force: true })
-  }
-})
-
-// ---- 1.17.0 复审修复的回归用例 ----
 
 test('SSE：上游用 CRLF 分帧也能逐帧吐出来（不会整条流缓冲到结束）', async () => {
   const encoder = new TextEncoder()
@@ -1678,12 +1300,12 @@ test('ensureBot 与 listBots 认同一种 bot 列表形状（{data:[…]} 也认
   clearBotCache()
 })
 
-test('签到：另一条线程先领掉时不算失败（不把「签到请求失败」写进卡片）', async () => {
+test('签到：服务端先领掉时不算失败（不把「签到请求失败」写进卡片）', async () => {
   let activityCalls = 0
   const { fetchImpl } = mockFetch({
     '/activity/getUserCheckinActivity': () => {
       activityCalls += 1
-      // 第 1 次：还没签到；第 2 次复查：后台 runner 已经领掉了（总额 +1000）。
+      // 第 1 次：还没签到；第 2 次复查：服务端已经记成领掉了（总额 +1000）。
       return activityCalls === 1
         ? { code: 0, success: true, data: { activity: { activityId: 36 }, checkinStat: { checkinStatus: 0, checkinDays: 0, totalPoints: 0 }, activityRule: { benefit: { point: 1000 } } } }
         : { code: 0, success: true, data: { activity: { activityId: 36 }, checkinStat: { checkinStatus: 1, checkinDays: 1, totalPoints: 1000 }, activityRule: { benefit: { point: 1000 } } } }
@@ -1733,57 +1355,52 @@ test('显示全部模型：凭据缺 API Key 时先自动补取，而不是静�
   }
 })
 
-// ---- 1.17.0 修复：后台 runner 必须脱离宿主的 Job ----
+test('插件不再暴露成长计划工具（只有登录、模型、对话与签到）', async () => {
+  const plugin = await MoBookAuthPlugin({})
+  assert.equal(plugin.tool, undefined)
+})
 
-test('runner 启动器：WMI + 隐藏窗口，凭据只进独立文件、不上命令行', () => {
-  const paths = taskPaths('launcher-test')
-  mkdirSync(paths.dir, { recursive: true })
+test('活跃打卡标记：同一天只留一个标记文件，第二次调用直接跳过', async () => {
+  const today = beijingToday()
+  const { fetchImpl, calls } = mockFetch({
+    '/activity/getUserCheckinActivity': {
+      code: 0,
+      success: true,
+      data: {
+        activity: { activityId: 36, activityName: '墨宝领墨滴·10期', startTime: '2026-11-21', endTime: '2026-11-30' },
+        checkinStat: { checkinStatus: 1, checkinDays: 3, totalPoints: 3000 },
+        activityRule: { benefit: { point: 1000, expireDay: 1 } },
+      },
+    },
+    '/activity/queryUserActiveList': { code: 0, success: true, data: [{ activeTime: today + ' 08:00:00' }] },
+    '/activity/queryUserActiveStat': { code: 0, success: true, data: { userActiveStat: { activeDays: 3 } } },
+  })
+  const original = globalThis.fetch
+  globalThis.fetch = fetchImpl
   try {
-    const credPath = path.join(paths.dir, 'cred-1234.json')
-    writeFileSync(credPath, JSON.stringify({ tk: 'SECRET-TOKEN-VALUE', uid: '1' }))
-    const files = writeTaskLaunchers(paths, credPath, 1234, {
-      execPath: 'C:\\Program Files\\nodejs\\node.exe',
-      runner: 'C:\\runner\\task-runner.mjs',
-      env: { HTTPS_PROXY: 'http://127.0.0.1:7897', NO_PROXY: 'localhost,127.0.0.1', HOME: 'C:\\Users\\x' },
-    })
-    const cmd = readFileSync(files.cmdPath, 'utf8')
-    const vbs = readFileSync(files.vbsPath, 'utf8')
-    const ps1 = readFileSync(files.ps1Path, 'utf8')
-    assert.match(cmd, /^@echo off/)
-    assert.ok(cmd.includes('set "HTTPS_PROXY=http://127.0.0.1:7897"'), '代理要带过去（WMI 不继承宿主环境）')
-    assert.ok(cmd.includes('set "NO_PROXY=localhost,127.0.0.1"'))
-    assert.ok(!cmd.includes('HOME='), '只带网络相关的环境变量')
-    assert.ok(cmd.includes('"C:\\Program Files\\nodejs\\node.exe" "C:\\runner\\task-runner.mjs"'), '带空格的执行路径要加引号')
-    assert.ok(cmd.includes(credPath), '命令行只带凭据文件路径')
-    assert.ok(!cmd.includes('SECRET-TOKEN-VALUE'), '凭据不能出现在 .cmd 里')
-    assert.ok(!vbs.includes('SECRET-TOKEN-VALUE'))
-    assert.ok(!ps1.includes('SECRET-TOKEN-VALUE'))
-    assert.match(vbs, /WScript\.Shell/)
-    assert.match(vbs, /, 0, False/, '隐藏窗口')
-    assert.match(ps1, /Win32_Process/)
-    assert.match(ps1, /wscript\.exe/, 'WMI 创建的是 wscript，父进程离开宿主')
+    const plugin = await MoBookAuthPlugin({ magpie: { option: () => false } })
+    const getAuth = async () => ({ type: 'oauth', access: 'pu', metadata: { tk: 'pu', uid: '99001' } })
+    const first = await plugin.auth.checkin(getAuth)
+    assert.match(first.message, /今日已活跃/)
+    const second = await plugin.auth.checkin(getAuth)
+    assert.match(second.message, /今日已活跃，跳过打卡对话/)
+    // 标记只建一份：第二次拿不到标记，直接跳过，不再查活跃地图之前就重复建
+    const dir = path.join(TEST_STATE_ROOT, '99001')
+    const locks = readdirSync(dir).filter((name) => name.startsWith('activity-' + today) && name.endsWith('.lock'))
+    assert.equal(locks.length, 1)
+    // 没有活跃对话被发出去（今天已经活跃）
+    assert.equal(calls.some((c) => c.path === '/chat/new_session'), false)
   } finally {
-    rmSync(paths.dir, { recursive: true, force: true })
+    globalThis.fetch = original
   }
 })
 
-test('启动器清理：只删除过期的 launch-/cred- 文件', () => {
-  const paths = taskPaths('sweep-test')
-  mkdirSync(paths.dir, { recursive: true })
-  try {
-    const stale = path.join(paths.dir, 'cred-old.json')
-    const fresh = path.join(paths.dir, 'cred-new.json')
-    const log = path.join(paths.dir, 'latest.jsonl')
-    writeFileSync(stale, '{}')
-    writeFileSync(fresh, '{}')
-    writeFileSync(log, 'x')
-    const past = new Date(Date.now() - 60 * 60 * 1000)
-    utimesSync(stale, past, past)
-    sweepLauncherFiles(paths.dir)
-    assert.equal(existsSync(stale), false, '过期的凭据文件要清掉')
-    assert.equal(existsSync(fresh), true, '新鲜的不动（runner 可能还没读）')
-    assert.equal(existsSync(log), true, '日志不动')
-  } finally {
-    rmSync(paths.dir, { recursive: true, force: true })
-  }
+test('设备兜底：硬件探测失败时用持久种子，指纹稳定且按种子区分', async () => {
+  const failing = async () => { throw new Error('no hardware') }
+  const a1 = await resolveDevice({ uid: '42', detect: failing, fallbackSeed: 'seed-abc' })
+  const a2 = await resolveDevice({ uid: '42', detect: async () => ({ uuid: '', sn: '' }), fallbackSeed: 'seed-abc' })
+  assert.equal(a1.fingerprint, a2.fingerprint)
+  const b = await resolveDevice({ uid: '42', detect: failing, fallbackSeed: 'seed-other' })
+  assert.notEqual(a1.fingerprint, b.fingerprint)
+  assert.match(a1.botName, /^DESKTOP-[A-Z0-9]{7}$/)
 })
