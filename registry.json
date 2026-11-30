@@ -1,6 +1,9 @@
 {
   "version": 1,
   "plugins": [
+    { "package": "magpie-camouflage", "name": "Camouflage 伪装", "kind": "middleware", "community": true,
+      "icon": "https://raw.githubusercontent.com/zrtzrt/magpie-camouflage/main/page/icon.svg",
+      "summary": { "en": "Prompt camouflage and signature masking: appends identity instructions to outgoing requests and strips client signatures, with a page to preview and edit the injected text. Use at your own risk.", "zh": "提示词伪装与特征抹除：发往供应商的请求自动附加身份指令、客户端特征自动抹除，并提供页面预览与编辑注入文本。风险自担。" } },
     { "package": "magpie-compress-core", "name": "Compress Core", "kind": "middleware", "community": true,
       "summary": { "en": "Context compression with composable strategies, a settings page and local per-request statistics. Safe preset includes deduplication, text cleanup, tabular compaction and CCR references backed by a local original-text store; lossy strategies are opt-in.", "zh": "可组合的上下文压缩策略，带设置页和本机逐请求统计。Safe 预设包含去重、文本清理、表格压缩及依赖本地原文存储的 CCR 引用；有损策略需主动开启。" } },
     { "package": "@magpie-community/opencode-v0-auth", "name": "Vercel v0", "providers": ["v0"], "community": true,
