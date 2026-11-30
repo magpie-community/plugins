@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.9 · 2026-11-30
+
+### Fixed
+
+- With the office closed, which is most of the time, the session files are read once in five minutes instead of every 1.5 s. The host tells an open page from the moment the page reads `live.js`, which moves the file's access time, so an opened office is current within a second or so of its first load. A page you have left for another of magpie's pages stops loading and drawing until you come back, so the host goes quiet too. A disk that keeps no access times (an HFS+ drive, a noatime mount) reads every 1.5 s as before.
+
 ## 0.3.8 · 2026-11-30
 
 ### Fixed
