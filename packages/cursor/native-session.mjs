@@ -298,6 +298,34 @@ function checkpointResume() {
     return false
   }
 }
+// The estimate switch (plugins#1615, off by default; the plugin's "Estimate
+// tool steps" option), asked as a step is handed over. On, a tool step
+// Cursor sent no count for says its estimated prompt instead of 0, marked
+// magpie_estimated, which magpie leaves out of what it records (the step's
+// real count comes later, as magpie_deferred): a client that compacts by
+// prompt_tokens (OpenCode) still sees how full the context is. Off, such a
+// step says 0, as before.
+let estimateOn = () => false
+export function setEstimateSteps(on) {
+  estimateOn = typeof on === "function" ? on : () => !!on
+}
+export function estimateSteps() {
+  try {
+    return estimateOn() === true
+  } catch {
+    return false
+  }
+}
+// estimatedUsage is a tool step's usage when it says the estimate e of
+// its prompt for want of Cursor's count
+export function estimatedUsage(e, extra = {}) {
+  return {
+    prompt_tokens: e, completion_tokens: 0, total_tokens: e,
+    prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
+    ...extra,
+    magpie_estimated: { prompt_tokens: e, completion_tokens: 0 },
+  }
+}
 export function setWebSearch(dir) {
   searchDir = typeof dir === "function" ? dir : () => dir || ""
 }
@@ -1478,11 +1506,14 @@ class NativeSession {
     if (segment.closed || this.error) return
     const counted = entry && (entry.measuredInput || entry.measuredOutput)
     if (!counted) {
-      segment.finish({ stop: "tool_calls", usage: {
-        prompt_tokens: 0, completion_tokens: 0, total_tokens: 0,
-        prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
-        magpie_native: { accounting: "pending" },
-      } })
+      const e = this.stepEstimate ?? 0
+      segment.finish({ stop: "tool_calls", usage: e > 0 && estimateSteps()
+        ? estimatedUsage(e, { magpie_native: { accounting: "pending" } })
+        : {
+            prompt_tokens: 0, completion_tokens: 0, total_tokens: 0,
+            prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
+            magpie_native: { accounting: "pending" },
+          } })
       return
     }
     entry.billed = true

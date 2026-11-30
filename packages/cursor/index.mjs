@@ -28,7 +28,7 @@
 //
 // OpenCode speaks chat completions to it (@ai-sdk/openai-compatible); the
 // fetch here answers them.
-import { NATIVE_LIMITS, nativeSessions, NativeSessionError, nativeFields, nativeMcpArgs, pendingCalls, Quiet, resumeSaid, setCheckpointResume, setWebSearch, setWireTrace, StepCalls, webSearchAnswer, webSearchDir, webSearchQuery } from "./native-session.mjs"
+import { estimatedUsage, estimateSteps, NATIVE_LIMITS, nativeSessions, NativeSessionError, nativeFields, nativeMcpArgs, pendingCalls, Quiet, resumeSaid, setCheckpointResume, setEstimateSteps, setWebSearch, setWireTrace, StepCalls, webSearchAnswer, webSearchDir, webSearchQuery } from "./native-session.mjs"
 import { isDeepStrictEqual } from "node:util"
 import http2 from "node:http2"
 import { STATUS_CODES } from "node:http"
@@ -663,6 +663,12 @@ const WEB_SEARCH = "web_search_test"
 // false), every new user turn goes from the request's history, as in
 // 0.2.55.
 const CHECKPOINT_RESUME = "checkpoint_resume"
+
+// ESTIMATE_STEPS is a switch (magpie's plugin options, off by default) for
+// plugins#1615: on, a tool step Cursor sent no count for says the
+// estimate of its prompt, marked magpie_estimated so magpie records only
+// Cursor's real count, which comes later. Off, such a step says 0.
+const ESTIMATE_STEPS = "estimate_tool_steps"
 
 // allowedTools is x-cursor-agent-allowed-tools: names of ToolCall's oneof
 // fields. Only the caller's tools (MCP), and Cursor's web search
@@ -3350,6 +3356,21 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
     if (!counted && !usage.input && !usage.cacheRead && !usage.cacheWrite) usage.input = estimate
     const prompt = usage.input + usage.cacheRead + usage.cacheWrite
     const deferred = more && more.input + more.output + more.cacheRead + more.cacheWrite > 0
+    const deferredUsage = deferred
+      ? {
+          magpie_deferred: {
+            prompt_tokens: more.input + more.cacheRead + more.cacheWrite,
+            completion_tokens: more.output,
+            cached_tokens: more.cacheRead,
+            cache_write_tokens: more.cacheWrite,
+          },
+        }
+      : {}
+    // a tool step owed to a later one says 0, or under the estimate switch
+    // (plugins#1615) the estimate, marked so magpie records none of it
+    if (calls > 0 && prompt === 0 && !usage.output && estimate > 0 && estimateSteps()) {
+      return { stop: "tool_calls", usage: estimatedUsage(estimate, deferredUsage) }
+    }
     return {
       stop: calls > 0 ? "tool_calls" : "stop",
       usage: {
@@ -3358,16 +3379,7 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
         total_tokens: prompt + usage.output,
         prompt_tokens_details: { cached_tokens: usage.cacheRead, cache_write_tokens: usage.cacheWrite },
         ...(usage.reasoning ? { completion_tokens_details: { reasoning_tokens: usage.reasoning } } : {}),
-        ...(deferred
-          ? {
-              magpie_deferred: {
-                prompt_tokens: more.input + more.cacheRead + more.cacheWrite,
-                completion_tokens: more.output,
-                cached_tokens: more.cacheRead,
-                cache_write_tokens: more.cacheWrite,
-              },
-            }
-          : {}),
+        ...deferredUsage,
       },
     }
   }
@@ -3945,6 +3957,15 @@ export async function CursorAuthPlugin(input) {
       return false
     }
   })
+  // the estimate switch (plugins#1615): off unless the user turned it on
+  // (and outside magpie, which has no options)
+  setEstimateSteps(() => {
+    try {
+      return input?.magpie?.option?.(ID, ESTIMATE_STEPS) === true
+    } catch {
+      return false
+    }
+  })
   // the web-search test switch (plugins#635): the same folder, "" while off
   setWebSearch(() => {
     try {
@@ -4012,6 +4033,12 @@ export async function CursorAuthPlugin(input) {
           description:
             "A conversation's next message goes on from what Cursor kept of the turn before, so its tool results stay in Cursor's prompt cache (plugins#1402). Anything else (an edited or compacted history, an image, a changed system prompt or tools) goes from the history. Off: every message goes from the history. X-Magpie-Cursor-Continuity says whether it was used.",
           default: true,
+        },
+        {
+          key: ESTIMATE_STEPS,
+          label: "Estimate tool steps",
+          description:
+            "A tool step Cursor hasn't counted yet reports an estimate of its prompt instead of 0, so a client that compacts by prompt size (OpenCode) sees how full the context is. magpie still records only Cursor's own counts. Needs magpie v0.1.5137 or later.",
         },
       ],
       // magpie's: how much of the plan's included usage is gone (the plan

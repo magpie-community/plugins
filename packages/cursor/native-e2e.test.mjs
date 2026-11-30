@@ -596,6 +596,45 @@ test("native accounting: a step whose count never comes is handed over pending a
   expect(final.body.usage.magpie_deferred).toEqual({ prompt_tokens: 55000, completion_tokens: 800, cached_tokens: 50000, cache_write_tokens: 4990 })
 })
 
+// The "Estimate tool steps" switch (plugins#1615, off by default): the
+// pending step says its estimate, marked magpie_estimated, and the turn's
+// final defers the same real count either way.
+for (const on of [false, true]) test(`native accounting: a pending step with Estimate tool steps ${on ? "on says the estimate, marked" : "off says 0, byte for byte as before"} (plugins#1615)`, async () => {
+  NATIVE_LIMITS.usageWait = 30
+  const opts = { input: { magpie: { option: (id, key) => id === "cursor" && key === "estimate_tool_steps" && on } } }
+  const turnUsage = message(uint(1, 166000), uint(2, 2100), uint(3, 130000), uint(4, 35960), uint(5, 900))
+  const a = await agent({ ownCounts: [ownCounts[0], null, ownCounts[2]], turnUsage }), account = auth(), chat = initial()
+  const first = await a.ask(account, chat, opts)
+  // a step Cursor counted says its count, on or off
+  expect(first.body.usage).toMatchObject({ prompt_tokens: 50000, completion_tokens: 600 })
+  expect(first.body.usage.magpie_estimated).toBeUndefined()
+  const next = continueWith(chat, first.body, ["one"])
+  const second = await a.ask(account, next, opts)
+  if (!on) {
+    expect(JSON.stringify(second.body.usage)).toBe('{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"magpie_native":{"accounting":"pending"}}')
+  } else {
+    const e = second.body.usage.prompt_tokens
+    expect(e).toBeGreaterThan(0)
+    expect(JSON.stringify(second.body.usage)).toBe(`{"prompt_tokens":${e},"completion_tokens":0,"total_tokens":${e},"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"magpie_native":{"accounting":"pending"},"magpie_estimated":{"prompt_tokens":${e},"completion_tokens":0}}`)
+  }
+  const final = await a.ask(account, continueWith(next, second.body, ["two"]), opts)
+  expect(final.body.usage).toEqual({
+    prompt_tokens: 61000,
+    completion_tokens: 700,
+    total_tokens: 61700,
+    prompt_tokens_details: { cached_tokens: 55000, cache_write_tokens: 5980 },
+    completion_tokens_details: { reasoning_tokens: 400 },
+    magpie_deferred: { prompt_tokens: 55000, completion_tokens: 800, cached_tokens: 50000, cache_write_tokens: 4990 },
+  })
+})
+
+test("Estimate tool steps is declared off by default, and is off outside magpie (plugins#1615)", async () => {
+  const o = (await CursorAuthPlugin()).auth.options.find((o) => o.key === "estimate_tool_steps")
+  expect(o?.label).toBe("Estimate tool steps")
+  expect(o.default).toBeUndefined()
+  expect(await declared("estimate_tool_steps")).toBe(false)
+})
+
 test("native retention: Task parent awaiting results permits a child sharing session with different first user", async () => {
   const a = await agent({ name: "Task" }), account = auth(), parent = initial({ tools: [{ type: "function", function: { name: "Task", parameters: { type: "object" } } }] })
   const first = await a.ask(account, parent)

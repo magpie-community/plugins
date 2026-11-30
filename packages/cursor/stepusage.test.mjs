@@ -4,6 +4,7 @@
 import "./nonet.mjs" // first: no request leaves this machine
 import { afterEach, expect, test } from "bun:test"
 import { _internal } from "./index.mjs"
+import { setEstimateSteps } from "./native-session.mjs"
 
 const { pb, decode, stepUsage, usageKey, STEP_WAIT } = _internal
 
@@ -14,6 +15,7 @@ afterEach(() => {
   Object.assign(STEP_WAIT, wait)
   for (const map of [_internal.owed, _internal.flights, _internal.misses, _internal.unreadable]) map.clear()
   _internal.countMisses.n = 0
+  setEstimateSteps(false)
 })
 
 const update = (num, body) => ({ data: pb().bytes(1, pb().bytes(num, body)).done() })
@@ -354,4 +356,45 @@ test("after 3 steps in a row without their count in time, only every 10th waits 
   const s = live([[0, call], [0, listed], [5, count31("mc-1", 10, 1, 0, 0, 0)]])
   await run(s, { usageWait: 30, close: s.close, stepUsage: async () => null })
   expect(_internal.countMisses.n).toBe(0)
+})
+
+// The "Estimate tool steps" switch (plugins#1615, off by default): a step
+// owed to a later one (stepUsage false) says 0 off, byte for byte as
+// before, and the conversation's estimate on, marked magpie_estimated;
+// what it collected of an earlier step goes as magpie_deferred either way.
+test("Estimate tool steps: an owed step says 0 off and the estimate on, marked (plugins#1615)", async () => {
+  const owedUsage = async () => ({ input: 100, output: 50, cacheRead: 900, cacheWrite: 0, reasoning: 0 })
+  const deferred = `"magpie_deferred":{"prompt_tokens":1000,"completion_tokens":50,"cached_tokens":900,"cache_write_tokens":0}`
+  for (const [on, more, want] of [
+    [false, null, `{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0}}`],
+    [false, owedUsage, `{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},${deferred}}`],
+    [true, null, `{"prompt_tokens":2395,"completion_tokens":0,"total_tokens":2395,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"magpie_estimated":{"prompt_tokens":2395,"completion_tokens":0}}`],
+    [true, owedUsage, `{"prompt_tokens":2395,"completion_tokens":0,"total_tokens":2395,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},${deferred},"magpie_estimated":{"prompt_tokens":2395,"completion_tokens":0}}`],
+  ]) {
+    setEstimateSteps(on)
+    const out = await run([listed, call], { stepUsage: async () => false, ...(more ? { owedUsage: more } : {}) })
+    expect(out.at(-1).stop).toBe("tool_calls")
+    expect(JSON.stringify(out.at(-1).usage)).toBe(want)
+  }
+})
+
+test("Estimate tool steps leaves a counted step, a guessed one and a text turn as they were (plugins#1615)", async () => {
+  setEstimateSteps(true)
+  // Cursor's count
+  let out = await run([update(31, pb().str(1, "mc-1").varint(2, 950).varint(3, 12).varint(4, 900).varint(5, 40).varint(6, 5).done()), listed, call], { stepUsage: async () => null })
+  expect(out.at(-1).usage).toEqual({
+    prompt_tokens: 950,
+    completion_tokens: 12,
+    total_tokens: 962,
+    prompt_tokens_details: { cached_tokens: 900, cache_write_tokens: 40 },
+    completion_tokens_details: { reasoning_tokens: 5 },
+  })
+  // no event in time: the guess as before, which magpie records
+  out = await run([listed, call], { stepUsage: async () => null })
+  expect(out.at(-1).usage.prompt_tokens).toBe(2395)
+  expect(out.at(-1).usage.magpie_estimated).toBeUndefined()
+  // a text turn
+  out = await run([update(1, pb().str(1, "READY").done()), update(14, pb().varint(1, 10).varint(2, 1).done())], { stepUsage: async () => false })
+  expect(out.at(-1).stop).toBe("stop")
+  expect(out.at(-1).usage.magpie_estimated).toBeUndefined()
 })

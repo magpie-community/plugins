@@ -192,7 +192,8 @@ the old native exec again.
 A native tool handoff reports its model call's own count
 (`ModelCallCompletedUpdate`, which Cursor sends just after the step's tool
 count; the calls wait up to `usageWait`, 1 s, for it, plugins#1615). Without
-one it reports zero usage with `magpie_native.accounting=pending`, and a Run
+one it reports zero usage with `magpie_native.accounting=pending` (or an
+estimate under **Estimate tool steps**, below), and a Run
 that sent no count in that wait, and none before, isn't waited on again. The
 final native answer bills the turn's totals, less what handoffs billed. Its own `prompt_tokens` and
 `completion_tokens` are its last model call's count (`ModelCallCompletedUpdate`,
@@ -482,6 +483,18 @@ went on from a checkpoint, and `checkpoint=<why>` says why one didn't:
 `none`, `history`, `changed`, `model`, `expired`, `taken`, `refused`, or
 `unkept-<why>` when the turn before wasn't kept (`unkept-blob`: Cursor
 didn't send every blob its checkpoint names).
+
+### Estimate tool steps (#1615)
+
+**Estimate tool steps** under **Plugin options** is off by default. On, a
+tool step Cursor hasn't counted yet (`magpie_native.accounting=pending`, or a
+stateless step owed to a later one) reports the plugin's estimate of its
+prompt as `prompt_tokens` instead of 0, so a client that compacts by prompt
+size (OpenCode) sees how full its context is. The step also carries
+`usage.magpie_estimated`, and magpie (v0.1.5137 or later) records none of
+it: Cursor's real count still comes later, as `magpie_deferred`. Off, the
+step's usage is byte for byte as before. Loaded straight into OpenCode,
+without magpie, there are no plugin options, so it stays off.
 
 ## Not included
 
