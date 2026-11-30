@@ -8767,7 +8767,8 @@ function renderInitialPrompt(body, callerWorkDir, instructionsInSession, reserve
         for (let idx = (tail.length ? tail[0] : entries.length) - 1; idx > 0 && pinned < PINNED_USER_TASKS_MAX; idx--) {
           if (keep.includes(idx) || tail.includes(idx) || !isUserTask(history[idx])) continue
           const saved = entries[idx]
-          const base = steerEntryFor(idx) ?? saved
+          const steer = steerEntryFor(idx)
+          const base = steer ?? saved
           // the first (newest) pin may take what the reserve has left; older ones are clipped
           const limit = pinned ? PINNED_USER_TASK_CLIP_BYTES : Math.max(PINNED_USER_TASK_CLIP_BYTES, pinReserve - pinnedBytes)
           entries[idx] = base.bytes > limit ? clipHistoryEntry(base, limit) : base
@@ -8776,28 +8777,44 @@ function renderInitialPrompt(body, callerWorkDir, instructionsInSession, reserve
             keep = nextKeep
             pinned++
             pinnedBytes += entries[idx].bytes
+            if (steer) swappedSteers.set(idx, saved)
           } else {
             entries[idx] = saved
           }
         }
       }
-      // If a pinned mixed tool_result+steer entry sits right against the kept
-      // tail with no gap and its full entry still fits, restore the tool_result.
+      // If a pinned mixed tool_result+steer entry (from either the tool-loop
+      // run or pinReserve) sits right against the kept tail with no gap and its
+      // full entry still fits, restore the tool_result.
       for (const [idx, full] of swappedSteers) {
         if (idx !== entries.length - 1 && (!tail.length || idx !== tail[0] - 1)) continue
         const steerOnly = entries[idx]
         entries[idx] = full
-        if (!combinedFits(keep)) entries[idx] = steerOnly
+        if (combinedFits(keep)) swappedSteers.delete(idx)
+        else entries[idx] = steerOnly
       }
       // Mid tool loop the tail stops at the task that opened the loop, so the
       // turns before it got only their user tasks: a 500 KB history kept 10 KB,
       // and the model, with nothing of what it had just read or done, read
       // and checked it all again (plugins#1401). They get the room left over,
       // newest first. Unused stateReserve is reclaimed the same way.
+      // Any steer-only entry encountered during backfill tries to restore its
+      // full tool_result first so steer-only stays a fallback for tight budgets
+      // rather than dropping a newer result while backfilling older ones.
       const fillStart = inToolLoop
-        ? floor - 1
+        ? floor
         : (stateReserve > 0 ? (tail.length ? tail[0] : entries.length) - 1 : 0)
       for (let idx = fillStart; idx > 0; idx--) {
+        if (swappedSteers.has(idx)) {
+          const steerOnly = entries[idx]
+          entries[idx] = swappedSteers.get(idx)
+          if (combinedFits(keep)) {
+            swappedSteers.delete(idx)
+            continue
+          }
+          entries[idx] = steerOnly
+          break
+        }
         if (keep.includes(idx) || tail.includes(idx)) continue
         const nextKeep = [...keep, idx].sort((x, y) => x - y)
         if (!combinedFits(nextKeep)) break

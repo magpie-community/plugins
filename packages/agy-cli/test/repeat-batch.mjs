@@ -1076,14 +1076,59 @@ test("A16: mid tool loop keeps a queued user steer carried beside a tool_result"
       const prompt = prompts(kit).at(-1)
       assert.ok(bytes(prompt) <= 112 * 1024, `${label}: initial prompt is ${bytes(prompt)} bytes`)
       assert.ok(prompt.includes("Human: LOOP OPENER: refactor group router"), `${label}: loop opener is kept`)
-      assert.ok(prompt.includes("Human: MID LOOP STEER: keep backward-compatible exports"), `${label}: queued steer beside tool_result is kept`)
+      assert.ok(prompt.includes("MID LOOP STEER: keep backward-compatible exports"), `${label}: queued steer beside tool_result is kept`)
       assert.ok(prompt.indexOf("LOOP OPENER") < prompt.indexOf("MID LOOP STEER"), `${label}: steer stays after opener`)
-      assert.ok(!prompt.includes("This is how Claude Code surfaces"), `${label}: queued prompt wrapper is unwrapped`)
-      assert.ok(!prompt.includes("qsa-3 head"), `${label}: oversized tool_result beside the steer is still omitted`)
+      assert.ok(prompt.includes("qsa-3 head") && prompt.includes("qsa-3 tail"), `${label}: steer row's tool_result is restored before older backfill`)
+      assert.ok(!prompt.includes("qsa-1 tail"), `${label}: older qsa-1 gives way so newer qsa-3 is kept`)
       assert.ok(prompt.includes("qsb-13 tail"), `${label}: newest tail steps stay intact`)
       assert.ok(prompt.includes("LAST RESULT"), `${label}: current turn result is kept`)
     })
   }
+})
+
+test("A16: mid tool loop falls back to steer-only when the steer row's tool_result does not fit remaining room", async () => {
+  await withSinglePromptKit({}, async (kit) => {
+    scriptedAgent(kit)
+    const big = (label) => `${label} head ` + "tool output line with some words. ".repeat(560) + ` ${label} tail`
+    const medium = (label) => `${label} head ` + "tail filler line with words. ".repeat(100) + ` ${label} tail`
+    // Long steer (> NUDGE_MAX_BYTES = 280) leaves pinReserve = 0, and ~3 KiB
+    // tail steps fill within ~3 KiB of the 112 KiB budget so qso-3's ~8 KiB
+    // clipped tool_result cannot fit in the leftover room.
+    const longSteer = ("MID LOOP STEER: keep backward-compatible exports across every caller, preserve existing error shapes and status codes, do not rename public symbols in the router package, and make sure every downstream consumer keeps working without any breaking contract change " + "details ".repeat(15)).trim()
+    const messages = [
+      { role: "user", content: "ANCHOR opening request" },
+      { role: "assistant", content: "ANCHOR reply" },
+      { role: "user", content: "LOOP OPENER: refactor group router" },
+    ]
+    for (let index = 0; index < 4; index++) {
+      messages.push({ role: "assistant", content: [{ type: "tool_use", id: `toolu_qso_${index}`, name: "Read", input: { path: `/repo/o${index}.txt` } }] })
+      const content = [{ type: "tool_result", tool_use_id: `toolu_qso_${index}`, content: big(`qso-${index}`) }]
+      if (index === 3) {
+        content.push({
+          type: "text",
+          text: `The user sent a new message while you were working:\n${longSteer}\n\nThis is how Claude Code surfaces messages the user sends mid-turn — within the running turn, often alongside the next tool result, rather than as a separate conversation turn. Address the message above as you continue this turn.`,
+        })
+      }
+      messages.push({ role: "user", content })
+    }
+    for (let index = 0; index < 42; index++) {
+      messages.push({ role: "assistant", content: [{ type: "tool_use", id: `toolu_qsob_${index}`, name: "Read", input: { path: `/repo/ob${index}.txt` } }] })
+      messages.push({ role: "user", content: [{ type: "tool_result", tool_use_id: `toolu_qsob_${index}`, content: medium(`qsob-${index}`) }] })
+    }
+    messages.push({ role: "assistant", content: [{ type: "tool_use", id: "toolu_qso_last", name: "Read", input: { path: "/repo/last.txt" } }] })
+    messages.push({ role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_qso_last", content: "LAST RESULT" }] })
+    const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: "queued-steer-overflow" }, messages })))
+    assert.equal(parsed.stopReason, "end_turn")
+    const prompt = prompts(kit).at(-1)
+    assert.ok(bytes(prompt) <= 112 * 1024, `initial prompt is ${bytes(prompt)} bytes`)
+    assert.ok(prompt.includes("Human: LOOP OPENER: refactor group router"), "loop opener is kept")
+    assert.ok(prompt.includes(`Human: ${longSteer}`), "falls back to unwrapped steer-only when full tool_result does not fit")
+    assert.ok(!prompt.includes("This is how Claude Code surfaces"), "queued prompt wrapper is unwrapped in steer-only fallback")
+    assert.ok(!prompt.includes("qso-3 head"), "unfitting tool_result beside the steer is omitted")
+    assert.ok(!prompt.includes("/repo/o3.txt") && !prompt.includes("qso-2 tail"), "older steps are not backfilled behind an unfitting newer steer result")
+    assert.ok(prompt.includes("qsob-41 tail"), "newest tail steps stay intact")
+    assert.ok(prompt.includes("LAST RESULT"), "current turn result is kept")
+  })
 })
 
 test("A16: a recent queued steer beside a tool_result keeps its tool_result and backfills recent steps before it", async () => {
@@ -1150,6 +1195,7 @@ test("A16: under a tight budget, a queued steer beside an oversized tool_result 
     assert.ok(bytes(prompt) <= 8 * 1024, `initial prompt is ${bytes(prompt)} bytes`)
     assert.ok(prompt.includes("Human: LOOP OPENER: refactor group router"), "loop opener is kept")
     assert.ok(prompt.includes("Human: MID LOOP STEER: keep backward-compatible exports"), "queued steer beats opening reminder")
+    assert.ok(!prompt.includes("This is how Claude Code surfaces"), "queued prompt wrapper is unwrapped in tight-budget fallback")
     assert.ok(!prompt.includes(bigReminder), "oversized opening reminder gave way to fit the steer")
     assert.ok(!prompt.includes("z".repeat(200)), "oversized tool_result beside the steer was dropped to fit the tight budget")
     assert.ok(prompt.includes("LAST RESULT"))
@@ -1188,6 +1234,46 @@ test("A16: a trimmed replay after a short follow-up pins an earlier queued steer
     assert.ok(bytes(prompt) <= 112 * 1024, `initial prompt is ${bytes(prompt)} bytes`)
     assert.ok(prompt.includes("Human: QUEUED TASK: preserve exact error codes on retry"), "earlier queued steer is pinned for short follow-up")
     assert.ok(!prompt.includes("qpa-3 head"), "oversized tool_result beside the pinned steer is not dragged in")
+    assert.ok(prompt.includes("继续"))
+  })
+})
+
+test("A16: a pinReserve-pinned queued steer contiguous with the kept tail restores its tool_result when it fits", async () => {
+  await withSinglePromptKit({}, async (kit) => {
+    scriptedAgent(kit)
+    const big = (label) => `${label} head ` + "tool output line with some words. ".repeat(560) + ` ${label} tail`
+    const messages = [
+      { role: "user", content: "ANCHOR opening request" },
+      { role: "assistant", content: "ANCHOR reply" },
+      { role: "user", content: "TURN 2 OPENER: inspect routing table" },
+    ]
+    for (let index = 0; index < 8; index++) {
+      messages.push({ role: "assistant", content: [{ type: "tool_use", id: `toolu_qca_${index}`, name: "Read", input: { path: `/repo/ca${index}.txt` } }] })
+      const content = [{ type: "tool_result", tool_use_id: `toolu_qca_${index}`, content: big(`qca-${index}`) }]
+      if (index === 7) {
+        content.push({
+          type: "text",
+          text: "The user sent a new message while you were working:\nCONTIGUOUS PIN STEER: keep exact status codes\n\nThis is how Claude Code surfaces messages the user sends mid-turn — within the running turn, often alongside the next tool result, rather than as a separate conversation turn. Address the message above as you continue this turn.",
+        })
+      }
+      messages.push({ role: "user", content })
+    }
+    // 11 clipped tail steps (~93 KiB) fit in room - pinReserve (~94 KiB) so
+    // tail[0] lands right after qca-7; pinReserve pins qca-7 as steer-only
+    // and the contiguous-tail restore loop restores its full tool_result.
+    for (let index = 0; index < 11; index++) {
+      messages.push({ role: "assistant", content: [{ type: "tool_use", id: `toolu_qcb_${index}`, name: "Read", input: { path: `/repo/cb${index}.txt` } }] })
+      messages.push({ role: "user", content: [{ type: "tool_result", tool_use_id: `toolu_qcb_${index}`, content: big(`qcb-${index}`) }] })
+    }
+    messages.push({ role: "assistant", content: "Paused after checking the routing table." })
+    messages.push({ role: "user", content: "继续" })
+    const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: "queued-nudge-contiguous" }, messages })))
+    assert.equal(parsed.stopReason, "end_turn")
+    const prompt = prompts(kit).at(-1)
+    assert.ok(bytes(prompt) <= 112 * 1024, `initial prompt is ${bytes(prompt)} bytes`)
+    assert.ok(prompt.includes("CONTIGUOUS PIN STEER: keep exact status codes"), "contiguous pinReserve steer is kept")
+    assert.ok(prompt.includes("qca-7 head") && prompt.includes("qca-7 tail"), "contiguous tool_result beside pinReserve steer is restored")
+    assert.ok(prompt.includes("qcb-0 head"), "tail starts right after the pinned steer with no gap")
     assert.ok(prompt.includes("继续"))
   })
 })
