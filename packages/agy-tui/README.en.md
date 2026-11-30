@@ -20,7 +20,7 @@ agy runs on its default agent, never a custom one (`--agent`), which agy 1.5.17 
 - Images (PNG, JPEG, GIF, WebP, BMP, TIFF, SVG; up to 10 MB each) and videos (MP4, MOV, WebM, AVI; up to 50 MB each), sent inline as a data: URL, go to agy as attachments, the way a file dragged into its prompt does: what agy 1.5.19's prompt attaches, at its own size limits. Images work with Gemini and Claude models, videos with Gemini models. Each file is written to the turn's folder and deleted with it.
 - Anything else agy's prompt doesn't attach, so it is refused (400) with what it was, never dropped: a PDF, audio, a text or code file, a HEIC, a link to a file instead of the file itself, and a video for a Claude model.
 - Each request is a new agy conversation; the conversation before it is pasted with it as text.
-- The answer comes whole when the turn ends (a streamed request gets keep-alives first, then the answer).
+- A streamed request gets the answer as the model writes it: agy commits each piece of the reply to its own conversation store (`conversations/<id>.db`), and the plugin reads what is new, read-only. When the store can't be read, the answer comes whole when the turn ends.
 - It needs magpie v0.1.5027 or newer (with `tui-helper`). Not yet tried on Windows.
 
 ## Options (environment)

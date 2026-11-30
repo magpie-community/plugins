@@ -5,12 +5,17 @@
 // paste of image and video paths as agy 1.5.19 does (FAKE_TUI_NO_MEDIA: takes it for
 // text), and answers a typed message in agy's transcript the way agy 1.5
 // writes it, recording the message and what was attached
-// (FAKE_TUI_RECORD.turn).
+// (FAKE_TUI_RECORD.turn). With FAKE_TUI_STREAM (the answer's pieces, a JSON
+// array), it commits the reply to the conversation's store piece by piece
+// as agy 1.5.20 does, status 8 while it comes and 3 once whole, before the
+// transcript has it.
 import { spawnSync } from "node:child_process"
+import { createRequire } from "node:module"
 import fs from "node:fs"
 import path from "node:path"
 import readline from "node:readline"
 
+const require = createRequire(import.meta.url)
 const READY = "? for shortcuts"
 const BUSY = "esc to cancel"
 const out = (o) => process.stdout.write(JSON.stringify(o) + "\n")
@@ -51,6 +56,17 @@ function hookDecision(dir) {
   return decisions
 }
 
+// a PLANNER_RESPONSE step's payload as agy writes it: 1 step type, 4
+// status, 20.1 the reply's text
+function varint(n) {
+  const out = []
+  while (n > 127) { out.push((n & 127) | 128); n = Math.floor(n / 128) }
+  out.push(n)
+  return out
+}
+const field = (f, bytes) => [...varint(f * 8 + 2), ...varint(bytes.length), ...bytes]
+const payload = (status, text) => Uint8Array.from([...varint(8), ...varint(15), ...varint(32), ...varint(status), ...field(20, field(1, [...new TextEncoder().encode(text)]))])
+
 const rl = readline.createInterface({ input: process.stdin })
 rl.on("line", (line) => {
   let m
@@ -86,13 +102,35 @@ rl.on("line", (line) => {
     const prompt = typed.replace(/^\x1b\[200~/, "").replace(/\x1b\[201~$/, "")
     fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.turn`, JSON.stringify({ prompt, media }))
     out({ screen: `> ${prompt}\n  ${BUSY}` })
-    const logs = path.join(process.env.HOME, ".gemini", "antigravity-cli", "brain", "fake-conversation", ".system_generated", "logs")
+    const ac = path.join(process.env.HOME, ".gemini", "antigravity-cli")
+    const logs = path.join(ac, "brain", "fake-conversation", ".system_generated", "logs")
     fs.mkdirSync(logs, { recursive: true })
-    fs.writeFileSync(path.join(logs, "transcript_full.jsonl"), [
-      { type: "USER_INPUT", content: `<USER_REQUEST>\n${prompt}\n</USER_REQUEST>${media.length ? `\n<ADDITIONAL_METADATA>\nThe user has uploaded ${media.length} image(s)\n</ADDITIONAL_METADATA>` : ""}` },
-      { type: "PLANNER_RESPONSE", content: "the fake's answer" },
-    ].map((r) => JSON.stringify(r)).join("\n") + "\n")
-    setTimeout(() => out({ screen: `> ${prompt}\nthe fake's answer\n  ${READY}` }), 300)
+    const asked = { type: "USER_INPUT", content: `<USER_REQUEST>\n${prompt}\n</USER_REQUEST>${media.length ? `\n<ADDITIONAL_METADATA>\nThe user has uploaded ${media.length} image(s)\n</ADDITIONAL_METADATA>` : ""}` }
+    const pieces = process.env.FAKE_TUI_STREAM ? JSON.parse(process.env.FAKE_TUI_STREAM) : null
+    const answer = pieces ? pieces.join("") : "the fake's answer"
+    const finish = () => {
+      fs.writeFileSync(path.join(logs, "transcript_full.jsonl"), [asked, { type: "PLANNER_RESPONSE", content: answer }].map((r) => JSON.stringify(r)).join("\n") + "\n")
+      setTimeout(() => out({ screen: `> ${prompt}\n${answer}\n  ${READY}` }), 300)
+    }
+    if (!pieces) return finish()
+    fs.writeFileSync(path.join(logs, "transcript_full.jsonl"), JSON.stringify(asked) + "\n")
+    const { Database } = require("bun:sqlite")
+    fs.mkdirSync(path.join(ac, "conversations"), { recursive: true })
+    const db = new Database(path.join(ac, "conversations", "fake-conversation.db"))
+    db.run("PRAGMA journal_mode = WAL")
+    db.run("CREATE TABLE IF NOT EXISTS steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_payload blob)")
+    db.run("INSERT INTO steps VALUES (0, 14, 3, ?)", [Uint8Array.from([8, 14])])
+    let i = 0
+    const next = () => {
+      i++
+      const text = pieces.slice(0, i).join("")
+      db.run("INSERT OR REPLACE INTO steps VALUES (1, 15, ?, ?)", [i < pieces.length ? 8 : 3, payload(i < pieces.length ? 8 : 3, text)])
+      out({ screen: `> ${prompt}\n${text}\n  ${BUSY}` })
+      if (i < pieces.length) return setTimeout(next, Number(process.env.FAKE_TUI_STREAM_MS || 300))
+      db.close()
+      finish()
+    }
+    setTimeout(next, 100)
   } else if (m.stop) {
     out({ exit: { code: 0 } })
     process.exit(0)

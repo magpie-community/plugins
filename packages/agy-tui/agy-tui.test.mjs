@@ -1,8 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { Database } from "bun:sqlite"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { agyEnv, answerOf, attached, handle, homeOfAuth, modelEntry, parseModels, pastedPaths, promptOf, screenTail, tokenFile, turnOf, writeMedia } from "./index.mjs"
+import { agyEnv, answerOf, attached, handle, homeOfAuth, modelEntry, parseModels, pastedPaths, promptOf, screenTail, settleHome, tokenFile, turnOf, writeMedia } from "./index.mjs"
+import { liveText, replyOf } from "./live.mjs"
 
 // a 1x1 PNG, and the same as a data: URL
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC", "base64")
@@ -161,6 +163,24 @@ test("an account's home is never a path out of its folder", () => {
   expect(homeOfAuth({ key: "agy-tui:abcdef0123456789" })).toEndWith(path.join("magpie-agy-tui", "accounts", "abcdef0123456789"))
 })
 
+test("agy's first-run screens are marked passed, over the file `agy models` writes with none passed", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-settle-"))
+  const file = path.join(home, ".gemini", "antigravity-cli", "cache", "onboarding.json")
+  try {
+    settleHome(home)
+    expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual({ consumerOnboardingComplete: true, onboardingComplete: true })
+    // what agy 1.5.20's `agy models` writes into a home that has none
+    fs.writeFileSync(file, JSON.stringify({ consumerOnboardingComplete: false, enterpriseOnboardingComplete: false, onboardingComplete: false }, null, 2))
+    settleHome(home)
+    expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual({ consumerOnboardingComplete: true, enterpriseOnboardingComplete: false, onboardingComplete: true })
+    fs.writeFileSync(file, "{half")
+    settleHome(home)
+    expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual({ consumerOnboardingComplete: true, onboardingComplete: true })
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test("an error shows agy's warning, not its whole screen", () => {
   const screen = "  logo\n────\n> hi\n⚠ agent executor error: quota\nError ID: 1\n────────\n>\n────\n  ? for shortcuts"
   expect(screenTail(screen)).toBe("⚠ agent executor error: quota\nError ID: 1")
@@ -187,6 +207,43 @@ describe("answerOf", () => {
   })
   test("nothing before the turn is taken for it", () => {
     expect(answerOf(brain, new Set(["old", "ours"]), "the question")).toBeNull()
+  })
+})
+
+// agy's conversation store (live.mjs): a PLANNER_RESPONSE step's payload
+// as agy 1.5.20 writes it, 1 step type, 4 status, 20.1 the text
+describe("the reply read from agy's conversation store", () => {
+  const varint = (n) => { const out = []; while (n > 127) { out.push((n & 127) | 128); n = Math.floor(n / 128) } out.push(n); return out }
+  const field = (f, bytes) => [...varint(f * 8 + 2), ...varint(bytes.length), ...bytes]
+  const payload = (status, text, extra = []) => Uint8Array.from([8, 15, 32, status, ...extra, ...field(20, [...field(1, [...new TextEncoder().encode(text)]), ...field(8, [...new TextEncoder().encode(text)])])])
+
+  test("a step's text is its field 20.1, as the model wrote it; none yet is empty; garbage is null", () => {
+    expect(replyOf(payload(8, "**half** of"))).toBe("**half** of")
+    expect(replyOf(payload(3, "中文 ✓", field(5, [1, 2, 3])))).toBe("中文 ✓")
+    expect(replyOf(Uint8Array.from([8, 15, 32, 8]))).toBe("")
+    expect(replyOf(Uint8Array.from([0xff, 0xff]))).toBeNull()
+    expect(replyOf(null)).toBeNull()
+  })
+
+  test("liveText joins the conversation's replies in order and skips other steps; no store is null", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-live-"))
+    try {
+      expect(liveText(home, "conv")).toBeNull()
+      expect(liveText(home, "../escape")).toBeNull()
+      const dir = path.join(home, ".gemini", "antigravity-cli", "conversations")
+      fs.mkdirSync(dir, { recursive: true })
+      const db = new Database(path.join(dir, "conv.db"))
+      db.run("PRAGMA journal_mode = WAL")
+      db.run("CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, status integer, step_payload blob)")
+      db.run("INSERT INTO steps VALUES (0, 14, 3, ?)", [Uint8Array.from([8, 14])])
+      db.run("INSERT INTO steps VALUES (2, 15, 8, ?)", [payload(8, "second, coming")])
+      db.run("INSERT INTO steps VALUES (1, 15, 3, ?)", [payload(3, "first")])
+      // read while agy still has it open, its pages in the WAL
+      expect(liveText(home, "conv")).toBe("first\n\nsecond, coming")
+      db.close()
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
   })
 })
 
@@ -256,6 +313,68 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     expect(r.hook).toHaveLength(1)
     expect(r.hook[0].decision).toBe("deny")
     expect(r.hook[0].reason).toMatch(/^run_command is turned off in this session/)
+  }, 30_000)
+
+  // what a stream's client gets: each content delta, and when it came
+  const readStream = async (res) => {
+    const reader = res.body.getReader()
+    const dec = new TextDecoder()
+    const deltas = []
+    const events = []
+    let buf = ""
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buf += dec.decode(value, { stream: true })
+      let at
+      while ((at = buf.indexOf("\n\n")) >= 0) {
+        const line = buf.slice(0, at)
+        buf = buf.slice(at + 2)
+        if (!line.startsWith("data: ")) continue
+        events.push(line.slice(6))
+        if (line === "data: [DONE]") continue
+        const content = JSON.parse(line.slice(6)).choices?.[0]?.delta?.content
+        if (content) deltas.push({ content, at: Date.now() })
+      }
+    }
+    return { deltas, events }
+  }
+
+  test("streamed, the reply comes piece by piece as agy commits it to its store, before the transcript has it", async () => {
+    set("AGY_PATH", current)
+    set("FAKE_TUI_STREAM", JSON.stringify(["# Title\n\n", "Some **bold** ", "words, and", "\n\n| a | b |\n|---|---|\n| 1 | 2 |"]))
+    set("FAKE_TUI_STREAM_MS", "400")
+    try {
+      const res = await handle(home, "agy-tui://local/chat/completions", {
+        method: "POST",
+        body: JSON.stringify({ model: "gemini-3.1-pro-low", stream: true, messages: [{ role: "user", content: "stream it" }] }),
+      })
+      expect(res.status).toBe(200)
+      const { deltas, events } = await readStream(res)
+      // the model's own markdown, whole, not agy's drawing of it
+      expect(deltas.map((d) => d.content).join("")).toBe("# Title\n\nSome **bold** words, and\n\n| a | b |\n|---|---|\n| 1 | 2 |")
+      // as it came: several deltas, the first well before the last
+      expect(deltas.length).toBeGreaterThanOrEqual(3)
+      expect(deltas.at(-1).at - deltas[0].at).toBeGreaterThanOrEqual(600)
+      expect(JSON.parse(events.at(-2)).choices[0].finish_reason).toBe("stop")
+      expect(events.at(-1)).toBe("[DONE]")
+      // the conversation goes with the turn
+      expect(fs.readdirSync(path.join(home, ".gemini", "antigravity-cli", "conversations")).filter((f) => f.startsWith("fake-conversation"))).toEqual([])
+    } finally {
+      delete process.env.FAKE_TUI_STREAM
+      delete process.env.FAKE_TUI_STREAM_MS
+    }
+  }, 30_000)
+
+  test("streamed with nothing in agy's store, the transcript's answer comes whole at the end", async () => {
+    set("AGY_PATH", current)
+    const res = await handle(home, "agy-tui://local/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model: "gemini-3.1-pro-low", stream: true, messages: [{ role: "user", content: "no store" }] }),
+    })
+    expect(res.status).toBe(200)
+    const { deltas } = await readStream(res)
+    expect(deltas.map((d) => d.content)).toEqual(["the fake's answer"])
   }, 30_000)
 
   const askImage = (content) => handle(home, "agy-tui://local/chat/completions", {
@@ -336,6 +455,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
 // key against a fake Gemini on loopback. Every other host goes to a proxy
 // that isn't there, so nothing reaches the network and no account is used.
 const agy = process.env.AGY_TUI_TEST_AGY
+const SLOW = ["# Heading\n\n", "Some **bold** ", "words, then ", "a table:\n\n", "| a | b |\n|---|---|\n| 1 | 2 |"]
 describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-state-"))
   const id = "abcdef0123456789"
@@ -362,6 +482,24 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
         }
         said.push(last)
         const saw = seen.some((d) => d.mimeType === "image/png" && d.data === PNG.toString("base64"))
+        // a reply in pieces, half a second apart, as Gemini streams one
+        if (last.includes("stream it slowly")) {
+          const enc = new TextEncoder()
+          return new Response(new ReadableStream({
+            async start(c) {
+              for (let i = 0; i < SLOW.length; i++) {
+                await Bun.sleep(500)
+                const end = i === SLOW.length - 1
+                const chunk = {
+                  candidates: [{ content: { role: "model", parts: [{ text: SLOW[i] }] }, ...(end ? { finishReason: "STOP" } : {}), index: 0 }],
+                  ...(end ? { usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 30, totalTokenCount: 40 } } : {}),
+                }
+                c.enqueue(enc.encode(`data: ${JSON.stringify(chunk)}\r\n\r\n`))
+              }
+              c.close()
+            },
+          }), { headers: { "Content-Type": "text/event-stream" } })
+        }
         const reply = last.includes("describe the picture") ? (saw ? "a one-pixel picture" : "no picture came") : last.includes("hello agy-tui") ? "pong from the fake" : last.includes("say nothing") ? null : "a title"
         if (reply === null) return new Response(JSON.stringify({ error: { code: 400, message: "the fake refused", status: "INVALID_ARGUMENT" } }), { status: 400, headers: { "Content-Type": "application/json" } })
         const chunk = {
@@ -447,6 +585,46 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     const content = text.split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6))).map((o) => o.choices?.[0]?.delta?.content ?? "").join("")
     expect(content).toBe("pong from the fake")
     expect(text.trim().endsWith("data: [DONE]")).toBe(true)
+  }, 180_000)
+
+  test("streamed, the model's own markdown comes piece by piece while agy is still writing it", async () => {
+    const res = await ask("stream it slowly", true)
+    expect(res.status).toBe(200)
+    const reader = res.body.getReader()
+    const dec = new TextDecoder()
+    const deltas = []
+    let buf = ""
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buf += dec.decode(value, { stream: true })
+      let at
+      while ((at = buf.indexOf("\n\n")) >= 0) {
+        const line = buf.slice(0, at)
+        buf = buf.slice(at + 2)
+        if (!line.startsWith("data: {")) continue
+        const content = JSON.parse(line.slice(6)).choices?.[0]?.delta?.content
+        if (content) deltas.push({ content, at: Date.now() })
+      }
+    }
+    expect(deltas.map((d) => d.content).join("")).toBe(SLOW.join(""))
+    expect(deltas.length).toBeGreaterThanOrEqual(3)
+    // the pieces came 2s apart end to end; at least half of that shows
+    expect(deltas.at(-1).at - deltas[0].at).toBeGreaterThanOrEqual(1_000)
+    expect(fs.existsSync(brain) ? fs.readdirSync(brain) : []).toEqual([])
+    const convs = path.join(home, ".gemini", "antigravity-cli", "conversations")
+    expect(fs.existsSync(convs) ? fs.readdirSync(convs) : []).toEqual([])
+  }, 180_000)
+
+  test("agy's first-run screens, marked not passed by `agy models`, don't hold the turn", async () => {
+    // what `agy models` leaves in a home that has signed in (the 504 "no
+    // prompt in 90s" a user met on 0.1.3)
+    const file = path.join(home, ".gemini", "antigravity-cli", "cache", "onboarding.json")
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, JSON.stringify({ consumerOnboardingComplete: false, enterpriseOnboardingComplete: false, onboardingComplete: false }))
+    const res = await ask("hello agy-tui, after agy models", false)
+    expect(res.status).toBe(200)
+    expect((await res.json()).choices[0].message.content).toBe("pong from the fake")
   }, 180_000)
 
   test("a turn agy answers with nothing is an error with what agy drew", async () => {

@@ -6,6 +6,7 @@ import path from "node:path"
 import { startLogin } from "./login.mjs"
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { agyTooOld, MIN_AGY_VERSION } from "./agy-version.mjs"
+import { liveText } from "./live.mjs"
 
 // agy-tui: Antigravity's models through agy's own interactive mode. Each
 // request starts the real `agy` TUI in a terminal magpie gives it (`magpie
@@ -50,6 +51,8 @@ const PASTE_SETTLE_MS = 300
 // how long agy may sit at its prompt after a turn before the transcript has
 // its answer
 const IDLE_MS = 5_000
+// how often a running turn's reply is read from agy's store (live.mjs)
+const LIVE_POLL_MS = 100
 
 function attachTimeout() {
   const n = Number(process.env.AGY_TUI_ATTACH_TIMEOUT_MS)
@@ -100,12 +103,22 @@ export function agyEnv(home, parent = process.env, platform = process.platform) 
 }
 
 // agy's first-run screens are the account home's own business: they were
-// passed once its sign-in took. Written only where nothing is.
-function settleHome(home) {
+// passed once its sign-in took. `agy models`, run to list the models before
+// any turn, writes the file with every step not done, so a file that is
+// there is brought up too; its other keys are kept.
+export function settleHome(home) {
   const file = path.join(home, ".gemini", "antigravity-cli", "cache", "onboarding.json")
-  if (fs.existsSync(file)) return
+  let state = {}
+  try {
+    const read = JSON.parse(fs.readFileSync(file, "utf8"))
+    if (read && typeof read === "object" && !Array.isArray(read)) state = read
+  } catch {}
+  if (state.consumerOnboardingComplete === true && state.onboardingComplete === true) return
+  state = { ...state, consumerOnboardingComplete: true, onboardingComplete: true }
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-  fs.writeFileSync(file, JSON.stringify({ consumerOnboardingComplete: true, onboardingComplete: true }), { mode: 0o600 })
+  const tmp = `${file}.${process.pid}.tmp`
+  fs.writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600 })
+  fs.renameSync(tmp, file)
 }
 
 // ---- agy
@@ -562,8 +575,21 @@ export async function startTurn({ agy, home, model, prompt, media = [], signal, 
     throw error
   }
 
+  // what the model has said so far, from agy's conversation store
+  // (live.mjs), for a stream to send as it comes
+  const live = { text: "", listeners: new Set() }
+  const publish = (text) => {
+    if (typeof text !== "string" || text.length <= live.text.length) return
+    live.text = text
+    for (const fn of live.listeners) fn(text)
+  }
   const answer = (async () => {
     let found = null
+    let polled = 0
+    const look = () => {
+      found = answerOf(brain, before, prompt, found?.id)
+      if (found?.id) claimed.add(found.id)
+    }
     try {
       // back at its prompt with nothing in the transcript for a while:
       // the turn failed, and what agy drew says why (a quota, a refusal)
@@ -571,22 +597,28 @@ export async function startTurn({ agy, home, model, prompt, media = [], signal, 
       await waitFor("answer", () => {
         if (!ready()) {
           idleSince = 0
+          if (Date.now() - polled >= LIVE_POLL_MS) {
+            polled = Date.now()
+            if (!found?.id) look()
+            if (found?.id) publish(liveText(home, found.id))
+          }
           return false
         }
-        found = answerOf(brain, before, prompt, found?.id)
-        if (found?.id) claimed.add(found.id)
+        look()
         if (found?.answer) return true
         idleSince ||= Date.now()
         return Date.now() - idleSince > IDLE_MS
       }, turnTimeout())
       if (!found?.answer) throw new Failure(502, `agy answered nothing${screenTail(screen) ? `:\n${screenTail(screen)}` : ""}`)
+      // the whole of it, read before the conversation goes
+      publish(liveText(home, found.id))
       return found.answer
     } finally {
       await cleanup()
       forget(brain, found?.id)
     }
   })()
-  return { answer }
+  return { answer, live }
 }
 
 // forget removes the conversation agy kept for a turn from the account's
@@ -621,30 +653,60 @@ function completion(id, model, text) {
   }
 }
 
-function streamOf(id, model, answer) {
+// streamOf sends the reply as agy's model writes it (turn.live), each
+// piece once; at the end, what the store has whole, or, with nothing read
+// from it, the transcript's answer.
+export function streamOf(id, model, turn) {
+  const { answer, live } = turn
   const enc = new TextEncoder()
   const created = Math.floor(Date.now() / 1000)
   const chunk = (delta, finish = null) => `data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
   let keep
+  let listen
+  let quiet = 0
+  const stop = () => {
+    clearInterval(keep)
+    if (listen) live?.listeners.delete(listen)
+  }
   return new ReadableStream({
     async start(c) {
+      let sent = ""
+      // only what continues what was sent: agy writing a reply over is
+      // left to the end
+      const send = (text) => {
+        if (text.length <= sent.length || !text.startsWith(sent)) return
+        try { c.enqueue(enc.encode(chunk({ content: text.slice(sent.length) }))) } catch { return }
+        sent = text
+        quiet = Date.now()
+      }
       c.enqueue(enc.encode(chunk({ role: "assistant", content: "" })))
-      // the turn may take minutes: a comment now and then keeps the
-      // connection from looking dead
-      keep = setInterval(() => { try { c.enqueue(enc.encode(": working\n\n")) } catch {} }, 15_000)
+      quiet = Date.now()
+      if (live) {
+        listen = send
+        live.listeners.add(listen)
+        send(live.text)
+      }
+      // the turn may take minutes before its first word: a comment now
+      // and then keeps the connection from looking dead
+      keep = setInterval(() => {
+        if (Date.now() - quiet < 15_000) return
+        try { c.enqueue(enc.encode(": working\n\n")) } catch {}
+        quiet = Date.now()
+      }, 5_000)
       try {
         const text = await answer
-        c.enqueue(enc.encode(chunk({ content: text })))
+        stop()
+        send(live?.text || text)
         c.enqueue(enc.encode(chunk({}, "stop")))
       } catch (error) {
         c.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: error.message, type: "agy_tui_error" } })}\n\n`))
       } finally {
-        clearInterval(keep)
+        stop()
       }
       c.enqueue(enc.encode("data: [DONE]\n\n"))
       c.close()
     },
-    cancel() { clearInterval(keep) },
+    cancel() { stop() },
   })
 }
 
@@ -677,7 +739,7 @@ export async function handle(home, input, init = {}) {
     return jsonError(error.status ?? 502, error.message, error.headers)
   }
   if (body.stream) {
-    return new Response(streamOf(id, model, turn.answer), { status: 200, headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } })
+    return new Response(streamOf(id, model, turn), { status: 200, headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } })
   }
   try {
     return new Response(JSON.stringify(completion(id, model, await turn.answer)), { status: 200, headers: { "Content-Type": "application/json" } })
