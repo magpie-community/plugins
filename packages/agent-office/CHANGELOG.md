@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.8 · 2026-11-30
+
+### Fixed
+
+- Finding the terminal each session runs in no longer runs `ps` over every process each 10 s. On a Mac with 1,500 processes one run is 0.1 to 0.35 s of CPU. It now runs when a session starts, ends or gets another process, and otherwise once a minute. A jump still looks afresh.
+
 ## 0.3.7 · 2026-11-30
 
 ### Fixed
