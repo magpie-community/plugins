@@ -3284,7 +3284,7 @@ test("usage reads plan, trial and bonus buckets apart, and folds an expired one 
   const plugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: fetcher })
   const { windows } = await plugin.auth.usage(async () => record)
 
-  const total = windows.find((w) => w.name.startsWith("总积分"))
+  const total = windows.find((w) => w.name === "总积分")
   assert.equal(total.display, "4940 / 8500")
   assert.equal(total.amount, 3560)
   assert.equal(total.limit, 8500)
@@ -3292,7 +3292,7 @@ test("usage reads plan, trial and bonus buckets apart, and folds an expired one 
   assert.equal(total.runsOut, 4440)
   assert.equal("aside" in total, false)
 
-  const trial = windows.find((w) => w.name.startsWith("个人体验版"))
+  const trial = windows.find((w) => w.name === "个人体验版")
   assert.equal(trial.display, "500 / 500")
   assert.equal(trial.amount, 0)
   assert.equal(trial.limit, 500)
@@ -3300,7 +3300,7 @@ test("usage reads plan, trial and bonus buckets apart, and folds an expired one 
   // a `.trial` sku carries no expiry: the window must not invent one
   assert.equal("resetsAt" in trial, false)
 
-  const plan = windows.find((w) => w.name.startsWith("个人版"))
+  const plan = windows.find((w) => w.name === "个人版")
   assert.equal(plan.display, "2220 / 4000")
   assert.equal(plan.amount, 1780)
   assert.equal(plan.limit, 4000)
@@ -3308,14 +3308,14 @@ test("usage reads plan, trial and bonus buckets apart, and folds an expired one 
   assert.equal(plan.resetsAt, "2031-01-01T00:00:00.000Z")
   assert.equal(plan.aside, true)
 
-  const old = windows.find((w) => w.name.startsWith("旧套餐"))
+  const old = windows.find((w) => w.name === "旧套餐")
   assert.equal(old.aside, true)
   // an aside window takes no part in routing: amount/limit would read as 100% left
   assert.equal(old.amount, undefined)
   assert.equal(old.limit, undefined)
   assert.equal(old.display, "0 / 100")
 
-  const bonus = windows.find((w) => w.name.startsWith("新用户专属福利"))
+  const bonus = windows.find((w) => w.name === "新用户专属福利")
   assert.equal(bonus.display, "2220 / 4000")
   assert.equal(bonus.used, 45)
   assert.equal(bonus.aside, true)
@@ -3340,7 +3340,7 @@ test("a spent OfficeAce daily bonus does not pause credits left in other buckets
   const plugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: fetcher })
   const { windows } = await plugin.auth.usage(async () => record)
 
-  const total = windows.find((w) => w.name.startsWith("总积分"))
+  const total = windows.find((w) => w.name === "总积分")
   assert.equal(total.display, "4205.22 / 4600")
   assert.equal(total.amount, 394.78)
   assert.equal(total.limit, 4600)
@@ -3348,7 +3348,7 @@ test("a spent OfficeAce daily bonus does not pause credits left in other buckets
   assert.equal(total.runsOut, 3705.22)
   assert.equal("aside" in total, false)
 
-  const daily = windows.find((w) => w.name.startsWith("每日签到有礼"))
+  const daily = windows.find((w) => w.name === "每日签到有礼")
   assert.equal(daily.display, "0 / 100")
   assert.equal(daily.amount, 100)
   assert.equal(daily.limit, 100)
@@ -3372,7 +3372,7 @@ test("the aggregate expires with the soonest funded OfficeAce bonus", async () =
   const plugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: fetcher })
   const { windows } = await plugin.auth.usage(async () => record)
 
-  const total = windows.find((w) => w.name.startsWith("总积分"))
+  const total = windows.find((w) => w.name === "总积分")
   assert.equal(total.display, "3990 / 4100")
   assert.equal(total.amount, 110)
   assert.equal(total.runsOutAt, "2030-11-11T15:59:59.000Z")
@@ -3394,11 +3394,11 @@ test("OfficeAce aggregate excludes an expired bonus", async () => {
   const plugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: fetcher })
   const { windows } = await plugin.auth.usage(async () => record)
 
-  const total = windows.find((w) => w.name.startsWith("总积分"))
+  const total = windows.find((w) => w.name === "总积分")
   assert.equal(total.display, "90 / 100")
   assert.equal(total.amount, 10)
   assert.equal(total.limit, 100)
-  const expired = windows.find((w) => w.name.startsWith("Expired"))
+  const expired = windows.find((w) => w.name === "Expired")
   assert.equal(expired.aside, true)
   assert.equal(expired.amount, undefined)
   assert.equal(expired.limit, undefined)
@@ -3420,10 +3420,10 @@ test("OfficeAce aggregate rounds a floating-point sum to two decimals", async ()
   const plugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: fetcher })
   const { windows } = await plugin.auth.usage(async () => record)
 
-  const total = windows.find((w) => w.name.startsWith("总积分"))
+  const total = windows.find((w) => w.name === "总积分")
   assert.equal(total.display, "205.22 / 600")
   assert.equal(total.amount, 394.78)
-  const detail = windows.find((w) => w.name.startsWith("A"))
+  const detail = windows.find((w) => w.name === "A")
   assert.equal("resetsAt" in detail, false)
 })
 
@@ -3443,13 +3443,13 @@ test("OfficeAce caps overspent buckets and their aggregate at the available cred
   const plugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: fetcher })
   const { windows } = await plugin.auth.usage(async () => record)
 
-  const total = windows.find((w) => w.name.startsWith("总积分"))
+  const total = windows.find((w) => w.name === "总积分")
   assert.equal(total.display, "0 / 30")
   assert.equal(total.amount, 30)
   assert.equal(total.limit, 30)
   assert.equal(total.used, 100)
-  assert.equal(windows.find((w) => w.name.startsWith("Plan")).amount, 10)
-  assert.equal(windows.find((w) => w.name.startsWith("Bonus")).amount, 20)
+  assert.equal(windows.find((w) => w.name === "Plan").amount, 10)
+  assert.equal(windows.find((w) => w.name === "Bonus").amount, 20)
 })
 
 test("an OfficeAce account with only expired buckets keeps a used-up routing total", async () => {
@@ -3464,7 +3464,7 @@ test("an OfficeAce account with only expired buckets keeps a used-up routing tot
   const plugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: fetcher })
   const { windows } = await plugin.auth.usage(async () => record)
 
-  const total = windows.find((w) => w.name.startsWith("总积分"))
+  const total = windows.find((w) => w.name === "总积分")
   assert.equal(total.display, "0 / 100")
   assert.equal(total.amount, 100)
   assert.equal(total.limit, 100)
@@ -3485,12 +3485,71 @@ test("a sub-half-cent OfficeAce total stays finite and routable", async () => {
   const plugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: fetcher })
   const { windows } = await plugin.auth.usage(async () => record)
 
-  const total = windows.find((w) => w.name.startsWith("总积分"))
+  const total = windows.find((w) => w.name === "总积分")
   assert.equal(total.display, "0.002 / 0.004")
   assert.equal(total.amount, 0.002)
   assert.equal(total.limit, 0.004)
   assert.equal(total.used, 50)
   assert.equal(Number.isFinite(total.used), true)
+})
+
+test("OfficeAce window names stay the same from one reading to the next", async () => {
+  // magpie keys windows by name: the all-accounts strip adds up one 总积分 a
+  // name across accounts, so the amount left must not be in it.
+  const { record } = await officeAceAuthRecord()
+  const reading = (spent) => ({
+    skus: [{
+      sku_code: "officeace_personal_monthly",
+      sku_name: "个人版",
+      quotas: [{ sku_attr_code: "officeace_points", sku_value: 4000, current_value: spent, expired_time: "2031-01-01T00:00:00Z" }],
+    }],
+    bonus_skus: [
+      { activity_name: "新用户专属福利", points: 4000, current_value: spent, expired_time: "2031-02-05T23:25:23.515Z" },
+      // a check-in a day: yesterday's lapsed bucket is still listed beside today's
+      { activity_name: "每日签到有礼", points: 100, current_value: 100, expired_time: "2020-11-10T15:59:59Z" },
+      { activity_name: "每日签到有礼", points: 100, current_value: spent / 100, expired_time: "2030-11-11T15:59:59Z" },
+    ],
+  })
+  const namesAt = async (spent) => {
+    const { fetcher } = oaFetcher((url) =>
+      url.includes("/v1/subscription") ? new Response(JSON.stringify(reading(spent)), { status: 200 }) : undefined,
+    )
+    const plugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: fetcher })
+    const { windows } = await plugin.auth.usage(async () => record)
+    return windows
+  }
+  const first = await namesAt(100)
+  const second = await namesAt(2500)
+  assert.notEqual(first[0].display, second[0].display)
+  assert.deepEqual(first.map((w) => w.name), second.map((w) => w.name))
+  assert.deepEqual(first.map((w) => w.name), [
+    "总积分",
+    "个人版",
+    "新用户专属福利",
+    "每日签到有礼 · 2020-11-10 到期",
+    "每日签到有礼 · 2030-11-11 到期",
+  ])
+  assert.equal(new Set(first.map((w) => w.name)).size, first.length)
+})
+
+test("OfficeAce buckets of one name and one date are told apart in the vendor's order", async () => {
+  const { record } = await officeAceAuthRecord()
+  const body = {
+    skus: [],
+    bonus_skus: [
+      { activity_name: "总积分", points: 10, current_value: 0, expired_time: "" },
+      { activity_name: "活动", points: 10, current_value: 0, expired_time: "" },
+      { activity_name: "活动", points: 20, current_value: 0, expired_time: "" },
+    ],
+  }
+  const { fetcher } = oaFetcher((url) =>
+    url.includes("/v1/subscription") ? new Response(JSON.stringify(body), { status: 200 }) : undefined,
+  )
+  const plugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: fetcher })
+  const { windows } = await plugin.auth.usage(async () => record)
+  assert.deepEqual(windows.map((w) => w.name), ["总积分", "总积分 #2", "活动", "活动 #2"])
+  assert.equal(windows.filter((w) => !w.aside).length, 1)
+  assert.equal(windows[0].limit, 40)
 })
 
 test("a failed usage read is said, never shown as an empty account", async () => {
@@ -3528,6 +3587,35 @@ test("checkin tells a claim, a repeat and a real failure apart", async () => {
   const failed = await plugin.auth.checkin(async () => record)
   assert.equal(failed.outcome, "failed")
   assert.match(failed.message, /HTTP 500：boom/)
+})
+
+// plugins #1682 (WJMA-GIT): a new account that never opened 「个人体验版」.
+// The body is the reporter's, byte for byte.
+const OA_NO_PACKAGE_BODY =
+  '{"error_code":"OfficeAce.11020604","error_msg":"未订购套餐","request_id":"57b61a93c5950b2407de46336865a702"}'
+
+test("checkin of an account with no package says what to open and where, and is not a failure (#1682)", async () => {
+  const { record } = await officeAceAuthRecord({}, "iam::d1:user:hw1682")
+  const { fetcher, seen } = oaFetcher((url) =>
+    url.endsWith("/v1/subscription/bonus/claim") ? new Response(OA_NO_PACKAGE_BODY, { status: 403 }) : undefined,
+  )
+  const plugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: fetcher })
+  const out = await plugin.auth.checkin(async () => record)
+  assert.equal(out.outcome, "ineligible")
+  assert.match(out.message, /OfficeAce\.11020604 未订购套餐/)
+  assert.match(out.message, /果办（OfficeAce）客户端的套餐页免费开通「个人体验版」/)
+  assert.match(out.message, /立即签到/)
+  assert.doesNotMatch(out.message, /HTTP 403/)
+  // the trial is the user's to open: no order, no other call than the claim
+  assert.deepEqual(seen.map((s) => new URL(s.url).pathname), ["/v1/subscription/bonus/claim"])
+
+  // only that refusal: another 403 stays a failure, with its body
+  const other = '{"error_code":"OfficeAce.11020001","error_msg":"forbidden","request_id":"x"}'
+  const { fetcher: otherFetcher } = oaFetcher(() => new Response(other, { status: 403 }))
+  const otherPlugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: otherFetcher })
+  const failed = await otherPlugin.auth.checkin(async () => record)
+  assert.equal(failed.outcome, "failed")
+  assert.match(failed.message, /HTTP 403：.*OfficeAce\.11020001/)
 })
 
 test("checkin without a sign-in never calls the vendor", async () => {
@@ -3640,6 +3728,56 @@ test("the fallback list holds no id OfficeAce has dropped (#1197)", () => {
   for (const id of ["deepseek-v4", "deepseek-v4.1", "qwen3-30b", "qwen3-32b", "kimi-k2.6", "pangu-2.0-pro", "pangu-2.0-flash"]) {
     assert.equal(Object.hasOwn(oa.OA_FALLBACK_MODELS, id), false, id)
   }
+})
+
+test("a refused catalog read never says the sign-in ended", async () => {
+  // The catalog is read with the account's MaaS Basic pair, which Huawei
+  // re-issues at client-permission-validate: a pair another client renewed is
+  // refused there with 401/403 (APIG.1009) while chat, renewing the pair on
+  // its own, keeps answering 200. Read as a sign-out, the listing marked
+  // working accounts to sign in again on every refresh — measured 2026-11-16
+  // on five accounts: 370 refused listings, 666 chats at 200.
+  for (const status of [401, 403]) {
+    const { record } = await officeAceAuthRecord({}, `iam::d1:user:hw02${status}`)
+    const { fetcher } = oaFetcher((url) =>
+      url.endsWith("/v2/models")
+        ? new Response(JSON.stringify({ error_code: "APIG.1009", error_msg: "AppKey or AppSecret is invalid" }), { status })
+        : undefined,
+    )
+    const plugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: fetcher })
+    const cfg = { provider: {} }
+    await plugin.config(cfg)
+    // never throws: the listing falls back to the static table it was given
+    const models = await plugin.provider.models(cfg.provider.officeace, { auth: record })
+    assert.deepEqual(Object.keys(models).sort(), Object.keys(oa.OA_FALLBACK_MODELS).sort())
+  }
+})
+
+test("a sign-in that really ended still answers chat with a 401, which magpie marks", async () => {
+  // The other side of the catalog rule above: the verdict moved to chat, so
+  // a refresh token the vendor spent has to come back from chat as a 401
+  // (magpie marks a plugin's 401 without x-magpie-sign-in: kept).
+  const { record } = await officeAceAuthRecord({}, "iam::d1:user:hw0401dead")
+  let chats = 0
+  const { fetcher } = oaFetcher((url) => {
+    if (url.includes("/v2/chat/completions")) {
+      chats++
+      return new Response(JSON.stringify({ error_code: "APIG.1009", error_msg: "AppKey or AppSecret is invalid" }), { status: 401 })
+    }
+    if (url === x.STS_TOKEN_ENDPOINT) {
+      return new Response(JSON.stringify({ error: "invalid_grant", error_description: "refresh token expired" }), { status: 400 })
+    }
+    return undefined
+  })
+  const plugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: fetcher })
+  const loader = await plugin.auth.loader(async () => record)
+  const response = await loader.fetch("https://api.modelarts-maas.com/v2/chat/completions", {
+    method: "POST",
+    body: JSON.stringify({ model: "glm-5.3", messages: [] }),
+  })
+  assert.equal(response.status, 401)
+  assert.notEqual(response.headers.get("x-magpie-sign-in"), "kept")
+  assert.equal(chats, 1)
 })
 
 test("before a sign-in the OfficeAce provider still lists its models", async () => {

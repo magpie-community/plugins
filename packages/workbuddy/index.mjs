@@ -387,12 +387,22 @@ function renew(site, a, save) {
       if (!got?.accessToken) throw Object.assign(new Error("WorkBuddy gave no refreshed token"), { bare: true })
       const next = merge(a, got)
       renewed.set(key, { next, at: Date.now() })
-      await save?.(next)
+      // saved only when WorkBuddy gave another token: a refresh that hands
+      // back the same one changes nothing worth a save, and a save in a
+      // models listing has magpie read every sign-in again (plugins#1670)
+      if (renewedTokens(a, next)) await save?.(next)
       return next
     })().finally(() => renewing.delete(key))
     renewing.set(key, r)
   }
   return r.then((next) => merged(a, next))
+}
+
+// renewedTokens is whether next, what a refresh of a gave, holds another
+// token than a: its expiry alone, worked out again from the answer, is
+// no new sign-in.
+function renewedTokens(a, next) {
+  return ["access", "refresh", "domain", "tokenType"].some((k) => (a?.[k] ?? "") !== (next?.[k] ?? ""))
 }
 
 // merged is a with the tokens another's refresh gave over it.
@@ -423,7 +433,11 @@ async function fresh(site, client, a) {
         await client?.auth?.set?.({ path: { id: site.id }, body: next })
       } catch {}
     })
-    aheadHeld.delete(key)
+    // an ahead renewal that gave the same access token back renewed
+    // nothing: it is held as a failed one is, so the next use (a listing
+    // of models, a request) doesn't ask WorkBuddy again at once
+    if (early && next.access === a.access) aheadFailed(key)
+    else aheadHeld.delete(key)
     return next
   } catch (e) {
     if (early) aheadFailed(key)
@@ -2195,6 +2209,216 @@ function unsaid(res) {
 }
 
 
+// ---- the reasoning signature (extra_fields) --------------------------------
+//
+// WorkBuddy signs a model's thinking on its chat endpoint the way Anthropic
+// signs a thinking block: a chunk's delta carries extra_fields
+// ({reasoning_detail: {content_signature, text}, _meta, …}), on any chunk of
+// the reply, a trailing one too. WorkBuddy's own client (WorkBuddy 5.5.6 and
+// WorkBuddy AI 5.6.2, convertChatCompletionsStreamToResponses and
+// itemsToMessages in app.asar) merges each chunk's into one object
+// (mergeExtraFields), keeps it with the reasoning and with the turn's tool
+// calls, and sends it back on that assistant message next turn, beside
+// `reasoning`: {role: "assistant", content, reasoning, extra_fields,
+// tool_calls}. The server reads it: measured 2026-11-27 on
+// www.workbuddy.ai, an extra_fields of the wrong type is turned away with
+// "cannot unmarshal … into Go struct field Message.messages.extra_fields of
+// type v2.ExtraFields", reasoning_detail is a v2.ReasoningDetail whose
+// content_signature and text are strings, and _meta is a v2.Meta.
+//
+// No client but WorkBuddy's own keeps it: OpenCode's AI SDK reads the
+// fields it knows off a delta and drops the rest, and magpie's translations
+// carry none they don't know, so the next turn went without its signature
+// (@Anotiaww on X: "Chat 协议会丢思考签名"). So the plugin keeps it: what a
+// reply carried is kept under the conversation, the account and the model
+// it was made for, found again by the turn's tool call ids (else its text,
+// else its reasoning), and set on that assistant message when a later chat
+// sends it without one, with the reasoning it was signed with when the
+// client sent none. A message that carries its own is sent as it is.
+//
+// Kept in memory: after a restart an earlier turn goes unsigned, as every
+// turn went before.
+
+// mergeExtraFields is WorkBuddy's own, word for word: a record merged into a
+// record one level deep, anything else replaced.
+function mergeExtraFields(previous, incoming) {
+  const isRecord = (v) => v && typeof v === "object" && !Array.isArray(v)
+  if (!isRecord(incoming)) return isRecord(previous) ? previous : undefined
+  const merged = isRecord(previous) ? { ...previous } : {}
+  for (const [key, next] of Object.entries(incoming)) {
+    const current = merged[key]
+    merged[key] = isRecord(current) && isRecord(next) ? { ...current, ...next } : next
+  }
+  return Object.keys(merged).length > 0 ? merged : undefined
+}
+
+// EXTRA_TURNS is how many replies' extra_fields are kept, EXTRA_CHARS how
+// much text (reasoning, mostly) they may hold together; the oldest go first,
+// and a turn sent again is the newest.
+const EXTRA_TURNS = 2048
+const EXTRA_CHARS = 64 << 20
+const extraTurns = new Map() // turn → {extra, reasoning, size, keys}
+const extraIndex = new Map() // scope + anchor → turn
+let extraSize = 0
+let extraTurnN = 0
+
+// extraConversation is what names a chat's conversation for the store:
+// magpie's (or OpenCode's) session when one is said, else the chat's first
+// user message (conversationParts); "" when neither is there.
+function extraConversation(chat, session) {
+  const parts = conversationParts(chat, session)
+  return parts.length ? idFor("extra-conversation", parts) : ""
+}
+
+// extraScope is the store's name for one conversation, account and model.
+function extraScope(site, a, model, conversation) {
+  if (!conversation || typeof model !== "string" || !model) return ""
+  return idFor("extra", [site.id, "|", scopeOf(a), "|", model, "|", conversation])
+}
+
+const textOfContent = (c) =>
+  typeof c === "string" ? c : Array.isArray(c) ? c.map((p) => (typeof p === "string" ? p : typeof p?.text === "string" ? p.text : "")).join("") : ""
+
+// extraAnchors are the names a turn is found again by: its tool calls' ids,
+// else its text, else its reasoning.
+function extraAnchors(ids, text, reasoning) {
+  const out = ids.filter((id) => typeof id === "string" && id).map((id) => "c:" + id)
+  if (!out.length && text.trim()) out.push("t:" + idFor("extra-text", text.trim()))
+  if (!out.length && reasoning.trim()) out.push("r:" + idFor("extra-reasoning", reasoning.trim()))
+  return out
+}
+
+function forgetExtraTurn(turn) {
+  const t = extraTurns.get(turn)
+  if (!t) return
+  extraTurns.delete(turn)
+  extraSize -= t.size
+  for (const k of t.keys) if (extraIndex.get(k) === turn) extraIndex.delete(k)
+}
+
+// keepExtra keeps a reply's extra_fields under scope.
+function keepExtra(scope, extra, ids, text, reasoning) {
+  if (!scope || !extra) return
+  const anchors = extraAnchors(ids, text, reasoning)
+  if (!anchors.length) return
+  const keys = anchors.map((x) => scope + "\n" + x)
+  const size = reasoning.length + JSON.stringify(extra).length
+  if (size > EXTRA_CHARS) return
+  const turn = ++extraTurnN
+  for (const k of keys) {
+    const was = extraIndex.get(k)
+    if (was !== undefined) forgetExtraTurn(was)
+  }
+  extraTurns.set(turn, { extra, reasoning, size, keys })
+  extraSize += size
+  for (const k of keys) extraIndex.set(k, turn)
+  while (extraTurns.size > EXTRA_TURNS || extraSize > EXTRA_CHARS) forgetExtraTurn(extraTurns.keys().next().value)
+}
+
+// extraTap reads a reply's chunks (or its one message) for keepExtra: the
+// first choice's extra_fields merged as WorkBuddy's client merges them, its
+// tool call ids, text and reasoning. Nothing is kept for a reply that
+// carried no extra_fields.
+function extraTap(scope) {
+  if (!scope) return null
+  let extra
+  let reasoning = ""
+  let text = ""
+  const ids = []
+  const read = (d) => {
+    if (!d || typeof d !== "object") return
+    if (d.extra_fields && typeof d.extra_fields === "object") extra = mergeExtraFields(extra, d.extra_fields)
+    const r = typeof d.reasoning_content === "string" && d.reasoning_content ? d.reasoning_content : typeof d.reasoning === "string" ? d.reasoning : ""
+    if (r) reasoning += r
+    if (typeof d.content === "string") text += d.content
+    for (const tc of Array.isArray(d.tool_calls) ? d.tool_calls : []) {
+      if (typeof tc?.id === "string" && tc.id && !ids.includes(tc.id)) ids.push(tc.id)
+    }
+  }
+  let ended = false
+  return {
+    chunk(v) {
+      for (const c of Array.isArray(v?.choices) ? v.choices : []) {
+        if ((c?.index ?? 0) !== 0) continue
+        read(c?.delta)
+        read(c?.message)
+      }
+    },
+    end() {
+      if (ended) return
+      ended = true
+      if (extra) keepExtra(scope, extra, ids, text, reasoning)
+    },
+  }
+}
+
+// extraKept is res with what its reply carries kept (extraTap): a stream as
+// it passes (coalesced takes the tap), one JSON answer read here. A JSON
+// answer is parsed only when it holds an extra_fields with something in it.
+async function extraKept(res, scope) {
+  if (!scope || !res.body || /event-stream/i.test(res.headers.get("content-type") ?? "") || !/json/i.test(res.headers.get("content-type") ?? "")) return res
+  const text = await res.text()
+  if (/"extra_fields"\s*:\s*\{/.test(text)) {
+    try {
+      const tap = extraTap(scope)
+      tap.chunk(JSON.parse(text))
+      tap.end()
+    } catch {}
+  }
+  const headers = new Headers(res.headers)
+  headers.delete("content-length")
+  headers.delete("content-encoding")
+  return new Response(text, { status: res.status, statusText: res.statusText, headers })
+}
+
+// extraFieldsOn sets on each assistant message of chat that carries no
+// extra_fields the ones kept for it under scope, and the reasoning they were
+// signed with when it carries none. It returns how many it set.
+function extraFieldsOn(chat, scope) {
+  if (!scope || !extraTurns.size || !Array.isArray(chat?.messages)) return 0
+  let n = 0
+  for (const m of chat.messages) {
+    if (m?.role !== "assistant" || (m.extra_fields && typeof m.extra_fields === "object")) continue
+    const ids = (Array.isArray(m.tool_calls) ? m.tool_calls : []).map((tc) => tc?.id)
+    const said = typeof m.reasoning === "string" ? m.reasoning : typeof m.reasoning_content === "string" ? m.reasoning_content : ""
+    let turn
+    for (const x of extraAnchors(ids, textOfContent(m.content), said)) {
+      turn = extraIndex.get(scope + "\n" + x)
+      if (turn !== undefined && extraTurns.has(turn)) break
+    }
+    const t = turn === undefined ? null : extraTurns.get(turn)
+    if (!t) continue
+    m.extra_fields = structuredClone(t.extra)
+    if (!said.trim() && t.reasoning) {
+      m.reasoning = t.reasoning
+      delete m.reasoning_content
+    }
+    // used again: the newest
+    extraTurns.delete(turn)
+    extraTurns.set(turn, t)
+    n++
+  }
+  return n
+}
+
+// withoutExtraFields is a chat body without the extra_fields extraFieldsOn
+// set, for a chat WorkBuddy turned away over a signature (BAD_SIGNATURE).
+function withoutExtraFields(body) {
+  try {
+    const chat = JSON.parse(body)
+    let changed = false
+    for (const m of Array.isArray(chat?.messages) ? chat.messages : []) {
+      if (m?.role === "assistant" && m.extra_fields !== undefined) {
+        delete m.extra_fields
+        changed = true
+      }
+    }
+    return changed ? JSON.stringify(chat) : null
+  } catch {
+    return null
+  }
+}
+
 // WorkBuddy streams reasoning in 1-4 character deltas (measured: 40 chunks
 // for 63 characters). OpenCode 2 stores every delta as its own part, so one
 // answer becomes thousands of parts and the message JSON is rewritten once
@@ -2214,7 +2438,7 @@ const FLUSH_MS = 300
 // counts as carrying something only when it holds a value.
 const filled = (v) => v !== undefined && v !== null && v !== "" && !(Array.isArray(v) && !v.length) && !(typeof v === "object" && !Object.keys(v).length)
 
-function coalesced(res, flushMs = FLUSH_MS) {
+function coalesced(res, flushMs = FLUSH_MS, tap = null) {
   if (!res.body || !/event-stream/i.test(res.headers.get("content-type") ?? "")) return res
   const headers = new Headers(res.headers)
   headers.delete("content-length")
@@ -2295,6 +2519,9 @@ function coalesced(res, flushMs = FLUSH_MS) {
       queue.push(ev)
       return
     }
+    // what the chunk says, as WorkBuddy sent it (extraTap), before
+    // anything below takes it apart
+    tap?.chunk(v)
     // Only a single choice is coalesced; anything else goes through whole
     // rather than being rebuilt from choice 0.
     if (!Array.isArray(v?.choices) || v.choices.length !== 1) {
@@ -2377,6 +2604,8 @@ function coalesced(res, flushMs = FLUSH_MS) {
         flush()
         pump()
         ctl = null
+        // the reply is whole: what it carried is kept for the next turn
+        tap?.end()
       },
       cancel() {
         clearTimer()
@@ -3014,7 +3243,7 @@ const compact = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/
 
 // The window WorkBuddy rate limits deepseek-v4.1-flash by, which its credit
 // meter does not show: WorkBuddy AI measured at about 1e8 over ten days, the
-// China build at about 2e8 on 2026-11-02 (see CN_ESTIMATED_WINDOWS).
+// China build at about 2e8 on 2026-11-02 (see CN_WINDOWS).
 //
 // A free account's usage() reports only the credits window, so a plan with
 // 160 credits untouched reads 0% while chats to deepseek-v4.1-flash are
@@ -3078,7 +3307,8 @@ const compact = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/
 //     full whatever the sum says. That is the one exact signal there is,
 //     and routing must not pass over it either.
 //
-// So the sum is an estimate, and it is shown, not routed on: its card is set
+// So the sum is an estimate, and on WorkBuddy AI it is shown, not routed on
+// (the China build shows only the refusal, see CN_WINDOWS): its card is set
 // aside (aside: true), which magpie draws beside the account and never counts
 // as its allowance. Only a refusal's card stops the model. The estimate used
 // to stop it as well, and it read a paid China account at 99% of a cap it had
@@ -3100,30 +3330,41 @@ const compact = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/
 // windows: the same phone number can be signed in to both, and their ledgers
 // stay apart — one build's spending must not fill the other's window.
 //
-// The China caps are measured on this machine from the vendor's own
-// refusals, never the vendor's word, and each is an estimate: 2e8 for
-// deepseek-v4.1-flash (two accounts refused at 200.39M and 200.49M on
-// 2026-11-02), with the card saying so (`~` and "(est.)"). The card is
-// shown only — set aside, plugins#641 — so a cap that goes stale costs a
-// wrong percentage, never a wrongly rested model; the first refusal of a
-// window pins the card full at the reset the vendor names.
+// The China build's windows show the vendor's refusal only (refusedOnly):
+// the card says 100% used until the reset WorkBuddy named, and nothing
+// before it. The ledger's sum against the measured cap was shown as an
+// estimate ("deepseek-v4.1-flash tokens (est.)", 0.2.12 to 0.2.48) and read
+// wrong for the accounts it was shown to:
 //
-// One entry per model, and only models that have been measured: a guessed
-// cap would read wrong every day. Add an entry when another model's window
-// is measured; remove one when the vendor stops applying it.
-const CN_ESTIMATED_WINDOWS = [
+//   - XiaoFeiyu9 (plugins#641): 99% of a cap never refused at, with 2,457
+//     credits left;
+//   - Dazzle_sys on X (2026-11-30): two accounts with every credit spent,
+//     0 / 1,000 and 0 / 7,147, read "160,056,671 / 400,000,000 · 40% left"
+//     together, for a model WorkBuddy charges credits for (x0.11) and so
+//     no longer serves them at all.
+//
+// On the China build the model is charged in credits, about 985 of them
+// over 2e8 tokens (#288's accounts, plugins#641), so the credits meter —
+// the vendor's own count, exact — is what runs out on a Free plan, beside
+// this window. The sum is this machine's ledger only (an account used in
+// WorkBuddy's own app or on another machine reads short: the reporter's
+// 8,147 spent credits would be about 1.6e9 tokens at that rate, were they
+// all spent on this model; the ledger had 2.4e8), and the cap was measured on two Free-plan accounts, never on a
+// paid one. It was set aside, never routed on, so nothing in routing
+// changes: a refusal still pins the card full, and the gateway still rests
+// this model on this account until the reset it names.
+//
+// The cap stays as what was measured (two accounts refused at 200.39M and
+// 200.49M on 2026-11-02); no card reads it.
+const CN_WINDOWS = [
   {
     provider: "workbuddy",
     model: "deepseek-v4.1-flash",
     aliases: ["deepseek-v4.1-flash-sg"],
     cap: 2e8,
-    name: "deepseek-v4.1-flash tokens (est.)",
+    refusedOnly: true,
     // the card WorkBuddy's refusal makes: nothing in it is estimated
     refusedName: "deepseek-v4.1-flash tokens",
-    short: "~200M",
-    // no unit: the name already says tokens, and magpie's narrow account
-    // cards cut a unit short ("tok…") beside the nine-digit numbers
-    unit: "",
   },
 ]
 // WorkBuddy AI's window is deepseek-v4.1-flash's while WorkBuddy AI serves
@@ -3339,6 +3580,8 @@ function freeWindowOf(rows, account, now = Date.now(), win = FREE_WINDOW_AI) {
   }
   if (live !== null) return card(0, live, true)
 
+  // the build's sum is not shown, only the vendor's refusal (CN_WINDOWS)
+  if (win.refusedOnly) return null
   return card(used, end, false)
 }
 
@@ -4012,7 +4255,17 @@ const creditWindow = (name, { used, total }) => ({ name, used: (100 * used) / to
 // renews with the plan's (its cycle, resetsAt and span), and says the
 // soonest of the two to lapse (runsOutAt, runsOut), as routing reads no
 // window set aside.
-function totalOf(plan, extra) {
+//
+// The extra credits don't renew with it: each package ends on its own day.
+// lasting is how many of them the lists show ending after the plan's
+// reset (outlastsOf), and the window says them as outlasts, at most the
+// extra credits left, so magpie's Use before expiry spreads only the rest
+// over the hours to the reset (yegetables, #1731: a free account with its
+// plan's 500 spent and 2,137.83 extra credits left, the soonest 37.83
+// ending eight days after the reset, went first all day at 2.26%/h). With
+// no reset, or none shown to outlast it, it says none, and magpie takes
+// all that is left as lost at the reset, as before.
+function totalOf(plan, extra, lasting = 0) {
   plan.aside = extra.aside = true
   const w = creditWindow("Total credits", { used: plan.amount + extra.amount, total: plan.limit + extra.limit })
   if (plan.resetsAt) w.resetsAt = plan.resetsAt
@@ -4021,6 +4274,8 @@ function totalOf(plan, extra) {
   const [a, b] = [at(plan), at(extra)]
   const soon = a > 0 && (!(b > 0) || a <= b) ? plan : b > 0 ? extra : null
   if (soon) Object.assign(w, { runsOutAt: soon.runsOutAt, runsOut: soon.runsOut + (a > 0 && a === b ? extra.runsOut : 0) })
+  const outlasts = Math.min(lasting, extra.limit - extra.amount)
+  if (w.resetsAt && outlasts > 0) w.outlasts = outlasts
   return w
 }
 
@@ -4214,18 +4469,38 @@ function endOf(p) {
 // account serves them like any others, so an account whose check-in
 // credits lapse first is spent first (cdredfox on X).
 function runsOutOf(sum, packages, now = Date.now(), only = () => true, site = null) {
-  const counted = new Set((sum?.Packages ?? []).map((p) => p?.PackageCode))
-  if (site) for (const c of site.ai ? [...EXTRA_CODES, ...EXTRA_AI] : EXTRA_CODES) counted.add(c)
   let at = 0, amount = 0
-  for (const p of packages ?? []) {
-    if (!counted.has(p?.PackageCode) || !only(p?.PackageCode) || p?.PackageCode === DAILY_CODE || String(p?.CapacityType) === SLICE) continue
-    const left = capacity(p?.CycleCapacityRemainPrecise ?? p?.CycleCapacityRemain)
-    const end = endOf(p)
-    if (!(left > 0) || end <= now) continue
+  for (const { left, end } of lapsing(sum, packages, only, site)) {
+    if (end <= now) continue
     if (!at || end < at) at = end, amount = left
     else if (end === at) amount += left
   }
   return at ? { runsOutAt: new Date(at).toISOString(), runsOut: amount } : null
+}
+
+// outlastsOf is how many credits left the packages runsOutOf counts hold
+// that are lost only after by (the plan's reset, totalOf). A package with
+// no end it can read, the daily slice and the day's grant are not counted:
+// they are taken as lost at the reset, as magpie took all of them before.
+function outlastsOf(sum, packages, by, only = () => true, site = null) {
+  if (!(by > 0)) return 0
+  let n = 0
+  for (const { left, end } of lapsing(sum, packages, only, site)) if (end > by) n += left
+  return n
+}
+
+// lapsing is each package runsOutOf and outlastsOf count, with credits
+// left, and when they are lost (endOf, 0 when it can't be read).
+function lapsing(sum, packages, only, site) {
+  const counted = new Set((sum?.Packages ?? []).map((p) => p?.PackageCode))
+  if (site) for (const c of site.ai ? [...EXTRA_CODES, ...EXTRA_AI] : EXTRA_CODES) counted.add(c)
+  const out = []
+  for (const p of packages ?? []) {
+    if (!counted.has(p?.PackageCode) || !only(p?.PackageCode) || p?.PackageCode === DAILY_CODE || String(p?.CapacityType) === SLICE) continue
+    const left = capacity(p?.CycleCapacityRemainPrecise ?? p?.CycleCapacityRemain)
+    if (left > 0) out.push({ left, end: endOf(p) })
+  }
+  return out
 }
 
 // cycleOf is when the plan's credits start again, as WorkBuddy's own client
@@ -5297,6 +5572,12 @@ function makePlugin(site) {
             // list to read (effortList) the chat goes as it came
             const completion = !native && isCompletion(req ? req.url : input, chat)
             if (completion && chat && !namesEffort(chat) && withDefaultEffort(chat, await effortList(a))) changed = true
+            // the signatures earlier replies of this conversation carried go
+            // back on their turns (extraFieldsOn), as WorkBuddy's client
+            // sends them; the reply's own are kept for the next (extraTap)
+            const extraConv = completion && chat ? extraConversation(chat, session) : ""
+            const signedWith = extraConv ? extraFieldsOn(chat, extraScope(site, a, chat.model, extraConv)) : 0
+            if (signedWith) changed = true
             chatHeaders(site, headers)
             let who = scopeOf(a)
             let ids = attendChat(headers, chat, session, who)
@@ -5407,7 +5688,18 @@ function makePlugin(site) {
               if (again) res = await send(again)
               else res = new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers })
             }
-            if (res.status === 400 && !native) {              let text = await res.text()
+            if (res.status === 400 && !native) {
+              let text = await res.text()
+              // a signature kept here that WorkBuddy no longer takes (one
+              // it made for another conversation reads the same way on
+              // Messages, BAD_SIGNATURE) goes no more: the chat is sent
+              // again without what extraFieldsOn set
+              const unsigned = signedWith && BAD_SIGNATURE.test(text) ? withoutExtraFields(typeof body === "string" ? body : bodyString(body)) : null
+              if (unsigned) {
+                body = unsigned
+                res = await send(shaped(body))
+                if (res.status === 400) text = await res.text()
+              }
               // the vendor may know a shape of the agent's opening that FLAGGED
               // doesn't: the same words said with one more comma pass it, and
               // that is tried before the system prompt is moved out of its slot.
@@ -5446,8 +5738,10 @@ function makePlugin(site) {
             }
             if (ours.has(res)) return res
             // renewed here: a mark the account had comes off
-            if (res.status >= 400) return explained(res)
-            const told = native ? res : coalesced(unsaid(await renamed(res, names)))
+            if (res.status >= 400) return explained(res, native && !nativeOf(site, model) && [400, 404, 500].includes(res.status) ? messagesHint(site, model) : "")
+            // kept as the account it went as, after any renewal
+            const keptFor = extraConv ? extraScope(site, a, model, extraConv) : ""
+            const told = native ? res : coalesced(await extraKept(unsaid(await renamed(res, names)), keptFor), FLUSH_MS, extraTap(keptFor))
             // the ids are the ones the chat went with, after any renewal
             const conv = headers.get("X-Conversation-ID") ?? ""
             const t = step && conv ? { ...step, conv, turn: headers.get("X-Conversation-Request-ID") ?? "", message: headers.get("X-Conversation-Message-ID") ?? "" } : null
@@ -5524,7 +5818,9 @@ function makePlugin(site) {
                 // packages' soonest lapse, the whole the soonest of both
                 Object.assign(credits, runsOutOf(sum, packages, Date.now(), ofPlan) ?? {})
                 Object.assign(extra, runsOutOf(sum, packages, Date.now(), (code) => !ofPlan(code), site) ?? {})
-                out.windows.splice(out.windows.findIndex((w) => w.name === "Total credits"), 1, totalOf(credits, extra))
+                // how many of the extra ones outlast the plan's reset (#1731)
+                const lasting = outlastsOf(sum, packages, Date.parse(credits.resetsAt ?? ""), (code) => !ofPlan(code), site)
+                out.windows.splice(out.windows.findIndex((w) => w.name === "Total credits"), 1, totalOf(credits, extra, lasting))
               } else {
                 // the summary of the plan's credits alone: the extra ones
                 // only the detail lists have (listedExtra) are their window,
@@ -5538,25 +5834,26 @@ function makePlugin(site) {
                 if (more) {
                   const { runsOutAt, runsOut, ...counts } = more
                   const w = { ...creditWindow("Extra credits", counts), ...(runsOutAt ? { runsOutAt, runsOut } : {}) }
-                  out.windows.splice(out.windows.indexOf(credits) + 1, 0, w, totalOf(credits, w))
+                  const lasting = outlastsOf(sum, packages, Date.parse(credits.resetsAt ?? ""), (code) => !ofPlan(code), site)
+                  out.windows.splice(out.windows.indexOf(credits) + 1, 0, w, totalOf(credits, w, lasting))
                 }
               }
             } catch {}
           }
           const known = await spareFree(site, a, out.windows)
           // each measured model's own window, which the credit meter above
-          // does not show: what actually refuses a chat long before the
-          // credits are spent. WorkBuddy AI has one (deepseek, 1e8, ten days
-          // of refusals); the China build's are measured one model at a time
-          // (deepseek at about 2e8, 2026-11-02), each its own card. Shown
-          // only, set aside: the vendor's refusal is what stops a model
-          // (see the window definitions above)
+          // does not show. WorkBuddy AI has one (deepseek, free there, 1e8,
+          // ten days of refusals): the ledger's sum, shown only, set aside.
+          // The China build's (deepseek at about 2e8, charged in credits)
+          // is a card only while WorkBuddy's refusal is in force
+          // (CN_WINDOWS): the vendor's refusal is what stops a model (see
+          // the window definitions above)
           {
             const account = a.accountId || a.user || a.uid || ""
             // known is the list spareFree read for this poll: no request
             // of its own (none read: shown, as the card names its model and
             // says it is an estimate)
-            const wins = site.ai ? [FREE_WINDOW_AI].filter((w) => aiWindowApplies(known, w)) : CN_ESTIMATED_WINDOWS
+            const wins = site.ai ? [FREE_WINDOW_AI].filter((w) => aiWindowApplies(known, w)) : CN_WINDOWS
             for (const win of wins) {
               const rows = await freeWindowRows(account, Date.now(), process.cwd(), process.env, homedir(), win)
               const w = rows && freeWindowOf(rows, account, Date.now(), win)
@@ -5654,10 +5951,66 @@ function kept(res, said = "kept") {
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
 }
 
+// messagesHint is what to do about a Messages request for a model site
+// doesn't serve on Messages (nativeOf): WorkBuddy's China build answers a
+// model that isn't Claude 400 or 500 there (measured 2026-10-24), WorkBuddy
+// AI has no such route at all (404). Such a request comes from a client set
+// to Anthropic's API for a model the plugin doesn't list (@Anotiaww on X,
+// "切 Messages：/v1/messages 仍报 400").
+function messagesHint(site, model) {
+  return `${site.name} serves ${model || "this model"} on chat completions only, not on Anthropic's Messages API (/v1/messages): send it as a chat completions request (in OpenCode, the provider's OpenAI-compatible API), where its reasoning signature goes back too`
+}
+
+// saidOf is the msg of WorkBuddy's own error envelope ({code, msg,
+// requestId, extError, displayMsg}) with what its extError says beyond
+// that msg: the model provider's message, the param it names, and its
+// code, in WorkBuddy's words as it said them. magpie reads msg alone
+// (provider.apiError), so a 400 11133 went to the agent as the bare
+// "Invalid request parameters", whatever else WorkBuddy said of it
+// (plugins#1697, aEgoist). 11133 has more than one cause (a tool schema,
+// plugins#122; an empty tool call id, magpie#2611; an image WorkBuddy's
+// own client strips on 11125/11133/11135, its GIF), so nothing is guessed
+// here: what WorkBuddy didn't say stays unsaid. null when extError adds
+// nothing to msg, as 11153's and 11102's say msg again: their body goes as
+// it came. extError's own code (400001 on every one seen) says nothing
+// alone, so it goes only beside a message or param. Each part is cut at
+// SAID_MAX runes; extError's Request and Response never go.
+const SAID_MAX = 300
+function saidOf(v) {
+  if (!v || typeof v !== "object" || Array.isArray(v) || v.error !== undefined || typeof v.msg !== "string" || !v.msg.trim()) return null
+  const x = v.extError
+  if (!x || typeof x !== "object") return null
+  const clip = (s) => {
+    const r = [...String(s).trim().replace(/\s+/g, " ")]
+    return r.length > SAID_MAX ? r.slice(0, SAID_MAX).join("") + "…" : r.join("")
+  }
+  const msg = v.msg.trim()
+  const said = typeof x.message === "string" ? clip(x.message) : ""
+  const more = said && !msg.toLowerCase().includes(said.toLowerCase()) ? said : ""
+  const named = []
+  if (typeof x.param === "string" && x.param.trim()) named.push(`param ${clip(x.param)}`)
+  const code = typeof x.code === "string" || typeof x.code === "number" ? clip(x.code) : ""
+  if (!more && !named.length) return null
+  if (code && code !== String(v.code)) named.push(`model provider's code ${code}`)
+  return msg + (more ? `: ${more}` : "") + (named.length ? ` (${named.join(", ")})` : "")
+}
+
+// requestIdOf is the id WorkBuddy gave a failed request in its body, in
+// whichever envelope it came: for the user to quote to WorkBuddy, as
+// magpie reads it (error.request_id, requestId).
+function requestIdOf(v, at) {
+  for (const id of [v?.requestId, v?.request_id, at?.requestId, at?.request_id, at?.data?.requestId, v?.data?.requestId]) {
+    if (typeof id === "string" && id.trim()) return id.trim()
+  }
+  return ""
+}
+
 // explained is res with REFUSED_HINT, RESTRICTED_HINT or EXHAUSTED_HINT added to that refusal's message.
 // Each refusal says the sign-in is kept: a 401 never comes here, it is
-// signedOut's.
-async function explained(res) {
+// signedOut's. elseHint (messagesHint) is added to any other failure, which
+// then goes as the client's own mistake (400), as it is: a 500 it was
+// answered isn't the account's.
+async function explained(res, elseHint = "") {
   const text = await res.text()
   const again = (b) => {
     const headers = new Headers(res.headers)
@@ -5680,33 +6033,41 @@ async function explained(res) {
   const isRefused = REFUSED.test(text)
   const isRestricted = !isRefused && (codes.includes(RESTRICTED_CODE) || RESTRICTED_TEXT.test(text))
   const isExhausted = !isRestricted && (codes.includes(14018) || EXHAUSTED_TEXT.test(text))
-  if (!isRefused && !isRestricted && !isExhausted) return again(text)
+  const said = saidOf(v)
+  // the envelope as it came, its msg saying what extError adds (saidOf)
+  if (!isRefused && !isRestricted && !isExhausted && !elseHint) return again(said ? JSON.stringify({ ...v, msg: said }) : text)
 
   let msg = text.trim()
   if (at && typeof at.message === "string") msg = at.message
   else if (typeof at?.data?.msg === "string") msg = at.data.msg
   else if (typeof v?.error === "string") msg = v.error
+  else if (said) msg = said
   else if (typeof v?.msg === "string" && v.msg) msg = v.msg // WorkBuddy's own {"code", "msg"}
   else if (typeof v?.data?.msg === "string") msg = v.data.msg
 
-  const hint = isRefused ? REFUSED_HINT : isRestricted ? RESTRICTED_HINT : EXHAUSTED_HINT
-  const type = isRefused || isRestricted ? "permission_error" : "insufficient_quota"
-  const errCode = isRefused ? null : isRestricted ? RESTRICTED_CODE : 14018
+  const other = !isRefused && !isRestricted && !isExhausted
+  const hint = isRefused ? REFUSED_HINT : isRestricted ? RESTRICTED_HINT : isExhausted ? EXHAUSTED_HINT : elseHint
+  const type = isRefused || isRestricted ? "permission_error" : isExhausted ? "insufficient_quota" : "invalid_request_error"
+  const errCode = isRefused || other ? null : isRestricted ? RESTRICTED_CODE : 14018
   // a refusal says where its fix is written down, so whoever holds the error
   // — the person, or the agent they paste it to — can go and read it. It goes
   // before the hint, never after: the hint is the message's end.
   const where = isRefused ? `${REFUSED_DOC} — ` : ""
-  msg = `${msg} — ${where}${hint}`
+  msg = `${msg || `HTTP ${res.status}`} — ${where}${hint}`
   const headers = new Headers(res.headers)
   headers.set("content-type", "application/json")
   headers.delete("content-length")
   headers.delete("content-encoding")
   headers.set("X-Magpie-Sign-In", "kept")
-  return new Response(JSON.stringify({ error: { message: msg, type, code: errCode } }), { status: res.status, statusText: res.statusText, headers })
+  const status = other && res.status >= 500 ? 400 : res.status
+  // the request id WorkBuddy gave it goes too, for the user to quote
+  const requestId = requestIdOf(v, at)
+  const error = { message: msg, type, code: errCode, ...(requestId ? { request_id: requestId } : {}) }
+  return new Response(JSON.stringify({ error }), { status, statusText: status === res.status ? res.statusText : "Bad Request", headers })
 }
 
 export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_ESTIMATED_WINDOWS, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
+export const _internal = { SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }

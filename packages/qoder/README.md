@@ -8,6 +8,7 @@ accounts exist only on their own:
 |---|---|---|---|
 | `qoder` | qoder.com (international) | Google, GitHub or email | `QoderAuthPlugin` |
 | `qoder-cn` | qoder.cn ([Qoder CN](#qoder-cn)) | Alibaba Cloud or phone number | `QoderCNAuthPlugin` |
+| `qoder-team` | qoder.com.cn ([Qoder Teams](#qoder-teams)) | a Teams member: phone, email or the organization's SSO | `QoderTeamAuthPlugin` |
 | `qwenwork` | gateway.qwenwork.cn ([QwenWork](#qwenwork-千问办公)) | phone number or email | `QwenWorkAuthPlugin` |
 | `qwenwork-enterprise` | the enterprise's own domain ([QwenWork](#qwenwork-千问办公)) | email OTP or enterprise SSO | `QwenWorkEnterpriseAuthPlugin` |
 
@@ -115,6 +116,16 @@ itself.
     powered by DeepSeek Harness.`, goes with a comma before `powered by`
     (since 0.2.73, #1517): Qoder CN puts a request whose system prompt
     holds that line, as written, in a queue that never moves.
+  - Another agent's name before a comma, such as ZCode's `You are ZCode, an
+    interactive agent` or Codex's `You are Codex, based on GPT-5.`, goes as
+    two sentences, `You are ZCode. You are an interactive agent` (since
+    0.2.79, #1667): Qoder CN parks a request with the name and comma as
+    written in the same queue. Qoder's own names stay as they are.
+  - Kimi Code's identity line, `You are Kimi Code, an interactive general AI
+    agent running on a user's computer.`, goes as `You are a coding agent, ...`
+    (since 0.2.81): Qoder CN puts a request whose system prompt opens with
+    that line in the same 10605 / p2 / `RESOURCE_LIMIT` queue. The rest of the
+    prompt and your messages go as written.
   - Messages become text and image blocks.
   - Tool calls and results become OpenAI tool turns. Images a tool returned
     follow in a user turn.
@@ -204,7 +215,8 @@ itself.
 | A quota (codes 110, 112–119, 122) | 429 |
 | A model the account's listing has off while its usage says no credits are left (since 0.2.64, #880) | 429 usage limit reached, with the credits used and the model; a model off with credits left, or whose usage can't be read, stays 400 `unknown or disabled model`, and an id Qoder never served is that 400 at once |
 | Busy or queued for the model (code 10605) | Since 0.2.28 the request waits in Qoder's queue as Qoder's client does (below), then is sent again; since 0.2.62 a streamed request is answered 200 at once and kept alive with SSE comments for up to an hour (since 0.2.71, 5 minutes when the queue hasn't moved with nothing ahead), its outcome in the stream; past the wait, 503 with `Retry-After` from Qoder's `retryAfterSeconds` (30s when it gives none). Since 0.2.40, when magpie has another candidate after this request (`x-magpie-fallback: 1`), the 503 comes at once, saying the queue and how many are ahead, and magpie asks the next. The sign-in is untouched |
-| A refusal of the request itself (codes 406, 416, 430, 80411, 80412, 100400–100403) | 400, with Qoder's words |
+| Qoder's content safety check refusing the conversation (an HTTP 406 such as "Session blocked, Please clear context try again", or code 406) | Since 0.2.82, 400 with error type `content_filter` and code 406, Qoder's words first: magpie reads it as a refusal of the content, asks the next candidate as its refusal setting allows, and rests no account. The plugin asks Qoder once, and the sign-in is untouched |
+| A refusal of the request itself (codes 416, 430, 80411, 80412, 100400–100403) | 400, with Qoder's words |
 | "Error in upstream response", the model's own vendor behind Qoder failing, which Qoder sends as a 400 (since 0.2.24) | 502, so magpie asks again or another account; the sign-in is untouched |
 | "Range of max_tokens should be [1, N]" behind "Error in upstream response" (since 0.2.63) | Asked again once with max_tokens N, which later requests for that model are sent from the start; refused again, 400 with Qoder's words, the sign-in untouched. QoDuck (`lmodel`) is never sent more than 131072, and a model whose listing entry names `max_output_tokens` never more than that; a smaller max_tokens goes as asked |
 | A failure before the answer starts | Qoder's status |
@@ -420,6 +432,42 @@ tests on a real Lingma dedicated domain. The folders and the model names
 were checked against Qoder CN IDE 1.38.0. This plugin itself has not been
 tried on one.
 
+## Qoder Teams
+
+`qoder-team` is for Qoder CN's **Teams (团队版)** seats. An organization is
+bought on Alibaba Cloud and managed on qoder.com.cn; its members are invited
+by email, by phone or through the organization's SSO, and sign in there.
+qoder.com.cn and qoder.cn serve the same app — on 2026-11-27 the same bytes at
+`/` and `/users/sign-in`, and the same `/device/selectAccounts` page — so a
+Teams account speaks the protocol [above](#qoder-cn) on the same hosts:
+
+| | `qoder-cn` | `qoder-team` |
+|---|---|---|
+| Sign-in page | qoder.cn | qoder.com.cn |
+| Accounts: poll, tokens, user info, usage | openapi.qoder.com.cn | the same |
+| Models and chat | gateway.qoder.com.cn | the same |
+| Device-flow client id | Qoder CN's CLI's | the same |
+
+The sign-in page is the only difference, and it is the domain the
+organization's invitation and SSO links point at.
+
+What a Teams account adds:
+
+- The organization its user info names (`organization_id` /
+  `organization_name`, or a nested `organization`) is kept on the credential
+  as `orgId` / `orgName`, and the account is named for it: `dev@acme.cn (Acme)`
+  is its `accountId`, `dev@acme.cn · Acme` its card. The same person's
+  personal account on `qoder-cn` therefore stays a row of its own, and a PAT
+  sign-in names the same account a browser sign-in does.
+- An account whose user info names no organization is named as `qoder-cn`
+  names it: the Teams site also serves personal accounts.
+- **Sign in with Qoder Teams Enterprise (VPC)** and **… dedicated domain** are
+  offered as they are on Qoder CN: an organization on a VPC instance or a
+  dedicated domain belongs to the same Teams plan.
+
+Tried with a real Teams seat (Qoder CN, phone sign-in, 2026-11-27): the
+sign-in, the organization read from user info, the model list and chat work.
+
 ## The card's name
 
 An account signed in with a phone is shown by that phone — masked, `138****8000` — not by
@@ -429,6 +477,10 @@ its `accountId`, which is a uuid. Qoder CN's user info answers the number as `se
 QwenWork's phone accounts answer only the last four digits, as `name`, beside a synthetic
 `phone_<uuid>@phone.local` email (measured): the card shows `****8000` and never that email.
 An email sign-in keeps its email.
+
+On a Teams site (`qoder-team`) the organization follows the name — `dev@acme.cn · Acme` —
+and the `accountId` carries it too, `dev@acme.cn (Acme)`, so a team seat and the same
+person's personal account are two accounts to magpie.
 
 `accountId` stays the account's identity — what magpie keys the user's own name for
 it, its proxy, model picks, caps and a gateway key's account list by — so it never

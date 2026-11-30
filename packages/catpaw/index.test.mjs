@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { describe, test, expect, beforeAll, afterAll, beforeEach } from "bun:test"
 import { mkdirSync, rmSync, writeFileSync, mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -116,6 +117,26 @@ describe("sign-in methods", () => {
     expect(result.type).toBe("success")
     expect(result.access).toBe("pasted-token")
     expect(await method.authorize({ token: "" })).toMatchObject({ type: "failed" })
+  })
+
+  test("manual paste fills a distinct identity from current-user, so two pastes do not overwrite each other", async () => {
+    // the fake accepts any token the web sign-in handed out: arm one, paste
+    // it, and current-user names the account like it does for a web sign-in
+    fake.state.webTokens.add("pasted-a")
+    const method = plugin.auth.methods.find((m) => m.label.includes("Paste"))
+    const ok = await (await method.authorize({ token: "pasted-a" })).callback()
+    expect(ok.accountId).toBe("网页用户")
+    expect(ok.uid).toBe("42")
+    expect(fake.state.currentUserCalls).toBe(1)
+
+    // a token current-user refuses still signs in: the fallback fingerprint
+    // keeps the identity distinct instead of the shared "手动粘贴" slot
+    const fallback = await (await method.authorize({ token: "0123456789abcdef" })).callback()
+    expect(fallback.type).toBe("success")
+    expect(fallback.accountId).toBe("手动粘贴")
+    // the fingerprint is the token's hash, not a slice of the token itself
+    expect(fallback.uid).toBe(`manual-${createHash("sha256").update("0123456789abcdef").digest("hex").slice(0, 8)}`)
+    expect(fake.state.currentUserCalls).toBe(2)
   })
 
   test("web sign-in: login-config names the entry, poll-token hands the token once claimed", async () => {
@@ -469,6 +490,53 @@ describe("chat", () => {
     })
     const body = await res.json()
     expect(body.choices[0].message.tool_calls[0].function.name).toBe("Bash")
+  })
+  test("a reply whose JSON carries a literal newline inside a string still becomes a call (control-char repair)", async () => {
+    // kimi-k3.1-pro has been seen to emit the instructed JSON with a real
+    // newline inside a string value: strict JSON.parse fails and the raw
+    // text leaks to the user as content. The repair escapes control chars
+    // inside string literals only, so the call comes back as a call.
+    const raw = '{"tool_calls":[{"name":"Bash","arguments":{"command":"echo a\nls"}}]}'
+    fake.state.turnFramesQueue = [
+      [
+        { message: { content: [{ type: "text", text: raw.slice(0, 25) }] } },
+        { message: { content: [{ type: "text", text: raw }] }, finished: true },
+      ],
+    ]
+    const loader = await plugin.auth.loader(getAuth)
+    const res = await loader.fetch(`${fake.url}/api/agent/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({
+        model: "longcat-2.0",
+        messages: [{ role: "user", content: "run ls" }],
+        tools: [{ type: "function", function: { name: "Bash", parameters: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } } }],
+      }),
+    })
+    const body = await res.json()
+    expect(body.choices[0].finish_reason).toBe("tool_calls")
+    expect(body.choices[0].message.tool_calls[0].function.name).toBe("Bash")
+    expect(JSON.parse(body.choices[0].message.tool_calls[0].function.arguments)).toEqual({ command: "echo a\nls" })
+  })
+
+  test("a drifted name is matched by prefix (read_file → read)", async () => {
+    const callText = JSON.stringify({ tool_calls: [{ name: "read_file", arguments: { path: "a.txt" } }] })
+    fake.state.turnFramesQueue = [
+      [
+        { message: { content: [{ type: "text", text: callText }] } },
+        { message: { content: [{ type: "text", text: callText }] }, finished: true },
+      ],
+    ]
+    const loader = await plugin.auth.loader(getAuth)
+    const res = await loader.fetch(`${fake.url}/api/agent/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({
+        model: "longcat-2.0",
+        messages: [{ role: "user", content: "read a.txt" }],
+        tools: [{ type: "function", function: { name: "read", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } } }],
+      }),
+    })
+    const body = await res.json()
+    expect(body.choices[0].message.tool_calls[0].function.name).toBe("read")
   })
 
   test("a named tool_choice whose reply calls another tool gets the retry", async () => {
@@ -1027,11 +1095,117 @@ describe("models the vendor added (the desktop client asks the gateway for its l
   })
 })
 
+describe("native tool_use frames (kimi-k3.1-pro)", () => {
+  const tool = { type: "function", function: { name: "Bash", parameters: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } } }
+  // cumulative frames exactly as the gateway sends them: the params string
+  // grows across frames and the finished flag rides the last one. The model
+  // answers with its native tool_use blocks instead of the instructed JSON.
+  const nativeFrames = (name = "Bash", params = '{"command": "ls"}') => [
+    { message: { content: [{ type: "tool_use", toolCallId: "call_1", toolName: name, toolParams: params.slice(0, 6) }] } },
+    { message: { content: [{ type: "tool_use", toolCallId: "call_1", toolName: name, toolParams: params }] }, finished: true },
+  ]
+  const ask = async (body) => {
+    const loader = await plugin.auth.loader(getAuth)
+    return loader.fetch(`${fake.url}/api/agent/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "longcat-2.0", messages: [{ role: "user", content: "list the files" }], ...body }),
+    })
+  }
+
+  test("native tool_use frames become tool_calls (non-stream)", async () => {
+    fake.state.turnFramesQueue = [nativeFrames()]
+    const res = await ask({ tools: [tool] })
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.choices[0].finish_reason).toBe("tool_calls")
+    expect(body.choices[0].message.tool_calls[0].function.name).toBe("Bash")
+    expect(JSON.parse(body.choices[0].message.tool_calls[0].function.arguments)).toEqual({ command: "ls" })
+    expect(fake.state.rounds).toBe(1)
+  })
+
+  test("native tool_use frames become tool_calls deltas (stream)", async () => {
+    fake.state.turnFramesQueue = [nativeFrames()]
+    const res = await ask({ tools: [tool], stream: true })
+    expect(res.status).toBe(200)
+    const text = await res.text()
+    expect(text).toContain('"tool_calls"')
+    expect(text).toContain('"finish_reason":"tool_calls"')
+    expect(text.endsWith("data: [DONE]\n\n")).toBe(true)
+  })
+
+  test("a native call with a drifted name is matched by prefix", async () => {
+    fake.state.turnFramesQueue = [nativeFrames("bash_command")]
+    const res = await ask({ tools: [tool] })
+    const body = await res.json()
+    expect(body.choices[0].message.tool_calls[0].function.name).toBe("Bash")
+  })
+
+  test("a native call with an unknown name is dropped: empty answer, no leak", async () => {
+    fake.state.turnFramesQueue = [nativeFrames("TotallyUnknown")]
+    const res = await ask({ tools: [tool] })
+    const body = await res.json()
+    expect(body.choices[0].finish_reason).toBe("stop")
+    expect(body.choices[0].message.tool_calls).toBeUndefined()
+    expect(body.choices[0].message.content ?? "").not.toContain("TotallyUnknown")
+  })
+
+  test("a native call missing its tool's required argument is dropped, as on the JSON path", () => {
+    // bash_output drifts to Bash by prefix, but carries BashOutput's arguments
+    const uses = [{ id: "call_1", name: "bash_output", params: '{"bash_id": "1"}' }]
+    expect(_internal.toolCallsFromUses(uses, [tool], "auto")).toEqual([])
+    expect(_internal.toolCallsFromUses([{ ...uses[0], params: '{"command": "ls"}' }], [tool], "auto")).toHaveLength(1)
+  })
+
+  test("a native call to a tool other than the one tool_choice names is dropped", () => {
+    const read = { type: "function", function: { name: "Read", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } } }
+    const uses = [{ id: "call_1", name: "Bash", params: '{"command": "ls"}' }]
+    const named = { type: "function", function: { name: "Read" } }
+    expect(_internal.toolCallsFromUses(uses, [tool, read], named)).toEqual([])
+    expect(_internal.toolCallsFromUses(uses, [tool, read], "auto")).toHaveLength(1)
+  })
+
+  test("a native call after prose that already streamed still reaches the agent (stream)", async () => {
+    fake.state.turnFramesQueue = [[
+      { message: { content: [{ type: "text", text: "Let me look." }] } },
+      { message: { content: [{ type: "text", text: "Let me look." }, { type: "tool_use", toolCallId: "call_1", toolName: "Bash", toolParams: '{"command": "ls"}' }] }, finished: true },
+    ]]
+    const res = await ask({ tools: [tool], stream: true })
+    const text = await res.text()
+    expect(text).toContain("Let me look.")
+    expect(text).toContain('"tool_calls"')
+    expect(text).toContain('"finish_reason":"tool_calls"')
+  })
+
+  test("with tool_choice=required a native-only reply still counts and does not retry", async () => {
+    fake.state.turnFramesQueue = [nativeFrames()]
+    const res = await ask({ tools: [tool], tool_choice: "required" })
+    const body = await res.json()
+    expect(body.choices[0].message.tool_calls[0].function.name).toBe("Bash")
+    expect(fake.state.rounds).toBe(1)
+  })
+})
+
 describe("helpers", () => {
   test("model type mapping", () => {
     expect(_internal.modelTypeOf("longcat-2.0")).toBe(77)
     expect(_internal.modelTypeOf("kimi-k3")).toBe(83)
     expect(_internal.modelTypeOf("unknown")).toBe(77)
+  })
+  test("tool-name drift resolution", () => {
+    const tools = [
+      { type: "function", function: { name: "read", parameters: { type: "object" } } },
+      { type: "function", function: { name: "read_file", parameters: { type: "object" } } },
+    ]
+    expect(_internal.resolveToolName("Read", tools)).toBe("read")
+    expect(_internal.resolveToolName("read_file", tools)).toBe("read_file")
+    expect(_internal.resolveToolName("read_something", tools)).toBe("read")
+    expect(_internal.resolveToolName("grep", tools)).toBe(null)
+    // two declared names match equally well: ambiguous beats wrong
+    const ambiguous = [
+      { type: "function", function: { name: "readx", parameters: { type: "object" } } },
+      { type: "function", function: { name: "ready", parameters: { type: "object" } } },
+    ]
+    expect(_internal.resolveToolName("read", ambiguous)).toBe(null)
   })
 })
 
@@ -1170,5 +1344,147 @@ describe("out of credits (plugins#933)", () => {
     }
     const it = await _internal.primed(lateFail(), 10)
     await expect(it.next()).rejects.toThrow("late")
+  })
+})
+
+describe("contextInfo.usage passthrough", () => {
+  const USAGE = {
+    prompt_tokens: 36,
+    completion_tokens: 18,
+    total_tokens: 19254,
+    cache_read_tokens: 19200,
+    cache_write_tokens: 0,
+    credit_cost: 0,
+  }
+  const EXPECTED = {
+    prompt_tokens: 19236,
+    completion_tokens: 18,
+    total_tokens: 19254,
+    cached_tokens: 19200,
+    prompt_tokens_details: { cached_tokens: 19200, cache_write_tokens: 0 },
+  }
+  const TOOL = { type: "function", function: { name: "Bash", description: "run a shell command", parameters: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } } }
+  const CALL_TEXT = JSON.stringify({ tool_calls: [{ name: "Bash", arguments: { command: "ls" } }] })
+  const frames = (usage, text = "ok") => [
+    { message: { content: [{ type: "text", text }] } },
+    {
+      message: { content: [{ type: "text", text }], finished: true },
+      ...(usage ? { contextInfo: { usage } } : {}),
+    },
+  ]
+  const streamUsage = (text) => text.split("\n")
+    .filter((line) => line.startsWith("data: ") && line !== "data: [DONE]")
+    .map((line) => JSON.parse(line.slice(6)))
+    .filter((frame) => frame.usage)
+  const ask = async (body) => {
+    const loader = await plugin.auth.loader(getAuth)
+    return loader.fetch("https://ai.catpaw.meituan.com/v1/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model: "longcat-2.0", messages: [{ role: "user", content: "hi" }], ...body }),
+    })
+  }
+
+  test("cache reads and writes are both folded into OpenAI prompt_tokens", () => {
+    expect(_internal.usageFromFrame({ contextInfo: { usage: USAGE } })).toEqual(EXPECTED)
+  })
+
+  test("camelCase usage names are accepted too", () => {
+    const camel = { promptTokens: 36, completionTokens: 18, totalTokens: 19318, cacheReadTokens: 19200, cacheWriteTokens: 64 }
+    expect(_internal.usageFromFrame({ contextInfo: { usage: camel } })).toEqual({
+      prompt_tokens: 19300,
+      completion_tokens: 18,
+      total_tokens: 19318,
+      cached_tokens: 19200,
+      prompt_tokens_details: { cached_tokens: 19200, cache_write_tokens: 64 },
+    })
+  })
+
+  test("a frame without usage returns null, never a fabricated zero", () => {
+    expect(_internal.usageFromFrame({ contextInfo: {} })).toBeNull()
+    expect(_internal.usageFromFrame({})).toBeNull()
+    expect(_internal.usageFromFrame({ contextInfo: { usage: {} } })).toBeNull()
+  })
+
+  test("forced tool_choice retries add both turns instead of overwriting", () => {
+    const a = _internal.usageFromFrame({ contextInfo: { usage: USAGE } })
+    const b = _internal.usageFromFrame({ contextInfo: { usage: { ...USAGE, completion_tokens: 20, cache_write_tokens: 64, total_tokens: 19318 } } })
+    expect(_internal.addUsage(a, b)).toEqual({
+      prompt_tokens: 38536,
+      completion_tokens: 38,
+      total_tokens: 38572,
+      cached_tokens: 38400,
+      prompt_tokens_details: { cached_tokens: 38400, cache_write_tokens: 64 },
+    })
+    expect(_internal.addUsage(a, null)).toEqual(a)
+  })
+
+  test("non-stream replies carry a usage block", async () => {
+    fake.state.turnFramesQueue = [frames(USAGE)]
+    const res = await ask({})
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.usage).toEqual(EXPECTED)
+  })
+
+  test("stream replies emit a choices:[] usage frame before [DONE]", async () => {
+    fake.state.turnFramesQueue = [frames(USAGE)]
+    const res = await ask({ stream: true })
+    const text = await res.text()
+    const framesWithUsage = streamUsage(text)
+    expect(framesWithUsage).toHaveLength(1)
+    expect(framesWithUsage[0].choices).toEqual([])
+    expect(framesWithUsage[0].usage).toEqual(EXPECTED)
+    expect(text).toContain("data: [DONE]")
+    expect(text.indexOf('"usage"')).toBeLessThan(text.indexOf("[DONE]"))
+  })
+
+  test("no upstream usage means no fabricated numbers", async () => {
+    fake.state.turnFramesQueue = [frames(null)]
+    const res = await ask({})
+    const body = await res.json()
+    expect(body.usage).toBeUndefined()
+  })
+
+  test("buffered tool calls carry usage through the plugin", async () => {
+    fake.state.turnFramesQueue = [frames(USAGE, CALL_TEXT)]
+    const res = await ask({ tools: [TOOL] })
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.choices[0].finish_reason).toBe("tool_calls")
+    expect(body.choices[0].message.tool_calls[0].function.name).toBe("Bash")
+    expect(body.usage).toEqual(EXPECTED)
+    expect(fake.state.rounds).toBe(1)
+  })
+
+  test("streamed tool calls emit a choices:[] usage frame before [DONE]", async () => {
+    fake.state.turnFramesQueue = [frames(USAGE, CALL_TEXT)]
+    const res = await ask({ tools: [TOOL], stream: true })
+    const text = await res.text()
+    expect(res.status).toBe(200)
+    expect(text).toContain('"finish_reason":"tool_calls"')
+    const framesWithUsage = streamUsage(text)
+    expect(framesWithUsage).toHaveLength(1)
+    expect(framesWithUsage[0].choices).toEqual([])
+    expect(framesWithUsage[0].usage).toEqual(EXPECTED)
+    expect(text.indexOf('"usage"')).toBeLessThan(text.indexOf("data: [DONE]"))
+  })
+
+  test("forced tool_choice retry adds both turns' usage through the plugin", async () => {
+    fake.state.turnFramesQueue = [
+      frames(USAGE, "我直接说明一下"),
+      frames({ ...USAGE, completion_tokens: 20, cache_write_tokens: 64, total_tokens: 19318 }, CALL_TEXT),
+    ]
+    const res = await ask({ tools: [TOOL], tool_choice: "required" })
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(fake.state.rounds).toBe(2)
+    expect(body.choices[0].message.tool_calls[0].function.name).toBe("Bash")
+    expect(body.usage).toEqual({
+      prompt_tokens: 38536,
+      completion_tokens: 38,
+      total_tokens: 38572,
+      cached_tokens: 38400,
+      prompt_tokens_details: { cached_tokens: 38400, cache_write_tokens: 64 },
+    })
   })
 })

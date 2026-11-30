@@ -178,6 +178,64 @@ const configModel = (id, m) => ({
 const errorResponse = (status, message, fields = {}, headers = {}) =>
   new Response(JSON.stringify({ error: { message, ...fields } }), { status, headers: { "content-type": "application/json", ...headers } })
 
+// turn 的最后一帧（message.finished=true）带 contextInfo.usage —— 真机抓包
+// 实证 2026-11-28：prompt_tokens 36 / completion_tokens 63 /
+// cache_read_tokens 19200。上游的 prompt_tokens 不含 cache_read 和
+// cache_write，而 OpenAI 口径都含，所以这里把两者都折回 prompt_tokens；
+// 否则网关会以为输入只有 36 token，Claude 写缓存的轮子还会漏算。
+// CatPaw 同时发 snake_case 和 camelCase 两种字段名，两种都收。
+// 旧的"会话协议不返回 token 数"注释是错的，别再照抄。
+function usageFromFrame(frame) {
+  const u = frame?.contextInfo?.usage ?? frame?.contextInfo
+  if (!u || typeof u !== "object" || Array.isArray(u)) return null
+  // 字段可能同时出现两种拼写，也可能一方是 0；取第一个正数，全为 0 才返回 0
+  const pick = (...keys) => {
+    const values = keys
+      .map((key) => u[key])
+      .filter((v) => typeof v === "number" && Number.isFinite(v) && v >= 0)
+      .map((v) => Math.floor(v))
+    return values.find((v) => v > 0) ?? 0
+  }
+  const prompt = pick("prompt_tokens", "promptTokens")
+  const completion = pick("completion_tokens", "completionTokens")
+  const cached = pick("cache_read_tokens", "cacheReadTokens")
+  const wrote = pick("cache_write_tokens", "cacheWriteTokens")
+  const total = pick("total_tokens", "totalTokens")
+  if (!prompt && !completion && !cached && !wrote && !total) return null
+  const promptTokens = prompt + cached + wrote
+  const completionTokens = completion
+  return {
+    prompt_tokens: promptTokens,
+    completion_tokens: completionTokens,
+    // 上游 total 已经是 prompt + read + write + completion，优先照抄
+    total_tokens: total || promptTokens + completionTokens,
+    // magpie 网关从顶层 cached_tokens 和 details 两处都能读到
+    cached_tokens: cached,
+    prompt_tokens_details: { cached_tokens: cached, cache_write_tokens: wrote },
+  }
+}
+
+// forced tool_choice 会再打一次上游，两次都烧 token；只记最后一次会少算
+function addUsage(a, b) {
+  if (!a) return b
+  if (!b) return a
+  const ad = a.prompt_tokens_details ?? {}
+  const bd = b.prompt_tokens_details ?? {}
+  const cached = (a.cached_tokens ?? ad.cached_tokens ?? 0) + (b.cached_tokens ?? bd.cached_tokens ?? 0)
+  const wrote = (ad.cache_write_tokens ?? 0) + (bd.cache_write_tokens ?? 0)
+  const prompt = a.prompt_tokens + b.prompt_tokens
+  const completion = a.completion_tokens + b.completion_tokens
+  return {
+    prompt_tokens: prompt,
+    completion_tokens: completion,
+    total_tokens:
+      (a.total_tokens ?? (a.prompt_tokens + a.completion_tokens)) +
+      (b.total_tokens ?? (b.prompt_tokens + b.completion_tokens)),
+    cached_tokens: cached,
+    prompt_tokens_details: { cached_tokens: cached, cache_write_tokens: wrote },
+  }
+}
+
 // Refused is a failure with the status the agent should see: out of credit
 // a 402 (magpie rests the account for credit, not as broken), a rate limit
 // a 429 with its wait, a lost sign-in a 401 — each with a sentence to read
@@ -257,6 +315,7 @@ async function bodyText(input, init) {
 
 // ── credentials: the desktop client's file, read live ─────────────────────
 
+const { createHash } = await import("node:crypto")
 const fs = await import("node:fs")
 const os = await import("node:os")
 const path = await import("node:path")
@@ -522,6 +581,51 @@ const parseJsonLoose = (text) => {
   }
 }
 
+// kimi sometimes writes the tool-call JSON with literal newlines or tabs
+// INSIDE string values (a long command, say); strict JSON.parse refuses and
+// the whole call would leak to the agent as text. Only control characters
+// found inside string literals get escaped — structure outside strings is
+// untouched, and this runs only after a strict parse already failed
+function repairJsonControlChars(text) {
+  let out = ""
+  let inString = false
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (inString && ch === "\\") {
+      out += ch + (text[i + 1] ?? "")
+      i++
+      continue
+    }
+    if (ch === '"') inString = !inString
+    if (inString && (ch === "\n" || ch === "\r" || ch === "\t")) {
+      out += ch === "\n" ? "\\n" : ch === "\r" ? "\\r" : "\\t"
+      continue
+    }
+    out += ch
+  }
+  return parseJsonLoose(out)
+}
+
+// tool-name resolution with drift tolerance: exact (case-insensitive)
+// first; then a prefix drift — the model wrote read_file for a declared
+// read, or powershell_command for powershell. The longest declared name
+// that matches wins; two equally good matches stay unknown (ambiguous
+// beats wrong)
+function resolveToolName(rawName, tools) {
+  const wanted = String(rawName ?? "").toLowerCase()
+  if (!wanted) return null
+  const declared = tools.map(toolNameOf).filter(Boolean)
+  const exact = declared.find((n) => n.toLowerCase() === wanted)
+  if (exact) return exact
+  const matches = declared.filter((n) => {
+    const l = n.toLowerCase()
+    return l.startsWith(wanted) || wanted.startsWith(l)
+  })
+  if (matches.length === 0) return null
+  const best = matches.reduce((a, b) => (b.length > a.length ? b : a))
+  return matches.filter((n) => n.length === best.length).length === 1 ? best : null
+}
+
 // the reply text → OpenAI tool_calls. The whole reply must be the call
 // JSON — a bare object or a single fenced block; an example quoted inside
 // prose is not a call. Unknown names are dropped; a drifted name case is
@@ -535,7 +639,7 @@ function toolCallsFromText(text, tools, toolChoice) {
   if (!raw) return []
   const fenced = raw.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)
   const candidate = fenced ? fenced[1].trim() : raw
-  const parsed = parseJsonLoose(candidate)
+  const parsed = parseJsonLoose(candidate) ?? repairJsonControlChars(candidate)
   if (!parsed || typeof parsed !== "object") return []
   let items = Array.isArray(parsed)
     ? parsed
@@ -552,12 +656,11 @@ function toolCallsFromText(text, tools, toolChoice) {
       : parsed
     if ((bare.name || bare.tool) && bare.arguments !== undefined) items = [bare]
   }
-  const known = new Map(tools.map((t) => [toolNameOf(t).toLowerCase(), toolNameOf(t)]).filter(([k]) => k))
   const choice = normalizeToolChoice(toolChoice)
   const out = []
   for (const call of items) {
     const rawName = call?.name || call?.tool || call?.function?.name || ""
-    const name = known.get(String(rawName).toLowerCase())
+    const name = resolveToolName(rawName, tools)
     if (!name) continue
     if (choice.mode === "named" && name !== choice.name) continue
     let args = call?.arguments ?? call?.input ?? call?.parameters ?? call?.function?.arguments ?? {}
@@ -566,11 +669,49 @@ function toolCallsFromText(text, tools, toolChoice) {
       args = p && typeof p === "object" ? p : { value: args }
     }
     if (!args || typeof args !== "object") args = {}
-    const schema = toolParamsOf(tools.find((t) => toolNameOf(t) === name))
-    const required = Array.isArray(schema?.required) ? schema.required : []
-    if (required.some((k) => args[k] === undefined)) continue
+    if (missesRequired(name, args, tools)) continue
     out.push({
       id: `call_${Date.now().toString(36)}_${out.length}`,
+      type: "function",
+      function: { name, arguments: JSON.stringify(args) },
+    })
+  }
+  return out
+}
+
+// a call that leaves out an argument its tool requires is dropped, on either
+// path: a drifted name matched by prefix to the wrong tool (BashOutput's
+// bash_output read as Bash) carries the other tool's arguments, and must not
+// run
+function missesRequired(name, args, tools) {
+  const schema = toolParamsOf(tools.find((t) => toolNameOf(t) === name))
+  const required = Array.isArray(schema?.required) ? schema.required : []
+  return required.some((k) => args[k] === undefined)
+}
+
+// native tool_use blocks → OpenAI tool_calls. Same drop rules as the text
+// path: unknown names, a call to a tool other than the one tool_choice names,
+// params that fail to parse and a missing required argument are dropped
+function toolCallsFromUses(uses, tools, toolChoice) {
+  const choice = normalizeToolChoice(toolChoice)
+  if (choice.mode === "none") return []
+  if (!Array.isArray(uses) || uses.length === 0) return []
+  const out = []
+  for (const use of uses) {
+    const name = resolveToolName(use?.name, tools)
+    if (!name) continue
+    if (choice.mode === "named" && name !== choice.name) continue
+    let args
+    try {
+      const p = typeof use.params === "string" ? parseJsonLoose(use.params) : use.params
+      if (!p || typeof p !== "object") continue
+      args = p
+    } catch {
+      continue
+    }
+    if (missesRequired(name, args, tools)) continue
+    out.push({
+      id: use.id || `call_${Date.now().toString(36)}_${out.length}`,
       type: "function",
       function: { name, arguments: JSON.stringify(args) },
     })
@@ -673,7 +814,12 @@ async function* runConversation(token, chat, signal, modelType = modelTypeOf(cha
   let prevReasoning = ""
   let finalText = ""
   let finalReasoning = ""
+  let finalUsage = null
   let frameCount = 0
+  // kimi-k3.1-pro intermittently skips the instructed JSON and emits
+  // NATIVE tool_use blocks instead; the latest cumulative params per
+  // toolCallId are collected here and handed out with the done event
+  const toolUses = new Map()
   // a head held as maybe the credit gate that never became it goes out
   // before the end
   function* held() {
@@ -693,7 +839,7 @@ async function* runConversation(token, chat, signal, modelType = modelTypeOf(cha
       const data = line.slice(5).trim()
       if (data === "[DONE]") {
         yield* held()
-        yield { done: true, text: finalText, reasoning: finalReasoning }
+        yield { done: true, text: finalText, reasoning: finalReasoning, toolUses: [...toolUses.values()], usage: finalUsage }
         return
       }
       let frame
@@ -703,6 +849,9 @@ async function* runConversation(token, chat, signal, modelType = modelTypeOf(cha
         continue
       }
       frameCount++
+      // 用量只在收尾帧出现，且是累计值：同一轮里取最后一次，不能相加
+      const frameUsage = usageFromFrame(frame)
+      if (frameUsage) finalUsage = frameUsage
       if (frame.error) {
         const said = String(frame.error.message || "")
         if (said.includes("余额不足")) throw outOfCredit(said)
@@ -711,6 +860,15 @@ async function* runConversation(token, chat, signal, modelType = modelTypeOf(cha
       const msg = frame.message
       if (!msg || !Array.isArray(msg.content)) continue
       for (const c of msg.content) {
+        if (c.type === "tool_use") {
+          const key = String(c.toolCallId ?? c.toolName ?? crypto.randomUUID())
+          toolUses.set(key, {
+            id: String(c.toolCallId ?? ""),
+            name: String(c.toolName ?? ""),
+            params: typeof c.toolParams === "string" ? c.toolParams : JSON.stringify(c.toolParams ?? {}),
+          })
+          continue
+        }
         if (c.type !== "text") continue
         const curText = c.text || ""
         // the credit gate (plugins#933), judged only before any text went
@@ -742,7 +900,7 @@ async function* runConversation(token, chat, signal, modelType = modelTypeOf(cha
   // the stream ended without [DONE]
   if (finalText === "" && frameCount === 0) throw new Error("妙手 SSE 流结束但没有任何帧")
   yield* held()
-  yield { done: true, text: finalText, reasoning: finalReasoning }
+  yield { done: true, text: finalText, reasoning: finalReasoning, toolUses: [...toolUses.values()], usage: finalUsage }
 }
 
 // ── the plugin ─────────────────────────────────────────────────────────────
@@ -839,28 +997,37 @@ export async function CatPawAuthPlugin({ client } = {}) {
               const runTurn = async (messages) => {
                 let text = ""
                 let reasoning = ""
+                let toolUses = []
+                let usage = null
                 for await (const ev of runConversation(token, { ...chat, messages }, init.signal, spec?.type)) {
                   if (ev.delta) text += ev.delta
                   if (ev.reasoningDelta) reasoning += ev.reasoningDelta
                   if (ev.done) {
                     text = ev.text
                     reasoning = ev.reasoning
+                    toolUses = Array.isArray(ev.toolUses) ? ev.toolUses : []
+                    usage = ev.usage ?? null
                   }
                 }
-                return { text, reasoning }
+                return { text, reasoning, toolUses, usage }
               }
               if (!chat.stream) {
                 // buffered: collect the whole turn, parse, retry once if a
                 // forced tool_choice went unanswered
                 let text = ""
                 let reasoning = ""
+                let usage = null
                 let calls = []
                 try {
                   const out = await runTurn(baseMessages)
                   text = out.text
                   reasoning = out.reasoning
+                  usage = out.usage
                   if (wantsTools) {
-                    calls = toolCallsFromText(text, chat.tools, chat.tool_choice)
+                    // native tool_use blocks win; the instructed-JSON text
+                    // path stays as the fallback
+                    calls = toolCallsFromUses(out.toolUses, chat.tools, chat.tool_choice)
+                    if (!calls.length) calls = toolCallsFromText(text, chat.tools, chat.tool_choice)
                     if (!calls.length && isToolChoiceRequired(chat.tool_choice)) {
                       // one explicit retry: the failed reply rides along as
                       // an assistant turn, since the retry line alone refers
@@ -872,7 +1039,9 @@ export async function CatPawAuthPlugin({ client } = {}) {
                       ])
                       text = retried.text
                       reasoning = retried.reasoning
-                      calls = toolCallsFromText(text, chat.tools, chat.tool_choice)
+                      usage = addUsage(usage, retried.usage)
+                      calls = toolCallsFromUses(retried.toolUses, chat.tools, chat.tool_choice)
+                      if (!calls.length) calls = toolCallsFromText(text, chat.tools, chat.tool_choice)
                     }
                   }
                 } catch (e) {
@@ -891,6 +1060,7 @@ export async function CatPawAuthPlugin({ client } = {}) {
                     created,
                     model,
                     choices: [{ index: 0, message, finish_reason: calls.length ? "tool_calls" : "stop" }],
+                    ...(usage ? { usage } : {}),
                   }),
                   { status: 200, headers: { "content-type": "application/json" } },
                 )
@@ -920,6 +1090,8 @@ export async function CatPawAuthPlugin({ client } = {}) {
                   `data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta: { tool_calls: [part] }, finish_reason: finish ?? null }] })}\n\n`,
                 )
               const doneFrame = encoder.encode("data: [DONE]\n\n")
+              const usageChunk = (usage) =>
+                encoder.encode(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model, choices: [], usage })}\n\n`)
               const stream = new ReadableStream({
                 async start(controller) {
                   let closed = false
@@ -957,6 +1129,8 @@ export async function CatPawAuthPlugin({ client } = {}) {
                   let committed = false // decided prose — streaming live from here
                   let fullText = ""
                   let calls = []
+                  let nativeUses = []
+                  let usage = null
                   try {
                     for await (const ev of events) {
                       if (closed) return
@@ -978,9 +1152,19 @@ export async function CatPawAuthPlugin({ client } = {}) {
                           }
                         }
                       }
-                      if (ev.done) fullText = ev.text
+                      if (ev.done) {
+                        fullText = ev.text
+                        nativeUses = Array.isArray(ev.toolUses) ? ev.toolUses : []
+                        usage = ev.usage ?? null
+                      }
                     }
-                    if (wantsTools && !committed) {
+                    // native tool_use blocks win, and count after prose
+                    // that already streamed too: the model may say what it
+                    // is about to do and then call. The instructed-JSON text
+                    // path (and its retry) needs the reply held, so it stays
+                    // the fallback while nothing went out
+                    if (wantsTools) calls = toolCallsFromUses(nativeUses, chat.tools, chat.tool_choice)
+                    if (wantsTools && !committed && !calls.length) {
                       calls = toolCallsFromText(fullText, chat.tools, chat.tool_choice)
                       if (!calls.length && forced) {
                         // nothing streamed yet, so a retry is invisible to
@@ -993,7 +1177,9 @@ export async function CatPawAuthPlugin({ client } = {}) {
                           { role: "user", content: forcedToolRetryMessage(chat.tool_choice) },
                         ])
                         fullText = retried.text
-                        calls = toolCallsFromText(fullText, chat.tools, chat.tool_choice)
+                        usage = addUsage(usage, retried.usage)
+                        calls = toolCallsFromUses(retried.toolUses, chat.tools, chat.tool_choice)
+                        if (!calls.length) calls = toolCallsFromText(fullText, chat.tools, chat.tool_choice)
                       }
                     }
                     if (calls.length) {
@@ -1014,6 +1200,7 @@ export async function CatPawAuthPlugin({ client } = {}) {
                     stop()
                     return
                   }
+                  if (usage) push(usageChunk(usage))
                   push(doneFrame)
                   stop()
                 },
@@ -1037,15 +1224,20 @@ export async function CatPawAuthPlugin({ client } = {}) {
                   `data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model, choices })}\n\n`,
                 )
               }
+              const usageChunk = (usage) =>
+                encoder.encode(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model, choices: [], usage })}\n\n`)
               const stream = new ReadableStream({
                 async start(controller) {
                   controller.enqueue(chunk(null, null)) // the role frame
+                  let usage = null
                   try {
                     for await (const ev of events) {
                       if (ev.delta) controller.enqueue(chunk(ev.delta, null))
                       if (ev.reasoningDelta) controller.enqueue(chunk(null, null, ev.reasoningDelta))
                       if (ev.done) {
+                        usage = ev.usage ?? null
                         controller.enqueue(chunk(null, "stop"))
+                        if (usage) controller.enqueue(usageChunk(usage))
                         controller.enqueue(encoder.encode("data: [DONE]\n\n"))
                       }
                     }
@@ -1063,11 +1255,13 @@ export async function CatPawAuthPlugin({ client } = {}) {
 
             let text = ""
             let reasoning = ""
+            let usage = null
             try {
               for await (const ev of runConversation(token, chat, init.signal, spec?.type)) {
                 if (ev.done) {
                   text = ev.text
                   reasoning = ev.reasoning
+                  usage = ev.usage ?? null
                 }
               }
             } catch (e) {
@@ -1080,8 +1274,7 @@ export async function CatPawAuthPlugin({ client } = {}) {
                 created,
                 model,
                 choices: [{ index: 0, message: { role: "assistant", content: text, ...(reasoning ? { reasoning_content: reasoning } : {}) }, finish_reason: "stop" }],
-                // no usage block: the conversation protocol returns no token
-                // counts, and zeros would read as real ones
+                ...(usage ? { usage } : {}),
               }),
               { status: 200, headers: { "content-type": "application/json" } },
             )
@@ -1258,11 +1451,34 @@ export async function CatPawAuthPlugin({ client } = {}) {
           authorize: async (inputs) => {
             const token = String(inputs?.token ?? "").trim()
             if (!token) return { type: "failed", error: "token 必填" }
+            // current-user fills uid/name, like the web sign-in; failing it
+            // does not fail the sign-in (the token itself is already in
+            // hand). It also gives every pasted account a distinct identity:
+            // the host derives each account's storage slot from
+            // accountId/uid, so without this a second paste — same
+            // hardcoded "手动粘贴", no uid — overwrites the first.
+            let accountId = "手动粘贴"
+            let uid = ""
+            try {
+              const res = await fetch(`${passportBase()}/api/gateway/passport/current-user`, {
+                headers: { Accept: "application/json", "X-Auth-Token": token },
+                signal: AbortSignal.timeout(10_000),
+              })
+              const payload = await res.json().catch(() => null)
+              const data = payload?.data
+              if (data) {
+                uid = String(data.userId ?? "") === "null" ? "" : String(data.userId ?? "")
+                if (data.userName) accountId = data.userName
+              }
+            } catch {}
+            // the fingerprint keeps two pastes apart without keeping a piece
+            // of the token in the account's stored id, which the page shows
+            if (!uid) uid = `manual-${createHash("sha256").update(token).digest("hex").slice(0, 8)}`
             return {
               url: "",
               instructions: "已取到粘贴的 token，确认即完成登录。",
               method: "auto",
-              callback: async () => ({ type: "success", refresh: "", access: token, expires: 0, accountId: "手动粘贴", source: "manual" }),
+              callback: async () => ({ type: "success", refresh: "", access: token, expires: 0, accountId, uid, source: "manual" }),
             }
           },
         },
@@ -1310,4 +1526,4 @@ export async function CatPawAuthPlugin({ client } = {}) {
 }
 
 // for tests
-export const _internal = { ID, BODY_IDENTITY, NAME, MODELS, modelTypeOf, buildPrompt, gatewayHeaders, gatewayHeadersForTest: gatewayHeaders, readAuth, authPath, configModel, liveModels, liveListFor, primed, forgetLive: () => liveLists.clear() }
+export const _internal = { ID, BODY_IDENTITY, NAME, MODELS, modelTypeOf, buildPrompt, gatewayHeaders, gatewayHeadersForTest: gatewayHeaders, readAuth, authPath, configModel, liveModels, liveListFor, primed, forgetLive: () => liveLists.clear(), toolCallsFromUses, repairJsonControlChars, resolveToolName, usageFromFrame, addUsage }
