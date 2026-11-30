@@ -59,11 +59,13 @@ export const NATIVE_LIMITS = {
   perAccount: 8,
   perProcess: 32,
   // A finished turn's checkpoint, kept for the conversation's next turn
-  // (plugins#1402): one per account and conversation, at most this many
-  // per account and per process, this many bytes of them in all, and
-  // for this long.
-  savedPerAccount: 8,
-  savedPerProcess: 32,
+  // (plugins#1402) and for a rewind or a fork of it (plugins#1735): at
+  // most this many per conversation, per account and per process, this
+  // many bytes of them in all (a blob two of them share counted once),
+  // and for this long.
+  savedPerConversation: 8,
+  savedPerAccount: 32,
+  savedPerProcess: 64,
   savedBytes: 128 << 20,
   savedTTL: 30 * 60_000,
 }
@@ -809,6 +811,21 @@ function controlsOf(chat, selector, tools) {
   for (const k of ["messages", "stream", "stream_options"]) delete controls[k]
   return hash(canonical({ selector, controls, tools }))
 }
+// A kept turn's controls are a live Run's without the conversation: a fork
+// of it (plugins#1735) is another conversation, its prompt_cache_key a new
+// session's, and goes on from the same checkpoint. The model, its
+// parameters and the tools are still the turn's.
+function keptControlsOf(chat, tools) {
+  const { prompt_cache_key, ...rest } = chat
+  return controlsOf(rest, "", tools)
+}
+// Where a request's kept turn would end: before the answer, the run of
+// assistant messages before the request's last message (nextTurn).
+function keptEnd(messages) {
+  let at = Math.max(messages.length - 1, 0)
+  while (at > 0 && messages[at - 1]?.role === "assistant") at--
+  return at
+}
 const toolAttachment = (m) => m?.role === "user" && Array.isArray(m.content) && m.content.length > 1
   && m.content[0]?.type === "text" && m.content[0].text === "Attached image(s) from tool result:"
   && m.content.slice(1).every((p) => p?.type === "image_url")
@@ -915,8 +932,8 @@ function finishedTurn(owner) {
 // (an edit, a compaction, another answer, tool calls, an image, two user
 // messages, a system message) is not the conversation the checkpoint
 // holds, and the turn is rebuilt from the request's history as before.
-function nextTurn(entry, messages) {
-  if (historyDigest(messages.slice(0, entry.prefixLength)) !== entry.prefixDigest) return null
+function nextTurn(entry, messages, digest = historyDigest(messages.slice(0, entry.prefixLength))) {
+  if (digest !== entry.prefixDigest) return null
   let at = entry.prefixLength
   let content = ""
   let reasoning = ""
@@ -1040,9 +1057,12 @@ export class NativeSessionPool {
     this.entries = new Set()
     this.handles = new Map()
     this.selectors = new Map()
-    // account:selector -> a finished turn's checkpoint (finishedTurn), and
-    // why the last one of a conversation wasn't kept
+    // finished turns' checkpoints (finishedTurn), least recently used
+    // first; the blobs they hold, by account and content hash; and why
+    // the last turn of a conversation (account:selector) wasn't kept
     this.saved = new Map()
+    this.blobPool = new Map()
+    this.pooledBytes = 0
     this.unkept = new Map()
   }
   // selector is conversationID(chat, session): session/cache key AND first
@@ -1108,59 +1128,107 @@ export class NativeSessionPool {
       // request carries as a user message after the tool message). The
       // reservation's holder, a parent awaiting results, is left as it is:
       // this Run takes no reservation, and only its own calls resume it.
-      return { account, selector, controls, selected: false, chat, resuming: checkpointResume() }
+      return { account, selector, controls, keptControls: keptControlsOf(chat, tools), selected: false, chat, resuming: checkpointResume() }
     }
     const resuming = checkpointResume()
-    if (!resuming) {
-      this.saved.clear()
-      this.unkept.clear()
-    }
-    const found = resuming && selector ? this.savedFor(account, selector, controls, chat) : null
-    return { account, selector, controls, selected: !!selector, chat, resuming, kept: found?.entry ? found : null, keptWhy: found?.why ?? (resuming && !selector ? "no-session" : "") }
+    if (!resuming) this.dropAll()
+    const keptControls = keptControlsOf(chat, tools)
+    const found = resuming && selector ? this.savedFor(account, selector, keptControls, chat) : null
+    return { account, selector, controls, keptControls, selected: !!selector, chat, resuming, kept: found?.entry ? found : null, keptWhy: found?.why ?? (resuming && !selector ? "no-session" : "") }
   }
   // savedFor is the kept turn this request goes on from, if its history is
-  // exactly that turn's and then the user's new words (nextTurn).
-  // Else {why}: none kept (or why the last turn wasn't), expired, changed
-  // (tools, request fields, model or system), or history.
+  // exactly that turn's and then the user's new words (nextTurn): looked
+  // up by the history's digest up to the answer, under this account and
+  // with this model, its parameters and tools (plugins#1735). The turn may
+  // be any of the conversation's kept ones, an earlier one when the user
+  // went back and edited a later turn (a rewind). Another conversation's
+  // (a fork, with a new session) is used only when its history holds tool
+  // calls a native Run made, whose ids are 96 random bits: nobody else on
+  // the account can send that history without having been given it, as a
+  // short common opening ("hi") could be. The conversation's own kept
+  // turn is taken first, then the newest.
+  // Else {why}: expired, changed (tools, request fields, model), history
+  // (none of this history, or an edited answer), unkept- and why the
+  // conversation's last turn wasn't kept, or none kept.
   savedFor(account, selector, controls, chat) {
-    const key = account + ":" + selector
-    const entry = this.saved.get(key)
-    if (!entry) return { why: this.unkept.has(key) ? "unkept-" + this.unkept.get(key) : "none" }
-    if (Date.now() - entry.at > this.limits.savedTTL) {
-      this.saved.delete(key)
-      return { why: "expired" }
+    const conv = account + ":" + selector
+    const now = Date.now()
+    const end = keptEnd(chat.messages)
+    let digest
+    const prefix = () => (digest ??= historyDigest(chat.messages.slice(0, end)))
+    let expired = false
+    for (const [k, e] of this.saved) {
+      if (now - e.at <= this.limits.savedTTL) continue
+      if (e.account === account && (e.conv === conv || e.prefixLength === end && e.prefixDigest === prefix())) expired = true
+      this.drop(k)
     }
-    if (entry.account !== account || entry.selector !== selector || entry.controls !== controls) return { why: "changed" }
-    try {
-      const message = nextTurn(entry, chat.messages)
-      return message ? { entry, message } : { why: "history" }
-    } catch (e) {
-      if (!(e instanceof NativeSessionError)) throw e
-      return { why: "history" }
+    const same = []
+    for (const e of this.saved.values()) {
+      if (e.account !== account || e.prefixLength !== end || !(e.conv === conv || e.forkable)) continue
+      if (e.prefixDigest === prefix()) same.push(e)
     }
+    const usable = same.filter((e) => e.controls === controls)
+    // newest first, the conversation's own before a fork's
+    usable.reverse().sort((a, b) => (b.conv === conv) - (a.conv === conv))
+    for (const entry of usable) {
+      try {
+        const message = nextTurn(entry, chat.messages, digest)
+        if (message) return { entry, message }
+      } catch (e) {
+        if (!(e instanceof NativeSessionError)) throw e
+      }
+    }
+    if (same.length && !usable.length) return { why: "changed" }
+    if (usable.length) return { why: "history" }
+    if (expired) return { why: "expired" }
+    if (this.unkept.has(conv)) return { why: "unkept-" + this.unkept.get(conv) }
+    for (const e of this.saved.values()) if (e.conv === conv) return { why: e.controls === controls ? "history" : "changed" }
+    return { why: "none" }
   }
   // save keeps a delivered final turn's checkpoint for the conversation's
-  // next turn, the newest one of the conversation in place of the last.
+  // next turn, beside its earlier ones (plugins#1735), so that a rewind to
+  // one of them or a fork of it goes on from Cursor's state too. A blob
+  // the kept turns share (the system prompt, the earlier turns' tool
+  // results) is kept once per account, by its content's hash, and counted
+  // once against savedBytes: a blob's id may not be its hash.
   save(owner) {
     if (!owner.resuming || !checkpointResume()) return
     if (!owner.selector || owner.error || owner.state !== "complete" || !owner.segment.clean) return
-    const key = owner.account + ":" + owner.selector
+    const conv = owner.account + ":" + owner.selector
     const turn = finishedTurn(owner)
     if (!turn.turns) {
-      this.saved.delete(key)
-      this.unkept.delete(key)
-      this.unkept.set(key, turn.why)
+      // the turns kept before it stay: a rewind may still go on from them
+      this.unkept.delete(conv)
+      this.unkept.set(conv, turn.why)
       while (this.unkept.size > this.limits.savedPerProcess) this.unkept.delete(this.unkept.keys().next().value)
       return
     }
-    this.unkept.delete(key)
+    this.unkept.delete(conv)
     const segment = owner.segment
-    const blobs = new Map(owner.blobs)
-    this.saved.delete(key)
+    const controls = owner.keptControls
+    if (!controls) return
+    const key = [conv, controls, segment.prefixDigest, hash(segment.content + "\0" + segment.reasoning)].join(":")
+    this.drop(key)
+    const blobs = new Map()
+    for (const [id, buf] of owner.blobs) {
+      const at = owner.account + ":" + hash(buf)
+      const pooled = this.blobPool.get(at)
+      if (pooled) pooled.refs++
+      else {
+        this.blobPool.set(at, { buf, refs: 1 })
+        this.pooledBytes += buf.length
+      }
+      blobs.set(id, at)
+    }
     this.saved.set(key, {
+      key,
       account: owner.account,
       selector: owner.selector,
-      controls: owner.controls,
+      conv,
+      controls,
+      // a fork may go on from it: its history holds this Run's tool
+      // calls, or the kept turn's it went on from
+      forkable: owner.segments > 0 || !!owner.from?.entry.forkable,
       resolution: canonical(owner.resolution ?? null),
       prefixLength: segment.prefixLength,
       prefixDigest: segment.prefixDigest,
@@ -1169,42 +1237,63 @@ export class NativeSessionPool {
       state: Buffer.from(owner.checkpoint.bytes),
       blobs,
       known: new Set(owner.knownHashes),
-      size: owner.checkpoint.bytes.length + owner.blobSize,
       turns: turn.turns,
       at: Date.now(),
     })
     const now = Date.now()
-    for (const [k, e] of this.saved) if (now - e.at > this.limits.savedTTL) this.saved.delete(k)
-    const over = () => {
-      const all = [...this.saved.values()]
-      return all.length > this.limits.savedPerProcess
-        || all.filter((e) => e.account === owner.account).length > this.limits.savedPerAccount
-        || all.reduce((n, e) => n + e.size, 0) > this.limits.savedBytes
-    }
-    while (this.saved.size && over()) {
-      const accountOver = [...this.saved.values()].filter((e) => e.account === owner.account).length > this.limits.savedPerAccount
-      const oldest = [...this.saved].find(([, e]) => !accountOver || e.account === owner.account)
-      this.saved.delete(oldest[0])
+    for (const [k, e] of this.saved) if (now - e.at > this.limits.savedTTL) this.drop(k)
+    const count = (f) => { let n = 0; for (const e of this.saved.values()) if (f(e)) n++; return n }
+    const bytes = () => { let n = this.pooledBytes; for (const e of this.saved.values()) n += e.state.length; return n }
+    for (;;) {
+      const conversationOver = count((e) => e.conv === conv) > this.limits.savedPerConversation
+      const accountOver = count((e) => e.account === owner.account) > this.limits.savedPerAccount
+      if (!conversationOver && !accountOver && this.saved.size <= this.limits.savedPerProcess && bytes() <= this.limits.savedBytes) break
+      // the least recently used, of this conversation or account when it is
+      // the one over
+      const oldest = [...this.saved.values()].find((e) => conversationOver ? e.conv === conv : !accountOver || e.account === owner.account)
+      if (!oldest) break
+      this.drop(oldest.key)
     }
   }
-  // take hands a kept turn to the one Run that goes on from it: a checkpoint
-  // is used once, by the model and parameters it was made with.
+  // drop lets a kept turn go, and every pooled blob only it held.
+  drop(key) {
+    const entry = this.saved.get(key)
+    if (!entry) return
+    this.saved.delete(key)
+    for (const at of entry.blobs.values()) {
+      const pooled = this.blobPool.get(at)
+      if (!pooled || --pooled.refs > 0) continue
+      this.blobPool.delete(at)
+      this.pooledBytes -= pooled.buf.length
+    }
+  }
+  // refused is a kept turn Cursor failed a Run of before any output
+  // (stale, or naming what Cursor lost): it is not tried again.
+  refused(lent) {
+    if (lent?.kept && this.saved.get(lent.kept.key) === lent.kept) this.drop(lent.kept.key)
+  }
+  // take lends a kept turn to a Run that goes on from it, by the model and
+  // parameters it was made with. The turn stays kept, read only, for the
+  // next rewind or fork of it (plugins#1735), and is used again first.
   take(prepared, resolution) {
     const found = prepared.kept
     prepared.kept = null
     if (!found) return null
-    const key = prepared.account + ":" + prepared.selector
-    if (this.saved.get(key) !== found.entry) {
+    const entry = this.saved.get(found.entry.key)
+    if (entry !== found.entry) {
       prepared.keptWhy = "taken"
       return null
     }
-    // used once, whether it goes on or not
-    this.saved.delete(key)
-    if (found.entry.resolution !== canonical(resolution ?? null)) {
+    if (entry.resolution !== canonical(resolution ?? null)) {
       prepared.keptWhy = "model"
       return null
     }
-    return found
+    this.saved.delete(entry.key)
+    entry.at = Date.now()
+    this.saved.set(entry.key, entry)
+    const blobs = new Map()
+    for (const [id, at] of entry.blobs) blobs.set(id, this.blobPool.get(at).buf)
+    return { entry: { ...entry, blobs, kept: entry }, message: found.message }
   }
   create(prepared, resolution, wire) {
     if (prepared.fallback || prepared.selected && this.selectors.has(prepared.account + ":" + prepared.selector)) return null
@@ -1256,9 +1345,14 @@ export class NativeSessionPool {
     owner.usageOrder = []
     owner.lastStepUsage = null
   }
-  async clear() {
+  dropAll() {
     this.saved.clear()
+    this.blobPool.clear()
+    this.pooledBytes = 0
     this.unkept.clear()
+  }
+  async clear() {
+    this.dropAll()
     await Promise.all([...this.entries].map((e) => e.cancel("native owner removed")))
     for (const e of this.entries) {
       clearTimeout(e.replayTimer)

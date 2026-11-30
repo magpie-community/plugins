@@ -1212,13 +1212,36 @@ test("checkpoint resume: after a turn from history, the next one goes on from th
   wentOn(a, kept, 2)
 })
 
-test("checkpoint resume: a checkpoint never crosses accounts or conversations", async () => {
-  const a = await agent({ real: true }), account = auth()
+// plugins#1735: a fork (Claude Code's /fork, a new session) of a turn whose
+// history holds the native Run's own tool calls goes on from the turn's
+// checkpoint: those ids are 96 random bits, so only a caller given that
+// history can send it. A text-only opening is not: anyone on the account
+// could send "the same" one. Nothing crosses accounts.
+test("checkpoint resume: a checkpoint never crosses accounts, and another conversation goes on from it only past the Run's own tool calls (plugins#1735)", async () => {
+  const options = { real: true }
+  const a = await agent(options), account = auth()
   const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+  const kept = a.states.at(-1)
   const second = nextOf(finalChat, final.body)
   historyOn(await a.ask(auth(), second, RESUME), "none") // another account, same conversation
-  historyOn(await a.ask(account, second, { ...RESUME, session: "another-session" }), "none")
+  resumedOn(await a.ask(account, second, { ...RESUME, session: "another-session" }), "second synthetic question")
+  wentOn(a, kept, 2)
+  // a fork whose session is its body's prompt_cache_key, as OpenCode sends it
+  resumedOn(await a.ask(account, { ...second, prompt_cache_key: "forked-session" }, RESUME), "second synthetic question")
+  wentOn(a, kept, 2)
   resumedOn(await a.ask(account, second, RESUME), "second synthetic question")
+  wentOn(a, kept, 2)
+  // a turn of text only, in a new process
+  await nativeSessions.clear()
+  options.toolRuns = []
+  const one = await a.ask(account, initial(), RESUME)
+  expect(choice(one).message.content).toBe("rebuilt:perform two synthetic calls")
+  const textKept = a.states.at(-1)
+  const next = nextOf(initial(), one.body)
+  historyOn(await a.ask(account, next, { ...RESUME, session: "another-session" }), "none")
+  historyOn(await a.ask(account, { ...next, prompt_cache_key: "forked-session" }, RESUME), "none")
+  resumedOn(await a.ask(account, next, RESUME), "second synthetic question")
+  wentOn(a, textKept, 2)
 })
 
 test("checkpoint resume: a checkpoint is never used with another model or its parameters", async () => {
@@ -1228,21 +1251,117 @@ test("checkpoint resume: a checkpoint is never used with another model or its pa
   historyOn(await a.ask(account, nextOf(finalChat, final.body), RESUME), "model")
 })
 
-test("checkpoint resume: a checkpoint is used once, and a fork of the turn goes from its history", async () => {
+// plugins#1735 (jjaychen1e's probes on a real Cursor Enterprise account):
+// Cursor takes an older checkpoint of a conversation again, under its
+// conversation_id or a new one, at once too, and nothing of the turns
+// after it leaks in. So a kept turn is lent, read only, not used up: a
+// second fork of it, and a rewind to it (an edit of the turn after it,
+// Claude Code's /rewind) once later turns were kept, go on from it too.
+test("checkpoint resume: a checkpoint is lent, not used up: two forks of a turn, and a rewind to it after later turns, go on from it (plugins#1735)", async () => {
   const a = await agent({ real: true }), account = auth()
   const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
-  resumedOn(await a.ask(account, nextOf(finalChat, final.body, "fork A"), RESUME), "fork A")
-  historyOn(await a.ask(account, nextOf(finalChat, final.body, "fork B"), RESUME), "history")
+  const t1 = a.states.at(-1)
+  const forkA = nextOf(finalChat, final.body, "fork A")
+  const ra = await a.ask(account, forkA, RESUME)
+  resumedOn(ra, "fork A")
+  wentOn(a, t1, 2)
+  const t2 = a.states.at(-1)
+  resumedOn(await a.ask(account, nextOf(finalChat, final.body, "fork B"), RESUME), "fork B")
+  wentOn(a, t1, 2)
   expect(a.users.at(-1).text).toBe("fork B")
-  expect(turnsOf(a.sentStates.at(-1))).toBe(1)
+  // T3 on fork A goes on from T2's checkpoint
+  const t3 = nextOf(forkA, ra.body, "third synthetic question")
+  const r3 = await a.ask(account, t3, RESUME)
+  resumedOn(r3, "third synthetic question")
+  wentOn(a, t2, 3)
+  // rewind: T2 edited, T3 dropped, goes on from T1's
+  const rewound = nextOf(finalChat, final.body, "edited second question")
+  const rr = await a.ask(account, rewound, RESUME)
+  resumedOn(rr, "edited second question")
+  wentOn(a, t1, 2)
+  expect(JSON.stringify(a.histories.at(-1))).not.toContain("fork A")
+  // and the rewound conversation goes on from its own new turn
+  const after = a.states.at(-1)
+  resumedOn(await a.ask(account, nextOf(rewound, rr.body, "after the rewind"), RESUME), "after the rewind")
+  wentOn(a, after, 3)
+  // rewind to T2 of fork A, after T3
+  resumedOn(await a.ask(account, nextOf(forkA, ra.body, "another third"), RESUME), "another third")
+  wentOn(a, t2, 3)
+  expect(a.errors).toEqual([])
 })
 
-test("checkpoint resume: a checkpoint is used once even when its Run fails", async () => {
-  const a = await agent({ real: true, refuseResume: "resource_exhausted" }), account = auth()
+test("checkpoint resume: forks of one turn in other sessions at once each go on from it (plugins#1735)", async () => {
+  const a = await agent({ real: true }), account = auth()
   const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+  const kept = a.states.at(-1)
+  const [one, two] = await Promise.all(["branch one", "branch two"].map((w, i) =>
+    a.ask(account, nextOf(finalChat, final.body, w), { ...RESUME, session: "fork-" + i })))
+  resumedOn(one, "branch one")
+  resumedOn(two, "branch two")
+  for (const sent of a.sentStates.slice(-2)) {
+    expect(Buffer.compare(sent.subarray(0, kept.length), kept)).toBe(0)
+    expect(turnsOf(sent)).toBe(2)
+  }
+  expect(new Set(a.convs.slice(-2)).size).toBe(2)
+  expect(a.errors).toEqual([])
+})
+
+test("checkpoint resume: an account's own refusal of a Run leaves its checkpoint kept (plugins#1735)", async () => {
+  const options = { real: true, refuseResume: "resource_exhausted" }
+  const a = await agent(options), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+  const kept = a.states.at(-1)
   expect((await a.ask(account, nextOf(finalChat, final.body, "fork A"), RESUME)).status).toBe(429)
-  historyOn(await a.ask(account, nextOf(finalChat, final.body, "fork B"), RESUME), "none")
-  expect(turnsOf(a.sentStates.at(-1))).toBe(1)
+  delete options.refuseResume
+  resumedOn(await a.ask(account, nextOf(finalChat, final.body, "fork B"), RESUME), "fork B")
+  wentOn(a, kept, 2)
+})
+
+test("checkpoint resume: a conversation keeps at most savedPerConversation turns, the least recently used let go (plugins#1735)", async () => {
+  expect(NATIVE_LIMITS.savedPerConversation).toBe(8)
+  NATIVE_LIMITS.savedPerConversation = 1
+  const a = await agent({ real: true }), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+  const second = nextOf(finalChat, final.body)
+  const r2 = await a.ask(account, second, RESUME)
+  resumedOn(r2, "second synthetic question")
+  expect(nativeSessions.saved.size).toBe(1)
+  historyOn(await a.ask(account, nextOf(finalChat, final.body, "rewound"), RESUME), "history")
+})
+
+// The kept turns of a conversation share most of their blobs (the system
+// prompt, the earlier turns' tool results): each is kept once per account,
+// by its content's hash, and counted once against savedBytes.
+test("checkpoint resume: a blob kept turns share is kept and counted once (plugins#1735)", async () => {
+  const run = async () => {
+    const a = await agent({ real: true }), account = auth()
+    const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+    resumedOn(await a.ask(account, nextOf(finalChat, final.body), RESUME), "second synthetic question")
+  }
+  await run()
+  const entries = [...nativeSessions.saved.values()]
+  expect(entries).toHaveLength(2)
+  const pooled = new Set(entries.flatMap((e) => [...e.blobs.values()]))
+  expect(nativeSessions.blobPool.size).toBe(pooled.size)
+  expect(nativeSessions.pooledBytes).toBe([...pooled].reduce((n, k) => n + nativeSessions.blobPool.get(k).buf.length, 0))
+  const states = entries.reduce((n, e) => n + e.state.length, 0)
+  const once = nativeSessions.pooledBytes + states
+  const held = (e) => [...new Set(e.blobs.values())].reduce((m, k) => m + nativeSessions.blobPool.get(k).buf.length, 0)
+  const each = entries.reduce((n, e) => n + e.state.length + held(e), 0)
+  expect(each).toBeGreaterThan(once)
+  // room for the two counted once, not for each counted whole
+  await nativeSessions.clear()
+  expect([nativeSessions.blobPool.size, nativeSessions.pooledBytes]).toEqual([0, 0])
+  NATIVE_LIMITS.savedBytes = once
+  await run()
+  expect(nativeSessions.saved.size).toBe(2)
+  // a turn let go lets go of the blobs only it held
+  nativeSessions.drop([...nativeSessions.saved.keys()][0])
+  const left = [...nativeSessions.saved.values()][0]
+  expect(nativeSessions.blobPool.size).toBe(new Set(left.blobs.values()).size)
+  expect(nativeSessions.pooledBytes).toBe(held(left))
+  nativeSessions.drop(left.key)
+  expect([nativeSessions.blobPool.size, nativeSessions.pooledBytes]).toEqual([0, 0])
 })
 
 test("checkpoint resume: a checkpoint without the turns before it is not kept", async () => {
@@ -1264,7 +1383,7 @@ test("checkpoint resume: a kept turn past its 30 minutes goes from its history",
 })
 
 for (const [limit, value] of [["savedPerAccount", 1], ["savedPerProcess", 1], ["savedBytes", 1]]) test(`checkpoint resume: kept turns are bounded (${limit})`, async () => {
-  expect([NATIVE_LIMITS.savedPerAccount, NATIVE_LIMITS.savedPerProcess, NATIVE_LIMITS.savedBytes]).toEqual([8, 32, 128 << 20])
+  expect([NATIVE_LIMITS.savedPerConversation, NATIVE_LIMITS.savedPerAccount, NATIVE_LIMITS.savedPerProcess, NATIVE_LIMITS.savedBytes]).toEqual([8, 32, 64, 128 << 20])
   NATIVE_LIMITS[limit] = value
   const a = await agent({ real: true }), account = auth()
   const one = await twoRounds(a, account, initial(), RESUME)
@@ -1287,6 +1406,11 @@ for (const code of ["invalid_argument", "failed_precondition", "not_found", "int
     expect(turnsOf(a.sentStates[1])).toBe(2) // the checkpoint's Run
     expect(turnsOf(a.sentStates[2])).toBe(1) // then the history's
     expect(a.histories[2].at(-1)).toEqual({ role: "user", content: [{ type: "text", text: "second synthetic question" }] })
+    // the refused checkpoint is let go: another fork of its turn goes from
+    // history at once, with no Run tried on it first
+    historyOn(await a.ask(account, nextOf(finalChat, final.body, "fork B"), RESUME), "history")
+    expect(a.runs).toHaveLength(4)
+    expect(turnsOf(a.sentStates[3])).toBe(1)
   })
 }
 

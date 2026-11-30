@@ -468,14 +468,26 @@ turns stay as they were, so its prompt cache keeps their tool results.
 
 A checkpoint is kept only when the turn finished cleanly: no pending call,
 one more turn than before, every blob it names here, the user's words and
-the answer as they were sent and given. It is used once, within 30
-minutes, by the same account, conversation, tools, request fields, model
-and parameters, and only when the request is that history, that answer,
-and one new user message of text. Anything else (an edited or compacted
-history, an image, a fork, a changed system prompt or tools) goes from
-history as before. If Cursor fails a Run started from a checkpoint before
-any output, the same request goes again from history. At most 8 per
-account, 32 per process and 128 MiB are kept.
+the answer as they were sent and given. It is used within 30 minutes, by
+the same account, tools, request fields, model and parameters, and only
+when the request is that history, that answer, and one new user message of
+text. Anything else (an edited or compacted history, an image, a changed
+system prompt or tools) goes from history as before.
+
+Since 0.2.60 a checkpoint is lent, not used up, and a conversation keeps up
+to 8 of them (#1735, jjaychen1e). Each is found by the exact history it
+ends, so going back to an earlier turn (Rewind) or sending another reply
+to one (Fork) goes on from that turn's checkpoint too, and two forks of one
+turn each go on from it, at once as well. Another conversation (another
+session or `prompt_cache_key`) of the same account goes on from a turn
+only when that turn's history has the Run's own tool calls in it, whose ids
+are random; a history of text alone, which another user of a shared
+gateway could send word for word, is used by its own conversation only. A
+blob kept turns share is kept once. If Cursor fails a Run started from a
+checkpoint before any output, the same request goes again from history and
+that checkpoint is let go; an account's own refusal keeps it. At most 8 per
+conversation, 32 per account, 64 per process and 128 MiB are kept, the
+least recently used let go first.
 
 `X-Magpie-Cursor-Continuity` ends with `checkpoint-resume=off` or
 `checkpoint-resume=on`. With it on, `bootstrap=checkpoint` is a turn that

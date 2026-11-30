@@ -3808,10 +3808,13 @@ async function answerOf(auth, chat, signal, session = "") {
       // A Run that went on from a kept turn and failed before any output:
       // Cursor refused the checkpoint, or lost what it names. The same
       // request goes again from its own history, in this request, and the
-      // checkpoint is not used again (plugins#1402). A refusal of the
-      // account, its limit or its region is not about the checkpoint.
+      // checkpoint is not used again (plugins#1402): it is let go, though a
+      // kept turn is otherwise lent, not used up (plugins#1735). A refusal
+      // of the account, its limit or its region is not about the
+      // checkpoint.
       if (native?.from && response.error && !signal?.aborted && !refusesAccount(response.error)) {
         prepared.refused = true
+        nativeSessions.refused(native.from.entry)
         return once()
       }
       const rebuild = async () => {
