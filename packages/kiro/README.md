@@ -59,6 +59,13 @@ them, are under "Other ways to sign in…".
     browser sign-in here. Sign in with `kiro-cli login` or the Kiro IDE and
     use the next method instead; its management calls carry
     `TokenType: EXTERNAL_IDP`.
+  - magpie renews the sign-in ahead of its end. A renewal that fails (Kiro
+    unreachable, a 5xx) isn't tried again on every pass: the next waits a
+    minute, then twice as long each time, up to an hour, and the failure
+    reaches magpie's log once. A refresh token Kiro refused (400, 401, 403)
+    marks the account for a new sign-in and isn't tried again until it has
+    one. A renewal that works, or a request's own refresh, starts the count
+    again.
 - **Kiro CLI's or Kiro IDE's sign-in**: uses the account kiro-cli is signed
   in to, or else the Kiro IDE's. Nothing is copied. It is read each time
   from where they keep it:
