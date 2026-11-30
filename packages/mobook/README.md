@@ -5,7 +5,7 @@
 MoBook / 书灵墨宝 (`mobook.me`) **subscription** provider for Magpie and OpenCode: sign in with a phone
 number and SMS code, with the whole site Cookie, or by importing the local desktop client's login state;
 chat through the account's own API key; list the models with their ink-drop multipliers; claim the daily
-check-in (with the activity map); and use image generation, TTS and realtime ASR.
+check-in; and use image generation, TTS and realtime ASR.
 
 > Unofficial. Not affiliated with MoBook / 数传集团. It calls the same web APIs the site itself calls,
 > so a change on their side can break it.
@@ -20,7 +20,7 @@ check-in (with the activity map); and use image generation, TTS and realtime ASR
 | Images | `mobook-image` (Doubao-Seedream-5.0-Pro) on `/v3/images/generations` |
 | Speech | `mobook-tts` (Doubao Seed-Audio 1.0) on `/v1/audio/speech`; `/v1/audio/transcriptions` through Tencent realtime ASR |
 | Usage card | ink-drop usage over non-expired batches with the nearest expiry, recharge/gift pools, recording minutes + points, activity-map streak + makeup cards |
-| Check-in | daily check-in; the activity map is checked first, so the punch-in conversation only runs when today is not active yet (can be switched off) |
+| Check-in | daily check-in (claim only — no conversation is sent); the usage card still shows the read-only activity-map streak |
 
 ## Install
 
@@ -69,21 +69,14 @@ default 「墨宝」 (13).
     `DESKTOP-` plus the first 7 hex digits of `MD5(uid)`; the client list is read first and an existing
     client is reused (a client is registered only when the list is empty).
   - **Cookie / imported client state**: reuse only — no `deviceId`, no bot creation, no change to the
-    existing sign-in. Importing reuses the client's real `hardware.fingerprint` and hostname.
-  - Hardware probing is read-only (`Get-CimInstance`, no execution-policy change), cached per process,
-    and each command is capped at 6 s, so signing in does not stall on a slow machine. When the probe
-    fails or returns only placeholder serials, a random fallback seed is generated once and persisted
-    under the plugin's own state directory; the derived fingerprint stays the same for that account on
-    that machine instead of failing the sign-in.
+    existing sign-in.
+  - No hardware is probed: the plugin reads no serial numbers or hardware UUIDs, and nothing about the
+    machine is sent anywhere.
 - The bot lookup is cached in-process for 60 s, keyed by `(uid, appId, platform)`; registering a client
   clears it.
 - `appId` is the product × client number every signed request carries: web `40`, Windows `200`, macOS
   `210` (standard edition `400`/`410`/`420`). The desktop client stores `110`, which `appIdForApi()`
   maps to `200`/`210`. Bots are scoped by it.
-- The plugin keeps one piece of state per account in its own directory
-  (`<magpie config>/mobook/<uid>/`, or `~/.mobook-plugin/state/<uid>/` without magpie): the day marker
-  that makes the punch-in conversation happen at most once per Beijing day, and the device fallback seed.
-  The marker is released when the conversation fails, so a later attempt that day can still retry.
 
 ## Models
 
@@ -95,9 +88,8 @@ default 「墨宝」 (13).
 - Option `show_all_models` lists all 62 gateway ids; historical aliases (`-l3`, `-unsafe`, old versions)
   fall back to 262,144 / 131,072 because they publish no multiplier or window.
 - `mobook-image` is declared in `config.models` and `provider.models` with `modalities.output:["image"]`.
-  A stock magpie build lists it in the chat list as well; filing it only under Settings › Models ›
-  Images needs the host-side patch in `patches/draw_mobook.go`, which is not part of the installed
-  binary. Generation works either way.
+  A stock magpie build also lists it in the chat list; that is the host's behaviour — report it to magpie,
+  the package cannot separate it from its side. Generation works either way.
 - `mobook-tts` stays a chat model because `/v1/audio/speech` routes by model.
 - Both media models need the account API key; the plugin fetches it on first use.
 
@@ -113,18 +105,14 @@ default 「墨宝」 (13).
   come from the `录音时长消耗` rows in the ink-drop ledger.
 - **活跃地图** — consecutive active days and makeup-card count.
 
-## Check-in and the activity map
+## Check-in
 
-`auth.checkin` claims the daily check-in and **checks the activity map first**: when today is already
-active the punch-in conversation is skipped (no ink drops spent). Otherwise it sends one short
-conversation (`deepseek-v4-flash`, falling back to 快速/eco) with a 120 s timeout, deletes it and
-confirms by polling `/activity/queryUserActiveList`. Option `skip_activity_chat` turns that conversation
-off.
+`auth.checkin` claims the daily check-in (`/activity/dailyCheckin`) and reports the ink drops it got.
+Nothing else is sent: no conversation, no activity-map punch-in. The usage card still shows the
+read-only activity-map streak and makeup cards.
 
-The punch-in conversation spends ink drops every time it runs, so a per-account day marker (Beijing
-date) makes it happen at most once a day, even when check-in is called more than once. The marker is
-released when the conversation fails, so the day can still be retried. A check-in that arrives after
-the server-side claim re-reads the activity and reports it as already done instead of failing.
+A check-in that arrives after the server-side claim (or after another click) re-reads the activity and
+reports it as already done instead of failing.
 
 ## Media
 
@@ -154,7 +142,7 @@ the server-side claim re-reads the activity and reports it as already done inste
 ## Tests
 
 ```
-bun test   # 74 tests
+bun test   # 68 tests
 ```
 
 ## 中文
@@ -171,7 +159,7 @@ bun test   # 74 tests
 | 图片 | `mobook-image`（Doubao-Seedream-5.0-Pro），`/v3/images/generations` |
 | 语音 | `mobook-tts`（Doubao Seed-Audio 1.0）走 `/v1/audio/speech`；转写走腾讯实时 ASR |
 | 用量卡 | 未过期额度的墨滴用量 + 最近到期、充值/礼包合并行、录音时长与积分、活跃地图 |
-| 签到 | 每日签到；先查活跃地图，今天还没活跃才发打卡对话（可关） |
+| 签到 | 每日签到（只领取，不发对话）；用量卡上仍显示只读的活跃地图 |
 
 ### 安装
 
@@ -212,17 +200,11 @@ Cookie」（先打开 `https://mobook.me/login`，在那里完成滑块/登录�
 - 设备身份只记在本地：
   - **手机号**：`deviceToken` 由手机号派生（43 字符、跨机器恒定）；客户端名是 `DESKTOP-` 加
     `MD5(uid)` 的前 7 位十六进制；登录后先读客户端列表，已有就复用（列表为空才登记一台）。
-  - **粘贴 Cookie / 导入客户端**：只复用，不带 `deviceId`、不建 bot、不改动已有登录态；导入时沿用
-    客户端真实的 `hardware.fingerprint` 与 hostname。
-  - 硬件探测是只读的（`Get-CimInstance`，不改执行策略），结果在进程内缓存，每条命令 6 秒超时。
-    探测失败或只拿到占位序列号时，插件会随机生成一个兜底种子并持久化在插件自己的状态目录，
-    同一台机器上同一账号的指纹保持稳定，不会因为探测失败导致登录失败。
+  - **粘贴 Cookie / 导入客户端**：只复用，不带 `deviceId`、不建 bot、不改动已有登录态。
+  - 不做任何硬件探测：不读序列号 / 硬件 UUID，也不会把机器信息发到任何地方。
 - bot 查询在进程内缓存 60 秒，键是 `(uid, appId, platform)`；登记客户端会清缓存。
 - `appId` 是每个签名请求都带的“产品 × 接入端”编号：网页 `40`、Windows `200`、macOS `210`
   （标准版 `400`/`410`/`420`）；桌面客户端存的 `110` 由 `appIdForApi()` 映射。bot 也按它分作用域。
-- 插件按账号只在**自己的目录**里留两样状态（`<magpie 配置>/mobook/<uid>/`，没有 magpie 时
-  `~/.mobook-plugin/state/<uid>/`）：活跃打卡的按天标记，以及设备兜底种子。标记让打卡对话一天最多
-  发一次；对话失败会释放标记，当天还能重试。
 
 ### 模型
 
@@ -233,8 +215,7 @@ Cookie」（先打开 `https://mobook.me/login`，在那里完成滑块/登录�
 - 选项 `show_all_models` 打开后列出网关全部 62 个 id；历史别名（`-l3`、`-unsafe`、旧版本号）没有公开倍率，
   上下文按 262,144 / 131,072 兜底。
 - `mobook-image` 在 `config.models` 与 `provider.models` 里都声明，带 `modalities.output:["image"]`。
-  原版 magpie 里它也会出现在对话模型列表；要让它只进「设置 › 模型 › 图像模型」，需要宿主侧补丁
-  `patches/draw_mobook.go`，而当前安装的 `magpie.exe` 没有这个补丁。补没补都不影响画图。
+  原版 magpie 里它也会出现在对话模型列表；这是宿主行为，请到 magpie 那边反馈，插件侧无法只靠配置分开。画图不受影响。
 - `mobook-tts` 仍是对话模型，因为 `/v1/audio/speech` 按模型路由。
 - 两个媒体模型都需要账号 API Key；插件会在首次用到时自动补取。
 
@@ -247,14 +228,12 @@ Cookie」（先打开 `https://mobook.me/login`，在那里完成滑块/登录�
 - **录音时长**：账号累计免费 60 分钟，之后 5 积分/分钟；数字来自墨滴流水里的「录音时长消耗」。
 - **活跃地图**：连续活跃天数与补登卡数量。
 
-### 签到与活跃地图
+### 签到
 
-`auth.checkin` 先签到，然后**先查活跃地图**：今天已经活跃就跳过打卡对话（不再花墨滴）；只有还没活跃时
-才发一条短对话（`deepseek-v4-flash`，失败回退 **快速**/eco，超时 120 秒），对话随后删除，并轮询
-`/activity/queryUserActiveList` 确认。选项 `skip_activity_chat` 可彻底关掉这条对话。
+`auth.checkin` 只领取每日签到（`/activity/dailyCheckin`）并报告领到的墨滴；不发任何对话、不做活跃地图打卡。
+用量卡上的「活跃地图」仍是只读展示。
 
-打卡对话每发一次就花墨滴，所以按账号记一个**北京日期**的当天标记：同一天最多发一次；对话失败会释放
-标记，当天还能重试。签到若被别人先领掉，会复查并记成功，而不是报「签到请求失败」。
+签到若被别人先领掉，会复查并记成功，而不是报「签到请求失败」。
 
 ### 媒体
 
@@ -280,5 +259,5 @@ Cookie」（先打开 `https://mobook.me/login`，在那里完成滑块/登录�
 ### 测试
 
 ```
-bun test   # 74 个用例，约 2 秒
+bun test   # 68 个用例，约 2 秒
 ```

@@ -27,18 +27,15 @@ import {
   transcribePcm16k,
   deleteSession,
 } from './api.mjs'
-import { MoBookAuthPlugin, SHOW_ALL_MODELS, SIGN_IN_PAGE, accountNameOf, credOf, chatFetch, gatewayFetch, imageModels, speechModels, imageSizeFor, normalizeChatPayload, setDeviceDetector, setLocalClientAccount, setStateRoot, sseModelRewriter } from './index.mjs'
+import { MoBookAuthPlugin, SHOW_ALL_MODELS, SIGN_IN_PAGE, accountNameOf, credOf, chatFetch, gatewayFetch, imageModels, speechModels, imageSizeFor, normalizeChatPayload, setLocalClientAccount, sseModelRewriter } from './index.mjs'
 import { clearBotCache } from './api.mjs'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { setup as setupOpenCode2 } from './opencode2.mjs'
-import { accountFingerprint, fingerprintOf, resolveDevice, usableSignal, windowsClientName } from './device.mjs'
+import { windowsClientName } from './device.mjs'
 import { allModels, bootstrapModels, curatedModels, modelRow } from './models.mjs'
 
-// 单测统一把插件状态目录指到临时目录（活跃打卡标记与设备兜底种子写在这里）。
-const TEST_STATE_ROOT = mkdtempSync(path.join(os.tmpdir(), 'mobook-state-'))
-setStateRoot(TEST_STATE_ROOT)
 // bot 缓存是进程内的（见 api.mjs 的 BOT_CACHE_TTL）：不同用例用同一个 uid 造不同的桩，
 // 缓存会串味。每个用例前清一次，免得「上一个用例的 bot」跑到下一个用例里去。
 beforeEach(() => clearBotCache())
@@ -226,7 +223,7 @@ test('credOf 从 device.appId 兜底解析 scope', () => {
 
 test('credOf 缺省 desktop appId 时回退到 desktop client scope', () => {
   const cred = credOf({ type: 'oauth', access: 'token', metadata: { tk: 'token', uid: '42', platform: 'desktop' } })
-  assert.equal(cred.appId, 200)
+  assert.equal(cred.appId, appIdForApi(110))
 })
 
 test('assistantText 取最后一段有字的回复，收尾看 final 行', () => {
@@ -383,14 +380,13 @@ test('手机号 + 短信验证码：authorize 先发码，callback 换登录态'
         status: 1,
       },
     },
-    '/organization/getBotListV3': (body) => body._appId === 200
+    '/organization/getBotListV3': (body) => body._appId === appIdForApi(110)
       // 桌面作用域已有「本插件为该用户生成的那台」客户端（按 uid 生成的名字），应被复用
-      ? { code: 0, success: true, data: [{ id: 88827, token: 'btk_dev', name: windowsClientName('6810'), appId: 200 }] }
+      ? { code: 0, success: true, data: [{ id: 88827, token: 'btk_dev', name: windowsClientName('6810'), appId: appIdForApi(110) }] }
       : { code: 0, success: true, data: [{ id: 12331, token: 'btk_x', name: 'bot6810_1000', appId: 40 }] },
   })
   const original = globalThis.fetch
   globalThis.fetch = fetchImpl
-  setDeviceDetector(async () => ({ uuid: 'uuid-from-test', sn: 'sn-from-test' }))
   setLocalClientAccount(async () => null)
   try {
     const plugin = await MoBookAuthPlugin({})
@@ -444,7 +440,6 @@ test('手机号 + 短信验证码：authorize 先发码，callback 换登录态'
     assert.equal('deviceId' in configCall.body, false)
   } finally {
     globalThis.fetch = original
-    setDeviceDetector(null)
     setLocalClientAccount(null)
   }
 })
@@ -454,9 +449,9 @@ test('手机号登录：没有客户端时才登记一台（Windows 名称 + dev
     '/user/generateCode': { code: 0, success: true, data: true },
     '/user/login': { code: 0, success: true, data: { token: 'puSMS2', userId: 6810 } },
     '/user/getUserById': { code: 0, success: true, data: { id: 6810, name: 'LGZA8759', mobile: '156****8759' } },
-    '/organization/getBotListV3': (body) => body._appId === 200
+    '/organization/getBotListV3': (body) => body._appId === appIdForApi(110)
       ? (body.deviceId
-        ? { code: 0, success: true, data: [{ id: 9001, token: 'btk_new', name: body.botName, appId: 200 }] }
+        ? { code: 0, success: true, data: [{ id: 9001, token: 'btk_new', name: body.botName, appId: appIdForApi(110) }] }
         : { code: 0, success: true, data: [] })
       : { code: 0, success: true, data: [{ id: 1, token: 'btk_web', name: 'web', appId: 40 }] },
     '/organization/getApiKeyConfigDetail': {
@@ -466,7 +461,6 @@ test('手机号登录：没有客户端时才登记一台（Windows 名称 + dev
   })
   const original = globalThis.fetch
   globalThis.fetch = fetchImpl
-  setDeviceDetector(async () => ({ uuid: 'u-reg', sn: 's-reg' }))
   setLocalClientAccount(async () => null)
   try {
     const plugin = await MoBookAuthPlugin({})
@@ -482,14 +476,13 @@ test('手机号登录：没有客户端时才登记一台（Windows 名称 + dev
     assert.equal(botCalls.length, 3) // web ensureBot + desktop list + desktop register
     const reg = botCalls.find((c) => c.body.deviceId)
     assert.ok(reg, '登记客户端时传 deviceId')
-    assert.equal(reg.body._appId, 200)
+    assert.equal(reg.body._appId, appIdForApi(110))
     assert.equal(reg.body.deviceId, out.metadata.device.deviceId)
     assert.equal(reg.body.botName, out.metadata.device.botName)
     const configCall = calls.find((c) => c.path === '/organization/getApiKeyConfigDetail')
     assert.equal('deviceId' in configCall.body, false)
   } finally {
     globalThis.fetch = original
-    setDeviceDetector(null)
     setLocalClientAccount(null)
   }
 })
@@ -678,7 +671,7 @@ test('exchangeUserToken 用 botToken 换用户令牌', async () => {
   assert.equal(got.token, 'utok')
   assert.equal(got.expiresAt, 1796776899000)
   assert.equal(calls[0].body.botToken, 'btk_x')
-  assert.equal(calls[0].body._appId, 200)
+  assert.equal(calls[0].body._appId, appIdForApi(110))
 })
 
 test('gatewayFetch 把 /images/generations 转到墨宝 v3 并改写尺寸', async () => {
@@ -819,7 +812,7 @@ test('登录方式文案不再声称会顶掉其他会话', async () => {
   assert.match(sms.label, /不顶其他会话/)
 })
 
-test('新增账号提供“导入本机客户端登录态”方式（复用客户端类型/设备指纹/名称）', async () => {
+test('新增账号提供“导入本机客户端登录态”方式（复用客户端类型/名称）', async () => {
   const plugin = await MoBookAuthPlugin({})
   const methods = plugin.auth?.methods ?? []
   assert.ok(Array.isArray(methods) && methods.length >= 3)
@@ -919,46 +912,6 @@ test('fetchApiKeyConfig：网页作用域没 key 时换桌面作用域（200/210
   assert.equal(seen[1].deviceId, undefined)
 })
 
-test('设备身份：hardware-v1 指纹与账号派生确定且稳定', () => {
-  const base = fingerprintOf({ uuid: 'ABC-123-UID', sn: 'SN-ABC' }, 'win32')
-  assert.match(base, /^[0-9a-f]{64}$/)
-  // 归一化：大小写/空白不同也得到同一个指纹
-  assert.equal(base, fingerprintOf({ uuid: ' abc-123-uid ', sn: 'sn-abc' }, 'win32'))
-  assert.notEqual(base, fingerprintOf({ uuid: 'ABC-123-UID', sn: 'SN-ABC' }, 'darwin'))
-  const one = accountFingerprint(base, '6810')
-  assert.equal(one, accountFingerprint(base, '6810'))
-  assert.notEqual(one, accountFingerprint(base, '6811'))
-})
-
-test('usableSignal 过滤 OEM 占位序列号', () => {
-  assert.equal(usableSignal('Default string'), '')
-  assert.equal(usableSignal('00000000-0000-0000-0000-000000000000'), '')
-  assert.equal(usableSignal('To be filled by O.E.M.'), '')
-  assert.equal(usableSignal('SN123456789'), 'SN123456789')
-})
-
-test('resolveDevice：复用态照搬客户端，生成态按账号派生', async () => {
-  const reused = await resolveDevice({
-    uid: '6810',
-    mode: 'reuse',
-    clientState: { hardware: { fingerprint: 'a'.repeat(64), fingerprintVersion: 'hardware-v1' } },
-  })
-  assert.equal(reused.mode, 'reuse')
-  assert.equal(reused.fingerprint, 'a'.repeat(64))
-  const detect = async () => ({ uuid: 'u-1', sn: 's-1' })
-  const first = await resolveDevice({ uid: '6810', mode: 'web', platform: 'win32', detect })
-  const again = await resolveDevice({ uid: '6810', mode: 'web', platform: 'win32', detect })
-  const other = await resolveDevice({ uid: '6811', mode: 'web', platform: 'win32', detect })
-  assert.equal(first.mode, 'web')
-  assert.equal(first.fingerprint, again.fingerprint)
-  assert.notEqual(first.fingerprint, other.fingerprint)
-  // 本地生成的客户端名称按 uid 固定（与机器无关），同号恒定、不同号不同
-  assert.equal(first.botName, windowsClientName('6810'))
-  assert.equal(first.botName, again.botName)
-  assert.equal(other.botName, windowsClientName('6811'))
-  assert.notEqual(first.botName, other.botName)
-})
-
 test('windowsClientName：DESKTOP-<MD5(用户名) 前 7 位>，每个用户唯一且固定', () => {
   // 中间 7 位就是 MD5(uid) 的前 7 位大写十六进制
   const expect = (uid) => 'DESKTOP-' + createHash('md5').update(uid, 'utf8').digest('hex').toUpperCase().slice(0, 7)
@@ -973,7 +926,7 @@ test('windowsClientName：DESKTOP-<MD5(用户名) 前 7 位>，每个用户唯�
   assert.equal(windowsClientName('83594'), 'DESKTOP-5E06574')
 })
 
-test('粘贴 _tk：oauth 形状 + 账号级 key + 派生设备', async () => {
+test('粘贴 _tk：oauth 形状 + 账号级 key + web 作用域', async () => {
   const { fetchImpl } = mockFetch({
     '/user/getUserById': { code: 0, success: true, data: { id: 6810, name: 'LGZA8759', mobile: '156****8759' } },
     '/organization/getApiKeyConfigDetail': {
@@ -984,7 +937,6 @@ test('粘贴 _tk：oauth 形状 + 账号级 key + 派生设备', async () => {
   })
   const original = globalThis.fetch
   globalThis.fetch = fetchImpl
-  setDeviceDetector(async () => ({ uuid: 'u-1', sn: 's-1' }))
   setLocalClientAccount(async () => null)
   try {
     const plugin = await MoBookAuthPlugin({})
@@ -1000,13 +952,11 @@ test('粘贴 _tk：oauth 形状 + 账号级 key + 派生设备', async () => {
     assert.equal(out.accountId, 'LGZA8759')
     assert.equal(out.uid, '6810')
     assert.equal(out.metadata.apiKey, 'dcg-sms-key')
-    assert.equal(out.metadata.device.mode, 'web')
     // web Cookie 账号请求作用域必须是 40，不能兜底成桌面 200
     assert.equal(out.metadata.appId, 40)
     assert.equal(out.metadata.platform, 'web')
   } finally {
     globalThis.fetch = original
-    setDeviceDetector(null)
     setLocalClientAccount(null)
   }
 })
@@ -1022,7 +972,6 @@ test('粘贴 Cookie：先打开墨宝登录页，再由 callback 粘回 Cookie �
   })
   const original = globalThis.fetch
   globalThis.fetch = fetchImpl
-  setDeviceDetector(async () => ({ uuid: 'u-1', sn: 's-1' }))
   setLocalClientAccount(async () => null)
   try {
     const plugin = await MoBookAuthPlugin({})
@@ -1049,7 +998,6 @@ test('粘贴 Cookie：先打开墨宝登录页，再由 callback 粘回 Cookie �
     assert.equal(direct.access, 'puPASTE')
   } finally {
     globalThis.fetch = original
-    setDeviceDetector(null)
     setLocalClientAccount(null)
   }
 })
@@ -1074,36 +1022,6 @@ test('粘贴登录：只给 _tk 会被明确拒绝，要求整段 Cookie', async
   assert.equal(out.type, 'failed')
   assert.match(out.error, /整段 Cookie/)
   assert.match(out.error, /_uid/)
-})
-
-test('签到打卡：今天已经活跃就跳过活跃对话', async () => {
-  const today = beijingToday()
-  const { fetchImpl, calls } = mockFetch({
-    '/activity/getUserCheckinActivity': {
-      code: 0,
-      success: true,
-      data: {
-        activity: { activityId: 36, activityName: '墨宝领墨滴·10期', startTime: '2026-11-21', endTime: '2026-11-30' },
-        checkinStat: { checkinStatus: 1, checkinDays: 3, totalPoints: 3000 },
-        activityRule: { benefit: { point: 1000, expireDay: 1 } },
-      },
-    },
-    '/activity/queryUserTaskList': { code: 0, success: true, data: [] },
-    '/activity/queryUserActiveList': { code: 0, success: true, data: [{ activeTime: today + ' 08:00:00' }] },
-    '/activity/queryUserActiveStat': { code: 0, success: true, data: { userActiveStat: { activeDays: 3 } } },
-  })
-  const original = globalThis.fetch
-  globalThis.fetch = fetchImpl
-  try {
-    const plugin = await MoBookAuthPlugin({ magpie: { option: () => false } })
-    const getAuth = async () => ({ type: 'oauth', access: 'pu', metadata: { tk: 'pu', uid: '6810' } })
-    const outcome = await plugin.auth.checkin(getAuth)
-    assert.match(outcome.message, /今日已活跃，跳过打卡对话/)
-    // 一条对话都没发
-    assert.equal(calls.some((c) => c.path === '/chat/new_session'), false)
-  } finally {
-    globalThis.fetch = original
-  }
 })
 
 test('签到：领取失败且复查失败时不虚报每日额度', async () => {
@@ -1360,47 +1278,3 @@ test('插件不再暴露成长计划工具（只有登录、模型、对话与�
   assert.equal(plugin.tool, undefined)
 })
 
-test('活跃打卡标记：同一天只留一个标记文件，第二次调用直接跳过', async () => {
-  const today = beijingToday()
-  const { fetchImpl, calls } = mockFetch({
-    '/activity/getUserCheckinActivity': {
-      code: 0,
-      success: true,
-      data: {
-        activity: { activityId: 36, activityName: '墨宝领墨滴·10期', startTime: '2026-11-21', endTime: '2026-11-30' },
-        checkinStat: { checkinStatus: 1, checkinDays: 3, totalPoints: 3000 },
-        activityRule: { benefit: { point: 1000, expireDay: 1 } },
-      },
-    },
-    '/activity/queryUserActiveList': { code: 0, success: true, data: [{ activeTime: today + ' 08:00:00' }] },
-    '/activity/queryUserActiveStat': { code: 0, success: true, data: { userActiveStat: { activeDays: 3 } } },
-  })
-  const original = globalThis.fetch
-  globalThis.fetch = fetchImpl
-  try {
-    const plugin = await MoBookAuthPlugin({ magpie: { option: () => false } })
-    const getAuth = async () => ({ type: 'oauth', access: 'pu', metadata: { tk: 'pu', uid: '99001' } })
-    const first = await plugin.auth.checkin(getAuth)
-    assert.match(first.message, /今日已活跃/)
-    const second = await plugin.auth.checkin(getAuth)
-    assert.match(second.message, /今日已活跃，跳过打卡对话/)
-    // 标记只建一份：第二次拿不到标记，直接跳过，不再查活跃地图之前就重复建
-    const dir = path.join(TEST_STATE_ROOT, '99001')
-    const locks = readdirSync(dir).filter((name) => name.startsWith('activity-' + today) && name.endsWith('.lock'))
-    assert.equal(locks.length, 1)
-    // 没有活跃对话被发出去（今天已经活跃）
-    assert.equal(calls.some((c) => c.path === '/chat/new_session'), false)
-  } finally {
-    globalThis.fetch = original
-  }
-})
-
-test('设备兜底：硬件探测失败时用持久种子，指纹稳定且按种子区分', async () => {
-  const failing = async () => { throw new Error('no hardware') }
-  const a1 = await resolveDevice({ uid: '42', detect: failing, fallbackSeed: 'seed-abc' })
-  const a2 = await resolveDevice({ uid: '42', detect: async () => ({ uuid: '', sn: '' }), fallbackSeed: 'seed-abc' })
-  assert.equal(a1.fingerprint, a2.fingerprint)
-  const b = await resolveDevice({ uid: '42', detect: failing, fallbackSeed: 'seed-other' })
-  assert.notEqual(a1.fingerprint, b.fingerprint)
-  assert.match(a1.botName, /^DESKTOP-[A-Z0-9]{7}$/)
-})

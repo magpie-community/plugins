@@ -22,12 +22,10 @@ import {
   beijingTimeLabel,
   fetchRecordingQuota,
   fetchRecordingUsage,
-  recordActivityChat,
   ensureBot,
   ensureDeviceBot,
   listBots,
   exchangeUserToken,
-  isActiveToday,
   fetchApiKeyConfig,
   fetchModelShow,
   generateImage,
@@ -46,11 +44,7 @@ import {
   promptFromMessages,
 } from './api.mjs'
 import { allModels, bootstrapModels, curatedModels } from './models.mjs'
-import { deviceIdFrom, localHostName, resolveDevice, windowsClientName } from './device.mjs'
-import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
-import { randomBytes } from 'node:crypto'
-import os from 'node:os'
-import path from 'node:path'
+import { deviceIdFrom, windowsClientName } from './device.mjs'
 import { spawn } from 'node:child_process'
 
 export const PROVIDER_ID = 'mobook'
@@ -63,12 +57,6 @@ export const OFFICIAL_SITE = 'https://mobook.me'
 
 // accountNameOf 取账号显示名：墨宝昵称优先，其次手机号脱敏，最后给个占位。
 // 这个名字会作为 magpie 的 accountId，用来区分同一 provider 的多个账号。
-// 测试用：把硬件探测换成桩，避免单测真的去跑 PowerShell。
-let deviceDetectOverride = null
-export function setDeviceDetector(fn) {
-  deviceDetectOverride = typeof fn === 'function' ? fn : null
-}
-
 export function accountNameOf(user, fallback = '') {
   const name = String(user?.name ?? '').trim()
   if (name) return name
@@ -99,27 +87,6 @@ async function localClientAccount() {
   }
 }
 
-// resolveHostDevice 决定这次登录登记哪套设备身份（只本地记录，不发给墨宝）：
-//   - 登录账号就是本机桌面端那个账号 → reuse：照搬它的硬件指纹 + 本机 hostname；
-//   - 其它（手机号、别的账号的 Cookie）→ web：按账号派生，代表“网页版”这个接入端。
-async function resolveHostDevice(uid) {
-  const local = await localClientAccount()
-  if (local && String(local.uid) === String(uid)) {
-    return resolveDevice({
-      uid,
-      mode: 'reuse',
-      clientState: local,
-      ...(deviceDetectOverride ? { detect: deviceDetectOverride } : {}),
-      fallbackSeed: fallbackSeed(),
-    }).catch(() => null)
-  }
-  return resolveDevice({
-    uid,
-    mode: 'web',
-    ...(deviceDetectOverride ? { detect: deviceDetectOverride } : {}),
-    fallbackSeed: fallbackSeed(),
-  }).catch(() => null)
-}
 
 // credOf 把 OpenCode/magpie 保存的凭据还原成网页会话。OpenCode 2.x 将原凭据包在 metadata.v1。
 // 老账号/手写 auth.json 只有 key 没有 metadata 时，key 就是 _tk。
@@ -707,57 +674,6 @@ export function speechModels() {
 
 export const SHOW_ALL_MODELS = 'show_all_models'
 
-// 插件自己的状态目录：只放「今天是否已经发过活跃对话」的标记，不碰客户端的数据目录。
-//   有 magpie 配置目录 → <directory>/mobook；没有（OpenCode 宿主）→ ~/.mobook-plugin/state。
-const STATE_DIR = 'mobook'
-function pluginStateRoot(directory) {
-  const base = String(directory ?? '').trim()
-  return base ? path.join(base, STATE_DIR) : path.join(os.homedir(), '.mobook-plugin', 'state')
-}
-let stateRoot = ''
-let stateRootExplicit = false
-// 测试用：把状态目录指到临时目录（显式设置后插件初始化不再覆盖）。
-export function setStateRoot(dir) {
-  stateRoot = String(dir ?? '')
-  stateRootExplicit = true
-}
-// dayKey 按墨宝用的北京时区算「今天」：跨时区/跨 UTC 零点都不会把日期算错。
-function dayKey(date = new Date()) {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date)
-}
-// claimActivityDay 给「一天只发一次活跃对话」打当天的标记：建成功就由这次调用来发，
-// 已存在（今天发过了）返回 null，失败要 release，让当天还能重试。
-function claimActivityDay(uid) {
-  if (!stateRoot) return { release: () => {} }
-  const id = String(uid ?? '').trim().replace(/[^A-Za-z0-9_-]/g, '') || 'default'
-  const dir = path.join(stateRoot, id)
-  const lock = path.join(dir, 'activity-' + dayKey() + '.lock')
-  try {
-    mkdirSync(dir, { recursive: true })
-    writeFileSync(lock, JSON.stringify({ pid: process.pid, at: Date.now() }), { flag: 'wx' })
-    return { release: () => { try { unlinkSync(lock) } catch {} } }
-  } catch {
-    return null
-  }
-}
-
-// fallbackSeed 是硬件探测失败时的兜底种子：随机生成一次后写进状态目录，
-// 保证同一个账号在同一台机器上始终得到同一个设备号（不因为一次探测失败就换身份）。
-function fallbackSeed() {
-  if (!stateRoot) return ''
-  const file = path.join(stateRoot, 'device-seed')
-  try { return String(readFileSync(file, 'utf8')).trim() } catch {}
-  try {
-    mkdirSync(stateRoot, { recursive: true })
-    const seed = randomBytes(16).toString('hex')
-    writeFileSync(file, seed, { mode: 0o600 })
-    return seed
-  } catch {
-    return ''
-  }
-}
-export const SKIP_ACTIVITY_CHAT = 'skip_activity_chat'
-
 // 老凭据/登录时没拿到 key 的账号：首次用到时按桌面作用域自动补取一次，放内存里缓存 10 分钟。
 // 取不到也记一笔（60 秒内不再重试）：宁可当次失败，也不要每个请求都去撞一次接口。
 const lazyKeys = new Map()
@@ -820,10 +736,6 @@ async function authorizeBySession(session) {
   // 账号级 API Key：贴 Cookie 登录也能走原生网关，并解锁图片 / TTS / ASR。
   const apiKeyConfig = await fetchApiKeyConfig(cred).catch(() => null)
   const bot = await ensureBot(cred).catch(() => null)
-  const device = await resolveHostDevice(uid)
-  // 客户端名称由插件本地生成（Windows 自动命名格式），不被服务端 bot 名覆盖；
-  // 服务端 bot 名只作参考存进 webBotName，不参与设备身份。
-  if (device && bot?.name) device.webBotName = String(bot.name)
   return {
     type: 'success',
     access: parsed.tk,
@@ -836,8 +748,8 @@ async function authorizeBySession(session) {
       tk: parsed.tk,
       uid,
       orgId: ORG_ID,
-      appId: Number(device?.appId) || 40,
-      platform: device?.clientType === 'desktop' ? 'desktop' : 'web',
+      appId: 40,
+      platform: 'web',
       agentId,
       name,
       mobile: String(user?.mobile ?? ''),
@@ -851,7 +763,6 @@ async function authorizeBySession(session) {
             apiKeyDefaultModel: apiKeyConfig.defaultModel,
           }
         : {}),
-      ...(device ? { device } : {}),
     },
   }
 }
@@ -886,16 +797,6 @@ async function authorizeFromLocalClient() {
     ? { apiKey: state.apiKey }
     : await fetchApiKeyConfig(cred).catch(() => null)
   const bot = await ensureBot(cred).catch(() => null)
-  // 本机客户端那个账号：resolveHostDevice 会走 reuse，照搬它的硬件指纹。
-  const device = await resolveHostDevice(uid)
-  const deviceMeta = {
-    ...(device ?? {}),
-    clientType: 'desktop',
-    appId: appIdForApi(state.appId),
-    appVersion: String(state.appVersion || ''),
-  }
-  // 名称：客户端账号名优先；reuse 模式下用本机 hostname 作为设备名。
-  if (!deviceMeta.botName) deviceMeta.botName = localHostName()
   return {
     type: 'success',
     access: result.token,
@@ -924,29 +825,17 @@ async function authorizeFromLocalClient() {
             apiKeyDefaultModel: apiKeyConfig.defaultModel,
           }
         : {}),
-      device: deviceMeta,
     },
   }
 }
 
 export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
-  // 状态目录：只记「今天是否已经发过活跃对话」，测试里用 setStateRoot 显式指定时不覆盖。
-  if (!stateRootExplicit) stateRoot = pluginStateRoot(directory)
   // magpie 的插件开关：读当前值，改完不用重载（每次取模型时再读）。
   const showAllModels = () => {
     try {
       return magpie?.option?.(PROVIDER_ID, SHOW_ALL_MODELS) === true
     } catch {
       return false
-    }
-  }
-  const recordActivity = () => {
-    // 无 magpie 宿主时按文档默认「发活跃对话」；读选项失败同样按默认走。
-    if (!magpie) return true
-    try {
-      return magpie?.option?.(PROVIDER_ID, SKIP_ACTIVITY_CHAT) !== true
-    } catch {
-      return true
     }
   }
   return {
@@ -983,7 +872,7 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
           }
           if (!Object.keys(rows).length) return fallback
           // 图像模型必须经 models hook 声明才能进 Images 抽屉（宿主 Drawers 读 pp.Models）。
-          // 当前宿主 pluginTalks 会同时把它留在对话列表；要「只进 Images」需宿主特例（patches/draw_mobook.go，重编译 magpie）。
+          // 当前宿主 pluginTalks 会同时把它留在对话列表；这是宿主的行为，插件侧无法只靠配置分开。
           return { ...rows, ...imageModels(), ...speechModels() }
         } catch (error) {
           if (error?.signIn === 'expired') throw error
@@ -1001,11 +890,6 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
           description:
             '默认只列网页端在售的 23 个模型（都有倍率与厂商窗口）。打开后把网关的 62 个 id 全列出来，' +
             '历史/内部别名（-l3、-unsafe、旧版本号）没有公开倍率，上下文按 262144 / 131072 兜底。改完重新载入插件（或刷新模型列表）生效。',
-        },
-        {
-          key: SKIP_ACTIVITY_CHAT,
-          label: '签到时不发活跃对话',
-          description: '签到流程默认会用一次短对话把“活跃地图”记成活跃（会花 1-5 墨滴），打开这个开关就跳过。',
         },
       ],
       methods: [
@@ -1082,7 +966,6 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
                 const accountId = accountNameOf(user, masked)
                 // 客户端名称按用户固定：同一个 uid 永远得到同一个 DESKTOP-XXXXXXX。
                 const botName = windowsClientName(uid)
-                const preDevice = await resolveDevice({ uid, mode: 'web', fallbackSeed: fallbackSeed(), ...(deviceDetectOverride ? { detect: deviceDetectOverride } : {}) }).catch(() => null)
                 // 会话/笔记仍用 web bot（成长任务是 web 功能）；客户端设备单独登记。
                 const bot = await ensureBot(cred).catch(() => null)
                 // 客户端登记：在桌面作用域下按稳定 deviceId 复用/登记一台设备（不顶网页端）。
@@ -1104,8 +987,6 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
                   botName: String(deviceBot?.name || botName),
                   localDeviceName: botName,
                   appId: appIdForApi(110),
-                  ...(preDevice?.fingerprint ? { fingerprint: preDevice.fingerprint } : {}),
-                  ...(preDevice?.fingerprintVersion ? { fingerprintVersion: preDevice.fingerprintVersion } : {}),
                 }
                 return {
                   type: 'success',
@@ -1142,10 +1023,11 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
             }
           },
         },
-        // 复用本机客户端登录态：不用验证码、不顶会话，客户端类型/设备指纹/名称原样沿用。
+        // 复用本机客户端登录态：不用验证码、不顶会话，客户端类型与名称沿用客户端。
+
         {
           type: 'oauth',
-          label: '导入本机客户端登录态（复用客户端类型 / 设备指纹 / 名称）',
+          label: '导入本机客户端登录态（复用客户端类型 / 名称）',
           prompts: [],
           async authorize() {
             // 宿主的契约是 authorize 返回 {url, instructions, method, callback}（见插件 README）：
@@ -1353,7 +1235,7 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
         const auth = await getAuth()
         const cred = credOf(auth)
         if (!cred?.tk) return { outcome: 'failed', message: '未登录墨宝' }
-        // 旧凭据可能没有 uid；先从当前会话解析，解析不到就不发活跃打卡，绝不回退到本机另一个账号。
+        // 旧凭据可能没有 uid；先从当前会话解析，解析不到就按未登录处理，绝不回退到本机另一个账号。
         if (!cred.uid) {
           try { cred.uid = String((await fetchUser(cred)).id ?? '') } catch {}
         }
@@ -1368,8 +1250,7 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
         const notes = []
         let credit = 0
         // 签到本身由服务端管（一天只让领一次），这里不加锁：加了会挡住当天的重试
-        // （例如第一次网络失败后还想再试）。真正会重复花钱的是下面那条活跃对话，
-        // 服务端不管，交给当天的标记管。
+        // （例如第一次网络失败后还想再试）。
         if (activity.claimedToday) {
           notes.push('今日已签到（本期 ' + activity.claimedDays + ' 天 / 已领 ' + activity.totalClaimed + ' 墨滴）')
         } else {
@@ -1395,28 +1276,6 @@ export const MoBookAuthPlugin = async ({ magpie, directory } = {}) => {
             notes.push('签到已提交')
           }
           // 签到失败不重试第二次（服务端一天只让领一次，重试也是白请求）。
-        }
-        if (recordActivity()) {
-          // 活跃对话是真正花钱的那一步（服务端不管一天几次）：
-          //   - 拿不到当天标记 → 今天已经做过，跳过；
-          //   - 拿到 → 做；失败要释放，让当天还能重试。
-          const activityClaim = cred.uid ? claimActivityDay(cred.uid) : null
-          try {
-            if (!activityClaim) {
-              notes.push('活跃地图：今日已活跃，跳过打卡对话')
-            } else if (await isActiveToday(cred).catch(() => false)) {
-              // 活跃地图打卡前先查今天是否已经活跃：已经是当日活跃就跳过对话，省一笔墨滴。
-              notes.push('活跃地图：今日已活跃，跳过打卡对话')
-            } else {
-              const act = await recordActivityChat(cred)
-              notes.push(act.active ? '活跃地图：今日已活跃' : '活跃地图：对话已发，但今天仍未标记活跃')
-              if (!act.active) activityClaim.release()
-            }
-          } catch (error) {
-            if (error?.signIn === 'expired') throw error
-            notes.push('活跃对话失败：' + (error?.message ?? error))
-            activityClaim?.release()
-          }
         }
         const message = notes.join('；')
         if (credit > 0) return { outcome: 'claimed', credit, message }

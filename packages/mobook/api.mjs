@@ -255,44 +255,6 @@ export async function fetchActiveMap(cred, deps = {}) {
   return { activeDays, streak, makeupCards, todayActive: days.has(new Date(todayMs).toISOString().slice(0, 10)) }
 }
 
-// isActiveToday 今天（北京时间）是否已在活跃地图上。
-export async function isActiveToday(cred, deps = {}) {
-  const rows = await fetchActiveRecords(cred, deps).catch(() => [])
-  const today = beijingToday()
-  return rows.some((row) => activeDayOf(row.activeTime) === today)
-}
-
-// recordActivityChat 完成一次对话让“活跃地图”记活跃：先 deepseek-v4-flash，失败回退“快速”（eco），
-// 然后轮询活跃记录，确认今天已标记活跃才算成功；会话最后删掉。
-// 超时给 120 秒：40 秒在真实账号上实测会超时（日志里出现过「墨宝这次回答超时了（40s）」），
-// 活跃对话一旦没发出去，当天的活跃打卡就白等。登录态失效则直接抛，不再拿死凭据重试一次。
-export const ACTIVITY_CHAT_TIMEOUT_MS = 120000
-export async function recordActivityChat(cred, { attempts = 6, waitMs = 5000, deps = {} } = {}) {
-  const badReply = (value) => !String(value?.text ?? '').trim() || /Gateway reported an invalid request/i.test(String(value.text))
-  const askOnce = (askModel) => ask(cred, { model: askModel, prompt: '你好，报到一下。', pollMs: 1200, timeoutMs: ACTIVITY_CHAT_TIMEOUT_MS }, deps)
-  let out
-  let model = 'deepseek-v4-flash'
-  try {
-    out = await askOnce(model)
-    if (badReply(out)) throw new MoBookError('flash 回复异常')
-  } catch (error) {
-    if (error?.signIn === 'expired') throw error
-    model = 'eco'
-    out = await askOnce(model)
-  }
-  const sessionId = Number(out?.sessionId) || 0
-  if (sessionId > 0) {
-    const bot = await ensureBot(cred, deps).catch(() => null)
-    await apiCall(cred, '/chat/delete', { session_id: sessionId, bot_token: bot?.token }, deps).catch(() => null)
-  }
-  let active = false
-  for (let i = 0; i < attempts && !active; i += 1) {
-    active = await isActiveToday(cred, deps).catch(() => false)
-    if (!active) await new Promise((r) => setTimeout(r, waitMs))
-  }
-  return { ok: true, active, model, sessionId, text: String(out?.text ?? '') }
-}
-
 // ---- 模型目录 ----
 
 // fetchGatewayModelIds 用客户端 API Key 读 model-gateway 的 OpenAI 模型目录。
