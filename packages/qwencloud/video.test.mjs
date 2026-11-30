@@ -64,3 +64,15 @@ test("a failed task reports the reason", async () => {
   expect(out.status).toBe("failed")
   expect(out.error.message).toContain("refused")
 })
+test("the catalogue covers the HappyHorse models, and the image ones take a picture", () => {
+  const m = videoModels()
+  expect(Object.keys(m).sort()).toEqual(["happyhorse-1.1-i2v", "happyhorse-1.1-r2v", "happyhorse-1.1-t2v", "wan3.0-video"])
+  expect(m["happyhorse-1.1-i2v"].modalities.output).toEqual(["video"])
+})
+
+test("create passes an image URL to an image-driven model", async () => {
+  let body
+  const impl = async (url, init) => { body = JSON.parse(init.body); return { ok: true, status: 200, json: async () => ({ output: { task_id: "t-9" } }) } }
+  await handleVideoFetch("http://x/v1/videos", { method: "POST", body: JSON.stringify({ model: "qwencloud-plus/happyhorse-1.1-i2v", prompt: "wave", image_url: "https://oss.example/a.png" }) }, { key: "k", fetchImpl: impl })
+  expect(body.input.img_url).toBe("https://oss.example/a.png")
+})

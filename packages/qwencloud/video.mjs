@@ -6,7 +6,9 @@ const TASKS = "https://token-plan.maas.qwencloudapi.com/api/v1/tasks"
 
 const MODELS = {
   "wan3.0-video": { name: "Wan3.0-Video" },
-  "happyhorse-1.1-r2v": { name: "HappyHorse-1.1-R2V" },
+  "happyhorse-1.1-r2v": { name: "HappyHorse-1.1-R2V", image: true },
+  "happyhorse-1.1-t2v": { name: "HappyHorse-1.1-T2V" },
+  "happyhorse-1.1-i2v": { name: "HappyHorse-1.1-I2V", image: true },
 }
 
 export const videoModels = () =>
@@ -62,7 +64,12 @@ async function create(input, init, key, fetchImpl) {
   const prompt = String(req.prompt ?? "").trim()
   if (!prompt) return err(400, "a video request needs a prompt")
   const model = String(req.model ?? "").split("/").pop() || "wan3.0-video"
-  const body = JSON.stringify({ model, input: { prompt }, ...(req.seconds ? { parameters: { duration: Number(req.seconds) } } : {}) })
+  // an image-driven model takes the picture magpie was given (a URL, or the
+  // reference's own url field)
+  const ref = req.image_url ?? req.input_reference ?? req.image
+  const img = typeof ref === "string" ? ref : typeof ref?.url === "string" ? ref.url : ""
+  const payload = { prompt, ...(img && MODELS[model]?.image ? { img_url: img } : {}) }
+  const body = JSON.stringify({ model, input: payload, ...(req.seconds ? { parameters: { duration: Number(req.seconds) } } : {}) })
   const res = await fetchImpl(SYNTH, {
     method: "POST",
     headers: { authorization: `Bearer ${key}`, "content-type": "application/json", "x-dashscope-async": "enable" },
