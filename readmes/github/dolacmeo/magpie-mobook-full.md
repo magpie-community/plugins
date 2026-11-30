@@ -1,6 +1,12 @@
-# @magpie-community/opencode-mobook-auth
+# magpie-mobook-full
 
-**Version: 0.9.0**
+**Version: 0.9.1**
+
+> **Unreviewed build** — this package is not in the community `registry.json` and has not been reviewed
+> by the magpie-community maintainers; Magpie finds it through the GitHub topic `magpie-plugin` and
+> lists it as an unreviewed community plugin. It claims provider id `mobook`, so do **not** install it
+> together with the community `@magpie-community/opencode-mobook-auth` package: two plugins on the same
+> provider id would collide in Magpie. Use one of the two.
 
 MoBook / 书灵墨宝 (`mobook.me`) **subscription** provider for Magpie and OpenCode: sign in with a phone
 number and SMS code, with the whole site Cookie, or by importing the local desktop client's login state;
@@ -26,7 +32,7 @@ check-in; drive the growth-plan task list; and use image generation, TTS and rea
 ## Install
 
 ```
-magpie plugin add github:dolacmeo/magpie-mobook
+magpie plugin add github:dolacmeo/magpie-mobook-full   # or: magpie plugin add C:\Projects\magpie-mobook-full
 magpie plugin on mobook
 ```
 
@@ -41,7 +47,7 @@ itself, so the native gateway, images, TTS and ASR work without the desktop clie
 | Whole Cookie (opens the sign-in page first) | no (pure reuse) | no |
 | Imported local client state | no (reuses the client's bot token) | no |
 
-The SMS code is requested in the **desktop app scope (appId 200)**, where MoBook's `/user/verifyConfig` reports `captchaEnable: false`; the web scope (40) is the one that turns the Aliyun slider on. If the server still asks for human verification, the plugin cannot show the slider — it then opens the sign-in page and asks for `_tk` / `_uid` instead (the Whole Cookie route; that route never needs a captcha).
+The SMS code is requested in the **web app scope only (appId 40)**, the same scope the sign-in page uses — this build does not switch scopes to dodge the check. When MoBook's `/user/verifyConfig` reports `captchaEnable: true`, the plugin cannot show the Aliyun slider: it opens https://mobook.me and tells the user to finish the slider there, then paste the **whole Cookie** (`_tk=…; _uid=…`) back (the Whole Cookie route; that route never needs a captcha).
 
 All three routes return the same oauth-shaped credential (`access` = `_tk`, `refresh` = `''`, `expires`,
 `accountId` = nickname, `uid`). The host keeps `accountId`/`uid` only for that shape, so two accounts stay
@@ -143,9 +149,11 @@ Magpie exposes the tools as an MCP server at `http://127.0.0.1:3425/mcp/magpie/t
   before). When every task is claimed the runner writes `done.json`, so check-in skips it for the day.
 - Failures are not swallowed: when an action cannot send its message the error is thrown, and an expired
   sign-in aborts the whole run instead of replaying every action with a dead credential.
-- The runner is started **outside the plugin host's process job** (a WMI-created hidden `wscript` →
-  `.cmd` chain), so it keeps running when magpie recycles or closes the host; the credential travels in
-  a per-run file that the runner deletes as soon as it has read it.
+- The runner runs **inside the plugin host** as a normal child process (`node task-runner.mjs <log>
+  <heartbeat> --stdin`, not detached, no launcher scripts), so it stops when the host exits or is
+  recycled — an accepted trade-off for this private build. The credential reaches it over **stdin as
+  JSON** only: no `.cmd`/`.vbs`/`.ps1` files, no per-run credential file, no environment variable and
+  nothing on the command line.
 
 13 tasks across 9 rule types (12 / 13 / 14 / 15 / 17 / 18 / 19 / 22 / 23) can be automated. 小程序端墨宝对话
 (16) needs WeChat and 审校批注送墨滴 (20) needs a human review pass; they are excluded from `任务 x/y`
@@ -195,10 +203,12 @@ and from `done.json`, so a day with only them left counts as done.
 ## Tests
 
 ```
-node --test index.test.mjs task-runner.test.mjs   # 119 tests (95 + 24 for the task runner)
+bun test   # 118 tests (95 + 23 for the task runner)
 ```
 
 ## 中文
+
+> **未审核构建**：本包不在社区 `registry.json` 里，也没有经过 magpie-community 维护者审核；magpie 靠 GitHub 主题 `magpie-plugin` 找到它，会显示为「未审核」的社区插件。provider id 仍是 `mobook`，**不要**和社区里同样声明 `mobook` 的插件同时安装（同一个 provider id 在 magpie 里会撞车）。
 
 书灵墨宝（MoBook，`mobook.me`）的 Magpie / OpenCode **订阅**插件，面向出版编辑场景的 AI 平台。
 
@@ -218,7 +228,7 @@ node --test index.test.mjs task-runner.test.mjs   # 119 tests (95 + 24 for the t
 ### 安装
 
 ```
-magpie plugin add github:dolacmeo/magpie-mobook
+magpie plugin add github:dolacmeo/magpie-mobook-full   # 或本机路径：magpie plugin add C:\Projects\magpie-mobook-full
 magpie plugin on mobook
 ```
 
@@ -233,7 +243,7 @@ magpie plugin on mobook
 | 粘贴 Cookie（会先打开登录页） | 否（纯复用） | 否 |
 | 导入本机客户端登录态 | 否（复用客户端 botToken） | 否 |
 
-发短信验证码走的是**桌面端作用域（appId 200）**：墨宝的 `/user/verifyConfig` 在这个作用域返回 `captchaEnable: false`，而网页作用域（40）才会打开阿里云滑块。如果服务端仍然要求人机验证：插件是纯 Node 环境弹不出滑块，会直接打开登录页，改问你要 `_tk` / `_uid`（即「粘贴 Cookie」方式）；Cookie 方式永远不需要验证码。
+发短信验证码只走**网页作用域（appId 40）**，与网页登录页完全同一条路——这个构建不会切到别的作用域去躲人机验证。当墨宝的 `/user/verifyConfig` 返回 `captchaEnable: true` 时：插件是纯 Node 环境弹不出阿里云滑块，会打开 https://mobook.me 让你在那里完成滑块，然后把**整段 Cookie**（`_tk=…; _uid=…`）粘回来（即「粘贴 Cookie」方式）；Cookie 方式永远不需要验证码。
 
 三种方式都返回 oauth 形状的凭据（`access` = `_tk`、`refresh` = `''`、`expires`、`accountId` = 昵称、
 `uid`）：宿主只对这个形状保留账号身份，两个账号能分开（`mobook` + `mobook#…`），后台续期也生效。
@@ -311,8 +321,7 @@ magpie 把插件工具挂到内置 MCP 服务器 `http://127.0.0.1:3425/mcp/magp
 - 日志在 `<magpie 配置>/mobook-tasks/<uid>/latest.jsonl`（上一次留 `previous.jsonl`）；全部领完后写 `done.json`，
   当天签到就不再起任务线程。
 - 失败不吞：动作发消息失败会抛出来；登录态失效时整轮立即中止，不再拿过期凭据把每个动作都跑一遍。
-- runner 在**插件宿主的进程 Job 之外**启动（WMI 创建隐藏的 `wscript` → `.cmd`），宿主被回收/重启时它继续跑；
-  凭据走 per-run 文件，runner 读到就删。
+- runner 在**插件宿主内**作为普通子进程启动（`node task-runner.mjs <log> <heartbeat> --stdin`，不 detached、不写任何启动器脚本），宿主退出或被回收时它一起停——这是这个构建明确接受的取舍。凭据只经 **stdin 的 JSON** 交过去：没有 `.cmd`/`.vbs`/`.ps1`、没有 per-run 凭据文件、不走环境变量，也不上命令行。
 
 可自动化的共 13 项任务、9 种规则类型（12 / 13 / 14 / 15 / 17 / 18 / 19 / 22 / 23）。小程序端对话（16）与
 审校批注（20）是人工任务：不计入 `任务 x/y`、不写进 `done.json`，只剩它们时即视为今天完成。
@@ -357,5 +366,5 @@ magpie 把插件工具挂到内置 MCP 服务器 `http://127.0.0.1:3425/mcp/magp
 ### 测试
 
 ```
-node --test index.test.mjs task-runner.test.mjs   # 119 个用例（95 + 24），约 2 秒
+bun test   # 118 个用例（95 + 23），约 2 秒
 ```
