@@ -7,7 +7,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { getEventListeners } from "node:events"
 import { CursorAuthPlugin, _internal } from "./index.mjs"
-import { NATIVE_LIMITS, nativeSessions, setWebSearch, setWireTrace } from "./native-session.mjs"
+import { NATIVE_LIMITS, nativeSessions, setWebSearch, setWireTrace, StepScale, stepScale } from "./native-session.mjs"
 import { message, bin, text, uint, readWire, nest, number, string, envelope, update, end, tool, setBlob, getBlob, checkpoint, abortExec, readResult } from "./native-test-wire.mjs"
 
 const savedFetch = globalThis.fetch
@@ -22,6 +22,7 @@ const usageWait = { ..._internal.STEP_WAIT }
 const agents = []
 beforeEach(async () => {
   await nativeSessions.clear()
+  stepScale.clear()
   _internal.resetH1()
   Object.assign(_internal.STEP_WAIT, { first: 0, every: 5, until: 40, ask: 250, owedAt: 1000 })
   // the fake sends no count after a step's tool count unless ownCounts
@@ -626,6 +627,46 @@ for (const on of [false, true]) test(`native accounting: a pending step with Est
     completion_tokens_details: { reasoning_tokens: 400 },
     magpie_deferred: { prompt_tokens: 55000, completion_tokens: 800, cached_tokens: 50000, cache_write_tokens: 4990 },
   })
+})
+
+// The estimate scaled by the conversation's last counted step (plugins#1615):
+// the Run's first step is counted (50,000 against an estimate of about
+// 31,000), so its pending second step says its own estimate times that
+// factor; a session apart, or no session at all, says the plain estimate.
+// The final's own count and what it defers are the same as unscaled.
+test("native accounting: a pending step's estimate is scaled by the conversation's counted step (plugins#1615)", async () => {
+  NATIVE_LIMITS.usageWait = 30
+  const opts = { input: { magpie: { option: (id, key) => id === "cursor" && key === "estimate_tool_steps" } } }
+  const turnUsage = message(uint(1, 166000), uint(2, 2100), uint(3, 130000), uint(4, 35960), uint(5, 900))
+  const estimate = (chat) => _internal.conversation(chat, _internal.toolsOf(chat)).estimate
+  const big = (extra = {}) => initial({ messages: [{ role: "system", content: "synthetic instructions ".repeat(5400) }, { role: "user", content: "perform two synthetic calls" }], ...extra })
+  for (const session of ["fixture-session", ""]) {
+    const a = await agent({ ownCounts: [ownCounts[0], null, ownCounts[2]], turnUsage }), account = auth(), chat = big()
+    const first = await a.ask(account, chat, { ...opts, session })
+    expect(first.body.usage.prompt_tokens).toBe(50000)
+    const e1 = estimate(chat)
+    expect(e1).toBeGreaterThan(30000)
+    expect(e1).toBeLessThan(32000)
+    const next = continueWith(chat, first.body, ["one"])
+    const second = await a.ask(account, next, { ...opts, session })
+    const e2 = estimate(next)
+    const want = session ? Math.round(e2 * 50000 / e1) : e2
+    expect(e2).toBeGreaterThan(e1)
+    if (session) expect(want).toBeGreaterThan(e2 * 1.5)
+    expect(JSON.stringify(second.body.usage)).toBe(`{"prompt_tokens":${want},"completion_tokens":0,"total_tokens":${want},"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"magpie_native":{"accounting":"pending"},"magpie_estimated":{"prompt_tokens":${want},"completion_tokens":0}}`)
+    const last = continueWith(next, second.body, ["two"])
+    const final = await a.ask(account, last, { ...opts, session })
+    expect(final.body.usage).toMatchObject({
+      prompt_tokens: 61000,
+      completion_tokens: 700,
+      magpie_deferred: { prompt_tokens: 55000, completion_tokens: 800, cached_tokens: 50000, cache_write_tokens: 4990 },
+    })
+    // the final's own count (its last model call's) is what the
+    // conversation's next estimate is scaled by
+    const key = StepScale.key(account.access, _internal.conversationID(chat, session))
+    if (session) expect(stepScale.factor(key)).toBeCloseTo(61000 / estimate(last), 9)
+    else expect(key).toBe("")
+  }
 })
 
 test("Estimate tool steps is declared off by default, and is off outside magpie (plugins#1615)", async () => {

@@ -493,7 +493,19 @@ prompt as `prompt_tokens` instead of 0, so a client that compacts by prompt
 size (OpenCode) sees how full its context is. The step also carries
 `usage.magpie_estimated`, and magpie (v0.1.5137 or later) records none of
 it: Cursor's real count still comes later, as `magpie_deferred`. Off, the
-step's usage is byte for byte as before. Loaded straight into OpenCode,
+step's usage is byte for byte as before.
+
+The plain estimate (characters / 4) comes in about a third under Cursor's
+count, which also has Cursor's own prompt in it. So once a step of the
+conversation was counted, the estimate is scaled by that step's count over
+its estimate (plugins#1615): in infinitr0us's table, 115,340 became 186,747
+against Cursor's 189,987. The factor is the last counted step's, per account
+and conversation, held to 0.5 to 4, learnt only from a step of 1,000 tokens
+or more and only from Cursor's own count of that step (never a guess or a
+turn's share), and kept for the 256 conversations counted last. A request
+that names no conversation, or one not counted yet, gets the plain estimate.
+Only the estimate this switch reports is scaled; a guess magpie records is
+not. Loaded straight into OpenCode,
 without magpie, there are no plugin options, so it stays off.
 
 ## Not included

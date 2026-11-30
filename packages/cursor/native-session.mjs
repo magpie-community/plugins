@@ -326,6 +326,45 @@ export function estimatedUsage(e, extra = {}) {
     magpie_estimated: { prompt_tokens: e, completion_tokens: 0 },
   }
 }
+// StepScale is how far off the estimate is, per conversation (plugins#1615):
+// Cursor's count of the last step it counted over the plugin's estimate of
+// that step's prompt. The estimate is characters / 4, and Cursor's
+// tokenizers count about 1.6 times that for code and JSON (more for CJK
+// text), so a scaled estimate follows the model's own count. Until the
+// conversation has a counted step, the plain estimate. Only an estimate
+// told under the switch is scaled; nothing booked is. A step whose
+// estimate is under minEstimate is not learned from: there Cursor's own
+// part of the prompt weighs more than the tokenizer. The factor is held to
+// [min, max], and at most `size` conversations are kept, the least
+// recently counted going first.
+export class StepScale {
+  constructor({ size = 256, min = 0.5, max = 4, minEstimate = 1000 } = {}) {
+    Object.assign(this, { size, min, max, minEstimate })
+    this.factors = new Map()
+  }
+  // key is the account (a hash of its token) and the conversation: a
+  // request without a conversation id has none, and learns nothing
+  static key(tok, selector) {
+    return tok && selector ? hash(String(tok)) + ":" + selector : ""
+  }
+  learn(key, counted, estimate) {
+    if (!key || !(estimate >= this.minEstimate) || !(counted > 0) || !Number.isFinite(counted)) return
+    const f = Math.min(this.max, Math.max(this.min, counted / estimate))
+    this.factors.delete(key)
+    this.factors.set(key, f)
+    while (this.factors.size > this.size) this.factors.delete(this.factors.keys().next().value)
+  }
+  factor(key) {
+    return (key && this.factors.get(key)) || 1
+  }
+  scaled(key, estimate) {
+    return Math.round(estimate * this.factor(key))
+  }
+  clear() {
+    this.factors.clear()
+  }
+}
+export const stepScale = new StepScale()
 export function setWebSearch(dir) {
   searchDir = typeof dir === "function" ? dir : () => dir || ""
 }
@@ -1266,6 +1305,10 @@ class NativeSession {
     this.quiet = new Quiet(this.limits, (e) => this.fail(e), { path: "native", model: resolution?.id, search: this.search })
     this.quiet.nextStep(this.steps)
   }
+  // the account and conversation, for stepScale (plugins#1615)
+  get scaleKey() {
+    return this.account && this.selector ? this.account + ":" + this.selector : ""
+  }
   // expireIn sets the Run's absolute deadline ms from now: from its start,
   // the whole lifetime; a test brings it in after the first answer
   expireIn(ms) {
@@ -1508,7 +1551,7 @@ class NativeSession {
     if (!counted) {
       const e = this.stepEstimate ?? 0
       segment.finish({ stop: "tool_calls", usage: e > 0 && estimateSteps()
-        ? estimatedUsage(e, { magpie_native: { accounting: "pending" } })
+        ? estimatedUsage(stepScale.scaled(this.scaleKey, e), { magpie_native: { accounting: "pending" } })
         : {
             prompt_tokens: 0, completion_tokens: 0, total_tokens: 0,
             prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
@@ -1520,6 +1563,7 @@ class NativeSession {
     this.billedSteps = (this.billedSteps ?? 0) + 1
     const u = entry.usage
     const prompt = u.input + u.cacheRead + u.cacheWrite
+    if (entry.measuredInput) stepScale.learn(this.scaleKey, prompt, this.stepEstimate ?? 0)
     segment.finish({ stop: "tool_calls", usage: {
       prompt_tokens: prompt, completion_tokens: u.output, total_tokens: prompt + u.output,
       prompt_tokens_details: { cached_tokens: u.cacheRead, cache_write_tokens: u.cacheWrite },
@@ -1776,6 +1820,10 @@ class NativeSession {
         for (const k of Object.keys(earlier)) if (!summed || fromTurn[k]) earlier[k] = Math.max(0, earlier[k] - billed[k])
       }
     }
+    // the last model call's prompt as Cursor counted it, against the
+    // estimate of it, for the conversation's next estimated steps
+    // (plugins#1615): one step's own count, never a share of the turn's
+    if (this.steps > 1 ? last?.measuredInput : measuredInput) stepScale.learn(this.scaleKey, u.input + u.cacheRead + u.cacheWrite, this.stepEstimate ?? 0)
     // What a later Run collected of this Run's event while this one waited on
     // results (handover) is in the turn's totals too: it comes off them, from
     // the earlier steps' share first, so the event counts once.

@@ -28,7 +28,7 @@
 //
 // OpenCode speaks chat completions to it (@ai-sdk/openai-compatible); the
 // fetch here answers them.
-import { estimatedUsage, estimateSteps, NATIVE_LIMITS, nativeSessions, NativeSessionError, nativeFields, nativeMcpArgs, pendingCalls, Quiet, resumeSaid, setCheckpointResume, setEstimateSteps, setWebSearch, setWireTrace, StepCalls, webSearchAnswer, webSearchDir, webSearchQuery } from "./native-session.mjs"
+import { estimatedUsage, estimateSteps, NATIVE_LIMITS, StepScale, stepScale, nativeSessions, NativeSessionError, nativeFields, nativeMcpArgs, pendingCalls, Quiet, resumeSaid, setCheckpointResume, setEstimateSteps, setWebSearch, setWireTrace, StepCalls, webSearchAnswer, webSearchDir, webSearchQuery } from "./native-session.mjs"
 import { isDeepStrictEqual } from "node:util"
 import http2 from "node:http2"
 import { STATUS_CODES } from "node:http"
@@ -3252,6 +3252,7 @@ async function runOnce({ tok, base, id, tools, conv, convID, signal, maxMode, pa
     owedUsage: book.owed,
     note: (name) => quiet.trace?.event(name),
     search: search ? () => quiet.trace?.searchAsked() : null,
+    scaleKey: StepScale.key(tok, convID),
   })
   const wrapped = (async function* () {
     try {
@@ -3286,7 +3287,7 @@ async function runOnce({ tok, base, id, tools, conv, convID, signal, maxMode, pa
 // countMisses: stateless steps in a row whose own count didn't come in
 // usageWait (decode's tail)
 const countMisses = { n: 0 }
-async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage, owedUsage, note, search, countWait = NATIVE_LIMITS.countWait, usageWait = NATIVE_LIMITS.usageWait }) {
+async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage, owedUsage, note, search, scaleKey = "", countWait = NATIVE_LIMITS.countWait, usageWait = NATIVE_LIMITS.usageWait }) {
   let calls = 0
   // answered: the step's calls answered here (a refusal, the MCP tool
   // list), which Cursor's count of the step's calls takes in too (#142)
@@ -3323,10 +3324,15 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
   const take31 = (uf) => {
     if (!ended && uf.some((f) => f.num >= 2 && f.num <= 6)) modelCounts.push(usageOf(uf, 1))
   }
+  // own: the step's prompt is Cursor's count of its one model call (a
+  // ModelCallCompletedUpdate, or a turn's end after one call), which the
+  // conversation's estimate is scaled by (plugins#1615)
+  let ownCount = false
   const own = () => {
     if (counted || ended || modelCounts.length < steps) return
     usage = modelCounts.at(-1)
     counted = true
+    ownCount = true
     for (const u of modelCounts.slice(0, -1)) earlierCounts = addUsage(earlierCounts, u)
   }
   let said = 0
@@ -3355,6 +3361,7 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
     // a prompt counted from the events
     if (!counted && !usage.input && !usage.cacheRead && !usage.cacheWrite) usage.input = estimate
     const prompt = usage.input + usage.cacheRead + usage.cacheWrite
+    if (ownCount) stepScale.learn(scaleKey, prompt, estimate)
     const deferred = more && more.input + more.output + more.cacheRead + more.cacheWrite > 0
     const deferredUsage = deferred
       ? {
@@ -3369,7 +3376,7 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
     // a tool step owed to a later one says 0, or under the estimate switch
     // (plugins#1615) the estimate, marked so magpie records none of it
     if (calls > 0 && prompt === 0 && !usage.output && estimate > 0 && estimateSteps()) {
-      return { stop: "tool_calls", usage: estimatedUsage(estimate, deferredUsage) }
+      return { stop: "tool_calls", usage: estimatedUsage(stepScale.scaled(scaleKey, estimate), deferredUsage) }
     }
     return {
       stop: calls > 0 ? "tool_calls" : "stop",
@@ -3509,6 +3516,8 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
                 case 14: // turn ended, with what it used
                   usage = usageOf(uf)
                   ended = true
+                  // one model call's count; a Run of several counts them all
+                  ownCount = steps === 1 && [1, 3, 4].some((n) => uf.some((f) => f.num === n))
                   if (calls === 0) {
                     // nothing written and nothing called: an empty reply,
                     // which the client asks again, not a finished turn
@@ -4038,7 +4047,7 @@ export async function CursorAuthPlugin(input) {
           key: ESTIMATE_STEPS,
           label: "Estimate tool steps",
           description:
-            "A tool step Cursor hasn't counted yet reports an estimate of its prompt instead of 0, so a client that compacts by prompt size (OpenCode) sees how full the context is. magpie still records only Cursor's own counts. Needs magpie v0.1.5137 or later.",
+            "A tool step Cursor hasn't counted yet reports an estimate of its prompt instead of 0, so a client that compacts by prompt size (OpenCode) sees how full the context is. The estimate is scaled by how Cursor counted the conversation's last counted step. magpie still records only Cursor's own counts. Needs magpie v0.1.5137 or later.",
         },
       ],
       // magpie's: how much of the plan's included usage is gone (the plan
