@@ -43,8 +43,9 @@ const signIn = (over = {}) => ({ type: "oauth", access: "old", refresh: "r1", ex
   region: "us-east-1", profileArn: PROFILE, accountId: "me@example.com", ...over })
 
 // kiro answers each refresh as how() says ("net": unreachable, a status,
-// or 200 with a new token) and every request to Kiro's API with a 500
-function kiro(how) {
+// or 200 with a new token, and a new refresh token unless keep) and every
+// request to Kiro's API with a 500
+function kiro(how, { keep = false } = {}) {
   const seen = { refreshes: 0, sent: 0 }
   globalThis.fetch = async (url) => {
     if (String(url) === REFRESH) {
@@ -52,7 +53,7 @@ function kiro(how) {
       const s = how()
       if (s === "net") throw new TypeError("fetch failed")
       if (s !== 200) return new Response("{}", { status: s })
-      return Response.json({ accessToken: `new${seen.refreshes}`, refreshToken: `r${seen.refreshes + 1}`, expiresIn: 3600 })
+      return Response.json({ accessToken: `new${seen.refreshes}`, ...(keep ? {} : { refreshToken: `r${seen.refreshes + 1}` }), expiresIn: 3600 })
     }
     if (new URL(String(url)).pathname !== "/featureConfiguration") seen.sent++
     return new Response(JSON.stringify({ message: "boom" }), { status: 500 })
@@ -114,6 +115,40 @@ test("a network failure is never final, and a renewal that works starts the coun
   t += 1
   expect(await hooks.auth.refresh(next)).toBeUndefined()
   expect(seen.refreshes).toBe(5)
+})
+
+// IdC's /token and an external IdP's token endpoint may answer without a
+// new refresh token: the one that just failed is renewed with again, so
+// only the count starting again keeps the next failure from going on the
+// old wait, unlogged
+test("a renewal that works starts the count again for a refresh token that isn't rotated", async () => {
+  let answer = "net"
+  const seen = kiro(() => answer, { keep: true })
+  const hooks = await hooksWith()
+  const auth = signIn()
+  await thrown(hooks.auth.refresh(auth))
+  for (const wait of [1, 2, 4]) {
+    t += wait * MIN
+    expect(await hooks.auth.refresh(auth)).toBeUndefined()
+  }
+  expect(seen.refreshes).toBe(4) // the next wait would be 8 minutes
+  answer = 200
+  t += 8 * MIN
+  const got = await hooks.auth.refresh(auth)
+  expect(got).toEqual({ access: "new5", expires: expect.any(Number) }) // the refresh token kept
+  expect(seen.refreshes).toBe(5)
+  // the same refresh token fails again: told again, its wait a minute again
+  answer = 503
+  const next = signIn({ access: got.access, expires: got.expires - 55 * MIN })
+  const e = await thrown(hooks.auth.refresh(next))
+  expect(e?.message).toBe("refreshing Kiro's sign-in: 503 Service Unavailable")
+  expect(seen.refreshes).toBe(6)
+  t += MIN - 1
+  expect(await hooks.auth.refresh(next)).toBeUndefined()
+  expect(seen.refreshes).toBe(6)
+  t += 1
+  expect(await hooks.auth.refresh(next)).toBeUndefined()
+  expect(seen.refreshes).toBe(7)
 })
 
 test("a refused refresh token is marked expired once, never tried again, till another sign-in", async () => {

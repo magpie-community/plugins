@@ -288,8 +288,9 @@ const EXPIRED_CLI = EXPIRED + " with `kiro-cli login` or the Kiro IDE"
 
 // gone is an error saying the sign-in itself is gone — refused, or never
 // there. The built-in marked no Kiro account lapsed, not even then, nor
-// cleared one: every answer says the account is kept. The usage read says
-// expired for it, and renewed for a clean read (auth.usage).
+// cleared one: every answer says the account is kept. Here it is marked
+// signIn "expired" by magpie's renewal (auth.refresh, once: plugins#1716)
+// and by the usage read, which says renewed for a clean read (auth.usage).
 const gone = (msg) => Object.assign(new Error(msg), { gone: true })
 const EARLY_MS = 2 * 60 * 1000 // a token this close to its end is refreshed before a request
 const LEAD_MS = 10 * 60 * 1000 // and this close, magpie renews it ahead of time (auth.refresh)
