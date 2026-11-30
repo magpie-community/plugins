@@ -298,6 +298,87 @@ function renew(exe, home) {
   return r
 }
 
+// ---- renewals that fail (plugins#1711) -----------------------------------------
+//
+// A renewal that fails is not run again at once: the home's next run waits
+// backoff.base, doubling with each failure in a row up to backoff.cap, and
+// whatever asks meanwhile (magpie's auth.refresh, a model list, a request)
+// is answered with the failure already met instead of running the CLI. A
+// sign-in Grok ended for good (the CLI cleared it, or said it needs a new
+// sign-in) is never run again: it is marked signIn "expired", which has
+// magpie show the account as one to sign in again, until the home holds a
+// token other than the one that failed (signed in again). What a failure
+// says goes to magpie's log once for each state (failing, ended), not on
+// every try: errors thrown again in a state already told are quiet, and
+// auth.refresh and the model list keep those to themselves.
+const backoff = { base: 60 * 1000, cap: 60 * 60 * 1000, now: () => Date.now() }
+const failing = new Map() // home → { key, n, next, final, r, told }
+
+// GONE are the words of a CLI run that ended the sign-in for good: the
+// CLI's AuthRemedy that only a new sign-in helps (ManualLogin, ProviderLogin;
+// SelfHealing passes by itself), its "the stored login needs a new
+// sign-in", and an OAuth refusal of the refresh token. A run that couldn't
+// reach xAI says none of these, and is tried again.
+const GONE = /needs a new sign-in|Failed\((ManualLogin|ProviderLogin)|invalid_grant|refresh token (was |has been |is )?(revoked|invalid|expired)|not signed in/i
+
+function gone(r) {
+  if (!r || r.late || !r.err || r.err.killed) return false
+  return GONE.test(`${r.stderr}\n${r.stdout}`.replace(ANSI, ""))
+}
+
+// holding is home's failure while it holds the CLI back: the sign-in
+// there is still the one that failed (key), and it ended for good or its
+// next try isn't due. A token other than the one that failed is a new
+// state, and the failure is forgotten.
+function holding(home, key) {
+  const t = failing.get(home)
+  if (!t) return null
+  if (t.key !== key) {
+    failing.delete(home)
+    return null
+  }
+  return t.final || backoff.now() < t.next ? t : null
+}
+
+// settle records how a run of the CLI in home went: a token other than was
+// renewed it, and anything else is one more failure in a row.
+function settle(home, was, c, r) {
+  if (c && c.key !== was) {
+    failing.delete(home)
+    return
+  }
+  const key = c?.key ?? ""
+  const had = failing.get(home)
+  const t = had?.key === key ? had : { key, n: 0, told: "" }
+  t.n++
+  t.r = r
+  t.final = !c || gone(r)
+  t.next = backoff.now() + Math.min(backoff.base * 2 ** (t.n - 1), backoff.cap)
+  failing.set(home, t)
+}
+
+// told is e, the failure of the sign-in key in home, quiet when its state
+// was told already. One ended for good is marked for a new sign-in.
+function told(home, key, e) {
+  let t = failing.get(home)
+  if (!t || t.key !== key) failing.set(home, (t = { key, n: 0, next: 0, told: "" }))
+  if (e.final) {
+    t.final = true
+    e.signIn = "expired"
+  }
+  const state = t.final ? "ended" : "failing"
+  if (t.told === state) e.quiet = true
+  else t.told = state
+  return e
+}
+
+// signInEnded is a sign-in Grok ended for good: what the CLI said, and
+// what makes a new one.
+function signInEnded(home, r) {
+  const how = shared(home) ? "run `grok login` to sign Grok Build in again" : "add the account in magpie again"
+  return Object.assign(new Error(`Grok ended this sign-in${cliSaid(r)}; ${how}. It isn't tried again until then`), { final: true })
+}
+
 // token is the CLI's sign-in in home with a token still good. One about to
 // expire is first renewed by the CLI in its own home, and so is one Grok
 // turned away: rejected is that token (or true for whatever home holds).
@@ -306,7 +387,8 @@ function renew(exe, home) {
 // never "not signed in" nor "expired". said is what Grok answered the
 // token turned away with: a refusal that wasn't Grok's judgement of a
 // token still good is transient (passing). A renewal for a token turned
-// away is waited on waits.renew at most.
+// away is waited on waits.renew at most. A renewal that failed lately is
+// not run again till its time (holding): what it met is the answer.
 async function token(home, rejected = false, said) {
   let c = await credential(home)
   const exe = executable()
@@ -314,13 +396,19 @@ async function token(home, rejected = false, said) {
   let r
   if (c && exe && (refused || c.expires - Date.now() < REFRESH_MARGIN)) {
     const was = c.key
-    r = refused ? await within(renew(exe, home), waits.renew) : await renew(exe, home)
-    c = await credential(home)
-    if (c && refused && c.key === was) throw passing(c, r, said) ? transient(c, r, said) : unrenewed(home, r)
+    const held = holding(home, was)
+    if (held) r = held.r
+    else {
+      r = refused ? await within(renew(exe, home), waits.renew) : await renew(exe, home)
+      c = await credential(home)
+      settle(home, was, c, r)
+    }
+    if (c && failing.get(home)?.final && failing.get(home).key === c.key) throw told(home, c.key, signInEnded(home, r))
+    if (c && refused && c.key === was) throw told(home, c.key, passing(c, r, said) ? transient(c, r, said) : unrenewed(home, r))
   }
-  if (!c) throw new Error(notSignedIn(home))
-  if (!exe && (refused || (c.expires && c.expires <= Date.now()))) throw new Error(`Grok turned the sign-in away and there is no Grok Build here to renew it; ${NO_CLI}`)
-  if (c.expires && c.expires <= Date.now()) throw unrenewed(home, r)
+  if (!c) throw told(home, "", Object.assign(new Error(notSignedIn(home)), { final: true }))
+  if (!exe && (refused || (c.expires && c.expires <= Date.now()))) throw told(home, c.key, new Error(`Grok turned the sign-in away and there is no Grok Build here to renew it; ${NO_CLI}`))
+  if (c.expires && c.expires <= Date.now()) throw told(home, c.key, unrenewed(home, r))
   return c
 }
 
@@ -1206,15 +1294,29 @@ export const GrokAuthPlugin = async ({ client, magpie }) => {
         const renewed = c && c.key !== auth.access && c.expires - Date.now() >= LEAD_MS
         const exe = executable()
         let r
+        // what failed is said to magpie once; said again it is nothing to
+        // renew, so magpie's log isn't the same line every try (plugins#1711)
+        const fail = (key, e) => {
+          told(home, key, e)
+          if (e.quiet) return undefined
+          throw e
+        }
         if (!renewed && exe) {
+          const was = c?.key ?? ""
+          const held = holding(home, was)
+          // failed lately: not run again till its time, nor ever once
+          // Grok ended the sign-in
+          if (held) return held.final ? fail(was, c ? signInEnded(home, held.r) : Object.assign(new Error(notSignedIn(home)), { final: true })) : undefined
           r = await renew(exe, home)
           c = await credential(home)
+          settle(home, was, c, r)
+          if (c && failing.get(home)?.final) return fail(c.key, signInEnded(home, r))
         }
-        // the CLI holds no sign-in there any more (`grok logout`): one
-        // has to be made again
-        if (!c) throw Object.assign(new Error(notSignedIn(home)), { signIn: "expired" })
-        // the CLI couldn't renew it: tried again later
-        if (exe && c.expires && c.expires <= Date.now()) throw unrenewed(home, r)
+        // the CLI holds no sign-in there any more (`grok logout`, or one
+        // it cleared on a refusal for good): one has to be made again
+        if (!c) return fail("", Object.assign(new Error(notSignedIn(home)), { final: true }))
+        // the CLI couldn't renew it: tried again later, backing off
+        if (exe && c.expires && c.expires <= Date.now()) return fail(c.key, unrenewed(home, r))
         if (c.key === auth.access && c.expires === auth.expires) return undefined
         // magpie saves what this gives
         const out = { access: c.key, expires: c.expires }
@@ -1383,15 +1485,30 @@ export const GrokAuthPlugin = async ({ client, magpie }) => {
         const have = provider?.models ?? {}
         if (!auth || auth.type !== "oauth" || !auth.refresh) return have
         // a list Grok couldn't give is a failure, not the few configured:
-        // magpie keeps the list it had
-        let c = await token(auth.refresh)
+        // magpie keeps the list it had. A sign-in failure told once already
+        // (plugins#1711) falls back saying nothing, so magpie's log doesn't
+        // get the same line on every list
+        const quietly = (e) => {
+          if (!e?.quiet) throw e
+          return { ...have, [Symbol.for("magpie.fellBack")]: true }
+        }
+        let c
+        try {
+          c = await token(auth.refresh)
+        } catch (e) {
+          return quietly(e)
+        }
         let list
         try {
           list = await listModels(c.key)
         } catch (e) {
           if (e?.status !== 401) throw e
           // turned away before its time: renewed once, as a request's is
-          c = await token(auth.refresh, c.key, e.said)
+          try {
+            c = await token(auth.refresh, c.key, e.said)
+          } catch (e) {
+            return quietly(e)
+          }
           list = await listModels(c.key).catch((e) => {
             throw e?.status === 401 ? new Error(dead(auth.refresh)) : e
           })
@@ -1427,4 +1544,4 @@ export const GrokAuthPlugin = async ({ client, magpie }) => {
 }
 
 // for tests
-export const _internal = { sttRequest, sttAnswer, rewrite, objectRoot, bodyText, limited, HOLD_MS, windowsOf, modelOf, waits }
+export const _internal = { sttRequest, sttAnswer, rewrite, objectRoot, bodyText, limited, HOLD_MS, windowsOf, modelOf, waits, backoff }
