@@ -6,7 +6,7 @@
 import { afterAll, expect, test } from "bun:test"
 import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { createScanner } from "./lib/scan.mjs"
 
 const roots = []
@@ -30,6 +30,20 @@ function counted(root, extra = {}) {
     ...extra,
   })
   return { sc, calls, reset() { calls.list = 0; calls.stat.clear() } }
+}
+
+// waits until the file system's clock is past every stamp of root and its
+// folders. Linux stamps with a coarse clock (a jiffy, 4 to 10 ms), so an
+// entry made in the same jiffy as the folder's last change leaves its mtime
+// and ctime as they were, which is the racy case racyMs is for; a test of
+// the stamp alone has to step past it first
+function pastStamps(root) {
+  const stamp = (p) => { const st = statSync(p); return Math.max(st.mtimeMs, st.ctimeMs) }
+  let last = stamp(root)
+  for (const e of readdirSync(root, { withFileTypes: true })) if (e.isDirectory()) last = Math.max(last, stamp(join(root, e.name)))
+  const probe = join(tmp(), "tick")
+  do writeFileSync(probe, "")
+  while (stamp(probe) <= last)
 }
 
 function projects(n, oldPer) {
@@ -65,9 +79,11 @@ test("a session file made in a listed folder is found on the next tick", () => {
   const root = projects(3, 4)
   const { sc } = counted(root)
   expect(sc.scan(now)).toEqual([])
+  pastStamps(root)
   writeFileSync(join(root, "-proj-2", "new.jsonl"), line("fresh start"))
   expect(sc.scan(now + 1500).map((s) => s.query)).toEqual(["fresh start"])
   // and a new project folder too
+  pastStamps(root)
   mkdirSync(join(root, "-proj-new"))
   writeFileSync(join(root, "-proj-new", "a.jsonl"), line("new project"))
   expect(sc.scan(now + 3000).map((s) => s.query).sort()).toEqual(["fresh start", "new project"])
@@ -106,7 +122,7 @@ test("two sources sharing a root at different depths keep their own listings", (
     racyMs: -Infinity, days: 2,
     sources: [
       { root, kind: "claude", agent: "claude", depth: 1, match: (n) => n.endsWith(".jsonl") },
-      { root, kind: "claude", agent: "claude", depth: 3, match: (n, p) => n.endsWith(".jsonl") && p.includes("/subagents/"), subagent: true },
+      { root, kind: "claude", agent: "claude", depth: 3, match: (n, p) => n.endsWith(".jsonl") && basename(dirname(p)) === "subagents", subagent: true },
     ],
   })
   for (const t of [now, now + 1500, now + 3000]) {
