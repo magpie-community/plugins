@@ -381,7 +381,8 @@ measurements and code of [HuHong-Tao](https://github.com/yuweihao17/codearts/pul
   会先续期一次再重发，**但只有续期真的换了这对凭据时才重发**。已登录但没开通 MaaS 的账号会得到一条说清原因的 `400`，
   不会把空的 Basic 头发给上游。
 - **OfficeAce 的用量与签到**：`/v1/subscription` 中所有未过期套餐桶（`skus[].quotas`）和活动桶（`bonus_skus`）
-  汇总成唯一参与路由的「总积分」窗口，各桶只作为 `aside` 明细展示；`.trial` 桶没有到期时间就不显示；
+  汇总成唯一参与路由的「总积分」窗口，各桶只作为 `aside` 明细展示。窗口名不带余额（余额在显示的数值里），
+  每个桶就用它的套餐名或活动名，同名的桶再按北京到期日区分，这样多个账号的「总积分」能合计；`.trial` 桶没有到期时间就不显示；
   已过期的桶收进折叠区且不参与有效余额汇总。「总积分」用仍有余额的桶里最早到期者作为 `runsOutAt`，
   并把同一北京自然日到期的余额合为 `runsOut`；如果所有桶都已过期，仍保留一个已用尽的总积分窗口来暂停账号。签到是每个北京自然日一次
   `POST /v1/subscription/bonus/claim`：2xx 但 `bonus_skus` 为空是「今日已无新增可领」（`done`），不是失败。
