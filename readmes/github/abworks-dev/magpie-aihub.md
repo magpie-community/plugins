@@ -2,11 +2,11 @@
 
 面向 **aihub.top 普通消费者** 的 Magpie Provider 插件。用自己的账户或分组 Key，在 Magpie 中提供一个 `aihub-auto` 上游入口，按倍率和延迟选组、保留会话线路、在首次响应前有限重试。
 
-**版本：v0.9.5（预发布）。** 本版改进了账户会话过期后的恢复：某个 AIHub 账号的会话失效时，供应商与模型列表不再整块消失，而是保留上次成功的结果、在该账号旁提示「重新登录」，并给出用同一邮箱恢复的路径；监控页也会按账号提示过期，即使仍有缓存的余额。v0.9.4 将每账户专用 Key 默认上限提高到 32，达限时按需清理闲置的专用 Key，并在供应商或模型目录暂时加载失败时保留上次成功结果。
+**版本：v0.9.6（预发布）。** 本版让平台列表不再写死：默认开启 `autoPlatforms`，从 AIHub 分组目录自动识别上游平台并加入可用平台，插件升级不必为新平台重新发版。v0.9.5 改进了账户会话过期后的恢复：某个 AIHub 账号的会话失效时，供应商与模型列表不再整块消失，而是保留上次成功的结果、在该账号旁提示「重新登录」，并给出用同一邮箱恢复的路径；监控页也会按账号提示过期，即使仍有缓存的余额。v0.9.4 将每账户专用 Key 默认上限提高到 32，达限时按需清理闲置的专用 Key，并在供应商或模型目录暂时加载失败时保留上次成功结果。
 
-v0.9.3 让监控页扛得住插件宿主重载：连不上页面服务时先自动重试一次，仍失败就显示「宿主刚重载」的说明和重试按钮，而不是把浏览器的 NetworkError 原样甩出来（更新插件、保存设置都会触发宿主重载，页面服务会短暂停摆）。v0.9.2 把默认端点改成 `aihub.top` 与 `aihub.dog` 两行（两者同一账号库），并把边缘故障的判据收紧为「HTML 网关页，或非 JSON 的 502/504」——纯文本 503 属于上游繁忙，不换入口。v0.9.0 新增「AIHub 端点」：可配置多个入口主机，只在**边缘故障**（DNS 失败、连接重置、非 JSON 的 502/504、网关 HTML 页）时换到下一个，AIHub 自己返回的 JSON 错误不换；另加 `spread` 流量分散（P2C / 加权随机，默认关）与 `maxInflightPerGroup` 单分组在途上限（默认 0 = 不限），默认行为不变。v0.8.0 起，未显式配置上下文窗口时按平台与模型名取一组保守默认值（AIHub 的 `/v1/models` 与模型卡都不发布该字段），模型行尾可用 `|context|output` 覆盖。 当前实现覆盖 `openai`、`deepseek`、`zhipu`、`kimi`、`grok`、`gemini` 六个平台；非 OpenAI 模型使用 `platform::model` 命名空间，仅在**同平台、同模型**的分组间 failover。Gemini 可显式选择 Responses 或原生 Gemini 协议，其他平台支持 Responses / Chat Completions。外部平台接口依据公开文档与公开代码核对，**不代表六平台真实调用均已实测**。v0.3.0 新增账户余额卡、每账户 Key 上限与余额阈值暂停建 Key；v0.3.1 在页面令牌过期时自动重载一次，并把服务端拒绝快照的 `error.code` 显示在监控页，便于区分令牌过期与入口代理改写。v0.7.1 起用 Magpie 的 `auth.usage` 钩子在宿主「用量 → 概览」给出本账户的卡片：钱包余额，以及按平台配额汇总的今日/本周/本月预算使用。
+v0.9.3 让监控页扛得住插件宿主重载：连不上页面服务时先自动重试一次，仍失败就显示「宿主刚重载」的说明和重试按钮，而不是把浏览器的 NetworkError 原样甩出来（更新插件、保存设置都会触发宿主重载，页面服务会短暂停摆）。v0.9.2 把默认端点改成 `aihub.top` 与 `aihub.dog` 两行（两者同一账号库），并把边缘故障的判据收紧为「HTML 网关页，或非 JSON 的 502/504」——纯文本 503 属于上游繁忙，不换入口。v0.9.0 新增「AIHub 端点」：可配置多个入口主机，只在**边缘故障**（DNS 失败、连接重置、非 JSON 的 502/504、网关 HTML 页）时换到下一个，AIHub 自己返回的 JSON 错误不换；另加 `spread` 流量分散（P2C / 加权随机，默认关）与 `maxInflightPerGroup` 单分组在途上限（默认 0 = 不限），默认行为不变。v0.8.0 起，未显式配置上下文窗口时按平台与模型名取一组保守默认值（AIHub 的 `/v1/models` 与模型卡都不发布该字段），模型行尾可用 `|context|output` 覆盖。 平台列表不再写死：默认开启 `autoPlatforms`，从 AIHub 分组目录自动识别上游平台并加入可用平台，插件升级不必为新平台重新发版。内置 `openai`、`deepseek`、`zhipu`、`kimi`、`grok`、`gemini` 六个平台，并预置 `anthropic` / `claude`、`antigravity`、`minimax`、`opencode-go`、`typesafe`、`commandcode`、`cline` 的协议推断；未知平台按模型前缀推断（`claude…` → Anthropic Messages，`gemini…` → 原生 Gemini），其余按默认协议。非 OpenAI 模型使用 `platform::model` 命名空间，仅在**同平台、同模型**的分组间 failover。Gemini 可显式选择 Responses 或原生 Gemini 协议；Anthropic 平台通过宿主 `@ai-sdk/anthropic` 调用 `/v1/messages`；其他平台支持 Responses / Chat Completions。外部平台接口依据公开文档与公开代码核对，**不代表所有平台真实调用均已实测**。v0.3.0 新增账户余额卡、每账户 Key 上限与余额阈值暂停建 Key；v0.3.1 在页面令牌过期时自动重载一次，并把服务端拒绝快照的 `error.code` 显示在监控页，便于区分令牌过期与入口代理改写。v0.7.1 起用 Magpie 的 `auth.usage` 钩子在宿主「用量 → 概览」给出本账户的卡片：钱包余额，以及按平台配额汇总的今日/本周/本月预算使用。
 
-v0.9.5 已通过 324 项本地测试。此前在隔离的官方 Magpie 0.1.3250 `magpie web` 实例中经真实浏览器打开：页面经插件服务代理加载、`magpie.ready` 连通、监控标签跳转到服务页并在沙箱 iframe 内读到 `/snapshot`。余额/消耗接口来自已登录 AIHub 页面的实际响应样本，但页面余额卡与 Key 上限保护只在合成快照和本地 Edge 渲染中验证。官方 Magpie 0.1.3250 隔离检查涵盖插件加载、合成凭据登录、六平台 8 个模型与三种 SDK 注册。真实生产实例联调、真实 AIHub 账户与计费推理仍未验证。独立 MIT 实现，不复制许可不明项目代码。图标取自 [AIHub 官方站点](https://aihub.top/) 公开页面的 PNG favicon，内嵌到元数据与页面；品牌图像权利归原站点。
+v0.9.6 已通过 330 项本地测试；此前 v0.9.5 为 324 项。更早在隔离的官方 Magpie 0.1.3250 `magpie web` 实例中经真实浏览器打开：页面经插件服务代理加载、`magpie.ready` 连通、监控标签跳转到服务页并在沙箱 iframe 内读到 `/snapshot`。余额/消耗接口来自已登录 AIHub 页面的实际响应样本，但页面余额卡与 Key 上限保护只在合成快照和本地 Edge 渲染中验证。官方 Magpie 0.1.3250 隔离检查涵盖插件加载、合成凭据登录、六平台 8 个模型与三种 SDK 注册。真实生产实例联调、真实 AIHub 账户与计费推理仍未验证。独立 MIT 实现，不复制许可不明项目代码。图标取自 [AIHub 官方站点](https://aihub.top/) 公开页面的 PNG favicon，内嵌到元数据与页面；品牌图像权利归原站点。
 
 ## 安装
 
@@ -16,7 +16,7 @@ v0.9.5 已通过 324 项本地测试。此前在隔离的官方 Magpie 0.1.3250 
 github:abworks-dev/magpie-aihub
 ```
 
-不带 `#ref` 的写法跟随仓库 main，Magpie 的「更新」按钮才会真正生效。需要复现某一版时写 `github:abworks-dev/magpie-aihub#v0.9.5`（轻量标签）；固定 ref 的安装会持续显示「有新版本」——Magpie 用仓库 HEAD 与已装 commit 比较，而点更新也不会改变 pin，这是宿主行为（[yetone/magpie#6952](https://github.com/yetone/magpie/issues/6952)）。
+不带 `#ref` 的写法跟随仓库 main，Magpie 的「更新」按钮才会真正生效。需要复现某一版时写 `github:abworks-dev/magpie-aihub#v0.9.6`（轻量标签）；固定 ref 的安装会持续显示「有新版本」——Magpie 用仓库 HEAD 与已装 commit 比较，而点更新也不会改变 pin，这是宿主行为（[yetone/magpie#6952](https://github.com/yetone/magpie/issues/6952)）。
 
 也可使用经核对的 commit 或完整本地仓库。公开仓库无需 GitHub 私有仓库权限；运行 Magpie 的主机仍需能够访问 GitHub。无需编译；推理路由不依赖独立代理，页面与只读监控由插件自己的回环服务提供。详细步骤与限制见[安装与首次验收](documentation/installation.md)。
 
@@ -53,7 +53,7 @@ github:abworks-dev/magpie-aihub
 此模式会：
 
 1. 读取账号可用分组、专属倍率以及供应商大厅；优先使用 v2 大厅接口。
-2. 按六平台目录识别分组，排除未启用平台、下架/不可见/明确检测失败、超倍率及人工排除的分组。
+2. 按上游目录识别分组，排除未启用平台、下架/不可见/明确检测失败、超倍率及人工排除的分组；`autoPlatforms` 开启时自动补充目录中新出现的平台。
 3. 在用户允许自动创建后，为选中的分组创建 `magpie-aihub-<instance>-g<id>` 专用 Key，总数只由 `maxKeysPerAccount` 控制（`poolSize` 只决定一次路由最多试几个候选分组）；`minBalance` 大于 0 且读到的账户余额低于阈值时暂停新建。
 4. 保存平台归属与未完成创建记录；未知创建结果只重新查询，不盲目重建。
 
@@ -61,7 +61,7 @@ github:abworks-dev/magpie-aihub
 
 池满且无法释放所需名额时，仍可使用已有 Key；仅价格排名变化不会触发清理。创建结果不确定时，先查看 AIHub 中对应专用名称；自动恢复只接受精确匹配项。删除插件或重新登录不会撤销旧的远程 Key，请在 AIHub 手工核对、撤销不再使用的专用 Key。同一账户重新登录会退掉它自己的旧连接并沿用其已保存的专用 Key，同一分组不会再建第二把；换成别的账户时不沿用，两个账户各自保留连接，监控页按账号分卡列出。
 
-## 六平台与模型协议
+## 平台与模型协议
 
 | 平台 | 对外模型 ID | 可选协议 |
 |---|---|---|
@@ -71,6 +71,9 @@ github:abworks-dev/magpie-aihub
 | `kimi` | `kimi::MODEL_ID` | `responses` / `chat` |
 | `grok` | `grok::MODEL_ID` | `responses` / `chat` |
 | `gemini` | `gemini::MODEL_ID` | `responses` / `gemini`（原生） |
+| `anthropic` / `claude` | `anthropic::MODEL_ID` 或 `claude::MODEL_ID` | `anthropic`（Messages，默认） |
+| `antigravity` | `antigravity::MODEL_ID` | Claude 模型 `anthropic`；其他 `gemini` |
+| 其他新平台 | `平台::MODEL_ID` | 自动按模型前缀或默认协议推断 |
 
 设置页模型行可写 `deepseek::MODEL_ID|chat`、`gemini::MODEL_ID|gemini`；JSON 配置可写 `{ "id": "gemini::MODEL_ID", "api": "gemini" }`。非 OpenAI ID 必须标明平台，显式 `platform` 与 ID 命名空间须一致。上游把 `platform:model`（单冒号）或裸模型 ID 交给插件时同样可以路由：单冒号按平台命名空间解析，裸 ID 在已启用平台里按分组公布的模型查找；都找不到时 503 文案会带上各分组被排除的原因与计数（如 `over the multiplier cap ×8`），便于直接调整倍率。协议决定宿主 SDK 与请求形态；除 Gemini 之外不做协议转换。Magpie 的路由组按模型名同名聚合，带前缀的 ID 不会进入以裸名命名的组；打开 `bareModelIds` 后对外以裸名提供（内部仍带命名空间），此时同名跨平台模型按请求头提示与分组公布清单推断平台。Gemini 分组是唯一的例外：宿主用 Responses 或 Chat Completions 调 `gemini::MODEL_ID` 时，插件把请求翻译成原生 `generateContent`（流式用 `streamGenerateContent?alt=sse`），再把候选文本译回调用方协议——非流式整段翻译，流式按 SSE 逐事件翻译（`response.output_text.delta` 或 `chat.completion.chunk`）。原生 Gemini 调用（`/v1beta/models/…`）原样透传，不做改动。远端是否支持该模型/协议需另行验证。插件发往上游前剥离内部命名空间，始终保持相同平台和原始模型 ID，不能以跨平台或换模型方式降级。
 
@@ -80,7 +83,8 @@ github:abworks-dev/magpie-aihub
 
 | 选项 | 默认 | 含义 |
 |---|---|---|
-| `platforms` | 六平台全部 | 启用平台列表；仍需有符合条件的组与模型 |
+| `platforms` | 六平台全部 | 启用的内置平台；仍需有符合条件的组与模型。上游新平台由 `autoPlatforms` 自动加入 |
+| `autoPlatforms` | `true` | 自动把上游目录中新出现的平台加入可用平台；`false` 时只使用 `platforms` 中列出的平台 |
 | `strategy` | `balanced` | `economy` 按名义倍率；`speed` 按首字节延迟；`balanced` 将倍率与延迟相乘评分；`price` 按真实价格排序，缺价的分组不参与，全部缺价时回退为 `economy`；`value` 用「价格 × 延迟惩罚 × 失败惩罚」算性价比（缺价时用名义倍率）；`reliable` 先按成功率排序，成功率相同时比价格 |
 | `maxMultiplier` | `0.16` | 名义倍率硬上限，**0 表示只允许免费组** |
 | `platformCaps` | `{}` | 按平台覆盖上面的上限，例如 `{"deepseek":1,"zhipu":1.2}`；没写到的平台沿用 `maxMultiplier` |

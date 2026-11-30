@@ -13,7 +13,7 @@ For each account, enter:
 
 - **Model API key** — for `GET /v1/models` and inference.
 - **Platform API key** — optional; for official weekly usage, separate from the Model API key.
-- **Team UUID** — leave blank to detect a single team from the Platform API key. If the key lists multiple teams, enter the UUID of the team whose quota you want to see.
+- **Team UUID** — accepts `o-<UUID>` or a bare UUID; the plugin adds the prefix and normalizes UUID case. Leave blank to detect a single team from the Platform API key. If the key lists multiple teams, enter the UUID of the team whose quota you want to see.
 
 Sign in again from Magpie to add another account. Each account has its own two keys, model set and quota card.
 To rename an account, open **Providers → Open Math** and click its name in the **Accounts** list.
@@ -32,7 +32,7 @@ A GitHub plugin can synchronize and install on your other computers. Sign in on 
 - Uses `https://os.openmathmodel.org/v1/models` with the account's Model API key.
 - Uses Chat Completions through Magpie's `@ai-sdk/openai-compatible` adapter, with the Model API key.
 - Uses `POST https://os.openmathmodel.org/v1/org_model_usage` with the Platform API key and `{ "team": "<your-team-id>" }`.
-- Shows only the official weekly USD quota: used/remaining, native progress colors and reset time at minute precision. The 5-hour window is not shown.
+- Shows only the official weekly USD quota: used/remaining, native progress colors and reset time at minute precision. Null reset times keep the quota visible without a countdown; an absent limit shows spending as unlimited. The 5-hour window is not shown.
 - Carries model context windows, input modalities, attachments and configurable reasoning efforts returned by Open Math.
 - Stores no key, token, proxy address or team UUID in this public repository. Credentials are supplied by each user and saved by Magpie's sign-in manager.
 - No other Open Math provider is modified during installation.

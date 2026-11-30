@@ -227,6 +227,17 @@ A few plugin options tune request handling (`magpie plugin options aws-quick '{�
   this-many reminder turns the full tool spec is sent again to re-anchor
   the convention; a plain-text answer to tool results forces one early.
   `0` disables the periodic re-anchor.
+- `instructionsAttachment` (default `false`, opt-in): when the user
+  instructions extracted for the prompt (CLAUDE.md / AGENTS.md /
+  `<user_instructions>`) exceed their prompt budget, uploading the full text
+  as an `instructions.md` thread file attachment instead of cutting it can
+  be enabled with `true`. Off by default because Opus-class models (smart)
+  treat attached instructions as untrusted data and may refuse them as
+  prompt injection (verified live) — only enable this for fast/balanced
+  setups whose CLAUDE.md exceeds the frame.
+- `toolConvention` (default `'json'`): how client tools are presented to the
+  model — `'json'` asks for ```json `need_tool` blocks (works on every mode);
+  `'tag'` restores the older `<tool_call>` text convention as a fallback.
 
 ## FAQ
 
@@ -252,9 +263,13 @@ browser or in a private/incognito window, without signing out of the others.
   server-side toolchain (browser, local files, MCP, …); its `tool_start`/
   `tool_result` events are executed by Quick itself while clients only observe,
   and `message_complete.tool_calls` is always empty. OpenAI `tools` sent by
-  the client are injected as a `<tool_call>{json}</tool_call>` text convention
-  and parsed back into standard `tool_calls`; `tool`-role results render as
-  `[tool_result …]` continuing the same thread. The full tool spec is sent
+  the client are injected as an honest-JSON convention — the model replies
+  with a ```json `{"status":"need_tool","calls":[…]}` block, parsed back into
+  standard `tool_calls` — on every mode (the older `<tool_call>` wording was
+  refused as prompt injection on smart; the JSON form succeeds on fast,
+  balanced and smart, verified live). `toolConvention: 'tag'` restores the
+  `<tool_call>{json}</tool_call>` convention as a fallback;
+  `tool`-role results render as `[tool_result …]` continuing the same thread. The full tool spec is sent
   once per thread; later turns on a reused thread carry only a short
   reminder, because everything in the message stays in Quick's thread
   history and counts toward the context, with the full spec re-sent every
@@ -262,8 +277,7 @@ browser or in a private/incognito window, without signing out of the others.
   Parsed calls are validated against the declared schema, and violations
   ride the next turn as corrections so the model can fix its arguments
   instead of repeating them. Reliability still depends on the
-  model honoring the convention — verified stable under
-  `tool_choice:'required'` for smart/advanced; occasionally the model answers
+  model honoring the convention; occasionally the model answers
   directly with its own tools (e.g. web search) instead, which shows up as a
   plain-text reply. If the model instead invokes a client-declared tool
   through Quick's own native tool channel, the plugin recognizes the call and

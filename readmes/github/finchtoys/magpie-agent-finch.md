@@ -32,7 +32,9 @@ Finch requires a known positive integer context window for every model, so `conn
 
 A model's advertised `efforts` map onto Finch's thinking fields: `thinkingModes` (`["on"]`, or `["on","off"]` when `none` is offered), `reasoningLevels` (the canonical subset of `low` / `medium` / `high` / `xhigh` / `max`) and `defaultReasoningEffort`. Finch then offers exactly the strengths the gateway really has, instead of a guessed default set.
 
-`supportsThinking` / `supportsThinkingModeSwitch` are still written for Finch builds that predate these fields. Newer builds derive both from `thinkingModes` and ignore any disagreement, so the two forms can coexist.
+Magpie hands an agent a model's efforts in the vendor's own words, so a vendor word for a level counts as that level before matching — `light` is `low` and `extra_high` is `xhigh` (Magpie's `catalog.EffortAliases`, e.g. Trae's models). The gateway fits Finch's word back to the model's own on the way out, so offering the canonical level is safe. The default is the advertised level nearest `medium`, a tie going up (Magpie's `catalog.NearestEffort`), so Finch starts a model at the level other agents start it at.
+
+`supportsThinking` / `supportsThinkingModeSwitch` are still written for Finch builds that predate these fields. `supportsThinkingModeSwitch` follows whether the model can actually turn thinking off (i.e. advertises `none`), so an older Finch never offers "off" for a model that has none. Newer builds derive both from `thinkingModes` and ignore any disagreement, so the two forms can coexist.
 
 ## Known limits
 

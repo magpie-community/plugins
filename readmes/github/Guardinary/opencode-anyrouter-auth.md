@@ -1,8 +1,8 @@
 # AnyRouter
 
-面向 **magpie** 的 AnyRouter（`https://anyrouter.top`）供应商插件：六种登录入口、余额与北京时间今日消耗、可选站外用量同步，以及 Claude / GPT / Gemini 模型分派。
+面向 **magpie** 的 AnyRouter（`https://anyrouter.top`）供应商插件：官网登录、PAT 与模型 Key 接入，支持余额、北京时间今日消耗、可选站外用量同步，以及 Claude / GPT / Gemini 模型分派。
 
-**当前版本：0.2.5，通过独立 GitHub 仓库发布，不发布同名 npm 包。** 源码更新或 GitHub Release 不等于你的生产网关已升级。主要验证宿主为 Magpie 0.1.4795 + Bun 1.4.5；使用 OpenCode 风格的 hooks，但未独立验证原版 OpenCode 的加载器及专有扩展兼容性。
+**当前版本：0.2.6，通过独立 GitHub 仓库发布，不发布同名 npm 包。** 源码更新或 GitHub Release 不等于你的生产网关已升级。主要验证宿主为 Magpie 0.1.4795 + Bun 1.4.5；使用 OpenCode 风格的 hooks，但未独立验证原版 OpenCode 的加载器及专有扩展兼容性。
 
 运行时依赖 `tough-cookie` 6；本项目的 [锁文件](<pnpm-lock.yaml>) 固定了实际依赖。插件不执行远端 JavaScript，不启动代理／保活服务，不建立自己的账号池，不创建或轮换站点 Key，也不在推理 fetch 内自动重试。
 
@@ -13,12 +13,12 @@
 按 [Magpie 官方发布说明](<https://usemagpie.ai/docs/zh/plugins#发布与上架>)，此仓库根目录提交可直接加载的入口，不依赖发布时才生成的 dist。可以固定 Release 对应标签：
 
 ```sh
-magpie plugin add github:Guardinary/opencode-anyrouter-auth#v0.2.5
+magpie plugin add github:Guardinary/opencode-anyrouter-auth#v0.2.6
 magpie plugin login anyrouter
 magpie quota anyrouter --json
 ```
 
-不写 `#v0.2.5` 时安装默认分支代码。仓库的 `magpie-plugin` topic 用于“非官方插件 · GitHub”发现，**不代表官方审核或推荐列表收录**。本仓库没有把同名上游 npm 包当作自己的发布物。
+不写 `#v0.2.6` 时安装默认分支代码。仓库的 `magpie-plugin` topic 用于“非官方插件 · GitHub”发现，**不代表官方审核或推荐列表收录**。本仓库没有把同名上游 npm 包当作自己的发布物。
 
 ### 本地源码
 
@@ -38,58 +38,63 @@ magpie quota anyrouter --json
 
 **保存成功 ≠ 推理可用。** 控制台余额可读、账号已连接、签到成功都不能证明模型请求通过；需要你自行授权后的实际对话／模型测试。真实请求可能计费，不属于下面的离线验收。
 
-## 六种登录入口
+## 登录入口
 
-| 入口 | 宿主类型 | 站点凭据 | 余额／今日消耗 | 签到能力 |
-| --- | --- | --- | --- | --- |
-| AnyRouter 账号密码 | `oauth` | 本站用户名与密码，登录后取得新版短期 Bearer 或旧版 Session | 余额／累计；今日消耗需单独开启 | 新版是登录奖励，不另签到；旧版保留独立签到兼容 |
-| GitHub 浏览器交接 | `oauth` | 浏览器登录 AnyRouter 后导入本站 `self` 请求 | 余额／累计；今日消耗需单独开启 | 仅兼容旧 Cookie 签到 |
-| LinuxDO 浏览器交接 | `oauth` | 同上，不回放被页面消费的 OAuth code | 同上 | 同上 |
-| 浏览器会话 | `oauth` | 本站 `/api/user/self` 的 cURL／JSON 导出 | 同上 | 同上 |
-| 个人访问令牌（PAT）／旧版系统令牌 | `oauth` | `nap_` PAT 或旧版令牌＋正整数 UID | 余额／累计；PAT 默认查询今日消耗，旧令牌需手动开启 | 不支持 |
-| 模型 API Key | `api` | 已有模型 Key | 仅累计消费接口可用时显示累计消耗 | 不支持 |
+| 入口 | 需要填写 | 签到能力 |
+| --- | --- | --- |
+| **在 AnyRouter 官网登录（推荐）** | 在官网选 GitHub、LinuxDO 等方式后粘贴会话；已有模型 Key 和绑定用量 PAT 均可选 | 有效登录 JWT 或旧版 Cookie 可签到 |
+| **PAT 连接** | 粘贴 `nap_` PAT，选择是否导入已有模型 Key；也可手填已有完整模型 Key | 不支持 |
+| **模型 API Key** | 只填已有完整模型 Key | 不支持 |
+
+旧版系统令牌仍从 PAT 入口输入，并按提示填写 UID。旧登入方式保存的账号和已有请求头仍可读取，不需要迁移；新登录表单不再询问邮箱和自定义请求头。
 
 ### 已有模型 Key 与 ID
 
 前五个入口都提供可选的 **已有模型 API Key** 和 **已有 Key ID**：
 
 - 直接填写完整 Key 时使用该 Key，不通过 ID 再查询或推断它的归属；保存不代表推理已验证。
-- 新版 PAT 或短期 Bearer 不读取模型 Key：填完整 Key 才启用推理，两个字段都留空可作为余额专用账号；只填 ID 不够。
+- 新版「PAT 连接」可显式选择导入已有模型 Key。可用 Key 唯一时只需粘贴 PAT；有多把时按提示填目标 Key ID。普通浏览器会话和绑定用量的 PAT 不读取完整模型 Key，可另填已有完整 Key 来启用推理。
 - 旧版登录留空 Key、只填正整数 ID 时，只读对应记录；目标不存在、停用、过期、耗尽、掩码或身份不符时失败。两个字段都留空，旧版只在完整列表中存在唯一可用记录时选用；否则保留余额能力，不创建 Key。
 - 裸 Key 的站点返回值会规范成 `sk-…`；含空白、掩码、控制字符或非 ASCII 的模型 Key 不被当作可用凭据。
-- 余额专用账号的账号模型列表为空；推理本地返回 HTTP 400 `anyrouter_missing_api_key`，不发送占位符。
+- 只配置 PAT 或站点会话而没填模型 Key 时，账号不能测试模型或对话。Magpie 可能仍显示以前勾选的模型，并以「使用自有接口」禁用测试。可在 Magpie **添加账号 → 模型 API Key（仅推理）**，填入已有的完整模型 Key；也可在控制台登录表单另填完整模型 Key。不要把 PAT 或 Key ID 当作模型 Key。
+- 若同时需要只读查询或站点签到，请用「添加账号」连接，避免把现有推理账号重连成无 Key 的账号。新增的新版无 Key 账号与同 UID 的推理账号分开保存；已有账号不自动迁移或补写 Key。
 
 ### 个人访问令牌（PAT）
 
 在 AnyRouter 控制台手动创建专用 PAT，设定过期时间。按 [New API 官方契约](<https://github.com/QuantumNous/new-api/blob/main/docs/authentication.md>)，`profile:read` 用于余额和累计消耗，`usage:read` 用于默认开启的今日消耗和手动开启的站外同步。只想查余额和累计消耗时，可只授予 `profile:read`，并关闭「查询站点今日消耗（PAT 账号）」。不需要 `api_key:read` 或全权限。
 
-在 Magpie 选择「个人访问令牌（PAT）／旧版系统令牌」，填入 `nap_` 开头的 PAT。新版 PAT 可留空用户 ID；插件从本站 `self` 获取并验证 UID，填写 UID 时必须一致。旧版系统令牌仍须填写正整数 UID。PAT 不用于推理、签到或读取模型密钥；需要推理时请另填完整模型 Key，不用 PAT 或仅填 Key ID 代替。插件不创建、删除或轮换令牌。
+在 Magpie 选择「PAT 连接」，粘贴 `nap_` 开头的 PAT，不用填写 UID。只查额度时选「不自动导入」并留空模型 Key；想连模型时可手填已有完整 Key，或选择「自动导入唯一可用的模型 Key」。自动导入不问 ID；如果有多把可用 Key，再选择「高级：指定要导入的 Key ID」并输入目标 ID。由 PAT 导入需要 `api_key:read` 和 `api_key:reveal`，不需要 `api_key:write`。导入失败不会悄悄保存成余额账号，也不会创建、删除、轮换或批量导出 Key。
+
+官网浏览器登录或密码登录也可填写「绑定 PAT」，不必先建一个 PAT 账号。会话和 PAT 各经 `self` 验证，UID 必须一致。绑定的 PAT 优先用于余额、今日消耗及允许的站外同步；PAT 被拒绝时不自动切回登录会话。签到继续用登录会话，模型继续用独立 Key。已有站点账号通过重新连接时填写、更换或清除绑定；Magpie 当前插件入口没有保存后原地编辑凭据的表单。若现在只有「模型 API Key」账号，可以另添加只读 PAT 账号，或用「PAT 连接」导入同一把 Key；不自动猜测两个账号的归属。旧版系统令牌继续要求 UID。
 
 ### 账号密码
 
 新版仅在站点明确允许普通密码登录且不要求加密或 Turnstile 时发送一次认证请求；需要 MFA 或站点不明确支持时，改用浏览器或 PAT。新版会话只保存经 `self` 验证的短期 Bearer，**不保存密码或刷新 Cookie**，不额外调用签到或奖励接口。需要推理时另填完整模型 Key。
 
-表单的保存密码选项**仅用于旧版独立签到**：选择「否」仍可用有效旧 Cookie 签到；选择「是」仅在旧会话被明确拒绝时允许恢复。网络、WAF 或限流不触发恢复，检测到新版也不提交已保存密码。签到调度由 Magpie 设置控制，不由保存密码选项启用。
+直接输密码不是默认入口。确实需要时，可在 [Magpie 的插件选项](<https://usemagpie.ai/docs/zh/plugins#middleware-options>)中给本插件的现有选项加上 `"legacyPasswordLogin": true`，重新加载后会出现「高级：AnyRouter 账号密码」。新表单不保存密码；已有明确授权保存的旧密码仍可用于旧会话恢复。网络、WAF 或限流不触发恢复，检测到新版也不提交旧密码。签到仍由 Magpie 调度。
 
 ### GitHub / LinuxDO / 浏览器会话
 
-在 [AnyRouter 登录页](<https://anyrouter.top/sign-in>) 完成浏览器登录与人工验证。打开 DevTools → Network，进入个人资料页，找到成功的 `GET /api/user/self`，选择 **Copy as cURL (bash)**，立即粘贴到 **本机 Magpie 的交接框**。不要复制 `/api/user/auth/refresh`。新版也接受以下 JSON（占位文本不是真实凭据，`userId` 可选）：
+在 [AnyRouter 登录页](<https://anyrouter.top/sign-in>) 完成浏览器登录。先打开 **F12 → 网络**，再刷新仪表盘或个人资料页，筛选 `self`。选择成功的 `GET /api/user/self`，或带有 `Authorization: Bearer` 的本站仪表盘请求 `GET /api/data/self`、`GET /api/data/flow/self`。网络列表里的 `self?start_timestamp=…` 不用改，右键 **复制为 cURL（bash）**，粘贴到 **本机 Magpie 的交接框**。插件不会重发统计请求，而是另请求 `/api/user/self` 核对账号。不要复制 `/api/user/auth/refresh`。
+
+也可以在请求的「请求头」里找到 `Authorization`，把完整的 `Bearer …` 值填入以下 JSON 后粘贴到本机交接框（`userId` 可省略）：
 
 ```json
 {"authorization":"Bearer VALUE_FROM_SELF_REQUEST","userId":"123"}
 ```
 
-- 新版只导入短期 Bearer，用服务端响应核对 UID，**不导入浏览器 Cookie、不自动刷新**。如果 JWT 带有效的 `exp`，到期后停止额度请求和缓存复用；过期或被拒绝时，从浏览器新复制一次成功的 `self` 请求。旧格式 `{cookie,userId}` 仍可用于接受旧会话的后端，但旧 Cookie 不能转换成新版 Bearer。
+- 新版只导入短期 Bearer，由服务端核对 UID，**不导入浏览器 Cookie、不自动刷新**。到期后停止以该 JWT 查询或签到；若已绑定 PAT，读额度不受 JWT 到期影响。需要更新签到会话时，从浏览器重新复制成功的 `self` 请求。旧格式 `{cookie,userId}` 仍可用于接受旧会话的后端，但旧 Cookie 不能转换成新版 Bearer。
 - 新版支持余额、累计消耗、可选的今日消耗与[无模型 Key 账号的站外同步](<#站外用量同步显式开启>)，不使用旧 Key 发现接口。需要推理时，在授权表单另填已有完整模型 Key；只填 Key ID 不够。若只需要推理，可使用独立的「模型 API Key」入口。
 - 插件只解析文本，不执行 cURL、shell 命令或远程脚本；站点凭据和浏览器客户端头不进入模型请求。
 
 **导出等同于登录凭据，不要发到聊天、Issue、公开日志或仓库。**
 
-## 签到为何与登录有关
+## 每日签到
 
-新版 AnyRouter **正常登录即触发登录奖励**，不需要登出重登，也没有额外签到步骤。它不是 New API 的独立 `/api/user/checkin`，因此 `checkin_enabled: false` 不代表登录奖励取消。只读导入、额度刷新和站外同步都不会触发登录；插件不代领，也不推断奖励到账。
+**登录不等于签到。** 在 Magpie 的「设置 → 额度」开启签到后，宿主调用 `auth.checkin`；登录、查余额和同步不会代签到，也不会根据余额变化推断奖励到账。
 
-以下是**旧版会话的兼容流程**（仅宿主调用 `auth.checkin` 时执行，不另建调度器）：
+- **新版控制台**：需要尚未过期的浏览器登录 JWT（通过成功的 `self` 请求交接，或由显式密码登录取得）。先核对 `/api/user/self`，再读 `/api/user/checkin`，只有站点确认开放且尚未签到时，才向同路径提交一次签到。已签到不再提交；PAT 和模型 Key 都不能签到。令牌过期或需要验证码时，请在网站处理，并更新浏览器会话；插件不自动续登或刷新。
+- **旧版会话**仍使用 [roiding 上游的独立 `sign_in` 接口](<https://github.com/roiding/opencode-anyrouter-auth/tree/4f76e7d03820d93bd484488bbd54ece2ad8fafe3#每日签到>)，只在宿主请求签到时执行，不另建调度器：
 
 ```text
 会话有效：GET /api/user/self → 一次 POST /api/user/sign_in

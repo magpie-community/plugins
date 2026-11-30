@@ -1,6 +1,6 @@
 # Codex-free-api
 
-通过中转请求让Codex使用Openai赠送api额度
+清洗 Codex 请求并直连 OpenAI 官方 API，使用 OpenAI 赠送的 API 额度
 
 将 [tdragon6/Codex-free-api-quota](https://github.com/tdragon6/Codex-free-api-quota) 的请求清理逻辑接入 Magpie 原生服务商插件。插件二次开发与维护由 [YiyuZh](https://github.com/YiyuZh) 完成，原项目作者 [tdragon6](https://github.com/tdragon6) 列入贡献者。
 
@@ -17,7 +17,7 @@ magpie plugin add github:YiyuZh/Codex-free-api
 3. 在服务商页面选择该账号与模型，需要代理时使用 Magpie 原有的账号代理设置。
 4. 在 Magpie 的 Codex 设置中选择本插件的模型，再由 Codex 发起请求。
 
-Key 由 Magpie 的原生账号存储管理。插件不另存 Key，也不启动独立中转服务；请求经 Magpie 直接发往 `https://api.openai.com/v1`。多个 Key、账号切换和代理沿用 Magpie 的设置。
+Key 由 Magpie 的原生账号存储管理。插件不另存 Key，也不启动或连接第三方中转服务；请求经 Magpie 直接发往 `https://api.openai.com/v1`。多个 Key、账号切换和代理沿用 Magpie 的设置。
 
 供应商 ID 保留为 `codex-free-api-quota`，使早期本地版本已有的账号与模型引用继续可用。例如模型标识为 `codex-free-api-quota/gpt-4o-mini`。独立仓库版与社区版使用同一 ID，请只安装其中一个。
 
@@ -51,7 +51,7 @@ No runtime dependencies or build step. Magpie / OpenCode 1.x use `main` (`openco
 
 ## English
 
-Relay requests so Codex can use API credits granted by OpenAI.
+Clean Codex requests and send them directly to the official OpenAI API, using OpenAI's granted API credits.
 
 Install with `magpie plugin add github:YiyuZh/Codex-free-api`, then sign in through **Plugins → Installed → Codex-free-api** using your own official OpenAI API key. The account label, Organization ID and Project ID are optional. Pick this provider's model for Codex in Magpie. Account storage, multiple keys and proxy settings remain managed by Magpie.
 

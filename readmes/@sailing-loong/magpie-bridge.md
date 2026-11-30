@@ -148,7 +148,7 @@ macOS 下次启动后从系统诊断报告提取本应用的故障线程、栈�
 
 使用`pubspec.yaml` 指定的 Flutter 和锁定依赖。macOS 还需 Xcode 与仓库指定的 Rust 工具链，Windows 还需 Visual Studio 2022 的 C++ 桌面开发工具、CMake、Python、NuGet CLI 与 PowerShell 7。
 
-macOS 构建使用稳定 SDK 的独立副本，包含 Flutter 官方的浮层和节点拆分修复。升级到包含这两项修复的稳定版后可移除回移补丁。[Flutter #193372](https://github.com/flutter/flutter/pull/193372) · [Flutter #195829](https://github.com/flutter/flutter/pull/195829)
+macOS 构建使用稳定 SDK 的独立副本，包含 Flutter 官方的浮层和节点拆分修复。LoongPass 还在向 macOS 提交辅助功能更新时，按字段是否可编辑传递文本框角色。升级 SDK 时，用原生回归检查验证只读、禁用、恢复编辑和浮层切换后，再移除已由上游修复的部分。[Flutter #193372](https://github.com/flutter/flutter/pull/193372) · [Flutter #195829](https://github.com/flutter/flutter/pull/195829) · [Flutter #196761](https://github.com/flutter/flutter/issues/196761)
 
 ```bash
 sdk_bin=$(python3 tool/macos_flutter.py) && export PATH="$sdk_bin:$PATH"

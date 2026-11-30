@@ -21,6 +21,8 @@ magpie plugin add github:baijiu666/magpie-AgentOne
 
 ## 自检
 
+在仓库根目录运行：
+
 ```bash
 node scripts/smoke-live.mjs
 node --test tests/*.test.mjs

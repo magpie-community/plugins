@@ -82,7 +82,7 @@ English: Google Cloud Code answers a system prompt that reads like a third-party
 ## 安装插件
 
 ```bash
-magpie plugin add github:ygq-future/magpie-prompt-guard
+magpie plugin add magpie-prompt-guard
 ```
 
 装好后打开 **Plugins › Prompt Guard**：

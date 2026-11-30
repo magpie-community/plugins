@@ -1,4 +1,4 @@
-# 用量与额度看板 · Usage & Quota board
+# 用量额度汇总 · Usage & Quota summary
 
 一个 [Magpie](https://usemagpie.ai) 本地页面插件：在 Magpie 窗口的侧边栏加一个标签页，一次看清**所有供应商、所有账号**的用量与剩余额度。
 
@@ -30,7 +30,7 @@
 magpie plugin add github:chuanqiLjp/magpie-usage-quota-board
 ```
 
-装好后重启 Magpie 窗口，侧边栏「插件」分组里会出现 **用量与额度看板**。
+装好后重启 Magpie 窗口，侧边栏「插件」分组里会出现 **用量额度汇总**。
 
 ### 更新
 

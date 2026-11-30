@@ -9,9 +9,9 @@
 复用你在 Magpie 中**已登录**的个人账号，一站式完成成长任务、微信小程序链式任务、运营活动、猫猫旅行、夜猫子、Buddy 盲盒与连登管家，并提供本地可视化看板、北京时间小时排程与 8 个 MCP 智能体工具。
 
 [![GitHub Stars](https://img.shields.io/github/stars/jichie/magpie-workbuddy-tasks?style=flat-square&logo=github&color=f59e0b)](https://github.com/jichie/magpie-workbuddy-tasks/stargazers)
-[![Version](https://img.shields.io/badge/version-0.4.5-10b981?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.4.6-10b981?style=flat-square)](./CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](./LICENSE)
-[![Tests](https://img.shields.io/badge/tests-705%20passing-success?style=flat-square)](#目录与测试)
+[![Tests](https://img.shields.io/badge/tests-712%20passing-success?style=flat-square)](#目录与测试)
 [![Magpie Plugin](https://img.shields.io/badge/magpie-plugin-6366f1?style=flat-square)](https://usemagpie.ai/docs/zh/plugins)
 
 ```bash
@@ -347,7 +347,7 @@ magpie plugin add /path/to/magpie-workbuddy-tasks
 └── tests-e2e/         # 全链路集成测试（假上游 + 可注入时钟）
 ```
 
-运行完整测试套件（零真实网络请求，全量 **705** 个用例）：
+运行完整测试套件（零真实网络请求，全量 **712** 个用例）：
 
 ```bash
 npm test
@@ -362,6 +362,7 @@ npm test
 
 完整更新日志见 **[CHANGELOG.md](./CHANGELOG.md)**：
 
+- **0.4.6**（2026-11-30）：看板「实时进度」空态新增 Chrome 离线恐龙风格 1-bit 像素小猫跑酷小游戏（透明融入面板、支持跳跃/下蹲/昼夜循环/最高分与 8-bit 音效持久化，轮询不重置对局、任务启动自动卸载，并支持结束后「返回空闲」）。
 - **0.4.5**（2026-11-30）：空跑/未下发/零能量任务步不再虚报 `ok` /「完成」，统一落 `skip` 并兼容 `task_code || code` 兜底（#13）；放开 `growth` 可选小时排程（默认 `[]`）；排程「运行默认」更名为「运行设置」并新增默认关闭的「猫猫旅行自动接力」（领奖同轮续派 + `arrive_at` 随机 1–5 分钟延迟自动循环至每日上限，#14）。
 - **0.4.4**（2026-11-28）：修复猫猫旅行 `travel/claim` 返回 HTTP 403 `no unclaimed travel` 时被误判为风控并永久冻结账号的问题（#10 / PR #11 by `@WW-shan`）；看板右上角主题按钮左侧新增 GitHub 项目主页快捷按钮。
 - **0.4.3**（2026-11-27）：修复 Magpie 宿主重启或其它插件自动更新时旧宿主退出误关共享守护进程导致看板长时间不可用的问题（#9）；新增 `/api/shutdown?pid=` 校验、启动 PID 对齐、跨版本平滑替换与宿主 30 秒看门狗自愈。
@@ -393,6 +394,7 @@ npm test
 - 小程序链式任务埋点协议与任务链设计参考 [L0NE-6/WorkBuddy-Daily](https://github.com/L0NE-6/WorkBuddy-Daily)（MIT）。
 - 签到主路径业务 403 语义、补签规则、猫猫旅行与 Buddy 盲盒安全生命周期参考 [88lin/workbuddy-auto-signin](https://github.com/88lin/workbuddy-auto-signin)（MIT）。
 - [babygoton/WorkDaddy](https://github.com/babygoton/WorkDaddy)（AGPL-3.0）仅用于行为对照与事实取证，**未采用其任何代码**。
+- 看板「实时进度」空态小猫跑酷游戏的方块像素小猫形象视觉灵感源自 [RMvdesi/obsidian-prism](https://github.com/RMvdesi/obsidian-prism)（GPL-3.0）中的 Gemini 桌宠小猫，像素矩阵与游戏逻辑为本仓库独立净室原创实现，**未采用其任何代码**。
 - Magpie 插件 API 与沙箱规范来自 [usemagpie.ai](https://usemagpie.ai/docs/zh/plugins)，账号登录态由 `@magpie-community/opencode-workbuddy-auth` 提供。
 
 > 本项目为社区开源插件，与 WorkBuddy / CodeBuddy（腾讯）及 Magpie 官方均无任何隶属关系。
