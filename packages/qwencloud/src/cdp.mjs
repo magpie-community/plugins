@@ -182,7 +182,8 @@ export async function cdpSignIn({ storageDir, account, timeoutMs = 300000, headl
   if (!bin) throw new Error("no Chromium-based browser found (chromium/vivaldi/google-chrome)")
   if (!storageDir) throw new Error("storageDir is required")
   const port = await freePort()
-  const { profile, reuse } = chooseProfile(storageDir, safeAccountName(account))
+  const wanted = account && account !== "new" ? safeAccountName(account) : undefined
+  const { profile, reuse } = chooseProfile(storageDir, wanted)
   let persisted = false
   const args = [
     `--user-data-dir=${profile}`,

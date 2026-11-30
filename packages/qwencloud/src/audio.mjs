@@ -1,6 +1,6 @@
 // Audio through the plan's own endpoints: TTS answers a file URL, ASR takes
 // the audio inline as a data URI. Both live on the token-plan host.
-import { HOST, errorResponse as err, isHttpUrl, jsonResponse as json } from "./base.mjs"
+import { HOST, MAAS, errorResponse as err, isHttpUrl, jsonResponse as json } from "./base.mjs"
 
 const TTS = `${HOST}/api/v1/services/audio/tts/SpeechSynthesizer`
 const ASR = `${HOST}/api/v1/services/aigc/multimodal-generation/generation`
@@ -30,7 +30,7 @@ export const audioModels = () =>
         // of the chat pickers; the speech model needs the API it is asked on
         modalities: spec.kind === "tts" ? { input: ["text"], output: ["audio"] } : { input: ["audio"], output: [] },
         attachment: spec.kind === "asr",
-        ...(spec.kind === "tts" ? { provider: { npm: NPM, api: "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1" } } : {}),
+        ...(spec.kind === "tts" ? { provider: { npm: NPM, api: MAAS } } : {}),
       },
     ]),
   )
@@ -59,6 +59,8 @@ const SIGNATURES = [
   { sig: [0x66, 0x4c, 0x61, 0x43], mime: "audio/flac", format: "flac" },
   { sig: [0x4f, 0x67, 0x67, 0x53], mime: "audio/ogg", format: "ogg" },
   { sig: [0x66, 0x74, 0x79, 0x70], mime: "audio/mp4", format: "mp4", offset: 4 },
+  { sig: [0x1a, 0x45, 0xdf, 0xa3], mime: "audio/webm", format: "webm" },
+  { sig: [0x23, 0x21, 0x41, 0x4d, 0x52], mime: "audio/amr", format: "amr" },
 ]
 
 // a WAV header says its own sample rate (bytes 24-27, little endian)
@@ -92,9 +94,10 @@ function audioBytes(bytes) {
   for (const { sig, mime, format, offset = 0 } of SIGNATURES) {
     // an mp4's ftyp follows its box size, so it is only a signature from there
     const from = offset ? at(sig, offset) : at(sig)
-    const i = offset && from < 0 ? -1 : from
+    const i = from < 0 ? -1 : from
     if (i >= 0) {
-      const body = bytes.subarray(i)
+      // everything from the containing box's start: the size word counts too
+      const body = bytes.subarray(Math.max(0, i - offset))
       return { bytes: body, mime, format, sampleRate: format === "wav" ? wavRate(body) : 16000 }
     }
   }

@@ -95,7 +95,10 @@ test("an mp4 audio body is recognised by its ftyp box", async () => {
   const impl = async (url, init) => { body = JSON.parse(init.body); return { ok: true, status: 200, json: async () => ({ sentence: { text: "x" } }) } }
   const mp4 = new Uint8Array([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d])
   await handleAudioFetch("http://x/v1/audio/transcriptions", { method: "POST", headers: { "content-type": "audio/mp4" }, body: mp4.buffer }, { key: "k", fetchImpl: impl })
-  expect(body.input.messages[0].content[0].input_audio.data.startsWith("data:audio/mp4;base64,")).toBe(true)
+  const uri = body.input.messages[0].content[0].input_audio.data
+  expect(uri.startsWith("data:audio/mp4;base64,")).toBe(true)
+  // the whole box survives, size word included
+  expect(Buffer.from(uri.split(",")[1], "base64")).toEqual(Buffer.from(mp4))
 })
 
 test("a body without a signature falls back to an audio content-type", async () => {

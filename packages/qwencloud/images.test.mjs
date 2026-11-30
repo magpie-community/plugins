@@ -34,7 +34,7 @@ test("loader.fetch answers /images/generations from the dashscope endpoint", asy
   expect(out.data[0].url).toBe("https://oss.example/x.png")
 })
 
-test("loader.fetch passes chat requests through untouched (magpie built the URL and auth)", async () => {
+test("loader.fetch hands a chat request to magpie's own URL unchanged", async () => {
   let seen
   const fetchImpl = async (url, init) => {
     seen = { url: String(url) }

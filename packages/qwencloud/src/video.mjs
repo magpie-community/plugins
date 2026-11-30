@@ -89,7 +89,7 @@ function createdFrom(submitTime) {
   const raw = String(submitTime ?? "").trim()
   if (!raw) return NOW()
   // "2026-12-01 02:07:00.416" is UTC: the zone is added before parsing
-  const iso = /[zZ]|[+-]\d\d:?\d\d$/.test(raw) ? raw.replace(" ", "T") : `${raw.replace(" ", "T")}Z`
+  const iso = /(?:[zZ]|[+-]\d\d:?\d\d)$/.test(raw) ? raw.replace(" ", "T") : `${raw.replace(" ", "T")}Z`
   const t = Date.parse(iso)
   return Number.isFinite(t) ? Math.floor(t / 1000) : NOW()
 }
@@ -119,6 +119,7 @@ async function read(id, key, fetchImpl) {
 async function content(id, key, fetchImpl) {
   const { res, body } = await fetchTask(id, key, fetchImpl)
   if (res.ok === false) return err(res.status, `the video task could not be read (HTTP ${res.status})`)
+  if (!body) return err(502, "the video task reply was not JSON")
   const url = body?.output?.video_url
   if (!url) return err(409, "the video is not ready yet")
   if (!isHttpUrl(url)) return err(502, "the video task gave an address that is not http(s)")
