@@ -332,38 +332,76 @@ export function estimatedUsage(e, extra = {}) {
 // Cursor's count of the last step it counted over the plugin's estimate of
 // that step's prompt. The estimate is characters / 4, and Cursor's
 // tokenizers count about 1.6 times that for code and JSON (more for CJK
-// text), so a scaled estimate follows the model's own count. Until the
-// conversation has a counted step, the plain estimate. Only an estimate
-// told under the switch is scaled; nothing booked is. A step whose
+// text), so a scaled estimate follows the model's own count. Only an
+// estimate told under the switch is scaled; nothing booked is. A step whose
 // estimate is under minEstimate is not learned from: there Cursor's own
 // part of the prompt weighs more than the tokenizer. The factor is held to
-// [min, max], and at most `size` conversations are kept, the least
+// [min, max].
+//
+// A conversation not counted yet takes the last factor of its account and
+// session, else of its account and model, else the plain estimate. An
+// OpenCode compaction starts a new conversation as the plugin sees it (its
+// first user message becomes a <conversation-checkpoint>), under the same
+// session, and the ratio is the model's tokenizer more than the
+// conversation's. Each of the three keeps at most `size` keys, the least
 // recently counted going first.
 export class StepScale {
   constructor({ size = 256, min = 0.5, max = 4, minEstimate = 1000 } = {}) {
     Object.assign(this, { size, min, max, minEstimate })
     this.factors = new Map()
+    this.sessions = new Map()
+    this.models = new Map()
   }
   // key is the account (a hash of its token) and the conversation: a
   // request without a conversation id has none, and learns nothing
   static key(tok, selector) {
     return tok && selector ? hash(String(tok)) + ":" + selector : ""
   }
-  learn(key, counted, estimate) {
-    if (!key || !(estimate >= this.minEstimate) || !(counted > 0) || !Number.isFinite(counted)) return
+  // scope is what a request learns under and is scaled by: its account's
+  // conversation, session and model. Without a conversation it has none of
+  // them, as before: it is never scaled and teaches nothing.
+  static scope(tok, { conversation, session, model } = {}) {
+    const conv = StepScale.key(tok, conversation)
+    if (!conv) return { conv: "", session: "", model: "" }
+    const account = hash(String(tok))
+    return {
+      conv,
+      session: session ? account + ":" + hash("session\0" + session) : "",
+      model: model ? account + ":" + hash("model\0" + model) : "",
+    }
+  }
+  // a bare string is a conversation's key alone
+  static of(scope) {
+    if (typeof scope === "string") return { conv: scope, session: "", model: "" }
+    return scope?.conv ? { conv: scope.conv, session: scope.session || "", model: scope.model || "" } : { conv: "", session: "", model: "" }
+  }
+  learn(scope, counted, estimate) {
+    const s = StepScale.of(scope)
+    if (!s.conv || !(estimate >= this.minEstimate) || !(counted > 0) || !Number.isFinite(counted)) return
     const f = Math.min(this.max, Math.max(this.min, counted / estimate))
-    this.factors.delete(key)
-    this.factors.set(key, f)
-    while (this.factors.size > this.size) this.factors.delete(this.factors.keys().next().value)
+    for (const [map, key] of [[this.factors, s.conv], [this.sessions, s.session], [this.models, s.model]]) {
+      if (!key) continue
+      map.delete(key)
+      map.set(key, f)
+      while (map.size > this.size) map.delete(map.keys().next().value)
+    }
   }
-  factor(key) {
-    return (key && this.factors.get(key)) || 1
+  factor(scope) {
+    const s = StepScale.of(scope)
+    if (!s.conv) return 1
+    for (const [map, key] of [[this.factors, s.conv], [this.sessions, s.session], [this.models, s.model]]) {
+      const f = key ? map.get(key) : undefined
+      if (f) return f
+    }
+    return 1
   }
-  scaled(key, estimate) {
-    return Math.round(estimate * this.factor(key))
+  scaled(scope, estimate) {
+    return Math.round(estimate * this.factor(scope))
   }
   clear() {
     this.factors.clear()
+    this.sessions.clear()
+    this.models.clear()
   }
 }
 export const stepScale = new StepScale()
@@ -1399,9 +1437,10 @@ class NativeSession {
     this.quiet = new Quiet(this.limits, (e) => this.fail(e), { path: "native", model: resolution?.id, search: this.search })
     this.quiet.nextStep(this.steps)
   }
-  // the account and conversation, for stepScale (plugins#1615)
+  // the account's conversation, session and model, for stepScale
+  // (plugins#1615): answerOf sets scale; without it, the conversation alone
   get scaleKey() {
-    return this.account && this.selector ? this.account + ":" + this.selector : ""
+    return this.scale ?? (this.account && this.selector ? this.account + ":" + this.selector : "")
   }
   // expireIn sets the Run's absolute deadline ms from now: from its start,
   // the whole lifetime; a test brings it in after the first answer

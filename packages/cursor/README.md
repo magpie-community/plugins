@@ -514,8 +514,16 @@ its estimate (plugins#1615): in infinitr0us's table, 115,340 became 186,747
 against Cursor's 189,987. The factor is the last counted step's, per account
 and conversation, held to 0.5 to 4, learnt only from a step of 1,000 tokens
 or more and only from Cursor's own count of that step (never a guess or a
-turn's share), and kept for the 256 conversations counted last. A request
-that names no conversation, or one not counted yet, gets the plain estimate.
+turn's share), and kept for the 256 conversations counted last.
+
+OpenCode's compaction makes the next request a new conversation to the
+plugin: its first user message becomes a `<conversation-checkpoint>`, and
+the conversation id hashes that message with the session. So a conversation
+not counted yet takes its session's last factor (the same account and
+`x-magpie-cursor-session` or `prompt_cache_key`), then the last factor of
+the same account and model (plugins#1615). Each is kept for the 256 sessions
+and models counted last. A request that names no conversation, or with none
+of the three counted, gets the plain estimate.
 Only the estimate this switch reports is scaled; a guess magpie records is
 not. Loaded straight into OpenCode,
 without magpie, there are no plugin options, so it stays off.

@@ -2005,7 +2005,7 @@ function uuidOf(b) {
 // before: a first message alone ("hi") would put strangers' conversations
 // under one id.
 function conversationID(chat, session) {
-  const key = (typeof chat?.prompt_cache_key === "string" ? chat.prompt_cache_key.trim() : "") || session || ""
+  const key = sessionKeyOf(chat, session)
   if (!key) return ""
   const msgs = Array.isArray(chat?.messages) ? chat.messages : []
   const first = msgs.find((m) => m?.role === "user") ?? msgs[0]
@@ -2013,6 +2013,14 @@ function conversationID(chat, session) {
     .update("cursor conversation\0" + key + "\0" + (first === undefined ? "" : JSON.stringify(first)))
     .digest()
   return uuidOf(sum)
+}
+
+// sessionKeyOf is what names a request's session in its conversationID: the
+// client's prompt_cache_key, else the session magpie or OpenCode names. It
+// stays the same across an OpenCode compaction, which changes the first
+// user message and so the conversation (plugins#1615).
+function sessionKeyOf(chat, session) {
+  return (typeof chat?.prompt_cache_key === "string" ? chat.prompt_cache_key.trim() : "") || session || ""
 }
 
 // usageOf is a TurnEndedUpdate or ModelCallCompletedUpdate as magpie
@@ -3172,7 +3180,7 @@ async function runNative({ tok, base, id, tools, conv, convID, signal, maxMode, 
 
 // runOnce is one Run of the chat on the agent API at base: an async
 // iterator of the answer's pieces, or the error it failed with before any.
-async function runOnce({ tok, base, id, tools, conv, convID, signal, maxMode, params, why }) {
+async function runOnce({ tok, base, id, tools, conv, convID, signal, maxMode, params, why, scale }) {
   // the Run's conversation_id, a new one when nothing names the session:
   // its usage event is found by it
   const cid = convID || randomUUID()
@@ -3252,7 +3260,7 @@ async function runOnce({ tok, base, id, tools, conv, convID, signal, maxMode, pa
     owedUsage: book.owed,
     note: (name) => quiet.trace?.event(name),
     search: search ? () => quiet.trace?.searchAsked() : null,
-    scaleKey: StepScale.key(tok, convID),
+    scaleKey: scale ?? StepScale.key(tok, convID),
   })
   const wrapped = (async function* () {
     try {
@@ -3798,12 +3806,16 @@ async function answerOf(auth, chat, signal, session = "") {
     const params = req.params
     let maxMode = req.maxMode || maxOnly.has(id)
     const conv = conversation(chat, tools)
+    // what the estimate is scaled by: this conversation's last counted
+    // step, else its session's, else its model's (plugins#1615)
+    const scale = StepScale.scope(tok, { conversation: convID, session: sessionKeyOf(chat, session), model: id })
     let base = await agentURL(tok, false)
     const once = async () => {
       // Retention is an optimization. Admission pressure or unavailable ownership
       // uses the original history builder/decoder without cancelling a live parent.
       const native = prepared.fallback ? null : nativeSessions.create(prepared, { id, maxMode, params }, { pb, exec, usageOf, failure })
-      const args = { tok, base, id, tools, conv, convID, signal, maxMode, params }
+      if (native) native.scale = scale
+      const args = { tok, base, id, tools, conv, convID, signal, maxMode, params, scale }
       let response = native ? await runNative({ ...args, native }) : await runOnce({ ...args, why: prepared.fallback || "retention capacity or reservation unavailable" })
       // A Run that went on from a kept turn and failed before any output:
       // Cursor refused the checkpoint, or lost what it names. The same
@@ -4050,7 +4062,7 @@ export async function CursorAuthPlugin(input) {
           key: ESTIMATE_STEPS,
           label: "Estimate tool steps",
           description:
-            "A tool step Cursor hasn't counted yet reports an estimate of its prompt instead of 0, so a client that compacts by prompt size (OpenCode) sees how full the context is. The estimate is scaled by how Cursor counted the conversation's last counted step. magpie still records only Cursor's own counts. Needs magpie v0.1.5137 or later.",
+            "A tool step Cursor hasn't counted yet reports an estimate of its prompt instead of 0, so a client that compacts by prompt size (OpenCode) sees how full the context is. The estimate is scaled by how Cursor counted the conversation's last counted step, or after a compaction the session's or the model's. magpie still records only Cursor's own counts. Needs magpie v0.1.5137 or later.",
         },
       ],
       // magpie's: how much of the plan's included usage is gone (the plan
