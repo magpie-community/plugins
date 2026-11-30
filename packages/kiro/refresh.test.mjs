@@ -78,14 +78,15 @@ test("a request's refresh and magpie's renewal spend the refresh token once", as
   expect(seen.refreshes.length).toBe(1)
 })
 
-// as the built-in, a refusal doesn't mark the account lapsed either
-test("a refresh token Kiro refused is thrown plainly, the account not marked", async () => {
+// a refusal marks the account for a new sign-in, as auth.usage does
+// (plugins#1716); backoff.test.mjs has what follows it
+test("a refresh token Kiro refused is thrown marked expired", async () => {
   for (const status of [400, 401, 403]) {
     kiro(status)
     const { hooks } = await hooksWith()
     const e = await hooks.auth.refresh(signIn()).catch((e) => e)
     expect(e.message).toBe("Kiro's sign-in has expired; sign in again with `kiro-cli login` or the Kiro IDE")
-    expect(e.signIn).toBeUndefined()
+    expect(e.signIn).toBe("expired")
   }
 })
 
