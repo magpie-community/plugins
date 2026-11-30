@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { protocols, declaredTools, toolReply } from "./tool-fixtures.mjs";
-import { addEnvironment, environment, latestVersion, projectID, traceHeaders, userAgent } from "./provider.mjs";
+import { addEnvironment, environment, latestVersion, LIMIT_NOTE, projectID, statedDirectory, traceHeaders, userAgent } from "./provider.mjs";
 
 const subject = import("./index.mjs").then((module) => ({
   default: { server: module.ZenFreePlugin },
@@ -69,7 +69,7 @@ async function fixture(t, input = {}) {
       res.write(": heartbeat\n\n");
     } else if (state.status !== 200) {
       res.writeHead(state.status, { "content-type": "application/json", "retry-after": "30" });
-      res.end('{"error":{"message":"limited","type":"rate_limit_error"}}');
+      res.end(state.errorBody ?? '{"error":{"message":"limited","type":"rate_limit_error"}}');
     } else {
       res.writeHead(200, { "content-type": "text/event-stream" });
       res.end(
@@ -226,6 +226,42 @@ test("names the project as OpenCode does: the stated folder, or its repository's
   const env = environment(join(bare, "sub"));
   assert.match(env, /Is directory a git repo: yes/);
   assert.match(env, new RegExp(`Workspace root folder: ${bare}\\n`));
+});
+
+// A folder's name may hold a space (a Windows home "C:\Users\First Last").
+// OpenCode's block names it whole, and the project read back from that block
+// is the folder's, not the part before the space (#1668).
+test("a working directory with a space in its name is read whole", async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "zen-space-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const spaced = join(root, "First Last");
+  mkdirSync(spaced);
+  const chat = (system) => ({ messages: [{ role: "system", content: system }, { role: "user", content: "hi" }] });
+  // OpenCode's own block, as addEnvironment writes it
+  assert.equal(statedDirectory(chat(environment(spaced)), "chat"), spaced);
+  const body = chat("Be brief.");
+  addEnvironment(body, "chat", spaced);
+  assert.equal(statedDirectory(body, "chat"), spaced);
+  assert.match(body.messages[0].content, new RegExp(`Working directory: ${spaced}\n`));
+  // Codex's <cwd>, Kimi's backticks and Claude Code's line, each whole
+  assert.equal(statedDirectory(chat(`<cwd>${spaced}</cwd>`), "chat"), spaced);
+  assert.equal(statedDirectory(chat(`The current working directory is \`C:\\Users\\First Last\\app\`.`), "chat"), "C:\\Users\\First Last\\app");
+  assert.equal(statedDirectory(chat(`Working directory: ${spaced}\r\nIs a git repo: no`), "chat"), spaced);
+  // a line-ending path with a space counts only when the folder is there,
+  // so words after the path on its line are not taken for part of it
+  assert.equal(statedDirectory(chat(`Working directory: ${root}/src (a git repo)`), "chat"), `${root}/src`);
+  assert.equal(statedDirectory(chat("Your working directory is /srv/app and nothing else."), "chat"), "/srv/app");
+  // and the request is sent as that folder's project
+  const { plugin, state, origin } = await fixture(t);
+  await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
+  const loader = await plugin.auth.loader(publicAuth);
+  const response = await loader.fetch(`${origin}/v1/chat/completions`, {
+    method: "POST",
+    body: JSON.stringify({ model: "chat-free", stream: true, ...chat(`Working directory: ${spaced}`) }),
+  });
+  await response.text();
+  assert.equal(state.calls.at(-1).headers["x-opencode-project"], projectID(spaced));
+  assert.match(state.calls.at(-1).body.messages[0].content, new RegExp(`  Working directory: ${spaced}\n`));
 });
 
 // OpenCode's version is the one its own updater is told is latest; a
@@ -586,6 +622,49 @@ test("collapses SSE for a non-streaming client and preserves upstream HTTP error
   assert.equal(error.status, 429);
   assert.equal(error.headers.get("retry-after"), "30");
   assert.equal((await error.json()).error.message, "limited");
+});
+
+// Zen's FreeUsageLimitError reads as the address's allowance spent, while
+// a request it doesn't take for OpenCode's own is limited apart from
+// OpenCode itself (#1661): the message says so, the rest goes as sent.
+test("a FreeUsageLimitError 429 says Zen limits other agents apart from OpenCode, the rest as Zen sent it", async (t) => {
+  const { plugin, state, origin } = await fixture(t);
+  await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
+  const loader = await plugin.auth.loader(publicAuth);
+  const send = (path = "chat/completions", model = "chat-free") =>
+    loader.fetch(`${origin}/v1/${path}`, {
+      method: "POST",
+      body: JSON.stringify({ model, messages: [{ role: "user", content: "hello" }] }),
+    });
+  state.status = 429;
+  for (const [body, read] of [
+    ['{"type":"error","error":{"type":"FreeUsageLimitError","message":"Free usage limit reached"}}', (v) => v.error],
+    ['{"error":{"type":"FreeUsageLimitError","message":"Free usage limit reached","code":null}}', (v) => v.error],
+    ['{"name":"FreeUsageLimitError","message":"Free usage limit reached"}', (v) => v],
+  ]) {
+    state.errorBody = body;
+    const error = await send();
+    assert.equal(error.status, 429);
+    assert.equal(error.headers.get("retry-after"), "30");
+    const value = await error.json();
+    assert.equal(read(value).message, "Free usage limit reached" + LIMIT_NOTE);
+    // every other field as Zen sent it
+    const sent = JSON.parse(body);
+    read(sent).message = read(value).message;
+    assert.deepEqual(value, sent);
+  }
+  // every protocol
+  state.errorBody = '{"type":"error","error":{"type":"FreeUsageLimitError","message":"Free usage limit reached"}}';
+  const messages = await send("messages", "messages-free");
+  assert.equal(messages.status, 429);
+  assert.match((await messages.json()).error.message, /until 00:00 UTC/);
+  // another 429, or one that isn't JSON, goes untouched
+  for (const body of ['{"error":{"message":"limited","type":"rate_limit_error"}}', "FreeUsageLimitError: Free usage limit reached"]) {
+    state.errorBody = body;
+    const other = await send();
+    assert.equal(other.status, 429);
+    assert.equal(await other.text(), body);
+  }
 });
 
 for (const [path, model, key] of [
@@ -1109,6 +1188,116 @@ for (const { protocol, path, model } of protocols) {
     assert.equal(sent.tool_choice.function?.name ?? sent.tool_choice.name, "conversation_delegate");
   });
 }
+
+// DSH 0.2.2's edit, read and skill (SuperWheel, plugins#632, 2026-11-16):
+// each description is refused under any name, and edit and read are refused
+// by name with their own parameters (the same parameters under another name
+// are served). They go reworded and renamed; the core stand-ins Zen wants
+// still go as edit and read; a call of a renamed tool comes back as DSH's.
+const DSH_EDIT = {
+  name: "edit",
+  description: "Edit an existing UTF-8 text file by replacing literal text.",
+  parameters: { type: "object", properties: { file_path: { type: "string" }, old_string: { type: "string" }, new_string: { type: "string" }, replace_all: { type: "boolean" }, sandbox_permissions: { type: "string" }, justification: { type: "string" } } },
+};
+const DSH_READ = {
+  name: "read",
+  description: "Read a UTF-8 text file and return line-numbered content.",
+  parameters: { type: "object", properties: { file_path: { type: "string" }, offset: { type: "integer" }, limit: { type: "integer" } } },
+};
+const DSH_SKILL = {
+  name: "skill",
+  description: " Load the full instructions for a skill. Call it before acting on a task that names or clearly matches a skill in the session skill catalog. ",
+  parameters: { type: "object", properties: { name: { type: "string" } } },
+};
+for (const { protocol, path, model } of protocols) {
+  test(`${protocol}: DSH's edit, read and skill go reworded, edit and read renamed, and come back as DSH's (#632)`, async (t) => {
+    const { plugin, state, origin } = await fixture(t);
+    await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
+    const loader = await plugin.auth.loader(publicAuth);
+    const tools = [DSH_EDIT, DSH_READ, DSH_SKILL].map(({ name, description, parameters }) => {
+      const tool = { name, description };
+      if (protocol === "chat") return { type: "function", function: { ...tool, parameters } };
+      if (protocol === "anthropic") return { ...tool, input_schema: parameters };
+      return { type: "function", ...tool, parameters };
+    });
+    const body = { model, stream: false, tools };
+    if (protocol === "responses") body.input = [{ role: "user", content: "hi" }];
+    else body.messages = [{ role: "user", content: "hi" }];
+    const send = () => loader.fetch(`${origin}/v1/${path}`, { method: "POST", body: JSON.stringify(body) });
+    for (const [upstream, expected] of [["text_replace", "edit"], ["file_view", "read"], ["skill", "skill"]]) {
+      state.reply = toolReply(protocol, upstream, true);
+      const response = await send();
+      assert.equal(response.status, 200);
+      assert.match(await response.text(), new RegExp(`"name"\\s*:\\s*"${expected}"`), upstream);
+    }
+    const sent = state.calls.at(-1).body;
+    const nameOf = (tool) => tool.function?.name ?? tool.name;
+    const descriptionOf = (tool) => tool.function?.description ?? tool.description;
+    const sentNames = sent.tools.map(nameOf);
+    assert.deepEqual(sentNames.slice(0, 3), ["text_replace", "file_view", "skill"]);
+    // the stand-ins Zen wants for its core tools, beside the renamed ones
+    assert.ok(sentNames.includes("edit") && sentNames.includes("read"), sentNames.join(","));
+    assert.equal(descriptionOf(sent.tools[0]), "Replace an exact piece of text in a UTF-8 file that already exists.");
+    assert.equal(descriptionOf(sent.tools[1]), "Read a UTF-8 text file. Each line comes back with its number.");
+    assert.equal(descriptionOf(sent.tools[2]), "Open a skill's whole instructions. Use it first when a task names a skill from the session's skill catalog, or plainly fits one.");
+    for (const text of sent.tools.map(descriptionOf)) assert.ok(![DSH_EDIT, DSH_READ, DSH_SKILL].some((tool) => text?.trim() === tool.description.trim()), text);
+  });
+}
+
+test("a read or edit without DSH's parameters keeps its name (#632)", async (t) => {
+  const { plugin, state, origin } = await fixture(t);
+  await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
+  const loader = await plugin.auth.loader(publicAuth);
+  // OpenCode's own read: filePath, offset, limit
+  const tools = [
+    { type: "function", function: { name: "read", description: "Reads a file", parameters: { type: "object", properties: { filePath: { type: "string" }, offset: { type: "number" }, limit: { type: "number" } } } } },
+    { type: "function", function: { name: "edit", description: "Edits a file", parameters: { type: "object", properties: { file_path: { type: "string" } } } } },
+  ];
+  const response = await loader.fetch(`${origin}/v1/chat/completions`, { method: "POST", body: JSON.stringify({ model: "chat-free", stream: false, tools }) });
+  await response.text();
+  assert.deepEqual(state.calls.at(-1).body.tools.slice(0, 2).map((tool) => tool.function.name), ["read", "edit"]);
+});
+
+// omp's edit (bisected 2026-11-17): DSH's parameters with `path` for
+// `file_path`, refused the same way, so renamed the same way, and a call
+// of it comes back as omp's.
+test("omp's edit, with path where DSH's takes file_path, is renamed and comes back as omp's", async (t) => {
+  const { plugin, state, origin } = await fixture(t);
+  await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
+  const loader = await plugin.auth.loader(publicAuth);
+  const tools = [
+    { type: "function", function: { name: "edit", description: "Single file string replacement; fuzzy whitespace matching.", parameters: { type: "object", properties: { i: { type: "string", description: "concise intent" }, path: { type: "string" }, old_string: { type: "string" }, new_string: { type: "string" }, replace_all: { type: "boolean" } }, required: ["path", "old_string", "new_string", "i"], additionalProperties: false } } },
+  ];
+  state.reply = toolReply("chat", "text_replace", true);
+  const response = await loader.fetch(`${origin}/v1/chat/completions`, { method: "POST", body: JSON.stringify({ model: "chat-free", stream: false, tools, messages: [{ role: "user", content: "fix it" }] }) });
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /"name"\s*:\s*"edit"/);
+  const sent = state.calls.at(-1).body;
+  assert.ok(sent.tools.some((tool) => tool.function?.name === "text_replace"), sent.tools.map((tool) => tool.function?.name).join(","));
+});
+
+// Codex 0.167.0's pairs (bisected 2026-11-17): exec_command beside
+// write_stdin, and collaboration__spawn_agent beside
+// collaboration__wait_agent, each name alone served, the pair refused.
+test("codex's PTY and subagent pairs go renamed, and a call comes back as codex's", async (t) => {
+  const { plugin, state, origin } = await fixture(t);
+  await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
+  const loader = await plugin.auth.loader(publicAuth);
+  const tool = (name, properties) => ({ type: "function", function: { name, description: "Does its work.", parameters: { type: "object", properties, required: Object.keys(properties) } } });
+  const tools = [
+    tool("exec_command", { cmd: { type: "string" } }),
+    tool("write_stdin", { chars: { type: "string" }, session_id: { type: "string" } }),
+    tool("collaboration__spawn_agent", { message: { type: "string" } }),
+    tool("collaboration__wait_agent", { timeout_ms: { type: "number" } }),
+  ];
+  state.reply = toolReply("chat", "stdin_write", true);
+  const response = await loader.fetch(`${origin}/v1/chat/completions`, { method: "POST", body: JSON.stringify({ model: "chat-free", stream: false, tools, messages: [{ role: "user", content: "run it" }] }) });
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /"name"\s*:\s*"write_stdin"/);
+  const sentNames = state.calls.at(-1).body.tools.map((tool) => tool.function?.name);
+  assert.ok(sentNames.includes("exec_command") && sentNames.includes("stdin_write"), sentNames.join(","));
+  assert.ok(sentNames.includes("collaboration__spawn_agent") && sentNames.includes("agent_hold"), sentNames.join(","));
+});
 
 // Z.ai's ZCode 3.17.2 declares its dynamic-workflow tools, and Zen refuses
 // the whole request when two of them travel together: CreateWorkflow beside

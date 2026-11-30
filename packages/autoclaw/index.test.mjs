@@ -369,6 +369,69 @@ test("Grok CLI's identity line is rewritten", () => {
   }
 })
 
+// #1703 (aesdhj): Trae CN 3.4.25, a custom model through AutoClaw 国内, was
+// refused 406 on its first turn. testdata/issue-1703-trae-cn-system.txt is
+// the system message from the reporter's Recent calls, byte for byte (only
+// the Windows user name was replaced with <user> by the reporter). Its one
+// identity line is rewritten; every other byte, the plugin list's "from
+// Trae." / "what TRAE can do", the .trae-cn paths and the two WorkBuddy
+// mentions included, goes as it came.
+const TRAE_CN_SYSTEM = readFileSync(join(import.meta.dir, "testdata", "issue-1703-trae-cn-system.txt"), "utf8")
+const TRAE_CN_LINE = "You are an interactive agent in TraeCode that helps the USER with software engineering tasks."
+const TRAE_CN_REWRITTEN = "You are an interactive agent in the Trae app that helps the USER with software engineering tasks."
+
+test("Trae CN's identity line is rewritten and nothing else in its prompt is", () => {
+  expect(TRAE_CN_SYSTEM.length).toBeGreaterThan(20000)
+  expect(TRAE_CN_SYSTEM.split(TRAE_CN_LINE).length).toBe(2)
+  const out = unflagged(TRAE_CN_SYSTEM)
+  expect(out).not.toMatch(/TraeCode/i)
+  // only the identity line changed: the text around it is the same bytes
+  const at = TRAE_CN_SYSTEM.indexOf(TRAE_CN_LINE)
+  expect(out.slice(0, at)).toBe(TRAE_CN_SYSTEM.slice(0, at))
+  expect(out.slice(at, at + TRAE_CN_REWRITTEN.length)).toBe(TRAE_CN_REWRITTEN)
+  expect(out.slice(at + TRAE_CN_REWRITTEN.length)).toBe(TRAE_CN_SYSTEM.slice(at + TRAE_CN_LINE.length))
+  expect(out).toContain("Deploy and manage supported web applications from Trae.")
+  expect(out).toContain("extend what TRAE can do.")
+  expect(out.match(/WorkBuddy/g)?.length).toBe(2)
+  // the same text in, the same text out: a cached prompt prefix stays put
+  expect(unflagged(out)).toBe(out)
+  // any case, as the other rules; a word that only starts with TraeCode is someone else's
+  expect(unflagged("you are an interactive agent in traecode that helps")).toBe("You are an interactive agent in the Trae app that helps")
+  expect(unflagged("You are an interactive agent in TraeCodeX.")).toBe("You are an interactive agent in TraeCodeX.")
+})
+
+test("CN loader sends Trae CN's system prompt without its identity line", async () => {
+  const realFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (input, init) => {
+    calls.push({ url: String(input), body: JSON.parse(String(init?.body ?? "{}")) })
+    return new Response("{}")
+  }
+  try {
+    const hooks = await AutoclawCnAuthPlugin({ client: { auth: { set: async () => {} } } })
+    const loader = await hooks.auth.loader(async () => ({ type: "oauth", access: "a1" }))
+    const body = JSON.stringify({
+      model: "zaicoding_glm-5.3",
+      messages: [
+        { role: "system", content: TRAE_CN_SYSTEM },
+        { role: "user", content: TRAE_CN_LINE },
+      ],
+    })
+    expect((await loader.fetch("x", { method: "POST", body })).status).toBe(200)
+    const sent = calls.at(-1)
+    expect(sent.url).toBe("https://autoglm-acceleration-api.zhipuai.cn/autoclaw-proxy/proxy/autoclaw/chat/completions")
+    const system = sent.body.messages[0].content
+    expect(system.startsWith(OFFICIAL_SYSTEM_PROMPT)).toBe(true)
+    expect(system).not.toMatch(/TraeCode/i)
+    expect(system).toContain(TRAE_CN_REWRITTEN)
+    expect(system.endsWith(TRAE_CN_SYSTEM.slice(TRAE_CN_SYSTEM.indexOf(TRAE_CN_LINE) + TRAE_CN_LINE.length))).toBe(true)
+    // the user's own words go as written
+    expect(sent.body.messages[1].content).toBe(TRAE_CN_LINE)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
 // A table over every entry, so a later edit to one rule cannot silently
 // break another (the 11-03 session's failing request carried three known
 // lines at once, and only the missing one needed rewriting). Left side =
@@ -413,6 +476,8 @@ test("a system prompt carrying every known line at once comes out clean in one p
     ["You are goose, an autonomous AI agent.", "You are the goose agent, an autonomous AI agent."],
     ["You are Grok released by xAI. You are an interactive CLI tool", "You are the Grok assistant released by xAI. You are an interactive CLI tool"],
     ["You are Grok 4.7 released by xAI. You are an interactive CLI tool", "You are the Grok 4.7 assistant released by xAI. You are an interactive CLI tool"],
+    // #1703: Trae CN 3.4.25's opening line
+    ["You are an interactive agent in TraeCode that helps the USER with software engineering tasks.", "You are an interactive agent in the Trae app that helps the USER with software engineering tasks."],
   ]
   for (const [inp, want] of lines) {
     expect(unflagged(inp)).toBe(want)
@@ -1675,6 +1740,9 @@ const okUserInfo = () => Response.json({ code: 0, msg: "SUCCESS", data: { uid: "
 const pendingTask = (reward = 400) => Response.json({ code: 0, data: [{ task_id: "daily_signin", status: "pending", reward_points: reward }] })
 const completedTask = (reward = 400) => Response.json({ code: 0, data: [{ task_id: "daily_signin", status: "completed", reward_points: reward }] })
 const signedTask = (reward = 400, streak = 1) => Response.json({ code: 0, data: { success: true, reward_points: reward, continuous_days: streak } })
+// 2.6 连续签到卡片对该账号隐藏（官方客户端内置 mock 的实验组 A 形态）：
+// 只测每日签到的用例用它把卡片那一套挡在外面。
+const hiddenCard = () => Response.json({ code: 0, msg: "SUCCESS", data: { card_visible: false, experiment_group: "A", biz_date: "2026-11-28", server_time_at: 1795881600 } })
 
 // 桌面端指纹是这次修复的全部前提：极简头同样 code=0 却不发奖励（#3681）。
 // 这个测试直接检查线上请求，任何一处头/令牌/设备号回退都会变红。
@@ -1684,6 +1752,7 @@ test("checkin: user-info carries the desktop fingerprint, the current access tok
   const auth = claimAuth("qc-fingerprint")
   globalThis.fetch = async (input, init) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("/userapi/v1/user-info")) {
       seen.push({ host: new URL(url).host, headers: new Headers(init?.headers), body: JSON.parse(String(init?.body ?? "{}")) })
       return okUserInfo()
@@ -1716,6 +1785,7 @@ test("checkin: user-info runs before task-complete and the daily credit comes fr
   const calls = []
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     calls.push(url)
     if (url.includes("/userapi/v1/user-info")) return okUserInfo()
     if (url.includes("/userapi/v1/refresh") || url.includes("/agent-refresh")) throw new Error("不该刷新")
@@ -1743,6 +1813,7 @@ test("checkin: task-list already completed → done, without calling task-comple
   const calls = []
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     calls.push(url)
     if (url.includes("/userapi/v1/user-info")) return okUserInfo()
     if (url.includes("autoclaw-task-list")) return completedTask()
@@ -1764,6 +1835,7 @@ test("checkin: user-info rejected on host[0] is retried on host[1]", async () =>
   const hosts = []
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("/userapi/v1/user-info")) {
       const host = new URL(url).host
       hosts.push(host)
@@ -1790,6 +1862,7 @@ test("checkin: a user-info network failure never blocks the daily signin and is 
   const hosts = []
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("/userapi/v1/user-info")) {
       const host = new URL(url).host
       hosts.push(host)
@@ -1813,20 +1886,21 @@ test("checkin: a user-info network failure never blocks the daily signin and is 
 })
 
 // 两个 host 都查不到任务时绝不能报 inactive：那会把当天判死（#3326）。
-test("checkin: both task-list hosts failing throws (failed), never misreports inactive", async () => {
+// 0.2.30 起这一套记 failed 而不是抛出，连续签到卡片那一套的结果才不会被盖掉。
+test("checkin: both task-list hosts failing ends failed, never misreports inactive", async () => {
   const realFetch = globalThis.fetch
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("/userapi/v1/user-info")) return okUserInfo()
     if (url.includes("autoclaw-task-list")) return new Response('{"message":"oops"}', { status: 500 })
     return Response.json({ code: 0, data: {} })
   }
   try {
     const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
-    let threw
-    try { await hooks.auth.checkin(async () => claimAuth("qc-tasklistfail")) } catch (e) { threw = e }
-    expect(threw).toBeInstanceOf(Error)
-    expect(threw.message).toContain("无响应")
+    const r = await hooks.auth.checkin(async () => claimAuth("qc-tasklistfail"))
+    expect(r.outcome).toBe("failed")
+    expect(r.message).toContain("无响应")
   } finally {
     globalThis.fetch = realFetch
   }
@@ -1841,6 +1915,7 @@ test("checkin: an expired access token is refreshed once, then the whole round i
   let refreshes = 0
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("/userapi/v1/refresh") || url.includes("/agent-refresh")) {
       refreshes++
       stage = "new"
@@ -1872,6 +1947,7 @@ test("checkin: a dead refresh token with an expired access token fails with sign
   const realFetch = globalThis.fetch
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("/userapi/v1/refresh") || url.includes("/agent-refresh")) {
       return Response.json({ code: 400002, msg: "invalid_grant: token has been revoked" })
     }
@@ -1900,6 +1976,7 @@ test("checkin: a re-sign-in during the refresh is not clobbered by the rotation 
   let reads = 0
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("/userapi/v1/refresh") || url.includes("/agent-refresh")) {
       stage = "new"
       return Response.json({ code: 0, msg: "SUCCESS", data: { access_token: claimJwt("qc-resignin-fresh"), refresh_token: "rt-qc-resignin-fresh" } })
@@ -1929,6 +2006,7 @@ test("checkin: a failed rotation write is remembered for the next renewal", asyn
   let refreshes = 0
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("/userapi/v1/refresh") || url.includes("/agent-refresh")) {
       refreshes++
       stage = "new"
@@ -1960,6 +2038,7 @@ test("checkin: task-complete already_completed → done, not failed", async () =
   const realFetch = globalThis.fetch
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("/userapi/v1/user-info")) return okUserInfo()
     if (url.includes("autoclaw-task-list")) return pendingTask()
     if (url.includes("autoclaw-task-complete")) {
@@ -1982,6 +2061,7 @@ test("checkin: a ban surfacing at task-list keeps the sign-in and propagates the
   const calls = []
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     calls.push(url)
     if (url.includes("/userapi/v1/user-info")) return okUserInfo()
     if (url.includes("autoclaw-task-list")) return new Response(BANNED, { status: 403 })
@@ -2007,6 +2087,7 @@ test("checkin: two concurrent expired-token checkins share one refresh", async (
   let refreshes = 0
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("/userapi/v1/refresh") || url.includes("/agent-refresh")) {
       refreshes++
       stage = "new"
@@ -2127,8 +2208,11 @@ const led = (entries, extra = {}) =>
   Response.json({ code: 0, msg: "SUCCESS", data: { entries, next_page_token: "", ...extra } })
 
 // 活动测试统一路由：按 pathname 分支（"wallet_scope" 会撞 includes("wallet")）。
-const campFetch = ({ total = 5000, ledger, calls = [], signin = null, complete = null } = {}) => (input, init) => {
+const campFetch = ({ total = 5000, ledger, calls = [], signin = null, complete = null, card = null } = {}) => (input, init) => {
   const url = new URL(String(input))
+  if (url.pathname.startsWith("/asset-operation/api/v1/checkin/")) {
+    return typeof card === "function" ? card(url, init) : hiddenCard()
+  }
   if (url.pathname.endsWith("/wallets")) {
     return Response.json({ code: 0, data: { total_balance: total, wallets: [] } })
   }
@@ -2307,6 +2391,7 @@ test("checkin: a logged-out account is never resurrected by the rotation write-b
   const staleFetch = globalThis.fetch
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("/userapi/v1/refresh") || url.includes("/agent-refresh")) {
       return Response.json({ code: 0, msg: "SUCCESS", data: { access_token: claimJwt("cas-logout-fresh"), refresh_token: "rt-cas-fresh" } })
     }
@@ -2319,6 +2404,7 @@ test("checkin: a logged-out account is never resurrected by the rotation write-b
     const prev = globalThis.fetch
     globalThis.fetch = async (input) => {
       const url = String(input)
+      if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
       if (url.includes("autoclaw-task-list")) return expiredTaskList()
       return prev(input)
     }
@@ -2343,6 +2429,7 @@ test("checkin: a quota-exhausted 403 at task-list keeps the sign-in and never re
   const staleFetch = globalThis.fetch
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("autoclaw-task-list")) {
       return new Response(String.raw`{"code":810000,"message":"GLM-5.3 免费额度已用完,请购买充值"}`, { status: 403 })
     }
@@ -2376,6 +2463,7 @@ test("checkin: a second 401 right after a successful renewal degrades to a retry
   const staleFetch = globalThis.fetch
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("/userapi/v1/refresh") || url.includes("/agent-refresh")) {
       stage = "new"
       return Response.json({ code: 0, msg: "SUCCESS", data: { access_token: claimJwt("reexpired-fresh"), refresh_token: "rt-reexpired-fresh" } })
@@ -2407,6 +2495,7 @@ test("checkin: a mixed host failure keeps the expired marker and refreshes, in b
     const staleFetch = globalThis.fetch
     globalThis.fetch = async (input) => {
       const url = String(input)
+      if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
       if (url.includes("autoclaw-task-list")) {
         const host = new URL(String(input)).host
         const first = host === "autoglm-api.autoglm.ai"
@@ -2440,6 +2529,7 @@ test("checkin: an empty task list on host[0] still finds the task on host[1]", a
   const staleFetch = globalThis.fetch
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("autoclaw-task-list")) {
       const host = new URL(String(input)).host
       return host === "autoglm-api.autoglm.ai"
@@ -2472,6 +2562,7 @@ test("campaign: a done checkin still reports when the login event never reached 
   const staleFetch = globalThis.fetch
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("/userapi/v1/user-info")) return Response.json({ code: 410000, msg: "用户未登录" })
     return staleFetch(input)
   }
@@ -2498,6 +2589,7 @@ test("campaign: a 401 with a zero code is not a reached login event", async () =
   const staleFetch = globalThis.fetch
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("/userapi/v1/user-info")) return Response.json({ code: 0, msg: "SUCCESS" }, { status: 401 })
     return staleFetch(input)
   }
@@ -2708,6 +2800,7 @@ test("review#2: a 403 at task-complete ends the day as failed, keeps the sign-in
   const staleFetch = globalThis.fetch
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("/refresh") || url.includes("/agent-refresh")) refreshes++
     return staleFetch(input)
   }
@@ -2818,6 +2911,7 @@ test("agent: a claimed checkin keeps its own message and appends the campaign no
   const staleFetch = globalThis.fetch
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     // user-info 完全失败：登录事件没到服务端
     if (url.includes("/userapi/v1/user-info")) throw new Error("ECONNRESET")
     return staleFetch(input)
@@ -2847,6 +2941,7 @@ test("agent: a failed checkin keeps its failure reason when the login event miss
   const staleFetch = globalThis.fetch
   globalThis.fetch = async (input) => {
     const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
     if (url.includes("/userapi/v1/user-info")) throw new Error("ECONNRESET")
     return staleFetch(input)
   }
@@ -3187,4 +3282,704 @@ test("signInHolds: taken on any host is true, refused everywhere false, otherwis
   } finally {
     globalThis.fetch = realFetch
   }
+})
+
+// plugins#1157（gcq909893267）：活动积分到期作废。原样取自其账号的两条流水：
+// 一个还剩 5000、今晚 23:59:59 到期的实例，一个已被清零的旧实例。
+const liveCredit = (expires = 1794758399) => ({
+  id: "2139248", asset_type: "point", wallet_type: "earned", wallet_id: "wlt_6872d6eff7be7a8990bd",
+  wallet_scope: "campaign", mutation_type: "credit", amount: 5000, source: "campaign", description: "每周限时激励",
+  metadata: {
+    activity_id: "autoclaw_user_active_reward_202609", description: "每周限时激励", event_time: "1794154294",
+    event_type: "autoclaw_user_active", grant_date: "2026-11-09", period_id: "514", public_wallet_type: "reward",
+    reward_config_hash: "6504aa7a2d35e007", reward_points: "5000", reward_rule: "flat", reward_source: "flat",
+    reward_strategy: "flat", wallet_id: "wlt_6872d6eff7be7a8990bd", wallet_instance_balance_after: "5000",
+    wallet_instance_balance_before: "0", wallet_instance_balance_delta: "5000", wallet_scope: "campaign",
+  },
+  occurred_at: "2026-11-09T00:11:34.129+08:00", wallet_expires_at: expires,
+})
+const sweptExpire = {
+  id: "2138987", wallet_id: "wlt_6bfa1bb0696371cc4553", wallet_scope: "campaign", mutation_type: "expire",
+  amount: -5000, source: "manual", description: "活动积分到期失效",
+  metadata: {
+    expiration_reason: "expired_sweep", expiration_trigger: "wallet-expiry-balance-zeroing", expired_amount: "5000",
+    expired_original_at: "1794153599", wallet_id: "wlt_6bfa1bb0696371cc4553", wallet_instance_balance_after: "0",
+    wallet_instance_balance_before: "5000", wallet_instance_balance_delta: "-5000", wallet_scope: "campaign",
+    writeoff_amount: "5000",
+  },
+  occurred_at: "2026-11-09T00:00:00.077+08:00", wallet_expires_at: 1794153599,
+}
+
+test("campaign: a live instance's wallet_expires_at is when its credits lapse", () => {
+  const noon = Date.parse("2026-11-15T12:00:00+08:00")
+  const b = _internal.campaignBreakdown([liveCredit(), sweptExpire], noon)
+  expect(b.remaining).toBe(5000)
+  expect(b.lapseAt).toBe(1794758399 * 1000)
+  expect(b.lapsing).toBe(5000)
+  // 一个更早到期但已花完的实例不算；同一秒到期的两个实例相加
+  const spent = { ...liveCredit(1794700000), wallet_id: "w-spent" }
+  const spentDebit = { wallet_id: "w-spent", wallet_scope: "campaign", mutation_type: "debit", amount: -5000 }
+  const twin = { ...liveCredit(), wallet_id: "w-twin", amount: 300 }
+  const c = _internal.campaignBreakdown([liveCredit(), spent, spentDebit, twin], Date.parse("2026-11-14T00:00:00+08:00"))
+  expect(c.lapseAt).toBe(1794758399 * 1000)
+  expect(c.lapsing).toBe(5300)
+  // 过了到期时间（清扫还没到）就不再报
+  expect(_internal.campaignBreakdown([liveCredit()], Date.parse("2026-11-16T00:00:01+08:00")).lapseAt).toBe(0)
+  // 没有 wallet_expires_at 的旧流水：不知道就不报，绝不猜
+  const bare = liveCredit()
+  delete bare.wallet_expires_at
+  expect(_internal.campaignBreakdown([bare], noon)).toMatchObject({ remaining: 5000, lapseAt: 0, lapsing: 0 })
+})
+
+test("campaign: the balance window says how much lapses and when, with no second pool", async () => {
+  const realFetch = globalThis.fetch
+  const dir = mkdtempSync(join(tmpdir(), "autoclaw-lapse-"))
+  _internal.setUsageStatePath(join(dir, ".usage-state.json"))
+  const tonight = Math.floor(Date.now() / 1000) + 3600
+  globalThis.fetch = campFetch({ total: 6400, ledger: [liveCredit(tonight), sweptExpire] })
+  try {
+    const hooks = await campHooks()
+    const u = await hooks.auth.usage(async () => campAuth("lapse"))
+    const bal = u.windows.find((w) => w.name === "积分余额")
+    expect(bal).toEqual({ name: "积分余额", balance: 6400, unit: "积分", runsOutAt: new Date(tonight * 1000).toISOString(), runsOut: 5000 })
+    expect(u.windows.filter((w) => w.balance !== undefined)).toHaveLength(1)
+    // 丢的不会多于账户总余额
+    _internal.clearCampaignLedger()
+    globalThis.fetch = campFetch({ total: 1200, ledger: [liveCredit(tonight)] })
+    const low = await hooks.auth.usage(async () => campAuth("lapse-low"))
+    expect(low.windows.find((w) => w.name === "积分余额").runsOut).toBe(1200)
+  } finally {
+    campCleanup(realFetch, dir)
+  }
+})
+
+// The model list comes from the managed gateway, as the official client
+// (AutoClaw 2.5.3, XAn.load/TLu) reads it. The fixture's shape is the one that
+// client's parser accepts; no live catalog body was captured (no account).
+const givenRows = (providerId) => Object.fromEntries(Object.entries(_internal.autoclawModels(providerId)).map(([id, m]) => [id, {
+  ...m, id, providerID: providerId, api: { id: m.id, url: "https://example.invalid", npm: "@ai-sdk/openai-compatible" },
+  status: "active", headers: {}, options: {},
+  capabilities: { temperature: true, reasoning: true, attachment: !!m.attachment, toolcall: true, input: { text: true, image: !!m.attachment }, output: { text: true } },
+}]))
+
+test("models() reads the gateway's catalog and keeps what the official client would show", async () => {
+  const realFetch = globalThis.fetch
+  const seen = []
+  globalThis.fetch = async (input, init) => {
+    seen.push({ url: String(input), headers: new Headers(init?.headers), method: init?.method })
+    return new Response(JSON.stringify({
+      models: [
+        "zai_auto",
+        { id: "zaicoding_glm-5.3", name: "GLM-5.3", reasoning: true, input: ["text"], contextWindow: 1048576, maxTokens: 307200 },
+        { id: "zai_glm-next", name: "GLM Next", api: "openai-completions", reasoning: true, input: ["text", "image"], contextWindow: 1048576, maxTokens: 131072, reasoningLevels: ["off", "low", "high"] },
+        { id: "zai_old-only", name: "Old", metadata: { gates: [{ effect: "hidden", when: { all: [{ dimension: "clientVersion", lt: "9.0.0" }] } }] } },
+        { id: "zai_members", name: "Members", metadata: { gates: [{ effect: "disabled", dimension: "entitlement", requires: "member" }] } },
+        { id: "zai_claude-wire", name: "Anthropic wire", api: "anthropic-messages" },
+        "zai_auto",
+      ],
+    }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  try {
+    const hooks = await AutoclawCnAuthPlugin({ client: { auth: { set: async () => {} } } })
+    const given = givenRows("autoclaw-cn")
+    const rows = await hooks.provider.models({ models: given }, { auth: { type: "oauth", access: "Bearer tok-cn", refresh: "r" } })
+    expect(seen.length).toBe(1)
+    expect(seen[0].url).toBe("https://autoglm-acceleration-api.zhipuai.cn/autoclaw-proxy/proxy/autoclaw-model-config")
+    expect(seen[0].method).toBe("GET")
+    expect(seen[0].headers.get("authorization")).toBe("Bearer tok-cn")
+    expect(seen[0].headers.get("x-channel")).toBe("AutoClaw26")
+    expect(seen[0].headers.get("x-version")).toBe("2.1.0")
+    expect(seen[0].headers.get("x-auth-sign")).toMatch(/^[0-9a-f]{32}$/)
+    expect(Object.keys(rows)).toEqual(["zai_auto", "zaicoding_glm-5.3", "zai_glm-next", "zai_members"])
+    // a bare id keeps the static row's facts
+    expect(rows.zai_auto.limit).toEqual(given.zai_auto.limit)
+    expect(rows.zai_auto.attachment).toBe(true)
+    // a new model is built on a given row: same api url and npm, its own id
+    expect(rows["zai_glm-next"].api).toEqual({ id: "zai_glm-next", url: "https://example.invalid", npm: "@ai-sdk/openai-compatible" })
+    expect(rows["zai_glm-next"].name).toBe("GLM Next")
+    expect(rows["zai_glm-next"].limit).toEqual({ context: 1048576, output: 131072 })
+    expect(rows["zai_glm-next"].capabilities.input.image).toBe(true)
+    expect(Object.keys(rows["zai_glm-next"].variants)).toEqual(["low", "high"])
+    expect(rows["zaicoding_glm-5.3"].capabilities.attachment).toBe(false)
+  } finally { globalThis.fetch = realFetch }
+})
+
+test("models() asks the overseas gateway for the overseas provider", async () => {
+  const realFetch = globalThis.fetch
+  let url, headers
+  globalThis.fetch = async (input, init) => {
+    url = String(input); headers = new Headers(init?.headers)
+    return new Response(JSON.stringify({ models: ["zai_auto", "zai_glm-5.3-flash"] }), { status: 200 })
+  }
+  try {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } })
+    const rows = await hooks.provider.models({ models: givenRows("autoclaw") }, { auth: { type: "oauth", access: "tok-os" } })
+    expect(url).toBe("https://autoglm-api.autoglm.ai/autoclaw-proxy/proxy/autoclaw-model-config")
+    expect(headers.get("x-channel")).toBe("official")
+    expect(headers.get("x-lang")).toBe("en")
+    expect(headers.get("authorization")).toBe("Bearer tok-os")
+    expect(Object.keys(rows)).toEqual(["zai_auto", "zai_glm-5.3-flash"])
+  } finally { globalThis.fetch = realFetch }
+})
+
+test("models() keeps the static table when the catalog can't be read", async () => {
+  const realFetch = globalThis.fetch
+  const answers = [
+    () => new Response(JSON.stringify({ code: 401001, message: "Invalid token" }), { status: 401 }),
+    () => new Response("<html>", { status: 200 }),
+    () => new Response(JSON.stringify({ code: 0, data: { models: ["zai_auto"] } }), { status: 200 }),
+    () => new Response(JSON.stringify({ models: [] }), { status: 200 }),
+    () => new Response(JSON.stringify({ models: ["zai_auto", { id: "x", api: "gemini" }] }), { status: 200 }),
+    () => new Response(JSON.stringify({ models: Array.from({ length: 129 }, (_, i) => `m${i}`) }), { status: 200 }),
+    () => { throw new TypeError("fetch failed") },
+  ]
+  let calls = 0
+  try {
+    for (const answer of answers) {
+      globalThis.fetch = async () => { calls++; return answer() }
+      const hooks = await AutoclawCnAuthPlugin({ client: { auth: { set: async () => {} } } })
+      const given = givenRows("autoclaw-cn")
+      expect(await hooks.provider.models({ models: given }, { auth: { type: "oauth", access: "t" } })).toBe(given)
+    }
+    expect(calls).toBe(answers.length)
+    // no sign-in: no request at all
+    globalThis.fetch = async () => { calls++; return new Response("{}") }
+    const hooks = await AutoclawCnAuthPlugin({ client: { auth: { set: async () => {} } } })
+    const given = givenRows("autoclaw-cn")
+    expect(await hooks.provider.models({ models: given }, {})).toBe(given)
+    expect(await hooks.provider.models({ models: given })).toBe(given)
+    expect(calls).toBe(answers.length)
+  } finally { globalThis.fetch = realFetch }
+})
+
+test("catalog gates are judged like the official client's", () => {
+  const ctx = { version: "2.1.0", channel: "domestic" }
+  const { gatedOut } = _internal
+  expect(gatedOut(undefined, ctx)).toBe(false)
+  expect(gatedOut([{ effect: "hidden", when: { all: [{ dimension: "clientVersion", lt: "2.2.0" }] } }], ctx)).toBe(true)
+  expect(gatedOut([{ effect: "hidden", when: { all: [{ dimension: "clientVersion", lt: "2.1.0" }] } }], ctx)).toBe(false)
+  expect(gatedOut([{ effect: "hidden", dimension: "clientVersion", gte: "2.0.0" }], ctx)).toBe(true)
+  expect(gatedOut([{ effect: "hidden", dimension: "channel", in: ["overseas"] }], ctx)).toBe(false)
+  expect(gatedOut([{ effect: "disabled", dimension: "channel", notIn: ["overseas"] }], ctx)).toBe(true)
+  expect(gatedOut([{ effect: "hidden", dimension: "entitlement", missing: "codingPlan" }], ctx)).toBe(false)
+  expect(gatedOut([{ effect: "hidden", dimension: "somethingNew" }], ctx)).toBe(true)
+  expect(gatedOut([{ effect: "other", dimension: "somethingNew" }], ctx)).toBe(false)
+})
+
+// ---------------------------------------------------------------------------
+// 按模型的免费额度（plugins#817 的同款问题：一个模型用尽不该连坐整个账号）
+// ---------------------------------------------------------------------------
+
+const quotaState = () => {
+  const dir = mkdtempSync(join(tmpdir(), "autoclaw-quota-"))
+  _internal.setUsageStatePath(join(dir, ".usage-state.json"))
+  _internal.clearModelQuota()
+  return dir
+}
+
+const catalogModel = (id, name, extra = {}) => ({ id, name, ...extra })
+
+// 真正走接线：loader.fetch 收到 403 → 记账 → usage() 出这一行；
+// 同一模型 200 → 行消失；另一个账号不受影响。
+// 把 index.mjs 里 quotaRefusal 的记账或三处 modelQuotaNote(..., "ok") 去掉，这条会红。
+test("quota: a real 403 is booked to the model that was asked, shows on the card, and its 200 clears it", async () => {
+  const realFetch = globalThis.fetch
+  const dir = quotaState()
+  // 上游拒绝文案点的是 GLM-5.3，但被请求、被拒的是 Flash：Flash 的官方模板
+  // 写的就是这句。照文案记账会把从没被问过的 GLM-5.3 一起挡掉（复查第 1 点）。
+  const SPENT_FLASH = { code: 810000, message: "GLM5.3 免费额度已用完，推荐切换至 Auto 模型" }
+  let answer = () => Response.json(SPENT_FLASH, { status: 403 })
+  globalThis.fetch = async (input, init) => {
+    const u = String(input)
+    if (u.includes("autoclaw-model-config")) return Response.json({ models: [
+      catalogModel("zai_glm-5.3-flash", "GLM-5.3-Flash", { input: ["text"], reasoning: true }),
+      catalogModel("zaicoding_glm-5.3", "GLM-5.3", { input: ["text"], reasoning: true }),
+    ] })
+    if (u.includes("wallets")) return Response.json({ code: 0, data: { total_balance: 1000, wallets: [] } })
+    if (init?.body) {
+      expect(JSON.parse(String(init.body)).model).toBeTruthy()
+      return answer()
+    }
+    return Response.json({ code: 0, data: null })
+  }
+  try {
+    const hooks = await AutoclawCnAuthPlugin({ client: { auth: { set: async () => {} } } })
+    const a = { type: "oauth", access: "a1", uid: "u-a" }
+    const loader = await hooks.auth.loader(async () => a)
+    // 宿主会先读官方目录；usage() 从落盘的目录事实里取显示名
+    await _internal.catalogModels("autoclaw-cn", "a1", {}, undefined)
+    const chat = (model) => loader.fetch("x", {
+      method: "POST",
+      body: JSON.stringify({ model, messages: [{ role: "user", content: "hi" }] }),
+    })
+
+    const spent = await chat("zai_glm-5.3-flash")
+    expect(spent.status).toBe(429)
+
+    const rows = async (auth) => (await hooks.auth.usage(async () => auth)).windows.filter((w) => Array.isArray(w.models))
+    const marked = await rows(a)
+    expect(marked.map((w) => w.models[0])).toEqual(["zai_glm-5.3-flash"])
+    expect(marked[0].used).toBe(100)
+    expect(marked[0].name).toBe("GLM-5.3-Flash")
+    // 文案里点到的 GLM-5.3 没有被问过，不能跟着被挡
+    expect(marked.find((w) => w.models[0] === "zaicoding_glm-5.3")).toBeUndefined()
+
+    // 同一模型成功一次 → 行立刻消失
+    answer = () => Response.json({ ok: true })
+    expect((await chat("zai_glm-5.3-flash")).status).toBe(200)
+    expect(await rows(a)).toEqual([])
+
+    // 另一个账号（同 provider，不同 uid）共用一本账才是 bug
+    expect(await rows({ type: "oauth", access: "b1", uid: "u-b" })).toEqual([])
+  } finally {
+    globalThis.fetch = realFetch
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("quota: only a stated reset period is read from the catalog, never the notice itself", () => {
+  const { catalogQuotaFacts } = _internal
+  // forbiddenNotice 是静态模板（Flash 没有它照样能用），不能当成「已用尽」
+  const autoFast = catalogModel("zai_auto-fast", "Auto-Fast", {
+    metadata: { forbiddenNotice: { desc: "Auto-Fast 模型免费额度已用完，24 小时后会进行重置" } },
+  })
+  expect(catalogQuotaFacts(autoFast).resetHours).toBe(24)
+  expect(catalogQuotaFacts(catalogModel("zai_glm-5.3-flash", "GLM-5.3-Flash", {
+    metadata: { forbiddenNotice: { desc: "GLM5.3 免费额度已用完，推荐切换至 Auto 模型" } },
+  })).resetHours).toBeUndefined()
+  expect(catalogQuotaFacts(undefined)).toEqual({})
+})
+
+test("quota: a spent model blocks itself only, and its row is the only one on the card", () => {
+  quotaState()
+  const { modelQuotaNote, modelQuotaWindows, signinAccountKey } = _internal
+  const auth = { type: "oauth", access: "a", refresh: "r", uid: "u1" }
+  const key = signinAccountKey("autoclaw-cn", auth)
+  modelQuotaNote(key, "zai_glm-x-preview", "exhausted", "GLM-5.4 免费额度已用完,开通连续包月会员继续使用", "upstream", undefined, "autoclaw-cn")
+
+  const windows = modelQuotaWindows("autoclaw-cn", auth, Date.now(), ["zai_glm-x-preview", "zaicoding_glm-5.3", "zai_glm-5.3-flash"])
+  expect(windows.length).toBe(1)
+  expect(windows[0].models).toEqual(["zai_glm-x-preview"])
+  expect(windows[0].used).toBe(100)
+  expect(windows[0].aside).toBeFalsy()
+  expect(Date.parse(windows[0].resetsAt)).toBeGreaterThan(Date.now())
+  expect(windows[0].display).toContain("上游未给重置时刻")
+  // 正常模型不加行（没有分母就不画进度条）
+  expect(windows.find((w) => w.models[0] === "zai_glm-5.3-flash")).toBeUndefined()
+})
+
+test("quota: a success clears the mark, and two accounts keep separate ledgers", () => {
+  quotaState()
+  const { modelQuotaNote, modelQuotaWindows, signinAccountKey } = _internal
+  const a = { type: "oauth", access: "a", refresh: "r-a", uid: "u-a" }
+  const b = { type: "oauth", access: "b", refresh: "r-b", uid: "u-b" }
+  const ka = signinAccountKey("autoclaw-cn", a)
+  modelQuotaNote(ka, "zaicoding_glm-5.3", "exhausted", "GLM-5.3 免费额度已用完", "upstream", undefined, "autoclaw-cn")
+  expect(modelQuotaWindows("autoclaw-cn", a, Date.now(), ["zaicoding_glm-5.3"]).length).toBe(1)
+  expect(modelQuotaWindows("autoclaw-cn", b, Date.now(), ["zaicoding_glm-5.3"]).length).toBe(0)
+
+  // 同一模型后来成功 → 立刻放行
+  modelQuotaNote(ka, "zaicoding_glm-5.3", "ok")
+  expect(modelQuotaWindows("autoclaw-cn", a, Date.now(), ["zaicoding_glm-5.3"]).length).toBe(0)
+})
+
+test("quota: the re-check starts at 15 minutes, backs off to 6 hours, and never holds forever", () => {
+  quotaState()
+  const { modelQuotaNote, modelQuotaWindows, modelQuotaHoldMs, modelQuotaHoldUntil, modelQuotaRead, signinAccountKey } = _internal
+  const auth = { type: "oauth", access: "a", refresh: "r", uid: "u2" }
+  const key = signinAccountKey("autoclaw-cn", auth)
+  const said = "GLM-5.4 free quota used up."
+  // 连续被拒：15m, 30m, 1h, 2h, 4h, 6h, 6h（封顶）。先短后长：刚开会员最多等 15 分钟，
+  // 反复撞同一句时也不会变成每分钟一问。
+  const spans = []
+  for (let i = 0; i < 7; i++) {
+    modelQuotaNote(key, "zai_glm-x-preview", "exhausted", said, "upstream", undefined, "autoclaw-cn")
+    spans.push(modelQuotaHoldMs(modelQuotaRead(key, "zai_glm-x-preview")))
+  }
+  expect(spans).toEqual([15, 30, 60, 120, 240, 360, 360].map((m) => m * 60 * 1000))
+
+  // 一次成功即清零，下一轮又从 15 分钟起
+  modelQuotaNote(key, "zai_glm-x-preview", "ok")
+  modelQuotaNote(key, "zai_glm-x-preview", "exhausted", said, "upstream", undefined, "autoclaw-cn")
+  const row = modelQuotaRead(key, "zai_glm-x-preview")
+  const until = Date.parse(row.exhaustedAt) + 15 * 60 * 1000
+  expect(modelQuotaWindows("autoclaw-cn", auth, until - 1, ["zai_glm-x-preview"]).length).toBe(1)
+  expect(modelQuotaWindows("autoclaw-cn", auth, until + 1, ["zai_glm-x-preview"]).length).toBe(0)
+
+  // 官方明说 24h 的按官方时刻，不参与退避
+  modelQuotaNote(key, "zai_auto-fast", "exhausted", "Auto-Fast 免费额度已用完，24 小时后会进行重置", "upstream", undefined, "autoclaw-cn")
+  const fast = modelQuotaRead(key, "zai_auto-fast")
+  expect(modelQuotaHoldUntil(fast)).toBe(Date.parse(fast.resetAt))
+})
+
+// The gateway's catalog carries one number per model: creditCostFactor, what a
+// request costs in points. magpie's `rate` is that multiplier; without it the
+// card and `routing=cheap` saw every AutoClaw model as equally priced.
+test("catalog: the official per-model credit factor becomes the row's rate", async () => {
+  const realFetch = globalThis.fetch
+  let body = {
+    models: [
+      { id: "zai_glm-x-preview", name: "GLM-5.4", creditCostFactor: 2.25, input: ["text"], reasoning: true },
+      { id: "zai_glm-5.3-flash", name: "GLM-5.3-Flash", creditCostFactor: 0.5, input: ["text"] },
+      { id: "zai_auto", name: "Auto", creditCostFactor: 0.4, input: ["text"] },
+    ],
+  }
+  globalThis.fetch = async () => Response.json(body)
+  try {
+    const rows = await _internal.catalogModels("autoclaw-cn", "t0ken", {}, undefined)
+    expect(rows["zai_glm-x-preview"].rate).toBe(2.25)
+    expect(rows["zai_glm-5.3-flash"].rate).toBe(0.5)
+    expect(rows["zai_auto"].rate).toBe(0.4)
+
+    // A missing, zero or non-numeric factor adds no rate at all: filling in 0
+    // would claim the model is free.
+    body = {
+      models: [
+        { id: "zai_glm-x-preview", name: "GLM-5.4", input: ["text"] },
+        { id: "zai_glm-5.3-flash", name: "GLM-5.3-Flash", creditCostFactor: 0, input: ["text"] },
+        { id: "zai_auto", name: "Auto", creditCostFactor: "n/a", input: ["text"] },
+      ],
+    }
+    const bare = await _internal.catalogModels("autoclaw-cn", "t0ken", {}, undefined)
+    expect("rate" in bare["zai_glm-x-preview"]).toBe(false)
+    expect("rate" in bare["zai_glm-5.3-flash"]).toBe(false)
+    expect("rate" in bare["zai_auto"]).toBe(false)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+// The overseas path asks two hosts, and each of them has its own "a success
+// clears the mark" call. A test that only covers the first host would miss the
+// second, so this walks both: 403 on the first host (the second is not asked),
+// a 200 from the first host, then 403 again with the first host refusing the
+// token and the second host answering 200.
+test("quota: a success on either overseas host clears the mark", async () => {
+  const realFetch = globalThis.fetch
+  const dir = quotaState()
+  const SPENT = { code: 810000, message: "GLM-5.4 free quota used up." }
+  const GLOBAL = "https://autoglm-api.autoglm.ai"
+  let host1 = () => Response.json(SPENT, { status: 403 })
+  const host2 = () => Response.json({ ok: true })
+  const asked = []
+  globalThis.fetch = async (input) => {
+    const u = String(input)
+    if (u.includes("wallets")) return Response.json({ code: 0, data: { total_balance: 1000, wallets: [] } })
+    if (u.includes("autoclaw-model-config")) return Response.json({ models: [
+      catalogModel("zai_glm-x-preview", "GLM-5.4", { input: ["text"], reasoning: true }),
+    ] })
+    if (u.startsWith(GLOBAL)) {
+      asked.push("global")
+      return host1()
+    }
+    asked.push("cn")
+    return host2()
+  }
+  try {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } })
+    const a = { type: "oauth", access: "a1", uid: "u-overseas" }
+    const loader = await hooks.auth.loader(async () => a)
+    const key = _internal.signinAccountKey("autoclaw", a)
+    const marked = () => Boolean(_internal.modelQuotaRead(key, "zai_glm-x-preview")?.exhaustedAt)
+    const chat = () => loader.fetch("x", {
+      method: "POST",
+      body: JSON.stringify({ model: "zai_glm-x-preview", messages: [{ role: "user", content: "hi" }] }),
+    })
+
+    // 403 on the first host: booked, and the second host is not asked
+    expect((await chat()).status).toBe(429)
+    expect(marked()).toBe(true)
+    expect(asked).toEqual(["global"])
+
+    // a 200 from the first host clears it
+    host1 = () => Response.json({ ok: true })
+    expect((await chat()).status).toBe(200)
+    expect(marked()).toBe(false)
+
+    // 403 again, then the first host refuses the token and the second answers
+    host1 = () => Response.json(SPENT, { status: 403 })
+    expect((await chat()).status).toBe(429)
+    expect(marked()).toBe(true)
+    asked.length = 0
+    host1 = () => Response.json({ code: 401, message: "token invalid" }, { status: 401 })
+    expect((await chat()).status).toBe(200)
+    expect(asked).toEqual(["global", "cn"])
+    expect(marked()).toBe(false)
+  } finally {
+    globalThis.fetch = realFetch
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// ── 0.2.30: 连续签到卡片（AutoClaw 2.6 的第二套签到，泠夜Soul 11-28 #feedback）──
+// 账上两条流水：「每日签到 +400」（task-complete 的 daily_signin）和「每日签到奖励
+// +300」（2.6 客户端签到卡片：连签 1/7、7×300、有效期 7 天）。卡片的请求与回包
+// 形态读自官方 2.6.0/2.6.1 的 dist/main.cjs（TIt.readToday/claim、CIt、_fn 与其内置
+// 开发 mock S6r）；410000 是两个 host 匿名访问卡片/领取的原样回包（2026-11-28）。
+// 没有真实账号的卡片/领取回包，所以除 410000 外都按官方解析器与 mock 的字段构造。
+const CARD_UNAUTH = '{"code":410000,"msg":"用户未登录，请重新登录","time":1795882115211,"trace":"33aa78b0-c729-454f-96b5-e64392aee5a6"}'
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+const cardStreakOf = (checkedToday, days = 0) => ({
+  week_key: "", week_start_at: 1795449600, week_end_at: 1796054399,
+  today_checked_in: checkedToday, current_streak_days: days, max_streak_days: days,
+  projected_current_streak_days: checkedToday ? days : days + 1, projected_max_streak_days: checkedToday ? days : days + 1,
+  tiers: [],
+  days: Array.from({ length: 7 }, (_, i) => ({ biz_date: `2026-11-${String(23 + i).padStart(2, "0")}`, amount: 300, bonus_amount: 0, status: i < 5 ? "missed" : i === 5 ? (checkedToday ? "checked" : "today") : "upcoming" })),
+})
+const dailyItem = (replayed = false) => ({ reward_source: "daily", reward_ref: "2026-11-28", title: "每日签到", status: "granted", amount: 300, expires_at: 1796486400, replayed })
+const visibleCard = ({ claimed = false } = {}) => ({
+  code: 0, msg: "SUCCESS",
+  data: {
+    card_visible: true, biz_date: "2026-11-28", server_time_at: 1795881600, day_end_at: 1795967999,
+    claim_status: claimed ? "claimed" : "unclaimed",
+    total_claimable_amount: claimed ? 0 : 300, claimed_amount: claimed ? 300 : 0,
+    identity: { stage: "new", payment: "free" },
+    vip_benefit: { text_type: "upgrade", text: "升级后每日签到可领 600 积分", jump_url: "" },
+    daily: { title: "每日签到", amount: 300, validity_seconds: 604800, expires_at: 0, streak: cardStreakOf(claimed, claimed ? 1 : 0) },
+    events: [], claimed_items: claimed ? [dailyItem(false)] : [],
+    cta: { claim_text: "立即领取", claimed_text: "已领取", popup_confirm_text: "确 定" },
+  },
+})
+const claimReply = ({ result = "success", replayed = false, items = [dailyItem(replayed)] } = {}) => {
+  const granted = items.filter((x) => x.status === "granted")
+  return {
+    code: 0, msg: "SUCCESS",
+    data: {
+      result, claim_status: granted.length ? "claimed" : "unclaimed", biz_date: "2026-11-28",
+      claimed_amount: granted.reduce((a, x) => a + x.amount, 0), retryable: granted.length !== items.length,
+      items,
+      popup_reward_groups: granted.length ? [{ group: "daily", title: "每日签到", amount: granted.reduce((a, x) => a + x.amount, 0) }] : [],
+      streak: cardStreakOf(true, 1),
+    },
+  }
+}
+
+/** 一个按路径回答的上游：task 那一套由 task/complete 决定，卡片那一套由 card/claim 决定。 */
+function cardUpstream({ task = () => pendingTask(), complete = () => signedTask(400, 1), card = () => Response.json(visibleCard()), claim = () => Response.json(claimReply()) } = {}) {
+  const seen = []
+  const fetch = async (input, init) => {
+    const url = new URL(String(input))
+    const headers = new Headers(init?.headers)
+    seen.push({ host: url.host, path: url.pathname, method: init?.method ?? "GET", headers, body: init?.body ? JSON.parse(String(init.body)) : null })
+    if (url.pathname === "/userapi/v1/user-info") return okUserInfo()
+    if (url.pathname.endsWith("/autoclaw-task-list")) return task(url)
+    if (url.pathname.endsWith("/autoclaw-task-complete")) return complete(url)
+    if (url.pathname === "/asset-operation/api/v1/checkin/card") return card(url)
+    if (url.pathname === "/asset-operation/api/v1/checkin/claim") return claim(url)
+    if (url.pathname.includes("refresh")) throw new Error("不该刷新")
+    return Response.json({ code: 0, data: {} })
+  }
+  return { fetch, seen, claims: () => seen.filter((s) => s.path.endsWith("/checkin/claim")), cards: () => seen.filter((s) => s.path.endsWith("/checkin/card")) }
+}
+
+async function withUpstream(up, fn) {
+  const realFetch = globalThis.fetch
+  globalThis.fetch = up.fetch
+  try { return await fn() } finally { globalThis.fetch = realFetch }
+}
+
+test("0.2.30: checkin claims both the daily task (+400) and the streak card (+300), credit is the day's total", async () => {
+  const up = cardUpstream()
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("card-both"))
+  })
+  expect(r.outcome).toBe("claimed")
+  expect(r.credit).toBe(700)
+  expect(r.streak).toBe(1)
+  expect(r.message).toContain("已签到 +400")
+  expect(r.message).toContain("连续签到 +300")
+  expect(up.claims().length).toBe(1)
+  expect(up.seen.some((s) => s.path.endsWith("/autoclaw-task-complete"))).toBe(true)
+})
+
+test("0.2.30: the card and claim go to identity_gateway with the 2.6 client's headers and a uuid client_request_id", async () => {
+  for (const [Plugin, host, version] of [
+    [AutoclawAuthPlugin, "autoglm-api.autoglm.ai", "2.6.1"],
+    [AutoclawCnAuthPlugin, "autoglm-acceleration-api.zhipuai.cn", "2.6.0"],
+  ]) {
+    const up = cardUpstream()
+    const auth = claimAuth(`card-headers-${version}`)
+    await withUpstream(up, async () => {
+      const hooks = await Plugin({ client: { auth: { set: async () => {} } } }, {})
+      return hooks.auth.checkin(async () => auth)
+    })
+    const [card] = up.cards()
+    const [claim] = up.claims()
+    expect(card.host).toBe(host)
+    expect(card.method).toBe("GET")
+    expect(claim.host).toBe(host)
+    expect(claim.method).toBe("POST")
+    expect(Object.keys(claim.body)).toEqual(["client_request_id"])
+    expect(claim.body.client_request_id).toMatch(UUID_RE)
+    for (const s of [card, claim]) {
+      expect(s.headers.get("Authorization")).toBe(`Bearer ${auth.access}`)
+      expect(s.headers.get("X-Request-ID")).toMatch(UUID_RE)
+      expect(s.headers.get("X-Version")).toBe(version)
+      expect(s.headers.get("X-Channel")).toBe("official")
+      expect(s.headers.get("X-Product")).toBe("autoclaw")
+      expect(s.headers.get("X-Auth-Appid")).toBe("100003")
+      expect(s.headers.get("User-Agent")).toContain(`zwork/${version} Chrome/152.0.7977.130 Electron/44.7.0`)
+    }
+    expect(card.headers.get("X-Request-ID")).not.toBe(claim.headers.get("X-Request-ID"))
+  }
+})
+
+test("0.2.30: a card already claimed today is done without a second claim, and its credit still counts", async () => {
+  const up = cardUpstream({ task: () => completedTask(400), card: () => Response.json(visibleCard({ claimed: true })) })
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("card-done"))
+  })
+  expect(r.outcome).toBe("done")
+  expect(r.credit).toBe(700)
+  expect(up.claims().length).toBe(0)
+})
+
+test("0.2.30: the daily task done earlier still lets the card claim today's +300", async () => {
+  const up = cardUpstream({ task: () => completedTask(400) })
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("card-task-done"))
+  })
+  expect(r.outcome).toBe("claimed")
+  expect(r.credit).toBe(700)
+  expect(r.message).toContain("连续签到 +300")
+  expect(up.claims().length).toBe(1)
+})
+
+test("0.2.30: a claim the server already granted (650304, or every item replayed) is done", async () => {
+  for (const [tag, claim] of [
+    ["code", () => Response.json({ code: 650304, msg: "今日已领取" })],
+    ["replayed", () => Response.json(claimReply({ replayed: true }))],
+  ]) {
+    // 卡片读的时候还没领，领取时别处已经领了：之后再读卡片就是已领。
+    let claimedElsewhere = false
+    const up = cardUpstream({
+      task: () => completedTask(400),
+      card: () => Response.json(visibleCard({ claimed: claimedElsewhere })),
+      claim: () => { claimedElsewhere = true; return claim() },
+    })
+    const r = await withUpstream(up, async () => {
+      const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+      return hooks.auth.checkin(async () => claimAuth(`card-replay-${tag}`))
+    })
+    expect(r.outcome).toBe("done")
+    expect(r.credit).toBe(700)
+    expect(r.streak).toBe(1)
+    expect(r.message).toBeUndefined()
+    expect(up.claims().length).toBe(1)
+  }
+})
+
+test("0.2.30: the task side failing never hides the card's claim, and the day is retried", async () => {
+  const up = cardUpstream({ task: () => new Response('{"message":"oops"}', { status: 500 }) })
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("card-task-down"))
+  })
+  expect(r.outcome).toBe("failed")
+  expect(r.credit).toBe(300)
+  expect(r.message).toContain("无响应")
+  expect(r.message).toContain("连续签到 +300")
+  expect(up.claims().length).toBe(1)
+})
+
+test("0.2.30: the card refusing the token (the real 410000 bytes) fails the day but keeps the task's +400", async () => {
+  const up = cardUpstream({ card: () => new Response(CARD_UNAUTH, { headers: { "content-type": "application/json" } }) })
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("card-410000"))
+  })
+  expect(r.outcome).toBe("failed")
+  expect(r.message).toContain("已签到 +400")
+  expect(r.message).toContain("用户未登录，请重新登录")
+  expect(r.message).toContain("410000")
+  expect(up.claims().length).toBe(0)
+})
+
+test("0.2.30: a claim that grants only part of the day is failed, so magpie comes back for the rest", async () => {
+  const items = [dailyItem(false), { reward_source: "event", reward_ref: "newbie_7d", title: "新人7天奖励", status: "failed", amount: 0, expires_at: 0, replayed: false }]
+  const up = cardUpstream({ task: () => completedTask(400), claim: () => Response.json(claimReply({ result: "partial_success", items })) })
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("card-partial"))
+  })
+  expect(r.outcome).toBe("failed")
+  expect(r.message).toContain("部分到账 +300")
+})
+
+test("0.2.30: a card hidden from the account (experiment group A) is read and never claimed", async () => {
+  const up = cardUpstream({ card: () => hiddenCard() })
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("card-hidden"))
+  })
+  expect(r.outcome).toBe("claimed")
+  expect(r.credit).toBe(400)
+  expect(up.cards().length).toBe(1)
+  expect(up.claims().length).toBe(0)
+})
+
+test("0.2.30: a claim refused as not eligible (650301) leaves the task's result standing", async () => {
+  const up = cardUpstream({ task: () => completedTask(400), claim: () => Response.json({ code: 650301, msg: "不满足领取条件" }) })
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("card-ineligible"))
+  })
+  expect(r.outcome).toBe("done")
+  expect(r.credit).toBe(400)
+  expect(up.claims().length).toBe(1)
+})
+
+test("0.2.30: a CN card whose acceleration host is down is read and claimed on autoglm-api.zhipuai.cn", async () => {
+  const up = cardUpstream({
+    card: (url) => url.host === "autoglm-acceleration-api.zhipuai.cn" ? new Response("bad gateway", { status: 502 }) : Response.json(visibleCard()),
+    claim: (url) => url.host === "autoglm-acceleration-api.zhipuai.cn" ? new Response("bad gateway", { status: 502 }) : Response.json(claimReply()),
+  })
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawCnAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("card-cn-fallback"))
+  })
+  expect(r.outcome).toBe("claimed")
+  expect(r.credit).toBe(700)
+  expect(up.claims().map((s) => s.host)).toEqual(["autoglm-acceleration-api.zhipuai.cn", "autoglm-api.zhipuai.cn"])
+  // 两次领取是同一次意图：同一个 client_request_id，服务端据此去重。
+  const keys = up.claims().map((s) => s.body.client_request_id)
+  expect(keys[0]).toBe(keys[1])
+  // 海外账号的卡片只在 autoglm.ai：不会被送到国内 host。
+  const up2 = cardUpstream({ card: () => new Response("bad gateway", { status: 502 }) })
+  const r2 = await withUpstream(up2, async () => {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("card-global-down"))
+  })
+  expect(r2.outcome).toBe("failed")
+  expect(r2.message).toContain("连续签到卡片无响应")
+  expect(up2.cards().map((s) => s.host)).toEqual(["autoglm-api.autoglm.ai"])
+})
+
+test("0.2.30: a round retried after a token refresh never claims the card a second time", async () => {
+  const freshAccess = claimJwt("card-renew-fresh")
+  let stage = "old"
+  let refreshes = 0
+  const up = cardUpstream({ task: () => stage === "new" ? pendingTask() : new Response("{}", { status: 401 }) })
+  const base = up.fetch
+  up.fetch = async (input, init) => {
+    const url = String(input)
+    if (url.includes("/userapi/v1/refresh") || url.includes("/agent-refresh")) {
+      refreshes++
+      stage = "new"
+      return Response.json({ code: 0, msg: "SUCCESS", data: { access_token: freshAccess, refresh_token: "rt-card-renew" } })
+    }
+    return base(input, init)
+  }
+  const r = await withUpstream(up, async () => {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => ({ data: true }) } } }, {})
+    return hooks.auth.checkin(async () => claimAuth("card-renew"))
+  })
+  expect(refreshes).toBe(1)
+  expect(r.outcome).toBe("claimed")
+  expect(r.credit).toBe(700)
+  expect(up.claims().length).toBe(1)
+  expect(up.cards().length).toBe(1)
 })

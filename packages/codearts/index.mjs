@@ -9,8 +9,9 @@
 // with OAuth.
 //
 // This plugin implements exactly that flow, mirroring the real CodeArts agent
-// (and the `Ebony-Vinyl/dsh-our-free-model` CodeArts channel, which this plugin
-// is modelled on):
+// (and the CodeArts channel this plugin is modelled on: iJetLi's
+// gitee.com/iJetLi/deepseek-harness-codearts, as `Ebony-Vinyl/dsh-our-free-model`
+// carried it):
 //
 //   1. `auth.methods[0]` is `{ type: "oauth" }`. `authorize()` starts a
 //      loopback callback server on 127.0.0.1 (port >= 10000), returns the
@@ -234,6 +235,9 @@ const DISABLE_THINKING = { type: "disabled" }
 // (or `disabled`) means the same thing.
 const NO_THINKING = new Set(["none", "off", "disabled"])
 
+/** GLM models: the ones whose tool-call arguments stream only when `tool_stream` is asked for. */
+const GLM_MODEL = /^glm-/i
+
 // The reasoning levels each model takes, measured 2026-11-04 against the
 // gateway (the account of the report that opened this): a level the model does
 // not take is a 400
@@ -329,13 +333,24 @@ const CATALOG = [
   { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash" },
 ]
 
-// Every model listed takes text alone: the vision ones (`-vl`) are left out
-// (parseModelInfo), and the rest answer an image with
+// CodeArts' agent kernel (0.2.9, measured 2026-11-23) declares these five in
+// its `multimodalModels` init config. The kernel sends the image to the same
+// `/api/v2/chat/completions` endpoint as a data URL, and all five answered one
+// on a real account. Every other model is text-only: the vision ones (`-vl`)
+// are left out (parseModelInfo), and the rest answer an image with
 // `InferHub.001001020.406` "The request model is not multimodal". Said in so
 // many words (`image: false`, not left out, which magpie reads as unknown),
-// so magpie describes an image for the model or leaves it out, and an agent
-// is told it takes none.
+// so magpie describes an image for a text-only model or leaves it out, and an
+// agent is told it takes none.
 const TEXT_ONLY = { input: { text: true, image: false, audio: false, video: false, pdf: false } }
+const MULTIMODAL = new Set([
+  "deepseek-v4.1-flash-1017",
+  "glm-5.3-flash",
+  "deepseek-v4.1-flash",
+  "kimi-k3.1-pro",
+  "kimi-k3",
+])
+const isMultimodal = (id) => MULTIMODAL.has(String(id ?? "").toLowerCase())
 
 // ---- small helpers ---------------------------------------------------------
 
@@ -1099,13 +1114,25 @@ function prepareChatBody(parsed, { thinking = true, station = "mainland" } = {})
   }
   const injected = thinking && spoken === "" && body.thinking === undefined
   if (injected) body.thinking = ENABLE_THINKING
+  // GLM holds a tool call's arguments back until the whole call is written
+  // and then sends them in one chunk: nothing reaches the gateway meanwhile,
+  // and its 60 s idle timeout cuts the reply off ("connection lost mid-reply",
+  // ECONNRESET) once a call takes longer than that to write. Measured
+  // 2026-11-25 on glm-5.3-flash with one write_file tool: 300 lines went
+  // silent 25 s and came as 2 frames; 600 lines were cut at the 60 s mark.
+  // GLM's own `tool_stream` streams the arguments as they are written
+  // (300 lines: 2247 frames, first at 5.8 s; 600 lines with 57 tools and a
+  // 60k-character system prompt: 71 s, 4893 frames, finish tool_calls).
+  const toolStream = GLM_MODEL.test(String(body.model ?? "")) &&
+    Array.isArray(body.tools) && body.tools.length > 0 && body.tool_stream === undefined
+  if (toolStream) body.tool_stream = true
   for (const k of ["max_tokens", "max_completion_tokens"]) {
     if (typeof body[k] === "number" && body[k] > MAX_OUTPUT_TOKENS) body[k] = MAX_OUTPUT_TOKENS
   }
   normalizeStop(body, station)
   const fold = body.stream !== true
   body.stream = true
-  return { body, fold, injected, names }
+  return { body, fold, injected, names, toolStream }
 }
 
 /**
@@ -1372,9 +1399,25 @@ function isBodyTooLarge(text) {
   return /body too large/i.test(String(text ?? ""))
 }
 
-function bodyTooLargeResponse(bytes, code = "") {
+function bodyTooLargeResponse(bytes, code = "", limit = 12) {
   const mb = (bytes / (1024 * 1024)).toFixed(1)
-  return errorResponse(413, code, `CodeArts 网关只接受 12 MB 以内的请求，这次请求有 ${mb} MB（通常是对话里的图片）。请新开会话，或去掉较大的图片后再试`)
+  return errorResponse(413, code, `CodeArts 网关只接受 ${limit} MB 以内的请求，这次请求有 ${mb} MB（通常是对话里的图片）。请新开会话、压缩上下文，或去掉较大的图片后再试`)
+}
+
+/**
+ * Past APIG, InferHub takes a chat of about 10 MB at most. A larger one is
+ * answered `InferHub.001001005.400` "The request param is invalid", the
+ * same code a bad parameter gets, on every account and every try (Discord,
+ * 2026-11-25: a 449-message session with 23 images, 9.36 MB answered and
+ * 10.03 MB refused, sent straight to the gateway). That code on a body this
+ * large is the size, so it is said as the size: a 413, never a retry, a
+ * renewal or a fault of the account. A smaller body's 001001005 is left as
+ * the gateway's own words.
+ */
+const INFERHUB_BODY_LIMIT = 10 * 1000 * 1000
+
+function isOverInferHubLimit(bytes, codeOrText) {
+  return bytes > INFERHUB_BODY_LIMIT && /InferHub\.001001005\b/.test(String(codeOrText ?? ""))
 }
 
 /** A 401/400 that only means the temporary AK/SK/security-token went stale. */
@@ -1964,6 +2007,7 @@ async function signedFetch(cred, input, init, context) {
       }
 
       if (isBodyTooLarge(text)) return bodyTooLargeResponse(body.length, code)
+      if (isOverInferHubLimit(body.length, code || text)) return bodyTooLargeResponse(body.length, code, 10)
       if (res.status === 401 || isStaleCredential(text)) {
         if (!renewed && context.renewCredential) {
           renewed = true
@@ -1982,6 +2026,14 @@ async function signedFetch(cred, input, init, context) {
       if (res.status === 400 && chat.injected && /thinking/i.test(text)) {
         chat.injected = false
         delete chat.body.thinking
+        body = utf8(JSON.stringify(chat.body))
+        continue
+      }
+      // `tool_stream` is the plugin's own too: a model that refuses it gets
+      // the request without it (its arguments then come in one piece).
+      if (res.status === 400 && chat.toolStream && /tool_stream/i.test(text)) {
+        chat.toolStream = false
+        delete chat.body.tool_stream
         body = utf8(JSON.stringify(chat.body))
         continue
       }
@@ -3212,15 +3264,19 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
   // The ledger's key: the signer, which outlives a sign-in; else the session.
   const ledgerKey = async (cred) => accountIdentityOf(cred).id || (await accountSessionIds(cred)).sessionId
 
-  const configModel = (m) => ({
-    name: m.name ?? m.id,
-    // Declared so a caller never sends its own, larger default.
-    limit: { context: m.context ?? 0, output: MAX_OUTPUT_TOKENS },
-    tool_call: true,
-    // Text only (TEXT_ONLY): said, not left out, so an agent sends no image.
-    attachment: false,
-    modalities: { input: ["text"], output: ["text"] },
-  })
+  const configModel = (m) => {
+    const sees = isMultimodal(m.id)
+    return {
+      name: m.name ?? m.id,
+      // Declared so a caller never sends its own, larger default.
+      limit: { context: m.context ?? 0, output: MAX_OUTPUT_TOKENS },
+      tool_call: true,
+      // Said either way, never left out: magpie reads a missing input.image as
+      // unknown and falls back to models.dev's vote for a same-named model.
+      attachment: sees,
+      modalities: { input: sees ? ["text", "image"] : ["text"], output: ["text"] },
+    }
+  }
 
   /**
    * The reasoning levels a host is told about.
@@ -3242,12 +3298,14 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
 
   const modelOf = (provider, live, state) => {
     const base = provider.models?.[live.id] ?? {}
+    const sees = isMultimodal(live.id)
     const capabilities = {
-      temperature: true, toolcall: true, output: { text: true }, attachment: false,
+      temperature: true, toolcall: true, output: { text: true }, attachment: sees,
       ...(base.capabilities ?? {}),
       ...(live.reasoning ? { reasoning: true } : {}),
-      // what the user's own config says of a kind stands; the rest is text only
-      input: { ...TEXT_ONLY.input, ...(base.capabilities?.input ?? {}) },
+      // what the user's own config says of a kind stands; the known multimodal
+      // set and TEXT_ONLY fill the rest
+      input: { ...TEXT_ONLY.input, ...(sees ? { image: true } : {}), ...(base.capabilities?.input ?? {}) },
     }
     // magpie's own fields: `free` (from the free daily pool, the same answer
     // the signed `maas_type: benefit` header follows, so a model never shows
@@ -3743,21 +3801,26 @@ const OA_SERVICE = "apic"
 /** The OAuth client OfficeAce's own sign-in uses (its old package's refreshes). */
 const OA_AGENTARTS_CLIENT_ID = "pdp5_for_agentarts"
 const OA_RATES_TTL_MS = 20 * 60 * 1000
+const OA_RATES_RETRY_MS = 400
 const OA_REFRESH_LEAD_MS = 10 * 60 * 1000
 const OA_TOKEN_TIMEOUT_MS = 30_000
 
-/** The models OfficeAce shows before anyone is signed in (its own desktop list). */
+/**
+ * The models shown before a sign-in, and while an account's rates table has
+ * never been read: the ids a signed-in account could call (catalog ∩ rates),
+ * as measured on 2026-11-16 (#1197). Kept to that set, so a fallback never
+ * lists an id the catalog has dropped.
+ */
 const OA_FALLBACK_MODELS = {
   "glm-5.3": { name: "GLM-5.3", context: 1_000_000, output: 128_000 },
+  "glm-5.3-flash": { name: "GLM-5.3-Flash", context: 1_000_000, output: 128_000 },
   "glm-5.2": { name: "GLM-5.2", context: 1_000_000, output: 128_000 },
   "glm-5.1": { name: "GLM-5.1", context: 1_000_000, output: 128_000 },
-  "deepseek-v4": { name: "DeepSeek-V4", context: 1_000_000, output: 128_000 },
-  "deepseek-v4.1": { name: "DeepSeek-V4.1", context: 1_000_000, output: 128_000 },
-  "qwen3-30b": { name: "Qwen3 30B", context: 1_000_000, output: 128_000 },
-  "qwen3-32b": { name: "Qwen3 32B", context: 1_000_000, output: 128_000 },
-  "kimi-k2.6": { name: "Kimi-K2.6", context: 1_000_000, output: 128_000 },
-  "pangu-2.0-pro": { name: "盘古 2.0 Pro", context: 1_000_000, output: 128_000 },
-  "pangu-2.0-flash": { name: "盘古 2.0 Flash", context: 1_000_000, output: 128_000 },
+  "deepseek-v4.1-flash": { name: "DeepSeek-V4.1-Flash", context: 1_000_000, output: 128_000 },
+  "deepseek-v4-flash-0731": { name: "DeepSeek-V4-Flash-0731", context: 1_000_000, output: 128_000 },
+  "kimi-k3": { name: "Kimi-K3", context: 1_000_000, output: 128_000 },
+  "kimi-k3.1-pro-highspeed": { name: "Kimi-K3.1-Pro-HighSpeed", context: 1_000_000, output: 128_000 },
+  "openpangu-2.1-pro": { name: "openPangu-2.1-Pro", context: 1_000_000, output: 128_000 },
 }
 
 /**
@@ -4047,16 +4110,32 @@ async function fetchOfficeAceTokenRates(cred, fetcher = fetch) {
     return hit?.map ?? new Map()
   }
 
+  // A read with no table to fall back on is tried once more: a start-up blip
+  // would otherwise leave the account on the fallback list until the next
+  // listing (#1197).
+  const tries = hit ? 1 : 2
+  let map = new Map()
+  for (let i = 0; i < tries && map.size === 0; i++) {
+    if (i > 0) await new Promise((res) => setTimeout(res, OA_RATES_RETRY_MS))
+    map = await readOfficeAceTokenRates(cred, fetcher).catch(() => new Map())
+  }
+  if (map.size === 0) return keepStale()
+  oaRatesCache.set(identity, { at: Date.now(), map })
+  return map
+}
+
+/** One read of the billable list; an unreadable answer is an empty table. */
+async function readOfficeAceTokenRates(cred, fetcher) {
   const r = await officeAceSigned(cred, `${OA_SUBSCRIPTION_BASE}${OA_TOKEN_RATES_PATH}`, "GET", undefined, fetcher)
-  if (!r.ok) return keepStale()
+  const map = new Map()
+  if (!r.ok) return map
   let j
   try {
     j = JSON.parse(r.text)
   } catch {
-    return keepStale()
+    return map
   }
   const rows = Array.isArray(j) ? j : Array.isArray(j?.models) ? j.models : Array.isArray(j?.data) ? j.data : Array.isArray(j?.rates) ? j.rates : []
-  const map = new Map()
   for (const row of rows) {
     const raw = row?.model_name ?? row?.modelName ?? row?.model ?? row?.name
     // the vendor's `model_name` carries a trailing newline ("kimi-k3\n")
@@ -4064,8 +4143,6 @@ async function fetchOfficeAceTokenRates(cred, fetcher = fetch) {
     const rate = Number(row?.cost_coefficient ?? row?.costCoefficient ?? row?.rate)
     if (name && Number.isFinite(rate)) map.set(name, rate)
   }
-  if (map.size === 0) return keepStale()
-  oaRatesCache.set(identity, { at: Date.now(), map })
   return map
 }
 
@@ -4168,6 +4245,32 @@ function officeAceWindow({ name, used, display, unit, resetsAt = "", expired = f
   }
 }
 
+/** The one routing window's name, the same as the CodeArts card's. */
+const OA_TOTAL_WINDOW = CREDIT_METRIC_LABELS[TOTAL_CREDIT_METRIC]
+
+/**
+ * Each bucket's window name. magpie keys windows by name (the all-accounts
+ * strip adds up one name across accounts), so a name never carries what a
+ * reading says: the amount left is in `display` already. Buckets that share a
+ * name (each day's 每日签到有礼, two months of one plan) are told apart by
+ * their Beijing expiry date, then by their place in the vendor's list. The
+ * total's name is taken, so a bucket called 总积分 is told apart the same way.
+ */
+function nameOfficeAceBuckets(details) {
+  const seen = new Map([[OA_TOTAL_WINDOW, 1]])
+  for (const d of details) seen.set(d.name, (seen.get(d.name) ?? 0) + 1)
+  const dated = details.map((d) =>
+    seen.get(d.name) > 1 && d.expiresAt !== undefined ? `${d.name} · ${beijingDay(d.expiresAt)} 到期` : d.name,
+  )
+  const taken = new Map([[OA_TOTAL_WINDOW, 1]])
+  details.forEach((d, i) => {
+    const n = (taken.get(dated[i]) ?? 0) + 1
+    taken.set(dated[i], n)
+    d.window.name = n > 1 ? `${dated[i]} #${n}` : dated[i]
+  })
+  return details
+}
+
 /**
  * `GET {SUB}/v1/subscription` → magpie windows.
  *
@@ -4197,6 +4300,7 @@ async function fetchOfficeAceUsage(cred, fetcher = fetch) {
     return Number.isFinite(at) ? at : undefined
   }
   const windows = []
+  const details = []
   const nowMs = Date.now()
   let plan = ""
   let aggregateAmount = 0
@@ -4223,8 +4327,8 @@ async function fetchOfficeAceUsage(cred, fetcher = fetch) {
         aggregateLimit += total
         if (remaining > 0 && expiresAt !== undefined) aggregateBatches.push({ left: remaining, expiresAt })
       }
-      windows.push(officeAceWindow({
-        name: `${sku.sku_name ?? "套餐"} · 剩 ${round(remaining)}`,
+      details.push({ name: sku.sku_name ?? "套餐", expiresAt, window: officeAceWindow({
+        name: "",
         used: Math.min(100, Math.max(0, Math.round((amount / total) * 100))),
         // a `.trial` sku carries no expiry: nothing to invent
         resetsAt: expiresAt === undefined ? "" : new Date(expiresAt).toISOString(),
@@ -4234,7 +4338,7 @@ async function fetchOfficeAceUsage(cred, fetcher = fetch) {
         aside: true,
         amount,
         limit: total,
-      }))
+      }) })
     }
   }
 
@@ -4253,8 +4357,8 @@ async function fetchOfficeAceUsage(cred, fetcher = fetch) {
       aggregateLimit += points
       if (remaining > 0 && expiresAt !== undefined) aggregateBatches.push({ left: remaining, expiresAt })
     }
-    windows.push(officeAceWindow({
-      name: `${bonus.activity_name ?? "活动奖励"} · 剩 ${round(remaining)}`,
+    details.push({ name: bonus.activity_name ?? "活动奖励", expiresAt, window: officeAceWindow({
+      name: "",
       used: Math.min(100, Math.round((amount / points) * 100)),
       resetsAt: expiresAt === undefined ? "" : new Date(expiresAt).toISOString(),
       display: `${round(remaining)} / ${round(points)}`,
@@ -4263,8 +4367,9 @@ async function fetchOfficeAceUsage(cred, fetcher = fetch) {
       aside: true,
       amount,
       limit: points,
-    }))
+    }) })
   }
+  for (const d of nameOfficeAceBuckets(details)) windows.push(d.window)
 
   // An account whose every bucket expired still needs one used-up routing
   // window. Without it every detail is aside and magpie would keep routing.
@@ -4281,7 +4386,7 @@ async function fetchOfficeAceUsage(cred, fetcher = fetch) {
     const amount = keepRaw ? rawAmount : Math.min(limit, round(rawAmount))
     const remaining = keepRaw ? rawRemaining : round(Math.max(0, limit - amount))
     const total = officeAceWindow({
-      name: `总积分 · 剩 ${remaining}`,
+      name: OA_TOTAL_WINDOW,
       used: Math.min(100, Math.max(0, Math.round((rawAmount / rawLimit) * 100))),
       display: `${remaining} / ${limit}`,
       unit: "积分",
@@ -4301,11 +4406,43 @@ async function fetchOfficeAceUsage(cred, fetcher = fetch) {
 }
 
 /**
+ * The check-in's refusal of an account with no package: `403
+ * {"error_code":"OfficeAce.11020604","error_msg":"未订购套餐"}` (plugins #1682,
+ * a new account that never opened the free 「个人体验版」).
+ */
+const OA_NO_PACKAGE_CODE = "OfficeAce.11020604"
+
+/**
+ * What a user with no package does about it. The plugin never opens the trial
+ * itself: OfficeAce's own client opens it only when the user presses its
+ * free-plan button on the plan page (the trial's start time is that press, not
+ * the sign-up), and an order — even a ¥0 one — is the user's to place.
+ */
+const OA_NO_PACKAGE_MESSAGE =
+  "这个账号没有已开通的套餐（OfficeAce.11020604 未订购套餐），所以不能签到。" +
+  "请先在果办（OfficeAce）客户端的套餐页免费开通「个人体验版」（¥0），" +
+  "再回到 magpie 点「立即签到」。"
+
+/** Is this failed check-in answer OfficeAce saying the account has no package? */
+function isOfficeAceNoPackage(status, text) {
+  if (status < 400 || status >= 500) return false
+  let j
+  try {
+    j = JSON.parse(text)
+  } catch {
+    return false
+  }
+  return j?.error_code === OA_NO_PACKAGE_CODE || j?.error_msg === "未订购套餐"
+}
+
+/**
  * `POST {SUB}/v1/subscription/bonus/claim` — the daily check-in.
  *
  * Claiming twice is idempotent: a 2xx with no `bonus_skus` is `done` (today's
  * already taken), not a failure. A 2xx that does not parse is `done` too (the
- * claim itself may have gone through).
+ * claim itself may have gone through). An account with no package can't take
+ * part: `ineligible`, with what to open and where, not a failure magpie tries
+ * again all day.
  */
 async function officeAceCheckin(cred, fetcher = fetch) {
   if (!cred?.access_key_id || !cred?.security_token) {
@@ -4313,6 +4450,7 @@ async function officeAceCheckin(cred, fetcher = fetch) {
   }
   const r = await officeAceSigned(cred, `${OA_SUBSCRIPTION_BASE}${OA_BONUS_CLAIM_PATH}`, "POST", undefined, fetcher)
   if (!r.ok || r.status < 200 || r.status >= 300) {
+    if (isOfficeAceNoPackage(r.status, r.text)) return { outcome: "ineligible", message: OA_NO_PACKAGE_MESSAGE }
     const detail = r.text.trim().slice(0, 200)
     return {
       outcome: "failed",
@@ -4786,11 +4924,14 @@ export const OfficeAceAuthPlugin = async ({ client } = {}, options = {}) => {
             rates = null
           }
           // An empty rates table means "never read", not "no model is billable":
-          // fall back to the static table rather than the registry's 26 ids, 19
-          // of which the user can select and then only fail at chat.
+          // never the registry's 26 ids, 19 of which the user can select and then
+          // only fail at chat. The catalog cut to the known-callable ids instead,
+          // so an id the catalog has dropped is not listed either (#1197).
           if (!rates || rates.size === 0) {
-            log("倍率表不可用（空表）—— 目录降级为静态表，不列出注册表占位 id", "warn")
-            return provider.models
+            log("倍率表不可用（空表）—— 目录只列出已知可调用的 id", "warn")
+            const known = rows.filter((row) => Object.hasOwn(OA_FALLBACK_MODELS, row.id))
+            const live = officeAceLiveModels(known, base, null)
+            return Object.keys(live).length > 0 ? live : provider.models
           }
           const live = officeAceLiveModels(rows, base, rates)
           if (Object.keys(live).length === 0) {
@@ -4799,10 +4940,19 @@ export const OfficeAceAuthPlugin = async ({ client } = {}, options = {}) => {
           }
           return live
         } catch (e) {
-          log(`目录拉取失败，回退静态表：${e?.message ?? e}`, "warn")
-          if (/401|403|unauthorized|被拒/i.test(String(e?.message))) {
-            throw Object.assign(new Error("OfficeAce 登录已失效，请重新登录"), { signIn: "expired" })
-          }
+          // A catalog read is not a sign-in verdict. It carries the account's
+          // MaaS Basic pair, and a 401/403 there says that pair is stale —
+          // Huawei re-issues it at `client-permission-validate`, so a pair
+          // another client renewed is refused, `APIG.1009` — not that the
+          // sign-in ended. Chat heals the same pair by renewing once
+          // (officeAceChatFetch); a sign-in that really ended is told by chat,
+          // usage and check-in, which answer 401 / signIn "expired" of their
+          // own. Reading it as a sign-out here marked working accounts for
+          // sign-in again on every listing: measured 2026-11-16,
+          // `provider.models` threw 370 times in a day while the same five
+          // accounts served 666 chats at 200, and magpie's row said
+          // 「登录已失效」 for all five.
+          log(`目录拉取失败，回退静态表（不是登录失效）：${e?.message ?? e}`, "warn")
           return provider.models
         }
       },

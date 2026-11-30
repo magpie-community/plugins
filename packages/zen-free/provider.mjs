@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -236,13 +236,15 @@ function normalizeTools(body, protocol) {
     throw new Error("tools must be an array");
   }
   body.tools ??= [];
-  const present = new Set(
-    body.tools.map((tool) => (protocol === "chat" ? tool?.function?.name : tool?.name)),
-  );
-  const declared = new Set([...present].filter((name) => typeof name === "string"));
+  const nameOf = (tool) => (protocol === "chat" ? tool?.function?.name : tool?.name);
+  const declared = new Set(body.tools.map(nameOf).filter((name) => typeof name === "string"));
   if (protocol === "chat" && Array.isArray(body.functions)) {
     for (const tool of body.functions) if (typeof tool?.name === "string") declared.add(tool.name);
   }
+  // renamed first, so a core tool the agent offers under a refused form
+  // (DSH's edit and read) still has its stand-in beside the renamed one
+  const renamed = renameRefused(body, protocol);
+  const present = new Set(body.tools.map(nameOf));
   for (const name of CORE_TOOLS) {
     if (present.has(name)) continue;
     const parameters = {
@@ -260,7 +262,7 @@ function normalizeTools(body, protocol) {
           : { type: "function", ...definition, parameters },
     );
   }
-  return { declared, renamed: renameRefused(body, protocol) };
+  return { declared, renamed };
 }
 
 // Tool names Zen's free tier refuses to serve under, whatever else the
@@ -310,7 +312,46 @@ const REFUSED_TOGETHER = [
     names: ["AmendWorkflow", "FillWorkflowHole"],
     as: { AmendWorkflow: "workflow_amend", FillWorkflowHole: "workflow_answer" },
   },
+  // Codex 0.167.0's PTY and subagent pairs, bisected 2026-11-17: each name
+  // alone is served, the pair together is refused, one renamed is served.
+  { names: ["exec_command", "write_stdin"], as: { write_stdin: "stdin_write" } },
+  {
+    names: ["collaboration__spawn_agent", "collaboration__wait_agent"],
+    as: { collaboration__wait_agent: "agent_hold" },
+  },
 ];
+// A name refused together with its own parameters: the same parameters
+// under another name are served, and so is the name with none. DSH's edit
+// and read, bisected by SuperWheel against Zen on 2026-11-16 (plugins#632):
+// `edit` or `read` with their own parameters and a neutral description
+// were refused, `foo` with the same parameters was served. omp's edit,
+// bisected 2026-11-17, is refused the same way with `path` where DSH's
+// takes `file_path`: what Zen reads is the parameter names old_string and
+// new_string, whatever names the rest take. A rule renames the tool only
+// when it has every parameter the rule lists.
+const REFUSED_WITH_PARAMETERS = [
+  { name: "edit", parameters: ["old_string", "new_string"], as: "text_replace" },
+  { name: "read", parameters: ["file_path", "offset", "limit"], as: "file_view" },
+];
+// Tool descriptions Zen refuses on their own, under any name (the same
+// bisection: each of these under a neutral name `foo` was refused, and a
+// shorter wording was served). Such a description goes reworded, with the
+// same meaning; it is matched whole, after trimming.
+const REFUSED_DESCRIPTIONS = new Map([
+  [
+    "Edit an existing UTF-8 text file by replacing literal text.",
+    "Replace an exact piece of text in a UTF-8 file that already exists.",
+  ],
+  [
+    "Read a UTF-8 text file and return line-numbered content.",
+    "Read a UTF-8 text file. Each line comes back with its number.",
+  ],
+  [
+    "Load the full instructions for a skill. Call it before acting on a task that names or clearly matches a skill in the session skill catalog.",
+    "Open a skill's whole instructions. Use it first when a task names a skill from the session's skill catalog, or plainly fits one.",
+  ],
+]);
+
 // A word refused wherever it stands in a name, in any case, goes as
 // another word, in the found word's case: all capitals, each part
 // capitalised, or lower case.
@@ -326,9 +367,11 @@ function inCaseOf(found, word) {
   return word;
 }
 
-function servedName(name, taken) {
+function servedName(name, taken, parameters) {
   for (const rule of REFUSED_TOGETHER)
     if (Object.hasOwn(rule.as, name) && rule.names.every((other) => taken.has(other))) return rule.as[name];
+  for (const rule of REFUSED_WITH_PARAMETERS)
+    if (rule.name === name && rule.parameters.every((key) => parameters?.has(key))) return rule.as;
   let served = name;
   for (const { word, as } of REFUSED_WORDS) served = served.replace(word, (found) => inCaseOf(found, as));
   return served === name ? undefined : served;
@@ -342,10 +385,24 @@ function renameRefused(body, protocol) {
   const taken = new Set(
     [...body.tools.map(get), ...functions.map((fn) => fn?.name)].filter((name) => typeof name === "string"),
   );
+  // each tool's parameter names, and a refused description reworded
+  const parametersOf = new Map();
+  for (const tool of body.tools) {
+    const definition = protocol === "chat" ? tool?.function : tool;
+    if (!definition || typeof definition !== "object") continue;
+    const schema = protocol === "anthropic" ? definition.input_schema : definition.parameters;
+    const properties = schema && typeof schema === "object" ? schema.properties : undefined;
+    if (typeof definition.name === "string" && properties && typeof properties === "object")
+      parametersOf.set(definition.name, new Set(Object.keys(properties)));
+    if (typeof definition.description === "string") {
+      const reworded = REFUSED_DESCRIPTIONS.get(definition.description.trim());
+      if (reworded) definition.description = reworded;
+    }
+  }
   const served = new Map(); // agent's name -> served name
   const renamed = new Map(); // served name -> agent's name
   for (const name of taken) {
-    const wanted = servedName(name, taken);
+    const wanted = servedName(name, taken, parametersOf.get(name));
     if (!wanted) continue;
     let alias = wanted;
     for (let i = 2; taken.has(alias) || renamed.has(alias); i++) alias = `${wanted}_${i}`;
@@ -420,10 +477,23 @@ function renameRefused(body, protocol) {
 const HAS_ENVIRONMENT = /<env>\r?\n {2}Working directory: [^\n]*\n[\s\S]*?<\/env>/;
 // How agents name their working directory: Codex's `<cwd>`, Claude Code's
 // and others' `Working directory:`, Kimi's "The current working directory
-// is `...`". Only an absolute path counts.
-const ABSOLUTE = String.raw`((?:~?/|[A-Za-z]:[\\/]|\\\\)[^\s\x60'"<>]*)`;
+// is `...`". Only an absolute path counts. A folder's name may hold spaces
+// (a home of "C:\\Users\\First Last", "~/My Project"), so a path inside
+// `<cwd>` or backticks, or one that ends its line, is taken whole; one in a
+// sentence still ends at its first space. OpenCode's own block, which
+// addEnvironment writes and the request's project is read back from, is
+// the line-ending case (#1668). A line-ending path with a space counts only
+// when that folder is there, so "Working directory: /src (a git repo)"
+// still names /src.
+const ROOT = String.raw`(?:~?/|[A-Za-z]:[\\/]|\\\\)`;
+const ABSOLUTE = String.raw`(${ROOT}[^\s\x60'"<>]*)`;
 const STATED_DIRECTORY = [
-  new RegExp(String.raw`<cwd>\s*${ABSOLUTE}\s*</cwd>`),
+  new RegExp(String.raw`<cwd>\s*(${ROOT}[^\n\x60'"<>]*?)\s*</cwd>`),
+  new RegExp(String.raw`working directory(?: is)?:?[ \t]+\x60(${ROOT}[^\n\x60]*?)\x60`, "i"),
+  Object.assign(
+    new RegExp(String.raw`working directory(?: is)?:?[ \t]+(${ROOT}[^\n\x60'"<>]*?)[ \t]*(?:\r?$)`, "im"),
+    { onDisk: true },
+  ),
   new RegExp(String.raw`working directory(?: is)?:?\s+\x60?${ABSOLUTE}`, "i"),
 ];
 
@@ -450,10 +520,42 @@ export function statedDirectory(body, protocol) {
   for (const text of texts) {
     for (const pattern of STATED_DIRECTORY) {
       const found = pattern.exec(text)?.[1]?.replace(/[.,;:)\]]+$/, "");
+      if (pattern.onDisk && /\s/.test(found ?? "") && !existsSync(localDirectory(found))) continue;
       if (found && found !== "/" && found !== "~/") return found;
     }
   }
   return undefined;
+}
+
+// Zen's 429 FreeUsageLimitError ("Free usage limit reached") reads as the
+// address's free allowance spent. To a request Zen doesn't take for
+// OpenCode's own it is not: such a request gets a small allowance a day,
+// then this 429 until 00:00 UTC, while OpenCode itself is still served from
+// the same address in the same minute (JoeGIT333 on #1661: DSH, WorkBuddy
+// and Kimi through this plugin, the real OpenCode CLI beside them). So the
+// reply's message says that too; its status, type, headers and every other
+// field go as Zen sent them, and a reply that isn't JSON goes untouched.
+export const LIMIT_NOTE =
+  " (OpenCode Zen's free tier gives requests it doesn't take for OpenCode's own a small allowance a day, then this 429 until 00:00 UTC, while OpenCode itself can still be served from the same address. If OpenCode still works here, Zen is telling this agent's requests apart: report the agent and its version at https://github.com/magpie-community/plugins/issues.)";
+
+export async function limitSaid(response) {
+  if (response.status !== 429) return response;
+  const text = await response.text();
+  const headers = new Headers(response.headers);
+  headers.delete("content-length");
+  headers.delete("content-encoding");
+  const as = (body) => new Response(body, { status: response.status, statusText: response.statusText, headers });
+  if (!text.includes("FreeUsageLimitError")) return as(text);
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return as(text);
+  }
+  const error = value?.error && typeof value.error === "object" ? value.error : value;
+  if (typeof error?.message !== "string" || error.message.includes(LIMIT_NOTE)) return as(text);
+  error.message += LIMIT_NOTE;
+  return as(JSON.stringify(value));
 }
 
 // OpenCode's block, said for `directory`.
@@ -792,7 +894,7 @@ async function server(_input, options = {}) {
               signal: request.signal,
               redirect: "error",
             });
-            const guarded = await guardToolResponse(response, protocol, toolPolicy, {
+            const guarded = await guardToolResponse(await limitSaid(response), protocol, toolPolicy, {
               endCutShort: streaming,
             });
             return streaming ? guarded : collapseResponse(guarded, protocol);

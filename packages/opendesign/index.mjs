@@ -19,10 +19,12 @@ import pkg from "./package.json" with { type: "json" }
 
 import { MODELS } from "./models.mjs"
 import { RATES } from "./rates.mjs"
+import { handleVideoFetch, videoConfigModels, videoModels, videoPath, withFallbackVideos } from "./video.mjs"
 
 const ID = "opendesign"
 const CONTROL = "https://amr-api.open-design.ai"
 const LINK = "https://amr-link.open-design.ai/v1"
+const MEDIA = "https://amr-link.open-design.ai/api/v1/media"
 // WHICH API each model is asked on: magpie reads the protocol off the AI SDK
 // package a model declares (its api.npm) — "@ai-sdk/openai" is the Responses
 // API, "@ai-sdk/anthropic" Anthropic's messages, the compatible package chat
@@ -60,7 +62,21 @@ const alsoOf = (id) => Object.values(WIRE).filter((w) => w !== wireOf(id))
 // with an x-api-key. signFor reads the API off the request's path.
 const MESSAGES = /\/messages(\/count_tokens)?\/?$/
 const signFor = (key) => async (input, init = {}) => {
-  const url = input instanceof Request ? input.url : String(input)
+  const req = input instanceof Request ? input : null
+  const url = req ? req.url : String(input)
+  if (videoPath(url)) {
+    const signal = init.signal ?? req?.signal
+    if (signal?.aborted) throw signal.reason ?? new Error("The operation was aborted")
+    let body = init.body
+    if (body === undefined && req && req.method !== "GET" && req.method !== "HEAD") body = Buffer.from(await req.clone().arrayBuffer())
+    const media = await handleVideoFetch(url, {
+      method: init.method ?? req?.method ?? "GET",
+      body,
+      headers: init.headers ?? req?.headers,
+      signal,
+    }, { key, idempotencyKey: new Headers(init.headers ?? req?.headers).get("idempotency-key") ?? undefined })
+    if (media) return media
+  }
   const h = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined))
   let path = ""
   try {
@@ -76,8 +92,83 @@ const signFor = (key) => async (input, init = {}) => {
   }
   // the global fetch as it is when the request is sent: the host's own,
   // with its proxy and redirect rules, never one captured at load
-  return globalThis.fetch(input, { ...init, headers: h })
+  const res = await globalThis.fetch(input, { ...init, headers: h })
+  if (!MESSAGES.test(path) || !res.ok || !res.body) return res
+  if (!(res.headers.get("content-type") ?? "").includes("text/event-stream")) return res
+  const out = new Headers(res.headers)
+  out.delete("content-length")
+  out.delete("content-encoding")
+  return new Response(plainThinkingSse(res.body), { status: res.status, statusText: res.statusText, headers: out })
 }
+
+// amr-link opens a thinking turn on Anthropic's messages with a
+// `redacted_thinking` block and then streams `signature_delta` into it,
+// which Claude Code reads as a malformed stream: it aborts the request (the
+// routing log's 499/canceled) and re-asks without streaming, so a third of
+// OpenDesign's requests died that way. A `signature_delta` is legal on a
+// `thinking` block, so amr-link's block is renamed to that; its signature,
+// like the plain-text `thinking_delta`s, goes through untouched, so the id
+// amr-link gave the block is the one sent back on the next turn.
+//
+// Only amr-link's block is renamed. Anthropic's own `redacted_thinking`
+// carries `data` and nothing else; amr-link's also carries `thinking` and
+// `signature`. Every model is served on /messages, Claude's included, and a
+// real redacted block must keep its encrypted `data` — renaming it would
+// hand the next turn an empty thinking block with no encrypted reasoning.
+//
+// The rewrite is per event and incremental: an event split across chunks is
+// held until its blank-line separator arrives, and every event it doesn't
+// touch passes through byte for byte.
+const isAmrRedacted = (b) => b?.type === "redacted_thinking" && typeof b.thinking === "string"
+
+function plainThinkingSse(source) {
+  const decoder = new TextDecoder()
+  const encoder = new TextEncoder()
+  let pending = ""
+
+  const emit = (block, sep, controller) => {
+    const lines = block.split("\n")
+    const at = lines.findIndex((l) => l.startsWith("data:"))
+    let ev
+    if (at !== -1) {
+      try {
+        ev = JSON.parse(lines[at].replace(/^data: ?/, "").replace(/\r$/, ""))
+      } catch {}
+    }
+    if (ev?.type === "content_block_start" && isAmrRedacted(ev.content_block)) {
+      ev.content_block = { type: "thinking", thinking: "", signature: "" }
+      // the line keeps its own terminator: a CRLF stream stays CRLF
+      lines[at] = `data: ${JSON.stringify(ev)}${lines[at].endsWith("\r") ? "\r" : ""}`
+      controller.enqueue(encoder.encode(lines.join("\n") + sep))
+      return
+    }
+    controller.enqueue(encoder.encode(block + sep))
+  }
+
+  const drain = (controller) => {
+    for (;;) {
+      const lf = pending.indexOf("\n\n")
+      const crlf = pending.indexOf("\r\n\r\n")
+      const [at, sep] = crlf !== -1 && (lf === -1 || crlf < lf) ? [crlf, "\r\n\r\n"] : lf !== -1 ? [lf, "\n\n"] : [-1, ""]
+      if (at === -1) return
+      emit(pending.slice(0, at), sep, controller)
+      pending = pending.slice(at + sep.length)
+    }
+  }
+
+  return source.pipeThrough(new TransformStream({
+    transform(chunk, controller) {
+      pending += decoder.decode(chunk, { stream: true })
+      drain(controller)
+    },
+    flush(controller) {
+      pending += decoder.decode()
+      drain(controller)
+      if (pending) controller.enqueue(encoder.encode(pending))
+    },
+  }))
+}
+
 // the provider's own default: a model this plugin doesn't name is asked on
 // chat completions, where ten of the eleven thought
 const NPM = WIRE.chat
@@ -528,8 +619,14 @@ export const OpenDesignAuthPlugin = async () => {
       // a kept copy's: magpie hands back what the hook last wrote, and a model
       // kept from an earlier version would otherwise stay on the Responses API
       // it chose for every model, or on a rate the plan no longer charges
-      const models = { ...seed(), ...(was.models ?? {}) }
+      const videos = videoConfigModels()
+      const models = { ...seed(), ...videos, ...(was.models ?? {}) }
       for (const [id, m] of Object.entries(models)) {
+        if (videos[id]) {
+          models[id] = { ...videos[id], ...m, id, tool_call: false, reasoning: false, variants: {}, modalities: { input: ["text", "image"], output: ["video"] }, limit: { context: 0, output: 0 } }
+          delete models[id].also
+          continue
+        }
         const rate = RATES[id] === undefined ? undefined : "x" + RATES[id]
         // a kept copy's limit is capped too: an earlier version wrote the
         // catalog's 232000 for glm-5.3-flash, which amr-link refuses (CAP)
@@ -552,13 +649,21 @@ export const OpenDesignAuthPlugin = async () => {
       async models(provider, { auth } = {}) {
         const key = runtimeKeyOf(auth)
         if (!key) return provider.models
-        const r = await api(LINK, "/models", { key })
+        const [r, media] = await Promise.all([
+          api(LINK, "/models", { key }),
+          api(MEDIA, "/models", { key }).catch(() => ({ ok: false, status: 0, body: null })),
+        ])
         if (r.status === 401 || r.status === 403) {
           throw Object.assign(new Error(`Open Design refused the account's key (${said(r.body, "unauthorized")}) — sign in again`), { signIn: "expired" })
         }
-        if (!r.ok) return provider.models // magpie keeps the list it had
-        const models = modelsOf(r.body)
-        return Object.keys(models).length ? models : provider.models
+        const listed = r.ok ? videoModels(r.body) : {}
+        const videos = media.ok ? videoModels(media.body)
+          : media.status === 401 || media.status === 403 ? {}
+            : withFallbackVideos(listed)
+        const previous = Object.fromEntries(Object.entries(provider.models ?? {}).filter(([, model]) => !model.capabilities?.output?.video && !model.modalities?.output?.includes("video")))
+        if (!r.ok) return { ...previous, ...videos } // magpie keeps the chat list it had
+        const models = Object.fromEntries(Object.entries(modelsOf(r.body)).filter(([id]) => !listed[id]))
+        return Object.keys(models).length ? { ...models, ...videos } : { ...previous, ...videos }
       },
     },
     auth: {
@@ -605,4 +710,4 @@ export const OpenDesignAuthPlugin = async () => {
 
 // _internal is what the tests read through; magpie calls every exported
 // function as a plugin, so only the plugin itself is exported bare.
-export const _internal = { authOf, signFor, allowances, controlKeyOf, credits, modelsOf, money, rateOf, runtimeKeyOf, said, startDevice, thePlan, usedPercent, waitForDevice, windowName, when, workspaceOf }
+export const _internal = { authOf, signFor, plainThinkingSse, allowances, controlKeyOf, credits, modelsOf, money, rateOf, runtimeKeyOf, said, startDevice, thePlan, usedPercent, waitForDevice, windowName, when, workspaceOf }
