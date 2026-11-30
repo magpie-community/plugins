@@ -142,7 +142,9 @@ otherwise put the next ping past the 5 minutes (#626). A reply or ping
 that took longer than the interval is followed by a ping at once.
 
 - The conversation's next real request stops its pings; its own reply
-  starts them again. A conversation is the session the agent names (in
+  starts them again. Claude Code's next-input suggestion shares that session
+  and is answered while the main turn keeps its existing ping schedule.
+  A conversation is the session the agent names (in
   magpie, `x-magpie-session`, as the agent's own headers don't reach the
   plugin), the Claude Code subagent (`x-claude-code-agent-id`, in magpie
   `x-magpie-subagent`) and a hash of the
