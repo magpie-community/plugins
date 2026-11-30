@@ -27,8 +27,14 @@ describe("promptOf", () => {
     ])
     expect(p).toBe("Be brief.\n\nUser: one\n\nAssistant: two\n\nUser: three")
   })
-  test("a tool result, or a part agy can't attach, is refused, not dropped", () => {
-    expect(() => promptOf([{ role: "user", content: "a" }, { role: "tool", content: "b" }])).toThrow(/tool/)
+  test("a tool call and its result are typed in as what was done, and a result may come last", () => {
+    expect(promptOf([
+      { role: "user", content: "read a.txt" },
+      { role: "assistant", content: "Reading.", tool_calls: [{ id: "call_1", type: "function", function: { name: "read", arguments: '{"path":"a.txt"}' } }] },
+      { role: "tool", tool_call_id: "call_1", content: "hello" },
+    ])).toBe('User: read a.txt\n\nAssistant: Reading.\n[called read {"path":"a.txt"} as call_1]\n\nTool: [result of call_1]\nhello')
+  })
+  test("a part agy can't attach is refused, not dropped", () => {
     const one = (part) => () => promptOf([{ role: "user", content: [{ type: "text", text: "read it" }, part] }])
     expect(one({ type: "input_audio", input_audio: { data: "AAAA", format: "wav" } })).toThrow(/only; the message has audio \(wav\)$/)
     expect(one({ type: "input_audio", input_audio: { data: "AAAA", format: "wav" } })).toThrow(TAKES)
@@ -50,7 +56,7 @@ describe("promptOf", () => {
       { role: "user", content: "thanks" },
     ])).toBe("User: summarize this[attachment application/pdf]\n\nAssistant: It is a report.\n\nUser: thanks")
   })
-  test("the last message is the user's", () => {
+  test("the last message is the user's, or a tool's result", () => {
     expect(() => promptOf([{ role: "user", content: "a" }, { role: "assistant", content: "b" }])).toThrow(/user/)
   })
 })
@@ -448,6 +454,111 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(fs.existsSync(record)).toBe(false)
     }
   }, 30_000)
+
+  // the caller's tools: what a call ends the response with, and the
+  // request with its result going on with the same agy
+  const READ = { type: "function", function: { name: "read", description: "Read a file", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } } }
+  const asked = [{ role: "user", content: "read a.txt for me" }]
+  const call = (body) => handle(home, "agy-tui://local/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-3.1-pro-low", tools: [READ], ...body }) })
+  const withCall = async (f) => {
+    set("AGY_PATH", current)
+    set("FAKE_TUI_CALL", JSON.stringify({ name: "read", arguments: { path: "a.txt" } }))
+    for (const f of [record, `${record}.result`, `${record}.turn`]) fs.rmSync(f, { force: true })
+    try { await f() } finally { delete process.env.FAKE_TUI_CALL }
+  }
+  const gone = async (file) => {
+    for (let i = 0; i < 100 && fs.existsSync(file); i++) await new Promise((r) => setTimeout(r, 50))
+    return !fs.existsSync(file)
+  }
+
+  test("with tools, agy gets them from magpie's tool server in a HOME of the turn's own, every one eager, and only they are let through", async () => {
+    await withCall(async () => {
+      const res = await call({ messages: asked })
+      expect(res.status).toBe(200)
+      const r = JSON.parse(fs.readFileSync(record, "utf8"))
+      expect(r.tools).toEqual([{ name: "read", description: "Read a file", inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } }])
+      expect(r.home).not.toBe(home)
+      expect(r.mcpConfig.mcpServers.magpie).toMatchObject({ command: "/fake/magpie", args: ["mcp-helper", "/fake/callback", "/fake/tools.json", "/fake/listed"], disabled: false, tools: { read: { eager: true } } })
+      expect(r.mcpConfig.mcpServers.magpie.timeoutSeconds).toBeGreaterThanOrEqual(600)
+      expect(JSON.parse(r.args[r.args.indexOf("--settings") + 1]).permissions).toEqual({ allow: ["mcp(magpie/*)"] })
+      expect(r.hookMcp[0].decision).toBe("allow")
+      expect(r.hook[0].decision).toBe("deny")
+      expect(r.agentsMd).toContain("mcp_magpie_<name>")
+      // the account's own config is never written
+      expect(fs.existsSync(path.join(home, ".gemini", "config", "mcp_config.json"))).toBe(false)
+      const first = (await res.json()).choices[0]
+      expect(first.finish_reason).toBe("tool_calls")
+      expect(first.message.content).toBe("Let me look.")
+      expect(first.message.tool_calls).toEqual([{ id: "call_fake1", type: "function", function: { name: "read", arguments: '{"path":"a.txt"}' } }])
+      // the result goes to the agy that waits on it, and the reply goes on
+      const res2 = await call({ messages: [...asked, first.message, { role: "tool", tool_call_id: "call_fake1", content: "hello from a.txt" }] })
+      expect(res2.status).toBe(200)
+      const second = (await res2.json()).choices[0]
+      expect(second.finish_reason).toBe("stop")
+      expect(second.message.content).toBe("the fake's answer after the tool")
+      expect(JSON.parse(fs.readFileSync(`${record}.result`, "utf8"))).toEqual({ id: "call_fake1", content: "hello from a.txt", isError: false })
+      // one agy for both: the second request typed nothing in
+      expect(JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt).toBe("read a.txt for me")
+      expect(await gone(r.home)).toBe(true)
+      expect(await gone(r.dir)).toBe(true)
+      expect(fs.existsSync(path.join(home, ".gemini", "antigravity-cli"))).toBe(true)
+    })
+  }, 30_000)
+
+  test("streamed, the text before a call comes, then the call; the rest after the result, not again what came before", async () => {
+    await withCall(async () => {
+      const { events } = await readStream(await call({ stream: true, messages: asked }))
+      const parsed = events.filter((e) => e !== "[DONE]").map((e) => JSON.parse(e).choices[0])
+      expect(parsed.map((c) => c.delta.content ?? "").join("")).toBe("Let me look.")
+      expect(parsed.find((c) => c.delta.tool_calls)?.delta.tool_calls).toEqual([{ index: 0, id: "call_fake1", type: "function", function: { name: "read", arguments: '{"path":"a.txt"}' } }])
+      expect(parsed.at(-1).finish_reason).toBe("tool_calls")
+      expect(events.at(-1)).toBe("[DONE]")
+      const message = { role: "assistant", content: "Let me look.", tool_calls: [{ id: "call_fake1", type: "function", function: { name: "read", arguments: '{"path":"a.txt"}' } }] }
+      const { events: e2 } = await readStream(await call({ stream: true, messages: [...asked, message, { role: "tool", tool_call_id: "call_fake1", content: [{ type: "text", text: "hello" }] }] }))
+      const p2 = e2.filter((e) => e !== "[DONE]").map((e) => JSON.parse(e).choices[0])
+      expect(p2.map((c) => c.delta.content ?? "").join("")).toBe("the fake's answer after the tool")
+      expect(p2.at(-1).finish_reason).toBe("stop")
+    })
+  }, 30_000)
+
+  test("a result no agy waits on any more (gone past its wait) starts a turn of its own, the conversation typed in", async () => {
+    await withCall(async () => {
+      set("AGY_TUI_PARK_TIMEOUT_MS", "300")
+      try {
+        const first = (await (await call({ messages: asked })).json()).choices[0]
+        const r = JSON.parse(fs.readFileSync(record, "utf8"))
+        // the parked turn ends at its wait, its files with it
+        expect(await gone(r.dir)).toBe(true)
+        delete process.env.FAKE_TUI_CALL
+        const res = await call({ messages: [...asked, first.message, { role: "tool", tool_call_id: "call_fake1", content: "hello" }] })
+        expect(res.status).toBe(200)
+        expect((await res.json()).choices[0].message.content).toBe("the fake's answer")
+        expect(JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt).toBe('User: read a.txt for me\n\nAssistant: Let me look.\n[called read {"path":"a.txt"} as call_fake1]\n\nTool: [result of call_fake1]\nhello')
+        expect(fs.existsSync(`${record}.result`)).toBe(false)
+      } finally {
+        delete process.env.AGY_TUI_PARK_TIMEOUT_MS
+      }
+    })
+  }, 30_000)
+
+  test("tools turned off, or none, start agy as before; a magpie whose terminal has no tools is told to update", async () => {
+    set("AGY_PATH", current)
+    fs.rmSync(record, { force: true })
+    const res = await call({ tool_choice: "none", messages: asked })
+    expect(res.status).toBe(200)
+    const r = JSON.parse(fs.readFileSync(record, "utf8"))
+    expect(r.tools).toBeNull()
+    expect(r.home).toBe(home)
+    expect(r.agentsMd).toContain("Answer in text.")
+    set("FAKE_TUI_NO_TOOLS", "1")
+    try {
+      const old = await call({ messages: asked })
+      expect(old.status).toBe(501)
+      expect((await old.json()).error.message).toMatch(/update magpie$/)
+    } finally {
+      delete process.env.FAKE_TUI_NO_TOOLS
+    }
+  }, 30_000)
 })
 
 // The real agy (AGY_TUI_TEST_AGY) in magpie's terminal (MAGPIE_EXE, a magpie
@@ -463,6 +574,7 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
   const brain = path.join(home, ".gemini", "antigravity-cli", "brain")
   const said = []
   const seen = []
+  const offeredSeen = []
   let fake
   const saved = {}
   const set = (k, v) => { saved[k] = process.env[k]; process.env[k] = v }
@@ -475,6 +587,20 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
         const url = new URL(req.url)
         if (req.method !== "POST" || !url.pathname.includes("streamGenerateContent")) return Response.json({ models: [] })
         const body = await req.json()
+        // the caller's read tool, as agy offers it: called once, and its
+        // output said back
+        const offered = (body.tools ?? []).flatMap((t) => t.functionDeclarations ?? []).map((d) => d.name)
+        const answered = (body.contents?.at(-1)?.parts ?? []).find((p) => p.functionResponse)?.functionResponse
+        const piece = (parts) => new Response(`data: ${JSON.stringify({ candidates: [{ content: { role: "model", parts }, finishReason: "STOP", index: 0 }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 4, totalTokenCount: 14 } })}\r\n\r\n`, { headers: { "Content-Type": "text/event-stream" } })
+        if (answered) {
+          offeredSeen.push(answered)
+          const said = JSON.stringify(answered.response ?? {})
+          return piece([{ text: said.includes("HELLO FROM THE CLIENT") ? "The file says HELLO FROM THE CLIENT." : `no output: ${said.slice(0, 200)}` }])
+        }
+        if (offered.includes("mcp_magpie_read") && JSON.stringify(body.contents?.at(-1) ?? {}).includes("read notes.txt with the tool")) {
+          offeredSeen.push(body.tools)
+          return piece([{ text: "Let me look." }, { functionCall: { name: "mcp_magpie_read", args: { path: "notes.txt", toolSummary: "reading notes" } }, thoughtSignature: "c2ln" }])
+        }
         let last = ""
         for (const c of body.contents ?? []) for (const p of c.parts ?? []) {
           if (c.role === "user" && p.text) last = p.text
@@ -635,9 +761,70 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     expect(body.error.message).not.toContain("────")
   }, 180_000)
 
+  test("with tools, the model's call ends the response with it, and its result, sent back, goes on in the same agy", async () => {
+    const READ = { type: "function", function: { name: "read", description: "Read a file of the user's", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } } }
+    const asked = [{ role: "user", content: "read notes.txt with the tool" }]
+    const call = (messages, stream) => handle(home, "agy-tui://local/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-3.1-pro-low", stream, tools: [READ], messages }) })
+    const config = path.join(home, ".gemini", "config", "mcp_config.json")
+    const before = fs.readFileSync(config, "utf8")
+    const res = await call(asked, true)
+    expect(res.status).toBe(200)
+    const events = (await res.text()).split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)).choices[0])
+    const tc = events.find((c) => c.delta.tool_calls)?.delta.tool_calls[0]
+    expect(tc.function.name).toBe("read")
+    expect(JSON.parse(tc.function.arguments)).toEqual({ path: "notes.txt" })
+    expect(events.at(-1).finish_reason).toBe("tool_calls")
+    expect(events.map((c) => c.delta.content ?? "").join("")).toBe("Let me look.")
+    // agy was given the tool as its Gemini takes it
+    const decl = offeredSeen[0].flatMap((t) => t.functionDeclarations ?? []).find((d) => d.name === "mcp_magpie_read")
+    expect(decl.description).toContain("Read a file of the user's")
+    const message = { role: "assistant", content: "Let me look.", tool_calls: [{ id: tc.id, type: "function", function: tc.function }] }
+    const res2 = await call([...asked, message, { role: "tool", tool_call_id: tc.id, content: "HELLO FROM THE CLIENT" }], false)
+    expect(res2.status).toBe(200)
+    const body = await res2.json()
+    expect(body.choices[0].finish_reason).toBe("stop")
+    expect(body.choices[0].message.content).toBe("The file says HELLO FROM THE CLIENT.")
+    // the account's config is as it was, and nothing of the turn is kept
+    expect(fs.readFileSync(config, "utf8")).toBe(before)
+    for (let i = 0; i < 50 && fs.existsSync(brain) && fs.readdirSync(brain).length; i++) await Bun.sleep(100)
+    expect(fs.existsSync(brain) ? fs.readdirSync(brain) : []).toEqual([])
+    expect(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith("agy-tui-home-"))).toEqual([])
+  }, 240_000)
+
   test("signed out, the account is told to sign in again", async () => {
     const res = await handle(path.join(state, "nobody"), "agy-tui://local/chat/completions", { body: JSON.stringify({ messages: [{ role: "user", content: "x" }] }) })
     expect(res.status).toBe(401)
     expect(res.headers.get("X-Magpie-Sign-In")).toBe("expired")
+  })
+})
+
+describe("the caller's tools as agy's MCP tools", () => {
+  test("a function's parameters are its input schema, made what agy's Gemini takes; toolSummary is agy's own", async () => {
+    const { mcpToolsOf } = await import("./tools.mjs")
+    const tools = mcpToolsOf({ tools: [
+      { type: "function", function: { name: "read", description: "Read", parameters: { type: "object", properties: { path: { type: ["string", "null"] }, toolSummary: { type: "string" } }, required: ["path", "toolSummary"] } } },
+      { type: "function", function: { name: "now" } },
+    ] })
+    expect(tools.map((t) => t.name)).toEqual(["read", "now"])
+    expect(tools[0].inputSchema.required).toEqual(["path"])
+    expect(tools[1].inputSchema).toEqual({ type: "object", properties: {}, additionalProperties: true })
+  })
+  test("tool_choice none offers none; one named offers that one; a tool agy can't take is refused", async () => {
+    const { mcpToolsOf } = await import("./tools.mjs")
+    const fn = (name) => ({ type: "function", function: { name } })
+    expect(mcpToolsOf({ tools: [fn("a")], tool_choice: "none" })).toEqual([])
+    expect(mcpToolsOf({ messages: [] })).toEqual([])
+    expect(mcpToolsOf({ tools: [fn("a"), fn("b")], tool_choice: { type: "function", function: { name: "b" } } }).map((t) => t.name)).toEqual(["b"])
+    expect(() => mcpToolsOf({ tools: [fn("a"), fn("a")] })).toThrow(/declared twice/)
+    expect(() => mcpToolsOf({ tools: [fn("a b")] })).toThrow(/valid name/)
+    expect(() => mcpToolsOf({ tools: [{ type: "web_search" }] })).toThrow(/function tools only/)
+    expect(() => mcpToolsOf({ tools: [fn("a")], tool_choice: { type: "function", function: { name: "c" } } })).toThrow(/doesn't declare/)
+  })
+  test("a tool result is text, or MCP blocks with its images as data", async () => {
+    const { toolContent } = await import("./index.mjs")
+    expect(toolContent("hi")).toBe("hi")
+    expect(toolContent([{ type: "text", text: "hi" }])).toBe("hi")
+    expect(toolContent([{ type: "text", text: "see" }, { type: "image_url", image_url: { url: pngURL } }])).toEqual([{ type: "text", text: "see" }, { type: "image", data: PNG.toString("base64"), mimeType: "image/png" }])
+    expect(() => toolContent([{ type: "image_url", image_url: { url: "https://example.invalid/a.png" } }])).toThrow(/as data/)
   })
 })

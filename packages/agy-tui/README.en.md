@@ -12,20 +12,24 @@ Antigravity's models through agy's own interactive mode (its TUI). Each request 
 
 Each account has a home of its own (`~/.local/state/magpie-agy-tui/accounts/<id>`), where agy keeps its sign-in as a file. Your own `~/.gemini`, skills and MCP servers are neither used nor changed.
 
-agy runs on its default agent, never a custom one (`--agent`), which agy 1.5.17 and newer bill at about four times the quota. The turn's folder holds an `AGENTS.md` telling the model to answer in text, an `.agents/skills.json` that leaves agy's bundled skills out, and a PreToolUse hook (`.agents/hooks.json`) that turns down every tool call.
+agy runs on its default agent, never a custom one (`--agent`), which agy 1.5.17 and newer bill at about four times the quota. The turn's folder holds an `AGENTS.md` telling the model to answer in text, an `.agents/skills.json` that leaves agy's bundled skills out, and a PreToolUse hook (`.agents/hooks.json`) that turns down every call of agy's own tools.
+
+## Tools
+
+A request's tools (`tools`, function tools) are given to the model through magpie's tool server (`magpie mcp-helper`, which `tui-helper` starts): agy lists them as `mcp_magpie_<name>`, and only those get past the hook. When the model calls one, the response ends with that tool call (`finish_reason: "tool_calls"`), streamed or not, and agy waits, its turn kept, for the request that brings the call's result (`role: "tool"`, by its `tool_call_id`); the answer goes on from there in the same agy. A result that comes after the turn stopped waiting (10 minutes by default) starts a new turn, the conversation with its calls and results typed in as text. The tool server's config goes in a HOME of the turn's own, beside links to the account's, so turns of one account run side by side and the account's `mcp_config.json` is never written. `tool_choice: "none"` offers none. A tool result's text goes as it is, an image in it as an image (sent as a data: URL).
 
 ## Limits (v0.1)
 
-- Text, images and videos: the caller's tools are not offered to the model, and a tool result is refused (400).
 - Images (PNG, JPEG, GIF, WebP, BMP, TIFF, SVG; up to 10 MB each) and videos (MP4, MOV, WebM, AVI; up to 50 MB each), sent inline as a data: URL, go to agy as attachments, the way a file dragged into its prompt does: what agy 1.5.19's prompt attaches, at its own size limits. Images work with Gemini and Claude models, videos with Gemini models. Each file is written to the turn's folder and deleted with it.
 - Anything else agy's prompt doesn't attach, so it is refused (400) with what it was, never dropped: a PDF, audio, a text or code file, a HEIC, a link to a file instead of the file itself, and a video for a Claude model.
-- Each request is a new agy conversation; the conversation before it is pasted with it as text.
+- Each request is a new agy conversation, but for a tool call's result, which goes on in the agy that made the call; the conversation before it is pasted with it as text.
 - A streamed request gets the answer as the model writes it: agy commits each piece of the reply to its own conversation store (`conversations/<id>.db`), and the plugin reads what is new, read-only. When the store can't be read, the answer comes whole when the turn ends.
-- It needs magpie v0.1.5027 or newer (with `tui-helper`). Not yet tried on Windows.
+- It needs magpie 0.1.5217 or newer (with `tui-helper` and its tool server); an older magpie is told to update when a request has tools. Not yet tried on Windows.
 
 ## Options (environment)
 
 - `AGY_PATH`: where agy is.
 - `AGY_TUI_TURN_TIMEOUT_MS`: the longest a turn may take, 15 minutes by default.
+- `AGY_TUI_PARK_TIMEOUT_MS`: how long a turn waits for a tool call's result, 10 minutes by default.
 - `AGY_TUI_ATTACH_TIMEOUT_MS`: how long agy may take to attach a turn's images and videos, 15 seconds by default.
 - `AGY_TUI_KEEP=1`: keep each turn's folder (its images and videos too) and agy's conversation, to look into a problem.

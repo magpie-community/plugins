@@ -8,7 +8,12 @@
 // (FAKE_TUI_RECORD.turn). With FAKE_TUI_STREAM (the answer's pieces, a JSON
 // array), it commits the reply to the conversation's store piece by piece
 // as agy 1.5.20 does, status 8 while it comes and 3 once whole, before the
-// transcript has it.
+// transcript has it. Given tools first ({"tools"}), it names a tool server
+// ({"mcp"}), records the HOME agy would run in and its mcp_config.json, and
+// says the tools were listed; with FAKE_TUI_CALL (a call's name and
+// arguments, JSON) the model writes a line and calls that tool, and the
+// turn waits for its result (FAKE_TUI_RECORD.result) before it answers.
+// FAKE_TUI_NO_TOOLS: a tui-helper from before tools, which refuses them.
 import { spawnSync } from "node:child_process"
 import { createRequire } from "node:module"
 import fs from "node:fs"
@@ -41,14 +46,14 @@ function listing(dir, base = dir) {
   return names.sort()
 }
 
-function hookDecision(dir) {
+function hookDecision(dir, name = "run_command") {
   let hooks
   try { hooks = JSON.parse(fs.readFileSync(path.join(dir, ".agents", "hooks.json"), "utf8")) } catch { return null }
   const decisions = []
   for (const set of Object.values(hooks)) {
     for (const entry of set.PreToolUse ?? []) {
       for (const h of entry.hooks ?? []) {
-        const r = spawnSync("sh", ["-c", h.command], { cwd: dir, input: JSON.stringify({ hookEventName: "PreToolUse", toolCall: { name: "run_command", args: { CommandLine: "ls" } } }), encoding: "utf8" })
+        const r = spawnSync("sh", ["-c", h.command], { cwd: dir, input: JSON.stringify({ hookEventName: "PreToolUse", toolCall: { name, args: { CommandLine: "ls" } } }), encoding: "utf8" })
         try { decisions.push(JSON.parse(r.stdout)) } catch { decisions.push({ unreadable: r.stdout + r.stderr }) }
       }
     }
@@ -67,11 +72,26 @@ function varint(n) {
 const field = (f, bytes) => [...varint(f * 8 + 2), ...varint(bytes.length), ...bytes]
 const payload = (status, text) => Uint8Array.from([...varint(8), ...varint(15), ...varint(32), ...varint(status), ...field(20, field(1, [...new TextEncoder().encode(text)]))])
 
+let tools = null
+let waiting = null
 const rl = readline.createInterface({ input: process.stdin })
 rl.on("line", (line) => {
   let m
   try { m = JSON.parse(line) } catch { return }
-  if (m.start) {
+  if (m.tools) {
+    if (process.env.FAKE_TUI_NO_TOOLS) {
+      out({ error: 'the first line is {"start": {"path": …}}' })
+      process.exit(1)
+    }
+    tools = m.tools
+    out({ mcp: { command: "/fake/magpie", args: ["mcp-helper", "/fake/callback", "/fake/tools.json", "/fake/listed"] } })
+  } else if (m.result) {
+    if (!waiting || m.result.id !== waiting.id) return out({ error: `result: no call ${JSON.stringify(m.result.id)} is waiting` })
+    fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.result`, JSON.stringify(m.result))
+    const w = waiting
+    waiting = null
+    w.go()
+  } else if (m.start) {
     start = m.start
     const dir = m.start.dir
     const read = (rel) => { try { return fs.readFileSync(path.join(dir, rel), "utf8") } catch { return null } }
@@ -83,8 +103,13 @@ rl.on("line", (line) => {
       agentsMd: read("AGENTS.md"),
       skills: read(path.join(".agents", "skills.json")),
       hook: hookDecision(dir),
+      home: process.env.HOME,
+      tools,
+      mcpConfig: tools ? JSON.parse(fs.readFileSync(path.join(process.env.HOME, ".gemini", "config", "mcp_config.json"), "utf8")) : null,
+      hookMcp: tools ? hookDecision(dir, "mcp_magpie_read") : null,
     }))
     out({ started: true })
+    if (tools) out({ listed: true })
     out({ screen: `agy\n────\n>\n────\n  ${READY}` })
   } else if (typeof m.write === "string") {
     if (m.write !== "\r") {
@@ -106,6 +131,30 @@ rl.on("line", (line) => {
     const logs = path.join(ac, "brain", "fake-conversation", ".system_generated", "logs")
     fs.mkdirSync(logs, { recursive: true })
     const asked = { type: "USER_INPUT", content: `<USER_REQUEST>\n${prompt}\n</USER_REQUEST>${media.length ? `\n<ADDITIONAL_METADATA>\nThe user has uploaded ${media.length} image(s)\n</ADDITIONAL_METADATA>` : ""}` }
+    const call = process.env.FAKE_TUI_CALL ? JSON.parse(process.env.FAKE_TUI_CALL) : null
+    if (call) {
+      // a line, the call, and once its result is in, the answer
+      fs.writeFileSync(path.join(logs, "transcript_full.jsonl"), JSON.stringify(asked) + "\n")
+      const { Database } = require("bun:sqlite")
+      fs.mkdirSync(path.join(ac, "conversations"), { recursive: true })
+      const db = new Database(path.join(ac, "conversations", "fake-conversation.db"))
+      db.run("PRAGMA journal_mode = WAL")
+      db.run("CREATE TABLE IF NOT EXISTS steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_payload blob)")
+      db.run("INSERT INTO steps VALUES (0, 14, 3, ?)", [Uint8Array.from([8, 14])])
+      db.run("INSERT INTO steps VALUES (1, 15, 3, ?)", [payload(3, "Let me look.")])
+      waiting = {
+        id: "call_fake1",
+        go: () => {
+          const answer = "the fake's answer after the tool"
+          db.run("INSERT INTO steps VALUES (2, 15, 3, ?)", [payload(3, answer)])
+          db.close()
+          fs.writeFileSync(path.join(logs, "transcript_full.jsonl"), [asked, { type: "PLANNER_RESPONSE", content: "Let me look." }, { type: "PLANNER_RESPONSE", content: answer }].map((r) => JSON.stringify(r)).join("\n") + "\n")
+          setTimeout(() => out({ screen: `> ${prompt}\n${answer}\n  ${READY}` }), 300)
+        },
+      }
+      setTimeout(() => out({ call: { id: "call_fake1", name: call.name, arguments: call.arguments } }), 200)
+      return
+    }
     const pieces = process.env.FAKE_TUI_STREAM ? JSON.parse(process.env.FAKE_TUI_STREAM) : null
     const answer = pieces ? pieces.join("") : "the fake's answer"
     const finish = () => {
