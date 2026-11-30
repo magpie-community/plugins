@@ -338,6 +338,41 @@ test("the old host does not save a rebase entry another host already took", asyn
   })
 })
 
+for (const reclaimed of [false, true]) {
+  test("a rebase fallback cleans up the old workspace only if it was not reclaimed (" + reclaimed + ")", async () => {
+    await twoHosts({}, async ({ old, fresh, file }) => {
+      const { body, holder, pending, entry } = await parkedByOld(old, file)
+      recordPrompts(fresh, { prompts: [] })
+      const answer = fresh.request(structuredClone(body))
+      const lock = file + ".lock"
+      let locked = false
+      try {
+        await until(() => !stateEntries(file).some((item) => item.key === entry.key))
+        fs.writeFileSync(lock, JSON.stringify({ pid: process.pid }), { flag: "wx" })
+        locked = true
+        await holder.release()
+        await (await pending).text()
+        assert.equal((await readSse(await answer)).stopReason, "end_turn")
+        const [{ params }] = methods(fresh, "session/resume")
+        assert.equal(params.sessionId, entry.sessionId)
+        assert.notEqual(params.cwd, entry.workspace)
+      } finally {
+        if (locked) fs.rmSync(lock, { force: true })
+        await holder.release()
+      }
+
+      const newOwner = path.join(entry.workspace, ".magpie-agy-owner")
+      if (reclaimed) fs.writeFileSync(newOwner, "another host now owns the directory")
+      for (const kit of [old, fresh]) {
+        for (const proc of [...kit.module.__agyTestAllProcs]) await proc.stop()
+      }
+      assert.deepEqual(fs.readdirSync(path.dirname(file)).filter(name => /^magpie-agy-bridge-(?!bin)/.test(name)),
+        reclaimed ? [path.basename(entry.workspace)] : [])
+      if (reclaimed) assert.equal(fs.readFileSync(newOwner, "utf8"), "another host now owns the directory")
+    })
+  })
+}
+
 test("an old agy that outlives the wait: the new host replays in a new session, never resumes beside it", async () => {
   await twoHosts({ env: { AGY_BRIDGE_REBASE_HOLDER_WAIT_MS: "200" } }, async ({ old, fresh, file }) => {
     const capture = captureEvents()

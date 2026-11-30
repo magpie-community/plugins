@@ -2791,7 +2791,14 @@ class Proc {
       // anywhere else replays its whole history uncached. It
       // starts again in its own folder, made again if it was removed.
       await workspaceRemovals.get(this.workspace)?.catch(() => {})
-      if (!await claimWorkspace(this.workspace, this.workspaceOwner)) this.workspace = null
+      if (!await claimWorkspace(this.workspace, this.workspaceOwner)) {
+        // A consumed rebase entry hands over cleanup once its agy has exited.
+        // Keep that responsibility when this agy needs a different directory.
+        if (this.resumeFrom?.rebase && this.resumeFrom.workspaceOwner) {
+          this.abandonedWorkspace = { path: this.workspace, owner: this.resumeFrom.workspaceOwner }
+        }
+        this.workspace = null
+      }
     }
     if (!this.workspace) {
       this.workspace = await fs.promises.mkdtemp(path.join(os.tmpdir(), "magpie-agy-bridge-"))
@@ -4164,24 +4171,22 @@ class Proc {
       // the folder never goes from under an agy that resumed in it.
       if (![...allProcs].some((proc) => proc !== this && proc.workspace === this.workspace)) {
         const { convKey, sessionId, workspace } = this
-        let aside = null
-        try {
-          withStateLock(sessionStateFile(), () => {
-            if (!readStateFile().some((entry) => entry?.key === convKey && entry.sessionId === sessionId && entry.rebase)) {
-              // taken by another host: never written back from this one's copy
-              if (parked.get(convKey)?.sessionId === sessionId) parked.delete(convKey)
-              return
-            }
-            aside = takeWorkspaceLocked(workspace, this.workspaceOwner).aside
-          })
-        } catch {}
-        if (aside) await fs.promises.rm(aside, { recursive: true, force: true, maxRetries: 3 }).catch(() => {})
+        await releaseWorkspace(workspace, this.workspaceOwner, () => {
+          if (readStateFile().some((entry) => entry?.key === convKey && entry.sessionId === sessionId && entry.rebase)) return true
+          // Taken by another host. Never write it back from this one's copy.
+          if (parked.get(convKey)?.sessionId === sessionId) parked.delete(convKey)
+          return false
+        })
       }
     } else if (this.workspace && ![...allProcs].some((proc) => proc !== this && proc.workspace === this.workspace)) {
       const removal = releaseWorkspace(this.workspace, this.workspaceOwner)
       workspaceRemovals.set(this.workspace, removal)
       await removal
       if (workspaceRemovals.get(this.workspace) === removal) workspaceRemovals.delete(this.workspace)
+    }
+    if (this.abandonedWorkspace) {
+      const { path, owner } = this.abandonedWorkspace
+      await releaseWorkspace(path, owner)
     }
     allProcs.delete(this)
   }
@@ -4245,9 +4250,9 @@ function takeWorkspaceLocked(workspace, owner) {
   return { aside }
 }
 
-async function releaseWorkspace(workspace, owner) {
+async function releaseWorkspace(workspace, owner, shouldRelease = () => true) {
   for (let attempt = 0; attempt < 4; attempt++) {
-    const taken = withStateLock(sessionStateFile(), () => takeWorkspaceLocked(workspace, owner))
+    const taken = withStateLock(sessionStateFile(), () => shouldRelease() ? takeWorkspaceLocked(workspace, owner) : { kept: true })
     if (taken && !taken.busy) {
       if (taken.aside) await fs.promises.rm(taken.aside, { recursive: true, force: true, maxRetries: 3 }).catch(() => {})
       return
@@ -4704,6 +4709,7 @@ function writeParked(proc, midTurn, rebase = null) {
       rebase: true, count: rebase.rows.length, beyond: !!rebase.beyond,
       requestHash: digest(historyKey(rebase.messages)), requestCount: rebase.messages.length,
       stopping: true, holder: { pid: proc.child?.pid ?? null, host: HOST_ID },
+      workspaceOwner: proc.workspaceOwner,
     }
       : midTurn ? { midTurn: true, count: proc.expectedMessages.length } : {},
     at: Date.now(),
@@ -4926,6 +4932,7 @@ function takeParked(convKey, opts, miss = {}) {
     return {
       sessionId: entry.sessionId, expectedMessages: prefix, workspace, rebase: true, beyond: entry.beyond !== false,
       holder: entry.holder ?? null,
+      workspaceOwner: entry.workspaceOwner,
     }
   }
   // A step parked mid-turn is taken only by its results: the request goes
@@ -11183,6 +11190,10 @@ function reapOnExit() {
   for (const proc of allProcs) {
     // A process that just ended can hold its cwd (the workspace) for a moment.
     if (proc.workspace) releaseWorkspaceSync(proc.workspace, proc.workspaceOwner, windows ? 10 : 2)
+    if (proc.abandonedWorkspace) {
+      const { path, owner } = proc.abandonedWorkspace
+      releaseWorkspaceSync(path, owner, windows ? 10 : 2)
+    }
   }
   if (shimDir && shimDirOwned) {
     try { fs.rmSync(shimDir, { recursive: true, force: true }) } catch {}
