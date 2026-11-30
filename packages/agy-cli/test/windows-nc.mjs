@@ -193,7 +193,12 @@ test("Windows falls back to nc.cmd when the runtime can't build nc.exe", async (
       const dir = agyPathDir(kit)
       assert.match(path.basename(dir), /^magpie-agy-bridge-bin-/)
       assert.deepEqual(fs.readdirSync(dir), ["nc.cmd"])
-      assert.ok(!fs.readdirSync(kit.tmp).some((name) => name.startsWith("magpie-agy-bridge-nc")))
+      // no nc dir is made, and the failed build's dir is removed without
+      // the turn waiting for it (#1608): gone soon, not at once
+      assert.ok(!fs.readdirSync(kit.tmp).some((name) => name.startsWith("magpie-agy-bridge-nc-")))
+      const builds = () => fs.readdirSync(kit.tmp).filter((name) => name.startsWith("magpie-agy-bridge-ncbuild-"))
+      for (const end = Date.now() + 5000; builds().length && Date.now() < end; ) await new Promise((resolve) => setTimeout(resolve, 5))
+      assert.deepEqual(builds(), [])
     } finally {
       await kit.dispose()
     }
