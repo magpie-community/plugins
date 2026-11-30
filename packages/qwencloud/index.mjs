@@ -40,7 +40,7 @@ const CONTEXTS = { "qwen4-max": 1000000 }
 // the plan's image models: generated through the Model Studio endpoint, not
 // the OpenAI-compatible one (which answers 404 on this host)
 const IMAGE_MODELS = { "qwen-image-3.0-pro": "Qwen-Image-3.0-Pro", "wan2.7-image": "Wan2.7-Image", "wan2.7-image-pro": "Wan2.7-Image-Pro" }
-const IMAGE_ENDPOINT = "https://token-plan.maas.qwencloudapi.com/api/v1/services/aigc/multimodal-generation/generation"
+const IMAGE_ENDPOINT = `${HOST}/api/v1/services/aigc/multimodal-generation/generation`
 
 const catalogModels = (contexts = CONTEXTS) =>
   Object.fromEntries(

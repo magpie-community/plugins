@@ -58,7 +58,7 @@ const SIGNATURES = [
   { sig: [0x49, 0x44, 0x33], mime: "audio/mpeg", format: "mp3" },
   { sig: [0x66, 0x4c, 0x61, 0x43], mime: "audio/flac", format: "flac" },
   { sig: [0x4f, 0x67, 0x67, 0x53], mime: "audio/ogg", format: "ogg" },
-  { sig: [0x66, 0x74, 0x79, 0x70], mime: "audio/mp4", format: "mp4" },
+  { sig: [0x66, 0x74, 0x79, 0x70], mime: "audio/mp4", format: "mp4", offset: 4 },
 ]
 
 // a WAV header says its own sample rate (bytes 24-27, little endian)
@@ -69,19 +69,30 @@ function wavRate(bytes) {
   return rate > 0 && rate < 384000 ? rate : 16000
 }
 
+// a container this file does not recognise is still audio when the request's
+// own content-type says audio/*, so a rarely used codec is not refused
+function fallbackAudio(bytes, init) {
+  if (!bytes.length) return null
+  const type = String(new Headers(init.headers).get("content-type") ?? "").split(";")[0].trim().toLowerCase()
+  if (!type.startsWith("audio/")) return null
+  return { bytes, mime: type, format: type.split("/")[1] || "wav", sampleRate: 16000 }
+}
+
 // the audio skips the multipart wrapper magpie may hand us: the first RIFF,
 // ID3, fLaC, OggS or ftyp signature is where the file really starts
 function audioBytes(bytes) {
-  const at = (sig) => {
-    for (let i = 0; i + sig.length <= bytes.length; i++) {
+  const at = (sig, start = 0) => {
+    for (let i = start; i + sig.length <= bytes.length; i++) {
       let ok = true
       for (let j = 0; j < sig.length; j++) if (bytes[i + j] !== sig[j]) { ok = false; break }
       if (ok) return i
     }
     return -1
   }
-  for (const { sig, mime, format } of SIGNATURES) {
-    const i = at(sig)
+  for (const { sig, mime, format, offset = 0 } of SIGNATURES) {
+    // an mp4's ftyp follows its box size, so it is only a signature from there
+    const from = offset ? at(sig, offset) : at(sig)
+    const i = offset && from < 0 ? -1 : from
     if (i >= 0) {
       const body = bytes.subarray(i)
       return { bytes: body, mime, format, sampleRate: format === "wav" ? wavRate(body) : 16000 }
@@ -113,7 +124,8 @@ async function speech(input, init, key, fetchImpl) {
 }
 
 async function transcribe(init, key, fetchImpl) {
-  const found = audioBytes(await bytesOf(init.body))
+  const raw = await bytesOf(init.body)
+  const found = audioBytes(raw) ?? fallbackAudio(raw, init)
   if (!found) return err(400, "a transcription request needs an audio file")
   const { bytes, mime, format, sampleRate } = found
   const data = `data:${mime};base64,${Buffer.from(bytes).toString("base64")}`

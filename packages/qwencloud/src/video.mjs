@@ -81,12 +81,16 @@ async function create(input, init, key, fetchImpl) {
   const out = await res.json().catch(() => null)
   const task = out?.output?.task_id
   if (!task) return err(res.ok === false ? res.status : 502, out?.message ?? "the video endpoint gave no task")
-  return json({ id: `${model}::${task}`, object: "video", created_at: NOW(), status: "queued", progress: 0, model, seconds: req.seconds ? String(req.seconds) : "5" })
+  return json({ id: `${model}::${task}`, object: "video", created_at: NOW(), status: "queued", progress: 0, model, seconds: String(duration ?? 5) })
 }
 
 // the task's own submit time, so created_at does not drift with every poll
 function createdFrom(submitTime) {
-  const t = Date.parse(String(submitTime ?? "").replace(" ", "T"))
+  const raw = String(submitTime ?? "").trim()
+  if (!raw) return NOW()
+  // "2026-12-01 02:07:00.416" is UTC: the zone is added before parsing
+  const iso = /[zZ]|[+-]\d\d:?\d\d$/.test(raw) ? raw.replace(" ", "T") : `${raw.replace(" ", "T")}Z`
+  const t = Date.parse(iso)
   return Number.isFinite(t) ? Math.floor(t / 1000) : NOW()
 }
 

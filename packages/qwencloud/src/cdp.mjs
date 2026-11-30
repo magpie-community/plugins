@@ -162,10 +162,14 @@ const EMAIL_TIMEOUT_MS = 15000
 
 async function emailFromPage(cdp) {
   try {
+    let timer
     const res = await Promise.race([
       cdp.send("Runtime.evaluate", { expression: EMAIL_EXPR, awaitPromise: true, returnByValue: true }),
-      new Promise((_, reject) => setTimeout(() => reject(new Error("the console did not answer")), EMAIL_TIMEOUT_MS)),
-    ])
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("the console did not answer")), EMAIL_TIMEOUT_MS)
+        timer.unref?.()
+      }),
+    ]).finally(() => clearTimeout(timer))
     const v = res?.result?.value
     return typeof v === "string" && v.includes("@") ? v : null
   } catch {
