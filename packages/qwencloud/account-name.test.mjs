@@ -4,8 +4,8 @@ import { fetchAccountEmail } from "./src/account.mjs"
 const reply = (body) => async () => ({ ok: true, status: 200, json: async () => body })
 
 test("fetchAccountEmail reads data.Data.SecurityEmail", async () => {
-  const body = { code: "200", data: { Data: { SecurityEmail: "danila-763@yandex.ru", AliyunID: "danila-*******dex.ru" } } }
-  expect(await fetchAccountEmail({ cookie: "c=1", secToken: "t" }, reply(body))).toBe("danila-763@yandex.ru")
+  const body = { code: "200", data: { Data: { SecurityEmail: "user@example.com", AliyunID: "user-*******com" } } }
+  expect(await fetchAccountEmail({ cookie: "c=1", secToken: "t" }, reply(body))).toBe("user@example.com")
 })
 
 test("fetchAccountEmail returns null when no email is set", async () => {

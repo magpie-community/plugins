@@ -76,3 +76,11 @@ test("create passes an image URL to an image-driven model", async () => {
   await handleVideoFetch("http://x/v1/videos", { method: "POST", body: JSON.stringify({ model: "qwencloud-plus/happyhorse-1.1-i2v", prompt: "wave", image_url: "https://oss.example/a.png" }) }, { key: "k", fetchImpl: impl })
   expect(body.input.img_url).toBe("https://oss.example/a.png")
 })
+
+test("a thrown fetch is answered as a 502, not left unhandled", async () => {
+  const impl = async () => { throw new Error("network down") }
+  const res = await handleVideoFetch("http://x/v1/videos", { method: "POST", body: JSON.stringify({ model: "wan3.0-video", prompt: "x" }) }, { key: "k", fetchImpl: impl })
+  expect(res.status).toBe(502)
+  const out = await res.json()
+  expect(out.error.message).toContain("network down")
+})

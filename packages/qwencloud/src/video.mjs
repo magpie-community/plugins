@@ -116,9 +116,9 @@ export async function handleVideoFetch(input, init = {}, { key, fetchImpl = fetc
   if (!route) return null
   const method = String(init.method ?? "GET").toUpperCase()
   try {
-    if (route.kind === "create") return method === "POST" ? create(input, init, key, fetchImpl) : err(405, "use POST to start a video")
+    if (route.kind === "create") return method === "POST" ? await create(input, init, key, fetchImpl) : err(405, "use POST to start a video")
     if (method !== "GET") return err(405, "use GET to read a video")
-    return route.kind === "content" ? content(route.id, key, fetchImpl) : read(route.id, key, fetchImpl)
+    return route.kind === "content" ? await content(route.id, key, fetchImpl) : await read(route.id, key, fetchImpl)
   } catch (e) {
     return err(502, String(e?.message ?? e))
   }
