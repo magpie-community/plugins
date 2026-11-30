@@ -653,6 +653,85 @@ test("plan credits and extra ones from the detail lists: the whole stops the acc
   expect(u.windows.slice(0, 3).map((w) => [w.name, w.display, !!w.aside])).toEqual([["Credits", "0 / 500", true], ["Extra credits", "20 / 1300", true], ["Total credits", "20 / 1800", false]])
 })
 
+// yegetables (#1731, 2026-11-30 00:09 UTC+8, a China-site free account,
+// workbuddy 0.2.47): "Credits" 500 / 500 renewing 2026-11-30T15:59:59Z,
+// "Extra credits" 862.17 / 3000, the soonest 37.83 ending
+// 2026-12-08T16:00:01Z, and "Total credits" 1362.17 / 3500 renewing with
+// the plan's. magpie's Use before expiry spread the whole 61% left over the
+// 25 hours to that reset and sent the account first all day, though none
+// of the extra credits ends there. The Total says how many outlast it.
+// The windows are the reporter's; the packages behind them weren't shown,
+// so the extra credits left are split here into the 37.83 and 2,100 more
+// ending later, and the dates moved ten years on for Date.now().
+test("the extra credits that outlast the plan's reset are said on the whole (yegetables, #1731)", async () => {
+  const on = (iso) => iso.replace(/^2026/, "2036")
+  const plan = { ...CN_FREE.Accounts[1], CycleCapacityRemainPrecise: "0", CycleStartTime: "2036-11-01 00:00:00", CycleEndTime: "2036-11-30 23:59:59" }
+  const gift = (left, end) => ({ ...CN_FREE.Accounts[0], CycleCapacityRemainPrecise: String(left), CycleStartTime: "2036-11-08 10:00:00", CycleEndTime: "2037-01-01 00:00:00",
+    DeductionEndTime: Date.parse(on(end)) })
+  const summary = { ...CN_FREE_SUMMARY, Packages: [
+    { ...CN_FREE_SUMMARY.Packages[0], CycleTotalCapacity: "3000", CycleRemainCapacity: "2137.83", CycleUsedCapacity: "862.17" },
+    { ...CN_FREE_SUMMARY.Packages[1], CycleRemainCapacity: "0", CycleUsedCapacity: "500" },
+  ] }
+  const lists = (gifts) => serve({
+    "/billing/meter/get-user-resource-summary": () => ok(summary),
+    "/billing/meter/get-user-resource-paid-packages": () => ok({ TotalCount: 0, Accounts: [] }),
+    "/billing/meter/get-user-resource-free-packages": () => ok({ TotalCount: gifts.length + 1, Accounts: [...gifts, plan] }),
+  })
+  const auth = { type: "oauth", access: "a", refresh: "r", expires: later(), uid: "u" }
+  lists([gift(37.83, "2026-12-08T16:00:01Z"), gift(2100, "2026-12-28T16:00:01Z")])
+  let [credits, extra, total] = (await usageOf(WorkBuddyAuthPlugin, auth)).windows
+  expect([credits.display, extra.display, total.display]).toEqual(["500 / 500", "862.17 / 3000", "1362.17 / 3500"])
+  expect(credits.resetsAt).toBe(on("2026-11-30T15:59:59.000Z"))
+  expect(total).toMatchObject({ resetsAt: credits.resetsAt, runsOut: 37.83, runsOutAt: on("2026-12-08T16:00:01.000Z") })
+  // all 2,137.83 left are extra credits that end after the reset
+  expect(total.outlasts).toBeCloseTo(2137.83, 6)
+  // and only the whole says it: the two set aside are as before
+  expect(credits.outlasts).toBeUndefined()
+  expect(extra.outlasts).toBeUndefined()
+
+  // 50 of them end the day before the reset: those are lost by then
+  lists([gift(50, "2026-11-29T16:00:00Z"), gift(37.83, "2026-12-08T16:00:01Z"), gift(2050, "2026-12-28T16:00:01Z")])
+  ;[, , total] = (await usageOf(WorkBuddyAuthPlugin, auth)).windows
+  expect(total).toMatchObject({ runsOut: 50, runsOutAt: on("2026-11-29T16:00:00.000Z") })
+  expect(total.outlasts).toBeCloseTo(2087.83, 6)
+  // lists showing more than the summary has left say no more than it
+  lists([gift(37.83, "2026-12-08T16:00:01Z"), gift(5000, "2026-12-28T16:00:01Z")])
+  ;[, , total] = (await usageOf(WorkBuddyAuthPlugin, auth)).windows
+  expect(total.outlasts).toBeCloseTo(2137.83, 6)
+  // none ending after the reset, or no reset known: none is said, and
+  // magpie takes all that is left as lost at the reset, as before
+  lists([gift(2137.83, "2026-11-29T16:00:00Z")])
+  ;[, , total] = (await usageOf(WorkBuddyAuthPlugin, auth)).windows
+  expect(total.outlasts).toBeUndefined()
+  serve({
+    "/billing/meter/get-user-resource-summary": () => ok(summary),
+    "/billing/meter/get-user-resource-paid-packages": () => ok({ TotalCount: 0, Accounts: [] }),
+    "/billing/meter/get-user-resource-free-packages": () => ok({ TotalCount: 1, Accounts: [gift(2137.83, "2026-12-28T16:00:01Z")] }),
+  })
+  ;[, , total] = (await usageOf(WorkBuddyAuthPlugin, auth)).windows
+  expect(total.resetsAt).toBeUndefined()
+  expect(total.outlasts).toBeUndefined()
+
+  // the plan's credits only in the summary, the extra ones only in the
+  // lists (listedExtra, ferock's shape): the same
+  const top = { PackageCode: "TCACA_code_009_0XmEQc2xOf", PackageName: "加量包", CapacityType: 1, CycleCapacitySizePrecise: "1000", CycleCapacityRemainPrecise: "900",
+    CycleStartTime: "2036-10-02 10:00:00", CycleEndTime: "2037-10-02 09:59:59", DeductionEndTime: Date.parse("2037-10-02T01:59:59Z"), ExpiredTime: "", Status: 0 }
+  serve({
+    "/billing/meter/get-user-resource-summary": () => ok({ ...summary, Packages: [summary.Packages[1]] }),
+    "/billing/meter/get-user-resource-paid-packages": () => ok({ TotalCount: 1, Accounts: [top] }),
+    "/billing/meter/get-user-resource-free-packages": () => ok({ TotalCount: 1, Accounts: [plan] }),
+  })
+  ;[credits, extra, total] = (await usageOf(WorkBuddyAuthPlugin, auth)).windows
+  expect([credits.display, extra.display, total.display]).toEqual(["500 / 500", "100 / 1000", "600 / 1500"])
+  expect(total.resetsAt).toBe(credits.resetsAt)
+  expect(total.outlasts).toBe(900)
+
+  // outlastsOf: a package whose end can't be read is taken as lost
+  const by = Date.parse("2036-11-30T15:59:59Z")
+  expect(_internal.outlastsOf(summary, [gift(10, "2026-12-08T16:00:01Z"), { ...gift(20, "2026-12-08T16:00:01Z"), DeductionEndTime: 0, CycleEndTime: "", ExpiredTime: "" }], by)).toBe(10)
+  expect(_internal.outlastsOf(summary, [gift(10, "2026-12-08T16:00:01Z")], NaN)).toBe(0)
+})
+
 test("a summary that already splits the credits, or lists with no extra ones, keep the card as it was", async () => {
   const empty = () => ok({ TotalCount: 0, Accounts: [] })
   serve({
@@ -807,9 +886,41 @@ test("a WorkBuddy AI card carries the free model's window from the ledger", asyn
     serve({ "/billing/meter/get-user-resource-summary": () =>
       ok({ IsPaidUser: false, Packages: [{ CycleTotalCapacity: "500", CycleUsedCapacity: "0" }] }) })
     const cn = await usageOf(WorkBuddyAuthPlugin, { ...auth, domain: "" })
-    // the China card is the model's own, and says its cap is an estimate
-    expect(cn.windows.map((w) => w.name)).toEqual(["Credits", "deepseek-v4.1-flash tokens (est.)"])
-    expect(cn.windows[1]).toMatchObject({ amount: 90_000_000, limit: 2e8, unit: "", aside: true })
+    // the China build's sum is no card: only WorkBuddy's refusal is one
+    // (CN_WINDOWS, Dazzle_sys on X)
+    expect(cn.windows.map((w) => w.name)).toEqual(["Credits"])
+  } finally {
+    rmSync(ledger, { force: true })
+  }
+})
+
+// Dazzle_sys on X (2026-11-30): a China account with every credit spent
+// read "deepseek-v4.1-flash token（估算）" with 40% left beside it, for a
+// model the China build charges credits for. The China card is WorkBuddy's
+// refusal alone: none from the ledger's sum, the refusal's while in force.
+test("a China account's card has no token estimate, only WorkBuddy's refusal (Dazzle_sys on X)", async () => {
+  const dir = join(home, ".config", "magpie")
+  mkdirSync(dir, { recursive: true })
+  const ledger = join(dir, "usage.jsonl")
+  const t = new Date(Date.now() - 3600_000).toISOString()
+  const spent = JSON.stringify({ provider: "workbuddy", providerAccount: "me@example.com", model: "deepseek-v4.1-flash", t, status: 200, in: 1_200_000, cache_read: 117_000_000, out: 771_664 })
+  // the reset two hours ahead, as the China build says it (UTC+8)
+  const reset = new Date(Date.now() + 2 * 3600_000 + 8 * 3600_000).toISOString().slice(0, 19).replace("T", " ")
+  const denied = JSON.stringify({ provider: "workbuddy", providerAccount: "me@example.com", model: "deepseek-v4.1-flash", t: new Date(Date.now() - 60_000).toISOString(), status: 429,
+    err: `WorkBuddy: 您的使用量已超出频率限制，将在 ${reset} UTC+8 重置，您也可以切换其他模型继续使用。` })
+  const auth = { type: "oauth", access: "cn-access", expires: later(), uid: "cn7", accountId: "me@example.com", domain: "" }
+  try {
+    writeFileSync(ledger, spent + "\n")
+    serve({ "/billing/meter/get-user-resource-summary": () =>
+      ok({ IsPaidUser: false, Packages: [{ CycleTotalCapacity: "1000", CycleUsedCapacity: "1000" }] }) })
+    const out = await usageOf(WorkBuddyAuthPlugin, auth)
+    expect(out.windows.map((w) => w.name)).toEqual(["Credits"])
+    expect(out.windows[0]).toMatchObject({ used: 100, amount: 1000, limit: 1000 })
+    writeFileSync(ledger, spent + "\n" + denied + "\n")
+    const refused = await usageOf(WorkBuddyAuthPlugin, { ...auth, uid: "cn8" })
+    expect(refused.windows.map((w) => w.name)).toEqual(["Credits", "deepseek-v4.1-flash tokens"])
+    expect(refused.windows[1]).toMatchObject({ used: 100, refused: true, display: "" })
+    expect(refused.windows[1].amount).toBeUndefined()
   } finally {
     rmSync(ledger, { force: true })
   }

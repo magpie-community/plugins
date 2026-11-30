@@ -123,6 +123,10 @@ test("a runtime under a non-ASCII folder builds nc.exe from an ASCII copy", asyn
   })
   try {
     await turn(kit, "hi")
+    const [spawn] = kit.acpSpawns
+    assert.equal(spawn.env.MAGPIE_AGY_HOOK_RUNTIME, runtime)
+    const batch = fs.readFileSync(path.join(spawn.cwd, ".agents", "tool-gate.cmd"), "utf8")
+    assert.match(batch, /"%MAGPIE_AGY_HOOK_RUNTIME%"/)
     const builds = buildsOf(kit)
     assert.equal(builds.length, 1)
     assert.notEqual(builds[0].file, runtime)
@@ -213,6 +217,29 @@ test("at exit on Windows every live agy's tree is ended and the workspaces remov
     assert.equal(kills[0].opts.windowsHide, true)
     for (const workspace of workspaces) assert.ok(!fs.existsSync(workspace), workspace)
     assert.ok(fs.existsSync(path.join(dir, "nc.exe")))
+  } finally {
+    await kit.dispose()
+  }
+})
+
+test("Windows exit retries a workspace rename while the directory is still busy", async () => {
+  const kit = await windowsKit()
+  try {
+    await turn(kit, "one")
+    const [{ cwd }] = kit.acpSpawns
+    const rename = fs.renameSync
+    let attempts = 0
+    fs.renameSync = (from, to) => {
+      if (from === cwd && ++attempts <= 2) throw Object.assign(new Error("workspace still in use"), { code: "EPERM" })
+      return rename(from, to)
+    }
+    try {
+      kit.module.__agyTestReapOnExit()
+    } finally {
+      fs.renameSync = rename
+    }
+    assert.equal(attempts, 3)
+    assert.equal(fs.existsSync(cwd), false)
   } finally {
     await kit.dispose()
   }

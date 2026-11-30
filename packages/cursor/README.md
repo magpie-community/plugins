@@ -100,7 +100,9 @@ plugin's `fetch` answers them on Cursor's agent API:
   an account that can't read its usage events, the step is estimated as
   before.
   Failures keep their statuses: 401 to sign in again, 429 at the
-  usage limit, 400 for a prompt too long, 403 for a region refusal.
+  usage limit, 400 for a prompt too long, 403 for a region refusal. A
+  temporary upstream failure is a 503 so clients retry it; a message
+  that names a real quota or rate limit stays a 429.
   Cursor's explicit "The provider refused to serve this request based on
   the content" is a 400 request refusal even when Cursor labels it
   unauthenticated. Its message is kept without a sign-in hint; the
@@ -116,13 +118,23 @@ reminder Claude Code sends beside a tool result reaches the plugin as a user
 message after it) also gets a retained Run of its own while a parent Run of
 the conversation still awaits results. That Run takes no reservation and
 leaves the parent alone; only its own calls' results resume it. Retention
-waits at most 120 seconds for a result batch and 15 minutes for a Run's total
-lifetime. A continuation arriving with less than 10 minutes of that lifetime
+waits at most 5 minutes for a result batch (a build or test run of more than
+two minutes no longer cuts the Run; plugins#1402) and 15 minutes for a Run's
+total lifetime. A continuation arriving with less than 10 minutes of that lifetime
 left rebuilds from supplied history on a fresh Run before submitting results
 to the old one, since one step can be a long answer. The absolute deadline
 still applies to an active segment; it is never extended by activity. A Run
 cut by it mid-answer ends with `native Run lifetime expired: the Run timed
 out; retry your request`, words agents ask again on.
+A new user turn always goes from the request's own history, never as a
+UserMessageAction on the checkpoint Cursor sent at the end of the turn
+before. Cursor's server takes that as its own CLI's next turn and writes
+its built-in system prompt over the caller's, so the agent's rules were
+lost from the second turn on, and that turn's prompt cache missed
+(plugins#1402, 0.2.53 and 0.2.54). From history the caller's system prompt
+stays, and Cursor's prompt cache still holds the earlier turns. The
+**Checkpoint resume** option below (on by default) goes on from that
+checkpoint another way, with a ResumeAction.
 The pool holds at most 8 owners per account and 32 per process, with
 bounded history, blobs, arguments, and pending writes. When pending writes
 reach their bound (a long history asks for its blobs at once, and a slow link
@@ -138,7 +150,7 @@ stateless: 60 seconds with no message at all, or 4 minutes with only
 Cursor's heartbeats (yetone/magpie#2672, where a Run sent some thinking and
 then nothing, and the reply waited until the agent gave up after 5 minutes).
 Only time spent waiting on Cursor counts: a retained Run waiting for the
-caller's tool results is bounded by the 120 seconds above instead. These
+caller's tool results is bounded by the 5 minutes above instead. These
 errors explicitly say `stream timed out`, so clients such as Pi that classify
 streamed errors by their message can apply their bounded retry policy. A timeout
 still fails the request; it never turns an incomplete answer into a success.
@@ -180,7 +192,8 @@ the old native exec again.
 A native tool handoff reports its model call's own count
 (`ModelCallCompletedUpdate`, which Cursor sends just after the step's tool
 count; the calls wait up to `usageWait`, 1 s, for it, plugins#1615). Without
-one it reports zero usage with `magpie_native.accounting=pending`, and a Run
+one it reports zero usage with `magpie_native.accounting=pending` (or an
+estimate under **Estimate tool steps**, below), and a Run
 that sent no count in that wait, and none before, isn't waited on again. The
 final native answer bills the turn's totals, less what handoffs billed. Its own `prompt_tokens` and
 `completion_tokens` are its last model call's count (`ModelCallCompletedUpdate`,
@@ -435,10 +448,90 @@ Sign in to the Cursor account linked in Grok Bot. A linked SuperGrok
 subscription grants Bot access without a paid Cursor plan; see
 [Grok Bot plans and billing](https://cursor.com/help/grok-bot/plans).
 
+### Checkpoint resume (#1402)
+
+**Checkpoint resume** under **Plugin options** is on by default since
+0.2.57; `"checkpoint_resume": false` turns it off, which is 0.2.55's
+behavior. It comes from
+[#1402](https://github.com/magpie-community/plugins/issues/1402) and
+jjaychen1e's probes on a real account, who then ran 0.2.56's test switch on
+a Cursor Enterprise account, directly and through magpie's gateway: no
+checkpoint left unkept, the system prompt byte for byte across turns, and
+95-99.7% of a turn after tool calls read from Cursor's prompt cache. When
+on, the checkpoint Cursor sends
+at the end of a finished turn is kept, and the conversation's next user
+turn goes on from it: the checkpoint's bytes as Cursor sent them, then the
+new message as the next root prompt message and the next turn, with a
+ResumeAction (never a UserMessageAction, which loses the caller's system
+prompt). Cursor's own tool-call ids and signed thinking of the earlier
+turns stay as they were, so its prompt cache keeps their tool results.
+
+A checkpoint is kept only when the turn finished cleanly: no pending call,
+one more turn than before, every blob it names here, the user's words and
+the answer as they were sent and given. It is used within 30 minutes, by
+the same account, tools, request fields, model and parameters, and only
+when the request is that history, that answer, and one new user message of
+text. Anything else (an edited or compacted history, an image, a changed
+system prompt or tools) goes from history as before.
+
+Since 0.2.60 a checkpoint is lent, not used up, and a conversation keeps up
+to 8 of them (#1735, jjaychen1e). Each is found by the exact history it
+ends, so going back to an earlier turn (Rewind) or sending another reply
+to one (Fork) goes on from that turn's checkpoint too, and two forks of one
+turn each go on from it, at once as well. Another conversation (another
+session or `prompt_cache_key`) of the same account goes on from a turn
+only when that turn's history has the Run's own tool calls in it, whose ids
+are random; a history of text alone, which another user of a shared
+gateway could send word for word, is used by its own conversation only. A
+blob kept turns share is kept once. If Cursor fails a Run started from a
+checkpoint before any output, the same request goes again from history and
+that checkpoint is let go; an account's own refusal keeps it. At most 8 per
+conversation, 32 per account, 64 per process and 128 MiB are kept, the
+least recently used let go first.
+
+`X-Magpie-Cursor-Continuity` ends with `checkpoint-resume=off` or
+`checkpoint-resume=on`. With it on, `bootstrap=checkpoint` is a turn that
+went on from a checkpoint, and `checkpoint=<why>` says why one didn't:
+`none`, `history`, `changed`, `model`, `expired`, `taken`, `refused`, or
+`unkept-<why>` when the turn before wasn't kept (`unkept-blob`: Cursor
+didn't send every blob its checkpoint names).
+
+### Estimate tool steps (#1615)
+
+**Estimate tool steps** under **Plugin options** is off by default. On, a
+tool step Cursor hasn't counted yet (`magpie_native.accounting=pending`, or a
+stateless step owed to a later one) reports the plugin's estimate of its
+prompt as `prompt_tokens` instead of 0, so a client that compacts by prompt
+size (OpenCode) sees how full its context is. The step also carries
+`usage.magpie_estimated`, and magpie (v0.1.5137 or later) records none of
+it: Cursor's real count still comes later, as `magpie_deferred`. Off, the
+step's usage is byte for byte as before.
+
+The plain estimate (characters / 4) comes in about a third under Cursor's
+count, which also has Cursor's own prompt in it. So once a step of the
+conversation was counted, the estimate is scaled by that step's count over
+its estimate (plugins#1615): in infinitr0us's table, 115,340 became 186,747
+against Cursor's 189,987. The factor is the last counted step's, per account
+and conversation, held to 0.5 to 4, learnt only from a step of 1,000 tokens
+or more and only from Cursor's own count of that step (never a guess or a
+turn's share), and kept for the 256 conversations counted last.
+
+OpenCode's compaction makes the next request a new conversation to the
+plugin: its first user message becomes a `<conversation-checkpoint>`, and
+the conversation id hashes that message with the session. So a conversation
+not counted yet takes its session's last factor (the same account and
+`x-magpie-cursor-session` or `prompt_cache_key`), then the last factor of
+the same account and model (plugins#1615). Each is kept for the 256 sessions
+and models counted last. A request that names no conversation, or with none
+of the three counted, gets the plain estimate.
+Only the estimate this switch reports is scaled; a guess magpie records is
+not. Loaded straight into OpenCode,
+without magpie, there are no plugin options, so it stays off.
+
 ## Not included
 
 - Web search: Cursor's own web search is refused like its other tools,
-  except under the test switch above.
+  except under the Cursor web search test switch above.
 - Switching between several accounts. OpenCode keeps one sign-in per
   provider.
 - The Responses and Messages APIs: only chat completions are answered.

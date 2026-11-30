@@ -634,6 +634,20 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
         prompts: [],
       },
       {
+        // 贴 Cookie 的登录方式：额度与签到都靠它，key 仍然是必填的那一枚。
+        type: "api",
+        label: "粘贴通行证 Cookie（显示额度、可签到；仍需上面的 API key）",
+        placeholder: "auth/ 请求里的 Cookie 整行",
+        prompts: [
+          {
+            type: "password",
+            key: "session",
+            message: "浏览器 F12 → Network → 刷新 → 第一条 auth/ 请求 → Request Headers 的 Cookie 整行",
+            placeholder: "session_token=…; PHPSESSID=…",
+          },
+        ],
+      },
+      {
         type: "oauth",
         label: "浏览器登录白鹿通行证（自动取 key + 显示额度）",
         // magpie 的 oauth 约定：authorize 先交回一个会话（url/instructions/callback），
@@ -643,20 +657,10 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
           instructions: "在打开的浏览器里用邮箱验证码登录，插件会自己接住并取回你的 API key",
           method: "auto",
           opened: true,
-          callback: async (result) => {
-            // 这个账号自己的会话（magpie 把上一次登录的 metadata 交回来）；
-            // 没有的话才开浏览器，绝不去读全局文件里的别人的会话。
-            const mine = result?.metadata?.session
-            let jar = typeof mine === "string" && mine.trim() ? mine.trim() : null
-            if (jar) {
-              const live = await portalWallet(jar, fetchImpl).catch(() => null)
-              if (live) {
-                log("复用已存的通行证会话，跳过浏览器")
-              } else {
-                log("已存的通行证会话失效，改为打开浏览器登录")
-                jar = null
-              }
-            }
+          callback: async () => {
+            // 浏览器登录永远是浏览器登录：插件级 {"session"} / BAILUCODE_SESSION /
+            // sessionFile 属于配置它的那个账号，不能拿来给新账号发 key（复核 point 1）。
+            let jar = null
             if (!jar) {
               const opened = await signInWithBrowser({ log, timeoutMs: Number(options.loginTimeoutMs) || 5 * 60_000 })
               jar = opened.cookie
@@ -696,9 +700,13 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
             plan: "白鹿通行证",
             windows,
             ...(email ? { user: String(email) } : {}),
-            ...(wallet?.api?.ok === false ? { error: "API 额度当前不可用（门户显示未开通或已停用）" } : {}),
-            // 一行都算不出来 = 读到的字段不认识，不是「余额为 0」
-            ...(windows.length ? {} : { error: "门户的额度字段读不到（页面可能改版），不敢当成 0 显示" }),
+            // 「额度未开通」比「字段读不到」更具体，先报它；只有它不成立时
+            // 才说页面可能改版。
+            ...(wallet?.api?.ok === false
+              ? { error: "API 额度当前不可用（门户显示未开通或已停用）" }
+              : windows.length
+                ? {}
+                : { error: "门户的额度字段读不到（页面可能改版），不敢当成 0 显示" }),
           }
           log(`BAILU: quota read — ${windows.length} window(s)`)
         } catch (error) {
@@ -750,33 +758,47 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
       if (!pending.length) return { outcome: "done", message: "今天三项都已领取", until: midnight }
       const ticket = String(options.captchaTicket || process.env.BAILUCODE_CAPTCHA || "").trim()
       const done = []
+      const refused = [] // the portal would not take it from here; a person can
+      const failed = [] // the request itself broke
       let credit = 0
       for (const claim of pending) {
         const target = CLAIMS[claim.id]
         let data
+        let status = 0
         try {
-          ;({ data } = await claimOne(jar, target, ticket, fetchImpl))
+          ;({ status, data } = await claimOne(jar, target, ticket, fetchImpl))
         } catch (error) {
-          return { outcome: "failed", message: `${target.label}：${error?.message || error}`, until: midnight }
+          failed.push(target.label + "（" + (error?.message || error) + "）")
+          continue
+        }
+        // 门户挂了 / 限流 / 回了空 body：这是「下次再试」，不是「要人去点」
+        if (status >= 500 || status === 429 || data == null) {
+          failed.push(target.label + "（HTTP " + status + "）")
+          continue
         }
         if (data?.success || data?.already_claimed) {
-          done.push(`${target.label}${data?.already_claimed ? "已领" : `+${claim.reward || 0}`}`)
+          done.push(target.label + (data?.already_claimed ? "已领" : "+" + (claim.reward || 0)))
           credit += Number(claim.reward) || 0
           continue
         }
-        if (/人机验证|安全验证|滑块/.test(String(data?.message || ""))) {
-          usageCache.clear()
-          return {
-            outcome: done.length ? "claimed" : "captcha",
-            message: `${done.length ? done.join(" · ") + "；" : ""}门户要人机验证：去 ${PORTAL} 点一次「${target.label}」的领取`,
-            ...(credit ? { credit } : {}),
-            until: midnight,
-          }
-        }
-        return { outcome: "failed", message: data?.message || "领取失败", until: midnight }
+        // 门户既可能要求人机验证，也可能直接回「不认这个 action」——两种都不该
+        // 被插件替它解释成「已领」或「关闭」；只记下原话，让人到门户去点。
+        refused.push(target.label + "：" + String(data?.message || "领取被拒").trim())
       }
       usageCache.clear()
-      return { outcome: "claimed", message: done.join(" · ") || "已领取", credit, until: midnight }
+      const tail = [
+        refused.length ? "其余需要在门户点一次（" + PORTAL + "）：" + refused.join("；") : "",
+        failed.length ? "失败：" + failed.join("；") : "",
+      ]
+        .filter(Boolean)
+        .join("；")
+      if (done.length) {
+        return { outcome: "claimed", message: tail ? done.join(" · ") + "；" + tail : done.join(" · "), credit, until: midnight }
+      }
+      if (refused.length) {
+        return { outcome: "captcha", message: "门户没有接受这次领取（" + refused.join("；") + "）。到 " + PORTAL + " 点一次对应项，magpie 随后会读到结果", until: midnight }
+      }
+      return { outcome: "failed", message: tail || "领取没有结果", until: midnight }
     },
   }
 

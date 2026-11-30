@@ -21,12 +21,17 @@ const json = (v, status = 200) => new Response(JSON.stringify(v), { status, head
 const hang = (signal) =>
   new Promise((_, no) => signal?.addEventListener("abort", () => no(signal.reason ?? new Error("aborted")), { once: true }))
 
+// loader hands chat the plugin's chat calls only. Bun runs every test file
+// of a run in one process, so a timer another file left behind can fetch
+// while this file's fake is in place (#1691): such a fetch gets a 404 here,
+// never a reply whose stream or signal the test reads.
 async function loader(chat) {
   const auth = { type: "oauth", access: "jt", refresh: "rt", expires: Date.now() + 3_600_000, accountId: "one@x", uid: "u1", machineId: "m1" }
   let calls = 0
   globalThis.fetch = async (url, init = {}) => {
     const u = new URL(String(url))
     if (u.pathname.endsWith("/model/list")) return json(LISTING)
+    if (!u.pathname.endsWith("/sse/agent_chat_generation")) return json({}, 404)
     calls++
     return chat(init.signal)
   }
@@ -102,19 +107,28 @@ for (const stream of [false, true]) {
     QUEUE.silent = 150
     const enc = new TextEncoder()
     const line = (body) => enc.encode(`data:${JSON.stringify({ headers: {}, body: JSON.stringify(body), statusCodeValue: 200 })}\n\n`)
-    const state = { cancelled: false, reads: 0 }
-    const { fetch } = await loader(() => {
-      let read = 0
+    // what the reply's own stream saw: its reads, whether it was cut, and
+    // whether it ended once the silence was past
+    const state = { cancelled: false, reads: 0, closedAfterSilence: false, aborted: false }
+    const { fetch, calls } = await loader((signal) => {
+      signal?.addEventListener("abort", () => (state.aborted = true), { once: true })
       let closing = false
       return new Response(
         new ReadableStream({
           pull(controller) {
-            read++
-            state.reads = read
-            if (read === 1) controller.enqueue(line({ choices: [{ delta: { content: "hello" } }] }))
+            state.reads++
+            if (state.reads === 1) controller.enqueue(line({ choices: [{ delta: { content: "hello" } }] }))
             else if (!closing) {
+              // the second read is waiting: the stream ends only once
+              // QUEUE.silent has passed since then, so a silence timer
+              // still running would have cut it first. A late timer makes
+              // this slower, never wrong: the timer was set before the
+              // call, so it always comes due before this close.
               closing = true
-              setTimeout(() => controller.close(), 200)
+              setTimeout(() => {
+                state.closedAfterSilence = true
+                controller.close()
+              }, QUEUE.silent + 50)
             }
           },
           cancel() {
@@ -129,7 +143,10 @@ for (const stream of [false, true]) {
     expect(res.status).toBe(200)
     if (stream) expect(text).toContain("hello")
     else expect(JSON.parse(text).choices[0].message.content).toBe("hello")
+    expect(calls()).toBe(1)
     expect(state.reads).toBeGreaterThan(1)
+    expect(state.closedAfterSilence).toBe(true)
     expect(state.cancelled).toBe(false)
+    expect(state.aborted).toBe(false)
   })
 }

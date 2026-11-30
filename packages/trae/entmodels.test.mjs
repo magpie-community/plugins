@@ -740,7 +740,7 @@ test("a plan's 1005 outlives the other functions' 4001, and says the model isn't
   expect(logged.some((l) => l.includes("function solo_coder refused in the stream code=4001"))).toBe(true)
   expect(res.status).toBe(403)
   const msg = (await res.json()).error.message
-  expect(msg).toContain("the model is not available to this account's plan (code 1005, plan 2)")
+  expect(msg).toContain("the model glm-5.4 is not available to this account's plan (code 1005, plan 2)")
   expect(msg).toContain("model glm-5.4 asked through chat_v3, solo_work_lite")
   expect(msg).not.toContain("4001")
   // magpie's words for a model's refusal, and none of an account's
