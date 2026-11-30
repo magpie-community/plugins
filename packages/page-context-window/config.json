@@ -1,0 +1,23 @@
+{
+  "warn_ratio": 0.75,
+  "comfort_tokens": 300000,
+  "model_limits": {
+    "claude-sonnet-4-5-1m": 1000000,
+    "claude-opus-4-1m": 1000000,
+    "claude": 200000,
+    "gpt-5": 400000,
+    "gpt-4.1": 1000000,
+    "gpt-4o": 128000,
+    "o3": 200000,
+    "o4": 200000,
+    "codex": 400000,
+    "gemini": 1000000,
+    "deepseek": 128000,
+    "glm-4": 128000,
+    "glm-5": 200000,
+    "glm": 200000,
+    "kimi": 256000,
+    "qwen": 256000,
+    "default": 200000
+  }
+}

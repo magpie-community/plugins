@@ -1,0 +1,79 @@
+{
+  "name": "@magpie-community/page-context-window",
+  "version": "1.0.0",
+  "description": "Real-time context window gauge & token curve for Magpie gateway usage and Antigravity sessions, with optional Windows desktop HUD.",
+  "author": "Tianshan (https://github.com/tianshan233)",
+  "homepage": "https://github.com/tianshan233/magpie-context-window#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/page-context-window"
+  },
+  "bugs": {
+    "url": "https://github.com/magpie-community/plugins/issues"
+  },
+  "type": "module",
+  "main": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "config.json",
+    "lib",
+    "page",
+    "web",
+    "hud/context_hud.pyw",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "start": "bun index.mjs --standalone",
+    "test": "bun test"
+  },
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "magpie-page",
+    "context-window",
+    "token-usage",
+    "antigravity",
+    "hud"
+  ],
+  "license": "MIT",
+  "engines": {
+    "bun": ">=1.4.2",
+    "magpie": ">=0.1.1243"
+  },
+  "magpie": {
+    "name": "Context Window",
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI2NCIgaGVpZ2h0PSI2NCIgdmlld0JveD0iMCAwIDY0IDY0Ij4KICA8cmVjdCB3aWR0aD0iNjQiIGhlaWdodD0iNjQiIHJ4PSIxNiIgZmlsbD0iIzBmMTcyYSIvPgogIDxjaXJjbGUgY3g9IjMyIiBjeT0iMzIiIHI9IjE5IiBmaWxsPSJub25lIiBzdHJva2U9IiMzMzQxNTUiIHN0cm9rZS13aWR0aD0iNiIvPgogIDxjaXJjbGUgY3g9IjMyIiBjeT0iMzIiIHI9IjE5IiBmaWxsPSJub25lIiBzdHJva2U9IiMzNGQzOTkiIHN0cm9rZS13aWR0aD0iNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtZGFzaGFycmF5PSI3OCAxMjAiIHRyYW5zZm9ybT0icm90YXRlKC05MCAzMiAzMikiLz4KICA8cmVjdCB4PSIyMiIgeT0iMjkiIHdpZHRoPSIyMCIgaGVpZ2h0PSI2IiByeD0iMyIgZmlsbD0iIzM4YmRmOCIvPgo8L3N2Zz4K",
+    "summary": {
+      "en": "Live context-window gauge combining Magpie gateway usage.jsonl with Antigravity 30-step token curves, compaction alerts, and an optional desktop HUD.",
+      "zh": "融合 Magpie 网关账单与 Antigravity 30 步上下文曲线的实时水位仪，提供前缀缓存命中率、压缩预警与可选桌面置顶悬浮条。",
+      "zh-TW": "融合 Magpie 閘道帳單與 Antigravity 30 步上下文曲線的即時水位儀，提供前綴快取命中率、壓縮預警與可選桌面置頂懸浮條。",
+      "ja": "Magpie ゲートウェイ使用量と Antigravity 30ステップ推移を統合表示するリアルタイム・コンテキスト監視ページ（デスクトップ HUD 対応）。",
+      "de": "Echtzeit-Kontextfenster-Anzeige für Magpie-Gateway-Nutzung und Antigravity-Sitzungen mit 30-Schritte-Kurve und optionalem Desktop-HUD."
+    },
+    "page": {
+      "title": "Context Window",
+      "titles": {
+        "en": "Context Window",
+        "zh": "上下文窗口",
+        "zh-TW": "上下文視窗",
+        "ja": "コンテキスト",
+        "de": "Kontextfenster"
+      },
+      "file": "page/index.html",
+      "icon": "page/icon.svg",
+      "service": {
+        "port": 3489,
+        "option": "port"
+      }
+    },
+    "options": {
+      "port": 3489,
+      "warn_ratio": 0.75,
+      "comfort_tokens": 300000
+    },
+    "permissions": []
+  }
+}
