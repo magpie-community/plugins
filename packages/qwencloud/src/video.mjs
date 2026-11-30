@@ -1,8 +1,10 @@
 // Video through the plan's Model Studio endpoint: magpie hands the three
 // OpenAI video paths to the plugin, which starts a task, polls it and streams
 // the finished file.
-const SYNTH = "https://token-plan.maas.qwencloudapi.com/api/v1/services/aigc/video-generation/video-synthesis"
-const TASKS = "https://token-plan.maas.qwencloudapi.com/api/v1/tasks"
+import { HOST, errorResponse as err, isHttpUrl, jsonResponse as json } from "./base.mjs"
+
+const SYNTH = `${HOST}/api/v1/services/aigc/video-generation/video-synthesis`
+const TASKS = `${HOST}/api/v1/tasks`
 
 const MODELS = {
   "wan3.0-video": { name: "Wan3.0-Video" },
@@ -23,7 +25,7 @@ export const videoModels = () =>
         reasoning: false,
         limit: { context: 0, output: 0 },
         cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
-        modalities: { input: ["text", "image"], output: ["video"] },
+        modalities: { input: spec.image ? ["text", "image"] : ["text"], output: ["video"] },
         variants: {},
       },
     ]),
@@ -39,9 +41,6 @@ export function videoPath(input) {
   try { id = decodeURIComponent(found[1]) } catch { id = found[1] }
   return { kind: found[2] === "content" ? "content" : "get", id }
 }
-
-const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
-const err = (status, message) => json({ error: { message, type: status === 429 ? "rate_limit_error" : status < 500 ? "invalid_request_error" : "upstream_error" } }, status)
 
 const NOW = () => Math.floor(Date.now() / 1000)
 const splitId = (id) => {
@@ -67,7 +66,9 @@ async function create(input, init, key, fetchImpl) {
   // an image-driven model takes the picture magpie was given (a URL, or the
   // reference's own url field)
   const ref = req.image_url ?? req.input_reference ?? req.image
-  const img = typeof ref === "string" ? ref : typeof ref?.url === "string" ? ref.url : ""
+  let img = ""
+  if (typeof ref === "string") img = ref
+  else if (typeof ref?.url === "string") img = ref.url
   const payload = { prompt, ...(img && MODELS[model]?.image ? { img_url: img } : {}) }
   const seconds = Number(req.seconds)
   const duration = Number.isFinite(seconds) && seconds > 0 ? seconds : undefined
@@ -83,13 +84,25 @@ async function create(input, init, key, fetchImpl) {
   return json({ id: `${model}::${task}`, object: "video", created_at: NOW(), status: "queued", progress: 0, model, seconds: req.seconds ? String(req.seconds) : "5" })
 }
 
-async function read(id, key, fetchImpl) {
+// the task's own submit time, so created_at does not drift with every poll
+function createdFrom(submitTime) {
+  const t = Date.parse(String(submitTime ?? "").replace(" ", "T"))
+  return Number.isFinite(t) ? Math.floor(t / 1000) : NOW()
+}
+
+async function fetchTask(id, key, fetchImpl) {
   const { model, task } = splitId(id)
   const res = await fetchImpl(`${TASKS}/${encodeURIComponent(task)}`, { headers: { authorization: `Bearer ${key}` } })
   const body = await res.json().catch(() => null)
+  return { model, res, body }
+}
+
+async function read(id, key, fetchImpl) {
+  const { model, res, body } = await fetchTask(id, key, fetchImpl)
   if (res.ok === false) return err(res.status, body?.message ?? "the video task could not be read")
+  if (!body) return err(502, "the video task reply was not JSON")
   const state = statusOf(body)
-  const out = { id, object: "video", created_at: NOW(), status: state.status, progress: state.progress, model }
+  const out = { id, object: "video", created_at: createdFrom(body?.output?.submit_time), status: state.status, progress: state.progress, model }
   const url = body?.output?.video_url
   if (url) out.url = url
   if (state.status === "failed") {
@@ -100,18 +113,16 @@ async function read(id, key, fetchImpl) {
 }
 
 async function content(id, key, fetchImpl) {
-  const { task } = splitId(id)
-  const res = await fetchImpl(`${TASKS}/${encodeURIComponent(task)}`, { headers: { authorization: `Bearer ${key}` } })
+  const { res, body } = await fetchTask(id, key, fetchImpl)
   if (res.ok === false) return err(res.status, `the video task could not be read (HTTP ${res.status})`)
-  const body = await res.json().catch(() => null)
   const url = body?.output?.video_url
   if (!url) return err(409, "the video is not ready yet")
+  if (!isHttpUrl(url)) return err(502, "the video task gave an address that is not http(s)")
   const file = await fetchImpl(url)
   if (file.ok === false) return err(502, `the video file could not be read (HTTP ${file.status})`)
-  return new Response(await file.arrayBuffer(), {
-    status: 200,
-    headers: { "content-type": file.headers?.get?.("content-type") ?? "video/mp4" },
-  })
+  // hand the body on as it arrives instead of holding the whole film in memory
+  const type = file.headers?.get?.("content-type") ?? "video/mp4"
+  return new Response(file.body, { status: 200, headers: { "content-type": type } })
 }
 
 export async function handleVideoFetch(input, init = {}, { key, fetchImpl = fetch } = {}) {

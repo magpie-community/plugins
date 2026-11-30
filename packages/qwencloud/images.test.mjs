@@ -34,10 +34,10 @@ test("loader.fetch answers /images/generations from the dashscope endpoint", asy
   expect(out.data[0].url).toBe("https://oss.example/x.png")
 })
 
-test("loader.fetch still passes chat requests through to the compatible endpoint", async () => {
+test("loader.fetch passes chat requests through untouched (magpie built the URL and auth)", async () => {
   let seen
   const fetchImpl = async (url, init) => {
-    seen = { url: String(url), auth: new Headers(init?.headers).get("authorization") }
+    seen = { url: String(url) }
     return { ok: true, status: 200, json: async () => ({ choices: [] }) }
   }
   const plugin = await QwenCloudPlugin({ client: { auth: {} }, magpie: {}, fetchImpl })

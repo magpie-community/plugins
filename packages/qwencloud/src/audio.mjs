@@ -1,6 +1,7 @@
 // Audio through the plan's own endpoints: TTS answers a file URL, ASR takes
 // the audio inline as a data URI. Both live on the token-plan host.
-const HOST = "https://token-plan.maas.qwencloudapi.com"
+import { HOST, errorResponse as err, isHttpUrl, jsonResponse as json } from "./base.mjs"
+
 const TTS = `${HOST}/api/v1/services/audio/tts/SpeechSynthesizer`
 const ASR = `${HOST}/api/v1/services/aigc/multimodal-generation/generation`
 
@@ -42,11 +43,8 @@ export function audioPath(input) {
   return null
 }
 
-const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
-const err = (status, message) => json({ error: { message, type: status < 500 ? "invalid_request_error" : "upstream_error" } }, status)
-
 const bytesOf = async (body) => {
-  if (body == null) return new Uint8Array()
+  if (body === null || body === undefined) return new Uint8Array()
   if (typeof body === "string") return new TextEncoder().encode(body)
   if (body instanceof Uint8Array) return body
   if (body instanceof ArrayBuffer) return new Uint8Array(body)
@@ -56,12 +54,20 @@ const bytesOf = async (body) => {
 // SIGNATURES name the audio the body really holds, so neither a multipart
 // wrapper nor a mistyped content-type decides the data URI's MIME
 const SIGNATURES = [
-  { sig: [0x52, 0x49, 0x46, 0x46], mime: "audio/wav" },
-  { sig: [0x49, 0x44, 0x33], mime: "audio/mpeg" },
-  { sig: [0x66, 0x4c, 0x61, 0x43], mime: "audio/flac" },
-  { sig: [0x4f, 0x67, 0x67, 0x53], mime: "audio/ogg" },
-  { sig: [0x66, 0x74, 0x79, 0x70], mime: "audio/mp4" },
+  { sig: [0x52, 0x49, 0x46, 0x46], mime: "audio/wav", format: "wav" },
+  { sig: [0x49, 0x44, 0x33], mime: "audio/mpeg", format: "mp3" },
+  { sig: [0x66, 0x4c, 0x61, 0x43], mime: "audio/flac", format: "flac" },
+  { sig: [0x4f, 0x67, 0x67, 0x53], mime: "audio/ogg", format: "ogg" },
+  { sig: [0x66, 0x74, 0x79, 0x70], mime: "audio/mp4", format: "mp4" },
 ]
+
+// a WAV header says its own sample rate (bytes 24-27, little endian)
+function wavRate(bytes) {
+  if (bytes.length < 28) return 16000
+  let rate = 0
+  for (let i = 0; i < 4; i++) rate |= bytes[24 + i] << (8 * i)
+  return rate > 0 && rate < 384000 ? rate : 16000
+}
 
 // the audio skips the multipart wrapper magpie may hand us: the first RIFF,
 // ID3, fLaC, OggS or ftyp signature is where the file really starts
@@ -74,9 +80,12 @@ function audioBytes(bytes) {
     }
     return -1
   }
-  for (const { sig, mime } of SIGNATURES) {
+  for (const { sig, mime, format } of SIGNATURES) {
     const i = at(sig)
-    if (i >= 0) return { bytes: bytes.subarray(i), mime }
+    if (i >= 0) {
+      const body = bytes.subarray(i)
+      return { bytes: body, mime, format, sampleRate: format === "wav" ? wavRate(body) : 16000 }
+    }
   }
   return null
 }
@@ -96,6 +105,7 @@ async function speech(input, init, key, fetchImpl) {
   const out = await res.json().catch(() => null)
   const url = out?.output?.audio?.url
   if (!url) return err(res.ok === false ? res.status : 502, out?.message ?? "the speech endpoint gave no audio")
+  if (!isHttpUrl(url)) return err(502, "the speech endpoint gave an address that is not http(s)")
   const file = await fetchImpl(url)
   if (file.ok === false) return err(502, `the audio file could not be read (HTTP ${file.status})`)
   const type = file.headers?.get?.("content-type") ?? (format === "wav" ? "audio/wav" : "audio/mpeg")
@@ -105,12 +115,12 @@ async function speech(input, init, key, fetchImpl) {
 async function transcribe(init, key, fetchImpl) {
   const found = audioBytes(await bytesOf(init.body))
   if (!found) return err(400, "a transcription request needs an audio file")
-  const { bytes, mime } = found
+  const { bytes, mime, format, sampleRate } = found
   const data = `data:${mime};base64,${Buffer.from(bytes).toString("base64")}`
   const body = JSON.stringify({
     model: "qwen-audio-3.0-asr-flash",
     input: { messages: [{ role: "user", content: [{ type: "input_audio", input_audio: { data } }] }] },
-    parameters: { format: mime.split("/")[1] ?? "wav", sample_rate: "16000" },
+    parameters: { format, sample_rate: String(sampleRate) },
   })
   const res = await fetchImpl(ASR, {
     method: "POST",
@@ -119,8 +129,7 @@ async function transcribe(init, key, fetchImpl) {
   })
   const out = await res.json().catch(() => null)
   if (!out || res.ok === false) return err(res.ok === false ? res.status : 502, out?.message ?? "the transcription endpoint gave no answer")
-  const sentence = out.sentence
-  const text = sentence?.text ?? out.output?.text ?? ""
+  const text = out.sentence?.text ?? out.output?.text ?? out.output?.sentence?.text ?? out.text ?? ""
   return json({ text: String(text).trim() })
 }
 

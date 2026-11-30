@@ -58,3 +58,34 @@ test("a body with no audio signature is refused", async () => {
   const res = await handleAudioFetch("http://x/v1/audio/transcriptions", { method: "POST", headers: { "content-type": "audio/wav" }, body: new TextEncoder().encode("not audio at all").buffer }, { key: "k", fetchImpl: impl })
   expect(res.status).toBe(400)
 })
+
+test("speech refuses an upstream address that is not http(s)", async () => {
+  const impl = async (url) => String(url).includes("SpeechSynthesizer")
+    ? { ok: true, status: 200, json: async () => ({ output: { audio: { url: "file:///etc/passwd" } } }) }
+    : { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(0) }
+  const res = await handleAudioFetch("http://x/v1/audio/speech", { method: "POST", body: JSON.stringify({ input: "hi" }) }, { key: "k", fetchImpl: impl })
+  expect(res.status).toBe(502)
+})
+
+test("speech without text is a 400", async () => {
+  const res = await handleAudioFetch("http://x/v1/audio/speech", { method: "POST", body: JSON.stringify({}) }, { key: "k", fetchImpl: async () => ({ ok: true, json: async () => ({}) }) })
+  expect(res.status).toBe(400)
+})
+
+test("speech reports an endpoint that gives no audio", async () => {
+  const impl = async () => ({ ok: true, status: 200, json: async () => ({}) })
+  const res = await handleAudioFetch("http://x/v1/audio/speech", { method: "POST", body: JSON.stringify({ input: "hi" }) }, { key: "k", fetchImpl: impl })
+  expect(res.status).toBe(502)
+})
+
+test("transcription reports a non-JSON reply", async () => {
+  const impl = async () => ({ ok: false, status: 500, json: async () => null })
+  const wav = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0])
+  const res = await handleAudioFetch("http://x/v1/audio/transcriptions", { method: "POST", body: wav.buffer }, { key: "k", fetchImpl: impl })
+  expect(res.status).toBe(500)
+})
+
+test("a GET on an audio route is refused", async () => {
+  const res = await handleAudioFetch("http://x/v1/audio/speech", { method: "GET" }, { key: "k" })
+  expect(res.status).toBe(405)
+})

@@ -51,7 +51,7 @@ test("content streams the finished video", async () => {
   const video = new Uint8Array([0, 1, 2, 3])
   const impl = async (url) => {
     if (String(url).includes("/api/v1/tasks/")) return { ok: true, status: 200, json: async () => ({ output: { task_status: "SUCCEEDED", video_url: "https://oss.example/v.mp4" } }) }
-    return { ok: true, status: 200, headers: new Headers({ "content-type": "video/mp4" }), arrayBuffer: async () => video.buffer }
+    return { ok: true, status: 200, headers: new Headers({ "content-type": "video/mp4" }), body: new Blob([video]).stream() }
   }
   const res = await handleVideoFetch("http://x/v1/videos/wan3.0-video::t-1/content", { method: "GET" }, { key: "k", fetchImpl: impl })
   expect(res.headers.get("content-type")).toBe("video/mp4")

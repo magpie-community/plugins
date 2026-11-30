@@ -8,14 +8,14 @@ import { cdpSignIn, accountOptions } from "./src/cdp.mjs"
 import { usageWindows, refreshSecToken } from "./src/usage.mjs"
 import { handleVideoFetch, videoModels } from "./src/video.mjs"
 import { handleAudioFetch, audioModels } from "./src/audio.mjs"
+import { HOST, MAAS } from "./src/base.mjs"
 
 const ID = "qwencloud-plus"
 const NAME = "Qwen Token Plan Plus"
 // the picture magpie shows for this plugin: an SVG data URI it checks itself
 const ICON = `data:image/svg+xml;base64,${readFileSync(new URL("./assets/icon.svg", import.meta.url)).toString("base64")}`
 const PROFILE_DIR = join(homedir(), ".local/share/magpie/qwencloud-browser")
-const MAAS = "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1"
-const ANTHROPIC = "https://token-plan.maas.qwencloudapi.com/apps/anthropic"
+const ANTHROPIC = `${HOST}/apps/anthropic`
 
 // The plan's chat models, declared here so the provider needs no preset key to
 // list them (a keyed account serves them through loader).
