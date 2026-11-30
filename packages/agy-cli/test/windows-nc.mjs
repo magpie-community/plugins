@@ -222,6 +222,29 @@ test("at exit on Windows every live agy's tree is ended and the workspaces remov
   }
 })
 
+test("Windows exit retries a workspace rename while the directory is still busy", async () => {
+  const kit = await windowsKit()
+  try {
+    await turn(kit, "one")
+    const [{ cwd }] = kit.acpSpawns
+    const rename = fs.renameSync
+    let attempts = 0
+    fs.renameSync = (from, to) => {
+      if (from === cwd && ++attempts <= 2) throw Object.assign(new Error("workspace still in use"), { code: "EPERM" })
+      return rename(from, to)
+    }
+    try {
+      kit.module.__agyTestReapOnExit()
+    } finally {
+      fs.renameSync = rename
+    }
+    assert.equal(attempts, 3)
+    assert.equal(fs.existsSync(cwd), false)
+  } finally {
+    await kit.dispose()
+  }
+})
+
 test("at exit a shim dir this host made is removed", async () => {
   const kit = await windowsKit({ onSpawn: () => 1 })
   try {

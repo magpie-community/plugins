@@ -7,15 +7,22 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { getEventListeners } from "node:events"
 import { CursorAuthPlugin, _internal } from "./index.mjs"
-import { NATIVE_LIMITS, nativeSessions, setWebSearch, setWireTrace } from "./native-session.mjs"
+import { NATIVE_LIMITS, nativeSessions, setWebSearch, setWireTrace, StepScale, stepScale } from "./native-session.mjs"
 import { message, bin, text, uint, readWire, nest, number, string, envelope, update, end, tool, setBlob, getBlob, checkpoint, abortExec, readResult } from "./native-test-wire.mjs"
 
 const savedFetch = globalThis.fetch
+// the start of Cursor's own CLI system prompt, which its server puts in a
+// checkpoint's root prompt on a UserMessageAction (plugins#1402)
+const CURSOR_CLI_PROMPT = "You are an AI coding assistant, powered by fixture-model."
+// what Cursor's server adds to a history that doesn't end in a user message
+// (jjaychen1e's probe on plugins#1402: a turn appended without its root blob)
+const INTERRUPTED = "Your previous response was interrupted. Continue from where you left off."
 const limits = { ...NATIVE_LIMITS }
 const usageWait = { ..._internal.STEP_WAIT }
 const agents = []
 beforeEach(async () => {
   await nativeSessions.clear()
+  stepScale.clear()
   _internal.resetH1()
   Object.assign(_internal.STEP_WAIT, { first: 0, every: 5, until: 40, ask: 250, owedAt: 1000 })
   // the fake sends no count after a step's tool count unless ownCounts
@@ -56,7 +63,7 @@ const choice = (response) => response.body.choices[0]
 // make the second call or final answer succeed.
 async function agent(options = {}) {
   const firstID = options.omitZeroID ? 0 : 7
-  const a = { histories: [], runs: [], started: [], events: [], dashboardRequests: [], results: [], closes: [], unavailable: [], kv: [], errors: [], allowed: [], answers: [], sessions: new Set(), timers: [], closedStreams: 0 }
+  const a = { histories: [], runs: [], started: [], events: [], dashboardRequests: [], results: [], closes: [], unavailable: [], kv: [], errors: [], allowed: [], answers: [], resumes: [], prompts: [], states: [], sentStates: [], convs: [], roots: [], users: [], interrupted: 0, sessions: new Set(), timers: [], closedStreams: 0 }
   a.server = http2.createServer()
   a.server.on("session", (s) => { a.sessions.add(s); s.on("error", () => {}); s.on("close", () => a.sessions.delete(s)) })
   a.server.on("stream", (stream, headers) => {
@@ -71,12 +78,93 @@ async function agent(options = {}) {
     const closed = new Set()
     let marker = ""
     let imported = [], bootstrap = new Map()
+    // what the Run's turn says the user sent (the bootstrap's last user
+    // words), and a Run begun with a UserMessageAction on a checkpoint
+    let sent = null, resumed = null
+    // options.real: checkpoints as jjaychen1e's captures on plugins#1402
+    // show them. A Run's checkpoint keeps the root blobs it was sent (the
+    // caller's system prompt first) and adds Cursor's own assistant and
+    // tool blobs; its turns are the ones it was sent, the last one with this
+    // Run's steps. A Run whose history doesn't end in a user message gets
+    // "Your previous response was interrupted" and its last turn's words are
+    // ignored; a Run sent no new turn has its steps put in the last turn.
+    let runNo = 0, incoming = null, turnUser = null, turnMid = "", priorSteps = [], userMsg = null
+    const nativeRoots = [], turnSteps = [], importedRaw = []
     const send = (b) => { if (!stream.destroyed && !stream.closed) stream.write(b) }
     a.push = send
     const delay = (fn, ms = 20) => a.timers.push(setTimeout(() => { if (!stream.destroyed && !stream.closed) fn() }, ms))
+    const realState = (pending, terminal, answer) => {
+      const r = "r" + runNo + "-"
+      const id = (s) => Buffer.from("native-" + r + s)
+      const json = (v) => Buffer.from(JSON.stringify(v))
+      const thinking = id("thinking-" + phase)
+      const steps = [[thinking, bin(3, message(text(1, "server-generated thinking phase " + phase), uint(2, 11)))]]
+      const roots = []
+      const callID = "call_a\nfc_b"
+      if (answer != null) {
+        steps.push([id("answer"), bin(1, text(1, answer))])
+        roots.push([id("root-answer"), json({ role: "assistant", content: [{ type: "reasoning", text: "signed thinking", providerOptions: { anthropic: { signature: "sig-" + r } } }, { type: "text", text: answer }] })])
+      } else if (terminal) {
+        const nativeArgs = message(text(1, "magpie-audit_echo"), text(3, callID), text(4, "magpie"), text(5, "audit_echo"))
+        const success = bin(1, bin(1, bin(1, text(1, marker))))
+        steps.push([id("tool-step"), bin(2, bin(15, message(bin(1, nativeArgs), bin(2, success))))], [id("answer-step"), bin(1, text(1, marker))])
+        roots.push([id("root-result-" + phase), json({ role: "tool", content: [{ type: "tool-result", toolCallId: "toolu_" + r + (phase - 1), toolName: "audit_echo", output: { type: "text", value: marker } }] })])
+        roots.push([id("root-answer"), json({ role: "assistant", content: [{ type: "text", text: marker }] })])
+      } else {
+        if (phase) roots.push([id("root-result-" + phase), json({ role: "tool", content: [{ type: "tool-result", toolCallId: "toolu_" + r + (phase - 1), toolName: "audit_echo", output: { type: "text", value: marker } }] })])
+        roots.push([id("root-call-" + phase), json({ role: "assistant", content: [{ type: "reasoning", text: "signed thinking", providerOptions: { anthropic: { signature: "sig-" + r + phase } } }, { type: "tool-call", toolCallId: "toolu_" + r + phase, toolName: "audit_echo", input: { value: "seed" } }] })])
+      }
+      nativeRoots.push(...roots.map(([k]) => k))
+      turnSteps.push(...steps.map(([k]) => k))
+      let user = turnUser
+      const extra = []
+      if (options.otherUser) {
+        user = id("user")
+        extra.push([user, text(1, "other words")])
+      }
+      const turn = id("turn")
+      const turnBytes = bin(1, message(bin(1, user), ...priorSteps.map((s) => bin(2, s)), ...turnSteps.map((s) => bin(2, s)), ...(turnMid ? [text(10, turnMid)] : [])))
+      // lastTurnOnly: a checkpoint that has lost the earlier turns
+      const f8 = options.lastTurnOnly ? [turn] : [...incoming.f8.slice(0, -1), turn]
+      const stateBytes = message(...[...incoming.f1, ...nativeRoots].map((b) => bin(1, b)), ...f8.map((b) => bin(8, b)), ...(pending ? [text(4, callID)] : []), uint(10, 1), text(22, "cli"))
+      a.states.push(stateBytes)
+      send(checkpoint(stateBytes))
+      delay(() => {
+        const blobs = [...roots, ...extra, ...steps, [turn, turnBytes]]
+        for (const [i, [k, b]] of blobs.entries()) send(setBlob(100 + phase * 10 + i, k, b))
+        send(getBlob(199 + phase * 10, thinking))
+      }, options.stateDelay ?? 20)
+    }
+    const say = (answer, cached) => {
+      send(update(1, text(1, answer)))
+      send(update(14, message(uint(1, 6), uint(2, 3), uint(3, cached ? 400 : 0), uint(4, 0))))
+      realState(false, false, answer)
+      delay(() => stream.end(end()), 45)
+    }
+    // the Run's history in: the root prompt the model reads, the words it
+    // answers, and what Cursor does with them
+    const ready = () => {
+      a.roots.push(importedRaw[0])
+      const system = imported.find((m) => m.role === "system")?.content
+      a.prompts.push(system == null ? null : typeof system === "string" ? system : JSON.stringify(system))
+      a.users.push(userMsg)
+      let words
+      const last = imported.at(-1)
+      if (last?.role !== "user") {
+        a.interrupted++
+        imported.push({ role: "user", content: [{ type: "text", text: INTERRUPTED }] })
+        words = "interrupted"
+      } else words = typeof last.content === "string" ? last.content : last.content.filter((p) => p.type === "text").map((p) => p.text).join("")
+      const resumedRun = incoming.f8.length > 1
+      if (resumedRun && options.refuseResume) return stream.end(envelope(Buffer.from(JSON.stringify({ error: { code: options.refuseResume, message: "synthetic stale conversation state" } })), 2))
+      if ((options.toolRuns ?? [1]).includes(runNo)) first()
+      else say((resumedRun ? "resumed:" : "rebuilt:") + words, resumedRun)
+    }
     const state = (pending, terminal = false) => {
+      if (options.real) return realState(pending, terminal)
       const root = Buffer.from("fixture-root")
       const user = Buffer.from("fixture-user")
+      const userBytes = options.echo ? text(1, sent ?? "") : text(1, "synthetic input")
       const thinking = Buffer.from("fixture-thinking-" + phase)
       const turn = Buffer.from("fixture-turn")
       const callID = "call_a\nfc_b"
@@ -95,7 +183,7 @@ async function agent(options = {}) {
       const stateBytes = message(bin(1, root), bin(8, turn), ...(pending ? [text(4, callID)] : []), uint(10, 1), text(22, "cli"))
       send(checkpoint(stateBytes)) // a candidate before its reference closure
       delay(() => {
-        const blobs = [[root, Buffer.from('{"role":"system","content":"synthetic root"}')], [user, text(1, "synthetic input")], [thinking, step], ...extras, [turn, turnBytes]]
+        const blobs = [[root, Buffer.from('{"role":"system","content":"synthetic root"}')], [user, userBytes], [thinking, step], ...extras, [turn, turnBytes]]
         for (const [i, [id, b]] of blobs.entries()) send(setBlob(100 + phase * 10 + i, id, b))
         send(getBlob(199 + phase * 10, thinking))
       }, options.stateDelay ?? 20)
@@ -208,6 +296,17 @@ async function agent(options = {}) {
       state(false, true) // late state after TurnEnded must still be retained
       if (!options.noEnd) delay(() => stream.end(end()), 55)
     }
+    // A Run begun on a checkpoint with a UserMessageAction, as Cursor's
+    // server really treats it (jjaychen1e's capture on plugins#1402): a
+    // native CLI turn, whose root prompt (root_prompt_messages_json[0]) the
+    // server writes over with its own built-in CLI system prompt. The
+    // caller's system prompt is gone from that turn on.
+    const goOn = () => {
+      a.prompts.push(CURSOR_CLI_PROMPT)
+      send(update(1, text(1, "resumed:" + resumed.text)))
+      send(update(14, message(uint(1, 6), uint(2, 3))))
+      delay(() => stream.end(end()), 20)
+    }
     stream.on("data", (chunk) => {
       buffer = Buffer.concat([buffer, chunk])
       try {
@@ -224,10 +323,25 @@ async function agent(options = {}) {
             a.started.push(Date.now())
             options.onRun?.(a)
             a.histories.push(imported)
+            const action = nest(run, 2)
+            if (readWire(action).some((f) => f.no === 1)) { // user_message_action
+              const um = nest(nest(action, 1), 1)
+              resumed = { state: nest(run, 1), text: string(um, 1) }
+              a.resumes.push(resumed)
+            }
             const refs = readWire(nest(run, 1)).filter((f) => f.no === 1)
             bootstrap = new Map(refs.map((f, i) => [1000 + i, i]))
+            if (options.real) {
+              runNo = a.runs.length
+              const st = readWire(nest(run, 1))
+              incoming = { f1: st.filter((f) => f.no === 1).map((f) => Buffer.from(f.data)), f8: st.filter((f) => f.no === 8).map((f) => Buffer.from(f.data)) }
+              a.sentStates.push(Buffer.from(nest(run, 1)))
+              a.convs.push(string(run, 5))
+              if (incoming.f8.length) bootstrap.set(2000, "turn")
+            }
             for (const [i, ref] of refs.entries()) send(getBlob(1000 + i, ref.data))
-            if (!refs.length) first()
+            if (options.real && incoming.f8.length) send(getBlob(2000, incoming.f8.at(-1)))
+            if (!refs.length) resumed ? goOn() : first()
           } else if (fs.some((f) => f.no === 2)) {
             const r = readResult(b)
             if (received.has(r.id)) throw new Error("duplicate native result submission")
@@ -262,16 +376,41 @@ async function agent(options = {}) {
             const id = number(kv, 1)
             a.kv.push({ id, fields: readWire(kv) })
             if (bootstrap.has(id)) {
-              imported[bootstrap.get(id)] = JSON.parse(nest(nest(kv, 2), 1).toString())
+              const what = bootstrap.get(id)
+              const data = nest(nest(kv, 2), 1)
+              if (what === "turn") {
+                const agentTurn = nest(data, 1)
+                turnUser = Buffer.from(nest(agentTurn, 1))
+                turnMid = string(agentTurn, 10)
+                priorSteps = readWire(agentTurn).filter((f) => f.no === 2).map((f) => Buffer.from(f.data))
+                bootstrap.set(2001, "user")
+                send(getBlob(2001, turnUser))
+              } else if (what === "user") userMsg = { text: string(data, 1), id: string(data, 2), mode: number(data, 4) }
+              else {
+                importedRaw[what] = Buffer.from(data)
+                imported[what] = JSON.parse(data.toString())
+              }
               bootstrap.delete(id)
-              if (!bootstrap.size) {
-                if ((options.toolRuns ?? [1]).includes(a.runs.length)) first()
+              if (!bootstrap.size && options.real) {
+                if (resumed) goOn()
+                else ready()
+              } else if (!bootstrap.size) {
+                const lastUser = imported.findLast((m) => m.role === "user")
+                sent = lastUser?.content?.find((p) => p.type === "text")?.text ?? null
+                if (resumed) goOn()
                 else {
-                  const results = imported.filter((m) => m.role === "tool").flatMap((m) => m.content)
-                  const marker = results.flatMap((r) => r.experimental_content ?? r.result?.value?.content ?? []).map((r) => r.text ?? r.content?.value?.text ?? "").join("|")
-                  send(update(1, text(1, "rebuilt:" + (marker || "new-input"))))
-                  send(update(14, options.rebuildUsage ?? message(uint(1, 13), uint(2, 4))))
-                  stream.end(end())
+                  // the root prompt the model reads: the caller's own system
+                  // prompt, as the bootstrap imported it
+                  const system = imported.find((m) => m.role === "system")?.content
+                  a.prompts.push(system == null ? null : typeof system === "string" ? system : JSON.stringify(system))
+                  if ((options.toolRuns ?? [1]).includes(a.runs.length)) first()
+                  else {
+                    const results = imported.filter((m) => m.role === "tool").flatMap((m) => m.content)
+                    const marker = results.flatMap((r) => r.experimental_content ?? r.result?.value?.content ?? []).map((r) => r.text ?? r.content?.value?.text ?? "").join("|")
+                    send(update(1, text(1, "rebuilt:" + (marker || "new-input"))))
+                    send(update(14, options.rebuildUsage ?? message(uint(1, 13), uint(2, 4))))
+                    stream.end(end())
+                  }
                 }
               }
             }
@@ -456,6 +595,85 @@ test("native accounting: a step whose count never comes is handed over pending a
   // the second step's share is what is left of the turn: deferred, once
   expect(final.body.usage.prompt_tokens).toBe(61000)
   expect(final.body.usage.magpie_deferred).toEqual({ prompt_tokens: 55000, completion_tokens: 800, cached_tokens: 50000, cache_write_tokens: 4990 })
+})
+
+// The "Estimate tool steps" switch (plugins#1615, off by default): the
+// pending step says its estimate, marked magpie_estimated, and the turn's
+// final defers the same real count either way.
+for (const on of [false, true]) test(`native accounting: a pending step with Estimate tool steps ${on ? "on says the estimate, marked" : "off says 0, byte for byte as before"} (plugins#1615)`, async () => {
+  NATIVE_LIMITS.usageWait = 30
+  const opts = { input: { magpie: { option: (id, key) => id === "cursor" && key === "estimate_tool_steps" && on } } }
+  const turnUsage = message(uint(1, 166000), uint(2, 2100), uint(3, 130000), uint(4, 35960), uint(5, 900))
+  const a = await agent({ ownCounts: [ownCounts[0], null, ownCounts[2]], turnUsage }), account = auth(), chat = initial()
+  const first = await a.ask(account, chat, opts)
+  // a step Cursor counted says its count, on or off
+  expect(first.body.usage).toMatchObject({ prompt_tokens: 50000, completion_tokens: 600 })
+  expect(first.body.usage.magpie_estimated).toBeUndefined()
+  const next = continueWith(chat, first.body, ["one"])
+  const second = await a.ask(account, next, opts)
+  if (!on) {
+    expect(JSON.stringify(second.body.usage)).toBe('{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"magpie_native":{"accounting":"pending"}}')
+  } else {
+    const e = second.body.usage.prompt_tokens
+    expect(e).toBeGreaterThan(0)
+    expect(JSON.stringify(second.body.usage)).toBe(`{"prompt_tokens":${e},"completion_tokens":0,"total_tokens":${e},"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"magpie_native":{"accounting":"pending"},"magpie_estimated":{"prompt_tokens":${e},"completion_tokens":0}}`)
+  }
+  const final = await a.ask(account, continueWith(next, second.body, ["two"]), opts)
+  expect(final.body.usage).toEqual({
+    prompt_tokens: 61000,
+    completion_tokens: 700,
+    total_tokens: 61700,
+    prompt_tokens_details: { cached_tokens: 55000, cache_write_tokens: 5980 },
+    completion_tokens_details: { reasoning_tokens: 400 },
+    magpie_deferred: { prompt_tokens: 55000, completion_tokens: 800, cached_tokens: 50000, cache_write_tokens: 4990 },
+  })
+})
+
+// The estimate scaled by the conversation's last counted step (plugins#1615):
+// the Run's first step is counted (50,000 against an estimate of about
+// 31,000), so its pending second step says its own estimate times that
+// factor; a session apart, or no session at all, says the plain estimate.
+// The final's own count and what it defers are the same as unscaled.
+test("native accounting: a pending step's estimate is scaled by the conversation's counted step (plugins#1615)", async () => {
+  NATIVE_LIMITS.usageWait = 30
+  const opts = { input: { magpie: { option: (id, key) => id === "cursor" && key === "estimate_tool_steps" } } }
+  const turnUsage = message(uint(1, 166000), uint(2, 2100), uint(3, 130000), uint(4, 35960), uint(5, 900))
+  const estimate = (chat) => _internal.conversation(chat, _internal.toolsOf(chat)).estimate
+  const big = (extra = {}) => initial({ messages: [{ role: "system", content: "synthetic instructions ".repeat(5400) }, { role: "user", content: "perform two synthetic calls" }], ...extra })
+  for (const session of ["fixture-session", ""]) {
+    const a = await agent({ ownCounts: [ownCounts[0], null, ownCounts[2]], turnUsage }), account = auth(), chat = big()
+    const first = await a.ask(account, chat, { ...opts, session })
+    expect(first.body.usage.prompt_tokens).toBe(50000)
+    const e1 = estimate(chat)
+    expect(e1).toBeGreaterThan(30000)
+    expect(e1).toBeLessThan(32000)
+    const next = continueWith(chat, first.body, ["one"])
+    const second = await a.ask(account, next, { ...opts, session })
+    const e2 = estimate(next)
+    const want = session ? Math.round(e2 * 50000 / e1) : e2
+    expect(e2).toBeGreaterThan(e1)
+    if (session) expect(want).toBeGreaterThan(e2 * 1.5)
+    expect(JSON.stringify(second.body.usage)).toBe(`{"prompt_tokens":${want},"completion_tokens":0,"total_tokens":${want},"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"magpie_native":{"accounting":"pending"},"magpie_estimated":{"prompt_tokens":${want},"completion_tokens":0}}`)
+    const last = continueWith(next, second.body, ["two"])
+    const final = await a.ask(account, last, { ...opts, session })
+    expect(final.body.usage).toMatchObject({
+      prompt_tokens: 61000,
+      completion_tokens: 700,
+      magpie_deferred: { prompt_tokens: 55000, completion_tokens: 800, cached_tokens: 50000, cache_write_tokens: 4990 },
+    })
+    // the final's own count (its last model call's) is what the
+    // conversation's next estimate is scaled by
+    const key = StepScale.key(account.access, _internal.conversationID(chat, session))
+    if (session) expect(stepScale.factor(key)).toBeCloseTo(61000 / estimate(last), 9)
+    else expect(key).toBe("")
+  }
+})
+
+test("Estimate tool steps is declared off by default, and is off outside magpie (plugins#1615)", async () => {
+  const o = (await CursorAuthPlugin()).auth.options.find((o) => o.key === "estimate_tool_steps")
+  expect(o?.label).toBe("Estimate tool steps")
+  expect(o.default).toBeUndefined()
+  expect(await declared("estimate_tool_steps")).toBe(false)
 })
 
 test("native retention: Task parent awaiting results permits a child sharing session with different first user", async () => {
@@ -767,13 +985,13 @@ async function twoRounds(a, account, chat = initial(), options) {
   const firstRuns = a.runs.length
   const marker = "synthetic-" + randomUUID() + "\n精确结果"
   const secondChat = continueWith(chat, first.body, [marker])
-  const second = await a.ask(account, secondChat)
+  const second = await a.ask(account, secondChat, options)
   expect(second.status).toBe(200)
   expect(choice(second).finish_reason).toBe("tool_calls")
   expect(JSON.parse(choice(second).message.tool_calls[0].function.arguments)).toEqual({ value: marker })
   const secondRuns = a.runs.length
   const finalChat = continueWith(secondChat, second.body, [marker])
-  const final = await a.ask(account, finalChat)
+  const final = await a.ask(account, finalChat, options)
   expect(final.status).toBe(200)
   expect(choice(final).finish_reason).toBe("stop")
   expect(choice(final).message.content).toBe(marker)
@@ -786,6 +1004,361 @@ async function twoRounds(a, account, chat = initial(), options) {
   expect(a.errors).toEqual([])
   return { first, second, final, finalChat, secondChat, marker }
 }
+
+// plugins#1402 (jjaychen1e's capture on a real Cursor account): a next user
+// turn sent as a UserMessageAction on the last turn's checkpoint loses the
+// caller's system prompt, since Cursor's server writes its own CLI prompt
+// over the checkpoint's root prompt, and that turn's prompt cache is 0%.
+// The same turn from imported history keeps the system prompt and ~90% of
+// the prompt cached. With Checkpoint resume off, every new user turn goes
+// from its own history.
+// input.magpie.option as magpie answers it (host.js optionValue): the
+// user's own value of a switch, else the default the plugin declares.
+// RESUME is Checkpoint resume turned on, OFF turned off
+// ("checkpoint_resume": false), UNSET a magpie where the user never set it.
+const declared = async (key) => (await CursorAuthPlugin()).auth.options.find((o) => o.key === key)?.default === true
+const magpieWith = (own) => ({ input: { magpie: { option: (id, key) => id === "cursor" && (typeof own[key] === "boolean" ? own[key] : key === "checkpoint_resume" && own.declared === true) } } })
+const RESUME = magpieWith({ checkpoint_resume: true })
+const OFF = magpieWith({ checkpoint_resume: false })
+const nextOf = (chat, reply, words = "second synthetic question") => ({ ...chat, messages: [...chat.messages, reply.choices[0].message, { role: "user", content: words }] })
+for (const stream of [false, true]) test(`new user turn: the caller's system prompt reaches Cursor on every turn${stream ? ", streamed" : ""} (plugins#1402)`, async () => {
+  const a = await agent({ echo: true }), account = auth()
+  const canary = "[CC-SYS-OK] canary " + randomUUID()
+  const chat = initial({ messages: [{ role: "system", content: "synthetic rules " + canary }, { role: "user", content: "perform two synthetic calls" }] })
+  const { final, finalChat } = await twoRounds(a, account, chat, OFF)
+  expect(a.prompts[0]).toContain(canary)
+  let history = finalChat, reply = final.body
+  const turns = [[2, "second synthetic question"], [3, "third synthetic question"]]
+  for (const [turn, words] of stream ? turns.slice(0, 1) : turns) {
+    const next = nextOf(history, reply, words)
+    const res = await a.ask(account, stream ? { ...next, stream: true } : next, OFF)
+    expect(res.status).toBe(200)
+    const diagnostic = stream ? res.headers.get("X-Magpie-Cursor-Continuity") : res.diagnostic
+    expect(diagnostic).toMatch(/^same-run; bootstrap=imported-history; new-turn=stateless;/)
+    const said = stream ? await sseOf(res) : choice(res).message.content
+    expect(said).toContain("rebuilt:")
+    expect(a.runs).toHaveLength(turn)
+    // the Run's action is a ResumeAction on the imported history, never a
+    // UserMessageAction on a checkpoint
+    expect(readWire(nest(a.runs.at(-1), 2)).map((f) => f.no)).toEqual([2])
+    expect(a.resumes).toEqual([])
+    // the model reads the caller's system prompt, and the whole conversation
+    expect(a.prompts).toHaveLength(turn)
+    expect(a.prompts.at(-1)).toContain(canary)
+    expect(a.prompts.at(-1)).not.toContain(CURSOR_CLI_PROMPT)
+    const imported = JSON.stringify(a.histories.at(-1))
+    expect(imported).toContain("perform two synthetic calls")
+    expect(imported).toContain(words)
+    history = next
+    if (!stream) reply = res.body
+  }
+  expect(a.errors).toEqual([])
+})
+
+// plugins#1402, jjaychen1e's proposal: with the Checkpoint resume option on,
+// a conversation's next user turn goes on from the checkpoint Cursor sent at
+// the end of the turn before: its bytes, then the new user message as the
+// next root blob (1) and the next turn (8), with a ResumeAction. Cursor keeps
+// the caller's system prompt as root_prompt_messages_json[0] and its own
+// assistant and tool blobs after it, so its prompt cache holds the earlier
+// turns' tool results. The fake (options.real) keeps checkpoints as those
+// captures show them, and does what the probes found Cursor does with a
+// state that has only one of the two appended.
+const turnsOf = (state) => readWire(state).filter((f) => f.no === 8).length
+const canaryChat = (canary) => initial({ messages: [{ role: "system", content: "synthetic rules " + canary }, { role: "user", content: "perform two synthetic calls" }] })
+const RESUMED = /^same-run; bootstrap=checkpoint; new-turn=checkpoint; missing-owner=stateless; checkpoint-resume=on$/
+const resumedOn = (res, words) => {
+  expect(res.status).toBe(200)
+  expect(choice(res).message.content).toBe("resumed:" + words)
+  expect(res.diagnostic).toMatch(RESUMED)
+}
+const historyOn = (res, why) => {
+  expect(res.status).toBe(200)
+  expect(choice(res).message.content).toMatch(/^rebuilt:/)
+  expect(res.diagnostic).toMatch(/^same-run; bootstrap=imported-history; new-turn=checkpoint; missing-owner=stateless; checkpoint-resume=on; checkpoint=/)
+  if (why) expect(res.diagnostic).toEndWith("checkpoint=" + why)
+}
+// what a resumed Run was sent: the kept checkpoint's bytes as they came,
+// then exactly a root blob and a turn, and a ResumeAction
+const wentOn = (a, kept, turn) => {
+  const sent = a.sentStates.at(-1)
+  expect(Buffer.compare(sent.subarray(0, kept.length), kept)).toBe(0)
+  expect(readWire(sent.subarray(kept.length)).map((f) => f.no)).toEqual([1, 8])
+  expect(turnsOf(sent)).toBe(turn)
+  expect(readWire(nest(a.runs.at(-1), 2)).map((f) => f.no)).toEqual([2])
+  expect(a.resumes).toEqual([])
+}
+
+for (const stream of [false, true]) test(`checkpoint resume: T1 → T2 → T3 go on from Cursor's checkpoint, the caller's system prompt byte for byte${stream ? ", streamed" : ""} (plugins#1402)`, async () => {
+  const a = await agent({ real: true }), account = auth()
+  const canary = "[CC-SYS-OK] canary " + randomUUID()
+  const { final, finalChat } = await twoRounds(a, account, canaryChat(canary), RESUME)
+  const root = JSON.parse(a.roots[0].toString())
+  expect(root.role).toBe("system")
+  expect(root.content).toStartWith("synthetic rules " + canary)
+  expect(turnsOf(a.states.at(-1))).toBe(1)
+  expect(nativeSessions.saved.size).toBe(1)
+  let history = finalChat, reply = final.body
+  for (const [turn, words] of [[2, "second synthetic question"], [3, "third synthetic question"]]) {
+    const kept = a.states.at(-1)
+    const next = nextOf(history, reply, words)
+    if (stream) {
+      const res = await a.ask(account, { ...next, stream: true }, RESUME)
+      expect(res.status).toBe(200)
+      expect(res.headers.get("X-Magpie-Cursor-Continuity")).toMatch(RESUMED)
+      expect(await sseOf(res)).toContain("resumed:" + words)
+      reply = { choices: [{ message: { role: "assistant", content: "resumed:" + words } }] }
+    } else {
+      const res = await a.ask(account, next, RESUME)
+      resumedOn(res, words)
+      expect(res.body.usage.prompt_tokens_details.cached_tokens).toBe(400)
+      reply = res.body
+    }
+    expect(a.runs).toHaveLength(turn)
+    wentOn(a, kept, turn)
+    // one conversation_id from T1 on
+    expect(a.convs.at(-1)).toBe(a.convs[0])
+    // the new root blob is the user's words, and the turn's UserMessage
+    // the same words, in agent mode
+    expect(a.histories.at(-1).at(-1)).toEqual({ role: "user", content: [{ type: "text", text: words }] })
+    expect(a.users.at(-1)).toMatchObject({ text: words, mode: 1 })
+    expect(a.users.at(-1).id).toMatch(/^[0-9a-f-]{36}$/)
+    // root_prompt_messages_json[0] is the same bytes on every turn: the
+    // caller's system prompt, never Cursor's CLI prompt
+    expect(Buffer.compare(a.roots.at(-1), a.roots[0])).toBe(0)
+    expect(a.prompts.at(-1)).toContain(canary)
+    expect(a.prompts.at(-1)).not.toContain(CURSOR_CLI_PROMPT)
+    // Cursor's own blobs of the earlier turns were served back from the
+    // kept ones: its tool call ids and signed thinking
+    const imported = JSON.stringify(a.histories.at(-1))
+    expect(imported).toContain("toolu_r1-0")
+    expect(imported).toContain("sig-r1-0")
+    expect(a.interrupted).toBe(0)
+    // Cursor's checkpoint after it: one more turn
+    expect(turnsOf(a.states.at(-1))).toBe(turn)
+    history = next
+  }
+  expect(a.errors).toEqual([])
+})
+
+test("checkpoint resume: a turn of tool calls goes on from the checkpoint, and the next turn from its own (plugins#1402)", async () => {
+  const a = await agent({ real: true, toolRuns: [1, 2] }), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+  const kept = a.states.at(-1)
+  const t2 = nextOf(finalChat, final.body, "call the tool again")
+  const first = await a.ask(account, t2, RESUME)
+  expect(first.status).toBe(200)
+  expect(first.diagnostic).toMatch(/^same-run; bootstrap=checkpoint;/)
+  expect(choice(first).finish_reason).toBe("tool_calls")
+  wentOn(a, kept, 2)
+  const marker = "synthetic-t2-" + randomUUID()
+  const c2 = continueWith(t2, first.body, [marker])
+  const second = await a.ask(account, c2, RESUME)
+  expect(choice(second).finish_reason).toBe("tool_calls")
+  const c3 = continueWith(c2, second.body, [marker])
+  const done = await a.ask(account, c3, RESUME)
+  expect(choice(done).finish_reason).toBe("stop")
+  expect(choice(done).message.content).toBe(marker)
+  expect(a.runs).toHaveLength(2)
+  expect(turnsOf(a.states.at(-1))).toBe(2)
+  const t3kept = a.states.at(-1)
+  resumedOn(await a.ask(account, nextOf(c3, done.body, "third synthetic question"), RESUME), "third synthetic question")
+  wentOn(a, t3kept, 3)
+  expect(JSON.stringify(a.histories.at(-1))).toContain("toolu_r2-1")
+  expect(Buffer.compare(a.roots.at(-1), a.roots[0])).toBe(0)
+  expect(a.errors).toEqual([])
+})
+
+// Each of these is not the conversation the checkpoint holds: the turn goes
+// from the request's own history, as in 0.2.55, and says why.
+const MISMATCHES = {
+  // another first user message is another conversation (conversationID)
+  "the first user message edited": ["none", (c, r) => { const n = nextOf(c, r); n.messages[1] = { role: "user", content: "edited synthetic request" }; return n }],
+  "an earlier answer edited": ["history", (c, r) => { const n = nextOf(c, r); n.messages[2] = { ...n.messages[2], content: "words the model never said" }; return n }],
+  "the system prompt changed": ["history", (c, r) => { const n = nextOf(c, r); n.messages[0] = { role: "system", content: "other synthetic instructions" }; return n }],
+  "a tool result changed": ["history", (c, r) => { const n = nextOf(c, r); const i = n.messages.findIndex((m) => m.role === "tool"); n.messages[i] = { ...n.messages[i], content: "another result" }; return n }],
+  "the answer edited": ["history", (c, r) => { const n = nextOf(c, r); n.messages.at(-2).content = "an answer the model never gave"; return n }],
+  "the answer left out": ["history", (c) => ({ ...c, messages: [...c.messages, { role: "user", content: "second synthetic question" }] })],
+  "a compacted history": ["history", (c, r) => ({ ...c, messages: [c.messages[0], c.messages[1], { role: "assistant", content: "summary of the synthetic calls" }, r.choices[0].message, { role: "user", content: "second synthetic question" }] })],
+  "an answer with a tool call of its own": ["history", (c, r) => { const n = nextOf(c, r); n.messages.at(-2).tool_calls = [{ id: "call_x", type: "function", function: { name: "audit_echo", arguments: "{}" } }]; return n }],
+  "a second answer": ["history", (c, r) => { const n = nextOf(c, r); n.messages.splice(-1, 0, { role: "assistant", content: "more" }); return n }],
+  "an image in the new turn": ["history", (c, r) => { const n = nextOf(c, r); n.messages.at(-1).content = [{ type: "text", text: "look" }, { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }]; return n }],
+  "two new user messages": ["history", (c, r) => { const n = nextOf(c, r); n.messages.push({ role: "user", content: "and one more" }); return n }],
+  "a system message in the new turn": ["history", (c, r) => { const n = nextOf(c, r); n.messages.splice(-1, 0, { role: "system", content: "late synthetic instructions" }); return n }],
+  "no new words": ["history", (c, r) => { const n = nextOf(c, r); n.messages.at(-1).content = " "; return n }],
+  "other tools": ["changed", (c, r) => ({ ...nextOf(c, r), tools: [...tools, { type: "function", function: { name: "audit_other", description: "synthetic", parameters: { type: "object" } } }] })],
+  "another reasoning effort": ["changed", (c, r) => ({ ...nextOf(c, r), reasoning_effort: "high" })],
+}
+for (const [kind, [why, change]] of Object.entries(MISMATCHES)) {
+  test("checkpoint resume: " + kind + " goes from its own history (plugins#1402)", async () => {
+    const a = await agent({ real: true }), account = auth()
+    const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+    const res = await a.ask(account, change(finalChat, final.body), RESUME)
+    historyOn(res, why)
+    expect(turnsOf(a.sentStates.at(-1))).toBe(1)
+    expect(a.resumes).toHaveLength(0)
+    expect(a.interrupted).toBe(0)
+  })
+}
+
+test("checkpoint resume: after a turn from history, the next one goes on from that turn's checkpoint", async () => {
+  const a = await agent({ real: true }), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+  const edited = MISMATCHES["the answer edited"][1](finalChat, final.body)
+  const res = await a.ask(account, edited, RESUME)
+  historyOn(res, "history")
+  const kept = a.states.at(-1)
+  resumedOn(await a.ask(account, nextOf(edited, res.body, "third synthetic question"), RESUME), "third synthetic question")
+  wentOn(a, kept, 2)
+})
+
+test("checkpoint resume: a checkpoint never crosses accounts or conversations", async () => {
+  const a = await agent({ real: true }), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+  const second = nextOf(finalChat, final.body)
+  historyOn(await a.ask(auth(), second, RESUME), "none") // another account, same conversation
+  historyOn(await a.ask(account, second, { ...RESUME, session: "another-session" }), "none")
+  resumedOn(await a.ask(account, second, RESUME), "second synthetic question")
+})
+
+test("checkpoint resume: a checkpoint is never used with another model or its parameters", async () => {
+  const a = await agent({ real: true }), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+  for (const e of nativeSessions.saved.values()) e.resolution = JSON.stringify({ id: "other-model", maxMode: true, params: [] })
+  historyOn(await a.ask(account, nextOf(finalChat, final.body), RESUME), "model")
+})
+
+test("checkpoint resume: a checkpoint is used once, and a fork of the turn goes from its history", async () => {
+  const a = await agent({ real: true }), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+  resumedOn(await a.ask(account, nextOf(finalChat, final.body, "fork A"), RESUME), "fork A")
+  historyOn(await a.ask(account, nextOf(finalChat, final.body, "fork B"), RESUME), "history")
+  expect(a.users.at(-1).text).toBe("fork B")
+  expect(turnsOf(a.sentStates.at(-1))).toBe(1)
+})
+
+test("checkpoint resume: a checkpoint is used once even when its Run fails", async () => {
+  const a = await agent({ real: true, refuseResume: "resource_exhausted" }), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+  expect((await a.ask(account, nextOf(finalChat, final.body, "fork A"), RESUME)).status).toBe(429)
+  historyOn(await a.ask(account, nextOf(finalChat, final.body, "fork B"), RESUME), "none")
+  expect(turnsOf(a.sentStates.at(-1))).toBe(1)
+})
+
+test("checkpoint resume: a checkpoint without the turns before it is not kept", async () => {
+  const a = await agent({ real: true, lastTurnOnly: true }), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+  const second = nextOf(finalChat, final.body)
+  const res = await a.ask(account, second, RESUME)
+  resumedOn(res, "second synthetic question")
+  historyOn(await a.ask(account, nextOf(second, res.body, "third synthetic question"), RESUME), "unkept-turns")
+})
+
+test("checkpoint resume: a kept turn past its 30 minutes goes from its history", async () => {
+  expect(NATIVE_LIMITS.savedTTL).toBe(30 * 60_000)
+  const a = await agent({ real: true }), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+  NATIVE_LIMITS.savedTTL = 0
+  await new Promise((r) => setTimeout(r, 5))
+  historyOn(await a.ask(account, nextOf(finalChat, final.body), RESUME), "expired")
+})
+
+for (const [limit, value] of [["savedPerAccount", 1], ["savedPerProcess", 1], ["savedBytes", 1]]) test(`checkpoint resume: kept turns are bounded (${limit})`, async () => {
+  expect([NATIVE_LIMITS.savedPerAccount, NATIVE_LIMITS.savedPerProcess, NATIVE_LIMITS.savedBytes]).toEqual([8, 32, 128 << 20])
+  NATIVE_LIMITS[limit] = value
+  const a = await agent({ real: true }), account = auth()
+  const one = await twoRounds(a, account, initial(), RESUME)
+  const other = initial({ messages: [{ role: "system", content: "synthetic instructions" }, { role: "user", content: "perform two synthetic calls, again" }] })
+  a.runs.length = 0; a.results.length = 0; a.closes.length = 0
+  await twoRounds(a, account, other, RESUME)
+  expect(nativeSessions.saved.size).toBe(limit === "savedBytes" ? 0 : 1)
+  historyOn(await a.ask(account, nextOf(one.finalChat, one.final.body), RESUME), "none")
+})
+
+for (const code of ["invalid_argument", "failed_precondition", "not_found", "internal"]) {
+  test("checkpoint resume: Cursor refusing the checkpoint (" + code + ") goes from history in the same request", async () => {
+    const a = await agent({ real: true, refuseResume: code }), account = auth()
+    const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+    const res = await a.ask(account, nextOf(finalChat, final.body), RESUME)
+    expect(res.status).toBe(200)
+    expect(choice(res).message.content).toBe("rebuilt:second synthetic question")
+    expect(res.diagnostic).toMatch(/bootstrap=imported-history; .*checkpoint-resume=on; checkpoint=refused$/)
+    expect(a.runs).toHaveLength(3)
+    expect(turnsOf(a.sentStates[1])).toBe(2) // the checkpoint's Run
+    expect(turnsOf(a.sentStates[2])).toBe(1) // then the history's
+    expect(a.histories[2].at(-1)).toEqual({ role: "user", content: [{ type: "text", text: "second synthetic question" }] })
+  })
+}
+
+test("checkpoint resume: a streamed turn whose checkpoint is refused shows no error", async () => {
+  const a = await agent({ real: true, refuseResume: "invalid_argument" }), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+  const res = await a.ask(account, { ...nextOf(finalChat, final.body), stream: true }, RESUME)
+  expect(res.status).toBe(200)
+  const sse = await sseOf(res)
+  expect(sse).toContain("rebuilt:second synthetic question")
+  expect(sse).not.toMatch(/error/i)
+  expect(a.runs).toHaveLength(3)
+})
+
+test("checkpoint resume: an account's own refusal is not taken for the checkpoint's", async () => {
+  const a = await agent({ real: true, refuseResume: "resource_exhausted" }), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+  const res = await a.ask(account, nextOf(finalChat, final.body), RESUME)
+  expect(res.status).toBe(429)
+  expect(a.runs).toHaveLength(2)
+})
+
+test("checkpoint resume: a checkpoint without the turn as sent is not kept, and says so", async () => {
+  const a = await agent({ real: true, otherUser: true }), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+  expect(nativeSessions.saved.size).toBe(0)
+  historyOn(await a.ask(account, nextOf(finalChat, final.body), RESUME), "unkept-user")
+})
+
+// 0.2.57 (jjaychen1e on a real Cursor Enterprise account, plugins#1402):
+// on by default, in magpie when the user never set it and outside magpie
+for (const [where, input] of [["magpie, never set", "unset"], ["outside magpie", undefined]]) test(`checkpoint resume is on by default (${where})`, async () => {
+  expect(await declared("checkpoint_resume")).toBe(true)
+  const opts = input === "unset" ? magpieWith({ declared: await declared("checkpoint_resume") }) : {}
+  const a = await agent({ real: true }), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), opts)
+  expect(final.diagnostic).toMatch(/checkpoint-resume=on; checkpoint=none$/)
+  expect(nativeSessions.saved.size).toBe(1)
+  const kept = a.states.at(-1)
+  resumedOn(await a.ask(account, nextOf(finalChat, final.body), opts), "second synthetic question")
+  wentOn(a, kept, 2)
+})
+
+test("checkpoint resume: the option off is 0.2.55: nothing kept, every new turn from history", async () => {
+  const a = await agent({ real: true }), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), OFF)
+  expect(final.diagnostic).toBe("same-run; bootstrap=imported-history; new-turn=stateless; missing-owner=stateless; checkpoint-resume=off")
+  expect(nativeSessions.saved.size).toBe(0)
+  const res = await a.ask(account, nextOf(finalChat, final.body), OFF)
+  expect(res.diagnostic).toBe("same-run; bootstrap=imported-history; new-turn=stateless; missing-owner=stateless; checkpoint-resume=off")
+  expect(choice(res).message.content).toBe("rebuilt:second synthetic question")
+  expect(turnsOf(a.sentStates.at(-1))).toBe(1)
+  expect(readWire(nest(a.runs.at(-1), 2)).map((f) => f.no)).toEqual([2])
+})
+
+test("checkpoint resume: turning the option off drops what was kept", async () => {
+  const a = await agent({ real: true }), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+  expect(nativeSessions.saved.size).toBe(1)
+  const second = nextOf(finalChat, final.body)
+  const res = await a.ask(account, second, OFF)
+  expect(res.diagnostic).toMatch(/new-turn=stateless; missing-owner=stateless; checkpoint-resume=off$/)
+  expect(nativeSessions.saved.size).toBe(0)
+  historyOn(await a.ask(account, nextOf(second, res.body, "third synthetic question"), RESUME), "none")
+})
+
+test("native retention: a tool batch's results wait as long as the Run can go on", () => {
+  // plugins#1402: a build of more than two minutes cut the Run at 120 s, and
+  // its results rebuilt the whole conversation uncached
+  expect(NATIVE_LIMITS.resultWait).toBe(NATIVE_LIMITS.lifetime - NATIVE_LIMITS.continueReserve)
+  expect(NATIVE_LIMITS.resultWait).toBeGreaterThan(120_000)
+})
 
 // Generated offline by Cursor CLI 2026.08.11-e8db854's actual
 // ExecServerMessage serializer with id=0; it omits nonoptional scalar field 1.

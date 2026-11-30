@@ -113,6 +113,17 @@ const asAgentSDK = (text) => text.replace(CLAUDE_CODE_LINE, AGENT_SDK_LINE)
 const HARNESS_OPENER = /(\bYou are (?:an?|the)\s[^\n.,]{0,60}?\b(?:agent|assistant))\s+(powered by|running on|running in|built on|based on)\b/gi
 const harnessComma = (text) => text.replace(HARNESS_OPENER, "$1, $2")
 
+// Qoder CN queues a request whose system prompt opens with Kimi Code's
+// identity, "You are Kimi Code, an interactive general AI agent running on a
+// user's computer.", in the same 10605 / p2 / RESOURCE_LIMIT hold as the
+// DeepSeek Harness opener above: queueCount 0, serviceAvailable false, and
+// the queue never moves. Kimi Code Desktop sends exactly that line (its
+// profile.bind systemPrompt), so a Kimi K3.1 Pro call through Qoder CN never
+// starts; the same request with a neutral opening answers at once. The match
+// is the identity at the start of a line only, so later mentions of Kimi Code
+// stay, and the user's own messages go as written.
+const KIMI_CODE_OPENER = /(^|\n)([ \t]*)You\s+are\s+Kimi(?:\s+Code)?\b/gi
+const neutralKimi = (text) => text.replace(KIMI_CODE_OPENER, "$1$2You are a coding agent")
 // Qoder CN parks a request in the same never-moving 10605 queue when its
 // system prompt holds another agent's name, as written, then a comma: "You
 // are ZCode, an interactive agent" (every ZCode request) and "You are
@@ -1607,7 +1618,7 @@ const APP_CHAT = { stream: true, chat_task: "FREE_INPUT", is_reply: true, is_ret
 // passes itself last.
 function qoderBody(chat, m, named = "", task, site) {
   const given = (chat.messages ?? []).filter((x) => x.role === "system" || x.role === "developer").map((x) => textOf(x.content)).filter(Boolean).join("\n\n")
-  const system = nameAlone(harnessComma(asAgentSDK(given)))
+  const system = nameAlone(harnessComma(asAgentSDK(neutralKimi(given))))
   const tools = chat.tool_choice !== "none" ? (chat.tools ?? []).filter((t) => t?.type === "function" && t.function?.name) : []
   const baseSystem = site?.systemPrompt ?? QODER_SYS
   let sysText = system ? baseSystem + "\n\n" + system : baseSystem
@@ -1697,6 +1708,18 @@ const QUOTA_CODES = new Set(["110", "112", "113", "114", "115", "116", "117", "1
 // refusals of this request, not of the account: sensitive content, not
 // supported, input too long, too many media, a custom model's service
 const REQUEST_CODES = new Set(["406", "416", "430", "80411", "80412", "100400", "100401", "100403"])
+// SENSITIVE is Qoder's content safety check refusing the conversation: its
+// code 406, or an HTTP 406 whose body names no other code of Qoder's
+// ("Session blocked, Please clear context try again"). Qwen Code, Qoder's
+// own CLI on the same backend, reads an HTTP 406 as content filtered
+// (errorPresentation.ts, CONTENT_FILTERED_MESSAGE), and its maintainers
+// confirm it is a content-safety rejection that asking again in the same
+// conversation doesn't clear (QwenLM/qwen-code#16915). It goes to magpie
+// as its content_filter convention (plugins#1264): a 400 whose error type
+// is content_filter, Qoder's 406 kept as the code, so magpie's routing
+// decides whether another candidate is asked (its RefusalRetries) and
+// rests no account; as a plain 400 or 406 the group ended at it.
+const SENSITIVE = "406"
 const BUSY_WAIT = 30
 // UPSTREAM_FAILED is Qoder saying the model's own vendor behind it failed:
 // "Error in upstream response", which Qoder sends as a 400 (SlouchyQuill507
@@ -1751,6 +1774,14 @@ function failure(status, text) {
     return { status: 503, message: `Qoder ${what}${model}${tier}; try again in ${wait}s`, retryAfter: wait, signIn: "", queue: queue ?? {} }
   }
   if (QUOTA_CODES.has(code)) return { status: 429, message: "usage limit reached: " + msg, signIn: "" }
+  if (code === SENSITIVE || (status === 406 && !/^\d+$/.test(code)))
+    return {
+      status: 400,
+      message: `${msg} — Qoder's content safety check refused this conversation (406); sent again with the same history it is refused again, so start a new conversation`,
+      signIn: "",
+      type: "content_filter",
+      code: 406,
+    }
   if (REQUEST_CODES.has(code)) return { status: 400, message: `Qoder refused the request (${code}): ${msg}`, signIn: "" }
   // a max_tokens above the model's ceiling, said behind "Error in upstream
   // response": the request's fault on every account, so a 400 that rests
@@ -1784,9 +1815,11 @@ function failure(status, text) {
 // errorResponse is a failure as OpenAI's API gives it. signIn is what it
 // means for the account (magpie's X-Magpie-Sign-In): a 401 keeps it unless
 // told expired, since the built-in marked only a refused refresh. retryAfter
-// (seconds) is sent as Retry-After.
-const errorResponse = ({ status, message, signIn = status === 401 ? "kept" : undefined, retryAfter }) =>
-  new Response(JSON.stringify({ error: { message, type: "qoder_error", code: status } }), {
+// (seconds) is sent as Retry-After. type and code, when failure names them
+// (a content refusal's content_filter and 406), go in place of qoder_error
+// and the status.
+const errorResponse = ({ status, message, signIn = status === 401 ? "kept" : undefined, retryAfter, type = "qoder_error", code = status }) =>
+  new Response(JSON.stringify({ error: { message, type, code } }), {
     status,
     headers: {
       "Content-Type": "application/json",
@@ -2118,10 +2151,19 @@ function holdQueued(f, clientSignal) {
     if (closed) return res.body?.cancel().catch(() => {})
     if (!res.ok) {
       let message = res.statusText || `HTTP ${res.status}`
+      let code = res.status
+      let type
       try {
-        message = (await res.json())?.error?.message ?? message
+        const error = (await res.json())?.error
+        message = error?.message ?? message
+        // The queue already sent HTTP 200. Keep the refusal's wire fields
+        // instead of reducing it to the eventual response's HTTP status.
+        if (error?.type === "content_filter") {
+          type = error.type
+          code = error.code ?? code
+        }
       } catch {}
-      say(`data: ${JSON.stringify({ error: { message, code: res.status } })}\n\n`)
+      say(`data: ${JSON.stringify({ error: { message, ...(type ? { type } : {}), code } })}\n\n`)
       return end()
     }
     reader = res.body.getReader()
@@ -2789,7 +2831,10 @@ async function answer({ it, first }, chat, servedName = chat.model) {
       else if (e.args) ctl.enqueue(chunk({ tool_calls: [{ index: e.args.index, function: { arguments: e.args.text } }] }))
       else if (e.stop) ctl.enqueue(chunk({}, e.stop, e.usage ? { usage: e.usage } : {}))
       else if (e.error) {
-        ctl.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: e.error.message, code: e.error.status } })}\n\n`))
+        // a content refusal says its type here too; magpie replays nothing
+        // once the answer has begun
+        const { message, status, type, code = status } = e.error
+        ctl.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message, ...(type ? { type } : {}), code } })}\n\n`))
         ctl.close()
       }
     },
@@ -4601,4 +4646,4 @@ export async function QwenWorkEnterpriseAuthPlugin({ client }) {
 export const protocol = { makePlugin, deviceSignIn, openapi, siteOf }
 
 // for tests
-export const _internal = { spentOf, OUTPUT_CAPS, LEARNED_CAPS, outputCap, fetchListing, accountIdentity, deviceRefreshBody, qwenworkClientHeaders, freeView, maskPhone, phoneLabelOf, realEmailOf, orgOf, teamOf, cardNameOf, chatHeaders, machineOS, machineHostname, cosyHeaders, typedUnions, Splitter, campaignRuntime, RUNTIMES, campaignPage, campaignTarget, vpcInstance, vpcSite, dedicatedOrigin, dedicatedHost, dedicatedSite, lingmaRoots, lingmaDecode, lingmaSite, lingmaHeaders, LINGMA_MODELS, parseUsage, gfmt, when, failure, modelInfo, qoderBody, asAgentSDK, harnessComma, nameAlone, qoderMessages, kimiModel, cacheMarked, sessionOf, namedSession, taskOf, TASKS, TASK_MAX, TASK_IDLE, SESSION, SITES, decodeBody, events, QUEUE, queueState, queueReady }
+export const _internal = { spentOf, OUTPUT_CAPS, LEARNED_CAPS, outputCap, fetchListing, accountIdentity, deviceRefreshBody, qwenworkClientHeaders, freeView, maskPhone, phoneLabelOf, realEmailOf, orgOf, teamOf, cardNameOf, chatHeaders, machineOS, machineHostname, cosyHeaders, typedUnions, Splitter, campaignRuntime, RUNTIMES, campaignPage, campaignTarget, vpcInstance, vpcSite, dedicatedOrigin, dedicatedHost, dedicatedSite, lingmaRoots, lingmaDecode, lingmaSite, lingmaHeaders, LINGMA_MODELS, parseUsage, gfmt, when, failure, modelInfo, qoderBody, asAgentSDK, harnessComma, neutralKimi, nameAlone, qoderMessages, kimiModel, cacheMarked, sessionOf, namedSession, taskOf, TASKS, TASK_MAX, TASK_IDLE, SESSION, SITES, decodeBody, events, QUEUE, queueState, queueReady }

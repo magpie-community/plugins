@@ -2,7 +2,8 @@
 
 Open Design (open-design.ai) Cloud as a magpie / OpenCode provider: sign in
 with the Open Design account, use the models its **Design Plan** entitles the
-account to, and watch the plan's **5-hour and 7-day allowance** and wallet
+account to, generate videos with **Seedance 2.5 / 2.5 Flash / 2.0, Wan 2.7
+and MAGI-2**, and watch the plan's **5-hour and 7-day allowance** and wallet
 balance where every other subscription's usage shows.
 
 Works in [magpie](https://usemagpie.ai) (which runs OpenCode provider plugins)
@@ -29,6 +30,7 @@ Open Design's cloud is two planes:
 | --- | --- | --- | --- |
 | Control | `amr-api.open-design.ai` | `vela_ctrl_…` | plan, wallet balance, the Design Plan's allowance windows, the workspace |
 | Model | `amr-link.open-design.ai/v1` | `sk-amr-…` | `/models`, `/chat/completions`, `/responses`, `/messages` |
+| Media | `amr-link.open-design.ai/api/v1/media` | `sk-amr-…` | `/models`, `/videos/tasks`, reference-image uploads |
 
 A sign-in is the same device authorization the Open Design CLI
 (`vela login`) runs:
@@ -100,6 +102,69 @@ doesn't name yet; they disagree with the plan for most models (Claude Haiku
 Flash's 0.25× "限时谷价" row is a time-limited promotional price, not a
 second model id, so the model keeps 0.5×.
 
+### Video generation
+
+The five video models appear in magpie's video settings and use its native
+video API. They are video-only models, not additional chat models. Before
+sign-in, or if the media catalog is temporarily unavailable, these models
+are available:
+
+| Model | ID | Duration | Resolution |
+| --- | --- | --- | --- |
+| Seedance 2.5 | `doubao-seedance-2-5-260628` | 4–30 s | 480p / 720p / 1080p |
+| Seedance 2.5 Flash | `doubao-seedance-2-5-flash-261115` | 4–30 s | 480p / 720p |
+| Seedance 2.0 | `doubao-seedance-2-0-260128` | 4–30 s | 480p / 720p / 1080p / 4K |
+| Wan 2.7 | `wan-2.7` | 2–15 s | 720p / 1080p |
+| MAGI-2 | `magi-2` | 4–5 s | 1080p, with native synchronized audio |
+
+After sign-in, `GET /api/v1/media/models` selects the video models the
+account's workspace offers; image and audio rows are not added. The task API
+takes only the models that catalog lists: it answers any other with
+`unknown or unavailable model`, so a model the public models page shows but
+the account's catalog leaves out is not offered, and it appears once the
+catalog lists it. The ordinary
+chat catalog remains independent: a media catalog that refuses the key
+(401/403) leaves the account no video models, one that can't be read keeps
+the five above, and neither changes the chat models. `refresh-models.mjs`
+still refreshes only the chat seed in `models.mjs`.
+
+amr-link's chat catalog (`/v1/models`) also lists video models, with
+`output_modalities: ["video"]`. Those are served as video models only, never
+as chat models that take tools.
+
+Magpie's OpenAI-shaped `POST /v1/videos`, `GET /v1/videos/{id}` and
+`GET /v1/videos/{id}/content` are translated to Open Design's unified media
+task API, from a JSON or multipart body. `seconds`/`duration`, `size`,
+`ratio` and `resolution` are mapped to its task fields. For the five models
+above, an explicit `ratio`, `resolution` or duration must be one the model
+offers, while a `size` such as `1024x1792` picks the closest ratio it
+offers. `input_reference` supplies a first frame; `reference_images`
+supplies additional references. An image uploaded in magpie arrives as a
+data URL, and a multipart body can carry one as a file. The plugin uploads
+the image with `POST /uploads`, a PUT of the bytes and `/commit` before the
+task is submitted. An image URL (`http://` or `https://`) gets a 400 and is
+never downloaded, so a request can't have this computer fetch an address
+on its network and upload what it answers. That includes a URL a client
+sends through magpie: upload the image instead. A caller that uses the
+plugin directly, not through magpie, can also pass the id of an asset it
+has already committed. Seedance and Wan accept one first frame; MAGI-2
+accepts up to five references. MAGI-2 always produces audio, so
+`generate_audio:false` is refused. Every check runs before an image is
+uploaded or a paid task is created.
+
+Every new task gets its own idempotency key, or the `Idempotency-Key` the
+request carries. A submission that fails on the network or with 502, 503
+or 504 is sent at most three times, with the same key and body, so Open
+Design starts one task for it; polling and downloading never submit
+another. Open Design's 4xx answers reach magpie as they are (a 401 also
+marks the sign-in expired), with the fields its validation rejected; its
+5xx answers become 502. The returned video
+id keeps both the model and task id, so status and MP4 content can be read
+later without maintaining local state.
+
+The account's key goes to `amr-link.open-design.ai` only: the presigned
+upload URL and a download redirected to storage never receive it.
+
 `models.mjs` is the seed the provider has *before* anyone signs in. Refresh
 it from the live catalog with:
 
@@ -157,7 +222,7 @@ renew and `refresh` is empty.
 ## Use
 
 ```
-magpie plugin                         # opendesign (Open Design, 11 models) signed in
+magpie plugin                         # opendesign (Open Design, chat + video) signed in
 magpie provider test opendesign
 magpie quota                          # opendesign · Design Plan Go · 5h 32% ↻3h
 ```

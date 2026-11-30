@@ -314,7 +314,29 @@ couldn't be asked (#1605). An enterprise model no preset shares a name with
 keeps its `config_name` as its id, and answers to `<provider>//<config_name>`
 too. A refused chat's error names
 the model, the functions tried and the host, says when the account's
-list doesn't have the model, and names a preset's enterprise twin. Context is the list's
+list doesn't have the model, and names a preset's enterprise twin.
+
+On Trae CN an account is listed only the models its plan has (0.2.61).
+Trae's list names every model to every account, each entry's
+`display_contact_config` naming the plans that may use it
+(`access.data.identity_list`: Free 0, Pro 1, Pro+ 2, Ultra 3, Trial 4,
+Lite 5, Express 100), and Trae's IDE greys out the rest; asked anyway,
+Trae answers 1005 with `extra` `{"plan":N}` (a Lite account asking
+Kimi-K3.1-Pro, plan 5). The account's plan is read as trae.cn's own site
+reads it, from the credits page's packs (`ide_user_ent_usage`): each pack
+not hidden whose `product_type` is a plan's (Express 100, Ultra 6, Pro+ 4,
+Pro 1, Lite 8, Free 0), the highest first, then the latest to start; none
+is Free, and a pack bought on top (2, 3, 5, 7, 9) doesn't count. A model
+whose identities leave the plan out is left out of that account's list,
+its Max with it. When the page can't be read, or an entry names no
+identities, nothing is left out; an enterprise seat's plan isn't read, and
+an enterprise model is never left out. A model Trae turns away with a plan
+anyway is left out of that account's list for 6 hours, or until its plan
+reads otherwise (#1501's glm-5.4). Trae Global's billing is another page
+and its plans another table, so its lists are served whole as before.
+**Not tried on a real account of each plan.**
+
+Context is the list's
 `context_window_tokens.max` for a model measured to serve a prompt past its
 `dev` budget on the base entry (yetone/magpie#5809 and the measurements in
 its follow-up, all on Trae CN; the models are listed in `WIDENED`, and
@@ -497,7 +519,7 @@ IDE may therefore ask you to sign in again after magpie renews.
 | --- | --- |
 | 401 / code 1001 (both), 20101 (Global) | 401, and the account is marked for a new sign-in |
 | code 4008 / 1005 (quota, plan; both), 4011 (Global) | 429 |
-| code 1005 naming a plan (`extra` `{"plan":2}`), from any function | 403 "the model is not available to this account's plan", naming the plan, the model and the functions tried |
+| code 1005 naming a plan (`extra` `{"plan":2}`), from any function | 403 "the model … is not available to this account's plan", naming the account's plan, the plans the model is on, up to six models the plan has, the code, the model and the functions tried; the model is left out of that account's list |
 | Anything else | Trae's message and code, as a 502 or Trae's own status |
 
 ### Seeing what is sent

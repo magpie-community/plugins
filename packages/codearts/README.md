@@ -250,8 +250,13 @@ invented; an expired bucket is folded away and takes no part in the active total
 that expires on that Beijing day. When every bucket has expired, a used-up total remains so the
 account is paused instead of being routed without a limit. The check-in is
 `POST {subscription}/v1/subscription/bonus/claim` once a Beijing day: a 2xx with no
-`bonus_skus` is 「今日已无新增可领」 (`done`), not a failure. Turn on *Auto check-in* for OfficeAce
-under **Settings → Usage → Plugins**.
+`bonus_skus` is 「今日已无新增可领」 (`done`), not a failure. An account with no package (`403
+OfficeAce.11020604` 未订购套餐, a new account that never opened the free 「个人体验版」) is
+`ineligible`, and the message says to open 个人体验版 (¥0) on the plan page of the OfficeAce (果办)
+app, then press *Check in now*. The plugin never opens it itself: OfficeAce's own app opens it only
+when the user presses its free-plan button, and an order, even a ¥0 one, is the user's to place
+(#1682; how the trial is ordered was read in MYCF711/magpie-officeace, MIT). Turn on *Auto check-in*
+for OfficeAce under **Settings → Usage → Plugins**.
 
 **Known limits.**
 
@@ -376,10 +381,14 @@ measurements and code of [HuHong-Tao](https://github.com/yuweihao17/codearts/pul
   会先续期一次再重发，**但只有续期真的换了这对凭据时才重发**。已登录但没开通 MaaS 的账号会得到一条说清原因的 `400`，
   不会把空的 Basic 头发给上游。
 - **OfficeAce 的用量与签到**：`/v1/subscription` 中所有未过期套餐桶（`skus[].quotas`）和活动桶（`bonus_skus`）
-  汇总成唯一参与路由的「总积分」窗口，各桶只作为 `aside` 明细展示；`.trial` 桶没有到期时间就不显示；
+  汇总成唯一参与路由的「总积分」窗口，各桶只作为 `aside` 明细展示。窗口名不带余额（余额在显示的数值里），
+  每个桶就用它的套餐名或活动名，同名的桶再按北京到期日区分，这样多个账号的「总积分」能合计；`.trial` 桶没有到期时间就不显示；
   已过期的桶收进折叠区且不参与有效余额汇总。「总积分」用仍有余额的桶里最早到期者作为 `runsOutAt`，
   并把同一北京自然日到期的余额合为 `runsOut`；如果所有桶都已过期，仍保留一个已用尽的总积分窗口来暂停账号。签到是每个北京自然日一次
   `POST /v1/subscription/bonus/claim`：2xx 但 `bonus_skus` 为空是「今日已无新增可领」（`done`），不是失败。
+  没有开通套餐的账号（`403 OfficeAce.11020604` 未订购套餐，即从没开通过免费「个人体验版」的新账号）回答「不符合签到条件」，
+  并提示先在果办（OfficeAce）客户端的套餐页免费开通「个人体验版」（¥0），再点「立即签到」。插件不会替用户开通：
+  果办客户端也只在用户点套餐页的免费开通按钮时才开通，下单（哪怕 0 元）应由用户自己决定（#1682）。
 - **已知限制**：STS 的 refresh_token 只能用一次。本包的每张卡各自登录、各自持有一条记录与一个 token，所以两张卡
   互不影响；**续期只写被续的那条记录**，因此用户删掉的账号永远不会被写回来（无论它此前有没有被列出/使用过、
   有没有重启）。老 `officeace-auth` 记录同样只按自己的链续期。两个 magpie 进程同时续期同一个账号仍可能撞车，

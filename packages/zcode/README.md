@@ -59,6 +59,18 @@ over Anthropic's Messages API. Provider id: `zcode`.
     when it is a UUID, else as a UUID made from it, so the vendor sees
     only ZCode's format; with none, a UUID made from the device. The same
     id is `metadata.user_id`'s `session_id`, as in ZCode's requests.
+- **ZCode: Z.ai China (国内) GLM Coding Plan**
+  - ZCode's China sign-in (国内, ZCode 3.18 and later): zcode.z.ai opens
+    the same flow with `zai_cn`, and the browser signs in at
+    `zchat.z.ai`. It is an account apart from chat.z.ai's, even with the
+    same email or phone number.
+  - Its plans are the BigModel account's that ZCode links to it by phone
+    number: the plugin takes that account's `zcode-api-key` (or a team
+    seat's) and sends requests to `open.bigmodel.cn/api/anthropic`, as the
+    BigModel sign-in does.
+  - With no BigModel account linked, it uses ZCode's Start Plan; with no
+    Start Plan either, it says so and to subscribe at
+    bigmodel.cn/glm-coding with the same phone number.
 - **ZCode: a team's GLM Coding Plan**
   - For an account with a plan of its own and a seat on a team's plan
     (#285). The sign-ins above take the account's own plan, as ZCode does
@@ -73,7 +85,10 @@ over Anthropic's Messages API. Provider id: `zcode`.
     models and allowance. Plain models spend the team plan; trial entries
     spend the personal gift, with no fallback to the team on refusal.
 - **ZCode app's sign-in**
-  - Uses the account the ZCode app on this computer is signed in to. For
+  - Uses the account the ZCode app on this computer is signed in to, its
+    China sign-in too: then the plan's key is read with the BigModel
+    account ZCode linked to it, only while that link is the signed-in
+    account's. For
     every request it reads ZCode's own credentials (`~/.zcode/v2`), so it
     follows ZCode as it signs in again, renews its session or switches to a
     team's plan, but only while ZCode is signed in to that same account.

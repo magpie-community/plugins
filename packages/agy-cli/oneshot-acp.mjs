@@ -310,6 +310,7 @@ export async function runOneshotAgySession({
   instructions,
   allowedTools = [],
   driverEnvVar,
+  model,
   timeoutMs,
   signal,
   deps,
@@ -452,7 +453,10 @@ export async function runOneshotAgySession({
       sessionId = session?.sessionId || ""
       if (!sessionId) throw new Error(`agy ${label} session/new returned no sessionId`)
 
-      const preferred = driverEnvVar ? (process.env[driverEnvVar] || "").trim() : ""
+      // a caller's model (an agy id it already resolved) comes before the
+      // driver's env setting
+      const preferred = (typeof model === "string" && model.trim()) ||
+        (driverEnvVar ? (process.env[driverEnvVar] || "").trim() : "")
       if (Array.isArray(session?.configOptions) && session.configOptions.length) {
         configOptions = session.configOptions
       }

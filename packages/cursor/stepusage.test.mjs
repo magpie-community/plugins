@@ -4,6 +4,7 @@
 import "./nonet.mjs" // first: no request leaves this machine
 import { afterEach, expect, test } from "bun:test"
 import { _internal } from "./index.mjs"
+import { setEstimateSteps, StepScale, stepScale } from "./native-session.mjs"
 
 const { pb, decode, stepUsage, usageKey, STEP_WAIT } = _internal
 
@@ -14,6 +15,8 @@ afterEach(() => {
   Object.assign(STEP_WAIT, wait)
   for (const map of [_internal.owed, _internal.flights, _internal.misses, _internal.unreadable]) map.clear()
   _internal.countMisses.n = 0
+  setEstimateSteps(false)
+  stepScale.clear()
 })
 
 const update = (num, body) => ({ data: pb().bytes(1, pb().bytes(num, body)).done() })
@@ -354,4 +357,121 @@ test("after 3 steps in a row without their count in time, only every 10th waits 
   const s = live([[0, call], [0, listed], [5, count31("mc-1", 10, 1, 0, 0, 0)]])
   await run(s, { usageWait: 30, close: s.close, stepUsage: async () => null })
   expect(_internal.countMisses.n).toBe(0)
+})
+
+// The "Estimate tool steps" switch (plugins#1615, off by default): a step
+// owed to a later one (stepUsage false) says 0 off, byte for byte as
+// before, and the conversation's estimate on, marked magpie_estimated;
+// what it collected of an earlier step goes as magpie_deferred either way.
+test("Estimate tool steps: an owed step says 0 off and the estimate on, marked (plugins#1615)", async () => {
+  const owedUsage = async () => ({ input: 100, output: 50, cacheRead: 900, cacheWrite: 0, reasoning: 0 })
+  const deferred = `"magpie_deferred":{"prompt_tokens":1000,"completion_tokens":50,"cached_tokens":900,"cache_write_tokens":0}`
+  for (const [on, more, want] of [
+    [false, null, `{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0}}`],
+    [false, owedUsage, `{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},${deferred}}`],
+    [true, null, `{"prompt_tokens":2395,"completion_tokens":0,"total_tokens":2395,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"magpie_estimated":{"prompt_tokens":2395,"completion_tokens":0}}`],
+    [true, owedUsage, `{"prompt_tokens":2395,"completion_tokens":0,"total_tokens":2395,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},${deferred},"magpie_estimated":{"prompt_tokens":2395,"completion_tokens":0}}`],
+  ]) {
+    setEstimateSteps(on)
+    const out = await run([listed, call], { stepUsage: async () => false, ...(more ? { owedUsage: more } : {}) })
+    expect(out.at(-1).stop).toBe("tool_calls")
+    expect(JSON.stringify(out.at(-1).usage)).toBe(want)
+  }
+})
+
+test("Estimate tool steps leaves a counted step, a guessed one and a text turn as they were (plugins#1615)", async () => {
+  setEstimateSteps(true)
+  // Cursor's count
+  let out = await run([update(31, pb().str(1, "mc-1").varint(2, 950).varint(3, 12).varint(4, 900).varint(5, 40).varint(6, 5).done()), listed, call], { stepUsage: async () => null })
+  expect(out.at(-1).usage).toEqual({
+    prompt_tokens: 950,
+    completion_tokens: 12,
+    total_tokens: 962,
+    prompt_tokens_details: { cached_tokens: 900, cache_write_tokens: 40 },
+    completion_tokens_details: { reasoning_tokens: 5 },
+  })
+  // no event in time: the guess as before, which magpie records
+  out = await run([listed, call], { stepUsage: async () => null })
+  expect(out.at(-1).usage.prompt_tokens).toBe(2395)
+  expect(out.at(-1).usage.magpie_estimated).toBeUndefined()
+  // a text turn
+  out = await run([update(1, pb().str(1, "READY").done()), update(14, pb().varint(1, 10).varint(2, 1).done())], { stepUsage: async () => false })
+  expect(out.at(-1).stop).toBe("stop")
+  expect(out.at(-1).usage.magpie_estimated).toBeUndefined()
+})
+
+// The estimate scaled by the conversation's last counted step (plugins#1615,
+// infinitr0us's table: gemini-4-hydrogen@300k in OpenCode, estimates about
+// request bytes / 4). Turn 1's answer: 274,412 bytes, Cursor counted
+// 111,075. Turn 2's first and last tool steps were estimated 70,147 and
+// 115,340, and its answer, just after the last, counted 189,987.
+test("a conversation's estimate is scaled by its last counted step, held to a sane range (plugins#1615)", () => {
+  const s = new StepScale({ size: 2 })
+  const conv = StepScale.key("tok-a", "conv-1")
+  // none counted yet: the plain estimate
+  expect(s.scaled(conv, 70147)).toBe(70147)
+  s.learn(conv, 111075, Math.floor(274412 / 4))
+  expect(s.factor(conv)).toBeCloseTo(1.619, 3)
+  const first = s.scaled(conv, 70147)
+  const last = s.scaled(conv, 115340)
+  expect(first).toBe(113575)
+  // within 3% of Cursor's count of the step just after it, where the
+  // plain estimate is 39% under
+  expect(Math.abs(last - 189987) / 189987).toBeLessThan(0.03)
+  expect(Math.abs(115340 - 189987) / 189987).toBeGreaterThan(0.39)
+  // another conversation, or the same one under another account, is apart
+  expect(s.scaled(StepScale.key("tok-a", "conv-2"), 70147)).toBe(70147)
+  expect(s.scaled(StepScale.key("tok-b", "conv-1"), 70147)).toBe(70147)
+  // a request naming no conversation learns nothing and is never scaled
+  expect(StepScale.key("tok-a", "")).toBe("")
+  s.learn("", 111075, 68603)
+  expect(s.scaled("", 70147)).toBe(70147)
+  // held to [0.5, 4]: a count far off its estimate is no tokenizer
+  s.learn(conv, 1_000_000, 10_000)
+  expect(s.factor(conv)).toBe(4)
+  s.learn(conv, 100, 10_000)
+  expect(s.factor(conv)).toBe(0.5)
+  // a small step (Cursor's own prompt weighs more there), a zero or a
+  // missing estimate teach nothing: the last factor stays
+  s.learn(conv, 30_000, 500)
+  s.learn(conv, 0, 50_000)
+  s.learn(conv, 30_000, 0)
+  s.learn(conv, 30_000, undefined)
+  expect(s.factor(conv)).toBe(0.5)
+  // bounded: the least recently counted conversation goes first
+  const two = StepScale.key("tok-a", "conv-2"), three = StepScale.key("tok-a", "conv-3")
+  s.learn(two, 20_000, 10_000)
+  s.learn(conv, 16_000, 10_000)
+  s.learn(three, 30_000, 10_000)
+  expect(s.factors.size).toBe(2)
+  expect(s.factor(two)).toBe(1)
+  expect(s.factor(conv)).toBe(1.6)
+  expect(s.factor(three)).toBe(3)
+})
+
+test("Estimate tool steps: an owed step's estimate is scaled by the conversation's counted step, only under the switch (plugins#1615)", async () => {
+  const scaleKey = StepScale.key("tok-a", "conv-1")
+  // a counted step, its estimate 68,603: Cursor's 111,075
+  let out = await run([count31("mc-1", 111075, 40, 100000, 0, 0), listed, call], { estimate: 68603, scaleKey, stepUsage: async () => null })
+  expect(out.at(-1).usage.prompt_tokens).toBe(111075)
+  // a later step owed to a later one, estimated 70,147
+  const owed = async (on) => {
+    setEstimateSteps(on)
+    return (await run([listed, call], { estimate: 70147, scaleKey, stepUsage: async () => false })).at(-1).usage
+  }
+  expect(JSON.stringify(await owed(false))).toBe(`{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0}}`)
+  expect(JSON.stringify(await owed(true))).toBe(`{"prompt_tokens":113575,"completion_tokens":0,"total_tokens":113575,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"magpie_estimated":{"prompt_tokens":113575,"completion_tokens":0}}`)
+  // the guess (no event in time), which magpie records, is not scaled,
+  // and teaches nothing
+  out = await run([listed, call], { estimate: 70147, scaleKey, stepUsage: async () => null })
+  expect(out.at(-1).usage.prompt_tokens).toBe(70147)
+  expect((await owed(true)).prompt_tokens).toBe(113575)
+  // a one-call turn's end is that call's count, and teaches too
+  out = await run([update(1, pb().str(1, "READY").done()), update(14, pb().varint(1, 160000).varint(2, 1).done())], { estimate: 100000, scaleKey, stepUsage: async () => false })
+  expect(out.at(-1).usage.prompt_tokens).toBe(160000)
+  expect((await owed(true)).prompt_tokens).toBe(Math.round(70147 * 1.6))
+  // another conversation goes on the plain estimate
+  setEstimateSteps(true)
+  out = await run([listed, call], { estimate: 70147, scaleKey: StepScale.key("tok-a", "conv-2"), stepUsage: async () => false })
+  expect(out.at(-1).usage.prompt_tokens).toBe(70147)
 })

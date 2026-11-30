@@ -19,10 +19,12 @@ import pkg from "./package.json" with { type: "json" }
 
 import { MODELS } from "./models.mjs"
 import { RATES } from "./rates.mjs"
+import { handleVideoFetch, videoConfigModels, videoModels, videoPath, withFallbackVideos } from "./video.mjs"
 
 const ID = "opendesign"
 const CONTROL = "https://amr-api.open-design.ai"
 const LINK = "https://amr-link.open-design.ai/v1"
+const MEDIA = "https://amr-link.open-design.ai/api/v1/media"
 // WHICH API each model is asked on: magpie reads the protocol off the AI SDK
 // package a model declares (its api.npm) — "@ai-sdk/openai" is the Responses
 // API, "@ai-sdk/anthropic" Anthropic's messages, the compatible package chat
@@ -60,7 +62,21 @@ const alsoOf = (id) => Object.values(WIRE).filter((w) => w !== wireOf(id))
 // with an x-api-key. signFor reads the API off the request's path.
 const MESSAGES = /\/messages(\/count_tokens)?\/?$/
 const signFor = (key) => async (input, init = {}) => {
-  const url = input instanceof Request ? input.url : String(input)
+  const req = input instanceof Request ? input : null
+  const url = req ? req.url : String(input)
+  if (videoPath(url)) {
+    const signal = init.signal ?? req?.signal
+    if (signal?.aborted) throw signal.reason ?? new Error("The operation was aborted")
+    let body = init.body
+    if (body === undefined && req && req.method !== "GET" && req.method !== "HEAD") body = Buffer.from(await req.clone().arrayBuffer())
+    const media = await handleVideoFetch(url, {
+      method: init.method ?? req?.method ?? "GET",
+      body,
+      headers: init.headers ?? req?.headers,
+      signal,
+    }, { key, idempotencyKey: new Headers(init.headers ?? req?.headers).get("idempotency-key") ?? undefined })
+    if (media) return media
+  }
   const h = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined))
   let path = ""
   try {
@@ -603,8 +619,14 @@ export const OpenDesignAuthPlugin = async () => {
       // a kept copy's: magpie hands back what the hook last wrote, and a model
       // kept from an earlier version would otherwise stay on the Responses API
       // it chose for every model, or on a rate the plan no longer charges
-      const models = { ...seed(), ...(was.models ?? {}) }
+      const videos = videoConfigModels()
+      const models = { ...seed(), ...videos, ...(was.models ?? {}) }
       for (const [id, m] of Object.entries(models)) {
+        if (videos[id]) {
+          models[id] = { ...videos[id], ...m, id, tool_call: false, reasoning: false, variants: {}, modalities: { input: ["text", "image"], output: ["video"] }, limit: { context: 0, output: 0 } }
+          delete models[id].also
+          continue
+        }
         const rate = RATES[id] === undefined ? undefined : "x" + RATES[id]
         // a kept copy's limit is capped too: an earlier version wrote the
         // catalog's 232000 for glm-5.3-flash, which amr-link refuses (CAP)
@@ -627,13 +649,21 @@ export const OpenDesignAuthPlugin = async () => {
       async models(provider, { auth } = {}) {
         const key = runtimeKeyOf(auth)
         if (!key) return provider.models
-        const r = await api(LINK, "/models", { key })
+        const [r, media] = await Promise.all([
+          api(LINK, "/models", { key }),
+          api(MEDIA, "/models", { key }).catch(() => ({ ok: false, status: 0, body: null })),
+        ])
         if (r.status === 401 || r.status === 403) {
           throw Object.assign(new Error(`Open Design refused the account's key (${said(r.body, "unauthorized")}) — sign in again`), { signIn: "expired" })
         }
-        if (!r.ok) return provider.models // magpie keeps the list it had
-        const models = modelsOf(r.body)
-        return Object.keys(models).length ? models : provider.models
+        const listed = r.ok ? videoModels(r.body) : {}
+        const videos = media.ok ? videoModels(media.body)
+          : media.status === 401 || media.status === 403 ? {}
+            : withFallbackVideos(listed)
+        const previous = Object.fromEntries(Object.entries(provider.models ?? {}).filter(([, model]) => !model.capabilities?.output?.video && !model.modalities?.output?.includes("video")))
+        if (!r.ok) return { ...previous, ...videos } // magpie keeps the chat list it had
+        const models = Object.fromEntries(Object.entries(modelsOf(r.body)).filter(([id]) => !listed[id]))
+        return Object.keys(models).length ? { ...models, ...videos } : { ...previous, ...videos }
       },
     },
     auth: {

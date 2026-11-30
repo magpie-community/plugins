@@ -32,6 +32,7 @@ for (const [name, mocks] of [
   ["steer-in-session.mjs", false],
   ["dropped-call.mjs", false],
   ["dropped-step.mjs", false],
+  ["rebase-resume.mjs", false],
   ["repeat-batch.mjs", false],
   ["unmatched-results.mjs", false],
   ["conversation-key.mjs", false],
@@ -53,6 +54,7 @@ for (const [name, mocks] of [
   ["image-slim.mjs", false],
   ["transient-history.mjs", false],
   ["prompt-suggestion.mjs", false],
+  ["agent-summary.mjs", false],
   ["seed-replay.mjs", false],
   ["session-continuity.mjs", false],
   ["park-reread.mjs", false],
@@ -60,6 +62,7 @@ for (const [name, mocks] of [
   ["claude-code-sessions.mjs", false],
   ["media-input.mjs", false],
   ["default-agent.mjs", false],
+  ["workspace-handoff.mjs", false],
 ]) {
   test(`test/${name}`, () => {
     // bun's 5s default per test is a fixed wait these process-spawning tests
