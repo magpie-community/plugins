@@ -6,6 +6,7 @@ import { join } from "node:path"
 import { readFileSync } from "node:fs"
 import { cdpSignIn, accountOptions } from "./src/cdp.mjs"
 import { usageWindows, refreshSecToken } from "./src/usage.mjs"
+import { handleVideoFetch, videoModels } from "./src/video.mjs"
 
 const ID = "qwencloud-plus"
 const NAME = "Qwen Token Plan Plus"
@@ -31,7 +32,6 @@ const CATALOG = {
   "deepseek-v4-flash-0731": "DeepSeek-V4-Flash-0731",
   "deepseek-v4.1-flash": "DeepSeek-V4.1-Flash",
   "deepseek-v4.1-flash-1017": "DeepSeek-V4.1-Flash-1017",
-  "wan3.0-video": "Wan3.0-Video",
   auto: "Auto",
 }
 const CONTEXTS = { "qwen4-max": 1000000 }
@@ -150,6 +150,8 @@ export async function QwenCloudPlugin({ client, magpie, fetchImpl = fetch, signI
           async fetch(input, init = {}) {
             const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
             const path = new URL(url).pathname
+            const video = await handleVideoFetch(input, init, { key, fetchImpl })
+            if (video) return video
             if (path.endsWith("/images/generations")) return imageRequest(input, init, key, fetchImpl)
             // everything else goes exactly as magpie built it (it already
             // carries the account's key and the provider's base URL)
@@ -179,7 +181,7 @@ export async function QwenCloudPlugin({ client, magpie, fetchImpl = fetch, signI
     async config(config) {
       config.provider ??= {}
       const was = config.provider[ID] ?? {}
-      const models = { ...catalogModels(was.contexts), ...imageModels() }
+      const models = { ...catalogModels(was.contexts), ...imageModels(), ...videoModels() }
       for (const id of was.delisted ?? []) delete models[id]
       config.provider[ID] = {
         name: NAME,
