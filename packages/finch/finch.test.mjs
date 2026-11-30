@@ -51,8 +51,8 @@ test("produces the schema v1 document and maps all model capabilities", () => {
     baseUrl: gateway.v1, apiKey: gateway.key, defaultModel: haiku.id,
     models: [{
       requestModel: haiku.id, name: "Claude Haiku 5.5", enabled: true,
-      supportsVision: true, supportsThinking: true, supportsThinkingModeSwitch: true,
-      thinkingModes: ["on"], reasoningLevels: ["low", "high"], defaultReasoningEffort: "low",
+      supportsVision: true, supportsThinking: true, supportsThinkingModeSwitch: false,
+      thinkingModes: ["on"], reasoningLevels: ["low", "high"], defaultReasoningEffort: "high",
       contextLength: 200000,
     }],
   })
@@ -68,7 +68,7 @@ test("maps efforts into canonical reasoningLevels, thinkingModes and defaultReas
   ]
   const emitted = output(models).models
   expect(emitted[0]).toMatchObject({
-    supportsThinking: true, supportsThinkingModeSwitch: true,
+    supportsThinking: true, supportsThinkingModeSwitch: false,
     thinkingModes: ["on"], reasoningLevels: ["low", "medium", "high"], defaultReasoningEffort: "medium",
   })
   expect(emitted[1]).toMatchObject({
@@ -76,7 +76,7 @@ test("maps efforts into canonical reasoningLevels, thinkingModes and defaultReas
     thinkingModes: ["on", "off"], reasoningLevels: ["low", "medium", "high", "xhigh"], defaultReasoningEffort: "medium",
   })
   expect(emitted[2]).toMatchObject({
-    supportsThinking: true, supportsThinkingModeSwitch: true,
+    supportsThinking: true, supportsThinkingModeSwitch: false,
     thinkingModes: ["on"], reasoningLevels: ["max"], defaultReasoningEffort: "max",
   })
   expect(emitted[3]).toEqual({
@@ -86,6 +86,45 @@ test("maps efforts into canonical reasoningLevels, thinkingModes and defaultReas
   expect(emitted[4]).toEqual({
     requestModel: "agy/minimal-only", name: "MinOnly", enabled: true,
     supportsVision: true, supportsThinking: true, contextLength: 200000,
+  })
+})
+
+test("counts a vendor's own word for a level as that level (catalog.EffortAliases)", () => {
+  // Trae's models, as Our Free Model's plugin lists them: light is low, extra_high is xhigh.
+  const trae = { ...haiku, id: "ofm/trae", name: "Trae", efforts: ["light", "medium", "high", "extra_high"] }
+  expect(output([trae]).models[0]).toMatchObject({
+    supportsThinking: true, supportsThinkingModeSwitch: false,
+    thinkingModes: ["on"], reasoningLevels: ["low", "medium", "high", "xhigh"], defaultReasoningEffort: "medium",
+  })
+  // Aliases are matched case- and whitespace-insensitively, and an alias-only ladder still counts.
+  const aliasOnly = { ...haiku, id: "ofm/trae-min", name: "TraeMin", efforts: [" Light ", "EXTRA_HIGH"] }
+  expect(output([aliasOnly]).models[0]).toMatchObject({
+    reasoningLevels: ["low", "xhigh"], defaultReasoningEffort: "low",
+  })
+  // `none` beside an alias still means thinking can be turned off.
+  const aliasOff = { ...haiku, id: "ofm/trae-off", name: "TraeOff", efforts: ["none", "light", "extra_high"] }
+  expect(output([aliasOff]).models[0]).toMatchObject({
+    supportsThinkingModeSwitch: true, thinkingModes: ["on", "off"], reasoningLevels: ["low", "xhigh"],
+  })
+})
+
+test("defaults to the level nearest medium with a tie going up, like catalog.NearestEffort", () => {
+  const levelsFor = efforts => output([{ ...haiku, id: `x/${efforts.join("-") || "empty"}`, name: "L", efforts }]).models[0]
+  // medium present wins even when it is not the middle of the list.
+  expect(levelsFor(["low", "medium", "high", "xhigh", "max"])).toMatchObject({ defaultReasoningEffort: "medium" })
+  expect(levelsFor(["low", "high"])).toMatchObject({ defaultReasoningEffort: "high" })
+  expect(levelsFor(["low", "high", "max"])).toMatchObject({ defaultReasoningEffort: "high" })
+  expect(levelsFor(["low", "medium", "max"])).toMatchObject({ defaultReasoningEffort: "medium" })
+  expect(levelsFor(["low", "xhigh", "max"])).toMatchObject({ defaultReasoningEffort: "low" })
+  expect(levelsFor(["max"])).toMatchObject({ defaultReasoningEffort: "max" })
+})
+
+test("keeps supportsThinkingModeSwitch off for a model that cannot turn thinking off", () => {
+  const gpt = { ...haiku, id: "codex/gpt", name: "GPT", efforts: ["minimal", "low", "medium", "high", "xhigh"] }
+  const emitted = output([gpt]).models[0]
+  expect(emitted).toMatchObject({
+    supportsThinking: true, supportsThinkingModeSwitch: false,
+    thinkingModes: ["on"], reasoningLevels: ["low", "medium", "high", "xhigh"], defaultReasoningEffort: "medium",
   })
 })
 
