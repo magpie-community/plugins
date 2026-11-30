@@ -284,7 +284,8 @@
   async function api(path, options = {}) {
     const headers = { "x-memory-graph-token": token };
     if (options.body) headers["content-type"] = "application/json";
-    const response = await fetch(path, { ...options, headers });
+    const url = new URL(String(path).replace(/^\//, ""), location.href);
+    const response = await fetch(url, { ...options, headers });
     const body = await response.json().catch(() => ({}));
     if (!response.ok) {
       const error = new Error(body.error || `HTTP ${response.status}`);
