@@ -5,7 +5,7 @@
 // Not tried with a real enterprise account: the hosts below are made up.
 import "./nonet.mjs"
 import { afterEach, expect, test } from "bun:test"
-import { TraeCNAuthPlugin, _internal } from "./index.mjs"
+import { TraeCNAuthPlugin, TraeGlobalAuthPlugin, _internal } from "./index.mjs"
 import { fakeTrae, json, signedIn, sse } from "./fake.mjs"
 
 // the console's own answer, as a real enterprise account's is: the seat
@@ -65,6 +65,83 @@ test("the sign-in page doesn't hide the enterprise (SaaS) sign-in", async () => 
   expect(q.get("hide_saas_login")).not.toBe("true")
   await fetch(new URL(q.get("auth_callback_url")) + "?error=x")
   await a.callback()
+})
+
+// Since November 2026 trae.cn's authorization page sends a signed-out
+// browser to a Doubao/Feishu account sign-in with no way to an enterprise
+// one (@yalifesign on X). The enterprise way starts on the realm's console's
+// own authorization page, which takes the same parameters and calls back the
+// same way, naming its Api host (console.enterprise.trae.cn's code, read
+// 2026-11-19; not tried with a real seat).
+test("the enterprise way opens the console's authorization page with the IDE's parameters", async () => {
+  for (const [make, site] of [[TraeCNAuthPlugin, CN], [TraeGlobalAuthPlugin, GLOBAL]]) {
+    const hooks = await make({ client: {} })
+    const m = hooks.auth.methods[1]
+    expect(m.type).toBe("oauth")
+    expect(m.label).toBe(`${site.name} enterprise account (browser)`)
+    const a = await m.authorize()
+    const u = new URL(a.url)
+    expect(u.origin).toBe(site.hosts.console)
+    expect(u.pathname).toBe("/authorization")
+    // what the console's page checks before it calls back
+    for (const k of ["auth_from", "login_trace_id", "device_id", "auth_callback_url"]) expect(u.searchParams.get(k)).toBeTruthy()
+    expect(["trae", "solo"]).toContain(u.searchParams.get("auth_from"))
+    expect(new URL(u.searchParams.get("auth_callback_url")).hostname).toBe("127.0.0.1")
+    await fetch(u.searchParams.get("auth_callback_url") + "?error=x")
+    expect(await a.callback()).toEqual({ type: "failed", error: "x" })
+    // the personal way is still the consumer site's
+    const p = await hooks.auth.methods[0].authorize()
+    expect(new URL(p.url).origin).toBe(site.hosts.web)
+    await fetch(new URL(p.url).searchParams.get("auth_callback_url") + "?error=x")
+    await p.callback()
+  }
+})
+
+test("the console's callback signs in an enterprise seat on its console", async () => {
+  f = fakeTrae()
+  const hooks = await TraeCNAuthPlugin({ client: {} })
+  const a = await hooks.auth.methods[1].authorize()
+  const q = new URL(a.url).searchParams
+  // the console's callback: _t() in its authorization page
+  const url = new URL(q.get("auth_callback_url"))
+  const exp = Math.floor(Date.now() / 1000) + 7200
+  for (const [k, v] of Object.entries({
+    scope: "saas", host: ENT, consoleHost: ENT, coreHost: ENT, isRedirect: "true", loginTraceID: q.get("login_trace_id"),
+    userJwt: JSON.stringify({ Token: "jwt-e", TokenExpireAt: exp }),
+    userInfo: JSON.stringify({ UserID: "u-e", ScreenName: "Acme", TenantID: "t-1" }),
+    refreshToken: "r-e", refreshExpireAt: String(exp + 86400), data: "r-e",
+  })) url.searchParams.set(k, v)
+  await fetch(url)
+  const got = await a.callback()
+  expect(got.type).toBe("success")
+  expect(got.access).toBe("jwt-e")
+  expect(got.refresh).toBe("r-e")
+  expect(got.host).toBe(ENT)
+  expect(_internal.isEnterprise(got, CN)).toBe(true)
+  expect(CN.apiOf(got)).toBe(CN.hosts.console)
+  expect(got.deviceId).toBe(q.get("device_id"))
+})
+
+test("a console callback naming no host keeps its console as the seat's host", async () => {
+  f = fakeTrae()
+  const hooks = await TraeCNAuthPlugin({ client: {} })
+  const a = await hooks.auth.methods[1].authorize()
+  const url = new URL(new URL(a.url).searchParams.get("auth_callback_url"))
+  url.searchParams.set("consoleHost", ENT)
+  url.searchParams.set("userJwt", JSON.stringify({ Token: "jwt-e", TokenExpireAt: Math.floor(Date.now() / 1000) + 7200 }))
+  url.searchParams.set("refreshToken", "r-e")
+  await fetch(url)
+  const got = await a.callback()
+  expect(got.host).toBe(ENT)
+  expect(_internal.isEnterprise(got, CN)).toBe(true)
+  // the consumer page's callback is not read that way
+  const p = await hooks.auth.methods[0].authorize()
+  const pu = new URL(new URL(p.url).searchParams.get("auth_callback_url"))
+  pu.searchParams.set("consoleHost", ENT)
+  pu.searchParams.set("userJwt", JSON.stringify({ Token: "jwt-p", TokenExpireAt: Math.floor(Date.now() / 1000) + 7200 }))
+  pu.searchParams.set("refreshToken", "r-p")
+  await fetch(pu)
+  expect(_internal.isEnterprise(await p.callback(), CN)).toBe(false)
 })
 
 test("only an https host on Trae's own domains is taken", () => {
@@ -411,4 +488,76 @@ test("a token host the sign-in named is where the token is renewed", async () =>
   // a token host off the site's domain is not taken
   const g = await signIn({ UserID: "u-e", ScreenName: "Acme" }, { authHost: "https://auth.trae.ai" })
   expect(g.authHost).toBeUndefined()
+})
+
+// plugins#1516 (a real Trae CN SaaS seat, 0.2.53): the console's callback
+// names its host bare, "console.enterprise.trae.cn", and the sign-in was
+// kept with neither api nor host, so every chat went to the consumer
+// gateway (no c-* model, glm-5.4 answered 1005) and the seat pool was never
+// read. The callback's fields below are that report's.
+const saasJwt = (over = {}) => ["x", Buffer.from(JSON.stringify({ scope: "saas", tenant_id: "tob_online", tob_tenant_id: "t-9", type: "user", exp: Math.floor(Date.now() / 1000) + 7200, ...over })).toString("base64url"), "sig"].join(".")
+
+test("a console callback naming its host bare signs the seat in on its console", async () => {
+  f = fakeTrae()
+  const hooks = await TraeCNAuthPlugin({ client: {} })
+  for (const bare of [{ host: "console.enterprise.trae.cn" }, { consoleHost: "console.enterprise.trae.cn" }, {}]) {
+    const a = await hooks.auth.methods[1].authorize()
+    const url = new URL(new URL(a.url).searchParams.get("auth_callback_url"))
+    for (const [k, v] of Object.entries(bare)) url.searchParams.set(k, v)
+    url.searchParams.set("userJwt", JSON.stringify({ Token: saasJwt(), TokenExpireAt: Math.floor(Date.now() / 1000) + 7200 }))
+    url.searchParams.set("userInfo", JSON.stringify({ UserID: "u-e", ScreenName: "Seat", IsSetTenant: true, IsAllowLogin: true, LastLoginType: 2 }))
+    url.searchParams.set("refreshToken", "r-e")
+    await fetch(url)
+    const got = await a.callback()
+    expect(got.type).toBe("success")
+    expect(got.host).toBe(ENT)
+    expect(got.api).toBe(ENT)
+    expect(_internal.isEnterprise(got, CN)).toBe(true)
+    expect(CN.apiOf(got)).toBe(CN.hosts.console)
+  }
+  // a bare host is read as https only: one off Trae's domains, or another
+  // scheme, is still refused
+  const { cb } = await start()
+  for (const bad of ["trae-api-cn.evil.com", "http://console.enterprise.trae.cn"]) {
+    const { a, cb } = await start()
+    const url = new URL(cb)
+    url.searchParams.set("host", bad)
+    url.searchParams.set("userJwt", JSON.stringify({ Token: "jwt-p", RefreshToken: "r-p", TokenExpireAt: Math.floor(Date.now() / 1000) + 7200 }))
+    await fetch(url)
+    const got = await a.callback()
+    expect(got.host).toBeUndefined()
+    expect(got.api).toBeUndefined()
+  }
+  await fetch(cb + "?error=x")
+})
+
+test("a seat kept with no host before 0.2.54 is read as its console's, a personal sign-in as before", async () => {
+  // the reporter's plugin-auth.json: no api, no host, a SaaS token
+  const { client } = consoleApart()
+  const ent = { ...signedIn({ access: saasJwt() }), account: { IsSetTenant: true, IsAllowLogin: true, LastLoginType: 2 } }
+  f.route("POST /console/api/agent/v3/llm_utils_chat", ok)
+  f.route("POST /api/agent/v3/llm_utils_chat", ok)
+  expect((await chat(client, ent)).status).toBe(200)
+  expect(chats()).toEqual(["/console/api/agent/v3/llm_utils_chat"])
+  // a personal token, or a seat that named its own host, is not moved
+  f.seen.length = 0
+  expect((await chat(client, signedIn({ access: saasJwt({ scope: "personal" }) }))).status).toBe(200)
+  expect((await chat(client, signedIn())).status).toBe(200)
+  expect(chats()).toEqual(["/api/agent/v3/llm_utils_chat", "/api/agent/v3/llm_utils_chat"])
+})
+
+test("a seat whose token holds its claims under data is read as its console's too", async () => {
+  // the reporter's second seat token (plugins#1516, 0.2.54): every claim
+  // under data, none at the top
+  const nested = (data) => ["x", Buffer.from(JSON.stringify({ data, exp: Math.floor(Date.now() / 1000) + 7200, iat: Math.floor(Date.now() / 1000) })).toString("base64url"), "sig"].join(".")
+  const { client } = consoleApart()
+  f.route("POST /console/api/agent/v3/llm_utils_chat", ok)
+  f.route("POST /api/agent/v3/llm_utils_chat", ok)
+  const seat = { ...signedIn({ access: nested({ email: "s@example.com", scope: "saas", tenant_id: "tob_online", tob_tenant_id: "t-9", type: "user" }) }), account: { IsSetTenant: true, IsAllowLogin: true, LastLoginType: 2 } }
+  expect((await chat(client, seat)).status).toBe(200)
+  expect(chats()).toEqual(["/console/api/agent/v3/llm_utils_chat"])
+  // the same shape with a personal scope stays on the gateway
+  f.seen.length = 0
+  expect((await chat(client, signedIn({ access: nested({ scope: "personal", type: "user" }) }))).status).toBe(200)
+  expect(chats()).toEqual(["/api/agent/v3/llm_utils_chat"])
 })

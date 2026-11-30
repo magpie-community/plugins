@@ -55,8 +55,17 @@ them, are under "Other ways to sign in…".
     again the same way goes beside it rather than replacing it: magpie
     matches a sign-in by its name, and the plugin can't see the other
     accounts to match it by `uid`.
-  - A company's own identity provider (`external_idp`) is not supported
-    here. Sign in with `kiro-cli login` and use the next method instead.
+  - A company's own identity provider (`external_idp`) is not offered as a
+    browser sign-in here. Sign in with `kiro-cli login` or the Kiro IDE and
+    use the next method instead; its management calls carry
+    `TokenType: EXTERNAL_IDP`.
+  - magpie renews the sign-in ahead of its end. A renewal that fails (Kiro
+    unreachable, a 5xx) isn't tried again on every pass: the next waits a
+    minute, then twice as long each time, up to an hour, and the failure
+    reaches magpie's log once. A refresh token Kiro refused (400, 401, 403)
+    marks the account for a new sign-in and isn't tried again until it has
+    one. A renewal that works, or a request's own refresh, starts the count
+    again.
 - **Kiro CLI's or Kiro IDE's sign-in**: uses the account kiro-cli is signed
   in to, or else the Kiro IDE's. Nothing is copied. It is read each time
   from where they keep it:
@@ -68,7 +77,10 @@ them, are under "Other ways to sign in…".
 
   kiro-cli refreshes its own token first (`kiro-cli debug refresh-auth-token`).
   A token the plugin refreshes itself is written back, so kiro-cli and the
-  IDE go on with it.
+  IDE go on with it. An external-IdP sign-in read from either source sends
+  the control-plane `TokenType` that Kiro's own clients send, and is
+  renewed by the company's identity provider itself (its token endpoint,
+  client ID and the scopes it granted), not by Kiro.
 - **Kiro API key (`ksk_…`)**: sent with `tokentype: API_KEY`, as kiro-cli
   sends it. `GetProfile` is asked in us-east-1, then eu-central-1, for the
   region the key's profile is in; a key it finds none for is used in
@@ -290,10 +302,18 @@ beside the model. Claude models and Auto have thinking budget variants. Models w
 
 `auth.usage` reads `Get-Usage-Limits`: the month's credits, the Free trial
 while it is active, and each bonus (`bonuses`: a first upgrade's trial
-credits, a promotion's) while it is `ACTIVE` and not expired, as a window of
-its own with its count and when it lapses. Bonus windows are shown only.
-Kiro spends the plan's credits first, so a month used up while a bonus has
-credits left is shown only too, and the account isn't taken for spent.
+credits, a promotion's) while it is `ACTIVE` or `EXHAUSTED` (used up) and
+not expired, as a window of its own with its count and when it lapses.
+Bonus windows are shown only. Kiro spends the plan's credits first, then
+the bonus, so a month used up while a bonus has credits left goes on on
+credits (`credits: true`): magpie asks that account after the provider's
+accounts that still have plan credits, since the plan's credits are lost at
+the month's reset and a trial's last a year. The window is also set aside
+(`aside: true`), so a magpie that doesn't read `credits` doesn't take the
+account for spent. Only an `ACTIVE` bonus counts as credits left (an
+`EXHAUSTED` one is shown only), and when a bonus left lapses before the
+month's reset the month is only set aside, so that bonus isn't asked last
+and lost.
 
 With overage on (`overageConfiguration.overageStatus` `ENABLED`), the month
 is two windows, as the Kiro IDE shows it: the plan's credits, shown only

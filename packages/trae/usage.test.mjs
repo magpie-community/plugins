@@ -88,9 +88,10 @@ test("the lists are asked in one batch, as TRAE SOLO CN asks them, and DeepSeek 
   const hooks = await TraeCNAuthPlugin({ client: {} })
   const p = await given(hooks)
   const live = await hooks.provider.models(p, { auth: signedIn() })
-  // one ask, the client SOLO CN is
-  expect(f.seen.map((r) => r.path)).toEqual(["/api/ide/v1/batch_get_detail_param"])
-  const r = f.seen[0]
+  // one ask for the lists, the client SOLO CN is, beside the credits page
+  // the account's plan is read from (0.2.61)
+  expect(f.seen.map((r) => r.path).sort()).toEqual(["/api/ide/v1/batch_get_detail_param", "/trae/api/v2/pay/ide_user_ent_usage"])
+  const r = f.seen.find((r) => r.path === "/api/ide/v1/batch_get_detail_param")
   expect(r.json).toEqual({
     functions: ["chat_v3", "solo_work_lite", "solo_agent", "solo_agent_lite", "solo_coder"], agent_type: "", current_config_info: { config_name: "", is_custom_model: false },
     mode_type: 0, access_type: 0, ab_force_vids: "", ab_autotest_advanced_mode: 0, show_custom_model: true,
@@ -104,7 +105,7 @@ test("the lists are asked in one batch, as TRAE SOLO CN asks them, and DeepSeek 
   expect(live["deepseek-v4.1-flash-max"].limit).toEqual({ context: 1000000, output: 128000 })
   const m = live["deepseek-v4.1-flash"]
   expect(m.name).toBe("DeepSeek-V4.1-Flash")
-  expect(m.limit).toEqual({ context: 200000, output: 64000 })
+  expect(m.limit).toEqual({ context: 1000000, output: 64000 })
   expect(live["glm-5.2"].limit).toEqual({ context: 200000, output: 32000 })
   const opts = await hooks.auth.loader(async () => signedIn())
   const ask = async (model) => {
@@ -321,7 +322,7 @@ test("a model whose lists mostly name it alike keeps that name, its limit and it
   const p = await given(hooks)
   const live = await hooks.provider.models(p, { auth: signedIn() })
   expect(live["deepseek-v4.1-flash"].name).toBe("DeepSeek-V4.1-Flash")
-  expect(live["deepseek-v4.1-flash"].limit).toEqual({ context: 200000, output: 32000 })
+  expect(live["deepseek-v4.1-flash"].limit).toEqual({ context: 1000000, output: 32000 })
   expect(live["deepseek-v4.1-flash-max"].name).toBe("DeepSeek-V4.1-Flash (Max)")
   const opts = await hooks.auth.loader(async () => signedIn())
   const ask = async (model) => {

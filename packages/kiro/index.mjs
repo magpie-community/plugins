@@ -193,6 +193,7 @@ async function readCLI() {
         c.method = "external-idp"
         c.clientId = m.client_id ?? ""
         c.tokenURL = m.token_endpoint || (m.issuer_url ? m.issuer_url.replace(/\/$/, "") + "/v1/token" : "")
+        c.scope = scopeOf(m.scopes ?? m.scope)
       }
       return c
     }
@@ -202,6 +203,9 @@ async function readCLI() {
   }
   return null
 }
+
+// scopeOf is an OAuth scope parameter from a list of scopes or one string.
+const scopeOf = (s) => (Array.isArray(s) ? s.filter((x) => typeof x === "string" && x).join(" ") : typeof s === "string" ? s.trim() : "")
 
 // readIDE reads the Kiro IDE's sign-in.
 async function readIDE() {
@@ -213,6 +217,7 @@ async function readIDE() {
     return null
   }
   if (!t?.accessToken) return null
+  const authMethod = String(t.authMethod ?? t.provider ?? "").toLowerCase().replace(/[^a-z]/g, "")
   const c = { access: t.accessToken, refresh: t.refreshToken ?? "", expires: time(t.expiresAt), region: t.region || "us-east-1",
     profile: arnOf(t.profileArn), method: "idc", idePath: path, builderID: isBuilderID(t.provider) }
   if (t.clientIdHash) {
@@ -221,7 +226,15 @@ async function readIDE() {
       ;[c.clientId, c.clientSecret] = [reg.clientId ?? "", reg.clientSecret ?? ""]
     } catch {}
   }
-  if (String(t.authMethod).toLowerCase() === "social" || !c.clientId) c.method = "social"
+  if (authMethod === "externalidp") {
+    // renewed by the company's own identity provider, with what the IDE
+    // keeps for it; the IdP (Entra ID) asks for the scopes it granted
+    c.method = "external-idp"
+    c.clientId = typeof t.clientId === "string" ? t.clientId : c.clientId ?? ""
+    c.tokenURL = typeof t.tokenEndpoint === "string" ? t.tokenEndpoint : ""
+    c.scope = scopeOf(t.scopes ?? t.scope)
+  } else if (authMethod === "machinetoken") c.method = "machine-token"
+  else if (authMethod === "social" || !c.clientId) c.method = "social"
   return c
 }
 
@@ -275,11 +288,16 @@ const EXPIRED_CLI = EXPIRED + " with `kiro-cli login` or the Kiro IDE"
 
 // gone is an error saying the sign-in itself is gone — refused, or never
 // there. The built-in marked no Kiro account lapsed, not even then, nor
-// cleared one: every answer says the account is kept. The usage read says
-// expired for it, and renewed for a clean read (auth.usage).
+// cleared one: every answer says the account is kept. Here it is marked
+// signIn "expired" by magpie's renewal (auth.refresh, once: plugins#1716)
+// and by the usage read, which says renewed for a clean read (auth.usage).
 const gone = (msg) => Object.assign(new Error(msg), { gone: true })
 const EARLY_MS = 2 * 60 * 1000 // a token this close to its end is refreshed before a request
 const LEAD_MS = 10 * 60 * 1000 // and this close, magpie renews it ahead of time (auth.refresh)
+// a renewal auth.refresh asked for that failed waits base before the next,
+// doubling with each failure in a row up to cap (plugins#1716); now is the
+// clock it reads, held in tests
+const backoff = { base: 60 * 1000, cap: 60 * 60 * 1000, now: () => Date.now() }
 const fresh = (c, early = EARLY_MS) => c.method === "apikey" || !c.expires || c.expires - Date.now() > early
 
 async function post(url, contentType, body, headers = {}) {
@@ -327,6 +345,7 @@ async function refresh(c) {
     case "external-idp": {
       if (!c.tokenURL) throw gone(EXPIRED + " with `kiro-cli login`")
       const form = new URLSearchParams({ grant_type: "refresh_token", client_id: c.clientId ?? "", refresh_token: c.refresh })
+      if (c.scope) form.set("scope", c.scope)
       const r = await post(c.tokenURL, "application/x-www-form-urlencoded", form.toString())
       out = { access: r.access_token, refresh: r.refresh_token, expiresIn: r.expires_in }
       break
@@ -347,7 +366,10 @@ function authHeaders(a) {
   if (a.tokenType) h.tokentype = a.tokenType
   return h
 }
-const tokenType = (c) => (c.method === "apikey" ? "API_KEY" : c.method === "external-idp" ? "EXTERNAL_IDP" : "")
+const tokenType = (c) => c.method === "apikey" ? "API_KEY"
+  : c.method === "external-idp" ? "EXTERNAL_IDP"
+    : c.method === "machine-token" ? "KIRO_MACHINE_TOKEN"
+      : ""
 
 // region is where the account's API is: the region its profile is in, else
 // the nearer of Kiro's two to where it signed in. It goes into the API's host
@@ -542,11 +564,16 @@ function goG(x) {
 // round.
 //
 // Bonus credits (each allowance's bonuses: a first upgrade's trial credits,
-// a promotion's) are a window each while ACTIVE and not expired, after the
-// month's: their count, and when they lapse (runsOutAt), as they don't
-// reset. They are shown only (aside). Kiro spends the plan's credits
-// first, then these, so a month used up while a bonus has credits left
-// is set aside too, and the account isn't taken for spent.
+// a promotion's) are a window each while ACTIVE or EXHAUSTED (used up) and
+// not expired, after the month's: their count, and when they lapse
+// (runsOutAt), as they don't reset. They are shown only (aside). Kiro
+// spends the plan's credits first, then these, so a month used up while a
+// bonus has credits left goes on on them (credits): magpie asks the
+// account after those with plan credits left, as the plan's end at the
+// month's reset and a trial's run a year. It is set aside too, for a
+// magpie that doesn't know credits, so the account isn't taken for spent.
+// Only an ACTIVE bonus counts as credits left, and a bonus left that
+// lapses before the month's reset keeps the month set aside only.
 //
 // With overage on, Kiro goes on past the plan's credits, billed as post-paid
 // credits, until those reach the overage cap. The cap counts the overage
@@ -559,6 +586,8 @@ function goG(x) {
 // still sends means nothing, and the plan's credits are the month.
 const count = (used, limit) => used.toFixed(2).replace(/0+$/, "").replace(/\.$/, "") + " / " + goG(limit)
 const num = (x) => (typeof x === "number" && Number.isFinite(x) ? x : 0)
+const BONUS_SHOWN = new Set(["ACTIVE", "EXHAUSTED"])
+const ON_BONUS = { aside: true, credits: true }
 const overageOn = (l) =>
   String(l?.overageConfiguration?.overageStatus ?? "").toUpperCase() === "ENABLED" || l?.overageConfiguration?.overageEnabled === true
 
@@ -577,20 +606,28 @@ function readUsage(l, now = Date.now()) {
       windows.push({ name: "Free trial", used: (100 * used) / limit, resetsAt: at(num(t.freeTrialExpiry)), display: count(used, limit),
         amount: used, limit, unit: "credits" })
     }
-    const bonuses = []
+    const bonuses = [], spendable = []
     for (const b of Array.isArray(u?.bonuses) ? u.bonuses : []) {
       const used = num(b?.currentUsage), limit = num(b?.usageLimit), expires = num(b?.expiresAt)
-      if (String(b?.status ?? "").toUpperCase() !== "ACTIVE" || limit <= 0 || (expires > 0 && expires * 1000 <= now)) continue
+      if (!BONUS_SHOWN.has(String(b?.status ?? "").toUpperCase()) || limit <= 0 || (expires > 0 && expires * 1000 <= now)) continue
       const left = Math.max(0, limit - used)
       bonuses.push({ name: b?.displayName || "Bonus credits", used: (100 * used) / limit, display: count(used, limit),
         amount: used, limit, unit: "credits", ...(expires > 0 && left > 0 ? { runsOutAt: at(expires), runsOut: left } : {}), aside: true })
+      // only an ACTIVE bonus is spent: one Kiro marks EXHAUSTED has nothing
+      // to go on with, whatever its count says
+      if (left > 0 && String(b?.status ?? "").toUpperCase() === "ACTIVE") spendable.push(expires)
     }
     const used = num(u?.currentUsageWithPrecision), limit = num(u?.usageLimitWithPrecision)
     const cap = overage ? num(u?.overageCapWithPrecision) || num(u?.overageCap) : 0
     const reset = at(num(u?.nextDateReset) || num(l?.nextDateReset))
     const month = { resetsAt: reset, unit: "credits", span: 30 * 24 * 3600 }
     const name = u?.displayNamePlural || u?.displayName || "Credits"
-    const left = bonuses.some((b) => b.amount < b.limit)
+    const left = spendable.length > 0
+    // credits only when what is left outlasts the month: a bonus that
+    // lapses before the reset would be lost if asked last, so then the
+    // month is only set aside and the account keeps its listed place
+    const resetMs = Date.parse(reset ?? "")
+    const onBonus = spendable.some((e) => e > 0 && resetMs > 0 && e * 1000 < resetMs) ? { aside: true } : ON_BONUS
     if (cap > 0) {
       // what Kiro says of the overage, else what is past the plan
       const said = typeof u?.currentOveragesWithPrecision === "number" ? u.currentOveragesWithPrecision : u?.currentOverages
@@ -598,12 +635,12 @@ function readUsage(l, now = Date.now()) {
       const inPlan = Math.min(used, limit)
       plan = limit > 0 ? { name, used: (100 * inPlan) / limit, display: count(inPlan, limit), amount: inPlan, limit, ...month, aside: true } : undefined
       stop = { name: "Overage", used: (100 * over) / cap, display: count(over, cap), amount: over, limit: cap, ...month,
-        ...(over >= cap && left ? { aside: true } : {}) }
+        ...(over >= cap && left ? onBonus : {}) }
       windows.push(...(plan ? [plan] : []), stop)
       plan ??= stop
     } else if (limit > 0) {
       plan = stop = { name, used: (100 * used) / limit, display: count(used, limit), amount: used, limit, ...month,
-        ...(used >= limit && left ? { aside: true } : {}) }
+        ...(used >= limit && left ? onBonus : {}) }
       windows.push(plan)
     }
     windows.push(...bonuses)
@@ -655,9 +692,11 @@ function regionsUsage(reads, now = Date.now(), only = "") {
       allOver &&= over
     }
     monthName ??= plan.name
+    // a region's own windows are shown only: the sum below is weighed
+    const own = ({ credits, ...w }, n) => ({ ...w, name: `${n} (${r.region})`, aside: true })
     if (!counted) {
-      shown.push({ ...plan, name: `${plan.name} (${r.region})`, aside: true })
-      if (over) shown.push({ ...stop, name: `${stop.name} (${r.region})`, aside: true })
+      shown.push(own(plan, plan.name))
+      if (over) shown.push(own(stop, stop.name))
       regions.push({ region: r.region, full: stop.amount >= stop.limit, resetsAt: Date.parse(stop.resetsAt ?? "") > 0 ? Date.parse(stop.resetsAt) : 0 })
       continue
     }
@@ -667,8 +706,8 @@ function regionsUsage(reads, now = Date.now(), only = "") {
     ofPlan += plan.limit
     const at = Date.parse(stop.resetsAt ?? "")
     if (at > 0 && (!resets || at < resets)) resets = at
-    shown.push({ ...plan, name: `${plan.name} (${r.region})`, aside: true })
-    if (over) shown.push({ ...stop, name: `${stop.name} (${r.region})`, aside: true })
+    shown.push(own(plan, plan.name))
+    if (over) shown.push(own(stop, stop.name))
     regions.push({ region: r.region, full: stop.amount >= stop.limit, resetsAt: at > 0 ? at : 0 })
   }
   const windows = []
@@ -729,10 +768,37 @@ function account(client, magpie) {
     for (let i = 0; i < 16 && after.has(c.access); i++) c = { ...after.get(c.access) }
     return c
   }
+  // failing is auth.refresh's renewals that failed, by the refresh token
+  // they were tried with (plugins#1716): one isn't tried again till its
+  // next, and one Kiro refused (gone) never, till the account holds another
+  // refresh token (signed in again). What failed reaches magpie once for
+  // each state (failing, ended), not on every pass.
+  const failing = new Map() // refresh token → { n, next, final, e, told }
   const renewed = (c, n) => {
     after.set(c.access, n)
     if (after.size > 16) after.delete(after.keys().next().value)
+    // renewed, by a request's refresh or magpie's: the count starts again
+    failing.delete(c.refresh)
     return n
+  }
+  const failed = (k, e) => {
+    const t = failing.get(k) ?? { n: 0, told: "" }
+    t.n++
+    t.e = e
+    t.final = !!e?.gone
+    t.next = backoff.now() + Math.min(backoff.base * 2 ** (t.n - 1), backoff.cap)
+    failing.set(k, t)
+    if (failing.size > 16) failing.delete(failing.keys().next().value)
+    return t
+  }
+  // told throws a state's failure the first time, and is nothing to renew
+  // after that. A refusal is marked signIn "expired", so magpie shows the
+  // account as one to sign in again and stops asking.
+  const told = (t) => {
+    const state = t.final ? "ended" : "failing"
+    if (t.told === state) return undefined
+    t.told = state
+    throw t.final ? Object.assign(new Error(t.e.message), { gone: true, signIn: "expired" }) : t.e
   }
   let lock = Promise.resolve()
   const locked = (fn) => {
@@ -868,7 +934,21 @@ function account(client, magpie) {
       let c = newest(read)
       // renewed here already (a request's refresh, or this hook's whose
       // result magpie hasn't saved yet), the store not yet saying so
-      if (c.access === read.access || !fresh(c, LEAD_MS)) c = renewed(c, await refresh(c))
+      if (c.access === read.access || !fresh(c, LEAD_MS)) {
+        const k = c.refresh
+        let t = failing.get(k)
+        // failed lately: not tried again till its time, nor ever once Kiro
+        // refused it
+        if (!t || (!t.final && backoff.now() >= t.next)) {
+          try {
+            c = renewed(c, await refresh(c))
+            t = null
+          } catch (e) {
+            t = failed(k, e)
+          }
+        }
+        if (t) return told(t)
+      }
       held = { id: "oauth:own", c }
       const out = { access: c.access, expires: c.expires }
       if (c.refresh !== auth.refresh) out.refresh = c.refresh
@@ -3407,8 +3487,10 @@ export async function KiroAuthPlugin({ client, magpie } = {}) {
       // this. kiro-cli's and the IDE's sign-ins have no end magpie knows
       // (expires 0) and are never asked for.
       refreshLead: LEAD_MS,
-      // A failure is thrown as it is, a refusal too: the built-in marked
-      // no Kiro account lapsed (see gone).
+      // A failure is thrown once and then backs off, from a minute doubling
+      // to an hour; a refusal (gone) is thrown once marked signIn
+      // "expired", as auth.usage marks it, and isn't tried again until the
+      // account is signed in again (plugins#1716).
       async refresh(auth) {
         if (auth?.type !== "oauth" || auth.source || !auth.access || !auth.refresh) return undefined
         return creds.renew(auth)
@@ -3539,4 +3621,4 @@ export async function KiroAuthPlugin({ client, magpie } = {}) {
 }
 
 // for tests
-export const _internal = { generate, responsesBody, crMessages, crRefusal, features, FEATURES, featureKey, waitOf, timing, TRIES, refresh, usageOf, buildKiro, kiroBody, IMAGE_LIMIT, events, reply, failure, toolID, toolName, toolNames, thinking, nativeFields, listModels, rateOf, contextFirst, configModel, runtimeModel, readCLI, readIDE, regionOf, planName, frames, sealReasoning, unsealReasoning, reasoningScope }
+export const _internal = { backoff, generate, responsesBody, crMessages, crRefusal, features, FEATURES, featureKey, waitOf, timing, TRIES, refresh, usageOf, buildKiro, kiroBody, IMAGE_LIMIT, events, reply, failure, toolID, toolName, toolNames, thinking, nativeFields, listModels, rateOf, contextFirst, configModel, runtimeModel, readCLI, readIDE, regionOf, planName, frames, sealReasoning, unsealReasoning, reasoningScope }
