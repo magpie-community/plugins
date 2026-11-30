@@ -53,8 +53,18 @@ const bytesOf = async (body) => {
   return new Uint8Array(await new Response(body).arrayBuffer())
 }
 
+// SIGNATURES name the audio the body really holds, so neither a multipart
+// wrapper nor a mistyped content-type decides the data URI's MIME
+const SIGNATURES = [
+  { sig: [0x52, 0x49, 0x46, 0x46], mime: "audio/wav" },
+  { sig: [0x49, 0x44, 0x33], mime: "audio/mpeg" },
+  { sig: [0x66, 0x4c, 0x61, 0x43], mime: "audio/flac" },
+  { sig: [0x4f, 0x67, 0x67, 0x53], mime: "audio/ogg" },
+  { sig: [0x66, 0x74, 0x79, 0x70], mime: "audio/mp4" },
+]
+
 // the audio skips the multipart wrapper magpie may hand us: the first RIFF,
-// ID3 or fLaC/CONTAINER signature is where the file really starts
+// ID3, fLaC, OggS or ftyp signature is where the file really starts
 function audioBytes(bytes) {
   const at = (sig) => {
     for (let i = 0; i + sig.length <= bytes.length; i++) {
@@ -64,11 +74,11 @@ function audioBytes(bytes) {
     }
     return -1
   }
-  for (const sig of [[0x52, 0x49, 0x46, 0x46], [0x49, 0x44, 0x33], [0x66, 0x4c, 0x61, 0x43], [0x4f, 0x67, 0x67, 0x53]]) {
+  for (const { sig, mime } of SIGNATURES) {
     const i = at(sig)
-    if (i >= 0) return bytes.subarray(i)
+    if (i >= 0) return { bytes: bytes.subarray(i), mime }
   }
-  return bytes
+  return null
 }
 
 async function speech(input, init, key, fetchImpl) {
@@ -93,9 +103,9 @@ async function speech(input, init, key, fetchImpl) {
 }
 
 async function transcribe(init, key, fetchImpl) {
-  const bytes = audioBytes(await bytesOf(init.body))
-  if (!bytes.length) return err(400, "a transcription request needs audio")
-  const mime = String(new Headers(init.headers).get("content-type") ?? "audio/wav").split(";")[0]
+  const found = audioBytes(await bytesOf(init.body))
+  if (!found) return err(400, "a transcription request needs an audio file")
+  const { bytes, mime } = found
   const data = `data:${mime};base64,${Buffer.from(bytes).toString("base64")}`
   const body = JSON.stringify({
     model: "qwen-audio-3.0-asr-flash",

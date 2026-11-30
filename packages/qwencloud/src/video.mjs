@@ -69,7 +69,9 @@ async function create(input, init, key, fetchImpl) {
   const ref = req.image_url ?? req.input_reference ?? req.image
   const img = typeof ref === "string" ? ref : typeof ref?.url === "string" ? ref.url : ""
   const payload = { prompt, ...(img && MODELS[model]?.image ? { img_url: img } : {}) }
-  const body = JSON.stringify({ model, input: payload, ...(req.seconds ? { parameters: { duration: Number(req.seconds) } } : {}) })
+  const seconds = Number(req.seconds)
+  const duration = Number.isFinite(seconds) && seconds > 0 ? seconds : undefined
+  const body = JSON.stringify({ model, input: payload, ...(duration ? { parameters: { duration } } : {}) })
   const res = await fetchImpl(SYNTH, {
     method: "POST",
     headers: { authorization: `Bearer ${key}`, "content-type": "application/json", "x-dashscope-async": "enable" },
@@ -100,6 +102,7 @@ async function read(id, key, fetchImpl) {
 async function content(id, key, fetchImpl) {
   const { task } = splitId(id)
   const res = await fetchImpl(`${TASKS}/${encodeURIComponent(task)}`, { headers: { authorization: `Bearer ${key}` } })
+  if (res.ok === false) return err(res.status, `the video task could not be read (HTTP ${res.status})`)
   const body = await res.json().catch(() => null)
   const url = body?.output?.video_url
   if (!url) return err(409, "the video is not ready yet")

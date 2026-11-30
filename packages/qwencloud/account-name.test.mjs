@@ -27,3 +27,11 @@ test("fetchAccountEmail posts the AccountCenter query with the session", async (
   expect(seen.body).toContain("sec_token=tok")
   expect(seen.cookie).toBe("c=1")
 })
+
+test("an account name is safe to use as a directory", async () => {
+  const { safeAccountName } = await import("./src/account.mjs")
+  expect(safeAccountName("user@example.com")).toBe("user@example.com")
+  expect(safeAccountName("../../etc/passwd")).toBe(".._.._etc_passwd")
+  expect(safeAccountName("a/b c")).toBe("a_b_c")
+  expect(safeAccountName("")).toBe("")
+})

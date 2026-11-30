@@ -44,3 +44,17 @@ test("transcription sends the audio as a data URI and returns the text", async (
 test("an unknown route is left to magpie", async () => {
   expect(await handleAudioFetch("http://x/v1/chat/completions", {}, { key: "sk" })).toBe(null)
 })
+
+test("the audio MIME comes from the bytes, not the multipart content-type", async () => {
+  let body
+  const impl = async (url, init) => { body = JSON.parse(init.body); return { ok: true, status: 200, json: async () => ({ sentence: { text: "x" } }) } }
+  const wav = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0])
+  await handleAudioFetch("http://x/v1/audio/transcriptions", { method: "POST", headers: { "content-type": "multipart/form-data; boundary=abc" }, body: wav.buffer }, { key: "k", fetchImpl: impl })
+  expect(body.input.messages[0].content[0].input_audio.data.startsWith("data:audio/wav;base64,")).toBe(true)
+})
+
+test("a body with no audio signature is refused", async () => {
+  const impl = async () => ({ ok: true, status: 200, json: async () => ({}) })
+  const res = await handleAudioFetch("http://x/v1/audio/transcriptions", { method: "POST", headers: { "content-type": "audio/wav" }, body: new TextEncoder().encode("not audio at all").buffer }, { key: "k", fetchImpl: impl })
+  expect(res.status).toBe(400)
+})

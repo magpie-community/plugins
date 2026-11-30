@@ -84,3 +84,16 @@ test("a thrown fetch is answered as a 502, not left unhandled", async () => {
   const out = await res.json()
   expect(out.error.message).toContain("network down")
 })
+
+test("a non-numeric seconds value is not forwarded as NaN", async () => {
+  let body
+  const impl = async (url, init) => { body = JSON.parse(init.body); return { ok: true, status: 200, json: async () => ({ output: { task_id: "t" } }) } }
+  await handleVideoFetch("http://x/v1/videos", { method: "POST", body: JSON.stringify({ model: "wan3.0-video", prompt: "x", seconds: "soon" }) }, { key: "k", fetchImpl: impl })
+  expect(body.parameters?.duration).toBeUndefined()
+})
+
+test("content reports an unreadable task instead of an empty file", async () => {
+  const impl = async () => ({ ok: false, status: 500, json: async () => null })
+  const res = await handleVideoFetch("http://x/v1/videos/wan3.0-video::t/content", { method: "GET" }, { key: "k", fetchImpl: impl })
+  expect(res.status).toBe(500)
+})

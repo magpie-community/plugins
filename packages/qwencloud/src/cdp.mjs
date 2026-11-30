@@ -9,7 +9,7 @@ import { spawn } from "node:child_process"
 import { createServer } from "node:http"
 import { join } from "node:path"
 import { mkdirSync, mkdtempSync, rmSync, existsSync, readdirSync, renameSync, readFileSync, writeFileSync } from "node:fs"
-import { fetchAccountEmail } from "./account.mjs"
+import { safeAccountName } from "./account.mjs"
 
 const CONSOLE_URL = "https://home.qwencloud.com/analytics/token-plan/individual?region=ap-southeast-1"
 const BROWSERS = ["chromium", "chromium-browser", "vivaldi", "vivaldi-stable", "google-chrome", "google-chrome-stable"]
@@ -158,9 +158,14 @@ const EMAIL_EXPR = `(async () => {
   } catch { return null }
 })()`
 
+const EMAIL_TIMEOUT_MS = 15000
+
 async function emailFromPage(cdp) {
   try {
-    const res = await cdp.send("Runtime.evaluate", { expression: EMAIL_EXPR, awaitPromise: true, returnByValue: true })
+    const res = await Promise.race([
+      cdp.send("Runtime.evaluate", { expression: EMAIL_EXPR, awaitPromise: true, returnByValue: true }),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("the console did not answer")), EMAIL_TIMEOUT_MS)),
+    ])
     const v = res?.result?.value
     return typeof v === "string" && v.includes("@") ? v : null
   } catch {
@@ -173,7 +178,7 @@ export async function cdpSignIn({ storageDir, account, timeoutMs = 300000, headl
   if (!bin) throw new Error("no Chromium-based browser found (chromium/vivaldi/google-chrome)")
   if (!storageDir) throw new Error("storageDir is required")
   const port = await freePort()
-  const { profile, reuse } = chooseProfile(storageDir, account)
+  const { profile, reuse } = chooseProfile(storageDir, safeAccountName(account))
   let persisted = false
   const args = [
     `--user-data-dir=${profile}`,
@@ -233,7 +238,7 @@ export async function cdpSignIn({ storageDir, account, timeoutMs = 300000, headl
     const email = await emailFromPage(cdp)
     try { ws.close() } catch { /* already closed */ }
     const named = email ?? accountOf(config).accountId
-    const dest = persistProfile(profile, storageDir, named)
+    const dest = persistProfile(profile, storageDir, safeAccountName(named))
     saveCookies(dest, consoleCookies(cookies))
     persisted = true
     return { cookie, secToken, accountId: named, account: named, region: "ap-southeast-1" }

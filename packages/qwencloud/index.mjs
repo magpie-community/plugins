@@ -151,9 +151,9 @@ export async function QwenCloudPlugin({ client, magpie, fetchImpl = fetch, signI
           async fetch(input, init = {}) {
             const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
             const path = new URL(url).pathname
-            const audio = await handleAudioFetch(input, init, { key, fetchImpl })
+            const audio = await handleAudioFetch(url, init, { key, fetchImpl })
             if (audio) return audio
-            const video = await handleVideoFetch(input, init, { key, fetchImpl })
+            const video = await handleVideoFetch(url, init, { key, fetchImpl })
             if (video) return video
             if (path.endsWith("/images/generations")) return imageRequest(input, init, key, fetchImpl)
             // everything else goes exactly as magpie built it (it already
