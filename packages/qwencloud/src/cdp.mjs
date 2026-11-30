@@ -9,6 +9,7 @@ import { spawn } from "node:child_process"
 import { createServer } from "node:http"
 import { join } from "node:path"
 import { mkdirSync, mkdtempSync, rmSync, existsSync, readdirSync, renameSync, readFileSync, writeFileSync } from "node:fs"
+import { fetchAccountEmail } from "./account.mjs"
 
 const CONSOLE_URL = "https://home.qwencloud.com/analytics/token-plan/individual?region=ap-southeast-1"
 const BROWSERS = ["chromium", "chromium-browser", "vivaldi", "vivaldi-stable", "google-chrome", "google-chrome-stable"]
@@ -139,6 +140,34 @@ const wsOpen = (ws) =>
     ws.addEventListener("error", () => reject(new Error("CDP websocket failed")), { once: true })
   })
 
+// emailFromPage asks the console page itself for the account's security email:
+// same origin, its own cookie, no request from this process (the plugin host
+// may sit behind a proxy that cannot reach the console).
+const EMAIL_EXPR = `(async () => {
+  try {
+    const token = window.ALIYUN_CONSOLE_CONFIG?.SEC_TOKEN ?? ""
+    const body = "product=AccountCenter&action=QueryBasicSettings&sec_token=" + encodeURIComponent(token)
+    const r = await fetch("/data/api.json?product=AccountCenter&action=QueryBasicSettings", {
+      method: "POST", credentials: "include",
+      headers: { "content-type": "application/x-www-form-urlencoded", "accept": "application/json, text/plain, */*" },
+      body,
+    })
+    const j = await r.json()
+    const email = j?.data?.Data?.SecurityEmail
+    return typeof email === "string" && email.includes("@") ? email : null
+  } catch { return null }
+})()`
+
+async function emailFromPage(cdp) {
+  try {
+    const res = await cdp.send("Runtime.evaluate", { expression: EMAIL_EXPR, awaitPromise: true, returnByValue: true })
+    const v = res?.result?.value
+    return typeof v === "string" && v.includes("@") ? v : null
+  } catch {
+    return null
+  }
+}
+
 export async function cdpSignIn({ storageDir, account, timeoutMs = 300000, headless = false, spawnImpl = spawn, fetchImpl = fetch, which = Bun.which } = {}) {
   const bin = findBrowser(which)
   if (!bin) throw new Error("no Chromium-based browser found (chromium/vivaldi/google-chrome)")
@@ -199,12 +228,15 @@ export async function cdpSignIn({ storageDir, account, timeoutMs = 300000, headl
     if (!isAuthed(config)) throw Object.assign(new Error("sign-in timed out or was cancelled"), { cancelled: true })
     const { cookies } = await cdp.send("Storage.getCookies", {})
     const cookie = cookieHeader(cookies || [], "home.qwencloud.com")
+    if (!cookie) { try { ws.close() } catch { /* already closed */ } throw new Error("logged in but no console cookies were read") }
+    const secToken = config.SEC_TOKEN
+    const email = await emailFromPage(cdp)
     try { ws.close() } catch { /* already closed */ }
-    if (!cookie) throw new Error("logged in but no console cookies were read")
-    const dest = persistProfile(profile, storageDir, accountOf(config).accountId)
+    const named = email ?? accountOf(config).accountId
+    const dest = persistProfile(profile, storageDir, named)
     saveCookies(dest, consoleCookies(cookies))
     persisted = true
-    return { cookie, secToken: config.SEC_TOKEN, ...accountOf(config), region: "ap-southeast-1" }
+    return { cookie, secToken, accountId: named, account: named, region: "ap-southeast-1" }
   } finally {
     try { proc.kill("SIGTERM") } catch { /* already gone */ }
     if (!persisted && !reuse) { try { rmSync(profile, { recursive: true, force: true }) } catch { /* best-effort cleanup */ } }

@@ -43,6 +43,5 @@ test("loader.fetch still passes chat requests through to the compatible endpoint
   const plugin = await QwenCloudPlugin({ client: { auth: {} }, magpie: {}, fetchImpl })
   const opts = await plugin.auth.loader(async () => ({ type: "oauth", key: "sk-acc" }))
   await opts.fetch("http://gateway/v1/chat/completions", { method: "POST", body: "{}", headers: { "content-type": "application/json" } })
-  expect(seen.url).toContain("compatible-mode/v1/chat/completions")
-  expect(seen.auth).toBe("Bearer sk-acc")
+  expect(seen.url).toBe("http://gateway/v1/chat/completions")
 })

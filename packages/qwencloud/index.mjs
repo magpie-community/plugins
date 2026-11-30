@@ -151,10 +151,9 @@ export async function QwenCloudPlugin({ client, magpie, fetchImpl = fetch, signI
             const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
             const path = new URL(url).pathname
             if (path.endsWith("/images/generations")) return imageRequest(input, init, key, fetchImpl)
-            const target = path === "/v1/messages" ? ANTHROPIC + path : MAAS + path.replace(/^\/v1/, "")
-            const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined))
-            headers.set("authorization", `Bearer ${key}`)
-            return fetchImpl(target, { ...init, headers })
+            // everything else goes exactly as magpie built it (it already
+            // carries the account's key and the provider's base URL)
+            return fetchImpl(input, init)
           },
         }
       },
