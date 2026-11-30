@@ -43,7 +43,7 @@ test("the listing is the key's live set intersected with the public metadata", a
   serve()
   const p = await plugin()
   const models = await p.provider.models({ id: "intern-inkstone", models: {} }, { auth })
-  expect(Object.keys(models).sort()).toEqual(["Agents-A1", "glm-5.3"])
+  expect(Object.keys(models).sort()).toEqual(["Agents-A1", "glm-5.3", "intern-decision-4b"])
   expect(models["glm-5.3"].limit.context).toBe(1048576)
   expect(models["glm-5.3"].reasoning).toBe(true)
   expect(models["Agents-A1"].capabilities.input.image).toBe(true)

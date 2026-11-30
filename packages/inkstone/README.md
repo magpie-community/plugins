@@ -55,7 +55,7 @@ API Key 是可选的：不填，账号仍显示额度，只是不服务模型。
 - `GET /v1/models`（API Key）：这个 Key 真能调用的模型；
 - `GET /api/tokenplan/v1/public/models`（无需登录）：上下文、输入类型、能力、价格。
 
-决策模型 `intern-decision-4b` 只支持 SystemOne，不是聊天接口，不列入。
+决策模型 `intern-decision-4b`（SystemOne）不是聊天接口，不进聊天清单。插件把它登记为决策模型（`decides`），magpie 用它做路由组的 classifier，或决定路由组的模型与思考档。插件把 `{baseURL}/systemone` 转给端砚的 `/v1/systemone`，补上 noul 题的 criteria（缺了端砚会拒绝，依据是第三方接入的实测），并把 choice 的 choices 数组转成 criteria 对象。
 **不做思考强度档位**：平台明确不支持通过请求参数开启/关闭/调整思考强度
 （实测依据：2026-11 在免费三模型 `Agents-A1 / intern-s2 / Sage-A1.5` 上，
 `reasoning_effort: "high"`、`reasoning.effort: "high"`、
@@ -223,8 +223,13 @@ stripped from the body (one live check on the free models: each of
 `reasoning_effort`, `reasoning.effort` and `thinking.type` was answered 200 and
 left the output unchanged — an observation, not a promise for every model).
 
-`intern-decision-4b` is a SystemOne decision model, not a chat candidate. The
-plan takes no reasoning-effort controls (it silently ignores them), so the
+`intern-decision-4b` is a SystemOne decision model, not a chat candidate. It is
+listed as a decision model (`decides`); magpie uses it as a routing group's
+classifier or to pick its model and effort. The plugin forwards
+`{baseURL}/systemone` to `/v1/systemone`, fills the criteria a noul question needs
+(the platform rejects it without them, per a third-party integration), and turns
+a choice's `choices` array into the criteria object. The plan takes no
+reasoning-effort controls (it silently ignores them), so the
 plugin strips those fields. `free` marks the models the console prices at zero;
 `rate` is a derived display multiplier against 1000 ink points per 1M input
 tokens, not the platform's own (the platform has none).
