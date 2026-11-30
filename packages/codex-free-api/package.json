@@ -1,7 +1,7 @@
 {
   "name": "@magpie-community/opencode-codex-free-api-auth",
   "version": "0.1.1",
-  "description": "通过中转请求让Codex使用Openai赠送api额度",
+  "description": "清洗 Codex 请求并直连 OpenAI 官方 API，使用 OpenAI 赠送的 API 额度",
   "type": "module",
   "main": "./opencode.mjs",
   "exports": {
