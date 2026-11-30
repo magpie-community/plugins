@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs"
 import { cdpSignIn, accountOptions } from "./src/cdp.mjs"
 import { usageWindows, refreshSecToken } from "./src/usage.mjs"
 import { handleVideoFetch, videoModels } from "./src/video.mjs"
+import { handleAudioFetch, audioModels } from "./src/audio.mjs"
 
 const ID = "qwencloud-plus"
 const NAME = "Qwen Token Plan Plus"
@@ -150,6 +151,8 @@ export async function QwenCloudPlugin({ client, magpie, fetchImpl = fetch, signI
           async fetch(input, init = {}) {
             const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
             const path = new URL(url).pathname
+            const audio = await handleAudioFetch(input, init, { key, fetchImpl })
+            if (audio) return audio
             const video = await handleVideoFetch(input, init, { key, fetchImpl })
             if (video) return video
             if (path.endsWith("/images/generations")) return imageRequest(input, init, key, fetchImpl)
@@ -181,7 +184,7 @@ export async function QwenCloudPlugin({ client, magpie, fetchImpl = fetch, signI
     async config(config) {
       config.provider ??= {}
       const was = config.provider[ID] ?? {}
-      const models = { ...catalogModels(was.contexts), ...imageModels(), ...videoModels() }
+      const models = { ...catalogModels(was.contexts), ...imageModels(), ...videoModels(), ...audioModels() }
       for (const id of was.delisted ?? []) delete models[id]
       config.provider[ID] = {
         name: NAME,

@@ -1,0 +1,127 @@
+// Audio through the plan's own endpoints: TTS answers a file URL, ASR takes
+// the audio inline as a data URI. Both live on the token-plan host.
+const HOST = "https://token-plan.maas.qwencloudapi.com"
+const TTS = `${HOST}/api/v1/services/audio/tts/SpeechSynthesizer`
+const ASR = `${HOST}/api/v1/services/aigc/multimodal-generation/generation`
+
+// lufeng is the 3.0 voice that answers on every account; the other two of the
+// flagship set refused with an engine error when tried.
+const DEFAULT_VOICE = "longanlufeng"
+
+const MODELS = {
+  "qwen-audio-3.0-tts-plus": { name: "Qwen-Audio-3.0-TTS-Plus", kind: "tts" },
+  "qwen-audio-3.0-asr-flash": { name: "Qwen-Audio-3.0-ASR-Flash", kind: "asr" },
+}
+const NPM = "@ai-sdk/openai-compatible"
+
+export const audioModels = () =>
+  Object.fromEntries(
+    Object.entries(MODELS).map(([id, spec]) => [
+      id,
+      {
+        id,
+        name: spec.name,
+        tool_call: false,
+        reasoning: false,
+        limit: { context: 0, output: 0 },
+        cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
+        // a transcription model leaves its output empty, so magpie keeps it out
+        // of the chat pickers; the speech model needs the API it is asked on
+        modalities: spec.kind === "tts" ? { input: ["text"], output: ["audio"] } : { input: ["audio"], output: [] },
+        attachment: spec.kind === "asr",
+        ...(spec.kind === "tts" ? { provider: { npm: NPM, api: "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1" } } : {}),
+      },
+    ]),
+  )
+
+export function audioPath(input) {
+  let path
+  try { path = new URL(String(input), "https://local").pathname } catch { return null }
+  if (/\/v1\/audio\/speech\/?$/.test(path)) return { kind: "speech" }
+  if (/\/v1\/audio\/transcriptions\/?$/.test(path)) return { kind: "transcribe" }
+  return null
+}
+
+const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
+const err = (status, message) => json({ error: { message, type: status < 500 ? "invalid_request_error" : "upstream_error" } }, status)
+
+const bytesOf = async (body) => {
+  if (body == null) return new Uint8Array()
+  if (typeof body === "string") return new TextEncoder().encode(body)
+  if (body instanceof Uint8Array) return body
+  if (body instanceof ArrayBuffer) return new Uint8Array(body)
+  return new Uint8Array(await new Response(body).arrayBuffer())
+}
+
+// the audio skips the multipart wrapper magpie may hand us: the first RIFF,
+// ID3 or fLaC/CONTAINER signature is where the file really starts
+function audioBytes(bytes) {
+  const at = (sig) => {
+    for (let i = 0; i + sig.length <= bytes.length; i++) {
+      let ok = true
+      for (let j = 0; j < sig.length; j++) if (bytes[i + j] !== sig[j]) { ok = false; break }
+      if (ok) return i
+    }
+    return -1
+  }
+  for (const sig of [[0x52, 0x49, 0x46, 0x46], [0x49, 0x44, 0x33], [0x66, 0x4c, 0x61, 0x43], [0x4f, 0x67, 0x67, 0x53]]) {
+    const i = at(sig)
+    if (i >= 0) return bytes.subarray(i)
+  }
+  return bytes
+}
+
+async function speech(input, init, key, fetchImpl) {
+  let req = {}
+  try { req = JSON.parse(typeof init.body === "string" ? init.body : new TextDecoder().decode(await bytesOf(init.body))) } catch { /* refused below */ }
+  const text = String(req.input ?? req.text ?? "").trim()
+  if (!text) return err(400, "a speech request needs input text")
+  // "model/voice" is how the endpoint is picked: an OpenAI speech request names
+  // the model and a voice, and voice names here are the plan's own (longanlufeng…)
+  const voice = String(req.voice ?? DEFAULT_VOICE)
+  const model = String(req.model ?? "").split("/").pop() || "qwen-audio-3.0-tts-plus"
+  const format = String(req.response_format ?? "mp3")
+  const body = JSON.stringify({ model, input: { text, voice, format } })
+  const res = await fetchImpl(TTS, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body })
+  const out = await res.json().catch(() => null)
+  const url = out?.output?.audio?.url
+  if (!url) return err(res.ok === false ? res.status : 502, out?.message ?? "the speech endpoint gave no audio")
+  const file = await fetchImpl(url)
+  if (file.ok === false) return err(502, `the audio file could not be read (HTTP ${file.status})`)
+  const type = file.headers?.get?.("content-type") ?? (format === "wav" ? "audio/wav" : "audio/mpeg")
+  return new Response(await file.arrayBuffer(), { status: 200, headers: { "content-type": type } })
+}
+
+async function transcribe(init, key, fetchImpl) {
+  const bytes = audioBytes(await bytesOf(init.body))
+  if (!bytes.length) return err(400, "a transcription request needs audio")
+  const mime = String(new Headers(init.headers).get("content-type") ?? "audio/wav").split(";")[0]
+  const data = `data:${mime};base64,${Buffer.from(bytes).toString("base64")}`
+  const body = JSON.stringify({
+    model: "qwen-audio-3.0-asr-flash",
+    input: { messages: [{ role: "user", content: [{ type: "input_audio", input_audio: { data } }] }] },
+    parameters: { format: mime.split("/")[1] ?? "wav", sample_rate: "16000" },
+  })
+  const res = await fetchImpl(ASR, {
+    method: "POST",
+    headers: { authorization: `Bearer ${key}`, "content-type": "application/json", "x-dashscope-sse": "disable" },
+    body,
+  })
+  const out = await res.json().catch(() => null)
+  if (!out || res.ok === false) return err(res.ok === false ? res.status : 502, out?.message ?? "the transcription endpoint gave no answer")
+  const sentence = out.sentence
+  const text = sentence?.text ?? out.output?.text ?? ""
+  return json({ text: String(text).trim() })
+}
+
+export async function handleAudioFetch(input, init = {}, { key, fetchImpl = fetch } = {}) {
+  const route = audioPath(input)
+  if (!route) return null
+  const method = String(init.method ?? "GET").toUpperCase()
+  if (method !== "POST") return err(405, "use POST for audio")
+  try {
+    return route.kind === "speech" ? await speech(input, init, key, fetchImpl) : await transcribe(init, key, fetchImpl)
+  } catch (e) {
+    return err(502, String(e?.message ?? e))
+  }
+}

@@ -8,7 +8,7 @@ test("config declares the model catalog itself (no preset key needed)", async ()
   const p = config.provider["qwencloud-plus"]
   const models = p.models
   expect(Array.isArray(models)).toBe(false)
-  expect(Object.keys(models).length).toBe(21) // 14 chat + 3 image + 4 video
+  expect(Object.keys(models).length).toBe(23) // 14 chat + 3 image + 4 video + 2 audio
   expect(models["qwen3.8-flash"].name).toBe("Qwen3.8-Flash")
   expect(models["qwen3.8-flash"].tool_call).toBe(true)
   expect(p.name).toBeTruthy()
