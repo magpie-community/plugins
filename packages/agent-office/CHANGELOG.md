@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.7 · 2026-11-30
+
+### Fixed
+
+- The office no longer lists every session folder and stats every session file each 1.5 s. On a machine with months of Claude Code and Codex history that was thousands of folders and tens of thousands of files a tick, about 4% of a CPU core with nothing open. Between full walks, every 30 s, an unchanged folder keeps its listing and a file older than two days is not looked at again, so a new session still shows at once and a resumed old one within 30 s. plugins.json is parsed again only when it changes.
+
 ## 0.3.5 · 2026-11-10
 
 ### Added

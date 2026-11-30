@@ -16,7 +16,7 @@
 // It writes what it knows to page/live.js, beside the page, which the page
 // loads again every second (the page has no network; its own files it may
 // load). Only what changed is written. Nothing leaves this computer.
-import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { createTracker } from "./lib/track.mjs"
@@ -204,17 +204,29 @@ function matchSpec(spec) {
   return names.has(clean.split(/[/:]/).filter(Boolean).pop() || "")
 }
 
+// plugins.json is read on every 1.5 s tick for a jump request; it is parsed
+// again only when its stat moves. A file stamped within RACY_MS can be
+// rewritten at the same size without its stamp moving, so it is read anyway.
+const RACY_MS = 2500
+let optionsRead = null // { file, sig, value }
+
 function readOptions() {
   const cfg = process.env.XDG_CONFIG_HOME || join(process.env.HOME || "", ".config")
   // magpie starts the host in its config folder, which covers portable and
   // overridden installs; the XDG path stays as the fallback
   for (const file of [join(process.cwd(), "plugins.json"), join(cfg, "magpie", "plugins.json")]) {
+    let st
+    try { st = statSync(file) } catch { continue }
+    const sig = [st.size, st.mtimeMs, st.ctimeMs, st.ino, st.dev].join("|")
+    if (optionsRead?.file === file && optionsRead.sig === sig && Date.now() - Math.max(st.mtimeMs, st.ctimeMs) >= RACY_MS) return optionsRead.value
     let list
     try { list = JSON.parse(readFileSync(file, "utf8")) } catch { continue }
     const me = (list.plugins || []).find((p) => matchSpec(p?.spec))
     // the config this host runs with decides; a file without our entry is
     // not a reason to consult another magpie's
-    return me ? { ...packageOptions, ...(me.options || {}) } : null
+    const value = me ? { ...packageOptions, ...(me.options || {}) } : null
+    optionsRead = { file, sig, value }
+    return value
   }
   return null
 }
