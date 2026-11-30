@@ -304,7 +304,7 @@ export default {
       port,
       minSimilarity: clamp(number(options?.minSimilarity, 0.6), 0.35, 0.9),
       concurrency: clamp(number(options?.concurrency, 8), 1, 12),
-      maxNodes: rawMaxNodes === 0 ? 0 : clamp(rawMaxNodes, 20, 5000),
+      maxNodes: rawMaxNodes > 0 ? clamp(rawMaxNodes, 20, 5000) : 1000,
       idleMs: clamp(number(options?.idleMinutes, 5), 0, 240) * 60000,
       dataDir: typeof options?.dataDir === "string" ? options.dataDir.trim() : "",
       memoryDir: typeof options?.memoryDir === "string" ? options.memoryDir.trim() : "",

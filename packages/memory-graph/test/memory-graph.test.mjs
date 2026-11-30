@@ -654,6 +654,45 @@ test("similarity: parses MEV1 vectors, computes cosine + lineage edges, and fall
   }
 });
 
+test("similarity: maxNodes truncates before the pairwise loop and maxEdgesPerNode bounds its edges", async () => {
+  const nodes = {};
+  for (let i = 0; i < 40; i++) {
+    const id = `m_${i.toString(16).padStart(12, "0")}`;
+    nodes[id] = {
+      id,
+      status: "active",
+      title: `Identical ${i}`,
+      body: "the same body text so every pair clears the floor",
+      why: "",
+      tags: [],
+      updated: `2026-11-30T00:${String(i).padStart(2, "0")}:00Z`,
+    };
+  }
+
+  // Every pair scores 1.0, so only the per-node cap keeps the edge list small:
+  // at most 40 × 3 list entries, and without edgeCap this would be 780 edges.
+  const capped = await computeSimilarityEdges(nodes, new Map(), {
+    floor: 0.35,
+    maxNodes: 40,
+    maxEdgesPerNode: 3,
+  });
+  assert.ok(capped.edges.length <= 120, `${capped.edges.length} edges over 40 × 3 list entries`);
+
+  // Without the pre-loop truncation this would compute all 40 nodes.
+  const truncated = await computeSimilarityEdges(nodes, new Map(), { floor: 0.35, maxNodes: 5 });
+  assert.equal(truncated.totalVisible, 5);
+  const kept = new Set(
+    Object.values(nodes)
+      .sort((a, b) => String(b.updated || "").localeCompare(String(a.updated || "")))
+      .slice(0, 5)
+      .map((node) => node.id),
+  );
+  for (const edge of truncated.edges) {
+    assert.equal(kept.has(edge.a), true);
+    assert.equal(kept.has(edge.b), true);
+  }
+});
+
 test("graph payload: respects maxNodes truncation and filters edges by minSimilarity while keeping lineage", () => {
   const nodes = {};
   for (let i = 0; i < 250; i++) {

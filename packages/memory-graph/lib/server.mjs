@@ -373,7 +373,7 @@ export async function createAppServer({
     vectorsPath,
     options: {
       minSimilarity: clamp(number(minSimilarity, 0.6), 0.35, 0.9),
-      maxNodes: rawMaxNodes === 0 ? 0 : clamp(rawMaxNodes, 20, 5000),
+      maxNodes: rawMaxNodes > 0 ? clamp(rawMaxNodes, 20, 5000) : 1000,
     },
   });
 

@@ -222,11 +222,15 @@ export async function computeSimilarityEdges(
   let visibleNodes = Object.values(nodes || {}).filter(
     (node) => node && (node.status === "active" || node.status === "superseded"),
   );
-  const cap =
+  // A non-positive or non-numeric maxNodes means "use the default", never "no
+  // limit": O(n²) over every memory is what the shared plugin host cannot afford.
+  const requested =
     maxNodes === "" || maxNodes === null || maxNodes === undefined || typeof maxNodes === "boolean"
       ? NaN
       : Number(maxNodes);
-  if (Number.isFinite(cap) && cap > 0 && visibleNodes.length > cap) {
+  const cap =
+    Number.isFinite(requested) && requested > 0 ? Math.min(Math.floor(requested), 5000) : 1000;
+  if (visibleNodes.length > cap) {
     visibleNodes.sort(
       (a, b) =>
         (a.status === "active" ? 0 : 1) - (b.status === "active" ? 0 : 1) ||

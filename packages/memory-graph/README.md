@@ -19,6 +19,8 @@ magpie plugin add @magpie-community/page-memory-graph
 3. **Evolution lineage**: Any `superseded` memory with `supersededBy` pointing to a visible node automatically receives a dashed lineage edge.
 4. **Live threshold slider**: Defaults to `minSimilarity = 0.60`, adjustable in real time from `0.35` to `0.90` in the top bar without rebuilding.
 
+Vector cosine and lexical scores share the same `minSimilarity` threshold even though they are on different scales. magpie builds vectors only for active and candidate memories, so superseded memories always fall back to lexical similarity, and their edges can sit closer to the threshold than vector-matched ones.
+
 ## What it reads and writes
 
 Read-only on magpie's data:
@@ -47,7 +49,7 @@ Writes only its own derived cache:
 | --- | --- | --- |
 | `port` | `3491` | local page service; declared in `magpie.page.service` |
 | `minSimilarity` | `0.6` | default cosine similarity threshold (`0.35`–`0.90`) |
-| `maxNodes` | `1000` | render cap (`0` for unlimited) |
+| `maxNodes` | `1000` | cap on the nodes both computed and drawn; `0` or less uses the default (`1000`), never "unlimited" |
 | `idleMinutes` | `5` | go to sleep after this many idle minutes; `0` never sleeps |
 
 ## License

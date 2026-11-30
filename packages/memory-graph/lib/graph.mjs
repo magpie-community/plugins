@@ -69,11 +69,9 @@ export function buildPayload({
   );
 
   const rawMax = finiteNumber(options.maxNodes);
-  const maxNodes = Number.isFinite(rawMax)
-    ? rawMax === 0
-      ? Infinity
-      : Math.max(1, Math.floor(rawMax))
-    : 1000;
+  // As in computeSimilarityEdges, a non-positive or non-numeric value means the
+  // default cap; 0 is no longer a way to ask for every node.
+  const maxNodes = Number.isFinite(rawMax) && rawMax > 0 ? Math.max(1, Math.floor(rawMax)) : 1000;
   const kept = payloadNodes.slice(0, maxNodes);
   const keptIds = new Set(kept.map((node) => node.id));
   const keptEdges = filteredEdges.filter((edge) => keptIds.has(edge.a) && keptIds.has(edge.b));
