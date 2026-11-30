@@ -31,6 +31,12 @@ async function twoHosts(fn) {
   const env = { AGY_BRIDGE_STATE_FILE: path.join(shared, "sessions.json") }
   const old = await createBridgeKit({ agentVersion: "1.5.19", sessionResume: true, tmpdir: shared, env })
   const fresh = await createBridgeKit({ agentVersion: "1.5.19", sessionResume: true, tmpdir: shared, env })
+  for (const kit of [old, fresh]) {
+    kit.defaultPrompt = async (agent) => {
+      await agent.text("OK")
+      return { stopReason: "end_turn" }
+    }
+  }
   try {
     return await fn({ old, fresh, file: env.AGY_BRIDGE_STATE_FILE })
   } finally {
@@ -47,6 +53,12 @@ async function oldHostStops(old, how) {
     return
   }
   for (const proc of [...old.module.__agyTestAllProcs]) await proc.stop().catch(() => {})
+}
+
+function holdStateLock(file) {
+  const lock = file + ".lock"
+  fs.writeFileSync(lock, JSON.stringify({ pid: process.pid }), { flag: "wx" })
+  return () => fs.rmSync(lock, { force: true })
 }
 
 for (const how of ["stop", "exit"]) {
@@ -92,17 +104,69 @@ for (const how of ["stop", "exit"]) {
   })
 }
 
-test("the old host still removes a folder no other host took", async () => {
-  await twoHosts(async ({ old }) => {
+for (const how of ["stop", "exit"]) {
+  test("the old host still removes a folder no other host took (" + how + ")", async () => {
+    await twoHosts(async ({ old }) => {
+      assert.equal((await readSse(await old.request(baseBody()))).stopReason, "end_turn")
+      const workspace = old.acpSpawns[0].cwd
+      assert.ok(fs.existsSync(workspace))
+      await oldHostStops(old, how)
+      assert.equal(fs.existsSync(workspace), false)
+    })
+  })
+}
+
+test("a stop retries cleanup after another process releases the state lock", async () => {
+  await twoHosts(async ({ old, file }) => {
+    assert.equal((await readSse(await old.request(baseBody()))).stopReason, "end_turn")
+    const { cwd } = old.acpSpawns[0]
+    const unlock = holdStateLock(file)
+    const timer = setTimeout(unlock, 250)
+    try {
+      await oldHostStops(old, "stop")
+      assert.equal(fs.existsSync(cwd), false)
+    } finally {
+      clearTimeout(timer)
+      unlock()
+    }
+  })
+})
+
+test("a resume under a persistently busy lock uses a separate workspace", async () => {
+  await twoHosts(async ({ old, fresh, file }) => {
     old.prompts.push(async (agent) => {
-      await agent.text("OK")
+      await agent.tool("Read", { path: "/a" })
       return { stopReason: "end_turn" }
     })
+    const body = baseBody()
+    const step = await readSse(await old.request(body))
+    assert.equal(step.stopReason, "tool_use")
+    const entry = stateEntries(file).find((item) => item.midTurn)
+    const ownerFile = path.join(entry.workspace, ".magpie-agy-owner")
+    const owner = fs.readFileSync(ownerFile, "utf8")
+    const unlock = holdStateLock(file)
+    try {
+      const response = await readSse(await fresh.request(continueWithToolResults(body, step)))
+      assert.equal(response.stopReason, "end_turn")
+      const [resume] = calls(fresh, "session/resume")
+      assert.equal(resume.params.sessionId, entry.sessionId)
+      assert.notEqual(resume.params.cwd, entry.workspace)
+      assert.ok(fs.existsSync(hooksFile(resume.params.cwd)))
+      assert.equal(fs.readFileSync(ownerFile, "utf8"), owner)
+    } finally {
+      unlock()
+    }
+  })
+})
+
+test("the workspace ownership marker contains no control credential", async () => {
+  await twoHosts(async ({ old }) => {
     assert.equal((await readSse(await old.request(baseBody()))).stopReason, "end_turn")
-    const workspace = old.acpSpawns[0].cwd
-    assert.ok(fs.existsSync(workspace))
-    await oldHostStops(old, "stop")
-    assert.equal(fs.existsSync(workspace), false)
+    const { cwd, env } = old.acpSpawns[0]
+    assert.ok(env.AGY_BRIDGE_TOKEN)
+    const owner = fs.readFileSync(path.join(cwd, ".magpie-agy-owner"), "utf8")
+    assert.ok(owner.trim())
+    assert.equal(owner.includes(env.AGY_BRIDGE_TOKEN), false)
   })
 })
 

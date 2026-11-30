@@ -2785,14 +2785,15 @@ class Proc {
     await ensureControlServer()
     const bin = await ensureShimDir()
     sessions.set(this.token, this)
-    this.workspaceOwner = `${HOST_ID} ${this.token}`
+    this.workspaceOwner = randomUUID()
     if (this.workspace) {
       // agy's prompt cache follows the folder it runs in: a session resumed
       // anywhere else replays its whole history uncached. It
       // starts again in its own folder, made again if it was removed.
       await workspaceRemovals.get(this.workspace)?.catch(() => {})
-      claimWorkspace(this.workspace, this.workspaceOwner)
-    } else {
+      if (!await claimWorkspace(this.workspace, this.workspaceOwner)) this.workspace = null
+    }
+    if (!this.workspace) {
       this.workspace = await fs.promises.mkdtemp(path.join(os.tmpdir(), "magpie-agy-bridge-"))
       fs.writeFileSync(path.join(this.workspace, WORKSPACE_OWNER_FILE), this.workspaceOwner, { mode: 0o600 })
     }
@@ -4187,7 +4188,7 @@ class Proc {
 }
 
 // A session's folder names the agy that last started in it, the bridge
-// host and process (Proc.workspaceOwner). Another host resumes a parked
+// process by its workspace owner ID. Another host resumes a parked
 // session in the same folder (agy's prompt cache follows it) while the
 // host that parked it may still be stopping its own agy there: magpie keeps
 // a host it replaced (a plugin update, a recycle) answering its calls for
@@ -4198,13 +4199,19 @@ class Proc {
 // file's lock, which a claim holds too.
 const WORKSPACE_OWNER_FILE = ".magpie-agy-owner"
 
-function claimWorkspace(workspace, owner) {
-  const claim = () => {
-    fs.mkdirSync(workspace, { recursive: true, mode: 0o700 })
-    fs.writeFileSync(path.join(workspace, WORKSPACE_OWNER_FILE), owner, { mode: 0o600 })
-    return true
+async function claimWorkspace(workspace, owner) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const claimed = withStateLock(sessionStateFile(), () => {
+      fs.mkdirSync(workspace, { recursive: true, mode: 0o700 })
+      fs.writeFileSync(path.join(workspace, WORKSPACE_OWNER_FILE), owner, { mode: 0o600 })
+      return true
+    })
+    if (claimed) return true
+    if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)))
   }
-  if (!withStateLock(sessionStateFile(), claim)) claim()
+  // Leave the cached directory alone if its ownership could not be transferred.
+  // The ACP session can still resume in a new workspace.
+  return false
 }
 
 // What #spawn wrote, for keepWorkspace to write again.
