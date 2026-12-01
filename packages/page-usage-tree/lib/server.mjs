@@ -430,7 +430,9 @@ export async function startServer(options = {}) {
         // Magpie's sandboxed frame is an opaque origin, so 'self' matches
         // nothing there. List the service's own loopback origin for every
         // fetch directive, or style.css, the scripts and the icon are refused.
-        const own = `http://127.0.0.1:${boundPort} http://localhost:${boundPort} http://[::1]:${boundPort}`;
+        // No IPv6 literal: CSP host-source has no `[::1]` form, and the service
+        // only listens on 127.0.0.1.
+        const own = `http://127.0.0.1:${boundPort} http://localhost:${boundPort}`;
         res.writeHead(200, {
           "Content-Type": "text/html; charset=utf-8",
           "Cache-Control": "no-store",
