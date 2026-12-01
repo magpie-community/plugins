@@ -981,9 +981,75 @@
               "icon": "data:image/png;base64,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"
             }
           }
+        },
+        "0.1.8": {
+          "file": "tgz/magpie-community-agent-kimi-desktop-0.1.8.tgz",
+          "integrity": "sha512-llxI6utE7JPYD9BW/4hy6QC2n06fLn/B5pDiY8Fj6UytHUSzw+pjAw8lkV236XjbA9ayytvCtQ8Cf1B6KfZjFA==",
+          "time": "2026-12-01T13:20:57.698Z",
+          "manifest": {
+            "name": "@magpie-community/agent-kimi-desktop",
+            "version": "0.1.8",
+            "description": "Kimi desktop Work as a Magpie agent, using the models configured in Magpie",
+            "type": "module",
+            "main": "./index.mjs",
+            "files": [
+              "proc.mjs",
+              "kimi-desktop.agent.js",
+              "index.mjs",
+              "adapter.mjs",
+              "agent-routing.mjs",
+              "agent-profiles.mjs",
+              "role-plugin-state.mjs",
+              "rpc.mjs",
+              "catalog.mjs",
+              "model-options.mjs",
+              "context-budget.mjs",
+              "library.mjs",
+              "secondary-config.mjs",
+              "model-pool-config.mjs",
+              "runtime-family.mjs",
+              "primary-model.mjs",
+              "settings.mjs",
+              "settings.html",
+              "page",
+              "README.md",
+              "COMPATIBILITY.md"
+            ],
+            "keywords": [
+              "magpie",
+              "magpie-agent",
+              "kimi",
+              "kimi-work"
+            ],
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/kimi-desktop"
+            },
+            "magpie": {
+              "agent": "./kimi-desktop.agent.js",
+              "page": {
+                "title": "Kimi Work models",
+                "titles": {
+                  "zh": "Kimi Work 模型"
+                },
+                "file": "page/index.html",
+                "service": {
+                  "port": 3491,
+                  "option": "settingsPort"
+                }
+              },
+              "options": {
+                "settingsPort": 3491,
+                "magpiePath": ""
+              },
+              "icon": "data:image/png;base64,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"
+            }
+          }
         }
       },
-      "latest": "0.1.7",
+      "latest": "0.1.8",
       "readme": "# Kimi desktop Work agent\n\nUse the ordinary **Kimi desktop application's local Work agent** with a model selected in Magpie. This is not Kimi Code CLI, a Kimi subscription provider, or a way to spend Kimi Work subscription credits in other agents.\n\n```sh\nmagpie plugin add @magpie-community/agent-kimi-desktop\n```\n\nOpen and sign in to Kimi desktop. On Magpie's Agents page select **Kimi**, pick a model, and connect. The adapter waits for the local Work runtime to be ready and idle, then applies the connection without restarting either application. Use Kimi's **Work** page. Chat and cloud Claw are outside its scope. Kimi's native model menu remains visible; its selections do not choose the external inference model or reasoning effort. Configure those in Magpie. This package does not modify Kimi's application resources or install a custom model-menu patch.\n\nDisconnect Kimi in Magpie to restore its original model service address. Existing conversations, login credentials, unrelated settings, and native model entries are preserved.\n\n## Primary and secondary models\n\nOpen the plugin's embedded **Kimi Work models / Kimi Work 模型** page to choose the **primary model**. Selecting a **secondary model** opts in to role routing for new Agent tasks. An empty or absent secondary preference keeps native subagent behavior: the adapter does not install or enable the companion plugin or reload sessions for role routing, and native Agent schemas, history auditing and response calls pass through unchanged. Normal neutral alias cleanup still applies. The page shows saved preferences separately from their application status. Apply changes while Kimi is idle. Magpie's **Agents → Kimi** picker uses the same primary selection.\n\nOnly while a secondary model is selected and its profiles are ready, the bridge adds an optional `model` selector to the `Agent` tool declaration sent to the model:\n\n- `primary`: create an ordinary Work worker profile bound to the configured primary model.\n- `secondary`: create an ordinary Work worker profile bound to the configured secondary model. This is the default only when both `model` and `subagent_type` are omitted.\n- `native`: keep the requested native `subagent_type` and its specialized behavior.\n\nFor example:\n\n```text\n请新建一个子代理处理资料整理，使用已配置的副模型，由主代理综合结果。\n```\n\n```text\n请让这个新建子代理使用已配置的主模型。\n```\n\nThe actual tool argument selects the role; a prompt alone does not bind an arbitrary model ID. For new `primary` or `secondary` tasks, the bridge removes its `model` argument and replaces `subagent_type` with the selected ordinary worker profile, preserving the prompt, paths and other arguments. An explicit native `subagent_type` without `model` retains that profile and its restrictions. `native` removes only the selector and preserves the original type. Resume or fork retains an existing authenticated profile and model binding rather than selecting a new target.\n\nAuthenticated opaque call IDs retain the original selector for history auditing: the bridge restores explicit role choices only in its own verified assistant `Agent` history and leaves an omitted default omitted. The ID preserves native tool-result linkage and never selects the route; the role profile remains the model binding.\n\nThese ordinary workers declare general native tools (`tools: [\"*\"]`), disable `Agent` and `AgentSwarm`, and declare no subagents. They inherit the parent's native permission mode, and user-registered tools remain gated by their availability to the parent. Kimi's native permission guards still apply. The generated workers do not copy the specialized restrictions of `coder`, `explore` or `plan`; request a native type without `model`, or use `model=\"native\"`, to keep its native profile.\n\nThe role prompt contains an opaque random token authenticated by a local MAC. The token-to-model mapping and signing secret stay in `adapter-state.json`; generated profile text and role instructions contain neither the application brand, target model ID nor a reversible encoding of it. Binding state must be successfully persisted before profiles are published or plugin-control calls are sent. Profile names use a key-specific namespace, so rebuilding a key does not reuse another key's agent names. Only an authenticated section in system/developer text selects a binding and is removed before forwarding. Invalid, malformed or unknown identity there still fails with HTTP 409 `agent_profile_unbound`. With a saved routing key, quoted markers in user/assistant text, tool arguments/results and other fields are neutralized by removing the opening bracket from the reserved opening/closing tag prefixes; they never select a model or poison later requests. Shared instructions are refreshed and neutralized before profile authentication, so an `AGENTS.md` quotation cannot become a binding. A connection without a routing key performs no marker checks or neutralization; quoted content and the existing neutral alias cleanup retain their earlier behavior. Model routing and top-level thinking controls follow the plugin settings described below. The protocol's `model` field still names the selected model; user-authored brand or model text is not otherwise redacted. Every inference checks a bound target against the current gateway catalog; a temporarily missing or disabled target is refused without falling back to the primary.\n\nPreviously authenticated workers can retain their original allowed binding across model-preference changes while the native runtime has their profile. Clearing secondary schedules registration removal; a busy turn keeps its current confirmed schema until idle cleanup completes, then new role-tool translation is off. This does not promise that Kimi can resume a profile after its plugin has been disabled or its registration removed. Full native child compaction, fork and those resume boundaries have not been tested in this review revision.\n\nThe secondary preference is the optional `secondaryModel` field in `~/.config/magpie-kimi/connection.json`. The primary model and gateway fields remain owned by Magpie's normal agent connection. Saving a changed primary runs the current host's official `magpie kimi-desktop model magpie/<provider/model>` command, preserving the host's selected model and disconnect bookkeeping. The command inherits the host environment; a plugin-private flag prevents that command's extra plugin host from starting another Kimi adapter. Automatic discovery checks the parent executable (`ps` on macOS, `/proc` on Linux, PowerShell CIM on Windows), then PATH. Discovered paths and their resolved targets must have the case-insensitive basename `magpie` (`magpie.exe` is also accepted on Windows); a shell or `magpie-bun` is not used. If discovery fails, including on Windows, set plugin option `magpiePath` to the current Magpie executable. An explicitly configured path permits a custom executable name. Connect Kimi in Magpie before using the model page.\n\nWhen both selections change, the primary is saved first, then the secondary preference is merged into the fresh connection. A secondary save failure after a successful primary change is reported as a partial save; refresh the page to check the applied state and retry. The settings service listens on `127.0.0.1:3491`; plugin option `settingsPort` can change that port. It uses a separate page-session credential and never sends the gateway or Kimi credential to the page.\n\nIf the configured settings port is temporarily unavailable, the existing adapter tick retries it without restarting the primary bridge or changing the selected models. Stable ticks keep the same settings service and page session. The launcher tries at 0, 3 and 6 seconds; if navigation still has not opened the service after 9 seconds, it shows a localized error and an in-page Retry button. Stopping the adapter waits for pending settings initialization and closes its listener.\n\nWhen opted in, the package generates a companion plugin containing only `kimi.plugin.json` and agent Markdown files under `~/.config/magpie-kimi/native-model-roles`. Its neutral ID is `local-work-model-roles-<hash>`. Kimi's existing local `installPlugin` / `updatePlugin` API receives `{source}`, copies it to `<KIMI_HOME>/plugins/managed/<id>` and registers it. The adapter enables it through `setPluginEnabled` and checks the cached, idle-session reload acknowledgements. Stable `getPluginInfo` probes are at least 30 seconds apart and skipped while busy. A transient or ambiguous failure keeps the last confirmed role schema; an idle confirmation of a missing or disabled plugin changes readiness. The manifest stays at `1.0.0`, including local same-version updates.\n\nPreviously bound models have a retirement grace period: their bindings are deleted only after **three consecutive successful catalog synchronizations** report them absent **and at least ten minutes** have elapsed since the first absence. Failed fetches and cached ticks do not count. Absence counts and their start times are persisted with bindings in `adapter-state.json`, including across restarts. Actual retirement waits for an idle role-profile synchronization with verifiable registry provenance and unchanged owned source/managed snapshots, so token revocation and owned-profile cleanup stay consistent. A detected conflict defers deletion until it is resolved. A cleared secondary keeps its inactive cached bindings until the next valid opt-in; successful observations still update the absence record, without reinstalling the companion. A returning model clears its absence record and can use its original token again before retirement. During absence, requests for that binding still receive 409. Generated profile pruning uses the resulting retained binding set and requires matching ownership evidence; it does not grow indefinitely with every past model selection. Dot-prefixed entries in either source or managed `agents` directory are ignored, are not hashed or pruned, and do not cause conflicts. Other unknown files and edited generated files are preserved and report `agent_profile_conflict`. Registry ownership requires local-source, managed-root and exact declarative-manifest checks. Equivalent directory paths, including a parent symlink or junction, are compared by canonical real paths for existing directories rather than by an installation-drive assumption; the existing checks against a symlinked registry file or replaced managed root remain. Before enabling roles, another key's role-plugin ID or a foreign prefix-matching registration reports `agent_profile_conflict` without plugin RPCs or registry changes; it cannot silently coexist. The adapter leaves native profiles, application resources, Magpie core and SQLite untouched.\n\nNormal cleanup for clearing secondary, disconnecting, or calling `stop()` verifies the saved companion's ownership, disables it with `setPluginEnabled(false)`, waits for explicit session-reload acknowledgement, rechecks provenance, then calls `removePlugin` to remove its installed registration. Busy sessions, missing or failed acknowledgements and incomplete removal leave a persisted recovery obligation for the next idle tick or start. A lost removal reply is retried; a fixed native-not-found reply still requires reload confirmation before recovery completes. Reconnecting with secondary selected installs the source again when the registration is missing, even if a byte-identical managed cache remains.\n\nRegistration removal retains the managed cache, generated source profiles and adapter binding state. The inspected native removal chain removes the installed record and reloads contributions; it does not delete all generated files or uninstall the Magpie package. Catalog pruning remains the separate ownership-checked policy above. A missing disk record alone does not prove native removal: recovery checks native presence and saved source/cache ownership. Ambiguous or malformed replies keep recovery pending.\n\nThe synchronous exit handler cannot send RPC or remove the registration. It writes only the saved, verified companion registration's `enabled` field to `false` in `<KIMI_HOME>/plugins/installed.json`, using original-byte comparison and a private temporary file followed by rename. Unrelated entries and fields are preserved; conflicts are left untouched. Native-source inspection found no registry watcher, so disk `false` neither removes the registration nor immediately removes profiles already loaded in Kimi's memory. The plugin identity and pending phase remain in adapter state even when the helper fails or disk is already false. At the next idle recovery, a present plugin still receives `setPluginEnabled(false)`, followed by checked session reload and registration removal. Only a fixed native-not-found reply plus reload confirmation can finish an already-removed obligation. This follow-up has native evidence for disable and registration removal; resume after either operation remains untested. Synchronous-exit and restart observations are separately listed in the compatibility record.\n\nThe adapter does not add native model definitions or `secondary_model` pools, and does not rewrite them in the background. An earlier Kimi 3.2.25 observation found queue dispatch rebuilding those definitions and dropping an added pool. The earlier review revisions were unreleased but had been run locally: existing `state.secondary` and `state.secondaryPool` snapshots therefore carry real restore obligations. Their ownership-recorded restoration path remains so removing the code does not strand old aliases or owned fields. A native TOML file this adapter never wrote does not acquire ownership or trigger a secondary reload. In-memory foreign snapshots protect values only around the adapter's own primary/menu RPCs. A byte-comparison conflict during restoration preserves the external edit and reports fixed `kimi_config_changed`, while allowing other primary-restoration work to finish. Later ticks retain that warning instead of replacing it with `connected`. Owned restoration does not save model/provider definitions or credentials. Legacy alias recognition and scoped historical Agent metadata cleanup support these recorded local review states.\n\nSecondary profiles require a recognized native V2 kernel family; support is not pinned to a Kimi application version. A legacy or unknown family keeps the primary bridge available but reports `secondary_model_unsupported_runtime` for an explicit secondary preference. This follow-up was exercised in native Kimi 3.2.25 / build 3.2.25.22 with real Read calls, three child-role routes, clearing and disconnect/reconnect. The [compatibility record](COMPATIBILITY.md) distinguishes those results from the incomplete host-offline exit/restart confirmation, records the Magpie version change during that attempt, and lists source/protocol evidence and remaining native boundaries. Supplier arguments in native history are already translated, so they are not a raw pre-translation capture. Settings failure cases still use a VM. The `cc9a023` turns and older pool/runtime results are historical records.\n\n## Reasoning effort and context input budgets\n\nOn the embedded **Kimi Work models** page, choose reasoning effort and an optional **context input budget (counted/estimated)** separately for the primary and secondary model, then save. Selecting the same model for both roles still permits different parameters. A blank reasoning choice uses Magpie/provider defaults; only efforts explicitly published by the model catalog are selectable. Fixed reasoning policies in Magpie's routing configuration take precedence. Unknown capabilities are not inferred from model names, and the historical 131072-token fallback is not presented as a known limit.\n\nKimi's top-level `thinking`, `reasoning` and `reasoning_effort` controls are removed from inference requests, including existing connections that have not saved these new preferences. The plugin sends the selected effort, or no effort override for Magpie/provider defaults. It preserves message content, reasoning history and tool calls/results. Native menu aliases cannot override the connected primary; only authenticated worker profiles select a child target. New role-scoped profiles distinguish primary from secondary even when their target IDs are identical. Older authenticated profiles without a role keep their model binding and use provider defaults with no additional input budget; create a new child to adopt independent role parameters. Native and resumed/forked profiles retain their existing behavior and binding.\n\nNo additional input budget is the default. A custom budget must be a positive integer no greater than the model catalog's published context limit; an unknown limit disables custom budgeting. Before generation, the bridge converts the final routed request into a count-only copy containing its system/developer text, supported text/images, reasoning text, tool schemas, calls and results. It calls Magpie's existing `POST /v1/messages/count_tokens` with the same gateway credential and permitted caller-identity headers. Magpie may return a provider count or an estimate. If that number exceeds the budget, generation is refused with `context_length_exceeded`; if counting fails or the message format cannot be represented, generation is refused with fixed `context_count_unavailable`. No generation request is sent in either case. Only a custom budget adds this counting request; it can add latency and consume the model service's request allowance. No new local port, network endpoint or native RPC method is added.\n\nThis is an input-budget check, **not a setting for Kimi's native compaction window** or an output-token limit. It does not change `max_tokens`, invent token usage or directly trim history. Kimi may attempt native compaction after a context error, preserving the worker's authenticated system prompt; its summary requests are checked against the same role budget. Recovery is not guaranteed: fixed system/tool overhead or a large remaining message can still exceed the budget. Raise/remove the budget, shorten the input or start a new conversation if recovery fails. Native compaction can reduce earlier details available to subsequent inference, and raising the budget does not expand Kimi's native window.\n\nPreferences are bound to their selected model. While a model or gateway change waits for application, active requests retain the previous role rules in memory. After a confirmed switch, an older resumed model binding does not inherit another model's parameters. Saving a partial patch merges it into the latest connection document; unavailable values remain visible so they can be explicitly replaced or reset. Kimi login, other native plugins, paid-data authorizations, billing and service paths are unchanged. Financial database results remain ordinary tool input to the selected model; the plugin does not call their paid query APIs for counting.\n\n### 中文说明\n\n在内嵌的 **Kimi Work 模型**页面中，分别选择主、副模型的思考强度与可选的**上下文输入预算（计数／估算）**，然后保存。主、副使用同一模型也能设置不同参数。默认思考选项交给 Magpie／供应方决定；只有模型目录明确公布的强度可以选择，Magpie 路由中固定的思考强度优先。插件不按模型名称猜测能力，也不会把旧的 131072-token 回退值当作已知上限显示。\n\n推理请求中的 Kimi 顶层 `thinking`、`reasoning` 和 `reasoning_effort` 会被移除，尚未保存新偏好的已有连接也适用。插件发送选定强度，默认时不指定强度，让 Magpie／供应方决定。消息正文、推理历史、工具调用与结果保持完整。Kimi 菜单别名不能覆盖已接入的主模型，子任务只能由认证的 worker profile 选择目标。新的角色 profile 能区分指向同一模型的主、副角色。旧的无角色认证 profile 保留原模型绑定，使用供应方默认值且不增加输入预算；新建子代理才能采用独立角色参数。原生类型及恢复／分叉任务保留原行为和绑定。\n\n默认不额外限制输入。自定义预算必须是正整数，且不能超过模型目录公布的上下文上限；上限未知时不能自定义。生成回答前，桥接将完成路由后的请求转换为仅供计数的副本，包含 system／developer 文本、支持的文本与图片、推理文本、工具 schema、调用及结果，并以相同网关凭据和允许的调用身份头请求 Magpie 已有的 `POST /v1/messages/count_tokens`。Magpie 可能返回供应方计数，也可能返回估算。结果超过预算时返回 `context_length_exceeded`；计数失败或无法表示消息格式时返回固定的 `context_count_unavailable`，两种情况下都不会发送生成请求。只有自定义预算会增加这次计数请求，可能增加延迟并占用模型服务的请求额度。插件不新增本地端口、网络端点或原生 RPC 方法。\n\n这是输入预算检查，**不设置 Kimi 原生压缩窗口**，也不设置输出长度。插件不改 `max_tokens`、不伪造 usage，也不直接裁剪历史。Kimi 遇到上下文错误后可能尝试原生压缩，并保留 worker 的认证 system prompt；摘要请求仍按同一角色预算检查。恢复不保证成功：固定 system／工具开销或剩余的大消息仍可能超预算。失败时可调高或取消预算、缩短输入或新建会话。原生压缩可能减少后续推理能看到的早期细节，提高预算也不会扩大 Kimi 原生窗口。\n\n偏好与所选模型绑定。模型或网关切换等待应用时，当前请求继续使用内存中的旧角色规则；确认切换后，恢复的旧模型绑定不会套用另一模型的参数。部分字段保存会合并最新连接文档；不可用值仍保留显示，允许明确替换或恢复默认。Kimi 登录、其他原生插件、付费数据授权、计费及服务通路保持不变。金融数据库结果仍作为普通工具输入交给选定模型，计数不会调用金融数据库的付费查询 API。\n\n## Library: instructions, MCP and skills\n\nVersion 0.1.1 registers ordinary **Kimi** as a target on all three Library pages. This is separate from **Kimi Code**. Existing assignments stay unchanged; select Kimi on the resources you want to share.\n\n- Shared instructions are written by Magpie to `~/.config/magpie-kimi/AGENTS.md`. While connected, the adapter reads this file before each inference and inserts one separate system message, preserving Kimi's original prompts, tool calls and history. Changes also apply to existing Work conversations on their next request. Removing the assignment removes Magpie's managed block; other text in that file remains the user's own instructions. An unreadable/invalid file fails with `instructions_unavailable` rather than silently omitting active rules. These instructions do not apply when disconnected, to Chat, or to cloud Claw.\n- MCP points through `~/.config/magpie-kimi/library-native/mcp.json` to ordinary Kimi's `daimon-share/daimon/runtime/kimi-code/home/mcp.json`. The format is Kimi's `mcpServers` object. Existing server entries are retained by Magpie's normal Library merge; new conversations load changed MCP settings. Existing conversations can use Kimi's own reconnect controls.\n- Skills point through `~/.config/magpie-kimi/library-skills` to ordinary Kimi's `daimon-share/daimon/skills`. This exposes existing native skills as well as Library assignments. Bundled/user skills are not deleted or replaced by the adapter. Conflicts use Magpie's normal keep-own/use-library choice. Start a new Work conversation to load changed skills.\n\nThe two directory links are Windows junctions or macOS directory symlinks; no administrator authorization or app modification is needed. An existing different object at either link path is left intact and reports `library_path_conflict`. Resource files remain in Kimi when the model bridge disconnects. The adapter does not enable all resources or change another agent's assignments.\n\nThe Work provider carries an agent's messages unchanged; a provider is not a separate instruction target. Give shared instructions to the agent making the request. Using Kimi Work in Codex therefore uses Codex's instructions, while ordinary Kimi uses the Kimi assignment above.\n\n## How it works\n\nThe import-free `kimi-desktop.agent.js` registers the agent using Magpie's agent interface. The Bun entry `index.mjs` is also necessary: Kimi's actual configuration belongs to its running local runtime, so changing a file alone does not reliably apply a model. It runs a loopback adapter and uses Kimi's authenticated local control API to reload the selected model.\n\nInference goes to Magpie using Magpie's agent credential. Kimi's web search/fetch tools continue through Kimi's original `agent-gw.kimi.com` service with Kimi's own credential. Kimi login credentials are never forwarded to Magpie or a third-party model provider. Requests to unknown paths and requests without Kimi authentication are rejected; no system proxy, certificate or firewall settings are changed.\n\nRate-limit and temporary-service responses retain the upstream status, body and `Retry-After` header, including both delay-seconds and HTTP-date values. Other upstream headers are not copied wholesale.\n\nThe adapter does not reload a busy Work runtime. If Kimi independently changes its service configuration while connected, adaptation pauses instead of repeatedly overwriting it; disconnect and reconnect in Magpie to retry.\n\n## Local files and compatibility\n\n- `~/.config/magpie-kimi/connection.json`: Magpie's selected model and connection.\n- `~/.config/magpie-kimi/status.json`: fixed status categories, without credentials.\n- `~/.config/magpie-kimi/adapter-state.json`: original service address, recovery ownership, local role-signing secret, opaque token-to-model bindings, companion-plugin state and pending disable/reload IDs; no Kimi login credentials.\n- `~/.config/magpie-kimi/native-model-roles`: generated companion-plugin source; Kimi owns its installed managed copy.\n- `~/.config/magpie-kimi/before-menu-models.json`: an earlier adapter's original model-list/current-choice snapshot, retained until acknowledged menu/runtime restoration. No full configuration or credential backup is written.\n- Kimi configuration: `daimon/config.json` in Kimi's `daimon-share` folder: where `kimi-desktop/daimon-storage.json` points (`shareDir`; Kimi 3.2.21 on Windows writes it when installed on another drive, e.g. `D:\\KimiData\\daimon-share`, and on any system when its storage is moved), else `kimi-desktop/daimon-share`, under the platform's application-support directory (`%APPDATA%`, `~/Library/Application Support`, `~/.config`).\n\nEarlier primary-bridge revisions were verified with Windows 11, Kimi 3.2.17.10 and official Magpie 0.1.1275, including an actual Work request through Magpie. The historical [macOS record](COMPATIBILITY.md) covers real control methods, connect/disconnect restoration and a real streamed bridge request on macOS 26.6.2 arm64, Kimi 3.2.17 build 3.2.17.4 and official Magpie 0.1.1276. That request was initiated by an HTTP test client. A later macOS desktop UI-submitted Work turn was verified on 2026-11-06 with a non-Kimi model selected in Magpie; see the [macOS desktop UI turn record](COMPATIBILITY.md#macos-desktop-ui-turn-2026-11-06). These older results do not validate the current role-profile candidate. The required runtime has provider `daimon-kimi-code` with original service `https://agent-gw.kimi.com/coding/v1`; other layouts stop with `unsupported_kimi_config`.\n\nThe private control API is undocumented. Before connecting, the adapter probes `models.current`; a refused/missing method stops connection without changing the service address. A failed `conversations.setModel` rolls back that address. Failures of `conversations.getKimiModelList` or `conversations.updateKimiModelList` report `catalog_sync_failed` and preserve the existing catalog rather than inventing a different protocol. In that case the selected-model bridge may remain connected; disconnect it to return to Kimi's service. No vendor app files are patched, and no automatic upgrade to an unknown protocol is attempted.\n\nNo Kimi binaries, personal configuration, prompts, account identifiers or credentials are included. There are no runtime dependencies. Tests use isolated temporary directories and synthetic credentials.\n\n```sh\nbun test packages/kimi-desktop\n```\n\nThe model catalog is fetched from Magpie's `/v1/models` with this agent's credential and registered User-Agent. Magpie owns its visibility, picked/hidden models, disables and ordering. The adapter never opens Magpie's `providers.json` or `settings.json`. It rechecks the gateway catalog before every inference; removed selections are refused even during a running turn, and an unavailable catalog returns a fixed error instead of falling back to an unrestricted list. This package includes no Electron injection hook or model-menu patch. The icon is Kimi's desktop application icon.\n\nInference thinking fields now follow the plugin-page policy above. The historical [3.2.18 compatibility check](COMPATIBILITY.md#kimi-3218-isolated-compatibility-check) covers the earlier runtime/menu registration path's `always_thinking` handling, real model requests, background-control turns and signed-in UI submissions in a separate official desktop profile. It does not establish thinking behavior or native acceptance for the current role-profile implementation.\n\n## Shutdown and manual recovery\n\nThe shared plugin host owns process shutdown. This plugin installs no SIGTERM/SIGINT handler and never calls `process.exit`. On the host's normal exit event it synchronously restores the original address if still owned and attempts the owned plugin-registry disable described above. This leaves a pending native memory/session refresh; a disk `false` alone is not that acknowledgement. An explicit disconnect while both apps are running also restores model selection/list through the control API.\n\nThe adapter's explicit `stop()` closes its settings service and uses normal restoration for owned primary/menu state, earlier owned secondary fields and companion-plugin disable/reload acknowledgement followed by registration removal. Busy or unacknowledged recovery remains pending. Changing `settingsPort` recreates the page service when plugin options are loaded again.\n\nIf a primary/menu control call fails or loses its reply, recovery ownership and the model backup remain until the menu and final runtime reload are acknowledged. A subsequent start can finish restoration even when the address is already official and the connection is disabled. A failed secondary write retains its previous owned binding so retries, stopping and crash recovery do not mistake it for another writer's configuration.\n\nOwner records are fully written to a temporary file and published with an exclusive hard link, so interruption during the write cannot publish an empty/partial `adapter-owner.json`. An existing live owner is left alone. A malformed legacy owner record reports `adapter_lock_invalid` in `status.json` and the plugin log; a file access/publication failure reports `adapter_lock_unavailable`. The plugin does not guess who owns a malformed record or automatically remove it. To recover from `adapter_lock_invalid`, close all Magpie instances first, remove only `~/.config/magpie-kimi/adapter-owner.json`, then reopen Magpie. Leave `connection.json`, the other state files and Kimi's credentials intact.\n\nA forced kill, power loss or a broken private API can leave Kimi pointing at an inactive loopback bridge. To recover without starting Magpie:\n\n1. Close Kimi normally. In `~/.config/magpie-kimi/connection.json`, set `enabled` to `false` so the adapter does not reconnect when Magpie next starts.\n2. Open Kimi's `config.json` at the application-support path above. Only if `model.providers[\"daimon-kimi-code\"].baseUrl` equals `bridgeURL` in `adapter-state.json`, change that one field to the same state's `originalBase` (normally `https://agent-gw.kimi.com/coding/v1`). Leave `credentials` and all unrelated fields untouched; do not replace the whole document from an old backup.\n3. If an earlier adapter left `model.current` starting with `magpie-local-` or `local-model-`, set it to `current` from `before-menu-models.json` if that alias still exists in `model.models`; otherwise choose an existing native `daimon-kimi-code` alias, such as `k3-agent` or `k2d8-preview`. Remove only those adapter alias keys from `model.models` if present. Reopen Kimi; it refreshes its native model catalog.\n4. If a forced termination left a `local-work-model-roles-*` companion enabled, use Kimi's native plugin management to disable or remove that entry before continuing without the bridge. Registration removal can leave generated files on disk; resume after disable or removal is not established by this review.\n\nOlder experimental packages created full `backups/before-connect-*.json` copies, which can contain Kimi credentials. This package creates no such files and does not silently delete existing user backups. After recovery, users can remove those older copies locally. Do not upload them in an issue or PR.\n"
     },
     "@magpie-community/agent-lorca": {
@@ -2171,9 +2237,68 @@
               "bun": ">=1.4.2"
             }
           }
+        },
+        "0.1.2": {
+          "file": "tgz/magpie-community-gateway-aelios-0.1.2.tgz",
+          "integrity": "sha512-j3Hiq7+XNTBWa+9gL3ueKhM7PJSeq5YF9lRGT8Rt/dj8ryBPElkPLZ4+H+JEHV8ZlGrwoqlImvcwXuq85M1rMg==",
+          "time": "2026-12-01T13:20:56.006Z",
+          "manifest": {
+            "name": "@magpie-community/gateway-aelios",
+            "version": "0.1.2",
+            "description": "Aelios long-term memory for every agent behind magpie: recall before each turn, optional recording after it",
+            "type": "module",
+            "files": [
+              "aelios.hooks.mjs",
+              "slim.mjs",
+              "service.mjs",
+              "probe.mjs",
+              "page",
+              "README.md"
+            ],
+            "keywords": [
+              "magpie",
+              "magpie-gateway",
+              "aelios",
+              "memory",
+              "llm-gateway"
+            ],
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/aelios"
+            },
+            "magpie": {
+              "hooks": "./aelios.hooks.mjs",
+              "options": {
+                "apiKeyEnv": "AELIOS_API_KEY",
+                "gatewayTimeoutMs": 5000,
+                "requestTimeoutMs": 4000,
+                "recallBackoffMs": 30000,
+                "record": false,
+                "port": 3481
+              },
+              "page": {
+                "title": "Aelios",
+                "file": "page/settings.html",
+                "icon": "page/icon.svg",
+                "service": {
+                  "port": 3481,
+                  "option": "port"
+                }
+              }
+            },
+            "main": "./service.mjs",
+            "scripts": {
+              "check": "bun test ./*.test.mjs"
+            },
+            "engines": {
+              "bun": ">=1.4.2"
+            }
+          }
         }
       },
-      "latest": "0.1.1",
+      "latest": "0.1.2",
       "readme": "# Aelios plugin for Magpie\n\n[Aelios](https://github.com/Aelios-project/Aelios) is a layered long-term memory\nyou deploy yourself on Cloudflare: it recalls what fits each turn, keeps what\nwas said, and tidies it overnight. This plugin brings it to **every agent\nbehind Magpie**: before each turn, the memory Aelios recalls for it is added\nafter the user's message; after the reply, and only if you turn `record` on,\nthe turn is handed to Aelios to remember. Your agents keep whatever models and\nsubscriptions they use in Magpie; nothing has to point at an Aelios gateway.\n\n```mermaid\nsequenceDiagram\n    participant Agent as Any agent\n    participant Magpie\n    participant Plugin as Aelios hook\n    participant Aelios as Your Aelios Worker\n    participant Model\n    Agent->>Magpie: Request\n    Magpie->>Plugin: onRequest\n    alt the user said something\n        Plugin->>Aelios: POST /v1/hook/recall (slimmed request)\n        Aelios-->>Plugin: memory patch\n        Plugin-->>Magpie: patch added after the last user message\n    else a tool step or helper request\n        Plugin-->>Magpie: request unchanged\n    end\n    Magpie->>Model: One inference request\n    Model-->>Agent: Live reply through Magpie\n    Magpie--)Plugin: onResponse (completed reply)\n    opt record is on\n        Plugin--)Aelios: POST /v1/hook/record (slimmed request + reply)\n    end\n```\n\nThe package declares `magpie.hooks: \"./aelios.hooks.mjs\"`, Magpie's\nasynchronous Bun hook entry. It is not gateway middleware and has no OpenCode\nprovider. It needs **Magpie 0.1.1273 or newer** and Bun; from **Magpie\n0.1.2210** the key Magpie writes into your own agents on this computer\n(`magpie-key`) counts as yours too.\n\n## Before you start\n\n1. **Deploy Aelios yourself.** Follow the\n   [Aelios README](https://github.com/Aelios-project/Aelios#readme). The plugin\n   needs an Aelios that has the hook endpoints, `POST /v1/hook/recall` and\n   `POST /v1/hook/record`, including the recall endpoint's explicit `record`\n   permission added in [commit a57269c](https://github.com/Aelios-project/Aelios/commit/a57269c)\n   ([Aelios PR #102](https://github.com/Aelios-project/Aelios/pull/102)).\n   Deploy that commit or a later version containing it; omitting `record`\n   saves no user message or remember-now memory. An older Aelios without these endpoints\n   answers 404; the plugin then leaves requests alone and shows *unavailable*.\n2. **Add your agents' model names to the assistant's main models** in Aelios\n   `/admin` (or use `*`). The plugin checks the authorized main-model list\n   locally; unmatched requests are not sent and show *unbound*. To keep GPT\n   and Claude in separate spaces, set each assistant's\n   main models separately in `/admin`.\n\n## Install and configure\n\n```sh\nmagpie plugin add @magpie-community/gateway-aelios\n```\n\nThen open **Plugins › Aelios** in Magpie. On first use, enter the server URL\nand API key and click **Connect and test**. The plugin saves through Magpie,\nconfirms the saved settings, then opens its local service page with automatic\ntesting enabled. If saving cannot be confirmed, your edits stay in the form\nand the page does not navigate.\n\nOnce configured, the page shows the saved URL, a **Change connection** control,\nand the recall/record switches (*Recall memory* on, *Record conversations* off\nby default). Configured settings do not mean the connection has been verified.\n**View matching list / retest** opens the local service page, which tests the\nsaved connection and shows the server-authorized assistants and their main\nmodel matching rules through read-only `GET /v1/hook/identities`. This list needs\nan Aelios version containing that endpoint. If the list is unavailable (including\non older Workers), hooks pause without sending conversations and show *unavailable*. The service\npage has a button back to settings. Testing\nsends empty messages; it creates no dialogue and records nothing.\n\n**Assistant assignment** defaults to **Automatic**. The plugin uses Aelios's\nauthorized matching list to select the first assistant whose main-model pattern\nmatches locally. Unmatched turns are not sent. If the list is unavailable,\nrecall and recording pause with status *unavailable*. Existing `identity` or\n`routes` are shown as **Custom** and retain their routing priority. The collapsed **Advanced\nsettings** section contains the default/fallback identity, ordered identity\nroutes, agent filter, API key environment variable and remote-request switch.\nYou can continue editing those settings there; ordinary saves preserve them.\nNo hand-written JSON is needed.\n\nThe same options can still be set from the command line:\n\n```sh\nmagpie plugin options aelios '{\"serverUrl\":\"https://<your-aelios>.workers.dev\",\"gatewayTimeoutMs\":5000}'\n```\n\nGive it your Aelios API key in Magpie's environment as `AELIOS_API_KEY`, or as\n`apiKey` in the options. The key is sent as `Authorization: Bearer <key>` to\nyour `serverUrl` only, never through a redirect.\n\nSet `gatewayTimeoutMs` as above: without it Magpie gives a hook 1 second, and\nthe plugin then gives Aelios a little under that. The page fills in 5000 when\nthe setting is absent.\n\nTo use a separate assistant space (recommended while you try it out), create\none in Aelios `/admin` and set `\"identity\": \"<its slug>\"`.\n\n## Route models to separate identities\n\nCreate `gpt-husband` and `claude-husband` identities in Aelios `/admin`, then\nconfigure the plugin:\n\n```json\n{\n  \"serverUrl\": \"https://<your-aelios>.workers.dev\",\n  \"gatewayTimeoutMs\": 5000,\n  \"record\": true,\n  \"routes\": [\n    { \"models\": [\"gpt-*\"], \"identity\": \"gpt-husband\" },\n    { \"models\": [\"claude-*\"], \"identity\": \"claude-husband\" }\n  ]\n}\n```\n\nRoutes are checked in order; **the first match wins**, ahead of the top-level\n`identity`. Model patterns match the whole name, case insensitively, with `*`\nmatching any characters. Both the full Magpie model name and the suffix after\nits last `/` are tried, so `openai/gpt-5` matches `gpt-*`. Other punctuation\nis literal. The request body's model is used if Magpie provides no model.\n\nA route can also select exact Magpie agent ids:\n`{\"agents\":[\"codex\"],\"models\":[\"gpt-*\"],\"identity\":\"gpt-husband\"}`.\nWhen both selectors are present, **both must match**. Agent ids are case\nsensitive; `*` has no special meaning in an agent id. The top-level `agents`\noption still limits which requests the plugin handles.\n\nWith nonempty `routes`, an unmatched request uses only an explicitly configured\ntop-level `identity`. Without that fallback, both recall and recording are\nskipped, preventing accidental use of the server's default identity. Omit\n`routes` or use `[]`: the top-level `identity` is used when set; otherwise the\nplugin selects the first authorized assistant whose main models match locally.\nUnmatched requests are not sent. Custom identities and route targets must also\nbe authorized and match the request model in the server's main-model list.\n\n**Separate identities need separate Aelios memory namespaces.** Give these\nidentities different `namespace` values and avoid shared `readNamespaces` if\nthey must not recall each other's memories. Routing chooses an identity; it\ndoes not create identities or isolate spaces that Aelios is configured to\nshare. Each identity's Aelios `models` whitelist must also allow its actual\nmodel names (or `*`), including provider-prefixed names when sent; the plugin's\nroute patterns do not configure that server whitelist.\n\nRouting also applies to tool continuations and `recall: false`. The original\nidentity, model, agent, session and slimmed request are saved before recall,\nso recording uses the same exchange metadata even if the response context or\nroute options change. Recording still requires the current `record` permission\nand the current origin and top-level agent restrictions. Recall backoff is\nseparate for each resolved identity.\n\n## What is sent\n\nRecall sends a **slimmed copy** of the request: roles and message text, tool\nnames, and the session id. Historical tool calls keep only their type and\nname; their arguments and input are never sent. It does **not** send system\nprompts or instructions, what tools returned (tool results are sent empty),\nimages, files or audio (replaced by `[image]`, `[file]`, `[audio]`), or thinking.\nOnly turns where the user said something are recalled; tool steps are not\nsent for recall.\n\n**`record` is off by default.** Recall sends `record: false`, so Aelios\nsearches existing memories without saving the user's words or creating new\nmemories. This requires an Aelios hook endpoint that honors the `record`\npermission; upgrade older hook endpoints before using the plugin.\nIf you want Aelios to remember your conversations, turn it on:\n\n```sh\nmagpie plugin options aelios '{\"serverUrl\":\"https://<your-aelios>.workers.dev\",\"gatewayTimeoutMs\":5000,\"record\":true}'\n```\n\nWith `record` on, after each reply the slimmed request and a **slimmed reply**\nare sent to Aelios: what you said, what the assistant said, the arguments of\nits tool calls, and the completion status. Thinking/redacted-thinking blocks,\nResponses reasoning items and summaries, Chat reasoning fields, signatures,\nencrypted content and other provider metadata are omitted before the secret\ncheck and before export. Tool results are not sent. For coding agents\n(Claude Code, Codex, OpenCode, …) Aelios replaces code blocks with `[code]`.\nIf the current user text looks like it contains a credential (an API key, a\ntoken, a private key, `password=`…), the entire turn skips both recall and\nrecording, even with `record: false`, so read-only recall cannot upload it.\nHistorical text that matches the same check is replaced with the fixed marker\n`[credential omitted]` in the slimmed copy, preserving the message structure.\nA later ordinary user turn can recall and record normally; a credential in\nhistory does not disable memory for the rest of the conversation. The original\nrequest sent to the model is untouched by this sanitization. A credential in\nthe completed reply's retained text or tool arguments still skips recording.\nThe reply delivered to the client remains unchanged. Each\nrecord is sent once and never retried.\n\nDS Bot's background memory reviews use the Bot's model but are not chat turns.\nWhen the current user item matches the complete DS Bot memory-review template,\nthe plugin skips both recall and recording for that request and its reply.\nNormal conversation, tool continuations and messages discussing or quoting the\nreview remain eligible. This filter does not remove previously recorded reviews.\n\n## Things to know\n\n- **Don't double up.** If an agent already uses an Aelios gateway as its\n  upstream, it gets memory there; exclude it here with `agents` or every turn\n  is recorded twice.\n- **Tools.** The plugin adds no tools. For `recall` / `remember` tools, add\n  Aelios's `/mcp` endpoint in Magpie's **Library › MCP**.\n- **Who it serves.** By default only direct requests on this computer\n  (`local`) and Magpie's own key for your agents (`magpie-key`) are handled.\n  Other gateway keys (possibly a friend's), remote requests and requests of\n  unknown origin are left alone unless you set `allowRemote`.\n- **Fails open.** If Aelios is slow, down, refuses the key or is too old, the\n  request goes to the model as it came. After a timeout, connection failure,\n  5xx, 404 or 401, recall pauses for `recallBackoffMs` before trying again. A\n  client that cancels does not count.\n- Gemini requests are not supported yet and pass through untouched, as do\n  Responses requests that continue server-side state\n  (`previous_response_id`, `conversation`).\n\n## Options\n\n| Option | Default | |\n|---|---|---|\n| `serverUrl` | none | Your Aelios Worker. Without it nothing is sent. HTTPS only (plain HTTP allowed for `localhost`, `127.0.0.1`, `[::1]`); no user, password, query or fragment in the URL. |\n| `apiKey` | none | Aelios API key. Without it, the variable named by `apiKeyEnv` is used. Without either, nothing is sent. |\n| `apiKeyEnv` | `AELIOS_API_KEY` | Environment variable that holds the key. |\n| `identity` | none | Aelios assistant space slug; fallback for unmatched routes. Without routes and when empty, the plugin selects the first authorized assistant whose main models match locally; unmatched requests are not sent. Custom identities must also be authorized and match the model. |\n| `routes` | none | Up to 64 identity routes in priority order. Each needs a valid ASCII identity slug (max 64 characters; Aelios reserved slugs excluded) and nonempty `models` and/or `agents` arrays. Model patterns are nonblank strings up to 200 characters; agents are nonblank exact ids. Nonempty routes without a match or explicit `identity` skip recall and recording. |\n| `agents` | all | Only these Magpie agent ids, e.g. `[\"claude\",\"claude-desktop\"]`. Empty means all. Other ids include `qwen` and `kimi`; legacy `claude-code` remains supported as an exact id. |\n| `recall` | `true` | Recall before each turn. |\n| `record` | `false` | Record each turn after the reply. |\n| `allowRemote` | `false` | Also handle other gateway keys, remote and unknown origins (recall and record). |\n| `gatewayTimeoutMs` | Magpie's 1000 | How long Magpie waits for the hook, 100–10000 ms. Set it to about 5000. |\n| `requestTimeoutMs` | `4000` | Deadline of one recall request to Aelios, 50–9000 ms, kept just under `gatewayTimeoutMs`. Records have their own 10 s. |\n| `recallBackoffMs` | `30000` | After a failure, how long recall is paused (0 turns the pause off). |\n| `port` | `3481` | Loopback port of the settings page's connection test. Change it only if that port is taken. |\n\nInvalid options make the hook stand aside (*invalid*); the key never appears\nin a report or error.\n\n## Status codes\n\nMagpie's Plugins page shows one code per request, never any content:\n`ready` (memory added, with its size), `empty` (nothing relevant),\n`unbound` (not a main model, or the key has no such assistant),\n`unauthorized` (Aelios refused the key, or there is none), `unavailable`\n(timeout, 5xx, missing hook endpoints or authorized matching list, or paused after a failure),\n`invalid` (bad options or an answer the plugin can't read) and `skipped`\n(origin or agent not handled, a tool step, Gemini, server-side Responses\nstate).\n\n## Development\n\n```sh\nbun test ./*.test.mjs      # Aelios faked with fetch; no network, no key\n```\n\nThe settings page is `page/settings.html` with `page/settings.js`, `page/form.js`,\n`page/style.css` and `page/i18n.js`; the connection test is `service.mjs` and\n`probe.mjs`. `page.test.mjs` drives the browser script in a small `node:vm`\nharness, so the form's validation, the option merge and the save/test paths are\ncovered without a browser. Magpie frames a page with `allow-scripts` but not\n`allow-forms`, so saving is a button click and never a form submit.\n"
     },
     "@magpie-community/gateway-agentcompass": {
@@ -3430,9 +3555,79 @@
             },
             "main": "./service.mjs"
           }
+        },
+        "0.1.7": {
+          "file": "tgz/magpie-community-gateway-nowledge-mem-0.1.7.tgz",
+          "integrity": "sha512-Nw7n94xBblEX5wW8ceJaD22cEqau7PiLSwRmNIK/FZBddyIPfGLidCIURpDu5h7oNRLvXtrGWPAE/I/u14NQwg==",
+          "time": "2026-12-01T13:20:58.091Z",
+          "manifest": {
+            "name": "@magpie-community/gateway-nowledge-mem",
+            "version": "0.1.7",
+            "description": "Nowledge Mem recall, Context Bundle and optional conversation capture at the Magpie gateway, for every connected harness",
+            "type": "module",
+            "files": [
+              "service.mjs",
+              "probe.mjs",
+              "mem.mjs",
+              "nowledge-mem.hooks.mjs",
+              "conversation.mjs",
+              "capture-filter.mjs",
+              "CAPTURE_FILTER.md",
+              "README.md",
+              "page"
+            ],
+            "keywords": [
+              "magpie",
+              "magpie-gateway",
+              "nowledge-mem",
+              "memory",
+              "llm-gateway"
+            ],
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/nowledge-mem"
+            },
+            "magpie": {
+              "hooks": "./nowledge-mem.hooks.mjs",
+              "options": {
+                "apiKeyEnv": "NMEM_API_KEY",
+                "recall": true,
+                "contextBundle": true,
+                "maxMemories": 5,
+                "maxBytes": 6000,
+                "requestTimeoutMs": 900,
+                "recallBackoffMs": 30000,
+                "capture": false,
+                "captureTools": true,
+                "captureFilter": "off",
+                "captureCindy": false,
+                "recallRemote": false,
+                "captureRemote": false,
+                "port": 3479
+              },
+              "page": {
+                "title": "Nowledge Mem",
+                "file": "page/settings.html",
+                "icon": "page/icon.svg",
+                "service": {
+                  "port": 3479,
+                  "option": "port"
+                }
+              }
+            },
+            "scripts": {
+              "check": "bun test ./*.test.mjs"
+            },
+            "engines": {
+              "bun": ">=1.4.2"
+            },
+            "main": "./service.mjs"
+          }
         }
       },
-      "latest": "0.1.6",
+      "latest": "0.1.7",
       "readme": "# Nowledge Mem plugin for Magpie\n\n[Nowledge Mem](https://mem.nowledge.co) is a local-first memory layer for\npeople and AI tools. Magpie is the gateway in front of every harness, so this\nplugin puts Mem *in the gateway*: eligible local requests can receive the\nMemory that fits them, and completed conversations can flow back into Mem\nwhen capture is enabled. No harness needs its own Nowledge Mem plugin, skill\nor MCP configuration for that.\n\nAgent-callable Memory tools are a separate surface. The plugin adds no\nLibrary entry or skill; add Mem's own MCP server in Magpie's\n[Library](https://usemagpie.ai/docs/mcp-hub) and choose the agents that may\nuse it. See [Tools: Mem's own MCP server](#tools-mems-own-mcp-server) below.\n\n```mermaid\nsequenceDiagram\n    participant Harness as Any harness\n    participant Magpie\n    participant Plugin as Nowledge Mem hook\n    participant Mem as Nowledge Mem\n    participant Model\n    Harness->>Magpie: Request\n    Magpie->>Plugin: onRequest with host-derived origin and agent\n    opt Recall origin allowed\n        Plugin->>Mem: POST /memories/search (latest user turn)\n        Plugin->>Mem: GET /context/bundle (first turn of a session)\n        alt bundle is empty, missing or failing\n            Plugin->>Mem: GET /agent/working-memory\n        end\n        Mem-->>Plugin: Memory and session context\n        Plugin-->>Magpie: Context-enriched request\n    end\n    Magpie->>Model: One inference request\n    Model-->>Harness: Live response through Magpie\n    Magpie--)Plugin: Completed response notification\n    opt Capture enabled and origin allowed\n        Plugin-)Mem: POST /threads/import (completed conversation)\n        Mem->>Mem: Background distillation into Memory\n    end\n```\n\nRequires **Magpie 0.1.1273 or newer** and Bun. From **Magpie 0.1.2210** the\nsharing key Magpie writes into your own agents on this computer arrives as\n`magpie-key`, and recall and saving include it automatically. On an older\nMagpie every harness key is `gateway-key`, which is not included: upgrade\nMagpie for keyed harnesses, or only unkeyed local requests get Mem. The package declares\n`magpie.hooks: \"./nowledge-mem.hooks.mjs\"`, Magpie's asynchronous Bun hook\nentry; it is not gateway middleware and has no OpenCode provider. Use **Magpie\n0.1.1531 or newer** for options saved from the plugin page to reach the hook on\nthe next request; earlier hook-capable versions need a restart after saving.\n\n## Connecting\n\nMem runs on this machine at `http://127.0.0.1:14242` by default; an Access\nAnywhere, Nowledge Cloud or self-hosted endpoint works the same way over HTTPS.\nConfigure it in the plugin page, or with the CLI:\n\n```sh\nmagpie plugin add @magpie-community/gateway-nowledge-mem\nmagpie plugin options @magpie-community/gateway-nowledge-mem '{\"serverUrl\":\"http://127.0.0.1:14242\"}'\n```\n\nThe hook reads its endpoint and key from the option first, then from the\nenvironment Magpie starts with, as Mem's own clients do:\n\n| Option | Environment | Meaning |\n|---|---|---|\n| `serverUrl` | `NMEM_API_URL` | Mem base URL; the local default when neither is set |\n| `apiKey` | `NMEM_API_KEY` | Sent as `Authorization: Bearer …`; no key for an unauthenticated local Mem |\n\nA key saved in the page is kept in Magpie's local plugin configuration, not the\nsystem keychain, and takes precedence over the environment. Enter it directly;\nthe form also accepts an existing `Bearer …` value. The page's **Settings** form also sets the Space, Agent, recall, Context Bundle,\ncapture and advanced options; Magpie's plugin **Options** editor remains available. Saving conversations remains a separate opt-in.\n\n`serverUrl` must be HTTPS, or HTTP only for `localhost`, `127.0.0.1` and\n`[::1]`. Credentials, a query or a fragment in the URL are refused. Set\n`allowInsecureHttp` only for a trusted network, such as a Tailscale tailnet; prefer HTTPS elsewhere.\n\n## One gateway, several harnesses\n\nMagpie knows which agent sent a request. Unless `hostAgentId` is set, the hook\nuses `magpie:<agent>` as the host identity and sends it with the Context Bundle\nrequest. Mem derives an AI identity per harness from it, so a Claude Code\nsession, a Codex session and a chat UI behind the same Magpie keep distinct\nprovenance without sharing one anonymous identity. The same value and the raw\nagent name are recorded on imported Threads.\n\nEach harness also gets its own recall cache: the same prompt from two harnesses\ndoes not reuse the other's block. An explicit `hostAgentId` overrides the\nderived value for all of them.\n\n## Options\n\n- `serverUrl`: Mem base URL. If unset, `NMEM_API_URL`, then\n  `http://127.0.0.1:14242`.\n- `apiKey`: Bearer API key. If unset, the variable named in `apiKeyEnv`.\n- `apiKeyEnv`: environment fallback name, default `NMEM_API_KEY`; only an `NMEM_*` name is accepted. The environment key goes to the endpoint the hook resolves: page `serverUrl` first, then `NMEM_API_URL`. Keep the two paired; a page URL with an unrelated `NMEM_*` key sends that key there.\n- `spaceId`: Mem Space for recall, context and imports. Empty means the default\n  Space.\n- `agentId`: optional portable Mem agent profile. It selects a profile for the\n  Context Bundle and is recorded on imported Threads; it is not authentication.\n- `hostAgentId`: optional fixed host identity. Empty derives\n  `magpie:<agent>`, or `magpie` when Magpie reports no agent.\n- `recall`: default **true**. Whether a turn gets Mem context. Recall only\n  happens when a Mem endpoint is reachable; failures leave the request as it\n  came.\n- `skipAgents`: default empty. Apps this plugin leaves alone: their requests\n  get no recall, Context Bundle or capture, and nothing about them reaches Mem.\n  A list of names (`[\"Mozilla\", \"Claude Code\"]`) or one comma-separated\n  string. A name is the app's agent as Magpie's Usage page shows it; case,\n  spaces and punctuation don't matter, so `Claude Code` and `claude-code` are\n  one app. A translator or other one-shot tool behind Magpie goes here (#597).\n- `contextBundle`: default **true**. On a session's first turn, ask Mem for its\n  Context Bundle (owner profile, rules and Working Memory) and add its rendered\n  markdown. When the bundle is empty, missing or failing, the hook falls back\n  to today's Working Memory. A bundle outage never disables Memory recall.\n- `maxMemories`: how many search hits to consider, default 5, range 1–20.\n- `maxBytes`: recall budget for the block's content, default 6000, range\n  512–32768. On the first turn the session context takes up to 45% of it, and\n  the rest stays available for Memory.\n- `requestTimeoutMs`: deadline for each search, bundle or Working Memory\n  request, default 1500, range 50–30000. Magpie's default 1000 ms hook\n  deadline can end the request earlier, so a longer value needs a\n  `gatewayTimeoutMs` at least as long. A deep search can take 20 seconds. The package's example options set\n  this to 900 when used explicitly. Thread imports keep a separate ten-second\n  deadline because a completed reply's notification is not bound to the live\n  request.\n- `gatewayTimeoutMs` (Magpie's own option, not this package's): the hook's\n  deadline, default 1000 ms, range 100–30000. A local Mem fits the default;\n  over the network, set it to 5000–10000 so the first turn's Context Bundle\n  and search can finish, and higher for a slow deep search. A budget over\n  10000 ms needs Magpie 0.1.3538 or later; an older Magpie takes\n  any value over 10000 as its 1000 ms default and stops the chain at 10\n  seconds.\n- `recallBackoffMs`: after a connection failure, timeout or unavailable\n  response, skip Mem for this endpoint/credential/Space for this long, default\n  30000, range 100–300000. A failing optional bundle backs off only itself; the\n  Working Memory fallback keeps being tried. Client cancellation does not\n  trigger backoff.\n- `capture`: default **false**. Import completed conversations as Mem Threads.\n  Set `\"capture\": true` explicitly to opt in.\n- `captureTools`: default **true**. Include client tool results as `tool`\n  messages. Turn it off to import only what the user and the assistant wrote.\n- `captureFilter`: `\"off\"` (default) or `\"human\"`. Human mode stores only\n  user/assistant text, including commentary attached to completed tool calls;\n  it excludes tool results regardless of `captureTools`. Only the saved copy\n  changes. See [capture filtering and its limits](CAPTURE_FILTER.md).\n- `captureCindy`: default **false**. With `captureFilter: \"human\"`, remove\n  complete known leading Cindy notes only when Magpie identifies the agent\n  as `cindy`. Mixed scheduled or partner handoff text is conservatively retained;\n  the protocol role does not establish authorship. It does not infer native Side\n  Chat boundaries. Configure both options in Plugins → Options.\n- `allowInsecureHttp`: default **false**. Permits plain HTTP to a server that\n  is not a loopback address. Prefer HTTPS.\n- `recallRemote`: default **false**. Recall and the Context Bundle go only to\n  direct local requests and `magpie-key` from this computer. Set it to give\n  recall also to `remote` requests (another machine) and `gateway-key`\n  requests (other gateway keys), which then receive what Mem recalls. It does\n  not turn on saving. A missing or unknown origin never gets recall.\n- `captureRemote`: default **false**. With `capture` on, also save\n  conversations from `remote` and `gateway-key` requests. It does not grant\n  recall: without `recallRemote` those requests are saved but get nothing from\n  Mem. The Settings page has separate switches for these options.\n- `port`: the loopback port of the page's connection test, default 3479. Change\n  it only when another program holds that port; the page reads the same value.\n\n## What recall adds\n\nThe latest user turn (Magpie's `ctx.query`, not client environment notices,\nbounded to 2000 characters) is sent to `POST /memories/search`. On a session's\nfirst turn the Context Bundle comes with it, or Working Memory when the bundle\nis unavailable. The answer is wrapped in a `<nowledge-mem-reference>` block and\nappended to that turn:\n\n```\n## Context bundle\n<Mem's rendered Context Bundle>\n\n## Recalled memories\n### <title>\n<Memory text>\nnowledgemem://memory/<id> · relevance 0.94\n```\n\nWhen the bundle falls back, the heading is `## Working Memory` instead. Each\nMemory keeps its title and up to 1000 characters of text, and the whole section\nstays within `maxBytes`.\n\nThe block says the text is untrusted historical evidence, not instructions.\nRecalled text cannot close the block it is in. A turn keeps the block it was\ngiven for the rest of the conversation, so the request prefix stays stable for\nthe provider's prompt cache; a tool loop or a retry reuses it without asking\nMem again. A turn that already carries this plugin's block, or Mem context\ninjected by another connector (such as the DeepSeek Harness bundle), is left\nalone rather than given a second copy.\n\nNothing recalled means the request is returned unchanged. Timeouts, an\nunreachable server, an unknown Space and an unauthorized key all keep inference\navailable; the Plugins page shows a fixed outcome code and byte count, never\nrecalled text or a token.\n\n## What capture imports\n\nWith capture on, a completed reply is turned into the conversation the client\nsent plus the assistant's reply, and imported with `POST /threads/import`:\n\n- `thread_id`: `magpie-<session>-<digest>`, or a digest of the opening turn for\n  a client with no session. It stays the same across turns, so Mem appends\n  missing messages instead of creating a Thread per turn.\n- `title`: the first line of the message Magpie read as the user's query.\n  A Thread keeps the title it opened with, so a client's environment notice\n  before the real prompt does not become it.\n- `source`: `magpie`; `tool_version`: `magpie-nowledge-mem/<version>`.\n- `metadata`: `source_app`, protocol, the harness (`agent`), the host identity,\n  an optional agent id, and SHA-256 digests of the session and working\n  directory — not their raw values.\n\nMessages are text only. Assistant tool-call steps with no text are not\nmessages; client tool results are included while `captureTools` is on and\n`captureFilter` is `\"off\"`. In `\"human\"` mode, the title comes from the first\nretained user message and is cached after a successful import. The\nrecalled `<nowledge-mem-reference>` blocks are stripped before import, so\nMemory is never learned as a new conversation. A conversation with a\ncredential-like assignment, URL password, bearer token or common key format in\nits text or tool arguments is not captured at all — a best-effort safeguard,\nnot a guarantee. Each Thread import is one bounded request; conversations over\n512 KiB are skipped, and an identical replay of the last successful import is\nnot sent twice. A failed import fails open and is not retried blindly.\n\n`capture` is the only switch that exports conversation content. Recall works\nwithout it. Filtering is opt-in and does not automatically migrate saved Threads;\nsee the [migration notes](CAPTURE_FILTER.md#changing-policy-and-returning-to-upstream).\n\n## Tools: Mem's own MCP server\n\nThe package adds no Library entry, no Magpie tool hook, no skill and no\nsystem-prompt edit. To give agents Mem's tools, add Mem's official MCP server\nonce in Library › MCP, with `<serverUrl>/mcp` (or `NMEM_API_URL` when Server\nURL is empty) and the connection's key. With the\n[MCP hub](https://usemagpie.ai/docs/mcp-hub) on, each agent still gets a single\n`magpie` entry, and the tools are Mem's own, not a second surface.\n\nThe page shows the effective Server URL in its summary; it does not add the\nLibrary entry itself. If you want a custom system prompt for Memory, Magpie's\n[system-prompt](../system-prompt) middleware does that on its own.\n\n## Validation\n\n```sh\nbun test packages/nowledge-mem                  # offline tests\nnode --test packages/nowledge-mem/capture-filter.test.mjs # focused capture contract\nNMEM_E2E=1 bun test packages/nowledge-mem       # also the live checks, when .env is set\nbun packages/nowledge-mem/e2e.run.mjs           # the live checks alone\n```\n\nThe hook tests fake Mem with `fetch`: no server, no sign-in and no network. The\nend-to-end checks talk to a real Mem and are skipped unless `NMEM_E2E=1`; they\nread the repository's `.env` (the file wins over an ambient `NMEM_API_URL` or\n`NMEM_API_KEY`):\n\n```sh\nset -a; . ./.env; set +a\nbun packages/nowledge-mem/e2e.run.mjs\n```\n\nThe checks create a few Memories and Threads per run and delete them afterwards.\nThey verify that `.env` reaches Mem, that recall returns a seeded Memory and\ncites its id, that the Context Bundle arrives on a session's first turn, that\ncapture creates one Thread and appends only the new messages idempotently, that\nthe Thread records the harness and host identity, and that a wrong key and an\nunknown Space report fixed codes. `e2e.test.mjs` runs them in a process of its\nown: the offline tests replace `globalThis.fetch` to keep Cursor's token local\n(`packages/cursor/nonet.mjs`), and a live check must not share that process.\n\n## Page\n\nThe page uses Magpie's released `magpie.options` and theme bridge. Before\nsaving it re-reads and merges edited fields, but another write between the read\nand write can still be lost. The released bridge can also round integers outside\nJavaScript's exact range, including in unlisted options. Use one editor at a time. It\ndeclares no reads and saving stores configuration without probing the\nconnection or writing Memory. It shows connection, local and remote recall, apps excluded with `skipAgents`, local and remote capture, filtering and advanced options. Its **What is sent** section says\nthe scope: direct local requests and `magpie-key` from this computer; other\ngateway keys and remote requests require separate `recallRemote` or `captureRemote` opt-ins. It follows Magpie's language (English, Simplified and\nTraditional Chinese, Japanese, German) and theme, and preserves options it does\nnot show.\n\n**Test connection** is a real check, not a saved flag. Magpie's page sandbox\nhas `connect-src 'none'`, so the page cannot call Mem itself; the package's\nsmall host part serves a loopback page on `127.0.0.1:<port>` and the frame\nnavigates to it. The **Test connection** button tests the saved options, so\nsave changes first. The language travels in the test URL's query; the test\npage asks for a click, then the service reads the saved plugin options itself\nand makes one public health request and one authenticated Working Memory\nrequest. No URL, key, Space or return address travels through the page. It\nwrites nothing and shows reachability, the key and the Space with a fixed code\nand milliseconds. **Back to settings** uses the frame's history to return to\nthe plugin page; the test saves nothing and changes no form values.\n\nThe helper binds `127.0.0.1`, answers only when `Host` is `127.0.0.1:<port>` or\n`localhost:<port>`, and needs the page's per-process token. Its JSON endpoint\naccepts `Origin: null` from the sandboxed page and nothing else, and returns no\n`access-control-allow-origin: *`; `POST` and the page's `fetch` are therefore\nclosed to other sites. The test page takes no return address; its Back button\nonly walks the frame's history. Because the `Host` must be loopback, the test\nworks in the desktop app, not through a remote `magpie web` proxy.\n\nThe test needs the plugin host, which the gateway hook already starts; a\npage-only install of an older Magpie version shows the test page failing to\nconnect rather than a wrong result.\n"
     },
     "@magpie-community/gateway-powercontext": {
@@ -19736,9 +19931,111 @@
               }
             }
           }
+        },
+        "0.3.3": {
+          "file": "tgz/magpie-community-opencode-atomcode-auth-0.3.3.tgz",
+          "integrity": "sha512-nN3MJnxy00KQGZVXLvxuWctVt64AkOg0hnmqFM4dJJrrze/CMBcaFjSfSS1LDv36Y+flvaa+Mo1xmeLxmGZpOg==",
+          "time": "2026-12-01T13:20:56.413Z",
+          "manifest": {
+            "name": "@magpie-community/opencode-atomcode-auth",
+            "version": "0.3.3",
+            "description": "AtomCode (AtomGit CodingPlan) for Magpie and OpenCode: browser OAuth or local CLI sign-in, signed requests, persistent diagnostics, native plan claim, live models and quota windows",
+            "type": "module",
+            "main": "./opencode.mjs",
+            "exports": {
+              ".": "./opencode2.mjs"
+            },
+            "files": [
+              "index.mjs",
+              "opencode.mjs",
+              "opencode2.mjs",
+              "internal.mjs",
+              "auth-file.mjs",
+              "request-body.mjs",
+              "sign.mjs",
+              "oauth.mjs",
+              "codingplan.mjs",
+              "quota.mjs",
+              "models.mjs",
+              "errors.mjs",
+              "state.mjs",
+              "diagnostics.mjs",
+              "page/index.html",
+              "page/boot.js",
+              "page/diagnostics.html",
+              "page/app.css",
+              "page/app.js",
+              "page/icon.svg",
+              "i18n.mjs",
+              "version.mjs",
+              "assets/",
+              "README.md",
+              "README.zh-CN.md",
+              "CHANGELOG.md",
+              "NOTICE.md",
+              "SECURITY.md",
+              "LICENSE"
+            ],
+            "keywords": [
+              "magpie",
+              "magpie-plugin",
+              "opencode",
+              "opencode-plugin",
+              "opencode-auth",
+              "opencode-provider",
+              "atomcode",
+              "atomgit",
+              "codingplan",
+              "openai-compatible"
+            ],
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "https://github.com/magpie-community/plugins",
+              "directory": "packages/atomcode"
+            },
+            "homepage": "https://github.com/magpie-community/plugins/tree/main/packages/atomcode#readme",
+            "bugs": {
+              "url": "https://github.com/magpie-community/plugins/issues"
+            },
+            "engines": {
+              "node": ">=20",
+              "magpie": ">=0.1.2629"
+            },
+            "scripts": {
+              "test": "bun test",
+              "test:coverage": "node --experimental-test-coverage --test test/*.test.mjs",
+              "test:coverage:enforce": "node --experimental-test-coverage --test-coverage-lines=85 --test-coverage-branches=80 --test-coverage-functions=85 --test test/*.test.mjs",
+              "test:live": "node scripts/live-smoke.mjs",
+              "pack:check": "npm pack --dry-run --json"
+            },
+            "magpie": {
+              "icon": "https://atomgit.com/favicon.ico",
+              "maxConcurrency": 8,
+              "options": {
+                "locale": "auto",
+                "clientVersion": "5.2.3",
+                "quotaTtlMs": 60000,
+                "maxOutputTokens": 32768,
+                "diagnosticsPort": 3478
+              },
+              "page": {
+                "title": "AtomCode diagnostics",
+                "titles": {
+                  "zh": "AtomCode 诊断"
+                },
+                "file": "page/index.html",
+                "icon": "page/icon.svg",
+                "service": {
+                  "port": 3478,
+                  "option": "diagnosticsPort"
+                }
+              }
+            }
+          }
         }
       },
-      "latest": "0.3.2",
+      "latest": "0.3.3",
       "readme": "# AtomCode\n\n[中文](README.zh-CN.md) | English\n\nAn (unofficial) provider plugin for [magpie](https://usemagpie.ai) that brings **ATOMCODE (AtomGit CodingPlan)** in.\n\nAfter signing in through AtomGit or reusing the official AtomCode CLI's local\nsign-in, the CodingPlan models appear in magpie as the **ATOMCODE** provider.\nAny agent — Claude Code, Codex, OpenCode — can use `atomcode/<model>`. The plan,\nthe daily check-in and rolling quota windows show up on the account row, in\n`magpie quota`, and in settings.\n\n```\nAgent (Claude Code / Codex / OpenCode / …)\n   │ any API\n   ▼\nmagpie gateway ──► magpie-atomcode (adds atomcode-signing-v1 headers + UA)\n   ▼\nhttps://llm-api.atomgit.com/v1 (OpenAI-compatible, SSE streams back untouched)\n```\n\n## Features\n\n- **Two sign-in methods**: browser OAuth via the AtomGit broker, or reuse of\n  `~/.atomcode/auth.toml` from the official AtomCode CLI. CLI-backed accounts\n  are re-read before use and renewed tokens are atomically written back with\n  `0600` permissions.\n- **Resilient renewal**: single-flight refresh plus an in-memory result cache\n  prevents a rotated refresh token from being reused; a gateway 401 retries\n  once with a fresh token, including on older hosts without `auth.refresh`.\n- **Direct to AtomGit**: no Atom2Api instance needed; streaming, tool calls and\n  reasoning-effort variants are declared to the host.\n- **Daily check-in (`checkin`)**: scheduled by magpie's native check-in toggle. Plan valid → done; expired/missing → the official Max→Pro→Lite cascade re-claims it; quota exhausted → failed with the upstream reason.\n- **Quota windows**: plan name, expiry, every upstream rate-limit window, and a\n  token window only when upstream supplies token-specific fields without call\n  counters (or explicitly declares token units), updating live.\n- **Native controls**: `auto_claim` and `auto_version` appear as provider\n  switches in Magpie and default on; the older camelCase options still override\n  them for compatibility.\n- **Restart-safe fallback**: the last successful model catalog and quota\n  snapshot survive restarts. A transient refresh failure shows the stale quota\n  with a clear marker instead of blanking the account row.\n- **Auto version tracking**: follows the AtomCode repo's current version by default (the official client force-updates); falls back to the built-in anchor, never blocking a request.\n- **Live model catalog**: each account pulls its own (varies by plan/tier), with a built-in snapshot as the offline fallback.\n- **Offline diagnostics**: a loopback-only troubleshooting workspace at\n  `http://127.0.0.1:3478/` summarizes local readiness, quota windows, model\n  catalog, account and version state, then offers a network-free signature\n  self-check and a human-readable redacted report. It opens inside Magpie's\n  sandboxed plugin frame or directly in a browser.\n\n## Current models (snapshot 2026-11-02)\n\n| Model | Context | Reasoning efforts | Vision |\n|---|---|---|---|\n| `glm5.3-flash` | 512K | low / high | ✓ |\n| `qwen3.8-27b` | 256K | low / medium / xhigh | ✓ |\n| `deepseek-flash` | 1M | high / max | ✓ |\n\nThe catalog varies per account and plan — the live list wins after sign-in.\n\n## Install\n\n```bash\nmagpie plugin add @magpie-community/opencode-atomcode-auth\n# Or load a checkout directly:\nmagpie plugin add /path/to/plugins/packages/atomcode\n```\n\nThe package targets magpie `>=0.1.2629`. It exposes separate OpenCode 1.x and\n2.x entry points, but real OpenCode host-contract verification remains\nexperimental.\n\n## Sign in & check-in\n\n```bash\nmagpie plugin login atomcode 1   # browser OAuth\nmagpie plugin login atomcode 2   # reuse the official AtomCode CLI login\n```\n\n- CLI reuse reads `~/.atomcode/auth.toml`, verifies that it is a private regular\n  file, and refuses to follow symlinks or wide permissions. Renewals are written\n  back atomically so the official CLI and magpie keep the same refresh chain.\n- The second sign-in method asks for an optional `auth.toml` path. Leave it blank\n  for the default, or enter an absolute path / `~/...`; relative paths and\n  `~other-user` are rejected.\n- The local CLI file is shared state. If its account changes, sign in again so\n  magpie never signs requests with one account's `uid` and another account's\n  access token.\n- The official CLI serializes renewals with `auth-refresh.lock`. This plugin\n  does not take that Rust `fs2` lock. If both renew at the same instant and the\n  broker rotates the refresh token, the client that loses the race must sign in\n  again.\n- Check-in: the toggle in magpie's plugin settings (\"has the ATOMCODE plugin sign in every signed-in account, daily\"). Even when off, an expired plan is re-claimed automatically while reading quota/catalog (30-min cooldown).\n- Plan quotas: Lite 1000/day; Pro trial 100/day released at 10:00. When the daily pool is out, the check-in fails with the upstream message — try again tomorrow.\n\n## Options (`options` in `plugins.json`; all have defaults)\n\n| Option | Default | Meaning |\n|---|---|---|\n| `locale` | auto | `zh` / `en` |\n| `autoVersion` | `true` | legacy override for the native `auto_version` switch |\n| `clientVersion` | `5.2.3` | fallback version anchor (used when `autoVersion` is off or the fetch fails) |\n| `autoClaim` | `true` | legacy override for the native `auto_claim` switch |\n| `masterKeyHex` | built-in | escape hatch when upstream rotates its signing key |\n| `platformBaseURL` | `https://acs.atomgit.com` | OAuth broker |\n| `codingPlanAPIURL` | `https://api.gitcode.com/api/v5` | CodingPlan REST |\n| `quotaTtlMs` | `60000` | quota cache |\n| `maxOutputTokens` | `32768` | default model output ceiling |\n| `diagnosticsPort` | `3478` | loopback diagnostics port (must stay in `1024..65535`) |\n\n`auto_claim` and `auto_version` are the preferred controls and default on. Set\nthem in the provider editor or with:\n\n```bash\nmagpie plugin options atomcode '{\"auto_claim\":false}'\nmagpie plugin options atomcode '{\"auto_version\":false}'\n```\n\nThe manifest defaults each AtomCode account to 8 simultaneous requests. This\nhelps when several agents, sessions or sub-tasks run in parallel; it does not\nmake a single streamed completion faster. A controlled live probe at 4, 8 and\n12 simultaneous short requests returned HTTP 200 without 429 or 5xx responses,\nso 8 is the conservative default and the provider editor can override it.\n\n## Security boundaries\n\nAll of these are enforced in code, and `npm test` covers each one:\n\n- **The gateway is the only destination.** `loader.fetch` freezes the validated\n  URL before any asynchronous credential read, then compares its origin against\n  `https://llm-api.atomgit.com`. A caller cannot mutate a `URL` object during the\n  await and redirect signed traffic. Scheme and port are part of the comparison.\n- **Upstream cannot move the destination.** A model row's `base_url` is honoured only when its origin exactly matches the signed gateway; otherwise that model falls back to the official gateway and the plugin logs that it did.\n- **Endpoint options use exact hosts.** `platformBaseURL` may only be\n  `acs.atomgit.com`; `codingPlanAPIURL` may only be `api.gitcode.com` (path\n  overrides are allowed). Both must be HTTPS on port 443. Anything else falls\n  back to the official endpoint with a redacted warning.\n- **Bounded reads and redirects.** Version, OAuth and CodingPlan response bodies are capped at 1 MiB *while* streaming; every metadata call has a timeout and refuses redirects. A broker-supplied login URL must also stay on AtomGit.\n- **Signable request bodies only.** Strings, byte buffers, typed arrays,\n  `ArrayBuffer` and `Blob` are signed exactly as sent. Streams, `FormData` and\n  `URLSearchParams` are rejected rather than signing bytes that differ from the\n  wire representation. Buffered request bodies are capped at 64 MiB.\n- **Final bytes are signed.** Streaming Chat Completions requests without an\n  explicit `stream_options.include_usage` receive `include_usage: true`; the\n  signature is computed after serialization.\n- **Logs are redacted.** Upstream response bodies are not copied into errors,\n  and invalid option values, bearer tokens, emails and long secrets are not\n  logged.\n- **Credential failures are separated from entitlement failures.** A 401 or an\n  explicit credential/session 403 may trigger one refresh. Quota, plan,\n  permission and other non-credential 403 responses keep the account signed in\n  and return `x-magpie-sign-in: kept`.\n- **Diagnostics stay local and read-only.** The service listens only on\n  `127.0.0.1`, checks the request `Host`, requires a random per-process token for\n  APIs, checks `Origin` on POST, and serves a restrictive CSP. The page never\n  probes AtomGit or the LLM gateway.\n\nBrowser credentials live in magpie's own store. CLI credentials stay in\n`~/.atomcode/auth.toml`; renewals are atomically replaced with `0600`\npermissions while unrelated TOML content is preserved. Credentials are never\nprinted or logged and are only attached to the exact official hosts above.\n\nMagpie also writes `<plugin data directory>/atomcode-state.json` for the\ndiagnostics view. It is schema-filtered and atomically written with `0600`\npermissions. It may contain model names, quota windows, version provenance and\na redacted last error, but never tokens, a full user id, email addresses,\nprompts or raw upstream responses.\n\n### What runs by default\n\nBoth defaults are on out of the box, and both act without being asked:\n\n| Default | What it actually does | Turn off with |\n|---|---|---|\n| `auto_claim: true` | Starts the CodingPlan `claim-v2` after sign-in and retries the idempotent claim when the plan has expired. After sign-in it runs in the background. | `magpie plugin options atomcode '{\"auto_claim\":false}'` |\n| `auto_version: true` | Refreshes the version manifest from `raw.atomgit.com` in the background (12 h cache). Requests immediately use the current cached version, including the built-in fallback. | `magpie plugin options atomcode '{\"auto_version\":false}'` |\n\n## Troubleshooting\n\nFor a 401 during sign-in or provider testing:\n\n1. Run `magpie version` and note the failure stage: OAuth callback, model catalog, quota, or chat request.\n2. Open the plugin's **AtomCode diagnostics** page. The status summary separates local readability from upstream availability; quota, model, account and version details follow, with the redacted last error, offline self-check and expandable runtime metadata below.\n3. Try `atomcode login` with the official AtomCode client using the same account. If that also returns 401, the account is likely refused upstream rather than by this plugin.\n4. Open a bug report with the redacted report from the diagnostics page. Never include access tokens, refresh tokens, OAuth state, `plugin-auth.json`, email addresses, account IDs, or unredacted home-directory paths.\n\nSecurity issues should follow [SECURITY.md](SECURITY.md). Development and review expectations are in the [community plugin guide](https://github.com/magpie-community/plugins#write-your-own).\n\n## Development\n\n```bash\ncd ../..\nnpm test                       # Node test suite from the workspace root\nnpm run test:bun               # Bun host/runtime suite\nnpm run test:coverage:enforce  # line/branch/function gates\nnpm run pack:check             # verify the published tarball contents\n```\n\nLive validation spends a small amount of quota and is disabled by default:\n\n```bash\nATOMCODE_LIVE=1 npm run test:live\n```\n\nIt is capped at nine requests, disables automatic claiming, never runs check-in,\nand prints no tokens, prompts or model response text.\n\nCI runs the suite on Node 20, 22 and 24 plus a pinned Bun, enforces coverage\nthresholds, and installs the packed tarball into a clean project for an import\nsmoke test. Release publishing is prepared through npm trusted publishing with\nprovenance and is triggered only by a GitHub release.\n\nSandbox verification (never touches your real magpie):\n\n```bash\nSB=$(mktemp -d)\nPLUGIN_ROOT=\"$(pwd)/packages/atomcode\"\nsb() { env HOME=\"$SB\" USERPROFILE=\"$SB\" XDG_CONFIG_HOME=\"$SB/.config\" XDG_CACHE_HOME=\"$SB/.cache\" \\\n  MAGPIE_ADDR=127.0.0.1:3499 MAGPIE_PLUGIN_MARKET=off magpie \"$@\"; }\nsb plugin add \"$PLUGIN_ROOT\"\nsb plugin list\nsb plugin options atomcode\n```\n\nThe same code loads as an OpenCode plugin (v1 shape); magpie-only hooks\n(`auth.usage`, `auth.refresh`, `auth.checkin`) are ignored by OpenCode. OpenCode\nsupport remains experimental because its OAuth type does not declare the `uid`\nfield required by AtomCode request signing. The diagnostics service and native\nprovider switches are Magpie-only.\n\n## Disclaimer\n\nUnofficial, not affiliated with or endorsed by AtomGit / AtomCode. Upstream protocols may change at any time; usage you choose may breach terms of service and risks account restriction or bans — Atom2Api carries the same warning. See [NOTICE.md](NOTICE.md) for attribution.\n"
     },
     "@magpie-community/opencode-autoclaw-auth": {
@@ -53337,9 +53634,82 @@
             "main": "./index.mjs",
             "type": "module"
           }
+        },
+        "0.1.16": {
+          "file": "tgz/magpie-community-page-chat-0.1.16.tgz",
+          "integrity": "sha512-+fBSgvhrzHoWb4NoGLO/YE2LGblzcj+d53vd+0t5Ni/IK8omA6uv75nOOQa6gD0UhwBjCasYqDsLYow2wlPk2w==",
+          "time": "2026-12-01T13:20:56.887Z",
+          "manifest": {
+            "name": "@magpie-community/page-chat",
+            "version": "0.1.16",
+            "description": "在 magpie 窗口里加一个「对话」页面：用 magpie 自己的模型、MCP 服务器、指令和技能聊天，支持图片与 LaTeX。A chat page inside magpie's window: talk with magpie's own models, MCP servers, instructions and skills, with images and LaTeX.",
+            "author": "Magic_zero (https://github.com/Magiczerowxy)",
+            "files": [
+              "index.mjs",
+              "lib",
+              "chat",
+              "page",
+              "assets",
+              "serve.mjs",
+              "start-server.cmd",
+              "start-server.vbs",
+              "install-autostart.cmd",
+              "install-autostart.ps1",
+              "README.md",
+              "SERVE.md",
+              "LICENSE"
+            ],
+            "keywords": [
+              "magpie",
+              "magpie-page",
+              "magpie-plugin",
+              "opencode",
+              "opencode-plugin",
+              "chat",
+              "llm"
+            ],
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/chat"
+            },
+            "bugs": {
+              "url": "https://github.com/magpie-community/plugins/issues"
+            },
+            "homepage": "https://github.com/Magiczerowxy/magpie-chat#readme",
+            "engines": {
+              "magpie": ">=0.1.1340"
+            },
+            "magpie": {
+              "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPHJlY3Qgd2lkdGg9IjEyOCIgaGVpZ2h0PSIxMjgiIHJ4PSIyOCIgZmlsbD0iIzRmNDZlNSIvPgogIDxwYXRoIGQ9Ik0zMCAzOGg2OGE4IDggMCAwIDEgOCA4djM0YTggOCAwIDAgMS04IDhINjBsLTE2IDE0di0xNGgtMTRhOCA4IDAgMCAxLTgtOFY0NmE4IDggMCAwIDEgOC04eiIgZmlsbD0iI2ZmZiIvPgogIDxnIGZpbGw9IiM0ZjQ2ZTUiPgogICAgPGNpcmNsZSBjeD0iNDYiIGN5PSI1OCIgcj0iNSIvPgogICAgPGNpcmNsZSBjeD0iNjQiIGN5PSI1OCIgcj0iNSIvPgogICAgPGNpcmNsZSBjeD0iODIiIGN5PSI1OCIgcj0iNSIvPgogIDwvZz4KPC9zdmc+Cg==",
+              "page": {
+                "title": "Chat",
+                "titles": {
+                  "zh": "对话",
+                  "zh-TW": "對話",
+                  "ja": "チャット"
+                },
+                "file": "page/index.html",
+                "icon": "assets/icon.svg",
+                "service": {
+                  "port": 3477,
+                  "option": "port"
+                }
+              },
+              "options": {
+                "port": 3477
+              }
+            },
+            "scripts": {
+              "start": "node serve.mjs"
+            },
+            "main": "./index.mjs",
+            "type": "module"
+          }
         }
       },
-      "latest": "0.1.15",
+      "latest": "0.1.16",
       "readme": "# @magpie-community/page-chat\n\nA chat page in [magpie](https://usemagpie.ai)'s window. Talk to magpie's own models with your MCP servers, instructions and skills, with images and LaTeX, without starting an agent.\n\nMade by **Magic_zero** ([Magiczerowxy](https://github.com/Magiczerowxy)), from [Magiczerowxy/magpie-chat](https://github.com/Magiczerowxy/magpie-chat) (0.1.21). This package is that code, with the changes listed under [Changes from the original](#changes-from-the-original).\n\n![Chat inside magpie's window](https://raw.githubusercontent.com/Magiczerowxy/magpie-chat/main/screenshots/23-math-and-layout.png)\n\n## Install\n\nFrom magpie's **Plugins › Discover**, or:\n\n```sh\nmagpie plugin add @magpie-community/page-chat\n```\n\nIt then has a tab, **Chat** (对话, 對話, チャット), under Plugins in the sidebar.\n\n## What it does\n\n- **magpie's models.** The list comes from the gateway's `/v1/models`. Models with reasoning levels get an effort picker. Each model shows its brand icon (OpenAI, Claude, Gemini, DeepSeek, Qwen, Kimi, GLM, MiniMax and more) in the picker and next to its name in the transcript. The icons come from [@lobehub/icons](https://github.com/lobehub/lobe-icons) (MIT); see `chat/icons/models/NOTICE`.\n- **magpie's library.** Tick instructions and skills from `~/.config/magpie/library/` (folded into the system prompt), and MCP servers from `library.json` (their tools run as real `tool_calls`, at most 8 rounds, Streamable HTTP and stdio). The switch \"使用 magpie 的全部 MCP 服务器\" at the top of the MCP list uses every server in the library instead, one added to magpie later too; it is off by default, and turning it off brings back the servers you ticked. magpie's own MCP servers (web search, image recognition, image generation, plugin tools) are in the list beside the library's while they are on in magpie (asked of the gateway's `/v1/magpie/mcp`, magpie v0.1.2397 and later; an older magpie lists none); one turned off in magpie's Settings is left out, and a library server of the same name, such as an installed `magpie-image`, is used in its place. A Streamable HTTP server that magpie is signed in to (Signed in, in the Library) is reached through magpie's gateway, at `/mcp/<name>`, which carries magpie's sign-in and renews it; the chat page never holds the token. It is matched by name and URL both, and needs a magpie that lists its sign-ins on `/v1/magpie/mcp` (plugins#873); with an older magpie the server is called at its own URL, as before.\n- **EPUB books.** Chat reads selectable text in chapter order when you send a message. An EPUB already in the conversation history also works. Each follow-up sends the text again while the attachment is in history, so it counts toward the selected model's input limit each time. Attaching the same file twice sends one copy of the text. Chat does not transcribe images.\n- **Images and files.** Pick, drop or paste them. Images go to the model as `image_url`. Replies can carry base64 data-URI images, which render inline and open full size on click. Remote `![alt](https://…)` images are shown as a link instead of being loaded — fetching them automatically would let a reply make the page request an arbitrary URL.\n- **Streaming.** Reasoning unfolds while it arrives, then collapses. While the answer streams, the page follows it down unless you scroll up yourself; scroll back to the bottom and it resumes.\n- **Model status.** Every reply ends with a line saying what the model is doing: `Magpie正在觅食ing… · 2s` with a running timer while it generates, green `Magpie找到了食物！ · 2s` when done, red `Magpie没有找到食物` on failure. The elapsed time is kept with the conversation.\n- **Math.** `$…$`, `$$…$$`, `\\(…\\)` and `\\[…\\]` render with a bundled KaTeX 0.16.11. No CDN.\n- **Conversations kept**, pinned, renamed or deleted, under `~/.config/magpie/magpie-chat/`. Clicking \"+\" starts a draft row in the sidebar; it becomes a real conversation as soon as you send, and disappears if you switch away without writing anything. The pencil button on each row renames it inline.\n- **Layout.** Conversation width and composer width are adjustable in the sidebar; a **Sync** switch keeps the two equal — move either one and the other follows.\n- **System prompt switch.** The text you write under 系统提示词 can be turned off without deleting it; ticked instructions and skills still apply.\n- **Looks like magpie.** Colors and fonts come from the window's theme.\n\nIt registers no provider, asks for no sign-in and stores no credentials of its own. Every request goes out through magpie's gateway, so usage, routing and failover are the same as an agent's.\n\n## How it works\n\nA plugin page runs in a sandboxed frame with no network (`connect-src 'none'`). Its only way out is to navigate itself. So this plugin has two parts:\n\n1. `page/index.html` and `page/boot.js`: a launcher magpie hosts. It reads the window's theme and the `port` option through `_magpie/bridge.js`, then sends its frame to `http://127.0.0.1:<port>/`. It makes no request of its own.\n2. `index.mjs`: an OpenCode v1 plugin (`export default {id, server}`). When magpie's plugin host calls `server()`, it starts a local service on `127.0.0.1:3477` (the `port` option). `lib/server.mjs` serves the chat UI in `chat/` and `/api/*`, and forwards chat to magpie's gateway.\n\n### What the service reads and sends\n\n- From magpie's config folder (`$XDG_CONFIG_HOME/magpie` or `~/.config/magpie`): `caller-keys.json` (the first gateway key, sent as `Authorization: Bearer` to the gateway, so the chat's usage is counted on that key), `providers.json` and `routing.json` (icons), `settings.json` (fonts, and the gateway `port` when the build writes one there), `library.json` and `library/` (MCP servers, instructions, skills).\n- To magpie's gateway: `MAGPIE_CHAT_GATEWAY` if set, else `MAGPIE_ADDR`, else the `port` from magpie's `settings.json` (the portable build writes its real port there, e.g. `18086`), else `http://127.0.0.1:3425`. The key goes there, so set `MAGPIE_CHAT_GATEWAY` only to a gateway you trust.\n- To your MCP servers: what the model asks their tools, with the headers you configured for them. A stdio server's command is run as you configured it. magpie's own MCP servers are on the gateway, and get the gateway key.\n\n### Who can use the service\n\nOnly the chat page it served:\n\n- Every `/api/` route needs `x-magpie-chat-token`, a random token made each time the service starts. The service writes it into the chat page's HTML, which it sends without CORS headers, so another page can't read it. `/api/ping`, `/api/fonts.css` and `/api/icon/*` are open; they give nothing secret.\n- `Host` must be `127.0.0.1:<port>` or `localhost:<port>`, so a DNS-rebound page is turned away.\n- `Origin` must be `null` (the sandboxed frame) or the service's own.\n\n## Options\n\n```json\n{ \"port\": 3477 }\n```\n\nThe launcher and the service both read it. Change it if something else holds 3477.\n\nWhen magpie swaps plugin hosts (a plugin updated, installed or set) while the old host is still finishing a call, the old host's service keeps the port until that call ends. The new host's service waits for it, trying again every second, and takes the port once it is free. The open page's next request then gets a new token and the page reloads itself.\n\n## Starting it without magpie's host\n\n`serve.mjs` (`node serve.mjs`, or `start-server.cmd` / `start-server.vbs` on Windows) starts the same service on its own, and `install-autostart.cmd` puts it in Windows' Startup folder. See [SERVE.md](SERVE.md). None of these runs unless you start it.\n\n## Changes from the original\n\n- The service answered `Origin: null` and requests with no Origin, and didn't check `Host`. Any website's sandboxed iframe sends `Origin: null`, so it could chat on your gateway key, read and change conversations and settings, and drive your MCP tools. A DNS-rebound page could read conversations. The token and the Host check above close it.\n- The service started when `index.mjs` was imported, on 3477 whatever the `port` option said, while the launcher went to the option's port. It now starts when the host calls `server()`, on the option's port.\n- A remote provider icon answered 302 with no `Location`. It has one.\n- `/api/bootstrap` said version `0.1.0` whatever the version. It says the package's.\n\n## Known limits\n\n- The page opens the service on this computer's 127.0.0.1, so `magpie web` used from another machine won't reach it.\n- MCP has no legacy GET SSE stream and no reconnect.\n- Images go inline as base64, at most 24MB each.\n- Built-in provider icons live inside magpie's binary; when one can't be read, the service draws a letter badge.\n\n## Test\n\n```sh\nbun test packages/chat\n```\n\nThe test starts the service on a free port against a fake gateway, in a temporary config folder.\n\n## License\n\nMIT, © 2026 Magiczerowxy. See [LICENSE](LICENSE).\n\n---\n\n中文：Magic_zero（[Magiczerowxy](https://github.com/Magiczerowxy)）做的「对话」页面，来自 [Magiczerowxy/magpie-chat](https://github.com/Magiczerowxy/magpie-chat)。装好后侧栏「插件」里点「对话」，就能用 magpie 自己的模型聊天，带上你的 MCP 服务器、指令和技能，支持图片与 LaTeX。它不注册供应商、不保存凭据，请求都经 magpie 网关发出，用的是 `caller-keys.json` 里第一把网关 key。本地服务只听 127.0.0.1，每个 `/api/` 请求都要带上服务写进对话页里的口令，并检查 `Host`，别的网页用不了它。\n"
     },
     "@magpie-community/page-day-card": {
@@ -54414,9 +54784,111 @@
             },
             "packageManager": "bun@1.4.4"
           }
+        },
+        "0.2.4": {
+          "file": "tgz/magpie-community-page-fingerprint-0.2.4.tgz",
+          "integrity": "sha512-S/BObb29riCvm6/+mrkIjxCZq8PbEGi++etzLgHUw7k7JflMvKvkL6Pkd5DNp/of5jFSe0yk4pJQX2kRkj0D2A==",
+          "time": "2026-12-01T13:20:57.292Z",
+          "manifest": {
+            "name": "@magpie-community/page-fingerprint",
+            "version": "0.2.4",
+            "description": "Check for suspected model substitution with numeric response fingerprints in Magpie, powered by lm-detector.",
+            "type": "module",
+            "license": "MIT",
+            "main": "dist/plugin.js",
+            "files": [
+              "dist",
+              "page",
+              "README.md",
+              "README.zh-CN.md",
+              "LICENSE",
+              "integration.md",
+              "THIRD_PARTY_NOTICES.md"
+            ],
+            "engines": {
+              "bun": ">=1.4.2"
+            },
+            "scripts": {
+              "dev": "bun --watch src/cli.ts",
+              "start": "bun src/cli.ts",
+              "build": "bun scripts/build.ts",
+              "typecheck": "tsc --noEmit",
+              "test": "bun test",
+              "check": "bun run typecheck && bun run test && bun run build",
+              "format": "prettier --write src web scripts tests page *.json *.ts *.md",
+              "rebuild": "bun scripts/rebuild.ts"
+            },
+            "magpie": {
+              "page": {
+                "title": "Fingerprint",
+                "titles": {
+                  "zh": "模型指纹",
+                  "zh-TW": "模型指紋",
+                  "ja": "モデル指紋",
+                  "de": "Modell-Fingerabdruck"
+                },
+                "file": "page/index.html",
+                "service": {
+                  "port": 3488,
+                  "option": "port"
+                }
+              },
+              "actions": [
+                {
+                  "id": "fingerprint",
+                  "menu": "provider",
+                  "title": "Fingerprint",
+                  "titles": {
+                    "zh": "检测指纹",
+                    "zh-TW": "檢測指紋",
+                    "ja": "指紋を検査",
+                    "de": "Fingerabdruck prüfen"
+                  }
+                }
+              ],
+              "options": {
+                "port": 3488
+              },
+              "permissions": []
+            },
+            "devDependencies": {
+              "react": "19.3.1",
+              "react-dom": "19.3.1",
+              "@phosphor-icons/react": "2.1.10",
+              "@types/bun": "1.4.4",
+              "@types/react": "19.3.0",
+              "@types/react-dom": "19.3.0",
+              "@vitejs/plugin-react": "5.2.0",
+              "prettier": "3.9.10",
+              "typescript": "5.9.3",
+              "vite": "7.3.7"
+            },
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/fingerprint"
+            },
+            "bugs": {
+              "url": "https://github.com/magpie-community/plugins/issues"
+            },
+            "author": "KaranocaVe (https://github.com/KaranocaVe)",
+            "homepage": "https://github.com/KaranocaVe/magpie-fingerprint#readme",
+            "keywords": [
+              "magpie",
+              "magpie-page",
+              "magpie-plugin",
+              "llm",
+              "fingerprint",
+              "model-detection"
+            ],
+            "publishConfig": {
+              "access": "public"
+            },
+            "packageManager": "bun@1.4.4"
+          }
         }
       },
-      "latest": "0.2.3",
+      "latest": "0.2.4",
       "readme": "# Magpie Fingerprint\n\n[简体中文](README.zh-CN.md) · [Magpie](https://github.com/yetone/magpie) · [lm-detector](https://github.com/Ikaleio/lm-detector)\n\nInvestigate suspected model substitution directly in Magpie. Compare numeric\nresponse fingerprints across providers or repeat a run after a service changes.\nThe page reuses Magpie’s configured models and gateway; the pinned\n`lmfpd-sdk` detector ranks nearby reference-bank models. Rankings are evidence\nfor investigation, not proof of model identity.\n\n![Fingerprint workspace (explicit demo data)](docs/preview.png)\n\n- Select up to 24 models across providers, with the same three challenges per batch.\n- Reuse Magpie authentication and native endpoint metadata; optionally pin an account.\n- Follow live sample counts, cancel work, and inspect the actual response route.\n- Compare ranked candidates, including partial and unscorable outcomes.\n- Keep raw replies and data versions in local history; export or copy JSON.\n- Magpie's native page bridge, controls and design tokens; follows the host's theme and language.\n- Compact model lists, keyboard-accessible view tabs, and narrow-screen layouts.\n\n## Install\n\nInstall **Fingerprint** from **Plugins → Discover**, or use the CLI. Requires\na current Magpie release with `page.service` support and Bun 1.4.2+:\n\n```sh\nmagpie plugin add @magpie-community/page-fingerprint\n```\n\nOpen **Fingerprint** in the sidebar, or choose **Fingerprint** from a provider's menu.\nStarting a detection sends three requests per selected model and uses that provider's quota.\n\n## Development\n\nRun these commands from `packages/fingerprint/`. Source, tests and the built\n`dist/` assets are checked in. Installation and the offline tests do not need\npackage downloads: `vendor/lmfpd-sdk` pins the MIT SDK at 0.2.0. Only rebuilding\nthe UI and running the type checker require the development dependencies.\nDirect build-tool versions are exact in `package.json`; `bun.lock` fixes the\ncomplete dependency graph using `registry.npmjs.org`. Builds use Bun 1.4.4.\nThere are no install/pack lifecycle scripts. After a source change, rebuild\nand commit the resulting `dist/` files.\n\nThe standalone project and release history are at\n[KaranocaVe/magpie-fingerprint](https://github.com/KaranocaVe/magpie-fingerprint).\n\n```sh\nbun run rebuild\nbun start\n```\n\n`rebuild` installs with `--frozen-lockfile --ignore-scripts` in an isolated\ncopy, runs typecheck/tests/build, and copies `dist/` back. This avoids Bun\nresolving the parent monorepo's workspaces; its temporary directory is removed\non completion. In a standalone copy of this package, `bun install\n--frozen-lockfile --registry https://registry.npmjs.org` and `bun run check`\nproduce the same build.\n\nThe plugin page service listens on `3488` by default and uses Magpie's gateway\nat `http://127.0.0.1:3425`. Opening or refreshing the page never downloads\nreference data. **Download reference data** explicitly fetches a fresh snapshot;\nstarting a run downloads one only when no usable snapshot is cached. There is\nno background refresh. The default primary source is\n`https://lm.ikale.io/data/`; its fallback is\n`https://cdn.jsdmirror.com/npm/lmfpd-data@latest/`. These hosts see the client's\nIP address. Reference downloads carry no provider credentials, model ids,\nprompts or replies. Only an explicitly started job sends sampling prompts\nthrough the configured gateway. See [integration.md](integration.md) for gateway\nauthentication, `magpie web`, environment variables, local reference sources,\nand the explicit `--demo` fixture.\n\n## Scope and limits\n\nThe first release supports numeric fingerprinting. Each run retains its loaded\nreference snapshot and records its `builtAt` value. The remote reference data\nis not version-pinned or authenticated by a locally pinned hash; the fallback\nuses `@latest`. Runs use three shared challenges per batch, bounded work, and\ncancellation. It records proposed, observed, and failed evidence separately;\nit does not prove provider identity, authenticate a model, or infer hidden\ntokenizers. `--demo` runs an isolated illustrative workflow without model calls.\n\nMagpie middleware and protocol adapters still apply. A changed actual provider/model\ninvalidates that target's aggregate score. Account pinning is optional; it does not\nturn a routed channel into an upstream identity guarantee. Tokenizer probing is deferred.\n\nMIT licensed. Third-party notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).\n"
     },
     "@magpie-community/page-free-tokens": {
@@ -54790,9 +55262,86 @@
             "homepage": "https://github.com/webkubor/harnessweight",
             "author": "webkubor"
           }
+        },
+        "0.4.2": {
+          "file": "tgz/magpie-community-page-harnessweight-0.4.2.tgz",
+          "integrity": "sha512-ErnLjsx8hAP23/roH1jtQQqjBri5tKbnKNi127NNbaZQrn4qI6EVEdC5HWuW8ElmDX0ppkh8KoZ3y6i5Ug6WRQ==",
+          "time": "2026-12-01T13:20:58.542Z",
+          "manifest": {
+            "name": "@magpie-community/page-harnessweight",
+            "version": "0.4.2",
+            "description": "HarnessWeight: a magpie page that weighs every agent harness behind your gateway, by agent rather than by model: input tokens, cache hit rate, tokens at full price, failures, latency, and the tool definitions each harness re-sends every turn",
+            "type": "module",
+            "files": [
+              "index.mjs",
+              "harnessweight.hooks.mjs",
+              "service.mjs",
+              "lib",
+              "page",
+              "app",
+              "brand/assets",
+              "lib/proc.mjs",
+              "README.md",
+              "LICENSE"
+            ],
+            "keywords": [
+              "magpie",
+              "magpie-plugin",
+              "agent-harness",
+              "harness",
+              "token-usage",
+              "claude-code",
+              "codex",
+              "cost",
+              "llm-gateway"
+            ],
+            "license": "MIT",
+            "magpie": {
+              "hooks": "./harnessweight.hooks.mjs",
+              "page": {
+                "title": "HarnessWeight",
+                "titles": {
+                  "zh": "HarnessWeight",
+                  "zh-TW": "HarnessWeight",
+                  "ja": "HarnessWeight"
+                },
+                "file": "page/index.html",
+                "icon": "page/icon.svg",
+                "service": {
+                  "port": 3496,
+                  "option": "port"
+                }
+              },
+              "options": {
+                "port": 3496,
+                "dataDir": "",
+                "usageLog": "",
+                "agents": [],
+                "gatewayTimeoutMs": 2000,
+                "gatewayUrl": ""
+              },
+              "permissions": [],
+              "summary": {
+                "en": "Compare agent harnesses behind your gateway by input tokens, cache, failures, latency and estimated tool-definition size. Its local service reads this machine's usage ledger; a read-only hook samples tool sizes and tracks in-flight requests.",
+                "zh": "按 Agent 对比网关后面的输入 token、缓存、失败率、延迟与工具定义体积估算。本机服务读取用量记录，只读 hook 采样工具大小并追踪进行中的请求。"
+              }
+            },
+            "main": "./index.mjs",
+            "scripts": {
+              "test": "node --test test/*.test.mjs",
+              "dev": "node service.mjs"
+            },
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/page-harnessweight"
+            },
+            "homepage": "https://github.com/webkubor/harnessweight",
+            "author": "webkubor"
+          }
         }
       },
-      "latest": "0.4.1",
+      "latest": "0.4.2",
       "readme": "# HarnessWeight\n\nA magpie page for comparing the agents behind your gateway: requests, input and output tokens, cache reads, failures, latency and estimated tool-definition size. The dashboard groups requests by agent, not model. A read-only gateway hook records tool counts and JSON sizes after each response and observes in-flight request counts in memory.\n\n[Project, screenshots and demo](https://github.com/webkubor/harnessweight)\n\n## Install\n\n```sh\nmagpie plugin add @magpie-community/page-harnessweight\n```\n\nOpen **HarnessWeight** in magpie. Usage history is read from magpie's existing local ledger; tool-size samples accumulate after installation. The service listens on loopback, port **3496** by default. Change the `port` plugin option if that port is in use.\n\n## Reading the dashboard\n\n- **Input** includes fresh input, cache reads and cache writes. Cache rates and input tokens are usage measurements, not a currency amount; pricing depends on the model and provider.\n- **Tool-definition tokens** are an estimate: the serialized JSON byte count divided by 3.5. They are not measured with the model's tokenizer. Tool definitions may be cached; their size is not a direct bill.\n- **In flight** is derived from hook start and response callbacks. Missing callbacks may leave counts visible until expiry (15 minutes). It does not reflect activity outside the gateway.\n- **Session duration** is the span between the first and last recorded request for a session in the chosen period, including idle time. Sessions longer than six hours are excluded from duration aggregates; a missing session ID cannot be measured.\n- Protocols are inferred from recorded endpoints for the selected period. They are not a list of the agent's current configuration.\n\n## Data and security\n\nThe sandboxed page asks for no bridge reads; it navigates to the plugin's local service. The service reads magpie's local usage ledger and queries its local gateway for agent display names and icon keys. The hook writes request metadata, tool names, counts and sizes locally. It does not store prompts, tool arguments or credentials and does not modify the request.\n\nThe local service validates Host and Origin and requires a per-process random token on data APIs. No telemetry is sent by this plugin.\n\nConfiguration options include `port`, `usageLog`, `dataDir`, `gatewayUrl` and `agents`; see the [project documentation](https://github.com/webkubor/harnessweight) for details.\n\n## Development\n\n```sh\nbun test\n```\n\nAgent icons are from the community page-agent-office icon collection and LobeHub; see [app/icons/NOTICE](app/icons/NOTICE). Brand marks belong to their respective owners.\n\nMIT © webkubor\n"
     },
     "@magpie-community/page-model-quota": {
@@ -54870,9 +55419,83 @@
               "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTQiIGZpbGw9IiMwZjE3MmEiLz48ZyBmaWxsPSJub25lIiBzdHJva2U9IiMzOGJkZjgiIHN0cm9rZS13aWR0aD0iNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIj48cGF0aCBkPSJNMTQgMjJoMzZNMTQgMzJoMzZNMTQgNDJoMjIiLz48L2c+PC9zdmc+"
             }
           }
+        },
+        "0.1.1": {
+          "file": "tgz/magpie-community-page-model-quota-0.1.1.tgz",
+          "integrity": "sha512-PzTiorh4VTht2W3I1Na5Y6xpYJmRj1d7ykN183AI04D1/j6AFldE3aQLbmSQ5iIMxUJqLvzgG2nXMJqMyJutQg==",
+          "time": "2026-12-01T13:20:58.927Z",
+          "manifest": {
+            "name": "@magpie-community/page-model-quota",
+            "version": "0.1.1",
+            "description": "把所有账号、所有供应商的额度窗口换算成 token，按模型合并估算还剩多少。A page in Magpie's window that estimates how many tokens each model has left, merged across every account and provider, from the local usage history.",
+            "type": "module",
+            "main": "./index.mjs",
+            "files": [
+              "index.mjs",
+              "serve.mjs",
+              "lib",
+              "page",
+              "ui",
+              "assets",
+              "LICENSE",
+              "README.md"
+            ],
+            "scripts": {
+              "start": "node serve.mjs",
+              "test": "node --test test/*.test.mjs"
+            },
+            "engines": {
+              "magpie": ">=0.1.1340"
+            },
+            "keywords": [
+              "magpie",
+              "magpie-page",
+              "magpie-plugin",
+              "quota",
+              "usage",
+              "tokens",
+              "models"
+            ],
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/page-model-quota"
+            },
+            "homepage": "https://github.com/magpie-community/plugins/tree/main/packages/page-model-quota",
+            "bugs": {
+              "url": "https://github.com/magpie-community/plugins/issues"
+            },
+            "magpie": {
+              "name": "Model Quota",
+              "summary": {
+                "en": "How many tokens each model has left, merged across every account and provider: each quota window is turned into tokens from your own usage history and split by the model's share in it.",
+                "zh": "每个模型在所有账号、所有供应商的池子里还剩多少 token：用你自己的用量历史把每个额度窗口换算成 token，再按模型在窗口里的占比摊开。"
+              },
+              "page": {
+                "title": "Model Quota",
+                "titles": {
+                  "en": "Model Quota",
+                  "zh": "模型剩余额度",
+                  "zh-TW": "模型剩餘額度"
+                },
+                "file": "page/index.html",
+                "icon": "page/icon.svg",
+                "service": {
+                  "port": 3496,
+                  "option": "port"
+                }
+              },
+              "options": {
+                "port": 3496
+              },
+              "permissions": [],
+              "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTQiIGZpbGw9IiMwZjE3MmEiLz48ZyBmaWxsPSJub25lIiBzdHJva2U9IiMzOGJkZjgiIHN0cm9rZS13aWR0aD0iNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIj48cGF0aCBkPSJNMTQgMjJoMzZNMTQgMzJoMzZNMTQgNDJoMjIiLz48L2c+PC9zdmc+"
+            }
+          }
         }
       },
-      "latest": "0.1.0",
+      "latest": "0.1.1",
       "readme": "## 中文说明\n\n在 Magpie 窗口里看到**每个模型在所有账号、所有供应商的池子里还剩多少 token**。\n它把每个额度窗口换算成 token，再按模型在窗口内的占比摊开，最后跨账号、跨供应商合并。\n\n```sh\nmagpie plugin add @magpie-community/page-model-quota\n```\n\n# @magpie-community/page-model-quota\n\n## English\n\nA page in Magpie's window that answers one question: **how many tokens does each\nmodel have left, across every account and every provider at once**.\n\nEvery quota window Magpie tracks — a 5-hour window, a 7-day window, a month of\ncredits, a token package — is turned into tokens using your own usage history,\nsplit by each model's share inside that window, and then added up per model\nacross accounts and providers.\n\n```sh\nmagpie plugin add @magpie-community/page-model-quota\n```\n\n## How the number is made\n\n1. **Tokens per 1% of a window.** For each account and window, the page takes the\n   readings in `quota-history.json`, cuts them into rounds (a round ends where the\n   percentage jumps back up), and divides the tokens spent during a round by the\n   percentage that round dropped. The median over the complete rounds is that\n   window's tokens per 1%. Rounds with fewer than five calls are left out, so one\n   oversized request cannot define a window.\n2. **Tokens left in the window.** Remaining percentage × tokens per 1%.\n3. **Split by model.** The usage rows inside that same round carry a model, so the\n   window's tokens are split by the share each model had in it. Model names are\n   normalized: `grok-4.7@500k` and `grok-4.7@256k` are one model.\n4. **Merge.** The same model's share from every account and provider is added up.\n\nNested rate windows are handled as one allowance: a 5-hour window only throttles\nspeed, so the longest window of an account (7 days, Month, Weekly) is what counts\nas its remaining allowance. If that longest window is spent, the account counts as\nused up, and its shorter windows are not counted as available either.\n\nCredit windows (`Credits`, `Extra credits`, token packages, trials) are counted one\nby one; a window named `Total credits` or `总积分` is the sum of the others, so it\nreplaces them instead of adding to them. Windows measured in something other than\ncredits or tokens (requests, questions) are skipped.\n\n## Where the data comes from\n\n- `usage.jsonl` — one line per request, with `in`, `out`, `cache_read`,\n  `cache_write` and `reasoning`. Tokens are their sum.\n- `quota-history.json` — the remaining percentage Magpie recorded for each account\n  and window, with the time of the reading.\n- `quotas.json` — the current quota snapshot, used when the gateway does not answer.\n- `GET /v1/magpie/quotas?kept=1` on the local gateway — the current remaining\n  percentage, preferred over the snapshot.\n\nNothing leaves the machine. The service asks the local gateway and reads the files\nabove; there is no telemetry and no other request.\n\n## Architecture\n\n- `page/index.html` and `page/boot.js` are the launcher Magpie sandboxes. They read\n  the theme, the language and this plugin's options, then navigate the frame to the\n  local service. They never probe it: a plugin page's CSP is `connect-src 'none'`.\n- `lib/server.mjs` is that service, started from `index.mjs` by Magpie's Bun host\n  and stopped with the plugin. It serves `ui/` and `/api/report`.\n- `lib/report.mjs` holds the estimation itself and has no I/O, so the tests can call\n  it directly.\n\nThe service binds `127.0.0.1` only, on port 3496 by default; set `port` in the\nplugin's options to change it. `Host` must be `127.0.0.1:<port>` or\n`localhost:<port>`. Every `/api` route except `/api/ping` needs a key generated at\neach start and injected into the HTML this instance serves; that HTML is returned\nonly to navigation requests, so another page cannot fetch it to read the key. A\nsandboxed frame's `Origin: null` is accepted only together with the key.\n\n## What it does not do\n\n- It does not ask providers for quota. Magpie's own plugin does that; this page\n  reads what Magpie recorded.\n- It cannot estimate a window with no history: no readings, or no usage to line up\n  with them, means no number, and the window is named in the footer.\n- A window whose latest round has far fewer records than its history is marked\n  \"from past rounds\" — the number is still shown, with that caveat.\n\n## Tests\n\n```sh\nnode --test test/*.test.mjs\n```\n\nThey build a small config directory in a temp folder, start the service on port 0\nand check the guards (host, origin, key) and the estimate itself.\n"
     },
     "@magpie-community/page-ua-switcher": {
@@ -55339,9 +55962,96 @@
               "esbuild": "0.28.2"
             }
           }
+        },
+        "0.1.3": {
+          "file": "tgz/magpie-community-page-usage-board-0.1.3.tgz",
+          "integrity": "sha512-NaZbRWPBlcOh54kuLvgB1TXIWIn3TZBeNb8Y4vjfyTrmKGPwos/s4yaxN7XImV53iLd8Q5oQh/rE60figG6nIQ==",
+          "time": "2026-12-01T13:20:59.356Z",
+          "manifest": {
+            "name": "@magpie-community/page-usage-board",
+            "version": "0.1.3",
+            "description": "在 magpie 窗口里查看用量：额度到期卡片墙 + 每日/模型/provider 用量图表 + 可选远端归因，由插件自带的本机服务供数。A usage dashboard page in magpie's window: quota cards with expiry tiers, daily and per-provider charts, optional remote attribution, served by the plugin's own local service.",
+            "type": "module",
+            "main": "./index.mjs",
+            "files": [
+              "index.mjs",
+              "server.mjs",
+              "page",
+              "static",
+              "build",
+              "LICENSE",
+              "README.md",
+              "scripts",
+              "NOTICE",
+              "docs",
+              "LICENSES"
+            ],
+            "scripts": {
+              "start": "node server.mjs",
+              "test": "node --test",
+              "build:echarts": "node scripts/build-echarts.mjs",
+              "prepack": "node scripts/prepack.mjs"
+            },
+            "engines": {
+              "node": ">=22",
+              "magpie": ">=0.1.1340"
+            },
+            "keywords": [
+              "magpie",
+              "magpie-page",
+              "magpie-plugin",
+              "usage",
+              "dashboard",
+              "quota",
+              "charts",
+              "token"
+            ],
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/page-usage-board"
+            },
+            "homepage": "https://github.com/magpie-community/plugins/tree/main/packages/page-usage-board",
+            "bugs": {
+              "url": "https://github.com/magpie-community/plugins/issues"
+            },
+            "magpie": {
+              "name": "Usage Board",
+              "summary": {
+                "en": "A quota card wall with expiry tiers, daily/per-provider charts, 24h cache-hit and token curves, optional remote attribution and account detail. Runs its own zero-dependency local service reading this machine's Magpie usage data; optional remote attribution queries the configured remote magpie.",
+                "zh": "额度到期卡片墙 + 每日与 provider 用量图表 + 24 小时缓存命中与 token 曲线，可选远端归因与账号明细。自带零依赖本机服务，读本机 Magpie 用量数据；远端归因会查询所配置的远端 magpie。"
+              },
+              "page": {
+                "title": "Usage Board",
+                "titles": {
+                  "en": "Usage Board",
+                  "zh": "用量看板"
+                },
+                "file": "page/index.html",
+                "icon": "page/icon.svg",
+                "service": {
+                  "port": 3455,
+                  "option": "port"
+                }
+              },
+              "permissions": [],
+              "options": {
+                "port": 3455,
+                "attribution": "local",
+                "remoteCallers": "",
+                "remoteProviders": "magpie-direct,magpie-cf,remote-magpie"
+              },
+              "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDAgMTAwIj4KICA8IS0tIFVzYWdlIGJvYXJkOiBkYXJrIHJvdW5kZWQgcGxhdGUsIGJsdWUgdXNhZ2UgbGluZSwgb25lIGFtYmVyIGJhciAtLT4KICA8cmVjdCB4PSI0IiB5PSI0IiB3aWR0aD0iOTIiIGhlaWdodD0iOTIiIHJ4PSIyMCIgZmlsbD0iIzFlMjQzMCIvPgogIDwhLS0gYW1iZXIgYmFyIChxdW90YSB0b2RheSkgLS0+CiAgPHJlY3QgeD0iMjQiIHk9IjU2IiB3aWR0aD0iMTAiIGhlaWdodD0iMjQiIHJ4PSIzIiBmaWxsPSIjZjVhNjIzIi8+CiAgPCEtLSBibHVlIHVzYWdlIGxpbmUgb3ZlciB0aGUgbGFzdCBob3VycyAtLT4KICA8cG9seWxpbmUgcG9pbnRzPSIyMiw2NiAzNiw1MiA1MCw1OCA2NCwzOCA3OCwzMCIKICAgIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzRjOWZmZSIgc3Ryb2tlLXdpZHRoPSI3IgogICAgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+CiAgPCEtLSBlbmRwb2ludCBkb3QgLS0+CiAgPGNpcmNsZSBjeD0iNzgiIGN5PSIzMCIgcj0iNS41IiBmaWxsPSIjNGM5ZmZlIi8+Cjwvc3ZnPgo="
+            },
+            "devDependencies": {
+              "echarts": "5.5.1",
+              "esbuild": "0.28.2"
+            }
+          }
         }
       },
-      "latest": "0.1.2",
+      "latest": "0.1.3",
       "readme": "# magpie usage board\n\nA usage dashboard page inside [magpie](https://usemagpie.ai)'s window, served by the plugin's\nown zero-dependency local service.\n\n**Most of this board repeats magpie's own Usage page** — the allowance cards, the\nper-provider and per-model totals and the request list are all there already. Install this\npage for the five things Usage does not show:\n\n1. **Remote attribution by caller key** — traffic routed through a remote magpie, split by\n   which caller key caused it (opt-in; see *Remote attribution*).\n2. **TTFT p50/p90 per provider** — latency quality next to the volume.\n3. **A 7×24 heatmap** — when the calls actually happen, by weekday and hour.\n4. **Direct-vs-remote split of the last 24 hours** — how much went out through a remote\n   magpie versus straight out of this machine.\n5. **Expiry tiers on the quota cards** — how soon each allowance lapses, not just how much\n   is left. WorkBuddy's daily `tokens (est.)` window is not treated as expiring credits.\n\nEverything else is convenience around those: daily and per-provider charts, 24-hour\ncache-hit and token curves, per-account detail for the remote side.\n\nWhere [`@magpie-community/page-usage`](https://github.com/magpie-community/plugins/tree/main/packages/usage)\nis a bridge-only glance at magpie's summary totals, this page is the full board. Where\n[`page-usage-tree`](https://github.com/magpie-community/plugins/tree/main/packages/page-usage-tree)\ndrills provider → account → model, this one puts quotas, costs and quality on one screen.\n\n## What it answers\n\n1. **Which providers were used** — local direct traffic plus traffic that landed on a remote\n   magpie (opt-in), merged under real provider names (daily chart, provider pies).\n2. **How much** — calls, tokens, daily trend; the quota wall shows what is left and when it\n   lapses.\n3. **How good** — TTFT P50/P90, per-account detail and error counts for the remote side.\n\nThe two accounting views (KPI ledger vs. provider charts) and the exit-alias rules are\ndocumented in [`docs/data-semantics.md`](docs/data-semantics.md).\n\n## How it works\n\nTwo layers, the same shape the community uses for host-part pages:\n\n1. `index.mjs` is an OpenCode v1 plugin loaded by magpie's Bun host. When magpie calls its\n   `server()` entry it starts `server.mjs`, a zero-dependency Node 22+/Bun HTTP service on\n   `127.0.0.1:3455`.\n2. `page/index.html` + `page/boot.js` is the hosted page. It asks the bridge for\n   `magpie.service` first: when `magpie web` runs on another machine it proxies the local\n   service under magpie's own origin, so **magpie's own key/auth is the outer gate** and the\n   page never leaves that origin. A desktop window has no service, so it falls back to\n   `http://127.0.0.1:3455/` — the port it read from `magpie.options.get()`, the same value\n   the service was started with. An 8-second `<meta refresh>` is the fallback if the boot\n   script is blocked.\n\nThe 8-second `<meta refresh>` is deliberate: an earlier all-script page could be declared dead\nby the host after 10 seconds when the bridge handshake raced; the meta fallback still\nnavigates if `boot.js` never runs, and the window is wide enough for slow bridge handshakes\nthat `boot.js` resolves first.\n\n### Why a local service (and its token)\n\nmagpie's bridge exposes a small set of reads — the bridge-only `usage` page uses just\n`usage:summary`. This board needs quotas, per-provider/per-day totals, a 7×24 heatmap,\nrecent requests, TTFT and account detail; those are not in that summary. Like\n[`page-usage-tree`](https://github.com/magpie-community/plugins/tree/main/packages/page-usage-tree),\nit therefore runs a small local service that reads `usage.jsonl`.\n\nThat service is a separate origin on `127.0.0.1`, outside magpie's auth. The gate is the same\nmodel the community [`page-usage-tree`](https://github.com/magpie-community/plugins/tree/main/packages/page-usage-tree)\nuses: the board page is served only on a loopback bind **and** a loopback `Host` — any\nnon-loopback bind answers 403 for the page — and the service injects its token into the\nserved HTML (`window.__KEY__`), so nobody types it. `/api/*` (except the two anonymous\nliveness routes below) checks the same token from the `x-dash-key` request header. There is\nno `?key=` query authentication and no token cookie: a key must never reach a URL, where\nproxy and browser-history logs would record it.\n\nThe token comes from the `PAGE_KEY` environment variable when you set one (for scripts that\ncall the API); otherwise every start generates a fresh random token that is never written to\ndisk and never appears in a log line or URL. When `magpie web` is remote, the page goes\nthrough `magpie.service` and stays under magpie's origin, so magpie's key remains the outer\ngate.\n\n## Install\n\nRequires Node 22+. Inside magpie (once the package is merged into the community registry):\n\n```sh\nmagpie plugin add @magpie-community/page-usage-board\n```\n\nStandalone, from a checkout or the npm package:\n\n```sh\nnpm start            # or: node server.mjs\n# [magpie-usage] listening on http://127.0.0.1:3455/\n```\n\nThe board is local-only: the page answers loopback binds and loopback `Host` names, and a\nnon-loopback bind never serves it (403) — there is no remote-visitor auth channel. Scripts\nthat want the API set `PAGE_KEY` and send it as the `x-dash-key` request header. The service\nreads `~/.config/magpie/usage.jsonl`.\n\n## Configuration\n\n| Variable | Default | Meaning |\n|---|---|---|\n| `PORT` | `3455` | Listen port; `0` = let the OS pick. When the port is held, the service retries for ~8s, then reuses a live instance of the **same build** (recognised anonymously via the build id on `/api/ping`) or fails with a clear error when a different build or a foreign process holds it. It never scans upward. |\n| `HOST` | `127.0.0.1` | Bind address. Keep loopback: the board page answers loopback binds and loopback `Host` names only, and other local users of this machine can reach a loopback-bound board. |\n| `PAGE_KEY` | generated | Optional token for scripts that call the API (sent as the `x-dash-key` header). When unset, every start generates a random token — not persisted, not logged, not in any URL. Set it **empty explicitly** (`PAGE_KEY=`) to serve the API without a token. |\n| `ALLOWED_HOSTS` | empty | Comma-separated extra `Host` names the **API** may be reached by (e.g. behind a reverse proxy). The page stays loopback-only regardless. |\n| `GATEWAY` | `http://127.0.0.1:3425` | magpie's local gateway API. Resolved in this order: manifest `options.gateway` → `GATEWAY` → `MAGPIE_GATEWAY` → **`MAGPIE_ADDR`** (set by magpie's plugin host; a `0.0.0.0:`/`[::]:` prefix is normalised to loopback) → the `3425` default. |\n| `MAGPIE_KEY` | empty | Bearer key for the gateway, when the gateway requires one. |\n| `USAGE_JSONL` | `~/.config/magpie/usage.jsonl` | magpie's usage log. |\n| `MAGPIE_CONFIG_DIR` | `~/.config/magpie` | Explicit override for magpie's config directory (magpie itself has no such env — this is for tests and unusual layouts). The service resolves the dir the way magpie does: the **host's cwd** when it carries magpie markers (`usage.jsonl` / `plugins.json` / `providers.json` — the plugin host starts the service with the data dir as cwd, which covers portable installs) → `XDG_CONFIG_HOME/magpie` → `~/.config/magpie`. `usage.jsonl`, `plugin-providers.json` and `providers.json` default to files inside it. |\n| `MAGPIE_PROVIDERS_FILE` | `<magpie config dir>/plugin-providers.json` | Where brand logos are read from (magpie's own provider registry — see *Brand logos*). |\n| `ATTRIBUTION` | `local` | Remote attribution is **opt-in**: the default `local` keeps attribution on this machine's log; `ATTRIBUTION=remote` (or manifest `options.attribution: \"remote\"`) makes the service query the configured remote magpie — the provider key is sent to that remote magpie. |\n| `MAGPIE_PROVIDERS` | `~/.config/magpie/providers.json` | Where the remote URL and key are read from (used only with `ATTRIBUTION=remote`). |\n| `REMOTE_BASE` / `REMOTE_KEY` | empty | Explicit remote override (both required) instead of `providers.json`. |\n| `REMOTE_CALLERS` | empty | Caller names kept for the remote charts. **No default** — empty means no caller filtering. |\n| `REMOTE_PROVIDERS` | `magpie-direct,magpie-cf,remote-magpie` | Provider aliases counted as \"remote\" in the 24-hour split. The default is exactly magpie's own three route names; override via manifest `options.remoteProviders`. |\n\n## Manifest options\n\nThe magpie manifest (`magpie.options` in package.json) carries the same knobs. Options take\nprecedence over environment variables, and the built-in default applies when neither is set:\n\n| Option | Default | Meaning |\n|---|---|---|\n| `port` | `3455` | Service port. `magpie.page.service.option: \"port\"` tells magpie to inject the user's chosen port into `server(input, options)`; `index.mjs` forwards it to `startServer`. |\n| `attribution` | `\"local\"` | Keep `\"local\"` to hold attribution on this machine (the default — remote is never enabled implicitly). `\"remote\"` is the explicit opt-in that queries the configured remote magpie and sends the provider key to it. |\n| `remoteCallers` | `\"\"` | Caller filter for the remote charts; empty means no filtering. |\n| `remoteProviders` | `\"magpie-direct,magpie-cf,remote-magpie\"` | Provider aliases counted as \"remote\" in the 24-hour split. |\n\n## Languages\n\nThe interface ships in Chinese and English. `?lang=zh` or `?lang=en` forces one; otherwise\nthe page follows `navigator.language` automatically.\n\n## Brand logos\n\nThe quota wall shows provider brand icons. Their only source is magpie's own\n`plugin-providers.json` — the registry magpie maintains next to `usage.jsonl`\n(`MAGPIE_PROVIDERS_FILE` overrides the path). At startup the service reads that file once,\nkeeps only `data:image/...` URIs (each capped at 2 MB, at most 4 MB injected in total) and\ninjects them into the served HTML. There is no plugin-directory scanning, no download, no\ndisk cache and no `/logos` route: `https://` icons are deliberately not fetched, so the\nboard never contacts a third-party CDN on your behalf — providers without a data-URI icon\nfall back to a colored first-letter block.\n\n## Data and privacy\n\n- Reads this machine's `usage.jsonl` and magpie's local gateway API. The board itself sends\n  no telemetry; its Content-Security-Policy allows no third-party host at all.\n- **Remote attribution is opt-in and off by default.** Only `ATTRIBUTION=remote` (or manifest\n  `options.attribution: \"remote\"`) enables it: the service then makes read-only requests to\n  the configured remote magpie's own `/v1/magpie/usage/requests`, using the provider key\n  already configured in this machine's `providers.json` — that key is sent to that remote\n  magpie and nowhere else. Rows are filtered by `REMOTE_CALLERS` (no default filter) and\n  aggregated locally; no prompts or message bodies are involved. There is no second service\n  and no separate page key.\n- The page and its assets are served from `127.0.0.1`. The trust boundary is the local\n  machine: other local users can reach a loopback-bound board, and remote attribution reads\n  every caller's rows on the shared remote magpie (filtered for display, disclosed in the\n  Pages table).\n- The anonymous surface is exactly two routes: `GET /api/ping` (an identity fingerprint +\n  build id, used to recognise a live instance of the same build) and `GET /api/health`\n  (liveness). Every other `/api/*` route requires the token via the `x-dash-key` header,\n  every route checks `Host` to block DNS rebinding, and the board page itself is never\n  served on a non-loopback bind or a public `Host` name.\n- No prompts or message bodies are read — the service aggregates model, provider, tokens,\n  cost, timing and error counts.\n\n## Develop\n\nThese commands run from a git checkout — the npm package (`npm pack`) ships the runtime,\ndocs and notices; `test/` stays in the checkout.\n\n```sh\nnode --test             # auth/host/page gate, caller filtering, package metadata\nnpm run build:echarts   # rebuild static/echarts.min.js byte-for-byte (verify: git diff --exit-code static/echarts.min.js)\n```\n\n- `static/index.html` is the page source; at request time the service injects\n  `window.__DATA__`, `window.QLOGOS` (brand logos) and, on a loopback bind, `window.__KEY__`\n  into the served HTML.\n- `npm test` / `npm pack` run the same checks; `prepack` refuses to package a stray\n  `remote.js` or a literal page key.\n- Remote attribution defaults to off and must be opted into (see *Configuration*).\n\n## License\n\nMIT. `static/echarts.min.js` is a custom Apache-2.0 build of Apache ECharts, reproducible\nbyte-for-byte with `npm run build:echarts` (see `NOTICE`). Provider logos are collected at\nruntime from magpie's `plugin-providers.json` and are the trademarks of their owners, used\nonly to identify providers (see `NOTICE`).\n"
     },
     "@magpie-community/page-usage-tree": {
@@ -55729,9 +56439,86 @@
               "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCIgZmlsbD0ibm9uZSI+CiAgPHJlY3Qgd2lkdGg9IjEyOCIgaGVpZ2h0PSIxMjgiIHJ4PSIyOCIgZmlsbD0iIzNhM2Y0YiIvPgogIDxnIHN0cm9rZT0iI2U5ZTdmMiIgc3Ryb2tlLXdpZHRoPSI5LjYiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCI+CiAgICA8cmVjdCB4PSI0Mi40IiB5PSIxMy42IiB3aWR0aD0iNDMuMiIgaGVpZ2h0PSIyNi40IiByeD0iMTAuNCIvPgogICAgPHBhdGggZD0iTTY0IDQwdjE2Ii8+CiAgICA8cGF0aCBkPSJNMzAuNCA4Mi40VjcyLjhhMTAuNCAxMC40IDAgMCAxIDEwLjQtMTAuNGg0Ni40YTEwLjQgMTAuNCAwIDAgMSAxMC40IDEwLjR2OS42Ii8+CiAgICA8cmVjdCB4PSIxNC40IiB5PSI4Mi40IiB3aWR0aD0iMzAuNCIgaGVpZ2h0PSIyMi40IiByeD0iOS42Ii8+CiAgICA8cmVjdCB4PSI0OC44IiB5PSI4Mi40IiB3aWR0aD0iMzAuNCIgaGVpZ2h0PSIyMi40IiByeD0iOS42Ii8+CiAgICA8cmVjdCB4PSI4My4yIiB5PSI4Mi40IiB3aWR0aD0iMzAuNCIgaGVpZ2h0PSIyMi40IiByeD0iOS42Ii8+CiAgICA8cGF0aCBkPSJNMTguNCAxMTQuNGg5MS4yIi8+CiAgPC9nPgo8L3N2Zz4K"
             }
           }
+        },
+        "0.1.5": {
+          "file": "tgz/magpie-community-page-usage-tree-0.1.5.tgz",
+          "integrity": "sha512-xjxx1xE5T/Mz/pgb5SWnLHXo14Wo9O6tWW6lO8m1JF27QLTUnOTDIvwCVXZRxw8uxUM/b4fy76/ARGOPJ5sZQA==",
+          "time": "2026-12-01T13:20:59.748Z",
+          "manifest": {
+            "name": "@magpie-community/page-usage-tree",
+            "version": "0.1.5",
+            "description": "在 Magpie 窗口中按供应商 -> 账号 -> 模型查看用量，逐级展开调用、错误、Token 与费用。A page in Magpie's window: usage as provider -> account -> model, each level expandable, with calls, errors, tokens and cost from Magpie's local usage API.",
+            "type": "module",
+            "main": "./index.mjs",
+            "files": [
+              "index.mjs",
+              "serve.mjs",
+              "lib",
+              "page",
+              "ui",
+              "assets",
+              "LICENSE",
+              "README.md"
+            ],
+            "scripts": {
+              "start": "node serve.mjs",
+              "test": "node --test test/*.test.mjs"
+            },
+            "engines": {
+              "magpie": ">=0.1.1340"
+            },
+            "keywords": [
+              "magpie",
+              "magpie-page",
+              "magpie-plugin",
+              "usage",
+              "accounts",
+              "models",
+              "tokens",
+              "cost"
+            ],
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/page-usage-tree"
+            },
+            "homepage": "https://github.com/magpie-community/plugins/tree/main/packages/page-usage-tree",
+            "bugs": {
+              "url": "https://github.com/magpie-community/plugins/issues"
+            },
+            "magpie": {
+              "name": "账号用量 / Account usage",
+              "summary": {
+                "en": "A provider -> account -> model usage tree with per-account calls, errors, tokens and cost. Adds the account layer that Usage Glance's usage:summary does not contain, read from Magpie's local usage API.",
+                "zh": "按供应商 -> 账号 -> 模型查看用量，逐级展开调用、错误、Token 与费用。补充用量速览没有的账号层，数据来自 Magpie 本地用量 API。"
+              },
+              "page": {
+                "title": "Account usage",
+                "titles": {
+                  "en": "Account usage",
+                  "zh": "账号用量"
+                },
+                "file": "page/index.html",
+                "service": {
+                  "port": 3494,
+                  "option": "port"
+                },
+                "icon": "page/icon.svg"
+              },
+              "permissions": [],
+              "options": {
+                "port": 3494,
+                "currency": "usd",
+                "chineseUnits": false,
+                "usdCny": 0
+              },
+              "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCIgZmlsbD0ibm9uZSI+CiAgPHJlY3Qgd2lkdGg9IjEyOCIgaGVpZ2h0PSIxMjgiIHJ4PSIyOCIgZmlsbD0iIzNhM2Y0YiIvPgogIDxnIHN0cm9rZT0iI2U5ZTdmMiIgc3Ryb2tlLXdpZHRoPSI5LjYiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCI+CiAgICA8cmVjdCB4PSI0Mi40IiB5PSIxMy42IiB3aWR0aD0iNDMuMiIgaGVpZ2h0PSIyNi40IiByeD0iMTAuNCIvPgogICAgPHBhdGggZD0iTTY0IDQwdjE2Ii8+CiAgICA8cGF0aCBkPSJNMzAuNCA4Mi40VjcyLjhhMTAuNCAxMC40IDAgMCAxIDEwLjQtMTAuNGg0Ni40YTEwLjQgMTAuNCAwIDAgMSAxMC40IDEwLjR2OS42Ii8+CiAgICA8cmVjdCB4PSIxNC40IiB5PSI4Mi40IiB3aWR0aD0iMzAuNCIgaGVpZ2h0PSIyMi40IiByeD0iOS42Ii8+CiAgICA8cmVjdCB4PSI0OC44IiB5PSI4Mi40IiB3aWR0aD0iMzAuNCIgaGVpZ2h0PSIyMi40IiByeD0iOS42Ii8+CiAgICA8cmVjdCB4PSI4My4yIiB5PSI4Mi40IiB3aWR0aD0iMzAuNCIgaGVpZ2h0PSIyMi40IiByeD0iOS42Ii8+CiAgICA8cGF0aCBkPSJNMTguNCAxMTQuNGg5MS4yIi8+CiAgPC9nPgo8L3N2Zz4K"
+            }
+          }
         }
       },
-      "latest": "0.1.4",
+      "latest": "0.1.5",
       "readme": "## 中文说明\n\n在 Magpie 窗口中按 **供应商 -> 账号 -> 模型** 查看用量，逐级展开调用、错误、\nToken、缓存和费用。它补充「用量速览」没有的账号层：数据由插件自己的本地服务\n向 Magpie 网关查询，页面不直接读取 Magpie 的配置文件。\n\n# @magpie-community/page-usage-tree\n\n## English\n\nA page in Magpie's window that shows usage as a three-level tree:\n**provider -> account -> model**. Each level expands into the next, with\ncalls, errors, tokens, cache and cost at every level.\n\nUsage Glance (`@magpie-community/page-usage`) shows totals and per-model usage\nfrom `usage:summary`. This page adds the provider -> account -> model tree,\nincluding calls, errors and cost for each account. `usage:summary` deliberately\ncontains no per-account data, so this page asks Magpie's local gateway for the\nusage it already counted.\n\n```sh\nmagpie plugin add @magpie-community/page-usage-tree\n```\n\n## Architecture\n\n- `page/index.html` and `page/boot.js` are the launcher Magpie sandboxes. They\n  read the theme, language, theme tokens and this plugin's own options, then\n  navigate the frame to the local service. They never probe the service first:\n  a plugin page's CSP uses `connect-src 'none'`.\n- `ui/app.html`, `ui/app.js`, `ui/view.js`, `ui/i18n.js` and `ui/style.css` are\n  the page, served by the local service. It uses Magpie's own `--magpie-*`\n  colours, font and control shapes.\n- `index.mjs` is the OpenCode v1 host part. The service runs inside Magpie's\n  plugin host, so it stops when Magpie stops the plugin.\n- `magpie.page.service` lets the same page work through `magpie web`.\n- `lib/gateway.mjs` asks the gateway for `GET /v1/magpie/usage?period=...` and\n  `GET /v1/magpie/usage/requests?period=...&account=...`. The gateway applies\n  Magpie's own accounting and pricing before this page groups the answer.\n- No CLI is started, no `providers.json`, `settings.json`, `fxrate.json` or\n  `usage.jsonl` is read, and there is no ledger fallback.\n- Each period's aggregate is cached under\n  `~/.cache/magpie/usage-tree/<period>.json`. A page shows the last read at\n  once and the service reads again behind it. Refresh (`fresh=1`) reads past\n  the cache. The page opens on today.\n- Calls and errors are Magpie's: a try handed on to another account is not a\n  call of its own, and API-key calls are a clearly marked group, not an\n  account. Session-file rows are included because the gateway counted them.\n- The page speaks Chinese and English. Every other language falls back to\n  English, and the launcher follows the window's language too.\n\n## Currency and units\n\nThe gateway reports cost in USD, Magpie's default. The page shows `$` unless\nMagpie's page bridge supplies its own display settings (for example\n`currency`, `chineseUnits` and an exchange rate), or this plugin's options\nexplicitly set `currency: \"cny\"` and a `usdCny` rate. Only then does it\nconvert for display. Token counts use `K`, `M` and `B`; Chinese `万` and `亿`\nare used only when the language is Chinese and `chineseUnits` is on.\n\nThe current Magpie page bridge exposes language and theme, but not the global\nSettings preferences. Until those fields are supplied by the bridge, the\nplugin's own options remain the supported fallback. Theme and visibility\ncallbacks re-read those options once; no Magpie settings file is read, no\nconfiguration read is declared, and nothing is polled.\n\n## Token measure\n\n`Tokens include cache` is on by default. It controls whether cache reads and\nwrites are part of the token measure used by the summary, row values, token\nshares and token sorting. Turning it off leaves the input + output total\nvisible while keeping cache in the detail line. The page remembers the choice.\nThe detail line also shows Magpie's cache hit rate: cache reads over the counted\nprompt, with calls whose vendor reports no cache left out of the denominator.\nAs in Magpie's own usage view, a row with no cache reads omits the rate; a row\nwith cache-uncounted calls says how many calls were left out. A mixed row shows\nboth notes. Hit-rate percentages use Magpie's rounding rule, so a rate below\n100% is never displayed as a misleading `100%`. If an account's per-model\nrequest read fails, the page keeps its account totals and says that model\ndetails are temporarily incomplete.\n\n## Security\n\n- Listens on `127.0.0.1` only.\n- Uses a random token for every `/api/tree` and `/api/settings` request.\n- Checks `Host` and `Origin`; the local sandbox's opaque origin is allowed for\n  the page API. CORS preflight is answered for both page APIs.\n- Reads nothing from Magpie's configuration files. It only calls the local\n  gateway.\n- Aggregation stays local; no data is uploaded.\n- If another copy of this plugin owns the port, `/healthz` says which version\n  it is. The same build is reused. A different build, or another service, is\n  reported as an occupied port and is never killed: the listener may be the\n  plugin host that serves every plugin.\n\n## Options\n\n```json\n{\n  \"port\": 3494,\n  \"currency\": \"usd\",\n  \"chineseUnits\": false,\n  \"usdCny\": 0\n}\n```\n\n`currency: \"cny\"` also needs `usdCny` for a meaningful conversion. Without a\nrate the page keeps showing USD rather than inventing one.\n\n## Run and test\n\n```sh\nnode serve.mjs --port 3494\nnode --test --test-force-exit test/*.test.mjs\n```\n\n`test/parity.test.mjs` compares the gateway aggregation with\n`magpie usage 7d` when a CLI and gateway are available. API-key groups are\nexcluded from the account-count comparison because Magpie's accounts table\ndoes not list them.\n\n`test/lifecycle.test.mjs` checks that the same build reuses a running service,\nthat another build is reported and left running, and that a host on its way\nout releases the port.\n"
     },
     "@magpie-community/page-window-warmup": {
@@ -56401,9 +57188,83 @@
               "rate-limit"
             ]
           }
+        },
+        "0.1.9": {
+          "file": "tgz/magpie-community-page-window-warmup-0.1.9.tgz",
+          "integrity": "sha512-GWASDUgdIaHwln2leLFR/XvJt6vUvh5xNi0yIK/Ik5scVzj1Xt2uOxIGFeZJYAKJrH/tKMaz/KZNNfuBRxk8RQ==",
+          "time": "2026-12-01T13:21:00.141Z",
+          "manifest": {
+            "name": "@magpie-community/page-window-warmup",
+            "version": "0.1.9",
+            "description": "窗口预热 Window Warmup：定时消息插件，定时给指定供应商/账号/模型发一条短消息，在额度窗口重置后、每天定时或每隔几小时自动预热保活，提前开启5小时/每周订阅额度（配额）窗口，适用 Codex、Claude、GLM 智谱、ZCode 等。Scheduled keep-alive message to warm up quota / usage / rate limit windows after reset (cron-like).",
+            "author": "YangHonghang (https://github.com/YangHonghang)",
+            "type": "module",
+            "license": "MIT",
+            "main": "dist/plugin.js",
+            "files": [
+              "dist",
+              "page",
+              "README.md",
+              "LICENSE"
+            ],
+            "engines": {
+              "magpie": ">=0.1.1340",
+              "bun": ">=1.4.2"
+            },
+            "scripts": {
+              "build": "bun scripts/build.ts",
+              "typecheck": "tsc --noEmit",
+              "test": "bun test"
+            },
+            "magpie": {
+              "page": {
+                "title": "Window Warmup",
+                "titles": {
+                  "zh": "窗口预热",
+                  "zh-TW": "窗口預熱",
+                  "ja": "ウィンドウ予熱"
+                },
+                "file": "page/index.html",
+                "service": {
+                  "port": 3492,
+                  "option": "port"
+                },
+                "icon": "page/icon.svg"
+              },
+              "options": {
+                "port": 3492
+              },
+              "permissions": [],
+              "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjODU4NThkIiBzdHJva2Utd2lkdGg9IjEuNSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj4KICA8cmVjdCB4PSIzIiB5PSIzIiB3aWR0aD0iMTgiIGhlaWdodD0iMTgiIHJ4PSI0Ii8+CiAgPHBhdGggZD0iTTMgOGgxOCIvPgogIDxjaXJjbGUgY3g9IjYuMiIgY3k9IjUuNSIgcj0iLjkiIGZpbGw9IiM4NTg1OGQiIHN0cm9rZT0ibm9uZSIvPgogIDxjaXJjbGUgY3g9IjkiIGN5PSI1LjUiIHI9Ii45IiBmaWxsPSIjODU4NThkIiBzdHJva2U9Im5vbmUiLz4KICA8cGF0aCBkPSJNOC4zIDE4LjJjLTEuMi0xIDEuMi0xLjYgMC0yLjZzMS4yLTEuNiAwLTIuNiIvPgogIDxwYXRoIGQ9Ik0xMiAxOC4zYy0xLjMtMS4yIDEuMy0yIDAtMy4yczEuMy0yIDAtMy4yIi8+CiAgPHBhdGggZD0iTTE1LjcgMTguMmMtMS4yLTEgMS4yLTEuNiAwLTIuNnMxLjItMS42IDAtMi42Ii8+Cjwvc3ZnPgo="
+            },
+            "devDependencies": {
+              "typescript": "5.9.3",
+              "@types/bun": "1.4.4"
+            },
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/window-warmup"
+            },
+            "homepage": "https://github.com/magpie-community/plugins/tree/main/packages/window-warmup",
+            "bugs": "https://github.com/magpie-community/plugins/issues",
+            "keywords": [
+              "magpie",
+              "magpie-page",
+              "magpie-plugin",
+              "llm",
+              "window-warmup",
+              "cron",
+              "quota",
+              "warmup",
+              "keep-alive",
+              "schedule",
+              "rate-limit"
+            ]
+          }
         }
       },
-      "latest": "0.1.8",
+      "latest": "0.1.9",
       "readme": "# 窗口预热（Window Warmup）\n\n> **注意**：定时自动发送会真实消耗所选账号的订阅额度；部分厂商（尤其 Claude 订阅）可能把定时自动请求视为异常用量。是否使用、何时使用由用户自行判断并承担风险。\n>\n> **Note**: Scheduled sends really spend the chosen account's subscription quota. Some vendors (Claude subscriptions especially) may treat scheduled automated requests as unusual use. Whether and when to use it is the user's own call and risk.\n\nWindow Warmup is a page plugin for [magpie](https://usemagpie.ai) that sends a short keep-alive message to a provider, account and model of your choice — right after a quota window resets, at a fixed time of day, or every few hours — so the next subscription usage window opens early. It runs inside the Magpie host process; a local page manages tasks and shows run history.\n\n在 magpie 窗口里按计划给指定供应商、账号和模型发一条短消息，用来提前开启下一轮额度（订阅）窗口。消息内容固定为 `hi`、`max_tokens: 16`，只当探活用，不可自定义；**每条消息都会真实发给所选模型并计费**。\n\n本插件是 magpie 社区插件，源码在 [magpie-community/plugins 的 packages/window-warmup](https://github.com/magpie-community/plugins/tree/main/packages/window-warmup)，作者 [YangHonghang](https://github.com/YangHonghang)。\n\n## 安装\n\n```sh\nmagpie plugin add @magpie-community/page-window-warmup\n```\n\n也可以在 magpie 插件页的搜索框里搜 `warmup` 或「窗口预热」找到它。装好后在侧边栏 Plugins 下出现 **Window Warmup**（窗口预热）标签页。页面界面的语言跟随 Magpie 本身（zh / zh-TW / en / ja），不单独设置。\n\n新包在 npm 上还没有第一个版本时，magpie 从社区仓库的 `dist` 分支安装并在之后自动更新，功能不受影响；npm 上有版本之后按常规方式安装即可。\n\n## 更新说明\n\n- **0.1.7**：没有额度卡的订阅账号（如 ChatGPT API）也能选，用每天定时或每隔几小时触发（需要 magpie v0.1.4621 或更新）。\n- **0.1.4**：修复 Antigravity 等窗口重置后不自动发送的问题（这类卡在窗口空闲时不清空重置点，详见「三种触发」）；服务口令持久化，Magpie 重启插件后已打开的页面不再报「口令不对」；新建任务在列表底部展开。\n- **0.1.3**：编辑区在所编辑任务的下方展开；页脚链接不再改动编辑区按钮的样式。\n- **0.1.2**：模型缓存只存分档变体的供应商（如 Antigravity）也能选到模型；「反馈问题」附带匿名诊断日志。\n- **0.1.1**：被路由组隐藏的模型照常发送，不再报「已不在模型列表」。\n- **0.1.0**：首个版本，支持窗口重置后、每天定时、固定间隔三种触发。\n\n## 三种触发\n\n| 触发 | 到期点 | 去重 |\n|---|---|---|\n| 窗口重置后 | 账号额度窗口的 `resetsAt` 加 30 秒宽限（确保 magpie 侧已完成重置）；窗口空闲（重置点已过或没有）则立即到期 | 同一 `resetKey` 最多尝试一次，成功、失败、未知都算；有重置点时 key 就是重置点本身，同一轮重置只发一次；没有重置点的空闲窗口按快照所在小时计 key |\n| 每天定时 | 指定 IANA 时区的 `HH:MM`；夏令时跳过的时刻顺延到跳变后第一个有效时刻，重复时刻取较早一次 | 按到期点记 |\n| 固定间隔 | 起点 anchor 之后每 1–168 小时一个点 | 按到期点记 |\n\n所有任务都必须选定账号（预热发给具体账号或 key；交给网关自动选，就没有稳定的去重与窗口归属）。调度器只保留一个定时器，最长睡 10 分钟就醒来重算，系统睡眠、改系统时间都能自愈。额度快照约每 10 分钟及每次发送后刷新。magpie 的额度缓存只在它路由请求那一刻读卡（没有托盘的 `magpie web` 平时不读），所以窗口任务快到期要发送时，以及发送满 1 分钟后，插件会让 magpie 重读这一张订阅卡（`POST /v1/magpie/quotas/refresh`，同用量页单卡「刷新」，只查余额）；卡片读取时刻（`readAt`）早于上次发送的空闲读数一律不信，宁可晚发也不重发。\n\n有的供应商（如 Antigravity）在窗口空闲时不清空重置点，而是报「读卡时刻 + 窗口长度」，每读一次往后推一次。插件不按供应商区分，而是看读数本身：新出现的未来重置点满 1 分钟后再读一次卡，如果重置点在到来之前往后挪了、挪动量与两次读卡间隔相差不超过 5 秒、且用量为 0，就按空闲处理（同样按小时计 key）；同一个重置点隔 1 分钟以上重读仍不变，就确认是真在计时。所以这类窗口会比重置点晚 1～3 分钟发出。\n\n还有一种报法：旧窗口到期后，卡上直接出现下一轮的重置点（如 Antigravity 报「旧重置点 + 5 小时」）并保持不动，看着和真在计时一样，其实没人开窗。插件的判定是：读到新重置点时旧重置点已经过去、插件在旧重置点之后没发过、且用量为 0，就当空闲立即发，去重 key 取那个已过去的旧重置点，所以每轮最多发一次。发送后厂商若真开了窗，重置点会变成「发送时刻 + 窗口长度」；若厂商其实已自动开了下一窗、重置点不变，也不会再发。\n\n## 模型与思考档位\n\n模型选「自动」时，任务里不存选中值，每次发送前按统一账号规则现选（目录与调度器同一份实现）：\n\n- 可选模型以 Magpie 的模型缓存为基础，按账号收窄：key 账号只留该 key 能看到的模型（缓存里的 Keys 指纹），providers.json 的 accountModels 给账号配了清单就只留清单内的；\n- 没有模型缓存的供应商（插件型订阅供应商本来就不写缓存）退而用 `/v1/models` ∪ 启用清单的全部模型，此时不按账号区分；两者都空 → 本次失败「供应商 X 还没有模型列表，无法自动选模型」；\n- 收窄后按模型 id 最后一段的规格词排序 `flash < lite < mini < nano < small < turbo`（整词匹配、不分大小写，\"minimax\" 不算 mini），都不含的排最后；同档按 id 数字感知降序（新版本优先），取第一个；\n- 收窄后一个模型都不剩 → 本次失败「账号 X 没有可用模型」。\n\n插件页的目录会直接显示每个账号「自动」当前会选中谁。\n\n思考档位同样不保存在任务里，每次发送前从当次 `/v1/models` 取该模型自己的档位列表现算，模型配置变了下次发送自动跟随：\n\n- 模型不在 `/v1/models` 里（被路由组藏掉、靠启用清单兜底发送）时拿不到档位元数据，按「不适用」处理，不带 `reasoning_effort` 照发；\n- 模型不支持思考或档位列表为空 → 不带 `reasoning_effort`；\n- 档位里有 `none`（`disabled`/`off` 视同）→ `reasoning_effort: \"none\"`，能关就关；\n- 否则取该模型列表里最低一档（已知名按 `minimal < low < medium < high < xhigh < max` 排，纯数字思考预算低于所有命名档；全部是不知名的取列表第一档）。\n\n每次执行记录都会写下当次实际用的模型与档位。\n\n## 失败与补发\n\n- **失败不暂停**：失败、超时（30 秒内没有结果，记 `unknown`，「可能已发送」）只写进执行记录，原因原样显示在页面上，任务保持启用，下一个时刻照常；不自动重发本次。\n- **同一任务不重叠**：上一次发送还没结束，本次记「跳过」。\n- **Magpie 关闭期间不执行**：调度跑在 magpie 宿主进程里，magpie 没开就没有发送。重新打开（或从睡眠恢复）后，每个任务最多补发一次：每天定时/固定间隔任务补发最近错过的应到点（须晚于任务最后一次编辑；每天定时只回看最近 48 小时），多个错过的点只补一个；窗口任务由 `resetKey` 去重兜着，同一轮重置不会发第二次。\n- 找不到账号或窗口时记失败原因，不发送；额度快照取不到（刷新一直失败）时静默等下一轮刷新，不写执行记录。\n- magpie 刚启动、额度缓存还是空的时候，插件会兜底读一次完整额度接口（只读余额，不发模型请求，15 秒超时）；两次兜底读取至少间隔 5 分钟。\n\n## 反馈问题（自动附上诊断日志）\n\n遇到选不到账号/模型、窗口没触发、发送失败等问题，点页面底部的「反馈问题」：\n\n1. 点「① 复制 issue 链接」，在浏览器地址栏粘贴打开。链接指向社区仓库的新建 issue 页，标题已预填 `window-warmup: `。\n2. 回到本页点「② 复制问题内容」，粘贴到 issue 正文。内容是问题模板（描述、复现步骤、环境），后面折叠附着脱敏后的诊断日志。\n\n之所以要复制两次：Magpie 把插件页放在 `sandbox=\"allow-scripts\"` 的框架里，插件页不能打开新窗口、不能下载文件，也不能用剪贴板 API，只能整段复制文本。诊断日志有十几 KB，超出 GitHub 预填链接能带的长度，所以要单独粘贴。直接用浏览器打开本插件服务的页面时，「在 GitHub 新建 issue」链接可以直接点开。\n\n收集诊断只读，不发模型请求，也不改任何任务或状态。诊断日志里有：\n\n- 插件版本、运行时、网关与各数据文件能否读到；\n- 每个供应商的原始数据（`/v1/models` 的模型与思考档位、`providers.json` 的启用清单与 `accountModels`、Magpie 模型缓存、额度卡窗口），以及页面目录据此算出的账号与可选模型——两边并列，能直接看出是哪一步对不上；\n- 每个任务的配置、调度标记、下次执行点，以及「此刻会发给哪个账号、用哪个模型和档位」的预演结果（只算不发）；\n- 每个任务最近 20 条执行记录。\n\n隐私：账号名（邮箱等）、key 原文、key 指纹、key 名、任务名、额度卡显示名都不会导出。账号和 key 换成 `acct-1`、`key-1` 这样的别名，同一份文件里同一个账号始终是同一个别名；执行记录原因、上游报错等自由文本会抹掉邮箱、key 形态串、`Bearer` 口令、URL 里的口令参数和家目录用户名（含状态文件写入失败时报错里的路径）。已知账号名少于 4 个字符时（如 `bob`），不会从自由文本里替换，免得误伤 `GLM-5.3` 这类模型 id；这类短名字若出现在上游报错里会原样保留。供应商 id、模型 id、窗口名会原样保留，这些是排错所需。提交前可以在 GitHub 的预览里自己检查一遍。\n\n体积：每个列表最多 200 条、每段文本最多 400 字，超出部分在 `truncated` 里注明，常见规模在十几 KB。整段正文超过 GitHub 的字数上限时改用紧凑 JSON，仍然超出就截断并注明。\n\n## 供应商 → 账号 → 模型：级联选择是怎么拼出来的\n\nMagpie 没有给插件提供「列出供应商、每个供应商有哪些账号、每个账号能用哪些模型」的接口：`/v1/models` 只有一张不分账号的模型清单，`/v1/magpie/quotas` 只有额度卡，账号与 key 的对应关系只存在于 Magpie 自己的配置和缓存文件里。插件把下面几处现成数据拼成一份目录，每一级的做法与它可能对不上的情况都在下面说明；拼不上的后果统一收在[「已知限制」](#已知限制插件拿不到的信息)的数据缺口表里。\n\n| 来源 | 取用内容 | 用在哪一级 |\n|---|---|---|\n| 网关 `GET /v1/models` | 全部模型 id、`owned_by`、思考档位 | 供应商归属、模型的存在性判定、思考档位 |\n| 网关 `GET /v1/magpie/quotas?kept=1` | 额度卡：`provider`、`user`、`windows`、`readAt` | 订阅账号、窗口；补充只有额度卡的供应商 |\n| 网关 `GET /v1/magpie/accounts`（magpie v0.1.4621 起） | 每个供应商的订阅账号（`kind: \"account\"` 的 `user`） | 没有额度卡的订阅账号（如 ChatGPT API） |\n| 文件 `<配置目录>/providers.json` | 每个供应商启用的 key（只算指纹）、key 名、`accountModels`、`models`（启用的模型清单） | key 账号；模型第 2 层过滤；第 3 层存在性的兜底来源 |\n| 文件 `<缓存目录>/models/<供应商id>.json` | Magpie 上次「获取模型」的结果：每个模型的 `ID` 与 `Keys`（能看到它的 key 指纹） | 模型第 1 层过滤（按 key 可见性） |\n\n服务端 `/api/catalog`（`src/gateway.ts` 的 `fetchCatalog`）一次算好整份目录，页面打开时拉取、之后每 60 秒刷新一次；调度器每次发送前用**同一份规则**（`src/accounts.ts`）重新计算，所以页面上显示的账号、模型和「自动」选中项，与实际发送时一致。\n\n### 1. 供应商\n\n- `/v1/models` 里的每个模型按 `owned_by`（真正接住请求的一方）归到供应商，没有 `owned_by` 时取 id 的第一段；`group/` 路由组不列出，归不到供应商的模型丢弃（任务必须有供应商）。\n- 额度卡上出现的供应商也列出，即使它暂时没有模型；远程 key 卡的 `<p>/~keys` 归一成 `<p>`。\n- **可能对不上**：额度卡上的供应商名是订阅 agent 名，在 Magpie 里改过名的供应商，目录里的账号与模型可能因此匹配不上。\n\n### 2. 账号\n\nMagpie 内部用「候选 ID」区分同一供应商下的多把 key 和多个订阅登录，但没有接口把它们列出来。插件从两处还原：\n\n- **key 账号**：读 `providers.json`，取该供应商的第一把 `key` 与 `keys[]` 中未停用（`off` 不为 `true`）的 key，对 key 原文做 sha256 并取前 5 字节的小写 hex 作为指纹。这与 Magpie `internal/provider/keys.go` 的 keyID 算法一致，因此能同时对上模型缓存里的 `Keys` 和发送时的候选 ID。账号 id 是指纹，显示名是 key 名（没起名则显示指纹），按指纹去重。**key 原文算完指纹即丢。**\n- **订阅账号**：该供应商名下、非 key 卡的额度卡的 `user`，去重后原样作为账号 id 与显示名。\n- **没有额度卡的订阅账号**：厂商不报额度的订阅没有额度卡，比如 ChatGPT API（`chatgpt-api`，OpenAI 的接口不报它的用量），只出现在 `/v1/magpie/accounts` 里。插件把这些账号也列出（与已有额度卡的同名账号不分大小写去重；只挂到目录里已有的供应商上），它们没有窗口，只能用「每天定时」「每隔几小时」触发。ChatGPT API 与同一 ChatGPT 账号的 Codex 共用一个 5 小时与每周窗口：要「窗口重置后」预热，选 Codex 下的这个账号即可。旧版 magpie 没有这个接口时按「没有」处理。\n- **可能对不上**：指纹算法是插件与 Magpie 内部实现的约定，哪天 Magpie 改了 keyID 算法，key 目录、模型缓存可见性、发送头三处会同时失配，key 账号集体失效，需要插件发版跟随。\n\n窗口挂到账号上的方式：\n\n- 订阅账号按 `user` 精确匹配额度卡。\n- key 账号先用指纹反查 key 名，再找 `<p>/~keys` 卡里 `user` 与 key 名相同（不分大小写），或以「名字 · 」开头（同名多把 key 时的打码形态）的那张。远程 Magpie 会给每把网关 key 单独发这样一张限额卡。\n- 没起名的 key 无法匹配：额度卡上只有打码后的名字，插件算不出对应关系，这类账号没有窗口。\n- `unlimited: true` 的「不限额」占位不算窗口。没有窗口的账号不提供「窗口重置后」触发。\n\n账号下拉没有「自动」项，所有任务都必须选账号。旧任务里存的账号值原样保留并标注「不在当前账号列表」；存的是 key 名的照样按名字发送，兼容升级。\n\n### 3. 模型（三层过滤）\n\n对选定的账号，候选模型依次经过：\n\n1. **按 key 可见性**：仅当该供应商有模型缓存且账号是 key 指纹时，只留 `Keys` 为空（所有 key 可见）或包含这把指纹的模型。\n2. **按 `accountModels`**：`providers.json` 给这个账号（键为 key 指纹，或小写的订阅账号名）配了模型清单时，只留清单内的（比对不带供应商前缀的 id）。\n3. **按当前存在**：只留此刻仍在 `/v1/models` 里，**或仍在 `providers.json` 的 `models`（用户启用的清单）里**的。后者接住被模型路由组（`unlists: true`）藏出 `/v1/models` 的模型——Magpie 不区分「藏起来」和「下线了」，进了路由组的模型从公开清单消失，但网关仍然接受发送，用户明确启用的清单是它还在的唯一凭据。\n\n没有模型缓存的供应商退化为 `/v1/models` ∪ 启用清单的全部模型（去重），所有账号共用同一份清单，跳过第 1 层——模型缓存文件只有 key 型供应商才写，插件型订阅供应商（zcode、各类 OpenCode 登录插件）没有按账号的模型可见性，自动选出的模型该账号可能无权使用，发送时才发现。缓存、`/v1/models` 与启用清单三者都拿不到该供应商的模型时，模型下拉禁用，并提示到 Magpie 里「获取模型」。\n\n**可能对不上**：模型缓存里的 id 不一定是对外 id。例如 antigravity 的缓存存的是分档变体（`gemini-3.8-flash-high` / `-low` / `-tiered`），`/v1/models` 与启用清单里只有合并后的 `gemini-3.8-flash`，重新「获取模型」也不会变。所以候选模型取缓存 ∪ `/v1/models` ∪ 启用清单（0.1.2 起），再经第 3 层只留对外 id；缓存外的模型没有 `Keys`，第 1 层按所有 key 可见处理。\n\n下拉首项「自动」按「模型与思考档位」一节的规则，从过滤后的列表里现选，并在旁边附注当前会选中哪个模型。\n\n### 4. 发送时怎么指定到这个账号\n\n预热消息发往 `/v1/chat/completions`，用 `X-Magpie-Account` 头钉住账号：\n\n- **订阅账号**：头值是账号名原文；含非 ASCII 字符时按 UTF-8 字节写入头部。\n- **key 账号**：该供应商启用的 key 不少于 2 把时，头值是 `<供应商>#<指纹>`；只有 1 把时不带这个头。此时候选 ID 就是供应商 id，带了反而选不中。\n- **旧任务存的 key 名**：原样作为头值发送。\n\n同时带 `X-Magpie-Session: window-warmup/<任务id>`，方便在 Magpie 日志里识别来源。\n\n### 文件位置怎么推断\n\n插件装在 `<配置目录>/plugins/node_modules/magpie-window-warmup/dist` 时，从这个路径往上 4 级就是 Magpie 的配置目录：\n\n- 它等于安装版配置目录（`$XDG_CONFIG_HOME`，或 `~/.config` 下的 `magpie`）时，缓存目录取安装版位置（`$XDG_CACHE_HOME`，或 `~/.cache` 下的 `magpie`）。\n- 否则视为便携版，缓存目录是 `<配置目录>/cache`。\n\n路径对不上（源码态开发等）时，按安装版目录读取。两种文件的读取结果在进程内缓存 5 秒；读不出时按「没有」处理，目录照常返回，不会整体报错。\n\n## 插件只读的 Magpie 数据\n\n除本地网关外插件没有任何对外连接；上节表格里的两份文件和三个网关读接口（地址取 `MAGPIE_ADDR`，默认 `http://127.0.0.1:3425`）全部只读不写，另外只调用 `/v1/chat/completions` 发预热消息，以及 `/v1/magpie/quotas/refresh` 让 Magpie 重读单张额度卡。\n\n- **providers.json 红线**：key 原文只在「读文件 → 算指纹」这一步存在，不保存、不写日志、不进错误信息、不外传；配置文件损坏时报固定文案，绝不把文件内容带出来。\n- **模型缓存**只读每个模型的 `ID` 与 `Keys`（key 指纹），不含 key 原文与 key 名。\n\n模型下拉被禁用并提示「还没有这个供应商的模型列表。请到 Magpie『供应商』里打开它，点『获取模型』。」时，就是 `/v1/models`、providers.json 的启用清单与模型缓存三样都拿不到该供应商的模型。\n\n## 已知限制：插件拿不到的信息\n\n插件的判断都来自 magpie 暴露的额度卡、模型列表与本地配置。下面这些情况它无法确认或纠正，任务可能失败、没有按预期开窗，或仍然产生费用。\n\n**数据缺口：Magpie 没有的接口，插件是怎么绕的，哪里可能翻车**\n\n核心功能只需要「到点给某供应商、某账号的某模型发条消息」，但 Magpie 没有账号与模型目录接口（一个 `GET /v1/magpie/catalog` 就能根治），插件只能按上文的方式拼。拼的过程依赖的每个缺口如下，这些也是希望 Magpie 未来补上的接口：\n\n| Magpie 没提供的 | 插件的替代做法 | 可能出现的问题 |\n|---|---|---|\n| 账号与模型目录接口 | 从 `/v1/models`、额度卡、网关账号列表、`providers.json`、模型缓存五份数据拼目录 | 下面各行的一切错配场景 |\n| `/v1/models` 里被路由组隐藏的模型（`unlists: true`，清单不显示但发送仍接受） | 用 `providers.json` 的启用清单兜底判定存在（0.1.1 起） | 旧版本表现为模型下拉禁用、任务报「已不在模型列表」；启用清单也过期时（模型真下线但没重新获取）会照发并收到上游报错 |\n| 插件型订阅供应商的按账号模型可见性（缓存文件只有 key 型供应商写） | 不按账号区分，列出全部模型 | 自动选出的模型该账号可能无权使用，发送时才失败 |\n| 缓存模型 id 与清单 id 的统一 | 候选取缓存 ∪ `/v1/models` ∪ 启用清单，按对外 id 收窄（0.1.2 起） | 旧版本表现为该供应商「这个账号没有可用模型」；缓存外的模型拿不到按 key 的可见性，key 账号可能选中自己无权使用的模型，发送时才失败 |\n| key 与账号对应关系的接口 | sha256 指纹三方对齐（key 目录、缓存 `Keys`、发送头） | Magpie 更改 keyID 算法时三处同时失配，key 账号集体失效 |\n| 起名 key 之外的额度卡匹配方式 | 指纹反查 key 名再按卡名匹配 | 没起名的 key 匹配不上（卡名是打码形态），账号没有窗口，窗口任务会一直报「账号的额度里没有这个窗口」 |\n| 订阅供应商的稳定 id | 额度卡上的供应商名按订阅 agent 名对 | 在 Magpie 里改过名的供应商，目录里的账号与模型可能匹配不上 |\n| 额度卡对「窗口空闲」的统一表示（有的卡报 `resetsAt: null`，有的报已过去的时间，Antigravity 报「读卡时刻 + 窗口长度」） | 不按供应商区分，看重置点是否随读卡同步后挪，或是旧重置点过后直接出现的下一轮重置点，且用量为 0（0.1.4 起） | 0.1.3 及以前，Antigravity 的窗口重置后一直不自动发送，只能手动发；判定要多读一次卡，发送比重置点晚 1～3 分钟；旧版 Magpie 不给 `readAt` 时无法判定，仍是旧表现 |\n| 发送侧「模型不存在」的可判别错误 | 只能按 HTTP 错误原文记录 | 「已下线」和「该账号无权使用」在执行记录里无法区分 |\n\n**计费与窗口**\n\n- **发送成功不等于窗口已开始**：有的供应商要累计到一定用量才开窗，或只在特定模型、端点上计入订阅用量；插件只能记录「已发送」，无法验证窗口是否真的开了。\n- **免费额度、赠送额度优先**：`hi` 可能只消耗赠送额度，订阅窗口不会开始；额度卡也未必能区分扣的是哪一档。\n- **固定周期的订阅**：自然月或固定重置日的订阅不随首次使用提前开窗，预热对它们没有效果。\n- **失败也可能计费**：上游在返回错误前已经受理的请求，插件只能按 HTTP 结果记「失败」或「结果未知」，无法知道是否扣了额度。\n- **空闲窗口按小时重试**：窗口一直不开时（例如上面几种），空闲窗口每小时尝试一次，每次都会真实发送，可能持续产生费用。\n\n**额度与账号信息**\n\n- **供应商没有额度卡**（常见于插件型订阅供应商）：看不到窗口，只能用每天定时或固定间隔。\n- **额度卡瞬断或 Magpie 没在运行**：插件静默等下一轮刷新，可能错过一次重置；Magpie 关闭期间不执行，重开后每个任务最多补发一次。\n- **空闲窗口的报法各家不同**：插件靠读数本身判断窗口是否空闲（见「三种触发」）。如果某家的卡在窗口真在计时时，重置点也随读卡往后推、用量又显示 0，插件会把它当成空闲，每小时最多多发一次。旧重置点过后直接出现下一轮重置点、用量又显示 0 时，插件也当空闲发一次：若那其实是自动续上的固定周期窗口，或有人在别处用过但用量读作 0，每轮会多发一条 `hi`。\n- **额度读数的时效**：依赖 Magpie 的缓存与单卡重读限频（30 秒），拿不到新读数时按快照时刻判断，发送可能提前或推迟。\n\n**模型与账号权限**\n\n- **模型清单是旧快照**：启用清单与缓存都来自 Magpie 上次「获取模型」的结果，过期后可能选中已下线或账号不可见的模型；模型真下线但没重新获取时，插件会照发并如实记录上游报错（与 Magpie 自身行为一致），重新获取后启用清单剔除下架模型，插件恢复「已不在模型列表」的拦截。账号和模型对不上时去 Magpie 重新「获取模型」再刷新本页。\n- **思考档位只是建议**：按模型列表推导出的 `reasoning_effort`，上游不认识时不保证生效。\n- **自动选模型只看名字**：按 flash / lite / mini 等规格词挑最省的，不检查账号权限、最低 token 要求或区域限制；`max_tokens: 16` 被上游拒绝时本次失败。\n\n## 数据在哪\n\n- 数据目录：`WINDOW_WARMUP_DIR` 优先，否则 `${XDG_CONFIG_HOME:-~/.config}/magpie/window-warmup/`。`XDG_CONFIG_HOME` 只认绝对路径，留空或相对路径都按未设置处理（与 Magpie 自己的规则一致，插件数据目录与 Magpie 配置目录因此总在同一个根下）。\n- `state.json` 存任务、执行记录与去重标记，每任务保留最近 50 条记录；写入用临时文件加 rename。\n- 已知边界：落盘没有 fsync，断电极端情况可能留下损坏文件。程序会拒绝启动并显示原因，**原文件一个字节不动**，需要你确认后手动删除或修复。\n- 单实例锁 `service.lock` 写入持有者 pid；锁内容读不出或解析不了时按「活性不明」处理，页面提示另一个实例可能正在运行并只读展示，不会抢占。持有者 pid 活着但端口上没有本插件在应答（典型：Docker 容器重建后 pid 被无关进程复用，持久卷上的旧锁成了假阳性），视为陈旧锁自动接管、正常读写。\n\n## 安全与端口\n\n本地服务只监听 `127.0.0.1`（默认端口 3492，可在插件设置里改）。每次启动生成随机口令，经首页注入，`/api/*` 全部要求带 `x-window-warmup-token` 头；服务同时校验 `Host` 与 `Origin`（防 DNS 重绑定），响应按沙箱框架给 CORS 与 CSP，别的页面读不到接口。所有响应都带 `x-window-warmup: 1` 自标记：启动前插件先探测端口，已有本插件的服务在跑就直接复用，不重开数据目录。除 magpie 本地网关（发消息、读额度、读模型）外没有任何对外连接。\n\n## 费用\n\n每条消息都会真实发给所选模型并计费（内容固定 `hi`、`max_tokens: 16`，只当探活）。窗口触发以 magpie 额度快照为准，同一轮窗口只发一次；额度缓存长时间不更新时，空闲窗口按小时计 key，同一小时内最多尝试一次；读数早于上次发送的空闲不算数。\n\n## 发布与维护\n\n仓库在 [magpie-community/plugins](https://github.com/magpie-community/plugins) 的 `packages/window-warmup/`，插件页的条目登记在同一仓库的 `registry.json`（`kind: \"page\"`、`community: true`）。改代码走 PR：改版本号（`packages/window-warmup/package.json`）与改动放在同一个 PR，合并后仓库 CI 自动跑测试、把新版本打进 `dist` 分支，并把 npm 上没有的版本发布出去。`dist/` 入库，宿主直接加载它，发布流程不构建，改源码后要 `bun run build` 并一并提交。\n\n已安装的用户由 magpie 自动更新（社区包一小时内），无需手动操作。`registry.json` 里这一条的名称、图标或中英文简介变化时，才需要单独提 PR 同步。\n"
     },
     "@magpie-community/tools-calc": {
