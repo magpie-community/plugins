@@ -57,6 +57,8 @@ const CLIENT = { name: "stepcode", version: "1.0.1", platform: `${process.platfo
 const REQUEST_TIMEOUT_MS = 15 * 1000
 const POLL_MIN_MS = 1000
 const POLL_MAX_MS = 60 * 1000
+// 一次登录最多等这么久，服务端给的有效期再长也按这个算。
+const MAX_LOGIN_WAIT_MS = 15 * 60 * 1000
 // 目录里列出的模型类型，与 StepCode 自己可用的两类一致。
 const USABLE_MODEL_TYPES = new Set(["大语言模型", "路由模型"])
 // StepCode 客户端的标识。活动额度只对带这个头的请求放行，少了它账号即使有
@@ -75,11 +77,15 @@ const KNOWN_MODELS = [
   { id: "step-router-v1", context: 262144, output: 262144, reasoning: true, vision: false },
   { id: "step-gui", context: 262144, output: 262144, reasoning: true, vision: true },
   { id: "step-1o-turbo-vision", context: 32000, output: 32000, reasoning: false, vision: true },
-  { id: "step-audio-r1.1", context: 256000, output: 256000, reasoning: false, vision: false },
-  { id: "step-audio-r1.5", context: 256000, output: 256000, reasoning: false, vision: false },
   { id: "step-3.5-flash-2603", context: 262144, output: 262144, reasoning: true, vision: false },
   { id: "step-3.5-flash", context: 262144, output: 262144, reasoning: true, vision: false },
 ]
+
+// profileIdOf 把站点与 key 的用途换成 StepCode 自己的四个档案名。
+function profileIdOf(site, plan) {
+  if (plan) return site === "global" ? "step_plan_oversea" : "step_plan"
+  return site === "global" ? "platform_oversea" : "platform_cn"
+}
 
 function profileOf(auth) {
   const name = auth?.metadata?.profile
@@ -98,10 +104,12 @@ function numberOf(value) {
   return Number.isFinite(parsed) ? parsed : undefined
 }
 
+// timeOf 读时间戳。与 stepfun_plan.go 的 stepfunTime 一样，小于等于 1e12 的
+// 数字按秒处理，其余按毫秒。
 function timeOf(value) {
-  const ms = numberOf(value)
-  if (ms === undefined || ms <= 0) return undefined
-  const date = new Date(ms)
+  const raw = numberOf(value)
+  if (raw === undefined || raw <= 0) return undefined
+  const date = new Date(raw <= 1e12 ? raw * 1000 : raw)
   return Number.isFinite(date.getTime()) ? date : undefined
 }
 
@@ -157,12 +165,18 @@ function parseCampaignGrants(body) {
   if (total === undefined || total <= 0 || residual === undefined) return undefined
   const left = clamp(residual, 0, total)
   let runsOutAt
+  let runsOut = 0
   for (const grant of Array.isArray(body.grants) ? body.grants : []) {
     if (grant?.usable_now !== true) continue
-    const expires = numberOf(grant?.expire_at)
-    if (expires === undefined || expires <= 0) continue
-    const at = new Date(expires * 1000)
-    if (!runsOutAt || at < runsOutAt) runsOutAt = at
+    const at = timeOf(grant?.expire_at)
+    if (!at) continue
+    const grantLeft = clamp(numberOf(grant?.credit_residual) ?? 0, 0, left)
+    if (!runsOutAt || at < runsOutAt) {
+      runsOutAt = at
+      runsOut = grantLeft
+    } else if (at.getTime() === runsOutAt.getTime()) {
+      runsOut += grantLeft
+    }
   }
   const window = {
     name: "活动额度",
@@ -170,7 +184,7 @@ function parseCampaignGrants(body) {
     amount: total - left,
     limit: total,
     used: ((total - left) / total) * 100,
-    ...(runsOutAt ? { runsOutAt: runsOutAt.toISOString(), runsOut: left } : {}),
+    ...(runsOutAt ? { runsOutAt: runsOutAt.toISOString(), runsOut } : {}),
   }
   return { plan: "StepCode 活动额度", windows: [window] }
 }
@@ -292,6 +306,9 @@ function createPlugin({
   nowImpl = () => Date.now(),
 } = {}) {
   const sleep = sleepImpl ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
+  // 浏览器登录续期后的会话按账号留在内存里，同一进程的后续读取复用它，
+  // 不再拿原来那份 refresh token 反复换。
+  const refreshedLogins = new Map()
 
   async function requestJson(url, init) {
     const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
@@ -327,46 +344,49 @@ function createPlugin({
     return true
   }
 
-  // readLocalCredential 读本机 StepCode 的登录；没有这个档案或登录已失效时返回
-  // undefined，让调用方改走浏览器登录。
+  // readLocalCredential 读本机 StepCode 的登录；没有这个档案、文件读不出或登录
+  // 已失效时返回 undefined，让调用方改走浏览器登录。
   async function readLocalCredential(profileId) {
-    const file = join(homedir, ".stepcode", "auth.json")
     let text
     try {
-      text = readFileImpl(file)
-    } catch (error) {
-      if (error?.code === "ENOENT") return undefined
-      throw new Error(`读取本机 StepCode 登录失败：${error?.message ?? error}`)
+      text = readFileImpl(join(homedir, ".stepcode", "auth.json"))
+    } catch {
+      return undefined
     }
     let parsed
     try {
       parsed = JSON.parse(text)
     } catch {
-      throw new Error(`本机 StepCode 登录文件不是 JSON：${file}`)
+      return undefined
     }
     const step = parsed?.step
     if (!step || typeof step.access !== "string" || !step.access.trim()) return undefined
     if (step.profile !== profileId) return undefined
     const key = step.access.trim()
-    if (!(await verifyKey(key, PROFILES[profileId]))) return undefined
+    let valid
+    try {
+      valid = await verifyKey(key, PROFILES[profileId])
+    } catch {
+      return undefined
+    }
+    if (!valid) return undefined
     return { key, uid: typeof step.uid === "string" ? step.uid : undefined, login: readLocalLoginState() }
   }
 
   // readLocalLoginState 读 StepCode 写下的 Oasis 会话（step-login.json），活动额度
-  // 只认这个会话。没有文件时返回 undefined。
+  // 只认这个会话。文件缺失或读不出时返回 undefined，只影响活动额度卡片。
   function readLocalLoginState() {
     let text
     try {
       text = readFileImpl(join(homedir, ".stepcode", "step-login.json"))
-    } catch (error) {
-      if (error?.code === "ENOENT") return undefined
-      throw new Error(`读取本机 StepCode 会话失败：${error?.message ?? error}`)
+    } catch {
+      return undefined
     }
     let parsed
     try {
       parsed = JSON.parse(text)
     } catch {
-      throw new Error("本机 StepCode 会话文件不是 JSON")
+      return undefined
     }
     const login = {
       accessToken: parsed?.accessToken,
@@ -400,7 +420,7 @@ function createPlugin({
       pollToken,
       flowId,
       intervalMs: clamp(intervalSec * 1000, POLL_MIN_MS, POLL_MAX_MS),
-      expiresAtMs: expiresAt * 1000,
+      expiresAtMs: Math.min(expiresAt * 1000, nowImpl() + MAX_LOGIN_WAIT_MS),
       authorizeUrl: `${site.authBase}${AUTHORIZE_PATH}?flow_id=${encodeURIComponent(flowId)}`,
     }
   }
@@ -413,13 +433,14 @@ function createPlugin({
     })
     const state = body.state
     if (state === "pending") return undefined
+    // 这三种回复再等也不会变，直接结束，不要耗到有效期。
     if (state === "failed") {
-      throw new Error(body.reason === "denied" ? "这次 StepFun 登录在浏览器里被拒绝" : "这次 StepFun 登录没有完成")
+      throw Object.assign(new Error(body.reason === "denied" ? "这次 StepFun 登录在浏览器里被拒绝" : "这次 StepFun 登录没有完成"), { terminal: true })
     }
-    if (state !== "ready") throw new Error("StepFun 登录返回了未知状态")
+    if (state !== "ready") throw Object.assign(new Error("StepFun 登录返回了未知状态"), { terminal: true })
     const credential = body.credential
     const key = credential && typeof credential === "object" ? credential.api_key : undefined
-    if (typeof key !== "string" || !key.trim()) throw new Error("StepFun 登录没有返回 api_key")
+    if (typeof key !== "string" || !key.trim()) throw Object.assign(new Error("StepFun 登录没有返回 api_key"), { terminal: true })
     return { key: key.trim(), uid: typeof body.uid === "string" ? body.uid : undefined, login: loginOfCredential(credential) }
   }
 
@@ -436,8 +457,26 @@ function createPlugin({
     return login.accessToken && login.refreshToken && login.deviceId && login.appId ? login : undefined
   }
 
-  // waitForLogin 在流程有效期内轮询。网络抖动与 5xx 继续等，协议错误、401 与
-  // 被拒绝的登录直接抛出。
+  // pause 等一段时间，signal 取消时立刻结束。
+  function pause(ms, signal) {
+    if (!signal) return sleep(ms)
+    return new Promise((resolve, reject) => {
+      let timer
+      const onAbort = () => {
+        clearTimeout(timer)
+        reject(signal.reason ?? new Error("StepFun 登录已取消"))
+      }
+      timer = setTimeout(() => {
+        signal.removeEventListener("abort", onAbort)
+        resolve()
+      }, ms)
+      if (signal.aborted) onAbort()
+      else signal.addEventListener("abort", onAbort, { once: true })
+    })
+  }
+
+  // waitForLogin 在流程有效期内轮询。网络抖动与 5xx 继续等，其余错误、被拒绝的
+  // 登录与取消立刻抛出。
   async function waitForLogin(flow, signal) {
     let lastError
     while (nowImpl() < flow.expiresAtMs) {
@@ -448,12 +487,13 @@ function createPlugin({
         lastError = undefined
       } catch (error) {
         if (signal?.aborted) throw error
+        if (error?.terminal) throw error
         const status = error?.httpStatus
         const retryable = status === undefined || status === 408 || status === 429 || status >= 500
         if (!retryable) throw error
         lastError = error
       }
-      await sleep(flow.intervalMs)
+      await pause(flow.intervalMs, signal)
     }
     throw new Error(lastError ? `StepFun 登录在批准之前过期了，最后一次失败：${lastError.message}` : "StepFun 登录在批准之前过期了，请重新登录")
   }
@@ -464,7 +504,12 @@ function createPlugin({
       key: credential.key,
       ...(credential.uid ? { accountId: credential.uid } : {}),
       // 本机登录的会话每次从 StepCode 的文件重读，不再留一份在凭据里。
-      metadata: { profile: profileId, method, ...(credential.login && method !== "local" ? { login: credential.login } : {}) },
+      metadata: {
+        profile: profileId,
+        method,
+        ...(credential.uid ? { uid: credential.uid } : {}),
+        ...(credential.login && method !== "local" ? { login: credential.login } : {}),
+      },
     }
   }
 
@@ -530,7 +575,7 @@ function createPlugin({
         if (!key) return { type: "failed", error: "API Key 必填" }
         const site = inputs?.site === "global" ? "global" : "cn"
         const plan = inputs?.plan !== "payg"
-        const profileId = `${plan ? "step_plan" : "platform"}_${site === "global" ? "oversea" : "cn"}`
+        const profileId = profileIdOf(site, plan)
         if (!(await verifyKey(key, PROFILES[profileId]))) {
           return { type: "failed", error: "StepFun 拒绝了这把 key，请确认站点、类型与 key 是否对应" }
         }
@@ -539,20 +584,24 @@ function createPlugin({
     }
   }
 
-  async function readPlanUsage(auth) {
+  async function readPlanUsage(auth, signal) {
     const body = await requestJson(`${baseOf(auth)}/usage`, {
       headers: { accept: "application/json", authorization: `Bearer ${auth.key}` },
+      signal,
     })
     return parsePlanUsage(body)
   }
 
-  async function readPaygUsage(auth) {
+  async function readPaygUsage(auth, signal) {
     const body = await requestJson(`${baseOf(auth)}/accounts`, {
       headers: { accept: "application/json", authorization: `Bearer ${auth.key}` },
+      signal,
     })
     const balance = numberOf(body.balance)
     if (balance === undefined) throw new Error("StepFun 余额返回里没有 balance")
-    return { plan: "按量付费", balance, windows: [] }
+    // magpie 的 balance 是给卡片显示的字符串，按站点加币种。
+    const text = `${profileOf(auth).site === "global" ? "$" : "¥"}${balance.toFixed(2)}`
+    return { plan: "按量付费", balance: text, balanceValue: balance, windows: [] }
   }
 
   // oasisHeaders 是平台 dashboard 接口认的会话头：会话 token 拼成
@@ -571,11 +620,12 @@ function createPlugin({
   }
 
   // refreshLogin 用 refresh token 换一份新的会话，活动额度的查询靠它。
-  async function refreshLogin(authBase, login) {
+  async function refreshLogin(authBase, login, signal) {
     const body = await requestJson(`${authBase}${PASSPORT_REFRESH_PATH}`, {
       method: "POST",
       headers: oasisHeaders(login),
       body: "{}",
+      signal,
     })
     const accessToken = body?.accessToken?.raw
     const refreshToken = body?.refreshToken?.raw ?? login.refreshToken
@@ -586,27 +636,27 @@ function createPlugin({
   }
 
   // loginStateOf 找这份登录的 Oasis 会话：本机登录每次读 StepCode 写的文件，
-  // 浏览器登录用登录回包里的那份。
+  // 浏览器登录先用内存里续期过的那份，再用登录回包里的那份。
   function loginStateOf(auth) {
-    if (auth?.metadata?.method === "local") {
-      const local = readLocalLoginState()
-      if (local) return local
-    }
+    if (auth?.metadata?.method === "local") return readLocalLoginState()
+    const cached = refreshedLogins.get(auth?.key)
+    if (cached) return cached
     const stored = auth?.metadata?.login
     return stored && typeof stored === "object" && stored.accessToken && stored.refreshToken && stored.deviceId && stored.appId ? stored : undefined
   }
 
   // readCampaignUsage 查账号领取的活动额度。Step Plan 的 /usage 不反映活动额度，
   // 而带客户端标识的请求正是花这份额度，所以没有订阅时改从这里取数字。
-  async function readCampaignUsage(auth) {
+  async function readCampaignUsage(auth, signal) {
     const authBase = SITES[profileOf(auth).site].authBase
-    let login = loginStateOf(auth)
+    const login = loginStateOf(auth)
     if (!login) return undefined
     const call = async (state) => {
       const body = await requestJson(`${authBase}${CAMPAIGN_PATH}`, {
         method: "POST",
         headers: oasisHeaders(state),
         body: "{}",
+        signal,
       })
       return parseCampaignGrants(body)
     }
@@ -614,8 +664,12 @@ function createPlugin({
       return await call(login)
     } catch (error) {
       if (error?.httpStatus !== 401) throw error
-      login = await refreshLogin(authBase, login)
-      return await call(login)
+      // 本机登录的会话属于 StepCode 桌面端，插件不替它续期，也不动它的
+      // refresh token；下次读取会重新看到 StepCode 自己刷新过的文件。
+      if (auth?.metadata?.method === "local") return undefined
+      const refreshed = await refreshLogin(authBase, login, signal)
+      refreshedLogins.set(auth.key, refreshed)
+      return await call(refreshed)
     }
   }
 
@@ -638,14 +692,16 @@ function createPlugin({
         if (auth?.type !== "api" || !auth.key) return {}
         return { baseURL: baseOf(auth), apiKey: auth.key, headers: { ...CLIENT_HEADERS } }
       },
-      async usage(getAuth) {
+      async usage(getAuth, provider, options = {}) {
         const auth = await getAuth()
         if (auth?.type !== "api" || !auth.key) return {}
+        const signal = options?.signal
         try {
           const plan = profileOf(auth).plan
-          const usage = plan ? await readPlanUsage(auth) : await readPaygUsage(auth)
-          if (plan ? !usage.error : usage.balance > 0) return usage
-          const campaign = await readCampaignUsage(auth).catch(() => undefined)
+          const usage = plan ? await readPlanUsage(auth, signal) : await readPaygUsage(auth, signal)
+          const empty = plan ? !!usage.error : !(usage.balanceValue > 0)
+          if (!empty) return usage
+          const campaign = await readCampaignUsage(auth, signal).catch(() => undefined)
           return campaign ?? usage
         } catch (error) {
           if (error?.httpStatus === 401) {
@@ -658,12 +714,13 @@ function createPlugin({
 
     provider: {
       id: ID,
-      async models(provider, { auth } = {}) {
+      async models(provider, { auth, signal } = {}) {
         if (auth?.type !== "api" || !auth.key) return provider.models
+        const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
         const response = await fetchImpl(`${baseOf(auth)}/models`, {
           headers: { accept: "application/json", authorization: `Bearer ${auth.key}` },
           redirect: "error",
-          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+          signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         })
         if (response.status === 401 || response.status === 403) {
           throw Object.assign(new Error("StepFun 拒绝了这份凭据，请重新登录 StepCode"), { signIn: "expired" })
@@ -680,8 +737,11 @@ function createPlugin({
         const typed = list.filter((entry) => typeof entry.model_type === "string")
         const usable = typed.length ? typed.filter((entry) => USABLE_MODEL_TYPES.has(entry.model_type)) : list
         if (!usable.length) throw new Error("StepFun 模型目录里没有可用的模型")
-        const rows = knownRows()
-        for (const entry of usable) rows[entry.id] = rowFromCatalogEntry(entry)
+        // 目录里的条目先放，重名的保留第一条；客户端模型表补上目录不列的
+        // 活动模型（step-5 等）。
+        const rows = {}
+        for (const entry of usable) rows[entry.id] ??= rowFromCatalogEntry(entry)
+        for (const model of KNOWN_MODELS) rows[model.id] ??= rowFromKnown(model)
         return rows
       },
     },
@@ -699,8 +759,10 @@ export const _internal = {
   rowFromKnown,
   knownRows,
   profileOf,
+  profileIdOf,
   baseOf,
   SITES,
   PROFILES,
   CLIENT_HEADERS,
+  KNOWN_MODELS,
 }

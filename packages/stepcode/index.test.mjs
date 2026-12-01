@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test"
+import { join } from "node:path"
 import { _internal } from "./index.mjs"
 
-const { createPlugin, parsePlanUsage, parseCampaignGrants, readPlanWindow, rowFromCatalogEntry, knownRows, baseOf, profileOf, CLIENT_HEADERS } = _internal
+const { createPlugin, parsePlanUsage, parseCampaignGrants, readPlanWindow, rowFromCatalogEntry, knownRows, baseOf, profileOf, profileIdOf, CLIENT_HEADERS } = _internal
 
 // StepFun 文档（platform.stepfun.com/docs/zh/step-plan/usage）给出的响应示例，
 // 逐字照抄：一个在用的 Token Plan，积分桶剩 983000000 / 1600000000。
@@ -188,10 +189,11 @@ describe("models", () => {
     expect(row.limit.output).toBe(65536)
   })
 
-  test("the known table carries the client's models, step-5 first", () => {
+  test("the known table carries the client's models, step-5 first, no audio", () => {
     const rows = knownRows()
     expect(Object.keys(rows)[0]).toBe("step-5")
-    expect(Object.keys(rows)).toHaveLength(10)
+    expect(Object.keys(rows)).toHaveLength(8)
+    expect(rows["step-audio-r1.5"]).toBeUndefined()
     expect(rows["step-5"].limit.context).toBe(1024000)
     expect(rows["step-5"].limit.output).toBe(64000)
     expect(rows["step-5"].modalities.input).toEqual(["text", "image"])
@@ -271,7 +273,7 @@ describe("plugin", () => {
     await plugin.config(cfg)
     expect(cfg.provider.stepcode.name).toBe("StepCode")
     expect(cfg.provider.stepcode.npm).toBe("@ai-sdk/openai-compatible")
-    expect(Object.keys(cfg.provider.stepcode.models)).toHaveLength(10)
+    expect(Object.keys(cfg.provider.stepcode.models)).toHaveLength(8)
     const kept = cfg.provider.stepcode
     await plugin.config(cfg)
     expect(cfg.provider.stepcode).toBe(kept)
@@ -290,5 +292,330 @@ describe("plugin", () => {
   test("the client header the campaign credits need goes on every request", () => {
     expect(CLIENT_HEADERS["x-step-client"]).toBe("stepcode-desktop")
     expect(CLIENT_HEADERS["x-step-client-version"]).toBe("1.0.1")
+  })
+})
+
+// ---- 驱动钩子的测试 ----
+//
+// fetchImpl 是注入的替身，按 URL 回固定的 HTTP 回复：这些测试走的是插件自己的
+// 登录、读取与解析路径，不访问 StepFun。
+
+function reply(status, body) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    async text() {
+      return typeof body === "string" ? body : JSON.stringify(body)
+    },
+    async json() {
+      return typeof body === "string" ? JSON.parse(body) : body
+    },
+  }
+}
+
+function noFile(file) {
+  throw Object.assign(new Error(`ENOENT: ${file}`), { code: "ENOENT" })
+}
+
+function filesIn(map) {
+  return (file) => (map.has(file) ? map.get(file) : noFile(file))
+}
+
+function localFiles({ auth, login }) {
+  const map = new Map()
+  if (auth !== undefined) map.set(join("home", ".stepcode", "auth.json"), typeof auth === "string" ? auth : JSON.stringify(auth))
+  if (login !== undefined) map.set(join("home", ".stepcode", "step-login.json"), typeof login === "string" ? login : JSON.stringify(login))
+  return filesIn(map)
+}
+
+const LOCAL_LOGIN = { accessToken: "old-access", refreshToken: "old-refresh", deviceId: "dev", appId: "10300" }
+
+const GRANTS_BODY = {
+  status: 1,
+  desc: "ok",
+  total: { credit_total: "200000000", credit_used: "1000", credit_residual: "199999000" },
+  grants: [
+    { series_code: "2026-1204", name: "200M 活动第一天", status: 2, credit_total: "200000000", credit_used: "1000", credit_residual: "199999000", expire_at: "1796176800", usable_now: true, usage_rule_desc: "全天可用" },
+  ],
+}
+
+describe("粘贴 API Key", () => {
+  test("every site and plan maps to one of the four profiles", async () => {
+    const seen = []
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: filesIn(new Map()),
+      fetchImpl: async (url) => {
+        seen.push(url)
+        return reply(200, {})
+      },
+    })
+    const method = plugin.auth.methods[2]
+    for (const [site, plan, profile] of [
+      ["cn", "plan", "step_plan"],
+      ["global", "plan", "step_plan_oversea"],
+      ["cn", "payg", "platform_cn"],
+      ["global", "payg", "platform_oversea"],
+    ]) {
+      const result = await method.authorize({ site, plan, key: "sk-test" })
+      expect(result.type).toBe("success")
+      expect(result.metadata.profile).toBe(profile)
+    }
+    expect(seen).toEqual([
+      "https://api.stepfun.com/step_plan/v1/usage",
+      "https://api.stepfun.ai/step_plan/v1/usage",
+      "https://api.stepfun.com/v1/accounts",
+      "https://api.stepfun.ai/v1/accounts",
+    ])
+  })
+
+  test("a refused key fails the sign-in", async () => {
+    const plugin = await createPlugin({ homedir: "home", readFileImpl: filesIn(new Map()), fetchImpl: async () => reply(401, { error: { message: "bad key" } }) })
+    const result = await plugin.auth.methods[2].authorize({ site: "cn", plan: "plan", key: "sk-bad" })
+    expect(result.type).toBe("failed")
+  })
+
+  test("profileIdOf covers the four names", () => {
+    expect(profileIdOf("cn", true)).toBe("step_plan")
+    expect(profileIdOf("global", true)).toBe("step_plan_oversea")
+    expect(profileIdOf("cn", false)).toBe("platform_cn")
+    expect(profileIdOf("global", false)).toBe("platform_oversea")
+  })
+})
+
+describe("本机 StepCode 登录", () => {
+  test("a saved login signs in without a browser", async () => {
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: localFiles({ auth: { step: { access: "sk-local", profile: "step_plan", uid: "uid-1" } } }),
+      fetchImpl: async () => reply(200, {}),
+    })
+    const flow = await plugin.auth.methods[0].authorize(undefined, {})
+    expect(flow.url).toBe("")
+    const result = await flow.callback()
+    expect(result).toMatchObject({ type: "success", key: "sk-local", metadata: { profile: "step_plan", method: "local", uid: "uid-1" } })
+  })
+
+  test("no file falls through to the browser flow", async () => {
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: localFiles({}),
+      fetchImpl: async (url) =>
+        url.endsWith("/init") ? reply(200, { status: 0, flow_id: "flow-1", poll_interval_sec: 1, expires_at: Math.floor(Date.now() / 1000) + 600 }) : reply(200, {}),
+    })
+    const flow = await plugin.auth.methods[0].authorize(undefined, {})
+    expect(flow.url).toContain("https://platform.stepfun.com/cli-login-remote?flow_id=flow-1")
+    expect(flow.method).toBe("auto")
+  })
+
+  test("a malformed auth.json is no local login", async () => {
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: localFiles({ auth: "{not json" }),
+      fetchImpl: async (url) =>
+        url.endsWith("/init") ? reply(200, { status: 0, flow_id: "flow-2", poll_interval_sec: 1, expires_at: Math.floor(Date.now() / 1000) + 600 }) : reply(200, {}),
+    })
+    const flow = await plugin.auth.methods[0].authorize(undefined, {})
+    expect(flow.url).toContain("flow-2")
+  })
+
+  test("a login for another site is skipped", async () => {
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: localFiles({ auth: { step: { access: "sk-local", profile: "step_plan_oversea" } } }),
+      fetchImpl: async (url) =>
+        url.endsWith("/init") ? reply(200, { status: 0, flow_id: "flow-3", poll_interval_sec: 1, expires_at: Math.floor(Date.now() / 1000) + 600 }) : reply(200, {}),
+    })
+    const flow = await plugin.auth.methods[0].authorize(undefined, {})
+    expect(flow.url).toContain("flow-3")
+  })
+
+  test("a 503 from the key check falls through to the browser flow", async () => {
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: localFiles({ auth: { step: { access: "sk-local", profile: "step_plan" } } }),
+      fetchImpl: async (url) => (url.includes("/usage") && !url.includes("cli-login") ? reply(503, {}) : reply(200, { status: 0, flow_id: "flow-4", poll_interval_sec: 1, expires_at: Math.floor(Date.now() / 1000) + 600 })),
+    })
+    const flow = await plugin.auth.methods[0].authorize(undefined, {})
+    expect(flow.url).toContain("flow-4")
+  })
+
+  test("a malformed step-login.json only costs the campaign card", async () => {
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: localFiles({ auth: { step: { access: "sk-local", profile: "step_plan" } }, login: "{broken" }),
+      fetchImpl: async (url) => (url.endsWith("/usage") ? reply(200, NO_PLAN_USAGE) : reply(401, { error: "no session" })),
+    })
+    const usage = await plugin.auth.usage(async () => ({ type: "api", key: "sk-local", metadata: { profile: "step_plan", method: "local" } }), {}, {})
+    expect(usage.plan).toBe("Step Plan")
+    expect(usage.error).toContain("没有生效")
+  })
+})
+
+describe("浏览器登录的 cli-login", () => {
+  test("pending, then ready", async () => {
+    let polls = 0
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: filesIn(new Map()),
+      sleepImpl: async () => {},
+      fetchImpl: async (url, init) => {
+        if (url.endsWith("/init")) return reply(200, { status: 0, flow_id: "flow-a", poll_interval_sec: 1, expires_at: Math.floor(Date.now() / 1000) + 600 })
+        polls += 1
+        if (polls === 1) return reply(200, { status: 0, state: "pending" })
+        return reply(200, { status: 0, state: "ready", uid: "uid-9", credential: { api_key: "sk-ready", login: { access_token: "a", refresh_token: "r", device_id: "d", app_id: "10300" } } })
+      },
+    })
+    const flow = await plugin.auth.methods[0].authorize(undefined, {})
+    const result = await flow.callback()
+    expect(result).toMatchObject({
+      type: "success",
+      key: "sk-ready",
+      metadata: { profile: "step_plan", method: "browser", uid: "uid-9", login: { accessToken: "a", refreshToken: "r", deviceId: "d", appId: "10300" } },
+    })
+  })
+
+  test("a denied approval ends at once", async () => {
+    let polls = 0
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: filesIn(new Map()),
+      sleepImpl: async () => {},
+      fetchImpl: async (url) => {
+        if (url.endsWith("/init")) return reply(200, { status: 0, flow_id: "flow-b", poll_interval_sec: 1, expires_at: Math.floor(Date.now() / 1000) + 600 })
+        polls += 1
+        return reply(200, { status: 0, state: "failed", reason: "denied" })
+      },
+    })
+    const flow = await plugin.auth.methods[0].authorize(undefined, {})
+    await expect(flow.callback()).rejects.toThrow("拒绝")
+    expect(polls).toBe(1)
+  })
+
+  test("ready without an api_key ends at once", async () => {
+    let polls = 0
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: filesIn(new Map()),
+      sleepImpl: async () => {},
+      fetchImpl: async (url) => {
+        if (url.endsWith("/init")) return reply(200, { status: 0, flow_id: "flow-c", poll_interval_sec: 1, expires_at: Math.floor(Date.now() / 1000) + 600 })
+        polls += 1
+        return reply(200, { status: 0, state: "ready", credential: {} })
+      },
+    })
+    const flow = await plugin.auth.methods[0].authorize(undefined, {})
+    await expect(flow.callback()).rejects.toThrow("api_key")
+    expect(polls).toBe(1)
+  })
+
+  test("an expired flow ends before polling", async () => {
+    let polls = 0
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: filesIn(new Map()),
+      sleepImpl: async () => {},
+      fetchImpl: async (url) => {
+        if (url.endsWith("/init")) return reply(200, { status: 0, flow_id: "flow-d", poll_interval_sec: 1, expires_at: Math.floor(Date.now() / 1000) - 5 })
+        polls += 1
+        return reply(200, { status: 0, state: "pending" })
+      },
+    })
+    const flow = await plugin.auth.methods[0].authorize(undefined, {})
+    await expect(flow.callback()).rejects.toThrow("过期")
+    expect(polls).toBe(0)
+  })
+})
+
+describe("用量与模型读取", () => {
+  const planAuth = (method = "browser") => ({
+    type: "api",
+    key: "sk-1",
+    metadata: { profile: "step_plan", method, ...(method === "browser" ? { login: LOCAL_LOGIN } : {}) },
+  })
+
+  test("no subscription falls back to the campaign card", async () => {
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: localFiles({}),
+      fetchImpl: async (url) => (url.includes("ListMyCreditGrants") ? reply(200, GRANTS_BODY) : reply(200, NO_PLAN_USAGE)),
+    })
+    const usage = await plugin.auth.usage(async () => planAuth(), {}, {})
+    expect(usage.plan).toBe("StepCode 活动额度")
+    expect(usage.windows[0].limit).toBe(200000000)
+    expect(usage.windows[0].runsOut).toBe(199999000)
+  })
+
+  test("a local session is never refreshed by the plugin", async () => {
+    let passport = 0
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: localFiles({ auth: { step: { access: "sk-local", profile: "step_plan" } }, login: LOCAL_LOGIN }),
+      fetchImpl: async (url) => {
+        if (url.includes("PassportService/RefreshToken")) passport += 1
+        if (url.includes("ListMyCreditGrants")) return reply(401, { error: "expired" })
+        return reply(200, NO_PLAN_USAGE)
+      },
+    })
+    const usage = await plugin.auth.usage(async () => planAuth("local"), {}, {})
+    expect(usage.error).toContain("没有生效")
+    expect(passport).toBe(0)
+  })
+
+  test("a browser session is refreshed once and then reused", async () => {
+    let passport = 0
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: localFiles({}),
+      fetchImpl: async (url, init) => {
+        if (url.includes("PassportService/RefreshToken")) {
+          passport += 1
+          return reply(200, { accessToken: { raw: "new-access" }, refreshToken: { raw: "new-refresh" } })
+        }
+        if (url.includes("ListMyCreditGrants")) {
+          const token = init.headers["Oasis-Token"] ?? ""
+          return token.startsWith("new-access") ? reply(200, GRANTS_BODY) : reply(401, { error: "expired" })
+        }
+        return reply(200, NO_PLAN_USAGE)
+      },
+    })
+    const auth = planAuth()
+    const first = await plugin.auth.usage(async () => auth, {}, {})
+    expect(first.plan).toBe("StepCode 活动额度")
+    const second = await plugin.auth.usage(async () => auth, {}, {})
+    expect(second.plan).toBe("StepCode 活动额度")
+    expect(passport).toBe(1)
+  })
+
+  test("the pay-as-you-go balance is a currency string", async () => {
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: localFiles({}),
+      fetchImpl: async () => reply(200, { balance: 26.5 }),
+    })
+    const cn = await plugin.auth.usage(async () => ({ type: "api", key: "sk", metadata: { profile: "platform_cn" } }), {}, {})
+    expect(cn.balance).toBe("¥26.50")
+    const global = await plugin.auth.usage(async () => ({ type: "api", key: "sk", metadata: { profile: "platform_oversea" } }), {}, {})
+    expect(global.balance).toBe("$26.50")
+  })
+
+  test("the catalog keeps its first row, drops other model types, and gains the client's models", async () => {
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: localFiles({}),
+      fetchImpl: async () =>
+        reply(200, {
+          data: [
+            { id: "step-3.5-flash", model_type: "大语言模型", max_input_tokens: 100, enable_reason: true },
+            { id: "step-3.5-flash", model_type: "大语言模型", max_input_tokens: 999, enable_reason: true },
+            { id: "step-audio-r1.5", model_type: "语音模型", max_input_tokens: 1 },
+          ],
+        }),
+    })
+    const rows = await plugin.provider.models({ models: {} }, { auth: { type: "api", key: "sk", metadata: { profile: "step_plan" } } })
+    expect(rows["step-3.5-flash"].limit.context).toBe(100)
+    expect(rows["step-audio-r1.5"]).toBeUndefined()
+    expect(rows["step-5"].limit.context).toBe(1024000)
+    expect(Object.keys(rows)).toHaveLength(8)
   })
 })

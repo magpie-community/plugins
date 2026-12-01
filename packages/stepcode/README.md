@@ -6,6 +6,8 @@
 
 供应商 id 固定为 `stepcode`。
 
+源码与后续维护在 [1sh1ro/magpie-stepcode](https://github.com/1sh1ro/magpie-stepcode)，这个包与它内容相同。两条安装路径指向同一份实现：从市场装 `@magpie-community/opencode-stepcode-auth`，或 `magpie plugin add github:1sh1ro/magpie-stepcode`。两个包同时装上时 magpie 只会用一个来服务 `stepcode`，插件行上会写明是哪一个在服务、哪一个只是也登录过；账号与凭据是同一份，不会重复计费。
+
 ## 安装
 
 ```sh
@@ -15,12 +17,23 @@ magpie plugin login stepcode
 
 magpie 窗口里在 Plugins 页安装后点登录即可；OpenCode 在 `opencode.json` 里加 `"plugin": ["@magpie-community/opencode-stepcode-auth"]`，再 `opencode auth login`。
 
+## 与 magpie 内置 StepFun 供应商的区别
+
+magpie 自带的 StepFun / StepFun (China) 用粘贴的 key，按量付费或 Step Plan，登录与请求都不经过 StepCode。
+
+- 登录：这里复用 StepCode 桌面端已经登录的账号，或走 StepCode 自己的浏览器 `cli-login`，不用先复制 key。
+- 请求：带 `x-step-client: stepcode-desktop`，走 StepCode 客户端通道，活动额度与 `step-5` 这类活动模型只在这条通道放行。
+- 模型：内置供应商只看服务端 `/models`；这里再合并 StepCode 客户端的模型表，活动模型也能选。
+- 额度：没有订阅时读活动额度（`ListMyCreditGrants`），内置供应商没有这张卡。
+
+同一个账号在内置供应商和本插件同时登录，花的是同一份额度。
+
 ## 登录方式
 
 登录时三选一：
 
 1. **读取本机 StepCode 登录（推荐）**——本机装过 StepCode 并登录过即可，插件读 `~/.stepcode/auth.json` 里的 `step.access`，先用一次只读的用量请求确认这把 key 还可用，可用就直接完成登录，不打开浏览器。国内站的 StepCode 用户没有额外步骤。
-2. **浏览器登录**——国内站 `platform.stepfun.com`、国际站 `platform.stepfun.ai` 各一个入口。点一下打开授权页，在浏览器里确认后插件轮询取回 key，流程 10 分钟内有效。协议与 StepCode 自己的 `step login` 相同：
+2. **浏览器登录**——国内站 `platform.stepfun.com`、国际站 `platform.stepfun.ai` 各一个入口。点一下打开授权页，在浏览器里确认后插件轮询取回 key；等待上限 15 分钟，浏览器里点拒绝会立刻结束。协议与 StepCode 自己的 `step login` 相同：
    ```
    建流程  POST <platform>/api/stdhttp/v1/cli-login/init
            Authorization: Bearer <32 字节随机数>
@@ -50,16 +63,18 @@ magpie 窗口里在 Plugins 页安装后点登录即可；OpenCode 在 `opencode
 
 模型列表由两张表合并：
 
-- StepCode 客户端的模型表（`step-5`、`step-5-preview`、`step-3.7-flash`、`step-router-v1`、`step-gui`、`step-1o-turbo-vision`、`step-audio-r1.1`、`step-audio-r1.5`、`step-3.5-flash-2603`、`step-3.5-flash`）。活动模型不在服务端目录里，带上客户端标识就能调用。
-- 服务端实时目录 `GET <base>/models`（读取不计费），只保留 `model_type` 为「大语言模型」或「路由模型」的条目；目录里的条目覆盖同名模型的上下文、输出上限、思考与图片输入。
+- 服务端实时目录 `GET <base>/models`（读取不计费），只保留 `model_type` 为「大语言模型」或「路由模型」的条目，重名保留第一条。
+- StepCode 客户端的模型表（`step-5`、`step-5-preview`、`step-3.7-flash`、`step-router-v1`、`step-gui`、`step-1o-turbo-vision`、`step-3.5-flash-2603`、`step-3.5-flash`）补上目录不列的活动模型；语音模型不在其中，因为它们不是对话模型。
 
 字段映射：`max_input_tokens` → 上下文，`max_output_tokens` → 输出上限，`enable_reason` → 思考，`enable_vision_input` → 图片输入。
 
 ## 额度
 
 - **Step Plan**：`GET <base>/usage`。计划名与到期时间来自 `plan`；5 小时与 7 天窗口来自 `quota.windows`，按 `used_percent` 与 `resets_at_ms` 换算；积分桶（订阅积分 + 加油包）按 StepFun 的扣减顺序合成一个 `Credits` 窗口，显示已用 / 总量，并给出最早到期的那部分与到期时间。
-- **活动额度**：`/usage` 不反映 StepCode 活动领取的额度，所以账号没有生效订阅时改用平台 dashboard 的 `ListMyCreditGrants`，会话取自本机 `~/.stepcode/step-login.json`（本机登录）或登录回包里的 `credential.login`（浏览器登录），过期时用 refresh token 续一次。卡片显示已用 / 总量与最早到期时间。两边都读不到时才写「账号当前没有生效的 Step Plan 订阅」。
-- **按量付费**：`GET <base>/accounts`，卡片显示余额。
+- **活动额度**：`/usage` 不反映 StepCode 活动领取的额度，所以账号没有生效订阅时改用平台 dashboard 的 `ListMyCreditGrants`，会话取自本机 `~/.stepcode/step-login.json`（本机登录）或登录回包里的 `credential.login`（浏览器登录）。卡片显示已用 / 总量与最早到期那一笔的剩余。两边都读不到时才写「账号当前没有生效的 Step Plan 订阅」。
+
+  续期只用于浏览器登录的会话，且只续一次、续完留在内存里复用。本机登录的会话属于 StepCode 桌面端，插件不替它续期，也不动它的 refresh token；会话过期时卡片空着，等 StepCode 自己刷新 `step-login.json`。
+- **按量付费**：`GET <base>/accounts`，卡片显示 `¥` / `$` 余额。
 
 额度与用量只读，不产生费用。
 
