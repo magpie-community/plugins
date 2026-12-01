@@ -352,7 +352,9 @@ test("usage reports Credits window when unexpired bills account for total grante
   }))
   expect(u.balance).toBeUndefined()
   // the daily pool (daily_points: 519) is reported on its own line first,
-  // the aggregate beside it, display-only
+  // the aggregate beside it, display-only. Of 519, b1 (expiring last) holds
+  // its 300 and b2 the 219 left, so 219 runs out on 10-17, not b2's face
+  // value of 300 (plugins #1776)
   expect(u.windows.length).toBe(2)
   expect(u.windows[0]).toMatchObject({
     name: "Daily pool",
@@ -361,7 +363,7 @@ test("usage reports Credits window when unexpired bills account for total grante
     display: "1581 / 2100",
     unit: "credits",
     runsOutAt: "2029-10-17T15:59:59.000Z",
-    runsOut: 300,
+    runsOut: 219,
   })
   expect(u.windows[1]).toMatchObject({
     name: "Credits",
@@ -371,7 +373,7 @@ test("usage reports Credits window when unexpired bills account for total grante
     unit: "credits",
     aside: true,
     runsOutAt: "2029-10-17T15:59:59.000Z",
-    runsOut: 300,
+    runsOut: 219,
   })
 })
 
@@ -1711,4 +1713,95 @@ test("a model list the vendor gave is the account's own", async () => {
   const got = await hooks.provider.models({ models: {} }, { auth: { type: "oauth", access: tok, refresh: "r", expires: Date.now() + 3_600_000 } })
   expect(Object.keys(got)).toContain("sn-kimi-k3-1-pro")
   expect(got[Symbol.for("magpie.fellBack")]).toBeUndefined()
+})
+
+// plugins #1776 (PanXinglin): runsOut was an income bill's face value capped
+// by the whole balance, so a daily batch already spent still read "300 即将过期"
+// and weighed in `expiring` and `pace-drain` routing. The bills carry no
+// remainder, so it is derived: spending is taken to draw on the grant that
+// expires first, so the balance sits in the grants that expire last.
+// The reporter's account: 300 a day, each grant good for 7 days, so seven
+// unexpired daily grants of 300 (2,100) behind a daily_points of 2,100 - used.
+function weekOfDailyGrants(now) {
+  const items = []
+  for (let k = 6; k >= 0; k--) {
+    items.push({ bill_id: `d${k}`, biz_type: "daily_grant", event_name: "每日积分发放", points: 300, expire_at: iso(now + 3_600_000 + k * day) })
+  }
+  return items
+}
+
+function raccoonUsage({ balance, setting, items }) {
+  const validTok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
+  startServer({
+    "GET /api/web/points/v1/balance": balance ? () => Response.json({ code: 0, data: balance }) : forbidden,
+    "GET /api/web/auth/v1/entitlement_info": () => Response.json({ code: 0, data: {} }),
+    ...(setting ? { "GET /api/web/office/v3/setting_info": () => Response.json({ code: 0, data: setting }) } : {}),
+    "GET /api/web/points/v1/bills": () => Response.json({ code: 0, data: { items } }),
+  })
+  return RaccoonAuthPlugin({ client: {} }).then((hooks) =>
+    hooks.auth.usage(async () => ({ type: "oauth", access: validTok, refresh: "rt1", expires: Date.now() + 3_600_000 })),
+  )
+}
+
+const at = (ms) => new Date(Date.parse(iso(ms))).toISOString()
+
+test("an oldest daily grant already spent is not reported as running out (plugins #1776)", async () => {
+  const now = Date.now()
+  const items = [...weekOfDailyGrants(now), { bill_id: "r1", biz_type: "reward_grant", points: 9000 }]
+  // daily_points 1,800: the grant expiring in an hour is spent, the six after it are whole
+  const u = await raccoonUsage({
+    balance: { available_points: 10800, daily_points: 1800, reward_points: 9000, monthly_points: 0, topup_points: 0 },
+    items,
+  })
+  expect(u.windows[0]).toMatchObject({ name: "Daily pool", amount: 300, limit: 2100 })
+  // what runs out next is the next grant that still holds credits, a day later
+  expect(u.windows[0].runsOutAt).toBe(at(now + 3_600_000 + day))
+  expect(u.windows[0].runsOut).toBe(300)
+  expect(u.windows[1]).toMatchObject({ name: "Credits", aside: true })
+  expect(u.windows[1].runsOutAt).toBe(at(now + 3_600_000 + day))
+  expect(u.windows[1].runsOut).toBe(300)
+})
+
+test("the soonest daily grant runs out with what is left of it, not its face value (plugins #1776)", async () => {
+  // the reporter's five accounts, each with its Daily pool's used amount
+  for (const used of [187, 23, 3, 30, 54]) {
+    const now = Date.now()
+    const items = [...weekOfDailyGrants(now), { bill_id: "r1", biz_type: "reward_grant", points: 9000 }]
+    const u = await raccoonUsage({
+      balance: { available_points: 9000 + 2100 - used, daily_points: 2100 - used, reward_points: 9000, monthly_points: 0, topup_points: 0 },
+      items,
+    })
+    expect(u.windows[0]).toMatchObject({ name: "Daily pool", amount: used, limit: 2100, display: `${used} / 2100` })
+    expect(u.windows[0].runsOutAt).toBe(at(now + 3_600_000))
+    expect(u.windows[0].runsOut).toBe(300 - used)
+    expect(u.windows[1]).toMatchObject({ name: "Credits", amount: used, runsOutAt: at(now + 3_600_000), runsOut: 300 - used })
+    server.stop(true)
+    server = null
+  }
+})
+
+test("a spent daily pool leaves nothing running out (plugins #1776)", async () => {
+  const now = Date.now()
+  // every daily grant spent, the reward untouched: nothing that lapses is left
+  const items = [...weekOfDailyGrants(now), { bill_id: "r1", biz_type: "reward_grant", points: 9000 }]
+  const u = await raccoonUsage({
+    balance: { available_points: 9000, daily_points: 0, reward_points: 9000, monthly_points: 0, topup_points: 0 },
+    items,
+  })
+  expect(u.windows.length).toBe(1)
+  expect(u.windows[0]).toMatchObject({ name: "Credits", amount: 2100, limit: 11100 })
+  expect(u.windows[0].runsOutAt).toBeUndefined()
+  expect(u.windows[0].runsOut).toBeUndefined()
+})
+
+test("with the balance from setting_info, grants that never lapse hold the balance last (plugins #1776)", async () => {
+  const now = Date.now()
+  // no daily_points on this path: 9,000 of reward that never lapses and 1,913
+  // of daily credits (187 spent), which sit in the grants expiring last
+  const items = [...weekOfDailyGrants(now), { bill_id: "r1", biz_type: "reward_grant", points: 9000 }]
+  const u = await raccoonUsage({ setting: { available_points: 10913 }, items })
+  expect(u.windows.length).toBe(1)
+  expect(u.windows[0]).toMatchObject({ name: "Credits", amount: 187, limit: 11100 })
+  expect(u.windows[0].runsOutAt).toBe(at(now + 3_600_000))
+  expect(u.windows[0].runsOut).toBe(113)
 })

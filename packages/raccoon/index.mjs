@@ -925,14 +925,12 @@ async function queryUsage(token, account = "") {
   // Sum only what the vendor actually reports as granted in bills.
   // If bills don't account for the current balance, report the balance with no window.
   let grantedFromBills = 0
-  let soonestExpMs = 0
-  let expiringPts = 0
-  // The daily pool's own slice: what will expire inside the vendor's 7-day
-  // window, and when. Kept apart from the aggregate so the card can show it
-  // on its own line (300/day, 7 days deep).
+  // The daily pool's unexpired grants are summed apart from the aggregate so
+  // the window's limit can cover a larger grant schedule (300/day, 7 days).
   let dailyUnexpired = 0
-  let dailySoonestMs = 0
-  let dailySoonestPts = 0
+  // Unexpired grants, for what each still holds (heldByGrants): daily ones
+  // apart, since the vendor reports the daily pool's balance on its own.
+  const live = []
   const expired = []
   const grantKeys = []
   const now = Date.now()
@@ -947,23 +945,9 @@ async function queryUsage(token, account = "") {
       continue
     }
     grantedFromBills += pts
-    if (String(item?.biz_type ?? "") === "daily_grant" && expMs > now) {
-      dailyUnexpired += pts
-      if (!dailySoonestMs || expMs < dailySoonestMs) {
-        dailySoonestMs = expMs
-        dailySoonestPts = pts
-      } else if (expMs === dailySoonestMs) {
-        dailySoonestPts += pts
-      }
-    }
-    if (expMs > now) {
-      if (!soonestExpMs || expMs < soonestExpMs) {
-        soonestExpMs = expMs
-        expiringPts = pts
-      } else if (expMs === soonestExpMs) {
-        expiringPts += pts
-      }
-    }
+    const daily = String(item?.biz_type ?? "") === "daily_grant" && expMs > now
+    if (daily) dailyUnexpired += pts
+    live.push({ pts, expMs: expMs > now ? expMs : Infinity, daily })
   }
   // A grant past its expire_at can still be in the balance: the vendor takes
   // what is left of it some time later, not at expire_at (plugins #936: a
@@ -989,8 +973,21 @@ async function queryUsage(token, account = "") {
     saveTop(account, grants, top)
     grantedFromBills = top
   }
-  const runsOutAt = soonestExpMs ? new Date(soonestExpMs).toISOString() : null
-  const runsOut = soonestExpMs ? Math.min(avail, expiringPts) : 0
+  // What runs out next is what the soonest grant still holding credits
+  // holds, not its face value (plugins #1776: a daily grant spent to 0 read
+  // "300 即将过期" and weighed in routing). With the daily pool's balance
+  // known, daily grants share daily_points and the rest share what is left
+  // of the balance; without it, every grant shares the balance.
+  const dailyKnown = typeof pool.daily === "number"
+  const held = dailyKnown
+    ? [
+        ...heldByGrants(live.filter((g) => g.daily), pool.daily),
+        ...heldByGrants(live.filter((g) => !g.daily), Math.max(0, avail - pool.daily)),
+      ]
+    : heldByGrants(live, avail)
+  const next = nextToRunOut(held)
+  const runsOutAt = next ? new Date(next.at).toISOString() : null
+  const runsOut = next ? next.left : 0
 
   // The daily pool comes first when the vendor reports it: 300 credits a day,
   // each slice good for 7 days, so what will lapse is the vendor's
@@ -1012,7 +1009,7 @@ async function queryUsage(token, account = "") {
     // one, and the percentage stays honest.
     const limit = Math.max(DAILY_POOL_CAP, dailyRemain, dailyUnexpired)
     const usedPts = Math.max(0, limit - dailyRemain)
-    const dailySoonestAt = dailySoonestMs ? new Date(dailySoonestMs).toISOString() : null
+    const dailyNext = nextToRunOut(heldByGrants(live.filter((g) => g.daily), dailyRemain))
     windows.push({
       name: "Daily pool",
       used: limit > 0 ? (100 * usedPts) / limit : 0,
@@ -1020,7 +1017,7 @@ async function queryUsage(token, account = "") {
       amount: usedPts,
       limit,
       unit: "credits",
-      ...(dailySoonestAt ? { runsOutAt: dailySoonestAt, runsOut: Math.min(dailyRemain, dailySoonestPts || dailyRemain) } : {}),
+      ...(dailyNext ? { runsOutAt: new Date(dailyNext.at).toISOString(), runsOut: dailyNext.left } : {}),
     })
   }
 
@@ -1053,6 +1050,46 @@ async function queryUsage(token, account = "") {
     ...(proEnable && expireAt ? { until: new Date(expireAt).toISOString() } : {}),
     windows,
   }
+}
+
+// heldByGrants says what each grant still holds of a balance. The bills give
+// only a grant's face value (points), never what is left of it, and a busy
+// account's spend bills can't all be read to settle them: a page holds at
+// most 100 rows and paging.offset is ignored (see allBills). So spending is taken to draw on the grant that expires first (the
+// vendor doesn't document its order; this is the order that wastes the
+// least): the balance then sits in the grants that expire last. It is handed
+// out from the grant that expires last backwards (one that never expires
+// first), each holding at most its face value; what the grants can't hold
+// (a remainder of a grant past expire_at not swept yet, or credits that came
+// back outside income bills) is left out.
+function heldByGrants(grants, balance) {
+  let left = Math.max(0, Math.floor(Number(balance) || 0))
+  return [...grants]
+    .sort((a, b) => b.expMs - a.expMs)
+    .map((g) => {
+      const held = Math.min(g.pts, left)
+      left -= held
+      return { expMs: g.expMs, held }
+    })
+}
+
+// nextToRunOut is when the soonest grant that still holds credits expires,
+// and how much the grants expiring then hold, or null when none that
+// expires holds any. A grant spent to 0 is passed over: nothing of it is
+// lost, and RunsOutAt is when the soonest of what is left is lost.
+function nextToRunOut(held) {
+  let at = 0
+  let left = 0
+  for (const g of held) {
+    if (g.held <= 0 || !Number.isFinite(g.expMs)) continue
+    if (!at || g.expMs < at) {
+      at = g.expMs
+      left = g.held
+    } else if (g.expMs === at) {
+      left += g.held
+    }
+  }
+  return at ? { at, left } : null
 }
 
 function usageAccount(a) {
