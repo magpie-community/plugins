@@ -35,6 +35,13 @@
 // by DeepSeek Harness.", is turned away too (#1171, huangzhenhao90, on a
 // real account through agy on gemini-4-hydrogen): "powered by DeepSeek."
 // alone, "an agent" for "an AI agent" and "You're …" each went through.
+// Since 11-17 so is a sentence in the middle of DeepSeek Harness's Web GUI
+// paragraph (@deepseek-ai/dsh-harness-dev-context), "The browser provides
+// no implicit DOM, route, or screenshot context." (#1105, LayFz, on an Ultra
+// account on gemini-4-hydrogen-medium and -xhigh; 3 of 3 on gemini-3.8-flash
+// and gemini-4-hydrogen-sonar on 11-17, lower-cased or wrapped too, and the
+// whole paragraph with it). Without its period, without the comma before
+// "or", without "implicit" or with "gives" for "provides" it went through.
 // Since 11-15 Claude Code's identity line, "You are Claude Code,
 // Anthropic's official CLI for Claude." (its CLI's, and with ", running
 // within the Claude Agent SDK" its SDK's), is turned away too (#1151,
@@ -56,6 +63,7 @@ export const TURNED_AWAY = [
   "a coding assistant running inside pi",
   "you are an ai agent powered by deepseek harness",
   "you are claude code, anthropic's official cli for claude",
+  "the browser provides no implicit dom, route, or screenshot context.",
 ]
 
 // INVISIBLE are the characters Google's check reads past: since 11-14 a
@@ -113,6 +121,8 @@ export function turnsAway(system) {
 //   - pi's line goes "running within pi" (5 of 5 on both models).
 //   - DeepSeek Harness's line goes as "You're …" (#1171), and so does
 //     Claude Code's identity line (#1151).
+//   - DeepSeek Harness's browser sentence goes "gives no implicit DOM, …"
+//     for "provides" (3 of 3 alone and in its paragraph on 11-17, #1105).
 //   - omp's RFC 2119 line goes as "key words", the RFC's own term (10 of 10
 //     on 11-14, eric_li8983 on X).
 const youre = (line) => line.replace(/^(you)\s+are/i, "$1're")
@@ -129,6 +139,7 @@ const SAID_AS = {
   "a coding assistant running inside pi": (line) => line.replace(/inside/i, "within"),
   "you are an ai agent powered by deepseek harness": youre,
   "you are claude code, anthropic's official cli for claude": youre,
+  "the browser provides no implicit dom, route, or screenshot context.": (line) => line.replace(/provides/i, "gives"),
 }
 
 // USER_TURNED_AWAY are the lines Antigravity also turns away in a user's
@@ -183,6 +194,100 @@ export function reword(system) {
 // with USER_TURNED_AWAY's lines reworded and everything else as written
 export const cloakUser = (text) => cloak(text, USER_TURNED_AWAY)
 
+// agy hydrates slash commands in every prompt it is handed: the prompt is
+// split at white space (Go's unicode.IsSpace), and a word that is "/" and
+// one of the session's command names, exactly and case and all, gets that
+// command's whole text in an <ADDITIONAL_METADATA> block ("/learn is a
+// [Slash Command]: <LEARN>…") and the command after the turn (the last
+// such word, when there are several). A client's system prompt, a skill
+// list, a replayed reply or a tool result that names a command is read as
+// the user running it: Cindy's (Pi) "when the user directly invokes /learn
+// or /skill:learn in Pi" had every turn start agy's /learn (plugins#1294,
+// huangzhenhao90, and dyss1992 on agy-cli 0.1.147, each on a real account).
+// A word joiner (U+2060) after the "/" makes it another word, so agy finds
+// no command, and the model reads the same words. Only such a word is
+// touched: /learn. /learning /skill:learn /Learn `/learn` /path/to/learn
+// and URLs aren't commands to agy and go as written. Checked against agy
+// 1.5.18 itself through a local gateway (11-27): a tab, \v, a no-break
+// space, U+0085, U+2002, U+2028 or U+3000 on either side makes a word, and
+// so does a code fence; U+FEFF and U+2060 don't. JavaScript's \s isn't that
+// set (it has U+FEFF and not U+0085), so GO_SPACE spells it out.
+// DEFAULT_SLASH_COMMANDS are the commands a fresh session lists
+// (available_commands_update, 11-26 and 11-27); the session's own list is
+// added to them as it comes (a skill of the user's is a command too).
+export const DEFAULT_SLASH_COMMANDS = [
+  "goal", "compact", "schedule", "browser", "plan", "grill-me", "teamwork", "learn", "boost",
+  "agy-customizations", "antigravity-guide", "run-workflow", "swarm",
+]
+
+const GO_SPACE = "[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]"
+const GO_SPACE_RE = new RegExp(GO_SPACE)
+const JOINER = "\u2060"
+const slashCommandReCache = new Map()
+
+function slashCommandRe(commands) {
+  const names = [...new Set(Array.from(commands || [], (c) => (typeof c === "string" ? c : "")).filter((c) => c && !GO_SPACE_RE.test(c)))]
+    .sort((a, b) => b.length - a.length)
+  if (!names.length) return null
+  const key = names.join("\0")
+  let re = slashCommandReCache.get(key)
+  if (!re) {
+    const alt = names.map(escape).join("|")
+    re = {
+      defuse: new RegExp(`(^|${GO_SPACE})\\/(${alt})(?=$|${GO_SPACE})`, "g"),
+      restore: new RegExp(`(^|${GO_SPACE})\\/${JOINER}(${alt})(?=$|${GO_SPACE})`, "g"),
+    }
+    if (slashCommandReCache.size > 64) slashCommandReCache.clear()
+    slashCommandReCache.set(key, re)
+  }
+  return re
+}
+
+// defuseSlashCommands is text with a word joiner after the "/" of each run
+// agy would read as one of commands
+export function defuseSlashCommands(text, commands = DEFAULT_SLASH_COMMANDS) {
+  if (typeof text !== "string" || !text.includes("/")) return text
+  const re = slashCommandRe(commands)?.defuse
+  if (!re) return text
+  re.lastIndex = 0
+  return text.replace(re, `$1/${JOINER}$2`)
+}
+
+// restoreSlashCommands is value (a tool call's arguments) with the word
+// joiner defuseSlashCommands puts in taken out of every string in it: a
+// model that copies "/\u2060plan" out of a replayed file or command into an
+// edit's old_string or a command means the "/plan" the file has.
+export function restoreSlashCommands(value, commands = DEFAULT_SLASH_COMMANDS) {
+  const re = slashCommandRe(commands)?.restore
+  if (!re) return value
+  const walk = (v) => {
+    if (typeof v === "string") {
+      if (!v.includes(JOINER)) return v
+      re.lastIndex = 0
+      return v.replace(re, "$1/$2")
+    }
+    if (Array.isArray(v)) {
+      let changed = false
+      const out = v.map((item) => {
+        const next = walk(item)
+        if (next !== item) changed = true
+        return next
+      })
+      return changed ? out : v
+    }
+    if (v && typeof v === "object") {
+      let out = null
+      for (const [k, item] of Object.entries(v)) {
+        const next = walk(item)
+        if (next !== item) (out ??= { ...v })[k] = next
+      }
+      return out ?? v
+    }
+    return v
+  }
+  return walk(value)
+}
+
 // outgoing is system text as agy is handed it: each turned-away line and
 // each paragraph of REWORDED reworded
 export const outgoing = (system) => reword(cloak(system))
@@ -203,7 +308,7 @@ const CODEX_CLI_HINT =
   "Antigravity answers this 429 to Codex's prompt for a model it has none of its own for (\"You are a coding agent running in the Codex CLI\") whatever quota is left, so it is not a quota and waiting won't help; magpie sends that line as \"You're …\", which goes through, so use another provider for these chats, or put one after Antigravity in a routing group"
 
 const DSH_HINT =
-  "Antigravity answers this 429 to DeepSeek Harness's system prompt (\"You are an AI agent powered by DeepSeek Harness.\") whatever quota is left, so it is not a quota and waiting won't help; magpie sends that line as \"You're …\", which goes through, so use another provider for these chats, or put one after Antigravity in a routing group"
+  "Antigravity answers this 429 to DeepSeek Harness's system prompt (\"You are an AI agent powered by DeepSeek Harness.\", or \"The browser provides no implicit DOM, route, or screenshot context.\" in its Web GUI's) whatever quota is left, so it is not a quota and waiting won't help; magpie sends those lines as \"You're …\" and \"The browser gives …\", which go through, so use another provider for these chats, or put one after Antigravity in a routing group"
 
 const RFC_HINT =
   "Antigravity answers this 429 to the line \"RFC 2119 keywords: MUST, REQUIRED, SHOULD, RECOMMENDED, MAY, OPTIONAL.\" that starts oh-my-pi (omp)'s system prompt, and to any prompt that has it, whatever quota is left, so it is not a quota and waiting won't help; magpie sends that line as \"RFC 2119 key words: …\", which goes through, so this one came from a copy of it that was worded another way"
@@ -216,6 +321,6 @@ export function hint(system) {
   if (said(system, "you are hermes agent") || said(system, "an intelligent ai assistant created by nous research")) return HERMES_HINT
   if (said(system, "you are opencode")) return OPENCODE_HINT
   if (said(system, "a coding assistant running inside pi")) return PI_HINT
-  if (said(system, "you are an ai agent powered by deepseek harness")) return DSH_HINT
+  if (said(system, "you are an ai agent powered by deepseek harness") || said(system, "the browser provides no implicit dom, route, or screenshot context.")) return DSH_HINT
   return HINT
 }

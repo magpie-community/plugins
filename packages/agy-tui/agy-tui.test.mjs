@@ -1,0 +1,933 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { Database } from "bun:sqlite"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { agyEnv, answerOf, attached, handle, homeOfAuth, modelEntry, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, writeMedia } from "./index.mjs"
+import { liveReply, liveText, replyOf, stepOf } from "./live.mjs"
+
+// a 1x1 PNG, and the same as a data: URL
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC", "base64")
+const pngURL = `data:image/png;base64,${PNG.toString("base64")}`
+// a few bytes standing for an MP4 (agy reads a video's bytes as they are)
+const MP4 = Buffer.from("AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDE=", "base64")
+const mp4URL = `data:video/mp4;base64,${MP4.toString("base64")}`
+const TAKES = /agy's prompt attaches images \(PNG, JPEG, GIF, WebP, BMP, TIFF, SVG\) and videos \(MP4, MOV, WebM, AVI\) only/
+
+describe("promptOf", () => {
+  test("one user message is pasted as it is", () => {
+    expect(promptOf([{ role: "user", content: "hi there" }])).toBe("hi there")
+  })
+  test("instructions and the conversation come before the last message", () => {
+    const p = promptOf([
+      { role: "system", content: "Be brief." },
+      { role: "user", content: [{ type: "text", text: "one" }] },
+      { role: "assistant", content: "two" },
+      { role: "user", content: "three" },
+    ])
+    expect(p).toBe("Be brief.\n\nUser: one\n\nAssistant: two\n\nUser: three")
+  })
+  test("a tool call and its result are typed in as what was done, and a result may come last", () => {
+    expect(promptOf([
+      { role: "user", content: "read a.txt" },
+      { role: "assistant", content: "Reading.", tool_calls: [{ id: "call_1", type: "function", function: { name: "read", arguments: '{"path":"a.txt"}' } }] },
+      { role: "tool", tool_call_id: "call_1", content: "hello" },
+    ])).toBe('User: read a.txt\n\nAssistant: Reading.\n[called read {"path":"a.txt"} as call_1]\n\nTool: [result of call_1]\nhello')
+  })
+  test("a part agy can't attach is refused, not dropped", () => {
+    const one = (part) => () => promptOf([{ role: "user", content: [{ type: "text", text: "read it" }, part] }])
+    expect(one({ type: "input_audio", input_audio: { data: "AAAA", format: "wav" } })).toThrow(/only; the message has audio \(wav\)$/)
+    expect(one({ type: "input_audio", input_audio: { data: "AAAA", format: "wav" } })).toThrow(TAKES)
+    expect(one({ type: "file", file: { file_data: "data:application/pdf;base64,JVBERi0=" } })).toThrow(/the message has a PDF$/)
+    expect(one({ type: "file", file: { file_data: "data:audio/mpeg;base64,AAAA" } })).toThrow(/the message has audio \(audio\/mpeg\)$/)
+    expect(one({ type: "file", file: { file_data: "data:text/plain;base64,aGk=" } })).toThrow(/a file of type text\/plain$/)
+    expect(one({ type: "file", file: { file_id: "file-123" } })).toThrow(/a file by its id$/)
+    expect(one({ type: "input_file", file_data: "data:application/pdf;base64,JVBERi0=", filename: "a.pdf" })).toThrow(/a PDF$/)
+    expect(one({ type: "file", data: "JVBERi0=", mediaType: "application/pdf" })).toThrow(/a PDF$/)
+    expect(one({ type: "document" })).toThrow(/a document part$/)
+  })
+  test("a file magpie could only name in words, in the last message, is refused; in an earlier one it stays", () => {
+    // what magpie's gateway puts in a Chat body for a file Chat can't carry
+    expect(() => promptOf([{ role: "user", content: "summarize this[attachment application/pdf]" }])).toThrow(/the message has a PDF$/)
+    expect(() => promptOf([{ role: "user", content: "[attachment audio/wav: https://example.invalid/a.wav]what is said" }])).toThrow(/audio \(audio\/wav\)$/)
+    expect(promptOf([
+      { role: "user", content: "summarize this[attachment application/pdf]" },
+      { role: "assistant", content: "It is a report." },
+      { role: "user", content: "thanks" },
+    ])).toBe("User: summarize this[attachment application/pdf]\n\nAssistant: It is a report.\n\nUser: thanks")
+  })
+  test("the last message is the user's, or a tool's result", () => {
+    expect(() => promptOf([{ role: "user", content: "a" }, { role: "assistant", content: "b" }])).toThrow(/user/)
+  })
+})
+
+describe("turnOf", () => {
+  test("an image is attached, and marked where it was in the text", () => {
+    const t = turnOf([{ role: "user", content: [{ type: "text", text: "What is in it?" }, { type: "image_url", image_url: { url: pngURL } }] }])
+    expect(t.prompt).toBe("What is in it?\n[Image 1]")
+    expect(t.media).toHaveLength(1)
+    expect(t.media[0].type).toBe("image/png")
+    expect(Buffer.compare(t.media[0].data, PNG)).toBe(0)
+  })
+  test("every turn's images come, in the order they were sent", () => {
+    const jpeg = `data:image/jpg;base64,${PNG.toString("base64")}`
+    const t = turnOf([
+      { role: "user", content: [{ type: "image_url", image_url: { url: pngURL } }, { type: "text", text: "first" }] },
+      { role: "assistant", content: "a cat" },
+      { role: "user", content: [{ type: "text", text: "and this?" }, { type: "input_image", image_url: jpeg }, { type: "file", file: { file_data: pngURL } }] },
+    ])
+    expect(t.prompt).toBe("User: [Image 1]\nfirst\n\nAssistant: a cat\n\nUser: and this?\n[Image 2]\n[Image 3]")
+    expect(t.media.map((im) => im.type)).toEqual(["image/png", "image/jpeg", "image/png"])
+  })
+  test("a video is attached as an image is, in each shape a Chat body has one, and marked apart", () => {
+    const t = turnOf([{ role: "user", content: [
+      { type: "text", text: "what happens" },
+      { type: "video_url", video_url: { url: mp4URL } },
+      { type: "image_url", image_url: { url: pngURL } },
+      { type: "file", file: { file_data: `data:video/quicktime;base64,${MP4.toString("base64")}` } },
+      { type: "file", data: MP4.toString("base64"), mediaType: "video/webm" },
+      { type: "file", file: { file_data: MP4.toString("base64"), filename: "clip.AVI" } },
+      { type: "file", file: { file_data: `data:image/tif;base64,${PNG.toString("base64")}` } },
+    ] }])
+    expect(t.prompt).toBe("what happens\n[Video 1]\n[Image 1]\n[Video 2]\n[Video 3]\n[Video 4]\n[Image 2]")
+    expect(t.media.map((m) => m.type)).toEqual(["video/mp4", "image/png", "video/quicktime", "video/webm", "video/x-msvideo", "image/tiff"])
+    expect(Buffer.compare(t.media[0].data, MP4)).toBe(0)
+  })
+  test("an image alone is a message", () => {
+    expect(turnOf([{ role: "user", content: [{ type: "image_url", image_url: { url: pngURL } }] }]).prompt).toBe("[Image 1]")
+  })
+  test("a link to an image, a type agy doesn't attach, or an empty or oversized one is refused", () => {
+    const one = (url) => () => turnOf([{ role: "user", content: [{ type: "image_url", image_url: { url } }] }])
+    expect(one("https://example.invalid/cat.png")).toThrow(/inline/)
+    expect(one("data:image/heic;base64,AAAA")).toThrow(/the message has an image of type image\/heic$/)
+    expect(one("data:video/x-matroska;base64,AAAA")).toThrow(/a video of type video\/x-matroska$/)
+    expect(() => turnOf([{ role: "user", content: [{ type: "video_url", video_url: { url: "https://example.invalid/a.mp4" } }] }])).toThrow(/inline/)
+    expect(one("data:image/png;base64,")).toThrow(/empty/)
+    expect(one("data:image/svg+xml,%E0%A4%A")).toThrow(/can't be read/)
+    expect(turnOf([{ role: "user", content: [{ type: "image_url", image_url: { url: "data:image/svg+xml,%3Csvg%2F%3E" } }] }]).media[0].data.toString()).toBe("<svg/>")
+    // agy's ReadMediaFile reads 10 MB of an image, 50 MB of a video
+    expect(one(`data:image/png;base64,${Buffer.alloc(10 * 1024 * 1024 + 1).toString("base64")}`)).toThrow(/an image is 11 MB; agy attaches up to 10 MB of one/)
+    expect(one(`data:image/png;base64,${Buffer.alloc(10 * 1024 * 1024).toString("base64")}`)).not.toThrow()
+    expect(one(`data:video/mp4;base64,${Buffer.alloc(50 * 1024 * 1024 + 1).toString("base64")}`)).toThrow(/a video is 51 MB; agy attaches up to 50 MB of one/)
+    expect(one(`data:video/mp4;base64,${Buffer.alloc(50 * 1024 * 1024).toString("base64")}`)).not.toThrow()
+  })
+  test("text alone is pasted as it was", () => {
+    expect(turnOf([{ role: "user", content: "hi" }])).toEqual({ prompt: "hi", media: [] })
+  })
+})
+
+describe("attaching", () => {
+  test("each image and video is written to the turn's folder, named in order", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-images-"))
+    try {
+      const files = writeMedia(path.join(dir, "attachments"), [{ type: "image/png", data: PNG }, { type: "video/quicktime", data: MP4 }, { type: "image/tiff", data: PNG }, { type: "video/x-msvideo", data: MP4 }])
+      expect(files.map((f) => path.relative(dir, f))).toEqual(["image-1.png", "video-1.mov", "image-2.tiff", "video-2.avi"].map((n) => path.join("attachments", n)))
+      expect(Buffer.compare(fs.readFileSync(files[0]), PNG)).toBe(0)
+      expect(Buffer.compare(fs.readFileSync(files[1]), MP4)).toBe(0)
+      expect(writeMedia(path.join(dir, "none"), [])).toEqual([])
+      expect(fs.existsSync(path.join(dir, "none"))).toBe(false)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+  test("the paths are pasted one a line, quoted as a terminal quotes a dragged file's", () => {
+    expect(pastedPaths(["/t/a/image-1.png", "/t/a/image-2.jpg"], "darwin")).toBe("/t/a/image-1.png\n/t/a/image-2.jpg")
+    expect(pastedPaths(["/t/my dir/image-1.png", "/t/it's/x.png"], "linux")).toBe("'/t/my dir/image-1.png'\n'/t/it'\\''s/x.png'")
+    expect(pastedPaths(["C:\\Users\\a\\image-1.png", "C:\\Users\\a b\\image-2.png"], "win32")).toBe("C:\\Users\\a\\image-1.png\n\"C:\\Users\\a b\\image-2.png\"")
+  })
+  test("what agy's prompt shows attached is read from its screen", () => {
+    expect(attached("x\n  ▸ 📎 1 media attached (file, 80 B, image/png)  (ctrl+o to expand)\n>")).toBe(1)
+    expect(attached("  ▸ 📎 3 media attached  (ctrl+o to expand)")).toBe(3)
+    expect(attached("> /t/a/image-1.png")).toBe(0)
+  })
+  test("Gemini's and Claude's models say they take images, Gemini's videos too, others say nothing", () => {
+    expect(modelEntry({ id: "gemini-3.1-pro-low", name: "G" }).capabilities.input).toEqual({ text: true, image: true, video: true, audio: false, pdf: false })
+    expect(modelEntry({ id: "claude-sonnet-4-6", name: "C" }).capabilities.input).toEqual({ text: true, image: true, video: false, audio: false, pdf: false })
+    expect(modelEntry({ id: "gpt-oss-120b-medium", name: "O" }).capabilities).toBeUndefined()
+  })
+})
+
+test("parseModels reads agy models' lines", () => {
+  expect(parseModels("gemini-3.1-pro-low  Gemini 3.1 Pro (Low)\n\nclaude-sonnet-4-6  Claude Sonnet 4.6\nWarning: something\n")).toEqual([
+    { id: "gemini-3.1-pro-low", name: "Gemini 3.1 Pro (Low)" },
+    { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" },
+  ])
+})
+
+test("an account's agy runs in its home, its sign-in in a file", () => {
+  const env = agyEnv("/h", { PATH: "/bin", HOME: "/real" }, "darwin")
+  expect(env.HOME).toBe("/h")
+  expect(env.SSH_CONNECTION).toBe("127.0.0.1 0 127.0.0.1 0")
+  expect(env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true")
+  expect(agyEnv("/h", { agy_cli_disable_auto_update: "false" }, "darwin").AGY_CLI_DISABLE_AUTO_UPDATE).toBeUndefined()
+  expect(agyEnv("C:\\h", {}, "win32").USERPROFILE).toBe("C:\\h")
+})
+
+test("an account's home is never a path out of its folder", () => {
+  expect(homeOfAuth({ metadata: { agyHome: "../../etc" } })).toBeNull()
+  expect(homeOfAuth({ key: "agy-tui:../x" })).toBeNull()
+  expect(homeOfAuth({ key: "agy-tui:abcdef0123456789" })).toEndWith(path.join("magpie-agy-tui", "accounts", "abcdef0123456789"))
+})
+
+test("agy's first-run screens are marked passed, over the file `agy models` writes with none passed", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-settle-"))
+  const file = path.join(home, ".gemini", "antigravity-cli", "cache", "onboarding.json")
+  try {
+    settleHome(home)
+    expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual({ consumerOnboardingComplete: true, onboardingComplete: true })
+    // what agy 1.5.20's `agy models` writes into a home that has none
+    fs.writeFileSync(file, JSON.stringify({ consumerOnboardingComplete: false, enterpriseOnboardingComplete: false, onboardingComplete: false }, null, 2))
+    settleHome(home)
+    expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual({ consumerOnboardingComplete: true, enterpriseOnboardingComplete: false, onboardingComplete: true })
+    fs.writeFileSync(file, "{half")
+    settleHome(home)
+    expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual({ consumerOnboardingComplete: true, onboardingComplete: true })
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("an error shows agy's warning, not its whole screen", () => {
+  const screen = "  logo\n────\n> hi\n⚠ agent executor error: quota\nError ID: 1\n────────\n>\n────\n  ? for shortcuts"
+  expect(screenTail(screen)).toBe("⚠ agent executor error: quota\nError ID: 1")
+  expect(screenTail("a\nb\n  ? for shortcuts")).toBe("a\nb")
+})
+
+describe("answerOf", () => {
+  const brain = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-brain-"))
+  const conv = (id, rows) => {
+    const dir = path.join(brain, id, ".system_generated", "logs")
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, "transcript_full.jsonl"), rows.map((r) => JSON.stringify(r)).join("\n") + "\n")
+  }
+  conv("old", [{ type: "USER_INPUT", content: "the question" }, { type: "PLANNER_RESPONSE", content: "old answer" }])
+  conv("other", [{ type: "USER_INPUT", content: "another question" }, { type: "PLANNER_RESPONSE", content: "not ours" }])
+  conv("ours", [{ type: "USER_INPUT", content: "<USER_REQUEST>\nthe question\n</USER_REQUEST>" }, { type: "PLANNER_RESPONSE", content: "first" }, { type: "PLANNER_RESPONSE", content: "the answer" }])
+  afterAll(() => fs.rmSync(brain, { recursive: true, force: true }))
+
+  test("a turn whose text starts with an image is found by its words, not the mark", () => {
+    expect(answerOf(brain, new Set(["old"]), "[Image 1]\nthe question")).toEqual({ id: "ours", answer: "the answer" })
+  })
+  test("the turn's conversation is the new one with its words, and its last response", () => {
+    expect(answerOf(brain, new Set(["old"]), "the question")).toEqual({ id: "ours", answer: "the answer" })
+  })
+  test("nothing before the turn is taken for it", () => {
+    expect(answerOf(brain, new Set(["old", "ours"]), "the question")).toBeNull()
+  })
+})
+
+// agy's conversation store (live.mjs): a PLANNER_RESPONSE step's payload
+// as agy 1.5.20 writes it, 1 step type, 4 status, 20.1 the text, 20.3 the
+// thinking (filled in before the text)
+describe("the reply read from agy's conversation store", () => {
+  const varint = (n) => { const out = []; while (n > 127) { out.push((n & 127) | 128); n = Math.floor(n / 128) } out.push(n); return out }
+  const field = (f, bytes) => [...varint(f * 8 + 2), ...varint(bytes.length), ...bytes]
+  const utf8 = (s) => [...new TextEncoder().encode(s)]
+  const payload = (status, text, extra = [], thinking = "") => Uint8Array.from([8, 15, 32, status, ...extra, ...field(20, [...field(1, utf8(text)), ...(thinking ? field(3, utf8(thinking)) : []), ...field(8, utf8(text))])])
+
+  test("a step's thinking is its field 20.3, there before the text is", () => {
+    expect(stepOf(payload(8, "", [], "Weighing **it**. "))).toEqual({ text: "", thinking: "Weighing **it**. " })
+    expect(stepOf(payload(3, "the answer", [], "思考 ✓"))).toEqual({ text: "the answer", thinking: "思考 ✓" })
+    expect(stepOf(payload(3, "no thinking"))).toEqual({ text: "no thinking", thinking: "" })
+    expect(stepOf(Uint8Array.from([0xff, 0xff]))).toBeNull()
+  })
+
+  test("a step's text is its field 20.1, as the model wrote it; none yet is empty; garbage is null", () => {
+    expect(replyOf(payload(8, "**half** of"))).toBe("**half** of")
+    expect(replyOf(payload(3, "中文 ✓", field(5, [1, 2, 3])))).toBe("中文 ✓")
+    expect(replyOf(Uint8Array.from([8, 15, 32, 8]))).toBe("")
+    expect(replyOf(Uint8Array.from([0xff, 0xff]))).toBeNull()
+    expect(replyOf(null)).toBeNull()
+  })
+
+  test("liveText joins the conversation's replies in order and skips other steps; no store is null", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-live-"))
+    try {
+      expect(liveText(home, "conv")).toBeNull()
+      expect(liveText(home, "../escape")).toBeNull()
+      const dir = path.join(home, ".gemini", "antigravity-cli", "conversations")
+      fs.mkdirSync(dir, { recursive: true })
+      const db = new Database(path.join(dir, "conv.db"))
+      db.run("PRAGMA journal_mode = WAL")
+      db.run("CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, status integer, step_payload blob)")
+      db.run("INSERT INTO steps VALUES (0, 14, 3, ?)", [Uint8Array.from([8, 14])])
+      db.run("INSERT INTO steps VALUES (2, 15, 8, ?)", [payload(8, "", [], "now thinking")])
+      db.run("INSERT INTO steps VALUES (1, 15, 3, ?)", [payload(3, "first", [], "thought first")])
+      // read while agy still has it open, its pages in the WAL
+      expect(liveReply(home, "conv")).toEqual({ text: "first", thinking: "thought first\n\nnow thinking" })
+      db.run("INSERT OR REPLACE INTO steps VALUES (2, 15, 8, ?)", [payload(8, "second, coming", [], "now thinking")])
+      expect(liveText(home, "conv")).toBe("first\n\nsecond, coming")
+      db.close()
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+})
+
+// whether file is gone, given the moment a turn's files take: they go once
+// agy has, after the client has its end
+const gone = async (file) => {
+  for (let i = 0; i < 100 && fs.existsSync(file); i++) await new Promise((r) => setTimeout(r, 50))
+  return !fs.existsSync(file)
+}
+
+// agy's default agent, never a custom one: from agy 1.5.17 a session of a
+// custom agent (--agent, .agents/agents/*) costs about four times the quota
+// (plugins#1684, as agy-cli's #1683). A fake agy (its --version and --help)
+// behind a fake tui-helper (test/fake-tui-helper.mjs), which records what it
+// was asked to start and the turn's folder as agy would find it.
+describe.skipIf(process.platform === "win32")("a turn on agy's default agent", () => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-default-")))
+  const state = path.join(tmp, "state")
+  const home = path.join(state, "magpie-agy-tui", "accounts", "abcdef0123456789")
+  const record = path.join(tmp, "record.json")
+  const sh = (name, body) => {
+    const file = path.join(tmp, name)
+    fs.writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 })
+    return file
+  }
+  const fakeAgy = (name, version) => sh(name, [
+    `case "$1" in`,
+    `  --version) echo ${version} ;;`,
+    `  --help) echo "Usage: agy [flags]"; echo "      --include-default-customizations   load agy's default customizations (default true)" ;;`,
+    `  *) echo "the fake agy runs only behind the fake helper" >&2; exit 1 ;;`,
+    `esac`,
+  ].join("\n"))
+  const current = fakeAgy("agy-1.5.19", "1.5.19")
+  const old = fakeAgy("agy-1.5.17", "1.5.17")
+  const silent = fakeAgy("agy-silent", "")
+  const helper = sh("magpie", `exec '${process.execPath}' '${path.join(import.meta.dir, "test", "fake-tui-helper.mjs")}' "$@"`)
+  const saved = {}
+  const set = (k, v) => { saved[k] = process.env[k]; process.env[k] = v }
+
+  beforeAll(() => {
+    fs.mkdirSync(path.dirname(tokenFile(home)), { recursive: true })
+    fs.writeFileSync(tokenFile(home), "")
+    set("XDG_STATE_HOME", state)
+    set("MAGPIE_EXE", helper)
+    set("FAKE_TUI_RECORD", record)
+  })
+  afterAll(async () => {
+    // every turn's agy gone, before what it runs in is
+    await settled()
+    for (const [k, v] of Object.entries(saved)) v === undefined ? delete process.env[k] : (process.env[k] = v)
+    fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  const ask = (agy) => {
+    set("AGY_PATH", agy)
+    fs.rmSync(record, { force: true })
+    return handle(home, "agy-tui://local/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model: "gemini-3.1-pro-low", messages: [{ role: "user", content: "hello on the default agent" }] }),
+    })
+  }
+
+  test("no turn passes --agent or writes .agents/agents; AGENTS.md says to answer in text, and every tool is denied", async () => {
+    const res = await ask(current)
+    expect(res.status).toBe(200)
+    expect((await res.json()).choices[0].message.content).toBe("the fake's answer")
+    const r = JSON.parse(fs.readFileSync(record, "utf8"))
+    expect(r.path).toBe(current)
+    expect(r.args.some((a) => a === "--agent" || a.startsWith("--agent="))).toBe(false)
+    expect(r.files.some((f) => f.startsWith(".agents/agents"))).toBe(false)
+    expect(r.files.some((f) => f.endsWith("agent.md"))).toBe(false)
+    // what the old agent gave: text only, no tools, no customizations
+    expect(r.agentsMd).toContain("Answer in text.")
+    expect(JSON.parse(r.skills).exclude).toContain("antigravity-guide")
+    expect(r.args).toContain("--include-default-customizations=false")
+    expect(r.hook).toHaveLength(1)
+    expect(r.hook[0].decision).toBe("deny")
+    expect(r.hook[0].reason).toMatch(/^run_command is turned off in this session/)
+  }, 30_000)
+
+  // what a stream's client gets: each content delta, and when it came
+  const readStream = async (res) => {
+    const reader = res.body.getReader()
+    const dec = new TextDecoder()
+    const deltas = []
+    const events = []
+    let buf = ""
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buf += dec.decode(value, { stream: true })
+      let at
+      while ((at = buf.indexOf("\n\n")) >= 0) {
+        const line = buf.slice(0, at)
+        buf = buf.slice(at + 2)
+        if (!line.startsWith("data: ")) continue
+        events.push(line.slice(6))
+        if (line === "data: [DONE]") continue
+        const delta = JSON.parse(line.slice(6)).choices?.[0]?.delta
+        if (delta?.content) deltas.push({ content: delta.content, at: Date.now() })
+        if (delta?.reasoning_content) deltas.push({ reasoning: delta.reasoning_content, at: Date.now() })
+      }
+    }
+    return { deltas, events }
+  }
+
+  test("streamed, the reply comes piece by piece as agy commits it to its store, before the transcript has it", async () => {
+    set("AGY_PATH", current)
+    set("FAKE_TUI_STREAM", JSON.stringify(["# Title\n\n", "Some **bold** ", "words, and", "\n\n| a | b |\n|---|---|\n| 1 | 2 |"]))
+    set("FAKE_TUI_STREAM_MS", "400")
+    try {
+      const res = await handle(home, "agy-tui://local/chat/completions", {
+        method: "POST",
+        body: JSON.stringify({ model: "gemini-3.1-pro-low", stream: true, messages: [{ role: "user", content: "stream it" }] }),
+      })
+      expect(res.status).toBe(200)
+      const { deltas, events } = await readStream(res)
+      expect(deltas.every((d) => d.content)).toBe(true)
+      // the model's own markdown, whole, not agy's drawing of it
+      expect(deltas.map((d) => d.content).join("")).toBe("# Title\n\nSome **bold** words, and\n\n| a | b |\n|---|---|\n| 1 | 2 |")
+      // as it came: several deltas, the first well before the last
+      expect(deltas.length).toBeGreaterThanOrEqual(3)
+      expect(deltas.at(-1).at - deltas[0].at).toBeGreaterThanOrEqual(600)
+      expect(JSON.parse(events.at(-2)).choices[0].finish_reason).toBe("stop")
+      expect(events.at(-1)).toBe("[DONE]")
+      // the conversation goes with the turn, once agy has
+      const conv = path.join(home, ".gemini", "antigravity-cli", "conversations")
+      for (let i = 0; i < 200 && fs.readdirSync(conv).some((f) => f.startsWith("fake-conversation")); i++) await Bun.sleep(50)
+      expect(fs.readdirSync(conv).filter((f) => f.startsWith("fake-conversation"))).toEqual([])
+    } finally {
+      delete process.env.FAKE_TUI_STREAM
+      delete process.env.FAKE_TUI_STREAM_MS
+    }
+  }, 30_000)
+
+  test("streamed, the model's thinking comes first, as reasoning_content as agy commits it, and the end doesn't wait for agy's way out", async () => {
+    set("AGY_PATH", current)
+    set("FAKE_TUI_THINK", JSON.stringify(["**Weighing** it. ", "Then deciding."]))
+    set("FAKE_TUI_STREAM", JSON.stringify(["The ", "answer."]))
+    set("FAKE_TUI_STREAM_MS", "400")
+    // agy flushing its telemetry on the way out
+    set("FAKE_TUI_EXIT_MS", "4000")
+    try {
+      const res = await handle(home, "agy-tui://local/chat/completions", {
+        method: "POST",
+        body: JSON.stringify({ model: "gemini-3.1-pro-low", stream: true, messages: [{ role: "user", content: "think first" }] }),
+      })
+      expect(res.status).toBe(200)
+      const { deltas, events } = await readStream(res)
+      const ended = Date.now()
+      const thinking = deltas.filter((d) => d.reasoning)
+      const content = deltas.filter((d) => d.content)
+      expect(thinking.map((d) => d.reasoning).join("")).toBe("**Weighing** it. Then deciding.")
+      expect(content.map((d) => d.content).join("")).toBe("The answer.")
+      // the thinking as it came, all of it before the first word
+      expect(thinking.length).toBe(2)
+      expect(thinking.at(-1).at - thinking[0].at).toBeGreaterThanOrEqual(300)
+      expect(content[0].at - thinking[0].at).toBeGreaterThanOrEqual(600)
+      expect(deltas.indexOf(content[0])).toBe(thinking.length)
+      expect(JSON.parse(events.at(-2)).choices[0].finish_reason).toBe("stop")
+      expect(events.at(-1)).toBe("[DONE]")
+      // the end came well before agy's 4s way out was over
+      expect(ended - content.at(-1).at).toBeLessThan(2500)
+      // and the conversation still goes, once agy has
+      const conv = path.join(home, ".gemini", "antigravity-cli", "conversations")
+      for (let i = 0; i < 200 && fs.readdirSync(conv).some((f) => f.startsWith("fake-conversation")); i++) await Bun.sleep(50)
+      expect(fs.readdirSync(conv).filter((f) => f.startsWith("fake-conversation"))).toEqual([])
+    } finally {
+      delete process.env.FAKE_TUI_THINK
+      delete process.env.FAKE_TUI_STREAM
+      delete process.env.FAKE_TUI_STREAM_MS
+      delete process.env.FAKE_TUI_EXIT_MS
+    }
+  }, 30_000)
+
+  test("not streamed, the thinking is the message's reasoning_content", async () => {
+    set("AGY_PATH", current)
+    set("FAKE_TUI_THINK", JSON.stringify(["Thought."]))
+    set("FAKE_TUI_STREAM", JSON.stringify(["Said."]))
+    set("FAKE_TUI_STREAM_MS", "100")
+    try {
+      const res = await handle(home, "agy-tui://local/chat/completions", {
+        method: "POST",
+        body: JSON.stringify({ model: "gemini-3.1-pro-low", messages: [{ role: "user", content: "think" }] }),
+      })
+      expect(res.status).toBe(200)
+      const m = (await res.json()).choices[0].message
+      expect(m.content).toBe("Said.")
+      expect(m.reasoning_content).toBe("Thought.")
+    } finally {
+      delete process.env.FAKE_TUI_THINK
+      delete process.env.FAKE_TUI_STREAM
+      delete process.env.FAKE_TUI_STREAM_MS
+    }
+  }, 30_000)
+
+  test("streamed with nothing in agy's store, the transcript's answer comes whole at the end", async () => {
+    set("AGY_PATH", current)
+    const res = await handle(home, "agy-tui://local/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model: "gemini-3.1-pro-low", stream: true, messages: [{ role: "user", content: "no store" }] }),
+    })
+    expect(res.status).toBe(200)
+    const { deltas } = await readStream(res)
+    expect(deltas.map((d) => d.content)).toEqual(["the fake's answer"])
+  }, 30_000)
+
+  const askImage = (content) => handle(home, "agy-tui://local/chat/completions", {
+    method: "POST",
+    body: JSON.stringify({ model: "gemini-3.1-pro-low", messages: [{ role: "user", content }] }),
+  })
+
+  test("an image is pasted as its path before the text, agy attaches it, and its file goes with the turn", async () => {
+    set("AGY_PATH", current)
+    fs.rmSync(`${record}.turn`, { force: true })
+    const res = await askImage([{ type: "text", text: "what is in the picture" }, { type: "image_url", image_url: { url: pngURL } }])
+    expect(res.status).toBe(200)
+    expect((await res.json()).choices[0].message.content).toBe("the fake's answer")
+    const turn = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+    expect(turn.prompt).toBe("what is in the picture\n[Image 1]")
+    expect(turn.media).toEqual([{ name: "image-1.png", base64: PNG.toString("base64") }])
+    // the turn's folder, and the image in it, are gone
+    const r = JSON.parse(fs.readFileSync(record, "utf8"))
+    expect(r.files).toContain("attachments/image-1.png")
+    expect(await gone(r.dir)).toBe(true)
+  }, 30_000)
+
+  test("a video goes as an image does, pasted with it, and its file goes with the turn", async () => {
+    set("AGY_PATH", current)
+    fs.rmSync(`${record}.turn`, { force: true })
+    const res = await askImage([{ type: "text", text: "what happens" }, { type: "video_url", video_url: { url: mp4URL } }, { type: "image_url", image_url: { url: pngURL } }])
+    expect(res.status).toBe(200)
+    const turn = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+    expect(turn.prompt).toBe("what happens\n[Video 1]\n[Image 1]")
+    expect(turn.media).toEqual([{ name: "video-1.mp4", base64: MP4.toString("base64") }, { name: "image-1.png", base64: PNG.toString("base64") }])
+    expect(await gone(JSON.parse(fs.readFileSync(record, "utf8")).dir)).toBe(true)
+  }, 30_000)
+
+  test("a PDF, a sound, or a video for a model that sees none is refused before agy starts", async () => {
+    set("AGY_PATH", current)
+    const cases = [
+      ["gemini-3.1-pro-low", [{ type: "text", text: "summarize[attachment application/pdf]" }], /the message has a PDF$/],
+      ["gemini-3.1-pro-low", [{ type: "input_audio", input_audio: { data: "AAAA", format: "mp3" } }], /the message has audio \(mp3\)$/],
+      ["claude-sonnet-4-6", [{ type: "video_url", video_url: { url: mp4URL } }], /^claude-sonnet-4-6 takes no video; a Gemini model does$/],
+    ]
+    for (const [model, content, error] of cases) {
+      fs.rmSync(record, { force: true })
+      const res = await handle(home, "agy-tui://local/chat/completions", { method: "POST", body: JSON.stringify({ model, messages: [{ role: "user", content }] }) })
+      expect(res.status).toBe(400)
+      expect((await res.json()).error.message).toMatch(error)
+      expect(fs.existsSync(record)).toBe(false)
+    }
+  }, 30_000)
+
+  test("an image agy takes for text stops the turn before anything is sent", async () => {
+    set("AGY_PATH", current)
+    set("FAKE_TUI_NO_MEDIA", "1")
+    set("AGY_TUI_ATTACH_TIMEOUT_MS", "1500")
+    fs.rmSync(`${record}.turn`, { force: true })
+    try {
+      const res = await askImage([{ type: "text", text: "what is in the picture" }, { type: "image_url", image_url: { url: pngURL } }])
+      expect(res.status).toBe(502)
+      expect((await res.json()).error.message).toMatch(/^agy didn't attach the image \(it shows 0\)/)
+      expect(fs.existsSync(`${record}.turn`)).toBe(false)
+    } finally {
+      delete process.env.FAKE_TUI_NO_MEDIA
+      delete process.env.AGY_TUI_ATTACH_TIMEOUT_MS
+    }
+  }, 30_000)
+
+  test("an agy older than 1.5.19, or one that won't say its version, is refused before a turn starts", async () => {
+    for (const agy of [old, silent]) {
+      const res = await ask(agy)
+      expect(res.status).toBe(503)
+      expect((await res.json()).error.message).toMatch(/Update agy/)
+      expect(fs.existsSync(record)).toBe(false)
+    }
+  }, 30_000)
+
+  // the caller's tools: what a call ends the response with, and the
+  // request with its result going on with the same agy
+  const READ = { type: "function", function: { name: "read", description: "Read a file", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } } }
+  const asked = [{ role: "user", content: "read a.txt for me" }]
+  const call = (body) => handle(home, "agy-tui://local/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-3.1-pro-low", tools: [READ], ...body }) })
+  const withCall = async (f) => {
+    set("AGY_PATH", current)
+    set("FAKE_TUI_CALL", JSON.stringify({ name: "read", arguments: { path: "a.txt" } }))
+    for (const f of [record, `${record}.result`, `${record}.turn`]) fs.rmSync(f, { force: true })
+    try { await f() } finally { delete process.env.FAKE_TUI_CALL }
+  }
+
+  test("with tools, agy gets them from magpie's tool server in a HOME of the turn's own, every one eager, and only they are let through", async () => {
+    await withCall(async () => {
+      const res = await call({ messages: asked })
+      expect(res.status).toBe(200)
+      const r = JSON.parse(fs.readFileSync(record, "utf8"))
+      expect(r.tools).toEqual([{ name: "read", description: "Read a file", inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } }])
+      expect(r.home).not.toBe(home)
+      expect(r.mcpConfig.mcpServers.magpie).toMatchObject({ command: "/fake/magpie", args: ["mcp-helper", "/fake/callback", "/fake/tools.json", "/fake/listed"], disabled: false, tools: { read: { eager: true } } })
+      expect(r.mcpConfig.mcpServers.magpie.timeoutSeconds).toBeGreaterThanOrEqual(600)
+      expect(JSON.parse(r.args[r.args.indexOf("--settings") + 1]).permissions).toEqual({ allow: ["mcp(magpie/*)"] })
+      expect(r.hookMcp[0].decision).toBe("allow")
+      expect(r.hook[0].decision).toBe("deny")
+      expect(r.agentsMd).toContain("mcp_magpie_<name>")
+      // the account's own config is never written
+      expect(fs.existsSync(path.join(home, ".gemini", "config", "mcp_config.json"))).toBe(false)
+      const first = (await res.json()).choices[0]
+      expect(first.finish_reason).toBe("tool_calls")
+      expect(first.message.content).toBe("Let me look.")
+      expect(first.message.tool_calls).toEqual([{ id: "call_fake1", type: "function", function: { name: "read", arguments: '{"path":"a.txt"}' } }])
+      // the result goes to the agy that waits on it, and the reply goes on
+      const res2 = await call({ messages: [...asked, first.message, { role: "tool", tool_call_id: "call_fake1", content: "hello from a.txt" }] })
+      expect(res2.status).toBe(200)
+      const second = (await res2.json()).choices[0]
+      expect(second.finish_reason).toBe("stop")
+      expect(second.message.content).toBe("the fake's answer after the tool")
+      expect(JSON.parse(fs.readFileSync(`${record}.result`, "utf8"))).toEqual({ id: "call_fake1", content: "hello from a.txt", isError: false })
+      // one agy for both: the second request typed nothing in
+      expect(JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt).toBe("read a.txt for me")
+      expect(await gone(r.home)).toBe(true)
+      expect(await gone(r.dir)).toBe(true)
+      expect(fs.existsSync(path.join(home, ".gemini", "antigravity-cli"))).toBe(true)
+    })
+  }, 30_000)
+
+  test("streamed, the text before a call comes, then the call; the rest after the result, not again what came before", async () => {
+    await withCall(async () => {
+      const { events } = await readStream(await call({ stream: true, messages: asked }))
+      const parsed = events.filter((e) => e !== "[DONE]").map((e) => JSON.parse(e).choices[0])
+      expect(parsed.map((c) => c.delta.content ?? "").join("")).toBe("Let me look.")
+      expect(parsed.find((c) => c.delta.tool_calls)?.delta.tool_calls).toEqual([{ index: 0, id: "call_fake1", type: "function", function: { name: "read", arguments: '{"path":"a.txt"}' } }])
+      expect(parsed.at(-1).finish_reason).toBe("tool_calls")
+      expect(events.at(-1)).toBe("[DONE]")
+      const message = { role: "assistant", content: "Let me look.", tool_calls: [{ id: "call_fake1", type: "function", function: { name: "read", arguments: '{"path":"a.txt"}' } }] }
+      const { events: e2 } = await readStream(await call({ stream: true, messages: [...asked, message, { role: "tool", tool_call_id: "call_fake1", content: [{ type: "text", text: "hello" }] }] }))
+      const p2 = e2.filter((e) => e !== "[DONE]").map((e) => JSON.parse(e).choices[0])
+      expect(p2.map((c) => c.delta.content ?? "").join("")).toBe("the fake's answer after the tool")
+      expect(p2.at(-1).finish_reason).toBe("stop")
+    })
+  }, 30_000)
+
+  test("a result no agy waits on any more (gone past its wait) starts a turn of its own, the conversation typed in", async () => {
+    await withCall(async () => {
+      set("AGY_TUI_PARK_TIMEOUT_MS", "300")
+      try {
+        const first = (await (await call({ messages: asked })).json()).choices[0]
+        const r = JSON.parse(fs.readFileSync(record, "utf8"))
+        // the parked turn ends at its wait, its files with it
+        expect(await gone(r.dir)).toBe(true)
+        delete process.env.FAKE_TUI_CALL
+        const res = await call({ messages: [...asked, first.message, { role: "tool", tool_call_id: "call_fake1", content: "hello" }] })
+        expect(res.status).toBe(200)
+        expect((await res.json()).choices[0].message.content).toBe("the fake's answer")
+        expect(JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt).toBe('User: read a.txt for me\n\nAssistant: Let me look.\n[called read {"path":"a.txt"} as call_fake1]\n\nTool: [result of call_fake1]\nhello')
+        expect(fs.existsSync(`${record}.result`)).toBe(false)
+      } finally {
+        delete process.env.AGY_TUI_PARK_TIMEOUT_MS
+      }
+    })
+  }, 30_000)
+
+  test("tools turned off, or none, start agy as before; a magpie whose terminal has no tools is told to update", async () => {
+    set("AGY_PATH", current)
+    fs.rmSync(record, { force: true })
+    const res = await call({ tool_choice: "none", messages: asked })
+    expect(res.status).toBe(200)
+    const r = JSON.parse(fs.readFileSync(record, "utf8"))
+    expect(r.tools).toBeNull()
+    expect(r.home).toBe(home)
+    expect(r.agentsMd).toContain("Answer in text.")
+    set("FAKE_TUI_NO_TOOLS", "1")
+    try {
+      const old = await call({ messages: asked })
+      expect(old.status).toBe(501)
+      expect((await old.json()).error.message).toMatch(/update magpie$/)
+    } finally {
+      delete process.env.FAKE_TUI_NO_TOOLS
+    }
+  }, 30_000)
+})
+
+// The real agy (AGY_TUI_TEST_AGY) in magpie's terminal (MAGPIE_EXE, a magpie
+// with tui-helper), in an account home of a temp XDG_STATE_HOME, on an API
+// key against a fake Gemini on loopback. Every other host goes to a proxy
+// that isn't there, so nothing reaches the network and no account is used.
+const agy = process.env.AGY_TUI_TEST_AGY
+const THOUGHT = ["**Reading** the ask. ", "Then a table."]
+const SLOW = ["# Heading\n\n", "Some **bold** ", "words, then ", "a table:\n\n", "| a | b |\n|---|---|\n| 1 | 2 |"]
+describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-state-"))
+  const id = "abcdef0123456789"
+  const home = path.join(state, "magpie-agy-tui", "accounts", id)
+  const brain = path.join(home, ".gemini", "antigravity-cli", "brain")
+  const said = []
+  const seen = []
+  const offeredSeen = []
+  let fake
+  const saved = {}
+  const set = (k, v) => { saved[k] = process.env[k]; process.env[k] = v }
+
+  beforeAll(() => {
+    fake = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(req) {
+        const url = new URL(req.url)
+        if (req.method !== "POST" || !url.pathname.includes("streamGenerateContent")) return Response.json({ models: [] })
+        const body = await req.json()
+        // the caller's read tool, as agy offers it: called once, and its
+        // output said back
+        const offered = (body.tools ?? []).flatMap((t) => t.functionDeclarations ?? []).map((d) => d.name)
+        const answered = (body.contents?.at(-1)?.parts ?? []).find((p) => p.functionResponse)?.functionResponse
+        const piece = (parts) => new Response(`data: ${JSON.stringify({ candidates: [{ content: { role: "model", parts }, finishReason: "STOP", index: 0 }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 4, totalTokenCount: 14 } })}\r\n\r\n`, { headers: { "Content-Type": "text/event-stream" } })
+        if (answered) {
+          offeredSeen.push(answered)
+          const said = JSON.stringify(answered.response ?? {})
+          return piece([{ text: said.includes("HELLO FROM THE CLIENT") ? "The file says HELLO FROM THE CLIENT." : `no output: ${said.slice(0, 200)}` }])
+        }
+        if (offered.includes("mcp_magpie_read") && JSON.stringify(body.contents?.at(-1) ?? {}).includes("read notes.txt with the tool")) {
+          offeredSeen.push(body.tools)
+          return piece([{ text: "Let me look." }, { functionCall: { name: "mcp_magpie_read", args: { path: "notes.txt", toolSummary: "reading notes" } }, thoughtSignature: "c2ln" }])
+        }
+        let last = ""
+        for (const c of body.contents ?? []) for (const p of c.parts ?? []) {
+          if (c.role === "user" && p.text) last = p.text
+          if (c.role === "user" && p.inlineData) seen.push(p.inlineData)
+        }
+        said.push(last)
+        const saw = seen.some((d) => d.mimeType === "image/png" && d.data === PNG.toString("base64"))
+        // a reply in pieces, half a second apart, as Gemini streams one
+        if (last.includes("stream it slowly")) {
+          const enc = new TextEncoder()
+          return new Response(new ReadableStream({
+            async start(c) {
+              // thought first, as Gemini sends it to agy's includeThoughts
+              for (const t of THOUGHT) {
+                await Bun.sleep(500)
+                c.enqueue(enc.encode(`data: ${JSON.stringify({ candidates: [{ content: { role: "model", parts: [{ text: t, thought: true }] }, index: 0 }] })}\r\n\r\n`))
+              }
+              for (let i = 0; i < SLOW.length; i++) {
+                await Bun.sleep(500)
+                const end = i === SLOW.length - 1
+                const chunk = {
+                  candidates: [{ content: { role: "model", parts: [{ text: SLOW[i] }] }, ...(end ? { finishReason: "STOP" } : {}), index: 0 }],
+                  ...(end ? { usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 30, totalTokenCount: 40 } } : {}),
+                }
+                c.enqueue(enc.encode(`data: ${JSON.stringify(chunk)}\r\n\r\n`))
+              }
+              c.close()
+            },
+          }), { headers: { "Content-Type": "text/event-stream" } })
+        }
+        const reply = last.includes("describe the picture") ? (saw ? "a one-pixel picture" : "no picture came") : last.includes("hello agy-tui") ? "pong from the fake" : last.includes("say nothing") ? null : "a title"
+        if (reply === null) return new Response(JSON.stringify({ error: { code: 400, message: "the fake refused", status: "INVALID_ARGUMENT" } }), { status: 400, headers: { "Content-Type": "application/json" } })
+        const chunk = {
+          candidates: [{ content: { role: "model", parts: [{ text: reply }] }, finishReason: "STOP", index: 0 }],
+          usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 4, totalTokenCount: 14 },
+        }
+        return new Response(`data: ${JSON.stringify(chunk)}\r\n\r\n`, { headers: { "Content-Type": "text/event-stream" } })
+      },
+    })
+    const ac = path.join(home, ".gemini", "antigravity-cli")
+    fs.mkdirSync(path.join(home, ".gemini", "config"), { recursive: true })
+    fs.mkdirSync(ac, { recursive: true })
+    // the API key's provider; the workspace is trusted by the plugin, not here
+    fs.writeFileSync(path.join(ac, "settings.json"), JSON.stringify({ modelProvider: "gemini" }))
+    fs.writeFileSync(path.join(home, ".gemini", "config", "mcp_config.json"), JSON.stringify({ mcpServers: {} }))
+    // what the plugin checks for a signed-in account; agy here signs in
+    // with the key
+    fs.writeFileSync(tokenFile(home), "")
+    const none = "http://127.0.0.1:9"
+    set("XDG_STATE_HOME", state)
+    set("AGY_PATH", agy)
+    set("GEMINI_API_KEY", "fake-key")
+    set("GOOGLE_GEMINI_BASE_URL", `http://127.0.0.1:${fake.port}`)
+    for (const k of ["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"]) set(k, none)
+    for (const k of ["NO_PROXY", "no_proxy"]) set(k, "127.0.0.1,localhost")
+    set("LANG", "en_US.UTF-8")
+  })
+  afterAll(async () => {
+    // every turn's agy gone, before its Gemini and its account are
+    await settled()
+    fake?.stop(true)
+    for (const [k, v] of Object.entries(saved)) v === undefined ? delete process.env[k] : (process.env[k] = v)
+    fs.rmSync(state, { recursive: true, force: true })
+  })
+
+  // what's left in dir once agy is gone: the end is told before it is
+  const emptied = async (dir) => {
+    const left = () => (fs.existsSync(dir) ? fs.readdirSync(dir) : [])
+    for (let i = 0; i < 200 && left().length; i++) await Bun.sleep(50)
+    return left()
+  }
+
+  const ask = (content, stream) => handle(home, "agy-tui://local/chat/completions", {
+    method: "POST",
+    body: JSON.stringify({ model: "gemini-3.1-pro-low", stream, messages: [{ role: "user", content }] }),
+  })
+
+  test("a message is typed into agy, and its answer comes back", async () => {
+    const res = await ask("hello agy-tui", false)
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.choices[0].message.content).toBe("pong from the fake")
+    expect(said.some((s) => s.includes("hello agy-tui"))).toBe(true)
+    // the turn's conversation is gone from the account's home
+    expect(await emptied(brain)).toEqual([])
+  }, 180_000)
+
+  test("an image reaches Gemini as the image it was, beside the text, and nothing of it is kept", async () => {
+    const res = await ask([{ type: "text", text: "describe the picture" }, { type: "image_url", image_url: { url: pngURL } }], false)
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.choices[0].message.content).toBe("a one-pixel picture")
+    expect(said.some((s) => s.includes("describe the picture") && !s.includes("image-1.png"))).toBe(true)
+    // agy's copy of the upload is in the conversation, which goes with the turn
+    expect(await emptied(brain)).toEqual([])
+  }, 180_000)
+
+  test("a video and a TIFF reach Gemini as what they were, and nothing of them is kept", async () => {
+    // a real one-second MP4 and TIFF (AGY_TUI_TEST_MEDIA), else the bytes
+    // stand-ins (agy reads a file's bytes as they are)
+    const dir = process.env.AGY_TUI_TEST_MEDIA
+    const mp4 = dir ? fs.readFileSync(path.join(dir, "clip.mp4")) : MP4
+    const tiff = dir ? fs.readFileSync(path.join(dir, "pix.tiff")) : PNG
+    const from = seen.length
+    const res = await ask([
+      { type: "text", text: "what happens in the clip" },
+      { type: "video_url", video_url: { url: `data:video/mp4;base64,${mp4.toString("base64")}` } },
+      { type: "image_url", image_url: { url: `data:image/tiff;base64,${tiff.toString("base64")}` } },
+    ], false)
+    expect(res.status).toBe(200)
+    // each request of the turn (its title's too) carries them; once each,
+    // agy's images before its videos (each kind is marked on its own)
+    expect([...new Set(seen.slice(from).map((d) => JSON.stringify([d.mimeType, d.data])))].map((j) => JSON.parse(j))).toEqual([["image/tiff", tiff.toString("base64")], ["video/mp4", mp4.toString("base64")]])
+    expect(said.some((s) => s.includes("what happens in the clip") && !s.includes("video-1.mp4"))).toBe(true)
+    expect(await emptied(brain)).toEqual([])
+  }, 180_000)
+
+  test("streamed, the answer comes as chunks", async () => {
+    const res = await ask("hello agy-tui, streamed", true)
+    expect(res.status).toBe(200)
+    const text = await res.text()
+    const content = text.split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6))).map((o) => o.choices?.[0]?.delta?.content ?? "").join("")
+    expect(content).toBe("pong from the fake")
+    expect(text.trim().endsWith("data: [DONE]")).toBe(true)
+  }, 180_000)
+
+  test("streamed, the model's own markdown comes piece by piece while agy is still writing it", async () => {
+    const res = await ask("stream it slowly", true)
+    expect(res.status).toBe(200)
+    const reader = res.body.getReader()
+    const dec = new TextDecoder()
+    const deltas = []
+    let buf = ""
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buf += dec.decode(value, { stream: true })
+      let at
+      while ((at = buf.indexOf("\n\n")) >= 0) {
+        const line = buf.slice(0, at)
+        buf = buf.slice(at + 2)
+        if (!line.startsWith("data: {")) continue
+        const delta = JSON.parse(line.slice(6)).choices?.[0]?.delta
+        if (delta?.content) deltas.push({ content: delta.content, at: Date.now() })
+        if (delta?.reasoning_content) deltas.push({ reasoning: delta.reasoning_content, at: Date.now() })
+      }
+    }
+    const thinking = deltas.filter((d) => d.reasoning)
+    const content = deltas.filter((d) => d.content)
+    // the thinking, as it came and before the first word
+    expect(thinking.map((d) => d.reasoning).join("")).toBe(THOUGHT.join(""))
+    expect(deltas.indexOf(content[0])).toBe(thinking.length)
+    expect(content[0].at - thinking[0].at).toBeGreaterThanOrEqual(500)
+    expect(content.map((d) => d.content).join("")).toBe(SLOW.join(""))
+    expect(content.length).toBeGreaterThanOrEqual(3)
+    // the pieces came 2s apart end to end; at least half of that shows
+    expect(content.at(-1).at - content[0].at).toBeGreaterThanOrEqual(1_000)
+    expect(await emptied(brain)).toEqual([])
+    expect(await emptied(path.join(home, ".gemini", "antigravity-cli", "conversations"))).toEqual([])
+  }, 180_000)
+
+  test("agy's first-run screens, marked not passed by `agy models`, don't hold the turn", async () => {
+    // what `agy models` leaves in a home that has signed in (the 504 "no
+    // prompt in 90s" a user met on 0.1.3)
+    const file = path.join(home, ".gemini", "antigravity-cli", "cache", "onboarding.json")
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, JSON.stringify({ consumerOnboardingComplete: false, enterpriseOnboardingComplete: false, onboardingComplete: false }))
+    const res = await ask("hello agy-tui, after agy models", false)
+    expect(res.status).toBe(200)
+    expect((await res.json()).choices[0].message.content).toBe("pong from the fake")
+  }, 180_000)
+
+  test("a turn agy answers with nothing is an error with what agy drew", async () => {
+    const res = await ask("say nothing", false)
+    expect(res.status).toBe(502)
+    const body = await res.json()
+    expect(body.error.message).toMatch(/^agy answered nothing:\n⚠ .*the fake refused/)
+    expect(body.error.message).not.toContain("────")
+  }, 180_000)
+
+  test("with tools, the model's call ends the response with it, and its result, sent back, goes on in the same agy", async () => {
+    const READ = { type: "function", function: { name: "read", description: "Read a file of the user's", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } } }
+    const asked = [{ role: "user", content: "read notes.txt with the tool" }]
+    const call = (messages, stream) => handle(home, "agy-tui://local/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-3.1-pro-low", stream, tools: [READ], messages }) })
+    const config = path.join(home, ".gemini", "config", "mcp_config.json")
+    const before = fs.readFileSync(config, "utf8")
+    const res = await call(asked, true)
+    expect(res.status).toBe(200)
+    const events = (await res.text()).split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)).choices[0])
+    const tc = events.find((c) => c.delta.tool_calls)?.delta.tool_calls[0]
+    expect(tc.function.name).toBe("read")
+    expect(JSON.parse(tc.function.arguments)).toEqual({ path: "notes.txt" })
+    expect(events.at(-1).finish_reason).toBe("tool_calls")
+    expect(events.map((c) => c.delta.content ?? "").join("")).toBe("Let me look.")
+    // agy was given the tool as its Gemini takes it
+    const decl = offeredSeen[0].flatMap((t) => t.functionDeclarations ?? []).find((d) => d.name === "mcp_magpie_read")
+    expect(decl.description).toContain("Read a file of the user's")
+    const message = { role: "assistant", content: "Let me look.", tool_calls: [{ id: tc.id, type: "function", function: tc.function }] }
+    const res2 = await call([...asked, message, { role: "tool", tool_call_id: tc.id, content: "HELLO FROM THE CLIENT" }], false)
+    expect(res2.status).toBe(200)
+    const body = await res2.json()
+    expect(body.choices[0].finish_reason).toBe("stop")
+    expect(body.choices[0].message.content).toBe("The file says HELLO FROM THE CLIENT.")
+    // the account's config is as it was, and nothing of the turn is kept
+    expect(fs.readFileSync(config, "utf8")).toBe(before)
+    expect(await emptied(brain)).toEqual([])
+    const homes = () => fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith("agy-tui-home-"))
+    for (let i = 0; i < 200 && homes().length; i++) await Bun.sleep(50)
+    expect(homes()).toEqual([])
+  }, 240_000)
+
+  test("signed out, the account is told to sign in again", async () => {
+    const res = await handle(path.join(state, "nobody"), "agy-tui://local/chat/completions", { body: JSON.stringify({ messages: [{ role: "user", content: "x" }] }) })
+    expect(res.status).toBe(401)
+    expect(res.headers.get("X-Magpie-Sign-In")).toBe("expired")
+  })
+})
+
+describe("the caller's tools as agy's MCP tools", () => {
+  test("a function's parameters are its input schema, made what agy's Gemini takes; toolSummary is agy's own", async () => {
+    const { mcpToolsOf } = await import("./tools.mjs")
+    const tools = mcpToolsOf({ tools: [
+      { type: "function", function: { name: "read", description: "Read", parameters: { type: "object", properties: { path: { type: ["string", "null"] }, toolSummary: { type: "string" } }, required: ["path", "toolSummary"] } } },
+      { type: "function", function: { name: "now" } },
+    ] })
+    expect(tools.map((t) => t.name)).toEqual(["read", "now"])
+    expect(tools[0].inputSchema.required).toEqual(["path"])
+    expect(tools[1].inputSchema).toEqual({ type: "object", properties: {}, additionalProperties: true })
+  })
+  test("tool_choice none offers none; one named offers that one; a tool agy can't take is refused", async () => {
+    const { mcpToolsOf } = await import("./tools.mjs")
+    const fn = (name) => ({ type: "function", function: { name } })
+    expect(mcpToolsOf({ tools: [fn("a")], tool_choice: "none" })).toEqual([])
+    expect(mcpToolsOf({ messages: [] })).toEqual([])
+    expect(mcpToolsOf({ tools: [fn("a"), fn("b")], tool_choice: { type: "function", function: { name: "b" } } }).map((t) => t.name)).toEqual(["b"])
+    expect(() => mcpToolsOf({ tools: [fn("a"), fn("a")] })).toThrow(/declared twice/)
+    expect(() => mcpToolsOf({ tools: [fn("a b")] })).toThrow(/valid name/)
+    expect(() => mcpToolsOf({ tools: [{ type: "web_search" }] })).toThrow(/function tools only/)
+    expect(() => mcpToolsOf({ tools: [fn("a")], tool_choice: { type: "function", function: { name: "c" } } })).toThrow(/doesn't declare/)
+  })
+  test("a tool result is text, or MCP blocks with its images as data", async () => {
+    const { toolContent } = await import("./index.mjs")
+    expect(toolContent("hi")).toBe("hi")
+    expect(toolContent([{ type: "text", text: "hi" }])).toBe("hi")
+    expect(toolContent([{ type: "text", text: "see" }, { type: "image_url", image_url: { url: pngURL } }])).toEqual([{ type: "text", text: "see" }, { type: "image", data: PNG.toString("base64"), mimeType: "image/png" }])
+    expect(() => toolContent([{ type: "image_url", image_url: { url: "https://example.invalid/a.png" } }])).toThrow(/as data/)
+  })
+})

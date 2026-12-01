@@ -226,7 +226,7 @@ test("多步工具回合：各步 output 之和不超过 ACP 累计 outputTokens
 // ------------------------------------------------------------------ 25 步固定案例
 
 test("25 步/74 工具/累计 4,775,934：各步窗口有界、原始累计保留、求和不守恒反例", async () => {
-  await withKit({}, async (kit) => {
+  await withKit({ env: { AGY_BRIDGE_SEED_REPLAY: "0" } }, async (kit) => {
     const rounds = Array.from({ length: 24 }, (_unused, index) => (index < 22 ? 3 : 4))
     assert.equal(rounds.reduce((sum, value) => sum + value, 0), 74)
     let agentSawResults = 0
@@ -950,6 +950,42 @@ test("LRU 淘汰后，补默认字段的 follow-up 仍能 resume 原 session", a
   })
 })
 
+test("LRU 淘汰后 resume 的 agy 跑在原 session 的目录里（agy 的缓存跟着目录走）", async () => {
+  await withKit({ env: { AGY_BRIDGE_MAX_PROCS: "1" }, sessionResume: true }, async (kit) => {
+    for (const text of ["a1", "b1", "a2", "b2", "a3"]) {
+      kit.prompts.push(async (agent) => {
+        await agent.text(text)
+        return { stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 1 } }
+      })
+    }
+    const bodyA = baseBody({ messages: [{ role: "user", content: "conversation A" }] })
+    const bodyB = baseBody({ messages: [{ role: "user", content: "conversation B" }] })
+    const follow = (body, prior, reply, next) => ({
+      ...body,
+      messages: [...prior, { role: "assistant", content: [{ type: "text", text: reply }] }, { role: "user", content: next }],
+    })
+    await runTurn(kit, bodyA)
+    await runTurn(kit, bodyB)
+    const a2 = follow(bodyA, bodyA.messages, "a1", "more A")
+    await runTurn(kit, a2)
+    await runTurn(kit, follow(bodyB, bodyB.messages, "b1", "more B"))
+    await runTurn(kit, follow(bodyA, a2.messages, "a2", "and more A"))
+    assert.equal(kit.acpSpawns.length, 5, "每次换会话都应挤掉另一个 agy")
+    const resumes = kit.acpLog.filter((item) => item.method === "session/resume")
+    assert.equal(resumes.length, 3, "A、B、A 都应 resume，而不是新开 session")
+    const [a, b, aAgain, bAgain, aThird] = kit.acpSpawns.map((spawn) => spawn.cwd)
+    assert.ok(a && b && a !== b, "两个会话应各有自己的目录")
+    assert.equal(aAgain, a, "resume 的 agy 换了目录，agy 会整段不走缓存")
+    assert.equal(bAgain, b)
+    assert.equal(aThird, a)
+    for (const item of resumes) {
+      const spawn = kit.acpSpawns[item.spawn]
+      assert.equal(item.params.cwd, spawn?.cwd ?? item.params.cwd)
+    }
+    assert.ok(fs.existsSync(path.join(a, "AGENTS.md")) && fs.existsSync(path.join(a, ".agents", "hooks.json")), "目录被删后应重新建好")
+  })
+})
+
 test("取消 prompt 把缓存比例校准为 0 后，下一回合工具步也不再把前缀估成读缓存", async () => {
   await withKit({}, async (kit) => {
     const cancelled = { inputTokens: 5000, cachedReadTokens: 0, outputTokens: 3 }
@@ -1290,8 +1326,10 @@ test("单次生成串行派发多工具 + WAL 关库：续接工具不虚增账�
     assert.ok(secondToolElapsedMs < 500, `同次生成续接工具耗时 ${secondToolElapsedMs.toFixed(0)}ms，不应空转等待 1000ms`)
     assert.deepEqual(plain(responses.map((r) => r.usage)), [
       { input_tokens: 31_609, cache_read_input_tokens: 22_528, cache_creation_input_tokens: 0, output_tokens: 1255, output_tokens_details: { thinking_tokens: 850 } },
-      { input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 },
-      { input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 },
+      // 同次生成的续接响应：无新输入/输出，但上下文仍是该生成的整窗（读自缓存），
+      // 全零会让 dsh 等客户端的上下文占用跳成 0%（@seven_7cx）
+      { input_tokens: 0, cache_read_input_tokens: 31_609 + 22_528, cache_creation_input_tokens: 0, output_tokens: 0 },
+      { input_tokens: 0, cache_read_input_tokens: 31_609 + 22_528, cache_creation_input_tokens: 0, output_tokens: 0 },
       { input_tokens: 12_852, cache_read_input_tokens: 54_133, cache_creation_input_tokens: 0, output_tokens: 509, output_tokens_details: { thinking_tokens: 171 } },
       { input_tokens: 2243, cache_read_input_tokens: 66_986, cache_creation_input_tokens: 0, output_tokens: 640, output_tokens_details: { thinking_tokens: 283 } },
     ])
@@ -1299,7 +1337,7 @@ test("单次生成串行派发多工具 + WAL 关库：续接工具不虚增账�
 })
 
 test("SQLite 空表回退（.pb 冷启动）+ maxInitialPromptBytes（112KiB）历史裁剪：窗口按送达裁剪值封顶，且次轮记住空库不再空等 1s", { skip: !openSqlite }, async () => {
-  await withKit({}, async (kit) => {
+  await withKit({ env: { AGY_BRIDGE_SEED_REPLAY: "0" } }, async (kit) => {
     const convDir = path.join(kit.home, ".gemini", "antigravity-cli", "conversations")
     fs.mkdirSync(convDir, { recursive: true })
     kit.prompts.push(async (agent) => {
@@ -1643,7 +1681,7 @@ test("异步延迟 >75ms 落盘：pending 预写行等待真实落盘；无预�
       assert.equal(responses.length, 3)
       assert.deepEqual(plain(responses.map((r) => r.usage)), [
         { input_tokens: 1800, cache_read_input_tokens: 18_200, cache_creation_input_tokens: 0, output_tokens: 32, output_tokens_details: { thinking_tokens: 8 } },
-        { input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 },
+        { input_tokens: 0, cache_read_input_tokens: 1800 + 18_200, cache_creation_input_tokens: 0, output_tokens: 0 },
         { input_tokens: 2355, cache_read_input_tokens: 83_803, cache_creation_input_tokens: 0, output_tokens: 553, output_tokens_details: { thinking_tokens: 15 } },
       ])
     } finally {
@@ -1741,8 +1779,15 @@ test("SQLite 异常保护：超额失真行触发回退，EXCLUSIVE 锁库立即
       `超额失真的 SQLite 行（90000）未被拦截，实际返回窗口=${usageTotal(responses[0].usage)}`)
   })
 
-  // 子场景 2：数据库被 EXCLUSIVE 锁住（SQLITE_BUSY）时立即放弃轮询，不耗满 1000ms
-  await withKit({}, async (kit) => {
+  // 子场景 2：数据库被 EXCLUSIVE 锁住（SQLITE_BUSY）时立即放弃轮询。
+  // 不量首步用了多久（plugins#1765：负载下没轮询也要 653ms，旧的 500ms 线没有余量）：
+  // 把轮询上限调到十分钟，锁一直持有到工具结果回来；只要锁住时还在轮询，首步就要等满
+  // 十分钟，下面 60s 的线两边都留足余量。
+  await withKit({ indexTransform: (source) => {
+    const pattern = /const STEP_USAGE_WAIT_MS = 1_000\n/
+    assert.match(source, pattern, "STEP_USAGE_WAIT_MS 改名或改值后这里要跟着改")
+    return source.replace(pattern, "const STEP_USAGE_WAIT_MS = 600_000\n")
+  } }, async (kit) => {
     const convDir = path.join(kit.home, ".gemini", "antigravity-cli", "conversations")
     fs.mkdirSync(convDir, { recursive: true })
     let locker = null
@@ -1765,11 +1810,14 @@ test("SQLite 异常保护：超额失真行触发回退，EXCLUSIVE 锁库立即
     })
     try {
       const body = baseBody()
-      const t0 = performance.now()
-      const toolResp = await readSse(await kit.request(body))
-      const toolElapsedMs = performance.now() - t0
+      let bound
+      const toolResp = await Promise.race([
+        kit.request(body).then(readSse),
+        new Promise((_, reject) => {
+          bound = setTimeout(() => reject(new Error("SQLITE_BUSY 时首步 60s 仍未返回：锁住的库还在被轮询")), 60_000)
+        }),
+      ]).finally(() => clearTimeout(bound))
       assert.equal(toolResp.stopReason, "tool_use")
-      assert.ok(toolElapsedMs < 500, `SQLITE_BUSY 时首步耗时 ${toolElapsedMs.toFixed(0)}ms，不应重复轮询阻塞至 1000ms`)
       const finalResp = await readSse(await kit.request(continueWithToolResults(body, toolResp, () => "ok")))
       assert.equal(finalResp.stopReason, "end_turn")
     } finally {

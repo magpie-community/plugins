@@ -427,11 +427,17 @@ export async function startServer(options = {}) {
             "__USAGE_TREE_TITLE__",
             escHTML(lang.toLowerCase().startsWith("zh") ? "账号用量" : "Account usage"),
           );
+        // Magpie's sandboxed frame is an opaque origin, so 'self' matches
+        // nothing there. List the service's own loopback origin for every
+        // fetch directive, or style.css, the scripts and the icon are refused.
+        // No IPv6 literal: CSP host-source has no `[::1]` form, and the service
+        // only listens on 127.0.0.1.
+        const own = `http://127.0.0.1:${boundPort} http://localhost:${boundPort}`;
         res.writeHead(200, {
           "Content-Type": "text/html; charset=utf-8",
           "Cache-Control": "no-store",
           "Content-Security-Policy":
-            `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://127.0.0.1:${boundPort} http://localhost:${boundPort}; base-uri 'none'; form-action 'none'`,
+            `default-src 'self' ${own}; script-src 'self' ${own}; style-src 'self' 'unsafe-inline' ${own}; img-src 'self' data: ${own}; connect-src 'self' ${own}; base-uri 'none'; form-action 'none'`,
           "X-Content-Type-Options": "nosniff",
           "Referrer-Policy": "no-referrer",
         });

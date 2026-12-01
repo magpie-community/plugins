@@ -40,17 +40,28 @@ export const STEP_USAGE_FILE = path.join(REPO_DIR, "step-usage.mjs")
 export const SIGNIN_FILE = path.join(REPO_DIR, "signin.mjs")
 export const TOOL_SCHEMA_FILE = path.join(REPO_DIR, "tool-schema.mjs")
 export const TOOL_BUDGET_FILE = path.join(REPO_DIR, "tool-budget.mjs")
+export const PROC_FILE = path.join(REPO_DIR, "proc.mjs")
 export const INSTALL_FILE = path.join(REPO_DIR, "install.mjs")
+export const ACCOUNT_FILE = path.join(REPO_DIR, "account.mjs")
+export const IMPORT_FILE = path.join(REPO_DIR, "import.mjs")
+export const DOCUMENTS_FILE = path.join(REPO_DIR, "documents.mjs")
+export const IMAGE_FILE = path.join(REPO_DIR, "image.mjs")
+export const ONESHOT_ACP_FILE = path.join(REPO_DIR, "oneshot-acp.mjs")
+export const GATEWAY_FREE_FILE = path.join(REPO_DIR, "gateway-free.mjs")
+export const DEFAULT_AGENT_FILE = path.join(REPO_DIR, "default-agent.mjs")
+export const AGENT_SUMMARY_FILE = path.join(REPO_DIR, "agent-summary.mjs")
 export const MESSAGES_URL = "agy://local/v1/messages"
 export const COUNT_TOKENS_URL = "agy://local/v1/messages/count_tokens"
 export const CATALOG_TTL_MS = 5 * 60 * 1000
+export const OFFERED_TTL_MS = 60 * 60 * 1000
 
 const RUNTIME_SPECIFIER = "agy-testkit:runtime"
 const RUNTIME_NAMES = ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "process"]
 const RUNTIME_PRELUDE = `import { ${RUNTIME_NAMES.join(", ")} } from ${JSON.stringify(RUNTIME_SPECIFIER)};\n`
 const TEST_EXPORTS = "\nexport { Turn as __agyTestTurn, allProcs as __agyTestAllProcs, pool as __agyTestPool, " +
   "execOnce as __agyTestExecOnce, findAgy as __agyTestFindAgy, canonicalBody as __agyTestCanonicalBody, " +
-  "conversationKey as __agyTestConversationKey, renderInitialPromptParts as __agyTestRenderInitialPromptParts, reapOnExit as __agyTestReapOnExit };\n"
+  "conversationKey as __agyTestConversationKey, renderInitialPromptParts as __agyTestRenderInitialPromptParts, renderInitialPrompt as __agyTestRenderInitialPrompt, reapOnExit as __agyTestReapOnExit, " +
+  "buildModelCatalog as __agyTestBuildModelCatalog };\n"
 const IDENTIFIER_RE = /^[A-Za-z_$][\w$]*$/
 
 if (typeof vm.SourceTextModule !== "function" || typeof vm.SyntheticModule !== "function") {
@@ -133,6 +144,7 @@ function createTimers() {
 
 class FakeStream extends EventEmitter {
   setEncoding() { return this }
+  destroy() { return this }
 }
 
 class FakeChild extends EventEmitter {
@@ -175,9 +187,9 @@ class FakeChild extends EventEmitter {
 }
 
 function spawnModels(kit, file, args) {
-  kit.modelsSpawns.push({ file, at: kit.clock.now() })
+  kit.modelsSpawns.push({ file, args, at: kit.clock.now() })
   const raw = typeof kit.modelsBehavior === "function"
-    ? kit.modelsBehavior({ file, count: kit.modelsSpawns.length })
+    ? kit.modelsBehavior({ file, args, count: kit.modelsSpawns.length })
     : kit.modelsBehavior
   const behavior = raw || { hang: true }
   if (behavior.throwSync) throw Object.assign(new Error("spawn EACCES (test)"), { code: "EACCES" })
@@ -196,6 +208,7 @@ function spawnModels(kit, file, args) {
       return
     }
     if (behavior.stdout) child.stdout.emit("data", behavior.stdout)
+    if (behavior.stderr) child.stderr.emit("data", behavior.stderr)
     child.finish(behavior.code ?? 0)
   }
   if (!behavior.hang) {
@@ -210,14 +223,28 @@ class FakeAgy {
   constructor(kit, child, opts) {
     this.kit = kit
     this.child = child
+    this.cwd = opts?.cwd || ""
     this.env = opts?.env || {}
     this.token = this.env.AGY_BRIDGE_TOKEN
+    this.spawnIndex = kit.acpSpawns.length - 1
     this.sessionId = null
     this.buffer = ""
+    this.pendingClient = new Map()
+    this.clientReqSerial = 0
     this.cancelWaiters = []
     this.cancelPending = false
     child.onStdin = (chunk) => this.onStdin(chunk)
+    // offeredModels may be a function of the agy's HOME: accounts on
+    // different plans are offered different models (#1229).
+    // and of its args: an agy on ~/.gemini is offered what the app's
+    // gateway lists, one on --gemini-dir its Google account's
+    this.offered = () => typeof kit.offeredModels === "function" ? kit.offeredModels(this.env.HOME ?? "", child.args) : kit.offeredModels
+    // Whether this agy reaches the bridge's MCP server and lists the tools;
+    // listTools(env) false stands in for an `nc` agy never runs (nc.cmd
+    // under agy 1.5 on Windows, plugins#1239).
+    this.listsTools = () => typeof kit.listTools === "function" ? kit.listTools(this.env) : kit.listTools !== false
     child.onKill = () => {
+      this.watchSocket?.close()
       for (const waiter of this.cancelWaiters.splice(0)) waiter()
     }
   }
@@ -232,6 +259,11 @@ class FakeAgy {
       if (!line.trim()) continue
       const message = JSON.parse(line)
       if (typeof message.method === "string") this.onMessage(message)
+      else if (message.id !== undefined && this.pendingClient.has(message.id)) {
+        const resolve = this.pendingClient.get(message.id)
+        this.pendingClient.delete(message.id)
+        resolve(message)
+      }
     }
   }
 
@@ -242,38 +274,81 @@ class FakeAgy {
 
   respond(id, result) { this.send({ id, result }) }
 
+  request(method, params) {
+    const id = `fake-req-${++this.clientReqSerial}`
+    return new Promise((resolve) => {
+      this.pendingClient.set(id, resolve)
+      this.send({ id, method, params })
+    })
+  }
+
   onMessage(message) {
     const { id, method, params } = message
-    this.kit.acpLog.push({ method, params, sessionId: this.sessionId })
+    this.kit.acpLog.push({ method, params, sessionId: this.sessionId, spawn: this.spawnIndex })
     if (method === "initialize") {
-      this.respond(id, {
-        protocolVersion: 1,
-        agentInfo: { name: "fake-agy", version: this.kit.agentVersion },
-        agentCapabilities: this.kit.sessionResume ? { sessionCapabilities: { resume: {} } } : {},
-      })
+      const reply = () => {
+        this.kit.initialized++
+        this.respond(id, {
+          protocolVersion: 1,
+          agentInfo: { name: "fake-agy", version: this.kit.agentVersion },
+          agentCapabilities: {
+            ...(this.kit.promptImages ? { promptCapabilities: { image: true } } : {}),
+            ...(this.kit.sessionResume || this.kit.sessionClose ? { sessionCapabilities: {
+              ...(this.kit.sessionResume ? { resume: {} } : {}),
+              ...(this.kit.sessionClose ? { close: {} } : {}),
+            } } : {}),
+            // agy 1.5's session instructions (AGY_BRIDGE_SYSTEM_APPEND=1)
+            ...(this.kit.appendable ? { _meta: { antigravity: { systemPrompt: { append: true } } } } : {}),
+          },
+        })
+      }
+      // agy's own start: spawn to initialize is ~0.25s warm, ~1s cold on Linux
+      if (this.kit.initializeDelayMs) setTimeout(reply, this.kit.initializeDelayMs)
+      else reply()
     } else if (method === "session/new" && this.kit.sessionNewError) {
       // Real agy 1.5.3 not signed in: {"code":-32000,"message":"Authentication required"}.
       this.send({ id, error: this.kit.sessionNewError })
+    } else if (method === "session/resume" && this.kit.sessionResume && this.kit.sessionResumeError) {
+      this.send({ id, error: this.kit.sessionResumeError })
     } else if (method === "session/resume" && this.kit.sessionResume && params?.sessionId) {
       this.sessionId = params.sessionId
-      if (this.token) this.control({ kind: "list" })
+      if (this.token && this.listsTools()) this.listAndWatch()
       const models = { currentModelId: this.kit.initialAgyModel }
-      if (this.kit.offeredModels) models.availableModels = this.kit.offeredModels.map(([modelId, name]) => ({ modelId, name }))
+      if (this.offered()) models.availableModels = this.offered().map(([modelId, name]) => ({ modelId, name }))
       this.respond(id, { sessionId: this.sessionId, models })
     } else if (method === "session/new") {
       this.sessionId = `fake-session-${++this.kit.sessionSerial}`
       // Only the bridge's own processes carry a control token; the catalog's
       // model probe runs agy without one, as real agy does without --ide-mcp-port.
-      if (this.token) this.control({ kind: "list" })
+      if (this.token && this.listsTools()) this.listAndWatch()
       const models = { currentModelId: this.kit.initialAgyModel }
       // What agy offers this client in the session; unset, the session names none.
-      if (this.kit.offeredModels) models.availableModels = this.kit.offeredModels.map(([modelId, name]) => ({ modelId, name }))
+      if (this.offered()) models.availableModels = this.offered().map(([modelId, name]) => ({ modelId, name }))
       // A real signed-in agy takes ~3s to open a session (#1064).
-      if (this.kit.sessionNewDelayMs) setTimeout(() => this.respond(id, { sessionId: this.sessionId, models }), this.kit.sessionNewDelayMs)
-      else this.respond(id, { sessionId: this.sessionId, models })
+      const sendNew = () => {
+        // the tier agy acp names for the signed-in account (agy 1.5.18)
+        this.respond(id, { sessionId: this.sessionId, models, ...(this.kit.sessionTier ? { _meta: { antigravity: { tier: this.kit.sessionTier } } } : {}) })
+        if (Array.isArray(this.kit.availableCommands)) {
+          this.send({
+            method: "session/update",
+            params: {
+              sessionId: this.sessionId,
+              update: { sessionUpdate: "available_commands_update", availableCommands: this.kit.availableCommands },
+            },
+          })
+        }
+      }
+      const delay = (this.kit.sessionNewDelayMs || 0) + (this.booted ? 0 : this.kit.bootDelayMs || 0)
+      this.booted = true
+      if (delay) setTimeout(sendNew, delay)
+      else sendNew()
+    } else if (method === "session/close" && this.kit.sessionClose) {
+      this.respond(id, {})
     } else if (method === "session/set_model") {
       this.kit.setModels.push(params.modelId)
-      this.respond(id, {})
+      // agy whose account Google turned away offers no model: every one is unknown
+      if (this.kit.setModelError) this.send({ id, error: this.kit.setModelError })
+      else this.respond(id, {})
     } else if (method === "session/prompt") {
       this.runPrompt(id, params)
     } else if (method === "session/cancel") {
@@ -307,9 +382,33 @@ class FakeAgy {
     this.send({ method: "session/update", params: { sessionId: this.sessionId, update } })
   }
 
+  // As mcp-server.mjs does: list the tools, and keep a watch open that
+  // lists them again on each tools_changed the bridge pushes.
+  listAndWatch() {
+    this.list()
+    if (this.watchSocket || this.kit.watchTools === false) return
+    const socket = new FakeSocket()
+    socket.write = (data) => {
+      socket.written += data
+      if (String(data).includes("tools_changed") && !this.child.closed) setImmediate(() => this.list())
+      return true
+    }
+    this.watchSocket = socket
+    this.kit.connectControl(socket, this.env)
+    socket.emit("data", JSON.stringify({ token: this.token, kind: "watch" }) + "\n")
+  }
+
+  // kit.listings records, per agy, the tool names each tools/list returned.
+  list() {
+    return this.control({ kind: "list" }).then((reply) => {
+      this.kit.listings.push({ spawn: this.spawnIndex, tools: (reply?.result?.tools || []).map((tool) => tool.name) })
+      return reply
+    })
+  }
+
   control(message) {
     const socket = new FakeSocket()
-    this.kit.controlHandler(socket)
+    this.kit.connectControl(socket, this.env)
     socket.emit("data", JSON.stringify({ token: this.token, ...message }) + "\n")
     return socket.reply
   }
@@ -320,6 +419,18 @@ class FakeAgy {
       index,
       prompt: params.prompt,
       sessionId: this.sessionId,
+      cwd: this.cwd,
+      env: this.env,
+      requestPermission(toolCall, options) {
+        return self.request("session/request_permission", {
+          sessionId: self.sessionId,
+          toolCall,
+          options: options ?? [
+            { optionId: "allow", name: "Allow once", kind: "allow_once" },
+            { optionId: "deny", name: "Deny", kind: "reject_once" },
+          ],
+        })
+      },
       get cancelPending() { return self.cancelPending },
       update(u) { self.update(u) },
       async text(text) { self.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } }); await tick() },
@@ -422,19 +533,35 @@ export async function createBridgeKit(options = {}) {
     acpSpawns: [],
     otherSpawns: [],
     helpSpawns: [],
+    topHelpSpawns: [],
     spawnSyncs: [],
     execFiles: [],
     modelsBehavior: options.modelsBehavior ?? { stdout: modelsOutput(BASE_MODEL_ROWS) },
     prompts: [],
     promptSerial: 0,
     defaultPrompt: null,
+    availableCommands: options.availableCommands ?? null,
     sessionSerial: 0,
     initialAgyModel: options.initialAgyModel ?? "gemini-3.8-flash-low",
     offeredModels: options.offeredModels ?? null,
     sessionNewError: options.sessionNewError ?? null,
+    sessionTier: options.sessionTier ?? null,
+    setModelError: options.setModelError ?? null,
     sessionNewDelayMs: options.sessionNewDelayMs ?? 0,
+    initializeDelayMs: options.initializeDelayMs ?? 0,
+    initialized: 0,
     sessionResume: options.sessionResume ?? false,
-    agentVersion: options.agentVersion ?? "1.5.0",
+    sessionResumeError: options.sessionResumeError ?? null,
+    // agy 1.5.14 lists session/close, and boots its backend on a
+    // process's first session/new only (~3s signed in; later ones ~10ms)
+    sessionClose: options.sessionClose ?? false,
+    promptImages: options.promptImages ?? false,
+    bootDelayMs: options.bootDelayMs ?? 0,
+    appendable: options.appendable ?? false,
+    listTools: options.listTools ?? true,
+    watchTools: options.watchTools ?? true,
+    listings: [],
+    agentVersion: options.agentVersion ?? "1.5.19",
     setModels: [],
     acpLog: [],
     controlHandler: null,
@@ -454,6 +581,8 @@ export async function createBridgeKit(options = {}) {
     // agy's stored sign-in is read only when a test says what it is
     // (options.storedSignIn, macOS keychain output or "missing")
     ...(options.storedSignIn === undefined ? { AGY_BRIDGE_STORED_SIGNIN: "skip" } : {}),
+    // no spare agy unless a test asks: suites count spawns and ACP calls
+    AGY_BRIDGE_SPARE: "0",
     ...(options.env || {}),
   }
   for (const [key, value] of Object.entries(kit.env)) {
@@ -471,7 +600,18 @@ export async function createBridgeKit(options = {}) {
     },
   })
   const spawn = (file, args = [], opts = {}) => {
-    if (args[0] === "models") return spawnModels(kit, file, args)
+    // agy's own flags before the subcommand (--settings for `agy models`)
+    const sub = args[0] === "--settings" ? args[2] : args[0]
+    if (args[0] === "--help") {
+      kit.topHelpSpawns.push({ file, args })
+      const child = new FakeChild(kit, file, args)
+      setImmediate(() => {
+        if (options.topHelp) child.stderr.emit("data", options.topHelp)
+        child.finish(0)
+      })
+      return child
+    }
+    if (sub === "models") return spawnModels(kit, file, args)
     if (args[0] === "acp" && args.includes("--help")) {
       // agy's flag usage goes to stderr; an older agy doesn't list the flag
       kit.helpSpawns.push({ file, args })
@@ -484,14 +624,18 @@ export async function createBridgeKit(options = {}) {
     }
     if (args[0] === "acp") {
       const child = new FakeChild(kit, file, args)
-      kit.acpSpawns.push({ file, args, env: opts.env })
+      kit.acpSpawns.push({ file, args, env: opts.env, cwd: opts.cwd, child })
       new FakeAgy(kit, child, opts)
       return child
     }
     kit.otherSpawns.push({ file, args, opts })
     const child = new FakeChild(kit, file, args)
-    const code = options.onSpawn ? options.onSpawn(file, args, opts) : 0
-    child.finish(code ?? 0)
+    // onSpawn answers an exit code, or { code, stdout }
+    const said = options.onSpawn ? options.onSpawn(file, args, opts) : 0
+    const { code, stdout } = said && typeof said === "object" ? said : { code: said }
+    if (stdout) setImmediate(() => child.stdout.emit("data", Buffer.from(stdout)))
+    if (stdout) setImmediate(() => child.finish(code ?? 0))
+    else child.finish(code ?? 0)
     return child
   }
   const spawnSync = (file, args = [], opts = {}) => {
@@ -502,28 +646,73 @@ export async function createBridgeKit(options = {}) {
   const execFile = (file, args = [], opts, callback) => {
     if (typeof opts === "function") callback = opts
     kit.execFiles.push({ file, args })
+    // the keychains `security` searches (options.keychains, its output)
+    if (args[0] === "list-keychains" && options.keychains !== undefined) {
+      setImmediate(() => callback(null, options.keychains, ""))
+      return
+    }
     const stored = options.storedSignIn
     setImmediate(() => stored === "missing" || stored === undefined
       ? callback(Object.assign(new Error("not found (test)"), { code: 44 }), "", "")
       : callback(null, stored, ""))
   }
-  const fakeServer = {
-    once() { return fakeServer },
-    on() { return fakeServer },
-    listen(_port, _host, callback) { setImmediate(callback); return fakeServer },
-    unref() { return fakeServer },
-    close() {},
-    address() { return { address: "127.0.0.1", family: "IPv4", port: 45999 } },
+  // The control server: each one the bridge makes listens on a port of
+  // its own (the first 45999), or the one it asks for unless a server or
+  // kit.busyPorts holds it. An agy's MCP server connects to the port in its
+  // environment, and reaches nothing once that server closed (#1766).
+  kit.controlServers = []
+  kit.busyPorts = new Set()
+  let nextPort = 45999
+  const listeningOn = (port) => kit.controlServers.find((server) => server.listening && server.port === port)
+  class FakeServer extends EventEmitter {
+    constructor(handler) {
+      super()
+      this.handler = handler
+      this.listening = false
+      this.port = 0
+    }
+    listen(port, _host, callback) {
+      setImmediate(() => {
+        if (port && (kit.busyPorts.has(port) || listeningOn(port))) {
+          this.emit("error", Object.assign(new Error(`listen EADDRINUSE: address already in use 127.0.0.1:${port}`), { code: "EADDRINUSE" }))
+          return
+        }
+        this.port = port || nextPort++
+        this.listening = true
+        kit.controlServers.push(this)
+        callback()
+      })
+      return this
+    }
+    unref() { return this }
+    close() {
+      if (!this.listening) return this
+      this.listening = false
+      setImmediate(() => this.emit("close"))
+      return this
+    }
+    address() { return this.listening ? { address: "127.0.0.1", family: "IPv4", port: this.port } : null }
   }
+  // where the bridge's agy connect: the server on their port, or none
+  kit.connectControl = (socket, env) => {
+    const port = Number(env?.AGY_BRIDGE_CONTROL_PORT)
+    const server = port ? listeningOn(port) : kit.controlServers.findLast((item) => item.listening)
+    if (!server) {
+      setImmediate(() => socket.destroy())
+      return
+    }
+    server.handler(socket)
+  }
+  kit.controlServer = () => kit.controlServers.findLast((server) => server.listening) ?? null
   const overrides = {
     "node:child_process": { spawn, spawnSync, execFile },
     "node:net": {
       createServer(handler) {
         kit.controlHandler = handler
-        return fakeServer
+        return new FakeServer(handler)
       },
     },
-    "node:os": { homedir: () => home, tmpdir: () => tmp },
+    "node:os": { homedir: () => home, tmpdir: () => options.tmpdir ?? tmp },
   }
   const runtime = new vm.SyntheticModule(RUNTIME_NAMES, function init() {
     this.setExport("Date", clock.Date)
@@ -546,7 +735,16 @@ export async function createBridgeKit(options = {}) {
   const signinUrl = pathToFileURL(SIGNIN_FILE).href
   const toolSchemaUrl = pathToFileURL(TOOL_SCHEMA_FILE).href
   const toolBudgetUrl = pathToFileURL(TOOL_BUDGET_FILE).href
+  const procUrl = pathToFileURL(PROC_FILE).href
   const installUrl = pathToFileURL(INSTALL_FILE).href
+  const accountUrl = pathToFileURL(ACCOUNT_FILE).href
+  const importUrl = pathToFileURL(IMPORT_FILE).href
+  const documentsUrl = pathToFileURL(DOCUMENTS_FILE).href
+  const imageUrl = pathToFileURL(IMAGE_FILE).href
+  const oneshotAcpUrl = pathToFileURL(ONESHOT_ACP_FILE).href
+  const gatewayFreeUrl = pathToFileURL(GATEWAY_FREE_FILE).href
+  const defaultAgentUrl = pathToFileURL(DEFAULT_AGENT_FILE).href
+  const agentSummaryUrl = pathToFileURL(AGENT_SUMMARY_FILE).href
   const linker = (specifier) => {
     const key = specifier.startsWith("node:") || specifier.startsWith("./") || specifier === RUNTIME_SPECIFIER
       ? specifier
@@ -564,8 +762,20 @@ export async function createBridgeKit(options = {}) {
     else if (key === "./signin.mjs") module = sourceModule(SIGNIN_FILE, "", signinUrl)
     else if (key === "./tool-schema.mjs") module = sourceModule(TOOL_SCHEMA_FILE, "", toolSchemaUrl)
     else if (key === "./tool-budget.mjs") module = sourceModule(TOOL_BUDGET_FILE, "", toolBudgetUrl)
+    else if (key === "./proc.mjs") module = sourceModule(PROC_FILE, "", procUrl)
     else if (key === "./install.mjs") module = sourceModule(INSTALL_FILE, "", installUrl)
-    else if (key.startsWith("node:")) module = builtinModule(key, overrides[key])
+    else if (key === "./account.mjs") module = sourceModule(ACCOUNT_FILE, "", accountUrl)
+    else if (key === "./import.mjs") module = sourceModule(IMPORT_FILE, "", importUrl)
+    else if (key === "./documents.mjs") module = sourceModule(DOCUMENTS_FILE, "", documentsUrl)
+    else if (key === "./image.mjs") module = sourceModule(IMAGE_FILE, "", imageUrl)
+    else if (key === "./oneshot-acp.mjs") module = sourceModule(ONESHOT_ACP_FILE, "", oneshotAcpUrl)
+    else if (key === "./gateway-free.mjs") module = sourceModule(GATEWAY_FREE_FILE, "", gatewayFreeUrl)
+    else if (key === "./default-agent.mjs") module = sourceModule(DEFAULT_AGENT_FILE, "", defaultAgentUrl)
+    else if (key === "./agent-summary.mjs") module = sourceModule(AGENT_SUMMARY_FILE, "", agentSummaryUrl)
+    else if (key === "./agy-version.mjs") {
+      const file = path.join(REPO_DIR, "agy-version.mjs")
+      module = sourceModule(file, "", pathToFileURL(file).href)
+    } else if (key.startsWith("node:")) module = builtinModule(key, overrides[key])
     else throw new Error(`testkit: 未登记的依赖 ${specifier}`)
     cache.set(key, module)
     return module

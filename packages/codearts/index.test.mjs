@@ -270,6 +270,32 @@ test("prepareChatBody reshapes a chat into what the gateway accepts and meters",
   assert.equal(x.prepareChatBody(null), null)
 })
 
+// GLM holds a tool call's arguments back until the call is written, and the
+// gateway's 60 s idle timeout cuts a long one off; `tool_stream` streams them.
+test("a GLM chat with tools asks for its tool arguments streamed", () => {
+  const tools = [{ type: "function", function: { name: "write_file", parameters: { type: "object", properties: {} } } }]
+  for (const model of ["glm-5.3-flash", "codearts/glm-5.3", "GLM-5.2", "glm-5.2-sft-harmony"]) {
+    const out = x.prepareChatBody({ model, messages: [], tools })
+    assert.equal(out.body.tool_stream, true, model)
+    assert.equal(out.toolStream, true, model)
+  }
+  // nothing to stream: no tools, or an empty list
+  assert.equal("tool_stream" in x.prepareChatBody({ model: "glm-5.3-flash", messages: [] }).body, false)
+  assert.equal("tool_stream" in x.prepareChatBody({ model: "glm-5.3-flash", messages: [], tools: [] }).body, false)
+  // not a GLM: its arguments already stream
+  const ds = x.prepareChatBody({ model: "deepseek-v4.1-flash-1017", messages: [], tools })
+  assert.equal("tool_stream" in ds.body, false)
+  assert.equal(ds.toolStream, false)
+  // the caller's own word stands
+  const said = x.prepareChatBody({ model: "glm-5.3-flash", messages: [], tools, tool_stream: false })
+  assert.equal(said.body.tool_stream, false)
+  assert.equal(said.toolStream, false)
+  // the caller's body is never changed
+  const parsed = { model: "glm-5.3-flash", messages: [], tools }
+  x.prepareChatBody(parsed)
+  assert.equal("tool_stream" in parsed, false)
+})
+
 // The caller's level is the gateway's own (measured 2026-11-03: none, low,
 // medium, high, xhigh and max are accepted, every other value is a 400), and a
 // level that was named is passed on as it is: `thinking: enabled` would
@@ -1266,7 +1292,7 @@ test("the free model's TPM limit inside a 200 is a 429 magpie fails over on, not
   }
 })
 
-// star21321321124 (Discord, 10-28): an agent sent DeepSeek V4.1 Flash an
+// star21321321124 (Discord, 10-28): an agent sent a text-only model an
 // image, and the "502: you can retry" had it ask again and again.
 const notMultimodal = { error_code: "InferHub.001001020.406", error_msg: "The request model is not multimodal" }
 
@@ -1275,7 +1301,7 @@ test("an image a text-only model turns away is a 400, not a 502 to retry, on eve
   let answer = () => sseResponse(sse(notMultimodal))
   const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: async () => answer() })
   const loaded = await plugin.auth.loader(async () => makeAuth(cred))
-  const ask = (stream) => loaded.fetch(CHAT_URL, chatInit({ model: "deepseek-v4.1-flash", messages: [{ role: "user", content: "看图" }], stream }))
+  const ask = (stream) => loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [{ role: "user", content: "看图" }], stream }))
   const cases = [
     ["inside a 200", () => sseResponse(sse(notMultimodal))],
     ["as a 502", () => new Response(JSON.stringify(notMultimodal), { status: 502, headers: { "content-type": "application/json" } })],
@@ -1293,33 +1319,50 @@ test("an image a text-only model turns away is a 400, not a 502 to retry, on eve
   }
 })
 
-test("every model says it takes text alone, so an agent sends it no image", async () => {
+test("the five models CodeArts' kernel calls multimodal take images; the rest say text alone", async () => {
   const plugin = await CodeArtsAuthPlugin({ client: {} }, {})
   const config = {}
   await plugin.config(config)
   for (const [id, m] of Object.entries(config.provider.codearts.models)) {
-    assert.deepEqual(m.modalities, { input: ["text"], output: ["text"] }, id)
-    assert.equal(m.attachment, false, id)
+    // The config catalog carries two of the five: glm-5.3-flash and
+    // deepseek-v4.1-flash.
+    const sees = id === "glm-5.3-flash" || id === "deepseek-v4.1-flash"
+    assert.deepEqual(m.modalities, { input: sees ? ["text", "image"] : ["text"], output: ["text"] }, id)
+    assert.equal(m.attachment, sees, id)
   }
 
   const cred = await makeCred()
-  const listed = await CodeArtsAuthPlugin({ client: {} }, { fetch: modelsFetcher([], { agents: agentList, detail: agentDetail }) })
-  // the host's entry for a config model, and one the user said sees
-  const provider = {
-    models: {
-      "GLM-5.2": { capabilities: { input: { text: true, image: false } } },
-      "glm-5.3-flash": { capabilities: { input: { text: true, image: true } } },
+  // The kernel's own list (CodeArts 0.2.9, 2026-11-23). The gateway and
+  // builtin fixtures add GLM-5.2 and deepseek-v4-flash-0731, which stay text-only.
+  const multimodalDetail = {
+    gpts: {
+      models: [
+        { model_name: "DeepSeek-V4.1-Flash", model_parameters: { model_id: "deepseek-v4.1-flash" } },
+        { model_name: "DeepSeek-V4.1-Flash-1017", model_parameters: { model_id: "deepseek-v4.1-flash-1017" } },
+        { model_name: "Kimi-K3", model_parameters: { model_id: "kimi-k3" } },
+        { model_name: "Kimi-K3.1-Pro", model_parameters: { model_id: "kimi-k3.1-pro" } },
+        { model_name: "GLM-5.3", model_parameters: { model_id: "glm-5.3" } },
+      ],
     },
   }
+  const listed = await CodeArtsAuthPlugin({ client: {} }, { fetch: modelsFetcher([], { detail: multimodalDetail }) })
+  const provider = { models: {} }
   const models = await listed.provider.models(provider, { auth: makeAuth(cred) })
-  // glm-5.3 only the agent lists, deepseek-v4-flash-0731 has no entry of its own
+  for (const id of ["deepseek-v4.1-flash", "deepseek-v4.1-flash-1017", "glm-5.3-flash", "kimi-k3", "kimi-k3.1-pro"]) {
+    assert.equal(models[id].capabilities.input.image, true, id)
+    assert.equal(models[id].capabilities.input.text, true, id)
+    assert.equal(models[id].capabilities.attachment, true, id)
+  }
   for (const id of ["GLM-5.2", "glm-5.3", "deepseek-v4-flash-0731"]) {
     assert.equal(models[id].capabilities.input.image, false, id)
     assert.equal(models[id].capabilities.input.text, true, id)
     assert.equal(models[id].capabilities.attachment, false, id)
   }
   // what the user's own config says stands
-  assert.equal(models["glm-5.3-flash"].capabilities.input.image, true)
+  const userProvider = { models: { "GLM-5.2": { capabilities: { attachment: true, input: { text: true, image: true } } } } }
+  const userModels = await listed.provider.models(userProvider, { auth: makeAuth(cred) })
+  assert.equal(userModels["GLM-5.2"].capabilities.input.image, true)
+  assert.equal(userModels["GLM-5.2"].capabilities.attachment, true)
 })
 
 test("embeddedErrorStatus sorts the gateway's codes into what magpie acts on", () => {
@@ -1747,6 +1790,40 @@ test("a body over 12 MB is refused before it is signed or sent (#1121)", async (
   assert.match(await res.text(), /13\.0 MB/)
   assert.equal(calls, 0)
 })
+test("InferHub's 001001005 on a chat over 10 MB is the size: a 413 that names it, never retried", async () => {
+  const cred = await makeCred()
+  const refused = '{"error_code":"InferHub.001001005.400","error_msg":"The request param is invalid"}'
+  for (const answer of [
+    () => new Response(refused, { status: 400 }),
+    // inside a 200, as the gateway also answers it when streaming
+    () => sseResponse(sse(JSON.parse(refused))),
+  ]) {
+    let calls = 0
+    let renewals = 0
+    const plugin = await CodeArtsAuthPlugin({ client: {} }, {
+      fetch: async (url) => {
+        if (String(url) === x.STS_TOKEN_ENDPOINT) {
+          renewals += 1
+          return new Response("{}", { status: 500 })
+        }
+        calls += 1
+        return answer()
+      },
+      ...fastRetry,
+    })
+    const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+    const image = "data:image/png;base64," + "A".repeat(10 * 1024 * 1024)
+    const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: image } }] }] }))
+    assert.equal(res.status, 413)
+    assert.equal(res.headers.get("x-magpie-sign-in"), null)
+    const text = await res.text()
+    assert.match(text, /10 MB/)
+    assert.match(text, /InferHub\.001001005/)
+    assert.equal(calls, 1, "the size is not retried")
+    assert.equal(renewals, 0)
+  }
+})
+
 test("a 403 is a sign-in the account no longer has, on chats and other requests alike", async () => {
   const cred = await makeCred()
   const denied = '{"error_code":"APIG.0305","error_msg":"access denied"}'
@@ -3207,7 +3284,7 @@ test("usage reads plan, trial and bonus buckets apart, and folds an expired one 
   const plugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: fetcher })
   const { windows } = await plugin.auth.usage(async () => record)
 
-  const total = windows.find((w) => w.name.startsWith("总积分"))
+  const total = windows.find((w) => w.name === "总积分")
   assert.equal(total.display, "4940 / 8500")
   assert.equal(total.amount, 3560)
   assert.equal(total.limit, 8500)
@@ -3215,7 +3292,7 @@ test("usage reads plan, trial and bonus buckets apart, and folds an expired one 
   assert.equal(total.runsOut, 4440)
   assert.equal("aside" in total, false)
 
-  const trial = windows.find((w) => w.name.startsWith("个人体验版"))
+  const trial = windows.find((w) => w.name === "个人体验版")
   assert.equal(trial.display, "500 / 500")
   assert.equal(trial.amount, 0)
   assert.equal(trial.limit, 500)
@@ -3223,7 +3300,7 @@ test("usage reads plan, trial and bonus buckets apart, and folds an expired one 
   // a `.trial` sku carries no expiry: the window must not invent one
   assert.equal("resetsAt" in trial, false)
 
-  const plan = windows.find((w) => w.name.startsWith("个人版"))
+  const plan = windows.find((w) => w.name === "个人版")
   assert.equal(plan.display, "2220 / 4000")
   assert.equal(plan.amount, 1780)
   assert.equal(plan.limit, 4000)
@@ -3231,14 +3308,14 @@ test("usage reads plan, trial and bonus buckets apart, and folds an expired one 
   assert.equal(plan.resetsAt, "2031-01-01T00:00:00.000Z")
   assert.equal(plan.aside, true)
 
-  const old = windows.find((w) => w.name.startsWith("旧套餐"))
+  const old = windows.find((w) => w.name === "旧套餐")
   assert.equal(old.aside, true)
   // an aside window takes no part in routing: amount/limit would read as 100% left
   assert.equal(old.amount, undefined)
   assert.equal(old.limit, undefined)
   assert.equal(old.display, "0 / 100")
 
-  const bonus = windows.find((w) => w.name.startsWith("新用户专属福利"))
+  const bonus = windows.find((w) => w.name === "新用户专属福利")
   assert.equal(bonus.display, "2220 / 4000")
   assert.equal(bonus.used, 45)
   assert.equal(bonus.aside, true)
@@ -3263,7 +3340,7 @@ test("a spent OfficeAce daily bonus does not pause credits left in other buckets
   const plugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: fetcher })
   const { windows } = await plugin.auth.usage(async () => record)
 
-  const total = windows.find((w) => w.name.startsWith("总积分"))
+  const total = windows.find((w) => w.name === "总积分")
   assert.equal(total.display, "4205.22 / 4600")
   assert.equal(total.amount, 394.78)
   assert.equal(total.limit, 4600)
@@ -3271,7 +3348,7 @@ test("a spent OfficeAce daily bonus does not pause credits left in other buckets
   assert.equal(total.runsOut, 3705.22)
   assert.equal("aside" in total, false)
 
-  const daily = windows.find((w) => w.name.startsWith("每日签到有礼"))
+  const daily = windows.find((w) => w.name === "每日签到有礼")
   assert.equal(daily.display, "0 / 100")
   assert.equal(daily.amount, 100)
   assert.equal(daily.limit, 100)
@@ -3295,7 +3372,7 @@ test("the aggregate expires with the soonest funded OfficeAce bonus", async () =
   const plugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: fetcher })
   const { windows } = await plugin.auth.usage(async () => record)
 
-  const total = windows.find((w) => w.name.startsWith("总积分"))
+  const total = windows.find((w) => w.name === "总积分")
   assert.equal(total.display, "3990 / 4100")
   assert.equal(total.amount, 110)
   assert.equal(total.runsOutAt, "2030-11-11T15:59:59.000Z")
@@ -3317,11 +3394,11 @@ test("OfficeAce aggregate excludes an expired bonus", async () => {
   const plugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: fetcher })
   const { windows } = await plugin.auth.usage(async () => record)
 
-  const total = windows.find((w) => w.name.startsWith("总积分"))
+  const total = windows.find((w) => w.name === "总积分")
   assert.equal(total.display, "90 / 100")
   assert.equal(total.amount, 10)
   assert.equal(total.limit, 100)
-  const expired = windows.find((w) => w.name.startsWith("Expired"))
+  const expired = windows.find((w) => w.name === "Expired")
   assert.equal(expired.aside, true)
   assert.equal(expired.amount, undefined)
   assert.equal(expired.limit, undefined)
@@ -3343,10 +3420,10 @@ test("OfficeAce aggregate rounds a floating-point sum to two decimals", async ()
   const plugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: fetcher })
   const { windows } = await plugin.auth.usage(async () => record)
 
-  const total = windows.find((w) => w.name.startsWith("总积分"))
+  const total = windows.find((w) => w.name === "总积分")
   assert.equal(total.display, "205.22 / 600")
   assert.equal(total.amount, 394.78)
-  const detail = windows.find((w) => w.name.startsWith("A"))
+  const detail = windows.find((w) => w.name === "A")
   assert.equal("resetsAt" in detail, false)
 })
 
@@ -3366,13 +3443,13 @@ test("OfficeAce caps overspent buckets and their aggregate at the available cred
   const plugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: fetcher })
   const { windows } = await plugin.auth.usage(async () => record)
 
-  const total = windows.find((w) => w.name.startsWith("总积分"))
+  const total = windows.find((w) => w.name === "总积分")
   assert.equal(total.display, "0 / 30")
   assert.equal(total.amount, 30)
   assert.equal(total.limit, 30)
   assert.equal(total.used, 100)
-  assert.equal(windows.find((w) => w.name.startsWith("Plan")).amount, 10)
-  assert.equal(windows.find((w) => w.name.startsWith("Bonus")).amount, 20)
+  assert.equal(windows.find((w) => w.name === "Plan").amount, 10)
+  assert.equal(windows.find((w) => w.name === "Bonus").amount, 20)
 })
 
 test("an OfficeAce account with only expired buckets keeps a used-up routing total", async () => {
@@ -3387,7 +3464,7 @@ test("an OfficeAce account with only expired buckets keeps a used-up routing tot
   const plugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: fetcher })
   const { windows } = await plugin.auth.usage(async () => record)
 
-  const total = windows.find((w) => w.name.startsWith("总积分"))
+  const total = windows.find((w) => w.name === "总积分")
   assert.equal(total.display, "0 / 100")
   assert.equal(total.amount, 100)
   assert.equal(total.limit, 100)
@@ -3408,12 +3485,71 @@ test("a sub-half-cent OfficeAce total stays finite and routable", async () => {
   const plugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: fetcher })
   const { windows } = await plugin.auth.usage(async () => record)
 
-  const total = windows.find((w) => w.name.startsWith("总积分"))
+  const total = windows.find((w) => w.name === "总积分")
   assert.equal(total.display, "0.002 / 0.004")
   assert.equal(total.amount, 0.002)
   assert.equal(total.limit, 0.004)
   assert.equal(total.used, 50)
   assert.equal(Number.isFinite(total.used), true)
+})
+
+test("OfficeAce window names stay the same from one reading to the next", async () => {
+  // magpie keys windows by name: the all-accounts strip adds up one 总积分 a
+  // name across accounts, so the amount left must not be in it.
+  const { record } = await officeAceAuthRecord()
+  const reading = (spent) => ({
+    skus: [{
+      sku_code: "officeace_personal_monthly",
+      sku_name: "个人版",
+      quotas: [{ sku_attr_code: "officeace_points", sku_value: 4000, current_value: spent, expired_time: "2031-01-01T00:00:00Z" }],
+    }],
+    bonus_skus: [
+      { activity_name: "新用户专属福利", points: 4000, current_value: spent, expired_time: "2031-02-05T23:25:23.515Z" },
+      // a check-in a day: yesterday's lapsed bucket is still listed beside today's
+      { activity_name: "每日签到有礼", points: 100, current_value: 100, expired_time: "2020-11-10T15:59:59Z" },
+      { activity_name: "每日签到有礼", points: 100, current_value: spent / 100, expired_time: "2030-11-11T15:59:59Z" },
+    ],
+  })
+  const namesAt = async (spent) => {
+    const { fetcher } = oaFetcher((url) =>
+      url.includes("/v1/subscription") ? new Response(JSON.stringify(reading(spent)), { status: 200 }) : undefined,
+    )
+    const plugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: fetcher })
+    const { windows } = await plugin.auth.usage(async () => record)
+    return windows
+  }
+  const first = await namesAt(100)
+  const second = await namesAt(2500)
+  assert.notEqual(first[0].display, second[0].display)
+  assert.deepEqual(first.map((w) => w.name), second.map((w) => w.name))
+  assert.deepEqual(first.map((w) => w.name), [
+    "总积分",
+    "个人版",
+    "新用户专属福利",
+    "每日签到有礼 · 2020-11-10 到期",
+    "每日签到有礼 · 2030-11-11 到期",
+  ])
+  assert.equal(new Set(first.map((w) => w.name)).size, first.length)
+})
+
+test("OfficeAce buckets of one name and one date are told apart in the vendor's order", async () => {
+  const { record } = await officeAceAuthRecord()
+  const body = {
+    skus: [],
+    bonus_skus: [
+      { activity_name: "总积分", points: 10, current_value: 0, expired_time: "" },
+      { activity_name: "活动", points: 10, current_value: 0, expired_time: "" },
+      { activity_name: "活动", points: 20, current_value: 0, expired_time: "" },
+    ],
+  }
+  const { fetcher } = oaFetcher((url) =>
+    url.includes("/v1/subscription") ? new Response(JSON.stringify(body), { status: 200 }) : undefined,
+  )
+  const plugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: fetcher })
+  const { windows } = await plugin.auth.usage(async () => record)
+  assert.deepEqual(windows.map((w) => w.name), ["总积分", "总积分 #2", "活动", "活动 #2"])
+  assert.equal(windows.filter((w) => !w.aside).length, 1)
+  assert.equal(windows[0].limit, 40)
 })
 
 test("a failed usage read is said, never shown as an empty account", async () => {
@@ -3451,6 +3587,35 @@ test("checkin tells a claim, a repeat and a real failure apart", async () => {
   const failed = await plugin.auth.checkin(async () => record)
   assert.equal(failed.outcome, "failed")
   assert.match(failed.message, /HTTP 500：boom/)
+})
+
+// plugins #1682 (WJMA-GIT): a new account that never opened 「个人体验版」.
+// The body is the reporter's, byte for byte.
+const OA_NO_PACKAGE_BODY =
+  '{"error_code":"OfficeAce.11020604","error_msg":"未订购套餐","request_id":"57b61a93c5950b2407de46336865a702"}'
+
+test("checkin of an account with no package says what to open and where, and is not a failure (#1682)", async () => {
+  const { record } = await officeAceAuthRecord({}, "iam::d1:user:hw1682")
+  const { fetcher, seen } = oaFetcher((url) =>
+    url.endsWith("/v1/subscription/bonus/claim") ? new Response(OA_NO_PACKAGE_BODY, { status: 403 }) : undefined,
+  )
+  const plugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: fetcher })
+  const out = await plugin.auth.checkin(async () => record)
+  assert.equal(out.outcome, "ineligible")
+  assert.match(out.message, /OfficeAce\.11020604 未订购套餐/)
+  assert.match(out.message, /果办（OfficeAce）客户端的套餐页免费开通「个人体验版」/)
+  assert.match(out.message, /立即签到/)
+  assert.doesNotMatch(out.message, /HTTP 403/)
+  // the trial is the user's to open: no order, no other call than the claim
+  assert.deepEqual(seen.map((s) => new URL(s.url).pathname), ["/v1/subscription/bonus/claim"])
+
+  // only that refusal: another 403 stays a failure, with its body
+  const other = '{"error_code":"OfficeAce.11020001","error_msg":"forbidden","request_id":"x"}'
+  const { fetcher: otherFetcher } = oaFetcher(() => new Response(other, { status: 403 }))
+  const otherPlugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: otherFetcher })
+  const failed = await otherPlugin.auth.checkin(async () => record)
+  assert.equal(failed.outcome, "failed")
+  assert.match(failed.message, /HTTP 403：.*OfficeAce\.11020001/)
 })
 
 test("checkin without a sign-in never calls the vendor", async () => {
@@ -3518,16 +3683,101 @@ test("a failed rates read keeps the last good table; one that never read it fall
   const after = await plugin.provider.models(cfg.provider.officeace, { auth: first.record })
   assert.deepEqual(Object.keys(after).sort(), Object.keys(before).sort())
 
-  // an account that never read a rates table gets the static list, never the registry
+  // an account that never read a rates table gets the catalog cut to the
+  // known-callable ids: never the registry, and never a fallback id the
+  // catalog has dropped (#1197)
   const fresh = await officeAceAuthRecord({}, "iam::d1:user:hw0201")
-  const { fetcher: downFetcher } = oaFetcher((url) =>
+  const { fetcher: downFetcher, seen: downSeen } = oaFetcher((url) =>
     url.endsWith("/v2/models") ? new Response(JSON.stringify(oaCatalogBody()), { status: 200 }) : undefined,
   )
   const other = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: downFetcher })
   const cfg2 = { provider: {} }
   await other.config(cfg2)
   const fallback = await other.provider.models(cfg2.provider.officeace, { auth: fresh.record })
-  assert.deepEqual(Object.keys(fallback).sort(), Object.keys(oa.OA_FALLBACK_MODELS).sort())
+  assert.deepEqual(Object.keys(fallback).sort(), ["glm-5.3", "kimi-k3"])
+  for (const id of Object.keys(fallback)) assert.ok(Object.hasOwn(oa.OA_FALLBACK_MODELS, id))
+  // with no table to keep, a failed read was tried a second time
+  assert.ok(downSeen.filter((c) => c.url.includes("/v1/model-token-rates")).length >= 2)
+})
+
+test("a rates read that fails once at start-up is tried again, and the account gets its own list (#1197)", async () => {
+  const { record } = await officeAceAuthRecord({}, "iam::d1:user:hw0202")
+  let ratesCalls = 0
+  const { fetcher } = oaFetcher((url) => {
+    if (url.endsWith("/v2/models")) return new Response(JSON.stringify(oaCatalogBody()), { status: 200 })
+    if (url.includes("/v1/model-token-rates")) {
+      ratesCalls++
+      return ratesCalls === 1 ? new Response("blip", { status: 502 }) : new Response(JSON.stringify(oaRatesBody()), { status: 200 })
+    }
+    return undefined
+  })
+  // one read, as the catalog makes it: the blip is tried again inside it
+  const rates = await oa.fetchOfficeAceTokenRates(oa.officeAceCredentialOf(record), fetcher)
+  assert.equal(rates.size, 5)
+  assert.equal(ratesCalls, 2)
+  // and the listing that follows is the account's own, from the table now held
+  const plugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: fetcher })
+  const cfg = { provider: {} }
+  await plugin.config(cfg)
+  const models = await plugin.provider.models(cfg.provider.officeace, { auth: record })
+  assert.deepEqual(Object.keys(models).sort(), ["deepseek-v4.1-flash-0930", "glm-5.3", "kimi-k3"])
+  assert.equal(ratesCalls, 2)
+})
+
+test("the fallback list holds no id OfficeAce has dropped (#1197)", () => {
+  for (const id of ["deepseek-v4", "deepseek-v4.1", "qwen3-30b", "qwen3-32b", "kimi-k2.6", "pangu-2.0-pro", "pangu-2.0-flash"]) {
+    assert.equal(Object.hasOwn(oa.OA_FALLBACK_MODELS, id), false, id)
+  }
+})
+
+test("a refused catalog read never says the sign-in ended", async () => {
+  // The catalog is read with the account's MaaS Basic pair, which Huawei
+  // re-issues at client-permission-validate: a pair another client renewed is
+  // refused there with 401/403 (APIG.1009) while chat, renewing the pair on
+  // its own, keeps answering 200. Read as a sign-out, the listing marked
+  // working accounts to sign in again on every refresh — measured 2026-11-16
+  // on five accounts: 370 refused listings, 666 chats at 200.
+  for (const status of [401, 403]) {
+    const { record } = await officeAceAuthRecord({}, `iam::d1:user:hw02${status}`)
+    const { fetcher } = oaFetcher((url) =>
+      url.endsWith("/v2/models")
+        ? new Response(JSON.stringify({ error_code: "APIG.1009", error_msg: "AppKey or AppSecret is invalid" }), { status })
+        : undefined,
+    )
+    const plugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: fetcher })
+    const cfg = { provider: {} }
+    await plugin.config(cfg)
+    // never throws: the listing falls back to the static table it was given
+    const models = await plugin.provider.models(cfg.provider.officeace, { auth: record })
+    assert.deepEqual(Object.keys(models).sort(), Object.keys(oa.OA_FALLBACK_MODELS).sort())
+  }
+})
+
+test("a sign-in that really ended still answers chat with a 401, which magpie marks", async () => {
+  // The other side of the catalog rule above: the verdict moved to chat, so
+  // a refresh token the vendor spent has to come back from chat as a 401
+  // (magpie marks a plugin's 401 without x-magpie-sign-in: kept).
+  const { record } = await officeAceAuthRecord({}, "iam::d1:user:hw0401dead")
+  let chats = 0
+  const { fetcher } = oaFetcher((url) => {
+    if (url.includes("/v2/chat/completions")) {
+      chats++
+      return new Response(JSON.stringify({ error_code: "APIG.1009", error_msg: "AppKey or AppSecret is invalid" }), { status: 401 })
+    }
+    if (url === x.STS_TOKEN_ENDPOINT) {
+      return new Response(JSON.stringify({ error: "invalid_grant", error_description: "refresh token expired" }), { status: 400 })
+    }
+    return undefined
+  })
+  const plugin = await OfficeAceAuthPlugin({ client: oaClient() }, { fetch: fetcher })
+  const loader = await plugin.auth.loader(async () => record)
+  const response = await loader.fetch("https://api.modelarts-maas.com/v2/chat/completions", {
+    method: "POST",
+    body: JSON.stringify({ model: "glm-5.3", messages: [] }),
+  })
+  assert.equal(response.status, 401)
+  assert.notEqual(response.headers.get("x-magpie-sign-in"), "kept")
+  assert.equal(chats, 1)
 })
 
 test("before a sign-in the OfficeAce provider still lists its models", async () => {
