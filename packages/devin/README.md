@@ -58,6 +58,14 @@ The plugin's `fetch` handles this:
     block, and the tool is sent with a pointer to it. Devin answers "an
     internal error occurred" to some agents' tool descriptions when they
     are sent as the tools' own.
+  - Each parameter's description goes there as well, under the tool's
+    entry ("Parameters:", one line per parameter path), and the schema is
+    sent without them (since 0.1.47). Devin answers "Unable to process
+    request due to an MCP configuration issue" to schemas carrying some
+    agents' own parameter descriptions, whatever the tool is named:
+    Cursor's Read, Grep, Glob, WebSearch, ReadLints and EditNotebook were
+    each refused alone. That refusal is a 400, as the same tools are
+    refused again on any account.
   - A tool call the conversation never answered is answered with "Tool use
     was interrupted and did not produce a result."
   - Images must be inline (`data:` URLs). The images a tool returned go
@@ -89,10 +97,18 @@ The plugin's `fetch` handles this:
 - A Gemini model's reply goes back with its thought signature, as the CLI
   sends it: on the prompt with the reply's calls (or its words), with
   `signature_type` "gemini" and the model that wrote it (since 0.1.41).
-  Neither a chat completion nor a Messages `tool_use` carries one, so the
-  plugin keeps each reply's signature by its call ids for the next
-  request, in memory: after a restart, earlier turns go back unsigned, as
-  before.
+  - On chat completions the signature goes to the client on the step's
+    first call, as `extra_content.google.thought_signature`, where
+    Google's OpenAI-compatible API gives it: in the whole message, and
+    in the streamed delta that opens the call, which waits for it (since
+    0.1.49, #1769). The client's history brings it back, so it survives
+    a restart, and a step another provider answered goes back unsigned.
+    The model sent with it is the one the plugin noted it from, else the
+    request's own.
+  - A history with none on a call, a Messages `tool_use` and a reply of
+    words alone go back with the signature the plugin kept by the
+    reply's call ids (or words), in memory: after a restart, those go
+    back unsigned.
 - Failures keep their statuses: a refused token is a 401, a usage limit a
   429, a prompt too long for the model a 400.
 - Devin answers "There is an issue with this request, please try a
@@ -119,8 +135,9 @@ next turn writes the whole context again.
 
 **Keep the cache warm** (`cache_keepalive`), a switch in the provider's
 editor in magpie, **off by default** (#592), keeps it as the devin CLI
-does (`cache_keepalive.rs`, 3000.11.205): after a reply that read or wrote
-the cache, whatever it stopped for (a tool call waiting too), the same
+does (`cache_keepalive.rs`, 3000.11.205): after a reply that left at
+least half its prompt in the cache (read or written), whatever it stopped
+for (a tool call waiting too), the same
 `GetChatMessage` is sent again every 285 seconds, byte for byte, with one
 more user prompt, `continue`, and `max_tokens` 1. Each one reads the cache
 and renews it. Unlike the CLI's, it also runs while the user is reading
@@ -143,10 +160,17 @@ that took longer than the interval is followed by a ping at once.
   history on every check (#620). A request that names no session is also
   told apart by its first message, where one that grew from a message
   seen before is still that conversation.
-- They stop on a 401, 402 or 429, after two pings in a row that read less
-  than half their prompt from the cache, at the most pings (6), when the
-  switch goes off, and with the plugin host's process. The timers never
-  keep a process running.
+- A request cached only a short way in gets no pings: one whose last
+  cache mark is early (a compaction request with its system marked and a
+  long conversation after it), or whose reply says more of its prompt
+  went uncached than was read or written, would have each ping send that
+  part again as ordinary input (#1727).
+- They stop on a 401, 402 or 429, after a ping that left more than half
+  its prompt uncached, after two pings in a row that read less than half
+  their prompt from the cache (one that wrote the rest, as when the cache
+  had lapsed, made it warm again), at the most pings (6), when the switch
+  goes off, and with the plugin host's process. The timers never keep a
+  process running.
 - The plugin's options change the interval and the most pings:
   `cacheKeepaliveInterval` (seconds, 30–299, default 285) and
   `cacheKeepaliveMaxPings` (1–50, default 6). In magpie they are set from
