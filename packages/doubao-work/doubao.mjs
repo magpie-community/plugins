@@ -165,7 +165,11 @@ export function listOf(read) {
     const opts = i.reasoning_effort_config?.option_list ?? []
     const efforts = opts.map((o) => String(o?.name ?? "").trim()).filter(Boolean)
     const def = opts.find((o) => o?.level === i.reasoning_effort_config?.default_level)
-    rows.push({ label, key: String(i.model_item_key ?? ""), efforts, effort: def ? String(def.name).trim() : "", upgrade: !!i.subscribe_config?.need_upgrade })
+    // the 倍率 is a tag beside the model in the menu ("0.65x", "限时优惠
+    // 0.01x", and "小额免费" for one that costs none), and the list carries the
+    // same tags: rateOf reads a rate out of them, so no menu has to be opened
+    const tags = (i.tag_list ?? []).map((t) => String(t?.text ?? "").trim()).filter(Boolean)
+    rows.push({ label, key: String(i.model_item_key ?? ""), efforts, effort: def ? String(def.name).trim() : "", upgrade: !!i.subscribe_config?.need_upgrade, ...(tags.length ? { lines: tags } : {}) })
   }
   return rows.length ? rows : null
 }
@@ -1027,8 +1031,10 @@ export function spentError(notice, now = Date.now()) {
   return new DoubaoError("豆包工作：" + notice.words, "doubao_quota", { status: 429, ...(at > now ? { resetsAt: at } : {}) })
 }
 
-// CACHE is the models.json format: 2 since the list comes from brief_list.
-const CACHE = 2
+// CACHE is the models.json format: 3 since the list's tag_list gives each
+// model's 倍率 (0.1.20), so a list read before it has none and is read again —
+// its models kept until then; 2 was the list from brief_list.
+const CACHE = 3
 
 // CHAT_ONLY are the 对话 menu's models, which 0.1.9 could list
 const CHAT_ONLY = ["快速", "专家"]

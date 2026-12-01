@@ -299,7 +299,7 @@ test("models.json is read first, and discover rewrites it", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-models-"))
   const file = path.join(dir, "models.json")
   fs.writeFileSync(file, JSON.stringify({
-    v: 2,
+    v: 3,
     at: Date.now(),
     models: { auto: MODELS.auto, "glm-5.3": { label: "GLM 5.3", name: "GLM 5.3" } },
   }))
@@ -318,7 +318,7 @@ test("models.json is read first, and discover rewrites it", async () => {
 test("ask picks a model that only the menu knows about", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-models-"))
   fs.writeFileSync(path.join(dir, "models.json"), JSON.stringify({
-    v: 2,
+    v: 3,
     at: Date.now(),
     models: { auto: MODELS.auto, "glm-5.3": { label: "GLM 5.3", name: "GLM 5.3" } },
   }))
@@ -774,7 +774,7 @@ test("a model the app added since the last read is found at once, and a made-up 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-models-"))
   // the list was read minutes ago, before Doubao added Kimi
   fs.writeFileSync(path.join(dir, "models.json"), JSON.stringify({
-    v: 2,
+    v: 3,
     at: Date.now(),
     models: { auto: MODELS.auto, "doubao-2.1-lite": MODELS["doubao-2.1-lite"] },
   }))
@@ -800,7 +800,7 @@ test("a model the app added since the last read is found at once, and a made-up 
 
 test("a menu that can't be read leaves the model unknown, not the list emptied (#1048)", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-models-"))
-  fs.writeFileSync(path.join(dir, "models.json"), JSON.stringify({ v: 2, at: Date.now(), models: { auto: MODELS.auto } }))
+  fs.writeFileSync(path.join(dir, "models.json"), JSON.stringify({ v: 3, at: Date.now(), models: { auto: MODELS.auto } }))
   const page = fakePage([], { steps: { menu: { error: "no model menu" } } })
   const d = new Doubao({ app: { start: async () => 1, dataDir: dir }, openPage: async () => page, poll: 1 })
   expect(await d.known("kimi-k3")).toBe(false)
@@ -856,7 +856,7 @@ test("a list never read from the menu is read when the plugin lists models, once
 
 test("picking a model from the full list presses that row in the app", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-models-"))
-  fs.writeFileSync(path.join(dir, "models.json"), JSON.stringify({ v: 2, at: Date.now(), models: tableFrom([{ label: "自动" }, { label: "Kimi K3.1 Pro 高速" }, { label: "DeepSeek V4 Pro" }]) }))
+  fs.writeFileSync(path.join(dir, "models.json"), JSON.stringify({ v: 3, at: Date.now(), models: tableFrom([{ label: "自动" }, { label: "Kimi K3.1 Pro 高速" }, { label: "DeepSeek V4 Pro" }]) }))
   const page = fakePage([{ sends: 1, reply: true, text: "ok", reasoning: "", finished: true, reason: "succeed" }])
   const d = new Doubao({ app: { start: async () => 1, dataDir: dir }, openPage: async () => page, poll: 1 })
   expect(Object.keys(d.modelList())).toEqual(["auto", "kimi-k3.1-pro-fast", "deepseek-v4-pro"])
@@ -999,6 +999,21 @@ test("listOf reads 工作任务's models, Doubao's ids and 推理强度 from bri
   // a 工作任务 that lists only the keys it supports takes them from the shared list
   const shared = { conf: { mode_list: { item_list: [{ mode_id: "3", agent_mode: 1, support_models: [{ model_item_key: "b" }] }] }, model_list: { item_list: [{ name: "A", model_item_key: "a" }, { name: "B", model_item_key: "b" }] } } }
   expect(listOf(shared).map((r) => r.label)).toEqual(["B"])
+  // the 倍率 is a tag beside the model in the menu, and the list carries it:
+  // no menu is opened for it, and a "小额免费" tag is no rate
+  const tagged = { conf: { mode_list: { item_list: [{ mode_id: "3", agent_mode: 1, model_list: { item_list: [
+    { name: "豆包 2.1 Pro", model_item_key: "5", tag_list: [{ text: "0.65x", type: 6 }] },
+    { name: "DeepSeek V4.1 Flash", model_item_key: "person-deepseek-v4-1-flash-261017", tag_list: [{ text: "限时优惠 0.01x", type: 6 }] },
+    { name: "GLM 5.4", model_item_key: "person-glm-5-4", tag_list: [{ text: "新上线 0.80x", type: 6 }] },
+    { name: "自动", model_item_key: "9", tag_list: [{ text: "小额免费", type: 6 }] }] } }] } } }
+  const taggedRows = listOf(tagged)
+  expect(taggedRows.map((r) => rateOf(r.lines ?? []))).toEqual([0.65, 0.01, 0.8, 0])
+  expect(tableFrom(taggedRows)).toMatchObject({
+    "doubao-2.1-pro": { rate: 0.65 },
+    "deepseek-v4.1-flash": { rate: 0.01 },
+    "glm-5.4": { rate: 0.8 },
+  })
+  expect(tableFrom(taggedRows).auto.rate).toBeUndefined()
 })
 
 test("discover takes brief_list's list over the menu, so the 对话 menu's 快速 and 专家 are never the list", async () => {
@@ -1027,7 +1042,7 @@ test("a models.json 0.1.9 wrote from the 对话 menu (快速, 专家) is read ag
   const p = I.createPlugin({ doubao: d })
   const listed = await p.provider.models({}, {})
   expect(Object.values(listed).map((m) => m.name)).toEqual(WORK)
-  expect(JSON.parse(fs.readFileSync(path.join(dir, "models.json"), "utf8")).v).toBe(2)
+  expect(JSON.parse(fs.readFileSync(path.join(dir, "models.json"), "utf8")).v).toBe(3)
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
@@ -1091,7 +1106,7 @@ test("effortFor takes the client's reasoning effort to the nearest 推理强度 
 
 test("ask picks the model and the 推理强度 the client asked for", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-models-"))
-  fs.writeFileSync(path.join(dir, "models.json"), JSON.stringify({ v: 2, at: Date.now(), models: tableFrom(listOf(BRIEF)) }))
+  fs.writeFileSync(path.join(dir, "models.json"), JSON.stringify({ v: 3, at: Date.now(), models: tableFrom(listOf(BRIEF)) }))
   const ok = { sends: 1, reply: true, text: "ok", reasoning: "", finished: true, reason: "succeed" }
   const page = fakePage([ok])
   const d = new Doubao({ app: { start: async () => 1, dataDir: dir }, openPage: async () => page, poll: 1 })
@@ -1118,7 +1133,7 @@ test("ask picks the model and the 推理强度 the client asked for", async () =
 
 test("a model the list has and the app's menu doesn't loads the page again once", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-models-"))
-  fs.writeFileSync(path.join(dir, "models.json"), JSON.stringify({ v: 2, at: Date.now(), models: tableFrom(listOf(BRIEF)) }))
+  fs.writeFileSync(path.join(dir, "models.json"), JSON.stringify({ v: 3, at: Date.now(), models: tableFrom(listOf(BRIEF)) }))
   const ok = { sends: 1, reply: true, text: "ok", reasoning: "", finished: true, reason: "succeed" }
   let reloaded = false
   const steps = {
