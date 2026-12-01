@@ -1,8 +1,12 @@
-// Every agy session the plugin opens runs on agy's default agent. From agy
-// 1.5.17 a session of a custom agent (--agent, .agents/agents/*) costs about
-// four times the quota (google-antigravity/antigravity-cli#1890), and Google's
-// answer is to drop --agent and give the instructions as rules. So a session's
-// folder gets, in place of an agent.md:
+// Every agy session the plugin opens runs on agy's default agent. It moved
+// there when agy 1.5.17 charged a custom agent's session (--agent,
+// .agents/agents/*) about four times the quota
+// (google-antigravity/antigravity-cli#1890). Google reverted that charge on
+// 2026-11-30, but the plugin stays on the default agent: it is the session
+// agy itself opens, and with Antigravity accounts being disabled for terms
+// violations (#1741) the session shape isn't changed until the owner rules on
+// going back (#1777). Without --agent the instructions go in as rules, so a
+// session's folder gets, in place of an agent.md:
 // - AGENTS.md, the instructions: agy loads it as a workspace rule, also with
 //   --include-default-customizations=false (agy 1.5.19, measured).
 // - .agents/skills.json excludes agy's bundled skills from the prompt index.
