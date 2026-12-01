@@ -4,7 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import vm from "node:vm"
 import { App, Page, copies, portIn } from "./cdp.mjs"
-import { Doubao, NEW_TASK, CLOUD, MENU, LIST, SEND, READ, STOP, ACTS, local, STATE, MODELS, EFFORT, spentNotice, maySpend, backAt, idFor, tableFrom, listOf, lookup, effortFor, rateIn, APPS, binary, choose, dataDir, installedAt, hintsWin, hintsMac, owns, isChat, usageOf, QUOTA, quotaOf, rateOf, LANDING, CHECKIN, REPORT, DETAIL, CHECKIN_GROUP, signinOf, checkinOf } from "./doubao.mjs"
+import { Doubao, NEW_TASK, CLOUD, MENU, LIST, SEND, READ, STOP, ACTS, local, STATE, MODELS, EFFORT, spentNotice, maySpend, backAt, idFor, tableFrom, listOf, lookup, effortFor, rateIn, APPS, binary, choose, dataDir, installedAt, hintsWin, hintsMac, owns, isChat, usageOf, QUOTA, quotaOf, OWN_QUERY, rateOf, LANDING, CHECKIN, REPORT, DETAIL, CHECKIN_GROUP, signinOf, checkinOf } from "./doubao.mjs"
 import { Streamer, sse, completion } from "./openai.mjs"
 import { flatten, parse, heldFrom } from "./prompt.mjs"
 import { _internal as I } from "./index.mjs"
@@ -927,7 +927,7 @@ test("the allowance is asked with the app's own body and query", async () => {
   const { p, dir } = checkinPlugin(page)
   expect((await p.auth.usage(async () => ({}))).windows[0].name).toBe("活动赠送额度")
   expect(seen.map((s) => s.path)).toEqual([summary])
-  expect(seen[0].query).toEqual({ version_code: "20800", aid: "497858", device_id: "7001" })
+  expect(seen[0].query).toEqual({ version_code: "20800", runtime_version: "3.47.4", aid: "497858", device_id: "7001" })
   expect(seen[0].body).toEqual({ product_line: "membership" })
   fs.rmSync(dir, { recursive: true, force: true })
 })
@@ -940,7 +940,7 @@ test("an answer to the query Doubao won't take falls back to the bare path", asy
     : { body: { code: 0, data: { window_limit_section: { window_limit_groups: [{ window_limits: [{ start_time: 0, end_time: 0, used_percent: 7 }] }] } } } }) })
   const { p, dir } = checkinPlugin(page)
   expect((await p.auth.usage(async () => ({}))).windows).toEqual([{ name: "额度", used: 7 }])
-  expect(seen.map((s) => Object.keys(s.query).length)).toEqual([3, 0])
+  expect(seen.map((s) => Object.keys(s.query).length > 0)).toEqual([true, false])
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
@@ -1311,8 +1311,9 @@ function fakeDoubao(routes, { entries, storage } = {}) {
     const { status = 200, body } = typeof r === "function" ? r() : r
     return { status, text: async () => (typeof body === "string" ? body : JSON.stringify(body)) }
   }
-  // the app's own call, which the plugin copies the query off
-  const performance = { getEntriesByType: () => entries ?? [{ name: "https://www.doubao.com/alice/basic/launch?version_code=20800&aid=497858&device_id=7001&msToken=tok&a_bogus=bog" }] }
+  // the app's own call, which the plugin copies the query off — one with
+  // runtime_version, as every request the app makes has it
+  const performance = { getEntriesByType: () => entries ?? [{ name: "https://www.doubao.com/alice/basic/launch?version_code=20800&runtime_version=3.47.4&aid=497858&device_id=7001&msToken=tok&a_bogus=bog" }] }
   const page = {
     closed: false,
     calls: [],
@@ -1353,7 +1354,7 @@ test("the check-in presses Doubao's 签到 the way its page does, and says the s
   // the page's query and cookies, without its signature; the bodies the
   // page sends (no scene: the landing popup has no campaign group)
   for (const s of seen) {
-    expect(s.query).toEqual({ version_code: "20800", aid: "497858", device_id: "7001" })
+    expect(s.query).toEqual({ version_code: "20800", runtime_version: "3.47.4", aid: "497858", device_id: "7001" })
     expect(s).toMatchObject({ method: "POST", credentials: "include" })
   }
   expect(seen[1].body).toEqual({})
@@ -1510,10 +1511,10 @@ test("Doubao's 系统错误 is said as what it is, not as this account having no
 })
 
 test("the query is taken from a request that carries the app's parameters, not from a bare one", async () => {
-  // the plugin's own calls are bare paths the page signs (msToken, a_bogus
-  // only): taking one gave a query of nothing, and 系统错误 for ever after
+  // a bare path the page signed (msToken, a_bogus only) names none of them:
+  // taking one gave a query of nothing, and 系统错误 for ever after
   const entries = [
-    { name: "https://www.doubao.com/alice/basic/launch?version_code=20800&aid=497858&device_id=7001&msToken=tok&a_bogus=bog" },
+    { name: "https://www.doubao.com/alice/basic/launch?version_code=20800&runtime_version=3.47.4&aid=497858&device_id=7001&msToken=tok&a_bogus=bog" },
     { name: "https://www.doubao.com/alice/ug/campaign/landing/get?msToken=late&a_bogus=later" },
   ]
   const seen = []
@@ -1530,7 +1531,51 @@ test("the query is taken from a request that carries the app's parameters, not f
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-query-"))
   const p = I.createPlugin({ doubao: new Doubao({ app: { start: async () => 1, running: async () => 1, dataDir: dir }, openPage: async () => page, poll: 1 }) })
   await p.auth.checkin(async () => ({}), {})
-  expect(seen[0].query).toEqual({ version_code: "20800", aid: "497858", device_id: "7001" })
+  expect(seen[0].query).toEqual({ version_code: "20800", runtime_version: "3.47.4", aid: "497858", device_id: "7001" })
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("a check-in waits for a window that has just opened to make its own call", async () => {
+  // a cold launch took about 6s here from the window answering to the app's
+  // first request, and until then the campaign answers a query the page built
+  // alone — which is not this account's task list
+  let appCall = false
+  const reduced = { code: 0, msg: "", data: { campaign_code: CHECKIN_GROUP, tasks: [{ campaign_code: "c2b_guide", task_status: 0 }] } }
+  const { seen, page } = fakeDoubao({
+    [DETAIL]: () => ({ body: appCall ? signinDetail({ checked_in_today: true, continuous_days: 5 }) : reduced }),
+    [LANDING]: { body: { code: 0, msg: "", data: { chosen_type: 0 } } },
+  })
+  const realEval = page.eval.bind(page)
+  let looks = 0
+  page.eval = async (expr) => {
+    if (expr === OWN_QUERY) { if (++looks > 3) appCall = true; return appCall }
+    return realEval(expr)
+  }
+  const { p, dir } = checkinPlugin(page, {}, { queryWait: 2000 })
+  expect(await p.auth.checkin(async () => ({}), {})).toMatchObject({ outcome: "done", streak: 5 })
+  expect(looks).toBeGreaterThanOrEqual(4)
+  expect(seen.map((s) => s.path)).toEqual([DETAIL])
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("a call the plugin made itself is not taken for the app's own", async () => {
+  // the built query carries device_id and aid too, so having them cannot make
+  // a request the app's: runtime_version is the mark, and a query without it
+  // is the plugin's own. Reading device_id and aid alone did take it, and then
+  // every later read copied the plugin's reduced query — a check-in said
+  // inactive for an account Doubao does offer a 签到 to
+  const pluginCall = [{ name: "https://www.doubao.com/alice/ug/campaign/v3/detail/?language=zh&aid=582478&device_id=2363275611479300&msToken=tok&a_bogus=bog" }]
+  const { seen, page } = fakeDoubao({
+    [DETAIL]: { body: { code: 0, msg: "", data: { campaign_code: CHECKIN_GROUP, tasks: [{ campaign_code: "c2b_guide", task_status: 0 }] } } },
+    [LANDING]: { body: { code: 0, msg: "", data: { chosen_type: 0 } } },
+  }, { entries: pluginCall, storage: FRESH_STORAGE })
+  const { p, dir } = checkinPlugin(page, {}, { queryWait: 0 })
+  const r = await p.auth.checkin(async () => ({}), {})
+  expect(r.outcome).toBe("failed")
+  expect(r.message).toContain("还没有发出")
+  // the query it sent is the page's own build, not the call the plugin made
+  expect(seen[0].query).toMatchObject({ aid: "582478", device_id: "2363275611479300", pc_version: "2.38.12" })
+  expect(seen[0].query.runtime_version).toBeUndefined()
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
