@@ -350,6 +350,12 @@ Object.assign(messages["zh-TW"],{recallRemote:"允許遠端與其他閘道金鑰
 Object.assign(messages.ja,{recallRemote:"リモートと他のゲートウェイキーの検索を許可",recallRemoteHelp:"記憶の検索が必要です。設定した Mem の記憶と Context Bundle を該当する全クライアントに共有する可能性があります。テナント分離ではありません。",captureRemote:"リモートと他のゲートウェイキーの会話を保存",captureRemoteHelp:"会話の保存が必要です。該当する全クライアントの会話をこの Mem に保存します。"});
 Object.assign(messages.de,{recallRemote:"Abruf für entfernte und andere Gateway-Schlüssel",recallRemoteHelp:"Erfordert den Erinnerungsabruf. Kann Erinnerungen und Context Bundle des konfigurierten Mem mit allen solchen Clients teilen. Dies ist keine Mandantentrennung.",captureRemote:"Entfernte und andere Gateway-Gespräche speichern",captureRemoteHelp:"Erfordert das Speichern von Gesprächen. Speichert Gespräche aller solchen Clients in diesem Mem."});
 
+Object.assign(messages.en,{skipKeys:"Gateway keys without memory",skipPhrases:"Skip requests containing (one per line)"});
+Object.assign(messages.zh,{skipKeys:"不用记忆的网关密钥",skipPhrases:"跳过包含以下内容的请求（每行一条）"});
+Object.assign(messages["zh-TW"],{skipKeys:"不用記憶的閘道金鑰",skipPhrases:"略過包含以下內容的請求（每行一條）"});
+Object.assign(messages.ja,{skipKeys:"メモリを使わないゲートウェイキー",skipPhrases:"次を含むリクエストをスキップ（1 行に 1 つ）"});
+Object.assign(messages.de,{skipKeys:"Zugangsschlüssel ohne Gedächtnis",skipPhrases:"Anfragen mit diesem Text überspringen (eine Zeile je Eintrag)"});
+
 const languageTags = {en: 'en', zh: 'zh-CN', 'zh-TW': 'zh-TW', ja: 'ja-JP', de: 'de-DE'};
 
 function languageFor(value = '') {

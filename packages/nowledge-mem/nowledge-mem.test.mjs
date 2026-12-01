@@ -500,6 +500,87 @@ test("an app named in skipAgents gets no recall and no capture; other apps still
   expect(of("memories/search")).toHaveLength(1)
 })
 
+// skipped runs a request through both hooks and says whether Mem heard
+// anything: a search, a Thread import, or a changed request.
+async function skipped(protocol, body, response, extra) {
+  reset()
+  calls.length = 0
+  mock()
+  const [reports, context] = capturing(protocol, extra)
+  const sent = structuredClone(body)
+  const out = await onRequest(sent, context)
+  await onResponse(response, { ...context, success: true })
+  if (calls.length === 0) {
+    expect(out).toBeUndefined()
+    expect(sent).toEqual(body)
+    expect(reports).toEqual([["skipped"]])
+    return true
+  }
+  expect(of("threads/import")).toHaveLength(1)
+  return false
+}
+
+test("a gateway key named in skipKeys gets no recall and no capture; another key still does (plugins#1772)", async () => {
+  // the reporter's case: Mem's organising model reaches magpie under its own key
+  const keyed = (key, skipKeys) => ({ origin: "gateway-key", agent: "other", key, options: { recallRemote: true, captureRemote: true, skipKeys } })
+  const mem = { id: "k-7f3a", name: "Nowledge Mem 🧠" }
+  const friend = { id: "k-91bc", name: "Laptop" }
+  for (const skipKeys of [["Nowledge Mem 🧠"], ["k-7f3a"], " nowledge mem 🧠 ，laptop-old", "k-7F3A\n"]) {
+    expect(await skipped("chat", chat, reply, keyed(mem, skipKeys))).toBe(true)
+    expect(await skipped("chat", chat, reply, keyed(friend, skipKeys))).toBe(false)
+    expect(of("memories/search")).toHaveLength(1)
+  }
+  // a request with no key, or an empty entry, is not taken for a listed key
+  expect(await skipped("chat", chat, reply, { options: { skipKeys: ["", " "] } })).toBe(false)
+  expect(await skipped("chat", chat, reply, keyed({ id: "", name: "" }, ["", " "]))).toBe(false)
+  expect(await skipped("chat", chat, reply, { options: { skipKeys: ["k-7f3a"] } })).toBe(false)
+})
+
+test("Mem's own requests through magpie's nowledge-mem agent are never recalled into or captured", async () => {
+  expect(await skipped("chat", chat, reply, { agent: "nowledge-mem" })).toBe(true)
+  expect(await skipped("chat", chat, reply, { agent: "nowledge-mem", origin: "gateway-key", options: { recallRemote: true, captureRemote: true } })).toBe(true)
+  expect(await skipped("chat", chat, reply, { agent: "codex" })).toBe(false)
+})
+
+// Each agent's automatic turn, in the words it sends (checked against
+// OpenCode 2.3.2's binary, Claude Code and Codex requests in magpie's tests).
+const automatic = {
+  "OpenCode title": ["chat", { messages: [{ role: "system", content: "You are a title generator. You output ONLY a thread title." }, { role: "user", content: "Here is the first message of the conversation:\n<message>\nfix the login bug\n</message>\nReply with only the title." }] }, reply],
+  "OpenCode retitle": ["chat", { messages: [{ role: "user", content: "Here is the conversation so far:\n<conversation>\nuser: fix the login bug\n</conversation>\nReply with only the title." }] }, reply],
+  "Claude Code title": ["anthropic", { system: [{ type: "text", text: "Generate a concise, sentence-case title (3-7 words) that captures the main topic or goal of this coding session." }], messages: [{ role: "user", content: "fix the login bug" }] },
+    { type: "message", role: "assistant", content: [{ type: "text", text: "Fix login bug" }], stop_reason: "end_turn" }],
+  "Claude Code summary": ["anthropic", { messages: [{ role: "user", content: "fix the login bug" }, { role: "assistant", content: [{ type: "tool_use", id: "c1", name: "Read", input: {} }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "c1", content: "a" }, { type: "text", text: "Describe your most recent action in 3-5 words. Do not use tools." }] }] },
+    { type: "message", role: "assistant", content: [{ type: "text", text: "Reading the login code" }], stop_reason: "end_turn" }],
+  "Codex title": ["responses", { instructions: "You are Codex.", input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "Generate a concise title. User prompt:\nfix the login bug" }] }] },
+    { status: "completed", output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "Fix login bug" }] }] }],
+}
+
+test("an agent's automatic title and summary turns are not captured; a conversation without a phrase is (plugins#1772)", async () => {
+  for (const [name, [protocol, body, response]] of Object.entries(automatic))
+    expect([name, await skipped(protocol, body, response, {})]).toEqual([name, true])
+  expect(await skipped("chat", chat, reply, {})).toBe(false)
+  // a phrase only the earlier history holds doesn't stop the next turn
+  const later = { messages: [{ role: "user", content: "Reply with only the title." }, { role: "assistant", content: "Done" }, { role: "user", content: "Quartz codename?" }] }
+  expect(await skipped("chat", later, reply, {})).toBe(false)
+})
+
+test("the user's own skipPhrases replace the defaults and are kept as saved, an empty list too (plugins#1772)", async () => {
+  const [protocol, body, response] = automatic["Claude Code title"]
+  // a user who cleared the list, or wrote their own, has the defaults no more
+  expect(await skipped(protocol, body, response, { options: { skipPhrases: [] } })).toBe(false)
+  expect(await skipped(protocol, body, response, { options: { skipPhrases: "" } })).toBe(false)
+  for (const skipPhrases of [["QUARTZ codename"], "translate, please\nquartz CODENAME?\n"]) {
+    expect(await skipped(protocol, body, response, { options: { skipPhrases } })).toBe(false)
+    expect(await skipped("chat", chat, reply, { options: { skipPhrases } })).toBe(true)
+  }
+  // a phrase is matched in the system prompt as well as the last user turn
+  expect(await skipped("chat", chat, reply, { options: { skipPhrases: ["existing INSTRUCTION"] } })).toBe(true)
+  expect(await skipped("chat", chat, reply, { options: { skipPhrases: ["\n", " "] } })).toBe(false)
+  expect(resolveOptions({ skipPhrases: [] }).skipPhrases).toEqual([])
+  expect(resolveOptions({}).skipPhrases.length).toBe(4)
+})
+
 test("remote and unknown origins stay out", async () => {
   for (const origin of ["remote", undefined]) {
     mock()
