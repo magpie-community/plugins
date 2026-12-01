@@ -1,7 +1,7 @@
 {
   "name": "@magpie-community/middleware-history-trim",
-  "version": "0.1.2",
-  "description": "Send a request's history smaller: blank-line runs folded, a system prompt written twice and a message repeated right after itself dropped, a past tool result longer than maxToolLength cut, as magpie gateway middleware",
+  "version": "0.2.0",
+  "description": "Send a request's history smaller: blank-line runs folded, repeated system/developer prompts and adjacent duplicate messages dropped, past tool results cut with prompt-cache guards across Chat, Anthropic, Responses and Gemini",
   "type": "module",
   "files": ["history-trim.middleware.js", "README.md", "LICENSE", "PROVENANCE.json"],
   "keywords": ["magpie", "magpie-middleware", "compression", "context", "history", "tokens", "llm-gateway"],
@@ -12,7 +12,14 @@
     "options": {
       "maxToolLength": 2000,
       "compressToolResults": true,
-      "preserveSystemPrompt": false
+      "preserveSystemPrompt": false,
+      "respectCacheControl": true,
+      "keepRecentTurns": 0,
+      "minHistoryChars": 0,
+      "minSavingsChars": 0,
+      "truncationMode": "head",
+      "preserveToolErrors": false,
+      "foldContentBlocks": false
     }
   }
 }
