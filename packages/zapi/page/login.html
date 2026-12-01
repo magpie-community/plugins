@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>登录 Z-API · Magpie</title>
+  <link rel="stylesheet" href="login.css"><script src="login.js" defer></script>
+</head>
+<body>
+  <main class="login-shell">
+    <div class="brand"><span class="mark">Z</span><span>Z-API <span class="muted">/ Magpie</span></span></div>
+    <p class="eyebrow">连接你的模型账户</p>
+    <h1>登录一次，<br>模型自动同步。</h1>
+    <p class="intro">同步现有 API Key、分组和模型。在 Magpie 中查看额度，管理模型与每日签到。</p>
+    <form id="login-form">
+      <div id="credentials">
+        <label for="email">Z-API 登录邮箱</label>
+        <input id="email" name="email" type="email" autocomplete="off" required placeholder="name@example.com">
+        <label for="password">登录密码</label>
+        <input id="password" name="password" type="password" autocomplete="off" required placeholder="由你手动输入">
+      </div>
+      <div id="two-factor" hidden>
+        <label for="code">两步验证码</label>
+        <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6,8}" maxlength="8" placeholder="6–8 位验证码">
+      </div>
+      <p id="status" role="status" aria-live="polite"></p>
+      <button id="submit" type="submit">登录并同步 <span aria-hidden="true">↗</span></button>
+    </form>
+    <div class="register">
+      <p>还没有 Z-API 账号？打开注册链接，注册后再返回本页登录。</p>
+      <a href="https://api.zicc.cc/register?aff=S6HWZVHQ8SGP" target="_blank" rel="noopener noreferrer">立即注册<span aria-hidden="true">↗</span></a>
+    </div>
+    <div class="privacy"><span aria-hidden="true">◈</span><p>密码只用于向 <strong>api.zicc.cc</strong> 登录，不写入文件或日志。令牌和密钥保存在本机；Windows 下使用当前用户的 DPAPI 加密。</p></div>
+    <footer>本地连接页 · 仅监听 127.0.0.1 · 超时后请重新打开登录</footer>
+  </main>
+</body>
+</html>

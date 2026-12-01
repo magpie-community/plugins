@@ -1,0 +1,14 @@
+:root{font-family:Inter,"Segoe UI","Microsoft YaHei",sans-serif;color:#1c2522;background:#f4f5f0;color-scheme:light;line-height:1.6}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:30px 20px}
+.login-shell{width:min(100%,460px)}.brand{display:flex;align-items:center;gap:12px;font-weight:650;font-size:18px;margin-bottom:52px}
+.mark{display:grid;place-items:center;width:36px;height:36px;background:#184e3c;color:#fff;border-radius:10px;font:700 22px Georgia}
+.muted{color:#68756e;font-weight:400}.eyebrow{font-size:12px;font-weight:650;color:#35604e;letter-spacing:.1em;margin-bottom:12px}
+h1{font-size:38px;line-height:1.25;letter-spacing:-1.5px;font-weight:600;margin:0 0 18px}.intro{color:#59665f;font-size:14px;margin:0 0 30px;max-width:420px}
+label{display:block;font-size:13px;font-weight:600;margin:16px 0 7px}input{width:100%;background:#fff;border:1px solid #cbd2c9;border-radius:8px;padding:12px 13px;font:inherit;font-size:14px;color:#1c2522}
+input:focus-visible,button:focus-visible,a:focus-visible{outline:3px solid #84a994;outline-offset:3px}button{width:100%;border:0;border-radius:8px;background:#184e3c;color:white;padding:13px 16px;font:600 14px inherit;cursor:pointer;display:flex;justify-content:space-between;margin-top:14px}
+button:disabled{opacity:.65;cursor:wait}.register{margin-top:16px;border-top:1px solid #d5dcd2;padding-top:18px}
+.register p{margin:0 0 10px;color:#56645c;font-size:12px}.register a{display:flex;justify-content:space-between;align-items:center;border:1px solid #35604e;color:#184e3c;background:transparent;border-radius:8px;padding:12px 14px;text-decoration:none;font-weight:650;font-size:14px}
+.privacy{display:flex;gap:12px;border-top:1px solid #d5dcd2;margin-top:26px;padding-top:20px;color:#56645c;font-size:12px}.privacy>span{font-size:20px;color:#35604e}.privacy p{margin:0}
+footer{font-size:11px;color:#69746b;margin-top:28px}[hidden]{display:none!important}
+@media(max-width:480px){.brand{margin-bottom:36px}h1{font-size:33px}body{align-items:start;padding-top:36px}}
+@media(prefers-color-scheme:dark){:root{color:#e8eee7;background:#131b17;color-scheme:dark}.muted,.intro,.privacy,footer,.register p{color:#afbaaf}.eyebrow{color:#a9c9ae}input{background:#1c2820;border-color:#415247;color:#e8eee7}.privacy,.register{border-color:#34443b}button,.mark{background:#a6c6a6;color:#132219}.register a{border-color:#84a994;color:#afd9b9}#status{color:#ffb9a7}#status.success{color:#afd9b9}}

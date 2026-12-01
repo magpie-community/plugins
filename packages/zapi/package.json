@@ -1,0 +1,26 @@
+{
+  "name": "@magpie-community/opencode-zapi-auth",
+  "version": "0.6.0-rc.5",
+  "description": "Z-API 多账号登录、已有 API 命名与独立启停、模型分类、官网连通性、额度与每日签到，适配 Magpie。",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": { ".": "./opencode2.mjs" },
+  "files": ["index.mjs", "opencode.mjs", "opencode2.mjs", "lib/*.mjs", "page/*.html", "page/*.css", "page/*.js", "README.md", "LICENSE", "CHANGELOG.md", "SECURITY.md", "docs/VALIDATION.md", "docs/GUIDE.md", "docs/images/*.png"],
+  "keywords": ["opencode", "opencode-plugin", "magpie-plugin", "zicc", "auth", "provider"],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/zapi"
+  },
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "test": "bun test"
+  },
+  "magpie": {
+    "name": "Z-API",
+    "summary": { "zh": "多账号登录与注册入口，按账号快选模型，已有 API 独立启停、额度、连通性与签到。", "en": "Multiple accounts, quick registration, per-account model selection, named API controls, balance, health and check-in." },
+    "maxConcurrency": 4,
+    "options": { "syncMinutes": 10, "disabledGroups": [], "disabledModels": [], "modelOverrides": {} }
+  }
+}

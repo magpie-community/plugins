@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>按账号快选模型 · Magpie</title>
+  <link rel="stylesheet" href="picker.css"><script src="picker.js" type="module"></script>
+</head>
+<body>
+  <main class="picker-shell">
+    <div class="brand"><span class="mark">Z</span><span>Z-API <span class="muted">/ Magpie</span></span></div>
+    <h1 id="account">正在读取账号模型…</h1>
+    <p class="intro">只修改当前账号的本地目录，不影响其他账号或网站上的 API。</p>
+    <div class="toolbar">
+      <input id="search" type="search" placeholder="搜索模型或线路" autocomplete="off">
+      <button class="ghost" id="toggle" type="button">全选</button>
+    </div>
+    <section id="list" class="list" aria-live="polite"></section>
+    <p id="status" role="status"></p>
+    <div class="actions">
+      <button class="ghost" id="restore" type="button">恢复全部模型</button>
+      <button id="save" type="button">保存当前账号选择</button>
+    </div>
+    <div class="privacy">选择会保存到当前账号的加密凭据；重新获取模型后立即生效，也用于限制实际请求。</div>
+    <footer>本地设置页 · 仅监听 127.0.0.1 · 超时后请重新打开</footer>
+  </main>
+</body>
+</html>
