@@ -1127,6 +1127,32 @@ function isCheckinGrantBill(item, today) {
 
 const desktopOnboardingSettled = new Set()
 
+// CHECKIN_RECHECK_MS is when a check-in that found no daily grant today is
+// asked again (its until): the grant can come later in the day, and a
+// plugin's inactive is otherwise settled for the Beijing day from noon on.
+const CHECKIN_RECHECK_MS = 30 * 60_000
+
+// grantBillsToday are the income bills granted today (isCheckinGrantBill),
+// read as the usage read reads them (allBills: the income filter first, so
+// a busy account's spends don't push the day's grant out of view, as the
+// newest 20 bills of every kind did). A read that fails throws.
+async function grantBillsToday(token, today) {
+  const bills = await allBills(token)
+  if (!Array.isArray(bills?.items)) throw new Error("积分账单没有 items")
+  return bills.items.filter((x) => isCheckinGrantBill(x, today))
+}
+
+// performCheckIn calls setting_info, which the vendor's clients call on
+// opening and which can hand out the day's credits, and claims the desktop
+// onboarding grant once. setting_info answering is no proof of a grant
+// (plugins #1809: accounts with no daily_grant today read "今日已签到"), so
+// what it comes to is read from the income bills:
+//   - a grant bill not there before the call: claimed, with its points;
+//   - a daily_grant created today (Beijing day) already there: done;
+//   - none today: inactive, said so, and asked again in 30 minutes (until);
+//   - bills that can't be read after the call: failed, tried again later.
+// A before-read that fails leaves only claimed from done untold: a grant
+// today then reads done, never claimed.
 async function performCheckIn(a, save) {
   const token = a.access
   const today = beijingTodayKey()
@@ -1135,9 +1161,7 @@ async function performCheckIn(a, save) {
   // check-in on the same day reports "done" rather than "claimed" again.
   let beforeKeys = null
   try {
-    const before = await apiGetJson("/api/web/points/v1/bills?paging.limit=20&paging.offset=0", token)
-    const items = Array.isArray(before?.items) ? before.items : []
-    beforeKeys = new Set(items.filter((x) => isCheckinGrantBill(x, today)).map(billKey))
+    beforeKeys = new Set((await grantBillsToday(token, today)).map(billKey))
   } catch {}
 
   await apiGetJson("/api/web/office/v3/setting_info", token, {
@@ -1160,10 +1184,12 @@ async function performCheckIn(a, save) {
     }
   }
 
-  // If the before-snapshot of bills could not be read, avoid false positives
-  // from historical bills or repeating popup grants, while still reporting an
-  // onboarding grant that this call just claimed.
-  if (!beforeKeys) {
+  let after
+  try {
+    after = await grantBillsToday(token, today)
+  } catch (e) {
+    if (e?.status === 401) throw e
+    // the onboarding grant answered for itself; the day's grant is unknown
     if (onboardingPts > 0) {
       return {
         outcome: "claimed",
@@ -1172,25 +1198,24 @@ async function performCheckIn(a, save) {
       }
     }
     return {
-      outcome: "done",
-      message: "今日已签到",
+      outcome: "failed",
+      message: `读不到积分账单，无法确认今日是否已签到：${e?.message ?? String(e)}`,
     }
   }
 
-  const bills = await apiGetJson("/api/web/points/v1/bills?paging.limit=20&paging.offset=0", token)
   let newlyGranted = 0
   let hasNewRewardBill = false
   const names = []
-  const items = Array.isArray(bills?.items) ? bills.items : []
-  items.forEach((item) => {
-    if (!isCheckinGrantBill(item, today)) return
-    if (beforeKeys.has(billKey(item))) return
-    const pts = Math.floor(Number(item?.points) || 0)
-    newlyGranted += pts
-    if (String(item?.biz_type ?? "") === "reward_grant") hasNewRewardBill = true
-    const ev = String(item?.event_name || "积分发放")
-    if (!names.includes(ev)) names.push(ev)
-  })
+  if (beforeKeys) {
+    after.forEach((item) => {
+      if (beforeKeys.has(billKey(item))) return
+      const pts = Math.floor(Number(item?.points) || 0)
+      newlyGranted += pts
+      if (String(item?.biz_type ?? "") === "reward_grant") hasNewRewardBill = true
+      const ev = String(item?.event_name || "积分发放")
+      if (!names.includes(ev)) names.push(ev)
+    })
+  }
 
   // Sum daily check-in bills and the one-time onboarding grant when both land
   // in one call, unless the onboarding grant is already present as a new
@@ -1208,9 +1233,16 @@ async function performCheckIn(a, save) {
       message: `${names.join(" + ") || "今日积分"} +${totalCredit}`,
     }
   }
+  if (after.some((item) => String(item?.biz_type ?? "") === "daily_grant")) {
+    return {
+      outcome: "done",
+      message: "今日已签到",
+    }
+  }
   return {
-    outcome: "done",
-    message: "今日已签到",
+    outcome: "inactive",
+    message: "今日每日积分未入账：收入账单里还没有今天的每日发放（daily_grant）",
+    until: new Date(Date.now() + CHECKIN_RECHECK_MS).toISOString(),
   }
 }
 

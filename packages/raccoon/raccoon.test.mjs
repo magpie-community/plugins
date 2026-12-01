@@ -1378,18 +1378,19 @@ test("renewToken cache hit inside 60s invokes save with merged tokens", async ()
 test("checkin returns done instead of claimed when before-snapshot bills fail", async () => {
   const validTok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
   const today = _internal.beijingTodayKey()
-  let billCalls = 0
+  let opened = false
 
   startServer({
-    "GET /api/web/office/v3/setting_info": () =>
-      Response.json({
+    "GET /api/web/office/v3/setting_info": () => {
+      opened = true
+      return Response.json({
         code: 0,
         data: { point_grant_popups: { points: 300 } },
-      }),
+      })
+    },
     "GET /api/web/points/v1/bills": () => {
-      billCalls += 1
-      if (billCalls === 1) {
-        // First snapshot fails
+      if (!opened) {
+        // the snapshot fails, the income filter and the paged read both
         return new Response("gateway timeout", { status: 504 })
       }
       return Response.json({
@@ -1485,8 +1486,9 @@ test("failed onboarding grant (500) is not marked settled and retries on next ch
     },
   })
 
+  // no daily grant in the bills: not checked in (plugins #1809)
   const r1 = await hooks.auth.checkin(async () => browserStored)
-  expect(r1.outcome).toBe("done")
+  expect(r1.outcome).toBe("inactive")
   expect(grantCalls).toBe(1)
   expect(saves.length).toBe(0)
   expect(browserStored.onboardingSettled).toBeUndefined()
@@ -1498,7 +1500,7 @@ test("failed onboarding grant (500) is not marked settled and retries on next ch
   const deskAuth = { type: "oauth", source: "desktop", uid: "7615755", access: validTok, expires: Date.now() + 3600_000 }
 
   const r2 = await hooks.auth.checkin(async () => deskAuth)
-  expect(r2.outcome).toBe("done")
+  expect(r2.outcome).toBe("inactive")
   expect(grantCalls).toBe(2)
   expect(_internal.desktopOnboardingSettled.has("7615755")).toBe(false)
 
@@ -1589,29 +1591,156 @@ test("checkin reports claimed onboarding grant when before-snapshot fails, and s
   expect(res3).toMatchObject({ outcome: "claimed", credit: 3300 })
 })
 
-test("setting_info popup without new bill reports done when before-snapshot succeeds", async () => {
-  const validTok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
+// plugins #1809 (PanXinglin): setting_info answers code 0 with empty
+// point_grant_popups whether or not a daily credit came, and accounts with
+// no daily_grant today read "今日已签到". The bills below are the shapes of
+// the income bills the report read (/points/v1/bills?type=income).
+function raccoon1809Server({ bills, failBillsBeforeOpen = false, failBillsAfterOpen = false, onOpen } = {}) {
+  let opened = false
+  const calls = { settingInfo: 0, bills: [] }
   startServer({
-    "GET /api/web/office/v3/setting_info": () =>
-      Response.json({
-        code: 0,
-        data: {
-          point_grant_popups: { points: 300 },
-          point_grant_toast: { points: 300 },
-        },
-      }),
-    "GET /api/web/points/v1/bills": () => Response.json({ code: 0, data: { items: [] } }),
+    "GET /api/web/office/v3/setting_info": () => {
+      opened = true
+      calls.settingInfo += 1
+      onOpen?.()
+      return Response.json({ code: 0, message: "success", data: { point_grant_popups: [] } })
+    },
+    "POST /api/web/desktop/v1/login/points/grant": () => Response.json({ code: 0, data: { granted: false } }),
+    "GET /api/web/points/v1/bills": (_req, u) => {
+      calls.bills.push(u.search)
+      if ((!opened && failBillsBeforeOpen) || (opened && failBillsAfterOpen)) {
+        return new Response("gateway timeout", { status: 504 })
+      }
+      return Response.json({ code: 0, data: { items: bills() } })
+    },
   })
+  return calls
+}
 
+const raccoonAuth1809 = () => ({
+  type: "oauth",
+  access: fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 }),
+  refresh: "R1",
+  expires: Date.now() + 3600_000,
+  onboardingSettled: true,
+})
+
+const beijingDayBefore = (day) => new Date(Date.parse(`${day}T00:00:00Z`) - 86400_000).toISOString().slice(0, 10)
+
+const dailyGrant = (id, day) => ({
+  bill_id: id,
+  biz_type: "daily_grant",
+  event_name: "每日积分发放",
+  points: 300,
+  created_at: `${day}T08:00:00+08:00`,
+  expire_at: `${day}T23:59:59+08:00`,
+})
+
+test("setting_info 200 with no daily_grant today is not 今日已签到 (plugins #1809)", async () => {
+  const today = _internal.beijingTodayKey()
+  const yesterday = beijingDayBefore(today)
+  // the last grant is yesterday's
+  const calls = raccoon1809Server({ bills: () => [dailyGrant("d-y", yesterday)] })
   const hooks = await RaccoonAuthPlugin({ client: {} })
-  const res = await hooks.auth.checkin(async () => ({
-    type: "oauth",
-    access: validTok,
-    refresh: "R1",
-    expires: Date.now() + 3600_000,
-    onboardingSettled: true,
+  const before = Date.now()
+  const r = await hooks.auth.checkin(async () => raccoonAuth1809())
+  expect(calls.settingInfo).toBe(1)
+  expect(r.outcome).toBe("inactive")
+  expect(r.message).not.toContain("已签到")
+  expect(r.message).toContain("未入账")
+  // asked again in 30 minutes: the grant can come later in the day
+  const until = Date.parse(r.until)
+  expect(until).toBeGreaterThanOrEqual(before + 30 * 60_000)
+  expect(until).toBeLessThanOrEqual(Date.now() + 30 * 60_000)
+  // read through the income filter, as the usage read reads them
+  expect(calls.bills.every((q) => q.includes("type=income"))).toBe(true)
+})
+
+test("bills unread before the call, setting_info 200: never 今日已签到 (plugins #1809)", async () => {
+  const today = _internal.beijingTodayKey()
+  const yesterday = beijingDayBefore(today)
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+
+  // read after the call, with no grant today: not checked in
+  raccoon1809Server({ bills: () => [dailyGrant("d-y", yesterday)], failBillsBeforeOpen: true })
+  const r1 = await hooks.auth.checkin(async () => raccoonAuth1809())
+  expect(r1.outcome).toBe("inactive")
+  expect(r1.message).not.toContain("已签到")
+  server.stop(true)
+
+  // read neither before nor after: unknown, a failure tried again later
+  raccoon1809Server({ bills: () => [dailyGrant("d-y", yesterday)], failBillsBeforeOpen: true, failBillsAfterOpen: true })
+  const r2 = await hooks.auth.checkin(async () => raccoonAuth1809())
+  expect(r2.outcome).toBe("failed")
+  expect(r2.message).toContain("无法确认")
+  expect(r2.message).not.toContain("今日已签到")
+})
+
+test("a daily_grant today from another client reads done (plugins #1809)", async () => {
+  const today = _internal.beijingTodayKey()
+  const yesterday = beijingDayBefore(today)
+  raccoon1809Server({ bills: () => [dailyGrant("d-t", today), dailyGrant("d-y", yesterday)] })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r = await hooks.auth.checkin(async () => raccoonAuth1809())
+  expect(r).toMatchObject({ outcome: "done", message: "今日已签到" })
+  expect(r.until).toBeUndefined()
+})
+
+test("a daily_grant that lands after a chat turns the next check-in done (plugins #1809)", async () => {
+  const today = _internal.beijingTodayKey()
+  const yesterday = beijingDayBefore(today)
+  const items = [dailyGrant("d-y", yesterday)]
+  raccoon1809Server({ bills: () => items })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r1 = await hooks.auth.checkin(async () => raccoonAuth1809())
+  expect(r1.outcome).toBe("inactive")
+  // a chat in the desktop client, and the day's grant is in the bills
+  items.unshift(dailyGrant("d-t", today))
+  const r2 = await hooks.auth.checkin(async () => raccoonAuth1809())
+  expect(r2).toMatchObject({ outcome: "done", message: "今日已签到" })
+})
+
+test("a chat with still no income keeps it not checked in (plugins #1809)", async () => {
+  const today = _internal.beijingTodayKey()
+  const yesterday = beijingDayBefore(today)
+  // the report's accounts: desktop LLM spends today, no grant today
+  const items = [dailyGrant("d-y", yesterday)]
+  raccoon1809Server({ bills: () => items })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r1 = await hooks.auth.checkin(async () => raccoonAuth1809())
+  expect(r1.outcome).toBe("inactive")
+  items.unshift({ bill_id: "e1", biz_type: "llm_consume", event_name: "桌面端LLM对话消耗", client_type: "desktop", points: -12, created_at: `${today}T09:30:00+08:00` })
+  const r2 = await hooks.auth.checkin(async () => raccoonAuth1809())
+  expect(r2.outcome).toBe("inactive")
+  expect(r2.message).not.toContain("已签到")
+})
+
+test("a busy account's grant is found past its spends (plugins #1809)", async () => {
+  const today = _internal.beijingTodayKey()
+  const spends = Array.from({ length: 40 }, (_, i) => ({
+    bill_id: `e${i}`,
+    biz_type: "llm_consume",
+    event_name: "桌面端LLM对话消耗",
+    points: -5,
+    created_at: `${today}T10:${String(i).padStart(2, "0")}:00+08:00`,
   }))
-  expect(res.outcome).toBe("done")
+  let granted = false
+  startServer({
+    "GET /api/web/office/v3/setting_info": () => {
+      granted = true
+      return Response.json({ code: 0, message: "success", data: { point_grant_popups: [] } })
+    },
+    "GET /api/web/points/v1/bills": (_req, u) => {
+      const grants = granted ? [dailyGrant("d-t", today)] : []
+      const limit = Number(u.searchParams.get("paging.limit")) || 20
+      // the newest first: spends, then the grant
+      const items = u.searchParams.get("type") === "income" ? grants : [...spends, ...grants]
+      return Response.json({ code: 0, data: { items: items.slice(0, limit) } })
+    },
+  })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r = await hooks.auth.checkin(async () => raccoonAuth1809())
+  expect(r).toMatchObject({ outcome: "claimed", credit: 300 })
 })
 
 test("X-Client-Platform header derives desktop-mac on darwin and desktop-windows otherwise", async () => {
