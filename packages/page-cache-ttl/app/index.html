@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cache TTL</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="hero">
+    <div>
+      <p class="eyebrow">MAGPIE CACHE INTELLIGENCE</p>
+      <h1 data-i18n="title">Cache TTL</h1>
+      <p class="lede" data-i18n="lede">Observed prompt-cache retention from your own Magpie usage history.</p>
+    </div>
+    <div class="hero-actions">
+      <button id="lang" class="ghost" type="button"></button>
+      <button id="refresh" class="primary" type="button" data-i18n="refresh">Refresh</button>
+    </div>
+  </header>
+
+  <section class="notice">
+    <strong data-i18n="important">Important:</strong>
+    <span data-i18n="notice">This is an observed range, not a vendor guarantee. A hit proves the cache survived a gap; a later miss on a continuous prompt bounds it. Eviction, routing and prompt changes can widen the range.</span>
+  </section>
+
+  <section class="controls" aria-label="Filters">
+    <label><span data-i18n="period">Period</span><select id="days"><option value="1">24 hours</option><option value="7">7 days</option><option value="30" selected>30 days</option></select></label>
+    <label><span data-i18n="provider">Provider</span><input id="provider" placeholder="all providers" autocomplete="off"></label>
+    <label><span data-i18n="account">Account</span><input id="account" placeholder="all accounts" autocomplete="off"></label>
+    <label><span data-i18n="model">Model</span><input id="model" placeholder="all models" autocomplete="off"></label>
+  </section>
+
+  <section id="status" class="status" role="status"></section>
+
+  <section id="overview" class="overview"></section>
+
+  <section class="panel">
+    <div class="panel-head"><div><p class="eyebrow" data-i18n="keepWarm">KEEP WARM</p><h2 data-i18n="keepWarmTitle">Keep the cache warm</h2></div></div>
+    <div id="keepalive" class="keepalive"></div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <div><p class="eyebrow" data-i18n="observed">OBSERVED RETENTION</p><h2 data-i18n="groups">Provider groups</h2></div>
+      <span id="group-count" class="muted"></span>
+    </div>
+    <div id="groups" class="groups"></div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head"><div><p class="eyebrow" data-i18n="vendors">VENDORS</p><h2 data-i18n="vendorTitle">What each vendor publishes</h2></div></div>
+    <div id="vendors" class="vendors"></div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head"><div><p class="eyebrow" data-i18n="method">METHOD</p><h2 data-i18n="how">How the estimate works</h2></div></div>
+    <div class="method-grid">
+      <article><span class="dot hit"></span><h3 data-i18n="hitTitle">Hit = lower bound</h3><p data-i18n="hitBody">The longest gap between continuous calls in one session with cache_read &gt; 0 shows that at least some cached prefix survived.</p></article>
+      <article><span class="dot miss"></span><h3 data-i18n="missTitle">Miss = upper bound</h3><p data-i18n="missBody">The shortest gap after cache activity with cache_read = 0 bounds retention, when the prompt did not shrink like a compaction.</p></article>
+      <article><span class="dot declared"></span><h3 data-i18n="declaredTitle">Declared TTLs stay separate</h3><p data-i18n="declaredBody">The vendor's published lifetime and the writes your calls reported are shown beside the observed range, never merged into it.</p></article>
+    </div>
+  </section>
+
+  <footer>
+    <span data-i18n="privacy">Reads usage.jsonl only. No prompt text, request bodies or credentials are stored.</span>
+    <span id="source"></span>
+  </footer>
+  <script src="app.js" type="module"></script>
+</body>
+</html>
