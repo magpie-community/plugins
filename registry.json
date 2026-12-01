@@ -360,7 +360,7 @@
       "summary": { "en": "Finch on Magpie's Agents page: pick one of Magpie's models for it and Finch imports that model through its supported external-model integration file, syncing on the file change with no restart. Switch it off to put the config back.", "zh": "把 Finch 加到 magpie 的 Agent 页：给它选一个 magpie 的模型，Finch 经由它支持的外部模型接入文件导入，文件变化即自动同步、无需重启。关掉即恢复原来的配置。" } },
     { "package": "@magpie-community/opencode-mobook-auth", "name": "MoBook", "providers": ["mobook"], "community": true,
       "summary": { "en": "MoBook (书灵墨宝) for publishers: sign in with SMS or the whole site Cookie, native OpenAI chat through the account API key, live models with ink-drop multipliers, daily check-in, an expiry-cycle ink-drop usage bar with the nearest expiry, activity-map streak and image generation.", "zh": "书灵墨宝订阅：手机验证码或整段 Cookie 登录，用账号 API Key 走原生 OpenAI 对话，实时模型与墨滴倍率，每日签到与活跃地图、按未过期额度与最近到期的墨滴用量进度条与图片生成。" } },
-    { "package": "magpie-turn-guard", "name": "Turn Guard", "kind": "middleware",
+    { "package": "magpie-turn-guard", "version": "0.1.1", "name": "Turn Guard", "kind": "middleware",
       "summary": { "en": "Per-provider warnings and optional checkpoints based on estimated assistant response groups. Prompts users to compact before a conversation limit; compaction requests stay allowed. Routing groups receive warnings only; does not automatically compact.", "zh": "按供应商配置基于估算模型回复组数的提醒与暂停检查点，在对话达到上限前提示压缩，并始终放行压缩请求。路由组仅提醒，不会自动执行压缩。" } }
   ]
 }
