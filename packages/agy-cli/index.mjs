@@ -199,6 +199,16 @@ const RETRY_CORE = RETRY_MARKER.trim()
 // the whole context, and a reply still empty after that is an error the
 // next account answers. The words go upstream, so they name nobody.
 const EMPTY_REPLY_PROMPT = "Your last reply was empty. Continue: make the tool call you were about to make, or give your answer."
+// The same ask after a call to one of agy's own tools was turned away
+// (plugins#1805): a read_file outside the session's folder is asked of the
+// bridge as a permission, which it refuses, and agy tells the model the
+// user denied it and not to get at it another way. Asked to go on with
+// EMPTY_REPLY_PROMPT alone, the model told the user it had no access to
+// their project and asked for it. This says what happened instead, in
+// words that go upstream too, so they name nobody.
+const TOOL_OFF_PROMPT = "Your last reply was empty. The built-in tool you called is turned off in this session, so that call did not run. " +
+  "This is not the user refusing access to the project, and there is no need to ask for workspace access or permission. " +
+  "Continue with the tools you were given: make the tool call you need with one of them, or give your answer."
 // agy's own output-cap retry reaches the reply as three lines of its own:
 // what happened, its instruction to continue, and the retries left. The
 // model's answer goes on after them in the same turn, so the notice is agy's
@@ -731,9 +741,13 @@ const MODEL_CATALOG_RETRY_MS = 5_000
 // offer is stale and asked again. 60 minutes: the offer changes rarely,
 // and a probe is a fresh agy acp spawn per account, so re-probing on the
 // catalog's 5-minute cadence would spawn far more often than the job
-// needs. A re-probe triggered by a request for a model the offer doesn't
-// list is a possible follow-up, not done here.
+// needs. A request for a model the offer lacks while `agy models` lists it
+// asks again sooner (recheckOffer, plugins#1804).
 const OFFERED_TTL_MS = 60 * 60 * 1000
+// How often a request may ask agy acp again for its account's offer: the
+// offer lacks the model asked for while `agy models` lists it and another
+// account's list has it, which would turn the request away (plugins#1804).
+const OFFER_RECHECK_MS = 5 * 60 * 1000
 
 // What is learnt of the models is each account's own (#1229): accounts on
 // different plans list and are offered different models, so one account's
@@ -757,6 +771,8 @@ const OFFERED_TTL_MS = 60 * 60 * 1000
 //   shenggxhz (X, 11-17) moved from Pro to Ultra and kept the Pro account's
 //   offer, which filtered Gemini 4 out of Ultra's listing.
 // - offeredProbePromise, offeredProbeAt, offeredGen: the probe below.
+// - offerRecheckAt: when a request last asked the offer again
+//   (recheckOffer).
 const modelStates = new Map()
 
 function ms() {
@@ -775,6 +791,7 @@ function ms() {
       offeredProbePromise: null,
       offeredProbeAt: null,
       offeredGen: 0,
+      offerRecheckAt: null,
     }
     modelStates.set(home, state)
   }
@@ -792,13 +809,36 @@ function offeredModelsOf(configOptions, models) {
   return out
 }
 
-function noteOfferedModels(configOptions, models) {
+function offeredFamily(id) {
+  return String(id).replace(/-\d{8}$/, "").replace(/-(?:minimal|low|medium|high|xhigh|max)$/i, "")
+}
+
+// update: the offer comes from a session's config_option_update, not from
+// a session agy just opened.
+function noteOfferedModels(configOptions, models, { update = false } = {}) {
   const offered = offeredModelsOf(configOptions, models)
   if (!offered.length) return
-  ms().offeredStale = false
-  ms().offeredAt = Date.now()
   const names = new Map(offered.map(model => [model.id, typeof model.name === "string" && model.name ? model.name : model.id]))
   const key = [...names.keys()].sort().join("\n")
+  // An update mid-session that drops models the offer had isn't believed
+  // (plugins#1804): an offer short of Gemini 4 Neon and Carbon was saved
+  // while agy's calls to its service failed (loadCodeAssist: EOF) and
+  // served for the offer's hour, so requests for them were turned away,
+  // and a host restarted in that hour froze it into magpie's list. The
+  // offer is asked again instead; a freshly opened session's is believed,
+  // as a plan that loses models shows there (a short one is asked again
+  // by recheckOffer). An update names models by family (gemini-4-neon,
+  // where an opened session's offer also has gemini-4-neon-high), so what
+  // is lost is a family.
+  if (update && ms().acpOfferedModels) {
+    const families = new Set([...names.keys()].map(offeredFamily))
+    if ([...ms().acpOfferedModels.keys()].some(id => !families.has(offeredFamily(id)))) {
+      ms().offeredStale = true
+      return
+    }
+  }
+  ms().offeredStale = false
+  ms().offeredAt = Date.now()
   if (key === ms().acpOfferedKey) return
   ms().acpOfferedModels = names
   ms().acpOfferedKey = key
@@ -836,6 +876,7 @@ function forgetOffered() {
   ms().offeredAt = 0
   ms().offeredProbePromise = null
   ms().offeredProbeAt = null
+  ms().offerRecheckAt = null
   ms().offeredGen++
 }
 
@@ -932,6 +973,21 @@ function probeOfferedOnce(agyPath) {
   })
   ms().offeredProbePromise = probe
   return probe
+}
+
+// recheckOffer asks agy acp again what this account offers, for a request
+// whose model the offer lacks while `agy models` lists it (plugins#1804).
+// At most once in OFFER_RECHECK_MS for an account, past the probes' own
+// retry gate; a probe that fails leaves the offer stale, which is unknown.
+async function recheckOffer(agyPath) {
+  const now = Date.now()
+  if (ms().offerRecheckAt !== null && now - ms().offerRecheckAt < OFFER_RECHECK_MS) return
+  ms().offerRecheckAt = now
+  if (!ms().offeredProbePromise) {
+    ms().offeredStale = true
+    ms().offeredProbeAt = null
+  }
+  await briefly(probeOfferedOnce(agyPath), OFFERED_PROBE_TIMEOUT_MS)
 }
 
 // Web search, as agy itself searches (Kayphoon, magpie#7632): a session on
@@ -2251,6 +2307,10 @@ class Turn {
     this.thoughtSinceCall = false
     this.invalidOutput = false
     this.invalidOutputSeen = false
+    // a call to agy's own tool was turned away (its permission refused, or
+    // the tool gate's hook): since the last client tool call, and at all
+    this.deniedSinceCall = false
+    this.deniedSeen = false
     this.emptyAsked = false
     this.refusedDetail = ""
     this.agentErrorCore = ""
@@ -2623,12 +2683,18 @@ class Turn {
   }
 
   // The model ended its reply having thought, or after agy's empty-output
-  // retry, with no text and no tool call since the last one. A bare empty
-  // ending (no thinking either) is left as it is: that is a reply.
+  // retry, or after a call to agy's own tool was turned away, with no text
+  // and no tool call since the last one. A bare empty ending (no thinking
+  // either) is left as it is: that is a reply. One after a call turned
+  // away is agy ending the turn on it (plugins#1464, #1805).
   emptyEnding(stopReason) {
     if (this.steering || this.saidSinceCall) return false
     if (stopReason != null && stopReason !== "end_turn") return false
-    return this.thoughtSinceCall || this.invalidOutput
+    return this.thoughtSinceCall || this.invalidOutput || this.deniedSinceCall
+  }
+
+  noteDenied() {
+    this.deniedSinceCall = this.deniedSeen = true
   }
 
   flushText() {
@@ -2680,6 +2746,7 @@ class Turn {
       if (wasActive && update.status === "failed" && typeof update.rawOutput === "string" &&
         update.rawOutput.startsWith("tool call denied by pre-tool hook: ")) {
         this.proc.deniedHooks++
+        this.noteDenied()
         logBridgeEvent(this.proc, this, "tool_denied", "pre_tool_hook", {}, {
           denied_hooks: this.proc.deniedHooks, denied_permissions: this.proc.deniedPermissions,
         })
@@ -3286,6 +3353,7 @@ class Proc {
         if (allow) return { outcome: { outcome: "selected", optionId: allow.optionId } }
       }
       this.deniedPermissions++
+      if (!this.seeding && this.turn && !this.turn.done) this.turn.noteDenied()
       const reject = (params?.options || []).find((option) => option?.kind === "reject_once")
         || (params?.options || []).find((option) => option?.kind === "reject_always")
       return reject
@@ -3311,7 +3379,7 @@ class Proc {
     if (params.update?.sessionUpdate === "config_option_update" && Array.isArray(params.update.configOptions)) {
       this.configOptions = params.update.configOptions
       this.currentSelectionKey = null
-      inAccount(this.home, () => noteOfferedModels(this.configOptions))
+      inAccount(this.home, () => noteOfferedModels(this.configOptions, undefined, { update: true }))
       this.turn?.logWatch?.onUpdate()
       return
     }
@@ -3634,14 +3702,16 @@ class Proc {
         if (!late.length && turn.emptyEnding(result?.stopReason)) {
           if (!turn.emptyAsked) {
             turn.emptyAsked = true
-            turn.thoughtSinceCall = turn.invalidOutput = false
+            const denied = turn.deniedSinceCall
+            turn.thoughtSinceCall = turn.invalidOutput = turn.deniedSinceCall = false
             turn.arm()
-            promptParts = [{ type: "text", text: EMPTY_REPLY_PROMPT }]
+            promptParts = [{ type: "text", text: denied ? TOOL_OFF_PROMPT : EMPTY_REPLY_PROMPT }]
             lateCalls = null
             continue
           }
           throw new AgentTurnError("agy bridge: the model ended its reply twice with no text and no tool call" +
             (turn.invalidOutputSeen ? " (agy: Model produced invalid output)" : "") +
+            (turn.deniedSeen ? " after a call to one of agy's own tools was turned away" : "") +
             "; send the request again, or try another model")
         }
         if (!late.length) {
@@ -3979,7 +4049,7 @@ class Proc {
       clientSeen: false,
     }
     turn.flushText()
-    turn.saidSinceCall = turn.thoughtSinceCall = turn.invalidOutput = turn.emptyAsked = false
+    turn.saidSinceCall = turn.thoughtSinceCall = turn.invalidOutput = turn.deniedSinceCall = turn.emptyAsked = false
     turn.calls.push(call)
     toolCalls.set(call.id, { proc: this, turn, call })
     socket.once("close", () => {
@@ -10848,8 +10918,8 @@ export const AntigravityBridgePlugin = async () => {
               })
             }
             const saidEffort = requestHeader(fetchInput, init, "x-magpie-effort")
-            const listed = await loadModelCatalog(agy)
-            const model = resolveAgyModel(listed, requestedModel, body, saidEffort)
+            let listed = await loadModelCatalog(agy)
+            let model = resolveAgyModel(listed, requestedModel, body, saidEffort)
             // a family alias stands in for a model only no account has, and an
             // unaliased model missing from this account's fresh catalog fails
             // fast before spawning agy when another signed-in account lists it (#1542)
@@ -10857,11 +10927,24 @@ export const AntigravityBridgePlugin = async () => {
             const aliasOf = resolveCatalogAlias(routing, requestedModel).id
             const aliased = aliasOf !== requestedModel && !requestedModel.startsWith(aliasOf + "-")
             const current = ms().cachedModelCatalog
-            const liveOffer = Boolean(ms().acpOfferedModels && !ms().offeredStale)
             const liveList = !current.isFallback && current.fetchedAt > 0 &&
               Date.now() - current.fetchedAt < MODEL_CATALOG_TTL_MS
-            const knownCatalog = liveOffer ? listed : liveList ? routing : null
-            const missingHere = aliased || (knownCatalog !== null && !catalogHasModel(knownCatalog, requestedModel))
+            const offerLacks = () => Boolean(ms().acpOfferedModels && !ms().offeredStale) && !catalogHasModel(listed, requestedModel)
+            const missing = () => aliased || offerLacks() ||
+              (!(ms().acpOfferedModels && !ms().offeredStale) && liveList && !catalogHasModel(listed.routing ?? listed, requestedModel))
+            let missingHere = missing()
+            // what agy acp offered may be short of what it offers now
+            // (plugins#1804): a model `agy models` lists for this account
+            // has its offer asked again before the request is turned away.
+            // An offer that couldn't be read is unknown, and the request
+            // goes on by the listing.
+            if (missingHere && !aliased && offerLacks() && catalogHasModel(routing, requestedModel) &&
+              anotherAccountLists(agy, requestedModel)) {
+              await recheckOffer(agy)
+              listed = catalogOf(ms().cachedModelCatalog)
+              model = resolveAgyModel(listed, requestedModel, body, saidEffort)
+              missingHere = missing()
+            }
             if (missingHere && anotherAccountLists(agy, requestedModel)) {
               return jsonError(400, `agy bridge: model ${requestedModel} is unavailable to this agy account; another signed-in agy account lists it`)
             }
@@ -11248,7 +11331,12 @@ export const AntigravityBridgePlugin = async () => {
         // asked what it offers. magpie keeps the list it had and the
         // user's picks with it; a cold host's short list dropped every
         // other pick (Archivemylife on X: the picks didn't stick).
-        if (ms().cachedModelCatalog.isFallback || (!ms().acpOfferedModels && (ms().modelCatalogRefreshPromise || ms().offeredProbePromise))) {
+        // So is an offer from before (saved by an earlier run, past its
+        // hour, or put in doubt by a session's update) while agy acp is
+        // asked again: a host restarted froze a short saved offer into
+        // magpie's list though the probe had the full one seconds later
+        // (plugins#1804).
+        if (ms().cachedModelCatalog.isFallback || ((!ms().acpOfferedModels || ms().offeredStale) && (ms().modelCatalogRefreshPromise || ms().offeredProbePromise))) {
           out[Symbol.for("magpie.fellBack")] = true
         }
         for (const model of catalog.models) {

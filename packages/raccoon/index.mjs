@@ -803,17 +803,21 @@ async function claimDesktopOnboardingGrant(token) {
 // the Credits window disappears. "type=income" asks the vendor for grants
 // only (daily/reward/topup), which is what the window is built from. A
 // vendor that refuses the filter keeps the old paged read.
+// A page that comes back full may have left grants out (offset is ignored,
+// so there is no next page to read), so it is marked full: what it lists is
+// then a floor, not every grant (plugins #1807).
 async function allBills(token) {
   try {
     const income = await apiGetJson(`/api/web/points/v1/bills?type=income&paging.limit=200&paging.offset=0`, token)
-    if (Array.isArray(income?.items)) return income
+    if (Array.isArray(income?.items)) return { ...income, full: income.items.length >= 200 }
   } catch {}
   let bills = null
   for (const limit of [1000, 5000]) {
     bills = await apiGetJson(`/api/web/points/v1/bills?paging.limit=${limit}&paging.offset=0`, token)
-    if (!Array.isArray(bills?.items) || bills.items.length < limit) break
+    if (!Array.isArray(bills?.items)) break
+    if (bills.items.length < limit) return bills
   }
-  return bills
+  return Array.isArray(bills?.items) ? { ...bills, full: true } : bills
 }
 
 // availablePoints is the account's balance. /points/v1/balance answers 403,
@@ -898,12 +902,26 @@ function saveTop(account, grants, top) {
 }
 
 // The daily pool: 300 credits granted per day, each slice lasting 7 days, so
-// the ceiling the vendor's own rule implies is 2,100. This is only the window's
-// limit; the remaining side always comes from the vendor's daily_points, never
-// from this arithmetic. A vendor that grants more per day still reads right,
-// because the bills' unexpired daily grants are summed too and the limit takes
-// whichever is larger.
+// the ceiling the vendor's own rule implies is 2,100. The pool's limit is the
+// unexpired daily grants the bills list (dailyPoolLimit); this ceiling is only
+// what it falls back to when the bills can't say. The remaining side always
+// comes from the vendor's daily_points, never from this arithmetic.
 const DAILY_POOL_CAP = 2100
+
+// dailyPoolLimit is what the daily pool holds when nothing of it is spent:
+// the face value of its unexpired daily grants. On a day whose grant isn't
+// claimed yet that is six grants (1,800), not seven, and a fixed 2,100 read
+// the unclaimed 300 as spent (plugins #1807: 634 / 2100 where the vendor's
+// bills say 334 / 1800). When the bills can't account for the pool - they
+// weren't read, the page came back full and may have left grants out, or
+// daily_points is over every unexpired grant they list (a grant past
+// expire_at not swept yet) - the grants are unknown, not 0, and the limit
+// falls back to the vendor's 2,100, never under what daily_points says is
+// left.
+function dailyPoolLimit(bills, dailyRemain, dailyUnexpired) {
+  const known = Array.isArray(bills?.items) && !bills.full && dailyUnexpired >= dailyRemain
+  return known ? dailyUnexpired : Math.max(DAILY_POOL_CAP, dailyRemain, dailyUnexpired)
+}
 
 async function queryUsage(token, account = "") {
   const [pool, entitlement, bills] = await Promise.all([
@@ -925,14 +943,12 @@ async function queryUsage(token, account = "") {
   // Sum only what the vendor actually reports as granted in bills.
   // If bills don't account for the current balance, report the balance with no window.
   let grantedFromBills = 0
-  let soonestExpMs = 0
-  let expiringPts = 0
-  // The daily pool's own slice: what will expire inside the vendor's 7-day
-  // window, and when. Kept apart from the aggregate so the card can show it
-  // on its own line (300/day, 7 days deep).
+  // The daily pool's unexpired grants are summed apart from the aggregate so
+  // the window's limit can cover a larger grant schedule (300/day, 7 days).
   let dailyUnexpired = 0
-  let dailySoonestMs = 0
-  let dailySoonestPts = 0
+  // Unexpired grants, for what each still holds (heldByGrants): daily ones
+  // apart, since the vendor reports the daily pool's balance on its own.
+  const live = []
   const expired = []
   const grantKeys = []
   const now = Date.now()
@@ -947,23 +963,9 @@ async function queryUsage(token, account = "") {
       continue
     }
     grantedFromBills += pts
-    if (String(item?.biz_type ?? "") === "daily_grant" && expMs > now) {
-      dailyUnexpired += pts
-      if (!dailySoonestMs || expMs < dailySoonestMs) {
-        dailySoonestMs = expMs
-        dailySoonestPts = pts
-      } else if (expMs === dailySoonestMs) {
-        dailySoonestPts += pts
-      }
-    }
-    if (expMs > now) {
-      if (!soonestExpMs || expMs < soonestExpMs) {
-        soonestExpMs = expMs
-        expiringPts = pts
-      } else if (expMs === soonestExpMs) {
-        expiringPts += pts
-      }
-    }
+    const daily = String(item?.biz_type ?? "") === "daily_grant" && expMs > now
+    if (daily) dailyUnexpired += pts
+    live.push({ pts, expMs: expMs > now ? expMs : Infinity, daily })
   }
   // A grant past its expire_at can still be in the balance: the vendor takes
   // what is left of it some time later, not at expire_at (plugins #936: a
@@ -989,8 +991,21 @@ async function queryUsage(token, account = "") {
     saveTop(account, grants, top)
     grantedFromBills = top
   }
-  const runsOutAt = soonestExpMs ? new Date(soonestExpMs).toISOString() : null
-  const runsOut = soonestExpMs ? Math.min(avail, expiringPts) : 0
+  // What runs out next is what the soonest grant still holding credits
+  // holds, not its face value (plugins #1776: a daily grant spent to 0 read
+  // "300 即将过期" and weighed in routing). With the daily pool's balance
+  // known, daily grants share daily_points and the rest share what is left
+  // of the balance; without it, every grant shares the balance.
+  const dailyKnown = typeof pool.daily === "number"
+  const held = dailyKnown
+    ? [
+        ...heldByGrants(live.filter((g) => g.daily), pool.daily),
+        ...heldByGrants(live.filter((g) => !g.daily), Math.max(0, avail - pool.daily)),
+      ]
+    : heldByGrants(live, avail)
+  const next = nextToRunOut(held)
+  const runsOutAt = next ? new Date(next.at).toISOString() : null
+  const runsOut = next ? next.left : 0
 
   // The daily pool comes first when the vendor reports it: 300 credits a day,
   // each slice good for 7 days, so what will lapse is the vendor's
@@ -1006,13 +1021,11 @@ async function queryUsage(token, account = "") {
   // Credits then keeps its routing weight.
   const dailyRemain = typeof pool.daily === "number" && pool.daily > 0 ? Math.floor(pool.daily) : null
   if (dailyRemain !== null) {
-    // The limit is the vendor's 300/day x 7 days, but never less than what it
-    // says is left or than the unexpired daily grants in bills already add up
-    // to - so a larger grant schedule reads as "0% used" instead of a negative
-    // one, and the percentage stays honest.
-    const limit = Math.max(DAILY_POOL_CAP, dailyRemain, dailyUnexpired)
+    // The limit is what the unexpired daily grants add up to, so what is used
+    // is those grants less what the vendor says is left (dailyPoolLimit).
+    const limit = dailyPoolLimit(bills, dailyRemain, dailyUnexpired)
     const usedPts = Math.max(0, limit - dailyRemain)
-    const dailySoonestAt = dailySoonestMs ? new Date(dailySoonestMs).toISOString() : null
+    const dailyNext = nextToRunOut(heldByGrants(live.filter((g) => g.daily), dailyRemain))
     windows.push({
       name: "Daily pool",
       used: limit > 0 ? (100 * usedPts) / limit : 0,
@@ -1020,7 +1033,7 @@ async function queryUsage(token, account = "") {
       amount: usedPts,
       limit,
       unit: "credits",
-      ...(dailySoonestAt ? { runsOutAt: dailySoonestAt, runsOut: Math.min(dailyRemain, dailySoonestPts || dailyRemain) } : {}),
+      ...(dailyNext ? { runsOutAt: new Date(dailyNext.at).toISOString(), runsOut: dailyNext.left } : {}),
     })
   }
 
@@ -1055,6 +1068,46 @@ async function queryUsage(token, account = "") {
   }
 }
 
+// heldByGrants says what each grant still holds of a balance. The bills give
+// only a grant's face value (points), never what is left of it, and a busy
+// account's spend bills can't all be read to settle them: a page holds at
+// most 100 rows and paging.offset is ignored (see allBills). So spending is taken to draw on the grant that expires first (the
+// vendor doesn't document its order; this is the order that wastes the
+// least): the balance then sits in the grants that expire last. It is handed
+// out from the grant that expires last backwards (one that never expires
+// first), each holding at most its face value; what the grants can't hold
+// (a remainder of a grant past expire_at not swept yet, or credits that came
+// back outside income bills) is left out.
+function heldByGrants(grants, balance) {
+  let left = Math.max(0, Math.floor(Number(balance) || 0))
+  return [...grants]
+    .sort((a, b) => b.expMs - a.expMs)
+    .map((g) => {
+      const held = Math.min(g.pts, left)
+      left -= held
+      return { expMs: g.expMs, held }
+    })
+}
+
+// nextToRunOut is when the soonest grant that still holds credits expires,
+// and how much the grants expiring then hold, or null when none that
+// expires holds any. A grant spent to 0 is passed over: nothing of it is
+// lost, and RunsOutAt is when the soonest of what is left is lost.
+function nextToRunOut(held) {
+  let at = 0
+  let left = 0
+  for (const g of held) {
+    if (g.held <= 0 || !Number.isFinite(g.expMs)) continue
+    if (!at || g.expMs < at) {
+      at = g.expMs
+      left = g.held
+    } else if (g.expMs === at) {
+      left += g.held
+    }
+  }
+  return at ? { at, left } : null
+}
+
 function usageAccount(a) {
   return String(a?.accountId || a?.uid || a?.phone || a?.name || "")
 }
@@ -1074,6 +1127,32 @@ function isCheckinGrantBill(item, today) {
 
 const desktopOnboardingSettled = new Set()
 
+// CHECKIN_RECHECK_MS is when a check-in that found no daily grant today is
+// asked again (its until): the grant can come later in the day, and a
+// plugin's inactive is otherwise settled for the Beijing day from noon on.
+const CHECKIN_RECHECK_MS = 30 * 60_000
+
+// grantBillsToday are the income bills granted today (isCheckinGrantBill),
+// read as the usage read reads them (allBills: the income filter first, so
+// a busy account's spends don't push the day's grant out of view, as the
+// newest 20 bills of every kind did). A read that fails throws.
+async function grantBillsToday(token, today) {
+  const bills = await allBills(token)
+  if (!Array.isArray(bills?.items)) throw new Error("积分账单没有 items")
+  return bills.items.filter((x) => isCheckinGrantBill(x, today))
+}
+
+// performCheckIn calls setting_info, which the vendor's clients call on
+// opening and which can hand out the day's credits, and claims the desktop
+// onboarding grant once. setting_info answering is no proof of a grant
+// (plugins #1809: accounts with no daily_grant today read "今日已签到"), so
+// what it comes to is read from the income bills:
+//   - a grant bill not there before the call: claimed, with its points;
+//   - a daily_grant created today (Beijing day) already there: done;
+//   - none today: inactive, said so, and asked again in 30 minutes (until);
+//   - bills that can't be read after the call: failed, tried again later.
+// A before-read that fails leaves only claimed from done untold: a grant
+// today then reads done, never claimed.
 async function performCheckIn(a, save) {
   const token = a.access
   const today = beijingTodayKey()
@@ -1082,9 +1161,7 @@ async function performCheckIn(a, save) {
   // check-in on the same day reports "done" rather than "claimed" again.
   let beforeKeys = null
   try {
-    const before = await apiGetJson("/api/web/points/v1/bills?paging.limit=20&paging.offset=0", token)
-    const items = Array.isArray(before?.items) ? before.items : []
-    beforeKeys = new Set(items.filter((x) => isCheckinGrantBill(x, today)).map(billKey))
+    beforeKeys = new Set((await grantBillsToday(token, today)).map(billKey))
   } catch {}
 
   await apiGetJson("/api/web/office/v3/setting_info", token, {
@@ -1107,10 +1184,12 @@ async function performCheckIn(a, save) {
     }
   }
 
-  // If the before-snapshot of bills could not be read, avoid false positives
-  // from historical bills or repeating popup grants, while still reporting an
-  // onboarding grant that this call just claimed.
-  if (!beforeKeys) {
+  let after
+  try {
+    after = await grantBillsToday(token, today)
+  } catch (e) {
+    if (e?.status === 401) throw e
+    // the onboarding grant answered for itself; the day's grant is unknown
     if (onboardingPts > 0) {
       return {
         outcome: "claimed",
@@ -1119,25 +1198,24 @@ async function performCheckIn(a, save) {
       }
     }
     return {
-      outcome: "done",
-      message: "今日已签到",
+      outcome: "failed",
+      message: `读不到积分账单，无法确认今日是否已签到：${e?.message ?? String(e)}`,
     }
   }
 
-  const bills = await apiGetJson("/api/web/points/v1/bills?paging.limit=20&paging.offset=0", token)
   let newlyGranted = 0
   let hasNewRewardBill = false
   const names = []
-  const items = Array.isArray(bills?.items) ? bills.items : []
-  items.forEach((item) => {
-    if (!isCheckinGrantBill(item, today)) return
-    if (beforeKeys.has(billKey(item))) return
-    const pts = Math.floor(Number(item?.points) || 0)
-    newlyGranted += pts
-    if (String(item?.biz_type ?? "") === "reward_grant") hasNewRewardBill = true
-    const ev = String(item?.event_name || "积分发放")
-    if (!names.includes(ev)) names.push(ev)
-  })
+  if (beforeKeys) {
+    after.forEach((item) => {
+      if (beforeKeys.has(billKey(item))) return
+      const pts = Math.floor(Number(item?.points) || 0)
+      newlyGranted += pts
+      if (String(item?.biz_type ?? "") === "reward_grant") hasNewRewardBill = true
+      const ev = String(item?.event_name || "积分发放")
+      if (!names.includes(ev)) names.push(ev)
+    })
+  }
 
   // Sum daily check-in bills and the one-time onboarding grant when both land
   // in one call, unless the onboarding grant is already present as a new
@@ -1155,9 +1233,16 @@ async function performCheckIn(a, save) {
       message: `${names.join(" + ") || "今日积分"} +${totalCredit}`,
     }
   }
+  if (after.some((item) => String(item?.biz_type ?? "") === "daily_grant")) {
+    return {
+      outcome: "done",
+      message: "今日已签到",
+    }
+  }
   return {
-    outcome: "done",
-    message: "今日已签到",
+    outcome: "inactive",
+    message: "今日每日积分未入账：收入账单里还没有今天的每日发放（daily_grant）",
+    until: new Date(Date.now() + CHECKIN_RECHECK_MS).toISOString(),
   }
 }
 

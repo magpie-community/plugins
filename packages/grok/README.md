@@ -71,7 +71,11 @@ it, then reads it again:
   CLI already renewed is taken as it is.
 - Grok can turn a token away before its `expires_at`. A request, model
   list or usage read that gets 401 has the CLI renew the token and asks
-  once more with the new one.
+  once more with the new one. `grok models` renews a token only in its
+  last 5 minutes (`GROK_AUTH_EARLY_INVALIDATION_SECS`, 300), so that run
+  is given a minute more than the token has left, which makes the CLI
+  renew it now. A token Grok turns away within a minute or so of being
+  made isn't renewed that way.
 - When the CLI's run leaves the token as it was, the 401 or error says
   Grok Build couldn't renew the sign-in, with what the CLI said. For Grok
   Build's own home ("Use Grok Build's current sign-in") opening Grok Build
@@ -106,6 +110,39 @@ it, then reads it again:
   writing: it is read again for about half a second, then the last sign-in
   read whole there stands, as the CLI itself keeps its previous one. It is
   never taken as signed out. The plugin takes no `auth.json.lock`.
+
+### Grok Build's unified build
+
+Grok Build can update itself to its unified build (`grok 2.0.5
+[unified]`, `agent-host-<version>-<os>-<arch>` in `~/.grok/downloads`).
+That build keeps its own sign-in: its `grok models` exits 0 and leaves
+`auth.json` as it was, so it renews nothing magpie reads, and its
+`grok login` makes no sign-in there.
+
+When the `grok` the plugin finds is the unified build, it renews and signs
+in with the newest native `grok-1.x` build left in `~/.grok/downloads`
+(made for this system, runnable) instead. It knows the unified build by
+the name `grok` links to (`~/.grok/bin/grok → agent-host →
+../downloads/agent-host-…`, or a `GROK_BIN_DIR` link to it), by a
+`grok.exe` that is a copy of it on Windows, or by Grok Build's
+`channel-switch.json` saying it switched that `bin` to `agent-host`. A
+`grok` that links to or copies a native build is run as before, whatever
+that record says.
+
+With no native build left, the failure says so, and how to put the
+previous build back and keep it:
+
+```sh
+curl -fsSL https://x.ai/cli/install.sh | bash -s 1.0.92
+```
+
+```powershell
+& ([scriptblock]::Create((irm https://x.ai/cli/install.ps1))) -Version 1.0.92
+```
+
+then `auto_update = false` in `~/.grok/config.toml` (Grok Build's home,
+`GROK_HOME` if set). The version is the one `channel-switch.json` names
+as the build before the switch.
 
 ## Requests
 

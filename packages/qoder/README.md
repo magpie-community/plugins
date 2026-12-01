@@ -501,7 +501,12 @@ token. The public cloud's sign-in is the desktop app's device flow, with
 A personal account's quota there has `total` and `used` null, only
 `remaining`, so the card shows what is left as its balance, with each pool
 (daily, monthly, long-term) from `/api/v1/adapter/user/wallets`, as
-QwenWork's own client reads them; no share used is made up. An account
+QwenWork's own client reads them; no share used is made up. Its balance
+window says when the next batch of credits ends and how much of it is
+left (`runsOutAt`, `runsOut`), from each live wallet's `valid_to` in
+`active_wallets`, so magpie's expiring and pace-drain routing can spend it
+first. A wallet with nothing left or past its date is skipped; one whose
+date is missing or unreadable leaves the next batch unknown. An account
 with a total keeps its used / total window, and a biz account (or the
 enterprise flagship) never asks for the wallets.
 There is no PAT and no daily check-in on it: the `pat: false` and

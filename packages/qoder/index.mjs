@@ -3414,8 +3414,9 @@ XcW+ML9FoCI6AOvOzwIDAQAB
 // out/main/main.js: fetchQuotaUsage, fetchUserWallets,
 // mergeWalletsIntoCreditBreakdown). A personal account's quota has total
 // and used null, so only what is left is known: that is the balance, with
-// each pool, and no share used is made up. An account with a total keeps
-// its window of used / total.
+// each pool, and a balance window with no share used made up, on which the
+// wallets' batch that ends first says when and how much (nextLapse). An
+// account with a total keeps its window of used / total.
 const num = (v) => {
   const n = Number(v)
   if (!Number.isFinite(n)) return "0"
@@ -3435,6 +3436,31 @@ const walletPools = (w) => {
     if (b !== undefined && b > 0) out.push(`${name} ${num(b)}`)
   }
   return out
+}
+// nextLapse is the batch of credits the wallets lose first (plugins#1784):
+// active_wallets.wallets holds each grant still live, with its balance and
+// valid_to, and no pool named, so batches are told apart by when they end
+// alone (a day's, a month's, a long-term grant's). A wallet with nothing
+// left, or whose valid_to has passed, is skipped. One with a valid_to
+// missing or unreadable may end before any other, so the next batch isn't
+// known and nothing is said (null). Several ending at once are one batch.
+const nextLapse = (w, now) => {
+  const d = unwrap(w)
+  const list = (d.active_wallets ?? d.activeWallets)?.wallets
+  if (!Array.isArray(list)) return null
+  let at = 0
+  let left = 0
+  for (const x of list) {
+    const b = finite(x?.balance)
+    if (b === undefined || b <= 0) continue
+    const to = x.valid_to ?? x.validTo
+    const t = typeof to === "string" && to.trim() ? Date.parse(to) : NaN
+    if (!Number.isFinite(t)) return null
+    if (t <= now) continue
+    if (!at || t < at) [at, left] = [t, b]
+    else if (t === at) left += b
+  }
+  return at ? { at, left } : null
 }
 const parseAccountContext = (ctx, wallets) => {
   const data = unwrap(ctx)
@@ -3457,6 +3483,16 @@ const parseAccountContext = (ctx, wallets) => {
       // there is no total to show a share of
       const exceeded = q.exceeded === true || q.is_quota_exceeded === true || q.isQuotaExceeded === true || remaining <= 0
       if (!out.windows && exceeded) out.windows = [{ name: "Credits", used: 100, display: "no credits left" }]
+      // what is left with no total is a wallet's balance, with no share
+      // made up (magpie's balance window), and the batch that ends first
+      // on it: when, and how much of what is left goes then (plugins#1784)
+      if (!out.windows) {
+        const next = wallets ? nextLapse(wallets, Date.now()) : null
+        out.windows = [{
+          name: "Credits", balance: remaining, unit: "credits", display: `${num(remaining)} credits`,
+          ...(next ? { runsOutAt: new Date(next.at).toISOString(), runsOut: Math.min(remaining, next.left) } : {}),
+        }]
+      }
     }
   }
   if (!out.windows && out.balance === undefined) out.error = "QwenWork: the account reports no credits"
