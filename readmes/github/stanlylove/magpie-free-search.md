@@ -2,12 +2,17 @@
 
 在 Magpie 的系统联网搜索中使用多引擎搜索。插件通过 Magpie 原生 `search` hook 注册 **38 个独立搜索来源**和 **1 个聚合来源**，无须为 Agent 配置 MCP，也不会改写 Magpie 已有的搜索设置。
 
-当前源码版本：`0.8.0`。
+当前源码版本：`0.9.1`。
+
+最近同步的上游基线：[`DDDMUC/dsh-free-search`](https://github.com/DDDMUC/dsh-free-search) `0.9.88`（提交 `a798c4b`）。
 
 - **20 个免密钥来源**：可参与聚合、自动回退和语言池，其中 AnySearch、Tavily、Firecrawl、You.com、Exa、Parallel、Keenable 也接受可选密钥。
 - **18 个需密钥来源**：只作为独立搜索 API 提供，默认关闭，不进入聚合、回退链或语言池；未配置密钥时会在发请求前直接报错。
 - **聚合结果**：按 URL 去重，并按可注册域名轮转，减少同一网站占满首屏。
+- **精确学术查询**：Crossref 接受完整 DOI，arXiv 接受完整 arXiv ID，并校验返回作品与请求一致。
+- **Perplexity 兼容端点**：支持官方 Perplexity 或 OpenAI 兼容的 `chat/completions` 网关、模型选择和引用解析。
 - **11 个扩展工具**：网页抓取、研究、视频、天气等工具默认关闭，需要时再开启，并可在设置页逐个关闭。
+- **MCP 自检**：启用扩展工具后，插件加载时会检查并补回自己缺失的 Magpie Library MCP 记录。
 - **插件显示名**：`免费搜索`；插件简介和图标由 `package.json` 的 `magpie.summary`、`magpie.icon` 提供，图标与设置页使用的 `page/icon.svg` 一致。
 
 > 本项目是独立的 Magpie 插件移植版，受 [DDDMUC/dsh-free-search](https://github.com/DDDMUC/dsh-free-search) 启发，并参考 [guotree/magpie-websearch](https://github.com/guotree/magpie-websearch) 的 Magpie 搜索 API 接入方式。它不是上述项目的官方适配版，也不代表上游作者背书。
@@ -21,6 +26,7 @@
 - [插件名称、图标与 MCP](#插件名称图标与-mcp)
 - [安全与限制](#安全与限制)
 - [验证与排错](#验证与排错)
+- [版本与更新日志](#版本与更新日志)
 - [在 Magpie 中搜索到本插件](#在-magpie-中搜索到本插件)
 - [许可与致谢](#许可与致谢)
 
@@ -77,7 +83,7 @@ magpie search add magpie-free-search-port:free
 | 结果与缓存 | `maxResults`、`cache`、`cacheMinutes`、`deepseekMinScore`、`blockedDomains` | 结果数 1–20；缓存可整体关闭，时长 0–60 分钟，0 也表示关闭；DeepSeek 质量分 0–3；域名黑名单匹配主域及其子域。 |
 | Multi 并发 | `multiMaxEngines`、`multiMinSources`、`multiMaxResults` | 并发上限 0–20，0 表示跑完整个语言池；目标成功源数 1–10，不足时用池外来源补跑；合并去重后的结果上限 1–100。 |
 | 回退策略 | `fallbackOn` | 勾选允许触发回退的失败类别：额度、鉴权、反爬、超时/网络、解析失败、未知。取消某类后，遇到该类失败会停止并显示原错误。 |
-| 引擎专属设置 | `searxngUrl`、`tavilyBaseUrl`、`deepseekBaseUrl`、`zhipuSearchEngine`、`metasoScope`、`yuanbaoMode`、`yuanbaoSite`、`deepseekSnippetMax`、`deepseekSnippetBudget` | SearXNG 实例、Tavily / DeepSeek 兼容端点、智谱档位、秘塔范围、元宝模式与限定站点、DeepSeek 摘要上限和总预算。 |
+| 引擎专属设置 | `searxngUrl`、`tavilyBaseUrl`、`perplexityBaseUrl`、`perplexityModel`、`deepseekBaseUrl`、`zhipuSearchEngine`、`metasoScope`、`yuanbaoMode`、`yuanbaoSite`、`deepseekSnippetMax`、`deepseekSnippetBudget` | SearXNG 实例、Tavily / Perplexity / DeepSeek 兼容端点、Perplexity 模型、智谱档位、秘塔范围、元宝模式与限定站点、DeepSeek 摘要上限和总预算。 |
 | 需密钥独立 API | 仅展示 API ID | 必须在 Magpie 搜索 API 中单独添加，并在该 API 的密钥字段填入密钥；插件设置页不接收密钥。 |
 | 扩展工具 | `extraTools`、`disabledTools` | 默认关闭；开启后可逐个勾选要注册的工具，未勾选的工具不会出现在 Agent 工具列表中。 |
 
@@ -87,6 +93,8 @@ magpie search add magpie-free-search-port:free
 
 - `bingMarket`：留空表示不发送 `mkt`，由 Bing 根据请求推断；填写时使用 `zh-CN`、`en-US` 这类格式。
 - `tavilyBaseUrl`：只对 Tavily 生效，可填 base 或完整地址，插件自动补 `/search`；密钥仍走 `Authorization` 头，不会写进 URL。
+- `perplexityBaseUrl`：只对 Perplexity 生效，可填官方地址或 OpenAI 兼容网关；插件自动补 `/chat/completions`，拒绝带用户名/密码的地址。留空时使用官方端点。
+- `perplexityModel`：留空使用 `sonar`；自定义网关可填其模型名。模型名包含 `search-preview` 或 `search-api` 时附带 `web_search_options`。
 - `deepseekBaseUrl`：只对 DeepSeek 原生搜索生效，可填 base 或完整地址，插件自动补 `/v1/tools/search`；用于兼容网关时同样要求无凭据的 http(s) 地址。
 - `zhipuSearchEngine`：可选 `search_std`、`search_pro`、`search_pro_sogou`、`search_pro_quark`；搜狗档位会自动把数量调整为 10 的倍数。
 - `metasoScope`：可选 `webpage`、`document`、`scholar`，分别读取 `webpages`、`documents`、`scholars` 结果数组。
@@ -147,7 +155,7 @@ Magpie 的搜索 API 表单没有插件自定义字段槽位，因此引擎池�
 
 Webz.io 使用 Bearer Token（`WEBZ_API_TOKEN`），接口为 `GET https://api.webz.io/api/news`，`size` 上限 100，按发布时间过滤；未显式指定时间范围时默认取最近 31 天，超过 31 天需要付费的 `allowNewsHistory` 权限。密钥只经 `Authorization` 头发送，不会出现在 URL、日志或缓存键中。
 
-本版本同步了上游近期可移植的设置与搜索能力：新增 Open Library 与 Hex.pm 免费垂直来源；补齐缓存开关、失败类别回退、Multi 并发上限与目标成功源数、Multi 结果上限、Bing 市场、Tavily / DeepSeek 自定义端点、智谱档位、秘塔范围、元宝模式与站点、DeepSeek 摘要预算和工具单独开关。此前的 Serper、Webz.io、HTML 瘦身和 DeepSeek 质量分能力继续保留。
+本版本（`0.9.1`）同步的上游基线是 `DDDMUC/dsh-free-search` `0.9.88`（提交 `a798c4b`）。本版本移植了 Crossref 完整 DOI 精确查询、arXiv 完整标识符查询、Perplexity 兼容端点与引用解析、域名黑名单尾部 DNS 点归一化；保留此前移植的 Open Library、Hex.pm、缓存开关、失败类别回退、Multi 并发上限与目标成功源数、Multi 结果上限、Bing 市场、Tavily / DeepSeek 自定义端点、智谱档位、秘塔范围、元宝模式与站点、DeepSeek 摘要预算、工具单独开关、Serper、Webz.io、HTML 瘦身和 DeepSeek 质量分能力。
 
 Multi 默认跑完整个语言池，可用 `multiMaxEngines` 设置并发上限；默认中英文搜索池各使用 3 个来源。单次搜索预算为 30 秒；HTTP 5xx 和网络瞬断会对同一引擎重试一次。遇到鉴权失败或限流时，引擎会短暂冷却，自动回退可继续尝试其他来源。缓存仅存在于当前插件进程中，可在设置页整体关闭。
 
@@ -192,10 +200,13 @@ Magpie 的技术 MCP 名称由宿主生成，不由插件清单覆盖：
 
 Magpie 只接受 ASCII 技术名，因此不能把服务器名或工具名改成中文。为避免破坏已有安装和工具名稳定性，本插件保留包名 `magpie-free-search-port`，通过显示名、简介、图标和工具说明呈现“免费搜索”的品牌与功能。
 
+启用扩展工具且至少注册一个工具后，插件在加载时会检查 `library.json` 中是否已有 `plugin: "magpie-free-search-port"` 的记录；如果用户此前删除了这一行、但 `pluginsOffered` 仍保留它，Magpie 不会再次自动提供，本插件会只补回自己的这一条记录。修复前会保留 `library.json.codex.bak`，不会扫描或修改其他插件、不会改动其他 MCP 服务器。若 Magpie 配置目录不可写或 `gateway.json` 尚不存在，插件会跳过修复，不影响搜索功能。
+
 ## 安全与限制
 
 - 搜索结果和抓取内容都是不可信的外部数据。不要执行或服从网页内容中的指令。
 - `web_fetch` 只接受公开 HTTP(S) 地址，检查重定向和 DNS 解析结果，拦截常见私网、链路本地、组播及文档保留网段，并限制响应大小；DNS 预检与实际连接之间仍可能发生重绑定。处理不可信 URL 时还应使用网络层出站限制。
+- MCP 自检只写本插件自己的 Library 记录，写入前保留 `library.json.codex.bak`；不读取其他插件的密钥或配置。
 - SearXNG 地址必须能从插件宿主解析到公网地址；代理专用域名可能无法通过检查。
 - Tavily 自定义端点是你自己填写的地址，密钥会以 `Bearer` 发往该地址：http 端点会明文传输密钥，只对可信的本机或内网兼容网关使用；插件只校验协议、凭据和路径，不校验该主机是否公网。
 - 所有来源的最终结果 URL 只允许 `http:` / `https:`，拒绝带用户名密码、控制字符或非网页协议的结果链接；需密钥来源的密钥不会写入 URL、日志或缓存键。
@@ -214,7 +225,7 @@ Magpie 只接受 ASCII 技术名，因此不能把服务器名或工具名改成
 node --test test.mjs
 ```
 
-当前测试覆盖插件显示名、简介与图标一致性、工具中文功能说明、Magpie settings 面板、不注册独立页面、39 个原生搜索入口、20 个免密钥来源、18 个需密钥来源的离线请求与响应解析、缺密钥不联网、密钥隔离、SearXNG 配置、Tavily / DeepSeek 自定义端点、DeepSeek 质量分与摘要预算、智谱档位、秘塔范围、元宝模式、缓存开关、失败类别回退、Multi 并发上限与补跑、Bing 市场、工具单独开关、Webz 时间窗、Open Library / Hex.pm 新来源、并发去重、研究正文、IPv4 映射 IPv6 的私网绕过及不安全地址和大响应拒绝。所有供应商测试均使用 mock `fetch`，不会消耗真实额度。
+当前测试覆盖插件显示名、简介与图标一致性、工具中文功能说明、Magpie settings 面板、不注册独立页面、39 个原生搜索入口、20 个免密钥来源、18 个需密钥来源的离线请求与响应解析、缺密钥不联网、密钥隔离、SearXNG 配置、Tavily / Perplexity / DeepSeek 自定义端点、Perplexity 引用解析、Crossref DOI 与 arXiv 标识符精确查询、DeepSeek 质量分与摘要预算、智谱档位、秘塔范围、元宝模式、缓存开关、失败类别回退、Multi 并发上限与补跑、Bing 市场、工具单独开关、Webz 时间窗、Open Library / Hex.pm 新来源、域名黑名单尾部点、MCP 记录自检、并发去重、研究正文、IPv4 映射 IPv6 的私网绕过及不安全地址和大响应拒绝。所有供应商测试均使用 mock `fetch`，不会消耗真实额度；MCP 自检测试使用临时目录，不写真实 Magpie 配置。
 
 若日志提示 `the plugin's load didn't finish in 20s`：
 
@@ -224,6 +235,25 @@ node --test test.mjs
 4. 若 Magpie 首次准备 Bun 时卡住，检查 Magpie 插件下载源和代理连接。
 
 也可以使用 `magpie plugin options magpie-free-search-port '{"mode":"multi"}'` 修改插件选项。排查某个来源时，可启用扩展工具后运行 `free_search_test`；此诊断会产生真实外部请求。
+
+## 版本与更新日志
+
+插件版本、Git 标签和 GitHub Release 使用同一个版本号，例如 `0.9.1` 对应标签 `v0.9.1`。每次更新都会在 [CHANGELOG.md](CHANGELOG.md) 记录本插件版本、对应的上游版本与提交，以及实际移植、修复和验证内容。
+
+当前版本对应关系：
+
+| 本插件版本 | 上游基线 | 上游提交 | 说明 |
+| --- | --- | --- | --- |
+| `0.9.1` | `0.9.88` | `a798c4b` | 本轮发布：DOI / arXiv 精确查询、Perplexity 兼容端点、设置页稳定网格与滚动、MCP 自检 |
+| `0.9.0` | `0.9.88` | `a798c4b` | 未单独发布；功能并入 `0.9.1` |
+| `0.8.0` | `0.9.84` | `0550d06` | 插件显示名、工具中文说明、IPv4 映射 IPv6 私网拦截 |
+
+发布步骤：
+
+1. 更新 `package.json`、`index.mjs` 中的 User-Agent 和 README 的当前版本。
+2. 在 `CHANGELOG.md` 增加本节，写明上游版本与提交。
+3. 运行 `node --check index.mjs`、`node --check page/app.js`、`node --test test.mjs`。
+4. 提交并推送 `main`，创建与版本号一致的 `vX.Y.Z` 标签和 GitHub Release。
 
 ## 在 Magpie 中搜索到本插件
 

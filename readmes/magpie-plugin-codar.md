@@ -195,8 +195,9 @@ the plugin's ordinary fetch — the old fingerprint, see [Notes](#notes).
 
 Nothing runs at install time: there is no postinstall script. That is deliberate
 — Bun blocks postinstall scripts of packages it does not trust (measured on Bun
-1.4.4), so a package that placed its build in an install script would silently
-have no proxy on the runtime magpie actually uses.
+1.4.4; magpie had moved to 1.4.5 by 2026-12-01, and the suite passes there too),
+so a package that placed its build in an install script would silently have no
+proxy on the runtime magpie actually uses.
 
 Where the builds come from:
 

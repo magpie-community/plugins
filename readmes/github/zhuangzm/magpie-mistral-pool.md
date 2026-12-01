@@ -16,7 +16,7 @@
 | `acp` | 官方 `vibe-acp` 子进程（ACP + 本机 MCP 回桥） | 官方产品路径，计 **$300 Monthly Vibe 额度** |
 | `direct` | 插件自己，走 OpenAI Chat Completions | 2026-12-01 起，非 Mistral 产品的调用计 **$30 Platform API 额度** |
 
-三者暴露同一份 Vibe surface 模型表，并在用量卡里同时展示计划的两本账。`auto` 下每条响应带 `x-magpie-engine: acp`\|`direct`，一眼能看出这轮到底是谁付的钱。
+三者暴露同一份 Vibe surface 模型表，并在用量卡里同时展示计划的两本账。插件确实会在自己返回的响应上标注 `x-magpie-engine: acp`\|`direct`，**但经 Magpie 网关调用时这个头会被网关重建丢弃**——客户端只看得到 `x-magpie-model` 与 `x-magpie-provider`。想确认某轮是谁付的钱，看 `app.log`：**该判据仅对使用 `auto` 引擎的 `/chat/completions` 对话请求有效**——出现 `engine auto: ... using Platform API credits` 就是回落到 **$30 Platform API 额度**，没有这行就是 `vibe-acp` 的 **$300 Vibe 池**（模型列表 / 探测等非对话请求不计费、也不参与该判断；显式配了 `engine: "direct"`/`"acp"` 也不会打 `engine auto:` 日志）。该判据依赖 `app.log` 保留 `debug` 级；面板里打开「输出 ACP 调试日志」（`acp_debug`）后，走 ACP 成功还会多打一条 `engine auto: served by vibe-acp`。再配合用量卡两本账的增量即可交叉确认。
 
 Provider id：`mistral-vibe`，与 Magpie 内置的 `mistral` API key provider 相互独立。
 
@@ -98,19 +98,30 @@ vibe-acp --version
 | `proxyUrl` | 空（自动探测） | 出站代理：URL / `system` / `none`，同时下发给 ACP 子进程 |
 | `noProxy` | 空（读 `NO_PROXY`） | 直连例外，逗号分隔，支持 `*`、`.domain`、CIDR；显式填写时覆盖宿主 `NO_PROXY`/`no_proxy`，并同步下发 ACP 子进程 |
 | `vibeAcpPath` | 走 `PATH`（`PATHEXT` 优先，Windows 再回落 `where.exe`） | 显式指定 `vibe-acp` |
-| `vibeAcpArgs` | `[]` | 仅供测试用包装器，需与 `vibeAcpPath` 一起用 |
+| `vibeAcpArgs` | `[]` | 仅供测试用包装器，需与 `vibeAcpPath` 一起用；`.cmd`/`.bat` 包装器下，含空格或 `; , =` 等元字符、以及空参数的实参会整段加引号 |
 | `maxSessions` | 8 | 单个桥里并发的 ACP 会话上限（4 个窗口并发 + 压缩会占第 5 槽，故默认给到 8） |
 | `maxBridges` | 4 | 按 key 区分的桥实例上限，LRU 回收空闲桥 |
 | `bridgeTtlMs` | 1800000 | 空闲桥整体回收阈值：无活跃请求/会话且闲置超过该时长即销毁（0 或 false 关闭） |
 | `relayAfterMs` | 45000 | 多久后转为 relay 提示 |
 | `sessionTtlMs` | 600000 | 会话空闲多久回收 |
+| `parkedTtlMs` | 1800000 | 等待客户端工具结果的最长时间；超过后回收子进程 |
+| `parkedEvictAfterMs` | 300000 | 槽位全满且没有空闲会话时，可淘汰等待超过该时长的最老工具会话 |
+| `sweepIntervalMs` | 60000 | 会话回收扫描间隔 |
 | `sessionsDir` | 按 key 哈希派生 | ACP 会话存储基目录，实际存储根为 `<基目录>/<keyId>/sessions`（默认 `~/.magpie-mistral-pool/<keyId>/sessions`）；它决定系统提示词里的插件路径，运行期间保持稳定 |
 | `sessionRetentionDays` | 30 | 会话存储按 mtime 清理超过 N 天的历史条目（0 关闭） |
 | `maxSavedSessions` | 200 | 会话存储最多保留最新 N 条记录（0 关闭） |
 | `maxReplayBytes` | 4194304 | 冷重建时允许回放的历史字节预算；超过就返回 413 让客户端压缩后重试，绝不静默截断 |
+| `maxImages` | 20 | 单次请求允许携带的内联图片张数；超限直接 413，让 Magpie 网关剥图后重试 |
+| `maxImageBytes` | 8388608 | 单次请求全部内联图片的 base64 累计字节上限（8 MiB）；超限同样 413，绝不静默丢图 |
+| `maxTotalBytes` | 12582912 (+65536) | 文本重放与图片合计的硬上限，默认 `maxReplayBytes + maxImageBytes + 64 KiB`；无图片时跳过该项，避免纯文本卡在边界 |
 | `firstOutputMs` | 720000 | 首字节预算 |
 | `idleMs` | 300000 | 流式 chunk 之间的空闲预算 |
 | `includeApiSurface` | `false` | 是否放出 `codestral` / `ministral` / `pixtral`；也可在 Magpie 面板的 `Show API-surface models` 开关实时切换 |
+
+等待工具结果的计时从工具调用交给客户端时开始，独立于 `sessionTtlMs`。
+优先淘汰空闲会话；没有空闲会话时，才回收超过宽限期的工具会话。
+工具可能运行超过 5 分钟时，可调大 `parkedEvictAfterMs`；超过 30 分钟时，也需调大 `parkedTtlMs`。
+晚到的工具结果会随历史重放到新子进程，无法保留原子进程的温热状态。
 
 环境变量：`VIBE_ACP_CMD` 覆盖 `vibe-acp` 命令；`HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` / `NO_PROXY` 参与下面的代理自动探测。
 
@@ -120,7 +131,7 @@ vibe-acp --version
 
 | 选项 | 默认 | 作用 |
 | --- | --- | --- |
-| `debug` | `false` | 打印 `vibe-acp` stderr 与重放/取消原因（`acp` 模式下也可用面板的 `ACP debug` 开关） |
+| `debug` | `false` | 打印 `vibe-acp` stderr、重放/取消原因与 `auto` 每轮的路由结果（等价于面板「输出 ACP 调试日志」`acp_debug` 开关） |
 | `disableAcpFallback` | `false` | `auto` 专用：永不回落直连，ACP 不可用（未装 CLI / 402 / 额度冷却）或请求体超过 32 MiB 不可回放时直接报错，绝不消耗 `$30` API 额度（面板同名开关实时生效） |
 | `acpFallbackCooldownMs` | 300000 | `auto` 下 ACP 报 402 后的基础冷却；后台计费核对会把冷却延长到 `min(reset_at, 6 h)` |
 | `defaultModel` | `mistral-medium-latest` | 请求没带 `model` 时的兜底模型（`acp` 引擎） |
@@ -246,17 +257,26 @@ REPLAY_OVERFLOW 拒收，与重放路径口径一致，不再静默截断。
 可用 `maxReplayBytes` 调整；`disable_acp_fallback` 覆盖 402、缺 CLI 与超 32 MiB 不可回放三种情况；
 `maxSessions` 默认从 4 提到 8，四个窗口加一次压缩不再撞 `503 MAX_SESSIONS`。
 
+从 v0.2.0 起，内联图片有了明确预算：`maxImages`（默认 20 张）与 `maxImageBytes`
+（全部内联图片 base64 累计默认 8 MiB）超限直接返回 **413 `IMAGE_BUDGET_EXCEEDED`**，既不静默丢图、也不重建子进程；
+`auto` 会把它原样透传（不冷却、不回落），由 Magpie 网关剥图后在同一温热会话上重试。
+同一版还把入口与运行时拆成 `src/signin.mjs` / `src/auto.mjs` / `src/acp/pool.mjs` 与
+`src/acp/turn.mjs` / `src/acp/cleanup.mjs`（纯搬移，`export default` 与 `_internal` 契约不变），
+代理只解析一次（插件直连与子进程严格同源）、Windows `.cmd`/`.bat` 统一经 `ComSpec` 启动（含空格、`; , =` 等元字符与空参数的实参会整段加引号），
+计费单边失败只写诊断而不再误标 `signIn: "expired"`。
+
 ## 排错
 
 | 现象 | 处理 |
 | --- | --- |
 | `direct` 模式 402 | `$30` API 池用尽；改 `engine: "acp"`（并装好 `vibe-acp`）去吃 `$300` Vibe 池 |
 | `acp` 模式 402 | `$300` Vibe 池用尽，或子进程用的账号没有 Vibe 权益；插件原样返回上游错误，不自作重试或冷却 |
-| `MAX_SESSIONS` | 默认 8 个并发 ACP 子进程；客户端窗口更多时可调大 `maxSessions`，或靠 `sessionTtlMs` 让空闲会话过期 |
+| `MAX_SESSIONS` | 默认 8 个并发 ACP 子进程；客户端窗口更多时可调大 `maxSessions`，或调整 `parkedTtlMs` / `parkedEvictAfterMs` 回收遗弃的工具会话；普通空闲会话仍用 `sessionTtlMs` |
 | `/billing/budget` 403 | 缺少组织用量权限时的预期行为，卡片只显示套餐 |
 | 429 | 走 Magpie 自己的重试语义，插件不发明冷却 |
 | 499 / 会话中断 | 客户端主动取消或其自身超时（网关日志里多数 <200ms 撤回，上游看不到原因）；v0.1.3 起不再杀 ACP 子进程，重试在温热会话上续跑 |
 | 413 REPLAY_OVERFLOW | 客户端压缩后的历史超过 `maxReplayBytes`（默认 4 MiB），或增量路径单条消息放不进同一预算；在客户端侧进一步精简后重试，子进程与缓存保持热态。`auto` 不会把它当额度耗尽去动用 `$30` 池 |
+| 413 IMAGE_BUDGET_EXCEEDED | 单轮内联图片超过 `maxImages`（默认 20 张）或全部图片 base64 累计超过 `maxImageBytes`（默认 8 MiB）；让网关剥掉历史图或换小图后重试，同样不会动用 `$30` 池 |
 | 超时 | 调大 `firstOutputMs` / `idleMs`；首字节前超时是 `TRANSPORT_TIMEOUT_FIRST_OUTPUT`，流卡住是 `TRANSPORT_TIMEOUT_IDLE`；也要确认代理可达 |
 | 代理没生效 | 先看日志里的 `proxy: <source> <url>`，只有 `option` / `environment` / `windows` 才算命中；只配了 PAC 的系统代理不解析，会按直连处理，不确定就直接填 `proxyUrl`。Node 下还需要装 `undici` |
 | 面板还是旧额度 | GUI 缓存，重开设置页或重启 Magpie 插件宿主 |
@@ -283,13 +303,15 @@ CI（`.github/workflows/ci.yml`）在 ubuntu / windows / macos × node 20/22/24 
 
 | 路径 | 内容 |
 | --- | --- |
-| `index.mjs` | 插件入口：provider 定义、auth、billing、chat |
+| `index.mjs` | 插件入口：provider 定义、auth、billing、chat，装配三个引擎 |
+| `src/auto.mjs` | `auto` 引擎：ACP 优先、402/缺 CLI 回落、冷却与透传码表 |
+| `src/signin.mjs` | 登录：浏览器 sign-in、poll、exchange 与控制面 UA |
 | `src/core.mjs` | 常量、Vibe surface 模型表、key 类型判定、请求头清洗 |
 | `src/billing.mjs` | subscription / budget 读取，映射成 Magpie 的用量窗口 |
 | `src/thinking.mjs` | 把历史思考字段改写成 Mistral 接受的 typed content part |
 | `src/proxy.mjs` | 代理解析：选项 / 环境变量 / Windows 系统代理、NO_PROXY 例外匹配 |
 | `src/transport.mjs` | 720 s / 300 s 双层看门狗、代理、重试边界 |
-| `src/acp/` | ACP 运行时、JSON-RPC、MCP server、OpenAI 映射、子进程配置 |
+| `src/acp/` | ACP 运行时（`runtime` / `turn` / `cleanup` / `pool`）、JSON-RPC、MCP server、OpenAI 映射、子进程配置 |
 | `test/` | `node --test` 单元与契约测试 |
 | `scripts/` | 真实联网冒烟与双池余额探针 |
 

@@ -9,9 +9,9 @@
 复用你在 Magpie 中**已登录**的个人账号，一站式完成成长任务、微信小程序链式任务、运营活动、猫猫旅行、夜猫子、Buddy 盲盒与连登管家，并提供本地可视化看板、北京时间小时排程与 8 个 MCP 智能体工具。
 
 [![GitHub Stars](https://img.shields.io/github/stars/jichie/magpie-workbuddy-tasks?style=flat-square&logo=github&color=f59e0b)](https://github.com/jichie/magpie-workbuddy-tasks/stargazers)
-[![Version](https://img.shields.io/badge/version-0.4.7-10b981?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.4.8-10b981?style=flat-square)](./CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](./LICENSE)
-[![Tests](https://img.shields.io/badge/tests-713%20passing-success?style=flat-square)](#目录与测试)
+[![Tests](https://img.shields.io/badge/tests-714%20passing-success?style=flat-square)](#目录与测试)
 [![Magpie Plugin](https://img.shields.io/badge/magpie-plugin-6366f1?style=flat-square)](https://usemagpie.ai/docs/zh/plugins)
 
 ```bash
@@ -189,9 +189,9 @@ magpie plugin add /path/to/magpie-workbuddy-tasks
 ### 北京时间（UTC+8）排程规则
 
 - **全链路统一 UTC+8**：小时窗口、夜猫子窗口（23:00–08:00）、每日活跃日界、积分到期均按北京时间计算，不受 Docker 容器 UTC 时区影响。
-- **默认完全静默**：首次安装后排程处于**停用**状态，且看板 4 条可排程腿（`mp` / `buddy` / `streak` / `travel`）窗口默认**全部留空（= 不排）**。
+- **默认完全静默**：首次安装后排程处于**停用**状态，看板 7 条可排程腿（`growth` / `mp` / `campaign` / `streak` / `buddy` / `travel` / `night`）窗口默认**全部留空（= 不排）**。
 - **按腿显式配置**：需手动开启排程开关并填入 `0–23` 整点小时；同一北京日同一窗口仅触发一次（`state/lastFired.json` 去重），有 Job 运行时自动让路。
-- **特殊腿约束**：**成长任务不在排程内**（仅手动或 MCP 工具触发）；**Buddy 盲盒会消耗能量**，需用户显式勾选或配置窗口才会执行。
+- **特殊腿约束**：**夜猫子仅在北京时间 `23:00–08:00` 有效**（推荐配 `1` 或 `23`，白天窗口会跳过）；**Buddy 盲盒会消耗能量**，**成长任务包含接取与上报**，均需显式勾选或配置窗口才会执行。
 
 ---
 
@@ -317,7 +317,7 @@ magpie plugin add /path/to/magpie-workbuddy-tasks
 | **签到显示「处理中，可重试」** | 上游返回 `code=0` 但提示「请勿重复操作 / 系统繁忙」，插件不计为成功，可稍后再试 |
 | **任务显示「次日可接取」** | 小程序或 Web 任务（如 `Sequential_Tasks_7`）携带上游 `locked:true` 与 `unlock_at`，到解锁日再跑即可 |
 | **桌面端任务未完成** | 目前仅 `Buddy_App_QQ` 需真实桌面点击（看板提供深链）；`Buddy_App`、`RichMeow_Chat`、`Library_read` 均可自动完成 |
-| **排程到点未执行 / 跑错腿** | 检查排程总开关是否开启、窗口是否为**北京时间**、当天该窗口是否已触发过（`lastFired.json`），以及是否与运行中 Job 冲突（成长任务不参与排程） |
+| **排程到点未执行 / 跑错腿** | 检查排程总开关是否开启、窗口是否为**北京时间**、当天该窗口是否已触发过（`lastFired.json`），以及是否与运行中 Job 冲突；夜猫子仅在北京时间 `23:00–08:00` 有效 |
 | **夜猫子显示「未下发，跳过」** | 当晚 23:00–08:00 上游未下发 `black_cat`（01:00 会自动重试约 50s），属正常跳过 |
 | **历史「触发」列显示手动** | 旧版历史记录不回溯；新版排程触发的新记录均正确显示「排程」 |
 | **积分显示「未查询」或刷新 409** | 批量 Job 运行期间会拒绝刷积分请求（`409`），等 Job 结束再刷新；若返回 `needRelogin:true` 请在 Magpie 重新扫码登录 |
@@ -347,7 +347,7 @@ magpie plugin add /path/to/magpie-workbuddy-tasks
 └── tests-e2e/         # 全链路集成测试（假上游 + 可注入时钟）
 ```
 
-运行完整测试套件（零真实网络请求，全量 **713** 个用例）：
+运行完整测试套件（零真实网络请求，全量 **714** 个用例）：
 
 ```bash
 npm test
@@ -362,6 +362,7 @@ npm test
 
 完整更新日志见 **[CHANGELOG.md](./CHANGELOG.md)**：
 
+- **0.4.8**（2026-12-01）：看板排程小时窗口补全全部 7 条腿并收拢为「常用 4 项（`小程序` / `连登` / `旅行` / `夜猫子`）+ 按需折叠 3 项（`成长` / `活动` / `盲盒`）」，支持留空清除历史残留窗口并在非 `23:00–08:00` 时给出提示（#16）。
 - **0.4.7**（2026-12-01）：修复猫猫旅行自动接力在中途开启时未补探在途/待领猫猫及跨北京零点被清理的问题，看板补充接力 SSE 通知与跨天时间展示，并优化排程小时窗口格式提示（如 `9,21`，#15）。
 - **0.4.6**（2026-11-30）：看板「实时进度」空态新增 Chrome 离线恐龙风格 1-bit 像素小猫跑酷小游戏（透明融入面板、支持跳跃/下蹲/昼夜循环/最高分与 8-bit 音效持久化，轮询不重置对局、任务启动自动卸载，并支持结束后「返回空闲」）。
 - **0.4.5**（2026-11-30）：空跑/未下发/零能量任务步不再虚报 `ok` /「完成」，统一落 `skip` 并兼容 `task_code || code` 兜底（#13）；放开 `growth` 可选小时排程（默认 `[]`）；排程「运行默认」更名为「运行设置」并新增默认关闭的「猫猫旅行自动接力」（领奖同轮续派 + `arrive_at` 随机 1–5 分钟延迟自动循环至每日上限，#14）。

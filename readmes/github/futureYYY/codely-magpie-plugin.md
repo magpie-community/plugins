@@ -53,6 +53,7 @@ magpie plugin login codely
 Codely 的签到走本机运行中的 Codely 客户端（`controlPlane/initUosPointsCheckIn` / `checkInUosPoints`）。在 magpie 的 Settings → Usage → Plugins 打开 Codely 签到后，每天自动调用：
 
 - **需要 Codely 正在运行**；没开时返回 `inactive`，打开 Codely 后客户端自己也会签到；
+- 如果返回 `control plane returned no snapshot`，说明 Codely 的 hubcore 没拿到云 token：重启 Codely；它的 UOS 客户端不读系统代理，内网模式可能需要额外网络配置；
 - 实测每次 +300 积分；签到进度（本月 X/30 天）与阶段奖励以 Codely 客户端显示为准。
 
 ## 工作原理

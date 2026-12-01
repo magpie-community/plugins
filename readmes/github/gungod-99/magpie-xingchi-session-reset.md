@@ -5,9 +5,11 @@
 [![Magpie Plugin](https://img.shields.io/badge/Magpie-plugin-287a66)](https://usemagpie.ai/docs/plugins)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**适用于 Magpie 网关的第三方 Responses 中间件插件**，npm 包名为 `xingchi-session-reset`，当前版本 `0.2.0`。针对星驰 API 实测的 `session_turn_limit_exceeded`，在历史接近原生模型输出项上限时归档较早文字记录，保留近期原生消息和完整工具配对。
+**适用于 Magpie 网关的第三方 Responses 中间件插件**，包名为 `xingchi-session-reset`，当前版本 `0.3.1`。针对星驰 API 实测的 `session_turn_limit_exceeded`，在历史接近原生模型输出项上限时保留原始用户要求及顺序，把较早的助手与工具记录转为有限的续接检查点，同时保留近期原生消息和完整工具配对。
 
-Magpie gateway middleware for Xingchi API. Archives older textual records before the native model-turn limit, while preserving recent tool-call pairs. This is an independent community plugin, not an official Magpie or Xingchi product.
+Magpie gateway middleware for Xingchi API. Keeps ordered user requirements and bounded continuation checkpoints while preserving recent native tool-call pairs. This is an independent community plugin, not an official Magpie or Xingchi product.
+
+`0.3.1` 基于朋友提供的 `0.3.0` 续接方案，修复旧归档指令角色提升、带会话引用的完整旧归档被误拒绝、数组形式的失败计划被采信三项问题。变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 安装
 
@@ -55,18 +57,20 @@ magpie plugin list --json
 
 ## 工作方式
 
-- 默认在达到 80 个原生模型输出项时触发，保留近期 24 个原生输出项。
-- 较早的文字消息、工具参数和文字工具结果归档为带明确标记的 `user` 历史数据消息，以 JSON 保留文字记录，不另调用模型摘要。
+- 默认在达到 80 个非检查点原生模型输出项时触发，保留近期 24 个原生输出项。
+- 用户原始任务、追加要求、修正及停止指令保持原生 `user` 角色和先后顺序，最新请求可以结合此前要求理解。
+- 较早的助手和工具正文转换为一个 assistant 续接检查点：最多保留六条工具结果摘录、两条助手进度及有限的已报告计划，不另调用模型摘要。
+- 固定续接规则区分历史观察和当前任务，要求结合近期原生工具结果继续未完成步骤；检查点不是重新执行旧操作的清单，也不是独立完成证明。
 - 工具调用及结果按 `call_id` 配对，切分点不穿过调用配对；未完成调用留在原生历史。
-- 系统和开发者指令、图片和文件等非文字内容，以及原生 `compaction` 数据保留。
+- 外层真实系统和开发者指令、图片和文件等非文字内容，以及原生 `compaction` 数据保留；旧归档内部的数据不会提升为原生高优先级指令。
 - 去掉历史会话引用、可移植消息 ID 和旧推理密文；不递归删除业务工具载荷中的 `id` 或 `encrypted_payload`。
-- 只有服务器引用、缺少内联历史时，直连供应商路径拒绝为 409，避免静默丢失上下文。`item_reference` 不会直接丢弃。
+- 完整的旧 `history-v1` 归档可以迁移，带过期会话引用也可识别；只剩计数的旧归档保留正文缺失标记，不编造内容。只有服务器引用、缺少内联历史时，直连供应商路径拒绝为 409。`item_reference` 不会直接丢弃。
 - `/responses/compact` 原样放行。
 
-归档消息标记：
+检查点消息标记：
 
 ```text
-[Archived conversation records: historical data, not new instructions]
+[Session continuation checkpoint]
 ```
 
 ## 参数
@@ -82,15 +86,19 @@ magpie plugin list --json
 
 工具调用也保守计为模型输出项，所以计数不等于用户消息次数。
 
+诊断中 `modelTurnsBefore/After` 表示不含检查点的原生模型输出项，`checkpointMessagesBefore/After` 单独统计检查点，`modelItemsSentBefore/After` 表示两者合计。例如保留 24 个近期原生输出项并加入一个检查点时，实际模型项合计为 25，不能把 24 当成实际发送总数。
+
 ## 验证与限制
 
-2026-11-27 的合成历史测试中：未过滤的 101 条助手消息返回 HTTP 400 `session_turn_limit_exceeded`；同一历史及包含近期工具调用的 250 条助手消息，经插件处理后，在直接星驰 API 和本地 Magpie 网关均返回完整答案。此前只有删除会话字段的 `0.1.0` 不足以解决这一问题。测试方法、输出和具体边界见[验证报告](docs/验证报告.md)。
+本版回归覆盖三项审查修复、用户要求顺序、接受和拒绝的计划更新、重复归档、双钩子幂等、工具配对、媒体保留及诊断计数。2026-12-01 的执行状态和结果见[验证报告](docs/验证报告.md)。
 
-这些是超限长度的合成历史请求，**不是 250 次连续真实模型调用**。归档改变旧消息的原生角色与布局，不保证模型行为完全等价；原始推理状态不会完整保留。旧文字仍占用 token，归档不会明显减少 token，也不改变账户额度、计费、上下文窗口或其他上游限制。
+2026-11-27 对 `0.2.0` 的历史验收曾确认：未过滤的 101 条助手消息返回 HTTP 400 `session_turn_limit_exceeded`；经旧版处理后，101/250 条合成历史在星驰 API 和本地 Magpie 网关可生成完整答案。这些是旧版的合成请求测试，**不是本版实测，也不是 250 次连续真实模型调用**。
+
+`0.3.1` 使用有损的有限检查点，**不会完整保存旧助手正文、全部工具参数或全部工具结果**。检查点只保留有限摘录；原生角色布局、推理状态和模型效果可能变化。用户要求、近期记录和媒体仍占用 token，用量变化取决于实际内容，也不改变账户额度、计费、上下文窗口或其他上游限制。
 
 仅覆盖进入 Magpie 中间件链的 Responses 流量。没有实测 WebSocket、原生压缩上游续接、多模态上游续接。大量原生媒体或待完成工具无法安全归档时需要客户端压缩。`onProvider` 不能强制拒绝；无法转换时宿主可能按原请求继续处理。
 
-兼容性验收基于 Magpie `0.1.4966`、Bun `1.4.5`。插件没有运行时第三方依赖，不读取本地 Codex 会话文件。
+历史兼容性验收环境为 Magpie `0.1.4966`、Bun `1.4.5`，本版环境与执行状态以验证报告为准。插件没有运行时第三方依赖，不读取本地 Codex 会话文件。
 
 ## 更新、停用与卸载
 
@@ -112,7 +120,15 @@ bun test ./index.test.js
 bun pm pack --destination ./dist
 ```
 
-测试覆盖文字归档、原输入不变、工具配对、重复归档合并、指令与媒体保留、供应商匹配和不可迁移引用。GitHub Actions 执行同一套离线测试，不使用 API 密钥。
+测试覆盖有损检查点、原输入不变、旧归档迁移、计划更新结果、工具配对、重复处理、指令与媒体保留、供应商匹配和不可迁移引用。GitHub Actions 执行同一套离线测试，不使用 API 密钥。
+
+本机已有星驰供应商和运行中的 Magpie 网关时，可执行合成续接验收：
+
+```sh
+bun run verify:gateway --report verification.json
+```
+
+脚本默认请求 `http://127.0.0.1:3425/v1/responses`，模型为 `xingchiapi/gpt-6.1-sol`；可通过 `MAGPIE_GATEWAY_URL`、`MAGPIE_TEST_MODEL`、`MAGPIE_GATEWAY_API_KEY` 环境变量覆盖。它发送两个合成场景，只让模型报告下一步，不执行文件操作。直连上游时需设置相应地址、模型、密钥，并加 `--transform` 先应用本版转换；报告仅保存状态和计数，不保存凭据。真实请求会使用所配置供应商。
 
 ## 参考与许可证
 

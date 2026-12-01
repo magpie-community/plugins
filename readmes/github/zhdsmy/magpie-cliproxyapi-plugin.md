@@ -33,6 +33,9 @@ Magpie 服务运行中执行登录后，请运行 `magpie plugin on <安装时�
 | Management URL | 可选，**完整管理入口**，例如 `http://127.0.0.1:8317/v8/management`；默认 `<CPA Base URL>/v8/management`。 |
 | CPA credential | 可选，按 CPA 凭据的 `name` 或 `auth_index` 精确选择。 |
 | Model quota routing | 默认关闭。仅在确认 CPA 没有配置文件 API key、openai-compatibility 或插件提供同名模型时开启。 |
+| Model filter | 可选，逗号分隔通配规则，`*` 匹配任意字符，`!规则` 排除，不区分大小写，例如 `claude-*,gpt-*,!*-legacy`（最多 500 字符，不含控制字符）。仅影响发现的模型，与内置排除叠加，不改额度窗口。 |
+| Quota query mode | 默认 `Auto`（优先被动信号，按需回退主动查询）；可选 `Passive only`（仅用 CPA 被动信号，不发 `/requests/api-call` 上游请求）。 |
+| Check business endpoint | 默认 `Skip`（登录时不发网络请求）；可选 `Check now`（登录时用业务 key 单次 `GET <CPA Base URL>/v1/models` 探测连通性，拒绝跳转，不访问管理接口，不写入 metadata）。 |
 
 业务 key 由插件的登录字段收集。新版 Magpie（已核对 v0.1.4139）不再单独询问 key；旧版（已核对 v0.1.2738、v0.1.3431）可能会再问一次，以插件收集的业务 key 为准。
 
@@ -41,6 +44,8 @@ Magpie 服务运行中执行登录后，请运行 `magpie plugin on <安装时�
 插件返回的 metadata 不含业务 key。旧版宿主会把登录回答额外复制到同一文件的 `metadata.businessKey`；新版宿主不复制 password 回答。
 
 模型名称为 `cpa/<CPA 模型 ID>`，例如 `cpa/claude-sonnet-4-6`。发给 CPA 的模型 ID 保持原样。插件通过 CPA 的 Anthropic 兼容接口转发 Messages、SSE、工具往返和 count_tokens。发现并行读取 OpenAI 格式列表的真实 ID 和 Anthropic 格式列表的名称，不随凭据组合切换策略。名称列表遇到非 401/403 错误时，使用 ID 作为名称；OpenAI 列表失败仍整体失败，任一列表 401/403 都标记登录过期。仅默认排除 `claude-fable-5-dd-` 开头的 cloaking 编码 ID（填写管理 key 且确认为无 Fable 权限的 Claude Pro 账号时，还会按账号排除 Fable 模型，见[Claude 套餐与按模型窗口](#claude-套餐与按模型窗口)）；实际暴露范围由 Magpie 的模型选择与白名单控制。OpenAI 格式列表中 `owned_by === "openai"` 且 ID 不以 `claude-` 开头的模型使用 CPA `/v1/responses`，Bearer 为业务 key；CPA 会强制 `store:false`，Magpie 每次发送完整对话。其余模型保持默认 Anthropic 协议。边界：多个 provider 注册同一 ID 时，CPA 的 `owned_by` 来自最后一次注册，因此不能据此识别该 ID 的全部后端；由用户确认池配置。
+
+配置 `Model filter` 后，逗号分隔的规则在发现模型时生效：存在包含规则时模型 ID 需至少匹配一条，命中任一 `!` 排除规则即去掉（排除优先，不区分大小写，如 `claude-*,!*-legacy` 或 `!*haiku*`）。内置的 `claude-fable-5-dd-` 前缀排除及按账号 Fable 排除仍照常叠加生效，互不替代；过滤不影响额度窗口。
 
 已有名为 `cpa` 的自定义 provider 时，Magpie 会把插件的**生效 ID** 改为 `cpa-plugin`，模型变为 `cpa-plugin/<ID>`。用 `magpie providers`、`magpie models` 或网关模型目录确认；`magpie plugin --json` 仍可能只显示插件自报的 `cpa`。
 
@@ -117,6 +122,7 @@ Anthropic 对 `oauth/usage` 限流很严。插件按以下方式减少请求：
 - **按上游凭据缓存与合并。** 读数按 CPA 凭据（`auth_index`）缓存 300 秒。留空、填名称、填 `auth_index` 而选中同一凭据的多个 Magpie 账号，共用一份读数、同一个进行中的请求和同一个退避。同一 CPA 下同时刷新的账号在 15 秒内共用一次 `/credentials` 列表。
 - **优先用 CPA 已有的数据。** CPA 把每次真实推理响应的 `anthropic-ratelimit-unified-*` 头记在该凭据的 `quota.signals` 中，插件本来就读取的 `/credentials` 会返回它。若记录不超过 5 分钟，且 `5h` 和 `7d` 的用量与重置时间齐全、未过期，插件直接用它显示窗口，不请求 Anthropic。此时重置卡清单每 30 分钟才重读一次，期间已到期的卡在显示时剔除；在 CPA 管理面板使用重置卡后，张数最多滞后 30 分钟。即便没有重置卡或额外窗口，每天套餐到期时仍会触发一次主动读取。CPA 版本不返回该字段，或凭据近期没有推理时，按原方式读取。此路径按 CPA 源码实现，目前只经过 mock 测试。
 - **遵守上游限流。** 内层 429 带 `Retry-After` 时按其等待；连续失败的退避从 300 秒起翻倍，最长 1 小时。退避期间不请求 Anthropic；有近期 CPA 记录时仍用它显示窗口。
+- **仅被动信号模式（`Passive only`）。** 登录时将 `Quota query mode` 选为 `Passive only` 后，插件从额度查询、Fable 检查和模型发现任一路径都不再发送 `/requests/api-call` 上游请求；CPA 管理接口自身的读取（`/credentials`、`/credentials/models`、`/routing/model-definitions/*`）照常进行。仅展示 CPA 凭据中已有的近期被动信号窗口（Codex 如有 `x-codex-plan-type` 被动头也会保留）；只能从上游获取的信息（Claude 套餐 profile、试用期 `until`、按模型周窗口、`Usage credits`、重置卡及 Fable「Not in plan」）不显示，且按账号 Fable 过滤始终放行。某凭据缺少近期被动信号时仍按既有规则报错或显示不可用文本行，绝不填 `0%`；重新登录切换模式后不复用另一模式的缓存读数。
 
 ## 鉴权失败与恢复
 
@@ -165,7 +171,7 @@ PR 请遵守以下约定：
 
 为其他供应商新增额度适配器：
 
-1. 在 `index.mjs` 的 `usageAdapters` 新增一项，键与 CPA `/credentials` 返回的 `files[].provider` 完全一致。
+1. 在 `src/usage.ts` 的 `usageAdapters` 新增一项，键与 CPA `/credentials` 返回的 `files[].provider` 完全一致。
 2. 实现 `read(apiCall, credential, { now, memo })`。`memo` 是按凭据保留的对象，可记住上游的长期状态。每次 `apiCall({ method, url, header })` 经 CPA 管理 api-call 发送一个内层请求；上游凭据用 `$TOKEN$` 占位，由 CPA 替换。公共流程添加 `auth_index`，内层状态非 200 时抛错。
 3. 按 Magpie usage 格式返回 `{ windows, resets?, plan?, until? }`，例如 `{ name: "5 hours", used: 25, span: 18000, resetsAt: "2026-11-04T00:00:00.000Z" }`；`used` 是已用百分比，`span` 单位为秒。没有有效读数时抛错。可选实现 `passive(credential, now)`：从 CPA 已返回的凭据数据得出 `{ windows, observedAt }`，不发上游请求；无可靠数据时返回 `undefined`；不需要重置卡清单的适配器可返回 `inventory: false`，让完整被动信号跳过主动读取。
 4. 管理鉴权、15 秒预算、响应大小限制、封禁停试、按凭据共享的缓存、单飞、退避和多凭据 `aside` 标签由公共流程自动处理。
@@ -174,10 +180,16 @@ PR 请遵守以下约定：
 
 ## 开发与致谢
 
+源码为 TypeScript（入口 `index.ts`，模块位于 `src/`），仅使用可擦除语法且无构建步骤：Magpie 宿主直接用 Bun 运行，本地测试可直接用 Node ≥ 22.18（原生类型擦除）或 Bun 运行，无需安装依赖。
+
 ```sh
-npm test
+npm test                  # Node >= 22.18 运行全部测试
+npm run test:bun          # Bun 运行全部测试
+npm run test:clock        # Node 时钟平移 +400 天回归（可用 CLOCK_SHIFT_DAYS 覆盖）
+npm run test:bun:clock    # Bun 时钟平移 +400 天回归
+npm ci && npm run typecheck  # 仅类型检查需要安装开发依赖（typescript / @types/node）
 ```
 
-测试使用虚构 key 和本机 mock，不需要真实账号。官方宿主联调另有隔离证据，不能代替真实 CPA 验收。
+测试使用虚构 key 和本机 mock，不需要真实账号；运行时依赖始终为 0。官方宿主联调另有隔离证据，不能代替真实 CPA 验收。
 
 参考了 MIT 项目 [sub2api-magpie-plugin](https://github.com/FischelChern/sub2api-magpie-plugin) 的 Magpie 接入方式；本项目运行时代码独立实现，未复制其代码段。MIT 许可证见 [LICENSE](LICENSE)。

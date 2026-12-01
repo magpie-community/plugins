@@ -101,9 +101,58 @@ JSON 与 multipart 参考图均由来源插件转换；Design 无需了解供应
 }
 ```
 
-能力声明进入共享供应商配置，Design 桥接插件可自动读取参考图数量。
+内置能力声明进入启动时的供应商配置，Design 桥接插件可据此读取已声明的参考图数量。
 新接口协议仍须由来源插件实现；仅添加模型名不能证明接口兼容。
 一个渠道的凭据或故障不会影响其他渠道。
+
+### 能力发现
+
+公共请求、元数据语义和各方职责见 [图片供应商接入约定](MEDIA-CONTRACT.md)；
+这是可复用的插件约定，尚非 Magpie 核心官方标准。
+
+WaveSpeed 登录后，标准 `provider.models` hook 读取 `/api/v3/models` 的
+`api_schema`，从实际请求 schema 更新比例、清晰度、画质、背景和参考图上限。
+提供请求 schema 且符合当前解析条件的模型才会进入目录；额外控制字段、已识别的矢量输出、
+未知请求协议会明确记录为排除，不猜测请求方式。已维护的生成／编辑配对继续使用
+明确的 `editModel`；新发现的编辑端点可直接选择，不通过名称推断配对。
+筛选只覆盖插件能识别的条件，不等于完整验证供应商 schema 的所有约束或输出类型。
+优先级为：用户 `models` 覆盖 > 实时供应商 schema > 内置初始目录。
+发现失败会抛错，由 Magpie 显示刷新失败；插件不伪装成刷新成功。
+
+2026-11-14 只读核实：Right Code `/v1/models` 只给 ID，12ai `/v1/models`
+给 ID 和端点类型，都不足以证明参数合同。因此两者继续使用内置能力声明，
+Right Code 可用已有 `models` 选项显式覆盖；不把新 ID 自动猜成某种协议。
+`maxReferences: null` 仍为未知，不会发布成“不支持”或“无限制”。
+
+三个渠道同时在模型配置和 `provider.models` hook 中发布 `supported_parameters`
+与 `media_request`。这些是可忽略的插件媒体元数据扩展，**不是 Magpie 核心正式参数标准**；
+官方 OpenRouter 图片数据已有相似的 `supported_parameters` enum/range 形状，
+但尚不足以证明插件元数据可完整经过宿主和网关。
+`ratio@tier` 也是本插件支持的 `size` 扩展编码；像素 `size`、`quality`、
+`background`、JSON／multipart 参考图等原有输入保持可用。
+已知参考图数量使用 `input_references: {type:"range",min,max}`；
+明确不支持参考图为 0–0，未知则省略。原始能力仍保存在 `capabilities` 中。
+Design 的消费者函数支持读取比例、清晰度、尺寸、画质、背景和参考图数量；输出格式、蒙版、
+条件参考图限制等仍由插件执行校验，不能宣称 Design 已提供相应控件。
+
+只读联调可运行：
+
+```bash
+DESIGN_CONTRACT_ROOT=/path/to/packages/minimax-design node --test *.test.mjs
+```
+
+该测试直接调用现有 Design 的发现、spec 和请求转换代码，以模拟供应商响应检查
+最终请求，不写 Design 文件、不生成媒体。未设置该可选路径时跳过此项。
+当前核对的 Magpie 宿主不转发这些扩展字段，Design 从启动时的静态
+provider 配置补充内置模型能力；实时新增模型或更新的参数尚不能通过这条路径自动同步。
+本次核对的核心源码快照 `7199afbb` 在 `internal/plugin/host.js` 的
+`rowOf()` 以及 Go `internal/plugin/providers.go` 中都未转发上述扩展字段；
+因此不能声称实际网关已完整传递动态能力。
+核心 MCP 图片工具支持 `size/quality/background/complexity/n/reference_images`，
+HTTP 图片入口另支持 `output_format/mask/markup`，但渠道是否接受仍由插件决定。
+官方源码快照 `11ddf076` 的通用图片网关在重建请求时不普遍转发额外参数；
+不同内置适配器可能有不同处理。插件仅能保证实际收到的参数被映射或明确报错。
+通用路径保留或明确拒绝网关额外参数需要 Magpie 核心支持。
 
 从早期三个独立插件迁移时，重新安装本包并登录新 provider 即可：
 

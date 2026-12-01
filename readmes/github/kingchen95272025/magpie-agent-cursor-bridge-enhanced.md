@@ -2,11 +2,11 @@
 
 **无需 Grok Build（Cursor）订阅也能用**：本插件把 **Magpie** 中配置的模型与路由组接入 Grok Build 的模型菜单，默认隐藏 Grok Build Auto 入口，保留 Grok Build 原有登录与 Tab 补全；也可开启「显示 Grok Build 官方模型」，让官方模型与 Magpie 模型同时可选。
 
-- **当前版本**：`0.2.44`（本地增强版）
-- **适配范围**：Grok Build（Cursor）3.28.x ～ 3.32.24（已实测；3.32.24 已验证）；控制台会读取本机实际版本，超出范围时标记「未验证」并建议先运行自检
+- **当前版本**：`0.2.46`（本地增强版）
+- **适配范围**：Grok Build（Cursor）3.28.x ～ 3.33.4（已实测；3.33.4 已验证）；控制台会读取本机实际版本，超出范围时标记「未验证」并建议先运行自检
 - **平台支持**：macOS（Apple Silicon 与 Intel x64，LaunchAgent 守护；Intel 引擎为 `bin/darwin-x64/cursor-magpie-bridge`）、Windows x64（启动文件夹 VBS 守护，被安全软件拦截时自动回退到 `HKCU` Run 注册表项，`bin/win32-x64/cursor-magpie-bridge.exe`，无需管理员权限即可常驻；首次信任证书需一次管理员确认）与 Linux x64/arm64（systemd 用户单元守护，`bin/linux-<arch>/cursor-magpie-bridge`；证书写入 Grok Build `argv.json` 与用户 NSS 库，无需 root；无 systemd 用户实例时回退为分离进程）
 - **与上游的关系**：基于 [nodlles/magpie-agent-cursor-bridge](https://github.com/nodlles/magpie-agent-cursor-bridge) `v0.2.2` 与本机 fork 增补，原生核心来自 [leookun/cursor-byok v1.0.1](https://github.com/leookun/cursor-byok/tree/v1.0.1)；Linux 适配参考 [Ice0828/magpie-agent-cursor-bridge-linux](https://github.com/Ice0828/magpie-agent-cursor-bridge-linux)
-- **本仓库定位**：公开增强版，GitHub topic 已标记 `magpie-plugin`；可从 Magpie 插件页安装 `github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.2.44`，也支持本机源码安装
+- **本仓库定位**：公开增强版，GitHub topic 已标记 `magpie-plugin`；可从 Magpie 插件页安装 `github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.2.46`，也支持本机源码安装
 - **变更记录**：[CHANGELOG.md](CHANGELOG.md)
 
 ---
@@ -80,6 +80,8 @@ Grok Build 的 Agent / Composer 默认只认自家订阅与官方后端。通过
 | Windows 自启动被拦截时回退注册表，setup 不再中止 | ✅ 0.2.37 |
 | Grok Build 3.29+ 二进制协议编码 | ✅ 0.2.3 |
 | Grok Build 3.27 本地循环开关回退 | ✅ 上游 0.2.2 |
+| Agents Window（Molten）走桥接代理 | ✅ 0.2.46 |
+| Statsig gate 键与客户端哈希一致（`h*31+c` 十进制） | ✅ 0.2.46 |
 | Tab 补全 / 行内补全 | 沿用 Grok Build 原路径 |
 
 ---
@@ -229,7 +231,7 @@ Grok Build 请求里的 `requested_model.model_id` 是桥接生成的 `model_has
 从 Magpie 插件页安装（推荐）——在 **Magpie → Plugins** 添加固定版本地址：
 
 ```text
-github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.2.44
+github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.2.46
 ```
 
 安装后在终端运行一次包内初始化：
@@ -247,9 +249,9 @@ bash setup.command
 
 初始化会：
 
-1. 校验二进制摘要与版本配对（`integrity.json` 分别固定插件版本 `version` 与随包引擎版本 `engineVersion`，分平台摘要见 `platforms`）；
+1. 校验二进制摘要与版本配对（`integrity.json` 分别固定插件版本 `version` 与随包引擎版本 `engineVersion`；个别平台未随包重建时用 `platformEngineVersions` 单独固定，分平台摘要见 `platforms`）；
 2. 复用已有证书，或在首次安装时生成本机 CA 并完成平台信任：macOS 请求系统授权、Windows 加入本机 Root、Linux 写入 Grok Build `argv.json` 并尽力导入用户 NSS 库；
-3. 把完整版本目录 stage 到 `releases/0.2.44-xxxxxx`；载荷、引擎与运行时都未变化时直接复用已有目录，各平台只保留当前激活的 release；
+3. 把完整版本目录 stage 到 `releases/0.2.46-xxxxxx`；载荷、引擎与运行时都未变化时直接复用已有目录，各平台只保留当前激活的 release；
 4. 把 `~/.local/share/magpie-cursor-bridge` 注册为本地 Magpie 插件；
 5. 停止旧后台、切换服务定义（LaunchAgent / 启动文件夹或 Run 注册表项 / systemd 用户单元）、启动新后台。
 
@@ -318,7 +320,7 @@ Magpie 的代理卡片内部是内置 UI，插件无法把控件插进那张卡�
 - **最近调用**：折叠卡片读取 `llm_calls` 最近 25/50/100 条，显示时间、模型、状态、耗时、token（入/出/总）与错误摘要；可切换「只看错误」，错误内容脱敏；只读查询走 `created_at_ms` 索引，不扫描请求正文。
 - **版本更新**：控制台「检查更新」读取 GitHub latest Release，显示当前与最新版本；干净源码安装可「升级并重启」（`git fetch` + `--ff-only` 合并 tag + `setup.command`），其他安装方式显示 `magpie plugin update` 等手动命令。检查结果缓存 10 分钟；GitHub API 不可达时给出错误，不影响桥接运行。
 - **分层自检**：同卡片中的「运行自检」依次检查插件版本、Magpie 连接、引擎 PID、代理端口、MITM 证书链路、网关目录，以及可选的极短模型请求（默认勾选，可能计费）。结果以检查表显示并给出失败层；它覆盖到模型层，Grok Build 的 Bidi/RunSSE 原生往返仍由构建侧的 `magpie_smoke` 示例覆盖。
-- **Grok Build 版本**：控制台读取本机 Grok Build 安装版本，与已实测范围 3.28.x–3.32.24 比较；超出范围显示「未验证」并提示先运行自检。
+- **Grok Build 版本**：控制台读取本机 Grok Build 安装版本，与已实测范围 3.28.x–3.33.4 比较；超出范围显示「未验证」并提示先运行自检。
 
 控制服务只监听 `127.0.0.1:3580`（可在引导页修改，约 2 秒切换），每次启动生成随机口令，并校验 `Host` 与 `Origin`。它由 Magpie 插件宿主拉起，**后台桥接停止时仍能点「启动」**。`magpie web`（浏览器远程）下无法访问本机环回地址，控制台不可用。顶部「刷新页面」右侧的 GitHub 链接通过本机默认浏览器打开本项目仓库；地址取自 `package.json` 的 `homepage` / `repository`，未配置时自动隐藏。
 
@@ -334,7 +336,7 @@ bash setup.command status    # 输出 status.json 原文
 
 ```json
 {
-  "version": "0.2.44",
+  "version": "0.2.46",
   "state": "connected",
   "mode": "lite",
   "engineMode": "lite",
@@ -428,6 +430,29 @@ cursor-agent-bridge -p --model <模型ID> "只回复：收到"
 Orca 自己的 `agentCmdOverrides.cursor` 作为兼容兜底，由控制台「可编辑参数 → 接管 Orca 聊天」持久管理：开启时后台会在 Orca 退出后自动写回（Orca 退出时会重写该文件），关闭时自动移除；Orca 运行中切换会在其退出后完成，setup 也读取同一设置。包装器按磁盘上实际安装的文件识别，不依赖启动进程的 PATH，因此后台服务与控制台的判断一致；包装器未安装时跳过写入。关闭只停用这层兜底，「官方入口」接管不受影响，因此控制台状态会区分「已关闭」与「已关闭 · 官方入口仍接管」。Orca 已配置自定义 cursor 命令时不会被覆盖。
 
 **直接输入 `cursor-agent` 就接管默认开启**（可在控制台「可编辑参数」中关闭）：setup 会在 `~/.zshrc`（或 `~/.bashrc`）写入一个带 `# >>> cursor-bridge >>>` 标记的函数块，通过同名 shell 函数注入环境变量，并用 `command cursor-agent` 调用官方二进制。重新打开终端后生效；仅作用于交互式 shell，脚本与 IDE 集成不受影响。关闭开关只移除该标记块。Windows 不支持函数式接管，请使用 `cursor-agent-bridge`。
+
+### 3.11 Agents Window（Molten）代理环境
+
+Grok Build 的 Agents Window（Molten）由独立的 `grok-agents` 守护进程执行模型回合。它不读取 IDE 的 `settings.json`，也不认 `MOLTEN_GLASS_PROXY_ROUTES`，因此 `http.proxy` 对它无效；桥接必须在 Grok Build 解析登录 shell 环境时，把 `HTTPS_PROXY` / `NODE_EXTRA_CA_CERTS` 注入到主进程。
+
+0.2.46 起 setup 会在同一个 shell rc 文件中写入第二个**独立**标记块：
+
+```sh
+# >>> cursor-bridge agents-window >>>
+if [ "${VSCODE_RESOLVING_ENVIRONMENT:-}" = "1" ] && [ -f "$AGENT_ENV" ]; then
+  . "$AGENT_ENV"
+  export NODE_USE_ENV_PROXY=1
+  export NO_PROXY="${NO_PROXY:+$NO_PROXY,}127.0.0.1,localhost,::1"
+fi
+# <<< cursor-bridge agents-window <<<
+```
+
+- 只在 Grok Build 启动时解析环境的那一刻生效，普通终端与其他应用不受影响；
+- 修改后需要**完全退出并重开 Grok Build**（仅关闭窗口不够）；
+- 仅支持 zsh / bash 等 POSIX shell；fish 与 Windows 暂不支持；
+- 与「Grok Build CLI 接管」开关解耦：关闭 CLI 接管不会移除这个块，卸载会同时移除。
+
+0.2.46 同时修正了 Statsig gate 键的哈希：Cursor 客户端（workbench 与 Molten）实际使用 `hash*31+charCode` 的**十进制**字符串，旧版桥接使用 `5381*33^c` 的 base36，导致 Molten 读不到桥接写入的 `agent_host_local_loop=false`，Agents Window 会切到桥接未实现的 `RunInference`。升级后无需再手工写 `feature-flag-overrides.json`。升级后的第一次重启可能先拉起一次 local-loop daemon（旧缓存为 `true`），引擎会在首次 Statsig 同步后自动重启 daemon；等待数秒即可，后续启动直接使用 `false`。
 
 ---
 
@@ -609,7 +634,7 @@ node test/manual-lifecycle.mjs
 
 ### 5.1 差异总览
 
-| 项目 | 上游 0.2.2 | 增强版 0.2.44 | 机制 |
+| 项目 | 上游 0.2.2 | 增强版 0.2.46 | 机制 |
 |---|---|---|---|
 | Grok Build 3.29+ / 3.30.20 | ❌ 30 秒后 “Connection stalled” | ✅ 正常对话 | 上行编码从 hex 文本改为原始 protobuf 字节 |
 | `BidiAppend` 载荷 | 只接受 `data`（tag 1，hex） | `data_binary`（tag 4）优先，`data` 兜底 | 同一消息的两种编码，共用一个解码器 |
@@ -618,7 +643,8 @@ node test/manual-lifecycle.mjs
 | Grok Build 3.27 / 3.28.x | ✅ | ✅ | 公共路径未改动 |
 | 运行模式 | 仅文件库 | 默认 + 轻量（内存库） | 轻量模式不写 `bridge.db`，适合磁盘敏感或只做转发的场景 |
 | Multitask 后台子代理 | 完成后不接管，子代理停在 Stopped | 完成即唤醒父代理，状态回写 Success | 完成通知进入运行时，不再当作 unsupported action 丢弃 |
-| 分发方式 / 版本 | GitHub 插件页 / 0.2.2 | 本机 fork / 0.2.44 | 避免与上游 release 目录、摘要互相覆盖 |
+| 子代理完成通知 header（3.33） | 双 header 强校验，completion 被 400 | 从请求体补全 tool call id，后续 append 复用已绑定 parent | 子代理不再显示 Stopped with error，客户端停止约 90 秒重试 |
+| 分发方式 / 版本 | GitHub 插件页 / 0.2.2 | 本机 fork / 0.2.46 | 避免与上游 release 目录、摘要互相覆盖 |
 
 ### 5.2 0.2.7：Multitask 后台子代理完成后的接管
 
@@ -633,6 +659,8 @@ Grok Build 的 Multitask 把子代理放到后台：父对话先结束自己的 
 **异步语义保留**：`is_background` 同时接受模型显式 `run_in_background` 意图与客户端 `SubagentSuccess.background_reason` 回报，任一为真即按后台处理。下行 `agent.v1.TaskArgs` 本身没有后台字段（3.30.20 实测），客户端是否异步执行由它自己的模式决定；两条信号取并集，异步模式不被降级。
 
 **同步阻塞不受影响**：模型显式 `run_in_background=false` 且客户端同步完成时，两条信号都为空 → `is_background=false` → 工具结果直接回到模型循环，不经过后台状态机。
+
+**3.33 的完成通知 header 兼容（0.2.45）**：Grok Build 3.33 的 `background_task_completion` 只带 `x-parent-request-id` / `x-root-parent-request-id`，父工具调用 id 放在请求体 `BackgroundTaskCompletion.tool_call_id`；同一 `request_id` 的后续 append（心跳、exec 结果）则完全不带 parent header。上游要求两个 header 同时存在，这两种请求都会被 400 拒绝，客户端因此把任务标为「Stopped with error」并每约 90 秒重试。0.2.45 从请求体补全 tool call id、已绑定 parent 的 transport 对后续 append 复用原 parent，并对无法确定父 transport 的完成通知返回 200 确认；三个平台引擎升至 `0.2.19`，Linux 引擎暂保持 `0.2.16` 并在 `integrity.json` 的 `platformEngineVersions` 中单独 pin。
 
 ### 5.3 0.2.3：为什么 3.29+ 是“卡住”而不是报错
 
@@ -683,7 +711,7 @@ let payload = if !request.data_binary.is_empty() {
 
 ### 5.5 沿用上游、但值得说明原理的部分
 
-- **3.27 本地循环开关**：Grok Build 用 Statsig gate `agent_host_local_loop` 决定客户端走新的本地循环（`RunInferenceRunRequest`）还是经典 agent 循环。桥接在 `BootstrapStatsig` 的响应里把该 gate 置为 `false`，客户端于是继续发送桥接能解码的 `AgentRunRequest`。这是改客户端配置而非改协议：循环实现仍由客户端决定，桥接只影响选择结果。
+- **3.27 本地循环开关与 Statsig 哈希**：Grok Build 用 Statsig gate `agent_host_local_loop` 决定客户端走新的本地循环（`RunInferenceRunRequest`）还是经典 agent 循环。桥接在 `BootstrapStatsig` 的响应里把该 gate 置为 `false`。客户端的键不是 Statsig 官方文档里的 base36 djb2，而是 `hash*31+charCode` 的**十进制**字符串（workbench 的 `Hashing.js` 与 Molten 的 `soo` 一致）；旧版桥接用 `5381*33^c` + base36，覆盖键对不上。workbench 先查字面名、再查哈希键，所以 IDE 一直正常；Molten 只查哈希键，gate 保持上游的 `true`，Agents Window 于是切到桥接未实现的 `RunInference`。0.2.46 修正算法与进制，并在日志中记录 `hash_used`。
 - **隐藏 Auto**：在 `AvailableModels` 的 field 15 下发 `hide_routed_model_view = true`，并附带一个**空的** `NoButton` 子消息。空消息必须显式编码存在——protobuf 的 presence 本身就是语义，它负责覆盖客户端此前缓存的 Auto 控件；字段缺省等于不表态，客户端会沿用旧配置。
 - **其余沿用**：15 秒目录同步（内容未变不重写）、端口持久化、网关 60 秒宽限、代理 journal 恢复、独立 CA。
 

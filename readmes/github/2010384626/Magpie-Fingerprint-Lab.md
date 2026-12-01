@@ -13,12 +13,12 @@
   Compare model fingerprints from three number samples, and see every route's results on one board.
 </p>
 
-<p align="center" style="text-align: center;"><a href="https://www.npmjs.com/package/magpie-fingerprint-lab"><img src="https://img.shields.io/badge/npm-v0.1.1-8c9eff?labelColor=1f2328" alt="npm"></a> <a href="https://usemagpie.ai"><img src="https://img.shields.io/badge/magpie-%E2%89%A50.1.1340-8c9eff?labelColor=1f2328" alt="magpie"></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-8c9eff?labelColor=1f2328" alt="license"></a></p>
+<p align="center" style="text-align: center;"><a href="https://www.npmjs.com/package/magpie-fingerprint-lab"><img src="https://img.shields.io/badge/npm-v0.1.2-8c9eff?labelColor=1f2328" alt="npm"></a> <a href="https://usemagpie.ai"><img src="https://img.shields.io/badge/magpie-%E2%89%A50.1.1340-8c9eff?labelColor=1f2328" alt="magpie"></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-8c9eff?labelColor=1f2328" alt="license"></a></p>
 
 <p align="center" style="text-align: center;"><a href="#quick-start"><b>Install</b></a> · <a href="#features">Preview</a> · <a href="#test-a-provider-or-a-routing-group">Start testing</a> · <a href="#reading-the-results">Reading results</a> · <a href="#privacy--usage">Privacy &amp; usage</a> · <b>English</b> · <a href="README_zh.md">简体中文</a></p>
 
 <p align="center" style="text-align: center;">
-  <img src="docs/images/detect.png" width="900" alt="Detect page: three samples are drawn in parallel and the number distribution takes shape live">
+  <img src="docs/images/en/detect.png" width="900" alt="Detect page: three samples are drawn in parallel and the number distribution takes shape live">
 </p>
 
 ## Who it's for
@@ -59,8 +59,8 @@ A target can be a **provider** in magpie plus a model (when a provider has sever
 
 <table>
 <tr>
-<td width="50%"><img src="docs/images/group.png" alt="Testing a routing group: members are listed one by one and can be ticked for testing"></td>
-<td width="50%"><img src="docs/images/result.png" alt="Result: claims gpt-6.2-sol, measured closer to gpt-6-luna"></td>
+<td width="50%"><img src="docs/images/en/group.png" alt="Testing a routing group: members are listed one by one and can be ticked for testing"></td>
+<td width="50%"><img src="docs/images/en/result.png" alt="Result: claims gpt-6.2-sol, measured closer to gpt-6-luna"></td>
 </tr>
 </table>
 
@@ -70,7 +70,7 @@ The result shows the verdict, the measured top candidate, the confidence and the
 
 A provider × model grid where each cell shows the model's last 12 verdicts: line weight shows severity, color shows the latest verdict. You can tell at a glance which model is off, and whether it's a one-off or ongoing. Routing groups get one cell per member. Show only problems, or run a one-click "Checkup" of every model of a provider or routing group.
 
-<img src="docs/images/board.png" width="900" alt="Board: claude-opus-5.5 and gpt-6.2-sol on 星河中转 have kept mismatching lately">
+<img src="docs/images/en/board.png" width="900" alt="Board: claude-opus-5.5 and gpt-6.2-sol on 星河中转 have kept mismatching lately">
 
 ### History and trends
 
@@ -78,7 +78,7 @@ Every run saves its prompts, replies, scores, request URL and header names. Filt
 
 Pick one model (or one member of a routing group) and the trend view lays out each run's confidence and verdict over time, and counts problems by hour of day. Whether it has been stable all along, gets swapped now and then, or switched to another model from a certain day, it shows.
 
-<img src="docs/images/history.png" width="900" alt="Trend: gpt-6.2-sol on OpenRouter matched in 45 of its last 48 runs and mismatched in 3">
+<img src="docs/images/en/history.png" width="900" alt="Trend: gpt-6.2-sol on OpenRouter matched in 45 of its last 48 runs and mismatched in 3">
 
 ### Scheduled checks
 
@@ -90,11 +90,13 @@ Set periodic checks for a provider, specific models or a routing group. The list
 | **Active hours** | Run only within set hours, overnight allowed (e.g. 22:00–06:00) |
 | **Daily cap** | Limit the number of batches per day to keep quota use in check |
 
-<img src="docs/images/schedules.png" width="900" alt="Scheduled checks: editing a task's interval, jitter, active hours and daily cap">
+<img src="docs/images/en/schedules.png" width="900" alt="Scheduled checks: editing a task's interval, jitter, active hours and daily cap">
 
-### Overrides
+### Presets & overrides
 
 A preset is a set of detection settings (API protocol, client mode, reasoning effort, rounds, timeout and so on). Three are built in: Quick, Strict and Coding clients. You can also create your own.
+
+When the API protocol is set to Auto and a specific client is chosen, the plugin prefers that client's protocol: Messages for Claude Code, Responses for Codex, Gemini API for Antigravity. If the provider doesn't support it, the protocol set for the provider in magpie is used instead. If the upstream rejects the request because the protocol isn't supported, the plugin switches to another protocol, retests, and notes this in the result. Choosing Match protocol as the client works the other way round: the client follows the protocol finally used, with Standard API for Chat Completions.
 
 An override pins a few settings for a provider or some models, and takes precedence over the preset. For example, if a relay only exposes the Chat API, pin the API protocol for it; if you want more rounds for the Opus family, pin the round count for `claude-opus-*`. Model names support the `*` wildcard. The effective settings stack in this order, later ones winning:
 
@@ -102,11 +104,12 @@ An override pins a few settings for a provider or some models, and takes precede
 preset → provider override → model override → settings changed by hand for this run
 ```
 
-<img src="docs/images/overrides.png" width="900" alt="Overrides: pin some settings by provider or by model wildcard">
+<img src="docs/images/en/overrides.png" width="900" alt="Overrides: pin some settings by provider or by model wildcard">
 
 ### Also
 
-- **Client presets**: make requests carry the traits of Claude Code or Codex, to see whether a relay treats different clients differently.
+- **Four API protocols**: Chat Completions, Responses, Messages and Gemini API.
+- **Client presets**: make requests carry the traits of Claude Code, Codex or Antigravity.
 - **Reference bank updates**: the reference bank and the detector SDK check for updates automatically (can be turned off); a new bank replaces the old one only after it passes verification.
 - **Interface**: Chinese and English; light, dark or follow the system.
 
@@ -119,9 +122,11 @@ preset → provider override → model override → settings changed by hand for
 | **Same model line, different revision** | Looks more like another snapshot or revision of the same model line |
 | **Mismatch** | The top candidate is not in the claimed model's line |
 | **Not in bank** | The claimed model isn't in the reference bank; only the closest candidates can be listed |
-| **Failed** | The requests failed, the protocol isn't supported, or no sample could be scored |
+| **Failed** | The requests failed, the protocol isn't supported (with Auto, another protocol is tried first), or no sample could be scored |
 
 With several rounds, the top candidate is the majority of each round's top candidate, and the confidence is the average across rounds.
+
+When the protocol is Auto and the upstream rejects the original one, the explanation under the verdict carries a note such as "The upstream does not support Messages, so this run switched to Chat Completions automatically"; the verdict is based on the samples taken after the switch.
 
 A verdict is a relative ranking within the reference bank. Models outside the bank, fine-tuned or quantized models, and relays that add a system prompt or rewrite requests can all shift the ranking. When you see "Mismatch", test a few more rounds at different times and read it together with the trend.
 

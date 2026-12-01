@@ -2,19 +2,11 @@
 
 # 模型实验室 · Model Lab
 
-[![Release](https://img.shields.io/badge/release-1.0.9-2f81f7)](https://github.com/xiaopeng66/magpie-model-lab/releases/tag/v1.0.9)
 [![License](https://img.shields.io/badge/license-MIT-3fb950)](LICENSE)
-[![Magpie](https://img.shields.io/badge/Magpie-0.1.2905%2B-8957e5)](https://usemagpie.ai)
 
 **在 Magpie 中对比模型的推理回答、HTML 动画和指纹匹配，并按计划跟踪表现。**
 
-直接使用 Magpie 已配置的供应商、模型和账号，支持跨供应商、多 API Key 的同名模型对比。回答、思考、用量和历史集中查看，测试结果保存在本机。
-
-Model Lab compares AI models in Magpie using reasoning puzzles, HTML animations and model fingerprints, with scheduled tests and local history. [English overview](#english).
-
-[功能概览](#功能概览) · [安装与上手](#安装与上手) · [测试与对比](#测试与对比) · [结果与数据](#结果与数据) · [常见问题](#常见问题)
-
-> **1.0.9**：新增动画 GIF 导出，完善 Windows 异常退出后的启动恢复、本地更新中断恢复、参考库更新和配置迁移。详见 [更新记录](CHANGELOG.md)。
+[功能概览](#功能概览) · [安装与上手](#安装与上手) · [测试与对比](#测试与对比) · [结果与数据](#结果与数据) · [常见问题](#常见问题) · [English](#english)
 
 ## 功能概览
 
@@ -40,9 +32,9 @@ Model Lab compares AI models in Magpie using reasoning puzzles, HTML animations 
 magpie plugin add github:xiaopeng66/magpie-model-lab
 ```
 
-命令末尾加 `#v1.0.9` 可固定安装当前正式版。发现列表受 GitHub 索引和缓存影响，暂时搜不到时可使用命令安装；当前发布渠道为 GitHub，npm 暂未上线。
+需要固定安装时，可在命令末尾附加对应的发行标签。发现列表受 GitHub 索引和缓存影响，暂时搜不到时可使用命令安装。当前发布渠道为 GitHub，npm 暂未上线。
 
-也可从 [v1.0.9 Release](https://github.com/xiaopeng66/magpie-model-lab/releases/tag/v1.0.9) 下载 `magpie-pelican-bench-1.0.9.zip`，核对同页 SHA-256 校验文件后解压到固定目录。在插件页添加**直接包含 `package.json` 的文件夹**，或在该目录运行 `magpie plugin add .`。Windows 安装脚本及渠道规则见 [发布与发现指南](docs/publishing.md)。
+也可下载发行页面中的 ZIP，核对同页 SHA-256 校验文件后解压到固定目录。在插件页添加**直接包含 `package.json` 的文件夹**，或在该目录运行 `magpie plugin add .`。Windows 安装脚本及渠道规则见发布与发现指南。[GitHub Releases](https://github.com/xiaopeng66/magpie-model-lab/releases) · [发布与发现指南](docs/publishing.md)
 
 ### 第一次测试
 
@@ -55,7 +47,7 @@ magpie plugin add github:xiaopeng66/magpie-model-lab
 
 ### 升级已有安装
 
-技术包名和数据目录继续使用 `magpie-pelican-bench`，沿用已有参数、计划、历史、备注、保护状态和用量。等待活动测试结束，停用插件并完整备份数据；替换本地文件后重新启用插件、重新打开页面，确认顶部版本为 **1.0.9**。历史仍按已设置的保留策略管理。
+技术包名和数据目录继续使用 `magpie-pelican-bench`，沿用已有参数、计划、历史、备注、保护状态和用量。等待活动测试结束，停用插件并完整备份数据，替换本地文件后重新启用插件、重新打开页面，核对顶部版本与安装的发行版一致。历史仍按已设置的保留策略管理。
 
 使用本地替换工具时，中断恢复在下次运行替换／恢复工具时执行，单独恢复保持插件停用。具体命令见 [本地替换与中断恢复](docs/publishing.md#本地替换与中断恢复)。
 
@@ -100,7 +92,9 @@ magpie plugin add github:xiaopeng66/magpie-model-lab
 
 - **查找记录**：手动结果按提交批次查看，自动结果按日期、类型和时刻分组。详情可保存备注，历史可组合筛选备注、模型、账号、日期、结果和保护状态。
 - **保留与保护**：结果默认保留 **7 天**，可在历史页设为 **1–36500 天**或永久保留；缩短前预览影响，所有清理入口跳过受保护记录。模型和计划持续保留。
-- **批次留档**：支持 JSON 导出，单批预算为 **16 MiB**，超限时原始文件仍可从「保存位置」获取。批次 JSON 用于留档和分析，当前不提供历史恢复入口。
+- **批次留档**支持 JSON 导出，单批预算为 **16 MiB**，超限时原始文件仍可从「保存位置」获取，导出可选择隐藏元数据中的账号、本机路径和请求标识。
+
+批次 JSON 用于留档和分析，当前不提供历史恢复入口。
 
 ### 请求控制与每日用量
 
@@ -112,7 +106,7 @@ magpie plugin add github:xiaopeng66/magpie-model-lab
 
 结果、参数、备注、保护状态和用量保存在本机 Magpie 配置目录的 `magpie-pelican-bench/` 中，运行记录位于 `runs/`，可通过「保存位置」打开。测试请求经 Magpie 网关发送至所选供应商；指纹参考库默认从 `lm.ikale.io` 或 `cdn.jsdmirror.com` 下载并缓存，不向参考库服务上传测试记录。
 
-「本地设置 → 配置迁移」使用独立配置 JSON 迁移设置、常用参数、模型目标和计划，导入时可重新绑定账号、选择保留或覆盖，并在预览后确认。配置不含宿主凭据、历史回答或用量账本，分享模式默认去除账号绑定；受影响或新计划保持暂停，核对后再启用。历史批次 JSON 则可能包含提示词、回复、账号标识和本机路径，分享前请检查。
+「本地设置 → 配置迁移」使用独立配置 JSON 迁移设置、常用参数、模型目标和计划，导入时可重新绑定账号、选择保留或覆盖，并在预览后确认。配置不含宿主凭据、历史回答或用量账本，分享模式默认去除账号绑定，受影响或新计划保持暂停，核对后再启用。历史批次 JSON 用于留档和分析，可勾选「分享时隐藏账号与本机路径」，提示词、模型回复、思考、动画源码和错误正文仍会保留，分享前请检查正文。
 
 ## 常见问题
 
@@ -123,7 +117,7 @@ magpie plugin add github:xiaopeng66/magpie-model-lab
 
 ## 文档与开发
 
-[使用说明](docs/usage.md) · [自动测试说明](docs/favorites-guide.md) · [发布与发现指南](docs/publishing.md) · [更新记录](CHANGELOG.md)
+[使用说明](docs/usage.md) · [自动测试说明](docs/favorites-guide.md) · [发布与发现指南](docs/publishing.md) · [发行说明](https://github.com/xiaopeng66/magpie-model-lab/releases)
 
 源码使用原生 HTML/CSS/JavaScript 与 Node/Bun，无前端构建步骤。使用 **Node 22+ 或 Bun** 独立调试：
 
@@ -159,8 +153,8 @@ Requirements: Magpie **0.1.2905+**. Install with:
 magpie plugin add github:xiaopeng66/magpie-model-lab
 ```
 
-Alternatively, download the ZIP and SHA-256 checksum from [v1.0.9](https://github.com/xiaopeng66/magpie-model-lab/releases/tag/v1.0.9). Extract it and add the folder containing `package.json` in Magpie. No frontend build is required.
+Alternatively, download the ZIP and SHA-256 checksum, extract it and add the folder containing `package.json` in Magpie. No frontend build is required. [GitHub Releases](https://github.com/xiaopeng66/magpie-model-lab/releases)
 
 Tests use your provider quota. New schedules start paused, require the plugin service to stay running, and do not catch up missed times. Results stay local and are retained for 7 days by default; protected records are skipped during cleanup. Fingerprints are reference-bank evidence, and candy scores check the final numeric answer; neither establishes model identity or a formal IQ score.
 
-See the [usage guide](docs/usage.md), [automation guide](docs/favorites-guide.md), and [changelog](CHANGELOG.md) for details.
+See the usage guide, automation guide, and release notes for details. [Usage guide](docs/usage.md) · [Automation guide](docs/favorites-guide.md) · [Release notes](https://github.com/xiaopeng66/magpie-model-lab/releases)

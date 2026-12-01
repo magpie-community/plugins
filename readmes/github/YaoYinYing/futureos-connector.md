@@ -79,9 +79,9 @@ installer does the other two.
 
 | file | what goes in | who writes it afterwards |
 | --- | --- | --- |
-| `~/.future/agent/models.json` | one provider, `magpie`: `api: openai-completions`, `baseUrl: http://127.0.0.1:3425/v1`, and magpie's model catalogue as its model list | FutureOS's Agent — re-run the installer to re-sync |
+| `~/.future/agent/models.json` | **one provider**, `magpie`, in its *inert* state: `baseUrl` `http://127.0.0.1:9/v1` and `models: []`. Connecting writes the gateway and the catalogue into it; disconnecting puts these values back | magpie, through the plugin |
 | `~/.future/agent/auth.json` | `magpie: { type: "api_key", key: "magpie-futureos" }` | the installer |
-| `~/.future/agent/settings.json` | `defaultModel`, and the pinned path into `slot.js` | magpie, when you pick a model |
+| `~/.future/agent/settings.json` | nothing, unless you switch models inside FutureOS (its own `defaultModel`) | FutureOS |
 
 Every write leaves a `*.bak-<timestamp>` copy beside the original, and nothing is
 written when a value is already right. Files are merged, not replaced: the
@@ -89,30 +89,79 @@ providers, keys and settings you already had are left alone.
 
 ## How a model gets chosen
 
-FutureOS names its default model as one string, `defaultModel`, spelled
-`"<provider>/<model id>"`. magpie writes the bare model id it picked at the path
-the plugin declares. Those two spellings are why this plugin writes two keys:
+Two keys, in the one file magpie owns:
 
-| key in `settings.json` | value | read by |
-| --- | --- | --- |
-| `defaultModel` | `magpie/group/levin-power` | FutureOS, when a session starts |
-| `magpieModel` | `group/levin-power` | magpie's Agents row (what it shows and reads back) |
+| state | `baseUrl` | `models` | what FutureOS does |
+| --- | --- | --- | --- |
+| installed (disconnected) | `http://127.0.0.1:9/v1` | `[]` | no magpie model, nothing routes to magpie |
+| connected | `http://127.0.0.1:3425/v1` | magpie's catalogue, your pick first | uses your pick |
 
-`magpieModel` is not a FutureOS setting; FutureOS leaves unknown keys untouched,
-and magpie removes it again when you disconnect. Everything magpie writes is
-remembered key by key and put back on `magpie futureos default`.
+`models[0]` is the model magpie connected to — FutureOS uses a provider's first
+model when no default model is chosen, which is why the pick in magpie's Agents
+row takes effect without a second file to write. Your channel choice survives as
+the name (`west-lake-ts: Qwen`), and switching inside FutureOS writes its own
+`defaultModel` (`magpie/west-lake-ts/Qwen`), which it honours immediately.
 
-## Then, in the app
+## One provider, and why it holds the model list
 
-**magpie → Agents → the FutureOS row → pick a model.** FutureOS reads
-`defaultModel` when a session starts, so send the next message or open a new
-session.
+The connector adds exactly **one** provider to FutureOS — `magpie` — and never
+turns magpie's channels into providers of their own: channels come and go, and as
+structure in another app's configuration every change would need a migration.
 
-Undo:
+The provider also carries magpie's catalogue, because FutureOS will not pass an
+undeclared model id through to the gateway (measured on 2.1.2: the call falls back
+to the provider's first model and fails). That list is what lets you switch models
+*inside* FutureOS, and it is written by the plugin at connect time, not by the
+installer — so a disconnect takes it away again.
 
-```sh
-magpie futureos default
-```
+The plugin can do that because magpie keeps and restores every key it wrote in the
+one file a plugin names. Both the address and the list live in `models.json`, so
+one disconnect undoes both.
+
+## The flow
+
+1. **Install, one command** — `install.sh` (below). It adds the plugin, writes
+   magpie's provider into FutureOS and remembers what FutureOS looked like before.
+2. **magpie → Agents → the FutureOS row → pick a model or a routing group.**
+   magpie's own catalogue is what the row lists, so `group/…` and `auto/…` groups
+   are there alongside single models.
+3. **Start FutureOS and just use it.** The model you picked is `defaultModel`.
+4. **Switch inside FutureOS** — its own model picker lists every magpie model,
+   each name prefixed with the channel it arrives through (`west-lake-ts: Qwen`,
+   `auto: DeepSeek V4.1 Flash 1017`). Picking one takes effect on the next
+   message; no restart, and magpie's row follows along because both read the same
+   key.
+5. **Quit FutureOS, then disconnect in magpie** — magpie → Agents → the FutureOS
+   row → disconnect. The provider goes back to its inert state: no models, a
+   `baseUrl` that reaches nothing, so FutureOS starts as it did before
+   (`future-agent: no model configured yet`) and never touches magpie again.
+   Measured: 57 models before, 0 after, and a run afterwards produced no magpie
+   usage at all.
+
+   For a factory-default install, also remove the entry and the key — from a clone
+   *or* straight from the repository:
+
+   ```sh
+   sh install.sh --uninstall                       # in a clone
+   curl -fsSL https://raw.githubusercontent.com/YaoYinYing/futureos-connector/main/install.sh | sh -s -- --uninstall
+   ```
+
+   The `-s --` matters: without it `sh` reads `--uninstall` as its own option. Through
+   a pipe there is no script directory, so the installer downloads the newest
+   `tools/pin-slot.mjs` and runs that — it works even when the plugin is already gone.
+
+   That deletes the provider, its key, and restores `models.json`, `settings.json`
+   and `auth.json` exactly as the installer found them — deleted, if FutureOS had
+   none.
+
+   A provider left connected by an older version of this connector has no recorded
+   state to go back to, so that one disconnect does nothing. Quit FutureOS and run
+   `curl …/install.sh | sh -s -- --reset` once; the next connect/disconnect is a
+   clean pair.
+
+   One thing disconnect cannot undo: if you switched models *inside* FutureOS, its
+   own `defaultModel` still names a magpie model. Nothing resolves it once the
+   provider is inert, and `--uninstall` clears it.
 
 ## If you must do it by hand
 
@@ -179,11 +228,14 @@ a config without the key meant anyway.
 
 ## Limitations
 
-- **The model list is a snapshot.** magpie's catalogue is copied into FutureOS when
-  you install, because FutureOS resolves `defaultModel` against its own provider
-  list. Models magpie gains later are not there until you re-run the installer
-  (quit FutureOS first). The Agents row can still pick them; FutureOS simply will
-  not find them.
+- **The model list is a snapshot, taken at connect time.** magpie's catalogue is
+  copied into FutureOS when you connect, because FutureOS will not pass an
+  undeclared id through and reads a provider's list only when its Agent starts. A
+  model magpie gains later needs `install.sh` again (FutureOS quit) and then a
+  fresh connect, so the plugin sends the new list.
+- **The channel lives in the model name.** It is the only per-model text FutureOS
+  shows besides the id, and a `·` or Chinese is refused, so it reads
+  `west-lake-ts: Qwen` rather than `Qwen · west-lake-ts`.
 - **`magpieModel` is one stray key.** FutureOS ignores settings keys it does not
   know, and magpie removes the key on disconnect — but if FutureOS ever rewrote
   `settings.json` from a typed struct instead of merging, the key would disappear
@@ -199,6 +251,12 @@ a config without the key meant anyway.
   protocol magpie's gateway serves for `/v1/chat/completions`.
 - **FutureOS's own picker still offers everything else.** This plugin does not
   hide or remove other providers; it adds one and points the default model at it.
+- **Disconnecting leaves an empty provider entry.** After a disconnect the provider
+  is still listed in FutureOS's Providers page with `models: []` and the inert
+  address. It routes nothing and offers nothing; `--uninstall` removes it.
+- **The picker is a snapshot of magpie's catalogue.** Switching inside FutureOS
+  works instantly for the models that are listed; a model magpie adds later needs
+  one re-run of the installer (FutureOS quit) to appear.
 - **One agent, one provider id.** The connector owns the provider id `magpie`. If
   you already had a provider by that name pointing elsewhere, it refuses unless you
   pass `--force`.
@@ -227,6 +285,38 @@ Technology (hangzhou) Co., Ltd), magpie 0.1.5085, Node 26.12.0:
   against a copy taken before connecting: identical); the stray `magpieModel` key
   is gone.
 - Without the pin, the plugin refuses to load and `magpie ls` has no FutureOS row.
+
+Then the five-step flow, end to end on a factory-default FutureOS (macOS 27.0.1,
+FutureOS 2.1.2, magpie 0.1.5085), with `~/.future/agent` holding none of
+`settings.json` / `models.json` / `auth.json`:
+
+- `install.sh` → plugin added, provider `magpie` created **inert**
+  (`baseUrl: http://127.0.0.1:9/v1`, `models: []`), catalogue pinned into the
+  plugin, snapshot recording that all three files were absent.
+- `magpie futureos group/levin-power` → the provider became
+  `baseUrl: http://127.0.0.1:3425/v1` with `57` models, `group/levin-power` first.
+- FutureOS then saw 57 magpie models and a run used the connected pick:
+  `"req":"group/levin-power"`, `"served":"deepseek-flash"`, `"agent":"futureos"`.
+- **Switching inside FutureOS** (`future config set defaultModel
+  magpie/west-lake-ts/Qwen`, the key its picker writes) → next run
+  `"req":"west-lake-ts/Qwen"`, no restart.
+- **Disconnect** (FutureOS closed) → `models.json` back to the inert
+  `baseUrl`/`models: []` it had before the connect, FutureOS saw **0** magpie
+  models, and a run produced **no** new `"agent":"futureos"` usage row; the Agent
+  logged `no model configured yet`, i.e. it behaved like a fresh install.
+- `--uninstall` on top of that deleted the provider, the key and the files that
+  did not exist before.
+
+Naming the channels took three attempts, each decided by measurement (magpie
+0.1.5085): a per-channel provider (`magpie-west-lake-ts`) worked end to end —
+`defaultModel: "magpie-west-lake-ts/west-lake-ts/Qwen"`, a run produced
+`"agent":"futureos"`, `"req":"west-lake-ts/Qwen"` — but wrote magpie's changing
+structure into FutureOS. A single slot model that the plugin rewrites on connect is
+impossible: a `models.json` rewrite is ignored until the Agent restarts, so every
+model switch would need a FutureOS restart. What ships is one provider with the
+channel in each model's name: 57 ids, 0 duplicate names, and a run on
+`magpie/group/levin-power` produced `"req":"group/levin-power"` with
+`"agent":"futureos"`.
 
 Two things the build hit that later bit someone, both fixed here: a local
 `magpie plugin add ./dir` needs `main` in `package.json`, and a long `data:` URI in

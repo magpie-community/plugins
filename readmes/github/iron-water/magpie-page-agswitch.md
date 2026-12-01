@@ -1,0 +1,112 @@
+# magpie-page-agswitch
+
+A [magpie](https://usemagpie.ai) page plugin that switches **Antigravity desktop**
+between the Google accounts already stored by magpie's `agy-cli` plugin, then
+restarts Antigravity.
+
+Windows only. It reuses existing refresh tokens; it does not open a Google
+login page or create accounts.
+
+## Install
+
+From magpie **Plugins → Discover → Unofficial · GitHub**, or:
+
+```powershell
+magpie plugin add github:iron-water/magpie-page-agswitch
+```
+
+The page appears as **AG Switch** / **Antigravity 账号** under Plugins in the
+sidebar.
+
+## Use
+
+1. Open **AG Switch**.
+2. Click **切换** next to an account.
+3. Confirm. Antigravity closes, the account's token is written, and Antigravity
+   opens again. The page verifies the signed-in email through `GetUserStatus`.
+
+Save unsaved work first. If Antigravity stays open because a save dialog is
+showing, the switch stops and reports it instead of forcing the app closed.
+
+## Tags
+
+Each account row has three manual tag buttons:
+
+- **刚刚用过**
+- **付费 Pro**
+- **已禁用**
+
+Click a tag to turn it on or off for that account. Tags are not read from
+Google or magpie; they are stored only in
+`~/.config/magpie/page-agswitch-tags.json` (`XDG_CONFIG_HOME` when set), keyed
+by email. They survive plugin reinstalls and are shared by every magpie window
+on this computer.
+
+## Requirements
+
+- Windows 10/11.
+- Antigravity desktop 2.x at the default install path
+  `%LOCALAPPDATA%\Programs\antigravity\Antigravity.exe`.
+- magpie's `agy-cli` plugin with accounts under
+  `%USERPROFILE%\.local\state\magpie-agy-bridge\accounts`.
+- magpie `>= 0.1.1340`.
+
+## How it works
+
+Antigravity's `language_server.exe` reads the shared Google OAuth token from
+the Windows generic credential `gemini:antigravity` at startup, with
+`~/.gemini/antigravity-cli/antigravity-oauth-token` as a fallback. Each agy-cli
+account home stores the same JSON shape.
+
+The page runs a local HTTP service on `127.0.0.1` (the port magpie passes). On a
+switch it:
+
+1. gracefully closes Antigravity;
+2. writes the chosen account's token JSON to `gemini:antigravity`;
+3. writes the CLI fallback token file;
+4. updates `agy.onboarding.lastLoginUsername` in
+   `%APPDATA%\Antigravity\app_storage.json`;
+5. starts Antigravity and verifies the email via `GetUserStatus`.
+
+It does not change magpie's `switch-only` setting, agy routing, quotas or the
+Antigravity installation/device ID. It only swaps the desktop credential.
+
+## Security
+
+- The service listens on `127.0.0.1` only.
+- API calls need a random per-start token embedded in the served page, plus a
+  matching Host and Origin (the sandboxed magpie frame sends `Origin: null`).
+- The page and service read local token files; the plugin itself makes no
+  network request to Google. Antigravity makes its normal requests after it
+  starts.
+- The plugin does not print tokens or send them anywhere.
+
+Switching only changes which existing sign-in is active. It does not lift an
+account-level ban or quota limit; using several accounts to evade restrictions
+may violate the provider's terms.
+
+## Uninstall
+
+```powershell
+magpie plugin rm github:iron-water/magpie-page-agswitch
+```
+
+(or remove the local path/folder install in magpie's Plugins page).
+
+## Development
+
+The repository is the installed plugin source:
+
+```text
+index.mjs          starts the local service
+server.mjs         HTTP API and static UI
+web/index.html     account list and in-page confirmation
+page/              magpie-hosted launcher (sandboxed frame)
+server/switch.ps1  credential swap, app restart and verification
+```
+
+No build step and no runtime dependencies.
+
+## License
+
+MIT © 2026 iron-water

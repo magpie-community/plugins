@@ -26,6 +26,8 @@ magpie plugin add /path/to/magpie-multi-usage
 
 Open **Multi-Device Usage** (**多端用量**) in the Magpie sidebar — local usage loads automatically with zero setup.
 
+Bundled vendor logos load in the Models and Providers tabs in Magpie Desktop and Magpie Web.
+
 ## Multi-device relay setup
 
 ### 1. Create a dedicated private GitHub repository
