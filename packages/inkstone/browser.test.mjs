@@ -6,6 +6,7 @@ import { expect, test } from "bun:test"
 import {
   browserArgs,
   browserCandidates,
+  accountProfileDir,
   jwtExp,
   profileDir,
   readUaaToken,
@@ -98,6 +99,21 @@ test("headless renewal gets its own argv and the profile is per platform", () =>
     join("C:\\Users\\u\\AppData\\Local", "magpie", "inkstone-browser"),
   )
   expect(profileDir({ HOME: "/home/u" }, "linux").endsWith(join("magpie", "inkstone-browser"))).toBe(true)
+})
+
+test("each account gets its own profile, and an empty key falls back", () => {
+  const savedProfile = process.env.MAGPIE_INKSTONE_PROFILE
+  process.env.MAGPIE_INKSTONE_PROFILE = "/tmp/inkstone-profile"
+  try {
+    const base = "/tmp/inkstone-profile"
+    expect(accountProfileDir("acct-a")).toBe(join(base, "accounts", "acct-a"))
+    expect(accountProfileDir("acct-b")).toBe(join(base, "accounts", "acct-b"))
+    expect(accountProfileDir("")).toBe(base)
+    expect(accountProfileDir(undefined)).toBe(base)
+  } finally {
+    if (savedProfile === undefined) delete process.env.MAGPIE_INKSTONE_PROFILE
+    else process.env.MAGPIE_INKSTONE_PROFILE = savedProfile
+  }
 })
 
 test('off Windows the login wait ends on process exit, never on a title', async () => {
