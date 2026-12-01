@@ -501,6 +501,12 @@ const onlyRegion = (magpie) => {
 }
 const SPENT_MS = 60 * 60 * 1000 // a region Kiro said is used up, with no reset known, rests this long
 const PROBE_MS = 10 * 60 * 1000 // a region with no profile is asked for one again at most this often
+// a region that turned down a token another region takes (refuse) rests this
+// long: an organization that changes its Kiro subscription can take a region
+// away from an account whose saved profile there stays, and every call to it
+// is a 403 "The bearer token included in the request is invalid." however
+// often the token is renewed
+const REFUSED_MS = 60 * 60 * 1000
 const REMIND_SHARE = 80 // the share at which a region not enabled is pointed out
 
 // regionKey names an account for its credit regions: kiro-cli's or the
@@ -828,9 +834,10 @@ function account(client, magpie) {
   const regionStates = new Map()
   const stateOf = (key) => {
     let st = regionStates.get(key)
-    if (!st) regionStates.set(key, (st = { profiles: {}, probed: 0, spent: {}, builderID: false }))
+    if (!st) regionStates.set(key, (st = { profiles: {}, probed: 0, spent: {}, refused: {}, recheck: new Set(), builderID: false }))
     return st
   }
+  const refusedNow = (st, r) => st.refused[r] > Date.now()
   const creds = (auth, stale = false) =>
     locked(async () => {
       const id = auth?.type === "api" ? "key:" + auth.key : "oauth:" + (auth?.source ?? "own")
@@ -863,15 +870,23 @@ function account(client, magpie) {
       const st = stateOf(key)
       if (twoRegions(c) && !st.builderID) {
         c.profiles = { ...st.profiles, ...c.profiles }
-        if (c.profile) c.profiles[regionOf(c.profile, c.region)] ??= c.profile
-        if (CREDIT_REGIONS.some((r) => !c.profiles[r]) && Date.now() - st.probed > PROBE_MS) {
+        // a saved profile in a region that refuses the sign-in isn't put back
+        if (c.profile && !refusedNow(st, regionOf(c.profile, c.region))) c.profiles[regionOf(c.profile, c.region)] ??= c.profile
+        if ((st.recheck.size || CREDIT_REGIONS.some((r) => !c.profiles[r])) && Date.now() - st.probed > PROBE_MS) {
           st.probed = Date.now()
           try {
             const found = await profilesOf(c)
             if (Object.values(found).includes(BUILDER_ID_PROFILE)) {
               st.builderID = true
               c.profile ||= BUILDER_ID_PROFILE
-            } else c.profiles = { ...c.profiles, ...found }
+            } else {
+              // a region that refused the sign-in and Kiro no longer lists
+              // a profile in is gone from the account, saved without it
+              for (const r of st.recheck) if (!found[r]) delete c.profiles[r]
+              if (c.profile && !c.profiles[regionOf(c.profile, c.region)]) c.profile = ""
+              c.profiles = { ...c.profiles, ...found }
+            }
+            st.recheck.clear()
           } catch {}
         }
         st.profiles = c.profiles
@@ -909,7 +924,10 @@ function account(client, magpie) {
       const now = Date.now()
       const only = onlyRegion(magpie)
       const open = CREDIT_REGIONS.filter((r) => c.profiles[r] && (!only || r === only))
-      const pick = open.find((r) => !(st.spent[r] > now))
+      // a region refusing the sign-in is passed over while another takes it;
+      // every region refusing says the token is at fault, not a region
+      const taking = open.filter((r) => !refusedNow(st, r))
+      const pick = (taking.length ? taking : open).find((r) => !(st.spent[r] > now))
       if (pick) Object.assign(a, { region: pick, profile: c.profiles[pick] })
       // pinned to a region this account lacks, or has used up: no region to
       // send to, which ask() answers as every region used up
@@ -922,6 +940,15 @@ function account(client, magpie) {
     const st = stateOf(key)
     if (until < 0) delete st.spent[region]
     else st.spent[region] = until > Date.now() ? until : Date.now() + SPENT_MS
+  }
+  // refuse marks a region of an account as turning its sign-in down
+  // (REFUSED_MS), and has its profiles asked for again on the next call, so a
+  // region Kiro took away from the account is dropped from it
+  creds.refuse = (key, region) => {
+    const st = stateOf(key)
+    st.refused[region] = Date.now() + REFUSED_MS
+    st.recheck.add(region)
+    st.probed = 0
   }
   // renew is auth.refresh's: a sign-in kept here (not kiro-cli's or the
   // IDE's, which their owners keep) renewed under the same lock as the
@@ -1086,6 +1113,28 @@ async function listModels(a) {
     natives.set(m.id, m.native)
   }
   return list
+}
+
+// listedModels is the account's list as a chat call is answered: a 403 is
+// asked again with the token renewed, and one still turned down in an
+// Identity Center account's region (refuse) is asked in its other region.
+async function listedModels(creds, auth) {
+  let a = await creds(auth)
+  try {
+    return await listModels(a)
+  } catch (e) {
+    if (e?.status !== 403) throw e
+  }
+  a = await creds(auth, true)
+  try {
+    return await listModels(a)
+  } catch (e) {
+    if (e?.status !== 403 || !a.key || !creds.refuse) throw e
+    creds.refuse(a.key, a.region)
+    const next = await creds(auth)
+    if (next.pinned || next.region === a.region) throw e
+    return listModels(next)
+  }
 }
 
 // Request-time catalog reads are optional metadata.
@@ -2896,6 +2945,27 @@ async function ask(creds, auth, req, model, budget, signal, conversation) {
       return { status: 502, message: e.message }
     }
   }
+  // turned down again with a renewed token: the region refuses the sign-in
+  // (refuse), and an Identity Center account goes on in its other region
+  if (res.status === 403 && a.key && creds.refuse) {
+    const text = (await res.text()).slice(0, 1 << 20)
+    const f = { ...failure(res.status, text, requestID(res.headers)), wait: waitOf(res.headers, text) }
+    creds.refuse(a.key, a.region)
+    let next
+    try {
+      next = await creds(auth)
+    } catch (e) {
+      return { status: 401, message: e.message }
+    }
+    if (next.pinned || next.region === a.region) return f
+    a = next
+    try {
+      res = await send()
+    } catch (e) {
+      if (e?.name === "AbortError") throw e
+      return { status: 502, message: e.message }
+    }
+  }
   // an Identity Center account whose region's credits are used up goes on
   // in its other enabled region, once each; with none left it is used up
   // for magpie, and says which regions are and which aren't enabled
@@ -3591,6 +3661,8 @@ export async function KiroAuthPlugin({ client, magpie } = {}) {
               }
             }))
             if (reads.every((r) => r.error || !r.l)) throw reads.find((r) => r.error)?.error ?? new Error("Kiro read no credits")
+            // a region that turns down the token the other took refuses the sign-in
+            for (const r of reads) if (r.error?.status === 403) creds.refuse(a.key, r.region)
             const got = regionsUsage(reads, Date.now(), onlyRegion(magpie))
             for (const r of got.regions) creds.spend(a.key, r.region, r.full ? r.resetsAt || 0 : -1)
             u = got.usage
@@ -3661,7 +3733,7 @@ export async function KiroAuthPlugin({ client, magpie } = {}) {
       async models(provider, { auth } = {}) {
         if (!(auth?.type === "api" && auth.key) && auth?.type !== "oauth") return provider.models
         try {
-          const list = await listModels(await creds(auth))
+          const list = await listedModels(creds, auth)
           return Object.fromEntries(list.map((m) => [m.id, runtimeModel(m)]))
         } catch {
           return provider.models
