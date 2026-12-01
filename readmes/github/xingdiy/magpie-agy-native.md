@@ -1,0 +1,120 @@
+# Antigravity · native + magpie
+
+简体中文 | [English](README.en.md)
+
+`@magpie-community/agent-agy-native` 是一个 [magpie](https://github.com/yetone/magpie) 插件，把 magpie 里的模型追加进 Antigravity 自带的模型列表，桌面 App 和终端里的 `agy` 都适用。
+
+- Antigravity 保持 Google 登录，Google 的模型一个不少。
+- magpie 的模型排在 Google 模型后面，可以在模型选择器里直接选，也能担任 Orchestrator 的编排模型和执行模型。
+- 不修改 App，也不重签名；关掉插件就恢复原样。
+
+## 适合谁
+
+- 你在用 Antigravity，同时在 magpie 里接了别的模型（API Key、订阅、路由组），想在 Antigravity 里直接用。
+- 你用过 magpie 内置的 Antigravity 接入（网关模式），但不想丢掉 Google 登录。网关模式下 Antigravity 不再连 Google，Google 自己的模型，以及 `/boost`、`/teamwork` 等账号功能都会消失。
+- 你希望长对话按模型真实的上下文窗口压缩，而不是被卡在 256K。
+
+支持 macOS 和 Windows。macOS 已验收；Windows 已验证（Antigravity 桌面版与新终端里的 `agy`），开启开关后插件自动托管用户级 `CLOUD_CODE_URL` 环境变量（关闭开关时自动清除），平时直接开原版 Antigravity 即可生效，同时在 magpie 左侧 **Antigravity** 页面提供「一键重启生效」按钮。Linux 走的是同一条路径，但还没验收。详见[需要注意什么](#需要注意什么)。
+
+如果你介意 Google 能看出你的客户端和原版不同，就不适合用它，具体差异也在[需要注意什么](#需要注意什么)里。
+
+## 如何快速开始
+
+前提：macOS 或 Windows，已安装 Antigravity 和 magpie，且 magpie 正在运行。已验证的版本：Antigravity 2.36.0、agy 1.5.20、magpie 0.1.5070。
+
+1. 如果 magpie 的 **Agents** 页里，内置的 **Antigravity** 那一行是打开的，先关掉它。
+2. 安装插件。在 **Plugins › Discover** 里搜 **Antigravity · native + magpie** 点安装，或用命令行（`magpie` 不在 PATH 里时，macOS 改用 `/Applications/magpie.app/Contents/MacOS/magpie`，Windows 改用 `%LOCALAPPDATA%\Programs\magpie\magpie.com`）：
+
+   ```sh
+   magpie plugin add @magpie-community/agent-agy-native
+   ```
+
+   也可以直接从本地目录添加：`magpie plugin add <本地插件目录>`，无需额外安装脚本。
+
+3. 在 **Agents** 页打开 **Antigravity · native + magpie**（本地端点就绪后会自动托管环境）。
+4. 重启 Antigravity 使新模型生效：可直接打开 magpie 左侧边栏的 **Antigravity** 页面点击 **「一键重启生效」**（自动关闭旧窗口并重新启动），之后平时直接点桌面/任务栏原版图标即可生效；使用 `agy` 请新开终端。
+5. 打开 Antigravity 的模型选择器，Google 模型后面就是 magpie 的模型，带 `magpie` 标签。在终端里，可以用 `agy models` 查看列表，用 `agy --model magpie-…` 指定模型。
+
+**换注入的模型**：在 Agents 页这一行的「模型列表 → 筛选」里勾选，然后重启 Antigravity。
+
+**看每一轮用了哪个模型**：
+
+```sh
+tail -f ~/.config/magpie/agy-native/daemon.log
+```
+
+## 功能
+
+- **追加，不替换**：Google 下发的模型条目原样保留，magpie 的模型带 `magpie` 标签排在后面。有推理档位的模型，和 Gemini 一样带档位子菜单。
+- **用上 magpie 的全部能力**：magpie 模型的请求交给 magpie 网关处理，所以 magpie 支持的服务商、订阅和路由组都能用，它的故障转移、用量统计和隐私脱敏也照常生效。对话、工具调用和推理档位都已实测可用；图片输入还没有单独测试。
+- **按真实窗口压缩上下文**：magpie 模型的压缩点跟着模型自己的上下文窗口走，不受 Antigravity 给 Google 系模型设的 256K 上限。例如窗口 92.2 万、输出 12.8 万的模型，约到 79 万 token 才压缩。
+- **Orchestrator**：magpie 模型可以选作编排模型，也可以选作执行模型；也能和 Google 模型混搭，比如 Gemini 规划、magpie 模型执行。
+- **终端里的 `agy` 同样生效**。
+- **不改 App**：不修改、不重签 Antigravity，它照常自动更新。关掉插件这一行，Antigravity 就回到直连 Google。
+- **省心**：本地端点是一个独立进程，magpie 的插件宿主重启不影响它；插件更新后，会自动换成新版本的端点，正在进行的请求不受影响。
+
+### 选项
+
+用 `magpie plugin options @magpie-community/agent-agy-native '{…}'` 设置，或者在插件页点「选项」。
+
+| 选项 | 默认 | 说明 |
+| --- | --- | --- |
+| `port` | `47390` | 本地端点的端口，只监听 127.0.0.1。 |
+| `shell` | `all` | `all`：所有交互式 shell 都导出 `CLOUD_CODE_URL`，终端里的 `agy` 也会追加模型；`app`：只对 Antigravity App 生效；`off`：不改 shell 配置，由你自己设置 `CLOUD_CODE_URL`。 |
+| `maxEntries` | `120` | 最多注入多少个条目，每个推理档位算一个。 |
+| `orchestrator` | `both` | magpie 模型在 Orchestrator 里能担任的角色：`both`（编排和执行）、`executors`（只执行）、`off`（都不行，同时也不再保持开关刷新走 Cloud Code，见下文）。 |
+| `upstream` | `https://daily-cloudcode-pa.googleapis.com` | Google Cloud Code 的地址。 |
+| `proxy` | 空 | 连接 Google 时用的 HTTP 代理；留空则使用 `HTTPS_PROXY`。 |
+| `apiProvider` | `API_PROVIDER_OPENAI_RESPONSES_VERTEX` | 注入条目声明的 apiProvider。改成 Google 系的值，会重新受 256K 上限约束。 |
+| `appPath` | 空 | Antigravity 可执行文件的自定义路径（便携版或非默认目录时使用）；留空自动探测。 |
+
+工作原理和实现细节见 [docs/DESIGN.md](docs/DESIGN.md)。
+
+## 需要注意什么
+
+- **平台**：macOS 已验收；Windows 已验证（Antigravity 桌面版与 `agy`，端点、模型注入和转发都正常）。Windows 上开启开关后插件自动写入并广播用户级 `CLOUD_CODE_URL` 环境变量，关闭开关（或把 `shell` 设为 `off`）时自动删除，不留残留；同时可在左侧 **Antigravity** 页面一键重启生效。Linux 走的是同一条路径，但还没验收。
+- **依赖未公开的机制**：改道靠的是 Antigravity 语言服务认的环境变量 `CLOUD_CODE_URL`。Google 没有公开这个变量，新版本可能会去掉。去掉之后，插件只是不再生效，Antigravity 本身照常可用。
+- **与网关模式互斥**：magpie 内置的 Antigravity 那一行（网关模式）开着时，Antigravity 不连 Google，插件也就无从追加。
+- **会改 shell 配置**：
+  - 打开这一行时，插件会在登录 shell 的配置文件（zsh 是 `~/.zshrc`）里写入一段带标记的代码。这段代码只在本地端点在线时导出 `CLOUD_CODE_URL`。
+  - 第一次修改前，原文件会备份到 `~/.config/magpie/agy-native/backups/`。
+  - 关掉这一行时，这段代码会被删掉。
+  - 不想让插件改 shell 配置，就把 `shell` 设为 `off`，自己设置 `CLOUD_CODE_URL`。
+- **改动要重启才生效**：打开或关闭这一行、调整注入的模型之后，都要重启 Antigravity；`agy` 要新开终端。
+- **本地端点承载 Antigravity 的全部 Google 流量**：所有请求都经过 `127.0.0.1:47390`。只要这一行开着、magpie 在运行，端点退出后插件会把它重新拉起。端点不在的那段时间，已经开着的 Antigravity 连不上 Google，重启 Antigravity 就能恢复直连。
+- **更新插件时**（`magpie plugin update`）：新版本的端点先启动，等旧端点手上的请求都跑完才接手，正在进行的任务不会被打断。如果 30 分钟里始终有请求在进行，旧端点到时也会让位，那时还没完成的请求会中断。
+- **Orchestrator 的取舍**：Google 下发的配置会让 Antigravity 把实验开关的刷新切到新的 AICode 服务。那条路不经过本地端点，几分钟后 magpie 模型就会从 Orchestrator 的候选名单里消失。为了保住名单，插件把 `use-aicode-mendel` 改为 false，让开关刷新继续走 Cloud Code。Google 能看到这个差异。用不到 Orchestrator 的话，把 `orchestrator` 设为 `off` 即可。
+- **账号风险**：发给 Google 的请求都由 Antigravity 自己发出，端点原样转发，除了上一条的开关。但在同一个会话里混用模型时，Google 会看到不是它的模型生成的回合（见[隐私](#隐私)）。所以仍不能保证不被识别或限制。是否使用、是否符合服务条款，请自行判断。
+- **注入数量有上限**：默认最多注入 120 个条目。另外，magpie 默认只给这一行开放一部分模型，可以在 Agents 页调整。
+
+## 隐私
+
+**magpie 模型的请求**：只发给 magpie，再由 magpie 发给你配置的服务商。这些请求不经过 Google，也不带你的 Google 令牌。如果你开启了 magpie 的隐私脱敏，同样会生效。
+
+**Google 模型的请求**：经本地端点原样转发给 Google，端点不记录内容。
+
+**仍会发给 Google 的内容**：下面两种情况来自 Antigravity 自身，和本插件无关。
+
+- 同一个会话里切回 Google 模型时，整段历史（包括 magpie 模型的回合）都会发给 Google。
+- Antigravity 的安全检查（Gemini Flash Lite）会发送最近几步操作的摘录；长会话的检查点摘要也由它生成。
+
+**本地保存的文件**：
+
+| 路径 | 内容 |
+| --- | --- |
+| `~/.config/magpie/agy-native.json` | magpie 写入的开关状态、网关地址、这一行的 key 和模型列表 |
+| `~/.config/magpie/agy-native/daemon.log` | 端点日志：每一轮用了哪个模型、耗时和 token 数；不记请求头和内容 |
+| `~/.config/magpie/agy-native/placeholders.json` | 每个 magpie 条目对应的占位编号，让保存过的模型设置在重启后仍指向同一个模型 |
+| `~/.config/magpie/agy-native/signature-vault.json` | magpie 模型在工具调用上的推理签名，最多 5000 条，保留 30 天 |
+| `~/.config/magpie/agy-native/backups/` | shell 配置文件首次修改前的备份 |
+
+**只在本机**：端点只监听 `127.0.0.1`，也只接受本机 Antigravity 和 agy 的请求。Host 不是 `127.0.0.1` 或 `localhost` 的请求会被拒绝，带 `Origin` 或 `Sec-Fetch-Site` 的请求（浏览器发出的）也会被拒绝，所以网页没法借它调用 magpie 的模型。管理接口还需要本地令牌。
+
+## 许可证
+
+[MIT](LICENSE)。
+
+- 灵感来自 [AGY Lab](https://github.com/Fanch-hui/agy-lab)：在语言服务和 Google 之间放一个本地端点，在模型目录里追加条目，再接管这些条目的生成请求。本项目没有使用 AGY Lab 的代码。
+- 两者做法不同。AGY Lab 重新打包并签名一份 App，修补语言服务和界面。本项目不改 App：用 `CLOUD_CODE_URL` 改道，用条目的 `apiProvider` 避开 256K 上限，用实验开关加入 Orchestrator 名单，模型由 magpie 提供。详见 [NOTICE.md](NOTICE.md)。
+- 插件图标是 Antigravity 的标志，取自 magpie 自带的图标（MIT）；标志本身归 Google 所有。
+- Antigravity、agy 和 Google Cloud Code 是 Google 的产品。本项目与 Google、magpie 的作者以及 AGY Lab 均无关联。
