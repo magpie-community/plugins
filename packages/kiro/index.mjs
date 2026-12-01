@@ -1386,6 +1386,29 @@ function contextFirst(messages) {
   return [...messages.slice(0, start), ...context.map((m) => ({ ...m, role: "user" })), { role: "assistant", content: UNDERSTOOD }, ...turn]
 }
 
+// BILLING_LINE is Claude Code's billing line, a system block of its own
+// (or the head of one): "x-anthropic-billing-header: cc_version=…;
+// cc_entrypoint=…; cch=…;", and with a first-party base URL also
+// cc_prompt_id, cc_prompt_index and cc_turn_index. It is for Anthropic,
+// and its fields change every turn.
+const BILLING_LINE = /^x-anthropic-billing-header:[^\n]*(?:\n|$)/
+
+// withoutBillingLine is the instructions' text without Claude Code's billing
+// line (#1774). Kiro's own clients send nothing like it, and Kiro reads it
+// as the first words of the first message, where the instructions go: with
+// cch changing every turn, Kiro's prefix cache missed from that line on, on
+// every call, and each call was billed in full (0.70 credits a call where
+// kiro2cc-proxy, which blanks cch, was billed 0.2 once cached).
+function withoutBillingLine(system) {
+  if (typeof system === "string") return system.replace(BILLING_LINE, "")
+  if (!Array.isArray(system)) return ""
+  return textOf(system.flatMap((b) => {
+    if (b?.type !== "text" || typeof b.text !== "string" || !BILLING_LINE.test(b.text)) return [b]
+    const rest = b.text.replace(BILLING_LINE, "")
+    return rest ? [{ ...b, text: rest }] : []
+  }))
+}
+
 function kiroRequest(req, model, profile, budget, conversation, scope, catalog) {
   const entries = []
   // the messages the caller marked for its prompt cache (cache_control),
@@ -1525,8 +1548,9 @@ function kiroRequest(req, model, profile, budget, conversation, scope, catalog) 
     if (u && (i !== latest || !u.images.length)) delete u.images
   })
   for (const e of entries) if (e.assistantResponseMessage && !e.assistantResponseMessage.toolUses.length) delete e.assistantResponseMessage.toolUses
-  // the instructions go at the head of the first message
-  let system = typeof req.system === "string" ? req.system : textOf(req.system)
+  // the instructions go at the head of the first message, without Claude
+  // Code's billing line (withoutBillingLine)
+  let system = withoutBillingLine(req.system)
   // Kiro has no field for the answer's format: it is told in words, at the
   // end of the instructions, as magpie's built-in tells it (inSystem)
   const format = formatText(req)

@@ -174,7 +174,10 @@ request:
   the API kiro-cli uses, with kiro-cli's headers. The region is the one the
   profile ARN names.
 - It turns the request into a Kiro conversation:
-  - The system prompt goes at the head of the first message.
+  - The system prompt goes at the head of the first message, without
+    Claude Code's billing line (`x-anthropic-billing-header: …`), whose
+    fields change every turn and would make Kiro's prompt cache miss on
+    every call (#1774).
   - System messages that end the conversation (Claude Code's environment
     context) are sent as a turn before the question, answered by Kiro IDE's
     "Understood.", so the question is the message answered (#538). After
