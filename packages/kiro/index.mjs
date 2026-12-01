@@ -519,13 +519,16 @@ const sameProfiles = (a, b) => {
 }
 const firstProfile = (profiles) => CREDIT_REGIONS.map((r) => profiles?.[r]).find(Boolean) ?? Object.values(profiles ?? {})[0] ?? ""
 
-// profilesOf is every profile Kiro lists for a sign-in, by its region.
-async function profilesOf(c) {
+// profilesOf is every profile Kiro lists for a sign-in, by its region. The
+// regions whose own listing answered go into answered: one that failed says
+// nothing of its profile.
+async function profilesOf(c, answered = new Set()) {
   const found = {}
   let last
   for (const region of CREDIT_REGIONS) {
     try {
       const out = await managementCall(region, { token: c.access, tokenType: tokenType(c) }, "List-Available-Profiles", null, {})
+      answered.add(region)
       for (const p of out?.profiles ?? []) if (p?.arn) found[regionOf(p.arn, region)] ??= p.arn
     } catch (e) {
       // a Builder ID sign-in the token didn't say was one
@@ -875,19 +878,24 @@ function account(client, magpie) {
         if ((st.recheck.size || CREDIT_REGIONS.some((r) => !c.profiles[r])) && Date.now() - st.probed > PROBE_MS) {
           st.probed = Date.now()
           try {
-            const found = await profilesOf(c)
+            const answered = new Set()
+            const found = await profilesOf(c, answered)
             if (Object.values(found).includes(BUILDER_ID_PROFILE)) {
               st.builderID = true
               c.profile ||= BUILDER_ID_PROFILE
             } else {
-              // a region that refused the sign-in and Kiro no longer lists
-              // a profile in is gone from the account, saved without it
-              for (const r of st.recheck) if (!found[r]) delete c.profiles[r]
+              // a region that refused the sign-in is gone from the account,
+              // saved without it, only when its own listing answered and
+              // named no profile there; a listing that failed (a 403, a 5xx,
+              // a timeout) keeps it, passed over while refused
+              for (const r of st.recheck) if (answered.has(r) && !found[r]) delete c.profiles[r]
               if (c.profile && !c.profiles[regionOf(c.profile, c.region)]) c.profile = ""
               c.profiles = { ...c.profiles, ...found }
             }
-            st.recheck.clear()
           } catch {}
+          // asked once for each refusal: a region refusing again is
+          // rechecked again (refuse), not every PROBE_MS meanwhile
+          st.recheck.clear()
         }
         st.profiles = c.profiles
         if (st.builderID) delete c.profiles
@@ -950,6 +958,7 @@ function account(client, magpie) {
     st.recheck.add(region)
     st.probed = 0
   }
+  creds.refusing = (key, region) => refusedNow(stateOf(key), region)
   // renew is auth.refresh's: a sign-in kept here (not kiro-cli's or the
   // IDE's, which their owners keep) renewed under the same lock as the
   // requests' refresh, so the two never spend one refresh token. It saves
@@ -3661,8 +3670,26 @@ export async function KiroAuthPlugin({ client, magpie } = {}) {
               }
             }))
             if (reads.every((r) => r.error || !r.l)) throw reads.find((r) => r.error)?.error ?? new Error("Kiro read no credits")
-            // a region that turns down the token the other took refuses the sign-in
-            for (const r of reads) if (r.error?.status === 403) creds.refuse(a.key, r.region)
+            // a region that turns down the token the other took is read again
+            // with the token renewed, as a chat's 403 is, and refuses the
+            // sign-in only if it turns that down too. One already refused
+            // isn't renewed for on every read.
+            const turned = reads.filter((r) => r.error?.status === 403 && !creds.refusing(a.key, r.region))
+            let renewed
+            if (turned.length)
+              try {
+                renewed = await creds(auth, true)
+              } catch {}
+            if (renewed)
+              for (const r of turned) {
+                try {
+                  r.l = await usageLimits({ ...renewed, region: r.region, profile: a.profiles[r.region] }, true)
+                  delete r.error
+                } catch (error) {
+                  r.error = error
+                  if (error?.status === 403) creds.refuse(a.key, r.region)
+                }
+              }
             const got = regionsUsage(reads, Date.now(), onlyRegion(magpie))
             for (const r of got.regions) creds.spend(a.key, r.region, r.full ? r.resetsAt || 0 : -1)
             u = got.usage

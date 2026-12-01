@@ -5,8 +5,9 @@
 // "The bearer token included in the request is invalid." however often the
 // token was renewed, while eu-central-1 read the same token's credits, until
 // the account was signed in again. A region that turns down a renewed token
-// is now passed over, its profile asked for again, and dropped when Kiro no
-// longer lists one there.
+// is now passed over, its profile asked for again, and dropped only when its
+// own listing answers and names no profile there: a listing that failed keeps
+// the user's saved sign-in as it was.
 import { test, expect, afterAll, beforeAll, afterEach } from "bun:test"
 import { homedir, tmpdir } from "node:os"
 import { realpathSync } from "node:fs"
@@ -42,11 +43,14 @@ const STOP = { message: "stop here" }
 const MAX_ASKS = 8
 
 // kiro is Kiro's API: refused are the regions that turn down every token,
-// listed the regions that still list the account's profile, refusedOnce a
-// region that turns down only the first token it is sent
-function kiro({ refused = [], listed = ["eu-central-1"], refusedOnce = "" } = {}) {
+// listed the regions whose listing still names the account's profile (the
+// others answer with none), listFails a region's listing failing with a
+// status, refusedOnce a region whose chat turns down only the first token it
+// is sent, usageOnce one whose credits read does
+function kiro({ refused = [], listed = ["eu-central-1"], listFails = {}, refusedOnce = "", usageOnce = "" } = {}) {
   const seen = { profiles: [], usage: [], models: [], chat: [], renewed: 0 }
   let once = !!refusedOnce
+  let usageFirst = !!usageOnce
   globalThis.fetch = async (input, init = {}) => {
     const url = new URL(String(input))
     const region = url.host.split(".")[1]
@@ -57,11 +61,15 @@ function kiro({ refused = [], listed = ["eu-central-1"], refusedOnce = "" } = {}
     const no = refused.includes(region)
     if (url.pathname === "/List-Available-Profiles") {
       seen.profiles.push(region)
-      if (no && !listed.includes(region)) return Response.json(INVALID, { status: 403 })
+      if (listFails[region]) return Response.json({ message: "listing failed" }, { status: listFails[region] })
       return Response.json({ profiles: listed.includes(region) ? [{ arn: region === "us-east-1" ? US : EU }] : [] })
     }
     if (url.pathname === "/Get-Usage-Limits") {
       seen.usage.push(region)
+      if (usageFirst && region === usageOnce) {
+        usageFirst = false
+        return Response.json(INVALID, { status: 403 })
+      }
       return no ? Response.json(INVALID, { status: 403 }) : Response.json(limits())
     }
     if (url.pathname === "/List-Available-Models") {
@@ -91,7 +99,7 @@ const ask = async (h, a) => {
   return { status: res.status, message: (await res.json())?.error?.message ?? "" }
 }
 
-test("a region that turns down a renewed token is passed over, and dropped once Kiro lists no profile there", async () => {
+test("a region that turns down a renewed token is passed over, and dropped once its listing names no profile there", async () => {
   const auth = account()
   const seen = kiro({ refused: ["us-east-1"] })
   const saves = []
@@ -124,6 +132,25 @@ test("a region still listed but refusing is kept with the account and passed ove
   expect(seen.chat).toEqual([["eu-central-1", EU]])
 })
 
+// yetone's review of 54c90db7: a listing that failed was taken for one that
+// named no profile, and the region was deleted from the saved sign-in
+test("a region whose listing fails (a 5xx, or a 403 on the listing alone) stays in the saved sign-in", async () => {
+  for (const status of [503, 403]) {
+    const auth = account()
+    const seen = kiro({ refused: ["us-east-1"], listFails: { "us-east-1": status } })
+    const saves = []
+    const h = await hooks(saves)
+    await ask(h, auth())
+    expect(seen.chat).toEqual([["us-east-1", US], ["us-east-1", US], ["eu-central-1", EU]])
+    expect(seen.profiles).toContain("us-east-1")
+    expect(saves.at(-1)).toMatchObject({ profileArn: US, profiles: { "us-east-1": US, "eu-central-1": EU } })
+    // passed over while refused, all the same
+    seen.chat.length = 0
+    await ask(h, auth())
+    expect(seen.chat).toEqual([["eu-central-1", EU]])
+  }
+})
+
 test("a 403 a renewal clears refuses nothing: the region is used again", async () => {
   const auth = account()
   const seen = kiro({ refusedOnce: "us-east-1" })
@@ -150,19 +177,37 @@ test("every region turning the token down is the 403, and no region is shut out 
   expect(seen.chat.length).toBeGreaterThan(0)
 })
 
-test("a usage read refused in one region and taken in the other marks that region", async () => {
+test("a usage read turned down in one region, and again with the token renewed, marks that region", async () => {
   const auth = account()
   const seen = kiro({ refused: ["us-east-1"] })
   const h = await hooks()
   const u = await h.auth.usage(async () => auth())
   expect(u.error).toBeUndefined()
   expect(u.windows.some((w) => w.name === "Credits (us-east-1)" && w.display === "couldn't be read")).toBe(true)
+  expect(seen.usage.filter((r) => r === "us-east-1")).toHaveLength(2)
+  expect(seen.renewed).toBe(1)
   // the next request goes to eu-central-1 alone, its profiles asked for again
   seen.profiles.length = 0
   await ask(h, auth())
   expect(seen.chat).toEqual([["eu-central-1", EU]])
   expect(seen.profiles.length).toBeGreaterThan(0)
-  expect(seen.renewed).toBe(0)
+  // a region already refused isn't renewed for on the next read
+  await h.auth.usage(async () => auth())
+  expect(seen.renewed).toBe(1)
+})
+
+test("one usage 403 a renewal clears refuses nothing: the region is read and used", async () => {
+  const auth = account()
+  const seen = kiro({ usageOnce: "us-east-1" })
+  const saves = []
+  const h = await hooks(saves)
+  const u = await h.auth.usage(async () => auth())
+  expect(u.windows.some((w) => w.name === "Credits (us-east-1)" && w.display !== "couldn't be read")).toBe(true)
+  seen.profiles.length = 0
+  await ask(h, auth())
+  expect(seen.chat).toEqual([["us-east-1", US]])
+  expect(seen.profiles).toEqual([])
+  expect(saves.every((s) => s.profiles?.["us-east-1"] === US)).toBe(true)
 })
 
 test("the model list is read in the region that takes the token", async () => {

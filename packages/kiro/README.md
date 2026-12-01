@@ -355,14 +355,15 @@ again.
   on as it is.
 - With every enabled region used up, the answer is a 429 naming them, and a
   region not enabled, so magpie goes on to another account.
-- A region that answers 403 to a renewed token (a chat or a model list),
-  or to the credits read the other region answers, refuses the sign-in:
-  an organization that changes its subscription can take a region away
-  while its profile stays saved. That region is passed over for an hour,
-  the request goes on in the other, and the profiles are listed again at
-  once; a region Kiro no longer lists a profile in is dropped from the
-  account. With every region refusing, the token is at fault and the 403 is
-  passed on; no region is shut out for it.
+- A region that answers 403 to a renewed token (a chat, a model list, or a
+  credits read the other region answers) refuses the sign-in: an
+  organization that changes its subscription can take a region away while
+  its profile stays saved. That region is passed over for an hour, the
+  request goes on in the other, and the profiles are listed again at once.
+  The region is dropped from the saved sign-in only when its own listing
+  answers and names no profile there; a listing that fails keeps it, passed
+  over while refused. With every region refusing, the token is at fault and
+  the 403 is passed on; no region is shut out for it.
 - `auth.usage` reads both regions: a window for each, shown only, and their
   sum, which magpie weighs the account by. With overage on, the plans' sum
   comes first, shown only, and the overages' sum is the one magpie weighs.
