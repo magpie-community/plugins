@@ -59,14 +59,26 @@ const POLL_MIN_MS = 1000
 const POLL_MAX_MS = 60 * 1000
 // 目录里列出的模型类型，与 StepCode 自己可用的两类一致。
 const USABLE_MODEL_TYPES = new Set(["大语言模型", "路由模型"])
+// StepCode 客户端的标识。活动额度只对带这个头的请求放行，少了它账号即使有
+// 领取的额度，Step Plan 端点也回 no active subscription。
+const CLIENT_HEADERS = { "x-step-client": "stepcode-desktop", "x-step-client-version": CLIENT.version }
+const CAMPAIGN_PATH = "/api/step.openapi.devcenter.Dashboard/ListMyCreditGrants"
+const PASSPORT_REFRESH_PATH = "/passport/proto.api.passport.v1.PassportService/RefreshToken"
 
-// 登录前展示的模型表，数值取自 StepCode 的供应商预设；登录后 provider.models
-// 用实时目录替换整张表。
-const BOOTSTRAP = [
-  { id: "step-5-preview", context: 1000000, output: 65536, reasoning: true, vision: true },
-  { id: "step-3.7-flash", context: 256000, output: 256000, reasoning: true, vision: true },
-  { id: "step-3.5-flash-2603", context: 256000, output: 256000, reasoning: true, vision: false },
-  { id: "step-3.5-flash", context: 256000, output: 256000, reasoning: true, vision: false },
+// StepCode 客户端的模型表（2026-12-01 从其 /api/v1/models 读出）。服务端的
+// /models 只列通用模型，活动模型（step-5 等）不在里面，但带上客户端标识就能调，
+// 所以这张表与实时目录合并成供应商的模型列表。
+const KNOWN_MODELS = [
+  { id: "step-5", context: 1024000, output: 64000, reasoning: true, vision: true },
+  { id: "step-5-preview", context: 1024000, output: 64000, reasoning: true, vision: true },
+  { id: "step-3.7-flash", context: 262144, output: 262144, reasoning: true, vision: true },
+  { id: "step-router-v1", context: 262144, output: 262144, reasoning: true, vision: false },
+  { id: "step-gui", context: 262144, output: 262144, reasoning: true, vision: true },
+  { id: "step-1o-turbo-vision", context: 32000, output: 32000, reasoning: false, vision: true },
+  { id: "step-audio-r1.1", context: 256000, output: 256000, reasoning: false, vision: false },
+  { id: "step-audio-r1.5", context: 256000, output: 256000, reasoning: false, vision: false },
+  { id: "step-3.5-flash-2603", context: 262144, output: 262144, reasoning: true, vision: false },
+  { id: "step-3.5-flash", context: 262144, output: 262144, reasoning: true, vision: false },
 ]
 
 function profileOf(auth) {
@@ -121,19 +133,46 @@ function rowFromCatalogEntry(entry) {
   }
 }
 
-function bootstrapRows() {
-  return Object.fromEntries(
-    BOOTSTRAP.map((model) => [
-      model.id,
-      rowFromCatalogEntry({
-        id: model.id,
-        max_input_tokens: model.context,
-        max_output_tokens: model.output,
-        enable_reason: model.reasoning,
-        enable_vision_input: model.vision,
-      }),
-    ]),
-  )
+// rowFromKnown 把客户端模型表的一项变成 OpenCode 的 Model。
+function rowFromKnown(model) {
+  return rowFromCatalogEntry({
+    id: model.id,
+    max_input_tokens: model.context,
+    max_output_tokens: model.output,
+    enable_reason: model.reasoning,
+    enable_vision_input: model.vision,
+  })
+}
+
+function knownRows() {
+  return Object.fromEntries(KNOWN_MODELS.map((model) => [model.id, rowFromKnown(model)]))
+}
+
+// parseCampaignGrants 读活动额度的回复（ListMyCreditGrants）。没有额度时返回
+// undefined；有就给出已用、总量与最早到期的可用批次。
+function parseCampaignGrants(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return undefined
+  const total = numberOf(body?.total?.credit_total)
+  const residual = numberOf(body?.total?.credit_residual)
+  if (total === undefined || total <= 0 || residual === undefined) return undefined
+  const left = clamp(residual, 0, total)
+  let runsOutAt
+  for (const grant of Array.isArray(body.grants) ? body.grants : []) {
+    if (grant?.usable_now !== true) continue
+    const expires = numberOf(grant?.expire_at)
+    if (expires === undefined || expires <= 0) continue
+    const at = new Date(expires * 1000)
+    if (!runsOutAt || at < runsOutAt) runsOutAt = at
+  }
+  const window = {
+    name: "活动额度",
+    unit: "credits",
+    amount: total - left,
+    limit: total,
+    used: ((total - left) / total) * 100,
+    ...(runsOutAt ? { runsOutAt: runsOutAt.toISOString(), runsOut: left } : {}),
+  }
+  return { plan: "StepCode 活动额度", windows: [window] }
 }
 
 // readPlanWindow 读 quota.windows 的一项：文档没写死字段，按积分桶的写法读
@@ -310,7 +349,32 @@ function createPlugin({
     if (step.profile !== profileId) return undefined
     const key = step.access.trim()
     if (!(await verifyKey(key, PROFILES[profileId]))) return undefined
-    return { key, uid: typeof step.uid === "string" ? step.uid : undefined }
+    return { key, uid: typeof step.uid === "string" ? step.uid : undefined, login: readLocalLoginState() }
+  }
+
+  // readLocalLoginState 读 StepCode 写下的 Oasis 会话（step-login.json），活动额度
+  // 只认这个会话。没有文件时返回 undefined。
+  function readLocalLoginState() {
+    let text
+    try {
+      text = readFileImpl(join(homedir, ".stepcode", "step-login.json"))
+    } catch (error) {
+      if (error?.code === "ENOENT") return undefined
+      throw new Error(`读取本机 StepCode 会话失败：${error?.message ?? error}`)
+    }
+    let parsed
+    try {
+      parsed = JSON.parse(text)
+    } catch {
+      throw new Error("本机 StepCode 会话文件不是 JSON")
+    }
+    const login = {
+      accessToken: parsed?.accessToken,
+      refreshToken: parsed?.refreshToken,
+      deviceId: parsed?.deviceId,
+      appId: parsed?.appId,
+    }
+    return login.accessToken && login.refreshToken && login.deviceId && login.appId ? login : undefined
   }
 
   // initLogin 建一次 cli-login 流程，返回流程编号与授权页地址。
@@ -356,7 +420,20 @@ function createPlugin({
     const credential = body.credential
     const key = credential && typeof credential === "object" ? credential.api_key : undefined
     if (typeof key !== "string" || !key.trim()) throw new Error("StepFun 登录没有返回 api_key")
-    return { key: key.trim(), uid: typeof body.uid === "string" ? body.uid : undefined }
+    return { key: key.trim(), uid: typeof body.uid === "string" ? body.uid : undefined, login: loginOfCredential(credential) }
+  }
+
+  // loginOfCredential 取回登录回包里的 Oasis 会话，活动额度要用它查询。
+  function loginOfCredential(credential) {
+    const raw = credential?.login
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined
+    const login = {
+      accessToken: raw.access_token,
+      refreshToken: raw.refresh_token,
+      deviceId: raw.device_id,
+      appId: raw.app_id,
+    }
+    return login.accessToken && login.refreshToken && login.deviceId && login.appId ? login : undefined
   }
 
   // waitForLogin 在流程有效期内轮询。网络抖动与 5xx 继续等，协议错误、401 与
@@ -386,7 +463,8 @@ function createPlugin({
       type: "success",
       key: credential.key,
       ...(credential.uid ? { accountId: credential.uid } : {}),
-      metadata: { profile: profileId, method },
+      // 本机登录的会话每次从 StepCode 的文件重读，不再留一份在凭据里。
+      metadata: { profile: profileId, method, ...(credential.login && method !== "local" ? { login: credential.login } : {}) },
     }
   }
 
@@ -477,6 +555,70 @@ function createPlugin({
     return { plan: "按量付费", balance, windows: [] }
   }
 
+  // oasisHeaders 是平台 dashboard 接口认的会话头：会话 token 拼成
+  // "<access>...<refresh>"，同时放在 Oasis-Token 与 cookie 里。
+  function oasisHeaders(login) {
+    const token = `${login.accessToken}...${login.refreshToken}`
+    return {
+      "content-type": "application/json",
+      "connect-protocol-version": "1",
+      "Oasis-Token": token,
+      cookie: `Oasis-Token=${token}`,
+      "Oasis-appID": login.appId,
+      "Oasis-Platform": "web",
+      "Oasis-Webid": login.deviceId,
+    }
+  }
+
+  // refreshLogin 用 refresh token 换一份新的会话，活动额度的查询靠它。
+  async function refreshLogin(authBase, login) {
+    const body = await requestJson(`${authBase}${PASSPORT_REFRESH_PATH}`, {
+      method: "POST",
+      headers: oasisHeaders(login),
+      body: "{}",
+    })
+    const accessToken = body?.accessToken?.raw
+    const refreshToken = body?.refreshToken?.raw ?? login.refreshToken
+    if (typeof accessToken !== "string" || !accessToken || typeof refreshToken !== "string" || !refreshToken) {
+      throw new Error("StepFun 会话续期没有返回新的 token")
+    }
+    return { ...login, accessToken, refreshToken }
+  }
+
+  // loginStateOf 找这份登录的 Oasis 会话：本机登录每次读 StepCode 写的文件，
+  // 浏览器登录用登录回包里的那份。
+  function loginStateOf(auth) {
+    if (auth?.metadata?.method === "local") {
+      const local = readLocalLoginState()
+      if (local) return local
+    }
+    const stored = auth?.metadata?.login
+    return stored && typeof stored === "object" && stored.accessToken && stored.refreshToken && stored.deviceId && stored.appId ? stored : undefined
+  }
+
+  // readCampaignUsage 查账号领取的活动额度。Step Plan 的 /usage 不反映活动额度，
+  // 而带客户端标识的请求正是花这份额度，所以没有订阅时改从这里取数字。
+  async function readCampaignUsage(auth) {
+    const authBase = SITES[profileOf(auth).site].authBase
+    let login = loginStateOf(auth)
+    if (!login) return undefined
+    const call = async (state) => {
+      const body = await requestJson(`${authBase}${CAMPAIGN_PATH}`, {
+        method: "POST",
+        headers: oasisHeaders(state),
+        body: "{}",
+      })
+      return parseCampaignGrants(body)
+    }
+    try {
+      return await call(login)
+    } catch (error) {
+      if (error?.httpStatus !== 401) throw error
+      login = await refreshLogin(authBase, login)
+      return await call(login)
+    }
+  }
+
   return {
     config: async (cfg) => {
       cfg.provider ??= {}
@@ -484,7 +626,7 @@ function createPlugin({
         name: "StepCode",
         npm: "@ai-sdk/openai-compatible",
         api: SITES.cn.planBase,
-        models: bootstrapRows(),
+        models: knownRows(),
       }
     },
 
@@ -494,13 +636,17 @@ function createPlugin({
       async loader(getAuth) {
         const auth = await getAuth()
         if (auth?.type !== "api" || !auth.key) return {}
-        return { baseURL: baseOf(auth), apiKey: auth.key }
+        return { baseURL: baseOf(auth), apiKey: auth.key, headers: { ...CLIENT_HEADERS } }
       },
       async usage(getAuth) {
         const auth = await getAuth()
         if (auth?.type !== "api" || !auth.key) return {}
         try {
-          return profileOf(auth).plan ? await readPlanUsage(auth) : await readPaygUsage(auth)
+          const plan = profileOf(auth).plan
+          const usage = plan ? await readPlanUsage(auth) : await readPaygUsage(auth)
+          if (plan ? !usage.error : usage.balance > 0) return usage
+          const campaign = await readCampaignUsage(auth).catch(() => undefined)
+          return campaign ?? usage
         } catch (error) {
           if (error?.httpStatus === 401) {
             return { error: "StepFun 拒绝了这份凭据（HTTP 401），请重新登录", signIn: "expired", windows: [] }
@@ -534,8 +680,8 @@ function createPlugin({
         const typed = list.filter((entry) => typeof entry.model_type === "string")
         const usable = typed.length ? typed.filter((entry) => USABLE_MODEL_TYPES.has(entry.model_type)) : list
         if (!usable.length) throw new Error("StepFun 模型目录里没有可用的模型")
-        const rows = {}
-        for (const entry of usable) rows[entry.id] ??= rowFromCatalogEntry(entry)
+        const rows = knownRows()
+        for (const entry of usable) rows[entry.id] = rowFromCatalogEntry(entry)
         return rows
       },
     },
@@ -547,11 +693,14 @@ export const StepCodePlugin = async () => createPlugin()
 export const _internal = {
   createPlugin,
   parsePlanUsage,
+  parseCampaignGrants,
   readPlanWindow,
   rowFromCatalogEntry,
-  bootstrapRows,
+  rowFromKnown,
+  knownRows,
   profileOf,
   baseOf,
   SITES,
   PROFILES,
+  CLIENT_HEADERS,
 }

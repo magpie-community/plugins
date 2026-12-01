@@ -1,6 +1,8 @@
 # @magpie-community/opencode-stepcode-auth
 
-把 **StepCode**（阶跃星辰的编程客户端）的 StepFun 账号接入 [magpie](https://usemagpie.ai/) 与 [OpenCode](https://opencode.ai/)：agent 以 `stepcode/<model>` 使用 Step Plan 的模型，额度卡片显示 5 小时窗口、7 天窗口与当月积分；按量付费账号显示余额。
+把 **StepCode**（阶跃星辰的编程客户端）的 StepFun 账号接入 [magpie](https://usemagpie.ai/) 与 [OpenCode](https://opencode.ai/)：agent 以 `stepcode/<model>` 使用 StepCode 能用的模型，包括 `step-5`、`step-5-preview`、`step-3.7-flash` 等活动模型；额度卡片显示活动额度、5 小时窗口、7 天窗口与当月积分，按量付费账号显示余额。
+
+请求带上 StepCode 客户端的标识头 `x-step-client: stepcode-desktop`。StepCode 领取的试用额度只对带这个头的请求放行；不带它，即使账号有额度，Step Plan 端点也返回 `no active step plan subscription`。
 
 供应商 id 固定为 `stepcode`。
 
@@ -30,7 +32,7 @@ magpie 窗口里在 Plugins 页安装后点登录即可；OpenCode 在 `opencode
    ```
 3. **粘贴 API Key**——填站点（国内站 / 国际站）、key 的类型（Step Plan / 按量付费）与 key 本身，插件先用只读请求确认，再保存。
 
-登录成功后凭据保存在 magpie 的插件凭据文件里，不上传。
+登录成功后凭据保存在 magpie 的插件凭据文件里，不上传。浏览器登录会把查询活动额度用的 StepFun 会话（access / refresh token）一并存在同一份凭据里；本机登录不存，每次从 `~/.stepcode/step-login.json` 重读。
 
 ## 站点与端点
 
@@ -46,13 +48,17 @@ magpie 窗口里在 Plugins 页安装后点登录即可；OpenCode 在 `opencode
 
 ## 模型
 
-目录按账号实时拉取 `GET <base>/models`（读取不计费），只保留 `model_type` 为「大语言模型」或「路由模型」的条目，其余类型（语音、图片等）不列。字段映射：`max_input_tokens` → 上下文，`max_output_tokens` → 输出上限，`enable_reason` → 思考，`enable_vision_input` → 图片输入。
+模型列表由两张表合并：
 
-未登录时先用一张固定的启动表（`step-5-preview`、`step-3.7-flash`、`step-3.5-flash-2603`、`step-3.5-flash`），登录后整张表被实时目录替换，因此账号实际能用的模型以服务端返回为准。
+- StepCode 客户端的模型表（`step-5`、`step-5-preview`、`step-3.7-flash`、`step-router-v1`、`step-gui`、`step-1o-turbo-vision`、`step-audio-r1.1`、`step-audio-r1.5`、`step-3.5-flash-2603`、`step-3.5-flash`）。活动模型不在服务端目录里，带上客户端标识就能调用。
+- 服务端实时目录 `GET <base>/models`（读取不计费），只保留 `model_type` 为「大语言模型」或「路由模型」的条目；目录里的条目覆盖同名模型的上下文、输出上限、思考与图片输入。
+
+字段映射：`max_input_tokens` → 上下文，`max_output_tokens` → 输出上限，`enable_reason` → 思考，`enable_vision_input` → 图片输入。
 
 ## 额度
 
-- **Step Plan**：`GET <base>/usage`。计划名与到期时间来自 `plan`；5 小时与 7 天窗口来自 `quota.windows`，按 `used_percent` 与 `resets_at_ms` 换算；积分桶（订阅积分 + 加油包）按 StepFun 的扣减顺序合成一个 `Credits` 窗口，显示已用 / 总量，并给出最早到期的那部分与到期时间。账号没有生效订阅时卡片写明「账号当前没有生效的 Step Plan 订阅」。
+- **Step Plan**：`GET <base>/usage`。计划名与到期时间来自 `plan`；5 小时与 7 天窗口来自 `quota.windows`，按 `used_percent` 与 `resets_at_ms` 换算；积分桶（订阅积分 + 加油包）按 StepFun 的扣减顺序合成一个 `Credits` 窗口，显示已用 / 总量，并给出最早到期的那部分与到期时间。
+- **活动额度**：`/usage` 不反映 StepCode 活动领取的额度，所以账号没有生效订阅时改用平台 dashboard 的 `ListMyCreditGrants`，会话取自本机 `~/.stepcode/step-login.json`（本机登录）或登录回包里的 `credential.login`（浏览器登录），过期时用 refresh token 续一次。卡片显示已用 / 总量与最早到期时间。两边都读不到时才写「账号当前没有生效的 Step Plan 订阅」。
 - **按量付费**：`GET <base>/accounts`，卡片显示余额。
 
 额度与用量只读，不产生费用。

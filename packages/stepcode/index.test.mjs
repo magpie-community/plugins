@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { _internal } from "./index.mjs"
 
-const { createPlugin, parsePlanUsage, readPlanWindow, rowFromCatalogEntry, bootstrapRows, baseOf, profileOf } = _internal
+const { createPlugin, parsePlanUsage, parseCampaignGrants, readPlanWindow, rowFromCatalogEntry, knownRows, baseOf, profileOf, CLIENT_HEADERS } = _internal
 
 // StepFun 文档（platform.stepfun.com/docs/zh/step-plan/usage）给出的响应示例，
 // 逐字照抄：一个在用的 Token Plan，积分桶剩 983000000 / 1600000000。
@@ -188,11 +188,56 @@ describe("models", () => {
     expect(row.limit.output).toBe(65536)
   })
 
-  test("the bootstrap table covers the four preset models", () => {
-    const rows = bootstrapRows()
-    expect(Object.keys(rows)).toEqual(["step-5-preview", "step-3.7-flash", "step-3.5-flash-2603", "step-3.5-flash"])
-    expect(rows["step-5-preview"].limit.context).toBe(1000000)
-    expect(rows["step-3.5-flash"].limit.output).toBe(256000)
+  test("the known table carries the client's models, step-5 first", () => {
+    const rows = knownRows()
+    expect(Object.keys(rows)[0]).toBe("step-5")
+    expect(Object.keys(rows)).toHaveLength(10)
+    expect(rows["step-5"].limit.context).toBe(1024000)
+    expect(rows["step-5"].limit.output).toBe(64000)
+    expect(rows["step-5"].modalities.input).toEqual(["text", "image"])
+    expect(rows["step-3.5-flash"].limit.output).toBe(262144)
+  })
+})
+
+describe("parseCampaignGrants", () => {
+  // 2026-12-01 本机账号的真实回复，token 与账号信息不在其中。
+  const body = {
+    status: 1,
+    desc: "ok",
+    server_time: "1796136696",
+    total: { credit_total: "200000000", credit_used: "5909", credit_residual: "199994091" },
+    grants: [
+      {
+        series_code: "2026-1204",
+        name: "200M 活动第一天",
+        status: 2,
+        credit_total: "200000000",
+        credit_used: "5909",
+        credit_residual: "199994091",
+        expire_at: "1796176800",
+        usable_now: true,
+        next_usable_at: "0",
+        usage_rule_desc: "工作日 00:00-23:59、周末 00:00-23:59 可用",
+      },
+    ],
+  }
+
+  test("a campaign credit becomes a Credits window", () => {
+    const usage = parseCampaignGrants(body)
+    expect(usage.plan).toBe("StepCode 活动额度")
+    const window = usage.windows[0]
+    expect(window.name).toBe("活动额度")
+    expect(window.limit).toBe(200000000)
+    expect(window.amount).toBe(5909)
+    expect(window.unit).toBe("credits")
+    expect(window.used).toBeCloseTo(0.0029545, 6)
+    expect(window.runsOutAt).toBe(new Date(1796176800 * 1000).toISOString())
+    expect(window.runsOut).toBe(199994091)
+  })
+
+  test("no campaign means no window", () => {
+    expect(parseCampaignGrants({ status: 1, total: { credit_total: "0", credit_used: "0", credit_residual: "0" }, grants: [] })).toBeUndefined()
+    expect(parseCampaignGrants(undefined)).toBeUndefined()
   })
 })
 
@@ -226,7 +271,7 @@ describe("plugin", () => {
     await plugin.config(cfg)
     expect(cfg.provider.stepcode.name).toBe("StepCode")
     expect(cfg.provider.stepcode.npm).toBe("@ai-sdk/openai-compatible")
-    expect(Object.keys(cfg.provider.stepcode.models)).toHaveLength(4)
+    expect(Object.keys(cfg.provider.stepcode.models)).toHaveLength(10)
     const kept = cfg.provider.stepcode
     await plugin.config(cfg)
     expect(cfg.provider.stepcode).toBe(kept)
@@ -236,9 +281,14 @@ describe("plugin", () => {
     const plugin = await createPlugin()
     const loader = plugin.auth.loader
     const plan = await loader(async () => ({ type: "api", key: "sk-plan", metadata: { profile: "step_plan" } }))
-    expect(plan).toEqual({ baseURL: "https://api.stepfun.com/step_plan/v1", apiKey: "sk-plan" })
+    expect(plan).toEqual({ baseURL: "https://api.stepfun.com/step_plan/v1", apiKey: "sk-plan", headers: CLIENT_HEADERS })
     const payg = await loader(async () => ({ type: "api", key: "sk-payg", metadata: { profile: "platform_oversea" } }))
-    expect(payg).toEqual({ baseURL: "https://api.stepfun.ai/v1", apiKey: "sk-payg" })
+    expect(payg).toEqual({ baseURL: "https://api.stepfun.ai/v1", apiKey: "sk-payg", headers: CLIENT_HEADERS })
     expect(await loader(async () => undefined)).toEqual({})
+  })
+
+  test("the client header the campaign credits need goes on every request", () => {
+    expect(CLIENT_HEADERS["x-step-client"]).toBe("stepcode-desktop")
+    expect(CLIENT_HEADERS["x-step-client-version"]).toBe("1.0.1")
   })
 })
