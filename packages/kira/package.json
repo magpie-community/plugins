@@ -1,0 +1,46 @@
+{
+  "name": "@magpie-community/opencode-kira-auth",
+  "version": "0.1.0",
+  "description": "OpenCode & Magpie subscription provider for Kira AI (kiraai.vn): sign in with email and password, a browser token or an API key, native OpenAI chat through the account, live models with prices, daily check-in, an allowance and VND wallet usage card, plus image, video, speech and decision models",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": {
+    ".": "./opencode2.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "api.mjs",
+    "models.mjs",
+    "catalog.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "bun test"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "magpie",
+    "kira",
+    "kiraai",
+    "subscription",
+    "vietnam"
+  ],
+  "license": "MIT",
+  "magpie": {
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxOTIiIGhlaWdodD0iMTkyIiB2aWV3Qm94PSIwIDAgMTkyIDE5MiIgcm9sZT0iaW1nIiBhcmlhLWxhYmVsPSJLaXJhIEFJIj4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iYmciIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIiB4MT0iMTQiIHkxPSI0IiB4Mj0iMTc4IiB5Mj0iMTg4Ij4KICAgICAgPHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjNDIyQTE5Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzE0MEQwNyIvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iZ29sZCIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiIHgxPSI1MiIgeTE9IjE1MCIgeDI9IjE0NiIgeTI9IjM0Ij4KICAgICAgPHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjQzA3QzI2Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMC41IiBzdG9wLWNvbG9yPSIjRjJDRDhBIi8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI0ZGRjFDQyIvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CiAgPHJlY3Qgd2lkdGg9IjE5MiIgaGVpZ2h0PSIxOTIiIHJ4PSI0NiIgZmlsbD0idXJsKCNiZykiLz4KICA8ZyBzdHJva2U9InVybCgjZ29sZCkiIHN0cm9rZS13aWR0aD0iMTciIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIgZmlsbD0ibm9uZSI+CiAgICA8cGF0aCBkPSJNNjMgNTRWMTM4Ii8+CiAgICA8cGF0aCBkPSJNMTM0IDU0IDgyIDk2bDUyIDQyIi8+CiAgPC9nPgogIDxwYXRoIGQ9Ik0xNDQgMzZsNC40IDEwLjlMMTU5IDUxbC0xMC42IDQuMUwxNDQgNjZsLTQuNC0xMC45TDEyOSA1MWwxMC42LTQuMXoiIGZpbGw9InVybCgjZ29sZCkiLz4KPC9zdmc+",
+    "name": "Kira AI",
+    "summary": {
+      "en": "Kira AI (kiraai.vn) subscription for Magpie and OpenCode: sign in with email and password, in the browser or with an API key, native OpenAI chat through the account, live models with prices, daily check-in, an allowance and wallet usage card, plus image, video, speech and decision models.",
+      "zh": "Kira AI（kiraai.vn）订阅：邮箱密码、浏览器或 API Key 登录，用账号走原生 OpenAI 对话，实时模型与价格、每日签到、免费额度与钱包余额用量卡，并支持图片、视频、语音与决策模型。"
+    },
+    "maxConcurrency": 4,
+    "options": {
+      "referral": true,
+      "error_style": "explain"
+    }
+  }
+}
