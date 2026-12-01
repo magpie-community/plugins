@@ -924,6 +924,39 @@ describe("续期的保存与放弃", () => {
     await plugin.auth.usage(async () => auth, {}, {})
     expect(passport).toBe(1)
   })
+
+  test("signing in again uses the new session, not the cached one", async () => {
+    const saved = []
+    const client = { auth: { async set({ body }) { saved.push(body) } } }
+    let revoked = false
+    // 第一次续期换出 a1/r1；收到 revoked 后 a1/r1 一律 401；fresh/freshr 一直可用。
+    const fetchImpl = async (url, init) => {
+      if (url.includes("PassportService/RefreshToken")) {
+        return revoked ? reply(401, { error: "refresh token revoked" }) : reply(200, { accessToken: { raw: "a1" }, refreshToken: { raw: "r1" } })
+      }
+      if (url.includes("ListMyCreditGrants")) {
+        const token = init.headers["Oasis-Token"] ?? ""
+        if (token.startsWith("fresh")) return reply(200, GRANTS_BODY)
+        if (token.startsWith("a1") && !revoked) return reply(200, GRANTS_BODY)
+        return reply(401, { error: "expired" })
+      }
+      return reply(200, NO_PLAN_USAGE)
+    }
+    const plugin = await createPlugin({ homedir: "home", readFileImpl: localFiles({}), client, fetchImpl })
+    const auth = { type: "api", key: "sk", metadata: { profile: "step_plan", method: "browser", login: LOCAL_LOGIN } }
+    const first = await plugin.auth.usage(async () => auth, {}, {})
+    expect(first.plan).toBe("StepCode 活动额度")
+
+    revoked = true
+    const afterRevoke = await plugin.auth.usage(async () => auth, {}, {})
+    expect(afterRevoke.plan).toBe("Step Plan")
+
+    // 宿主保存了一次新的登录：缓存里那份 a1/r1 不能再挡在它前面。
+    const signedInAgain = { type: "api", key: "sk", metadata: { profile: "step_plan", method: "browser", login: { accessToken: "fresh", refreshToken: "freshr", deviceId: "dev", appId: "10300" } } }
+    const again = await plugin.auth.usage(async () => signedInAgain, {}, {})
+    expect(again.plan).toBe("StepCode 活动额度")
+    expect(saved).toHaveLength(1)
+  })
 })
 
 describe("本机登录的损坏会话", () => {
