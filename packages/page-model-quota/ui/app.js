@@ -4,6 +4,17 @@ const theme = query.get("theme");
 if (theme === "dark" || theme === "light") document.documentElement.dataset.theme = theme;
 
 const KEY = document.querySelector('meta[name="magpie-quota-key"]')?.content || "";
+// 宿主换了一份服务（自更新、重启）后，新服务的口令和本页手里的不同：本页重新载入一次，
+// 拿新口令（plugins#1813）。地址上的标记防止循环：由这种重载打开、口令从没被认过的页面
+// 不再重载，直接显示错误。不用 sessionStorage：magpie 的沙箱框架是不透明源，读它会抛错。
+let keyTaken = false;
+function reloadForKey() {
+  const url = new URL(location.href);
+  if (url.searchParams.has("reauth") && !keyTaken) return false;
+  url.searchParams.set("reauth", String(Date.now()));
+  location.replace(url.href);
+  return true;
+}
 const expanded = new Set();
 
 const words = {
@@ -314,27 +325,10 @@ async function load(force, attempt = 0) {
       error.status = res.status;
       throw error;
     }
+    keyTaken = true;
     render(await res.json());
-    try {
-      sessionStorage.removeItem("mq-reload");
-    } catch {
-      // 没有 sessionStorage 也不影响。
-    }
   } catch (error) {
-    // 宿主重启后旧页面手里的口令会失效：换一个地址重新载入，拿新口令。
-    if (error.http && error.status === 401) {
-      try {
-        if (!sessionStorage.getItem("mq-reload")) {
-          sessionStorage.setItem("mq-reload", "1");
-          const next = new URL(location.href);
-          next.searchParams.set("_r", String(Date.now()));
-          location.replace(next.href);
-          return;
-        }
-      } catch {
-        // 同上。
-      }
-    }
+    if (error.http && error.status === 401 && reloadForKey()) return;
     // 只有网络错误才重试；HTTP 错误直接显示，避免一直停在“正在连接”。
     if (!error.http && attempt < 20) {
       await new Promise((resolve) => setTimeout(resolve, 1000));

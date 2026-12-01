@@ -499,7 +499,7 @@ async function loadRemote() {
   const ctrl = remoteCtrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(new Error(t('attrTimeout'))), 45000);
   try {
-    const r = await fetch(auth('api/attribution?period=' + period), { signal: ctrl.signal, headers: hf() });
+    const r = await api(auth('api/attribution?period=' + period), { signal: ctrl.signal, headers: hf() });
     if (seq !== remoteSeq) return; // 过期响应：直接丢弃
     if (!r.ok) {
       let msg = t('attrApiErr') + r.status;
@@ -1041,7 +1041,7 @@ function provColor(name){
 let hourlyLocal=[], hourlyRemote=[], hourlyErr='';
 
 function renderHourly(){
-  fetch(auth('api/hourly'),{headers:hf()}).then(r=>{if(!r.ok)throw new Error('hourly '+r.status);return r.json()}).then(d=>{ hourlyErr=''; hourlyLocal=(d&&d.hours)||[]; drawHourly(); })
+  api(auth('api/hourly'),{headers:hf()}).then(r=>{if(!r.ok)throw new Error('hourly '+r.status);return r.json()}).then(d=>{ hourlyErr=''; hourlyLocal=(d&&d.hours)||[]; drawHourly(); })
     .catch(e=>{ hourlyLocal=[]; hourlyErr=e&&e.message?String(e.message):String(e); drawHourly(); });
 }
 
@@ -1368,6 +1368,26 @@ function renderRecent(rows){
 const PKEY=window.__KEY__||'';
 const auth=(u)=>u;
 const hf=()=>PKEY?{'x-dash-key':PKEY}:undefined;
+// 宿主换了一份服务（自更新、重启）后，新服务的口令和本页手里的不同：本页重新载入一次，
+// 拿新口令（plugins#1813）。地址上的标记防止循环：由这种重载打开、口令从没被认过的页面
+// 不再重载，照常显示错误。不用 sessionStorage：magpie 的沙箱框架是不透明源，读它会抛错。
+let keyTaken=false,reloading=false;
+function reloadForKey(){
+  if(reloading)return true;
+  const url=new URL(location.href);
+  if(url.searchParams.has('reauth')&&!keyTaken)return false;
+  url.searchParams.set('reauth',String(Date.now()));
+  reloading=true;
+  location.replace(url.href);
+  return true;
+}
+// 本服务 /api/* 的请求都走这里：401 时换口令重载（页面即将被替换，这次请求不再回来）。
+async function api(u,init){
+  const r=await fetch(u,init);
+  if(r.status===401&&reloadForKey())return new Promise(()=>{});
+  if(r.ok)keyTaken=true;
+  return r;
+}
 // 部署时由 deploy.sh 注入 window.__BUILD__（时间+短哈希）；不常显，挂在「更新于」的悬浮提示里
 if(window.__BUILD__){const up=document.getElementById('updated');if(up)up.title='build '+window.__BUILD__;}
 // 页面级错误可见化：__errs 非空时红字显示在标题行（magpie webview 无 devtools 时的排障窗口），无错误时不占位
@@ -1409,7 +1429,7 @@ async function load(){
   const pre=window.__DATA__;
   if(pre){ window.__DATA__=null; try{ paint(pre); return; }catch(e){ $('#updated').innerHTML='<span style="color:var(--bad)">'+t('renderFail')+esc(e.message||e)+'</span>'; } }
   try{
-    const r=await fetch(auth('api/overview?period='+period),{headers:hf()});
+    const r=await api(auth('api/overview?period='+period),{headers:hf()});
     if(r.status===401)throw new Error(t('needKey'));
     const jd=await r.json();
     if(jd.note)showNote(jd.note); // 网关异常时刷新路径也要可见，不能静默显 0
@@ -1428,7 +1448,7 @@ async function load(){
     $('#updated').innerHTML='<span style="color:var(--bad)">'+t('loadFail')+esc(e.message||e)+'</span>';
   }
   try{
-    const q=await (await fetch(auth('api/quotas'),{headers:hf()})).json();
+    const q=await (await api(auth('api/quotas'),{headers:hf()})).json();
     if(q.error){ $('#quotaGrid').innerHTML='<div class="err">'+t('quotaApiErr')+esc(String(q.error).slice(0,80))+t('quotaApiErrTail')+'</div>'; return; }
     renderQuotas(q.data||[], q.limit);
   }catch(e){
