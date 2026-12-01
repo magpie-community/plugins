@@ -1358,6 +1358,10 @@ async function kiroBody(req, model, profile, budget, conversation, scope, catalo
   return JSON.stringify(await fitImages(kiroRequest(req, model, profile, budget, conversation, scope, catalog)))
 }
 
+// SYSTEM_ACK answers the instructions' own turn (kiroRequest), in the
+// words kiro2cc-proxy and AIClient2API use
+const SYSTEM_ACK = "I will follow these instructions."
+
 // UNDERSTOOD is the reply Kiro IDE puts in its history where a turn has
 // none of its own, before the message being answered
 const UNDERSTOOD = "Understood."
@@ -1395,7 +1399,7 @@ const BILLING_LINE = /^x-anthropic-billing-header:[^\n]*(?:\n|$)/
 
 // withoutBillingLine is the instructions' text without Claude Code's billing
 // line (#1774). Kiro's own clients send nothing like it, and Kiro reads it
-// as the first words of the first message, where the instructions go: with
+// as the first words of the instructions: with
 // cch changing every turn, Kiro's prefix cache missed from that line on, on
 // every call, and each call was billed in full (0.70 credits a call where
 // kiro2cc-proxy, which blanks cch, was billed 0.2 once cached).
@@ -1548,8 +1552,8 @@ function kiroRequest(req, model, profile, budget, conversation, scope, catalog) 
     if (u && (i !== latest || !u.images.length)) delete u.images
   })
   for (const e of entries) if (e.assistantResponseMessage && !e.assistantResponseMessage.toolUses.length) delete e.assistantResponseMessage.toolUses
-  // the instructions go at the head of the first message, without Claude
-  // Code's billing line (withoutBillingLine)
+  // the instructions go as a turn of their own, before the conversation,
+  // without Claude Code's billing line (withoutBillingLine)
   let system = withoutBillingLine(req.system)
   // Kiro has no field for the answer's format: it is told in words, at the
   // end of the instructions, as magpie's built-in tells it (inSystem)
@@ -1558,8 +1562,18 @@ function kiroRequest(req, model, profile, budget, conversation, scope, catalog) 
   // a level Kiro takes as a field is sent as one, not also as a budget
   const native = nativeFields(req, model, catalog)
   if (budget && !native) system = `<thinking_mode>enabled</thinking_mode><max_thinking_length>${budget}</max_thinking_length>` + (system ? "\n" + system : "")
-  if (system) entries[0].userInputMessage.content = system + "\n\n" + entries[0].userInputMessage.content
-  if (Array.isArray(req.system)) mark(entries[0].userInputMessage, req.system)
+  // Kiro's cache is read up to a message's end: kiro2cc-proxy, which
+  // sends the instructions as a turn of their own, is billed the cached
+  // rate for them on a one-off call with the same instructions (a title,
+  // a subagent's first turn, a new conversation). At the head of the
+  // first message they ended with that message, so no other call could
+  // read them (#1774). They are answered in kiro2cc-proxy's and
+  // AIClient2API's words.
+  if (system) {
+    const head = { ...user(), content: system }
+    entries.unshift({ userInputMessage: head }, { assistantResponseMessage: { content: SYSTEM_ACK } })
+    if (Array.isArray(req.system)) mark(head, req.system)
+  }
 
   // the caller's tools, and any the conversation used that it no longer
   // offers — Kiro rejects a history naming a tool it wasn't given
@@ -1886,13 +1900,15 @@ function crRefusal(status, text) {
 // responsesBody is a generateAssistantResponse body (kiroRequest's) as
 // the IDE's CreateResponse body: the conversation as input items, the
 // current message's tools as functions, and what went in the state as
-// metadata. The instructions stay at the head of the first message, as
-// the IDE sends them without its system_field_injection feature.
+// metadata. The instructions go at the head of the first message, as the
+// IDE sends them without its system_field_injection feature: kiroRequest's
+// turn of their own (#1774) is for generateAssistantResponse's cache, and
+// is put back here (inlineInstructions).
 function responsesBody(g) {
   const s = g.conversationState
   const current = s.currentMessage?.userInputMessage ?? {}
   const input = []
-  for (const e of [...(s.history ?? []), s.currentMessage]) if (e) input.push(...responsesInput(e))
+  for (const e of inlineInstructions([...(s.history ?? []), s.currentMessage])) if (e) input.push(...responsesInput(e))
   const tools = []
   for (const t of current.userInputMessageContext?.tools ?? []) {
     const spec = t.toolSpecification
@@ -1919,6 +1935,17 @@ function responsesBody(g) {
 // responsesInput is one entry of the conversation as the IDE's input
 // items (its toResponsesInputMessages): tool results, then what the user
 // said (with images, a list of parts); the reply's text, then its calls.
+// inlineInstructions is a conversation with kiroRequest's turn for the
+// instructions (theirs, then SYSTEM_ACK) put back at the head of the
+// message after it, as kiroRequest put them before #1774
+function inlineInstructions(entries) {
+  const [head, ack, next] = entries
+  const m = ack?.assistantResponseMessage
+  if (!head?.userInputMessage || !next?.userInputMessage || m?.content !== SYSTEM_ACK || m.toolUses?.length || m.reasoningContent) return entries
+  const u = next.userInputMessage
+  return [{ userInputMessage: { ...u, content: head.userInputMessage.content + "\n\n" + (u.content ?? "") } }, ...entries.slice(3)]
+}
+
 function responsesInput(e) {
   const out = []
   const u = e.userInputMessage
