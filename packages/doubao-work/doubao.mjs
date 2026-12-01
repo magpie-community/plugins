@@ -604,23 +604,90 @@ export const ACTS = {
 // 本地电脑, or a device of the account ("Mac"). "" is no button to read.
 export const local = (mode) => !!mode && !String(mode).includes("云")
 
+// FULL_SIZE is where a creation keeps its picture at full size: the keys
+// the app's own download and viewer read, in their order (image_ori
+// first, the previews after it).
+export const FULL_SIZE = [["image_ori", "url"], ["image_preview", "url"], ["image_preview_resize", "url"], ["imageOri", "url"], ["imagePreview", "url"], ["imagePreviewResize", "url"]]
+
+// IMAGES_MAX is the most pictures one request asks the task for.
+export const IMAGES_MAX = 4
+
+// ratioOf is an images request's size as the ratio a person asks Doubao
+// for: "16:9" as it is, "1536x1024" reduced to "3:2"; "" when it names
+// none ("auto", "2K").
+export function ratioOf(size) {
+  const s = String(size ?? "").trim()
+  let m = /^(\d+)\s*:\s*(\d+)$/.exec(s)
+  if (m) return `${+m[1]}:${+m[2]}`
+  m = /^(\d+)\s*[x×*]\s*(\d+)$/i.exec(s)
+  if (!m || !+m[1] || !+m[2]) return ""
+  const gcd = (a, b) => (b ? gcd(b, a % b) : a)
+  const g = gcd(+m[1], +m[2])
+  return `${m[1] / g}:${m[2] / g}`
+}
+
+// drawPrompt is the message a drawing request sends: the agent is asked
+// to draw with its own image tool and do nothing else, as a person would
+// ask it.
+export function drawPrompt({ prompt, n = 1, size = "" }) {
+  const count = Math.min(Math.max(1, Math.floor(Number(n)) || 1), IMAGES_MAX)
+  const ratio = ratioOf(size)
+  return (
+    `请用你的图片生成工具，按下面的描述生成 ${count} 张图片${ratio ? `，画面比例 ${ratio}` : ""}。` +
+    `只生成图片：不要写文件、不要运行代码、不要搜索，图片生成后就结束，不用再做别的。\n\n描述：\n${String(prompt ?? "").trim()}`
+  )
+}
+
 export const READ = js(`
   const sends = $$("[data-testid=send_message]");
   const ACTS = ${JSON.stringify(ACTS)};
   // every reply of the task: each request opens a task of its own, and an
   // agent's steps can come as messages before the one that answers
   const acts = [];
+  // the pictures the task drew, from every reply too: the agent's image
+  // tool (gen_image_block, 10010) and a creation (creation_block, 2074, or
+  // a rich media layout's, 10084), each at the full size the app's own
+  // viewer and download use (FULL_SIZE). One Doubao refused (banned 3,
+  // failed 4) is counted, not kept.
+  const FULL = ${JSON.stringify(FULL_SIZE)};
+  const at = (o, keys) => {
+    for (const k of keys) {
+      let v = o;
+      for (const p of k) v = v && typeof v === "object" ? v[p] : undefined;
+      if (typeof v === "string" && v.trim()) return v.trim();
+    }
+    return "";
+  };
+  const images = [];
+  let refused = 0;
+  const add = (u) => { if (u && /^https?:\\/\\//.test(u) && !images.includes(u)) images.push(u); };
+  const creation = (im) => {
+    if (!im || typeof im !== "object") return;
+    if (im.status === 3 || im.status === 4) { refused++; return; }
+    add(at(im, FULL));
+  };
   for (const el of $$("[data-testid=receive_message]")) {
     const m = message(el);
     for (const b of (m && m.content_blocks_v2) || []) {
       const a = ACTS[b && b.block_type];
       if (a && !acts.includes(a)) acts.push(a);
+      const c = (b && b.content) || {};
+      if (b && b.block_type === 10010)
+        for (const im of (c.gen_image_block && c.gen_image_block.images) || [])
+          add(im && ((im.full_size_url && im.full_size_url[0]) || im.main_site_url || im.thumb_url));
+      else if (b && b.block_type === 2074)
+        for (const cr of (c.creation_block && c.creation_block.creations) || []) { if (cr && Number(cr.type) === 1) creation(cr.image); }
+      else if (b && b.block_type === 10084)
+        for (const md of (c.rich_media_layout_block && c.rich_media_layout_block.media) || []) {
+          const cr = md && Number(md.type) === 6 && (md.creation || md.creationItem);
+          if (cr) creation(cr.image);
+        }
     }
   }
   const mb = $("[data-testid=chat_input_action_mode]");
   const mode = mb ? mb.innerText.trim() : "";
   const r = message($$("[data-testid=receive_message]").pop());
-  if (!r) return { sends: sends.length, reply: false, acts, mode };
+  if (!r) return { sends: sends.length, reply: false, acts, mode, images, refused };
   const blocks = r.content_blocks_v2 || [];
   const thinking = new Set(blocks.filter((b) => b.block_type === 10040).map((b) => b.block_id));
   let text = "", reasoning = "";
@@ -631,7 +698,7 @@ export const READ = js(`
     else text += t.text;
   }
   const ext = r.ext || {};
-  return { sends: sends.length, reply: true, acts, mode, id: String(r.message_id || r.unique_id || ""), text, reasoning,
+  return { sends: sends.length, reply: true, acts, mode, images, refused, id: String(r.message_id || r.unique_id || ""), text, reasoning,
     finished: ext.is_finish === "1" || !!(r.final_status && r.final_status.session),
     status: (r.final_status && r.final_status.session) || "", reason: ext.finish_reason_chat || "",
     usage: ext.context_window_usage || "", error: r.error_details ? JSON.stringify(r.error_details) : "" };
@@ -1281,6 +1348,14 @@ export class Doubao {
     return run
   }
 
+  // draw asks a new task for n pictures (drawPrompt) and gives the URLs
+  // of what it drew, at full size. The task runs on the default model, as
+  // the agent only calls Doubao's image tool (Seedream).
+  async draw({ prompt, n = 1, size = "", signal } = {}) {
+    const r = await this.ask(drawPrompt({ prompt, n, size }), { model: "auto", signal, images: true })
+    return { images: r.images.slice(0, Math.min(Math.max(1, Math.floor(Number(n)) || 1), IMAGES_MAX)), text: r.text }
+  }
+
   // reload loads the chat page again: a running app keeps the model menu
   // it loaded when it started, and Doubao adds models in between.
   async #reload(page, signal) {
@@ -1296,7 +1371,7 @@ export class Doubao {
 
   // effort is the client's reasoning_effort ("low" ... "max"); "" is the
   // model's own default.
-  async #ask(prompt, { model = "auto", effort = "", signal, onUpdate = () => {} }) {
+  async #ask(prompt, { model = "auto", effort = "", signal, onUpdate = () => {}, images = false }) {
     signal?.throwIfAborted()
     const page = await this.connect(signal)
     const s = await page.eval(STATE)
@@ -1338,13 +1413,16 @@ export class Doubao {
     // (an abort, a timeout, an agent that acts) stops the task too
     let done = false
     try {
-      return await this.#follow(page, signal, onUpdate, () => (done = true))
+      return await this.#follow(page, signal, onUpdate, () => (done = true), images)
     } finally {
       if (!done) { try { await page.eval(STOP) } catch {} }
     }
   }
 
-  async #follow(page, signal, onUpdate, finished) {
+  // drawing is a task asked for pictures: what it drew is its answer, and
+  // an agent that goes on to act after drawing is stopped (by #ask, as the
+  // task isn't finished) with the pictures kept.
+  async #follow(page, signal, onUpdate, finished, drawing = false) {
     let last = null
     let changed = Date.now()
     const start = Date.now()
@@ -1352,6 +1430,7 @@ export class Doubao {
       await sleep(this.poll, signal)
       const r = await page.eval(READ)
       if (r.acts?.length || local(r.mode)) {
+        if (drawing && r.images?.length) return r
         const what = r.acts?.length ? r.acts.join("、") : `切到了${r.mode}`
         throw new DoubaoError(`豆包的智能体没有只回复文字，而是开始自己动手（${what}），任务已停止，这次回复没有采用。`, "doubao_acted", { status: 502 })
       }
@@ -1364,7 +1443,7 @@ export class Doubao {
         if (Date.now() - start > 120000) throw new DoubaoError("豆包两分钟没有回复。", "doubao_timeout", { status: 504 })
         continue
       }
-      if (!last || r.text !== last.text || r.reasoning !== last.reasoning) {
+      if (!last || r.text !== last.text || r.reasoning !== last.reasoning || r.images?.length !== last.images?.length) {
         changed = Date.now()
         onUpdate(r)
       }
@@ -1373,6 +1452,11 @@ export class Doubao {
         finished()
         const spent = spentNotice(r.text)
         if (spent) throw spentError(spent)
+        if (drawing && !r.images?.length) {
+          const said = r.text.trim().slice(0, 300)
+          const why = r.refused ? "豆包拒绝了这次生图" : "豆包这次没有生成图片"
+          throw new DoubaoError(said ? `${why}：${said}` : `${why}。`, "doubao_no_image", { status: r.refused ? 400 : 502 })
+        }
         if (!r.text && !r.reasoning && (r.error || !/^succeed/i.test(r.reason || "succeed")))
           throw new DoubaoError(`豆包没有回复（${r.status || r.reason || r.error || "unknown"}）`, "doubao_failed", { status: 502 })
         return r
