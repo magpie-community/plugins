@@ -997,7 +997,6 @@ function account(client, magpie) {
 
 // ---- models ----------------------------------------------------------------------
 
-const windows = new Map() // a model's context, as Kiro last listed it
 const natives = new Map() // a model's effort levels sent as fields, as Kiro last listed them (nativeOf)
 const catalogLookups = new Map()
 const CATALOG_TTL = 10 * 60 * 1000
@@ -1118,10 +1117,7 @@ async function listModels(a) {
     else list.push(model)
   }
   if (!list.length) throw new Error("Kiro listed no models")
-  for (const m of list) {
-    windows.set(m.id, m.context)
-    natives.set(m.id, m.native)
-  }
+  for (const m of list) natives.set(m.id, m.native)
   return list
 }
 
@@ -1414,8 +1410,65 @@ function buildKiro(req, model, profile, budget, conversation, scope, catalog) {
 // kiroBody is the body sent: buildKiro's, with every image it keeps under
 // Kiro's size limit.
 async function kiroBody(req, model, profile, budget, conversation, scope, catalog) {
-  return JSON.stringify(await fitImages(kiroRequest(req, model, profile, budget, conversation, scope, catalog)))
+  return JSON.stringify(await kiroSent(req, model, profile, budget, conversation, scope, catalog))
 }
+
+// kiroSent is kiroBody's request before it is written out.
+const kiroSent = (req, model, profile, budget, conversation, scope, catalog) =>
+  fitImages(kiroRequest(req, model, profile, budget, conversation, scope, catalog))
+
+// IMAGE_TOKENS is what promptTokens counts for an image: Anthropic's
+// (width × height / 750) for the largest image Claude reads whole
+// (1568 px on the long edge, about 1.15 megapixels).
+const IMAGE_TOKENS = 1600
+
+// promptTokens is an estimate, in Claude's tokens, of the prompt a request
+// sends Kiro: the instructions, every message, each tool call and result,
+// the tools offered and the images. Kiro gives no token counts (events),
+// so this is the input reported (#1774). The text is counted as four
+// ASCII characters a token, and a token for each other character (CJK
+// and the like). On a real Claude Code 2.1.327 request (12 tools, 92,509
+// characters) OpenAI's cl100k counts 20,815 tokens, 4.44 characters a
+// token, and Claude's tokenizer counts more than cl100k, so four a token
+// sits above cl100k and near Claude's. It counts what the plugin sends,
+// so a tool result cut to RESULT_LIMIT counts as cut, and the
+// instructions' own turn and its answer count.
+function promptTokens(out) {
+  const s = out?.conversationState
+  if (!s) return 0
+  let ascii = 0
+  let other = 0
+  let images = 0
+  const text = (t) => {
+    if (typeof t !== "string" || !t) return
+    const rest = t.replace(/[\x00-\x7f]+/g, "")
+    ascii += t.length - rest.length
+    for (const _ of rest) other++
+  }
+  for (const e of [...(s.history ?? []), s.currentMessage]) {
+    const u = e?.userInputMessage
+    if (u) {
+      text(u.content)
+      images += u.images?.length ?? 0
+      for (const r of u.userInputMessageContext?.toolResults ?? []) for (const c of r?.content ?? []) text(c?.text)
+      for (const t of u.userInputMessageContext?.tools ?? []) {
+        const spec = t?.toolSpecification
+        if (spec) text(spec.name + "\n" + spec.description + "\n" + JSON.stringify(spec.inputSchema?.json ?? {}))
+      }
+    }
+    const a = e?.assistantResponseMessage
+    if (a) {
+      text(a.content)
+      text(a.reasoningContent?.reasoningText?.text)
+      for (const c of a.toolUses ?? []) text(c?.name + JSON.stringify(c?.input ?? {}))
+    }
+  }
+  return Math.ceil(ascii / 4) + other + images * IMAGE_TOKENS
+}
+
+// prompted is the promptTokens of the request each of Kiro's replies
+// answers, by the reply (ask)
+const prompted = new WeakMap()
 
 // SYSTEM_ACK answers the instructions' own turn (kiroRequest), in the
 // words kiro2cc-proxy and AIClient2API use
@@ -2412,7 +2465,8 @@ async function* garMessages(body) {
 
 // events turns Kiro's reply into events: text, thinking, tool calls (the
 // arguments in pieces), then the usage and why it stopped — or an error.
-async function* events(body, model, budget, sse = false, scope) {
+// prompt is the promptTokens of the request it answers.
+async function* events(body, model, budget, sse = false, scope, prompt = 0) {
   const think = new ThinkParser()
   let reasoningText = ""
   let tool = ""
@@ -2426,7 +2480,6 @@ async function* events(body, model, budget, sse = false, scope) {
   // credits: what Kiro's meteringEvents say the request cost, summed;
   // undefined when it sent none
   const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reported: false, credits: undefined }
-  let pct = 0
   let said = 0
   let failed = ""
   try {
@@ -2481,10 +2534,7 @@ async function* events(body, model, budget, sse = false, scope) {
           usage.output += tu.outputTokens || 0
           usage.cacheRead += tu.cacheReadInputTokens || 0
           usage.cacheWrite += tu.cacheWriteInputTokens || 0
-          if (tu.contextUsagePercentage > 0) pct = tu.contextUsagePercentage
         }
-      } else if (kind === "contextUsageEvent") {
-        if (m.contextUsagePercentage > 0) pct = m.contextUsagePercentage
       } else if (kind === "meteringEvent") {
         if (Number.isFinite(m.usage) && m.usage >= 0 && (!m.unit || /^credit/i.test(m.unit))) usage.credits = (usage.credits ?? 0) + m.usage
       }
@@ -2497,9 +2547,15 @@ async function* events(body, model, budget, sse = false, scope) {
     yield { kind: "error", text: failed }
     return
   }
-  const window = windows.get(model) ?? 0
-  // Kiro says how full the context is rather than how many tokens
-  if (!usage.input && pct > 0 && window > 0) usage.input = Math.floor((pct / 100) * window)
+  // Kiro says how full its context window is (contextUsageEvent), not
+  // how many tokens the prompt has, and that came out at 1.2 to 2.5 times
+  // the prompt the plugin sent (#1774: 62.7K for a prompt cl100k counts
+  // 30.2K; a 9k prompt at 11.03% of claude-sonnet-4.5's 200K, 22K): by
+  // Kiro's own count, of more than the prompt, against a window that
+  // isn't the listing's maxInputTokens. The input is the plugin's own
+  // estimate of what it sent (promptTokens), an estimate as ever; the
+  // cache stays unknown (anthropicUsage).
+  if (!usage.reported && prompt > 0) usage.input = prompt
   if (!usage.output) usage.output = Math.floor((said + 3) / 4)
   const full = /^model_context_window_exceeded$/i.test(stop)
   if (full && !said && !tools) {
@@ -2529,7 +2585,7 @@ function finished(content) {
 }
 
 // anthropicUsage is the usage in Messages' words. With no tokenUsage from
-// Kiro the input is reckoned from how full the context is, and what of it
+// Kiro the input is estimated from the prompt sent (promptTokens), and what of it
 // Kiro read from its cache is unknown, not 0: the cache fields are left
 // out and magpie is told so (magpie_cache_unknown), so it shows no hit
 // rate rather than 0%.
@@ -2915,7 +2971,7 @@ async function generate(creds, auth, req, signal, conversation) {
   if (hosted?.error) return errorResponse(400, hosted.error)
   const first = await ask(creds, auth, req, model, budget, signal, conversation)
   if (!first.res) return errorResponse(first.status, first.message, first.wait)
-  const it = hosted ? searching(creds, auth, req, model, budget, signal, hosted, first, conversation) : events(first.res.body, model, budget, responses.has(first.res), first.a.scope)
+  const it = hosted ? searching(creds, auth, req, model, budget, signal, hosted, first, conversation) : events(first.res.body, model, budget, responses.has(first.res), first.a.scope, prompted.get(first.res))
   return kept(await reply(it, model, req.stream === true, toolNames(req)))
 }
 
@@ -2932,7 +2988,10 @@ async function ask(creds, auth, req, model, budget, signal, conversation) {
   const send = async () => {
     const catalog = thinks(model) ? undefined : await loadModelCatalog(a, auth)
     a.scope = reasoningScope(auth, a, model)
-    return paced(a, await kiroBody(req, model, a.profile, budget, conversation, a.scope, catalog), signal)
+    const out = await kiroSent(req, model, a.profile, budget, conversation, a.scope, catalog)
+    const res = await paced(a, JSON.stringify(out), signal)
+    prompted.set(res, promptTokens(out))
+    return res
   }
   let res
   try {
@@ -3047,7 +3106,7 @@ async function* searching(creds, auth, req, model, budget, signal, hosted, first
     let client = false
     let current = null
     let stop = null
-    for await (const e of events(res.body, model, budget, responses.has(res), a.scope)) {
+    for await (const e of events(res.body, model, budget, responses.has(res), a.scope, prompted.get(res))) {
       if (e.kind === "toolStart") {
         current = e.name === SEARCH_NAME ? { args: "" } : null
         if (current) calls.push(current)
@@ -3772,4 +3831,4 @@ export async function KiroAuthPlugin({ client, magpie } = {}) {
 }
 
 // for tests
-export const _internal = { backoff, generate, responsesBody, crMessages, crRefusal, features, FEATURES, featureKey, waitOf, timing, TRIES, refresh, usageOf, buildKiro, kiroBody, IMAGE_LIMIT, events, reply, failure, toolID, toolName, toolNames, thinking, nativeFields, listModels, rateOf, contextFirst, configModel, runtimeModel, readCLI, readIDE, regionOf, planName, frames, sealReasoning, unsealReasoning, reasoningScope }
+export const _internal = { promptTokens, kiroSent, backoff, generate, responsesBody, crMessages, crRefusal, features, FEATURES, featureKey, waitOf, timing, TRIES, refresh, usageOf, buildKiro, kiroBody, IMAGE_LIMIT, events, reply, failure, toolID, toolName, toolNames, thinking, nativeFields, listModels, rateOf, contextFirst, configModel, runtimeModel, readCLI, readIDE, regionOf, planName, frames, sealReasoning, unsealReasoning, reasoningScope }

@@ -209,8 +209,8 @@ request:
     that names another type is left alone.
 - It turns the AWS event stream Kiro answers with back into Messages'
   events (streamed) or one message. The reply includes text, thinking,
-  tool calls and usage. When Kiro reports only how full the context is,
-  input tokens are estimated from that.
+  tool calls and usage. When Kiro reports no token counts, the input is
+  estimated from the prompt the plugin sent.
 - Claude models and Auto use prompt thinking budgets of low 10k, medium 20k, high 30k, and xhigh/max 50k when their catalog has no native adaptive settings. Models whose catalog advertises adaptive thinking receive `additionalModelRequestFields.thinking.type: "adaptive"` and the selected effort under `output_config.effort` or `reasoning.effort`. Claude thinking requires `thinking.type` to be `enabled` or `adaptive`. GPT and Grok models that advertise `reasoning.effort` receive that field directly, with the levels from their catalog. GPT thinking disabled maps to `none` when the model offers it. Cold request-time catalog lookups are optional and shared by account and region for ten minutes, including failures and missing models. A failed lookup does not block chat. Request-time native settings are cached separately for each account and region, and a failed refresh retains that account's last successful settings.
 - Anthropic's hosted web search is answered with Kiro's own web search
   (see [Web search](#web-search)).
@@ -335,8 +335,13 @@ over the request (a web search's turns included). Kiro has already applied
 the model's multiplier to it, so it isn't multiplied again. It goes on as
 `usage.credit` in the last `message_delta`, or in the message's `usage`, for
 magpie's ledger (yetone/magpie#4328). Kiro gives no token counts, so the
-input is reckoned from how full the context is, and the cache is unknown
-(`magpie_cache_unknown`).
+input is an estimate of the prompt the plugin sent: four ASCII characters a
+token, a token for each other character, 1,600 for each image, over the
+instructions, messages, tool calls and results, and the tools offered. The
+cache is unknown (`magpie_cache_unknown`). It isn't reckoned from Kiro's
+context percentage, which measures how full Kiro's own context is and came
+out at 1.2 to 2.5 times the prompt (#1774). The credits are what Kiro
+charges, so judge cost by them.
 
 ### Identity Center credit regions
 
