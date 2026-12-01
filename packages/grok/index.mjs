@@ -395,10 +395,18 @@ function shared(home) {
   return resolve(home) === resolve(cliHome())
 }
 
+// loginCmd is the command that signs Grok Build in where this plugin reads
+// the sign-in: `grok login`, or, where grok is the unified build, whose
+// login makes no auth.json (plugins#1771), the native build's own.
+function loginCmd() {
+  const { exe, rolled } = cli()
+  return rolled && exe ? `${exe} login` : "grok login"
+}
+
 // notSignedIn says a home holds no sign-in, and what makes one.
 function notSignedIn(home) {
   return shared(home)
-    ? "Grok is not signed in; run `grok login`"
+    ? `Grok is not signed in; run \`${loginCmd()}\``
     : "Grok is not signed in for this account any more; add the account in magpie again"
 }
 
@@ -455,7 +463,7 @@ function unrenewed(home, r, native = "") {
 // dead is a token Grok turned away even as Grok Build had just renewed it.
 function dead(home) {
   return shared(home)
-    ? "Grok turned away Grok Build's sign-in even after renewing it; run `grok login` to sign Grok Build in afresh"
+    ? `Grok turned away Grok Build's sign-in even after renewing it; run \`${loginCmd()}\` to sign Grok Build in afresh`
     : "Grok turned away this account's sign-in even after renewing it; add the account in magpie again"
 }
 
@@ -487,15 +495,52 @@ function within(p, ms) {
 let refreshing = Promise.resolve()
 const renewing = new Map()
 
+// EARLY is Grok Build's setting of how long before its expires_at a token
+// is renewed (300 s unless set). A `grok models` renews only a token that
+// close to its end: one Grok turned away hours ahead of it is left as it
+// was, the run exiting 0 with the model list (grok 1.0.50, 1.0.67, 1.0.92
+// and 1.0.97, each against a stand-in auth.x.ai). So a renewal for a token
+// Grok turned away sets it (plugins#1778).
+const EARLY = "GROK_AUTH_EARLY_INVALIDATION_SECS"
+
+// early is EARLY for a run that renews c now: a minute more than c has
+// left, "" for none. It stays under a token's whole life (the JWT's exp
+// less iat), so the token the run renews to isn't renewed again on its
+// next call; a token turned away within a minute or so of being made gets
+// none, as no renewal helps one Grok refuses that fresh (dead). One already
+// past its end is renewed as it is.
+function early(c, now = Date.now()) {
+  const left = Math.ceil((c.expires - now) / 1000)
+  if (!(left > 0)) return ""
+  const secs = left + 60
+  const claims = cpaClaims(c.key)
+  const life = Number(claims?.exp) - Number(claims?.iat)
+  if (life > 0 && secs >= life - 30) return ""
+  return String(secs)
+}
+
 // renew has the CLI renew the sign-in in home: a `grok models` there renews
-// it as any use of the CLI does.
-function renew(exe, home) {
-  let r = renewing.get(home)
+// it as any use of the CLI does once it is near its end. force is a token
+// Grok turned away: while home still holds it, the run is told to renew it
+// now (EARLY), as the CLI would leave it be. That is decided as the run
+// starts, so a run queued behind one that renewed it renews nothing more.
+function renew(exe, home, force = "") {
+  const k = force ? `${home}\0${force}` : home
+  let r = renewing.get(k)
   if (!r) {
     const name = buildName(exe)
-    r = refreshing.then(() => run(exe, ["models"], { cwd: dirname(home), env: envFor(home) })).then((x) => ({ ...x, name })).finally(() => renewing.delete(home))
+    r = refreshing
+      .then(() => {
+        const env = envFor(home)
+        const c = force ? look(home).c : null
+        const secs = c?.key === force ? early(c) : ""
+        if (secs) env[EARLY] = secs
+        return run(exe, ["models"], { cwd: dirname(home), env })
+      })
+      .then((x) => ({ ...x, name }))
+      .finally(() => renewing.delete(k))
     refreshing = r.catch(() => {})
-    renewing.set(home, r)
+    renewing.set(k, r)
   }
   return r
 }
@@ -577,7 +622,7 @@ function told(home, key, e) {
 // signInEnded is a sign-in Grok ended for good: what the CLI said, and
 // what makes a new one.
 function signInEnded(home, r) {
-  const how = shared(home) ? "run `grok login` to sign Grok Build in again" : "add the account in magpie again"
+  const how = shared(home) ? `run \`${loginCmd()}\` to sign Grok Build in again` : "add the account in magpie again"
   return Object.assign(new Error(`Grok ended this sign-in${cliSaid(r)}; ${how}. It isn't tried again until then`), { final: true })
 }
 
@@ -602,7 +647,11 @@ async function token(home, rejected = false, said) {
     const held = holding(home, was)
     if (held) r = held.r
     else {
-      r = refused ? await within(renew(exe, home), waits.renew) : await renew(exe, home)
+      // a token Grok judged (or one turned away with no words) is renewed
+      // now; the CLI is left to judge one refused with other words, which
+      // has passed by itself (plugins#818)
+      const judged = refused && (typeof said !== "string" || TURNED_AWAY.test(said))
+      r = refused ? await within(renew(exe, home, judged ? was : ""), waits.renew) : await renew(exe, home)
       c = await credential(home)
       settle(home, was, c, r)
     }
@@ -1109,7 +1158,7 @@ function saved(home, c) {
 async function current() {
   if (!executable()) throw new Error(NO_CLI)
   const home = cliHome()
-  if (!(await credential(home))) throw new Error("Grok Build is not signed in; run `grok login`, or sign in with the device code")
+  if (!(await credential(home))) throw new Error(`Grok Build is not signed in; run \`${loginCmd()}\`, or sign in with the device code`)
   const c = await token(home)
   return {
     url: "",
@@ -1753,4 +1802,4 @@ export const GrokAuthPlugin = async ({ client, magpie }) => {
 }
 
 // for tests
-export const _internal = { sttRequest, sttAnswer, rewrite, objectRoot, bodyText, limited, HOLD_MS, windowsOf, modelOf, waits, backoff, cli }
+export const _internal = { sttRequest, sttAnswer, rewrite, objectRoot, bodyText, limited, HOLD_MS, windowsOf, modelOf, waits, backoff, cli, early }

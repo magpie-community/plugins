@@ -71,7 +71,11 @@ it, then reads it again:
   CLI already renewed is taken as it is.
 - Grok can turn a token away before its `expires_at`. A request, model
   list or usage read that gets 401 has the CLI renew the token and asks
-  once more with the new one.
+  once more with the new one. `grok models` renews a token only in its
+  last 5 minutes (`GROK_AUTH_EARLY_INVALIDATION_SECS`, 300), so that run
+  is given a minute more than the token has left, which makes the CLI
+  renew it now. A token Grok turns away within a minute or so of being
+  made isn't renewed that way.
 - When the CLI's run leaves the token as it was, the 401 or error says
   Grok Build couldn't renew the sign-in, with what the CLI said. For Grok
   Build's own home ("Use Grok Build's current sign-in") opening Grok Build

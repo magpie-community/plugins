@@ -45,7 +45,7 @@ fakeGrok(
   later,
   `const n = count()
 const said = ${JSON.stringify(said)}
-if (fake === "renew") renew(n)
+if (fake === "renew") { if (due()) renew(n) }
 else if (fake === "logout") {
   fs.rmSync(path.join(home, "auth.json"), { force: true })
   fail()
