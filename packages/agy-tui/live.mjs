@@ -117,6 +117,33 @@ export function replyOf(payload) {
   return text
 }
 
+// toolCallsOf is a PLANNER_RESPONSE step's tool calls (repeated field 20.7 of
+// its payload: 1 id, 2 name, 3 arguments JSON), [] when it has none, null when
+// the payload isn't a valid protobuf message.
+export function toolCallsOf(payload) {
+  const buf = bytesOf(payload)
+  if (!buf) return null
+  let response = null
+  if (!fields(buf, (f, w, v) => { if (f === 20 && w === 2) response = v })) return null
+  if (!response) return []
+  const dec = new TextDecoder()
+  const calls = []
+  const ok = fields(response, (f, w, v) => {
+    if (f !== 7 || w !== 2) return
+    let id = ""
+    let name = ""
+    let args = ""
+    if (!fields(v, (cf, cw, cv) => {
+      if (cw !== 2) return
+      if (cf === 1) id = dec.decode(cv)
+      else if (cf === 2) name = dec.decode(cv)
+      else if (cf === 3) args = dec.decode(cv)
+    })) return
+    if (id || name) calls.push({ id, name, arguments: args })
+  })
+  return ok ? calls : null
+}
+
 // liveText is what agy's model has said so far in the conversation id of
 // the account at home: each reply's text, in order, a blank line between
 // two; null when the store can't be read.
@@ -135,6 +162,30 @@ export function liveText(home, id) {
       if (text) texts.push(text)
     }
     return texts.join("\n\n")
+  } catch {
+    return null
+  } finally {
+    try { db?.close() } catch {}
+  }
+}
+
+// liveToolCalls is the tool calls recorded in agy's conversation store for id
+// (step_type 15, field 20.7), in step order; null when the store can't be read.
+export function liveToolCalls(home, id) {
+  const file = conversationDb(home, id)
+  if (!file || !fs.existsSync(file)) return null
+  const open = loadOpener()
+  if (!open) return null
+  let db
+  try {
+    db = open(file)
+    const rows = db.all(`SELECT idx, step_payload FROM steps WHERE step_type = ${MODEL_STEP} ORDER BY idx`)
+    const calls = []
+    for (const row of rows) {
+      const stepCalls = toolCallsOf(row.step_payload)
+      if (stepCalls?.length) calls.push(...stepCalls)
+    }
+    return calls
   } catch {
     return null
   } finally {

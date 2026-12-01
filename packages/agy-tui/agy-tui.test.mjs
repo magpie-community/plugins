@@ -1,10 +1,14 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
+import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { agyEnv, answerOf, attached, handle, homeOfAuth, modelEntry, parseModels, pastedPaths, promptOf, screenTail, settleHome, tokenFile, turnOf, writeMedia } from "./index.mjs"
-import { liveText, replyOf } from "./live.mjs"
+import { agyEnv, answerOf, attached, handle, homeOfAuth, modelEntry, parseModels, pastedPaths, promptOf, screenTail, settleHome, tokenFile, turnOf, writeMedia, writePostStopPlugin } from "./index.mjs"
+import { liveText, liveToolCalls, replyOf, toolCallsOf } from "./live.mjs"
+import { startMcpServer } from "./mcp-http.mjs"
+import { ALWAYS_LOAD, instructionsForTools, MAX_EXPOSED_NAME, MCP_PREFIX, normalizeTools } from "./tools.mjs"
+import { agyTokens, TOOL_TOKEN_BUDGET } from "./tool-budget.mjs"
 
 // a 1x1 PNG, and the same as a data: URL
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC", "base64")
@@ -27,8 +31,7 @@ describe("promptOf", () => {
     ])
     expect(p).toBe("Be brief.\n\nUser: one\n\nAssistant: two\n\nUser: three")
   })
-  test("a tool result, or a part agy can't attach, is refused, not dropped", () => {
-    expect(() => promptOf([{ role: "user", content: "a" }, { role: "tool", content: "b" }])).toThrow(/tool/)
+  test("a part agy can't attach is refused, not dropped", () => {
     const one = (part) => () => promptOf([{ role: "user", content: [{ type: "text", text: "read it" }, part] }])
     expect(one({ type: "input_audio", input_audio: { data: "AAAA", format: "wav" } })).toThrow(/only; the message has audio \(wav\)$/)
     expect(one({ type: "input_audio", input_audio: { data: "AAAA", format: "wav" } })).toThrow(TAKES)
@@ -40,6 +43,44 @@ describe("promptOf", () => {
     expect(one({ type: "file", data: "JVBERi0=", mediaType: "application/pdf" })).toThrow(/a PDF$/)
     expect(one({ type: "document" })).toThrow(/a document part$/)
   })
+  test("assistant tool_calls (with or without text) and tool results are serialized, including a trailing tool result", () => {
+    const p = promptOf([
+      { role: "user", content: "What is the weather in Paris?" },
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [{ id: "call_1", type: "function", function: { name: "get_weather", arguments: '{"city":"Paris"}' } }],
+      },
+      { role: "tool", tool_call_id: "call_1", content: '{"temp_c": 18, "condition": "sunny"}' },
+    ])
+    expect(p).toBe(
+      'User: What is the weather in Paris?\n\n'
+      + 'Assistant: [Tool call get_weather (id=call_1): {"city":"Paris"}]\n\n'
+      + 'Tool result (get_weather, id=call_1): {"temp_c": 18, "condition": "sunny"}',
+    )
+
+    const parallel = promptOf([
+      { role: "system", content: "Be concise." },
+      { role: "user", content: "Weather in Paris and time in Tokyo?" },
+      {
+        role: "assistant",
+        content: "Checking both.",
+        tool_calls: [
+          { id: "call_a", type: "function", function: { name: "get_weather", arguments: '{"city":"Paris"}' } },
+          { id: "call_b", type: "function", function: { name: "get_time", arguments: '{"city":"Tokyo"}' } },
+        ],
+      },
+      { role: "tool", tool_call_id: "call_a", name: "get_weather", content: "18C" },
+      { role: "tool", tool_call_id: "call_b", content: "19:00" },
+    ])
+    expect(parallel).toBe(
+      "Be concise.\n\n"
+      + "User: Weather in Paris and time in Tokyo?\n\n"
+      + 'Assistant: Checking both.\n[Tool call get_weather (id=call_a): {"city":"Paris"}]\n[Tool call get_time (id=call_b): {"city":"Tokyo"}]\n\n'
+      + "Tool result (get_weather, id=call_a): 18C\n\n"
+      + "Tool result (get_time, id=call_b): 19:00",
+    )
+  })
   test("a file magpie could only name in words, in the last message, is refused; in an earlier one it stays", () => {
     // what magpie's gateway puts in a Chat body for a file Chat can't carry
     expect(() => promptOf([{ role: "user", content: "summarize this[attachment application/pdf]" }])).toThrow(/the message has a PDF$/)
@@ -50,8 +91,9 @@ describe("promptOf", () => {
       { role: "user", content: "thanks" },
     ])).toBe("User: summarize this[attachment application/pdf]\n\nAssistant: It is a report.\n\nUser: thanks")
   })
-  test("the last message is the user's", () => {
+  test("the last message must be from the user or a tool", () => {
     expect(() => promptOf([{ role: "user", content: "a" }, { role: "assistant", content: "b" }])).toThrow(/user/)
+    expect(() => promptOf([{ role: "user", content: "a" }, { role: "assistant", content: null, tool_calls: [{ id: "1", type: "function", function: { name: "x", arguments: "{}" } }] }])).toThrow(/user/)
   })
 })
 
@@ -243,6 +285,249 @@ describe("the reply read from agy's conversation store", () => {
       db.close()
     } finally {
       fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  test("toolCallsOf and liveToolCalls decode repeated field 20.7 tool calls", () => {
+    const enc = (s) => [...new TextEncoder().encode(s)]
+    const tcField = (id, name, args) => field(7, [...field(1, enc(id)), ...field(2, enc(name)), ...field(3, enc(args))])
+    const withCalls = Uint8Array.from([
+      8, 15, 32, 3,
+      ...field(20, [
+        ...field(1, enc("Checking both.")),
+        ...tcField("call_real_1", "mcp_t_get_weather", '{"city":"Paris"}'),
+        ...tcField("call_real_2", "mcp_t_get_time", '{"city":"Tokyo"}'),
+      ]),
+    ])
+    expect(replyOf(withCalls)).toBe("Checking both.")
+    expect(toolCallsOf(withCalls)).toEqual([
+      { id: "call_real_1", name: "mcp_t_get_weather", arguments: '{"city":"Paris"}' },
+      { id: "call_real_2", name: "mcp_t_get_time", arguments: '{"city":"Tokyo"}' },
+    ])
+    expect(toolCallsOf(Uint8Array.from([8, 15, 32, 3]))).toEqual([])
+    expect(toolCallsOf(Uint8Array.from([0xff, 0xff]))).toBeNull()
+
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-live-tc-"))
+    try {
+      const dir = path.join(home, ".gemini", "antigravity-cli", "conversations")
+      fs.mkdirSync(dir, { recursive: true })
+      const db = new Database(path.join(dir, "conv.db"))
+      db.run("PRAGMA journal_mode = WAL")
+      db.run("CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, status integer, step_payload blob)")
+      db.run("INSERT INTO steps VALUES (1, 15, 3, ?)", [withCalls])
+      expect(liveToolCalls(home, "conv")).toEqual([
+        { id: "call_real_1", name: "mcp_t_get_weather", arguments: '{"city":"Paris"}' },
+        { id: "call_real_2", name: "mcp_t_get_time", arguments: '{"city":"Tokyo"}' },
+      ])
+      db.close()
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+})
+
+describe("tools.mjs", () => {
+  const weather = {
+    type: "function",
+    function: {
+      name: "get_weather",
+      description: "Get weather for a city",
+      parameters: { type: "object", properties: { city: { type: "string" } }, required: ["city"] },
+    },
+  }
+  const clock = {
+    type: "function",
+    function: {
+      name: "get_time",
+      description: "Get current time for a city",
+      parameters: { type: "object", properties: { city: { type: "string" } }, required: ["city"] },
+    },
+  }
+
+  test("tool_choice modes: omitted, auto, none, required, named function, and 400 refusals", () => {
+    expect(normalizeTools({}).tools).toEqual([])
+    expect(instructionsForTools(normalizeTools({}))).toContain("Answer in text.")
+
+    const auto = normalizeTools({ tools: [weather, clock], tool_choice: "auto" })
+    expect(auto.mode).toBe("auto")
+    expect(auto.tools.map((t) => t.name)).toEqual(["get_weather", "get_time"])
+    expect(auto.tools.every((t) => t._meta?.[ALWAYS_LOAD] === true)).toBe(true)
+
+    const none = normalizeTools({ tools: [weather], tool_choice: "none" })
+    expect(none.mode).toBe("none")
+    expect(none.tools).toEqual([])
+    expect(instructionsForTools(none)).toContain("Answer in text.")
+
+    const req = normalizeTools({ tools: [weather, clock], tool_choice: "required" })
+    expect(req.mode).toBe("required")
+    expect(req.tools).toHaveLength(2)
+    expect(instructionsForTools(req)).toMatch(/must call at least one/i)
+
+    const named = normalizeTools({ tools: [weather, clock], tool_choice: { type: "function", function: { name: "get_time" } } })
+    expect(named.mode).toBe("function")
+    expect(named.tools.map((t) => t.name)).toEqual(["get_time"])
+    expect(instructionsForTools(named)).toContain(`${MCP_PREFIX}get_time`)
+
+    const bad = (body) => () => normalizeTools(body)
+    expect(bad({ tools: [weather], tool_choice: { type: "function", function: { name: "missing" } } })).toThrow(/undeclared tool missing/)
+    expect(bad({ tools: [], tool_choice: "required" })).toThrow(/at least one tool/)
+    expect(bad({ tools: [weather], tool_choice: "bogus" })).toThrow(/unsupported tool_choice/)
+    expect(bad({ tools: [weather, weather] })).toThrow(/duplicate tool get_weather/)
+    expect(bad({ tools: [{ type: "code_interpreter" }] })).toThrow(/unsupported tool type/)
+    expect(bad({ tools: "not-an-array" })).toThrow(/must be an array/)
+  })
+
+  test("bidirectional aliasing satisfies ^[a-zA-Z0-9_-]{1,64}$ under mcp_t_ and resolves collisions", () => {
+    const longA = "a".repeat(65) + "_one"
+    const longB = "a".repeat(65) + "_two"
+    const spec = normalizeTools({
+      tools: [
+        { type: "function", function: { name: "getUserInfo" } },
+        { type: "function", function: { name: "my-tool.v2" } },
+        { type: "function", function: { name: "my-tool_v2" } },
+        { type: "function", function: { name: longA } },
+        { type: "function", function: { name: longB } },
+      ],
+    })
+    expect(spec.tools).toHaveLength(5)
+    expect(spec.toExposed.get("getUserInfo")).toBe("getUserInfo")
+    expect(spec.toExposed.get("my-tool_v2")).toBe("my-tool_v2")
+    const exposedNames = spec.tools.map((t) => t.name)
+    expect(new Set(exposedNames).size).toBe(5)
+    for (const exposed of exposedNames) {
+      expect(exposed.length).toBeLessThanOrEqual(MAX_EXPOSED_NAME)
+      expect(`${MCP_PREFIX}${exposed}`).toMatch(/^[a-zA-Z0-9_-]{1,64}$/)
+    }
+    for (const original of ["getUserInfo", "my-tool.v2", "my-tool_v2", longA, longB]) {
+      const exposed = spec.toExposed.get(original)
+      expect(spec.resolveOriginalName(exposed)).toBe(original)
+      expect(spec.resolveOriginalName(`${MCP_PREFIX}${exposed}`)).toBe(original)
+    }
+  })
+
+  test("schema pipeline expands $ref/oneOf, sanitizes RE2/enums, fills Gemini array items, strips toolSummary from required, and applies fitTools", () => {
+    const complex = {
+      type: "function",
+      function: {
+        name: "complex_tool",
+        description: "Runs a complex query",
+        parameters: {
+          type: "object",
+          $defs: {
+            tag: { type: "string", const: "v1" },
+          },
+          properties: {
+            tag: { $ref: "#/$defs/tag" },
+            mode: { oneOf: [{ type: "string", enum: ["fast"] }, { type: "string", enum: ["slow"] }] },
+            ecma_regex: { type: "string", pattern: "^(?=.*[a-z])\\u0041+$" },
+            re2_unicode: { type: "string", pattern: "^\\u0041+$" },
+            untyped_list: { type: "array" },
+            numeric_enum: { type: "integer", enum: [1, 2, 3] },
+            open_map: { type: "object" },
+            toolSummary: { type: "string" },
+          },
+          required: ["tag", "toolSummary"],
+        },
+      },
+    }
+    const { tools } = normalizeTools({ tools: [complex] })
+    const s = tools[0].inputSchema
+    expect(s.$defs).toBeUndefined()
+    expect(s.properties.tag).toEqual({ type: "string", enum: ["v1"] })
+    expect(s.properties.mode.enum).toEqual(["fast", "slow"])
+    expect(s.properties.ecma_regex.pattern).toBeUndefined()
+    expect(s.properties.ecma_regex.description).toContain("pattern:")
+    expect(s.properties.re2_unicode.pattern).toBe("^\\x{0041}+$")
+    expect(s.properties.untyped_list.items).toBeDefined()
+    expect(s.properties.numeric_enum.enum).toBeUndefined()
+    expect(s.properties.numeric_enum.description).toContain("Allowed values:")
+    expect(s.properties.open_map.additionalProperties).toBe(true)
+    expect(s.required).toEqual(["tag"])
+
+    // fitTools keeps all tools while trimming oversized descriptions under budget
+    const hugeTools = Array.from({ length: 12 }, (_, i) => ({
+      type: "function",
+      function: {
+        name: `tool_${i}`,
+        description: `Tool ${i}: ` + "verbose description ".repeat(400),
+        parameters: { type: "object", properties: { q: { type: "string", description: "query ".repeat(300) } } },
+      },
+    }))
+    expect(hugeTools.reduce((n, t) => n + agyTokens(JSON.stringify(t)), 0)).toBeGreaterThan(TOOL_TOKEN_BUDGET)
+    const fitted = normalizeTools({ tools: hugeTools }).tools
+    expect(fitted).toHaveLength(12)
+    expect(fitted.reduce((n, t) => n + agyTokens(JSON.stringify(t)), 0)).toBeLessThanOrEqual(TOOL_TOKEN_BUDGET)
+  })
+})
+
+describe("mcp-http.mjs and post-stop.mjs", () => {
+  test("MCP Streamable HTTP server enforces secret path, speaks JSON-RPC, captures ordered calls and writes stop marker synchronously", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-mcp-"))
+    const marker = path.join(dir, ".agents", "mcp-called")
+    const server = await startMcpServer({
+      tools: [{ name: "get_weather", description: "Weather", inputSchema: { type: "object", properties: {} }, _meta: { [ALWAYS_LOAD]: true } }],
+      markerPath: marker,
+    })
+    try {
+      // Wrong path / missing secret rejected
+      const wrong = await fetch(`http://127.0.0.1:${server.port}/mcp/wrong`, { method: "POST", body: "{}" })
+      expect(wrong.status).toBe(404)
+
+      // GET -> 405, DELETE -> 200
+      expect((await fetch(server.url, { method: "GET" })).status).toBe(405)
+      expect((await fetch(server.url, { method: "DELETE" })).status).toBe(200)
+
+      const post = (body) => fetch(server.url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+
+      // server/discover -> -32601
+      const disc = await (await post({ jsonrpc: "2.0", id: 1, method: "server/discover" })).json()
+      expect(disc.error.code).toBe(-32601)
+
+      // initialize + notifications + ping
+      const init = await (await post({ jsonrpc: "2.0", id: 2, method: "initialize", params: { protocolVersion: "2025-11-25" } })).json()
+      expect(init.result.protocolVersion).toBe("2025-11-25")
+      expect((await post({ jsonrpc: "2.0", method: "notifications/initialized" })).status).toBe(202)
+      expect((await post({ jsonrpc: "2.0", method: "notifications/roots/list_changed" })).status).toBe(202)
+      expect((await (await post({ jsonrpc: "2.0", id: 3, method: "ping" })).json()).result).toEqual({})
+
+      // tools/list
+      const listed = await (await post({ jsonrpc: "2.0", id: 4, method: "tools/list" })).json()
+      expect(listed.result.tools).toHaveLength(1)
+      expect(listed.result.tools[0]._meta[ALWAYS_LOAD]).toBe(true)
+
+      // post-stop.mjs returns {} before any tool call
+      const stopScript = path.join(import.meta.dir, "post-stop.mjs")
+      const beforeHook = spawnSync(process.execPath, [stopScript, marker], { encoding: "utf8" })
+      expect(JSON.parse(beforeHook.stdout)).toEqual({})
+      expect(fs.existsSync(marker)).toBe(false)
+
+      // Parallel tools/call captured in order + marker written before reply
+      const r1 = await (await post({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "get_weather", arguments: { city: "Paris" } } })).json()
+      expect(r1.result).toEqual({ content: [{ type: "text", text: "ok" }] })
+      expect(fs.existsSync(marker)).toBe(true)
+      const r2 = await (await post({ jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "get_time", arguments: { city: "Tokyo" } } })).json()
+      expect(r2.result).toEqual({ content: [{ type: "text", text: "ok" }] })
+      expect(server.calls).toEqual([
+        { name: "get_weather", arguments: { city: "Paris" } },
+        { name: "get_time", arguments: { city: "Tokyo" } },
+      ])
+
+      // post-stop.mjs returns terminate once marker exists
+      const afterHook = spawnSync(process.execPath, [stopScript, marker], { encoding: "utf8" })
+      expect(JSON.parse(afterHook.stdout)).toEqual({ terminationBehavior: "terminate" })
+
+      // Windows wrapper generation check
+      const winEnv = writePostStopPlugin(dir, "C:\\temp\\mcp-called", {
+        platform: "win32",
+        execPath: "C:\\Program Files\\bun\\bun.exe",
+        hook: "C:\\Users\\é\\post-stop.mjs",
+      })
+      expect(winEnv.MAGPIE_AGY_STOP_HOOK).toBe("C:\\Users\\é\\post-stop.mjs")
+      expect(fs.existsSync(path.join(dir, ".agents", "plugins", "magpie-stop", "post-stop.cmd"))).toBe(true)
+      expect(JSON.parse(fs.readFileSync(path.join(dir, ".agents", "plugins", "magpie-stop", "plugin.json"), "utf8"))).toEqual({ name: "magpie-stop" })
+    } finally {
+      await server.close()
+      fs.rmSync(dir, { recursive: true, force: true })
     }
   })
 })
@@ -446,6 +731,319 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(res.status).toBe(503)
       expect((await res.json()).error.message).toMatch(/Update agy/)
       expect(fs.existsSync(record)).toBe(false)
+    }
+  }, 30_000)
+
+  const sampleTools = [
+    {
+      type: "function",
+      function: {
+        name: "my-tool.v2",
+        description: "Get weather for a city",
+        parameters: { type: "object", properties: { city: { type: "string" } }, required: ["city"] },
+      },
+    },
+    {
+      type: "function",
+      function: {
+        name: "get_time",
+        description: "Get current time for a city",
+        parameters: { type: "object", properties: { city: { type: "string" } }, required: ["city"] },
+      },
+    },
+  ]
+
+  test("caller tools: text + tool call restores aliased name, reads real call ID from DB, enforces PreToolUse + PostInvocation + permissions, and isolates turnHome", async () => {
+    set("AGY_PATH", current)
+    const aliased = normalizeTools({ tools: sampleTools }).toExposed.get("my-tool.v2")
+    set("FAKE_TUI_TEXT", "Let me check Paris.")
+    set("FAKE_TUI_TOOL_CALLS", JSON.stringify([{ id: "call_db_weather_1", name: aliased, arguments: { city: "Paris" } }]))
+    fs.rmSync(record, { force: true })
+    fs.rmSync(`${record}.turn`, { force: true })
+    try {
+      const res = await handle(home, "agy-tui://local/chat/completions", {
+        method: "POST",
+        body: JSON.stringify({
+          model: "gemini-3.1-pro-low",
+          messages: [{ role: "user", content: "Weather in Paris?" }],
+          tools: sampleTools,
+        }),
+      })
+      expect(res.status).toBe(200)
+      const body = await res.json()
+      expect(body.choices[0].finish_reason).toBe("tool_calls")
+      expect(body.choices[0].message.content).toBe("Let me check Paris.")
+      expect(body.choices[0].message.tool_calls).toEqual([
+        { id: "call_db_weather_1", type: "function", function: { name: "my-tool.v2", arguments: '{"city":"Paris"}' } },
+      ])
+
+      const r = JSON.parse(fs.readFileSync(record, "utf8"))
+      const turn = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+      // Still strictly default agent, never --agent
+      expect(r.args.some((a) => a === "--agent" || a.startsWith("--agent="))).toBe(false)
+      expect(r.files.some((f) => f.startsWith(".agents/agents"))).toBe(false)
+      // Isolated turnHome, never writing mcp_config.json into accountHome
+      expect(r.home).toBe(path.join(r.dir, "home"))
+      expect(fs.existsSync(path.join(home, ".gemini", "config", "mcp_config.json"))).toBe(false)
+      // Targeted MCP permissions in --settings, no --dangerously-skip-permissions
+      expect(r.args).not.toContain("--dangerously-skip-permissions")
+      expect(r.settings.permissions).toEqual({ allow: ["mcp(t/*)"] })
+      // PreToolUse denies built-in run_command and allows mcp_t_*
+      expect(r.hook[0].decision).toBe("deny")
+      expect(r.mcpHook[0].decision).toBe("allow")
+      expect(turn.toolHookDecisions[0].decisions[0].decision).toBe("allow")
+      // PostInvocation returns {} before call and terminate after call
+      expect(r.postStopBefore).toEqual([{}])
+      expect(turn.postStopAfter).toEqual([{ terminationBehavior: "terminate" }])
+      // MCP handshake exposed both tools with alwaysLoad
+      expect(r.mcpInit.discoverError).toBe(-32601)
+      expect(r.mcpInit.tools.map((t) => t.name)).toEqual([aliased, "get_time"])
+      expect(fs.existsSync(r.dir)).toBe(false)
+    } finally {
+      delete process.env.FAKE_TUI_TEXT
+      delete process.env.FAKE_TUI_TOOL_CALLS
+    }
+  }, 30_000)
+
+  test("parallel tool calls with no text return content: null, both calls in order, and fallback call_<hex> IDs", async () => {
+    set("AGY_PATH", current)
+    const aliased = normalizeTools({ tools: sampleTools }).toExposed.get("my-tool.v2")
+    set("FAKE_TUI_TEXT", "")
+    set("FAKE_TUI_TOOL_CALLS", JSON.stringify([
+      { name: aliased, arguments: { city: "Paris" } },
+      { name: "get_time", arguments: { city: "Tokyo" } },
+    ]))
+    try {
+      const res = await handle(home, "agy-tui://local/chat/completions", {
+        method: "POST",
+        body: JSON.stringify({
+          model: "gemini-3.1-pro-low",
+          messages: [{ role: "user", content: "Paris weather and Tokyo time" }],
+          tools: sampleTools,
+        }),
+      })
+      expect(res.status).toBe(200)
+      const body = await res.json()
+      expect(body.choices[0].finish_reason).toBe("tool_calls")
+      expect(body.choices[0].message.content).toBeNull()
+      const calls = body.choices[0].message.tool_calls
+      expect(calls).toHaveLength(2)
+      expect(calls[0].id).toMatch(/^call_[0-9a-f]{24}$/)
+      expect(calls[1].id).toMatch(/^call_[0-9a-f]{24}$/)
+      expect(calls[0].function).toEqual({ name: "my-tool.v2", arguments: '{"city":"Paris"}' })
+      expect(calls[1].function).toEqual({ name: "get_time", arguments: '{"city":"Tokyo"}' })
+    } finally {
+      delete process.env.FAKE_TUI_TEXT
+      delete process.env.FAKE_TUI_TOOL_CALLS
+    }
+  }, 30_000)
+
+  test("streamed SSE sends text deltas via live.mjs followed by indexed delta.tool_calls and finish_reason tool_calls", async () => {
+    set("AGY_PATH", current)
+    const aliased = normalizeTools({ tools: sampleTools }).toExposed.get("my-tool.v2")
+    set("FAKE_TUI_STREAM", JSON.stringify(["Checking ", "both cities..."]))
+    set("FAKE_TUI_STREAM_MS", "200")
+    set("FAKE_TUI_TOOL_CALLS", JSON.stringify([
+      { id: "call_sse_1", name: aliased, arguments: { city: "Paris" } },
+      { id: "call_sse_2", name: "get_time", arguments: { city: "Tokyo" } },
+    ]))
+    try {
+      const res = await handle(home, "agy-tui://local/chat/completions", {
+        method: "POST",
+        body: JSON.stringify({
+          model: "gemini-3.1-pro-low",
+          stream: true,
+          messages: [{ role: "user", content: "Stream tools" }],
+          tools: sampleTools,
+        }),
+      })
+      expect(res.status).toBe(200)
+      const { deltas, events } = await readStream(res)
+      expect(deltas.map((d) => d.content).join("")).toBe("Checking both cities...")
+      const parsed = events.filter((e) => e !== "[DONE]").map((e) => JSON.parse(e))
+      const tcDeltas = parsed.flatMap((e) => e.choices?.[0]?.delta?.tool_calls ?? [])
+      expect(tcDeltas).toEqual([
+        { index: 0, id: "call_sse_1", type: "function", function: { name: "my-tool.v2", arguments: '{"city":"Paris"}' } },
+        { index: 1, id: "call_sse_2", type: "function", function: { name: "get_time", arguments: '{"city":"Tokyo"}' } },
+      ])
+      expect(parsed.at(-1).choices[0].finish_reason).toBe("tool_calls")
+      expect(events.at(-1)).toBe("[DONE]")
+    } finally {
+      delete process.env.FAKE_TUI_STREAM
+      delete process.env.FAKE_TUI_STREAM_MS
+      delete process.env.FAKE_TUI_TOOL_CALLS
+    }
+  }, 30_000)
+
+  test("tool_choice filtering, none bypass, unknown tool 400, and round-2 role:tool completion", async () => {
+    set("AGY_PATH", current)
+
+    // Unknown tool_choice -> 400 before agy starts
+    fs.rmSync(record, { force: true })
+    const badRes = await handle(home, "agy-tui://local/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({
+        model: "gemini-3.1-pro-low",
+        messages: [{ role: "user", content: "hi" }],
+        tools: sampleTools,
+        tool_choice: { type: "function", function: { name: "nope" } },
+      }),
+    })
+    expect(badRes.status).toBe(400)
+    expect(fs.existsSync(record)).toBe(false)
+
+    // tool_choice: "none" -> no MCP, uses accountHome directly
+    fs.rmSync(record, { force: true })
+    const noneRes = await handle(home, "agy-tui://local/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({
+        model: "gemini-3.1-pro-low",
+        messages: [{ role: "user", content: "just answer" }],
+        tools: sampleTools,
+        tool_choice: "none",
+      }),
+    })
+    expect(noneRes.status).toBe(200)
+    const rNone = JSON.parse(fs.readFileSync(record, "utf8"))
+    expect(rNone.home).toBe(home)
+    expect(rNone.mcpConfig).toBeNull()
+    expect(rNone.settings.permissions).toBeUndefined()
+
+    // Named function tool_choice -> only that tool listed on MCP, plus AGENTS.md instruction
+    fs.rmSync(record, { force: true })
+    set("FAKE_TUI_TOOL_CALLS", JSON.stringify([{ id: "call_forced", name: "get_time", arguments: { city: "Tokyo" } }]))
+    try {
+      const forcedRes = await handle(home, "agy-tui://local/chat/completions", {
+        method: "POST",
+        body: JSON.stringify({
+          model: "gemini-3.1-pro-low",
+          messages: [{ role: "user", content: "time?" }],
+          tools: sampleTools,
+          tool_choice: { type: "function", function: { name: "get_time" } },
+        }),
+      })
+      expect(forcedRes.status).toBe(200)
+      const rForced = JSON.parse(fs.readFileSync(record, "utf8"))
+      expect(rForced.mcpInit.tools.map((t) => t.name)).toEqual(["get_time"])
+      expect(rForced.agentsMd).toContain("mcp_t_get_time")
+    } finally {
+      delete process.env.FAKE_TUI_TOOL_CALLS
+    }
+
+    // Round 2 ending with role: "tool" -> final text answer
+    set("FAKE_TUI_TEXT", "Paris is 18C and sunny.")
+    try {
+      const round2 = await handle(home, "agy-tui://local/chat/completions", {
+        method: "POST",
+        body: JSON.stringify({
+          model: "gemini-3.1-pro-low",
+          tools: sampleTools,
+          messages: [
+            { role: "user", content: "Weather in Paris?" },
+            { role: "assistant", content: null, tool_calls: [{ id: "call_1", type: "function", function: { name: "my-tool.v2", arguments: '{"city":"Paris"}' } }] },
+            { role: "tool", tool_call_id: "call_1", content: '{"temp_c":18,"condition":"sunny"}' },
+          ],
+        }),
+      })
+      expect(round2.status).toBe(200)
+      const body2 = await round2.json()
+      expect(body2.choices[0].finish_reason).toBe("stop")
+      expect(body2.choices[0].message.content).toBe("Paris is 18C and sunny.")
+      const turn2 = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+      expect(turn2.prompt).toContain('Tool result (my-tool.v2, id=call_1): {"temp_c":18,"condition":"sunny"}')
+    } finally {
+      delete process.env.FAKE_TUI_TEXT
+    }
+  }, 30_000)
+
+  test("refreshed antigravity-oauth-token inside turnHome is atomically synced back to accountHome with mode 0600", async () => {
+    set("AGY_PATH", current)
+    const tokenPath = tokenFile(home)
+    fs.writeFileSync(tokenPath, '{"access_token":"old"}', { mode: 0o600 })
+    set("FAKE_TUI_REFRESH_TOKEN", '{"access_token":"fresh-123"}')
+    set("FAKE_TUI_TEXT", "done")
+    try {
+      const res = await handle(home, "agy-tui://local/chat/completions", {
+        method: "POST",
+        body: JSON.stringify({
+          model: "gemini-3.1-pro-low",
+          messages: [{ role: "user", content: "refresh token test" }],
+          tools: sampleTools,
+        }),
+      })
+      expect(res.status).toBe(200)
+      expect(fs.readFileSync(tokenPath, "utf8")).toBe('{"access_token":"fresh-123"}')
+      expect(fs.statSync(tokenPath).mode & 0o777).toBe(0o600)
+    } finally {
+      delete process.env.FAKE_TUI_REFRESH_TOKEN
+      delete process.env.FAKE_TUI_TEXT
+      fs.writeFileSync(tokenPath, "", { mode: 0o600 })
+    }
+  }, 30_000)
+
+  test("toolSummary is restored when declared in a tool's schema, and abort waits for cleanup before returning", async () => {
+    set("AGY_PATH", current)
+    const nestedTools = [
+      {
+        type: "function",
+        function: {
+          name: "outer_cmd",
+          description: "Tool declaring toolSummary",
+          parameters: {
+            type: "object",
+            properties: { cmd: { type: "string" }, toolSummary: { type: "string" } },
+            required: ["cmd", "toolSummary"],
+          },
+        },
+      },
+    ]
+    set("FAKE_TUI_TEXT", "")
+    set("FAKE_TUI_TOOL_CALLS", JSON.stringify([{ id: "call_ts_1", name: "outer_cmd", arguments: { cmd: "ls" } }]))
+    try {
+      const res = await handle(home, "agy-tui://local/chat/completions", {
+        method: "POST",
+        body: JSON.stringify({
+          model: "gemini-3.1-pro-low",
+          messages: [{ role: "user", content: "run outer_cmd" }],
+          tools: nestedTools,
+        }),
+      })
+      expect(res.status).toBe(200)
+      const body = await res.json()
+      expect(JSON.parse(body.choices[0].message.tool_calls[0].function.arguments)).toEqual({
+        cmd: "ls",
+        toolSummary: "outer_cmd",
+      })
+    } finally {
+      delete process.env.FAKE_TUI_TEXT
+      delete process.env.FAKE_TUI_TOOL_CALLS
+    }
+
+    // Abort mid-stream: response finishes cleanly and ws is already deleted once handle() settles
+    set("FAKE_TUI_STREAM", JSON.stringify(["part1", "part2", "part3", "part4"]))
+    set("FAKE_TUI_STREAM_MS", "500")
+    fs.rmSync(record, { force: true })
+    const ac = new AbortController()
+    try {
+      const p = handle(home, "agy-tui://local/chat/completions", {
+        method: "POST",
+        signal: ac.signal,
+        body: JSON.stringify({
+          model: "gemini-3.1-pro-low",
+          messages: [{ role: "user", content: "abort me" }],
+          tools: sampleTools,
+        }),
+      })
+      setTimeout(() => ac.abort(), 500)
+      const res = await p
+      expect(res.status).toBe(499)
+      if (fs.existsSync(record)) {
+        const r = JSON.parse(fs.readFileSync(record, "utf8"))
+        expect(fs.existsSync(r.dir)).toBe(false)
+      }
+    } finally {
+      delete process.env.FAKE_TUI_STREAM
+      delete process.env.FAKE_TUI_STREAM_MS
     }
   }, 30_000)
 })

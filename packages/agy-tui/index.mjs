@@ -3,10 +3,13 @@ import { randomBytes } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { startLogin } from "./login.mjs"
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { agyTooOld, MIN_AGY_VERSION } from "./agy-version.mjs"
-import { liveText } from "./live.mjs"
+import { liveText, liveToolCalls } from "./live.mjs"
+import { startMcpServer } from "./mcp-http.mjs"
+import { instructionsForTools, MCP_PREFIX, MCP_SERVER, normalizeTools } from "./tools.mjs"
 
 // agy-tui: Antigravity's models through agy's own interactive mode. Each
 // request starts the real `agy` TUI in a terminal magpie gives it (`magpie
@@ -19,20 +22,22 @@ import { liveText } from "./live.mjs"
 // sign-in as a file (SSH_CONNECTION, as in the agy-cli plugin), so the
 // user's own ~/.gemini, skills and MCP servers are never used. agy runs
 // on its default agent (default-agent.mjs; a custom agent's session costs
-// about four times the quota from agy 1.5.17, plugins#1684), told to answer
-// in text, with a tool gate that turns every one of agy's tools down: it
-// answers in text; the caller's tools are not offered to the model. A
-// request's images and videos are written to the turn's folder and their
-// paths pasted into the prompt before its text, which agy attaches as it
-// does a file dragged onto its terminal; a file agy can't attach (a PDF,
+// about four times the quota from agy 1.5.17, plugins#1684), with a tool
+// gate that denies all of agy's built-in tools. When the request declares
+// tools, the turn spins up an ephemeral Streamable HTTP MCP server
+// (mcp-http.mjs) in an isolated per-turn home (turnHome), allows only that
+// server's tools (`mcp_t_*`), and terminates the invocation via a workspace
+// PostInvocation plugin (post-stop.mjs) so agy never makes a second model
+// call. A request's images and videos are written to the turn's folder and
+// their paths pasted into the prompt before its text, which agy attaches as
+// it does a file dragged onto its terminal; a file agy can't attach (a PDF,
 // audio) is refused, never dropped.
 
 export const PROVIDER_ID = "agy-tui"
 const PROVIDER_NAME = "Antigravity (agy TUI)"
 const NPM = "@ai-sdk/openai-compatible"
-// what the session's AGENTS.md says; its tool gate allows nothing
-const INSTRUCTIONS = "Answer in text. Every tool is turned off in this session."
 const AGY_MANUAL = "https://antigravity.google/docs/cli"
+const POST_STOP_PATH = fileURLToPath(new URL("./post-stop.mjs", import.meta.url))
 
 // What agy 1.5's footer says: waiting for a message, and in a turn.
 export const READY = "? for shortcuts"
@@ -330,6 +335,8 @@ function partsOf(content, media) {
 // turnOf is what goes into agy's prompt: the images and videos, attached in
 // the order they came, and the text pasted after them, the last user
 // message alone, or with the instructions and the conversation before it.
+// Assistant tool_calls and tool results are serialized as text turns so
+// multi-turn tool loops work across stateless agy sessions.
 // A file magpie could only name in words (ATTACHMENT_NOTE) in the last
 // user message is refused: the model would be told of a file it can't
 // see. One in an earlier turn stays, as what was said then.
@@ -338,28 +345,57 @@ export function turnOf(messages) {
   const system = []
   const turns = []
   const media = []
+  const toolNamesById = new Map()
   for (const m of messages) {
     if (m?.role === "system" || m?.role === "developer") {
       const text = partsOf(m?.content, media).trim()
       if (text) system.push(text)
-    } else if (m?.role === "user" || m?.role === "assistant") {
+    } else if (m?.role === "user") {
       const text = partsOf(m?.content, media).trim()
-      if (text) turns.push({ role: m.role, text })
+      if (text) turns.push({ role: "user", text })
+    } else if (m?.role === "assistant") {
+      const text = partsOf(m?.content, media).trim()
+      const callLines = []
+      if (Array.isArray(m?.tool_calls)) {
+        for (const tc of m.tool_calls) {
+          const name = tc?.function?.name ?? tc?.name ?? "unknown"
+          const id = typeof tc?.id === "string" ? tc.id : ""
+          if (id && name) toolNamesById.set(id, name)
+          const rawArgs = tc?.function?.arguments ?? tc?.arguments ?? "{}"
+          const args = typeof rawArgs === "string" ? rawArgs : JSON.stringify(rawArgs)
+          callLines.push(id ? `[Tool call ${name} (id=${id}): ${args}]` : `[Tool call ${name}: ${args}]`)
+        }
+      }
+      const combined = [text, ...callLines].filter(Boolean).join("\n")
+      if (combined) turns.push({ role: "assistant", text: combined })
     } else if (m?.role === "tool") {
-      throw refuse("agy-tui runs no tools: the conversation has a tool result")
+      const content = partsOf(m?.content, media).trim()
+      const id = typeof m?.tool_call_id === "string" ? m.tool_call_id : ""
+      const name = (typeof m?.name === "string" && m.name) ? m.name : (id ? toolNamesById.get(id) ?? "" : "")
+      const meta = [name, id ? `id=${id}` : ""].filter(Boolean).join(", ")
+      const header = meta ? `Tool result (${meta})` : "Tool result"
+      turns.push({ role: "tool", text: `${header}: ${content}` })
     }
   }
-  if (!turns.length || turns.at(-1).role !== "user") throw refuse("the last message is not the user's")
-  const note = ATTACHMENT_NOTE.exec(turns.at(-1).text)
-  if (note) throw refuse(`${TAKES}; the message has ${named(note[1])}`)
-  if (!system.length && turns.length === 1) return { prompt: turns[0].text, media }
+  const last = turns.at(-1)
+  if (!last || (last.role !== "user" && last.role !== "tool")) {
+    throw refuse("the last message must be from the user or a tool")
+  }
+  if (last.role === "user") {
+    const note = ATTACHMENT_NOTE.exec(last.text)
+    if (note) throw refuse(`${TAKES}; the message has ${named(note[1])}`)
+  }
+  if (!system.length && turns.length === 1 && turns[0].role === "user") return { prompt: turns[0].text, media }
   const parts = []
   if (system.length) parts.push(system.join("\n\n"))
-  if (turns.length > 1) {
-    parts.push(turns.slice(0, -1).map((t) => `${t.role === "user" ? "User" : "Assistant"}: ${t.text}`).join("\n\n"))
-    parts.push(`User: ${turns.at(-1).text}`)
-  } else {
+  if (turns.length === 1 && turns[0].role === "user") {
     parts.push(turns[0].text)
+  } else {
+    parts.push(turns.map((t) => (
+      t.role === "user" ? `User: ${t.text}`
+        : t.role === "assistant" ? `Assistant: ${t.text}`
+          : t.text
+    )).join("\n\n"))
   }
   return { prompt: parts.join("\n\n"), media }
 }
@@ -461,39 +497,196 @@ class Failure extends Error {
   }
 }
 
+// ---- per-turn MCP isolation & PostInvocation stop plugin
+
+export function postStopCommand(markerPath, { execPath = process.execPath, hook = POST_STOP_PATH, platform = process.platform, wrapper } = {}) {
+  if (platform === "win32") {
+    if (!wrapper || /["\x00-\x1f\x7f%!&<>()@^|\uD800-\uDFFF]/u.test(wrapper)) throw new Error("invalid Windows post-stop wrapper path")
+    return `"${wrapper}"`
+  }
+  const quote = (value) => `'${String(value).replace(/'/g, `'\\''`)}'`
+  return [execPath, hook, markerPath].map(quote).join(" ")
+}
+
+function windowsPostStop(markerPath, { execPath = process.execPath, hook = POST_STOP_PATH } = {}) {
+  const env = {}
+  const quote = (value, variable) => {
+    if (/["\x00-\x1f\x7f\uD800-\uDFFF]/u.test(value)) throw new Error("invalid Windows post-stop argument")
+    const argument = value.replace(/\\+$/, "$&$&")
+    if (/[^\x20-\x7e]/.test(value)) {
+      if (!variable) throw new Error("invalid Windows post-stop argument")
+      env[variable] = argument
+      return `"%${variable}%"`
+    }
+    return `"${argument.replace(/%/g, "%%")}"`
+  }
+  const args = [
+    quote(execPath, "MAGPIE_AGY_STOP_RUNTIME"),
+    quote(hook, "MAGPIE_AGY_STOP_HOOK"),
+    quote(markerPath, "MAGPIE_AGY_STOP_MARKER"),
+  ]
+  return { content: `@echo off\r\nsetlocal DisableDelayedExpansion\r\n${args.join(" ")}\r\n`, env }
+}
+
+// writePostStopPlugin registers PostInvocation in a dedicated workspace plugin
+// (.agents/plugins/magpie-stop/) so agy merges it with .agents/hooks.json
+// without modifying default-agent.mjs or tool-gate.mjs.
+export function writePostStopPlugin(ws, markerPath, options = {}) {
+  const pluginDir = path.join(ws, ".agents", "plugins", "magpie-stop")
+  fs.mkdirSync(pluginDir, { recursive: true, mode: 0o700 })
+  const platform = options.platform ?? process.platform
+  const wrapper = path.join(pluginDir, "post-stop.cmd")
+  const command = postStopCommand(markerPath, { ...options, platform, wrapper })
+  const batch = platform === "win32" ? windowsPostStop(markerPath, options) : null
+  if (batch) fs.writeFileSync(wrapper, batch.content, { mode: 0o600 })
+  fs.writeFileSync(path.join(pluginDir, "plugin.json"), JSON.stringify({ name: "magpie-stop" }, null, 2) + "\n", { mode: 0o600 })
+  fs.writeFileSync(
+    path.join(pluginDir, "hooks.json"),
+    JSON.stringify({
+      "magpie-stop": {
+        PostInvocation: [{ type: "command", command, timeout: 10 }],
+      },
+    }, null, 2) + "\n",
+    { mode: 0o600 },
+  )
+  return batch?.env
+}
+
+function prepareTurnHome(accountHome, ws, mcpUrl) {
+  const turnHome = path.join(ws, "home")
+  const srcToken = tokenFile(accountHome)
+  const dstToken = tokenFile(turnHome)
+  fs.mkdirSync(path.dirname(dstToken), { recursive: true, mode: 0o700 })
+  const initialToken = fs.readFileSync(srcToken)
+  fs.writeFileSync(dstToken, initialToken, { mode: 0o600 })
+  const srcSettings = path.join(accountHome, ".gemini", "antigravity-cli", "settings.json")
+  if (fs.existsSync(srcSettings)) {
+    const dstSettings = path.join(turnHome, ".gemini", "antigravity-cli", "settings.json")
+    fs.copyFileSync(srcSettings, dstSettings)
+    try { fs.chmodSync(dstSettings, 0o600) } catch {}
+  }
+  settleHome(turnHome)
+  const mcpConfig = path.join(turnHome, ".gemini", "config", "mcp_config.json")
+  fs.mkdirSync(path.dirname(mcpConfig), { recursive: true, mode: 0o700 })
+  fs.writeFileSync(mcpConfig, JSON.stringify({ mcpServers: { [MCP_SERVER]: { url: mcpUrl } } }, null, 2) + "\n", { mode: 0o600 })
+  return { turnHome, initialToken }
+}
+
+function syncRefreshedToken(turnHome, accountHome, initialToken) {
+  if (!turnHome || !initialToken) return
+  try {
+    const current = fs.readFileSync(tokenFile(turnHome))
+    if (!current.length || current.equals(initialToken)) return
+    const dst = tokenFile(accountHome)
+    fs.mkdirSync(path.dirname(dst), { recursive: true, mode: 0o700 })
+    const tmp = `${dst}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`
+    fs.writeFileSync(tmp, current, { mode: 0o600 })
+    fs.renameSync(tmp, dst)
+  } catch {}
+}
+
+function buildToolCalls(captured, dbCalls, toolSpec) {
+  if (!captured?.length) return []
+  const remaining = Array.isArray(dbCalls)
+    ? dbCalls.filter((c) => typeof c?.name === "string" && c.name.startsWith(MCP_PREFIX))
+    : []
+  const used = new Set()
+  return captured.map((call) => {
+    const prefixed = `${MCP_PREFIX}${call.name}`
+    let matched = null
+    for (let i = 0; i < remaining.length; i++) {
+      if (used.has(i)) continue
+      if (remaining[i].name === prefixed || remaining[i].name === call.name) {
+        used.add(i)
+        matched = remaining[i]
+        break
+      }
+    }
+    const id = matched?.id || `call_${randomBytes(12).toString("hex")}`
+    const originalName = toolSpec?.resolveOriginalName ? toolSpec.resolveOriginalName(call.name) : call.name
+    let args = call.arguments && typeof call.arguments === "object" && !Array.isArray(call.arguments)
+      ? call.arguments
+      : {}
+    // agy consumes its internal toolSummary instead of forwarding it to MCP;
+    // when the caller's own schema declared properties.toolSummary (e.g. an
+    // outer agy), restore it from the DB step args or fall back to the name.
+    if (toolSpec?.wantsToolSummary?.has(originalName) && !Object.hasOwn(args, "toolSummary")) {
+      let summary = ""
+      if (typeof matched?.arguments === "string" && matched.arguments) {
+        try {
+          const parsed = JSON.parse(matched.arguments)
+          if (typeof parsed?.toolSummary === "string" && parsed.toolSummary) summary = parsed.toolSummary
+        } catch {}
+      }
+      args = { ...args, toolSummary: summary || (originalName === "run_command" ? "Run command" : originalName) }
+    }
+    return {
+      id,
+      type: "function",
+      function: {
+        name: originalName,
+        arguments: JSON.stringify(args),
+      },
+    }
+  })
+}
+
 // startTurn starts agy in its terminal and types the prompt; it resolves
-// once agy has the message, with `answer`, a promise of its reply.
-export async function startTurn({ agy, home, model, prompt, media = [], signal, helper = process.env.MAGPIE_EXE }) {
+// once agy has the message, with `answer`, a promise of `{ text, toolCalls }`.
+export async function startTurn({ agy, home, model, prompt, media = [], toolSpec = null, signal, helper = process.env.MAGPIE_EXE }) {
   if (!helper) throw new Failure(501, "this magpie has no tui-helper: update magpie")
-  settleHome(home)
+  const hasTools = Boolean(toolSpec?.tools?.length)
+  if (!hasTools) settleHome(home)
   const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-")))
   // agy's default agent, never --agent: the instructions in AGENTS.md, agy's
-  // bundled skills left out, and a PreToolUse hook that denies every tool
-  // call (what the old agent's `tools: []` did)
+  // bundled skills left out, and a PreToolUse hook that denies every built-in
+  // tool call (allowing only `mcp_t_*` when caller tools are active).
   let hookEnv
+  let stopHookEnv
   let files
+  let mcpServer = null
+  let activeHome = home
+  let turnHome = null
+  let initialToken = null
   try {
-    hookEnv = await writeDefaultAgentFiles(ws, { instructions: INSTRUCTIONS, allowed: [], geminiDir: path.join(home, ".gemini") })
+    if (hasTools) {
+      const markerPath = path.join(ws, ".agents", "mcp-called")
+      mcpServer = await startMcpServer({ tools: toolSpec.tools, markerPath })
+      const prepared = prepareTurnHome(home, ws, mcpServer.url)
+      turnHome = prepared.turnHome
+      initialToken = prepared.initialToken
+      activeHome = turnHome
+      stopHookEnv = writePostStopPlugin(ws, markerPath)
+    }
+    hookEnv = await writeDefaultAgentFiles(ws, {
+      instructions: instructionsForTools(toolSpec),
+      allowed: hasTools ? [`${MCP_PREFIX}*`] : [],
+      geminiDir: path.join(activeHome, ".gemini"),
+    })
     // the images and videos, in the turn's folder: agy copies each one it
     // attaches into the conversation's own (forget removes it), and the
     // folder goes with the turn
     files = writeMedia(path.join(ws, "attachments"), media)
   } catch (error) {
+    await mcpServer?.close()
     fs.rmSync(ws, { recursive: true, force: true })
     throw new Failure(500, `agy-tui couldn't ready the turn's folder: ${error.message}`)
   }
-  const brain = path.join(home, ".gemini", "antigravity-cli", "brain")
+  const brain = path.join(activeHome, ".gemini", "antigravity-cli", "brain")
   let before
   try { before = new Set(fs.readdirSync(brain)) } catch { before = new Set() }
 
-  // the folder is trusted for this session only (never saved)
-  const settings = { trustedWorkspaces: [ws] }
+  // the folder is trusted for this session only (never saved); when tools
+  // are active, auto-approve only our ephemeral MCP server (`mcp(t/*)`).
+  const settings = hasTools
+    ? { trustedWorkspaces: [ws], permissions: { allow: [`mcp(${MCP_SERVER}/*)`] } }
+    : { trustedWorkspaces: [ws] }
   const args = ["--settings", JSON.stringify(settings)]
   // agy's own default customizations stay out, as the old agent's
   // inheritCustomizations: false kept them
   if ((await agyHelp(agy)).includes("--include-default-customizations")) args.push("--include-default-customizations=false")
   if (model) args.push("--model", model)
-  const child = spawn(helper, ["tui-helper"], { env: { ...agyEnv(home), ...hookEnv }, cwd: ws, stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
+  const child = spawn(helper, ["tui-helper"], { env: { ...agyEnv(activeHome), ...hookEnv, ...stopHookEnv }, cwd: ws, stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
   let screen = ""
   let ended = null
   let errorLine = ""
@@ -520,19 +713,24 @@ export async function startTurn({ agy, home, model, prompt, media = [], signal, 
   const closed = new Promise((resolve) => child.on("close", () => { ended ??= { code: -1, error: errorLine || lastLine(stderr) || "the terminal ended" }; poke(); resolve() }))
   child.on("error", (e) => { errorLine = e.message })
   const send = (v) => { try { child.stdin.write(JSON.stringify(v) + "\n") } catch {} }
-  let cleaned = false
-  const cleanup = async () => {
-    if (cleaned) return
-    cleaned = true
-    send({ stop: true })
-    try { child.stdin.end() } catch {}
-    const late = setTimeout(() => { try { child.kill("SIGKILL") } catch {} }, 5000)
-    await closed
-    clearTimeout(late)
-    if (process.env.AGY_TUI_KEEP) return
-    fs.rmSync(ws, { recursive: true, force: true })
-  }
+  let cleanupPromise = null
   const onAbort = () => { cleanup() }
+  const cleanup = () => {
+    if (cleanupPromise) return cleanupPromise
+    cleanupPromise = (async () => {
+      signal?.removeEventListener?.("abort", onAbort)
+      send({ stop: true })
+      try { child.stdin.end() } catch {}
+      const late = setTimeout(() => { try { child.kill("SIGKILL") } catch {} }, 5000)
+      await closed
+      clearTimeout(late)
+      await mcpServer?.close()
+      syncRefreshedToken(turnHome, home, initialToken)
+      if (process.env.AGY_TUI_KEEP) return
+      fs.rmSync(ws, { recursive: true, force: true })
+    })()
+    return cleanupPromise
+  }
   signal?.addEventListener?.("abort", onAbort, { once: true })
 
   const waitFor = (what, ok, ms) => new Promise((resolve, reject) => {
@@ -569,7 +767,7 @@ export async function startTurn({ agy, home, model, prompt, media = [], signal, 
     send({ write: "\r" })
     // agy has the message once it is in a turn, or its transcript has it
     // (a turn that failed at once may never draw "esc to cancel")
-    await waitFor("turn", () => screen.includes(BUSY) || Boolean(answerOf(brain, before, prompt)), SUBMIT_MS)
+    await waitFor("turn", () => screen.includes(BUSY) || Boolean(answerOf(brain, before, prompt)) || Boolean(mcpServer?.calls.length), SUBMIT_MS)
   } catch (error) {
     await cleanup()
     throw error
@@ -600,19 +798,23 @@ export async function startTurn({ agy, home, model, prompt, media = [], signal, 
           if (Date.now() - polled >= LIVE_POLL_MS) {
             polled = Date.now()
             if (!found?.id) look()
-            if (found?.id) publish(liveText(home, found.id))
+            if (found?.id) publish(liveText(activeHome, found.id))
           }
           return false
         }
         look()
         if (found?.answer) return true
+        if (mcpServer?.calls.length && found?.id) return true
         idleSince ||= Date.now()
         return Date.now() - idleSince > IDLE_MS
       }, turnTimeout())
-      if (!found?.answer) throw new Failure(502, `agy answered nothing${screenTail(screen) ? `:\n${screenTail(screen)}` : ""}`)
       // the whole of it, read before the conversation goes
-      publish(liveText(home, found.id))
-      return found.answer
+      if (found?.id) publish(liveText(activeHome, found.id))
+      const text = found?.answer || live.text || ""
+      const dbCalls = found?.id ? liveToolCalls(activeHome, found.id) : null
+      const toolCalls = buildToolCalls(mcpServer?.calls, dbCalls, toolSpec)
+      if (!text && !toolCalls.length) throw new Failure(502, `agy answered nothing${screenTail(screen) ? `:\n${screenTail(screen)}` : ""}`)
+      return { text, toolCalls }
     } finally {
       await cleanup()
       forget(brain, found?.id)
@@ -643,19 +845,28 @@ function jsonError(status, message, headers = {}) {
   })
 }
 
-function completion(id, model, text) {
+function completion(id, model, result) {
+  const text = typeof result === "string" ? result : (result?.text ?? "")
+  const toolCalls = typeof result === "string" ? [] : (result?.toolCalls ?? [])
+  const hasCalls = toolCalls.length > 0
   return {
     id,
     object: "chat.completion",
     created: Math.floor(Date.now() / 1000),
     model,
-    choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }],
+    choices: [{
+      index: 0,
+      message: hasCalls
+        ? { role: "assistant", content: text || null, tool_calls: toolCalls }
+        : { role: "assistant", content: text },
+      finish_reason: hasCalls ? "tool_calls" : "stop",
+    }],
   }
 }
 
 // streamOf sends the reply as agy's model writes it (turn.live), each
 // piece once; at the end, what the store has whole, or, with nothing read
-// from it, the transcript's answer.
+// from it, the transcript's answer, followed by any captured tool_calls.
 export function streamOf(id, model, turn) {
   const { answer, live } = turn
   const enc = new TextEncoder()
@@ -674,7 +885,7 @@ export function streamOf(id, model, turn) {
       // only what continues what was sent: agy writing a reply over is
       // left to the end
       const send = (text) => {
-        if (text.length <= sent.length || !text.startsWith(sent)) return
+        if (typeof text !== "string" || text.length <= sent.length || !text.startsWith(sent)) return
         try { c.enqueue(enc.encode(chunk({ content: text.slice(sent.length) }))) } catch { return }
         sent = text
         quiet = Date.now()
@@ -694,10 +905,31 @@ export function streamOf(id, model, turn) {
         quiet = Date.now()
       }, 5_000)
       try {
-        const text = await answer
+        const result = await answer
         stop()
-        send(live?.text || text)
-        c.enqueue(enc.encode(chunk({}, "stop")))
+        const text = typeof result === "string" ? result : (result?.text ?? "")
+        const toolCalls = typeof result === "string" ? [] : (result?.toolCalls ?? [])
+        const finalText = live?.text || text
+        if (finalText) send(finalText)
+        if (toolCalls.length) {
+          for (let i = 0; i < toolCalls.length; i++) {
+            const tc = toolCalls[i]
+            c.enqueue(enc.encode(chunk({
+              tool_calls: [{
+                index: i,
+                id: tc.id,
+                type: "function",
+                function: {
+                  name: tc.function.name,
+                  arguments: tc.function.arguments,
+                },
+              }],
+            })))
+          }
+          c.enqueue(enc.encode(chunk({}, "tool_calls")))
+        } else {
+          c.enqueue(enc.encode(chunk({}, "stop")))
+        }
       } catch (error) {
         c.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: error.message, type: "agy_tui_error" } })}\n\n`))
       } finally {
@@ -732,9 +964,10 @@ export async function handle(home, input, init = {}) {
   let turn
   try {
     const { prompt, media } = turnOf(body.messages)
+    const toolSpec = normalizeTools(body)
     // agy attaches a video for any model, but only Gemini's see one
     if (media.some((m) => kindOf(m.type) === "video") && !/^gemini-/.test(model)) throw refuse(`${model || "this model"} takes no video; a Gemini model does`)
-    turn = await startTurn({ agy, home, model, prompt, media, signal })
+    turn = await startTurn({ agy, home, model, prompt, media, toolSpec, signal })
   } catch (error) {
     return jsonError(error.status ?? 502, error.message, error.headers)
   }
