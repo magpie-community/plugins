@@ -1,0 +1,244 @@
+import { describe, expect, test } from "bun:test"
+import { _internal } from "./index.mjs"
+
+const { createPlugin, parsePlanUsage, readPlanWindow, rowFromCatalogEntry, bootstrapRows, baseOf, profileOf } = _internal
+
+// StepFun 文档（platform.stepfun.com/docs/zh/step-plan/usage）给出的响应示例，
+// 逐字照抄：一个在用的 Token Plan，积分桶剩 983000000 / 1600000000。
+const PLAN_USAGE = {
+  schema_version: 1,
+  observed_at_ms: 1767196800000,
+  scope: "personal_account",
+  account: { id: "123456789012345678" },
+  plan: {
+    state: "known",
+    family: "token",
+    name: "Token-Plus-月付-官方原价",
+    subscription: { id: "123456", expires_at_ms: 1769875200000 },
+  },
+  quota: {
+    state: "known",
+    allowed: true,
+    reason: null,
+    windows: [],
+    credit_buckets: [
+      {
+        type: "subscription",
+        total: "1600000000",
+        remaining: "983000000",
+        used_percent: 38.5625,
+        resets_at_ms: null,
+        expires_at_ms: 1769875200000,
+      },
+    ],
+  },
+}
+
+// 2026-11-29 真实响应：账号没有生效的 Step Plan，family none、无积分桶、
+// allowed false、原因 no_active_subscription。账号 id 换成文档里的示例值。
+const NO_PLAN_USAGE = {
+  schema_version: 1,
+  observed_at_ms: 1795946718044,
+  scope: "personal_account",
+  account: { id: "123456789012345678" },
+  plan: { state: "known", family: "none", name: null, subscription: null },
+  quota: { state: "known", allowed: false, reason: "no_active_subscription", windows: [], credit_buckets: [] },
+}
+
+// 2026-12-01 真实目录响应，两把可用的模型。
+const CATALOG = {
+  object: "list",
+  data: [
+    {
+      id: "step-3.5-flash-2603",
+      object: "model",
+      created: 1774708867,
+      owned_by: "stepai",
+      model_type: "大语言模型",
+      max_input_tokens: 262144,
+      enable_vision_input: false,
+      enable_reason: true,
+      supported_protocols: ["chat", "messages"],
+      reasoning_effort_support_list: ["low", "medium", "high"],
+    },
+    {
+      id: "step-3.5-flash",
+      object: "model",
+      created: 1769580037,
+      owned_by: "stepai",
+      model_type: "大语言模型",
+      max_input_tokens: 262144,
+      enable_vision_input: false,
+      enable_reason: true,
+      supported_protocols: ["chat", "messages"],
+      reasoning_effort_support_list: ["low", "medium", "high"],
+    },
+  ],
+}
+
+const iso = (ms) => new Date(ms).toISOString()
+
+describe("parsePlanUsage", () => {
+  test("reads the plan, its end and one Credits window", () => {
+    const usage = parsePlanUsage(PLAN_USAGE)
+    expect(usage.plan).toBe("Token-Plus-月付-官方原价")
+    expect(usage.until).toBe(iso(1769875200000))
+    expect(usage.error).toBeUndefined()
+    expect(usage.windows).toHaveLength(1)
+    const credits = usage.windows[0]
+    expect(credits.name).toBe("Credits")
+    expect(credits.amount).toBe(617000000)
+    expect(credits.limit).toBe(1600000000)
+    expect(credits.unit).toBe("credits")
+    expect(credits.used).toBeCloseTo(38.5625, 4)
+    expect(credits.runsOutAt).toBe(iso(1769875200000))
+    expect(credits.runsOut).toBe(983000000)
+    expect(credits.resetsAt).toBeUndefined()
+  })
+
+  test("a plan without a subscription says so", () => {
+    const usage = parsePlanUsage(NO_PLAN_USAGE)
+    expect(usage.plan).toBe("Step Plan")
+    expect(usage.windows).toEqual([])
+    expect(usage.error).toBe("账号当前没有生效的 Step Plan 订阅")
+  })
+
+  test("a refused plan marks its windows spent", () => {
+    const usage = parsePlanUsage({
+      ...PLAN_USAGE,
+      plan: { ...PLAN_USAGE.plan, name: "Token-Plus" },
+      quota: { ...PLAN_USAGE.quota, allowed: false, reason: "quota_exhausted" },
+    })
+    expect(usage.windows[0].used).toBe(100)
+    expect(usage.error).toBeUndefined()
+  })
+
+  test("a refused plan without windows carries the reason", () => {
+    const usage = parsePlanUsage({
+      ...NO_PLAN_USAGE,
+      plan: { state: "known", family: "token", name: "Token-Plus", subscription: null },
+      quota: { state: "known", allowed: false, reason: "quota_exhausted", windows: [], credit_buckets: [] },
+    })
+    expect(usage.error).toBe("StepFun 现在拒绝这个 Step Plan 的调用：quota_exhausted")
+  })
+
+  test("refills ending soonest give the runs-out time", () => {
+    const usage = parsePlanUsage({
+      ...PLAN_USAGE,
+      quota: {
+        ...PLAN_USAGE.quota,
+        credit_buckets: [
+          { type: "subscription", total: "100", remaining: "50", used_percent: 50, resets_at_ms: null, expires_at_ms: 1769875200000 },
+          { type: "booster", total: "20", remaining: "20", used_percent: 0, resets_at_ms: null, expires_at_ms: 1768000000000 },
+        ],
+      },
+    })
+    expect(usage.windows[0].limit).toBe(120)
+    expect(usage.windows[0].amount).toBe(50)
+    expect(usage.windows[0].runsOutAt).toBe(iso(1768000000000))
+    expect(usage.windows[0].runsOut).toBe(20)
+  })
+})
+
+describe("readPlanWindow", () => {
+  test("a five-hour window carries its span", () => {
+    const window = readPlanWindow({ type: "five_hour", used_percent: 20, resets_at_ms: 1767200000000 })
+    expect(window.name).toBe("5 hours")
+    expect(window.span).toBe(5 * 3600)
+    expect(window.used).toBe(20)
+    expect(window.resetsAt).toBe(iso(1767200000000))
+  })
+
+  test("a weekly window carries its span", () => {
+    const window = readPlanWindow({ name: "weekly", used_percent: 40, resets_at_ms: 1767600000000 })
+    expect(window.name).toBe("7 days")
+    expect(window.span).toBe(7 * 24 * 3600)
+    expect(window.used).toBe(40)
+  })
+
+  test("a window told as remaining of a total", () => {
+    const window = readPlanWindow({ name: "promo", total: 10, remaining: 7 })
+    expect(window.name).toBe("promo")
+    expect(window.used).toBeCloseTo(30, 6)
+    expect(window.span).toBeUndefined()
+  })
+
+  test("a window with nothing to read is left out", () => {
+    expect(readPlanWindow({ name: "unknown" })).toBeUndefined()
+    expect(readPlanWindow(null)).toBeUndefined()
+  })
+})
+
+describe("models", () => {
+  test("a catalog row becomes an OpenCode model", () => {
+    const row = rowFromCatalogEntry(CATALOG.data[0])
+    expect(row.id).toBe("step-3.5-flash-2603")
+    expect(row.limit.context).toBe(262144)
+    expect(row.limit.output).toBe(0)
+    expect(row.reasoning).toBe(true)
+    expect(row.capabilities.input.image).toBe(false)
+    expect(row.modalities.input).toEqual(["text"])
+  })
+
+  test("a vision row lists images", () => {
+    const row = rowFromCatalogEntry({ id: "step-5-preview", max_input_tokens: 1000000, max_output_tokens: 65536, enable_reason: true, enable_vision_input: true })
+    expect(row.modalities.input).toEqual(["text", "image"])
+    expect(row.capabilities.attachment).toBe(true)
+    expect(row.limit.context).toBe(1000000)
+    expect(row.limit.output).toBe(65536)
+  })
+
+  test("the bootstrap table covers the four preset models", () => {
+    const rows = bootstrapRows()
+    expect(Object.keys(rows)).toEqual(["step-5-preview", "step-3.7-flash", "step-3.5-flash-2603", "step-3.5-flash"])
+    expect(rows["step-5-preview"].limit.context).toBe(1000000)
+    expect(rows["step-3.5-flash"].limit.output).toBe(256000)
+  })
+})
+
+describe("站点与用途", () => {
+  test("profile names decide the base URL", () => {
+    expect(baseOf({ metadata: { profile: "step_plan" } })).toBe("https://api.stepfun.com/step_plan/v1")
+    expect(baseOf({ metadata: { profile: "step_plan_oversea" } })).toBe("https://api.stepfun.ai/step_plan/v1")
+    expect(baseOf({ metadata: { profile: "platform_cn" } })).toBe("https://api.stepfun.com/v1")
+    expect(baseOf({ metadata: { profile: "platform_oversea" } })).toBe("https://api.stepfun.ai/v1")
+  })
+
+  test("an unknown profile falls back to the Chinese plan", () => {
+    expect(profileOf({ metadata: { profile: "nope" } }).site).toBe("cn")
+    expect(baseOf({})).toBe("https://api.stepfun.com/step_plan/v1")
+  })
+})
+
+describe("plugin", () => {
+  test("declares the provider and its sign-in methods", async () => {
+    const plugin = await createPlugin()
+    expect(plugin.auth.provider).toBe("stepcode")
+    expect(plugin.auth.methods.map((m) => m.type)).toEqual(["oauth", "oauth", "api"])
+    expect(plugin.auth.methods[0].label).toContain("国内站")
+    expect(plugin.auth.methods[1].label).toContain("国际站")
+    expect(plugin.auth.methods[2].prompts.map((p) => p.key)).toEqual(["site", "plan", "key"])
+  })
+
+  test("the config hook adds the provider once", async () => {
+    const plugin = await createPlugin()
+    const cfg = {}
+    await plugin.config(cfg)
+    expect(cfg.provider.stepcode.name).toBe("StepCode")
+    expect(cfg.provider.stepcode.npm).toBe("@ai-sdk/openai-compatible")
+    expect(Object.keys(cfg.provider.stepcode.models)).toHaveLength(4)
+    const kept = cfg.provider.stepcode
+    await plugin.config(cfg)
+    expect(cfg.provider.stepcode).toBe(kept)
+  })
+
+  test("the loader signs requests for the profile's endpoint", async () => {
+    const plugin = await createPlugin()
+    const loader = plugin.auth.loader
+    const plan = await loader(async () => ({ type: "api", key: "sk-plan", metadata: { profile: "step_plan" } }))
+    expect(plan).toEqual({ baseURL: "https://api.stepfun.com/step_plan/v1", apiKey: "sk-plan" })
+    const payg = await loader(async () => ({ type: "api", key: "sk-payg", metadata: { profile: "platform_oversea" } }))
+    expect(payg).toEqual({ baseURL: "https://api.stepfun.ai/v1", apiKey: "sk-payg" })
+    expect(await loader(async () => undefined)).toEqual({})
+  })
+})
