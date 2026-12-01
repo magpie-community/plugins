@@ -1,5 +1,5 @@
 {
-  "name": "magpie-agent-genericagent",
+  "name": "@magpie-community/agent-genericagent",
   "version": "0.1.0",
   "description": "GenericAgent model integration for Magpie",
   "type": "module",
