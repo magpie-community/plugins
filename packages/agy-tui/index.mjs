@@ -6,7 +6,7 @@ import path from "node:path"
 import { startLogin } from "./login.mjs"
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { agyTooOld, MIN_AGY_VERSION } from "./agy-version.mjs"
-import { liveText } from "./live.mjs"
+import { liveReply } from "./live.mjs"
 import { mcpToolsOf } from "./tools.mjs"
 
 // agy-tui: Antigravity's models through agy's own interactive mode. Each
@@ -46,6 +46,18 @@ const MCP_FUNCTIONS = `mcp_${MCP_SERVER}_*`
 const TOOL_INSTRUCTIONS = `agy's own tools are turned off in this session. The user's tools are given to you as ${MCP_FUNCTIONS.slice(0, -1)}<name>: each is the tool the conversation calls <name>, run on the user's computer. Call them when the task needs one.`
 
 // What agy 1.5's footer says: waiting for a message, and in a turn.
+// the turns whose agy is on its way out, after their client had the end
+const going = new Set()
+const leaving = (p) => {
+  going.add(p)
+  return p.finally(() => going.delete(p))
+}
+
+// settled is when every turn's agy has gone and its files with it
+export async function settled() {
+  while (going.size) await Promise.allSettled([...going])
+}
+
 export const READY = "? for shortcuts"
 export const BUSY = "esc to cancel"
 
@@ -621,13 +633,16 @@ export async function startTurn({ agy, home, model, prompt, media = [], tools = 
     found = answerOf(brain, before, prompt, found?.id)
     if (found?.id) claimed.add(found.id)
   }
-  // what the model has said so far, from agy's conversation store
-  // (live.mjs), for a stream to send as it comes
-  const live = { text: "", listeners: new Set() }
-  const publish = (text) => {
-    if (typeof text !== "string" || text.length <= live.text.length) return
-    live.text = text
-    for (const fn of live.listeners) fn(text)
+  // what the model has said so far, its text and its thinking, from agy's
+  // conversation store (live.mjs), for a stream to send as it comes
+  const live = { text: "", thinking: "", listeners: new Set() }
+  const publish = (reply) => {
+    let grew = false
+    for (const k of ["text", "thinking"]) {
+      const v = reply?.[k]
+      if (typeof v === "string" && v.length > live[k].length) { live[k] = v; grew = true }
+    }
+    if (grew) for (const fn of live.listeners) fn()
   }
 
   let buf = ""
@@ -648,7 +663,7 @@ export async function startTurn({ agy, home, model, prompt, media = [], tools = 
         // what the model wrote before the call goes first
         pending.add(o.call.id)
         if (!found?.id) look()
-        if (found?.id) publish(liveText(home, found.id))
+        if (found?.id) publish(liveReply(home, found.id))
         stop({ call: o.call })
       }
       if (o.dropped) pending.delete(o.dropped)
@@ -744,8 +759,10 @@ export async function startTurn({ agy, home, model, prompt, media = [], tools = 
 
   const turn = {
     live,
-    // the reply's text the client has had, in the responses before this one
+    // the reply's text and thinking the client has had, in the responses
+    // before this one
     sent: "",
+    thought: "",
     ended: false,
     next: async () => {
       while (!stops.length) await new Promise((r) => { wake = r })
@@ -782,7 +799,7 @@ export async function startTurn({ agy, home, model, prompt, media = [], tools = 
           if (Date.now() - polled >= LIVE_POLL_MS) {
             polled = Date.now()
             if (!found?.id) look()
-            if (found?.id) publish(liveText(home, found.id))
+            if (found?.id) publish(liveReply(home, found.id))
           }
           return false
         }
@@ -793,17 +810,18 @@ export async function startTurn({ agy, home, model, prompt, media = [], tools = 
       }, () => until)
       if (!found?.answer) throw new Failure(502, `agy answered nothing${screenTail(screen) ? `:\n${screenTail(screen)}` : ""}`)
       // the whole of it, read before the conversation goes
-      publish(liveText(home, found.id))
+      publish(liveReply(home, found.id))
       last = { text: found.answer }
     } catch (error) {
       last = { error }
     } finally {
-      // the end is told once the turn's files are gone
+      // the end is told at once: agy's exit can wait on its own network
+      // (a telemetry flush on the way out), and the client needn't. The
+      // turn's files go after, once agy has.
       turn.ended = true
       watch(null)
-      await cleanup()
-      forget(brain, found?.id)
       stop(last)
+      await leaving(cleanup().then(() => forget(brain, found?.id)))
     }
   })()
   return turn
@@ -885,15 +903,17 @@ function jsonError(status, message, headers = {}) {
 const toolCallOf = (call, index) => ({ ...(index === undefined ? {} : { index }), id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(call.arguments ?? {}) } })
 
 // since is what of text is new to this response: past what the turn's
-// earlier responses had, without the break before it
-function since(turn, text) {
-  return text.startsWith(turn.sent) ? text.slice(turn.sent.length).replace(/^\n+/, "") : ""
+// earlier responses had (`had`, the text's by default), without the break
+// before it
+function since(turn, text, had = turn.sent) {
+  return text.startsWith(had) ? text.slice(had.length).replace(/^\n+/, "") : ""
 }
 
 // stopped ends a response at a call: the turn waits for its result
 function stopped(turn, call) {
   turn.watch(null)
   turn.sent = turn.live.text
+  turn.thought = turn.live.thinking
   park(call.id, turn)
 }
 
@@ -911,12 +931,14 @@ function completion(id, model, message, finish) {
 async function answered(id, model, turn) {
   const s = await turn.next()
   if (s.error) throw s.error
+  const thinking = since(turn, turn.live.thinking, turn.thought)
+  const reasoning = thinking ? { reasoning_content: thinking } : {}
   if (s.call) {
     const text = since(turn, turn.live.text)
     stopped(turn, s.call)
-    return completion(id, model, { content: text || null, tool_calls: [toolCallOf(s.call)] }, "tool_calls")
+    return completion(id, model, { content: text || null, ...reasoning, tool_calls: [toolCallOf(s.call)] }, "tool_calls")
   }
-  return completion(id, model, { content: turn.sent ? since(turn, turn.live.text) || s.text : s.text }, "stop")
+  return completion(id, model, { content: turn.sent ? since(turn, turn.live.text) || s.text : s.text, ...reasoning }, "stop")
 }
 
 // streamOf sends the turn's reply up to its next stop as agy's model
@@ -938,10 +960,19 @@ export function streamOf(id, model, turn) {
   return new ReadableStream({
     async start(c) {
       let sent = ""
+      let thought = ""
       // only what continues what was sent: agy writing a reply over is
-      // left to the end
-      const send = (text) => {
-        const full = since(turn, text)
+      // left to the end. The thinking goes as it comes, as
+      // reasoning_content, so a model that thinks a while before its first
+      // word shows it from the first thought
+      const send = () => {
+        const think = since(turn, live.thinking, turn.thought)
+        if (think.length > thought.length && think.startsWith(thought)) {
+          try { c.enqueue(enc.encode(chunk({ reasoning_content: think.slice(thought.length) }))) } catch { return }
+          thought = think
+          quiet = Date.now()
+        }
+        const full = since(turn, live.text)
         if (full.length <= sent.length || !full.startsWith(sent)) return
         try { c.enqueue(enc.encode(chunk({ content: full.slice(sent.length) }))) } catch { return }
         sent = full
@@ -951,7 +982,7 @@ export function streamOf(id, model, turn) {
       quiet = Date.now()
       listen = send
       live.listeners.add(listen)
-      send(live.text)
+      send()
       // the turn may take minutes before its first word: a comment now
       // and then keeps the connection from looking dead
       keep = setInterval(() => {
@@ -963,7 +994,7 @@ export function streamOf(id, model, turn) {
         const s = await turn.next()
         halt()
         if (s.error) throw s.error
-        send(live.text)
+        send()
         if (s.call) {
           stopped(turn, s.call)
           c.enqueue(enc.encode(chunk({ tool_calls: [toolCallOf(s.call, 0)] })))

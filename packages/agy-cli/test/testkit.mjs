@@ -394,7 +394,7 @@ class FakeAgy {
       return true
     }
     this.watchSocket = socket
-    this.kit.controlHandler(socket)
+    this.kit.connectControl(socket, this.env)
     socket.emit("data", JSON.stringify({ token: this.token, kind: "watch" }) + "\n")
   }
 
@@ -408,7 +408,7 @@ class FakeAgy {
 
   control(message) {
     const socket = new FakeSocket()
-    this.kit.controlHandler(socket)
+    this.kit.connectControl(socket, this.env)
     socket.emit("data", JSON.stringify({ token: this.token, ...message }) + "\n")
     return socket.reply
   }
@@ -656,20 +656,60 @@ export async function createBridgeKit(options = {}) {
       ? callback(Object.assign(new Error("not found (test)"), { code: 44 }), "", "")
       : callback(null, stored, ""))
   }
-  const fakeServer = {
-    once() { return fakeServer },
-    on() { return fakeServer },
-    listen(_port, _host, callback) { setImmediate(callback); return fakeServer },
-    unref() { return fakeServer },
-    close() {},
-    address() { return { address: "127.0.0.1", family: "IPv4", port: 45999 } },
+  // The control server: each one the bridge makes listens on a port of
+  // its own (the first 45999), or the one it asks for unless a server or
+  // kit.busyPorts holds it. An agy's MCP server connects to the port in its
+  // environment, and reaches nothing once that server closed (#1766).
+  kit.controlServers = []
+  kit.busyPorts = new Set()
+  let nextPort = 45999
+  const listeningOn = (port) => kit.controlServers.find((server) => server.listening && server.port === port)
+  class FakeServer extends EventEmitter {
+    constructor(handler) {
+      super()
+      this.handler = handler
+      this.listening = false
+      this.port = 0
+    }
+    listen(port, _host, callback) {
+      setImmediate(() => {
+        if (port && (kit.busyPorts.has(port) || listeningOn(port))) {
+          this.emit("error", Object.assign(new Error(`listen EADDRINUSE: address already in use 127.0.0.1:${port}`), { code: "EADDRINUSE" }))
+          return
+        }
+        this.port = port || nextPort++
+        this.listening = true
+        kit.controlServers.push(this)
+        callback()
+      })
+      return this
+    }
+    unref() { return this }
+    close() {
+      if (!this.listening) return this
+      this.listening = false
+      setImmediate(() => this.emit("close"))
+      return this
+    }
+    address() { return this.listening ? { address: "127.0.0.1", family: "IPv4", port: this.port } : null }
   }
+  // where the bridge's agy connect: the server on their port, or none
+  kit.connectControl = (socket, env) => {
+    const port = Number(env?.AGY_BRIDGE_CONTROL_PORT)
+    const server = port ? listeningOn(port) : kit.controlServers.findLast((item) => item.listening)
+    if (!server) {
+      setImmediate(() => socket.destroy())
+      return
+    }
+    server.handler(socket)
+  }
+  kit.controlServer = () => kit.controlServers.findLast((server) => server.listening) ?? null
   const overrides = {
     "node:child_process": { spawn, spawnSync, execFile },
     "node:net": {
       createServer(handler) {
         kit.controlHandler = handler
-        return fakeServer
+        return new FakeServer(handler)
       },
     },
     "node:os": { homedir: () => home, tmpdir: () => options.tmpdir ?? tmp },

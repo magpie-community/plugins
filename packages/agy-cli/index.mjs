@@ -281,10 +281,20 @@ let cachedAgyPath
 let cachedAgySearchKey
 let controlServer
 let controlServerPromise
+// The port the control server was last on: one made again asks for it
+// first, so every agy already started with it reaches the new one (#1766).
+let controlPort = 0
 let shimDir
 // Only a shim dir this process made is removed at exit; the shared Windows nc.exe dir stays.
 let shimDirOwned = false
 let shimDirPromise
+let lastShimDir
+// A shim check in flight (checkShim), shared by everyone who asks meanwhile.
+let shimCheck = null
+// Counts each time the shim dir or the control port moved: an agy started
+// before (Proc.bridgeEpoch) runs a `nc` that reaches nothing, so it is never
+// handed another session (#1766).
+let bridgeEpoch = 0
 
 function positiveTimeout(value, fallback) {
   const parsed = Number(value)
@@ -1673,15 +1683,49 @@ class BusyError extends Error {
 // agy never listed the client's tools from the bridge's ide-tools MCP
 // server, so a turn would have the model see none of them, only agy's own
 // manage_task (plugins#1239). It names the cause where one is known.
-function toolsUnlistedError(count) {
+function toolsUnlistedError(count, diagnosis = "") {
   const windows = process.platform === "win32" && shimDirOwned
   const why = windows
     ? `nc.exe, the program agy runs to reach them, could not be built (${ncBuildFailure || "unknown reason"}), and agy doesn't run the nc.cmd used instead`
-    : `the MCP server agy starts through \`nc\` to reach them didn't answer within ${Math.round(TOOL_LIST_WAIT_MS / 1000)}s`
-  const error = new Error(`agy bridge: agy never loaded the request's ${count} tool${count === 1 ? "" : "s"}: ${why}. The model would have seen none of them`)
+    : `the bridge's MCP server, which agy starts through this plugin's own \`nc\` shim (not a netcat installed on this computer), didn't answer within ${Math.round(TOOL_LIST_WAIT_MS / 1000)}s`
+  const error = new Error(`agy bridge: agy never loaded the request's ${count} tool${count === 1 ? "" : "s"}: ${why}. The model would have seen none of them${diagnosis ? ` (${diagnosis})` : ""}`)
   error.statusCode = 502
   error.code = "tools_not_loaded"
   return error
+}
+
+// What an agy that never listed the tools had to reach the bridge with, in
+// a few words for the error and the log, and both made again where one was
+// broken, so the next try needs no restart (#1766): the nc shim its PATH
+// starts with, the runtime and the MCP server the shim runs, and the
+// control port the server connects to.
+async function toolsUnlistedDiagnosis(proc) {
+  const bin = proc?.bridgeBin || shimDir
+  const shim = bin ? await shimState(bin, proc?.bridgeBin ? proc.bridgeShimOwned : shimDirOwned) : "none"
+  // a built nc.exe (Windows) carries its runtime
+  const runtime = process.platform === "win32" && !shimDirOwned ? null : await isFileWithBytes(process.execPath) ? "ok" : "missing"
+  const server = await isFileWithBytes(MCP_SERVER_PATH) ? "ok" : "missing"
+  const port = proc?.controlPort || controlPort
+  const listening = !!(controlServer?.listening && controlPort === port)
+  const moved = !!proc && proc.bridgeEpoch !== bridgeEpoch
+  const broken = shim !== "ok" || !listening
+  let healed = false
+  if (broken) {
+    await checkBridge().catch(() => {})
+    healed = !!controlServer?.listening && !!shimDir && await shimState(shimDir, shimDirOwned) === "ok"
+  }
+  const stderr = String(proc?.stderrTail || "").trim().replace(/\s+/g, " ").slice(-300)
+  logSessionEvent(proc, "tools_not_loaded", {
+    shim, runtime, server, control_listening: listening, moved, healed,
+  }, "tools_not_loaded")
+  return [
+    `nc shim: ${shim}`,
+    ...runtime ? [`its runtime: ${runtime}`] : [],
+    `MCP server: ${server}`,
+    `control port${port ? ` ${port}` : ""}: ${listening ? "listening" : "closed"}`,
+    ...broken ? [healed ? "made again, the next try uses it" : "could not be made again"] : [],
+    `agy stderr: ${stderr || "(empty)"}`,
+  ].join("; ")
 }
 
 class ConflictError extends Error {
@@ -1775,11 +1819,7 @@ function shellQuote(value) {
 // earlier in agy's PATH runs the bridge's stdio MCP server instead, so the
 // connection is authenticated by the per-process token in its environment.
 async function ensureShimDir() {
-  // Another host's sweep can take a shared dir that sat unused for a week.
-  if (shimDir && !shimDirOwned && !await isFileWithBytes(path.join(shimDir, "nc.exe"))) {
-    shimDir = undefined
-    shimDirPromise = null
-  }
+  await checkShim()
   // agy 1.5 never runs nc.cmd, so a Windows host left on it after a failed
   // nc.exe build had no client tool in any session until it restarted. The
   // build is tried again once NC_BUILD_RETRY_MS has passed (plugins#1239).
@@ -1798,25 +1838,121 @@ async function ensureShimDir() {
         ncBuildFailure = ""
         shimDir = shared
         shimDirOwned = false
+        noteShimDir(shared)
         return shared
       }
       ncBuildFailedAt = Date.now()
       if (shimDirOwned && shimDir) return shimDir
     }
     const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "magpie-agy-bridge-bin-"))
-    if (process.platform === "win32") {
-      await fs.promises.writeFile(path.join(dir, "nc.cmd"),
-        windowsMcpShim(process.execPath, MCP_SERVER_PATH))
-    } else {
-      await fs.promises.writeFile(path.join(dir, "nc"),
-        `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(MCP_SERVER_PATH)}\n`, { mode: 0o700 })
-    }
+    await writeShim(dir)
     shimDir = dir
     shimDirOwned = true
+    noteShimDir(dir)
     return dir
   })()
   shimDirPromise.catch(() => { shimDirPromise = null })
   return shimDirPromise
+}
+
+function shimName(owned) {
+  return process.platform === "win32" ? (owned ? "nc.cmd" : "nc.exe") : "nc"
+}
+
+// "ok", "missing" or "not executable": the shim in dir agy would run.
+async function shimState(dir, owned) {
+  const file = path.join(dir, shimName(owned))
+  if (!await isFileWithBytes(file)) return "missing"
+  if (process.platform === "win32") return "ok"
+  try {
+    await fs.promises.access(file, fs.constants.X_OK)
+    return "ok"
+  } catch {
+    return "not executable"
+  }
+}
+
+// Through a temp file and a rename: a shim being written is never run half
+// done, and one left without its execute bit is replaced whole.
+async function writeShim(dir) {
+  const windows = process.platform === "win32"
+  const file = path.join(dir, shimName(true))
+  const body = windows
+    ? windowsMcpShim(process.execPath, MCP_SERVER_PATH)
+    : `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(MCP_SERVER_PATH)}\n`
+  const temp = `${file}.${randomBytes(4).toString("hex")}.tmp`
+  try {
+    await fs.promises.writeFile(temp, body, { mode: 0o700, flag: "wx" })
+    await fs.promises.rename(temp, file)
+  } catch (error) {
+    await fs.promises.rm(temp, { force: true }).catch(() => {})
+    throw error
+  }
+}
+
+// The shim dir made at the first agy is checked before each later one, and
+// before a request goes to an agy already running: a temp cleaner (macOS
+// clears $TMPDIR), or anything else, can take the dir or the shim from
+// under a host that lives for days. agy then ran whatever `nc` came next in
+// PATH, never reached the bridge, and every account's every session failed
+// tools_not_loaded until magpie restarted (#1766). The shim is made again
+// in the same dir, so the agy already started with it in their PATH reach
+// the bridge again too; only a dir that isn't safely this user's any more
+// (on Linux's shared /tmp anyone can take a freed name) is left for a new
+// one, and the agy started on the old one are retired (bridgeEpoch).
+function checkShim() {
+  shimCheck ??= (async () => {
+    const dir = shimDir
+    if (!dir) return
+    const owned = shimDirOwned
+    if (await shimState(dir, owned) === "ok" || dir !== shimDir) return
+    if (!owned) {
+      // Another host's sweep can take a shared dir that sat unused for a week.
+      shimDir = undefined
+      shimDirPromise = null
+      return
+    }
+    const restored = await restoreShimDir(dir).catch(() => false)
+    if (dir !== shimDir || restored) return
+    shimDir = undefined
+    shimDirPromise = null
+  })().finally(() => { shimCheck = null })
+  return shimCheck
+}
+
+// The owned shim dir made again where it was, when that is still safe:
+// gone (made again here, 0700), or a real dir of this user's that no one
+// else can write. false otherwise.
+async function restoreShimDir(dir) {
+  try {
+    await fs.promises.mkdir(dir, { mode: 0o700 })
+  } catch (error) {
+    if (error?.code !== "EEXIST") return false
+  }
+  const stat = await fs.promises.lstat(dir)
+  if (!stat.isDirectory()) return false
+  if (process.platform !== "win32") {
+    if (typeof process.getuid === "function" && stat.uid !== process.getuid()) return false
+    if (stat.mode & 0o077) return false
+  }
+  await writeShim(dir)
+  return await shimState(dir, true) === "ok"
+}
+
+// Everything an agy needs to reach the bridge's MCP server, checked and made
+// again where broken: the control server and the shim (#1766).
+async function checkBridge() {
+  await ensureControlServer()
+  await checkShim()
+  // one that had to go is made now, not at the next agy only
+  if (!shimDir && lastShimDir) await ensureShimDir()
+}
+
+// The shim dir an agy is started with, noted: one in another place than
+// the last moves bridgeEpoch.
+function noteShimDir(dir) {
+  if (lastShimDir && lastShimDir !== dir) bridgeEpoch++
+  lastShimDir = dir
 }
 
 // Windows: a dir holding only nc.exe, a GUI-subsystem build of mcp-server.mjs
@@ -2782,8 +2918,14 @@ class Proc {
 
   async #spawn() {
     this.launchKey = await launchKey(this.agyPath, this.workDir, this.media)
-    await ensureControlServer()
+    const port = await ensureControlServer()
     const bin = await ensureShimDir()
+    // what this agy reaches the bridge through (toolsUnlistedDiagnosis);
+    // one started before either moved is never handed a session (#1766)
+    this.controlPort = port
+    this.bridgeBin = bin
+    this.bridgeShimOwned = shimDirOwned
+    this.bridgeEpoch = bridgeEpoch
     sessions.set(this.token, this)
     this.workspaceOwner = randomUUID()
     if (this.workspace) {
@@ -2820,7 +2962,7 @@ class Proc {
     const args = [
       "acp",
       "--log-file", this.logPath,
-      "--ide-mcp-port", String(controlServer.address().port),
+      "--ide-mcp-port", String(port),
     ]
     if (allowAgyTools) args.push("--dangerously-skip-permissions")
     // Only the bridge's workspace supplies project customizations. The
@@ -2849,7 +2991,7 @@ class Proc {
           ...childEnv,
           ...hookEnv,
           PATH: bin + path.delimiter + inheritedPath,
-          AGY_BRIDGE_CONTROL_PORT: String(controlServer.address().port),
+          AGY_BRIDGE_CONTROL_PORT: String(port),
           AGY_BRIDGE_TOKEN: this.token,
           // view_file reads agy's temp folder unasked: the workspace, not
           // the one every other session's workspace is in
@@ -2992,7 +3134,7 @@ class Proc {
     if (this.model) await this.#setModel(this.model, this.selection, this.resumed)
     this.phases.set_model_ms = Date.now() - configured
     if (this.tools.length) await this.#waitForToolList(this.toolsVersion)
-    if (!this.toolsListed()) throw toolsUnlistedError(this.tools.length)
+    if (!this.toolsListed()) throw toolsUnlistedError(this.tools.length, await toolsUnlistedDiagnosis(this).catch(() => ""))
   }
 
   async #setConfig(config, value) {
@@ -5098,7 +5240,7 @@ async function takeSpare(agyPath, workDir, media) {
   } catch {
     return null
   }
-  if (spare.dead || spare.stopping) {
+  if (spare.dead || spare.stopping || spare.bridgeEpoch !== bridgeEpoch) {
     await spare.stop().catch(() => {})
     return null
   }
@@ -5192,6 +5334,9 @@ async function acquireProc(agyPath, convKey, opts, isFreshConversation, forceNew
 // Caller holds the conversation lock; recovery must not acquire it recursively.
 async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, forceNew = false, lockedKeys = new Set([convKey]), launch = null) {
   await evictIdle()
+  // the shim and the control server, made again if either went (#1766);
+  // an agy that can't reach them any more is not taken below (bridgeEpoch)
+  await checkBridge().catch(() => {})
   let existing = pool.get(convKey)
   if (existing?.turn?.cancelRequested) {
     await Promise.race([existing.turn.settled, new Promise((resolve) => setTimeout(resolve, CANCEL_SETTLE_MS))])
@@ -5271,7 +5416,7 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
     // than the empty history, so matchesHistory turns the next one away.
     const retriedOpening = isFreshConversation && existing.failedOpening
     const compatible = !forceNew && !existing.dead && !existing.retiring &&
-      existing.workDir === opts.workDir && existing.media === opts.media &&
+      existing.bridgeEpoch === bridgeEpoch && existing.workDir === opts.workDir && existing.media === opts.media &&
       sameInstructions(existing.instructions, opts.instructions) &&
       (existing.matchesHistory(matchedHistory) || continuedFresh)
     if (compatible && (!(isFreshConversation && existing.hasSentFirstTurn) || continuedFresh || retriedOpening)) {
@@ -5293,6 +5438,7 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
       const newOpening = isFreshConversation && existing.hasSentFirstTurn && !continuedFresh &&
         Array.isArray(matchedHistory) && !matchedHistory.length
       why = forceNew ? "forced" : existing.dead ? "dead" : existing.retiring ? "retiring" :
+        existing.bridgeEpoch !== bridgeEpoch ? "bridge_moved" :
         existing.workDir !== opts.workDir ? "work_dir" :
         existing.media !== opts.media ? "media" :
         !sameInstructions(existing.instructions, opts.instructions) ? "instructions" :
@@ -6465,7 +6611,7 @@ function sameOpeningDonor(proc, launch, opts) {
   return !!proc && !proc.dead && !proc.stopping && !proc.retiring && !proc.turn &&
     (proc.closable || proc.sessionPrompts === 1) &&
     !proc.resumed && proc.hasSentFirstTurn && !!proc.sessionId && !proc.tools?.length &&
-    proc.launchKey === launch && (proc.userId || "") === (opts.userId || "") &&
+    proc.bridgeEpoch === bridgeEpoch && proc.launchKey === launch && (proc.userId || "") === (opts.userId || "") &&
     (proc.sessionScope || "") === (opts.sessionScope || "") && proc.workDir === opts.workDir &&
     process.env.AGY_BRIDGE_STATELESS_REUSE !== "0"
 }
@@ -6489,7 +6635,7 @@ function findStatelessDonor(opts, launch) {
 function statelessDonor(proc, launch, userId, sessionScope, workDir) {
   return !!proc && proc.stateless && !proc.dead && !proc.stopping && !proc.retiring && !proc.turn &&
     !proc.resumed && proc.hasSentFirstTurn && proc.sessionPrompts === 1 && !!proc.sessionId &&
-    proc.launchKey === launch && (proc.userId || "") === userId &&
+    proc.bridgeEpoch === bridgeEpoch && proc.launchKey === launch && (proc.userId || "") === userId &&
     (proc.sessionScope || "") === sessionScope && proc.workDir === workDir
 }
 
@@ -9255,18 +9401,50 @@ function workDirectory(directory) {
   return null
 }
 
+// The control server every agy's MCP server connects to. One that closed or
+// failed is made again, on the port it had when that is free: it was kept
+// for the host's life, so a server gone for any reason left every later
+// session without the client's tools until magpie restarted (#1766).
 function ensureControlServer() {
+  if (controlServerPromise && controlServer && !controlServer.listening) dropControlServer(controlServer)
   if (controlServerPromise) return controlServerPromise
-  controlServerPromise = new Promise((resolve, reject) => {
+  const want = controlPort
+  const promise = listenControl(want).catch((error) => {
+    if (want && error?.code === "EADDRINUSE") return listenControl(0)
+    throw error
+  })
+  controlServerPromise = promise
+  promise.catch(() => { if (controlServerPromise === promise) controlServerPromise = null })
+  return promise
+}
+
+function listenControl(port) {
+  return new Promise((resolve, reject) => {
     const server = net.createServer((socket) => handleControlConnection(socket))
     server.once("error", reject)
-    server.listen(0, "127.0.0.1", () => {
+    server.listen(port, "127.0.0.1", () => {
+      server.off("error", reject)
+      // An error once listening (no listener would end the host) or a
+      // close: the next agy or request makes it again.
+      server.on("error", () => {
+        dropControlServer(server)
+        try { server.close() } catch {}
+      })
+      server.on("close", () => dropControlServer(server))
+      const bound = server.address().port
+      if (controlPort && bound !== controlPort) bridgeEpoch++
+      controlPort = bound
       controlServer = server
       server.unref()
-      resolve(server.address().port)
+      resolve(bound)
     })
   })
-  return controlServerPromise
+}
+
+function dropControlServer(server) {
+  if (controlServer !== server) return
+  controlServer = undefined
+  controlServerPromise = null
 }
 
 function tokenMatches(left, right) {

@@ -39,10 +39,11 @@ const claudeCode = {
 
 test("Claude Code's marks go on the messages they end up in", () => {
   const s = sent(claudeCode)
-  // the instructions are at the head of the first message, so its mark
-  // covers them; the hook's context joins the tool result's message
+  // the instructions are a turn of their own, which their mark covers;
+  // the hook's context joins the tool result's message
   expect(s.history[0].userInputMessage.cachePoint).toEqual(POINT)
-  expect(s.history[1].assistantResponseMessage.cachePoint).toBeUndefined()
+  expect(s.history[1].assistantResponseMessage).toEqual({ content: "I will follow these instructions." })
+  expect(s.history[2].userInputMessage.cachePoint).toBeUndefined()
   expect(s.currentMessage.userInputMessage.cachePoint).toEqual(POINT)
   expect(s.currentMessage.userInputMessage.userInputMessageContext.tools).toEqual([
     { toolSpecification: { name: "Bash", description: "Run a command", inputSchema: { json: claudeCode.tools[0].input_schema } } },
@@ -64,8 +65,11 @@ test("a marked tool is followed by a cachePoint, as magpie marks the last tool o
   }
   const s = sent(r)
   expect(s.currentMessage.userInputMessage.userInputMessageContext.tools.map((t) => Object.keys(t)[0])).toEqual(["toolSpecification", "toolSpecification", "cachePoint"])
-  expect(s.history[0].userInputMessage.cachePoint).toEqual(POINT)
-  expect(s.history[1].assistantResponseMessage.cachePoint).toEqual(POINT)
+  // the instructions' own turn and its answer, unmarked, then the marked turns
+  expect(s.history[0].userInputMessage.cachePoint).toBeUndefined()
+  expect(s.history[1].assistantResponseMessage.cachePoint).toBeUndefined()
+  expect(s.history[2].userInputMessage.cachePoint).toEqual(POINT)
+  expect(s.history[3].assistantResponseMessage.cachePoint).toEqual(POINT)
   expect(s.currentMessage.userInputMessage.cachePoint).toBeUndefined()
 })
 
