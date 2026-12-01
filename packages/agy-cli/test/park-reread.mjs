@@ -193,6 +193,13 @@ test("sameHistory and historyDigest agree with historyKey across shape and lengt
     const cases = [
       ["equal history", base, structuredClone(base), true],
       [
+        "same content with roles swapped",
+        [{ role: "user", content: "x" }, { role: "assistant", content: "y" }],
+        [{ role: "assistant", content: "x" }, { role: "user", content: "y" }],
+        false,
+      ],
+      ["null role differs from missing role", [{ role: null, content: "x" }], [{ content: "x" }], false],
+      [
         "middle edit",
         base,
         [base[0], { role: "assistant", content: [{ type: "text", text: "edited answer" }] }, base[2], base[3]],
