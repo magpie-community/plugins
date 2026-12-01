@@ -8,15 +8,15 @@
 //
 // The clock the backoff reads is _internal.backoff.now, held here: nothing
 // waits for time to pass. The CLI is a fake as in refresh.test.mjs:
-// /bin/sh under grok's name, `grok models` being `sh models` reading the
-// script below, which counts its runs and does what FAKE_GROK says. PATH
-// stays noRealGrok's /usr/bin:/bin, which the script's cat and rm need.
+// bun under grok's name, `grok models` being `bun models` running the
+// script below, which counts its runs and does what FAKE_GROK says.
 import { noRealGrok } from "./nocli.mjs"
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { GrokAuthPlugin, _internal } from "./index.mjs"
+import { fakeGrok } from "./fakecli.mjs"
 
 noRealGrok()
 
@@ -30,22 +30,26 @@ afterAll(() => rmSync(root, { recursive: true, force: true }))
 const bin = join(root, "bin")
 const later = new Date(Date.now() + 24 * 3600_000).toISOString()
 mkdirSync(bin)
-symlinkSync("/bin/sh", join(bin, "grok"))
 // selfheal is the CLI's own words for a refresh that may pass by itself,
 // net one that couldn't reach xAI, dead its words for one only a new
 // sign-in helps, and logout the CLI clearing the sign-in after xAI refused
 // it for good
-writeFileSync(
-  join(root, "models"),
-  `n=$(( $(cat "$GROK_HOME/runs" 2>/dev/null || echo 0) + 1 ))
-echo $n > "$GROK_HOME/runs"
-case "$FAKE_GROK" in
-  renew) printf '{"a":{"key":"tok-%s","email":"g@x.ai","expires_at":"${later}"}}' $n > "$GROK_HOME/auth.json" ;;
-  selfheal) echo "silent refresh outcome=Failed(SelfHealing)" >&2; exit 1 ;;
-  net) echo "Error: error sending request for url (https://auth.x.ai/oauth2/token): connection reset by peer" >&2; exit 1 ;;
-  dead) echo "silent refresh outcome=Failed(ManualLogin)" >&2; exit 1 ;;
-  logout) rm -f "$GROK_HOME/auth.json"; exit 1 ;;
-esac
+const said = {
+  selfheal: "silent refresh outcome=Failed(SelfHealing)",
+  net: "Error: error sending request for url (https://auth.x.ai/oauth2/token): connection reset by peer",
+  dead: "silent refresh outcome=Failed(ManualLogin)",
+}
+fakeGrok(
+  bin,
+  root,
+  later,
+  `const n = count()
+const said = ${JSON.stringify(said)}
+if (fake === "renew") renew(n)
+else if (fake === "logout") {
+  fs.rmSync(path.join(home, "auth.json"), { force: true })
+  fail()
+} else if (said[fake]) fail(said[fake])
 `,
 )
 

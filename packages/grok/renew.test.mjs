@@ -9,18 +9,19 @@
 // auth.json caught while the CLI rewrites it is unknown, not "not signed
 // in": it is read again, else the last sign-in read whole there stands.
 //
-// The CLI is a fake as in refresh.test.mjs: /bin/sh under grok's name,
-// `grok models` being `sh models` reading the script below. FAKE_GROK says
+// The CLI is a fake as in refresh.test.mjs: bun under grok's name,
+// `grok models` being `bun models` running the script below. FAKE_GROK says
 // what the run does: renew writes a new token, same exits 0 leaving the
 // token as it was (the CLI saying "Renewed" with pre_key == post_key), fail
 // exits 1 as a failed silent refresh. PATH is emptied so no real grok is
 // ever found, and fetch is a stand-in: nothing reaches the network.
 import { noRealGrok } from "./nocli.mjs"
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { GrokAuthPlugin } from "./index.mjs"
+import { fakeGrok } from "./fakecli.mjs"
 
 noRealGrok()
 
@@ -32,17 +33,16 @@ afterAll(() => rmSync(root, { recursive: true, force: true }))
 const bin = join(root, "bin")
 const later = new Date(Date.now() + 24 * 3600_000).toISOString()
 mkdirSync(bin)
-symlinkSync("/bin/sh", join(bin, "grok"))
-writeFileSync(
-  join(root, "models"),
-  `n=$(( $(cat "$GROK_HOME/runs" 2>/dev/null || echo 0) + 1 ))
-echo $n > "$GROK_HOME/runs"
-case "$FAKE_GROK" in
-  renew) printf '{"a":{"key":"tok-%s","email":"g@x.ai","expires_at":"${later}"}}' $n > "$GROK_HOME/auth.json" ;;
-  same) ;;
-  slow) /bin/sleep 2; echo done > "$GROK_HOME/slow" ;;
-  *) echo "silent refresh outcome=Failed(SelfHealing)" >&2; exit 1 ;;
-esac
+fakeGrok(
+  bin,
+  root,
+  later,
+  `const n = count()
+if (fake === "renew") renew(n)
+else if (fake === "slow") {
+  sleep(2000)
+  fs.writeFileSync(path.join(home, "slow"), "done\\n")
+} else if (fake !== "same") fail("silent refresh outcome=Failed(SelfHealing)")
 `,
 )
 
@@ -298,4 +298,24 @@ test("a usage read refused that way says it passes", async () => {
   expect(u.error).toContain("Authentication required")
   expect(u.error).not.toMatch(/add the account|couldn't renew/)
   expect(u.said).toBeUndefined()
+})
+
+// plugins#1773: a grok the system won't start (a grok.exe that isn't a
+// program: EUNKNOWN on Windows; on macOS ENOEXEC) made execFile throw, and
+// the request got that raw spawn error instead of what helps.
+test("a grok that can't be started is a renewal that failed, said as one", async () => {
+  const broken = mkdtempSync(join(root, "broken-"))
+  const exe = join(broken, process.platform === "win32" ? "grok.exe" : "grok")
+  writeFileSync(exe, "\x7fELF\x02\x01\x01\x00not a program, never runs\n")
+  chmodSync(exe, 0o755)
+  process.env.GROK_BIN_DIR = broken
+  const auth = signedIn("tok-0")
+  process.env.GROK_HOME = home
+  const sent = grok(() => Response.json({ ok: true }))
+  const { res } = await chat(auth)
+  expect(res.status).toBe(401)
+  const msg = (await res.json()).error.message
+  expect(msg).toMatch(/^Grok Build couldn't renew the sign-in \(grok models exited \w+/)
+  expect(msg).toContain("open Grok Build and send it a message")
+  expect(sent).toEqual(["Bearer tok-0"])
 })

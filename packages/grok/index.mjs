@@ -459,12 +459,19 @@ function dead(home) {
     : "Grok turned away this account's sign-in even after renewing it; add the account in magpie again"
 }
 
+// A grok that can't be started at all is a run that failed too: execFile
+// throws where the system refuses the file (EUNKNOWN for a grok.exe that
+// isn't a program on Windows, ENOEXEC on macOS) rather than calling back,
+// which renewals took as their own failure and showed raw (plugins#1773).
 function run(file, args, opts) {
   const at = Date.now()
   return new Promise((resolve) => {
-    execFile(file, args, { timeout: 30000, ...opts }, (err, stdout, stderr) =>
-      resolve({ err, stdout: String(stdout ?? ""), stderr: String(stderr ?? ""), ms: Date.now() - at }),
-    )
+    const done = (err, stdout, stderr) => resolve({ err, stdout: String(stdout ?? ""), stderr: String(stderr ?? ""), ms: Date.now() - at })
+    try {
+      execFile(file, args, { timeout: 30000, ...opts }, done)
+    } catch (err) {
+      done(err, "", "")
+    }
   })
 }
 
