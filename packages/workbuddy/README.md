@@ -549,6 +549,18 @@ credits" window, with a "Total credits" by the same rule. A summary with
 only one kind keeps the one "Credits" window (akic404 on Discord; since
 0.2.16 the plan's bonus is extra too, Jiabubu on Discord).
 
+"Total credits" renews with the plan's credits, but the extra ones don't:
+each package ends on its own day. Since 0.2.48 the window says how many
+of the extra credits left end after the plan's reset (`outlasts`), from
+the package lists, so magpie's Use before expiry spreads only the rest
+over the hours to the reset, and Quota first counts the account as
+renewing when its extra credits run out once the plan's are spent
+(yegetables, #1731: a free account with its plan's 500 spent went first
+all day at 2.26%/h, though none of its 2,137.83 extra credits ended at
+the reset). A package whose end can't be read, and the daily slice, are
+taken as ending at the reset. A magpie that reads no `outlasts`
+spreads all that is left over those hours, as before.
+
 An enterprise (team) account's resource summary lists no packages. Its
 credits are read from the enterprise meter
 (`/billing/meter/get-enterprise-user-usage`), the one WorkBuddy's own usage
@@ -648,7 +660,7 @@ What is measured, and what is easy to read wrongly:
 A window that has lapsed reports nothing rather than 0%: nothing is
 exhausted, and the next request opens a fresh one.
 
-### The China build's windows (measured, shown as estimates)
+### The China build's windows (measured, shown only when refused)
 
 The China build (`copilot.tencent.com`) carries the same kind of window,
 measured one model at a time. `deepseek-v4.1-flash`: two Free-plan accounts
@@ -656,20 +668,26 @@ refused on 2026-11-02 at 200,389,043 and 200,485,923 tokens, so its cap is
 about **2e8** — and its refusals name the reset in Chinese
 (`将在 … UTC+8 重置`), which reads as an edge the same way.
 
-Unlike the AI build's, the China model is **charged in credits** (`x0.11`)
-— the token window and the credits meter are two limits on one model — so
-the card is not a "free model" card. It is named after its model and says
-its cap is an estimate: **`deepseek-v4.1-flash tokens (est.)`**, with
-`~200M` in its text (`151.5M / ~200M`). The estimate is this machine's ledger
-against a cap measured on two accounts; the vendor reports neither, and the
-first refusal of a window pins the card full at the reset the vendor names.
+Unlike the AI build's, the China model is **charged in credits** (`x0.11`,
+about 985 credits over 2e8 tokens), so the **Credits** card — WorkBuddy's own
+count — is what runs out first on a Free plan, and once the credits are
+spent the model is not served at all. The card shows only WorkBuddy's
+refusal: **`deepseek-v4.1-flash tokens`**, 100% used until the reset
+WorkBuddy named, with no count. There is no estimate card from the ledger.
 
-The measured windows live in one table (`CN_ESTIMATED_WINDOWS`), one entry
-per model. Only measured models have a card — a guessed cap would read wrong
-every day. Add an entry when another model's window is measured; remove one
-when the vendor stops applying it. Because the card is set aside (shown, not
-routed on), a stale cap costs a wrong percentage, never a wrongly rested
-model: the refusal is what stops a model, on both builds.
+From 0.2.12 to 0.2.48 the China card also showed the ledger's sum against
+2e8 as **`deepseek-v4.1-flash tokens (est.)`**. It read wrong for the
+accounts it was shown to: 99% of a cap never refused at with 2,457 credits
+left (plugins#641), and "40% left" over two accounts whose credits were all
+spent (Dazzle_sys on X). The sum is this machine's ledger only, so an
+account also used in WorkBuddy's app or on another machine reads short, and
+the cap was measured on two Free-plan accounts. The card was set aside (never
+routed on), so taking it away changes no routing: a refusal still stops the
+model on that account until its reset, in the card and in magpie's gateway.
+
+The measured windows live in one table (`CN_WINDOWS`), one entry per model,
+each `refusedOnly`. Add an entry when another model's window is measured;
+remove one when the vendor stops applying it.
 
 ## When free models work but a credit model does not
 

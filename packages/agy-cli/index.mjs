@@ -281,10 +281,20 @@ let cachedAgyPath
 let cachedAgySearchKey
 let controlServer
 let controlServerPromise
+// The port the control server was last on: one made again asks for it
+// first, so every agy already started with it reaches the new one (#1766).
+let controlPort = 0
 let shimDir
 // Only a shim dir this process made is removed at exit; the shared Windows nc.exe dir stays.
 let shimDirOwned = false
 let shimDirPromise
+let lastShimDir
+// A shim check in flight (checkShim), shared by everyone who asks meanwhile.
+let shimCheck = null
+// Counts each time the shim dir or the control port moved: an agy started
+// before (Proc.bridgeEpoch) runs a `nc` that reaches nothing, so it is never
+// handed another session (#1766).
+let bridgeEpoch = 0
 
 function positiveTimeout(value, fallback) {
   const parsed = Number(value)
@@ -1372,7 +1382,9 @@ function anotherAccountLists(agyPath, model) {
       for (const row of rows) {
         const rowId = typeof row?.id === "string" ? row.id : ""
         if (!rowId) continue
-        const family = row.effort && rowId.endsWith("-" + row.effort) ? rowId.slice(0, -row.effort.length - 1) : rowId
+        const family = row.effort && rowId.endsWith("-" + row.effort)
+          ? rowId.slice(0, -row.effort.length - 1)
+          : rowId.replace(/-(?:minimal|low|medium|high|xhigh|max)$/i, "")
         if (rowId === base || family === base || family === bare) return true
       }
     }
@@ -1565,6 +1577,16 @@ function closestEffort(effort, efforts) {
   return best
 }
 
+function catalogHasModel(catalog, model) {
+  if (!model || !catalog) return false
+  if (catalog.routes.has(model) || catalog.rawIds?.has(model)) return true
+  const undated = model.replace(/-\d{8}$/, "")
+  if (catalog.routes.has(undated) || catalog.rawIds?.has(undated)) return true
+  const effortMatch = /^(.*)-(minimal|low|medium|high|xhigh|max)$/i.exec(undated)
+  const base = effortMatch ? effortMatch[1] : undated
+  return catalog.routes.has(base) || Boolean(catalog.rawIds?.has(base))
+}
+
 function resolveCatalogAlias(catalog, model) {
   if (!model || catalog.routes.has(model) || catalog.rawIds?.has(model)) {
     return { id: model, inlineEffort: "" }
@@ -1661,15 +1683,49 @@ class BusyError extends Error {
 // agy never listed the client's tools from the bridge's ide-tools MCP
 // server, so a turn would have the model see none of them, only agy's own
 // manage_task (plugins#1239). It names the cause where one is known.
-function toolsUnlistedError(count) {
+function toolsUnlistedError(count, diagnosis = "") {
   const windows = process.platform === "win32" && shimDirOwned
   const why = windows
     ? `nc.exe, the program agy runs to reach them, could not be built (${ncBuildFailure || "unknown reason"}), and agy doesn't run the nc.cmd used instead`
-    : `the MCP server agy starts through \`nc\` to reach them didn't answer within ${Math.round(TOOL_LIST_WAIT_MS / 1000)}s`
-  const error = new Error(`agy bridge: agy never loaded the request's ${count} tool${count === 1 ? "" : "s"}: ${why}. The model would have seen none of them`)
+    : `the bridge's MCP server, which agy starts through this plugin's own \`nc\` shim (not a netcat installed on this computer), didn't answer within ${Math.round(TOOL_LIST_WAIT_MS / 1000)}s`
+  const error = new Error(`agy bridge: agy never loaded the request's ${count} tool${count === 1 ? "" : "s"}: ${why}. The model would have seen none of them${diagnosis ? ` (${diagnosis})` : ""}`)
   error.statusCode = 502
   error.code = "tools_not_loaded"
   return error
+}
+
+// What an agy that never listed the tools had to reach the bridge with, in
+// a few words for the error and the log, and both made again where one was
+// broken, so the next try needs no restart (#1766): the nc shim its PATH
+// starts with, the runtime and the MCP server the shim runs, and the
+// control port the server connects to.
+async function toolsUnlistedDiagnosis(proc) {
+  const bin = proc?.bridgeBin || shimDir
+  const shim = bin ? await shimState(bin, proc?.bridgeBin ? proc.bridgeShimOwned : shimDirOwned) : "none"
+  // a built nc.exe (Windows) carries its runtime
+  const runtime = process.platform === "win32" && !shimDirOwned ? null : await isFileWithBytes(process.execPath) ? "ok" : "missing"
+  const server = await isFileWithBytes(MCP_SERVER_PATH) ? "ok" : "missing"
+  const port = proc?.controlPort || controlPort
+  const listening = !!(controlServer?.listening && controlPort === port)
+  const moved = !!proc && proc.bridgeEpoch !== bridgeEpoch
+  const broken = shim !== "ok" || !listening
+  let healed = false
+  if (broken) {
+    await checkBridge().catch(() => {})
+    healed = !!controlServer?.listening && !!shimDir && await shimState(shimDir, shimDirOwned) === "ok"
+  }
+  const stderr = String(proc?.stderrTail || "").trim().replace(/\s+/g, " ").slice(-300)
+  logSessionEvent(proc, "tools_not_loaded", {
+    shim, runtime, server, control_listening: listening, moved, healed,
+  }, "tools_not_loaded")
+  return [
+    `nc shim: ${shim}`,
+    ...runtime ? [`its runtime: ${runtime}`] : [],
+    `MCP server: ${server}`,
+    `control port${port ? ` ${port}` : ""}: ${listening ? "listening" : "closed"}`,
+    ...broken ? [healed ? "made again, the next try uses it" : "could not be made again"] : [],
+    `agy stderr: ${stderr || "(empty)"}`,
+  ].join("; ")
 }
 
 class ConflictError extends Error {
@@ -1763,11 +1819,7 @@ function shellQuote(value) {
 // earlier in agy's PATH runs the bridge's stdio MCP server instead, so the
 // connection is authenticated by the per-process token in its environment.
 async function ensureShimDir() {
-  // Another host's sweep can take a shared dir that sat unused for a week.
-  if (shimDir && !shimDirOwned && !await isFileWithBytes(path.join(shimDir, "nc.exe"))) {
-    shimDir = undefined
-    shimDirPromise = null
-  }
+  await checkShim()
   // agy 1.5 never runs nc.cmd, so a Windows host left on it after a failed
   // nc.exe build had no client tool in any session until it restarted. The
   // build is tried again once NC_BUILD_RETRY_MS has passed (plugins#1239).
@@ -1786,25 +1838,121 @@ async function ensureShimDir() {
         ncBuildFailure = ""
         shimDir = shared
         shimDirOwned = false
+        noteShimDir(shared)
         return shared
       }
       ncBuildFailedAt = Date.now()
       if (shimDirOwned && shimDir) return shimDir
     }
     const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "magpie-agy-bridge-bin-"))
-    if (process.platform === "win32") {
-      await fs.promises.writeFile(path.join(dir, "nc.cmd"),
-        windowsMcpShim(process.execPath, MCP_SERVER_PATH))
-    } else {
-      await fs.promises.writeFile(path.join(dir, "nc"),
-        `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(MCP_SERVER_PATH)}\n`, { mode: 0o700 })
-    }
+    await writeShim(dir)
     shimDir = dir
     shimDirOwned = true
+    noteShimDir(dir)
     return dir
   })()
   shimDirPromise.catch(() => { shimDirPromise = null })
   return shimDirPromise
+}
+
+function shimName(owned) {
+  return process.platform === "win32" ? (owned ? "nc.cmd" : "nc.exe") : "nc"
+}
+
+// "ok", "missing" or "not executable": the shim in dir agy would run.
+async function shimState(dir, owned) {
+  const file = path.join(dir, shimName(owned))
+  if (!await isFileWithBytes(file)) return "missing"
+  if (process.platform === "win32") return "ok"
+  try {
+    await fs.promises.access(file, fs.constants.X_OK)
+    return "ok"
+  } catch {
+    return "not executable"
+  }
+}
+
+// Through a temp file and a rename: a shim being written is never run half
+// done, and one left without its execute bit is replaced whole.
+async function writeShim(dir) {
+  const windows = process.platform === "win32"
+  const file = path.join(dir, shimName(true))
+  const body = windows
+    ? windowsMcpShim(process.execPath, MCP_SERVER_PATH)
+    : `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(MCP_SERVER_PATH)}\n`
+  const temp = `${file}.${randomBytes(4).toString("hex")}.tmp`
+  try {
+    await fs.promises.writeFile(temp, body, { mode: 0o700, flag: "wx" })
+    await fs.promises.rename(temp, file)
+  } catch (error) {
+    await fs.promises.rm(temp, { force: true }).catch(() => {})
+    throw error
+  }
+}
+
+// The shim dir made at the first agy is checked before each later one, and
+// before a request goes to an agy already running: a temp cleaner (macOS
+// clears $TMPDIR), or anything else, can take the dir or the shim from
+// under a host that lives for days. agy then ran whatever `nc` came next in
+// PATH, never reached the bridge, and every account's every session failed
+// tools_not_loaded until magpie restarted (#1766). The shim is made again
+// in the same dir, so the agy already started with it in their PATH reach
+// the bridge again too; only a dir that isn't safely this user's any more
+// (on Linux's shared /tmp anyone can take a freed name) is left for a new
+// one, and the agy started on the old one are retired (bridgeEpoch).
+function checkShim() {
+  shimCheck ??= (async () => {
+    const dir = shimDir
+    if (!dir) return
+    const owned = shimDirOwned
+    if (await shimState(dir, owned) === "ok" || dir !== shimDir) return
+    if (!owned) {
+      // Another host's sweep can take a shared dir that sat unused for a week.
+      shimDir = undefined
+      shimDirPromise = null
+      return
+    }
+    const restored = await restoreShimDir(dir).catch(() => false)
+    if (dir !== shimDir || restored) return
+    shimDir = undefined
+    shimDirPromise = null
+  })().finally(() => { shimCheck = null })
+  return shimCheck
+}
+
+// The owned shim dir made again where it was, when that is still safe:
+// gone (made again here, 0700), or a real dir of this user's that no one
+// else can write. false otherwise.
+async function restoreShimDir(dir) {
+  try {
+    await fs.promises.mkdir(dir, { mode: 0o700 })
+  } catch (error) {
+    if (error?.code !== "EEXIST") return false
+  }
+  const stat = await fs.promises.lstat(dir)
+  if (!stat.isDirectory()) return false
+  if (process.platform !== "win32") {
+    if (typeof process.getuid === "function" && stat.uid !== process.getuid()) return false
+    if (stat.mode & 0o077) return false
+  }
+  await writeShim(dir)
+  return await shimState(dir, true) === "ok"
+}
+
+// Everything an agy needs to reach the bridge's MCP server, checked and made
+// again where broken: the control server and the shim (#1766).
+async function checkBridge() {
+  await ensureControlServer()
+  await checkShim()
+  // one that had to go is made now, not at the next agy only
+  if (!shimDir && lastShimDir) await ensureShimDir()
+}
+
+// The shim dir an agy is started with, noted: one in another place than
+// the last moves bridgeEpoch.
+function noteShimDir(dir) {
+  if (lastShimDir && lastShimDir !== dir) bridgeEpoch++
+  lastShimDir = dir
 }
 
 // Windows: a dir holding only nc.exe, a GUI-subsystem build of mcp-server.mjs
@@ -2527,6 +2675,8 @@ class Turn {
     if (type === "tool_call_update" && update.status &&
       update.status !== "in_progress" && update.status !== "pending") {
       const wasActive = this.activeAcpToolCalls.delete(id)
+      // a call the gate couldn't start: the next one finds the folder again
+      if (update.status === "failed") this.proc.keepWorkspace()
       if (wasActive && update.status === "failed" && typeof update.rawOutput === "string" &&
         update.rawOutput.startsWith("tool call denied by pre-tool hook: ")) {
         this.proc.deniedHooks++
@@ -2768,17 +2918,33 @@ class Proc {
 
   async #spawn() {
     this.launchKey = await launchKey(this.agyPath, this.workDir, this.media)
-    await ensureControlServer()
+    const port = await ensureControlServer()
     const bin = await ensureShimDir()
+    // what this agy reaches the bridge through (toolsUnlistedDiagnosis);
+    // one started before either moved is never handed a session (#1766)
+    this.controlPort = port
+    this.bridgeBin = bin
+    this.bridgeShimOwned = shimDirOwned
+    this.bridgeEpoch = bridgeEpoch
     sessions.set(this.token, this)
+    this.workspaceOwner = randomUUID()
     if (this.workspace) {
       // agy's prompt cache follows the folder it runs in: a session resumed
       // anywhere else replays its whole history uncached. It
       // starts again in its own folder, made again if it was removed.
       await workspaceRemovals.get(this.workspace)?.catch(() => {})
-      await fs.promises.mkdir(this.workspace, { recursive: true, mode: 0o700 })
-    } else {
+      if (!await claimWorkspace(this.workspace, this.workspaceOwner)) {
+        // A consumed rebase entry hands over cleanup once its agy has exited.
+        // Keep that responsibility when this agy needs a different directory.
+        if (this.resumeFrom?.rebase && this.resumeFrom.workspaceOwner) {
+          this.abandonedWorkspace = { path: this.workspace, owner: this.resumeFrom.workspaceOwner }
+        }
+        this.workspace = null
+      }
+    }
+    if (!this.workspace) {
       this.workspace = await fs.promises.mkdtemp(path.join(os.tmpdir(), "magpie-agy-bridge-"))
+      fs.writeFileSync(path.join(this.workspace, WORKSPACE_OWNER_FILE), this.workspaceOwner, { mode: 0o600 })
     }
     // Opt-in: AGY_BRIDGE_ALLOW_AGY_TOOLS=1 hands every session/request_permission
     // to agy's own --dangerously-skip-permissions, so agy's built-in tools (shell,
@@ -2790,12 +2956,13 @@ class Proc {
     const home = currentHome()
     const geminiDir = own.dir || path.join(home || os.homedir(), ".gemini")
     const hookEnv = await writeDefaultAgentFiles(this.workspace, { ...bridgeAgentFiles(this.media, allowAgyTools), geminiDir })
+    this.workspaceFiles = workspaceSnapshot(this.workspace)
     this.logPath = path.join(this.workspace, "agy-acp.log")
 
     const args = [
       "acp",
       "--log-file", this.logPath,
-      "--ide-mcp-port", String(controlServer.address().port),
+      "--ide-mcp-port", String(port),
     ]
     if (allowAgyTools) args.push("--dangerously-skip-permissions")
     // Only the bridge's workspace supplies project customizations. The
@@ -2824,7 +2991,7 @@ class Proc {
           ...childEnv,
           ...hookEnv,
           PATH: bin + path.delimiter + inheritedPath,
-          AGY_BRIDGE_CONTROL_PORT: String(controlServer.address().port),
+          AGY_BRIDGE_CONTROL_PORT: String(port),
           AGY_BRIDGE_TOKEN: this.token,
           // view_file reads agy's temp folder unasked: the workspace, not
           // the one every other session's workspace is in
@@ -2852,6 +3019,31 @@ class Proc {
       onRequest: (method, params) => this.#onRequest(method, params),
       onProtocolError: (error) => this.fail(error),
     })
+  }
+
+  // agy starts the tool gate in the folder that holds hooks.json, by path,
+  // for every tool call: with that folder gone, the hook can't start
+  // ("fork/exec /bin/sh: no such file or directory", "The directory name
+  // is invalid." on Windows) and every call fails. Another host still on an
+  // older plugin, or a temp cleaner, can remove it from under a live agy;
+  // it is made again before each prompt and each step's results.
+  keepWorkspace() {
+    if (!this.workspace || !this.workspaceFiles || this.stopping || this.dead) return
+    // the claim only on a folder that was gone whole: one there names
+    // whichever agy claimed it since
+    const gone = !fs.existsSync(this.workspace)
+    let restored = 0
+    for (const [name, bytes] of this.workspaceFiles) {
+      const file = path.join(this.workspace, name)
+      if (name === WORKSPACE_OWNER_FILE && !gone) continue
+      if (fs.existsSync(file)) continue
+      try {
+        fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+        fs.writeFileSync(file, bytes, { mode: 0o600, flag: "wx" })
+        restored++
+      } catch {}
+    }
+    if (restored) logBridgeEvent(this, this.turn, "workspace_restored", "missing", {}, { files: restored })
   }
 
   async #withStartTimeout(step) {
@@ -2942,7 +3134,7 @@ class Proc {
     if (this.model) await this.#setModel(this.model, this.selection, this.resumed)
     this.phases.set_model_ms = Date.now() - configured
     if (this.tools.length) await this.#waitForToolList(this.toolsVersion)
-    if (!this.toolsListed()) throw toolsUnlistedError(this.tools.length)
+    if (!this.toolsListed()) throw toolsUnlistedError(this.tools.length, await toolsUnlistedDiagnosis(this).catch(() => ""))
   }
 
   async #setConfig(config, value) {
@@ -3296,6 +3488,7 @@ class Proc {
   async steerInSession(turn, results, history) {
     if (this.dead || this.stopping || this.retiring || this.turn !== turn || turn.steering || turn.done ||
       turn.finalized || !Array.isArray(history)) return false
+    this.keepWorkspace()
     // agy offloads an image in an MCP result to a file the model can't open,
     // so the call is answered with its text and the image goes in the
     // steer's prompt (withoutAnswered keeps it there).
@@ -3344,6 +3537,7 @@ class Proc {
   async #runTurn(turn, content, model, selection, seeds = []) {
     let logWatch
     try {
+      this.keepWorkspace()
       turn.arm()
       logWatch = turn.logWatch = this.#watchTurnLog(turn)
       if (model) await this.#setModel(model, selection)
@@ -3384,6 +3578,7 @@ class Proc {
           return
         }
         turn.arm()
+        this.keepWorkspace()
         this.hasSentFirstTurn = true
         // the session is about to hold this turn's messages: a restart from
         // here resumes at them (parkStep), never at the turn before
@@ -3884,6 +4079,7 @@ class Proc {
     const turn = this.turn
     if (!turn || turn.finalized) throw new BusyError("agy bridge: no response is waiting for these tool results")
     turn.touchClient()
+    this.keepWorkspace()
     let delivered = 0
     for (const { call, result, rawKey } of this.validateResults(results).values()) {
       clearTimeout(call.deadline)
@@ -4117,36 +4313,108 @@ class Proc {
       // the folder never goes from under an agy that resumed in it.
       if (![...allProcs].some((proc) => proc !== this && proc.workspace === this.workspace)) {
         const { convKey, sessionId, workspace } = this
-        try {
-          withStateLock(sessionStateFile(), () => {
-            if (!readStateFile().some((entry) => entry?.key === convKey && entry.sessionId === sessionId && entry.rebase)) {
-              // taken by another host: never written back from this one's copy
-              if (parked.get(convKey)?.sessionId === sessionId) parked.delete(convKey)
-              return
-            }
-            fs.rmSync(workspace, { recursive: true, force: true })
-          })
-        } catch {}
+        await releaseWorkspace(workspace, this.workspaceOwner, () => {
+          if (readStateFile().some((entry) => entry?.key === convKey && entry.sessionId === sessionId && entry.rebase)) return true
+          // Taken by another host. Never write it back from this one's copy.
+          if (parked.get(convKey)?.sessionId === sessionId) parked.delete(convKey)
+          return false
+        })
       }
     } else if (this.workspace && ![...allProcs].some((proc) => proc !== this && proc.workspace === this.workspace)) {
-      const removal = this.#removeWorkspace()
+      const removal = releaseWorkspace(this.workspace, this.workspaceOwner)
       workspaceRemovals.set(this.workspace, removal)
       await removal
       if (workspaceRemovals.get(this.workspace) === removal) workspaceRemovals.delete(this.workspace)
     }
+    if (this.abandonedWorkspace) {
+      const { path, owner } = this.abandonedWorkspace
+      await releaseWorkspace(path, owner)
+    }
     allProcs.delete(this)
   }
+}
 
-  async #removeWorkspace() {
-    for (let attempt = 0; attempt < 4; attempt++) {
-      try {
-        await fs.promises.rm(this.workspace, { recursive: true, force: true })
-        break
-      } catch (error) {
-        if (attempt === 3 || !["EBUSY", "EPERM", "ENOTEMPTY"].includes(error?.code)) break
-        await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)))
-      }
+// A session's folder names the agy that last started in it, the bridge
+// process by its workspace owner ID. Another host resumes a parked
+// session in the same folder (agy's prompt cache follows it) while the
+// host that parked it may still be stopping its own agy there: magpie keeps
+// a host it replaced (a plugin update, a recycle) answering its calls for
+// up to ten minutes. That host removed the folder when its agy stopped,
+// from under the new host's agy, whose every tool call then failed: agy
+// starts the tool gate there (keepWorkspace). A folder is now removed only
+// by the agy that claimed it last, checked and moved aside under the state
+// file's lock, which a claim holds too.
+const WORKSPACE_OWNER_FILE = ".magpie-agy-owner"
+
+async function claimWorkspace(workspace, owner) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const claimed = withStateLock(sessionStateFile(), () => {
+      fs.mkdirSync(workspace, { recursive: true, mode: 0o700 })
+      fs.writeFileSync(path.join(workspace, WORKSPACE_OWNER_FILE), owner, { mode: 0o600 })
+      return true
+    })
+    if (claimed) return true
+    if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)))
+  }
+  // Leave the cached directory alone if its ownership could not be transferred.
+  // The ACP session can still resume in a new workspace.
+  return false
+}
+
+// What #spawn wrote, for keepWorkspace to write again.
+function workspaceSnapshot(workspace) {
+  const files = new Map()
+  for (const name of [WORKSPACE_OWNER_FILE, "AGENTS.md", path.join(".agents", "skills.json"),
+    path.join(".agents", "hooks.json"), path.join(".agents", "tool-gate.cmd")]) {
+    try { files.set(name, fs.readFileSync(path.join(workspace, name))) } catch {}
+  }
+  return files
+}
+
+// Under the state file's lock: { aside } is the folder, moved out of the
+// way to be removed, when owner claimed it last; { kept } when another agy
+// did (or an older bridge's, which names none); { busy } when Windows
+// still holds it for an agy that just ended; {} when it is gone already.
+function takeWorkspaceLocked(workspace, owner) {
+  let held
+  try {
+    held = fs.readFileSync(path.join(workspace, WORKSPACE_OWNER_FILE), "utf8")
+  } catch (error) {
+    return error?.code === "ENOENT" && !fs.existsSync(workspace) ? {} : { kept: true }
+  }
+  if (!owner || held !== owner) return { kept: true }
+  const aside = `${workspace}.gone-${randomUUID().slice(0, 8)}`
+  try {
+    fs.renameSync(workspace, aside)
+  } catch (error) {
+    return ["EBUSY", "EPERM", "EACCES", "ENOTEMPTY"].includes(error?.code) ? { busy: true } : {}
+  }
+  return { aside }
+}
+
+async function releaseWorkspace(workspace, owner, shouldRelease = () => true) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const taken = withStateLock(sessionStateFile(), () => shouldRelease() ? takeWorkspaceLocked(workspace, owner) : { kept: true })
+    if (taken && !taken.busy) {
+      if (taken.aside) await fs.promises.rm(taken.aside, { recursive: true, force: true, maxRetries: 3 }).catch(() => {})
+      return
     }
+    // the lock taken elsewhere, or the folder still held
+    await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)))
+  }
+}
+
+function releaseWorkspaceSync(workspace, owner, attempts) {
+  const wait = new Int32Array(new SharedArrayBuffer(4))
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const taken = withStateLock(sessionStateFile(), () => takeWorkspaceLocked(workspace, owner))
+    if (taken && !taken.busy) {
+      if (taken.aside) {
+        try { fs.rmSync(taken.aside, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }) } catch {}
+      }
+      return
+    }
+    Atomics.wait(wait, 0, 0, 50)
   }
 }
 
@@ -4583,6 +4851,7 @@ function writeParked(proc, midTurn, rebase = null) {
       rebase: true, count: rebase.rows.length, beyond: !!rebase.beyond,
       requestHash: digest(historyKey(rebase.messages)), requestCount: rebase.messages.length,
       stopping: true, holder: { pid: proc.child?.pid ?? null, host: HOST_ID },
+      workspaceOwner: proc.workspaceOwner,
     }
       : midTurn ? { midTurn: true, count: proc.expectedMessages.length } : {},
     at: Date.now(),
@@ -4805,6 +5074,7 @@ function takeParked(convKey, opts, miss = {}) {
     return {
       sessionId: entry.sessionId, expectedMessages: prefix, workspace, rebase: true, beyond: entry.beyond !== false,
       holder: entry.holder ?? null,
+      workspaceOwner: entry.workspaceOwner,
     }
   }
   // A step parked mid-turn is taken only by its results: the request goes
@@ -4970,7 +5240,7 @@ async function takeSpare(agyPath, workDir, media) {
   } catch {
     return null
   }
-  if (spare.dead || spare.stopping) {
+  if (spare.dead || spare.stopping || spare.bridgeEpoch !== bridgeEpoch) {
     await spare.stop().catch(() => {})
     return null
   }
@@ -5064,6 +5334,9 @@ async function acquireProc(agyPath, convKey, opts, isFreshConversation, forceNew
 // Caller holds the conversation lock; recovery must not acquire it recursively.
 async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, forceNew = false, lockedKeys = new Set([convKey]), launch = null) {
   await evictIdle()
+  // the shim and the control server, made again if either went (#1766);
+  // an agy that can't reach them any more is not taken below (bridgeEpoch)
+  await checkBridge().catch(() => {})
   let existing = pool.get(convKey)
   if (existing?.turn?.cancelRequested) {
     await Promise.race([existing.turn.settled, new Promise((resolve) => setTimeout(resolve, CANCEL_SETTLE_MS))])
@@ -5143,7 +5416,7 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
     // than the empty history, so matchesHistory turns the next one away.
     const retriedOpening = isFreshConversation && existing.failedOpening
     const compatible = !forceNew && !existing.dead && !existing.retiring &&
-      existing.workDir === opts.workDir && existing.media === opts.media &&
+      existing.bridgeEpoch === bridgeEpoch && existing.workDir === opts.workDir && existing.media === opts.media &&
       sameInstructions(existing.instructions, opts.instructions) &&
       (existing.matchesHistory(matchedHistory) || continuedFresh)
     if (compatible && (!(isFreshConversation && existing.hasSentFirstTurn) || continuedFresh || retriedOpening)) {
@@ -5165,6 +5438,7 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
       const newOpening = isFreshConversation && existing.hasSentFirstTurn && !continuedFresh &&
         Array.isArray(matchedHistory) && !matchedHistory.length
       why = forceNew ? "forced" : existing.dead ? "dead" : existing.retiring ? "retiring" :
+        existing.bridgeEpoch !== bridgeEpoch ? "bridge_moved" :
         existing.workDir !== opts.workDir ? "work_dir" :
         existing.media !== opts.media ? "media" :
         !sameInstructions(existing.instructions, opts.instructions) ? "instructions" :
@@ -6337,7 +6611,7 @@ function sameOpeningDonor(proc, launch, opts) {
   return !!proc && !proc.dead && !proc.stopping && !proc.retiring && !proc.turn &&
     (proc.closable || proc.sessionPrompts === 1) &&
     !proc.resumed && proc.hasSentFirstTurn && !!proc.sessionId && !proc.tools?.length &&
-    proc.launchKey === launch && (proc.userId || "") === (opts.userId || "") &&
+    proc.bridgeEpoch === bridgeEpoch && proc.launchKey === launch && (proc.userId || "") === (opts.userId || "") &&
     (proc.sessionScope || "") === (opts.sessionScope || "") && proc.workDir === opts.workDir &&
     process.env.AGY_BRIDGE_STATELESS_REUSE !== "0"
 }
@@ -6361,7 +6635,7 @@ function findStatelessDonor(opts, launch) {
 function statelessDonor(proc, launch, userId, sessionScope, workDir) {
   return !!proc && proc.stateless && !proc.dead && !proc.stopping && !proc.retiring && !proc.turn &&
     !proc.resumed && proc.hasSentFirstTurn && proc.sessionPrompts === 1 && !!proc.sessionId &&
-    proc.launchKey === launch && (proc.userId || "") === userId &&
+    proc.bridgeEpoch === bridgeEpoch && proc.launchKey === launch && (proc.userId || "") === userId &&
     (proc.sessionScope || "") === sessionScope && proc.workDir === workDir
 }
 
@@ -9127,18 +9401,50 @@ function workDirectory(directory) {
   return null
 }
 
+// The control server every agy's MCP server connects to. One that closed or
+// failed is made again, on the port it had when that is free: it was kept
+// for the host's life, so a server gone for any reason left every later
+// session without the client's tools until magpie restarted (#1766).
 function ensureControlServer() {
+  if (controlServerPromise && controlServer && !controlServer.listening) dropControlServer(controlServer)
   if (controlServerPromise) return controlServerPromise
-  controlServerPromise = new Promise((resolve, reject) => {
+  const want = controlPort
+  const promise = listenControl(want).catch((error) => {
+    if (want && error?.code === "EADDRINUSE") return listenControl(0)
+    throw error
+  })
+  controlServerPromise = promise
+  promise.catch(() => { if (controlServerPromise === promise) controlServerPromise = null })
+  return promise
+}
+
+function listenControl(port) {
+  return new Promise((resolve, reject) => {
     const server = net.createServer((socket) => handleControlConnection(socket))
     server.once("error", reject)
-    server.listen(0, "127.0.0.1", () => {
+    server.listen(port, "127.0.0.1", () => {
+      server.off("error", reject)
+      // An error once listening (no listener would end the host) or a
+      // close: the next agy or request makes it again.
+      server.on("error", () => {
+        dropControlServer(server)
+        try { server.close() } catch {}
+      })
+      server.on("close", () => dropControlServer(server))
+      const bound = server.address().port
+      if (controlPort && bound !== controlPort) bridgeEpoch++
+      controlPort = bound
       controlServer = server
       server.unref()
-      resolve(server.address().port)
+      resolve(bound)
     })
   })
-  return controlServerPromise
+}
+
+function dropControlServer(server) {
+  if (controlServer !== server) return
+  controlServer = undefined
+  controlServerPromise = null
 }
 
 function tokenMatches(left, right) {
@@ -10034,6 +10340,7 @@ async function beginTurn(proc, history, body, callerWorkDir, model, selection, a
   let flattened = proc.pendingFlattenedTurn
   proc.pendingFlattenedTurn = null
   const isFirstTurn = !proc.hasSentFirstTurn
+  proc.keepWorkspace()
   // the prompt names each video or audio by its file; the session is still
   // matched by body.messages
   const messages = body.messages.map((message) => stageMedia(message, proc.workspace))
@@ -10341,6 +10648,10 @@ function readUsageOf(home, email = "") {
       }
       await keepOwn(email, stored)
     }
+    // Load this account's saved catalog rows before reading usage so its
+    // windows map its own models even when usage runs before models().
+    const agy = findAgy()
+    if (agy) useAgyPath(agy)
     const result = await read()
     if (email && !result.error && toldNotHeld.delete(email.toLowerCase()) && result.signIn === "kept") {
       return { ...result, signIn: "renewed" }
@@ -10539,10 +10850,19 @@ export const AntigravityBridgePlugin = async () => {
             const saidEffort = requestHeader(fetchInput, init, "x-magpie-effort")
             const listed = await loadModelCatalog(agy)
             const model = resolveAgyModel(listed, requestedModel, body, saidEffort)
-            // a family alias stands in for a model only no account has
-            const aliasOf = resolveCatalogAlias(listed.routing ?? listed, requestedModel).id
-            if (aliasOf !== requestedModel && !requestedModel.startsWith(aliasOf + "-") &&
-              anotherAccountLists(agy, requestedModel)) {
+            // a family alias stands in for a model only no account has, and an
+            // unaliased model missing from this account's fresh catalog fails
+            // fast before spawning agy when another signed-in account lists it (#1542)
+            const routing = listed.routing ?? listed
+            const aliasOf = resolveCatalogAlias(routing, requestedModel).id
+            const aliased = aliasOf !== requestedModel && !requestedModel.startsWith(aliasOf + "-")
+            const current = ms().cachedModelCatalog
+            const liveOffer = Boolean(ms().acpOfferedModels && !ms().offeredStale)
+            const liveList = !current.isFallback && current.fetchedAt > 0 &&
+              Date.now() - current.fetchedAt < MODEL_CATALOG_TTL_MS
+            const knownCatalog = liveOffer ? listed : liveList ? routing : null
+            const missingHere = aliased || (knownCatalog !== null && !catalogHasModel(knownCatalog, requestedModel))
+            if (missingHere && anotherAccountLists(agy, requestedModel)) {
               return jsonError(400, `agy bridge: model ${requestedModel} is unavailable to this agy account; another signed-in agy account lists it`)
             }
             // agy runs the requested model when its session offers it (configModelSelection), else the resolved one
@@ -11051,8 +11371,10 @@ function reapOnExit() {
   }
   for (const proc of allProcs) {
     // A process that just ended can hold its cwd (the workspace) for a moment.
-    if (proc.workspace) {
-      try { fs.rmSync(proc.workspace, { recursive: true, force: true, maxRetries: windows ? 10 : 0, retryDelay: 50 }) } catch {}
+    if (proc.workspace) releaseWorkspaceSync(proc.workspace, proc.workspaceOwner, windows ? 10 : 2)
+    if (proc.abandonedWorkspace) {
+      const { path, owner } = proc.abandonedWorkspace
+      releaseWorkspaceSync(path, owner, windows ? 10 : 2)
     }
   }
   if (shimDir && shimDirOwned) {

@@ -4,7 +4,10 @@ import { join } from "node:path"
 
 // Retention is process-local and optional. A lost owner rebuilds Chat history
 // on a fresh Run; it never resubmits a result to an uncertain native exec.
-// Checkpoints are retained evidence, not restart handles.
+// A checkpoint is no restart handle for an exec. With the Checkpoint resume
+// option on (plugins#1402, on by default), a finished turn's last
+// checkpoint is kept for the conversation's next user turn, which goes on
+// from it only when its history is exactly what that checkpoint holds.
 export const NATIVE_LIMITS = {
   // How long a retained Run waits for a tool batch's results: as long as a
   // continuation could still go on in it, the lifetime less continueReserve.
@@ -55,6 +58,16 @@ export const NATIVE_LIMITS = {
   quiet: 240_000,
   perAccount: 8,
   perProcess: 32,
+  // A finished turn's checkpoint, kept for the conversation's next turn
+  // (plugins#1402) and for a rewind or a fork of it (plugins#1735): at
+  // most this many per conversation, per account and per process, this
+  // many bytes of them in all (a blob two of them share counted once),
+  // and for this long.
+  savedPerConversation: 8,
+  savedPerAccount: 32,
+  savedPerProcess: 64,
+  savedBytes: 128 << 20,
+  savedTTL: 30 * 60_000,
 }
 
 const HANDLE = /^call_cursor_[a-f0-9]+_\d+_\d+$/
@@ -270,6 +283,128 @@ export function setWireTrace(dir) {
 // trace whether it succeeded or failed. Every other tool of Cursor's own is
 // refused as before.
 let searchDir = () => ""
+// The checkpoint-resume switch (plugins#1402, on by default since 0.2.57;
+// the plugin's "Checkpoint resume" option), asked at each request. On, a
+// finished turn's checkpoint is kept and the conversation's next user turn
+// goes on from it (NativeSessionPool.save, buildResume). Off, nothing is
+// kept and every new user turn goes from the request's history, as in
+// 0.2.55.
+let resumeOn = () => true
+export function setCheckpointResume(on) {
+  resumeOn = typeof on === "function" ? on : () => !!on
+}
+function checkpointResume() {
+  try {
+    return resumeOn() === true
+  } catch {
+    return false
+  }
+}
+// The estimate switch (plugins#1615, off by default; the plugin's "Estimate
+// tool steps" option), asked as a step is handed over. On, a tool step
+// Cursor sent no count for says its estimated prompt instead of 0, marked
+// magpie_estimated, which magpie leaves out of what it records (the step's
+// real count comes later, as magpie_deferred): a client that compacts by
+// prompt_tokens (OpenCode) still sees how full the context is. Off, such a
+// step says 0, as before.
+let estimateOn = () => false
+export function setEstimateSteps(on) {
+  estimateOn = typeof on === "function" ? on : () => !!on
+}
+export function estimateSteps() {
+  try {
+    return estimateOn() === true
+  } catch {
+    return false
+  }
+}
+// estimatedUsage is a tool step's usage when it says the estimate e of
+// its prompt for want of Cursor's count
+export function estimatedUsage(e, extra = {}) {
+  return {
+    prompt_tokens: e, completion_tokens: 0, total_tokens: e,
+    prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
+    ...extra,
+    magpie_estimated: { prompt_tokens: e, completion_tokens: 0 },
+  }
+}
+// StepScale is how far off the estimate is, per conversation (plugins#1615):
+// Cursor's count of the last step it counted over the plugin's estimate of
+// that step's prompt. The estimate is characters / 4, and Cursor's
+// tokenizers count about 1.6 times that for code and JSON (more for CJK
+// text), so a scaled estimate follows the model's own count. Only an
+// estimate told under the switch is scaled; nothing booked is. A step whose
+// estimate is under minEstimate is not learned from: there Cursor's own
+// part of the prompt weighs more than the tokenizer. The factor is held to
+// [min, max].
+//
+// A conversation not counted yet takes the last factor of its account and
+// session, else of its account and model, else the plain estimate. An
+// OpenCode compaction starts a new conversation as the plugin sees it (its
+// first user message becomes a <conversation-checkpoint>), under the same
+// session, and the ratio is the model's tokenizer more than the
+// conversation's. Each of the three keeps at most `size` keys, the least
+// recently counted going first.
+export class StepScale {
+  constructor({ size = 256, min = 0.5, max = 4, minEstimate = 1000 } = {}) {
+    Object.assign(this, { size, min, max, minEstimate })
+    this.factors = new Map()
+    this.sessions = new Map()
+    this.models = new Map()
+  }
+  // key is the account (a hash of its token) and the conversation: a
+  // request without a conversation id has none, and learns nothing
+  static key(tok, selector) {
+    return tok && selector ? hash(String(tok)) + ":" + selector : ""
+  }
+  // scope is what a request learns under and is scaled by: its account's
+  // conversation, session and model. Without a conversation it has none of
+  // them, as before: it is never scaled and teaches nothing.
+  static scope(tok, { conversation, session, model } = {}) {
+    const conv = StepScale.key(tok, conversation)
+    if (!conv) return { conv: "", session: "", model: "" }
+    const account = hash(String(tok))
+    return {
+      conv,
+      session: session ? account + ":" + hash("session\0" + session) : "",
+      model: model ? account + ":" + hash("model\0" + model) : "",
+    }
+  }
+  // a bare string is a conversation's key alone
+  static of(scope) {
+    if (typeof scope === "string") return { conv: scope, session: "", model: "" }
+    return scope?.conv ? { conv: scope.conv, session: scope.session || "", model: scope.model || "" } : { conv: "", session: "", model: "" }
+  }
+  learn(scope, counted, estimate) {
+    const s = StepScale.of(scope)
+    if (!s.conv || !(estimate >= this.minEstimate) || !(counted > 0) || !Number.isFinite(counted)) return
+    const f = Math.min(this.max, Math.max(this.min, counted / estimate))
+    for (const [map, key] of [[this.factors, s.conv], [this.sessions, s.session], [this.models, s.model]]) {
+      if (!key) continue
+      map.delete(key)
+      map.set(key, f)
+      while (map.size > this.size) map.delete(map.keys().next().value)
+    }
+  }
+  factor(scope) {
+    const s = StepScale.of(scope)
+    if (!s.conv) return 1
+    for (const [map, key] of [[this.factors, s.conv], [this.sessions, s.session], [this.models, s.model]]) {
+      const f = key ? map.get(key) : undefined
+      if (f) return f
+    }
+    return 1
+  }
+  scaled(scope, estimate) {
+    return Math.round(estimate * this.factor(scope))
+  }
+  clear() {
+    this.factors.clear()
+    this.sessions.clear()
+    this.models.clear()
+  }
+}
+export const stepScale = new StepScale()
 export function setWebSearch(dir) {
   searchDir = typeof dir === "function" ? dir : () => dir || ""
 }
@@ -714,6 +849,21 @@ function controlsOf(chat, selector, tools) {
   for (const k of ["messages", "stream", "stream_options"]) delete controls[k]
   return hash(canonical({ selector, controls, tools }))
 }
+// A kept turn's controls are a live Run's without the conversation: a fork
+// of it (plugins#1735) is another conversation, its prompt_cache_key a new
+// session's, and goes on from the same checkpoint. The model, its
+// parameters and the tools are still the turn's.
+function keptControlsOf(chat, tools) {
+  const { prompt_cache_key, ...rest } = chat
+  return controlsOf(rest, "", tools)
+}
+// Where a request's kept turn would end: before the answer, the run of
+// assistant messages before the request's last message (nextTurn).
+function keptEnd(messages) {
+  let at = Math.max(messages.length - 1, 0)
+  while (at > 0 && messages[at - 1]?.role === "assistant") at--
+  return at
+}
 const toolAttachment = (m) => m?.role === "user" && Array.isArray(m.content) && m.content.length > 1
   && m.content[0]?.type === "text" && m.content[0].text === "Attached image(s) from tool result:"
   && m.content.slice(1).every((p) => p?.type === "image_url")
@@ -762,6 +912,85 @@ function matchResults(batch, messages) {
   }
   if (ids.size !== expected.length) invalid("all parallel native tool results must be submitted together", 400)
   return [...results].sort((a, b) => a.tool_call_id.localeCompare(b.tool_call_id))
+}
+
+// A finished turn's checkpoint, kept for the conversation's next user turn
+// (plugins#1402). The next turn's Run starts from the checkpoint's bytes with
+// the new user message appended (buildResume), so what the model sees of the
+// earlier turns is what Cursor kept of them, its own tool-call ids and
+// signed thinking included, and its prompt cache still holds. It is kept
+// only when it holds exactly this Run's turn: no call still pending, the
+// turns before it and this one, every blob it names, the user's words as
+// they were sent, and the final answer as the caller was given it. Else
+// finishedTurn says why not ({why}), for the next turn's diagnostic.
+function finishedTurn(owner) {
+  const cp = owner.checkpoint
+  const sent = owner.sent
+  if (!cp) return { why: "no-checkpoint" }
+  if (!sent || cp.bytes.length + owner.blobSize > owner.limits.blobBytes) return { why: "size" }
+  let state
+  try { state = nativeFields(cp.bytes) } catch { return { why: "malformed" } }
+  if (state.some((f) => f.num === 4)) return { why: "pending" } // pending_tool_calls
+  const turns = state.filter((f) => f.num === 8)
+  if (turns.length !== (owner.from?.entry.turns ?? 0) + 1) return { why: "turns" }
+  const blob = (id) => owner.blobs.get(id.toString("hex"))
+  // every blob the state names directly is here to be served again
+  for (const f of state) if ([1, 3, 6, 7, 11, 13].includes(f.num) && f.data.length && !blob(f.data)) return { why: "blob" }
+  try {
+    let last
+    for (const t of turns) {
+      const turn = blob(t.data)
+      if (!turn) return { why: "blob" }
+      const tf = nativeFields(turn)
+      const agent = field(tf, 1)
+      if (!agent || tf.length !== 1) return { why: "turn-shape" }
+      last = nativeFields(agent.data)
+      const user = field(last, 1)
+      if (!user || !blob(user.data)) return { why: "blob" }
+      for (const step of last.filter((a) => a.num === 2)) if (!blob(step.data)) return { why: "blob" }
+    }
+    const user = nativeFields(blob(field(last, 1).data))
+    if (str(user, 1) !== sent.text) return { why: "user" }
+    if (field(user, 2) && str(user, 2) !== sent.id) return { why: "user" }
+    if (field(last, 10) && str(last, 10) !== sent.id) return { why: "user" }
+    // the answer: the assistant text after the turn's last tool call
+    const said = []
+    for (const step of last.filter((a) => a.num === 2).reverse()) {
+      const sf = nativeFields(blob(step.data))
+      if (sf.length !== 1) return { why: "turn-shape" }
+      if (sf[0].num === 2) break
+      if (sf[0].num === 1) said.unshift(str(nativeFields(sf[0].data), 1))
+    }
+    if (!said.length || said.join("") !== owner.segment.content) return { why: "answer" }
+  } catch { return { why: "malformed" } }
+  return { turns: turns.length }
+}
+// What the next request adds to a kept turn: the answer as the caller was
+// given it, then exactly one new user message of text only. Anything else
+// (an edit, a compaction, another answer, tool calls, an image, two user
+// messages, a system message) is not the conversation the checkpoint
+// holds, and the turn is rebuilt from the request's history as before.
+function nextTurn(entry, messages, digest = historyDigest(messages.slice(0, entry.prefixLength))) {
+  if (digest !== entry.prefixDigest) return null
+  let at = entry.prefixLength
+  let content = ""
+  let reasoning = ""
+  while (messages[at]?.role === "assistant") {
+    const m = messages[at++]
+    if (Object.keys(m).some((k) => !["role", "content", "reasoning", "reasoning_content", "reasoning_text"].includes(k))) return null
+    const display = assistantDisplay(m)
+    content += display.text
+    reasoning += display.reasoning
+  }
+  if (at === entry.prefixLength || content !== entry.content || reasoning && reasoning !== entry.reasoning) return null
+  const rest = messages.slice(at)
+  if (rest.length !== 1) return null
+  const [m] = rest
+  if (m?.role !== "user" || Object.keys(m).some((k) => !["role", "content", "name"].includes(k))) return null
+  const parts = typeof m.content === "string" ? [{ type: "text", text: m.content }] : m.content
+  if (!Array.isArray(parts) || !parts.length) return null
+  for (const p of parts) if (p?.type !== "text" || typeof p.text !== "string") return null
+  return parts.some((p) => p.text.trim()) ? m : null
 }
 
 class Segment {
@@ -846,6 +1075,18 @@ class Segment {
 // conversation is not lost (asked again, the history goes on a fresh Run),
 // and they say so in words agents retry on: "timed out" (Pi, magpie's
 // passingSaid) and "retry your request" (plugins#616, yetone/magpie#4419).
+// resumeSaid is what X-Magpie-Cursor-Continuity says of the Checkpoint
+// resume option for a request: off, or on and, when its Run didn't go on
+// from a kept checkpoint, why not (checkpoint=refused: Cursor failed the
+// Run that did, before any output, and the request went from history).
+// Without a prepared request (or with one that fell back before a Run
+// was prepared), only the option.
+export function resumeSaid(prepared = {}) {
+  if (!("resuming" in prepared ? prepared.resuming : checkpointResume())) return "checkpoint-resume=off"
+  const why = prepared.refused ? "refused" : prepared.from || !("resuming" in prepared) ? "" : prepared.keptWhy || "none"
+  return "checkpoint-resume=on" + (why ? "; checkpoint=" + why : "")
+}
+
 export const LIFETIME_EXPIRED = "native Run lifetime expired: the Run timed out; retry your request"
 
 export class NativeSessionPool {
@@ -854,6 +1095,13 @@ export class NativeSessionPool {
     this.entries = new Set()
     this.handles = new Map()
     this.selectors = new Map()
+    // finished turns' checkpoints (finishedTurn), least recently used
+    // first; the blobs they hold, by account and content hash; and why
+    // the last turn of a conversation (account:selector) wasn't kept
+    this.saved = new Map()
+    this.blobPool = new Map()
+    this.pooledBytes = 0
+    this.unkept = new Map()
   }
   // selector is conversationID(chat, session): session/cache key AND first
   // user identity. Task subagents sharing a session must not own its parent.
@@ -918,9 +1166,172 @@ export class NativeSessionPool {
       // request carries as a user message after the tool message). The
       // reservation's holder, a parent awaiting results, is left as it is:
       // this Run takes no reservation, and only its own calls resume it.
-      return { account, selector, controls, selected: false, chat }
+      return { account, selector, controls, keptControls: keptControlsOf(chat, tools), selected: false, chat, resuming: checkpointResume() }
     }
-    return { account, selector, controls, selected: !!selector, chat }
+    const resuming = checkpointResume()
+    if (!resuming) this.dropAll()
+    const keptControls = keptControlsOf(chat, tools)
+    const found = resuming && selector ? this.savedFor(account, selector, keptControls, chat) : null
+    return { account, selector, controls, keptControls, selected: !!selector, chat, resuming, kept: found?.entry ? found : null, keptWhy: found?.why ?? (resuming && !selector ? "no-session" : "") }
+  }
+  // savedFor is the kept turn this request goes on from, if its history is
+  // exactly that turn's and then the user's new words (nextTurn): looked
+  // up by the history's digest up to the answer, under this account and
+  // with this model, its parameters and tools (plugins#1735). The turn may
+  // be any of the conversation's kept ones, an earlier one when the user
+  // went back and edited a later turn (a rewind). Another conversation's
+  // (a fork, with a new session) is used only when its history holds tool
+  // calls a native Run made, whose ids are 96 random bits: nobody else on
+  // the account can send that history without having been given it, as a
+  // short common opening ("hi") could be. The conversation's own kept
+  // turn is taken first, then the newest.
+  // Else {why}: expired, changed (tools, request fields, model), history
+  // (none of this history, or an edited answer), unkept- and why the
+  // conversation's last turn wasn't kept, or none kept.
+  savedFor(account, selector, controls, chat) {
+    const conv = account + ":" + selector
+    const now = Date.now()
+    const end = keptEnd(chat.messages)
+    let digest
+    const prefix = () => (digest ??= historyDigest(chat.messages.slice(0, end)))
+    let expired = false
+    for (const [k, e] of this.saved) {
+      if (now - e.at <= this.limits.savedTTL) continue
+      if (e.account === account && (e.conv === conv || e.prefixLength === end && e.prefixDigest === prefix())) expired = true
+      this.drop(k)
+    }
+    const same = []
+    for (const e of this.saved.values()) {
+      if (e.account !== account || e.prefixLength !== end || !(e.conv === conv || e.forkable)) continue
+      if (e.prefixDigest === prefix()) same.push(e)
+    }
+    const usable = same.filter((e) => e.controls === controls)
+    // newest first, the conversation's own before a fork's
+    usable.reverse().sort((a, b) => (b.conv === conv) - (a.conv === conv))
+    for (const entry of usable) {
+      try {
+        const message = nextTurn(entry, chat.messages, digest)
+        if (message) return { entry, message }
+      } catch (e) {
+        if (!(e instanceof NativeSessionError)) throw e
+      }
+    }
+    if (same.length && !usable.length) return { why: "changed" }
+    if (usable.length) return { why: "history" }
+    if (expired) return { why: "expired" }
+    if (this.unkept.has(conv)) return { why: "unkept-" + this.unkept.get(conv) }
+    for (const e of this.saved.values()) if (e.conv === conv) return { why: e.controls === controls ? "history" : "changed" }
+    return { why: "none" }
+  }
+  // save keeps a delivered final turn's checkpoint for the conversation's
+  // next turn, beside its earlier ones (plugins#1735), so that a rewind to
+  // one of them or a fork of it goes on from Cursor's state too. A blob
+  // the kept turns share (the system prompt, the earlier turns' tool
+  // results) is kept once per account, by its content's hash, and counted
+  // once against savedBytes: a blob's id may not be its hash.
+  save(owner) {
+    if (!owner.resuming || !checkpointResume()) return
+    if (!owner.selector || owner.error || owner.state !== "complete" || !owner.segment.clean) return
+    const conv = owner.account + ":" + owner.selector
+    const turn = finishedTurn(owner)
+    if (!turn.turns) {
+      // the turns kept before it stay: a rewind may still go on from them
+      this.unkept.delete(conv)
+      this.unkept.set(conv, turn.why)
+      while (this.unkept.size > this.limits.savedPerProcess) this.unkept.delete(this.unkept.keys().next().value)
+      return
+    }
+    this.unkept.delete(conv)
+    const segment = owner.segment
+    const controls = owner.keptControls
+    if (!controls) return
+    const key = [conv, controls, segment.prefixDigest, hash(segment.content + "\0" + segment.reasoning)].join(":")
+    this.drop(key)
+    const blobs = new Map()
+    for (const [id, buf] of owner.blobs) {
+      const at = owner.account + ":" + hash(buf)
+      const pooled = this.blobPool.get(at)
+      if (pooled) pooled.refs++
+      else {
+        this.blobPool.set(at, { buf, refs: 1 })
+        this.pooledBytes += buf.length
+      }
+      blobs.set(id, at)
+    }
+    this.saved.set(key, {
+      key,
+      account: owner.account,
+      selector: owner.selector,
+      conv,
+      controls,
+      // a fork may go on from it: its history holds this Run's tool
+      // calls, or the kept turn's it went on from
+      forkable: owner.segments > 0 || !!owner.from?.entry.forkable,
+      resolution: canonical(owner.resolution ?? null),
+      prefixLength: segment.prefixLength,
+      prefixDigest: segment.prefixDigest,
+      content: segment.content,
+      reasoning: segment.reasoning,
+      state: Buffer.from(owner.checkpoint.bytes),
+      blobs,
+      known: new Set(owner.knownHashes),
+      turns: turn.turns,
+      at: Date.now(),
+    })
+    const now = Date.now()
+    for (const [k, e] of this.saved) if (now - e.at > this.limits.savedTTL) this.drop(k)
+    const count = (f) => { let n = 0; for (const e of this.saved.values()) if (f(e)) n++; return n }
+    const bytes = () => { let n = this.pooledBytes; for (const e of this.saved.values()) n += e.state.length; return n }
+    for (;;) {
+      const conversationOver = count((e) => e.conv === conv) > this.limits.savedPerConversation
+      const accountOver = count((e) => e.account === owner.account) > this.limits.savedPerAccount
+      if (!conversationOver && !accountOver && this.saved.size <= this.limits.savedPerProcess && bytes() <= this.limits.savedBytes) break
+      // the least recently used, of this conversation or account when it is
+      // the one over
+      const oldest = [...this.saved.values()].find((e) => conversationOver ? e.conv === conv : !accountOver || e.account === owner.account)
+      if (!oldest) break
+      this.drop(oldest.key)
+    }
+  }
+  // drop lets a kept turn go, and every pooled blob only it held.
+  drop(key) {
+    const entry = this.saved.get(key)
+    if (!entry) return
+    this.saved.delete(key)
+    for (const at of entry.blobs.values()) {
+      const pooled = this.blobPool.get(at)
+      if (!pooled || --pooled.refs > 0) continue
+      this.blobPool.delete(at)
+      this.pooledBytes -= pooled.buf.length
+    }
+  }
+  // refused is a kept turn Cursor failed a Run of before any output
+  // (stale, or naming what Cursor lost): it is not tried again.
+  refused(lent) {
+    if (lent?.kept && this.saved.get(lent.kept.key) === lent.kept) this.drop(lent.kept.key)
+  }
+  // take lends a kept turn to a Run that goes on from it, by the model and
+  // parameters it was made with. The turn stays kept, read only, for the
+  // next rewind or fork of it (plugins#1735), and is used again first.
+  take(prepared, resolution) {
+    const found = prepared.kept
+    prepared.kept = null
+    if (!found) return null
+    const entry = this.saved.get(found.entry.key)
+    if (entry !== found.entry) {
+      prepared.keptWhy = "taken"
+      return null
+    }
+    if (entry.resolution !== canonical(resolution ?? null)) {
+      prepared.keptWhy = "model"
+      return null
+    }
+    this.saved.delete(entry.key)
+    entry.at = Date.now()
+    this.saved.set(entry.key, entry)
+    const blobs = new Map()
+    for (const [id, at] of entry.blobs) blobs.set(id, this.blobPool.get(at).buf)
+    return { entry: { ...entry, blobs, kept: entry }, message: found.message }
   }
   create(prepared, resolution, wire) {
     if (prepared.fallback || prepared.selected && this.selectors.has(prepared.account + ":" + prepared.selector)) return null
@@ -931,12 +1342,14 @@ export class NativeSessionPool {
       if (!finished) return null
       this.forget(finished)
     }
+    const from = this.take(prepared, resolution)
     let owner
     try { owner = new NativeSession(this, prepared, resolution, wire) }
     catch (e) {
       if (!(e instanceof NativeSessionError)) throw e
       return null
     }
+    owner.from = from
     // A Run of this conversation still live may be abandoned after this one
     // starts: what it then owes is bounded before this start, so this Run's
     // own dashboard events are never collected as its debt.
@@ -970,7 +1383,14 @@ export class NativeSessionPool {
     owner.usageOrder = []
     owner.lastStepUsage = null
   }
+  dropAll() {
+    this.saved.clear()
+    this.blobPool.clear()
+    this.pooledBytes = 0
+    this.unkept.clear()
+  }
   async clear() {
+    this.dropAll()
     await Promise.all([...this.entries].map((e) => e.cancel("native owner removed")))
     for (const e of this.entries) {
       clearTimeout(e.replayTimer)
@@ -1017,6 +1437,11 @@ class NativeSession {
     this.quiet = new Quiet(this.limits, (e) => this.fail(e), { path: "native", model: resolution?.id, search: this.search })
     this.quiet.nextStep(this.steps)
   }
+  // the account's conversation, session and model, for stepScale
+  // (plugins#1615): answerOf sets scale; without it, the conversation alone
+  get scaleKey() {
+    return this.scale ?? (this.account && this.selector ? this.account + ":" + this.selector : "")
+  }
   // expireIn sets the Run's absolute deadline ms from now: from its start,
   // the whole lifetime; a test brings it in after the first answer
   expireIn(ms) {
@@ -1041,7 +1466,10 @@ class NativeSession {
     if (this.error) return
     segment.clean = true
     segment.detach?.()
-    if (this.state === "complete" && segment === this.segment) this.accounting?.delivered()
+    if (this.state === "complete" && segment === this.segment) {
+      this.accounting?.delivered()
+      this.pool.save(this)
+    }
   }
   closeTransport() {
     if (this.transportClosed) return
@@ -1075,7 +1503,7 @@ class NativeSession {
     this.fail({ status: 410, message }, "cancelled")
     await this.pumpTask
   }
-  bind(transport, blobs, estimate) {
+  bind(transport, blobs, estimate, known = blobs.keys()) {
     if (this.transportClosed || this.error) {
       transport.close()
       return
@@ -1084,7 +1512,7 @@ class NativeSession {
     this.estimate = estimate
     this.stepEstimate = estimate
     this.blobs = blobs
-    this.knownHashes = new Set(blobs.keys())
+    this.knownHashes = new Set(known)
     this.blobSize = [...blobs.values()].reduce((n, b) => n + b.length, 0)
     if (this.blobSize > this.limits.blobBytes) invalid("native bootstrap blob limit reached", 503)
     if (this.error) return this.closeTransport()
@@ -1170,7 +1598,7 @@ class NativeSession {
       cancel: () => replay ? Promise.resolve() : this.cancel("the Chat response was cancelled"),
       resolution: this.resolution,
       delivered: () => replay || this.delivered(segment),
-      diagnostic: `same-run; bootstrap=imported-history; new-turn=stateless; missing-owner=stateless${replay ? "; replay=true" : ""}`,
+      diagnostic: `same-run; bootstrap=${this.from ? "checkpoint" : "imported-history"}; new-turn=${this.resuming ? "checkpoint" : "stateless"}; missing-owner=stateless; ${resumeSaid(this)}${replay ? "; replay=true" : ""}`,
     }
   }
   acceptCall(call) {
@@ -1254,17 +1682,21 @@ class NativeSession {
     if (segment.closed || this.error) return
     const counted = entry && (entry.measuredInput || entry.measuredOutput)
     if (!counted) {
-      segment.finish({ stop: "tool_calls", usage: {
-        prompt_tokens: 0, completion_tokens: 0, total_tokens: 0,
-        prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
-        magpie_native: { accounting: "pending" },
-      } })
+      const e = this.stepEstimate ?? 0
+      segment.finish({ stop: "tool_calls", usage: e > 0 && estimateSteps()
+        ? estimatedUsage(stepScale.scaled(this.scaleKey, e), { magpie_native: { accounting: "pending" } })
+        : {
+            prompt_tokens: 0, completion_tokens: 0, total_tokens: 0,
+            prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
+            magpie_native: { accounting: "pending" },
+          } })
       return
     }
     entry.billed = true
     this.billedSteps = (this.billedSteps ?? 0) + 1
     const u = entry.usage
     const prompt = u.input + u.cacheRead + u.cacheWrite
+    if (entry.measuredInput) stepScale.learn(this.scaleKey, prompt, this.stepEstimate ?? 0)
     segment.finish({ stop: "tool_calls", usage: {
       prompt_tokens: prompt, completion_tokens: u.output, total_tokens: prompt + u.output,
       prompt_tokens_details: { cached_tokens: u.cacheRead, cache_write_tokens: u.cacheWrite },
@@ -1521,6 +1953,10 @@ class NativeSession {
         for (const k of Object.keys(earlier)) if (!summed || fromTurn[k]) earlier[k] = Math.max(0, earlier[k] - billed[k])
       }
     }
+    // the last model call's prompt as Cursor counted it, against the
+    // estimate of it, for the conversation's next estimated steps
+    // (plugins#1615): one step's own count, never a share of the turn's
+    if (this.steps > 1 ? last?.measuredInput : measuredInput) stepScale.learn(this.scaleKey, u.input + u.cacheRead + u.cacheWrite, this.stepEstimate ?? 0)
     // What a later Run collected of this Run's event while this one waited on
     // results (handover) is in the turn's totals too: it comes off them, from
     // the earlier steps' share first, so the event counts once.

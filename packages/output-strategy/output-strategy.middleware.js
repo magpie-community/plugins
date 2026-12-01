@@ -1,6 +1,6 @@
-// Inject selected output styles into Chat Completions, Anthropic and Responses
-// requests. Existing markers, empty selections and unknown request shapes pass
-// through. No telemetry, filesystem access or asynchronous hook is involved.
+// Inject selected output styles into Chat Completions, Anthropic, Responses and
+// Gemini requests. Existing markers, empty selections and unknown request shapes
+// pass through. No telemetry, filesystem access or asynchronous hook is involved.
 
 import { applyOutputStyles } from "./apply.js"
 

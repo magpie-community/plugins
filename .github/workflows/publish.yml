@@ -1,7 +1,8 @@
 # Ships every package's version two ways, from GitHub Actions:
 # - dist: packs it onto the `dist` branch (scripts/dist.mjs), where magpie
-#   installs it from when npm doesn't have it. This needs nobody: merging a
-#   new plugin is all it takes to reach magpie.
+#   installs it from when npm doesn't have it, with changes.json, what each
+#   version changed (scripts/changes.mjs), for magpie's Plugins page. This
+#   needs nobody: merging a new plugin is all it takes to reach magpie.
 # - npm: publishes every version npm doesn't have yet (scripts/publish.sh).
 #   npm tries trusted publishing (OIDC) first: a package that names this
 #   workflow as its Trusted Publisher on npmjs.com, with npm publish allowed,
@@ -51,12 +52,19 @@ jobs:
         run: |
           git config --global user.name "github-actions[bot]"
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # changes.json, what each version changed (scripts/changes.mjs),
+          # reads every bump in the log, and the checkout has one commit. A
+          # failure here leaves the last changes.json and still packs.
+          rm -f "$RUNNER_TEMP/changes.json"
+          git fetch -q --unshallow --no-tags origin "$GITHUB_SHA" && node scripts/changes.mjs "$RUNNER_TEMP/changes.json" ||
+            echo "::warning::changes.json wasn't built; dist keeps the last one"
           if git fetch --depth=1 origin dist; then
             git worktree add -B dist "$RUNNER_TEMP/dist" FETCH_HEAD
           else
             git worktree add --orphan -b dist "$RUNNER_TEMP/dist"
           fi
           node scripts/dist.mjs "$RUNNER_TEMP/dist"
+          if [ -s "$RUNNER_TEMP/changes.json" ]; then cp "$RUNNER_TEMP/changes.json" "$RUNNER_TEMP/dist/"; fi
           cd "$RUNNER_TEMP/dist"
           git add -A .
           if git diff --cached --quiet; then

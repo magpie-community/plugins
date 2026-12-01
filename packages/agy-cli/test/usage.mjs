@@ -6,8 +6,9 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
-import { agyRefusal, createUsageReader, DUE_FOR_RENEWAL, fetchUsage, GATEWAY_NO_FOLDER, parseStatusLineQuota, parseUsageReport, STILL_READING, verifyLinkIn } from "../usage.mjs"
-import { modelsInGroup, storeCatalogRows } from "../model-ids.mjs"
+import { agyRefusal, createUsageReader, DUE_FOR_RENEWAL, retryIn, fetchUsage, GATEWAY_NO_FOLDER, parseStatusLineQuota, parseUsageReport, STILL_READING, verifyLinkIn } from "../usage.mjs"
+import { catalogRows, familiesInGroup, modelsInGroup, storeCatalogRows } from "../model-ids.mjs"
+import { inAccount } from "../account.mjs"
 import { forgetStoredSignIn } from "../signin.mjs"
 
 // Live data captured from `agy -p /usage --output-format json` (agy 1.5.9,
@@ -168,6 +169,44 @@ test("ids on windows follow the catalog, and names agy adds match nothing until 
   storeCatalogRows([{ id: "a-high", name: "Twin (High)", effort: "high" }, { id: "b", name: "Twin" }, { id: "c", name: "Solo" }])
   assert.deepEqual(modelsInGroup({ description: "Models within this group: Twin, Solo" }), ["c"])
   storeCatalogRows(null)
+})
+
+test("catalogRows and nameIndex stay isolated per account", () => {
+  const ultra = [
+    { id: "claude-sonnet-5-5-high", name: "Claude Sonnet 5.5 (High)", effort: "high" },
+    { id: "claude-sonnet-5-5-low", name: "Claude Sonnet 5.5 (Low)", effort: "low" },
+    { id: "gemini-4-neon-high", name: "Gemini 4 Neon (High)", effort: "high" },
+  ]
+  const pro = [
+    { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" },
+    { id: "gemini-4-hydrogen-high", name: "Gemini 4 Hydrogen (High)", effort: "high" },
+  ]
+  const claudeGroup = { description: "Models within this group: Claude Sonnet 5.5, Claude Sonnet 4.6" }
+  const homeA = "/tmp/agy-test-home-a"
+  const homeB = "/tmp/agy-test-home-b"
+  try {
+    storeCatalogRows(ultra)
+    inAccount(homeA, () => storeCatalogRows(pro))
+    inAccount(homeB, () => storeCatalogRows([{ id: "gemini-3.8-flash-high", name: "Gemini 3.8 Flash (High)", effort: "high" }]))
+
+    assert.deepEqual(catalogRows().map(r => r.id), ultra.map(r => r.id))
+    assert.deepEqual(modelsInGroup(claudeGroup), ["claude-sonnet-5-5", "claude-sonnet-5-5-high", "claude-sonnet-5-5-low"])
+    assert.deepEqual(inAccount(homeA, () => catalogRows().map(r => r.id)), pro.map(r => r.id))
+    assert.deepEqual(inAccount(homeA, () => modelsInGroup(claudeGroup)), ["claude-sonnet-4-6"])
+    assert.deepEqual(inAccount(homeA, () => familiesInGroup(claudeGroup).map(f => f.id)), ["claude-sonnet-4-6"])
+    assert.deepEqual(inAccount(homeB, () => modelsInGroup(claudeGroup)), [])
+
+    // Clearing one account does not clear the others.
+    inAccount(homeA, () => storeCatalogRows(null))
+    assert.equal(inAccount(homeA, () => catalogRows()), null)
+    assert.deepEqual(inAccount(homeA, () => modelsInGroup(claudeGroup)), [])
+    assert.deepEqual(modelsInGroup(claudeGroup), ["claude-sonnet-5-5", "claude-sonnet-5-5-high", "claude-sonnet-5-5-low"])
+    assert.deepEqual(inAccount(homeB, () => catalogRows().map(r => r.id)), ["gemini-3.8-flash-high"])
+  } finally {
+    storeCatalogRows(null)
+    inAccount(homeA, () => storeCatalogRows(null))
+    inAccount(homeB, () => storeCatalogRows(null))
+  }
 })
 
 const report = groups => ({ status: "SUCCESS", command: { name: "usage", data: { groups } } })
@@ -818,6 +857,96 @@ test("a failure held for one agy is not another agy's", async t => {
   await f.assertClean()
 })
 
+// agy updating itself writes a new binary at the same path. The update the
+// reporter of plugins#1761 saw (1.5.17 to 1.5.20, the plugin and its host
+// restarted minutes later) is this fake failing, slowly or not, and then
+// replaced by one that answers.
+async function updateInPlace(f) {
+  const next = f.executable + ".new"
+  const body = await fs.readFile(f.executable, "utf8")
+  await fs.writeFile(next, body + (process.platform === "win32" ? "rem 1.5.20\r\n" : "# 1.5.20\n"), { mode: 0o700 })
+  await fs.rename(next, f.executable)
+}
+
+test("an agy updated in place is read at once, not held for the old binary's failures (plugins#1761)", async t => {
+  for (const [mode, expected] of [["fail", /network or proxy/], ["version-hang", /didn't say its version/]]) {
+    const f = await fixture(t, { TEST_MODE: mode, TEST_ERROR: "connection refused" })
+    let clock = 0
+    const read = createUsageReader(() => f.executable, { ...f.options, timeoutMs: 3000, now: () => clock })
+    const runs = async () => (await f.logs()).length
+    // the old binary fails twice in a row, so its hold has grown
+    assert.match((await read()).error, expected)
+    clock += 60 * 60 * 1000
+    assert.match((await read()).error, expected)
+    const before = await runs()
+    f.env.TEST_MODE = ""
+    clock += 60 * 1000
+    assert.match((await read()).error, expected, `${mode}: the same binary is held`)
+    assert.equal(await runs(), before)
+    await updateInPlace(f)
+    const result = await read()
+    assert.equal(result.error, undefined, `${mode}: ${result.error}`)
+    assert.equal(result.windows.length, 1)
+    assert.ok(await runs() > before)
+    await f.assertClean()
+  }
+})
+
+test("a new binary starts its own count: one failure after an update is held ten minutes, not the old binary's hours", async t => {
+  const f = await fixture(t, { TEST_MODE: "fail", TEST_ERROR: "unrecognized" })
+  let clock = 0
+  const read = createUsageReader(() => f.executable, { ...f.options, now: () => clock })
+  const minute = 60 * 1000
+  const runs = async () => (await f.logs()).filter(l => l.args[0] !== "--version").length
+  await read()
+  for (const wait of [10, 20, 40]) {
+    clock += wait * minute
+    await read()
+  }
+  assert.match((await read()).error, /again in 1\.3 hours\.$/)
+  await updateInPlace(f)
+  assert.match((await read()).error, /again in 10 minutes\.$/, "the updated binary fails once")
+  const before = await runs()
+  clock += 10 * minute
+  await read()
+  assert.equal(await runs(), before + 1, "read again ten minutes after its first failure")
+  await f.assertClean()
+})
+
+test("a first start that keeps running out of time is never held past ten minutes", async t => {
+  const f = await fixture(t, { TEST_MODE: "version-hang" })
+  let clock = 0
+  const read = createUsageReader(() => f.executable, { ...f.options, timeoutMs: 3000, now: () => clock })
+  const minute = 60 * 1000
+  const runs = async () => (await f.logs()).length
+  assert.match((await read()).error, /didn't say its version[\s\S]*magpie asks agy again in a minute\.$/)
+  for (const wait of [1, 2, 4, 8, 10, 10]) {
+    const before = await runs()
+    clock += wait * minute - 1000
+    const held = await read()
+    assert.equal(await runs(), before, `run again before ${wait} minutes`)
+    assert.match(held.error, /magpie asks agy again in (?:a minute|\d+ minutes)\.$/)
+    clock += 1000
+    const again = await read()
+    assert.equal(await runs(), before + 1, `not run again after ${wait} minutes`)
+    assert.match(again.error, /didn't say its version/)
+  }
+  await f.assertClean()
+})
+
+test("a held failure says when agy is asked again", async t => {
+  const f = await fixture(t, { TEST_MODE: "fail", TEST_ERROR: "connection refused" })
+  let clock = 0
+  const read = createUsageReader(() => f.executable, { ...f.options, now: () => clock })
+  assert.match((await read()).error, /network or proxy[\s\S]* magpie asks agy again in 10 minutes\.$/)
+  clock += 4 * 60 * 1000 + 1
+  assert.match((await read()).error, / magpie asks agy again in 6 minutes\.$/)
+  for (const [ms, said] of [[1, "a minute"], [60_000, "a minute"], [61_000, "2 minutes"], [59 * 60_000, "59 minutes"], [60 * 60_000, "an hour"], [90 * 60_000, "1.5 hours"], [6 * 60 * 60_000, "6 hours"]]) {
+    assert.equal(retryIn(ms), said, String(ms))
+  }
+  await f.assertClean()
+})
+
 const startupAuthLogs = [
   "W1115 15:13:30.249469      10 cache.go:157] error getting token source: You are not logged into Antigravity.",
   "I1115 15:13:30.317328       1 server_oauth.go:226] OAuth: authenticated successfully",
@@ -1320,9 +1449,16 @@ test("a read longer than magpie waits says agy is still reading, and the next ca
   assert.equal(next.signIn, "kept")
   assert.equal(next.windows.length, 1)
   assert.equal(await runs(), 1, "the late answer is taken, agy isn't run again")
-  // taken once: the call after it reads again
+  // taken once: the call after it reads again. That run has the same
+  // waitMs (300ms) as the rest, which a loaded machine can spend before it
+  // ends (#1622): then the call after it takes the answer.
   f.env.TEST_MODE = ""
-  const again = await read()
+  const ran = new Promise(r => { settled = r })
+  let again = await read()
+  if (again.error === STILL_READING) {
+    await ran
+    again = await read()
+  }
   assert.equal(again.windows.length, 1)
   assert.equal(await runs(), 2)
   await f.assertClean()
@@ -1336,7 +1472,7 @@ test("a read that runs out of time says so plainly, and is asked again a minute 
   const result = await read()
   assert.deepEqual(result.windows, [])
   assert.equal(result.signIn, "kept")
-  assert.match(result.error, /agy's own usage read didn't finish in 3s[\s\S]*asked again in a minute[\s\S]*network or proxy/)
+  assert.match(result.error, /agy's own usage read didn't finish in 3s[\s\S]*network or proxy[\s\S]*magpie asks agy again in a minute\.$/)
   const runs = async () => (await f.logs()).filter(l => l.args[0] === "-p").length
   assert.equal(await runs(), 1)
   clock += 59_000

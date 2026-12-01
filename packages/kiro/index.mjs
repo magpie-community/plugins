@@ -288,11 +288,16 @@ const EXPIRED_CLI = EXPIRED + " with `kiro-cli login` or the Kiro IDE"
 
 // gone is an error saying the sign-in itself is gone — refused, or never
 // there. The built-in marked no Kiro account lapsed, not even then, nor
-// cleared one: every answer says the account is kept. The usage read says
-// expired for it, and renewed for a clean read (auth.usage).
+// cleared one: every answer says the account is kept. Here it is marked
+// signIn "expired" by magpie's renewal (auth.refresh, once: plugins#1716)
+// and by the usage read, which says renewed for a clean read (auth.usage).
 const gone = (msg) => Object.assign(new Error(msg), { gone: true })
 const EARLY_MS = 2 * 60 * 1000 // a token this close to its end is refreshed before a request
 const LEAD_MS = 10 * 60 * 1000 // and this close, magpie renews it ahead of time (auth.refresh)
+// a renewal auth.refresh asked for that failed waits base before the next,
+// doubling with each failure in a row up to cap (plugins#1716); now is the
+// clock it reads, held in tests
+const backoff = { base: 60 * 1000, cap: 60 * 60 * 1000, now: () => Date.now() }
 const fresh = (c, early = EARLY_MS) => c.method === "apikey" || !c.expires || c.expires - Date.now() > early
 
 async function post(url, contentType, body, headers = {}) {
@@ -763,10 +768,37 @@ function account(client, magpie) {
     for (let i = 0; i < 16 && after.has(c.access); i++) c = { ...after.get(c.access) }
     return c
   }
+  // failing is auth.refresh's renewals that failed, by the refresh token
+  // they were tried with (plugins#1716): one isn't tried again till its
+  // next, and one Kiro refused (gone) never, till the account holds another
+  // refresh token (signed in again). What failed reaches magpie once for
+  // each state (failing, ended), not on every pass.
+  const failing = new Map() // refresh token → { n, next, final, e, told }
   const renewed = (c, n) => {
     after.set(c.access, n)
     if (after.size > 16) after.delete(after.keys().next().value)
+    // renewed, by a request's refresh or magpie's: the count starts again
+    failing.delete(c.refresh)
     return n
+  }
+  const failed = (k, e) => {
+    const t = failing.get(k) ?? { n: 0, told: "" }
+    t.n++
+    t.e = e
+    t.final = !!e?.gone
+    t.next = backoff.now() + Math.min(backoff.base * 2 ** (t.n - 1), backoff.cap)
+    failing.set(k, t)
+    if (failing.size > 16) failing.delete(failing.keys().next().value)
+    return t
+  }
+  // told throws a state's failure the first time, and is nothing to renew
+  // after that. A refusal is marked signIn "expired", so magpie shows the
+  // account as one to sign in again and stops asking.
+  const told = (t) => {
+    const state = t.final ? "ended" : "failing"
+    if (t.told === state) return undefined
+    t.told = state
+    throw t.final ? Object.assign(new Error(t.e.message), { gone: true, signIn: "expired" }) : t.e
   }
   let lock = Promise.resolve()
   const locked = (fn) => {
@@ -902,7 +934,21 @@ function account(client, magpie) {
       let c = newest(read)
       // renewed here already (a request's refresh, or this hook's whose
       // result magpie hasn't saved yet), the store not yet saying so
-      if (c.access === read.access || !fresh(c, LEAD_MS)) c = renewed(c, await refresh(c))
+      if (c.access === read.access || !fresh(c, LEAD_MS)) {
+        const k = c.refresh
+        let t = failing.get(k)
+        // failed lately: not tried again till its time, nor ever once Kiro
+        // refused it
+        if (!t || (!t.final && backoff.now() >= t.next)) {
+          try {
+            c = renewed(c, await refresh(c))
+            t = null
+          } catch (e) {
+            t = failed(k, e)
+          }
+        }
+        if (t) return told(t)
+      }
       held = { id: "oauth:own", c }
       const out = { access: c.access, expires: c.expires }
       if (c.refresh !== auth.refresh) out.refresh = c.refresh
@@ -3441,8 +3487,10 @@ export async function KiroAuthPlugin({ client, magpie } = {}) {
       // this. kiro-cli's and the IDE's sign-ins have no end magpie knows
       // (expires 0) and are never asked for.
       refreshLead: LEAD_MS,
-      // A failure is thrown as it is, a refusal too: the built-in marked
-      // no Kiro account lapsed (see gone).
+      // A failure is thrown once and then backs off, from a minute doubling
+      // to an hour; a refusal (gone) is thrown once marked signIn
+      // "expired", as auth.usage marks it, and isn't tried again until the
+      // account is signed in again (plugins#1716).
       async refresh(auth) {
         if (auth?.type !== "oauth" || auth.source || !auth.access || !auth.refresh) return undefined
         return creds.renew(auth)
@@ -3573,4 +3621,4 @@ export async function KiroAuthPlugin({ client, magpie } = {}) {
 }
 
 // for tests
-export const _internal = { generate, responsesBody, crMessages, crRefusal, features, FEATURES, featureKey, waitOf, timing, TRIES, refresh, usageOf, buildKiro, kiroBody, IMAGE_LIMIT, events, reply, failure, toolID, toolName, toolNames, thinking, nativeFields, listModels, rateOf, contextFirst, configModel, runtimeModel, readCLI, readIDE, regionOf, planName, frames, sealReasoning, unsealReasoning, reasoningScope }
+export const _internal = { backoff, generate, responsesBody, crMessages, crRefusal, features, FEATURES, featureKey, waitOf, timing, TRIES, refresh, usageOf, buildKiro, kiroBody, IMAGE_LIMIT, events, reply, failure, toolID, toolName, toolNames, thinking, nativeFields, listModels, rateOf, contextFirst, configModel, runtimeModel, readCLI, readIDE, regionOf, planName, frames, sealReasoning, unsealReasoning, reasoningScope }

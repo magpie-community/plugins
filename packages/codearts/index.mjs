@@ -4245,6 +4245,32 @@ function officeAceWindow({ name, used, display, unit, resetsAt = "", expired = f
   }
 }
 
+/** The one routing window's name, the same as the CodeArts card's. */
+const OA_TOTAL_WINDOW = CREDIT_METRIC_LABELS[TOTAL_CREDIT_METRIC]
+
+/**
+ * Each bucket's window name. magpie keys windows by name (the all-accounts
+ * strip adds up one name across accounts), so a name never carries what a
+ * reading says: the amount left is in `display` already. Buckets that share a
+ * name (each day's 每日签到有礼, two months of one plan) are told apart by
+ * their Beijing expiry date, then by their place in the vendor's list. The
+ * total's name is taken, so a bucket called 总积分 is told apart the same way.
+ */
+function nameOfficeAceBuckets(details) {
+  const seen = new Map([[OA_TOTAL_WINDOW, 1]])
+  for (const d of details) seen.set(d.name, (seen.get(d.name) ?? 0) + 1)
+  const dated = details.map((d) =>
+    seen.get(d.name) > 1 && d.expiresAt !== undefined ? `${d.name} · ${beijingDay(d.expiresAt)} 到期` : d.name,
+  )
+  const taken = new Map([[OA_TOTAL_WINDOW, 1]])
+  details.forEach((d, i) => {
+    const n = (taken.get(dated[i]) ?? 0) + 1
+    taken.set(dated[i], n)
+    d.window.name = n > 1 ? `${dated[i]} #${n}` : dated[i]
+  })
+  return details
+}
+
 /**
  * `GET {SUB}/v1/subscription` → magpie windows.
  *
@@ -4274,6 +4300,7 @@ async function fetchOfficeAceUsage(cred, fetcher = fetch) {
     return Number.isFinite(at) ? at : undefined
   }
   const windows = []
+  const details = []
   const nowMs = Date.now()
   let plan = ""
   let aggregateAmount = 0
@@ -4300,8 +4327,8 @@ async function fetchOfficeAceUsage(cred, fetcher = fetch) {
         aggregateLimit += total
         if (remaining > 0 && expiresAt !== undefined) aggregateBatches.push({ left: remaining, expiresAt })
       }
-      windows.push(officeAceWindow({
-        name: `${sku.sku_name ?? "套餐"} · 剩 ${round(remaining)}`,
+      details.push({ name: sku.sku_name ?? "套餐", expiresAt, window: officeAceWindow({
+        name: "",
         used: Math.min(100, Math.max(0, Math.round((amount / total) * 100))),
         // a `.trial` sku carries no expiry: nothing to invent
         resetsAt: expiresAt === undefined ? "" : new Date(expiresAt).toISOString(),
@@ -4311,7 +4338,7 @@ async function fetchOfficeAceUsage(cred, fetcher = fetch) {
         aside: true,
         amount,
         limit: total,
-      }))
+      }) })
     }
   }
 
@@ -4330,8 +4357,8 @@ async function fetchOfficeAceUsage(cred, fetcher = fetch) {
       aggregateLimit += points
       if (remaining > 0 && expiresAt !== undefined) aggregateBatches.push({ left: remaining, expiresAt })
     }
-    windows.push(officeAceWindow({
-      name: `${bonus.activity_name ?? "活动奖励"} · 剩 ${round(remaining)}`,
+    details.push({ name: bonus.activity_name ?? "活动奖励", expiresAt, window: officeAceWindow({
+      name: "",
       used: Math.min(100, Math.round((amount / points) * 100)),
       resetsAt: expiresAt === undefined ? "" : new Date(expiresAt).toISOString(),
       display: `${round(remaining)} / ${round(points)}`,
@@ -4340,8 +4367,9 @@ async function fetchOfficeAceUsage(cred, fetcher = fetch) {
       aside: true,
       amount,
       limit: points,
-    }))
+    }) })
   }
+  for (const d of nameOfficeAceBuckets(details)) windows.push(d.window)
 
   // An account whose every bucket expired still needs one used-up routing
   // window. Without it every detail is aside and magpie would keep routing.
@@ -4358,7 +4386,7 @@ async function fetchOfficeAceUsage(cred, fetcher = fetch) {
     const amount = keepRaw ? rawAmount : Math.min(limit, round(rawAmount))
     const remaining = keepRaw ? rawRemaining : round(Math.max(0, limit - amount))
     const total = officeAceWindow({
-      name: `总积分 · 剩 ${remaining}`,
+      name: OA_TOTAL_WINDOW,
       used: Math.min(100, Math.max(0, Math.round((rawAmount / rawLimit) * 100))),
       display: `${remaining} / ${limit}`,
       unit: "积分",

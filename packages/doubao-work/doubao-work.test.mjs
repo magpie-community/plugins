@@ -4,7 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import vm from "node:vm"
 import { App, Page, copies, portIn } from "./cdp.mjs"
-import { Doubao, NEW_TASK, CLOUD, MENU, LIST, SEND, READ, STATE, MODELS, EFFORT, spentNotice, maySpend, backAt, idFor, tableFrom, listOf, lookup, effortFor, rateIn, APPS, binary, choose, dataDir, installedAt, hintsWin, hintsMac, owns, isChat, usageOf, QUOTA, quotaOf, rateOf, LANDING, CHECKIN, REPORT, DETAIL, CHECKIN_GROUP, signinOf, checkinOf } from "./doubao.mjs"
+import { Doubao, NEW_TASK, CLOUD, MENU, LIST, SEND, READ, STOP, ACTS, local, STATE, MODELS, EFFORT, spentNotice, maySpend, backAt, idFor, tableFrom, listOf, lookup, effortFor, rateIn, APPS, binary, choose, dataDir, installedAt, hintsWin, hintsMac, owns, isChat, usageOf, QUOTA, quotaOf, rateOf, LANDING, CHECKIN, REPORT, DETAIL, CHECKIN_GROUP, signinOf, checkinOf } from "./doubao.mjs"
 import { Streamer, sse, completion } from "./openai.mjs"
 import { flatten, parse, heldFrom } from "./prompt.mjs"
 import { _internal as I } from "./index.mjs"
@@ -332,12 +332,14 @@ test("ask picks a model that only the menu knows about", async () => {
 function fakePage(reads, { signedIn = true, steps = {} } = {}) {
   const calls = []
   const keys = []
-  return {
+  const page = {
     calls,
     keys,
+    stops: 0,
     closed: false,
     async eval(expr) {
       calls.push(expr)
+      if (expr === STOP) { page.stops++; return steps.stop ?? "" }
       if (expr === STATE) return { signedIn, name: "yetone", sends: 0 }
       if (expr === NEW_TASK) return steps.newTask ?? ""
       if (expr === CLOUD) return steps.cloud ?? ""
@@ -354,6 +356,7 @@ function fakePage(reads, { signedIn = true, steps = {} } = {}) {
     async key(k) { keys.push(k) },
     async call(method, params) { calls.push(method); return steps.call?.(method, params) ?? {} },
   }
+  return page
 }
 
 const fakeApp = { start: async () => 1 }
@@ -413,6 +416,123 @@ test("an aborted ask stops", async () => {
   const p = d.ask("x", { signal: ac.signal })
   setTimeout(() => ac.abort(), 20)
   await expect(p).rejects.toBeDefined()
+})
+
+// ---- text only: Doubao's agent never acts for the client ----
+
+test("an agent that starts acting is stopped at once, and none of its words are the answer", async () => {
+  const page = fakePage([
+    { sends: 1, reply: true, acts: [], mode: "云电脑", text: "好的，我来", reasoning: "", finished: false },
+    { sends: 1, reply: true, acts: ["操作文件"], mode: "云电脑", text: "好的，我来改 src/app.ts", reasoning: "", finished: false },
+    { sends: 1, reply: true, acts: ["操作文件"], mode: "云电脑", text: "已改好", reasoning: "", finished: true, reason: "succeed" },
+  ])
+  const d = new Doubao({ app: fakeApp, openPage: async () => page, poll: 1 })
+  const err = await d.ask("x").catch((e) => e)
+  expect(err).toMatchObject({ code: "doubao_acted", status: 502 })
+  expect(err.message).toContain("操作文件")
+  expect(page.stops).toBe(1)
+  // stopped on the read that saw it, not after the task ran to its end
+  expect(page.calls.filter((c) => c === READ).length).toBe(2)
+})
+
+test("a task that leaves 云电脑 for this computer is stopped too", async () => {
+  for (const mode of ["本地电脑", "Mac"]) {
+    const page = fakePage([{ sends: 1, reply: true, acts: [], mode, text: "已切回 Mac 环境", reasoning: "", finished: false }])
+    const d = new Doubao({ app: fakeApp, openPage: async () => page, poll: 1, idle: 200 })
+    await expect(d.ask("x")).rejects.toMatchObject({ code: "doubao_acted" })
+    expect(page.stops).toBe(1)
+  }
+  expect(local("云电脑")).toBe(false)
+  expect(local("")).toBe(false)
+})
+
+test("a text reply is answered and its finished task is not stopped", async () => {
+  const page = fakePage([{ sends: 1, reply: true, acts: [], mode: "云电脑", text: "Hello", reasoning: "", finished: true, reason: "succeed" }])
+  const d = new Doubao({ app: fakeApp, openPage: async () => page, poll: 1 })
+  expect((await d.ask("x")).text).toBe("Hello")
+  expect(page.stops).toBe(0)
+})
+
+test("an ask that ends before the reply did stops Doubao's task: aborted, or timed out", async () => {
+  const running = () => fakePage([{ sends: 1, reply: true, acts: [], mode: "云电脑", text: "a", reasoning: "", finished: false }])
+  const page = running()
+  const d = new Doubao({ app: fakeApp, openPage: async () => page, poll: 2 })
+  const ac = new AbortController()
+  const p = d.ask("x", { signal: ac.signal })
+  setTimeout(() => ac.abort(), 20)
+  await expect(p).rejects.toBeDefined()
+  expect(page.stops).toBe(1)
+  const idle = running()
+  await expect(new Doubao({ app: fakeApp, openPage: async () => idle, poll: 1, idle: 20 }).ask("x")).rejects.toMatchObject({ code: "doubao_timeout" })
+  expect(idle.stops).toBe(1)
+})
+
+test("the plugin answers an agent that acts with an error, whole and streamed, never a 200", async () => {
+  const acting = () => fakePage([{ sends: 1, reply: true, acts: ["运行代码"], mode: "云电脑", text: "我来运行", reasoning: "", finished: false }])
+  const d = new Doubao({ app: fakeApp, openPage: async () => acting(), poll: 1 })
+  const p = I.createPlugin({ doubao: d, newId: ids })
+  const loader = await p.auth.loader(async () => ({}))
+  const whole = await loader.fetch(req({ model: "auto", messages: [{ role: "user", content: "fix the bug" }] }))
+  expect(whole.status).toBe(502)
+  expect((await whole.json()).error.type).toBe("doubao_acted")
+  const streamed = await loader.fetch(req({ model: "auto", stream: true, messages: [{ role: "user", content: "fix the bug" }] }))
+  const body = await streamed.text()
+  expect(streamed.status === 502 || body.includes("doubao_acted")).toBe(true)
+  expect(body).not.toContain("我来运行")
+})
+
+// fakeDom is a page's document as READ and STOP read it: receive_message
+// elements carrying their message on a React fiber, and the mode button.
+function fakeDom({ messages = [], mode = "云电脑", sends = 1, buttons = [], dialog = [] }) {
+  const pressed = []
+  const el = (props) => ({ ...props, dispatchEvent(e) { if (e.type === "click") pressed.push(props.name) }, getAttribute: (k) => (k === "class" ? props.cls ?? "" : null) })
+  const received = messages.map((m) => el({ name: "reply", __reactFiber$x: { memoizedProps: {}, return: { memoizedProps: { message: m } } } }))
+  const modeButton = mode == null ? null : el({ name: "mode", innerText: mode })
+  const all = {
+    "[data-testid=send_message]": Array.from({ length: sends }, () => el({ name: "sent" })),
+    "[data-testid=receive_message]": received,
+    "[data-testid=chat_input_action_mode]": modeButton ? [modeButton] : [],
+    "[data-testid=chat_input_local_break_button]": buttons.filter((b) => b.name === "break").map(el),
+    "[data-testid=stop_generate]": buttons.filter((b) => b.name === "stop").map(el),
+    "[role=dialog] button, [role=alertdialog] button": dialog.map((t) => el({ name: t, innerText: t })),
+  }
+  const document = { querySelectorAll: (s) => all[s] ?? [], querySelector: (s) => (all[s] ?? [])[0] ?? null, body: {} }
+  class MouseEvent { constructor(type) { this.type = type } }
+  const run = (expr) => vm.runInNewContext(expr, { document, window: {}, MouseEvent, PointerEvent: MouseEvent, setTimeout, Promise, JSON, String, Object, Set, Array, location: { href: "" }, performance: { getEntriesByType: () => [] }, localStorage: { getItem: () => null } })
+  return { run, pressed }
+}
+
+const textBlock = (text, extra = {}) => ({ block_type: 10000, block_id: "t" + text, content: { text_block: { text } }, ...extra })
+
+test("READ names what the agent did, from every reply of the task, and reads the mode", async () => {
+  const quiet = fakeDom({ messages: [{ message_id: 1, content_blocks_v2: [textBlock("Hello")], ext: { is_finish: "1" } }] })
+  expect(await quiet.run(READ)).toMatchObject({ text: "Hello", acts: [], mode: "云电脑", finished: true })
+  const acting = fakeDom({
+    mode: "本地电脑",
+    messages: [
+      { message_id: 1, content_blocks_v2: [{ block_type: 10019, block_id: "f", content: {} }, { block_type: 10087, block_id: "d", content: {} }], ext: {} },
+      { message_id: 2, content_blocks_v2: [textBlock("已改好"), { block_type: 10024, block_id: "g", content: {} }, { block_type: 10019, block_id: "f2", content: {} }], ext: {} },
+    ],
+  })
+  const r = await acting.run(READ)
+  expect(r.acts).toEqual([ACTS[10019], ACTS[10087], ACTS[10024]])
+  expect(r.mode).toBe("本地电脑")
+  expect(local(r.mode)).toBe(true)
+  // web search only reads, and thinking is reasoning
+  const searching = fakeDom({ messages: [{ message_id: 1, content_blocks_v2: [{ block_type: 10004, block_id: "q", content: {} }, { block_type: 10040, block_id: "k", content: {} }, textBlock("hm", { parent_id: "k" })], ext: {} }] })
+  expect(await searching.run(READ)).toMatchObject({ acts: [], reasoning: "hm" })
+  // before any reply: still what the mode is
+  expect(await fakeDom({ messages: [], mode: "本地电脑", sends: 0 }).run(READ)).toMatchObject({ reply: false, acts: [], mode: "本地电脑" })
+})
+
+test("STOP presses the break button a running task shows, the reply's 停止 else, and confirms", async () => {
+  const running = fakeDom({ buttons: [{ name: "break", cls: "break-btn !hidden" }, { name: "break", cls: "break-btn" }], dialog: ["取消", "停止"] })
+  expect(await running.run(STOP)).toBe("")
+  expect(running.pressed).toEqual(["break", "停止"])
+  const reply = fakeDom({ buttons: [{ name: "break", cls: "break-btn !hidden" }, { name: "stop" }] })
+  expect(await reply.run(STOP)).toBe("")
+  expect(reply.pressed).toEqual(["stop"])
+  expect(await fakeDom({}).run(STOP)).toBe("no stop button")
 })
 
 // ---- cdp ----

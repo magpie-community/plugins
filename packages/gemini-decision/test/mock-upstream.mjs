@@ -105,7 +105,7 @@ export function startMockUpstream({ port = 0, validKey = 'test-key', hangModels 
         server,
         requests,
         url: `http://127.0.0.1:${server.address().port}/v1beta`,
-        close: () => new Promise((r) => server.close(r)),
+        close: () => new Promise((r) => { server.close(r); server.closeAllConnections() }),
       })
     })
   })
