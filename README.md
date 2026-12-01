@@ -36,6 +36,7 @@ vendor service and makes its requests. The packages work in OpenCode and in
 | [gemini-web](packages/gemini-web) | The Gemini web app (gemini.google.com), not Google's API: your Google account signed in through a browser window of its own, or as a visitor; one streamed call to the app's own endpoint per request | `gemini-web` |
 | [gemini-decision](packages/gemini-decision) | Google's Gemini Decision 1 API (generativelanguage.googleapis.com) as a System One decision provider, with an AI Studio key: free-tier input tokens, multimodal states (image, audio, video, PDF) and OpenRouter-schema question adaptation | `gemini-decision` |
 | [kimi-work](packages/kimi-work) | Ordinary Kimi desktop Work subscription, through the desktop app's local sign-in; separate from Kimi Code | `kimi-work` |
+| [kira](packages/kira) | Kira AI (kiraai.vn) with email and password, a browser token or an API key: native OpenAI chat, live models with prices, daily check-in on account sign-ins, and an allowance, VND wallet and token balance card, plus image, video, speech and decision models | `kira` |
 | [kiro](packages/kiro) | Kiro (Free, Pro, Pro+, Power), with Kiro's sign-in, kiro-cli's or the IDE's, or an API key | `kiro` |
 | [loomy](packages/loomy) | iFlytek's Loomy (loomyad.xunfei.cn), with SMS sign-in | `loomy` |
 | [magnific-api](packages/magnific-api) | Magnific image and video generation, with your API key: 20 native image and video models, and tools for every agent that reach all 140 generation endpoints | `magnific` |
