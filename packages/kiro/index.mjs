@@ -528,7 +528,8 @@ async function profilesOf(c, answered = new Set()) {
   for (const region of CREDIT_REGIONS) {
     try {
       const out = await managementCall(region, { token: c.access, tokenType: tokenType(c) }, "List-Available-Profiles", null, {})
-      answered.add(region)
+      // a reply with no list of profiles names none, and says nothing
+      if (Array.isArray(out?.profiles)) answered.add(region)
       for (const p of out?.profiles ?? []) if (p?.arn) found[regionOf(p.arn, region)] ??= p.arn
     } catch (e) {
       // a Builder ID sign-in the token didn't say was one

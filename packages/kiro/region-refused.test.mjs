@@ -45,8 +45,9 @@ const MAX_ASKS = 8
 // kiro is Kiro's API: refused are the regions that turn down every token,
 // listed the regions whose listing still names the account's profile (the
 // others answer with none), listFails a region's listing failing with a
-// status, refusedOnce a region whose chat turns down only the first token it
-// is sent, usageOnce one whose credits read does
+// status (or "no list": a 200 naming no list), refusedOnce a region whose
+// chat turns down only the first token it is sent, usageOnce one whose
+// credits read does
 function kiro({ refused = [], listed = ["eu-central-1"], listFails = {}, refusedOnce = "", usageOnce = "" } = {}) {
   const seen = { profiles: [], usage: [], models: [], chat: [], renewed: 0 }
   let once = !!refusedOnce
@@ -61,6 +62,7 @@ function kiro({ refused = [], listed = ["eu-central-1"], listFails = {}, refused
     const no = refused.includes(region)
     if (url.pathname === "/List-Available-Profiles") {
       seen.profiles.push(region)
+      if (listFails[region] === "no list") return Response.json({})
       if (listFails[region]) return Response.json({ message: "listing failed" }, { status: listFails[region] })
       return Response.json({ profiles: listed.includes(region) ? [{ arn: region === "us-east-1" ? US : EU }] : [] })
     }
@@ -134,8 +136,8 @@ test("a region still listed but refusing is kept with the account and passed ove
 
 // yetone's review of 54c90db7: a listing that failed was taken for one that
 // named no profile, and the region was deleted from the saved sign-in
-test("a region whose listing fails (a 5xx, or a 403 on the listing alone) stays in the saved sign-in", async () => {
-  for (const status of [503, 403]) {
+test("a region whose listing fails (a 5xx, a 403 on the listing alone, a reply with no list) stays in the saved sign-in", async () => {
+  for (const status of [503, 403, "no list"]) {
     const auth = account()
     const seen = kiro({ refused: ["us-east-1"], listFails: { "us-east-1": status } })
     const saves = []
