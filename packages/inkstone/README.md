@@ -154,6 +154,11 @@ magpie plugin add @magpie-community/opencode-inkstone-auth
 插件不把 token 写到任何其他地方；这个 profile 只用于登录/续期，删掉它只是
 退出登录态，不影响 auth.json 里的 Key。
 
+几个账号可以共存：每次浏览器登录都用自己的子 profile
+（`inkstone-browser\accounts\<账号键>`），互不覆盖对方的登录态，也不会互抢
+锁——登录或续期可以同时进行。没有记录账号键的老账号（含手动粘贴
+token 的方式）回退到上面的共享 profile，行为与升级前一致。
+
 ## OpenCode 2.x
 
 OpenCode 2.x 没有 `auth.usage` / `auth.refresh` / `auth.checkin`：额度卡片、静默续期和每日签到只在 magpie 里可用；Chat 模型在 2.x 照常可用（预检与改写随 loader 的 fetch 一样生效）。
@@ -201,6 +206,12 @@ keys, keeps the newest two and always the key created on this sign-in; manual
 keys are never deleted. A dedicated browser profile keeps the console session
 for silent renewal (`keep_sign_in`, default on); off, each login's profile is
 deleted and an expired token needs a manual sign-in.
+
+Several accounts can coexist: every browser sign-in gets its own sub-profile
+(`inkstone-browser/accounts/<account key>`), so the sessions do not overwrite
+each other and do not contend for one lock — sign-ins and renewals can run at
+the same time. Older accounts without a saved account key (and the manual
+token method) fall back to the shared profile above, as before the change.
 
 The platform caps the pictures of one request: at most **8** (base64 and URL
 references both count), **10 MB** per picture and **40 MB** together, measured
