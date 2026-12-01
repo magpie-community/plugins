@@ -6,8 +6,6 @@
 
 供应商 id 固定为 `stepcode`。
 
-源码与后续维护在 [1sh1ro/magpie-stepcode](https://github.com/1sh1ro/magpie-stepcode)，这个包与它内容相同。两条安装路径指向同一份实现：从市场装 `@magpie-community/opencode-stepcode-auth`，或 `magpie plugin add github:1sh1ro/magpie-stepcode`。两个包同时装上时 magpie 只会用一个来服务 `stepcode`，插件行上会写明是哪一个在服务、哪一个只是也登录过；账号与凭据是同一份，不会重复计费。
-
 ## 安装
 
 ```sh
@@ -16,6 +14,8 @@ magpie plugin login stepcode
 ```
 
 magpie 窗口里在 Plugins 页安装后点登录即可；OpenCode 在 `opencode.json` 里加 `"plugin": ["@magpie-community/opencode-stepcode-auth"]`，再 `opencode auth login`。
+
+这个包与作者的仓库 [1sh1ro/magpie-stepcode](https://github.com/1sh1ro/magpie-stepcode) 内容相同，两条安装路径指向同一份实现。两个包同时装上时，magpie 只用一个来服务 `stepcode`，插件行上写明是哪一个在服务、哪一个只是也登录过；账号与凭据是同一份。
 
 ## 与 magpie 内置 StepFun 供应商的区别
 

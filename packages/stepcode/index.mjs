@@ -304,11 +304,16 @@ function createPlugin({
   readFileImpl = (file) => readFileSync(file, "utf8"),
   sleepImpl,
   nowImpl = () => Date.now(),
+  client,
 } = {}) {
   const sleep = sleepImpl ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
   // 浏览器登录续期后的会话按账号留在内存里，同一进程的后续读取复用它，
-  // 不再拿原来那份 refresh token 反复换。
+  // 不再拿原来那份 refresh token 反复换；能写回宿主的再写一份，重启后
+  // 也从新会话开始。
   const refreshedLogins = new Map()
+  // 续期失败的会话按账号记住，同一份会话不再每次都去换。
+  const failedLogins = new Map()
+  const loginSignature = (login) => `${login.accessToken}\u0000${login.refreshToken}`
 
   async function requestJson(url, init) {
     const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
@@ -645,12 +650,23 @@ function createPlugin({
     return stored && typeof stored === "object" && stored.accessToken && stored.refreshToken && stored.deviceId && stored.appId ? stored : undefined
   }
 
+  // persistLogin 把续期后的会话写回账号的凭据，宿主重启后接着用它。
+  async function persistLogin(auth, login) {
+    if (typeof client?.auth?.set !== "function") return
+    const body = { type: "api", key: auth.key, metadata: { ...auth.metadata, login } }
+    await client.auth.set({ path: { id: ID }, body })
+  }
+
   // readCampaignUsage 查账号领取的活动额度。Step Plan 的 /usage 不反映活动额度，
   // 而带客户端标识的请求正是花这份额度，所以没有订阅时改从这里取数字。
   async function readCampaignUsage(auth, signal) {
     const authBase = SITES[profileOf(auth).site].authBase
     const login = loginStateOf(auth)
     if (!login) return undefined
+    // 本机登录的会话属于 StepCode 桌面端，插件不替它续期，也不动它的
+    // refresh token；下次读取会重新看到 StepCode 自己刷新过的文件。
+    const owned = auth?.metadata?.method !== "local"
+    if (owned && failedLogins.get(auth.key) === loginSignature(login)) return undefined
     const call = async (state) => {
       const body = await requestJson(`${authBase}${CAMPAIGN_PATH}`, {
         method: "POST",
@@ -663,12 +679,18 @@ function createPlugin({
     try {
       return await call(login)
     } catch (error) {
-      if (error?.httpStatus !== 401) throw error
-      // 本机登录的会话属于 StepCode 桌面端，插件不替它续期，也不动它的
-      // refresh token；下次读取会重新看到 StepCode 自己刷新过的文件。
-      if (auth?.metadata?.method === "local") return undefined
-      const refreshed = await refreshLogin(authBase, login, signal)
+      if (error?.httpStatus !== 401 || !owned) throw error
+      let refreshed
+      try {
+        refreshed = await refreshLogin(authBase, login, signal)
+      } catch (refreshError) {
+        // 会话已经不能换新的：记住这份会话，之后的读取不再白白换一次。
+        failedLogins.set(auth.key, loginSignature(login))
+        throw refreshError
+      }
       refreshedLogins.set(auth.key, refreshed)
+      failedLogins.delete(auth.key)
+      await persistLogin(auth, refreshed).catch(() => undefined)
       return await call(refreshed)
     }
   }
@@ -748,7 +770,7 @@ function createPlugin({
   }
 }
 
-export const StepCodePlugin = async () => createPlugin()
+export const StepCodePlugin = async (input = {}) => createPlugin({ client: input?.client })
 
 export const _internal = {
   createPlugin,

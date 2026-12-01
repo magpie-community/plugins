@@ -619,3 +619,324 @@ describe("用量与模型读取", () => {
     expect(Object.keys(rows)).toHaveLength(8)
   })
 })
+
+// ---- 每一条都必须在该修复被撤掉时失败 ----
+
+describe("流程编号与请求的固定要求", () => {
+  test("a flow id with & is refused", async () => {
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: filesIn(new Map()),
+      fetchImpl: async () => reply(200, { status: 0, flow_id: "flow-1&evil=1", poll_interval_sec: 1, expires_at: Math.floor(Date.now() / 1000) + 600 }),
+    })
+    await expect(plugin.auth.methods[0].authorize(undefined, {})).rejects.toThrow("流程编号")
+  })
+
+  test("a flow id with / is refused", async () => {
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: filesIn(new Map()),
+      fetchImpl: async () => reply(200, { status: 0, flow_id: "flow/../x", poll_interval_sec: 1, expires_at: Math.floor(Date.now() / 1000) + 600 }),
+    })
+    await expect(plugin.auth.methods[0].authorize(undefined, {})).rejects.toThrow("流程编号")
+  })
+
+  test("an empty flow id is refused", async () => {
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: filesIn(new Map()),
+      fetchImpl: async () => reply(200, { status: 0, flow_id: "", poll_interval_sec: 1, expires_at: Math.floor(Date.now() / 1000) + 600 }),
+    })
+    await expect(plugin.auth.methods[0].authorize(undefined, {})).rejects.toThrow("流程编号")
+  })
+
+  test("the authorize URL carries the flow id as one encoded value", async () => {
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: filesIn(new Map()),
+      fetchImpl: async () => reply(200, { status: 0, flow_id: "flow-1", poll_interval_sec: 1, expires_at: Math.floor(Date.now() / 1000) + 600 }),
+    })
+    const flow = await plugin.auth.methods[0].authorize(undefined, {})
+    expect(flow.url).toBe("https://platform.stepfun.com/cli-login-remote?flow_id=flow-1")
+    expect(new URL(flow.url).searchParams.get("flow_id")).toBe("flow-1")
+  })
+
+  test("every request refuses a redirect", async () => {
+    const inits = []
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: localFiles({}),
+      fetchImpl: async (url, init) => {
+        inits.push(init)
+        if (url.includes("ListMyCreditGrants")) return reply(200, GRANTS_BODY)
+        if (url.endsWith("/usage")) return reply(200, NO_PLAN_USAGE)
+        return reply(200, {})
+      },
+    })
+    await plugin.auth.usage(async () => ({ type: "api", key: "sk", metadata: { profile: "step_plan", method: "browser", login: LOCAL_LOGIN } }), {}, {})
+    expect(inits.length).toBeGreaterThan(0)
+    for (const init of inits) expect(init.redirect).toBe("error")
+  })
+})
+
+describe("用量解析的边界", () => {
+  test("a bucket with more remaining than total is clamped", () => {
+    const usage = parsePlanUsage({
+      ...PLAN_USAGE,
+      quota: { ...PLAN_USAGE.quota, credit_buckets: [{ type: "subscription", total: "100", remaining: "500", used_percent: 0, resets_at_ms: null, expires_at_ms: null }] },
+    })
+    expect(usage.windows[0].limit).toBe(100)
+    expect(usage.windows[0].amount).toBe(0)
+    expect(usage.windows[0].used).toBe(0)
+  })
+
+  test("a negative remaining is clamped to none used", () => {
+    const usage = parsePlanUsage({
+      ...PLAN_USAGE,
+      quota: { ...PLAN_USAGE.quota, credit_buckets: [{ type: "subscription", total: "100", remaining: "-5", used_percent: 0, resets_at_ms: null, expires_at_ms: null }] },
+    })
+    expect(usage.windows[0].amount).toBe(100)
+  })
+
+  test("the subscription's reset wins over a booster's earlier one", () => {
+    const usage = parsePlanUsage({
+      ...PLAN_USAGE,
+      quota: {
+        ...PLAN_USAGE.quota,
+        credit_buckets: [
+          { type: "booster", total: "10", remaining: "10", used_percent: 0, resets_at_ms: 1768000000000, expires_at_ms: null },
+          { type: "subscription", total: "10", remaining: "10", used_percent: 0, resets_at_ms: 1769875200000, expires_at_ms: null },
+        ],
+      },
+    })
+    expect(usage.windows[0].resetsAt).toBe(iso(1769875200000))
+  })
+
+  test("a reset earlier than the credits' expiry leaves no runs-out time", () => {
+    const usage = parsePlanUsage({
+      ...PLAN_USAGE,
+      quota: {
+        ...PLAN_USAGE.quota,
+        credit_buckets: [{ type: "subscription", total: "10", remaining: "10", used_percent: 0, resets_at_ms: 1768000000000, expires_at_ms: 1769875200000 }],
+      },
+    })
+    expect(usage.windows[0].resetsAt).toBe(iso(1768000000000))
+    expect(usage.windows[0].runsOutAt).toBeUndefined()
+  })
+
+  test("the earliest bucket's expiry is the runs-out time", () => {
+    const usage = parsePlanUsage({
+      ...PLAN_USAGE,
+      quota: {
+        ...PLAN_USAGE.quota,
+        credit_buckets: [
+          { type: "subscription", total: "100", remaining: "50", used_percent: 50, resets_at_ms: null, expires_at_ms: 1769875200000 },
+          { type: "booster", total: "20", remaining: "20", used_percent: 0, resets_at_ms: null, expires_at_ms: 1768000000000 },
+        ],
+      },
+    })
+    expect(usage.windows[0].runsOutAt).toBe(iso(1768000000000))
+    expect(usage.windows[0].runsOut).toBe(20)
+  })
+})
+
+describe("活动额度的边界", () => {
+  test("a residual over the total is clamped", () => {
+    const usage = parseCampaignGrants({ status: 1, total: { credit_total: "100", credit_used: "0", credit_residual: "500" }, grants: [] })
+    expect(usage.windows[0].limit).toBe(100)
+    expect(usage.windows[0].amount).toBe(0)
+    expect(usage.windows[0].used).toBe(0)
+  })
+
+  test("the earliest usable grant's residual is the runs-out amount", () => {
+    const usage = parseCampaignGrants({
+      status: 1,
+      total: { credit_total: "300", credit_used: "0", credit_residual: "300" },
+      grants: [
+        { credit_residual: "100", expire_at: "1796176800", usable_now: true },
+        { credit_residual: "200", expire_at: "1797000000", usable_now: true },
+      ],
+    })
+    expect(usage.windows[0].runsOutAt).toBe(new Date(1796176800 * 1000).toISOString())
+    expect(usage.windows[0].runsOut).toBe(100)
+  })
+
+  test("a grant not usable now gives no runs-out time", () => {
+    const usage = parseCampaignGrants({
+      status: 1,
+      total: { credit_total: "100", credit_used: "0", credit_residual: "100" },
+      grants: [{ credit_residual: "100", expire_at: "1796176800", usable_now: false }],
+    })
+    expect(usage.windows[0].runsOutAt).toBeUndefined()
+  })
+})
+
+describe("等待与取消", () => {
+  test("expires_at in milliseconds is capped at fifteen minutes", async () => {
+    let now = 1_800_000_000_000
+    let polls = 0
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: filesIn(new Map()),
+      nowImpl: () => now,
+      sleepImpl: async (ms) => {
+        now += ms
+      },
+      fetchImpl: async (url) => {
+        if (url.endsWith("/init")) return reply(200, { status: 0, flow_id: "flow-cap", poll_interval_sec: 60, expires_at: now + 86_400_000 })
+        polls += 1
+        // 没有上限时这里会一直问下去：让它尽早失败，而不是等到天亮。
+        if (polls > 30) throw Object.assign(new Error("polled more than 30 times"), { httpStatus: 400 })
+        return reply(200, { status: 0, state: "pending" })
+      },
+    })
+    const flow = await plugin.auth.methods[0].authorize(undefined, {})
+    await expect(flow.callback()).rejects.toThrow("过期")
+    expect(polls).toBe(15)
+    expect(now).toBeLessThanOrEqual(1_800_000_000_000 + 15 * 60 * 1000)
+  })
+
+  test("an aborted signal ends the wait at once", async () => {
+    let polls = 0
+    const controller = new AbortController()
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: filesIn(new Map()),
+      fetchImpl: async (url) => {
+        if (url.endsWith("/init")) return reply(200, { status: 0, flow_id: "flow-abort", poll_interval_sec: 60, expires_at: Math.floor(Date.now() / 1000) + 600 })
+        polls += 1
+        // 第一次轮询之后取消：此时正卡在 60 秒的等待里。
+        if (polls === 1) setTimeout(() => controller.abort(new Error("取消")), 10)
+        return reply(200, { status: 0, state: "pending" })
+      },
+    })
+    const flow = await plugin.auth.methods[0].authorize(undefined, { signal: controller.signal })
+    // 等待间隔是 60 秒：忽略 signal 的等待会在这里输给 2 秒的计时器。
+    const tooSlow = new Promise((_, reject) => setTimeout(() => reject(new Error("waited out the interval")), 2000))
+    await expect(Promise.race([flow.callback(undefined, { signal: controller.signal }), tooSlow])).rejects.toThrow("取消")
+    expect(polls).toBeLessThanOrEqual(1)
+  })
+
+  test("the host's signal reaches the request", async () => {
+    const controller = new AbortController()
+    let seen
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: localFiles({}),
+      fetchImpl: async (url, init) => {
+        seen = init.signal
+        controller.abort(new Error("stop"))
+        return reply(200, NO_PLAN_USAGE)
+      },
+    })
+    await plugin.auth.usage(async () => ({ type: "api", key: "sk", metadata: { profile: "step_plan" } }), {}, { signal: controller.signal })
+    expect(seen.aborted).toBe(true)
+  })
+
+  test("the host's signal reaches the model catalog request", async () => {
+    const controller = new AbortController()
+    let seen
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: localFiles({}),
+      fetchImpl: async (url, init) => {
+        seen = init.signal
+        controller.abort(new Error("stop"))
+        return reply(200, { data: [] })
+      },
+    })
+    await expect(plugin.provider.models({ models: {} }, { auth: { type: "api", key: "sk", metadata: { profile: "step_plan" } }, signal: controller.signal })).rejects.toThrow()
+    expect(seen.aborted).toBe(true)
+  })
+})
+
+describe("续期的保存与放弃", () => {
+  test("a refreshed session is saved to the account", async () => {
+    const saved = []
+    const client = {
+      auth: {
+        async set({ path, body }) {
+          saved.push({ id: path.id, body })
+        },
+      },
+    }
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: localFiles({}),
+      client,
+      fetchImpl: async (url, init) => {
+        if (url.includes("PassportService/RefreshToken")) return reply(200, { accessToken: { raw: "new-access" }, refreshToken: { raw: "new-refresh" } })
+        if (url.includes("ListMyCreditGrants")) {
+          return (init.headers["Oasis-Token"] ?? "").startsWith("new-access") ? reply(200, GRANTS_BODY) : reply(401, { error: "expired" })
+        }
+        return reply(200, NO_PLAN_USAGE)
+      },
+    })
+    await plugin.auth.usage(async () => ({ type: "api", key: "sk", metadata: { profile: "step_plan", method: "browser", login: LOCAL_LOGIN } }), {}, {})
+    expect(saved).toHaveLength(1)
+    expect(saved[0].id).toBe("stepcode")
+    expect(saved[0].body.key).toBe("sk")
+    expect(saved[0].body.metadata.login).toEqual({ accessToken: "new-access", refreshToken: "new-refresh", deviceId: "dev", appId: "10300" })
+    expect(saved[0].body.metadata.profile).toBe("step_plan")
+  })
+
+  test("a restarted host starts from the saved session", async () => {
+    const saved = []
+    const client = { auth: { async set({ body }) { saved.push(body) } } }
+    // StepFun 会轮换 refresh token：第一次换出新的之后，旧的那份再也换不动。
+    let rotated = false
+    const fetchImpl = async (url, init) => {
+      if (url.includes("PassportService/RefreshToken")) {
+        if (rotated) return reply(401, { error: "refresh token already used" })
+        rotated = true
+        return reply(200, { accessToken: { raw: "new-access" }, refreshToken: { raw: "new-refresh" } })
+      }
+      if (url.includes("ListMyCreditGrants")) {
+        return (init.headers["Oasis-Token"] ?? "").startsWith("new-access") ? reply(200, GRANTS_BODY) : reply(401, { error: "expired" })
+      }
+      return reply(200, NO_PLAN_USAGE)
+    }
+    const first = await createPlugin({ homedir: "home", readFileImpl: localFiles({}), client, fetchImpl })
+    await first.auth.usage(async () => ({ type: "api", key: "sk", metadata: { profile: "step_plan", method: "browser", login: LOCAL_LOGIN } }), {}, {})
+    expect(saved).toHaveLength(1)
+    const restarted = await createPlugin({ homedir: "home", readFileImpl: localFiles({}), client, fetchImpl })
+    const usage = await restarted.auth.usage(async () => saved[0], {}, {})
+    expect(saved[0].metadata.login.refreshToken).toBe("new-refresh")
+    expect(usage.plan).toBe("StepCode 活动额度")
+  })
+
+  test("a session that cannot be refreshed is not asked again", async () => {
+    let passport = 0
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: localFiles({}),
+      fetchImpl: async (url) => {
+        if (url.includes("PassportService/RefreshToken")) {
+          passport += 1
+          return reply(401, { error: "expired" })
+        }
+        if (url.includes("ListMyCreditGrants")) return reply(401, { error: "expired" })
+        return reply(200, NO_PLAN_USAGE)
+      },
+    })
+    const auth = { type: "api", key: "sk", metadata: { profile: "step_plan", method: "browser", login: LOCAL_LOGIN } }
+    await plugin.auth.usage(async () => auth, {}, {})
+    await plugin.auth.usage(async () => auth, {}, {})
+    expect(passport).toBe(1)
+  })
+})
+
+describe("本机登录的损坏会话", () => {
+  test("a broken step-login.json still signs in locally", async () => {
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: localFiles({ auth: { step: { access: "sk-local", profile: "step_plan", uid: "uid-1" } }, login: "{broken" }),
+      fetchImpl: async () => reply(200, {}),
+    })
+    const flow = await plugin.auth.methods[0].authorize(undefined, {})
+    expect(flow.url).toBe("")
+    const result = await flow.callback()
+    expect(result).toMatchObject({ type: "success", key: "sk-local", metadata: { method: "local" } })
+    expect(result.metadata.login).toBeUndefined()
+  })
+})
