@@ -8,10 +8,10 @@
 // backend, which speaks OpenAI's Responses API, signed as the CLI signs
 // them.
 import { spawn, execFile } from "node:child_process"
-import { accessSync, constants as fsc, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { accessSync, closeSync, constants as fsc, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path"
-import { randomBytes } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { STATUS_CODES } from "node:http"
 
 const PROVIDER = "grok"
@@ -411,12 +411,15 @@ function notSignedIn(home) {
 }
 
 // cliSaid is what a `grok models` that renewed nothing said: how it ended
-// and its last line. A native build run for the unified one (plugins#1771)
-// is named by its own name.
+// and what it logged of its renewal (verdict), else its last line. A
+// native build run for the unified one (plugins#1771) is named by its own
+// name. A failure kept from an earlier run (holding) carries what was said
+// then.
 function cliSaid(r) {
   if (!r) return ""
+  if (typeof r.why === "string") return r.why
   if (r.late) return ` (${r.name ?? "grok"} models was still running after ${waits.renew / 1000}s)`
-  const last = (r.stderr || r.stdout || "").replace(ANSI, "").split("\n").map((l) => l.trim()).filter(Boolean).at(-1)?.slice(0, 200)
+  const last = r.verdict?.text || (r.stderr || r.stdout || "").replace(ANSI, "").split("\n").map((l) => l.trim()).filter(Boolean).at(-1)?.slice(0, 200)
   const how = !r.err ? "ran and left the same token" : r.err.killed ? "timed out" : `exited ${r.err.code ?? "with an error"}`
   const took = r.ms >= 1000 ? ` in ${Math.round(r.ms / 1000)}s` : ""
   return ` (${r.name ?? "grok"} models ${how}${took}${last ? `: ${last}` : ""})`
@@ -431,6 +434,7 @@ function cliSaid(r) {
 function passing(c, r, said) {
   if (typeof said !== "string" || TURNED_AWAY.test(said)) return false
   if (c.expires && c.expires <= Date.now()) return false
+  if (typeof r?.ran === "boolean") return r.ran // a failure kept from an earlier run
   return !r?.err || !!r.err.killed || !!r.late
 }
 
@@ -452,12 +456,32 @@ function transient(c, r, said) {
 // native is the native build run in place of the unified one, whose
 // Grok Build renews nothing when opened (plugins#1771).
 function unrenewed(home, r, native = "") {
+  if (healing(r)) return Object.assign(new Error(selfHealing(home, r)), { unrenewed: true })
   const how = shared(home)
     ? native
       ? `run ${native} and send it a message, which renews the sign-in magpie reads (Grok Build itself runs its unified build now, which doesn't)`
       : "open Grok Build and send it a message, which renews the sign-in magpie reads"
     : "this account's sign-in is kept apart from Grok Build's own, so opening Grok Build doesn't renew it: add the account in magpie again"
   return Object.assign(new Error(`Grok Build couldn't renew the sign-in${cliSaid(r)}; ${how}`), { unrenewed: true })
+}
+
+// healing is whether Grok Build said its renewal failed in a way that
+// passes by itself (Failed(SelfHealing): xAI's token endpoint failing or
+// slow, or not reached), in the run r or the failure kept from it.
+function healing(r) {
+  return !!(r?.verdict?.healing || r?.healing)
+}
+
+// selfHealing is such a renewal that still fails: what Grok Build logged,
+// for how long, and that nothing is to be signed in again. `grok models`
+// gives the token exchange about 5 s (grok 1.0.67 against a stand-in
+// auth.x.ai that answered after 3.5 s renewed, after 6.5 s didn't), so a
+// slow way to auth.x.ai is the usual cause (plugins#1711).
+function selfHealing(home, r) {
+  const t = loadState(home)
+  const mins = t?.since ? Math.round((backoff.now() - t.since) / 60000) : 0
+  const lasted = mins >= 1 ? `, failing for ${mins} min` : ""
+  return `Grok Build couldn't renew the sign-in${cliSaid(r)}${lasted}. Grok Build counts this as a failure that passes by itself (xAI's sign-in server failing, or not answering in time from here), so it is tried again and nothing needs signing in again; if it goes on, check that this computer reaches auth.x.ai, through the proxy set in magpie where one is needed`
 }
 
 // dead is a token Grok turned away even as Grok Build had just renewed it.
@@ -471,16 +495,79 @@ function dead(home) {
 // throws where the system refuses the file (EUNKNOWN for a grok.exe that
 // isn't a program on Windows, ENOEXEC on macOS) rather than calling back,
 // which renewals took as their own failure and showed raw (plugins#1773).
+// pid is the run's process, whose lines in the CLI's own log are its
+// (verdict).
 function run(file, args, opts) {
   const at = Date.now()
   return new Promise((resolve) => {
-    const done = (err, stdout, stderr) => resolve({ err, stdout: String(stdout ?? ""), stderr: String(stderr ?? ""), ms: Date.now() - at })
+    let child
+    const done = (err, stdout, stderr) => resolve({ err, stdout: String(stdout ?? ""), stderr: String(stderr ?? ""), ms: Date.now() - at, at, pid: child?.pid })
     try {
-      execFile(file, args, { timeout: 30000, ...opts }, done)
+      child = execFile(file, args, { timeout: 30000, ...opts }, done)
     } catch (err) {
       done(err, "", "")
     }
   })
+}
+
+// verdict is what the run pid of Grok Build logged of its renewal in
+// home/logs/unified.jsonl, null when it logged nothing there. The CLI
+// tells nothing of it on stdout or stderr: a `grok models` whose renewal
+// failed exits 0 with the model list it shows signed out ("You are not
+// authenticated." … "  - grok-4.5"), and only its log says why (grok
+// 1.0.50, 1.0.67, each against a stand-in auth.x.ai, plugins#1711):
+//   auth: silent refresh {"outcome":"Failed(SelfHealing)"} (or Renewed,
+//     Failed(ManualLogin), Failed(ProviderLogin))
+//   oidc try_refresh_pure token exchange failed {"error":"OIDC token
+//     refresh failed: HTTP 503 — …","http_status":503}
+//   auth.refresh.transient_failure
+//   oidc try_refresh_pure terminal error {"error_code":"invalid_grant",…}
+//   auth.refresh.permanent_failure {"reason":"RefreshTokenRejected"}
+// An exchange begun ("try_refresh_pure enter") with neither answer is one
+// the run gave up waiting for. Only the log's end is read: the run's
+// lines are its last.
+const LOG_TAIL = 512 * 1024
+function verdict(home, pid, at = 0) {
+  if (!pid) return null
+  let text
+  try {
+    const fd = openSync(join(home, "logs", "unified.jsonl"), "r")
+    try {
+      const size = fstatSync(fd).size
+      const n = Math.min(size, LOG_TAIL)
+      const buf = Buffer.alloc(n)
+      readSync(fd, buf, 0, n, size - n)
+      text = buf.toString("utf8")
+    } finally {
+      closeSync(fd)
+    }
+  } catch {
+    return null
+  }
+  let outcome = "", exchange = "", terminal = "", permanent = "", entered = false, transient = false, seen = false
+  for (const line of text.split("\n")) {
+    if (!line.includes(`"pid":${pid}`)) continue
+    let j
+    try {
+      j = JSON.parse(line)
+    } catch {
+      continue
+    }
+    if (j?.pid !== pid || (at && Date.parse(j.ts) < at - 1000)) continue
+    const msg = String(j.msg ?? ""), ctx = j.ctx ?? {}
+    if (msg === "auth: silent refresh" && ctx.outcome) (outcome = String(ctx.outcome)), (seen = true)
+    else if (msg === "oidc try_refresh_pure enter") (entered = true), (seen = true)
+    else if (msg === "oidc try_refresh_pure token exchange failed") (exchange = String(ctx.error ?? "") || `HTTP ${ctx.http_status}`), (seen = true)
+    else if (msg === "oidc try_refresh_pure terminal error") (terminal = [ctx.error_code, ctx.error_description].filter(Boolean).join(": ")), (seen = true)
+    else if (msg === "auth.refresh.permanent_failure") (permanent = String(ctx.reason ?? "permanent failure")), (seen = true)
+    else if (msg === "auth.refresh.transient_failure") (transient = true), (seen = true)
+  }
+  if (!seen) return null
+  const final = /ManualLogin|ProviderLogin/.test(outcome) || !!terminal || !!permanent
+  const failed = final || /^Failed/.test(outcome) || transient
+  const why = terminal || permanent || exchange || (failed && entered ? "the token exchange with xAI didn't finish in time" : "")
+  const text2 = [outcome ? `silent refresh ${outcome}` : "", why].filter(Boolean).join(": ").slice(0, 300)
+  return { outcome, final, failed, healing: failed && !final, text: text2 }
 }
 
 // within is p, or { late: true } once ms have gone by without it.
@@ -537,7 +624,7 @@ function renew(exe, home, force = "") {
         if (secs) env[EARLY] = secs
         return run(exe, ["models"], { cwd: dirname(home), env })
       })
-      .then((x) => ({ ...x, name }))
+      .then((x) => ({ ...x, name, verdict: verdict(home, x.pid, x.at) }))
       .finally(() => renewing.delete(k))
     refreshing = r.catch(() => {})
     renewing.set(k, r)
@@ -558,17 +645,63 @@ function renew(exe, home, force = "") {
 // says goes to magpie's log once for each state (failing, ended), not on
 // every try: errors thrown again in a state already told are quiet, and
 // auth.refresh and the model list keep those to themselves.
-const backoff = { base: 60 * 1000, cap: 60 * 60 * 1000, now: () => Date.now() }
-const failing = new Map() // home → { key, n, next, final, r, told }
+//
+// A failure Grok Build says passes by itself (Failed(SelfHealing): xAI's
+// token endpoint failing, or not answering within the ~5 s `grok models`
+// gives it) is kept quiet for backoff.grace: one that passes in that time
+// was noise in magpie's log, ~10 lines a day on a slow way to auth.x.ai.
+// One that lasts longer is told once, as one that passes by itself, never
+// as a sign-in to make again. A request on a token past its end still
+// fails with what was met, quiet or not.
+//
+// The state is kept in home (STATE), not only in this process: a plugin
+// update or restart started it afresh, and every magpie process runs a
+// host of its own, so each told the same failure again (three lines in
+// 12 s after the 14:59:30 update, plugins#1711). It holds a hash of the
+// token, never the token. A state file that can't be read or written
+// leaves this process's own (failing).
+const backoff = { base: 60 * 1000, cap: 60 * 60 * 1000, grace: 30 * 60 * 1000, now: () => Date.now() }
+const failing = new Map() // home → { key, n, next, since, final, healing, why, told }
+const STATE = "magpie-renewal.json"
+
+const keyOf = (key) => (key ? createHash("sha256").update(key).digest("hex").slice(0, 16) : "")
+
+function loadState(home) {
+  try {
+    const t = JSON.parse(readFileSync(join(home, STATE), "utf8"))
+    if (t && typeof t === "object" && typeof t.key === "string") return t
+  } catch {}
+  return failing.get(home) ?? null
+}
+
+function saveState(home, t) {
+  failing.set(home, t)
+  const tmp = join(home, `.${STATE}.${process.pid}.${randomBytes(4).toString("hex")}`)
+  try {
+    writeFileSync(tmp, JSON.stringify(t))
+    renameSync(tmp, join(home, STATE))
+  } catch {
+    rmSync(tmp, { force: true })
+  }
+}
+
+function dropState(home) {
+  failing.delete(home)
+  try {
+    rmSync(join(home, STATE), { force: true })
+  } catch {}
+}
 
 // GONE are the words of a CLI run that ended the sign-in for good: the
 // CLI's AuthRemedy that only a new sign-in helps (ManualLogin, ProviderLogin;
 // SelfHealing passes by itself), its "the stored login needs a new
 // sign-in", and an OAuth refusal of the refresh token. A run that couldn't
-// reach xAI says none of these, and is tried again.
+// reach xAI says none of these, and is tried again. A run that logged its
+// renewal (verdict) is judged by that.
 const GONE = /needs a new sign-in|Failed\((ManualLogin|ProviderLogin)|invalid_grant|refresh token (was |has been |is )?(revoked|invalid|expired)|not signed in/i
 
 function gone(r) {
+  if (r?.verdict) return r.verdict.final
   if (!r || r.late || !r.err || r.err.killed) return false
   return GONE.test(`${r.stderr}\n${r.stdout}`.replace(ANSI, ""))
 }
@@ -578,44 +711,61 @@ function gone(r) {
 // next try isn't due. A token other than the one that failed is a new
 // state, and the failure is forgotten.
 function holding(home, key) {
-  const t = failing.get(home)
+  const t = loadState(home)
   if (!t) return null
-  if (t.key !== key) {
-    failing.delete(home)
+  if (t.key !== keyOf(key)) {
+    dropState(home)
     return null
   }
   return t.final || backoff.now() < t.next ? t : null
 }
 
+// endedFor is whether home's sign-in key is one Grok ended for good.
+function endedFor(home, key) {
+  const t = loadState(home)
+  return !!t?.final && t.key === keyOf(key)
+}
+
 // settle records how a run of the CLI in home went: a token other than was
-// renewed it, and anything else is one more failure in a row.
+// renewed it, and so did one left as it was that is still good with
+// nothing failed (a run that renews only near the token's end had none to
+// do). Anything else is one more failure in a row.
 function settle(home, was, c, r) {
-  if (c && c.key !== was) {
-    failing.delete(home)
-    return
-  }
-  const key = c?.key ?? ""
-  const had = failing.get(home)
+  if (c && c.key !== was) return dropState(home)
+  if (c && c.expires > Date.now() && r && !r.err && !r.late && !r.verdict?.failed) return dropState(home)
+  const key = keyOf(c?.key ?? "")
+  const had = loadState(home)
   const t = had?.key === key ? had : { key, n: 0, told: "" }
-  t.n++
-  t.r = r
+  t.since ??= backoff.now()
+  t.n = (t.n ?? 0) + 1
+  t.why = cliSaid(r)
+  t.ran = !r?.err || !!r.err.killed || !!r.late
   t.final = !c || gone(r)
+  t.healing = !t.final && healing(r)
   t.next = backoff.now() + Math.min(backoff.base * 2 ** (t.n - 1), backoff.cap)
-  failing.set(home, t)
+  saveState(home, t)
 }
 
 // told is e, the failure of the sign-in key in home, quiet when its state
-// was told already. One ended for good is marked for a new sign-in.
+// was told already, or while it is one that passes by itself younger than
+// backoff.grace. One ended for good is marked for a new sign-in.
 function told(home, key, e) {
-  let t = failing.get(home)
-  if (!t || t.key !== key) failing.set(home, (t = { key, n: 0, next: 0, told: "" }))
+  const k = keyOf(key)
+  let t = loadState(home)
+  if (!t || t.key !== k) t = { key: k, n: 0, next: 0, told: "", since: backoff.now() }
   if (e.final) {
     t.final = true
+    t.healing = false
     e.signIn = "expired"
+  }
+  if (!t.final && t.healing && backoff.now() - (t.since ?? 0) < backoff.grace) {
+    e.quiet = true
+    return e
   }
   const state = t.final ? "ended" : "failing"
   if (t.told === state) e.quiet = true
   else t.told = state
+  saveState(home, t)
   return e
 }
 
@@ -645,7 +795,7 @@ async function token(home, rejected = false, said) {
   if (c && exe && (refused || c.expires - Date.now() < REFRESH_MARGIN)) {
     const was = c.key
     const held = holding(home, was)
-    if (held) r = held.r
+    if (held) r = held
     else {
       // a token Grok judged (or one turned away with no words) is renewed
       // now; the CLI is left to judge one refused with other words, which
@@ -655,7 +805,7 @@ async function token(home, rejected = false, said) {
       c = await credential(home)
       settle(home, was, c, r)
     }
-    if (c && failing.get(home)?.final && failing.get(home).key === c.key) throw told(home, c.key, signInEnded(home, r))
+    if (c && endedFor(home, c.key)) throw told(home, c.key, signInEnded(home, r))
     if (c && refused && c.key === was) throw told(home, c.key, passing(c, r, said) ? transient(c, r, said) : unrenewed(home, r, native))
   }
   if (!c) throw told(home, "", Object.assign(new Error(notSignedIn(home)), { final: true }))
@@ -1562,11 +1712,11 @@ export const GrokAuthPlugin = async ({ client, magpie }) => {
           const held = holding(home, was)
           // failed lately: not run again till its time, nor ever once
           // Grok ended the sign-in
-          if (held) return held.final ? fail(was, c ? signInEnded(home, held.r) : Object.assign(new Error(notSignedIn(home)), { final: true })) : undefined
+          if (held) return held.final ? fail(was, c ? signInEnded(home, held) : Object.assign(new Error(notSignedIn(home)), { final: true })) : undefined
           r = await renew(exe, home)
           c = await credential(home)
           settle(home, was, c, r)
-          if (c && failing.get(home)?.final) return fail(c.key, signInEnded(home, r))
+          if (c && endedFor(home, c.key)) return fail(c.key, signInEnded(home, r))
         }
         // the CLI holds no sign-in there any more (`grok logout`, or one
         // it cleared on a refusal for good): one has to be made again
@@ -1802,4 +1952,4 @@ export const GrokAuthPlugin = async ({ client, magpie }) => {
 }
 
 // for tests
-export const _internal = { sttRequest, sttAnswer, rewrite, objectRoot, bodyText, limited, HOLD_MS, windowsOf, modelOf, waits, backoff, cli, early }
+export const _internal = { sttRequest, sttAnswer, rewrite, objectRoot, bodyText, limited, HOLD_MS, windowsOf, modelOf, waits, backoff, cli, early, verdict, STATE }
