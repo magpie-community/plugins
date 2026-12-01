@@ -30,6 +30,7 @@ import { bootModels, createCatalog, liveRowsOf, publicRowsOf } from "./lib/model
 import { cardOf } from "./lib/quota.mjs"
 import { ensureKey, pruneKeys } from "./lib/keys.mjs"
 import { precheckImages, rewriteBodyChanged, rewriteBodyObj, translateError } from "./lib/preflight.mjs"
+import { randomUUID } from "node:crypto"
 import {
   readUaaToken,
   requireBrowser,
@@ -257,7 +258,11 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
     if (inflight) return inflight
     const flight = (async () => {
       try {
-        const token = await renewSilently({ browserPath, log })
+        // 每个账号有自己的浏览器 profile（profileKey 在登录时生成并存进
+        // 记录）；缺省（老账号、手动粘贴方式）回退到共享 profile，保持
+        // 升级前的行为。
+        const profileKey = auth?.profileKey || auth?.metadata?.profileKey || ""
+        const token = await renewSilently({ browserPath, accountKey: profileKey, log })
         if (!token) return ""
         // 同一个 profile 可能同时开着另一个账号的会话：续期回来的 token 不属于
         // 本页的账号，再存回去就会串号，先核对一遍再决定。
@@ -397,11 +402,14 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
       method: "auto",
       async callback(_code, { signal } = {}) {
         let token = ""
+        // 本次登录一个独立 profile：几个账号互不覆盖彼此的登录态，也不互抢锁。
+        const profileKey = randomUUID()
         try {
           token = await signInWithBrowser({
             browserPath,
             keepSignIn: keepSignInOn(),
             timeoutMs: loginTimeoutMs,
+            accountKey: profileKey,
             waitForLogin: typeof waitForLogin === "function" ? waitForLogin : undefined,
             signal,
             log,
@@ -429,6 +437,7 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
             expires: 0,
             apiKey,
             uaaToken: token,
+            profileKey,
             accountId: username || `inkstone-${fingerprint(apiKey)}`,
             username,
             source: "browser",
