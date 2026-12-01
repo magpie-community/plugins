@@ -380,10 +380,15 @@ const message = (el) => {
 // opened has not.
 const commonQueryOwn = () => {
   const names = performance.getEntriesByType("resource").map((e) => e.name).filter((u) => u.startsWith("https://www.doubao.com/") && u.includes("?"));
-  // only a request that carries the app's own parameters is a source: the
-  // page signs a bare path too (msToken, a_bogus alone), and the plugin's own
-  // calls are such bare paths — taking one of those gave a query of nothing
-  const own = (u) => /[?&]device_id=/.test(u) && /[?&]aid=/.test(u);
+  // A request is the app's own when it carries runtime_version: that is the
+  // one value the page cannot build (see commonQuery below), so the plugin's
+  // own calls never pass for the app's — and they do carry device_id and aid,
+  // because the built query has them. Reading device_id and aid alone did let
+  // them pass, and then every later read copied the plugin's own query: the
+  // campaign answers that one with its reduced task list, which has no
+  // daily_signin, so a check-in said "inactive" for an account Doubao does
+  // offer one to.
+  const own = (u) => /[?&]device_id=/.test(u) && /[?&]aid=/.test(u) && /[?&]runtime_version=/.test(u);
   const found = names.filter((u) => u.includes("/alice/") && own(u)).pop() || names.filter(own).pop();
   if (!found) return "";
   const q = new URL(found).searchParams;
@@ -645,9 +650,10 @@ export const STOP = js(`
 `)
 
 // OWN_QUERY says the page has made a call of its own that carries the app's
-// query (commonQueryOwn). A check-in read before that is a read whose query
-// the page could only partly build, and the campaign's answer to it is not
-// this account's (see checkinOf's complete).
+// query (commonQueryOwn — one with runtime_version, which the plugin's own
+// calls never have). A check-in read before that is a read whose query the page
+// could only partly build, and the campaign's answer to it is not this
+// account's (see checkinOf's complete).
 export const OWN_QUERY = js(`return !!commonQueryOwn();`)
 
 // QUOTA asks the app's own page for the plan's allowance, the way the
@@ -1051,8 +1057,12 @@ export class DoubaoError extends Error {
 }
 
 // Doubao drives the app. One request runs at a time: there is one window.
+// queryWait is how long a check-in waits for the app's own first call after a
+// window that has only just opened: a cold launch here took 6.4s from the
+// window answering to its first request, so 8s had little room, and magpie
+// gives a check-in 25s.
 export class Doubao {
-  constructor({ app, openPage = Page.open, poll = 150, idle = 180000, total = 900000, fresh = 6 * 60 * 60 * 1000, queryWait = 8000 } = {}) {
+  constructor({ app, openPage = Page.open, poll = 150, idle = 180000, total = 900000, fresh = 6 * 60 * 60 * 1000, queryWait = 15000 } = {}) {
     if (!app) {
       const c = choose()
       app = new App({ binary: c.binary, dataDir: c.dataDir, owns })
