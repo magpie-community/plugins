@@ -174,10 +174,14 @@ request:
   the API kiro-cli uses, with kiro-cli's headers. The region is the one the
   profile ARN names.
 - It turns the request into a Kiro conversation:
-  - The system prompt goes at the head of the first message, without
-    Claude Code's billing line (`x-anthropic-billing-header: …`), whose
-    fields change every turn and would make Kiro's prompt cache miss on
-    every call (#1774).
+  - The system prompt goes as a turn of its own before the conversation,
+    answered "I will follow these instructions." as kiro2cc-proxy answers
+    it, so Kiro's prompt cache keeps it apart from the first message and a
+    new conversation or a one-off call reads it (#1774). Claude Code's
+    billing line (`x-anthropic-billing-header: …`) is left out: its fields
+    change every turn and would make the cache miss on every call. On the
+    IDE's CreateResponse API it stays at the head of the first message, as
+    the IDE sends it.
   - System messages that end the conversation (Claude Code's environment
     context) are sent as a turn before the question, answered by Kiro IDE's
     "Understood.", so the question is the message answered (#538). After

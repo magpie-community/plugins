@@ -34,8 +34,10 @@ const turn2 = {
 test("the next turn's request begins with this turn's, word for word", () => {
   const a = sent(turn1)
   const b = sent(turn2)
-  expect(b.history[0].userInputMessage.content).toBe(a.currentMessage.userInputMessage.content)
-  expect(a.currentMessage.userInputMessage.content.startsWith("You are a Claude agent, built on Anthropic's Claude Agent SDK.\n\n")).toBe(true)
+  // the instructions' own turn, then turn 1's question, as turn 1 sent them
+  expect(b.history.slice(0, 2)).toEqual(a.history)
+  expect(b.history[2].userInputMessage.content).toBe(a.currentMessage.userInputMessage.content)
+  expect(a.history[0].userInputMessage.content.startsWith("You are a Claude agent, built on Anthropic's Claude Agent SDK.\n\n")).toBe(true)
 })
 
 test("the line goes, and only the line", () => {
@@ -43,13 +45,15 @@ test("the line goes, and only the line", () => {
     const body = buildKiro({ model: "claude-sonnet-4.5", system: s, messages: [{ role: "user", content: "hi" }] }, "claude-sonnet-4.5", "", 0)
     expect(body).not.toContain("x-anthropic-billing-header")
     expect(body).not.toContain("cch=")
-    const content = JSON.parse(body).conversationState.currentMessage.userInputMessage.content
-    expect(content).toBe(JSON.stringify(s).includes("Keep it short.") ? "Keep it short.\n\nhi" : "hi")
+    const state = JSON.parse(body).conversationState
+    expect(state.currentMessage.userInputMessage.content).toBe("hi")
+    // a system of the line alone is no system at all
+    expect(state.history?.[0].userInputMessage.content).toBe(JSON.stringify(s).includes("Keep it short.") ? "Keep it short." : undefined)
   }
   // a mention of it anywhere but the head of a block is the caller's text
   const quoted = "Explain this header:\nx-anthropic-billing-header: cc_version=1;"
   const body = sent({ model: "claude-sonnet-4.5", system: quoted, messages: [{ role: "user", content: "hi" }] })
-  expect(body.currentMessage.userInputMessage.content).toBe(quoted + "\n\nhi")
+  expect(body.history[0].userInputMessage.content).toBe(quoted)
 })
 
 test("the instructions' marks still reach Kiro with the line gone", () => {
