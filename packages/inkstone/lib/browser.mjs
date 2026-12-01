@@ -20,6 +20,7 @@
 // 原生崩溃：收尾时不调用 ws.close()，profile 目录交给系统 rmdir 删。
 
 import { spawn, spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -42,20 +43,21 @@ function consoleCookieDomain() {
   }
 }
 
-// 同一时刻只允许一个浏览器实例使用插件专用 profile：登录窗口、静默续期、
-// headless 读 cookie 都在这个 profile 上，两个实例同时开会把命令互相委托，
-// 后启动的那个"立刻退出"。续期遇到登录进行中就跳过（下一次额度刷新再来）。
-let profileBusy = 0
-const exclusive = async (fn, cancelled = () => false) => {
-  while (profileBusy > 0) {
+// 同一时刻只允许一个浏览器实例使用一个 profile：登录窗口、静默续期、
+// headless 读 cookie 都在它上面，两个实例同时开同一个 profile 会把命令互相
+// 委托，后启动的那个"立刻退出"。续期遇到登录进行中就跳过（下一次额度刷新
+// 再来）。锁按 profile 分开：不同账号的登录/续期互不阻塞。
+const profileBusy = new Set()
+const exclusive = async (profile, fn, cancelled = () => false) => {
+  while (profileBusy.has(profile)) {
     if (cancelled()) throw new Error("another sign-in is still using the browser profile")
     await sleep(200)
   }
-  profileBusy += 1
+  profileBusy.add(profile)
   try {
     return await fn()
   } finally {
-    profileBusy -= 1
+    profileBusy.delete(profile)
   }
 }
 
@@ -118,6 +120,19 @@ export function profileDir(env = process.env, platform = process.platform) {
   if (env.MAGPIE_INKSTONE_PROFILE) return env.MAGPIE_INKSTONE_PROFILE
   if (platform === "win32") return join(env.LOCALAPPDATA || env.APPDATA || tmpdir(), "magpie", "inkstone-browser")
   return join(env.XDG_CONFIG_HOME || join(env.HOME || tmpdir(), ".config"), "magpie", "inkstone-browser")
+}
+
+/**
+ * 一个账号一个可续期 profile：`<profileDir>/accounts/<账号键>`。账号键是
+ * 能直接作目录名的字符（登录时给的是 UUID）；缺省（老账号没记录、调用方
+ * 未传）回退到共享的 profileDir()，保持升级前的行为。
+ */
+export function accountProfileDir(accountKey) {
+  const base = profileDir()
+  const raw = String(accountKey ?? "").trim()
+  if (!raw) return base
+  const safe = /^[A-Za-z0-9._-]+$/.test(raw) ? raw : createHash("sha1").update(raw).digest("hex")
+  return join(base, "accounts", safe)
 }
 
 /** 一次性 profile：登录完就删，不把登录态留在磁盘上。 */
@@ -606,12 +621,12 @@ export async function waitForConsoleWindow(
  *
  * 登录态留在专用 profile 里（keepSignIn），续期和下次登录都直接用它。
  */
-export async function signInWithBrowser({ browserPath, keepSignIn = true, timeoutMs = 8 * 60_000, waitForLogin, loginWait, signal, log = () => {} } = {}) {
+export async function signInWithBrowser({ browserPath, keepSignIn = true, timeoutMs = 8 * 60_000, waitForLogin, loginWait, accountKey, signal, log = () => {} } = {}) {
   // before the one-off profile is made, so a missing browser leaves no folder
   const exe = requireBrowser(browserPath)
-  const dir = keepSignIn ? profileDir() : oneOffProfileDir()
+  const dir = keepSignIn ? accountProfileDir(accountKey) : oneOffProfileDir()
   const cancelled = () => Boolean(signal?.aborted)
-  return await exclusive(async () => {
+  return await exclusive(dir, async () => {
     log("opening the sign-in window")
     killProfileProcesses(dir, log)
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -691,12 +706,12 @@ export async function signInWithBrowser({ browserPath, keepSignIn = true, timeou
  * 静默续期：专用 profile 里 headless 打开控制台页，SSO 会话还在就会重新
  * 下 `uaa-token`。读不到就返回空串（交给调用方提示重新登录），不抛错。
  */
-export async function renewSilently({ browserPath, timeoutMs = 20_000, log = () => {} } = {}) {
-  const dir = profileDir()
+export async function renewSilently({ browserPath, accountKey, timeoutMs = 20_000, log = () => {} } = {}) {
+  const dir = accountProfileDir(accountKey)
   if (!existsSync(dir)) return ""
   // 登录正在进行时不要抢 profile：下一次额度刷新再续。
-  if (profileBusy > 0) return ""
-  return await exclusive(async () => {
+  if (profileBusy.has(dir)) return ""
+  return await exclusive(dir, async () => {
     killProfileProcesses(dir, log)
     let session
     try {
