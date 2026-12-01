@@ -876,170 +876,6 @@
     }
   },
   {
-    "name": "respectCacheControl freezes messages at and before cache_control and body.system",
-    "request": {
-      "model": "m",
-      "system": "sys\n\n\n\nx",
-      "messages": [
-        { "role": "user", "content": "u0\n\n\n\ny" },
-        { "role": "assistant", "content": [{ "type": "text", "text": "a1", "cache_control": { "type": "ephemeral" } }] },
-        { "role": "user", "content": "u2\n\n\n\nz" },
-        { "role": "assistant", "content": "a2" },
-        { "role": "user", "content": "now" }
-      ]
-    },
-    "expect_request": {
-      "model": "m",
-      "system": "sys\n\n\n\nx",
-      "messages": [
-        { "role": "user", "content": "u0\n\n\n\ny" },
-        { "role": "assistant", "content": [{ "type": "text", "text": "a1", "cache_control": { "type": "ephemeral" } }] },
-        { "role": "user", "content": "u2\n\nz" },
-        { "role": "assistant", "content": "a2" },
-        { "role": "user", "content": "now" }
-      ]
-    }
-  },
-  {
-    "name": "respectCacheControl false trims across cache_control breakpoints",
-    "options": {
-      "respectCacheControl": false
-    },
-    "request": {
-      "model": "m",
-      "system": "sys\n\n\n\nx",
-      "messages": [
-        { "role": "user", "content": "u0\n\n\n\ny" },
-        { "role": "assistant", "content": [{ "type": "text", "text": "a1", "cache_control": { "type": "ephemeral" } }] },
-        { "role": "user", "content": "u2\n\n\n\nz" },
-        { "role": "assistant", "content": "a2" },
-        { "role": "user", "content": "now" }
-      ]
-    },
-    "expect_request": {
-      "model": "m",
-      "system": "sys\n\nx",
-      "messages": [
-        { "role": "user", "content": "u0\n\ny" },
-        { "role": "assistant", "content": [{ "type": "text", "text": "a1", "cache_control": { "type": "ephemeral" } }] },
-        { "role": "user", "content": "u2\n\nz" },
-        { "role": "assistant", "content": "a2" },
-        { "role": "user", "content": "now" }
-      ]
-    }
-  },
-  {
-    "name": "cache_control in the current turn does not block trimming earlier uncached history",
-    "request": {
-      "model": "m",
-      "messages": [
-        { "role": "user", "content": "old\n\n\n\nx" },
-        { "role": "assistant", "content": "ok" },
-        { "role": "user", "content": [{ "type": "text", "text": "now", "cache_control": { "type": "ephemeral" } }] }
-      ]
-    },
-    "expect_request": {
-      "model": "m",
-      "messages": [
-        { "role": "user", "content": "old\n\nx" },
-        { "role": "assistant", "content": "ok" },
-        { "role": "user", "content": [{ "type": "text", "text": "now", "cache_control": { "type": "ephemeral" } }] }
-      ]
-    }
-  },
-  {
-    "name": "keepRecentTurns protects the most recent completed turn as well as the current turn",
-    "options": {
-      "keepRecentTurns": 1
-    },
-    "request": {
-      "model": "m",
-      "messages": [
-        { "role": "user", "content": "old\n\n\n\nx" },
-        { "role": "assistant", "content": "r1" },
-        { "role": "user", "content": "recent\n\n\n\ny" },
-        { "role": "assistant", "content": "r2" },
-        { "role": "user", "content": "now" }
-      ]
-    },
-    "expect_request": {
-      "model": "m",
-      "messages": [
-        { "role": "user", "content": "old\n\nx" },
-        { "role": "assistant", "content": "r1" },
-        { "role": "user", "content": "recent\n\n\n\ny" },
-        { "role": "assistant", "content": "r2" },
-        { "role": "user", "content": "now" }
-      ]
-    }
-  },
-  {
-    "name": "minHistoryChars skips trimming when history is below threshold",
-    "options": {
-      "minHistoryChars": 100
-    },
-    "request": {
-      "model": "m",
-      "messages": [
-        { "role": "user", "content": "a\n\n\n\nb" },
-        { "role": "assistant", "content": "ok" }
-      ]
-    }
-  },
-  {
-    "name": "minHistoryChars trims when history meets threshold",
-    "options": {
-      "minHistoryChars": 10
-    },
-    "request": {
-      "model": "m",
-      "messages": [
-        { "role": "user", "content": "12345678\n\n\n\nb" },
-        { "role": "assistant", "content": "ok" }
-      ]
-    },
-    "expect_request": {
-      "model": "m",
-      "messages": [
-        { "role": "user", "content": "12345678\n\nb" },
-        { "role": "assistant", "content": "ok" }
-      ]
-    }
-  },
-  {
-    "name": "minSavingsChars discards small rewrites below threshold",
-    "options": {
-      "minSavingsChars": 10
-    },
-    "request": {
-      "model": "m",
-      "messages": [
-        { "role": "user", "content": "a\n\n\n\nb" },
-        { "role": "assistant", "content": "ok" }
-      ]
-    }
-  },
-  {
-    "name": "minSavingsChars applies rewrites meeting threshold",
-    "options": {
-      "minSavingsChars": 2
-    },
-    "request": {
-      "model": "m",
-      "messages": [
-        { "role": "user", "content": "a\n\n\n\nb" },
-        { "role": "assistant", "content": "ok" }
-      ]
-    },
-    "expect_request": {
-      "model": "m",
-      "messages": [
-        { "role": "user", "content": "a\n\nb" },
-        { "role": "assistant", "content": "ok" }
-      ]
-    }
-  },
-  {
     "name": "length-inversion guard leaves a tool result slightly over maxToolLength whole",
     "options": {
       "maxToolLength": 256
@@ -1148,7 +984,7 @@
         { "role": "assistant", "content": "reading" },
         {
           "role": "tool",
-          "content": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+          "content": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀a"
         },
         { "role": "assistant", "content": "done" }
       ]
@@ -1160,7 +996,7 @@
         { "role": "assistant", "content": "reading" },
         {
           "role": "tool",
-          "content": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\n...[truncated 144 chars]...\n😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+          "content": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\n...[truncated 146 chars]...\n😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀a"
         },
         { "role": "assistant", "content": "done" }
       ]
@@ -1222,7 +1058,23 @@
     }
   },
   {
-    "name": "developer prompts are deduplicated within their role while preserving system prompts",
+    "name": "developer prompts are left untouched by default and deduplicated when trimDeveloper is true",
+    "request": {
+      "model": "m",
+      "messages": [
+        { "role": "system", "content": "Rule X" },
+        { "role": "developer", "content": "Rule X" },
+        { "role": "user", "content": "hi" },
+        { "role": "developer", "content": "Rule X" },
+        { "role": "assistant", "content": "ok" }
+      ]
+    }
+  },
+  {
+    "name": "trimDeveloper deduplicates developer prompts within their role while preserving system prompts",
+    "options": {
+      "trimDeveloper": true
+    },
     "request": {
       "model": "m",
       "messages": [
@@ -1244,9 +1096,10 @@
     }
   },
   {
-    "name": "preserveSystemPrompt protects developer messages too",
+    "name": "preserveSystemPrompt protects developer messages too when trimDeveloper is true",
     "options": {
-      "preserveSystemPrompt": true
+      "preserveSystemPrompt": true,
+      "trimDeveloper": true
     },
     "request": {
       "model": "m",
@@ -1288,8 +1141,20 @@
     }
   },
   {
-    "name": "Anthropic top-level body.system folds whitespace and drops duplicate text blocks",
+    "name": "Anthropic top-level body.system is untouched by default",
+    "request": {
+      "model": "m",
+      "system": "s1\n\n\n\nx",
+      "messages": [
+        { "role": "user", "content": "hi" },
+        { "role": "assistant", "content": "ok" }
+      ]
+    }
+  },
+  {
+    "name": "trimAnthropicSystem folds whitespace and drops duplicate text blocks in body.system",
     "options": {
+      "trimAnthropicSystem": true,
       "foldContentBlocks": true
     },
     "request": {
@@ -1315,9 +1180,29 @@
     }
   },
   {
-    "name": "Responses API trims history and function_call_output while keeping current turn and instructions whole",
+    "name": "Responses API passes unchanged by default",
     "options": {
       "maxToolLength": 256
+    },
+    "ctx": {
+      "protocol": "responses"
+    },
+    "request": {
+      "model": "m",
+      "input": [
+        { "type": "message", "role": "user", "content": "hi\n\n\n\nthere" },
+        { "type": "function_call", "call_id": "c1", "name": "read", "arguments": "{}" },
+        { "type": "function_call_output", "call_id": "c1", "output": "oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo" },
+        { "type": "function_call", "call_id": "c2", "name": "read", "arguments": "{}" }
+      ]
+    }
+  },
+  {
+    "name": "trimResponses trims history and function_call_output while keeping current turn and instructions whole",
+    "options": {
+      "maxToolLength": 256,
+      "trimResponses": true,
+      "trimDeveloper": true
     },
     "ctx": {
       "protocol": "responses"
@@ -1349,9 +1234,26 @@
     }
   },
   {
-    "name": "Gemini API trims history text and functionResponse while keeping thought parts, systemInstruction and current turn whole",
+    "name": "Gemini API passes unchanged by default",
     "options": {
       "maxToolLength": 256
+    },
+    "ctx": {
+      "protocol": "gemini"
+    },
+    "request": {
+      "model": "m",
+      "contents": [
+        { "role": "user", "parts": [{ "text": "u\n\n\n\n1" }] },
+        { "role": "model", "parts": [{ "text": "done" }] }
+      ]
+    }
+  },
+  {
+    "name": "trimGemini trims history text and functionResponse while keeping thought parts, systemInstruction and current turn whole",
+    "options": {
+      "maxToolLength": 256,
+      "trimGemini": true
     },
     "ctx": {
       "protocol": "gemini"
@@ -1376,6 +1278,62 @@
         { "role": "user", "parts": [{ "functionResponse": { "name": "f", "response": { "output": "gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg\n...[truncated]" } } }] },
         { "role": "model", "parts": [{ "text": "done" }] },
         { "role": "user", "parts": [{ "functionResponse": { "name": "f2", "response": { "output": "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh" } } }] }
+      ]
+    }
+  },
+  {
+    "name": "trimGemini keeps short response fields like stderr and exit_code whole in head mode",
+    "options": {
+      "maxToolLength": 300,
+      "trimGemini": true
+    },
+    "ctx": {
+      "protocol": "gemini"
+    },
+    "request": {
+      "model": "m",
+      "contents": [
+        { "role": "user", "parts": [{ "text": "run" }] },
+        { "role": "model", "parts": [{ "functionCall": { "name": "sh", "args": {} } }] },
+        {
+          "role": "user",
+          "parts": [
+            {
+              "functionResponse": {
+                "name": "sh",
+                "response": {
+                  "stdout": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+                  "stderr": "fatal: not a git repository",
+                  "exit_code": "128"
+                }
+              }
+            }
+          ]
+        },
+        { "role": "model", "parts": [{ "text": "done" }] }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "contents": [
+        { "role": "user", "parts": [{ "text": "run" }] },
+        { "role": "model", "parts": [{ "functionCall": { "name": "sh", "args": {} } }] },
+        {
+          "role": "user",
+          "parts": [
+            {
+              "functionResponse": {
+                "name": "sh",
+                "response": {
+                  "stdout": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\n...[truncated]",
+                  "stderr": "fatal: not a git repository",
+                  "exit_code": "128"
+                }
+              }
+            }
+          ]
+        },
+        { "role": "model", "parts": [{ "text": "done" }] }
       ]
     }
   },

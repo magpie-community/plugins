@@ -6,21 +6,21 @@
 //
 //   {"maxToolLength": 2000}          (the default)
 //   {"compressToolResults": false}   leave every tool result whole
-//   {"preserveSystemPrompt": true}   keep system/developer messages out of all steps
-//   {"respectCacheControl": true}    freeze history at and before cache_control
-//   {"keepRecentTurns": 0}           extra completed turns to leave untouched
-//   {"minHistoryChars": 0}           skip trimming when history is shorter
-//   {"minSavingsChars": 0}           discard rewrite when savings are smaller
-//   {"truncationMode": "head"}       "head" or "head-tail"
-//   {"preserveToolErrors": false}    leave error tool results whole
+//   {"preserveSystemPrompt": true}   keep system messages out of all steps
+//   {"truncationMode": "head"}       "head" (default) or "head-tail"
+//   {"preserveToolErrors": false}    leave error tool results whole when true
 //   {"foldContentBlocks": false}     also fold text blocks inside content arrays
+//   {"trimDeveloper": false}         treat role "developer" as a system role
+//   {"trimAnthropicSystem": false}   fold/dedupe Anthropic top-level body.system
+//   {"trimResponses": false}         also trim OpenAI Responses body.input
+//   {"trimGemini": false}            also trim Gemini body.contents
 //
-// Reads Chat/Anthropic (body.messages, body.system), Responses (body.input),
-// and Gemini (body.contents). Unrecognized bodies go on unchanged.
+// By default only body.messages is read (Chat / Anthropic); Responses and
+// Gemini requests pass unchanged unless opted in.
 //
-// The turn being sent now — every item after the last model turn (plus any
-// keepRecentTurns before it), and everything at or before the last
-// cache_control breakpoint when respectCacheControl is true — is left alone.
+// The turn being sent now — every item after the last assistant/model turn —
+// is left alone by all steps. It is the history the model has not read yet,
+// and a patch, a Markdown hard break or a trailing tab in it means something.
 //
 // 移植自 OmniRoute 的 lite 引擎（open-sse/services/compression/lite.ts），
 // 四步的顺序、阈值与边界回退逐条对应；扩展与刻意差异见 PROVENANCE.json。
@@ -28,24 +28,21 @@
 const DEFAULT_MAX_TOOL_LENGTH = 2000
 const MIN_MAX_TOOL_LENGTH = 256
 const MAX_MAX_TOOL_LENGTH = 1000000
-const MAX_RECENT_TURNS = 100
-const MAX_CHAR_THRESHOLD = 10000000
 const TOOL_TRUNCATION_LOOKBACK = 80
 const HEAD_RATIO = 0.65
 const TRUNCATION_SUFFIX = "\n...[truncated]"
 
 export function onRequest(body, ctx) {
   if (!body || typeof body !== "object") return
-  const o = (ctx && ctx.options) || {}
-  const opts = resolveOptions(o)
+  const opts = resolveOptions((ctx && ctx.options) || {})
 
   if (Array.isArray(body.messages)) {
     return trimMessagesRequest(body, opts)
   }
-  if (Array.isArray(body.input)) {
+  if (opts.trimResponses && Array.isArray(body.input)) {
     return trimResponsesRequest(body, opts)
   }
-  if (Array.isArray(body.contents)) {
+  if (opts.trimGemini && Array.isArray(body.contents)) {
     return trimGeminiRequest(body, opts)
   }
 }
@@ -55,13 +52,13 @@ function resolveOptions(o) {
     maxToolLength: resolveMaxToolLength(o.maxToolLength),
     compressToolResults: o.compressToolResults !== false,
     preserveSystemPrompt: o.preserveSystemPrompt === true,
-    respectCacheControl: o.respectCacheControl !== false,
-    keepRecentTurns: resolveNonNegInt(o.keepRecentTurns, MAX_RECENT_TURNS, 0),
-    minHistoryChars: resolveNonNegInt(o.minHistoryChars, MAX_CHAR_THRESHOLD, 0),
-    minSavingsChars: resolveNonNegInt(o.minSavingsChars, MAX_CHAR_THRESHOLD, 0),
     truncationMode: o.truncationMode === "head-tail" ? "head-tail" : "head",
     preserveToolErrors: o.preserveToolErrors === true,
     foldContentBlocks: o.foldContentBlocks === true,
+    trimDeveloper: o.trimDeveloper === true,
+    trimAnthropicSystem: o.trimAnthropicSystem === true,
+    trimResponses: o.trimResponses === true,
+    trimGemini: o.trimGemini === true,
   }
 }
 
@@ -72,68 +69,18 @@ function resolveMaxToolLength(value) {
   return n
 }
 
-function resolveNonNegInt(value, max, fallback) {
-  if (typeof value !== "number" || !Number.isFinite(value)) return fallback
-  const n = Math.floor(value)
-  if (n < 0 || n > max) return fallback
-  return n
-}
-
-// ---------------------------------------------------------------------------
-// Turn boundary & prompt-cache breakpoint helpers
-// ---------------------------------------------------------------------------
-
-// Walks backwards by model turn groups: when keepRecentTurns is 0, this
-// returns lastModelIndex + 1 (or 0 if none), matching original turnStart.
-function historyCutoff(items, keepRecentTurns, isModelItem) {
-  let turnsSeen = 0
-  let inModelGroup = false
+// The turn being sent starts after the last model item: findLastIndex, written
+// out. A history with no model item has no past at all — every item in it is
+// the turn being sent, and none of the steps touch it.
+function turnStart(items, isModelItem) {
   for (let i = items.length - 1; i >= 0; i--) {
-    if (isModelItem(items[i])) {
-      if (!inModelGroup) {
-        inModelGroup = true
-        if (turnsSeen === keepRecentTurns) return i + 1
-        turnsSeen++
-      }
-    } else {
-      inModelGroup = false
-    }
+    if (isModelItem(items[i])) return i + 1
   }
   return 0
 }
 
-function hasCacheControl(node) {
-  if (!node || typeof node !== "object") return false
-  if (node.cache_control && typeof node.cache_control === "object") return true
-  if (Array.isArray(node.content)) {
-    for (let i = 0; i < node.content.length; i++) {
-      if (hasCacheControl(node.content[i])) return true
-    }
-  }
-  if (Array.isArray(node.output)) {
-    for (let i = 0; i < node.output.length; i++) {
-      if (hasCacheControl(node.output[i])) return true
-    }
-  }
-  return false
-}
-
-function findCacheFloor(items, cutoff) {
-  for (let i = cutoff - 1; i >= 0; i--) {
-    if (hasCacheControl(items[i])) return i
-  }
-  return -1
-}
-
-function lastCacheControlBlockIndex(blocks) {
-  for (let i = blocks.length - 1; i >= 0; i--) {
-    if (hasCacheControl(blocks[i])) return i
-  }
-  return -1
-}
-
-function isSystemRole(role) {
-  return role === "system" || role === "developer"
+function isSystemRole(role, trimDeveloper) {
+  return role === "system" || (trimDeveloper && role === "developer")
 }
 
 // ---------------------------------------------------------------------------
@@ -163,11 +110,10 @@ function foldText(text) {
   return trimLineEnds(text.replace(/\n{3,}/g, "\n\n"))
 }
 
-function foldTextArray(blocks, blockPredicate, respectCacheControl) {
+function foldTextArray(blocks, blockPredicate) {
   let changed = false
   const out = blocks.map((block) => {
     if (!blockPredicate(block)) return block
-    if (respectCacheControl && hasCacheControl(block)) return block
     const folded = foldText(block.text)
     if (folded === block.text) return block
     changed = true
@@ -446,7 +392,7 @@ function canonical(value) {
 }
 
 // ---------------------------------------------------------------------------
-// Chat / Anthropic (body.messages + optional body.system)
+// Chat / Anthropic (body.messages + optional opt-in body.system)
 // ---------------------------------------------------------------------------
 
 function isAssistantMsg(msg) {
@@ -457,84 +403,19 @@ function isPlainTextBlock(block) {
   return Boolean(block && typeof block === "object" && block.type === "text" && typeof block.text === "string")
 }
 
-function measureMessageChars(msg) {
-  if (!msg || typeof msg !== "object") return 0
-  let total = 0
-  if (typeof msg.content === "string") {
-    total += msg.content.length
-  } else if (Array.isArray(msg.content)) {
-    for (let i = 0; i < msg.content.length; i++) {
-      const block = msg.content[i]
-      if (!block || typeof block !== "object") continue
-      if (block.type === "text" && typeof block.text === "string") {
-        total += block.text.length
-      } else if (block.type === "tool_result") {
-        if (typeof block.content === "string") {
-          total += block.content.length
-        } else if (Array.isArray(block.content)) {
-          for (let j = 0; j < block.content.length; j++) {
-            const p = block.content[j]
-            if (p && typeof p === "object" && p.type === "text" && typeof p.text === "string") {
-              total += p.text.length
-            }
-          }
-        }
-      }
-    }
-  }
-  if (Array.isArray(msg.tool_calls)) {
-    for (let i = 0; i < msg.tool_calls.length; i++) {
-      const tc = msg.tool_calls[i]
-      if (tc && tc.function && typeof tc.function.arguments === "string") {
-        total += tc.function.arguments.length
-      }
-    }
-  }
-  return total
-}
-
-function measureSystemChars(sys) {
-  if (typeof sys === "string") return sys.length
-  if (Array.isArray(sys)) {
-    let total = 0
-    for (let i = 0; i < sys.length; i++) {
-      if (isPlainTextBlock(sys[i])) total += sys[i].text.length
-    }
-    return total
-  }
-  return 0
-}
-
-function measureMessagesPayloadChars(messages, limit, sys) {
-  let total = sys !== undefined ? measureSystemChars(sys) : 0
-  const end = Math.min(limit, messages.length)
-  for (let i = 0; i < end; i++) {
-    total += measureMessageChars(messages[i])
-  }
-  return total
-}
-
 function trimAnthropicSystem(sys, opts) {
   if (typeof sys === "string") {
     const folded = foldText(sys)
     return folded === sys ? sys : folded
   }
   if (!Array.isArray(sys)) return sys
-  const sysCacheFloor = opts.respectCacheControl ? lastCacheControlBlockIndex(sys) : -1
   let changed = false
   let cur = sys
 
   if (opts.foldContentBlocks) {
-    let foldChanged = false
-    const folded = cur.map((block, index) => {
-      if (index <= sysCacheFloor || !isPlainTextBlock(block)) return block
-      const nextText = foldText(block.text)
-      if (nextText === block.text) return block
-      foldChanged = true
-      return { ...block, text: nextText }
-    })
-    if (foldChanged) {
-      cur = folded
+    const r = foldTextArray(cur, isPlainTextBlock)
+    if (r.changed) {
+      cur = r.blocks
       changed = true
     }
   }
@@ -549,11 +430,6 @@ function trimAnthropicSystem(sys, opts) {
       continue
     }
     const key = block.text.trim()
-    if (i <= sysCacheFloor) {
-      seen.add(key)
-      out.push(block)
-      continue
-    }
     if (seen.has(key)) {
       dedupeChanged = true
       continue
@@ -569,14 +445,13 @@ function trimAnthropicSystem(sys, opts) {
 }
 
 function foldMessagesWhitespace(messages, opts) {
-  const cutoff = historyCutoff(messages, opts.keepRecentTurns, isAssistantMsg)
-  if (cutoff === 0) return messages
-  const floor = opts.respectCacheControl ? findCacheFloor(messages, cutoff) : -1
+  const start = turnStart(messages, isAssistantMsg)
+  if (start === 0) return messages
   let changed = false
   const out = messages.map((msg, index) => {
-    if (index <= floor || index >= cutoff) return msg
+    if (index >= start) return msg
     if (!msg || typeof msg !== "object") return msg
-    if (opts.preserveSystemPrompt && isSystemRole(msg.role)) return msg
+    if (opts.preserveSystemPrompt && isSystemRole(msg.role, opts.trimDeveloper)) return msg
     if (typeof msg.content === "string") {
       const folded = foldText(msg.content)
       if (folded === msg.content) return msg
@@ -584,7 +459,7 @@ function foldMessagesWhitespace(messages, opts) {
       return { ...msg, content: folded }
     }
     if (opts.foldContentBlocks && Array.isArray(msg.content)) {
-      const r = foldTextArray(msg.content, isPlainTextBlock, opts.respectCacheControl)
+      const r = foldTextArray(msg.content, isPlainTextBlock)
       if (!r.changed) return msg
       changed = true
       return { ...msg, content: r.blocks }
@@ -596,31 +471,21 @@ function foldMessagesWhitespace(messages, opts) {
 
 function dropRepeatedSystemMessages(messages, opts) {
   if (opts.preserveSystemPrompt) return messages
-  const cutoff = historyCutoff(messages, opts.keepRecentTurns, isAssistantMsg)
-  if (cutoff === 0) return messages
-  const floor = opts.respectCacheControl ? findCacheFloor(messages, cutoff) : -1
+  const start = turnStart(messages, isAssistantMsg)
+  if (start === 0) return messages
   const seen = new Set()
   let changed = false
-  const out = []
-  for (let i = 0; i < messages.length; i++) {
-    const msg = messages[i]
-    if (i >= cutoff || !msg || !isSystemRole(msg.role) || typeof msg.content !== "string") {
-      out.push(msg)
-      continue
-    }
+  const out = messages.filter((msg, index) => {
+    if (index >= start) return true
+    if (!msg || !isSystemRole(msg.role, opts.trimDeveloper) || typeof msg.content !== "string") return true
     const key = msg.role + "\0" + msg.content.trim()
-    if (i <= floor) {
-      seen.add(key)
-      out.push(msg)
-      continue
-    }
     if (seen.has(key)) {
       changed = true
-      continue
+      return false
     }
     seen.add(key)
-    out.push(msg)
-  }
+    return true
+  })
   return changed ? out : messages
 }
 
@@ -632,7 +497,6 @@ function cutToolResultBlocks(msg, opts) {
   const content = msg.content.map((block) => {
     if (!block || typeof block !== "object" || block.type !== "tool_result") return block
     if (opts.preserveToolErrors && block.is_error === true) return block
-    if (opts.respectCacheControl && block.cache_control && typeof block.cache_control === "object") return block
     const inner = block.content
     if (typeof inner === "string") {
       const cut = cutText(inner, opts.maxToolLength, opts.truncationMode)
@@ -641,7 +505,6 @@ function cutToolResultBlocks(msg, opts) {
       return { ...block, content: cut }
     }
     if (Array.isArray(inner)) {
-      if (opts.respectCacheControl && lastCacheControlBlockIndex(inner) >= 0) return block
       const r = cutTextParts(inner, opts.maxToolLength, opts.truncationMode, isPlainTextBlock)
       if (r.changed) {
         changed = true
@@ -656,12 +519,11 @@ function cutToolResultBlocks(msg, opts) {
 }
 
 function cutMessagesToolResults(messages, opts) {
-  const cutoff = historyCutoff(messages, opts.keepRecentTurns, isAssistantMsg)
-  if (cutoff === 0) return messages
-  const floor = opts.respectCacheControl ? findCacheFloor(messages, cutoff) : -1
+  const start = turnStart(messages, isAssistantMsg)
+  if (start === 0) return messages
   let changed = false
   const out = messages.map((msg, index) => {
-    if (index <= floor || index >= cutoff) return msg
+    if (index >= start) return msg
     if (!msg || typeof msg !== "object") return msg
     if (msg.role === "tool" && typeof msg.content === "string") {
       const cut = cutText(msg.content, opts.maxToolLength, opts.truncationMode)
@@ -677,9 +539,8 @@ function cutMessagesToolResults(messages, opts) {
 }
 
 function dropRepeatedChatMessages(messages, opts) {
-  const cutoff = historyCutoff(messages, opts.keepRecentTurns, isAssistantMsg)
-  if (cutoff === 0) return messages
-  const floor = opts.respectCacheControl ? findCacheFloor(messages, cutoff) : -1
+  const start = turnStart(messages, isAssistantMsg)
+  if (start === 0) return messages
   let changed = false
   const out = []
   for (let i = 0; i < messages.length; i++) {
@@ -688,7 +549,7 @@ function dropRepeatedChatMessages(messages, opts) {
       out.push(msg)
       continue
     }
-    if (i <= floor || i >= cutoff || (opts.preserveSystemPrompt && isSystemRole(msg.role))) {
+    if (i >= start || (opts.preserveSystemPrompt && isSystemRole(msg.role, opts.trimDeveloper))) {
       out.push(msg)
       continue
     }
@@ -712,21 +573,10 @@ function dropRepeatedChatMessages(messages, opts) {
 function trimMessagesRequest(body, opts) {
   const messages = body.messages
   if (messages.length === 0) return
-  const cutoff = historyCutoff(messages, opts.keepRecentTurns, isAssistantMsg)
-  if (cutoff === 0) return
-
-  const initialFloor = opts.respectCacheControl ? findCacheFloor(messages, cutoff) : -1
-  const beforeHistoryChars = opts.minHistoryChars > 0
-    ? measureMessagesPayloadChars(messages, cutoff, body.system)
-    : 0
-  if (opts.minHistoryChars > 0 && beforeHistoryChars < opts.minHistoryChars) return
-
-  const beforeTotalChars = opts.minSavingsChars > 0
-    ? measureMessagesPayloadChars(messages, messages.length, body.system)
-    : 0
+  if (turnStart(messages, isAssistantMsg) === 0) return
 
   let nextSystem = body.system
-  if (!opts.preserveSystemPrompt && body.system !== undefined && !(opts.respectCacheControl && initialFloor >= 0)) {
+  if (opts.trimAnthropicSystem && !opts.preserveSystemPrompt && body.system !== undefined) {
     nextSystem = trimAnthropicSystem(body.system, opts)
   }
 
@@ -737,11 +587,6 @@ function trimMessagesRequest(body, opts) {
 
   if (next === messages && nextSystem === body.system) return
 
-  if (opts.minSavingsChars > 0) {
-    const afterTotalChars = measureMessagesPayloadChars(next, next.length, nextSystem)
-    if (beforeTotalChars - afterTotalChars < opts.minSavingsChars) return
-  }
-
   const out = { ...body }
   if (next !== messages) out.messages = next
   if (nextSystem !== body.system) out.system = nextSystem
@@ -749,7 +594,7 @@ function trimMessagesRequest(body, opts) {
 }
 
 // ---------------------------------------------------------------------------
-// OpenAI Responses API (body.input)
+// OpenAI Responses API (opt-in via trimResponses: true)
 // ---------------------------------------------------------------------------
 
 function isResponsesModelItem(item) {
@@ -769,35 +614,8 @@ function isResponsesTextPart(part) {
   )
 }
 
-function measureResponsesChars(input, limit) {
-  let total = 0
-  const end = Math.min(limit, input.length)
-  for (let i = 0; i < end; i++) {
-    const item = input[i]
-    if (!item || typeof item !== "object") continue
-    if (typeof item.content === "string") {
-      total += item.content.length
-    } else if (Array.isArray(item.content)) {
-      for (let j = 0; j < item.content.length; j++) {
-        const p = item.content[j]
-        if (p && typeof p === "object" && typeof p.text === "string") total += p.text.length
-      }
-    }
-    if (typeof item.output === "string") {
-      total += item.output.length
-    } else if (Array.isArray(item.output)) {
-      for (let j = 0; j < item.output.length; j++) {
-        const p = item.output[j]
-        if (p && typeof p === "object" && typeof p.text === "string") total += p.text.length
-      }
-    }
-    if (typeof item.arguments === "string") total += item.arguments.length
-  }
-  return total
-}
-
-function extractResponsesSystemText(item) {
-  if (!isResponsesMessageItem(item) || !isSystemRole(item.role)) return null
+function extractResponsesSystemText(item, trimDeveloper) {
+  if (!isResponsesMessageItem(item) || !isSystemRole(item.role, trimDeveloper)) return null
   if (typeof item.content === "string") return item.content.trim()
   if (Array.isArray(item.content) && item.content.length === 1 && isResponsesTextPart(item.content[0])) {
     return item.content[0].text.trim()
@@ -806,14 +624,13 @@ function extractResponsesSystemText(item) {
 }
 
 function foldResponsesWhitespace(input, opts) {
-  const cutoff = historyCutoff(input, opts.keepRecentTurns, isResponsesModelItem)
-  if (cutoff === 0) return input
-  const floor = opts.respectCacheControl ? findCacheFloor(input, cutoff) : -1
+  const start = turnStart(input, isResponsesModelItem)
+  if (start === 0) return input
   let changed = false
   const out = input.map((item, index) => {
-    if (index <= floor || index >= cutoff) return item
+    if (index >= start) return item
     if (!isResponsesMessageItem(item)) return item
-    if (opts.preserveSystemPrompt && isSystemRole(item.role)) return item
+    if (opts.preserveSystemPrompt && isSystemRole(item.role, opts.trimDeveloper)) return item
     if (typeof item.content === "string") {
       const folded = foldText(item.content)
       if (folded === item.content) return item
@@ -821,7 +638,7 @@ function foldResponsesWhitespace(input, opts) {
       return { ...item, content: folded }
     }
     if (opts.foldContentBlocks && Array.isArray(item.content)) {
-      const r = foldTextArray(item.content, isResponsesTextPart, opts.respectCacheControl)
+      const r = foldTextArray(item.content, isResponsesTextPart)
       if (!r.changed) return item
       changed = true
       return { ...item, content: r.blocks }
@@ -833,42 +650,31 @@ function foldResponsesWhitespace(input, opts) {
 
 function dropRepeatedResponsesSystems(input, opts) {
   if (opts.preserveSystemPrompt) return input
-  const cutoff = historyCutoff(input, opts.keepRecentTurns, isResponsesModelItem)
-  if (cutoff === 0) return input
-  const floor = opts.respectCacheControl ? findCacheFloor(input, cutoff) : -1
+  const start = turnStart(input, isResponsesModelItem)
+  if (start === 0) return input
   const seen = new Set()
   let changed = false
-  const out = []
-  for (let i = 0; i < input.length; i++) {
-    const item = input[i]
-    const text = i < cutoff ? extractResponsesSystemText(item) : null
-    if (text === null) {
-      out.push(item)
-      continue
-    }
+  const out = input.filter((item, index) => {
+    if (index >= start) return true
+    const text = extractResponsesSystemText(item, opts.trimDeveloper)
+    if (text === null) return true
     const key = item.role + "\0" + text
-    if (i <= floor) {
-      seen.add(key)
-      out.push(item)
-      continue
-    }
     if (seen.has(key)) {
       changed = true
-      continue
+      return false
     }
     seen.add(key)
-    out.push(item)
-  }
+    return true
+  })
   return changed ? out : input
 }
 
 function cutResponsesToolOutputs(input, opts) {
-  const cutoff = historyCutoff(input, opts.keepRecentTurns, isResponsesModelItem)
-  if (cutoff === 0) return input
-  const floor = opts.respectCacheControl ? findCacheFloor(input, cutoff) : -1
+  const start = turnStart(input, isResponsesModelItem)
+  if (start === 0) return input
   let changed = false
   const out = input.map((item, index) => {
-    if (index <= floor || index >= cutoff) return item
+    if (index >= start) return item
     if (!item || typeof item !== "object" || item.type !== "function_call_output") return item
     if (typeof item.output === "string") {
       const cut = cutText(item.output, opts.maxToolLength, opts.truncationMode)
@@ -877,7 +683,6 @@ function cutResponsesToolOutputs(input, opts) {
       return { ...item, output: cut }
     }
     if (Array.isArray(item.output)) {
-      if (opts.respectCacheControl && lastCacheControlBlockIndex(item.output) >= 0) return item
       const r = cutTextParts(item.output, opts.maxToolLength, opts.truncationMode, isResponsesTextPart)
       if (!r.changed) return item
       changed = true
@@ -889,9 +694,8 @@ function cutResponsesToolOutputs(input, opts) {
 }
 
 function dropRepeatedResponsesItems(input, opts) {
-  const cutoff = historyCutoff(input, opts.keepRecentTurns, isResponsesModelItem)
-  if (cutoff === 0) return input
-  const floor = opts.respectCacheControl ? findCacheFloor(input, cutoff) : -1
+  const start = turnStart(input, isResponsesModelItem)
+  if (start === 0) return input
   let changed = false
   const out = []
   for (let i = 0; i < input.length; i++) {
@@ -900,7 +704,7 @@ function dropRepeatedResponsesItems(input, opts) {
       out.push(item)
       continue
     }
-    if (i <= floor || i >= cutoff || (opts.preserveSystemPrompt && isSystemRole(item.role))) {
+    if (i >= start || (opts.preserveSystemPrompt && isSystemRole(item.role, opts.trimDeveloper))) {
       out.push(item)
       continue
     }
@@ -922,11 +726,7 @@ function dropRepeatedResponsesItems(input, opts) {
 function trimResponsesRequest(body, opts) {
   const input = body.input
   if (input.length === 0) return
-  const cutoff = historyCutoff(input, opts.keepRecentTurns, isResponsesModelItem)
-  if (cutoff === 0) return
-
-  if (opts.minHistoryChars > 0 && measureResponsesChars(input, cutoff) < opts.minHistoryChars) return
-  const beforeTotalChars = opts.minSavingsChars > 0 ? measureResponsesChars(input, input.length) : 0
+  if (turnStart(input, isResponsesModelItem) === 0) return
 
   let next = foldResponsesWhitespace(input, opts)
   next = dropRepeatedResponsesSystems(next, opts)
@@ -934,15 +734,11 @@ function trimResponsesRequest(body, opts) {
   next = dropRepeatedResponsesItems(next, opts)
 
   if (next === input) return
-  if (opts.minSavingsChars > 0) {
-    const afterTotalChars = measureResponsesChars(next, next.length)
-    if (beforeTotalChars - afterTotalChars < opts.minSavingsChars) return
-  }
   return { ...body, input: next }
 }
 
 // ---------------------------------------------------------------------------
-// Gemini API (body.contents)
+// Gemini API (opt-in via trimGemini: true)
 // ---------------------------------------------------------------------------
 
 function isGeminiModelItem(item) {
@@ -969,39 +765,14 @@ function hasGeminiProtectedPart(item) {
   return false
 }
 
-function measureGeminiChars(contents, limit) {
-  let total = 0
-  const end = Math.min(limit, contents.length)
-  for (let i = 0; i < end; i++) {
-    const item = contents[i]
-    if (!item || typeof item !== "object" || !Array.isArray(item.parts)) continue
-    for (let j = 0; j < item.parts.length; j++) {
-      const part = item.parts[j]
-      if (!part || typeof part !== "object") continue
-      if (typeof part.text === "string") total += part.text.length
-      const resp = part.functionResponse && typeof part.functionResponse === "object"
-        ? part.functionResponse.response
-        : null
-      if (resp && typeof resp === "object" && !Array.isArray(resp)) {
-        const keys = Object.keys(resp)
-        for (let k = 0; k < keys.length; k++) {
-          const v = resp[keys[k]]
-          if (typeof v === "string") total += v.length
-        }
-      }
-    }
-  }
-  return total
-}
-
-function foldGeminiWhitespace(contents, opts) {
-  const cutoff = historyCutoff(contents, opts.keepRecentTurns, isGeminiModelItem)
-  if (cutoff === 0) return contents
+function foldGeminiWhitespace(contents) {
+  const start = turnStart(contents, isGeminiModelItem)
+  if (start === 0) return contents
   let changed = false
   const out = contents.map((item, index) => {
-    if (index >= cutoff) return item
+    if (index >= start) return item
     if (!item || typeof item !== "object" || !Array.isArray(item.parts)) return item
-    const r = foldTextArray(item.parts, isGeminiFoldableTextPart, false)
+    const r = foldTextArray(item.parts, isGeminiFoldableTextPart)
     if (!r.changed) return item
     changed = true
     return { ...item, parts: r.blocks }
@@ -1009,6 +780,8 @@ function foldGeminiWhitespace(contents, opts) {
   return changed ? out : contents
 }
 
+// Keep short fields (such as stderr or exit_code) whole and split the
+// remaining maxToolLength budget only across oversized string fields.
 function cutGeminiFunctionResponse(resp, opts) {
   if (opts.preserveToolErrors && typeof resp.error === "string" && resp.error.length > 0) return null
   const keys = Object.keys(resp)
@@ -1023,39 +796,52 @@ function cutGeminiFunctionResponse(resp, opts) {
   }
   if (totalLen <= opts.maxToolLength || strKeys.length === 0) return null
 
-  if (strKeys.length === 1) {
-    const k = strKeys[0]
-    const cut = cutText(resp[k], opts.maxToolLength, opts.truncationMode)
-    if (cut === resp[k]) return null
-    return { ...resp, [k]: cut }
+  let budget = opts.maxToolLength
+  let pending = strKeys
+  while (pending.length > 0) {
+    const share = Math.floor(budget / pending.length)
+    const nextPending = []
+    let kept = 0
+    for (let i = 0; i < pending.length; i++) {
+      const k = pending[i]
+      if (resp[k].length <= share) {
+        kept += resp[k].length
+      } else {
+        nextPending.push(k)
+      }
+    }
+    if (nextPending.length === pending.length) break
+    budget -= kept
+    pending = nextPending
   }
+  if (pending.length === 0) return null
 
-  const virtualParts = strKeys.map((k) => ({ key: k, text: resp[k] }))
-  const r = cutTextParts(virtualParts, opts.maxToolLength, opts.truncationMode, () => true)
-  if (!r.changed) return null
-
+  const baseShare = Math.floor(budget / pending.length)
+  const extra = budget - baseShare * pending.length
   const nextResp = { ...resp }
-  const keptMap = new Map()
-  for (let i = 0; i < r.parts.length; i++) {
-    keptMap.set(r.parts[i].key, r.parts[i].text)
+  let changed = false
+  let afterLen = totalLen
+  for (let i = 0; i < pending.length; i++) {
+    const k = pending[i]
+    const fieldBudget = baseShare + (i === 0 ? extra : 0)
+    if (fieldBudget <= 0) continue
+    const cut = cutText(resp[k], fieldBudget, opts.truncationMode)
+    if (cut.length < resp[k].length) {
+      nextResp[k] = cut
+      afterLen -= resp[k].length - cut.length
+      changed = true
+    }
   }
-  let afterLen = 0
-  for (let i = 0; i < strKeys.length; i++) {
-    const k = strKeys[i]
-    const v = keptMap.has(k) ? keptMap.get(k) : ""
-    nextResp[k] = v
-    afterLen += v.length
-  }
-  if (afterLen >= totalLen) return null
+  if (!changed || afterLen >= totalLen) return null
   return nextResp
 }
 
 function cutGeminiToolResults(contents, opts) {
-  const cutoff = historyCutoff(contents, opts.keepRecentTurns, isGeminiModelItem)
-  if (cutoff === 0) return contents
+  const start = turnStart(contents, isGeminiModelItem)
+  if (start === 0) return contents
   let changed = false
   const out = contents.map((item, index) => {
-    if (index >= cutoff) return item
+    if (index >= start) return item
     if (!item || typeof item !== "object" || !Array.isArray(item.parts)) return item
     let partsChanged = false
     const nextParts = item.parts.map((part) => {
@@ -1076,14 +862,14 @@ function cutGeminiToolResults(contents, opts) {
   return changed ? out : contents
 }
 
-function dropRepeatedGeminiContents(contents, opts) {
-  const cutoff = historyCutoff(contents, opts.keepRecentTurns, isGeminiModelItem)
-  if (cutoff === 0) return contents
+function dropRepeatedGeminiContents(contents) {
+  const start = turnStart(contents, isGeminiModelItem)
+  if (start === 0) return contents
   let changed = false
   const out = []
   for (let i = 0; i < contents.length; i++) {
     const item = contents[i]
-    if (!item || typeof item !== "object" || i >= cutoff || hasGeminiProtectedPart(item)) {
+    if (!item || typeof item !== "object" || i >= start || hasGeminiProtectedPart(item)) {
       out.push(item)
       continue
     }
@@ -1107,20 +893,12 @@ function dropRepeatedGeminiContents(contents, opts) {
 function trimGeminiRequest(body, opts) {
   const contents = body.contents
   if (contents.length === 0) return
-  const cutoff = historyCutoff(contents, opts.keepRecentTurns, isGeminiModelItem)
-  if (cutoff === 0) return
+  if (turnStart(contents, isGeminiModelItem) === 0) return
 
-  if (opts.minHistoryChars > 0 && measureGeminiChars(contents, cutoff) < opts.minHistoryChars) return
-  const beforeTotalChars = opts.minSavingsChars > 0 ? measureGeminiChars(contents, contents.length) : 0
-
-  let next = foldGeminiWhitespace(contents, opts)
+  let next = foldGeminiWhitespace(contents)
   if (opts.compressToolResults) next = cutGeminiToolResults(next, opts)
-  next = dropRepeatedGeminiContents(next, opts)
+  next = dropRepeatedGeminiContents(next)
 
   if (next === contents) return
-  if (opts.minSavingsChars > 0) {
-    const afterTotalChars = measureGeminiChars(next, next.length)
-    if (beforeTotalChars - afterTotalChars < opts.minSavingsChars) return
-  }
   return { ...body, contents: next }
 }
