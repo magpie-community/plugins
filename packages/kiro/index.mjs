@@ -1103,11 +1103,40 @@ function rateOf(m) {
   return String(m.rateUnit ?? "").toLowerCase() === "credit" ? n : undefined
 }
 
+function usesKiroIdeCatalog(a) {
+  return !a.tokenType && !a.idc
+}
+
+const isClaudeModel = (model) => /^claude-/i.test(model ?? "")
+const kiroIdeHost = (region) => `https://q.${inHost(region)}.amazonaws.com`
+
+async function listIdeClaudeModels(a) {
+  const models = []
+  const query = new URLSearchParams({ origin: "AI_EDITOR", maxResults: "50" })
+  if (a.profile) query.set("profileArn", a.profile)
+  for (let page = 0; page < 20; page++) {
+    const res = await fetch(`${kiroIdeHost(a.region)}/ListAvailableModels?${query}`, {
+      headers: authHeaders(a),
+      signal: AbortSignal.timeout(12_000),
+    })
+    if (!res.ok) throw new KiroError(res.status, await res.text())
+    const catalog = await res.json()
+    models.push(...(catalog.models ?? []).filter((m) => isClaudeModel(m?.modelId)))
+    if (!catalog.nextToken) break
+    query.set("nextToken", catalog.nextToken)
+  }
+  return models
+}
+
 // listModels is List-Available-Models, the default first.
 async function listModels(a) {
   const out = a.tokenType === "API_KEY" ? await keyModels(a) : await managementCall(a.region, a, "List-Available-Models", { origin: "KIRO_CLI", profileArn: a.profile })
+  const available = new Map((out?.models ?? []).map((m) => [m?.modelId, m]))
+  if (usesKiroIdeCatalog(a)) {
+    for (const m of await listIdeClaudeModels(a).catch(() => [])) available.set(m.modelId, m)
+  }
   const list = []
-  for (const m of out?.models ?? []) {
+  for (const m of available.values()) {
     if (!m?.modelId) continue
     let name = m.modelName
     if (!name || name === m.modelId) name = m.modelId === "auto" ? "Auto" : m.modelId
@@ -1742,8 +1771,9 @@ function sdkHeaders(a, attempt = 1, invocation = randomUUID()) {
   return h
 }
 
-function sendKiro(a, body, signal, attempt = 1, invocation) {
-  return fetch(runtime(a.region) + "/generateAssistantResponse", {
+function sendKiro(a, body, signal, attempt = 1, invocation, useIde = false) {
+  const host = useIde ? kiroIdeHost(a.region) : runtime(a.region)
+  return fetch(host + "/generateAssistantResponse", {
     method: "POST",
     headers: { ...sdkHeaders(a, attempt, invocation), "x-amzn-kiro-attempt": `${attempt};max=${TRIES}`, "x-amzn-codewhisperer-optout": "true",
       "x-amzn-kiro-agent-mode": "vibe", "Content-Type": "application/json", Accept: "application/vnd.amazon.eventstream" },
@@ -1799,14 +1829,15 @@ const timing = {
 // as a 429 (onemezao on Discord). A wait Kiro says is longer than PACE.max
 // isn't held here: the 429 goes back with it, for magpie to rest the
 // account. The answer of the last try is the answer.
-async function paced(a, body, signal) {
+async function paced(a, body, signal, model) {
   const invocation = randomUUID()
   // the IDE's own choice of API for the account (createResponseFor): its
   // CreateResponse arm is asked at /v1/responses, the rest as ever
-  const cr = await createResponseFor(a, signal)
+  const useIde = usesKiroIdeCatalog(a) && isClaudeModel(model)
+  const cr = !useIde && await createResponseFor(a, signal)
   const sent = cr ? JSON.stringify(responsesBody(JSON.parse(body))) : body
   for (let n = 1; ; n++) {
-    const res = cr ? await sendResponses(a, sent, signal, n) : await sendKiro(a, sent, signal, n, invocation)
+    const res = cr ? await sendResponses(a, sent, signal, n) : await sendKiro(a, sent, signal, n, invocation, useIde)
     if (res.status !== 429 || n >= TRIES) return res
     const text = (await res.text()).slice(0, 1 << 20)
     const again = () => new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers })
@@ -2932,7 +2963,7 @@ async function ask(creds, auth, req, model, budget, signal, conversation) {
   const send = async () => {
     const catalog = thinks(model) ? undefined : await loadModelCatalog(a, auth)
     a.scope = reasoningScope(auth, a, model)
-    return paced(a, await kiroBody(req, model, a.profile, budget, conversation, a.scope, catalog), signal)
+    return paced(a, await kiroBody(req, model, a.profile, budget, conversation, a.scope, catalog), signal, model)
   }
   let res
   try {

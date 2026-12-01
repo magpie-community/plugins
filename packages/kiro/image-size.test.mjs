@@ -268,7 +268,7 @@ test("Kiro is sent the fitted image, in one request", async () => {
     globalThis.fetch = real
   }
   expect(sent).toHaveLength(1)
-  expect(sent[0].url).toBe("https://runtime.us-east-1.kiro.dev/generateAssistantResponse")
+  expect(sent[0].url).toBe("https://q.us-east-1.amazonaws.com/generateAssistantResponse")
   const s = JSON.parse(sent[0].body).conversationState
   expect(imagesOf(s)).toHaveLength(1)
   for (const i of imagesOf(s)) expect(i.source.bytes.length).toBeLessThanOrEqual(LIMIT)

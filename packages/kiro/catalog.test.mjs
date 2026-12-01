@@ -175,3 +175,58 @@ test("a token refresh keeps the failed catalog lookup cached", async () => {
     s.restore()
   }
 })
+
+test("social OAuth adds Claude models from the IDE catalog", async () => {
+  const { listModels } = (await import("./index.mjs?social-ide-catalog"))._internal
+  const originalFetch = globalThis.fetch
+  const reads = []
+  globalThis.fetch = async (input) => {
+    const url = new URL(String(input))
+    reads.push(url)
+    if (url.pathname === "/List-Available-Models") {
+      return Response.json({ models: [{ modelId: "minimax-m2.5" }] })
+    }
+    expect(url.host).toBe("q.us-east-1.amazonaws.com")
+    expect(url.pathname).toBe("/ListAvailableModels")
+    expect(url.searchParams.get("origin")).toBe("AI_EDITOR")
+    if (!url.searchParams.has("nextToken")) {
+      return Response.json({ models: [{ modelId: "claude-opus-5.5" }, { modelId: "ide-only-non-claude" }], nextToken: "next" })
+    }
+    expect(url.searchParams.get("nextToken")).toBe("next")
+    return Response.json({ models: [{ modelId: "claude-sonnet-5.5" }] })
+  }
+  try {
+    const social = { ...credentials, tokenType: "", idc: false }
+    expect((await listModels(social)).map(({ id }) => id)).toEqual(["minimax-m2.5", "claude-opus-5.5", "claude-sonnet-5.5"])
+    expect(reads).toHaveLength(3)
+    reads.length = 0
+    expect((await listModels(credentials)).map(({ id }) => id)).toEqual(["minimax-m2.5"])
+    expect(reads).toHaveLength(1)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test("social OAuth routes Claude chat through the IDE endpoint", async () => {
+  const { generate } = (await import("./index.mjs?social-ide-chat"))._internal
+  const originalFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input))
+    calls.push(url)
+    expect(url.host).toBe("q.us-east-1.amazonaws.com")
+    expect(url.pathname).toBe("/generateAssistantResponse")
+    expect(JSON.parse(init.body).conversationState.currentMessage.userInputMessage.modelId).toBe("claude-opus-5.5")
+    return answer()
+  }
+  try {
+    const social = { ...credentials, tokenType: "", idc: false }
+    const res = await generate(async () => social, account,
+      { model: "claude-opus-5.5", messages: [{ role: "user", content: "hi" }] }, undefined, "session")
+    expect(res.status).toBe(200)
+    expect((await res.json()).content).toEqual([{ type: "text", text: "OK" }])
+    expect(calls).toHaveLength(1)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
