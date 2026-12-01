@@ -354,13 +354,14 @@ test("usage reports Credits window when unexpired bills account for total grante
   // the daily pool (daily_points: 519) is reported on its own line first,
   // the aggregate beside it, display-only. Of 519, b1 (expiring last) holds
   // its 300 and b2 the 219 left, so 219 runs out on 10-17, not b2's face
-  // value of 300 (plugins #1776)
+  // value of 300 (plugins #1776). Its limit is the two live daily grants
+  // (600), not 2,100: 81 of them is spent, not 1,581 (plugins #1807)
   expect(u.windows.length).toBe(2)
   expect(u.windows[0]).toMatchObject({
     name: "Daily pool",
-    amount: 1581,
-    limit: 2100,
-    display: "1581 / 2100",
+    amount: 81,
+    limit: 600,
+    display: "81 / 600",
     unit: "credits",
     runsOutAt: "2029-10-17T15:59:59.000Z",
     runsOut: 219,
@@ -1730,13 +1731,13 @@ function weekOfDailyGrants(now) {
   return items
 }
 
-function raccoonUsage({ balance, setting, items }) {
+function raccoonUsage({ balance, setting, items, bills }) {
   const validTok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
   startServer({
     "GET /api/web/points/v1/balance": balance ? () => Response.json({ code: 0, data: balance }) : forbidden,
     "GET /api/web/auth/v1/entitlement_info": () => Response.json({ code: 0, data: {} }),
     ...(setting ? { "GET /api/web/office/v3/setting_info": () => Response.json({ code: 0, data: setting }) } : {}),
-    "GET /api/web/points/v1/bills": () => Response.json({ code: 0, data: { items } }),
+    "GET /api/web/points/v1/bills": bills || (() => Response.json({ code: 0, data: { items } })),
   })
   return RaccoonAuthPlugin({ client: {} }).then((hooks) =>
     hooks.auth.usage(async () => ({ type: "oauth", access: validTok, refresh: "rt1", expires: Date.now() + 3_600_000 })),
@@ -1804,4 +1805,101 @@ test("with the balance from setting_info, grants that never lapse hold the balan
   expect(u.windows[0]).toMatchObject({ name: "Credits", amount: 187, limit: 11100 })
   expect(u.windows[0].runsOutAt).toBe(at(now + 3_600_000))
   expect(u.windows[0].runsOut).toBe(113)
+})
+
+// plugins #1807 (PanXinglin): the Daily pool's limit was forced up to 2,100
+// (7 x 300). On a day whose grant isn't claimed yet only six daily grants are
+// live (1,800), so the unclaimed 300 read as spent. The reporter's bills, read
+// with type=income: six live daily_grant bills of 300 (the soonest expiring
+// today), and grants from earlier days already past expire_at, which the
+// vendor's daily_expire bill swept at 23:59:59 on their day.
+function sixDaysOfDailyGrants(now) {
+  const items = []
+  for (let k = 5; k >= 0; k--) {
+    items.push({ bill_id: `d${k}`, biz_type: "daily_grant", event_name: "每日积分发放", points: 300, expire_at: iso(now + 3_600_000 + k * day) })
+  }
+  // expired grants are listed too and count for nothing
+  for (let k = 1; k <= 2; k++) {
+    items.push({ bill_id: `x${k}`, biz_type: "daily_grant", event_name: "每日积分发放", points: 300, expire_at: iso(now - k * day) })
+  }
+  return items
+}
+
+test("an unclaimed day's grant is not read as spent (plugins #1807, account A)", async () => {
+  const now = Date.now()
+  const u = await raccoonUsage({
+    balance: { available_points: 1466, daily_points: 1466, reward_points: 0, monthly_points: 0, topup_points: 0 },
+    items: sixDaysOfDailyGrants(now),
+  })
+  // 1,800 live less 1,466 left: 334 used, not 634 of 2,100
+  expect(u.windows[0]).toMatchObject({ name: "Daily pool", amount: 334, limit: 1800, display: "334 / 1800" })
+  // first to expire, first spent: today's 300 is spent and passed over, and
+  // tomorrow's holds 1,466 less the four whole grants after it (266)
+  expect(u.windows[0].runsOutAt).toBe(at(now + 3_600_000 + day))
+  expect(u.windows[0].runsOut).toBe(266)
+  expect(u.windows[1]).toMatchObject({ name: "Credits", amount: 334, limit: 1800, aside: true })
+})
+
+test("an unclaimed day's grant is not read as spent (plugins #1807, account B)", async () => {
+  // daily_points went from 1,598 to 1,578 as the reporter used it
+  for (const left of [1598, 1578]) {
+    const now = Date.now()
+    const u = await raccoonUsage({
+      balance: { available_points: left, daily_points: left, reward_points: 0, monthly_points: 0, topup_points: 0 },
+      items: sixDaysOfDailyGrants(now),
+    })
+    const used = 1800 - left
+    expect(u.windows[0]).toMatchObject({ name: "Daily pool", amount: used, limit: 1800, display: `${used} / 1800` })
+    // today's batch is not spent yet: it is what runs out next, with what is left of it
+    expect(u.windows[0].runsOutAt).toBe(at(now + 3_600_000))
+    expect(u.windows[0].runsOut).toBe(300 - used)
+    server.stop(true)
+    server = null
+  }
+})
+
+test("claiming the day's grant raises the limit and leaves what is used alone (plugins #1807)", async () => {
+  const now = Date.now()
+  // account A once today's 300 is claimed: seven live grants, 1,766 left
+  const u = await raccoonUsage({
+    balance: { available_points: 1766, daily_points: 1766, reward_points: 0, monthly_points: 0, topup_points: 0 },
+    items: [{ bill_id: "d6", biz_type: "daily_grant", event_name: "每日积分发放", points: 300, expire_at: iso(now + 3_600_000 + 6 * day) }, ...sixDaysOfDailyGrants(now)],
+  })
+  expect(u.windows[0]).toMatchObject({ name: "Daily pool", amount: 334, limit: 2100, display: "334 / 2100" })
+  expect(u.windows[0].runsOutAt).toBe(at(now + 3_600_000 + day))
+  expect(u.windows[0].runsOut).toBe(266)
+})
+
+test("unread bills fall back to 2,100, not to a pool of 0 (plugins #1807)", async () => {
+  const u = await raccoonUsage({
+    balance: { available_points: 1466, daily_points: 1466, reward_points: 0, monthly_points: 0, topup_points: 0 },
+    bills: () => new Response("upstream error", { status: 502 }),
+  })
+  expect(u.windows.length).toBe(1)
+  expect(u.windows[0]).toMatchObject({ name: "Daily pool", amount: 634, limit: 2100 })
+  expect(u.windows[0].runsOutAt).toBeUndefined()
+})
+
+test("a full page of income bills may have left grants out, so the pool falls back to 2,100 (plugins #1807)", async () => {
+  const now = Date.now()
+  // 200 rows is the most a page holds and paging.offset is ignored: the six
+  // daily grants it shows may not be every one
+  const items = sixDaysOfDailyGrants(now)
+  for (let i = items.length; i < 200; i++) items.push({ bill_id: `r${i}`, biz_type: "reward_grant", points: 1 })
+  const u = await raccoonUsage({
+    balance: { available_points: 1660, daily_points: 1466, reward_points: 194, monthly_points: 0, topup_points: 0 },
+    items,
+  })
+  expect(u.windows[0]).toMatchObject({ name: "Daily pool", amount: 634, limit: 2100 })
+})
+
+test("a daily pool over the live daily grants the bills list falls back to 2,100 (plugins #1807)", async () => {
+  const now = Date.now()
+  // 1,850 left against six live grants (1,800): 50 of a grant past expire_at
+  // not swept yet, so the bills don't account for the pool
+  const u = await raccoonUsage({
+    balance: { available_points: 1850, daily_points: 1850, reward_points: 0, monthly_points: 0, topup_points: 0 },
+    items: sixDaysOfDailyGrants(now),
+  })
+  expect(u.windows[0]).toMatchObject({ name: "Daily pool", amount: 250, limit: 2100 })
 })
