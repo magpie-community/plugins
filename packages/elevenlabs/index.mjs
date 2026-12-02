@@ -80,14 +80,59 @@ function bootModels() {
 
 const keyed = (key, extra = {}) => ({ "xi-api-key": key, accept: "application/json", ...extra })
 
-const fail = (status, message) =>
-  new Response(JSON.stringify({ error: { message, type: "invalid_request_error" } }), {
-    status,
-    headers: { "content-type": "application/json" },
-  })
+// AUTH_CODES and QUOTA_CODES are the detail.code values ElevenLabs names
+// in a refusal (elevenlabs.io/docs/eleven-api/resources/errors). A 401
+// with an authentication code is a dead key; a quota or a permission
+// refusal is the account's, and signing in again doesn't fix it.
+const AUTH_CODES = new Set(["invalid_api_key", "missing_api_key", "invalid_authorization_header", "unauthorized", "sign_in_required"])
+const QUOTA_CODES = new Set(["quota_exceeded", "insufficient_credits", "payment_required"])
 
-function apiError(status, message) {
-  return Object.assign(new Error(message), { status })
+// refused says what a vendor refusal means for the sign-in, and whether it
+// is the account's credits: "expired" only when ElevenLabs says the key
+// itself is invalid; "kept" for a permission refusal, a quota or a rate
+// limit. Its body is {"detail": {type, code, message}}; a body that names
+// neither keeps the sign-in — a 401 is also how ElevenLabs sends
+// quota_exceeded, and an account out of credits is not signed out.
+function refused(status, text) {
+  let detail
+  try {
+    detail = JSON.parse(text)?.detail
+  } catch {}
+  const code = String(detail?.code ?? detail?.status ?? "").toLowerCase()
+  const type = String(detail?.type ?? "").toLowerCase()
+  const quota = status === 402 || QUOTA_CODES.has(code) || type === "payment_required"
+  return {
+    signIn: status === 401 && !quota && (AUTH_CODES.has(code) || type === "authentication_error") ? "expired" : "kept",
+    quota,
+  }
+}
+
+// vendorMessage is what a refusal's body says, else its text.
+function vendorMessage(text) {
+  try {
+    const detail = JSON.parse(text)?.detail
+    if (typeof detail === "string" && detail.trim()) return detail.trim()
+    if (typeof detail?.message === "string" && detail.message.trim()) return detail.message.trim()
+  } catch {}
+  return String(text ?? "").trim().slice(0, 500)
+}
+
+// withSignIn tells magpie what a reply means for the sign-in: the host
+// marks an account expired on a 401 unless the reply says otherwise.
+function withSignIn(res, signIn) {
+  const headers = new Headers(res.headers)
+  headers.set("x-magpie-sign-in", signIn)
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
+}
+
+const fail = (status, message, signIn) => {
+  const headers = { "content-type": "application/json" }
+  if (signIn) headers["x-magpie-sign-in"] = signIn
+  return new Response(JSON.stringify({ error: { message, type: "invalid_request_error" } }), { status, headers })
+}
+
+function apiError(status, message, signIn) {
+  return Object.assign(new Error(message), { status, signIn })
 }
 
 // elevenFetch is the loader's fetch: magpie hands it OpenAI-shaped requests
@@ -104,7 +149,14 @@ async function elevenFetch(fetchImpl, getAuth, input, init, voiceCache) {
   headers.delete("authorization")
   headers.set("xi-api-key", a.key)
   const body = req.method === "GET" || req.method === "HEAD" ? undefined : req.body
-  return fetchImpl(new Request(u, { method: req.method, headers, body, signal: req.signal, redirect: "error" }))
+  const res = await fetchImpl(new Request(u, { method: req.method, headers, body, signal: req.signal, redirect: "error" }))
+  if (res.ok) return withSignIn(res, "kept")
+  const text = await res.text()
+  const verdict = refused(res.status, text)
+  return new Response(text, {
+    status: verdict.quota ? 402 : res.status,
+    headers: { "content-type": res.headers.get("content-type") ?? "application/json", "x-magpie-sign-in": verdict.signIn },
+  })
 }
 
 // speech translates OpenAI's /v1/audio/speech body into ElevenLabs' and
@@ -130,7 +182,7 @@ async function speech(fetchImpl, key, req, u, voiceCache) {
   try {
     voice = await resolveVoice(fetchImpl, key, body?.voice, req.signal, voiceCache)
   } catch (e) {
-    return fail(e?.status ?? 502, e?.message ?? String(e))
+    return fail(e?.status ?? 502, e?.message ?? String(e), e?.signIn)
   }
   const payload = { text, model_id: model }
   const speed = Number(body?.speed)
@@ -143,20 +195,23 @@ async function speech(fetchImpl, key, req, u, voiceCache) {
     signal: req.signal,
     redirect: "error",
   })
-  if (res.ok) return res
   // the vendor's refusal as it came (its JSON names the field), so magpie
-  // shows what ElevenLabs said rather than a status alone
-  return new Response(await res.text(), {
-    status: res.status,
-    headers: { "content-type": res.headers.get("content-type") ?? "application/json" },
+  // shows what ElevenLabs said rather than a status alone; a quota sent
+  // as a 401 becomes 402, and only an invalid key marks the sign-in out
+  if (res.ok) return withSignIn(res, "kept")
+  const said = await res.text()
+  const verdict = refused(res.status, said)
+  return new Response(said, {
+    status: verdict.quota ? 402 : res.status,
+    headers: { "content-type": res.headers.get("content-type") ?? "application/json", "x-magpie-sign-in": verdict.signIn },
   })
 }
 
 // resolveVoice is the ElevenLabs voice a request reads with: its own id
 // when `voice` is one, else a voice of the account with that name, else
-// the account's first. OpenAI's voice names aren't ElevenLabs voices, so
-// magpie's own read-aloud names (nova, shimmer, alloy, onyx) take the
-// first voice; pass an ElevenLabs id to choose.
+// the account's first. OpenAI's voice names (alloy, nova, …) aren't
+// ElevenLabs voices, so they, and an empty voice, take the first; pass an
+// ElevenLabs id to choose.
 async function resolveVoice(fetchImpl, key, requested, signal, voiceCache) {
   if (typeof requested === "string" && VOICE_ID.test(requested)) return requested
   const voices = await accountVoices(fetchImpl, key, signal, voiceCache)
@@ -170,26 +225,43 @@ async function resolveVoice(fetchImpl, key, requested, signal, voiceCache) {
 }
 
 // accountVoices lists the voices a key has, kept for VOICES_TTL: the list
-// changes rarely, and read-aloud makes a request a line.
+// changes rarely, and a read-aloud request is a line. GET /v2/voices is
+// paginated (page_size at most 100); it is read page by page until
+// has_more is false, at most ten pages.
 async function accountVoices(fetchImpl, key, signal, voiceCache) {
   const had = voiceCache.get(key)
   if (had && Date.now() - had.at < VOICES_TTL) return had.voices
-  let res
-  try {
-    res = await fetchImpl(`${BASE}/voices`, {
-      headers: keyed(key, { accept: "application/json" }),
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000),
-      redirect: "error",
-    })
-  } catch (e) {
-    throw apiError(502, `ElevenLabs's voices could not be read: ${e?.message ?? e}`)
+  const voices = []
+  let next = ""
+  for (let page = 0; page < 10; page++) {
+    const q = new URLSearchParams({ page_size: "100" })
+    if (next) q.set("next_page_token", next)
+    let res
+    try {
+      res = await fetchImpl(`${BASE}/v2/voices?${q}`, {
+        headers: keyed(key, { accept: "application/json" }),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000),
+        redirect: "error",
+      })
+    } catch (e) {
+      throw apiError(502, `ElevenLabs's voices could not be read: ${e?.message ?? e}`)
+    }
+    if (!res.ok) {
+      const text = await res.text()
+      const verdict = refused(res.status, text)
+      throw apiError(
+        verdict.quota ? 402 : res.status,
+        vendorMessage(text) || `ElevenLabs answered HTTP ${res.status} listing its voices`,
+        verdict.signIn,
+      )
+    }
+    const body = await res.json().catch(() => null)
+    for (const v of Array.isArray(body?.voices) ? body.voices : []) {
+      if (typeof v?.voice_id === "string" && v.voice_id) voices.push(v)
+    }
+    if (!body?.has_more || !body?.next_page_token) break
+    next = body.next_page_token
   }
-  if (res.status === 401 || res.status === 403) throw apiError(401, "ElevenLabs refused this key; sign in again")
-  if (!res.ok) throw apiError(502, `ElevenLabs answered HTTP ${res.status} listing its voices`)
-  const body = await res.json().catch(() => null)
-  const voices = Array.isArray(body?.voices)
-    ? body.voices.filter((v) => typeof v?.voice_id === "string" && v.voice_id)
-    : []
   voiceCache.set(key, { at: Date.now(), voices })
   return voices
 }
@@ -249,10 +321,17 @@ function createPlugin({ fetchImpl = globalThis.fetch } = {}) {
           // a list that couldn't be asked for keeps the one magpie had
           return provider.models
         }
-        if (res.status === 401 || res.status === 403) {
-          throw Object.assign(new Error(`ElevenLabs refused this key (HTTP ${res.status}); sign in again`), { signIn: "expired" })
+        if (!res.ok) {
+          const text = await res.text()
+          const verdict = refused(res.status, text)
+          const why = vendorMessage(text) || `HTTP ${res.status}`
+          if (verdict.signIn === "expired") {
+            throw Object.assign(new Error(`ElevenLabs refused this key: ${why}`), { signIn: "expired" })
+          }
+          // a permission refusal, a quota or a rate limit keeps the
+          // sign-in and the list magpie had; the editor says why
+          throw new Error(verdict.quota ? `ElevenLabs has no credits for this key: ${why}` : `ElevenLabs could not list its models: ${why}`)
         }
-        if (!res.ok) return provider.models
         let body
         try {
           body = await res.json()
@@ -271,4 +350,4 @@ function createPlugin({ fetchImpl = globalThis.fetch } = {}) {
 // The plugin is the only exported function; magpie calls every exported
 // function as a plugin, so tests reach the internals through this object.
 export const ElevenLabsPlugin = async () => createPlugin()
-export const _internal = { createPlugin, elevenFetch, speech, resolveVoice, modelsOf, row, bootModels, FORMATS, BASE, ID }
+export const _internal = { createPlugin, elevenFetch, speech, resolveVoice, modelsOf, refused, vendorMessage, row, bootModels, FORMATS, BASE, ID }

@@ -20,7 +20,7 @@ function fakeFetch(calls, overrides = {}) {
   return async (input, init = {}) => {
     const url = String(input)
     calls.push({ url, init })
-    if (url === `${BASE}/voices`) return overrides.voices?.() ?? json({ voices: VOICES })
+    if (url.startsWith(`${BASE}/v2/voices`)) return overrides.voices?.(url) ?? json({ voices: VOICES })
     if (url === `${BASE}/models`) return overrides.models?.() ?? json([])
     if (url.startsWith(`${BASE}/text-to-speech/`)) {
       return overrides.speech?.() ?? new Response("ID3-elevenlabs-mp3", { status: 200, headers: { "content-type": "audio/mpeg" } })
@@ -83,14 +83,17 @@ describe("config and models", () => {
     expect(got).toEqual({})
   })
 
-  test("a list that fails keeps the one magpie had", async () => {
+  test("a list that fails says why and leaves the sign-in alone", async () => {
     const plugin = await createPlugin({ fetchImpl: fakeFetch([], { models: () => json({ detail: "busy" }, 500) }) })
-    const given = { models: { bootstrap: row("bootstrap", "Bootstrap") } }
-    expect(await plugin.provider.models(given, { auth })).toBe(given.models)
+    const err = await plugin.provider.models({ models: {} }, { auth }).catch((e) => e)
+    expect(err.signIn).toBeUndefined()
+    expect(err.message).toContain("could not list")
   })
 
   test("a refused key marks the sign-in expired", async () => {
-    const plugin = await createPlugin({ fetchImpl: fakeFetch([], { models: () => json({ detail: "bad key" }, 401) }) })
+    const plugin = await createPlugin({
+      fetchImpl: fakeFetch([], { models: () => json({ detail: { type: "authentication_error", code: "invalid_api_key", message: "Invalid API key" } }, 401) }),
+    })
     await expect(plugin.provider.models({ models: {} }, { auth })).rejects.toMatchObject({ signIn: "expired" })
   })
 })
@@ -146,7 +149,7 @@ describe("speech", () => {
       body: JSON.stringify({ model: "eleven_v3", input: "Hi.", voice: "voiceAdam00000000000", response_format: "pcm" }),
     })
     expect(res.status).toBe(200)
-    expect(calls.some((c) => c.url === `${BASE}/voices`)).toBe(false)
+    expect(calls.some((c) => c.url.startsWith(`${BASE}/v2/voices`))).toBe(false)
     const call = calls.find((c) => c.url.startsWith(`${BASE}/text-to-speech/`))
     expect(call.url).toBe(`${BASE}/text-to-speech/voiceAdam00000000000?output_format=pcm_24000`)
   })
@@ -165,7 +168,7 @@ describe("speech", () => {
     for (let i = 0; i < 3; i++) {
       await loaded.fetch(`${BASE}/audio/speech`, { method: "POST", body: JSON.stringify({ model: "eleven_v3", input: "Hi.", voice: "nova" }) })
     }
-    expect(calls.filter((c) => c.url === `${BASE}/voices`).length).toBe(1)
+    expect(calls.filter((c) => c.url.startsWith(`${BASE}/v2/voices`)).length).toBe(1)
   })
 
   test("refuses OpenAI's SSE events", async () => {
@@ -210,11 +213,13 @@ describe("speech", () => {
     expect(await res.json()).toEqual({ detail: { status: "invalid_voice", message: "voice not found" } })
   })
 
-  test("a key refused by the voice list says to sign in again", async () => {
-    const loaded = await loader(fakeFetch([], { voices: () => json({ detail: "bad key" }, 401) }))
+  test("a key the voice list refuses, naming the key, marks the sign-in expired", async () => {
+    const loaded = await loader(
+      fakeFetch([], { voices: () => json({ detail: { type: "authentication_error", code: "invalid_api_key", message: "Invalid API key" } }, 401) }),
+    )
     const res = await loaded.fetch(`${BASE}/audio/speech`, { method: "POST", body: JSON.stringify({ model: "eleven_v3", input: "Hi.", voice: "nova" }) })
     expect(res.status).toBe(401)
-    expect((await res.json()).error.message).toContain("sign in again")
+    expect(res.headers.get("x-magpie-sign-in")).toBe("expired")
   })
 
   test("an account with no voices is told to add one", async () => {
@@ -240,6 +245,84 @@ describe("speech", () => {
       { model_id: "music_v2", name: "Music v2" },
     ])
     expect(Object.keys(got)).toEqual(["eleven_v3"])
+  })
+})
+
+describe("refusals and the sign-in", () => {
+  test("a 401 quota keeps the sign-in, and the models hook says credits", async () => {
+    const plugin = await createPlugin({
+      fetchImpl: fakeFetch([], {
+        models: () => json({ detail: { type: "payment_required", code: "quota_exceeded", message: "This request exceeds your quota" } }, 401),
+      }),
+    })
+    const err = await plugin.provider.models({ models: {} }, { auth }).catch((e) => e)
+    expect(err.signIn).toBeUndefined()
+    expect(err.message).toContain("no credits")
+  })
+
+  test("a 403 permission refusal keeps the sign-in and the list", async () => {
+    const plugin = await createPlugin({
+      fetchImpl: fakeFetch([], {
+        models: () => json({ detail: { type: "authorization_error", code: "insufficient_permissions", message: "missing models:read" } }, 403),
+      }),
+    })
+    const err = await plugin.provider.models({ models: {} }, { auth }).catch((e) => e)
+    expect(err.signIn).toBeUndefined()
+    expect(err.message).toContain("could not list")
+  })
+
+  test("a quota the vendor sends as 401 becomes 402 and is kept", async () => {
+    const loaded = await loader(
+      fakeFetch([], { speech: () => json({ detail: { type: "payment_required", code: "quota_exceeded", message: "out of credits" } }, 401) }),
+    )
+    const res = await loaded.fetch(`${BASE}/audio/speech`, {
+      method: "POST",
+      body: JSON.stringify({ model: "eleven_v3", input: "Hi.", voice: "voiceAdam00000000000" }),
+    })
+    expect(res.status).toBe(402)
+    expect(res.headers.get("x-magpie-sign-in")).toBe("kept")
+  })
+
+  test("a 403 speech refusal is kept", async () => {
+    const loaded = await loader(
+      fakeFetch([], { speech: () => json({ detail: { type: "authorization_error", code: "model_access_denied", message: "no" } }, 403) }),
+    )
+    const res = await loaded.fetch(`${BASE}/audio/speech`, {
+      method: "POST",
+      body: JSON.stringify({ model: "eleven_v3", input: "Hi.", voice: "voiceAdam00000000000" }),
+    })
+    expect(res.status).toBe(403)
+    expect(res.headers.get("x-magpie-sign-in")).toBe("kept")
+  })
+
+  test("a successful speech reply is kept", async () => {
+    const loaded = await loader(fakeFetch([]))
+    const res = await loaded.fetch(`${BASE}/audio/speech`, {
+      method: "POST",
+      body: JSON.stringify({ model: "eleven_v3", input: "Hi.", voice: "voiceAdam00000000000" }),
+    })
+    expect(res.status).toBe(200)
+    expect(res.headers.get("x-magpie-sign-in")).toBe("kept")
+  })
+
+  test("reads every page of /v2/voices", async () => {
+    const calls = []
+    const loaded = await loader(
+      fakeFetch(calls, {
+        voices: (url) =>
+          url.includes("next_page_token")
+            ? json({ voices: [VOICES[1]], has_more: false })
+            : json({ voices: [VOICES[0]], has_more: true, next_page_token: "page-2" }),
+      }),
+    )
+    const res = await loaded.fetch(`${BASE}/audio/speech`, {
+      method: "POST",
+      body: JSON.stringify({ model: "eleven_v3", input: "Hi.", voice: "nova" }),
+    })
+    expect(res.status).toBe(200)
+    const pages = calls.filter((c) => c.url.startsWith(`${BASE}/v2/voices`))
+    expect(pages.length).toBe(2)
+    expect(pages[1].url).toContain("next_page_token=page-2")
   })
 })
 

@@ -1,9 +1,11 @@
 # ElevenLabs for OpenCode and magpie
 
 ElevenLabs text-to-speech with your own API key, served where magpie serves
-every vendor's speech: OpenAI's `POST /v1/audio/speech`. magpie's read-aloud
-(artifacts, the chat page) and Settings' check find it without any other
-setup.
+every vendor's speech: OpenAI's `POST /v1/audio/speech`. Any client that calls
+that route can use it. magpie's own read-aloud joins it once
+[yetone/magpie#8663](https://github.com/yetone/magpie/issues/8663) lands:
+until then, magpie finds a TTS model by its id (`tts-…`, `-tts`), and
+ElevenLabs' ids have neither.
 
 The provider id is `elevenlabs`. Every model it lists is audio alone
 (`capabilities.output.audio`, no text), so it stays out of chat lists and is
@@ -40,7 +42,7 @@ it. Before the first list — and when it can't be read — these stand in:
 ## Call it
 
 ```sh
-curl http://127.0.0.1:8080/v1/audio/speech \
+curl http://127.0.0.1:3425/v1/audio/speech \
   -H 'Content-Type: application/json' \
   -d '{"model":"elevenlabs/eleven_multilingual_v2","input":"Hello from the magpie.","voice":"<voice id>","response_format":"mp3"}'
 ```
@@ -52,8 +54,7 @@ provider serves it.
 elevenlabs.io → Voices — and it is used as it is. A name that matches one of
 the account's voices picks that one. OpenAI's voice names (`alloy`, `nova`,
 `shimmer`, …) have no ElevenLabs equivalent, so they, and an empty `voice`,
-take the account's first voice; magpie's own read-aloud sends those names,
-so it reads in that voice. Pass an id to choose another.
+take the account's first voice. Pass an id to choose another.
 
 **Formats.** `response_format` maps to ElevenLabs' `output_format`: `mp3` →
 `mp3_44100_128`, `opus` → `opus_48000_64`, `wav` → `wav_44100`, `pcm` →
