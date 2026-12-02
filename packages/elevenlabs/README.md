@@ -9,8 +9,9 @@ ElevenLabs' ids have neither.
 
 The provider id is `elevenlabs`. Every model it lists is audio alone
 (`capabilities.output.audio`, no text), so it stays out of chat lists and is
-offered on the speech route, in the provider editor's Text to speech row and
-in a gateway key's model picker.
+served on the speech route. magpie's provider editor's Text to speech row and
+a gateway key's model picker list it once yetone/magpie#8663 lands, which
+reads a plugin's audio-only models as speech.
 
 ## Install and sign in
 
