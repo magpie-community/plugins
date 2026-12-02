@@ -221,6 +221,9 @@ agy 因地区拒绝 `/usage`（"not currently available in your location"）时�
 （plugins#1602）。没有档位时，账号显示 agy 的拒绝原因，不显示数字。Windows 上插件没有终端可给 agy，
 仍显示拒绝。
 
+带 `printOnly` 的额度查询（Magpie 在你手动读取时发出的那一次）只运行 `agy -p /usage`：拒绝原样显示，
+不为它启动 agy acp，也不启动 agy 的终端界面（plugins#1824）。
+
 Antigravity 应用的网关打开时（`~/.gemini/config/config.json` 里 `gateway.enabled`，例如 Magpie
 接管了 Antigravity），agy 读同一个文件，会走网关而不是你的 Google 账号，`/usage` 只得到
 `groups: []`。从 0.1.148 起，插件启动的每个 agy（对话和额度）都用不带网关的目录：登录在系统钥匙串里时

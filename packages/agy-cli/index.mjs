@@ -10849,7 +10849,8 @@ const usageReaders = new Map()
 // The accounts of agy's own told agy holds another (by email, lower case):
 // a read once agy holds them again says the sign-in works.
 const toldNotHeld = new Set()
-function readUsageOf(home, email = "") {
+// printOnly: agy -p /usage alone (usage.mjs's fetchUsage)
+function readUsageOf(home, email = "", printOnly = false) {
   const key = home ?? ""
   let read = usageReaders.get(key)
   if (!read) usageReaders.set(key, (read = createUsageReader(findAgy, { geminiDir: usageGeminiDir })))
@@ -10860,12 +10861,12 @@ function readUsageOf(home, email = "") {
       // out of reach, or agy's sign-in can't say whose it is (#1599): read
       // with the sign-in kept for it, when there is one
       const kept = stored?.state === "unreachable" || ownerUnknown(stored) ? keptFor(email) : null
-      if (kept) return readUsageOf(kept)
+      if (kept) return readUsageOf(kept, "", printOnly)
       if (ownerUnknown(stored) && anotherOwn(email)) return { windows: [], error: unknownOwnerError(email), signIn: "expired" }
       if (heldByAnother(stored, email)) {
         // kept while agy held it: read with its own sign-in
         const kept = keptFor(email)
-        const result = kept ? await readUsageOf(kept) : null
+        const result = kept ? await readUsageOf(kept, "", printOnly) : null
         if (result && result.signIn !== "expired") {
           return toldNotHeld.delete(email.toLowerCase()) && result.signIn === "kept" ? { ...result, signIn: "renewed" } : result
         }
@@ -10878,7 +10879,7 @@ function readUsageOf(home, email = "") {
     // windows map its own models even when usage runs before models().
     const agy = findAgy()
     if (agy) useAgyPath(agy)
-    const result = await read()
+    const result = await read({ printOnly })
     if (email && !result.error && toldNotHeld.delete(email.toLowerCase()) && result.signIn === "kept") {
       return { ...result, signIn: "renewed" }
     }
@@ -10910,12 +10911,14 @@ export const AntigravityBridgePlugin = async () => {
         },
       },
       // Magpie's usage hook; OpenCode ignores this extension. agy owns auth.
-      usage: async (getAuth) => {
+      // printOnly (magpie's reading the user asked for): agy -p /usage
+      // alone, never agy acp or agy's TUI in its place
+      usage: async (getAuth, _provider, { printOnly = false } = {}) => {
         const { home, email, given } = await accountOfAuth(getAuth)
         // saved without its email, beside another account of agy's own:
         // whose agy's sign-in is can't be told for it (#1599)
         if (given && !home && !email && anotherOwn("")) return { windows: [], error: unknownOwnerError(""), signIn: "expired" }
-        return readUsageOf(home, email)
+        return readUsageOf(home, email, printOnly === true)
       },
       // magpie's "Import accounts from a file…" (OpenCode ignores it): the
       // retired Antigravity plugin's sign-ins, which magpie's Move hands over

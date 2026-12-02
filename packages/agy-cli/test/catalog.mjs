@@ -196,6 +196,44 @@ test("an account of agy's own that agy no longer holds shows no other account's 
   }
 })
 
+// plugins#1824: magpie reads agy's usage only when the user asks, and then
+// through agy -p /usage alone (printOnly). An account agy -p calls
+// ineligible keeps the refusal: neither agy acp nor agy's TUI is started
+// for the quota, as they are for a read that doesn't ask so.
+test("a printOnly usage read runs agy -p /usage alone, never agy acp or agy's TUI", async () => {
+  const keyring = "go-keyring-base64:" + Buffer.from(JSON.stringify({
+    token: { access_token: "ya29.a", refresh_token: "1//r", expiry: "0001-01-01T00:00:00Z" },
+    auth_method: "consumer", id_token_email: "a@example.com",
+  })).toString("base64") + "\n"
+  const refusal = JSON.stringify({ status: "ERROR", response: "", error: "Eligibility check failed: Your current account is not eligible for Gemini Code Assist for individuals because it is not currently available in your location." })
+  const a = { type: "oauth", key: "agy", metadata: { email: "a@example.com" } }
+  const net = noFetch()
+  try {
+    for (const printOnly of [true, false]) {
+      const runs = []
+      const options = { platform: "darwin", storedSignIn: keyring, modelsBehavior: DYNAMIC_OK }
+      options.onSpawn = (_file, args) => {
+        runs.push(args[0])
+        if (args[0] === "--version") return { code: 0, stdout: "1.5.19\n" }
+        if (args[0] === "-p") return { code: 1, stdout: refusal + "\n" }
+        return 1
+      }
+      await withKit(options, async (kit) => {
+        const u = await kit.plugin.auth.usage(async () => a, {}, printOnly ? { printOnly } : undefined)
+        assert.match(u.error, /not eligible/, JSON.stringify(u))
+        assert.deepEqual(runs.filter(r => r !== "--help"), ["--version", "-p"])
+        const acp = kit.acpSpawns.filter(s => !s.args.includes("--help")).length
+        if (printOnly) assert.equal(acp, 0, "a printOnly read started agy acp")
+        else assert.ok(acp > 0, "the read that may fall back never started agy acp: this test proves nothing")
+        await settle(kit)
+      })
+    }
+    assert.deepEqual(net.fetched, [], "usage asked Google itself")
+  } finally {
+    net.restore()
+  }
+})
+
 // ownsh1p on X again (为什么不能两个都显示额度呢): an account of agy's own
 // that agy held once keeps its own sign-in, so when agy holds another its
 // card reads its own quota, and its requests run agy with its own sign-in,
