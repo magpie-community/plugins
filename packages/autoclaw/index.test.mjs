@@ -280,6 +280,42 @@ test("a lowercase glm powered-by sentence comes out in the GLM form the gateway 
   ]) expect(unflagged(t)).toBe(t)
 })
 
+// 狮子座 (Discord, 12-02): DeepSeek Harness 0.2.3's web preset opens system
+// with two persona lines, the second "You are a coding agent powered by the
+// {{model}} model." (dsh-web-app's personaPrefix) with magpie's routing
+// group in the slot. 0.2.31 rewrote the first and sent the second as is,
+// and AutoClaw answered 406. The inputs are the reporter's lines byte for
+// byte.
+test("DeepSeek Harness's web persona line loses its model id, for any id", () => {
+  const dsh = (model) => `You are an AI agent powered by DeepSeek Harness.\nYou are a coding agent powered by the ${model} model.`
+  const want = "You are an AI agent powered by a local coding harness.\nYou are a coding agent powered by the local model."
+  for (const model of ["group/auto-deepseek-v4.1-flash-1017", "group/auto-zai-glm-5-4", "deepseek-v4-flash", "claude-sonnet-4-5[1m]", "{{model}}"]) {
+    const out = unflagged(dsh(model))
+    expect(out).toBe(want)
+    expect(out).not.toMatch(/DeepSeek\s+Harness/i)
+    expect(out).not.toContain(model)
+    expect(unflagged(out)).toBe(out)
+  }
+  expect(unflagged("You are a coding agent powered by the group/auto-zai-glm-5-4 model.")).toBe("You are a coding agent powered by the local model.")
+  // the reporter's sentence is one line of a long system prompt
+  expect(unflagged(`${dsh("group/auto-zai-glm-5-4")}\n\n# Tools\nUse the tools to complete the task.`)).toBe(`${want}\n\n# Tools\nUse the tools to complete the task.`)
+  // a glm id keeps the GLM form #924 writes, the one probed to pass
+  expect(unflagged(dsh("glm-5.3-flash"))).toBe("You are an AI agent powered by a local coding harness.\nYou are a coding agent powered by the GLM-5.3-flash model.")
+})
+
+test("text that only talks of a coding agent or a model is left as it is", () => {
+  for (const t of [
+    "You are a coding agent.",
+    "You are a coding agent. Use the tools available to complete the task.",
+    "This coding agent is powered by the user's own scripts.",
+    "A coding agent powered by the deepseek-v4-flash model runs in CI.",
+    "Ask which coding agent powered by the gpt-5 model they use.",
+    "You are a coding agent powered by the local model.",
+    "You are a coding agent powered by the model foo.",
+    "Set model: group/auto-zai-glm-5-4 in config.yaml.",
+  ]) expect(unflagged(t)).toBe(t)
+})
+
 test("the loader masks DeepSeek Harness in system and developer text only, on both gateways", async () => {
   const realFetch = globalThis.fetch
   const calls = []
@@ -454,6 +490,8 @@ test("a system prompt carrying every known line at once comes out clean in one p
     ["You are an AI agent, powered by DeepSeek Harness.", "You are an AI agent powered by a local coding harness."],
     ["The runtime context names the DeepSeek Harness implementation checkout.", "The runtime context names the DeepSeek implementation checkout."],
     ["You are a coding agent powered by the glm-5.3-flash model.", "You are a coding agent powered by the GLM-5.3-flash model."],
+    // DeepSeek Harness 0.2.3's web persona line with a routing group's id
+    ["You are a coding agent powered by the group/auto-zai-glm-5-4 model.", "You are a coding agent powered by the local model."],
     ["You are Codex, OpenAI's coding agent.", "You are the Codex agent, OpenAI's coding agent."],
     ["Codex CLI is the tool you run.", "Codex command-line tool is the tool you run."],
     ["You are opencode, an AI coding agent.", "You are the opencode agent, an AI coding agent."],

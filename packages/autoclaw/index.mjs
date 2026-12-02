@@ -122,6 +122,19 @@ const FLAGGED = [
   // model" sentence, in any case, comes out in that one form. Only that
   // sentence: a glm-5.3 in a path, a model id or code elsewhere is left.
   [/(powered by )the GLM-([\w-]+(?:\.[\w-]+)*)(\s*\[[\w-]+\])?(\s+model\b)/gi, "$1the GLM-$2$4"],
+  // DeepSeek Harness's web preset (dsh-web-app 0.2.3-alpha.3's personaPrefix and
+  // its standard, ptc and cordis presets) opens with a second persona line,
+  // "You are a coding agent powered by the {{model}} model.", the slot
+  // filled with whatever model id dsh was given: through magpie a routing
+  // group ("group/auto-zai-glm-5-4") or a plain id. With DeepSeek Harness
+  // masked, 0.2.31 still sent it as is and AutoClaw answered 406 (Discord,
+  // 狮子座, 12-02). #924 reported this sentence refused for a lowercase
+  // glm id, and its reporter's fix wrote "powered by the local model." for
+  // the model name; the GLM-<x> form the rules above write is the one probed
+  // to pass on 11-03, so that one stays. Every other id in this one dsh
+  // sentence becomes "the local model". The same words elsewhere in system,
+  // without "You are a coding agent powered by the", are left.
+  [/You are a coding agent,?\s+powered by the (?!GLM-[\w-]+(?:\.[\w-]+)*\s+model\b|local model\b)[^\n]+?\s+model\b/gi, "You are a coding agent powered by the local model"],
   // WorkBuddy's CLI template still opens "You are CodeBuddy Code." (#466);
   // "You are CodeBuddy" alone passes.
   [/You are CodeBuddy Code/gi, "You are the CodeBuddy Code CLI"],
