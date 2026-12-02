@@ -172,6 +172,23 @@ magpie plugin add @magpie-community/opencode-agy-cli-auth
    在这里会合并成一个模型的多个变体，请求时再映射回对应的 agy ID。
 3. 在客户端里选用这个模型即可。
 
+### 中转站账号（Gemini API Key）
+
+除 agy 自己的 Google 登录外，`agy-cli` 也可以把 agy 当作 Gemini API 中转站的客户端：在
+Sign in 里选「中转 API Key（BaseURL + Key）」，填入中转的 BaseURL 和 Key。插件先带这个 Key
+请求 `<base>/v1beta/models` 校验，Key 被拒或地址不是 Gemini API 时直接报出中转的回应；
+通过后作为本 provider 的一个账号。它的 agy 以 `GEMINI_API_KEY` 和
+`GOOGLE_GEMINI_BASE_URL` 启动，不读也不写 Google 登录；Magpie 像对待订阅账号一样在这些
+中转账号之间切换、轮换和故障转移。
+
+agy 内部的标题生成和安全初筛会请求 `gemini-3.1-flash-lite-preview` 并要求 MINIMAL 思考
+等级，有的中转站没有这个模型（404）或拒绝 MINIMAL（400；最低是 low）。把
+`AGY_RELAY_LITE_MODEL` 设成该中转的相近模型后，插件的本地代理会把这两类请求改写成它，并
+使用 `AGY_RELAY_LITE_LEVEL`（默认 `low`）；主对话的模型和等级原样通过。
+
+`AGY_RELAY_PROVIDER` 可以指定 magpie `providers.json` 里的一个 provider，在没有账号上下文
+时（后台模型目录、`agy models`）作为默认中转；不设则只用 Sign in 里添加的中转账号。
+
 ## 生图与改图
 
 `agy-cli/gemini-3.1-flash-image` 是一个只出图的模型，在 Magpie 的 设置 → 图片 → 图片生成 里可选。
@@ -283,6 +300,9 @@ macOS 上，以 LaunchDaemon 方式运行的 Magpie 不在你的登录会话里�
 | `AGY_CLI_DISABLE_AUTO_UPDATE` | 插件启动的 agy 设为 `true` | agy 自己的变量。你设置了就原样传给 agy，见「环境要求」 |
 | `AGY_BRIDGE_PREFILL` | 开启 | 设为 `0` 恢复对 assistant 预填尾巴的原生 400 拒绝，见「助手预填」 |
 | `AGY_BRIDGE_PREFILL_CARRIER_NOTE` | 英文系统提示行 | 预填片段渲染时的提示行文本（发给模型） |
+| `AGY_RELAY_PROVIDER` | 未设置 | magpie `providers.json` 里的 provider id，在没有账号上下文时作为默认中转（后台目录、`agy models`）；不设则只用 Sign in 添加的中转账号 |
+| `AGY_RELAY_LITE_MODEL` | 未设置 | 把 agy 内部对 `gemini-3.1-flash-lite-preview` 的调用改写成的模型；不设不改写 |
+| `AGY_RELAY_LITE_LEVEL` | `low` | 上述改写使用的思考等级 |
 
 ## 精简 agent（`AGY_BRIDGE_MINIMAL_AGENT=1`，已不起作用）
 

@@ -1,4 +1,4 @@
-import { agyCandidates, childEnv, spawnAgy, windowsMcpShim, windowsNcBuild, windowsTreeKill } from "./platform.mjs"
+import { agyCandidates, childEnv, defaultRelay as configuredRelay, spawnAgy, windowsMcpShim, windowsNcBuild, windowsTreeKill } from "./platform.mjs"
 import { spawn, spawnSync } from "node:child_process"
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto"
 import { once } from "node:events"
@@ -13,7 +13,7 @@ import { catalogRows, storeCatalogRows } from "./model-ids.mjs"
 import { backgroundBlocked, cannotSignIn, forgetStoredSignIn, heldByAnother, homeForOwn, isKeptId, keepOwn, keptFor, keptOthers, notHeldError, ownerUnknown, signedInEmail, storedEmail, storedSignIn, storedSignInNow, unknownOwnerError, whoOf } from "./signin.mjs"
 import { sanitizePatternFields } from "./re2-pattern.mjs"
 import { startLogin } from "./login.mjs"
-import { accountsDir, currentHome, dropHome, homeIdOfAuth, homeOf, inAccount, newHome, tokenFile } from "./account.mjs"
+import { accountScoped, accountsDir, currentHome, currentRelay, dropHome, homeIdOfAuth, homeOf, inAccount, newHome, tokenFile } from "./account.mjs"
 import { IMPORT_FROM, importedAccounts, tokenFileText } from "./import.mjs"
 import { AGY_MANUAL, installAgy, keepAgyCurrent } from "./install.mjs"
 import { documentRefusal, documentText } from "./documents.mjs"
@@ -31,6 +31,55 @@ import { appGatewayOn as gatewayIn, gatewayFreeDir } from "./gateway-free.mjs"
 import { agyTooOld } from "./agy-version.mjs"
 
 export { agyTooOld, MIN_AGY_VERSION } from "./agy-version.mjs"
+
+// agy-cli-relay: run agy in Gemini API-key mode against a Gemini API relay,
+// so agy is the client of the relay and clients reach it through magpie's
+// ACP bridge. A relay account carries its base URL and key as sign-in
+// metadata; AGY_RELAY_PROVIDER may also name a provider in magpie's
+// providers.json to use outside every account scope (the catalog, `agy
+// models`). No key is kept in this folder. The relay is handed to agy only
+// through its child environment (platform.mjs): the host's process.env is
+// shared with every other plugin and with signin.mjs, so it is left as the
+// user set it.
+const RELAY = configuredRelay()
+
+// Relay accounts: each magpie account of this provider whose sign-in
+// metadata carries relayBase and whose key is that relay's API key is one
+// relay. Magpie routes among them as it does a subscription's accounts
+// (its own account order, failover and usage), and every agy the account
+// runs is started with its key and base.
+function relayBaseOf(value) {
+  const s = typeof value === "string" ? value.trim() : ""
+  if (!s) return ""
+  return s.replace(/\/v1beta\/?$/i, "").replace(/\/+$/, "")
+}
+
+function relayOfAuth(auth) {
+  if (!auth || auth.type !== "api") return null
+  const base = relayBaseOf(auth.metadata?.relayBase)
+  const key = typeof auth.key === "string" ? auth.key.trim() : ""
+  return base && key ? { key, base } : null
+}
+
+function defaultRelay() {
+  return RELAY ? { key: RELAY.key, base: RELAY.base } : null
+}
+
+function relayMode() {
+  // An account scope without a relay is a Google sign-in even while
+  // providers.json names a default relay; work outside every scope (the
+  // background catalog) may use that default.
+  if (accountScoped()) return Boolean(currentRelay())
+  return Boolean(RELAY)
+}
+// agy-cli-relay: ACP asks the client to pick an auth method even when
+// GEMINI_API_KEY is set, and an unanswered session/new fails with
+// "Authentication required". The key itself comes from the agy child's
+// environment (platform.mjs, from the account's relay or providers.json).
+async function relayAuthenticate(conn) {
+  if (!relayMode()) return
+  await conn.request("authenticate", { methodId: "gemini-api-key" })
+}
 
 const PROVIDER_ID = "agy-cli"
 const PROVIDER_NAME = "Antigravity (local agy CLI)"
@@ -403,10 +452,59 @@ function topHelp(agyPath) {
   return probe
 }
 
-export const MODELS_SETTINGS = JSON.stringify({ modelProvider: "" })
+export function modelsSettings() {
+  return JSON.stringify({ modelProvider: relayMode() ? "gemini" : "" })
+}
 
 export async function modelsArgs(agyPath) {
-  return /^\s*--settings\b/m.test(await topHelp(agyPath)) ? ["--settings", MODELS_SETTINGS, "models"] : ["models"]
+  return /^\s*--settings\b/m.test(await topHelp(agyPath)) ? ["--settings", modelsSettings(), "models"] : ["models"]
+}
+
+// validateRelay asks a relay for its model list with the base URL and key
+// the user typed, before its account is kept. `agy models` only lists what
+// the CLI knows and never asks the key, so this is the Gemini API's own
+// list: a refused key (401/403) or a base that isn't a Gemini relay fails
+// the sign-in with what the relay said.
+async function validateRelay(base, key, signal) {
+  const url = `${base}/v1beta/models`
+  const ctl = new AbortController()
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    ctl.abort()
+  }, 20_000)
+  const onAbort = () => ctl.abort()
+  signal?.addEventListener?.("abort", onAbort, { once: true })
+  let res
+  try {
+    res = await fetch(url, {
+      headers: { accept: "application/json", "x-goog-api-key": key },
+      signal: ctl.signal,
+    })
+  } catch (error) {
+    if (signal?.aborted) throw new Error("the sign-in was cancelled")
+    if (timedOut) throw new Error(`the relay didn't answer within 20s (${base})`)
+    throw new Error(`couldn't reach ${base}: ${error?.message ?? error}`)
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener?.("abort", onAbort)
+  }
+  const text = await res.text().catch(() => "")
+  if (!res.ok) {
+    let said = ""
+    try {
+      said = JSON.parse(text)?.error?.message ?? ""
+    } catch {}
+    const hint = res.status === 401 || res.status === 403 ? "the relay refused the key" : "the relay refused the request"
+    throw new Error(`${hint} (HTTP ${res.status}${said ? `: ${said.slice(0, 200)}` : ""})`)
+  }
+  let list
+  try {
+    list = JSON.parse(text)?.models
+  } catch {
+    throw new Error("the relay didn't answer with a model list")
+  }
+  if (!Array.isArray(list) || !list.length) throw new Error("the relay listed no models")
 }
 
 export function noDefaultCustomizationsArgs(agyPath) {
@@ -564,10 +662,13 @@ async function listOffered(agyPath) {
 
 async function listAgyModels(agyPath) {
   // a listing nobody asked for doesn't run an agy that would start its own
-  // Google sign-in (signin.mjs); the catalog it has stays
-  if (await backgroundBlocked()) return null
+  // Google sign-in (signin.mjs); the catalog it has stays. A relay account's
+  // agy is signed in with its API key: there is no Google sign-in to look for.
+  const blocked = relayMode() ? "" : await backgroundBlocked()
+  if (blocked) return null
   if (await gatewayListed(agyPath)) return listOffered(agyPath)
-  const { err, stdout, stderr, code, timedOut } = await execOnce(agyPath, await modelsArgs(agyPath), { timeoutMs: 15_000, unrefTimer: true })
+  const args = await modelsArgs(agyPath)
+  const { err, stdout, stderr, code, timedOut } = await execOnce(agyPath, args, { timeoutMs: 15_000, unrefTimer: true })
   // null, not FALLBACK_MODELS: a failed listing must not overwrite a dynamic catalog.
   if (err || timedOut || code !== 0) {
     if (err || timedOut) return null
@@ -601,14 +702,27 @@ async function servedDespite(agyPath, why) {
 // answered, and a turn that then can't pick its model says it too.
 const refusals = new Map()
 
-function noteRefusal(why) {
+// accountStateKey is the key a per-account map files its entry under: the
+// account's home, and the relay it runs against when it runs against one.
+// A relay account has no home of its own (its agy is signed in with the
+// relay's API key), so without the relay every relay would share one
+// catalog and one refusal. Outside every scope the default relay's key
+// stands in, where relayMode() does.
+function accountStateKey() {
   const home = currentHome() ?? ""
-  if (why) refusals.set(home, why)
-  else refusals.delete(home)
+  const relay = currentRelay() || (accountScoped() ? null : defaultRelay())
+  if (!relay) return home
+  return `${home}\nrelay:${createHash("sha256").update(`${relay.base}\n${relay.key}`).digest("hex").slice(0, 12)}`
+}
+
+function noteRefusal(why) {
+  const key = accountStateKey()
+  if (why) refusals.set(key, why)
+  else refusals.delete(key)
 }
 
 function refusalOf() {
-  return refusals.get(currentHome() ?? "") || ""
+  return refusals.get(accountStateKey()) || ""
 }
 
 // An account Google disabled (agy's "This service has been disabled in
@@ -646,7 +760,7 @@ function isDisabledRefusal(error) {
 // refusalNow is the account's refusal, asking agy once when no listing of
 // it has said yet (a request before the first models()).
 async function refusalNow(agyPath) {
-  if (refusals.has(currentHome() ?? "")) return refusalOf()
+  if (refusals.has(accountStateKey())) return refusalOf()
   if (!agyPath || await backgroundBlocked()) return ""
   // the gateway's listing says nothing of the Google account
   if (await gatewayListed(agyPath)) return ""
@@ -777,8 +891,8 @@ const OFFER_RECHECK_MS = 5 * 60 * 1000
 const modelStates = new Map()
 
 function ms() {
-  const home = currentHome() ?? ""
-  let state = modelStates.get(home)
+  const key = accountStateKey()
+  let state = modelStates.get(key)
   if (!state) {
     state = {
       cachedModelCatalog: fallbackModelCatalog(),
@@ -794,7 +908,7 @@ function ms() {
       offeredGen: 0,
       offerRecheckAt: null,
     }
-    modelStates.set(home, state)
+    modelStates.set(key, state)
   }
   return state
 }
@@ -848,12 +962,16 @@ function noteOfferedModels(configOptions, models, { update = false } = {}) {
 
 // A model the session offers that `agy models` did not list is served as is.
 function withOffered(list) {
-  if (!ms().acpOfferedModels) return list
+  // agy-cli-relay: the relay's own `agy models` list is the truth; what an
+  // agy acp session offers can include models the relay doesn't serve
+  // (Claude, GPT-OSS, image models), which would fail at set_model.
+  if (relayMode() || !ms().acpOfferedModels) return list
   const covered = new Set(list.flatMap(model => [model.id, modelFamilyId(model)]))
   return [...list, ...[...ms().acpOfferedModels].filter(([id]) => !covered.has(id)).map(([id, name]) => ({ id, name }))]
 }
 
 function offeredFilter(list) {
+  if (relayMode()) return list.filter(model => /^gemini-/i.test(model.id))
   if (!ms().acpOfferedModels) return list.filter(model => /^gemini-/i.test(model.id))
   return withOffered(list.filter(model => ms().acpOfferedModels.has(model.id) ||
     (modelFamilyId(model) && ms().acpOfferedModels.has(modelFamilyId(model)))))
@@ -905,6 +1023,8 @@ function killQuietly(child) {
 async function probeOfferedModels(agyPath) {
   const state = ms()
   const home = currentHome()
+  // the state ms() files this probe under: accountStateKey needs the relay too
+  const relay = currentRelay()
   const gen = state.offeredGen
   let workspace = null
   let child = null
@@ -936,6 +1056,7 @@ async function probeOfferedModels(agyPath) {
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
       })
       if (agyTooOld(init?.agentInfo?.version ?? null)) return
+      await relayAuthenticate(conn)
       const session = await conn.request("session/new", { cwd: workspace, mcpServers: [] })
       if (gen === state.offeredGen) {
         inAccount(home, () => {
@@ -943,7 +1064,7 @@ async function probeOfferedModels(agyPath) {
           const tier = session?._meta?.antigravity?.tier?.id
           ms().acpTier = typeof tier === "string" && tier ? tier : null
           noteOfferedModels(session?.configOptions, session?.models)
-        })
+        }, relay ? { relay } : {})
       }
       const caps = init?.agentCapabilities ?? {}
       if (session?.sessionId && (caps.sessionCapabilities?.close ?? caps.session_capabilities?.close)) {
@@ -1110,20 +1231,22 @@ function searchModel(models) {
 async function agySearch({ query, count } = {}, ctx = {}) {
   const q = typeof query === "string" ? query.trim() : ""
   if (!q) throw new Error("query is required")
-  const { home: savedHome, email, given } = await accountOfAuth(ctx.getAuth)
-  const own = savedHome ? { home: savedHome } : ownChoice(email,
-    inAccount(null, () => storedSignInNow()) ?? (email ? await inAccount(null, () => storedSignIn()) : null), given)
+  // agy-cli-relay: a relay account searches as its relay's agy, as every
+  // request does; only an account of agy's own sorts out a Google sign-in.
+  const own = await ownOfAuth(ctx.getAuth)
   if (own.refuse) throw new SearchStatusError(401, own.refuse)
-  return inAccount(own.home, () => searchAsAccount(q, count, email, ctx.abort))
+  return inAccount(own.home, () => searchAsAccount(q, count, own.email, ctx.abort), own.relay ? { relay: own.relay } : {})
 }
 
 async function searchAsAccount(query, count, email, abort) {
   const agy = findAgy()
   if (!agy) throw new SearchStatusError(503, "agy CLI not found on this machine")
-  const stored = storedSignInNow()
-  const notSignedIn = cannotSignIn(stored)
+  // a relay account signs agy in with its API key, not a Google sign-in
+  const relay = relayMode()
+  const stored = relay ? null : storedSignInNow()
+  const notSignedIn = relay ? "" : cannotSignIn(stored)
   if (notSignedIn) throw new SearchStatusError(401, notSignedIn)
-  if (heldByAnother(stored, email)) throw new SearchStatusError(401, notHeldError(email))
+  if (!relay && heldByAnother(stored, email)) throw new SearchStatusError(401, notHeldError(email))
   const own = await geminiDirArgs(agy)
   const agyDir = own.dir ? path.join(own.dir, "antigravity-cli")
     : path.join(currentHome() || os.homedir(), ".gemini", "antigravity-cli")
@@ -1180,6 +1303,7 @@ async function searchAsAccount(query, count, email, abort) {
       })
       const tooOld = agyTooOld(init?.agentInfo?.version ?? null)
       if (tooOld) throw new SearchStatusError(503, tooOld)
+      await relayAuthenticate(conn)
       let session
       try {
         session = await conn.request("session/new", { cwd: workspace, mcpServers: [] })
@@ -3154,6 +3278,9 @@ class Proc {
     this.appendable = capabilities._meta?.antigravity?.systemPrompt?.append === true
     this.resumable = !!(capabilities.sessionCapabilities?.resume ?? capabilities.session_capabilities?.resume)
     this.closable = !!(capabilities.sessionCapabilities?.close ?? capabilities.session_capabilities?.close)
+    // agy-cli-relay: sign this ACP connection in with the relay's API key
+    // before any session opens or resumes.
+    await relayAuthenticate(this.conn)
     this.phases.initialize_ms = Date.now() - started
   }
 
@@ -10773,9 +10900,21 @@ async function importSignIns(texts) {
 // ownOfAuth is where the account a saved sign-in is runs (ownChoice),
 // after the first keyring read, as a request waits for it.
 async function ownOfAuth(getAuth) {
+  // agy-cli-relay: a relay account signs agy in with an API key, not a
+  // Google account, so there is no account of agy's own to sort out. The
+  // relay is the account's own (its metadata), else the one
+  // AGY_RELAY_PROVIDER names in providers.json.
+  const auth = typeof getAuth === "function" ? await getAuth() : getAuth
+  // a Google sign-in (oauth, or an account kept as an email) stays Google
+  // even while providers.json names a relay; an API-key account with no
+  // relay metadata is the legacy single-relay account.
+  const googleAccount = auth?.type === "oauth" || typeof auth?.metadata?.email === "string"
+  const relay = relayOfAuth(auth) ?? (googleAccount ? null : defaultRelay())
+  if (relay) return { home: null, relay, email: "" }
   const { home, email, given } = await accountOfAuth(getAuth)
-  return home ? { home } : ownChoice(email,
-    inAccount(null, () => storedSignInNow()) ?? (email ? await inAccount(null, () => storedSignIn()) : null), given)
+  if (home) return { home, email }
+  return { ...ownChoice(email,
+    inAccount(null, () => storedSignInNow()) ?? (email ? await inAccount(null, () => storedSignIn()) : null), given), email }
 }
 
 // ownHome is where an account of agy's own (saved as email) runs, given
@@ -10911,6 +11050,12 @@ export const AntigravityBridgePlugin = async () => {
       },
       // Magpie's usage hook; OpenCode ignores this extension. agy owns auth.
       usage: async (getAuth) => {
+        // agy-cli-relay: a relay has no agy subscription to read; no windows
+        // says just that, without the error agy's Google usage read gives.
+        const auth = typeof getAuth === "function" ? await getAuth() : getAuth
+        const googleAccount = auth?.type === "oauth" || typeof auth?.metadata?.email === "string"
+        const relay = relayOfAuth(auth) ?? (googleAccount ? null : defaultRelay())
+        if (relay) return { windows: [], user: relay.base }
         const { home, email, given } = await accountOfAuth(getAuth)
         // saved without its email, beside another account of agy's own:
         // whose agy's sign-in is can't be told for it (#1599)
@@ -10962,11 +11107,56 @@ export const AntigravityBridgePlugin = async () => {
             return googleSignIn(agy, account)
           },
         },
+        {
+          // agy-cli-relay: one account per relay. Magpie asks these two
+          // questions in its Sign in dialog; every relay added this way is
+          // an account of this provider, and magpie routes among them with
+          // the same rules as a subscription's accounts (its order,
+          // failover on 401/403/429, and usage it knows).
+          type: "api",
+          label: "Relay API key (Base URL + key)",
+          labels: { zh: "中转 API Key（BaseURL + Key）", "zh-TW": "中轉 API Key（BaseURL + Key）" },
+          prompts: [
+            {
+              type: "text",
+              key: "relayBase",
+              message: "Relay base URL",
+              messages: { zh: "中转 BaseURL（如 https://relay.example.com）", "zh-TW": "中轉 BaseURL（如 https://relay.example.com）" },
+              placeholder: "https://relay.example.com",
+              validate: (value) => /^https?:\/\/[^\s/]+/i.test(String(value ?? "").trim()) ? null : "an http:// or https:// base URL",
+            },
+            {
+              type: "password",
+              key: "relayKey",
+              message: "Relay API key",
+              messages: { zh: "中转 API Key", "zh-TW": "中轉 API Key" },
+              placeholder: "sk-…",
+            },
+          ],
+          authorize: async (inputs, { signal } = {}) => {
+            const base = relayBaseOf(inputs?.relayBase)
+            const key = String(inputs?.relayKey ?? "").trim()
+            if (!base) return { type: "failed", error: "a relay base URL is needed" }
+            if (!/^https?:\/\/[^\s/]+/i.test(base)) return { type: "failed", error: "the base URL must start with http:// or https://" }
+            if (!key) return { type: "failed", error: "a relay API key is needed" }
+            try {
+              await validateRelay(base, key, signal)
+            } catch (error) {
+              return { type: "failed", error: `the relay didn't answer: ${error?.message ?? error}` }
+            }
+            return { type: "success", key, metadata: { relayBase: base } }
+          },
+        },
       ],
       loader: async (getAuth) => {
         // the account's own home, null for agy's own sign-in: every agy
-        // its requests run is started there
-        const { home: savedHome, email, given } = await accountOfAuth(getAuth)
+        // its requests run is started there. A relay account (metadata
+        // relayBase) has no Google home: its key and base go to every agy
+        // it starts, through the account scope.
+        const auth = typeof getAuth === "function" ? await getAuth() : getAuth
+        const googleAccount = auth?.type === "oauth" || typeof auth?.metadata?.email === "string"
+        const relay = relayOfAuth(auth) ?? (googleAccount ? null : defaultRelay())
+        const { home: savedHome, email, given } = relay ? { home: null, email: "", given: true } : await accountOfAuth(getAuth)
         return {
           baseURL: "agy://local",
           apiKey: "agy",
@@ -10975,7 +11165,8 @@ export const AntigravityBridgePlugin = async () => {
           // last keyring read (none yet after a start: it is waited for, so
           // the first request isn't sent as the account agy holds)
           fetch: async (fetchInput, init = {}) => {
-           const own = savedHome ? { home: savedHome } : ownChoice(email,
+           // agy-cli-relay: an API key needs no Google account; run agy's own.
+           const own = relay ? { home: null, relay } : savedHome ? { home: savedHome } : ownChoice(email,
              inAccount(null, () => storedSignInNow()) ?? (email ? await inAccount(null, () => storedSignIn()) : null), given)
            return inAccount(own.home, async () => {
             const home = currentHome()
@@ -11007,8 +11198,10 @@ export const AntigravityBridgePlugin = async () => {
             // nothing stored to sign agy in with: agy would only start its
             // own Google sign-in, so the account is told to sign in again
             // (from the last read; a request doesn't wait for a new one)
-            const stored = storedSignInNow()
-            const notSignedIn = cannotSignIn(stored)
+            // agy-cli-relay: an API-key sign-in has no Google account to
+            // check; agy fails the request itself if the key is refused.
+            const stored = relay ? null : storedSignInNow()
+            const notSignedIn = relay ? "" : cannotSignIn(stored)
             if (notSignedIn) {
               // out of reach, signing in again here mends nothing
               const why = stored?.state === "unreachable" ? notSignedIn : `${notSignedIn}: sign in again in magpie, or run \`agy\` in a terminal`
@@ -11016,14 +11209,14 @@ export const AntigravityBridgePlugin = async () => {
             }
             // an account of agy's own that agy no longer holds: its request
             // would go out as the account agy holds now
-            if (heldByAnother(stored, email)) {
+            if (!relay && heldByAnother(stored, email)) {
               return jsonError(401, notHeldError(email), undefined, { headers: { "X-Magpie-Sign-In": "expired" } })
             }
             // or one whose sign-in may be another account's (#1599)
-            if (own.refuse) {
+            if (!relay && own.refuse) {
               return jsonError(401, own.refuse, undefined, { headers: { "X-Magpie-Sign-In": "expired" } })
             }
-            const disabledAgo = disabledNow(home)
+            const disabledAgo = relay ? null : disabledNow(home)
             if (disabledAgo != null) {
               logBridgeEvent(null, null, "refuse_held", "account_disabled", {}, { held_ms: disabledAgo })
               return jsonError(403, `agy bridge: ${ACCOUNT_DISABLED_REFUSED}`, undefined, { headers: NO_RETRY_HEADERS })
@@ -11065,7 +11258,12 @@ export const AntigravityBridgePlugin = async () => {
               (requestHeader(fetchInput, init, "x-magpie-subagent") && agentSummaryAsk(body) ? AGENT_SUMMARY_SCOPE : "")
             // an account's conversations are its own: its agy has them
             const callerWorkDir = namedWorkDirectory(body, init)
-            const convKey = (home ? `acct:${path.basename(home)}:` : "") + conversationKey(body, sessionScope, callerWorkDir || "")
+            // a relay's conversations are its own: its agy processes carry
+            // its key, so one relay's session is never resumed on another's
+            const relayTag = relay
+              ? `relay:${createHash("sha256").update(relay.base + "\n" + relay.key).digest("hex").slice(0, 12)}:`
+              : ""
+            const convKey = relayTag + (home ? `acct:${path.basename(home)}:` : "") + conversationKey(body, sessionScope, callerWorkDir || "")
             if (skipSuggestion) {
               logSessionEvent({ convKey }, "prompt_suggestion", {}, "suggestion_skipped")
               return bufferedAnthropicResponse(body, {
@@ -11179,8 +11377,12 @@ export const AntigravityBridgePlugin = async () => {
               const begin = (proc, history) => beginTurn(proc, history, body, callerWorkDir, model, selection, answeredIds, grownTools)
               const retryFresh = () => inAccount(home, async () => {
                 forgetStoredSignIn()
-                const fresh = await storedSignIn({ fresh: true })
-                if (cannotSignIn(fresh) || heldByAnother(fresh, email) || (home == null && (email ? ownerUnknown(fresh) : given) && anotherOwn(email))) return null
+                // a relay account retries on its relay: there is no Google
+                // sign-in to check, and its agy must keep the relay's key
+                if (!relay) {
+                  const fresh = await storedSignIn({ fresh: true })
+                  if (cannotSignIn(fresh) || heldByAnother(fresh, email) || (home == null && (email ? ownerUnknown(fresh) : given) && anotherOwn(email))) return null
+                }
                 if (resultBlocks.length && replayHistoryProblem(body, resultBlocks)) return null
                 const spare = await takeSpare(agy, workDir, media)
                 if (spare) await spare.stop().catch(() => {})
@@ -11192,7 +11394,7 @@ export const AntigravityBridgePlugin = async () => {
                   true,
                   (p, h) => beginTurn(p, h, body, callerWorkDir, model, selection, null),
                 )
-              })
+              }, relay ? { relay } : {})
               let keptSession = false
               if (resultBlocks.length) {
                 const matches = matchToolResults(body, resultBlocks, sessionScope)
@@ -11445,7 +11647,7 @@ export const AntigravityBridgePlugin = async () => {
             } catch (error) {
               return jsonError(error.statusCode ?? 502, error.message, error.code, { noRetry: error.noRetry })
             }
-           })
+           }, relay ? { relay } : {})
           },
         }
       },
@@ -11514,9 +11716,12 @@ export const AntigravityBridgePlugin = async () => {
             } : {}),
           }
         }
-        out[IMAGE_MODEL_ID] = imageModelEntry(PROVIDER_ID)
+        // agy-cli-relay: this image model is agy's own; a relay that
+        // doesn't list it can't generate with it. The relay's listed image
+        // models (if any) are not ACP models and don't come through here.
+        if (!relayMode()) out[IMAGE_MODEL_ID] = imageModelEntry(PROVIDER_ID)
         return out
-       })
+       }, own.relay ? { relay: own.relay } : {})
       },
     },
   }

@@ -3,7 +3,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { currentHome } from "./account.mjs"
-import { spawnAgy, windowsTreeKill } from "./platform.mjs"
+import { relayInEffect, spawnAgy, windowsTreeKill } from "./platform.mjs"
 import { agyRefusal } from "./usage.mjs"
 import { defuseSlashCommands } from "./cloak.mjs"
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
@@ -445,6 +445,11 @@ export async function runOneshotAgySession({
       const tooOld = agyTooOld?.(initRes?.agentInfo?.version)
       if (tooOld) throw new OneshotAgyError(503, tooOld, { noRetry: true })
       closable = Boolean(initRes?.agentCapabilities?.sessionCapabilities?.close)
+
+      // agy-cli-relay: in Gemini API-key mode an ACP client must pick the
+      // gemini-api-key method before session/new, as index.mjs does; without
+      // it session/new fails with "Authentication required".
+      if (relayInEffect()) await conn.request("authenticate", { methodId: "gemini-api-key" }, START_TIMEOUT_MS)
 
       const session = await conn.request("session/new", {
         cwd: wd,

@@ -272,6 +272,28 @@ After installing, sign in from Magpie; no terminal needed.
    and each request is mapped back to the matching agy ID.
 3. Pick the model in your client as usual.
 
+### Relay accounts (Gemini API key)
+
+Besides agy's Google sign-in, `agy-cli` can run agy as the client of a Gemini
+API relay: choose "Relay API key (Base URL + key)" in Sign in and give the
+relay's base URL and key. The plugin first asks `<base>/v1beta/models` with
+that key, so a refused key or an address that isn't a Gemini API fails the
+sign-in with what the relay said. The relay is then one account of this
+provider: its agy runs with `GEMINI_API_KEY` and `GOOGLE_GEMINI_BASE_URL`
+set, no Google sign-in is read or written, and Magpie switches, rotates and
+fails over among relay accounts as it does a subscription's accounts.
+
+agy's own title generator and safety pre-check ask for
+`gemini-3.1-flash-lite-preview` with thinking level MINIMAL, which a relay may
+not serve (404) or may refuse (400; its lowest level is low). Set
+`AGY_RELAY_LITE_MODEL` to the relay's nearest model and the plugin's local
+proxy rewrites those two calls to it with `AGY_RELAY_LITE_LEVEL` (default
+`low`); the main conversation's model and level pass through untouched.
+
+`AGY_RELAY_PROVIDER` names a provider in magpie's `providers.json` to use as
+the default relay where no account is in scope (the background catalog,
+`agy models`); without it, only relay accounts added in Sign in are used.
+
 ## Image generation and editing
 
 `agy-cli/gemini-3.1-flash-image` is an image-only model, offered in Magpie's
@@ -414,6 +436,9 @@ The plugin gets these from magpie's own process, so set them before magpie start
 | `AGY_CLI_DISABLE_AUTO_UPDATE` | `true` for the plugin's agy processes | agy's own variable. When you set it, agy gets your value; see "Requirements" |
 | `AGY_BRIDGE_PREFILL` | on | Set to `0` to restore the stock 400 reject for assistant prefill tails; see "Assistant prefill" |
 | `AGY_BRIDGE_PREFILL_CARRIER_NOTE` | English system note | The note line rendered before a prefill fragment (sent to the model) |
+| `AGY_RELAY_PROVIDER` | unset | A provider id in magpie's `providers.json` used as the default relay where no account is in scope (the background catalog, `agy models`); unset means only relay accounts added in Sign in |
+| `AGY_RELAY_LITE_MODEL` | unset | The model agy's internal `gemini-3.1-flash-lite-preview` calls are rewritten to; unset leaves them unchanged |
+| `AGY_RELAY_LITE_LEVEL` | `low` | The thinking level used with that rewrite |
 
 ## Minimal agent (`AGY_BRIDGE_MINIMAL_AGENT=1`, no longer has an effect)
 

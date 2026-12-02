@@ -50,6 +50,7 @@ export const ONESHOT_ACP_FILE = path.join(REPO_DIR, "oneshot-acp.mjs")
 export const GATEWAY_FREE_FILE = path.join(REPO_DIR, "gateway-free.mjs")
 export const DEFAULT_AGENT_FILE = path.join(REPO_DIR, "default-agent.mjs")
 export const AGENT_SUMMARY_FILE = path.join(REPO_DIR, "agent-summary.mjs")
+export const RELAY_PROXY_FILE = path.join(REPO_DIR, "relay-proxy.mjs")
 export const MESSAGES_URL = "agy://local/v1/messages"
 export const COUNT_TOKENS_URL = "agy://local/v1/messages/count_tokens"
 export const CATALOG_TTL_MS = 5 * 60 * 1000
@@ -745,6 +746,7 @@ export async function createBridgeKit(options = {}) {
   const gatewayFreeUrl = pathToFileURL(GATEWAY_FREE_FILE).href
   const defaultAgentUrl = pathToFileURL(DEFAULT_AGENT_FILE).href
   const agentSummaryUrl = pathToFileURL(AGENT_SUMMARY_FILE).href
+  const relayProxyUrl = pathToFileURL(RELAY_PROXY_FILE).href
   const linker = (specifier) => {
     const key = specifier.startsWith("node:") || specifier.startsWith("./") || specifier === RUNTIME_SPECIFIER
       ? specifier
@@ -772,6 +774,11 @@ export async function createBridgeKit(options = {}) {
     else if (key === "./gateway-free.mjs") module = sourceModule(GATEWAY_FREE_FILE, "", gatewayFreeUrl)
     else if (key === "./default-agent.mjs") module = sourceModule(DEFAULT_AGENT_FILE, "", defaultAgentUrl)
     else if (key === "./agent-summary.mjs") module = sourceModule(AGENT_SUMMARY_FILE, "", agentSummaryUrl)
+    // the relay proxy is a local server agy talks to; tests run no server and
+    // give agy the relay's own base URL
+    else if (key === "./relay-proxy.mjs") module = new vm.SyntheticModule(["relayProxyBase"], function init() {
+      this.setExport("relayProxyBase", (relay) => relay.base)
+    }, { identifier: relayProxyUrl })
     else if (key === "./agy-version.mjs") {
       const file = path.join(REPO_DIR, "agy-version.mjs")
       module = sourceModule(file, "", pathToFileURL(file).href)

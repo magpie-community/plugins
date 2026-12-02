@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process"
+import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { accountEnv, currentHome } from "./account.mjs"
+import { accountEnv, accountScoped, currentHome, currentRelay } from "./account.mjs"
+import { relayProxyBase } from "./relay-proxy.mjs"
 
 export function agyCandidates(env, home, platform = process.platform) {
   const windows = platform === "win32"
@@ -84,6 +86,45 @@ export function agySpawnSpec(file, args, platform = process.platform, env = proc
   }
 }
 
+// The relay providers.json names in AGY_RELAY_PROVIDER, read once: the
+// default account, used by work outside every account scope (the catalog,
+// `agy models`) and by an API-key account with no relay of its own. Unset
+// means there is no default relay: relay accounts carry their own base URL
+// and key. Never written into the host's process.env: that is shared with
+// every other plugin and with signin.mjs, which reads GEMINI_API_KEY as a
+// sign-in.
+let defaultRelayCache
+export function defaultRelay() {
+  if (defaultRelayCache !== undefined) return defaultRelayCache
+  const id = String(process.env.AGY_RELAY_PROVIDER || "").trim()
+  if (!id) {
+    defaultRelayCache = null
+    return null
+  }
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.join(os.homedir(), ".config", "magpie", "providers.json"), "utf8"))
+    const provider = (cfg?.providers || []).find((p) => p.id === id)
+    if (!provider?.key || !provider?.gemini) {
+      defaultRelayCache = null
+      return null
+    }
+    const base = String(provider.gemini).replace(/\/v1beta\/?$/i, "").replace(/\/+$/, "")
+    defaultRelayCache = { key: String(provider.key), base }
+  } catch {
+    defaultRelayCache = null
+  }
+  return defaultRelayCache
+}
+
+// relayInEffect is whether an agy started now runs against a relay: the
+// account's own, the default relay outside every account scope, or an env a
+// caller marked with AGY_CLI_RELAY.
+export function relayInEffect(extra = {}) {
+  return Boolean(currentRelay() ||
+    (!accountScoped() && (defaultRelay() || process.env.AGY_CLI_RELAY === "1")) ||
+    extra?.AGY_CLI_RELAY === "1")
+}
+
 // The environment an agy child runs with. A value the user set for
 // AGY_CLI_DISABLE_AUTO_UPDATE (in the parent's environment or the caller's)
 // is kept as written. Only when nobody set it do the plugin's children run
@@ -107,10 +148,33 @@ export function childEnv(parent = process.env, extra = {}, platform = process.pl
   if (![...names.keys()].some(name => name.toUpperCase() === "AGY_CLI_DISABLE_AUTO_UPDATE")) {
     env.AGY_CLI_DISABLE_AUTO_UPDATE = "true"
   }
+  // agy-cli-relay: the account's relay (or the one providers.json names)
+  // wins over any key already in the environment. A Google account's scope
+  // has no relay and must not inherit the host's default one. The base URL
+  // is the local proxy (relay-proxy.mjs), which rewrites agy's internal
+  // monitor and title calls the relay can't serve.
+  const relay = currentRelay() || (accountScoped() ? null : defaultRelay())
+  if (relay) {
+    env.GEMINI_API_KEY = relay.key
+    env.GOOGLE_GEMINI_BASE_URL = relayProxyBase(relay)
+    env.AGY_CLI_RELAY = "1"
+  } else if (accountScoped()) {
+    delete env.GEMINI_API_KEY
+    delete env.GOOGLE_GEMINI_BASE_URL
+    delete env.AGY_CLI_RELAY
+  }
   return env
 }
 
 export function spawnAgy(file, args, options = {}) {
+  // agy-cli-relay: every ACP session runs agy in Gemini API-key mode, the same
+  // mode `agy models` lists with (childEnv sets GEMINI_API_KEY and
+  // GOOGLE_GEMINI_BASE_URL from the account's relay or providers.json).
+  // Outside any account scope the host's default relay still applies.
+  const relaySpawn = relayInEffect(options?.env)
+  if (relaySpawn && Array.isArray(args) && args[0] === "acp" && !args.includes("--settings")) {
+    args = ["--settings", JSON.stringify({ modelProvider: "gemini" }), ...args]
+  }
   const command = agySpawnSpec(file, args)
   const env = childEnv(process.env, options?.env)
   return spawn(command.file, command.args, { ...options, ...command.options, windowsHide: true, env })

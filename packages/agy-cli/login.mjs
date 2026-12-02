@@ -1,4 +1,5 @@
 import os from "node:os"
+import { inAccount } from "./account.mjs"
 import { spawnAgy } from "./platform.mjs"
 
 // The Google sign-in, run by agy itself: `agy acp --login` (agy 1.5 and
@@ -41,7 +42,11 @@ export function startLogin(agy, { waitMs = LOGIN_WAIT_MS, startMs = LOGIN_START_
   return new Promise((resolve) => {
     let child
     try {
-      child = spawnAgy(agy, ["acp", "--login"], { cwd: os.tmpdir(), stdio: ["pipe", "pipe", "pipe"] })
+      // agy-cli-relay: the sign-in is agy's own Google flow, so it runs
+      // outside any relay scope: no relay key or base in its environment,
+      // and no --settings {"modelProvider":"gemini"} (spawnAgy adds both
+      // when a relay is in effect).
+      child = inAccount(null, () => spawnAgy(agy, ["acp", "--login"], { cwd: os.tmpdir(), stdio: ["pipe", "pipe", "pipe"] }))
     } catch (err) {
       resolve({ error: `couldn't run agy: ${err.message}` })
       return

@@ -48,9 +48,24 @@ export function currentHome() {
   return accountScope.getStore()?.home ?? null
 }
 
-// inAccount runs fn for the account at home (null: agy's own).
-export function inAccount(home, fn) {
-  return accountScope.run({ home: home || null }, fn)
+// inAccount runs fn for the account at home (null: agy's own). extra is
+// what the work needs beside the home: a relay account's { relay
+// ({ key, base }) }, which spawnAgy's childEnv starts its agy with.
+export function inAccount(home, fn, extra = {}) {
+  return accountScope.run({ ...extra, home: home || null }, fn)
+}
+
+// currentRelay is the relay the current work's agy runs against, null when
+// it runs against a Google sign-in (or no relay is in scope).
+export function currentRelay() {
+  return accountScope.getStore()?.relay ?? null
+}
+
+// accountScoped is whether this work runs for a named account at all: a
+// scope with no relay is a Google sign-in, which must not inherit the
+// host's default relay from the environment.
+export function accountScoped() {
+  return accountScope.getStore() !== undefined
 }
 
 export function tokenFile(home) {
