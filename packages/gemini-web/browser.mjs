@@ -3,7 +3,8 @@
 // The user signs in there themselves; the plugin never sees a password.
 // It reads the profile's google.com cookies through the browser's own
 // DevTools endpoint (Storage.getCookies on the browser target: nothing is
-// attached to the page the user types into) and closes the window. The
+// attached to the page the user types into) and closes the window once the
+// window has reached Gemini and Gemini takes those cookies as signed in. The
 // profile is kept: when the cookies stop working, the same profile is
 // opened again without a window and the browser renews them itself.
 import { spawn } from "node:child_process"
@@ -146,6 +147,12 @@ export async function open(profile, url, { headless = false, browser = findBrows
       const r = await cdp(port, "Storage.getCookies")
       return googleCookies(r?.cookies)
     },
+    // the addresses of the window's tabs, from the DevTools target list:
+    // read without attaching to any of them
+    async pages() {
+      const list = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(1500) }).then((r) => r.json())
+      return (Array.isArray(list) ? list : []).filter((t) => t?.type === "page" && typeof t.url === "string").map((t) => t.url)
+    },
     async close() {
       if (!exited) {
         try { child.kill("SIGTERM") } catch {}
@@ -159,24 +166,100 @@ export async function open(profile, url, { headless = false, browser = findBrows
   }
 }
 
+// onGemini says whether one of the window's tabs is the Gemini app
+export function onGemini(urls) {
+  return (urls ?? []).some((u) => {
+    try {
+      const x = new URL(u)
+      return x.protocol === "https:" && x.hostname === "gemini.google.com"
+    } catch {
+      return false
+    }
+  })
+}
+
 // signIn opens the window and waits (up to timeout) for the user to sign
-// in, then answers the cookies. It answers null when the window was
-// closed or the time ran out.
-export async function signIn(profile, { timeout = 5 * 60_000, poll = 1000, settle = 2500, opener = open } = {}) {
+// in and for the window to reach Gemini. Google's session cookies are set
+// on accounts.google.com, before the pages it may show on the way (a
+// CheckCookie or SetSID hop, a "speedbump" such as recovery options on
+// gds.google.com or passkey enrollment on myaccount.google.com, a consent
+// page) and before gemini.google.com has loaded once with them (#1837).
+// So having the cookies is not the end: the window stays open until a tab
+// is on gemini.google.com, and then until ready(cookies) answers (magpie's
+// own read of Gemini with them). It answers one of
+//   { cookies, ready }        signed in, and Gemini took the cookies
+//   { state: "none", closed } no Google session: the window was closed
+//                             (closed) or the time ran out
+//   { state: "away", url }    a Google session, but the window never got
+//                             to Gemini and Gemini didn't take the cookies
+//   { state: "refused", error } the window was on Gemini, but Gemini
+//                             didn't take the cookies when magpie read it
+// A window closed (or timed out) with a session still gets one last read,
+// so a sign-in that ended on a page of Google's own is not lost.
+export async function signIn(
+  profile,
+  { timeout = 5 * 60_000, poll = 1000, settle = 2500, recheck = 5000, ready = async () => true, opener = open } = {},
+) {
   const b = await opener(profile, SIGN_IN)
+  let session = null
+  let gemini = false
+  let url = ""
+  let error = ""
+  let checkedAt = -Infinity
+  let seenPage = false
+  let empty = 0
+  const check = async (c) => {
+    checkedAt = Date.now()
+    try {
+      const r = await ready(c)
+      if (r) return { cookies: c, ready: r }
+      error = ""
+    } catch (e) {
+      error = String(e?.message ?? e)
+    }
+    return null
+  }
   try {
     const end = Date.now() + timeout
     while (Date.now() < end && !b.exited) {
       const c = await b.cookies().catch(() => null)
+      // an opener with no tab list (an older handle) is taken as on Gemini
+      const pages = b.pages ? await b.pages().catch(() => null) : undefined
+      if (pages) {
+        // Chrome on macOS outlives its last window: no tab left is the
+        // window closed
+        if (pages.length) {
+          seenPage = true
+          empty = 0
+        } else if (seenPage && ++empty >= 2) break
+        const away = pages.find((u) => !onGemini([u]))
+        if (away) url = away
+      }
       if (c && hasSession(c)) {
-        // let the redirect to gemini.google.com finish, so the cookies it
-        // sets are in the jar too
-        await sleep(settle)
-        return (await b.cookies().catch(() => null)) ?? c
+        session = c
+        if (pages === undefined || (pages && onGemini(pages))) {
+          if (!gemini) {
+            // let the app's first load finish, so the cookies it sets are
+            // in the jar too
+            gemini = true
+            await sleep(settle)
+          }
+          if (Date.now() - checkedAt >= recheck) {
+            const now = (await b.cookies().catch(() => null)) ?? c
+            if (hasSession(now)) session = now
+            const ok = await check(session)
+            if (ok) return ok
+          }
+        }
       }
       await sleep(poll)
     }
-    return null
+    if (!session) return { state: "none", closed: b.exited || (seenPage && empty >= 2) }
+    const last = await b.cookies().catch(() => null)
+    if (last && hasSession(last)) session = last
+    const ok = await check(session)
+    if (ok) return ok
+    return gemini ? { state: "refused", error } : { state: "away", url, error }
   } finally {
     await b.close()
   }

@@ -47,6 +47,39 @@ export function cookiesOf(auth) {
   }
 }
 
+// signedIn is the read that ends the sign-in window: Gemini's /app page
+// with the window's cookies, which names an XSRF token only when Gemini
+// takes them as signed in. It never rotates the cookies: the window's
+// browser still holds the same session.
+async function signedIn(cookies, fetchImpl) {
+  const t = await new Session({ cookies, fetchImpl }).page(AbortSignal.timeout(20000))
+  return t.at && t.bl ? t : null
+}
+
+const hostOf = (u) => {
+  try {
+    return new URL(u).hostname
+  } catch {
+    return ""
+  }
+}
+
+// signInFailure says why a sign-in window ended without an account. None
+// of these is an expired sign-in: the account was never taken.
+export function signInFailure(r) {
+  const why = r?.error ? `（${r.error}）` : ""
+  switch (r?.state) {
+    case "away": {
+      const at = hostOf(r.url)
+      return `窗口没有打开 Gemini${at ? `，停在了 ${at}` : ""}${why}。请再试一次，登录后按提示继续，等 Gemini 打开后窗口会自己关闭。`
+    }
+    case "refused":
+      return `窗口里已打开 Gemini，但 magpie 用这次登录读 Gemini 时没有被认作已登录${why}。如果浏览器和 magpie 走的网络或代理不同，请让它们走同一个出口后再试。`
+    default:
+      return r?.closed ? "窗口在登录 Google 账号前被关闭了，请再试一次。" : "五分钟内没有在窗口里登录 Google 账号，请再试一次。"
+  }
+}
+
 export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, browser = { signIn, renew, profileRoot } } = {}) {
   // one Session per account, kept across requests so the page's tokens
   // and the account's model list are read once, not per request
@@ -125,23 +158,17 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
           authorize: async () => ({
             url: "",
             method: "auto",
-            instructions: "将打开一个单独的 Chrome 窗口（独立的配置，不影响你平时的浏览器）。请在其中登录 Google 账号，打开 Gemini 后窗口会自动关闭。",
+            instructions: "将打开一个单独的 Chrome 窗口（独立的配置，不影响你平时的浏览器）。请在其中登录 Google 账号；途中的提示页照常继续，Gemini 打开并认出登录后窗口会自动关闭。",
             callback: async () => {
               const profile = join(browser.profileRoot(), randomBytes(6).toString("hex"))
-              let cookies
+              let r
               try {
-                cookies = await browser.signIn(profile)
+                r = await browser.signIn(profile, { ready: (cookies) => signedIn(cookies, fetchImpl) })
               } catch (e) {
                 return { type: "failed", error: "打开浏览器失败：" + String(e?.message ?? e) }
               }
-              if (!cookies) return { type: "failed", error: "五分钟内没有在窗口里登录 Google 账号，请再试一次。" }
-              let t
-              try {
-                t = await new Session({ cookies, fetchImpl }).tokens({ signal: AbortSignal.timeout(20000) })
-              } catch (e) {
-                return { type: "failed", error: "登录后打开 Gemini 失败：" + String(e?.message ?? e) }
-              }
-              if (!t?.at) return { type: "failed", error: "Gemini 没有把这个窗口当成已登录，请再试一次。" }
+              if (!r?.cookies) return { type: "failed", error: signInFailure(r) }
+              const { cookies, ready: t } = r
               const who = t.email || "Google 账号"
               return { type: "success", access: JSON.stringify({ cookies }), refresh: profile, expires: 0, accountId: who, name: who }
             },
