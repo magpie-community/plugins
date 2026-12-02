@@ -32,14 +32,16 @@ To find it, replay the failing request with a short user message and take parts 
 ## Options
 
 ```json
-{ "saidAs": {}, "extraWords": [], "accounts": ["antigravity"], "off": false }
+{ "saidAs": {}, "extraWords": [], "accounts": ["antigravity"], "providers": [], "strict": false, "off": false }
 ```
 
 - `saidAs`: more phrases, each with what goes instead, matched whatever their case and white space.
 - `extraWords`: phrases broken up with zero-width spaces, as before 0.1.7. Google reads past that since 11-14; prefer `saidAs`.
 - `accounts`: the subscriptions it acts on, by kind. `antigravity` is the default.
+- `providers`: custom API-key provider IDs (e.g. `["my-relay"]`) to also cloak alongside `accounts`, useful for third-party Gemini/Antigravity relays that do not strip harness prompts on the server.
+- `strict`: off by default. When `true`, also rewrites GPT-6+ Codex prompt lines, standalone harness/vendor names (`Codex CLI`, `Codex desktop`, `Codex`, `OpenAI`, `Antigravity`, `Claude Code`, `Anthropic`) in system/developer prose (leaving paths such as `.codex/` and tool names intact), and extra Claude Code / DeepSeek Harness system lines.
 - `off`: leave every request as it came.
 
-中文：Antigravity 看到 Claude Code / Claude Agent SDK / Codex GPT-5 / Codex CLI / Hermes Agent / OpenCode / pi / oh-my-pi 的系统提示词会回一个假的 429。0.1.6 及以前往这几行里插零宽空格；11-14 起 Google 的检查会忽略零宽字符，这招不再有效。现在这个中间件只在发给 Antigravity 账号的请求里，去掉 Claude Code 的计费行，其余几行换成同义说法（built on the Claude Agent SDK by Anthropic、built on GPT-5、RFC 2119 key words、You're …、running within pi），其他供应商（尤其是 Claude 订阅）收到的提示词不变。这样做可能违反 Antigravity 的条款，账号有被封的风险，请只用在可以承受损失的账号上。需要 magpie v0.1.1283 或更新版本。如果还剩额度、同一模型的其他请求也正常，却仍然收到 429，说明系统提示词里还有别的内容被匹配到（常见的是自定义提示词，或其他插件注入的内容）：把系统提示词逐段拿掉重放请求，找到触发的那段，再把其中有代表性的短语和同义说法加进 `saidAs`。
+中文：Antigravity 看到 Claude Code / Claude Agent SDK / Codex GPT-5 / Codex CLI / Hermes Agent / OpenCode / pi / oh-my-pi 的系统提示词会回一个假的 429。0.1.6 及以前往这几行里插零宽空格；11-14 起 Google 的检查会忽略零宽字符，这招不再有效。现在这个中间件只在发给 Antigravity 账号的请求里，去掉 Claude Code 的计费行，其余几行换成同义说法（built on the Claude Agent SDK by Anthropic、built on GPT-5、RFC 2119 key words、You're …、running within pi），其他供应商（尤其是 Claude 订阅）收到的提示词不变。如果使用的是第三方 Gemini / CPA 中转站（API Key 供应商，默认不会匹配 `accounts`），可在选项里配置 `"providers": ["你的供应商ID"]`；若中转站还会拦截 `Codex desktop`、`OpenAI` 或更多 Claude Code 提示句，可同时开启 `"strict": true`（仅对系统/开发者提示词改写，保留 `.codex/` 路径与工具名）。这样做可能违反 Antigravity 的条款，账号有被封的风险，请只用在可以承受损失的账号上。需要 magpie v0.1.1283 或更新版本。如果还剩额度、同一模型的其他请求也正常，却仍然收到 429，说明系统提示词里还有别的内容被匹配到（常见的是自定义提示词，或其他插件注入的内容）：把系统提示词逐段拿掉重放请求，找到触发的那段，再把其中有代表性的短语和同义说法加进 `saidAs`。
 
 After [hexiaolv/magpie-antigravity-cloak](https://github.com/hexiaolv/magpie-antigravity-cloak) (MIT), which breaks a longer list of words in every request, whatever provider it goes to.
