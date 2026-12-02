@@ -5,7 +5,7 @@
 ## 功能
 
 - **浏览器登录**：插件打开云盘登录页，你扫码或输入短信验证码登录。插件不保存密码。
-- **模型跟随账号**：下拉里就是本号能切换的模型，含 Qwen、DeepSeek、GLM、豆包、Kimi、九天，以及 Seedream / Wan 图片模型和 Seedance / HappyHorse / Wan 视频模型。
+- **模型跟随账号**：登录后从 `agent/list` 读取本号模型、上下文与倍率（`maxInputLength` / `tokenRatio`），`config/get` 补充图片与视频模型。`tokenRatio` 优先；当前个人账号它为 `null`，此时使用旧逆向表里的静态倍率。下拉里含 Qwen、DeepSeek、GLM、豆包、Kimi、九天，以及 Seedream / Wan 图片模型和 Seedance / HappyHorse / Wan 视频模型。
 - **图片生成**：图片模型走 `/v1/images/generations`；视频模型只展示，不走聊天接口。
 - **深度思考与联网搜索**：默认都开，不用配置。模型不支持思考时自动关掉。
 - **工具调用**：模型可以调用客户端提供的工具，插件把动作转换成标准 `tool_calls`。

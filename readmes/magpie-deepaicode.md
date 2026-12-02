@@ -151,5 +151,5 @@ Chinese README: [README.zh-CN.md](./README.zh-CN.md).
 
 ## License
 
-MIT. Protocol knowledge was first mapped with the help of DeepAICode2API (MIT); see
+Apache-2.0. Protocol knowledge was first mapped with the help of DeepAICode2API (MIT); see
 [NOTICE](./NOTICE).

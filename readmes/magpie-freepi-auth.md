@@ -70,4 +70,4 @@ test/                # node:test with mocked fetch, no real network
 
 ## License
 
-MIT
+Apache-2.0

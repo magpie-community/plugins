@@ -1,4 +1,4 @@
-# OpenKodo plugin
+# OpenKodo Magpie Plugin
 
 Provider plugin that puts [OpenKodo](https://openkodo.dev) into Magpie and
 OpenCode: plans, credits, usage windows, and the live model catalog.
@@ -10,6 +10,8 @@ Provider id: `openkodo`.
 - Three rolling spend windows, shortest first: **5 hours**, **7 days**, and the
   **monthly** pool — each with the amount used, the cap, and when it frees up
 - The per-model 5-hour request guardrail
+- Thinking levels for every model that declares them, taken from the
+  authenticated `GET /v1/models` descriptor
 - The live catalog from [`/api/public/models`](https://api.openkodo.dev/api/public/models)
 
 The 5-hour and 7-day windows are enforced by the gateway, not decoration:

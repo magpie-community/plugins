@@ -41,4 +41,4 @@ npm test        # node --test test/
 
 ## License
 
-MIT
+Apache-2.0

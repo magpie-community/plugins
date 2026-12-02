@@ -50,8 +50,8 @@ bun test        # same suite under Bun
 ## Attribution
 
 - Detection algorithm, reference bank and CLI: [Ikaleio/lm-detector](https://github.com/Ikaleio/lm-detector) (MIT), which credits [xqy2006/ModelTrace](https://github.com/xqy2006/ModelTrace) for original ideas and data.
-- This integration: MIT, © aqiu817. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+- This integration: Apache-2.0, © aqiu817. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
 ## License
 
-MIT
+Apache-2.0

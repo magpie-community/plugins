@@ -1,254 +1,177 @@
-# DragonAPI in Magpie
+<div align="center">
 
-把 [DragonAPI](https://newapi.dragon3api.com/) 接进 magpie：模型广场、余额、用量，外加一个能按分组建钥匙的本地界面。
+# magpie-dragonapi
 
-> 本包版本 **2.1.4**。只做供应商插件 + 只读看板 + 密钥管理，不做「页面里点充值」。
+<p>
+  <a href="README.md"><b>简体中文</b></a> · <a href="README.en.md">English</a>
+</p>
 
-模型广场选中分组或分类后，顶部介绍卡现在与其他阅读卡使用同一套玻璃材质，不再遮住壁纸。关闭玻璃或开启「减少透明度」时，介绍卡仍保留实色底。
+<p>
+  <img src="https://img.shields.io/badge/Status-On--Demand%20%7C%20%E6%8C%89%E9%9C%80%E7%BB%B4%E6%8A%A4-d29922?style=flat-square" alt="Status: On-Demand" />
+  <img src="https://img.shields.io/badge/Version-v2.1.4-1f6feb?style=flat-square" alt="Version v2.1.4" />
+  <img src="https://img.shields.io/badge/Node.js-%3E%3D20-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js >= 20" />
+  <img src="https://img.shields.io/badge/License-MIT-6e7681?style=flat-square" alt="License MIT" />
+</p>
 
-## 它是什么
+<p><b>DragonAPI in Magpie：供应商插件、模型广场、余额用量看板与分组密钥管理</b><br/>
+把 <a href="https://newapi.dragon3api.com/">DragonAPI</a> 接入 Magpie，提供只读模型广场与用量看板，外加按分组自动建钥匙的本地控制台。</p>
 
-一个独立的 magpie 插件包，同时是两样东西：
+</div>
+
+> [!NOTE]
+> **维护状态：按需维护（On-Demand）** — 本项目功能已趋稳定，按需修复缺陷或接纳社区 PR，不保证高频迭代。核心主力项目请见 [Fish-under-sea 主页](https://github.com/Fish-under-sea)。
+
+---
+
+## ✨ 插件定位与架构
+
+本包版本 **2.1.4**（npm：`@fish-under-sea/magpie-dragonapi`）。专注供应商插件 + 只读看板 + 密钥管理，不做「页面内点充值」。同时承载两种身份：
 
 | 身份 | 作用 |
-| --- | --- |
-| **供应商插件** | 把站点 `/api/pricing` 的目录折成 magpie 的模型表；`sk-` 钥匙直接读余额与逐条用量；视频模型走 magpie 的 `/v1/videos` 三件套 |
-| **页面插件 + 本地服务** | magpie 的插件页是 `connect-src 'none'` 的沙箱，页面自己发不出请求。所以插件起一个只监听 `127.0.0.1` 的 HTTP 服务，页面导航过去，界面由服务提供 |
+| :--- | :--- |
+| **供应商插件** | 将站点 `/api/pricing` 目录折算为 Magpie 模型表；`sk-` 钥匙直接读取余额与逐条用量；视频模型走 Magpie `/v1/videos` 三件套 |
+| **页面插件 + 本地服务** | Magpie 插件页处于 `connect-src 'none'` 沙箱无法直发网络请求，插件启动仅监听 `127.0.0.1` 的本地 HTTP 服务（默认端口 `3517`），由页面跳转加载完整界面 |
 
-## 安装
+> [!TIP]
+> **为什么不照抄 NearToken？**
+> 1. **无设备授权**：DragonAPI 无 `/api/dsh/device/*` 私有端点且登录需过人机校验，PAT 只能在浏览器会话中创建。
+> 2. **分组绑定在钥匙上**：DragonAPI 不识别 `x-neartoken-group` 请求头，而是 `TokenAuth` 内 `userGroup = tokenGroup`，一把钥匙固定对应一个分组。
+>
+> 因此本插件采用 **「分组 = 账号」** 设计：每个分组一把钥匙、在 Magpie 中表现为独立账号，由宿主 `AccountServes` 自动路由；登录即贴钥匙，或用 PAT 让插件替你按分组建钥匙。
 
-包已发布到 npm：`@fish-under-sea/magpie-dragonapi`（[npm](https://www.npmjs.com/package/@fish-under-sea/magpie-dragonapi) · [GitHub](https://github.com/Fish-under-sea/magpie-dragonapi)）。
+---
 
-两种装法，任选其一：
+## 🚀 安装与三步接入
 
-| 方式 | 怎么做 |
-| --- | --- |
-| **Discover（推荐）** | magpie 窗口 → Discover → Unofficial。这个仓库打了 `magpie-plugin` topic，`package.json` 里也有已提交的 `magpie.page.file`，所以会按 `magpie.name` / `magpie.summary` 列出卡片，点它安装 |
+已发布至 [npm](https://www.npmjs.com/package/@fish-under-sea/magpie-dragonapi) 与 [GitHub Releases](https://github.com/Fish-under-sea/magpie-dragonapi/releases)：
+
+| 方式 | 操作 |
+| :--- | :--- |
+| **Discover（推荐）** | 打开 Magpie → Discover → Unofficial，找到 **DragonAPI** 卡片点击安装 |
 | **命令行** | `magpie plugin add @fish-under-sea/magpie-dragonapi` |
+| **离线包** | 从 [Releases](https://github.com/Fish-under-sea/magpie-dragonapi/releases) 下载 `fish-under-sea-magpie-dragonapi-<版本>.tgz`，解包后执行 `magpie plugin add <目录>` |
 
-npm 拉不到时（内网、镜像抽风）：到 [Releases](https://github.com/Fish-under-sea/magpie-dragonapi/releases) 下
-`fish-under-sea-magpie-dragonapi-<版本>.tgz`，解包成目录，再 `magpie plugin add <那个目录>` ——
-`plugin add` 认 `path`，和从文件夹加插件是同一条路。
+装好后，`Settings → Plugins` 出现 **DragonAPI** 页面入口，供应商列表出现 **DragonAPI**。不配凭据也可浏览模型广场（目录来自公开 `/api/pricing`）。
 
-装好后：Settings → Plugins 里出现 **DragonAPI** 行（带一张页面），供应商列表里出现 **DragonAPI**。
+### 三步接入账号
 
-> 只装不配也能看到模型广场——目录走站点公开的 `/api/pricing`，不需要任何凭据。
-> 要看余额、读用量、建钥匙，才需要下面的钥匙与 PAT。
+1. **在站点建钥匙**：前往 [控制台 → API 密钥](https://newapi.dragon3api.com/console) 新建密钥，选定**分组**（决定可用模型与倍率），复制 `sk-` 密钥。
+2. **在 Magpie 添加账号**：打开供应商列表里的 **DragonAPI** →「添加账号」，任选其一：
+   - **DragonAPI API Key**：直接粘贴 `sk-…`（一把钥匙对应一个分组）。
+   - **用访问令牌按分组自动建钥匙**：需先在插件页面填入 PAT，选好分组后由插件调用站点 API 自动创建并绑定账号。
+3. **多分组接入**：需要多个分组时重复第 2 步，每个账号仅挂载对应分组的模型。
 
-## 为什么不照抄 NearToken
+---
 
-NearToken 那套「页面里点充值、点连接」依赖两个本站没有的东西：
+## 🔑 访问令牌（PAT）
 
-1. **设备授权**（`/api/dsh/device/*`）——那是 neartoken.cc 的私有补丁，DragonAPI 没有。本站登录要过人机校验，PAT 只能在浏览器会话里创建，插件代不了。
-2. **请求头切分组**（`x-neartoken-group`）——DragonAPI 不读这个头。它的分组是**钥匙的属性**：`TokenAuth` 里 `userGroup = tokenGroup`，一把钥匙绑死一个分组。
+建钥匙、查钥匙列表、看账户钱包与用量流水均需在浏览器中创建 `nap-` 访问令牌（旧版令牌已停用，返回 `ACCESS_TOKEN_LEGACY_RETIRED`）：
 
-所以这里的做法是：
+1. 登录控制台 → 头像 → **安全** → **访问令牌** → 新建。
+2. 勾选所需权限：
+   - `profile:read` — 读取账户资料、钱包余额与可用分组（**建钥匙必填**）
+   - `api_key:read` — 读取钥匙列表
+   - `api_key:write` — 创建 / 删除钥匙
+   - `api_key:reveal` — 查看钥匙完整明文
+   - `usage:read` — 读取账户级用量流水
+   - `wallet:read` — 读取订阅、套餐与邀请（只读展示）
+3. 复制 `nap-` 令牌并粘贴到插件页「访问令牌」标签页。
 
-- **分组 = 账号**。一个分组一把钥匙，magpie 里就是多个账号；每个账号的模型清单只列它那一组的模型，宿主自己会把请求送到对的账号（上游 magpie 的 `AccountServes` 保证）。
-- **登录 = 贴钥匙**，或**用 PAT 让插件替你建钥匙**。
+### 本地存储与探测策略
 
-## 三步接入
+- PAT 以 `0600` 权限明文保存在 `<magpie 配置目录>/dragonapi-state.json`；**不保存任何 `sk-` 钥匙明文**（由 Magpie 的 `plugin-auth.json` 保管）。
+- 保存 PAT 时并行探测四个只读端点（账户资料 / 钥匙列表 / 用量 / 订阅，单次超时 12 秒）：
+  - 四端点均返回 `401/403`：拒收并说明是权限不足还是令牌失效。
+  - 部分可用：正常保存并提示缺失 scope 及受影响功能。
+  - 站点不可达或遇验证页：保存并标记「未验证」，稍后可手动刷新确认。
+  - 状态文件写入失败：直接报错并给出路径，避免重启后静默丢失。
 
-### 1. 在站点建一把钥匙
+---
 
-到 [控制台 → API 密钥](https://newapi.dragon3api.com/console) 新建，**选好分组**（分组决定能调哪些模型、按什么倍率计费），复制 `sk-` 开头的钥匙。
+## 🖥️ 界面功能与液态玻璃
 
-### 2. 在 magpie 里添加账号
+页面含四个标签页（账户概览 / 模型广场 / 使用日志 / 访问令牌），页头、标签栏与页脚固定，内容区独立滚动：
 
-打开供应商列表里的 **DragonAPI**，点「添加账号」，两种方式任选：
+| 模块 | 内容说明 |
+| :--- | :--- |
+| **模型广场** | 左侧按 14 个分组（带倍率与数量）与 11 家厂商（带品牌图标）筛选，右侧搜索与类型分段。**一卡一模型**，展开呈现该模型所属全部分组与跨分组价格区间（如 `\$0.12–0.32/M`）；纯只读展示，不设伪开关、不伪造健康度 |
+| **模型详情** | 居中弹窗依次展示价签、概览、中文释义计费方式（解析 `p/c/cr` 与 `service_tier`）、各档实际单价、按用量单价与**按分组横向比价**（当前分组高亮），原文计费表达式收于折叠块 |
+| **账户概览** | 账户卡（钱包余额、已用、绑定状态）、日/周/月消耗柱状图与分模型费用、只读**订阅套餐**（我的订阅、到期/重置与额度进度，需 `wallet:read`）、**推荐计划**（待确认/总收入/邀请链接与转入余额）、**API 密钥**表格与居中「+ 创建 API 密钥」弹窗 |
+| **使用日志** | 按日/周/月及模型名/分组/类型/令牌名/请求 ID 筛选；统计条带隐私遮罩；9 列明细（时间、分组、模型、费用、请求体大小、流式吞吐、Token/缓存、首字·耗时、详情），支持分页与「载入更多」（明确标注仅拉取最近一批，非全量账单） |
+| **访问令牌** | 录入/清除 PAT、权限说明、实测 scope 状态及健康诊断记录 |
 
-| 方式 | 做什么 | 适合 |
-| --- | --- | --- |
-| **DragonAPI API Key** | 把 `sk-…` 粘进去 | 最常见；一把钥匙一个分组 |
-| **用访问令牌按分组自动建钥匙** | 插件调站点 API 建一把新钥匙并直接绑成账号 | 想少跑一趟控制台 |
+- **仅填 PAT 也可看账户数据**：有 PAT 时默认仅统计账户日志，不叠加绑定钥匙日志；钱包余额与钥匙额度分开展示不求和。
+- **演示模式**：访问 URL 追加 `?demo` 可用虚拟数据填满四页（含不限量、取消、到期、超额等订阅样例）。
+- **液态玻璃（Magpie 2.4.0+）**：`page/boot.js` 透传宿主 `_magpie/bridge.js` 与玻璃快照，`ui/host.js` 重连 `magpie.glass` / `onGlass`，`ui/style.css` 原样使用 `--magpie-glass-<region>-fill/-blur` 与 `data-magpie-glass` 材质（选中分组/分类的介绍卡同享玻璃材质；关闭玻璃、旧宿主或开启「减少透明度」时平滑回退实色底；深浅色按 `--bg` 实际亮度判断并在对比度低于 3 时自动修正字色）。
 
-第二种要先在插件页面里填**访问令牌（PAT）**，见下一节。它在 magpie 里表现为第二条登录方式，选完分组就自动建好并绑上。
+---
 
-### 3. 需要多个分组就重复第 2 步
+## 💰 计费折算与已知限制
 
-每个分组加一个账号。magpie 的供应商编辑器里会列出多个账号，每个账号只带它那一组的模型。
+站点存在两类计费，插件分别解析，**算不准直接标「价格未知」，不编造数字**：
 
-## 访问令牌（PAT）
+| 计费方式 | 折算逻辑 | 可信度 |
+| :--- | :--- | :--- |
+| 倍率计费 | `模型倍率 × 分组倍率 × 2` 美元/百万 Token | 准确 |
+| 表达式计费（对话） | 从 `billing_expr` 提取 `tier(...)` 中的 `p` / `c` / `cr` / `cc` 系数 | 准确（多档时标明档位） |
+| 表达式计费（视频） | 提取 `u("seconds")` / `u("resolution")` 单价并给区间 | 区间价，以控制台为准 |
+| 无法解析 / `auto` 分组 | 显示「价格未知」并附原因（`auto` 视命中通道而定） | — |
 
-建钥匙、看钥匙列表、看账户资料都要 PAT。它**只能在浏览器里创建**：
+### 已知限制
 
-1. 登录控制台 → 头像 → **安全** → **访问令牌** → 新建；
-2. 勾选权限：
-   - `profile:read` —— 读账户与可用分组（**建钥匙必填**）
-   - `api_key:read` —— 读钥匙列表
-   - `api_key:write` —— 建钥匙 / 删钥匙
-   - `api_key:reveal` —— 看钥匙完整明文
-   - `usage:read` —— 读用量流水
-   - `wallet:read` —— 读订阅、套餐与邀请（只读展示）
-3. 复制 `nap-` 开头的令牌，粘到插件页面的「访问令牌」页。
+| 限制 | 原因与影响 |
+| :--- | :--- |
+| 页面内不能直接绑定账号 | 沙箱无法写 Magpie 账号表；通过「添加账号」的第二条登录方式合并「建钥匙 + 绑定」 |
+| 无设备授权 / 一钥匙一分组 | 站点机制限制；多分组需对应多个 Magpie 账号 |
+| 视频按秒计费仅给区间 | 随分辨率与规格变化，实际扣费以控制台为准 |
+| `priceRate` 未验证 | 站点前端充值价系数未在无登录态下验证，单价可能差整体系数；流水实扣不受影响 |
+| 独立服务读不到绑定钥匙明文 | 钥匙仅存插件进程内存；钥匙额度显示「—」，PAT 账户钱包与用量仍可用 |
 
-> 旧版访问令牌已停用（站点返回 `ACCESS_TOKEN_LEGACY_RETIRED`），必须用新的 `nap-` 令牌。
+---
 
-**PAT 存在本地**：`<magpie 配置目录>/dragonapi-state.json`，权限 0600。它必须明文存——每次建钥匙都要用。文件里**不存任何 `sk-` 钥匙明文**，那些由 magpie 自己的 `plugin-auth.json` 保管。
+## 🛠️ 独立启动与本地开发
 
-保存 PAT 时插件会并行探四个只读端点（账户资料 / 钥匙列表 / 用量 / 订阅），每次最多等待 12 秒：
-
-| 情况 | 行为 |
-| --- | --- |
-| 四个端点都说令牌无效（401/403） | 拒收，并说清是权限不够还是令牌失效 |
-| 能用一个、缺另一个 | **照样存下**，提示缺哪一格、哪些功能会失败（例如只缺 `profile:read` 时建钥匙会失败，但读用量照常） |
-| 站点连不上 / 返回验证页 | **照样存下**，标成「未验证」，稍后刷新即可再确认 |
-| 写不进状态文件 | 直接报错并给出文件路径——不会出现「提示已保存、重启后消失」 |
-
-## 界面里有什么
-
-四个标签页：账户概览 / 模型广场 / 使用日志 / 访问令牌。整页限高——页头、标签、页脚固定不动，
-超长内容在面板或卡片里滚动；账户页统一面板滚动，确保订阅、推荐和密钥始终可达。
-
-| 页 | 内容 |
-| --- | --- |
-| **模型广场** | 左侧筛选（14 个分组带倍率与数量、11 家厂商带品牌图标）+ 右侧搜索、类型分段、分组横幅。**一张卡 = 一个模型**：站点把同一个模型在多个分组里各卖一份（189 行 / 125 个模型），卡片把它的**全部分组**都列出来（不省略、不折叠成「+N」），价格给跨分组的**区间**（如 `$0.12–0.32/M`）而不是只报最低价。卡内含供应商图标、名称/厂商、说明、计费方式、输入·输出·缓存价、分组、端点。**纯展示，没有启用/停用开关**——本站做不到 NearToken 那种按分组启停，所以这里不给假开关，也不伪造健康度数据 |
-| **模型详情** | 点卡片上的「详情」打开（居中面板）：价签 → 概览 → 计费方式（把 `p/c/cr` 系数、`service_tier` 倍率翻成中文）→ 每一档的实际单价 → 按用量单价 → **按分组定价**（同型号横向比价，当前分组高亮）。站点原文的计费表达式收在折叠块里 |
-| **账户概览** | 账户卡（余额、已用、绑定情况）+ 数据概览（日/周/月切换、消耗柱状图、按模型的调用与费用）+ **推荐计划**（待确认 / 总收入 / 邀请，链接可复制、累计奖励可转入余额）+ **API 密钥**表格（名称、状态、密钥、额度、分组、绑定、时间、过期、操作） |
-| **新建密钥** | 从「+ 创建 API 密钥」打开的居中弹窗：基本信息（名称、分组）与额度设置（无限配额开关、额度），样式与模型详情面板一致 |
-| **使用日志** | 对标 NearToken 的详细程度：日/周/月 + 模型名 / 分组 / 类型 / 令牌名 / 请求 ID 筛选，用量·请求·Token 统计条（带隐私遮罩），明细 9 列（时间、分组、模型、费用、请求体大小、流式吞吐、Token/缓存、首字·耗时、详情），分页与「载入更多」 |
-| **访问令牌** | 填入/清除 PAT，说明需要哪些权限，并显示实际验到的 scope；健康与诊断记录 |
-
-预览时可以加 `?demo` 用虚拟数据把四个页面都填满（订阅示例包括不限量、取消、到期与超额）。
-
-### 液态玻璃（Magpie 2.4.0+）
-
-界面会跟着 magpie「设置 › 外观」的液态玻璃走：`page/boot.js` 把宿主的
-`_magpie/bridge.js` 地址随跳转交给本地页面，`ui/host.js` 重新加载它、接回
-`magpie.glass` / `onGlass`；`ui/style.css` 用 `--magpie-glass-<region>-fill/-blur`
-与 `data-magpie-glass` 铺卡片（内容区）、标签与工具条（侧边栏）、按钮与输入
-（控件）、菜单与对话框（浮层）。旧宿主、玻璃关着、或单独打开本地服务时，
-所有规则都有 `100% / 0px` 回退，界面与改动前完全一致。
-
-三个实现要点：跳转后必须重新加载宿主 bridge，否则拿不到这组变量；根元素
-不能声明深色 `color-scheme`（Chromium 会给文档盖一层不透明的 `#121212`
-画布，宿主壁纸就被挡住了），深色交给 `body` 的 `color-scheme`；**画布照抄
-主界面 `content` 的数字**（`fill=0` 就是真透，壁纸由宿主带 `--wall-veil` 画在
-它自己的 body 上，页面不再叠一层底，否则会出现一大块灰色遮罩）。
-
-画布与所有面都**原样使用**官方的 `--magpie-glass-<region>-fill/-blur`（`fill=0` 就是全透），
-玻璃材质也照宿主 `fish-glass.css` 整套搬：`saturate(180–200%) brightness(1.06–1.14)` 的折射、
-左上冷光 + 右下壳光的柔光渐变、mask 挖出的 1px 釉面边、选中态的玻璃凸起渐变。页面本身
-不铺任何底（不会再有「底部白块」），玻璃颜色与字体颜色都取宿主的 `--magpie-bg` /
-`--magpie-card` / `--magpie-fg` 系列（`green/red/amber` 映射到 `ok/warn/bad`）。
-
-深浅色以官方 `--bg` 的实际亮度判定（不信 bridge 的 `dark` 标志）；当用户自定义的字体色
-与底色对比度低于 3（例如白字配白玻璃）时，自动换成可读墨色。跳转前还会把
-`magpie.ready` 里的玻璃快照（`on/regions`）一并带进 URL：gateway 或独立窗口里 bridge
-重连失败时，页面仍按快照画官方玻璃，不会退回实心白底。
-选中/按下态用强调色的半透明玻璃（不再是深色实底）；比例、端点、厂商图标不再描黑框，
-厂商图标也放大了 4px。滚动条只留圆角拇指，无轨道底、无上下箭头。宿主的 bridge 实际只
-下发 sidebar / content / overlay 三个区域；控件区域缺席时按 12% 兜底，不会再回退成 100%
-实底（那会让按钮和分段变成一整块黑底）。
-
-仅设置 PAT、没有绑定 `sk-` 也能读取账户钱包与账户级用量。`profile:read` 用于账户资料与钱包余额，`usage:read` 用于账户日志；有 PAT 时默认只统计账户日志，不再叠加绑定钥匙日志。钱包余额与钥匙额度分别展示，不求和。
-
-账户概览内置只读「订阅套餐」：我的订阅、到期、下次重置、额度与进度，以及站点返回的套餐列表。需要 `wallet:read`，不购买、不支付、不修改扣费偏好。套餐标价保留原币，quota 按站点参数换算。日志只取最近一批，页面会明确标注不完整，不能当作全量账单。
-
-## 价格怎么算
-
-站点有两种计费，插件分开处理，**算不准就明说「价格未知」，不编数字**：
-
-| 计费方式 | 怎么折 | 可信度 |
-| --- | --- | --- |
-| 倍率计费 | `模型倍率 × 分组倍率 × 2` 美元/百万 token | 准 |
-| 表达式计费（对话） | 从 `billing_expr` 取 `tier(...)` 里的 `p` / `c` / `cr` / `cc` 系数 | 准（多档时标注是哪一档） |
-| 表达式计费（视频） | 取 `u("seconds")` / `u("resolution")` 的单价，给区间 | 区间价，实际以控制台为准 |
-| 解析不出来 | 显示「价格未知」+ 原因 | —— |
-
-`auto` 分组**不算单价**——它的费率取决于命中的通道，站点自己也这么说。
-
-## 已知限制
-
-| 限制 | 原因 | 影响 |
-| --- | --- | --- |
-| 页面里不能直接绑账号 | 页面跑在沙箱里，写不了 magpie 的账号表 | 绑定只能走 magpie 的「添加账号」；插件用第二条登录方式把「建钥匙 + 绑定」合成一步 |
-| 没有设备授权 | 站点没有这个端点 | 每次都要贴钥匙，或先用 PAT 让插件建 |
-| 一把钥匙一个分组 | 分组是钥匙的属性 | 多分组 = 多账号，账号列表会变长 |
-| 视频按秒计费只能给区间 | 价格随分辨率/规格变 | 实际扣费以控制台为准 |
-| `priceRate` 未验证 | 站点前端还有一个「充值价系数」，拿不到登录态确认不了 | 单价可能整体差一个系数；流水里的实际费用不受影响 |
-| 独立服务拿不到绑定钥匙明文 | 钥匙只在插件进程内存里 | 钥匙额度显示「—」；已设置 PAT 的账户钱包与用量仍可读取 |
-
-## 独立启动（插件宿主起不来时）
+### 独立启动本地服务
 
 ```powershell
 node serve.mjs
 ```
 
-会在 `127.0.0.1:3517` 起同一个服务，界面可用（绑定钥匙额度除外；PAT 账户钱包和日志可读取）。如果插件已经在跑，它会提示并退出，不会抢端口。
+在 `127.0.0.1:3517` 启动相同服务（若插件已运行会提示退出而不抢端口）。
 
-## 开发
+### 测试与实时预览
 
 ```bash
+# 运行单元测试（以 证据-站点定价快照-2026-11-10.json 为真实夹具）
 node --test "tests/*.test.mjs"
+
+# 本地热刷新预览（默认独立状态写入 .dev-state/）
+node dev.mjs                                  # http://127.0.0.1:3671/?theme=dark
+node dev.mjs --sandbox                        # 沙箱 iframe 模式 /__sandbox?theme=dark
+node dev.mjs --upstream http://127.0.0.1:3517 # 代理到已有插件服务
 ```
 
-测试用站点 2026-11-10 的真实快照（[证据-站点定价快照-2026-11-10.json](证据-站点定价快照-2026-11-10.json)）当夹具，站点改了写法就会被发现。
+> 改动请求、存储或导航逻辑时请同时验证顶层直开与 `/__sandbox` 模式：Magpie 插件页处于不透明源 `sandbox="allow-scripts"` 中，`localStorage` 会抛 `SecurityError`，相对路径 `fetch` 也会失败。
 
-### 本地实时预览（改界面时用这个）
-
-```bash
-node dev.mjs
-```
-
-```bash
-node dev.mjs --sandbox
-```
-
-```bash
-node dev.mjs --upstream http://127.0.0.1:3517
-```
-
-改 `ui/` 里任何文件（html / css / js）都会自动整页刷新，不需要装 magpie，也不用重装插件。
-
-它起两个进程内的服务：内部服务（`3672`）是真的 `lib/service.mjs`，带真实站点目录与 `/api/*`；
-开发服务（`3671`）只负责发静态文件、注入热刷新脚本、把 `/api/*` 反代过去。所以界面走的
-还是生产那条请求路径，只是文件每次从磁盘现读。
-
-**两种模式都要看一遍**，尤其是改请求、存储、导航的时候：
-
-| 模式 | 地址 | 什么时候用 |
-| --- | --- | --- |
-| 顶层直开 | `/?theme=dark` | 日常改样式最快，devtools 干净 |
-| 沙箱 iframe | `/__sandbox?theme=dark` | 和 magpie 里一致：`sandbox="allow-scripts"`，安全源不透明（`localStorage` 会抛 `SecurityError`） |
-
-这个差异造成过真实事故：顶层一切正常，装进 magpie 后所有接口都「连不上本地服务」——
-不透明源里相对路径的 `fetch` 会被判 `Failed to fetch`。沙箱模式就是为了提前看见这类问题。
-
-默认访问 `http://127.0.0.1:3671/?theme=dark`。默认独立模式写 `.dev-state/`（含 PAT，已进 `.gitignore`），与插件实际状态分离。只有 `--upstream` 模式代理到指定插件服务，才操作那个服务实际使用的状态；该模式不启动内部服务。
-
-Node 22 若不支持 npm 脚本的测试隔离参数，可直接运行：
-
-```bash
-node --test "tests/*.test.mjs"
-```
-
-目录结构：
+### 目录结构
 
 ```text
-index.mjs               供应商插件入口：config / auth / provider.models + 起本地服务
-lib/site.mjs            站点客户端（sk- 与 PAT 两条通道分开，错误带 status/kind）
-lib/pricing.mjs         两种计费规则的解析与降级；详情页用的 prices / multipliers / usageRows
-lib/catalog.mjs         /api/pricing → magpie 模型表（分组×模型）
-lib/catalog-source.mjs  目录的唯一所有者：缓存、条件请求、刷新、健康记录
-lib/status-source.mjs   站点参数的唯一所有者：缓存与降级
-lib/usage.mjs           日志解析、汇总、窗口
-lib/store.mjs           本地状态（PAT、账号元数据），原子写 0600，写失败返回结构化结果
-lib/service.mjs         本地 HTTP 服务 + 全部 API（只管呈现，不缓存）
-page/                   带路页（把自己导航到本地服务）
-ui/                     真正的界面
-ui/model-agg.js         跨分组聚合（一张卡 = 一个模型）：纯函数、可单测
-ui/vendor-icons/        厂商品牌图标（来自同期 magpie-neartoken 仓库，MIT）
-serve.mjs               独立启动
-dev.mjs                 本地实时预览（不打包进 npm）
+index.mjs               供应商插件入口：config / auth / provider.models + 启动本地服务
+lib/site.mjs            站点客户端（sk- 与 PAT 通道分离，错误带 status/kind）
+lib/pricing.mjs         两类计费解析与降级；详情页 prices / multipliers / usageRows
+lib/catalog.mjs         /api/pricing → Magpie 模型表（分组×模型）
+lib/catalog-source.mjs  目录唯一缓存源（条件请求、刷新、健康记录）
+lib/status-source.mjs   站点参数唯一缓存源与降级
+lib/usage.mjs           日志解析、汇总与时间窗口
+lib/store.mjs           本地状态（PAT、账号元数据），0600 原子写
+lib/service.mjs         本地 HTTP 服务与 /api/*（注入 source，不重复缓存）
+page/                   引导页（透传 bridge 并跳转至本地服务）
+ui/                     前端界面、跨分组聚合（model-agg.js）与厂商图标（vendor-icons/，MIT）
+serve.mjs / dev.mjs     独立启动脚本 / 本地开发热刷新服务
 ```
 
-### 两个「源」为什么单独存在
+---
 
-目录和站点参数各有一个 `*-source.mjs`，是因为它们**曾经各被缓存了两份**（插件一份、服务一份），
-结果页面点「刷新」刷的是另一份缓存，按钮点了没反应。现在只有一处持有缓存，
-`lib/service.mjs` 通过注入拿到它们，`tests/refresh.test.mjs` 钉住这条链路。
+## 📄 许可证
 
-## 许可
-
-MIT
+[MIT](LICENSE)

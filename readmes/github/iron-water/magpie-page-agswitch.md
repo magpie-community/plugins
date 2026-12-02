@@ -28,19 +28,25 @@ sidebar.
 Save unsaved work first. If Antigravity stays open because a save dialog is
 showing, the switch stops and reports it instead of forcing the app closed.
 
-## Tags
+## Tags and usage
 
-Each account row has three manual tag buttons:
+Each account row has:
 
-- **刚刚用过**
-- **付费 Pro**
-- **已禁用**
+- **用量** — click to read that account's current quota with `agy`. It lists
+  every measured slot (for example Gemini · 5h, Gemini · 7d, Claude & GPT · 5h,
+  Claude & GPT · 7d) with a used-percentage bar; the chip says how many slots
+  were returned (`用量 · 4 槽`). Free accounts may return fewer slots, paid
+  accounts several. A read makes the same Antigravity requests `agy /usage`
+  does and usually takes 5–20 seconds; it can take longer behind a slow proxy.
+  Nothing is read in the background.
+- **免费 Pro / 付费 Pro** — both are always shown; the default is **免费 Pro**.
+  Click to switch the account between free and paid. This is your manual label,
+  not a value read from Google.
+- **已禁用** — click to mark an account disabled; click again to clear it.
 
-Click a tag to turn it on or off for that account. Tags are not read from
-Google or magpie; they are stored only in
+The Pro state and the disabled flag are stored only in
 `~/.config/magpie/page-agswitch-tags.json` (`XDG_CONFIG_HOME` when set), keyed
-by email. They survive plugin reinstalls and are shared by every magpie window
-on this computer.
+by email. Usage results are kept in memory until the plugin service restarts.
 
 ## Requirements
 
@@ -49,6 +55,8 @@ on this computer.
   `%LOCALAPPDATA%\Programs\antigravity\Antigravity.exe`.
 - magpie's `agy-cli` plugin with accounts under
   `%USERPROFILE%\.local\state\magpie-agy-bridge\accounts`.
+- `agy` CLI for the usage button, normally `%LOCALAPPDATA%\agy\bin\agy.exe`;
+  an account must have a usable sign-in (or its saved refresh token).
 - magpie `>= 0.1.1340`.
 
 ## How it works

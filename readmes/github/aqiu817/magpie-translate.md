@@ -78,4 +78,4 @@ env HOME=$sb USERPROFILE=$sb XDG_CONFIG_HOME=$sb/.config XDG_CACHE_HOME=$sb/.cac
 
 ## License
 
-MIT
+Apache-2.0

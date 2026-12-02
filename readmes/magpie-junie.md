@@ -60,7 +60,7 @@ NODE_USE_ENV_PROXY=1 node scripts/verify-refresh-pkce.mjs  # 真机验证续期/
 
 ## 许可证
 
-MIT — 本插件自身代码。Junie 与 JetBrains 是 JetBrains s.r.o. 的商标。
+Apache-2.0 — 本插件自身代码。Junie 与 JetBrains 是 JetBrains s.r.o. 的商标。
 
 ## 本地桥接服务（free 通道 + 原生工具调用）
 

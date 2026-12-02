@@ -78,4 +78,4 @@ bun test test/strip.test.mjs    # 32 tests, incl. moejs-sandbox static checks
 
 ## License
 
-MIT
+Apache-2.0

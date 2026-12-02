@@ -29,9 +29,9 @@
 | **npm 包名 / 仓库** | `@gruu6y/page-clean-login` · [GitHub](https://github.com/Gruu6y/magpie-clean-login) |
 | **人类安装入口** | magpie → **Plugins** → **Discover** → **Unofficial** → 搜索 **Clean Login** 安装 |
 | **支持平台** | **Windows x64** · **macOS（Apple Silicon 完整验证 / Intel 尽力支持）** · **Linux x64 / arm64** |
-| **运行时与浏览器** | Bun **≥ 1.4.2**；内置一次性下载的精简 Camoufox（`158.0.1-beta.41`，153–176 MB，sha256 校验） |
-| **核心页面** | **供应商** · **代理 IP** · **账号** · **使用说明**（四语言，自动跟随 magpie 深浅色） |
-| **Agent 一步接入** | 默认回环服务 `http://127.0.0.1:3492`；运行 `clean-login agent` 或 `GET /api/agent`（带 `x-clean-login-token`）获取全量紧凑 JSON 摘要；异步接口支持 `--wait` / `?wait=<ms>` 免轮询 |
+| **运行时与浏览器** | Bun **≥ 1.4.2**（仅 CLI 可用 Node **≥ 20** 或 Bun **≥ 1.4.2**）；内置一次性下载的精简 Camoufox（`158.0.1-beta.41`，153–176 MB，sha256 校验）与 `fpgen` 模型（下载约 **1.56 MB**，解压约 **213 MB**） |
+| **核心页面** | **供应商** · **代理 IP** · **账号** · **资产** · **使用说明**（四语言，自动跟随 magpie 深浅色，开启 `keepAlive` 且切后台自动暂停轮询） |
+| **Agent 一步接入** | 通过 `<dataDir>/service.json` 动态发现服务端口（回退 `3492`）；运行 `clean-login agent` 或 `GET /api/agent`（带 `x-clean-login-token`，变更接口另需 `x-clean-login-client: 1`）获取全量紧凑 JSON 摘要；异步接口支持 `--wait` / `?wait=<ms>` 免轮询 |
 | **核心边界** | 一个账号、一套固定指纹、一条固定出口；**不绕过验证、不替你注册账号、零遥测** |
 
 <a id="contents"></a>
@@ -82,7 +82,7 @@
 干净登录补上的正是这一层隔离：
 
 1. **一账号即一设备。** 每个账号有独立的 `identity.json` 与持久化浏览器目录，退出登录不会丢弃身份。确实想让某个账号彻底变成一台“新电脑”时，再手动点 **更换指纹**。
-2. **你选的出口就是真实出口。** HTTP/HTTPS 代理会同时接管隔离浏览器和插件自身发起的授权/换码请求；选“直连”就强制直连，绝不悄悄回退到 magpie 全局代理；登录完成后还会自动写入 magpie 的 `providers.json` 单账号出口（`accountProxies`），无需重启 magpie 即刻热生效。
+2. **你选的出口就是真实出口。** HTTP / HTTPS / SOCKS5 代理均同时接管隔离浏览器和插件自身发起的授权/换码/续期请求（SOCKS5 通过本地 `127.0.0.1` HTTP-to-SOCKS5 桥接代理全程覆盖，支持无认证与账号密码认证）；选“直连”就强制直连，绝不悄悄回退到 magpie 全局代理；登录完成后还会自动写入 magpie 的 `providers.json` 单账号出口（`accountProxies`），无需重启 magpie 即刻热生效。
 3. **自动跟随你的供应商生态。** 直接扫描你已安装的 magpie 供应商插件与市场目录，无需手工维护名单。
 
 > **说清边界：** 一个账号、一个指纹、一个出口。服务怎么风控仍由供应商决定——**本插件不绕过任何验证，也不替你注册账号。**
@@ -95,8 +95,8 @@
 | --- | --- |
 | 宿主 | [magpie](https://usemagpie.ai)（带 Plugins 面板） |
 | 操作系统 | **Windows x64 · macOS（Apple Silicon / Intel）· Linux x64 / arm64** |
-| 运行时 | Bun **≥ 1.4.2**（仅运行随附 CLI 时，Node 18+ 或 Bun 均可） |
-| 磁盘空间 | 首次下载 **153–176 MB**（随平台而定），安装阶段需要约 **1 GB** 可用空间（含浏览器解压、约 213 MB `fpgen` 指纹模型与 256 MB 安全余量），仅需一次 |
+| 运行时 | Bun **≥ 1.4.2**（仅运行随附 CLI 时，Node **≥ 20** 或 Bun **≥ 1.4.2** 均可） |
+| 磁盘空间 | 首次下载 **153–176 MB**（随平台而定）+ **~1.56 MB** `fpgen` 模型压缩包，安装阶段需要约 **1 GB** 可用空间（含浏览器解压、约 **213 MB** `fpgen` 解压后模型与 256 MB 安全余量），仅需一次 |
 | 网络 | 仅用于你显式发起的操作：代理测速、信任分与身份检测、登录浏览器下载、供应商登录 |
 
 各平台精简 Camoufox（`158.0.1-beta.41`，解包前强制校验固定 sha256）实测包体：
@@ -109,7 +109,7 @@
 | **Linux x64** (`linux:x64`) | ~159 MB | ~395 MB | 完整验证 |
 | **Linux arm64** (`linux:arm64`) | ~153 MB | ~371 MB | 完整验证 |
 
-> **macOS 精简包说明：** 精简构建移除了上游 zip 内约 2.1 GB 的 `Camoufox.app/Contents/Resources/fonts/` 多余字体包并保留系统/哨兵字体。上游 macOS 包无代码签名，插件侧也不做 notarize，Gatekeeper 不拦截未带隔离属性的文件。构建脚本见 [`scripts/build-slim-artifact.mjs`](scripts/build-slim-artifact.mjs)，产物校验清单见对应 release 的 `inventory.json`。暂不支持其他架构，需要请提 [issue](https://github.com/Gruu6y/magpie-clean-login/issues)。
+> **macOS 精简包说明：** 精简构建移除了上游 zip 内约 2.1 GB 的 `Camoufox.app/Contents/Resources/fonts/` 多余字体包并保留系统/哨兵字体。为修复删减字体后 `_CodeSignature/CodeResources` 校验失效的问题，macOS 精简 `Camoufox.app` 会执行临时签名重签（`codesign --force --deep --sign -`）并经过 `codesign --verify --deep --strict` 严格校验，插件侧不做 notarize，Gatekeeper 不拦截未带隔离属性的文件。构建脚本见 [`scripts/build-slim-artifact.mjs`](scripts/build-slim-artifact.mjs)，产物校验清单见对应 release 的 `inventory.json`。暂不支持其他架构，需要请提 [issue](https://github.com/Gruu6y/magpie-clean-login/issues)。
 
 <a id="install"></a>
 
@@ -137,7 +137,7 @@
 
 打开插件的 **供应商** 页，在顶部 **登录浏览器设置** 卡片点击 **准备浏览器**：
 
-- 下载对应平台的精简 Camoufox（**153–176 MB**，sha256 校验）与 `fpgen` 指纹模型（约 1.56 MB），解压到插件独立缓存目录，不影响你日常用的浏览器。
+- 下载对应平台的精简 Camoufox（**153–176 MB**，sha256 校验）与 `fpgen` 指纹模型（压缩包下载约 **1.56 MB**，解压后占磁盘约 **213 MB**），并预置 GeoIP MMDB 数据库到插件独立缓存目录，不影响你日常用的浏览器。
 - 徽标变为 **已就绪** 即完成；中途可取消，失败可重试。
 
 ### 第 2 步：添加并测试代理出口
@@ -162,10 +162,10 @@
 
 1. **选代理出口**：下拉会标出实测延迟，并把**这家供应商尚未用过的出口**排在前面。
 2. **选方式 / 填字段**：若该供应商有多种登录路径（如站点登录、团队版、复用桌面会话、粘贴密钥）或需先填参数（手机号、站点、密钥），按提示填写后点 **开始登录**。
-3. **完成登录**：浏览器登录会弹出隔离窗口，登录完自动收尾（关闭窗口即取消）；一次性验证码方式回到对话框输入并点 **提交验证码**。
+3. **完成登录**：浏览器登录会弹出隔离窗口，登录完自动收尾（关闭窗口即取消）；一次性验证码方式回到对话框输入并点 **提交验证码**。内置原生供应商（`codex` / `copilot` / `gemini`）同样会在隔离 Camoufox 浏览器中按所选代理与固定/可轮换身份打开登录页，界面展示 `userCode` 并自动捕获回调完成写入。
 4. 成功后提示 **登录完成，凭据已写入 magpie**，同时该账号的出口会自动同步到 magpie 的 `providers.json` 并热生效。
 
-> 卡片上没有 **添加账号**？卡片会写明原因——通常是市场目录里的插件尚未在 magpie 安装（可点卡片安装或用 CLI `market install`），或该插件未暴露可驱动的登录方式。
+> 卡片上没有 **添加账号**？卡片会写明原因——通常是市场目录里的插件尚未在 magpie 安装（可点卡片一键安装或用 CLI `market install` 引导安装），或该插件未暴露可驱动的登录方式。
 
 ### 第 4 步：在「账号」页确认身份干净
 
@@ -173,7 +173,7 @@
 
 ![账号页：按供应商筛选、A/B/C/D 判定图例、每个账号固定的指纹、上次登录的地区与出口](assets/screenshot-accounts.png)
 
-- **身份检测**：点行内 **检测** → **开始检测**，插件会用该账号固定的指纹通过指定出口访问第三方站点 `who.1ms.dog`，返回 **A 干净·可以用 / B 可用·有痕迹 / C 建议换出口 / D 不要用这个出口**。拿到 C/D 建议换出口重登。
+- **身份检测**：点行内 **检测** → **开始检测**，插件会用该账号固定的指纹通过指定出口访问第三方站点 `who.1ms.dog`，返回 **`A`–`F` 评级**（其中 `A 干净·可以用 / B 可用·有痕迹 / C 建议换出口 / D 不要用这个出口`，以及更低等级 `E`/`F`）。拿到 `C`–`F` 建议换出口重登。
 - **普通重登 vs 更换指纹**：普通的「重新登录」会**沿用旧指纹**；只有点 **更换指纹** 才会抽一套新指纹重登并删除旧浏览器配置（且仅在前置检查与浏览器启动就绪后才替换，失败不会破坏旧配置），账号和凭据都会保留。
 
 > **免责口径：** `who.1ms.dog` 是第三方站点的第二意见，**不等于供应商风控结论，也不是本插件自建的指纹评分。**
@@ -186,7 +186,8 @@
 | --- | --- |
 | **供应商 (`Providers`)** | 汇总已安装供应商插件与 magpie 市场目录；支持搜索与分类筛选（全部 / 可登录 / 已有账号 / 市场目录）、一次性准备登录浏览器、查看特化风险提醒、以及一键 **报告问题**（本地脱敏拼好 GitHub Issue 草稿）。 |
 | **代理 IP (`Proxy IPs`)** | 管理 HTTP / HTTPS / SOCKS5 出口；支持单条添加与 **批量导入**（最多 200 条/批，自动去重）、单条测试与 **全部测试**、按供应商 API 测速、获取 Claude 信任分（`ip.net.coffee/claude`，0–100）；支持按地区、名称标签（家宽/静态）、延迟区间、关键词、状态（可用/失败/未测）、使用情况（使用中/未使用）组合筛选与多维排序。 |
-| **账号 (`Accounts`)** | 查看每个账号的固定指纹、到期倒计时、登录/生效出口与检测记录；支持 **导入 magpie 已有账号**（同时覆盖 `plugin-auth.json` 与 `logins.json`，预览与导入同源）；支持按供应商（含可搜索的 **更多供应商**）、状态（已登录 / 已退出 / 续期已暂停 / 即将到期）、搜索与排序组合筛选；提供单账号出口修改（跟随 / 直连 / 指定代理）、备注、`who.1ms.dog` 身份检测、**续期托管** 与 **更换指纹**。 |
+| **账号 (`Accounts`)** | 查看每个账号的固定指纹、到期倒计时、登录/生效出口、关联资产与检测记录；支持 **导入 magpie 已有账号**（同时覆盖 `plugin-auth.json` 与 `logins.json`，预览与导入同源）；支持按供应商（含可搜索的 **更多供应商**）、状态（已登录 / 已退出 / 续期已暂停 / 即将到期）、搜索与排序组合筛选；提供单账号出口修改（跟随 / 直连 / 指定代理）、备注、`who.1ms.dog` 身份检测（`A`–`F` 评级）、**打开隔离浏览器**、**续期托管** 与 **更换指纹**。 |
+| **资产 (`Assets`)** | 登记并管理本机邮箱、手机号与账号资产：支持 **Google Mail**（`google-mail`）、**Microsoft Mail**（`microsoft-mail`）、**境内手机号**（`cn-phone`，自动去除 `+86`/`0086`/连字符与空格归一化为 11 位数字）与 **Apple ID**（`apple-id`，同时支持邮箱与手机号/E.164 格式）；基于归一化后的 `(type, account)` 自动去重；加载发现 JSON 损坏时自动隔离备份为 `assets.json.corrupt.*`；并与 **账号** 页关联展示匹配资产。 |
 | **使用说明 (`Guide`)** | 页内自带 11 节首次使用说明书，英文、简体中文、繁體中文、日本語四份独立撰写；纯文本页面，不联网、不下载、不执行任何操作。 |
 
 ![使用说明页：页内十一节说明书的第一节，讲清为什么要开发这个插件](assets/screenshot-guide.png)
@@ -199,10 +200,11 @@
 
 ### 登录与反关联加固
 
-- **双腿出口一致**：HTTP / HTTPS 出口同时接管 Camoufox 浏览器与插件自身的 `authorize()` / `callback()` HTTP 请求；“直连”显式绕过 magpie 全局代理。**SOCKS5 出口仅能接管浏览器窗口**（受 Bun `fetch` 代理协议限制），插件会在界面与状态中给出明确非致命提示，需要全程同出口时请使用 HTTP / HTTPS 代理。
+- **双腿出口一致（含 SOCKS5 端到端）**：HTTP / HTTPS / SOCKS5 出口均同时接管 Camoufox 浏览器与插件自身的 `authorize()` / `callback()` / 续期托管 HTTP 请求；“直连”显式绕过 magpie 全局代理。v0.3.0 会按需在本地 `127.0.0.1` 启动一次性 HTTP-to-SOCKS5 桥接代理，使**无认证和带认证的 SOCKS5 代理**都能端到端承载隔离浏览器与插件请求。
+- **每账号固定硬件指纹与地理隔离**：每个账号生成确定性的 Canvas 噪声（`canvas_noise`）与固定 WebGL GPU 配置（`webgl_config`）；浏览器准备阶段预置 GeoIP MMDB 数据库并在 Profile 中锁定 `permissions.default.geo = 0`，避免触发地理定位权限弹窗。
 - **magpie 单账号出口自动同步**：登录完成后自动写入 magpie 的 `providers.json`（`providers[].accountProxies`），magpie 监听文件变更热重载无需重启。切回直连登录时会自动清掉旧代理绑定写入 `"direct"`；修改代理连接信息或密码后自动重同步所有绑定账号；删除账号时自动清理其出口覆盖与续期策略；服务启动时仅补齐缺失项，不覆盖你在 magpie 里手工配置的出口。
 - **安全指纹轮换**：**更换指纹**只在插件加载、参数校验、`authorize()` 与浏览器可执行文件全部就绪后才轮换并删除旧 Profile，前置失败绝不损坏现有身份。
-- **多形态登录支持**：兼容 OAuth 浏览器登录、设备码、短信/邮箱一次性验证码（带超时回收，等待期目录受保护不被误清理）、多路径选择，以及 magpie 内置供应商原生登录（自动接管打印出的 OAuth 链接）。
+- **多形态登录与原生供应商支持**：兼容 OAuth 浏览器登录、设备码、短信/邮箱一次性验证码（带超时回收，等待期目录受保护不被误清理）、多路径选择；并支持 magpie 内置原生登录（`codex` / `copilot` / `gemini` 等），自动在隔离 Camoufox 浏览器中按选定出口与固定/可轮换身份打开链接，展示 `userCode` 并自动捕获回调，未安装的目录供应商会引导先安装插件。
 - **脱敏问题反馈**：卡片上的 **报告问题** 在本地白名单拼装无凭据的 Issue 正文并打开 GitHub 新建页，提交前可全文预览（详见 [docs/reporting.md](docs/reporting.md)）。
 
 ### 续期托管（默认关闭，按账号独立开通）
@@ -220,12 +222,13 @@
 
 - **离线品牌图标**：内置 magpie 供应商图标集（`assets/icons/`，来源索引见 `assets/icons/index.json`，归属声明见 `assets/icons/NOTICES.md`），随主题自动着色，绘制图标零网络请求。
 - **四语言 & 主题热同步**：支持 English、简体中文、繁體中文、日本語，语言与深浅色均实时跟随 magpie。
+- **页面保活与后台降噪**：`package.json` 声明 `magpie.page.keepAlive: true`，切页保留状态；并通过 `window.magpie?.onVisibility` 与 `visibilitychange` 在页面隐藏时自动暂停轮询。
 
 <a id="cli"></a>
 
 ## Agent 与命令行接口（CLI / HTTP API）
 
-**不想点页面？直接让你的 AI Agent 驱动干净登录。** 插件自带零依赖命令行客户端与面向程序的紧凑 HTTP 接口，只依赖全局 `fetch`（Bun / Node 18+ 均可，毫秒级启动，不加载 Camoufox 模块）。
+**不想点页面？直接让你的 AI Agent 驱动干净登录。** 插件自带零依赖命令行客户端与面向程序的紧凑 HTTP 接口，只依赖全局 `fetch`（Node **≥ 20** 或 Bun **≥ 1.4.2** 均可，毫秒级启动，不加载 Camoufox 模块）。
 
 ### 给 Agent 的 3 步快速接入
 
@@ -233,76 +236,89 @@
    - 已通过 magpie 安装（推荐）：`bun ~/.config/magpie/plugins/node_modules/@gruu6y/page-clean-login/bin/clean-login.mjs <命令>`（或改用 `node`）
    - 在本仓库源码目录内：`bun bin/clean-login.mjs <命令>`
    - 若已全局安装 npm 包：`clean-login <命令>`
-2. **一次调用拿全局状态**：运行 `agent`（对应 `GET /api/agent`），一次返回版本号、服务端口、命令目录、浏览器准备状态、在途任务、供应商卡片、代理列表（不含密码）、账号列表、以及损坏恢复告警（`recovered`），省去四语言冗余文案。
+2. **一次调用拿全局状态**：运行 `agent`（对应 `GET /api/agent`），一次返回版本号、服务端口、命令目录、浏览器准备状态、在途任务、供应商卡片、代理列表（不含密码）、账号列表、资产与损坏恢复告警（`recovered`），省去四语言冗余文案。
 3. **用 `--wait` / `?wait=<ms>` 替代轮询循环**：所有异步操作支持阻塞等待直到任务落定或需要调用方输入（`waiting-code` / `paste-required`）。CLI 裸 `--wait` 默认等 `60000` ms；HTTP `?wait=<ms>` 服务端上限 `120000` ms。
 
 ### 连接、鉴权与输出契约
 
-- **默认地址**：`http://127.0.0.1:3492`（可通过 `--port` / `--url` 或环境变量 `CLEAN_LOGIN_PORT` / `CLEAN_LOGIN_URL` 覆盖）。
-- **自动鉴权**：访问本机回环地址时，CLI 自动从服务首页 `<meta name="clean-login-token">` 读取每进程随机 token 并通过请求头 `x-clean-login-token` 发送，**从不打印 token**。连接非回环远端服务（如 `magpie web`）时，CLI 拒绝自动抓取，必须显式传 `--token <HEX>`。
+- **动态端口发现**：优先从 `<dataDir>/service.json` 自动读取实际监听端口（回退默认地址 `http://127.0.0.1:3492`；也可通过 `--port` / `--url` 或环境变量 `CLEAN_LOGIN_PORT` / `CLEAN_LOGIN_URL` 覆盖）。
+- **自动鉴权与 Anti-CSRF 头**：访问本机回环地址时，CLI 自动从服务首页 `<meta name="clean-login-token">` 读取每进程随机 token 并通过请求头 `x-clean-login-token` 发送，同时在变更状态请求中携带 `x-clean-login-client: 1`，**从不打印 token**。连接非回环远端服务（如 `magpie web`）时，CLI 拒绝自动抓取，必须显式传 `--token <HEX>`。
 - **机器可读输出**：成功时 stdout 输出合法 JSON（加 `--raw` 输出单行紧凑 JSON），退出码 `0`；失败时 stderr 输出单行 JSON `{"error":"...","status":...,"message":"..."}`，退出码 `1`（注：`proxy test` 收到 `ok: false` 也会返回退出码 `1`）。
-- **账号参数约定**：操作单个账号的命令（`accounts exit` / `note` / `delete`、`check`）均以 `<provider> <key>` **两个独立位置参数**传参（CLI 会自动 URL 编码，确保 key 里的 `#` 不被截断）；仅 `accounts import run --only <provider>#<recordId>` 使用单段复合键（可重复传参）。
+- **账号参数约定**：操作单个账号的命令（`accounts exit` / `note` / `delete` / `browser` / `hosting`、`check`）均以 `<provider> <key>` **两个独立位置参数**传参（CLI 会自动 URL 编码，确保 key 里的 `#` 不被截断）；仅 `accounts import run --only <provider>#<recordId>` 使用单段复合键（可重复传参）。
 
 ### 完整 CLI 命令速查表
 
 | 分类 | 命令 | 说明 |
 | --- | --- | --- |
-| **总览与健康** | `agent` / `status` / `providers` | 服务紧凑摘要（`GET /api/agent`）/ 健康检查 / 供应商卡片列表 |
+| **总览与版本** | `agent` / `status` / `providers` / `version [--json]` | 服务紧凑摘要（`GET /api/agent`）/ 健康检查 / 供应商卡片列表 / 输出当前版本 |
 | **代理管理** | `proxies` | 查看所有代理（不含密码，仅 `hasPassword`） |
 | | `proxies add <name> <type> <host> <port> [--user U] [--pass P]` | 添加代理（`http\|https\|socks5`；端口为位置参数，避免与服务 `--port` 冲突） |
 | | `proxies import [--file PATH \| <text>] [--type T] [--prefix P]` | 批量导入代理（文本或 UTF-8 文件，自动去重） |
 | | `proxies update <proxyId> [--name N] [--type T] [--host H] [--exit-port P] [--user U] [--pass P] [--clear-password]` | 修改代理（改连接会清空探测结果并重同步绑定账号；代理端口用 `--exit-port`） |
 | | `proxies delete <proxyId>` / `proxies targets` | 删除代理 / 查看可测速的供应商目标 |
-| **代理探测** | `proxy test <proxyId> [--provider ID]` | 实测代理连通性（可选测到指定供应商 API） |
+| **代理探测** | `proxy test <proxyId> [--provider ID]` / `proxies test-all [--provider ID]` | 实测单条或全部代理连通性（可选测到指定供应商 API） |
 | | `proxy score <proxyId> [--wait ms]` / `score status [--wait ms]` / `score cancel` | 启动、查询或停止 Claude 信任度评分 |
 | **账号管理** | `accounts` | 列出已知账号与登录状态 |
 | | `accounts import plan` / `accounts import run [--only <provider>#<recordId>]...` | 预览或执行从 magpie 导入已有账号（预览与导入走同一函数） |
 | | `accounts exit <provider> <key> [--mode inherit\|direct\|custom] [--proxy ID]` | 查看或设置账号生效出口 |
 | | `accounts note <provider> <key> <text>` / `accounts delete <provider> <key>` | 设置备注 / 删除已退出账号 |
-| | `accounts prune` / `accounts hosting` | 清理无凭据孤立目录 / 查看续期托管策略与在途任务 |
-| **登录流程** | `signin start --provider ID [--proxy ID] [--method LABEL] [--input k=v]... [--single] [--wait ms]` | 启动插件供应商隔离登录 |
+| | `accounts prune` | 清理无凭据孤立目录 |
+| | `accounts browser [status\|open\|close] <provider> <key> [--target URL]` | 查询、打开或关闭该账号的独立指纹浏览器（`status` 可省略动作词直接传 `<provider> <key>`） |
+| | `accounts hosting` / `accounts hosting [get\|enable\|disable\|run\|cancel] <provider> <key>` | 查看全局托管总览，或按账号查询 / 开通 / 关闭 / 立即触发 / 取消续期托管 |
+| **资产管理** | `assets` / `assets get <id>` | 列出全部已登记资产 / 按 ID 获取单条资产 |
+| | `assets add <type> <account> [--note TEXT]` / `assets update <id> [--type T] [--account A] [--note TEXT]` / `assets delete <id>` | 新增、修改或删除资产（`type` 支持 `google-mail\|microsoft-mail\|cn-phone\|apple-id`） |
+| **登录流程** | `signin start --provider ID [--proxy ID] [--method LABEL] [--input k=v]... [--account KEY] [--rotate] [--single] [--wait ms]` | 启动插件供应商隔离登录（支持指定已有 `--account` 及 `--rotate` 更换指纹） |
 | | `signin status [--wait ms]` / `signin code <code>` / `signin cancel` | 查询登录状态 / 提交一次性验证码 / 取消登录 |
-| | `native start --provider ID [--wait ms]` / `native status [--wait ms]` / `native paste <text>` / `native cancel` | 驱动 magpie 原生供应商登录（粘贴回调链接或代码） |
+| | `native start --provider ID [--proxy ID\|direct] [--account KEY] [--rotate] [--wait ms]` / `native status [--wait ms]` / `native paste <text>` / `native cancel` | 驱动 magpie 原生供应商登录（`codex` / `copilot` / `gemini` 等，支持指定出口、续用/轮换身份与粘贴回调） |
 | **环境与检测** | `env [--wait ms]` / `env prepare [--wait ms]` / `env cancel` | 查询、启动或取消一次性登录浏览器下载 |
-| | `check <provider> <key> [--wait ms]` | 查询账号 `who.1ms.dog` 身份检测任务 |
+| | `check [status\|run\|cancel] <provider> <key> [--proxy ID] [--wait ms]` | 查询、启动（`check run`）或取消账号 `who.1ms.dog` 身份检测（返回 `A`–`F` 评级） |
 | **市场与反馈** | `market status` / `market install <package>` | 查询市场安装任务 / 从 magpie 市场安装供应商插件 |
 | | `report --provider ID [--note TEXT] [--language LANG]` | 生成脱敏的供应商问题报告正文 |
 
 ### 常用命令示例
 
 ```sh
-# 1) 一步读取全局状态（推荐 Agent 首条命令）
+# 1) 一步读取全局状态（推荐 Agent 首条命令）& 查看版本
 bun bin/clean-login.mjs agent
+bun bin/clean-login.mjs version --json
 
 # 2) 准备浏览器并等待完成
 bun bin/clean-login.mjs env prepare --wait
 
-# 3) 管理代理：单条添加、批量导入、修改、测速与信任分
+# 3) 管理代理：单条添加、批量导入、修改、全部测速与信任分
 bun bin/clean-login.mjs proxies add 家宽01 http 127.0.0.1 7102
 bun bin/clean-login.mjs proxies import --file ./exits.txt --type http --prefix HK
 bun bin/clean-login.mjs proxies update <proxyId> --host 10.0.0.2 --exit-port 1080
 bun bin/clean-login.mjs proxy test <proxyId> --provider workbuddy
+bun bin/clean-login.mjs proxies test-all --provider workbuddy
 bun bin/clean-login.mjs proxy score <proxyId> --wait
 
-# 4) 账号导入、登录、验证码、出口与备注
+# 4) 账号导入、登录（含原生登录）、独立浏览器与身份检测
 bun bin/clean-login.mjs accounts import plan
 bun bin/clean-login.mjs accounts import run --only <provider>#<recordId>
 bun bin/clean-login.mjs signin start --provider workbuddy --proxy hk-home-1 --wait
+bun bin/clean-login.mjs signin start --provider workbuddy --account <key> --rotate --wait
+bun bin/clean-login.mjs native start --provider codex --proxy hk-home-1 --account <key> --wait
 bun bin/clean-login.mjs signin code 123456
+bun bin/clean-login.mjs accounts browser open <provider> <key>
+bun bin/clean-login.mjs check run <provider> <key> --wait
 bun bin/clean-login.mjs accounts exit <provider> <key> --mode custom --proxy <proxyId>
 bun bin/clean-login.mjs accounts note <provider> <key> 备用号
 bun bin/clean-login.mjs accounts delete <provider> <key>
 
-# 5) 维护与任务控制
+# 5) 资产管理、续期托管、市场安装与任务控制
+bun bin/clean-login.mjs assets add cn-phone +86-138-0013-8000 --note 主号绑定
+bun bin/clean-login.mjs accounts hosting enable <provider> <key>
+bun bin/clean-login.mjs market install @gruu6y/provider-example
+bun bin/clean-login.mjs market status
 bun bin/clean-login.mjs accounts prune
-bun bin/clean-login.mjs accounts hosting
 bun bin/clean-login.mjs env cancel
 bun bin/clean-login.mjs score cancel
 ```
 
 ### 直接调用 HTTP API（给无 Shell 的 Agent）
 
-所有 `/api/*` 路由均要求请求头 `x-clean-login-token: <token>`，常见入口：
+所有 `/api/*` 路由均要求请求头 `x-clean-login-token: <token>`，**所有变更状态的请求（`POST` / `PATCH` / `DELETE` / `PUT`）还必须带请求头 `x-clean-login-client: 1`**。常见入口：
 
 - **紧凑总览**：`GET /api/agent`、`GET /api/health`
 - **支持 `?wait=<ms>` 阻塞等待的异步路由**：
@@ -311,7 +327,7 @@ bun bin/clean-login.mjs score cancel
   - `GET /api/proxy-score?wait=<ms>`（启动 `POST /api/proxies/:id/score`，取消 `POST /api/proxy-score/cancel`）
   - `GET /api/environment/job?wait=<ms>`（启动 `POST /api/environment/prepare`，取消 `POST /api/environment/cancel`）
   - `GET /api/accounts/:provider/:key/check?wait=<ms>`（启动 `POST /api/accounts/:provider/:key/check`，取消 `POST .../check/cancel`）
-- **其他读写路由**：`/api/proxies`（及 `/api/proxies/bulk`、`/api/proxies/:id/test`）、`/api/accounts`（及 `/import/plan`、`/import`、`/prune`、`/hosting`、`/:provider/:key/exit`、`/:provider/:key/hosting`）、`/api/market/install`、`/api/report`。
+- **其他读写路由**：`/api/proxies`（及 `/api/proxies/bulk`、`POST /api/proxies/:id/test`；CLI `proxies test-all` 在客户端组合调用 `GET /api/proxies` + 逐条 `POST /api/proxies/:id/test`）、`/api/accounts`（及 `/import/plan`、`/import`、`/prune`、`/hosting`、`/:provider/:key/exit`、`/:provider/:key/browser`、`/:provider/:key/hosting`）、`/api/assets`（及 `/api/assets/:id`）、`/api/market/install`、`/api/report`。
 - **并发护栏**：同一时间只允许 1 个登录 / 检测 / 续期任务运行，冲突时返回 `409`。完整 CLI 帮助请跑 `bun bin/clean-login.mjs help`。
 
 <a id="troubleshooting"></a>
@@ -320,15 +336,16 @@ bun bin/clean-login.mjs score cancel
 
 | 现象 | 怎么办 |
 | --- | --- |
-| 某张供应商卡没有 **添加账号** | 卡片上会写明原因：市场条目需先在 magpie 安装对应插件；已安装插件则需暴露可驱动的登录方式。 |
-| 登录浏览器显示*未安装* / 下载失败 | 首次运行会下载对应平台的精简包（153–176 MB：Windows x64 约 176 MB、macOS x64 约 162 MB、macOS arm64 约 154 MB、Linux x64 约 159 MB、Linux arm64 约 153 MB），解包前做 sha256 校验。请检查约 1 GB 可用磁盘空间与网络后重试。 |
+| 某张供应商卡没有 **添加账号** | 卡片上会写明原因：市场条目需先在 magpie 安装对应插件（可直接点安装或用 `market install`）；已安装插件则需暴露可驱动的登录方式。 |
+| 登录浏览器显示*未安装* / 下载失败 | 首次运行会下载对应平台的精简包（153–176 MB：Windows x64 约 176 MB、macOS x64 约 162 MB、macOS arm64 约 154 MB、Linux x64 约 159 MB、Linux arm64 约 153 MB）与 `fpgen` 模型（下载约 **1.56 MB**，解压约 **213 MB**），解包前做 sha256 校验。请检查约 1 GB 可用磁盘空间与网络后重试。 |
 | 登录报错 `no_url` 或 `method_input_required` | 该供应商登录方式要求先填字段（手机号、站点、密钥）。补全后重试；仍失败请点卡片上的 **报告问题**。 |
-| 选了 SOCKS5 代理，提示插件请求未走该代理 | 运行时 `fetch` 仅支持 HTTP/HTTPS 代理，SOCKS5 只能带浏览器窗口。要求全程同出口请改用 HTTP/HTTPS 代理。 |
+| SOCKS5 代理连接或认证失败 | v0.3.0 会按需启动本地 `127.0.0.1` HTTP-to-SOCKS5 桥接代理，使无认证和带认证的 SOCKS5 均能同时覆盖隔离浏览器与插件 `authorize()` / `callback()` / 续期请求；若仍失败，请核对 SOCKS5 主机、端口、用户名/密码与本机回环监听是否被安全软件拦截。 |
 | 代理测试失败 | 测试直接走该代理真实建连，绝不退回直连。检查主机、端口、账号密码，以及出口能否访问目标站点。 |
 | 延迟数字前带 `~` | 表示只完成了 TLS 握手但未拿到 HTTP 响应（常见于目标 WAF 拦截），不是完整请求耗时，建议换一条出口。 |
 | 已登录账号看起来像新机器 / 想真的换一台机器 | 普通「重新登录」会**沿用旧指纹**；到 **账号** 页核对固定指纹即可。真要换一台机器，在已登录行点 **更换指纹**：抽新指纹重登并删旧配置，账号与凭据不变。 |
-| 身份检测拿到 C 或 D | 这条出口不够干净，换一条代理出口重新登录该账号。 |
+| 身份检测拿到 C–F（C / D / E / F） | 这条出口不够干净，换一条代理出口重新登录该账号。 |
 | 续期托管自动暂停了 | 点开该行 **续期托管** 查看具体原因（如需要验证码/设备码、账号身份不匹配、过期后连续失败），处理完后手动重新开通即可。 |
+| 资产文件 `assets.json` 提示损坏恢复 | 加载时若检测到无效 JSON，插件会自动将其重命名隔离为 `assets.json.corrupt.*` 备份并用空台账恢复，可从该备份文件中手动抢救数据。 |
 | 其他问题 | 提交 [issue](https://github.com/Gruu6y/magpie-clean-login/issues)，附上预期行为、实际现象、涉及供应商/代理及脱敏报错截图。**切勿粘贴真实 token、Cookie 或代理密码。** |
 
 <a id="privacy"></a>
@@ -337,7 +354,7 @@ bun bin/clean-login.mjs score cancel
 
 - **零遥测、无云端账号**：除你主动发起的动作（代理测速、信任分、身份检测、浏览器下载、供应商登录）外，插件不向外发任何请求。
 - **数据存放位置**：
-  - 代理、账号台账、固定指纹、独立 Profile 与续期策略（`renew-hosting.json`，仅开关/时间/结果，无凭据）均存于 `~/.config/magpie/magpie-clean-login/`。
+  - 代理、账号台账、资产台账（`assets.json`，损坏时自动隔离备份为 `assets.json.corrupt.*`）、服务端口描述（`service.json`）、固定指纹、独立 Profile 与续期策略（`renew-hosting.json`，仅开关/时间/结果，无凭据）均存于 `~/.config/magpie/magpie-clean-login/`。
   - 市场目录读取自 `~/.cache/magpie/`；单账号出口同步写入 `~/.config/magpie/providers.json`。
   - 登录浏览器与指纹模型缓存位置：Windows `%LOCALAPPDATA%/magpie-clean-login/camoufox` · macOS `~/Library/Caches/magpie-clean-login/camoufox` · Linux `$XDG_CACHE_HOME/magpie-clean-login/camoufox`。
 - **凭据安全**：代理密码仅存本机且永不回传页面或写入日志；每进程生成独立页面 token，且页面仅允许嵌入 magpie 沙箱 frame 中运行。
@@ -354,7 +371,7 @@ bun bin/clean-login.mjs score cancel
 | `CAMOUFOX_EXECUTABLE_PATH` | 指定已存在的 Camoufox 可执行文件路径 |
 | `MAGPIE_CLEAN_LOGIN_DISPLAY` | 无界面 Linux 未设 `DISPLAY`/`WAYLAND_DISPLAY` 时显式指定 X11 显示（如 `:99`） |
 | `MAGPIE_CLEAN_LOGIN_FONTCONFIG` | Linux 覆盖字体配置：`system`（`/etc/fonts/fonts.conf`）或自定义 `fonts.conf` 路径（不覆盖已有 `FONTCONFIG_FILE`） |
-| `CLEAN_LOGIN_URL` / `CLEAN_LOGIN_PORT` | 覆盖 CLI 目标服务地址 / 端口（默认 `http://127.0.0.1:3492`） |
+| `CLEAN_LOGIN_URL` / `CLEAN_LOGIN_PORT` | 覆盖 CLI 目标服务地址 / 端口（优先读 `<dataDir>/service.json`，回退 `http://127.0.0.1:3492`） |
 | `MAGPIE_CLEAN_LOGIN_IP_ENDPOINT` | 覆盖通用出口测速地址 |
 | `MAGPIE_CLEAN_LOGIN_PROXY_TIMEOUT_MS` / `MAGPIE_CLEAN_LOGIN_SCORE_TIMEOUT_MS` / `MAGPIE_CLEAN_LOGIN_CHECK_TIMEOUT_MS` | 覆盖代理测速 / 信任分 / 身份检测超时毫秒数 |
 

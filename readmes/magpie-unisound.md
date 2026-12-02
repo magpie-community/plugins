@@ -79,4 +79,4 @@ TP_KEY=tp-… bun scripts/smoke.mjs    # 真机冒烟（目录探测 + 双流验
 
 ## License
 
-MIT
+Apache-2.0

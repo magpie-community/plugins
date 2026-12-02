@@ -43,7 +43,7 @@ magpie 自带的 StepFun / StepFun (China) 用粘贴的 key，按量付费或 St
    取凭据  GET  <platform>/api/stdhttp/v1/cli-login/poll/<flow_id>
         → {state: pending | failed | ready}；ready 带 credential.api_key 与 uid
    ```
-3. **粘贴 API Key**——填站点（国内站 / 国际站）、key 的类型（Step Plan / 按量付费）与 key 本身，插件先用只读请求确认，再保存。
+3. **粘贴 API Key**——点开后直接填 key；插件自动识别国内站 / 国际站与 Step Plan / 按量付费（与本机 StepCode 登录是同一把 key 时沿用它的 profile）。Magpie 只在同一个 key 同时被 Step Plan 与按量付费端点接受时追问一次实际用途；OpenCode 不调用 Magpie 的 `ask` 钩子，所以会按静态问题固定再问一次站点与用途。确认后再保存。
 
 登录成功后凭据保存在 magpie 的插件凭据文件里，不上传。浏览器登录会把查询活动额度用的 StepFun 会话（access / refresh token）一并存在同一份凭据里；本机登录不存，每次从 `~/.stepcode/step-login.json` 重读。
 
@@ -77,6 +77,12 @@ magpie 自带的 StepFun / StepFun (China) 用粘贴的 key，按量付费或 St
 - **按量付费**：`GET <base>/accounts`，卡片显示 `¥` / `$` 余额。
 
 额度与用量只读，不产生费用。
+
+## 常见问题
+
+- **点「粘贴 StepFun API Key」后登录框变空或直接消失**：0.1.0 里国内站 Step Plan 的组合会被拼成不存在的 `step_plan_cn`，选完站点与类型后插件抛错，登录框就只剩一条错误条。0.2.0 起按 `profileIdOf` 映射到四个档案名，0.2.2 又修了续期缓存的失效，先 `magpie plugin update` 升到最新版再看。
+- **对话报 `no active step plan subscription`**：0.2.0 起每个请求都带 `x-step-client: stepcode-desktop`，StepCode 领取的活动额度与 `step-5` 这类活动模型只认这个头。仍出现这条，说明账号既没有生效的 Step Plan 订阅，也没有可用的活动额度；用 StepCode 桌面端确认一下账号，或换有额度的账号登录。
+- **想手动加请求头**：不需要，插件已经自动带 `x-step-client` 与 `x-step-client-version`；magpie 的供应商编辑器目前不提供自定义请求头。
 
 ## 说明
 

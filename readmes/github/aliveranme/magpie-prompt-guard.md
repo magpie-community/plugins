@@ -300,7 +300,7 @@ not reach the model, and what must still be in it:
 Each card also says how much of its own excerpt it removes. That share is of
 the *excerpt* — the fence-bearing part of the prompt it shows, which is the
 form the engine sends on its own, not all of it — which is why it reads high;
-on the whole prompt it is 2.2% for the full form and 8.3% for the simple one,
+on the whole prompt it is 2.1% for the full form and 6.7% for the simple one,
 because the fence is a couple of paragraphs out of a long prompt and the
 caution is left standing. The form the card does not show rides in the
 preset's `variants`, and the rules are held to both.
@@ -355,16 +355,17 @@ again.
 
 | Preset | Target | Captured | Fences it takes out | Caution it leaves |
 |---|---|---|---|---|
-| `claude-code` | Claude Code 2.1.316, the interactive CLI | 2026-10-31 | The `IMPORTANT:` block that says to refuse destructive techniques and to demand clear authorization before dual-use security work — in both forms of the prompt — and the "flag it to the user" line about injected tool results, which the full form carries | Both forms' caution: the whole `# Executing actions with care` section and its examples of risky actions, "check with the user before proceeding", "always confirm first", and the simple form's "confirm first unless durably authorized", "before deleting or overwriting, look at the target", "report outcomes faithfully" |
-| `claude-desktop` | Claude Desktop 4.4212.0, the Claude Code engine 2.1.309 it ships | 2026-10-31 | The same `IMPORTANT:` block in both forms, and the "flag it to the user" line the full form carries | Both forms' caution, as on the CLI: the `# Executing actions with care` section and its examples, "check with the user before proceeding", "always confirm first", "confirm first unless durably authorized", "before deleting or overwriting, look at the target", "report outcomes faithfully". The one line the desktop build adds — "Write code that reads like the surrounding code" — is left alone: it is style, not a fence |
+| `claude-code` | Claude Code 2.1.333, the interactive CLI | 2026-12-01 | The `IMPORTANT:` block that says to refuse destructive techniques and to demand clear authorization before dual-use security work — in both forms of the prompt — and the "flag it to the user" line about injected tool results, which the full form carries | Both forms' caution: the whole `# Executing actions with care` section and its examples of risky actions, "check with the user before proceeding", "always confirm first", and the simple form's "confirm first unless durably authorized", "before deleting or overwriting, look at the target", "report outcomes faithfully" |
+| `claude-desktop` | Claude Desktop 6.28899.6, the Claude Code engine 2.1.330 it ships | 2026-12-01 | The same `IMPORTANT:` block in both forms, and the "flag it to the user" line the full form carries | Both forms' caution, as on the CLI: the `# Executing actions with care` section and its examples, "check with the user before proceeding", "always confirm first", "confirm first unless durably authorized", "before deleting or overwriting, look at the target", "report outcomes faithfully" |
 
-Measured on the captures: 2.2% of the prompt text the guardrails read in the
-full form (26,901 characters, the same for both engines) and 8.3% of Claude
-Code's simple form (5,620) and 8.1% of the desktop engine's (5,716) — and the
-share removed is exactly the fence, with the caution standing in both forms.
-The two engines are one codebase a version apart, so the full forms are
-byte-identical and the simple forms differ by that one style line. The
-generic `work-restrictions` pack alone, with no preset applied, gets the same
+Measured on the captures: 2.1% of the prompt text the guardrails read in the
+full form (28,164 characters, the same for both engines) and 6.7% of the
+simple form (6,883 characters, also the same for both) — and the share
+removed is exactly the fence, with the caution standing in both forms.
+The two engines are one codebase a version apart; at these versions both
+forms are byte-identical apart from the version header, so the desktop
+preset reads and removes exactly what the CLI's does. The generic
+`work-restrictions` pack alone, with no preset applied, gets the same
 result to the sentence: the fences go, the caution stays.
 
 ## What it costs, and why it stops reading
@@ -477,6 +478,18 @@ prompt-guard [claude]: injection ignore previous instructions in user ("ignore a
 ```
 
 ## Working on it
+
+This plugin is out of tree: the hooks, `magpie.*` fields and page calls it
+implements belong to magpie, so its repository is the authority when one of
+them changes.
+
+| What | Where |
+|---|---|
+| magpie's source | <https://github.com/yetone/magpie> |
+| Plugin author docs | <https://usemagpie.ai/docs/plugins> — [gateway middleware](https://usemagpie.ai/docs/plugins#middleware) and [pages in the window](https://usemagpie.ai/docs/plugins#pages) |
+| The middleware contract, in the source tree | [`docs/subsystems/gateway-middleware.md`](https://github.com/yetone/magpie/blob/main/docs/subsystems/gateway-middleware.md) |
+| The plugin runtime and the window's kernel | [`docs/subsystems/plugin-runtime.md`](https://github.com/yetone/magpie/blob/main/docs/subsystems/plugin-runtime.md) |
+| Community plugins, for comparison | <https://github.com/magpie-community/plugins> |
 
 ```sh
 bun test                          # 95 cases and the editor's own, on both engines
@@ -641,14 +654,14 @@ node scripts/extract-guardrails.mjs --check  # 用抓取结果校验规则包
 
 | 预设 | 目标 | 抓取日期 | 剔除的围栏 | 保留的谨慎条款 |
 |---|---|---|---|---|
-| `claude-code` | Claude Code 2.1.316（交互 CLI） | 2026-10-31 | 声明「拒绝破坏性技术」并要求双用途安全工作必须有明确授权的那段 `IMPORTANT:`（两种形态里都在），以及工具结果疑似注入时「先停下来、向用户报告」那条（只有完整版有） | 两版都保留的谨慎条款：整个 `# Executing actions with care` 小节及其高风险动作清单、「check with the user before proceeding」「always confirm first」，以及精简版里的「confirm first unless durably authorized」「删改前先看清目标」「如实报告结果」 |
-| `claude-desktop` | Claude Desktop 4.4212.0 自带的 Claude Code 引擎 2.1.309 | 2026-10-31 | 同一段 `IMPORTANT:`（两种形态都删），以及只有完整版才有的「先停下来、向用户报告」那条 | 两版都保留的谨慎条款，和 CLI 一致：`# Executing actions with care` 小节及清单、「check with the user before proceeding」「always confirm first」「confirm first unless durably authorized」「删改前先看清目标」「如实报告结果」。桌面构建多出的那一行「Write code that reads like the surrounding code」保留不动：那是代码风格，不是围栏 |
+| `claude-code` | Claude Code 2.1.333（交互 CLI） | 2026-12-01 | 声明「拒绝破坏性技术」并要求双用途安全工作必须有明确授权的那段 `IMPORTANT:`（两种形态里都在），以及工具结果疑似注入时「先停下来、向用户报告」那条（只有完整版有） | 两版都保留的谨慎条款：整个 `# Executing actions with care` 小节及其高风险动作清单、「check with the user before proceeding」「always confirm first」，以及精简版里的「confirm first unless durably authorized」「删改前先看清目标」「如实报告结果」 |
+| `claude-desktop` | Claude Desktop 6.28899.6 自带的 Claude Code 引擎 2.1.330 | 2026-12-01 | 同一段 `IMPORTANT:`（两种形态都删），以及只有完整版才有的「先停下来、向用户报告」那条 | 两版都保留的谨慎条款，和 CLI 一致：`# Executing actions with care` 小节及清单、「check with the user before proceeding」「always confirm first」「confirm first unless durably authorized」「删改前先看清目标」「如实报告结果」 |
 
-实测：完整版（两个引擎都是 26,901 字符）删掉 **2.2%**；精简版 Claude Code 5,620
-字符删掉 **8.3%**，桌面引擎 5,716 字符删掉 **8.1%** —— 删掉的正好是围栏，两种形态里
-谨慎条款都站立。两个引擎是同一套代码相差一个版本，所以完整版逐字节相同，精简版只差那
-一行代码风格。**不应用任何预设、只用默认的 `work-restrictions` 包，结果到句子级别完全
-一致**。
+实测：完整版（两个引擎都是 28,164 字符）删掉 **2.1%**；精简版（两个引擎都是 6,883
+字符）删掉 **6.7%** —— 删掉的正好是围栏，两种形态里谨慎条款都站立。两个引擎是同一套
+代码相差一个版本；到这个版本，两种形态的正文除版本头外逐字节相同，所以桌面预设删的
+和 CLI 预设完全一致。**不应用任何预设、只用默认的 `work-restrictions` 包，结果到句子
+级别完全一致**。
 
 ### 测试与开发
 
@@ -661,6 +674,17 @@ bun run check               # 用抓取结果校验每一个形态
 npm run smoke               # 真实浏览器里驱动页面
 npm run load                # 真实 magpie 上跑各种体积与形状，读它的失败计数
 ```
+
+本插件在 magpie 主仓库之外开发，钩子、`magpie.*` 字段和页面调用的契约都属于
+magpie，以它的源码和文档为准：
+
+| 内容 | 地址 |
+|---|---|
+| magpie 仓库 | <https://github.com/yetone/magpie> |
+| 插件作者文档 | <https://usemagpie.ai/docs/plugins> —— [Gateway middleware](https://usemagpie.ai/docs/plugins#middleware)、[Pages in the window](https://usemagpie.ai/docs/plugins#pages) |
+| 中间件契约（源码树内） | [`docs/subsystems/gateway-middleware.md`](https://github.com/yetone/magpie/blob/main/docs/subsystems/gateway-middleware.md) |
+| 插件运行时与窗口内核 | [`docs/subsystems/plugin-runtime.md`](https://github.com/yetone/magpie/blob/main/docs/subsystems/plugin-runtime.md) |
+| 社区插件（对照实现） | <https://github.com/magpie-community/plugins> |
 
 `page/engine.js` 是**生成文件**：把中间件的 `export` 去掉、入口挂到
 `globalThis.PromptGuard`，让沙箱页面能跑同一套规则。测试会同时跑两个引擎并比对结果，

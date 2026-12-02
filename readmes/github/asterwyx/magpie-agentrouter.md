@@ -62,6 +62,8 @@ magpie plugin login agentrouter
 
 在 Magpie 中选择 AgentRouter 模型即可。可用模型以账号实际返回的列表为准；列表变化时，以 Magpie 中刷新后的结果为准。
 
+模型的能力、上下文限制和思考等级通过 `@opencode-ai/models` 从 models.dev 目录读取。插件不缓存目录数据；Magpie 会缓存模型列表并按计划刷新，因此刷新频率由 Magpie 控制。目录中没有记录的模型只显示账号接口提供的字段。
+
 ### 余额
 
 在 Magpie 的提供商页面查看，或执行：

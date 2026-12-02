@@ -71,4 +71,4 @@ On magpie 0.1.3329, gateway middleware runs **before** masking: a probe middlewa
 
 ## License
 
-MIT
+Apache-2.0

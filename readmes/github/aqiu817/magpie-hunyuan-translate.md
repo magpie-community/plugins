@@ -109,4 +109,4 @@ npm run smoke   # 真机冒烟：匿名注册 + 3 条短句翻译（免费接口
 
 ## License
 
-MIT
+Apache-2.0

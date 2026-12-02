@@ -1,4 +1,4 @@
-# GemPT v0.11.1
+# GemPT v0.11.2
 
 > **双脑合流：Antigravity × GPT / 多 CLI 编排与并行蜂群工作台**
 >
@@ -18,7 +18,7 @@ GemPT 让 Gemini 通过你的 [Magpie](https://github.com/yetone/magpie) 咨询�
 | --- | --- | --- |
 | **Node.js** | `>= 22.13.0` | 运行 MCP server、hooks、CLI 与安装器 |
 | **Magpie** | `>= 0.1.1340` | 本地网关（默认 `http://127.0.0.1:3425`），从 [yetone/magpie](https://github.com/yetone/magpie) / [usemagpie.ai](https://usemagpie.ai) 安装并登录 ChatGPT/Codex 订阅 |
-| **Magpie 侧 GemPT 插件** | `0.11.1` | 提供 `Plugins → GemPT` 面板，并托管共享 Codex `app-server`（Windows 跨 Magpie 热重载独立存活，支持面板一键重启）；**仅单独安装 Codex CLI 无法替代** |
+| **Magpie 侧 GemPT 插件** | `0.11.2` | 提供 `Plugins → GemPT` 面板，并托管共享 Codex `app-server`（Windows 跨 Magpie 热重载独立存活，支持面板一键重启）；**仅单独安装 Codex CLI 无法替代** |
 | **Codex CLI** | `@openai/codex`（已实测 `0.164.0`） | 仅 `gpt_run` 仓库执行需要；通过 `npm install -g @openai/codex` 安装（纯 `gpt_ask` 咨询可不装） |
 | **Git** | 任意现代版本 | 仅并发隔离 `workspace="share"` 需要 |
 
@@ -34,7 +34,7 @@ GemPT 让 Gemini 通过你的 [Magpie](https://github.com/yetone/magpie) 咨询�
 
 ```bash
 # 推荐：从 GitHub tag 安装
-magpie plugin add github:Tesla-SHT/gempt#v0.11.1
+magpie plugin add github:Tesla-SHT/gempt#v0.11.2
 ```
 
 > 注：`gempt` 尚未发布到 npm registry，请勿直接运行裸包名命令 `magpie plugin add gempt`（当前会返回 404）。
@@ -51,10 +51,10 @@ magpie plugin add github:Tesla-SHT/gempt#v0.11.1
 
 ```bash
 # 推荐：通过 GitHub tag 一键安装
-npx --yes github:Tesla-SHT/gempt#v0.11.1 install-agy
+npx --yes github:Tesla-SHT/gempt#v0.11.2 install-agy
 ```
 
-> 注：`gempt` 尚未发布到 npm registry，请使用上述 GitHub tag 渠道或从本地源码安装（裸 npm 命令 `npx --yes gempt@0.11.1 install-agy` 尚未生效）。
+> 注：`gempt` 尚未发布到 npm registry，请使用上述 GitHub tag 渠道或从本地源码安装（裸 npm 命令 `npx --yes gempt@0.11.2 install-agy` 尚未生效）。
 
 从本地源码安装时：
 - **Linux / macOS**：`bash install.sh`（支持 `--target <目录>`）
@@ -88,7 +88,7 @@ gempt init --non-interactive
 | --- | --- | --- |
 | `gpt_run` | `gempt_run` | 异步 Codex 仓库任务。传 `goal`、`cwd`，用 `access="inspect"` 只读调查或 `access="change"` 改代码。多路并发改同一 Git 仓库时传 `access="change"` + `workspace="share"`（基于已提交 `HEAD` 建独立 worktree；只读 `inspect` 禁止使用 `share`）。 |
 | `gpt_ask` | `gempt_ask` | 同步咨询。传 `goal`，可选 `cwd`、`file_paths` 与 `session_id`。整理日志或摘要时传 `tier="chore"`。 |
-| `gpt_ctl` | `gempt_ctl` | 状态查询、转向、中止或回复 `ask_gemini`（`action="status"|"steer"|"interrupt"|"reply"`）。在 Antigravity 打开 [GemPT](sidecar://gempt/gempt_live/) 侧栏，可切换至概览（含设置）、请求或会话。 |
+| `gpt_ctl` | `gempt_ctl` | 状态查询、转向、中止或回复 `ask_gemini`（`action="status"|"steer"|"interrupt"|"reply"`）。单任务结束后默认返回精简回执，设置 `full: true` 可读取完整 `msg`。在 Antigravity 打开 [GemPT](sidecar://gempt/gempt_live/) 侧栏，可切换至概览（含设置）、请求或会话。 |
 
 `gpt_run` 返回 `run_id`、`session_id` 和 `wait_command`。原样通过 `run_command(WaitMsBeforeAsync=500, NotificationTimeoutSeconds=600)` 后台执行返回的 `wait_command` 等待系统唤醒（终端手动等待可用 `gempt-wait <run_id>`、`gempt-wait id1,id2` 或 `gempt-wait --all id1,id2`）。续聊传 `session_id`。失败返工省略 `session_id` 开新线程。
 
@@ -100,7 +100,7 @@ gempt init --non-interactive
 
 - **原生 Swarm 内核与工作台。** 用 `gpt_swarm` 分配工位，用 `gpt_board` 按频道通信。普通对话的单任务自动归入当前会话工作台。可在消息板管理频道，在图谱中查看蜂巢或导出提及关系 GIF。手动 AGY `/swarm` 工位沿用相同工作分工。
 - **MCP 编排供 Antigravity 使用。** 在 `Plugins → GemPT` 为 Hydrogen、Neon、Carbon 选择当前 Magpie 网关列出的任意模型（含用户在 Magpie 自建的路由组 ID；仓库任务要求该模型支持 Responses 和工具调用），或选择「默认模型」以使用 Magpie 探测到的默认 Codex 订阅模型。面板同时提供思考强度、Swarm、执行权限和实际 Token 占比。用 `/gempt` 编排任务，用 `/gempt-chore` 做摘要、压缩和分类。
-- **工作分工（4 档双向硬门控）。** **关闭 GemPT**（`gemini`）彻底拦截所有新派单（`gpt_ask` / `gpt_run` / `gpt_swarm` 新增）并保留旧任务查看与中止；**仅顾问**（`assist`）让 Gemini 自由读写改与跑命令，仅放行同步 `gpt_ask`，硬拦截 `gpt_run` 与 `gpt_swarm` 工位；**协同分工**（`balanced`）由 Gemini 调查与验证、硬拦截源码写入交 GPT；**全权托管**（`delegate`）将源码写入、工作区内容读取与非元数据命令全交 GPT（0 读 0 命令）。媒体、技能、Antigravity brain 文件、GemPT 操作和元数据探查有豁免。协同分工与全权托管下可用 `自己改`、`自己查` 或 `自己跑` 绕过本回合门控。旧配置中的 `gemini_first` / `gpt` / `gpt_first` 会自动兼容映射。
+- **工作分工。** 按 GPT 未缓存 Token（未缓存输入 + 输出）占比分工。`gemini`（0%）阻止新派单与工位唤醒。`assist`（约 15%，目标区间 10–20%）允许咨询，每个用户回合另可执行一次 `gpt_run(access="inspect", workspace="inherit")`。`balanced`（约 50%，45–55%）每回合允许两次工作区读取、搜索或目录探查和一条非元数据命令，源码修改交给 GPT。`delegate`（80% 以上）将工作区探查、所有写入（含文档和配置）及非元数据命令交给 GPT。将调查、修改与验证合并派单，通过 `@peer [handoff]` 交接复核。 现有工位仍可查看或中止。保留 `gemini_first`、`gpt`、`gpt_first` 旧配置别名。
 - **并发模式。** `routing_policy.concurrency` 独立于工作分工，控制活动 GPT 工位上限和助手深度（`max_depth`）。`solo` 最多 1 个活动工位，深度 0。`auto`（默认）最多 3 个活动工位，深度 1，局部任务用 0–1 个，可并行或高风险任务用 2–3 个。`parallel` 最多 6 个活动工位，深度 1，遇到可独立推进的任务主动分派 2–4 个。用户明确要求「请并行开多个工位」时，本轮可超出配置的活动工位上限，`solo` 也可加一层助手。
 - **按范围派单。** 审阅 1–5 个已知文件用同步 `gpt_ask(file_paths)`。单模块改动用 `gpt_run` 或一个 Swarm 工位。需要多工位时，用一对多 `gpt_swarm` 按文件或领域分工，各工位在 `gpt_board` 用 `@peer [handoff]` 自主交接。
 

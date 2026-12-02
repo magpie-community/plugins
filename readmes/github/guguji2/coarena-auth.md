@@ -1,17 +1,16 @@
 # coarena-auth
 
 > Coarena 接入 magpie / OpenCode —— 完成 Coarena 登录、自动签发 API Key，模型清单动态获取，每日额度显示。
-> provider id：`coarena` · 接口：OpenAI Chat Completions · baseURL `https://coarena.ai/api/v1`
 
 
 ---
 
-## 有什么
+## 能干嘛
 
-- **模型清单动态获取**：登录后从 `GET /api/v1/models` 取当前可用的模型，上游新增或下线自动跟随，插件里不写死任何模型名
+- **模型清单动态获取**
 - **两种登录**：浏览器一键登录（自动签发 key）或粘贴 `coa_` key
-- **额度跟网页端一致**：卡片显示 `9% left today`，重置时间按本地时区（`Resets at 8:00 AM`）
 - **按模型能力声明**：context / max output / 视觉 / 推理档位都取自上游的 `capabilities`，host 能正确显示
+
 
 ## 安装
 
@@ -61,56 +60,7 @@ magpie plugin login coarena
 2. **Create API key**（默认 scope 已含 `inference:read` + `inference:write`）
 3. 复制 `coa_` 开头那串（只显示一次），粘回登录框
 
-插件会先调 `GET /api/v1/key` 验一次，顺手取回今天的额度。
 
-## 浏览器用哪个 · 环境变量
-
-探测顺序（取第一个存在的）：
-
-```
-CHROME_PATH → EDGE_PATH → Program Files\Google\Chrome
-→ Program Files (x86)\Google\Chrome → LocalAppData\Google\Chrome
-→ Program Files (x86)\Microsoft\Edge → Program Files\Microsoft\Edge
-→ LocalAppData\Microsoft\Edge → macOS / Linux 的 Chrome / Chromium
-```
-
-- 只装了 Edge → 自动用 Edge
-- 两个都有 → 用 Chrome；想改用 Edge，把 `CHROME_PATH` 指到 `msedge.exe`，或只设 `EDGE_PATH`
-  （`EDGE_PATH` 排在 `CHROME_PATH` 之后，两个都设时 Chrome 优先）
-
-| 变量 | 作用 | 默认 |
-| --- | --- | --- |
-| `CHROME_PATH` | 指定浏览器可执行文件（优先） | 自动探测 |
-| `EDGE_PATH` | 指定 Edge 可执行文件（次优先） | 自动探测 |
-| `COARENA_KEY_NAME` | 签发的 key 名字 | `coarena-magpie` |
-| `COARENA_KEY_DAYS` | key 有效期，只能 `30` / `90` / `365` | `90` |
-
-## 模型
-
-模型清单**由上游决定**，插件每次都用 `GET /api/v1/models` 取当前可用的那些，
-所以你看到的就是 Coarena 现在真正在服务的模型，与网页端一致。
-未登录时列表是空的，登录后立刻按上游填满。
-
-magpie 默认只把其中几个暴露给 agent，其余在「未挑选」里；全部放开：
-
-```powershell
-magpie provider models coarena all      # 或 all / best / free 之类的挑法
-```
-## 卸载
-
-```powershell
-magpie plugin rm coarena-auth
-magpie plugin logout coarena            # 连带忘掉登录态
-```
-
-想顺手清浏览器 profile：删 `%USERPROFILE%\.cache\magpie\coarena-profile`。
-
-## 隐私
-
-- 只访问两处：`https://coarena.ai`（模型 / key / 额度）与本机浏览器调试端口（`127.0.0.1`）
-- 不收集、不上报任何东西，没有遥测
-- key 存在 magpie 自己的账户存储（`~/.config/magpie/plugin-auth.json`），不写进插件目录
-- 浏览器 profile 独立，不碰你日常浏览器的 cookie 与登录态
 
 ## English summary
 

@@ -2,9 +2,9 @@
 
 在 Magpie 的系统联网搜索中使用多引擎搜索。插件通过 Magpie 原生 `search` hook 注册 **38 个独立搜索来源**和 **1 个聚合来源**，无须为 Agent 配置 MCP，也不会改写 Magpie 已有的搜索设置。
 
-当前源码版本：`0.9.1`。
+当前源码版本：`0.9.2`。
 
-最近同步的上游基线：[`DDDMUC/dsh-free-search`](https://github.com/DDDMUC/dsh-free-search) `0.9.88`（提交 `a798c4b`）。
+最近同步的上游基线：[`DDDMUC/dsh-free-search`](https://github.com/DDDMUC/dsh-free-search) `0.9.88`（提交 `06c433c`）。
 
 - **20 个免密钥来源**：可参与聚合、自动回退和语言池，其中 AnySearch、Tavily、Firecrawl、You.com、Exa、Parallel、Keenable 也接受可选密钥。
 - **18 个需密钥来源**：只作为独立搜索 API 提供，默认关闭，不进入聚合、回退链或语言池；未配置密钥时会在发请求前直接报错。
@@ -87,6 +87,8 @@ magpie search add magpie-free-search-port:free
 | 需密钥独立 API | 仅展示 API ID | 必须在 Magpie 搜索 API 中单独添加，并在该 API 的密钥字段填入密钥；插件设置页不接收密钥。 |
 | 扩展工具 | `extraTools`、`disabledTools` | 默认关闭；开启后可逐个勾选要注册的工具，未勾选的工具不会出现在 Agent 工具列表中。 |
 
+长来源列表顶部的筛选框按来源 ID 过滤，只改变显示，不改变启用状态、已保存的顺序或 Magpie 搜索 API 配置；清除筛选或按 `Esc` 即可恢复完整列表。
+
 保存后，在插件列表中关闭并重新开启插件，使新配置生效。聚合来源的启用列表和优先级不控制独立搜索 API，也不会把需密钥来源拉进聚合池；独立来源由 Magpie 搜索 API 列表管理。SearXNG 独立来源的实例地址应填写在 Magpie 添加该 API 时的 URL 字段。
 
 **引擎专属参数说明：**
@@ -155,7 +157,7 @@ Magpie 的搜索 API 表单没有插件自定义字段槽位，因此引擎池�
 
 Webz.io 使用 Bearer Token（`WEBZ_API_TOKEN`），接口为 `GET https://api.webz.io/api/news`，`size` 上限 100，按发布时间过滤；未显式指定时间范围时默认取最近 31 天，超过 31 天需要付费的 `allowNewsHistory` 权限。密钥只经 `Authorization` 头发送，不会出现在 URL、日志或缓存键中。
 
-本版本（`0.9.1`）同步的上游基线是 `DDDMUC/dsh-free-search` `0.9.88`（提交 `a798c4b`）。本版本移植了 Crossref 完整 DOI 精确查询、arXiv 完整标识符查询、Perplexity 兼容端点与引用解析、域名黑名单尾部 DNS 点归一化；保留此前移植的 Open Library、Hex.pm、缓存开关、失败类别回退、Multi 并发上限与目标成功源数、Multi 结果上限、Bing 市场、Tavily / DeepSeek 自定义端点、智谱档位、秘塔范围、元宝模式与站点、DeepSeek 摘要预算、工具单独开关、Serper、Webz.io、HTML 瘦身和 DeepSeek 质量分能力。
+本版本（`0.9.2`）同步的上游基线是 `DDDMUC/dsh-free-search` `0.9.88`（提交 `06c433c`）。上游本次只修改 DSH 私有设置 UI，没有搜索引擎、抓取或安全逻辑变化；本插件移植了其中“按名称/ID 筛选来源、筛选不写入状态”的交互，并沿用筛选期间不调整顺序的约束。此前已移植 Crossref 完整 DOI 精确查询、arXiv 完整标识符查询、Perplexity 兼容端点与引用解析、域名黑名单尾部 DNS 点归一化，以及 Open Library、Hex.pm、缓存开关、失败类别回退、Multi 并发上限与目标成功源数、Multi 结果上限、Bing 市场、Tavily / DeepSeek 自定义端点、智谱档位、秘塔范围、元宝模式与站点、DeepSeek 摘要预算、工具单独开关、Serper、Webz.io、HTML 瘦身和 DeepSeek 质量分能力。
 
 Multi 默认跑完整个语言池，可用 `multiMaxEngines` 设置并发上限；默认中英文搜索池各使用 3 个来源。单次搜索预算为 30 秒；HTTP 5xx 和网络瞬断会对同一引擎重试一次。遇到鉴权失败或限流时，引擎会短暂冷却，自动回退可继续尝试其他来源。缓存仅存在于当前插件进程中，可在设置页整体关闭。
 
@@ -225,7 +227,7 @@ Magpie 只接受 ASCII 技术名，因此不能把服务器名或工具名改成
 node --test test.mjs
 ```
 
-当前测试覆盖插件显示名、简介与图标一致性、工具中文功能说明、Magpie settings 面板、不注册独立页面、39 个原生搜索入口、20 个免密钥来源、18 个需密钥来源的离线请求与响应解析、缺密钥不联网、密钥隔离、SearXNG 配置、Tavily / Perplexity / DeepSeek 自定义端点、Perplexity 引用解析、Crossref DOI 与 arXiv 标识符精确查询、DeepSeek 质量分与摘要预算、智谱档位、秘塔范围、元宝模式、缓存开关、失败类别回退、Multi 并发上限与补跑、Bing 市场、工具单独开关、Webz 时间窗、Open Library / Hex.pm 新来源、域名黑名单尾部点、MCP 记录自检、并发去重、研究正文、IPv4 映射 IPv6 的私网绕过及不安全地址和大响应拒绝。所有供应商测试均使用 mock `fetch`，不会消耗真实额度；MCP 自检测试使用临时目录，不写真实 Magpie 配置。
+当前测试覆盖插件显示名、简介与图标一致性、工具中文功能说明、Magpie settings 面板、不注册独立页面、39 个原生搜索入口、20 个免密钥来源、18 个需密钥来源的离线请求与响应解析、缺密钥不联网、密钥隔离、SearXNG 配置、Tavily / Perplexity / DeepSeek 自定义端点、Perplexity 引用解析、Crossref DOI 与 arXiv 标识符精确查询、DeepSeek 质量分与摘要预算、智谱档位、秘塔范围、元宝模式、缓存开关、失败类别回退、Multi 并发上限与补跑、Bing 市场、工具单独开关、Webz 时间窗、Open Library / Hex.pm 新来源、域名黑名单尾部点、MCP 记录自检、并发去重、研究正文、IPv4 映射 IPv6 的私网绕过及不安全地址和大响应拒绝，以及设置页来源筛选只影响显示和滚轮在边界处不链到宿主。所有供应商测试均使用 mock `fetch`，不会消耗真实额度；MCP 自检测试使用临时目录，不写真实 Magpie 配置。
 
 若日志提示 `the plugin's load didn't finish in 20s`：
 
@@ -238,12 +240,13 @@ node --test test.mjs
 
 ## 版本与更新日志
 
-插件版本、Git 标签和 GitHub Release 使用同一个版本号，例如 `0.9.1` 对应标签 `v0.9.1`。每次更新都会在 [CHANGELOG.md](CHANGELOG.md) 记录本插件版本、对应的上游版本与提交，以及实际移植、修复和验证内容。
+插件版本、Git 标签和 GitHub Release 使用同一个版本号，例如 `0.9.2` 对应标签 `v0.9.2`。每次更新都会在 [CHANGELOG.md](CHANGELOG.md) 记录本插件版本、对应的上游版本与提交，以及实际移植、修复和验证内容。
 
 当前版本对应关系：
 
 | 本插件版本 | 上游基线 | 上游提交 | 说明 |
 | --- | --- | --- | --- |
+| `0.9.2` | `0.9.88` | `06c433c` | 本轮发布：来源筛选仅影响视图、内层滚轮不链到宿主设置页 |
 | `0.9.1` | `0.9.88` | `a798c4b` | 本轮发布：DOI / arXiv 精确查询、Perplexity 兼容端点、设置页稳定网格与滚动、MCP 自检 |
 | `0.9.0` | `0.9.88` | `a798c4b` | 未单独发布；功能并入 `0.9.1` |
 | `0.8.0` | `0.9.84` | `0550d06` | 插件显示名、工具中文说明、IPv4 映射 IPv6 私网拦截 |
