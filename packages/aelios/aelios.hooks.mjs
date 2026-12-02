@@ -14,7 +14,7 @@
 import { createHash } from "node:crypto"
 import { aeliosProtocol, appendPatch, hasSecret, humanTurn, isMemoryReview, lastUserText, serverState, slim, slimReply, spoken } from "./slim.mjs"
 
-const version = "0.1.1"
+const version = "0.1.2"
 const maxResponseBytes = 256 << 10
 const maxRecordBytes = 2 << 20
 const recordTimeoutMs = 10_000

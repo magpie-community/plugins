@@ -92,6 +92,8 @@
       "summary": { "en": "Unofficial: Huawei Cloud CodeArts (码道) coding plans and OfficeAce (AgentArts), each signed in with Huawei Cloud OAuth on its own card — GLM, DeepSeek, openPangu and OfficeAce's MaaS models, live models and credit rates, credit usage by bucket and the daily check-in. Replaces officeace-auth; accounts signed in there keep working.", "zh": "非官方：华为云码道（CodeArts）编码套餐与 OfficeAce（AgentArts），两张卡各自用华为云 OAuth 登录；GLM、DeepSeek、openPangu 与 OfficeAce 的 MaaS 模型，实时模型与积分倍率、分桶积分用量和每日签到。取代 officeace-auth，原已登录的账号继续可用。" } },
     { "package": "@magpie-community/opencode-gcp-ai-auth", "name": "GCP AI", "providers": ["gcp-ai"], "community": true,
       "summary": { "en": "Vertex AI models and Google Cloud promotional credits, signed with your own gcloud or ADC login. Lists only the models your project can call.", "zh": "用本机 gcloud / ADC 登录使用 Vertex AI 模型，并读取 Google Cloud 促销赠金；只列出项目实际能调用的模型。" } },
+    { "package": "@magpie-community/opencode-stepcode-auth", "name": "StepCode", "icon": "stepfun-color", "providers": ["stepcode"], "community": true,
+      "summary": { "en": "Unofficial: StepCode's StepFun sign-in, reusing the StepCode desktop's own login on this machine or a browser sign-in on the Chinese or international site — no key to copy. Requests go on StepCode's own client lane, so the campaign credits claimed in StepCode and the models it alone offers (step-5 and the rest) work, beside live Step Plan models, the 5-hour and 7-day windows, monthly credits and the pay-as-you-go balance. A different provider from magpie's built-in StepFun / StepFun (China), which take a pasted key and see neither the campaign credits nor the campaign models; one account signed in both ways spends one pool.", "zh": "非官方：StepCode 的 StepFun 登录，复用本机 StepCode 已登录的账号或走国内站 / 国际站的浏览器登录，不用先复制 key。请求走 StepCode 自己的客户端通道，所以在 StepCode 领取的活动额度与它单独提供的模型（step-5 等）都能用，并显示 Step Plan 的 5 小时与 7 天窗口、月度积分与按量付费余额。与 magpie 内置的 StepFun / StepFun (China) 是不同供应商：内置的两个用粘贴的 key，既看不到活动额度，也调不到活动模型；同一个账号两边同时登录，花的是同一份额度。" } },
     { "package": "magpie-review-rules", "name": "Claude Desktop Review & Model Rules", "kind": "middleware",
       "summary": {"en":"Pin Claude Desktop auto-mode action reviews to a chosen Magpie model, independently of the conversation model. Configure per-model Claude compatibility presets and sandboxed JavaScript request rules in a native settings page. No request changes until configured.","zh":"固定 Claude Desktop 自动模式的操作审核模型，不随对话模型切换；通过原生设置页配置逐模型 Claude 兼容预设与沙箱 JavaScript 请求规则。首次安装不改写请求。"} },
     { "package": "@magpie-community/middleware-param-override", "name": "Param Override", "kind": "middleware", "community": true,
@@ -301,7 +303,7 @@
     { "package": "@magpie-community/opencode-agy-cli-auth", "name": "Antigravity (local agy CLI)", "icon": "antigravity-color", "providers": ["agy-cli"], "community": true,
       "summary": { "en": "Unofficial: Antigravity's models (Gemini, and whatever else agy offers) in any agent, on your Google account. Install, then Sign in with Google in magpie; the Antigravity CLI (agy) is installed for you if this computer doesn't have it. Requests are made by agy itself, and each tool call the agent makes waits about 2 seconds for agy's own safety check.", "zh": "非官方：用你的 Google 账号，在任意 Agent 里使用 Antigravity 的模型（Gemini，以及 agy 开放的其它模型）。安装后在 magpie 里点「登录」用 Google 登录即可；本机没有 Antigravity CLI（agy）时会自动安装。请求由 agy 本身发出，Agent 每次调用工具要多等约 2 秒，那是 agy 自己的安全检查。" } },
     { "package": "@magpie-community/opencode-agy-tui-auth", "name": "Antigravity (agy TUI)", "icon": "antigravity-color", "providers": ["agy-tui"], "community": true,
-      "summary": { "en": "Unofficial: Antigravity's models through agy's own interactive mode, on your Google account. Each request is typed into the real agy TUI, and its answer streams in as agy's model writes it. Text, images and videos (Gemini), and the agent's own tools, called by the model and run by the agent.", "zh": "非官方：用你的 Google 账号，通过 agy 自己的交互界面使用 Antigravity 的模型。每个请求都输入到真正的 agy TUI 里，回答随 agy 的模型生成实时流式返回。支持文本、图片和视频（Gemini），模型也能调用 Agent 自己的工具，由 Agent 执行。" } },
+      "summary": { "en": "Unofficial: Antigravity's models through agy's own interactive mode, on your Google account. Each request is typed into the real agy TUI, and its thinking and answer stream in as agy's model writes them. Text, images and videos (Gemini), and the agent's own tools, called by the model and run by the agent.", "zh": "非官方：用你的 Google 账号，通过 agy 自己的交互界面使用 Antigravity 的模型。每个请求都输入到真正的 agy TUI 里，思考和回答随 agy 的模型生成实时流式返回。支持文本、图片和视频（Gemini），模型也能调用 Agent 自己的工具，由 Agent 执行。" } },
     { "package": "opencode-teleagent-auth", "name": "TeleAgent 模型", "icon": "https://raw.githubusercontent.com/anbulang/opencode-teleagent-auth/main/assets/icon.svg", "providers": ["teleagent"],
       "summary": { "en": "Unofficial TeleAgent (天翼 AI 星辰超级智能体) desktop app models in magpie: the app's own sign-in, no API key, macOS and Windows, with points balance and daily check-in.", "zh": "非官方接入 TeleAgent（天翼 AI 星辰超级智能体）桌面端：复用桌面端登录态，不需要 API Key，支持 macOS 和 Windows，带积分余额与每日签到。" } },
     { "package": "opencode-xfyun-maas-auth", "name": "讯飞星辰 MaaS", "icon": "https://raw.githubusercontent.com/linjicong/opencode-xfyun-maas-auth/main/icon.svg", "providers": ["xfyun-maas", "xfyun-coding", "xfyun-token"],
@@ -358,9 +360,28 @@
       "summary": { "en": "A two-pane translation page inside magpie: text and image translation with chunked long texts, fenced code pass-through, translation history and an in-page settings drawer, powered by magpie's own gateway models through a local companion server that only serves its own page (per-process token, Host and Origin checked).", "zh": "magpie 窗口内的翻译页面：双栏翻译器，文本与图片翻译、长文分块、围栏代码直通、翻译历史与页面内设置抽屉，走 magpie 自己的网关模型（本地伴侣服务，只服务自己的页面：进程口令 + Host/Origin 校验）。" } },
     { "package": "@magpie-community/agent-finch", "name": "Finch", "kind": "agent", "community": true,
       "summary": { "en": "Finch on Magpie's Agents page: pick one of Magpie's models for it and Finch imports that model through its supported external-model integration file, syncing on the file change with no restart. Switch it off to put the config back.", "zh": "把 Finch 加到 magpie 的 Agent 页：给它选一个 magpie 的模型，Finch 经由它支持的外部模型接入文件导入，文件变化即自动同步、无需重启。关掉即恢复原来的配置。" } },
+    { "package": "tomcat-magpie-agent", "name": "Tomcat AI Agent", "kind": "agent",
+      "summary": { "en": "Choose a Magpie model for new Tomcat conversations. Disconnect to restore the previous default without rewriting your own model catalog or keys. Same-machine loopback only.", "zh": "在 Magpie 为 Tomcat 新会话选模型，断开后恢复原默认模型，不改写自己的模型清单或密钥。仅支持同机回环。" } },
     { "package": "@magpie-community/opencode-mobook-auth", "name": "MoBook", "providers": ["mobook"], "community": true,
       "summary": { "en": "MoBook (书灵墨宝) for publishers: sign in with SMS or the whole site Cookie, native OpenAI chat through the account API key, live models with ink-drop multipliers, daily check-in, an expiry-cycle ink-drop usage bar with the nearest expiry, activity-map streak and image generation.", "zh": "书灵墨宝订阅：手机验证码或整段 Cookie 登录，用账号 API Key 走原生 OpenAI 对话，实时模型与墨滴倍率，每日签到与活跃地图、按未过期额度与最近到期的墨滴用量进度条与图片生成。" } },
-    { "package": "magpie-turn-guard", "name": "Turn Guard", "kind": "middleware", "icon": "https://raw.githubusercontent.com/cduyzh/magpie-turn-guard/v0.1.2/assets/icon.png",
-      "summary": { "en": "Per-provider warnings and optional checkpoints based on estimated assistant response groups. Prompts users to compact before a conversation limit; compaction requests stay allowed. Routing groups receive warnings only; does not automatically compact.", "zh": "按供应商配置基于估算模型回复组数的提醒与暂停检查点，在对话达到上限前提示压缩，并始终放行压缩请求。路由组仅提醒，不会自动执行压缩。" } }
+    {
+      "package": "magpie-multi-usage",
+      "name": "Multi-Device Usage",
+      "kind": "page",
+      "summary": {
+        "en": "View combined and per-device token usage across Magpie installations. Sync usage totals through a dedicated private GitHub repository without sharing Magpie configurations or requiring a backup passphrase.",
+        "zh": "在 Magpie 中查看多台设备的 Token 用量总览和单设备明细。通过专用私有 GitHub 仓库同步用量统计，无需共享 Magpie 配置或提供备份口令。"
+      }
+    },
+    {
+      "package": "magpie-turn-guard",
+      "name": "Turn Guard",
+      "kind": "middleware",
+      "icon": "https://raw.githubusercontent.com/cduyzh/magpie-turn-guard/v0.2.1/assets/icon.png",
+      "summary": {
+        "en": "Inactive until providers and thresholds are explicitly configured. Per-provider warnings and checkpoints use estimated assistant response groups; compaction requests stay allowed. An optional local Codex bridge triggers native compaction and continues automatically.",
+        "zh": "默认供应商配置为空，需显式配置各供应商阈值后启用。按估算模型回复组数提醒或暂停，并始终放行压缩请求；可选本地 Codex 桥可触发原生压缩并自动续跑。"
+      }
+    }
   ]
 }

@@ -354,6 +354,15 @@ own spends the team's pool: On-demand shows the pool's spend and limit,
 with the member's own spend beside it, and the account is used up when
 the pool is.
 
+Cursor's usage-limit refusal names no pool: "Your team has reached its
+usage limit" comes back for Auto (`auto-smart`, Cursor Router) and for any
+model Other Models counts once that pool is spent with no on-demand, while
+Cursor Models still answers (plugins#1785). When the account's last usage
+reading, from the last half hour of the current period, says Other Models
+is used up and Cursor Models isn't, the refusal says so and names the
+Cursor Models models that still answer (0.2.62). The request isn't asked
+again as one of them: which model answers stays the caller's choice.
+
 Free credit shows too, as Cursor's own IDE reads it. The plan's bonus
 ("+$X free usage on us", `GetCurrentPeriodUsage`'s `bonusSpend` and
 `remainingBonus`) is Free usage: what was spent from it this period, and

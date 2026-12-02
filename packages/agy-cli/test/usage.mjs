@@ -1364,6 +1364,44 @@ test("an account agy acp names no tier for keeps the refusal, and agy's TUI is n
   await f.assertClean()
 })
 
+// plugins#1824: the reading magpie makes when the user asks is agy -p /usage
+// alone. The eligibility refusal stands, with no agy acp and no TUI run.
+test("printOnly keeps agy -p's eligibility refusal and starts neither agy acp nor agy's TUI", { skip: !PTY }, async t => {
+  const f = await fixture(t, { TEST_MODE: "eligibility", TEST_TIER: PRO_TIER, TEST_QUOTA: JSON.stringify(STATUS_QUOTA), TEST_VERSION: "1.5.19" })
+  await assert.rejects(fetchUsage(f.executable, { ...f.options, timeoutMs: 20_000, printOnly: true }), /not eligible for Antigravity/)
+  const logs = await f.logs()
+  assert.deepEqual(logs.filter(l => l.args).map(l => l.args[0]), ["--version", "-p"])
+  assert.ok(!logs.some(l => l.acp || l.settings))
+  await f.assertClean()
+})
+
+// a printOnly call never takes what a read that could fall back read with
+// nobody waiting, nor joins such a read under way: it runs agy -p itself
+test("a printOnly call of the reader neither joins nor takes a read that could fall back", async t => {
+  // the agy -p runs so far, n at least once they have started
+  const runs = async () => (await f.logs().catch(() => [])).filter(l => l.args?.[0] === "-p").length
+  const prints = async (n) => {
+    for (let i = 0; i < 100 && await runs() < n; i++) await new Promise(r => setTimeout(r, 30))
+    return runs()
+  }
+  const f = await fixture(t, { TEST_MODE: "delay", TEST_REPORT_DELAY_MS: "300" })
+  const read = createUsageReader(() => f.executable, { ...f.options, waitMs: 50 })
+  // under way: a printOnly call runs agy -p of its own
+  assert.equal((await read()).error, STILL_READING)
+  assert.equal((await read({ printOnly: true })).error, STILL_READING)
+  assert.equal(await prints(2), 2, "the printOnly call joined a read that could fall back")
+  await new Promise(r => setTimeout(r, 600))
+  // read with nobody waiting: a printOnly call doesn't take it
+  const again = createUsageReader(() => f.executable, { ...f.options, waitMs: 50 })
+  assert.equal((await again()).error, STILL_READING)
+  assert.equal(await prints(3), 3)
+  await new Promise(r => setTimeout(r, 600))
+  assert.equal((await again({ printOnly: true })).error, STILL_READING, "the printOnly call took a read that could fall back")
+  assert.equal(await prints(4), 4)
+  await new Promise(r => setTimeout(r, 600))
+  await f.assertClean()
+})
+
 test("a tier with no quota in the statusLine keeps the refusal, and agy is stopped at the deadline", { skip: !PTY }, async t => {
   const f = await fixture(t, { TEST_MODE: "eligibility", TEST_TIER: PRO_TIER })
   await assert.rejects(fetchUsage(f.executable, { ...f.options, timeoutMs: 3_000 }), /not eligible for Antigravity/)

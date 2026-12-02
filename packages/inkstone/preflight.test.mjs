@@ -90,29 +90,43 @@ describe("imageOf", () => {
   })
 })
 
-/* ------------------------------------------------ 边界（8/9 张、10MB、40MB、格式） */
+/* ------------------------------------------------ 边界（100/101 张、10MB、40MB、格式） */
 
 const MB = 1048576
 const b64OfRawMB = (mb) => "A".repeat(Math.round((mb * MB * 4) / 3))
 
 describe("precheckImages", () => {
-  test("eight images pass, nine are refused with the count", () => {
-    expect(precheckImages(body(8))).toBeNull()
-    const refusal = precheckImages(body(9))
+  test("100 images pass, 101 are refused with the count", () => {
+    expect(precheckImages(body(100))).toBeNull()
+    const refusal = precheckImages(body(101))
     expect(refusal).not.toBeNull()
     expect(refusal.status).toBe(400)
-    expect(refusal.body).toContain("9 images")
+    expect(refusal.body).toContain("101 images")
+    expect(refusal.body).toContain("at most 100")
+    expect(refusal.body).toContain("new conversation")
   })
   test("URL-referenced images count toward the cap too", () => {
-    expect(precheckImages(body(8, "https://x.test/a.png"))).toBeNull()
-    expect(precheckImages(body(9, "https://x.test/a.png"))).not.toBeNull()
+    expect(precheckImages(body(100, "https://x.test/a.png"))).toBeNull()
+    expect(precheckImages(body(101, "https://x.test/a.png"))).not.toBeNull()
   })
   test("a mixed base64 + URL request counts both", () => {
-    const b = body(4)
-    b.messages[0].content.push(...Array.from({ length: 4 }, () => img("https://x.test/a.png")))
+    const b = body(50)
+    b.messages[0].content.push(...Array.from({ length: 50 }, () => img("https://x.test/a.png")))
     expect(precheckImages(b)).toBeNull()
     b.messages[0].content.push(img("https://x.test/a.png"))
     expect(precheckImages(b)).not.toBeNull()
+  })
+  test("the count covers earlier messages: a later turn carries the history's images too", () => {
+    // 多轮会话：每轮只加一点，但每一轮请求都带着之前所有轮的图片（#1303）
+    const b = body(60)
+    b.messages.push({ role: "assistant", content: [{ type: "text", text: "ok" }] })
+    b.messages.push({ role: "user", content: [{ type: "text", text: "more" }, ...Array.from({ length: 40 }, () => img("https://x.test/a.png"))] })
+    expect(precheckImages(b)).toBeNull()
+    b.messages[2].content.push(img("https://x.test/b.png"))
+    const refusal = precheckImages(b)
+    expect(refusal).not.toBeNull()
+    expect(refusal.body).toContain("101 images")
+    expect(refusal.body).toContain("including earlier messages")
   })
   test("a 9.9 MB image passes, a 10.1 MB one is refused", () => {
     expect(precheckImages(body(1, `data:image/png;base64,${b64OfRawMB(9.9)}`))).toBeNull()
@@ -141,7 +155,7 @@ describe("precheckImages", () => {
 
 describe("the refusal hits the host's shapeRefused, never its exclusions", () => {
   for (const [name, make] of [
-    ["count", () => precheckImages(body(9))],
+    ["count", () => precheckImages(body(101))],
     ["per-image", () => precheckImages(body(1, `data:image/png;base64,${b64OfRawMB(10.1)}`))],
     ["total", () => precheckImages(body(5, `data:image/png;base64,${b64OfRawMB(9.5)}`))],
     ["format", () => precheckImages(body(1, "data:image/svg+xml,<svg/>"))],
@@ -228,8 +242,8 @@ describe("translateError", () => {
 /* ------------------------------------------------ 限额常量与实测对齐 */
 
 describe("IMAGE_LIMITS match what the platform answered", () => {
-  test("8 images, 10 MB a picture, 40 MB a request", () => {
-    expect(IMAGE_LIMITS.count).toBe(8)
+  test("100 images, 10 MB an image, 40 MB a request", () => {
+    expect(IMAGE_LIMITS.count).toBe(100)
     expect(IMAGE_LIMITS.perImage).toBe(10 * MB)
     expect(IMAGE_LIMITS.total).toBe(40 * MB)
   })

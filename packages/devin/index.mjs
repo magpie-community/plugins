@@ -2677,6 +2677,18 @@ function keepaliveSettings(options = {}) {
 // magpie: plugins#620)
 const SESSION_HEADERS = ["x-magpie-session", "x-claude-code-session-id", "x-session-id", "session_id", "session-id", "x-opencode-session", "x-session-affinity", "x-conversation-id"]
 
+// Claude Code asks for the next input on the main session. The template is
+// the first text of the final user turn; client instructions can follow it.
+function promptSuggestion(req) {
+  const last = req.messages?.at?.(-1)
+  if (last?.role !== "user") return false
+  const part = Array.isArray(last.content) ? last.content[0] : last.content
+  const text = typeof part === "string" ? part : part?.type === "text" && part.text
+  return typeof text === "string" &&
+    text.startsWith("[SUGGESTION MODE: Suggest what the user might naturally type next into Claude Code.]") &&
+    text.includes("Reply with ONLY the suggestion")
+}
+
 // textsOf is a message's or system's words, without the cache marks a
 // client moves forward as the history grows
 const textsOf = (c) => (typeof c === "string" ? [c] : Array.isArray(c) ? c.map((b) => (typeof b === "string" ? b : typeof b?.text === "string" ? b.text : b?.type ?? "")) : [])
@@ -3529,7 +3541,7 @@ export async function DevinAuthPlugin({ client, magpie } = {}, options = {}) {
             let keep
             const on = keepOn()
             if (!on) stopAllKeepalive()
-            else {
+            else if (!promptSuggestion(chat)) {
               const id = keepaliveKey(chat, messages, init.headers ?? (input instanceof Request ? input.headers : undefined))
               stopKeepalive(id)
               // the model and account the pings are reported as: the

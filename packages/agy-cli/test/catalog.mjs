@@ -196,6 +196,44 @@ test("an account of agy's own that agy no longer holds shows no other account's 
   }
 })
 
+// plugins#1824: magpie reads agy's usage only when the user asks, and then
+// through agy -p /usage alone (printOnly). An account agy -p calls
+// ineligible keeps the refusal: neither agy acp nor agy's TUI is started
+// for the quota, as they are for a read that doesn't ask so.
+test("a printOnly usage read runs agy -p /usage alone, never agy acp or agy's TUI", async () => {
+  const keyring = "go-keyring-base64:" + Buffer.from(JSON.stringify({
+    token: { access_token: "ya29.a", refresh_token: "1//r", expiry: "0001-01-01T00:00:00Z" },
+    auth_method: "consumer", id_token_email: "a@example.com",
+  })).toString("base64") + "\n"
+  const refusal = JSON.stringify({ status: "ERROR", response: "", error: "Eligibility check failed: Your current account is not eligible for Gemini Code Assist for individuals because it is not currently available in your location." })
+  const a = { type: "oauth", key: "agy", metadata: { email: "a@example.com" } }
+  const net = noFetch()
+  try {
+    for (const printOnly of [true, false]) {
+      const runs = []
+      const options = { platform: "darwin", storedSignIn: keyring, modelsBehavior: DYNAMIC_OK }
+      options.onSpawn = (_file, args) => {
+        runs.push(args[0])
+        if (args[0] === "--version") return { code: 0, stdout: "1.5.19\n" }
+        if (args[0] === "-p") return { code: 1, stdout: refusal + "\n" }
+        return 1
+      }
+      await withKit(options, async (kit) => {
+        const u = await kit.plugin.auth.usage(async () => a, {}, printOnly ? { printOnly } : undefined)
+        assert.match(u.error, /not eligible/, JSON.stringify(u))
+        assert.deepEqual(runs.filter(r => r !== "--help"), ["--version", "-p"])
+        const acp = kit.acpSpawns.filter(s => !s.args.includes("--help")).length
+        if (printOnly) assert.equal(acp, 0, "a printOnly read started agy acp")
+        else assert.ok(acp > 0, "the read that may fall back never started agy acp: this test proves nothing")
+        await settle(kit)
+      })
+    }
+    assert.deepEqual(net.fetched, [], "usage asked Google itself")
+  } finally {
+    net.restore()
+  }
+})
+
 // ownsh1p on X again (为什么不能两个都显示额度呢): an account of agy's own
 // that agy held once keeps its own sign-in, so when agy holds another its
 // card reads its own quota, and its requests run agy with its own sign-in,
@@ -1133,6 +1171,129 @@ test("unaliased models missing from this account fail fast without spawning agy 
     const ownReq = await kit.request(baseBody({ model: "agy-cli/gemini-4-hydrogen-high", messages: [{ role: "user", content: "own" }] }))
     assert.equal(ownReq.status, 200)
     await ownReq.text()
+  })
+})
+
+// plugins#1804 (holEeast979): four Pro accounts all offered Gemini 4 Neon
+// and Carbon. One account's saved offer lost them while agy's calls to its
+// service failed, and requests for gemini-4-carbon were turned away with
+// "another signed-in agy account lists it" for the offer's hour, though
+// `agy models` and a fresh agy acp session on it listed both.
+const PRO_1804 = [
+  ["gemini-4-neon-high", "Gemini 4 Neon (High)"], ["gemini-4-neon-low", "Gemini 4 Neon (Low)"],
+  ["gemini-4-carbon-high", "Gemini 4 Carbon (High)"], ["gemini-4-carbon-low", "Gemini 4 Carbon (Low)"],
+  ["gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)"], ["gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)"],
+  ["claude-sonnet-4-6", "Claude Sonnet 4.6"],
+]
+const PRO_1804_SHORT = PRO_1804.filter(([id]) => !/^gemini-4-(?:neon|carbon)/.test(id))
+
+function seedProPeer(kit) {
+  const file = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "models.json")
+  const data = JSON.parse(fs.readFileSync(file, "utf8"))
+  const own = Object.keys(data.byAgy).find(key => !key.includes("#"))
+  fs.mkdirSync(path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "accounts", "abcdef0123456789"), { recursive: true })
+  data.byAgy[`${own}#abcdef0123456789`] = {
+    at: kit.clock.now(),
+    list: PRO_1804.map(([id, name]) => ({ id, name, ...(/-(high|low)$/.exec(id) ? { effort: /-(high|low)$/.exec(id)[1] } : {}) })),
+    offered: PRO_1804.map(([id, name]) => ({ id, name })),
+  }
+  fs.writeFileSync(file, JSON.stringify(data))
+  return { file, own }
+}
+
+function modelSelect(ids) {
+  return [{ id: "model", name: "Model", category: "model", type: "select", currentValue: ids[0], options: ids.map(value => ({ value, name: value })) }]
+}
+
+async function ask(kit, model) {
+  const response = await kit.request(baseBody({ model: `agy-cli/${model}`, messages: [{ role: "user", content: model }] }))
+  return { status: response.status, text: await response.text() }
+}
+
+test("a session's update that loses models doesn't overwrite the account's offer (plugins#1804)", async () => {
+  await withKit({ modelsBehavior: { stdout: modelsOutput(PRO_1804) }, offeredModels: PRO_1804 }, async (kit) => {
+    await kit.models()
+    await warmed(kit)
+    await kit.models()
+    const { file, own } = seedProPeer(kit)
+    let update = null
+    kit.defaultPrompt = async (agent) => {
+      if (update) agent.update({ sessionUpdate: "config_option_update", configOptions: modelSelect(update) })
+      await agent.text("ok")
+      return { stopReason: "end_turn" }
+    }
+    // the same families by their bare names: believed, as before
+    update = ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "claude-sonnet-4-6"]
+    { const own = await ask(kit, "gemini-4-hydrogen"); assert.equal(own.status, 200, own.text) }
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")).byAgy[own].offered.map(m => m.id).sort(), [...update].sort())
+    // Neon and Carbon gone mid-session: not saved, and not turned away
+    update = ["gemini-4-hydrogen", "claude-sonnet-4-6"]
+    { const own = await ask(kit, "gemini-4-hydrogen"); assert.equal(own.status, 200, own.text) }
+    const saved = JSON.parse(fs.readFileSync(file, "utf8")).byAgy[own].offered.map(m => m.id)
+    assert.ok(saved.some(id => id.startsWith("gemini-4-carbon")) && saved.some(id => id.startsWith("gemini-4-neon")), saved.join(","))
+    // asked again: the next listing probes agy acp before the hour is up
+    // (the request's own agy stays open, so this waits on the plugin's
+    // warming, not on every child)
+    update = null
+    const probes = kit.acpSpawns.filter(spawn => spawn.args.length === 1).length
+    kit.clock.advance(60_000)
+    await kit.models()
+    await kit.plugin.provider.warming?.()
+    await settle(kit)
+    assert.equal(kit.acpSpawns.filter(spawn => spawn.args.length === 1).length, probes + 1, "the offer in doubt wasn't asked again")
+    assert.ok((await kit.models())["gemini-4-carbon"])
+    const carbon = await ask(kit, "gemini-4-carbon")
+    assert.equal(carbon.status, 200, carbon.text)
+  })
+})
+
+test("a model the offer lacks but agy models lists has the offer asked again before it is turned away (plugins#1804)", async () => {
+  let offer = PRO_1804_SHORT
+  await withKit({ modelsBehavior: { stdout: modelsOutput(PRO_1804) }, offeredModels: () => offer }, async (kit) => {
+    await kit.models()
+    await warmed(kit)
+    await kit.models()
+    seedProPeer(kit)
+    const probes = () => kit.acpSpawns.filter(spawn => spawn.args.length === 1).length
+    // the offer was short; agy acp offers Carbon again now
+    offer = PRO_1804
+    let before = probes()
+    const carbon = await ask(kit, "gemini-4-carbon")
+    assert.equal(carbon.status, 200, carbon.text)
+    assert.equal(probes(), before + 1, "asked agy acp once")
+
+    // short again (a session opened on the account says so): within five
+    // minutes it isn't asked again, and the request is turned away
+    offer = PRO_1804_SHORT
+    { const own = await ask(kit, "gemini-4-hydrogen"); assert.equal(own.status, 200, own.text) }
+    before = probes()
+    const soon = await ask(kit, "gemini-4-carbon")
+    assert.equal(soon.status, 400, soon.text)
+    assert.match(JSON.parse(soon.text).error.message, /unavailable to this agy account; another signed-in agy account lists it/)
+    assert.equal(probes(), before, "asked again within five minutes")
+
+    // after five minutes it is asked again, and still short: turned away
+    kit.clock.advance(5 * 60_000)
+    before = probes()
+    const later = await ask(kit, "gemini-4-neon")
+    assert.equal(later.status, 400, later.text)
+    assert.equal(probes(), before + 1)
+  })
+})
+
+test("a saved offer in doubt is marked fell back while agy acp is asked again (plugins#1804)", async () => {
+  await withKit({ modelsBehavior: { stdout: modelsOutput(PRO_1804) }, offeredModels: PRO_1804 }, async (kit) => {
+    await kit.models()
+    await warmed(kit)
+    assert.equal((await kit.models())[FELL_BACK], undefined)
+    // the offer's hour is up and the probe takes its time
+    kit.sessionNewDelayMs = 1_500
+    kit.clock.advance(OFFERED_TTL_MS)
+    const stale = await kit.models()
+    assert.ok(kit.children.size > 0, "no probe running")
+    assert.equal(stale[FELL_BACK], true, "an offer past its hour, served while agy acp is asked, wasn't marked fell back")
+    await warmed(kit)
+    assert.equal((await kit.models())[FELL_BACK], undefined)
   })
 })
 

@@ -47,8 +47,19 @@ fs.appendFileSync(log, path.basename(process.argv0) + "\\n")
 if (names.some((n) => n.toLowerCase().startsWith("agent-host"))) {
   console.log("You are not authenticated.\\n\\nDefault model: default\\n\\nAvailable models:\\n  * default (default)")
 } else {
+  // a native build renews a token only within GROK_AUTH_EARLY_INVALIDATION_SECS
+  // (300 unless set) of its end (plugins#1778); FAKE_REVOKED is xAI refusing
+  // the refresh token, on which grok 1.0.92 writes {} to auth.json
+  const file = path.join(process.env.GROK_HOME, "auth.json")
+  let all = {}
+  try { all = JSON.parse(fs.readFileSync(file, "utf8")) } catch {}
+  const end = Date.parse(Object.values(all)[0]?.expires_at ?? "")
+  const early = Number(process.env.GROK_AUTH_EARLY_INVALIDATION_SECS ?? 300)
+  const due = !Number.isFinite(end) || end - Date.now() <= early * 1000
   const n = fs.readFileSync(log, "utf8").trim().split("\\n").length
-  fs.writeFileSync(path.join(process.env.GROK_HOME, "auth.json"), JSON.stringify({ a: { key: "tok-" + n, email: "g@x.ai", expires_at: ${JSON.stringify(later)} } }))
+  if (due && process.env.FAKE_REVOKED) fs.writeFileSync(file, "{}")
+  else if (due) fs.writeFileSync(file, JSON.stringify({ a: { key: "tok-" + n, email: "g@x.ai", expires_at: ${JSON.stringify(later)} } }))
+  console.log("You are logged in with grok.com.\\n\\nDefault model: grok-4.6\\n\\nAvailable models:\\n  * grok-4.6 (default)\\n  - grok-4.5")
 }
 `
 
@@ -203,6 +214,26 @@ test.skipIf(windows)("with no native build left, the failure says Grok Build upd
   const res = await chat(signedIn("tok-0", Date.now() + 3600_000, mkdtempSync(join(user, ".config", "opencode-grok-auth", "b-"))))
   expect(res.status).toBe(401)
   expect((await res.json()).error.message).toContain("Grok Build updated itself to its unified build")
+})
+
+// plugins#1778: the sign-in in Grok Build's own home, turned away by Grok,
+// is renewed by the native build there; and where xAI refuses its refresh
+// token (grok 1.0.92 then writes {} to auth.json), the way to sign in again
+// is the native build's login, as the unified build's makes no sign-in
+// magpie reads.
+test.skipIf(windows)("Grok Build's own sign-in turned away is renewed by the native build; one xAI ended says to log in with it", async () => {
+  rolled(["1.0.92"])
+  const native = join(grok, "downloads", `grok-1.0.92-${osName()}-${ARCH}`)
+  let res = await chat(signedIn("tok-0", Date.now() + 3 * 3600_000, grok))
+  expect(res.status).toBe(200)
+  expect(ran(grok)).toEqual([`grok-1.0.92-${osName()}-${ARCH}`])
+
+  process.env.FAKE_REVOKED = "1"
+  res = await chat(signedIn("tok-0", Date.now() + 3 * 3600_000, grok))
+  expect(res.status).toBe(401)
+  const msg = (await res.json()).error.message
+  expect(msg).toContain(`Grok is not signed in; run \`${native} login\``)
+  expect(msg).not.toContain("`grok login`")
 })
 
 test.skipIf(windows)("a native build alone is run as before, a stale switch record and an agent-host beside it notwithstanding", async () => {

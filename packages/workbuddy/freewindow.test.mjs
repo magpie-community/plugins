@@ -1306,3 +1306,84 @@ test("a .gz of several members, a line too long to hold and a cut-short .gz", as
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+// plugins#1806 (zane668): the China build's switch CN_ESTIMATE. Off, the
+// windows are 0.2.49's, the very table; on, the window is counted from the
+// ledger again (in + cache_read + out) and routed on, so the account's
+// "cap at N%" stops the model before WorkBuddy refuses it.
+test("the China switch off leaves 0.2.49's windows", () => {
+  expect(_internal.cnWindows(false)).toBe(_internal.CN_WINDOWS)
+  expect(_internal.CN_WINDOWS[0].refusedOnly).toBe(true)
+  expect(_internal.CN_WINDOWS[0].cap).toBe(_internal.CN_FLASH_CAP)
+  expect(_internal.CN_FLASH_CAP).toBe(2e8)
+})
+
+test("the China switch on counts the ledger against 2e8 and routes on it (plugins#1806)", () => {
+  const [win] = _internal.cnWindows(true)
+  expect(win).toMatchObject({ provider: "workbuddy", cap: 2e8, routed: true, refusedOnly: false, name: "deepseek-v4.1-flash tokens (est.)", short: "~200M" })
+  const now = at("2026-11-02T12:00:00+08:00")
+  const rows = [
+    // the window before: ended 2026-11-02T01:00, so it is not counted
+    cnRow("2026-11-01T01:00:00+08:00", { in: 150_000_000 }),
+    // the first request after it opens this one, and its end is that + 24h
+    cnRow("2026-11-02T02:32:00+08:00", { in: 1_000_000, cache: 120_000_000, out: 1_000_000 }),
+    cnRow("2026-11-02T09:10:00+08:00", { in: 2_000_000, cache: 55_000_000, out: 1_000_000, model: "deepseek-v4.1-flash-sg" }),
+    // another account's, and the AI build's, are not this window's
+    cnRow("2026-11-02T03:00:00+08:00", { in: 50_000_000, account: "other@example.com" }),
+    row("2026-11-02T03:00:00+08:00", { in: 50_000_000 }),
+  ]
+  const w = _internal.routedWindowOf(rows, "me@example.com", now, win)
+  expect(w).toEqual({
+    name: "deepseek-v4.1-flash tokens (est.)",
+    used: 90,
+    amount: 180_000_000,
+    limit: 2e8,
+    unit: "",
+    display: "180.0M / ~200M",
+    resetsAt: iso("2026-11-03T02:32:00+08:00"),
+    span: 86400,
+    models: ["deepseek-v4.1-flash", "deepseek-v4.1-flash-sg"],
+  })
+  // routed: not set aside, so magpie counts it as the account's allowance
+  // for those models and the account's cap applies
+  expect(w.aside).toBeUndefined()
+  // the same rows with the switch off make no card, as in 0.2.49
+  expect(_internal.freeWindowOf(rows, "me@example.com", now, _internal.cnWindows(false)[0])).toBeNull()
+})
+
+test("with the China switch on a refusal's reset still wins over the count", () => {
+  const [win] = _internal.cnWindows(true)
+  const now = at("2026-11-02T12:00:00+08:00")
+  const spent = cnRow("2026-11-02T02:32:00+08:00", { in: 80_000_000 })
+  // refused at 80M (spent elsewhere too): full until the reset it names,
+  // not the start + 24h
+  const w = _internal.routedWindowOf([spent, cnRefusal("2026-11-02 19:17:02")], "me@example.com", now, win)
+  expect(w).toMatchObject({ name: "deepseek-v4.1-flash tokens", used: 100, refused: true, resetsAt: iso("2026-11-02T19:17:02+08:00") })
+  expect(w.amount).toBeUndefined()
+  // a refusal in force with no answered row in the window is still the card
+  const alone = _internal.routedWindowOf([{ ...cnRefusal("2026-11-02 19:17:02"), t: "2026-11-02T11:00:00+08:00" }], "me@example.com", now, win)
+  expect(alone).toMatchObject({ used: 100, refused: true, resetsAt: iso("2026-11-02T19:17:02+08:00") })
+})
+
+test("with the China switch on a ledger read with nothing in the window is 0, and one not read is unknown", async () => {
+  const [win] = _internal.cnWindows(true)
+  const now = at("2026-11-02T12:00:00+08:00")
+  // read, and the last window lapsed: nothing spent, no end until the next
+  // request opens one
+  const idle = _internal.routedWindowOf([cnRow("2026-10-30T02:32:00+08:00", { in: 90_000_000 })], "me@example.com", now, win)
+  expect(idle).toEqual({ name: "deepseek-v4.1-flash tokens (est.)", used: 0, amount: 0, limit: 2e8, unit: "", display: "0 / ~200M", span: 86400, models: ["deepseek-v4.1-flash", "deepseek-v4.1-flash-sg"] })
+  // a ledger that can't be read (here usage.jsonl is a folder): no share at
+  // all, set aside, never "0 used" for routing to spend on
+  const root = mkdtempSync(join(tmpdir(), "wb-window-"))
+  try {
+    mkdirSync(join(root, "usage.jsonl", "x"), { recursive: true })
+    const rows = await _internal.freeWindowRows("me@example.com", now, root, {}, join(root, "nohome"), win)
+    expect(rows).toBeNull()
+    const w = _internal.routedWindowOf(rows, "me@example.com", now, win)
+    expect(w).toEqual({ name: "deepseek-v4.1-flash tokens (est.)", display: "?", models: ["deepseek-v4.1-flash", "deepseek-v4.1-flash-sg"], aside: true })
+    expect(w.used).toBeUndefined()
+    expect(w.amount).toBeUndefined()
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

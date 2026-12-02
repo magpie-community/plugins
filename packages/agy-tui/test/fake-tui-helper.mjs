@@ -70,7 +70,9 @@ function varint(n) {
   return out
 }
 const field = (f, bytes) => [...varint(f * 8 + 2), ...varint(bytes.length), ...bytes]
-const payload = (status, text) => Uint8Array.from([...varint(8), ...varint(15), ...varint(32), ...varint(status), ...field(20, field(1, [...new TextEncoder().encode(text)]))])
+// agy 1.5.20's: 20.1 the text, 20.3 the thinking
+const utf8 = (s) => [...new TextEncoder().encode(s)]
+const payload = (status, text, thinking = "") => Uint8Array.from([...varint(8), ...varint(15), ...varint(32), ...varint(status), ...field(20, [...field(1, utf8(text)), ...(thinking ? field(3, utf8(thinking)) : [])])])
 
 let tools = null
 let waiting = null
@@ -128,7 +130,9 @@ rl.on("line", (line) => {
     fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.turn`, JSON.stringify({ prompt, media }))
     out({ screen: `> ${prompt}\n  ${BUSY}` })
     const ac = path.join(process.env.HOME, ".gemini", "antigravity-cli")
-    const logs = path.join(ac, "brain", "fake-conversation", ".system_generated", "logs")
+    // a conversation of its own, as agy's are (a UUID each)
+    const conversation = `fake-conversation-${process.pid}`
+    const logs = path.join(ac, "brain", conversation, ".system_generated", "logs")
     fs.mkdirSync(logs, { recursive: true })
     const asked = { type: "USER_INPUT", content: `<USER_REQUEST>\n${prompt}\n</USER_REQUEST>${media.length ? `\n<ADDITIONAL_METADATA>\nThe user has uploaded ${media.length} image(s)\n</ADDITIONAL_METADATA>` : ""}` }
     const call = process.env.FAKE_TUI_CALL ? JSON.parse(process.env.FAKE_TUI_CALL) : null
@@ -137,7 +141,7 @@ rl.on("line", (line) => {
       fs.writeFileSync(path.join(logs, "transcript_full.jsonl"), JSON.stringify(asked) + "\n")
       const { Database } = require("bun:sqlite")
       fs.mkdirSync(path.join(ac, "conversations"), { recursive: true })
-      const db = new Database(path.join(ac, "conversations", "fake-conversation.db"))
+      const db = new Database(path.join(ac, "conversations", `${conversation}.db`))
       db.run("PRAGMA journal_mode = WAL")
       db.run("CREATE TABLE IF NOT EXISTS steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_payload blob)")
       db.run("INSERT INTO steps VALUES (0, 14, 3, ?)", [Uint8Array.from([8, 14])])
@@ -156,6 +160,8 @@ rl.on("line", (line) => {
       return
     }
     const pieces = process.env.FAKE_TUI_STREAM ? JSON.parse(process.env.FAKE_TUI_STREAM) : null
+    // the thinking, in pieces, before the text's first
+    const thoughts = process.env.FAKE_TUI_THINK ? JSON.parse(process.env.FAKE_TUI_THINK) : []
     const answer = pieces ? pieces.join("") : "the fake's answer"
     const finish = () => {
       fs.writeFileSync(path.join(logs, "transcript_full.jsonl"), [asked, { type: "PLANNER_RESPONSE", content: answer }].map((r) => JSON.stringify(r)).join("\n") + "\n")
@@ -165,24 +171,29 @@ rl.on("line", (line) => {
     fs.writeFileSync(path.join(logs, "transcript_full.jsonl"), JSON.stringify(asked) + "\n")
     const { Database } = require("bun:sqlite")
     fs.mkdirSync(path.join(ac, "conversations"), { recursive: true })
-    const db = new Database(path.join(ac, "conversations", "fake-conversation.db"))
+    const db = new Database(path.join(ac, "conversations", `${conversation}.db`))
     db.run("PRAGMA journal_mode = WAL")
     db.run("CREATE TABLE IF NOT EXISTS steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_payload blob)")
     db.run("INSERT INTO steps VALUES (0, 14, 3, ?)", [Uint8Array.from([8, 14])])
     let i = 0
+    const steps = thoughts.length + pieces.length
     const next = () => {
       i++
-      const text = pieces.slice(0, i).join("")
-      db.run("INSERT OR REPLACE INTO steps VALUES (1, 15, ?, ?)", [i < pieces.length ? 8 : 3, payload(i < pieces.length ? 8 : 3, text)])
+      const thinking = thoughts.slice(0, i).join("")
+      const text = pieces.slice(0, Math.max(0, i - thoughts.length)).join("")
+      db.run("INSERT OR REPLACE INTO steps VALUES (1, 15, ?, ?)", [i < steps ? 8 : 3, payload(i < steps ? 8 : 3, text, thinking)])
       out({ screen: `> ${prompt}\n${text}\n  ${BUSY}` })
-      if (i < pieces.length) return setTimeout(next, Number(process.env.FAKE_TUI_STREAM_MS || 300))
+      if (i < steps) return setTimeout(next, Number(process.env.FAKE_TUI_STREAM_MS || 300))
       db.close()
       finish()
     }
     setTimeout(next, 100)
   } else if (m.stop) {
-    out({ exit: { code: 0 } })
-    process.exit(0)
+    // agy's way out can take a while: it flushes its telemetry first
+    setTimeout(() => {
+      out({ exit: { code: 0 } })
+      process.exit(0)
+    }, Number(process.env.FAKE_TUI_EXIT_MS || 0))
   }
 })
-rl.on("close", () => process.exit(0))
+rl.on("close", () => setTimeout(() => process.exit(0), Number(process.env.FAKE_TUI_EXIT_MS || 0)))

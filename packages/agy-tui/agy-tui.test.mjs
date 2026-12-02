@@ -3,8 +3,8 @@ import { Database } from "bun:sqlite"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { agyEnv, answerOf, attached, handle, homeOfAuth, modelEntry, parseModels, pastedPaths, promptOf, screenTail, settleHome, tokenFile, turnOf, writeMedia } from "./index.mjs"
-import { liveText, replyOf } from "./live.mjs"
+import { agyEnv, answerOf, attached, handle, homeOfAuth, modelEntry, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, writeMedia } from "./index.mjs"
+import { liveReply, liveText, replyOf, stepOf } from "./live.mjs"
 
 // a 1x1 PNG, and the same as a data: URL
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC", "base64")
@@ -217,11 +217,20 @@ describe("answerOf", () => {
 })
 
 // agy's conversation store (live.mjs): a PLANNER_RESPONSE step's payload
-// as agy 1.5.20 writes it, 1 step type, 4 status, 20.1 the text
+// as agy 1.5.20 writes it, 1 step type, 4 status, 20.1 the text, 20.3 the
+// thinking (filled in before the text)
 describe("the reply read from agy's conversation store", () => {
   const varint = (n) => { const out = []; while (n > 127) { out.push((n & 127) | 128); n = Math.floor(n / 128) } out.push(n); return out }
   const field = (f, bytes) => [...varint(f * 8 + 2), ...varint(bytes.length), ...bytes]
-  const payload = (status, text, extra = []) => Uint8Array.from([8, 15, 32, status, ...extra, ...field(20, [...field(1, [...new TextEncoder().encode(text)]), ...field(8, [...new TextEncoder().encode(text)])])])
+  const utf8 = (s) => [...new TextEncoder().encode(s)]
+  const payload = (status, text, extra = [], thinking = "") => Uint8Array.from([8, 15, 32, status, ...extra, ...field(20, [...field(1, utf8(text)), ...(thinking ? field(3, utf8(thinking)) : []), ...field(8, utf8(text))])])
+
+  test("a step's thinking is its field 20.3, there before the text is", () => {
+    expect(stepOf(payload(8, "", [], "Weighing **it**. "))).toEqual({ text: "", thinking: "Weighing **it**. " })
+    expect(stepOf(payload(3, "the answer", [], "思考 ✓"))).toEqual({ text: "the answer", thinking: "思考 ✓" })
+    expect(stepOf(payload(3, "no thinking"))).toEqual({ text: "no thinking", thinking: "" })
+    expect(stepOf(Uint8Array.from([0xff, 0xff]))).toBeNull()
+  })
 
   test("a step's text is its field 20.1, as the model wrote it; none yet is empty; garbage is null", () => {
     expect(replyOf(payload(8, "**half** of"))).toBe("**half** of")
@@ -242,9 +251,11 @@ describe("the reply read from agy's conversation store", () => {
       db.run("PRAGMA journal_mode = WAL")
       db.run("CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, status integer, step_payload blob)")
       db.run("INSERT INTO steps VALUES (0, 14, 3, ?)", [Uint8Array.from([8, 14])])
-      db.run("INSERT INTO steps VALUES (2, 15, 8, ?)", [payload(8, "second, coming")])
-      db.run("INSERT INTO steps VALUES (1, 15, 3, ?)", [payload(3, "first")])
+      db.run("INSERT INTO steps VALUES (2, 15, 8, ?)", [payload(8, "", [], "now thinking")])
+      db.run("INSERT INTO steps VALUES (1, 15, 3, ?)", [payload(3, "first", [], "thought first")])
       // read while agy still has it open, its pages in the WAL
+      expect(liveReply(home, "conv")).toEqual({ text: "first", thinking: "thought first\n\nnow thinking" })
+      db.run("INSERT OR REPLACE INTO steps VALUES (2, 15, 8, ?)", [payload(8, "second, coming", [], "now thinking")])
       expect(liveText(home, "conv")).toBe("first\n\nsecond, coming")
       db.close()
     } finally {
@@ -252,6 +263,13 @@ describe("the reply read from agy's conversation store", () => {
     }
   })
 })
+
+// whether file is gone, given the moment a turn's files take: they go once
+// agy has, after the client has its end
+const gone = async (file) => {
+  for (let i = 0; i < 100 && fs.existsSync(file); i++) await new Promise((r) => setTimeout(r, 50))
+  return !fs.existsSync(file)
+}
 
 // agy's default agent, never a custom one: from agy 1.5.17 a session of a
 // custom agent (--agent, .agents/agents/*) costs about four times the quota
@@ -289,7 +307,9 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     set("MAGPIE_EXE", helper)
     set("FAKE_TUI_RECORD", record)
   })
-  afterAll(() => {
+  afterAll(async () => {
+    // every turn's agy gone, before what it runs in is
+    await settled()
     for (const [k, v] of Object.entries(saved)) v === undefined ? delete process.env[k] : (process.env[k] = v)
     fs.rmSync(tmp, { recursive: true, force: true })
   })
@@ -339,8 +359,9 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         if (!line.startsWith("data: ")) continue
         events.push(line.slice(6))
         if (line === "data: [DONE]") continue
-        const content = JSON.parse(line.slice(6)).choices?.[0]?.delta?.content
-        if (content) deltas.push({ content, at: Date.now() })
+        const delta = JSON.parse(line.slice(6)).choices?.[0]?.delta
+        if (delta?.content) deltas.push({ content: delta.content, at: Date.now() })
+        if (delta?.reasoning_content) deltas.push({ reasoning: delta.reasoning_content, at: Date.now() })
       }
     }
     return { deltas, events }
@@ -357,6 +378,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       })
       expect(res.status).toBe(200)
       const { deltas, events } = await readStream(res)
+      expect(deltas.every((d) => d.content)).toBe(true)
       // the model's own markdown, whole, not agy's drawing of it
       expect(deltas.map((d) => d.content).join("")).toBe("# Title\n\nSome **bold** words, and\n\n| a | b |\n|---|---|\n| 1 | 2 |")
       // as it came: several deltas, the first well before the last
@@ -364,9 +386,72 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(deltas.at(-1).at - deltas[0].at).toBeGreaterThanOrEqual(600)
       expect(JSON.parse(events.at(-2)).choices[0].finish_reason).toBe("stop")
       expect(events.at(-1)).toBe("[DONE]")
-      // the conversation goes with the turn
-      expect(fs.readdirSync(path.join(home, ".gemini", "antigravity-cli", "conversations")).filter((f) => f.startsWith("fake-conversation"))).toEqual([])
+      // the conversation goes with the turn, once agy has
+      const conv = path.join(home, ".gemini", "antigravity-cli", "conversations")
+      for (let i = 0; i < 200 && fs.readdirSync(conv).some((f) => f.startsWith("fake-conversation")); i++) await Bun.sleep(50)
+      expect(fs.readdirSync(conv).filter((f) => f.startsWith("fake-conversation"))).toEqual([])
     } finally {
+      delete process.env.FAKE_TUI_STREAM
+      delete process.env.FAKE_TUI_STREAM_MS
+    }
+  }, 30_000)
+
+  test("streamed, the model's thinking comes first, as reasoning_content as agy commits it, and the end doesn't wait for agy's way out", async () => {
+    set("AGY_PATH", current)
+    set("FAKE_TUI_THINK", JSON.stringify(["**Weighing** it. ", "Then deciding."]))
+    set("FAKE_TUI_STREAM", JSON.stringify(["The ", "answer."]))
+    set("FAKE_TUI_STREAM_MS", "400")
+    // agy flushing its telemetry on the way out
+    set("FAKE_TUI_EXIT_MS", "4000")
+    try {
+      const res = await handle(home, "agy-tui://local/chat/completions", {
+        method: "POST",
+        body: JSON.stringify({ model: "gemini-3.1-pro-low", stream: true, messages: [{ role: "user", content: "think first" }] }),
+      })
+      expect(res.status).toBe(200)
+      const { deltas, events } = await readStream(res)
+      const ended = Date.now()
+      const thinking = deltas.filter((d) => d.reasoning)
+      const content = deltas.filter((d) => d.content)
+      expect(thinking.map((d) => d.reasoning).join("")).toBe("**Weighing** it. Then deciding.")
+      expect(content.map((d) => d.content).join("")).toBe("The answer.")
+      // the thinking as it came, all of it before the first word
+      expect(thinking.length).toBe(2)
+      expect(thinking.at(-1).at - thinking[0].at).toBeGreaterThanOrEqual(300)
+      expect(content[0].at - thinking[0].at).toBeGreaterThanOrEqual(600)
+      expect(deltas.indexOf(content[0])).toBe(thinking.length)
+      expect(JSON.parse(events.at(-2)).choices[0].finish_reason).toBe("stop")
+      expect(events.at(-1)).toBe("[DONE]")
+      // the end came well before agy's 4s way out was over
+      expect(ended - content.at(-1).at).toBeLessThan(2500)
+      // and the conversation still goes, once agy has
+      const conv = path.join(home, ".gemini", "antigravity-cli", "conversations")
+      for (let i = 0; i < 200 && fs.readdirSync(conv).some((f) => f.startsWith("fake-conversation")); i++) await Bun.sleep(50)
+      expect(fs.readdirSync(conv).filter((f) => f.startsWith("fake-conversation"))).toEqual([])
+    } finally {
+      delete process.env.FAKE_TUI_THINK
+      delete process.env.FAKE_TUI_STREAM
+      delete process.env.FAKE_TUI_STREAM_MS
+      delete process.env.FAKE_TUI_EXIT_MS
+    }
+  }, 30_000)
+
+  test("not streamed, the thinking is the message's reasoning_content", async () => {
+    set("AGY_PATH", current)
+    set("FAKE_TUI_THINK", JSON.stringify(["Thought."]))
+    set("FAKE_TUI_STREAM", JSON.stringify(["Said."]))
+    set("FAKE_TUI_STREAM_MS", "100")
+    try {
+      const res = await handle(home, "agy-tui://local/chat/completions", {
+        method: "POST",
+        body: JSON.stringify({ model: "gemini-3.1-pro-low", messages: [{ role: "user", content: "think" }] }),
+      })
+      expect(res.status).toBe(200)
+      const m = (await res.json()).choices[0].message
+      expect(m.content).toBe("Said.")
+      expect(m.reasoning_content).toBe("Thought.")
+    } finally {
+      delete process.env.FAKE_TUI_THINK
       delete process.env.FAKE_TUI_STREAM
       delete process.env.FAKE_TUI_STREAM_MS
     }
@@ -400,7 +485,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     // the turn's folder, and the image in it, are gone
     const r = JSON.parse(fs.readFileSync(record, "utf8"))
     expect(r.files).toContain("attachments/image-1.png")
-    expect(fs.existsSync(r.dir)).toBe(false)
+    expect(await gone(r.dir)).toBe(true)
   }, 30_000)
 
   test("a video goes as an image does, pasted with it, and its file goes with the turn", async () => {
@@ -411,7 +496,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     const turn = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
     expect(turn.prompt).toBe("what happens\n[Video 1]\n[Image 1]")
     expect(turn.media).toEqual([{ name: "video-1.mp4", base64: MP4.toString("base64") }, { name: "image-1.png", base64: PNG.toString("base64") }])
-    expect(fs.existsSync(JSON.parse(fs.readFileSync(record, "utf8")).dir)).toBe(false)
+    expect(await gone(JSON.parse(fs.readFileSync(record, "utf8")).dir)).toBe(true)
   }, 30_000)
 
   test("a PDF, a sound, or a video for a model that sees none is refused before agy starts", async () => {
@@ -465,10 +550,6 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     set("FAKE_TUI_CALL", JSON.stringify({ name: "read", arguments: { path: "a.txt" } }))
     for (const f of [record, `${record}.result`, `${record}.turn`]) fs.rmSync(f, { force: true })
     try { await f() } finally { delete process.env.FAKE_TUI_CALL }
-  }
-  const gone = async (file) => {
-    for (let i = 0; i < 100 && fs.existsSync(file); i++) await new Promise((r) => setTimeout(r, 50))
-    return !fs.existsSync(file)
   }
 
   test("with tools, agy gets them from magpie's tool server in a HOME of the turn's own, every one eager, and only they are let through", async () => {
@@ -566,6 +647,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
 // key against a fake Gemini on loopback. Every other host goes to a proxy
 // that isn't there, so nothing reaches the network and no account is used.
 const agy = process.env.AGY_TUI_TEST_AGY
+const THOUGHT = ["**Reading** the ask. ", "Then a table."]
 const SLOW = ["# Heading\n\n", "Some **bold** ", "words, then ", "a table:\n\n", "| a | b |\n|---|---|\n| 1 | 2 |"]
 describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-state-"))
@@ -613,6 +695,11 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
           const enc = new TextEncoder()
           return new Response(new ReadableStream({
             async start(c) {
+              // thought first, as Gemini sends it to agy's includeThoughts
+              for (const t of THOUGHT) {
+                await Bun.sleep(500)
+                c.enqueue(enc.encode(`data: ${JSON.stringify({ candidates: [{ content: { role: "model", parts: [{ text: t, thought: true }] }, index: 0 }] })}\r\n\r\n`))
+              }
               for (let i = 0; i < SLOW.length; i++) {
                 await Bun.sleep(500)
                 const end = i === SLOW.length - 1
@@ -653,11 +740,20 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     for (const k of ["NO_PROXY", "no_proxy"]) set(k, "127.0.0.1,localhost")
     set("LANG", "en_US.UTF-8")
   })
-  afterAll(() => {
+  afterAll(async () => {
+    // every turn's agy gone, before its Gemini and its account are
+    await settled()
     fake?.stop(true)
     for (const [k, v] of Object.entries(saved)) v === undefined ? delete process.env[k] : (process.env[k] = v)
     fs.rmSync(state, { recursive: true, force: true })
   })
+
+  // what's left in dir once agy is gone: the end is told before it is
+  const emptied = async (dir) => {
+    const left = () => (fs.existsSync(dir) ? fs.readdirSync(dir) : [])
+    for (let i = 0; i < 200 && left().length; i++) await Bun.sleep(50)
+    return left()
+  }
 
   const ask = (content, stream) => handle(home, "agy-tui://local/chat/completions", {
     method: "POST",
@@ -671,7 +767,7 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     expect(body.choices[0].message.content).toBe("pong from the fake")
     expect(said.some((s) => s.includes("hello agy-tui"))).toBe(true)
     // the turn's conversation is gone from the account's home
-    expect(fs.existsSync(brain) ? fs.readdirSync(brain) : []).toEqual([])
+    expect(await emptied(brain)).toEqual([])
   }, 180_000)
 
   test("an image reaches Gemini as the image it was, beside the text, and nothing of it is kept", async () => {
@@ -681,7 +777,7 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     expect(body.choices[0].message.content).toBe("a one-pixel picture")
     expect(said.some((s) => s.includes("describe the picture") && !s.includes("image-1.png"))).toBe(true)
     // agy's copy of the upload is in the conversation, which goes with the turn
-    expect(fs.existsSync(brain) ? fs.readdirSync(brain) : []).toEqual([])
+    expect(await emptied(brain)).toEqual([])
   }, 180_000)
 
   test("a video and a TIFF reach Gemini as what they were, and nothing of them is kept", async () => {
@@ -701,7 +797,7 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     // agy's images before its videos (each kind is marked on its own)
     expect([...new Set(seen.slice(from).map((d) => JSON.stringify([d.mimeType, d.data])))].map((j) => JSON.parse(j))).toEqual([["image/tiff", tiff.toString("base64")], ["video/mp4", mp4.toString("base64")]])
     expect(said.some((s) => s.includes("what happens in the clip") && !s.includes("video-1.mp4"))).toBe(true)
-    expect(fs.existsSync(brain) ? fs.readdirSync(brain) : []).toEqual([])
+    expect(await emptied(brain)).toEqual([])
   }, 180_000)
 
   test("streamed, the answer comes as chunks", async () => {
@@ -729,17 +825,23 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
         const line = buf.slice(0, at)
         buf = buf.slice(at + 2)
         if (!line.startsWith("data: {")) continue
-        const content = JSON.parse(line.slice(6)).choices?.[0]?.delta?.content
-        if (content) deltas.push({ content, at: Date.now() })
+        const delta = JSON.parse(line.slice(6)).choices?.[0]?.delta
+        if (delta?.content) deltas.push({ content: delta.content, at: Date.now() })
+        if (delta?.reasoning_content) deltas.push({ reasoning: delta.reasoning_content, at: Date.now() })
       }
     }
-    expect(deltas.map((d) => d.content).join("")).toBe(SLOW.join(""))
-    expect(deltas.length).toBeGreaterThanOrEqual(3)
+    const thinking = deltas.filter((d) => d.reasoning)
+    const content = deltas.filter((d) => d.content)
+    // the thinking, as it came and before the first word
+    expect(thinking.map((d) => d.reasoning).join("")).toBe(THOUGHT.join(""))
+    expect(deltas.indexOf(content[0])).toBe(thinking.length)
+    expect(content[0].at - thinking[0].at).toBeGreaterThanOrEqual(500)
+    expect(content.map((d) => d.content).join("")).toBe(SLOW.join(""))
+    expect(content.length).toBeGreaterThanOrEqual(3)
     // the pieces came 2s apart end to end; at least half of that shows
-    expect(deltas.at(-1).at - deltas[0].at).toBeGreaterThanOrEqual(1_000)
-    expect(fs.existsSync(brain) ? fs.readdirSync(brain) : []).toEqual([])
-    const convs = path.join(home, ".gemini", "antigravity-cli", "conversations")
-    expect(fs.existsSync(convs) ? fs.readdirSync(convs) : []).toEqual([])
+    expect(content.at(-1).at - content[0].at).toBeGreaterThanOrEqual(1_000)
+    expect(await emptied(brain)).toEqual([])
+    expect(await emptied(path.join(home, ".gemini", "antigravity-cli", "conversations"))).toEqual([])
   }, 180_000)
 
   test("agy's first-run screens, marked not passed by `agy models`, don't hold the turn", async () => {
@@ -786,9 +888,10 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     expect(body.choices[0].message.content).toBe("The file says HELLO FROM THE CLIENT.")
     // the account's config is as it was, and nothing of the turn is kept
     expect(fs.readFileSync(config, "utf8")).toBe(before)
-    for (let i = 0; i < 50 && fs.existsSync(brain) && fs.readdirSync(brain).length; i++) await Bun.sleep(100)
-    expect(fs.existsSync(brain) ? fs.readdirSync(brain) : []).toEqual([])
-    expect(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith("agy-tui-home-"))).toEqual([])
+    expect(await emptied(brain)).toEqual([])
+    const homes = () => fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith("agy-tui-home-"))
+    for (let i = 0; i < 200 && homes().length; i++) await Bun.sleep(50)
+    expect(homes()).toEqual([])
   }, 240_000)
 
   test("signed out, the account is told to sign in again", async () => {
