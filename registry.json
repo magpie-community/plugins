@@ -372,6 +372,17 @@
         "en": "View combined and per-device token usage across Magpie installations. Sync usage totals through a dedicated private GitHub repository without sharing Magpie configurations or requiring a backup passphrase.",
         "zh": "在 Magpie 中查看多台设备的 Token 用量总览和单设备明细。通过专用私有 GitHub 仓库同步用量统计，无需共享 Magpie 配置或提供备份口令。"
       }
+    },
+    {
+      "package": "@magpie-community/agent-reeve",
+      "name": "Reeve",
+      "kind": "agent",
+      "community": true,
+      "icon": "https://raw.githubusercontent.com/MokitaStark/reeve-releases/main/assets/logo/reeve-mark-512.png",
+      "summary": {
+        "en": "Reeve on magpie's Agents page: route Reeve through magpie's local AI gateway with automatic model sync and fallback.",
+        "zh": "将 Reeve 接入 magpie 的 Agent 页：通过本地 AI 网关自动同步模型列表与默认路由，关闭即恢复原有本地模型。"
+      }
     }
   ]
 }
