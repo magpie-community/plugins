@@ -30,6 +30,13 @@ import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { spilledOutput } from "./spilled.mjs"
 import { appGatewayOn as gatewayIn, gatewayFreeDir } from "./gateway-free.mjs"
 import { agyTooOld } from "./agy-version.mjs"
+import {
+  HOSTED_SEARCH_OPTION,
+  buildHostedTool,
+  executeHostedTool,
+  hostedSearchEnabled,
+  hostedSearchForcedOff,
+} from "./hosted-search.mjs"
 
 export { agyTooOld, MIN_AGY_VERSION } from "./agy-version.mjs"
 
@@ -2293,6 +2300,9 @@ class Turn {
     this.activeAcpToolCalls = new Set()
     this.acpToolWaiters = []
     this.cancelledMcpSockets = new Set()
+    this.activeServerTools = new Set()
+    this.hostedToolUses = new Map()
+    this.hostedRejectedStreaks = new Map()
     this.agentError = false
     this.heldText = ""
     this.textTail = ""
@@ -2713,10 +2723,19 @@ class Turn {
     this.push({ type: "result", result })
   }
 
+  abortServerTools() {
+    for (const active of [...this.activeServerTools]) {
+      this.activeServerTools.delete(active)
+      try { active.controller.abort(new Error("agy bridge: turn closed")) } catch {}
+      try { active.socket?.destroy() } catch {}
+    }
+  }
+
   fail(error) {
     if (this.done || this.finalized) return
     this.done = true
     clearTimeout(this.timer)
+    this.abortServerTools()
     this.notifyAcpTools()
     for (const waiter of this.lateWaiters.splice(0)) waiter.reject(error)
     this.push({ type: "error", error })
@@ -2913,6 +2932,8 @@ class Proc {
     this.model = opts.model
     this.selection = opts.selection
     this.tools = opts.tools ?? []
+    this.hostedTools = opts.hostedTools instanceof Map ? opts.hostedTools : new Map()
+    this.hostedSearchActive = Boolean(opts.hostedSearchActive)
     this.toolsSignature = JSON.stringify(this.tools)
     this.instructions = opts.instructions || ""
     this.userId = opts.userId || ""
@@ -3321,7 +3342,9 @@ class Proc {
   }
 
   // Swap the client tool catalog in place; agy re-lists on tools/list_changed.
-  async updateTools(tools) {
+  async updateTools(tools, hostedTools = null, hostedSearchActive = null) {
+    if (hostedTools instanceof Map) this.hostedTools = hostedTools
+    if (typeof hostedSearchActive === "boolean") this.hostedSearchActive = hostedSearchActive
     const signature = JSON.stringify(tools)
     if (signature === this.toolsSignature) return
     this.tools = tools
@@ -3516,6 +3539,10 @@ class Proc {
     // magpie's image-slim swaps an earlier image for its placeholder text; agy
     // has that image already, so the history it has is otherwise as it was.
     if (sameHistoryUpToImages(this.expectedMessages, messages)) return true
+    // Clients such as Kelivo store only the assistant's final text and omit
+    // server_tool_use / web_search_tool_result / web_fetch_tool_result blocks
+    // that this live session already produced; gated on the hosted_search switch.
+    if (this.hostedSearchActive && sameHistoryUpToServerTools(this.expectedMessages, messages)) return true
     // A client that compacts its own context (billion-context in DeepSeek
     // Harness) folds earlier messages into a summary the live session never
     // saw. agy still holds those messages whole, so the session holds as long
@@ -3819,6 +3846,7 @@ class Proc {
     if (turn.cancelRequested || turn.done || turn.finalized) return false
     if (turn.hasPendingMcp() || this.dead) return false
     turn.cancelRequested = true
+    turn.abortServerTools()
     turn.detach()
     if (this.expectedMessages && partialContent.length) {
       this.expectedMessages.push({ role: "assistant", content: partialContent })
@@ -4018,6 +4046,11 @@ class Proc {
       socket.end(JSON.stringify({ result: spilled }) + "\n")
       return null
     }
+    const hosted = this.hostedTools?.get(name)
+    if (hosted) {
+      this.#runHostedToolCall(turn, hosted, args, socket)
+      return null
+    }
     // agy consumes its internal toolSummary instead of forwarding it to MCP, so
     // a call it makes reaches us without one. The client (an outer agy) declared
     // the field required on the tool, so put a value back before handing the
@@ -4068,6 +4101,74 @@ class Proc {
     turn.push({ type: "tool", call })
     turn.arm()
     return call
+  }
+
+  #runHostedToolCall(turn, hosted, args, socket) {
+    turn.flushText()
+    turn.saidSinceCall = turn.thoughtSinceCall = turn.invalidOutput = turn.deniedSinceCall = turn.emptyAsked = false
+    turn.arm()
+    const controller = new AbortController()
+    const active = { controller, socket }
+    turn.activeServerTools.add(active)
+    let responded = false
+    const finish = (payload) => {
+      if (responded) return
+      responded = true
+      turn.activeServerTools.delete(active)
+      if (socket.writable && !socket.destroyed) {
+        try { socket.end(JSON.stringify(payload) + "\n") } catch {}
+      } else {
+        try { socket.destroy() } catch {}
+      }
+    }
+    socket.once("close", () => {
+      if (!responded) {
+        turn.activeServerTools.delete(active)
+        try { controller.abort(new Error("agy bridge: MCP socket closed during hosted search")) } catch {}
+      }
+    })
+    const usedCount = turn.hostedToolUses.get(hosted.name) || 0
+    const rejectedStreak = turn.hostedRejectedStreaks.get(hosted.name) || 0
+    const canReadSpilled = clientCanReadSpilledOutput(this.tools, this.hostedTools)
+    executeHostedTool(hosted, args, {
+      usedCount,
+      rejectedStreak,
+      canReadSpilled,
+      userAgent: `agy-cli/${CLIENT_INFO.version}`,
+      onReserve: (delta) => {
+        if (delta > 0) turn.hostedToolUses.set(hosted.name, (turn.hostedToolUses.get(hosted.name) || 0) + delta)
+      },
+      signal: controller.signal,
+      emit: (event) => {
+        if (turn.done || turn.finalized || turn.cancelRequested || controller.signal.aborted) return
+        turn.arm()
+        turn.push(event)
+      },
+    }).then(({ usedDelta, allMaxUsesRejected, mcpResult }) => {
+      if (allMaxUsesRejected) {
+        turn.hostedRejectedStreaks.set(hosted.name, (turn.hostedRejectedStreaks.get(hosted.name) || 0) + 1)
+      } else if (usedDelta > 0) {
+        turn.hostedRejectedStreaks.set(hosted.name, 0)
+      }
+      if (turn.done || turn.finalized || turn.cancelRequested || controller.signal.aborted) {
+        finish({ error: { code: -32603, message: "agy bridge: turn cancelled during hosted search" } })
+        return
+      }
+      turn.arm()
+      finish({ result: mcpResult })
+    }, (error) => {
+      if (turn.done || turn.finalized || turn.cancelRequested || controller.signal.aborted) {
+        finish({ error: { code: -32603, message: "agy bridge: turn cancelled during hosted search" } })
+        return
+      }
+      turn.arm()
+      finish({
+        result: {
+          content: [{ type: "text", text: `Hosted ${hosted.kind} failed: ${error?.message || String(error)}` }],
+          isError: true,
+        },
+      })
+    })
   }
 
   // Answer agy before its MCP deadline; the real result follows on a repeat call.
@@ -4241,6 +4342,7 @@ class Proc {
     if (turn.finalized) return
     turn.finalized = true
     const keepStep = this.keepsParkedStep(turn)
+    turn.abortServerTools()
     turn.notifyAcpTools()
     for (const socket of turn.cancelledMcpSockets) {
       try { socket.destroy() } catch {}
@@ -5501,7 +5603,7 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
         existing.openingText = openingTextOf(first) || existing.openingText
         existing.openingImages = openingImagesOf(first)
       }
-      await existing.updateTools(opts.tools)
+      await existing.updateTools(opts.tools, opts.hostedTools, opts.hostedSearchActive)
       // agy never listed the tools this request declares (an agy started
       // with none whose MCP server never connected): a new one may.
       if (existing.toolsListed()) return { proc: existing, history: matchedHistory }
@@ -6305,6 +6407,103 @@ function sameToolUseIdentities(left, right) {
   const a = toolUseIdentitiesKey(left)
   const b = toolUseIdentitiesKey(right)
   return a != null && a === b
+}
+
+const HOSTED_SERVER_BLOCK_TYPES = new Set([
+  "server_tool_use",
+  "web_search_tool_result",
+  "web_fetch_tool_result",
+])
+
+function clientCanReadSpilledOutput(tools, hostedTools) {
+  if (!Array.isArray(tools)) return false
+  return tools.some((t) => {
+    if (!t || typeof t.name !== "string" || hostedTools?.has(t.name)) return false
+    const props = t.inputSchema?.properties
+    if (!props || typeof props !== "object") return false
+    if (/read|view/i.test(t.name)) {
+      return Object.entries(props).some(([k, p]) => /path|file/i.test(k) && p?.type === "string")
+    }
+    if (/bash|shell|command|exec|eval|python|terminal|powershell|repl|^sh$|^js$/i.test(t.name)) {
+      return Object.keys(props).some((k) => /^(?:command|commands|cmd|code|script|source)$/i.test(k))
+    }
+    return false
+  })
+}
+
+function serverBlockIdentity(block) {
+  return `${block?.type || ""}:${renderServerAssistantBlock(block)}`
+}
+
+// Accepts ONLY the case where the client dropped hosted server tool blocks that
+// `expected` already produced. Any server block in `actual` that `expected` never
+// saw at that message refuses the match so the bridge opens a fresh session and
+// replays the history, search result included.
+function alignHistoryWithDroppedServerTools(expected, actual) {
+  if (!Array.isArray(expected) || !Array.isArray(actual) || expected.length !== actual.length) {
+    return null
+  }
+  let droppedAny = false
+  const alignedExpected = []
+  for (let i = 0; i < expected.length; i++) {
+    const expMsg = expected[i]
+    const actMsg = actual[i]
+    const expServer = expMsg?.role === "assistant" && Array.isArray(expMsg.content)
+      ? expMsg.content.filter((b) => HOSTED_SERVER_BLOCK_TYPES.has(b?.type))
+      : []
+    const actServer = actMsg?.role === "assistant" && Array.isArray(actMsg.content)
+      ? actMsg.content.filter((b) => HOSTED_SERVER_BLOCK_TYPES.has(b?.type))
+      : []
+    if (actServer.length > 0) {
+      let cursor = 0
+      for (const ab of actServer) {
+        const sig = serverBlockIdentity(ab)
+        let found = -1
+        for (let j = cursor; j < expServer.length; j++) {
+          if (serverBlockIdentity(expServer[j]) === sig) {
+            found = j
+            break
+          }
+        }
+        if (found < 0) return null
+        cursor = found + 1
+      }
+      if (actServer.length === expServer.length) {
+        alignedExpected.push(expMsg)
+        continue
+      }
+    }
+    if (expServer.length === 0) {
+      alignedExpected.push(expMsg)
+      continue
+    }
+    droppedAny = true
+    if (actServer.length === 0) {
+      const kept = expMsg.content.filter((b) => !HOSTED_SERVER_BLOCK_TYPES.has(b?.type))
+      alignedExpected.push({ ...expMsg, content: kept })
+    } else {
+      const keptIds = actServer.map(serverBlockIdentity)
+      let k = 0
+      const kept = expMsg.content.filter((b) => {
+        if (!HOSTED_SERVER_BLOCK_TYPES.has(b?.type)) return true
+        if (k < keptIds.length && serverBlockIdentity(b) === keptIds[k]) {
+          k++
+          return true
+        }
+        return false
+      })
+      alignedExpected.push({ ...expMsg, content: kept })
+    }
+  }
+  return droppedAny ? alignedExpected : null
+}
+
+function sameHistoryUpToServerTools(expected, actual) {
+  const alignedExpected = alignHistoryWithDroppedServerTools(expected, actual)
+  if (!alignedExpected) return false
+  if (sameHistory(alignedExpected, actual)) return true
+  if (sameHistoryUpToMasking(alignedExpected, actual)) return true
+  return sameHistoryUpToImages(alignedExpected, actual)
 }
 
 // Compare conversation content, not transport metadata or client-assigned IDs.
@@ -7666,14 +7865,25 @@ function sanitizeInputSchema(schema) {
   return out
 }
 
-function normalizeTools(body) {
-  if (!Array.isArray(body.tools) || !body.tools.length) return []
+function normalizeToolCatalog(body, allowHosted = hostedSearchEnabled()) {
+  const hostedTools = new Map()
+  if (!Array.isArray(body.tools) || !body.tools.length) return { tools: [], hostedTools }
   const choice = body.tool_choice
-  if (choice === "none" || choice?.type === "none") return []
+  if (choice === "none" || choice?.type === "none") return { tools: [], hostedTools }
   const selected = choice?.type === "tool" ? choice.name : null
   const seen = new Set()
   const tools = []
   for (const tool of body.tools) {
+    const hosted = allowHosted ? buildHostedTool(tool) : null
+    if (hosted) {
+      const name = hosted.mcpTool.name
+      if (seen.has(name)) throw new UnsupportedContent(`duplicate tool ${name}`)
+      seen.add(name)
+      if (selected && name !== selected) continue
+      tools.push(hosted.mcpTool)
+      hostedTools.set(name, hosted.config)
+      continue
+    }
     if (!tool || typeof tool.name !== "string" || !tool.name) {
       throw new UnsupportedContent("a tool without a valid name")
     }
@@ -7702,7 +7912,11 @@ function normalizeTools(body) {
     })
   }
   if (selected && !tools.length) throw new UnsupportedContent(`tool_choice names undeclared tool ${selected}`)
-  return tools
+  return { tools, hostedTools }
+}
+
+function normalizeTools(body) {
+  return normalizeToolCatalog(body).tools
 }
 
 function blockText(block) {
@@ -9772,7 +9986,7 @@ function responseOutputEstimate(content) {
       output += tokens
     } else if (block.type === "text") {
       output += estimateTextTokens(block.text)
-    } else if (block.type === "tool_use") {
+    } else if (block.type === "tool_use" || block.type === "server_tool_use") {
       output += estimateTextTokens(JSON.stringify(block))
     }
   }
@@ -10002,6 +10216,18 @@ function makeAnthropicStream(proc, turn, body, msgId, signal, step = turn.regist
   let pingTimer = null
   let finished = false
   let abortHandler = null
+  let serverSearchRequests = 0
+  let serverFetchRequests = 0
+  const withServerUsage = (usage) => {
+    if (!serverSearchRequests && !serverFetchRequests) return usage
+    return {
+      ...usage,
+      server_tool_use: {
+        ...(serverSearchRequests ? { web_search_requests: serverSearchRequests } : {}),
+        ...(serverFetchRequests ? { web_fetch_requests: serverFetchRequests } : {}),
+      },
+    }
+  }
   // What this response has produced so far, for sizing a late prompt's input.
   const bindStep = (bound) => {
     currentStep = bound
@@ -10139,6 +10365,41 @@ function makeAnthropicStream(proc, turn, body, msgId, signal, step = turn.regist
             if (forwardThinking) emitDelta("thinking", event.text)
             continue
           }
+          if (event.type === "server_tool_use") {
+            closeBlock()
+            const input = event.input ?? {}
+            send("content_block_start", {
+              type: "content_block_start",
+              index: blockIndex,
+              content_block: { type: "server_tool_use", id: event.id, name: event.name, input: {} },
+            })
+            send("content_block_delta", {
+              type: "content_block_delta",
+              index: blockIndex,
+              delta: { type: "input_json_delta", partial_json: JSON.stringify(input) },
+            })
+            send("content_block_stop", { type: "content_block_stop", index: blockIndex })
+            blockIndex++
+            responseContent.push({ type: "server_tool_use", id: event.id, name: event.name, input })
+            continue
+          }
+          if (event.type === "server_tool_result") {
+            closeBlock()
+            const resultType = event.resultType || "web_search_tool_result"
+            send("content_block_start", {
+              type: "content_block_start",
+              index: blockIndex,
+              content_block: { type: resultType, tool_use_id: event.id, content: event.content },
+            })
+            send("content_block_stop", { type: "content_block_stop", index: blockIndex })
+            blockIndex++
+            responseContent.push({ type: resultType, tool_use_id: event.id, content: event.content })
+            if (event.counted) {
+              if (event.kind === "web_fetch") serverFetchRequests++
+              else serverSearchRequests++
+            }
+            continue
+          }
           if (event.type === "tool") {
             emitToolUse(event.call)
             // Calls agy issued together leave in the same response. Separate MCP
@@ -10166,7 +10427,7 @@ function makeAnthropicStream(proc, turn, body, msgId, signal, step = turn.regist
             }
             const usage = await settleUsage(currentProc, currentTurn, currentStep, responseContent)
             if (finished) return
-            stopMessage("tool_use", usage, false, currentStep.usageKind === "agy_model_call")
+            stopMessage("tool_use", withServerUsage(usage), false, currentStep.usageKind === "agy_model_call")
             currentProc.recordAssistantResponse(currentTurn, responseContent)
             if (currentToolResultStep && emittedCalls.length > 0 && currentProc.turn === currentTurn &&
               !currentProc.dead && !currentProc.stopping && !currentProc.retiring &&
@@ -10191,7 +10452,7 @@ function makeAnthropicStream(proc, turn, body, msgId, signal, step = turn.regist
             currentTurn.rawUsage = event.result.usage ?? currentTurn.rawUsage
             const usage = await settleUsage(currentProc, currentTurn, currentStep, responseContent, event.result)
             if (finished) return
-            stopMessage(STOP_REASONS[event.result.stopReason] || "end_turn", usage, true, event.result.stopReason !== "cancelled")
+            stopMessage(STOP_REASONS[event.result.stopReason] || "end_turn", withServerUsage(usage), true, event.result.stopReason !== "cancelled")
             currentProc.recordAssistantResponse(currentTurn, responseContent)
             currentProc.finalizeTurn(currentTurn)
             detach()
@@ -10371,7 +10632,7 @@ async function jsonResponseFromStream(stream, fallbackModel, fallbackId) {
       const current = blocks.get(payload.index)
       if (!current) return
       blocks.delete(payload.index)
-      if (current.type === "tool_use" && current._json) {
+      if ((current.type === "tool_use" || current.type === "server_tool_use") && current._json) {
         try { current.input = JSON.parse(current._json) } catch {}
       }
       delete current._json
@@ -10497,6 +10758,27 @@ function bufferedAnthropicResponse(body, { msgId, model, content, stopReason, us
             type: "content_block_delta",
             index,
             delta: { type: "input_json_delta", partial_json: JSON.stringify(block.input ?? {}) },
+          })
+          send("content_block_stop", { type: "content_block_stop", index })
+          index++
+        } else if (block.type === "server_tool_use") {
+          send("content_block_start", {
+            type: "content_block_start",
+            index,
+            content_block: { type: "server_tool_use", id: block.id, name: block.name, input: {} },
+          })
+          send("content_block_delta", {
+            type: "content_block_delta",
+            index,
+            delta: { type: "input_json_delta", partial_json: JSON.stringify(block.input ?? {}) },
+          })
+          send("content_block_stop", { type: "content_block_stop", index })
+          index++
+        } else if (block.type === "web_search_tool_result" || block.type === "web_fetch_tool_result") {
+          send("content_block_start", {
+            type: "content_block_start",
+            index,
+            content_block: { type: block.type, tool_use_id: block.tool_use_id, content: block.content },
           })
           send("content_block_stop", { type: "content_block_stop", index })
           index++
@@ -10875,8 +11157,23 @@ function readUsageOf(home, email = "", printOnly = false) {
   })
 }
 
-export const AntigravityBridgePlugin = async () => {
+export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) => {
   keepAgyCurrent(findAgy)
+  const magpie = input?.magpie
+  // `config` runs once when Magpie loads the plugin (`searches: true` passes
+  // client hosted search tools through without making agy-cli Magpie's own
+  // searcher). Latch that load-time decision so `config` and request handling
+  // stay in lockstep until Magpie reloads; `AGY_BRIDGE_HOSTED_SEARCH=0` still
+  // forces it off.
+  let latchedHostedSearch = null
+  const computeHostedSearch = () => hostedSearchEnabled(process.env, {
+    magpieOption: magpie?.option?.(PROVIDER_ID, HOSTED_SEARCH_OPTION),
+    pluginOptions,
+  })
+  const hostedSearchForRequest = () => {
+    if (hostedSearchForcedOff(process.env)) return false
+    return latchedHostedSearch !== null ? latchedHostedSearch : computeHostedSearch()
+  }
   return {
     // magpie's web search (Settings › Models › Web search), as the signed-in
     // account, through agy's own search_web; OpenCode ignores it
@@ -10885,6 +11182,28 @@ export const AntigravityBridgePlugin = async () => {
     },
     auth: {
       provider: PROVIDER_ID,
+      // Magpie's own switches in Providers › agy-cli and `magpie plugin options`
+      // (OpenCode ignores auth.options).
+      options: [
+        {
+          key: HOSTED_SEARCH_OPTION,
+          label: "Batched web search",
+          description: "Let the model submit up to 10 search queries or 3 page fetches in one step (running at most 2 at a time), using Magpie's configured search service. Off: Magpie runs searches one by one. Restart Magpie after changing.",
+          default: false,
+          labels: {
+            zh: "批量联网搜索",
+            "zh-TW": "批次聯網搜尋",
+            ja: "一括Web検索",
+            de: "Gebündelte Websuche",
+          },
+          descriptions: {
+            zh: "让模型一步内提交最多 10 个搜索词或 3 个网页抓取请求（每次最多同时执行 2 个），仍使用你在 Magpie 里配置的搜索服务。关闭时由 Magpie 逐条搜索。修改后需重启 Magpie。",
+            "zh-TW": "讓模型一步內提交最多 10 個搜尋詞或 3 個網頁擷取請求（每次最多同時執行 2 個），仍使用你在 Magpie 裡設定的搜尋服務。關閉時由 Magpie 逐條搜尋。修改後需重啟 Magpie。",
+            ja: "1ステップで最大10件の検索または最大3件のページ取得をまとめて送れます（同時実行は最大2件）。Magpieに設定済みの検索サービスを使い、オフ時は1件ずつ検索します。変更後はMagpieを再起動してください。",
+            de: "Lässt das Modell in einem Schritt bis zu 10 Suchanfragen oder 3 Seitenabrufe einreichen (maximal 2 gleichzeitig) über Magpies eingerichteten Suchdienst. Aus: Magpie sucht einzeln. Nach dem Ändern Magpie neu starten.",
+          },
+        },
+      ],
       // Magpie's hook for the CLI a plugin runs through: a sign-in on a
       // machine without agy (magpie in Docker) installs it first, into the
       // plugin's own folder (install.mjs). OpenCode ignores it.
@@ -11140,7 +11459,21 @@ export const AntigravityBridgePlugin = async () => {
             const instructions = sessionInstructions(body, callerWorkDir)
 
             try {
-              const tools = normalizeTools(body)
+              const hostedSearchActive = hostedSearchForRequest()
+              // When hosted_search is on and a user manually selects agy-cli/<model>
+              // as Magpie's searcher, Magpie rewrites User-Agent to magpie/<ver>
+              // (gateway.go userAgentFor) and forwards x-magpie-caller-agent: agy-cli
+              // on the loopback MCP hop; refuse immediately before recursing.
+              const callerAgent = (requestHeader(fetchInput, init, "x-magpie-caller-agent") || "").trim().toLowerCase()
+              if (hostedSearchActive && callerAgent === PROVIDER_ID) {
+                return jsonError(
+                  400,
+                  "agy-cli cannot act as magpie's model searcher while hosted_search is enabled; select another searcher or a search API in Settings › Models › Web search",
+                  undefined,
+                  { noRetry: true },
+                )
+              }
+              const { tools, hostedTools } = normalizeToolCatalog(body, hostedSearchActive)
               for (const message of body.messages) {
                 if (message.role !== "assistant" || !Array.isArray(message.content)) continue
                 for (const block of message.content) {
@@ -11159,7 +11492,7 @@ export const AntigravityBridgePlugin = async () => {
                 logBridgeEvent(null, null, "layout_flip", "layout_canonicalized",
                   { reqId, convKey, layout, nonstream: body.stream === false })
               }
-              const acquireOpts = { model, selection, tools, workDir, instructions, history: trailing.history,
+              const acquireOpts = { model, selection, tools, hostedTools, hostedSearchActive, workDir, instructions, history: trailing.history,
                 messages: body.messages, layout, nonstream: body.stream === false, reqId, convKey,
                 legacyConvKey: legacyConvKey !== convKey ? legacyConvKey : "",
                 hasToolResults: resultBlocks.length > 0, userId: body.metadata?.user_id || "", sessionScope,
@@ -11352,7 +11685,7 @@ export const AntigravityBridgePlugin = async () => {
                     if (!proc.dead && !turn.done) {
                       // A tool catalog that lost or changed tools applies to the
                       // rest of this turn; a model change applies from the next prompt.
-                      await proc.updateTools(tools)
+                      await proc.updateTools(tools, hostedTools)
                       const delivered = proc.continueWith(results)
                       if (delivered > 0) {
                         proc.recordToolResults(turn, body.messages)
@@ -11450,7 +11783,14 @@ export const AntigravityBridgePlugin = async () => {
     config: async (cfg) => {
       cfg.provider ??= {}
       const was = cfg.provider[PROVIDER_ID] ?? {}
-      cfg.provider[PROVIDER_ID] = { npm: NPM_ANTHROPIC, ...was, name: was.name || PROVIDER_NAME }
+      const searches = computeHostedSearch()
+      latchedHostedSearch = searches
+      cfg.provider[PROVIDER_ID] = {
+        npm: NPM_ANTHROPIC,
+        ...(searches ? { searches: true } : {}),
+        ...was,
+        name: was.name || PROVIDER_NAME,
+      }
     },
     provider: {
       id: PROVIDER_ID,

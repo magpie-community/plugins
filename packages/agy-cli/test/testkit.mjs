@@ -50,6 +50,7 @@ export const ONESHOT_ACP_FILE = path.join(REPO_DIR, "oneshot-acp.mjs")
 export const GATEWAY_FREE_FILE = path.join(REPO_DIR, "gateway-free.mjs")
 export const DEFAULT_AGENT_FILE = path.join(REPO_DIR, "default-agent.mjs")
 export const AGENT_SUMMARY_FILE = path.join(REPO_DIR, "agent-summary.mjs")
+export const HOSTED_SEARCH_FILE = path.join(REPO_DIR, "hosted-search.mjs")
 export const MESSAGES_URL = "agy://local/v1/messages"
 export const COUNT_TOKENS_URL = "agy://local/v1/messages/count_tokens"
 export const CATALOG_TTL_MS = 5 * 60 * 1000
@@ -745,6 +746,7 @@ export async function createBridgeKit(options = {}) {
   const gatewayFreeUrl = pathToFileURL(GATEWAY_FREE_FILE).href
   const defaultAgentUrl = pathToFileURL(DEFAULT_AGENT_FILE).href
   const agentSummaryUrl = pathToFileURL(AGENT_SUMMARY_FILE).href
+  const hostedSearchUrl = pathToFileURL(HOSTED_SEARCH_FILE).href
   const linker = (specifier) => {
     const key = specifier.startsWith("node:") || specifier.startsWith("./") || specifier === RUNTIME_SPECIFIER
       ? specifier
@@ -776,6 +778,7 @@ export async function createBridgeKit(options = {}) {
     else if (key === "./gateway-free.mjs") module = sourceModule(GATEWAY_FREE_FILE, "", gatewayFreeUrl)
     else if (key === "./default-agent.mjs") module = sourceModule(DEFAULT_AGENT_FILE, "", defaultAgentUrl)
     else if (key === "./agent-summary.mjs") module = sourceModule(AGENT_SUMMARY_FILE, "", agentSummaryUrl)
+    else if (key === "./hosted-search.mjs") module = sourceModule(HOSTED_SEARCH_FILE, "", hostedSearchUrl)
     else if (key === "./agy-version.mjs") {
       const file = path.join(REPO_DIR, "agy-version.mjs")
       module = sourceModule(file, "", pathToFileURL(file).href)
@@ -796,7 +799,7 @@ export async function createBridgeKit(options = {}) {
     if (!kit.turns.includes(this)) kit.turns.push(this)
     return originalRegister.apply(this, args)
   }
-  kit.plugin = await ns.AntigravityBridgePlugin()
+  kit.plugin = await ns.AntigravityBridgePlugin(options.pluginInput, options.pluginOptions)
   kit.loaded = await kit.plugin.auth.loader()
 
   kit.models = () => kit.plugin.provider.models()
@@ -868,7 +871,7 @@ export async function readSse(response) {
     } else if (event === "content_block_stop") {
       const block = blocks.get(data.index)
       blocks.delete(data.index)
-      if (block.type === "tool_use") block.input = block.json ? JSON.parse(block.json) : {}
+      if (block.type === "tool_use" || block.type === "server_tool_use") block.input = block.json ? JSON.parse(block.json) : {}
       delete block.json
       content.push(block)
     } else if (event === "message_delta") {
