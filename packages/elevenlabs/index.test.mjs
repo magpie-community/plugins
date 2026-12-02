@@ -295,14 +295,25 @@ describe("refusals and the sign-in", () => {
     expect(res.headers.get("x-magpie-sign-in")).toBe("kept")
   })
 
-  test("a successful speech reply is kept", async () => {
-    const loaded = await loader(fakeFetch([]))
+  test("a successful speech reply is kept, without the wire's encoding", async () => {
+    const loaded = await loader(
+      fakeFetch([], {
+        speech: () =>
+          new Response("ID3-elevenlabs-mp3", {
+            status: 200,
+            headers: { "content-type": "audio/mpeg", "content-encoding": "gzip", "content-length": "16" },
+          }),
+      }),
+    )
     const res = await loaded.fetch(`${BASE}/audio/speech`, {
       method: "POST",
       body: JSON.stringify({ model: "eleven_v3", input: "Hi.", voice: "voiceAdam00000000000" }),
     })
     expect(res.status).toBe(200)
     expect(res.headers.get("x-magpie-sign-in")).toBe("kept")
+    expect(res.headers.get("content-encoding")).toBeNull()
+    expect(res.headers.get("content-length")).toBeNull()
+    expect(await res.text()).toBe("ID3-elevenlabs-mp3")
   })
 
   test("reads every page of /v2/voices", async () => {

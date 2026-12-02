@@ -121,6 +121,10 @@ function vendorMessage(text) {
 // marks an account expired on a 401 unless the reply says otherwise.
 function withSignIn(res, signIn) {
   const headers = new Headers(res.headers)
+  // fetch hands over a decoded body: the wire's encoding and size no
+  // longer apply to what magpie reads
+  headers.delete("content-encoding")
+  headers.delete("content-length")
   headers.set("x-magpie-sign-in", signIn)
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
 }
