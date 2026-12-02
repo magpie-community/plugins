@@ -162,3 +162,116 @@ export function liveReply(home, id) {
 export function liveText(home, id) {
   return liveReply(home, id)?.text ?? null
 }
+
+// ---- what each model call cost
+//
+// agy writes a model call's token counts to the same store: a row of
+// gen_metadata when the call ends (the usage message at field 1.4 of
+// `data`), and, in older stores, field 9 of a finished (status 3)
+// PLANNER_RESPONSE step's `metadata`. Either message has 2 the uncached
+// input, 3 the output (thinking included), 4 the cache write, 5 the cache
+// read, 9 the thinking. One table is read for a conversation, never both:
+// they hold the same calls. (Layout as agy-cli's step-usage.mjs reads it.)
+
+const STEP_DONE = 3
+const count = (n) => Number.isSafeInteger(n) && n > 0 ? n : 0
+
+function counts(buf) {
+  const u = { input: 0, output: 0, write: 0, read: 0, thinking: 0 }
+  const ok = fields(buf, (f, w, n) => {
+    if (w !== 0) return
+    if (f === 2) u.input = count(n)
+    else if (f === 3) u.output = count(n)
+    else if (f === 4) u.write = count(n)
+    else if (f === 5) u.read = count(n)
+    else if (f === 9) u.thinking = count(n)
+  })
+  return ok ? u : null
+}
+
+// generationUsage is a gen_metadata row's counts, null with none.
+export function generationUsage(data) {
+  const buf = bytesOf(data)
+  if (!buf) return null
+  let u = null
+  if (!fields(buf, (f, w, chat) => {
+    if (f !== 1 || w !== 2) return
+    fields(chat, (g, gw, v) => { if (g === 4 && gw === 2) u = counts(v) })
+  })) return null
+  return u && u.input + u.output + u.write + u.read + u.thinking ? u : null
+}
+
+// stepUsage is a finished step's counts from its metadata, null with none.
+export function stepUsage(metadata) {
+  const buf = bytesOf(metadata)
+  if (!buf) return null
+  let u = null
+  if (!fields(buf, (f, w, v) => { if (f === 9 && w === 2) u = counts(v) })) return null
+  return u && u.input + u.output + u.write + u.read + u.thinking ? u : null
+}
+
+const rowsOf = (db, sql) => {
+  try { return db.all(sql) } catch (e) {
+    if (/no such table|no such column/i.test(String(e?.message ?? ""))) return null
+    throw e
+  }
+}
+
+// callsAfter is the model calls the conversation id has made since
+// cursor ({ source, idx }; null for none read yet), oldest first, and the
+// cursor past them: { calls: [{ input, output, write, read, thinking }],
+// cursor }. null when the store can't be read.
+export function callsAfter(home, id, cursor = null) {
+  const file = conversationDb(home, id)
+  if (!file || !fs.existsSync(file)) return null
+  const open = loadOpener()
+  if (!open) return null
+  let db
+  try {
+    db = open(file)
+    const read = (source) => {
+      const after = cursor?.source === source ? cursor.idx : -1
+      const rows = source === "gen_metadata"
+        ? rowsOf(db, `SELECT idx, data AS v FROM gen_metadata WHERE idx > ${Number(after)} ORDER BY idx`)
+        : rowsOf(db, `SELECT idx, metadata AS v FROM steps WHERE step_type = ${MODEL_STEP} AND status = ${STEP_DONE} AND idx > ${Number(after)} ORDER BY idx`)
+      if (!rows) return null
+      const calls = []
+      let idx = after
+      for (const row of rows) {
+        const u = source === "gen_metadata" ? generationUsage(row.v) : stepUsage(row.v)
+        if (!u) continue
+        calls.push(u)
+        idx = Math.max(idx, Number(row.idx))
+      }
+      return { calls, cursor: { source, idx } }
+    }
+    if (cursor?.source) return read(cursor.source)
+    const gen = read("gen_metadata")
+    if (gen?.calls.length) return gen
+    const steps = read("steps")
+    if (steps?.calls.length) return steps
+    return { calls: [], cursor: null }
+  } catch {
+    return null
+  } finally {
+    try { db?.close() } catch {}
+  }
+}
+
+// usageOf is calls as an OpenAI usage: the prompt the last call sent
+// (uncached, cache read and cache write), every call's output; null for
+// no calls.
+export function usageOf(calls) {
+  if (!calls?.length) return null
+  const last = calls.at(-1)
+  const prompt = last.input + last.read + last.write
+  const completion = calls.reduce((n, c) => n + c.output, 0)
+  const thinking = calls.reduce((n, c) => n + c.thinking, 0)
+  return {
+    prompt_tokens: prompt,
+    completion_tokens: completion,
+    total_tokens: prompt + completion,
+    prompt_tokens_details: { cached_tokens: last.read },
+    completion_tokens_details: { reasoning_tokens: thinking },
+  }
+}

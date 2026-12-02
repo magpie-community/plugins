@@ -6,7 +6,7 @@ import path from "node:path"
 import { startLogin } from "./login.mjs"
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { agyTooOld, MIN_AGY_VERSION } from "./agy-version.mjs"
-import { liveReply } from "./live.mjs"
+import { liveReply, callsAfter, usageOf } from "./live.mjs"
 import { mcpToolsOf } from "./tools.mjs"
 
 // agy-tui: Antigravity's models through agy's own interactive mode. Each
@@ -85,6 +85,9 @@ const MCP_CALL_SECONDS = 3600
 const LISTED_MS = 20_000
 // how many turns may wait on a call's result at once
 const MAX_PARKED = 8
+// how long a response's end waits for agy to write its calls' token counts
+const USAGE_POLL_MS = 100
+const USAGE_TRIES = 15
 
 // how long a turn waits for the request with a call's result
 function parkTimeout() {
@@ -365,48 +368,97 @@ function partsOf(content, media) {
   return out.join("\n")
 }
 
+// agy keeps the first 192,000 bytes of a message and puts
+// "<truncated N bytes>" for the rest, so the model would see the head of a
+// long paste and never its end, the newest message. What turnOf pastes is
+// held under INPUT_BUDGET, the margin for what agy adds around it.
+export const INPUT_BUDGET = 180_000
+// the context the models say they have: what fits in INPUT_BUDGET, with
+// agy's own instructions (about 10k tokens) on top, so an agent compacts
+// its conversation before agy would cut it. Gemini's own window is larger,
+// but agy takes no more than this in a message.
+export const CONTEXT = 64_000
+const bytes = (s) => Buffer.byteLength(s)
+
 // turnOf is what goes into agy's prompt: the images and videos, attached in
 // the order they came, and the text pasted after them, the last user
 // message alone, or with the instructions and the conversation before it.
 // The conversation's tool calls and results are written in, as what was
 // done: a turn that carries on after a call is typed in whole when no agy
 // waits on that call any more (parked).
+// Held to budget bytes: the last message whole, then the instructions,
+// then the conversation from its newest turn back, as much as fits; the
+// oldest turns that don't are left out, with a line in their place that
+// says so, and their images with them. A last message over budget alone
+// is refused.
 // A file magpie could only name in words (ATTACHMENT_NOTE) in the last
 // user message is refused: the model would be told of a file it can't
 // see. One in an earlier turn stays, as what was said then.
-export function turnOf(messages) {
+export function turnOf(messages, budget = INPUT_BUDGET) {
   if (!Array.isArray(messages) || !messages.length) throw refuse("no messages")
-  const system = []
-  const turns = []
-  const media = []
-  for (const m of messages) {
-    if (m?.role === "system" || m?.role === "developer") {
-      const text = partsOf(m?.content, media).trim()
-      if (text) system.push(text)
-    } else if (m?.role === "user" || m?.role === "assistant") {
-      const said = [partsOf(m?.content, media).trim()]
-      if (m.role === "assistant" && Array.isArray(m.tool_calls)) {
-        for (const c of m.tool_calls) said.push(`[called ${c?.function?.name ?? "a tool"} ${c?.function?.arguments || "{}"} as ${c?.id ?? "a call"}]`)
+  // read once to weigh the turns, then again with only the kept ones, so
+  // the images are numbered as they are attached
+  const read = (list, media) => {
+    const system = []
+    const turns = []
+    for (const m of list) {
+      if (m?.role === "system" || m?.role === "developer") {
+        const text = partsOf(m?.content, media).trim()
+        if (text) system.push(text)
+      } else if (m?.role === "user" || m?.role === "assistant") {
+        const said = [partsOf(m?.content, media).trim()]
+        if (m.role === "assistant" && Array.isArray(m.tool_calls)) {
+          for (const c of m.tool_calls) said.push(`[called ${c?.function?.name ?? "a tool"} ${c?.function?.arguments || "{}"} as ${c?.id ?? "a call"}]`)
+        }
+        const text = said.filter(Boolean).join("\n")
+        if (text) turns.push({ role: m.role, text, m })
+      } else if (m?.role === "tool") {
+        turns.push({ role: "tool", text: `[result of ${m.tool_call_id ?? "a call"}]\n${partsOf(m?.content, media).trim()}`, m })
       }
-      const text = said.filter(Boolean).join("\n")
-      if (text) turns.push({ role: m.role, text })
-    } else if (m?.role === "tool") {
-      turns.push({ role: "tool", text: `[result of ${m.tool_call_id ?? "a call"}]\n${partsOf(m?.content, media).trim()}` })
     }
+    return { system, turns }
   }
+  let { system, turns } = read(messages, [])
   if (!turns.length || turns.at(-1).role === "assistant") throw refuse("the last message is not the user's or a tool's result")
   const note = ATTACHMENT_NOTE.exec(turns.at(-1).text)
   if (note) throw refuse(`${TAKES}; the message has ${named(note[1])}`)
-  if (!system.length && turns.length === 1 && turns[0].role === "user") return { prompt: turns[0].text, media }
-  const parts = []
   const said = (t) => `${{ user: "User", assistant: "Assistant", tool: "Tool" }[t.role]}: ${t.text}`
-  if (system.length) parts.push(system.join("\n\n"))
-  if (turns.length > 1 || turns[0].role !== "user") {
-    parts.push(turns.slice(0, -1).map(said).join("\n\n"))
-    parts.push(said(turns.at(-1)))
-  } else {
-    parts.push(turns[0].text)
+  // a user's message with nothing before it goes as it was written
+  const bare = turns.length === 1 && turns[0].role === "user"
+  const lastText = bare ? turns[0].text : said(turns.at(-1))
+  if (bytes(lastText) > budget) {
+    throw refuse(`the last message is ${bytes(lastText)} bytes, more than agy takes in one message (${budget}): send less of it at once`)
   }
+  // what is left once the last message and the parts' blank lines are in
+  const earlier = turns.slice(0, -1)
+  const LEFT_OUT = 120
+  let room = budget - bytes(lastText) - 8
+  let instructions = system.join("\n\n")
+  const cutInstructions = bytes(instructions) > room - (earlier.length ? LEFT_OUT : 0)
+  if (cutInstructions) {
+    const cut = `\n\n[the rest of the instructions, ${bytes(instructions)} bytes in all, is left out: the conversation is longer than one message takes]`
+    const keep = Math.max(0, room - (earlier.length ? LEFT_OUT : 0) - bytes(cut))
+    instructions = Buffer.from(instructions).subarray(0, keep).toString().replace(/\uFFFD+$/, "") + cut
+  }
+  room -= bytes(instructions)
+  // the earlier turns, newest first, while they fit with the line that
+  // says what was left out
+  let from = earlier.length
+  for (let used = 0; from > 0; from--) {
+    const n = bytes(said(earlier[from - 1])) + 2
+    if (used + n > room - (from > 1 ? LEFT_OUT : 0)) break
+    used += n
+  }
+  const kept = new Set([...earlier.slice(from), turns.at(-1)].map((t) => t.m))
+  const media = []
+  ;({ system, turns } = read(messages.filter((m) => m?.role === "system" || m?.role === "developer" || kept.has(m)), media))
+  if (bare && !system.length) return { prompt: turns[0].text, media }
+  const parts = []
+  if (system.length) parts.push(cutInstructions ? instructions : system.join("\n\n"))
+  const before = turns.slice(0, -1).map(said)
+  if (from > 0) before.unshift(`[${from} earlier message${from === 1 ? " is" : "s are"} left out here: the conversation is longer than one message takes]`)
+  if (before.length) parts.push(before.join("\n\n"))
+  parts.push(bare ? turns[0].text : said(turns.at(-1)))
   return { prompt: parts.join("\n\n"), media }
 }
 
@@ -722,6 +774,24 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
     }
     if (grew) for (const fn of live.listeners) fn()
   }
+  // the tokens the model calls since the last response took, as an OpenAI
+  // usage, read from agy's store as each response ends (null when it has
+  // none): agy writes a call's counts as the call ends, so a moment is
+  // given for them
+  let usageAt = null
+  const spent = async () => {
+    for (let i = 0; i < USAGE_TRIES; i++) {
+      if (!found?.id) look()
+      const got = found?.id ? callsAfter(home, found.id, usageAt) : null
+      if (!got) return null
+      if (got.calls.length) {
+        usageAt = got.cursor
+        return usageOf(got.calls)
+      }
+      await new Promise((r) => setTimeout(r, USAGE_POLL_MS))
+    }
+    return null
+  }
 
   let buf = ""
   child.stdout.setEncoding("utf8").on("data", (d) => {
@@ -742,7 +812,8 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         pending.add(o.call.id)
         if (!found?.id) look()
         if (found?.id) publish(liveReply(home, found.id))
-        stop({ call: o.call })
+        const call = o.call
+        spent().then((usage) => stop({ call, usage }))
       }
       if (o.dropped) pending.delete(o.dropped)
     }
@@ -921,7 +992,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         if (!found?.answer) throw new Failure(502, `agy answered nothing${screenTail(screen) ? `:\n${screenTail(screen)}` : ""}`)
         // the whole of it, read before the conversation goes
         publish(liveReply(home, found.id))
-        last = { text: found.answer }
+        last = { text: found.answer, usage: await spent() }
       } catch (error) {
         last = { error }
       } finally {
@@ -1029,13 +1100,14 @@ function stopped(turn, call) {
   park(call.id, turn)
 }
 
-function completion(id, model, message, finish) {
+function completion(id, model, message, finish, usage = null) {
   return {
     id,
     object: "chat.completion",
     created: Math.floor(Date.now() / 1000),
     model,
     choices: [{ index: 0, message: { role: "assistant", ...message }, finish_reason: finish }],
+    ...(usage ? { usage } : {}),
   }
 }
 
@@ -1048,9 +1120,9 @@ async function answered(id, model, turn) {
   if (s.call) {
     const text = since(turn, turn.live.text)
     stopped(turn, s.call)
-    return completion(id, model, { content: text || null, ...reasoning, tool_calls: [toolCallOf(s.call)] }, "tool_calls")
+    return completion(id, model, { content: text || null, ...reasoning, tool_calls: [toolCallOf(s.call)] }, "tool_calls", s.usage)
   }
-  return completion(id, model, { content: turn.sent ? since(turn, turn.live.text) || s.text : s.text, ...reasoning }, "stop")
+  return completion(id, model, { content: turn.sent ? since(turn, turn.live.text) || s.text : s.text, ...reasoning }, "stop", s.usage)
 }
 
 // streamOf sends the turn's reply up to its next stop as agy's model
@@ -1061,7 +1133,7 @@ export function streamOf(id, model, turn) {
   const { live } = turn
   const enc = new TextEncoder()
   const created = Math.floor(Date.now() / 1000)
-  const chunk = (delta, finish = null) => `data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
+  const chunk = (delta, finish = null, usage = null) => `data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta, finish_reason: finish }], ...(usage ? { usage } : {}) })}\n\n`
   let keep
   let listen
   let quiet = 0
@@ -1110,10 +1182,10 @@ export function streamOf(id, model, turn) {
         if (s.call) {
           stopped(turn, s.call)
           c.enqueue(enc.encode(chunk({ tool_calls: [toolCallOf(s.call, 0)] })))
-          c.enqueue(enc.encode(chunk({}, "tool_calls")))
+          c.enqueue(enc.encode(chunk({}, "tool_calls", s.usage)))
         } else {
           if (!sent && s.text) c.enqueue(enc.encode(chunk({ content: s.text })))
-          c.enqueue(enc.encode(chunk({}, "stop")))
+          c.enqueue(enc.encode(chunk({}, "stop", s.usage)))
         }
       } catch (error) {
         c.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: error.message, type: "agy_tui_error" } })}\n\n`))
@@ -1194,7 +1266,7 @@ export function modelEntry(m) {
     name: m.name,
     npm: NPM,
     api: { id: m.id, url: "agy-tui://local", npm: NPM },
-    limit: { context: 1_000_000, output: 65_536 },
+    limit: { context: CONTEXT, output: 65_536 },
     // Gemini's and Claude's see the images agy attaches, as agy-cli says,
     // and Gemini's the videos too
     ...(/^(?:gemini-|claude-)/.test(m.id) ? { capabilities: { attachment: true, input: { text: true, image: true, video: m.id.startsWith("gemini-"), audio: false, pdf: false }, output: { text: true } } } : {}),

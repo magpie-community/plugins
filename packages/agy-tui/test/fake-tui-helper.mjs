@@ -75,6 +75,10 @@ const field = (f, bytes) => [...varint(f * 8 + 2), ...varint(bytes.length), ...b
 // agy 1.5.20's: 20.1 the text, 20.3 the thinking
 const utf8 = (s) => [...new TextEncoder().encode(s)]
 const payload = (status, text, thinking = "") => Uint8Array.from([...varint(8), ...varint(15), ...varint(32), ...varint(status), ...field(20, [...field(1, utf8(text)), ...(thinking ? field(3, utf8(thinking)) : [])])])
+// a model call's token counts, as agy writes them to gen_metadata.data
+// (field 1.4: 2 input, 3 output, 4 cache write, 5 cache read, 9 thinking)
+const usageRow = ({ input = 0, output = 0, write = 0, read = 0, thinking = 0 }) => Uint8Array.from(field(1, field(4, [...varint(16), ...varint(input), ...varint(24), ...varint(output), ...varint(32), ...varint(write), ...varint(40), ...varint(read), ...varint(72), ...varint(thinking)])))
+const genTable = (db) => db.run("CREATE TABLE IF NOT EXISTS gen_metadata (idx integer PRIMARY KEY, data blob)")
 
 let tools = null
 let waiting = null
@@ -149,11 +153,14 @@ rl.on("line", (line) => {
       db.run("CREATE TABLE IF NOT EXISTS steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_payload blob)")
       db.run("INSERT INTO steps VALUES (0, 14, 3, ?)", [Uint8Array.from([8, 14])])
       db.run("INSERT INTO steps VALUES (1, 15, 3, ?)", [payload(3, "Let me look.")])
+      genTable(db)
+      db.run("INSERT INTO gen_metadata VALUES (0, ?)", [usageRow({ input: 1200, output: 30, thinking: 10 })])
       waiting = {
         id: "call_fake1",
         go: () => {
           const answer = "the fake's answer after the tool"
           db.run("INSERT INTO steps VALUES (2, 15, 3, ?)", [payload(3, answer)])
+          db.run("INSERT INTO gen_metadata VALUES (1, ?)", [usageRow({ input: 300, read: 1100, output: 50 })])
           db.close()
           fs.writeFileSync(path.join(logs, "transcript_full.jsonl"), [asked, { type: "PLANNER_RESPONSE", content: "Let me look." }, { type: "PLANNER_RESPONSE", content: answer }].map((r) => JSON.stringify(r)).join("\n") + "\n")
           setTimeout(() => out({ screen: `> ${prompt}\n${answer}\n  ${READY}` }), 300)
@@ -187,6 +194,8 @@ rl.on("line", (line) => {
       db.run("INSERT OR REPLACE INTO steps VALUES (1, 15, ?, ?)", [i < steps ? 8 : 3, payload(i < steps ? 8 : 3, text, thinking)])
       out({ screen: `> ${prompt}\n${text}\n  ${BUSY}` })
       if (i < steps) return setTimeout(next, Number(process.env.FAKE_TUI_STREAM_MS || 300))
+      genTable(db)
+      db.run("INSERT INTO gen_metadata VALUES (0, ?)", [usageRow({ input: 2000, read: 4000, write: 100, output: 70, thinking: 20 })])
       db.close()
       finish()
     }

@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { agyEnv, answerOf, attached, handle, homeOfAuth, modelEntry, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, agyEnv, answerOf, attached, handle, homeOfAuth, modelEntry, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, writeMedia } from "./index.mjs"
 import { liveReply, liveText, replyOf, stepOf } from "./live.mjs"
 
 // a turn's spare agy (the next request's) is left only where a test asks
@@ -62,6 +62,55 @@ describe("promptOf", () => {
   })
   test("the last message is the user's, or a tool's result", () => {
     expect(() => promptOf([{ role: "user", content: "a" }, { role: "assistant", content: "b" }])).toThrow(/user/)
+  })
+})
+
+describe("held under what agy takes in one message", () => {
+  const long = (tag, n) => `${tag} ${"x".repeat(n)}`
+  const bytes = (s) => Buffer.byteLength(s)
+  test("a conversation longer than agy takes keeps its last message and newest turns; the oldest go, a line says so", () => {
+    const messages = [{ role: "system", content: "Be brief." }]
+    for (let i = 0; i < 40; i++) messages.push({ role: i % 2 ? "assistant" : "user", content: long(`T${i}`, 10_000) })
+    messages.push({ role: "user", content: "the newest question" })
+    const p = promptOf(messages)
+    expect(bytes(p)).toBeLessThanOrEqual(INPUT_BUDGET)
+    expect(p.startsWith("Be brief.\n\n[23 earlier messages are left out here: the conversation is longer than one message takes]\n\nAssistant: T23 x")).toBe(true)
+    expect(p.endsWith("\n\nUser: the newest question")).toBe(true)
+    expect(p).not.toContain("T22 ")
+    // what fits isn't touched
+    const short = promptOf(messages.slice(0, 3).concat({ role: "user", content: "q" }))
+    expect(short).toBe(`Be brief.\n\nUser: ${long("T0", 10_000)}\n\nAssistant: ${long("T1", 10_000)}\n\nUser: q`)
+  })
+  test("instructions longer than agy takes are cut, with a line that says so; the last message stays whole", () => {
+    const p = promptOf([{ role: "system", content: long("S", 300_000) }, { role: "user", content: "a" }, { role: "assistant", content: "b" }, { role: "user", content: "the end" }])
+    expect(bytes(p)).toBeLessThanOrEqual(INPUT_BUDGET)
+    expect(p).toMatch(/\[the rest of the instructions, 300002 bytes in all, is left out: [^\]]+\]\n\n\[2 earlier messages are left out here: [^\]]+\]\n\nUser: the end$/)
+  })
+  test("a cut never splits a character", () => {
+    const p = promptOf([{ role: "system", content: "说".repeat(100_000) }, { role: "user", content: "q" }])
+    expect(p).not.toContain("\uFFFD")
+    expect(bytes(p)).toBeLessThanOrEqual(INPUT_BUDGET)
+  })
+  test("a last message over what agy takes is refused, its size said", () => {
+    expect(() => promptOf([{ role: "user", content: long("B", 200_000) }])).toThrow(`the last message is 200002 bytes, more than agy takes in one message (${INPUT_BUDGET})`)
+    expect(() => promptOf([{ role: "user", content: "read it" }, { role: "tool", tool_call_id: "c", content: long("R", 190_000) }])).toThrow(/^the last message is \d+ bytes/)
+  })
+  test("the images of the turns left out go with them, and the rest are numbered as they are attached", () => {
+    const t = turnOf([
+      { role: "user", content: [{ type: "image_url", image_url: { url: pngURL } }, { type: "text", text: long("A", 100_000) }] },
+      { role: "assistant", content: long("B", 100_000) },
+      { role: "user", content: [{ type: "image_url", image_url: { url: pngURL } }, { type: "text", text: "and this one?" }] },
+    ])
+    expect(t.media.length).toBe(1)
+    expect(t.prompt.startsWith("[1 earlier message is left out here")).toBe(true)
+    expect(t.prompt.endsWith("User: [Image 1]\nand this one?")).toBe(true)
+  })
+  test("the models say the context agy takes, so an agent compacts before agy would cut", () => {
+    expect(CONTEXT).toBe(64_000)
+    expect(modelEntry({ id: "gemini-3.1-pro-low", name: "G" }).limit).toEqual({ context: 64_000, output: 65_536 })
+    // the context's tokens, at no fewer than 3 bytes a token less agy's own
+    // ~10k, fill no more than agy takes
+    expect((CONTEXT - 10_000) * 3).toBeLessThanOrEqual(INPUT_BUDGET)
   })
 })
 
@@ -389,6 +438,9 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(deltas.length).toBeGreaterThanOrEqual(3)
       expect(deltas.at(-1).at - deltas[0].at).toBeGreaterThanOrEqual(600)
       expect(JSON.parse(events.at(-2)).choices[0].finish_reason).toBe("stop")
+      // what the model call took, as agy wrote it to its store: the prompt
+      // its input, cache read and cache write
+      expect(JSON.parse(events.at(-2)).usage).toEqual({ prompt_tokens: 6100, completion_tokens: 70, total_tokens: 6170, prompt_tokens_details: { cached_tokens: 4000 }, completion_tokens_details: { reasoning_tokens: 20 } })
       expect(events.at(-1)).toBe("[DONE]")
       // the conversation goes with the turn, once agy has
       const conv = path.join(home, ".gemini", "antigravity-cli", "conversations")
@@ -451,9 +503,11 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         body: JSON.stringify({ model: "gemini-3.1-pro-low", messages: [{ role: "user", content: "think" }] }),
       })
       expect(res.status).toBe(200)
-      const m = (await res.json()).choices[0].message
+      const body = await res.json()
+      const m = body.choices[0].message
       expect(m.content).toBe("Said.")
       expect(m.reasoning_content).toBe("Thought.")
+      expect(body.usage.prompt_tokens).toBe(6100)
     } finally {
       delete process.env.FAKE_TUI_THINK
       delete process.env.FAKE_TUI_STREAM
@@ -600,11 +654,14 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(parsed.find((c) => c.delta.tool_calls)?.delta.tool_calls).toEqual([{ index: 0, id: "call_fake1", type: "function", function: { name: "read", arguments: '{"path":"a.txt"}' } }])
       expect(parsed.at(-1).finish_reason).toBe("tool_calls")
       expect(events.at(-1)).toBe("[DONE]")
+      // each response, the model call it waited on
+      expect(JSON.parse(events.at(-2)).usage).toEqual({ prompt_tokens: 1200, completion_tokens: 30, total_tokens: 1230, prompt_tokens_details: { cached_tokens: 0 }, completion_tokens_details: { reasoning_tokens: 10 } })
       const message = { role: "assistant", content: "Let me look.", tool_calls: [{ id: "call_fake1", type: "function", function: { name: "read", arguments: '{"path":"a.txt"}' } }] }
       const { events: e2 } = await readStream(await call({ stream: true, messages: [...asked, message, { role: "tool", tool_call_id: "call_fake1", content: [{ type: "text", text: "hello" }] }] }))
       const p2 = e2.filter((e) => e !== "[DONE]").map((e) => JSON.parse(e).choices[0])
       expect(p2.map((c) => c.delta.content ?? "").join("")).toBe("the fake's answer after the tool")
       expect(p2.at(-1).finish_reason).toBe("stop")
+      expect(JSON.parse(e2.at(-2)).usage).toEqual({ prompt_tokens: 1400, completion_tokens: 50, total_tokens: 1450, prompt_tokens_details: { cached_tokens: 1100 }, completion_tokens_details: { reasoning_tokens: 0 } })
     })
   }, 30_000)
 
