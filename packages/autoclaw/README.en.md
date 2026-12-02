@@ -39,7 +39,15 @@ OpenCode works the same way (`opencode auth login`). Sign-ins are kept in magpie
 
 **What the credit line means**: points only, no cap; the wallet breakdown (gift / membership) rides inside the balance string as brackets (`余额行（赠送积分 500 · 会员积分 734）`), never as its own window. The **current-spend** window's percentage is the **share spent since the last rise** (peak − current), not the pool's remainder; a new cycle opens on **any rise** over the last observed balance (including a rise from 0 — check-ins, gifts, redemptions), **without waiting to pass the old peak** (a check-in often lands after spending). Since the daily check-in opens one every day, "current" ≈ "since today's check-in".
 
-**The international sign-in is fully local**: the plugin takes one port from the official TokenServer pool on 127.0.0.1 (18432/19654/19723/53699, the OAuth client's callback whitelist; taken ports roll over), serves a built-in guide page that runs Alibaba's slider captcha (`AliyunCaptcha`, `ali_captcha_verify_param` receipt), opens the authorization page, forwards to Google/z.ai, and captures the callback code automatically — all in the browser, nothing to paste. The server closes when sign-in finishes (or after 10 minutes if abandoned, releasing the port). A callback code must match the `state` the authorization page issued; anything else is rejected (anti-forgery). The local server's write endpoints only accept 127.0.0.1/localhost origins.
+**The international sign-in is fully local**: the plugin takes one port from the official TokenServer pool on 127.0.0.1 (18432/19654/19723/53699, the OAuth client's callback whitelist; taken ports roll over), serves a built-in guide page that runs Alibaba's slider captcha (`AliyunCaptcha`, `ali_captcha_verify_param` receipt), opens the authorization page, forwards to Google/z.ai, and captures the callback code automatically — all in the browser, nothing to paste. The server closes when sign-in finishes (or after 10 minutes if abandoned, releasing the port). A callback code must match the `state` the authorization page issued; anything else is rejected (anti-forgery). The local server's write endpoints only accept 127.0.0.1/localhost origins, and every request but the callback must carry the `?k=` key from the guide address magpie opens.
+
+**magpie in Docker (or on a server)**: the browser is on your own computer while the guide page and the callback are in the container, whose 127.0.0.1 can't be reached from outside. Have the plugin listen on the container's own interface and publish the port on your computer's 127.0.0.1 (the OAuth client only takes `http://localhost:<port>/auth/callback-…` as its redirect, on a whitelisted port; in a container it is usually 18432):
+
+```sh
+docker run … -e AUTOCLAW_OAUTH_HOST=0.0.0.0 -p 127.0.0.1:18432:18432 ghcr.io/yetone/magpie
+```
+
+When magpie is on another server, also open a tunnel from your computer: `ssh -L 18432:127.0.0.1:18432 <server>`. Then sign in from magpie as usual and open the `http://127.0.0.1:18432/?k=…` it gives. Without `AUTOCLAW_OAUTH_HOST` it listens on 127.0.0.1 only.
 
 ## Credits on the card
 

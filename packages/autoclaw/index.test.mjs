@@ -920,13 +920,20 @@ test("the OAuth callback takes only the state the authorize page handed out", as
   }
   try {
     const session = await startLocalOAuth("google", () => {})
-    const port = Number(/127\.0\.0\.1:(\d+)\//.exec(session.instructions)[1])
-    expect(session.url).toBe(`http://127.0.0.1:${port}/`)
+    const [, port, key] = /127\.0\.0\.1:(\d+)\/\?k=([0-9a-f]{32}) /.exec(session.instructions)
+    expect(session.url).toBe(`http://127.0.0.1:${port}/?k=${key}`)
     expect((await realFetch(session.url)).status).toBe(200)
     const local = (path, init) => fetch(`http://127.0.0.1:${port}${path}`, init)
 
+    // Without the page's key nothing but the callback answers (#1855)
+    for (const [path, init] of [["/", undefined], ["/captcha-config", undefined], ["/open-auth", { method: "POST" }],
+      ["/open-auth?k=0", { method: "POST" }], ["/captcha", { method: "POST", body: "{}" }], ["/abort", { method: "POST", body: "{}" }]]) {
+      expect([path, (await local(path, init)).status]).toEqual([path, 403])
+    }
+    expect(upstream).toEqual([])
+
     // The guide page's Continue hands out the authorize URL, and the state in it
-    const openAuth = await (await local("/open-auth", { method: "POST" })).json()
+    const openAuth = await (await local(`/open-auth?k=${key}`, { method: "POST" })).json()
     expect(openAuth.url).toContain("state=st-123")
 
     // A forged state is turned away without ending the session…
@@ -935,7 +942,7 @@ test("the OAuth callback takes only the state the authorize page handed out", as
     expect(await evil.text()).toContain("state 不匹配")
 
     // …and the old /callback catch-all no longer answers
-    expect((await local("/callback?code=evil&state=st-123")).status).toBe(404)
+    expect((await local(`/callback?k=${key}&code=evil&state=st-123`)).status).toBe(404)
 
     // …while the real one still signs in with exactly the code it was given
     const good = await local("/auth/callback-google?code=good-code&state=st-123")
@@ -955,6 +962,39 @@ test("the OAuth callback takes only the state the authorize page handed out", as
     globalThis.fetch = realFetch
   }
 })
+
+// #1855: magpie in Docker reaches the sign-in page through a published port,
+// which arrives on the container's own interface. AUTOCLAW_OAUTH_HOST=0.0.0.0
+// listens there; by default only loopback does. This machine's own non-loopback
+// address stands in for the container's interface. Windows retries a refused
+// connection for ~2s, and this test is refused twice.
+test("AUTOCLAW_OAUTH_HOST opens the sign-in page beyond loopback, and only it does", async () => {
+  const { networkInterfaces } = await import("node:os")
+  const own = Object.values(networkInterfaces()).flat().find((a) => a && a.family === "IPv4" && !a.internal)?.address
+  if (!own) { console.warn("no non-loopback IPv4 address here; skipped"); return }
+  const was = process.env.AUTOCLAW_OAUTH_HOST
+  const reach = async (url) => { try { return (await fetch(url, { signal: AbortSignal.timeout(5000) })).status } catch { return "refused" } }
+  const open = async (host) => {
+    if (host === undefined) delete process.env.AUTOCLAW_OAUTH_HOST
+    else process.env.AUTOCLAW_OAUTH_HOST = host
+    const session = await startLocalOAuth("google", () => {})
+    const page = new URL(session.url)
+    const there = `http://${own}:${page.port}/${page.search}`
+    const seen = { loopback: await reach(session.url), own: await reach(there) }
+    // ends the session: its callback is refused once aborted
+    await fetch(`http://127.0.0.1:${page.port}/abort${page.search}`, { method: "POST", body: "{}" })
+    expect((await session.callback().catch((e) => ({ type: "failed", error: e.message }))).type).toBe("failed")
+    return seen
+  }
+  try {
+    expect(await open(undefined)).toEqual({ loopback: 200, own: "refused" })
+    expect(await open("  ")).toEqual({ loopback: 200, own: "refused" })
+    expect(await open("0.0.0.0")).toEqual({ loopback: 200, own: 200 })
+  } finally {
+    if (was === undefined) delete process.env.AUTOCLAW_OAUTH_HOST
+    else process.env.AUTOCLAW_OAUTH_HOST = was
+  }
+}, 30_000)
 
 test("CN's managed gateway gets AutoClaw's official body and headers", async () => {
   const realFetch = globalThis.fetch

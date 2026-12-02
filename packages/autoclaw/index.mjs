@@ -795,6 +795,16 @@ const FALLBACK_EXPIRES_IN_S = 5 * 3600;
 /** 本地 OAuth 会话上限：callback 的等待是 5 分钟；宿主不调 callback 时兜底释放端口。 */
 const OAUTH_SESSION_TIMEOUT_MS = 10 * 60 * 1000;
 
+// The address the local sign-in page listens on: 127.0.0.1, unless
+// AUTOCLAW_OAUTH_HOST names another. magpie in Docker needs 0.0.0.0 there,
+// since a port published with `-p 127.0.0.1:18432:18432` arrives on the
+// container's own interface, never its loopback (#1855). The browser still
+// opens http://127.0.0.1:<port>/ on its own machine: the OAuth client only
+// takes http://localhost:<port>/auth/callback-<vendor> as its redirect.
+function oauthListenHost() {
+  return String(process.env.AUTOCLAW_OAUTH_HOST ?? "").trim() || "127.0.0.1";
+}
+
 const VARIANTS = Object.fromEntries(["low", "high", "max"].map((effort) => [effort, { reasoningEffort: effort }]));
 
 /** 模型清单：键 = magpie 里显示的 id；值里的 id = 上游接受的 routeModelId。 */
@@ -2688,12 +2698,19 @@ async function startLocalOAuth(vendor, openFn) {
 
   // 探测可用端口（listen → 记下 → 关闭），随后本函数末尾立即 listen 占住，
   // 直到 callback 完成或 OAUTH_SESSION_TIMEOUT_MS 超时（宿主可能不调 callback）。
+  const listenHost = oauthListenHost();
+  // Every path but the OAuth callback (which its state guards) takes this
+  // key, which only the page magpie opens carries: a listener another
+  // machine or container can reach must not hand out authorize pages, take
+  // captcha receipts or abort the sign-in for whoever asks.
+  const pageKey = randomHex(16);
+  const keyed = `?k=${pageKey}`;
   let fixedPort = 0;
   const probe = http.createServer();
   for (const p of FIXED_PORTS) {
     const ok = await new Promise((resolve) => {
       probe.once("error", () => resolve(false));
-      probe.listen(p, "127.0.0.1", () => { probe.close(() => resolve(true)); });
+      probe.listen(p, listenHost, () => { probe.close(() => resolve(true)); });
     });
     if (ok) { fixedPort = p; break; }
   }
@@ -2715,6 +2732,10 @@ async function startLocalOAuth(vendor, openFn) {
       const o = req.headers.origin;
       return !o || /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(String(o));
     };
+    if (url.pathname !== `/auth/callback-${vendor}` && req.method !== "OPTIONS" && url.searchParams.get("k") !== pageKey) {
+      send(403, "text/plain", "forbidden: open the sign-in page magpie gives");
+      return;
+    }
     if (["/captcha", "/open-auth", "/abort"].includes(url.pathname) && !localOrigin(req)) {
       send(403, "application/json", JSON.stringify({ error: "forbidden origin" }));
       return;
@@ -2726,7 +2747,7 @@ async function startLocalOAuth(vendor, openFn) {
     }
 
     if (url.pathname === "/" || url.pathname === "/index.html") {
-      send(200, "text/html; charset=utf-8", guidePageHtml(vendor));
+      send(200, "text/html; charset=utf-8", guidePageHtml(vendor, pageKey));
       return;
     }
 
@@ -2825,7 +2846,7 @@ async function startLocalOAuth(vendor, openFn) {
 
   const serverReady = new Promise((resolve, reject) => {
     server.once("error", reject);
-    server.listen(fixedPort, "127.0.0.1", () => resolve(fixedPort));
+    server.listen(fixedPort, listenHost, () => resolve(fixedPort));
   });
 
   // Do not hand the host a page until the listener is ready. The host owns
@@ -2851,12 +2872,12 @@ async function startLocalOAuth(vendor, openFn) {
   sessionTimer.unref?.();
 
   return {
-    url: `http://127.0.0.1:${fixedPort}/`, // The host opens this only after listen succeeds.
-    instructions: `本地登录页已就绪（未自动打开时手动访问 http://127.0.0.1:${fixedPort}/ ）：请完成滑块验证并登录授权，完成后自动返回 magpie。`,
+    url: `http://127.0.0.1:${fixedPort}/${keyed}`, // The host opens this only after listen succeeds.
+    instructions: `本地登录页已就绪（未自动打开时手动访问 http://127.0.0.1:${fixedPort}/${keyed} ）：请完成滑块验证并登录授权，完成后自动返回 magpie。`,
     method: "auto",
     async callback() {
       const port = await serverReady;
-      const guide = `http://127.0.0.1:${port}/`;
+      const guide = `http://127.0.0.1:${port}/${keyed}`;
       const redirectUri = `http://localhost:${port}/auth/callback-${vendor}`;
       try {
         if (openFn) openFn(guide); // Optional test hook; production uses the host URL.
@@ -2889,7 +2910,9 @@ async function startLocalOAuth(vendor, openFn) {
 }
 
 /** 引导页：滑块（如启用）→ 继续授权 → 自动跳授权页。 */
-function guidePageHtml(vendor) {
+function guidePageHtml(vendor, pageKey = "") {
+  // the key the page's own requests carry (startLocalOAuth); hex, so safe here
+  const q = /^[0-9a-f]*$/.test(pageKey) && pageKey ? `?k=${pageKey}` : "";
   const vendorName = vendor === "zai" ? "z.ai" : "Google";
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
@@ -2936,7 +2959,7 @@ function msg(m,cls){const e=document.getElementById("msg");e.textContent=m;e.cla
 async function boot(){
   let cfg={enabled:false};
   try{
-    const r=await fetch("/captcha-config");cfg=await r.json();
+    const r=await fetch("/captcha-config${q}");cfg=await r.json();
   }catch(e){}
   if(cfg&&cfg.enabled){
     document.getElementById("stepCaptcha").textContent="请点击下方按钮完成安全验证";
@@ -2954,7 +2977,7 @@ async function boot(){
       SceneId:cfg.scene_id,mode:"popup",element:"#captchaEle",button:"#"+HIDDEN_TRIGGER_ID,
         captchaVerifyCallback:(params)=>{
           const receipt=typeof params==="string"?params:(params&&typeof params.captchaVerifyParam==="string"?params.captchaVerifyParam:JSON.stringify(params||{}));
-          fetch("/captcha",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({receipt})})
+          fetch("/captcha${q}",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({receipt})})
             .then(()=>{window.__acReceiptSent=true;}).catch(()=>{window.__acReceiptSent=true;});
           return {captchaResult:true};
         },
@@ -2991,7 +3014,7 @@ let leavingForAuthorization=false;
 document.getElementById("goBtn").addEventListener("click",async()=>{
   const btn=document.getElementById("goBtn");btn.disabled=true;btn.textContent="正在获取授权页…";
   try{
-    const r=await fetch("/open-auth",{method:"POST"});
+    const r=await fetch("/open-auth${q}",{method:"POST"});
     const j=await r.json();
     if(j.error){msg(j.error,"err");btn.disabled=false;btn.textContent="继续授权";return;}
     document.getElementById("steps").style.display="none";btn.style.display="none";
@@ -3001,7 +3024,7 @@ document.getElementById("goBtn").addEventListener("click",async()=>{
 });
 window.addEventListener("beforeunload",()=>{
   if(leavingForAuthorization)return;
-  try{navigator.sendBeacon("/abort",new Blob([JSON.stringify({reason:"页面关闭"})],{type:"application/json"}));}catch(_){}
+  try{navigator.sendBeacon("/abort${q}",new Blob([JSON.stringify({reason:"页面关闭"})],{type:"application/json"}));}catch(_){}
 });
 boot().catch((e)=>msg("初始化失败："+e.message,"err"));
 </script></body></html>`;
