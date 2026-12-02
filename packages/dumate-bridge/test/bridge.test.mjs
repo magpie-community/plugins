@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { DuMateBridgePlugin } from "../index.mjs";
 import { createChatFetch } from "../lib/bridge.mjs";
 import { cachedModelCatalog } from "../lib/catalog.mjs";
-import { DumateApi, modelCatalog } from "../lib/dumate.mjs";
+import { DEFAULT_CONTEXT, DumateApi, modelCatalog } from "../lib/dumate.mjs";
 
 const sampleKey = "test-key-for-mock-only";
 const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
@@ -83,6 +83,7 @@ test("Magpie hooks and account-scoped model list", async () => {
   const discovered = await modelCatalog(new DumateApi(sampleKey, mockDuMate().fetcher));
   assert.equal(discovered["qwen4-max"].name, "qwen4-max");
   assert.equal(discovered["claude-haiku-5-5"].name, "claude-haiku-5-5");
+  assert.equal(discovered["qwen4-max"].limit.context, DEFAULT_CONTEXT);
 });
 
 test("model catalog snapshot is account-scoped and contains only model IDs", async () => {
@@ -96,6 +97,7 @@ test("model catalog snapshot is account-scoped and contains only model IDs", asy
     const offline = async () => { throw new Error("offline"); };
     const saved = await cachedModelCatalog(new DumateApi(sampleKey, offline), { cacheDir });
     assert.equal(saved["claude-haiku-5-5"].name, "claude-haiku-5-5");
+    assert.equal(saved["claude-haiku-5-5"].limit.context, DEFAULT_CONTEXT);
     const unauthorized = async () => json({ message: "expired" }, 401);
     await assert.rejects(cachedModelCatalog(new DumateApi(sampleKey, unauthorized), { cacheDir }), /DuMate 401/);
     await assert.rejects(cachedModelCatalog(new DumateApi("other-key", offline), { cacheDir }), /offline/);

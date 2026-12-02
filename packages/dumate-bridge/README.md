@@ -30,7 +30,7 @@ magpie provider test dumate-bridge qwen4-max
 ## 当前限制
 
 - DuMate 的新会话 API 只能直接接收用户消息，不能直接写入过去的 assistant 消息。插件把之前的对话序列放入本轮系统上下文；跨轮对话能继续参考历史，但语义与原生消息历史不完全相同。函数工具调用和回填仍在同一个 DuMate Session 中完成。
-- DuMate 模型列表目前不提供每个模型的上下文与输出上限；插件向 Magpie 报告保守的 `32768/8192` 路由值，不代表实际模型上限。
+- DuMate 模型列表目前不提供每个模型的上下文与输出上限；插件向 Magpie 报告 `128000/8192` 的默认路由值，不代表实际模型上限。此前的 `32768` 会使携带较长系统提示词的 Agent 在请求发出前误报上下文溢出。知道某个模型的实际容量时，可用 `magpie model context dumate-bridge/模型ID 数字` 单独覆盖。
 - 自定义工具名最多 57 个字符，以便加上 DuMate 端使用的前缀。
 - 只支持 OpenAI Chat Completions 模型调用；Magpie 会把 Claude Code 等客户端的请求转为该格式后交给插件。插件本身不启动可供其他程序访问的 HTTP 服务。
 - DuMate 返回模型可用列表并不保证某次调用成功。模型服务错误会作为请求错误返回。

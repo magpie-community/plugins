@@ -2,6 +2,9 @@ import { createHash } from "node:crypto";
 
 export const BASE = "https://api.dumate.cn/api/dma/v1";
 export const validModelId = (id) => typeof id === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,159}$/.test(id);
+// /models currently omits context limits. Magpie needs a routing estimate to
+// avoid rejecting a prompt before the request reaches DuMate.
+export const DEFAULT_CONTEXT = 128000;
 const OFF = { type: "agent_toolset_20260401", default_config: { enabled: false } };
 const resources = new Map();
 
@@ -146,7 +149,7 @@ export function modelEntry(item) {
     name: item.id,
     tool_call: true,
     reasoning: false,
-    limit: { context: 32768, output: 8192 },
+    limit: { context: DEFAULT_CONTEXT, output: 8192 },
     modalities: { input: ["text"], output: ["text"] },
   };
 }
