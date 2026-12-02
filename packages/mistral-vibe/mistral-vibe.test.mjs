@@ -25,7 +25,7 @@ const { readUsage, budgetWindow } = await import("./usage.mjs")
 const { startSignIn, under } = await import("./signin.mjs")
 const { installVibeAcp, assetFor } = await import("./install.mjs")
 const { findVibeAcp, dataDir } = await import("./platform.mjs")
-const { toolsOf, freshPrompt, hashMessages } = await import("./anthropic.mjs")
+const { Writer, toolsOf, freshPrompt, hashMessages } = await import("./anthropic.mjs")
 
 const servers = []
 afterEach(() => plugin.closeBridge())
@@ -116,6 +116,37 @@ test("a request without streaming gets one JSON message", async () => {
   // thinking wasn't asked for, so none is given
   expect(msg.content.some((b) => b.type === "thinking")).toBe(false)
   expect(msg.usage.output_tokens).toBe(3)
+})
+
+test("a reply's cache counts reach the client, apart from the input", async () => {
+  // Mistral counts a cache hit inside its input; Anthropic reports it apart,
+  // so a client that adds them up bills the prompt once. The stub's CACHE
+  // says how much of that input was read from and written to the cache.
+  const res = await send({ model: "mistral-medium-3.5", system: SYSTEM, messages: [{ role: "user", content: "CACHE 1000 900 0" }] })
+  expect((await res.json()).usage).toEqual({ input_tokens: 100, output_tokens: 2, cache_read_input_tokens: 900, cache_creation_input_tokens: 0 })
+})
+
+// the conversion itself, with no vibe-acp behind it
+async function usageOf(usage, stream = false) {
+  const w = new Writer({ stream, model: "mistral-medium-3.5" })
+  w.end("end_turn", usage)
+  const res = await w.ready
+  return stream ? events(await res.text()).find((e) => e.type === "message_delta").usage : (await res.json()).usage
+}
+
+test("cache counts are taken out of the input, and never below zero", async () => {
+  // a read and a write, both counted in the input Mistral reports
+  expect(await usageOf({ input: 500, output: 2, cachedRead: 200, cachedWrite: 100 }))
+    .toEqual({ input_tokens: 200, output_tokens: 2, cache_read_input_tokens: 200, cache_creation_input_tokens: 100 })
+  // a reply that says nothing of its cache reports none, not a missing field
+  expect(await usageOf({ input: 10, output: 3 }))
+    .toEqual({ input_tokens: 10, output_tokens: 3, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 })
+  // a count the provider oversells can't take the input below zero
+  expect(await usageOf({ input: 100, output: 1, cachedRead: 90, cachedWrite: 90 }))
+    .toEqual({ input_tokens: 0, output_tokens: 1, cache_read_input_tokens: 90, cache_creation_input_tokens: 10 })
+  // the streamed message_delta carries the same counts
+  expect(await usageOf({ input: 1000, output: 4, cachedRead: 900 }, true))
+    .toEqual({ input_tokens: 100, output_tokens: 4, cache_read_input_tokens: 900, cache_creation_input_tokens: 0 })
 })
 
 test("the next message of a conversation is prompted alone, in the same session", async () => {

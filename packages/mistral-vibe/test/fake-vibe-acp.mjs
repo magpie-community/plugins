@@ -12,6 +12,9 @@
 //   ASKBASH               ask to run bash, and answer what was chosen
 //   LIMIT                 fail as an exhausted Vibe allowance
 //   SLOW                  wait for session/cancel
+//   CACHE <in> <read> <write>
+//                         answer "cached", reporting that much input,
+//                         of it read from and written to the prompt cache
 //
 // Each message in and out is appended to VIBE_BRIDGE_STUB_LOG as JSON.
 import fs from "node:fs"
@@ -102,6 +105,15 @@ async function prompt(id, p) {
     for (const w of words) update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: w } })
     update(p.sessionId, { sessionUpdate: "usage_update", used: 13, size: 262144, _meta: { promptTokens: 10, completionTokens: 3 } })
     return done()
+  }
+  const cache = /^CACHE (\d+) (\d+) (\d+)$/.exec(last)
+  if (cache) {
+    const [input, read, write] = cache.slice(1).map(Number)
+    update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "cached" } })
+    return send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: {
+      totalTokens: input + 2, inputTokens: input, outputTokens: 2,
+      cachedReadTokens: read, cachedWriteTokens: write,
+    } } })
   }
   if (last === "LIMIT") {
     return send({ jsonrpc: "2.0", id, error: { code: -31001, message: "You're out of Vibe allowance.", data: { reason: "usage_limit", resetAt: new Date(Date.now() + 3600_000).toISOString() } } })

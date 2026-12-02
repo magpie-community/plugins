@@ -264,7 +264,12 @@ class Turn {
     const u = result?.usage || {}
     this.#end()
     const reason = result?.stopReason === "max_tokens" ? "max_tokens" : result?.stopReason === "refusal" ? "refusal" : "end_turn"
-    this.emit("end", reason, { input: u.inputTokens ?? 0, output: u.outputTokens ?? 0 })
+    this.emit("end", reason, {
+      input: u.inputTokens ?? 0,
+      output: u.outputTokens ?? 0,
+      cachedRead: u.cachedReadTokens ?? 0,
+      cachedWrite: u.cachedWriteTokens ?? 0,
+    })
     this.conv.turnEnded(this, true)
   }
 
