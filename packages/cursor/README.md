@@ -395,9 +395,10 @@ come from the dashboard's usage events
 (`DashboardService/GetFilteredUsageEvents`, read page by page from the time
 magpie asks for): each event's id, time, model, tokens (input is the
 uncached part; cache reads and writes are apart) and cost in USD
-(`tokenUsage.totalCents`). On a team, other members' events are left out
-(`owningUser` against `GetMe`'s `userId`). So are the events of the
-conversations this plugin ran itself, which magpie counted already: their
+(`tokenUsage.totalCents`). Events are deduplicated by id across pages
+(keeping the larger token/cost snapshot). On a team, other members' events
+are left out (`owningUser` against `GetMe`'s `userId`). So are the events of
+the conversations this plugin ran itself, which magpie counted already: their
 ids are kept for 40 days in
 `$XDG_DATA_HOME/opencode-cursor-auth/conversations.json`
 (`~/.local/share/…` without it). When magpie asks with `own`
@@ -406,6 +407,16 @@ doesn't count them again, and tells its other computers signed in to the
 same account, through usage sync, that its gateway served them, so they
 don't count them as outside calls either. Cursor's events don't say which
 client made them, so the editor and `cursor-agent` are counted together.
+
+**Report external calls** under **Plugin options** (`"pluginOptions":
+{"cursor": {"report_calls": false}}` in magpie's `settings.json`) is on
+by default. Turn it off to opt out of importing external Cursor usage and
+its notional cost into magpie's Usage page (when asked with `own`, it
+still lists only this plugin's own conversations marked `own: true` so
+other synced computers don't count them as outside calls; without `own`,
+it skips calling Cursor). While the switch is off, magpie's reading
+still moves on, so turning it back on reports calls from then on, not
+the ones made while it was off.
 
 ### Included usage only (optional)
 

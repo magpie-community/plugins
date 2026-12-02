@@ -670,6 +670,16 @@ const CHECKPOINT_RESUME = "checkpoint_resume"
 // Cursor's real count, which comes later. Off, such a step says 0.
 const ESTIMATE_STEPS = "estimate_tool_steps"
 
+// REPORT_CALLS is a switch (magpie's plugin options, on by default) for
+// plugins#1835: on, auth.calls reads this account's calls made outside
+// magpie (Cursor's editor, cursor-agent) from GetFilteredUsageEvents for
+// magpie's Usage page. Off ("report_calls": false), outside calls are left
+// out: when asked without own, auth.calls returns [] without calling
+// Cursor; when asked with own, it still lists this plugin's own
+// conversations' events marked own so other synced computers don't count
+// them as outside calls.
+const REPORT_CALLS = "report_calls"
+
 // allowedTools is x-cursor-agent-allowed-tools: names of ToolCall's oneof
 // fields. Only the caller's tools (MCP), and Cursor's web search
 // (web_search_tool_call, 18) under the web-search test switch.
@@ -3006,23 +3016,26 @@ async function meOf(tok) {
 const CALLS_PAGE = 100
 const CALLS_PAGES = 50
 
+const tokensOfCall = (c) => c.in + c.out + c.cache_read + c.cache_write
+
 // callsOf are the account's own usage events from since on, as the
 // dashboard's Usage page lists them (GetFilteredUsageEvents), less the ones
 // of this plugin's own conversations: the calls the account made from
 // Cursor's editor, cursor-agent or anything else not through magpie. Each
 // has its event id (rid), time, model, tokens (in is the uncached rest, as
-// magpie counts it), its cost in USD and its conversation. A page Cursor
-// won't give fails the reading: magpie asks again from the same time.
+// magpie counts it), its cost in USD and its conversation. Events are
+// deduplicated by rid across pages (keeping the larger snapshot). A page
+// Cursor won't give fails the reading: magpie asks again from the same time.
 //
 // With own, the events of this plugin's own conversations are listed too,
 // marked own: magpie's gateway counted them here, and magpie tells its
 // other computers signed in to the account, whose plugins don't know these
 // conversations and list them as outside calls (plugins#1835).
-async function callsOf(tok, since, signal, own = false) {
+async function callsOf(tok, since, signal, own = false, { external = true } = {}) {
   await readMine()
   const me = await meOf(tok)
   const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0)
-  const out = []
+  const byRid = new Map()
   const end = Date.now()
   for (let page = 1; page <= CALLS_PAGES; page++) {
     const res = await fetch(API + "/aiserver.v1.DashboardService/GetFilteredUsageEvents", {
@@ -3046,10 +3059,10 @@ async function callsOf(tok, since, signal, own = false) {
       if (!t || !at || at < since) continue
       if (me && ev.owningUser != null && String(ev.owningUser) !== me) continue
       const ours = Boolean(ev.conversationId && mine.ids.has(ev.conversationId))
-      if (ours && !own) continue
+      if (ours ? !own : !external) continue
       const rid = String(ev.usageEventId ?? "") || `${ev.conversationId ?? ""}:${at}:${ev.model ?? ""}`
       const cents = t.totalCents ?? ev.chargedCents
-      out.push({
+      const entry = {
         rid,
         t: at,
         model: String(ev.model ?? ""),
@@ -3060,12 +3073,15 @@ async function callsOf(tok, since, signal, own = false) {
         ...(cents == null ? {} : { cost: num(cents) / 100 }),
         ...(ev.conversationId ? { session: String(ev.conversationId) } : {}),
         ...(ours ? { own: true } : {}),
-      })
+      }
+      const prev = byRid.get(rid)
+      if (!prev || tokensOfCall(entry) > tokensOfCall(prev) || (tokensOfCall(entry) === tokensOfCall(prev) && (entry.cost ?? 0) >= (prev.cost ?? 0)))
+        byRid.set(rid, entry)
     }
     const total = num(body?.totalUsageEventsCount)
     if (evs.length < CALLS_PAGE || (total && page * CALLS_PAGE >= total)) break
   }
-  return out.sort((a, b) => a.t - b.t)
+  return [...byRid.values()].sort((a, b) => a.t - b.t)
 }
 
 // runNative opens a session-owned Run. Its background decoder survives the end
@@ -4029,6 +4045,15 @@ export async function CursorAuthPlugin(input) {
       return false
     }
   }
+  // reportCalls is the user's REPORT_CALLS as magpie has it now, read at
+  // each calls reading so a change needs no restart; true outside magpie
+  const reportCalls = () => {
+    try {
+      return input?.magpie?.option?.(ID, REPORT_CALLS) !== false
+    } catch {
+      return true
+    }
+  }
   // the folder a failed Run's trace goes to, read at each Run's start;
   // "" with Wire trace off, and outside magpie, which has no such option
   // (OpenCode's directory is the project's, never written to)
@@ -4131,6 +4156,13 @@ export async function CursorAuthPlugin(input) {
           description:
             "A tool step Cursor hasn't counted yet reports an estimate of its prompt instead of 0, so a client that compacts by prompt size (OpenCode) sees how full the context is. The estimate is scaled by how Cursor counted the conversation's last counted step, or after a compaction the session's or the model's. magpie still records only Cursor's own counts. Needs magpie v0.1.5137 or later.",
         },
+        {
+          key: REPORT_CALLS,
+          label: "Report external calls",
+          description:
+            "Reads this Cursor account's calls made outside magpie (Cursor editor, cursor-agent) into magpie's Usage page. Turn off to opt out of external Cursor usage and its notional cost. Magpie's reading still moves on while off, so turning it back on reports calls from then on, not earlier ones.",
+          default: true,
+        },
       ],
       // magpie's: how much of the plan's included usage is gone (the plan
       // is the one the sign-in read). The built-in's read, clean or not,
@@ -4156,11 +4188,16 @@ export async function CursorAuthPlugin(input) {
       },
       // magpie's: the account's calls from since (ms) on that didn't go
       // through magpie, for its Usage page (callsOf), and with own those
-      // that did, marked own. A failure is thrown: magpie reads them again
-      // from the same time.
+      // that did, marked own. With report_calls off, outside calls are
+      // left out: without own it asks nothing; with own it still lists
+      // this plugin's own conversations marked own. A failure is thrown:
+      // magpie reads them again from the same time.
       async calls(getAuth, provider, { since = Date.now() - 30 * 86_400_000, own = false, signal } = {}) {
+        const external = reportCalls()
+        const wantOwn = own === true
+        if (!external && !wantOwn) return { calls: [] }
         const tok = await tokenOf(await getAuth())
-        return { calls: await callsOf(tok, Math.max(0, Number(since) || 0), signal, own === true) }
+        return { calls: await callsOf(tok, Math.max(0, Number(since) || 0), signal, wantOwn, { external }) }
       },
     },
     // the session the request is part of, for the conversation_id
