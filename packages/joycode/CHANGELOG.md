@@ -1,5 +1,10 @@
 # 更新记录
 
+## 0.2.10
+
+- 所有网关请求补上 IDE 身份头 `X-JoyCode-Caller: IDE` 与 `X-JoyCode-IDE-Version: 0.7.0`（`buildGatewayHeaders` 一处，覆盖 `joycode_userInfo`、模型目录与三种协议）。缺这两个头时，已开通模型权限的账号也会被 `AI_GRAY_ACCESS_DENIED` 拒绝。
+- 2026-12-02 实测：同一账号、同一 `DeepSeek-V4.1-Flash-1017-agent` 请求，不带这两个头返回 `AI_GRAY_ACCESS_DENIED`，带上后正常完成（约 1 秒）；三个已登录账号均通过，经 magpie 端到端 1.17 秒返回。`JoyAI-Code-1.6` 等模型的既有行为不变。
+
 ## 0.2.8
 
 - 从 JoyCode 账号目录同步每个模型的推理档位。支持思考开关的 Chat 模型使用「关闭」档关闭思考，选择模型支持的强度时开启思考。
