@@ -3,7 +3,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import vm from "node:vm"
-import { App, Page, copies, portIn } from "./cdp.mjs"
+import { App, Page, copies, portIn, bundleOf } from "./cdp.mjs"
 import { Doubao, NEW_TASK, CLOUD, MENU, LIST, SEND, READ, STOP, ACTS, local, STATE, MODELS, EFFORT, spentNotice, maySpend, backAt, idFor, tableFrom, listOf, lookup, effortFor, rateIn, APPS, binary, choose, dataDir, installedAt, hintsWin, hintsMac, owns, isChat, usageOf, QUOTA, quotaOf, OWN_QUERY, rateOf, LANDING, CHECKIN, REPORT, DETAIL, CHECKIN_GROUP, signinOf, checkinOf, drawPrompt, ratioOf, IMAGES_MAX } from "./doubao.mjs"
 import { Streamer, sse, completion } from "./openai.mjs"
 import { flatten, parse, heldFrom } from "./prompt.mjs"
@@ -564,8 +564,80 @@ test("App reuses its own running app and never drives a port someone else took",
   }
 })
 
-test("App says at once that a copy the user opened keeps it from starting", async () => {
+test("bundleOf gives the innermost .app a binary lives in", () => {
+  expect(bundleOf("/Applications/Doubao.app/Contents/Helpers/Doubao Browser.app/Contents/MacOS/Doubao Browser"))
+    .toBe("/Applications/Doubao.app/Contents/Helpers/Doubao Browser.app")
+  expect(bundleOf("/usr/local/bin/tool")).toBe("")
+})
+
+// Started directly, a macOS app is attributed to the process that started
+// it (magpie) in TCC, so the app sees its 辅助功能 grant as missing. It is
+// started through LaunchServices instead, which makes it its own subject.
+test("App starts a macOS bundle through LaunchServices, with the profile and port as its arguments", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
+  try {
+    const bin = path.join(dir, "Doubao.app", "Contents", "MacOS", "Doubao")
+    fs.mkdirSync(path.dirname(bin), { recursive: true })
+    fs.writeFileSync(bin, "")
+    const spawned = []
+    const app = new App({
+      binary: bin,
+      dataDir: dir,
+      owns,
+      platform: "darwin",
+      others: () => [],
+      spawn: (...a) => { spawned.push(a); return { unref() {} } },
+      fetchImpl: async () => Response.json([{ type: "page", url: "doubao://doubao-chat/chat" }]),
+    })
+    const port = await app.start({ timeout: 2000 })
+    expect(spawned[0][0]).toBe("/usr/bin/open")
+    expect(spawned[0][1]).toEqual([
+      "-n", "-a", path.join(dir, "Doubao.app"),
+      "--args", `--remote-debugging-port=${port}`, `--user-data-dir=${path.join(dir, "profile")}`,
+    ])
+    expect(fs.readFileSync(path.join(dir, "port"), "utf8")).toBe(String(port))
+    expect(fs.readFileSync(path.join(dir, "launched"), "utf8")).toBe(`open ${port}`)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// A copy started by an older version, or by another program, is attributed
+// to that program in TCC: its 辅助功能 stays off, so it is never reused.
+test("App refuses a macOS copy it did not start through LaunchServices", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
+  try {
+    const bin = path.join(dir, "Doubao.app", "Contents", "MacOS", "Doubao")
+    fs.mkdirSync(path.dirname(bin), { recursive: true })
+    fs.writeFileSync(bin, "")
+    fs.writeFileSync(path.join(dir, "port"), "4567")
+    const spawned = []
+    const mk = (launched) => {
+      if (launched == null) fs.rmSync(path.join(dir, "launched"), { force: true })
+      else fs.writeFileSync(path.join(dir, "launched"), launched)
+      return new App({
+        binary: bin, dataDir: dir, owns, platform: "darwin", others: () => [],
+        spawn: (...a) => { spawned.push(a); return { unref() {} } },
+        fetchImpl: async () => Response.json([{ type: "page", url: "doubao://doubao-chat/chat" }]),
+      })
+    }
+    // the marker names another port: the copy answering now is another one
+    await expect(mk("open 9999").start({ timeout: 2000 })).rejects.toMatchObject({ code: "app_stale" })
+    // a marker from before ports were kept says nothing about this copy
+    await expect(mk("open").start({ timeout: 2000 })).rejects.toMatchObject({ code: "app_stale" })
+    await expect(mk("spawn 4567").start({ timeout: 2000 })).rejects.toMatchObject({ code: "app_stale" })
+    // no marker at all: not this version's copy
+    await expect(mk(null).start({ timeout: 2000 })).rejects.toMatchObject({ code: "app_stale" })
+    expect(spawned.length).toBe(0)
+    // the marker naming this copy's port: ours, reused
+    expect(await mk("open 4567").start({ timeout: 2000 })).toBe(4567)
+    expect(spawned.length).toBe(0)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("App says at once that a copy the user opened keeps it from starting", async () => {  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
   try {
     const bin = path.join(dir, "app")
     fs.writeFileSync(bin, "")

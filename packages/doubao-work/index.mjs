@@ -14,6 +14,11 @@ const BASE = "https://doubao-work.invalid/v1"
 
 const BUSY = (name) => `${name}正在运行。${name}同时只能开一个，插件要用自己的${name}窗口：请先退出${name}（⌘Q）再试。`
 
+// STALE is a window this version did not start: macOS attributes its TCC
+// checks (辅助功能, so 划词) to whatever started it, which is not the app,
+// so reusing it would leave 划词 broken.
+const STALE = (name) => `${name}现在开着的窗口不是本版本启动的：macOS 把它的辅助功能判给启动它的那个程序，划词因此用不了。请退出${name}（⌘Q）再试。`
+
 const json = (status, message, type) =>
   new Response(JSON.stringify({ error: { message, type } }), { status, headers: { "Content-Type": "application/json" } })
 
@@ -86,7 +91,7 @@ export function createPlugin({ doubao = new Doubao(), newId, pick = choose } = {
     if (e?.name === "AbortError" || e?.name === "TimeoutError") throw e
     if (e?.code === "doubao_quota") return spent(e)
     const status = String(e?.code ?? "").startsWith("app_") ? 503 : e?.status ?? 502
-    return json(status, e?.code === "app_busy" ? BUSY(pick().app.name) : String(e?.message ?? e), e?.code ?? "doubao_error")
+    return json(status, e?.code === "app_busy" ? BUSY(pick().app.name) : e?.code === "app_stale" ? STALE(pick().app.name) : String(e?.message ?? e), e?.code ?? "doubao_error")
   }
   return {
     config: async (cfg) => {
