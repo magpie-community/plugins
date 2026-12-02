@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/opencode-dumate-auth",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "DuMate Agent API provider plugin for Magpie",
   "repository": { "type": "git", "url": "https://github.com/magpie-community/plugins.git", "directory": "packages/dumate-bridge" },
   "homepage": "https://github.com/magpie-community/plugins/tree/main/packages/dumate-bridge#readme",

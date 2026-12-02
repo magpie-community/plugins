@@ -22,6 +22,7 @@ magpie provider test dumate-bridge qwen4-max
 
 - 普通和流式文本回复。
 - Magpie 函数工具调用及工具结果回传。
+- 自动避开 DuMate 的保留工具名（例如 `bash`），返回客户端时恢复原名。
 - DuMate 模型列表自动发现。
 - 内联 Base64 PNG、JPEG、GIF、WebP 图片输入；暂不支持远程图片 URL。
 - 请求取消时中断并清理会话。
@@ -30,6 +31,7 @@ magpie provider test dumate-bridge qwen4-max
 
 - DuMate 的新会话 API 只能直接接收用户消息，不能直接写入过去的 assistant 消息。插件把之前的对话序列放入本轮系统上下文；跨轮对话能继续参考历史，但语义与原生消息历史不完全相同。函数工具调用和回填仍在同一个 DuMate Session 中完成。
 - DuMate 模型列表目前不提供每个模型的上下文与输出上限；插件向 Magpie 报告保守的 `32768/8192` 路由值，不代表实际模型上限。
+- 自定义工具名最多 57 个字符，以便加上 DuMate 端使用的前缀。
 - 只支持 OpenAI Chat Completions 模型调用；Magpie 会把 Claude Code 等客户端的请求转为该格式后交给插件。插件本身不启动可供其他程序访问的 HTTP 服务。
 - DuMate 返回模型可用列表并不保证某次调用成功。模型服务错误会作为请求错误返回。
 

@@ -3,6 +3,7 @@ import { BASE, BridgeError, DumateApi } from "./dumate.mjs";
 
 const jsonHeaders = { "content-type": "application/json; charset=utf-8" };
 const imageData = /^data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/=]+)$/;
+const customToolPrefix = "magpie_";
 
 function failure(error) {
   const status = error instanceof BridgeError ? error.status : 502;
@@ -66,13 +67,13 @@ function customTools(inputTools, choice) {
   let tools = inputTools.map((tool) => {
     if (tool.type !== "function" || !tool.function?.name) throw new BridgeError("Only function tools are supported", 400);
     const fn = tool.function;
-    if (fn.name.length > 64) throw new BridgeError(`Tool name is too long: ${fn.name}`, 400);
+    if (fn.name.length > 64 - customToolPrefix.length) throw new BridgeError(`Tool name is too long for DuMate: ${fn.name}`, 400);
     const schema = fn.parameters ?? { type: "object", properties: {} };
     if (schema.type !== "object") throw new BridgeError(`Tool ${fn.name} requires an object parameter schema`, 400);
-    return { type: "custom", name: fn.name, description: fn.description || fn.name, input_schema: schema };
+    return { type: "custom", name: `${customToolPrefix}${fn.name}`, description: fn.description || fn.name, input_schema: schema };
   });
   if (typeof choice === "object" && choice.function?.name) {
-    tools = tools.filter((tool) => tool.name === choice.function.name);
+    tools = tools.filter((tool) => tool.name === `${customToolPrefix}${choice.function.name}`);
     if (!tools.length) throw new BridgeError("Requested tool is not in the tool list", 400);
   }
   return tools;
@@ -187,7 +188,7 @@ async function* exchange(streamBody, session, key) {
         call: {
           id: makeCallId(key, session, event.id),
           type: "function",
-          function: { name: event.name, arguments: JSON.stringify(event.input ?? {}) },
+          function: { name: event.name.startsWith(customToolPrefix) ? event.name.slice(customToolPrefix.length) : event.name, arguments: JSON.stringify(event.input ?? {}) },
         },
       };
     }

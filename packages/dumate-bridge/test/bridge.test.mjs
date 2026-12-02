@@ -8,7 +8,7 @@ const sampleKey = "test-key-for-mock-only";
 const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
 const event = (value) => `event: ${value.type}\ndata: ${JSON.stringify(value)}\n\n`;
 
-function mockDuMate({ tool = false } = {}) {
+function mockDuMate({ tool = false, toolName = "magpie_get_weather" } = {}) {
   const calls = [];
   const sessions = [];
   let controller;
@@ -36,7 +36,7 @@ function mockDuMate({ tool = false } = {}) {
       if (body.events[0].type === "user.message" && tool) {
         emit(
           { type: "session.status_running" },
-          { type: "agent.custom_tool_use", id: "sevt_mocktool", name: "get_weather", input: { city: "Wenzhou" } },
+          { type: "agent.custom_tool_use", id: "sevt_mocktool", name: toolName, input: { city: "Wenzhou" } },
           { type: "session.status_idle", stop_reason: { type: "requires_action" } },
         );
       } else {
@@ -113,6 +113,7 @@ test("custom tool result resumes the same session", async () => {
   assert.equal(firstBody.choices[0].finish_reason, "tool_calls");
   assert.equal(call.function.name, "get_weather");
   assert.equal(mock.sessions[0].agent.tools[1].type, "custom");
+  assert.equal(mock.sessions[0].agent.tools[1].name, "magpie_get_weather");
   const second = await fetchBridge(...request({
     model: "qwen4-max",
     messages: [
@@ -125,6 +126,25 @@ test("custom tool result resumes the same session", async () => {
   assert.equal(mock.sessions.length, 1);
   const resultEvent = mock.calls.find((item) => item.body?.events?.[0]?.type === "user.custom_tool_result");
   assert.equal(resultEvent.body.events[0].custom_tool_use_id, "sevt_mocktool");
+});
+
+test("reserved tool names round-trip through streaming calls", async () => {
+  const mock = mockDuMate({ tool: true, toolName: "magpie_bash" });
+  const fetchBridge = createChatFetch({ getKey: async () => sampleKey, fetcher: mock.fetcher });
+  const response = await fetchBridge(...request({
+    model: "qwen4-max",
+    stream: true,
+    messages: [{ role: "user", content: "run a command" }],
+    tools: [
+      { type: "function", function: { name: "read", parameters: { type: "object", properties: {} } } },
+      { type: "function", function: { name: "bash", parameters: { type: "object", properties: {} } } },
+    ],
+    tool_choice: { type: "function", function: { name: "bash" } },
+  }));
+  assert.equal(response.status, 200);
+  assert.equal(mock.sessions[0].agent.tools.length, 2);
+  assert.equal(mock.sessions[0].agent.tools[1].name, "magpie_bash");
+  assert.match(await response.text(), /"name":"bash"/);
 });
 
 test("bad tool IDs and remote image URLs fail before contacting DuMate", async () => {
