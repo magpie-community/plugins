@@ -298,7 +298,7 @@ function createPlugin({ fetchImpl = globalThis.fetch } = {}) {
 
     auth: {
       provider: ID,
-      methods: [{ type: "api", label: "ElevenLabs API key (elevenlabs.io → Profile → API keys)", placeholder: "sk_…" }],
+      methods: [{ type: "api", label: "ElevenLabs API key (elevenlabs.io → Settings → API keys)", placeholder: "sk_…" }],
       async loader(getAuth) {
         const a = await getAuth()
         if (a?.type !== "api" || !a.key) return {}

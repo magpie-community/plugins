@@ -20,7 +20,7 @@ magpie plugin add @magpie-community/opencode-elevenlabs-auth
 magpie plugin login elevenlabs
 ```
 
-Paste a key from [elevenlabs.io → Profile → API keys](https://elevenlabs.io/app/settings/api-keys).
+Paste a key from [elevenlabs.io → Settings → API keys](https://elevenlabs.io/app/settings/api-keys).
 The key is kept by magpie's plugin host where every sign-in is kept
 (`plugin-auth.json`), sent only to `api.elevenlabs.io` as `xi-api-key`.
 
