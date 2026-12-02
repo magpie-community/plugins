@@ -73,6 +73,16 @@ and the refusal reaches the agent as Command Code said it: on the Provider
 API a 422 with code `cmd_zdr_no_providers`, on Go a 400 whose type is
 `cmd_zdr_no_providers`. Turn the switch off, or pick another model.
 
+## Web search
+
+Command Code's Provider API runs a client's web search tool for 12 of its
+models: Claude Sonnet 5.5 and Claude Haiku 5.5 on Messages, and GPT-6
+Luna, GPT-5.6 Sol, GPT-5.6 Luna, Grok 4.5, 4.6 and 4.7 and the four Muse
+Spark models on Responses. The list marks them `searchTool`, so magpie
+sends them the search as the client sent it; every other model, a Go
+account's and every model under Zero Data Retention (which refuses the
+tool) is searched for by magpie.
+
 ## Models
 
 The `config` hook declares the default list:

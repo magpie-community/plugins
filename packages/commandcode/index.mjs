@@ -55,6 +55,30 @@ const CHAT = "@ai-sdk/openai-compatible"
 const MESSAGES = "@ai-sdk/anthropic"
 const RESPONSES = "@ai-sdk/openai" // the Responses API, which magpie speaks to it on
 
+// SEARCH_TOOL are the models the Provider API runs a client's web search
+// tool for, by the path of the API they run it on: Command Code passes the
+// tool on to the model's vendor, and 12 of its 87 models searched in
+// M3chD09's run of every model (yetone/magpie#1590), its Claude models on
+// /messages alone and the rest on /responses alone; the others take the
+// tool and don't search, or have it stripped. magpie sends a search to a
+// model marked searchTool as the client sent it, on that API, and runs its
+// own search for every other model (plugins#1836).
+const SEARCH_TOOL = {
+  "claude-sonnet-5-5": "/messages",
+  "claude-haiku-5-5": "/messages",
+  "gpt-6-luna": "/responses",
+  "gpt-5.6-sol": "/responses",
+  "gpt-5.6-luna": "/responses",
+  "meta/muse-spark-1.2": "/responses",
+  "meta/muse-spark-1.2-contributor": "/responses",
+  "meta/muse-spark-1.3": "/responses",
+  "meta/muse-spark-1.3-contributor": "/responses",
+  "xai/grok-4.5": "/responses",
+  "xai/grok-4.6": "/responses",
+  "xai/grok-4.7": "/responses",
+}
+const NPM_OF = { "/chat/completions": CHAT, "/responses": RESPONSES, "/messages": MESSAGES }
+
 // ---- models -------------------------------------------------------------------
 
 // THINK_OFF are the models the Provider API turns thinking off for at
@@ -315,6 +339,11 @@ function runtimeModel(m) {
     ...(FREE.has(m.id) ? { free: true } : {}),
     // magpie's plugin host reads it: a decision model, asked at /systemone
     ...(m.decides ? { decides: true } : {}),
+    // magpie's plugin host reads them: the other APIs the model is served
+    // on, and that its upstream runs a client's web search tool on its
+    // Messages or Responses API (SEARCH_TOOL)
+    ...(m.also?.length ? { also: m.also } : {}),
+    ...(m.searchTool ? { searchTool: true } : {}),
   }
 }
 
@@ -334,8 +363,13 @@ function withJev(out) {
 // and magpie gives every other model its maker's. The list says nothing
 // of pictures: a model takes them as the default list or the CLI's table (GO_MODELS)
 // says, and every Claude model does; of any other nothing is said, and
-// magpie answers from models.dev.
-async function liveModels(key) {
+// magpie answers from models.dev. A model of SEARCH_TOOL served on the API
+// it searches on is marked searchTool, with that API as also when it isn't
+// its first; under Zero Data Retention none is, as Command Code refuses
+// every built-in tool then (cmd_zdr_unsupported_tool) and magpie's own
+// search stands in (zdr, read at each listing: magpie lists again when
+// the switch changes).
+async function liveModels(key, zdr = false) {
   const res = await fetch(BASE + "/models", { headers: { Authorization: `Bearer ${key}`, "x-api-key": key } })
   if (!res.ok) throw new Error(`models: ${res.status}`)
   const body = await res.json()
@@ -353,6 +387,8 @@ async function liveModels(key) {
     // completions, Responses, Messages), as the built-in picks it
     if (eps.length) npm = eps.includes("/chat/completions") ? CHAT : eps.includes("/responses") ? RESPONSES : eps.includes("/messages") ? MESSAGES : CHAT
     const ctx = Number(m.context_length)
+    const on = SEARCH_TOOL[m.id]
+    const searches = !zdr && !!on && (eps.length ? eps.includes(on) : NPM_OF[on] === npm)
     out.push({
       id: m.id,
       name: m.name && m.name !== m.id ? m.name : m.display_name || k?.name || m.id,
@@ -360,6 +396,7 @@ async function liveModels(key) {
       images,
       npm,
       ...(THINK_OFF.has(m.id) ? { efforts: OFF_EFFORTS } : {}),
+      ...(searches ? { searchTool: true, ...(NPM_OF[on] !== npm ? { also: [NPM_OF[on]] } : {}) } : {}),
     })
   }
   if (!out.length) throw new Error("models: an empty list")
@@ -1728,7 +1765,7 @@ export async function CommandCodePlugin({ client, magpie } = {}) {
           return withJev(out)
         }
         try {
-          const out = Object.fromEntries((await liveModels(key)).filter((m) => keep(m.id)).map((m) => [m.id, runtimeModel(m)]))
+          const out = Object.fromEntries((await liveModels(key, zdrOn(magpie))).filter((m) => keep(m.id)).map((m) => [m.id, runtimeModel(m)]))
           if (Object.keys(out).length) return withJev(out)
         } catch {}
         // the default list stands in, less what the plan refuses
