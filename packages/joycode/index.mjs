@@ -139,12 +139,20 @@ function buildGatewayUrl(functionId) {
   return u.toString()
 }
 
+// The gateway's grey-release gate checks the caller identity the IDE sends:
+// without these two headers, an entitled account is still answered
+// AI_GRAY_ACCESS_DENIED (verified 2026-12-02). The version is the IDE
+// extension's, not the desktop app's; override it when JoyCode moves on.
+const IDE_VERSION = process.env.JOYCODE_IDE_VERSION || '0.7.0'
+const IDE_HEADERS = { 'X-JoyCode-Caller': 'IDE', 'X-JoyCode-IDE-Version': IDE_VERSION }
+
 /** Credential headers the gateway expects (ptKey is the account auth). */
 function buildGatewayHeaders(ptKey, tenant, loginType = LOGIN_TYPE) {
   return {
     ptkey: ptKey,
     logintype: loginType,
     ...(tenant ? { tenant: encodeURIComponent(tenant) } : {}),
+    ...IDE_HEADERS,
   }
 }
 
