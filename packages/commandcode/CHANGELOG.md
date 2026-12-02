@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.29
+
+- Claude Code's billing line (`x-anthropic-billing-header: …; cch=…;`)
+  no longer reaches Command Code (#1782). It opens the system prompt and
+  its `cch` changes every turn, so Command Code's prefix cache missed on
+  every Claude Code turn. It is left out on Messages, Responses, chat
+  completions and Go's `/alpha/generate`; text after it and the cache
+  marks stay.
+
 ## 0.1.28
 
 - Command Code's own web search is a web search API in magpie (#1836,

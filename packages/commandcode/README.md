@@ -46,6 +46,14 @@ on the request's answer). A clean usage read takes the mark off.
     streamed and had already said something. Then it ends cut short, with
     a note saying so, and `[DONE]` (#91).
 
+Claude Code's billing line (`x-anthropic-billing-header: …`), which opens
+its system prompt and whose `cch` and turn fields change every turn, is
+left out of every request, on each API (#1782). Command Code caches the
+prompt by its prefix, and with that line at the head every turn missed it
+(magpie #1600 measured `cache_read` 4096 with the same `cch` and 0 with
+only `cch` changed). The CLI sends no such line. Text after it, and the
+cache marks, stay.
+
 The plan is read from `/alpha/billing/subscriptions`. It is cached for 10
 minutes; after a failed read, the plugin tries again after 1 minute.
 When the plan isn't known yet and the Provider API refuses the key with

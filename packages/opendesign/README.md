@@ -192,6 +192,17 @@ of them is signed as that API takes the key — `x-api-key` on `/messages`,
 the model is declared on, so a model set to another API in magpie's model
 editor works there too.
 
+## Claude Code's billing line
+
+Claude Code opens its system prompt with a billing line
+(`x-anthropic-billing-header: …`) whose `cch` and turn fields change every
+turn, and magpie hands it on to a Claude model (`claude-haiku-5.5`). The
+plugin's `fetch` leaves it out of every model request, on each of the three
+APIs (#1782): at the head of the instructions it made every turn's request
+differ from its first characters on, so a prefix cache could not match. Open
+Design's own clients send no such line. Text after it, and the cache marks,
+stay; a request without it goes byte for byte.
+
 ## Thinking blocks on Anthropic's messages
 
 `amr-link` streams a thinking turn on `/v1/messages` as a

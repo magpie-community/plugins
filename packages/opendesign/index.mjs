@@ -64,6 +64,95 @@ const alsoOf = (id) => Object.values(WIRE).filter((w) => w !== wireOf(id))
 // /messages went with a Bearer and glm-5.3-flash asked on /chat/completions
 // with an x-api-key. signFor reads the API off the request's path.
 const MESSAGES = /\/messages(\/count_tokens)?\/?$/
+// BILLING_LINE is Claude Code's billing line, which opens its system prompt
+// (a block of its own, or the head of one): "x-anthropic-billing-header:
+// cc_version=…; cc_entrypoint=…; cch=…;", and with a first-party base URL
+// also cc_prompt_id, cc_prompt_index and cc_turn_index. It is for Anthropic,
+// and cch and the turn's fields change every turn (#1782, as kiro's #1774).
+const BILLING_LINE = /^x-anthropic-billing-header:[^\n]*(?:\n|$)/
+const BILLING_MARK = "x-anthropic-billing-header:"
+// MODEL_API are the paths a model is asked at, on any of the three APIs
+const MODEL_API = /\/(messages(\/count_tokens)?|responses|chat\/completions)\/?$/
+
+// bareContent is a message's content (a string or a list of parts) without
+// the billing line at its head: a part that was only the line goes, and one
+// with text after it keeps that text and its other fields, its cache mark
+// among them. It is the same value when there was no line.
+function bareContent(c) {
+  if (typeof c === "string") return c.replace(BILLING_LINE, "")
+  if (!Array.isArray(c)) return c
+  let changed = false
+  const out = c.flatMap((p) => {
+    if (typeof p?.text !== "string" || !BILLING_LINE.test(p.text)) return [p]
+    changed = true
+    const rest = p.text.replace(BILLING_LINE, "")
+    return rest ? [{ ...p, text: rest }] : []
+  })
+  return changed ? out : c
+}
+const isEmpty = (c) => c === "" || (Array.isArray(c) && !c.length)
+
+// withoutBillingLine is a request body without Claude Code's billing line at
+// the head of its instructions, on each API a model is asked on: Anthropic's
+// messages (system), Responses (instructions, and input's system and
+// developer messages) and chat completions (messages' system and developer
+// messages). The upstream reads the instructions first, so with the line
+// there every turn's request differed from its first characters on and the
+// upstream's prefix cache missed on every call. The product's own clients
+// send nothing like it. A mention of it anywhere but the head of a block is
+// the caller's text and stays. The body is the same object when it had no
+// such line.
+function withoutBillingLine(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return body
+  let out = body
+  const put = (k, v) => {
+    if (v === body[k]) return
+    if (out === body) out = { ...body }
+    if (isEmpty(v)) delete out[k]
+    else out[k] = v
+  }
+  if (body.system !== undefined) put("system", bareContent(body.system))
+  if (typeof body.instructions === "string") put("instructions", bareContent(body.instructions))
+  for (const k of ["messages", "input"]) {
+    if (!Array.isArray(body[k])) continue
+    let changed = false
+    const list = body[k].flatMap((m) => {
+      if (m?.role !== "system" && m?.role !== "developer") return [m]
+      const c = bareContent(m.content)
+      if (c === m.content) return [m]
+      changed = true
+      return isEmpty(c) ? [] : [{ ...m, content: c }]
+    })
+    if (!changed) continue
+    if (out === body) out = { ...body }
+    out[k] = list
+  }
+  return out
+}
+
+// billingLineGone is the body of a request to a model without Claude Code's
+// billing line (withoutBillingLine), or undefined when it goes as it came:
+// not a model's API, not JSON, or no such line in it.
+async function billingLineGone(input, init = {}) {
+  const req = input instanceof Request ? input : null
+  let path = ""
+  try {
+    path = new URL(req ? req.url : String(input)).pathname
+  } catch {}
+  if (!MODEL_API.test(path)) return undefined
+  let text = init.body ?? (req && req.method !== "GET" && req.method !== "HEAD" ? await req.clone().text() : undefined)
+  if (text instanceof ArrayBuffer || ArrayBuffer.isView(text)) text = new TextDecoder().decode(text)
+  if (typeof text !== "string" || !text.includes(BILLING_MARK)) return undefined
+  let body
+  try {
+    body = JSON.parse(text)
+  } catch {
+    return undefined
+  }
+  const bare = withoutBillingLine(body)
+  return bare === body ? undefined : JSON.stringify(bare)
+}
+
 const signFor = (key) => async (input, init = {}) => {
   const req = input instanceof Request ? input : null
   const url = req ? req.url : String(input)
@@ -93,9 +182,14 @@ const signFor = (key) => async (input, init = {}) => {
     h.delete("x-api-key")
     h.set("authorization", `Bearer ${key}`)
   }
+  // a model's request without Claude Code's billing line (billingLineGone)
+  const body = await billingLineGone(input, init)
+  if (body !== undefined) h.delete("content-length")
   // the global fetch as it is when the request is sent: the host's own,
   // with its proxy and redirect rules, never one captured at load
-  const res = await globalThis.fetch(input, { ...init, headers: h })
+  const res = await (body === undefined
+    ? globalThis.fetch(input, { ...init, headers: h })
+    : globalThis.fetch(url, { ...init, method: init.method ?? req?.method ?? "POST", signal: init.signal ?? req?.signal, headers: h, body }))
   if (!MESSAGES.test(path) || !res.ok || !res.body) return res
   if (!(res.headers.get("content-type") ?? "").includes("text/event-stream")) return res
   const out = new Headers(res.headers)
