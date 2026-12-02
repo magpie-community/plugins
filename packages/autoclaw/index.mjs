@@ -750,12 +750,22 @@ async function signInHolds(accessToken, hosts) {
   return refused === uniqueHosts.length ? false : null;
 }
 
+// The 413 names the refused request's size and not the largest one
+// answered. magpie reads the smallest size a 413 names below the request
+// as the provider's cap (internal/gateway/body_cap.go statedCap), keeps
+// it while it runs and leaves out the oldest images of every later
+// request over it. The largest answered is only what this process has
+// seen, a 2 KB title request when nothing larger came first, and AutoClaw
+// states no cap (#1867: "over the 1.0 MB it takes in one request" while
+// the same account took a 6 MB body). With no cap named, magpie takes
+// three quarters of the refused request, its rule for a refusal that
+// names none.
 /** sizeRefusal is a 401/403 for a body larger than any answered, its sign-in holding, as a 413; or null. */
 async function sizeRefusal(providerId, bytes, status, accessToken, hosts) {
   const most = largestServed.get(providerId) ?? 0;
   if (!(most > 0) || bytes <= most) return null;
   if ((await signInHolds(accessToken, hosts)) !== true) return null;
-  const message = `AutoClaw: the gateway answered a ${bytes}-byte request ${status}, but the sign-in holds; the largest request it has answered is ${most} bytes. The request is too large for AutoClaw, not signed out.`;
+  const message = `AutoClaw: the gateway answered a ${bytes}-byte request ${status}, but the sign-in holds, and the request is larger than any it has answered since magpie started. The request is too large for AutoClaw, not signed out.`;
   return new Response(JSON.stringify({ error: { message, type: "request_too_large", code: null } }), {
     status: 413,
     headers: { "Content-Type": "application/json", "X-Magpie-Sign-In": "kept" },

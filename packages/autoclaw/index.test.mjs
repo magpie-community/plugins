@@ -3288,6 +3288,21 @@ const BIG_401 = '{"error":{"code":null,"message":"AutoClaw 登录状态失效","
 const WALLETS_OK = JSON.stringify({ code: 0, data: { total_balance: 100 } })
 const chatOf = (n) => JSON.stringify({ model: "zai_glm-5.3-flash", messages: [{ role: "user", content: "x".repeat(n) }] })
 
+// statedCap is magpie's reading of a size refusal (internal/gateway/body_cap.go
+// statedCap, capSizes): the smallest size its words name of 1 KiB or more
+// and under what was sent is taken as the provider's cap, kept while magpie
+// runs. 0 when it names none.
+function statedCap(words, sent) {
+  const unit = { bytes: 1, b: 1, kb: 1 << 10, kib: 1 << 10, mb: 1 << 20, mib: 1 << 20, gb: 1 << 30, gib: 1 << 30 }
+  let least = 0
+  for (const m of words.matchAll(/(\d+(?:\.\d+)?)\s*(bytes|b|kb|kib|mb|mib|gb|gib)\b/gi)) {
+    const n = Math.trunc(Number(m[1]) * unit[m[2].toLowerCase()])
+    if (n < 1024 || n >= sent) continue
+    if (!least || n < least) least = n
+  }
+  return least
+}
+
 for (const [name, Plugin, chatHosts] of [
   ["CN", AutoclawCnAuthPlugin, 1],
   ["overseas", AutoclawAuthPlugin, 2],
@@ -3325,6 +3340,10 @@ for (const [name, Plugin, chatHosts] of [
       expect(e.type).toBe("request_too_large")
       expect(e.message).toContain("too large")
       expect(e.message).not.toContain("登录")
+      // #1867: the largest request answered is no cap AutoClaw stated, and
+      // named in a 413 magpie keeps it as one ("over the 1.0 MB it takes in
+      // one request" while the account took 6 MB)
+      expect(statedCap(e.message, chatOf(200_000).length)).toBe(0)
       expect(calls).toEqual([...Array(chatHosts).fill("chat"), "wallets"])
 
       // the sign-in refused on the wallets route too: it is the sign-in
