@@ -1012,3 +1012,61 @@ test("check-in rewards the summary doesn't list still say when they lapse (cdred
   expect(total.runsOut).toBe(40)
   expect(total.runsOutAt).toBe(lapse)
 })
+
+// plugins#1806 (zane668): the China build's switch, off unless the user
+// turns it on. Off, the card is 0.2.49's to the byte; on, the
+// deepseek-v4.1-flash window is a routed card from the ledger's sum against
+// the measured 2e8, and unknown when the ledger can't be read.
+test("the China switch: off is 0.2.49's card, on is the ledger's count, routed (plugins#1806)", async () => {
+  const dir = join(home, ".config", "magpie")
+  mkdirSync(dir, { recursive: true })
+  const ledger = join(dir, "usage.jsonl")
+  const first = new Date(Date.now() - 5 * 3600_000)
+  const row = (t, n) => JSON.stringify({ provider: "workbuddy", providerAccount: "me@example.com", model: "deepseek-v4.1-flash", t: t.toISOString(), status: 200, in: n / 4, cache_read: n / 2, out: n / 4 })
+  const summary = () => ok({ IsPaidUser: false, Packages: [{ CycleTotalCapacity: "1000", CycleUsedCapacity: "100" }] })
+  const auth = { type: "oauth", access: "cn-access", expires: later(), uid: "cn1806", accountId: "me@example.com", domain: "" }
+  const asked = []
+  const magpie = (on) => ({ option: (id, key) => (asked.push([id, key]), key === "cn_flash_estimate" ? on : false) })
+  const withSwitch = async (on) => (await WorkBuddyAuthPlugin({ client: {}, magpie: magpie(on) })).auth.usage(async () => auth)
+  try {
+    writeFileSync(ledger, row(first, 100_000_000) + "\n" + row(new Date(Date.now() - 3600_000), 50_000_000) + "\n")
+    serve({ "/billing/meter/get-user-resource-summary": summary })
+    const none = await usageOf(WorkBuddyAuthPlugin, auth)
+    const off = await withSwitch(false)
+    expect(off).toEqual(none)
+    expect(off.windows.map((w) => w.name)).toEqual(["Credits"])
+    expect(asked).toContainEqual(["workbuddy", "cn_flash_estimate"])
+
+    const on = await withSwitch(true)
+    expect(on.windows.map((w) => w.name)).toEqual(["Credits", "deepseek-v4.1-flash tokens (est.)"])
+    const w = on.windows[1]
+    expect(w).toMatchObject({ used: 75, amount: 150_000_000, limit: 2e8, display: "150.0M / ~200M", models: ["deepseek-v4.1-flash", "deepseek-v4.1-flash-sg"] })
+    // the window starts at its first request and lasts 24h
+    expect(w.resetsAt).toBe(new Date(first.getTime() + 86400_000).toISOString())
+    expect(w.aside).toBeUndefined()
+
+    // a ledger that can't be read is unknown with the switch on, not 0
+    rmSync(ledger, { force: true })
+    const unread = await withSwitch(true)
+    expect(unread.windows[1]).toEqual({ name: "deepseek-v4.1-flash tokens (est.)", display: "?", models: ["deepseek-v4.1-flash", "deepseek-v4.1-flash-sg"], aside: true })
+    // and with it off, as before: no card
+    expect((await withSwitch(false)).windows.map((w) => w.name)).toEqual(["Credits"])
+  } finally {
+    rmSync(ledger, { force: true })
+  }
+})
+
+test("only the China build declares the deepseek switch, off by default", async () => {
+  const cn = (await WorkBuddyAuthPlugin({ client: {} })).auth.options
+  const ai = (await WorkBuddyAIAuthPlugin({ client: {} })).auth.options
+  const o = cn.find((x) => x.key === "cn_flash_estimate")
+  expect(o).toBeDefined()
+  expect(o.default).toBeUndefined()
+  expect(o.label.length).toBeLessThanOrEqual(60)
+  // it says whom it is for: accounts used through this magpie alone
+  expect(o.description).toContain("only through this magpie")
+  expect(o.descriptions.zh).toContain("仅通过本机 magpie")
+  for (const d of [o.description, ...Object.values(o.descriptions)]) expect(d.length).toBeLessThanOrEqual(300)
+  for (const l of Object.values(o.labels)) expect(l.length).toBeLessThanOrEqual(60)
+  expect(ai.some((x) => x.key === "cn_flash_estimate")).toBe(false)
+})

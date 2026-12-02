@@ -4,7 +4,7 @@
 clients. An agent that picks a `doubao-work/*` model gets one run of
 Doubao's cloud agent: the request is flattened into one message, Doubao
 plans and uses its own tools, and the client's tool calls are read back
-from text. One request at a time, text only.
+from text. One request at a time, text only (pictures: see Images).
 
 Doubao Work runs its agent loop in ByteDance's cloud and has no API, so
 there is no request to make on its behalf. This plugin uses its desktop
@@ -93,6 +93,28 @@ Third-party models you added to 豆包工作 yourself (your own API key) are not
 served here: the plugin lists only what the app's model menu offers from
 Doubao's side, and a model that runs on your own key is a direct call to that
 vendor, not a Doubao task. Add that API to magpie as its own provider instead.
+
+## Images (Seedream)
+
+`doubao-work/seedream` gives images and no text, so magpie offers it in
+Settings › Models › Images, and magpie's image tool (`generate_image`) draws
+with it. It is served at `/images/generations` only. Each request is a new
+工作任务 on 云电脑 that asks Doubao's agent to draw with its own image tool
+(Seedream, the version your plan has) and do nothing else.
+
+- Up to 4 pictures a request. A size becomes the ratio asked for
+  (`1536x1024` is 3:2); the resolution is Doubao's.
+- The answer is each picture's full-size URL, the same one the app's
+  viewer and download use. It comes from the image tool's block
+  (`gen_image_block`) or a creation block, from every reply of the task.
+- Text to image only: `/images/edits` is refused, since a picture can't be
+  attached to a task.
+- If the agent draws and then goes on to act, the pictures are kept and the
+  task is stopped. If it acts before drawing, the request fails, as a chat
+  request does.
+- If the task ends with no picture, the request fails with Doubao's own
+  words. A picture Doubao withheld for its content is a 400.
+- A drawing spends the plan's allowance as a task does.
 
 ## Plan allowance (额度)
 

@@ -55,6 +55,8 @@ MCLAW_CHROME_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
 aitokens 池窗口：总量、已用、剩余与「重置于」。重置于来自消耗明细里的权威 `endTime`（当前周期终点）；vip 会话由插件自动维持（SSO 换票链，`toSourceId 001005`），没有可用会话时不显示重置时间——上游不给周期起止，插件不用别的账号的周期猜。上游报「无效的ApiKey」时插件转成明确的登录失效（401），重新登录即可。
 
+额度耗尽时，上游可能返回 HTTP 200 的 SSE 而不是 HTTP 错误。0.5.6 起，插件将明确的耗尽状态或错误信封转成 `502 quota_exhausted`，保留登录态，供宿主故障切换使用。普通回答里提到“额度已用尽”不会触发切换。检查仅覆盖回答开始前的前 64 KiB / 16 个 SSE 事件；正文、推理或工具调用开始后继续原样透传，不能再改变 HTTP 状态。
+
 ## Options
 
 ```bash

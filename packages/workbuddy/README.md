@@ -689,6 +689,34 @@ The measured windows live in one table (`CN_WINDOWS`), one entry per model,
 each `refusedOnly`. Add an entry when another model's window is measured;
 remove one when the vendor stops applying it.
 
+#### Counting the window yourself (since 0.2.50, off by default)
+
+WorkBuddy (China) has a switch in its provider's editor, **Count
+deepseek-v4.1-flash's daily tokens** (`cn_flash_estimate`, plugins#1806). It
+is for accounts used **only through this magpie**: nothing an account spends
+in WorkBuddy's app or on another computer is in this machine's ledger, so
+such an account reads short (#641).
+
+With it on, the window is a card again, **`deepseek-v4.1-flash tokens
+(est.)`**, and a routed one, not set aside:
+
+- **used** is `in + cache_read + out` of this account's ledger rows in the
+  window, against **2e8**. That size is the measured cap above (two
+  accounts refused at 200.39M and 200.49M), the same for every account,
+  kept in one constant (`CN_FLASH_CAP`). It isn't a setting: magpie has no
+  per-account option a plugin can declare. If WorkBuddy changes the cap,
+  the plugin is updated.
+- **The window** starts at the account's first request after the last one
+  ended and resets 24 hours later, read the same way as the AI build's.
+- **A refusal still wins:** while WorkBuddy's named reset is ahead the card
+  is `deepseek-v4.1-flash tokens`, 100% used, until that reset.
+- **The account's usage cap applies**, so "cap at 90%" moves requests for
+  the model to another account before WorkBuddy refuses it.
+- With no request in the window yet the card reads 0. A ledger that can't
+  be read reads `?`, with no share, set aside: unknown, never 0 used.
+
+With it off (the default), the China card is the refusal only, as above.
+
 ## When free models work but a credit model does not
 
 Check the failing account and model separately before concluding that the

@@ -98,6 +98,17 @@ test("首页注入 nonce boot JSON（含 token）并带 CSP", async () => {
   const csp = res.headers.get("content-security-policy") ?? "";
   expect(csp).toContain("default-src 'self'");
   expect(csp).toContain("script-src 'self'");
+  // 外置的 app.js / style.css 同样要靠回环源放行：WebKit 的 'self' 在 opaque origin 下什么都匹配不上
+  const own = `http://127.0.0.1:${svc.port}`;
+  for (const directive of ["default-src", "script-src"]) {
+    const value = csp
+      .split(";")
+      .map((part) => part.trim())
+      .find((part) => part.startsWith(`${directive} `));
+    expect(value).toContain(own);
+    expect(value).toContain(`http://localhost:${svc.port}`);
+  }
+  expect(csp).not.toContain("[::1]");
   // sandbox 框架里 WebKit 的 'self' 匹配不上 opaque origin，必须另带 scheme 源，否则 Safari 下 /api/* 全被拦
   expect(csp).toContain("connect-src 'self' http: https:");
   expect(csp).toContain("frame-ancestors *");

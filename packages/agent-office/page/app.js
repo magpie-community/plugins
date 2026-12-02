@@ -114,8 +114,14 @@
 
   // ---- reading live.js ---------------------------------------------------
   let loading = false
+  // magpie keeps a page the reader left for 10 minutes, in a hidden view
+  // that isn't hidden to the page itself (magpie.onVisibility): nothing is
+  // loaded or drawn then, and the host, which sees live.js read, goes
+  // back to reading the session files once in five minutes
+  let shown = magpie.visible !== false
+  const looking = () => shown && !document.hidden
   function load() {
-    if (loading) return
+    if (loading || !looking()) return
     loading = true
     const s = document.createElement("script")
     s.src = "live.js?t=" + Date.now()
@@ -1236,10 +1242,14 @@
     if (state.open) return close()
     if (floatHome) closeFloat()
   })
-  document.addEventListener("visibilitychange", () => {
-    if (document.hidden) scene.stop()
-    else if (view.mode === "office") scene.start()
-  })
+  function seenAgain() {
+    if (!looking()) return scene.stop()
+    if (view.mode === "office") scene.start()
+    load()
+    refresh()
+  }
+  document.addEventListener("visibilitychange", seenAgain)
+  magpie.onVisibility?.((visible) => { shown = visible !== false; seenAgain() })
   magpie.onTheme((th) => {
     themeLang = th.lang
     const want = pickLang()
@@ -1292,5 +1302,5 @@
   // page looks every second, and "N min ago" moves with its own clock
   setInterval(load, 1000)
   // Time-based states must move even when a stalled file never changes.
-  setInterval(() => { if (!document.hidden) refresh() }, 1000)
+  setInterval(() => { if (looking()) refresh() }, 1000)
 })()

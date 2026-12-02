@@ -687,7 +687,7 @@ export async function fetchUsage(agy, {
       version = await run(agy, ["--version"], options).catch((error) => {
         // not kind "timeout": --version needs no sign-in, so its hang is
         // never agy waiting on one
-        if (error?.kind === "timeout") throw new UsageError(`agy didn't say its version in ${limit / 1000}s (its first start after an update can take that long), so the quota wasn't read. It's asked again in a minute.`, { slow: true })
+        if (error?.kind === "timeout") throw new UsageError(`agy didn't say its version in ${limit / 1000}s (its first start after an update can take that long), so the quota wasn't read.`, { slow: true })
         throw error
       })
       if (version.code !== 0) throw commandFailure(version.stderr)
@@ -707,7 +707,7 @@ export async function fetchUsage(agy, {
     // start. It gets the whole deadline.
     const result = await run(agy, [...folderArgs, "-p", "/usage", "--output-format", "json", "--print-timeout", `${Math.max(1, Math.ceil((deadline - Date.now()) / 1000))}s`], options).catch((error) => {
       if (error?.kind !== "timeout") throw error
-      throw new UsageError(`agy's own usage read didn't finish in ${limit / 1000}s. agy asks Google about twelve times, one after another, before it has the quota, which takes longer behind a slow network or proxy. It's asked again in a minute; if this stays, check agy's network or proxy.`, { kind: "timeout", output: error.output })
+      throw new UsageError(`agy's own usage read didn't finish in ${limit / 1000}s. agy asks Google about twelve times, one after another, before it has the quota, which takes longer behind a slow network or proxy. If this stays, check agy's network or proxy.`, { kind: "timeout", output: error.output })
     })
     if (folderArgs.length && result.code !== 0 && NO_GEMINI_DIR_FLAG.test(result.stderr + "\n" + result.stdout)) throw new UsageError(GATEWAY_NO_FOLDER)
     let report
@@ -744,16 +744,30 @@ export async function fetchUsage(agy, {
 // A read that failed isn't run again for this long, doubled for each
 // failure in a row, up to BACKOFF_MOST: agy is a process of its own, and one
 // that fails every few minutes all day helps nobody. One that ran out of
-// time is asked again sooner: a slow minute on the network (or agy's first
-// start after an update) said "timed out" for ten (flmaximwang on
-// plugins#1522), and a newly added account showed no quota for as long
-// (Jayc1world on X).
+// time is asked again sooner, and never held past BACKOFF_SLOW_MOST: a slow
+// minute on the network (or agy's first start after an update) said "timed
+// out" for ten (flmaximwang on plugins#1522), a newly added account showed
+// no quota for as long (Jayc1world on X), and a slow first start must not
+// grow into hours.
 const BACKOFF_FIRST_MS = 10 * 60 * 1000
 const BACKOFF_SLOW_MS = 60 * 1000
+const BACKOFF_SLOW_MOST_MS = BACKOFF_FIRST_MS
 const BACKOFF_MOST_MS = 6 * 60 * 60 * 1000
 
 function backoff(n, slow = false) {
-  return Math.min((slow ? BACKOFF_SLOW_MS : BACKOFF_FIRST_MS) * 2 ** Math.max(0, Math.min(n, 20) - 1), BACKOFF_MOST_MS)
+  return Math.min((slow ? BACKOFF_SLOW_MS : BACKOFF_FIRST_MS) * 2 ** Math.max(0, Math.min(n, 20) - 1), slow ? BACKOFF_SLOW_MOST_MS : BACKOFF_MOST_MS)
+}
+
+// when a held failure is tried again, in the words its error ends with
+export function retryIn(ms) {
+  const minutes = Math.max(1, Math.ceil(ms / 60_000))
+  if (minutes < 60) return minutes === 1 ? "a minute" : `${minutes} minutes`
+  const hours = Math.round(minutes / 6) / 10
+  return hours === 1 ? "an hour" : `${hours} hours`
+}
+
+function heldError(held, at) {
+  return `${held.error} magpie asks agy again in ${retryIn(held.until - at)}.`
 }
 
 // what usage says while no agy is found: never held (createUsageReader),
@@ -786,7 +800,10 @@ export const STILL_READING = "agy is still reading this account's quota (its own
 // - an explicit authentication rejection, or an ended token hanging silently
 //   or with sign-in talk, blocks further background runs for that credential.
 //   Diagnostic-only output isn't evidence of a browser sign-in.
-// - any other failure isn't run again for backoff(n). No agy found is not
+// - any other failure isn't run again for backoff(n), and says when it is
+//   (heldError). The hold is for one agy binary: an agy updated in place
+//   (same path, another size or modification time; plugins#1761) is read
+//   at once, and starts its count again. No agy found is not
 //   held: finding it costs a few stat calls, and an agy installed since (a
 //   sign-in installs it; tmr11235 on X saw it) is used on the next read,
 //   not after hours of "not found" while its chats already run.
@@ -811,7 +828,7 @@ export function createUsageReader(resolveAgy, options = {}) {
     return { windows: [], error: `${why}. ${NEEDS_SIGN_IN}`, signIn: "expired" }
   }
   // what a finished read says, worked out once for whoever takes it
-  const settle = (outcome, { agy, key, stored }) => {
+  const settle = (outcome, { agy, binary, key, stored }) => {
     if (!outcome.error) {
       const result = { ...structuredClone(outcome.result), signIn: saidExpired ? "renewed" : "kept" }
       held = null
@@ -828,10 +845,11 @@ export function createUsageReader(resolveAgy, options = {}) {
       noteDead(stored)
       return expired("agy's sign-in no longer works")
     }
-    const n = held?.key === key && held.agy === agy ? held.n + 1 : 1
-    held = { key, agy, n, until: now() + backoff(n, !auth && (error?.kind === "timeout" || error?.slow === true)), error: message, auth }
+    const n = held?.key === key && held.agy === agy && held.binary === binary ? held.n + 1 : 1
+    const at = now()
+    held = { key, agy, binary, n, until: at + backoff(n, !auth && (error?.kind === "timeout" || error?.slow === true)), error: message, auth }
     if (auth) saidExpired = true
-    return { windows: [], error: message, signIn: auth ? "expired" : "kept" }
+    return { windows: [], error: heldError(held, at), signIn: auth ? "expired" : "kept" }
   }
   return async () => {
     const asked = Date.now()
@@ -852,10 +870,12 @@ export function createUsageReader(resolveAgy, options = {}) {
       return reply
     }
     late = null
-    // a failure held for another agy (gone, or another found since) isn't
-    // this one's
-    if (held && held.key === key && held.agy === agy && now() < held.until) {
-      return { windows: [], error: held.error, signIn: held.auth ? "expired" : "kept" }
+    // a failure held for another agy (gone, another found since, or this
+    // one updated in place) isn't this one's
+    const binary = await binaryKey(agy)
+    const at = now()
+    if (held && held.key === key && held.agy === agy && held.binary === binary && at < held.until) {
+      return { windows: [], error: heldError(held, at), signIn: held.auth ? "expired" : "kept" }
     }
     let read = pending.get(agy)
     if (!read) {
@@ -867,7 +887,7 @@ export function createUsageReader(resolveAgy, options = {}) {
       const entry = { waiting: 0 }
       entry.done = fetchUsage(agy, fetchOptions).then(result => ({ result }), error => ({ error })).then((outcome) => {
         if (pending.get(agy) === entry) pending.delete(agy)
-        const reply = settle(outcome, { agy, key, stored })
+        const reply = settle(outcome, { agy, binary, key, stored })
         // nobody waits for it any more: the next call takes it
         if (entry.waiting === 0 && !outcome.error) late = { key, agy, reply, at: now() }
         onSettled(reply)
