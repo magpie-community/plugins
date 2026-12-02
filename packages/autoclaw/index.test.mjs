@@ -968,21 +968,33 @@ test("the OAuth callback takes only the state the authorize page handed out", as
 // listens there; by default only loopback does. This machine's own non-loopback
 // address stands in for the container's interface. Windows retries a refused
 // connection for ~2s, and this test is refused twice.
+// It asks through node:http, not fetch: the root `bun test` is one process,
+// and other packages' no-network guards (trae/nonet.mjs and its siblings)
+// replace globalThis.fetch with one that throws for any host but loopback,
+// so the own address was "refused" by a guard, not by the listener (ubuntu
+// CI, 46862681760). Only a refused connection reads as refused; any other
+// error is said as it is.
 test("AUTOCLAW_OAUTH_HOST opens the sign-in page beyond loopback, and only it does", async () => {
   const { networkInterfaces } = await import("node:os")
+  const http = await import("node:http")
   const own = Object.values(networkInterfaces()).flat().find((a) => a && a.family === "IPv4" && !a.internal)?.address
   if (!own) { console.warn("no non-loopback IPv4 address here; skipped"); return }
   const was = process.env.AUTOCLAW_OAUTH_HOST
-  const reach = async (url) => { try { return (await fetch(url, { signal: AbortSignal.timeout(5000) })).status } catch { return "refused" } }
+  const ask = (url, method = "GET", body) => new Promise((resolve) => {
+    const req = http.request(url, { method, agent: false, timeout: 5000 }, (res) => { res.resume(); res.on("end", () => resolve(res.statusCode)) })
+    req.on("timeout", () => req.destroy(new Error("timed out")))
+    req.on("error", (e) => resolve(e.code === "ECONNREFUSED" ? "refused" : `error: ${e.code ?? e.message}`))
+    req.end(body)
+  })
   const open = async (host) => {
     if (host === undefined) delete process.env.AUTOCLAW_OAUTH_HOST
     else process.env.AUTOCLAW_OAUTH_HOST = host
     const session = await startLocalOAuth("google", () => {})
     const page = new URL(session.url)
     const there = `http://${own}:${page.port}/${page.search}`
-    const seen = { loopback: await reach(session.url), own: await reach(there) }
+    const seen = { loopback: await ask(session.url), own: await ask(there) }
     // ends the session: its callback is refused once aborted
-    await fetch(`http://127.0.0.1:${page.port}/abort${page.search}`, { method: "POST", body: "{}" })
+    expect(await ask(`http://127.0.0.1:${page.port}/abort${page.search}`, "POST", "{}")).toBe(200)
     expect((await session.callback().catch((e) => ({ type: "failed", error: e.message }))).type).toBe("failed")
     return seen
   }
