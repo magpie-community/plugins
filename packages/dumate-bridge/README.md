@@ -16,7 +16,7 @@ magpie provider test dumate-bridge qwen4-max
 
 登录时输入 **DuMate API Key**。模型列表直接显示模型 ID，例如 `qwen4-max` 和 `claude-haiku-5-5`；模型选择器中的供应商 ID 是 `dumate-bridge`，完整模型 ID 例如 `dumate-bridge/qwen4-max`。DuMate 的显示名称 `BC-5.5-H` 对应模型 ID `claude-haiku-5-5`。
 
-插件按账号从 DuMate 获取模型列表。首次请求会为该账号创建一个名为 `DuMate-bridge-<哈希>` 的 Agent 和云环境，之后复用；每次聊天使用独立 Session。Agent 的内置工具默认关闭，Magpie 发来的函数工具会映射为 DuMate 自定义工具，结果会回填到原 Session。
+插件按账号从 DuMate 获取模型列表。成功获取的模型 ID 会按 API Key 的哈希分别保存在 Magpie 配置目录；接口暂时不可用时使用该账号最近一次成功的目录，缓存文件不含密钥。首次请求会为该账号创建一个名为 `DuMate-bridge-<哈希>` 的 Agent 和云环境，之后复用；每次聊天使用独立 Session。Agent 的内置工具默认关闭，Magpie 发来的函数工具会映射为 DuMate 自定义工具，结果会回填到原 Session。
 
 ## 已支持
 
@@ -46,4 +46,4 @@ DUMATE_API_KEY='你的密钥' node scripts/tool-smoke.mjs
 
 插件无运行时 npm 依赖。若所在网络要求显式代理，Node 24 可加 `--use-env-proxy`；Magpie 自身按账号代理设置运行插件。
 
-实现依据：[Magpie 插件规则](https://usemagpie.ai/docs/zh/plugins)、[DuMate API 快速开始](https://aca.bce.baidu.com/doc/Dumate/s/8mwc0j8yi)。
+实现依据：[Magpie 插件规则](https://usemagpie.ai/docs/zh/plugins)、[DuMate API 快速开始](https://aca.bce.baidu.com/doc/Dumate/s/8mwc0j8yi)。模型目录的持久化与数据隔离参考了 MIT 项目 [magpie-dumate](https://github.com/R227BOUT/magpie-dumate) 和 [dumate-rance](https://github.com/RanceLee233/dumate-rance)，版权说明见 [NOTICE.md](NOTICE.md)。这两个项目使用桌面登录态和个人积分网关；其设备头、桌面文件路径等修复不适用于本插件的 Agent API Key 接口。

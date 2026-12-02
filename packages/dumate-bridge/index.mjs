@@ -1,4 +1,5 @@
-import { DumateApi, BASE, modelCatalog, modelEntry } from "./lib/dumate.mjs";
+import { DumateApi, BASE, modelEntry } from "./lib/dumate.mjs";
+import { cachedModelCatalog } from "./lib/catalog.mjs";
 import { createChatFetch } from "./lib/bridge.mjs";
 
 const ID = "dumate-bridge";
@@ -7,7 +8,7 @@ const fallbackModels = {
   "claude-haiku-5-5": modelEntry({ id: "claude-haiku-5-5", display_name: "BC-5.5-H" }),
 };
 
-export const DuMateBridgePlugin = async () => ({
+export const DuMateBridgePlugin = async ({ cacheDir } = {}) => ({
   async config(config) {
     config.provider ??= {};
     config.provider[ID] ??= {
@@ -38,7 +39,7 @@ export const DuMateBridgePlugin = async () => ({
     async models(provider, { auth } = {}) {
       if (auth?.type !== "api" || !auth.key?.trim()) return provider.models;
       try {
-        return await modelCatalog(new DumateApi(auth.key));
+        return await cachedModelCatalog(new DumateApi(auth.key), { cacheDir });
       } catch {
         return provider.models;
       }

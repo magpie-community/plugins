@@ -131,25 +131,40 @@ function requestPlan(body, key) {
   };
 }
 
+function decodeSseData(lines) {
+  const data = lines.join("\n");
+  if (!data || data === "[DONE]") return undefined;
+  try { return JSON.parse(data); }
+  catch { return undefined; /* Ignore non-JSON heartbeat frames. */ }
+}
+
 async function* sseEvents(body) {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let dataLines = [];
   try {
     while (true) {
       const { done, value } = await reader.read();
-      buffer += decoder.decode(value ?? new Uint8Array(), { stream: !done }).replace(/\r\n/g, "\n");
+      buffer += decoder.decode(value ?? new Uint8Array(), { stream: !done });
       let end;
-      while ((end = buffer.indexOf("\n\n")) >= 0) {
-        const frame = buffer.slice(0, end);
-        buffer = buffer.slice(end + 2);
-        const data = frame.split("\n").filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
-        if (data && data !== "[DONE]") {
-          try { yield JSON.parse(data); }
-          catch { /* Ignore non-JSON heartbeat frames. */ }
+      while ((end = /\r\n|\r|\n/.exec(buffer))) {
+        if (end[0] === "\r" && end.index === buffer.length - 1 && !done) break;
+        const line = buffer.slice(0, end.index);
+        buffer = buffer.slice(end.index + end[0].length);
+        if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+        if (!line) {
+          const event = decodeSseData(dataLines);
+          if (event) yield event;
+          dataLines = [];
         }
       }
-      if (done) break;
+      if (done) {
+        if (buffer.startsWith("data:")) dataLines.push(buffer.slice(5).trimStart());
+        const event = decodeSseData(dataLines);
+        if (event) yield event;
+        break;
+      }
     }
   } finally {
     await reader.cancel().catch(() => {});

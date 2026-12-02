@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 export const BASE = "https://api.dumate.cn/api/dma/v1";
+export const validModelId = (id) => typeof id === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,159}$/.test(id);
 const OFF = { type: "agent_toolset_20260401", default_config: { enabled: false } };
 const resources = new Map();
 
@@ -26,6 +27,7 @@ export class DumateApi {
         accept: "application/json",
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       },
+      redirect: "error",
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       signal,
     });
@@ -104,6 +106,7 @@ export class DumateApi {
   async subscribe(sessionId, signal) {
     const response = await this.fetcher(`${BASE}/sessions/${encodeURIComponent(sessionId)}/events/stream?event_deltas[]=agent.message`, {
       headers: { authorization: `Bearer ${this.key}`, accept: "text/event-stream" },
+      redirect: "error",
       signal,
     });
     if (!response.ok) {
@@ -129,9 +132,9 @@ export class DumateApi {
 }
 
 export async function modelCatalog(api) {
-  const models = {};
+  const models = Object.create(null);
   for await (const item of api.pages("/models")) {
-    if (typeof item.id === "string" && item.id) models[item.id] = modelEntry(item);
+    if (validModelId(item.id)) models[item.id] = modelEntry(item);
   }
   if (!Object.keys(models).length) throw new BridgeError("DuMate returned no models");
   return models;
