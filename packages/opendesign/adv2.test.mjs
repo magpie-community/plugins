@@ -163,9 +163,16 @@ test("1b: a second host's click that arrives while the first is spending is not 
   const cli = await host(d)
   const first = click(cli)
   await inPost.promise // the CLI holds the lock and its POST is in flight
-  const r2 = await click(gui)
+  // answer the first click while the second is still inside its own click. A
+  // second click that queued on the live lock would take it the moment the
+  // first releases, read the record the first has just settled empty, and spend
+  // a second card. This does not wait on a clock: the second click's lock check
+  // runs in a microtask, before the first click's answer (a macrotask) can be
+  // delivered, so a refusal has already happened when the release lands.
+  const waiting = click(gui)
   releasePost.resolve()
   const r1 = await first
+  const r2 = await waiting
   assert.ok(r1.ok, JSON.stringify({ r1, r2, posts: vendor.posts }))
   assert.match(r2.err ?? "", /Another reset is running/, JSON.stringify({ r1, r2 }))
   assert.equal(vendor.posts.length, 1)
