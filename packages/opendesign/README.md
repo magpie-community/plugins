@@ -254,3 +254,223 @@ Since Open Design falls back to the wallet balance once the Design Plan
 allowance is out, an exhausted window holds the account rather than spending
 the wallet. Set the account to spend its credits, or cap the windows, to
 choose which of the two magpie does.
+
+## Reset cards
+
+A reset card clears the plan's usage windows once; the answer to a spend names
+the windows it cleared, and that is what is reported. The account earns cards
+from the invite campaign (open-design.ai/cloud/reset: a friend's first paid
+subscription within 48 hours of registering gives both sides one) and from the
+vendor's own grants. A card stops being usable 30 days after it was issued.
+
+The plugin reads the cards the account can still spend — the ones the control
+plane lists as available and whose expiry has not passed — and shows how many it
+holds, and when the soonest one runs out, on the account's allowance card. The
+count is shown even when it is none: magpie renders it as "0 resets", and an
+account that holds no card is better told that than shown nothing, which reads
+as a plugin that has no such feature. A card read that fails reports no count at
+all, so a failed read never looks like an empty account.
+
+On a magpie that shows card actions (v0.1.5169 and later) the card always carries
+**Get reset cards**, which opens open-design.ai/cloud/reset — what a card is, and
+how one is earned — and spends nothing. When the account holds a card the card
+also carries **Use a reset card**, which magpie asks you to confirm before
+running. `--yes` on the command below skips that question, so the command is the
+one place a card can be spent without being asked.
+
+magpie does not localize a card action, and hands a plugin no locale to localize
+by, so each label and confirm carries both languages in one string, English
+first and the Chinese after a "·".
+
+Spending goes to `POST /api/v1/reset-cards/{cardId}/use` with the workspace
+whose windows it clears. The card spent is the one that runs out first, so none
+that lasts longer goes before it.
+
+The operation id is the whole of the retry safety, and it outlives the click
+that started it — and the host that ran it. magpie runs one plugin host per
+`magpie quota action` while the window's host lives on, so the three values are
+also kept in `opendesign-reset-pending.json` in magpie's own state directory,
+`~/.magpie/opendesign/` — not in the project. The `directory` a host hands a
+plugin is the directory that host was started in, so a record kept there would
+land in whatever repository the reader happened to be in, and the command
+line's directory is usually not the window's (the vendor's console keeps the
+same three in `sessionStorage`, for the same reason).
+That file is read at the start of every click, not once when the plugin is
+created: a long-lived host would otherwise miss, and then overwrite, what a
+command line's host wrote. A lock file beside it makes one spend at a time true
+across both, and it is one lock for the whole file, not one for each account:
+that file holds every account's entries, and a write by one account rewrites all
+of it, so while any spend holds the lock every other click is refused — another
+account's included — rather than queued behind it.
+
+A card cannot be given back, so the rules about what a lost answer means are
+deliberately blunt:
+
+* a spend that gets no answer is asked again at the same id — never a new one,
+  which would spend a second card to clear windows already cleared;
+* a click that follows an unresolved spend asks `GET /api/v1/reset-operations/{id}`
+  first. `state: "used"` naming this card, operation and workspace is the reset
+  having landed; a 404 is the control plane having no record of it, which is the
+  one reading that allows the same spend to be asked again, at that same id;
+* a refusal the control plane means (400, 401, 402, 403, 404, 409, 422) is
+  final when it answers the *first* ask of a fresh spend, and clears what was
+  kept. A refusal to a re-ask or a resume is not final: a 409 there may be the
+  vendor saying "that card is already used" about the very operation being
+  asked, so it is settled by the operation record instead;
+* anything else — a dropped connection, a gateway 5xx, a record still settling,
+  a body in a shape this plugin does not know — leaves the outcome unknown, and
+  it is reported as unknown. The card may already be spent, so it is never
+  reported as refused, and the next click resumes that same spend rather than
+  starting another;
+* a record that cannot be read, or cannot be written, stops the click before
+  anything is spent, and the message names the file. Only "there is no file"
+  means an account has nothing pending;
+* a record holding an entry this plugin cannot place — one missing its ids, its
+  card id, its operation id or its workspace — also stops the click before
+  anything is spent, and leaves the file exactly as it is. Dropping such an
+  entry would erase the only record of a spend that may already have landed, and
+  filling the missing part in from the account's current cards would ask a
+  *different* card at the old operation id, which spends a second card.
+
+Only an answer that says `state: "used"` **and** names this card, this operation
+and this workspace is a success; the vendor's console checks the same four
+things. A click reads that success from two places only: the answer to its own
+spend, or the operation record read at the start of the click. It never decides
+"settled" from a record consulted after a refusal, because a wrong guess there
+is what spends the next card. The cost is one extra click when an answer was
+lost: that click reports unconfirmed, and the click after it reads the record.
+That read settles the operation; it re-asks the same card only when the control
+plane never received it, and it never reaches for a different card.
+
+One spend runs at a time, across the window's host and a command line's, so two
+clicks cannot both spend a card. A second click inside the same host, for the
+same account, is handed the first click's own result instead of starting
+anything, so it answers without a second spend. Every other overlap — another
+host, or another account in the same host — is told at once that another reset
+is running: it does not wait for the lock and it does not run once the lock is
+free, because by then the holder has settled and emptied the record, and a click
+that ran afterwards would read that emptiness as "nothing pending" and pick a
+second card. A lock left by a host that died is taken over once it is older than
+three times a click's own time budget. An entry is dropped once it
+settles, and nothing is dropped on age — an old record is the one thing that
+stops a spend whose answer was lost from being repeated, so getting rid of one
+is a deliberate act, not a timer. The record names an account by every id its
+sign-in answers to, plus a hash of its key; no key is ever written to disk.
+
+```
+magpie quota action opendesign use-reset
+magpie quota action opendesign/<account> use-reset   # when the provider holds more than one account
+```
+
+Nothing is spent on a timer, on a reading, or on a request: only when the **Use a
+reset card** button (or the command above) is run. **Get reset cards** just opens
+a page, and spends nothing. A signing in with an API key is told it needs the
+account sign-in, since the control plane takes no API key.
+
+Two things this has not been checked against, because the account it was written
+on held no card: a spend that really lands, and the exact body
+`/api/v1/reset-operations/{id}` answers. The shapes above are the ones the
+vendor's console reads. If the real body is a different shape, every click will
+report unconfirmed and keep the record — it would rather stop and be looked at
+than read an unknown body as "not spent" and spend another card. Deleting that
+account's entry from `opendesign-reset-pending.json` clears it, but check the
+account first: the entry may be the record of a card that really was spent, and
+once it is gone the next click has nothing left to stop it spending another.
+
+One known limitation, and it can spend a second card. A record is found by the
+names a sign-in answers to, and a pasted control key is known only by a hash of
+itself. Sign the same OpenDesign account in once through OAuth (which gives an
+email or account id) and once by pasting a different control key under a second
+magpie account, and the two have no name in common: a spend whose answer was
+lost under one is not seen from the other, and a click there spends the next
+card. The same blind spot covers another OS user, a different home directory and
+WSL, because the record lives in one user's own directory. The file holds no
+plain key: the account names, the card, workspace and operation ids, and the
+first 16 hex digits of a hash.
+
+## 中文
+
+重置卡可以清空一次 Design Plan 的用量窗口，具体清了哪几个由接口返回的
+`windows` 决定，本插件照实转述，不替它下结论。卡来自邀请活动
+（open-design.ai/cloud/reset：好友注册后 48 小时内完成首次付费订阅，双方各得
+一张）以及厂商自己的发放；发卡后 30 天失效。
+
+账号卡片上会显示还有几张可用、最早一张什么时候到期。一张都没有时也会显示
+`0 resets`，并保留 **Get reset cards · 获取重置卡** 这个按钮，点了打开
+open-design.ai/cloud/reset，说明重置卡是什么、怎么获得，不会花掉任何卡；读到
+卡列表失败时则完全不显示张数，免得和“确实没有”混成一件事。
+
+有卡时同一张卡上会多一个 **Use a reset card · 用一张重置卡** 按钮，点了先弹确认。
+`--yes` 会跳过这个确认，所以命令行是唯一能不问就用掉卡的地方。
+
+花卡请求发到 `POST /api/v1/reset-cards/{cardId}/use`，带上要清空的那个工作区。
+用掉的永远是最早过期的那张，免得先花掉能放更久的。
+
+重试安全全靠 `operationId`，而且它活得比一次点击、也比跑它的宿主久。
+magpie 每跑一次 `magpie quota action` 都是一个独立的插件宿主进程，而窗口里的宿主
+是常驻的，所以 `cardId`、`operationId`、`workspaceId` 三个值还会写到 magpie 自己的
+状态目录 `~/.magpie/opendesign/opendesign-reset-pending.json`，**不写进项目目录**：
+宿主交给插件的 `directory` 就是它启动时的工作目录，写在那里会落进用户当时碰巧打开的
+仓库里，而命令行的工作目录通常跟窗口的不一样（官方控制台存在 sessionStorage，理由
+一样）。这个文件**每次点击开始时都会重读**，不是插件创建时读一次——常驻宿主否则就
+会看不到命令行宿主写进去的记录，回写时还会把它整个覆盖掉。旁边另有一个锁文件，
+它是整个文件一把锁、不是每个账号一把：这个文件装着所有账号的记录，改一个账号就会
+重写整份，所以只要有一笔在跑，别的点击（包括另一个账号的）都会被直接拒绝，而不是
+排队等着。
+
+卡花掉就退不回来，所以「答复丢了算什么」这件事上的规矩故意定得很笨：
+
+* 没收到答复的花卡请求，会用**同一个** id 再问一次，绝不新开一个——新开就等于
+  再花一张卡去清已经清过的窗口；
+* 上一次悬着没结算时再点，会先读 `GET /api/v1/reset-operations/{id}`。返回
+  `state: "used"` 且卡、操作、工作区三项都对得上，就是已经生效；返回 404 表示控
+  制面没有这笔记录，这是**唯一**允许用同一个 id 重发的情形；
+* 控制面明确拒绝（400、401、402、403、404、409、422）只在它回答**第一次**发出的
+  新花卡请求时算终局，会清掉记录。重发或续跑时收到的拒绝不算终局：那里的 409 很
+  可能就是厂商在说「这张卡已经被用掉了」，指的正是这笔操作，所以要改由操作记录来
+  判定；
+* 其余情况——连接断开、网关 5xx、记录还没结算、返回形状对不上——一律当作「结果
+  未知」，如实报告，不会说成「被拒绝」，因为卡可能已经花掉了。下一次点击会续上同
+  一笔，不会另起一笔；
+* 记录读不出来、或者写不进去，都会在花卡之前停下，并在报错里给出文件路径。只有
+  「文件不存在」才等于「这个账号没有悬着的记录」；
+* 记录里有一条本插件认不出来的条目——缺了身份、卡号、操作号、工作区里任意一项——
+  同样在花卡之前停下，而且**文件原样不动**。丢掉这种条目会抹掉一笔可能已经落地的
+  记录；用账号当前的卡去补全更糟：那张卡的命运正是未知的，补上的会是**另一张**卡，
+  却沿用旧的操作号，于是又花掉一张。
+
+只有同时满足 `state: "used"` **且** `cardId`、`operationId`、`workspaceId` 三项
+都对得上，才算成功（官方控制台校验的也是这四项）。一次点击只在两个地方认定成功：
+它自己那笔花卡请求的回答，或者点击开头读到的操作记录。**它绝不在拒绝之后回头补
+读记录来判定已结算**——在那里猜错一次，下一次点击就会花掉第二张卡。代价是答复丢
+失时要多点一次：那一次报「未确认」，再下一次读记录结算，全程不多花卡。
+
+同一时间只允许一笔在跑，跨窗口宿主和命令行宿主都成立，所以两次点击不会各花一张
+卡。同一个宿主里、同一个账号的第二次点击，直接拿到第一次的结果，不另起一笔；其余
+的重叠——换一个宿主，或者在同一个宿主里换一个账号——都会**当场**被告知还有一笔在
+进行，既不排队，也不花卡。排队是行不通的：等锁释放时，那一笔已经把记录结算清空，
+排队进来的点击会把空读成「没有悬着的记录」，于是再花一张。宿主进程死掉留下的锁，
+只要老过三次点击的时间预算就会被接管。记录在结算后删除，且**不会因为过期而自动
+丢弃**——一条旧记录正是阻止「答复丢失的那笔被重复花掉」的唯一凭据，所以清掉它必须
+是人主动做的事，不能交给定时器。记录里的账号名用这家登录方式能提供的全部身份（id、
+邮箱、uid）再加上密钥的哈希；磁盘上不会出现密钥本身。
+
+```
+magpie quota action opendesign use-reset
+magpie quota action opendesign/<账号> use-reset   # 这个供应商下有多个账号时
+```
+
+不会因为定时、读用量或任何请求自动花卡，只有点 **用一张重置卡** 或敲上面这条
+命令时才会花。**获取重置卡** 只是打开一个页面，不花卡。用 API key 登录的账号会
+被告知需要账号登录，因为控制面不接受 API key。
+
+有两件事没有验证过，因为写这个插件的账号手上没有卡：一次真正成功的花卡，以及
+`/api/v1/reset-operations/{id}` 的真实响应体。上面的形状是从官方控制台读出来的。
+如果真实返回体是另一种形状，插件会一直报「未确认」并保留记录——它宁可卡在这里让
+人去查，也不会把读不懂的当「没花掉」再花一张。要恢复，删掉
+`opendesign-reset-pending.json` 里对应那条即可——但删之前先去控制台核对：那条记录
+可能就对应一张**确实已经用掉**的卡，删掉之后，下一次点击就没有东西拦着它再花一张
+了。
+
+
+另有一条已知限制，它会真的多花一张卡。记录是按「这次登录有哪几个名字」去找的，而粘贴的控制密钥只有它自己的哈希当名字。同一个 OpenDesign 账号先用 OAuth 登录（有邮箱或账号 id），再用另一把控制密钥登进第二个 magpie 账号，两边名字没有交集——在一边丢了答复的那一笔，另一边看不见，点下去就花掉下一张。换一个操作系统用户、换一个 home 目录、或者走 WSL，也是同一个盲区，因为记录只存在某个用户自己的目录里。文件里没有任何明文密钥：存的是账号名、卡号、工作区号、操作号，以及一段哈希的前 16 位。

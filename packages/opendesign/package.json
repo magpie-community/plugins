@@ -1,7 +1,7 @@
 {
   "name": "@magpie-community/opencode-opendesign-auth",
-  "version": "0.1.16",
-  "description": "Open Design Cloud (Design Plan) in OpenCode and magpie: the account's device sign-in, chat and native video models, and the plan's 5-hour and 7-day allowance",
+  "version": "0.1.17",
+  "description": "Open Design Cloud (Design Plan) in OpenCode and magpie: the account's device sign-in, chat and native video models, the plan's 5-hour and 7-day allowance, and its reset cards",
   "type": "module",
   "main": "./opencode.mjs",
   "files": [
@@ -29,6 +29,9 @@
   "magpie": {
     "name": "Open Design",
     "icon": "https://open-design.ai/favicon.svg"
+  },
+  "scripts": {
+    "test": "bun test"
   },
   "exports": { ".": "./opencode2.mjs" }
 }
