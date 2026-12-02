@@ -1319,6 +1319,45 @@ test("an image a text-only model turns away is a 400, not a 502 to retry, on eve
   }
 })
 
+// qikairo7 (plugins#1868): a DeepSeek Harness design task on
+// deepseek-v4.1-flash-1017, refused with these bytes while the same account
+// and model answered the requests around it.
+const contentRefused = {
+  error_code: "InferHub.ModelArts.81011.403",
+  error_msg: "抱歉，我无法提供关于您提问内容的建议。作为 AI 编程助手，我更擅长协助您处理代码编写、代码调试、架构设计或技术实现。请告诉我您的项目中遇到了什么具体难题，我们继续讨论技术方案吧。",
+}
+
+test("CodeArts' content refusal (81011) is a content_filter 400 for magpie's next member, never the sign-in", async () => {
+  const cred = await makeCred()
+  let answer
+  let sent = 0
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: async () => (sent++, answer()) })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  const json = (status) => () => new Response(JSON.stringify(contentRefused), { status, headers: { "content-type": "application/json" } })
+  const cases = [
+    ["as the reporter's 400", json(400)],
+    ["as a 403", json(403)],
+    ["inside a 200", () => sseResponse(sse(contentRefused))],
+  ]
+  for (const [how, make] of cases) {
+    answer = make
+    for (const stream of [true, false]) {
+      sent = 0
+      const res = await loaded.fetch(CHAT_URL, chatInit({ model: "deepseek-v4.1-flash-1017", messages: [{ role: "user", content: "做一张 banner" }], stream }))
+      const what = `${how}, stream ${stream}`
+      assert.equal(res.status, 400, what)
+      assert.notEqual(res.headers.get("X-Magpie-Sign-In"), "expired", what)
+      assert.equal(sent, 1, `${what}: asked once, not again`)
+      const body = await res.json()
+      // what magpie's policyRefusal reads as the safety filter refusing
+      assert.equal(body.error.code, "content_filter", what)
+      assert.equal(body.error.type, "content_filter", what)
+      assert.match(body.error.message, /^抱歉，我无法提供关于您提问内容的建议/, what)
+      assert.match(body.error.message, /\(InferHub\.ModelArts\.81011\.403\)$/, what)
+    }
+  }
+})
+
 test("the five models CodeArts' kernel calls multimodal take images; the rest say text alone", async () => {
   const plugin = await CodeArtsAuthPlugin({ client: {} }, {})
   const config = {}

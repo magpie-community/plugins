@@ -160,6 +160,11 @@ rate), shown as `DeepSeek-V4.1-Flash-1017`, not folded into `DeepSeek-V4.1-Flash
   multimodal". Since 0.2.4 magpie is told so, and describes an image for a text-only model or leaves
   it out. That refusal, inside a `200` or with any status, comes back as a `400`, not a `502` an agent
   would ask again.
+- CodeArts' content check (`InferHub.ModelArts.81011.403`, "抱歉，我无法提供关于您提问内容的建议。作为 AI
+  编程助手…") turns a request away for what it asks, not for the account: the same account answers
+  the next request. Since 0.3.30 it comes back, inside a `200` or with any status, as a `400` whose
+  error is `content_filter`, with CodeArts' words and code, so magpie asks the routing group's next
+  member and rests nothing. Its `.403` never renews or marks the sign-in.
 
 ## Usage and check-in
 
@@ -344,6 +349,10 @@ measurements and code of [HuHong-Tao](https://github.com/yuweihao17/codearts/pul
   `modalities.input: ["text", "image"]`；kernel 也是把图片以 data URL 发到同一个 `/api/v2/chat/completions`，
   五个模型都能读图。其余模型仍声明为只收文本（码道对图片回 `InferHub.001001020.406`「The request model is not multimodal」），
   magpie 会替模型描述图片或把图片略去；这个拒绝不论放在 200 里还是带别的状态码，都换算为 `400`，而不是让智能体反复重试的 `502`。
+  码道的内容审核（`InferHub.ModelArts.81011.403`「抱歉，我无法提供关于您提问内容的建议…」）拒绝的是这一轮请求的内容，
+  不是账号，同一账号下一次请求照常回答。0.3.30 起它不论放在 200 里还是带别的状态码，都换算为错误类型
+  `content_filter` 的 `400`（附码道原话和错误码），magpie 会交给路由组的下一个成员，不让账号休息；
+  其中的 `.403` 不会触发续期，也不会把登录标为过期。
 - **用量与签到**：总积分决定账号是否可用，其余积分桶只做明细；另有每日免费额度窗口。各批积分的到期
   时间读自码道控制台同一批接口，读不到时退回插件的签到账本 `~/.config/magpie/codearts-checkins.json`
   （这部分仍在用更多账号验证，请以控制台为准）。`auth.checkin` 与客户端「限时福利 → 每日领取」一致

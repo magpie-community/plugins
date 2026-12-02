@@ -1451,6 +1451,30 @@ function isNotMultimodal(codeOrText) {
   return /InferHub\.001001020\.406|not multimodal/i.test(String(codeOrText ?? ""))
 }
 
+/**
+ * CodeArts' content check turning a request away (`InferHub.ModelArts.81011.403`
+ * "抱歉，我无法提供关于您提问内容的建议。作为 AI 编程助手…", plugins#1868: a
+ * design task from DeepSeek Harness, while the same account and model answered
+ * the requests around it). It is about what the request asks, not the account:
+ * no renewal, no mark, whatever status it comes with (its `.403` is not the
+ * sign-in). It goes to magpie as a safety-filter refusal, a 400 whose error is
+ * `content_filter`, which magpie hands to the group's next member without
+ * resting this account.
+ */
+const CONTENT_REFUSED = /InferHub\.ModelArts\.81011\b/
+
+function isContentRefused(codeOrText) {
+  return CONTENT_REFUSED.test(String(codeOrText ?? ""))
+}
+
+function contentRefusedResponse(code, text) {
+  const said = firstOf(errorMessageOf(text), "CodeArts refused the request's content")
+  return new Response(
+    JSON.stringify({ error: { message: `${said} (${code || "InferHub.ModelArts.81011.403"})`, type: "content_filter", code: "content_filter" } }),
+    { status: 400, headers: { "content-type": "application/json", "X-Magpie-Sign-In": "kept" } },
+  )
+}
+
 /** Does this event carry part of an answer (not only a role or a keepalive)? */
 function eventHasContent(event) {
   const choice = Array.isArray(event?.choices) ? event.choices[0] : undefined
@@ -2008,6 +2032,8 @@ async function signedFetch(cred, input, init, context) {
 
       if (isBodyTooLarge(text)) return bodyTooLargeResponse(body.length, code)
       if (isOverInferHubLimit(body.length, code || text)) return bodyTooLargeResponse(body.length, code, 10)
+      // before the 401/403 rules: a content refusal is never the sign-in
+      if (isContentRefused(code || text)) return contentRefusedResponse(code, text)
       if (res.status === 401 || isStaleCredential(text)) {
         if (!renewed && context.renewCredential) {
           renewed = true
