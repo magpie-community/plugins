@@ -12,7 +12,10 @@
 // keeps its own sign-in in ~/.amr/config.json, a different (machine-issued)
 // pair of keys, and this plugin never touches it.
 
-import { hostname } from "node:os"
+import { homedir, hostname } from "node:os"
+import { createHash, randomUUID } from "node:crypto"
+import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 
 // JSON modules have a default export only, in Bun as in Node
 import pkg from "./package.json" with { type: "json" }
@@ -227,7 +230,16 @@ function authOf(user, keys = {}) {
 // ---- HTTP --------------------------------------------------------------------
 
 async function readJSON(res) {
-  const raw = await res.text().catch(() => "")
+  // an answer comes from the vendor and may be any size; one megabyte is far
+  // past anything this plugin reads, and taking a larger one would stall the
+  // host on a body it is going to discard
+  if (Number(res.headers?.get?.("content-length") ?? 0) > MAX_BODY) {
+    // the body is never read, so it is cancelled rather than left open: an
+    // unread body keeps the connection out of the pool until it times out
+    await res.body?.cancel?.().catch(() => {})
+    return { __text: "" }
+  }
+  const raw = (await res.text().catch(() => "")).slice(0, MAX_BODY)
   try {
     return raw ? JSON.parse(raw) : null
   } catch {
@@ -235,13 +247,22 @@ async function readJSON(res) {
   }
 }
 
+// Both keys this plugin holds have a fixed prefix, so one the vendor reflects
+// back — in an error body, in a message — is cut here. It is cut before the
+// body is shortened, which would otherwise leave half a key that no longer
+// matches the pattern and would go out as it is.
+const KEY = /(vela_ctrl_|sk-amr-)[A-Za-z0-9_-]+/g
+const scrub = (s) => s.replace(KEY, (_, prefix) => `${prefix}…`)
+
 // said() is the vendor's own words, never a page of HTML.
 function said(body, fallback) {
   const raw = body?.error?.message ?? body?.message ?? body?.error ?? body?.__text
-  const s = typeof raw === "string" ? raw.trim() : ""
+  const s = typeof raw === "string" ? scrub(raw.trim()) : ""
   if (!s || s.startsWith("<")) return fallback
   return s.length > 300 ? s.slice(0, 300) + "…" : s
 }
+
+const MAX_BODY = 1 << 20
 
 async function api(base, path, { key, body, method = "GET", signal } = {}) {
   const headers = { accept: "application/json", "user-agent": SOURCE }
@@ -354,6 +375,20 @@ function usedPercent(used, limit) {
 
 // The window's name as the vendor's card says it: hours under a day, days
 // above, the week's as "7 days".
+// the vendor names a window in English ("5 hours"), and the Chinese half of a
+// message reads badly with it spliced in, so the name is translated for that
+// half only. Anything unrecognised is passed through rather than invented.
+function zhName(name) {
+  const s = text(name)
+  if (!s) return ""
+  return s
+    .replace(/\bdays?\b/gi, "天")
+    .replace(/\bhours?\b/gi, "小时")
+    .replace(/\bminutes?\b/gi, "分钟")
+    .replace(/\bweeks?\b/gi, "周")
+    .replace(/\bmonths?\b/gi, "个月")
+}
+
 function windowName(seconds) {
   const s = Number(seconds)
   if (!Number.isFinite(s) || s <= 0) return "Allowance"
@@ -554,9 +589,472 @@ function modelsOf(catalog) {
   return out
 }
 
+// ---- reset cards -------------------------------------------------------------
+
+// A reset card clears the Design Plan's usage windows once. The account earns
+// them from the invite campaign (open-design.ai/cloud/reset) and from the
+// vendor's own grants; a card stops being usable 30 days after it was issued.
+// The control plane lists them by tab — "available" is what can still be
+// spent, "history" is every card the account has held, spent ones included.
+//
+// A spend is asked at an operation id this side chooses. The vendor's own
+// console keeps that id beside the card it is for (sessionStorage) and asks
+// the same operation again after a lost answer, which is what makes a retry
+// free: the same id twice is the same spend. This keeps the same three values
+// per account (`pending`, below) and resumes at that id — never at a new one,
+// which would spend a second card to clear windows already cleared.
+const CARDS = "/api/v1/reset-cards"
+const USE_RESET = "use-reset"
+
+// The second button, and the only one that is always there: it opens the page
+// that says what a reset card is and how one is earned, so an account holding
+// none is told why rather than shown nothing. It spends nothing — magpie opens
+// the url in the browser and the plugin never touches a card for it.
+const HELP = "reset-cards-help"
+const HELP_URL = "https://open-design.ai/cloud/reset"
+
+// The vendor answers a spend and an operation read with one shape: the card,
+// the operation, the workspace, the windows it cleared, and `state`, which is
+// "used" once the reset landed. Nothing else in that body says it worked, so
+// nothing else here is read as success — a status word invented here would
+// turn every real success into "still clearing" the day it disagreed.
+const USED = "used"
+
+// A refusal the control plane means to be final: the card is gone, the
+// sign-in is wrong, or that workspace may not be reset. Anything else — a
+// dropped connection, a gateway 5xx, an answer in a shape not above — leaves
+// the outcome unknown, and the operation id is kept for the next attempt.
+const FINAL = [400, 401, 402, 403, 404, 409, 422]
+
+// What a read of /reset-operations/{id} can say. The distinction is the whole
+// safety of this feature, and it is not the one that looks obvious:
+//
+//   NO_RECORD  the control plane has never heard of that operation, so the
+//              spend cannot have landed. This is the ONLY reading that
+//              licenses asking the spend again at that same id.
+//   LANDED     the operation is over and it cleared the windows.
+//   FAILED_OP  the operation is over and it cleared nothing.
+//   UNKNOWN_OP everything else: a body this plugin does not know the shape of,
+//              an operation still settling, a read that failed, a 401.
+//
+// "Unknown" is not "did not spend". Treating it as "did not spend" is what
+// spends a second card to clear windows the first already cleared, so it must
+// stop the click and keep the record instead.
+const NO_RECORD = "no-record"
+const LANDED = "landed"
+const FAILED_OP = "failed-operation"
+const UNKNOWN_OP = "unknown-operation"
+
+// States that mean the operation is over and cleared nothing. Only these, and
+// only on a body that names this very operation, take a record off the disk.
+const FAILED_STATES = new Set(["failed", "error", "canceled", "cancelled", "expired", "rejected"])
+
+// A spend is asked again only when no answer came back, and twice more at
+// most: the control plane is what decides whether it landed, and a fourth ask
+// only lengthens the window in which nothing is known.
+const SPEND_TRIES = 3
+const RETRY_GAP = 500
+
+// How long one click may take before it reports the outcome as unknown rather
+// than hold the button open. Nothing here re-sends a spend the budget cut off.
+const ACTION_BUDGET = 45_000
+
+const signInExpired = () => Object.assign(
+  new Error("Open Design refused the account's sign-in — sign in again. · Open Design 拒绝了这个账号的登录，请重新登录。"),
+  { signIn: "expired" },
+)
+
+// cardsOf reads one tab of the account's cards, and only the ones that can be
+// spent now. A body that is not this endpoint's list is a read that failed,
+// not an account holding none: an empty list is `items: []`, and answering
+// "no cards" for a shape this plugin doesn't know is the one answer it cannot
+// support — it looks exactly like an account that has none, forever.
+async function cardsOf(controlKey, tab, { signal } = {}) {
+  const q = `?limit=100${tab ? `&tab=${encodeURIComponent(tab)}` : ""}`
+  const r = await api(CONTROL, CARDS + q, { key: controlKey, signal })
+  if (r.status === 401 || r.status === 403) throw signInExpired()
+  if (!r.ok) throw new Error(`the reset-card read answered ${r.status} (${said(r.body, "no reading")}) · 读取重置卡失败：${r.status}`)
+  if (!Array.isArray(r.body?.items)) throw new Error("the reset-card list answered a shape this plugin does not know · 重置卡列表返回的形状本插件无法识别")
+  const now = Date.now()
+  return r.body.items
+    .map((c) => ({
+      id: text(c?.id),
+      state: text(c?.state),
+      label: text(c?.sourceLabel),
+      issuedAt: when(c?.issuedAt),
+      expiresAt: when(c?.expiresAt),
+    }))
+    // a card the vendor gives no id for cannot be spent; one that is not
+    // "available" — spent from the console, or expired — must not be offered,
+    // or the button picks it again on every click and never gets past it
+    .filter((c) => c.id && (!c.state || c.state === "available"))
+    .filter((c) => !c.expiresAt || Date.parse(c.expiresAt) > now)
+}
+
+// cardToSpend is the card a click spends: the one that runs out first, so none
+// that lasts longer goes before it. A card whose expiry can't be read goes
+// last, never first — an unreadable date is not evidence of an early one.
+function cardToSpend(cards) {
+  const at = (c) => {
+    const t = Date.parse(c?.expiresAt ?? "")
+    return Number.isFinite(t) ? t : Infinity
+  }
+  return [...(cards ?? [])].sort((a, b) => at(a) - at(b))[0] ?? null
+}
+
+// spendCard asks the control plane to spend one card at the workspace whose
+// windows it clears, at the operation id it was given. Only an answer that
+// never arrived is asked again, and always at that same id. `tries` is how many
+// times it was asked, which is what tells a refusal to a first ask apart from a
+// refusal to a re-ask: the second is ambiguous, because the vendor may be
+// answering "that card is already used" about the very operation being asked.
+async function spendCard(controlKey, { cardId, workspaceId, operationId, signal, nap = sleep } = {}) {
+  const path = `${CARDS}/${encodeURIComponent(cardId)}/use`
+  const body = { operationId, workspaceId }
+  let r = null
+  let tries = 0
+  for (let attempt = 1; attempt <= SPEND_TRIES; attempt++) {
+    tries = attempt
+    try {
+      r = await api(CONTROL, path, { key: controlKey, method: "POST", body, signal })
+    } catch {
+      // a connection that dropped is not an answer: the spend may well have
+      // landed, so it is asked again at the same id and never at a new one
+      r = null
+    }
+    if (r && (r.ok || FINAL.includes(r.status))) return { r, tries }
+    if (signal?.aborted) break
+    if (attempt < SPEND_TRIES) await nap(RETRY_GAP * attempt)
+  }
+  return { r, tries }
+}
+
+// readOperation reads what became of a spend, and says which of the four things
+// above it is. A 401 is the sign-in, not the card: it is reported as unknown
+// because it says nothing about whether the spend landed, and a sign-in that
+// lapsed must not take a card's record with it.
+async function readOperation(controlKey, op, { signal } = {}) {
+  let r
+  try {
+    r = await api(CONTROL, `/api/v1/reset-operations/${encodeURIComponent(op.operationId)}`, { key: controlKey, signal })
+  } catch {
+    return { kind: UNKNOWN_OP }
+  }
+  if (r.status === 404) return { kind: NO_RECORD }
+  if (r.status === 401 || r.status === 403) return { kind: UNKNOWN_OP, signIn: true }
+  if (!r.ok) return { kind: UNKNOWN_OP }
+  if (usedBy(r.body, op)) return { kind: LANDED, body: r.body }
+  const state = text(r.body?.state).toLowerCase()
+  // a terminal failure has to name this operation: a body about some other
+  // spend is not evidence that this one failed
+  if (FAILED_STATES.has(state) && text(r.body?.operationId) === op.operationId) {
+    return { kind: FAILED_OP, body: r.body, state }
+  }
+  return { kind: UNKNOWN_OP, body: r.body }
+}
+
+// usedBy says whether a body is the answer to this spend. The vendor's own
+// console checks the same four things; a body naming another card or another
+// operation is not evidence that this card was spent.
+function usedBy(body, { cardId, operationId, workspaceId }) {
+  return text(body?.state) === USED
+    && text(body?.cardId) === cardId
+    && text(body?.operationId) === operationId
+    && text(body?.workspaceId) === workspaceId
+}
+
+// magpie shows a card action's label and confirm as they are written — it does
+// not localize them, and it hands a plugin no locale to localize by (the input
+// it passes carries option, options, load, tag, usage, account and cardActions,
+// and nothing else). So both languages go in the one string, English first as
+// the rest of this plugin writes it, and the Chinese after a "·". The label
+// stays inside magpie's 40 characters and the confirm inside its 300.
+const LABEL = "Use a reset card · 用一张重置卡"
+const HELP_LABEL = "Get reset cards · 获取重置卡"
+// shown instead of the spend confirm when a record is still waiting: that
+// click settles it and spends nothing
+const SETTLE = "Settle the reset this account already started: it checks that one card and, only if the control plane never got it, re-asks that same card. · 结算上一笔已开始的重置：只查那一张卡，只有控制面没收到的情形才补发同一张，不换卡。"
+
+function confirmText(count, first) {
+  const many = count === 1 ? "card" : "cards"
+  const ends = first?.expiresAt ? ` The first runs out ${when(first.expiresAt).slice(0, 10)}.` : ""
+  const endsZh = first?.expiresAt ? `最早一张 ${when(first.expiresAt).slice(0, 10)} 到期。` : ""
+  return `Spend 1 of the ${count} reset ${many} this account holds; it clears the Design Plan's usage windows once, and cannot be undone.${ends}`
+    + ` · 将用掉 ${count} 张重置卡中的 1 张，清空一次 Design Plan 用量窗口，不可撤销。${endsZh}`
+}
+
+// clearedMessage names the windows the answer says were cleared, rather than
+// asserting which two a card clears: the answer carries them, and a card that
+// cleared something else must not be described as this one.
+function clearedMessage(body) {
+  const names = (Array.isArray(body?.windows) ? body.windows : [])
+    .map((w) => text(w?.name) || windowName(w?.durationSeconds))
+    .filter(Boolean)
+  return names.length
+    ? `Reset card used: ${names.join(" and ")} cleared. · 重置卡已使用：${names.map(zhName).join("、")} 已清空。`
+    : "Reset card used. · 重置卡已使用。"
+}
+
+// The three ways a spend can end without a cleared window, each saying whether
+// the card is gone, so a reader knows what to do next.
+const UNCONFIRMED = (where) => `The reset was not confirmed: the card may already be spent. Clicking again checks that same operation, not a new card. Record: ${where} · 结果未确认：这张卡可能已用掉；再点是查同一笔，不花新卡。`
+const FAILED_WORD = {
+  failed: ["failed", "失败"], error: ["failed", "失败"], rejected: ["was rejected", "被拒绝"],
+  canceled: ["was cancelled", "已被取消"], cancelled: ["was cancelled", "已被取消"], expired: ["expired", "已过期"],
+}
+const failedReset = (state) => {
+  const [en, zh] = FAILED_WORD[String(state).toLowerCase()] ?? ["failed", "失败"]
+  return new Error(`The reset ${en}: nothing was cleared, and that card is gone. · 重置${zh}：没有清空任何窗口，这张卡已作废。`)
+}
+// the vendor's own sentence is worth keeping, but it is not trusted to be
+// short: magpie cuts a message at 300 characters, and a term that starts at the
+// end of a long one is lost, so it is cut here with room left for the rest
+const refusedReset = (r) => new Error(`the reset was refused · 重置卡被拒绝：${said(r?.body, `answered ${r?.status ?? 0}`).slice(0, 160)}`)
+
+// Every name a sign-in answers to, because the record has to be found again by
+// whichever host and whichever sign-in form comes next. The window signs in
+// with an account and the terminal may paste a control key for the same
+// account: one name would miss the other's record, and a missed record is a
+// second card. The key itself is never written; its hash is a name that still
+// matches the same credential next time.
+function accountIdsOf(a, controlKey) {
+  const ids = [text(a?.accountId), text(a?.email), text(a?.uid)].filter(Boolean)
+  if (controlKey) ids.push("key:" + createHash("sha256").update(controlKey).digest("hex").slice(0, 16))
+  return [...new Set(ids)]
+}
+
+// Where a spend that was never confirmed is kept. magpie runs one plugin host
+// per `magpie quota action`, and the window's host is long-lived, so two hosts
+// can be looking at the same account at once: an id kept only in memory would
+// be lost between them, and the second click would spend a second card. The
+// vendor's console keeps the same three values in sessionStorage for the same
+// reason this keeps them beside magpie's config.
+//
+// Two rules make the file worth trusting, and both are load-bearing:
+//   * a file that cannot be read is NOT an account with nothing pending. Only
+//     "there is no file" means that. Anything else stops the spend, because the
+//     record is the one thing standing between a lost answer and a second card.
+//   * a record that cannot be written stops the spend before the POST, for the
+//     same reason in the other direction.
+// Where the record of a spend lives. NOT input.directory: magpie hands a plugin
+// the project directory there (the host falls back to process.cwd()), and a
+// record kept beside a project is a record the next click cannot find the
+// moment it runs from another directory -- which is exactly the case this file
+// exists to survive. Two hosts started anywhere by the same user share this one.
+const STATE_DIR = join(homedir(), ".magpie", "opendesign")
+const PENDING = "opendesign-reset-pending.json"
+const LOCK = "opendesign-reset-pending.lock"
+// a lock this old was left by a host that died, not by one that is spending:
+// it is longer than any single click is allowed to take
+const LOCK_STALE = ACTION_BUDGET * 3
+const LOCK_RECLAIM_BUDGET = 3_000
+// a credential that an earlier build could write where a name belongs
+const KEY_SHAPED = /(vela_ctrl_|sk-amr-)/
+// the vendor refuses an operation id that is not a v4 UUID (400), so a record
+// carrying anything else could never settle: it is treated as damaged
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function storeOf(directory) {
+  const dir = text(directory)
+  const file = dir ? join(dir, PENDING) : ""
+  const lockFile = dir ? join(dir, LOCK) : ""
+
+  const where = () => (file ? file : "no directory")
+
+  // a spend needs somewhere to keep its record; the directory is made on first
+  // use, and one that cannot be made stops the click before anything is spent
+  const needFile = () => {
+    if (!dir) {
+      throw new Error("This plugin has no directory to record a spend in, so nothing was spent. · 本插件没有可写目录记录这次操作，没有花掉任何卡。")
+    }
+    try {
+      mkdirSync(dir, { recursive: true, mode: 0o700 })
+    } catch (e) {
+      throw new Error(`The directory a reset record needs could not be made, so nothing was spent (${dir}): ${e?.message ?? e} · 无法创建重置记录所需的目录，没有花掉任何卡`)
+    }
+  }
+
+  // A record leaves this file only when the control plane settles it. Nothing
+  // is dropped on age: an old entry is the one thing that stops a spend whose
+  // answer was lost from being repeated, and the way out of a record that can
+  // never settle is a human deleting it, not a timer that forgets a card.
+  const read = () => {
+    needFile()
+    let raw
+    try {
+      raw = readFileSync(file, "utf8")
+    } catch (e) {
+      if (e?.code === "ENOENT") return []
+      throw new Error(`The record of an earlier reset could not be read, so nothing was spent (${where()}): ${e?.message ?? e} · 无法读取上一次重置的记录，没有花掉任何卡`)
+    }
+    let parsed
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      throw new Error(`The record of an earlier reset is damaged, so nothing was spent (${where()}). A reset may already have been spent; check the account before deleting the file. · 上一次重置的记录已损坏，没有花掉任何卡。这张卡可能已经用掉，删文件前先确认。`)
+    }
+    if (!Array.isArray(parsed?.pending)) {
+      throw new Error(`The record of an earlier reset is not in the shape this plugin writes, so nothing was spent (${where()}) · 上一次重置的记录格式不符，没有花掉任何卡`)
+    }
+    const entries = parsed.pending.map((e) => ({
+      // every name this sign-in answers to, so a record written by the window
+      // is found by the command line, and one written after a sign-in change
+      // is still found under the name that did not change
+      // Every name this sign-in answers to. A key is never one of them: an
+      // earlier build fell back to writing the control key itself here, and a
+      // credential is not a name, so it is dropped and the entry is judged on
+      // whatever is left.
+      ids: (Array.isArray(e?.ids) ? e.ids : [e?.account])
+        .map(text)
+        .filter((id) => id && !KEY_SHAPED.test(id)),
+      cardId: text(e?.cardId),
+      operationId: text(e?.operationId),
+      workspaceId: text(e?.workspaceId),
+      at: Number(e?.at ?? 0),
+    }))
+    // An entry this plugin cannot place is not an entry it may drop, nor one it
+    // may fill in. Dropping it erases the only record of a spend that may have
+    // landed. Filling a missing card id from the account's current cards is
+    // worse: the card whose fate is unknown is the one that was asked about, so
+    // a substitute is a DIFFERENT card asked at the old operation id, and it
+    // gets spent. Every part has to be there.
+    const broken = entries.find((e) => !e.ids.length || !e.cardId || !e.workspaceId || !UUID.test(e.operationId))
+    if (broken) {
+      throw new Error(`The record of an earlier reset has an entry this plugin cannot place, so nothing was spent (${where()}). A reset may already have been spent: check the account before deleting that entry · 上一次重置的记录里有一条无法识别，没有花掉任何卡（${where()}）。这张卡可能已经用掉，删掉那条之前请先去控制台核对`)
+    }
+    return entries
+  }
+
+  const write = (entries) => {
+    needFile()
+    // A name nobody can predict, created with `wx` so a symlink planted at it is
+    // refused rather than followed. 0600 keeps the account names and card ids to
+    // their owner on POSIX; on Windows the mode is ignored and the protection is
+    // whatever ACL the directory already carries.
+    const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`
+    try {
+      writeFileSync(tmp, JSON.stringify({ pending: entries }, null, 1), { flag: "wx", mode: 0o600 })
+      renameSync(tmp, file)
+    } catch (e) {
+      try { unlinkSync(tmp) } catch {}
+      throw new Error(`The record of this reset could not be written, so nothing was spent (${where()}): ${e?.message ?? e} · 无法写入这次重置的记录，没有花掉任何卡`)
+    }
+  }
+
+  // Reclaiming moves a lock only if it is old, and confirms afterwards that it
+  // moved the one it judged old. Two hosts that both decide a lock is stale
+  // cannot both unlink it: the rename is atomic and only one wins, so the other
+  // finds nothing to take and goes back to waiting.
+  // Is the lock held by a host that may still be spending? One answer, one
+  // meaning: a lock younger than the stale bar is live, and a live lock is
+  // never taken.
+  const lockIsLive = () => {
+    try {
+      return Date.now() - statSync(lockFile).mtimeMs <= LOCK_STALE
+    } catch (e) {
+      // only "there is no lock" means no lock is live. A permission or handle
+      // problem is not evidence that nobody is spending, and taking it as that
+      // would let this host reclaim a lock that is in use.
+      if (e?.code === "ENOENT") return false
+      throw e
+    }
+  }
+
+  // Take a lock whose holder is demonstrably gone. It reports nothing: the
+  // caller simply tries to create its own again, and whether that worked is
+  // answered by the create, not by this.
+  const reclaimStale = () => {
+    try {
+      if (Date.now() - statSync(lockFile).mtimeMs <= LOCK_STALE) return
+    } catch {
+      return // it went away by itself
+    }
+    const aside = `${lockFile}.${process.pid}.${randomUUID()}`
+    try {
+      renameSync(lockFile, aside)
+    } catch {
+      return
+    }
+    let give = false
+    try {
+      // a rename keeps the mtime, so a fresh lock grabbed by mistake admits it
+      give = Date.now() - statSync(aside).mtimeMs <= LOCK_STALE
+    } catch {}
+    if (give) {
+      // put a live lock back if the slot is free. When it is not, the copy is
+      // left alone rather than deleted: deleting it would destroy the only
+      // record of which host held that lock.
+      try { writeFileSync(lockFile, readFileSync(aside, "utf8"), { flag: "wx", mode: 0o600 }) } catch { return }
+    }
+    try { unlinkSync(aside) } catch {}
+  }
+
+  // The lock is what makes "one spend at a time" true across the window's host
+  // and a command line's; an in-process flag only ever covers one of them. It is
+  // one lock for the file rather than one per account, because the file it
+  // guards is one file, and a write by one account rewrites all of it.
+  const lock = async () => {
+    needFile()
+    // what the lock holds is what makes it ours: a reclaim followed by a
+    // release must be able to tell "still mine" from "someone else's by now"
+    const mine = `${process.pid} ${randomUUID()}`
+    const deadline = Date.now() + LOCK_RECLAIM_BUDGET
+    for (;;) {
+      try {
+        writeFileSync(lockFile, mine, { flag: "wx", mode: 0o600 })
+        const held = () => {
+          try { return readFileSync(lockFile, "utf8") === mine } catch { return false }
+        }
+        return {
+          held,
+          release: () => {
+            // deleting unconditionally would delete a lock another host has
+            // taken since, and let a third one in on top of it
+            if (held()) { try { unlinkSync(lockFile) } catch {} }
+          },
+        }
+      } catch (e) {
+        if (e?.code !== "EEXIST") {
+          throw new Error(`The lock a reset needs could not be taken, so nothing was spent (${lockFile}): ${e?.message ?? e} · 无法取得重置所需的锁，没有花掉任何卡`)
+        }
+      }
+      // A lock that is not stale belongs to a spend happening right now, so it
+      // is refused rather than waited for. Waiting is how one intent becomes
+      // two: the moment it is released the record is settled and empty, and a
+      // queued click would read that emptiness as "nothing pending" and pick a
+      // second card. Only a lock whose holder is gone is taken.
+      if (lockIsLive()) {
+        throw new Error("Another reset is running, so nothing was spent. · 还有一笔重置正在进行，没有花掉任何卡。")
+      }
+      reclaimStale()
+      if (Date.now() > deadline) {
+        throw new Error("Another reset is running, so nothing was spent. · 还有一笔重置正在进行，没有花掉任何卡。")
+      }
+      await sleep(100)
+    }
+  }
+
+  return { read, write, lock, where }
+}
+
 // ---- the plugin --------------------------------------------------------------
 
-export const OpenDesignAuthPlugin = async () => {
+export const OpenDesignAuthPlugin = async (input) => {
+  // magpie's own switch: it is true only where a card action is shown and run.
+  // An older magpie, and OpenCode, leave it out — and then usage lists none,
+  // and action refuses rather than spend a card no one was asked about.
+  const cardActions = Boolean(input?.magpie?.cardActions)
+
+
+  // The record of a spend is read from disk inside every click, never once at
+  // construction: the window's host outlives many clicks, and a command line's
+  // host is a different process entirely, so a copy taken when this one started
+  // would miss (and then overwrite) what the other had written.
+  const store = storeOf(text(input?.stateDirectory) || STATE_DIR)
+  // one spend at a time per account, within this host. Across hosts the lock
+  // file does the same job; this only saves the round trip.
+  const running = new Map()
+
   // the account's workspace, one read for a while
   const workspaces = new Map()
   const workspace = async (controlKey) => {
@@ -576,16 +1074,16 @@ export const OpenDesignAuthPlugin = async () => {
     const a = await getAuth().catch(() => null)
     const controlKey = controlKeyOf(a)
     if (!controlKey) {
-      return { windows: [], error: "Signed in with an API key: the Design Plan allowance needs the account sign-in.", signIn: "kept" }
+      return { windows: [], error: "Signed in with an API key: the Design Plan allowance needs the account sign-in. · 用 API key 登录时读不到 Design Plan 额度，需要改成账号登录。", signIn: "kept" }
     }
     const signal = AbortSignal.timeout(30_000)
     try {
       const id = await workspace(controlKey)
       const preflight = await api(CONTROL, `/api/v1/workspaces/${encodeURIComponent(id)}/billing/preflight`, { key: controlKey, signal })
       if (preflight.status === 401 || preflight.status === 403) {
-        return { windows: [], error: "Open Design refused the account's sign-in — sign in again.", signIn: "expired" }
+        return { windows: [], error: "Open Design refused the account sign-in — sign in again. · Open Design 拒绝了这个账号的登录，请重新登录。", signIn: "expired" }
       }
-      if (!preflight.ok) throw new Error(`the Design Plan read answered ${preflight.status} (${said(preflight.body, "no reading")})`)
+      if (!preflight.ok) throw new Error(`the Design Plan read answered ${preflight.status} (${said(preflight.body, "no reading")}) · 读取 Design Plan 额度失败（${preflight.status}）`)
       // the summary takes a timeZone, but nothing read here depends on it
       // (only its own updatedAt and usageCount do), so none is sent
       const summary = await api(CONTROL, "/api/v1/billing/summary", { key: controlKey, signal })
@@ -603,11 +1101,242 @@ export const OpenDesignAuthPlugin = async () => {
         if (text(summary.body?.subscriptionStatus)) out.renew = summary.body?.subscriptionCancelAtPeriodEnd ? "off" : "auto"
       }
       if (plan && plan.eligible === false) {
-        out.error = "This account has no Design Plan allowance: its requests draw on the wallet balance."
+        out.error = "This account has no Design Plan allowance: its requests draw on the wallet balance. · 这个账号没有 Design Plan 额度，请求走钱包余额。"
+      }
+      // The count is what the list holds, not the campaign's
+      // `usage.remainingSuccessfulUses`: that counter tracks the six
+      // invite-earned uses and does not move for a card the vendor granted
+      // (measured: a card from `pool_admin_targeted_reset_v1` was spent on
+      // 2026-11-30 and the counter still read 0 of 6). Showing it as the card
+      // count would say "none used" to an account that used one.
+      //
+      // A reading that worked is reported even when it holds no card: magpie
+      // renders `count: 0` as "0 resets" (measured), and an account that has
+      // none is better told so, with the page that explains how one is earned,
+      // than shown nothing at all. A reading that failed reports nothing here,
+      // so the line is absent rather than a made-up zero — the two cases must
+      // not look the same.
+      const cards = await cardsOf(controlKey, "available", { signal }).catch(() => null)
+      if (cards) {
+        const first = cardToSpend(cards)
+        out.resets = { count: cards.length, ...(first?.expiresAt && { until: first.expiresAt }) }
+      }
+      // the page button is offered whether or not the card read worked: it
+      // spends nothing, and a read that failed is exactly when a reader wants
+      // to be told what a card is and where they come from
+      // A spend whose answer was lost leaves a record, and the click that
+      // settles it is this same action. When the card it names was the last
+      // one, the vendor now lists no cards at all -- so the button has to come
+      // from the record, not from the count, or the only way to settle it is
+      // to edit the file by hand.
+      let carried = null
+      try {
+        const ids = accountIdsOf(a, controlKey)
+        carried = store.read().find((e) => e.ids.some((id) => ids.includes(id))) ?? null
+      } catch (e) {
+        // a record this plugin cannot read is reported when a click runs, not
+        // here -- but saying nothing at all would leave the card looking as if
+        // nothing were wrong, so the reason is put on the card as well
+        out.error = scrub(String(e?.message ?? e)).slice(0, 300)
+      }
+      if (cardActions) {
+        const use = carried
+          ? { id: USE_RESET, label: LABEL, confirm: SETTLE }
+          : cards?.length
+            ? { id: USE_RESET, label: LABEL, confirm: confirmText(cards.length, cardToSpend(cards)) }
+            : null
+        out.actions = [...(use ? [use] : []), { id: HELP, label: HELP_LABEL }]
       }
       return out
     } catch (e) {
-      return { windows: [], error: `Open Design usage: ${e?.message ?? e}`, signIn: "kept" }
+      return { windows: [], error: `Open Design usage: ${scrub(String(e?.message ?? e))}`, signIn: "kept", ...(cardActions ? { actions: [{ id: HELP, label: HELP_LABEL }] } : {}) }
+    }
+  }
+
+  // action is magpie's own hook: the button on the usage card runs it, and
+  // only when the user clicks it — never on a timer, a reading, or a request.
+  // Spending a card is the one thing that changes anything, and the card it
+  // spends is read here rather than carried from the reading that drew the
+  // button: a card can be spent elsewhere between the two, and the id must be
+  // one the account still holds. The other button only opens a page.
+  const action = async (getAuth, provider, { id, signal } = {}) => {
+    if (id === HELP) return { url: HELP_URL }
+    if (id !== USE_RESET) throw new Error(`Open Design has no card action called ${id} · Open Design 没有这个卡片操作`)
+    // the button is only drawn where magpie runs card actions. A call from
+    // anywhere else — an older magpie, OpenCode, another module importing this
+    // one — is refused here rather than spend a card no one was asked about.
+    if (!cardActions) throw new Error("This magpie does not run card actions; nothing was spent. · 这个 magpie 不运行卡片操作，没有花掉任何卡。")
+    const a = await getAuth().catch(() => null)
+    const controlKey = controlKeyOf(a)
+    if (!controlKey) throw new Error("Spending a reset card needs the account sign-in; an API key has no plan to reset. · 用重置卡需要账号登录，API key 没有可重置的套餐。")
+    const ids = accountIdsOf(a, controlKey)
+    // one spend at a time per account within this host: a double-click gets the
+    // first one's answer rather than a second card. Across hosts the lock file
+    // does the same job.
+    const key = ids.join("|")
+    if (running.has(key)) return running.get(key)
+    const run = spend(controlKey, ids, { signal })
+    running.set(key, run)
+    try {
+      return await run
+    } finally {
+      running.delete(key)
+    }
+  }
+
+  // spend is one click's whole spend: resume what an earlier click left, or pick
+  // a card and ask. Two invariants carry the safety of this, both because a
+  // spent card cannot be given back:
+  //
+  //   1. A click reads success from exactly two places — the answer the control
+  //      plane gave to this click's own POST, or an operation record read at the
+  //      very start of the click, which is how the click after a lost answer
+  //      finds out the earlier one landed. It never reads success from an
+  //      operation record consulted after a refusal: a 409 to a re-ask may be
+  //      the control plane saying "that card is used" about this very
+  //      operation, and a click that took it as either success or failure would
+  //      be acting on a guess about a card that may be gone.
+  //   2. Only NO_RECORD — the control plane never having heard of the operation
+  //      — licenses spending a different card. A record this plugin cannot read,
+  //      or one still settling, keeps the record and reports the outcome as
+  //      unknown. "Unknown" is not "did not spend": treating it as that is
+  //      exactly what spends a second card on the next click.
+  //
+  // The record goes to disk before the POST, so a host that never sees the
+  // answer can still learn what became of that operation afterwards.
+  const spend = async (controlKey, ids, { signal } = {}) => {
+    const budget = AbortSignal.timeout(ACTION_BUDGET)
+    // where `any` is missing the caller's cancel counts for more than the
+    // budget: a click the user stopped must stop, even at the cost of the
+    // deadline
+    const bound = (() => {
+      if (!signal) return budget
+      if (typeof AbortSignal.any === "function") return AbortSignal.any([signal, budget])
+      // an older runtime composes the two by hand rather than dropping one:
+      // losing the caller's cancel hangs on a click the user stopped, and
+      // losing the budget hangs on a control plane that never answers
+      const both = new AbortController()
+      const stop = () => both.abort()
+      for (const s of [signal, budget]) s.addEventListener?.("abort", stop, { once: true })
+      return both.signal
+    })()
+
+    const { held, release } = await store.lock()
+    try {
+      const mine = (e) => e.ids.some((id) => ids.includes(id))
+
+      // Every write re-reads the file. The snapshot below is a moment old, and
+      // rewriting the whole file from it would drop an entry another host wrote
+      // in between — including one for another account, whose next click would
+      // then spend a second card.
+      const set = (op) => {
+        // the lock is what makes rewriting this file safe. A host that has lost
+        // it -- reclaimed as stale by someone else -- must not write, or it
+        // would erase the record of the host that holds it now.
+        if (!held()) {
+          throw new Error("Another reset took over this account's record, so nothing was spent. · 另一笔重置接管了这条记录，没有花掉任何卡。")
+        }
+        const rest = store.read().filter((e) => !mine(e))
+        store.write(op ? [...rest, op] : rest)
+      }
+      // a settle that cannot be written must not turn a landed reset into an
+      // error: the card is already gone and the record still says so, so the
+      // next click settles it from there
+      const settled = () => { try { set(null) } catch {} }
+
+      // read inside the lock and inside the click: the window's host and a
+      // command line's are different processes, and a copy taken at start-up
+      // would neither see what the other wrote nor keep it when writing back
+      const held_ = store.read().filter(mine)
+      if (held_.length > 1) {
+        throw new Error(`The record of an earlier reset has two entries for this account, so nothing was spent (${store.where()}) · 上一次重置的记录里同一个账号有两条待定，没有花掉任何卡`)
+      }
+      const carried = held_[0] ?? null
+
+      // what became of a spend an earlier click started and never learned the
+      // end of. Only NO_RECORD sends this click on to ask that same operation
+      // again; a record it cannot read stops the click, because the card may
+      // already be gone and only the control plane can say otherwise.
+      if (carried) {
+        const seen = await readOperation(controlKey, carried, { signal: bound })
+        if (seen.kind === LANDED) {
+          settled()
+          return { message: clearedMessage(seen.body) }
+        }
+        if (seen.kind === FAILED_OP) {
+          settled()
+          throw failedReset(seen.state)
+        }
+        if (seen.kind === UNKNOWN_OP) {
+          // a lapsed sign-in says nothing about the card, so the record stays
+          if (seen.signIn) throw signInExpired()
+          throw new Error(UNCONFIRMED(store.where()))
+        }
+        // NO_RECORD: it never landed. The same operation is asked again, at
+        // that same id, and never at a different card.
+      }
+
+      // the workspace is read again here rather than taken from usage's cache:
+      // this id is the target of something that cannot be undone, and an
+      // account's active workspace can change between two readings. A resumed
+      // spend keeps the workspace it was started at, because an answer is only
+      // this spend's if the workspace matches.
+      const workspaceId = carried?.workspaceId || (await workspaceOf(controlKey, { signal: bound })).id
+      // a resumed spend re-asks the card the record names whether or not the
+      // vendor still lists it: the vendor is the one that knows if it is spent,
+      // and asking about it is the only way to find out
+      const cardId = carried?.cardId || cardToSpend(await cardsOf(controlKey, "available", { signal: bound }))?.id
+      if (!cardId) throw new Error("This account has no reset card to spend. · 这个账号没有可用的重置卡。")
+
+      const operationId = carried?.operationId || randomUUID()
+      // a resume adds this sign-in's names to the record, never replaces
+      // them: dropping an alias here is what makes the record an orphan after
+      // the next sign-in change, and an orphan is a second card
+      const op = { ids: [...new Set([...ids, ...(carried?.ids ?? [])])], cardId, operationId, workspaceId, at: Date.now() }
+      // on disk BEFORE the POST: a host that loses the answer has to be able to
+      // find this operation afterwards, and a record that cannot be written
+      // means no other host could either, so the spend does not happen at all
+      set(op)
+
+      const { r, tries } = await spendCard(controlKey, { cardId, workspaceId, operationId, signal: bound })
+
+      // the sign-in, not the card: the spend was refused before it ran, but the
+      // record is about the card, and signing in again must not lose it
+      if (r?.status === 401 || r?.status === 403) throw signInExpired()
+
+      // the answer to this click's own POST: the one place a POST settles
+      if (r?.ok && usedBy(r.body, op)) {
+        settled()
+        return { message: clearedMessage(r.body) }
+      }
+
+      // A refusal to the first ask of a fresh spend is the answer: that card was
+      // already used before this click touched it, so nothing is owed. On a
+      // re-ask or a resume it is ambiguous instead — the vendor may be answering
+      // "that card is already used" about this very operation — so it is left to
+      // the operation record, and only a record that reports the operation over
+      // takes it away.
+      if (r && FINAL.includes(r.status) && tries === 1 && !carried) {
+        settled()
+        throw refusedReset(r)
+      }
+
+      const seen = await readOperation(controlKey, op, { signal: bound })
+      // Only an operation the control plane says is over, and names, clears the
+      // record. A 404 does NOT, here: the same 404 is what a wrong path, a
+      // gateway rule, or a read that has not caught up would answer, and
+      // clearing on it is exactly how one click spends two cards.
+      if (seen.kind === FAILED_OP) {
+        settled()
+        throw failedReset(seen.state)
+      }
+      // LANDED is deliberately not success here either: the next click reads
+      // this record at its start and settles it, and this click reports what it
+      // honestly knows, which is that the answer never arrived.
+      if (seen.signIn) throw signInExpired()
+      throw new Error(UNCONFIRMED(store.where()))
+    } finally {
+      release()
     }
   }
 
@@ -669,6 +1398,7 @@ export const OpenDesignAuthPlugin = async () => {
     auth: {
       provider: ID,
       usage,
+      action,
       loader: async (getAuth) => {
         const key = runtimeKeyOf(await getAuth().catch(() => null))
         if (!key) return {}
@@ -710,4 +1440,4 @@ export const OpenDesignAuthPlugin = async () => {
 
 // _internal is what the tests read through; magpie calls every exported
 // function as a plugin, so only the plugin itself is exported bare.
-export const _internal = { authOf, signFor, plainThinkingSse, allowances, controlKeyOf, credits, modelsOf, money, rateOf, runtimeKeyOf, said, startDevice, thePlan, usedPercent, waitForDevice, windowName, when, workspaceOf }
+export const _internal = { accountIdsOf, authOf, signFor, plainThinkingSse, allowances, cardToSpend, cardsOf, clearedMessage, controlKeyOf, credits, modelsOf, money, readOperation, rateOf, runtimeKeyOf, said, scrub, spendCard, startDevice, thePlan, usedBy, usedPercent, waitForDevice, windowName, when, workspaceOf }
