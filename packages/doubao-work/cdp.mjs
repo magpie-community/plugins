@@ -86,24 +86,44 @@ export function bundleOf(binary) {
   return i < 0 ? "" : s.slice(0, i + 4)
 }
 
-// openSettled waits for /usr/bin/open to exit. It returns at once with a
-// non-zero status when LaunchServices refuses the bundle (damaged,
-// quarantined, or no GUI session), and what it printed is the only clue;
-// waiting on a debugging port instead would sit out the whole timeout and
-// say only that nothing answered. The app it starts runs on its own: only
-// open itself is waited for.
-function openSettled(child) {
+// openSettled waits for /usr/bin/open to close, within the start's own
+// deadline and signal. It returns at once with a non-zero status when
+// LaunchServices refuses the bundle (damaged, quarantined, or no GUI
+// session), and what it printed is the only clue; waiting on a debugging
+// port instead would sit out the whole timeout and say only that nothing
+// answered. open can also outlive the deadline — a launch waiting on
+// Gatekeeper's first-launch prompt — and then the caller keeps the marker,
+// because the copy may still come up on the port. The app it starts runs on
+// its own: only open itself is waited for.
+function openSettled(child, { until, startedAt, what, signal } = {}) {
   return new Promise((resolve, reject) => {
     let message = ""
-    child.stderr?.on?.("data", (b) => { message += String(b) })
-    child.once("error", (e) => reject(Object.assign(Error(`open: ${e?.message ?? e}`), { code: "app_launch_failed" })))
+    let done = false
+    let timer = null
+    const finish = (fn, value) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      signal?.removeEventListener?.("abort", onAbort)
+      child.removeListener?.("close", onClose)
+      child.removeListener?.("error", onError)
+      fn(value)
+    }
+    const onError = (e) => finish(reject, Object.assign(Error(`open: ${e?.message ?? e}`), { code: "app_launch_failed" }))
     // close, not exit: it comes once stderr is drained, so the message open
     // printed is here
-    child.once("close", (code, signal) => {
-      if (code === 0) return resolve()
-      const why = message.trim() || (signal ? `open was killed by ${signal}` : `open exited with status ${code}`)
-      reject(Object.assign(Error(why), { code: "app_launch_failed" }))
-    })
+    const onClose = (code, signalName) => {
+      if (code === 0) return finish(resolve)
+      const why = message.trim() || (signalName ? `open was killed by ${signalName}` : `open exited with status ${code}`)
+      finish(reject, Object.assign(Error(why), { code: "app_launch_failed" }))
+    }
+    const onAbort = () => finish(reject, signal.reason ?? Object.assign(Error("aborted"), { name: "AbortError" }))
+    timer = until ? setTimeout(() => finish(reject, Object.assign(Error(`${what} did not open its debugging port in ${Math.round((until - startedAt) / 1000)}s`), { code: "app_start_timeout" })), Math.max(0, until - Date.now())) : null
+    child.stderr?.on?.("data", (b) => { message += String(b) })
+    child.once("error", onError)
+    child.once("close", onClose)
+    if (signal?.aborted) onAbort()
+    else signal?.addEventListener?.("abort", onAbort, { once: true })
   })
 }
 
@@ -238,17 +258,28 @@ export class App {
     const args = [`--remote-debugging-port=${port}`, `--user-data-dir=${this.profile}`, ...this.args]
     const [command, argv] = this.launch(args)
     const bundle = this.bundle()
+    const mark = () => {
+      // the copy is started the way launch() says, whether or not it comes
+      // up: a later start may reuse it, and the port says which copy it is
+      try { fs.writeFileSync(this.launchedFile, `${bundle ? "open" : "spawn"} ${port}`) } catch {}
+    }
     const child = this.spawn(command, argv, {
       detached: true,
       stdio: bundle ? ["ignore", "ignore", "pipe"] : "ignore",
     })
     child.unref?.()
-    // a refused bundle is open's own failure: say it now, not after the
-    // app_start_timeout the missing port would have given
-    if (bundle) await openSettled(child)
-    // the copy is started the way launch() says, whether or not it comes
-    // up: a later start may reuse it, and the port says which copy it is
-    try { fs.writeFileSync(this.launchedFile, `${bundle ? "open" : "spawn"} ${port}`) } catch {}
+    if (bundle) {
+      try {
+        await openSettled(child, { until, startedAt: this.startedAt, what: path.basename(this.binary), signal })
+      } catch (e) {
+        // a refused bundle is over, and gets no marker; one still starting
+        // when the deadline or the signal came may still come up on port,
+        // so it is marked as this version's and the next start reuses it
+        if (e?.code !== "app_launch_failed") mark()
+        throw e
+      }
+    }
+    mark()
     return this.waitOn(port, until, signal)
   }
 

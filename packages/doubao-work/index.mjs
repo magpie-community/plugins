@@ -171,6 +171,7 @@ export function createPlugin({ doubao = new Doubao(), newId, pick = choose } = {
               } catch (e) {
                 if (e?.code === "app_missing") return { type: "failed", error: `没有找到${app.name}，请先安装：${app.download}` }
                 if (e?.code === "app_busy") return { type: "failed", error: BUSY(app.name) }
+                if (e?.code === "app_stale") return { type: "failed", error: STALE(app.name) }
                 return { type: "failed", error: "打开豆包失败：" + String(e?.message ?? e) }
               }
               if (!s) return { type: "failed", error: "五分钟内没有在豆包窗口里登录，请再试一次。" }

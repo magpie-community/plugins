@@ -538,10 +538,12 @@ test("STOP presses the break button a running task shows, the reply's 停止 els
 // ---- cdp ----
 
 // openChild is what spawn returns for /usr/bin/open in these tests: it
-// reports the exit status open would, and the stderr it printed.
-const openChild = ({ code = 0, signal = null, err = "" } = {}) => ({
+// reports the exit status open would, and the stderr it printed. hang is an
+// open that never closes (a launch waiting on Gatekeeper's prompt).
+const openChild = ({ code = 0, signal = null, err = "", hang = false } = {}) => ({
   stderr: { on: (ev, cb) => { if (ev === "data" && err) queueMicrotask(() => cb(err)) } },
-  once: (ev, cb) => { if (ev === "close") queueMicrotask(() => cb(code, signal)) },
+  once: (ev, cb) => { if (!hang && ev === "close") queueMicrotask(() => cb(code, signal)) },
+  removeListener() {},
   unref() {},
 })
 
@@ -732,6 +734,55 @@ test("App starts a bundle's binary directly where LaunchServices is not there", 
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }
+  }
+})
+
+// open may still be running when the deadline passes (a launch waiting on
+// Gatekeeper's first-launch prompt). start fails within its timeout, and
+// the marker stays: the copy can still come up on the port, and without it
+// the next start would refuse the plugin's own window as app_stale.
+test("App binds a macOS start's open by the timeout", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
+  try {
+    const bin = path.join(dir, "Doubao.app", "Contents", "MacOS", "Doubao")
+    fs.mkdirSync(path.dirname(bin), { recursive: true })
+    fs.writeFileSync(bin, "")
+    const app = new App({
+      binary: bin, dataDir: dir, owns, platform: "darwin", others: () => [],
+      spawn: () => openChild({ hang: true }),
+      fetchImpl: async () => { throw Error("refused") },
+    })
+    const started = Date.now()
+    const err = await app.start({ timeout: 1000 }).catch((e) => e)
+    expect(err).toMatchObject({ code: "app_start_timeout" })
+    expect(Date.now() - started).toBeLessThan(2000)
+    expect(fs.readFileSync(path.join(dir, "launched"), "utf8")).toMatch(/^open \d+$/)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("App stops a macOS start's open when the signal aborts", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
+  try {
+    const bin = path.join(dir, "Doubao.app", "Contents", "MacOS", "Doubao")
+    fs.mkdirSync(path.dirname(bin), { recursive: true })
+    fs.writeFileSync(bin, "")
+    const ac = new AbortController()
+    const app = new App({
+      binary: bin, dataDir: dir, owns, platform: "darwin", others: () => [],
+      spawn: () => openChild({ hang: true }),
+      fetchImpl: async () => { throw Error("refused") },
+    })
+    const started = Date.now()
+    setTimeout(() => ac.abort(), 50)
+    const err = await app.start({ timeout: 10000, signal: ac.signal }).catch((e) => e)
+    expect(err?.name).toBe("AbortError")
+    expect(Date.now() - started).toBeLessThan(1000)
+    // still maybe on its way up: marked as this version's
+    expect(fs.readFileSync(path.join(dir, "launched"), "utf8")).toMatch(/^open \d+$/)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
   }
 })
 
@@ -931,6 +982,14 @@ test("sign-in waits for the Doubao window's account", async () => {
   const b = await (await busy.auth.methods[0].authorize()).callback()
   expect(b.type).toBe("failed")
   expect(b.error).toContain("退出豆包工作")
+  // a window this version did not start is said as such, not as a failure
+  // to open the app
+  const stale = I.createPlugin({ pick: mac, doubao: { waitSignedIn: async () => { throw Object.assign(Error("stale"), { code: "app_stale" }) } } })
+  const st = await (await stale.auth.methods[0].authorize()).callback()
+  expect(st.type).toBe("failed")
+  expect(st.error).toContain("不是本版本启动的")
+  expect(st.error).toContain("⌘Q")
+  expect(st.error).not.toContain("打开豆包失败")
   const gone = I.createPlugin({ pick: mac, doubao: { waitSignedIn: async () => { throw Object.assign(Error("gone"), { code: "app_missing" }) } } })
   expect(await (await gone.auth.methods[0].authorize()).callback()).toMatchObject({ type: "failed", error: "没有找到豆包工作，请先安装：https://www.doubao.com/work" })
   const linux = I.createPlugin({ pick: () => ({ app: { name: "豆包工作" }, binary: "" }), doubao: { waitSignedIn: async () => ({ signedIn: true, name: "x" }) } })
