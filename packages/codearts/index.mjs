@@ -3442,7 +3442,8 @@ async function readDesktopCredential(dir, { unprotect } = {}) {
   // The Desktop's own entry is the one it rewrites when it renews, so the
   // newest file is the likeliest; the name is a hash of a key name this
   // plugin doesn't know, so the content decides: only a whole credential ends
-  // the search, and anything else is skipped.
+  // the search, and anything else is skipped. Files written in the same tick
+  // are ordered by their name, so the order never depends on the directory's.
   const files = names
     .map((name) => {
       const file = path.join(secretDir, name)
@@ -3454,7 +3455,7 @@ async function readDesktopCredential(dir, { unprotect } = {}) {
       }
       return { file, mtime }
     })
-    .sort((a, b) => b.mtime - a.mtime)
+    .sort((a, b) => b.mtime - a.mtime || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0))
   for (const { file } of files) {
     try {
       const st = fs.statSync(file)

@@ -86,9 +86,9 @@ once the IDE has renewed it, never through STS. Until then a renewal only fails 
 (`503`, the sign-in kept); signing in to another account in the IDE doesn't change this one.
 The account is the IDE's `domainId`.
 
-**Sign in from the CodeArts Desktop on this machine** (since 0.3.30): the CodeArts Desktop app
+**Sign in from the CodeArts Desktop on this machine** (since 0.3.31): the CodeArts Desktop app
 (the Electron one, not the Agent IDE above) keeps its sign-in in Electron's safeStorage, so
-when the Desktop is installed and signed in here, a third method takes its sign-in instead of a
+when the Desktop is installed and signed in here, another method takes its sign-in instead of a
 browser. Its store is `%APPDATA%\codearts`: `Local State` holds `os_crypt.encrypted_key`, the
 32-byte AES key sealed with DPAPI for the current Windows user, and each
 `secretStorage\*.enc` is base64 of `v10` + a 12-byte nonce + AES-256-GCM ciphertext and tag.
@@ -344,7 +344,7 @@ measurements and code of [HuHong-Tao](https://github.com/yuweihao17/codearts/pul
   文件不存在、读不了、写了一半或凭据不全都算「未知」：不提供这个方式，或登录失败并说明原因（不含任何密钥）。
   这种登录没有 refresh token，续期是等 IDE 自己续期后重新读它的文件，绝不走 STS；IDE 还没续期时续期只是暂时失败（`503`，保留登录）。
   账号标识是 IDE 的 `domainId`。
-- **用本机的 CodeArts Desktop 登录**（0.3.30 起）：码道桌面端（就是 Electron 那个，跟上面的码道 IDE 不是同一个程序）
+- **用本机的 CodeArts Desktop 登录**（0.3.31 起）：码道桌面端（就是 Electron 那个，跟上面的码道 IDE 不是同一个程序）
   把登录放在 Electron 的 safeStorage 里，所以本机装了桌面端且已登录时，多一个登录方式，不开浏览器。
   桌面端的存储在 `%APPDATA%\codearts`：`Local State` 的 `os_crypt.encrypted_key` 是用 DPAPI 为当前 Windows 用户
   封起来的 32 字节 AES 钥匙，`secretStorage\*.enc` 是 base64 的 `v10` + 12 字节 nonce + AES-256-GCM 密文与 tag；

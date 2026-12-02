@@ -5367,6 +5367,21 @@ test("the order of the stores is by write time, not by expiry: a store with no e
   assert.equal(r.cred.expires_at, undefined, "a store with no expiry has none")
 })
 
+test("stores written in the same tick are ordered by their name, not by the directory's", async () => {
+  const dir = await desktopFixture({ session: desktopSession() })
+  // Two stores, the same write time: the name decides, so the order never
+  // depends on how the directory lists them.
+  fs.writeFileSync(path.join(dir, "secretStorage", "aaa.enc"), desktopEnc(desktopSession({ accessKey: "DESKAK8" })))
+  const at = (file, seconds) => {
+    const t = new Date(seconds * 1000)
+    fs.utimesSync(file, t, t)
+  }
+  at(path.join(dir, "secretStorage", "s.enc"), 1000)
+  at(path.join(dir, "secretStorage", "aaa.enc"), 1000)
+  const r = await x.readDesktopCredential(dir, { unprotect: desktopUnprotect })
+  assert.equal(r.cred.access_key_id, "DESKAK8", "the name that comes first wins")
+})
+
 test("the Desktop's sign-in is offered only while its store is there", async () => {
   // The IDE's state file is pinned to a place that is not there: what this
   // test counts is the Desktop's method alone, on every machine.
