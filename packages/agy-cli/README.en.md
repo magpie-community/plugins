@@ -119,6 +119,10 @@ MCP server. The control port listens on loopback only, with a token per process.
   otherwise. A video or audio URL, or one sent to a model other than Gemini,
   gets HTTP 400. `count_tokens` counts a video or audio clip as one image, so
   a long clip is undercounted.
+- **PDF input** (Gemini models, since 0.1.189): a PDF attached to the message
+  (base64) is written to `attachments/<sha256>.pdf` as a video is, and agy's
+  own file reader hands it to Gemini. Sent to a model other than Gemini, it
+  gets HTTP 400.
 - **Tool calls**: parallel and consecutive calls both work. A tool that runs past
   150 seconds first gets a "still running" placeholder; once the real result
   arrives, the same turn continues, and the client executes each call exactly once.
@@ -512,11 +516,11 @@ without it. Paths, URLs, `/learn.`, `/Learn`, `` `/learn` `` and
 - **Image requests return HTTP 400**: the running agy does not advertise image
   support (1.5.0 or later is needed). Only inline base64 is accepted; image URLs
   are rejected.
-- **Documents**: agy reads text and images only. A text document (plain text,
-  base64 text/JSON/XML) goes as its text, and a URL document goes as its URL,
-  for the model to fetch with a tool. A PDF read by a tool reaches the model as
-  a note to extract its text another way; a PDF attached to the message itself
-  gets HTTP 400 saying so. Paste its text or attach its pages as images instead.
+- **Documents**: a text document (plain text, base64 text/JSON/XML) goes as
+  its text, and a URL document goes as its URL, for the model to fetch with a
+  tool. A PDF attached to the message: see PDF input above. A PDF read by a
+  tool reaches the model as a note to extract its text another way; another
+  binary file attached to the message gets HTTP 400 saying so.
 - **A reply contains "Agent execution terminated due to error."**: that is agy's
   in-band error marker. The plugin reads the real cause from agy's log and ends
   the turn with an error instead of passing the marker through as text. agy

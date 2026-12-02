@@ -1475,7 +1475,7 @@ let nativeConv
     { ...image, source: { ...image.source, data: "" } },
     { ...image, source: { ...image.source, data: "not base64!" } },
     { ...image, source: { ...image.source, media_type: "application/pdf" } },
-    { type: "document", source: { type: "base64", media_type: "application/pdf", data: "AAAA" } },
+    { type: "document", source: { type: "base64", media_type: "application/zip", data: "AAAA" } },
   ]
   const before = inits().length
   for (const block of invalid) {
@@ -2554,12 +2554,12 @@ for (const location of ["inline", "system", "developer", "user"]) {
     model,
     messages: [{
       role: "user",
-      content: [{ type: "document", source: { type: "base64", media_type: "application/pdf", data: "JVBERi0=" } }],
+      content: [{ type: "document", source: { type: "base64", media_type: "application/zip", data: "UEsDBA==" } }],
     }],
   })
   const pdfError = await pdfRes.json()
-  check("binary PDF document block returns HTTP 400 that says what to do",
-    pdfRes.status === 400 && /PDF attached as a document is not supported/.test(pdfError.error?.message) &&
+  check("a binary document other than a PDF returns HTTP 400 that says what to do",
+    pdfRes.status === 400 && /application\/zip file attached as a document is not supported/.test(pdfError.error?.message) &&
     /Paste the document's text/.test(pdfError.error?.message), JSON.stringify(pdfError))
 
   // A client's URL document (daoche_wuzui on X) and a base64 text file go

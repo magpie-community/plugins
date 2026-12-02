@@ -75,6 +75,9 @@ agy 连接 `--ide-mcp-port` 时会运行 `nc 127.0.0.1 <端口>`。插件在 agy
   读取，Gemini 由此拿到画面和声音。只有带着视频或音频的对话才有 `view_file`，其余时候
   agy 的工具都关着。视频或音频给的是 URL，或发给 Gemini 以外的模型时，返回 HTTP 400。
   `count_tokens` 把一段视频或音频按一张图片计数，长片段会少算。
+- **PDF 输入**（Gemini 型号，0.1.189 起）：直接附在消息里的 PDF（base64）和视频一样写到
+  `attachments/<sha256>.pdf`，由 agy 自己的文件读取工具交给 Gemini。发给 Gemini 以外的模型
+  时返回 HTTP 400。
 - **工具调用**：支持并行和连续调用。运行超过 150 秒的工具会先收到 "still running" 的
   占位响应，真正的结果送达后继续同一轮对话，每个调用只在客户端执行一次。
 - **会话续接**：每轮结束后记录会话，工具循环进行中的每一步也记录。重启 Magpie 或插件后，
@@ -343,9 +346,9 @@ URL、`/learn.`、`/Learn`、`` `/learn` `` 和 `/skill:learn` 在 agy 看来不
   把 agy 升级到 1.5.19 或更新版本。
 - **图片请求返回 HTTP 400**：当前 agy 没有声明图片能力。另外只接受
   内联 base64，URL 图片会被拒绝。
-- **文档**：agy 只读文字和图片。文本文档（纯文本，或 base64 的文本/JSON/XML）按文字发过去；
-  URL 文档发的是网址，由模型用工具去取。工具读到的 PDF 会变成一条说明，提示模型换个方式
-  提取文字；直接附在消息里的 PDF 返回 HTTP 400 并说明原因，请改为粘贴文字或把页面作为图片附上。
+- **文档**：文本文档（纯文本，或 base64 的文本/JSON/XML）按文字发过去；URL 文档发的是网址，
+  由模型用工具去取。直接附在消息里的 PDF 见上面的“PDF 输入”。工具读到的 PDF 会变成一条说明，
+  提示模型换个方式提取文字；其他二进制文件返回 HTTP 400 并说明原因。
 - **回复里出现 "Agent execution terminated due to error."**：这是 agy 的错误标记。插件会
   从 agy 的日志中取出真实原因，并以错误结束本轮，不会当作正常回复输出。agy 1.5.8 的
   "There was a network issue connecting to the server" 和 "Your AI credits balance is
