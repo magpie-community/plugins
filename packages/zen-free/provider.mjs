@@ -208,6 +208,7 @@ const RELIST_AFTER = 60_000;
 // read on every call, so newly free models appear at once.
 const CATALOG_EVERY = 60 * 60 * 1000;
 const CATALOG_CACHE = Symbol.for("magpie.opencode-zen-free.catalog");
+const CATALOG_ASKS = Symbol.for("magpie.opencode-zen-free.catalog-asks");
 
 function httpURL(value) {
   const url = new URL(value);
@@ -240,6 +241,24 @@ async function readRemote(url, json, headers, callerSignal) {
     throw new Error(`Model discovery returned HTTP ${response.status}`);
   }
   return json ? response.json() : response.text();
+}
+
+function untilAborted(promise, signal) {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", abort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", abort);
+        reject(error);
+      },
+    );
+  });
 }
 
 function normalizeTools(body, protocol) {
@@ -741,10 +760,23 @@ async function server(_input, options = {}) {
     if (catalogTTL <= 0) return readRemote(catalogURL, true, undefined, signal);
     const cache = (globalThis[CATALOG_CACHE] ??= new Map());
     const hit = cache.get(catalogURL);
-    if (hit && Date.now() - hit.at < catalogTTL) return hit.value;
-    const value = await readRemote(catalogURL, true, undefined, signal);
-    cache.set(catalogURL, { at: Date.now(), value });
-    return value;
+    if (hit && performance.now() - hit.at < catalogTTL) return hit.value;
+    // One download per URL: a caller's abort must not cut the others' read,
+    // so the shared read carries only the timeout and each caller races it.
+    const asks = (globalThis[CATALOG_ASKS] ??= new Map());
+    let ask = asks.get(catalogURL);
+    if (!ask) {
+      ask = readRemote(catalogURL, true, undefined, undefined)
+        .then((value) => {
+          if (value?.opencode?.models) {
+            cache.set(catalogURL, { at: performance.now(), value });
+          }
+          return value;
+        })
+        .finally(() => asks.delete(catalogURL));
+      asks.set(catalogURL, ask);
+    }
+    return signal ? untilAborted(ask, signal) : ask;
   }
 
   async function discover(signal) {

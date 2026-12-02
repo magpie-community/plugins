@@ -93,6 +93,9 @@ async function fixture(t, input = {}, options = {}) {
     baseURL: `${origin}/v1`,
     catalogURL: `${origin}/catalog`,
     docsURL: `${origin}/docs`,
+    // Off by default: a process-wide cache would leak the catalog between
+    // tests. Only the cache tests below turn it on.
+    catalogTTL: 0,
     ...options,
   });
   return { plugin, state, origin };
@@ -1600,7 +1603,17 @@ for (const { protocol, path, model } of protocols) {
   }
 }
 
-test("repeated model discovery downloads the catalog once and still re-reads the list", async (t) => {
+const catalogCacheSymbols = [
+  Symbol.for("magpie.opencode-zen-free.catalog"),
+  Symbol.for("magpie.opencode-zen-free.catalog-asks"),
+];
+function clearCatalogCache() {
+  for (const symbol of catalogCacheSymbols) delete globalThis[symbol];
+}
+
+test("concurrent discovery downloads the catalog once and still re-reads the list", async (t) => {
+  clearCatalogCache();
+  t.after(clearCatalogCache);
   const { state, origin } = await fixture(t, {}, { catalogTTL: 60_000 });
   const module = await subject;
   const auth = await publicAuth();
@@ -1614,10 +1627,58 @@ test("repeated model discovery downloads the catalog once and still re-reads the
         catalogTTL: 60_000,
       },
     );
-  const first = await open();
-  const second = await open();
-  await first.provider.models({ models: {} }, { auth });
-  await second.provider.models({ models: {} }, { auth });
+  const [first, second] = await Promise.all([open(), open()]);
+  await Promise.all([
+    first.provider.models({ models: {} }, { auth }),
+    second.provider.models({ models: {} }, { auth }),
+  ]);
   assert.equal(state.calls.filter((call) => call.url === "/catalog").length, 1);
   assert.equal(state.calls.filter((call) => call.url === "/v1/models").length, 2);
+});
+
+test("a catalog past its TTL is read again, and a model retired since is dropped (#1883)", async (t) => {
+  clearCatalogCache();
+  t.after(clearCatalogCache);
+  const { plugin, state } = await fixture(t, {}, { catalogTTL: 20 });
+  const catalog = (status) => ({
+    opencode: {
+      npm: "@ai-sdk/openai-compatible",
+      models: {
+        "big-pickle": { name: "Big Pickle", cost: { input: 0, output: 0 } },
+        "cat-jam-free": {
+          name: "Cat Jam Free",
+          cost: { input: 0, output: 0 },
+          ...(status && { status }),
+        },
+      },
+    },
+  });
+  state.ids = ["big-pickle", "cat-jam-free"];
+  state.catalog = catalog();
+  const before = await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
+  assert.deepEqual(Object.keys(before).sort(), ["big-pickle", "cat-jam-free"]);
+  // OpenCode retires it, and Zen's list can't be read this time either
+  state.catalog = catalog("deprecated");
+  state.modelsStatus = 503;
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  const after = await plugin.provider.models({ models: before }, { auth: await publicAuth() });
+  assert.deepEqual(Object.keys(after), ["big-pickle"]);
+});
+
+test("a 200 that is not a catalog is not cached", async (t) => {
+  clearCatalogCache();
+  t.after(clearCatalogCache);
+  const { plugin, state } = await fixture(t, {}, { catalogTTL: 60_000 });
+  state.catalog = { error: "captive portal" };
+  await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
+  state.catalog = {
+    opencode: {
+      npm: "@ai-sdk/openai-compatible",
+      models: { "big-pickle": { name: "Big Pickle", cost: { input: 0, output: 0 } } },
+    },
+  };
+  state.ids = ["big-pickle"];
+  const after = await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
+  assert.ok(after["big-pickle"]);
+  assert.equal(state.calls.filter((call) => call.url === "/catalog").length, 2);
 });
