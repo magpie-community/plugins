@@ -4881,16 +4881,22 @@ async function liveModels(site, a) {
     }
   }
   // tell apart models the config names alike: deepseek-v4.1-flash and
-  // deepseek-v4.1-flash-sg are both "Deepseek-V4.1-Flash"
-  const first = new Map()
-  for (const m of out) {
-    const id = first.get(m.name)
-    if (id === undefined) {
-      first.set(m.name, m.id)
-      continue
+  // deepseek-v4.1-flash-sg are both "Deepseek-V4.1-Flash". The bare name
+  // goes to the model whose id the others' start with, whatever the
+  // config's order (plugins#1881): with -sg listed first, the plain model
+  // read "Deepseek-V4.1-Flash (deepseek-v4.1-flash)" and looked like the
+  // variant. The others are named by the rest of their id ("(SG)"). With no
+  // such id, the first in order keeps the name and the rest show their id.
+  const alike = new Map()
+  for (const m of out) alike.set(m.name, [...(alike.get(m.name) ?? []), m])
+  for (const [name, ms] of alike) {
+    if (ms.length < 2) continue
+    const base = ms.find((b) => ms.every((m) => m === b || m.id.startsWith(b.id + "-"))) ?? ms[0]
+    for (const m of ms) {
+      if (m === base) continue
+      const rest = m.id.startsWith(base.id + "-") ? m.id.slice(base.id.length + 1) : ""
+      m.name = `${name} (${rest ? rest.toUpperCase() : m.id})`
     }
-    const rest = m.id.startsWith(id + "-") ? m.id.slice(id.length + 1) : ""
-    m.name = `${m.name} (${rest ? rest.toUpperCase() : m.id})`
   }
   return out
 }
