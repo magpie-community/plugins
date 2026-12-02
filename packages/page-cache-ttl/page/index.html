@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cache TTL</title>
+  <script src="_magpie/bridge.js"></script>
+  <script type="module" src="boot.js"></script>
+  <style>
+    body { margin: 0; display: grid; place-items: center; min-height: 100vh; font: 14px/1.5 system-ui, sans-serif; color: var(--magpie-fg, #444); background: var(--magpie-bg, transparent); }
+    .wait { text-align: center; opacity: .8; }
+    .wait img { width: 48px; height: 48px; animation: pulse 1.4s ease-in-out infinite; }
+    @keyframes pulse { 50% { opacity: .45; transform: scale(.94); } }
+    @media (prefers-reduced-motion: reduce) { .wait img { animation: none; } }
+  </style>
+</head>
+<body>
+  <div class="wait"><img src="icon.svg" alt=""><p id="msg">Opening Cache TTL…</p></div>
+</body>
+</html>

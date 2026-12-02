@@ -1,0 +1,73 @@
+{
+  "name": "@magpie-community/page-cache-ttl",
+  "version": "0.1.0",
+  "description": "Estimate prompt-cache retention for every provider from Magpie's usage history, and optionally keep a warm conversation's cache alive by replaying its last request before the TTL ends.",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "server.mjs",
+    "cache-keepalive.hooks.mjs",
+    "lib",
+    "app",
+    "page",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "dev": "node server.mjs",
+    "start": "node server.mjs"
+  },
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "magpie-page",
+    "cache",
+    "ttl",
+    "prompt-cache",
+    "usage",
+    "all-providers"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/page-cache-ttl"
+  },
+  "homepage": "https://github.com/magpie-community/plugins/tree/main/packages/page-cache-ttl",
+  "bugs": {
+    "url": "https://github.com/magpie-community/plugins/issues"
+  },
+  "magpie": {
+    "name": "Cache TTL",
+    "summary": {
+      "en": "A local page that estimates prompt-cache retention for every provider from Magpie's usage ledger, plus an opt-in gateway hook that keeps a warm conversation's cache alive by replaying its last request through Magpie before the TTL ends. The page reads usage.jsonl; the hook holds request bodies in memory only, off by default.",
+      "zh": "本机页面：从 Magpie 用量账本估计每家服务商的 Prompt Cache 保留时间；另有一个默认关闭的 gateway hook，在 TTL 到期前通过 Magpie 重放同一请求，让热会话的缓存保持有效。页面只读 usage.jsonl；hook 只在内存里保留请求体，默认不开启。"
+    },
+    "hooks": "./cache-keepalive.hooks.mjs",
+    "page": {
+      "title": "Cache TTL",
+      "titles": {
+        "en": "Cache TTL",
+        "zh": "Cache TTL",
+        "zh-TW": "Cache TTL",
+        "ja": "Cache TTL"
+      },
+      "file": "page/index.html",
+      "icon": "page/icon.svg",
+      "service": {
+        "port": 3497,
+        "option": "port"
+      }
+    },
+    "permissions": [],
+    "options": {
+      "port": 3497,
+      "usageFile": ""
+    }
+  },
+  "engines": {
+    "magpie": ">=0.1.1340"
+  }
+}
