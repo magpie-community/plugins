@@ -285,10 +285,14 @@ fails over among relay accounts as it does a subscription's accounts.
 
 agy's own title generator and safety pre-check ask for
 `gemini-3.1-flash-lite-preview` with thinking level MINIMAL, which a relay may
-not serve (404) or may refuse (400; its lowest level is low). Set
-`AGY_RELAY_LITE_MODEL` to the relay's nearest model and the plugin's local
-proxy rewrites those two calls to it with `AGY_RELAY_LITE_LEVEL` (default
-`low`); the main conversation's model and level pass through untouched.
+not serve (404) or may refuse (400; its lowest level is low). The plugin's
+local proxy reads the relay's model list once (`<base>/v1beta/models`,
+paginated, remembered per relay): when the lite model is listed, those two
+calls pass through exactly as agy sent them, model and level included; when it
+isn't (or the list can't be read), they are rewritten to
+`AGY_RELAY_LITE_MODEL` (default `gemini-3.8-flash`) with
+`AGY_RELAY_LITE_LEVEL` (default `low`). The main conversation's model and
+level always pass through untouched.
 
 `AGY_RELAY_PROVIDER` names a provider in magpie's `providers.json` to use as
 the default relay where no account is in scope (the background catalog,
@@ -437,7 +441,7 @@ The plugin gets these from magpie's own process, so set them before magpie start
 | `AGY_BRIDGE_PREFILL` | on | Set to `0` to restore the stock 400 reject for assistant prefill tails; see "Assistant prefill" |
 | `AGY_BRIDGE_PREFILL_CARRIER_NOTE` | English system note | The note line rendered before a prefill fragment (sent to the model) |
 | `AGY_RELAY_PROVIDER` | unset | A provider id in magpie's `providers.json` used as the default relay where no account is in scope (the background catalog, `agy models`); unset means only relay accounts added in Sign in |
-| `AGY_RELAY_LITE_MODEL` | unset | The model agy's internal `gemini-3.1-flash-lite-preview` calls are rewritten to; unset leaves them unchanged |
+| `AGY_RELAY_LITE_MODEL` | `gemini-3.8-flash` | The model agy's internal `gemini-3.1-flash-lite-preview` calls are rewritten to when the relay's model list doesn't have it; calls pass through when it does |
 | `AGY_RELAY_LITE_LEVEL` | `low` | The thinking level used with that rewrite |
 
 ## Minimal agent (`AGY_BRIDGE_MINIMAL_AGENT=1`, no longer has an effect)

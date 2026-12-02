@@ -182,9 +182,11 @@ Sign in 里选「中转 API Key（BaseURL + Key）」，填入中转的 BaseURL 
 中转账号之间切换、轮换和故障转移。
 
 agy 内部的标题生成和安全初筛会请求 `gemini-3.1-flash-lite-preview` 并要求 MINIMAL 思考
-等级，有的中转站没有这个模型（404）或拒绝 MINIMAL（400；最低是 low）。把
-`AGY_RELAY_LITE_MODEL` 设成该中转的相近模型后，插件的本地代理会把这两类请求改写成它，并
-使用 `AGY_RELAY_LITE_LEVEL`（默认 `low`）；主对话的模型和等级原样通过。
+等级，有的中转站没有这个模型（404）或拒绝 MINIMAL（400；最低是 low）。插件的本地代理会
+读取一次该中转的模型列表（`<base>/v1beta/models`，支持分页，结果按中转缓存）：列表里有
+这个模型就原样放行，模型和等级都不改；没有（或列表读不到）才把这两类请求改写成
+`AGY_RELAY_LITE_MODEL`（默认 `gemini-3.8-flash`）和 `AGY_RELAY_LITE_LEVEL`（默认
+`low`）。主对话的模型和等级原样通过。
 
 `AGY_RELAY_PROVIDER` 可以指定 magpie `providers.json` 里的一个 provider，在没有账号上下文
 时（后台模型目录、`agy models`）作为默认中转；不设则只用 Sign in 里添加的中转账号。
@@ -301,7 +303,7 @@ macOS 上，以 LaunchDaemon 方式运行的 Magpie 不在你的登录会话里�
 | `AGY_BRIDGE_PREFILL` | 开启 | 设为 `0` 恢复对 assistant 预填尾巴的原生 400 拒绝，见「助手预填」 |
 | `AGY_BRIDGE_PREFILL_CARRIER_NOTE` | 英文系统提示行 | 预填片段渲染时的提示行文本（发给模型） |
 | `AGY_RELAY_PROVIDER` | 未设置 | magpie `providers.json` 里的 provider id，在没有账号上下文时作为默认中转（后台目录、`agy models`）；不设则只用 Sign in 添加的中转账号 |
-| `AGY_RELAY_LITE_MODEL` | 未设置 | 把 agy 内部对 `gemini-3.1-flash-lite-preview` 的调用改写成的模型；不设不改写 |
+| `AGY_RELAY_LITE_MODEL` | `gemini-3.8-flash` | 中转模型列表里没有 `gemini-3.1-flash-lite-preview` 时，把 agy 内部 lite 调用改写成的模型；列表里有则不改写 |
 | `AGY_RELAY_LITE_LEVEL` | `low` | 上述改写使用的思考等级 |
 
 ## 精简 agent（`AGY_BRIDGE_MINIMAL_AGENT=1`，已不起作用）
