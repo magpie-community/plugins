@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { ElevenLabsPlugin, _internal } from "./index.mjs"
 
-const { createPlugin, modelsOf, row, BASE, ID, FORMATS } = _internal
+const { createPlugin, modelsOf, refused, row, BASE, ID, FORMATS } = _internal
 
 const auth = { type: "api", key: "el-key" }
 
@@ -245,6 +245,20 @@ describe("speech", () => {
       { model_id: "music_v2", name: "Music v2" },
     ])
     expect(Object.keys(got)).toEqual(["eleven_v3"])
+  })
+})
+
+describe("refused", () => {
+  test("only a body that names the key expires the sign-in", () => {
+    expect(refused(401, '{"detail":{"type":"authentication_error","code":"invalid_api_key","message":"Invalid API key"}}')).toEqual({ signIn: "expired", quota: false })
+    expect(refused(401, '{"detail":{"code":"unauthorized"}}')).toEqual({ signIn: "expired", quota: false })
+    expect(refused(401, "{}")).toEqual({ signIn: "kept", quota: false })
+    expect(refused(401, "not json")).toEqual({ signIn: "kept", quota: false })
+  })
+  test("a quota is kept and told apart, even as a 401", () => {
+    expect(refused(401, '{"detail":{"code":"quota_exceeded","message":"out"}}')).toEqual({ signIn: "kept", quota: true })
+    expect(refused(402, '{"detail":{"code":"insufficient_credits"}}')).toEqual({ signIn: "kept", quota: true })
+    expect(refused(403, '{"detail":{"code":"insufficient_permissions"}}')).toEqual({ signIn: "kept", quota: false })
   })
 })
 
