@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { CONTEXT, INPUT_BUDGET, agyEnv, answerOf, attached, handle, homeOfAuth, modelEntry, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, agyEnv, answerOf, attached, carriedOn, chatKey, handle, homeOfAuth, modelEntry, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, writeMedia } from "./index.mjs"
 import { liveReply, liveText, replyOf, stepOf } from "./live.mjs"
 
 // a turn's spare agy (the next request's) is left only where a test asks
@@ -111,6 +111,23 @@ describe("held under what agy takes in one message", () => {
     // the context's tokens, at no fewer than 3 bytes a token less agy's own
     // ~10k, fill no more than agy takes
     expect((CONTEXT - 10_000) * 3).toBeLessThanOrEqual(INPUT_BUDGET)
+  })
+})
+
+describe("chatKey", () => {
+  const m = [{ role: "system", content: "Be brief." }, { role: "user", content: "hi" }]
+  test("is the same for what says the same: text parts, cache marks, developer for system, arguments' spacing", () => {
+    expect(chatKey([{ role: "developer", content: [{ type: "text", text: "Be brief.", cache_control: { type: "ephemeral" } }] }, { role: "user", content: " hi\n" }])).toBe(chatKey(m))
+    const call = (args) => [{ role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "read", arguments: args } }] }]
+    expect(chatKey([...m, ...call('{"path": "a"}')])).toBe(chatKey([...m, ...call('{"path":"a"}')]))
+  })
+  test("differs for any word, role, call or image", () => {
+    const k = chatKey(m)
+    expect(chatKey([m[0], { role: "user", content: "hi!" }])).not.toBe(k)
+    expect(chatKey([{ role: "user", content: "Be brief." }, m[1]])).not.toBe(k)
+    expect(chatKey([...m, { role: "assistant", content: null, tool_calls: [{ id: "c1", function: { name: "read", arguments: "{}" } }] }])).not.toBe(chatKey([...m, { role: "assistant", content: null, tool_calls: [{ id: "c2", function: { name: "read", arguments: "{}" } }] }]))
+    const img = (url) => [{ role: "user", content: [{ type: "text", text: "hi" }, { type: "image_url", image_url: { url } }] }]
+    expect(chatKey(img(pngURL))).not.toBe(chatKey(img(pngURL.slice(0, -4) + "AAAA")))
   })
 })
 
@@ -339,16 +356,18 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     fs.writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 })
     return file
   }
-  const fakeAgy = (name, version) => sh(name, [
+  const fakeAgy = (name, version, more = "") => sh(name, [
     `case "$1" in`,
     `  --version) echo ${version} ;;`,
-    `  --help) echo "Usage: agy [flags]"; echo "      --include-default-customizations   load agy's default customizations (default true)" ;;`,
+    `  --help) echo "Usage: agy [flags]"; echo "      --include-default-customizations   load agy's default customizations (default true)"${more} ;;`,
     `  *) echo "the fake agy runs only behind the fake helper" >&2; exit 1 ;;`,
     `esac`,
   ].join("\n"))
   const current = fakeAgy("agy-1.5.19", "1.5.19")
   const old = fakeAgy("agy-1.5.17", "1.5.17")
   const silent = fakeAgy("agy-silent", "")
+  // an agy that starts with a conversation it kept (agy 1.5.20's --help)
+  const resumes = fakeAgy("agy-resumes", "1.5.20", `; echo "      --conversation string   resume a conversation by id"`)
   const helper = sh("magpie", `exec '${process.execPath}' '${path.join(import.meta.dir, "test", "fake-tui-helper.mjs")}' "$@"`)
   const saved = {}
   const set = (k, v) => { saved[k] = process.env[k]; process.env[k] = v }
@@ -728,6 +747,179 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       await settled()
     }
   }, 30_000)
+
+  // a chat carried on: each request of it the last one's messages, its
+  // answer, and the user's new message
+  describe("a chat's conversation carried on", () => {
+    const keptFile = path.join(home, "agy-tui-conversations.json")
+    const turnRec = () => JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+    const startRec = () => JSON.parse(fs.readFileSync(record, "utf8"))
+    const brain = path.join(home, ".gemini", "antigravity-cli", "brain")
+    const chat = (messages, more = {}) => handle(home, "agy-tui://local/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-3.1-pro-low", messages, ...more }) })
+    const say = async (answer, messages, more) => {
+      set("FAKE_TUI_ANSWER", answer)
+      fs.rmSync(record, { force: true })
+      const res = await chat(messages, more)
+      expect(res.status).toBe(200)
+      return (await res.json()).choices[0].message
+    }
+    beforeAll(() => set("AGY_PATH", resumes))
+    afterAll(async () => {
+      delete process.env.FAKE_TUI_ANSWER
+      await settled()
+    })
+
+    test("the next request types in only the new message, into the conversation agy kept; the list keeps no words", async () => {
+      const m1 = [{ role: "system", content: "Be brief." }, { role: "user", content: "the first question" }]
+      const a1 = await say("the first answer", m1)
+      expect(a1.content).toBe("the first answer")
+      expect(startRec().args).not.toContain("--conversation")
+      const id = `fake-conversation-${turnRec().pid}`
+      // kept, under hashes and the id alone
+      await settled()
+      const saved = fs.readFileSync(keptFile, "utf8")
+      expect(JSON.parse(saved).kept.map((e) => e.id)).toContain(id)
+      for (const w of ["first", "Be brief", "answer"]) expect(saved).not.toContain(w)
+      expect(fs.statSync(keptFile).mode & 0o777).toBe(0o600)
+      expect(fs.existsSync(path.join(brain, id))).toBe(true)
+
+      // the client's copy of the answer, whitespace aside, and a part list
+      const m2 = [...m1, { role: "assistant", content: [{ type: "text", text: " the first\nanswer " }] }, { role: "user", content: "the second question" }]
+      const a2 = await say("the second answer", m2)
+      expect(a2.content).toBe("the second answer")
+      const args = startRec().args
+      expect(args[args.indexOf("--conversation") + 1]).toBe(id)
+      expect(turnRec().prompt).toBe("the second question")
+
+      // and again: two user messages after the answer, both typed in
+      const m3 = [...m2, a2, { role: "user", content: "a third" }, { role: "user", content: "and a fourth" }]
+      expect((await say("the third answer", m3)).content).toBe("the third answer")
+      expect(turnRec().conversation).toBe(id)
+      expect(turnRec().prompt).toBe(turnOf(m3.slice(-2), Infinity).prompt)
+      // the same words again ("go on"): the answer is this turn's, not the
+      // one agy already has for them
+      const m4 = [...m3, { role: "assistant", content: "the third answer" }, { role: "user", content: "go on" }]
+      expect((await say("went on once", m4)).content).toBe("went on once")
+      const m5 = [...m4, { role: "assistant", content: "went on once" }, { role: "user", content: "go on" }]
+      expect((await say("went on twice", m5)).content).toBe("went on twice")
+      expect(turnRec().conversation).toBe(id)
+      // one conversation, every turn in it
+      const transcript = fs.readFileSync(path.join(brain, id, ".system_generated", "logs", "transcript_full.jsonl"), "utf8")
+      for (const w of ["the first question", "the second question", "and a fourth", "the third answer"]) expect(transcript).toContain(w)
+    }, 30_000)
+
+    test("streamed, a turn carried on gives its own reply and the model calls it made, none before them", async () => {
+      set("FAKE_TUI_STREAM_MS", "50")
+      try {
+        const m1 = [{ role: "user", content: "stream one" }]
+        set("FAKE_TUI_STREAM", JSON.stringify(["One ", "reply."]))
+        const first = await readStream(await chat(m1, { stream: true }))
+        const usage1 = JSON.parse(first.events.at(-2)).usage
+        expect(usage1.prompt_tokens).toBe(6100)
+        const id = turnRec().conversation ?? `fake-conversation-${turnRec().pid}`
+        await settled()
+        set("FAKE_TUI_STREAM", JSON.stringify(["Two ", "replies."]))
+        const second = await readStream(await chat([...m1, { role: "assistant", content: "One reply." }, { role: "user", content: "stream two" }], { stream: true }))
+        expect(turnRec().conversation).toBe(id)
+        expect(second.deltas.map((d) => d.content).join("")).toBe("Two replies.")
+        expect(JSON.parse(second.events.at(-2)).usage).toEqual(usage1)
+      } finally {
+        delete process.env.FAKE_TUI_STREAM
+        delete process.env.FAKE_TUI_STREAM_MS
+      }
+    }, 30_000)
+
+    test("a chat that isn't the one a turn answered starts a conversation of its own, typed in whole", async () => {
+      const m1 = [{ role: "user", content: "the root" }]
+      await say("the root answer", m1)
+      await settled()
+      const whole = async (messages) => {
+        await say("another answer", messages)
+        expect(startRec().args).not.toContain("--conversation")
+        expect(turnRec().prompt).toBe(turnOf(messages).prompt)
+      }
+      // an earlier message edited
+      await whole([{ role: "user", content: "the root, edited" }, { role: "assistant", content: "the root answer" }, { role: "user", content: "next" }])
+      // the answer changed
+      await whole([...m1, { role: "assistant", content: "not what was said" }, { role: "user", content: "next" }])
+      // instructions after the answer
+      await whole([...m1, { role: "assistant", content: "the root answer" }, { role: "system", content: "now be terse" }, { role: "user", content: "next" }])
+      // the chat itself goes on once; a fork of it after that starts its own
+      const next = [...m1, { role: "assistant", content: "the root answer" }, { role: "user", content: "next" }]
+      await say("carried", next)
+      expect(startRec().args).toContain("--conversation")
+      await whole([...m1, { role: "assistant", content: "the root answer" }, { role: "user", content: "a fork" }])
+    }, 30_000)
+
+    test("with AGY_TUI_CARRY=0, or an agy without --conversation, nothing is kept or carried on", async () => {
+      const m1 = [{ role: "user", content: "never kept" }]
+      for (const [k, v] of [["AGY_TUI_CARRY", "0"], ["AGY_PATH", current]]) {
+        const was = process.env[k]
+        process.env[k] = v
+        try {
+          await say("an answer", m1)
+          await settled()
+          const id = `fake-conversation-${turnRec().pid}`
+          expect(fs.existsSync(path.join(brain, id))).toBe(false)
+          await say("again", [...m1, { role: "assistant", content: "an answer" }, { role: "user", content: "more" }])
+          expect(startRec().args).not.toContain("--conversation")
+        } finally {
+          was === undefined ? delete process.env[k] : (process.env[k] = was)
+        }
+      }
+    }, 30_000)
+    test("the agy left for a chat's next request is started with its conversation, once the turn's has gone", async () => {
+      const starts = `${record}.starts`
+      const read = () => (fs.existsSync(starts) ? fs.readFileSync(starts, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [])
+      fs.rmSync(starts, { force: true })
+      process.env.AGY_TUI_SPARES = "1"
+      try {
+        const m1 = [{ role: "user", content: "with a spare" }]
+        await say("spared", m1)
+        const id = `fake-conversation-${turnRec().pid}`
+        // beside the spare for a new chat, one for this chat's next request
+        const carrying = () => read().find((s) => s.args.includes("--conversation"))
+        for (let i = 0; i < 200 && !carrying(); i++) await Bun.sleep(25)
+        const spare = carrying()
+        expect(spare.args[spare.args.indexOf("--conversation") + 1]).toBe(id)
+        // (the fake's answer is what its environment had when it started)
+        expect((await say("spared", [...m1, { role: "assistant", content: "spared" }, { role: "user", content: "go on" }])).content).toBe("spared")
+        expect(turnRec()).toMatchObject({ pid: spare.pid, conversation: id, prompt: "go on" })
+        await settled()
+        for (const s of read()) expect(() => process.kill(s.pid, 0)).toThrow()
+      } finally {
+        process.env.AGY_TUI_SPARES = "0"
+        await settled()
+      }
+    }, 30_000)
+
+    test("a restart reads the list: what is past a day goes, the oldest past 32 go, a conversation on no list goes after a day, and an id that isn't one is never a path", async () => {
+      const other = path.join(state, "magpie-agy-tui", "accounts", "fedcba9876543210")
+      const ac = path.join(other, ".gemini", "antigravity-cli")
+      const dir = (id) => path.join(ac, "brain", id)
+      const now = Date.now()
+      const ids = ["expired", ...Array.from({ length: 40 }, (_, i) => `kept-${i}`), "../escape"]
+      for (const id of [...ids, "old-orphan", "new-orphan"]) fs.mkdirSync(dir(id), { recursive: true })
+      const dayAgo = new Date(now - 25 * 3600_000)
+      fs.utimesSync(dir("old-orphan"), dayAgo, dayAgo)
+      // a store left without its folder, and one whose name starts as a kept one's
+      const db = (name) => path.join(ac, "conversations", name)
+      fs.mkdirSync(path.join(ac, "conversations"), { recursive: true })
+      for (const name of ["lone.db", "lone.db-wal", "kept-1.db", "kept-10.db", "kept-10.db-wal"]) fs.writeFileSync(db(name), "")
+      for (const name of ["lone.db", "lone.db-wal"]) fs.utimesSync(db(name), dayAgo, dayAgo)
+      fs.writeFileSync(path.join(other, "agy-tui-conversations.json"), JSON.stringify({ kept: ids.map((id, i) => ({ key: `k${i}`, id, replies: [], at: id === "expired" ? now - 25 * 3600_000 : now - (50 - i) * 1000 })) }))
+      expect(await carriedOn(other, [{ role: "user", content: "x" }, { role: "assistant", content: "y" }, { role: "user", content: "z" }], { agy: resumes })).toBeNull()
+      await settled()
+      const left = (id) => fs.existsSync(dir(id))
+      expect(left("expired")).toBe(false)
+      expect(left("old-orphan")).toBe(false)
+      expect(left("new-orphan")).toBe(true)
+      expect(left("../escape")).toBe(true)
+      for (let i = 0; i < 40; i++) expect(left(`kept-${i}`)).toBe(i >= 8)
+      expect(fs.readdirSync(path.join(ac, "conversations")).sort()).toEqual(["kept-10.db", "kept-10.db-wal"])
+      expect(JSON.parse(fs.readFileSync(path.join(other, "agy-tui-conversations.json"), "utf8")).kept.map((e) => e.id)).toEqual(Array.from({ length: 32 }, (_, i) => `kept-${i + 8}`))
+    }, 30_000)
+  })
 
   test("tools turned off, or none, start agy as before; a magpie whose terminal has no tools is told to update", async () => {
     set("AGY_PATH", current)

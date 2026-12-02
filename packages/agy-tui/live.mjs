@@ -132,9 +132,11 @@ export function replyOf(payload) {
 }
 
 // liveReply is what agy's model has said so far in the conversation id of
-// the account at home: { text, thinking }, each the replies' own, in
-// order, a blank line between two; null when the store can't be read.
-export function liveReply(home, id) {
+// the account at home, past the step `after` (a conversation carried on
+// from an earlier request has that one's replies before it): { text,
+// thinking }, each the replies' own, in order, a blank line between two;
+// null when the store can't be read.
+export function liveReply(home, id, after = -1) {
   const file = conversationDb(home, id)
   if (!file || !fs.existsSync(file)) return null
   const open = loadOpener()
@@ -142,7 +144,7 @@ export function liveReply(home, id) {
   let db
   try {
     db = open(file)
-    const rows = db.all(`SELECT idx, step_payload FROM steps WHERE step_type = ${MODEL_STEP} ORDER BY idx`)
+    const rows = db.all(`SELECT idx, step_payload FROM steps WHERE step_type = ${MODEL_STEP} AND idx > ${Number.isFinite(Number(after)) ? Number(after) : -1} ORDER BY idx`)
     const texts = []
     const thoughts = []
     for (const row of rows) {
@@ -151,6 +153,25 @@ export function liveReply(home, id) {
       if (step?.thinking) thoughts.push(step.thinking)
     }
     return { text: texts.join("\n\n"), thinking: thoughts.join("\n\n") }
+  } catch {
+    return null
+  } finally {
+    try { db?.close() } catch {}
+  }
+}
+
+// lastStep is the conversation's last step (-1 for none), what a turn
+// that carries it on reads past; null when the store can't be read.
+export function lastStep(home, id) {
+  const file = conversationDb(home, id)
+  if (!file || !fs.existsSync(file)) return null
+  const open = loadOpener()
+  if (!open) return null
+  let db
+  try {
+    db = open(file)
+    const n = db.all("SELECT max(idx) AS n FROM steps")[0]?.n
+    return n == null ? -1 : Number(n)
   } catch {
     return null
   } finally {
