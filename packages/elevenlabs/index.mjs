@@ -16,11 +16,12 @@
 // first voice from GET /v1/voices; a name matching one of the account's
 // voices takes that one. `instructions` is OpenAI's and is ignored; a
 // `stream_format` of "sse" is refused (ElevenLabs streams audio, not
-// OpenAI's events). `speed` goes to voice_settings as OpenAI's does: the
-// REST API takes 0.25–4.0 (Eleven v4 doesn't take it at all).
+// OpenAI's events). `speed` goes to voice_settings, kept within the API's
+// 0.7–1.2; Eleven v3 and v4 take no speed, so it is left out for them.
 
 const ID = "elevenlabs"
-const BASE = "https://api.elevenlabs.io/v1"
+const ORIGIN = "https://api.elevenlabs.io"
+const BASE = `${ORIGIN}/v1`
 const NPM = "@ai-sdk/openai-compatible"
 
 // A voice id is 20 letters and digits; anything else is a name, matched
@@ -28,13 +29,20 @@ const NPM = "@ai-sdk/openai-compatible"
 const VOICE_ID = /^[A-Za-z0-9]{20}$/
 
 // OpenAI's response_format as ElevenLabs' output_format. ElevenLabs has no
-// aac or flac; the rest keep the sample rate OpenAI's clients expect.
+// aac or flac; wav is 24 kHz, not 44.1 (which needs Pro), as pcm already
+// is, so every plan can make it.
 const FORMATS = {
   mp3: "mp3_44100_128",
   opus: "opus_48000_64",
-  wav: "wav_44100",
+  wav: "wav_24000",
   pcm: "pcm_24000",
 }
+
+// ElevenLabs' API keeps speed within 0.7–1.2 (its help center, "Can I
+// change the pace of the voice?"); v3 and v4 take no speed at all.
+const SPEED_LEAST = 0.7
+const SPEED_MOST = 1.2
+const takesSpeed = (model) => !/^eleven_v[34]/.test(model)
 
 // The models every account serves, as elevenlabs.io/docs/overview/models
 // lists them, for a provider before its account's own list is read. The
@@ -190,7 +198,9 @@ async function speech(fetchImpl, key, req, u, voiceCache) {
   }
   const payload = { text, model_id: model }
   const speed = Number(body?.speed)
-  if (Number.isFinite(speed) && speed > 0) payload.voice_settings = { speed }
+  if (takesSpeed(model) && Number.isFinite(speed) && speed > 0) {
+    payload.voice_settings = { speed: Math.min(SPEED_MOST, Math.max(SPEED_LEAST, speed)) }
+  }
   const url = `${BASE}/text-to-speech/${encodeURIComponent(voice)}?output_format=${format}`
   const res = await fetchImpl(url, {
     method: "POST",
@@ -242,7 +252,7 @@ async function accountVoices(fetchImpl, key, signal, voiceCache) {
     if (next) q.set("next_page_token", next)
     let res
     try {
-      res = await fetchImpl(`${BASE}/v2/voices?${q}`, {
+      res = await fetchImpl(`${ORIGIN}/v2/voices?${q}`, {
         headers: keyed(key, { accept: "application/json" }),
         signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000),
         redirect: "error",
@@ -354,4 +364,4 @@ function createPlugin({ fetchImpl = globalThis.fetch } = {}) {
 // The plugin is the only exported function; magpie calls every exported
 // function as a plugin, so tests reach the internals through this object.
 export const ElevenLabsPlugin = async () => createPlugin()
-export const _internal = { createPlugin, elevenFetch, speech, resolveVoice, modelsOf, refused, vendorMessage, row, bootModels, FORMATS, BASE, ID }
+export const _internal = { createPlugin, elevenFetch, speech, resolveVoice, modelsOf, refused, vendorMessage, row, bootModels, FORMATS, BASE, ORIGIN, ID }

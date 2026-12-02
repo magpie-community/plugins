@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { ElevenLabsPlugin, _internal } from "./index.mjs"
 
-const { createPlugin, modelsOf, refused, row, BASE, ID, FORMATS } = _internal
+const { createPlugin, modelsOf, refused, row, BASE, ORIGIN, ID, FORMATS } = _internal
 
 const auth = { type: "api", key: "el-key" }
 
@@ -20,11 +20,12 @@ function fakeFetch(calls, overrides = {}) {
   return async (input, init = {}) => {
     const url = String(input)
     calls.push({ url, init })
-    if (url.startsWith(`${BASE}/v2/voices`)) return overrides.voices?.(url) ?? json({ voices: VOICES })
+    if (url.startsWith(`${ORIGIN}/v2/voices`)) return overrides.voices?.(url) ?? json({ voices: VOICES })
     if (url === `${BASE}/models`) return overrides.models?.() ?? json([])
     if (url.startsWith(`${BASE}/text-to-speech/`)) {
       return overrides.speech?.() ?? new Response("ID3-elevenlabs-mp3", { status: 200, headers: { "content-type": "audio/mpeg" } })
     }
+    if (overrides.other) return overrides.other(url)
     return json({ detail: { message: `unexpected ${url}` } }, 404)
   }
 }
@@ -136,7 +137,7 @@ describe("speech", () => {
     expect(JSON.parse(call.init.body)).toEqual({
       text: "Hello from the magpie.",
       model_id: "eleven_multilingual_v2",
-      voice_settings: { speed: 1.25 },
+      voice_settings: { speed: 1.2 },
     })
     expect(new Headers(call.init.headers).get("xi-api-key")).toBe("el-key")
   })
@@ -149,7 +150,7 @@ describe("speech", () => {
       body: JSON.stringify({ model: "eleven_v3", input: "Hi.", voice: "voiceAdam00000000000", response_format: "pcm" }),
     })
     expect(res.status).toBe(200)
-    expect(calls.some((c) => c.url.startsWith(`${BASE}/v2/voices`))).toBe(false)
+    expect(calls.some((c) => c.url.startsWith(`${ORIGIN}/v2/voices`))).toBe(false)
     const call = calls.find((c) => c.url.startsWith(`${BASE}/text-to-speech/`))
     expect(call.url).toBe(`${BASE}/text-to-speech/voiceAdam00000000000?output_format=pcm_24000`)
   })
@@ -168,7 +169,7 @@ describe("speech", () => {
     for (let i = 0; i < 3; i++) {
       await loaded.fetch(`${BASE}/audio/speech`, { method: "POST", body: JSON.stringify({ model: "eleven_v3", input: "Hi.", voice: "nova" }) })
     }
-    expect(calls.filter((c) => c.url.startsWith(`${BASE}/v2/voices`)).length).toBe(1)
+    expect(calls.filter((c) => c.url.startsWith(`${ORIGIN}/v2/voices`)).length).toBe(1)
   })
 
   test("refuses OpenAI's SSE events", async () => {
@@ -235,7 +236,7 @@ describe("speech", () => {
   })
 
   test("formats map OpenAI's response_format to ElevenLabs' output_format", () => {
-    expect(FORMATS).toEqual({ mp3: "mp3_44100_128", opus: "opus_48000_64", wav: "wav_44100", pcm: "pcm_24000" })
+    expect(FORMATS).toEqual({ mp3: "mp3_44100_128", opus: "opus_48000_64", wav: "wav_24000", pcm: "pcm_24000" })
   })
 
   test("modelsOf reads the vendor's list and skips what cannot speak", () => {
@@ -330,6 +331,61 @@ describe("refusals and the sign-in", () => {
     expect(await res.text()).toBe("ID3-elevenlabs-mp3")
   })
 
+  test("keeps speed within 0.7–1.2 and leaves it out for v3 and v4", async () => {
+    const cases = [
+      { model: "eleven_multilingual_v2", speed: 0.4, want: 0.7 },
+      { model: "eleven_multilingual_v2", speed: 4, want: 1.2 },
+      { model: "eleven_v3", speed: 1.25, want: undefined },
+      { model: "eleven_v4", speed: 1.25, want: undefined },
+    ]
+    for (const c of cases) {
+      const calls = []
+      const loaded = await loader(fakeFetch(calls))
+      await loaded.fetch(`${BASE}/audio/speech`, {
+        method: "POST",
+        body: JSON.stringify({ model: c.model, input: "Hi.", voice: "voiceAdam00000000000", speed: c.speed }),
+      })
+      const body = JSON.parse(calls.find((x) => x.url.startsWith(`${BASE}/text-to-speech/`)).init.body)
+      expect(body.voice_settings).toEqual(c.want === undefined ? undefined : { speed: c.want })
+    }
+  })
+
+  test("a wav is 24 kHz, which every plan can make", async () => {
+    const calls = []
+    const loaded = await loader(fakeFetch(calls))
+    await loaded.fetch(`${BASE}/audio/speech`, {
+      method: "POST",
+      body: JSON.stringify({ model: "eleven_multilingual_v2", input: "Hi.", voice: "voiceAdam00000000000", response_format: "wav" }),
+    })
+    const call = calls.find((x) => x.url.startsWith(`${BASE}/text-to-speech/`))
+    expect(call.url).toContain("output_format=wav_24000")
+  })
+
+  test("a refusal on another route is classified and kept or expired", async () => {
+    const cases = [
+      { status: 401, body: { detail: { type: "authentication_error", code: "invalid_api_key" } }, signIn: "expired" },
+      { status: 403, body: { detail: { type: "authorization_error", code: "insufficient_permissions" } }, signIn: "kept" },
+    ]
+    for (const c of cases) {
+      const loaded = await loader(fakeFetch([], { other: () => json(c.body, c.status) }))
+      const res = await loaded.fetch(`${BASE}/user`, { method: "GET" })
+      expect(res.status).toBe(c.status)
+      expect(res.headers.get("x-magpie-sign-in")).toBe(c.signIn)
+    }
+  })
+
+  test("a 403 from the voice list stays 403 and keeps the sign-in", async () => {
+    const loaded = await loader(
+      fakeFetch([], { voices: () => json({ detail: { type: "authorization_error", code: "insufficient_permissions" } }, 403) }),
+    )
+    const res = await loaded.fetch(`${BASE}/audio/speech`, {
+      method: "POST",
+      body: JSON.stringify({ model: "eleven_multilingual_v2", input: "Hi.", voice: "nova" }),
+    })
+    expect(res.status).toBe(403)
+    expect(res.headers.get("x-magpie-sign-in")).toBe("kept")
+  })
+
   test("reads every page of /v2/voices", async () => {
     const calls = []
     const loaded = await loader(
@@ -345,7 +401,7 @@ describe("refusals and the sign-in", () => {
       body: JSON.stringify({ model: "eleven_v3", input: "Hi.", voice: "nova" }),
     })
     expect(res.status).toBe(200)
-    const pages = calls.filter((c) => c.url.startsWith(`${BASE}/v2/voices`))
+    const pages = calls.filter((c) => c.url.startsWith(`${ORIGIN}/v2/voices`))
     expect(pages.length).toBe(2)
     expect(pages[1].url).toContain("next_page_token=page-2")
   })

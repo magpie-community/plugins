@@ -48,8 +48,8 @@ curl http://127.0.0.1:3425/v1/audio/speech \
   -d '{"model":"elevenlabs/eleven_multilingual_v2","input":"Hello from the magpie.","voice":"<voice id>","response_format":"mp3"}'
 ```
 
-`model` is `elevenlabs/<model id>`; the bare model id works too when one
-provider serves it.
+`model` is `elevenlabs/<model id>`. A bare model id needs yetone/magpie#8663,
+like the editor rows.
 
 **Voice.** `voice` takes an ElevenLabs voice id — the 20-character id at
 elevenlabs.io → Voices — and it is used as it is. A name that matches one of
@@ -58,12 +58,13 @@ the account's voices picks that one. OpenAI's voice names (`alloy`, `nova`,
 take the account's first voice. Pass an id to choose another.
 
 **Formats.** `response_format` maps to ElevenLabs' `output_format`: `mp3` →
-`mp3_44100_128`, `opus` → `opus_48000_64`, `wav` → `wav_44100`, `pcm` →
-`pcm_24000`. `aac` and `flac` are refused: ElevenLabs doesn't make them.
+`mp3_44100_128`, `opus` → `opus_48000_64`, `wav` → `wav_24000`, `pcm` →
+`pcm_24000`. WAV and PCM are 24 kHz, which every plan can make; 44.1 kHz
+needs Pro. `aac` and `flac` are refused: ElevenLabs doesn't make them.
 
-**Speed.** `speed` goes to ElevenLabs' `voice_settings.speed`, as OpenAI's
-0.25–4.0; the REST API takes that range (ElevenLabs' Agents Platform is the
-one that narrows it to 0.7–1.2), and Eleven v4 doesn't take a speed at all.
+**Speed.** `speed` goes to ElevenLabs' `voice_settings.speed`, kept within
+the API's 0.7–1.2 (ElevenLabs' help center). Eleven v3 and v4 take no speed,
+so it is left out for them.
 
 **Not carried.** `instructions` is OpenAI's field and is ignored. A
 `stream_format` of `sse` is refused: ElevenLabs streams audio, not OpenAI's
