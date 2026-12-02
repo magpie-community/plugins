@@ -6,7 +6,7 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
-import { agyRefusal, createUsageReader, DUE_FOR_RENEWAL, retryIn, fetchUsage, GATEWAY_NO_FOLDER, parseStatusLineQuota, parseUsageReport, STILL_READING, verifyLinkIn } from "../usage.mjs"
+import { agyRefusal, createUsageReader, DUE_FOR_RENEWAL, retryIn, fetchUsage, GATEWAY_NO_FOLDER, parseStatusLineQuota, parseUsageReport, STILL_READING, verifyAskedAtSignIn, verifyLinkIn, verifyRefused } from "../usage.mjs"
 import { catalogRows, familiesInGroup, modelsInGroup, storeCatalogRows } from "../model-ids.mjs"
 import { inAccount } from "../account.mjs"
 import { forgetStoredSignIn } from "../signin.mjs"
@@ -1715,4 +1715,29 @@ test("verifyLinkIn: Google's validation link from a logged error, validation_lin
   assert.equal(verifyLinkIn(body.replace(/,"validation_link":"[^"]+"/, "")), "https://accounts.google.com/signin/continue?sarp=1&x=2")
   assert.equal(verifyLinkIn('validation_url: "http://example.com/x"'), "")
   assert.equal(verifyLinkIn("Verification Required"), "")
+})
+
+test("verifyLinkIn: the Help detail's link past Learn more, only in a VALIDATION_REQUIRED body", () => {
+  const help = (links) => `{"error":{"code":403,"status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"VALIDATION_REQUIRED","domain":"cloudcode-pa.googleapis.com"},{"@type":"type.googleapis.com/google.rpc.Help","links":${JSON.stringify(links)}}]}}`
+  const verify = { description: "Verify your account", url: "https://accounts.google.com/signin/continue?sarp=1&x=2" }
+  const more = { description: "Learn more", url: "https://example.com/learn" }
+  const support = { description: "Help", url: "https://support.google.com/accounts" }
+  assert.equal(verifyLinkIn(help([verify, more])), verify.url)
+  assert.equal(verifyLinkIn(help([more, support, verify])), verify.url)
+  assert.equal(verifyLinkIn(help([more, support])), "")
+  assert.equal(verifyLinkIn(help([{ description: "Open", url: "https://example.com/validate?a=1" }])), "https://example.com/validate?a=1")
+  // another error's Help link (an API to enable) is not a way to verify
+  assert.equal(verifyLinkIn(help([{ description: "Enable the API", url: "https://console.developers.google.com/apis/x" }]).replace("VALIDATION_REQUIRED", "SERVICE_DISABLED")), "")
+})
+
+test("verifyRefused: a model call's refusal with no link never sends the user to run agy in a terminal", () => {
+  const request = verifyRefused("", { request: true, google: "PERMISSION_DENIED (code 403):  Verify\n your account." })
+  assert.match(request, /this Google account needs to be verified, and agy passed on no link/)
+  assert.match(request, /Google: "PERMISSION_DENIED \(code 403\): Verify your account\."/)
+  assert.doesNotMatch(request, /run `agy` in a terminal/)
+  assert.match(verifyRefused(""), /open the Antigravity app, or run `agy` in a terminal/)
+  const link = "https://accounts.google.com/v?a=1"
+  assert.ok(verifyRefused(link, { request: true }).includes(`this Google account needs to be verified: open ${link} in a browser`))
+  assert.ok(verifyAskedAtSignIn("Error: Eligibility check failed: Verify your account to continue."))
+  assert.ok(!verifyAskedAtSignIn("\n⚠ Verification Required\n"))
 })

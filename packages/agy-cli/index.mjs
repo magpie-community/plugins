@@ -8,7 +8,7 @@ import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { ACCOUNT_DISABLED_REFUSED, agyRefusal, createUsageReader, isEligibilityRefusal, verifyLinkIn, verifyRefused } from "./usage.mjs"
+import { ACCOUNT_DISABLED_REFUSED, agyRefusal, createUsageReader, isEligibilityRefusal, verifyAskedAtSignIn, verifyLinkIn, verifyRefused } from "./usage.mjs"
 import { catalogRows, isOrchestrator, storeCatalogRows } from "./model-ids.mjs"
 import { backgroundBlocked, cannotSignIn, forgetStoredSignIn, heldByAnother, homeForOwn, isKeptId, keepOwn, keptFor, keptOthers, notHeldError, ownerUnknown, signedInEmail, storedEmail, storedSignIn, storedSignInNow, unknownOwnerError, whoOf } from "./signin.mjs"
 import { sanitizePatternFields } from "./re2-pattern.mjs"
@@ -3804,9 +3804,11 @@ class Proc {
     // agy 1.5.10 leaves out the status agyRefusal reads the ban by
     if (core === DISABLED_CORE) return refusedError(ACCOUNT_DISABLED_REFUSED)
     if (core === VERIFY_CORE) {
-      // the link, when agy logged Google's error whole; the reply has none
+      // asked on this model call: the link when agy logged Google's error
+      // whole (the reply has none), and Google's words from its log
       const logged = await logTail(this.logPath, turn.logOffset)
-      return refusedError(verifyRefused(verifyLinkIn(`${turn.attemptDetail || ""}\n${logged}`)))
+      const google = agentErrorsIn(logged).at(-1) || turn.attemptDetail || ""
+      return refusedError(verifyRefused(verifyLinkIn(`${turn.attemptDetail || ""}\n${logged}`), { request: true, google }))
     }
     // A failed connection is in the reply's last attempt line, not the log's
     // executor error (#1136).
@@ -11912,7 +11914,7 @@ function classifyAgyFailure(detail) {
     return { status: 403, message: ACCOUNT_DISABLED_REFUSED, noRetry: true }
   }
   if (hasCore(VERIFY_CORE) || /\bverification required\b/i.test(text)) {
-    return { status: 403, message: verifyRefused(verifyLinkIn(text)), noRetry: true }
+    return { status: 403, message: verifyRefused(verifyLinkIn(text), { request: !verifyAskedAtSignIn(text) }), noRetry: true }
   }
   const refused = agyRefusal(text)
   if (refused) {

@@ -81,14 +81,36 @@ const VERIFY_REFUSAL = /please verify your account in your browser to continue|v
 // for the Antigravity and Gemini CLI routes.
 export const VERIFY_ADVICE = "this Google account needs to be verified"
 
+// The validation link of Google's google.rpc.Help detail, as Gemini CLI's
+// classifyValidationRequiredError takes it (and magpie's
+// provider.Verification): the first of its links that isn't the "Learn
+// more" one, which is on support.google.com. Only in a VALIDATION_REQUIRED
+// body: another error's Help links (an API to enable) are not a way to
+// verify.
+function helpLinkIn(said) {
+  if (!/VALIDATION_REQUIRED/.test(said)) return ""
+  for (const [object] of said.matchAll(/\{[^{}]*"url"\s*:\s*"https:\/\/[^"]+"[^{}]*\}/g)) {
+    const url = /"url"\s*:\s*"(https:\/\/[^"\s\\<>]+)"/.exec(object)?.[1] || ""
+    const description = /"description"\s*:\s*"([^"]*)"/.exec(object)?.[1] || ""
+    if (!url || /^\s*learn more\s*$/i.test(description)) continue
+    try {
+      if (new URL(url).hostname === "support.google.com") continue
+    } catch {
+      continue
+    }
+    return url
+  }
+  return ""
+}
+
 // verifyLinkIn is the https link agy's output or log gives to verify the
-// account at, "" when it gives none: taken as Gemini CLI takes it, the
-// validation_link before the validation_url, else the link agy prints after
-// "continue:", else an accounts.google.com one.
+// account at, "" when it gives none: the validation_link before the
+// validation_url, else the Help detail's link (helpLinkIn), else the link
+// agy prints after "continue:", else an accounts.google.com one.
 export function verifyLinkIn(output) {
   const said = String(output ?? "").replace(/\\u0026/g, "&").replace(/&amp;/g, "&")
   const named = (key) => new RegExp(`"?${key}"?\\s*[:=]\\s*"?(https://[^\\s"'\\\\<>]+)`, "i").exec(said)?.[1]
-  const link = named("validation_?link") || named("validation_?url") ||
+  const link = named("validation_?link") || named("validation_?url") || helpLinkIn(said) ||
     /in your browser to continue:\s*(https:\/\/[^\s"'\\<>]+)/i.exec(said)?.[1] ||
     /(https:\/\/accounts\.google\.com\/[^\s"'\\<>]+)/i.exec(said)?.[1] || ""
   const trimmed = link.replace(/[).,;\]}]+$/, "")
@@ -100,13 +122,41 @@ export function verifyLinkIn(output) {
   }
 }
 
+// agy's eligibility check, which runs when agy starts and at sign-in, asks
+// in these words and prints the link; a model call's refusal is the bare
+// "Verification Required"
+const VERIFY_AT_SIGN_IN = /please verify your account in your browser to continue|verification required\. please complete verification|eligibility check failed:[^\n]*verify your account/i
+
+export function verifyAskedAtSignIn(text) {
+  return VERIFY_AT_SIGN_IN.test(String(text ?? ""))
+}
+
 // verifyRefused is what the agent is told when Google wants the account
 // verified: with the link to do it at when agy gave one, else where to go.
-export function verifyRefused(link) {
-  const said = "Google wants this account verified before Antigravity serves it again (agy: \"Verification Required\")"
-  return link
-    ? `${said} — ${VERIFY_ADVICE}: open ${link} in a browser signed in to it, verify it, then try again`
-    : `${said} — ${VERIFY_ADVICE}: open the Antigravity app, or run \`agy\` in a terminal, signed in to it and do what it asks, then try again`
+//
+// Asked on a model call (request), Google's 403 VALIDATION_REQUIRED
+// reaches agy 1.5.21 as "Verification Required" alone: its
+// CustomUserErrorMessageFromHTTPError keeps only the reason, and its log
+// line only Google's message, so neither carries the link. agy's own
+// sign-in check doesn't ask then, and `agy` in a terminal can answer on
+// the same account (0xiaoge0 on X, 12-03: Codex's requests to
+// gemini-4-neon at high refused, agy in a terminal at Medium answering).
+// So "run agy in a terminal" verifies nothing there. `google` is
+// Google's own words from agy's log, when it logged them.
+export function verifyRefused(link, { request = false, google = "" } = {}) {
+  // Google's message, without a body agy logged after it
+  const words = String(google ?? "").split(/:?\s*\{/)[0].replace(/\s+/g, " ").trim().slice(0, 300)
+  const said = "Google wants this account verified before Antigravity serves it again (agy: \"Verification Required\"" +
+    (words ? `; Google: "${words}"` : "") + ")"
+  if (link) return `${said} — ${VERIFY_ADVICE}: open ${link} in a browser signed in to it, verify it, then try again`
+  if (!request) {
+    return `${said} — ${VERIFY_ADVICE}: open the Antigravity app, or run \`agy\` in a terminal, signed in to it and do what it asks, then try again`
+  }
+  return `${said} — ${VERIFY_ADVICE}, and agy passed on no link to do it at. Google asked on this model request, ` +
+    "not at sign-in, so signing in again won't show it, and `agy` in a terminal can still answer on the same account. " +
+    "Verify where Google shows the link when it asks: the Antigravity app or Gemini CLI, signed in to this account. " +
+    "If `agy` in a terminal answers this model, Google may be turning away this request rather than the account: " +
+    "try a lower reasoning level or a new conversation."
 }
 
 // agyRefusal is what to tell the user when agy's output says Google turned
