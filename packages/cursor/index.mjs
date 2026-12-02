@@ -28,7 +28,7 @@
 //
 // OpenCode speaks chat completions to it (@ai-sdk/openai-compatible); the
 // fetch here answers them.
-import { NATIVE_LIMITS, nativeSessions, NativeSessionError, nativeFields, nativeMcpArgs, pendingCalls, Quiet, setWebSearch, setWireTrace, StepCalls, webSearchAnswer, webSearchDir, webSearchQuery } from "./native-session.mjs"
+import { estimatedUsage, estimateSteps, NATIVE_LIMITS, StepScale, stepScale, nativeSessions, NativeSessionError, nativeFields, nativeMcpArgs, pendingCalls, Quiet, resumeSaid, setCheckpointResume, setEstimateSteps, setWebSearch, setWireTrace, StepCalls, webSearchAnswer, webSearchDir, webSearchQuery } from "./native-session.mjs"
 import { isDeepStrictEqual } from "node:util"
 import http2 from "node:http2"
 import { STATUS_CODES } from "node:http"
@@ -654,6 +654,32 @@ const WIRE_TRACE = "wire_trace"
 // like its other tools.
 const WEB_SEARCH = "web_search_test"
 
+// CHECKPOINT_RESUME is a switch (magpie's plugin options, on by default
+// since 0.2.57, after jjaychen1e's runs on a real account) for
+// plugins#1402: on, a conversation's next user turn goes on from the
+// checkpoint Cursor sent at the end of the turn before, with the new
+// message appended and a ResumeAction (buildResume), so Cursor's prompt
+// cache keeps the earlier turns' tool results. Off ("checkpoint_resume":
+// false), every new user turn goes from the request's history, as in
+// 0.2.55.
+const CHECKPOINT_RESUME = "checkpoint_resume"
+
+// ESTIMATE_STEPS is a switch (magpie's plugin options, off by default) for
+// plugins#1615: on, a tool step Cursor sent no count for says the
+// estimate of its prompt, marked magpie_estimated so magpie records only
+// Cursor's real count, which comes later. Off, such a step says 0.
+const ESTIMATE_STEPS = "estimate_tool_steps"
+
+// REPORT_CALLS is a switch (magpie's plugin options, on by default) for
+// plugins#1835: on, auth.calls reads this account's calls made outside
+// magpie (Cursor's editor, cursor-agent) from GetFilteredUsageEvents for
+// magpie's Usage page. Off ("report_calls": false), outside calls are left
+// out: when asked without own, auth.calls returns [] without calling
+// Cursor; when asked with own, it still lists this plugin's own
+// conversations' events marked own so other synced computers don't count
+// them as outside calls.
+const REPORT_CALLS = "report_calls"
+
 // allowedTools is x-cursor-agent-allowed-tools: names of ToolCall's oneof
 // fields. Only the caller's tools (MCP), and Cursor's web search
 // (web_search_tool_call, 18) under the web-search test switch.
@@ -692,7 +718,7 @@ async function enterpriseUsage(tok, includedOnly = false) {
     if (typeof used !== "number" || !Number.isFinite(used) || used < 0) return undefined
     if (typeof limit !== "number" || !Number.isFinite(limit) || limit <= 0) return undefined
     const end = Date.parse(data.billingCycleEnd ?? "")
-    const resets = Number.isFinite(end) ? { resetsAt: new Date(end).toISOString() } : {}
+    const resets = Number.isFinite(end) ? { resetsAt: new Date(end).toISOString(), ...cycleSpan(data.billingCycleStart, data.billingCycleEnd) } : {}
     const od = data.teamUsage?.onDemand
     const spent = typeof od?.used === "number" && Number.isFinite(od.used) && od.used >= 0
     const unlimited = od?.enabled === true && od.limit === null
@@ -728,6 +754,17 @@ async function enterpriseUsage(tok, includedOnly = false) {
   }
 }
 
+// cycleSpan is the billing cycle's length in seconds, as span, when Cursor
+// sends its start beside its end (epoch ms, or ISO from usage-summary).
+// Every window that resets at the cycle's end runs that long, so magpie's
+// Usage table puts it in the column for its length (#1499) and routing
+// reads it as a budget of a day or more, not a rate cap.
+function cycleSpan(start, end) {
+  const at = (v) => (/^[+-]?\d+$/.test(String(v ?? "")) ? Number(v) : Date.parse(v ?? ""))
+  const s = at(start), e = at(end)
+  return Number.isFinite(s) && Number.isFinite(e) && e > s ? { span: Math.round((e - s) / 1000) } : {}
+}
+
 // usage is the account's windows this billing period. ids are the models it
 // can be asked for, each counted by the pool Cursor bills it to. An account
 // that may spend on-demand once its included usage is gone (fottencity on
@@ -760,7 +797,7 @@ async function usage(tok, ids, includedOnly = false, plan = undefined) {
     return { windows: windows ?? [], credits: credits(undefined, await grants, ids, {}).windows }
   }
   const ms = /^[+-]?\d+$/.test(data.billingCycleEnd ?? "") ? Number(data.billingCycleEnd) : 0
-  const resets = ms > 0 ? { resetsAt: new Date(ms).toISOString() } : {}
+  const resets = ms > 0 ? { resetsAt: new Date(ms).toISOString(), ...cycleSpan(data.billingCycleStart, data.billingCycleEnd) } : {}
   const bucket = new Set((data.autoBucketModels ?? []).map(poolBase))
   const inPool = (model) => {
     model = poolBase(model)
@@ -799,6 +836,7 @@ async function usage(tok, ids, includedOnly = false, plan = undefined) {
   // pays for are left out of it
   const spent = (used) => covers.size > 0 && !pooled.aside && used >= 100
   if (info?.merged === true) {
+    poolsRead.delete(tokenSub(tok) || tok)
     const weekly = info.period === "weekly"
     const used = num(u.totalPercentUsed)
     return {
@@ -814,6 +852,7 @@ async function usage(tok, ids, includedOnly = false, plan = undefined) {
   // an empty models list would count every model.
   const auto = num(u.autoPercentUsed), api = num(u.apiPercentUsed)
   const cursorModels = spent(auto) ? pool.filter((m) => !covers.has(m)) : pool
+  notePools(tok, { cursor: auto, other: api, inCursor: inPool, named: ids.filter((id) => inPool(id) && !autoEntry(id)), resets: ms })
   return {
     windows: [
       { name: "Cursor Models", used: auto, ...resets, models: cursorModels.length ? cursorModels : pool, ...(cursorModels.length ? pooled : { aside: true }) },
@@ -823,6 +862,63 @@ async function usage(tok, ids, includedOnly = false, plan = undefined) {
     ],
     credits: free.windows,
   }
+}
+
+// ---- which pool is out (plugins#1785) -------------------------------------------
+//
+// A Team account whose Other Models pool is used up, with no on-demand,
+// is refused "Your team has reached its usage limit" for every model that
+// pool counts, Auto too: on Teams Auto is Cursor Router (auto-smart), which
+// counts what it runs against the pool of the model it routes to. Its
+// Cursor Models pool, with room left, still serves Composer and Cursor's
+// own models in the same minute. Cursor's words name neither pool, so the
+// refusal reads as the whole account out. The account's last reading says
+// which pool is out, and the refusal says so beside Cursor's words, with
+// the models that still answer. Nothing is asked again in their place:
+// another model is the user's to pick, and is counted differently.
+
+// poolsRead is each account's last two-pool reading, by its token's
+// subject: the share used of each pool, which models the Cursor Models
+// pool counts, the account's named models in it, when it was read and
+// when its period ends.
+const poolsRead = new Map()
+
+// POOLS_FRESH is how old a reading the hint goes by: magpie reads an
+// account's usage about every minute while it routes to it.
+const POOLS_FRESH = 30 * 60_000
+
+function notePools(tok, read) {
+  const key = tokenSub(tok) || tok
+  poolsRead.delete(key)
+  poolsRead.set(key, { ...read, at: Date.now() })
+  if (poolsRead.size > 64) poolsRead.delete(poolsRead.keys().next().value)
+}
+
+// autoEntry is whether model is one of Cursor's Auto entries (auto, its
+// API name default, Cursor Router's auto-smart), which pick the model
+// themselves.
+function autoEntry(model) {
+  const b = poolBase(model)
+  return b === "auto" || b === "default" || b.startsWith("auto-")
+}
+
+// poolsHint is e, a refusal of model on tok's account, with what the
+// account's last reading says of it: an Auto entry or a model counted by
+// Other Models refused for a usage limit while that pool is used up and
+// Cursor Models has room left is out of Other Models, not of everything.
+// Any other failure, or none read lately, is e as it is.
+function poolsHint(tok, model, e, now = Date.now()) {
+  if (e?.status !== 429 || !String(e.message ?? "").startsWith("usage limit reached")) return e
+  const r = poolsRead.get(tokenSub(tok) || tok)
+  if (!r || now - r.at > POOLS_FRESH || (r.resets > 0 && r.resets <= now)) return e
+  if (!(r.other >= 100) || !(r.cursor < 100) || !r.named.length) return e
+  const auto = autoEntry(model)
+  if (!auto && r.inCursor(model)) return e
+  const some = r.named.slice(0, 4).join(", ") + (r.named.length > 4 ? ", …" : "")
+  const why = auto
+    ? `${model} routes to models this account's Other Models pool counts, and that pool is used up (100%)`
+    : `${model} is counted by this account's Other Models pool, which is used up (100%)`
+  return { ...e, message: `${e.message.replace(/[.\s]+$/, "")} — ${why}. Its Cursor Models pool (${Math.floor(r.cursor)}% used) still has room: pick one of its models by name (${some})` }
 }
 
 // Grok Bot's separate allowance, using the CLI JWT as a dashboard session.
@@ -1657,6 +1753,17 @@ async function* frames(body) {
 
 const regional = (msg) => msg.toLowerCase().includes("region")
 
+// policyUnapproved is Cursor turning a model away until its data retention
+// policy is approved: "Review Data Policy: You must acknowledge Claude
+// Fable 5's data retention policy to use the model." (#1615). Cursor asks
+// it of a Fable model on an account, team or organization with Privacy
+// Mode on, in its dashboard (cursor.com/docs/models/claude-fable-5); the
+// account's other models are served as before.
+const policyUnapproved = (low) => low.includes("review data policy") || /acknowledge.{0,80}data retention polic/.test(low)
+// The Fable models (5, 5.1, 5.2) share one page; another model's is
+// somewhere in the dashboard.
+const policyPage = (low) => low.includes("fable") ? "https://cursor.com/dashboard/restricted_models/claude-fable-5" : "https://cursor.com/dashboard"
+
 // failure is the status and message for Cursor's Connect error, whose
 // details say it best: {"code", "message", "details": [{"debug": {"error",
 // "details": {"title", "detail"}}}]}, or the same under "error" at a
@@ -1689,13 +1796,31 @@ function statusOf(status, code, msg) {
   // Cursor labels this prompt refusal unauthenticated too. Asking the user
   // to sign in again would misdiagnose a request error as an account fault.
   if (low.includes("the provider refused to serve this request based on the content")) return out(400, msg)
+  // the model, not the account: magpie rests this model on this account
+  // alone ("model … not enabled"), and no sign-in mends it
+  if (policyUnapproved(low))
+    return out(403, msg.replace(/[.\s]+$/, "") + ` — this model is not enabled for this Cursor account until its data retention policy is approved: open ${policyPage(low)} signed in as this account (on a team, an admin approves it once for the whole team), then try again`)
   if (regional(msg)) return out(403, msg + " — Cursor serves your team only in some regions and turned this request away; signing in again won't change that")
   if (code === "permission_denied") return out(403, msg)
   if (code === "unauthenticated" || status === 401 || low.includes("expired"))
     return out(401, msg + " — sign in to Cursor again in magpie")
-  if (code === "resource_exhausted" || low.includes("quota") || low.includes("rate limit") || low.includes("usage limit"))
+  // "context limit" is a prompt-size refusal, not a quota; keep it out of
+  // the bare "limit" test so it still reaches the context-length 400 below.
+  const contextTooLong = low.includes("too long") || low.includes("context length") || low.includes("too many tokens")
+  // A limit named outright is a quota: "quota", "rate limit", "usage limit".
+  // The bare word "limit" is not: Cursor also says "capacity limit", "token
+  // limit" and "Tool call limit exceeded", each a different failure with its
+  // own branch below, so it may only veto the transient-503 test (#1290).
+  const limit = low.includes("quota") || low.includes("rate limit") || low.includes("usage limit")
+  // resource_exhausted is also Cursor's code when the model behind it does
+  // not answer ("Network Error ... temporary"). OpenCode treats the
+  // "usage limit reached" wording as provider.quota and does not retry, so a
+  // temporary failure is a 503; text that names a real limit stays a 429 (#1290).
+  if (code === "resource_exhausted" && !limit && !/\blimit\b/.test(low) && /network error|trouble connecting|temporar|try again/.test(low))
+    return out(503, msg)
+  if (code === "resource_exhausted" || limit)
     return out(429, "usage limit reached: " + msg)
-  if (low.includes("too long") || low.includes("context length") || low.includes("too many tokens"))
+  if (contextTooLong)
     return out(400, "input is too long for the model's context: " + msg)
   if (code === "invalid_argument") return out(400, msg)
   if (code === "unavailable") return out(503, msg)
@@ -1861,23 +1986,8 @@ function conversation(chat, tools) {
       continue
     }
     // the user's
-    const content = []
-    const parts = typeof m.content === "string" ? [{ type: "text", text: m.content }] : m.content ?? []
-    let first = ""
-    for (const p of parts) {
-      if (p?.type === "text" && p.text) {
-        content.push({ type: "text", text: p.text })
-        size += p.text.length
-        first ||= p.text
-      } else if (p?.type === "image_url") {
-        const u = typeof p.image_url === "string" ? p.image_url : p.image_url?.url ?? ""
-        const d = /^data:([^;,]+);base64,(.*)$/s.exec(u)
-        if (d) content.push({ type: "image", mimeType: d[1], image: { __type: "Uint8Array", hex: Buffer.from(d[2], "base64").toString("hex") } })
-        else content.push({ type: "text", text: `[attachment image: ${u}]` })
-      } else if (p?.type === "file") {
-        content.push({ type: "text", text: `[attachment ${p.file?.filename ?? "file"}]` })
-      }
-    }
+    const { content, first, chars } = userContent(m)
+    size += chars
     answer()
     if (first) last = first
     if (content.length) add({ role: "user", content })
@@ -1885,6 +1995,31 @@ function conversation(chat, tools) {
   answer()
   for (const t of tools) size += t.name.length + t.description.length + t.schemaText.length
   return { msgs: out, last, estimate: Math.floor(size / 4) }
+}
+
+// userContent is a user message as the history's root blob has it (the
+// content of its {role: "user"} JSON), its first text (a turn's
+// UserMessage text) and how many characters of text it has.
+function userContent(m) {
+  const content = []
+  const parts = typeof m.content === "string" ? [{ type: "text", text: m.content }] : m.content ?? []
+  let first = ""
+  let chars = 0
+  for (const p of parts) {
+    if (p?.type === "text" && p.text) {
+      content.push({ type: "text", text: p.text })
+      chars += p.text.length
+      first ||= p.text
+    } else if (p?.type === "image_url") {
+      const u = typeof p.image_url === "string" ? p.image_url : p.image_url?.url ?? ""
+      const d = /^data:([^;,]+);base64,(.*)$/s.exec(u)
+      if (d) content.push({ type: "image", mimeType: d[1], image: { __type: "Uint8Array", hex: Buffer.from(d[2], "base64").toString("hex") } })
+      else content.push({ type: "text", text: `[attachment image: ${u}]` })
+    } else if (p?.type === "file") {
+      content.push({ type: "text", text: `[attachment ${p.file?.filename ?? "file"}]` })
+    }
+  }
+  return { content, first, chars }
 }
 
 // ---- the request ---------------------------------------------------------------------
@@ -1939,7 +2074,7 @@ function uuidOf(b) {
 // before: a first message alone ("hi") would put strangers' conversations
 // under one id.
 function conversationID(chat, session) {
-  const key = (typeof chat?.prompt_cache_key === "string" ? chat.prompt_cache_key.trim() : "") || session || ""
+  const key = sessionKeyOf(chat, session)
   if (!key) return ""
   const msgs = Array.isArray(chat?.messages) ? chat.messages : []
   const first = msgs.find((m) => m?.role === "user") ?? msgs[0]
@@ -1947,6 +2082,14 @@ function conversationID(chat, session) {
     .update("cursor conversation\0" + key + "\0" + (first === undefined ? "" : JSON.stringify(first)))
     .digest()
   return uuidOf(sum)
+}
+
+// sessionKeyOf is what names a request's session in its conversationID: the
+// client's prompt_cache_key, else the session magpie or OpenCode names. It
+// stays the same across an OpenCode compaction, which changes the first
+// user message and so the conversation (plugins#1615).
+function sessionKeyOf(chat, session) {
+  return (typeof chat?.prompt_cache_key === "string" ? chat.prompt_cache_key.trim() : "") || session || ""
 }
 
 // usageOf is a TurnEndedUpdate or ModelCallCompletedUpdate as magpie
@@ -2348,14 +2491,61 @@ function buildRun(msgs, lastUser, tools, model, conv = "", { maxMode = false, pa
   const user = pb().str(1, lastUser).str(2, mid).varint(4, 1).done() // mode: agent
   const turn = pb().bytes(1, pb().bytes(1, put(user)).str(10, mid)).done()
   state.bytes(8, put(turn)).varint(10, 1).str(22, "cli")
-  const defs = tools.map(toolDef)
+  const { rc, mcp } = contextOf(tools)
+  const action = pb().bytes(2, pb().bytes(2, rc)) // resume_action
+  const first = runRequest(state, action, mcp, model, conv, { maxMode, params })
+  return { first, blobs, sent: { text: lastUser, id: mid } }
+}
+
+// contextOf is a Run's RequestContext (the environment and the caller's
+// tools) and its McpTools, the same tools.
+function contextOf(tools) {
   const rc = pb().bytes(4, env())
   const mcp = pb()
-  for (const d of defs) {
+  for (const d of tools.map(toolDef)) {
     rc.bytes(7, d)
     mcp.bytes(1, d)
   }
+  return { rc, mcp }
+}
+
+// buildResume is the first message of a Run that goes on from a kept turn's
+// checkpoint (plugins#1402; the Checkpoint resume option, on by default).
+// The state is the checkpoint's bytes as Cursor sent them (the caller's
+// system prompt in root_prompt_messages_json[0], Cursor's own assistant and
+// tool blobs after it, the turns), with the new user message appended as
+// the history's next root blob (1) and the next turn (8), as buildRun makes
+// a Run's one turn; and the action is a ResumeAction, as buildRun's.
+// jjaychen1e's probes on a real account (plugins#1402): a UserMessageAction
+// on the checkpoint makes Cursor write its own CLI prompt over the caller's
+// system prompt (0.2.53); appending only the turn makes Cursor add "Your
+// previous response was interrupted..." to the history and ignore the new
+// words; appending only the root blob puts the new turn's steps in the last
+// turn. The blobs are the kept turn's and the two new ones, served as
+// Cursor asks for them; known are those made here, by their hash.
+function buildResume(kept, tools, model, conv = "", { maxMode = false, params = [] } = {}) {
+  const { entry, message } = kept
+  const blobs = new Map(entry.blobs)
+  const known = new Set(entry.known)
+  const put = (b) => {
+    const id = createHash("sha256").update(b).digest()
+    blobs.set(id.toString("hex"), b)
+    known.add(id.toString("hex"))
+    return id
+  }
+  const { content, first } = userContent(message)
+  const mid = randomUUID()
+  const user = pb().str(1, first).str(2, mid).varint(4, 1).done() // mode: agent
+  const turn = pb().bytes(1, pb().bytes(1, put(user)).str(10, mid)).done()
+  const state = pb().push(entry.state).bytes(1, put(Buffer.from(JSON.stringify({ role: "user", content })))).bytes(8, put(turn))
+  const { rc, mcp } = contextOf(tools)
   const action = pb().bytes(2, pb().bytes(2, rc)) // resume_action
+  const firstMessage = runRequest(state, action, mcp, model, conv, { maxMode, params })
+  return { first: firstMessage, blobs, known, sent: { text: first, id: mid } }
+}
+
+// runRequest is the AgentClientMessage with a Run's run_request.
+function runRequest(state, action, mcp, model, conv, { maxMode, params }) {
   // ModelDetails: model_id, display_model_id, display_name, max_mode (7);
   // RequestedModel: model_id, max_mode (2), parameters (3)
   const details = pb().str(1, model).str(3, model).str(4, model)
@@ -2374,7 +2564,7 @@ function buildRun(msgs, lastUser, tools, model, conv = "", { maxMode = false, pa
     .bytes(9, requested)
     .varint(19, 1) // inline images
     .varint(37, 1) // emit_model_call_usage: ModelCallCompletedUpdate (31) per step
-  return { first: pb().bytes(1, rr).done(), blobs }
+  return pb().bytes(1, rr).done()
 }
 
 // ---- the agent API ---------------------------------------------------------------------
@@ -2826,18 +3016,26 @@ async function meOf(tok) {
 const CALLS_PAGE = 100
 const CALLS_PAGES = 50
 
+const tokensOfCall = (c) => c.in + c.out + c.cache_read + c.cache_write
+
 // callsOf are the account's own usage events from since on, as the
 // dashboard's Usage page lists them (GetFilteredUsageEvents), less the ones
 // of this plugin's own conversations: the calls the account made from
 // Cursor's editor, cursor-agent or anything else not through magpie. Each
 // has its event id (rid), time, model, tokens (in is the uncached rest, as
-// magpie counts it), its cost in USD and its conversation. A page Cursor
-// won't give fails the reading: magpie asks again from the same time.
-async function callsOf(tok, since, signal) {
+// magpie counts it), its cost in USD and its conversation. Events are
+// deduplicated by rid across pages (keeping the larger snapshot). A page
+// Cursor won't give fails the reading: magpie asks again from the same time.
+//
+// With own, the events of this plugin's own conversations are listed too,
+// marked own: magpie's gateway counted them here, and magpie tells its
+// other computers signed in to the account, whose plugins don't know these
+// conversations and list them as outside calls (plugins#1835).
+async function callsOf(tok, since, signal, own = false, { external = true } = {}) {
   await readMine()
   const me = await meOf(tok)
   const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0)
-  const out = []
+  const byRid = new Map()
   const end = Date.now()
   for (let page = 1; page <= CALLS_PAGES; page++) {
     const res = await fetch(API + "/aiserver.v1.DashboardService/GetFilteredUsageEvents", {
@@ -2860,10 +3058,11 @@ async function callsOf(tok, since, signal) {
       const at = num(ev?.timestamp)
       if (!t || !at || at < since) continue
       if (me && ev.owningUser != null && String(ev.owningUser) !== me) continue
-      if (ev.conversationId && mine.ids.has(ev.conversationId)) continue
+      const ours = Boolean(ev.conversationId && mine.ids.has(ev.conversationId))
+      if (ours ? !own : !external) continue
       const rid = String(ev.usageEventId ?? "") || `${ev.conversationId ?? ""}:${at}:${ev.model ?? ""}`
       const cents = t.totalCents ?? ev.chargedCents
-      out.push({
+      const entry = {
         rid,
         t: at,
         model: String(ev.model ?? ""),
@@ -2873,12 +3072,16 @@ async function callsOf(tok, since, signal) {
         cache_write: num(t.cacheWriteTokens),
         ...(cents == null ? {} : { cost: num(cents) / 100 }),
         ...(ev.conversationId ? { session: String(ev.conversationId) } : {}),
-      })
+        ...(ours ? { own: true } : {}),
+      }
+      const prev = byRid.get(rid)
+      if (!prev || tokensOfCall(entry) > tokensOfCall(prev) || (tokensOfCall(entry) === tokensOfCall(prev) && (entry.cost ?? 0) >= (prev.cost ?? 0)))
+        byRid.set(rid, entry)
     }
     const total = num(body?.totalUsageEventsCount)
     if (evs.length < CALLS_PAGE || (total && page * CALLS_PAGE >= total)) break
   }
-  return out.sort((a, b) => a.t - b.t)
+  return [...byRid.values()].sort((a, b) => a.t - b.t)
 }
 
 // runNative opens a session-owned Run. Its background decoder survives the end
@@ -2897,7 +3100,11 @@ async function runNative({ tok, base, id, tools, conv, convID, signal, maxMode, 
   // handed is this Run's step owed at a later Run's start while this one
   // waited on results (handover): owed, collected (and what), or withdrawn
   let handed = null
-  const owes = () => started && native.segments > 0 && !native.finalUsage && convID && canRead(tok)
+  // A Run whose tool steps were handed over with their own count
+  // (plugins#1615) owes no dashboard event: the event sums every step of the
+  // Run, billed ones too. What it owes is the counts it was sent and didn't
+  // bill (carried, at abandon).
+  const owes = () => started && native.segments > 0 && !native.finalUsage && convID && canRead(tok) && !native.billedSteps
   native.accounting = {
     started() { started = true },
     // A later Run of the conversation began (NativeSessionPool.create) while
@@ -2951,10 +3158,16 @@ async function runNative({ tok, base, id, tools, conv, convID, signal, maxMode, 
         // laterRunAt: a later Run of this conversation began while this one
         // was live (NativeSessionPool.create); its events are not this debt
         owe(debtKey, { since, n: 1, ready: Date.now() + STEP_WAIT.owedAt, before: native.laterRunAt })
+      } else if (native.billedSteps && !native.finalUsage && convID) {
+        const u = native.unbilled()
+        if (u.input + u.output + u.cacheRead + u.cacheWrite > 0) owe(debtKey, { carry: u })
       }
     },
   }
-  const { first, blobs } = buildRun(conv.msgs, conv.last, tools, id, cid, { maxMode, params })
+  const { first, blobs, known, sent } = native.from
+    ? buildResume(native.from, tools, id, cid, { maxMode, params })
+    : buildRun(conv.msgs, conv.last, tools, id, cid, { maxMode, params })
+  native.sent = sent
   native.chatTools = tools
   native.attach(signal)
   if (native.error) {
@@ -2999,7 +3212,7 @@ async function runNative({ tok, base, id, tools, conv, convID, signal, maxMode, 
   }
   const transport = nativeTransport(req, close, (e) => native.fail({ status: e.status ?? 502, message: e.message }), native.limits)
   try {
-    native.bind(transport, blobs, conv.estimate)
+    native.bind(transport, blobs, conv.estimate, known)
     if (native.error) {
       nativeSessions.forget(native)
       return { error: native.error }
@@ -3049,7 +3262,7 @@ async function runNative({ tok, base, id, tools, conv, convID, signal, maxMode, 
 
 // runOnce is one Run of the chat on the agent API at base: an async
 // iterator of the answer's pieces, or the error it failed with before any.
-async function runOnce({ tok, base, id, tools, conv, convID, signal, maxMode, params, why }) {
+async function runOnce({ tok, base, id, tools, conv, convID, signal, maxMode, params, why, scale }) {
   // the Run's conversation_id, a new one when nothing names the session:
   // its usage event is found by it
   const cid = convID || randomUUID()
@@ -3129,6 +3342,7 @@ async function runOnce({ tok, base, id, tools, conv, convID, signal, maxMode, pa
     owedUsage: book.owed,
     note: (name) => quiet.trace?.event(name),
     search: search ? () => quiet.trace?.searchAsked() : null,
+    scaleKey: scale ?? StepScale.key(tok, convID),
   })
   const wrapped = (async function* () {
     try {
@@ -3160,7 +3374,10 @@ async function runOnce({ tok, base, id, tools, conv, convID, signal, maxMode, pa
 
 // decode follows the server's messages into the answer's pieces until the
 // turn ends, or the model has made its tool calls.
-async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage, owedUsage, note, search, countWait = NATIVE_LIMITS.countWait }) {
+// countMisses: stateless steps in a row whose own count didn't come in
+// usageWait (decode's tail)
+const countMisses = { n: 0 }
+async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage, owedUsage, note, search, scaleKey = "", countWait = NATIVE_LIMITS.countWait, usageWait = NATIVE_LIMITS.usageWait }) {
   let calls = 0
   // answered: the step's calls answered here (a refusal, the MCP tool
   // list), which Cursor's count of the step's calls takes in too (#142)
@@ -3180,7 +3397,33 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
     listed = 0
     answered = 0
     step.nextStep()
+    steps++
     return false
+  }
+  // The Run's model calls so far (steps), and Cursor's count of each
+  // (ModelCallCompletedUpdate, 31), in order (modelCounts). A step's own
+  // comes just after its tool count (plugins#1615), so once its calls are
+  // all in the step waits for it (handing, tail), up to usageWait; the Run
+  // was closed before it came, and a step kept for its conversation said 0.
+  let steps = 1
+  const modelCounts = []
+  let handing = false
+  // earlierCounts: the counts of this Run's steps whose calls were all
+  // answered here, which go apart, as magpie_deferred
+  let earlierCounts = null
+  const take31 = (uf) => {
+    if (!ended && uf.some((f) => f.num >= 2 && f.num <= 6)) modelCounts.push(usageOf(uf, 1))
+  }
+  // own: the step's prompt is Cursor's count of its one model call (a
+  // ModelCallCompletedUpdate, or a turn's end after one call), which the
+  // conversation's estimate is scaled by (plugins#1615)
+  let ownCount = false
+  const own = () => {
+    if (counted || ended || modelCounts.length < steps) return
+    usage = modelCounts.at(-1)
+    counted = true
+    ownCount = true
+    for (const u of modelCounts.slice(0, -1)) earlierCounts = addUsage(earlierCounts, u)
   }
   let said = 0
   // wrote: the reply's text alone; a turn of thinking only says nothing
@@ -3208,7 +3451,23 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
     // a prompt counted from the events
     if (!counted && !usage.input && !usage.cacheRead && !usage.cacheWrite) usage.input = estimate
     const prompt = usage.input + usage.cacheRead + usage.cacheWrite
+    if (ownCount) stepScale.learn(scaleKey, prompt, estimate)
     const deferred = more && more.input + more.output + more.cacheRead + more.cacheWrite > 0
+    const deferredUsage = deferred
+      ? {
+          magpie_deferred: {
+            prompt_tokens: more.input + more.cacheRead + more.cacheWrite,
+            completion_tokens: more.output,
+            cached_tokens: more.cacheRead,
+            cache_write_tokens: more.cacheWrite,
+          },
+        }
+      : {}
+    // a tool step owed to a later one says 0, or under the estimate switch
+    // (plugins#1615) the estimate, marked so magpie records none of it
+    if (calls > 0 && prompt === 0 && !usage.output && estimate > 0 && estimateSteps()) {
+      return { stop: "tool_calls", usage: estimatedUsage(stepScale.scaled(scaleKey, estimate), deferredUsage) }
+    }
     return {
       stop: calls > 0 ? "tool_calls" : "stop",
       usage: {
@@ -3217,16 +3476,7 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
         total_tokens: prompt + usage.output,
         prompt_tokens_details: { cached_tokens: usage.cacheRead, cache_write_tokens: usage.cacheWrite },
         ...(usage.reasoning ? { completion_tokens_details: { reasoning_tokens: usage.reasoning } } : {}),
-        ...(deferred
-          ? {
-              magpie_deferred: {
-                prompt_tokens: more.input + more.cacheRead + more.cacheWrite,
-                completion_tokens: more.output,
-                cached_tokens: more.cacheRead,
-                cache_write_tokens: more.cacheWrite,
-              },
-            }
-          : {}),
+        ...deferredUsage,
       },
     }
   }
@@ -3235,13 +3485,42 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
   // owed); and with what the conversation's earlier steps owed, which a
   // step that ends the turn waits for
   const settled = async () => {
+    if (calls > 0 && !ended) own()
     if (calls > 0 && !ended && !counted && stepUsage) {
       close?.()
       const u = await stepUsage().catch(() => null)
       if (u) usage = u
       counted = u === false || !!u
     }
-    return finish(owedUsage ? await owedUsage(calls === 0).catch(() => null) : null)
+    const more = owedUsage ? await owedUsage(calls === 0).catch(() => null) : null
+    return finish(earlierCounts ? addUsage(addUsage(ZERO(), more), earlierCounts) : more)
+  }
+  // tail reads on, for the step's own count only, until it comes, the
+  // stream ends or usageWait passes. Once 3 steps in a row had none in
+  // time, only every 10th waits, as the dashboard's misses go.
+  const tail = async () => {
+    if (calls === 0 || ended || counted || modelCounts.length >= steps) return
+    if (countMisses.n >= 3 && countMisses.n % 10 !== 0) return void countMisses.n++
+    const until = Date.now() + usageWait
+    while (modelCounts.length < steps) {
+      const ms = until - Date.now()
+      if (ms <= 0) return void countMisses.n++
+      const next = Promise.resolve(it.next())
+      next.catch(() => {})
+      let timer
+      const r = await Promise.race([next, new Promise((res) => {
+        timer = setTimeout(() => res({ cut: true }), ms)
+        timer.unref?.()
+      })]).finally(() => clearTimeout(timer))
+      if (r.cut) return void countMisses.n++
+      if (r.done || r.value.end) return
+      try {
+        for (const m of fields(r.value.data)) if (m.num === 1) for (const u of fields(m.data)) if (u.num === 31) take31(fields(u.data))
+      } catch {
+        return
+      }
+    }
+    countMisses.n = 0
   }
   const closeExec = (id) => send(pb().bytes(5, pb().bytes(1, pb().varint(1, id))).done())
   // A step whose calls came and whose count never does: Cursor sent the
@@ -3294,10 +3573,15 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
         return
       }
       for (const m of fields(f.data)) {
+        if (handing && m.num !== 1) continue
         switch (m.num) {
           case 1: // interaction_update
             for (const u of fields(m.data)) {
               const uf = fields(u.data)
+              if (handing) {
+                if (u.num === 31) take31(uf)
+                continue
+              }
               switch (u.num) {
                 case 1: {
                   // text
@@ -3322,6 +3606,8 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
                 case 14: // turn ended, with what it used
                   usage = usageOf(uf)
                   ended = true
+                  // one model call's count; a Run of several counts them all
+                  ownCount = steps === 1 && [1, 3, 4].some((n) => uf.some((f) => f.num === n))
                   if (calls === 0) {
                     // nothing written and nothing called: an empty reply,
                     // which the client asks again, not a finished turn
@@ -3332,26 +3618,17 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
                 case 27: // how many tool calls the step makes, sent before or after them
                   listed = pbNum(uf, 1)
                   step.listed()
-                  if (stepDone()) {
-                    yield await settled()
-                    return
-                  }
+                  if (stepDone()) handing = true
                   break
-                case 31: // model_call_completed: the step's own token usage
-                  if (!ended && uf.some((f) => f.num >= 2 && f.num <= 6)) {
-                    usage = usageOf(uf, 1)
-                    counted = true
-                  }
+                case 31: // model_call_completed: a model call's own token usage
+                  take31(uf)
                   break
                 case 2: // a call started on the client
                 case 3: // a call completed: by Cursor itself when it never started here
                 case 7: // a call the model is writing
                   // still named in an empty reply's list: only their ids are read
                   count(seen.updates, u.num)
-                  if (step.update(u.num, uf) && (note?.("completed by Cursor"), stepDone())) {
-                    yield await settled()
-                    return
-                  }
+                  if (step.update(u.num, uf) && (note?.("completed by Cursor"), stepDone())) handing = true
                   break
                 default:
                   count(seen.updates, u.num)
@@ -3366,11 +3643,8 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
               said += call.args.length
               yield { tool: { index: calls++, ...call } }
             } else if (!fields(m.data).some((e) => e.num === 10)) answered++
-            if (stepDone()) {
-              // every call made: the caller runs them
-              yield await settled()
-              return
-            }
+            // every call made: the caller runs them
+            if (stepDone()) handing = true
             break
           }
           case 3:
@@ -3382,8 +3656,8 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
             // even if this checkpoint omits it.
             if (listed && step.listedAfter && !step.pendingMcp && calls > 0 && pendingCalls(m.data, fields) === calls) {
               note?.("waited on")
-              yield await settled()
-              return
+              handing = true
+              break
             }
             count(seen.messages, m.num)
             break
@@ -3420,6 +3694,11 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
           default:
             count(seen.messages, m.num)
         }
+      }
+      if (handing) {
+        await tail()
+        yield await settled()
+        return
       }
     }
     if (calls > 0) {
@@ -3576,6 +3855,11 @@ const maxOnly = new Set()
 // requires Max Mode to be enabled. …"
 const maxRequired = (msg) => /max[ _]mode[ _]required|requires max mode/i.test(String(msg ?? ""))
 
+// refusesAccount is a refusal of the account, not of the request: signed
+// out, its limit, its region or Max Mode. Asked again another way, it is
+// refused the same.
+const refusesAccount = (e) => [401, 403, 429].includes(e?.status) || regional(String(e?.message ?? "")) || maxRequired(e?.message)
+
 // answerOf runs a chat completion on Cursor and answers it as one, streamed
 // or not.
 async function answerOf(auth, chat, signal, session = "") {
@@ -3604,17 +3888,33 @@ async function answerOf(auth, chat, signal, session = "") {
     const params = req.params
     let maxMode = req.maxMode || maxOnly.has(id)
     const conv = conversation(chat, tools)
+    // what the estimate is scaled by: this conversation's last counted
+    // step, else its session's, else its model's (plugins#1615)
+    const scale = StepScale.scope(tok, { conversation: convID, session: sessionKeyOf(chat, session), model: id })
     let base = await agentURL(tok, false)
     const once = async () => {
       // Retention is an optimization. Admission pressure or unavailable ownership
       // uses the original history builder/decoder without cancelling a live parent.
       const native = prepared.fallback ? null : nativeSessions.create(prepared, { id, maxMode, params }, { pb, exec, usageOf, failure })
-      const args = { tok, base, id, tools, conv, convID, signal, maxMode, params }
+      if (native) native.scale = scale
+      const args = { tok, base, id, tools, conv, convID, signal, maxMode, params, scale }
       let response = native ? await runNative({ ...args, native }) : await runOnce({ ...args, why: prepared.fallback || "retention capacity or reservation unavailable" })
+      // A Run that went on from a kept turn and failed before any output:
+      // Cursor refused the checkpoint, or lost what it names. The same
+      // request goes again from its own history, in this request, and the
+      // checkpoint is not used again (plugins#1402): it is let go, though a
+      // kept turn is otherwise lent, not used up (plugins#1735). A refusal
+      // of the account, its limit or its region is not about the
+      // checkpoint.
+      if (native?.from && response.error && !signal?.aborted && !refusesAccount(response.error)) {
+        prepared.refused = true
+        nativeSessions.refused(native.from.entry)
+        return once()
+      }
       const rebuild = async () => {
         const why = response.error?.continuityReason || "missing-batch-count"
         const fallback = await runOnce({ ...args, why })
-        fallback.diagnostic = "stateless; bootstrap=imported-history; reason=" + why
+        fallback.diagnostic = "stateless; bootstrap=imported-history; reason=" + why + "; " + resumeSaid(native ?? prepared)
         return fallback
       }
       // A missing or conflicting native batch count may be retried once,
@@ -3622,7 +3922,7 @@ async function answerOf(auth, chat, signal, session = "") {
       // Never repeat an uncertain tool write or progressive stream output.
       if (response.error?.retentionIneligible && !signal?.aborted) response = await rebuild()
       else if (native) response.rebuild = rebuild
-      response.diagnostic ??= "stateless; bootstrap=imported-history; reason=" + (prepared.fallback || "retention capacity or reservation unavailable")
+      response.diagnostic ??= "stateless; bootstrap=imported-history; reason=" + (prepared.fallback || "retention capacity or reservation unavailable") + "; " + resumeSaid(native ?? prepared)
       return response
     }
     r = await once()
@@ -3648,12 +3948,12 @@ async function answerOf(auth, chat, signal, session = "") {
       r = await once()
     }
   }
-  if (r.error) return errorResponse(r.error)
+  if (r.error) return errorResponse(poolsHint(tok, model, r.error))
   // A resumed owner may fail while submitting results. Surface that uncertain
   // write once; later history rebuilds never submit it again on that owner.
   const it = r.events
   let head = await it.next()
-  if (head.value?.error) return errorResponse(head.value.error)
+  if (head.value?.error) return errorResponse(poolsHint(tok, model, head.value.error))
   let events = {
     next() {
       if (head) { const value = head; head = null; return Promise.resolve(value) }
@@ -3676,11 +3976,11 @@ async function answerOf(auth, chat, signal, session = "") {
       let usage
       for await (const e of events) {
         if (e.error) {
-          if (!e.error.retentionIneligible || !r.rebuild || signal?.aborted) return errorResponse(e.error)
+          if (!e.error.retentionIneligible || !r.rebuild || signal?.aborted) return errorResponse(poolsHint(tok, model, e.error))
           const reason = e.error.continuityReason
           r = await r.rebuild()
-          if (r.error) return errorResponse(r.error)
-          if (reason) r.diagnostic = "stateless; bootstrap=imported-history; reason=" + reason
+          if (r.error) return errorResponse(poolsHint(tok, model, r.error))
+          if (reason) r.diagnostic = "stateless; bootstrap=imported-history; reason=" + reason + "; " + resumeSaid()
           events = r.events
           responseHeaders["X-Magpie-Cursor-Continuity"] = r.diagnostic
           retry = true
@@ -3720,7 +4020,8 @@ async function answerOf(auth, chat, signal, session = "") {
       else if (e.tool) ctl.enqueue(chunk({ tool_calls: [{ index: e.tool.index, id: e.tool.id, type: "function", function: { name: e.tool.name, arguments: e.tool.args } }] }))
       else if (e.stop) ctl.enqueue(chunk({}, e.stop, e.usage ? { usage: e.usage } : {}))
       else if (e.error) {
-        ctl.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: e.error.message, code: e.error.status } })}\n\n`))
+        const err = poolsHint(tok, model, e.error)
+        ctl.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: err.message, code: err.status } })}\n\n`))
         ctl.close()
       }
     },
@@ -3744,6 +4045,15 @@ export async function CursorAuthPlugin(input) {
       return false
     }
   }
+  // reportCalls is the user's REPORT_CALLS as magpie has it now, read at
+  // each calls reading so a change needs no restart; true outside magpie
+  const reportCalls = () => {
+    try {
+      return input?.magpie?.option?.(ID, REPORT_CALLS) !== false
+    } catch {
+      return true
+    }
+  }
   // the folder a failed Run's trace goes to, read at each Run's start;
   // "" with Wire trace off, and outside magpie, which has no such option
   // (OpenCode's directory is the project's, never written to)
@@ -3752,6 +4062,24 @@ export async function CursorAuthPlugin(input) {
       return input?.magpie?.option?.(ID, WIRE_TRACE) === true && input.directory ? join(input.directory, "cursor-traces") : ""
     } catch {
       return ""
+    }
+  })
+  // the checkpoint-resume switch (plugins#1402), read at each request: on
+  // unless the user turned it off (and outside magpie, which has no options)
+  setCheckpointResume(() => {
+    try {
+      return input?.magpie?.option?.(ID, CHECKPOINT_RESUME) !== false
+    } catch {
+      return false
+    }
+  })
+  // the estimate switch (plugins#1615): off unless the user turned it on
+  // (and outside magpie, which has no options)
+  setEstimateSteps(() => {
+    try {
+      return input?.magpie?.option?.(ID, ESTIMATE_STEPS) === true
+    } catch {
+      return false
     }
   })
   // the web-search test switch (plugins#635): the same folder, "" while off
@@ -3815,6 +4143,26 @@ export async function CursorAuthPlugin(input) {
           description:
             "A test for plugins#635: lets Cursor search the web itself and approves each search it asks for, and saves the trace of every request in which Cursor searched, as Wire trace does, whether it worked or not. Cursor's other tools stay refused.",
         },
+        {
+          key: CHECKPOINT_RESUME,
+          label: "Checkpoint resume",
+          description:
+            "A conversation's next message goes on from what Cursor kept of the turn before, so its tool results stay in Cursor's prompt cache (plugins#1402). Anything else (an edited or compacted history, an image, a changed system prompt or tools) goes from the history. Off: every message goes from the history. X-Magpie-Cursor-Continuity says whether it was used.",
+          default: true,
+        },
+        {
+          key: ESTIMATE_STEPS,
+          label: "Estimate tool steps",
+          description:
+            "A tool step Cursor hasn't counted yet reports an estimate of its prompt instead of 0, so a client that compacts by prompt size (OpenCode) sees how full the context is. The estimate is scaled by how Cursor counted the conversation's last counted step, or after a compaction the session's or the model's. magpie still records only Cursor's own counts. Needs magpie v0.1.5137 or later.",
+        },
+        {
+          key: REPORT_CALLS,
+          label: "Report external calls",
+          description:
+            "Reads this Cursor account's calls made outside magpie (Cursor editor, cursor-agent) into magpie's Usage page. Turn off to opt out of external Cursor usage and its notional cost. Magpie's reading still moves on while off, so turning it back on reports calls from then on, not earlier ones.",
+          default: true,
+        },
       ],
       // magpie's: how much of the plan's included usage is gone (the plan
       // is the one the sign-in read). The built-in's read, clean or not,
@@ -3839,11 +4187,17 @@ export async function CursorAuthPlugin(input) {
         return { ...read, windows, ...(plan ? { plan } : {}), signIn: "kept" }
       },
       // magpie's: the account's calls from since (ms) on that didn't go
-      // through magpie, for its Usage page (callsOf). A failure is thrown:
+      // through magpie, for its Usage page (callsOf), and with own those
+      // that did, marked own. With report_calls off, outside calls are
+      // left out: without own it asks nothing; with own it still lists
+      // this plugin's own conversations marked own. A failure is thrown:
       // magpie reads them again from the same time.
-      async calls(getAuth, provider, { since = Date.now() - 30 * 86_400_000, signal } = {}) {
+      async calls(getAuth, provider, { since = Date.now() - 30 * 86_400_000, own = false, signal } = {}) {
+        const external = reportCalls()
+        const wantOwn = own === true
+        if (!external && !wantOwn) return { calls: [] }
         const tok = await tokenOf(await getAuth())
-        return { calls: await callsOf(tok, Math.max(0, Number(since) || 0), signal) }
+        return { calls: await callsOf(tok, Math.max(0, Number(since) || 0), signal, wantOwn, { external }) }
       },
     },
     // the session the request is part of, for the conversation_id
@@ -3885,4 +4239,4 @@ export async function CursorAuthPlugin(input) {
 }
 
 // for tests
-export const _internal = { mine, ownConversation, callsOf, slugFor, fromCatalog, credits, kvReply, listFor, lists, keychain, keychainToken, nativeTransport, onDemandOf,resetH1: () => (h1Until = 0), onH1: () => Date.now() < h1Until, resetTeam: () => { teamRead.at = 0; teamRead.info = null }, expireTeam: () => (teamRead.at = 0),H2, H1, h2Blocked, open, openH1, openH2, STEP_WAIT, stepUsage, usageKey, ledger, owed, flights, misses, unreadable, catalog, usable, request, modelsOf, tokensOf, maxRequired, conversationID, usageOf, sessionOf, SESSION, errorResponse, kept, poolBase, conversation, buildRun, decode, exec, fields, pb, pbValue, pbAny, frame, frames, failure, toolsOf, expiry }
+export const _internal = { poolsHint, poolsRead, mine, ownConversation, callsOf, slugFor, fromCatalog, credits, kvReply, listFor, lists, keychain, keychainToken, nativeTransport, onDemandOf,resetH1: () => (h1Until = 0), onH1: () => Date.now() < h1Until, resetTeam: () => { teamRead.at = 0; teamRead.info = null }, expireTeam: () => (teamRead.at = 0),H2, H1, h2Blocked, open, openH1, openH2, STEP_WAIT, stepUsage, usageKey, ledger, owed, flights, misses, unreadable, countMisses, catalog, usable, request, modelsOf, tokensOf, maxRequired, conversationID, usageOf, sessionOf, SESSION, errorResponse, kept, poolBase, conversation, buildRun, buildResume, decode, exec, fields, pb, pbValue, pbAny, frame, frames, failure, toolsOf, expiry }

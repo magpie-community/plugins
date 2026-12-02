@@ -55,8 +55,17 @@ them, are under "Other ways to sign in…".
     again the same way goes beside it rather than replacing it: magpie
     matches a sign-in by its name, and the plugin can't see the other
     accounts to match it by `uid`.
-  - A company's own identity provider (`external_idp`) is not supported
-    here. Sign in with `kiro-cli login` and use the next method instead.
+  - A company's own identity provider (`external_idp`) is not offered as a
+    browser sign-in here. Sign in with `kiro-cli login` or the Kiro IDE and
+    use the next method instead; its management calls carry
+    `TokenType: EXTERNAL_IDP`.
+  - magpie renews the sign-in ahead of its end. A renewal that fails (Kiro
+    unreachable, a 5xx) isn't tried again on every pass: the next waits a
+    minute, then twice as long each time, up to an hour, and the failure
+    reaches magpie's log once. A refresh token Kiro refused (400, 401, 403)
+    marks the account for a new sign-in and isn't tried again until it has
+    one. A renewal that works, or a request's own refresh, starts the count
+    again.
 - **Kiro CLI's or Kiro IDE's sign-in**: uses the account kiro-cli is signed
   in to, or else the Kiro IDE's. Nothing is copied. It is read each time
   from where they keep it:
@@ -68,7 +77,10 @@ them, are under "Other ways to sign in…".
 
   kiro-cli refreshes its own token first (`kiro-cli debug refresh-auth-token`).
   A token the plugin refreshes itself is written back, so kiro-cli and the
-  IDE go on with it.
+  IDE go on with it. An external-IdP sign-in read from either source sends
+  the control-plane `TokenType` that Kiro's own clients send, and is
+  renewed by the company's identity provider itself (its token endpoint,
+  client ID and the scopes it granted), not by Kiro.
 - **Kiro API key (`ksk_…`)**: sent with `tokentype: API_KEY`, as kiro-cli
   sends it. `GetProfile` is asked in us-east-1, then eu-central-1, for the
   region the key's profile is in; a key it finds none for is used in
@@ -162,7 +174,14 @@ request:
   the API kiro-cli uses, with kiro-cli's headers. The region is the one the
   profile ARN names.
 - It turns the request into a Kiro conversation:
-  - The system prompt goes at the head of the first message.
+  - The system prompt goes as a turn of its own before the conversation,
+    answered "I will follow these instructions." as kiro2cc-proxy answers
+    it, so Kiro's prompt cache keeps it apart from the first message and a
+    new conversation or a one-off call reads it (#1774). Claude Code's
+    billing line (`x-anthropic-billing-header: …`) is left out: its fields
+    change every turn and would make the cache miss on every call. On the
+    IDE's CreateResponse API it stays at the head of the first message, as
+    the IDE sends it.
   - System messages that end the conversation (Claude Code's environment
     context) are sent as a turn before the question, answered by Kiro IDE's
     "Understood.", so the question is the message answered (#538). After
@@ -190,8 +209,8 @@ request:
     that names another type is left alone.
 - It turns the AWS event stream Kiro answers with back into Messages'
   events (streamed) or one message. The reply includes text, thinking,
-  tool calls and usage. When Kiro reports only how full the context is,
-  input tokens are estimated from that.
+  tool calls and usage. When Kiro reports no token counts, the input is
+  estimated from the prompt the plugin sent.
 - Claude models and Auto use prompt thinking budgets of low 10k, medium 20k, high 30k, and xhigh/max 50k when their catalog has no native adaptive settings. Models whose catalog advertises adaptive thinking receive `additionalModelRequestFields.thinking.type: "adaptive"` and the selected effort under `output_config.effort` or `reasoning.effort`. Claude thinking requires `thinking.type` to be `enabled` or `adaptive`. GPT and Grok models that advertise `reasoning.effort` receive that field directly, with the levels from their catalog. GPT thinking disabled maps to `none` when the model offers it. Cold request-time catalog lookups are optional and shared by account and region for ten minutes, including failures and missing models. A failed lookup does not block chat. Request-time native settings are cached separately for each account and region, and a failed refresh retains that account's last successful settings.
 - Anthropic's hosted web search is answered with Kiro's own web search
   (see [Web search](#web-search)).
@@ -316,8 +335,13 @@ over the request (a web search's turns included). Kiro has already applied
 the model's multiplier to it, so it isn't multiplied again. It goes on as
 `usage.credit` in the last `message_delta`, or in the message's `usage`, for
 magpie's ledger (yetone/magpie#4328). Kiro gives no token counts, so the
-input is reckoned from how full the context is, and the cache is unknown
-(`magpie_cache_unknown`).
+input is an estimate of the prompt the plugin sent: four ASCII characters a
+token, a token for each other character, 1,600 for each image, over the
+instructions, messages, tool calls and results, and the tools offered. The
+cache is unknown (`magpie_cache_unknown`). It isn't reckoned from Kiro's
+context percentage, which measures how full Kiro's own context is and came
+out at 1.2 to 2.5 times the prompt (#1774). The credits are what Kiro
+charges, so judge cost by them.
 
 ### Identity Center credit regions
 
@@ -336,9 +360,20 @@ again.
   on as it is.
 - With every enabled region used up, the answer is a 429 naming them, and a
   region not enabled, so magpie goes on to another account.
+- A region that answers 403 to a renewed token (a chat, a model list, or a
+  credits read the other region answers) refuses the sign-in: an
+  organization that changes its subscription can take a region away while
+  its profile stays saved. That region is passed over for an hour, the
+  request goes on in the other, and the profiles are listed again at once.
+  The region is dropped from the saved sign-in only when its own listing
+  answers and names no profile there; a listing that fails keeps it, passed
+  over while refused. With every region refusing, the token is at fault and
+  the 403 is passed on; no region is shut out for it.
 - `auth.usage` reads both regions: a window for each, shown only, and their
   sum, which magpie weighs the account by. With overage on, the plans' sum
   comes first, shown only, and the overages' sum is the one magpie weighs.
+  With one region enabled the sum is that region's, so its own windows
+  aren't shown again beside it (#1845).
   From 80% of the sum, a region not enabled is pointed out in its text.
 
 Builder ID, Google, GitHub and API key sign-ins keep one region.

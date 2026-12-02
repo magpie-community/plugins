@@ -7,6 +7,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { openPage } from '../../../scripts/fake-page.mjs';
 
 // 所有路径都从本测试文件定位（root bun test 从仓库根跑时 cwd 不同也能工作）；
 // 子进程一律 -e + 绝对 URL 导入；端口一律临时申请，不用固定口。
@@ -226,7 +227,11 @@ test('the page CSP lists the loopback explicitly and no third-party hosts', asyn
   assert.equal(r.status, 200);
   const csp = String(r.headers['content-security-policy']);
   assert.match(csp, /default-src 'self'/);
-  assert.match(csp, new RegExp(`connect-src 'self' http://127\\.0\\.0\\.1:${port}`));
+  // 沙盒 frame 里 'self' 是 opaque：每一类子资源都要列出回环地址，否则脚本被拦、整页空白（#1500）
+  for (const kind of ['script-src', 'style-src', 'img-src', 'font-src', 'connect-src']) {
+    const dir = csp.split(';').map((x) => x.trim()).find((x) => x.startsWith(kind + ' ')) || '';
+    assert.ok(dir.includes(`http://127.0.0.1:${port}`) && dir.includes(`http://localhost:${port}`), `${kind}: ${dir}`);
+  }
   // frame-ancestors 显式声明（* = 被宿主嵌入是设计意图；宿主 origin 桌面/web 不固定）
   assert.match(csp, /frame-ancestors/);
   assert.doesNotMatch(csp, /cloudflareinsights/);
@@ -546,6 +551,30 @@ test('reuses a live instance of the same build, never a different one', { timeou
   }
 });
 
+test('a reused port is taken over when the instance holding it exits (#1500)', { timeout: 45000 }, async () => {
+  // magpie 滚动自更新：新宿主的看板复用了旧宿主的同构建实例，0.2s 后旧宿主退出，
+  // 端口从此没人监听。复用的一方要在持有方走后自己绑上。
+  const p = await freePort();
+  const a = start({ PORT: String(p) });
+  let b;
+  try {
+    await a.ready;
+    b = start({ PORT: String(p) });
+    b.ready.catch(() => {});
+    await waitFor(() => /reusing it/.test(b.captured.out), 15000);
+    assert.match(b.captured.out, /reusing it/, b.captured.out.slice(0, 400));
+    a.c.kill();
+    await waitFor(() => /took it over/.test(b.captured.out), 15000);
+    assert.match(b.captured.out, /took it over/, b.captured.out.slice(0, 600));
+    const r = await request(p, '/api/health');
+    assert.equal(r.status, 200);
+  } finally {
+    a.c.kill();
+    b?.c.kill();
+    for (const d of [a.dir, b?.dir].filter(Boolean)) { try { rmSync(d, { recursive: true, force: true }); } catch {} }
+  }
+});
+
 test('index.mjs: importing has no side effects, server() starts and awaits listen', { timeout: 30000 }, async () => {
   // The community import-check imports this file for inspection; a module-level
   // startServer would grab a port and write config during that check. The child
@@ -682,4 +711,113 @@ test('package metadata matches the community page spec', () => {
   assert.equal(pkg.magpie.options.attribution, 'local'); // 远端归因必须 opt-in
   assert.ok(pkg.magpie.summary.en && pkg.magpie.summary.zh);
   assert.ok(pkg.magpie.page.titles.en && pkg.magpie.page.titles.zh);
+});
+
+// plugins#1813: a host swap brings up a copy of the service with a key of its
+// own (magpie gives each run a fresh PAGE_KEY). The page's own key handling,
+// run against real copies of the service in a frame whose storage throws,
+// loads the page again once for the new key and doesn't loop on a key that
+// stays refused.
+function keyPage(url, key, answers) {
+  const html = readFileSync(path.join(root, 'static', 'index.html'), 'utf8');
+  const source = pageBetween(html, 'const PKEY=', '// 部署时由');
+  // A new connection each time: a kept-alive socket to the copy that went
+  // away would fail the request instead of reaching the new one.
+  const pageFetch = (u, init = {}) => new Promise((resolve, reject) => {
+    const target = new URL(u);
+    const r = http.request({
+      host: target.hostname,
+      port: target.port,
+      path: target.pathname + target.search,
+      agent: false,
+      headers: { Host: target.host, ...(init.headers || {}) },
+    }, (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (d) => { body += d; });
+      res.on('end', () => {
+        answers.push(res.statusCode);
+        resolve(new Response(body, { status: res.statusCode, headers: { 'content-type': String(res.headers['content-type'] || '') } }));
+      });
+    });
+    r.on('error', reject);
+    r.end();
+  });
+  return openPage({
+    url,
+    scripts: [`window.__KEY__=${JSON.stringify(key)};\n${source}\nwindow.call=()=>api(auth('api/overview?period=30d'),{headers:hf()});`],
+    fetch: pageFetch,
+  });
+}
+
+async function servedKey(atPort) {
+  const doc = await request(atPort, '/');
+  assert.equal(doc.status, 200);
+  return /window\.__KEY__="([^"]+)"/.exec(doc.body)?.[1];
+}
+
+async function stop(s) {
+  if (s.c.exitCode === null) {
+    const gone = new Promise((resolve) => s.c.once('exit', resolve));
+    s.c.kill();
+    await gone;
+  }
+  try { rmSync(s.dir, { recursive: true, force: true }); } catch {}
+}
+
+test('after a host swap the page loads itself again once for the new key (#1813)', { timeout: 45000 }, async () => {
+  const p = await freePort();
+  let s = start({ PORT: String(p), PAGE_KEY: 'key-a' });
+  try {
+    await s.ready;
+    const url = `http://127.0.0.1:${p}/?theme=dark&lang=en`;
+    const answers = [];
+    const page = keyPage(url, await servedKey(p), answers);
+    // The service answers in its own time: wait for the answers, then let
+    // the page's handling of them run out.
+    const answered = async (page, n) => { await waitFor(() => answers.length >= n, 15000); await page.settle(); };
+    page.ctx.call();
+    await answered(page, 1);
+    assert.deepEqual(answers, [200]);
+
+    await stop(s);
+    s = start({ PORT: String(p), PAGE_KEY: 'key-b' });
+    await s.ready;
+    page.ctx.call();
+    page.ctx.call(); // a second request refused at the same moment doesn't reload twice
+    await answered(page, 3);
+    assert.deepEqual(answers, [200, 401, 401]);
+    assert.equal(page.replaced.length, 1, 'the page loads itself again');
+    const next = new URL(page.replaced[0]);
+    assert.equal(next.searchParams.get('theme'), 'dark');
+    assert.ok(next.searchParams.has('reauth'));
+
+    const again = keyPage(next.href, await servedKey(p), answers);
+    assert.equal(await servedKey(p), 'key-b');
+    again.ctx.call();
+    await answered(again, 4);
+    assert.deepEqual(answers.slice(3), [200], 'the new document carries the new key');
+    assert.deepEqual(again.replaced, []);
+
+    // A later swap recovers too: this document's key was let in.
+    await stop(s);
+    s = start({ PORT: String(p), PAGE_KEY: 'key-c' });
+    await s.ready;
+    again.ctx.call();
+    await answered(again, 5);
+    assert.equal(again.replaced.length, 1);
+
+    // A document from such a reload whose key is refused anyway stays put.
+    answers.length = 0;
+    const stuck = keyPage(`${url}&reauth=1`, 'not-the-key', answers);
+    stuck.ctx.call();
+    await answered(stuck, 1);
+    stuck.ctx.call();
+    await answered(stuck, 2);
+    assert.deepEqual(answers, [401, 401]);
+    assert.deepEqual(stuck.replaced, [], 'no reload loop');
+    assert.equal(stuck.reloads, 0);
+  } finally {
+    await stop(s);
+  }
 });

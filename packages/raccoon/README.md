@@ -10,10 +10,46 @@ OpenCode & Magpie provider plugin for **SenseTime Raccoon (商汤小浣熊, `xia
   3. Raccoon desktop live session reuse (strictly read-only, reading the `auth.json` the desktop app keeps — `<profile>/agent/config/auth.json` in current builds, where the profile is `~/Library/Application Support/office-raccoon` on macOS and `%USERPROFILE%\.office-raccoon` on Windows, and `~/.box-agent/config/auth.json` in older ones — without writing or spending desktop refresh tokens). A desktop seat keeps the token it was signed in with on its own record, so it is never answered with, and never reports, another account's credentials or credits; once its own token is refused or runs out it asks to be signed in again. The app's own refresh token is still never spent.
 - **Token renewal**: single-flight proactive refresh 5 minutes before expiration for browser logins.
 - **Dynamic model catalog & credit rates**: real-time synchronization from `/api/web/llm/v2/model_catalog` with context window, output limit, vision/reasoning tags, credit multipliers, and limited-free markers.
-- **Usage & allowances**: reports available credits, unexpired grant bills, daily expiration timestamps, and Pro/Free subscription plans. The **Daily pool** window (`daily_points`: 300 credits granted per day, each slice lasting 7 days, so 2,100 at most) reads used / limit like every other window (`144 / 2,100`) and carries the next expiry date. It is the only balance that lapses, so it is what routing weighs; the aggregate Credits window beside it is display-only (`aside`). When `/points/v1/balance` answers 403 and the balance comes from `setting_info`, there is no `daily_points` there: the card then shows Credits alone, still carrying the routing weight.
-- **Daily check-in & desktop onboarding grant**: supports Magpie automatic daily check-in (`+300` credits/day) and one-time desktop onboarding grant (`+3000` credits).
+- **Usage & allowances**: reports available credits, unexpired grant bills, daily expiration timestamps, and Pro/Free subscription plans. The **Daily pool** window (`daily_points`: 300 credits granted per day, each slice lasting 7 days) reads used / limit like every other window (`334 / 1,800`). Its limit is the face value of the unexpired daily grants in the income bills, so on a day whose grant isn't claimed yet it is six grants (1,800), not seven; when the bills can't account for the pool (unread, a full page, or `daily_points` over every live grant listed) it falls back to the vendor's 2,100. It carries the next expiry date with what will lapse then: what the soonest grant still holding credits holds, not its face value. The bills give no remainder, so spending is taken to draw on the grant that expires first, and the pool's balance sits in the grants that expire last; a grant spent to 0 is passed over. It is the only balance that lapses, so it is what routing weighs; the aggregate Credits window beside it is display-only (`aside`). When `/points/v1/balance` answers 403 and the balance comes from `setting_info`, there is no `daily_points` there: the card then shows Credits alone, still carrying the routing weight.
+- **Daily check-in & desktop onboarding grant**: supports Magpie automatic daily check-in (`+300` credits/day) and one-time desktop onboarding grant (`+3000` credits). The check-in calls `setting_info`, which the vendor's clients call on opening, and reads what came of it from the income bills: a grant bill that is new reads claimed, a `daily_grant` created today (Beijing day) reads done, and none today reads "今日每日积分未入账" (not done), asked again in 30 minutes. Bills that can't be read read failed, tried again later, never done (#1809). The bills are read from `/points/v2/bills` (`type=income`, page by page through `next_cursor`), where the vendor's desktop client reads them; `/points/v1/bills` answers 403 to oauth sign-ins and is only asked when v2 refuses (#1833).
+- **An account Raccoon restricted**: a chat refused with code `200109` (HTTP 429, "检测到异常调用或非官方客户端访问，账号已临时限制使用，限制将在几小时后自动解除，期间不支持提前恢复") goes back as a 429 in Raccoon's words with `resets_at` 3 hours on in the error and `Retry-After: 10800`, so magpie rests that account for 3 hours instead of asking it again a minute later (#1839). The restriction is Raccoon's and can't be lifted sooner from here. Any other 429 goes on as Raccoon said it.
 - **SSE model rewrite**: transparently rewrites internal upstream model names back to requested downstream models for client compatibility.
+- **Conversation and turn headers**: every chat request names its conversation (`X-RACCOON-Session-ID`) and turn (`X-RACCOON-Turn-ID`) the way the desktop client does. The session is the host's own when it names one; otherwise it is derived from the account and the conversation's first user message, so every turn of that conversation sends the same id.
 - **The card's name**: the account's own phone number (`138****8000`), read once per token from `/api/web/auth/v1/user_info` with the JWT the sign-in holds. `accountId` stays the account's identity (the JWT's `Raccoon-pu-<uuid>`, or the desktop app's name) — magpie keys the user's own name for the account, its proxy, model picks and a gateway key's list by it, so it never changes. The card shows usage's `user`, which is the phone once a sign-in or renewal has read it. A failed read changes nothing and never costs a sign-in.
+
+## Thinking levels
+
+The vendor does not read OpenAI's `reasoning_effort`. It reads a private field,
+`raccoon_thinking_level`, whose values are `level_1` ... `level_5`, and **each model
+publishes only some of them** — `sn-qwen4-max` has `level_1/3/5`,
+`sn-sensenova-6-8-flash-lite` has `level_1/2/4/5`. The catalog says which
+(`params.raccoon_thinking`, with the vendor's own labels), and this plugin reads
+it from there rather than guessing.
+
+An effort name maps to the level of the same number; a level the model does not
+publish rounds **up** to the next one it does, and only at the top does it fall
+back to the highest available:
+
+| effort | level | 强度 |
+|---|---|---|
+| `minimal` | `level_1` | Minimal · 最低 |
+| `low` | `level_2` | Low · 低 |
+| `medium` | `level_3` | Medium · 中 |
+| `high` | `level_4` | High · 高 |
+| `max` | `level_5` | Max · 最高 |
+| `off` | — | off · 关闭（仅当模型 `can_disable`） |
+
+On a model that publishes `level_1/3/5` this becomes `minimal→1`, `low→3`,
+`medium→3`, `high→5`, `max→5`; on `level_1/2/4/5` it becomes `1, 2, 4, 4, 5`.
+The effort name itself is never forwarded — the vendor reads it as a different
+knob and thinks *less* when it sees one.
+
+`off` is not a value the vendor honours: it does not stop a model that thinks by
+default (measured on `sn-deepseek-v4-1-flash-1017`: `raccoon_thinking_level: "off"`
+gave 452 reasoning tokens against 409 with no field at all). So `off` sends no
+level and lets the model's own default stand — that turns thinking off for a model
+whose catalog default is `off` (`sn-qwen4-max`, `sn-sensenova-6-8-flash-lite`) and
+leaves a model that thinks anyway thinking.
 
 ## 中文
 
@@ -27,9 +63,32 @@ OpenCode & Magpie provider plugin for **SenseTime Raccoon (商汤小浣熊, `xia
   3. 直接只读复用本机商汤小浣熊客户端实时登录态（客户端保存的 `auth.json`：新版在客户端配置目录下的 `agent/config/auth.json`（macOS 为 `~/Library/Application Support/office-raccoon`，Windows 为 `%USERPROFILE%\.office-raccoon`），旧版在 `~/.box-agent/config/auth.json`）。桌面端席位会把登录时读到的 token 保存在自己的账号记录里，因此它不会拿到、也不会**上报**另一个账号的凭据或积分；一旦自己的 token 被拒或用尽，就提示重新登录（客户端自身的 refresh token 依旧不会被动用）。
 - **Token 自动续期**：浏览器登录账号过期前 5 分钟自动单飞刷新。
 - **动态模型目录与积分倍率**：实时同步 `/api/web/llm/v2/model_catalog`，展示模型上下文、最大输出、视觉/思考能力、积分倍率与限免（`Free`）标识。
-- **积分余额与套餐查询**：展示可用积分、未过期发放额度、每日积分过期时间与 Pro/Free 套餐状态。**每日池**（`Daily pool` 窗口，`daily_points`，每天 300 分、每份存 7 天，上限 2,100）与其余窗口同向显示「已用 / 上限」（`144 / 2100`）并附最近一次过期时间。它是唯一会作废的余额，所以由它承担路由权重；旁边的聚合 Credits 窗口标 `aside` 只显示不参与路由。积分余额接口 `/api/web/points/v1/balance` 拒绝时（403），改从 `/api/web/office/v3/setting_info` 读可用积分——这里读不到 `daily_points`，此时卡片只显示 Credits 且照常参与路由。套餐接口读不到时不显示套餐，而不是当作 Free。余额比账单里未过期的发放额度略多时（10% 以内），以这批发放下见过的最高余额作总额，之后用掉的积分记为已用；有新的发放或发放过期时重新计。
-- **每日签到与桌面端登录奖励**：支持 Magpie 每日自动签到（`+300` 积分/天）及首次桌面端 `+3000` 积分登录奖励领取。
+- **积分余额与套餐查询**：展示可用积分、未过期发放额度、每日积分过期时间与 Pro/Free 套餐状态。**每日池**（`Daily pool` 窗口，`daily_points`，每天 300 分、每份存 7 天）与其余窗口同向显示「已用 / 上限」（`334 / 1800`）。上限取收入账单里未过期的每日发放面值之和，所以当天还没领取时是 6 笔（1,800），而不是 7 笔；账单说明不了每日池时（没读到、一页读满、或 `daily_points` 超过账单里所有有效发放），才退回厂商规则的 2,100。窗口还附下一次过期时间和届时作废的量：最早一笔还有剩余的发放实际还剩多少，而不是它的面值。账单不给每笔剩余，所以按「先到期先扣」推算，余额留在最晚到期的几笔里；已用完的一笔直接跳过。它是唯一会作废的余额，所以由它承担路由权重；旁边的聚合 Credits 窗口标 `aside` 只显示不参与路由。积分余额接口 `/api/web/points/v1/balance` 拒绝时（403），改从 `/api/web/office/v3/setting_info` 读可用积分——这里读不到 `daily_points`，此时卡片只显示 Credits 且照常参与路由。套餐接口读不到时不显示套餐，而不是当作 Free。余额比账单里未过期的发放额度略多时（10% 以内），以这批发放下见过的最高余额作总额，之后用掉的积分记为已用；有新的发放或发放过期时重新计。
+- **每日签到与桌面端登录奖励**：支持 Magpie 每日自动签到（`+300` 积分/天）及首次桌面端 `+3000` 积分登录奖励领取。签到调用官方客户端打开时也会调用的 `setting_info`，结果以收入账单为准：出现新的发放记为已领取，已有今天（北京时间）的 `daily_grant` 记为今日已签到，今天没有则显示「今日每日积分未入账」而不是已签到，30 分钟后再查；账单读不到时记为失败，稍后重试，不会显示已签到（#1809）。账单从官方桌面端读取的 `/points/v2/bills` 读（`type=income`，按 `next_cursor` 逐页读）；`/points/v1/bills` 对 oauth 登录态一律 403，只在 v2 拒绝时才退回去读（#1833）。
+- **被小浣熊临时限制的账号**：聊天请求被拒、错误码 `200109`（HTTP 429，「检测到异常调用或非官方客户端访问，账号已临时限制使用……」）时，原样保留小浣熊的提示，并在错误里带上 3 小时后的 `resets_at` 和 `Retry-After: 10800`，magpie 会让这个账号休息 3 小时，而不是一分钟后再去请求（#1839）。限制在小浣熊那边，这里无法提前解除。其他 429 照原样返回。
 - **SSE 模型名重写**：将上游响应中的内部模型名重写为下游请求的 `model`，确保 Claude Code / Codex / OpenCode 等客户端兼容。
+- **会话与轮次请求头**：每个聊天请求按桌面客户端的方式带上会话 id（`X-RACCOON-Session-ID`）和轮次 id（`X-RACCOON-Turn-ID`）。宿主给了会话时直接用宿主给的；没有时由账号和首条用户消息派生，同一会话的每一轮都发同一个 id。
+
+
+### 思考强度
+
+商汤小浣熊不认 OpenAI 的 `reasoning_effort`，认的是私有字段 `raccoon_thinking_level`，取值为 `level_1` ... `level_5`。**不同模型发布的档位并不相同**：`sn-qwen4-max` 只有 `level_1/3/5`，`sn-sensenova-6-8-flash-lite` 是 `level_1/2/4/5`。这些信息写在目录接口的 `params.raccoon_thinking` 里（带厂商自己的标签），插件直接读它，不再靠猜。
+
+档位按编号一一对应；模型没有该档时**向上取最近的一档**，只有在最高处才回落到它能给的最高档：
+
+| 强度 | 档位 | effort |
+|---|---|---|
+| 最低 Minimal | `level_1` | `minimal` |
+| 低 Low | `level_2` | `low` |
+| 中 Medium | `level_3` | `medium` |
+| 高 High | `level_4` | `high` |
+| 最高 Max | `level_5` | `max` |
+| 关闭 off | — | `off`（仅当模型 `can_disable`） |
+
+在 `level_1/3/5` 的模型上实际发的是 `最低→1、低→3、中→3、高→5、最高→5`；在 `level_1/2/4/5` 上是 `1、2、4、4、5`。`reasoning_effort` 字段本身不会被转发——厂商把它当另一个开关，看到它反而会思考得更少。
+
+`off` 不是厂商认的取值：它关不掉本来就默认思考的模型（`sn-deepseek-v4-1-flash-1017` 实测，`raccoon_thinking_level: "off"` 得到 452 个思考 token，完全不传字段是 409）。所以 `off` 的做法是不发档位、交给模型自己的默认值——目录默认是 `off` 的模型（`sn-qwen4-max`、`sn-sensenova-6-8-flash-lite`）会因此不思考，而本来就会思考的模型仍然思考。
+
 
 ### Browser callback lifecycle
 

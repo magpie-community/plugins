@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -9,6 +9,7 @@ import {
   bootstrapProvider,
   buildModels,
   configModels,
+  isRetired,
   parseProtocolDocs,
 } from "./models.mjs";
 import { collapseResponse } from "./stream.mjs";
@@ -33,9 +34,12 @@ const OPENCODE_BASE = {
 };
 const CATALOG = "https://models.opencode.ai/api.json";
 // OpenCode's table of what each model is asked at; packages/web's zen.mdx,
-// read before, was removed on 2026-10-12 (anomalyco/opencode#54761)
+// read before, was removed on 2026-10-12 (anomalyco/opencode#54761), and
+// services/www's copy moved to services/site on 2026-11-06
+// (anomalyco/opencode#62229): the old path has answered 404 since, so
+// every list was read without it (plugins#1883)
 const DOCS =
-  "https://raw.githubusercontent.com/anomalyco/opencode/dev/services/www/src/docs/content/console/models.mdx";
+  "https://raw.githubusercontent.com/anomalyco/opencode/dev/services/site/src/docs/content/console/models.mdx";
 const PATHS = { chat: "/chat/completions", responses: "/responses", anthropic: "/messages" };
 // OpenCode 2's own core tools, under its names: shell, not 1.x's bash, and
 // `path`, not 1.x's filePath (what 2.2.5 sent on 2026-11-01). 0.1.18 and
@@ -319,15 +323,25 @@ const REFUSED_TOGETHER = [
     names: ["AmendWorkflow", "FillWorkflowHole"],
     as: { AmendWorkflow: "workflow_amend", FillWorkflowHole: "workflow_answer" },
   },
+  // Codex 0.167.0's PTY and subagent pairs, bisected 2026-11-17: each name
+  // alone is served, the pair together is refused, one renamed is served.
+  { names: ["exec_command", "write_stdin"], as: { write_stdin: "stdin_write" } },
+  {
+    names: ["collaboration__spawn_agent", "collaboration__wait_agent"],
+    as: { collaboration__wait_agent: "agent_hold" },
+  },
 ];
 // A name refused together with its own parameters: the same parameters
 // under another name are served, and so is the name with none. DSH's edit
 // and read, bisected by SuperWheel against Zen on 2026-11-16 (plugins#632):
 // `edit` or `read` with their own parameters and a neutral description
-// were refused, `foo` with the same parameters was served. A rule renames
-// the tool only when it has every parameter the rule lists.
+// were refused, `foo` with the same parameters was served. omp's edit,
+// bisected 2026-11-17, is refused the same way with `path` where DSH's
+// takes `file_path`: what Zen reads is the parameter names old_string and
+// new_string, whatever names the rest take. A rule renames the tool only
+// when it has every parameter the rule lists.
 const REFUSED_WITH_PARAMETERS = [
-  { name: "edit", parameters: ["file_path", "old_string", "new_string"], as: "text_replace" },
+  { name: "edit", parameters: ["old_string", "new_string"], as: "text_replace" },
   { name: "read", parameters: ["file_path", "offset", "limit"], as: "file_view" },
 ];
 // Tool descriptions Zen refuses on their own, under any name (the same
@@ -474,10 +488,23 @@ function renameRefused(body, protocol) {
 const HAS_ENVIRONMENT = /<env>\r?\n {2}Working directory: [^\n]*\n[\s\S]*?<\/env>/;
 // How agents name their working directory: Codex's `<cwd>`, Claude Code's
 // and others' `Working directory:`, Kimi's "The current working directory
-// is `...`". Only an absolute path counts.
-const ABSOLUTE = String.raw`((?:~?/|[A-Za-z]:[\\/]|\\\\)[^\s\x60'"<>]*)`;
+// is `...`". Only an absolute path counts. A folder's name may hold spaces
+// (a home of "C:\\Users\\First Last", "~/My Project"), so a path inside
+// `<cwd>` or backticks, or one that ends its line, is taken whole; one in a
+// sentence still ends at its first space. OpenCode's own block, which
+// addEnvironment writes and the request's project is read back from, is
+// the line-ending case (#1668). A line-ending path with a space counts only
+// when that folder is there, so "Working directory: /src (a git repo)"
+// still names /src.
+const ROOT = String.raw`(?:~?/|[A-Za-z]:[\\/]|\\\\)`;
+const ABSOLUTE = String.raw`(${ROOT}[^\s\x60'"<>]*)`;
 const STATED_DIRECTORY = [
-  new RegExp(String.raw`<cwd>\s*${ABSOLUTE}\s*</cwd>`),
+  new RegExp(String.raw`<cwd>\s*(${ROOT}[^\n\x60'"<>]*?)\s*</cwd>`),
+  new RegExp(String.raw`working directory(?: is)?:?[ \t]+\x60(${ROOT}[^\n\x60]*?)\x60`, "i"),
+  Object.assign(
+    new RegExp(String.raw`working directory(?: is)?:?[ \t]+(${ROOT}[^\n\x60'"<>]*?)[ \t]*(?:\r?$)`, "im"),
+    { onDisk: true },
+  ),
   new RegExp(String.raw`working directory(?: is)?:?\s+\x60?${ABSOLUTE}`, "i"),
 ];
 
@@ -504,10 +531,42 @@ export function statedDirectory(body, protocol) {
   for (const text of texts) {
     for (const pattern of STATED_DIRECTORY) {
       const found = pattern.exec(text)?.[1]?.replace(/[.,;:)\]]+$/, "");
+      if (pattern.onDisk && /\s/.test(found ?? "") && !existsSync(localDirectory(found))) continue;
       if (found && found !== "/" && found !== "~/") return found;
     }
   }
   return undefined;
+}
+
+// Zen's 429 FreeUsageLimitError ("Free usage limit reached") reads as the
+// address's free allowance spent. To a request Zen doesn't take for
+// OpenCode's own it is not: such a request gets a small allowance a day,
+// then this 429 until 00:00 UTC, while OpenCode itself is still served from
+// the same address in the same minute (JoeGIT333 on #1661: DSH, WorkBuddy
+// and Kimi through this plugin, the real OpenCode CLI beside them). So the
+// reply's message says that too; its status, type, headers and every other
+// field go as Zen sent them, and a reply that isn't JSON goes untouched.
+export const LIMIT_NOTE =
+  " (OpenCode Zen's free tier gives requests it doesn't take for OpenCode's own a small allowance a day, then this 429 until 00:00 UTC, while OpenCode itself can still be served from the same address. If OpenCode still works here, Zen is telling this agent's requests apart: report the agent and its version at https://github.com/magpie-community/plugins/issues.)";
+
+export async function limitSaid(response) {
+  if (response.status !== 429) return response;
+  const text = await response.text();
+  const headers = new Headers(response.headers);
+  headers.delete("content-length");
+  headers.delete("content-encoding");
+  const as = (body) => new Response(body, { status: response.status, statusText: response.statusText, headers });
+  if (!text.includes("FreeUsageLimitError")) return as(text);
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return as(text);
+  }
+  const error = value?.error && typeof value.error === "object" ? value.error : value;
+  if (typeof error?.message !== "string" || error.message.includes(LIMIT_NOTE)) return as(text);
+  error.message += LIMIT_NOTE;
+  return as(JSON.stringify(value));
 }
 
 // OpenCode's block, said for `directory`.
@@ -712,6 +771,19 @@ async function server(_input, options = {}) {
       partial = true;
     }
     if (listing.status !== "fulfilled" || !Array.isArray(listing.value?.data)) {
+      // Zen's list unread: the last one is kept, less what the catalog
+      // just read says OpenCode retired. Before Zen's list is first read
+      // the last one is the offline snapshot, and a model retired since it
+      // was written was offered and then answered 404 the moment it was
+      // asked, as the request below finds it in no list (plugins#1883).
+      if (catalog.status === "fulfilled" && catalog.value?.opencode?.models) {
+        known = Object.fromEntries(
+          Object.entries(known).filter(([id]) => {
+            const model = metadata.models?.[id];
+            return !model || !isRetired(model);
+          }),
+        );
+      }
       const fallback = { ...known };
       fallback[Symbol.for("magpie.fellBack")] = true;
       return fallback;
@@ -857,7 +929,7 @@ async function server(_input, options = {}) {
               signal: request.signal,
               redirect: "error",
             });
-            const guarded = await guardToolResponse(response, protocol, toolPolicy, {
+            const guarded = await guardToolResponse(await limitSaid(response), protocol, toolPolicy, {
               endCutShort: streaming,
             });
             return streaming ? guarded : collapseResponse(guarded, protocol);

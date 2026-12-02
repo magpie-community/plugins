@@ -2,6 +2,7 @@
 // atomic across processes.
 const {languageFor, languageTags, translate} = nowledgeMemI18n;
 const validateExplicitOptions = globalThis.__nowledgeMemValidateOptions;
+const defaultSkipPhrases = globalThis.__nowledgeMemDefaultSkipPhrases;
 const $ = (id) => document.getElementById(id);
 let language = 'en', busy = false, savedOptions = null, draftOptions = null, baseline = null, draftOpen = false, clearKey = false;
 const resets = new Set(), resetButtons = new Map();
@@ -12,7 +13,7 @@ function message(id, key, error = false) {
 const result = (key, error = false) => message('result', key, error);
 const fields = [
  ['url','serverUrl','text'], ['space','spaceId','text'], ['agent','agentId','text'], ['host-agent','hostAgentId','text'], ['key-env','apiKeyEnv','text'],
- ['skip-agents','skipAgents','list'],
+ ['skip-agents','skipAgents','list'], ['skip-keys','skipKeys','list'], ['skip-phrases','skipPhrases','lines'],
  ['recall','recall','bool',true], ['recall-remote','recallRemote','bool',false], ['context','contextBundle','bool',true], ['capture','capture','bool',false], ['capture-remote','captureRemote','bool',false],
  ['capture-tools','captureTools','bool',true], ['capture-filter','captureFilter','filter','off'], ['capture-cindy','captureCindy','bool',false],
  ['max-memories','maxMemories','number',5,1,20], ['max-bytes','maxBytes','number',6000,512,32768],
@@ -32,6 +33,12 @@ function summary() {
 function skipList(value) {
  const names = Array.isArray(value) ? value : typeof value === 'string' ? value.split(/[,，\n]/) : [];
  return names.filter((name) => typeof name === 'string').map((name) => name.trim()).filter(Boolean);
+}
+// lines is a phrase list as the hook reads it: one per line, since a phrase
+// may hold a comma. Unset shows the defaults the hook uses then.
+function lines(value) {
+ const list = value === undefined || value === null ? defaultSkipPhrases : Array.isArray(value) ? value : typeof value === 'string' ? value.split('\n') : [];
+ return list.filter((line) => typeof line === 'string').map((line) => line.trim()).filter(Boolean);
 }
 function validUrl(raw, insecure) {
  let url; try { url = new URL(raw); } catch { return false }
@@ -65,6 +72,7 @@ function attachOrigins() {
    resets.add(id);
    if (kind === 'bool') input.checked = fallback;
    else if (kind === 'filter') input.checked = fallback === 'human';
+   else if (kind === 'lines') input.value = lines().join('\n');
    else input.value = '';
    if (id === 'capture-filter') syncFilter();
    if (id === 'recall' || id === 'capture') syncRemote();
@@ -88,6 +96,7 @@ function fill(options) {
  for (const [id,name,kind,fallback] of fields) {
   if (kind === 'bool') $(id).checked = options[name] ?? fallback;
   else if (kind === 'list') $(id).value = skipList(options[name]).join(', ');
+  else if (kind === 'lines') $(id).value = lines(options[name]).join('\n');
   else if (kind === 'filter') $(id).checked = (options[name] ?? fallback) === 'human';
   else $(id).value = options[name] == null ? '' : String(options[name]);
  }
@@ -168,6 +177,9 @@ function nextOptions() {
    const names = skipList(current);
    if (names.length) next[name] = names; else delete next[name];
   }
+  // An edited phrase list is the user's own, an empty one too: the
+  // defaults come back only through its reset button (plugins#1772).
+  else if (kind === 'lines') next[name] = lines(current);
   else if (kind === 'number') {
    if (current === '') delete next[name];
    else { const n = Number(current); if (!Number.isInteger(n) || n < min || n > max) throw new Error('invalidOption'); next[name] = n; }

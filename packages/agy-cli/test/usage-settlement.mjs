@@ -226,7 +226,7 @@ test("多步工具回合：各步 output 之和不超过 ACP 累计 outputTokens
 // ------------------------------------------------------------------ 25 步固定案例
 
 test("25 步/74 工具/累计 4,775,934：各步窗口有界、原始累计保留、求和不守恒反例", async () => {
-  await withKit({}, async (kit) => {
+  await withKit({ env: { AGY_BRIDGE_SEED_REPLAY: "0" } }, async (kit) => {
     const rounds = Array.from({ length: 24 }, (_unused, index) => (index < 22 ? 3 : 4))
     assert.equal(rounds.reduce((sum, value) => sum + value, 0), 74)
     let agentSawResults = 0
@@ -982,7 +982,7 @@ test("LRU 淘汰后 resume 的 agy 跑在原 session 的目录里（agy 的缓�
       const spawn = kit.acpSpawns[item.spawn]
       assert.equal(item.params.cwd, spawn?.cwd ?? item.params.cwd)
     }
-    assert.ok(fs.existsSync(path.join(a, ".agents", "agents")), "目录被删后应重新建好")
+    assert.ok(fs.existsSync(path.join(a, "AGENTS.md")) && fs.existsSync(path.join(a, ".agents", "hooks.json")), "目录被删后应重新建好")
   })
 })
 
@@ -1337,7 +1337,7 @@ test("单次生成串行派发多工具 + WAL 关库：续接工具不虚增账�
 })
 
 test("SQLite 空表回退（.pb 冷启动）+ maxInitialPromptBytes（112KiB）历史裁剪：窗口按送达裁剪值封顶，且次轮记住空库不再空等 1s", { skip: !openSqlite }, async () => {
-  await withKit({}, async (kit) => {
+  await withKit({ env: { AGY_BRIDGE_SEED_REPLAY: "0" } }, async (kit) => {
     const convDir = path.join(kit.home, ".gemini", "antigravity-cli", "conversations")
     fs.mkdirSync(convDir, { recursive: true })
     kit.prompts.push(async (agent) => {
@@ -1779,8 +1779,15 @@ test("SQLite 异常保护：超额失真行触发回退，EXCLUSIVE 锁库立即
       `超额失真的 SQLite 行（90000）未被拦截，实际返回窗口=${usageTotal(responses[0].usage)}`)
   })
 
-  // 子场景 2：数据库被 EXCLUSIVE 锁住（SQLITE_BUSY）时立即放弃轮询，不耗满 1000ms
-  await withKit({}, async (kit) => {
+  // 子场景 2：数据库被 EXCLUSIVE 锁住（SQLITE_BUSY）时立即放弃轮询。
+  // 不量首步用了多久（plugins#1765：负载下没轮询也要 653ms，旧的 500ms 线没有余量）：
+  // 把轮询上限调到十分钟，锁一直持有到工具结果回来；只要锁住时还在轮询，首步就要等满
+  // 十分钟，下面 60s 的线两边都留足余量。
+  await withKit({ indexTransform: (source) => {
+    const pattern = /const STEP_USAGE_WAIT_MS = 1_000\n/
+    assert.match(source, pattern, "STEP_USAGE_WAIT_MS 改名或改值后这里要跟着改")
+    return source.replace(pattern, "const STEP_USAGE_WAIT_MS = 600_000\n")
+  } }, async (kit) => {
     const convDir = path.join(kit.home, ".gemini", "antigravity-cli", "conversations")
     fs.mkdirSync(convDir, { recursive: true })
     let locker = null
@@ -1803,11 +1810,14 @@ test("SQLite 异常保护：超额失真行触发回退，EXCLUSIVE 锁库立即
     })
     try {
       const body = baseBody()
-      const t0 = performance.now()
-      const toolResp = await readSse(await kit.request(body))
-      const toolElapsedMs = performance.now() - t0
+      let bound
+      const toolResp = await Promise.race([
+        kit.request(body).then(readSse),
+        new Promise((_, reject) => {
+          bound = setTimeout(() => reject(new Error("SQLITE_BUSY 时首步 60s 仍未返回：锁住的库还在被轮询")), 60_000)
+        }),
+      ]).finally(() => clearTimeout(bound))
       assert.equal(toolResp.stopReason, "tool_use")
-      assert.ok(toolElapsedMs < 500, `SQLITE_BUSY 时首步耗时 ${toolElapsedMs.toFixed(0)}ms，不应重复轮询阻塞至 1000ms`)
       const finalResp = await readSse(await kit.request(continueWithToolResults(body, toolResp, () => "ok")))
       assert.equal(finalResp.stopReason, "end_turn")
     } finally {

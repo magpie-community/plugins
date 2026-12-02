@@ -2,8 +2,8 @@ import { test, expect } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
 import { Frames, GeminiError, MAX_PROMPT, MODELS, Session, clean, innerRequest, mergeSetCookie, modelHeader, outcome, pageTokens, parseModels, slug } from "./gemini.mjs"
-import { browserArgs, googleCookies, renew, signIn } from "./browser.mjs"
-import { _internal as I, cookiesOf } from "./index.mjs"
+import { browserArgs, googleCookies, onGemini, renew, signIn } from "./browser.mjs"
+import { _internal as I, cookiesOf, signInFailure } from "./index.mjs"
 import plugin from "./opencode.mjs"
 
 const dir = path.join(import.meta.dir, "testdata")
@@ -65,7 +65,7 @@ function fakeGoogle({ page = () => PAGE(), generate = () => [PONG], status = () 
     calls.push({ path: u.pathname, query: Object.fromEntries(u.searchParams), headers: init.headers ?? {}, body })
     const h = new Headers()
     for (const c of setCookie) h.append("set-cookie", c)
-    if (u.pathname === "/app") return new Response(page(), { status: 200, headers: h })
+    if (u.pathname === "/app") return new Response(page(init), { status: 200, headers: h })
     if (u.pathname === "/RotateCookies") return new Response("", { status: rotate, headers: h })
     if (u.pathname.endsWith("/batchexecute")) return new Response(models, { status: 200, headers: h })
     if (u.pathname.endsWith("/StreamGenerate")) {
@@ -270,11 +270,124 @@ const fakeBrowser = (reads) => {
 
 test("signIn waits for the session cookies and closes the window; it gives up at the timeout", async () => {
   const o = fakeBrowser([{}, { NID: "n" }, { ...COOKIES }])
-  expect(await signIn("/p", { opener: o, poll: 1, settle: 1, timeout: 10_000 })).toEqual(COOKIES)
+  expect((await signIn("/p", { opener: o, poll: 1, settle: 1, timeout: 10_000 })).cookies).toEqual(COOKIES)
   expect(o.closed()).toBe(1)
   const never = fakeBrowser([{}])
-  expect(await signIn("/p", { opener: never, poll: 1, timeout: 20 })).toBe(null)
+  expect(await signIn("/p", { opener: never, poll: 1, timeout: 20 })).toEqual({ state: "none", closed: false })
   expect(never.closed()).toBe(1)
+})
+
+// The way from Google's sign-in to Gemini, as the window's tabs show it
+// (#1837). Assumed from Google's sign-in flow, not recorded: the session
+// pair is set on accounts.google.com (the CheckCookie hop), then Google
+// may stop on a page of its own (a "speedbump": recovery options on
+// gds.google.com, passkey enrollment) before it follows continue= to
+// gemini.google.com. What the fake Google below assumes is that the
+// cookies are taken as signed in only once Gemini has loaded with them
+// (here: the 1PSIDTS the jar holds by then); the reporter's case is that
+// cookies read on the way were not.
+const CONTINUE = encodeURIComponent("https://gemini.google.com/app")
+const PAIR = { "__Secure-1PSID": "psid", "__Secure-1PSIDTS": "ts-signin", NID: "nid" }
+const CHAIN = [
+  { url: `https://accounts.google.com/v3/signin/identifier?continue=${CONTINUE}&flowName=GlifWebSignIn`, cookies: { NID: "nid" } },
+  { url: `https://accounts.google.com/v3/signin/challenge/pwd?continue=${CONTINUE}`, cookies: { NID: "nid" } },
+  { url: `https://accounts.google.com/CheckCookie?continue=${CONTINUE}&chtml=LoginDoneHtml`, cookies: PAIR },
+  ...Array(6).fill({ url: `https://gds.google.com/web/recoveryoptions?c=0&continue=${CONTINUE}`, cookies: PAIR }),
+  ...Array(6).fill({ url: `https://accounts.google.com/v3/signin/speedbump/passkeyenrollment?continue=${CONTINUE}`, cookies: PAIR }),
+  { url: "https://gemini.google.com/app", cookies: { ...PAIR, "__Secure-1PSIDTS": "ts-gemini" } },
+]
+
+// chainBrowser walks CHAIN one step per cookie read; stop ends the walk at
+// that step, and close: "exit" or "tabs" ends the window after it, as
+// Windows and Linux (the process exits) or macOS (no tab left) do
+function chainBrowser(chain = CHAIN, { stop = chain.length - 1, close } = {}) {
+  let closed = 0
+  let i = 0
+  let step = chain[0]
+  let gone = false
+  const opener = async () => ({
+    get exited() {
+      return gone && close === "exit"
+    },
+    cookies: async () => {
+      if (close && i > stop) gone = true
+      if (gone && close === "exit") throw new Error("DevTools connection failed")
+      step = chain[Math.min(i++, stop)]
+      return { ...step.cookies }
+    },
+    pages: async () => (gone && close === "tabs" ? [] : [step.url]),
+    close: async () => void closed++,
+  })
+  opener.closed = () => closed
+  return opener
+}
+
+// Gemini takes the cookies as signed in only with the 1PSIDTS of its own load
+const geminiTakes = (ts = "ts-gemini") => fakeGoogle({ page: (init) => PAGE(String(init?.headers?.cookie ?? "").includes(`__Secure-1PSIDTS=${ts}`) ? "AJvLN6Mtoken" : "") })
+
+test("signIn keeps the window open past Google's pages on the way until Gemini takes the sign-in (#1837)", async () => {
+  const o = chainBrowser()
+  const seen = []
+  const r = await signIn("/p", {
+    opener: o,
+    poll: 1,
+    settle: 1,
+    recheck: 0,
+    timeout: 10_000,
+    ready: async (c) => (seen.push(c["__Secure-1PSIDTS"]), c["__Secure-1PSIDTS"] === "ts-gemini" ? { at: "x" } : null),
+  })
+  expect(r.cookies["__Secure-1PSIDTS"]).toBe("ts-gemini")
+  expect(r.ready).toEqual({ at: "x" })
+  // no read of Gemini was made with the cookies of a page on the way
+  expect(seen).toEqual(["ts-gemini"])
+  expect(o.closed()).toBe(1)
+  expect(onGemini(["https://gds.google.com/web/recoveryoptions?continue=" + CONTINUE])).toBe(false)
+  expect(onGemini(["https://gemini.google.com.evil.example/app", "http://gemini.google.com/app"])).toBe(false)
+  expect(onGemini(["chrome://newtab/", "https://gemini.google.com/app/abc"])).toBe(true)
+})
+
+test("the plugin's sign-in through Google's pages on the way ends signed in, not 'expired' (#1837)", async () => {
+  const g = geminiTakes()
+  const p = I.createPlugin({
+    fetchImpl: g,
+    browser: { profileRoot: () => "/root", renew: async () => null, signIn: (profile, o) => signIn(profile, { ...o, opener: chainBrowser(), poll: 1, settle: 1, recheck: 0, timeout: 10_000 }) },
+  })
+  const ok = await (await p.auth.methods[0].authorize()).callback()
+  expect(ok).toMatchObject({ type: "success", accountId: "someone@example.com" })
+  expect(cookiesOf(ok)["__Secure-1PSIDTS"]).toBe("ts-gemini")
+  // the read that ended the window rotated nothing
+  expect(g.calls.some((c) => c.path === "/RotateCookies")).toBe(false)
+})
+
+test("a window that reached Gemini but whose cookies Gemini doesn't take says so, not that the sign-in expired", async () => {
+  const o = chainBrowser()
+  const p = I.createPlugin({
+    fetchImpl: geminiTakes("never"),
+    browser: { profileRoot: () => "/root", renew: async () => null, signIn: (profile, opts) => signIn(profile, { ...opts, opener: o, poll: 1, settle: 1, recheck: 1, timeout: 200 }) },
+  })
+  const r = await (await p.auth.methods[0].authorize()).callback()
+  expect(r.type).toBe("failed")
+  expect(r.error).toContain("已打开 Gemini")
+  expect(r.error).not.toContain("失效")
+  expect(o.closed()).toBe(1)
+})
+
+test("a window closed on a page on the way still signs in when Gemini takes its cookies, and names the page when not", async () => {
+  // step 4 is the recovery-options speedbump: the pair is already set
+  for (const close of ["exit", "tabs"]) {
+    const o = chainBrowser(CHAIN, { stop: 4, close })
+    const r = await signIn("/p", { opener: o, poll: 1, settle: 1, timeout: 10_000, ready: async () => ({ at: "x" }) })
+    expect(r.cookies["__Secure-1PSIDTS"]).toBe("ts-signin")
+    expect(o.closed()).toBe(1)
+    const no = await signIn("/p", { opener: chainBrowser(CHAIN, { stop: 4, close }), poll: 1, settle: 1, timeout: 10_000, ready: async () => null })
+    expect(no).toMatchObject({ state: "away", url: CHAIN[4].url })
+    expect(signInFailure(no)).toContain("gds.google.com")
+    expect(signInFailure(no)).not.toContain("失效")
+    const none = await signIn("/p", { opener: chainBrowser(CHAIN, { stop: 0, close }), poll: 1, timeout: 10_000 })
+    expect(none).toEqual({ state: "none", closed: true })
+    expect(signInFailure(none)).toContain("关闭")
+  }
+  expect(signInFailure({ state: "none", closed: false })).toContain("五分钟")
 })
 
 test("renew answers once the profile's 1PSIDTS changed", async () => {
@@ -375,14 +488,19 @@ test("renewed cookies are written back to the account", async () => {
 
 test("the sign-in method signs in through the browser and names the account by its email", async () => {
   const g = fakeGoogle()
-  const browser = { profileRoot: () => "/root", signIn: async () => ({ ...COOKIES }), renew: async () => null }
+  // a browser whose window Gemini's read ends, as signIn's does
+  const signedIn = async (_p, { ready }) => {
+    const t = await ready({ ...COOKIES })
+    return t ? { cookies: { ...COOKIES }, ready: t } : { state: "refused", error: "" }
+  }
+  const browser = { profileRoot: () => "/root", signIn: signedIn, renew: async () => null }
   const p = I.createPlugin({ fetchImpl: g, browser })
   const [google, visitor] = p.auth.methods
   const ok = await (await google.authorize()).callback()
   expect(ok).toMatchObject({ type: "success", accountId: "someone@example.com" })
   expect(ok.refresh.startsWith("/root/")).toBe(true)
   expect(cookiesOf(ok)).toEqual(COOKIES)
-  const none = I.createPlugin({ fetchImpl: g, browser: { ...browser, signIn: async () => null } })
+  const none = I.createPlugin({ fetchImpl: g, browser: { ...browser, signIn: async () => ({ state: "none", closed: false }) } })
   expect((await (await none.auth.methods[0].authorize()).callback()).type).toBe("failed")
   const out = I.createPlugin({ fetchImpl: fakeGoogle({ page: () => PAGE("") }), browser })
   expect(await (await out.auth.methods[0].authorize()).callback()).toMatchObject({ type: "failed" })

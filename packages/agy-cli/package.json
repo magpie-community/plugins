@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/opencode-agy-cli-auth",
-  "version": "0.1.109",
+  "version": "0.1.195",
   "description": "Magpie/OpenCode model provider that connects your local agy CLI through the Agent Client Protocol (agy acp), so Antigravity subscription models run through the real CLI",
   "type": "module",
   "main": "./opencode.mjs",
@@ -10,7 +10,15 @@
   "files": [
     "proc.mjs",
     "index.mjs",
+    "oneshot-acp.mjs",
+    "agent-summary.mjs",
+    "default-agent.mjs",
+    "agy-version.mjs",
+    "tool-gate.mjs",
+    "gateway-free.mjs",
+    "image.mjs",
     "documents.mjs",
+    "spilled.mjs",
     "opencode.mjs",
     "opencode2.mjs",
     "platform.mjs",
@@ -30,7 +38,8 @@
     "NOTICE.md",
     "re2-pattern.mjs",
     "array-items.mjs",
-    "cloak.mjs"
+    "cloak.mjs",
+    "hosted-search.mjs"
   ],
   "keywords": [
     "magpie",

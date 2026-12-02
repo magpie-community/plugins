@@ -19,6 +19,18 @@ function workDir(kit, name) {
 const BUN = "C:\\Users\\Test\\magpie\\bun.exe"
 const body = (text) => baseBody({ model: "agy-cli/gemini-4-argon", tools: [], messages: [{ role: "user", content: text }] })
 
+const NCBUILD = "magpie-agy-bridge-ncbuild-"
+
+// A build's dir (and the runtime's ASCII copy) and the older nc dirs are
+// removed without the turn waiting for them (#1608): gone soon, not at
+// once. gone waits, by the clock and up to ms, for every name in dir
+// starting with prefix to go, and gives the ones left.
+async function gone(dir, prefix, ms = 5000) {
+  const left = () => fs.readdirSync(dir).filter((name) => name.startsWith(prefix))
+  for (const end = Date.now() + ms; left().length && Date.now() < end; ) await new Promise((resolve) => setTimeout(resolve, 5))
+  return left()
+}
+
 function buildsOf(kit) {
   return kit.otherSpawns.filter(({ args }) => args[0] === "build")
 }
@@ -86,7 +98,8 @@ test("Windows sessions dial a shared nc.exe built once, never nc.cmd", async () 
     assert.match(path.basename(dir), /^magpie-agy-bridge-nc-[0-9a-f]{16}$/)
     assert.equal(agyPathDir(kit, 1), dir)
     assert.deepEqual(fs.readdirSync(dir).sort(), ["nc.exe", "runtime"])
-    assert.ok(!fs.readdirSync(kit.tmp).some((name) => name.startsWith("magpie-agy-bridge-bin-") || name.startsWith("magpie-agy-bridge-ncbuild-")))
+    assert.ok(!fs.readdirSync(kit.tmp).some((name) => name.startsWith("magpie-agy-bridge-bin-")))
+    assert.deepEqual(await gone(kit.tmp, NCBUILD), [])
 
     // A later host with the same runtime and server reuses the exe.
     const later = await windowsKit()
@@ -123,6 +136,10 @@ test("a runtime under a non-ASCII folder builds nc.exe from an ASCII copy", asyn
   })
   try {
     await turn(kit, "hi")
+    const [spawn] = kit.acpSpawns
+    assert.equal(spawn.env.MAGPIE_AGY_HOOK_RUNTIME, runtime)
+    const batch = fs.readFileSync(path.join(spawn.cwd, ".agents", "tool-gate.cmd"), "utf8")
+    assert.match(batch, /"%MAGPIE_AGY_HOOK_RUNTIME%"/)
     const builds = buildsOf(kit)
     assert.equal(builds.length, 1)
     assert.notEqual(builds[0].file, runtime)
@@ -132,10 +149,12 @@ test("a runtime under a non-ASCII folder builds nc.exe from an ASCII copy", asyn
     const dir = agyPathDir(kit)
     assert.match(path.basename(dir), /^magpie-agy-bridge-nc-[0-9a-f]{16}$/)
     assert.deepEqual(fs.readdirSync(dir).sort(), ["nc.exe", "runtime"])
-    // The copy goes with the build dir.
-    for (let i = 0; i < 1000 && fs.existsSync(builds[0].file); i++) await new Promise(resolve => setImmediate(resolve))
+    // The copy goes with its build dir.
+    const copyDir = path.dirname(builds[0].file)
+    assert.ok(path.basename(copyDir).startsWith(NCBUILD))
+    assert.deepEqual(await gone(path.dirname(copyDir), NCBUILD), [])
     assert.equal(fs.existsSync(builds[0].file), false)
-    assert.ok(!fs.readdirSync(kit.tmp).some((name) => name.startsWith("magpie-agy-bridge-ncbuild-")))
+    assert.deepEqual(await gone(kit.tmp, NCBUILD), [])
   } finally {
     await kit.dispose()
     fs.rmSync(outside, { recursive: true, force: true })
@@ -171,8 +190,7 @@ test("a new nc.exe build removes this runtime's older nc dirs and keeps others",
     await turn(kit, "two")
     assert.equal(buildsOf(kit).length, 1)
     const current = agyPathDir(kit)
-    for (let i = 0; i < 1000 && fs.existsSync(older); i++) await new Promise(resolve => setImmediate(resolve))
-    assert.equal(fs.existsSync(older), false, "this runtime's older nc dir stayed")
+    assert.deepEqual(await gone(kit.tmp, path.basename(older)), [], "this runtime's older nc dir stayed")
     assert.ok(fs.existsSync(path.join(foreign, "nc.exe")), "another runtime's nc dir was removed")
     assert.ok(fs.existsSync(path.join(legacy, "nc.exe")), "an unmarked nc dir was removed before its week")
     assert.ok(fs.existsSync(path.join(current, "nc.exe")))
@@ -189,7 +207,9 @@ test("Windows falls back to nc.cmd when the runtime can't build nc.exe", async (
       const dir = agyPathDir(kit)
       assert.match(path.basename(dir), /^magpie-agy-bridge-bin-/)
       assert.deepEqual(fs.readdirSync(dir), ["nc.cmd"])
-      assert.ok(!fs.readdirSync(kit.tmp).some((name) => name.startsWith("magpie-agy-bridge-nc")))
+      // no nc dir is made, and the failed build's dir goes
+      assert.ok(!fs.readdirSync(kit.tmp).some((name) => name.startsWith("magpie-agy-bridge-nc-")))
+      assert.deepEqual(await gone(kit.tmp, NCBUILD), [])
     } finally {
       await kit.dispose()
     }
@@ -213,6 +233,29 @@ test("at exit on Windows every live agy's tree is ended and the workspaces remov
     assert.equal(kills[0].opts.windowsHide, true)
     for (const workspace of workspaces) assert.ok(!fs.existsSync(workspace), workspace)
     assert.ok(fs.existsSync(path.join(dir, "nc.exe")))
+  } finally {
+    await kit.dispose()
+  }
+})
+
+test("Windows exit retries a workspace rename while the directory is still busy", async () => {
+  const kit = await windowsKit()
+  try {
+    await turn(kit, "one")
+    const [{ cwd }] = kit.acpSpawns
+    const rename = fs.renameSync
+    let attempts = 0
+    fs.renameSync = (from, to) => {
+      if (from === cwd && ++attempts <= 2) throw Object.assign(new Error("workspace still in use"), { code: "EPERM" })
+      return rename(from, to)
+    }
+    try {
+      kit.module.__agyTestReapOnExit()
+    } finally {
+      fs.renameSync = rename
+    }
+    assert.equal(attempts, 3)
+    assert.equal(fs.existsSync(cwd), false)
   } finally {
     await kit.dispose()
   }

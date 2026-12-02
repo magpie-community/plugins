@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process"
+import os from "node:os"
 import path from "node:path"
 import { accountEnv, currentHome } from "./account.mjs"
 

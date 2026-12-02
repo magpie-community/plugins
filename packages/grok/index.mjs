@@ -8,10 +8,10 @@
 // backend, which speaks OpenAI's Responses API, signed as the CLI signs
 // them.
 import { spawn, execFile } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { accessSync, closeSync, constants as fsc, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
-import { delimiter, dirname, isAbsolute, join, resolve } from "node:path"
-import { randomBytes } from "node:crypto"
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path"
+import { createHash, randomBytes } from "node:crypto"
 import { STATUS_CODES } from "node:http"
 
 const PROVIDER = "grok"
@@ -110,6 +110,195 @@ function executable() {
   return ""
 }
 
+// ---- Grok Build's unified build (plugins#1771) ---------------------------------
+//
+// Grok Build updates itself (auto_update in ~/.grok/config.toml), and a
+// rollout can move it to its "unified" build, agent-host-<version>-<os>-<arch>
+// in ~/.grok/downloads: ~/.grok/bin/grok is pointed at it (bin/grok →
+// agent-host → ../downloads/agent-host-2.0.5-macos-aarch64; on Windows,
+// which has no symlinks, bin\grok.exe is a copy of it), and
+// ~/.grok/channel-switch.json records the switch: {"previous_target":
+// "../downloads/grok-1.0.92-macos-aarch64", "binary": "agent-host",
+// "channel": "unified", "rollout": true}. That build keeps its own
+// sign-in and never reads nor renews auth.json: its `grok models` exits 0
+// with the token as it was, so a renewal through it renews nothing. The
+// native build it replaced stays in downloads (grok-1.0.92-macos-aarch64,
+// .exe on Windows) and renews auth.json as before, so the sign-in is renewed
+// with the newest such build. With none left, the failure says what
+// happened and how to put the native build back.
+
+// the names Grok Build's downloads go by here: grok-<version>-<os>-<arch>
+// for a native build, agent-host-<version>-<os>-<arch> for the unified one
+function platform() {
+  const os = process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : process.platform
+  const own = { arm64: "aarch64", x64: "x86_64" }[process.arch] ?? process.arch
+  // a Mac runs either (Rosetta), and a Node under Rosetta says x64 on Apple silicon
+  return { os, arches: os === "macos" ? [...new Set([own, "aarch64", "x86_64"])] : [own] }
+}
+const NATIVE = /^grok-(1)\.(\d+)\.(\d+)(?:-[a-z0-9._]+)?-([a-z]+)-([a-z0-9_]+)$/
+const UNIFIED = /^agent-host(?:-|$)/
+
+// buildName is a file's name as Grok Build names its builds: lower case,
+// without Windows' .exe
+const buildName = (p) => basename(p).toLowerCase().replace(/\.exe$/, "")
+
+// links are the paths p goes through, p first and the file it ends at last
+function links(p) {
+  const out = [p]
+  for (let i = 0; i < 40; i++) {
+    let to
+    try {
+      to = readlinkSync(p)
+    } catch {
+      break
+    }
+    p = resolve(dirname(p), to)
+    out.push(p)
+  }
+  return out
+}
+
+// downloadDirs are where Grok Build keeps its builds for the grok at exe:
+// the folder its link ends in, the downloads beside its bin, and those of
+// the CLI's home and of ~/.grok
+function downloadDirs(exe, chain) {
+  const dirs = []
+  const add = (d) => {
+    if (d && !dirs.includes(d)) dirs.push(d)
+  }
+  for (const p of chain.slice(1)) if (basename(dirname(p)).toLowerCase() === "downloads") add(dirname(p))
+  add(join(dirname(dirname(exe)), "downloads"))
+  add(join(cliHome(), "downloads"))
+  if (homedir()) add(join(homedir(), ".grok", "downloads"))
+  return dirs
+}
+
+function runnable(p) {
+  if (!isFile(p)) return false
+  if (process.platform === "win32") return /\.exe$/i.test(p)
+  try {
+    accessSync(p, fsc.X_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
+// builds are the builds in dirs made for this system: the native ones
+// with a version, newest first, the unified ones, and plain, the native
+// grok-<os>-<arch> the installer downloads, of no version said
+function builds(dirs) {
+  const { os, arches } = platform()
+  const out = []
+  for (const d of dirs) {
+    let names
+    try {
+      names = readdirSync(d)
+    } catch {
+      continue
+    }
+    for (const n of names) {
+      if (process.platform === "win32" && !/\.exe$/i.test(n)) continue
+      const name = buildName(n)
+      const m = name.match(NATIVE)
+      if (m && m[4] === os && arches.includes(m[5])) out.push({ p: join(d, n), name, kind: "native", v: [1, Number(m[2]), Number(m[3])], arch: arches.indexOf(m[5]) })
+      else if (UNIFIED.test(name) && name.includes(`-${os}-`)) out.push({ p: join(d, n), name, kind: "unified" })
+      else if (arches.some((a) => name === `grok-${os}-${a}`)) out.push({ p: join(d, n), name, kind: "plain" })
+    }
+  }
+  const of = (k) => out.filter((b) => b.kind === k)
+  const native = of("native").sort((a, b) => a.arch - b.arch || b.v[1] - a.v[1] || b.v[2] - a.v[2] || a.name.length - b.name.length)
+  return { native, unified: of("unified"), plain: of("plain") }
+}
+
+// switchRecord is the channel switch Grok Build recorded beside the bin
+// the grok at exe is in, null when there is none or it can't be read
+function switchRecord(exe) {
+  const homes = [dirname(dirname(exe)), cliHome()]
+  if (homedir()) homes.push(join(homedir(), ".grok"))
+  for (const h of homes) {
+    try {
+      const r = JSON.parse(readFileSync(join(h, "channel-switch.json"), "utf8"))
+      if (r && typeof r === "object") return { ...r, at: h }
+    } catch {}
+  }
+  return null
+}
+
+const same = (a, b) => {
+  try {
+    const x = statSync(a), y = statSync(b)
+    return (x.ino && x.ino === y.ino && x.dev === y.dev) || x.size === y.size
+  } catch {
+    return false
+  }
+}
+
+// unified says whether the grok at exe is the unified build, and how it
+// is known: by a name on its way to the file it runs (a symlink into
+// downloads), else by which build in downloads it is a copy of (Windows),
+// else, for the grok in a bin Grok Build manages, by channel-switch.json.
+// A name or copy of a native build is native, whatever the record says
+// (the previous build put back by hand).
+function unified(exe) {
+  const chain = links(exe)
+  // the first build named on the way decides; the last unified name is
+  // the build itself (bin/agent-host → ../downloads/agent-host-2.0.5-…)
+  let by = ""
+  for (const p of chain) {
+    const name = buildName(p)
+    if (UNIFIED.test(name)) by = basename(p)
+    else if (!by && name.startsWith("grok-")) return null
+  }
+  const dirs = downloadDirs(exe, chain)
+  const all = builds(dirs)
+  const rec = switchRecord(exe)
+  const found = (build) => ({ build, dirs, native: all.native.filter((b) => runnable(b.p)), record: rec })
+  if (by) return found(by)
+  if (chain.length === 1) {
+    const u = all.unified.find((b) => same(exe, b.p))
+    const n = [...all.native, ...all.plain].some((b) => same(exe, b.p))
+    if (u && !n) return found(basename(u.p))
+    if (n) return null
+  }
+  // a copy of no build in downloads: the record says, for the grok in a
+  // bin Grok Build manages, and only where a native build can take over,
+  // as the record may be older than a build put back by hand
+  if (!rec) return null
+  const bin = dirname(exe)
+  const managed = [join(rec.at, "bin"), process.env.GROK_BIN_DIR].some((d) => d && resolve(d) === resolve(bin))
+  const says = String(rec.binary ?? "").toLowerCase() === "agent-host" || String(rec.channel ?? "").toLowerCase() === "unified"
+  const r = managed && says ? found(rec.binary ? String(rec.binary) : "the unified build") : null
+  return r?.native.length ? r : null
+}
+
+// cli is the Grok Build that renews a sign-in and signs one in: the grok
+// found (executable), or for the unified build the newest native build in
+// downloads. exe is "" when there is none to run; found is the grok found
+// and rolled what is known of the unified build it is.
+function cli() {
+  const found = executable()
+  if (!found) return { exe: "", found, rolled: null }
+  const rolled = unified(found)
+  if (!rolled) return { exe: found, found, rolled: null }
+  return { exe: rolled.native[0]?.p ?? "", found, rolled }
+}
+
+// rolledOut is what a sign-in that only the unified build is left to
+// renew says: what happened, and how to put the native build back and keep
+// it. The version named is the one the switch replaced, else 1.0.92, which
+// renewed (plugins#1771).
+function rolledOut(found, rolled, what = "renew") {
+  const prev = buildName(String(rolled.record?.previous_target ?? "")).match(NATIVE)
+  const v = prev ? `1.${prev[2]}.${prev[3]}` : "1.0.92"
+  const pin = process.platform === "win32"
+    ? `& ([scriptblock]::Create((irm https://x.ai/cli/install.ps1))) -Version ${v}`
+    : `curl -fsSL https://x.ai/cli/install.sh | bash -s ${v}`
+  const config = join(rolled.record?.at ?? cliHome(), "config.toml")
+  const doing = what === "renew" ? "can't renew the xAI sign-in magpie reads" : "can't make the xAI sign-in magpie reads"
+  return `Grok Build updated itself to its unified build (${rolled.build} at ${found}), which keeps its own sign-in and ${doing}, and no native grok-1.x build is left in ${rolled.dirs[0]} to use instead. Put the previous build back with \`${pin}\`, which points ${found} at it again, then keep it by setting auto_update = false in ${config}`
+}
+
 // envFor runs the CLI as the user runs it, in the given home. GROK_AUTH_PATH
 // goes too: grok 1.0.62 keeps its sign-in at that file instead of
 // home/auth.json, where this plugin reads it, so a login with it set
@@ -206,22 +395,34 @@ function shared(home) {
   return resolve(home) === resolve(cliHome())
 }
 
+// loginCmd is the command that signs Grok Build in where this plugin reads
+// the sign-in: `grok login`, or, where grok is the unified build, whose
+// login makes no auth.json (plugins#1771), the native build's own.
+function loginCmd() {
+  const { exe, rolled } = cli()
+  return rolled && exe ? `${exe} login` : "grok login"
+}
+
 // notSignedIn says a home holds no sign-in, and what makes one.
 function notSignedIn(home) {
   return shared(home)
-    ? "Grok is not signed in; run `grok login`"
+    ? `Grok is not signed in; run \`${loginCmd()}\``
     : "Grok is not signed in for this account any more; add the account in magpie again"
 }
 
 // cliSaid is what a `grok models` that renewed nothing said: how it ended
-// and its last line.
+// and what it logged of its renewal (verdict), else its last line. A
+// native build run for the unified one (plugins#1771) is named by its own
+// name. A failure kept from an earlier run (holding) carries what was said
+// then.
 function cliSaid(r) {
   if (!r) return ""
-  if (r.late) return ` (grok models was still running after ${waits.renew / 1000}s)`
-  const last = (r.stderr || r.stdout || "").replace(ANSI, "").split("\n").map((l) => l.trim()).filter(Boolean).at(-1)?.slice(0, 200)
+  if (typeof r.why === "string") return r.why
+  if (r.late) return ` (${r.name ?? "grok"} models was still running after ${waits.renew / 1000}s)`
+  const last = r.verdict?.text || (r.stderr || r.stdout || "").replace(ANSI, "").split("\n").map((l) => l.trim()).filter(Boolean).at(-1)?.slice(0, 200)
   const how = !r.err ? "ran and left the same token" : r.err.killed ? "timed out" : `exited ${r.err.code ?? "with an error"}`
   const took = r.ms >= 1000 ? ` in ${Math.round(r.ms / 1000)}s` : ""
-  return ` (grok models ${how}${took}${last ? `: ${last}` : ""})`
+  return ` (${r.name ?? "grok"} models ${how}${took}${last ? `: ${last}` : ""})`
 }
 
 // passing says a 401 on a token Grok Build left as it was is a refusal
@@ -233,6 +434,7 @@ function cliSaid(r) {
 function passing(c, r, said) {
   if (typeof said !== "string" || TURNED_AWAY.test(said)) return false
   if (c.expires && c.expires <= Date.now()) return false
+  if (typeof r?.ran === "boolean") return r.ran // a failure kept from an earlier run
   return !r?.err || !!r.err.killed || !!r.late
 }
 
@@ -251,27 +453,121 @@ function transient(c, r, said) {
 // Build, run in its home, didn't replace: the CLI couldn't renew it (xAI's renewal failing, or
 // a refresh token used up elsewhere), which signing in with `grok login`
 // in ~/.grok doesn't help where the account's home is the plugin's own.
-function unrenewed(home, r) {
+// native is the native build run in place of the unified one, whose
+// Grok Build renews nothing when opened (plugins#1771).
+function unrenewed(home, r, native = "") {
+  if (healing(r)) return Object.assign(new Error(selfHealing(home, r)), { unrenewed: true })
   const how = shared(home)
-    ? "open Grok Build and send it a message, which renews the sign-in magpie reads"
+    ? native
+      ? `run ${native} and send it a message, which renews the sign-in magpie reads (Grok Build itself runs its unified build now, which doesn't)`
+      : "open Grok Build and send it a message, which renews the sign-in magpie reads"
     : "this account's sign-in is kept apart from Grok Build's own, so opening Grok Build doesn't renew it: add the account in magpie again"
   return Object.assign(new Error(`Grok Build couldn't renew the sign-in${cliSaid(r)}; ${how}`), { unrenewed: true })
+}
+
+// healing is whether Grok Build said its renewal failed in a way that
+// passes by itself (Failed(SelfHealing): xAI's token endpoint failing or
+// slow, or not reached), in the run r or the failure kept from it.
+function healing(r) {
+  return !!(r?.verdict?.healing || r?.healing)
+}
+
+// selfHealing is such a renewal that still fails: what Grok Build logged,
+// for how long, and that nothing is to be signed in again. `grok models`
+// gives the token exchange about 5 s (grok 1.0.67 against a stand-in
+// auth.x.ai that answered after 3.5 s renewed, after 6.5 s didn't), so a
+// slow way to auth.x.ai is the usual cause (plugins#1711).
+function selfHealing(home, r) {
+  const t = loadState(home)
+  const mins = t?.since ? Math.round((backoff.now() - t.since) / 60000) : 0
+  const lasted = mins >= 1 ? `, failing for ${mins} min` : ""
+  return `Grok Build couldn't renew the sign-in${cliSaid(r)}${lasted}. Grok Build counts this as a failure that passes by itself (xAI's sign-in server failing, or not answering in time from here), so it is tried again and nothing needs signing in again; if it goes on, check that this computer reaches auth.x.ai, through the proxy set in magpie where one is needed`
 }
 
 // dead is a token Grok turned away even as Grok Build had just renewed it.
 function dead(home) {
   return shared(home)
-    ? "Grok turned away Grok Build's sign-in even after renewing it; run `grok login` to sign Grok Build in afresh"
+    ? `Grok turned away Grok Build's sign-in even after renewing it; run \`${loginCmd()}\` to sign Grok Build in afresh`
     : "Grok turned away this account's sign-in even after renewing it; add the account in magpie again"
 }
 
+// A grok that can't be started at all is a run that failed too: execFile
+// throws where the system refuses the file (EUNKNOWN for a grok.exe that
+// isn't a program on Windows, ENOEXEC on macOS) rather than calling back,
+// which renewals took as their own failure and showed raw (plugins#1773).
+// pid is the run's process, whose lines in the CLI's own log are its
+// (verdict).
 function run(file, args, opts) {
   const at = Date.now()
   return new Promise((resolve) => {
-    execFile(file, args, { timeout: 30000, ...opts }, (err, stdout, stderr) =>
-      resolve({ err, stdout: String(stdout ?? ""), stderr: String(stderr ?? ""), ms: Date.now() - at }),
-    )
+    let child
+    const done = (err, stdout, stderr) => resolve({ err, stdout: String(stdout ?? ""), stderr: String(stderr ?? ""), ms: Date.now() - at, at, pid: child?.pid })
+    try {
+      child = execFile(file, args, { timeout: 30000, ...opts }, done)
+    } catch (err) {
+      done(err, "", "")
+    }
   })
+}
+
+// verdict is what the run pid of Grok Build logged of its renewal in
+// home/logs/unified.jsonl, null when it logged nothing there. The CLI
+// tells nothing of it on stdout or stderr: a `grok models` whose renewal
+// failed exits 0 with the model list it shows signed out ("You are not
+// authenticated." … "  - grok-4.5"), and only its log says why (grok
+// 1.0.50, 1.0.67, each against a stand-in auth.x.ai, plugins#1711):
+//   auth: silent refresh {"outcome":"Failed(SelfHealing)"} (or Renewed,
+//     Failed(ManualLogin), Failed(ProviderLogin))
+//   oidc try_refresh_pure token exchange failed {"error":"OIDC token
+//     refresh failed: HTTP 503 — …","http_status":503}
+//   auth.refresh.transient_failure
+//   oidc try_refresh_pure terminal error {"error_code":"invalid_grant",…}
+//   auth.refresh.permanent_failure {"reason":"RefreshTokenRejected"}
+// An exchange begun ("try_refresh_pure enter") with neither answer is one
+// the run gave up waiting for. Only the log's end is read: the run's
+// lines are its last.
+const LOG_TAIL = 512 * 1024
+function verdict(home, pid, at = 0) {
+  if (!pid) return null
+  let text
+  try {
+    const fd = openSync(join(home, "logs", "unified.jsonl"), "r")
+    try {
+      const size = fstatSync(fd).size
+      const n = Math.min(size, LOG_TAIL)
+      const buf = Buffer.alloc(n)
+      readSync(fd, buf, 0, n, size - n)
+      text = buf.toString("utf8")
+    } finally {
+      closeSync(fd)
+    }
+  } catch {
+    return null
+  }
+  let outcome = "", exchange = "", terminal = "", permanent = "", entered = false, transient = false, seen = false
+  for (const line of text.split("\n")) {
+    if (!line.includes(`"pid":${pid}`)) continue
+    let j
+    try {
+      j = JSON.parse(line)
+    } catch {
+      continue
+    }
+    if (j?.pid !== pid || (at && Date.parse(j.ts) < at - 1000)) continue
+    const msg = String(j.msg ?? ""), ctx = j.ctx ?? {}
+    if (msg === "auth: silent refresh" && ctx.outcome) (outcome = String(ctx.outcome)), (seen = true)
+    else if (msg === "oidc try_refresh_pure enter") (entered = true), (seen = true)
+    else if (msg === "oidc try_refresh_pure token exchange failed") (exchange = String(ctx.error ?? "") || `HTTP ${ctx.http_status}`), (seen = true)
+    else if (msg === "oidc try_refresh_pure terminal error") (terminal = [ctx.error_code, ctx.error_description].filter(Boolean).join(": ")), (seen = true)
+    else if (msg === "auth.refresh.permanent_failure") (permanent = String(ctx.reason ?? "permanent failure")), (seen = true)
+    else if (msg === "auth.refresh.transient_failure") (transient = true), (seen = true)
+  }
+  if (!seen) return null
+  const final = /ManualLogin|ProviderLogin/.test(outcome) || !!terminal || !!permanent
+  const failed = final || /^Failed/.test(outcome) || transient
+  const why = terminal || permanent || exchange || (failed && entered ? "the token exchange with xAI didn't finish in time" : "")
+  const text2 = [outcome ? `silent refresh ${outcome}` : "", why].filter(Boolean).join(": ").slice(0, 300)
+  return { outcome, final, failed, healing: failed && !final, text: text2 }
 }
 
 // within is p, or { late: true } once ms have gone by without it.
@@ -286,16 +582,198 @@ function within(p, ms) {
 let refreshing = Promise.resolve()
 const renewing = new Map()
 
+// EARLY is Grok Build's setting of how long before its expires_at a token
+// is renewed (300 s unless set). A `grok models` renews only a token that
+// close to its end: one Grok turned away hours ahead of it is left as it
+// was, the run exiting 0 with the model list (grok 1.0.50, 1.0.67, 1.0.92
+// and 1.0.97, each against a stand-in auth.x.ai). So a renewal for a token
+// Grok turned away sets it (plugins#1778).
+const EARLY = "GROK_AUTH_EARLY_INVALIDATION_SECS"
+
+// early is EARLY for a run that renews c now: a minute more than c has
+// left, "" for none. It stays under a token's whole life (the JWT's exp
+// less iat), so the token the run renews to isn't renewed again on its
+// next call; a token turned away within a minute or so of being made gets
+// none, as no renewal helps one Grok refuses that fresh (dead). One already
+// past its end is renewed as it is.
+function early(c, now = Date.now()) {
+  const left = Math.ceil((c.expires - now) / 1000)
+  if (!(left > 0)) return ""
+  const secs = left + 60
+  const claims = cpaClaims(c.key)
+  const life = Number(claims?.exp) - Number(claims?.iat)
+  if (life > 0 && secs >= life - 30) return ""
+  return String(secs)
+}
+
 // renew has the CLI renew the sign-in in home: a `grok models` there renews
-// it as any use of the CLI does.
-function renew(exe, home) {
-  let r = renewing.get(home)
+// it as any use of the CLI does once it is near its end. force is a token
+// Grok turned away: while home still holds it, the run is told to renew it
+// now (EARLY), as the CLI would leave it be. That is decided as the run
+// starts, so a run queued behind one that renewed it renews nothing more.
+function renew(exe, home, force = "") {
+  const k = force ? `${home}\0${force}` : home
+  let r = renewing.get(k)
   if (!r) {
-    r = refreshing.then(() => run(exe, ["models"], { cwd: dirname(home), env: envFor(home) })).finally(() => renewing.delete(home))
+    const name = buildName(exe)
+    r = refreshing
+      .then(() => {
+        const env = envFor(home)
+        const c = force ? look(home).c : null
+        const secs = c?.key === force ? early(c) : ""
+        if (secs) env[EARLY] = secs
+        return run(exe, ["models"], { cwd: dirname(home), env })
+      })
+      .then((x) => ({ ...x, name, verdict: verdict(home, x.pid, x.at) }))
+      .finally(() => renewing.delete(k))
     refreshing = r.catch(() => {})
-    renewing.set(home, r)
+    renewing.set(k, r)
   }
   return r
+}
+
+// ---- renewals that fail (plugins#1711) -----------------------------------------
+//
+// A renewal that fails is not run again at once: the home's next run waits
+// backoff.base, doubling with each failure in a row up to backoff.cap, and
+// whatever asks meanwhile (magpie's auth.refresh, a model list, a request)
+// is answered with the failure already met instead of running the CLI. A
+// sign-in Grok ended for good (the CLI cleared it, or said it needs a new
+// sign-in) is never run again: it is marked signIn "expired", which has
+// magpie show the account as one to sign in again, until the home holds a
+// token other than the one that failed (signed in again). What a failure
+// says goes to magpie's log once for each state (failing, ended), not on
+// every try: errors thrown again in a state already told are quiet, and
+// auth.refresh and the model list keep those to themselves.
+//
+// A failure Grok Build says passes by itself (Failed(SelfHealing): xAI's
+// token endpoint failing, or not answering within the ~5 s `grok models`
+// gives it) is kept quiet for backoff.grace: one that passes in that time
+// was noise in magpie's log, ~10 lines a day on a slow way to auth.x.ai.
+// One that lasts longer is told once, as one that passes by itself, never
+// as a sign-in to make again. A request on a token past its end still
+// fails with what was met, quiet or not.
+//
+// The state is kept in home (STATE), not only in this process: a plugin
+// update or restart started it afresh, and every magpie process runs a
+// host of its own, so each told the same failure again (three lines in
+// 12 s after the 14:59:30 update, plugins#1711). It holds a hash of the
+// token, never the token. A state file that can't be read or written
+// leaves this process's own (failing).
+const backoff = { base: 60 * 1000, cap: 60 * 60 * 1000, grace: 30 * 60 * 1000, now: () => Date.now() }
+const failing = new Map() // home → { key, n, next, since, final, healing, why, told }
+const STATE = "magpie-renewal.json"
+
+const keyOf = (key) => (key ? createHash("sha256").update(key).digest("hex").slice(0, 16) : "")
+
+function loadState(home) {
+  try {
+    const t = JSON.parse(readFileSync(join(home, STATE), "utf8"))
+    if (t && typeof t === "object" && typeof t.key === "string") return t
+  } catch {}
+  return failing.get(home) ?? null
+}
+
+function saveState(home, t) {
+  failing.set(home, t)
+  const tmp = join(home, `.${STATE}.${process.pid}.${randomBytes(4).toString("hex")}`)
+  try {
+    writeFileSync(tmp, JSON.stringify(t))
+    renameSync(tmp, join(home, STATE))
+  } catch {
+    rmSync(tmp, { force: true })
+  }
+}
+
+function dropState(home) {
+  failing.delete(home)
+  try {
+    rmSync(join(home, STATE), { force: true })
+  } catch {}
+}
+
+// GONE are the words of a CLI run that ended the sign-in for good: the
+// CLI's AuthRemedy that only a new sign-in helps (ManualLogin, ProviderLogin;
+// SelfHealing passes by itself), its "the stored login needs a new
+// sign-in", and an OAuth refusal of the refresh token. A run that couldn't
+// reach xAI says none of these, and is tried again. A run that logged its
+// renewal (verdict) is judged by that.
+const GONE = /needs a new sign-in|Failed\((ManualLogin|ProviderLogin)|invalid_grant|refresh token (was |has been |is )?(revoked|invalid|expired)|not signed in/i
+
+function gone(r) {
+  if (r?.verdict) return r.verdict.final
+  if (!r || r.late || !r.err || r.err.killed) return false
+  return GONE.test(`${r.stderr}\n${r.stdout}`.replace(ANSI, ""))
+}
+
+// holding is home's failure while it holds the CLI back: the sign-in
+// there is still the one that failed (key), and it ended for good or its
+// next try isn't due. A token other than the one that failed is a new
+// state, and the failure is forgotten.
+function holding(home, key) {
+  const t = loadState(home)
+  if (!t) return null
+  if (t.key !== keyOf(key)) {
+    dropState(home)
+    return null
+  }
+  return t.final || backoff.now() < t.next ? t : null
+}
+
+// endedFor is whether home's sign-in key is one Grok ended for good.
+function endedFor(home, key) {
+  const t = loadState(home)
+  return !!t?.final && t.key === keyOf(key)
+}
+
+// settle records how a run of the CLI in home went: a token other than was
+// renewed it, and so did one left as it was that is still good with
+// nothing failed (a run that renews only near the token's end had none to
+// do). Anything else is one more failure in a row.
+function settle(home, was, c, r) {
+  if (c && c.key !== was) return dropState(home)
+  if (c && c.expires > Date.now() && r && !r.err && !r.late && !r.verdict?.failed) return dropState(home)
+  const key = keyOf(c?.key ?? "")
+  const had = loadState(home)
+  const t = had?.key === key ? had : { key, n: 0, told: "" }
+  t.since ??= backoff.now()
+  t.n = (t.n ?? 0) + 1
+  t.why = cliSaid(r)
+  t.ran = !r?.err || !!r.err.killed || !!r.late
+  t.final = !c || gone(r)
+  t.healing = !t.final && healing(r)
+  t.next = backoff.now() + Math.min(backoff.base * 2 ** (t.n - 1), backoff.cap)
+  saveState(home, t)
+}
+
+// told is e, the failure of the sign-in key in home, quiet when its state
+// was told already, or while it is one that passes by itself younger than
+// backoff.grace. One ended for good is marked for a new sign-in.
+function told(home, key, e) {
+  const k = keyOf(key)
+  let t = loadState(home)
+  if (!t || t.key !== k) t = { key: k, n: 0, next: 0, told: "", since: backoff.now() }
+  if (e.final) {
+    t.final = true
+    t.healing = false
+    e.signIn = "expired"
+  }
+  if (!t.final && t.healing && backoff.now() - (t.since ?? 0) < backoff.grace) {
+    e.quiet = true
+    return e
+  }
+  const state = t.final ? "ended" : "failing"
+  if (t.told === state) e.quiet = true
+  else t.told = state
+  saveState(home, t)
+  return e
+}
+
+// signInEnded is a sign-in Grok ended for good: what the CLI said, and
+// what makes a new one.
+function signInEnded(home, r) {
+  const how = shared(home) ? `run \`${loginCmd()}\` to sign Grok Build in again` : "add the account in magpie again"
+  return Object.assign(new Error(`Grok ended this sign-in${cliSaid(r)}; ${how}. It isn't tried again until then`), { final: true })
 }
 
 // token is the CLI's sign-in in home with a token still good. One about to
@@ -306,21 +784,35 @@ function renew(exe, home) {
 // never "not signed in" nor "expired". said is what Grok answered the
 // token turned away with: a refusal that wasn't Grok's judgement of a
 // token still good is transient (passing). A renewal for a token turned
-// away is waited on waits.renew at most.
+// away is waited on waits.renew at most. A renewal that failed lately is
+// not run again till its time (holding): what it met is the answer.
 async function token(home, rejected = false, said) {
   let c = await credential(home)
-  const exe = executable()
+  const { exe, found, rolled } = cli()
+  const native = rolled ? exe : ""
   const refused = !!c && (rejected === true || (typeof rejected === "string" && c.key === rejected))
   let r
   if (c && exe && (refused || c.expires - Date.now() < REFRESH_MARGIN)) {
     const was = c.key
-    r = refused ? await within(renew(exe, home), waits.renew) : await renew(exe, home)
-    c = await credential(home)
-    if (c && refused && c.key === was) throw passing(c, r, said) ? transient(c, r, said) : unrenewed(home, r)
+    const held = holding(home, was)
+    if (held) r = held
+    else {
+      // a token Grok judged (or one turned away with no words) is renewed
+      // now; the CLI is left to judge one refused with other words, which
+      // has passed by itself (plugins#818)
+      const judged = refused && (typeof said !== "string" || TURNED_AWAY.test(said))
+      r = refused ? await within(renew(exe, home, judged ? was : ""), waits.renew) : await renew(exe, home)
+      c = await credential(home)
+      settle(home, was, c, r)
+    }
+    if (c && endedFor(home, c.key)) throw told(home, c.key, signInEnded(home, r))
+    if (c && refused && c.key === was) throw told(home, c.key, passing(c, r, said) ? transient(c, r, said) : unrenewed(home, r, native))
   }
-  if (!c) throw new Error(notSignedIn(home))
-  if (!exe && (refused || (c.expires && c.expires <= Date.now()))) throw new Error(`Grok turned the sign-in away and there is no Grok Build here to renew it; ${NO_CLI}`)
-  if (c.expires && c.expires <= Date.now()) throw unrenewed(home, r)
+  if (!c) throw told(home, "", Object.assign(new Error(notSignedIn(home)), { final: true }))
+  if (!exe && (refused || (c.expires && c.expires <= Date.now()))) {
+    throw told(home, c.key, new Error(rolled ? rolledOut(found, rolled) : `Grok turned the sign-in away and there is no Grok Build here to renew it; ${NO_CLI}`))
+  }
+  if (c.expires && c.expires <= Date.now()) throw told(home, c.key, unrenewed(home, r, native))
   return c
 }
 
@@ -690,8 +1182,10 @@ function newHome() {
 // that isn't signed in, else in a home of this plugin's, so the CLI's own
 // sign-in stays as it is.
 async function signIn() {
-  const exe = executable()
-  if (!exe) throw new Error(NO_CLI)
+  // the unified build keeps its own sign-in and writes no auth.json: the
+  // native build signs in instead, as it renews (plugins#1771)
+  const { exe, found, rolled } = cli()
+  if (!exe) throw new Error(rolled ? rolledOut(found, rolled, "sign in") : NO_CLI)
   // a sign-in mid-write is one: the CLI's own home is left be
   const own = await credential(cliHome()).then((c) => !!c, () => true)
   const home = own ? newHome() : cliHome()
@@ -814,7 +1308,7 @@ function saved(home, c) {
 async function current() {
   if (!executable()) throw new Error(NO_CLI)
   const home = cliHome()
-  if (!(await credential(home))) throw new Error("Grok Build is not signed in; run `grok login`, or sign in with the device code")
+  if (!(await credential(home))) throw new Error(`Grok Build is not signed in; run \`${loginCmd()}\`, or sign in with the device code`)
   const c = await token(home)
   return {
     url: "",
@@ -1204,17 +1698,33 @@ export const GrokAuthPlugin = async ({ client, magpie }) => {
         // renewed already (by the CLI, or before a request), the store not
         // yet saying so
         const renewed = c && c.key !== auth.access && c.expires - Date.now() >= LEAD_MS
-        const exe = executable()
+        const { exe, found, rolled } = cli()
         let r
+        // what failed is said to magpie once; said again it is nothing to
+        // renew, so magpie's log isn't the same line every try (plugins#1711)
+        const fail = (key, e) => {
+          told(home, key, e)
+          if (e.quiet) return undefined
+          throw e
+        }
         if (!renewed && exe) {
+          const was = c?.key ?? ""
+          const held = holding(home, was)
+          // failed lately: not run again till its time, nor ever once
+          // Grok ended the sign-in
+          if (held) return held.final ? fail(was, c ? signInEnded(home, held) : Object.assign(new Error(notSignedIn(home)), { final: true })) : undefined
           r = await renew(exe, home)
           c = await credential(home)
+          settle(home, was, c, r)
+          if (c && endedFor(home, c.key)) return fail(c.key, signInEnded(home, r))
         }
-        // the CLI holds no sign-in there any more (`grok logout`): one
-        // has to be made again
-        if (!c) throw Object.assign(new Error(notSignedIn(home)), { signIn: "expired" })
-        // the CLI couldn't renew it: tried again later
-        if (exe && c.expires && c.expires <= Date.now()) throw unrenewed(home, r)
+        // the CLI holds no sign-in there any more (`grok logout`, or one
+        // it cleared on a refusal for good): one has to be made again
+        if (!c) return fail("", Object.assign(new Error(notSignedIn(home)), { final: true }))
+        // the CLI couldn't renew it: tried again later, backing off
+        if (exe && c.expires && c.expires <= Date.now()) return fail(c.key, unrenewed(home, r, rolled ? exe : ""))
+        // only the unified build is here, which can't renew it (plugins#1771)
+        if (!exe && rolled && c.expires && c.expires <= Date.now()) return fail(c.key, new Error(rolledOut(found, rolled)))
         if (c.key === auth.access && c.expires === auth.expires) return undefined
         // magpie saves what this gives
         const out = { access: c.key, expires: c.expires }
@@ -1383,15 +1893,30 @@ export const GrokAuthPlugin = async ({ client, magpie }) => {
         const have = provider?.models ?? {}
         if (!auth || auth.type !== "oauth" || !auth.refresh) return have
         // a list Grok couldn't give is a failure, not the few configured:
-        // magpie keeps the list it had
-        let c = await token(auth.refresh)
+        // magpie keeps the list it had. A sign-in failure told once already
+        // (plugins#1711) falls back saying nothing, so magpie's log doesn't
+        // get the same line on every list
+        const quietly = (e) => {
+          if (!e?.quiet) throw e
+          return { ...have, [Symbol.for("magpie.fellBack")]: true }
+        }
+        let c
+        try {
+          c = await token(auth.refresh)
+        } catch (e) {
+          return quietly(e)
+        }
         let list
         try {
           list = await listModels(c.key)
         } catch (e) {
           if (e?.status !== 401) throw e
           // turned away before its time: renewed once, as a request's is
-          c = await token(auth.refresh, c.key, e.said)
+          try {
+            c = await token(auth.refresh, c.key, e.said)
+          } catch (e) {
+            return quietly(e)
+          }
           list = await listModels(c.key).catch((e) => {
             throw e?.status === 401 ? new Error(dead(auth.refresh)) : e
           })
@@ -1427,4 +1952,4 @@ export const GrokAuthPlugin = async ({ client, magpie }) => {
 }
 
 // for tests
-export const _internal = { sttRequest, sttAnswer, rewrite, objectRoot, bodyText, limited, HOLD_MS, windowsOf, modelOf, waits }
+export const _internal = { sttRequest, sttAnswer, rewrite, objectRoot, bodyText, limited, HOLD_MS, windowsOf, modelOf, waits, backoff, cli, early, verdict, STATE }

@@ -255,6 +255,12 @@ export async function startServer(options = {}) {
     Number.isInteger(options.retryDelayMs) && options.retryDelayMs >= 0
       ? options.retryDelayMs
       : 100;
+  // A reused port is not a resting place: see reuse() below. One second is
+  // short enough that a page reload after a host swap finds the service.
+  const takeoverDelayMs =
+    Number.isInteger(options.takeoverDelayMs) && options.takeoverDelayMs > 0
+      ? options.takeoverDelayMs
+      : 1000;
   const token = randomBytes(24).toString("base64url");
   const loader = options.load || loadUsageData;
   const cache = new Map();
@@ -427,11 +433,17 @@ export async function startServer(options = {}) {
             "__USAGE_TREE_TITLE__",
             escHTML(lang.toLowerCase().startsWith("zh") ? "账号用量" : "Account usage"),
           );
+        // Magpie's sandboxed frame is an opaque origin, so 'self' matches
+        // nothing there. List the service's own loopback origin for every
+        // fetch directive, or style.css, the scripts and the icon are refused.
+        // No IPv6 literal: CSP host-source has no `[::1]` form, and the service
+        // only listens on 127.0.0.1.
+        const own = `http://127.0.0.1:${boundPort} http://localhost:${boundPort}`;
         res.writeHead(200, {
           "Content-Type": "text/html; charset=utf-8",
           "Cache-Control": "no-store",
           "Content-Security-Policy":
-            `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' http://127.0.0.1:${boundPort} http://localhost:${boundPort}; base-uri 'none'; form-action 'none'`,
+            `default-src 'self' ${own}; script-src 'self' ${own}; style-src 'self' 'unsafe-inline' ${own}; img-src 'self' data: ${own}; connect-src 'self' ${own}; base-uri 'none'; form-action 'none'`,
           "X-Content-Type-Options": "nosniff",
           "Referrer-Policy": "no-referrer",
         });
@@ -529,6 +541,74 @@ export async function startServer(options = {}) {
       instance.listen(requestedPort, "127.0.0.1");
     });
 
+  // Reusing a port is not the end of the story. On magpie's rolling update
+  // the copy holding the port is the host on its way out: it takes the port
+  // with it a moment later, and the host that reused it had already resolved
+  // its start, so nothing bound the port again and the page reported "the
+  // local usage service is not running". Keep trying to bind: while the other
+  // copy lives the bind fails with EADDRINUSE, and once it lets go this copy
+  // serves the page. window-warmup, page-usage-board and page-model-quota do
+  // the same after their reuse.
+  let takenOver = null;
+  let stopped = false;
+  // One way to stop a server, whether this copy bound it at start or took the
+  // port over afterwards.
+  const stop = (instance) =>
+    new Promise((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        // Fetch may still be retiring a reused connection when close()
+        // reports done on Windows. One turn is enough for that to settle.
+        setTimeout(resolve, 25);
+      };
+      instance.close(finish);
+      // Fetch keeps idle sockets alive. Release them so a stopped plugin
+      // host does not wait for the client's connection timeout.
+      instance.closeIdleConnections?.();
+    });
+  const reuse = () => {
+    void (async () => {
+      while (!stopped && !takenOver) {
+        await new Promise((resolve) => setTimeout(resolve, takeoverDelayMs));
+        if (stopped || takenOver) return;
+        try {
+          const instance = await bind();
+          // close() may have run while this bind was in flight.
+          if (stopped) {
+            await stop(instance);
+            return;
+          }
+          takenOver = instance;
+          boundPort = instance.address().port;
+          if (!options.load) void dataFor("today").catch(() => {});
+          console.log(`[usage-tree] the copy holding ${requestedPort} let go — took it over`);
+          return;
+        } catch (error) {
+          // The holder is still there: wait for the next tick. Anything else
+          // is not going to fix itself, so say so once and stop.
+          if (error?.code !== "EADDRINUSE") {
+            console.error(`[usage-tree] could not take ${requestedPort} over: ${error?.message || error}`);
+            return;
+          }
+        }
+      }
+    })();
+    return {
+      port: requestedPort,
+      token: "",
+      server: null,
+      reused: true,
+      close: async () => {
+        stopped = true;
+        const instance = takenOver;
+        takenOver = null;
+        if (instance) await stop(instance);
+      },
+    };
+  };
+
   if (requestedPort === 0) {
     server = await bind();
   } else {
@@ -546,13 +626,7 @@ export async function startServer(options = {}) {
         if (error?.code !== "EADDRINUSE") throw error;
         const running = await probeService(requestedPort);
         if (running && running.version === version() && running.build === buildId()) {
-          return {
-            port: requestedPort,
-            token: "",
-            server: null,
-            reused: true,
-            close: async () => {},
-          };
+          return reuse();
         }
         if (retryDelayMs > 0) {
           await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
@@ -562,13 +636,7 @@ export async function startServer(options = {}) {
     if (!bound) {
       const running = await probeService(requestedPort);
       if (running && running.version === version() && running.build === buildId()) {
-        return {
-          port: requestedPort,
-          token: "",
-          server: null,
-          reused: true,
-          close: async () => {},
-        };
+        return reuse();
       }
       throw new Error(
         running
@@ -586,20 +654,6 @@ export async function startServer(options = {}) {
     port: boundPort,
     token,
     server,
-    close: () =>
-      new Promise((resolve) => {
-        let settled = false;
-        const finish = () => {
-          if (settled) return;
-          settled = true;
-          // Fetch may still be retiring a reused connection when close()
-          // reports done on Windows. One turn is enough for that to settle.
-          setTimeout(resolve, 25);
-        };
-        server.close(finish);
-        // Fetch keeps idle sockets alive. Release them so a stopped plugin
-        // host does not wait for the client's connection timeout.
-        server.closeIdleConnections?.();
-      }),
+    close: () => stop(server),
   };
 }
