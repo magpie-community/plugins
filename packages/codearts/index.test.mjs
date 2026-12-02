@@ -5347,15 +5347,24 @@ test("readDesktopCredential skips a store that holds no credential, and reads on
   assert.equal(r.cred.access_key_id, "DESKAK1", "the session is still found")
 })
 
-test("a store with no expiry is the oldest of them, and the order never depends on NaN", async () => {
+test("the order of the stores is by write time, not by expiry: a store with no expiry is read like any other", async () => {
   const dir = await desktopFixture({ session: desktopSession({ expiresAt: undefined }) })
+  // A second store, with an expiry, written before the one without: the one
+  // written last wins, and an expiry is no part of the order (nothing in it
+  // can come out as NaN).
   fs.writeFileSync(
     path.join(dir, "secretStorage", "dated.enc"),
     desktopEnc(desktopSession({ accessKey: "DESKAK9", expiresAt: Date.parse("2031-01-01T00:00:00Z") })),
   )
+  const at = (file, seconds) => {
+    const t = new Date(seconds * 1000)
+    fs.utimesSync(file, t, t)
+  }
+  at(path.join(dir, "secretStorage", "dated.enc"), 1000)
+  at(path.join(dir, "secretStorage", "s.enc"), 2000)
   const r = await x.readDesktopCredential(dir, { unprotect: desktopUnprotect })
-  assert.equal(r.cred.access_key_id, "DESKAK9", "the dated one wins over the one with no expiry")
-  assert.equal(r.cred.expires_at, "2031-01-01T00:00:00.000Z")
+  assert.equal(r.cred.access_key_id, "DESKAK1", "the one written last wins, expiry or not")
+  assert.equal(r.cred.expires_at, undefined, "a store with no expiry has none")
 })
 
 test("the Desktop's sign-in is offered only while its store is there", async () => {
