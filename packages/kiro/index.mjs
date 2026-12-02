@@ -672,8 +672,15 @@ const usageOf = (l, now = Date.now()) => readUsage(l, now).usage
 // whether it is used up and when it resets. Regions read come first, then
 // those that couldn't be read, then those not enabled: a card that shows
 // only the first few windows then shows the credits an account has.
+//
+// With one region counted (the other not enabled, or a pin) the sum is that
+// region's month, so its own windows aren't shown beside it: the card
+// showed 积分 and Credits (us-east-1) with the same 9,549.12 / 10,000, two
+// lines in the curve's legend and two rows of credits a day, one of them 0
+// (skytechfyh, #1845).
 function regionsUsage(reads, now = Date.now(), only = "") {
   const shown = []
+  const ownOf = [] // the counted regions' own windows, each region's
   const failed = []
   const off = []
   const regions = []
@@ -716,10 +723,10 @@ function regionsUsage(reads, now = Date.now(), only = "") {
     ofPlan += plan.limit
     const at = Date.parse(stop.resetsAt ?? "")
     if (at > 0 && (!resets || at < resets)) resets = at
-    shown.push(own(plan, plan.name))
-    if (over) shown.push(own(stop, stop.name))
+    ownOf.push([own(plan, plan.name), ...(over ? [own(stop, stop.name)] : [])])
     regions.push({ region: r.region, full: stop.amount >= stop.limit, resetsAt: at > 0 ? at : 0 })
   }
+  if (ownOf.length > 1) shown.unshift(...ownOf.flat())
   const windows = []
   const resetsAt = resets ? { resetsAt: new Date(resets).toISOString() } : {}
   if (limit > 0) {
