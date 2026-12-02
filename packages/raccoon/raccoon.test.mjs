@@ -2032,3 +2032,137 @@ test("a daily pool over the live daily grants the bills list falls back to 2,100
   })
   expect(u.windows[0]).toMatchObject({ name: "Daily pool", amount: 250, limit: 2100 })
 })
+
+// plugins #1833 (sixsixdog): /points/v1/bills answers 403 to every oauth
+// sign-in (42 of 42 accounts, with or without a device id or the desktop
+// client's headers), so every check-in read "读不到积分账单，无法确认今日是否已
+// 签到：HTTP 403" while the day's daily_grant (+300, the 00:27 batch) was in
+// /points/v2/bills. The vendor's desktop client reads v2: paging.limit, type
+// and cursor in, items and next_cursor out. v1 here answers as the report
+// found it; v2 answers in the report's shape.
+function raccoon1833Server({ pages, onOpen, v2 } = {}) {
+  let opened = false
+  const calls = { v1: 0, v2: [] }
+  startServer({
+    "GET /api/web/points/v1/balance": forbidden,
+    "GET /api/web/auth/v1/entitlement_info": forbidden,
+    "GET /api/web/office/v3/setting_info": () => {
+      opened = true
+      onOpen?.()
+      return Response.json({ code: 0, message: "success", data: { available_points: 1466, point_grant_popups: [] } })
+    },
+    "POST /api/web/desktop/v1/login/points/grant": () => Response.json({ code: 0, data: { granted: false } }),
+    "GET /api/web/points/v1/bills": () => {
+      calls.v1 += 1
+      return forbidden()
+    },
+    "GET /api/web/points/v2/bills": (req, u) => {
+      calls.v2.push(Object.fromEntries(u.searchParams))
+      if (v2) return v2(req, u, opened)
+      const p = pages(opened)
+      const i = u.searchParams.get("cursor") ? Number(u.searchParams.get("cursor")) : 0
+      return Response.json({ code: 0, data: { items: p[i], ...(i + 1 < p.length ? { next_cursor: String(i + 1) } : {}) } })
+    },
+  })
+  return calls
+}
+
+const grant0027 = (id, day) => ({
+  bill_id: id,
+  biz_type: "daily_grant",
+  event_name: "每日积分发放",
+  points: 300,
+  created_at: `${day}T00:27:00+08:00`,
+  expire_at: `${day}T23:59:59+08:00`,
+})
+
+test("check-in reads the bills from v2 when v1 answers 403 (plugins #1833)", async () => {
+  const today = _internal.beijingTodayKey()
+  const yesterday = beijingDayBefore(today)
+  const calls = raccoon1833Server({ pages: () => [[grant0027("d-t", today), grant0027("d-y", yesterday)]] })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r = await hooks.auth.checkin(async () => raccoonAuth1809())
+  expect(r).toMatchObject({ outcome: "done", message: "今日已签到" })
+  // read as the desktop client reads them: income, a page size, no cursor on the first page
+  expect(calls.v2[0]).toEqual({ type: "income", "paging.limit": "100" })
+  // v2 answered, so v1 was never asked
+  expect(calls.v1).toBe(0)
+})
+
+test("a v2 grant that lands with setting_info is claimed (plugins #1833)", async () => {
+  const today = _internal.beijingTodayKey()
+  const yesterday = beijingDayBefore(today)
+  raccoon1833Server({
+    pages: (opened) => [opened ? [grant0027("d-t", today), grant0027("d-y", yesterday)] : [grant0027("d-y", yesterday)]],
+  })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r = await hooks.auth.checkin(async () => raccoonAuth1809())
+  expect(r).toMatchObject({ outcome: "claimed", credit: 300 })
+})
+
+test("check-in follows v2's next_cursor to a grant past the first page (plugins #1833)", async () => {
+  const today = _internal.beijingTodayKey()
+  const yesterday = beijingDayBefore(today)
+  // a page of reward grants from earlier days, then today's grant on the next page
+  const earlier = Array.from({ length: 100 }, (_, i) => ({ bill_id: `r${i}`, biz_type: "reward_grant", points: 1, created_at: `${yesterday}T10:00:00+08:00` }))
+  const calls = raccoon1833Server({ pages: () => [earlier, [grant0027("d-t", today)]] })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r = await hooks.auth.checkin(async () => raccoonAuth1809())
+  expect(r).toMatchObject({ outcome: "done", message: "今日已签到" })
+  expect(calls.v2.map((q) => q.cursor)).toContain("1")
+})
+
+test("usage builds the Daily pool from v2's pages when v1 answers 403 (plugins #1833)", async () => {
+  const now = Date.now()
+  const items = sixDaysOfDailyGrants(now)
+  let pagesRead = 0
+  startServer({
+    "GET /api/web/points/v1/balance": () =>
+      Response.json({ code: 0, data: { available_points: 1466, daily_points: 1466, reward_points: 0, monthly_points: 0, topup_points: 0 } }),
+    "GET /api/web/auth/v1/entitlement_info": () => Response.json({ code: 0, data: {} }),
+    "GET /api/web/points/v1/bills": forbidden,
+    // three grants a page, the next page named by next_cursor
+    "GET /api/web/points/v2/bills": (_req, u) => {
+      pagesRead += 1
+      const from = Number(u.searchParams.get("cursor") || 0)
+      const page = items.slice(from, from + 3)
+      return Response.json({ code: 0, data: { items: page, ...(from + 3 < items.length ? { next_cursor: String(from + 3) } : {}) } })
+    },
+  })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const u = await hooks.auth.usage(async () => ({ type: "oauth", access: raccoonAuth1809().access, refresh: "rt1", expires: Date.now() + 3600_000 }))
+  // the six live grants are on two pages, the expired ones on a third
+  expect(pagesRead).toBe(3)
+  expect(u.windows[0]).toMatchObject({ name: "Daily pool", amount: 334, limit: 1800, display: "334 / 1800" })
+  expect(u.windows[0].runsOut).toBe(266)
+})
+
+test("a v2 cursor the vendor ignores ends the read, marked full (plugins #1833)", async () => {
+  const now = Date.now()
+  let pagesRead = 0
+  startServer({
+    "GET /api/web/points/v1/balance": () =>
+      Response.json({ code: 0, data: { available_points: 1466, daily_points: 1466, reward_points: 0, monthly_points: 0, topup_points: 0 } }),
+    "GET /api/web/auth/v1/entitlement_info": () => Response.json({ code: 0, data: {} }),
+    "GET /api/web/points/v1/bills": forbidden,
+    // the same page and the same next_cursor whatever cursor is sent
+    "GET /api/web/points/v2/bills": () => {
+      pagesRead += 1
+      return Response.json({ code: 0, data: { items: sixDaysOfDailyGrants(now), next_cursor: "c1" } })
+    },
+  })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const u = await hooks.auth.usage(async () => ({ type: "oauth", access: raccoonAuth1809().access, refresh: "rt1", expires: Date.now() + 3600_000 }))
+  expect(pagesRead).toBe(2)
+  // what was read may leave grants out: the pool falls back to 2,100, and no grant is counted twice
+  expect(u.windows[0]).toMatchObject({ name: "Daily pool", amount: 634, limit: 2100 })
+  expect(u.windows[1]).toMatchObject({ name: "Credits", limit: 1800 })
+})
+
+test("an expired sign-in on v2 is said, not read from v1 (plugins #1833)", async () => {
+  const calls = raccoon1833Server({ v2: () => new Response(JSON.stringify({ code: 200001, message: "token expired" }), { status: 200 }) })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r = await hooks.auth.checkin(async () => ({ ...raccoonAuth1809(), refresh: "" }))
+  expect(r.outcome).toBe("failed")
+  expect(calls.v1).toBe(0)
+})

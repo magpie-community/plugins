@@ -797,27 +797,85 @@ async function claimDesktopOnboardingGrant(token) {
   return { points: 0, settled: false }
 }
 
-// allBills is the account's grant (income) bills. The endpoint caps a page
-// at 100 rows and ignores paging.offset; on a busy account the newest rows
-// are all spends, so the grants a balance is made of fall out of view and
-// the Credits window disappears. "type=income" asks the vendor for grants
-// only (daily/reward/topup), which is what the window is built from. A
-// vendor that refuses the filter keeps the old paged read.
-// A page that comes back full may have left grants out (offset is ignored,
-// so there is no next page to read), so it is marked full: what it lists is
-// then a floor, not every grant (plugins #1807).
+// BILLS_V2_LIMIT and BILLS_V2_PAGES bound a read of /points/v2/bills: a page
+// of 100 rows (v1's cap), and at most 5 pages (500 grants, over a year of
+// daily grants). A read cut off there is marked full, as v1's one page was.
+const BILLS_V2_LIMIT = 100
+const BILLS_V2_PAGES = 5
+
+// incomeBillsV2 is the account's income bills from /points/v2/bills, the
+// endpoint the vendor's desktop client reads them from: paging.limit, type
+// and cursor in, items and next_cursor out, read page by page until no
+// next_cursor comes back. /points/v1/bills answers 403 to every oauth
+// sign-in (plugins #1833: 42 of 42, with or without a device id or the
+// desktop headers) while v2 lists the same day's daily_grant. A cursor that
+// comes back a second time (the vendor ignoring it) or a read cut off at
+// BILLS_V2_PAGES is marked full: what it lists may leave grants out.
+async function incomeBillsV2(token) {
+  const items = []
+  const keys = new Set()
+  const cursors = new Set()
+  let cursor = ""
+  for (let page = 0; page < BILLS_V2_PAGES; page++) {
+    const q = new URLSearchParams({ type: "income", "paging.limit": String(BILLS_V2_LIMIT) })
+    if (cursor) q.set("cursor", cursor)
+    const d = await apiGetJson(`/api/web/points/v2/bills?${q}`, token)
+    if (!Array.isArray(d?.items)) throw new Error("v2 积分账单没有 items")
+    for (const item of d.items) {
+      const k = billKey(item)
+      if (keys.has(k)) continue
+      keys.add(k)
+      items.push(item)
+    }
+    const next = d.next_cursor ?? d.paging?.next_cursor
+    const nextCursor = next == null ? "" : String(next)
+    if (!nextCursor || d.items.length === 0) return { items, full: false }
+    if (cursors.has(nextCursor)) return { items, full: true }
+    cursors.add(nextCursor)
+    cursor = nextCursor
+  }
+  return { items, full: true }
+}
+
+// allBills is the account's grant (income) bills, from /points/v2/bills
+// first (incomeBillsV2). v1 stays behind it for a sign-in v2 refuses: on v1
+// the endpoint caps a page at 100 rows and ignores paging.offset; on a busy
+// account the newest rows are all spends, so the grants a balance is made
+// of fall out of view and the Credits window disappears. "type=income" asks
+// the vendor for grants only (daily/reward/topup), which is what the window
+// is built from. A vendor that refuses the filter keeps the old paged read.
+// A v1 page that comes back full may have left grants out (offset is
+// ignored, so there is no next page to read), so it is marked full: what it
+// lists is then a floor, not every grant (plugins #1807).
+// An expired sign-in is said at once; when every read fails, the error is
+// v2's, the endpoint the vendor's own client reads.
 async function allBills(token) {
+  let first
+  try {
+    return await incomeBillsV2(token)
+  } catch (e) {
+    if (e?.signIn === "expired") throw e
+    first = e
+  }
   try {
     const income = await apiGetJson(`/api/web/points/v1/bills?type=income&paging.limit=200&paging.offset=0`, token)
     if (Array.isArray(income?.items)) return { ...income, full: income.items.length >= 200 }
-  } catch {}
-  let bills = null
-  for (const limit of [1000, 5000]) {
-    bills = await apiGetJson(`/api/web/points/v1/bills?paging.limit=${limit}&paging.offset=0`, token)
-    if (!Array.isArray(bills?.items)) break
-    if (bills.items.length < limit) return bills
+  } catch (e) {
+    if (e?.signIn === "expired") throw e
   }
-  return Array.isArray(bills?.items) ? { ...bills, full: true } : bills
+  let bills = null
+  try {
+    for (const limit of [1000, 5000]) {
+      bills = await apiGetJson(`/api/web/points/v1/bills?paging.limit=${limit}&paging.offset=0`, token)
+      if (!Array.isArray(bills?.items)) break
+      if (bills.items.length < limit) return bills
+    }
+  } catch (e) {
+    if (e?.signIn === "expired") throw e
+    throw first
+  }
+  if (Array.isArray(bills?.items)) return { ...bills, full: true }
+  throw first
 }
 
 // availablePoints is the account's balance. /points/v1/balance answers 403,
@@ -1219,7 +1277,7 @@ async function performCheckIn(a, save) {
 
   // Sum daily check-in bills and the one-time onboarding grant when both land
   // in one call, unless the onboarding grant is already present as a new
-  // reward_grant bill in /points/v1/bills (which would double-count it).
+  // reward_grant bill in the income bills (which would double-count it).
   if (onboardingPts > 0 && !hasNewRewardBill) {
     newlyGranted += onboardingPts
     if (!names.includes("桌面端首次登录奖励")) names.push("桌面端首次登录奖励")
