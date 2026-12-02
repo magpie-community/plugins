@@ -134,6 +134,18 @@ itself.
     answers no call before it. A result with no call left to answer goes
     as text in the user's turn.
   - Your tools become Qoder's native function tools.
+  - A structured output (`response_format`, which magpie also makes of
+    Responses' `text.format` and Anthropic's `output_config.format`)
+    reaches the model (since 0.2.86, #1854). Qoder's request has no field
+    for it; its own CLI asks for a schema with a `StructuredOutput` tool the
+    model must call once, and so does the plugin: a `json_schema` of an
+    object, on a request with no tools of its own, goes as that one tool,
+    required, and its call's arguments come back as the answer's
+    `content`, finished `stop`, streamed or not. Text the model writes
+    beside the call is dropped; with no call, its text is the answer. With
+    tools of your own, a schema that isn't an object's, or `json_object`,
+    the format is said at the end of the system prompt ("Respond with a
+    single JSON value and nothing else, matching this JSON schema: …").
   - A call the client sent without an id gets one made from its turn, its
     place and its arguments, so it goes out the same on every request.
 - It marks the prompt for Qoder's cache as Qoder's own client does (since

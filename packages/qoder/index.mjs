@@ -1611,6 +1611,102 @@ function modelConfig(m, thinking) {
 // Lingma, with versions of their own, send their own clients' bodies.
 const APP_CHAT = { stream: true, chat_task: "FREE_INPUT", is_reply: true, is_retry: false, source: 1, version: "3", aliyun_user_type: "" }
 
+// A chat's structured output (response_format, which magpie also makes of
+// Responses' text.format and Anthropic's output_config.format) has no field
+// in Qoder's request: its own CLI (qodercli 1.1.98, the parameters its
+// worker runtime sends) names temperature, max_tokens, stop, top_p, top_k,
+// the reasoning fields, context_length and tool_choice, and gets a schema
+// answered by giving the model a StructuredOutput tool it is told to call
+// once. The plugin sent none of it, so a strict json_schema came back with
+// extra keys, or as plain text (plugins#1854, Napsta6100k).
+//
+// So a json_schema of an object, on a request with no tools of its own, is
+// asked as Qoder's client asks it: that one tool, required, and its call's
+// arguments are the answer's text, finished "stop" (formatAnswer). With
+// tools of the caller's own, a schema that isn't an object's, or json_object,
+// the format is said in the system prompt in magpie's words (its gateway's
+// Format.instruction, as for Devin).
+const FORMAT_TOOL = "StructuredOutput"
+// FORMAT marks a chat whose format is asked as FORMAT_TOOL's call
+const FORMAT = Symbol("qoder.format")
+
+// formatSchema is the schema a response_format holds, under json_schema as
+// Chat says it or at its top as Responses' text.format says it; undefined
+// when it holds none.
+function formatSchema(f) {
+  const s = f?.json_schema?.schema ?? f?.schema
+  return s && typeof s === "object" && !Array.isArray(s) ? s : undefined
+}
+
+// formatted is the chat as it is asked of Qoder: one whose response_format
+// is a json_schema of an object and that has no tools of its own gets
+// FORMAT_TOOL as its one tool, required; any other chat is itself.
+function formatted(chat) {
+  const f = chat?.response_format
+  if (f?.type !== "json_schema" || chat[FORMAT]) return chat
+  const schema = formatSchema(f)
+  if (schema?.type !== "object") return chat
+  const own = chat.tool_choice !== "none" ? (chat.tools ?? []).filter((t) => t?.type === "function" && t.function?.name) : []
+  if (own.length) return chat
+  const said = String(f.json_schema?.description ?? f.description ?? "").trim()
+  const description = "Return the answer as this tool's arguments. You MUST call this tool exactly once." + (said ? " " + said : "")
+  return { ...chat, tools: [{ type: "function", function: { name: FORMAT_TOOL, description, parameters: schema } }], tool_choice: "required", [FORMAT]: FORMAT_TOOL }
+}
+
+// formatLine is the format said in words, "" for a chat with none or one
+// asked as FORMAT_TOOL's call.
+function formatLine(chat) {
+  const f = chat?.response_format
+  if (chat?.[FORMAT] || (f?.type !== "json_schema" && f?.type !== "json_object")) return ""
+  const schema = f.type === "json_schema" ? formatSchema(f) : undefined
+  if (schema) return "Respond with a single JSON value and nothing else, matching this JSON schema:\n" + JSON.stringify(schema) + "."
+  return "Respond with a single JSON object and nothing else."
+}
+
+// formatAnswer is a chat reply's events (events') with FORMAT_TOOL's call
+// as the answer's text: its arguments are the text, the turn ends "stop",
+// and text the model wrote beside the call, which isn't JSON, is dropped.
+// Text is held until it is known whether a call comes; with none, it is
+// given at the end as written. A second call is dropped too. Reasoning,
+// errors and the usage go on as they come.
+async function* formatAnswer(it, first) {
+  let held = []
+  let call // the output index of the call taken, once it began
+  try {
+    for (let r = first; !r.done; r = await it.next()) {
+      const e = r.value
+      if (e.text) {
+        if (call === undefined) held.push(e)
+        continue
+      }
+      if (e.tool) {
+        if (call === undefined) {
+          call = e.tool.index
+          held = []
+          if (e.tool.args) yield { text: e.tool.args }
+        }
+        continue
+      }
+      if (e.args) {
+        if (e.args.index === call && e.args.text) yield { text: e.args.text }
+        continue
+      }
+      if (e.stop) {
+        yield* held
+        held = []
+        yield { ...e, stop: e.stop === "tool_calls" ? "stop" : e.stop }
+        continue
+      }
+      if (e.error) yield* held
+      yield e
+    }
+    yield* held
+  } finally {
+    // a client gone mid-answer lets go of Qoder's stream too
+    await it.return?.()
+  }
+}
+
 // qoderBody is the plaintext agent_chat_generation takes for a chat
 // completion request, for model m, in the session the agent named (named,
 // "" when none) and the task it is a call of (taskOf's, a new one when
@@ -1623,6 +1719,8 @@ function qoderBody(chat, m, named = "", task, site) {
   const baseSystem = site?.systemPrompt ?? QODER_SYS
   let sysText = system ? baseSystem + "\n\n" + system : baseSystem
   if (chat.tool_choice === "required" && tools.length) sysText += "\nYou must call an available function in this response."
+  const format = formatLine(chat)
+  if (format) sysText += "\n\n" + format
   const sys = { type: "text", text: sysText }
   const budget = chat.max_completion_tokens || chat.max_tokens || 0
   const [thinking, effort] = effortFor(chat.reasoning_effort, m, typeof budget === "number" ? budget : 0)
@@ -2786,6 +2884,12 @@ async function answer({ it, first }, chat, servedName = chat.model) {
   const created = Math.floor(Date.now() / 1000)
   if (first.value?.error) return errorResponse(first.value.error)
   if (first.done) return errorResponse({ status: 502, message: "Qoder ended without an answer" })
+  if (chat[FORMAT]) {
+    it = formatAnswer(it, first)
+    first = await it.next()
+    if (first.value?.error) return errorResponse(first.value.error)
+    if (first.done) return errorResponse({ status: 502, message: "Qoder ended without an answer" })
+  }
 
   if (!chat.stream) {
     const msg = { role: "assistant", content: "" }
@@ -4454,6 +4558,8 @@ const makePlugin = (site) => async ({ client }) => {
             } catch {
               return errorResponse({ status: 400, message: "a request that isn't JSON" })
             }
+            // a json_schema answer asked as Qoder's client asks it (plugins#1854)
+            chat = formatted(chat)
             let cred
             try {
               cred = await fresh(getAuth)
@@ -4682,4 +4788,4 @@ export async function QwenWorkEnterpriseAuthPlugin({ client }) {
 export const protocol = { makePlugin, deviceSignIn, openapi, siteOf }
 
 // for tests
-export const _internal = { spentOf, OUTPUT_CAPS, LEARNED_CAPS, outputCap, fetchListing, accountIdentity, deviceRefreshBody, qwenworkClientHeaders, freeView, maskPhone, phoneLabelOf, realEmailOf, orgOf, teamOf, cardNameOf, chatHeaders, machineOS, machineHostname, cosyHeaders, typedUnions, Splitter, campaignRuntime, RUNTIMES, campaignPage, campaignTarget, vpcInstance, vpcSite, dedicatedOrigin, dedicatedHost, dedicatedSite, lingmaRoots, lingmaDecode, lingmaSite, lingmaHeaders, LINGMA_MODELS, parseUsage, gfmt, when, failure, modelInfo, qoderBody, asAgentSDK, harnessComma, neutralKimi, nameAlone, qoderMessages, kimiModel, cacheMarked, sessionOf, namedSession, taskOf, TASKS, TASK_MAX, TASK_IDLE, SESSION, SITES, decodeBody, events, QUEUE, queueState, queueReady }
+export const _internal = { spentOf, OUTPUT_CAPS, LEARNED_CAPS, outputCap, fetchListing, accountIdentity, deviceRefreshBody, qwenworkClientHeaders, freeView, maskPhone, phoneLabelOf, realEmailOf, orgOf, teamOf, cardNameOf, chatHeaders, machineOS, machineHostname, cosyHeaders, typedUnions, Splitter, campaignRuntime, RUNTIMES, campaignPage, campaignTarget, vpcInstance, vpcSite, dedicatedOrigin, dedicatedHost, dedicatedSite, lingmaRoots, lingmaDecode, lingmaSite, lingmaHeaders, LINGMA_MODELS, parseUsage, gfmt, when, failure, modelInfo, qoderBody, formatted, formatLine, formatAnswer, FORMAT_TOOL, answer, asAgentSDK, harnessComma, neutralKimi, nameAlone, qoderMessages, kimiModel, cacheMarked, sessionOf, namedSession, taskOf, TASKS, TASK_MAX, TASK_IDLE, SESSION, SITES, decodeBody, events, QUEUE, queueState, queueReady }
