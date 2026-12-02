@@ -682,6 +682,67 @@ function runtimeModel(provider, m) {
   }
 }
 
+// ---- An account Raccoon restricted ------------------------------------------
+//
+// Raccoon answers a chat on an account its risk control flagged with code
+// 200109, HTTP 429: "检测到异常调用或非官方客户端访问，账号已临时限制使用，限制将
+// 在几小时后自动解除，期间不支持提前恢复" (plugins#1839). The account is out
+// for "a few hours" and can't be let back sooner. Passed on bare, the 429
+// named no time, so it read as a rate limit: the account was asked again a
+// minute later, then every few minutes, each ask refused, and each one more
+// "abnormal call" on an account already flagged for them.
+//
+// Answered instead as a 429 that says when it is back: resets_at (unix
+// seconds) in the error, which magpie believes for hours (a Retry-After
+// alone it holds to an hour), and Retry-After, for OpenCode and any agent
+// that waits on it. Three hours: "几小时" is more than one or two, and with no
+// early recovery a rest that ends too soon only adds refused asks; one more
+// ask every three hours costs the account little, and magpie's Routing page
+// lifts a rest at once for a user who knows it is back.
+const RESTRICTED_CODE = 200109
+const RESTRICTED_REST_S = 3 * 60 * 60
+
+// restrictedSaid says a refusal's body is Raccoon's 200109: as its code, at
+// the top or under error, or written in its words ("… [200109]").
+function restrictedSaid(payload, text) {
+  if ([payload?.code, payload?.error?.code].some((c) => c != null && String(c).trim() === String(RESTRICTED_CODE))) return true
+  return text.includes(`[${RESTRICTED_CODE}]`)
+}
+
+// restrictedAnswer is the answer for res when it is Raccoon's 429 with code
+// 200109, and null for any other answer, which goes on as it came. Only a
+// 429's body is read here: it is the status the restriction comes with,
+// and any other answer, a stream above all, is left unread.
+async function restrictedAnswer(res, signInState) {
+  if (res.status !== 429) return null
+  let text = ""
+  try {
+    text = await res.clone().text()
+  } catch {
+    return null
+  }
+  let payload = null
+  try {
+    payload = JSON.parse(text)
+  } catch {}
+  if (!restrictedSaid(payload, text)) return null
+  res.body?.cancel().catch(() => {})
+  const said = vendorErrorText(payload, "") || text.trim().slice(0, 500) || "商汤小浣熊已临时限制这个账号"
+  const message = `${said}${said.includes(String(RESTRICTED_CODE)) ? "" : ` [${RESTRICTED_CODE}]`}（这个账号暂停使用 3 小时）`
+  const resetsAt = Math.ceil(Date.now() / 1000) + RESTRICTED_REST_S
+  return new Response(
+    JSON.stringify({ error: { message, type: "raccoon_restricted", code: RESTRICTED_CODE, resets_at: resetsAt } }),
+    {
+      status: 429,
+      headers: {
+        "Content-Type": "application/json",
+        "Retry-After": String(RESTRICTED_REST_S),
+        "X-Magpie-Sign-In": signInState,
+      },
+    },
+  )
+}
+
 // ---- SSE model rewrite ------------------------------------------------------
 
 function rewriteSseModel(res, requestedModel, signInHeader) {
@@ -1752,6 +1813,8 @@ export const RaccoonAuthPlugin = async ({ client }) => {
               } catch {}
             }
             const signInState = res.status === 401 ? "expired" : didRenew && res.ok ? "renewed" : "kept"
+            const restricted = await restrictedAnswer(res, signInState)
+            if (restricted) return restricted
             return rewriteSseModel(res, requestedModel, signInState)
           },
         }

@@ -975,6 +975,54 @@ test("loader refreshes on 401, strips x-api-key, rewrites split SSE stream, and 
   expect(res402.headers.get("x-magpie-sign-in")).toBe("kept")
 })
 
+// plugins#1839: the reporter's words, as Raccoon answers a chat on an
+// account its risk control restricted.
+const RESTRICTED_SAID = "检测到异常调用或非官方客户端访问，账号已临时限制使用，限制将在几小时后自动解除，期间不支持提前恢复"
+
+async function chatAnswered(answer) {
+  const tok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
+  startServer({ "POST /api/web/llm/v2/chat/completions": answer })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const loaded = await hooks.auth.loader(async () => ({ type: "oauth", access: tok, expires: Date.now() + 3600_000 }))
+  return loaded.fetch(`${loaded.baseURL}/chat/completions`, {
+    method: "POST",
+    body: JSON.stringify({ model: "sn-kimi-k3", messages: [{ role: "user", content: "hi" }], stream: true }),
+  })
+}
+
+test("a 200109 restriction says it is back in three hours, in Raccoon's words (plugins#1839)", async () => {
+  for (const [name, answer] of [
+    ["its {code, message}", () => Response.json({ code: 200109, message: RESTRICTED_SAID }, { status: 429 })],
+    ["under error, the code a string", () => Response.json({ error: { code: "200109", message: RESTRICTED_SAID } }, { status: 429 })],
+    ["the code in its words", () => Response.json({ message: `${RESTRICTED_SAID} [200109]` }, { status: 429 })],
+  ]) {
+    const before = Math.floor(Date.now() / 1000)
+    const res = await chatAnswered(answer)
+    const after = Math.ceil(Date.now() / 1000)
+    expect(res.status, name).toBe(429)
+    expect(res.headers.get("retry-after"), name).toBe("10800")
+    expect(res.headers.get("x-magpie-sign-in"), name).toBe("kept")
+    const { error } = await res.json()
+    // magpie rests the account until resets_at (a Retry-After alone is
+    // held to an hour there)
+    expect(error.resets_at, name).toBeGreaterThanOrEqual(before + 10800)
+    expect(error.resets_at, name).toBeLessThanOrEqual(after + 10800)
+    expect(error.code, name).toBe(200109)
+    expect(error.message.startsWith(RESTRICTED_SAID), name).toBe(true)
+    expect(error.message.split("200109").length - 1, name).toBe(1)
+    server.stop(true)
+    server = null
+  }
+})
+
+test("any other 429 goes on as Raccoon said it, with no rest added (plugins#1839)", async () => {
+  const body = JSON.stringify({ code: 200108, message: "请求过于频繁，请稍后再试" })
+  const res = await chatAnswered(() => new Response(body, { status: 429, headers: { "content-type": "application/json" } }))
+  expect(res.status).toBe(429)
+  expect(res.headers.get("retry-after")).toBeNull()
+  expect(await res.text()).toBe(body)
+})
+
 test("loader names the conversation and turn as the desktop client does", async () => {
   const tok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
   const seen = []
