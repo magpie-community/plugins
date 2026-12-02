@@ -203,6 +203,22 @@ test("a one-hour cache write is kept for an hour, not five minutes", async (t) =
   assert.equal(timers.pending(), 1)
 })
 
+test("a long TTL the request asked for is kept, whatever the ledger's earliest miss", async (t) => {
+  const { keeper, timers, fetchImpl } = keeperOn(t, {
+    replies: [{ status: 200, body: { usage: { prompt_tokens: 2100, completion_tokens: 2 } } }],
+    observed: { status: "range", lowerSeconds: 3600, upperSeconds: 300 },
+  })
+  const twelveHours = body({ model: "openai/gpt-5.5", prompt_cache_options: { ttl: "12h" } })
+  keeper.onResponse(
+    { usage: { prompt_tokens: 2100, completion_tokens: 2 } },
+    context({ protocol: "chat", model: "openai/gpt-5.5", path: "/v1/chat/completions", request: twelveHours }),
+  )
+  assert.equal(timers.pending(), 1)
+  assert.equal(Date.parse(keeper.snapshot().conversations[0].nextAt), 43_185_000)
+  await timers.advance(3_000_000) // 50 minutes: a five-minute interval would have pinged ten times
+  assert.equal(fetchImpl.calls.length, 0)
+})
+
 test("the hook's own replay is marked and does not schedule a second timer", async (t) => {
   let replayCtx = null
   const timers = fakeTimers()

@@ -223,11 +223,16 @@ export function keepaliveInterval(profile, model, body, usage, observed = null) 
   let seconds = num(profile?.keepaliveSeconds)
   if (seconds <= 0) return 0
   const asked = longTtl(body)
-  if (asked > seconds + 60) seconds = asked - 15
-  if (usage?.cacheWrite1h > 0 && (profile.id === "anthropic" || profile.id === "kimi")) seconds = 3585
-  if (profile.id === "openai" && !/^gpt-(6|5\.(?:[6-9]|\d{2}))/i.test(text(model))) seconds = 285
-  if (observed && observed.status !== "not-counted") {
-    if (num(observed.upperSeconds) > 0) {
+  // A request that asked for a long cache, or a reply that reports a
+  // one-hour write, is pinged just before that TTL. The ledger's earliest
+  // miss was seen on conversations whose TTL is unknown, so it does not
+  // shorten this one.
+  const long = asked > 0 || (usage?.cacheWrite1h > 0 && (profile.id === "anthropic" || profile.id === "kimi"))
+  if (long) {
+    seconds = (asked > 0 ? asked : 3600) - 15
+  } else {
+    if (profile.id === "openai" && !/^gpt-(6|5\.(?:[6-9]|\d{2}))/i.test(text(model))) seconds = 285
+    if (observed && observed.status !== "not-counted" && num(observed.upperSeconds) > 0) {
       seconds = Math.min(seconds, Math.max(120, Math.round(observed.upperSeconds * 0.8)))
     }
   }

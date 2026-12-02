@@ -69,8 +69,9 @@ provider.
   later, 4m45s on older models, and 12h/24h when the request asks for those.
   ChatGPT (Codex) and DeepSeek: 59m45s. Qwen is optional at 4m45s. Gemini, xAI,
   Zhipu GLM and Kiro stay off: either no TTL is published or there is nothing
-  to count. The page's observed **upper** bound shortens the interval when the
-  ledger has seen an earlier miss; a lower bound alone never does.
+  to count. The page's observed **upper** bound shortens a vendor default when
+  the ledger has seen an earlier miss; a lower bound alone never does, and a
+  long TTL the request asked for is kept as asked.
 - **When it stops.** The conversation's next real request (its reply starts a
   new timer), a 401, 402 or 429, two pings in a row that read less than half
   their prompt from the cache, the maximum number of pings (6 by default), the
