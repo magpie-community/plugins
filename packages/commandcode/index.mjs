@@ -369,7 +369,25 @@ function withJev(out) {
 // every built-in tool then (cmd_zdr_unsupported_tool) and magpie's own
 // search stands in (zdr, read at each listing: magpie lists again when
 // the switch changes).
-async function liveModels(key, zdr = false) {
+// endpointChoice is which API a live model is served through, from the
+// endpoints it lists (#271). magpie's own order is chat completions first, as
+// the built-in picks it; a caller that asks for the native Responses API gets
+// that one where the model offers both, because a client that already speaks
+// Responses need not have its request converted. null when none of the three
+// is named, so the caller keeps what it decided for the model's family.
+export function endpointChoice(eps, preferResponses = false) {
+  const has = (name) => eps.includes(name)
+  if (preferResponses && has("/responses")) return RESPONSES
+  if (has("/chat/completions")) return CHAT
+  if (has("/responses")) return RESPONSES
+  if (has("/messages")) return MESSAGES
+  // endpoints are listed but none magpie knows: the built-in took those as
+  // chat completions, and so does this - only a model with **no** endpoints
+  // at all leaves the family's own answer alone (null)
+  return eps.length ? CHAT : null
+}
+
+async function liveModels(key, zdr = false, preferResponses = false) {
   const res = await fetch(BASE + "/models", { headers: { Authorization: `Bearer ${key}`, "x-api-key": key } })
   if (!res.ok) throw new Error(`models: ${res.status}`)
   const body = await res.json()
@@ -385,7 +403,7 @@ async function liveModels(key, zdr = false) {
     let npm = isClaude(m.id) ? MESSAGES : CHAT
     // the first of the APIs it is served on, in magpie's order (chat
     // completions, Responses, Messages), as the built-in picks it
-    if (eps.length) npm = eps.includes("/chat/completions") ? CHAT : eps.includes("/responses") ? RESPONSES : eps.includes("/messages") ? MESSAGES : CHAT
+    npm = endpointChoice(eps, preferResponses) ?? npm
     const ctx = Number(m.context_length)
     const on = SEARCH_TOOL[m.id]
     const searches = !zdr && !!on && (eps.length ? eps.includes(on) : NPM_OF[on] === npm)
@@ -1240,6 +1258,22 @@ function generateBody(chat, place = {}) {
 // ZDR is the header that asks for Zero Data Retention, and ZDR_OPTION the
 // provider's switch for it in magpie (auth.options, read through
 // input.magpie.option).
+// magpie's host takes a switch key only when it matches /^[a-z0-9_-]{1,40}$/
+// (internal/plugin/host.js, OPTION_KEY), so this one is lower case and underscored:
+// a capital letter made the switch one magpie dropped, and it could never be turned on
+const RESPONSES_OPTION = "prefer_responses"
+// the magpie the plugin was made with, for switches read at each request
+let madeWith = null
+// preferResponsesOn is magpie's switch for this provider (#271): a model that
+// offers both APIs goes as native Responses rather than as chat completions.
+// Read at each request, as zdrOn reads its own, so a change needs no restart.
+function preferResponsesOn() {
+  try {
+    if (madeWith?.option?.(ID, RESPONSES_OPTION) === true) return true
+  } catch {}
+  return false
+}
+
 const ZDR = "x-cmd-zdr"
 const ZDR_OPTION = "zdr"
 
@@ -1648,9 +1682,10 @@ async function webSearch({ query, count } = {}, ctx = {}, magpie) {
 
 // ---- the plugin ---------------------------------------------------------------
 
-export const _internal = { googleSchema, noSurrogatePatterns, isGoogle, JEV, reasoningAsked, NO_THOUGHT, projectSlug, subsSeen, extraSeen, waits, liveKey, failure, goModels, refuses, GO_MODELS, GO_REFUSED, zdrOn, webSearch, searchCount, WEB_SEARCH }
+export const _internal = { googleSchema, noSurrogatePatterns, isGoogle, JEV, reasoningAsked, NO_THOUGHT, projectSlug, subsSeen, extraSeen, waits, liveKey, failure, goModels, refuses, GO_MODELS, GO_REFUSED, zdrOn, webSearch, searchCount, WEB_SEARCH, preferResponsesOn }
 
 export async function CommandCodePlugin({ client, magpie } = {}) {
+  madeWith = magpie ?? null
   // isGo keeps a key as Go's, for its models and endpoint: in the
   // subscriptions seen, and saved with the key as usage saves the plan read
   async function isGo(key, auth) {
@@ -1750,6 +1785,13 @@ export async function CommandCodePlugin({ client, magpie } = {}) {
             "Sends x-cmd-zdr: 1, as the CLI's CMD_ZDR=1 does: requests go only to upstreams that keep no prompts or replies. They usually cost more, and a model with no such upstream fails (422 cmd_zdr_no_providers).",
           confirm: "ZDR requests usually cost more, and a model with no zero-data-retention upstream fails instead of falling back.",
         },
+        {
+          key: RESPONSES_OPTION,
+          label: "Native Responses",
+          default: false,
+          description:
+            "A model that offers both APIs goes as native Responses rather than as chat completions (#271). Off by default: chat completions stay the path every model has.",
+        },
       ],
       methods: [
         { type: "oauth", label: "Command Code (browser)", authorize: browserSignIn },
@@ -1818,7 +1860,7 @@ export async function CommandCodePlugin({ client, magpie } = {}) {
           return withJev(out)
         }
         try {
-          const out = Object.fromEntries((await liveModels(key, zdrOn(magpie))).filter((m) => keep(m.id)).map((m) => [m.id, runtimeModel(m)]))
+          const out = Object.fromEntries((await liveModels(key, zdrOn(magpie), preferResponsesOn())).filter((m) => keep(m.id)).map((m) => [m.id, runtimeModel(m)]))
           if (Object.keys(out).length) return withJev(out)
         } catch {}
         // the default list stands in, less what the plan refuses
