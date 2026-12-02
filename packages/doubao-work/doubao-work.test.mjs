@@ -583,15 +583,22 @@ test("bundleOf gives the innermost .app a binary lives in", () => {
   expect(bundleOf("/tmp/not-a-bundle.app/bin/tool")).toBe("")
 })
 
+function macBundleFixture(dir) {
+  // App recognizes bundles by their macOS path separators, even on a Windows test host.
+  const bundle = path.join(dir, "Doubao.app").split(path.sep).join("/")
+  const bin = `${bundle}/Contents/MacOS/Doubao`
+  fs.mkdirSync(path.dirname(bin), { recursive: true })
+  fs.writeFileSync(bin, "")
+  return { bundle, bin }
+}
+
 // Started directly, a macOS app is attributed to the process that started
 // it (magpie) in TCC, so the app sees its 辅助功能 grant as missing. It is
 // started through LaunchServices instead, which makes it its own subject.
 test("App starts a macOS bundle through LaunchServices, with the profile and port as its arguments", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
   try {
-    const bin = path.join(dir, "Doubao.app", "Contents", "MacOS", "Doubao")
-    fs.mkdirSync(path.dirname(bin), { recursive: true })
-    fs.writeFileSync(bin, "")
+    const { bundle, bin } = macBundleFixture(dir)
     const spawned = []
     const app = new App({
       binary: bin,
@@ -605,7 +612,7 @@ test("App starts a macOS bundle through LaunchServices, with the profile and por
     const port = await app.start({ timeout: 2000 })
     expect(spawned[0][0]).toBe("/usr/bin/open")
     expect(spawned[0][1]).toEqual([
-      "-n", "-a", path.join(dir, "Doubao.app"),
+      "-n", "-a", bundle,
       "--args", `--remote-debugging-port=${port}`, `--user-data-dir=${path.join(dir, "profile")}`,
     ])
     expect(fs.readFileSync(path.join(dir, "port"), "utf8")).toBe(String(port))
@@ -620,9 +627,7 @@ test("App starts a macOS bundle through LaunchServices, with the profile and por
 test("App refuses a macOS copy it did not start through LaunchServices", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
   try {
-    const bin = path.join(dir, "Doubao.app", "Contents", "MacOS", "Doubao")
-    fs.mkdirSync(path.dirname(bin), { recursive: true })
-    fs.writeFileSync(bin, "")
+    const { bin } = macBundleFixture(dir)
     fs.writeFileSync(path.join(dir, "port"), "4567")
     const spawned = []
     const mk = (launched) => {
@@ -655,9 +660,7 @@ test("App refuses a macOS copy it did not start through LaunchServices", async (
 test("App reports open's refusal at once instead of timing out", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
   try {
-    const bin = path.join(dir, "Doubao.app", "Contents", "MacOS", "Doubao")
-    fs.mkdirSync(path.dirname(bin), { recursive: true })
-    fs.writeFileSync(bin, "")
+    const { bin } = macBundleFixture(dir)
     const app = new App({
       binary: bin, dataDir: dir, owns, platform: "darwin", others: () => [],
       spawn: () => openChild({ code: 1, err: "The application cannot be opened for an unexpected reason." }),
@@ -680,9 +683,7 @@ test("App reports open's refusal at once instead of timing out", async () => {
 test("App refuses its own profile's copy when the marker does not name it", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
   try {
-    const bin = path.join(dir, "Doubao.app", "Contents", "MacOS", "Doubao")
-    fs.mkdirSync(path.dirname(bin), { recursive: true })
-    fs.writeFileSync(bin, "")
+    const { bin } = macBundleFixture(dir)
     const own = `${bin} --remote-debugging-port=4321 --user-data-dir=${path.join(dir, "profile")}`
     const spawned = []
     const mk = (launched) => {
@@ -744,9 +745,7 @@ test("App starts a bundle's binary directly where LaunchServices is not there", 
 test("App binds a macOS start's open by the timeout", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
   try {
-    const bin = path.join(dir, "Doubao.app", "Contents", "MacOS", "Doubao")
-    fs.mkdirSync(path.dirname(bin), { recursive: true })
-    fs.writeFileSync(bin, "")
+    const { bin } = macBundleFixture(dir)
     const app = new App({
       binary: bin, dataDir: dir, owns, platform: "darwin", others: () => [],
       spawn: () => openChild({ hang: true }),
@@ -765,9 +764,7 @@ test("App binds a macOS start's open by the timeout", async () => {
 test("App stops a macOS start's open when the signal aborts", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
   try {
-    const bin = path.join(dir, "Doubao.app", "Contents", "MacOS", "Doubao")
-    fs.mkdirSync(path.dirname(bin), { recursive: true })
-    fs.writeFileSync(bin, "")
+    const { bin } = macBundleFixture(dir)
     const ac = new AbortController()
     const app = new App({
       binary: bin, dataDir: dir, owns, platform: "darwin", others: () => [],
