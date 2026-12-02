@@ -1366,6 +1366,69 @@ test("ask picks the model and the 推理强度 the client asked for", async () =
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
+// effortDom is the model button and its 推理强度 submenu as EFFORT presses
+// them: pressing a level item moves `shows`, unless set is null (a button
+// that does not take the level).
+function effortDom({ shows = ["高"], levels = ["低", "高", "极高"], set = "auto" } = {}) {
+  const pressed = []
+  const node = (props) => {
+    const el = {
+      innerText: props.innerText ?? "",
+      attrs: props.attrs ?? {},
+      items: props.items ?? [],
+      dispatchEvent(e) {
+        pressed.push([props.name, e.type])
+        if (e.type === "click") props.onClick?.()
+      },
+      getAttribute: (k) => el.attrs[k] ?? null,
+      contains: (n) => el.items.includes(n),
+      querySelectorAll: (s) => (s === "[role=menuitem]" ? el.items : []),
+    }
+    return el
+  }
+  const button = node({ name: "button", innerText: shows.join("\n") })
+  const levels_ = levels.map((l) => node({ name: l, innerText: l, onClick: () => { if (set !== null) button.innerText = l } }))
+  const row = node({ name: "推理强度", innerText: "推理强度\n" + (shows.at(-1) ?? ""), attrs: { "aria-haspopup": "menu" } })
+  const menus = [node({ name: "model menu", items: [row] }), node({ name: "effort menu", items: levels_ })]
+  const document = {
+    querySelector: (s) => (s === "[data-testid=chat_input_action_model]" ? button : null),
+    querySelectorAll: (s) => {
+      if (s === "[role=menu]") return menus
+      if (s === "[role=menu] [role=menuitem]") return menus.flatMap((m) => m.items)
+      return []
+    },
+    body: node({ name: "body" }),
+  }
+  class Event_ { constructor(type) { this.type = type } }
+  const run = (expr) =>
+    vm.runInNewContext(expr, {
+      document, window: {}, MouseEvent: Event_, PointerEvent: Event_, KeyboardEvent: Event_,
+      setTimeout, Promise, JSON, String, Object, Set, Array,
+      performance: { getEntriesByType: () => [] }, localStorage: { getItem: () => null }, location: { href: "" },
+    })
+  return { run, pressed, button }
+}
+
+test("EFFORT reads the level the model button shows alone, as Doubao shows it now", async () => {
+  // The button used to read the model's name with the level under it; it now
+  // reads the level alone (高). Reading the second line said "stayed " and
+  // every request failed with 豆包设置推理强度失败.
+  const alone = effortDom({ shows: ["高"], levels: ["低", "高", "极高"] })
+  expect(await alone.run(EFFORT("高"))).toBe("")
+  // it is already that level: nothing was pressed
+  expect(alone.pressed.some(([name]) => name === "button")).toBe(false)
+  // a level the button does not show is pressed, and read back from the button
+  const other = effortDom({ shows: ["高"], levels: ["低", "高", "极高"] })
+  expect(await other.run(EFFORT("低"))).toBe("")
+  expect(other.button.innerText).toBe("低")
+  // the two-line button older builds used still reads its second line
+  const two = effortDom({ shows: ["自动", "中"], levels: ["低", "中", "高"] })
+  expect(await two.run(EFFORT("中"))).toBe("")
+  // a button that does not take the level still fails, naming what it shows
+  const stuck = effortDom({ shows: ["高"], levels: ["低", "高", "极高"], set: null })
+  expect(await stuck.run(EFFORT("低"))).toBe("推理强度 stayed 高")
+})
+
 test("a model the list has and the app's menu doesn't loads the page again once", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-models-"))
   fs.writeFileSync(path.join(dir, "models.json"), JSON.stringify({ v: 3, at: Date.now(), models: tableFrom(listOf(BRIEF)) }))

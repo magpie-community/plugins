@@ -498,15 +498,20 @@ export const pickModel = (label) =>
 `)
 
 // EFFORT sets the 推理强度 of the model picked: the model button shows it
-// under the model's name ("自动\n中"); otherwise the model menu's 推理强度
-// row opens a submenu (hovered, then ArrowRight, as Radix opens one) and
-// the level is pressed there.
+// under the model's name (``自动`` then ``中``), or — as Doubao now does — the
+// level alone (``高``), with the model's name gone from the button; otherwise
+// the model menu's 推理强度 row opens a submenu (hovered, then ArrowRight, as
+// Radix opens one) and the level is pressed there.
 export const EFFORT = (name) =>
   js(`
   const name = ${JSON.stringify(name)};
   const b = $("[data-testid=chat_input_action_model]");
   if (!b) return "no model button";
-  const now = () => b.innerText.split("\\n").map((x) => x.trim()).filter(Boolean)[1] || "";
+  // the level is the line that names one, whichever of the button's layouts
+  // Doubao uses: reading the second line alone said "stayed " and failed
+  // every request once the model's name left the button
+  const LEVELS = ["低", "中", "高", "极高", "最高"];
+  const now = () => b.innerText.split("\\n").map((x) => x.trim()).filter(Boolean).find((x) => LEVELS.includes(x)) || "";
   if (now() === name) return "";
   const esc = () => { for (let i = 0; i < 2; i++) document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); };
   press(b);
