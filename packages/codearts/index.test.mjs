@@ -1886,6 +1886,54 @@ test("a 403 is a sign-in the account no longer has, on chats and other requests 
   assert.equal(calls, 2, "a 403 is not retried")
 })
 
+test("signedFetch strips caller User-Agent before forwarding to CodeArts", async () => {
+  const cred = await makeCred()
+  const seen = []
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, {
+    fetch: async (_url, init) => {
+      seen.push(new Headers(init?.headers).get("user-agent"))
+      return sseResponse(okStream)
+    },
+  })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  for (const ua of ["magpie/0.1.5445", "claude-cli/2.1.332 (external, cli)"]) {
+    const res = await loaded.fetch(CHAT_URL, {
+      ...chatInit({ model: "GLM-5.2", messages: [{ role: "user", content: "hi" }], stream: true }),
+      headers: { "content-type": "application/json", "user-agent": ua },
+    })
+    assert.equal(res.status, 200)
+    await res.text()
+  }
+  const other = await loaded.fetch("https://snap-access.cn-north-4.myhuaweicloud.com/api/v1/models", {
+    method: "GET",
+    headers: { "user-agent": "magpie/0.1.5445" },
+  })
+  assert.equal(other.status, 200)
+  assert.deepEqual(seen, [null, null, null])
+})
+
+test("a 403 TM.00000001 keeps the sign-in instead of marking it expired", async () => {
+  const cred = await makeCred()
+  const busy = '{"error_code":"TM.00000001","error_msg":"网络繁忙，请稍后重试"}'
+  let calls = 0
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, {
+    fetch: async () => {
+      calls += 1
+      return new Response(busy, { status: 403, headers: { "content-type": "application/json" } })
+    },
+  })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  const chat = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [] }))
+  assert.equal(chat.status, 403)
+  assert.equal(chat.headers.get("x-magpie-sign-in"), "kept")
+  assert.equal(await chat.text(), busy)
+  const other = await loaded.fetch("https://snap-access.cn-north-4.myhuaweicloud.com/api/v1/models", { method: "GET" })
+  assert.equal(other.status, 403)
+  assert.equal(other.headers.get("x-magpie-sign-in"), "kept")
+  assert.equal(await other.text(), busy)
+  assert.equal(calls, 2)
+})
+
 test("isSignedHostUrl takes only https URLs on the two hosts the plugin calls, by name", () => {
   assert.deepEqual([...x.SIGNED_HOSTS].sort(), [
     "opengw.developer.huaweicloud.com",

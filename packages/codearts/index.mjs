@@ -1476,6 +1476,14 @@ function contentRefusedResponse(code, text) {
   )
 }
 
+// 网关繁忙或策略拒访错误（HTTP 403 TM.00000001 "网络繁忙，请稍后重试"）：
+// 并非账号凭据失效，不能标记为登录已过期。
+const GATEWAY_BUSY_403 = /\bTM\.00000001\b/
+
+function isGatewayBusy403(codeOrText) {
+  return GATEWAY_BUSY_403.test(String(codeOrText ?? ""))
+}
+
 /** Does this event carry part of an answer (not only a role or a keepalive)? */
 function eventHasContent(event) {
   const choice = Array.isArray(event?.choices) ? event.choices[0] : undefined
@@ -1893,8 +1901,12 @@ async function signFor(cred, method, url, body, extraSigned) {
 }
 
 /** Mark a 401/403 the way magpie reads a sign-in that is gone. */
-function withSignInMark(res) {
+async function withSignInMark(res) {
   if (res.status !== 401 && res.status !== 403) return res
+  if (res.status === 403) {
+    const text = await res.text().catch(() => "")
+    return rebuildResponse(res, text, { "X-Magpie-Sign-In": isGatewayBusy403(text) ? "kept" : "expired" })
+  }
   const h = new Headers(res.headers)
   h.set("X-Magpie-Sign-In", "expired")
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h })
@@ -1950,6 +1962,9 @@ async function signedFetch(cred, input, init, context) {
     const headers = new Headers(baseHeaders)
     // The body may have been reshaped: the transport counts it again.
     headers.delete("content-length")
+    // 不向 CodeArts 网关透传调用方的 User-Agent（如 magpie / claude-cli），
+    // 避免命中网关 UA 拦截返回 403 TM.00000001。
+    headers.delete("user-agent")
     signed.forEach((value, key) => headers.set(key, value))
     headers.set("Chat-Id", context.chatId)
     headers.set("Session-Id", context.sessionId)
@@ -2046,6 +2061,9 @@ async function signedFetch(cred, input, init, context) {
           return unrenewedResponse(context, text)
         }
         return signInExpiredResponse(text)
+      }
+      if (res.status === 403 && isGatewayBusy403(code || text)) {
+        return rebuildResponse(res, text, { "X-Magpie-Sign-In": "kept" })
       }
       if (res.status === 403) return rebuildResponse(res, text, { "X-Magpie-Sign-In": "expired" })
       // The thinking parameter is the plugin's own: a model that refuses it
