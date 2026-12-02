@@ -6,6 +6,7 @@
 
 import test from "node:test"
 import assert from "node:assert/strict"
+import { createCipheriv } from "node:crypto"
 import fs from "node:fs"
 import http from "node:http"
 import net from "node:net"
@@ -3966,7 +3967,7 @@ test("the international browser sign-in gives an international credential, with 
     if (String(url) === x.STS_TOKEN_ENDPOINT) return new Response(stsBody("AK-INTL", oaRefreshToken()), { status: 200 })
     return new Response("{}", { status: 200 })
   }
-  const plugin = await CodeArtsAuthPlugin({ client: oaClient(calls) }, { fetch: fetcher })
+  const plugin = await CodeArtsAuthPlugin({ client: oaClient(calls) }, { fetch: fetcher, desktopStateDir: path.join(os.tmpdir(), `no-desktop-${process.pid}`) })
   const method = plugin.auth.methods.at(-1)
   assert.equal(method.label, "Sign in with Huawei Cloud (International)")
   assert.equal(plugin.auth.methods[0].label, "Sign in with Huawei Cloud", "the mainland one keeps its place")
@@ -4952,11 +4953,14 @@ test("readIdeCredential: missing, unreadable, half-written or empty is unknown, 
 })
 
 test("the CodeArts Agent sign-in is offered only while its state file is there", async () => {
-  const none = await CodeArtsAuthPlugin({ client: {} }, { ideStateFile: path.join(os.tmpdir(), `no-ide-${process.pid}`, "state.vscdb") })
+  // The Desktop's store is pinned to a place that is not there: this test
+  // counts the IDE's method alone, on every machine.
+  const noDesktop = { desktopStateDir: path.join(os.tmpdir(), `no-desktop-${process.pid}`) }
+  const none = await CodeArtsAuthPlugin({ client: {} }, { ...noDesktop, ideStateFile: path.join(os.tmpdir(), `no-ide-${process.pid}`, "state.vscdb") })
   assert.equal(none.auth.methods.length, 2)
   assert.match(none.auth.methods[1].label, /International/)
   const { file } = await ideFixture({ value: ideValue(ideOrigin()) })
-  const plugin = await CodeArtsAuthPlugin({ client: {} }, { ideStateFile: file })
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { ...noDesktop, ideStateFile: file })
   assert.equal(plugin.auth.methods.length, 3)
   assert.equal(plugin.auth.methods[0].label, "Sign in with Huawei Cloud", "the browser one keeps its place")
   assert.match(plugin.auth.methods[2].label, /International/)
@@ -5184,4 +5188,353 @@ test("a mainland account's loader keeps the mainland chat base", async () => {
   const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: async () => sseResponse(okStream) })
   const loaded = await plugin.auth.loader(async () => makeAuth(await makeCred()))
   assert.equal(loaded.baseURL, x.CHAT_API_BASE)
+})
+
+// ---- the CodeArts Desktop on this machine -----------------------------------
+
+// The Desktop's store: Electron's safeStorage. `Local State` holds the
+// DPAPI-sealed AES key, `secretStorage\*.enc` the base64 of
+// `v10` + nonce(12) + AES-256-GCM ciphertext and tag. The tests build the
+// same shapes with a key of their own, and replace the DPAPI step, so they
+// run on any system (the real one is Windows-only).
+
+const DESKTOP_SECRETS = /DESKAK|DESKSECRET|DESKTOKEN/
+const desktopKey = Buffer.from("0123456789abcdef0123456789abcdef")
+
+/** The Desktop's `Local State`: the sealed key, DPAPI-shaped. */
+function desktopLocalState(key = desktopKey) {
+  return JSON.stringify({ os_crypt: { encrypted_key: Buffer.concat([Buffer.from("DPAPI"), key]).toString("base64") } })
+}
+
+/** One `secretStorage\*.enc`: the base64 of the v10 blob holding `session`. */
+function desktopEnc(session, key = desktopKey) {
+  const nonce = Buffer.from("123456789012")
+  const cipher = createCipheriv("aes-256-gcm", key, nonce)
+  const body = Buffer.concat([cipher.update(JSON.stringify({ session })), cipher.final()])
+  const blob = Buffer.concat([Buffer.from("v10"), nonce, body, cipher.getAuthTag()])
+  return blob.toString("base64")
+}
+
+/** A Desktop store on disk: `Local State` and one `.enc` holding `session`. */
+async function desktopFixture({ session, key = desktopKey, name = "s.enc", extra = {} } = {}) {
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "codearts-desktop-"))
+  await fs.promises.mkdir(path.join(dir, "secretStorage"), { recursive: true })
+  await fs.promises.writeFile(path.join(dir, "Local State"), desktopLocalState(key))
+  await fs.promises.writeFile(path.join(dir, "secretStorage", name), desktopEnc(session, key))
+  for (const [file, body] of Object.entries(extra)) {
+    await fs.promises.writeFile(path.join(dir, file), body)
+  }
+  return dir
+}
+
+const desktopSession = (over = {}) => ({
+  accessKey: "DESKAK1", secretKey: "DESKSECRET1", securityToken: "DESKTOKEN1",
+  domainId: "dom1", expiresAt: Date.parse("2030-01-01T00:00:00Z"), stationType: "HC", ...over,
+})
+
+/** The DPAPI step, replaced: the fixture's own key, whatever was sealed. */
+const desktopUnprotect = async () => desktopKey
+
+test("desktopStateDir: the Desktop's own place, and nowhere else but Windows", () => {
+  assert.equal(
+    x.desktopStateDir("win32", { APPDATA: "C:\\Users\\a\\AppData\\Roaming" }, "C:\\Users\\a"),
+    "C:\\Users\\a\\AppData\\Roaming\\codearts",
+  )
+  assert.equal(x.desktopStateDir("win32", {}, "C:\\Users\\a"), "C:\\Users\\a\\AppData\\Roaming\\codearts")
+  assert.equal(x.desktopStateDir("win32", {}, ""), "")
+  // the store's key is DPAPI's: the other systems' is not read here
+  assert.equal(x.desktopStateDir("darwin", {}, "/Users/a"), "")
+  assert.equal(x.desktopStateDir("linux", { XDG_CONFIG_HOME: "/x" }, "/home/a"), "")
+})
+
+test("desktopStationOf: HC is the mainland station, the IDE's own words read too", () => {
+  assert.equal(x.desktopStationOf("HC").id, "mainland")
+  assert.equal(x.desktopStationOf("hc").id, "mainland")
+  assert.equal(x.desktopStationOf("international").id, "international")
+  assert.equal(x.desktopStationOf(undefined).id, "mainland")
+  assert.equal(x.desktopStationOf("mars"), null)
+})
+
+test("desktopCredentialFromSession: the Desktop's session is the STS triple, its account and its expiry", () => {
+  const got = x.desktopCredentialFromSession({ session: desktopSession() })
+  assert.deepEqual(got.cred, {
+    access_key_id: "DESKAK1", secret_access_key: "DESKSECRET1", security_token: "DESKTOKEN1",
+    expires_at: "2030-01-01T00:00:00.000Z", domain_id: "dom1", station: "mainland", source: x.DESKTOP_SOURCE,
+  })
+  // the refresh token the Desktop holds is deliberately not taken: spending it
+  // would sign the Desktop itself out
+  assert.equal(got.cred.refresh_token, undefined)
+  assert.equal(x.desktopCredentialFromSession({ session: desktopSession({ securityToken: "" }) }).cred, undefined)
+  assert.equal(x.desktopCredentialFromSession({ session: desktopSession({ secretKey: undefined }) }).cred, undefined)
+  assert.equal(x.desktopCredentialFromSession({ session: desktopSession({ domainId: "" }) }).cred, undefined)
+  assert.equal(x.desktopCredentialFromSession({}).cred, undefined)
+  const unknown = x.desktopCredentialFromSession({ session: desktopSession({ stationType: "mars" }) })
+  assert.equal(unknown.cred, undefined)
+  assert.match(unknown.reason, /mars/)
+})
+
+test("readDesktopCredential reads the Desktop's sign-in, and never writes to its store", async () => {
+  const dir = await desktopFixture({ session: desktopSession() })
+  const before = fs.readFileSync(path.join(dir, "secretStorage", "s.enc"))
+  const r = await x.readDesktopCredential(dir, { unprotect: desktopUnprotect })
+  assert.equal(r.cred.access_key_id, "DESKAK1")
+  assert.equal(r.cred.source, x.DESKTOP_SOURCE)
+  assert.deepEqual(fs.readFileSync(path.join(dir, "secretStorage", "s.enc")), before, "the Desktop's file is unchanged")
+  assert.deepEqual(fs.readdirSync(path.join(dir, "secretStorage")), ["s.enc"], "nothing written beside it")
+})
+
+test("readDesktopCredential: missing, unreadable, half-written or empty is unknown, and says no secret", async () => {
+  const cases = []
+  cases.push(["missing", await x.readDesktopCredential(path.join(os.tmpdir(), `no-desktop-${process.pid}`), { unprotect: desktopUnprotect })])
+  cases.push(["no dir", await x.readDesktopCredential("", { unprotect: desktopUnprotect })])
+  const noState = await fs.promises.mkdtemp(path.join(os.tmpdir(), "codearts-desktop-"))
+  cases.push(["no Local State", await x.readDesktopCredential(noState, { unprotect: desktopUnprotect })])
+  const badState = await desktopFixture({ session: desktopSession(), extra: { "Local State": "not json" } })
+  cases.push(["bad Local State", await x.readDesktopCredential(badState, { unprotect: desktopUnprotect })])
+  const notDpapi = await desktopFixture({ session: desktopSession(), extra: { "Local State": JSON.stringify({ os_crypt: { encrypted_key: "AAAA" } }) } })
+  cases.push(["not DPAPI", await x.readDesktopCredential(notDpapi, { unprotect: desktopUnprotect })])
+  const dpapiFails = await desktopFixture({ session: desktopSession() })
+  cases.push(["DPAPI fails", await x.readDesktopCredential(dpapiFails, { unprotect: async () => { throw new Error("no") } })])
+  const wrongKey = await desktopFixture({ session: desktopSession() })
+  cases.push(["wrong key", await x.readDesktopCredential(wrongKey, { unprotect: async () => Buffer.from("ffffffffffffffffffffffffffffffff") })])
+  const notABlob = await desktopFixture({ session: desktopSession() })
+  fs.writeFileSync(path.join(notABlob, "secretStorage", "s.enc"), "AAAA")
+  cases.push(["not a blob", await x.readDesktopCredential(notABlob, { unprotect: desktopUnprotect })])
+  const half = await desktopFixture({ session: desktopSession() })
+  const whole = fs.readFileSync(path.join(half, "secretStorage", "s.enc"))
+  fs.writeFileSync(path.join(half, "secretStorage", "s.enc"), whole.subarray(0, Math.floor(whole.length / 2)))
+  cases.push(["half-written", await x.readDesktopCredential(half, { unprotect: desktopUnprotect })])
+  const noSession = await desktopFixture({ session: {}, name: "empty.enc" })
+  cases.push(["no session", await x.readDesktopCredential(noSession, { unprotect: desktopUnprotect })])
+  for (const [name, r] of cases) {
+    assert.equal(r.cred, undefined, name)
+    assert.equal(typeof r.reason, "string", name)
+    assert.ok(r.reason.length > 0, name)
+    assert.doesNotMatch(r.reason, DESKTOP_SECRETS, name)
+  }
+  assert.equal(cases[0][1].missing, true)
+})
+
+test("readDesktopCredential takes the store the Desktop wrote last", async () => {
+  const dir = await desktopFixture({ session: desktopSession() })
+  // Two stores: the Desktop's own entry is the one it rewrites when it
+  // renews, so the newer file wins. The times are set, not the write order.
+  fs.writeFileSync(
+    path.join(dir, "secretStorage", "older.enc"),
+    desktopEnc(desktopSession({ accessKey: "DESKAK0", expiresAt: Date.parse("2031-01-01T00:00:00Z") })),
+  )
+  const at = (file, seconds) => {
+    const t = new Date(seconds * 1000)
+    fs.utimesSync(file, t, t)
+  }
+  at(path.join(dir, "secretStorage", "s.enc"), 1000)
+  at(path.join(dir, "secretStorage", "older.enc"), 2000)
+  const r = await x.readDesktopCredential(dir, { unprotect: desktopUnprotect })
+  assert.equal(r.cred.access_key_id, "DESKAK0", "the one written last wins")
+})
+
+test("readDesktopCredential skips a store that holds no credential, and reads on", async () => {
+  const dir = await desktopFixture({ session: desktopSession() })
+  // A file that is not a session store at all, written last.
+  fs.writeFileSync(path.join(dir, "secretStorage", "other.enc"), "AAAA")
+  const at = (file, seconds) => {
+    const t = new Date(seconds * 1000)
+    fs.utimesSync(file, t, t)
+  }
+  at(path.join(dir, "secretStorage", "other.enc"), 2000)
+  at(path.join(dir, "secretStorage", "s.enc"), 1000)
+  const r = await x.readDesktopCredential(dir, { unprotect: desktopUnprotect })
+  assert.equal(r.cred.access_key_id, "DESKAK1", "the session is still found")
+})
+
+test("the order of the stores is by write time, not by expiry: a store with no expiry is read like any other", async () => {
+  const dir = await desktopFixture({ session: desktopSession({ expiresAt: undefined }) })
+  // A second store, with an expiry, written before the one without: the one
+  // written last wins, and an expiry is no part of the order (nothing in it
+  // can come out as NaN).
+  fs.writeFileSync(
+    path.join(dir, "secretStorage", "dated.enc"),
+    desktopEnc(desktopSession({ accessKey: "DESKAK9", expiresAt: Date.parse("2031-01-01T00:00:00Z") })),
+  )
+  const at = (file, seconds) => {
+    const t = new Date(seconds * 1000)
+    fs.utimesSync(file, t, t)
+  }
+  at(path.join(dir, "secretStorage", "dated.enc"), 1000)
+  at(path.join(dir, "secretStorage", "s.enc"), 2000)
+  const r = await x.readDesktopCredential(dir, { unprotect: desktopUnprotect })
+  assert.equal(r.cred.access_key_id, "DESKAK1", "the one written last wins, expiry or not")
+  assert.equal(r.cred.expires_at, undefined, "a store with no expiry has none")
+})
+
+test("stores written in the same tick are ordered by their name, not by the directory's", async () => {
+  const dir = await desktopFixture({ session: desktopSession() })
+  // Two stores, the same write time: the name decides, so the order never
+  // depends on how the directory lists them.
+  fs.writeFileSync(path.join(dir, "secretStorage", "aaa.enc"), desktopEnc(desktopSession({ accessKey: "DESKAK8" })))
+  const at = (file, seconds) => {
+    const t = new Date(seconds * 1000)
+    fs.utimesSync(file, t, t)
+  }
+  at(path.join(dir, "secretStorage", "s.enc"), 1000)
+  at(path.join(dir, "secretStorage", "aaa.enc"), 1000)
+  const r = await x.readDesktopCredential(dir, { unprotect: desktopUnprotect })
+  assert.equal(r.cred.access_key_id, "DESKAK8", "the name that comes first wins")
+})
+
+test("the Desktop's sign-in is offered only while its store is there", async () => {
+  // The IDE's state file is pinned to a place that is not there: what this
+  // test counts is the Desktop's method alone, on every machine.
+  const noIde = { ideStateFile: path.join(os.tmpdir(), `no-ide-${process.pid}`, "state.vscdb") }
+  const none = await CodeArtsAuthPlugin({ client: {} }, { ...noIde, desktopStateDir: path.join(os.tmpdir(), `no-desktop-${process.pid}`) })
+  assert.equal(none.auth.methods.length, 2, "no Desktop store, no Desktop method")
+  // A folder that is there but holds no store is not a store: the Desktop's
+  // own `Local State` and `secretStorage` are what say so.
+  const empty = await fs.promises.mkdtemp(path.join(os.tmpdir(), "codearts-desktop-"))
+  const bare = await CodeArtsAuthPlugin({ client: {} }, { ...noIde, desktopStateDir: empty })
+  assert.equal(bare.auth.methods.length, 2, "an empty folder is not the Desktop's store")
+  const dir = await desktopFixture({ session: desktopSession() })
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { ...noIde, desktopStateDir: dir })
+  assert.equal(plugin.auth.methods.length, 3)
+  assert.equal(plugin.auth.methods[0].label, "Sign in with Huawei Cloud", "the browser one keeps its place")
+  assert.equal(plugin.auth.methods[1].label, "Sign in with Huawei Cloud (International)")
+  assert.equal(plugin.auth.methods[2].label, "Use the CodeArts Desktop on this machine")
+  assert.equal(plugin.auth.methods[2].type, "oauth")
+  fs.rmSync(dir, { recursive: true, force: true })
+  assert.equal(plugin.auth.methods.length, 2, "read again each time")
+})
+
+// The Desktop's method is found by its label: its place depends on whether
+// the IDE's state file is there too, and this test is about the Desktop.
+async function desktopSignIn(plugin) {
+  const method = plugin.auth.methods.find((m) => m.label === "Use the CodeArts Desktop on this machine")
+  assert.ok(method, "the Desktop's method is offered")
+  const flow = await method.authorize()
+  assert.equal(flow.url, "")
+  assert.equal(flow.method, "auto")
+  return flow.callback()
+}
+
+test("signing in from the CodeArts Desktop: checked with its station, the account its domainId", async () => {
+  const dir = await desktopFixture({ session: desktopSession() })
+  const calls = []
+  const fetcher = async (url, init) => {
+    calls.push({ url: String(url), auth: new Headers(init?.headers).get("authorization") })
+    return new Response(JSON.stringify({ domain_id: "dom1", user_id: "u1", user_name: "alice" }), { status: 200 })
+  }
+  const plugin = await CodeArtsAuthPlugin({ client: { auth: { set: async () => assert.fail("nothing is written") } } }, { fetch: fetcher, desktopStateDir: dir, desktopUnprotect })
+  const r = await desktopSignIn(plugin)
+  assert.equal(r.type, "success", r.error)
+  assert.equal(r.accountId, "dom1")
+  assert.equal(r.uid, "dom1")
+  // a host keeps an OAuth sign-in only when "refresh" is in the result (#998)
+  assert.ok("refresh" in r, "kept by the host")
+  assert.equal(r.refresh, "", "no refresh token: renewed from the Desktop's store")
+  assert.equal(r.expires, Date.parse("2030-01-01T00:00:00Z"))
+  const cred = JSON.parse(r.access)
+  assert.equal(cred.station, "mainland")
+  assert.equal(cred.source, x.DESKTOP_SOURCE)
+  assert.equal(cred.user_name, "alice")
+  assert.match(cred.session_id, /^[0-9a-f]{32}$/)
+  assert.deepEqual(calls.map((c) => c.url), [`${x.SNAP_MODEL_BUILTIN_URL.replace("/v1/model/builtin", "")}/snap-manager/v1/current/user`])
+  assert.match(calls[0].auth, /^SDK-HMAC-SHA256 Access=DESKAK1,/)
+})
+
+test("signing in from the CodeArts Desktop fails, without a secret, when there is nothing good to sign in with", async () => {
+  // turned away by the station
+  {
+    const dir = await desktopFixture({ session: desktopSession() })
+    const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: async () => new Response('{"error_code":"APIG.0301"}', { status: 401 }), desktopStateDir: dir, desktopUnprotect })
+    const r = await desktopSignIn(plugin)
+    assert.equal(r.type, "failed")
+    assert.match(r.error, /401/)
+    assert.doesNotMatch(r.error, DESKTOP_SECRETS)
+  }
+  // expired: not even asked
+  {
+    const dir = await desktopFixture({ session: desktopSession({ expiresAt: Date.parse("2020-01-01T00:00:00Z") }) })
+    const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: async () => assert.fail("no request"), desktopStateDir: dir, desktopUnprotect })
+    const r = await desktopSignIn(plugin)
+    assert.equal(r.type, "failed")
+    assert.match(r.error, /expired/)
+  }
+  // gone between the listing and the sign-in
+  {
+    const dir = await desktopFixture({ session: desktopSession() })
+    const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: async () => assert.fail("no request"), desktopStateDir: dir, desktopUnprotect })
+    const flow = await plugin.auth.methods.find((m) => m.label === "Use the CodeArts Desktop on this machine").authorize()
+    fs.rmSync(dir, { recursive: true, force: true })
+    const r = await flow.callback()
+    assert.equal(r.type, "failed")
+    assert.doesNotMatch(r.error, DESKTOP_SECRETS)
+  }
+  // a vendor that can't be reached still signs in (the check is for a refusal)
+  {
+    const dir = await desktopFixture({ session: desktopSession() })
+    const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: async () => { throw new Error("offline") }, desktopStateDir: dir, desktopUnprotect })
+    assert.equal((await desktopSignIn(plugin)).type, "success")
+  }
+})
+
+test("a Desktop sign-in is renewed by reading the Desktop's files again, never by STS", async () => {
+  const dir = await desktopFixture({ session: desktopSession() })
+  const fetcher = async (url) => {
+    assert.notEqual(String(url), x.STS_TOKEN_ENDPOINT, "no STS for a Desktop sign-in")
+    return new Response("{}", { status: 200 })
+  }
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher, desktopStateDir: dir, desktopUnprotect })
+  const signed = await desktopSignIn(plugin)
+  const cred = JSON.parse(signed.access)
+  const auth = { type: "oauth", access: signed.access, expires: signed.expires, accountId: signed.accountId }
+  // the Desktop hasn't renewed yet: for now, not for good
+  const unchanged = await plugin.auth.refresh(auth).then(() => null, (e) => e)
+  assert.ok(unchanged, "an unchanged store is no renewal")
+  assert.notEqual(unchanged.signIn, "expired")
+  assert.equal(x.isPermanentRefreshFailure(unchanged), false)
+  assert.doesNotMatch(unchanged.message, DESKTOP_SECRETS)
+  // the Desktop renewed: the new triple, the same account and session
+  fs.writeFileSync(path.join(dir, "secretStorage", "s.enc"), desktopEnc(desktopSession({ accessKey: "DESKAK2", securityToken: "DESKTOKEN2", expiresAt: Date.parse("2031-01-01T00:00:00Z") })))
+  const r = await plugin.auth.refresh(auth)
+  const next = JSON.parse(r.access)
+  assert.equal(next.access_key_id, "DESKAK2")
+  assert.equal(next.security_token, "DESKTOKEN2")
+  assert.equal(next.session_id, cred.session_id)
+  assert.equal(next.source, x.DESKTOP_SOURCE)
+  assert.equal(r.expires, Date.parse("2031-01-01T00:00:00Z"))
+  assert.equal(r.uid, "dom1")
+  assert.equal(r.refresh, undefined)
+  // another account in the Desktop now, or the store gone: for now, never for good
+  fs.writeFileSync(path.join(dir, "secretStorage", "s.enc"), desktopEnc(desktopSession({ accessKey: "DESKAK3", domainId: "dom2" })))
+  const other = await plugin.auth.refresh({ ...auth, access: r.access }).then(() => null, (e) => e)
+  assert.match(other?.message ?? "", /another account/)
+  assert.notEqual(other.signIn, "expired")
+  fs.rmSync(path.join(dir, "secretStorage", "s.enc"))
+  const gone = await plugin.auth.refresh({ ...auth, access: r.access }).then(() => null, (e) => e)
+  assert.ok(gone)
+  assert.notEqual(gone.signIn, "expired")
+  assert.doesNotMatch(gone.message, DESKTOP_SECRETS)
+})
+
+test("the Desktop's store is read again only when it changed", async () => {
+  const dir = await desktopFixture({ session: desktopSession() })
+  // The unseal is counted: the store must not be opened again while nothing
+  // in it changed (without the cache this test would stay green).
+  let unsealed = 0
+  const counted = async () => {
+    unsealed++
+    return desktopKey
+  }
+  const read = x.desktopReader(dir, { unprotect: counted })
+  assert.equal((await read()).cred?.access_key_id, "DESKAK1")
+  assert.equal(unsealed, 1, "the store is opened once")
+  // the same bytes: no read again
+  assert.equal((await read()).cred?.access_key_id, "DESKAK1")
+  assert.equal(unsealed, 1, "an unchanged store is not opened again")
+  // the Desktop wrote a new triple into the same file
+  fs.writeFileSync(path.join(dir, "secretStorage", "s.enc"), desktopEnc(desktopSession({ accessKey: "DESKAK2" })))
+  assert.equal((await read()).cred?.access_key_id, "DESKAK2")
+  assert.equal(unsealed, 2, "the changed store is opened again")
+  // a store that can't be read is unknown, never the last read
+  fs.rmSync(path.join(dir, "secretStorage", "s.enc"))
+  assert.equal((await read()).cred, undefined)
 })
