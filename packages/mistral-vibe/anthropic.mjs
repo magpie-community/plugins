@@ -282,7 +282,17 @@ export class Writer {
     if (this.finished) return
     this.#start()
     this.#close()
-    const u = { input_tokens: usage.input ?? 0, output_tokens: usage.output ?? 0 }
+    // Mistral counts a cache hit inside input_tokens; Anthropic reports it
+    // apart, so take it out or the client bills the prompt twice.
+    const total = Math.max(0, usage.input ?? 0)
+    const cachedRead = Math.min(Math.max(0, usage.cachedRead ?? 0), total)
+    const cachedWrite = Math.min(Math.max(0, usage.cachedWrite ?? 0), total - cachedRead)
+    const u = {
+      input_tokens: total - cachedRead - cachedWrite,
+      output_tokens: usage.output ?? 0,
+      cache_read_input_tokens: cachedRead,
+      cache_creation_input_tokens: cachedWrite,
+    }
     if (this.stream) {
       this.#send("message_delta", { type: "message_delta", delta: { stop_reason: stopReason, stop_sequence: null }, usage: u })
       this.#send("message_stop", { type: "message_stop" })
