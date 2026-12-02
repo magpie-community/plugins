@@ -826,6 +826,7 @@ async function usage(tok, ids, includedOnly = false, plan = undefined) {
   // pays for are left out of it
   const spent = (used) => covers.size > 0 && !pooled.aside && used >= 100
   if (info?.merged === true) {
+    poolsRead.delete(tokenSub(tok) || tok)
     const weekly = info.period === "weekly"
     const used = num(u.totalPercentUsed)
     return {
@@ -841,6 +842,7 @@ async function usage(tok, ids, includedOnly = false, plan = undefined) {
   // an empty models list would count every model.
   const auto = num(u.autoPercentUsed), api = num(u.apiPercentUsed)
   const cursorModels = spent(auto) ? pool.filter((m) => !covers.has(m)) : pool
+  notePools(tok, { cursor: auto, other: api, inCursor: inPool, named: ids.filter((id) => inPool(id) && !autoEntry(id)), resets: ms })
   return {
     windows: [
       { name: "Cursor Models", used: auto, ...resets, models: cursorModels.length ? cursorModels : pool, ...(cursorModels.length ? pooled : { aside: true }) },
@@ -850,6 +852,63 @@ async function usage(tok, ids, includedOnly = false, plan = undefined) {
     ],
     credits: free.windows,
   }
+}
+
+// ---- which pool is out (plugins#1785) -------------------------------------------
+//
+// A Team account whose Other Models pool is used up, with no on-demand,
+// is refused "Your team has reached its usage limit" for every model that
+// pool counts, Auto too: on Teams Auto is Cursor Router (auto-smart), which
+// counts what it runs against the pool of the model it routes to. Its
+// Cursor Models pool, with room left, still serves Composer and Cursor's
+// own models in the same minute. Cursor's words name neither pool, so the
+// refusal reads as the whole account out. The account's last reading says
+// which pool is out, and the refusal says so beside Cursor's words, with
+// the models that still answer. Nothing is asked again in their place:
+// another model is the user's to pick, and is counted differently.
+
+// poolsRead is each account's last two-pool reading, by its token's
+// subject: the share used of each pool, which models the Cursor Models
+// pool counts, the account's named models in it, when it was read and
+// when its period ends.
+const poolsRead = new Map()
+
+// POOLS_FRESH is how old a reading the hint goes by: magpie reads an
+// account's usage about every minute while it routes to it.
+const POOLS_FRESH = 30 * 60_000
+
+function notePools(tok, read) {
+  const key = tokenSub(tok) || tok
+  poolsRead.delete(key)
+  poolsRead.set(key, { ...read, at: Date.now() })
+  if (poolsRead.size > 64) poolsRead.delete(poolsRead.keys().next().value)
+}
+
+// autoEntry is whether model is one of Cursor's Auto entries (auto, its
+// API name default, Cursor Router's auto-smart), which pick the model
+// themselves.
+function autoEntry(model) {
+  const b = poolBase(model)
+  return b === "auto" || b === "default" || b.startsWith("auto-")
+}
+
+// poolsHint is e, a refusal of model on tok's account, with what the
+// account's last reading says of it: an Auto entry or a model counted by
+// Other Models refused for a usage limit while that pool is used up and
+// Cursor Models has room left is out of Other Models, not of everything.
+// Any other failure, or none read lately, is e as it is.
+function poolsHint(tok, model, e, now = Date.now()) {
+  if (e?.status !== 429 || !String(e.message ?? "").startsWith("usage limit reached")) return e
+  const r = poolsRead.get(tokenSub(tok) || tok)
+  if (!r || now - r.at > POOLS_FRESH || (r.resets > 0 && r.resets <= now)) return e
+  if (!(r.other >= 100) || !(r.cursor < 100) || !r.named.length) return e
+  const auto = autoEntry(model)
+  if (!auto && r.inCursor(model)) return e
+  const some = r.named.slice(0, 4).join(", ") + (r.named.length > 4 ? ", …" : "")
+  const why = auto
+    ? `${model} routes to models this account's Other Models pool counts, and that pool is used up (100%)`
+    : `${model} is counted by this account's Other Models pool, which is used up (100%)`
+  return { ...e, message: `${e.message.replace(/[.\s]+$/, "")} — ${why}. Its Cursor Models pool (${Math.floor(r.cursor)}% used) still has room: pick one of its models by name (${some})` }
 }
 
 // Grok Bot's separate allowance, using the CLI JWT as a dashboard session.
@@ -3866,12 +3925,12 @@ async function answerOf(auth, chat, signal, session = "") {
       r = await once()
     }
   }
-  if (r.error) return errorResponse(r.error)
+  if (r.error) return errorResponse(poolsHint(tok, model, r.error))
   // A resumed owner may fail while submitting results. Surface that uncertain
   // write once; later history rebuilds never submit it again on that owner.
   const it = r.events
   let head = await it.next()
-  if (head.value?.error) return errorResponse(head.value.error)
+  if (head.value?.error) return errorResponse(poolsHint(tok, model, head.value.error))
   let events = {
     next() {
       if (head) { const value = head; head = null; return Promise.resolve(value) }
@@ -3894,10 +3953,10 @@ async function answerOf(auth, chat, signal, session = "") {
       let usage
       for await (const e of events) {
         if (e.error) {
-          if (!e.error.retentionIneligible || !r.rebuild || signal?.aborted) return errorResponse(e.error)
+          if (!e.error.retentionIneligible || !r.rebuild || signal?.aborted) return errorResponse(poolsHint(tok, model, e.error))
           const reason = e.error.continuityReason
           r = await r.rebuild()
-          if (r.error) return errorResponse(r.error)
+          if (r.error) return errorResponse(poolsHint(tok, model, r.error))
           if (reason) r.diagnostic = "stateless; bootstrap=imported-history; reason=" + reason + "; " + resumeSaid()
           events = r.events
           responseHeaders["X-Magpie-Cursor-Continuity"] = r.diagnostic
@@ -3938,7 +3997,8 @@ async function answerOf(auth, chat, signal, session = "") {
       else if (e.tool) ctl.enqueue(chunk({ tool_calls: [{ index: e.tool.index, id: e.tool.id, type: "function", function: { name: e.tool.name, arguments: e.tool.args } }] }))
       else if (e.stop) ctl.enqueue(chunk({}, e.stop, e.usage ? { usage: e.usage } : {}))
       else if (e.error) {
-        ctl.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: e.error.message, code: e.error.status } })}\n\n`))
+        const err = poolsHint(tok, model, e.error)
+        ctl.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: err.message, code: err.status } })}\n\n`))
         ctl.close()
       }
     },
@@ -4134,4 +4194,4 @@ export async function CursorAuthPlugin(input) {
 }
 
 // for tests
-export const _internal = { mine, ownConversation, callsOf, slugFor, fromCatalog, credits, kvReply, listFor, lists, keychain, keychainToken, nativeTransport, onDemandOf,resetH1: () => (h1Until = 0), onH1: () => Date.now() < h1Until, resetTeam: () => { teamRead.at = 0; teamRead.info = null }, expireTeam: () => (teamRead.at = 0),H2, H1, h2Blocked, open, openH1, openH2, STEP_WAIT, stepUsage, usageKey, ledger, owed, flights, misses, unreadable, countMisses, catalog, usable, request, modelsOf, tokensOf, maxRequired, conversationID, usageOf, sessionOf, SESSION, errorResponse, kept, poolBase, conversation, buildRun, buildResume, decode, exec, fields, pb, pbValue, pbAny, frame, frames, failure, toolsOf, expiry }
+export const _internal = { poolsHint, poolsRead, mine, ownConversation, callsOf, slugFor, fromCatalog, credits, kvReply, listFor, lists, keychain, keychainToken, nativeTransport, onDemandOf,resetH1: () => (h1Until = 0), onH1: () => Date.now() < h1Until, resetTeam: () => { teamRead.at = 0; teamRead.info = null }, expireTeam: () => (teamRead.at = 0),H2, H1, h2Blocked, open, openH1, openH2, STEP_WAIT, stepUsage, usageKey, ledger, owed, flights, misses, unreadable, countMisses, catalog, usable, request, modelsOf, tokensOf, maxRequired, conversationID, usageOf, sessionOf, SESSION, errorResponse, kept, poolBase, conversation, buildRun, buildResume, decode, exec, fields, pb, pbValue, pbAny, frame, frames, failure, toolsOf, expiry }

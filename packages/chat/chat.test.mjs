@@ -1487,3 +1487,80 @@ test("a service closed while it waits for its port stops waiting", async () => {
   expect(await svc.ready).toBe(0)
   await new Promise((r) => holder.close(r))
 })
+
+// plugins#1813: a host swap brings up a copy of the service with a token of
+// its own. The page's own api(), run in a frame whose storage throws as
+// magpie's sandboxed one does, loads the page again once for the new token
+// against real copies of the service, and doesn't loop on a token that
+// stays refused. Each copy is its own module instance, as each host's
+// process is, so each has its own token.
+test("after a host swap the page loads itself again once for the new token", async () => {
+  const { openPage } = await import("../../scripts/fake-page.mjs")
+  const copy = async (n, at = 0) => {
+    const { startServer } = await import(`./lib/server.mjs?copy=${n}`)
+    const s = await startServer({ configDir: cfg, options: { port: at } })
+    await s.ready
+    return { port: s.port, close: async () => { s.server.closeAllConnections?.(); await s.close() } }
+  }
+  const app = readFileSync(join(dir, "chat/app.js"), "utf8")
+  const answers = []
+  const open = async (url, token) => {
+    if (token === undefined) {
+      const html = await (await fetch(url)).text()
+      token = /name="magpie-chat-token" content="([0-9a-f]+)"/.exec(html)?.[1]
+    }
+    const page = openPage({
+      url,
+      scripts: [app],
+      meta: { "magpie-chat-token": token },
+      fetch: async (u, init) => {
+        const res = await fetch(u, init)
+        // only the calls this test makes: the page's own start-up calls run beside them
+        if (new URL(u).searchParams.has("probe")) answers.push(res.status)
+        return res
+      },
+    })
+    await page.settle()
+    answers.length = 0
+    return page
+  }
+  const list = (page) => page.until(page.ctx.api("api/conversations?probe=1").catch(() => {}))
+
+  let svcA = await copy("a")
+  const at = svcA.port
+  let svcB
+  try {
+    const url = `http://127.0.0.1:${at}/?theme=dark&lang=en`
+    const page = await open(url)
+    await list(page)
+    expect(answers).toEqual([200])
+
+    await svcA.close()
+    svcA = null
+    svcB = await copy("b", at)
+    await list(page)
+    await list(page) // a second refusal before the page goes doesn't reload twice
+    expect(answers).toEqual([200, 403, 403])
+    expect(page.replaced.length).toBe(1)
+    expect(page.reloads).toBe(0)
+    const next = new URL(page.replaced[0])
+    expect(next.searchParams.get("theme")).toBe("dark")
+    expect(next.searchParams.has("reauth")).toBe(true)
+
+    const again = await open(next.href)
+    await list(again)
+    expect(answers).toEqual([200])
+    expect(again.replaced).toEqual([])
+
+    // a document from such a reload whose token is refused anyway stays put
+    const stuck = await open(`${url}&reauth=1`, "0".repeat(64))
+    await list(stuck)
+    await list(stuck)
+    expect(answers).toEqual([403, 403])
+    expect(stuck.replaced).toEqual([])
+    expect(stuck.reloads).toBe(0)
+  } finally {
+    await svcA?.close()
+    await svcB?.close()
+  }
+})

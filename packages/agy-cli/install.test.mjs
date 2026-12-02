@@ -8,8 +8,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { gzipSync } from "node:zlib"
-import { EventEmitter } from "node:events"
-import { agyPlatform, drained, installAgy, installedVersion, untarMember, updateOwnAgy } from "./install.mjs"
+import { agyPlatform, installAgy, installedVersion, untarMember, updateOwnAgy } from "./install.mjs"
 import { agyCandidates, ownAgyPath } from "./platform.mjs"
 
 const unix = process.platform !== "win32"
@@ -46,6 +45,31 @@ const files = new Map() // path → body
 let manifest = null
 let slow = false
 let root
+
+// failClose makes close() of the file install.mjs opens in dir with the
+// given mode (0o600 the download, 0o755 the binary taken out of its
+// archive) close for real, then fail with error: an installer that moved
+// on before close() resolved installs a binary it never saw closed.
+// It's restored after each test: fs.promises is one object.
+function failClose(dir, mode, error) {
+  const real = fs.promises.open
+  const closed = []
+  fs.promises.open = async (file, flags, openMode) => {
+    const handle = await real(file, flags, openMode)
+    if (openMode !== mode || path.dirname(file) !== dir) return handle
+    const close = handle.close.bind(handle)
+    handle.close = async () => {
+      await close()
+      closed.push(file)
+      throw new Error(error)
+    }
+    return handle
+  }
+  return {
+    closed,
+    restore: () => { fs.promises.open = real },
+  }
+}
 
 beforeAll(() => {
   server = Bun.serve({
@@ -197,19 +221,36 @@ test.if(unix)("only the plugin's own copy is kept current, and not when the user
   expect(installedVersion(bin)).toBe("1.6.0")
 })
 
-test("waiting on a full stream leaves no listener behind", async () => {
-  // a 260MB agy waits thousands of times; each wait used to leave an
-  // error listener (MaxListenersExceededWarning in magpie's container)
-  const out = new EventEmitter()
-  for (let i = 0; i < 20; i++) {
-    const wait = drained(out)
-    out.emit("drain")
-    await wait
-  }
-  expect(out.listenerCount("error")).toBe(0)
-  expect(out.listenerCount("drain")).toBe(0)
-  const failed = drained(out)
-  out.emit("error", new Error("disk full"))
-  await expect(failed).rejects.toThrow("disk full")
-  expect(out.listenerCount("drain")).toBe(0)
-})
+// Both ways a release arrives (the binary inside its archive, or a raw
+// file) are written through a handle whose close the installer awaits
+// before the staged binary is run or renamed: a WriteStream's `finish`
+// came first, and Linux won't exec a file still open for writing
+// (ETXTBSY). A close that fails must fail the install, not be left
+// behind it.
+for (const [kind, mode] of [["archive", 0o755], ["raw", 0o600]]) {
+  test.if(unix)(`${kind}: a staged binary whose close fails isn't installed; the old one stays`, async () => {
+    const bin = path.join(root, "agy")
+    release("1.5.19")
+    await installAgy({ bin, platform: "linux_amd64" })
+    const before = fs.readFileSync(bin)
+    if (kind === "archive") release("1.5.20")
+    else {
+      const body = script("1.5.20")
+      files.set("/r/raw", body)
+      manifest = { version: "1.5.20", url: "/r/raw", sha512: sha(body) }
+    }
+    const failing = failClose(root, mode, "close: disk gone")
+    try {
+      await expect(installAgy({ bin, platform: "linux_amd64" })).rejects.toThrow("close: disk gone")
+      // closed for real (the fixture file), once, before the failure
+      expect(fs.readFileSync(bin).equals(before)).toBe(true)
+      expect(Bun.spawnSync([bin]).stdout.toString()).toContain("agy 1.5.19")
+      expect(installedVersion(bin)).toBe("1.5.19")
+      expect(fs.readdirSync(root).sort()).toEqual(["agy", "agy.version"])
+      expect(failing.closed.length).toBe(1)
+      expect(path.dirname(failing.closed[0])).toBe(root)
+    } finally {
+      failing.restore()
+    }
+  })
+}

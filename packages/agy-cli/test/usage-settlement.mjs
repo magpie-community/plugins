@@ -1779,8 +1779,15 @@ test("SQLite 异常保护：超额失真行触发回退，EXCLUSIVE 锁库立即
       `超额失真的 SQLite 行（90000）未被拦截，实际返回窗口=${usageTotal(responses[0].usage)}`)
   })
 
-  // 子场景 2：数据库被 EXCLUSIVE 锁住（SQLITE_BUSY）时立即放弃轮询，不耗满 1000ms
-  await withKit({}, async (kit) => {
+  // 子场景 2：数据库被 EXCLUSIVE 锁住（SQLITE_BUSY）时立即放弃轮询。
+  // 不量首步用了多久（plugins#1765：负载下没轮询也要 653ms，旧的 500ms 线没有余量）：
+  // 把轮询上限调到十分钟，锁一直持有到工具结果回来；只要锁住时还在轮询，首步就要等满
+  // 十分钟，下面 60s 的线两边都留足余量。
+  await withKit({ indexTransform: (source) => {
+    const pattern = /const STEP_USAGE_WAIT_MS = 1_000\n/
+    assert.match(source, pattern, "STEP_USAGE_WAIT_MS 改名或改值后这里要跟着改")
+    return source.replace(pattern, "const STEP_USAGE_WAIT_MS = 600_000\n")
+  } }, async (kit) => {
     const convDir = path.join(kit.home, ".gemini", "antigravity-cli", "conversations")
     fs.mkdirSync(convDir, { recursive: true })
     let locker = null
@@ -1803,11 +1810,14 @@ test("SQLite 异常保护：超额失真行触发回退，EXCLUSIVE 锁库立即
     })
     try {
       const body = baseBody()
-      const t0 = performance.now()
-      const toolResp = await readSse(await kit.request(body))
-      const toolElapsedMs = performance.now() - t0
+      let bound
+      const toolResp = await Promise.race([
+        kit.request(body).then(readSse),
+        new Promise((_, reject) => {
+          bound = setTimeout(() => reject(new Error("SQLITE_BUSY 时首步 60s 仍未返回：锁住的库还在被轮询")), 60_000)
+        }),
+      ]).finally(() => clearTimeout(bound))
       assert.equal(toolResp.stopReason, "tool_use")
-      assert.ok(toolElapsedMs < 500, `SQLITE_BUSY 时首步耗时 ${toolElapsedMs.toFixed(0)}ms，不应重复轮询阻塞至 1000ms`)
       const finalResp = await readSse(await kit.request(continueWithToolResults(body, toolResp, () => "ok")))
       assert.equal(finalResp.stopReason, "end_turn")
     } finally {

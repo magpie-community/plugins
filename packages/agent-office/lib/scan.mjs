@@ -167,21 +167,76 @@ export function sources() {
   return srcs
 }
 
-// the files under root, `depth` folders down, changed since `since`
-function walk(root, depth, match, since, out) {
-  let names
-  try { names = readdirSync(root, { withFileTypes: true }) } catch { return }
-  for (const e of names) {
-    const p = join(root, e.name)
-    if (depth > 0) {
-      if (!e.isDirectory()) continue
-      // Codex's YYYY/MM/DD: a whole old month or day is skipped by its name
-      walk(p, depth - 1, match, since, out)
-    } else if (e.isFile() && match(e.name, p)) {
-      let st
-      try { st = statSync(p) } catch { continue }
-      if (st.mtimeMs >= since) out.push({ path: p, size: st.size, mtime: st.mtimeMs, ctime: st.ctimeMs, dev: st.dev, ino: st.ino, birthtime: st.birthtimeMs })
+// A full walk lists every folder and stats every session file under it:
+// on a machine with months of Claude Code and Codex history that is
+// thousands of folders and tens of thousands of files, every 1.5 s tick.
+// Between full walks a folder whose mtime, ctime and inode are unchanged
+// keeps its listing (a file added, removed or renamed in it moves its
+// mtime), and a file older than the scan window at its last stat is not
+// stat'ed again: only its subfolders and its recent files are kept. A file
+// that old being appended to (a resumed session) is seen at the next full
+// walk, at most FULL_EVERY later.
+const FULL_EVERY = 30e3
+
+function walker(stat = statSync, list = readdirSync, racyMs = RACY_MS) {
+  // one map a source: Claude's and Cursor's sources share a root at
+  // different depths, so a folder's listing means something else in each
+  const bySource = new Map() // source -> folder -> { mtime, ctime, ino, racy, subs, hot }
+  let fullAt = -Infinity
+
+  function stamp(st) { return { mtime: st.mtimeMs, ctime: st.ctimeMs, ino: st.ino } }
+
+  // the files under root, `depth` folders down, changed since `since`
+  function walk(folders, root, depth, match, since, out, full) {
+    let st
+    try { st = stat(root) } catch { folders.delete(root); return }
+    const was = folders.get(root)
+    const same = !full && was && !was.racy && was.mtime === st.mtimeMs && was.ctime === st.ctimeMs && was.ino === st.ino
+    // a folder stamped within racyMs can take another entry without its
+    // stamp moving, so its listing is not trusted on the next tick
+    const next = { ...stamp(st), racy: Date.now() - Math.max(st.mtimeMs, st.ctimeMs) < racyMs, subs: [], hot: [] }
+    if (same) {
+      next.subs = was.subs
+      for (const name of was.subs) walk(folders, join(root, name), depth - 1, match, since, out, full)
+      for (const name of was.hot) if (file(join(root, name), since, out)) next.hot.push(name)
+    } else {
+      let names
+      try { names = list(root, { withFileTypes: true }) } catch { folders.delete(root); return }
+      for (const e of names) {
+        const p = join(root, e.name)
+        if (depth > 0) {
+          if (!e.isDirectory()) continue
+          next.subs.push(e.name)
+          walk(folders, p, depth - 1, match, since, out, full)
+        } else if (e.isFile() && match(e.name, p) && file(p, since, out)) next.hot.push(e.name)
+      }
     }
+    folders.set(root, next)
+  }
+
+  // a recent file goes to out; false means it is too old to stat again
+  // before the next full walk. A failed stat is tried again next tick.
+  function file(p, since, out) {
+    let st
+    try { st = stat(p) } catch { return true }
+    if (st.mtimeMs < since) return false
+    out.push({ path: p, size: st.size, mtime: st.mtimeMs, ctime: st.ctimeMs, dev: st.dev, ino: st.ino, birthtime: st.birthtimeMs })
+    return true
+  }
+
+  return {
+    // full is decided once a tick, for every source alike
+    tick(now) {
+      const full = now - fullAt >= FULL_EVERY || now < fullAt
+      if (full) { fullAt = now; bySource.clear() }
+      return full
+    },
+    walk(src, since, out, full) {
+      let folders = bySource.get(src)
+      if (!folders) bySource.set(src, folders = new Map())
+      walk(folders, src.root, src.depth, src.match, since, out, full)
+    },
+    bySource,
   }
 }
 
@@ -450,15 +505,17 @@ export function createScanner(opts = {}) {
   const procs = createProcesses()
   let srcs = o.sources || sources()
   let titleCache = null
+  const tree = walker(o.statPath, o.readdir, o.racyMs)
 
   // One pass: append-only JSONL changes reuse reader state; latest sessions first.
   function scan(now = Date.now()) {
     const since = now - o.days * 86400e3
     const found = []
+    const full = tree.tick(now)
     for (const src of srcs) {
       if (!existsSync(src.root)) continue
       const got = []
-      walk(src.root, src.depth, src.match, since, got)
+      tree.walk(src, since, got, full)
       for (const f of got) found.push({ ...f, src })
     }
     found.sort((a, b) => b.mtime - a.mtime)
