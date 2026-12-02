@@ -33,6 +33,7 @@ for (const [name, mocks] of [
   ["dropped-call.mjs", false],
   ["dropped-step.mjs", false],
   ["rebase-resume.mjs", false],
+  ["workspace-resume.mjs", false],
   ["repeat-batch.mjs", false],
   ["unmatched-results.mjs", false],
   ["conversation-key.mjs", false],
