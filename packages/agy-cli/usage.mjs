@@ -639,6 +639,11 @@ export async function fetchUsage(agy, {
   // the folder agy reads in place of ~/.gemini when the app's gateway is on
   // there: { gateway, dir } (index.mjs's usageGeminiDir)
   geminiDir = async () => ({ gateway: false, dir: null }),
+  // agy -p /usage alone: an eligibility refusal stands, and neither agy acp
+  // nor agy's TUI (servedQuota) is started for it. magpie asks so for the
+  // one reading it makes, when the user asks for it: agy's own /usage, run
+  // headless, and nothing else (plugins#1824)
+  printOnly = false,
 } = {}) {
   if (!agy) throw new UsageError(NO_AGY)
   const folder = await geminiDir(agy)
@@ -718,7 +723,7 @@ export async function fetchUsage(agy, {
       ? text(report.error) || text(report.response)
       : result.stderr + "\n" + result.stdout
     const failure = commandFailure(said)
-    if (failure.ineligible) {
+    if (failure.ineligible && !printOnly) {
       const served = await servedQuota(agy, folder, options)
       if (served) return served
     }
@@ -851,7 +856,9 @@ export function createUsageReader(resolveAgy, options = {}) {
     if (auth) saidExpired = true
     return { windows: [], error: heldError(held, at), signIn: auth ? "expired" : "kept" }
   }
-  return async () => {
+  // printOnly: agy -p /usage alone (fetchUsage); such a call never joins
+  // or takes a read that could have gone on to agy acp or agy's TUI
+  return async ({ printOnly = false } = {}) => {
     const asked = Date.now()
     let stored
     try { stored = await signIn() } catch { stored = { state: "unknown" } }
@@ -864,7 +871,7 @@ export function createUsageReader(resolveAgy, options = {}) {
     const agy = resolveAgy()
     if (!agy) return { windows: [], error: NO_AGY, signIn: "kept" }
     // read while nobody waited: this call's answer, once
-    if (late && late.key === key && late.agy === agy && now() - late.at < LATE_KEPT_MS) {
+    if (late && late.key === key && late.agy === agy && (late.printOnly || !printOnly) && now() - late.at < LATE_KEPT_MS) {
       const { reply } = late
       late = null
       return reply
@@ -877,7 +884,8 @@ export function createUsageReader(resolveAgy, options = {}) {
     if (held && held.key === key && held.agy === agy && held.binary === binary && at < held.until) {
       return { windows: [], error: heldError(held, at), signIn: held.auth ? "expired" : "kept" }
     }
-    let read = pending.get(agy)
+    const reading = printOnly ? agy + "\0print" : agy
+    let read = pending.get(reading)
     if (!read) {
       // an access token that has ended or ends within two minutes, with a
       // refresh token: agy isn't run (plugins#1234, above)
@@ -885,15 +893,15 @@ export function createUsageReader(resolveAgy, options = {}) {
         return { windows: [], error: DUE_FOR_RENEWAL, signIn: "kept" }
       }
       const entry = { waiting: 0 }
-      entry.done = fetchUsage(agy, fetchOptions).then(result => ({ result }), error => ({ error })).then((outcome) => {
-        if (pending.get(agy) === entry) pending.delete(agy)
+      entry.done = fetchUsage(agy, { ...fetchOptions, printOnly }).then(result => ({ result }), error => ({ error })).then((outcome) => {
+        if (pending.get(reading) === entry) pending.delete(reading)
         const reply = settle(outcome, { agy, binary, key, stored })
         // nobody waits for it any more: the next call takes it
-        if (entry.waiting === 0 && !outcome.error) late = { key, agy, reply, at: now() }
+        if (entry.waiting === 0 && !outcome.error) late = { key, agy, reply, printOnly, at: now() }
         onSettled(reply)
         return reply
       })
-      pending.set(agy, entry)
+      pending.set(reading, entry)
       read = entry
     }
     read.waiting++

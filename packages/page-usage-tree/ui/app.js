@@ -27,6 +27,20 @@
   const meta = (name) =>
     document.querySelector(`meta[name="usage-tree-${name}"]`)?.getAttribute("content") || "";
   const token = meta("token");
+  // A host swap (self-update, restart) brings up a copy of the service with
+  // a token of its own, and this document still holds the old one: it loads
+  // itself again for the new one (plugins#1813). The mark in the address
+  // keeps that from looping: a document that came from such a reload and
+  // was never let in shows the error instead. Not sessionStorage: it throws
+  // in magpie's sandboxed frame, whose origin is opaque.
+  let tokenTaken = false;
+  function reloadForToken() {
+    const url = new URL(location.href);
+    if (url.searchParams.has("reauth") && !tokenTaken) return false;
+    url.searchParams.set("reauth", String(Date.now()));
+    location.replace(url.href);
+    return true;
+  }
   const theme = meta("theme") || "light";
   let lang = metaLang();
   let currency = meta("currency") === "cny" ? "cny" : "usd";
@@ -392,7 +406,9 @@
         ]),
       });
       const body = await res.json().catch(() => ({}));
+      if (res.status === 401 && reloadForToken()) return;
       if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+      tokenTaken = true;
       if (!isCurrentLoad(requestId, requestedPeriod)) return;
       const serverFailed = res.headers.get("x-usage-tree-refresh") === "failed";
       const warningStateChanged = serverFailed !== refreshFailed;

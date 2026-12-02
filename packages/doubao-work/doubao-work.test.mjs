@@ -3,8 +3,8 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import vm from "node:vm"
-import { App, Page, copies, portIn } from "./cdp.mjs"
-import { Doubao, NEW_TASK, CLOUD, MENU, LIST, SEND, READ, STOP, ACTS, local, STATE, MODELS, EFFORT, spentNotice, maySpend, backAt, idFor, tableFrom, listOf, lookup, effortFor, rateIn, APPS, binary, choose, dataDir, installedAt, hintsWin, hintsMac, owns, isChat, usageOf, QUOTA, quotaOf, OWN_QUERY, rateOf, LANDING, CHECKIN, REPORT, DETAIL, CHECKIN_GROUP, signinOf, checkinOf } from "./doubao.mjs"
+import { App, Page, copies, portIn, bundleOf } from "./cdp.mjs"
+import { Doubao, NEW_TASK, CLOUD, MENU, LIST, SEND, READ, STOP, ACTS, local, STATE, MODELS, EFFORT, spentNotice, maySpend, backAt, idFor, tableFrom, listOf, lookup, effortFor, rateIn, APPS, binary, choose, dataDir, installedAt, hintsWin, hintsMac, owns, isChat, usageOf, QUOTA, quotaOf, OWN_QUERY, rateOf, LANDING, CHECKIN, REPORT, DETAIL, CHECKIN_GROUP, signinOf, checkinOf, drawPrompt, ratioOf, IMAGES_MAX } from "./doubao.mjs"
 import { Streamer, sse, completion } from "./openai.mjs"
 import { flatten, parse, heldFrom } from "./prompt.mjs"
 import { _internal as I } from "./index.mjs"
@@ -537,6 +537,16 @@ test("STOP presses the break button a running task shows, the reply's 停止 els
 
 // ---- cdp ----
 
+// openChild is what spawn returns for /usr/bin/open in these tests: it
+// reports the exit status open would, and the stderr it printed. hang is an
+// open that never closes (a launch waiting on Gatekeeper's prompt).
+const openChild = ({ code = 0, signal = null, err = "", hang = false } = {}) => ({
+  stderr: { on: (ev, cb) => { if (ev === "data" && err) queueMicrotask(() => cb(err)) } },
+  once: (ev, cb) => { if (!hang && ev === "close") queueMicrotask(() => cb(code, signal)) },
+  removeListener() {},
+  unref() {},
+})
+
 test("App reuses its own running app and never drives a port someone else took", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
   try {
@@ -559,6 +569,215 @@ test("App reuses its own running app and never drives a port someone else took",
     expect(port).not.toBe(4567)
     expect(spawned[0][1]).toEqual([`--remote-debugging-port=${port}`, `--user-data-dir=${path.join(dir, "profile")}`])
     expect(fs.readFileSync(path.join(dir, "port"), "utf8")).toBe(String(port))
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("bundleOf gives the innermost .app a binary lives in", () => {
+  expect(bundleOf("/Applications/Doubao.app/Contents/Helpers/Doubao Browser.app/Contents/MacOS/Doubao Browser"))
+    .toBe("/Applications/Doubao.app/Contents/Helpers/Doubao Browser.app")
+  expect(bundleOf("/Applications/Doubao.app/Contents/MacOS/Doubao")).toBe("/Applications/Doubao.app")
+  expect(bundleOf("/usr/local/bin/tool")).toBe("")
+  // a folder named *.app is not a bundle unless it has Contents/MacOS
+  expect(bundleOf("/tmp/not-a-bundle.app/bin/tool")).toBe("")
+})
+
+function macBundleFixture(dir) {
+  // App recognizes bundles by their macOS path separators, even on a Windows test host.
+  const bundle = path.join(dir, "Doubao.app").split(path.sep).join("/")
+  const bin = `${bundle}/Contents/MacOS/Doubao`
+  fs.mkdirSync(path.dirname(bin), { recursive: true })
+  fs.writeFileSync(bin, "")
+  return { bundle, bin }
+}
+
+// Started directly, a macOS app is attributed to the process that started
+// it (magpie) in TCC, so the app sees its 辅助功能 grant as missing. It is
+// started through LaunchServices instead, which makes it its own subject.
+test("App starts a macOS bundle through LaunchServices, with the profile and port as its arguments", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
+  try {
+    const { bundle, bin } = macBundleFixture(dir)
+    const spawned = []
+    const app = new App({
+      binary: bin,
+      dataDir: dir,
+      owns,
+      platform: "darwin",
+      others: () => [],
+      spawn: (...a) => { spawned.push(a); return openChild() },
+      fetchImpl: async () => Response.json([{ type: "page", url: "doubao://doubao-chat/chat" }]),
+    })
+    const port = await app.start({ timeout: 2000 })
+    expect(spawned[0][0]).toBe("/usr/bin/open")
+    expect(spawned[0][1]).toEqual([
+      "-n", "-a", bundle,
+      "--args", `--remote-debugging-port=${port}`, `--user-data-dir=${path.join(dir, "profile")}`,
+    ])
+    expect(fs.readFileSync(path.join(dir, "port"), "utf8")).toBe(String(port))
+    expect(fs.readFileSync(path.join(dir, "launched"), "utf8")).toBe(`open ${port}`)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// A copy started by an older version, or by another program, is attributed
+// to that program in TCC: its 辅助功能 stays off, so it is never reused.
+test("App refuses a macOS copy it did not start through LaunchServices", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
+  try {
+    const { bin } = macBundleFixture(dir)
+    fs.writeFileSync(path.join(dir, "port"), "4567")
+    const spawned = []
+    const mk = (launched) => {
+      if (launched == null) fs.rmSync(path.join(dir, "launched"), { force: true })
+      else fs.writeFileSync(path.join(dir, "launched"), launched)
+      return new App({
+        binary: bin, dataDir: dir, owns, platform: "darwin", others: () => [],
+        spawn: (...a) => { spawned.push(a); return { unref() {} } },
+        fetchImpl: async () => Response.json([{ type: "page", url: "doubao://doubao-chat/chat" }]),
+      })
+    }
+    // the marker names another port: the copy answering now is another one
+    await expect(mk("open 9999").start({ timeout: 2000 })).rejects.toMatchObject({ code: "app_stale" })
+    // a marker from before ports were kept says nothing about this copy
+    await expect(mk("open").start({ timeout: 2000 })).rejects.toMatchObject({ code: "app_stale" })
+    await expect(mk("spawn 4567").start({ timeout: 2000 })).rejects.toMatchObject({ code: "app_stale" })
+    // no marker at all: not this version's copy
+    await expect(mk(null).start({ timeout: 2000 })).rejects.toMatchObject({ code: "app_stale" })
+    expect(spawned.length).toBe(0)
+    // the marker naming this copy's port: ours, reused
+    expect(await mk("open 4567").start({ timeout: 2000 })).toBe(4567)
+    expect(spawned.length).toBe(0)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// open refuses the bundle itself (damaged, quarantined, no GUI session) and
+// says why; waiting on the debugging port would only report a timeout.
+test("App reports open's refusal at once instead of timing out", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
+  try {
+    const { bin } = macBundleFixture(dir)
+    const app = new App({
+      binary: bin, dataDir: dir, owns, platform: "darwin", others: () => [],
+      spawn: () => openChild({ code: 1, err: "The application cannot be opened for an unexpected reason." }),
+      fetchImpl: async () => { throw Error("refused") },
+    })
+    const started = Date.now()
+    const err = await app.start({ timeout: 5000 }).catch((e) => e)
+    expect(err).toMatchObject({ code: "app_launch_failed" })
+    expect(err.message).toContain("cannot be opened")
+    expect(Date.now() - started).toBeLessThan(1000)
+    expect(fs.existsSync(path.join(dir, "launched"))).toBe(false)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// A copy found through ps on this profile has no port file to check: its
+// marker is what says whether this version started it through
+// LaunchServices.
+test("App refuses its own profile's copy when the marker does not name it", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
+  try {
+    const { bin } = macBundleFixture(dir)
+    const own = `${bin} --remote-debugging-port=4321 --user-data-dir=${path.join(dir, "profile")}`
+    const spawned = []
+    const mk = (launched) => {
+      if (launched == null) fs.rmSync(path.join(dir, "launched"), { force: true })
+      else fs.writeFileSync(path.join(dir, "launched"), launched)
+      return new App({
+        binary: bin, dataDir: dir, owns, platform: "darwin",
+        others: () => [own],
+        spawn: (...a) => { spawned.push(a); return openChild() },
+        fetchImpl: async () => Response.json([{ type: "page", url: "doubao://doubao-chat/chat" }]),
+      })
+    }
+    await expect(mk(null).start({ timeout: 2000 })).rejects.toMatchObject({ code: "app_stale" })
+    await expect(mk("spawn 4321").start({ timeout: 2000 })).rejects.toMatchObject({ code: "app_stale" })
+    await expect(mk("open 9999").start({ timeout: 2000 })).rejects.toMatchObject({ code: "app_stale" })
+    expect(spawned.length).toBe(0)
+    // the marker naming this copy's port: ours, waited for
+    expect(await mk("open 4321").start({ timeout: 2000 })).toBe(4321)
+    expect(spawned.length).toBe(0)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("App starts a bundle's binary directly where LaunchServices is not there", async () => {
+  for (const platform of ["linux", "win32"]) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
+    try {
+      const bin = path.join(dir, "Doubao.app", "Contents", "MacOS", "Doubao")
+      fs.mkdirSync(path.dirname(bin), { recursive: true })
+      fs.writeFileSync(bin, "")
+      fs.writeFileSync(path.join(dir, "port"), "4567")
+      const spawned = []
+      const mk = (pages) =>
+        new App({
+          binary: bin, dataDir: dir, owns, platform, others: () => [],
+          spawn: (...a) => { spawned.push(a); return openChild() },
+          fetchImpl: async () => Response.json(pages),
+        })
+      // a copy already up is reused, with no marker to check
+      expect(await mk([{ type: "page", url: "doubao://doubao-chat/chat" }]).start({ timeout: 2000 })).toBe(4567)
+      expect(spawned.length).toBe(0)
+      // and a start runs the binary itself, not open
+      fs.rmSync(path.join(dir, "port"), { force: true })
+      const port = await mk([{ type: "page", url: "doubao://doubao-chat/chat" }]).start({ timeout: 2000 })
+      expect(spawned[0][0]).toBe(bin)
+      expect(spawned[0][1]).toEqual([`--remote-debugging-port=${port}`, `--user-data-dir=${path.join(dir, "profile")}`])
+      expect(fs.readFileSync(path.join(dir, "launched"), "utf8")).toBe(`spawn ${port}`)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }
+})
+
+// open may still be running when the deadline passes (a launch waiting on
+// Gatekeeper's first-launch prompt). start fails within its timeout, and
+// the marker stays: the copy can still come up on the port, and without it
+// the next start would refuse the plugin's own window as app_stale.
+test("App binds a macOS start's open by the timeout", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
+  try {
+    const { bin } = macBundleFixture(dir)
+    const app = new App({
+      binary: bin, dataDir: dir, owns, platform: "darwin", others: () => [],
+      spawn: () => openChild({ hang: true }),
+      fetchImpl: async () => { throw Error("refused") },
+    })
+    const started = Date.now()
+    const err = await app.start({ timeout: 1000 }).catch((e) => e)
+    expect(err).toMatchObject({ code: "app_start_timeout" })
+    expect(Date.now() - started).toBeLessThan(2000)
+    expect(fs.readFileSync(path.join(dir, "launched"), "utf8")).toMatch(/^open \d+$/)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("App stops a macOS start's open when the signal aborts", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
+  try {
+    const { bin } = macBundleFixture(dir)
+    const ac = new AbortController()
+    const app = new App({
+      binary: bin, dataDir: dir, owns, platform: "darwin", others: () => [],
+      spawn: () => openChild({ hang: true }),
+      fetchImpl: async () => { throw Error("refused") },
+    })
+    const started = Date.now()
+    setTimeout(() => ac.abort(), 50)
+    const err = await app.start({ timeout: 10000, signal: ac.signal }).catch((e) => e)
+    expect(err?.name).toBe("AbortError")
+    expect(Date.now() - started).toBeLessThan(1000)
+    // still maybe on its way up: marked as this version's
+    expect(fs.readFileSync(path.join(dir, "launched"), "utf8")).toMatch(/^open \d+$/)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
@@ -691,7 +910,7 @@ test("the plugin serves chat completions through Doubao, whole and streamed", as
   const p = I.createPlugin({ doubao, newId: ids })
   const cfg = {}
   await p.config(cfg)
-  expect(Object.keys(cfg.provider["doubao-work"].models)).toEqual(["auto", "doubao-2.1-lite", "doubao-2.1-pro"])
+  expect(Object.keys(cfg.provider["doubao-work"].models)).toEqual(["auto", "doubao-2.1-lite", "doubao-2.1-pro", "seedream"])
   for (const m of Object.values(cfg.provider["doubao-work"].models)) {
     expect(m.name).not.toContain("豆包工作")
     expect(m.modalities.input).toEqual(["text"])
@@ -713,13 +932,13 @@ test("the plugin lists the models models.json has, not only the built-in ones", 
   const p = I.createPlugin({ doubao: { modelList: () => table, ask: async () => ({ text: "ok", reasoning: "" }) } })
   const cfg = {}
   await p.config(cfg)
-  expect(Object.keys(cfg.provider["doubao-work"].models)).toEqual(["auto", "glm-5.3"])
+  expect(Object.keys(cfg.provider["doubao-work"].models)).toEqual(["auto", "glm-5.3", "seedream"])
   // a model the user declared keeps their settings
   const own = { provider: { "doubao-work": { models: { "glm-5.3": { name: "mine", limit: { context: 1000, output: 10 } } } } } }
   await p.config(own)
   expect(own.provider["doubao-work"].models["glm-5.3"].name).toBe("mine")
   expect(own.provider["doubao-work"].models.auto.name).toBe("自动")
-  expect(Object.keys(await p.provider.models({}, {}))).toEqual(["auto", "glm-5.3"])
+  expect(Object.keys(await p.provider.models({}, {}))).toEqual(["auto", "glm-5.3", "seedream"])
   const loader = await p.auth.loader(async () => ({}))
   expect((await loader.fetch(req({ model: "glm-5.3", messages: [{ role: "user", content: "hi" }] }))).status).toBe(200)
   expect((await loader.fetch(req({ model: "gpt-9", messages: [] }))).status).toBe(404)
@@ -735,6 +954,14 @@ test("the plugin passes a sign-out on for re-sign-in and other failures as HTTP 
   const rb = await busy.fetch(req({ model: "auto", messages: [] }))
   expect(rb.status).toBe(503)
   expect((await rb.json()).error.message).toContain("退出豆包")
+  // a copy this version did not start: its TCC subject is unknown, so say
+  // to quit it (⌘Q) instead of passing the bare message on
+  const stale = await fail(Object.assign(Error("stale"), { code: "app_stale" })).auth.loader(async () => ({}))
+  const rs = await stale.fetch(req({ model: "auto", messages: [] }))
+  expect(rs.status).toBe(503)
+  const sm = (await rs.json()).error.message
+  expect(sm).toContain("不是本版本启动的")
+  expect(sm).toContain("⌘Q")
   const paid = await fail(Object.assign(Error("upgrade"), { code: "doubao_upgrade", status: 403 })).auth.loader(async () => ({}))
   const r = await paid.fetch(req({ model: "auto", messages: [] }))
   expect(r.status).toBe(403)
@@ -752,6 +979,14 @@ test("sign-in waits for the Doubao window's account", async () => {
   const b = await (await busy.auth.methods[0].authorize()).callback()
   expect(b.type).toBe("failed")
   expect(b.error).toContain("退出豆包工作")
+  // a window this version did not start is said as such, not as a failure
+  // to open the app
+  const stale = I.createPlugin({ pick: mac, doubao: { waitSignedIn: async () => { throw Object.assign(Error("stale"), { code: "app_stale" }) } } })
+  const st = await (await stale.auth.methods[0].authorize()).callback()
+  expect(st.type).toBe("failed")
+  expect(st.error).toContain("不是本版本启动的")
+  expect(st.error).toContain("⌘Q")
+  expect(st.error).not.toContain("打开豆包失败")
   const gone = I.createPlugin({ pick: mac, doubao: { waitSignedIn: async () => { throw Object.assign(Error("gone"), { code: "app_missing" }) } } })
   expect(await (await gone.auth.methods[0].authorize()).callback()).toMatchObject({ type: "failed", error: "没有找到豆包工作，请先安装：https://www.doubao.com/work" })
   const linux = I.createPlugin({ pick: () => ({ app: { name: "豆包工作" }, binary: "" }), doubao: { waitSignedIn: async () => ({ signedIn: true, name: "x" }) } })
@@ -838,7 +1073,7 @@ test("a list never read from the menu is read when the plugin lists models, once
   const d = new Doubao({ app: { start: async () => 1, running: async () => 1, dataDir: dir }, openPage: async () => page, poll: 1 })
   const p = I.createPlugin({ doubao: d })
   const listed = await p.provider.models({}, {})
-  expect(Object.values(listed).map((m) => m.name)).toEqual(labels)
+  expect(Object.values(listed).map((m) => m.name)).toEqual([...labels, "Seedream"])
   await p.provider.models({}, {})
   expect(page.calls.filter((c) => c === MENU).length).toBe(1)
   // a menu that fails is not asked again within the minute
@@ -1041,7 +1276,7 @@ test("a models.json 0.1.9 wrote from the 对话 menu (快速, 专家) is read ag
   const d = new Doubao({ app: { start: async () => 1, running: async () => 1, dataDir: dir }, openPage: async () => page, poll: 1 })
   const p = I.createPlugin({ doubao: d })
   const listed = await p.provider.models({}, {})
-  expect(Object.values(listed).map((m) => m.name)).toEqual(WORK)
+  expect(Object.values(listed).map((m) => m.name)).toEqual([...WORK, "Seedream"])
   expect(JSON.parse(fs.readFileSync(path.join(dir, "models.json"), "utf8")).v).toBe(3)
   fs.rmSync(dir, { recursive: true, force: true })
 })
@@ -1069,7 +1304,7 @@ test("models() and usage never start Doubao: they read from a window already ope
   app.running = async () => 1
   d.readAt = 0
   const read = await p.provider.models({}, {})
-  expect(Object.values(read).map((m) => m.name)).toEqual(WORK)
+  expect(Object.values(read).map((m) => m.name)).toEqual([...WORK, "Seedream"])
   expect(read[Symbol.for("magpie.fellBack")]).toBeUndefined()
   expect((await p.auth.usage(async () => ({}))).error).toBeUndefined()
   expect(started).toBe(0)
@@ -1630,4 +1865,112 @@ test("a window that has made no call of its own builds only the query the page h
   for (const name of ["version_code", "runtime_version", "fp", "web_id", "web_tab_id", "msToken", "a_bogus"])
     expect(seen[0].query[name]).toBeUndefined()
   fs.rmSync(dir, { recursive: true, force: true })
+})
+
+// ---- drawing (Seedream) ----
+
+const drawReplies = JSON.parse(fs.readFileSync(path.join(import.meta.dir, "testdata", "draw-replies.json"), "utf8")).messages
+
+test("READ gives every picture the task drew, at full size, from every reply", async () => {
+  const r = await fakeDom({ messages: drawReplies }).run(READ)
+  expect(r.images).toEqual([
+    // the image tool's: full_size_url, else main_site_url
+    expect.stringContaining("x-signature=full1"),
+    expect.stringContaining("x-signature=main2"),
+    // a creation's image_ori, the one the app downloads; a video is no picture
+    "https://p9-flow-imagex-sign.byteimg.com/ocean-cloud-tos/c1.jpeg~tplv-ori.jpeg?x-signature=o",
+    // a rich media layout's creation (type 6); its other media are not
+    "https://p26-flow-imagex-sign.byteimg.com/ocean-cloud-tos/r1.jpeg~tplv-ori.jpeg?x-signature=o",
+  ])
+  // one Doubao banned is counted, not kept
+  expect(r.refused).toBe(1)
+  expect(r).toMatchObject({ acts: [], text: "图片已生成。", finished: true })
+  // a reply with no picture has none
+  expect(await fakeDom({ messages: [{ message_id: 1, content_blocks_v2: [textBlock("Hello")], ext: { is_finish: "1" } }] }).run(READ)).toMatchObject({ images: [], refused: 0 })
+})
+
+test("a drawing asks for the pictures, the count and the ratio, and nothing else", () => {
+  const p = drawPrompt({ prompt: " 一只橘猫在窗台上晒太阳 ", n: 2, size: "1536x1024" })
+  expect(p).toContain("生成 2 张图片，画面比例 3:2")
+  expect(p).toContain("不要写文件、不要运行代码")
+  expect(p.endsWith("一只橘猫在窗台上晒太阳")).toBe(true)
+  expect(drawPrompt({ prompt: "x", n: 99 })).toContain(`生成 ${IMAGES_MAX} 张图片。`)
+  expect(drawPrompt({ prompt: "x", n: 0 })).toContain("生成 1 张图片。")
+  expect(ratioOf("16:9")).toBe("16:9")
+  expect(ratioOf("2048x2048")).toBe("1:1")
+  expect(ratioOf("2848x1600")).toBe("89:50")
+  expect(ratioOf("auto")).toBe("")
+  expect(ratioOf("2K")).toBe("")
+  expect(ratioOf(undefined)).toBe("")
+})
+
+const drew = (images, extra = {}) => ({ sends: 1, reply: true, acts: [], mode: "云电脑", text: "图片已生成。", reasoning: "", images, refused: 0, finished: true, reason: "succeed", ...extra })
+
+test("draw runs a task on the default model and gives what it drew, as many as were asked", async () => {
+  const page = fakePage([{ ...drew([]), finished: false, text: "" }, drew(["https://a.example/1.png", "https://a.example/2.png", "https://a.example/3.png"])])
+  const d = new Doubao({ app: fakeApp, openPage: async () => page, poll: 1 })
+  const r = await d.draw({ prompt: "橘猫", n: 2, size: "16:9" })
+  expect(r.images).toEqual(["https://a.example/1.png", "https://a.example/2.png"])
+  expect(page.calls.find((c) => c.includes("insertContent"))).toContain("画面比例 16:9")
+  expect(page.calls.find((c) => c.includes("chat_input_action_model"))).toContain(MODELS.auto.label)
+  expect(page.stops).toBe(0)
+})
+
+test("a drawing whose agent goes on to act keeps its pictures and is stopped; one that acts first is refused", async () => {
+  const after = fakePage([drew(["https://a.example/1.png"], { finished: false }), drew(["https://a.example/1.png"], { acts: ["操作文件"], finished: false })])
+  const r = await new Doubao({ app: fakeApp, openPage: async () => after, poll: 1 }).draw({ prompt: "x" })
+  expect(r.images).toEqual(["https://a.example/1.png"])
+  expect(after.stops).toBe(1)
+  const first = fakePage([drew([], { acts: ["运行代码"], finished: false })])
+  await expect(new Doubao({ app: fakeApp, openPage: async () => first, poll: 1 }).draw({ prompt: "x" })).rejects.toMatchObject({ code: "doubao_acted" })
+  expect(first.stops).toBe(1)
+})
+
+test("a drawing that ends with no picture says why, in Doubao's words", async () => {
+  const none = fakePage([drew([], { text: "抱歉，这个内容我无法生成。" })])
+  const err = await new Doubao({ app: fakeApp, openPage: async () => none, poll: 1 }).draw({ prompt: "x" }).catch((e) => e)
+  expect(err).toMatchObject({ code: "doubao_no_image", status: 502 })
+  expect(err.message).toContain("抱歉，这个内容我无法生成。")
+  const banned = fakePage([drew([], { text: "", refused: 1 })])
+  await expect(new Doubao({ app: fakeApp, openPage: async () => banned, poll: 1 }).draw({ prompt: "x" })).rejects.toMatchObject({ code: "doubao_no_image", status: 400 })
+  // a text answer is still one when no picture was asked for
+  const text = fakePage([drew([], { text: "Hello" })])
+  expect((await new Doubao({ app: fakeApp, openPage: async () => text, poll: 1 }).ask("x")).text).toBe("Hello")
+})
+
+const draw = (body, p = "/images/generations") => new Request(I.BASE + p, { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" } })
+
+test("the plugin lists Seedream as a model that gives images, and draws with it at images/generations", async () => {
+  const asked = []
+  const doubao = { draw: async (o) => { asked.push(o); return { images: ["https://a.example/1.png", "https://a.example/2.png"], text: "" } }, ask: async () => ({ text: "ok", reasoning: "" }) }
+  const p = I.createPlugin({ doubao, newId: ids })
+  const cfg = {}
+  await p.config(cfg)
+  const m = cfg.provider["doubao-work"].models.seedream
+  expect(m.modalities).toEqual({ input: ["text"], output: ["image"] })
+  expect(cfg.provider["doubao-work"].npm).toBe("@ai-sdk/openai-compatible")
+  const loader = await p.auth.loader(async () => ({}))
+  // magpie's request as drawImages writes it
+  const res = await loader.fetch(draw({ model: "seedream", prompt: "橘猫", n: 2, size: "2048x2048" }))
+  expect(res.status).toBe(200)
+  const body = await res.json()
+  expect(body.data).toEqual([{ url: "https://a.example/1.png" }, { url: "https://a.example/2.png" }])
+  expect(body.created).toBeGreaterThan(0)
+  expect(asked[0]).toMatchObject({ prompt: "橘猫", n: 2, size: "2048x2048" })
+  expect((await loader.fetch(draw({ model: "doubao-work/seedream", prompt: "x" }))).status).toBe(200)
+  expect((await loader.fetch(draw({ model: "auto", prompt: "x" }))).status).toBe(404)
+  expect((await loader.fetch(draw({ model: "seedream", prompt: " " }))).status).toBe(400)
+  expect((await loader.fetch(draw({ model: "seedream", prompt: "x" }, "/images/edits"))).status).toBe(400)
+  // Seedream is not a chat model
+  expect((await loader.fetch(req({ model: "seedream", messages: [{ role: "user", content: "hi" }] }))).status).toBe(400)
+  expect(asked.length).toBe(2)
+})
+
+test("a drawing Doubao refused or couldn't run is an HTTP error, a sign-out passed on", async () => {
+  const fail = (e) => I.createPlugin({ doubao: { draw: async () => { throw e } } }).auth.loader(async () => ({}))
+  const none = await (await fail(new I.DoubaoError("豆包这次没有生成图片。", "doubao_no_image", { status: 502 }))).fetch(draw({ model: "seedream", prompt: "x" }))
+  expect(none.status).toBe(502)
+  expect((await none.json()).error.message).toContain("没有生成图片")
+  const out = await fail(Object.assign(Error("signed out"), { signIn: "expired" }))
+  await expect(out.fetch(draw({ model: "seedream", prompt: "x" }))).rejects.toMatchObject({ signIn: "expired" })
 })

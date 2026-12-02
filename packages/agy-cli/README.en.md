@@ -340,6 +340,11 @@ then comes from what agy acp offers (plugins#1602). With no tier, the
 account shows agy's refusal and no numbers. On Windows, where the plugin has
 no terminal to give agy, the refusal stays.
 
+A usage call with `printOnly` (what magpie sends for the one reading it makes
+when you ask for it) runs `agy -p /usage` and nothing else: the refusal
+stands, and neither agy acp nor agy's terminal UI is started for it
+(plugins#1824).
+
 While Antigravity's app has its gateway on (`gateway.enabled` in
 `~/.gemini/config/config.json`, as when magpie takes over Antigravity), agy
 reads the same file and goes to that gateway instead of your Google account,

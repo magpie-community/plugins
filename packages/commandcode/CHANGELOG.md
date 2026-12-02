@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.27
+
+- A client's web search reaches the 12 models Command Code runs it for
+  as it was sent, so they search the web themselves (#1836): Claude
+  Sonnet 5.5 and Claude Haiku 5.5 on Messages; GPT-6 Luna, GPT-5.6 Sol,
+  GPT-5.6 Luna, Grok 4.5, 4.6 and 4.7 and the four Muse Spark models on
+  Responses, beside chat completions. They are the models the Provider API
+  searched for in M3chD09's run of every model (yetone/magpie#1590), as
+  magpie's built-in had them. Each is marked `searchTool` in the list,
+  which magpie reads from the release that raises its
+  Command Code min to 0.1.27; magpie's own search stays for
+  every other model, for chat completions, for a Go account and under Zero
+  Data Retention, where Command Code refuses the tool. Settings › Web
+  search can still send every search through magpie.
+
 ## 0.1.25
 
 - A tool whose schema has a `pattern` naming a UTF-16 surrogate, as REA's

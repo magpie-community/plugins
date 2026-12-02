@@ -14,6 +14,8 @@
 // arguments, JSON) the model writes a line and calls that tool, and the
 // turn waits for its result (FAKE_TUI_RECORD.result) before it answers.
 // FAKE_TUI_NO_TOOLS: a tui-helper from before tools, which refuses them.
+// Each start is added to FAKE_TUI_RECORD.starts (its pid and when), and the
+// turn names the pid that answered it.
 import { spawnSync } from "node:child_process"
 import { createRequire } from "node:module"
 import fs from "node:fs"
@@ -110,6 +112,7 @@ rl.on("line", (line) => {
       mcpConfig: tools ? JSON.parse(fs.readFileSync(path.join(process.env.HOME, ".gemini", "config", "mcp_config.json"), "utf8")) : null,
       hookMcp: tools ? hookDecision(dir, "mcp_magpie_read") : null,
     }))
+    fs.appendFileSync(`${process.env.FAKE_TUI_RECORD}.starts`, JSON.stringify({ pid: process.pid, at: Date.now(), args: m.start.args }) + "\n")
     out({ started: true })
     if (tools) out({ listed: true })
     out({ screen: `agy\n────\n>\n────\n  ${READY}` })
@@ -127,7 +130,7 @@ rl.on("line", (line) => {
       return
     }
     const prompt = typed.replace(/^\x1b\[200~/, "").replace(/\x1b\[201~$/, "")
-    fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.turn`, JSON.stringify({ prompt, media }))
+    fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.turn`, JSON.stringify({ prompt, media, pid: process.pid }))
     out({ screen: `> ${prompt}\n  ${BUSY}` })
     const ac = path.join(process.env.HOME, ".gemini", "antigravity-cli")
     // a conversation of its own, as agy's are (a UUID each)

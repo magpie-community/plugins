@@ -31,6 +31,14 @@ Three ways, all from the provider's own sign-in:
   key gets one created (`create_key`, name `magpie`; a disabled key counts as
   none).
 
+  The browser is the one you name first: the plugin's `browser` option
+  (Plugins › BAILU（白鹿）› Options, `{"browser": "D:\\Apps\\Chrome\\chrome.exe"}`)
+  or `BAILUCODE_CHROME_PATH`, the executable or the folder holding it. Without
+  one it is, on Windows, the default browser when that is Chrome, Edge or
+  Chromium (a portable Chrome++ registers itself there), then the usual install
+  paths. Chrome++ (`chrome++.ini` or `version.dll` beside `chrome.exe`) is
+  started with `--portable`, so it runs in place instead of starting itself again.
+
 ## What the card shows
 
 `GET /openapi/v1/models` gives the key's own model list (9 ids at the time of writing, all `bailu-*` / `yuyu-*`; the gateway's count is its own, and it served 27 earlier that day). The quota is

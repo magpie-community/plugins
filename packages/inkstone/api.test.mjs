@@ -43,7 +43,7 @@ test("the listing is the key's live set intersected with the public metadata", a
   serve()
   const p = await plugin()
   const models = await p.provider.models({ id: "intern-inkstone", models: {} }, { auth })
-  expect(Object.keys(models).sort()).toEqual(["Agents-A1", "glm-5.3"])
+  expect(Object.keys(models).sort()).toEqual(["Agents-A1", "glm-5.3", "intern-decision-4b"])
   expect(models["glm-5.3"].limit.context).toBe(1048576)
   expect(models["glm-5.3"].reasoning).toBe(true)
   expect(models["Agents-A1"].capabilities.input.image).toBe(true)
@@ -251,16 +251,25 @@ test("the fetch wiring is the request path — each piece breaks it in a way the
   const loader = await p.auth.loader(async () => auth)
   const tiny = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
 
-  // ① 预检在 fetch 层生效：9 张图到不了平台
+  // ① 预检在 fetch 层生效：9 张和 100 张到得了平台，101 张到不了（#1303）
   let asked = 0
   f.route("POST /v1/chat/completions", () => (asked++, json({ ok: true })))
-  const nine = {
+  const withImages = (n) => ({
     model: "Sage-A1.5",
-    messages: [{ role: "user", content: [{ type: "text", text: "x" }, ...Array.from({ length: 9 }, () => ({ type: "image_url", image_url: { url: `data:image/png;base64,${tiny}` } }))] }],
-  }
-  const r1 = await loader.fetch(`${f.origin}/v1/chat/completions`, { method: "POST", body: JSON.stringify(nine) })
+    messages: [{ role: "user", content: [{ type: "text", text: "x" }, ...Array.from({ length: n }, () => ({ type: "image_url", image_url: { url: `data:image/png;base64,${tiny}` } }))] }],
+  })
+  const nine = await loader.fetch(`${f.origin}/v1/chat/completions`, { method: "POST", body: JSON.stringify(withImages(9)) })
+  expect(nine.status).toBe(200)
+  const hundred = await loader.fetch(`${f.origin}/v1/chat/completions`, { method: "POST", body: JSON.stringify(withImages(100)) })
+  expect(hundred.status).toBe(200)
+  expect(asked).toBe(2)
+  asked = 0
+  const r1 = await loader.fetch(`${f.origin}/v1/chat/completions`, { method: "POST", body: JSON.stringify(withImages(101)) })
   expect(r1.status).toBe(400)
-  expect((await r1.json()).error.message).toContain("extra inputs are not permitted")
+  const refused = await r1.json()
+  expect(refused.error.message).toContain("extra inputs are not permitted")
+  expect(refused.error.message).toContain("101 images")
+  expect(refused.error.message).toContain("new conversation")
   expect(asked).toBe(0)
 
   // ② 翻译在 fetch 层生效：端砚的 invalid_media 400 被换写成宿主认得的形状
