@@ -67,8 +67,12 @@ test("maps gateway credentials, limits, and pricing (including cache) in connect
     ],
   })
 
-  expect(out["gateway.baseUrl"]).toBe("http://127.0.0.1:3425/v1")
-  expect(out["gateway.apiKey"]).toBe("magpie-reeve-key")
+  expect(out.gateway).toEqual({
+    baseUrl: "http://127.0.0.1:3425/v1",
+    apiKey: "magpie-reeve-key",
+  })
+  expect("gateway.baseUrl" in out).toBe(false)
+  expect("gateway.apiKey" in out).toBe(false)
   expect(Object.keys(out.models)).toEqual([
     "anthropic/claude-sonnet-4-6",
     "google/gemini-2.5-pro",
