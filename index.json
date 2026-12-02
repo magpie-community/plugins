@@ -1822,6 +1822,44 @@
       "latest": "0.1.1",
       "readme": "# Reasonix 1.x\n\nAdds Reasonix 1.x Desktop and CLI to Magpie's Agents page as\n**Reasonix 1.x**, ID `reasonix-desktop`. This is separate from Magpie's built-in\n`reasonix` adapter for Reasonix Studio 2.x.\n\n```sh\nmagpie plugin add @magpie-community/agent-reasonix-desktop\n```\n\nChoose a model on its Agent row, wait about a second with Magpie running, then\nrestart Reasonix and start a new conversation. Explicit project\n`reasonix.toml`, CLI model flags and existing session selections retain their\nown precedence.\n\n## Configuration and restoration\n\nThe package includes an Agent descriptor plus a companion in Magpie's Bun\nhost, as the current generic Agent writer supports JSON/YAML/dotenv, not TOML\nwith a separate credential file. It works on unmodified Magpie and Reasonix;\nno daemon installation, provider login, remote service or host patch is needed.\nThe parsing libraries are vendored at exact versions with their licenses.\n\nThe descriptor writes only `~/.reasonix/magpie-agent.json`. The host bridges\nit into `~/.reasonix/config.toml`, adding the `magpie-agent` OpenAI Chat\nCompletions provider and its default model; the assigned gateway key goes\nonly into `~/.reasonix/.env` as `MAGPIE_REASONIX_DESKTOP_API_KEY`. Upstream\nprovider secrets remain in Magpie. Existing providers and other settings are\nkept. Known context/output sizes and image support follow the chosen model.\n\nChoose the Agent's default to disconnect, wait for the bridge, then restart\nReasonix. A normal Magpie host exit flushes a pending disconnect, including\nwhen disabling the plugin while Magpie is running. For CLI-only operation,\nfinish restoration while the plugin is still enabled:\n\n```sh\nmagpie reasonix-desktop default\nmagpie plugin list --json\n# Remove only after restoration completes:\nmagpie plugin rm @magpie-community/agent-reasonix-desktop\n```\n\nThe one-shot fallback is `node cli.mjs sync` from this package. After a forced\nhost kill, re-enable the plugin and disconnect to finish restoration.\n\nPrivate backups and a replayable journal live in `~/.reasonix/.magpie-bridge/`.\nThey contain original credential-file contents; retain them if restoration\npauses. Writes use private files and atomic replacement. On disconnect,\nuntouched files return byte for byte; unrelated edits and Reasonix startup\nmigrations are merged and retained. TOML formatting/comments may change while\nconnected, and merged restoration cannot promise their original formatting.\nManual changes to managed fields pause synchronization rather than being\noverwritten. Do not edit Reasonix model settings during a switch.\n\n## Compatibility\n\nTargets Reasonix 1.x with shared global `config.toml` and `.env` (v1.8.1+).\nVerified with unmodified Magpie 0.1.2890 and Reasonix 1.38.10 against a local\nmodel fixture. It does not target Studio 2.x. Disable an existing standalone\nReasonix plugin before enabling this package; both use `reasonix-desktop`.\n\nDefault paths target macOS/Linux. For Windows or a custom `REASONIX_HOME`,\ninstall a local copy with the descriptor's `dir` and `config` changed to the\nactual Reasonix home (Windows normally `%APPDATA%/reasonix`). The bridge derives\n`config.toml` and `.env` from that config path; it cannot infer another\nprocess's environment. Native Windows Reasonix acceptance is not claimed.\n\n## Development\n\n```sh\nbun test ./packages/reasonix-desktop\nbun scripts/check.mjs reasonix-desktop\nMAGPIE_BIN=/path/to/magpie REASONIX_BIN=/path/to/reasonix node packages/reasonix-desktop/acceptance.mjs\nMAGPIE_BIN=/path/to/magpie node packages/reasonix-desktop/resident-acceptance.mjs\n```\n\nAcceptance uses temporary config/state homes and a localhost model fixture.\nIt installs the actual package in Magpie, checks the Agent and selected model,\nthen optionally exercises an unchanged Reasonix binary and its assigned\ncredential. No real account, saved sign-in or paid request is used. See\n[THIRD_PARTY.md](THIRD_PARTY.md) for source attribution and vendored code.\n\n## 中文\n\n把 **Reasonix 1.x** 桌面版和 CLI 加入 Magpie 的 Agent 页，ID 为\n`reasonix-desktop`，与内置的 Reasonix Studio 2.x 分开。安装后选模型，\n保持 Magpie 运行并等待约一秒，再重启 Reasonix、新建会话。\n\n插件随包桥接 TOML 和独立 `.env`，不修改原程序、不安装额外守护进程。\n原有供应商和无关设置保留，网关密钥只写入全局 `.env`。项目配置、CLI\n参数及已有会话仍保留自己的优先级。备份含原始凭据文件，请妥善保管。\n\n卸载前先选择 Agent 默认值完成恢复。仅用 CLI 时执行上面的 `default`\n和 `plugin list --json` 两步，再卸载。Magpie 运行期间正常关闭插件宿主会\n补做恢复；强制终止后需重新启用插件并断开。同步期间不要手工改动受管理\n的供应商、默认模型和凭据。自定义目录及 Windows 请先按上述说明修改路径。\n"
     },
+    "@magpie-community/agent-reeve": {
+      "versions": {
+        "0.1.0": {
+          "file": "tgz/magpie-community-agent-reeve-0.1.0.tgz",
+          "integrity": "sha512-/KwRQtPaMu1HhgGElYEeGRNF2XRwDNxKZmTshPBR9MqGlcZMuZTYCvnE5YGnuwRKTjyI5DFbosvlh4fYbEXrYw==",
+          "time": "2026-12-02T10:18:54.704Z",
+          "manifest": {
+            "name": "@magpie-community/agent-reeve",
+            "version": "0.1.0",
+            "description": "Reeve as a magpie agent: route Reeve through magpie's local AI gateway with automatic model sync and fallback",
+            "type": "module",
+            "files": [
+              "reeve.agent.js",
+              "README.md",
+              "LICENSE"
+            ],
+            "keywords": [
+              "magpie",
+              "magpie-agent",
+              "reeve",
+              "llm-gateway"
+            ],
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/reeve"
+            },
+            "magpie": {
+              "agent": "./reeve.agent.js",
+              "icon": "https://raw.githubusercontent.com/MokitaStark/reeve-releases/main/assets/logo/reeve-mark-512.png"
+            }
+          }
+        }
+      },
+      "latest": "0.1.0",
+      "readme": "# @magpie-community/agent-reeve\n\n[Reeve](https://github.com/MokitaStark/reeve-releases) as a magpie agent.\nmagpie has no built-in setup for Reeve; with this plugin it appears on\nmagpie's Agents page alongside built-in agents.\n\n```sh\nmagpie plugin add @magpie-community/agent-reeve\n```\n\nPick one of magpie's models in Reeve's row and magpie writes the gateway\nendpoint, Reeve's per-agent key, `defaultModel`, and the synced model catalog\ninto `~/.config/reeve/models.json`:\n\n```json\n{\n  \"version\": 1,\n  \"defaultModel\": \"anthropic/claude-sonnet-4-6\",\n  \"gateway\": {\n    \"baseUrl\": \"http://127.0.0.1:3425/v1\",\n    \"apiKey\": \"magpie-reeve-key\"\n  },\n  \"models\": {\n    \"local-model-uuid\": {\n      \"id\": \"local-model-uuid\",\n      \"name\": \"Local OpenAI\",\n      \"provider\": \"openai-compatible\",\n      \"vendor\": \"openai\",\n      \"baseUrl\": \"https://api.openai.com/v1\",\n      \"model\": \"gpt-4.1-mini\",\n      \"source\": \"reeve\",\n      \"contextWindow\": 128000,\n      \"maxOutputTokens\": 16384\n    },\n    \"anthropic/claude-sonnet-4-6\": {\n      \"id\": \"anthropic/claude-sonnet-4-6\",\n      \"name\": \"Claude Sonnet 4.6\",\n      \"provider\": \"openai-compatible\",\n      \"contextWindow\": 200000,\n      \"maxOutputTokens\": 16384,\n      \"inputPrice\": 3,\n      \"outputPrice\": 15,\n      \"cacheReadPrice\": 0.3,\n      \"cacheWritePrice\": 3.75\n    }\n  }\n}\n```\n\nReeve writes its own locally configured models with `\"source\": \"reeve\"`. Using\n`merge: [\"models\"]` and `own()`, magpie preserves Reeve's own entries and lets\nyou switch back to any local Reeve model from the same picker. Turning the\nswitch off removes magpie's `gateway` block and synced models and restores\n`defaultModel` so Reeve falls back to its own default model.\n\n`connect()` normalizes context windows (`2048`–`4000000`, default `256000`) and\noutput limits (`1`–`1000000`, default `128000`, capped below `contextWindow`),\nand converts per-token USD pricing (`prompt`, `completion`, `input_cache_read`,\n`input_cache_write`) into per-million-token values (`inputPrice`, `outputPrice`,\n`cacheReadPrice`, `cacheWritePrice`).\n\nHow agent plugins work: [usemagpie.ai/docs/plugins#agents](https://usemagpie.ai/docs/plugins#agents).\n"
+    },
     "@magpie-community/agent-rhino9-ai": {
       "versions": {
         "0.3.2": {
