@@ -251,7 +251,12 @@ async function readJSON(res) {
 // back — in an error body, in a message — is cut here. It is cut before the
 // body is shortened, which would otherwise leave half a key that no longer
 // matches the pattern and would go out as it is.
-const KEY = /(vela_ctrl_|sk-amr-)[A-Za-z0-9_-]+/g
+// The key's alphabet is not documented, so a charset that stops at the first
+// unusual character leaves the rest of the credential in the message:
+// `vela_ctrl_ab.cdSECRET` came out as `vela_ctrl_….cdSECRET`. Everything up to
+// the next whitespace is cut instead. Cutting a trailing word is harmless;
+// leaving half a key behind is not.
+const KEY = /(vela_ctrl_|sk-amr-)\S+/g
 const scrub = (s) => s.replace(KEY, (_, prefix) => `${prefix}…`)
 
 // said() is the vendor's own words, never a page of HTML.
@@ -854,6 +859,48 @@ const KEY_SHAPED = /(vela_ctrl_|sk-amr-)/
 // carrying anything else could never settle: it is treated as damaged
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+// Give the lock back after reclaimStale moved it aside and then found it still
+// live. That is not a contradiction: the lock is judged stale, and a host that
+// takes it between that judgement and the rename is moved aside with it. The
+// copy is fresh, so it goes back where it belongs; it is deleted only once it
+// is either back or known to be dead, and never while it is the only record of
+// which host held that lock.
+//
+// A function of its own because that ordering cannot be produced by a test:
+// lock() refuses a live lock at lockIsLive() before reclaimStale() is called,
+// and reclaimStale()'s own first stat returns early on a live lock, so the
+// give-back branch is reachable only by calling this directly.
+function giveBack(lockFile, aside) {
+  let give = false
+  try {
+    // a rename keeps the mtime, so a fresh lock grabbed by mistake admits it
+    give = Date.now() - statSync(aside).mtimeMs <= LOCK_STALE
+  } catch {}
+  if (give) {
+    // put a live lock back if the slot is free. When it is not, the copy is
+    // left alone rather than deleted: deleting it would destroy the only
+    // record of which host held that lock.
+    try { writeFileSync(lockFile, readFileSync(aside, "utf8"), { flag: "wx", mode: 0o600 }) } catch { return }
+  }
+  try { unlinkSync(aside) } catch {}
+}
+
+// Is the lock held by a host that may still be spending? One answer, one
+// meaning: a lock younger than the stale bar is live, and a live lock is never
+// taken. Like giveBack(), a function of its own so a test can hand it a path
+// whose stat fails for a reason other than "there is no lock".
+function lockIsLive(lockFile) {
+  try {
+    return Date.now() - statSync(lockFile).mtimeMs <= LOCK_STALE
+  } catch (e) {
+    // only "there is no lock" means no lock is live. A permission or handle
+    // problem is not evidence that nobody is spending, and taking it as that
+    // would let this host reclaim a lock that is in use.
+    if (e?.code === "ENOENT") return false
+    throw e
+  }
+}
+
 function storeOf(directory) {
   const dir = text(directory)
   const file = dir ? join(dir, PENDING) : ""
@@ -879,7 +926,10 @@ function storeOf(directory) {
   // answer was lost from being repeated, and the way out of a record that can
   // never settle is a human deleting it, not a timer that forgets a card.
   const read = () => {
-    needFile()
+    // reading does not need the directory to exist. `usage` reads this file on
+    // every poll, and creating a directory just to find no record in it would
+    // leave one behind on a machine that never spent a card.
+    if (!dir) return []
     let raw
     try {
       raw = readFileSync(file, "utf8")
@@ -945,20 +995,6 @@ function storeOf(directory) {
   // moved the one it judged old. Two hosts that both decide a lock is stale
   // cannot both unlink it: the rename is atomic and only one wins, so the other
   // finds nothing to take and goes back to waiting.
-  // Is the lock held by a host that may still be spending? One answer, one
-  // meaning: a lock younger than the stale bar is live, and a live lock is
-  // never taken.
-  const lockIsLive = () => {
-    try {
-      return Date.now() - statSync(lockFile).mtimeMs <= LOCK_STALE
-    } catch (e) {
-      // only "there is no lock" means no lock is live. A permission or handle
-      // problem is not evidence that nobody is spending, and taking it as that
-      // would let this host reclaim a lock that is in use.
-      if (e?.code === "ENOENT") return false
-      throw e
-    }
-  }
 
   // Take a lock whose holder is demonstrably gone. It reports nothing: the
   // caller simply tries to create its own again, and whether that worked is
@@ -975,18 +1011,7 @@ function storeOf(directory) {
     } catch {
       return
     }
-    let give = false
-    try {
-      // a rename keeps the mtime, so a fresh lock grabbed by mistake admits it
-      give = Date.now() - statSync(aside).mtimeMs <= LOCK_STALE
-    } catch {}
-    if (give) {
-      // put a live lock back if the slot is free. When it is not, the copy is
-      // left alone rather than deleted: deleting it would destroy the only
-      // record of which host held that lock.
-      try { writeFileSync(lockFile, readFileSync(aside, "utf8"), { flag: "wx", mode: 0o600 }) } catch { return }
-    }
-    try { unlinkSync(aside) } catch {}
+    giveBack(lockFile, aside)
   }
 
   // The lock is what makes "one spend at a time" true across the window's host
@@ -1023,7 +1048,7 @@ function storeOf(directory) {
       // two: the moment it is released the record is settled and empty, and a
       // queued click would read that emptiness as "nothing pending" and pick a
       // second card. Only a lock whose holder is gone is taken.
-      if (lockIsLive()) {
+      if (lockIsLive(lockFile)) {
         throw new Error("Another reset is running, so nothing was spent. · 还有一笔重置正在进行，没有花掉任何卡。")
       }
       reclaimStale()
@@ -1175,7 +1200,16 @@ export const OpenDesignAuthPlugin = async (input) => {
     // does the same job.
     const key = ids.join("|")
     if (running.has(key)) return running.get(key)
-    const run = spend(controlKey, ids, { signal })
+    // Every message a click throws is shown on the card, and one names the file
+    // the record lives in: a directory named after a key would put that key
+    // there. usage cuts its own messages; this is the same cut, made once for
+    // the whole click so the click that shares this promise gets it too. A
+    // message with no key-shaped run is rethrown as it is, so nothing else
+    // changes shape.
+    const run = spend(controlKey, ids, { signal }).catch((e) => {
+      const m = String(e?.message ?? e)
+      throw KEY_SHAPED.test(m) ? new Error(scrub(m)) : e
+    })
     running.set(key, run)
     try {
       return await run
@@ -1440,4 +1474,4 @@ export const OpenDesignAuthPlugin = async (input) => {
 
 // _internal is what the tests read through; magpie calls every exported
 // function as a plugin, so only the plugin itself is exported bare.
-export const _internal = { accountIdsOf, authOf, signFor, plainThinkingSse, allowances, cardToSpend, cardsOf, clearedMessage, controlKeyOf, credits, modelsOf, money, readOperation, rateOf, runtimeKeyOf, said, scrub, spendCard, startDevice, thePlan, usedBy, usedPercent, waitForDevice, windowName, when, workspaceOf }
+export const _internal = { accountIdsOf, authOf, signFor, plainThinkingSse, allowances, cardToSpend, cardsOf, clearedMessage, controlKeyOf, credits, giveBack, lockIsLive, modelsOf, money, readOperation, rateOf, runtimeKeyOf, said, scrub, spendCard, startDevice, thePlan, usedBy, usedPercent, waitForDevice, windowName, when, workspaceOf }

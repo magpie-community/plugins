@@ -7,13 +7,17 @@
 // and the windows it cleared.
 import { afterEach, beforeEach, test } from "bun:test"
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { OpenDesignAuthPlugin, _internal } from "./index.mjs"
 
-const { cardsOf, cardToSpend, clearedMessage, readOperation, spendCard, usedBy } = _internal
+const { cardsOf, cardToSpend, clearedMessage, giveBack, lockIsLive, readOperation, scrub, spendCard, usedBy } = _internal
+
+// chmod does not deny access on Windows, and root reads through it, so the one
+// check that builds a permission failure is skipped there.
+const posixOnly = process.platform !== "win32" && process.getuid?.() !== 0
 
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
 const card = (id, expiresAt, state = "available") => ({ id, state, issuedAt: "2026-11-17T13:01:36.820Z", expiresAt, sourceLabel: "Invite reward" })
@@ -497,7 +501,7 @@ test("a record missing its card is refused, not resumed onto another card", asyn
   // old operation id, and spend that one instead.
   const dir = newDir()
   const file = join(dir, "opendesign-reset-pending.json")
-  writeFileSync(file, JSON.stringify({ pending: [{ ids: ["a@b.c"], operationId: "op-x", workspaceId: "w1", at: Date.now() }] }, null, 1))
+  writeFileSync(file, JSON.stringify({ pending: [{ ids: ["a@b.c"], operationId: "9f1c2b3a-4d5e-4f60-8a7b-1c2d3e4f5a6b", workspaceId: "w1", at: Date.now() }] }, null, 1))
   wire({ operation: () => json(404, { error: { message: "not found" } }) })
   const hooks = await OpenDesignAuthPlugin({ magpie: { cardActions: true }, stateDirectory: dir })
   await assert.rejects(() => hooks.auth.action(signedIn, {}, { id: "use-reset" }), /cannot place/)
@@ -507,7 +511,7 @@ test("a record missing its card is refused, not resumed onto another card", asyn
 test("a record missing its workspace is refused too", async () => {
   const dir = newDir()
   const file = join(dir, "opendesign-reset-pending.json")
-  writeFileSync(file, JSON.stringify({ pending: [{ ids: ["a@b.c"], cardId: "c2", operationId: "op-x", at: Date.now() }] }, null, 1))
+  writeFileSync(file, JSON.stringify({ pending: [{ ids: ["a@b.c"], cardId: "c2", operationId: "9f1c2b3a-4d5e-4f60-8a7b-1c2d3e4f5a6b", at: Date.now() }] }, null, 1))
   wire({ operation: () => json(404, { error: { message: "not found" } }) })
   const hooks = await OpenDesignAuthPlugin({ magpie: { cardActions: true }, stateDirectory: dir })
   await assert.rejects(() => hooks.auth.action(signedIn, {}, { id: "use-reset" }), /cannot place/)
@@ -544,7 +548,7 @@ test("a control key is never accepted where an account name belongs", async () =
   // the click rather than spend against an identity this plugin invented
   const dir = newDir()
   const file = join(dir, "opendesign-reset-pending.json")
-  writeFileSync(file, JSON.stringify({ pending: [{ ids: ["vela_ctrl_SECRET"], cardId: "c2", operationId: "op-x", workspaceId: "w1", at: Date.now() }] }, null, 1))
+  writeFileSync(file, JSON.stringify({ pending: [{ ids: ["vela_ctrl_SECRET"], cardId: "c2", operationId: "9f1c2b3a-4d5e-4f60-8a7b-1c2d3e4f5a6b", workspaceId: "w1", at: Date.now() }] }, null, 1))
   wire()
   const hooks = await OpenDesignAuthPlugin({ magpie: { cardActions: true }, stateDirectory: dir })
   await assert.rejects(() => hooks.auth.action(signedIn, {}, { id: "use-reset" }), /cannot place/)
@@ -559,7 +563,7 @@ test("an entry the plugin cannot place stops the click, and is not dropped", asy
   // entry may be the only record of a spend that already landed
   const dir = newDir()
   const file = join(dir, "opendesign-reset-pending.json")
-  const stray = { cardId: "c2", operationId: "op-x", workspaceId: "w1", at: Date.now() }
+  const stray = { cardId: "c2", operationId: "9f1c2b3a-4d5e-4f60-8a7b-1c2d3e4f5a6b", workspaceId: "w1", at: Date.now() }
   writeFileSync(file, JSON.stringify({ pending: [stray] }, null, 1))
   wire()
   const hooks = await OpenDesignAuthPlugin({ magpie: { cardActions: true }, stateDirectory: dir })
@@ -707,4 +711,215 @@ test("a record that cannot be read is reported on the card, not hidden", async (
   // rather than showing an empty card that looks settled
   assert.match(u.error, /damaged/)
   assert.deepEqual(u.actions.map((a) => a.id), ["reset-cards-help"])
+})
+
+// ---- the guards #1840 found unpinned ----------------------------------------
+// Each of these goes red when the one line it names is removed. The mutation
+// table in the pull request records that, one line at a time.
+
+test("a key cut off by an unusual character is cut whole", () => {
+  // the first version stopped at the dot, so `vela_ctrl_ab.cdSECRET` came out
+  // as `vela_ctrl_….cdSECRET`: half a key, still in the message
+  assert.equal(scrub("vela_ctrl_ab.cdSECRET"), "vela_ctrl_…")
+  assert.equal(scrub("use sk-amr-abc.def now"), "use sk-amr-… now")
+  // a dot is not the only character outside the old set. Anything up to the
+  // next whitespace has to go, or tightening the set again leaves the tail:
+  // these are the characters a base64 or query-style key can carry.
+  assert.equal(scrub("vela_ctrl_a+b/c=d"), "vela_ctrl_…")
+  assert.equal(scrub("sk-amr-x~y+z"), "sk-amr-…")
+  assert.equal(scrub("key=vela_ctrl_ab%cd"), "key=vela_ctrl_…")
+  assert.equal(scrub("vela_ctrl_ab:cd@ef"), "vela_ctrl_…")
+})
+
+test("reading the cards leaves no record directory behind", async () => {
+  // `usage` reads the record on every poll; a read that made the directory
+  // would leave one on a machine that never spent a card
+  const dir = join(newDir(), "never")
+  wire({})
+  const u = await (await OpenDesignAuthPlugin({ magpie: { cardActions: true }, stateDirectory: dir })).auth.usage(signedIn)
+  assert.equal(u.resets.count, 2)
+  assert.equal(existsSync(dir), false, "the read made a directory")
+})
+
+test("two records for one account stop the click instead of picking one", async () => {
+  // picking either one could leave the other's card unaccounted for, and a card
+  // no record names is one the next click spends again
+  const dir = newDir()
+  const at = Date.now()
+  writeFileSync(join(dir, "opendesign-reset-pending.json"), JSON.stringify({ pending: [
+    { ids: ["a@b.c"], cardId: "c2", operationId: "9f1c2b3a-4d5e-4f60-8a7b-1c2d3e4f5a6b", workspaceId: "w1", at },
+    { ids: ["a@b.c"], cardId: "c1", operationId: "1b2c3d4e-5f60-4a7b-8c9d-0e1f2a3b4c5d", workspaceId: "w1", at },
+  ] }, null, 1))
+  wire({})
+  const hooks = await OpenDesignAuthPlugin({ magpie: { cardActions: true }, stateDirectory: dir })
+  await assert.rejects(() => hooks.auth.action(signedIn, {}, { id: "use-reset" }), /two entries/)
+  assert.equal(spends().length, 0)
+})
+
+test("a refusal is cut to what a card can show", async () => {
+  // the vendor's words are allowed 300 characters, and the refusal puts its own
+  // sentence in front of them; the card shows 300 in total
+  wire({ spend: () => json(409, { error: { message: "x".repeat(400) } }) })
+  const hooks = await plugin()
+  const e = await hooks.auth.action(signedIn, {}, { id: "use-reset" }).then(() => null, (err) => err)
+  assert.ok(e, "the refusal was not reported")
+  assert.equal(e.message.split("重置卡被拒绝：")[1].length, 160)
+  assert.equal(spends().length, 1, "a refusal to the first ask was asked again")
+})
+
+test("a directory that cannot be made stops the click", async () => {
+  const blocker = join(newDir(), "blocker")
+  writeFileSync(blocker, "not a directory", "utf8")
+  wire({})
+  const hooks = await OpenDesignAuthPlugin({ magpie: { cardActions: true }, stateDirectory: join(blocker, "records") })
+  await assert.rejects(() => hooks.auth.action(signedIn, {}, { id: "use-reset" }), /could not be made/)
+  assert.equal(spends().length, 0)
+})
+
+test("the reason a record could not be read is scrubbed", async () => {
+  // the message carries the path, so a directory named like a key would put the
+  // key on the card
+  const dir = join(newDir(), "vela_ctrl_ab.cdSECRET")
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, "opendesign-reset-pending.json"), "{ not json", "utf8")
+  wire({})
+  const u = await (await OpenDesignAuthPlugin({ magpie: { cardActions: true }, stateDirectory: dir })).auth.usage(signedIn)
+  assert.match(u.error, /damaged/)
+  assert.ok(!u.error.includes("cdSECRET"), "the key in the path reached the card")
+  assert.match(u.error, /vela_ctrl_…/)
+})
+
+test("the reason a click could not read its record is scrubbed too", async () => {
+  // the click path throws the same "could not be read" line, and it names the
+  // file; a click is what shows a card action's error, so the same cut applies
+  const dir = join(newDir(), "vela_ctrl_ab.cdSECRET")
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, "opendesign-reset-pending.json"), "{ not json", "utf8")
+  wire({})
+  const hooks = await OpenDesignAuthPlugin({ magpie: { cardActions: true }, stateDirectory: dir })
+  const e = await hooks.auth.action(signedIn, {}, { id: "use-reset" }).then(() => null, (err) => err)
+  assert.ok(e, "the damaged record was not reported")
+  assert.ok(!e.message.includes("cdSECRET"), "the key in the path reached the card")
+  assert.match(e.message, /vela_ctrl_…/)
+  assert.equal(spends().length, 0)
+})
+
+test("a spend makes the directory it records in", async () => {
+  const dir = join(newDir(), "made", "opendesign")
+  wire({})
+  const hooks = await OpenDesignAuthPlugin({ magpie: { cardActions: true }, stateDirectory: dir })
+  const out = await hooks.auth.action(signedIn, {}, { id: "use-reset" })
+  assert.match(out.message, /^Reset card used/)
+  assert.ok(existsSync(join(dir, "opendesign-reset-pending.json")), "the record was not written")
+})
+
+test.skipIf(!posixOnly)("an unsearchable record directory stops the click", async () => {
+  // the record and the lock both live under this directory, and with no search
+  // permission neither one can be opened; the click stops before any spend.
+  // This does not reach lockIsLive()'s stat-error branch -- the lock create
+  // fails first -- which is why that branch is checked directly by the two
+  // tests below.
+  const dir = newDir()
+  writeFileSync(join(dir, "opendesign-reset-pending.lock"), "", "utf8")
+  chmodSync(dir, 0o000)
+  wire({})
+  const hooks = await OpenDesignAuthPlugin({ magpie: { cardActions: true }, stateDirectory: dir })
+  const e = await hooks.auth.action(signedIn, {}, { id: "use-reset" }).then(() => null, (err) => err)
+  chmodSync(dir, 0o700)
+  assert.ok(e, "the click went ahead without being able to read the lock")
+  assert.ok(!/Another reset is running/.test(e.message), "a create that failed was retried until the deadline")
+  assert.equal(spends().length, 0)
+})
+
+// `reclaimStale` judges the lock twice: stale now, and then -- after the
+// rename -- whether what it moved is still fresh. The second judgement cannot
+// be reached by a click: lock() refuses a live lock before reclaimStale() runs,
+// and reclaimStale()'s own first stat returns early, so the branch needs a host
+// to take the lock between that stat and the rename. That is why the give-back
+// is a function of its own: these two checks drive both of its answers.
+test("a lock moved aside while still live is put back", () => {
+  // the host that took the lock between the two stats was moved aside with it;
+  // its lock is the real one, so dropping the copy would leave that host
+  // holding nothing while it spends
+  const dir = newDir()
+  const lockFile = join(dir, "opendesign-reset-pending.lock")
+  const aside = `${lockFile}.1.2`
+  writeFileSync(aside, "1234 9f1c2b3a", "utf8")
+  giveBack(lockFile, aside)
+  assert.equal(readFileSync(lockFile, "utf8"), "1234 9f1c2b3a", "the live lock did not go back")
+  assert.equal(existsSync(aside), false, "the copy was left behind")
+})
+
+test("a stale lock moved aside is deleted, not put back", () => {
+  // the lock this host judged stale is the dead one the reclaim was for; it
+  // must not be written back into the slot it was taken from
+  const dir = newDir()
+  const lockFile = join(dir, "opendesign-reset-pending.lock")
+  const aside = `${lockFile}.1.2`
+  writeFileSync(aside, "1234 9f1c2b3a", "utf8")
+  const old = new Date(Date.now() - 86_400_000)
+  utimesSync(aside, old, old)
+  giveBack(lockFile, aside)
+  assert.equal(existsSync(lockFile), false, "a stale lock was put back")
+  assert.equal(existsSync(aside), false, "the stale copy was left behind")
+})
+
+test("a live lock moved aside is kept when its slot was taken", () => {
+  // the write back uses `wx`: a host that took the slot between the rename and
+  // the write wins, and the copy is left alone rather than deleted. Deleting it
+  // would destroy the only record of which host held that lock.
+  const dir = newDir()
+  const lockFile = join(dir, "opendesign-reset-pending.lock")
+  const aside = `${lockFile}.1.2`
+  writeFileSync(aside, "1234 mine", "utf8")
+  writeFileSync(lockFile, "5678 other", "utf8")
+  giveBack(lockFile, aside)
+  assert.equal(readFileSync(lockFile, "utf8"), "5678 other", "the lock already in place was overwritten")
+  assert.equal(readFileSync(aside, "utf8"), "1234 mine", "the copy was deleted instead of kept")
+})
+
+test("a stale lock is reclaimed without leaving its aside copy behind", async () => {
+  // the reclaim moves the dead lock aside, and giveBack() deletes it once it is
+  // known to be dead. A reclaim that stopped after the rename would leave an
+  // opendesign-reset-pending.lock.<pid>.<uuid> in the directory for ever.
+  const dir = newDir()
+  const lockFile = join(dir, "opendesign-reset-pending.lock")
+  writeFileSync(lockFile, "1234 dead host", "utf8")
+  const old = new Date(Date.now() - 86_400_000)
+  utimesSync(lockFile, old, old)
+  wire({})
+  const hooks = await OpenDesignAuthPlugin({ magpie: { cardActions: true }, stateDirectory: dir })
+  const out = await hooks.auth.action(signedIn, {}, { id: "use-reset" })
+  assert.match(out.message, /^Reset card used/)
+  const left = readdirSync(dir).filter((name) => name.startsWith("opendesign-reset-pending.lock"))
+  assert.deepEqual(left, [], "the reclaim left a copy of the lock behind")
+})
+
+// A stat that fails for any reason other than "no lock here" is not a free
+// lock: reading it as one would let this host reclaim a lock that is in use.
+// Both answers are driven directly because a click cannot reliably produce
+// either -- lock() refuses a live lock, and a create on an unsearchable
+// directory fails before its stat does (see the chmod check above).
+test("a lock that is not there is not live", () => {
+  const lockFile = join(newDir(), "opendesign-reset-pending.lock")
+  assert.equal(lockIsLive(lockFile), false)
+})
+
+test("a lock that cannot be examined is an error, not a free lock", () => {
+  // a NUL byte fails the stat on every platform (bun: ERR_INVALID_ARG_VALUE),
+  // so the branch can be driven without a chmod or a symlink
+  let e = null
+  try { lockIsLive("x\u0000y") } catch (err) { e = err }
+  assert.ok(e, "a stat that failed was read as a free lock")
+  assert.notEqual(e?.code, "ENOENT")
+})
+
+test("a failure while reading is scrubbed before it is shown", async () => {
+  // the fallback carries whatever the failing call said, and a call that names
+  // the key it was made with would put the key on the card
+  stub(() => { throw new Error("socket closed for vela_ctrl_x") })
+  const u = await (await plugin()).auth.usage(signedIn)
+  assert.ok(u.error, "the failure was not reported")
+  assert.ok(!u.error.includes("vela_ctrl_x"), "the key reached the card")
+  assert.match(u.error, /vela_ctrl_…/)
 })

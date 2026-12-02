@@ -289,12 +289,16 @@ that lasts longer goes before it.
 The operation id is the whole of the retry safety, and it outlives the click
 that started it — and the host that ran it. magpie runs one plugin host per
 `magpie quota action` while the window's host lives on, so the three values are
-also kept in `opendesign-reset-pending.json` in magpie's own state directory,
-`~/.magpie/opendesign/` — not in the project. The `directory` a host hands a
-plugin is the directory that host was started in, so a record kept there would
-land in whatever repository the reader happened to be in, and the command
-line's directory is usually not the window's (the vendor's console keeps the
-same three in `sessionStorage`, for the same reason).
+also kept in `opendesign-reset-pending.json` in a directory of this plugin's
+own, `~/.magpie/opendesign/` under the user's home — not in the project, and not
+in magpie's config directory (`$XDG_CONFIG_HOME/magpie`, by default
+`~/.config/magpie`), which the Dock app and the command line can resolve
+differently. The `directory` a host hands a plugin is the directory that host
+was started in, so a record kept there would land in whatever repository the
+reader happened to be in, and the command line's directory is usually not the
+window's (the vendor's console keeps the same three in `sessionStorage`, for the
+same reason). Reading the file does not create the directory: a machine that
+never spent a card has neither the file nor the directory.
 That file is read at the start of every click, not once when the plugin is
 created: a long-lived host would otherwise miss, and then overwrite, what a
 command line's host wrote. A lock file beside it makes one spend at a time true
@@ -408,11 +412,14 @@ open-design.ai/cloud/reset，说明重置卡是什么、怎么获得，不会花
 
 重试安全全靠 `operationId`，而且它活得比一次点击、也比跑它的宿主久。
 magpie 每跑一次 `magpie quota action` 都是一个独立的插件宿主进程，而窗口里的宿主
-是常驻的，所以 `cardId`、`operationId`、`workspaceId` 三个值还会写到 magpie 自己的
-状态目录 `~/.magpie/opendesign/opendesign-reset-pending.json`，**不写进项目目录**：
-宿主交给插件的 `directory` 就是它启动时的工作目录，写在那里会落进用户当时碰巧打开的
+是常驻的，所以 `cardId`、`operationId`、`workspaceId` 三个值还会写到本插件自己的
+一个目录里：`~/.magpie/opendesign/opendesign-reset-pending.json`，位于用户主目录下，
+**不写进项目目录**，也不是 magpie 的配置目录（那是 `$XDG_CONFIG_HOME/magpie`，默认
+`~/.config/magpie`，Dock 应用和命令行可能解析出不同的值）：宿主交给插件的
+`directory` 就是它启动时的工作目录，写在那里会落进用户当时碰巧打开的
 仓库里，而命令行的工作目录通常跟窗口的不一样（官方控制台存在 sessionStorage，理由
-一样）。这个文件**每次点击开始时都会重读**，不是插件创建时读一次——常驻宿主否则就
+一样）。读这个文件不会创建这个目录：从没花过卡的机器上，目录和文件都不存在。这个
+文件**每次点击开始时都会重读**，不是插件创建时读一次——常驻宿主否则就
 会看不到命令行宿主写进去的记录，回写时还会把它整个覆盖掉。旁边另有一个锁文件，
 它是整个文件一把锁、不是每个账号一把：这个文件装着所有账号的记录，改一个账号就会
 重写整份，所以只要有一笔在跑，别的点击（包括另一个账号的）都会被直接拒绝，而不是

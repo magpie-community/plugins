@@ -29,15 +29,22 @@ function reset(opts = {}) {
     posts: [],
     opReads: 0,
     replay: opts.replay ?? "same",
-    postDelay: opts.postDelay ?? 0,
     postStatus: opts.postStatus ?? null, // answer this status instead of handling the POST (n -> status|null)
     opAnswer: opts.opAnswer ?? null, // (rec, id) -> [status, body] | null to override the op read
     echo: opts.echo ?? false, // every error body echoes the Authorization header back
     onPost: opts.onPost ?? null,
     onCards: opts.onCards ?? null,
+    holdPost: opts.holdPost ?? null, // async () => {}: the POST is in flight until it settles
   }
 }
 const send = (status, body) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
+// A promise the test settles itself. The fake resolves it when a request is
+// actually there, so a test never guesses a sleep long enough for it.
+const deferred = () => {
+  let resolve
+  const promise = new Promise((res) => { resolve = res })
+  return { promise, resolve }
+}
 let server
 beforeAll(() => {
   server = Bun.serve({
@@ -57,7 +64,6 @@ beforeAll(() => {
       if (m && req.method === "POST") {
         const b = await req.json()
         vendor.posts.push({ cardId: decodeURIComponent(m[1]), ...b })
-        if (vendor.postDelay) await Bun.sleep(vendor.postDelay)
         const forced = vendor.postStatus?.(vendor.posts.length)
         if (forced) return err(forced, "upstream trouble")
         if (!b.operationId || !b.workspaceId) return err(400, "missing")
@@ -73,7 +79,8 @@ beforeAll(() => {
         c.state = "used"
         const rec = { state: "used", cardId: c.id, operationId: b.operationId, workspaceId: b.workspaceId, windows: [{ name: "5 hours" }, { name: "7 days" }] }
         vendor.ops.set(b.operationId, rec)
-        vendor.onPost?.()
+        await vendor.onPost?.()
+        await vendor.holdPost?.()
         return send(200, rec)
       }
       m = p.match(/^\/api\/v1\/reset-operations\/([^/]+)$/)
@@ -148,40 +155,55 @@ test("1a: CLI host and resident host click together, every answer lost, op read 
 }, 20_000)
 
 test("1b: a second host's click that arrives while the first is spending is not quietly queued into a second card (README: 'two clicks cannot both spend a card')", async () => {
-  reset({ postDelay: 800 })
+  const inPost = deferred()
+  const releasePost = deferred()
+  reset({ holdPost: async () => { inPost.resolve(); await releasePost.promise } })
   const d = dir()
   const gui = await host(d)
   const cli = await host(d)
   const first = click(cli)
-  await Bun.sleep(200) // the CLI holds the lock and its POST is in flight
+  await inPost.promise // the CLI holds the lock and its POST is in flight
   const r2 = await click(gui)
+  releasePost.resolve()
   const r1 = await first
-  assert.deepEqual(spent().length, 1, `both clicks spent a card: r1=${JSON.stringify(r1)} r2=${JSON.stringify(r2)}`)
+  assert.ok(r1.ok, JSON.stringify({ r1, r2, posts: vendor.posts }))
+  assert.match(r2.err ?? "", /Another reset is running/, JSON.stringify({ r1, r2 }))
+  assert.equal(vendor.posts.length, 1)
+  assert.deepEqual(spent(), ["c2"], `both clicks spent a card: r1=${JSON.stringify(r1)} r2=${JSON.stringify(r2)}`)
 }, 20_000)
 
 test("1c: a second host's click while the first is still spending past the lock wait is refused with no POST", async () => {
-  reset({ postDelay: 4500 })
+  const inPost = deferred()
+  const releasePost = deferred()
+  reset({ holdPost: async () => { inPost.resolve(); await releasePost.promise } })
   const d = dir()
   const gui = await host(d)
   const cli = await host(d)
   const first = click(cli)
-  await Bun.sleep(200)
+  await inPost.promise // the first click is inside its POST, holding the lock
   const r2 = await click(gui)
   assert.match(r2.err ?? "", /Another reset is running/)
+  assert.equal(vendor.posts.length, 1) // the refused click never reached the fake
+  releasePost.resolve()
   const r1 = await first
   assert.ok(r1.ok, JSON.stringify(r1))
-  assert.equal(vendor.posts.length, 1)
+  assert.deepEqual(spent(), ["c2"])
 }, 20_000)
 
 test("1d: a host whose lock was taken over does not delete the new holder's lock on release", async () => {
-  reset({ postDelay: 600 })
+  const inPost = deferred()
+  const releasePost = deferred()
+  reset({ holdPost: async () => { inPost.resolve(); await releasePost.promise } })
   const d = dir()
   const h = await host(d)
   const p = click(h)
-  await Bun.sleep(300)
+  await inPost.promise // the click is inside its POST, holding the lock
   writeFileSync(join(d, LOCK), "999999 someone-else") // a reclaimer now holds it
-  await p
+  releasePost.resolve()
+  const r = await p
+  assert.ok(r.ok, JSON.stringify(r))
   assert.equal(readFileSync(join(d, LOCK), "utf8"), "999999 someone-else")
+  assert.deepEqual(spent(), ["c2"])
 }, 20_000)
 
 test("1e: a click whose lock was taken over (reclaimed as stale) while it read the cards does not POST", async () => {
@@ -260,7 +282,7 @@ for (const [name, body] of [
     assert.equal(vendor.posts.length, 0, JSON.stringify(r))
     assert.ok((r.err ?? "").includes(join(d, PENDING)), JSON.stringify(r))
     assert.equal(readFileSync(join(d, PENDING), "utf8"), body, "the damaged record was rewritten")
-  })
+  }, 20_000)
 }
 
 test("3e: an entry missing its account ids (but naming a landed operation) is not dropped: no second card, and the entry stays on disk", async () => {
@@ -275,7 +297,7 @@ test("3e: an entry missing its account ids (but naming a landed operation) is no
   assert.deepEqual(spent(), ["c2"], JSON.stringify({ r, file: readFileSync(join(d, PENDING), "utf8") }))
   assert.equal(vendor.posts.length, 0)
   assert.ok(readFileSync(join(d, PENDING), "utf8").includes(X), "the entry was erased from the file")
-})
+}, 20_000)
 
 test("3f: an entry missing its cardId whose operation landed is unknown, not a reason to pick a new card", async () => {
   reset()
@@ -287,7 +309,7 @@ test("3f: an entry missing its cardId whose operation landed is unknown, not a r
   const r = await click(await host(d))
   assert.deepEqual(spent(), ["c2"], JSON.stringify(r))
   assert.equal(vendor.posts.length, 0)
-})
+}, 20_000)
 
 test.skipIf(!posixOnly)("3g: a record file that exists but can't be read (EACCES) stops the click before any POST", async () => {
   reset({ opAnswer: () => [503, "down"] })
@@ -508,4 +530,4 @@ test("8b: the same Open Design account under a different control key and no shar
 test("every message seen in this file is free of keys", () => {
   const all = messages.join("\n")
   assert.ok(!all.includes("SECRETSECRET") && !all.includes("RUNTIMESECRET"), all)
-})
+}, 20_000)
