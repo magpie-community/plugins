@@ -1502,6 +1502,117 @@ test("a read longer than magpie waits says agy is still reading, and the next ca
   await f.assertClean()
 })
 
+// #1877: nothing reads usage in the background, so a reading agy finished
+// after the refresh gave up ("It shows on the next refresh") waits for the
+// next refresh however late it comes, not three minutes. That refresh reads
+// again, and while agy is slow again it answers with the kept reading.
+test("a reading agy finished after the call gave up waits for the next refresh past three minutes", async t => {
+  const f = await fixture(t, { TEST_MODE: "delay", TEST_REPORT_DELAY_MS: "1500" })
+  let settled
+  let clock = 1_000_000
+  const read = createUsageReader(() => f.executable, { ...f.options, waitMs: 300, timeoutMs: 20_000, now: () => clock, onSettled: () => settled() })
+  const runs = async () => (await f.logs()).filter(l => l.args[0] === "-p").length
+  let done = new Promise(r => { settled = r })
+  assert.equal((await read()).error, STILL_READING)
+  await done
+  // two hours on, agy has 50% used now and is slow again
+  clock += 2 * 3600_000
+  f.env.TEST_REPORT = JSON.stringify(report([group([bucket({ remaining_fraction: 0.5 })])]))
+  done = new Promise(r => { settled = r })
+  const next = await read()
+  assert.equal(next.error, undefined, "the reading finished after the first refresh was let go")
+  assert.equal(next.signIn, "kept")
+  assert.equal(next.windows.length, 1)
+  assert.equal(next.windows[0].used, 25, "not the reading kept from before")
+  assert.equal(await runs(), 2, "the refresh didn't read again")
+  // what that read finished with is the next refresh's, without agy
+  await done
+  clock += 60_000
+  const after = await read()
+  assert.equal(after.error, undefined)
+  assert.equal(after.windows[0].used, 50)
+  assert.equal(await runs(), 2)
+  await f.assertClean()
+})
+
+test("a kept reading is let go at a window's reset, after five hours, on another sign-in, and after a failed read", async t => {
+  const start = Date.parse("2030-01-01T00:00:00Z")
+  const steps = async (t, { reset = "", stored: given } = {}) => {
+    const f = await fixture(t, { TEST_MODE: "delay", TEST_REPORT_DELAY_MS: "1500", TEST_REPORT: JSON.stringify(report([group([bucket(reset ? { reset_time: reset } : {})])])) })
+    let settled
+    const s = { f, clock: start, stored: given ?? { state: "present", fp: "a", canRenew: true, expiresAt: start + 100 * 3600_000, expired: false } }
+    s.read = createUsageReader(() => f.executable, { ...f.options, waitMs: 300, timeoutMs: 20_000, now: () => s.clock, signIn: async () => s.stored, onSettled: () => settled() })
+    // a call whose read goes on past it, and that read's end (a call that
+    // ran no read fails here rather than waiting for its test's timeout)
+    s.late = async () => {
+      const done = new Promise(r => { settled = r })
+      const reply = await s.read()
+      let guard
+      const none = new Promise((_, reject) => { guard = setTimeout(() => reject(new Error(`no read ran for ${JSON.stringify(reply)}`)), 30_000) })
+      await Promise.race([done, none]).finally(() => clearTimeout(guard))
+      return reply
+    }
+    assert.equal((await s.late()).error, STILL_READING)
+    return s
+  }
+  // a window's reset
+  {
+    const s = await steps(t, { reset: new Date(start + 3600_000).toISOString() })
+    s.clock += 3600_000 - 1000
+    assert.equal((await s.late()).windows[0]?.used, 25, "let go before the reset")
+    s.clock += 1000
+    assert.equal((await s.late()).error, STILL_READING, "kept past its window's reset")
+    await s.f.assertClean()
+  }
+  // five hours, with no reset time
+  {
+    const s = await steps(t)
+    s.clock += 5 * 3600_000 - 1000
+    assert.equal((await s.late()).windows[0]?.used, 25, "let go before five hours")
+    s.clock += 5 * 3600_000
+    assert.equal((await s.late()).error, STILL_READING, "kept past five hours")
+    await s.f.assertClean()
+  }
+  // another account's sign-in, then the first one's again
+  {
+    const s = await steps(t)
+    const a = s.stored
+    s.stored = { ...a, fp: "b" }
+    s.clock += 60_000
+    assert.equal((await s.late()).error, STILL_READING, "another sign-in took the reading")
+    s.stored = a
+    s.clock += 60_000
+    assert.equal((await s.late()).error, STILL_READING, "the reading outlived another sign-in")
+    await s.f.assertClean()
+  }
+  // signed out, then in again
+  {
+    const s = await steps(t)
+    const a = s.stored
+    s.stored = { state: "missing" }
+    assert.equal((await s.read()).signIn, "expired")
+    s.stored = a
+    s.clock += 60_000
+    assert.equal((await s.late()).error, STILL_READING, "the reading outlived signing out")
+    await s.f.assertClean()
+  }
+  // a read after it failed: the failure is what shows
+  {
+    const s = await steps(t)
+    s.clock += 10 * 60_000
+    s.f.env.TEST_MODE = "fail"
+    await s.late()
+    s.f.env.TEST_MODE = "delay"
+    const held = await s.read()
+    assert.deepEqual(held.windows, [])
+    assert.match(held.error, /magpie asks agy again in/)
+    // asked again once the hold is over, and slow again
+    s.clock += 10 * 60_000
+    assert.equal((await s.late()).error, STILL_READING, "the reading outlived a failed read")
+    await s.f.assertClean()
+  }
+})
+
 test("a read that runs out of time says so plainly, and is asked again a minute later", async t => {
   const f = await fixture(t, { TEST_MODE: "hang" })
   const live = { state: "present", fp: "live", canRenew: true, expiresAt: Date.now() + 3600_000, expired: false }

@@ -362,9 +362,13 @@ read asks Google about twelve times, one after another, which usually takes
 5–10 seconds and longer on a first start, on Windows, for a newly added account
 or behind a slow network or proxy, so the plugin gives it 45 seconds. Magpie
 waits 20 seconds for a read: past that the account says agy is still reading
-its quota, agy reads on, and the next refresh shows what it read without
-running agy again. A read that doesn't finish in 45 seconds says so, names a
-slow network or proxy as the usual cause, and is tried again a minute later.
+its quota, agy reads on, and the next refresh shows what it read: within
+three minutes without running agy again; later, agy reads again and what it
+read before answers if agy is slow again. What it read is kept until a
+refresh takes it, a window in it resets or five hours pass, the account
+signs out or changes, or a read after it fails. A read that doesn't finish
+in 45 seconds says so, names a slow network or proxy as the usual cause, and
+is tried again a minute later.
 When agy refuses `/usage` for the account's region ("not currently available
 in your location"), the plugin asks agy acp which tier it serves the account
 on. Google can name a tier the account can't have (the free one, in a region
@@ -397,8 +401,9 @@ only `config/config.json` differs, without `gateway` and `models`. Your
 While agy's access token has ended or ends within two minutes (with a refresh
 token to renew it), agy isn't run for usage: a renewal that fails there can
 open a Google sign-in in the browser (#1234). The account says agy's sign-in is
-due to be renewed; agy renews it on the account's next chat and the quota is
-read after that. Until then the last quota read stays shown.
+due to be renewed; agy renews it on the account's next chat, and a refresh
+after that chat reads the quota (nothing reads it by itself). Until then the
+last quota read stays shown.
 
 A signed-out agy opens Google's sign-in page in the browser when it runs, so
 before running agy for usage or the model list, the plugin looks at agy's stored
