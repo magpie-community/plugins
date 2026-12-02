@@ -363,6 +363,15 @@
     { "package": "tomcat-magpie-agent", "name": "Tomcat AI Agent", "kind": "agent",
       "summary": { "en": "Choose a Magpie model for new Tomcat conversations. Disconnect to restore the previous default without rewriting your own model catalog or keys. Same-machine loopback only.", "zh": "在 Magpie 为 Tomcat 新会话选模型，断开后恢复原默认模型，不改写自己的模型清单或密钥。仅支持同机回环。" } },
     { "package": "@magpie-community/opencode-mobook-auth", "name": "MoBook", "providers": ["mobook"], "community": true,
-      "summary": { "en": "MoBook (书灵墨宝) for publishers: sign in with SMS or the whole site Cookie, native OpenAI chat through the account API key, live models with ink-drop multipliers, daily check-in, an expiry-cycle ink-drop usage bar with the nearest expiry, activity-map streak and image generation.", "zh": "书灵墨宝订阅：手机验证码或整段 Cookie 登录，用账号 API Key 走原生 OpenAI 对话，实时模型与墨滴倍率，每日签到与活跃地图、按未过期额度与最近到期的墨滴用量进度条与图片生成。" } }
+      "summary": { "en": "MoBook (书灵墨宝) for publishers: sign in with SMS or the whole site Cookie, native OpenAI chat through the account API key, live models with ink-drop multipliers, daily check-in, an expiry-cycle ink-drop usage bar with the nearest expiry, activity-map streak and image generation.", "zh": "书灵墨宝订阅：手机验证码或整段 Cookie 登录，用账号 API Key 走原生 OpenAI 对话，实时模型与墨滴倍率，每日签到与活跃地图、按未过期额度与最近到期的墨滴用量进度条与图片生成。" } },
+    {
+      "package": "magpie-multi-usage",
+      "name": "Multi-Device Usage",
+      "kind": "page",
+      "summary": {
+        "en": "View combined and per-device token usage across Magpie installations. Sync usage totals through a dedicated private GitHub repository without sharing Magpie configurations or requiring a backup passphrase.",
+        "zh": "在 Magpie 中查看多台设备的 Token 用量总览和单设备明细。通过专用私有 GitHub 仓库同步用量统计，无需共享 Magpie 配置或提供备份口令。"
+      }
+    }
   ]
 }
