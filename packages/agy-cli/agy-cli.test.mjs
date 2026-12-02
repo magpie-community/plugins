@@ -47,6 +47,7 @@ for (const [name, mocks] of [
   ["masking-drift.mjs", false],
   ["spilled-output.mjs", false],
   ["web-search.mjs", false],
+  ["hosted-search.mjs", false],
   ["tool-result-prefill.mjs", false],
   ["tool-step-retry.mjs", false],
   ["image-bytes.mjs", false],
