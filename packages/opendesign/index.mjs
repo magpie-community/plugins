@@ -235,10 +235,16 @@ async function readJSON(res) {
   }
 }
 
+// A vendor message can come back with a credential inside it, and a message is
+// the kind of thing that ends up in a terminal or a log. The key is cut here so
+// it never gets that far.
+const KEY = /(vela_ctrl_|sk-amr-)[A-Za-z0-9_-]+/g
+const scrub = (s) => s.replace(KEY, (_, prefix) => `${prefix}…`)
+
 // said() is the vendor's own words, never a page of HTML.
 function said(body, fallback) {
   const raw = body?.error?.message ?? body?.message ?? body?.error ?? body?.__text
-  const s = typeof raw === "string" ? raw.trim() : ""
+  const s = typeof raw === "string" ? scrub(raw.trim()) : ""
   if (!s || s.startsWith("<")) return fallback
   return s.length > 300 ? s.slice(0, 300) + "…" : s
 }
@@ -710,4 +716,4 @@ export const OpenDesignAuthPlugin = async () => {
 
 // _internal is what the tests read through; magpie calls every exported
 // function as a plugin, so only the plugin itself is exported bare.
-export const _internal = { authOf, signFor, plainThinkingSse, allowances, controlKeyOf, credits, modelsOf, money, rateOf, runtimeKeyOf, said, startDevice, thePlan, usedPercent, waitForDevice, windowName, when, workspaceOf }
+export const _internal = { authOf, signFor, plainThinkingSse, allowances, controlKeyOf, credits, modelsOf, money, rateOf, runtimeKeyOf, said, scrub, startDevice, thePlan, usedPercent, waitForDevice, windowName, when, workspaceOf }
