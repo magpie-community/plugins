@@ -22,7 +22,7 @@ import { expandToolSchema } from "./tool-schema.mjs"
 import { processExists } from "./proc.mjs"
 import { fitTools } from "./tool-budget.mjs"
 import { cloakUser, DEFAULT_SLASH_COMMANDS, defuseSlashCommands, hint, outgoing, restoreSlashCommands, turnsAway } from "./cloak.mjs"
-import { modelUsageCursor, modelUsageAfter, sessionDbPath } from "./step-usage.mjs"
+import { modelUsageCursor, modelUsageAfter, sessionDbPath, lastModelStep, plannedToolCalls } from "./step-usage.mjs"
 import { IMAGE_MODEL_ID, handleImageFetch, imageModelEntry, imageRoute } from "./image.mjs"
 import { reapOneshotChildren } from "./oneshot-acp.mjs"
 import { agentSummaryMode, agentSummaryRewrite, runAgentSummary } from "./agent-summary.mjs"
@@ -2286,6 +2286,9 @@ class Turn {
     this.finalized = false
     this.cancelRequested = false
     this.steering = false
+    // An MCP call arrived while a steer waited for the generation's planned
+    // calls that was not one of them (waitSteerCommitted).
+    this.steerStray = false
     this.stepSeq = 0
     this.lastToolStep = null
     this.promptInFlight = false
@@ -2763,14 +2766,32 @@ class Turn {
   // Waits until agy finishes recording the MCP responses for `pendingIds`
   // (emits tool_call_update, moves on to generation, or closes the turn) so a
   // follow-up session/cancel does not abort an in-flight MCP tool execution.
-  waitAcpToolsCommitted(pendingIds, timeoutMs) {
+  // Waits until agy is done with the tool round the steer answered: every call
+  // of that generation got its result (`pendingPlanned`), and agy finished
+  // recording the MCP responses for the calls already answered (`pendingIds`)
+  // and for the planned calls it went on to run (emits tool_call_update, moves
+  // on to generation, or closes the turn). The session/cancel that follows
+  // then does not abort an in-flight MCP tool execution.
+  // False when agy instead moved on to its own output with a planned call
+  // unanswered, sent a call the steer did not plan, or ended the turn short of
+  // them: cancelling then would leave the session without a result the client
+  // already sent. The caller replays in a new session.
+  waitSteerCommitted(pendingIds, pendingPlanned, timeoutMs) {
+    const unanswered = () => pendingPlanned.some((call) => !call.mcpResponded)
+    const blocked = () => this.steerStray ||
+      (unanswered() && (this.sawGenerationOutput || this.done || this.finalized))
     const remaining = () => {
-      if (this.done || this.finalized || this.sawGenerationOutput) return false
+      if (this.done || this.finalized || this.sawGenerationOutput) return unanswered()
+      if (unanswered()) return true
+      // The calls of a planned generation run in turn: wait for all of them,
+      // the first calls alone are not the round agy is in.
+      if (pendingPlanned.length) return this.activeAcpToolCalls.size > 0
       for (const id of pendingIds) {
         if (this.activeAcpToolCalls.has(id)) return true
       }
       return false
     }
+    if (blocked()) return Promise.resolve(false)
     if (!remaining()) return Promise.resolve(true)
     return new Promise((resolve) => {
       let settled = false
@@ -2783,9 +2804,10 @@ class Turn {
         resolve(ok)
       }
       const check = () => {
-        if (!remaining()) finish(true)
+        if (blocked()) finish(false)
+        else if (!remaining()) finish(true)
       }
-      const timer = setTimeout(() => finish(!remaining()), timeoutMs)
+      const timer = setTimeout(() => finish(!blocked() && !remaining()), timeoutMs)
       timer.unref?.()
       this.acpToolWaiters.push(check)
     })
@@ -3549,13 +3571,19 @@ class Proc {
   }
 
   // Answers the pending calls with the results the client sent, waits for agy
-  // to commit those MCP responses before cancelling what it would do next, and
-  // leaves the session at `history`, ready for the steer's prompt. False when
-  // anything is off; the caller then replays in a new session, as before.
+  // to finish the calls of that generation (the ones it has not reached yet are
+  // answered when it gets to them, #acceptPlanned) before cancelling what it
+  // would do next, and leaves the session at `history`, ready for the steer's
+  // prompt. False when anything is off; the caller then replays in a new
+  // session, as before.
   async steerInSession(turn, results, history) {
     if (this.dead || this.stopping || this.retiring || this.turn !== turn || turn.steering || turn.done ||
       turn.finalized || !Array.isArray(history)) return false
     this.keepWorkspace()
+    // agy runs a generation's calls one at a time, so a call it has not reached
+    // has no result on its side yet: it gets one when agy gets there. Giving
+    // the live session up for it replayed the whole history cold.
+    const pendingPlanned = results.filter(({ call }) => call.planned && !call.mcpSeen).map(({ call }) => call)
     // agy offloads an image in an MCP result to a file the model can't open,
     // so the call is answered with its text and the image goes in the
     // steer's prompt (withoutAnswered keeps it there).
@@ -3574,7 +3602,8 @@ class Proc {
       turn.steering = false
       return false
     }
-    if (pendingAcpIds.size && !(await turn.waitAcpToolsCommitted(pendingAcpIds, mcpCommitWaitMs()))) {
+    if ((pendingAcpIds.size || pendingPlanned.length) &&
+      !(await turn.waitSteerCommitted(pendingAcpIds, pendingPlanned, mcpCommitWaitMs()))) {
       return false
     }
     if (this.dead || this.stopping || this.retiring) return false
@@ -3630,6 +3659,7 @@ class Proc {
         : null
       turn.stepCursor = turn.stepsFile ? modelUsageCursor(turn.stepsFile) : null
       if (turn.stepsFile && turn.stepCursor === null) this.stepUsageTrusted = false
+      turn.planAfter = turn.stepsFile && planSiblingsEnabled() ? lastModelStep(turn.stepsFile) : null
       // Content a cancelled turn never delivered still belongs to the session.
       let promptParts = mergePromptParts(this.unsentPrompt, toPromptParts(content))
       this.unsentPrompt = null
@@ -3990,6 +4020,24 @@ class Proc {
     if (!turn || turn.done || turn.finalized) {
       throw new Error("agy bridge: no active turn for MCP call")
     }
+    // A steer waits for the rest of the generation the client already answered:
+    // the call agy has just reached gets its result now (#acceptPlanned), so the
+    // session/cancel that follows ends a tool round agy finished, not one it
+    // is running. A call it did not plan before the cancel is on its way fails
+    // the steer: it would keep running past the cancelled round with a result
+    // the client never sent. One arriving with or after the cancel is held
+    // quiet below, as it always was.
+    if (turn.steering && !turn.cancelRequested) {
+      const steered = this.#acceptSteered(turn, message, socket)
+      if (steered) return steered
+      // It fails the steer only when the steer is answering a planned batch:
+      // otherwise the call is the trailing sibling a plain steer has always
+      // held quiet below, never one the client already paid for.
+      if (turn.calls.some((call) => call.planned)) {
+        turn.steerStray = true
+        turn.notifyAcpTools()
+      }
+    }
     if (turn.cancelRequested || turn.steering) {
       // Hold any trailing sibling MCP call quiet while session/cancel is on its
       // way so agy aborts it via cancellation instead of advancing to a new step.
@@ -4031,6 +4079,12 @@ class Proc {
     const running = turn.calls.find((call) => call.deferred && !call.lateDelivered &&
       call.name === name && stableJSON(call.arguments) === signature)
     if (running) return this.#acceptWait(turn, running, socket)
+    const open = turn.calls.filter((call) => call.planned && !call.mcpSeen && call.name === name)
+    // agy's own arguments are normalized the same way on both sides
+    // (mcpArguments), so a mismatch is a call the model improvised, not one
+    // of the generation's planned calls: it goes to the client as new.
+    const planned = open.find((call) => stableJSON(call.arguments) === signature)
+    if (planned) return this.#acceptPlanned(turn, planned, signature, socket)
     const call = {
       id: "toolu_" + randomUUID().replace(/-/g, "").slice(0, 24),
       name,
@@ -4061,6 +4115,122 @@ class Proc {
     call.deadline = setTimeout(() => { this.#deferCall(turn, call).catch(() => {}) }, ideCallDeadline())
     call.deadline.unref?.()
     turn.push({ type: "tool", call })
+    this.#planSiblings(turn, call)
+    turn.arm()
+    return call
+  }
+
+  #watchMcpSocket(turn, call, socket) {
+    socket.once("close", () => {
+      if (!call.mcpResponded && !this.stopping) {
+        turn.fail(new Error(`agy bridge: MCP helper disconnected during ${call.name}`))
+        dropFromPool(this)
+        this.stop().catch(() => {})
+      }
+    })
+  }
+
+  // agy runs the calls of one generation one at a time: it sends the next to
+  // MCP only once the previous has its result, so the client would get them
+  // one response each. They are all in agy's store before the first runs, so
+  // the rest go out now, with the first, as the client's API would send them;
+  // each is answered from the client's result when agy reaches it. Any doubt
+  // (no store, an unreadable step, a call that isn't a client tool) leaves
+  // the generation as it was, one call per response.
+  #planSiblings(turn, first) {
+    if (turn.planAfter == null || !turn.stepsFile) return
+    const plan = plannedToolCalls(turn.stepsFile, turn.planAfter)
+    if (!plan || plan.idx == null) return
+    turn.planAfter = plan.idx
+    if (plan.settledAfter || plan.calls.length < 2) return
+    const planned = []
+    for (const [index, entry] of plan.calls.entries()) {
+      if (!entry.name.startsWith(IDE_TOOL_PREFIX)) return
+      const name = entry.name.slice(IDE_TOOL_PREFIX.length)
+      const tool = this.tools.find((item) => item.name === name)
+      if (!tool) return
+      let args
+      try { args = entry.args ? JSON.parse(entry.args) : {} } catch { return }
+      if (!args || typeof args !== "object" || Array.isArray(args)) return
+      args = mcpArguments(name, tool, args)
+      if (index === 0) {
+        if (name !== first.name) return
+        // the store read is not the generation agy is running: leave it as it was
+        if (stableJSON(args) !== stableJSON(first.arguments)) {
+          logBridgeEvent(this, turn, "plan", "first_args_differ", {}, {})
+          return
+        }
+        continue
+      }
+      planned.push({ name, args })
+    }
+    for (const { name, args } of planned) {
+      const call = {
+        id: "toolu_" + randomUUID().replace(/-/g, "").slice(0, 24),
+        name,
+        arguments: args,
+        planned: true,
+        mcpSeen: false,
+        mcpResponded: false,
+        ready: false,
+        socket: null,
+        result: null,
+        rawResultKey: null,
+        deferred: false,
+        lateDelivered: false,
+        deadline: null,
+        stillRunning: 0,
+        clientSeen: false,
+      }
+      turn.calls.push(call)
+      toolCalls.set(call.id, { proc: this, turn, call })
+      turn.push({ type: "tool", call })
+    }
+    logBridgeEvent(this, turn, "plan", "siblings", {}, { planned: planned.length })
+  }
+
+  // The planned call of the steered generation agy has just reached, answered
+  // with the client's result (#acceptPlanned). Null when this MCP call is not
+  // one of them: the steer then gives the session up.
+  #acceptSteered(turn, message, socket) {
+    const name = message.name
+    const tool = this.tools.find((item) => item.name === name)
+    const args = message.arguments ?? {}
+    if (!tool || !args || typeof args !== "object" || Array.isArray(args)) return null
+    const open = turn.calls.filter((call) => call.planned && !call.mcpSeen && call.result && call.name === name)
+    if (!open.length) return null
+    const signature = stableJSON(mcpArguments(name, tool, args))
+    // The same exact match the plain path requires: an improvised call is
+    // not a planned one even when it names the same tool, and a steer then
+    // gives the session up rather than answering it with a result it did not earn.
+    const call = open.find((item) => stableJSON(item.arguments) === signature)
+    // No exact match: the call is an improvised one that only shares the name,
+    // so it falls through to the stray guard below instead of answering with
+    // the result of a planned call it is not.
+    if (!call) return null
+    return this.#acceptPlanned(turn, call, signature, socket)
+  }
+
+  // agy reached a call that already went to the client with its generation.
+  #acceptPlanned(turn, call, signature, socket) {
+    call.mcpSeen = true
+    call.socket = socket
+    if (stableJSON(call.arguments) !== signature) {
+      logBridgeEvent(this, turn, "plan", "args_differ", {}, {})
+    }
+    this.#watchMcpSocket(turn, call, socket)
+    if (call.result) {
+      this.#respondMcp(call, { result: call.result })
+      // a steer waiting for this call (waitSteerCommitted) moves on.
+      turn.notifyAcpTools()
+      turn.arm()
+      return call
+    }
+    // agy got here before the client answered: an earlier call of the
+    // generation was answered "still running" and agy moved on.
+    call.ready = true
+    call.deadline = setTimeout(() => { this.#deferCall(turn, call).catch(() => {}) }, ideCallDeadline())
+    call.deadline.unref?.()
     turn.arm()
     return call
   }
@@ -4152,6 +4322,13 @@ class Proc {
     let delivered = 0
     for (const { call, result, rawKey } of this.validateResults(results).values()) {
       clearTimeout(call.deadline)
+      if (call.planned && !call.mcpSeen) {
+        // Answered when agy reaches it (#acceptPlanned).
+        call.result ??= result
+        call.rawResultKey ??= rawKey
+        delivered++
+        continue
+      }
       if (call.deferred) {
         if (!call.result) {
           call.result = result
@@ -4259,6 +4436,8 @@ class Proc {
     for (const call of turn.calls) {
       clearTimeout(call.deadline)
       if (call.id && toolCalls.get(call.id)?.call === call) toolCalls.delete(call.id)
+      // A call the client ran that agy never reached: its history lacks it.
+      if (call.planned && !call.mcpSeen && call.result) this.historyInvalid = true
       if (call.mcpSeen && !call.mcpResponded) {
         this.historyInvalid = true
         this.#respondMcp(call, turn.closeNote
@@ -5969,6 +6148,24 @@ function unwrapCallMcpArguments(args) {
     // Keep the raw string so upstream schema/tool errors stay visible.
   }
   return args
+}
+
+// The arguments agy hands MCP for a call the model wrote, normalized as
+// acceptMcpCall normalizes them (it consumes agy's internal toolSummary,
+// unwraps call_mcp_tool's Arguments). Planned calls read back from agy's
+// store are matched with the same shape (#planSiblings, #acceptSteered).
+function mcpArguments(name, tool, args) {
+  let normalized = { ...args }
+  delete normalized.toolSummary
+  if (tool.inputSchema?.properties?.toolSummary) {
+    normalized = { ...normalized, toolSummary: name === "run_command" ? "Run command" : name }
+  }
+  if (name === "call_mcp_tool") normalized = unwrapCallMcpArguments(normalized)
+  return normalized
+}
+
+function planSiblingsEnabled() {
+  return !/^(?:0|false|off|no|disabled)$/i.test(process.env.AGY_BRIDGE_PLAN_SIBLINGS || "")
 }
 
 function parseUserImage(block) {
