@@ -3013,7 +3013,12 @@ const CALLS_PAGES = 50
 // has its event id (rid), time, model, tokens (in is the uncached rest, as
 // magpie counts it), its cost in USD and its conversation. A page Cursor
 // won't give fails the reading: magpie asks again from the same time.
-async function callsOf(tok, since, signal) {
+//
+// With own, the events of this plugin's own conversations are listed too,
+// marked own: magpie's gateway counted them here, and magpie tells its
+// other computers signed in to the account, whose plugins don't know these
+// conversations and list them as outside calls (plugins#1835).
+async function callsOf(tok, since, signal, own = false) {
   await readMine()
   const me = await meOf(tok)
   const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0)
@@ -3040,7 +3045,8 @@ async function callsOf(tok, since, signal) {
       const at = num(ev?.timestamp)
       if (!t || !at || at < since) continue
       if (me && ev.owningUser != null && String(ev.owningUser) !== me) continue
-      if (ev.conversationId && mine.ids.has(ev.conversationId)) continue
+      const ours = Boolean(ev.conversationId && mine.ids.has(ev.conversationId))
+      if (ours && !own) continue
       const rid = String(ev.usageEventId ?? "") || `${ev.conversationId ?? ""}:${at}:${ev.model ?? ""}`
       const cents = t.totalCents ?? ev.chargedCents
       out.push({
@@ -3053,6 +3059,7 @@ async function callsOf(tok, since, signal) {
         cache_write: num(t.cacheWriteTokens),
         ...(cents == null ? {} : { cost: num(cents) / 100 }),
         ...(ev.conversationId ? { session: String(ev.conversationId) } : {}),
+        ...(ours ? { own: true } : {}),
       })
     }
     const total = num(body?.totalUsageEventsCount)
@@ -4148,11 +4155,12 @@ export async function CursorAuthPlugin(input) {
         return { ...read, windows, ...(plan ? { plan } : {}), signIn: "kept" }
       },
       // magpie's: the account's calls from since (ms) on that didn't go
-      // through magpie, for its Usage page (callsOf). A failure is thrown:
-      // magpie reads them again from the same time.
-      async calls(getAuth, provider, { since = Date.now() - 30 * 86_400_000, signal } = {}) {
+      // through magpie, for its Usage page (callsOf), and with own those
+      // that did, marked own. A failure is thrown: magpie reads them again
+      // from the same time.
+      async calls(getAuth, provider, { since = Date.now() - 30 * 86_400_000, own = false, signal } = {}) {
         const tok = await tokenOf(await getAuth())
-        return { calls: await callsOf(tok, Math.max(0, Number(since) || 0), signal) }
+        return { calls: await callsOf(tok, Math.max(0, Number(since) || 0), signal, own === true) }
       },
     },
     // the session the request is part of, for the conversation_id

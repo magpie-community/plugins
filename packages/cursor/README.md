@@ -400,8 +400,12 @@ uncached part; cache reads and writes are apart) and cost in USD
 conversations this plugin ran itself, which magpie counted already: their
 ids are kept for 40 days in
 `$XDG_DATA_HOME/opencode-cursor-auth/conversations.json`
-(`~/.local/share/…` without it). Cursor's events don't say which client
-made them, so the editor and `cursor-agent` are counted together.
+(`~/.local/share/…` without it). When magpie asks with `own`
+(plugins#1835), those events are listed too, marked `own: true`: magpie
+doesn't count them again, and tells its other computers signed in to the
+same account, through usage sync, that its gateway served them, so they
+don't count them as outside calls either. Cursor's events don't say which
+client made them, so the editor and `cursor-agent` are counted together.
 
 ### Included usage only (optional)
 

@@ -81,6 +81,36 @@ test("the account's own events from since on, less its other members' and this p
   expect(ask.body.page).toBe(1)
 })
 
+// magpie asks with own (plugins#1835): this plugin's own conversations
+// events are listed too, marked own, so magpie tells its other computers
+// signed in to the account that its gateway counted them; an older magpie,
+// which doesn't ask, gets them left out as before
+test("with own, this plugin's own conversations' events are listed, marked own", async () => {
+  const since = Date.now() - 86_400_000
+  _internal.ownConversation("conv-magpie-own")
+  serve([
+    {
+      totalUsageEventsCount: 3,
+      usageEventsDisplay: [
+        event("ev-own", since + 3000, "conv-magpie-own"),
+        event("ev-out", since + 2000, "conv-editor"),
+        event("ev-team", since + 1000, "conv-magpie-own", { owningUser: "111" }),
+      ],
+    },
+  ])
+  const hooks = await CursorAuthPlugin()
+  const { calls } = await hooks.auth.calls(async () => auth(), {}, { since, own: true })
+  expect(calls.map((c) => [c.rid, c.own])).toEqual([
+    ["ev-out", undefined],
+    ["ev-own", true],
+  ])
+  expect(calls[1]).toEqual({ rid: "ev-own", t: since + 3000, model: "grok-4.7-medium", in: 1200, out: 300, cache_read: 45000, cache_write: 0, cost: 0.00415, session: "conv-magpie-own", own: true })
+  const old = await hooks.auth.calls(async () => auth(), {}, { since })
+  expect(old.calls.map((c) => c.rid)).toEqual(["ev-out"])
+  const truthy = await hooks.auth.calls(async () => auth(), {}, { since, own: "yes" })
+  expect(truthy.calls.map((c) => c.rid)).toEqual(["ev-out"])
+})
+
 test("every page is read, up to the total", async () => {
   const since = Date.now() - 86_400_000
   const page = (from, n) => ({ totalUsageEventsCount: 150, usageEventsDisplay: Array.from({ length: n }, (_, i) => event("p" + (from + i), since + 10 + from + i, "c")) })
