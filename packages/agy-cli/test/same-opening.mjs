@@ -104,6 +104,39 @@ test("a conversation that went on, then opened again from its start, keeps its a
   assert.equal(rows.at(-1).first_diff, undefined)
 })
 
+// plugins#1757: two conversations open the same way, and their answers
+// differ only by an id of a key's form (tok-abcdefgh, tok-qrstuvwx), which
+// masking's tolerance reads as one key re-shaped (sameTextUpToMasking). The
+// first one's next turn is that conversation's, never the second one's
+// live session: it replays its own history in a session of its own.
+for (const spare of ["0", "1"]) {
+  test(`a same-opening conversation whose answer differs only by a key-shaped id goes on in its own history (spares ${spare === "1" ? "on" : "off"})`, async () => {
+    await withKit({ env: { AGY_BRIDGE_SPARE: spare } }, async (kit) => {
+      const answer = (text) => async (agent) => {
+        await agent.text(text)
+        return { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 4 } }
+      }
+      kit.prompts[0] = answer("OK tok-abcdefgh")
+      kit.prompts[1] = answer("OK tok-qrstuvwx")
+      kit.defaultPrompt = answer("next")
+      const first = await readSse(await kit.request(single()))
+      await readSse(await kit.request(single()))
+      const opened = calls(kit, "session/new")
+      assert.equal(opened.length, 2)
+      const followUp = await readSse(await kit.request({
+        ...single(),
+        messages: [...single().messages, { role: "assistant", content: first.content }, { role: "user", content: "and again" }],
+      }))
+      assert.equal(followUp.error, null)
+      assert.equal(calls(kit, "session/new").length, 3, "the first conversation went on in the second one's session")
+      const prompt = calls(kit, "session/prompt").at(-1)
+      const text = (prompt.params?.prompt || []).map((part) => part.text || "").join("")
+      assert.notEqual(prompt.params.sessionId, calls(kit, "session/prompt")[1].params.sessionId)
+      assert.ok(text.includes("tok-abcdefgh") && !text.includes("tok-qrstuvwx"), text)
+    })
+  })
+}
+
 test("an agy that can't close a session isn't given a second one while it holds a conversation", async () => {
   await withKit({ sessionClose: false }, async (kit) => {
     const body = single()

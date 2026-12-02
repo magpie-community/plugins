@@ -2913,6 +2913,9 @@ class Proc {
     this.unsentPrompt = null
     this.turn = null
     this.expectedMessages = null
+    // the histories of the conversations that opened as this one did and
+    // left their key to it (siblingsLeaving), as historyDigest has them
+    this.siblingHistories = []
     this.toolsVersion = 1
     this.listedVersion = 0
     this.listWaiters = []
@@ -2992,6 +2995,7 @@ class Proc {
     this.historyInvalid = false
     this.unsentPrompt = null
     this.expectedMessages = null
+    this.siblingHistories = []
     this.omittedHistoryTokens = 0
     this.lastCacheRatio = undefined
     this.pendingFlattenedTurn = undefined
@@ -3504,6 +3508,12 @@ class Proc {
     if (this.historyInvalid) return false
     if (this.expectedMessages == null) return !this.turn && !this.hasSentFirstTurn
     if (sameHistory(this.expectedMessages, messages)) return true
+    // The history of a conversation that opened as this one did and left
+    // its key to it is that conversation's, not this one's masked another
+    // way: every tolerance below would take a reply that differs only by an
+    // id of a key's form (sess-abcdefgh, sess-qrstuvwx) for one key
+    // re-shaped, and go on in the other conversation's session (plugins#1757).
+    if (this.siblingHistories.length && this.siblingHistories.includes(historyDigest(messages))) return false
     // magpie's masking can mask a text the session already has differently
     // on a later request: the local model that missed it under load (the
     // rules masked it alone) reads it for a later one, and a value in an
@@ -5559,6 +5569,7 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
   let why = forceNew && opts.dropReason ? opts.dropReason : "no_live"
   let historyDiff
   let key = convKey
+  let siblings = null
   if (existing && !existing.dead && existing.turn && isFreshConversation && !forceNew &&
     !opts.hasToolResults && !existing.turn.cancelRequested && existing.turn.model !== opts.model) {
     // A new conversation that opens as a running one did (one system prompt and
@@ -5633,11 +5644,12 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
       if (!isFreshConversation && (why === "history" || (why === "forced" && opts.resumeStep)) &&
         parkRebase(existing, null, opts.messages, opts.history, opts, convKey)) opts.rebase = true
     }
+    if (why === "fresh_after_first") siblings = siblingsLeaving(existing)
     if (!forceNew && launch && (statelessRequest(opts)
       ? statelessDonor(existing, launch, opts.userId || "", opts.sessionScope || "", opts.workDir)
       : why === "fresh_after_first" && sameOpeningDonor(existing, launch, opts))) {
       // the same stateless request again: its agy answers it in a new session
-      return await reuseStateless(existing, key, opts, why)
+      return await reuseStateless(existing, key, opts, why, siblings)
     }
     existing.retiring = true
     dropFromPool(existing)
@@ -5679,6 +5691,7 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
     throw error
   }
   pool.set(key, proc)
+  if (siblings) proc.siblingHistories = siblings
   // the next new conversation of this account and folder takes one ready
   warmSpare(agyPath, opts.workDir).catch(() => {})
   // Why this request got a new agy session, so a cache that never hits can be
@@ -5704,7 +5717,7 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
 // boots its backend and takes seconds, a later one milliseconds. The
 // donor's conversation keeps no live session: a follow-up to it replays its
 // history, as after any lost session.
-async function reuseStateless(donor, key, opts, why) {
+async function reuseStateless(donor, key, opts, why, siblings = null) {
   const previousKey = donor.convKey
   dropFromPool(donor)
   // its session is closed, and resuming it elsewhere would share this agy's folder
@@ -5717,6 +5730,7 @@ async function reuseStateless(donor, key, opts, why) {
     throw error
   }
   pool.set(key, donor)
+  if (siblings) donor.siblingHistories = siblings
   donor.sessionReason = why
   logSessionEvent(donor, why, {
     fresh: true, resumed: false, spare: false, parked: false, reused: true,
@@ -7374,6 +7388,17 @@ function historyDigest(messages) {
 
 function historyKey(messages) {
   return stableJSON(historyRows(messages))
+}
+
+// The most histories of earlier same-opening conversations a session keeps.
+const SIBLING_HISTORIES_MAX = 8
+
+// What a new conversation that opens as `proc`'s did (fresh_after_first)
+// keeps of it as it takes the key: the history it leaves, so that
+// conversation's next turn is told apart from this one's (matchesHistory).
+function siblingsLeaving(proc) {
+  const own = Array.isArray(proc?.expectedMessages) && proc.expectedMessages.length ? [historyDigest(proc.expectedMessages)] : []
+  return [...own, ...(proc?.siblingHistories || [])].slice(0, SIBLING_HISTORIES_MAX)
 }
 
 // Assistant-prefill support: a trailing text-only assistant message is a

@@ -531,7 +531,9 @@ async function handle(message) {
         if (!fs.existsSync(statePath(params.sessionId))) throw { code: -32602, message: "Conversation Not Found" }
         prompts = JSON.parse(fs.readFileSync(statePath(params.sessionId), "utf8")).prompts
       }
-      session = { id: message.method === "session/new" ? "sess-" + Math.random().toString(36).slice(2, 10) : params.sessionId, prompts }
+      // letters alone: two ids are always of one key's form, as the
+      // same-opening checks need them to be (plugins#1757)
+      session = { id: message.method === "session/new" ? "sess-" + Array.from({ length: 8 }, () => "abcdefghijklmnopqrstuvwxyz"[Math.floor(Math.random() * 26)]).join("") : params.sessionId, prompts }
       model = "gemini-test-medium"
       await connectIde()
       log({
