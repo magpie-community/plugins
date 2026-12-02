@@ -342,6 +342,10 @@ DeepSeek Harness 的第一句 "You are an AI agent powered by DeepSeek Harness."
 "The browser provides no implicit DOM, route, or screenshot context."（#1105）原样发出也会被回 429，
 分别改成 "You're …" 和 "The browser gives …" 再发。
 
+WorkBuddy 的第一行 "This conversation is powered by <模型>"（#1871）不论写的是哪个模型，在系统提示词
+和用户轮次里都会被回 429。插件把整行（模型名和后面的标注）换成 "This conversation is powered by an AI
+model." 再发，系统提示词、用户轮次和工具结果里都一样。
+
 agy 会把提示词里任何位置的命令名当成用户在运行这个命令：前后是空白（或在开头、结尾）的 `/learn`
 （或 `/plan`、`/goal` 等，以及会话自己的技能）会让 agy 把这个命令的整段说明加进本轮。系统提示词或技能
 列表里提到命令名，比如 Cindy 的 "invokes /learn or /skill:learn in Pi"，曾让每一轮都启动 agy 的

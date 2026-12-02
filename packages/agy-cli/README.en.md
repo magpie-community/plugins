@@ -524,6 +524,12 @@ implicit DOM, route, or screenshot context." in its Web GUI paragraph
 (#1105) get the 429 as written too, so they go as "You're …" and "The
 browser gives …".
 
+WorkBuddy's first line, "This conversation is powered by <model>" (#1871),
+gets the 429 whichever model it names, in the system prompt and in a
+user's turn alike. The whole line, model and any label after it, goes as
+"This conversation is powered by an AI model.", in the system prompt, a
+user's turn and a tool result.
+
 agy reads a command name anywhere in a prompt as the user running that
 command: `/learn` (or `/plan`, `/goal`, …, or a skill of the session's)
 between spaces, or at the start or end, gets the command's whole text added

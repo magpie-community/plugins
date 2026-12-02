@@ -271,7 +271,8 @@ function noteMinimalAgent() {
 // …" (#1151), and with only agy's own prompt the same account answers
 // (bzs_1 on X, 11-15). The client's system prompt goes in the first user
 // turn instead, as <external_system_instructions>, where only Codex's GPT-5
-// lines were turned away (cloak.mjs, USER_TURNED_AWAY). AGY_BRIDGE_SYSTEM_APPEND=1
+// lines were turned away, and since 12-02 WorkBuddy's first line (cloak.mjs,
+// USER_TURNED_AWAY). AGY_BRIDGE_SYSTEM_APPEND=1
 // goes back to the session instructions.
 const systemAppend = () => /^(?:1|true|on|yes)$/i.test(process.env.AGY_BRIDGE_SYSTEM_APPEND || "")
 const FORWARD_THINKING = process.env.AGY_BRIDGE_THINKING !== "0"
@@ -3679,7 +3680,8 @@ class Proc {
         // here resumes at them (parkStep), never at the turn before
         if (!parkStep(this)) unpark(this.convKey)
         // agy hands Antigravity the prompt as a user's turn, where Codex's
-        // GPT-5 lines are turned away too (cloak.mjs, USER_TURNED_AWAY), and
+        // GPT-5 lines and WorkBuddy's first line are turned away too
+        // (cloak.mjs, USER_TURNED_AWAY), and
         // reads a command name anywhere in it as the user running that
         // command (cloak.mjs, defuseSlashCommands)
         promptParts = userTurnParts(promptParts, this.slashCommands)
@@ -6572,8 +6574,9 @@ function instructionsIdentity(text) {
 // USER_CLOAK marks a session parked since its prompts went as cloakUser
 // says. One parked before keeps a user's turn with Codex's GPT-5 line as
 // written in agy's own copy, and every turn on it would be turned away, so
-// it is not resumed: a new session gets the history as it goes now.
-const USER_CLOAK = 1
+// it is not resumed: a new session gets the history as it goes now. 2 since
+// WorkBuddy's first line goes reworded in a user's turn too (#1871).
+const USER_CLOAK = 2
 // A parked entry's instructionsInSession says where its instructions went.
 // A session agy opened with them appended keeps them in its own system
 // instruction, so every turn on it is turned away as before; it is resumed
