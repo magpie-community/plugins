@@ -1,6 +1,8 @@
 {
   "version": 1,
   "plugins": [
+    { "package": "magpie-squeeze", "name": "Squeeze", "kind": "middleware", "community": true,
+      "summary": { "en": "Image compression at the gateway: re-encode oversized image uploads with sharp, drop duplicate and old history images, and trim repeated tool text so conversations grow slower. Cuts upload bytes per request.", "zh": "网关端图片与上下文压缩：用 sharp 重编码过大的上传图片、替换本轮重复图和较早的历史图片，并精简重复的工具文本，让对话上下文积累变慢。逐请求削减上行字节。" } },
     { "package": "magpie-compress-core", "name": "Compress Core", "kind": "middleware", "community": true,
       "summary": { "en": "Context compression with composable strategies, a settings page and local per-request statistics. Safe preset includes deduplication, text cleanup, tabular compaction and CCR references backed by a local original-text store; lossy strategies are opt-in.", "zh": "可组合的上下文压缩策略，带设置页和本机逐请求统计。Safe 预设包含去重、文本清理、表格压缩及依赖本地原文存储的 CCR 引用；有损策略需主动开启。" } },
     { "package": "@magpie-community/opencode-v0-auth", "name": "Vercel v0", "providers": ["v0"], "community": true,
