@@ -1,0 +1,47 @@
+# DuMate-bridge
+
+DuMate-bridge 是 Magpie 的供应商插件。它把 Magpie 发来的 OpenAI Chat Completions 请求转换为百度搭子 DuMate Agent API 的会话与事件，再把回复转换回 Magpie 可用的格式。插件直接使用 `https://api.dumate.cn/api/dma/v1`，不需要阿里云百炼或百度千帆的密钥。
+
+## 安装
+
+需要支持供应商插件的 Magpie。在 Magpie 的「插件 → 发现」中搜索 **DuMate-bridge** 并安装，或在终端运行：
+
+```bash
+magpie plugin add @magpie-community/opencode-dumate-auth
+magpie plugin login dumate-bridge
+magpie provider test dumate-bridge qwen4-max
+```
+
+也可以下载仓库并用 `magpie plugin add /你的绝对路径/packages/dumate-bridge` 从本地文件夹安装。
+
+登录时输入 **DuMate API Key**。模型选择器中的供应商 ID 是 `dumate-bridge`，例如 `dumate-bridge/qwen4-max`。`BC-5.5-H` 在 DuMate API 中的模型 ID 是 `claude-haiku-5-5`，因此在 Magpie 中对应 `dumate-bridge/claude-haiku-5-5`。
+
+插件按账号从 DuMate 获取模型列表。首次请求会为该账号创建一个名为 `DuMate-bridge-<哈希>` 的 Agent 和云环境，之后复用；每次聊天使用独立 Session。Agent 的内置工具默认关闭，Magpie 发来的函数工具会映射为 DuMate 自定义工具，结果会回填到原 Session。
+
+## 已支持
+
+- 普通和流式文本回复。
+- Magpie 函数工具调用及工具结果回传。
+- DuMate 模型列表自动发现。
+- 内联 Base64 PNG、JPEG、GIF、WebP 图片输入；暂不支持远程图片 URL。
+- 请求取消时中断并清理会话。
+
+## 当前限制
+
+- DuMate 的新会话 API 只能直接接收用户消息，不能直接写入过去的 assistant 消息。插件把之前的对话序列放入本轮系统上下文；跨轮对话能继续参考历史，但语义与原生消息历史不完全相同。函数工具调用和回填仍在同一个 DuMate Session 中完成。
+- DuMate 模型列表目前不提供每个模型的上下文与输出上限；插件向 Magpie 报告保守的 `32768/8192` 路由值，不代表实际模型上限。
+- 只支持 OpenAI Chat Completions 模型调用；Magpie 会把 Claude Code 等客户端的请求转为该格式后交给插件。插件本身不启动可供其他程序访问的 HTTP 服务。
+- DuMate 返回模型可用列表并不保证某次调用成功。模型服务错误会作为请求错误返回。
+
+## 开发与测试
+
+```bash
+npm test
+# 可选：使用自己的 DuMate Key 做实时测试
+DUMATE_API_KEY='你的密钥' node scripts/smoke.mjs qwen4-max
+DUMATE_API_KEY='你的密钥' node scripts/tool-smoke.mjs
+```
+
+插件无运行时 npm 依赖。若所在网络要求显式代理，Node 24 可加 `--use-env-proxy`；Magpie 自身按账号代理设置运行插件。
+
+实现依据：[Magpie 插件规则](https://usemagpie.ai/docs/zh/plugins)、[DuMate API 快速开始](https://aca.bce.baidu.com/doc/Dumate/s/8mwc0j8yi)。
