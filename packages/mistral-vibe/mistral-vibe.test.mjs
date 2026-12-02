@@ -15,6 +15,9 @@ process.env.XDG_DATA_HOME = path.join(tmp, "data")
 process.env.LOCALAPPDATA = path.join(tmp, "data")
 process.env.VIBE_ACP_PATH = path.join(here, "test", "fake-vibe-acp.mjs")
 process.env.VIBE_BRIDGE_STUB_LOG = LOG
+// how long a model vibe-acp refuses waits for its catalog; a test that
+// waits sets its own
+process.env.VIBE_BRIDGE_CATALOG_WAIT_MS = "200"
 // the user's own Vibe settings and key never reach the account's vibe-acp
 process.env.VIBE_ACTIVE_MODEL = "users-own"
 process.env.MISTRAL_API_KEY = "users-own-key"
@@ -274,6 +277,112 @@ test("a model Vibe doesn't offer is a 400, not retried", async () => {
   const res = await send({ model: "gpt-5", stream: true, system: SYSTEM, messages: [{ role: "user", content: "SAY hi" }] })
   expect(res.status).toBe(400)
   expect(res.headers.get("x-should-retry")).toBe("false")
+})
+
+// ---- the account's model catalog (#1892), the models the reporter's
+// account was offered: vibe-acp 3.2.0 downloads it into its VIBE_HOME a
+// few seconds after its first session/new, with no config_option_update.
+// test/model-catalog.json has the reporter's six ids, then two entries
+// Vibe hides (a locked model, another provider) from Vibe's own
+// tests/core/model_catalog/test_cache.py.
+const CATALOG_FILE = path.join(here, "test", "model-catalog.json")
+const REPORTED = ["deepseek-v4-1-flash-1017", "mistral-large-4-0", "mistral-medium-latest", "zai-glm-5-3", "zai-glm-5-3-flash", "zai-glm-5-3-flash-vibe-free"]
+
+async function withCatalog(env, fn) {
+  const files = [path.join(dataDir(), "home", "model_catalog_cache.json"), path.join(dataDir(), "models.json")]
+  for (const f of files) fs.rmSync(f, { force: true })
+  plugin.closeBridge()
+  Object.assign(process.env, { VIBE_BRIDGE_STUB_CATALOG: CATALOG_FILE, ...env })
+  const was = process.env.VIBE_BRIDGE_CATALOG_WAIT_MS
+  try {
+    await fn(files[0])
+  } finally {
+    plugin.closeBridge()
+    for (const k of ["VIBE_BRIDGE_STUB_CATALOG", ...Object.keys(env)]) delete process.env[k]
+    process.env.VIBE_BRIDGE_CATALOG_WAIT_MS = was
+    for (const f of files) fs.rmSync(f, { force: true })
+  }
+}
+
+test("the account's catalog, downloaded after the first session, is listed and served", async () => {
+  await withCatalog({ VIBE_BRIDGE_STUB_CATALOG_MS: "100" }, async (cache) => {
+    const first = [{ role: "user", content: "SAY one" }]
+    const r1 = await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, messages: first })
+    expect(streamed(events(await r1.text())).text).toBe("one")
+    await waitFor(() => fs.existsSync(cache))
+
+    const models = plugin.modelList()
+    expect(Object.keys(models).sort()).toEqual(REPORTED)
+    expect(models[Symbol.for("magpie.fellBack")]).toBeUndefined()
+    const ds = models["deepseek-v4-1-flash-1017"]
+    expect(ds.name).toBe("DeepSeek V4.1 Flash (Mistral Hosted)")
+    expect(ds.limit.context).toBe(1_048_576)
+    expect(Object.keys(ds.variants).sort()).toEqual(["high", "low", "medium", "none"])
+    expect(models["zai-glm-5-3"].capabilities.input.image).toBe(false)
+
+    // the same session, which offered two models and said nothing since
+    const r2 = await send({ model: "deepseek-v4-1-flash-1017", stream: true, system: SYSTEM, messages: [
+      ...first, { role: "assistant", content: [{ type: "text", text: "one" }] }, { role: "user", content: "SAY two" },
+    ] })
+    expect(r2.status).toBe(200)
+    expect(streamed(events(await r2.text())).text).toBe("two")
+    const prompts = stubLog().filter((e) => e.kind === "prompt")
+    expect(prompts.map((p) => p.model)).toEqual(["mistral-medium-3.5", "deepseek-v4-1-flash-1017"])
+    expect(prompts[1].sessionId).toBe(prompts[0].sessionId)
+  })
+})
+
+test("a first request for a catalog model waits for vibe-acp's catalog", async () => {
+  await withCatalog({ VIBE_BRIDGE_STUB_CATALOG_MS: "200", VIBE_BRIDGE_CATALOG_WAIT_MS: "8000" }, async () => {
+    const r = await send({ model: "deepseek-v4-1-flash-1017", stream: true, system: SYSTEM, messages: [{ role: "user", content: "SAY ds" }] })
+    expect(r.status).toBe(200)
+    expect(streamed(events(await r.text())).text).toBe("ds")
+    expect(stubLog().find((e) => e.kind === "prompt").model).toBe("deepseek-v4-1-flash-1017")
+    // asked for before the catalog came, and again once it had
+    const asked = () => stubLog().filter((e) => e.kind === "in" && e.method === "session/set_config_option" && e.params.configId === "model")
+    expect(asked().map((e) => e.params.value)).toEqual(["deepseek-v4-1-flash-1017", "deepseek-v4-1-flash-1017"])
+    // once the catalog is there, a model it doesn't have is refused, asked once
+    const bad = await send({ model: "gpt-5", stream: true, system: SYSTEM + " 2", messages: [{ role: "user", content: "SAY no" }] })
+    expect(bad.status).toBe(400)
+    expect(asked().filter((e) => e.params.value === "gpt-5").length).toBe(1)
+  })
+}, 20_000)
+
+test("options vibe-acp changes mid-session are kept", async () => {
+  await withCatalog({ VIBE_BRIDGE_STUB_CATALOG_MS: "50", VIBE_BRIDGE_STUB_CATALOG_NOTIFY: "1" }, async () => {
+    const r = await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, messages: [{ role: "user", content: "SAY hi" }] })
+    await r.text()
+    const kept = await waitFor(() => {
+      try {
+        const list = JSON.parse(fs.readFileSync(path.join(dataDir(), "models.json"), "utf8"))
+        return list.length === REPORTED.length && list
+      } catch {
+        return null
+      }
+    })
+    expect(kept.map((m) => m.id).sort()).toEqual(REPORTED)
+  })
+}, 15_000)
+
+test("Vibe's catalog cache is read as Vibe reads it", () => {
+  const file = path.join(tmp, "catalog-cache.json")
+  const payload = JSON.parse(fs.readFileSync(CATALOG_FILE, "utf8"))
+  const now = Date.now()
+  const at = Math.floor(now / 1000)
+  // an entry past Vibe's 30 days is one Vibe doesn't use
+  fs.writeFileSync(file, JSON.stringify({
+    old: { stored_at_timestamp: at - 31 * 86400, payload },
+    other: { stored_at_timestamp: at, payload: { models: payload.models.filter((m) => m.id === "zai-glm-5-3") } },
+  }))
+  expect(plugin.readCatalog(file, now).map((m) => m.id)).toEqual(["zai-glm-5-3"])
+  // every account signed in here, a locked model and another provider's left out
+  fs.writeFileSync(file, JSON.stringify({ a: { stored_at_timestamp: at, payload }, b: { stored_at_timestamp: at - 10, payload } }))
+  expect(plugin.readCatalog(file, now).map((m) => m.id).sort()).toEqual(REPORTED)
+  // one being written: the last one read stands
+  fs.writeFileSync(file, '{"a":{"stored_at_timestamp":')
+  expect(plugin.readCatalog(file, now).length).toBe(REPORTED.length)
+  fs.rmSync(file)
+  expect(plugin.readCatalog(file, now)).toBeNull()
 })
 
 test("a message that starts with a slash isn't a Vibe command", async () => {

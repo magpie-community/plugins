@@ -392,6 +392,12 @@ class Conv {
     const conn = new AcpConnection(child, {
       onNotify: (method, p) => {
         if (method !== "session/update") return
+        // Vibe's options changed (a catalog that landed, another profile):
+        // taken whenever they come, a turn running or not
+        if (p.update?.sessionUpdate === "config_option_update") {
+          if (p.sessionId === this.sessionId && Array.isArray(p.update.configOptions)) this.configured(p.update.configOptions)
+          return
+        }
         const t = this.turn
         if (t && p.sessionId === t.sessionId) t.onUpdate(p.update || {})
       },
@@ -449,24 +455,51 @@ class Conv {
     }
     const s = await conn.request("session/new", { cwd: this.proc.cwd, mcpServers: [] }, 60_000)
     this.sessionId = s.sessionId
-    this.config = Array.isArray(s.configOptions) ? s.configOptions : []
+    this.opened = Date.now()
     this.seen = null
-    this.bridge.offered(this.config)
+    this.configured(Array.isArray(s.configOptions) ? s.configOptions : [])
     await this.setOption("mode", "ask")
+  }
+
+  // configured takes the session's options as vibe-acp last said them, and
+  // the models they offer.
+  configured(options) {
+    this.config = options
+    this.bridge.offered(options)
   }
 
   option(id) {
     return this.config?.find((o) => o.id === id) ?? null
   }
 
+  // setModel sets the session's model. vibe-acp downloads the account's
+  // catalog a few seconds after its first session/new, and only then knows
+  // most of the account's models: one it refuses before that is asked for
+  // again once the catalog is there, while the session is young enough
+  // for it to come.
+  async setModel(model, apiKey) {
+    try {
+      await this.setOption("model", model)
+    } catch (error) {
+      const offered = this.option("model")?.options?.some((x) => x.value === model)
+      if (!(error instanceof AcpError) || offered || this.bridge.hasCatalog(apiKey)) throw error
+      if (!(await this.bridge.waitCatalog(apiKey, this.opened + this.bridge.catalogWaitMs))) throw error
+      await this.setOption("model", model)
+    }
+  }
+
+  // setOption sets one of the session's options. A model the session
+  // didn't offer is still asked for: vibe-acp resolves the name against
+  // the account's catalog (downloaded after session/new, aliases
+  // included) and refuses one it doesn't have.
   async setOption(id, value) {
     const o = this.option(id)
     if (!o || o.currentValue === value) return
-    if (Array.isArray(o.options) && !o.options.some((x) => x.value === value)) {
+    if (id !== "model" && Array.isArray(o.options) && !o.options.some((x) => x.value === value)) {
       throw new AcpError(-31002, `${id} ${value} isn't offered (${o.options.map((x) => x.value).join(", ")})`)
     }
     const r = await this.proc.conn.request("session/set_config_option", { sessionId: this.sessionId, configId: id, value }, 30_000)
-    if (Array.isArray(r?.configOptions)) this.config = r.configOptions
+    if (Array.isArray(r?.configOptions)) this.configured(r.configOptions)
     else o.currentValue = value
   }
 
@@ -502,7 +535,7 @@ function watch(turn, writer, signal) {
 }
 
 export class Bridge {
-  constructor({ findAcp, vibeHome, version = "0.1.0", extraEnv = {}, maxProcs, idleMs, toolWaitMs, batchMs, onOffered } = {}) {
+  constructor({ findAcp, vibeHome, version = "0.1.0", extraEnv = {}, maxProcs, idleMs, toolWaitMs, batchMs, catalogWaitMs, onOffered } = {}) {
     this.findAcp = findAcp
     this.vibeHome = vibeHome
     this.version = version
@@ -511,6 +544,8 @@ export class Bridge {
     this.idleMs = num(idleMs, 10 * 60_000)
     this.toolWaitMs = num(toolWaitMs, 30 * 60_000)
     this.batchMs = num(batchMs, 150)
+    // Vibe gives its catalog download 15s (MODEL_CATALOG_FETCH_TIMEOUT_S)
+    this.catalogWaitMs = num(catalogWaitMs, 15_000)
     this.onOffered = onOffered
     this.convs = new Map()
     this.byToolUse = new Map()
@@ -521,6 +556,28 @@ export class Bridge {
   offered(config) {
     const m = config.find((o) => o.id === "model")
     if (m && Array.isArray(m.options)) this.onOffered?.(m.options)
+  }
+
+  // hasCatalog is whether vibe-acp has the account's model catalog in the
+  // plugin's VIBE_HOME (vibe/core/model_catalog/cache.py), under the key's
+  // principal (vibe/core/platform_auth/_api_key.py).
+  hasCatalog(apiKey) {
+    try {
+      const entries = JSON.parse(fs.readFileSync(path.join(this.vibeHome, "model_catalog_cache.json"), "utf8"))
+      return Boolean(entries?.[hash(apiKey).slice(0, 32)]?.payload)
+    } catch {
+      return false
+    }
+  }
+
+  // waitCatalog waits until the account's catalog is there, or the
+  // deadline: whether it came.
+  async waitCatalog(apiKey, deadline) {
+    for (;;) {
+      if (this.hasCatalog(apiKey)) return true
+      if (Date.now() >= deadline) return false
+      await new Promise((r) => setTimeout(r, Math.min(250, Math.max(1, deadline - Date.now()))))
+    }
   }
 
   reap(now = Date.now()) {
@@ -607,7 +664,7 @@ export class Bridge {
       } else {
         prompt = nextPrompt(messages.slice(seen.count + 1))
       }
-      if (model) await conv.setOption("model", model)
+      if (model) await conv.setModel(model, apiKey)
       const level = conv.thinkingFor(effort)
       if (level) await conv.setOption("thinking", level)
       const turn = new Turn(this, conv, conv.sessionId, writer, messages, tools)

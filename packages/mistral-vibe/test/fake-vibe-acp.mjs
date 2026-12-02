@@ -17,9 +17,18 @@
 //                         of it read from and written to the prompt cache
 //
 // Each message in and out is appended to VIBE_BRIDGE_STUB_LOG as JSON.
+//
+// VIBE_BRIDGE_STUB_CATALOG names a file holding the account's model
+// catalog ({models: [...]}, Mistral's /model-catalog body). As vibe-acp
+// 3.2.0 does, the first session/new without a catalog cached in VIBE_HOME
+// offers the two built-in models, and the catalog is written to
+// VIBE_HOME/model_catalog_cache.json VIBE_BRIDGE_STUB_CATALOG_MS later,
+// with no config_option_update unless VIBE_BRIDGE_STUB_CATALOG_NOTIFY is
+// set. From then on its models are offered instead of the built-in ones.
 import fs from "node:fs"
+import path from "node:path"
 import { spawn } from "node:child_process"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 
 const LOG = process.env.VIBE_BRIDGE_STUB_LOG || ""
 const log = (entry) => {
@@ -42,13 +51,52 @@ const MODELS = [
   { value: "mistral-large-4-0", name: "Mistral Large 4", description: "mistral-large-4-0", _meta: { thinking_levels: ["low", "medium", "high"] } },
 ]
 
+// The account's catalog, as Vibe keeps it (keyed_json_cache.py), under
+// the key's principal (sha256, 32 hex digits).
+const CATALOG = process.env.VIBE_BRIDGE_STUB_CATALOG || ""
+const CACHE = path.join(process.env.VIBE_HOME || ".", "model_catalog_cache.json")
+const principal = createHash("sha256").update(process.env.MISTRAL_API_KEY || "").digest("hex").slice(0, 32)
+let catalog = null // the catalog's models as model options, once there is one
+let aliases = new Map() // a catalog alias → its model's id
+function loadCatalog() {
+  try {
+    const payload = JSON.parse(fs.readFileSync(CACHE, "utf8"))[principal]?.payload
+    if (!payload) return
+    // vibe/core/config/layers/model_catalog.py and acp/utils.py
+    const kept = payload.models.filter((e) => e.requires == null && (e.provider == null || e.provider === "mistral") && e.capabilities?.function_calling)
+    catalog = kept.map((e) => ({ value: e.id, name: e.label, description: e.id,
+      _meta: { thinking_levels: (e.parameters?.reasoning ?? ["off"]).map((l) => (l === "none" ? "off" : l)) } }))
+    aliases = new Map(kept.flatMap((e) => (e.aliases || []).map((a) => [a, e.id])))
+  } catch {}
+}
+loadCatalog()
+let fetching = false
+function fetchCatalog(sessionId) {
+  if (!CATALOG || catalog || fetching) return
+  fetching = true
+  setTimeout(() => {
+    let entries = {}
+    try { entries = JSON.parse(fs.readFileSync(CACHE, "utf8")) } catch {}
+    entries[principal] = { stored_at_timestamp: Math.floor(Date.now() / 1000), payload: JSON.parse(fs.readFileSync(CATALOG, "utf8")) }
+    fs.writeFileSync(CACHE + ".tmp", JSON.stringify(entries))
+    fs.renameSync(CACHE + ".tmp", CACHE)
+    loadCatalog()
+    log({ kind: "catalog", models: catalog.map((m) => m.value) })
+    if (process.env.VIBE_BRIDGE_STUB_CATALOG_NOTIFY) {
+      const s = sessions.get(sessionId)
+      if (s) update(sessionId, { sessionUpdate: "config_option_update", configOptions: configOf(s) })
+    }
+  }, Number(process.env.VIBE_BRIDGE_STUB_CATALOG_MS || 0)).unref?.()
+}
+const models = () => catalog ?? MODELS
+
 const sessions = new Map()
 function configOf(s) {
-  const model = MODELS.find((m) => m.value === s.model)
+  const model = models().find((m) => m.value === s.model) ?? MODELS.find((m) => m.value === s.model)
   return [
     { id: "mode", name: "Session Mode", category: "mode", type: "select", currentValue: s.mode, options: [
       { value: "ask", name: "Ask" }, { value: "accept-edits", name: "Accept Edits" }, { value: "auto-approve", name: "Auto Approve" }] },
-    { id: "model", name: "Model", category: "model", type: "select", currentValue: s.model, options: MODELS },
+    { id: "model", name: "Model", category: "model", type: "select", currentValue: s.model, options: models() },
     { id: "thinking", name: "Thinking", category: "thought_level", type: "select", currentValue: s.thinking,
       options: model._meta.thinking_levels.map((v) => ({ value: v, name: v })) },
   ]
@@ -189,18 +237,21 @@ function handle(m) {
         return send({ jsonrpc: "2.0", id: m.id, error: { code: -32000, message: "Authentication required" } })
       }
       const sessionId = randomUUID()
-      const s = { model: "mistral-medium-3.5", thinking: "high", mode: "accept-edits" }
+      const first = models()[0]
+      const s = { model: first.value, thinking: first._meta.thinking_levels.at(-1), mode: "accept-edits" }
       sessions.set(sessionId, s)
       if (process.env.VIBE_MCP_SERVERS) startMcp()
-      return send({ jsonrpc: "2.0", id: m.id, result: { sessionId, modes: { currentModeId: s.mode, availableModes: [] }, configOptions: configOf(s) } })
+      send({ jsonrpc: "2.0", id: m.id, result: { sessionId, modes: { currentModeId: s.mode, availableModes: [] }, configOptions: configOf(s) } })
+      return fetchCatalog(sessionId)
     }
     case "session/set_config_option": {
       const s = sessions.get(p.sessionId)
       if (!s) return send({ jsonrpc: "2.0", id: m.id, error: { code: -32602, message: "no such session" } })
       if (p.configId === "model") {
-        const model = MODELS.find((x) => x.value === p.value)
+        // the app server resolves the name, a catalog alias included
+        const model = models().find((x) => x.value === (aliases.get(p.value) ?? p.value))
         if (!model) return send({ jsonrpc: "2.0", id: m.id, error: { code: -31002, message: `invalid model ${p.value}` } })
-        s.model = p.value
+        s.model = model.value
         if (!model._meta.thinking_levels.includes(s.thinking)) s.thinking = model._meta.thinking_levels.at(-1)
       } else if (p.configId === "thinking") s.thinking = p.value
       else if (p.configId === "mode") s.mode = p.value
