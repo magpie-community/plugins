@@ -1,0 +1,250 @@
+import { describe, expect, test } from "bun:test"
+import { ElevenLabsPlugin, _internal } from "./index.mjs"
+
+const { createPlugin, modelsOf, row, BASE, ID, FORMATS } = _internal
+
+const auth = { type: "api", key: "el-key" }
+
+function json(body, status = 200) {
+  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
+}
+
+const VOICES = [
+  { voice_id: "voiceRachel000000000", name: "Rachel" },
+  { voice_id: "voiceAdam00000000000", name: "Adam" },
+]
+
+// fakeFetch answers ElevenLabs' endpoints from local data and records each
+// call: no test reaches the network.
+function fakeFetch(calls, overrides = {}) {
+  return async (input, init = {}) => {
+    const url = String(input)
+    calls.push({ url, init })
+    if (url === `${BASE}/voices`) return overrides.voices?.() ?? json({ voices: VOICES })
+    if (url === `${BASE}/models`) return overrides.models?.() ?? json([])
+    if (url.startsWith(`${BASE}/text-to-speech/`)) {
+      return overrides.speech?.() ?? new Response("ID3-elevenlabs-mp3", { status: 200, headers: { "content-type": "audio/mpeg" } })
+    }
+    return json({ detail: { message: `unexpected ${url}` } }, 404)
+  }
+}
+
+async function loader(fetchImpl) {
+  const plugin = await createPlugin({ fetchImpl })
+  return plugin.auth.loader(async () => auth)
+}
+
+describe("config and models", () => {
+  test("declares ElevenLabs' TTS models as audio alone, so none is a chat model", async () => {
+    const plugin = await createPlugin({ fetchImpl: fakeFetch([]) })
+    const cfg = {}
+    await plugin.config(cfg)
+    const p = cfg.provider[ID]
+    expect(p.name).toBe("ElevenLabs")
+    expect(p.npm).toBe("@ai-sdk/openai-compatible")
+    expect(p.api).toBe(BASE)
+    for (const id of Object.keys(p.models)) {
+      expect(p.models[id].modalities).toEqual({ input: ["text"], output: ["audio"] })
+    }
+    expect(p.models.eleven_v3.tag).toContain("5000")
+  })
+
+  test("keeps a provider the user configured", async () => {
+    const plugin = await createPlugin({ fetchImpl: fakeFetch([]) })
+    const cfg = { provider: { [ID]: { name: "Mine" } } }
+    await plugin.config(cfg)
+    expect(cfg.provider[ID].name).toBe("Mine")
+    expect(cfg.provider[ID].models).toBeUndefined()
+  })
+
+  test("lists the TTS models the key's account can use, and only those", async () => {
+    const calls = []
+    const fetchImpl = fakeFetch(calls, {
+      models: () =>
+        json([
+          { model_id: "eleven_v3", name: "Eleven v3", can_do_text_to_speech: true, maximum_text_length_per_request: 5000 },
+          { model_id: "scribe_v3", name: "Scribe v3", can_do_text_to_speech: false },
+          { model_id: "eleven_v4", name: "Eleven v4", can_do_text_to_speech: true, maximum_text_length_per_request: 100000 },
+        ]),
+    })
+    const plugin = await createPlugin({ fetchImpl })
+    await plugin.config({})
+    const given = { models: { bootstrap: row("bootstrap", "Bootstrap") } }
+    const got = await plugin.provider.models(given, { auth })
+    expect(Object.keys(got)).toEqual(["eleven_v3", "eleven_v4"])
+    expect(got.eleven_v3.capabilities.output).toEqual({ text: false, image: false, audio: true, video: false, pdf: false })
+    expect(calls[0].url).toBe(`${BASE}/models`)
+    expect(new Headers(calls[0].init.headers).get("xi-api-key")).toBe("el-key")
+  })
+
+  test("an empty account list replaces the bootstrap rows", async () => {
+    const plugin = await createPlugin({ fetchImpl: fakeFetch([], { models: () => json([]) }) })
+    const got = await plugin.provider.models({ models: { bootstrap: row("bootstrap", "Bootstrap") } }, { auth })
+    expect(got).toEqual({})
+  })
+
+  test("a list that fails keeps the one magpie had", async () => {
+    const plugin = await createPlugin({ fetchImpl: fakeFetch([], { models: () => json({ detail: "busy" }, 500) }) })
+    const given = { models: { bootstrap: row("bootstrap", "Bootstrap") } }
+    expect(await plugin.provider.models(given, { auth })).toBe(given.models)
+  })
+
+  test("a refused key marks the sign-in expired", async () => {
+    const plugin = await createPlugin({ fetchImpl: fakeFetch([], { models: () => json({ detail: "bad key" }, 401) }) })
+    await expect(plugin.provider.models({ models: {} }, { auth })).rejects.toMatchObject({ signIn: "expired" })
+  })
+})
+
+describe("loader", () => {
+  test("takes an API key and gives the base and a fetch", async () => {
+    const loaded = await loader(fakeFetch([]))
+    expect(loaded.baseURL).toBe(BASE)
+    expect(loaded.apiKey).toBe("el-key")
+    expect(typeof loaded.fetch).toBe("function")
+  })
+
+  test("loads nothing without an API key", async () => {
+    const plugin = await createPlugin({ fetchImpl: fakeFetch([]) })
+    expect(await plugin.auth.loader(async () => undefined)).toEqual({})
+    expect(await plugin.auth.loader(async () => ({ type: "oauth", access: "x" }))).toEqual({})
+  })
+})
+
+describe("speech", () => {
+  test("turns OpenAI's body into ElevenLabs' and returns its audio", async () => {
+    const calls = []
+    const loaded = await loader(fakeFetch(calls))
+    const res = await loaded.fetch(`${BASE}/audio/speech`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "eleven_multilingual_v2",
+        input: "Hello from the magpie.",
+        voice: "alloy",
+        response_format: "mp3",
+        speed: 1.25,
+      }),
+    })
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe("ID3-elevenlabs-mp3")
+    expect(res.headers.get("content-type")).toBe("audio/mpeg")
+    const call = calls.find((c) => c.url.startsWith(`${BASE}/text-to-speech/`))
+    expect(call.url).toBe(`${BASE}/text-to-speech/voiceRachel000000000?output_format=mp3_44100_128`)
+    expect(JSON.parse(call.init.body)).toEqual({
+      text: "Hello from the magpie.",
+      model_id: "eleven_multilingual_v2",
+      voice_settings: { speed: 1.25 },
+    })
+    expect(new Headers(call.init.headers).get("xi-api-key")).toBe("el-key")
+  })
+
+  test("takes an ElevenLabs voice id as it is and asks for no voice list", async () => {
+    const calls = []
+    const loaded = await loader(fakeFetch(calls))
+    const res = await loaded.fetch(`${BASE}/audio/speech`, {
+      method: "POST",
+      body: JSON.stringify({ model: "eleven_v3", input: "Hi.", voice: "voiceAdam00000000000", response_format: "pcm" }),
+    })
+    expect(res.status).toBe(200)
+    expect(calls.some((c) => c.url === `${BASE}/voices`)).toBe(false)
+    const call = calls.find((c) => c.url.startsWith(`${BASE}/text-to-speech/`))
+    expect(call.url).toBe(`${BASE}/text-to-speech/voiceAdam00000000000?output_format=pcm_24000`)
+  })
+
+  test("takes a voice of the account by its name", async () => {
+    const calls = []
+    const loaded = await loader(fakeFetch(calls))
+    await loaded.fetch(`${BASE}/audio/speech`, { method: "POST", body: JSON.stringify({ model: "eleven_v3", input: "Hi.", voice: "Adam" }) })
+    const call = calls.find((c) => c.url.startsWith(`${BASE}/text-to-speech/`))
+    expect(call.url).toBe(`${BASE}/text-to-speech/voiceAdam00000000000?output_format=mp3_44100_128`)
+  })
+
+  test("an OpenAI voice name takes the account's first voice, and the list is cached", async () => {
+    const calls = []
+    const loaded = await loader(fakeFetch(calls))
+    for (let i = 0; i < 3; i++) {
+      await loaded.fetch(`${BASE}/audio/speech`, { method: "POST", body: JSON.stringify({ model: "eleven_v3", input: "Hi.", voice: "nova" }) })
+    }
+    expect(calls.filter((c) => c.url === `${BASE}/voices`).length).toBe(1)
+  })
+
+  test("refuses OpenAI's SSE events", async () => {
+    const calls = []
+    const loaded = await loader(fakeFetch(calls))
+    const res = await loaded.fetch(`${BASE}/audio/speech`, {
+      method: "POST",
+      body: JSON.stringify({ model: "eleven_v3", input: "Hi.", stream_format: "sse" }),
+    })
+    expect(res.status).toBe(400)
+    expect((await res.json()).error.message).toContain("server-sent events")
+    expect(calls.length).toBe(0)
+  })
+
+  test("refuses a format ElevenLabs does not make", async () => {
+    const loaded = await loader(fakeFetch([]))
+    const res = await loaded.fetch(`${BASE}/audio/speech`, {
+      method: "POST",
+      body: JSON.stringify({ model: "eleven_v3", input: "Hi.", response_format: "aac" }),
+    })
+    expect(res.status).toBe(400)
+    expect((await res.json()).error.message).toContain("mp3, opus, wav or pcm")
+  })
+
+  test("a request without input is refused before ElevenLabs is asked", async () => {
+    const calls = []
+    const loaded = await loader(fakeFetch(calls))
+    const res = await loaded.fetch(`${BASE}/audio/speech`, { method: "POST", body: JSON.stringify({ model: "eleven_v3" }) })
+    expect(res.status).toBe(400)
+    expect(calls.length).toBe(0)
+  })
+
+  test("the vendor's refusal comes back as it came", async () => {
+    const loaded = await loader(
+      fakeFetch([], { speech: () => json({ detail: { status: "invalid_voice", message: "voice not found" } }, 400) }),
+    )
+    const res = await loaded.fetch(`${BASE}/audio/speech`, {
+      method: "POST",
+      body: JSON.stringify({ model: "eleven_v3", input: "Hi.", voice: "voiceAdam00000000000" }),
+    })
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ detail: { status: "invalid_voice", message: "voice not found" } })
+  })
+
+  test("a key refused by the voice list says to sign in again", async () => {
+    const loaded = await loader(fakeFetch([], { voices: () => json({ detail: "bad key" }, 401) }))
+    const res = await loaded.fetch(`${BASE}/audio/speech`, { method: "POST", body: JSON.stringify({ model: "eleven_v3", input: "Hi.", voice: "nova" }) })
+    expect(res.status).toBe(401)
+    expect((await res.json()).error.message).toContain("sign in again")
+  })
+
+  test("an account with no voices is told to add one", async () => {
+    const loaded = await loader(fakeFetch([], { voices: () => json({ voices: [] }) }))
+    const res = await loaded.fetch(`${BASE}/audio/speech`, { method: "POST", body: JSON.stringify({ model: "eleven_v3", input: "Hi.", voice: "nova" }) })
+    expect(res.status).toBe(400)
+    expect((await res.json()).error.message).toContain("no voices")
+  })
+
+  test("refuses a destination that is not ElevenLabs", async () => {
+    const loaded = await loader(fakeFetch([]))
+    await expect(loaded.fetch("https://example.com/v1/audio/speech", { method: "POST", body: "{}" })).rejects.toThrow("not its own API")
+  })
+
+  test("formats map OpenAI's response_format to ElevenLabs' output_format", () => {
+    expect(FORMATS).toEqual({ mp3: "mp3_44100_128", opus: "opus_48000_64", wav: "wav_44100", pcm: "pcm_24000" })
+  })
+
+  test("modelsOf reads the vendor's list and skips what cannot speak", () => {
+    const got = modelsOf([
+      { model_id: "eleven_v3", name: "Eleven v3", can_do_text_to_speech: true },
+      { model_id: "scribe_v3", name: "Scribe v3", can_do_text_to_speech: false },
+      { model_id: "music_v2", name: "Music v2" },
+    ])
+    expect(Object.keys(got)).toEqual(["eleven_v3"])
+  })
+})
+
+test("the plugin function is the package's only exported plugin", async () => {
+  const hooks = await ElevenLabsPlugin({})
+  expect(hooks.auth.provider).toBe(ID)
+  expect(hooks.config).toBeDefined()
+})
