@@ -4419,6 +4419,17 @@ async function claimWorkspace(workspace, owner) {
   for (let attempt = 0; attempt < 4; attempt++) {
     const claimed = withStateLock(sessionStateFile(), () => {
       fs.mkdirSync(workspace, { recursive: true, mode: 0o700 })
+      // mkdir(recursive) on a folder that is already there changes nothing,
+      // so tighten what a wider folder would leave open and refuse what is
+      // not a real folder of the bridge's own user (symlinks included: the
+      // owner file would be written wherever one points).
+      let stat
+      try { stat = fs.lstatSync(workspace) } catch { return false }
+      if (!stat.isDirectory()) return false
+      if (process.platform !== "win32") {
+        if (typeof process.getuid === "function" && stat.uid !== process.getuid()) return false
+        if (stat.mode & 0o077) fs.chmodSync(workspace, 0o700)
+      }
       fs.writeFileSync(path.join(workspace, WORKSPACE_OWNER_FILE), owner, { mode: 0o600 })
       return true
     })
@@ -5056,12 +5067,24 @@ function parkRebase(proc, turn, messages, history, opts, convKey) {
 }
 
 // Only a folder this bridge makes: the state file is never a way to run agy
-// somewhere else.
+// somewhere else. The name is predictable while the folder lives, and the
+// temp dir is shared, so another local user can re-create it once it is
+// gone, with symlinks at the paths the bridge writes. Only a real folder of
+// the bridge's own user, write-protected from everyone else, is resumed;
+// anything else is made again under mkdtemp, at the cost of one cold replay.
 function resumeWorkspace(workspace) {
   if (typeof workspace !== "string" || !path.isAbsolute(workspace)) return null
   const resolved = path.resolve(workspace)
   if (path.dirname(resolved) !== path.resolve(os.tmpdir())) return null
-  return /^magpie-agy-bridge-[A-Za-z0-9]{6}$/.test(path.basename(resolved)) ? resolved : null
+  if (!/^magpie-agy-bridge-[A-Za-z0-9]{6}$/.test(path.basename(resolved))) return null
+  let stat
+  try { stat = fs.lstatSync(resolved) } catch { return resolved }
+  if (!stat.isDirectory()) return null
+  if (process.platform !== "win32") {
+    if (typeof process.getuid === "function" && stat.uid !== process.getuid()) return null
+    if (stat.mode & 0o077) return null
+  }
+  return resolved
 }
 
 // A rebase entry (parkRebase) is the request's that left the session: the
