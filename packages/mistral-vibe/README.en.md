@@ -1,0 +1,20 @@
+# Mistral Vibe
+
+Mistral's models in any agent, on a Le Chat plan's (Pro, Team, Student) Vibe allowance.
+
+Requests are made by Mistral's own Vibe over ACP (`vibe-acp`); the plugin never sends Mistral a model request itself (the card's read of the plan's billing, as Vibe's CLI reads it, is the one call it makes). Mistral accepts the use of its harnesses via ACP with third-party tools, so from 12-01 the use still counts against the plan's Vibe allowance, not the API allowance.
+
+## Use
+
+1. Install Mistral Vibe from magpie's Plugins page.
+2. Add Mistral Vibe under Providers and choose Sign in with Mistral, then sign in and pick the workspace in your browser. Or paste a Vibe key made on console.mistral.ai.
+3. If this computer has no `vibe-acp`, signing in installs Mistral's release build of vibe-acp 3.2.0 into the plugin's own folder. One installed with `uv tool install mistral-vibe` is used first.
+
+The account's card shows the plan's Vibe month.
+
+## Notes
+
+- Each conversation runs in its own `vibe-acp`, in the plugin's own Vibe folder. Your `~/.vibe` and the system keyring are neither read nor changed.
+- The agent's tools reach Vibe as an MCP server. Vibe asks before it runs each one; the plugin hands that question back to the agent as a `tool_use` and goes on with the same turn once the result comes.
+- Vibe makes no conversation titles, keeps no session log, and sends Mistral none of its usage and tool events (Vibe's own telemetry opt-out).
+- Models: Mistral Medium 3.5 and Mistral Large 4, or whatever Vibe offers.
