@@ -140,7 +140,7 @@ export async function modelCatalog(api) {
 export function modelEntry(item) {
   return {
     id: item.id,
-    name: item.display_name ?? item.name ?? item.id,
+    name: item.id,
     tool_call: true,
     reasoning: false,
     limit: { context: 32768, output: 8192 },

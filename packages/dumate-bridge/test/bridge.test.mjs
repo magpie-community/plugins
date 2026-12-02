@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { DuMateBridgePlugin } from "../index.mjs";
 import { createChatFetch } from "../lib/bridge.mjs";
+import { DumateApi, modelCatalog } from "../lib/dumate.mjs";
 
 const sampleKey = "test-key-for-mock-only";
 const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
@@ -67,6 +68,10 @@ test("Magpie hooks and account-scoped model list", async () => {
   assert.equal(plugin.auth.provider, "dumate-bridge");
   const fallback = await plugin.provider.models(config.provider["dumate-bridge"]);
   assert.ok(fallback["qwen4-max"]);
+  assert.equal(fallback["qwen4-max"].name, "qwen4-max");
+  const discovered = await modelCatalog(new DumateApi(sampleKey, mockDuMate().fetcher));
+  assert.equal(discovered["qwen4-max"].name, "qwen4-max");
+  assert.equal(discovered["claude-haiku-5-5"].name, "claude-haiku-5-5");
 });
 
 test("nonstream completion deduplicates deltas and cleans session", async () => {

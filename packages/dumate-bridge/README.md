@@ -14,7 +14,7 @@ magpie provider test dumate-bridge qwen4-max
 
 也可以下载仓库并用 `magpie plugin add /你的绝对路径/packages/dumate-bridge` 从本地文件夹安装。
 
-登录时输入 **DuMate API Key**。模型选择器中的供应商 ID 是 `dumate-bridge`，例如 `dumate-bridge/qwen4-max`。`BC-5.5-H` 在 DuMate API 中的模型 ID 是 `claude-haiku-5-5`，因此在 Magpie 中对应 `dumate-bridge/claude-haiku-5-5`。
+登录时输入 **DuMate API Key**。模型列表直接显示模型 ID，例如 `qwen4-max` 和 `claude-haiku-5-5`；模型选择器中的供应商 ID 是 `dumate-bridge`，完整模型 ID 例如 `dumate-bridge/qwen4-max`。DuMate 的显示名称 `BC-5.5-H` 对应模型 ID `claude-haiku-5-5`。
 
 插件按账号从 DuMate 获取模型列表。首次请求会为该账号创建一个名为 `DuMate-bridge-<哈希>` 的 Agent 和云环境，之后复用；每次聊天使用独立 Session。Agent 的内置工具默认关闭，Magpie 发来的函数工具会映射为 DuMate 自定义工具，结果会回填到原 Session。
 
