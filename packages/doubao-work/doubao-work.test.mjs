@@ -1424,6 +1424,8 @@ test("EFFORT reads the level the model button shows alone, as Doubao shows it no
   // the two-line button older builds used still reads its second line
   const two = effortDom({ shows: ["自动", "中"], levels: ["低", "中", "高"] })
   expect(await two.run(EFFORT("中"))).toBe("")
+  // the level is already 中, so the menu is never opened: a readback of the wrong line would press it
+  expect(two.pressed.some(([name]) => name === "button")).toBe(false)
   // a button that does not take the level still fails, naming what it shows
   const stuck = effortDom({ shows: ["高"], levels: ["低", "高", "极高"], set: null })
   expect(await stuck.run(EFFORT("低"))).toBe("推理强度 stayed 高")
