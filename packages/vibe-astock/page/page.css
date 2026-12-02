@@ -1,0 +1,122 @@
+/* Vibe AStock × magpie 页面样式：颜色与字体全部来自 magpie 注入的 --magpie-* 变量，跟随窗口的深浅色与字号 */
+:root {
+  --bg: var(--magpie-bg, #fff);
+  --card: var(--magpie-card, #f6f6f7);
+  --fg: var(--magpie-fg, #1d1d1f);
+  --muted: var(--magpie-muted, #6e6e73);
+  --line: var(--magpie-line, #e5e5ea);
+  --accent: var(--magpie-accent, #c92a2a);
+  --code: var(--magpie-card, #f0f0f5);
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  padding: 20px 24px 32px;
+  background: var(--bg);
+  color: var(--fg);
+  font: 13px/1.55 var(--magpie-font, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif);
+}
+
+.wrap { max-width: 680px; }
+
+header { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+header svg { width: 30px; height: 30px; flex: none; }
+h1 { font-size: 18px; margin: 0; letter-spacing: -0.01em; }
+
+.sub { color: var(--muted); margin: 0 0 22px; }
+
+section { margin-bottom: 20px; }
+
+h2 {
+  font-size: 14px;
+  margin: 0 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+h2 .n {
+  display: inline-flex;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  flex: none;
+}
+
+p { margin: 0 0 8px; color: var(--muted); }
+
+.field,
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--code);
+  border-radius: 8px;
+  padding: 6px 8px;
+  margin: 0 0 8px;
+}
+
+.row .label {
+  flex: none;
+  min-width: 72px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font: 12px/1.4 var(--magpie-code, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  padding: 3px 2px;
+  outline: none;
+  text-overflow: ellipsis;
+}
+
+input::selection { background: var(--magpie-accent-soft, rgba(201, 42, 42, 0.18)); }
+
+button {
+  flex: none;
+  font: inherit;
+  font-size: 11px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--fg);
+  cursor: pointer;
+}
+
+button:hover { border-color: var(--accent); color: var(--accent); }
+
+.tip { font-size: 12px; margin: 6px 0 0; }
+.hint { font-size: 12px; margin: 0 0 6px; padding-left: 80px; }
+
+.warn {
+  font-size: 12px;
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+
+footer {
+  margin-top: 26px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.7;
+  word-break: break-all;
+}

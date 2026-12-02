@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Vibe AStock</title>
+<link rel="stylesheet" href="page.css" />
+<script src="_magpie/bridge.js"></script>
+<script src="strings.js"></script>
+<script src="page.js" defer></script>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <svg viewBox="0 0 64 64" aria-hidden="true">
+      <rect x="4" y="4" width="56" height="56" rx="14" fill="#c92a2a"/>
+      <path d="M16 44 L26 22 L32 34 L38 22 L48 44" fill="none" stroke="#fff" stroke-width="4.5"
+            stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <h1>Vibe AStock × magpie</h1>
+  </header>
+  <p class="sub" data-i18n="sub"></p>
+
+  <section>
+    <h2><span class="n">1</span><span data-i18n="s1.title"></span></h2>
+    <p data-i18n="s1.body"></p>
+    <div class="field">
+      <input id="addr" readonly value="http://127.0.0.1:3425/v1" aria-label="Base URL" />
+      <button type="button" data-copy="addr" data-i18n="copy"></button>
+    </div>
+    <p class="tip" data-i18n="s1.tip"></p>
+  </section>
+
+  <section>
+    <h2><span class="n">2</span><span data-i18n="s2.title"></span></h2>
+    <p data-i18n="s2.body"></p>
+    <div class="row">
+      <span class="label" data-i18n="s2.addr"></span>
+      <input id="f-addr" readonly value="http://127.0.0.1:3425/v1" aria-label="Base URL" />
+      <button type="button" data-copy="f-addr" data-i18n="copy"></button>
+    </div>
+    <div class="row">
+      <span class="label" data-i18n="s2.model"></span>
+      <input id="f-model" readonly value="provider/model" aria-label="Model" />
+      <button type="button" data-copy="f-model" data-i18n="copy"></button>
+    </div>
+    <p class="hint" data-i18n="s2.modelHint"></p>
+    <div class="row">
+      <span class="label" data-i18n="s2.key"></span>
+      <input id="f-key" readonly value="magpie" aria-label="API Key" />
+      <button type="button" data-copy="f-key" data-i18n="copy"></button>
+    </div>
+    <p class="hint" data-i18n="s2.keyHint"></p>
+    <p class="tip" data-i18n="s2.tip"></p>
+  </section>
+
+  <section>
+    <h2><span class="n">3</span><span data-i18n="s3.title"></span></h2>
+    <p data-i18n="s3.body"></p>
+    <div class="row">
+      <span class="label">CLI</span>
+      <input id="f-cmd" readonly value="npx vibe-astock-magpie install" aria-label="install command" />
+      <button type="button" data-copy="f-cmd" data-i18n="copy"></button>
+    </div>
+    <p class="warn" data-i18n="s3.warn"></p>
+  </section>
+
+  <section>
+    <h2><span class="n">4</span><span data-i18n="s4.title"></span></h2>
+    <p data-i18n="s4.body"></p>
+    <p class="tip" data-i18n="s4.tip"></p>
+  </section>
+
+  <footer>
+    <span data-i18n="footer.lead"></span><br />
+    github.com/simonlin1212/vibe-astock · github.com/yetone/magpie · github.com/lee-lipeng/vibe-astock-magpie
+  </footer>
+</div>
+</body>
+</html>
