@@ -76,6 +76,57 @@ export function copies(binary, platform = process.platform, run = execFileSync) 
   return String(out).split("\n").map((l) => l.trim()).filter((l) => l === binary || l.startsWith(binary + " "))
 }
 
+// bundleOf gives the .app folder a macOS binary lives in, or "" when it is
+// not inside one (the innermost one, when bundles nest). Only a binary at
+// <bundle>.app/Contents/MacOS/ counts: open -a runs the bundle's
+// CFBundleExecutable, not any folder named *.app a path happens to hold.
+export function bundleOf(binary) {
+  const s = String(binary)
+  const i = s.lastIndexOf(".app/Contents/MacOS/")
+  return i < 0 ? "" : s.slice(0, i + 4)
+}
+
+// openSettled waits for /usr/bin/open to close, within the start's own
+// deadline and signal. It returns at once with a non-zero status when
+// LaunchServices refuses the bundle (damaged, quarantined, or no GUI
+// session), and what it printed is the only clue; waiting on a debugging
+// port instead would sit out the whole timeout and say only that nothing
+// answered. open can also outlive the deadline — a launch waiting on
+// Gatekeeper's first-launch prompt — and then the caller keeps the marker,
+// because the copy may still come up on the port. The app it starts runs on
+// its own: only open itself is waited for.
+function openSettled(child, { until, startedAt, what, signal } = {}) {
+  return new Promise((resolve, reject) => {
+    let message = ""
+    let done = false
+    let timer = null
+    const finish = (fn, value) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      signal?.removeEventListener?.("abort", onAbort)
+      child.removeListener?.("close", onClose)
+      child.removeListener?.("error", onError)
+      fn(value)
+    }
+    const onError = (e) => finish(reject, Object.assign(Error(`open: ${e?.message ?? e}`), { code: "app_launch_failed" }))
+    // close, not exit: it comes once stderr is drained, so the message open
+    // printed is here
+    const onClose = (code, signalName) => {
+      if (code === 0) return finish(resolve)
+      const why = message.trim() || (signalName ? `open was killed by ${signalName}` : `open exited with status ${code}`)
+      finish(reject, Object.assign(Error(why), { code: "app_launch_failed" }))
+    }
+    const onAbort = () => finish(reject, signal.reason ?? Object.assign(Error("aborted"), { name: "AbortError" }))
+    timer = until ? setTimeout(() => finish(reject, Object.assign(Error(`${what} did not open its debugging port in ${Math.round((until - startedAt) / 1000)}s`), { code: "app_start_timeout" })), Math.max(0, until - Date.now())) : null
+    child.stderr?.on?.("data", (b) => { message += String(b) })
+    child.once("error", onError)
+    child.once("close", onClose)
+    if (signal?.aborted) onAbort()
+    else signal?.addEventListener?.("abort", onAbort, { once: true })
+  })
+}
+
 // portIn is the --remote-debugging-port a command line names, else 0
 export function portIn(line) {
   const m = /--remote-debugging-port=(\d+)/.exec(line)
@@ -99,6 +150,7 @@ export class App {
     this.others = others ?? (() => copies(binary, platform))
     this.profile = path.join(dataDir, "profile")
     this.portFile = path.join(dataDir, "port")
+    this.launchedFile = path.join(dataDir, "launched")
   }
 
   savedPort() {
@@ -116,6 +168,46 @@ export class App {
     if (!port) return 0
     const list = await targets(port, this.fetchImpl)
     return list && this.owns(list) ? port : 0
+  }
+
+  // bundle is the .app this app starts from on macOS, else "".
+  bundle() {
+    return this.platform === "darwin" ? bundleOf(this.binary) : ""
+  }
+
+  // marker is the file that says how this plugin started the copy on this
+  // profile: "open <port>" through LaunchServices on macOS, "spawn <port>"
+  // by running the binary. "" is a copy this version did not start — one
+  // started before it, or by another program — so how it was started, and
+  // where macOS attributes its TCC checks, is unknown.
+  marker() {
+    try {
+      return fs.readFileSync(this.launchedFile, "utf8").trim()
+    } catch {
+      return ""
+    }
+  }
+
+  // startedHow is the word the marker names: "open", "spawn", or "".
+  startedHow() {
+    return this.marker().split(/\s+/)[0] || ""
+  }
+
+  // startedOn is the port the marker names, 0 when it names none: a marker
+  // from before ports were kept, or none at all.
+  startedOn() {
+    const n = Number(this.marker().split(/\s+/)[1] ?? NaN)
+    return Number.isInteger(n) && n > 0 && n < 65536 ? n : 0
+  }
+
+  // staleCopy is a copy on this profile that this version did not start
+  // through LaunchServices: another program (or an older version) started
+  // it, and macOS attributes such a copy's TCC checks (辅助功能, so
+  // Doubao's 划词) to that process, not to the app. Reusing it would keep
+  // 划词 broken after the user granted it to the app. The marker names the
+  // port, so a copy a later update starts on another port is stale too.
+  staleCopy(port) {
+    return !!this.bundle() && (this.startedHow() !== "open" || this.startedOn() !== port)
   }
 
   // waitOn waits until the pages on port are this app's, then saves port
@@ -140,14 +232,20 @@ export class App {
   // this app's.
   async start({ timeout = 45000, signal } = {}) {
     const up = await this.running()
-    if (up) return up
+    if (up) {
+      if (this.staleCopy(up)) throw this.staleError()
+      return up
+    }
     if (!fs.existsSync(this.binary)) throw Object.assign(Error(`${this.binary} is not installed`), { code: "app_missing" })
     this.startedAt = Date.now()
     const until = this.startedAt + timeout
     const mine = `--user-data-dir=${this.profile}`
     const others = this.others()
     const own = others.map(portIn).find((n, i) => n && others[i].includes(mine))
-    if (own) return this.waitOn(own, until, signal)
+    if (own) {
+      if (this.staleCopy(own)) throw this.staleError()
+      return this.waitOn(own, until, signal)
+    }
     // A copy the user opened themselves takes the new one's launch and
     // the new one quits: there would be nothing to wait for. Its profile
     // can't be driven either (Chromium allows debugging only off the
@@ -157,12 +255,50 @@ export class App {
       throw Object.assign(Error(`${path.basename(this.binary)} is already running from another profile`), { code: "app_busy" })
     fs.mkdirSync(this.profile, { recursive: true })
     const port = await freePort()
-    const child = this.spawn(this.binary, [`--remote-debugging-port=${port}`, `--user-data-dir=${this.profile}`, ...this.args], {
+    const args = [`--remote-debugging-port=${port}`, `--user-data-dir=${this.profile}`, ...this.args]
+    const [command, argv] = this.launch(args)
+    const bundle = this.bundle()
+    const mark = () => {
+      // the copy is started the way launch() says, whether or not it comes
+      // up: a later start may reuse it, and the port says which copy it is
+      try { fs.writeFileSync(this.launchedFile, `${bundle ? "open" : "spawn"} ${port}`) } catch {}
+    }
+    const child = this.spawn(command, argv, {
       detached: true,
-      stdio: "ignore",
+      stdio: bundle ? ["ignore", "ignore", "pipe"] : "ignore",
     })
     child.unref?.()
+    if (bundle) {
+      try {
+        await openSettled(child, { until, startedAt: this.startedAt, what: path.basename(this.binary), signal })
+      } catch (e) {
+        // a refused bundle is over, and gets no marker; one still starting
+        // when the deadline or the signal came may still come up on port,
+        // so it is marked as this version's and the next start reuses it
+        if (e?.code !== "app_launch_failed") mark()
+        throw e
+      }
+    }
+    mark()
     return this.waitOn(port, until, signal)
+  }
+
+  // staleError says to quit a copy started another way: it can't be
+  // started right from here without stopping a window the user may be in.
+  staleError() {
+    return Object.assign(Error(`${path.basename(this.binary)} is running from a window this version did not start: quit it (⌘Q) and try again, so macOS gives it its own 辅助功能 grant`), { code: "app_stale" })
+  }
+
+  // launch gives the command and arguments that start the app. On macOS the
+  // executable is started through LaunchServices (`open -n -a <bundle>
+  // --args …`). Started directly, the app's responsible process is this one
+  // (magpie), so macOS attributes its TCC checks (辅助功能) to magpie: the
+  // app reports the permission as off even after the user granted it to
+  // the app itself. LaunchServices starts it as its own responsible
+  // process, and the grant applies.
+  launch(args) {
+    const bundle = this.bundle()
+    return bundle ? ["/usr/bin/open", ["-n", "-a", bundle, "--args", ...args]] : [this.binary, args]
   }
 }
 

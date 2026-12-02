@@ -1664,8 +1664,10 @@ function build(chat, uid, key, opts = {}) {
       // goes back only signed (plugins#665), so Claude gets none, as before.
       const reasoning = claude ? "" : reasoningOf(m)
       // a Gemini reply goes back with its thought signature, as the
-      // devin CLI sends it (thoughts)
-      const signed = opts.unsigned ? null : thoughtFor(uid, calls, text)
+      // devin CLI sends it: the one its first call carries in the
+      // client's history (extra_content.google), else the one kept here
+      // (thoughts)
+      const signed = opts.unsigned ? null : (carriedThought(uid, m.tool_calls, calls) ?? thoughtFor(uid, calls, text))
       const thinking = signed ? { text: reasoning, ...signed } : reasoning ? { text: reasoning } : null
       msgs.push({ role: ASSISTANT, text, calls, ...(thinking ? { thinking } : {}) })
       // a copy: answering a call takes it off pending, never off the
@@ -1863,9 +1865,12 @@ const sigTypeOf = (signature) => sigTypes.get(signature) ?? "anthropic"
 // that sends the reply back. The devin CLI sends a Gemini reply back with
 // its signature (12), its type "gemini" (18) and the model that wrote it
 // (22); without them Devin's Gemini models, deep in a tool loop, answer
-// with usage and nothing else (X, gemini-4-hydrogen in dsh). Neither a
-// chat completion nor a Messages tool_use has a field for it, so it is
-// kept here, as sigTypes are; the most recent are kept.
+// with usage and nothing else (X, gemini-4-hydrogen in dsh). A chat
+// completion's reply carries it too, on its first call's extra_content
+// (geminiExtra), which the client's history brings back (carriedThought)
+// after a restart or a step another provider answered (plugins#1769).
+// A Messages tool_use and a reply of words alone have no field for it, so
+// it is kept here, as sigTypes are; the most recent are kept.
 const thoughts = new Map()
 const THOUGHTS_KEPT = 4096
 const isGemini = (uid) => /gemini/i.test(String(uid ?? ""))
@@ -1888,6 +1893,44 @@ function thoughtFor(uid, calls, text) {
   }
   return (!calls.length && text && thoughts.get(textKey(text))) || null
 }
+
+// SKIP_SIGNATURE is what Google documents for a call it didn't sign
+// ("skip_thought_signature_validator"), which a gateway in front of
+// Gemini puts on such a call: no signature of Devin's.
+const SKIP_SIGNATURE = "skip_thought_signature_validator"
+
+// carriedThought is the thought signature a chat completion's assistant
+// message carries back on its calls (toolCalls, as the client sent them),
+// in Gemini's OpenAI-compatible place, extra_content.google, as the
+// plugin gave it (geminiExtra), for a request to a Gemini model; null
+// for none. Gemini signs a step's first call, so the first call that has
+// one is read. The model that wrote it (22) is the one the plugin noted
+// with it (thoughts, by the same calls and signature), and the request's
+// own model when it noted none: a fresh process, or a client's history
+// from another magpie.
+function carriedThought(uid, toolCalls, calls) {
+  if (!isGemini(uid) || !Array.isArray(toolCalls)) return null
+  for (const c of toolCalls) {
+    const signature = c?.extra_content?.google?.thought_signature
+    if (typeof signature !== "string" || !signature || signature === SKIP_SIGNATURE) continue
+    let model = uid
+    for (const k of calls) {
+      const t = thoughts.get(k.id)
+      if (t?.signature === signature && t.model) {
+        model = t.model
+        break
+      }
+    }
+    return { signature, type: "gemini", model }
+  }
+  return null
+}
+
+// geminiExtra is the extra_content a Gemini step's first call goes to the
+// client with, carrying the step's thought signature as Google's
+// OpenAI-compatible API gives it; null when the reply's signature isn't a
+// Gemini model's (uid) of type "gemini".
+const geminiExtra = (uid, signature, type) => (signature && isGemini(uid) && (type || "gemini") === "gemini" ? { google: { thought_signature: signature } } : null)
 
 // ---- the reply -----------------------------------------------------------------------
 
@@ -2148,21 +2191,53 @@ async function complete({ key, server, families, keep }, chat, signal) {
     const calls = []
     let stop = "stop"
     let usage
+    let signature = ""
+    let signatureType = ""
     for await (const e of it) {
       if (e.error) return errorResponse(e.error)
       if (e.text) msg.content += e.text
       if (e.reasoning) reasoning += e.reasoning
+      if (e.signature) signature += e.signature
+      if (e.signatureType) signatureType = e.signatureType
       if (e.tool) calls.push({ id: e.tool.id, type: "function", function: { name: e.tool.name, arguments: "" } })
       if (e.args) calls[e.args.index].function.arguments += e.args.text
       if (e.stop) [stop, usage] = [e.stop, e.usage]
     }
     if (reasoning) msg.reasoning_content = reasoning
+    // a Gemini step's thought signature rides on its first call, where
+    // Google's OpenAI-compatible API gives it (plugins#1769)
+    const extra = calls.length ? geminiExtra(rt.uid, signature, signatureType) : null
+    if (extra) calls[0].extra_content = extra
     if (calls.length) msg.tool_calls = calls
     return Response.json({ id, object: "chat.completion", created, model: chat.model, choices: [{ index: 0, message: msg, finish_reason: stop }], usage }, { headers: { "X-Magpie-Sign-In": "kept" } })
   }
 
   const chunk = (delta, finish_reason = null, extra = {}) =>
     enc.encode(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model: chat.model, choices: [{ index: 0, delta, finish_reason }], ...extra })}\n\n`)
+  // send gives the client one event; extra is the extra_content of a
+  // call it opens
+  const send = (ctl, e, extra = null) => {
+    if (e.text) ctl.enqueue(chunk({ content: e.text }))
+    else if (e.reasoning) ctl.enqueue(chunk({ reasoning_content: e.reasoning }))
+    else if (e.tool) ctl.enqueue(chunk({ tool_calls: [{ index: e.tool.index, id: e.tool.id, type: "function", function: { name: e.tool.name, arguments: "" }, ...(extra ? { extra_content: extra } : {}) }] }))
+    else if (e.args) ctl.enqueue(chunk({ tool_calls: [{ index: e.args.index, function: { arguments: e.args.text } }] }))
+    else if (e.stop) ctl.enqueue(chunk({}, e.stop, { usage: e.usage }))
+    else if (e.error) {
+      ctl.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: e.error.message, code: e.error.status } })}\n\n`))
+      ctl.close()
+    }
+  }
+  // A Gemini step's thought signature goes on the delta that opens its
+  // first call, as Google's OpenAI-compatible API gives it, and the one
+  // place magpie's gateway reads it from (plugins#1769). Devin gives it
+  // after the call (testdata/gemini-tool-reply.bin), so a Gemini reply's
+  // first call, and what comes after it, waits until the signature is
+  // whole: the next event that isn't part of it, or the reply's end.
+  const gemini = isGemini(rt.uid)
+  let signature = ""
+  let signatureType = ""
+  let held = null // a Gemini step's first call and what came after it
+  let signing = false // the signature began coming while held
   let began = false
   const stream = new ReadableStream({
     async pull(ctl) {
@@ -2171,23 +2246,42 @@ async function complete({ key, server, families, keep }, chat, signal) {
         ctl.enqueue(chunk({ role: "assistant", content: "" }))
       }
       // a pull that sends nothing isn't pulled again: what a chat
-      // completion has no field for (a thinking signature) is passed over
-      let r
-      do r = await it.next()
-      while (!r.done && (r.value.signature || r.value.signatureType))
-      if (r.done) {
-        ctl.enqueue(enc.encode("data: [DONE]\n\n"))
-        return ctl.close()
-      }
-      const e = r.value
-      if (e.text) ctl.enqueue(chunk({ content: e.text }))
-      else if (e.reasoning) ctl.enqueue(chunk({ reasoning_content: e.reasoning }))
-      else if (e.tool) ctl.enqueue(chunk({ tool_calls: [{ index: e.tool.index, id: e.tool.id, type: "function", function: { name: e.tool.name, arguments: "" } }] }))
-      else if (e.args) ctl.enqueue(chunk({ tool_calls: [{ index: e.args.index, function: { arguments: e.args.text } }] }))
-      else if (e.stop) ctl.enqueue(chunk({}, e.stop, { usage: e.usage }))
-      else if (e.error) {
-        ctl.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: e.error.message, code: e.error.status } })}\n\n`))
-        ctl.close()
+      // completion has no field of its own for (a thinking signature) is
+      // passed over, or held for the call it goes on
+      for (;;) {
+        const r = await it.next()
+        const e = r.done ? null : r.value
+        if (e && (e.signature || e.signatureType)) {
+          if (e.signature) {
+            signature += e.signature
+            if (held) signing = true
+          }
+          if (e.signatureType) signatureType = e.signatureType
+          continue
+        }
+        if (held) {
+          if (e && !signing && !e.stop && !e.error) {
+            held.push(e)
+            continue
+          }
+          const [first, ...rest] = held
+          held = null
+          send(ctl, first, geminiExtra(rt.uid, signature, signatureType))
+          for (const q of rest) send(ctl, q)
+        }
+        if (!e) {
+          ctl.enqueue(enc.encode("data: [DONE]\n\n"))
+          return ctl.close()
+        }
+        if (gemini && e.tool?.index === 0) {
+          const extra = geminiExtra(rt.uid, signature, signatureType)
+          if (!extra) {
+            held = [e]
+            continue
+          }
+          return send(ctl, e, extra)
+        }
+        return send(ctl, e)
       }
     },
     cancel() {
@@ -2582,6 +2676,18 @@ function keepaliveSettings(options = {}) {
 // named to magpie (the agent's own headers never reach the plugin through
 // magpie: plugins#620)
 const SESSION_HEADERS = ["x-magpie-session", "x-claude-code-session-id", "x-session-id", "session_id", "session-id", "x-opencode-session", "x-session-affinity", "x-conversation-id"]
+
+// Claude Code asks for the next input on the main session. The template is
+// the first text of the final user turn; client instructions can follow it.
+function promptSuggestion(req) {
+  const last = req.messages?.at?.(-1)
+  if (last?.role !== "user") return false
+  const part = Array.isArray(last.content) ? last.content[0] : last.content
+  const text = typeof part === "string" ? part : part?.type === "text" && part.text
+  return typeof text === "string" &&
+    text.startsWith("[SUGGESTION MODE: Suggest what the user might naturally type next into Claude Code.]") &&
+    text.includes("Reply with ONLY the suggestion")
+}
 
 // textsOf is a message's or system's words, without the cache marks a
 // client moves forward as the history grows
@@ -3435,7 +3541,7 @@ export async function DevinAuthPlugin({ client, magpie } = {}, options = {}) {
             let keep
             const on = keepOn()
             if (!on) stopAllKeepalive()
-            else {
+            else if (!promptSuggestion(chat)) {
               const id = keepaliveKey(chat, messages, init.headers ?? (input instanceof Request ? input.headers : undefined))
               stopKeepalive(id)
               // the model and account the pings are reported as: the

@@ -1487,6 +1487,106 @@ test("an empty ending is asked again in the same session, and its answer is the 
   }
 })
 
+// plugins#1805 (berwinjoule): a read_file outside the session's folder is
+// asked of the bridge as a permission, which it refuses; agy tells the model
+// the user denied it, and the model ended its reply on that. Asked again
+// with the plain empty-reply words, it told the user it had no access to
+// the project. After a refused call the words say the tool is off here.
+const TURNED_AWAY = [
+  ["a refused permission", async (agent) => {
+    const outcome = await agent.requestPermission({ toolCallId: "rf", title: "read_file(/home/u/other/notes.md)", kind: "read",
+      rawInput: { AbsolutePath: "/home/u/other/notes.md" } })
+    assert.equal(outcome?.result?.outcome?.outcome, "selected")
+    assert.equal(outcome.result.outcome.optionId, "deny")
+    await agent.thought("the user denied permission, so I should not circumvent it")
+  }],
+  ["the tool gate's hook", async (agent) => {
+    agent.update({ sessionUpdate: "tool_call", toolCallId: "hk", name: "run_command", status: "in_progress" })
+    agent.update({ sessionUpdate: "tool_call_update", toolCallId: "hk", status: "failed",
+      rawOutput: "tool call denied by pre-tool hook: run_command is turned off in this session. Use only the tools you were given." })
+    await agent.thought("I can't run that")
+  }],
+  ["a refusal with nothing after it", async (agent) => {
+    await agent.requestPermission({ toolCallId: "rf", title: "read_file(/etc/hosts)", kind: "read" })
+  }],
+]
+
+test("an empty ending after a refused built-in tool is asked again with words that say the tool is off", async () => {
+  for (const [name, turnAway] of TURNED_AWAY) {
+    await withKit({}, async (kit) => {
+      kit.defaultPrompt = async (agent) => {
+        if (promptText({ prompt: agent.prompt }).includes("Your last reply was empty")) {
+          await agent.text("answered with the tools given")
+          return { stopReason: "end_turn" }
+        }
+        await turnAway(agent)
+        return { stopReason: "end_turn" }
+      }
+      const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: "turned-away" },
+        messages: [{ role: "user", content: "read my notes" }] })))
+      assert.equal(parsed.error, null, name)
+      assert.equal(replyText(parsed).trim(), "answered with the tools given", name)
+      const sent = prompts(kit)
+      assert.equal(sent.length, 2, `${name}: asked once more`)
+      assert.match(sent[1], /turned off in this session/, name)
+      assert.match(sent[1], /not the user refusing/, name)
+      assert.match(sent[1], /no need to ask for workspace access/, name)
+      assert.match(sent[1], /tools you were given/, name)
+      // these words go upstream: they name neither magpie nor the vendor,
+      // nor the parts of the bridge that turned the call away
+      assert.ok(!/magpie|agy|antigravity|google|gemini|bridge|ide-tools|tool.gate|hook|mcp|plugin/i.test(sent[1]), `${name}: ${sent[1]}`)
+    })
+  }
+})
+
+test("an empty ending with no refused call is asked again with the plain words", async () => {
+  await withKit({}, async (kit) => {
+    kit.defaultPrompt = async (agent) => {
+      if (promptText({ prompt: agent.prompt }).includes("Your last reply was empty")) {
+        await agent.text("ok")
+        return { stopReason: "end_turn" }
+      }
+      await agent.thought("the next step is to read the file")
+      return { stopReason: "end_turn" }
+    }
+    await readSse(await kit.request(baseBody({ metadata: { user_id: "plain-empty" },
+      messages: [{ role: "user", content: "fix the bug" }] })))
+    const sent = prompts(kit)
+    assert.equal(sent.length, 2)
+    assert.doesNotMatch(sent[1], /turned off/)
+  })
+})
+
+test("a refused call that the model answered in text is a reply, not asked again", async () => {
+  await withKit({}, async (kit) => {
+    kit.defaultPrompt = async (agent) => {
+      await agent.requestPermission({ toolCallId: "rf", title: "read_file(/etc/hosts)", kind: "read" })
+      await agent.text("I'll answer without that file.")
+      return { stopReason: "end_turn" }
+    }
+    const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: "refused-then-said" },
+      messages: [{ role: "user", content: "read it" }] })))
+    assert.equal(parsed.error, null)
+    assert.equal(prompts(kit).length, 1)
+  })
+})
+
+test("still empty after a refused call is an error that says a tool was turned away", async () => {
+  await withKit({}, async (kit) => {
+    kit.defaultPrompt = async (agent) => {
+      await agent.requestPermission({ toolCallId: "rf", title: "read_file(/etc/hosts)", kind: "read" })
+      await agent.thought("denied")
+      return { stopReason: "end_turn" }
+    }
+    const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: "refused-twice" },
+      messages: [{ role: "user", content: "read it" }] })))
+    assert.ok(parsed.error)
+    assert.match(parsed.error.message, /no text and no tool call/)
+    assert.match(parsed.error.message, /turned away/)
+    assert.equal(prompts(kit).length, 2)
+  })
+})
+
 test("an ending still empty after asking again is an error, and the session is kept", async () => {
   await withKit({}, async (kit) => {
     let empty = true

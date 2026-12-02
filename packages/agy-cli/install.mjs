@@ -89,18 +89,17 @@ function checkReleaseVersion(version) {
   if (tooOld) throw new Error(tooOld)
 }
 
-// drained waits for a full stream to take more, and leaves no listener
-// behind: one per wait piled up past Node's limit of 10 on a 260MB agy.
-export function drained(out) {
-  return new Promise((resolve, reject) => {
-    const done = (error) => {
-      out.off("drain", done)
-      out.off("error", done)
-      error ? reject(error) : resolve()
-    }
-    out.on("drain", done)
-    out.on("error", done)
-  })
+// withOutput gives fill a write(chunk) for file that awaits the disk, and
+// returns only once the handle has closed (a WriteStream's `finish` comes
+// while the fd is still open for writing: ETXTBSY on Linux), failing if
+// the write or the close does, after the partial file is closed.
+async function withOutput(file, mode, fill) {
+  const handle = await fs.promises.open(file, "w", mode)
+  try {
+    await fill((chunk) => handle.writeFile(chunk))
+  } finally {
+    await handle.close()
+  }
 }
 
 // download writes url to file, hashing as it goes, and returns the sha512.
@@ -108,17 +107,12 @@ async function download(url, file, signal) {
   const res = await fetch(url, { signal })
   if (!res.ok || !res.body) throw new Error(`downloading agy failed: ${res.status}`)
   const hash = createHash("sha512")
-  const out = fs.createWriteStream(file, { mode: 0o600 })
-  const wrote = new Promise((resolve, reject) => { out.on("finish", resolve); out.on("error", reject) })
-  try {
+  await withOutput(file, 0o600, async (write) => {
     for await (const chunk of res.body) {
       hash.update(chunk)
-      if (!out.write(chunk)) await drained(out)
+      await write(chunk)
     }
-  } finally {
-    out.end()
-  }
-  await wrote
+  })
   return hash.digest("hex")
 }
 
@@ -182,14 +176,7 @@ export async function untarMember(archive, name, file) {
       const entry = (longName ?? (prefix ? prefix + "/" + field(0, 100) : field(0, 100))).replace(/^\.\//, "")
       longName = null
       if ((type === "0" || type === "7") && entry === name) {
-        const out = fs.createWriteStream(file, { mode: 0o755 })
-        try {
-          await pass(size, async (c) => {
-            if (!out.write(c)) await drained(out)
-          })
-        } finally {
-          await new Promise((resolve, reject) => out.end((error) => (error ? reject(error) : resolve())))
-        }
+        await withOutput(file, 0o755, (write) => pass(size, write))
         return true
       }
       await pass(size + pad, skip)

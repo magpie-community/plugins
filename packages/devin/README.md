@@ -97,10 +97,18 @@ The plugin's `fetch` handles this:
 - A Gemini model's reply goes back with its thought signature, as the CLI
   sends it: on the prompt with the reply's calls (or its words), with
   `signature_type` "gemini" and the model that wrote it (since 0.1.41).
-  Neither a chat completion nor a Messages `tool_use` carries one, so the
-  plugin keeps each reply's signature by its call ids for the next
-  request, in memory: after a restart, earlier turns go back unsigned, as
-  before.
+  - On chat completions the signature goes to the client on the step's
+    first call, as `extra_content.google.thought_signature`, where
+    Google's OpenAI-compatible API gives it: in the whole message, and
+    in the streamed delta that opens the call, which waits for it (since
+    0.1.49, #1769). The client's history brings it back, so it survives
+    a restart, and a step another provider answered goes back unsigned.
+    The model sent with it is the one the plugin noted it from, else the
+    request's own.
+  - A history with none on a call, a Messages `tool_use` and a reply of
+    words alone go back with the signature the plugin kept by the
+    reply's call ids (or words), in memory: after a restart, those go
+    back unsigned.
 - Failures keep their statuses: a refused token is a 401, a usage limit a
   429, a prompt too long for the model a 400.
 - Devin answers "There is an issue with this request, please try a
@@ -142,7 +150,9 @@ otherwise put the next ping past the 5 minutes (#626). A reply or ping
 that took longer than the interval is followed by a ping at once.
 
 - The conversation's next real request stops its pings; its own reply
-  starts them again. A conversation is the session the agent names (in
+  starts them again. Claude Code's next-input suggestion shares that session
+  and is answered while the main turn keeps its existing ping schedule.
+  A conversation is the session the agent names (in
   magpie, `x-magpie-session`, as the agent's own headers don't reach the
   plugin), the Claude Code subagent (`x-claude-code-agent-id`, in magpie
   `x-magpie-subagent`) and a hash of the
