@@ -3391,6 +3391,16 @@ async function unprotectWithDpapi(sealed) {
   return unprotect(sealed)
 }
 
+/** Is the Desktop's store there? Its `Local State` and its `secretStorage`. */
+function desktopStoreThere(dir) {
+  if (!dir) return false
+  try {
+    return fs.existsSync(path.join(dir, "Local State")) && fs.existsSync(path.join(dir, "secretStorage"))
+  } catch {
+    return false
+  }
+}
+
 /**
  * Read the Desktop's sign-in from `dir`: `{ cred }`, or `{ reason, missing? }`
  * when there is none to use (`missing`: nothing installed). Never throws,
@@ -3425,27 +3435,38 @@ async function readDesktopCredential(dir, { unprotect } = {}) {
   const secretDir = path.join(dir, "secretStorage")
   let names
   try {
-    names = fs.readdirSync(secretDir).filter((n) => n.endsWith(".enc")).sort()
+    names = fs.readdirSync(secretDir).filter((n) => n.endsWith(".enc"))
   } catch {
     return { reason: "CodeArts Desktop is not signed in on this machine" }
   }
-  const found = []
-  for (const name of names) {
-    try {
+  // The Desktop's own entry is the one it rewrites when it renews, so the
+  // newest file is the likeliest; the name is a hash of a key name this
+  // plugin doesn't know, so the content decides: only a whole credential ends
+  // the search, and anything else is skipped.
+  const files = names
+    .map((name) => {
       const file = path.join(secretDir, name)
+      let mtime = 0
+      try {
+        mtime = fs.statSync(file).mtimeMs
+      } catch {
+        // unreadable: it is read later, and skipped there
+      }
+      return { file, mtime }
+    })
+    .sort((a, b) => b.mtime - a.mtime)
+  for (const { file } of files) {
+    try {
       const st = fs.statSync(file)
       if (!st.isFile() || st.size === 0 || st.size > DESKTOP_FILE_MAX_BYTES) continue
       const stored = decryptDesktopBlob(key, fs.readFileSync(file, "utf8").trim())
       const got = desktopCredentialFromSession(stored)
-      if (got.cred) found.push(got.cred)
+      if (got.cred) return got
     } catch {
       // not a session store, or not readable: the next one may be
     }
   }
-  if (!found.length) return { reason: "CodeArts Desktop is not signed in on this machine (its stored sign-in has no credential)" }
-  // More than one only if the app ever held several: the newest expires last.
-  found.sort((a, b) => Date.parse(b.expires_at ?? 0) - Date.parse(a.expires_at ?? 0))
-  return { cred: found[0] }
+  return { reason: "CodeArts Desktop is not signed in on this machine (its stored sign-in has no credential)" }
 }
 
 /**
@@ -3804,7 +3825,7 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
     browserMethod,
     ...(ideFile && fs.existsSync(ideFile) ? [ideMethod] : []),
     intlBrowserMethod,
-    ...(desktopDir && fs.existsSync(desktopDir) ? [desktopMethod] : []),
+    ...(desktopStoreThere(desktopDir) ? [desktopMethod] : []),
   ]
 
   return {
@@ -4040,11 +4061,7 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
         return r
       },
 
-      // The browser sign-in first, always; the CodeArts Agent's second, only
-      // while the IDE's state file is there; the CodeArts Desktop's next,
-      // only while its store is there; the international browser sign-in last
-      // (the host picks a method by its place, so the older ones keep
-      // theirs).
+      // The methods in the order the host picks them by (see `methodsNow`).
       get methods() {
         return methodsNow()
       },

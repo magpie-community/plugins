@@ -5315,14 +5315,47 @@ test("readDesktopCredential: missing, unreadable, half-written or empty is unkno
   assert.equal(cases[0][1].missing, true)
 })
 
-test("readDesktopCredential picks the newest of several stores", async () => {
+test("readDesktopCredential takes the store the Desktop wrote last", async () => {
   const dir = await desktopFixture({ session: desktopSession() })
+  // Two stores: the Desktop's own entry is the one it rewrites when it
+  // renews, so the newer file wins. The times are set, not the write order.
   fs.writeFileSync(
     path.join(dir, "secretStorage", "older.enc"),
-    desktopEnc(desktopSession({ accessKey: "DESKAK0", expiresAt: Date.parse("2029-01-01T00:00:00Z") })),
+    desktopEnc(desktopSession({ accessKey: "DESKAK0", expiresAt: Date.parse("2031-01-01T00:00:00Z") })),
+  )
+  const at = (file, seconds) => {
+    const t = new Date(seconds * 1000)
+    fs.utimesSync(file, t, t)
+  }
+  at(path.join(dir, "secretStorage", "s.enc"), 1000)
+  at(path.join(dir, "secretStorage", "older.enc"), 2000)
+  const r = await x.readDesktopCredential(dir, { unprotect: desktopUnprotect })
+  assert.equal(r.cred.access_key_id, "DESKAK0", "the one written last wins")
+})
+
+test("readDesktopCredential skips a store that holds no credential, and reads on", async () => {
+  const dir = await desktopFixture({ session: desktopSession() })
+  // A file that is not a session store at all, written last.
+  fs.writeFileSync(path.join(dir, "secretStorage", "other.enc"), "AAAA")
+  const at = (file, seconds) => {
+    const t = new Date(seconds * 1000)
+    fs.utimesSync(file, t, t)
+  }
+  at(path.join(dir, "secretStorage", "other.enc"), 2000)
+  at(path.join(dir, "secretStorage", "s.enc"), 1000)
+  const r = await x.readDesktopCredential(dir, { unprotect: desktopUnprotect })
+  assert.equal(r.cred.access_key_id, "DESKAK1", "the session is still found")
+})
+
+test("a store with no expiry is the oldest of them, and the order never depends on NaN", async () => {
+  const dir = await desktopFixture({ session: desktopSession({ expiresAt: undefined }) })
+  fs.writeFileSync(
+    path.join(dir, "secretStorage", "dated.enc"),
+    desktopEnc(desktopSession({ accessKey: "DESKAK9", expiresAt: Date.parse("2031-01-01T00:00:00Z") })),
   )
   const r = await x.readDesktopCredential(dir, { unprotect: desktopUnprotect })
-  assert.equal(r.cred.access_key_id, "DESKAK1", "the newer one wins")
+  assert.equal(r.cred.access_key_id, "DESKAK9", "the dated one wins over the one with no expiry")
+  assert.equal(r.cred.expires_at, "2031-01-01T00:00:00.000Z")
 })
 
 test("the Desktop's sign-in is offered only while its store is there", async () => {
@@ -5331,6 +5364,11 @@ test("the Desktop's sign-in is offered only while its store is there", async () 
   const noIde = { ideStateFile: path.join(os.tmpdir(), `no-ide-${process.pid}`, "state.vscdb") }
   const none = await CodeArtsAuthPlugin({ client: {} }, { ...noIde, desktopStateDir: path.join(os.tmpdir(), `no-desktop-${process.pid}`) })
   assert.equal(none.auth.methods.length, 2, "no Desktop store, no Desktop method")
+  // A folder that is there but holds no store is not a store: the Desktop's
+  // own `Local State` and `secretStorage` are what say so.
+  const empty = await fs.promises.mkdtemp(path.join(os.tmpdir(), "codearts-desktop-"))
+  const bare = await CodeArtsAuthPlugin({ client: {} }, { ...noIde, desktopStateDir: empty })
+  assert.equal(bare.auth.methods.length, 2, "an empty folder is not the Desktop's store")
   const dir = await desktopFixture({ session: desktopSession() })
   const plugin = await CodeArtsAuthPlugin({ client: {} }, { ...noIde, desktopStateDir: dir })
   assert.equal(plugin.auth.methods.length, 3)
@@ -5455,13 +5493,23 @@ test("a Desktop sign-in is renewed by reading the Desktop's files again, never b
 
 test("the Desktop's store is read again only when it changed", async () => {
   const dir = await desktopFixture({ session: desktopSession() })
-  const read = x.desktopReader(dir, { unprotect: desktopUnprotect })
+  // The unseal is counted: the store must not be opened again while nothing
+  // in it changed (without the cache this test would stay green).
+  let unsealed = 0
+  const counted = async () => {
+    unsealed++
+    return desktopKey
+  }
+  const read = x.desktopReader(dir, { unprotect: counted })
   assert.equal((await read()).cred?.access_key_id, "DESKAK1")
+  assert.equal(unsealed, 1, "the store is opened once")
   // the same bytes: no read again
   assert.equal((await read()).cred?.access_key_id, "DESKAK1")
+  assert.equal(unsealed, 1, "an unchanged store is not opened again")
   // the Desktop wrote a new triple into the same file
   fs.writeFileSync(path.join(dir, "secretStorage", "s.enc"), desktopEnc(desktopSession({ accessKey: "DESKAK2" })))
   assert.equal((await read()).cred?.access_key_id, "DESKAK2")
+  assert.equal(unsealed, 2, "the changed store is opened again")
   // a store that can't be read is unknown, never the last read
   fs.rmSync(path.join(dir, "secretStorage", "s.enc"))
   assert.equal((await read()).cred, undefined)
