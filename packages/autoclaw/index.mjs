@@ -122,19 +122,6 @@ const FLAGGED = [
   // model" sentence, in any case, comes out in that one form. Only that
   // sentence: a glm-5.3 in a path, a model id or code elsewhere is left.
   [/(powered by )the GLM-([\w-]+(?:\.[\w-]+)*)(\s*\[[\w-]+\])?(\s+model\b)/gi, "$1the GLM-$2$4"],
-  // DeepSeek Harness's web preset (dsh-web-app 0.2.3-alpha.3's personaPrefix and
-  // its standard, ptc and cordis presets) opens with a second persona line,
-  // "You are a coding agent powered by the {{model}} model.", the slot
-  // filled with whatever model id dsh was given: through magpie a routing
-  // group ("group/auto-zai-glm-5-4") or a plain id. With DeepSeek Harness
-  // masked, 0.2.31 still sent it as is and AutoClaw answered 406 (Discord,
-  // 狮子座, 12-02). #924 reported this sentence refused for a lowercase
-  // glm id, and its reporter's fix wrote "powered by the local model." for
-  // the model name; the GLM-<x> form the rules above write is the one probed
-  // to pass on 11-03, so that one stays. Every other id in this one dsh
-  // sentence becomes "the local model". The same words elsewhere in system,
-  // without "You are a coding agent powered by the", are left.
-  [/You are a coding agent,?\s+powered by the (?!GLM-[\w-]+(?:\.[\w-]+)*\s+model\b|local model\b)[^\n]+?\s+model\b/gi, "You are a coding agent powered by the local model"],
   // WorkBuddy's CLI template still opens "You are CodeBuddy Code." (#466);
   // "You are CodeBuddy" alone passes.
   [/You are CodeBuddy Code/gi, "You are the CodeBuddy Code CLI"],
@@ -202,17 +189,59 @@ function unflag(messages) {
   return changed;
 }
 
+// An empty 406 is all the gateway says, and an identity line is one cause of
+// it, not the only one: #1867 (qikairo7) had a long DeepSeek Harness chat
+// refused on both gateways while the same account took dsh's whole system
+// prompt (51k characters, 81 tools), a 6 MB body, images and tool history.
+// So the hint names the known cause without blaming it, and the refusal
+// carries the request's shape (requestShape) for the next report. magpie
+// (internal/gateway/fallback.go refusedWords) hands the chat to the group's
+// next member on the words "system prompt carries another agent's identity
+// line": they stay in the hint, or the group would stop at AutoClaw.
 const REFUSED_HINT =
-  "AutoClaw refuses chats whose system prompt carries another agent's identity line (Claude Code, Claude Agent SDK, Codex, opencode, Cursor, Cline, Qwen Code, ZCode, Grok CLI, pi, DeepSeek Harness, Hermes Agent, Trae); this plugin rewrites the ones it knows, so an unknown one needs another provider in this group";
+  "AutoClaw refused this chat with an empty reply. One known cause is when the system prompt carries another agent's identity line (Claude Code, Claude Agent SDK, Codex, opencode, Cursor, Cline, Qwen Code, ZCode, Grok CLI, pi, DeepSeek Harness, Hermes Agent, Trae), which this plugin rewrites for the ones it knows; the gateway doesn't say whether that was the cause, so another provider in this group should take this chat";
 
-// A 406's diagnosis is the system prompt and nothing else. The dump is off
+// The shape of a refused request, without a word of its content: the
+// system and developer text's length, the counts of messages, tools and
+// images, the body's size and the start of its SHA-256 (to match a dump to
+// its refusal). Read only on a 406, so the hash of a large body is paid
+// once per refusal. A body that isn't JSON gives its size and hash only.
+function requestShape(sentBody) {
+  const raw = typeof sentBody === "string" ? sentBody : JSON.stringify(sentBody ?? null);
+  const shape = { bytes: Buffer.byteLength(raw), sha256: createHash("sha256").update(raw).digest("hex").slice(0, 12) };
+  let body;
+  try {
+    body = typeof sentBody === "string" ? JSON.parse(sentBody) : sentBody;
+  } catch {
+    return shape;
+  }
+  const messages = Array.isArray(body?.messages) ? body.messages : [];
+  let systemChars = 0;
+  let images = 0;
+  for (const m of messages) {
+    const parts = typeof m?.content === "string" ? [{ type: "text", text: m.content }] : Array.isArray(m?.content) ? m.content : [];
+    for (const part of parts) {
+      if (/^(?:image_url|image|input_image)$/.test(String(part?.type))) images++;
+      else if ((m.role === "system" || m.role === "developer") && typeof part?.text === "string") systemChars += part.text.length;
+    }
+  }
+  return { systemChars, messages: messages.length, tools: Array.isArray(body?.tools) ? body.tools.length : 0, images, ...shape };
+}
+
+function shapeSaid(s) {
+  const counts = s.messages === undefined ? "" : `system ${s.systemChars} chars, ${s.messages} messages, ${s.tools} tools, ${s.images} images, `;
+  return `Sent: ${counts}${s.bytes} bytes, sha256 ${s.sha256}.`;
+}
+
+// A 406's dump is the system prompt the gateway read, with the request's
+// shape (requestShape: sizes and counts, no content). The dump is off
 // by default — the body is the user's conversation, and a system prompt is
 // not free of personal data either (harnesses put the working directory, git
 // status, project instruction files and sometimes the user's email there) —
 // and runs only when AUTOCLAW_406_DUMP_DIR names a directory, or the plugin's
 // dump406 option is on (then the default directory below). What a dump holds
-// is the rewritten system and developer messages only, never user, assistant
-// or tool content, one file per refusal, the newest D406_KEEP kept, file mode
+// is the rewritten system and developer messages and that shape, never
+// user, assistant or tool content, one file per refusal, the newest D406_KEEP kept, file mode
 // 0600 in a 0700 directory. The dump directory may be any directory the user
 // points at, so rotation touches only the dump's own files — every name
 // matching the DUMP_NAME shape — never anything else's. Everything is
@@ -256,7 +285,7 @@ function dump406(sentBody, providerId, wantDump) {
     // name
     writeFileSync(
       `${dir}/autoclaw-406-${stamp}-${randomUUID().slice(0, 8)}-${providerId}.json`,
-      JSON.stringify({ model: body.model, messages }),
+      JSON.stringify({ model: body.model, shape: requestShape(sentBody), messages }),
       { mode: 0o600 },
     );
     const old = readdirSync(dir)
@@ -287,7 +316,7 @@ async function explained(res, sentBody, providerId, options) {
   } catch {}
   headers.set("content-type", "application/json");
   return new Response(
-    JSON.stringify({ error: { message: `${said || "406 Not Acceptable"} — ${REFUSED_HINT}`, type: "permission_error", code: null } }),
+    JSON.stringify({ error: { message: `${said || "406 Not Acceptable"} — ${REFUSED_HINT}.${sentBody ? ` ${shapeSaid(requestShape(sentBody))}` : ""}`, type: "permission_error", code: null } }),
     { status: res.status, statusText: res.statusText, headers },
   );
 }
@@ -3092,7 +3121,7 @@ export const _internal = {
   campaignBreakdown, fetchCampaignLedger, fmtPoints, campaignCached,
   balanceObserve, usageStatePath: () => usageStatePath ?? usageStatePathDefault(), setUsageStatePath, beijingDayOf,
   fetchUserProfile, accountDeviceId, accountDisplayName, startLocalOAuth,
-  FLAGGED, unflagged, unflag, tidyBody, rewriteManagedBody, autoclawRewriteBody, explained, OFFICIAL_SYSTEM_PROMPT, REFUSED_HINT,
+  FLAGGED, unflagged, unflag, tidyBody, rewriteManagedBody, autoclawRewriteBody, explained, OFFICIAL_SYSTEM_PROMPT, REFUSED_HINT, requestShape,
   dumpDefaultDir, D406_KEEP,
   guidePageHtml, callbackPageHtml,
 };

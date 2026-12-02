@@ -3,13 +3,15 @@
 // factory registers both providers with every hook check.mjs looks for.
 import { expect, test, setSystemTime } from "bun:test"
 import { existsSync, mkdtempSync, mkdirSync, statSync, utimesSync, writeFileSync, readFileSync, readdirSync, rmSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { Buffer } from "node:buffer"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { AutoclawAuthPlugin, AutoclawCnAuthPlugin, _internal } from "./index.mjs"
 
 const {
   checkinOutcome, signinConfig, bareToken, codeValue, tokenFields, refreshTokens, startLocalOAuth,
-  autoclawRewriteBody, unflag, unflagged, explained, FLAGGED, OFFICIAL_SYSTEM_PROMPT, REFUSED_HINT, dumpDefaultDir,
+  autoclawRewriteBody, unflag, unflagged, explained, FLAGGED, OFFICIAL_SYSTEM_PROMPT, REFUSED_HINT, dumpDefaultDir, requestShape,
 } = _internal
 
 const b64url = (o) => Buffer.from(JSON.stringify(o)).toString("base64url")
@@ -280,42 +282,6 @@ test("a lowercase glm powered-by sentence comes out in the GLM form the gateway 
   ]) expect(unflagged(t)).toBe(t)
 })
 
-// 狮子座 (Discord, 12-02): DeepSeek Harness 0.2.3's web preset opens system
-// with two persona lines, the second "You are a coding agent powered by the
-// {{model}} model." (dsh-web-app's personaPrefix) with magpie's routing
-// group in the slot. 0.2.31 rewrote the first and sent the second as is,
-// and AutoClaw answered 406. The inputs are the reporter's lines byte for
-// byte.
-test("DeepSeek Harness's web persona line loses its model id, for any id", () => {
-  const dsh = (model) => `You are an AI agent powered by DeepSeek Harness.\nYou are a coding agent powered by the ${model} model.`
-  const want = "You are an AI agent powered by a local coding harness.\nYou are a coding agent powered by the local model."
-  for (const model of ["group/auto-deepseek-v4.1-flash-1017", "group/auto-zai-glm-5-4", "deepseek-v4-flash", "claude-sonnet-4-5[1m]", "{{model}}"]) {
-    const out = unflagged(dsh(model))
-    expect(out).toBe(want)
-    expect(out).not.toMatch(/DeepSeek\s+Harness/i)
-    expect(out).not.toContain(model)
-    expect(unflagged(out)).toBe(out)
-  }
-  expect(unflagged("You are a coding agent powered by the group/auto-zai-glm-5-4 model.")).toBe("You are a coding agent powered by the local model.")
-  // the reporter's sentence is one line of a long system prompt
-  expect(unflagged(`${dsh("group/auto-zai-glm-5-4")}\n\n# Tools\nUse the tools to complete the task.`)).toBe(`${want}\n\n# Tools\nUse the tools to complete the task.`)
-  // a glm id keeps the GLM form #924 writes, the one probed to pass
-  expect(unflagged(dsh("glm-5.3-flash"))).toBe("You are an AI agent powered by a local coding harness.\nYou are a coding agent powered by the GLM-5.3-flash model.")
-})
-
-test("text that only talks of a coding agent or a model is left as it is", () => {
-  for (const t of [
-    "You are a coding agent.",
-    "You are a coding agent. Use the tools available to complete the task.",
-    "This coding agent is powered by the user's own scripts.",
-    "A coding agent powered by the deepseek-v4-flash model runs in CI.",
-    "Ask which coding agent powered by the gpt-5 model they use.",
-    "You are a coding agent powered by the local model.",
-    "You are a coding agent powered by the model foo.",
-    "Set model: group/auto-zai-glm-5-4 in config.yaml.",
-  ]) expect(unflagged(t)).toBe(t)
-})
-
 test("the loader masks DeepSeek Harness in system and developer text only, on both gateways", async () => {
   const realFetch = globalThis.fetch
   const calls = []
@@ -490,8 +456,6 @@ test("a system prompt carrying every known line at once comes out clean in one p
     ["You are an AI agent, powered by DeepSeek Harness.", "You are an AI agent powered by a local coding harness."],
     ["The runtime context names the DeepSeek Harness implementation checkout.", "The runtime context names the DeepSeek implementation checkout."],
     ["You are a coding agent powered by the glm-5.3-flash model.", "You are a coding agent powered by the GLM-5.3-flash model."],
-    // DeepSeek Harness 0.2.3's web persona line with a routing group's id
-    ["You are a coding agent powered by the group/auto-zai-glm-5-4 model.", "You are a coding agent powered by the local model."],
     ["You are Codex, OpenAI's coding agent.", "You are the Codex agent, OpenAI's coding agent."],
     ["Codex CLI is the tool you run.", "Codex command-line tool is the tool you run."],
     ["You are opencode, an AI coding agent.", "You are the opencode agent, an AI coding agent."],
@@ -605,12 +569,65 @@ test("explained adds the way out to a 406 and keeps the sign-in", async () => {
   const refused = await explained(new Response(JSON.stringify({ error: { code: null, message: "406 Not Acceptable", type: "api_error" } }), { status: 406, headers: { "content-type": "application/json" } }))
   expect(refused.status).toBe(406)
   expect(refused.headers.get("X-Magpie-Sign-In")).toBe("kept")
-  expect((await refused.json()).error.message).toBe(`406 Not Acceptable — ${REFUSED_HINT}`)
+  expect((await refused.json()).error.message).toBe(`406 Not Acceptable — ${REFUSED_HINT}.`)
 
   // an answer that isn't a refusal is passed through, and its body with it
   const ok = await explained(new Response('{"choices":[]}', { status: 200 }))
   expect(ok.status).toBe(200)
   expect(await ok.text()).toBe('{"choices":[]}')
+})
+
+// #1867 (qikairo7): a long DeepSeek Harness chat (dsh 0.2.3-alpha.3,
+// standard preset, zai_glm-5.4) was refused with an empty 406 on both
+// gateways, while the same account took each of dsh's persona lines alone
+// and together, its whole system prompt (~51,000 characters) with 81 tools,
+// a 6 MB body, images and tool history. The identity line is one cause of
+// a 406, not the cause of every one: the refusal names it without blaming
+// it, and says the request's shape, with no word of its content.
+const DSH_PERSONA = "You are an AI agent powered by DeepSeek Harness.\nYou are a coding agent powered by the group/auto-zai-glm-5-4 model."
+
+test("dsh's second persona line goes as written: the gateway took it alone and in the whole prompt", () => {
+  const line = "You are a coding agent powered by the group/auto-zai-glm-5-4 model."
+  expect(unflagged(line)).toBe(line)
+  expect(unflagged(DSH_PERSONA)).toBe(`You are an AI agent powered by a local coding harness.\n${line}`)
+})
+
+test("a 406 names the known cause without blaming it, and says the request's shape only", async () => {
+  // magpie hands the chat to the group's next member on these words
+  // (internal/gateway/fallback.go refusedWords); without them the group
+  // would stop at AutoClaw
+  expect(REFUSED_HINT).toMatch(/system prompt carries another agent's identity line/i)
+  expect(REFUSED_HINT).not.toMatch(/AutoClaw refuses chats whose/)
+  expect(REFUSED_HINT).toMatch(/another provider in this group/)
+
+  const tools = Array.from({ length: 81 }, (_, i) => ({ type: "function", function: { name: `tool_${i}`, parameters: { type: "object", properties: {} } } }))
+  const system = `${OFFICIAL_SYSTEM_PROMPT}\n\n${DSH_PERSONA}\n\n# Tools\nUse the tools to complete the task.`
+  const body = JSON.stringify({
+    model: "zai_glm-5.4",
+    messages: [
+      { role: "system", content: system },
+      { role: "user", content: [{ type: "text", text: "secret-user-words" }, { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }] },
+      { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "tool_1", arguments: "{\"path\":\"secret-path\"}" } }] },
+      { role: "tool", tool_call_id: "c1", content: "secret-tool-output" },
+      { role: "developer", content: [{ type: "text", text: "dev note" }] },
+    ],
+    tools,
+    stream: true,
+  })
+  const sha = createHash("sha256").update(body).digest("hex").slice(0, 12)
+  expect(requestShape(body)).toEqual({ systemChars: system.length + "dev note".length, messages: 5, tools: 81, images: 1, bytes: Buffer.byteLength(body), sha256: sha })
+  // an object body is read the same as its JSON text
+  expect(requestShape(JSON.parse(body))).toEqual(requestShape(body))
+  // a body that isn't JSON still has a size and a hash
+  expect(requestShape("not json")).toEqual({ bytes: 8, sha256: createHash("sha256").update("not json").digest("hex").slice(0, 12) })
+
+  const refused = await explained(new Response("", { status: 406 }), body, "autoclaw-cn")
+  expect(refused.status).toBe(406)
+  expect(refused.headers.get("X-Magpie-Sign-In")).toBe("kept")
+  const said = (await refused.json()).error
+  expect(said.type).toBe("permission_error")
+  expect(said.message).toBe(`406 Not Acceptable — ${REFUSED_HINT}. Sent: system ${system.length + 8} chars, 5 messages, 81 tools, 1 images, ${Buffer.byteLength(body)} bytes, sha256 ${sha}.`)
+  for (const word of ["secret-user-words", "secret-path", "secret-tool-output", "group/auto-zai-glm-5-4", "tool_1"]) expect(said.message).not.toContain(word)
 })
 
 // 11-04: the reporter's capture tool truncated the failing body at 256 KB and
@@ -635,6 +652,8 @@ test("a 406 dumps the system prompt, opt-in; the oldest dumps rot away by write 
     expect(files).toHaveLength(1)
     const dumped = JSON.parse(readFileSync(join(dir, files[0]), "utf8"))
     expect(dumped.model).toBe("zai_glm-5.3-flash")
+    // with the shape the refusal said (#1867), to match one to the other
+    expect(dumped.shape).toEqual(requestShape(sent))
     // the refusal is about the system prompt: the user's words are not in it
     expect(dumped.messages).toHaveLength(1)
     expect(dumped.messages[0].role).toBe("system")
