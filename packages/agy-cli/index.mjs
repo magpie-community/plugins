@@ -9,7 +9,7 @@ import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { ACCOUNT_DISABLED_REFUSED, agyRefusal, createUsageReader, isEligibilityRefusal, verifyLinkIn, verifyRefused } from "./usage.mjs"
-import { catalogRows, storeCatalogRows } from "./model-ids.mjs"
+import { catalogRows, isOrchestrator, storeCatalogRows } from "./model-ids.mjs"
 import { backgroundBlocked, cannotSignIn, forgetStoredSignIn, heldByAnother, homeForOwn, isKeptId, keepOwn, keptFor, keptOthers, notHeldError, ownerUnknown, signedInEmail, storedEmail, storedSignIn, storedSignInNow, unknownOwnerError, whoOf } from "./signin.mjs"
 import { sanitizePatternFields } from "./re2-pattern.mjs"
 import { startLogin } from "./login.mjs"
@@ -1274,11 +1274,7 @@ function modelFamilyId(model) {
 // can't happen here and an Orchestrator turn is its planner alone, at a fixed
 // thinking level. It isn't listed, and a request naming it is told which
 // model it would really get.
-function isOrchestrator(model) {
-  const id = typeof model === "string" ? model : model?.id ?? ""
-  const name = typeof model === "string" ? "" : model?.name ?? ""
-  return /^gemini-[a-z0-9.]*-?orchestrator/i.test(id) || /^Orchestrator\b/i.test(name)
-}
+// (isOrchestrator is model-ids.mjs's, which leaves it off usage windows too)
 
 function orchestratorPlanner(id) {
   return /argon|g1-pro/i.test(id) ? "gemini-4-argon" : "gemini-4-carbon"
