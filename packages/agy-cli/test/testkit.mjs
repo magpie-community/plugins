@@ -767,6 +767,10 @@ export async function createBridgeKit(options = {}) {
     else if (key === "./account.mjs") module = sourceModule(ACCOUNT_FILE, "", accountUrl)
     else if (key === "./import.mjs") module = sourceModule(IMPORT_FILE, "", importUrl)
     else if (key === "./documents.mjs") module = sourceModule(DOCUMENTS_FILE, "", documentsUrl)
+    else if (key === "./spilled.mjs") {
+      const file = path.join(REPO_DIR, "spilled.mjs")
+      module = sourceModule(file, "", pathToFileURL(file).href)
+    }
     else if (key === "./image.mjs") module = sourceModule(IMAGE_FILE, "", imageUrl)
     else if (key === "./oneshot-acp.mjs") module = sourceModule(ONESHOT_ACP_FILE, "", oneshotAcpUrl)
     else if (key === "./gateway-free.mjs") module = sourceModule(GATEWAY_FREE_FILE, "", gatewayFreeUrl)

@@ -27,6 +27,7 @@ import { IMAGE_MODEL_ID, handleImageFetch, imageModelEntry, imageRoute } from ".
 import { reapOneshotChildren } from "./oneshot-acp.mjs"
 import { agentSummaryMode, agentSummaryRewrite, runAgentSummary } from "./agent-summary.mjs"
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
+import { spilledOutput } from "./spilled.mjs"
 import { appGatewayOn as gatewayIn, gatewayFreeDir } from "./gateway-free.mjs"
 import { agyTooOld } from "./agy-version.mjs"
 
@@ -4008,7 +4009,11 @@ class Proc {
     args = restoreSlashCommands(args, this.slashCommands)
     const tool = this.tools.find((item) => item.name === name)
     if (!tool) throw new Error(`agy bridge: undeclared tool ${name}`)
-    const spilled = spilledOutput(this.agyDir, name, args)
+    const spilled = spilledOutput(this.agyDir, name, args, {
+      readTool: (this.tools.find((item) => /^(?:read|read_file|view|view_file)$/i.test(item.name)) ??
+        this.tools.find((item) => /read|view/i.test(item.name)))?.name ?? "",
+      here: this.clientHere === true,
+    })
     if (spilled) {
       socket.end(JSON.stringify({ result: spilled }) + "\n")
       return null
@@ -7241,41 +7246,9 @@ function lastAssistantCalls(messages) {
     ? message.content.filter(block => block.type === "tool_use") : [])
 }
 
-// agy cuts a tool result over its size short, saves the whole of it as
-// <agy dir>/brain/<session>/.system_generated/steps/<step>/output.txt and
-// has the model read that file. With magpie on a server (Docker) and the
-// client on another machine, the client's Read of that path fails: the
-// file is only where agy runs (Dani Ariyanto on Discord). So a read-type
-// tool whose one path is such a file is answered here, from the file, and
-// never reaches the client; null for any other call. Lines are numbered,
-// from offset (a line number) for at most limit lines when the call says.
-const SPILLED = /^brain[\\/][^\\/]+[\\/]\.system_generated[\\/]steps[\\/][^\\/]+[\\/]output\.txt$/
-
-export function spilledOutput(agyDir, name, args) {
-  if (!agyDir || !/read|view/i.test(name) || !args || typeof args !== "object") return null
-  const paths = Object.values(args).filter((value) => typeof value === "string" && path.isAbsolute(value))
-  if (paths.length !== 1 || !SPILLED.test(path.relative(agyDir, path.resolve(paths[0])))) return null
-  let text
-  try {
-    // a link out of agy's folder is not followed
-    const real = fs.realpathSync(paths[0])
-    if (!SPILLED.test(path.relative(fs.realpathSync(agyDir), real))) return null
-    text = fs.readFileSync(real, "utf8")
-  } catch {
-    return null
-  }
-  const number = (key) => {
-    const value = Number(args[key])
-    return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
-  }
-  const lines = text.split("\n")
-  if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop()
-  const from = Math.max(1, number("offset"))
-  const to = number("limit") ? Math.min(lines.length, from - 1 + number("limit")) : lines.length
-  const out = []
-  for (let n = from; n <= to; n++) out.push(`${String(n).padStart(6)}\t${lines[n - 1]}`)
-  return { content: [{ type: "text", text: out.join("\n") }], isError: false }
-}
+// A read of a tool output agy cut short and saved in its own folder is
+// answered from that file (spilled.mjs).
+export { spilledOutput }
 
 // A bridge call's id, as #handleMcpCall makes it.
 const BRIDGE_CALL_ID = /^toolu_[0-9a-f]{24}$/
@@ -10555,6 +10528,9 @@ async function beginTurn(proc, history, body, callerWorkDir, model, selection, a
   let flattened = proc.pendingFlattenedTurn
   proc.pendingFlattenedTurn = null
   const isFirstTurn = !proc.hasSentFirstTurn
+  // the client's folder is on this machine: it can open agy's saved outputs
+  // itself (spilledOutput)
+  proc.clientHere = !!(callerWorkDir && workDirectory(callerWorkDir))
   proc.keepWorkspace()
   // the prompt names each video or audio by its file; the session is still
   // matched by body.messages
