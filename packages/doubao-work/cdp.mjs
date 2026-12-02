@@ -77,10 +77,34 @@ export function copies(binary, platform = process.platform, run = execFileSync) 
 }
 
 // bundleOf gives the .app folder a macOS binary lives in, or "" when it is
-// not inside one (the innermost one, when bundles nest).
+// not inside one (the innermost one, when bundles nest). Only a binary at
+// <bundle>.app/Contents/MacOS/ counts: open -a runs the bundle's
+// CFBundleExecutable, not any folder named *.app a path happens to hold.
 export function bundleOf(binary) {
-  const i = String(binary).lastIndexOf(".app/")
-  return i < 0 ? "" : String(binary).slice(0, i + 4)
+  const s = String(binary)
+  const i = s.lastIndexOf(".app/Contents/MacOS/")
+  return i < 0 ? "" : s.slice(0, i + 4)
+}
+
+// openSettled waits for /usr/bin/open to exit. It returns at once with a
+// non-zero status when LaunchServices refuses the bundle (damaged,
+// quarantined, or no GUI session), and what it printed is the only clue;
+// waiting on a debugging port instead would sit out the whole timeout and
+// say only that nothing answered. The app it starts runs on its own: only
+// open itself is waited for.
+function openSettled(child) {
+  return new Promise((resolve, reject) => {
+    let message = ""
+    child.stderr?.on?.("data", (b) => { message += String(b) })
+    child.once("error", (e) => reject(Object.assign(Error(`open: ${e?.message ?? e}`), { code: "app_launch_failed" })))
+    // close, not exit: it comes once stderr is drained, so the message open
+    // printed is here
+    child.once("close", (code, signal) => {
+      if (code === 0) return resolve()
+      const why = message.trim() || (signal ? `open was killed by ${signal}` : `open exited with status ${code}`)
+      reject(Object.assign(Error(why), { code: "app_launch_failed" }))
+    })
+  })
 }
 
 // portIn is the --remote-debugging-port a command line names, else 0
@@ -213,14 +237,18 @@ export class App {
     const port = await freePort()
     const args = [`--remote-debugging-port=${port}`, `--user-data-dir=${this.profile}`, ...this.args]
     const [command, argv] = this.launch(args)
+    const bundle = this.bundle()
     const child = this.spawn(command, argv, {
       detached: true,
-      stdio: "ignore",
+      stdio: bundle ? ["ignore", "ignore", "pipe"] : "ignore",
     })
     child.unref?.()
+    // a refused bundle is open's own failure: say it now, not after the
+    // app_start_timeout the missing port would have given
+    if (bundle) await openSettled(child)
     // the copy is started the way launch() says, whether or not it comes
     // up: a later start may reuse it, and the port says which copy it is
-    try { fs.writeFileSync(this.launchedFile, `${this.bundle() ? "open" : "spawn"} ${port}`) } catch {}
+    try { fs.writeFileSync(this.launchedFile, `${bundle ? "open" : "spawn"} ${port}`) } catch {}
     return this.waitOn(port, until, signal)
   }
 

@@ -537,6 +537,14 @@ test("STOP presses the break button a running task shows, the reply's 停止 els
 
 // ---- cdp ----
 
+// openChild is what spawn returns for /usr/bin/open in these tests: it
+// reports the exit status open would, and the stderr it printed.
+const openChild = ({ code = 0, signal = null, err = "" } = {}) => ({
+  stderr: { on: (ev, cb) => { if (ev === "data" && err) queueMicrotask(() => cb(err)) } },
+  once: (ev, cb) => { if (ev === "close") queueMicrotask(() => cb(code, signal)) },
+  unref() {},
+})
+
 test("App reuses its own running app and never drives a port someone else took", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
   try {
@@ -567,7 +575,10 @@ test("App reuses its own running app and never drives a port someone else took",
 test("bundleOf gives the innermost .app a binary lives in", () => {
   expect(bundleOf("/Applications/Doubao.app/Contents/Helpers/Doubao Browser.app/Contents/MacOS/Doubao Browser"))
     .toBe("/Applications/Doubao.app/Contents/Helpers/Doubao Browser.app")
+  expect(bundleOf("/Applications/Doubao.app/Contents/MacOS/Doubao")).toBe("/Applications/Doubao.app")
   expect(bundleOf("/usr/local/bin/tool")).toBe("")
+  // a folder named *.app is not a bundle unless it has Contents/MacOS
+  expect(bundleOf("/tmp/not-a-bundle.app/bin/tool")).toBe("")
 })
 
 // Started directly, a macOS app is attributed to the process that started
@@ -586,7 +597,7 @@ test("App starts a macOS bundle through LaunchServices, with the profile and por
       owns,
       platform: "darwin",
       others: () => [],
-      spawn: (...a) => { spawned.push(a); return { unref() {} } },
+      spawn: (...a) => { spawned.push(a); return openChild() },
       fetchImpl: async () => Response.json([{ type: "page", url: "doubao://doubao-chat/chat" }]),
     })
     const port = await app.start({ timeout: 2000 })
@@ -637,7 +648,95 @@ test("App refuses a macOS copy it did not start through LaunchServices", async (
   }
 })
 
-test("App says at once that a copy the user opened keeps it from starting", async () => {  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
+// open refuses the bundle itself (damaged, quarantined, no GUI session) and
+// says why; waiting on the debugging port would only report a timeout.
+test("App reports open's refusal at once instead of timing out", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
+  try {
+    const bin = path.join(dir, "Doubao.app", "Contents", "MacOS", "Doubao")
+    fs.mkdirSync(path.dirname(bin), { recursive: true })
+    fs.writeFileSync(bin, "")
+    const app = new App({
+      binary: bin, dataDir: dir, owns, platform: "darwin", others: () => [],
+      spawn: () => openChild({ code: 1, err: "The application cannot be opened for an unexpected reason." }),
+      fetchImpl: async () => { throw Error("refused") },
+    })
+    const started = Date.now()
+    const err = await app.start({ timeout: 5000 }).catch((e) => e)
+    expect(err).toMatchObject({ code: "app_launch_failed" })
+    expect(err.message).toContain("cannot be opened")
+    expect(Date.now() - started).toBeLessThan(1000)
+    expect(fs.existsSync(path.join(dir, "launched"))).toBe(false)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// A copy found through ps on this profile has no port file to check: its
+// marker is what says whether this version started it through
+// LaunchServices.
+test("App refuses its own profile's copy when the marker does not name it", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
+  try {
+    const bin = path.join(dir, "Doubao.app", "Contents", "MacOS", "Doubao")
+    fs.mkdirSync(path.dirname(bin), { recursive: true })
+    fs.writeFileSync(bin, "")
+    const own = `${bin} --remote-debugging-port=4321 --user-data-dir=${path.join(dir, "profile")}`
+    const spawned = []
+    const mk = (launched) => {
+      if (launched == null) fs.rmSync(path.join(dir, "launched"), { force: true })
+      else fs.writeFileSync(path.join(dir, "launched"), launched)
+      return new App({
+        binary: bin, dataDir: dir, owns, platform: "darwin",
+        others: () => [own],
+        spawn: (...a) => { spawned.push(a); return openChild() },
+        fetchImpl: async () => Response.json([{ type: "page", url: "doubao://doubao-chat/chat" }]),
+      })
+    }
+    await expect(mk(null).start({ timeout: 2000 })).rejects.toMatchObject({ code: "app_stale" })
+    await expect(mk("spawn 4321").start({ timeout: 2000 })).rejects.toMatchObject({ code: "app_stale" })
+    await expect(mk("open 9999").start({ timeout: 2000 })).rejects.toMatchObject({ code: "app_stale" })
+    expect(spawned.length).toBe(0)
+    // the marker naming this copy's port: ours, waited for
+    expect(await mk("open 4321").start({ timeout: 2000 })).toBe(4321)
+    expect(spawned.length).toBe(0)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("App starts a bundle's binary directly where LaunchServices is not there", async () => {
+  for (const platform of ["linux", "win32"]) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
+    try {
+      const bin = path.join(dir, "Doubao.app", "Contents", "MacOS", "Doubao")
+      fs.mkdirSync(path.dirname(bin), { recursive: true })
+      fs.writeFileSync(bin, "")
+      fs.writeFileSync(path.join(dir, "port"), "4567")
+      const spawned = []
+      const mk = (pages) =>
+        new App({
+          binary: bin, dataDir: dir, owns, platform, others: () => [],
+          spawn: (...a) => { spawned.push(a); return openChild() },
+          fetchImpl: async () => Response.json(pages),
+        })
+      // a copy already up is reused, with no marker to check
+      expect(await mk([{ type: "page", url: "doubao://doubao-chat/chat" }]).start({ timeout: 2000 })).toBe(4567)
+      expect(spawned.length).toBe(0)
+      // and a start runs the binary itself, not open
+      fs.rmSync(path.join(dir, "port"), { force: true })
+      const port = await mk([{ type: "page", url: "doubao://doubao-chat/chat" }]).start({ timeout: 2000 })
+      expect(spawned[0][0]).toBe(bin)
+      expect(spawned[0][1]).toEqual([`--remote-debugging-port=${port}`, `--user-data-dir=${path.join(dir, "profile")}`])
+      expect(fs.readFileSync(path.join(dir, "launched"), "utf8")).toBe(`spawn ${port}`)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }
+})
+
+test("App says at once that a copy the user opened keeps it from starting", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
   try {
     const bin = path.join(dir, "app")
     fs.writeFileSync(bin, "")
@@ -807,6 +906,14 @@ test("the plugin passes a sign-out on for re-sign-in and other failures as HTTP 
   const rb = await busy.fetch(req({ model: "auto", messages: [] }))
   expect(rb.status).toBe(503)
   expect((await rb.json()).error.message).toContain("退出豆包")
+  // a copy this version did not start: its TCC subject is unknown, so say
+  // to quit it (⌘Q) instead of passing the bare message on
+  const stale = await fail(Object.assign(Error("stale"), { code: "app_stale" })).auth.loader(async () => ({}))
+  const rs = await stale.fetch(req({ model: "auto", messages: [] }))
+  expect(rs.status).toBe(503)
+  const sm = (await rs.json()).error.message
+  expect(sm).toContain("不是本版本启动的")
+  expect(sm).toContain("⌘Q")
   const paid = await fail(Object.assign(Error("upgrade"), { code: "doubao_upgrade", status: 403 })).auth.loader(async () => ({}))
   const r = await paid.fetch(req({ model: "auto", messages: [] }))
   expect(r.status).toBe(403)
