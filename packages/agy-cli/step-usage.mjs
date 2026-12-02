@@ -294,6 +294,55 @@ export function modelStepsAfter(file, afterIdx) {
   return withStore(file, (db) => stepsAfter(db, afterIdx))
 }
 
+// The tool calls of the latest completed model call after `afterIdx`, in the
+// order the model issued them: [{ id, name, args }] (args the JSON text the
+// model wrote). agy runs a generation's calls one at a time, but has stored
+// them all before it runs the first. The planner response is field 20 of
+// `step_payload`; each call is its repeated field 7 (1 id, 2 name, 3 args).
+// `settledAfter` counts the completed steps stored after it: when a call of
+// its generation reaches MCP, its own tool step is still running, so a
+// model call with completed steps after it is an earlier generation's.
+// [] when that model call made no tool call, null when it can't be read.
+export function plannedToolCalls(file, afterIdx = -1) {
+  return withStore(file, (db) => {
+    const rows = tableQuery(db,
+      `SELECT idx, step_payload FROM steps WHERE step_type = ${MODEL_STEP} AND status = ${STEP_DONE} AND idx > ? ORDER BY idx DESC LIMIT 1`,
+      afterIdx)
+    if (!rows) return null
+    if (!rows.length) return { idx: null, calls: [] }
+    const idx = Number(rows[0].idx)
+    const payload = rows[0].step_payload
+    const buf = payload instanceof Uint8Array ? payload
+      : ArrayBuffer.isView(payload) ? new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength)
+        : null
+    if (!Number.isSafeInteger(idx) || !buf) return null
+    const text = new TextDecoder("utf-8", { fatal: true })
+    const calls = []
+    let valid = true
+    const ok = walk(buf, (field, wire, planner) => {
+      if (field !== 20 || wire !== 2) return
+      valid = walk(planner, (sub, subWire, value) => {
+        if (sub !== 7 || subWire !== 2) return
+        const call = {}
+        if (!walk(value, (key, kind, bytes) => {
+          if (kind !== 2 || key < 1 || key > 3) return
+          try {
+            call[key === 1 ? "id" : key === 2 ? "name" : "args"] = text.decode(bytes)
+          } catch {
+            valid = false
+          }
+        })) valid = false
+        calls.push(call)
+      }) && valid
+    })
+    if (!ok || !valid || calls.some((call) => typeof call.name !== "string" || !call.name)) return null
+    const later = tableQuery(db, `SELECT COUNT(*) AS n FROM steps WHERE idx > ? AND status = ${STEP_DONE}`, idx)
+    const settledAfter = Number(later?.[0]?.n)
+    if (!Number.isSafeInteger(settledAfter)) return null
+    return { idx, calls, settledAfter }
+  })
+}
+
 // Pin a turn to one table. Reading both tables for a turn would bill the same
 // generation twice. A new store is discovered after its first generation.
 export function modelUsageCursor(file) {
