@@ -6,6 +6,10 @@ import path from "node:path"
 import { agyEnv, answerOf, attached, handle, homeOfAuth, modelEntry, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, writeMedia } from "./index.mjs"
 import { liveReply, liveText, replyOf, stepOf } from "./live.mjs"
 
+// a turn's spare agy (the next request's) is left only where a test asks
+// for it: the others count what each start was given
+process.env.AGY_TUI_SPARES = "0"
+
 // a 1x1 PNG, and the same as a data: URL
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC", "base64")
 const pngURL = `data:image/png;base64,${PNG.toString("base64")}`
@@ -482,9 +486,11 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     const turn = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
     expect(turn.prompt).toBe("what is in the picture\n[Image 1]")
     expect(turn.media).toEqual([{ name: "image-1.png", base64: PNG.toString("base64") }])
-    // the turn's folder, and the image in it, are gone
+    // the image was in the turn's folder when its path was pasted (the
+    // fake read it from there; it is written once the request comes, after
+    // agy started), and the folder is gone with it
     const r = JSON.parse(fs.readFileSync(record, "utf8"))
-    expect(r.files).toContain("attachments/image-1.png")
+    expect(r.files).not.toContain("attachments/image-1.png")
     expect(await gone(r.dir)).toBe(true)
   }, 30_000)
 
@@ -620,6 +626,50 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         delete process.env.AGY_TUI_PARK_TIMEOUT_MS
       }
     })
+  }, 30_000)
+
+  test("a turn leaves an agy started for the next request of its account, model and tools, which only types into it", async () => {
+    const starts = `${record}.starts`
+    const read = () => (fs.existsSync(starts) ? fs.readFileSync(starts, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [])
+    const byPid = (pid) => read().find((s) => s.pid === pid)
+    const turnPid = () => JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).pid
+    const waitStarts = async (n) => { for (let i = 0; i < 200 && read().length < n; i++) await Bun.sleep(25) }
+    const askAs = (content, model) => handle(home, "agy-tui://local/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model, messages: [{ role: "user", content }] }),
+    })
+    set("AGY_PATH", current)
+    fs.rmSync(starts, { force: true })
+    process.env.AGY_TUI_SPARES = "1"
+    try {
+      expect((await askAs("the first", "gemini-3.1-pro-low")).status).toBe(200)
+      const first = turnPid()
+      // the spare: started once the first turn had its message
+      await waitStarts(2)
+      const spare = read().find((s) => s.pid !== first)
+      expect(spare).toBeTruthy()
+      const asked = Date.now()
+      const res = await askAs("the second", "gemini-3.1-pro-low")
+      expect(res.status).toBe(200)
+      expect((await res.json()).choices[0].message.content).toBe("the fake's answer")
+      // typed into the spare, started before the request was
+      expect(turnPid()).toBe(spare.pid)
+      expect(spare.at).toBeLessThan(asked)
+      // another model's request is never typed into it
+      await waitStarts(3)
+      const other = Date.now()
+      expect((await askAs("the third", "gemini-3-flash")).status).toBe(200)
+      const third = byPid(turnPid())
+      expect(third.args).toContain("gemini-3-flash")
+      expect(third.at).toBeGreaterThanOrEqual(other)
+      // and every spare ends with the rest
+      await waitStarts(4)
+      await settled()
+      for (const s of read()) expect(() => process.kill(s.pid, 0)).toThrow()
+    } finally {
+      process.env.AGY_TUI_SPARES = "0"
+      await settled()
+    }
   }, 30_000)
 
   test("tools turned off, or none, start agy as before; a magpie whose terminal has no tools is told to update", async () => {
