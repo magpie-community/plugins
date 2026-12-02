@@ -26,7 +26,8 @@ import {
   usersValidate,
   freeGrant,
 } from "./lib/protocol.mjs"
-import { bootModels, createCatalog, liveRowsOf, publicRowsOf } from "./lib/models.mjs"
+import { DECISION_MODEL_ID, bootModels, createCatalog, decisionModel, liveRowsOf, publicRowsOf } from "./lib/models.mjs"
+import { systemOneFetch } from "./lib/decision.mjs"
 import { cardOf } from "./lib/quota.mjs"
 import { ensureKey, pruneKeys } from "./lib/keys.mjs"
 import { precheckImages, rewriteBodyChanged, rewriteBodyObj, translateError } from "./lib/preflight.mjs"
@@ -52,11 +53,13 @@ const apiBase = () => ENDPOINTS.api
  * 剥无效参数）→ 真发 → 错误翻译（端砚的图片错误宿主读不对，见 preflight.mjs）。
  * 只认 chat/completions 和 models 两个端点；别的原样透传。
  */
-function chatFetch(log = () => {}) {
+function chatFetch(log = () => {}, apiKey = "") {
   const upstream = (...args) => globalThis.fetch(...args)
   return async (input, init = {}) => {
     const url = typeof input === "string" ? input : input?.url ?? ""
     const method = (init.method ?? (typeof input === "object" ? input?.method : undefined) ?? "GET").toUpperCase()
+    // 决策（System One）：magpie 把决策请求发到 {baseURL}/systemone，由 lib/decision.mjs 转给端砚。
+    if (url.endsWith("/systemone") && method === "POST") return systemOneFetch(input, init, apiKey)
     const isChat = url.includes("/chat/completions") && method === "POST"
     if (!isChat) return upstream(input, init)
     // N2: a Request whose body is not JSON is read (its stream is consumed by
@@ -364,6 +367,7 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
   const declareModels = () => {
     const declared = {}
     for (const [id, m] of Object.entries(bootModels())) declared[id] = m
+    declared[DECISION_MODEL_ID] = decisionModel()
     return declared
   }
 
@@ -449,6 +453,7 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
       p.name ??= NAME
       p.npm ??= NPM
       p.api ??= apiBase()
+      p.decide = true
       p.models = { ...declareModels(), ...(p.models ?? {}) }
     },
 
@@ -464,7 +469,7 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
         try {
           const rows = await catalog.forKey(key)
           if (!rows.length) return {}
-          return Object.fromEntries(rows.map((r) => [r.id, r.model]))
+          return { ...Object.fromEntries(rows.map((r) => [r.id, r.model])), [DECISION_MODEL_ID]: decisionModel() }
         } catch (e) {
           // A refused key calls nothing; a failed read keeps the known set.
           if (e?.refused || e?.status === 401 || e?.status === 403) return {}
@@ -679,7 +684,7 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
         const auth = await getAuth()
         const key = apiKeyOf(auth)
         if (!key) return {}
-        return { baseURL: apiBase(), apiKey: key, fetch: chatFetch(log) }
+        return { baseURL: apiBase(), apiKey: key, fetch: chatFetch(log, key) }
       },
 
       /**
