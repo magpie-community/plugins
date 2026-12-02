@@ -13,8 +13,13 @@ OpenCode、Claude Code 等客户端经由 Magpie 调用 agy 向本插件开放�
 流式响应。
 
 - 底层是真正的 agy CLI，走它自带的 ACP 通道。ACP 握手里的 `clientInfo` 是本插件自己的
-  包名和版本（`opencode-agy-cli-auth`），不冒充 Zed 或其它编辑器。插件自己不请求 Google 的接口：
+  包名和版本（`opencode-agy-cli-auth`），不冒充 Zed 或其它编辑器。模型请求全部经由 `agy acp`；
   额度也只经 agy 自己读（`agy -p /usage`，见「额度」），不拿 agy 存的登录令牌去直接查。
+  插件自己带着账号向 Google 发的请求只有一个：登录完成时（Sign in、添加另一个 Google 账号、
+  导入账号），如果 agy 存的登录里没写是哪个邮箱（没有 `id_token_email`），插件用 agy 存的
+  access token 请求一次 `https://www.googleapis.com/oauth2/v2/userinfo`，只读取账号的邮箱，
+  用来在 Magpie 里给账号命名。每次登录最多一次，结果不缓存，令牌过期也不为它续期；登录里
+  写了邮箱时不发。插件自己装的那份 agy 的下载和更新检查（见「环境要求」）不带账号。
 - 客户端自己的工具（读写文件、执行命令等）通过 MCP 暴露给模型。工具由客户端执行，结果
   回传到同一轮 agy 对话里，模型看到的是原生工具调用。
 - 账号风险不由插件决定。Google 的使用政策变化时，插件无法替你保证账号不受限制。
@@ -165,7 +170,8 @@ magpie plugin add @magpie-community/opencode-agy-cli-auth
    登录后把页面显示的授权码（或整个页面地址）粘贴回 Magpie。Magpie 在服务器或 Docker
    里也一样。登录的有效期是 15 分钟。Google 凭据始终由 agy 自己保管（系统钥匙串），
    插件不保存；agy 列出账号的模型（`agy models`）后才算登录成功。账号在 Magpie 里以 agy
-   存的 Google 邮箱命名（只从钥匙串里读这一项）。
+   存的 Google 邮箱命名（从钥匙串里读这一项；登录里没写邮箱时，用 agy 存的令牌问一次 Google，
+   见「这是什么」）。
    要再加一个 Google 账号，点 agy-cli 的 Add another account（或 Sign in），选「添加另一个
    Google 账号」。新账号有自己的 agy 主目录（`~/.local/state/magpie-agy-bridge/accounts/`
    下），它的登录保存在那个目录里的文件中，不动系统钥匙串里原来那个账号。每个账号单独一行，

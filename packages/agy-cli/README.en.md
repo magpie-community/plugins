@@ -17,9 +17,18 @@ response.
 
 - The work is done by the real agy CLI over the ACP channel it ships with. The
   ACP handshake's `clientInfo` is the plugin's own package name and version
-  (`opencode-agy-cli-auth`), not Zed or any other editor. The plugin calls
-  none of Google's endpoints itself: the quota too is read through agy alone
+  (`opencode-agy-cli-auth`), not Zed or any other editor. Model requests all
+  go through `agy acp`, and the quota too is read through agy alone
   (`agy -p /usage`, see "Usage quota"), never with agy's stored token.
+  The plugin sends Google one request of its own with the account: when a
+  sign-in finishes (Sign in, Add another Google account, an import) and
+  agy's stored sign-in doesn't name its email (no `id_token_email`), it asks
+  `https://www.googleapis.com/oauth2/v2/userinfo` once with the access token
+  agy stored, and reads only the account's email from it, to name the
+  account in Magpie. That is at most once per sign-in; the answer isn't
+  cached, and an expired token isn't renewed for it. A sign-in that names
+  its email sends nothing. Downloading and update checks of the plugin's own
+  copy of agy (see "Requirements") carry no account.
 - Tools that belong to the client, such as file reads, writes and shell commands,
   are exposed to the model over MCP. The client runs them and the results flow
   back into the same agy conversation, so the model sees ordinary native tool
@@ -277,7 +286,8 @@ After installing, sign in from Magpie; no terminal needed.
    minutes. Google credentials stay with agy (in the system keyring); the
    plugin never stores them, and counts the sign-in as done only once
    `agy models` lists the account's models. Magpie names the account by the
-   Google email agy stored (the one thing read from the keyring for it).
+   Google email agy stored (read from the keyring; when the sign-in doesn't
+   name it, Google is asked once with agy's stored token, see "What it is").
    To add another Google account, click agy-cli's Add another account (or
    Sign in) and pick "Add another Google account". The new account gets an
    agy home of its own (under `~/.local/state/magpie-agy-bridge/accounts/`),
