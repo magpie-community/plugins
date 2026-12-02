@@ -8925,7 +8925,7 @@ var ThreadsStore = class {
   dir;
   trashDir;
   metas = /* @__PURE__ */ new Map();
-  loaded = false;
+  initialLoad;
   // Serialize meta writes: concurrent patch/appendEvent would overwrite each other (setStatus/patch/provider_session_id run concurrently in the manager)
   writeQ = Promise.resolve();
   serial(fn) {
@@ -8956,9 +8956,10 @@ var ThreadsStore = class {
   timelinePath(id2) {
     return join15(this.tdir(id2), "timeline.jsonl");
   }
-  async loadAll() {
-    if (this.loaded) return;
-    this.loaded = true;
+  loadAll() {
+    return this.initialLoad ??= this.loadFromDisk();
+  }
+  async loadFromDisk() {
     let ids = [];
     try {
       ids = (await readdir4(this.dir)).filter((d) => validId(d));
