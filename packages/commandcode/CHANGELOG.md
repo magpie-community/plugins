@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.28
+
+- Command Code's own web search is a web search API in magpie (#1836,
+  boa-z): **Command Code** in Settings › Models › Web search, signed in as
+  one of your Command Code accounts. It is the service the CLI's
+  `web_search` runs on, which serves every model, DeepSeek V4.1 Flash
+  among them, and it is asked as the CLI asks it: `POST
+  /alpha/web-search`, `{query, numResults}` with numResults 1 to 10, and
+  the CLI's headers (command-code 1.72.2 and 1.93.6), `x-cmd-zdr: 1`
+  under Zero Data Retention. A refusal throws its status and Retry-After,
+  so magpie rests that account for search only. magpie adds it to the
+  list by itself only while no search API was ever set up.
+
 ## 0.1.27
 
 - A client's web search reaches the 12 models Command Code runs it for

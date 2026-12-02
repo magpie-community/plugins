@@ -1593,9 +1593,62 @@ async function systemOne(key, init, input, place, zdr) {
   return { res: errorResponse(failure(res.status, text)), go: GO_NO_API.test(text) }
 }
 
+// ---- web search: /alpha/web-search ------------------------------------------------
+
+// The CLI's web_search tool is run by Command Code's own service, not the
+// model's vendor, so it serves every model and every plan the CLI runs on
+// (commandcode.ai/docs/reference/tools#web; plugins#1836, boa-z). The CLI
+// asks it as it asks /alpha/generate: POST /alpha/web-search with its own
+// headers (buildCommandAuthHeaders, x-cmd-zdr: 1 under ZDR) and {query,
+// numResults, allowedDomains?, blockedDomains?}, numResults 1 to 10, 5
+// when none is asked (createWebSearchTool and clampNumResults, the same in
+// command-code 1.72.2 and 1.93.6). It answers {results: [{title, url,
+// snippet}]}; the CLI lists those and nothing else, and so does this.
+const WEB_SEARCH = API + "/alpha/web-search"
+const SEARCH_MIN_QUERY = 2
+const SEARCH_RESULTS = { min: 1, max: 10, none: 5 }
+
+// searchCount is the CLI's clampNumResults.
+const searchCount = (n) => {
+  const v = Number(n)
+  return Number.isFinite(v) && v > 0 ? Math.min(SEARCH_RESULTS.max, Math.max(SEARCH_RESULTS.min, Math.round(v))) : SEARCH_RESULTS.none
+}
+
+// webSearch is magpie's search hook (auth: this provider): the account
+// magpie chose, its query asked as the CLI asks it. A refusal throws its
+// status (401, 402, 403, 429…), which rests the account for search only.
+async function webSearch({ query, count } = {}, ctx = {}, magpie) {
+  const q = typeof query === "string" ? query.trim() : ""
+  if (q.length < SEARCH_MIN_QUERY) throw new Error(`a web search needs a query of at least ${SEARCH_MIN_QUERY} characters`)
+  const auth = await ctx.getAuth?.()
+  if (auth?.type !== "api" || !auth.key) throw new Error("not signed in to Command Code")
+  const key = await liveKey(auth)
+  const n = searchCount(count)
+  const res = await fetch(WEB_SEARCH, {
+    method: "POST",
+    headers: generateHeaders(key, zdrOn(magpie)),
+    body: JSON.stringify({ query: q, numResults: n }),
+    signal: ctx.abort,
+  })
+  if (!res.ok) {
+    const f = failure(res.status, (await res.text()).slice(0, 1 << 20))
+    const e = new Error(f.message)
+    e.status = f.status
+    const after = res.headers.get("retry-after")
+    if (after) e.retryAfter = after
+    throw e
+  }
+  const body = await res.json()
+  const rs = Array.isArray(body?.results) ? body.results : []
+  return rs
+    .filter((r) => r && typeof r === "object" && typeof r.url === "string" && r.url)
+    .slice(0, n)
+    .map((r) => ({ title: String(r.title ?? ""), url: r.url, text: String(r.snippet ?? "") }))
+}
+
 // ---- the plugin ---------------------------------------------------------------
 
-export const _internal = { googleSchema, noSurrogatePatterns, isGoogle, JEV, reasoningAsked, NO_THOUGHT, projectSlug, subsSeen, extraSeen, waits, liveKey, failure, goModels, refuses, GO_MODELS, GO_REFUSED, zdrOn }
+export const _internal = { googleSchema, noSurrogatePatterns, isGoogle, JEV, reasoningAsked, NO_THOUGHT, projectSlug, subsSeen, extraSeen, waits, liveKey, failure, goModels, refuses, GO_MODELS, GO_REFUSED, zdrOn, webSearch, searchCount, WEB_SEARCH }
 
 export async function CommandCodePlugin({ client, magpie } = {}) {
   // isGo keeps a key as Go's, for its models and endpoint: in the
@@ -1771,6 +1824,16 @@ export async function CommandCodePlugin({ client, magpie } = {}) {
         // the default list stands in, less what the plan refuses
         const out = Object.fromEntries(Object.entries(provider.models ?? {}).filter(([id]) => keep(id)))
         return Object.assign(withJev(out), { [FELL_BACK]: true })
+      },
+    },
+    // magpie's web search APIs (Settings › Models › Web search): Command
+    // Code's own search, as the CLI's web_search asks it, signed in as one
+    // of this provider's accounts
+    search: {
+      commandcode: {
+        name: "Command Code",
+        auth: ID,
+        execute: (args, ctx) => webSearch(args, ctx, magpie),
       },
     },
   }

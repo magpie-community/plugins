@@ -83,6 +83,27 @@ sends them the search as the client sent it; every other model, a Go
 account's and every model under Zero Data Retention (which refuses the
 tool) is searched for by magpie.
 
+### Command Code's search, for magpie
+
+The CLI's own `web_search` is run by Command Code's service, not the
+model's vendor, so it serves every model
+([commandcode.ai/docs/reference/tools#web](https://commandcode.ai/docs/reference/tools#web)).
+The plugin gives magpie that service as one of its web search APIs,
+**Command Code** in Settings › Models › Web search (magpie's search hook,
+signed in as one of your Command Code accounts, with no key of its own).
+magpie uses it for the models that can't search by themselves.
+
+Each search is asked as the CLI asks it: `POST /alpha/web-search` with
+`{query, numResults}` (1 to 10) and the CLI's headers, `x-cmd-zdr: 1`
+included while Zero Data Retention is on. It answers the results' titles,
+addresses and snippets. A refusal (out of credits, a window's limit, a key
+turned away) rests that account for search only, never for its models.
+Searches may count against the plan, as the CLI's do.
+
+magpie puts it on the list by itself only while you have never set up a
+search API; a list you set up stays as you left it, and you can add,
+move or remove Command Code there.
+
 ## Models
 
 The `config` hook declares the default list:
