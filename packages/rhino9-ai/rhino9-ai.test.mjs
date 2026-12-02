@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { agent, connect } from "./rhino9-ai.agent.js";
-import { discoverMikiRhinoBridge, MikiRhinoBridgeClient, redactBridgeSecrets } from "./miki-bridge.mjs";
 
 test("owns a dedicated MikiRhino config, not a personal agent profile", () => {
   expect(agent).toMatchObject({
@@ -47,10 +46,11 @@ test("incomplete connections and unsafe URLs throw cleanly", () => {
   })).toThrow();
 });
 
-test("package declares only an agent without a host runtime or external dependencies", async () => {
+test("package declares only an agent without host exports, runtime or external dependencies", async () => {
   const pkg = await Bun.file(new URL("./package.json", import.meta.url)).json();
   expect(pkg.magpie.agent).toBe("./rhino9-ai.agent.js");
   expect(pkg.main).toBeUndefined();
+  expect(pkg.exports).toBeUndefined();
   expect(pkg.dependencies).toBeUndefined();
   expect(pkg.scripts?.postinstall).toBeUndefined();
 });
@@ -63,10 +63,4 @@ test("publication metadata matches the community repository provenance", async (
     directory: "packages/rhino9-ai",
   });
   expect(pkg.homepage).toBe("https://github.com/mikidaren/Magpie-Rhino");
-});
-
-test("exports hardened MikiRhino bridge helpers", () => {
-  expect(typeof discoverMikiRhinoBridge).toBe("function");
-  expect(typeof MikiRhinoBridgeClient).toBe("function");
-  expect(redactBridgeSecrets("Bearer super-secret-token", "super-secret-token")).not.toContain("super-secret-token");
 });

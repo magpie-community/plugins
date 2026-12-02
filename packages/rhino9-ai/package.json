@@ -1,24 +1,12 @@
 {
   "name": "@magpie-community/agent-rhino9-ai",
   "version": "1.0.0",
-  "description": "Magpie-Rhino: official Magpie Marketplace bridge to MikiRhino for Rhino 8.20+ and Rhino 9",
+  "description": "Magpie-Rhino: official Magpie Marketplace agent descriptor for MikiRhino (Rhino 8.20+ and Rhino 9)",
   "type": "module",
   "files": [
     "rhino9-ai.agent.js",
-    "miki-bridge.mjs",
-    "mcp-stdio-proxy.mjs",
     "README.md"
   ],
-  "exports": {
-    ".": "./rhino9-ai.agent.js",
-    "./bridge": "./miki-bridge.mjs"
-  },
-  "bin": {
-    "miki-rhino-mcp": "./mcp-stdio-proxy.mjs"
-  },
-  "engines": {
-    "node": ">=20.0.0"
-  },
   "keywords": [
     "magpie-plugin",
     "magpie-agent",
@@ -26,7 +14,6 @@
     "rhino",
     "rhino8",
     "rhino9",
-    "mcp",
     "architecture"
   ],
   "license": "MIT",
