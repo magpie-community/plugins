@@ -5,7 +5,7 @@ import { appendFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 
-import { createHandler, startServer } from "../server.mjs"
+import { createHandler, pageCsp, startServer } from "../server.mjs"
 
 const at = (seconds) => new Date(Date.UTC(2026, 10, 1, 0, 0, seconds)).toISOString()
 
@@ -201,4 +201,26 @@ test("health is anonymous and the page receives the token", async (t) => {
   assert.ok(html.includes(token))
   assert.match(html, /href="style.css"/)
   assert.match(html, /src="app.js"/)
+
+  const appJs = await fetch(base + "/app.js")
+  assert.equal(appJs.status, 200)
+  assert.equal(appJs.headers.get("access-control-allow-origin"), "*")
+})
+
+test("the page's policy names its loopback origin, which a sandboxed WebKit frame needs", async (t) => {
+  const directives = Object.fromEntries(
+    pageCsp(3497).split(";").map((part) => {
+      const [name, ...sources] = part.trim().split(/\s+/)
+      return [name, sources.join(" ")]
+    }),
+  )
+  for (const name of ["script-src", "style-src", "img-src", "font-src", "connect-src"]) {
+    assert.match(directives[name], /http:\/\/127\.0\.0\.1:3497/)
+    assert.match(directives[name], /http:\/\/localhost:3497/)
+  }
+  assert.match(pageCsp(0), /connect-src[^;]*http:\/\/127\.0\.0\.1:\*/)
+  const usageFile = await fixture(t)
+  const { base } = await serve(t, usageFile)
+  const page = await fetch(base + "/")
+  assert.match(page.headers.get("content-security-policy"), /connect-src[^;]*http:\/\/127\.0\.0\.1:3497/)
 })

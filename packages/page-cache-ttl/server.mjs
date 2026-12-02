@@ -42,6 +42,20 @@ function htmlAttr(value) {
   return String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]))
 }
 
+// pageCsp is the policy for the page itself. Magpie frames a plugin page
+// sandboxed to scripts alone, so the page runs in an opaque origin and
+// WebKit resolves 'self' to opaque: its own app.js, style.css and /api
+// fetches are all refused, and the page stays a static shell (#1500 in
+// page-usage-board). Name the service's loopback origin explicitly, for
+// every kind of load, as that page does; a wildcard port covers tests that
+// bind an ephemeral one.
+export function pageCsp(port) {
+  const loop = Number.isInteger(port) && port > 0
+    ? `http://127.0.0.1:${port} http://localhost:${port}`
+    : "http://127.0.0.1:* http://localhost:*"
+  return `default-src 'self' data:; script-src 'self' ${loop}; style-src 'self' ${loop}; img-src 'self' data: ${loop}; font-src 'self' data: ${loop}; connect-src 'self' ${loop}; object-src 'none'; base-uri 'none'; frame-ancestors *`
+}
+
 export function createHandler(options = {}) {
   const usageFile = usageLog(options)
   const keepalive = keepalivePaths(process.env, options.configDir || path.dirname(usageFile))
@@ -164,11 +178,16 @@ export function createHandler(options = {}) {
       const ext = path.extname(full).toLowerCase()
       const headers = { "Content-Type": MIME[ext] || "application/octet-stream", "Cache-Control": "no-store" }
       if (full === path.join(APP, "index.html")) {
-        headers["Content-Security-Policy"] = "default-src 'self' data:; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors *"
+        headers["Content-Security-Policy"] = pageCsp(port)
         const html = content.toString("utf8").replace("<head>", `<head>\n<meta name="cache-ttl-token" content="${htmlAttr(token)}">`)
         res.writeHead(200, headers)
         return res.end(html)
       }
+      // Magpie's frame is sandboxed to scripts alone, so the page's own
+      // module script and stylesheet are fetched from an opaque origin with
+      // Origin: null; a module load is a CORS request and fails without
+      // this header. The files carry no secret.
+      headers["Access-Control-Allow-Origin"] = "*"
       res.writeHead(200, headers)
       res.end(req.method === "HEAD" ? undefined : content)
     } catch (error) {

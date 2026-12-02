@@ -128,6 +128,11 @@ vendor with its source URL. The vendor pages were read on 2026-12-02.
   declared TTLs. It has no I/O, so the tests call it directly.
 - `app/` is the page the service serves. It draws the groups, the vendor panel
   and the evidence tables in English or Chinese.
+- Magpie frames a plugin page as `sandbox="allow-scripts"`, an opaque origin.
+  The page's CSP therefore names its own loopback origin, and its static files
+  answer `Access-Control-Allow-Origin: *`: without both, WebKit refuses
+  `app.js` and every fetch, and the page stays a static shell (the failure
+  page-usage-board hit in #1500).
 
 The service binds loopback only and checks `Host`. Every `/api` route except
 `/api/health` needs a token generated at each start and injected into the HTML
