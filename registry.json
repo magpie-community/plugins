@@ -363,6 +363,12 @@
     { "package": "tomcat-magpie-agent", "name": "Tomcat AI Agent", "kind": "agent",
       "summary": { "en": "Choose a Magpie model for new Tomcat conversations. Disconnect to restore the previous default without rewriting your own model catalog or keys. Same-machine loopback only.", "zh": "在 Magpie 为 Tomcat 新会话选模型，断开后恢复原默认模型，不改写自己的模型清单或密钥。仅支持同机回环。" } },
     { "package": "@magpie-community/opencode-mobook-auth", "name": "MoBook", "providers": ["mobook"], "community": true,
-      "summary": { "en": "MoBook (书灵墨宝) for publishers: sign in with SMS or the whole site Cookie, native OpenAI chat through the account API key, live models with ink-drop multipliers, daily check-in, an expiry-cycle ink-drop usage bar with the nearest expiry, activity-map streak and image generation.", "zh": "书灵墨宝订阅：手机验证码或整段 Cookie 登录，用账号 API Key 走原生 OpenAI 对话，实时模型与墨滴倍率，每日签到与活跃地图、按未过期额度与最近到期的墨滴用量进度条与图片生成。" } }
+      "summary": { "en": "MoBook (书灵墨宝) for publishers: sign in with SMS or the whole site Cookie, native OpenAI chat through the account API key, live models with ink-drop multipliers, daily check-in, an expiry-cycle ink-drop usage bar with the nearest expiry, activity-map streak and image generation.", "zh": "书灵墨宝订阅：手机验证码或整段 Cookie 登录，用账号 API Key 走原生 OpenAI 对话，实时模型与墨滴倍率，每日签到与活跃地图、按未过期额度与最近到期的墨滴用量进度条与图片生成。" } },
+    { "package": "@magpie-community/page-context-window", "name": "Context Window", "kind": "page", "community": true,
+      "icon": "https://raw.githubusercontent.com/magpie-community/plugins/main/packages/page-context-window/page/icon.svg",
+      "summary": {
+        "en": "Zero-middleware live context-window gauge combining read-only tail-scans of Magpie's usage.jsonl (per-row model limits, cache-hit rate) with Antigravity 30-step token curves, comfort-line /compact alerts, 5-language UI, and an optional Windows floating capsule HUD. Runs a loopback companion server on 127.0.0.1 (Host/Origin/per-process token checked); no gateway hooks or request mutation. Distinct from magpie-context (turn message/payload breakdown) and page-harnessweight (cross-agent harness overhead).",
+        "zh": "零中间件实时上下文水位仪：纯只读尾扫 Magpie usage.jsonl（逐行独立模型上限、缓存命中率）并融合 Antigravity 30 步曲线、舒适线 /compact 提醒、5 语言界面与可选 Windows 桌面悬浮胶囊 HUD。本机 127.0.0.1 伴侣服务仅服务本页（Host/Origin/进程随机令牌校验），不挂载网关 Hook、不改写请求。与 magpie-context（单轮消息内容剖析）及 page-harnessweight（跨 Agent 框架开销对比）定位互补。"
+      } }
   ]
 }

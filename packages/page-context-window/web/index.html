@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title data-i18n="pageTitle">Context Window · Magpie</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-row">
+      <div class="brand">
+        <span class="live-dot" id="live-dot"></span>
+        <span data-i18n="brand">Context Window</span>
+        <span class="badge badge-dim" id="sync-status" data-i18n="syncing">Syncing</span>
+      </div>
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-tab="all" type="button" data-i18n="tabAll">Overview</button>
+        <button class="tab" data-tab="gateway" type="button" data-i18n="tabGateway">Magpie Gateway</button>
+        <button class="tab" data-tab="antigravity" type="button" data-i18n="tabAgy">Antigravity Sessions</button>
+      </div>
+      <div class="spacer"></div>
+      <div class="actions">
+        <select id="limit-select" title="Reference context window limit" data-i18n-title="limitSelectTitle">
+          <option value="0" data-i18n="limitAuto">Auto Limit</option>
+          <option value="128000">128K</option>
+          <option value="200000">200K</option>
+          <option value="256000">256K</option>
+          <option value="400000">400K</option>
+          <option value="1000000">1.0M</option>
+          <option value="2000000">2.0M</option>
+        </select>
+        <button class="pill-btn" id="btn-follow" type="button" title="Automatically follow the latest active session" data-i18n="followOn" data-i18n-title="followTitle">Follow: On</button>
+        <button class="pill-btn" id="btn-hud" type="button" title="Toggle always-on-top desktop HUD" data-i18n="hudOff" data-i18n-title="hudTitle">📌 HUD: Off</button>
+        <button class="pill-btn" id="btn-refresh" type="button" data-i18n="refresh">Refresh</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="grid-hero" id="section-hero">
+      <div class="card hero-card" id="agy-hero-card">
+        <div class="card-head">
+          <div>
+            <div class="eyebrow" data-i18n="agyEyebrow">ANTIGRAVITY LOCAL SESSION</div>
+            <h2 class="card-title" id="agy-title" data-i18n="agyWaiting">Waiting for session data…</h2>
+            <div class="meta-line" id="agy-meta">—</div>
+          </div>
+          <div class="hero-metric">
+            <span class="big-num" id="agy-pct">—</span>
+            <span class="sub-num" id="agy-ratio">—</span>
+          </div>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="agy-bar"></div>
+        </div>
+        <div class="comfort-alert hidden" id="agy-comfort-alert" role="status"></div>
+        <div class="stat-grid">
+          <div class="stat"><span class="k" data-i18n="uncached">Uncached In</span><span class="v" id="agy-uncached">—</span></div>
+          <div class="stat"><span class="k" data-i18n="cached">Cache Read</span><span class="v cyan" id="agy-cached">—</span></div>
+          <div class="stat"><span class="k" data-i18n="output">Output</span><span class="v purple" id="agy-output">—</span></div>
+          <div class="stat"><span class="k" data-i18n="cacheHit">Cache Hit</span><span class="v accent" id="agy-hit">—</span></div>
+        </div>
+        <div class="chart-wrap">
+          <div class="chart-head">
+            <span data-i18n="curveTitle">Last 30 Steps Context Curve</span>
+            <div class="chart-head-right">
+              <span class="chart-meta" id="agy-chart-meta"></span>
+              <button class="mini-btn" id="btn-copy-compact" type="button" data-i18n="copyCompact">Copy /compact</button>
+            </div>
+          </div>
+          <div class="chart-box" id="agy-bars"></div>
+          <div class="copy-fallback-box hidden" id="copy-fallback-box">
+            <span data-i18n="copyFallbackHint">Clipboard blocked — press Ctrl+C / Cmd+C to copy:</span>
+            <input class="copy-fallback-input" id="copy-fallback-input" type="text" readonly value="/compact">
+          </div>
+        </div>
+      </div>
+
+      <div class="card hero-card" id="gw-hero-card">
+        <div class="card-head">
+          <div>
+            <div class="eyebrow" data-i18n="gwEyebrow">MAGPIE GATEWAY LIVE (usage.jsonl)</div>
+            <h2 class="card-title" id="gw-title" data-i18n="gwEmptyTitle">No gateway requests yet</h2>
+            <div class="meta-line" id="gw-meta" data-i18n="gwEmptyMeta">Reads ~/.config/magpie/usage.jsonl directly — send a request via Magpie gateway to see live metrics</div>
+          </div>
+          <div class="hero-metric">
+            <span class="big-num" id="gw-pct">—</span>
+            <span class="sub-num" id="gw-ratio">—</span>
+          </div>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="gw-bar"></div>
+        </div>
+        <div class="stat-grid">
+          <div class="stat"><span class="k" data-i18n="uncached">Uncached In</span><span class="v" id="gw-uncached">—</span></div>
+          <div class="stat"><span class="k" data-i18n="cached">Cache Read</span><span class="v cyan" id="gw-cached">—</span></div>
+          <div class="stat"><span class="k" data-i18n="output">Output</span><span class="v purple" id="gw-output">—</span></div>
+          <div class="stat"><span class="k" data-i18n="avgCacheHit">Avg Cache Hit</span><span class="v accent" id="gw-hit">—</span></div>
+        </div>
+        <div class="summary-chips" id="gw-agents"></div>
+      </div>
+    </section>
+
+    <section class="card" id="section-gateway">
+      <div class="section-head">
+        <h3 data-i18n="gwTableTitle">Recent Magpie Gateway Requests</h3>
+        <div class="section-actions">
+          <span class="badge badge-dim" id="gw-count">0 reqs</span>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th data-i18n="colTime">Time</th>
+              <th data-i18n="colAgent">Agent</th>
+              <th data-i18n="colProtocol">Protocol</th>
+              <th data-i18n="colModel">Model</th>
+              <th data-i18n="colInputCache">Input / Cache</th>
+              <th data-i18n="colOutput">Output</th>
+              <th data-i18n="colRatio">Context Usage</th>
+            </tr>
+          </thead>
+          <tbody id="gw-tbody">
+            <tr><td colspan="7" class="empty" data-i18n="gwEmptyRow">No gateway billing rows found in usage.jsonl yet.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card" id="section-antigravity">
+      <div class="section-head">
+        <h3 data-i18n="agyListTitle">Recent Antigravity Sessions</h3>
+        <div class="section-actions">
+          <button class="mini-btn" id="btn-sort" type="button" data-i18n="sortRecent">Sort: Recent</button>
+          <span class="badge badge-dim" id="agy-count">0 sessions</span>
+        </div>
+      </div>
+      <div class="conv-list" id="agy-conv-list">
+        <div class="empty" data-i18n="agyEmptyList">No local Antigravity transcripts found</div>
+      </div>
+    </section>
+  </main>
+
+  <script src="i18n.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
