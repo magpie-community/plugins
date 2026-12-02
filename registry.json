@@ -391,7 +391,7 @@
         "zh": "将 Reeve 接入 magpie 的 Agent 页：通过本地 AI 网关自动同步模型列表与默认路由，关闭即恢复原有本地模型。"
       }
     },
-    { "package": "magpie-sparkdash", "name": "sparkDash", "providers": ["sparkdash"], "community": true,
-      "summary": { "en": "Point it at your sparkDash dashboard: your DGX Spark fleet's local engines become magpie models, with each engine's live queue depth reported as model load — Busy models last detours to the cloud while an engine is queueing and returns the moment it is free.", "zh": "指向你的 sparkDash 儀表板：DGX Spark 叢集的本機引擎變成 magpie 模型，每台引擎的佇列深度即時回報為模型負載——引擎排隊時 Busy models last 先派雲端，佇列一空馬上回來。" } }
+    { "package": "magpie-sparkdash", "name": "sparkDash", "icon": "https://raw.githubusercontent.com/G36maid/magpie-sparkdash/main/icon.png", "providers": ["sparkdash"], "community": true,
+      "summary": { "en": "Point it at your sparkDash dashboard: your DGX Spark fleet's local engines become magpie models, with each engine's live queue depth reported as model load — Busy models last detours to the cloud while an engine is queueing and returns the moment it is free.", "zh": "指向你的 sparkDash 仪表板：DGX Spark 集群的本机引擎变成 magpie 模型，每台引擎的队列深度实时上报为模型负载——引擎排队时 Busy models last 先派云端，队列一空马上回来。" } }
   ]
 }
