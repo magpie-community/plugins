@@ -251,6 +251,18 @@ export function trustedServiceURL(
   return fallback;
 }
 
+/**
+ * The waits, one after another, for a save another process of magpie's may be
+ * making when the broker turned a refresh token away: the two spent it at once,
+ * and the one the broker answered saves what it got a moment after. The account
+ * is signed out only once the store still holds the refused token after them
+ * (plugins#1909).
+ */
+export const SETTLE_MS = [250, 500, 750];
+
+/** For tests: `settleMs` is read from here at each wait. */
+export const _internal = { settleMs: SETTLE_MS };
+
 /** Read the stored sign-in, tolerating a host that has none. */
 export async function readAuth(getAuth) {
   if (typeof getAuth !== "function") return undefined;
