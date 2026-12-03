@@ -2,8 +2,8 @@
 
 ## 0.2.11
 
-- 账号目录里的 `DeepSeek-V4.1-Flash-1017-agent` 与 `Kimi-K3.1-agent` 按目录 `extJson.contextWindowByPlatform['JoyCode Desktop']`（1,048,576 / 1,000,000）声明长上下文，沿用 100k 向下取整的保守口径，上限 1,000,000。`GLM-5.3-agent` 等未列入的 id 仍保持 `maxTotalTokens`。
-- 依据：JoyCode Desktop 的 `joycode_desktop_extended_context_models` 正好列出这两个 id；2026-12-03 经网关实测 519,490 输入 Token 的 Chat 请求正常完成（usage 返回 prompt_tokens=519490），200k 已不是真实上限。更高（约 90 万 Token 起）的单请求仍会被网关以 `1051 模型调用速率过快（TPM）` 拒绝，该限制由套餐速率决定，与上下文声明无关。
+- 账号目录里的 `DeepSeek-V4.1-Flash-1017-agent` 按目录 `extJson.contextWindowByPlatform['JoyCode Desktop']`（1,048,576）声明 500,000 的保守上下文：该精确 id 上完成了 519,490 输入 Token 的 Chat 请求，向下取整到 100k。`Kimi-K3.1-agent` 目录同样声明 1,000,000，但本次没有该 id 的成功请求，暂不提高。`GLM-5.3-agent` 等未列入的 id 仍保持 `maxTotalTokens`。
+- 没有声明目录里的 1,048,576：同一账号、同一模型下约 90 万 Token 的单请求被网关以 `1051 模型调用速率过快（TPM）` 直接拒绝。若把 `limit.context` 抬到 1,000,000，宿主会把会话养到该尺寸，之后每一轮都撞速率限制而不是上下文长度错误，重试也无法完成；500,000 在实测范围内，不会把会话推进这个墙。
 
 ## 0.2.10
 

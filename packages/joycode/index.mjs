@@ -56,11 +56,12 @@ const VERIFIED_CONTEXT_LIMITS = new Map([
   ['GPT-6.1 Sol', 900000],
   ['GLM-5.3', 900000],
   ['DeepSeek-V4.1-Flash', 1000000],
-  // The account catalogue now ships these with -agent/-1017 suffixes. JoyCode
-  // Desktop lists both in joycode_desktop_extended_context_models, and the
-  // catalogue declares 1,048,576 / 1,000,000 for them on 'JoyCode Desktop'.
-  ['DeepSeek-V4.1-Flash-1017-agent', 1000000],
-  ['Kimi-K3.1-agent', 1000000],
+  // The account catalogue ships this with the -1017/-agent suffixes now, so the
+  // older 'DeepSeek-V4.1-Flash' key no longer matches. A chat with 519,490
+  // input tokens completed on this exact id on 2026-12-03; 500,000 is that
+  // rounded down. About 900k on the same plan is rejected with 1051 (TPM), so
+  // declaring 1,000,000 would let a host grow a session into a rate-limit wall.
+  ['DeepSeek-V4.1-Flash-1017-agent', 500000],
 ])
 
 // HMAC signing key, extracted from the JoyCode IDE's bundled extension.js.
