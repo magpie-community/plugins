@@ -3,9 +3,10 @@ import { Database } from "bun:sqlite"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { CONTEXT, INPUT_BUDGET, agyEnv, answerOf, attached, carriedOn, chatKey, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, agyEnv, contextOf, seedSteps, answerOf, attached, carriedOn, chatKey, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, writeMedia } from "./index.mjs"
 import { liveReply, liveText, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
+import { chunks, resumed, writeConversation } from "./seed.mjs"
 
 // a turn's spare agy (the next request's) is left only where a test asks
 // for it: the others count what each start was given
@@ -106,15 +107,162 @@ describe("held under what agy takes in one message", () => {
     expect(t.prompt.startsWith("[1 earlier message is left out here")).toBe(true)
     expect(t.prompt.endsWith("User: [Image 1]\nand this one?")).toBe(true)
   })
-  test("the models say the context agy takes, so an agent compacts before agy would cut", () => {
-    expect(CONTEXT).toBe(64_000)
-    expect(modelEntry({ id: "gemini-3.1-pro-low", name: "G" }).limit).toEqual({ context: 64_000, output: 65_536 })
-    // the context's tokens, at no fewer than 3 bytes a token less agy's own
-    // ~10k, fill no more than agy takes
-    expect((CONTEXT - 10_000) * 3).toBeLessThanOrEqual(INPUT_BUDGET)
-    // one message's window, not the model's own (Gemini 4 Hydrogen's is
-    // 1,048,576 in agy): any request may be pasted whole (marovole on X)
-    expect(modelEntry({ id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", variants: ["low", "high"], former: ["gemini-4-hydrogen-low", "gemini-4-hydrogen-high"] }).limit.context).toBe(CONTEXT)
+  test("each model says its own window in agy, not what one message takes (64K until 0.1.16; baranwang on X)", () => {
+    expect(CONTEXT).toBe(1_048_576)
+    expect(modelEntry({ id: "gemini-3.1-pro-low", name: "G" }).limit).toEqual({ context: 1_048_576, output: 65_536 })
+    expect(modelEntry({ id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", variants: ["low", "high"], former: ["gemini-4-hydrogen-low", "gemini-4-hydrogen-high"] }).limit.context).toBe(1_048_576)
+    expect(contextOf("gemini-3.8-flash-high")).toBe(1_048_576)
+    expect(contextOf("claude-opus-5-5")).toBe(1_000_000)
+    expect(contextOf("claude-sonnet-5-5-high")).toBe(1_000_000)
+    expect(contextOf("claude-opus-4-6-thinking")).toBe(250_000)
+    expect(contextOf("claude-sonnet-4-6")).toBe(250_000)
+    expect(contextOf("gpt-oss-120b-medium")).toBe(131_072)
+  })
+})
+
+// a protobuf message's fields, each a list of its values (a number, or the
+// bytes of a length-delimited one)
+function pb(buf) {
+  const out = {}
+  let i = 0
+  const vi = () => {
+    let n = 0
+    let s = 1
+    let b
+    do {
+      b = buf[i++]
+      n += (b & 0x7f) * s
+      s *= 128
+    } while (b & 0x80)
+    return n
+  }
+  while (i < buf.length) {
+    const key = vi()
+    const w = key & 7
+    let v
+    if (w === 0) v = vi()
+    else if (w === 2) {
+      const l = vi()
+      v = buf.subarray(i, i + l)
+      i += l
+    } else throw new Error(`wire type ${w}`)
+    ;(out[key >> 3] ??= []).push(v)
+  }
+  return out
+}
+// a seeded store's steps, in order: { role, text }
+function seededSteps(file) {
+  const db = new Database(file, { readonly: true })
+  try {
+    expect(db.query("PRAGMA user_version").get().user_version).toBe(1)
+    return db.query("SELECT idx, step_type, status, step_payload FROM steps ORDER BY idx").all().map((r) => {
+      expect(r.status).toBe(3)
+      const p = pb(Buffer.from(r.step_payload))
+      if (r.step_type === 14) return { role: "user", text: Buffer.from(pb(p[19][0])[2][0]).toString() }
+      expect(r.step_type).toBe(15)
+      return { role: "model", text: stepOf(r.step_payload).text }
+    })
+  } finally {
+    db.close()
+  }
+}
+
+describe("a chat too long for one message, as a conversation of agy's", () => {
+  const long = (tag, n) => `${tag} ${"x".repeat(n)}`
+  const bytes = (s) => Buffer.byteLength(s)
+  const GOES_ON = "\n\n[continued in the next message]"
+  test("chunks are at most max bytes, never split a character, end at a line near the end, and put back are the text", () => {
+    const zh = "说".repeat(100_000)
+    const c = chunks(zh, 1000)
+    expect(c.join("")).toBe(zh)
+    for (const x of c) {
+      expect(bytes(x)).toBeLessThanOrEqual(1000)
+      expect(x).not.toContain("\uFFFD")
+    }
+    const lines = Array.from({ length: 200 }, (_, i) => `line ${i} ${"y".repeat(40)}`).join("\n")
+    const l = chunks(lines, 1000)
+    expect(l.join("")).toBe(lines)
+    for (const x of l.slice(0, -1)) expect(x.endsWith("\n")).toBe(true)
+    expect(chunks("short", 1000)).toEqual(["short"])
+  })
+  test("every turn becomes a step, whole: instructions with the first user's, tool results with the user's, calls with the model's; the newest message is typed", () => {
+    const { steps, prompt, media } = seedSteps([
+      { role: "system", content: "Be brief." },
+      { role: "user", content: [{ type: "text", text: "look" }, { type: "image_url", image_url: { url: pngURL } }] },
+      { role: "assistant", content: "I'll read it.", tool_calls: [{ id: "c1", type: "function", function: { name: "read", arguments: "{\"p\":1}" } }] },
+      { role: "tool", tool_call_id: "c1", content: "the file" },
+      { role: "user", content: "and?" },
+      { role: "assistant", content: "it says hi" },
+      { role: "user", content: [{ type: "image_url", image_url: { url: pngURL } }, { type: "text", text: "and this?" }] },
+    ])
+    expect(steps).toEqual([
+      { role: "user", text: "Be brief.\n\nlook\n[Image 1]" },
+      { role: "model", text: "I'll read it.\n[called read {\"p\":1} as c1]" },
+      { role: "user", text: "[result of c1]\nthe file\n\nand?" },
+      { role: "model", text: "it says hi" },
+    ])
+    expect(prompt).toBe("[Image 2]\nand this?")
+    expect(media.length).toBe(2)
+    // a chat that starts with the model's: the instructions are a step of their own
+    expect(seedSteps([{ role: "system", content: "S" }, { role: "assistant", content: "hello" }, { role: "user", content: "hi" }]).steps).toEqual([{ role: "user", text: "S" }, { role: "model", text: "hello" }])
+    expect(() => seedSteps([{ role: "user", content: "q" }, { role: "assistant", content: "a" }])).toThrow(/the last message is not the user's/)
+  })
+  test("a user's message over what one takes goes as several steps, each but the last saying the next goes on; the model's go whole; nothing is left out", () => {
+    const big = long("U", 400_000)
+    const answer = long("A", 300_000)
+    const newest = long("N", 250_000)
+    const { steps, prompt } = seedSteps([{ role: "user", content: big }, { role: "assistant", content: answer }, { role: "user", content: newest }])
+    const users = steps.filter((s) => s.role === "user")
+    for (const s of users) expect(bytes(s.text)).toBeLessThanOrEqual(INPUT_BUDGET)
+    expect(bytes(prompt)).toBeLessThanOrEqual(INPUT_BUDGET)
+    expect(steps.map((s) => s.role)).toEqual(["user", "user", "user", "model", "user"])
+    expect(steps[3].text).toBe(answer)
+    const undo = (t) => t.replace(GOES_ON, "")
+    expect(steps.slice(0, 3).map((s) => undo(s.text)).join("")).toBe(big)
+    expect(steps.slice(0, 2).every((s) => s.text.endsWith(GOES_ON))).toBe(true)
+    expect(steps[2].text.endsWith(GOES_ON)).toBe(false)
+    // the newest: its first part a step, its last typed
+    expect(steps[4].text.endsWith(GOES_ON)).toBe(true)
+    expect(undo(steps[4].text) + prompt).toBe(newest)
+  })
+  test("written into agy's store: user_version 1, its tables, each step as agy reads it, a brain folder; read back the same", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-seed-"))
+    try {
+      const steps = [{ role: "user", text: "first 说" }, { role: "user", text: "goes on" }, { role: "model", text: "answer" }, { role: "user", text: "second" }]
+      const id = writeConversation(home, steps)
+      expect(id).toMatch(/^[0-9a-f-]{36}$/)
+      const ac = path.join(home, ".gemini", "antigravity-cli")
+      expect(fs.existsSync(path.join(ac, "brain", id))).toBe(true)
+      const file = path.join(ac, "conversations", `${id}.db`)
+      expect(seededSteps(file)).toEqual(steps)
+      const db = new Database(file, { readonly: true })
+      const tables = db.query("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name).sort()
+      expect(tables).toEqual(["battle_mode_infos", "executor_metadata", "gen_metadata", "parent_references", "steps", "trajectory_meta", "trajectory_metadata_blob"])
+      expect(db.query("SELECT cascade_id FROM trajectory_meta").get().cascade_id).toBe(id)
+      db.close()
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+  test("agy's log says whether it took the conversation: resuming, not found, or neither yet; logs from before the start aren't read", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-log-"))
+    try {
+      const log = path.join(home, ".gemini", "antigravity-cli", "log")
+      expect(resumed(home, "c1", Date.now())).toBeNull()
+      fs.mkdirSync(log, { recursive: true })
+      const since = Date.now()
+      fs.writeFileSync(path.join(log, "cli-1.log"), "I starting\n")
+      expect(resumed(home, "c1", since)).toBeNull()
+      fs.appendFileSync(path.join(log, "cli-1.log"), "I Resuming conversation c1\n")
+      expect(resumed(home, "c1", since)).toBe(true)
+      fs.writeFileSync(path.join(log, "cli-2.log"), "W Conversation c2 not found, ignoring --conversation flag\n")
+      expect(resumed(home, "c2", since)).toBe(false)
+      const old = new Date(since - 60_000)
+      fs.utimesSync(path.join(log, "cli-2.log"), old, old)
+      expect(resumed(home, "c2", since)).toBeNull()
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
   })
 })
 
@@ -186,7 +334,7 @@ describe("turnOf", () => {
     expect(one(`data:video/mp4;base64,${Buffer.alloc(50 * 1024 * 1024).toString("base64")}`)).not.toThrow()
   })
   test("text alone is pasted as it was", () => {
-    expect(turnOf([{ role: "user", content: "hi" }])).toEqual({ prompt: "hi", media: [] })
+    expect(turnOf([{ role: "user", content: "hi" }])).toEqual({ prompt: "hi", media: [], cut: false })
   })
 })
 
@@ -1030,6 +1178,85 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       } finally {
         process.env.AGY_TUI_SPARES = "0"
         await settled()
+      }
+    }, 30_000)
+
+    const starts = () => { try { return fs.readFileSync(`${record}.starts`, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) } catch { return [] } }
+    const big = (tag, n) => `${tag} ${"x".repeat(n)}`
+    const longChat = (tag) => [
+      { role: "system", content: `Be brief ${tag}.` },
+      { role: "user", content: big(`${tag}-Q1`, 120_000) },
+      { role: "assistant", content: big(`${tag}-A1`, 120_000) },
+      { role: "user", content: big(`${tag}-Q2`, 120_000) },
+      { role: "assistant", content: `${tag}-A2` },
+      { role: "user", content: `${tag} the newest question` },
+    ]
+
+    test("a chat longer than one message goes to the model whole: agy starts with it written into its store, every turn a step, only the newest message typed; the next request carries it on", async () => {
+      const m = longChat("seed")
+      expect(turnOf(m).cut).toBe(true)
+      expect((await say("seeded answer", m)).content).toBe("seeded answer")
+      const args = startRec().args
+      const id = args[args.indexOf("--conversation") + 1]
+      expect(id).toMatch(/^[0-9a-f-]{36}$/)
+      expect(turnRec()).toMatchObject({ conversation: id, prompt: "seed the newest question" })
+      const file = path.join(home, ".gemini", "antigravity-cli", "conversations", `${id}.db`)
+      expect(seededSteps(file)).toEqual(seedSteps(m).steps)
+      expect(seededSteps(file).map((s) => s.text).join("")).toContain(big("seed-Q1", 120_000))
+      // kept, as any answered turn is: the next request types its message alone
+      await settled()
+      expect((await say("carried after seeding", [...m, { role: "assistant", content: "seeded answer" }, { role: "user", content: "seed again" }])).content).toBe("carried after seeding")
+      expect(turnRec()).toMatchObject({ conversation: id, prompt: "seed again" })
+    }, 30_000)
+
+    test("a newest message over what one message takes is typed in its last part, the rest steps before it; an agy without --conversation still refuses it", async () => {
+      const newest = big("NEWEST", 400_000)
+      expect((await say("a long one read", [{ role: "user", content: newest }])).content).toBe("a long one read")
+      const id = turnRec().conversation
+      expect(id).toMatch(/^[0-9a-f-]{36}$/)
+      const steps = seededSteps(path.join(home, ".gemini", "antigravity-cli", "conversations", `${id}.db`))
+      expect(steps.every((x) => x.role === "user")).toBe(true)
+      expect(steps.map((x) => x.text.replace("\n\n[continued in the next message]", "")).join("") + turnRec().prompt).toBe(newest)
+      set("AGY_PATH", current)
+      try {
+        const res = await chat([{ role: "user", content: newest }])
+        expect(res.status).toBe(400)
+        expect((await res.json()).error.message).toMatch(/^the last message is 400007 bytes, more than agy takes/)
+      } finally {
+        set("AGY_PATH", resumes)
+      }
+    }, 30_000)
+
+    test("an agy that won't start with the written conversation gets the chat typed in, as much as one message takes, and the conversation is taken away", async () => {
+      const m = longChat("forgot")
+      fs.rmSync(`${record}.starts`, { force: true })
+      set("FAKE_TUI_FORGETS", "1")
+      try {
+        expect((await say("typed instead", m)).content).toBe("typed instead")
+      } finally {
+        delete process.env.FAKE_TUI_FORGETS
+      }
+      const seeded = starts().find((x) => x.args.includes("--conversation"))
+      const id = seeded.args[seeded.args.indexOf("--conversation") + 1]
+      expect(startRec().args).not.toContain("--conversation")
+      expect(turnRec().prompt).toBe(turnOf(m).prompt)
+      await settled()
+      expect(fs.existsSync(path.join(home, ".gemini", "antigravity-cli", "conversations", `${id}.db`))).toBe(false)
+      expect(fs.existsSync(path.join(brain, id))).toBe(false)
+    }, 30_000)
+
+    test("a chat that fits, or AGY_TUI_SEED=0, is typed in as before", async () => {
+      await say("short", [{ role: "user", content: "a short chat" }])
+      expect(startRec().args).not.toContain("--conversation")
+      expect(turnRec().prompt).toBe("a short chat")
+      set("AGY_TUI_SEED", "0")
+      try {
+        const m = longChat("off")
+        await say("cut", m)
+        expect(startRec().args).not.toContain("--conversation")
+        expect(turnRec().prompt).toBe(turnOf(m).prompt)
+      } finally {
+        delete process.env.AGY_TUI_SEED
       }
     }, 30_000)
 

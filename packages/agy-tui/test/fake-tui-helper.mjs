@@ -30,6 +30,8 @@ const BUSY = "esc to cancel"
 const out = (o) => process.stdout.write(JSON.stringify(o) + "\n")
 let typed = ""
 let start = null
+// agy left out the conversation it was started with
+let forgot = false
 const media = []
 
 // mediaOf is the files a paste names, when it names nothing else: one path
@@ -119,6 +121,27 @@ rl.on("line", (line) => {
       hookMcp: tools ? hookDecision(dir, "mcp_magpie_read") : null,
     }))
     fs.appendFileSync(`${process.env.FAKE_TUI_RECORD}.starts`, JSON.stringify({ pid: process.pid, at: Date.now(), args: m.start.args }) + "\n")
+    // what agy's log says of a conversation it is started with: one laid
+    // out as agy's own store (a trajectory_meta) is taken only at
+    // user_version 1, as agy 1.5.20 to 1.5.23 do, and none is with
+    // FAKE_TUI_FORGETS; it is then left out, and the turn's conversation
+    // is one of its own
+    const given = m.start.args.includes("--conversation") ? m.start.args[m.start.args.indexOf("--conversation") + 1] : null
+    if (given) {
+      const ac = path.join(process.env.HOME, ".gemini", "antigravity-cli")
+      const file = path.join(ac, "conversations", `${given}.db`)
+      let takes = !process.env.FAKE_TUI_FORGETS
+      if (takes && fs.existsSync(file)) {
+        const { Database } = require("bun:sqlite")
+        const db = new Database(file, { readonly: true })
+        const seeded = db.query("SELECT name FROM sqlite_master WHERE name = 'trajectory_meta'").get()
+        if (seeded && db.query("PRAGMA user_version").get().user_version !== 1) takes = false
+        db.close()
+      }
+      fs.mkdirSync(path.join(ac, "log"), { recursive: true })
+      fs.appendFileSync(path.join(ac, "log", `cli-fake-${process.pid}.log`), takes ? `I Resuming conversation ${given}\n` : `W Conversation ${given} not found, ignoring --conversation flag\n`)
+      if (!takes) forgot = true
+    }
     out({ started: true })
     if (tools) out({ listed: true })
     out({ screen: `agy\n────\n>\n────\n  ${READY}` })
@@ -137,7 +160,7 @@ rl.on("line", (line) => {
     }
     const prompt = typed.replace(/^\x1b\[200~/, "").replace(/\x1b\[201~$/, "")
     const args = start?.args ?? []
-    const carried = args.includes("--conversation") ? args[args.indexOf("--conversation") + 1] : null
+    const carried = !forgot && args.includes("--conversation") ? args[args.indexOf("--conversation") + 1] : null
     fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.turn`, JSON.stringify({ prompt, media, pid: process.pid, conversation: carried }))
     out({ screen: `> ${prompt}\n  ${BUSY}` })
     const ac = path.join(process.env.HOME, ".gemini", "antigravity-cli")

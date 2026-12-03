@@ -7,6 +7,7 @@ import { startLogin } from "./login.mjs"
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { agyHasUsageSubcommand, agyTooOld, MIN_AGY_VERSION, oldAgyError, USAGE_SUBCOMMAND_AGY_VERSION } from "./agy-version.mjs"
 import { liveReply, callsAfter, usageOf, lastStep } from "./live.mjs"
+import { canSeed, chunks, resumed, writeConversation } from "./seed.mjs"
 import { mcpToolsOf } from "./tools.mjs"
 import { agyModelOf, foldModels } from "./efforts.mjs"
 import { readUsage } from "./usage.mjs"
@@ -80,6 +81,9 @@ const PASTE_SETTLE_MS = 300
 const IDLE_MS = 5_000
 // how often a running turn's reply is read from agy's store (live.mjs)
 const LIVE_POLL_MS = 100
+// how many LIVE_POLL_MS a turn that starts with a conversation waits for
+// agy's log to say whether it took it
+const RESUME_TRIES = 20
 // how long agy waits for a call of the caller's tool, which the client
 // runs: as long as a turn waits for its result (parkTimeout) and more
 const MCP_CALL_SECONDS = 3600
@@ -427,19 +431,19 @@ function partsOf(content, media) {
 // long paste and never its end, the newest message. What turnOf pastes is
 // held under INPUT_BUDGET, the margin for what agy adds around it.
 export const INPUT_BUDGET = 180_000
-// the context the models say they have: what fits in INPUT_BUDGET, with
-// agy's own instructions (about 10k tokens) on top, so an agent compacts
-// its conversation before agy would cut it. Gemini's own window is larger
-// (Gemini 4 Hydrogen's is 1,048,576 in agy), but agy takes no more than
-// this in a message. A chat carried on in agy's conversation (carriedOn)
-// types only its new messages, so it could go past this; but a model has
-// one window for every request, and whether a request is carried on is
-// known only when it comes (a compacted, edited or forked chat, a tool
-// result agy stopped waiting for, a conversation past KEEP_MS or MAX_KEPT,
-// AGY_TUI_CARRY=0 or an agy without --conversation all paste it whole), so
-// a larger window would let a pasted chat lose its oldest turns
-// (marovole on X asked for one).
-export const CONTEXT = 64_000
+// the context a model says it has: its own window in agy (agy-cli's
+// table, from Antigravity's own model list). A chat longer than one
+// message takes goes to agy as a conversation of its own (seedOf), each
+// turn whole, so the window is the model's, not one message's (64K until
+// 0.1.16; baranwang on X).
+export const CONTEXT = 1_048_576
+export function contextOf(id) {
+  const family = String(id ?? "").replace(/-(?:minimal|low|medium|high|xhigh|max)$/i, "")
+  if (/^claude-(?:opus|sonnet)-4-6(?:-thinking)?$/i.test(family)) return 250_000
+  if (/^claude-/i.test(family)) return 1_000_000
+  if (/^gpt-oss-120b$/i.test(family)) return 131_072
+  return CONTEXT
+}
 const bytes = (s) => Buffer.byteLength(s)
 
 // turnOf is what goes into agy's prompt: the images and videos, attached in
@@ -489,7 +493,10 @@ export function turnOf(messages, budget = INPUT_BUDGET) {
   const bare = turns.length === 1 && turns[0].role === "user"
   const lastText = bare ? turns[0].text : said(turns.at(-1))
   if (bytes(lastText) > budget) {
-    throw refuse(`the last message is ${bytes(lastText)} bytes, more than agy takes in one message (${budget}): send less of it at once`)
+    const error = refuse(`the last message is ${bytes(lastText)} bytes, more than agy takes in one message (${budget}): send less of it at once`)
+    // seedOf takes the chat as a conversation instead
+    error.long = true
+    throw error
   }
   // what is left once the last message and the parts' blank lines are in
   const earlier = turns.slice(0, -1)
@@ -514,19 +521,92 @@ export function turnOf(messages, budget = INPUT_BUDGET) {
   const kept = new Set([...earlier.slice(from), turns.at(-1)].map((t) => t.m))
   const media = []
   ;({ system, turns } = read(messages.filter((m) => m?.role === "system" || m?.role === "developer" || kept.has(m)), media))
-  if (bare && !system.length) return { prompt: turns[0].text, media }
+  // cut: something of the chat is left out
+  const cut = cutInstructions || from > 0
+  if (bare && !system.length) return { prompt: turns[0].text, media, cut }
   const parts = []
   if (system.length) parts.push(cutInstructions ? instructions : system.join("\n\n"))
   const before = turns.slice(0, -1).map(said)
   if (from > 0) before.unshift(`[${from} earlier message${from === 1 ? " is" : "s are"} left out here: the conversation is longer than one message takes]`)
   if (before.length) parts.push(before.join("\n\n"))
   parts.push(bare ? turns[0].text : said(turns.at(-1)))
-  return { prompt: parts.join("\n\n"), media }
+  return { prompt: parts.join("\n\n"), media, cut }
 }
 
 // promptOf is the text turnOf pastes.
 export function promptOf(messages) {
   return turnOf(messages).prompt
+}
+
+// what ends a user's step a message too long for one goes on from
+const GOES_ON = "\n\n[continued in the next message]"
+
+// seedSteps is a chat as the steps of an agy conversation (seed.mjs) and
+// the message typed into it: the instructions and the turns before the
+// newest message as steps, the user's and the tool results in a row as
+// one user's step, each assistant's words and calls (written in as turnOf
+// writes them) as the model's; the newest message, the user's or the tool
+// results after the last answer, typed. A user's step over budget goes as
+// several in a row, each but the last saying the next goes on with it, a
+// newest message over budget too, its last part typed. The images and
+// videos are attached to the typed message, numbered in the order they
+// came, as their marks in the steps say.
+export function seedSteps(messages, budget = INPUT_BUDGET) {
+  if (!Array.isArray(messages) || !messages.length) throw refuse("no messages")
+  const media = []
+  const system = []
+  const groups = []
+  const add = (role, text) => {
+    const g = groups.at(-1)
+    if (g?.role === role) g.text += `\n\n${text}`
+    else groups.push({ role, text })
+  }
+  for (const m of messages) {
+    if (m?.role === "system" || m?.role === "developer") {
+      const text = partsOf(m?.content, media).trim()
+      if (text) system.push(text)
+    } else if (m?.role === "user") {
+      const text = partsOf(m?.content, media).trim()
+      if (text) add("user", text)
+    } else if (m?.role === "assistant") {
+      const said = [partsOf(m?.content, media).trim()]
+      if (Array.isArray(m.tool_calls)) {
+        for (const c of m.tool_calls) said.push(`[called ${c?.function?.name ?? "a tool"} ${c?.function?.arguments || "{}"} as ${c?.id ?? "a call"}]`)
+      }
+      const text = said.filter(Boolean).join("\n")
+      if (text) add("model", text)
+    } else if (m?.role === "tool") {
+      add("user", `[result of ${m.tool_call_id ?? "a call"}]\n${partsOf(m?.content, media).trim()}`)
+    }
+  }
+  if (groups.at(-1)?.role !== "user") throw refuse("the last message is not the user's or a tool's result")
+  const instructions = system.join("\n\n")
+  if (instructions) {
+    if (groups[0].role === "user") groups[0].text = `${instructions}\n\n${groups[0].text}`
+    else groups.unshift({ role: "user", text: instructions })
+  }
+  const users = (text) => chunks(text, budget - bytes(GOES_ON)).map((c, i, all) => (i < all.length - 1 ? c + GOES_ON : c))
+  const steps = []
+  const newest = groups.pop()
+  for (const g of groups) {
+    if (g.role === "model") steps.push(g)
+    else for (const text of users(g.text)) steps.push({ role: "user", text })
+  }
+  const typed = users(newest.text)
+  const prompt = typed.pop()
+  for (const text of typed) steps.push({ role: "user", text })
+  return { steps, prompt, media }
+}
+
+// seedOf is a chat too long for one message (turnOf would leave some of it
+// out, or its newest message is longer than one) written as a conversation
+// of the account's agy, for a turn to start with: { id, prompt, media,
+// seeded }, or null when no store can be written here.
+export function seedOf(home, messages) {
+  if (!canSeed()) return null
+  const { steps, prompt, media } = seedSteps(messages)
+  const id = writeConversation(home, steps)
+  return id ? { id, prompt, media, seeded: true } : null
 }
 
 // writeMedia writes a turn's images and videos into dir, named in order
@@ -841,6 +921,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   const resumable = help.includes("--conversation")
   if (model) args.push("--model", model)
   if (conversation) args.push("--conversation", conversation)
+  const startedAt = Date.now()
   const child = spawn(helper, ["tui-helper"], { env: { ...agyEnv(ownHome ?? home), ...hookEnv }, cwd: ws, stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
   let screen = ""
   let ended = null
@@ -1018,6 +1099,19 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       throw error
     }
     if (conversation) {
+      // agy that ignored the conversation (its log says it found none) has
+      // started one of its own, which the message would go to without the
+      // chat: the request goes without it (handle). Its log says one or
+      // the other as it starts; one that says neither is let go on.
+      let took = resumed(home, conversation, startedAt)
+      for (let i = 0; took === null && i < RESUME_TRIES; i++) {
+        await new Promise((r) => setTimeout(r, LIVE_POLL_MS))
+        took = resumed(home, conversation, startedAt)
+      }
+      if (took === false) {
+        await cleanup()
+        throw Object.assign(new Failure(502, `agy didn't start with conversation ${conversation}`), { ignored: true })
+      }
       // what the conversation has already, before this turn's message
       from = { id: conversation, line: transcriptLines(brain, conversation) }
       stepBase = lastStep(home, conversation) ?? -1
@@ -1573,13 +1667,39 @@ export async function handle(home, input, init = {}) {
   let carried = null
   try {
     const tools = mcpToolsOf(body)
+    const resumable = (await agyHelp(agy)).includes("--conversation")
     // the chat's conversation, kept from its last answer, goes on with the
-    // new messages alone; any other is typed in whole
-    carried = (await agyHelp(agy)).includes("--conversation") ? await carriedOn(home, body.messages, { agy, model: agyModel, tools }) : null
-    const { prompt, media } = carried ?? turnOf(body.messages)
-    // agy attaches a video for any model, but only Gemini's see one
-    if (media.some((m) => kindOf(m.type) === "video") && !/^gemini-/.test(model)) throw refuse(`${model || "this model"} takes no video; a Gemini model does`)
-    turn = await startTurn({ agy, home, model: agyModel, prompt, media, tools, signal, conversation: carried?.id ?? null, messages: body.messages })
+    // new messages alone; any other is typed in whole, and one too long
+    // for one message is written into agy's store as a conversation
+    // (seedOf) that the turn starts with, its newest message typed
+    carried = resumable ? await carriedOn(home, body.messages, { agy, model: agyModel, tools }) : null
+    let paste = null
+    if (!carried) {
+      try {
+        paste = turnOf(body.messages)
+      } catch (error) {
+        if (!error.long || !resumable) throw error
+      }
+      if (resumable && (!paste || paste.cut) && process.env.AGY_TUI_SEED !== "0") carried = seedOf(home, body.messages)
+      if (!carried && !paste) paste = turnOf(body.messages)
+    }
+    const start = async (c) => {
+      const { prompt, media } = c ?? paste
+      // agy attaches a video for any model, but only Gemini's see one
+      if (media.some((m) => kindOf(m.type) === "video") && !/^gemini-/.test(model)) throw refuse(`${model || "this model"} takes no video; a Gemini model does`)
+      return startTurn({ agy, home, model: agyModel, prompt, media, tools, signal, conversation: c?.id ?? null, messages: body.messages })
+    }
+    try {
+      turn = await start(carried)
+    } catch (error) {
+      if (!error.ignored) throw error
+      // an agy that wouldn't start with the conversation: the chat typed
+      // in, as much of it as one message takes
+      forget(brainOf(home), carried.id)
+      carried = null
+      paste ??= turnOf(body.messages)
+      turn = await start(null)
+    }
   } catch (error) {
     // a conversation taken for a turn that never began is in a state
     // nothing knows
@@ -1602,7 +1722,7 @@ export function modelEntry(m) {
     name: m.name,
     npm: NPM,
     api: { id: m.id, url: "agy-tui://local", npm: NPM },
-    limit: { context: CONTEXT, output: 65_536 },
+    limit: { context: contextOf(m.id), output: 65_536 },
     ...(m.variants?.length ? { reasoning: true, variants: Object.fromEntries(m.variants.map((e) => [e, { reasoningEffort: e }])), former: m.former ?? [] } : {}),
     // Gemini's and Claude's see the images agy attaches, as agy-cli says,
     // and Gemini's the videos too
