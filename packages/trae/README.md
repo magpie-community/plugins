@@ -286,7 +286,12 @@ agent's `POST https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat`:
 The model list is the account's own, from
 `/api/ide/v1/batch_get_detail_param`, every function's list in one ask, as
 TRAE SOLO CN asks it (`/api/ide/v1/get_detail_param`, one function at a
-time, when the batch gives none). The lists are put together: SOLO and the
+time, when the batch gives none, or only empty lists). Since 2026-12-03
+Trae Global's `get_detail_param` answers an empty list for every function,
+so a read where neither gives a model is a read that failed, not an
+account with none (0.2.64, plugins#1928): the last list that answered
+stands, and magpie is told the list wasn't read now, so it keeps its own.
+The lists are put together: SOLO and the
 TRAE agent list models `chat_v3` doesn't (deepseek-v4.1-flash is the TRAE
 agent's, `solo_agent`), and SOLO's coder roster lists models no other chat
 function does (`glm-5v-turbo`, `kimi-k2.5`, `minimax-m2.7`,

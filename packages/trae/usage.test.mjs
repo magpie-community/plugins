@@ -253,7 +253,11 @@ test("when the list can't be read, the known models stand", async () => {
   f.route("POST /api/ide/v1/get_detail_param", () => new Response("down", { status: 503 }))
   const hooks = await TraeCNAuthPlugin({ client: {} })
   const p = await given(hooks)
-  expect(await hooks.provider.models(p, { auth: signedIn() })).toBe(p.models)
+  // the known models, said to be fallen back, so magpie keeps the list it
+  // had rather than take these as the account's (plugins#1928)
+  const live = await hooks.provider.models(p, { auth: signedIn() })
+  expect(Object.fromEntries(Object.entries(live))).toEqual(p.models)
+  expect(live[Symbol.for("magpie.fellBack")]).toBe(true)
 })
 
 // as Trae CN answered the reporter (yetone/magpie#681): chat_v3 lists

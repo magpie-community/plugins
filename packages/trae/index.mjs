@@ -19,6 +19,9 @@ import { dirname, join } from "node:path"
 // SEES is a fallback model that takes images, as Trae's lists mark it
 // (multimodal: true)
 const SEES = { attachment: true, modalities: { input: ["text", "image"], output: ["text"] } }
+// FELL_BACK marks a model list handed back without the vendor's answer, so
+// magpie's host keeps the list it had (as for a built-in whose fetch failed)
+const FELL_BACK = Symbol.for("magpie.fellBack")
 // the functions whose model lists are asked, in the order a model is asked
 // through. SOLO's first (as TRAE SOLO CN 0.1.69 asks its batch), then the
 // Trae IDE's own: its Builder agent's list (builder_v3, the one its model
@@ -4418,24 +4421,35 @@ const makePlugin = (site) => async ({ client }) => {
   // bare `null` a failed read answers. One account per key; a read is that
   // account's.
   const readAt = new Map()
+  // the last list each account's read answered with models, served when a
+  // later read fails: {who: models}
+  const lastGood = new Map()
   // runRead starts the one read behind readList and answers its record. `p`
   // resolves to that record — not to the models — so a caller that joins a
   // read in flight sees the same outcome the read settled on, an expiry
   // included, rather than the bare null a failed read answers.
   const runRead = (a, who) => {
-    const rec = { at: Date.now(), p: null, done: undefined, expired: null }
+    const rec = { at: Date.now(), p: null, done: undefined, expired: null, failed: null }
     // the record goes in BEFORE the read starts, so a caller arriving during it
     // finds `rec.p` and joins; `p` resolves to this same record
     readAt.set(who, rec)
     const body = (async () => {
       try {
-        return await liveModels(a)
+        const models = await liveModels(a)
+        if (models?.length) lastGood.set(who, models)
+        return models
       } catch (e) {
         // a request's read swallows this (the chat can still answer); a caller
         // that must hear it reads `expired` off the record. Recorded on the
         // record, so a joiner hears it too.
-        if (e instanceof Expired) rec.expired = e
-        return null
+        if (e instanceof Expired) {
+          rec.expired = e
+          return null
+        }
+        // any other failure leaves the list unknown, not empty: the last list
+        // that answered stands, marked as not read now (plugins#1928)
+        rec.failed = e
+        return lastGood.get(who) ?? null
       }
     })()
     // every rejection is claimed here, at creation: a read nobody awaits (the
@@ -4478,7 +4492,7 @@ const makePlugin = (site) => async ({ client }) => {
     else if (was.done === undefined || Date.now() - was.at >= REREAD_MS) rec = await runRead(a, who)
     else if (strict && was.expired) rec = await runRead(a, who)
     else rec = was
-    return { models: rec.done, expired: rec.expired }
+    return { models: rec.done, expired: rec.expired, failed: rec.failed ?? null }
   }
 
   // each account's plan (identityOf), read from the credits page once per
@@ -4955,7 +4969,9 @@ const makePlugin = (site) => async ({ client }) => {
 
   // batchLists is every chat function's model list in one ask, as TRAE
   // SOLO CN's ai-agent asks (batch_get_detail_param): {function: entries}.
-  // null when Trae answers it with no lists.
+  // null when Trae answers it with no lists, or with lists that hold no
+  // entry: the one-at-a-time lists are asked then, as for no batch at all
+  // (plugins#1928).
   const batchLists = async (a) => {
     const r = await post(a, hostOf(a) + "/api/ide/v1/batch_get_detail_param", {
       functions: site.functions, agent_type: "", current_config_info: { config_name: "", is_custom_model: false },
@@ -4971,7 +4987,7 @@ const makePlugin = (site) => async ({ client }) => {
       if (!site.functions.includes(fn) || !Array.isArray(g.config_info_list)) continue
       out[fn] = [...(out[fn] ?? []), ...g.config_info_list.filter((m) => m?.config_name)]
     }
-    return Object.keys(out).length ? out : null
+    return Object.values(out).some((l) => l.length) ? out : null
   }
 
   // listOf is one function's model list, as the IDE asks for it
@@ -4996,12 +5012,21 @@ const makePlugin = (site) => async ({ client }) => {
   // A model several functions list is asked through the first whose entry
   // names a __dev model (one Trae serves) and isn't misnamed, else the
   // first that names one, else the first.
+  //
+  // Neither giving an entry is a read that failed, not an account with no
+  // models: since 2026-12-03 Trae Global's get_detail_param answers 200
+  // with an empty config_info_list for every function while the batch
+  // carries the lists (plugins#1928), so a batch that timed out or came
+  // back cut short fell through to lists that are always empty, and the
+  // account was handed the short fallback list as its own.
   const liveModels = async (a) => {
     let lists = null
+    let why = null
     try {
       lists = await batchLists(a)
     } catch (e) {
       if (e instanceof Expired) throw e
+      why = e
     }
     if (!lists) {
       const got = await Promise.allSettled(site.functions.map((fn) => listOf(a, fn)))
@@ -5012,6 +5037,7 @@ const makePlugin = (site) => async ({ client }) => {
       got.forEach((g, i) => {
         if (g.status === "fulfilled") lists[site.functions[i]] = g.value
       })
+      if (!Object.values(lists).some((l) => l.length)) throw new Error(`${site.realm} models: no list had a model (${why?.message ?? "batch_get_detail_param gave none"}; get_detail_param empty)`)
     }
     // a function can give a model another's name: chat_v3 calls
     // deepseek-v4.1-flash "DeepSeek-V4-Flash 正式版", as it does
@@ -5207,13 +5233,17 @@ const makePlugin = (site) => async ({ client }) => {
         if (auth?.type !== "oauth" || !auth.access) return provider.models
         try {
           const a = await fresh(async () => auth, { snapshot: true })
-          const [{ models: all, expired }, identity] = await Promise.all([readList(a, { strict: true }), accountPlan(a)])
+          const [{ models: all, expired, failed }, identity] = await Promise.all([readList(a, { strict: true }), accountPlan(a)])
           // a lapse must reach the host here, so the account is marked: a
           // request path deliberately lets it pass instead. A fresh instance:
           // the recorded one already served as a rejection inside the read, and
           // re-throwing that same object carries its unhandled state with it
           if (expired) throw new Expired(expired.message)
-          if (!all.length) return provider.models
+          // a read that failed, or answered no model, is said to have fallen
+          // back, so magpie keeps the list it had rather than take the short
+          // one above as the account's: get_detail_param's 200 with an empty
+          // list looked like an answer to its host (plugins#1928)
+          if (!all.length) return { ...provider.models, [FELL_BACK]: true }
           // the models this account's plan has: Trae's list names every
           // model to every account, and its IDE greys out those whose
           // identities leave the plan out — asked anyway, Trae answers 1005
@@ -5222,7 +5252,7 @@ const makePlugin = (site) => async ({ client }) => {
           const who = a.uid || a.name || String(site.id)
           const ms = all.filter((m) => onPlan(m, identity) && !refusedOnPlan(who, idOf(m), identity))
           const ids = new Set(ms.map(idOf))
-          return Object.fromEntries(ms.flatMap((m) => {
+          const listed = Object.fromEntries(ms.flatMap((m) => {
             const id = idOf(m)
             const own = modelOf(provider, m)
             const max = maxes.get(id)
@@ -5236,9 +5266,13 @@ const makePlugin = (site) => async ({ client }) => {
             const was = provider.models?.[id + MAX] ?? {}
             return [[id, own], [id + MAX, { ...own, ...was, id: id + MAX, name: own.name + " (Max)", limit: { context: max.window, output: max.most || own.limit.output }, api: { ...own.api, id: id + MAX } }]]
           }))
+          // the last list that answered, when this read failed: OpenCode
+          // takes it as it is, and magpie is told it wasn't read now
+          if (failed) listed[FELL_BACK] = true
+          return listed
         } catch (e) {
           if (e instanceof Expired) throw e
-          return provider.models
+          return { ...provider.models, [FELL_BACK]: true }
         }
       },
     },
