@@ -449,13 +449,20 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
       const list = browserModule.browserCandidates?.()
       if (Array.isArray(list) && list.length) {
         // Filter to only browsers that actually exist on disk (mclaw's 88f84b90 fix)
-        return list.filter(existsSync).map((p) => ({ label: p, value: p }))
+        const installed = list.filter(existsSync)
+        if (installed.length) return installed.map((p) => ({ label: p, value: p }))
       }
     } catch {
       /* no candidate list -> no options; the sign-in error is the real message */
     }
     return undefined
   })()
+  // No installed candidates -> no prompt: the host maps a select prompt's
+  // options list unconditionally, and authorize's own browser-not-found error
+  // is the message worth showing instead of an empty select (#1437).
+  const browserPrompt = browserSelectOptions
+    ? [{ type: "select", key: "browser", message: "用哪个浏览器打开登录窗口？", options: browserSelectOptions }]
+    : []
 
   async function readBalance(session) {
     return await studioJson("points/balance", { session, fetchImpl, operation: "积分余额" })
@@ -589,9 +596,7 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
           // 同一账号用桌面端登录时也是 uid，宿主因此把两路登录归到同一格。
           type: "oauth",
           label: "浏览器登录（推荐，可多账号）",
-          prompts: [{
-            type: "select", key: "browser", message: "用哪个浏览器打开登录窗口？", options: browserSelectOptions,
-          }],
+          prompts: browserPrompt,
           async authorize(inputs = {}, { signal } = {}) {
             // 用户在 select prompt 里选的浏览器（完整路径，可为空→自动探测）。
             const chosenBrowser = typeof inputs?.browser === "string" && inputs.browser.trim() ? inputs.browser.trim() : undefined

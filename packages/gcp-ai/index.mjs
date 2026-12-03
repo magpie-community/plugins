@@ -141,16 +141,26 @@ export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => 
   // --edge-skip-compat-layer-relaunch 禁用，见 lib/cdp.mjs）。
   const browserSelectOptions = (() => {
     try {
-      const list = browserCandidates()
+      const candidates = typeof pluginOptions.browserCandidates === "function"
+        ? pluginOptions.browserCandidates
+        : browserCandidates
+      const list = candidates()
       if (Array.isArray(list) && list.length) {
         // Filter to only browsers that actually exist on disk (mclaw's 88f84b90 fix)
-        return list.filter(existsSync).map((p) => ({ label: p, value: p }))
+        const installed = list.filter(existsSync)
+        if (installed.length) return installed.map((p) => ({ label: p, value: p }))
       }
     } catch {
       /* no candidate list -> no options; the sign-in error is the real message */
     }
     return undefined
   })()
+  // No installed candidates -> no prompt: the host maps a select prompt's
+  // options list unconditionally, and startLogin's browser-not-found error
+  // is the message worth showing instead of an empty select (#1437).
+  const browserPrompt = browserSelectOptions
+    ? [{ type: "select", key: "browser", message: "Which browser should open for the sign-in?", options: browserSelectOptions }]
+    : []
   return {
     // The row's name, protocol and the list it starts with. Magpie lists a
     // plugin provider from what this hook gives it, so a row configured with no
@@ -196,9 +206,7 @@ export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => 
         type: "oauth", label: "Google Cloud ADC / gcloud account (Chrome for credits)",
         // 浏览器选择 prompt：本机真实存在的 Chromium 内核浏览器（Chrome/Edge/
         // Chromium/Brave；Edge 的兼容层重启由 launch 加开关禁用，见 lib/cdp.mjs）。
-        prompts: [{
-          type: "select", key: "browser", message: "Which browser should open for the sign-in?", options: browserSelectOptions,
-        }],
+        prompts: browserPrompt,
         // The first account on a machine opens gcloud's consent page directly;
         // a later one opens Google's add-account page first so the account can
         // be picked. Both continue in the same window, and gcloud's exit tells

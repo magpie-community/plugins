@@ -771,16 +771,27 @@ export const MclawAuthPlugin = async (_input, options) => {
   // --edge-skip-compat-layer-relaunch 禁用，见 browser.mjs）。模块级算一次即可。
   const browserSelectOptions = (() => {
     try {
-      const list = browserDefault.browserCandidates?.()
+      // options.browserCandidates 是预检的测试缝，也喂给 select：注入的候选
+      // 决定登录能不能开，select 的选项就该跟它一致，而不是各查各的。
+      const list = options?.browserCandidates
+        ?? browser.browserCandidates?.()
+        ?? browserDefault.browserCandidates?.()
       if (Array.isArray(list) && list.length) {
         // Filter to only browsers that actually exist on disk
-        return list.filter(existsSync).map((p) => ({ label: p, value: p }))
+        const installed = list.filter(existsSync)
+        if (installed.length) return installed.map((p) => ({ label: p, value: p }))
       }
     } catch {
       /* no candidate list -> no options; the prerequisites error is the real message */
     }
     return undefined
   })()
+  // No candidates -> no prompt: the host maps a select prompt's options list
+  // unconditionally, and the prerequisites error is the message worth showing
+  // instead of an empty select (#1437's host-compat rule).
+  const browserPrompt = browserSelectOptions
+    ? [{ type: 'select', key: 'browser', message: '用哪个浏览器打开登录窗口？', options: browserSelectOptions }]
+    : []
   // 登录前的浏览器/图形界面预检（宿主不会传，测试可注入）。失败要发生在
   // authorize 里、返回 opened:true 之前——不能先宣称窗口已弹出再在 callback 里
   // 报错。fake browser 不带预检时整个跳过，不碰本机真实环境。
@@ -826,9 +837,7 @@ export const MclawAuthPlugin = async (_input, options) => {
           // 选择：本机装了多个 Chromium 内核浏览器时，让用户挑一个来开窗口。
           // llm key 由 apikey/get v1 自动取；vip 会话由 SSO 换票链自动维持
           // （0.5.0 前老账号手动粘过的 metadata.vipCookie 仍优先、失效自动换新）。
-          prompts: [{
-            type: 'select', key: 'browser', message: '用哪个浏览器打开登录窗口？', options: browserSelectOptions,
-          }],
+          prompts: browserPrompt,
 
           // 流程：宿主契约要求 authorize 立即返回 { url, opened, instructions,
           // method, callback }（参照 sensenova/joycode），Chrome 由 authorize 弹出、

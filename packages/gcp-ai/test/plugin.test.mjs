@@ -1707,10 +1707,13 @@ test("usage accepts plugin-level aliases while provider options take precedence"
 })
 
 test("browser select only lists browsers that exist on disk", async () => {
-  const hooks = await plugin()
+  const hooks = await plugin({}, { browserCandidates: () => [process.execPath, "C:/gcp-missing/chrome.exe"] })
   const select = hooks.auth.methods[0].prompts.find((p) => p.type === "select" && p.key === "browser")
   assert.ok(select)
-  // Before the filter, browserCandidates()'s full table (Chrome paths that may
-  // not be installed) went into the select as-is; every option must now exist.
-  for (const option of select.options) assert.equal(existsSync(option.value), true)
+  assert.deepEqual(select.options, [{ label: process.execPath, value: process.execPath }])
+})
+
+test("browser select is omitted when no browser is installed", async () => {
+  const hooks = await plugin({}, { browserCandidates: () => ["C:/gcp-missing/chrome.exe"] })
+  assert.equal(hooks.auth.methods[0].prompts.some((p) => p.type === "select" && p.key === "browser"), false)
 })

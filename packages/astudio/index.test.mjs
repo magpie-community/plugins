@@ -1077,6 +1077,15 @@ test("browser select only lists browsers that exist on disk", () => {
   assert.deepEqual(select.options, [{ label: process.execPath, value: process.execPath }])
 })
 
+test("browser select is omitted when no browser is installed", () => {
+  const browser = {
+    ...fakeBrowser(),
+    browserCandidates: () => ["C:/astudio-missing/chrome.exe"],
+  }
+  const plugin = createPlugin({ browserModule: browser })
+  assert.equal(webMethod(plugin).prompts.some((p) => p.type === "select" && p.key === "browser"), false)
+})
+
 test("web login harvests cookies, exchanges the model token, and drops the browser profile", async () => {
   const browser = fakeBrowser()
   const plugin = createPlugin({ fetchImpl: webFetch(), browserModule: browser })
