@@ -1,0 +1,29 @@
+{
+  "name": "@magpie-community/opencode-omniai-auth",
+  "version": "0.1.0",
+  "description": "Magpie provider plugin for OmniAI (sub.omniai.cc): email/password sign-in, automatic API key provisioning, model sync and daily check-in.",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "README.md",
+    "icon.svg"
+  ],
+  "keywords": [
+    "magpie",
+    "omniai",
+    "provider",
+    "sub2api",
+    "checkin",
+    "openai"
+  ],
+  "license": "MIT",
+  "magpie": {
+    "icon": "data:image/svg+xml;base64,undefined"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/omniai"
+  }
+}
