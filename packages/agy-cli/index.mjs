@@ -1128,8 +1128,9 @@ async function searchWebOutput(agyDir, sessionId) {
 
 // searchWebStep is the newest search_web step output of a session not in
 // skip and written since (ms), {step, text}: the one that searched for
-// query when one did (a session that goes on searches many times), or null.
-async function searchWebStep(agyDir, sessionId, { skip = null, query = "", since = 0 } = {}) {
+// query when one did, else the newest not belonging to otherQueries (when
+// fallback is true), or null.
+async function searchWebStep(agyDir, sessionId, { skip = null, query = "", since = 0, otherQueries = null, fallback = true } = {}) {
   const steps = path.join(agyDir, "brain", sessionId, ".system_generated", "steps")
   let names = []
   try { names = await fs.promises.readdir(steps) } catch { return null }
@@ -1142,16 +1143,21 @@ async function searchWebStep(agyDir, sessionId, { skip = null, query = "", since
     }
     let text = ""
     try { text = await fs.promises.readFile(file, "utf8") } catch { continue }
-    if (!/^The search for .* returned /m.test(text) || !text.includes("\nSources:\n")) continue
-    if (!query || searchedFor(text) === query) return { step: name, text }
-    newest ??= { step: name, text }
+    if (!/^The search for [\s\S]*? returned /m.test(text) || !text.includes("\nSources:\n")) continue
+    const foundQuery = searchedFor(text).trim()
+    if (!query || foundQuery === query) return { step: name, text }
+    if (fallback && !otherQueries?.has(foundQuery)) newest ??= { step: name, text }
   }
   return newest
 }
 
 // searchedFor is the query a search_web step output says it searched for.
 function searchedFor(output) {
-  return /^The search for "(.*)" returned /m.exec(String(output ?? ""))?.[1] ?? ""
+  return (
+    /^The search for "(.*)" returned /m.exec(String(output ?? ""))?.[1] ??
+    /^The search for "([\s\S]*?)" returned the following summary:/m.exec(String(output ?? ""))?.[1] ??
+    ""
+  )
 }
 
 // The query of agy's search_web call, as its ACP tool call carries it.
@@ -3617,7 +3623,7 @@ class Proc {
     if (!call) {
       if (!isSearchWebCall(update)) return
       // a step written before the call began is an earlier search's
-      call = { query: "", done: false, at: Date.now() - 2000 }
+      call = { query: "", done: false, settled: false, at: Date.now() - 2000 }
       this.searchCalls.set(id, call)
     }
     call.query ||= searchQueryOf(update)
@@ -3628,7 +3634,8 @@ class Proc {
     const fill = turn.hold()
     const useId = "srvtoolu_" + randomUUID().replace(/-/g, "").slice(0, 24)
     const failed = update.status === "failed"
-    const read = failed ? Promise.resolve(null) : this.#searchStep(call.query, call.at)
+    if (failed) call.settled = true
+    const read = failed ? Promise.resolve(null) : this.#searchStep(call)
     read.catch(() => null).then((found) => {
       const query = call.query || searchedFor(found?.text)
       const pages = found ? pagesOfSearchWeb(found.text) : []
@@ -3647,21 +3654,40 @@ class Proc {
   }
 
   // The step output of the search_web call that just ended: agy writes it
-  // as the call ends, so it is looked for again for up to two seconds.
-  async #searchStep(query, since) {
+  // as the call ends, so it is looked for again for up to two seconds. An
+  // unmatched step output whose query belongs to another in-flight search is
+  // left for that search rather than taken as a fallback.
+  async #searchStep(call) {
+    const { query, at: since } = call
     const sessionId = this.sessionId
-    if (!this.agyDir || !sessionId) return null
+    if (!this.agyDir || !sessionId) {
+      call.settled = true
+      return null
+    }
     if (this.searchStepsRead.session !== sessionId) this.searchStepsRead = Object.assign(new Set(), { session: sessionId })
     const skip = this.searchStepsRead
-    for (let i = 0; i < 20; i++) {
-      const found = await searchWebStep(this.agyDir, sessionId, { skip, query, since })
-      if (found) {
-        skip.add(found.step)
-        return found
-      }
-      await new Promise((resolve) => setTimeout(resolve, 100))
+    const poll = (i) => {
+      const others = [...this.searchCalls.values()].filter((c) => c !== call && !c.settled)
+      const otherQueries = new Set(others.map((c) => c.query).filter((q) => q && q !== query))
+      const fallback = i === 19 || !others.some((c) => !c.query)
+      return searchWebStep(this.agyDir, sessionId, { skip, query, since, otherQueries, fallback })
     }
-    return null
+    try {
+      for (let i = 0; i < 20; i++) {
+        let found = await poll(i)
+        while (found && skip.has(found.step)) {
+          found = await poll(i)
+        }
+        if (found) {
+          skip.add(found.step)
+          return found
+        }
+        await new Promise((resolve) => setTimeout(resolve, 100))
+      }
+      return null
+    } finally {
+      call.settled = true
+    }
   }
 
   estimatePromptTokens(body) {
