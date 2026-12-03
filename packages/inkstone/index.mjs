@@ -468,7 +468,7 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
 
   /**
    * 两个浏览器登录方式共用的 authorize：display 与候选浏览器的预检、
-   * 开窗指令、回调里的建 Key。差别只在粘贴的 Key（零提示方式为空）。
+   * 开窗指令、回调里的建 Key。差别只在粘贴的 Key（第一个方式为空）。
    */
   const browserAuthorize = (pasted, chosenBrowser) => {
     if (process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
@@ -673,8 +673,8 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
           type: "oauth",
           label: "Browser sign-in + reuse an existing API key",
           /**
-           * 浏览器登录前可粘贴已有 Key（留空则自动新建）。唯一一个先问
-           * 一句再开窗的浏览器方式；不想被问就用上一个。
+           * 浏览器登录前可粘贴已有 Key（留空则自动新建）。两个浏览器方式
+           * 都会先问用哪个浏览器；这个多问一个可选的 Key。
            */
           prompts: [
             {
