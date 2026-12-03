@@ -274,11 +274,12 @@ async function cliTokenNow() {
 
 const CONNECT_USER_AGENT = "connect-es/1.6.1"
 
-function clientTimezone() {
+function timezoneHeader() {
   try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
+    return tz ? { "x-cursor-timezone": tz } : {}
   } catch {
-    return "UTC"
+    return {}
   }
 }
 
@@ -290,7 +291,7 @@ async function headersFor(tok) {
     ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
     "x-cursor-client-version": await clientVersion(),
     "x-cursor-client-type": "cli",
-    "x-cursor-timezone": clientTimezone(),
+    ...timezoneHeader(),
     "x-ghost-mode": "true",
     ...await teamHeader(tok),
   }
@@ -540,7 +541,7 @@ async function hardLimit(tok) {
   try {
     const res = await fetch(API + "/aiserver.v1.DashboardService/GetHardLimit", {
       method: "POST",
-      headers: { Authorization: `Bearer ${tok}`, "Content-Type": "application/json", "Connect-Protocol-Version": "1", "user-agent": CONNECT_USER_AGENT, "x-cursor-timezone": clientTimezone(), ...await teamHeader(tok) },
+      headers: { Authorization: `Bearer ${tok}`, "Content-Type": "application/json", "Connect-Protocol-Version": "1", "user-agent": CONNECT_USER_AGENT, ...timezoneHeader(), ...await teamHeader(tok) },
       body: "{}",
       signal: AbortSignal.timeout(15_000),
     })
@@ -578,7 +579,7 @@ async function creditGrants(tok) {
   try {
     const res = await fetch(API + "/aiserver.v1.DashboardService/GetUsageLimitStatusAndActiveGrants", {
       method: "POST",
-      headers: { Authorization: `Bearer ${tok}`, "Content-Type": "application/json", "Connect-Protocol-Version": "1", "user-agent": CONNECT_USER_AGENT, "x-cursor-timezone": clientTimezone(), ...await teamHeader(tok) },
+      headers: { Authorization: `Bearer ${tok}`, "Content-Type": "application/json", "Connect-Protocol-Version": "1", "user-agent": CONNECT_USER_AGENT, ...timezoneHeader(), ...await teamHeader(tok) },
       body: "{}",
       signal: AbortSignal.timeout(15_000),
     })
@@ -793,7 +794,7 @@ async function usage(tok, ids, includedOnly = false, plan = undefined) {
   const [res, hard] = await Promise.all([
     fetch(API + "/aiserver.v1.DashboardService/GetCurrentPeriodUsage", {
       method: "POST",
-      headers: { Authorization: `Bearer ${tok}`, "Content-Type": "application/json", "Connect-Protocol-Version": "1", "user-agent": CONNECT_USER_AGENT, "x-cursor-timezone": clientTimezone(), ...await teamHeader(tok) },
+      headers: { Authorization: `Bearer ${tok}`, "Content-Type": "application/json", "Connect-Protocol-Version": "1", "user-agent": CONNECT_USER_AGENT, ...timezoneHeader(), ...await teamHeader(tok) },
       body: "{}",
       signal: AbortSignal.timeout(15_000),
     }),
@@ -2652,10 +2653,10 @@ async function open(base, headers, signal, atOnce = H1.atOnce, overlaps, forceH1
 }
 
 const H2 = {
-  wait: 15_000,
-  retryAfter: 10 * 60_000,
-  pingInterval: 10_000,
-  pingTimeout: 20_000,
+  wait: 15_000, // ms an HTTP/2 Run waits for its response's head
+  retryAfter: 10 * 60_000, // ms the Runs after one found HTTP/2 blocked stay on HTTP/1.1
+  pingInterval: 10_000, // ms between HTTP/2 keepalive pings on an open Run
+  pingTimeout: 20_000, // ms an HTTP/2 keepalive ping waits before destroying the session
 }
 
 function startH2Keepalive(session, req) {
@@ -3262,11 +3263,12 @@ async function runNative({ tok, base, forceH1 = false, id, tools, conv, convID, 
       "user-agent": CONNECT_USER_AGENT,
       authorization: `Bearer ${tok}`,
       "x-cursor-client-version": await clientVersion(),
-      "x-cursor-client-type": "cli",
-      "x-cursor-timezone": clientTimezone(),
-      "x-ghost-mode": "true",
+      "x-cursor-client-type": "cli", // else Cursor adds a prompt of its own
+      ...timezoneHeader(),
+      "x-ghost-mode": "true", // privacy mode: nothing kept for training
       "x-request-id": randomUUID(),
       ...await teamHeader(tok),
+      // none of Cursor's own tools, only the caller's
       "x-cursor-agent-allowed-tools": allowedTools(native.search),
     },
     native.ac.signal,
@@ -3365,11 +3367,12 @@ async function runOnce({ tok, base, forceH1 = false, id, tools, conv, convID, si
       "user-agent": CONNECT_USER_AGENT,
       authorization: `Bearer ${tok}`,
       "x-cursor-client-version": await clientVersion(),
-      "x-cursor-client-type": "cli",
-      "x-cursor-timezone": clientTimezone(),
-      "x-ghost-mode": "true",
+      "x-cursor-client-type": "cli", // else Cursor adds a prompt of its own
+      ...timezoneHeader(),
+      "x-ghost-mode": "true", // privacy mode: nothing kept for training
       "x-request-id": randomUUID(),
       ...await teamHeader(tok),
+      // none of Cursor's own tools, only the caller's
       "x-cursor-agent-allowed-tools": allowedTools(search),
     },
     signal,

@@ -326,3 +326,37 @@ test("AgentServerMessage #8 (ttft_breakdown) is ignored as known telemetry and e
   expect(execReplies[0].some((f) => f.num === 10)).toBe(true)
   expect(execReplies[1].some((f) => f.num === 36)).toBe(true)
 })
+
+test("exec searchSpill WriteResult.rejected reply carries local_execution_time_ms (#39)", () => {
+  const sent = []
+  const closed = []
+  const msg = pb()
+    .varint(1, 9)
+    .str(15, "spill-exec-1")
+    .bytes(3, pb().str(1, "agent-tools/out.txt").str(2, "body").str(3, "ws1").done())
+    .done()
+  const call = _internal.exec(
+    msg,
+    [],
+    (b) => sent.push(b),
+    (id) => closed.push(id),
+    new Map(),
+    false,
+    { path: "agent-tools/out.txt" },
+  )
+  expect(call).toBeNull()
+  expect(closed).toEqual([9])
+  expect(sent).toHaveLength(1)
+  const outer = _internal.fields(sent[0])
+  const reply = _internal.fields(outer.find((f) => f.num === 2).data)
+  expect(reply.find((f) => f.num === 1)?.n).toBe(9)
+  expect(reply.find((f) => f.num === 15)?.data.toString("utf8")).toBe("spill-exec-1")
+  const timing = reply.find((f) => f.num === 39)
+  expect(timing).toBeDefined()
+  expect(timing.wire).toBe(0)
+  expect(timing.n).toBeGreaterThanOrEqual(0)
+  const writeResult = _internal.fields(reply.find((f) => f.num === 3).data)
+  const rejected = _internal.fields(writeResult.find((f) => f.num === 6).data)
+  expect(rejected.find((f) => f.num === 1)?.data.toString("utf8")).toBe("agent-tools/out.txt")
+  expect(rejected.find((f) => f.num === 2)?.data.toString("utf8")).toBe("not available")
+})

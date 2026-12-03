@@ -64,7 +64,7 @@ test("the period's three windows, reset at the cycle's end", async () => {
       "Content-Type": "application/json",
       "Connect-Protocol-Version": "1",
       "user-agent": "connect-es/1.6.1",
-      "x-cursor-timezone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+      ...(Intl.DateTimeFormat().resolvedOptions().timeZone ? { "x-cursor-timezone": Intl.DateTimeFormat().resolvedOptions().timeZone } : {}),
     },
     body: "{}",
   })
