@@ -3637,12 +3637,13 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
             break
           case 2: {
             // exec_server_message: the server asks the client to run something
-            step.exec(m.data)
-            const call = exec(m.data, tools, send, closeExec, seen.refused)
+            const sw = search ? step.searchWrite(m.data) : null
+            if (!sw) step.exec(m.data)
+            const call = exec(m.data, tools, send, closeExec, seen.refused, false, sw)
             if (call) {
               said += call.args.length
               yield { tool: { index: calls++, ...call } }
-            } else if (!fields(m.data).some((e) => e.num === 10)) answered++
+            } else if (!sw && !fields(m.data).some((e) => e.num === 10)) answered++
             // every call made: the caller runs them
             if (stepDone()) handing = true
             break
@@ -3752,7 +3753,7 @@ function emptyWhy(how, seen, usage) {
 // exec answers what the server asks the client to run: a call of the
 // caller's tools is returned, the list of them is given, and anything else
 // is refused.
-function exec(msg, tools, send, closeExec, refused, native = false) {
+function exec(msg, tools, send, closeExec, refused, native = false, searchSpill = null) {
   const es = native ? nativeFields(msg) : fields(msg)
   // ExecServerMessage.id is a proto3 uint32: an omitted field means zero.
   // Explicit malformed fields must not acquire that valid default.
@@ -3791,6 +3792,16 @@ function exec(msg, tools, send, closeExec, refused, native = false) {
   // A foreign/unregistered MCP or approval flow is unavailable to this bridge.
   // Refuse it like a native shell request, then let the model continue.
   if (nativeUnavailable) return unavailable()
+  if (searchSpill) {
+    // AgentClientMessage field 2 (exec reply) -> write_result (field 3) ->
+    // rejected (field 6: path 1, reason 2). Unlike an exec throw ("not
+    // available", outer field 5 -> throw field 2, which aborts Cursor's search
+    // step), WriteResult.rejected tells Cursor no spill file was written so
+    // Cursor omits agent-tools/<file> references and still returns the inline
+    // WebSearchResult summary in tool_call_completed (18).
+    answer(3, pb().bytes(6, pb().str(1, searchSpill.path).str(2, "not available")))
+    return null
+  }
   for (const e of es) {
     switch (e.num) {
       case 11: {

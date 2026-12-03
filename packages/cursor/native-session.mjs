@@ -697,6 +697,7 @@ export function nativeMcpArgs(input, limits = NATIVE_LIMITS) {
 const field = (fs, n) => fs.find((f) => f.num === n)
 const str = (fs, n) => field(fs, n)?.data.toString("utf8") ?? ""
 const num = (fs, n) => field(fs, n)?.n ?? 0
+const SPILL_PATH = /^agent-tools\/(?!\.{1,2}$)[^/\\\0]+$/
 
 // StepCalls is what Cursor says of a step's calls besides its execs
 // (plugins#550). InteractionUpdate 2 (tool_call_started), 3
@@ -714,6 +715,7 @@ export class StepCalls {
     this.partial = new Set() // calls the model is writing in this step
     this.mcp = new Set() // MCP calls announced by a partial or started update
     this.mcpList = new Set() // get_mcp_tools_tool_call (44) calls announced in this step
+    this.searches = new Set() // web_search_tool_call (18) call_ids seen in this Run
     this.completed44 = new Set() // get_mcp_tools_tool_call (44) completions in this step
     this.exec36 = 0 // mcp_state_exec_args (36) execs in this step (0 bytes, no call_id)
     this.byCursor = new Set()
@@ -721,10 +723,11 @@ export class StepCalls {
   }
   // update takes an InteractionUpdate's own field (num) and its fields; it
   // says whether a call was completed by Cursor: one this step wrote (7)
-  // and completed (3) with no start on the client (2) and no exec, or a
-  // get_mcp_tools_tool_call (44) Cursor completed after started (2) without
-  // sending mcp_state_exec_args (36) (plugins#635). A completion of an
-  // earlier step's call is never counted again.
+  // and completed (3) with no start on the client (2) and no exec, a
+  // web_search_tool_call (18) Cursor ran on its own side after started (2),
+  // or a get_mcp_tools_tool_call (44) Cursor completed after started (2)
+  // without sending mcp_state_exec_args (36) (plugins#635). A completion of
+  // an earlier step's call is never counted again.
   update(n, uf) {
     if (n !== 2 && n !== 3 && n !== 7) return false
     this.listedAfter = false
@@ -733,6 +736,7 @@ export class StepCalls {
     const call = n !== 3 ? field(uf, 2) : null
     const kinds = call ? this.parse(call.data) : null
     if (kinds?.some((f) => f.num === 15)) this.mcp.add(id)
+    if (kinds?.some((f) => f.num === 18)) this.searches.add(id)
     if (kinds?.some((f) => f.num === 44)) this.mcpList.add(id)
     if (n === 2) this.started.add(id)
     if (n === 7) this.partial.add(id)
@@ -743,9 +747,34 @@ export class StepCalls {
       this.completed44.add(id)
       return this.completed > before
     }
-    if (!this.partial.has(id) || this.started.has(id) || this.execs.has(id) || this.byCursor.has(id)) return false
+    const ownSearch = this.searches.has(id)
+    if (!this.partial.has(id) || (!ownSearch && this.started.has(id)) || this.execs.has(id) || this.byCursor.has(id)) return false
     this.byCursor.add(id)
     return true
+  }
+  // searchWrite reads an ExecServerMessage (2) that spills a page of one of
+  // this Run's web_search_tool_call (18) calls to agent-tools/<file>
+  // (WriteArgs, field 3: path 1, tool_call_id 3). Matched primarily by
+  // tool_call_id in this.searches (kept across steps so a late spill after
+  // sealBatch never counts against the next step), with empty exec_id (15)
+  // and an agent-tools/<file> path as guards; null for any other exec, which
+  // stays refused as unavailable and counted as before (plugins#635).
+  searchWrite(data) {
+    try {
+      const es = this.parse(data)
+      if (es.some((e) => e.num === 11 || (e.num === 15 && (e.wire !== 2 || e.data.length > 0)))) return null
+      const w = es.findLast((e) => e.num === 3 && e.wire === 2)
+      if (!w) return null
+      const wf = this.parse(w.data)
+      const callId = str(wf, 3)
+      if (!callId || !this.searches.has(callId)) return null
+      const path = str(wf, 1)
+      if (!SPILL_PATH.test(path)) return null
+      this.listedAfter = false
+      return { path }
+    } catch {
+      return null
+    }
   }
   // exec notes an exec's args, whatever its kind: each kind keeps its
   // tool_call_id at a field of its own (ShellArgs 4, ReadArgs 2, McpArgs 3),
@@ -787,10 +816,12 @@ export class StepCalls {
   // Cursor's own still running, or one still to be sent
   get writing() {
     let n = 0
-    for (const id of this.partial) if (!this.started.has(id) && !this.execs.has(id) && !this.byCursor.has(id) && !this.completed44.has(id)) n++
+    for (const id of this.partial) if ((!this.started.has(id) || this.searches.has(id)) && !this.execs.has(id) && !this.byCursor.has(id) && !this.completed44.has(id)) n++
     return n
   }
-  // nextStep starts the next step's count
+  // nextStep starts the next step's count (searches stays for the whole Run
+  // so a late spill write from an earlier search never counts against the
+  // next step; partial.clear() keeps late completions out of completed)
   nextStep() {
     this.partial.clear()
     this.mcp.clear()
@@ -2063,9 +2094,11 @@ class NativeSession {
               }
               break
             case 2: {
-              this.stepCalls.exec(m.data)
-              const c = exec(m.data, this.chatTools, (b) => this.send(b), (id) => this.execClose(id), null, true)
+              const sw = this.search ? this.stepCalls.searchWrite(m.data) : null
+              if (!sw) this.stepCalls.exec(m.data)
+              const c = exec(m.data, this.chatTools, (b) => this.send(b), (id) => this.execClose(id), null, true, sw)
               if (c) this.acceptCall(c)
+              else if (sw) { if (this.batchTimer) this.waitForBatch() }
               // request_context is Cursor asking for the environment, not a call
               else if (!nativeFields(m.data).some((e) => e.num === 10)) this.answeredCall()
               break
@@ -2110,6 +2143,7 @@ class NativeSession {
               const q = this.search ? webSearchQuery(m.data) : null
               if (!q) invalid("unsupported native interaction query", 502)
               this.quiet.trace?.searchAsked()
+              if (this.batchTimer) this.waitForBatch()
               await this.reply(webSearchAnswer(pb, q))
               break
             }
