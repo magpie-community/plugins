@@ -2929,6 +2929,8 @@ class Proc {
     // Unset until recordPromptUsage or a final calibrated response teaches
     // it, including a recorded 0. Distinct from a calibrated miss.
     this.lastCacheRatio = undefined
+    // The session's latest window agy measured itself (measuredUsage)
+    this.nativeWindow = undefined
     this.omittedHistoryTokens = 0
     this.stepUsageTrusted = true
     this.configOptions = []
@@ -3037,6 +3039,7 @@ class Proc {
     this.siblingHistories = []
     this.omittedHistoryTokens = 0
     this.lastCacheRatio = undefined
+    this.nativeWindow = undefined
     this.pendingFlattenedTurn = undefined
     this.deniedPermissions = 0
     this.deniedHooks = 0
@@ -10119,7 +10122,15 @@ function responseUsage(proc, turn, step, content, result) {
   const estimate = turn.stepInputEstimates[step.estimateIndex] || step.inputEstimate
   const scale = Number.isFinite(proc.inputTokenScale) ? Math.max(0.5, Math.min(1.5, proc.inputTokenScale)) : 1
   let cacheRatio = Number.isFinite(proc.lastCacheRatio) ? Math.max(0, Math.min(1, proc.lastCacheRatio)) : 0
-  let input = Math.max(1, tokenCount(estimate * scale))
+  // agy keeps a context of its own, which can be far from the client's
+  // request: a request estimated at 1.17M against a native prompt of 108,527
+  // told the client it was full, and it compacted (plugins#1917). With a
+  // window measured in this session, a step agy hasn't measured yet is that
+  // window and what the request grew by since, never the request's size.
+  const anchor = proc.nativeWindow
+  let input = anchor?.context > 0
+    ? Math.max(1, anchor.context + tokenCount(Math.max(0, estimate - anchor.estimate) * scale))
+    : Math.max(1, tokenCount(estimate * scale))
   let write = 0
   if (final) {
     const sum = turn.stepInputEstimates.reduce((total, value) => total + value, 0)
@@ -10236,12 +10247,20 @@ async function measuredUsage(turn, step, content, result) {
       // prompt showed an empty context between two real ones (0% -> 10% ->
       // 1%, @seven_7cx on X). The window goes as read from the cache, which
       // is what asking the model again would have read.
+      //
+      // That read is the client's, not a cost: the generation's own response
+      // already booked it, and a gateway summing responses booked it again
+      // (153,330 tokens a drained tool, plugins#1917). magpie_estimated says
+      // so to a magpie that reads it (yetone/magpie#8773), which tells the
+      // client the window and books none of it. An older magpie, or any
+      // other client, reads the usage as before.
       const context = measured.context || 0
       return {
         input_tokens: 0,
         cache_read_input_tokens: context,
         cache_creation_input_tokens: 0,
         output_tokens: 0,
+        ...(context > 0 ? { magpie_estimated: anthropicCounts({ read: context }) } : {}),
       }
     }
     return null
@@ -10257,6 +10276,19 @@ async function measuredUsage(turn, step, content, result) {
   const thinking = steps.reduce((sum, item) => sum + item.thinking, 0)
   turn.stepCursor = { source: batch.source, idx: last.idx }
   turn.measured = { prompt, context: last.input + last.read + last.write }
+  // The session's latest native window, and the request estimate it went
+  // with: an estimated step later starts from it (responseUsage).
+  turn.proc.nativeWindow = {
+    context: turn.measured.context,
+    estimate: turn.stepInputEstimates[step.estimateIndex] || step.inputEstimate || 0,
+  }
+  // Earlier calls of this response each read their own prompt. The client
+  // is told the latest, how full its context is; magpie books the earlier
+  // ones too, as magpie_deferred, so each native call is booked once.
+  const earlier = steps.slice(0, -1).reduce((sum, item) => ({
+    input: sum.input + item.input, read: sum.read + item.read, write: sum.write + item.write,
+  }), { input: 0, read: 0, write: 0 })
+  const deferred = earlier.input + earlier.read + earlier.write > 0
   if (final) turn.stepUsageReconciled = true
   step.usageKind = "agy_model_call"
   step.modelCalls = steps.length
@@ -10274,6 +10306,18 @@ async function measuredUsage(turn, step, content, result) {
     cache_creation_input_tokens: last.write,
     output_tokens: output,
     ...(thinking > 0 ? { output_tokens_details: { thinking_tokens: thinking } } : {}),
+    ...(deferred ? { magpie_deferred: anthropicCounts(earlier) } : {}),
+  }
+}
+
+// A count in Anthropic's usage names, for magpie's private usage fields
+// (magpie_estimated: told, not booked; magpie_deferred: booked, not told).
+function anthropicCounts({ input = 0, read = 0, write = 0, output = 0 }) {
+  return {
+    input_tokens: tokenCount(input),
+    cache_read_input_tokens: tokenCount(read),
+    cache_creation_input_tokens: tokenCount(write),
+    output_tokens: tokenCount(output),
   }
 }
 
