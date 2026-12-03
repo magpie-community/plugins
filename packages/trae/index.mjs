@@ -19,6 +19,15 @@ import { dirname, join } from "node:path"
 // SEES is a fallback model that takes images, as Trae's lists mark it
 // (multimodal: true)
 const SEES = { attachment: true, modalities: { input: ["text", "image"], output: ["text"] } }
+// the functions whose model lists are asked, in the order a model is asked
+// through. SOLO's first (as TRAE SOLO CN 0.1.69 asks its batch), then the
+// Trae IDE's own: its Builder agent's list (builder_v3, the one its model
+// picker and model management show outside SOLO) and the default agent's
+// (builder), which Trae CN 3.4.24's refreshModelListConfig asks beside
+// chat_v3 and solo_agent. Before 0.2.63 those two weren't asked, so a model
+// the IDE offers only there (a free model the IDE's picker has) wasn't
+// listed. They go last, so a model SOLO lists too keeps its function.
+const FUNCTIONS = ["chat_v3", "solo_work_lite", "solo_agent", "solo_agent_lite", "solo_coder", "builder_v3", "builder"]
 
 const SITES = {
   // Trae CN (trae.cn): the authorization page sends the browser back to a
@@ -88,8 +97,9 @@ const SITES = {
     // mode, then the TRAE agent (solo_agent, which has deepseek-v4.1-flash),
     // then SOLO Lite's agent, then SOLO's coder roster, which lists models no
     // other chat function does (glm-5v-turbo, kimi-k2.5, minimax-m2.7,
-    // qwen-3.6-plus — each answers through it)
-    functions: ["chat_v3", "solo_work_lite", "solo_agent", "solo_agent_lite", "solo_coder"],
+    // qwen-3.6-plus — each answers through it), then the Trae IDE's own
+    // agents' (builder_v3, builder; 0.2.63)
+    functions: FUNCTIONS,
     // what Trae CN's chat_v3 is known to serve; the live list replaces it
     // (the MODEL defaults are spread in at the end of the module, once MODEL
     // is defined, so a site's entry only names what differs)
@@ -279,7 +289,7 @@ const SITES = {
     clientVersionCode: "20260917",
     pluginVersion: "2.3.62834",
     brand: "ASUS TUF Gaming A15 FA507RM_FA507RM",
-    functions: ["chat_v3", "solo_work_lite", "solo_agent", "solo_agent_lite", "solo_coder"],
+    functions: FUNCTIONS,
     // what Trae Global's chat is known to serve (its catalog barely overlaps
     // the CN one's); the live list replaces it
     models: {

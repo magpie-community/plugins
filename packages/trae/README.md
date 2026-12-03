@@ -117,7 +117,8 @@ agent's `POST https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat`:
   - The function is the one whose model list has the model, the first that
     names a `__dev` model for it (in the order `chat_v3`, the classic IDE's;
     `solo_work_lite`, SOLO's Work mode; `solo_agent`, the TRAE agent's;
-    `solo_agent_lite`; `solo_coder`, SOLO's coder roster). If Trae answers
+    `solo_agent_lite`; `solo_coder`, SOLO's coder roster; `builder_v3`,
+    the Trae IDE's Builder; `builder`, its default agent). If Trae answers
     4001, 4023 or 1005, the plugin tries the others once and remembers which
     one worked.
   - `session_id` is the conversation's, as the IDE keeps one per conversation:
@@ -289,7 +290,13 @@ time, when the batch gives none). The lists are put together: SOLO and the
 TRAE agent list models `chat_v3` doesn't (deepseek-v4.1-flash is the TRAE
 agent's, `solo_agent`), and SOLO's coder roster lists models no other chat
 function does (`glm-5v-turbo`, `kimi-k2.5`, `minimax-m2.7`,
-`qwen-3.6-plus`, each answering through `solo_coder`). Left out are the
+`qwen-3.6-plus`, each answering through `solo_coder`). The Trae IDE's
+own lists are asked too (0.2.63): `builder_v3`, the one its model picker
+shows outside SOLO, and `builder`, its default agent's, as Trae CN 3.4.24
+asks them beside `chat_v3` and `solo_agent`. Before, a model the IDE
+offers only there (a free model in its picker, Kuka in a Discord report) wasn't
+listed. They are asked last, so a model SOLO lists too keeps its
+function. Left out are the
 IDE's helpers (`usage` other than
 `chat_completion`: summary, fast_apply…), configs switched off and the
 custom-model slots. An enterprise's own built-in models
