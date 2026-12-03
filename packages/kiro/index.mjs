@@ -755,6 +755,25 @@ function regionsUsage(reads, now = Date.now(), only = "") {
 
 // ---- the account, as the plugin holds it -------------------------------------------
 
+// SETTLE_MS are the waits, one after another, for a save another process
+// of magpie's may be making when Kiro turned a refresh token away: the two
+// spent it at once, and the one Kiro answered saves what it got a moment
+// after. The sign-in is gone only once the store still holds the token
+// turned away after them (plugins#1909).
+const SETTLE_MS = [250, 500, 750]
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+// storedNewer is the sign-in as stored now when it holds a refresh token
+// other than those named (spent ones), waiting SETTLE_MS for one; else
+// undefined.
+async function storedNewer(getAuth, spent) {
+  for (const ms of [0, ..._internal.settleMs]) {
+    if (ms) await sleep(ms)
+    const now = await getAuth().catch(() => undefined)
+    if (now?.type === "oauth" && !now.source && now.refresh && !spent.includes(now.refresh)) return now
+  }
+}
+
 // credOf is the sign-in a stored auth names: a key, one signed in here, or
 // kiro-cli's or the IDE's, read where they keep it now.
 async function credOf(auth) {
@@ -833,11 +852,43 @@ function account(client, magpie) {
     bareEmail(auth?.accountId) && nameOf(auth.accountId, auth.loginProvider) !== auth.accountId
       ? { accountId: nameOf(auth.accountId, auth.loginProvider) } : {}
   const idFields = (auth) => ({ ...uidField(auth), ...nameField(auth) })
+  const record = (auth, c) => {
+    const { type: _t, ...rest } = auth
+    return { ...rest, type: "oauth", access: c.access, refresh: c.refresh, expires: c.expires,
+      profileArn: c.profile, region: c.region, ...(c.profiles ? { profiles: c.profiles } : {}), ...idFields(auth) }
+  }
   const save = async (auth, c) => {
     if (!c.own || !client?.auth?.set) return
-    const { type: _t, ...rest } = auth
-    await client.auth.set({ path: { id: ID }, body: { ...rest, type: "oauth", access: c.access, refresh: c.refresh, expires: c.expires,
-      profileArn: c.profile, region: c.region, ...(c.profiles ? { profiles: c.profiles } : {}), ...idFields(auth) } }).catch(() => {})
+    await client.auth.set({ path: { id: ID }, body: record(auth, c) }).catch(() => {})
+  }
+  // unsaved is the renewals whose save failed, by the refresh token the
+  // store held (spent by them): saved again at the account's next use
+  // while the store still holds it. Another renewal saved meanwhile stands.
+  const unsaved = new Map()
+  // keep saves a renewal, tried three times: Kiro may have spent the
+  // refresh token it replaces, so one that never reaches the store signs
+  // the account out at the next start (plugins#1909). One that fails is
+  // said in magpie's log, and saved again at the next use.
+  const keep = async (auth, c) => {
+    if (!c.own || typeof client?.auth?.set !== "function") return
+    const spent = auth.refresh
+    let why
+    for (let i = 0; i < 3; i++) {
+      if (i) await sleep(100 * i)
+      try {
+        await client.auth.set({ path: { id: ID }, body: record(auth, c) })
+        unsaved.delete(spent)
+        return
+      } catch (e) {
+        why = e
+      }
+    }
+    try {
+      await client.app?.log?.({ body: { service: ID, level: "error", message: `saving the renewed Kiro sign-in: ${why?.message ?? why}; tried again at its next use` } })
+    } catch {}
+    if (!spent) return
+    unsaved.set(spent, c)
+    if (unsaved.size > 16) unsaved.delete(unsaved.keys().next().value)
   }
   // each account's credit regions (twoRegions), by regionKey: their
   // profiles, when they were last asked for, and the regions used up till
@@ -849,7 +900,10 @@ function account(client, magpie) {
     return st
   }
   const refusedNow = (st, r) => st.refused[r] > Date.now()
-  const creds = (auth, stale = false) =>
+  // getAuth reads the store again, where the caller has it (a request's,
+  // usage's): a refresh token Kiro turned away may have been spent by
+  // another process of magpie's, saving what it got (plugins#1909)
+  const creds = (auth, stale = false, getAuth) =>
     locked(async () => {
       const id = auth?.type === "api" ? "key:" + auth.key : "oauth:" + (auth?.source ?? "own")
       // what its owner holds now: it may have refreshed it, signed out, or
@@ -863,17 +917,44 @@ function account(client, magpie) {
             : "this Kiro account's sign-in is gone; add it again in magpie",
         )
       }
+      // a renewal whose save failed: saved now, the store still holding the
+      // token it spent
+      const pending = read.own && read.refresh ? unsaved.get(read.refresh) : undefined
+      if (pending) await keep(auth, pending)
       read = newest(read)
       let c = held?.id === id ? held.c : null
-      let saved = false
+      let saved = !!pending
       if (!c || read.access !== c.access || !fresh(c) || stale) {
         if (!read.profile && c && read.access === c.access) read.profile = c.profile
         if (stale && c && read.access !== c.access && fresh(read)) stale = false // the owner refreshed it already
         c = read
         if (!fresh(c) || stale) {
           if (c.method === "apikey") throw gone("Kiro turned down the API key saved on the provider")
-          c = renewed(c, await refresh(c))
-          await save(auth, c)
+          const spent = [c.refresh, auth.refresh]
+          let theirs = false
+          for (let again = 0; ; again++) {
+            try {
+              c = renewed(c, await refresh(c))
+              break
+            } catch (e) {
+              // spent by someone else (another process of magpie's), who
+              // saved the new one or is saving it: that one is used. Gone
+              // only when the store still holds the one turned away.
+              const now = e?.gone && c.own && getAuth && again < 3 ? await storedNewer(getAuth, spent) : undefined
+              const n = now && (await credOf(now))
+              if (!n?.own) throw e
+              auth = now
+              spent.push(n.refresh)
+              const was = c
+              c = newest(n)
+              if (fresh(c)) {
+                renewed(was, c)
+                theirs = true
+                break
+              }
+            }
+          }
+          if (!theirs) await keep(auth, c)
           saved = true
         }
       }
@@ -967,6 +1048,9 @@ function account(client, magpie) {
     st.probed = 0
   }
   creds.refusing = (key, region) => refusedNow(stateOf(key), region)
+  // reading picks up where a hook has its getAuth: creds that re-read the
+  // store when Kiro turns a refresh token away
+  creds.reading = (getAuth) => Object.assign((auth, stale = false) => creds(auth, stale, getAuth), creds)
   // renew is auth.refresh's: a sign-in kept here (not kiro-cli's or the
   // IDE's, which their owners keep) renewed under the same lock as the
   // requests' refresh, so the two never spend one refresh token. It saves
@@ -976,6 +1060,11 @@ function account(client, magpie) {
       const read = await credOf(auth)
       if (!read?.own || !read.refresh) return undefined
       let c = newest(read)
+      // a renewal whose save failed is given here, the store still holding
+      // the token it spent (plugins#1909); magpie saves what this gives
+      const kept = unsaved.get(read.refresh)
+      if (kept && c.access === read.access) c = newest({ ...kept })
+      unsaved.delete(read.refresh)
       // renewed here already (a request's refresh, or this hook's whose
       // result magpie hasn't saved yet), the store not yet saying so
       if (c.access === read.access || !fresh(c, LEAD_MS)) {
@@ -3712,7 +3801,7 @@ export async function KiroAuthPlugin({ client, magpie } = {}) {
             // magpie's header carries the user's selected effort and takes precedence over the body.
             const effort = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined)).get("x-magpie-effort")
             if (effort) req.output_config = { ...req.output_config, effort }
-            return generate(creds, (await getAuth()) ?? auth, req, init.signal, sessionOf(input, init))
+            return generate(creds.reading(getAuth), (await getAuth()) ?? auth, req, init.signal, sessionOf(input, init))
           },
         }
       },
@@ -3724,7 +3813,7 @@ export async function KiroAuthPlugin({ client, magpie } = {}) {
         const auth = await getAuth()
         if (!(auth?.type === "api" && auth.key) && auth?.type !== "oauth") return { error: "not signed in", signIn: "kept" }
         try {
-          const a = await creds(auth)
+          const a = await creds(auth, false, getAuth)
           let u
           if (a.key) {
             // every credit region, the ones not enabled told as such
@@ -3745,7 +3834,7 @@ export async function KiroAuthPlugin({ client, magpie } = {}) {
             let renewed
             if (turned.length)
               try {
-                renewed = await creds(auth, true)
+                renewed = await creds(auth, true, getAuth)
               } catch {}
             if (renewed)
               for (const r of turned) {
@@ -3838,4 +3927,4 @@ export async function KiroAuthPlugin({ client, magpie } = {}) {
 }
 
 // for tests
-export const _internal = { promptTokens, kiroSent, backoff, generate, responsesBody, crMessages, crRefusal, features, FEATURES, featureKey, waitOf, timing, TRIES, refresh, usageOf, buildKiro, kiroBody, IMAGE_LIMIT, events, reply, failure, toolID, toolName, toolNames, thinking, nativeFields, listModels, rateOf, contextFirst, configModel, runtimeModel, readCLI, readIDE, regionOf, planName, frames, sealReasoning, unsealReasoning, reasoningScope }
+export const _internal = { settleMs: SETTLE_MS, promptTokens, kiroSent, backoff, generate, responsesBody, crMessages, crRefusal, features, FEATURES, featureKey, waitOf, timing, TRIES, refresh, usageOf, buildKiro, kiroBody, IMAGE_LIMIT, events, reply, failure, toolID, toolName, toolNames, thinking, nativeFields, listModels, rateOf, contextFirst, configModel, runtimeModel, readCLI, readIDE, regionOf, planName, frames, sealReasoning, unsealReasoning, reasoningScope }
