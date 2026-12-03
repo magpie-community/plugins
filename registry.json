@@ -394,6 +394,8 @@
       }
     },
     { "package": "magpie-sparkdash", "name": "sparkDash", "icon": "https://raw.githubusercontent.com/G36maid/magpie-sparkdash/3a91040ee344ea92386425f72a76d3d0558fcf64/icon.png", "providers": ["sparkdash"], "community": true,
-      "summary": { "en": "Point it at your sparkDash dashboard: your DGX Spark fleet's local engines become magpie models, with each engine's live queue depth reported as model load — Busy models last detours to the cloud while an engine is queueing and returns the moment it is free.", "zh": "指向你的 sparkDash 仪表板：DGX Spark 集群的本机引擎变成 magpie 模型，每台引擎的队列深度实时上报为模型负载——引擎排队时 Busy models last 先派云端，队列一空马上回来。" } }
+      "summary": { "en": "Point it at your sparkDash dashboard: your DGX Spark fleet's local engines become magpie models, with each engine's live queue depth reported as model load — Busy models last detours to the cloud while an engine is queueing and returns the moment it is free.", "zh": "指向你的 sparkDash 仪表板：DGX Spark 集群的本机引擎变成 magpie 模型，每台引擎的队列深度实时上报为模型负载——引擎排队时 Busy models last 先派云端，队列一空马上回来。" } },
+    { "package": "magpie-provider-litellm", "name": "LiteLLM", "icon": "https://raw.githubusercontent.com/et84121/magpie-provider-litellm/main/icon.svg", "providers": ["litellm"], "community": true,
+      "summary": { "en": "Connect to your self-hosted LiteLLM proxy with dynamic model discovery, native protocol routing and budget tracking", "zh": "連接 LiteLLM 代理，支援動態模型探索、原生協定路由與用量預算監控" } }
   ]
 }
