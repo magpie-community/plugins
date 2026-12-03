@@ -112,6 +112,9 @@ describe("held under what agy takes in one message", () => {
     // the context's tokens, at no fewer than 3 bytes a token less agy's own
     // ~10k, fill no more than agy takes
     expect((CONTEXT - 10_000) * 3).toBeLessThanOrEqual(INPUT_BUDGET)
+    // one message's window, not the model's own (Gemini 4 Hydrogen's is
+    // 1,048,576 in agy): any request may be pasted whole (marovole on X)
+    expect(modelEntry({ id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", variants: ["low", "high"], former: ["gemini-4-hydrogen-low", "gemini-4-hydrogen-high"] }).limit.context).toBe(CONTEXT)
   })
 })
 

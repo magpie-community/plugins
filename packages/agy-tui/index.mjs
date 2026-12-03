@@ -429,8 +429,16 @@ function partsOf(content, media) {
 export const INPUT_BUDGET = 180_000
 // the context the models say they have: what fits in INPUT_BUDGET, with
 // agy's own instructions (about 10k tokens) on top, so an agent compacts
-// its conversation before agy would cut it. Gemini's own window is larger,
-// but agy takes no more than this in a message.
+// its conversation before agy would cut it. Gemini's own window is larger
+// (Gemini 4 Hydrogen's is 1,048,576 in agy), but agy takes no more than
+// this in a message. A chat carried on in agy's conversation (carriedOn)
+// types only its new messages, so it could go past this; but a model has
+// one window for every request, and whether a request is carried on is
+// known only when it comes (a compacted, edited or forked chat, a tool
+// result agy stopped waiting for, a conversation past KEEP_MS or MAX_KEPT,
+// AGY_TUI_CARRY=0 or an agy without --conversation all paste it whole), so
+// a larger window would let a pasted chat lose its oldest turns
+// (marovole on X asked for one).
 export const CONTEXT = 64_000
 const bytes = (s) => Buffer.byteLength(s)
 
