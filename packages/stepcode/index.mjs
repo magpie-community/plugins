@@ -918,6 +918,15 @@ function createPlugin({
         return rows
       },
     },
+
+    // magpie 的插件宿主合并请求头时，loader 的 headers 在前面，网关带来的
+    // 请求头会把它盖掉（host.js fetchAs），所以 User-Agent 要在最后一步写：
+    // chat.headers 钩子，只改本供应商的请求。
+    "chat.headers": async (input, output) => {
+      if (input?.model?.providerID !== ID) return
+      output.headers ??= {}
+      output.headers["user-agent"] = CLIENT_HEADERS["user-agent"]
+    },
   }
 }
 

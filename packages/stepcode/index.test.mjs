@@ -313,8 +313,24 @@ describe("plugin", () => {
     expect(CLIENT_HEADERS["x-step-client-version"]).toBe("1.0.1")
   })
 
-  test("the user agent says StepCode, so StepFun's WAF does not see magpie", () => {
-    // WAF 对 UA 里带 magpie 的请求一律 403，magpie 网关发的正是 magpie/<version>。
+  test("the chat.headers hook puts StepCode over the gateway's user agent", async () => {
+    // 网关先给请求设上 magpie/<version>，loader 的 headers 会被它盖掉，
+    // 只有 chat.headers 钩子写在最后一步。
+    const plugin = await createPlugin()
+    const output = { headers: { "user-agent": "magpie/0.1.5263", "x-step-client": "stepcode-desktop" } }
+    await plugin["chat.headers"]({ model: { providerID: "stepcode" } }, output)
+    expect(output.headers["user-agent"]).toBe("StepCode/1.0.1")
+    expect(output.headers["x-step-client"]).toBe("stepcode-desktop")
+  })
+
+  test("another provider's request keeps its user agent", async () => {
+    const plugin = await createPlugin()
+    const output = { headers: { "user-agent": "magpie/0.1.5263" } }
+    await plugin["chat.headers"]({ model: { providerID: "other" } }, output)
+    expect(output.headers["user-agent"]).toBe("magpie/0.1.5263")
+  })
+
+  test("the user agent names StepCode, not magpie", () => {
     expect(CLIENT_HEADERS["user-agent"]).toBe("StepCode/1.0.1")
     expect(CLIENT_HEADERS["user-agent"].toLowerCase()).not.toContain("magpie")
   })
