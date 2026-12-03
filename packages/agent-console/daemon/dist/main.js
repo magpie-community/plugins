@@ -8550,7 +8550,7 @@ function parseConfig(argv) {
   }
   if (port == null || !Number.isInteger(port) || port < 0 || port > 65535) {
     const envPort = Number(process.env.AGENT_CONSOLE_PORT || "");
-    port = Number.isInteger(envPort) && envPort >= 0 && envPort <= 65535 ? envPort : 3488;
+    port = Number.isInteger(envPort) && envPort >= 0 && envPort <= 65535 ? envPort : 3486;
   }
   const xdg = data ?? process.env.XDG_CONFIG_HOME ?? join2(homedir(), ".config");
   const dataDir = resolve(join2(xdg, "magpie", "agent-console"));
@@ -10795,7 +10795,7 @@ import { homedir as homedir11 } from "node:os";
 import { basename as basename5, dirname as dirname8, isAbsolute as isAbsolute5, join as join20 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 var MAGPIE_DEFAULT_PORTS = [3425, 3430];
-var GATE_DEFAULT_PORT = 3488;
+var GATE_DEFAULT_PORT = 3486;
 function portOf(addr) {
   if (!addr) return null;
   const m = /:(\d{1,5})\/?$/.exec(addr.trim());
