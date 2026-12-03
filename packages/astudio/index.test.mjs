@@ -1066,6 +1066,17 @@ test("web login is the recommended oauth method, listed first", () => {
   assert.equal(plugin.auth.methods[0], method)
 })
 
+test("browser select only lists browsers that exist on disk", () => {
+  const browser = {
+    ...fakeBrowser(),
+    browserCandidates: () => [process.execPath, "C:/astudio-missing/chrome.exe"],
+  }
+  const plugin = createPlugin({ browserModule: browser })
+  const select = webMethod(plugin).prompts.find((p) => p.type === "select" && p.key === "browser")
+  assert.ok(select)
+  assert.deepEqual(select.options, [{ label: process.execPath, value: process.execPath }])
+})
+
 test("web login harvests cookies, exchanges the model token, and drops the browser profile", async () => {
   const browser = fakeBrowser()
   const plugin = createPlugin({ fetchImpl: webFetch(), browserModule: browser })

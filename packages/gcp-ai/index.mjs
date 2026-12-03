@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { browserCandidates, defaultProfile, validateProject } from "./lib/browser.mjs"
 import { resolveIdentity, startLogin, tokenProvider, identityOf } from "./lib/credentials.mjs"
@@ -141,7 +142,10 @@ export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => 
   const browserSelectOptions = (() => {
     try {
       const list = browserCandidates()
-      if (Array.isArray(list) && list.length) return list.map((p) => ({ label: p, value: p }))
+      if (Array.isArray(list) && list.length) {
+        // Filter to only browsers that actually exist on disk (mclaw's 88f84b90 fix)
+        return list.filter(existsSync).map((p) => ({ label: p, value: p }))
+      }
     } catch {
       /* no candidate list -> no options; the sign-in error is the real message */
     }

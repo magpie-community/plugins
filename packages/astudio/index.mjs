@@ -30,7 +30,7 @@
 // 渲染成「今日已签到」，没发生的不能断言。
 
 import { spawnSync } from "node:child_process"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { homedir as osHomedir } from "node:os"
 import * as browserDefault from "./browser.mjs"
 
@@ -447,7 +447,10 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
   const browserSelectOptions = (() => {
     try {
       const list = browserModule.browserCandidates?.()
-      if (Array.isArray(list) && list.length) return list.map((p) => ({ label: p, value: p }))
+      if (Array.isArray(list) && list.length) {
+        // Filter to only browsers that actually exist on disk (mclaw's 88f84b90 fix)
+        return list.filter(existsSync).map((p) => ({ label: p, value: p }))
+      }
     } catch {
       /* no candidate list -> no options; the sign-in error is the real message */
     }
