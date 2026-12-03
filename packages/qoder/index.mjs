@@ -74,6 +74,12 @@ const REFRESH_LEAD = 5 * 60 * 1000 // a chat token this close to its end is refr
 const RENEW_LEAD = 10 * 60 * 1000 // and this close, magpie renews it ahead of time (auth.refresh)
 const KEEP_SPENT_MS = 60 * 60 * 1000 // how long what a spent refresh token gave is remembered
 const RELOGIN_GAP = 5 * 60 * 1000 // a token renewed this recently that Qoder refuses isn't renewed again
+// the waits, one after another, for a save another process of magpie's may
+// be making when Qoder turned a refresh token away: the two spent it at
+// once, and the one Qoder answered saves what it got a moment after. The
+// sign-in has expired only once the store still holds the token turned
+// away after them (plugins#1909).
+const SETTLE_MS = [250, 500, 750]
 const DAY = 24 * 60 * 60 * 1000
 const CHAT = "@ai-sdk/openai-compatible"
 
@@ -878,6 +884,18 @@ class SignInGone extends Error {
   constructor(message, expired = false) {
     super(message)
     this.expired = expired
+  }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+// storedNewer is the sign-in as stored now when newer says it is another
+// than the one Qoder turned away, waiting SETTLE_MS for one; else undefined.
+async function storedNewer(getAuth, newer) {
+  for (const ms of [0, ..._internal.settleMs]) {
+    if (ms) await sleep(ms)
+    const now = await getAuth().catch(() => undefined)
+    if (now?.type === "oauth" && now.access && now.uid && newer(now)) return now
   }
 }
 
@@ -3321,10 +3339,10 @@ async function refreshDevice(site, refresh, chat = false, a = {}) {
     const err = `qoder device token refresh: upstream HTTP ${r.status}`
     if (r.status === 401 || r.status === 403) {
       // a device token that is the chat token too: refused, the sign-in is gone
-      if (chat) throw new SignInGone(`${site.name} sign-in has expired — sign in again (${err})`, true)
+      if (chat) throw Object.assign(new SignInGone(`${site.name} sign-in has expired — sign in again (${err})`, true), { refused: true })
       // otherwise it serves only the account pages (usage); chat runs on
       // the job token, so a refused one doesn't lapse the account
-      throw new Error(`${site.name} usage is unavailable: ${site.name} refused the account-page sign-in (chat still works) — sign in again to see usage (${err})`)
+      throw Object.assign(new Error(`${site.name} usage is unavailable: ${site.name} refused the account-page sign-in (chat still works) — sign in again to see usage (${err})`), { refused: true })
     }
     throw new Error(err)
   }
@@ -3864,30 +3882,91 @@ const makePlugin = (site) => async ({ client }) => {
     return renewals.has(cred) || was
   }
 
+  // unsaved is the renewals whose save failed, by the token the store held
+  // (the one each spent): while the store still holds it, the renewal is
+  // used and saved again. Another renewal saved meanwhile stands.
+  const unsaved = new Map()
+
+  // save keeps a renewed sign-in, tried three times: Qoder has spent the
+  // refresh token it replaces, so one that never reaches the store signs
+  // the account out at the next start (plugins#1909). One that fails is
+  // said in magpie's log and kept in unsaved, by spentToken.
+  const save = async (body, spentToken) => {
+    if (typeof client?.auth?.set !== "function") return undefined
+    let why
+    for (let i = 0; i < 3; i++) {
+      if (i) await sleep(100 * i)
+      try {
+        await client.auth.set({ path: { id: ID }, body })
+        return true
+      } catch (e) {
+        why = e
+      }
+    }
+    try {
+      await client.app?.log?.({ body: { service: ID, level: "error", message: `saving the renewed ${site.name} sign-in: ${why?.message ?? why}; tried again at its next use` } })
+    } catch {}
+    if (spentToken) {
+      unsaved.set(spentToken, body)
+      while (unsaved.size > 32) unsaved.delete(unsaved.keys().next().value)
+    }
+    return false
+  }
+
+  // withUnsaved is stored with a renewal whose save failed, while the store
+  // still holds the token it spent; saved again now when live (getAuth reads
+  // the store, not a copy handed to a hook).
+  const withUnsaved = async (stored, live) => {
+    for (const k of [stored?.refresh, stored?.deviceRefresh]) {
+      const left = k && unsaved.get(k)
+      if (!left) continue
+      if (live && (await save(left, k))) unsaved.delete(k)
+      return { ...stored, ...left }
+    }
+    return stored
+  }
+
+  // theirs is the sign-in another process saved, or is saving, when Qoder
+  // turned a's refresh token away (e): a stored one holding another refresh
+  // token than a's and the one read (stored).
+  const theirs = (getAuth, e, a, stored) =>
+    e?.expired && !a.lingma ? storedNewer(getAuth, (n) => !!n.refresh && n.refresh !== a.refresh && n.refresh !== stored.refresh) : undefined
+
   // saveRenewed keeps what a renewal of a gave: saved only when it is
   // another token (a refresh can hand back the one it was asked with, and
   // a save that changes nothing has magpie read every sign-in again, from a
-  // models listing too: plugins#1670)
-  const saveRenewed = async (a, next) => {
+  // models listing too: plugins#1670). spentToken is the one the store holds.
+  const saveRenewed = async (a, next, spentToken) => {
     if (!renewedTokens(a, next)) return
-    await client.auth.set({ path: { id: ID }, body: next })
     renewals.add(next)
+    await save(next, spentToken)
   }
 
   // fresh is the account with a live job token, refreshed and saved near
-  // its end.
-  const fresh = (getAuth) =>
-    locked(async () => {
-      const stored = await getAuth()
-      if (stored?.type !== "oauth" || !stored.access || !stored.uid) throw new SignInGone(`${site.name}: not signed in`)
-      siteOf(site, stored) // a VPC instance on record that names none is no sign-in
-      // renewed already (by magpie's auth.refresh), the store not yet saying so
-      const a = latest(stored)
-      if (a.expires - Date.now() > REFRESH_LEAD) return a
-      const next = { ...a, ...(await renew(a)) }
-      await saveRenewed(a, next)
-      return next
-    })
+  // its end. live says getAuth reads the store (not a copy handed to a
+  // hook): a refresh token Qoder turned away is then waited on for another
+  // process's save.
+  const fresh = (getAuth, live = true) => locked(() => freshIn(getAuth, live))
+  const freshIn = async (getAuth, live, again = 0) => {
+    const stored = await getAuth()
+    if (stored?.type !== "oauth" || !stored.access || !stored.uid) throw new SignInGone(`${site.name}: not signed in`)
+    siteOf(site, stored) // a VPC instance on record that names none is no sign-in
+    // renewed already (by magpie's auth.refresh), the store not yet saying so
+    const a = latest(await withUnsaved(stored, live))
+    if (a.expires - Date.now() > REFRESH_LEAD) return a
+    let got
+    try {
+      got = await renew(a)
+    } catch (e) {
+      // spent by someone else (another process of magpie's), who saved the
+      // new one, or is saving it: that one is used (plugins#1909)
+      if (live && again < 3 && (await theirs(getAuth, e, a, stored))) return freshIn(getAuth, live, again + 1)
+      throw e
+    }
+    const next = { ...a, ...got }
+    await saveRenewed(a, next, stored.refresh)
+    return next
+  }
 
   // relogin is the account to ask again with once Qoder refused the job
   // token refused (a chat's 401/403 "Login expired"), or undefined to say
@@ -3900,17 +3979,28 @@ const makePlugin = (site) => async ({ client }) => {
   // until the renewal came. A token this process renewed only minutes ago
   // that is refused too isn't renewed again: a refusal that isn't about the
   // token's end would otherwise spend a refresh token on every request.
-  const relogin = (getAuth, refused) =>
+  // live is as for fresh.
+  const relogin = (getAuth, refused, live = true) =>
     locked(async () => {
       const stored = await getAuth()
       if (stored?.type !== "oauth" || !stored.access || !stored.uid) throw new SignInGone(`${site.name}: not signed in`)
       siteOf(site, stored)
-      const a = latest(stored)
+      const a = latest(await withUnsaved(stored, live))
       if (a.access !== refused) return a
       const now = Date.now()
       for (const v of spent.values()) if (v.got.access === refused && now - v.at < RELOGIN_GAP) return undefined
-      const next = { ...a, ...(await renew(a)) }
-      await saveRenewed(a, next)
+      let got
+      try {
+        got = await renew(a)
+      } catch (e) {
+        // spent by another process, which saved (or is saving) its renewal:
+        // that one is asked with (plugins#1909)
+        const newer = live ? await theirs(getAuth, e, a, stored) : undefined
+        if (newer) return latest(newer)
+        throw e
+      }
+      const next = { ...a, ...got }
+      await saveRenewed(a, next, stored.refresh)
       return next
     })
 
@@ -3948,13 +4038,24 @@ const makePlugin = (site) => async ({ client }) => {
   // the one saved since, else a rotated one, saved.
   const deviceToken = (getAuth, attempted) =>
     locked(async () => {
-      const a = latest(await getAuth())
+      const stored = await getAuth()
+      const a = latest(await withUnsaved(stored, true))
       if (a?.deviceToken !== attempted) return a?.deviceToken
-      const dt = await refreshDevice(siteOf(site, a), a.deviceRefresh, !!a.deviceChat, a)
+      let dt
+      try {
+        dt = await refreshDevice(siteOf(site, a), a.deviceRefresh, !!a.deviceChat, a)
+      } catch (e) {
+        // spent by another process, which saved (or is saving) the device
+        // pair it got: that one is used (plugins#1909)
+        if (!e?.refused) throw e
+        const newer = await storedNewer(getAuth, (n) => !!n.deviceRefresh && n.deviceRefresh !== a.deviceRefresh && n.deviceRefresh !== stored?.deviceRefresh)
+        if (newer) return latest(newer).deviceToken
+        throw e
+      }
       const next = { ...a, deviceToken: dt.token, deviceRefresh: dt.refresh }
       // the pair it spent was the chat pair too
       if (a.deviceChat) Object.assign(next, spend(a.refresh, { access: dt.token, refresh: dt.refresh, expires: dt.expires, deviceToken: dt.token, deviceRefresh: dt.refresh }))
-      await client.auth.set({ path: { id: ID }, body: next })
+      await save(next, a.deviceChat ? stored?.refresh : stored?.deviceRefresh)
       return dt.token
     })
 
@@ -4508,8 +4609,9 @@ const makePlugin = (site) => async ({ client }) => {
         if (auth?.type !== "oauth" || !auth.access || !auth.uid || !String(auth.refresh ?? "").trim()) return undefined
         const out = await locked(async () => {
           // a request renewed it meanwhile (or magpie hasn't saved this
-          // hook's last answer): what that gave, not a second refresh
-          const a = latest(auth)
+          // hook's last answer, or the request's save failed): what that
+          // gave, not a second refresh
+          const a = latest(await withUnsaved(auth, false))
           if (a.access !== auth.access && a.expires - Date.now() > RENEW_LEAD) return { next: a, renewed: false }
           try {
             return { next: { ...a, ...(await renew(a)) }, renewed: true }
@@ -4518,6 +4620,9 @@ const makePlugin = (site) => async ({ client }) => {
             throw e
           }
         })
+        // handed to magpie, which saves what this gives (plugins#1909)
+        unsaved.delete(auth.refresh)
+        if (auth.deviceRefresh) unsaved.delete(auth.deviceRefresh)
         const fields = changed(auth, out.next)
         if (!out.renewed) return fields
         // The name is read outside the lock: this lock is the plugin's, shared
@@ -4676,7 +4781,7 @@ const makePlugin = (site) => async ({ client }) => {
         if (auth?.type !== "oauth") return provider.models
         let cred
         try {
-          cred = await fresh(async () => auth)
+          cred = await fresh(async () => auth, false)
         } catch (e) {
           // the built-in listed through QoderCredentialOf: a refused job
           // refresh marked the account there; anything else marked nothing
@@ -4697,7 +4802,7 @@ const makePlugin = (site) => async ({ client }) => {
           if (ms.freeView && !stillFree.has(cred.access)) {
             let next
             try {
-              next = await relogin(async () => auth, cred.access)
+              next = await relogin(async () => auth, cred.access, false)
             } catch (e) {
               if (e?.expired) throw Object.assign(new Error(e.message), { signIn: "expired" })
             }
@@ -4788,4 +4893,4 @@ export async function QwenWorkEnterpriseAuthPlugin({ client }) {
 export const protocol = { makePlugin, deviceSignIn, openapi, siteOf }
 
 // for tests
-export const _internal = { spentOf, OUTPUT_CAPS, LEARNED_CAPS, outputCap, fetchListing, accountIdentity, deviceRefreshBody, qwenworkClientHeaders, freeView, maskPhone, phoneLabelOf, realEmailOf, orgOf, teamOf, cardNameOf, chatHeaders, machineOS, machineHostname, cosyHeaders, typedUnions, Splitter, campaignRuntime, RUNTIMES, campaignPage, campaignTarget, vpcInstance, vpcSite, dedicatedOrigin, dedicatedHost, dedicatedSite, lingmaRoots, lingmaDecode, lingmaSite, lingmaHeaders, LINGMA_MODELS, parseUsage, gfmt, when, failure, modelInfo, qoderBody, formatted, formatLine, formatAnswer, FORMAT_TOOL, answer, asAgentSDK, harnessComma, neutralKimi, nameAlone, qoderMessages, kimiModel, cacheMarked, sessionOf, namedSession, taskOf, TASKS, TASK_MAX, TASK_IDLE, SESSION, SITES, decodeBody, events, QUEUE, queueState, queueReady }
+export const _internal = { settleMs: SETTLE_MS, spentOf, OUTPUT_CAPS, LEARNED_CAPS, outputCap, fetchListing, accountIdentity, deviceRefreshBody, qwenworkClientHeaders, freeView, maskPhone, phoneLabelOf, realEmailOf, orgOf, teamOf, cardNameOf, chatHeaders, machineOS, machineHostname, cosyHeaders, typedUnions, Splitter, campaignRuntime, RUNTIMES, campaignPage, campaignTarget, vpcInstance, vpcSite, dedicatedOrigin, dedicatedHost, dedicatedSite, lingmaRoots, lingmaDecode, lingmaSite, lingmaHeaders, LINGMA_MODELS, parseUsage, gfmt, when, failure, modelInfo, qoderBody, formatted, formatLine, formatAnswer, FORMAT_TOOL, answer, asAgentSDK, harnessComma, neutralKimi, nameAlone, qoderMessages, kimiModel, cacheMarked, sessionOf, namedSession, taskOf, TASKS, TASK_MAX, TASK_IDLE, SESSION, SITES, decodeBody, events, QUEUE, queueState, queueReady }
