@@ -14,7 +14,7 @@ OpenCode、Claude Code 等客户端经由 Magpie 调用 agy 向本插件开放�
 
 - 底层是真正的 agy CLI，走它自带的 ACP 通道。ACP 握手里的 `clientInfo` 是本插件自己的
   包名和版本（`opencode-agy-cli-auth`），不冒充 Zed 或其它编辑器。模型请求全部经由 `agy acp`；
-  额度也只经 agy 自己读（`agy -p /usage`，见「额度」），不拿 agy 存的登录令牌去直接查。
+  额度也只经 agy 自己读（`agy usage`，旧版 agy 用 `agy -p /usage`，见「额度」），不拿 agy 存的登录令牌去直接查。
   插件自己带着账号向 Google 发的请求只有一个：登录完成时（Sign in、添加另一个 Google 账号、
   导入账号），如果 agy 存的登录里没写是哪个邮箱（没有 `id_token_email`），插件用 agy 存的
   access token 请求一次 `https://www.googleapis.com/oauth2/v2/userinfo`，只读取账号的邮箱，
@@ -152,7 +152,7 @@ agy 连接 `--ide-mcp-port` 时会运行 `nc 127.0.0.1 <端口>`。插件在 agy
   `~/.local/share/magpie-agy-cli/agy`；Windows 是 `%LOCALAPPDATA%\magpie-agy-cli\agy.exe`）。
   容器的数据目录在 /config 卷里，重启后还在。你自己装的 agy 优先。
 - 支持 OpenCode 风格 provider 插件的 Magpie。额度查询已在 Magpie 0.1.1599 上验证。
-- 默认 Agent 会话和额度查询要求 agy 1.5.19 或更新版本。检测到更低版本时，插件会提示更新，并在会话初始化或 `/usage` 版本检查处停止。
+- 默认 Agent 会话和额度查询要求 agy 1.5.19 或更新版本。额度查询在 agy 1.5.22 及以后走 `agy usage`，旧版走 `agy -p /usage`。检测到更低版本时，插件会提示更新，并在会话初始化或 `/usage` 版本检查处停止。
 - **用旧版 agy 登录**：Magpie 登录前，比 1.5.19 旧的 agy 会先用 `agy update` 更新（你设置了
   `AGY_CLI_DISABLE_AUTO_UPDATE` 时不会）；更新不成时，插件装一份自己的（见上）并改用它，你的 agy
   保持原样。1.5.0 之前的 agy 没有登录要运行的 `agy acp --login`；两条路都不通时，登录会说明找到的是哪个
@@ -241,7 +241,7 @@ magpie quota refresh agy-cli --json
 读数就是组的读数）。插件不写 Google 令牌，查询的始终是 agy 当前登录的账号。没有可测量数据的窗口会显示
 "Limits not available"，而不是 0% 或 100%。
 
-额度只经 agy 自己读：插件运行 `agy -p /usage`，Google 看到的每个请求都是 agy 自己发的。插件不读
+额度只经 agy 自己读：插件运行 `agy usage`（agy 1.5.22+；旧版 `agy -p /usage`），Google 看到的每个请求都是 agy 自己发的。插件不读
 agy 存的登录令牌去直接请求 Google 的额度接口，也不替 agy 续期令牌（Google 已经提醒过，第三方工具
 这样直接读可能让账号被标记）。agy 自己读一次要向 Google 依次请求十来次，通常 5–10 秒，
 冷启动、Windows、新加的账号或网络/代理慢时更久，所以插件给它 45 秒。Magpie 一次只等 20 秒：
@@ -257,7 +257,7 @@ agy 因地区拒绝 `/usage`（"not currently available in your location"）时�
 （plugins#1602）。没有档位时，账号显示 agy 的拒绝原因，不显示数字。Windows 上插件没有终端可给 agy，
 仍显示拒绝。
 
-带 `printOnly` 的额度查询（Magpie 在你手动读取时发出的那一次）只运行 `agy -p /usage`：拒绝原样显示，
+带 `printOnly` 的额度查询（Magpie 在你手动读取时发出的那一次）只运行 `agy usage`（旧版 `agy -p /usage`）：拒绝原样显示，
 不为它启动 agy acp，也不启动 agy 的终端界面（plugins#1824）。
 
 Antigravity 应用的网关打开时（`~/.gemini/config/config.json` 里 `gateway.enabled`，例如 Magpie
@@ -270,7 +270,7 @@ Antigravity 应用的网关打开时（`~/.gemini/config/config.json` 里 `gatew
 agy 的访问令牌已到期或两分钟内到期（有刷新令牌）时，插件不为额度运行 agy：agy 续期失败时
 可能在浏览器里打开 Google 登录页（#1234）。账号显示「agy 的登录待续期」。你自己点的刷新（magpie 里
 账号或额度卡片上的刷新按钮，或 `magpie quota refresh agy-cli`，需要 magpie v0.1.5492 或更新）照样运行
-`agy -p /usage`，agy 先自己续期登录，所以只用来看额度的账号也能再读到（#1923）；这时若 Google 要求重新
+`agy usage`（旧版 `agy -p /usage`），agy 先自己续期登录，所以只用来看额度的账号也能再读到（#1923）；这时若 Google 要求重新
 登录，页面会在你在场时打开。这个账号下次对话也会续期。magpie 自己发起的读取（自动切换 agy 账号）仍不
 运行 agy，也不会为续期发任何模型请求。在此之前显示上次读到的额度。
 

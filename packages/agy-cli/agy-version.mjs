@@ -1,12 +1,28 @@
 // Default-agent instructions and hooks were verified on agy 1.5.19.
 export const MIN_AGY_VERSION = "1.5.19"
 
+// agy 1.5.22 added `agy usage`, which reads the account quota without print
+// mode. Older agy still needs `agy -p /usage`.
+export const USAGE_SUBCOMMAND_AGY_VERSION = "1.5.22"
+
+const parseVersion = value => /^v?(\d+)\.(\d+)\.(\d+)/.exec(String(value ?? "").trim())?.slice(1).map(Number)
+
+export function agyHasUsageSubcommand(version) {
+  const have = parseVersion(version)
+  if (!have) return false
+  const need = parseVersion(USAGE_SUBCOMMAND_AGY_VERSION)
+  for (let i = 0; i < 3; i++) {
+    if (have[i] > need[i]) return true
+    if (have[i] < need[i]) return false
+  }
+  return true
+}
+
 export function agyTooOld(version) {
-  const parse = value => /^v?(\d+)\.(\d+)\.(\d+)/.exec(String(value ?? "").trim())?.slice(1).map(Number)
-  const have = parse(version)
+  const have = parseVersion(version)
   // An ACP peer can omit its version. Keep the existing handshake behavior.
   if (!have) return null
-  const need = parse(MIN_AGY_VERSION)
+  const need = parseVersion(MIN_AGY_VERSION)
   for (let i = 0; i < 3; i++) {
     if (have[i] > need[i]) return null
     if (have[i] < need[i]) return `agy ${version} is older than ${MIN_AGY_VERSION}, the oldest version this plugin was checked on. Update agy.`
