@@ -231,6 +231,7 @@ export function projectThread(t) {
     "operationType",
     "subagentThreadID",
   ];
+  const efforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
   return {
     id: t.id,
     messages: (t.messages || []).flatMap((m) =>
@@ -240,7 +241,7 @@ export function projectThread(t) {
               role: m.role,
               messageId: m.messageId,
               state: { type: m.state?.type },
-              effort: ["none", "minimal", "low", "medium", "high", "xhigh", "max"].includes(m.meta?.openAIReasoning?.effort)
+              effort: efforts.includes(m.meta?.openAIReasoning?.effort)
                 ? m.meta.openAIReasoning.effort
                 : undefined,
               usage: pick(m.usage, usageKeys),
