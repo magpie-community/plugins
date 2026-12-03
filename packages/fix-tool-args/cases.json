@@ -2354,5 +2354,88 @@
   "expect_events": [
    "[DONE]"
   ]
+ },
+ {
+  "name": "hold: a fragment with no index or id continues the last held call",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "n1",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"a\""
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "function": {
+           "arguments": ":1}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "n1",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"a\":1}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
  }
 ]
