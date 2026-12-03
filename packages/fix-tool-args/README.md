@@ -34,8 +34,14 @@ and at the chunk carrying `finish_reason` emits them as one whole call:
   - a raw control character inside a string is escaped (the same fix
     pi-ai's own `repairJson` applies client-side);
   - a backslash before an invalid escape inside a string is doubled the
-    same way (the shape in deepseek-harness#14676): `{"file_path":"D:\Work"}` → `{"file_path":"D:\\Work"}`. Valid escapes,
-    including `\uXXXX`, are left as they came; an ambiguous trailing
+    same way (the shape in deepseek-harness#14676): `{"file_path":"D:\Work"}` → `{"file_path":"D:\\Work"}`.
+    **Only invalid escapes are doubled.** An escape that is already valid in
+    JSON is kept as written: `\n` stays `\\n`, `\u0041` stays `\\u0041`.
+    That means a Windows path containing `\new.txt` becomes `D:\Work` + a
+    newline + `ew.txt`, and `\bar.txt` gets a backspace for `\b` — these
+    are valid escapes, not invalid ones. pi-ai's `repairJson` behaves the
+    same way, so this is not a regression against the client, but the
+    repair is not a general Windows-path fixer. An ambiguous trailing
     backslash before a closing quote is left for the client to handle;
 - else the arguments as they came: genuinely broken input is handed over
   unchanged, and the client sees the failure it would have seen without
