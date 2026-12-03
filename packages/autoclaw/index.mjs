@@ -2144,6 +2144,74 @@ function refreshShared(refreshToken, hosts) {
   return gate.promise;
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * RT 被判作废（invalid_grant）后，依次等这几段时间再复读存储：另一个 magpie
+ * 进程可能同时花了同一个 RT，服务端答应了它，它正在写回新令牌。只有等完
+ * 之后存储里仍是被拒的那个 RT，才算登录失效（plugins#1909）。
+ */
+const SETTLE_MS = [250, 500, 750];
+
+/** 存储里此刻的 oauth 记录，若它的 RT 不在 spent 之中；等 SETTLE_MS 看有没有写回，没有则 undefined。 */
+async function storedNewer(getAuth, spent) {
+  for (const ms of [0, ..._internal.settleMs]) {
+    if (ms) await sleep(ms);
+    const now = await Promise.resolve().then(getAuth).catch(() => undefined);
+    const rt = bareToken(now?.refresh ?? "");
+    if (now?.type === "oauth" && rt && !spent.includes(rt)) return now;
+  }
+  return undefined;
+}
+
+/**
+ * 写回续期结果，最多三次：旧 RT 已被服务端作废，写不进存储的新令牌会让
+ * 账号在下次启动时登出（plugins#1909）。三次都失败就记进 magpie 的日志，
+ * 并按旧 RT 记下（keepUnsaved），账号下次使用时再写。
+ * 写成 true，失败 false，没有存储 undefined。
+ */
+async function saveRenewal(client, id, body) {
+  if (typeof client?.auth?.set !== "function") return undefined;
+  let why;
+  for (let i = 0; i < 3; i++) {
+    if (i) await sleep(100 * i);
+    try {
+      await client.auth.set({ path: { id }, body });
+      return true;
+    } catch (e) {
+      why = e;
+    }
+  }
+  try {
+    await client.app?.log?.({ body: { service: id, level: "error", message: `saving the renewed AutoClaw sign-in: ${why?.message ?? why}; tried again at its next use` } });
+  } catch { /* 没有日志通道 */ }
+  return false;
+}
+
+// 写回失败的续期：已花费的 RT → { id, body }。存储仍是那个 RT 时，下次使用再写；
+// 期间别的续期已写回的，以它为准。
+const unsavedRenewals = new Map();
+function keepUnsaved(spent, id, body) {
+  unsavedRenewals.delete(spent);
+  unsavedRenewals.set(spent, { id, body });
+  while (unsavedRenewals.size > ROTATED_MEMO_MAX) unsavedRenewals.delete(unsavedRenewals.keys().next().value);
+}
+
+const hasUnsaved = (id) => [...unsavedRenewals.values()].some((k) => k.id === id);
+
+/**
+ * stored（刚从存储读到的记录）仍是写回失败那次花掉的 RT：把那次的新令牌
+ * 再写一次。返回此后该用的记录：写成了是新的，否则 stored。
+ */
+async function saveUnsaved(client, id, stored) {
+  const spent = bareToken(stored?.refresh ?? "");
+  const kept = spent && unsavedRenewals.get(spent);
+  if (!kept || kept.id !== id) return stored;
+  if (!(await saveRenewal(client, id, kept.body))) return stored;
+  unsavedRenewals.delete(spent);
+  return kept.body;
+}
+
 // ---------------------------------------------------------------------------
 // 插件工厂
 // ---------------------------------------------------------------------------
@@ -2208,6 +2276,8 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
 
       async refresh(auth) {
         const t = await refreshShared(bareToken(auth.refresh), [homeHost]);
+        // 写回失败的续期已由内存兜底交给宿主，宿主会保存它：不必再在下次使用时写
+        unsavedRenewals.delete(bareToken(auth.refresh));
         // 旧链路自动补签（signinOnUsage，默认关）：task-complete 只完成每日签到，
         // 不影响活动奖励——2026-11-06 实测：task-complete 签到的次日，user-info
         // 带桌面端指纹仍照常领到 +4000/+5000（见 yetone/magpie#3681）。
@@ -2239,6 +2309,8 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
         return {
           baseURL: homeHost,
           async fetch(input, init) {
+            // 写回失败的续期：存储仍是它花掉的 RT 时再写一次
+            if (hasUnsaved(providerId)) await saveUnsaved(client, providerId, await getAuth().catch(() => undefined));
             if (providerId !== "autoclaw-cn") {
               const headers = new Headers(init?.headers);
               // magpie's own hint headers (x-magpie-*) are for the plugin, never the vendor
@@ -2354,7 +2426,7 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
       },
 
       async usage(getAuth, provider) {
-        const auth = await getAuth();
+        const auth = await saveUnsaved(client, providerId, await getAuth());
         if (auth?.type !== "oauth" || !auth.access) return { error: "未登录", windows: [] };
         const hosts = providerId === "autoclaw-cn" ? [CN_HOST, GLOBAL_HOST] : [GLOBAL_HOST, CN_HOST];
         const token = bareToken(auth.access);
@@ -2473,7 +2545,8 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
        * 契约：返回 {outcome, credit?, streak?, message?}；throw → failed（30 分钟后重试）。
        */
       async checkin(getAuth) {
-        const first = await getAuth();
+        // 写回失败的续期：存储仍是它花掉的 RT 时再写一次
+        const first = await saveUnsaved(client, providerId, await getAuth());
         if (first?.type !== "oauth" || !first.access) throw new Error("未登录");
         const hosts = providerId === "autoclaw-cn" ? [CN_HOST, GLOBAL_HOST] : [GLOBAL_HOST, CN_HOST];
 
@@ -2487,12 +2560,31 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
         let auth = first;
         let token = bareToken(auth.access);
 
+        const refusedAccess = token;
+        const spentAll = [];
         const renewOnce = async () => {
           const spent = bareToken(auth.refresh);
           if (!spent) throw Object.assign(new Error("AutoClaw: 没有可用的 refresh token"), { signIn: "expired" });
+          spentAll.push(spent);
           // refreshShared 成功即记内存兜底（rememberRotated），写回成功与否都不影响：
           // 旧 RT 已作废，还拿着它的调用方直接拿兜底令牌。
-          const fresh = await refreshShared(spent, [homeHost]);
+          let fresh;
+          try {
+            fresh = await refreshShared(spent, [homeHost]);
+          } catch (e) {
+            if (e?.signIn !== "expired" || spentAll.length > 3) throw e;
+            // RT 被判作废：可能是另一个 magpie 进程刚花掉它，正在写回新令牌。
+            // 等它写完用它的；存储仍是被拒的 RT 才算登录失效（plugins#1909）。
+            const now = await storedNewer(getAuth, spentAll);
+            if (!now) throw e;
+            auth = now;
+            // 它的 AT 不是被拒的那个就直接用，否则拿它的 RT 再续一次
+            if (now.access && bareToken(now.access) !== refusedAccess) {
+              token = bareToken(now.access);
+              return;
+            }
+            return renewOnce();
+          }
           if (client?.auth?.set) {
             try {
               // CAS：签到期间用户可能重新登录/登出。只有记录仍是当时那份（存在、
@@ -2501,14 +2593,12 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
               const now = await getAuth();
               const unchanged = !!now && now.type === "oauth" && bareToken(now.refresh ?? "") === spent;
               if (unchanged) {
-                const written = await client.auth.set({
-                  path: { id: providerId },
-                  body: { ...auth, access: fresh.access, refresh: fresh.refresh, expires: fresh.expires },
-                }).catch(() => null);
-                // 写回失败（宿主拒绝/异常）无所谓：内存兜底已经记了这对令牌。
-                void written;
+                // 写回失败会记进日志，并在账号下次使用时再写（saveUnsaved）；
+                // 本进程内还有内存兜底（rememberRotated）。
+                const body = { ...auth, access: fresh.access, refresh: fresh.refresh, expires: fresh.expires };
+                if ((await saveRenewal(client, providerId, body)) === false) keepUnsaved(spent, providerId, body);
               }
-            } catch { /* 写回失败：走上面的内存兜底 */ }
+            } catch { /* 读不到存储：走上面的内存兜底 */ }
           }
           auth = { ...auth, access: fresh.access, refresh: fresh.refresh, expires: fresh.expires };
           token = bareToken(fresh.access);
@@ -3114,6 +3204,7 @@ export const AutoclawCnAuthPlugin = makeAutoclawPlugin({
 
 /** 测试辅助（magpie/OpenCode 不会把它当插件调用）。 */
 export const _internal = {
+  settleMs: SETTLE_MS, unsavedRenewals,
   quotaRefusal, accountRefusal, fingerprintRefusal, bannedSaid,
   signInHolds, clearLargestServed: () => largestServed.clear(),
   makePluginForTest: makeAutoclawPlugin,

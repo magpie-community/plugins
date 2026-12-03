@@ -2066,8 +2066,11 @@ test("checkin: a dead refresh token with an expired access token fails with sign
   }
   try {
     const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    // one stored record: a store hands back the same refresh token each read
+    // (claimAuth's token carries an exp from the clock)
+    const auth = claimAuth("qc-deadrt")
     let threw
-    try { await hooks.auth.checkin(async () => claimAuth("qc-deadrt")) } catch (e) { threw = e }
+    try { await hooks.auth.checkin(async () => auth) } catch (e) { threw = e }
     expect(threw).toBeInstanceOf(Error)
     expect(threw.signIn).toBe("expired")
   } finally {
@@ -2138,6 +2141,151 @@ test("checkin: a failed rotation write is remembered for the next renewal", asyn
     expect(refreshes).toBe(before)
     expect(t.access).toBe(freshAccess)
     expect(t.refresh).toBe("rt-qc-persistfail-fresh")
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+// 另一个 magpie 进程同时花了同一个 RT：服务端答应了它、判这边 invalid_grant，
+// 它约 300ms 后写回新令牌。签到等它写完用它的，不判登录失效（plugins#1909）。
+test("checkin: a refresh refused as spent while another process saves its renewal uses theirs (plugins#1909)", async () => {
+  const realFetch = globalThis.fetch
+  const auth = claimAuth("qc-1909-race")
+  const theirs = { ...auth, access: "at-qc-1909-theirs", refresh: "rt-qc-1909-theirs" }
+  let stored = auth
+  let refreshes = 0
+  const sets = []
+  const used = []
+  globalThis.fetch = async (input, init) => {
+    const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
+    if (url.includes("/userapi/v1/refresh") || url.includes("/agent-refresh")) {
+      // 400002 sends the same token on to agent-refresh: one renewal
+      if (!url.includes("/agent-refresh")) refreshes++
+      setTimeout(() => { stored = theirs }, 300)
+      return Response.json({ code: 400002, msg: "invalid_grant: token has been revoked" })
+    }
+    const bearer = JSON.stringify([...new Headers(init?.headers)])
+    used.push(bearer)
+    const ok = bearer.includes("at-qc-1909-theirs")
+    if (url.includes("/userapi/v1/user-info")) return ok ? okUserInfo() : Response.json({ code: 410000, msg: "用户未登录" })
+    if (url.includes("autoclaw-task-list")) return ok ? pendingTask() : new Response("{}", { status: 401 })
+    if (url.includes("autoclaw-task-complete")) return signedTask(400, 3)
+    return Response.json({ code: 0, data: {} })
+  }
+  try {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async (o) => { sets.push(o) } } } }, {})
+    const result = await hooks.auth.checkin(async () => stored)
+    expect(result.outcome).toBe("claimed")
+    expect(result.credit).toBe(400)
+    expect(refreshes).toBe(1)
+    // theirs stands: nothing written over it
+    expect(sets.length).toBe(0)
+    expect(used.some((b) => b.includes("at-qc-1909-theirs"))).toBe(true)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+// 写回失败不再静默：试三次，记一条错误日志；存储仍是花掉的 RT 时，账号下次
+// 使用把那次的新令牌写回，只写一次（plugins#1909）。
+test("checkin: a failed save of a renewal is tried 3 times, logged, and saved at the next use (plugins#1909)", async () => {
+  const realFetch = globalThis.fetch
+  const freshAccess = claimJwt("qc-1909-save-fresh")
+  const auth = claimAuth("qc-1909-save")
+  let stored = auth
+  let stage = "old"
+  let refreshes = 0
+  let busy = true
+  let tries = 0
+  const logs = []
+  globalThis.fetch = async (input) => {
+    const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
+    if (url.includes("/userapi/v1/refresh") || url.includes("/agent-refresh")) {
+      refreshes++
+      stage = "new"
+      return Response.json({ code: 0, msg: "SUCCESS", data: { access_token: freshAccess, refresh_token: "rt-qc-1909-save-fresh" } })
+    }
+    if (url.includes("/userapi/v1/user-info")) return stage === "new" ? okUserInfo() : Response.json({ code: 410000, msg: "用户未登录" })
+    if (url.includes("autoclaw-task-list")) return stage === "new" ? pendingTask() : new Response("{}", { status: 401 })
+    if (url.includes("autoclaw-task-complete")) return signedTask()
+    return Response.json({ code: 0, data: {} })
+  }
+  const client = {
+    auth: {
+      set: async (o) => {
+        tries++
+        if (busy) throw new Error("EBUSY: resource busy or locked, rename 'plugin-auth.json'")
+        stored = o.body
+      },
+    },
+    app: { log: async (o) => { logs.push(o.body) } },
+  }
+  try {
+    const hooks = await AutoclawAuthPlugin({ client }, {})
+    const result = await hooks.auth.checkin(async () => stored)
+    expect(result.outcome).toBe("claimed")
+    expect(refreshes).toBe(1)
+    expect(tries).toBe(3)
+    expect(logs.length).toBe(1)
+    expect(logs[0].level).toBe("error")
+    expect(logs[0].service).toBe("autoclaw")
+    expect(logs[0].message).toContain("EBUSY")
+    expect(stored).toBe(auth)
+
+    // the store works again: the account's next use saves the renewal, once
+    busy = false
+    await hooks.auth.usage(async () => stored, { models: {} })
+    expect(tries).toBe(4)
+    expect(stored.refresh).toBe("rt-qc-1909-save-fresh")
+    expect(stored.access).toBe(freshAccess)
+    expect(stored.uid).toBe(auth.uid)
+    await hooks.auth.usage(async () => stored, { models: {} })
+    expect(tries).toBe(4)
+    expect(refreshes).toBe(1)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+// 写回失败后，宿主拿存储里那个已花费的 RT 调 auth.refresh：交出内存里的续期，
+// 不再拿死 RT 打网络被判失效；下次使用也不再写（宿主保存 refresh 的返回）（plugins#1909）。
+test("auth.refresh with the spent token of a renewal whose save failed gives that renewal (plugins#1909)", async () => {
+  const realFetch = globalThis.fetch
+  const freshAccess = claimJwt("qc-1909-hand-fresh")
+  const auth = claimAuth("qc-1909-hand")
+  let stage = "old"
+  let refreshes = 0
+  let tries = 0
+  globalThis.fetch = async (input) => {
+    const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
+    if (url.includes("/userapi/v1/refresh") || url.includes("/agent-refresh")) {
+      refreshes++
+      if (stage === "new") return Response.json({ code: 400002, msg: "invalid_grant: token has been revoked" })
+      stage = "new"
+      return Response.json({ code: 0, msg: "SUCCESS", data: { access_token: freshAccess, refresh_token: "rt-qc-1909-hand-fresh" } })
+    }
+    if (url.includes("/userapi/v1/user-info")) return stage === "new" ? okUserInfo() : Response.json({ code: 410000, msg: "用户未登录" })
+    if (url.includes("autoclaw-task-list")) return stage === "new" ? pendingTask() : new Response("{}", { status: 401 })
+    if (url.includes("autoclaw-task-complete")) return signedTask()
+    return Response.json({ code: 0, data: {} })
+  }
+  const client = {
+    auth: { set: async () => { tries++; throw new Error("EBUSY: resource busy or locked, rename 'plugin-auth.json'") } },
+    app: { log: async () => {} },
+  }
+  try {
+    const hooks = await AutoclawAuthPlugin({ client }, {})
+    expect((await hooks.auth.checkin(async () => auth)).outcome).toBe("claimed")
+    expect(refreshes).toBe(1)
+    expect(tries).toBe(3)
+    const t = await hooks.auth.refresh(auth)
+    expect(t.access).toBe(freshAccess)
+    expect(t.refresh).toBe("rt-qc-1909-hand-fresh")
+    expect(refreshes).toBe(1)
+    expect(_internal.unsavedRenewals.has(auth.refresh)).toBe(false)
   } finally {
     globalThis.fetch = realFetch
   }
