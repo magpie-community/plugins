@@ -240,4 +240,33 @@ for (const stateless of [false, true]) {
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  test(`a chat turn's ${path} sends x-cursor-timezone, connect-es user-agent, and allowed-tools`, async () => {
+    const dir = await mkdtemp(join(tmpdir(), "cursor-headers-"))
+    const expectedTz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
+    try {
+      const runs = await chat(fresh("auth0|user_hdr"), dir, {}, { stateless })
+      expect(runs.length).toBeGreaterThan(0)
+      for (const h of runs) {
+        expect(h["x-cursor-timezone"]).toBe(expectedTz)
+        expect(h["user-agent"]).toBe("connect-es/1.6.1")
+        expect(h["x-cursor-agent-allowed-tools"]).toBeTruthy()
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 }
+
+test("unary ConnectRPC requests send x-cursor-timezone and connect-es user-agent", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "cursor-unary-hdr-"))
+  const expectedTz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
+  try {
+    const seen = await run(auth1, dir, {})
+    const period = seen.find((r) => r.url === PERIOD)
+    expect(period.headers["x-cursor-timezone"]).toBe(expectedTz)
+    expect(period.headers["user-agent"]).toBe("connect-es/1.6.1")
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
