@@ -11,7 +11,7 @@
 import "./nonet.mjs" // first: no request leaves this machine
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { _internal } from "./index.mjs"
-import { NativeSessionPool, NATIVE_LIMITS, StepCalls, WireTrace, nativeFields, pendingCalls } from "./native-session.mjs"
+import { NativeSessionPool, NATIVE_LIMITS, StepCalls, WireTrace, nativeFields, pendingCalls, setWebSearch } from "./native-session.mjs"
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -392,4 +392,289 @@ test("StepCalls: an exec that arrives after its update #3 removes it from comple
   expect(s.completed).toBe(1)
   s.exec(execMessage("c3"))
   expect(s.completed).toBe(0)
+})
+
+// ---- plugins#635: get_mcp_tools (ToolCall 44) completed by Cursor after started ----
+//
+// Three real web-search test traces (aabbccgg, cursor-grok-4.6-xhigh and -high):
+// Cursor completes get_mcp_tools_tool_call (ToolCall field 44) by itself after
+// sending both partial_tool_call (7) and tool_call_started (2), with no exec;
+// and when it does ask the bridge for the tool list, mcp_state_exec_args (exec
+// field 36) is 0 bytes and carries no call_id. A step may mix both kinds.
+const MCP_LIST = 44 // ToolCall.get_mcp_tools_tool_call
+const ufOf = (id, kind) => nativeFields(message(text(1, id), bin(2, toolCall(kind))))
+const mcpStateExec = (withId = false) => message(
+  ...(withId ? [uint(1, 0)] : []),
+  bin(19, span),
+  bin(36, Buffer.alloc(0)),
+  uint(55, 0),
+)
+const searchQuery = (id, callId, term = "q") => bin(7, message(uint(1, id), bin(2, bin(1, message(text(1, term), text(2, callId))))))
+const writeExec = (id) => bin(2, message(...(id != null ? [uint(1, id)] : []), bin(3, message(text(1, "/tmp/agent-tools/out.txt"), text(2, "x".repeat(600)))), bin(19, span), uint(55, 0)))
+
+test("StepCalls: get_mcp_tools (44) counts after started when no exec[36] answered it, in either arrival order (#635)", () => {
+  const s = new StepCalls(nativeFields)
+  // started, then completed with no exec: Cursor's own
+  expect(s.update(7, ufOf("g1", MCP_LIST))).toBe(false)
+  expect(s.update(2, ufOf("g1", MCP_LIST))).toBe(false)
+  expect(s.update(3, ufOf("g1", MCP_LIST))).toBe(true)
+  expect(s.update(3, ufOf("g1", MCP_LIST))).toBe(false)
+  expect(s.completed).toBe(1)
+  expect(s.writing).toBe(0)
+
+  // partial -> completed with no started clears writing too
+  s.nextStep()
+  expect(s.update(7, ufOf("g0", MCP_LIST))).toBe(false)
+  expect(s.writing).toBe(1)
+  expect(s.update(3, ufOf("g0", MCP_LIST))).toBe(true)
+  expect(s.writing).toBe(0)
+  expect(s.completed).toBe(1)
+
+  // exec[36] before completed(44): answered by the bridge, not counted again
+  s.nextStep()
+  s.update(7, ufOf("g2", MCP_LIST))
+  s.update(2, ufOf("g2", MCP_LIST))
+  s.exec(mcpStateExec(true))
+  expect(s.update(3, ufOf("g2", MCP_LIST))).toBe(false)
+  expect(s.completed).toBe(0)
+
+  // completed(44) before exec[36]: transiently 1, then offset once exec[36] arrives
+  s.nextStep()
+  s.update(7, ufOf("g3", MCP_LIST))
+  s.update(2, ufOf("g3", MCP_LIST))
+  expect(s.update(3, ufOf("g3", MCP_LIST))).toBe(true)
+  expect(s.completed).toBe(1)
+  s.exec(mcpStateExec())
+  expect(s.completed).toBe(0)
+
+  // 492497.json step 4 order: un-exec'd 44 completes first, then exec'd 44 sends
+  // exec[36] and completes last — the second completion raises completed from 0 to 1
+  s.nextStep()
+  s.update(7, ufOf("g4", MCP_LIST))
+  s.update(2, ufOf("g4", MCP_LIST))
+  expect(s.update(3, ufOf("g4", MCP_LIST))).toBe(true)
+  expect(s.completed).toBe(1)
+  s.update(7, ufOf("g5", MCP_LIST))
+  s.update(2, ufOf("g5", MCP_LIST))
+  s.exec(mcpStateExec(true))
+  expect(s.completed).toBe(0)
+  expect(s.update(3, ufOf("g5", MCP_LIST))).toBe(true)
+  expect(s.completed).toBe(1)
+
+  // 0b2165.json step 1 order: exec[36] arrives first, then both 44 completions
+  s.nextStep()
+  s.update(7, ufOf("g6", MCP_LIST))
+  s.update(2, ufOf("g6", MCP_LIST))
+  s.exec(mcpStateExec())
+  s.update(7, ufOf("g7", MCP_LIST))
+  s.update(2, ufOf("g7", MCP_LIST))
+  expect(s.update(3, ufOf("g7", MCP_LIST))).toBe(false)
+  expect(s.completed).toBe(0)
+  expect(s.update(3, ufOf("g6", MCP_LIST))).toBe(true)
+  expect(s.completed).toBe(1)
+
+  // nextStep resets 44 and exec[36] state; late completion from earlier step is ignored
+  s.nextStep()
+  expect(s.completed).toBe(0)
+  expect(s.update(3, ufOf("g6", MCP_LIST))).toBe(false)
+  expect(s.completed).toBe(0)
+  s.update(7, ufOf("g8", MCP_LIST))
+  s.update(2, ufOf("g8", MCP_LIST))
+  expect(s.update(3, ufOf("g8", MCP_LIST))).toBe(true)
+  expect(s.completed).toBe(1)
+})
+
+// 2026-11-18T02-25-55-190Z-498524.json (native, cursor-grok-4.6-xhigh):
+// steps 1 and 2 answer get_mcp_tools via exec[36]; step 3 completes get_mcp_tools
+// on Cursor's side after started (count 1); step 4 emits web_search (18) + MCP
+// tool (15) with count 2, where the recorded trace ended on 502 "inconsistent
+// native tool count". The refused writeExec and completed(18) after count 2
+// follow 2026-12-03's aafbd5.json search step so step 4 finishes its handoff.
+test("native: 2026-11-18 trace seals a started get_mcp_tools step without exec before a 2-call step (#635)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cursor-635-nov18-"))
+  setWebSearch(dir)
+  try {
+    const frames = [
+      // step 1: 44 with exec[36], count 1
+      callUpdate(7, "g1", MCP_LIST),
+      callUpdate(2, "g1", MCP_LIST),
+      bin(2, mcpStateExec()),
+      callUpdate(3, "g1", MCP_LIST),
+      bin(1, bin(27, uint(1, 1))),
+      // step 2: 44 with exec[36], count 1
+      callUpdate(7, "g2", MCP_LIST),
+      callUpdate(2, "g2", MCP_LIST),
+      bin(2, mcpStateExec(true)),
+      callUpdate(3, "g2", MCP_LIST),
+      bin(1, bin(27, uint(1, 1))),
+      // step 3: 44 completed by Cursor after started (no exec), count 1, checkpoints
+      callUpdate(7, "g3", MCP_LIST),
+      callUpdate(2, "g3", MCP_LIST),
+      callUpdate(3, "g3", MCP_LIST),
+      bin(1, bin(27, uint(1, 1))),
+      bin(3, state(["g3"])),
+      iu(31, message(text(1, "mc3"), uint(2, 100), uint(3, 20))),
+      bin(3, state([])),
+      // step 4: web_search (18) + caller MCP call (15), count 2, then refused write exec
+      callUpdate(7, "ws1", SEARCH),
+      callUpdate(2, "ws1", SEARCH),
+      searchQuery(0, "ws1"),
+      callUpdate(7, "c1", MCP),
+      callUpdate(2, "c1", MCP),
+      bin(2, execMessage("c1")),
+      bin(1, bin(27, uint(1, 2))),
+      writeExec(1),
+      callUpdate(3, "ws1", SEARCH),
+    ].map((b) => ({ data: envelope(b).subarray(5) }))
+    const run = owner({ batchWait: 2000 })
+    run.pump(open(frames))
+    await until(() => run.error || run.state === "awaiting-results")
+    expect(run.error).toBeUndefined()
+    expect(run.steps).toBe(4)
+    expect(run.segment.events.filter((e) => e.tool).map((e) => e.tool.name)).toEqual(["read_file"])
+    expect(run.segment.events.at(-1).stop).toBe("tool_calls")
+  } finally {
+    setWebSearch("")
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// 2026-11-18T02-26-19-442Z-0b2165.json (stateless, cursor-grok-4.6-xhigh):
+// step 1 makes two get_mcp_tools calls (count 2), only the first with exec[36];
+// step 2 emits web_search (18) + MCP tool (15). Before: step 1 left listed=2,
+// answered=1 behind, so step 2's MCP exec immediately sealed the step before
+// step 2's own count or search completion arrived.
+test("stateless: 2026-11-18 trace resets after mixed get_mcp_tools pair instead of sealing next step early (#635)", async () => {
+  const step1AndPartialStep2 = [
+    callUpdate(7, "g1", MCP_LIST),
+    callUpdate(2, "g1", MCP_LIST),
+    bin(2, mcpStateExec()),
+    callUpdate(7, "g2", MCP_LIST),
+    callUpdate(2, "g2", MCP_LIST),
+    callUpdate(3, "g2", MCP_LIST),
+    callUpdate(3, "g1", MCP_LIST),
+    bin(1, bin(27, uint(1, 2))),
+    bin(3, state(["g1"])),
+    iu(31, message(text(1, "mc1"), uint(2, 100), uint(3, 20))),
+    bin(3, state([])),
+    // step 2 up to where 0b2165.json ended: no step-2 count and no search completion yet
+    callUpdate(7, "ws1", SEARCH),
+    callUpdate(2, "ws1", SEARCH),
+    searchQuery(0, "ws1"),
+    callUpdate(7, "c1", MCP),
+    callUpdate(2, "c1", MCP),
+    bin(2, execMessage("c1")),
+  ]
+  const early = await Promise.race([
+    (async () => {
+      for await (const e of decode(open(step1AndPartialStep2.map((data) => ({ data }))), { send() {}, blobs: new Map(), tools: readFile, estimate: 1, search: () => {}, countWait: 60_000 })) {
+        if (e.stop || e.error) return "sealed-early"
+      }
+      return "closed"
+    })(),
+    new Promise((r) => setTimeout(() => r("waiting"), 150)),
+  ])
+  expect(early).toBe("waiting")
+
+  // 0b2165.json ended at c1's exec above; append step 2's count (2) plus
+  // aafbd5.json's refused writeExec + completed(18) shape to verify clean handoff
+  const full = [
+    ...step1AndPartialStep2,
+    bin(1, bin(27, uint(1, 2))),
+    writeExec(1),
+    callUpdate(3, "ws1", SEARCH),
+  ]
+  const { how, events } = await stateless(full, { search: () => {} })
+  expect(how).toBe("ended")
+  expect(events.filter((e) => e.tool).map((e) => e.tool.name)).toEqual(["read_file"])
+  expect(events.at(-1).stop).toBe("tool_calls")
+})
+
+// 2026-12-03T08-44-29-006Z-492497.json (cursor-grok-4.6-high):
+// step 1: 1× 44 without exec (count 1); steps 2 & 3: web_search (count 1 each);
+// step 4: 2× 44 where the un-exec'd 44 completes before the second 44's exec[36],
+// then count 2, then the second 44 completes; step 5: web_search (count 1),
+// where 492497.json ended on 502. Step 5's tail and step 6's final text/turn-end
+// follow 2026-12-03's aafbd5.json so both native and stateless run to the end.
+test("native and stateless: 2026-12-03 trace completes all 6 steps without 502 inconsistent native tool count (#635)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cursor-635-dec03-"))
+  setWebSearch(dir)
+  try {
+    const raw = [
+      // step 1: 44 without exec, count 1
+      callUpdate(7, "g1", MCP_LIST),
+      callUpdate(2, "g1", MCP_LIST),
+      callUpdate(3, "g1", MCP_LIST),
+      bin(1, bin(27, uint(1, 1))),
+      bin(3, state(["g1"])),
+      iu(31, message(text(1, "mc1"), uint(2, 100), uint(3, 10))),
+      bin(3, state([])),
+      // step 2: web_search, count 1, refused write exec
+      callUpdate(7, "ws1", SEARCH),
+      callUpdate(2, "ws1", SEARCH),
+      searchQuery(0, "ws1"),
+      bin(1, bin(27, uint(1, 1))),
+      bin(3, state(["ws1"])),
+      writeExec(),
+      callUpdate(3, "ws1", SEARCH),
+      iu(31, message(text(1, "mc2"), uint(2, 120), uint(3, 15))),
+      bin(3, state([])),
+      // step 3: web_search, count 1, refused write exec
+      callUpdate(7, "ws2", SEARCH),
+      callUpdate(2, "ws2", SEARCH),
+      searchQuery(1, "ws2"),
+      bin(1, bin(27, uint(1, 1))),
+      bin(3, state(["ws2"])),
+      writeExec(1),
+      callUpdate(3, "ws2", SEARCH),
+      iu(31, message(text(1, "mc3"), uint(2, 140), uint(3, 15))),
+      bin(3, state([])),
+      // step 4: 44 #1 completes before 44 #2's exec[36], count 2, then 44 #2 completes
+      callUpdate(7, "g2", MCP_LIST),
+      callUpdate(2, "g2", MCP_LIST),
+      callUpdate(3, "g2", MCP_LIST),
+      callUpdate(7, "g3", MCP_LIST),
+      callUpdate(2, "g3", MCP_LIST),
+      bin(2, mcpStateExec(true)),
+      bin(1, bin(27, uint(1, 2))),
+      callUpdate(3, "g3", MCP_LIST),
+      bin(3, state(["g3"])),
+      iu(31, message(text(1, "mc4"), uint(2, 160), uint(3, 12))),
+      bin(3, state([])),
+      // step 5: web_search, count 1, refused write exec
+      callUpdate(7, "ws3", SEARCH),
+      callUpdate(2, "ws3", SEARCH),
+      searchQuery(2, "ws3"),
+      bin(1, bin(27, uint(1, 1))),
+      writeExec(2),
+      callUpdate(3, "ws3", SEARCH),
+      iu(31, message(text(1, "mc5"), uint(2, 180), uint(3, 15))),
+      bin(3, state([])),
+      // step 6: final text + turn end
+      iu(1, text(1, "answered")),
+      iu(31, message(text(1, "mc6"), uint(2, 200), uint(3, 25))),
+      iu(14, message(uint(1, 900), uint(2, 92))),
+    ]
+    const nativeStream = [
+      ...raw.map((b) => ({ data: envelope(b).subarray(5) })),
+      { end: true, data: Buffer.from("{}") },
+    ]
+    const run = owner({ batchWait: 2000, drain: 10 })
+    run.pump(open(nativeStream))
+    await until(() => run.error || run.state === "complete")
+    expect(run.error).toBeUndefined()
+    expect(run.steps).toBe(6)
+    expect(run.segment.content).toBe("answered")
+    expect(run.segment.events.at(-1).stop).toBe("stop")
+
+    const statelessStream = [...raw.map((data) => ({ data })), { end: true, data: Buffer.from("{}") }]
+    const events = []
+    for await (const e of decode(open(statelessStream), { send() {}, blobs: new Map(), tools: readFile, estimate: 1, search: () => {} })) events.push(e)
+    expect(events.find((e) => e.error)).toBeUndefined()
+    expect(events.filter((e) => e.text).map((e) => e.text).join("")).toBe("answered")
+    expect(events.at(-1).stop).toBe("stop")
+  } finally {
+    setWebSearch("")
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
