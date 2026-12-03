@@ -27,7 +27,11 @@ Model 'subq-snap-1.2' does not support completions requests.
 ```
 
 Limits, prices and names are the documented ones
-([docs.subq.ai/using-the-api/models](https://docs.subq.ai/using-the-api/models/)):
+([docs.subq.ai/using-the-api/models](https://docs.subq.ai/using-the-api/models/)).
+The 4M context is the models page's; the 128,000-token output is SubQ's own split
+of it, from the VS Code setup on
+[docs.subq.ai/cookbook/coding-agents](https://docs.subq.ai/cookbook/coding-agents/)
+(`maxInputTokens` 3,872,000 + `maxOutputTokens` 128,000):
 
 | Model | Context | Output | Effort | Input / cached / output per 1M |
 | --- | --- | --- | --- | --- |
@@ -53,12 +57,20 @@ looked at. The plugin's `fetch` rewrites what an agent sends into what SubQ take
 | `reasoning_effort: "medium"` / `"xhigh"` | `"high"` / `"max"` |
 | `reasoning: { effort: … }`, `reasoning: { enabled: false }` | `reasoning_effort` (`"low"` when disabled) |
 | `max_completion_tokens: 9000` | `max_tokens: 9000` |
-| `logprobs`, `top_logprobs`, `logit_bias`, `audio`, `web_search_options`, `functions`, `function_call` | nothing (each is a `400 unsupported_parameter`) |
-| `modalities: [..., "audio"]` | nothing (`["text"]` is accepted) |
-| `tool_choice: "required"`, or a named function | `"auto"` — a call can be allowed or refused, never forced |
-| `response_format: { type: "json_object" }` | nothing (JSON Schema only) |
-| more than 4 stop sequences, or one over 256 characters | four, each cut to 256 |
-| `store: false` | nothing (conversation state is the Responses API's) |
+| `logprobs`, `top_logprobs`, `logit_bias`, `audio`, `web_search_options`, `functions`, `function_call`, `modalities` | **as sent** — SubQ accepts their empty forms and answers a real value with a `400 unsupported_parameter` that names the field |
+| `tool_choice: "required"`, or a named function | `"auto"` — a call can be allowed or refused, never forced, and the model's tools stay |
+| more than 4 stop sequences, or any over 256 characters | the first four kept, the long ones dropped rather than cut |
+| `store: false` | nothing (`store` is not a field of this endpoint; conversation state is the Responses API's) |
+
+Legacy tools are never lost. A client that still sends `functions` or
+`function_call` gets SubQ's own refusal, which names the field — `functions is
+deprecated and not supported. Use tools and tool_choice.` — instead of a model
+that quietly answers as if it had no tools. A real `logit_bias`, `audio` or
+`web_search_options` is refused the same way, rather than served without what was
+asked for. The current `tools`/`tool_choice` pair goes through untouched, apart
+from a `tool_choice` that names or requires a function. `response_format` is
+passed through too: a JSON Schema is what SubQ documents, and anything else is
+SubQ's to answer rather than this plugin's to rewrite.
 
 `max_tokens` caps the answer **and** the reasoning together, so a small cap can
 come back `200` with `content: null` and `finish_reason: "length"`: retry with a

@@ -20,8 +20,6 @@ function fake(calls, handler) {
   }
 }
 
-const chatBody = (body) => ({ ...body, body: JSON.stringify(body) }).body
-
 describe("config", () => {
   test("declares the subq provider with the documented models", async () => {
     const plugin = await createPlugin()
@@ -102,33 +100,39 @@ describe("normalize", () => {
     expect(normalize({ max_tokens: 100, max_completion_tokens: 9000 }).max_tokens).toBe(100)
   })
 
-  test("drops the parameters SubQ rejects, and keeps the ones it takes", () => {
-    const out = normalize({
-      model: "subq-savant-1.4",
-      messages: [{ role: "user", content: "hi" }],
-      logprobs: true,
-      top_logprobs: 5,
-      logit_bias: { 50256: -100 },
-      audio: { voice: "alloy" },
-      web_search_options: {},
-      functions: [{ name: "f" }],
-      function_call: "auto",
+  // SubQ accepts the empty forms and refuses a real value with a 400 naming the
+  // field, so none of them is dropped: an answer served without what the caller
+  // asked for, and nothing said about it, is worse than SubQ's own error.
+  test("leaves the parameters SubQ doesn't serve exactly as sent", () => {
+    const body = {
+      logprobs: false,
+      top_logprobs: 0,
+      logit_bias: {},
+      audio: null,
+      web_search_options: null,
+      functions: [],
+      function_call: null,
+      modalities: ["text"],
       metadata: { ticket: "T-1" },
-      seed: 7,
-      top_p: 0.9,
-    })
-    expect(out).toEqual({
-      model: "subq-savant-1.4",
-      messages: [{ role: "user", content: "hi" }],
-      metadata: { ticket: "T-1" },
-      seed: 7,
-      top_p: 0.9,
-    })
+    }
+    expect(normalize({ ...body })).toEqual(body)
+    expect(normalize({ logprobs: true }).logprobs).toBe(true)
+    expect(normalize({ top_logprobs: 5 }).top_logprobs).toBe(5)
+    expect(normalize({ logit_bias: { 50256: -100 } }).logit_bias).toEqual({ 50256: -100 })
+    expect(normalize({ audio: { voice: "alloy" } }).audio).toEqual({ voice: "alloy" })
+    expect(normalize({ web_search_options: { search_context_size: "low" } }).web_search_options).toEqual({ search_context_size: "low" })
+    expect(normalize({ modalities: ["text", "audio"] }).modalities).toEqual(["text", "audio"])
   })
 
-  test("keeps text modalities and drops audio output", () => {
-    expect(normalize({ modalities: ["text"] }).modalities).toEqual(["text"])
-    expect("modalities" in normalize({ modalities: ["text", "audio"] })).toBe(false)
+  // The one that matters most: a legacy chat client's tools must not vanish,
+  // leaving the model to answer as if it had none.
+  test("never loses a tool list, legacy or current", () => {
+    const functions = [{ name: "f", description: "does f", parameters: { type: "object", properties: { a: { type: "string" } } } }]
+    const body = normalize({ model: "subq-savant-1.4", functions, function_call: { name: "f" } })
+    expect(body.functions).toEqual(functions)
+    expect(body.function_call).toEqual({ name: "f" })
+    const tools = [{ type: "function", function: { name: "f", parameters: { type: "object" } } }]
+    expect(normalize({ tools, tool_choice: "auto" })).toEqual({ tools, tool_choice: "auto" })
   })
 
   test("never forces a tool call", () => {
@@ -138,17 +142,21 @@ describe("normalize", () => {
     expect(normalize({ tool_choice: { type: "function", function: { name: "f" } } }).tool_choice).toBe("auto")
   })
 
-  test("keeps a JSON Schema response format and drops the rest", () => {
+  test("leaves response_format as sent", () => {
     const schema = { type: "json_schema", json_schema: { name: "x", schema: { type: "object" } } }
     expect(normalize({ response_format: schema }).response_format).toEqual(schema)
-    expect("response_format" in normalize({ response_format: { type: "json_object" } })).toBe(false)
-    expect("response_format" in normalize({ response_format: { type: "text" } })).toBe(false)
+    expect(normalize({ response_format: { type: "json_object" } }).response_format).toEqual({ type: "json_object" })
+    expect(normalize({ response_format: { type: "text" } }).response_format).toEqual({ type: "text" })
   })
 
-  test("trims stop sequences to four of at most 256 characters", () => {
+  test("keeps four stop sequences of at most 256 characters, and drops the rest", () => {
     expect(normalize({ stop: "END" }).stop).toBe("END")
     expect(normalize({ stop: ["a", "b", "c", "d", "e"] }).stop).toEqual(["a", "b", "c", "d"])
-    expect(normalize({ stop: ["x".repeat(300)] }).stop).toEqual(["x".repeat(256)])
+    expect(normalize({ stop: ["keep", "x".repeat(300)] }).stop).toEqual(["keep"])
+    // a prefix would stop generation somewhere the caller never asked for
+    expect("stop" in normalize({ stop: ["x".repeat(300)] })).toBe(false)
+    expect("stop" in normalize({ stop: "x".repeat(300) })).toBe(false)
+    expect(normalize({ stop: "x".repeat(256) }).stop).toBe("x".repeat(256))
     expect("stop" in normalize({ stop: [] })).toBe(false)
     expect("stop" in normalize({ stop: [""] })).toBe(false)
   })
@@ -256,7 +264,7 @@ describe("the loader's fetch", () => {
     await loaded.fetch(`${BASE}/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: "Bearer sk-test" },
-      body: JSON.stringify({ model: "subq-savant-1.4", messages: [{ role: "user", content: "hi" }], temperature: 0.3, reasoning_effort: "none", logprobs: true }),
+      body: JSON.stringify({ model: "subq-savant-1.4", messages: [{ role: "user", content: "hi" }], temperature: 0.3, reasoning_effort: "none", max_completion_tokens: 512, store: false }),
     })
     expect(calls.length).toBe(1)
     expect(calls[0].input).toBe(`${BASE}/chat/completions`)
@@ -264,6 +272,7 @@ describe("the loader's fetch", () => {
       model: "subq-savant-1.4",
       messages: [{ role: "user", content: "hi" }],
       reasoning_effort: "low",
+      max_tokens: 512,
     })
   })
 
@@ -302,6 +311,7 @@ describe("provider.models", () => {
     expect(models["subq-savant-latest"].limit).toEqual(SAVANT)
     expect(models["subq-savant-latest"].cost.input).toBe(0.1)
     expect(calls[0].init.headers.authorization).toBe("Bearer sk-test")
+    expect(calls[0].init.redirect).toBe("error")
     // an alias reasons the same way its version does
     expect(models["subq-savant-latest"].variants).toEqual(VARIANTS)
   })
@@ -357,6 +367,8 @@ describe("auth.usage", () => {
     expect(usage).toEqual({ plan: "Pay as you go", windows: [] })
     expect(calls[0].input).toBe(`${BASE}/files?limit=1`)
     expect(calls[0].init.headers.authorization).toBe("Bearer sk-test")
+    // a redirect followed with the key on it is how the key leaks
+    expect(calls[0].init.redirect).toBe("error")
   })
 
   test("names the console button only for a magpie that shows card actions", async () => {

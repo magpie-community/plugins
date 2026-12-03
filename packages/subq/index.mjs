@@ -55,9 +55,6 @@ const CHAT = /^subq-savant(-|$)/
 const EFFORTS = { none: "low", minimal: "low", low: "low", medium: "high", high: "high", xhigh: "max", max: "max" }
 const VARIANTS = Object.fromEntries(["low", "high", "max"].map((e) => [e, { reasoningEffort: e }]))
 
-// Parameters SubQ rejects with 400 unsupported_parameter; sending nothing is
-// the same as sending their empty forms (logprobs false, logit_bias {}).
-const UNSUPPORTED = ["logprobs", "top_logprobs", "logit_bias", "audio", "web_search_options", "functions", "function_call"]
 
 // pretty names a model the docs don't list: subq-savant-1.5 → SubQ Savant 1.5
 function pretty(id) {
@@ -87,35 +84,36 @@ function normalize(body) {
   else delete body.reasoning_effort
   delete body.reasoning
 
-  // max_tokens caps the answer and the reasoning together: SubQ takes
-  // max_tokens, and its Responses-only max_completion_tokens is not a field here.
+  // max_tokens caps the answer and the reasoning together: Chat Completions
+  // takes max_tokens (its docs say so), and max_completion_tokens, which the
+  // Responses API spells max_output_tokens, is not a field here.
   if (body.max_completion_tokens !== undefined) {
     if (body.max_tokens === undefined) body.max_tokens = body.max_completion_tokens
     delete body.max_completion_tokens
   }
 
-  for (const name of UNSUPPORTED) delete body[name]
-  // Audio output is not served; text output in modalities is accepted.
-  if (Array.isArray(body.modalities) && body.modalities.includes("audio")) delete body.modalities
+  // None of the parameters SubQ doesn't serve is rewritten: logprobs,
+  // top_logprobs, logit_bias, audio, web_search_options, functions,
+  // function_call, modalities and response_format go as the caller sent them.
+  // SubQ accepts their empty forms and answers a real value with a 400
+  // unsupported_parameter that names the field (checked live: "functions is
+  // deprecated and not supported. Use tools and tool_choice."). Dropping one
+  // instead would serve an answer without what was asked for, and say nothing.
 
   // A tool call can be allowed or refused, never forced ("required" and a named
   // function are not supported).
   if (body.tool_choice !== undefined && body.tool_choice !== "auto" && body.tool_choice !== "none") body.tool_choice = "auto"
 
-  // Structured outputs are a JSON Schema here; plain JSON mode is not.
-  if (isObj(body.response_format) && body.response_format.type !== "json_schema") delete body.response_format
-
-  // Up to four stop sequences, each at most 256 characters.
+  // Up to four stop sequences, each at most 256 characters. A longer one is
+  // dropped rather than cut: a prefix would stop generation at a place the
+  // caller never asked for.
   if (Array.isArray(body.stop)) {
-    body.stop = body.stop
-      .filter((s) => typeof s === "string" && s !== "")
-      .slice(0, 4)
-      .map((s) => s.slice(0, 256))
+    body.stop = body.stop.filter((s) => typeof s === "string" && s !== "" && s.length <= 256).slice(0, 4)
     if (!body.stop.length) delete body.stop
-  } else if (typeof body.stop === "string") body.stop = body.stop.slice(0, 256)
+  } else if (typeof body.stop === "string" && body.stop.length > 256) delete body.stop
 
-  // Chat Completions stores nothing on SubQ: conversation state is the
-  // Responses API's (and `conversation` there, not `store`).
+  // `store` is not a field of this endpoint (conversation state is the
+  // Responses API's), so it is dropped rather than sent for nothing.
   delete body.store
 
   return body
