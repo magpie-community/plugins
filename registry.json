@@ -408,6 +408,16 @@
       }
     },
     { "package": "magpie-council-plugin", "name": "Magpie Council", "kind": "page", "icon": "https://raw.githubusercontent.com/JohnWangggg/magpie-council/main/magpie-plugin/page/icon.svg",
-      "summary": { "en": "Multi-model anonymous debate room in Magpie: live SSE round progress, Borda peer ranking, routing traces, follow-up rounds, provider right-click launch, and 2x PNG share cards. Runs a token-guarded local service on 127.0.0.1:3493 and calls only your local Magpie gateway. Needs the magpie-council binary installed first.", "zh": "Magpie 窗口内的多模型匿名对抗议会：SSE 实时直播轮次进度、Borda 同行打分、路由回溯、追问续辩、供应商右键快捷开会与 2x 高清长图导出。在 127.0.0.1:3493 启动带令牌保护的本地服务，只访问本地 Magpie 网关。需要先安装 magpie-council 可执行文件。" } }
+      "summary": { "en": "Multi-model anonymous debate room in Magpie: live SSE round progress, Borda peer ranking, routing traces, follow-up rounds, provider right-click launch, and 2x PNG share cards. Runs a token-guarded local service on 127.0.0.1:3493 and calls only your local Magpie gateway. Needs the magpie-council binary installed first.", "zh": "Magpie 窗口内的多模型匿名对抗议会：SSE 实时直播轮次进度、Borda 同行打分、路由回溯、追问续辩、供应商右键快捷开会与 2x 高清长图导出。在 127.0.0.1:3493 启动带令牌保护的本地服务，只访问本地 Magpie 网关。需要先安装 magpie-council 可执行文件。" } },
+    {
+      "package": "magpie-ducoro",
+      "name": "Ducoro",
+      "kind": "agent",
+      "icon": "https://raw.githubusercontent.com/YE4IM/magpie-ducoro/main/assets/ducoro.svg",
+      "summary": {
+        "en": "Sync Magpie models, connectors, skills and instructions with Ducoro, with per-Bot assignments, change previews and recovery records. Requires Ducoro and its CLI.",
+        "zh": "将 Magpie 的模型、连接器、技能和指令同步到 Ducoro，支持按 Bot 分配、变更预览与恢复记录。需要安装 Ducoro 及其 CLI。"
+      }
+    }
   ]
 }
