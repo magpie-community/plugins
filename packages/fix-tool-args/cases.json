@@ -1418,5 +1418,754 @@
     ]
    }
   ]
+ },
+ {
+  "name": "hold: a chunk with a fragment keeps its content and role",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "role": "assistant",
+        "content": "Looking ",
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "h1",
+          "type": "function",
+          "function": {
+           "name": "read",
+           "arguments": "{\"p\":"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "function": {
+           "arguments": "\"x\"}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "role": "assistant",
+       "content": "Looking "
+      }
+     }
+    ]
+   },
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "h1",
+         "type": "function",
+         "function": {
+          "name": "read",
+          "arguments": "{\"p\":\"x\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "hold: the finish chunk keeps its reasoning_content",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "h2",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"a\":1}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "reasoning_content": "done"
+       },
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "reasoning_content": "done",
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "h2",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"a\":1}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: bare key name is quoted",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "k-name",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{name:foo}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "k-name",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"name\":\"foo\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: bare key file_path is quoted",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "k-file_path",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{file_path:foo}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "k-file_path",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"file_path\":\"foo\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: bare key timeout is quoted",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "k-timeout",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{timeout:30}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "k-timeout",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"timeout\":30}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: bare key id is quoted",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "k-id",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{id:foo}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "k-id",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"id\":\"foo\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: bare literal and number values are not quoted",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "lit",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"a\":true,\"b\":false,\"c\":null,\"d\":42,\"e\":-1.5,\"f\":1e3}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "lit",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"a\":true,\"b\":false,\"c\":null,\"d\":42,\"e\":-1.5,\"f\":1e3}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: bare value 'npm test' that starts like a literal is quoted",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "v-npm ",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"cmd\":npm test}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "v-npm ",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"cmd\":\"npm test\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: bare value 'find . -name x' that starts like a literal is quoted",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "v-find",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"cmd\":find . -name x}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "v-find",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"cmd\":\"find . -name x\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: bare value 'test.js' that starts like a literal is quoted",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "v-test",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"cmd\":test.js}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "v-test",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"cmd\":\"test.js\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: bare value '2026-12-03' that starts like a literal is quoted",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "v-2026",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"cmd\":2026-12-03}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "v-2026",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"cmd\":\"2026-12-03\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
  }
 ]
