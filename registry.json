@@ -401,6 +401,7 @@
       "package": "magpie-quota-hud",
       "name": "Quota HUD",
       "kind": "page",
+      "community": true,
       "icon": "https://raw.githubusercontent.com/biedongbin/magpie-quota-hud/main/page/icon.svg",
       "summary": {
         "en": "Every Magpie account's quota windows at a glance, on the desktop and in Claude Code. A floating macOS panel in five layouts (card, glass, compact, list, numbers), adjustable background and content opacity, and a right-click menu for the plugin page, refresh and quit. The same percentages go into Claude Code's status line: append, replace only the quota part, or restore the original. Disabled accounts are filtered, old readings are marked, and Magpie is asked to refresh when a reading falls behind.",
