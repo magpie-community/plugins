@@ -493,7 +493,9 @@ function killGroup(pid) {
 
 // acpTier is the tier agy acp's session/new names for the signed-in
 // account ({ id, name }), or null when it names none or doesn't answer.
-export function acpTier(file, folderArgs, { cwd, env, deadline, signal }) {
+// acpArgs and clientInfo are what a turn's agy acp is run with (index.mjs:
+// the same flags and client name), so this one looks like any other.
+export function acpTier(file, folderArgs, { cwd, env, deadline, signal, acpArgs = [], clientInfo }) {
   return new Promise((resolve) => {
     let child
     let done = false
@@ -511,7 +513,7 @@ export function acpTier(file, folderArgs, { cwd, env, deadline, signal }) {
     const abortNow = () => finish(null)
     if (signal?.aborted || Date.now() >= deadline) return finish(null)
     try {
-      child = spawn(file, ["acp", ...folderArgs], { cwd, env, detached: true, stdio: ["pipe", "pipe", "ignore"] })
+      child = spawn(file, ["acp", ...acpArgs, ...folderArgs], { cwd, env, detached: true, stdio: ["pipe", "pipe", "ignore"] })
     } catch {
       return finish(null)
     }
@@ -548,7 +550,7 @@ export function acpTier(file, folderArgs, { cwd, env, deadline, signal }) {
         }
       }
     })
-    send(1, "initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } })
+    send(1, "initialize", { protocolVersion: 1, ...(clientInfo ? { clientInfo } : {}), clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } })
   })
 }
 
@@ -671,9 +673,9 @@ export function parseStatusLineQuota(quota) {
 
 // served is the quota of an account print mode refused at the eligibility
 // check while agy serves it (above), or null: the refusal then stands.
-async function servedQuota(agy, folder, options) {
+async function servedQuota(agy, folder, options, acp = {}) {
   if (!terminalSpawn()) return null
-  const tier = await acpTier(agy, folder?.gateway ? ["--gemini-dir", folder.dir] : [], options)
+  const tier = await acpTier(agy, folder?.gateway ? ["--gemini-dir", folder.dir] : [], { ...options, ...acp })
   if (!tier) return null
   const quota = await statusLineQuota(agy, folder?.gateway ? ["--gemini_dir", folder.dir] : [], options)
   if (!quota) return null
@@ -694,6 +696,10 @@ export async function fetchUsage(agy, {
   // one reading it makes, when the user asks for it: agy's own /usage, run
   // headless, and nothing else (plugins#1824)
   printOnly = false,
+  // what a turn's agy acp is run with (index.mjs): its flags, by agy
+  // (async), and its client name
+  acpArgs = async () => [],
+  clientInfo,
 } = {}) {
   if (!agy) throw new UsageError(NO_AGY)
   const folder = await geminiDir(agy)
@@ -774,7 +780,7 @@ export async function fetchUsage(agy, {
       : result.stderr + "\n" + result.stdout
     const failure = commandFailure(said)
     if (failure.ineligible && !printOnly) {
-      const served = await servedQuota(agy, folder, options)
+      const served = await servedQuota(agy, folder, options, { acpArgs: await acpArgs(agy).catch(() => []), clientInfo })
       if (served) return served
     }
     throw failure

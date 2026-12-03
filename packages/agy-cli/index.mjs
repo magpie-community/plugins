@@ -564,24 +564,33 @@ function offeredList() {
   return out.length ? out : null
 }
 
-// listOffered asks agy acp, on the bridge's folder, what it offers now.
-async function listOffered(agyPath) {
+// listOffered is what agy acp offers this account. ask (a sign-in, or the
+// user's refresh): agy acp, on the bridge's folder, is asked now (askOffer).
+// Otherwise it is what a turn's session said last, and agy isn't started.
+async function listOffered(agyPath, { ask = false } = {}) {
+  if (!ask) return offeredList()
   ms().offeredStale = true
-  await probeOfferedOnce(agyPath)
+  await askOfferOnce(agyPath)
   return ms().offeredStale ? null : offeredList()
 }
 
-async function listAgyModels(agyPath) {
+// ask: the list is being asked for (a sign-in, a refresh, or no list yet),
+// so agy acp may be asked in place of `agy models`; asked says it was.
+async function listAgyModels(agyPath, { ask = false, asked = {} } = {}) {
   // a listing nobody asked for doesn't run an agy that would start its own
   // Google sign-in (signin.mjs); the catalog it has stays
   if (await backgroundBlocked()) return null
-  if (await gatewayListed(agyPath)) return listOffered(agyPath)
+  if (await gatewayListed(agyPath)) {
+    asked.offer = ask
+    return listOffered(agyPath, { ask })
+  }
   const { err, stdout, stderr, code, timedOut } = await execOnce(agyPath, await modelsArgs(agyPath), { timeoutMs: 15_000, unrefTimer: true })
   // null, not FALLBACK_MODELS: a failed listing must not overwrite a dynamic catalog.
   if (err || timedOut || code !== 0) {
     if (err || timedOut) return null
     const why = agyRefusal(`${stderr}\n${stdout}`)
-    const served = await servedDespite(agyPath, why)
+    if (ask && isEligibilityRefusal(why)) asked.offer = true
+    const served = await servedDespite(agyPath, why, { ask })
     noteRefusal(served ? "" : why)
     return served
   }
@@ -595,12 +604,14 @@ async function listAgyModels(agyPath) {
 // refuse on that entry ("Eligibility check failed"), while agy acp, which
 // every turn runs on, serves the account. So an eligibility refusal is the
 // account's only when agy acp names no tier for it either or offers no
-// model; otherwise what agy acp offers is the account's list.
-async function servedDespite(agyPath, why) {
+// model; otherwise what agy acp offers is the account's list. agy acp is
+// asked only when the list is (ask: a sign-in, a refresh, no list yet);
+// otherwise the tier and offer a turn's session named last are what it
+// says (kept in models.json across restarts).
+async function servedDespite(agyPath, why, { ask = false } = {}) {
   if (!isEligibilityRefusal(why)) return null
-  const list = await listOffered(agyPath)
+  const list = await listOffered(agyPath, { ask })
   if (!ms().acpTier) return null
-  // asked within the last minute (probeOfferedOnce): what it offered then
   return list || offeredList()
 }
 
@@ -690,7 +701,9 @@ function parseAgyModels(stdout) {
 // exit code alone can't say so, so a listing without one model in it is
 // not signed in either. The listing it read is the catalog's, and what agy
 // acp offers is asked at once (#1064): `agy models` and the session each
-// take seconds on a real agy, and the host lists models right after.
+// take seconds on a real agy, and the host lists models right after. A
+// sign-in is one of the two times agy acp is asked with no turn (the
+// other is the user's refresh): the user just added the account.
 const OFFERED_SIGNIN_WAIT_MS = 3_000
 
 async function probeSignedIn(agy) {
@@ -700,7 +713,7 @@ async function probeSignedIn(agy) {
   const blocked = await backgroundBlocked({ fresh: true })
   if (blocked) return { ok: false, why: blocked }
   if (await gatewayListed(agy)) {
-    const list = await listOffered(agy)
+    const list = await listOffered(agy, { ask: true })
     if (!list) return { ok: false, why: "agy acp offered no model: agy is not signed in to Google" }
     useAgyPath(agy)
     storeListedCatalog(agy, list, Date.now())
@@ -714,15 +727,14 @@ async function probeSignedIn(agy) {
     if (list) {
       useAgyPath(agy)
       storeListedCatalog(agy, list, Date.now())
-      ms().wantOfferedProbe = true
-      await briefly(probeOfferedOnce(agy), OFFERED_SIGNIN_WAIT_MS)
+      await briefly(askOfferOnce(agy), OFFERED_SIGNIN_WAIT_MS)
     }
     return { ok: true }
   }
   // Google turned the account away (#3501): signing in again took, and
   // Google still refuses it; say so, not agy's last line alone
   const refused = !probe.err && !probe.timedOut ? agyRefusal(`${probe.stderr}\n${probe.stdout}`) : ""
-  const served = await servedDespite(agy, refused)
+  const served = await servedDespite(agy, refused, { ask: true })
   if (served) {
     noteRefusal("")
     useAgyPath(agy)
@@ -740,23 +752,22 @@ async function probeSignedIn(agy) {
 }
 
 const EFFORT_ORDER = ["minimal", "low", "medium", "high", "xhigh", "max"]
+// How long a listing is taken as what agy lists now: a request for a model
+// it lacks is turned away at once when another account lists it (#1542).
+// A listing older than this is still served, and isn't asked again for its
+// age: agy is asked for the list only at a sign-in, when the user refreshes
+// it, or when there is none (loadModelCatalog).
 const MODEL_CATALOG_TTL_MS = 5 * 60 * 1000
 const MODEL_CATALOG_FAST_WAIT_MS = 500
 const MODEL_CATALOG_RETRY_MS = 5_000
-// How long what agy acp offered is believed: Google can swap the offered
-// model ids server-side, and a learned offer then filters the catalog to
-// models ACP no longer offers while hiding the ones it does (2026-11-27:
-// the gateway listed claude-4-6 / gemini-3.1-flash-image and omitted
-// gemini-4-neon/carbon/argon and claude-5-5 for hours). Past this, the
-// offer is stale and asked again. 60 minutes: the offer changes rarely,
-// and a probe is a fresh agy acp spawn per account, so re-probing on the
-// catalog's 5-minute cadence would spawn far more often than the job
-// needs. A request for a model the offer lacks while `agy models` lists it
-// asks again sooner (recheckOffer, plugins#1804).
-const OFFERED_TTL_MS = 60 * 60 * 1000
-// How often a request may ask agy acp again for its account's offer: the
-// offer lacks the model asked for while `agy models` lists it and another
+// How long models() waits for a refresh the user asked for: the host gives
+// a listing about 15s (listWait), and a real agy takes seconds for `agy
+// models` and as long again for agy acp's session.
+const MODEL_CATALOG_REFRESH_WAIT_MS = 12_000
+// How often a request may turn the offer stale for its account: the offer
+// lacks the model asked for while `agy models` lists it and another
 // account's list has it, which would turn the request away (plugins#1804).
+// The request's own session then says what agy acp offers now.
 const OFFER_RECHECK_MS = 5 * 60 * 1000
 
 // What is learnt of the models is each account's own (#1229): accounts on
@@ -765,23 +776,29 @@ const OFFER_RECHECK_MS = 5 * 60 * 1000
 // account's models() in that account (inAccount), serves their union, and
 // sends a request for a model only to an account that lists it.
 //
+// An idle account sends Google nothing of its own (Discord, 12-03: Google
+// banned an Antigravity account no agent had used, while the plugin had run
+// `agy models` for it every few minutes and opened an agy acp session with
+// no prompt every hour). Its list and offer are kept in
+// models.json across restarts and served as they are. agy is asked for
+// them only at a sign-in, when the user refreshes the list, or when there
+// is none; a turn's own session says what agy acp offers as it opens.
+//
 // - cachedModelCatalog: the last `agy models` list (static until one).
 // - modelCatalogRefreshPromise: the listing running now.
-// - wantOfferedProbe: a caller lists models (provider.models), so a listing
-//   that lands asks agy acp what it offers right away, not on the next
-//   models() call (#1064).
 // - acpOfferedModels, acpOfferedKey: `agy models` lists every model of the
 //   account, while agy's ACP server offers a client only some of them. A
 //   session's model option (and its models.availableModels) says which;
 //   the catalog keeps to that. Before any session has said, only Gemini
 //   models are served.
-// - offeredStale: acpOfferedModels is what agy acp offered before (saved in
-//   models.json by an earlier run, or before `agy models` listed something
-//   else): served until agy acp is asked again, never believed for good.
-//   shenggxhz (X, 11-17) moved from Pro to Ultra and kept the Pro account's
-//   offer, which filtered Gemini 4 out of Ultra's listing.
-// - offeredProbePromise, offeredProbeAt, offeredGen: the probe below.
-// - offerRecheckAt: when a request last asked the offer again
+// - acpTier: the tier agy acp's session/new names for the account
+//   (plugins#1602).
+// - offeredStale: acpOfferedModels is in doubt (a session's update dropped
+//   models, `agy models` listed something else, or a request found it short
+//   of a model another account has): it is still served, but no request is
+//   turned away by it until a session says again.
+// - offerAskPromise, offeredGen: askOffer below.
+// - offerRecheckAt: when a request last put the offer in doubt
 //   (recheckOffer).
 const modelStates = new Map()
 
@@ -792,14 +809,11 @@ function ms() {
     state = {
       cachedModelCatalog: fallbackModelCatalog(),
       modelCatalogRefreshPromise: null,
-      wantOfferedProbe: false,
       acpOfferedModels: null,
       acpOfferedKey: "",
       acpTier: null,
       offeredStale: false,
-      offeredAt: 0,
-      offeredProbePromise: null,
-      offeredProbeAt: null,
+      offerAskPromise: null,
       offeredGen: 0,
       offerRecheckAt: null,
     }
@@ -824,9 +838,13 @@ function offeredFamily(id) {
 }
 
 // update: the offer comes from a session's config_option_update, not from
-// a session agy just opened.
-function noteOfferedModels(configOptions, models, { update = false } = {}) {
+// a session agy just opened. tier: the tier the opened session names
+// (_meta.antigravity.tier.id), null when it names none; left out, the
+// tier known stays (a resumed session, an update).
+function noteOfferedModels(configOptions, models, { update = false, tier } = {}) {
   const offered = offeredModelsOf(configOptions, models)
+  const tierChanged = tier !== undefined && (tier || null) !== ms().acpTier
+  if (tierChanged) ms().acpTier = tier || null
   if (!offered.length) return
   const names = new Map(offered.map(model => [model.id, typeof model.name === "string" && model.name ? model.name : model.id]))
   const key = [...names.keys()].sort().join("\n")
@@ -848,11 +866,16 @@ function noteOfferedModels(configOptions, models, { update = false } = {}) {
     }
   }
   ms().offeredStale = false
-  ms().offeredAt = Date.now()
-  if (key === ms().acpOfferedKey) return
+  // a session that names a tier and offers models serves the account, so
+  // an eligibility refusal `agy models` gave isn't the account's
+  // (plugins#1602)
+  if (ms().acpTier && isEligibilityRefusal(refusalOf())) noteRefusal("")
+  if (key === ms().acpOfferedKey && !tierChanged) return
   ms().acpOfferedModels = names
   ms().acpOfferedKey = key
-  if (ms().cachedModelCatalog?.agyPath) saveCatalog(ms().cachedModelCatalog.agyPath, { offered: [...names].map(([id, name]) => ({ id, name })) })
+  if (ms().cachedModelCatalog?.agyPath) {
+    saveCatalog(ms().cachedModelCatalog.agyPath, { offered: [...names].map(([id, name]) => ({ id, name })), tier: ms().acpTier })
+  }
 }
 
 // A model the session offers that `agy models` did not list is served as is.
@@ -868,24 +891,23 @@ function offeredFilter(list) {
     (modelFamilyId(model) && ms().acpOfferedModels.has(modelFamilyId(model)))))
 }
 
-// Before any request has opened a session, ask agy itself: a short `agy acp`
-// that opens a session (no prompt) and reads what it offers, so the catalog
-// lists Claude and GPT-OSS without a Gemini request first. Approach from
-// yulong-ge's antigravity-official-acp (#854).
+// What agy acp offers, asked with no turn: a short `agy acp` that opens a
+// session (no prompt) and reads what it offers, so the catalog lists Claude
+// and GPT-OSS before the first request. Approach from yulong-ge's
+// antigravity-official-acp (#854). Asked only when the user acts: at a
+// sign-in (probeSignedIn) and when the user refreshes the list. It runs
+// agy as a turn does (the same flags and client name).
 const OFFERED_PROBE_TIMEOUT_MS = 30_000
-const OFFERED_PROBE_RETRY_MS = 60_000
-// Bumped when what was learnt about an agy no longer holds (another
-// executable, a new sign-in): a probe still running for the old one is
-// not believed.
 
+// Bumped when what was learnt about an agy no longer holds (another
+// executable, a new sign-in): an ask still running for the old one is not
+// believed.
 function forgetOffered() {
   ms().acpOfferedModels = null
   ms().acpOfferedKey = ""
   ms().acpTier = null
   ms().offeredStale = false
-  ms().offeredAt = 0
-  ms().offeredProbePromise = null
-  ms().offeredProbeAt = null
+  ms().offerAskPromise = null
   ms().offerRecheckAt = null
   ms().offeredGen++
 }
@@ -911,7 +933,7 @@ function killQuietly(child) {
   }
 }
 
-async function probeOfferedModels(agyPath) {
+async function askOffer(agyPath) {
   const state = ms()
   const home = currentHome()
   const gen = state.offeredGen
@@ -923,8 +945,9 @@ async function probeOfferedModels(agyPath) {
     // on the folder a turn runs on, so it offers what a turn is served
     // (appGatewayOn: on ~/.gemini it would offer the app's gateway's)
     const own = await geminiDirArgs(agyPath)
+    const args = ["acp", ...await noDefaultCustomizationsArgs(agyPath), ...await telemetryArgs(agyPath), ...own.args]
     workspace = await fs.promises.mkdtemp(path.join(os.tmpdir(), "magpie-agy-models-"))
-    child = spawnAgy(agyPath, ["acp", ...own.args], { cwd: workspace, stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
+    child = spawnAgy(agyPath, args, { cwd: workspace, stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
     child.on("error", () => conn?.close(new Error("agy acp failed to start")))
     child.on("close", () => conn?.close(new Error("agy acp exited")))
     child.stdin?.on("error", () => {})
@@ -950,8 +973,7 @@ async function probeOfferedModels(agyPath) {
         inAccount(home, () => {
           // the tier agy acp says the account is served on (plugins#1602)
           const tier = session?._meta?.antigravity?.tier?.id
-          ms().acpTier = typeof tier === "string" && tier ? tier : null
-          noteOfferedModels(session?.configOptions, session?.models)
+          noteOfferedModels(session?.configOptions, session?.models, { tier: typeof tier === "string" && tier ? tier : null })
         })
       }
       const caps = init?.agentCapabilities ?? {}
@@ -960,7 +982,8 @@ async function probeOfferedModels(agyPath) {
       }
     })()])
   } catch {
-    // Unknown: keep serving Gemini only, and try again later.
+    // Unknown: what was known stays (Gemini only when nothing was), until
+    // a turn's session says or the user refreshes again.
   } finally {
     clearTimeout(timer)
     conn?.close(new Error("probe done"))
@@ -969,35 +992,26 @@ async function probeOfferedModels(agyPath) {
   }
 }
 
-function probeOfferedOnce(agyPath) {
-  // A learned offer is never believed for good: past the TTL it is stale,
-  // so the early return below no longer holds it back and agy acp is
-  // asked again. The 60s retry gate still bounds how often a probe starts.
-  if (ms().acpOfferedModels && ms().offeredAt && Date.now() - ms().offeredAt >= OFFERED_TTL_MS) ms().offeredStale = true
-  if ((ms().acpOfferedModels && !ms().offeredStale) || ms().offeredProbePromise) return ms().offeredProbePromise
-  const now = Date.now()
-  if (ms().offeredProbeAt !== null && now - ms().offeredProbeAt < OFFERED_PROBE_RETRY_MS) return null
-  ms().offeredProbeAt = now
-  const probe = probeOfferedModels(agyPath).finally(() => {
-    if (ms().offeredProbePromise === probe) ms().offeredProbePromise = null
+// askOfferOnce asks once at a time for the account.
+function askOfferOnce(agyPath) {
+  if (ms().offerAskPromise) return ms().offerAskPromise
+  const ask = askOffer(agyPath).finally(() => {
+    if (ms().offerAskPromise === ask) ms().offerAskPromise = null
   })
-  ms().offeredProbePromise = probe
-  return probe
+  ms().offerAskPromise = ask
+  return ask
 }
 
-// recheckOffer asks agy acp again what this account offers, for a request
-// whose model the offer lacks while `agy models` lists it (plugins#1804).
-// At most once in OFFER_RECHECK_MS for an account, past the probes' own
-// retry gate; a probe that fails leaves the offer stale, which is unknown.
-async function recheckOffer(agyPath) {
+// recheckOffer puts the account's offer in doubt for a request whose model
+// the offer lacks while `agy models` lists it (plugins#1804): the request
+// goes on, and its own session says what agy acp offers now (a model it
+// still doesn't offer is then turned away by #setModel: selection.offered). At most once in
+// OFFER_RECHECK_MS for an account; agy acp isn't asked apart from the turn.
+function recheckOffer() {
   const now = Date.now()
   if (ms().offerRecheckAt !== null && now - ms().offerRecheckAt < OFFER_RECHECK_MS) return
   ms().offerRecheckAt = now
-  if (!ms().offeredProbePromise) {
-    ms().offeredStale = true
-    ms().offeredProbeAt = null
-  }
-  await briefly(probeOfferedOnce(agyPath), OFFERED_PROBE_TIMEOUT_MS)
+  ms().offeredStale = true
 }
 
 // Web search, as agy itself searches (Kayphoon, magpie#7632): a session on
@@ -1351,10 +1365,35 @@ function fallbackModelCatalog(agyPath = null, { replace = false } = {}) {
 }
 
 // The last list `agy models` gave, kept beside sessions.json per agy
-// executable (#1086): after a restart the host lists it at once, instead of
-// the Gemini-only fallback until agy answers again. It is served as stale
-// (fetchedAt 0), so the first models() call still asks agy.
+// executable (#1086), with when it was listed (fetchedAt), what agy acp
+// offered last and the tier it named: after a restart the account's list
+// is served as it was, and agy isn't asked again until a sign-in, the
+// user's refresh, or a turn's own session. Another account's entry counts
+// for anotherAccountLists only while it is this young.
 const SAVED_CATALOG_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000
+
+// The last models.json read whole: a half-written or hand-edited file
+// leaves it as it was, and saveCatalog writes over that, not over nothing
+// (which would drop every other account's entry).
+let lastGoodCatalogs = null
+
+function readCatalogs() {
+  const data = JSON.parse(fs.readFileSync(modelCatalogFile(), "utf8"))
+  if (data?.version !== 1 || !data.byAgy || typeof data.byAgy !== "object") throw new Error("not a models.json")
+  lastGoodCatalogs = { file: modelCatalogFile(), byAgy: data.byAgy }
+  return data.byAgy
+}
+
+// catalogsOrLastGood is models.json's entries, or the last good read of the
+// same file when it can't be read now (missing: none).
+function catalogsOrLastGood() {
+  try {
+    return readCatalogs()
+  } catch (error) {
+    if (error?.code === "ENOENT") return {}
+    return lastGoodCatalogs?.file === modelCatalogFile() ? lastGoodCatalogs.byAgy : null
+  }
+}
 
 function modelCatalogFile() {
   return path.join(path.dirname(sessionStateFile()), "models.json")
@@ -1376,16 +1415,19 @@ function validModelRow(row) {
 function readSavedCatalog(agyPath) {
   if (!agyPath) return null
   try {
-    const data = JSON.parse(fs.readFileSync(modelCatalogFile(), "utf8"))
-    const entry = data?.version === 1 && data.byAgy && Object.hasOwn(data.byAgy, catalogKey(agyPath)) ? data.byAgy[catalogKey(agyPath)] : null
-    if (!entry || !Number.isFinite(entry.at) || Date.now() - entry.at > SAVED_CATALOG_MAX_AGE_MS) return null
-    // A half-written or hand-edited file means "unknown": the fallback serves.
+    const byAgy = catalogsOrLastGood()
+    const entry = byAgy && Object.hasOwn(byAgy, catalogKey(agyPath)) ? byAgy[catalogKey(agyPath)] : null
+    if (!entry || !Number.isFinite(entry.at)) return null
+    // A hand-edited entry means "unknown": the fallback serves.
     if (!Array.isArray(entry.list) || !entry.list.length || !entry.list.every(validModelRow)) return null
     const offered = Array.isArray(entry.offered) && entry.offered.length &&
       entry.offered.every(row => validModelRow(row) && row.effort === undefined)
       ? entry.offered
       : null
-    return { list: entry.list.map(savedRow), offered: offered && offered.map(({ id, name }) => ({ id, name })) }
+    // a file written before fetchedAt was kept: listed when it was written
+    const fetchedAt = Number.isFinite(entry.fetchedAt) ? entry.fetchedAt : entry.at
+    const tier = typeof entry.tier === "string" && entry.tier ? entry.tier : null
+    return { list: entry.list.map(savedRow), offered: offered && offered.map(({ id, name }) => ({ id, name })), fetchedAt, tier }
   } catch {
     return null
   }
@@ -1395,27 +1437,32 @@ function savedRow({ id, name, effort }) {
   return effort ? { id, name, effort } : { id, name }
 }
 
-// saveCatalog merges what changed (the listing, or what agy acp offers) into
-// the agy's entry.
+// saveCatalog merges what changed (the listing, what agy acp offers, the
+// tier it names) into the agy's entry, through a temp file renamed over it.
 function saveCatalog(agyPath, change) {
   if (!agyPath) return
   const file = modelCatalogFile()
   try {
     withStateLock(file, () => {
-      let byAgy = {}
-      try {
-        const data = JSON.parse(fs.readFileSync(file, "utf8"))
-        if (data?.version === 1 && data.byAgy && typeof data.byAgy === "object") byAgy = data.byAgy
-      } catch {}
+      const byAgy = { ...(catalogsOrLastGood() || {}) }
       const key = catalogKey(agyPath)
-      const entry = { ...(byAgy[key] || {}), at: Date.now() }
-      if (change.list) entry.list = change.list.map(savedRow)
+      const now = Date.now()
+      const entry = { ...(byAgy[key] || {}), at: now }
+      if (change.list) {
+        entry.list = change.list.map(savedRow)
+        entry.fetchedAt = now
+      }
       if (change.offered) entry.offered = change.offered
+      if (change.tier !== undefined) {
+        if (change.tier) entry.tier = change.tier
+        else delete entry.tier
+      }
       if (!Array.isArray(entry.list)) return
       byAgy[key] = entry
       const temp = `${file}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
       fs.writeFileSync(temp, JSON.stringify({ version: 1, byAgy }) + "\n", { mode: 0o600 })
       fs.renameSync(temp, file)
+      lastGoodCatalogs = { file, byAgy }
     })
   } catch {}
 }
@@ -1430,10 +1477,10 @@ function anotherAccountLists(agyPath, model) {
   const base = model.replace(/-\d{8}$/, "")
   const bare = base.replace(/-(?:minimal|low|medium|high|xhigh|max)$/i, "")
   try {
-    const data = JSON.parse(fs.readFileSync(modelCatalogFile(), "utf8"))
-    if (data?.version !== 1 || !data.byAgy || typeof data.byAgy !== "object") return false
+    const byAgy = catalogsOrLastGood()
+    if (!byAgy) return false
     const mine = catalogKey(agyPath)
-    for (const [key, entry] of Object.entries(data.byAgy)) {
+    for (const [key, entry] of Object.entries(byAgy)) {
       if (key === mine || (key !== agyPath && !key.startsWith(agyPath + "#"))) continue
       // an account removed since leaves its entry behind, not its home
       const id = key === agyPath ? "" : key.slice(agyPath.length + 1)
@@ -1457,14 +1504,19 @@ function anotherAccountLists(agyPath, model) {
 function startingModelCatalog(agyPath) {
   const saved = readSavedCatalog(agyPath)
   if (!saved) return fallbackModelCatalog(agyPath, { replace: true })
-  // What agy acp offered last time, until a session of this run says.
+  // What agy acp offered last time, and the tier it named, until a session
+  // of this run says: believed as it was, as the list is.
   if (saved.offered && !ms().acpOfferedModels) {
     ms().acpOfferedModels = new Map(saved.offered.map(({ id, name }) => [id, name]))
     ms().acpOfferedKey = [...ms().acpOfferedModels.keys()].sort().join("\n")
-    ms().offeredStale = true
+    ms().offeredStale = false
   }
+  if (saved.tier && !ms().acpTier) ms().acpTier = saved.tier
   // The usage reader names ids on its windows from the catalog being served.
   storeCatalogRows(saved.list)
+  // fetchedAt stays 0 here: a list this run hasn't heard from agy doesn't
+  // fail a request fast (liveList), as the account may have changed plan
+  // since; the file keeps when it was listed.
   return { agyPath, list: saved.list, catalog: null, offeredKey: null, isFallback: false, fetchedAt: 0, lastAttemptAt: null }
 }
 
@@ -1502,13 +1554,12 @@ function storeListedCatalog(agyPath, list, lastAttemptAt) {
 }
 
 // catalogWarming is the background work that can still change what models()
-// lists (the listing, then the session probe it starts), or null when there
-// is none. Hosts that read the list once (OpenCode 2.x's adapter) read it
-// again when this ends.
+// lists (a listing, or an ask of agy acp at a sign-in or refresh), or null
+// when there is none. Hosts that read the list once (OpenCode 2.x's
+// adapter) read it again when this ends.
 function catalogWarming() {
   // every account's: the host reading the list is in no account's scope
-  // A listing that lands starts the probe, so look again after each wait.
-  const pending = () => [...modelStates.values()].flatMap(state => [state.modelCatalogRefreshPromise, state.offeredProbePromise]).find(Boolean)
+  const pending = () => [...modelStates.values()].flatMap(state => [state.modelCatalogRefreshPromise, state.offerAskPromise]).find(Boolean)
   if (!pending()) return null
   return (async () => {
     for (let promise; (promise = pending());) await promise.catch(() => {})
@@ -1516,55 +1567,47 @@ function catalogWarming() {
   })()
 }
 
-// Magpie gives models() about two seconds, while `agy models` can take longer.
-// Serve the last catalog (static until the first success), refresh it in the
-// background at most once at a time, and wait for that refresh only briefly.
-// probeOffered: the caller is listing models (provider.models), not routing a
-// request that is about to open a session of its own.
-async function loadModelCatalog(agyPath, { probeOffered = false } = {}) {
+// loadModelCatalog serves the account's last list as it is: it lists with
+// agy only when there is none yet (the static fallback serves meanwhile,
+// tried again at most every MODEL_CATALOG_RETRY_MS), or when the user asked
+// for it (refresh), and then asks agy acp what it offers too. A list is
+// never listed again for its age: an idle account sends Google nothing.
+// Magpie gives models() a few seconds, while `agy models` can take longer,
+// so the listing runs in the background and is waited for only briefly.
+async function loadModelCatalog(agyPath, { refresh = false } = {}) {
   useAgyPath(agyPath)
-  if (probeOffered) ms().wantOfferedProbe = true
   const current = ms().cachedModelCatalog
   if (!agyPath) return catalogOf(current)
   const now = Date.now()
-  if (!current.isFallback && now - current.fetchedAt < MODEL_CATALOG_TTL_MS) {
-    // A signed-in agy whose offer is unknown yet is asked in the background.
-    if (probeOffered) probeOfferedOnce(agyPath)
-    return catalogOf(current)
-  }
+  if (!current.isFallback && !refresh) return catalogOf(current)
+  // an account Google turned away isn't asked again on its own: a sign-in
+  // or the user's refresh asks, and the list magpie had stays meanwhile
+  if (!refresh && refusalOf()) return catalogOf(current)
   if (!ms().modelCatalogRefreshPromise &&
-      (current.lastAttemptAt === null || now - current.lastAttemptAt >= MODEL_CATALOG_RETRY_MS)) {
+      (refresh || current.lastAttemptAt === null || now - current.lastAttemptAt >= MODEL_CATALOG_RETRY_MS)) {
     current.lastAttemptAt = now
-    const refresh = listAgyModels(agyPath).then((list) => {
+    // A listing runs only on a refresh or with no list yet, so where
+    // `agy models` can't list for the account (the app's gateway, an
+    // eligibility refusal agy acp serves anyway) agy acp is asked in its
+    // place. The offer apart from that is asked on a refresh only.
+    const asked = {}
+    const listing = listAgyModels(agyPath, { ask: true, asked }).then(async (list) => {
       if (list?.length && ms().cachedModelCatalog === current) {
         storeListedCatalog(agyPath, list, current.lastAttemptAt)
-        // `agy models` answered, so agy is signed in: ask what agy acp
-        // offers now, while the host still waits for its first list.
-        if (ms().wantOfferedProbe) probeOfferedOnce(agyPath)
+        // the user asked: what agy acp offers is asked too, unless the
+        // listing asked it already (a gateway agy, an eligibility refusal)
+        if (refresh && !asked.offer) await askOfferOnce(agyPath)
       }
     }).catch(() => {
       // Keep the last successful catalog, including dynamic-only models.
     }).finally(() => {
-      if (ms().modelCatalogRefreshPromise === refresh) ms().modelCatalogRefreshPromise = null
+      if (ms().modelCatalogRefreshPromise === listing) ms().modelCatalogRefreshPromise = null
     })
-    ms().modelCatalogRefreshPromise = refresh
+    ms().modelCatalogRefreshPromise = listing
   }
   if (ms().modelCatalogRefreshPromise) {
-    let timer
-    try {
-      await Promise.race([
-        ms().modelCatalogRefreshPromise,
-        new Promise((resolve) => { timer = setTimeout(resolve, MODEL_CATALOG_FAST_WAIT_MS) }),
-      ])
-    } finally {
-      clearTimeout(timer)
-    }
+    await briefly(ms().modelCatalogRefreshPromise, refresh ? MODEL_CATALOG_REFRESH_WAIT_MS : MODEL_CATALOG_FAST_WAIT_MS)
   }
-  // `agy models` answered, so agy is signed in: learn what its ACP server
-  // offers this client, waiting for it as briefly as for the listing.
-  // A saved list (fetchedAt 0) is not an answer from this agy yet.
-  const probe = probeOffered && !ms().cachedModelCatalog.isFallback && ms().cachedModelCatalog.fetchedAt > 0 ? probeOfferedOnce(agyPath) : null
-  if (probe) await briefly(probe, MODEL_CATALOG_FAST_WAIT_MS)
   return catalogOf(ms().cachedModelCatalog)
 }
 
@@ -3220,7 +3263,12 @@ class Proc {
     // A resumed session reports the account default; always apply the selection.
     this.currentModel = session?.models?.currentModelId ?? null
     this.configOptions = Array.isArray(session?.configOptions) ? session.configOptions : []
-    inAccount(this.home, () => noteOfferedModels(this.configOptions, session?.models))
+    // what agy acp offers the account, and the tier it names, as the turn's
+    // own session says: kept for listings (models.json), so agy acp is
+    // never asked apart from a turn but at a sign-in or the user's refresh
+    const tier = session?._meta?.antigravity?.tier?.id
+    this.offeredHere = offeredModelsOf(this.configOptions, session?.models).map(model => model.id)
+    inAccount(this.home, () => noteOfferedModels(this.configOptions, session?.models, typeof tier === "string" && tier ? { tier } : {}))
     const configured = Date.now()
     if (this.model) await this.#setModel(this.model, this.selection, this.resumed)
     this.phases.set_model_ms = Date.now() - configured
@@ -3244,6 +3292,14 @@ class Proc {
     try {
       let configured = false
       const target = this.configMethodUnsupported ? null : configModelSelection(this.configOptions, model, selection)
+      // a request let through while the offer was in doubt (recheckOffer,
+      // plugins#1804): this session says what agy acp offers now, and a
+      // model it still doesn't offer is turned away, as another signed-in
+      // account lists it
+      if (selection?.offered && this.offeredHere?.length &&
+        !this.offeredHere.some(id => offeredFamily(id) === offeredFamily(model))) {
+        throw Object.assign(new Error("another signed-in agy account lists it"), { offerLacks: true })
+      }
       if (target) {
         try {
           if (force || target.config.currentValue !== target.value) await this.#setConfig(target.config, target.value)
@@ -3268,6 +3324,11 @@ class Proc {
         await this.conn.request("session/set_model", { sessionId: this.sessionId, modelId: model }, 30_000)
       }
     } catch (error) {
+      if (error.offerLacks) {
+        const wrapped = new Error(`agy bridge: model ${selection?.model || model} is unavailable to this agy account; ${error.message}`)
+        wrapped.statusCode = 400
+        throw wrapped
+      }
       // Google turned the account away (#3501): agy's session offers no
       // model at all, so every model is "unknown". That is the account.
       const refused = await refusalNow(this.agyPath).catch(() => "")
@@ -11167,7 +11228,12 @@ const toldNotHeld = new Set()
 function readUsageOf(home, email = "", printOnly = false) {
   const key = home ?? ""
   let read = usageReaders.get(key)
-  if (!read) usageReaders.set(key, (read = createUsageReader(findAgy, { geminiDir: usageGeminiDir })))
+  if (!read) {
+    // agy acp, when the reading starts one (usage.mjs's servedQuota), is
+    // run as a turn's is: the same flags and client name
+    const acpArgs = async (agy) => [...await noDefaultCustomizationsArgs(agy), ...await telemetryArgs(agy)]
+    usageReaders.set(key, (read = createUsageReader(findAgy, { geminiDir: usageGeminiDir, acpArgs, clientInfo: CLIENT_INFO })))
+  }
   return inAccount(home, async () => {
     if (email) {
       let stored = null
@@ -11443,14 +11509,15 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
             const missing = () => aliased || offerLacks() ||
               (!(ms().acpOfferedModels && !ms().offeredStale) && liveList && !catalogHasModel(listed.routing ?? listed, requestedModel))
             let missingHere = missing()
+            let rechecked = false
             // what agy acp offered may be short of what it offers now
             // (plugins#1804): a model `agy models` lists for this account
-            // has its offer asked again before the request is turned away.
-            // An offer that couldn't be read is unknown, and the request
-            // goes on by the listing.
+            // puts the offer in doubt, and the request goes on by the
+            // listing; its own session says what agy acp offers now.
             if (missingHere && !aliased && offerLacks() && catalogHasModel(routing, requestedModel) &&
               anotherAccountLists(agy, requestedModel)) {
-              await recheckOffer(agy)
+              recheckOffer()
+              rechecked = true
               listed = catalogOf(ms().cachedModelCatalog)
               model = resolveAgyModel(listed, requestedModel, body, saidEffort)
               missingHere = missing()
@@ -11463,7 +11530,7 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
             if (media && !(takesMedia(requestedModel) && takesMedia(model))) {
               return jsonError(400, `agy bridge: video, audio or PDF input to ${requestedModel} is not supported. Choose a Gemini model`, undefined, { noRetry: true })
             }
-            const selection = { model: requestedModel, effort: requestedEffort(body, saidEffort) }
+            const selection = { model: requestedModel, effort: requestedEffort(body, saidEffort), ...(rechecked ? { offered: true } : {}) }
             // Claude Code's AgentSummary in short notes (opt-in, plugins#1701):
             // answered by a one-shot, tool-free agy on the resolved model,
             // before anything reads the worker's history or tool results
@@ -11849,8 +11916,9 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
        if (own.refuse) throw new Error(own.refuse)
        return inAccount(own.home, async () => {
         const agy = findAgy()
-        // Never force a refresh here: Magpie times models() out after about two seconds.
-        const catalog = await loadModelCatalog(agy, { probeOffered: true })
+        // The account's last list, as it is: agy is asked only when there
+        // is none, or when the user refreshes the list (ctx.refresh).
+        const catalog = await loadModelCatalog(agy, { refresh: ctx?.refresh === true })
         // Google turned the account away (#3501): agy lists nothing, and a
         // fallback list would read as models this account has. magpie
         // keeps the list it had and shows why.
@@ -11862,12 +11930,10 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
         // asked what it offers. magpie keeps the list it had and the
         // user's picks with it; a cold host's short list dropped every
         // other pick (Archivemylife on X: the picks didn't stick).
-        // So is an offer from before (saved by an earlier run, past its
-        // hour, or put in doubt by a session's update) while agy acp is
-        // asked again: a host restarted froze a short saved offer into
-        // magpie's list though the probe had the full one seconds later
-        // (plugins#1804).
-        if (ms().cachedModelCatalog.isFallback || ((!ms().acpOfferedModels || ms().offeredStale) && (ms().modelCatalogRefreshPromise || ms().offeredProbePromise))) {
+        // So is an offer in doubt while agy acp is being asked (a refresh
+        // still running): a short offer frozen into magpie's list hid the
+        // full one agy acp gave seconds later (plugins#1804).
+        if (ms().cachedModelCatalog.isFallback || ((!ms().acpOfferedModels || ms().offeredStale) && (ms().modelCatalogRefreshPromise || ms().offerAskPromise))) {
           out[Symbol.for("magpie.fellBack")] = true
         }
         for (const model of catalog.models) {

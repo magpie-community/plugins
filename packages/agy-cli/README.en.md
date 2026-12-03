@@ -102,12 +102,14 @@ MCP server. The control port listens on loopback only, with a token per process.
 - **The models agy offers**: the list follows the model option agy advertises
   in the ACP session. A model `agy models` lists but the session does not offer
   this client (agy may keep Claude and GPT-OSS for clients it recognises) is
-  left out. To list models, the plugin opens one session with `agy acp` (no
-  prompt is sent) and reads what it offers; until it has, only Gemini is listed.
-  The last list agy gave and offered is kept in `models.json` beside the session
-  state file, so after a restart that list is served while agy is asked again:
-  both what it lists and what a session offers, and again whenever the list
-  changes (another account or plan).
+  left out. An idle account sends Google nothing of its own: `agy models` runs
+  at sign-in, when you refresh the model list, or when there is no list yet.
+  What agy offers comes from each request's own session; apart from that,
+  `agy acp` is asked once (a session, no prompt) at sign-in and on a refresh,
+  run as a request runs it (telemetry off, no default customizations). Until
+  agy has said, only Gemini is listed. What agy listed and offered, and the
+  account's tier, are kept in `models.json` beside the session state file and
+  served as they are after a restart, without asking agy again.
   Models and thinking levels can be switched mid-conversation without losing
   history.
   `agy models` runs with `--settings '{"modelProvider":""}'`, so a

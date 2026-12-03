@@ -14,7 +14,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import {
-  BASE_MODEL_ROWS, CATALOG_TTL_MS, OFFERED_TTL_MS, MESSAGES_URL, baseBody, createBridgeKit, modelsOutput, readSse, sleep, tick,
+  BASE_MODEL_ROWS, CATALOG_TTL_MS, MESSAGES_URL, baseBody, createBridgeKit, modelsOutput, readSse, sleep, tick,
 } from "./testkit.mjs"
 
 const FAST_BUDGET_MS = 750 // 计划给的调度容差；补丁内部等待预算是 500ms，远低于 Magpie 的 2s。
@@ -622,14 +622,36 @@ test("首次快速成功时直接拿到动态目录", async () => {
   })
 })
 
-test("会话开放的型号才列出：不等请求，探测会话就列出 Claude、GPT-OSS 和 agy models 没列的型号", async () => {
-  await withKit({ modelsBehavior: DYNAMIC_OK, offeredModels: [
+const ACP_FLAGS_HELP = "Usage of acp:\n  --include-default-customizations\n    \tload the default customizations (default true)\n  --disable-telemetry\n    \tdisable telemetry (default false)\n"
+
+// An idle account sends Google nothing of its own (Discord, 12-03: an
+// Antigravity account was banned with no agent using it): a listing never
+// starts agy acp, and the list is never listed again for its age. The user
+// refreshing the list asks agy acp once, run as a turn runs it.
+test("会话开放的型号：列目录从不起 agy acp，也不按时间重列；用户刷新时问一次，参数和请求的一样", async () => {
+  await withKit({ modelsBehavior: DYNAMIC_OK, acpHelp: ACP_FLAGS_HELP, offeredModels: [
     ["gemini-4-argon-high", "Gemini 4 Argon (High)"], ["gemini-4-argon-low", "Gemini 4 Argon (Low)"],
     ["claude-opus-5-5-high", "Claude Opus 5.5 (High)"], ["claude-opus-5-5-low", "Claude Opus 5.5 (Low)"],
     ["gpt-oss-120b-medium", "GPT-OSS 120B (Medium)"], ["offered-only", "Offered Only"],
   ] }, async (kit) => {
     await kit.models()
-    await settle(kit)
+    await warmed(kit)
+    const listed = await kit.models()
+    assert.equal(kit.acpSpawns.length, 0, "列目录起了 agy acp")
+    assert.equal(kit.modelsSpawns.length, 1)
+    assert.equal(listed["claude-opus-5-5"], undefined, "没有会话说过就列出了 Claude")
+    // 一个月过去，没人用：一个子进程都不起。
+    kit.clock.advance(30 * 24 * 60 * 60 * 1000)
+    await kit.models()
+    await warmed(kit)
+    assert.equal(kit.modelsSpawns.length, 1, "列表按时间重列了")
+    assert.equal(kit.acpSpawns.length, 0, "开放型号按时间重问了")
+    // 用户刷新：agy models 和 agy acp 各问一次。
+    const refreshed = await kit.refresh()
+    await warmed(kit)
+    assert.equal(kit.modelsSpawns.length, 2)
+    assert.equal(kit.acpSpawns.length, 1)
+    assert.ok(refreshed["claude-opus-5-5"], "刷新等到了 agy acp 的回答")
     const after = await kit.models()
     assert.deepEqual(Object.keys(after["claude-opus-5-5"]?.variants ?? {}).sort(), ["high", "low"])
     assert.deepEqual(JSON.parse(JSON.stringify(after["claude-opus-5-5"].limit)), { context: 1000000, output: 64000 })
@@ -639,47 +661,64 @@ test("会话开放的型号才列出：不等请求，探测会话就列出 Clau
     assert.equal(after["gemini-3.8-flash"], undefined, "会话没开放的 Gemini 也不应列出")
     assert.equal(after["mystery-model"], undefined)
     assert.ok(after["gemini-4-argon"])
-    // 探测只开会话、不发 prompt，用插件自己的名字，进程跑完就关。
-    assert.equal(kit.acpLog.filter(entry => entry.method === "session/prompt").length, 0, "探测不应发 prompt")
+    // 只开会话、不发 prompt，用插件自己的名字，和请求一样关掉遥测和默认定制，跑完就关。
+    assert.equal(kit.acpLog.filter(entry => entry.method === "session/prompt").length, 0, "不应发 prompt")
     assert.equal(kit.acpLog.filter(entry => entry.method === "session/new").length, 1)
     assert.equal(kit.acpLog.find(entry => entry.method === "initialize")?.params?.clientInfo?.name, "opencode-agy-cli-auth")
-    assert.deepEqual(kit.acpSpawns.map(spawn => spawn.args), [["acp"]])
-    assert.equal(kit.children.size, 0, "探测的 agy acp 应已退出")
-    // TTL 之内，目录 5 分钟一刷也不再探测：每次探测都要起一个 agy acp。
-    kit.clock.advance(CATALOG_TTL_MS)
+    const args = kit.acpSpawns[0].args
+    assert.equal(args[0], "acp")
+    assert.ok(args.includes("--disable-telemetry"), args.join(" "))
+    assert.ok(args.includes("--include-default-customizations=false"), args.join(" "))
+    assert.equal(kit.children.size, 0, "agy acp 应已退出")
+    // 之后的列目录不再起任何子进程。
+    kit.clock.advance(2 * 60 * 60 * 1000)
     await kit.models()
-    await settle(kit)
-    assert.equal(kit.acpSpawns.length, 1, "开放型号的 TTL 之内不该再探测")
-    // 到了开放型号的 TTL 就再探测一次：学到的开放型号不能永远当真，
-    // Google 在服务端换了开放的型号，目录要跟上（2026-11-27）。
-    kit.clock.advance(OFFERED_TTL_MS - CATALOG_TTL_MS)
-    await kit.models()
-    await settle(kit)
-    assert.equal(kit.acpSpawns.length, 2, "到了开放型号的 TTL 应当再探测一次")
-    const relearned = await kit.models()
-    assert.ok(relearned["claude-opus-5-5"], "重探测后仍应列出会话开放的型号")
-    assert.equal(relearned["claude-sonnet-5-5"], undefined, "重探测后仍不应列出会话没开放的型号")
-    assert.equal(relearned["gemini-3.8-flash"], undefined, "重探测后仍不应列出会话没开放的 Gemini")
+    await warmed(kit)
+    assert.equal(kit.modelsSpawns.length, 2)
+    assert.equal(kit.acpSpawns.length, 1)
   })
 })
 
-test("探测会话失败（agy 要求登录）时只列 Gemini，限流后再试，成功即列出", async () => {
+test("一个请求的 agy acp 和用户刷新时问的一样：同样的参数和客户端名", async () => {
+  await withKit({ modelsBehavior: DYNAMIC_OK, acpHelp: ACP_FLAGS_HELP, offeredModels: OFFERED_ALL }, async (kit) => {
+    kit.defaultPrompt = async (agent) => {
+      await agent.text("ok")
+      return { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 1 } }
+    }
+    const parsed = await readSse(await kit.request(baseBody({ model: "agy-cli/gemini-4-argon", tools: [], messages: [{ role: "user", content: "hi" }] })))
+    assert.equal(parsed.error, null, JSON.stringify(parsed.error))
+    const started = performance.now()
+    await kit.refresh()
+    assert.ok(performance.now() - started < 5_000, `刷新等了 ${Math.round(performance.now() - started)}ms`)
+    await warmed(kit)
+    assert.equal(kit.acpSpawns.length, 2)
+    // 请求自己的 --ide-mcp-port、--log-file 只属于那一轮；遥测和默认定制必须一样。
+    const flags = (args) => args.filter(arg => /^--(?:disable-telemetry|include-default-customizations)/.test(arg)).sort()
+    assert.deepEqual(flags(kit.acpSpawns[0].args), ["--disable-telemetry", "--include-default-customizations=false"])
+    assert.deepEqual(flags(kit.acpSpawns[1].args), flags(kit.acpSpawns[0].args))
+    const names = kit.acpLog.filter(entry => entry.method === "initialize").map(entry => entry.params?.clientInfo?.name)
+    assert.deepEqual(names, ["opencode-agy-cli-auth", "opencode-agy-cli-auth"])
+  })
+})
+
+test("刷新时 agy acp 失败（agy 要求登录）只列 Gemini；不自己再试，下次刷新成功即列出", async () => {
   await withKit({ modelsBehavior: DYNAMIC_OK, sessionNewError: { code: -32000, message: "Authentication required" }, offeredModels: [
     ["gemini-4-argon-high", "Gemini 4 Argon (High)"], ["claude-opus-5-5-high", "Claude Opus 5.5 (High)"], ["claude-opus-5-5-low", "Claude Opus 5.5 (Low)"],
   ] }, async (kit) => {
-    await kit.models()
-    await settle(kit)
+    await kit.refresh()
+    await warmed(kit)
     const failed = await kit.models()
     assert.equal(failed["claude-opus-5-5"], undefined)
     assert.ok(failed["gemini-4-argon"])
-    assert.equal(kit.children.size, 0, "失败的探测也应关掉 agy acp")
-    assert.equal(kit.acpSpawns.length, 1, "一分钟内不再探测")
+    assert.equal(kit.children.size, 0, "失败的 agy acp 也应关掉")
+    assert.equal(kit.acpSpawns.length, 1)
     kit.sessionNewError = null
-    kit.clock.advance(60_000)
+    kit.clock.advance(60 * 60 * 1000)
     await kit.models()
-    // 新鲜目录不等探测：等它起来并跑完。
-    for (let i = 0; i < 200 && kit.acpSpawns.length < 2; i++) await sleep(5)
-    await settle(kit)
+    await warmed(kit)
+    assert.equal(kit.acpSpawns.length, 1, "没人刷新就又问了 agy acp")
+    await kit.refresh()
+    await warmed(kit)
     assert.equal(kit.acpSpawns.length, 2)
     const listed = await kit.models()
     assert.deepEqual(Object.keys(listed["claude-opus-5-5"]?.variants ?? {}).sort(), ["high", "low"])
@@ -721,9 +760,9 @@ test("图片模型不进聊天目录：buildModelCatalog 排除 gemini-3.1-flash
 
 // 2026-11-27：Google 在服务端换了 agy acp 开放的型号（新来的 claude-4-6 /
 // gemini-3.1-flash-image，旧的 gemini-4-neon/carbon/argon 与 claude-5-5 不再
-// 开放），网关却一直列着旧的开放型号：学到的开放型号没有 TTL，列表没变
-// 就不重新探测。到了 TTL 就再探测，目录跟上新开放的型号；图片模型不进
-// 聊天目录（只走图片路径）。
+// 开放），网关却一直列着旧的开放型号。目录跟上的是下一个请求自己的会话
+// （或用户刷新），不是后台按时探测：空闲的账号什么都不发（12-03）。
+// 图片模型不进聊天目录（只走图片路径）。
 const INCIDENT_ROWS = [
   ...BASE_MODEL_ROWS,
   ["gemini-4-neon-high", "Gemini 4 Neon (High)"], ["gemini-4-neon-low", "Gemini 4 Neon (Low)"],
@@ -748,10 +787,10 @@ const INCIDENT_OFFERED_OLD = [
   ["gpt-oss-120b-medium", "GPT-OSS 120B (Medium)"],
 ]
 
-test("服务端换了开放的型号，目录在一个 TTL 内跟上；图片模型不进聊天目录", async () => {
+test("服务端换了开放的型号，下一个请求的会话一说目录就跟上；图片模型不进聊天目录", async () => {
   await withKit({ modelsBehavior: { stdout: modelsOutput(INCIDENT_ROWS) }, offeredModels: INCIDENT_OFFERED_NEW }, async (kit) => {
-    await kit.models()
-    await settle(kit)
+    await kit.refresh()
+    await warmed(kit)
     const listed = await kit.models()
     assert.ok(listed["claude-sonnet-4-6"], "新开放的型号应列出")
     assert.ok(listed["claude-opus-4-6-thinking"], "新开放的型号应列出")
@@ -766,24 +805,30 @@ test("服务端换了开放的型号，目录在一个 TTL 内跟上；图片模
     assert.equal(image.capabilities?.output?.text, false, "图片模型不应有文本输出")
     assert.equal(image.capabilities?.output?.image, true, "图片模型应有图像输出")
     assert.deepEqual(image.variants ?? {}, {}, "图片模型不应有聊天档位")
-    // 服务端换回旧的开放型号：到了 TTL 再探测，目录跟上。
+    // 服务端换回旧的开放型号：列目录不去问，请求自己的会话说了就跟上。
     const probes = kit.acpSpawns.length
     kit.offeredModels = INCIDENT_OFFERED_OLD
-    kit.clock.advance(OFFERED_TTL_MS)
+    kit.clock.advance(24 * 60 * 60 * 1000)
     await kit.models()
-    await settle(kit)
-    assert.ok(kit.acpSpawns.length > probes, "到了 TTL 应当再探测开放型号")
+    await warmed(kit)
+    assert.equal(kit.acpSpawns.length, probes, "没人用时不该问 agy acp")
+    kit.defaultPrompt = async (agent) => {
+      await agent.text("ok")
+      return { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 1 } }
+    }
+    const parsed = await readSse(await kit.request(baseBody({ model: "agy-cli/gemini-4-hydrogen", tools: [], messages: [{ role: "user", content: "hi" }] })))
+    assert.equal(parsed.error, null, JSON.stringify(parsed.error))
     const after = await kit.models()
-    for (const id of ["gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "claude-opus-5-5", "claude-sonnet-5-5"]) assert.ok(after[id], `重探测后应列出 ${id}`)
-    assert.equal(after["claude-sonnet-4-6"], undefined, "重探测后不应再列出已不开放的型号")
-    assert.equal(after["claude-opus-4-6-thinking"], undefined, "重探测后不应再列出已不开放的型号")
-    assert.equal(after["gemini-3.1-flash-image"]?.capabilities?.output?.text, false, "重探测后图片模型仍不应是聊天型号")
+    for (const id of ["gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "claude-opus-5-5", "claude-sonnet-5-5"]) assert.ok(after[id], `会话说了以后应列出 ${id}`)
+    assert.equal(after["claude-sonnet-4-6"], undefined, "不应再列出已不开放的型号")
+    assert.equal(after["claude-opus-4-6-thinking"], undefined, "不应再列出已不开放的型号")
+    assert.equal(after["gemini-3.1-flash-image"]?.capabilities?.output?.text, false, "图片模型仍不应是聊天型号")
   })
 })
 
 // #1064（hiee3）：真实登录的 agy 上 `agy models` 约 4.4s、agy acp 开会话约 3s，都远过 500ms 的快速等待。
-// 这里各模拟 1.5s：第一次 models() 只能给静态目录，但列表一到就该起探测，
-// 后台跑完后的第一次 models() 就要有 Claude 和 GPT-OSS，不该要第三次。
+// 这里各模拟 1.5s。agy acp 只在登录和用户刷新时问（12-03）：登录后的第一次
+// models() 就有 Claude 和 GPT-OSS，刷新等得到两个回答。
 const SLOW_MS = 1_500
 const OFFERED_CLAUDE = [
   ["gemini-4-argon-high", "Gemini 4 Argon (High)"], ["gemini-4-argon-low", "Gemini 4 Argon (Low)"],
@@ -805,48 +850,63 @@ function assertClaudeListed(models, label) {
   for (const id of ["claude-opus-5-5", "claude-sonnet-5-5", "gpt-oss-120b"]) assert.ok(models[id], `${label}：没有 ${id}，只有 ${ids(models).join(", ")}`)
 }
 
-test("#1064 慢 agy：第一次 models() 给静态目录，后台热身后的第一次就列出 Claude 和 GPT-OSS", async () => {
+test("#1064 慢 agy：第一次 models() 给静态目录，后台列完只列 Gemini、不起 agy acp；刷新等到 Claude 和 GPT-OSS", async () => {
   await withKit(SLOW_AGY, async (kit) => {
     const { value: first, ms } = await timed(() => kit.models())
     assert.ok(ms < FAST_BUDGET_MS, `首次目录耗时 ${Math.round(ms)}ms`)
     assertFallbackPresent(first)
     await warmed(kit)
-    assert.equal(kit.acpSpawns.length, 1, "列表一到就该起一次探测会话")
+    assert.equal(kit.acpSpawns.length, 0, "列目录起了 agy acp")
     const { value: after, ms: warmMs } = await timed(() => kit.models())
     assert.ok(warmMs < 100, `热身后的目录耗时 ${Math.round(warmMs)}ms`)
-    assertClaudeListed(after, "热身后的第一次 models()")
+    assert.ok(after["gemini-4-argon"])
+    assert.equal(after["claude-opus-5-5"], undefined)
     assert.equal(kit.modelsSpawns.length, 1)
-    assert.equal(kit.acpSpawns.length, 1)
     assert.equal(kit.plugin.provider.warming(), null, "热身完了不该还说在热身")
+    const { value: refreshed } = await timed(() => kit.refresh())
+    assertClaudeListed(refreshed, "刷新")
+    assert.equal(kit.modelsSpawns.length, 2)
+    assert.equal(kit.acpSpawns.length, 1)
   })
 })
 
-// #1086（yinbing-666）：重启后在 agy 再次回答前，也该列出上次的完整目录，而不是只有 Gemini。
-// 重启后 agy 回答了也要再探测一次保存的开放型号（shenggxhz），多一次 1.5s 的慢会话，所以给 15s。
-test("#1086 重启后第一次 models() 就给上次 agy 列出并开放的目录，坏文件和别的 agy 仍给静态目录", { timeout: 15_000 }, async () => {
+// #1086（yinbing-666）：重启后就列出上次的完整目录，而不是只有 Gemini；
+// 12-03 起重启也不再问 agy：保存的列表、开放型号和档位照旧用。慢会话 1.5s，给 15s。
+test("#1086 重启后第一次 models() 就给上次 agy 列出并开放的目录，一个子进程都不起；坏文件和别的 agy 仍给静态目录", { timeout: 15_000 }, async () => {
   const shared = fs.mkdtempSync(path.join(os.tmpdir(), "agy-catalog-saved-"))
   try {
     const agy = path.join(shared, process.platform === "win32" ? "agy.exe" : "agy")
     fs.writeFileSync(agy, "#!/bin/sh\nexit 99\n", { mode: 0o755 })
     const env = { XDG_STATE_HOME: path.join(shared, "state") }
-    await withKit({ ...SLOW_AGY, agyPath: agy, env }, async (kit) => {
+    let listedAt
+    await withKit({ ...SLOW_AGY, agyPath: agy, env, sessionTier: { id: "g1-pro-tier", name: "Google AI Pro" } }, async (kit) => {
       assertFallbackPresent(await kit.models())
       await warmed(kit)
-      assertClaudeListed(await kit.models(), "第一次运行")
+      listedAt = kit.clock.now()
+      kit.clock.advance(60_000)
+      assertClaudeListed(await kit.refresh(), "第一次运行的刷新")
+      await warmed(kit)
     })
     const file = path.join(shared, "state", "magpie-agy-bridge", "models.json")
     const saved = fs.readFileSync(file, "utf8")
     assert.match(saved, /claude-sonnet-5-5-high/)
+    const entry = Object.values(JSON.parse(saved).byAgy)[0]
+    assert.ok(entry.fetchedAt > listedAt, "fetchedAt 是刷新时列出的时间")
+    assert.equal(entry.tier, "g1-pro-tier")
+    assert.ok(entry.offered.some(row => row.id === "claude-sonnet-5-5-high"))
 
-    // 重启：agy 还是慢，第一次 models() 就该有 Claude；探测等 agy models 回答后才起。
+    // 重启：第一次 models() 就有 Claude；不问 agy models，也不起 agy acp。
     await withKit({ ...SLOW_AGY, agyPath: agy, env }, async (kit) => {
       const { value: first, ms } = await timed(() => kit.models())
       assert.ok(ms < FAST_BUDGET_MS, `重启后首次目录耗时 ${Math.round(ms)}ms`)
       assertClaudeListed(first, "重启后第一次")
-      assert.equal(kit.acpSpawns.length, 0, "agy models 回答前不该起探测会话")
-      assert.equal(kit.modelsSpawns.length, 1, "保存的目录也要再问一次 agy")
       await warmed(kit)
-      assert.equal(kit.acpSpawns.length, 1, "agy 回答后，保存的开放型号也要再探测一次")
+      kit.clock.advance(7 * 24 * 60 * 60 * 1000)
+      assertClaudeListed(await kit.models(), "重启一周后")
+      await warmed(kit)
+      assert.equal(kit.modelsSpawns.length, 0, "重启后又问了 agy models")
+      assert.equal(kit.acpSpawns.length, 0, "重启后起了 agy acp")
+      assert.equal(kit.plugin.provider.warming(), null)
     })
 
     // 另一个 agy 可执行文件不用这份目录。
@@ -860,6 +920,42 @@ test("#1086 重启后第一次 models() 就给上次 agy 列出并开放的目�
     await withKit({ ...SLOW_AGY, agyPath: agy, env }, async (kit) => {
       assertFallbackPresent(await kit.models())
       await warmed(kit)
+    })
+  } finally {
+    fs.rmSync(shared, { recursive: true, force: true })
+  }
+})
+
+test("models.json 之后被写坏：内存里的目录照旧，下次保存不丢别的账号的条目", async () => {
+  const shared = fs.mkdtempSync(path.join(os.tmpdir(), "agy-catalog-torn-"))
+  try {
+    const agy = path.join(shared, process.platform === "win32" ? "agy.exe" : "agy")
+    fs.writeFileSync(agy, "#!/bin/sh\nexit 99\n", { mode: 0o755 })
+    const env = { XDG_STATE_HOME: path.join(shared, "state") }
+    const file = path.join(shared, "state", "magpie-agy-bridge", "models.json")
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    const other = { at: Date.UTC(2026, 10, 4, 11, 0, 0), list: [{ id: "gemini-4-argon-high", name: "Gemini 4 Argon (High)", effort: "high" }] }
+    fs.writeFileSync(file, JSON.stringify({ version: 1, byAgy: { [`${agy}#someone-else`]: other } }))
+    await withKit({ modelsBehavior: DYNAMIC_OK, agyPath: agy, env, offeredModels: OFFERED_CLAUDE }, async (kit) => {
+      await kit.models()
+      await warmed(kit)
+      assert.ok((await kit.models())["gemini-9-test"])
+      // 另一个进程写了一半
+      const whole = fs.readFileSync(file, "utf8")
+      fs.writeFileSync(file, whole.slice(0, 20))
+      assert.ok((await kit.models())["gemini-9-test"], "坏文件冲掉了内存里的目录")
+      // 一个请求的会话说了开放的型号：保存时用上次读好的内容
+      kit.defaultPrompt = async (agent) => {
+        await agent.text("ok")
+        return { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 1 } }
+      }
+      const parsed = await readSse(await kit.request(baseBody({ model: "agy-cli/gemini-4-argon", tools: [], messages: [{ role: "user", content: "hi" }] })))
+      assert.equal(parsed.error, null, JSON.stringify(parsed.error))
+      const byAgy = JSON.parse(fs.readFileSync(file, "utf8")).byAgy
+      assert.deepEqual(byAgy[`${agy}#someone-else`], other, "别的账号的条目丢了")
+      assert.ok(byAgy[agy]?.offered?.some(row => row.id === "claude-opus-5-5-high"), "会话说的开放型号没存下")
+      assert.equal(kit.acpSpawns.length, 1, "只有请求自己的 agy acp")
+      assert.equal(kit.modelsSpawns.length, 1)
     })
   } finally {
     fs.rmSync(shared, { recursive: true, force: true })
@@ -896,9 +992,9 @@ test("#1064 登录检查不为探测等太久：会话一直不答时最多多�
   })
 })
 
-test("#1064 agyPath 变了，旧 agy 开放的型号不再列出，新 agy 重新探测", async () => {
+test("#1064 agyPath 变了，旧 agy 开放的型号不再列出，刷新时问的是新 agy", async () => {
   await withKit({ modelsBehavior: DYNAMIC_OK, offeredModels: OFFERED_CLAUDE }, async (kit) => {
-    await kit.models()
+    await kit.refresh()
     await warmed(kit)
     assertClaudeListed(await kit.models(), "agy-a")
     kit.env.AGY_PATH = kit.makeFakeAgy("agy-b")
@@ -906,7 +1002,10 @@ test("#1064 agyPath 变了，旧 agy 开放的型号不再列出，新 agy 重�
     const switched = await kit.models()
     assert.deepEqual(ids(switched).filter(id => /^(?:claude|gpt)-/.test(id)), [], "换了 agy 还在列旧 agy 开放的型号")
     await warmed(kit)
-    assert.equal(kit.acpSpawns.length, 2, "新 agy 应重新探测")
+    assert.equal(kit.acpSpawns.length, 1, "没人刷新就问了新 agy 的 agy acp")
+    await kit.refresh()
+    await warmed(kit)
+    assert.equal(kit.acpSpawns.length, 2)
     assert.equal(kit.acpSpawns.at(-1).file, kit.env.AGY_PATH)
     const after = await kit.models()
     assert.equal(after["claude-opus-5-5"], undefined)
@@ -939,20 +1038,23 @@ test("新鲜缓存不再等待也不再 spawn", async () => {
   })
 })
 
-test("TTL 边界：差 1ms 不刷新，到点后台刷新且过期期间仍 750ms 内返回旧动态目录", async () => {
+test("列过的目录不按时间重列：一年后也不起 agy models；用户刷新时后台重列，卡住期间 750ms 内仍给旧动态目录", async () => {
   await withKit({ modelsBehavior: DYNAMIC_OK }, async (kit) => {
     await kit.models()
     await settle(kit)
     assert.equal(kit.modelsSpawns.length, 1)
     kit.modelsBehavior = { hang: true }
-    kit.clock.advance(CATALOG_TTL_MS - 1)
+    kit.clock.advance(365 * 24 * 60 * 60 * 1000)
     await kit.models()
-    assert.equal(kit.modelsSpawns.length, 1, "TTL 未到就重新 spawn 了")
-    kit.clock.advance(1)
-    const { value, ms } = await timed(() => kit.models())
-    assert.equal(kit.modelsSpawns.length, 2, "TTL 到点没有刷新")
-    assert.ok(ms < FAST_BUDGET_MS, `过期目录耗时 ${Math.round(ms)}ms`)
-    assert.ok(value["gemini-9-test"], "过期刷新卡住时丢了上次的动态目录")
+    assert.equal(kit.modelsSpawns.length, 1, "按时间重列了")
+    // 刷新等 agy 最多十几秒（host 的 listWait 约 15s），等不到就给上次的
+    const value = await kit.refresh()
+    assert.equal(kit.modelsSpawns.length, 2, "刷新没有重列")
+    assert.ok(value["gemini-9-test"], "刷新卡住时丢了上次的动态目录")
+    const { value: during, ms: duringMs } = await timed(() => kit.models())
+    assert.ok(duringMs < FAST_BUDGET_MS, `刷新期间目录耗时 ${Math.round(duringMs)}ms`)
+    assert.ok(during["gemini-9-test"])
+    await kit.finishChildren()
   })
 })
 
@@ -967,14 +1069,13 @@ test("50 个并发 models() 只 spawn 一次且结果一致", async () => {
   })
 })
 
-test("失败、超时、空输出、不可解析输出都保留动态独有型号，成功后恢复更新", async () => {
+test("刷新失败、超时、空输出、不可解析输出都保留动态独有型号，成功后恢复更新", async () => {
   await withKit({ modelsBehavior: DYNAMIC_OK }, async (kit) => {
     assert.ok((await kit.models())["gemini-9-test"])
     await settle(kit)
     const failures = [
       ["退出码非零", { code: 1, stdout: "" }],
       ["被超时杀掉", { killed: true }],
-      ["卡死", { hang: true }],
       ["spawn error 事件", { error: true }],
       ["spawn 同步抛错", { throwSync: true }],
       ["空输出", { code: 0, stdout: "" }],
@@ -982,18 +1083,15 @@ test("失败、超时、空输出、不可解析输出都保留动态独有型�
     ]
     for (const [label, behavior] of failures) {
       kit.modelsBehavior = behavior
-      kit.clock.advance(CATALOG_TTL_MS)
       const before = kit.modelsSpawns.length
-      const { value, ms } = await timed(() => kit.models())
+      const value = await kit.refresh()
       assert.equal(kit.modelsSpawns.length, before + 1, `${label}：没有发起刷新`)
-      assert.ok(ms < FAST_BUDGET_MS, `${label}：耗时 ${Math.round(ms)}ms`)
       assert.ok(value["gemini-9-test"], `${label}：动态独有型号被静态表冲掉`)
       await kit.finishChildren()
       await settle(kit)
     }
     kit.modelsBehavior = { stdout: modelsOutput([...BASE_MODEL_ROWS, ["gemini-10-new-high", "G10 (High)"], ["gemini-10-new-low", "G10 (Low)"]]) }
-    kit.clock.advance(CATALOG_TTL_MS)
-    const recovered = await kit.models()
+    const recovered = await kit.refresh()
     assert.ok(recovered["gemini-10-new"], "恢复成功后没有换成新目录")
     assert.equal(recovered["gemini-9-test"], undefined, "成功刷新应整体替换为新目录")
   })
@@ -1056,7 +1154,7 @@ const ORCH_ROWS = [
 
 test("Orchestrator 不列出，点名它的请求得 400 并指向它实际会跑的型号；Hydrogen 等有 limit", async () => {
   await withKit({ modelsBehavior: { stdout: modelsOutput(ORCH_ROWS) }, offeredModels: ORCH_ROWS }, async (kit) => {
-    await kit.models()
+    await kit.refresh()
     await settle(kit)
     const models = await kit.models()
     for (const id of ["gemini-pro-orchestrator", "gemini-pro-orchestrator-g1-pro"]) assert.equal(models[id], undefined, `列出了 ${id}`)
@@ -1231,36 +1329,38 @@ test("a session's update that loses models doesn't overwrite the account's offer
     { const own = await ask(kit, "gemini-4-hydrogen"); assert.equal(own.status, 200, own.text) }
     const saved = JSON.parse(fs.readFileSync(file, "utf8")).byAgy[own].offered.map(m => m.id)
     assert.ok(saved.some(id => id.startsWith("gemini-4-carbon")) && saved.some(id => id.startsWith("gemini-4-neon")), saved.join(","))
-    // asked again: the next listing probes agy acp before the hour is up
-    // (the request's own agy stays open, so this waits on the plugin's
-    // warming, not on every child)
+    // in doubt, and not asked apart from a turn (12-03): the listing starts
+    // no agy acp, keeps Carbon, and Carbon's own session says
     update = null
     const probes = kit.acpSpawns.filter(spawn => spawn.args.length === 1).length
-    kit.clock.advance(60_000)
-    await kit.models()
-    await kit.plugin.provider.warming?.()
-    await settle(kit)
-    assert.equal(kit.acpSpawns.filter(spawn => spawn.args.length === 1).length, probes + 1, "the offer in doubt wasn't asked again")
+    kit.clock.advance(60 * 60_000)
     assert.ok((await kit.models())["gemini-4-carbon"])
+    await kit.plugin.provider.warming?.()
+    assert.equal(kit.acpSpawns.filter(spawn => spawn.args.length === 1).length, probes, "a listing asked agy acp")
     const carbon = await ask(kit, "gemini-4-carbon")
     assert.equal(carbon.status, 200, carbon.text)
+    assert.ok((await kit.models())["gemini-4-carbon"])
   })
 })
 
-test("a model the offer lacks but agy models lists has the offer asked again before it is turned away (plugins#1804)", async () => {
+test("a model the offer lacks but agy models lists goes on to its own session before it is turned away (plugins#1804)", async () => {
   let offer = PRO_1804_SHORT
   await withKit({ modelsBehavior: { stdout: modelsOutput(PRO_1804) }, offeredModels: () => offer }, async (kit) => {
-    await kit.models()
+    await kit.refresh()
     await warmed(kit)
     await kit.models()
     seedProPeer(kit)
     const probes = () => kit.acpSpawns.filter(spawn => spawn.args.length === 1).length
-    // the offer was short; agy acp offers Carbon again now
+    // the offer was short; agy acp offers Carbon again now: the request
+    // goes on and its own session says so, with no agy acp of its own
     offer = PRO_1804
     let before = probes()
+    let turns = kit.acpSpawns.length
     const carbon = await ask(kit, "gemini-4-carbon")
     assert.equal(carbon.status, 200, carbon.text)
-    assert.equal(probes(), before + 1, "asked agy acp once")
+    assert.equal(probes(), before, "asked agy acp apart from the turn")
+    assert.equal(kit.acpSpawns.length, turns + 1)
+    assert.ok((await kit.models())["gemini-4-carbon"])
 
     // short again (a session opened on the account says so): within five
     // minutes it isn't asked again, and the request is turned away
@@ -1272,26 +1372,35 @@ test("a model the offer lacks but agy models lists has the offer asked again bef
     assert.match(JSON.parse(soon.text).error.message, /unavailable to this agy account; another signed-in agy account lists it/)
     assert.equal(probes(), before, "asked again within five minutes")
 
-    // after five minutes it is asked again, and still short: turned away
+    // after five minutes it goes on again, and its session, still short,
+    // turns it away
     kit.clock.advance(5 * 60_000)
     before = probes()
+    turns = kit.acpSpawns.length
     const later = await ask(kit, "gemini-4-neon")
     assert.equal(later.status, 400, later.text)
-    assert.equal(probes(), before + 1)
+    assert.match(JSON.parse(later.text).error.message, /gemini-4-neon is unavailable to this agy account; another signed-in agy account lists it/)
+    assert.equal(probes(), before)
+    assert.equal(kit.acpSpawns.length, turns + 1)
   })
 })
 
-test("a saved offer in doubt is marked fell back while agy acp is asked again (plugins#1804)", async () => {
+test("an offer in doubt is marked fell back while a refresh asks agy acp again (plugins#1804)", async () => {
   await withKit({ modelsBehavior: { stdout: modelsOutput(PRO_1804) }, offeredModels: PRO_1804 }, async (kit) => {
-    await kit.models()
+    await kit.refresh()
     await warmed(kit)
     assert.equal((await kit.models())[FELL_BACK], undefined)
-    // the offer's hour is up and the probe takes its time
+    // agy models lists something else now: the offer is in doubt while the
+    // refresh's agy acp takes its time
+    kit.modelsBehavior = { stdout: modelsOutput(PRO_1804_SHORT) }
     kit.sessionNewDelayMs = 1_500
-    kit.clock.advance(OFFERED_TTL_MS)
+    const spawns = kit.acpSpawns.length
+    const refreshing = kit.refresh()
+    for (let i = 0; i < 200 && kit.acpSpawns.length === spawns; i++) await sleep(10)
+    assert.equal(kit.acpSpawns.length, spawns + 1, "the refresh didn't ask agy acp")
     const stale = await kit.models()
-    assert.ok(kit.children.size > 0, "no probe running")
-    assert.equal(stale[FELL_BACK], true, "an offer past its hour, served while agy acp is asked, wasn't marked fell back")
+    assert.equal(stale[FELL_BACK], true, "an offer in doubt, served while agy acp is asked, wasn't marked fell back")
+    await refreshing
     await warmed(kit)
     assert.equal((await kit.models())[FELL_BACK], undefined)
   })
@@ -1485,20 +1594,26 @@ test("静态目录与探测前只有 Gemini 的目录都标为 fell back，账�
     assertFallbackPresent(first)
     assert.equal(first[FELL_BACK], true, "冷启动的静态目录没标 fell back")
     await warmed(kit)
-    const listed = await kit.models()
-    assertClaudeListed(listed, "热身后的 models()")
+    // agy models 列出的（还没有会话说开放哪些）就是账号的目录：没有在问的，不标
+    assert.equal((await kit.models())[FELL_BACK], undefined, "账号自己的目录标成了 fell back")
+    const listed = await kit.refresh()
+    assertClaudeListed(listed, "刷新后的 models()")
     assert.equal(listed[FELL_BACK], undefined, "账号自己的目录标成了 fell back")
   })
 })
 
-test("agy models 答了、探测还没答时只有 Gemini 的目录标 fell back", async () => {
+test("刷新时 agy models 答了、agy acp 还没答，只有 Gemini 的目录标 fell back", async () => {
   await withKit({ modelsBehavior: DYNAMIC_OK, sessionNewDelayMs: SLOW_MS, offeredModels: OFFERED_CLAUDE }, async (kit) => {
+    const refreshing = kit.refresh()
+    for (let i = 0; i < 300 && kit.acpSpawns.length === 0; i++) await sleep(10)
+    assert.equal(kit.acpSpawns.length, 1, "刷新没问 agy acp")
     const first = await kit.models()
     assert.ok(!Object.keys(first).some(id => id.startsWith("claude-")), Object.keys(first).join(","))
-    assert.equal(first[FELL_BACK], true, "探测前只有 Gemini 的目录没标 fell back")
+    assert.equal(first[FELL_BACK], true, "问 agy acp 时只有 Gemini 的目录没标 fell back")
+    await refreshing
     await warmed(kit)
     const listed = await kit.models()
-    assertClaudeListed(listed, "探测后的 models()")
+    assertClaudeListed(listed, "问过以后的 models()")
     assert.equal(listed[FELL_BACK], undefined)
   })
 })
@@ -1533,10 +1648,16 @@ test("#3501 Google 拒了账号：models() 说出原因，不给静态目录冒�
     assert.match(error.message, /valid license/)
     assert.match(error.message, /\/logout.*\/login/)
     assert.match(error.message, /AGY_ADC_AUTH/)
-    // agy 又能列出了（重新登录、换了地区）：恢复正常目录
-    kit.modelsBehavior = DYNAMIC_OK
-    kit.clock.advance(CATALOG_TTL_MS)
+    // 被拒的账号不自己再问（12-03）：一天后列目录也不起 agy
+    const spawned = kit.modelsSpawns.length
+    kit.clock.advance(24 * 60 * 60 * 1000)
     await kit.models().catch(() => {})
+    await warmed(kit)
+    assert.equal(kit.modelsSpawns.length, spawned, "被拒的账号又问了 agy models")
+    assert.equal(kit.acpSpawns.length, 0)
+    // agy 又能列出了（重新登录、换了地区），用户刷新：恢复正常目录
+    kit.modelsBehavior = DYNAMIC_OK
+    await kit.refresh().catch(() => {})
     await warmed(kit)
     assert.ok((await kit.models())["gemini-9-test"], "agy 能列出后仍报拒绝")
   })
@@ -1681,12 +1802,12 @@ test("#1229 每个账号列自己开放的型号，互不覆盖", async () => {
     const token = path.join(kit.env.XDG_STATE_HOME, "magpie-agy-bridge", "accounts", "otheracct1", ".gemini", "antigravity-cli", "antigravity-oauth-token")
     fs.mkdirSync(path.dirname(token), { recursive: true })
     fs.writeFileSync(token, JSON.stringify({ token: { access_token: "test-access", refresh_token: "test-refresh", expiry: "0001-01-01T00:00:00Z" } }))
-    const own = () => kit.plugin.provider.models()
-    const other = () => kit.plugin.provider.models(undefined, { auth: otherAuth })
-    await own()
+    const own = (ctx) => kit.plugin.provider.models(undefined, ctx)
+    const other = (ctx) => kit.plugin.provider.models(undefined, { ...ctx, auth: otherAuth })
+    await own({ refresh: true })
     await warmed(kit)
     assertClaudeListed(await own(), "默认账号")
-    await other()
+    await other({ refresh: true })
     await warmed(kit)
     const otherList = await other()
     assert.ok(otherList["gemini-4-argon"])
@@ -1711,51 +1832,68 @@ const PRO_OFFERED = [["gemini-3.8-flash", "Gemini 3.8 Flash"], ["claude-sonnet-4
 const ULTRA_ROWS = [["gemini-4-carbon-high", "Gemini 4 Carbon (High)"], ["gemini-4-carbon-low", "Gemini 4 Carbon (Low)"], ...PRO_ROWS]
 const ULTRA_OFFERED = [["gemini-4-carbon-high", "Gemini 4 Carbon (High)"], ["gemini-4-carbon-low", "Gemini 4 Carbon (Low)"], ...PRO_OFFERED]
 
-test("shenggxhz 换到 Ultra 账号后重启：保存的旧开放型号不挡住 Gemini 4，agy 回答后重新探测", async () => {
+test("shenggxhz 换到 Ultra 账号后重启：保存的旧目录照旧用、不问 agy；刷新或一个请求的会话就列出 Gemini 4", async () => {
   const shared = fs.mkdtempSync(path.join(os.tmpdir(), "agy-catalog-ultra-"))
   try {
     const agy = path.join(shared, process.platform === "win32" ? "agy.exe" : "agy")
     fs.writeFileSync(agy, "#!/bin/sh\nexit 99\n", { mode: 0o755 })
     const env = { XDG_STATE_HOME: path.join(shared, "state") }
     await withKit({ agyPath: agy, env, modelsBehavior: { stdout: modelsOutput(PRO_ROWS) }, offeredModels: PRO_OFFERED }, async (kit) => {
-      await kit.models()
+      await kit.refresh()
       await warmed(kit)
       const pro = await kit.models()
       assert.ok(pro["claude-sonnet-4-6"])
       assert.equal(pro["gemini-4-carbon"], undefined)
     })
-    await withKit({ agyPath: agy, env, modelsBehavior: { stdout: modelsOutput(ULTRA_ROWS) }, offeredModels: ULTRA_OFFERED }, async (kit) => {
-      await kit.models()
+    const saved = fs.readFileSync(path.join(shared, "state", "magpie-agy-bridge", "models.json"), "utf8")
+    const ultraKit = { agyPath: agy, env, modelsBehavior: { stdout: modelsOutput(ULTRA_ROWS) }, offeredModels: ULTRA_OFFERED }
+    await withKit(ultraKit, async (kit) => {
+      assert.ok((await kit.models())["claude-sonnet-4-6"])
       await warmed(kit)
-      const ultra = await kit.models()
-      assert.ok(ultra["gemini-4-carbon"], `Ultra 的 Gemini 4 Carbon 没列出：${ids(ultra).join(", ")}`)
-      assert.equal(kit.acpSpawns.length, 1, "保存的开放型号要在这次运行里再问一次 agy acp")
+      assert.equal(kit.acpSpawns.length + kit.modelsSpawns.length, 0, "重启后问了 agy")
+      const ultra = await kit.refresh()
+      assert.ok(ultra["gemini-4-carbon"], `刷新后 Ultra 的 Gemini 4 Carbon 没列出：${ids(ultra).join(", ")}`)
+      assert.equal(kit.acpSpawns.length, 1)
+    })
+    // 不刷新：保存的 Pro 开放型号不挡住 Carbon 的请求，它的会话说了就列出
+    fs.writeFileSync(path.join(shared, "state", "magpie-agy-bridge", "models.json"), saved)
+    await withKit(ultraKit, async (kit) => {
+      kit.defaultPrompt = async (agent) => {
+        await agent.text("ok")
+        return { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 1 } }
+      }
+      const parsed = await readSse(await kit.request(baseBody({ model: "agy-cli/gemini-4-carbon", tools: [], messages: [{ role: "user", content: "hi" }] })))
+      assert.equal(parsed.error, null, JSON.stringify(parsed.error))
+      // agy models 还没列过它，所以按会话给的档位名列出，刷新后归成一个型号
+      const after = await kit.models()
+      assert.ok(after["gemini-4-carbon"] || after["gemini-4-carbon-high"], `会话说了以后 Carbon 没列出：${ids(after).join(", ")}`)
+      assert.equal(kit.modelsSpawns.length, 0)
+      assert.equal(kit.acpSpawns.length, 1, "只有请求自己的 agy acp")
     })
   } finally {
     fs.rmSync(shared, { recursive: true, force: true })
   }
 })
 
-test("shenggxhz 运行中换了账号：agy models 列表变了就重新探测开放型号", async () => {
+test("shenggxhz 运行中换了账号：刷新时 agy models 列表变了，开放型号也重新问；之后不按时间重问", async () => {
   await withKit({ modelsBehavior: { stdout: modelsOutput(PRO_ROWS) }, offeredModels: PRO_OFFERED }, async (kit) => {
-    await kit.models()
+    await kit.refresh()
     await warmed(kit)
     assert.equal((await kit.models())["gemini-4-carbon"], undefined)
     assert.equal(kit.acpSpawns.length, 1)
     kit.modelsBehavior = { stdout: modelsOutput(ULTRA_ROWS) }
     kit.offeredModels = ULTRA_OFFERED
-    kit.clock.advance(CATALOG_TTL_MS)
-    await kit.models()
+    await kit.refresh()
     await warmed(kit)
     const after = await kit.models()
     assert.ok(after["gemini-4-carbon"], `换账号后 Gemini 4 Carbon 没列出：${ids(after).join(", ")}`)
-    assert.equal(kit.acpSpawns.length, 2, "列表变了该再探测一次")
-    // 列表没变，但开放型号到了 TTL：再探测一次，确认开放的还是同一批。
-    kit.clock.advance(OFFERED_TTL_MS)
+    assert.equal(kit.acpSpawns.length, 2, "刷新该再问一次")
+    kit.clock.advance(7 * 24 * 60 * 60 * 1000)
     await kit.models()
     await warmed(kit)
-    assert.equal(kit.acpSpawns.length, 3, "到了开放型号的 TTL 应当再探测一次")
-    assert.ok((await kit.models())["gemini-4-carbon"], "重探测后仍应列出 Gemini 4 Carbon")
+    assert.equal(kit.acpSpawns.length, 2, "按时间又问了 agy acp")
+    assert.equal(kit.modelsSpawns.length, 2, "按时间又问了 agy models")
+    assert.ok((await kit.models())["gemini-4-carbon"])
   })
 })
 

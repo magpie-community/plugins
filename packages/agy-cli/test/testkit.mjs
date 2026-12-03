@@ -54,7 +54,6 @@ export const HOSTED_SEARCH_FILE = path.join(REPO_DIR, "hosted-search.mjs")
 export const MESSAGES_URL = "agy://local/v1/messages"
 export const COUNT_TOKENS_URL = "agy://local/v1/messages/count_tokens"
 export const CATALOG_TTL_MS = 5 * 60 * 1000
-export const OFFERED_TTL_MS = 60 * 60 * 1000
 
 const RUNTIME_SPECIFIER = "agy-testkit:runtime"
 const RUNTIME_NAMES = ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "process"]
@@ -802,7 +801,10 @@ export async function createBridgeKit(options = {}) {
   kit.plugin = await ns.AntigravityBridgePlugin(options.pluginInput, options.pluginOptions)
   kit.loaded = await kit.plugin.auth.loader()
 
-  kit.models = () => kit.plugin.provider.models()
+  // ctx as magpie's host gives it; { refresh: true } is the user refreshing
+  // the list (kit.refresh)
+  kit.models = (ctx) => kit.plugin.provider.models(undefined, ctx)
+  kit.refresh = () => kit.models({ refresh: true })
   kit.fetch = (url, init) => kit.loaded.fetch(url, init)
   kit.request = (body, init = {}) => kit.fetch(MESSAGES_URL, { method: "POST", body: JSON.stringify(body), ...init })
   kit.countTokens = async (body) => {
