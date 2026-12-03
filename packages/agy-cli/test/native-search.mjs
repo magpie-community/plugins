@@ -167,3 +167,94 @@ test("a session opened with search_web is not reused for a request without it, n
     assert.equal(kit.acpSpawns.length, 2)
   }, { pluginInput: ASKED_ONLY })
 })
+
+function stepOutput(query, host, url) {
+  return [
+    "Created At: 2026-12-03T15:00:00Z",
+    "Completed At: 2026-12-03T15:00:02Z",
+    `The search for "${query}" returned the following summary:`,
+    `Summary for ${query}[1].`,
+    "",
+    "Sources:",
+    `[1] [${host}](${url})`,
+    "",
+  ].join("\n")
+}
+
+test("parallel search_web calls wait for each query's own step output instead of taking another call's", async () => {
+  await withKit(async (kit) => {
+    kit.defaultPrompt = async (agent) => {
+      const spawn = kit.acpSpawns.at(-1)
+      const root = stepsOf(spawn, agent.sessionId)
+      agent.update({ sessionUpdate: "tool_call", toolCallId: "s1", name: "search_web", title: "search_web", rawInput: { query: "rust 2026 release" }, status: "in_progress", kind: "search" })
+      agent.update({ sessionUpdate: "tool_call", toolCallId: "s2", name: "search_web", title: "search_web", rawInput: { query: "deno 2026 release" }, status: "in_progress", kind: "search" })
+      // s1's output lands on disk first, while s2 finishes before its own step
+      // output is flushed: s2 must wait for its own query rather than stealing s1's.
+      const dir1 = path.join(root, "4")
+      fs.mkdirSync(dir1, { recursive: true })
+      fs.writeFileSync(path.join(dir1, "output.txt"), stepOutput("rust 2026 release", "rust-lang.org", "https://vertexaisearch.cloud.google.com/grounding-api-redirect/rust"))
+      agent.update({ sessionUpdate: "tool_call_update", toolCallId: "s2", status: "completed" })
+      await new Promise((r) => setTimeout(r, 150))
+      const dir2 = path.join(root, "5")
+      fs.mkdirSync(dir2, { recursive: true })
+      fs.writeFileSync(path.join(dir2, "output.txt"), stepOutput("deno 2026 release", "deno.com", "https://vertexaisearch.cloud.google.com/grounding-api-redirect/deno"))
+      agent.update({ sessionUpdate: "tool_call_update", toolCallId: "s1", status: "completed" })
+      await agent.text("Rust and Deno found.")
+      return { stopReason: "end_turn" }
+    }
+    const parsed = await readSse(await kit.request(baseBody({ tools: [WEB_SEARCH], messages: [{ role: "user", content: "check rust and deno" }] })))
+    assert.equal(parsed.stopReason, "end_turn")
+    assert.equal(parsed.usage.server_tool_use?.web_search_requests, 2)
+    const uses = parsed.content.filter((b) => b.type === "server_tool_use")
+    const results = parsed.content.filter((b) => b.type === "web_search_tool_result")
+    assert.deepEqual(uses.map((u) => u.input.query), ["deno 2026 release", "rust 2026 release"])
+    assert.deepEqual(results.map((r) => r.content.map((p) => p.title)), [["deno.com"], ["rust-lang.org"]])
+  }, { pluginInput: ASKED_ONLY })
+})
+
+test("concurrent search_web completions with identical queries claim distinct step outputs", async () => {
+  await withKit(async (kit) => {
+    kit.defaultPrompt = async (agent) => {
+      const spawn = kit.acpSpawns.at(-1)
+      const root = stepsOf(spawn, agent.sessionId)
+      for (const [step, host] of [["6", "first.example"], ["7", "second.example"]]) {
+        const dir = path.join(root, step)
+        fs.mkdirSync(dir, { recursive: true })
+        fs.writeFileSync(path.join(dir, "output.txt"), stepOutput("same query", host, `https://vertexaisearch.cloud.google.com/grounding-api-redirect/${host}`))
+      }
+      agent.update({ sessionUpdate: "tool_call", toolCallId: "d1", name: "search_web", title: "search_web", rawInput: { query: "same query" }, status: "in_progress", kind: "search" })
+      agent.update({ sessionUpdate: "tool_call", toolCallId: "d2", name: "search_web", title: "search_web", rawInput: { query: "same query" }, status: "in_progress", kind: "search" })
+      agent.update({ sessionUpdate: "tool_call_update", toolCallId: "d1", status: "completed" })
+      agent.update({ sessionUpdate: "tool_call_update", toolCallId: "d2", status: "completed" })
+      await agent.text("Both read.")
+      return { stopReason: "end_turn" }
+    }
+    const parsed = await readSse(await kit.request(baseBody({ tools: [WEB_SEARCH], messages: [{ role: "user", content: "run twice" }] })))
+    assert.equal(parsed.stopReason, "end_turn")
+    assert.equal(parsed.usage.server_tool_use?.web_search_requests, 2)
+    const titles = parsed.content.filter((b) => b.type === "web_search_tool_result").flatMap((r) => r.content.map((p) => p.title)).sort()
+    assert.deepEqual(titles, ["first.example", "second.example"])
+  }, { pluginInput: ASKED_ONLY })
+})
+
+test("a single search_web whose step output normalizes the query still falls back immediately without losing sources", async () => {
+  await withKit(async (kit) => {
+    kit.defaultPrompt = async (agent) => {
+      const spawn = kit.acpSpawns.at(-1)
+      const dir = path.join(stepsOf(spawn, agent.sessionId), "3")
+      fs.mkdirSync(dir, { recursive: true })
+      fs.writeFileSync(path.join(dir, "output.txt"), OUTPUT) // "opencode plugin hooks" (single spaces)
+      agent.update({ sessionUpdate: "tool_call", toolCallId: "s1", name: "search_web", title: "search_web", rawInput: { query: "opencode  plugin hooks" }, status: "in_progress", kind: "search" })
+      agent.update({ sessionUpdate: "tool_call_update", toolCallId: "s1", status: "completed" })
+      await agent.text("Found.")
+      return { stopReason: "end_turn" }
+    }
+    const t0 = Date.now()
+    const parsed = await readSse(await kit.request(baseBody({ tools: [WEB_SEARCH], messages: [{ role: "user", content: "hooks" }] })))
+    const elapsed = Date.now() - t0
+    assert.equal(parsed.stopReason, "end_turn")
+    assert.ok(elapsed < 1000, `expected immediate fallback without 2s poll timeout, took ${elapsed}ms`)
+    const result = parsed.content.find((b) => b.type === "web_search_tool_result")
+    assert.deepEqual(result.content.map((p) => p.title), ["boot.dev", "symposium.dev", "open-code.ai", "sulat.com", "jsdelivr.com", "opencode-tutorial.com"])
+  }, { pluginInput: ASKED_ONLY })
+})
