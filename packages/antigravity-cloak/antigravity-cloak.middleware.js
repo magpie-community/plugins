@@ -45,10 +45,13 @@
 // saidAs maps more phrases to what goes instead, should Google match others.
 // extraWords are phrases still broken up with zero-width spaces, as before;
 // Google reads past that now, so prefer saidAs. accounts are the
-// subscriptions' kinds it acts on; providers names custom API-key provider IDs
-// (such as third-party Antigravity/Gemini relays) to cloak alongside accounts.
-// strict enables broader harness/brand-word rewriting needed by relays that
-// forward Codex desktop/CLI or Claude Code prompts without proxy-side stripping.
+// subscriptions' kinds it acts on; providers names the id of your own
+// API-key provider(s) to cloak alongside accounts.
+// strict (off by default, must be boolean true) also rewrites the extra
+// Codex CLI / Codex desktop identity sentences observed to still trigger a
+// 429 "Resource has been exhausted (e.g. check quota)." on a Gemini relay
+// even after the base "You are" -> "You're" rewrite, without modifying
+// arbitrary words in URLs, file paths, or user instructions.
 //
 // After hexiaolv's magpie-antigravity-cloak (MIT), which does the same to
 // every request whatever provider it goes to.
@@ -94,40 +97,19 @@ function lineRe(line, toEnd) {
   return new RegExp(words.join(`${invisible}*\\s+${invisible}*`) + (toEnd ? "[^\\n]*\\n?" : ""), "gi")
 }
 
-// strictCodexGptRe matches Codex's GPT-5/GPT-6+ prompt lines when strict is on.
-const strictCodexGptRe = new RegExp(
-  `You${invisible}*\\s+${invisible}*are${invisible}*\\s+${invisible}*Codex,${invisible}*\\s+${invisible}*(?:a|an)${invisible}*\\s+${invisible}*(?:coding${invisible}*\\s+${invisible}*)?agent${invisible}*\\s+${invisible}*based${invisible}*\\s+${invisible}*on${invisible}*\\s+${invisible}*GPT-[A-Za-z0-9._-]+`,
-  "gi"
-)
-
+// Exact Codex CLI / Codex desktop harness sentences observed in a request
+// that still returned 429 "Resource has been exhausted (e.g. check quota)."
+// on a Gemini API-key relay after the base "You are" -> "You're" rewrite.
+// Matched strictly as these specific harness sentences so URLs, paths, code,
+// and user-authored prose in system/developer messages stay untouched.
 const strictSystemRules = [
-  [strictCodexGptRe, (m) => m.replace(/^(you)\s+are\s+codex/i, "$1're a coding assistant").replace(/based(\s+)on/i, "built$1on")],
-  [/^You are (?:Claude Code[^\n]*|a Claude agent[^\n]*|an AI agent powered by DeepSeek Harness\.)/gm, () => "You are an interactive CLI coding agent."],
-  [/You are an interactive agent that helps users with software engineering tasks\./gi, () => "You are a coding assistant. You help users complete engineering work."],
-  [/Dual-use security tools\s*\([^)]*\)\s*require clear authorization context[^.]*\./gi, () => "Only assist with security testing when the user has clearly described a legitimate purpose."],
-  [/^This iteration of Claude is Claude [^\n]+\n?/gm, () => ""],
+  [lineRe("You're a coding agent running in the Codex CLI", false), () => "You're a coding assistant running in this CLI"],
+  [lineRe("You are a coding agent running in the Codex CLI", false), () => "You're a coding assistant running in this CLI"],
+  [lineRe("Codex CLI is an open source project led by OpenAI.", false), () => "This CLI is an open source coding assistant project."],
+  [lineRe("Within this context, Codex refers to the open-source agentic coding interface (not the old Codex language model built by OpenAI).", false), () => "Within this context, the agent refers to the open-source agentic coding interface."],
+  [lineRe("# Codex desktop context", false), () => "# Desktop workspace context"],
+  [lineRe("You are running inside the Codex (desktop) app", false), () => "You are running inside the desktop coding app"],
 ]
-
-const strictBrandPairs = [
-  [/([ \t\r\n,.;:!?("'\[<]|^)(Codex\s+CLI)([ \t\r\n,.;:!?)"'\]>]|$)/gi, "Coding CLI"],
-  [/([ \t\r\n,.;:!?("'\[<]|^)(Codex\s+desktop)([ \t\r\n,.;:!?)"'\]>]|$)/gi, "Desktop Workspace"],
-  [/([ \t\r\n,.;:!?("'\[<]|^)(Codex)([ \t\r\n,.;:!?)"'\]>]|$)/gi, "Workspace"],
-  [/([ \t\r\n,.;:!?("'\[<]|^)(OpenAI)([ \t\r\n,.;:!?)"'\]>]|$)/gi, "the upstream lab"],
-  [/([ \t\r\n,.;:!?("'\[<]|^)(Antigravity)([ \t\r\n,.;:!?)"'\]>]|$)/gi, "A-Platform"],
-  [/([ \t\r\n,.;:!?("'\[<]|^)(Claude\s+Code)([ \t\r\n,.;:!?)"'\]>]|$)/gi, "Coding Assistant"],
-  [/([ \t\r\n,.;:!?("'\[<]|^)(Anthropic)([ \t\r\n,.;:!?)"'\]>]|$)/gi, "the lab"],
-]
-
-// replaceBrandWords rewrites standalone harness/vendor names in prose without
-// touching filesystem paths (.codex/), URLs (codex://), or tool names (mcp__codex_app__).
-function replaceBrandWords(s) {
-  let out = s
-  for (const [re, to] of strictBrandPairs) {
-    const step = (txt) => txt.replace(re, (_, pre, _w, suf) => (pre || "") + to + (suf || ""))
-    out = step(step(out))
-  }
-  return out
-}
 
 function matchesTarget(o, provider) {
   if (!provider) return false
@@ -141,9 +123,9 @@ export function onProvider(body, ctx) {
   const o = ctx.options || {}
   if (o.off) return
   if (!matchesTarget(o, ctx.provider)) return
-  const strict = Boolean(o.strict)
+  const strict = o.strict === true
   const cloak = cloaker(o, undefined, strict)
-  const cloakUser = cloaker(strict ? { strict: true } : {}, userLines, false)
+  const cloakUser = cloaker({}, userLines, false)
   let changed = false
   const by = (f) => (s) => {
     if (typeof s !== "string") return s
@@ -226,13 +208,13 @@ function parts(list, text) {
 const userLines = [2, 3]
 
 // cloaker rewords every line where it appears, or only those of only, then
-// each of saidAs' and extraWords' phrases. When strict is enabled on system
-// turns, it also applies strictSystemRules and standalone brand-word rewrites.
+// each of saidAs' and extraWords' phrases. When strictSystem is true, it
+// rewrites the additional exact Codex CLI / Codex desktop sentences in
+// strictSystemRules after the base rules run.
 function cloaker(o, only, strictSystem) {
   const rules = lines.map((l, i) => [lineRe(l, i === 0), saidAs[i], i]).filter(([, , i]) => !only || only.includes(i)).map(([re, as]) => [re, as])
-  if (o.strict) {
-    if (only) rules.push([strictCodexGptRe, strictSystemRules[0][1]])
-    else for (const pair of strictSystemRules) rules.push(pair)
+  if (strictSystem) {
+    for (const pair of strictSystemRules) rules.push(pair)
   }
   if (o.saidAs && typeof o.saidAs === "object") {
     for (const [from, to] of Object.entries(o.saidAs)) if (from.length > 1 && typeof to === "string") rules.push([lineRe(from, false), () => to])
@@ -241,7 +223,6 @@ function cloaker(o, only, strictSystem) {
   for (const w of Array.isArray(o.extraWords) ? o.extraWords : []) if (typeof w === "string" && w.length > 1) rules.push([lineRe(w, false), two])
   return (s) => {
     for (const [re, as] of rules) s = s.replace(re, (m) => as(m.replace(invisibleRe, "")))
-    if (strictSystem) s = replaceBrandWords(s)
     return s
   }
 }
