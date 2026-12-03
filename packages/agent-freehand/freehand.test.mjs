@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { agent, connect } from "./freehand.agent.js"
+import { agent, connect, own } from "./freehand.agent.js"
 
 test("says where freehand keeps its model and how it is started", () => {
   expect(agent).toMatchObject({
@@ -13,6 +13,7 @@ test("says where freehand keeps its model and how it is started", () => {
     prefix: "",
     launch: {
       env: { MAGPIE_GATEWAY_KEY: "{key}" },
+      plain: ["login", "logout", "gc", "update", "--version", "--help", "-h"],
     },
     library: {
       instructions: "~/.freehand/AGENTS.md",
@@ -24,6 +25,8 @@ test("says where freehand keeps its model and how it is started", () => {
   // FreeHand's own requests carry Python-urllib/Anthropic/Python, not its
   // name; the launch key identifies the agent instead.
   expect(agent.ua).toBeUndefined()
+  expect(agent.effort).toBeUndefined()
+  expect(agent.wsl).toBeUndefined()
 })
 
 test("points freehand at magpie's gateway in place", () => {
@@ -31,6 +34,21 @@ test("points freehand at magpie's gateway in place", () => {
     const gateway = { url: v1.slice(0, -3), v1, key: "magpie-freehand" }
     expect(connect({ gateway, model: { id: "provider/model" }, models: [] })).toEqual({
       "gateway.api_base": v1,
+      "gateway.api_key_env": "MAGPIE_GATEWAY_KEY",
+    })
+  }
+})
+
+test("writes context_window only when the selected model reports a positive integer window", () => {
+  const gateway = { url: "http://127.0.0.1:3425", v1: "http://127.0.0.1:3425/v1", key: "magpie-freehand" }
+  expect(connect({ gateway, model: { id: "provider/model", context: 200000 }, models: [] })).toEqual({
+    "gateway.api_base": gateway.v1,
+    "gateway.api_key_env": "MAGPIE_GATEWAY_KEY",
+    context_window: 200000,
+  })
+  for (const bad of [0, -1, 128.5, null, undefined]) {
+    expect(connect({ gateway, model: { id: "provider/model", context: bad }, models: [] })).toEqual({
+      "gateway.api_base": gateway.v1,
       "gateway.api_key_env": "MAGPIE_GATEWAY_KEY",
     })
   }
@@ -49,4 +67,52 @@ test("a claude- model's route has a key", () => {
   expect(out["gateway.api_base"]).toBe(gateway.v1)
   expect(out["gateway.api_key_env"]).toBe("MAGPIE_GATEWAY_KEY")
   expect(agent.launch.env.MAGPIE_GATEWAY_KEY).toBe("{key}")
+})
+
+test("lists FreeHand's own non-magpie model with its vendor and hides magpie-wired models", () => {
+  expect(own({ config: {}, model: "gpt-6.1-sol" })).toEqual([
+    { value: "gpt-6.1-sol", model: "gpt-6.1-sol", direct: "OpenAI" },
+  ])
+  expect(own({ config: { provider: "anthropic" }, model: "claude-opus-5-5" })).toEqual([
+    { value: "claude-opus-5-5", model: "claude-opus-5-5", direct: "Anthropic" },
+  ])
+  expect(own({ config: { provider: "copilot" }, model: "claude-sonnet-5-5" })).toEqual([
+    { value: "claude-sonnet-5-5", model: "claude-sonnet-5-5", direct: "GitHub Copilot" },
+  ])
+  expect(own({ config: { provider: "copilot" }, model: "gemini-4-neon" })).toEqual([
+    { value: "gemini-4-neon", model: "gemini-4-neon", direct: "GitHub Copilot" },
+  ])
+  expect(own({ config: { provider: "openai-chat", api_base: "https://api.githubcopilot.com/v1" }, model: "gpt-6.1-sol" })).toEqual([
+    { value: "gpt-6.1-sol", model: "gpt-6.1-sol", direct: "GitHub Copilot" },
+  ])
+  expect(own({ config: { provider: "openai-chat", api_base: "https://generativelanguage.googleapis.com/v1beta/openai" }, model: "gemini-4-neon" })).toEqual([
+    { value: "gemini-4-neon", model: "gemini-4-neon", direct: "Google" },
+  ])
+  expect(own({ config: { provider: "openai-chat", api_base: "https://openrouter.ai/api/v1" }, model: "anthropic/claude-opus-5.5" })).toEqual([
+    { value: "anthropic/claude-opus-5.5", model: "anthropic/claude-opus-5.5", direct: "OpenRouter" },
+  ])
+  expect(own({ config: { provider: "openai-chat" }, model: "claude-opus-5-5" })).toEqual([
+    { value: "claude-opus-5-5", model: "claude-opus-5-5" },
+  ])
+  expect(own({ config: { provider: "openai-chat" }, model: "deepseek-v4-pro" })).toEqual([
+    { value: "deepseek-v4-pro", model: "deepseek-v4-pro" },
+  ])
+  expect(own({ config: { provider: "openai-chat", api_base: "http://localhost:11434/v1" }, model: "qwen3" })).toEqual([
+    { value: "qwen3", model: "qwen3" },
+  ])
+  expect(own({ config: { gateway: { api_base: "https://corp.example/v1", api_key_env: "CORP_KEY" } }, model: "corp-gpt" })).toEqual([
+    { value: "corp-gpt", model: "corp-gpt" },
+  ])
+  expect(own({
+    config: {
+      provider: "openai-chat",
+      api_base: "https://openrouter.ai/api/v1",
+      gateway: { api_base: "https://corp.example/v1", api_key_env: "CORP_KEY" },
+    },
+    model: "anthropic/claude-opus-5.5",
+  })).toEqual([
+    { value: "anthropic/claude-opus-5.5", model: "anthropic/claude-opus-5.5" },
+  ])
+  expect(own({ config: { gateway: { api_key_env: "MAGPIE_GATEWAY_KEY" } }, model: "provider/model" })).toEqual([])
+  expect(own({ config: {}, model: "" })).toEqual([])
 })
