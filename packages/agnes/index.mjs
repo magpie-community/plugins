@@ -129,6 +129,8 @@ async function accountModels(fetchImpl, key, base = BASE) {
 function createPlugin({
   fetchImpl = globalThis.fetch,
   openChrome = openChromeSession,
+  // test hook: the browsers this machine has, in place of the real lookup
+  browserList,
 } = {}) {
   async function platform(path, token, { method = "GET" } = {}) {
     let res
@@ -239,7 +241,7 @@ function createPlugin({
   /** 浏览器选择 prompt 的 options：本机真实存在的浏览器（Chrome 优先）。 */
   const browserSelectOptions = (() => {
     try {
-      const list = browserCandidates()
+      const list = browserList ? browserList() : browserCandidates()
       if (Array.isArray(list) && list.length) return list.map((p) => ({ label: p, value: p }))
     } catch {
       /* no candidate list -> no options; browserAuthorize's error is the real message */
