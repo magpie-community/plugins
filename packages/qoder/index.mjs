@@ -3467,7 +3467,9 @@ function parseUsage(env) {
   const field = (a, b) => (u[a] !== undefined ? u[a] : u[b])
   const out = { windows: [] }
   const plan = field("userType", "user_type")
-  if (typeof plan === "string") out.plan = plan
+  if (typeof plan === "string") {
+    out.plan = plan === "personal_standard" ? "Free" : plan
+  }
   const until = when(field("expiresAt", "expires_at"))
   if (until) out.until = until
   const num = (v) => v === undefined || v === null || typeof v === "number"
