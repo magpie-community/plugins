@@ -51,6 +51,7 @@ vendor service and makes its requests. The packages work in OpenCode and in
 | [mistral-vibe](packages/mistral-vibe) | A Mistral Le Chat plan's Vibe allowance, through Mistral's own Vibe over ACP (`vibe-acp`), with Vibe's browser sign-in or a Vibe key, and the plan's Vibe month on the card | `mistral-vibe` |
 | [nous](packages/nous) | Nous Portal models, with Nous Portal's device sign-in | `nous-portal` |
 | [openai-decisions](packages/openai-decisions) | OpenAI's native Decisions API as System One for magpie's classifiers and decision groups, with standard API-key sign-in and per-question refusal handling | `openai-decisions` |
+| [codex-free-api](packages/codex-free-api) | Clean Codex requests and send them directly to the official OpenAI API; native API-key setup and Responses request sanitation | `codex-free-api-quota` |
 | [opendesign](packages/opendesign) | Open Design Cloud (open-design.ai), with device sign-in, chat models and native Seedance / Wan / MAGI video generation | `opendesign` |
 | [qoder](packages/qoder) | Qoder subscription (qoder.com), with Qoder's device sign-in | `qoder` |
 | [qoder](packages/qoder) | Qoder CN subscription (qoder.cn), with Qoder CN's device sign-in | `qoder-cn` |
