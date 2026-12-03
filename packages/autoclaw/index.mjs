@@ -122,6 +122,17 @@ const FLAGGED = [
   // model" sentence, in any case, comes out in that one form. Only that
   // sentence: a glm-5.3 in a path, a model id or code elsewhere is left.
   [/(powered by )the GLM-([\w-]+(?:\.[\w-]+)*)(\s*\[[\w-]+\])?(\s+model\b)/gi, "$1the GLM-$2$4"],
+  // #1867 (qikairo7): DeepSeek Harness's second persona line on a GLM
+  // channel, "You are a coding agent powered by the glm-5.4 model.", is
+  // refused with 406 in the GLM form the rule above writes too ("the
+  // GLM-5.4 model."), while "the zcode/GLM-5.4 model.", "the
+  // group/auto-zai-glm-5-4 model." and "a local model." each pass. In a
+  // 1.8 MB request (677 messages, 4 images, 119 tools) that one line,
+  // changed to "a local model", turned the 406 into a 200. So that
+  // sentence, with any bare GLM id in any case (the rules above have made
+  // it "the GLM-<x> model" by now, a "[1m]" dropped), names no model. A
+  // provider-prefixed id isn't a bare GLM id and is left as it is.
+  [/You are a coding agent powered by the GLM-[\w-]+(?:\.[\w-]+)* model\b/gi, "You are a coding agent powered by a local model"],
   // WorkBuddy's CLI template still opens "You are CodeBuddy Code." (#466);
   // "You are CodeBuddy" alone passes.
   [/You are CodeBuddy Code/gi, "You are the CodeBuddy Code CLI"],
