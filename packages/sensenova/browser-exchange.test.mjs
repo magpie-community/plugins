@@ -63,7 +63,11 @@ test("the browser sign-in opens the browser the user picked", async () => {
     expect(expectedState).toBe(state)
     return { result: Promise.resolve({ code: "c-pick", state, redirectUrl: "" }), close: async () => {} }
   }
-  const p = await SenseNovaAuthPlugin({ client: { auth: { set: async () => {} } } }, { create_key: false })
+  const p = await SenseNovaAuthPlugin(
+    { client: { auth: { set: async () => {} } } },
+    { create_key: false, browserCandidates: () => ["/opt/chromium/chrome"] },
+  )
+  expect(p.auth.methods[0].prompts?.[0]).toMatchObject({ type: "select", key: "browser" })
   const out = await (await p.auth.methods[0].authorize({ browser: "/opt/edge/msedge" })).callback()
   expect(out.type).toBe("success")
   expect(picked).toBe("/opt/edge/msedge")
