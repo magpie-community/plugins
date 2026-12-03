@@ -118,16 +118,17 @@ test("the sign-in methods cover two browser ways, API key, and API key + console
   // a machine with a Chromium browser, whatever the test machine has
   const p = await plugin({ browserCandidates: () => ["/opt/chromium/chrome"] })
   const labels = p.auth.methods.map((m) => m.label)
-  // zero-prompt browser sign-in first, the paste-optional one second
+  // both browser sign-ins let the user pick an installed browser (Edge first)
   expect(labels[0]).toContain("Browser sign-in")
   expect(labels[0]).not.toContain("reuse")
   expect(labels[1]).toContain("Browser sign-in")
   expect(labels[1]).toContain("reuse")
   expect(labels[2]).toContain("API key only")
   expect(labels[3]).toContain("console token")
-  // the zero-prompt method has no prompts at all: the host opens the window
-  // straight away (sensenova's and cursor's browser sign-in is the same)
-  expect(p.auth.methods[0].prompts ?? []).toEqual([])
+  for (const method of p.auth.methods.slice(0, 2)) {
+    expect(method.prompts?.[0]).toMatchObject({ type: "select", key: "browser" })
+    expect(method.prompts[0].options).toEqual([{ label: "/opt/chromium/chrome", value: "/opt/chromium/chrome" }])
+  }
   // both browser methods must not block the host's authorize call: the browser
   // work runs in its callback (the host's authorize deadline is short)
   const browser = p.auth.methods[0]
@@ -144,9 +145,9 @@ test("the sign-in methods cover two browser ways, API key, and API key + console
   }
   // the reuse method's key prompt is optional; a non-sk- one is refused
   const reuse = p.auth.methods[1]
-  expect(reuse.prompts[0].validate("")).toBeUndefined()
-  expect(reuse.prompts[0].validate("sk-abc")).toBeUndefined()
-  expect(reuse.prompts[0].validate("nope")).toContain("sk-")
+  expect(reuse.prompts[1].validate("")).toBeUndefined()
+  expect(reuse.prompts[1].validate("sk-abc")).toBeUndefined()
+  expect(reuse.prompts[1].validate("nope")).toContain("sk-")
 })
 
 test("with no Chromium browser the browser sign-in fails at authorize and names the other sign-ins (#825)", async () => {
