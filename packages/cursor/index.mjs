@@ -2586,15 +2586,28 @@ function runRequest(state, action, mcp, model, conv, { maxMode, params }) {
 // a team may be served in one region only, and the global API turns it
 // away — asked once a token, and again when fresh is set; the global one
 // while it can't be had.
+function serverForcesH1(v) {
+  return (
+    v === 1 ||
+    v === 3 ||
+    v === "HTTP2_CONFIG_FORCE_ALL_DISABLED" ||
+    v === "FORCE_ALL_DISABLED" ||
+    v === "HTTP2_CONFIG_FORCE_BIDI_DISABLED" ||
+    v === "FORCE_BIDI_DISABLED"
+  )
+}
+
 const endpoints = new Map()
-async function agentURL(tok, fresh) {
+async function agentConfig(tok, fresh) {
   const key = createHash("sha256").update(tok).digest("hex")
   const had = endpoints.get(key)
-  if (!fresh && had && (had.listed || Date.now() - had.at < 60_000)) return had.url
+  if (!fresh && had && (had.listed || Date.now() - had.at < 60_000)) return { url: had.url, forceH1: had.forceH1 }
   let url = AGENT
   let listed = false
+  let forceH1 = false
   try {
     const cfg = await unary(API, "aiserver.v1.ServerConfigService/GetServerConfig", tok, {}, 10_000)
+    forceH1 = serverForcesH1(cfg?.http2Config)
     for (const raw of [cfg?.agentUrlConfig?.agentUrl, cfg?.agentUrlConfig?.agentnUrl]) {
       try {
         const u = new URL(raw)
@@ -2606,8 +2619,8 @@ async function agentURL(tok, fresh) {
       } catch {}
     }
   } catch {}
-  endpoints.set(key, { url, at: Date.now(), listed })
-  return url
+  endpoints.set(key, { url, at: Date.now(), listed, forceH1 })
+  return { url, forceH1 }
 }
 
 // open starts a Run at base: the session, the stream, and the response's
@@ -2621,9 +2634,9 @@ async function agentURL(tok, fresh) {
 // may be among them (openH1).
 let h1Until = 0
 const cancelledOpen = () => ({ error: { status: 410, message: "the request was cancelled" }, h2Failed: false })
-async function open(base, headers, signal, atOnce = H1.atOnce, overlaps) {
+async function open(base, headers, signal, atOnce = H1.atOnce, overlaps, forceH1 = false) {
   if (signal?.aborted) return cancelledOpen()
-  if (Date.now() >= h1Until) {
+  if (!forceH1 && Date.now() >= h1Until) {
     const o = await openH2(base, headers, signal)
     // The head can arrive just before abort, before this continuation owns it.
     if (signal?.aborted) {
@@ -2639,8 +2652,62 @@ async function open(base, headers, signal, atOnce = H1.atOnce, overlaps) {
 }
 
 const H2 = {
-  wait: 15_000, // ms an HTTP/2 Run waits for its response's head
-  retryAfter: 10 * 60_000, // ms the Runs after one found HTTP/2 blocked stay on HTTP/1.1
+  wait: 15_000,
+  retryAfter: 10 * 60_000,
+  pingInterval: 10_000,
+  pingTimeout: 20_000,
+}
+
+function startH2Keepalive(session, req) {
+  if (!(H2.pingInterval > 0) || !(H2.pingTimeout > 0) || typeof session.ping !== "function") return
+  let interval = null
+  let timeout = null
+  let inFlight = false
+  const stop = () => {
+    if (interval) {
+      clearInterval(interval)
+      interval = null
+    }
+    if (timeout) {
+      clearTimeout(timeout)
+      timeout = null
+    }
+    inFlight = false
+  }
+  session.once("close", stop)
+  session.once("error", stop)
+  req.once("close", stop)
+  interval = setInterval(() => {
+    if (session.closed || session.destroyed) {
+      stop()
+      return
+    }
+    if (inFlight) return
+    inFlight = true
+    timeout = setTimeout(() => {
+      if (!inFlight) return
+      stop()
+      session.destroy(new Error(`HTTP/2 keepalive ping timed out after ${H2.pingTimeout}ms`))
+    }, H2.pingTimeout)
+    timeout.unref?.()
+    try {
+      const sent = session.ping((err) => {
+        if (timeout) {
+          clearTimeout(timeout)
+          timeout = null
+        }
+        inFlight = false
+        if (err && !session.closed && !session.destroyed) {
+          stop()
+          session.destroy(err)
+        }
+      })
+      if (sent === false) stop()
+    } catch {
+      stop()
+    }
+  }, H2.pingInterval)
+  interval.unref?.()
 }
 
 // NET are the failures of a connection itself, which say nothing of HTTP/2
@@ -2695,6 +2762,7 @@ function openH2(base, headers, signal) {
       done = true
       clearTimeout(timer)
       signal?.removeEventListener("abort", abort)
+      startH2Keepalive(session, req)
       resolve({ session, req, status: Number(h[":status"]) })
     })
     signal?.addEventListener("abort", abort, { once: true })
@@ -3099,7 +3167,7 @@ async function callsOf(tok, since, signal, own = false, { external = true } = {}
 // runNative opens a session-owned Run. Its background decoder survives the end
 // of each Chat segment; only terminal completion, failure, or cancellation
 // releases the transport.
-async function runNative({ tok, base, id, tools, conv, convID, signal, maxMode, params, native }) {
+async function runNative({ tok, base, forceH1 = false, id, tools, conv, convID, signal, maxMode, params, native }) {
   const cid = convID || randomUUID()
   ownConversation(cid)
   const since = Date.now()
@@ -3211,6 +3279,7 @@ async function runNative({ tok, base, id, tools, conv, convID, signal, maxMode, 
     // uncertain.
     H1.atOnce,
     kvReply,
+    forceH1,
   )
   if (o.error) {
     native.fail(o.error)
@@ -3275,7 +3344,7 @@ async function runNative({ tok, base, id, tools, conv, convID, signal, maxMode, 
 
 // runOnce is one Run of the chat on the agent API at base: an async
 // iterator of the answer's pieces, or the error it failed with before any.
-async function runOnce({ tok, base, id, tools, conv, convID, signal, maxMode, params, why, scale }) {
+async function runOnce({ tok, base, forceH1 = false, id, tools, conv, convID, signal, maxMode, params, why, scale }) {
   // the Run's conversation_id, a new one when nothing names the session:
   // its usage event is found by it
   const cid = convID || randomUUID()
@@ -3304,6 +3373,9 @@ async function runOnce({ tok, base, id, tools, conv, convID, signal, maxMode, pa
       "x-cursor-agent-allowed-tools": allowedTools(search),
     },
     signal,
+    H1.atOnce,
+    undefined,
+    forceH1,
   )
   if (o.error) return book.done(), o
   const { session, req } = o
@@ -3916,13 +3988,13 @@ async function answerOf(auth, chat, signal, session = "") {
     // what the estimate is scaled by: this conversation's last counted
     // step, else its session's, else its model's (plugins#1615)
     const scale = StepScale.scope(tok, { conversation: convID, session: sessionKeyOf(chat, session), model: id })
-    let base = await agentURL(tok, false)
+    let { url: base, forceH1 } = await agentConfig(tok, false)
     const once = async () => {
       // Retention is an optimization. Admission pressure or unavailable ownership
       // uses the original history builder/decoder without cancelling a live parent.
       const native = prepared.fallback ? null : nativeSessions.create(prepared, { id, maxMode, params }, { pb, exec, usageOf, failure })
       if (native) native.scale = scale
-      const args = { tok, base, id, tools, conv, convID, signal, maxMode, params, scale }
+      const args = { tok, base, forceH1, id, tools, conv, convID, signal, maxMode, params, scale }
       let response = native ? await runNative({ ...args, native }) : await runOnce({ ...args, why: prepared.fallback || "retention capacity or reservation unavailable" })
       // A Run that went on from a kept turn and failed before any output:
       // Cursor refused the checkpoint, or lost what it names. The same
@@ -3957,9 +4029,10 @@ async function answerOf(auth, chat, signal, session = "") {
       // not the region's agent host: once more over HTTP/2 there.
       const viaH1 = !!r.h1
       h1Until = 0
-      const fresh = await agentURL(tok, true)
-      if (fresh !== base || viaH1) {
-        base = fresh
+      const fresh = await agentConfig(tok, true)
+      if (fresh.url !== base || fresh.forceH1 !== forceH1 || (viaH1 && !fresh.forceH1)) {
+        base = fresh.url
+        forceH1 = fresh.forceH1
         r = await once()
       }
     }
