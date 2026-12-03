@@ -5,10 +5,11 @@ import os from "node:os"
 import path from "node:path"
 import { startLogin } from "./login.mjs"
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
-import { agyTooOld, MIN_AGY_VERSION, oldAgyError } from "./agy-version.mjs"
+import { agyHasUsageSubcommand, agyTooOld, MIN_AGY_VERSION, oldAgyError, USAGE_SUBCOMMAND_AGY_VERSION } from "./agy-version.mjs"
 import { liveReply, callsAfter, usageOf, lastStep } from "./live.mjs"
 import { mcpToolsOf } from "./tools.mjs"
 import { agyModelOf, foldModels } from "./efforts.mjs"
+import { readUsage } from "./usage.mjs"
 
 // agy-tui: Antigravity's models through agy's own interactive mode. Each
 // request starts the real `agy` TUI in a terminal magpie gives it (`magpie
@@ -1654,6 +1655,21 @@ export const AgyTuiPlugin = async () => ({
         },
       },
     ],
+    // magpie's usage hook (OpenCode ignores it): the account's quota as
+    // `agy usage` tells it, the agy-cli plugin's read (usage.mjs). magpie
+    // asks it only when the user refreshes the account's card or row.
+    usage: async (getAuth, _provider, { signal } = {}) => {
+      const auth = typeof getAuth === "function" ? await getAuth() : getAuth
+      const home = homeOfAuth(auth)
+      if (!home || !fs.existsSync(tokenFile(home))) return { windows: [], error: "agy-tui: the account's agy is signed out; sign in again", signIn: "expired" }
+      const agy = findAgy()
+      if (!agy) return { windows: [], error: `agy CLI not found on this machine: ${AGY_MANUAL}`, signIn: "kept" }
+      const version = await agyVersion(agy)
+      if (!agyHasUsageSubcommand(version)) {
+        return { windows: [], error: `${version ? `agy ${version}` : "this agy"} has no \`agy usage\`, which came in agy ${USAGE_SUBCOMMAND_AGY_VERSION} and is how the quota is read: update agy (agy update)`, signIn: "kept" }
+      }
+      return readUsage(agy, home, { env: agyEnv(home), list: (modelLists.get(home) ?? readModelList(home))?.list ?? [], signal })
+    },
     loader: async (getAuth) => {
       const auth = typeof getAuth === "function" ? await getAuth() : getAuth
       const home = homeOfAuth(auth)

@@ -10,6 +10,7 @@
 2. 在 magpie 的插件页安装本插件，然后在 Providers 里添加 **Antigravity (agy TUI)**，选「使用 Google 登录」：magpie 打开 agy 的登录链接，把页面上显示的代码粘贴回来即可。
 3. 模型列表来自 `agy models`：登录时问一次，存在账号目录里，之后只在你刷新列表时再问。
 4. `agy models` 里按思考档位分成几个的模型（`claude-opus-5-5-low`、`-medium`、`-high`）只列一次，即 `claude-opus-5-5`，档位作为它的 variants。请求按 agent 要的档位（reasoning effort 或 thinking level；模型没有这一档时取最接近的，一样近取高的）运行 agy；没说档位时用 `high`，这是 Antigravity 自己默认的档位（没有 `high` 的模型用最高档）。以前选过、或在 agent、路由组里写的带档位 id 依然可用，跑的还是那一档。只有一个档位的模型和 Orchestrator 照 agy 列出的样子列。下次登录或刷新列表时才会合并。
+5. 额度：在 magpie 里刷新这个账号的额度卡片或行时，插件用 agy 自己的 `agy usage --output-format json`（agy 1.5.22 起有）在账号的 home 里读出额度，和 agy-cli 插件读法相同：每个池子（Gemini、Claude & GPT）的 5 小时和 7 天窗口，以及各模型对应的池子。magpie 不会自己去读。更旧的 agy 会提示更新（`agy update`），不会改用打印模式。
 
 每个账号都有自己的 home（`~/.local/state/magpie-agy-tui/accounts/<id>`），agy 的登录信息以文件形式存在那里。你自己的 `~/.gemini`、skills 和 MCP 服务器都不会被用到，也不会被改动。
 
@@ -28,7 +29,7 @@ agy 运行的是它的默认 agent，不用自定义 agent（`--agent`）：agy 
 - 模型宣告的上下文是 64K token（大约是 agy 一条消息能放下的量，加上 agy 自己约 10K 的指令），每次响应都会带上 agy 记录的用量（`usage`：本次调用的输入、缓存读写，以及所有调用的输出和思考），这样 agent 会在整段粘贴的请求被截断之前压缩对话。
 - 流式请求边生成边返回：agy 每收到模型的一段回答就写进它自己的对话库（`conversations/<id>.db`），插件只读地读出新增的部分发出去；读不到时在一轮结束后返回完整回答。模型的思考（agy 向 Gemini 要了思考内容）同样边生成边作为 `reasoning_content` 返回，在回答之前；非流式时放在消息的 `reasoning_content` 里。回答写完就结束响应，不等 agy 退出（它退出前会先发完自己的遥测）。
 - agy 启动要好几秒（用 Google 账号登录时，它先向 Google 查询账号、套餐和模型，然后才接收消息），所以每个请求都会为下一个账号、模型和工具相同的请求预先启动一个 agy，停在输入框；下一个请求来了只需输入消息。保留了会话的一轮，还会为这段对话的下一个请求预先启动一个带着这个会话的 agy。每种组合最多留一个（总共最多三个），最多等 10 分钟；设置 `AGY_TUI_SPARES=0` 就改回请求来了才启动 agy。
-- 需要 magpie 0.1.5537 或更新（`tui-helper` 及其工具服务器从 0.1.5217 起有；0.1.5537 让按档位区分的旧模型 id 继续可用）；magpie 太旧时，带工具的请求会说明运行这个插件的 magpie 需要哪个版本（作为远程 magpie 使用时是服务器上的那个；Docker 镜像不会自己更新，插件却每小时更新）。Windows 尚未测试。
+- 需要 magpie 0.1.5538 或更新（`tui-helper` 及其工具服务器从 0.1.5217 起有；0.1.5537 让按档位区分的旧模型 id 继续可用，0.1.5538 在你刷新时读额度）；magpie 太旧时，带工具的请求会说明运行这个插件的 magpie 需要哪个版本（作为远程 magpie 使用时是服务器上的那个；Docker 镜像不会自己更新，插件却每小时更新）。Windows 尚未测试。
 
 ## 选项（环境变量）
 
