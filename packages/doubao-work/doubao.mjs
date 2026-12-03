@@ -457,17 +457,42 @@ export const NEW_TASK = js(`
 // 云电脑 alone is not enough: a task there has been seen going back to the
 // computer the app runs on ("已切回 Mac 环境") and editing the project in
 // it. READ watches for that, and ask stops the task (see ACTS).
+//
+// The mode button's label is read only once it has settled (the same on
+// three reads in a row, 100ms apart): a task that has just opened can show
+// the last task's label, or 本地电脑, for a moment (#1908). The button is
+// looked up again on every read, as the page can replace it. Its menu gets
+// five seconds to open, with a second press after each second it hasn't,
+// since a press on a button being replaced is lost ("no 云电脑 in the mode
+// menu", #1908).
 export const CLOUD = js(`
-  const b = $("[data-testid=chat_input_action_mode]");
-  if (!b) return "no mode button";
-  if (b.innerText.trim() === "云电脑") return "";
-  press(b);
+  const label = () => { const b = $("[data-testid=chat_input_action_mode]"); return b && b.isConnected !== false ? b.innerText.trim() : null; };
+  const settled = async (want) => {
+    let last, same = 0;
+    for (let i = 0; i < 30; i++) {
+      const now = label();
+      same = now === last ? same + 1 : 0;
+      last = now;
+      if (same >= 2 && now !== null && (!want || now === want)) return now;
+      await wait(100);
+    }
+    return last;
+  };
+  const now = await settled();
+  if (now === null) return "no mode button";
+  if (now === "云电脑") return "";
+  const find = () => $$("[role=menuitem]").find((e) => e.innerText.includes("云电脑"));
   let it;
-  for (let i = 0; i < 20 && !it; i++) { await wait(100); it = $$("[role=menuitem]").find((e) => e.innerText.includes("云电脑")); }
+  for (let i = 0; i < 50 && !it; i++) {
+    const b = $("[data-testid=chat_input_action_mode]");
+    if (i % 10 === 0 && b && !$$("[role=menuitem]").length) press(b);
+    await wait(100);
+    it = find();
+  }
   if (!it) return "no 云电脑 in the mode menu";
   press(it);
-  for (let i = 0; i < 20; i++) { await wait(100); if (b.isConnected && b.innerText.trim() === "云电脑") return ""; }
-  return "the mode stayed " + b.innerText.trim();
+  const after = await settled("云电脑");
+  return after === "云电脑" ? "" : "the mode stayed " + (after ?? "");
 `)
 
 // pickModel picks the model whose menu row is label. A row's first line
@@ -609,6 +634,16 @@ export const ACTS = {
 // 本地电脑, or a device of the account ("Mac"). "" is no button to read.
 export const local = (mode) => !!mode && !String(mode).includes("云")
 
+// RUNTIME is where a task's message says the task runs: its
+// ext.general_task_param's runtime_type, the app's own RuntimeType
+// (RuntimeType_Cloud_VM 1, RuntimeType_Local_PC 2, RuntimeType_Cloud_Host 3).
+// It is what the app itself reports as computer_type and
+// is_local_computer_on ("1" for Local_PC alone), and what its mode button
+// follows: a message whose runtime differs from the task's moves the task
+// there. So it is the task's real place; the button's label is only read
+// when no message says (see Doubao#follow).
+export const RUNTIME = { 1: "cloud", 2: "local", 3: "cloud" }
+
 // FULL_SIZE is where a creation keeps its picture at full size: the keys
 // the app's own download and viewer read, in their order (image_ori
 // first, the previews after it).
@@ -691,8 +726,27 @@ export const READ = js(`
   }
   const mb = $("[data-testid=chat_input_action_mode]");
   const mode = mb ? mb.innerText.trim() : "";
+  // where the task runs (RUNTIME), from its sent message and its replies:
+  // "local" when one says this computer, "cloud" when they say the cloud,
+  // "" when none says
+  const RUNTIME = ${JSON.stringify(RUNTIME)};
+  const said = (el) => {
+    const k = el && Object.keys(el).find((k) => k.startsWith("__reactFiber"));
+    let f = k && el[k];
+    for (let d = 0; f && d < 40; d++, f = f.return) { const m = f.memoizedProps && f.memoizedProps.message; if (m && m.ext && typeof m.ext === "object") return m; }
+    return null;
+  };
+  const places = [];
+  for (const el of [...sends, ...$$("[data-testid=receive_message]")]) {
+    const m = said(el);
+    let p = m && m.ext.general_task_param;
+    if (typeof p === "string") { try { p = JSON.parse(p); } catch (e) { p = null; } }
+    const at = p && typeof p === "object" ? RUNTIME[Number(p.runtime_type)] : "";
+    if (at) places.push(at);
+  }
+  const runtime = places.includes("local") ? "local" : places.length ? "cloud" : "";
   const r = message($$("[data-testid=receive_message]").pop());
-  if (!r) return { sends: sends.length, reply: false, acts, mode, images, refused };
+  if (!r) return { sends: sends.length, reply: false, acts, mode, runtime, images, refused };
   const blocks = r.content_blocks_v2 || [];
   const thinking = new Set(blocks.filter((b) => b.block_type === 10040).map((b) => b.block_id));
   let text = "", reasoning = "";
@@ -703,7 +757,7 @@ export const READ = js(`
     else text += t.text;
   }
   const ext = r.ext || {};
-  return { sends: sends.length, reply: true, acts, mode, images, refused, id: String(r.message_id || r.unique_id || ""), text, reasoning,
+  return { sends: sends.length, reply: true, acts, mode, runtime, images, refused, id: String(r.message_id || r.unique_id || ""), text, reasoning,
     finished: ext.is_finish === "1" || !!(r.final_status && r.final_status.session),
     status: (r.final_status && r.final_status.session) || "", reason: ext.finish_reason_chat || "",
     usage: ext.context_window_usage || "", error: r.error_details ? JSON.stringify(r.error_details) : "" };
@@ -1140,13 +1194,16 @@ export class DoubaoError extends Error {
 // window answering to its first request, so 8s had little room, and magpie
 // gives a check-in 25s.
 export class Doubao {
-  constructor({ app, openPage = Page.open, poll = 150, idle = 180000, total = 900000, fresh = 6 * 60 * 60 * 1000, queryWait = 15000 } = {}) {
+  // settle is how long the mode button must keep naming something other
+  // than the cloud, after the message is sent and while no message of the
+  // task says where it runs, before the task counts as gone from 云电脑.
+  constructor({ app, openPage = Page.open, poll = 150, idle = 180000, total = 900000, fresh = 6 * 60 * 60 * 1000, queryWait = 15000, settle = 5000 } = {}) {
     if (!app) {
       const c = choose()
       app = new App({ binary: c.binary, dataDir: c.dataDir, owns })
     }
     this.app = app
-    Object.assign(this, { openPage, poll, idle, total, fresh, queryWait })
+    Object.assign(this, { openPage, poll, idle, total, fresh, queryWait, settle })
     this.missAt = 0
     this.readAt = 0
     this.cacheFile = this.app?.dataDir ? path.join(this.app.dataDir, "models.json") : ""
@@ -1427,16 +1484,29 @@ export class Doubao {
   // drawing is a task asked for pictures: what it drew is its answer, and
   // an agent that goes on to act after drawing is stopped (by #ask, as the
   // task isn't finished) with the pictures kept.
+  //
+  // Where the task runs is what its messages say (READ's runtime, see
+  // RUNTIME). The mode button's label can name 本地电脑 for a moment while
+  // the task runs on 云电脑 (#1908: computer_type "cloud",
+  // is_local_computer_on 0, the label read 本地电脑, and the picture Doubao
+  // drew and charged for was thrown away), so the label counts only when no
+  // message says, after the message was sent, and once it has named
+  // something other than the cloud for settle.
   async #follow(page, signal, onUpdate, finished, drawing = false) {
     let last = null
     let changed = Date.now()
     const start = Date.now()
+    let away = 0
     for (let sent = false; ; ) {
       await sleep(this.poll, signal)
       const r = await page.eval(READ)
-      if (r.acts?.length || local(r.mode)) {
+      const runtime = r.runtime || ""
+      if (runtime || !sent || !local(r.mode)) away = 0
+      else away ||= Date.now()
+      const left = runtime === "local" || (!!away && Date.now() - away >= this.settle)
+      if (r.acts?.length || left) {
         if (drawing && r.images?.length) return r
-        const what = r.acts?.length ? r.acts.join("、") : `切到了${r.mode}`
+        const what = r.acts?.length ? r.acts.join("、") : `切到了${local(r.mode) ? r.mode : "本地电脑"}`
         throw new DoubaoError(`豆包的智能体没有只回复文字，而是开始自己动手（${what}），任务已停止，这次回复没有采用。`, "doubao_acted", { status: 502 })
       }
       if (!sent) {

@@ -45,9 +45,14 @@ same, works too:
    watches every reply of the task as it streams. The moment Doubao's
    agent does anything other than write (runs code, touches a file or a
    folder, drives the computer or the browser, calls a tool or an MCP, asks
-   for a permission) or the task's mode leaves 云电脑, the plugin presses
+   for a permission) or the task leaves 云电脑, the plugin presses
    the task's stop button and answers the request with an error
-   (`doubao_acted`, 502) instead of the reply. A request that ends any other
+   (`doubao_acted`, 502) instead of the reply. Where the task runs is
+   what its messages say (the same value Doubao reports as
+   `computer_type` and `is_local_computer_on`), not the mode button's
+   label, which can read 本地电脑 for a moment while the task is on 云电脑;
+   the label counts only when no message says, and only once it has stayed
+   off 云电脑 for five seconds after the message was sent. A request that ends any other
    way before the reply does (the client stops it, a timeout) stops the task
    too. Web search only reads, and is let through.
 
