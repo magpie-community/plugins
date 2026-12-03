@@ -253,7 +253,7 @@ function createPlugin({
     return {
       url: "",
       instructions:
-        "Sign in to Agnes in the Chrome window that just opened. Magpie will finish automatically.",
+        "Sign in to Agnes in the browser window that just opened. Magpie will finish automatically.",
       method: "auto",
       opened: true,
       callback: async () => {

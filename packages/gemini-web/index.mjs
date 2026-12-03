@@ -177,7 +177,7 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
           authorize: async (inputs) => ({
             url: "",
             method: "auto",
-            instructions: "将打开一个单独的 Chrome 窗口（独立的配置，不影响你平时的浏览器）。请在其中登录 Google 账号；途中的提示页照常继续，Gemini 打开并认出登录后窗口会自动关闭。",
+            instructions: "将打开一个单独的浏览器窗口（独立的配置，不影响你平时的浏览器）。请在其中登录 Google 账号；途中的提示页照常继续，Gemini 打开并认出登录后窗口会自动关闭。",
             callback: async () => {
               const profile = join(browser.profileRoot(), randomBytes(6).toString("hex"))
               let r

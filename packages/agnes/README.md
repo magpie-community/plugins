@@ -4,7 +4,7 @@ Agnes AI ([agnes-ai.com](https://www.agnes-ai.com)) in
 [OpenCode](https://opencode.ai) and [magpie](https://usemagpie.ai). The plugin
 uses Agnes's OpenAI-compatible endpoint at `https://apihub.agnes-ai.com/v1`,
 discovers the account's text models, and reads both Token Plan and Agent Plan
-usage. Its primary sign-in opens the official Agnes login in a private Chrome
+usage. Its primary sign-in opens the official Agnes login in a private browser
 window and finishes without asking for your password or a copied token.
 
 **Provider ids:** `agnes` (international site) and `agnes-cn` (China site)
