@@ -132,6 +132,16 @@ test("a matched ledger event keeps the message's cache tokens", () => {
     assert.equal(r[0].cache_write, 661);
   }
 });
+test("report the effort recorded on each message, even after a ledger match", () => {
+  const t = thread([
+    { ...message(), meta: { openAIReasoning: { effort: "high" } } },
+    { ...message(2), meta: { openAIReasoning: { effort: "low" } } },
+    message(3),
+  ], [event()]);
+  t.meta = { threadModel: { reasoningEffort: "medium" } };
+  const { records } = parseThread(projectThread(t));
+  assert.deepEqual(records.map((r) => r.effort), ["high", "low", undefined]);
+});
 test("a subagent's calls are counted in its own thread only", () => {
   const r = parseThread(
     thread(
