@@ -654,8 +654,8 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
           type: "oauth",
           label: "Browser sign-in (ink credits + creates an API key)",
           /**
-           * 选一个本机浏览器来登录（Edge 优先）。不想被问就走下一个
-           * "粘贴已有 Key"的方式——但两个方式都需要选浏览器。
+           * 选一个本机浏览器来登录（Edge 优先）；第二个浏览器方式也会问。
+           * 两个方式都保留：第一个登录后自动建 Key，第二个可粘贴已有 Key。
            */
           prompts: [
             {
