@@ -419,9 +419,14 @@ only `config/config.json` differs, without `gateway` and `models`. Your
 While agy's access token has ended or ends within two minutes (with a refresh
 token to renew it), agy isn't run for usage: a renewal that fails there can
 open a Google sign-in in the browser (#1234). The account says agy's sign-in is
-due to be renewed; agy renews it on the account's next chat, and a refresh
-after that chat reads the quota (nothing reads it by itself). Until then the
-last quota read stays shown.
+due to be renewed; a refresh you start yourself (the refresh button on the
+account or its card in magpie, or `magpie quota refresh agy-cli`, magpie
+v0.1.5492 or later) runs `agy -p /usage` anyway, and agy renews the sign-in
+itself first, so an account you only watch for its quota is read again (#1923).
+If Google wants you to sign in again then, its page opens while you are there.
+The account's next chat renews it too. magpie's own reads (Switch agy's
+account automatically) keep the guard, and nothing sends a model request to
+renew it. Until then the last quota read stays shown.
 
 A signed-out agy opens Google's sign-in page in the browser when it runs, so
 before running agy for usage or the model list, the plugin looks at agy's stored

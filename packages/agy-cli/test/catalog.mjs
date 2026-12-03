@@ -303,6 +303,18 @@ test("an account of agy's own that agy held once reads its own usage, and sends 
       assert.equal(due.error, DUE_FOR_RENEWAL)
       assert.notEqual(due.signIn, "expired")
       assert.deepEqual(asked, [])
+      // Switch automatically's read (printOnly, not asked) is magpie's own:
+      // held the same way
+      const dueSwitch = await kit.plugin.auth.usage(async () => a, {}, { printOnly: true })
+      assert.equal(dueSwitch.error, DUE_FOR_RENEWAL)
+      assert.deepEqual(asked, [])
+      // a refresh the user pressed (plugins#1923): agy -p /usage runs in a's
+      // kept home, where agy renews the token itself, and a's quota is read
+      const mine = await kit.plugin.auth.usage(async () => a, {}, { printOnly: true, asked: true })
+      assert.equal(mine.error, undefined, JSON.stringify(mine))
+      assert.notEqual(mine.signIn, "expired")
+      assert.equal(mine.windows.find(w => !w.model)?.used, 10)
+      assert.deepEqual(asked, ["a@example.com"])
 
       // agy says Google no longer takes a's kept sign-in: a's card says to sign in again
       fs.writeFileSync(keptFile, JSON.stringify(signIn("a@example.com", "2099-01-01T00:00:00Z")))

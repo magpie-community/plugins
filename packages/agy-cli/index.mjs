@@ -11289,8 +11289,10 @@ const usageReaders = new Map()
 // The accounts of agy's own told agy holds another (by email, lower case):
 // a read once agy holds them again says the sign-in works.
 const toldNotHeld = new Set()
-// printOnly: agy -p /usage alone (usage.mjs's fetchUsage)
-function readUsageOf(home, email = "", printOnly = false) {
+// printOnly: agy -p /usage alone (usage.mjs's fetchUsage); asked: the user
+// started the read, so an access token due to be renewed is renewed by
+// agy (usage.mjs's createUsageReader, plugins#1923)
+function readUsageOf(home, email = "", printOnly = false, asked = false) {
   const key = home ?? ""
   let read = usageReaders.get(key)
   if (!read) {
@@ -11306,12 +11308,12 @@ function readUsageOf(home, email = "", printOnly = false) {
       // out of reach, or agy's sign-in can't say whose it is (#1599): read
       // with the sign-in kept for it, when there is one
       const kept = stored?.state === "unreachable" || ownerUnknown(stored) ? keptFor(email) : null
-      if (kept) return readUsageOf(kept, "", printOnly)
+      if (kept) return readUsageOf(kept, "", printOnly, asked)
       if (ownerUnknown(stored) && anotherOwn(email)) return { windows: [], error: unknownOwnerError(email), signIn: "expired" }
       if (heldByAnother(stored, email)) {
         // kept while agy held it: read with its own sign-in
         const kept = keptFor(email)
-        const result = kept ? await readUsageOf(kept, "", printOnly) : null
+        const result = kept ? await readUsageOf(kept, "", printOnly, asked) : null
         if (result && result.signIn !== "expired") {
           return toldNotHeld.delete(email.toLowerCase()) && result.signIn === "kept" ? { ...result, signIn: "renewed" } : result
         }
@@ -11324,7 +11326,7 @@ function readUsageOf(home, email = "", printOnly = false) {
     // windows map its own models even when usage runs before models().
     const agy = findAgy()
     if (agy) useAgyPath(agy)
-    const result = await read({ printOnly })
+    const result = await read({ printOnly, asked })
     if (email && !result.error && toldNotHeld.delete(email.toLowerCase()) && result.signIn === "kept") {
       return { ...result, signIn: "renewed" }
     }
@@ -11404,13 +11406,17 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
       },
       // Magpie's usage hook; OpenCode ignores this extension. agy owns auth.
       // printOnly (magpie's reading the user asked for): agy -p /usage
-      // alone, never agy acp or agy's TUI in its place
-      usage: async (getAuth, _provider, { printOnly = false } = {}) => {
+      // alone, never agy acp or agy's TUI in its place. asked: the user
+      // started it (a refresh they pressed or ran), not magpie by itself
+      // (Switch automatically); only then does agy renew a sign-in due to
+      // be renewed for it (plugins#1923). A magpie that doesn't say is
+      // taken as not asked.
+      usage: async (getAuth, _provider, { printOnly = false, asked = false } = {}) => {
         const { home, email, given } = await accountOfAuth(getAuth)
         // saved without its email, beside another account of agy's own:
         // whose agy's sign-in is can't be told for it (#1599)
         if (given && !home && !email && anotherOwn("")) return { windows: [], error: unknownOwnerError(""), signIn: "expired" }
-        return readUsageOf(home, email, printOnly === true)
+        return readUsageOf(home, email, printOnly === true, asked === true)
       },
       // magpie's "Import accounts from a file…" (OpenCode ignores it): the
       // retired Antigravity plugin's sign-ins, which magpie's Move hands over

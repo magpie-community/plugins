@@ -1491,6 +1491,41 @@ test("an ended or ending access token with a refresh token runs no agy and asks 
   assert.deepEqual(asked, [])
 })
 
+// plugins#1923 (wangzhefawang): accounts added only to watch their quota,
+// with agy run in a terminal, have nothing renew the access token in
+// their own homes, so the guard above held their quota forever. A read
+// the user started (asked: a refresh they pressed or ran) runs agy's own
+// /usage, and agy renews the token on its own path first; reads magpie
+// makes by itself (Switch automatically's printOnly read) and reads from
+// a magpie that doesn't say still run no agy. Nothing sends a model
+// request to have it renewed.
+test("a read the user asked for has agy renew an ended access token and read the quota; magpie's own reads still run no agy", async t => {
+  const fetched = noFetch(t)
+  for (const printOnly of [false, true]) {
+    const f = await fixture(t, { TEST_VERSION: "1.5.19" })
+    const stored = { state: "present", fp: "ended", canRenew: true, expiresAt: 1, expired: true }
+    const read = createUsageReader(() => f.executable, { ...f.options, now: () => 1_000_000, signIn: async () => stored })
+    for (const options of [undefined, {}, { printOnly }, { printOnly, asked: false }, { printOnly, asked: "yes" }]) {
+      const result = await read(options)
+      assert.deepEqual(result.windows, [], JSON.stringify(options))
+      assert.equal(result.error, DUE_FOR_RENEWAL, JSON.stringify(options))
+      assert.equal(result.signIn, "kept")
+    }
+    await assert.rejects(f.logs(), { code: "ENOENT" })
+    const mine = await read({ printOnly, asked: true })
+    assert.equal(mine.error, undefined, JSON.stringify(mine))
+    assert.equal(mine.windows.length, 1)
+    assert.notEqual(mine.signIn, "expired")
+    // agy's own /usage, and nothing else asked of it
+    const runs = (await f.logs()).filter(l => l.args[0] !== "--version").map(l => l.args)
+    assert.ok(runs.length > 0)
+    assert.ok(runs.every(a => a[0] === "-p" && a[1] === "/usage"), JSON.stringify(runs))
+    for (const pid of await f.pids([])) await waitForPidExit(pid)
+    await f.assertClean()
+  }
+  assert.deepEqual(fetched, [])
+})
+
 // agy -p /usage makes about twelve Code Assist calls in six rounds before
 // the quota: 5 to 10 seconds on a quick network, 20 or more behind a slow
 // proxy. It had 15 seconds less what the direct read took, and said only

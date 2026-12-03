@@ -838,8 +838,8 @@ export const NO_AGY = "agy CLI not found. Sign in to this account again in magpi
 const NEEDS_SIGN_IN = "Sign in again from this account's Sign in in magpie, or run `agy` in a terminal; magpie doesn't run agy for usage until then."
 
 // what usage says while agy's access token is due to be renewed (below)
-export const DUE_FOR_RENEWAL = "agy's sign-in is due to be renewed, and agy renews it itself on this account's next chat; refresh usage again after that chat to read the quota. " +
-  "magpie doesn't run agy just for usage meanwhile: a renewal that fails there can open a Google sign-in in the browser."
+export const DUE_FOR_RENEWAL = "agy's sign-in is due to be renewed. Refresh this account's usage in magpie to have agy renew it and read the quota (`magpie quota refresh agy-cli` does too; magpie v0.1.5492 or later); a chat on this account renews it as well. " +
+  "magpie doesn't renew it in a read it makes by itself: a renewal that fails can open a Google sign-in in the browser."
 
 // what usage says while agy is still reading, past what the caller waits
 export const STILL_READING = "agy is still reading this account's quota (its own read takes longer here: a slow network or proxy, or agy's first start). " +
@@ -857,8 +857,13 @@ export const STILL_READING = "agy is still reading this account's quota (its own
 //   startup, a slow keyring), agy starts its own Google sign-in, which on
 //   Windows opens the browser past every shim (plugins#1234). agy's chats
 //   renew it; a refresh after one reads the quota (DUE_FOR_RENEWAL):
-//   nothing reads it by itself once a chat has renewed the token. The
-//   plugin never renews it, nor asks Google itself.
+//   nothing reads it by itself once a chat has renewed the token. A read
+//   the user started (asked: a refresh they pressed or ran, which magpie
+//   says) runs agy -p /usage all the same, and agy renews the token on its
+//   own path first: the user is there if Google asks them to sign in, and
+//   an account only watched for its quota (nothing chats through magpie)
+//   is read again (plugins#1923). The plugin never renews it, nor asks
+//   Google itself, and never sends a model request to have it renewed.
 // - an explicit authentication rejection, or an ended token hanging silently
 //   or with sign-in talk, blocks further background runs for that credential.
 //   Diagnostic-only output isn't evidence of a browser sign-in.
@@ -938,8 +943,10 @@ export function createUsageReader(resolveAgy, options = {}) {
     return { windows: [], error: heldError(held, at), signIn: auth ? "expired" : "kept" }
   }
   // printOnly: agy -p /usage alone (fetchUsage); such a call never joins
-  // or takes a read that could have gone on to agy acp or agy's TUI
-  return async ({ printOnly = false } = {}) => {
+  // or takes a read that could have gone on to agy acp or agy's TUI.
+  // asked: the user started this read (above); without it, as from a
+  // magpie that doesn't say, the read is magpie's own
+  return async ({ printOnly = false, asked: userAsked = false } = {}) => {
     const asked = Date.now()
     let stored
     try { stored = await signIn() } catch { stored = { state: "unknown" } }
@@ -975,8 +982,9 @@ export function createUsageReader(resolveAgy, options = {}) {
     let read = pending.get(reading)
     if (!read) {
       // an access token that has ended or ends within two minutes, with a
-      // refresh token: agy isn't run (plugins#1234, above)
-      if (stored?.state === "present" && stored.canRenew && stored.expiresAt > 0 && stored.expiresAt - now() < 2 * 60 * 1000) {
+      // refresh token: agy isn't run (plugins#1234, above), unless the
+      // user asked for this read (plugins#1923)
+      if (userAsked !== true && stored?.state === "present" && stored.canRenew && stored.expiresAt > 0 && stored.expiresAt - now() < 2 * 60 * 1000) {
         return { windows: [], error: DUE_FOR_RENEWAL, signIn: "kept" }
       }
       const entry = { waiting: 0 }
