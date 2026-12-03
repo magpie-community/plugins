@@ -73,7 +73,7 @@ magpie 自带的 StepFun / StepFun (China) 用粘贴的 key，按量付费或 St
 ## 额度
 
 - **Step Plan**：`GET <base>/usage`。计划名与到期时间来自 `plan`；5 小时与 7 天窗口来自 `quota.windows`，按 `used_percent` 与 `resets_at_ms` 换算；积分桶（订阅积分 + 加油包）按 StepFun 的扣减顺序合成一个 `Credits` 窗口，显示已用 / 总量，并给出最早到期的那部分与到期时间。
-- **活动额度**：`/usage` 不反映 StepCode 活动领取的额度，所以账号没有生效订阅时改用平台 dashboard 的 `ListMyCreditGrants`，会话取自本机 `~/.stepcode/step-login.json`（本机登录）或登录回包里的 `credential.login`（浏览器登录）。卡片显示已用 / 总量与最早到期那一笔的剩余。两边都读不到时才写「账号当前没有生效的 Step Plan 订阅」。
+- **活动额度**：`/usage` 不反映 StepCode 活动领取的额度，所以每次读额度都会额外调平台 dashboard 的 `ListMyCreditGrants`，会话取自本机 `~/.stepcode/step-login.json`（本机登录）或登录回包里的 `credential.login`（浏览器登录）。有订阅时它作为额外的「活动额度」窗口挂在订阅卡后面，没有订阅时它就是主卡；读不到只少这一张，不影响订阅与余额。卡片显示已用 / 总量与最早到期那一笔的剩余。两边都读不到时才写「账号当前没有生效的 Step Plan 订阅」。
 
   续期只用于浏览器登录的会话，且只续一次、续完留在内存里复用。本机登录的会话属于 StepCode 桌面端，插件不替它续期，也不动它的 refresh token；会话过期时卡片空着，等 StepCode 自己刷新 `step-login.json`。
 - **按量付费**：`GET <base>/accounts`，卡片显示 `¥` / `$` 余额。

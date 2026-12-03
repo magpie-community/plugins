@@ -629,6 +629,33 @@ describe("用量与模型读取", () => {
     expect(usage.windows[0].runsOut).toBe(199999000)
   })
 
+  test("a subscription keeps its card and gains the campaign card beside it", async () => {
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: localFiles({}),
+      fetchImpl: async (url) => (url.includes("ListMyCreditGrants") ? reply(200, GRANTS_BODY) : reply(200, PLAN_USAGE)),
+    })
+    const usage = await plugin.auth.usage(async () => planAuth(), {}, {})
+    expect(usage.plan).toBe("Token-Plus-月付-官方原价")
+    expect(usage.windows).toHaveLength(2)
+    expect(usage.windows[0].name).toBe("Credits")
+    expect(usage.windows[1].name).toBe("活动额度")
+    expect(usage.windows[1].limit).toBe(200000000)
+    expect(usage.windows[1].runsOut).toBe(199999000)
+  })
+
+  test("a campaign read that fails leaves the subscription card alone", async () => {
+    const plugin = await createPlugin({
+      homedir: "home",
+      readFileImpl: localFiles({}),
+      fetchImpl: async (url) => (url.includes("ListMyCreditGrants") ? reply(500, { error: "boom" }) : reply(200, PLAN_USAGE)),
+    })
+    const usage = await plugin.auth.usage(async () => planAuth(), {}, {})
+    expect(usage.plan).toBe("Token-Plus-月付-官方原价")
+    expect(usage.windows).toHaveLength(1)
+    expect(usage.error).toBeUndefined()
+  })
+
   test("a local session is never refreshed by the plugin", async () => {
     let passport = 0
     const plugin = await createPlugin({

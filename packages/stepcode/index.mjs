@@ -869,9 +869,13 @@ function createPlugin({
           const plan = profileOf(auth).plan
           const usage = plan ? await readPlanUsage(auth, signal) : await readPaygUsage(auth, signal)
           const empty = plan ? !!usage.error : !(usage.balanceValue > 0)
-          if (!empty) return usage
+          // 活动额度是另一本账：有订阅、有余额时也读，读到就作为额外一张卡
+          // 挂在后面；读不到只丢这张卡，不影响订阅与余额。
           const campaign = await readCampaignUsage(auth, signal).catch(() => undefined)
-          return campaign ?? usage
+          if (!campaign) return usage
+          if (empty) return campaign
+          const windows = [...(Array.isArray(usage.windows) ? usage.windows : []), ...campaign.windows]
+          return { ...usage, windows }
         } catch (error) {
           if (error?.httpStatus === 401) {
             return { error: "StepFun 拒绝了这份凭据（HTTP 401），请重新登录", signIn: "expired", windows: [] }
