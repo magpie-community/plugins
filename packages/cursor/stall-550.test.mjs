@@ -1170,3 +1170,55 @@ test("native and stateless: writes carrying a search id outside agent-tools/ als
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("native and stateless: parallel web_search (18) + web_fetch (37) with spill writes approve both queries and count each completion once (#635)", async () => {
+  const FETCH = 37
+  const fetchQuery = (id, callId, url = "https://example.com") => bin(7, message(uint(1, id), bin(9, bin(1, message(text(1, url), text(2, callId))))))
+  const dir = mkdtempSync(join(tmpdir(), "cursor-635-search-fetch-"))
+  setWebSearch(dir)
+  try {
+    const raw = [
+      callUpdate(7, "ws1", SEARCH), callUpdate(2, "ws1", SEARCH), searchQuery(0, "ws1", "bun 1.4.5"),
+      callUpdate(7, "wf1", FETCH), callUpdate(2, "wf1", FETCH), fetchQuery(1, "wf1", "https://bun.com/blog/bun-v1.4.5"),
+      bin(1, bin(27, uint(1, 2))),
+      writeExec(0, "ws1", "agent-tools/search.txt", "search page"),
+      writeExec(1, "wf1", "agent-tools/fetch.txt", "fetched page"),
+      callUpdate(3, "wf1", FETCH),
+      callUpdate(3, "ws1", SEARCH),
+      iu(31, message(text(1, "mc1"), uint(2, 200), uint(3, 20))),
+      iu(1, text(1, "Dylan Conway — Security")),
+      iu(31, message(text(1, "mc2"), uint(2, 300), uint(3, 15))),
+      iu(14, message(uint(1, 500), uint(2, 35))),
+    ]
+    const sentNative = []
+    const pool = new NativeSessionPool({ ...NATIVE_LIMITS, batchWait: 2000, drain: 10 })
+    pools.push(pool)
+    const prepared = pool.prepare("synthetic-token", { model: "synthetic-model", messages: [{ role: "user", content: "synthetic" }] }, "synthetic-session", readFile)
+    const run = pool.create(prepared, { id: "synthetic-model", maxMode: false, params: [] }, _internal)
+    run.chatTools = readFile
+    run.bind({ send(b) { sentNative.push(b) }, close() {} }, new Map(), 11)
+    run.pump(open([...raw.map((b) => ({ data: envelope(b).subarray(5) })), { end: true, data: Buffer.from("{}") }]))
+    await until(() => run.error || run.state === "complete")
+    expect(run.error).toBeUndefined()
+    expect(run.steps).toBe(2)
+    expect(run.segment.content).toBe("Dylan Conway — Security")
+    const outNative = sentNative.map((b) => nativeFields(b))
+    // 1 web_search_request_response (2), 1 web_fetch_request_response (9), 2 WriteResult.rejected
+    expect(outNative.filter((fs) => fs.some((f) => f.num === 6 && nativeFields(f.data).some((c) => c.num === 2)))).toHaveLength(1)
+    expect(outNative.filter((fs) => fs.some((f) => f.num === 6 && nativeFields(f.data).some((c) => c.num === 9)))).toHaveLength(1)
+    expect(outNative.filter((fs) => fs.some((f) => f.num === 2 && nativeFields(f.data).some((c) => c.num === 3 && nativeFields(c.data).some((r) => r.num === 6))))).toHaveLength(2)
+
+    const sentStateless = []
+    const events = []
+    for await (const e of decode(open([...raw.map((data) => ({ data })), { end: true, data: Buffer.from("{}") }]), { send(b) { sentStateless.push(b) }, blobs: new Map(), tools: readFile, estimate: 1, search: () => {} })) events.push(e)
+    expect(events.find((e) => e.error)).toBeUndefined()
+    expect(events.filter((e) => e.text).map((e) => e.text).join("")).toBe("Dylan Conway — Security")
+    const outStateless = sentStateless.map((b) => nativeFields(b))
+    expect(outStateless.filter((fs) => fs.some((f) => f.num === 6 && nativeFields(f.data).some((c) => c.num === 2)))).toHaveLength(1)
+    expect(outStateless.filter((fs) => fs.some((f) => f.num === 6 && nativeFields(f.data).some((c) => c.num === 9)))).toHaveLength(1)
+    expect(outStateless.filter((fs) => fs.some((f) => f.num === 2 && nativeFields(f.data).some((c) => c.num === 3 && nativeFields(c.data).some((r) => r.num === 6))))).toHaveLength(2)
+  } finally {
+    setWebSearch("")
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
