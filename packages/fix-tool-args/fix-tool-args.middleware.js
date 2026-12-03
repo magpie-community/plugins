@@ -17,7 +17,8 @@
 //   - chunks whose delta carries tool_calls argument fragments are held in
 //     ctx.state (per tool index; id/name kept from the first fragment).
 //     Only the tool_calls are taken out of the delta; the chunk's content,
-//     reasoning_content and role still go to the client;
+//     reasoning_content and role still go to the client, and the chunk's
+//     own fields (usage, id, model) go with it;
 //   - every other chunk passes through untouched;
 //   - when the chunk carrying finish_reason arrives, all held fragments are
 //     joined and parsed. Valid JSON is emitted as it was joined. Invalid
@@ -65,8 +66,10 @@ export function onEvent(ev, ctx) {
 
     if (holdSeen && !finishSeen) {
       // Hold: strip tool_calls from the deltas but keep everything else
-      // (content, reasoning_content, role) in the event. Dropping the whole
-      // event would take that text with it.
+      // (content, reasoning_content, role) in the event, and keep the
+      // event's own fields (usage, id, model) whatever its deltas hold.
+      // The event is dropped only when it carried nothing but the
+      // fragments it now holds.
       const out = {};
       for (const k in ev) if (k !== 'choices') out[k] = ev[k];
       let kept = false;
@@ -77,7 +80,9 @@ export function onEvent(ev, ctx) {
         if (Object.keys(d).length > 0) kept = true;
         return { ...ch, delta: d };
       });
-      return kept ? out : null;
+      // An event that carried only fragments still carries its own fields
+      // (usage among them), so it goes on with an empty delta.
+      return kept || hasOwnFields(ev) ? out : null;
     }
     if (!finishSeen) return;                        // nothing of ours
 
@@ -102,22 +107,45 @@ export function onEvent(ev, ctx) {
       });
     }
 
-    // Rebuild the finish chunk: the first choice keeps its finish_reason
-    // and its whole delta (content, reasoning_content, role), now carrying
-    // the flushed calls at once.
-    const first = choices[0] || {};
-    const delta = { ...(first.delta || {}) };
-    delta.tool_calls = calls;
+    // Rebuild the finish chunk: the choice that carried the fragments keeps
+    // its finish_reason and its whole delta (content, reasoning_content,
+    // role), now carrying the flushed calls at once. Every other choice
+    // keeps its own fields and loses the fragments it carried, so no
+    // unrepaired fragment goes out and no choice keeps a second copy.
     const out = {};
     for (const k in ev) {
       if (k !== 'choices') out[k] = ev[k];
     }
-    out.choices = [{ index: first.index || 0, delta: delta, finish_reason: first.finish_reason }];
-    for (let i = 1; i < choices.length; i++) out.choices.push(choices[i]);
+    let carrier = 0;
+    for (let i = 0; i < choices.length; i++) {
+      const ch = choices[i];
+      if (ch && ch.delta && Array.isArray(ch.delta.tool_calls)) { carrier = i; break; }
+    }
+    out.choices = choices.map((ch, i) => {
+      const base = ch || {};
+      const d = { ...(base.delta || {}) };
+      delete d.tool_calls;
+      if (i === carrier) d.tool_calls = calls;
+      return { ...base, delta: d };
+    });
     return out;
   } catch (_) {
     return ev; // fail-open
   }
+}
+
+// hasOwnFields tells whether an event carries fields of its own beyond its
+// choices — usage, id, model — that a client reads. A chunk that carried
+// only tool_calls still carries those.
+function hasOwnFields(ev) {
+  for (const k in ev) {
+    if (k === 'choices') continue;
+    const v = ev[k];
+    if (v === undefined || v === null) continue;
+    if (typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 0) continue;
+    return true;
+  }
+  return false;
 }
 
 function holdFragment(ctx, tc) {
