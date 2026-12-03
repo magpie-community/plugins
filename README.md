@@ -60,6 +60,7 @@ vendor service and makes its requests. The packages work in OpenCode and in
 | [sap-aicore](packages/sap-aicore) | SAP AI Core deployments for account-scoped GPT Responses and Claude Messages models | `sap-aicore` |
 | [sensenova](packages/sensenova) | SenseNova (商汤日日新) Token Plan: browser or password sign-in gives the credit pools, windows and grants, and the plan's models — the browser sign-in reuses or creates a Token Plan API key for you | `sensenova-token-plan` |
 | [stepcode](packages/stepcode) | StepCode's StepFun account: the desktop's own login on this machine or a browser sign-in on the Chinese or international site, live Step Plan models, the 5-hour and 7-day windows, monthly credits, and the pay-as-you-go balance (unofficial) | `stepcode` |
+| [subq](packages/subq) | SubQ (subq.ai) with your API key: its Savant chat models with a 4M-token context, the `low`/`high`/`max` reasoning efforts, images, tools and streaming (Snap, the decisions model, serves no completions) | `subq` |
 | [trae](packages/trae) | Trae CN (trae.cn) and Trae international (trae.ai), free tier included, with Trae's browser sign-in (experimental) | `trae-cn`, `trae-global` |
 | [workbuddy](packages/workbuddy) | WorkBuddy (China build, CodeBuddy plan) | `workbuddy` |
 | [workbuddy](packages/workbuddy) | WorkBuddy (international build) | `workbuddy-ai` |
