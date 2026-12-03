@@ -1,0 +1,48 @@
+{
+  "name": "@magpie-community/opencode-infinall-auth",
+  "version": "0.1.0",
+  "description": "magpie / OpenCode provider plugin: use your own Infinall account as a provider",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": {
+    ".": "./opencode2.mjs",
+    "./lib/*": "./lib/*",
+    "./index.mjs": "./index.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "lib",
+    "README.md",
+    "PROTOCOL.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "magpie",
+    "infinall"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/magpie-community/plugins",
+    "directory": "packages/infinall"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "magpie": {
+    "name": "Infinall",
+    "maxConcurrency": 2,
+    "icon": "https://app.infinall.ai/favicon.ico",
+    "summary": {
+      "en": "Your own Infinall account as a provider.",
+      "zh": "用你自己的 Infinall 账号作为模型提供方。"
+    }
+  }
+}
