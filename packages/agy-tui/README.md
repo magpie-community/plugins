@@ -8,7 +8,8 @@
 
 1. 安装 [Antigravity CLI](https://antigravity.google/docs/cli)（`agy`），需要 1.5.19 或更新；更旧的 agy 会被拒绝，并提示「Update agy」，登录时会提示运行 `agy update`（1.5.0 之前的 agy 没有 `agy acp --login`）。
 2. 在 magpie 的插件页安装本插件，然后在 Providers 里添加 **Antigravity (agy TUI)**，选「使用 Google 登录」：magpie 打开 agy 的登录链接，把页面上显示的代码粘贴回来即可。
-3. 模型列表来自 `agy models`：登录时问一次，存在账号目录里，之后只在你刷新列表时再问。
+3. 已有 Antigravity 刷新令牌时，在 Magpie 的供应商页面选择「从文件导入账号」，粘贴以 `1//` 开头的令牌，或选择含 `refresh_token` 的 JSON 文件。`agy` 会用自己的 Google OAuth 客户端续签并验证账号。也可以用 `magpie accounts import agy-tui <file>` 导入，再用 `magpie provider refresh agy-tui` 更新模型列表。
+4. 模型列表来自 `agy models`。登录或导入时读取一次，存在账号目录里，之后只在你刷新列表时再读。
 
 每个账号都有自己的 home（`~/.local/state/magpie-agy-tui/accounts/<id>`），agy 的登录信息以文件形式存在那里。你自己的 `~/.gemini`、skills 和 MCP 服务器都不会被用到，也不会被改动。
 

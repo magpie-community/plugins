@@ -4,6 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { startLogin } from "./login.mjs"
+import { IMPORT_FROM, refreshTokenFile, refreshTokenOf } from "./import.mjs"
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { agyTooOld, MIN_AGY_VERSION, oldAgyError } from "./agy-version.mjs"
 import { liveReply, callsAfter, usageOf, lastStep } from "./live.mjs"
@@ -189,11 +190,11 @@ export function findAgy(env = process.env, platform = process.platform) {
   return null
 }
 
-function run(file, args, { env, timeout = 30_000 } = {}) {
+function run(file, args, { env, signal, timeout = 30_000 } = {}) {
   return new Promise((resolve) => {
     let child
     try {
-      child = spawn(file, args, { env, cwd: os.tmpdir(), stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
+      child = spawn(file, args, { env, signal, cwd: os.tmpdir(), stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
     } catch (error) {
       resolve({ code: -1, stdout: "", stderr: error.message })
       return
@@ -203,7 +204,7 @@ function run(file, args, { env, timeout = 30_000 } = {}) {
     const timer = setTimeout(() => child.kill(), timeout)
     child.stdout.setEncoding("utf8").on("data", (d) => (stdout += d))
     child.stderr.setEncoding("utf8").on("data", (d) => (stderr += d))
-    child.on("error", (error) => { clearTimeout(timer); resolve({ code: -1, stdout, stderr: stderr + error.message }) })
+    child.on("error", (error) => { stderr += error.message })
     child.on("close", (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }) })
   })
 }
@@ -252,10 +253,12 @@ export async function agyRefusal(agy) {
   return agyTooOld(version)
 }
 
-async function listModels(agy, home) {
+async function listModels(agy, home, signal) {
   // the account's provider, not a modelProvider a settings file names
   const args = (await agyHelp(agy)).includes("--settings") ? ["--settings", '{"modelProvider":""}', "models"] : ["models"]
-  const r = await run(agy, args, { env: agyEnv(home) })
+  signal?.throwIfAborted()
+  const r = await run(agy, args, { env: agyEnv(home), signal })
+  signal?.throwIfAborted()
   const models = r.code === 0 ? parseModels(r.stdout) : []
   if (!models.length) throw new Error(`agy lists no models for this account${lastLine(r.stderr || r.stdout) ? `: ${lastLine(r.stderr || r.stdout)}` : ""}`)
   return models
@@ -1621,9 +1624,72 @@ function signIn(agy) {
   })
 }
 
+async function importSignIn(agy, refreshToken, signal) {
+  let account
+  let kept = false
+  try {
+    account = newHome()
+    const file = tokenFile(account.home)
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+    fs.writeFileSync(file, refreshTokenFile(refreshToken), { mode: 0o600 })
+
+    const models = await listModels(agy, account.home, signal)
+    const saved = JSON.parse(fs.readFileSync(file, "utf8"))
+    const email = typeof saved.id_token_email === "string" ? saved.id_token_email.trim() : ""
+    if (!email || !saved.token?.access_token || !saved.token?.refresh_token) {
+      return { type: "failed", error: "agy did not save a renewed Google sign-in with an account email." }
+    }
+    saveModelList(account.home, models)
+    kept = true
+    return { type: "success", key: `agy-tui:${account.id}`, metadata: { agyHome: account.id, email } }
+  } catch {
+    signal?.throwIfAborted()
+    return { type: "failed", error: "agy could not renew this Antigravity refresh token and list its models." }
+  } finally {
+    if (account && !kept) fs.rmSync(account.home, { recursive: true, force: true })
+  }
+}
+
+async function importSignIns(texts, { signal } = {}) {
+  signal?.throwIfAborted()
+  const agy = findAgy()
+  if (!agy) return { type: "failed", error: `agy CLI not found. Install Antigravity CLI: ${AGY_MANUAL}` }
+  const version = await agyVersion(agy)
+  if (version && agyTooOld(version)) return { type: "failed", error: oldAgyError(version, agy) }
+
+  const results = []
+  const seen = new Set()
+  try {
+    for (const text of Array.isArray(texts) ? texts : [texts]) {
+      signal?.throwIfAborted()
+      let refreshToken
+      try {
+        refreshToken = refreshTokenOf(text)
+      } catch (error) {
+        results.push({ type: "failed", error: error.message })
+        continue
+      }
+      if (seen.has(refreshToken)) continue
+      seen.add(refreshToken)
+      results.push(await importSignIn(agy, refreshToken, signal))
+    }
+    signal?.throwIfAborted()
+    return results
+  } finally {
+    if (signal?.aborted) {
+      for (const result of results) {
+        if (result.type === "success") fs.rmSync(homeOfAuth(result), { recursive: true, force: true })
+      }
+    }
+  }
+}
+
 export const AgyTuiPlugin = async () => ({
   auth: {
     provider: PROVIDER_ID,
+    importFrom: IMPORT_FROM.en,
+    importFroms: IMPORT_FROM.froms,
+    import: importSignIns,
     methods: [
       {
         // agy's own Google sign-in (`agy acp --login`), in the account's
