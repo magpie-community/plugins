@@ -342,7 +342,9 @@ export function parseMemory(id, raw) {
     status,
     origin: text(meta.origin),
     tags,
-    why: text(meta.why).slice(0, 1000),
+    // 保留完整 why：向量哈希用 body + "\n" + why，截断会让长 why 的记忆永远命中不了向量。
+    // 展示层（lib/graph.mjs）自己截断。
+    why: text(meta.why),
     created: text(meta.created),
     updated: text(meta.updated),
     supersededBy,

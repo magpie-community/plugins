@@ -214,6 +214,19 @@ function insertTopK(heap, candidate, limit) {
   heap.splice(minIdx, 1);
 }
 
+// One rule for every maxNodes reader (options parsing, the O(n²) cutoff and the
+// payload): a blank, non-numeric, zero or negative value means the default,
+// never "no limit" — O(n²) over every memory is what the shared plugin host
+// cannot afford. Positive values are floored to an integer and capped.
+export function resolveMaxNodes(value, { min = 1, max = 5000, fallback = 1000 } = {}) {
+  if (value === "" || value === null || value === undefined || typeof value === "boolean") {
+    return fallback;
+  }
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
+  return Math.max(min, Math.min(Math.floor(parsed), max));
+}
+
 export async function computeSimilarityEdges(
   nodes,
   vectorMap = new Map(),
@@ -222,14 +235,7 @@ export async function computeSimilarityEdges(
   let visibleNodes = Object.values(nodes || {}).filter(
     (node) => node && (node.status === "active" || node.status === "superseded"),
   );
-  // A non-positive or non-numeric maxNodes means "use the default", never "no
-  // limit": O(n²) over every memory is what the shared plugin host cannot afford.
-  const requested =
-    maxNodes === "" || maxNodes === null || maxNodes === undefined || typeof maxNodes === "boolean"
-      ? NaN
-      : Number(maxNodes);
-  const cap =
-    Number.isFinite(requested) && requested > 0 ? Math.min(Math.floor(requested), 5000) : 1000;
+  const cap = resolveMaxNodes(maxNodes);
   if (visibleNodes.length > cap) {
     visibleNodes.sort(
       (a, b) =>

@@ -161,7 +161,7 @@
       scopes: new Set(),
       tags: new Set(),
       minSim: 0.6,
-      hideSuperseded: false,
+      hideSuperseded: true,
     },
     menu: "",
     toastTimer: 0,
@@ -568,9 +568,9 @@
     state.filters.kinds.clear();
     state.filters.scopes.clear();
     state.filters.tags.clear();
-    state.filters.hideSuperseded = false;
+    state.filters.hideSuperseded = true;
     els.q.value = "";
-    els.hideSuperseded.checked = false;
+    els.hideSuperseded.checked = true;
     renderBadges();
     applyFilters();
   }
@@ -586,8 +586,7 @@
       state.filters.q.trim() ||
         state.filters.kinds.size ||
         state.filters.scopes.size ||
-        state.filters.tags.size ||
-        state.filters.hideSuperseded,
+        state.filters.tags.size,
     );
     if (els.clearFilters) els.clearFilters.hidden = !hasAny;
     renderLegend(state.data);
@@ -912,8 +911,10 @@
         return;
       }
       const currentTheme = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+      // 相对路径：页面可能被 magpie 挂在 /_magpie/plugin/<id>/_magpie/service/ 前缀下，
+      // 绝对路径 "/" 会跳出前缀，落到宿主的根上。
       location.replace(
-        `/?refresh=1&t=${encodeURIComponent(token)}&minSim=${state.filters.minSim.toFixed(2)}&theme=${currentTheme}&lang=${lang}`,
+        `./?refresh=1&t=${encodeURIComponent(token)}&minSim=${state.filters.minSim.toFixed(2)}&theme=${currentTheme}&lang=${lang}`,
       );
       return;
     }
@@ -956,6 +957,8 @@
   }
 
   function bind() {
+    // 复选框跟着状态走：HTML 可能来自服务端缓存，checked 属性不一定是新的。
+    els.hideSuperseded.checked = state.filters.hideSuperseded;
     els.q.addEventListener("input", () => {
       clearTimeout(bind.timer);
       bind.timer = setTimeout(() => {

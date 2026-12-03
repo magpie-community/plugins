@@ -11,9 +11,9 @@ import {
   vectorsDir as defaultVectorsDir,
 } from "./lib/paths.mjs";
 import { listenLoopback } from "./lib/server.mjs";
+import { normalizeOptions } from "./lib/settings.mjs";
 
 const PLUGIN_ID = "memory-graph";
-const DEFAULT_PORT = 3491;
 const DEFAULT_IDLE_MS = 5 * 60 * 1000;
 
 let TOKEN = "";
@@ -33,14 +33,6 @@ let RECONCILE = null;
 let STOPPED = false;
 let BOOT_EPOCH = 0;
 let SLEEP_CANCEL = null;
-
-const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
-const number = (value, fallback) => {
-  if (value === null || value === undefined || typeof value === "boolean") return fallback;
-  if (typeof value === "string" && !value.trim()) return fallback;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : fallback;
-};
 
 function abortableSleep(ms, epoch) {
   if (STOPPED || epoch !== BOOT_EPOCH) return Promise.resolve(false);
@@ -295,26 +287,12 @@ export default {
     INIT_ERROR = "";
     ATTACHED = false;
     ASLEEP = false;
-    const candidate = number(options?.port, DEFAULT_PORT);
-    const port =
-      Number.isInteger(candidate) && candidate >= 1 && candidate <= 65535 ? candidate : DEFAULT_PORT;
-
-    const rawMaxNodes = number(options?.maxNodes, 1000);
-    const settings = {
-      port,
-      minSimilarity: clamp(number(options?.minSimilarity, 0.6), 0.35, 0.9),
-      concurrency: clamp(number(options?.concurrency, 8), 1, 12),
-      maxNodes: rawMaxNodes > 0 ? clamp(rawMaxNodes, 20, 5000) : 1000,
-      idleMs: clamp(number(options?.idleMinutes, 5), 0, 240) * 60000,
-      dataDir: typeof options?.dataDir === "string" ? options.dataDir.trim() : "",
-      memoryDir: typeof options?.memoryDir === "string" ? options.memoryDir.trim() : "",
-      vectorsPath: typeof options?.vectorsPath === "string" ? options.vectorsPath.trim() : "",
-    };
+    const settings = normalizeOptions(options);
     settings.dataDir = settings.dataDir || defaultDataDir();
     settings.memoryDir = settings.memoryDir || defaultMemoryDir();
     settings.vectorsPath = settings.vectorsPath || defaultVectorsDir();
 
-    await boot(port, settings);
+    await boot(settings.port, settings);
     return {};
   },
   stop,

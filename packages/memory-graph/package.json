@@ -54,12 +54,12 @@
       "icon": "page/icon.svg",
       "keepAlive": true,
       "service": {
-        "port": 3491,
+        "port": 3490,
         "option": "port"
       }
     },
     "options": {
-      "port": 3491,
+      "port": 3490,
       "minSimilarity": 0.6,
       "maxNodes": 1000,
       "idleMinutes": 5

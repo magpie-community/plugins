@@ -25,11 +25,13 @@ import {
   tokenOK,
 } from "../lib/http.mjs";
 import { createAppServer } from "../lib/server.mjs";
+import { normalizeOptions } from "../lib/settings.mjs";
 import {
   computeSimilarityEdges,
   findVectorsFile,
   loadVectors,
   matchNodeVector,
+  resolveMaxNodes,
 } from "../lib/similarity.mjs";
 
 const PKG_DIR = fileURLToPath(new URL("..", import.meta.url));
@@ -693,6 +695,48 @@ test("similarity: maxNodes truncates before the pairwise loop and maxEdgesPerNod
   }
 });
 
+test("maxNodes: 0, blank or non-numeric means the default 1000, never unlimited", async () => {
+  // Shared rule used by option parsing, the O(n²) cutoff and the graph payload.
+  for (const value of [0, "0", -5, "", " ", null, undefined, true, false, "abc", NaN]) {
+    assert.equal(resolveMaxNodes(value), 1000, `resolveMaxNodes(${String(value)})`);
+  }
+  assert.equal(resolveMaxNodes(7), 7);
+  assert.equal(resolveMaxNodes("40"), 40);
+  assert.equal(resolveMaxNodes(99999), 5000);
+  assert.equal(resolveMaxNodes(5000), 5000);
+  assert.equal(resolveMaxNodes(5, { min: 20 }), 20);
+  assert.equal(resolveMaxNodes(0, { min: 20 }), 1000);
+
+  // Plugin options: the same fallbacks with the 20..5000 window.
+  assert.equal(normalizeOptions({}).maxNodes, 1000);
+  for (const value of [0, "0", -1, "", null, "abc"]) {
+    assert.equal(normalizeOptions({ maxNodes: value }).maxNodes, 1000, `options maxNodes=${String(value)}`);
+  }
+  assert.equal(normalizeOptions({ maxNodes: 5 }).maxNodes, 20);
+  assert.equal(normalizeOptions({ maxNodes: 200 }).maxNodes, 200);
+  assert.equal(normalizeOptions({ maxNodes: 99999 }).maxNodes, 5000);
+
+  // Integration: 1001 memories with maxNodes: 0 truncate to 1000 before the
+  // pairwise loop. If 0 meant Infinity this would keep all 1001.
+  const nodes = {};
+  for (let i = 0; i < 1001; i++) {
+    const id = `m_${i.toString(16).padStart(12, "0")}`;
+    nodes[id] = {
+      id,
+      status: "active",
+      title: `Memory ${i}`,
+      body: `body text number ${i} with a few words`,
+      why: "",
+      tags: [],
+      updated: `2026-11-30T${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}:00Z`,
+    };
+  }
+  const zero = await computeSimilarityEdges(nodes, new Map(), { floor: 0.9, maxNodes: 0 });
+  assert.equal(zero.totalVisible, 1000);
+  const negative = await computeSimilarityEdges(nodes, new Map(), { floor: 0.9, maxNodes: -5 });
+  assert.equal(negative.totalVisible, 1000);
+});
+
 test("graph payload: respects maxNodes truncation and filters edges by minSimilarity while keeping lineage", () => {
   const nodes = {};
   for (let i = 0; i < 250; i++) {
@@ -751,6 +795,18 @@ test("graph payload: respects maxNodes truncation and filters edges by minSimila
   });
   assert.equal(clampedSim.minSimilarity, 0.9);
   assert.equal(clampedSim.nodes.length, 250);
+
+  // Payload: maxNodes: 0 keeps the default 1000 instead of exposing all 1001.
+  const many = {};
+  for (let i = 0; i < 1001; i++) {
+    const id = `m_${i.toString(16).padStart(12, "0")}`;
+    many[id] = { id, title: `Mem ${i}`, kind: "fact", scope: "global", status: "active", tags: [], body: "text" };
+  }
+  const zeroCap = buildPayload({ nodes: many, edges: [], options: { maxNodes: 0 } });
+  assert.equal(zeroCap.nodes.length, 1000);
+  assert.equal(zeroCap.stats.truncated, true);
+  const blankCap = buildPayload({ nodes: many, edges: [], options: { maxNodes: "" } });
+  assert.equal(blankCap.nodes.length, 1000);
 });
 
 test("builder: matches >2000-char memory vectors using full-body hash, supports live minSim, and detects new files", async () => {
@@ -842,6 +898,87 @@ test("builder: matches >2000-char memory vectors using full-body hash, supports 
   }
 });
 
+test("builder: a why longer than 1000 chars still matches its vector (the hash uses the full why)", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mg-why-"));
+  const dataDir = join(root, "data");
+  const memoryDir = join(root, "memory");
+  const vecDir = join(root, "vectors", "v1");
+  await mkdir(dataDir, { recursive: true });
+  await mkdir(memoryDir, { recursive: true });
+  await mkdir(vecDir, { recursive: true });
+
+  const id = "m_cccccccccccc";
+  const body = "Why hash memory";
+  const why = "r".repeat(1500);
+  await writeFile(join(memoryDir, `${id}.md`), makeMemory(id, body, "active", ["why: |", `  ${why}`]));
+  await writeFile(
+    join(vecDir, "vectors.bin"),
+    buildMev1([{ text: `${body}\n${why}`, vec: [1, 0, 0, 0] }], 4),
+  );
+
+  try {
+    const parsed = parseMemory(id, await readFile(join(memoryDir, `${id}.md`), "utf8"));
+    assert.equal(parsed.why.length, 1500);
+
+    const builder = createBuilder({
+      dir: dataDir,
+      memoryDir,
+      vectorsPath: join(root, "vectors"),
+      options: { minSimilarity: 0.6, concurrency: 1, refreshThrottleMs: 0 },
+    });
+    await builder.ensureFresh();
+
+    const graph = await builder.getGraph();
+    // Truncating the why before hashing (the old parseMemory) made this 0.
+    assert.equal(graph.vectorInfo.matched, 1);
+    assert.equal(graph.nodes.length, 1);
+    // The payload still caps what the hover card receives.
+    assert.equal(graph.nodes[0].why.length, 1000);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("builder: the production path caps each memory at 12 edges (14 identical memories lose one pair)", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mg-cap-"));
+  const dataDir = join(root, "data");
+  const memoryDir = join(root, "memory");
+  await mkdir(dataDir, { recursive: true });
+  await mkdir(memoryDir, { recursive: true });
+
+  const ids = [];
+  try {
+    for (let i = 0; i < 14; i++) {
+      const id = `m_${i.toString(16).padStart(12, "0")}`;
+      ids.push(id);
+      await writeFile(join(memoryDir, `${id}.md`), makeMemory(id, "identical body for every memory"));
+    }
+
+    const builder = createBuilder({
+      dir: dataDir,
+      memoryDir,
+      vectorsPath: join(root, "no-vectors"),
+      options: { minSimilarity: 0.6, concurrency: 1, refreshThrottleMs: 0 },
+    });
+    await builder.ensureFresh();
+
+    const inline = await builder.getInlineGraph({ minSimilarity: 0.6 });
+    assert.equal(inline.nodes.length, 14);
+    // A complete graph of 14 identical memories has 14 × 13 / 2 = 91 edges.
+    // The production default of 12 edges per node drops at least one pair;
+    // without the cap every node lists all 13 peers and this is 91.
+    assert.ok(inline.allEdges.length <= 90, `${inline.allEdges.length} edges`);
+    const degree = new Map(ids.map((id) => [id, 0]));
+    for (const edge of inline.allEdges) {
+      degree.set(edge.a, (degree.get(edge.a) || 0) + 1);
+      degree.set(edge.b, (degree.get(edge.b) || 0) + 1);
+    }
+    assert.ok(Math.min(...degree.values()) <= 12, `min degree ${Math.min(...degree.values())}`);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("health probe & sleep wake: unauthenticated health stays asleep, GET / wakes and caches valid graph", async () => {
   const root = await mkdtemp(join(tmpdir(), "mg-sleep-"));
   const dataDir = join(root, "data");
@@ -911,4 +1048,30 @@ test("manifest, icon, and package cleanliness: no _ai key, no SVG comments, and 
   const appHtml = await readFile(join(PKG_DIR, "page/app/index.html"), "utf8");
   assert.equal(launchHtml.includes("<title>Memory Graph</title>"), true);
   assert.equal(appHtml.includes("<title>Memory Graph</title>"), true);
+});
+
+test("page: every asset, request and navigation path stays relative to the service prefix", async () => {
+  const files = [
+    "page/index.html",
+    "page/boot.js",
+    "page/app/index.html",
+    "page/app/app.js",
+    "page/app/graph.js",
+    "page/app/tooltip.js",
+    "page/app/style.css",
+  ];
+  for (const rel of files) {
+    const src = await readFile(join(PKG_DIR, rel), "utf8");
+    // magpie may mount the service under /_magpie/plugin/<id>/_magpie/service/,
+    // where an absolute "/x" leaves the prefix and 404s on the host.
+    assert.equal(/(?:src|href)="\/(?!\/)/.test(src), false, `${rel}: absolute src/href`);
+    assert.equal(/location\.(?:replace|assign)\(\s*["'`]\/(?!\/)/.test(src), false, `${rel}: absolute navigation`);
+    assert.equal(/window\.location\s*=\s*["'`]\/(?!\/)/.test(src), false, `${rel}: absolute location assign`);
+    assert.equal(/url\(\s*["']?\/(?!\/)/.test(src), false, `${rel}: absolute CSS url()`);
+  }
+
+  const app = await readFile(join(PKG_DIR, "page/app/app.js"), "utf8");
+  // api() strips a leading slash, and rebuild navigates with "./?refresh=1".
+  assert.equal(app.includes('new URL(String(path).replace(/^\\//, ""), location.href)'), true);
+  assert.equal(app.includes("./?refresh=1&"), true);
 });

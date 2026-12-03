@@ -1,5 +1,7 @@
 // Builds the graph payload for the UI. Only active and superseded nodes are exposed.
 
+import { resolveMaxNodes } from "./similarity.mjs";
+
 function statusRank(status) {
   if (status === "active") return 0;
   if (status === "superseded") return 1;
@@ -51,7 +53,7 @@ export function buildPayload({
     status: node.status,
     origin: node.origin,
     tags: node.tags,
-    why: node.why,
+    why: typeof node.why === "string" ? node.why.slice(0, 1000) : node.why,
     created: node.created,
     updated: node.updated,
     supersededBy: node.supersededBy,
@@ -68,10 +70,7 @@ export function buildPayload({
       String(b.updated || "").localeCompare(String(a.updated || "")),
   );
 
-  const rawMax = finiteNumber(options.maxNodes);
-  // As in computeSimilarityEdges, a non-positive or non-numeric value means the
-  // default cap; 0 is no longer a way to ask for every node.
-  const maxNodes = Number.isFinite(rawMax) && rawMax > 0 ? Math.max(1, Math.floor(rawMax)) : 1000;
+  const maxNodes = resolveMaxNodes(options.maxNodes);
   const kept = payloadNodes.slice(0, maxNodes);
   const keptIds = new Set(kept.map((node) => node.id));
   const keptEdges = filteredEdges.filter((edge) => keptIds.has(edge.a) && keptIds.has(edge.b));

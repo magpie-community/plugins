@@ -334,6 +334,7 @@
     }
 
     function setData(nextNodes, nextEdges) {
+      const firstLayout = nodes.length === 0;
       cancelAnimationFrame(raf);
       raf = 0;
       running = false;
@@ -441,11 +442,19 @@
 
       nodes.sort((a, b) => a.r - b.r);
 
+      // 首屏：同步把布局跑到稳定，再适配一次。读者进入时直接看到整图，
+      // 不用先看 1–2 秒的扩散与缩放过程。
+      if (firstLayout) {
+        alpha = 1;
+        for (let i = 0; i < 300 && alpha > 0.03; i++) simulate();
+        alpha = 0;
+      }
+
       render();
       applyTransform();
       paint();
       zoomToFit();
-      reheat(1);
+      if (!firstLayout) reheat(1);
     }
 
     function updateEdges(nextEdges) {

@@ -8,7 +8,7 @@
 (async () => {
   const msg = document.getElementById("msg");
   const retry = document.getElementById("retry");
-  const DEFAULT_PORT = 3491;
+  const DEFAULT_PORT = 3490;
   const say = (text, cls) => {
     if (!msg) return;
     msg.textContent = text;

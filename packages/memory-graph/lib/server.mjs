@@ -22,6 +22,7 @@ import {
   tokenMatch,
   tokenOK,
 } from "./http.mjs";
+import { resolveMaxNodes } from "./similarity.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const PLUGIN_ID = "memory-graph";
@@ -366,14 +367,13 @@ export async function createAppServer({
     await mkdir(dataDir, { recursive: true });
   }
   const resolvedToken = token || randomBytes(24).toString("hex");
-  const rawMaxNodes = number(maxNodes, 1000);
   const builder = createBuilder({
     dir: dataDir,
     memoryDir,
     vectorsPath,
     options: {
       minSimilarity: clamp(number(minSimilarity, 0.6), 0.35, 0.9),
-      maxNodes: rawMaxNodes > 0 ? clamp(rawMaxNodes, 20, 5000) : 1000,
+      maxNodes: resolveMaxNodes(maxNodes, { min: 20 }),
     },
   });
 
