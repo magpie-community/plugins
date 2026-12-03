@@ -16,11 +16,16 @@
 // The keys are returned as paths, so the user's other gateway members and
 // every other config key stay.
 //
+// MCP servers live under the root key "mcp_servers" in the same file; the
+// Library writes them there with the "freehand" MCP format, beside the model
+// and the gateway keys.
+//
 // FreeHand reads config.json when a session starts; a session already open
 // keeps the settings it began with.
 export const agent = {
   id: "freehand",
   name: "FreeHand",
+  icon: "https://raw.githubusercontent.com/microsoft/FreeHand/c0cdb42939a53883e2465c77bebde9987c021b23/desktop/build/icon.png",
   bin: "freehand",
   dir: "~/.freehand",
   config: "~/.freehand/config.json",
@@ -32,6 +37,8 @@ export const agent = {
   notice: "FreeHand reads ~/.freehand/config.json when a session starts: restart it to use the new model.",
   library: {
     instructions: "~/.freehand/AGENTS.md",
+    mcp: "~/.freehand/config.json",
+    mcpFormat: "freehand",
     skills: "~/.freehand/skills",
   },
 }

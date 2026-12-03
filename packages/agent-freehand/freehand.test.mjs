@@ -5,6 +5,7 @@ test("says where freehand keeps its model and how it is started", () => {
   expect(agent).toMatchObject({
     id: "freehand",
     name: "FreeHand",
+    icon: "https://raw.githubusercontent.com/microsoft/FreeHand/c0cdb42939a53883e2465c77bebde9987c021b23/desktop/build/icon.png",
     bin: "freehand",
     dir: "~/.freehand",
     config: "~/.freehand/config.json",
@@ -15,6 +16,8 @@ test("says where freehand keeps its model and how it is started", () => {
     },
     library: {
       instructions: "~/.freehand/AGENTS.md",
+      mcp: "~/.freehand/config.json",
+      mcpFormat: "freehand",
       skills: "~/.freehand/skills",
     },
   })
