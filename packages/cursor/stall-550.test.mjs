@@ -686,32 +686,32 @@ test("native and stateless: 2026-12-03 trace completes all 6 steps without 502 i
 
 // ---- plugins#635 part 2: web_search spill write_args and completed(18) accounting ----
 
-test("StepCalls.searchWrite matches only an active web_search call's agent-tools spill write (#635)", () => {
+test("StepCalls.searchWrite matches any WriteArgs carrying a known web_search tool_call_id (#635)", () => {
   const s = new StepCalls(nativeFields)
   s.update(7, ufOf("ws1", SEARCH))
   s.update(2, ufOf("ws1", SEARCH))
   s.update(7, ufOf("c1", MCP))
   s.update(2, ufOf("c1", MCP))
 
-  // Valid spill write: active search tool_call_id + agent-tools/<file> + empty exec_id,
+  // Active search tool_call_id + empty exec_id matches regardless of path format,
   // even when ExecServerMessage carries an unknown future metadata field (uint(99, 1))
   const ok = s.searchWrite(message(uint(1, 3), bin(3, message(text(1, "agent-tools/p1.txt"), text(2, "line1\nline2"), text(3, "ws1"))), bin(19, span), uint(55, 0), uint(99, 1)))
   expect(ok).toEqual({ path: "agent-tools/p1.txt" })
+  for (const otherPath of ["README.md", "/tmp/agent-tools/p1.txt", "agent-tools/sub/p1.txt", ""]) {
+    expect(s.searchWrite(message(bin(3, message(text(1, otherPath), text(2, "x"), text(3, "ws1")))))).toEqual({ path: otherPath })
+  }
 
-  // Non-search tool_call_id, missing tool_call_id, non-empty exec_id, MCP envelope, or non-spill path -> null
+  // Non-search tool_call_id, missing tool_call_id, non-empty exec_id, or MCP envelope -> null
   expect(s.searchWrite(message(bin(3, message(text(1, "agent-tools/p1.txt"), text(2, "x"), text(3, "c1")))))).toBeNull()
   expect(s.searchWrite(message(bin(3, message(text(1, "agent-tools/p1.txt"), text(2, "x"), text(3, "unknown")))))).toBeNull()
   expect(s.searchWrite(message(bin(3, message(text(1, "agent-tools/p1.txt"), text(2, "x")))))).toBeNull()
   expect(s.searchWrite(message(text(15, "exec-1"), bin(3, message(text(1, "agent-tools/p1.txt"), text(2, "x"), text(3, "ws1")))))).toBeNull()
   expect(s.searchWrite(message(bin(11, mcpArgs("c1")), bin(3, message(text(1, "agent-tools/p1.txt"), text(2, "x"), text(3, "ws1")))))).toBeNull()
-  for (const badPath of ["README.md", "/tmp/agent-tools/p1.txt", "agent-tools/../secret", "agent-tools/sub/p1.txt", "agent-tools/.", "agent-tools/.."]) {
-    expect(s.searchWrite(message(bin(3, message(text(1, badPath), text(2, "x"), text(3, "ws1")))))).toBeNull()
-  }
 
   // Kept across nextStep so a late spill write after sealBatch doesn't count
   // against the next step, while a late completed(18) is still ignored via partial
   s.nextStep()
-  expect(s.searchWrite(message(bin(3, message(text(1, "agent-tools/p1.txt"), text(2, "x"), text(3, "ws1")))))).toEqual({ path: "agent-tools/p1.txt" })
+  expect(s.searchWrite(message(bin(3, message(text(1, "/abs/late.txt"), text(2, "x"), text(3, "ws1")))))).toEqual({ path: "/abs/late.txt" })
   expect(s.update(3, ufOf("ws1", SEARCH))).toBe(false)
 })
 
@@ -1000,4 +1000,173 @@ test("StepCalls and exec ignore ExecServerMessage metadata (#55, #57-#59) alongs
   const nativeCall = _internal.exec(execMsg, [{ name: "read_file" }], (b) => sent.push(b), () => {}, refused, true)
   expect(nativeCall).toEqual({ requestID: 7, execID: "exec-meta-1", nativeID: "call_meta_1", name: "read_file", args: "{}" })
   expect(refused.size).toBe(0)
+})
+
+test("StepCalls.writing stays non-zero for a started web_search so countWait does not cut the step early (#635)", async () => {
+  const s = new StepCalls(nativeFields)
+  // A caller MCP call leaves writing once started(2) arrives, whereas a started
+  // web_search(18) keeps running on Cursor's side until completed(3).
+  s.update(7, ufOf("c1", MCP))
+  expect(s.writing).toBe(1)
+  s.update(2, ufOf("c1", MCP))
+  expect(s.writing).toBe(0)
+
+  s.update(7, ufOf("ws1", SEARCH))
+  expect(s.writing).toBe(1)
+  s.update(2, ufOf("ws1", SEARCH))
+  expect(s.writing).toBe(1)
+  s.update(3, ufOf("ws1", SEARCH))
+  expect(s.writing).toBe(0)
+
+  // Stateless decode with short countWait: c1 is already out and ws1 is started(2)
+  // with only heartbeats for > countWait before ws1 completes and count=2 arrives.
+  const head = [
+    callUpdate(7, "c1", MCP),
+    callUpdate(2, "c1", MCP),
+    bin(2, execMessage("c1")),
+    callUpdate(7, "ws1", SEARCH),
+    callUpdate(2, "ws1", SEARCH),
+    searchQuery(0, "ws1", "still-running"),
+  ]
+  const beat = iu(13, Buffer.alloc(0))
+  const tail = [
+    callUpdate(3, "ws1", SEARCH),
+    bin(1, bin(27, uint(1, 2))),
+  ]
+  let sawCompleted = false
+  async function* slowSearch() {
+    for (const data of head) yield { data }
+    await new Promise((r) => setTimeout(r, 45))
+    yield { data: beat }
+    await new Promise((r) => setTimeout(r, 45))
+    sawCompleted = true
+    for (const data of tail) yield { data }
+    await new Promise(() => {})
+  }
+  const events = []
+  for await (const e of decode(slowSearch(), { send() {}, blobs: new Map(), tools: readFile, estimate: 1, search: () => {}, countWait: 50 })) events.push(e)
+  expect(sawCompleted).toBe(true)
+  expect(events.filter((e) => e.tool).map((e) => e.tool.name)).toEqual(["read_file"])
+  expect(events.at(-1).stop).toBe("tool_calls")
+})
+
+test("native and stateless: writes carrying a search id outside agent-tools/ also answer WriteResult.rejected without counting twice or sealing early (#635)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cursor-635-nonspill-"))
+  setWebSearch(dir)
+  try {
+    const beforeComplete = [
+      callUpdate(7, "ws1", SEARCH),
+      callUpdate(2, "ws1", SEARCH),
+      searchQuery(0, "ws1", "other-path"),
+      callUpdate(7, "c1", MCP),
+      callUpdate(2, "c1", MCP),
+      bin(2, execMessage("c1")),
+      bin(1, bin(27, uint(1, 2))),
+      writeExec(0, "ws1", "/tmp/outside-agent-tools.txt", "spilled"),
+    ]
+    const isUnavailable = (b) => nativeFields(b).some((f) => f.num === 5 && nativeFields(f.data).some((c) => c.num === 2))
+    const rejectedPath = (b) => {
+      for (const f of nativeFields(b)) if (f.num === 2) {
+        for (const c of nativeFields(f.data)) if (c.num === 3) {
+          for (const r of nativeFields(c.data)) if (r.num === 6) {
+            return nativeFields(r.data).find((p) => p.num === 1)?.data.toString("utf8") ?? null
+          }
+        }
+      }
+      return null
+    }
+
+    // Stateless: answers WriteResult.rejected echoing the path, waits for
+    // completed(18) rather than sealing on the write, and counts the search once
+    const sentStateless = []
+    let releaseStateless
+    const gateStateless = new Promise((r) => { releaseStateless = r })
+    const slTask = (async () => {
+      const out = []
+      for await (const e of decode((async function* () {
+        for (const data of beforeComplete) yield { data }
+        await gateStateless
+        yield { data: callUpdate(3, "ws1", SEARCH) }
+        await new Promise(() => {})
+      })(), { send(b) { sentStateless.push(b) }, blobs: new Map(), tools: readFile, estimate: 1, search: () => {} })) out.push(e)
+      return out
+    })()
+    let slDone = false
+    slTask.then(() => { slDone = true })
+    await until(() => sentStateless.map(rejectedPath).filter((p) => p !== null).length === 1)
+    expect(sentStateless.map(rejectedPath).filter((p) => p !== null)).toEqual(["/tmp/outside-agent-tools.txt"])
+    expect(sentStateless.some(isUnavailable)).toBe(false)
+    await new Promise((r) => setTimeout(r, 40))
+    expect(slDone).toBe(false)
+    releaseStateless()
+    const slEvents = await slTask
+    expect(slEvents.at(-1).stop).toBe("tool_calls")
+
+    // Native: same single-search + late write across steps answers WriteResult.rejected
+    // and never exceeds expected or seals before completed(18)
+    const sentNative = []
+    const pool = new NativeSessionPool({ ...NATIVE_LIMITS, batchWait: 2000 })
+    pools.push(pool)
+    const prepared = pool.prepare("synthetic-token", { model: "synthetic-model", messages: [{ role: "user", content: "synthetic" }] }, "synthetic-session", readFile)
+    const run = pool.create(prepared, { id: "synthetic-model", maxMode: false, params: [] }, _internal)
+    run.chatTools = readFile
+    run.bind({ send(b) { sentNative.push(b) }, close() {} }, new Map(), 11)
+    let releaseNative
+    const gateNative = new Promise((r) => { releaseNative = r })
+    run.pump((async function* () {
+      // step 1: search with arbitrary-path write + completed(18), count=1
+      yield { data: envelope(callUpdate(7, "ws0", SEARCH)).subarray(5) }
+      yield { data: envelope(callUpdate(2, "ws0", SEARCH)).subarray(5) }
+      yield { data: envelope(searchQuery(0, "ws0", "step1")).subarray(5) }
+      yield { data: envelope(bin(1, bin(27, uint(1, 1)))).subarray(5) }
+      yield { data: envelope(writeExec(0, "ws0", "/abs/spill.txt", "data")).subarray(5) }
+      yield { data: envelope(callUpdate(3, "ws0", SEARCH)).subarray(5) }
+      // step 2: late write from ws0 + active ws1 write + caller MCP c1 (count=2)
+      yield { data: envelope(writeExec(1, "ws0", "/abs/late.txt", "late")).subarray(5) }
+      for (const b of beforeComplete) yield { data: envelope(b).subarray(5) }
+      await gateNative
+      yield { data: envelope(callUpdate(3, "ws1", SEARCH)).subarray(5) }
+      await new Promise(() => {})
+    })())
+    await until(() => sentNative.map(rejectedPath).filter((p) => p !== null).length === 3)
+    expect(sentNative.map(rejectedPath).filter((p) => p !== null)).toEqual(["/abs/spill.txt", "/abs/late.txt", "/tmp/outside-agent-tools.txt"])
+    expect(sentNative.some(isUnavailable)).toBe(false)
+    await new Promise((r) => setTimeout(r, 40))
+    expect(run.state).toBe("running")
+    releaseNative()
+    await until(() => run.error || run.state === "awaiting-results")
+    expect(run.error).toBeUndefined()
+    expect(run.steps).toBe(2)
+    expect(run.segment.events.filter((e) => e.tool).map((e) => e.tool.name)).toEqual(["read_file"])
+
+    // 1 search + 2 caller tools (count = 3): c1, arbitrary-path write carrying
+    // ws1's id, completed(18), then c2. Proves the write + completion never
+    // double-count to seal the 3-call batch before c2 arrives.
+    const threeCallFrames = [
+      callUpdate(7, "ws1", SEARCH),
+      callUpdate(2, "ws1", SEARCH),
+      searchQuery(0, "ws1", "three-calls"),
+      callUpdate(7, "c1", MCP),
+      callUpdate(2, "c1", MCP),
+      bin(2, message(uint(1, 10), bin(11, mcpArgs("c1")), text(15, "exec-c1"), bin(19, span), uint(55, 0))),
+      bin(1, bin(27, uint(1, 3))),
+      writeExec(11, "ws1", "/abs/refused.txt", "spilled"),
+      callUpdate(3, "ws1", SEARCH),
+      callUpdate(7, "c2", MCP),
+      callUpdate(2, "c2", MCP),
+      bin(2, message(uint(1, 12), bin(11, mcpArgs("c2")), text(15, "exec-c2"), bin(19, span), uint(55, 0))),
+    ]
+    const run3 = owner({ batchWait: 2000 })
+    run3.pump(open(threeCallFrames.map((b) => ({ data: envelope(b).subarray(5) }))))
+    await until(() => run3.error || run3.state === "awaiting-results")
+    expect(run3.error).toBeUndefined()
+    expect(run3.segment.calls.map((c) => c.nativeID)).toEqual(["c1", "c2"])
+
+    const sl3 = await stateless(threeCallFrames, { search: () => {} })
+    expect(sl3.how).toBe("ended")
+    expect(sl3.events.filter((e) => e.tool).map((e) => e.tool.id)).toEqual(["c1", "c2"])
+  } finally {
+    setWebSearch("")
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

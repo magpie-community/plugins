@@ -463,10 +463,10 @@ Turn it off again when you're done.
 true`) is off by default. It is a test for
 [#635](https://github.com/magpie-community/plugins/issues/635). When on,
 Cursor may search the web itself: magpie approves each search Cursor asks
-for, as cursor-agent does when it auto-approves, and declines its
-`agent-tools/` page-spill writes with `WriteResult.rejected` so Cursor
-returns the inline search results without writing files or referencing local
-spill paths. Cursor's other tools stay refused. Every request in which Cursor
+for, as cursor-agent does when it auto-approves, and declines writes carrying
+a search's call id with `WriteResult.rejected` so Cursor returns the inline
+search results without writing files or referencing local spill paths.
+Cursor's other tools stay refused. Every request in which Cursor
 asked to search saves its trace in `cursor-traces`, whether it worked or
 failed. The trace is the same shape as a Wire trace's, with no search terms
 or results in it.

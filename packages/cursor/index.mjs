@@ -3896,7 +3896,7 @@ function exec(msg, tools, send, closeExec, refused, native = false, searchSpill 
     // rejected (field 6: path 1, reason 2). Unlike an exec throw ("not
     // available", outer field 5 -> throw field 2, which aborts Cursor's search
     // step), WriteResult.rejected tells Cursor no spill file was written so
-    // Cursor omits agent-tools/<file> references and still returns the inline
+    // Cursor omits spill-file references and still returns the inline
     // WebSearchResult summary in tool_call_completed (18).
     answer(3, pb().bytes(6, pb().str(1, searchSpill.path).str(2, "not available")))
     return null
