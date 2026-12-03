@@ -707,6 +707,8 @@ const SPILL_PATH = /^agent-tools\/(?!\.{1,2}$)[^/\\\0]+$/
 // all the same, and no exec of it will come: 0.2.34 waited for it while
 // Cursor waited for the one call it had sent, 240 s, heartbeats only.
 // parse is the path's field reader.
+export const EXEC_META = new Set([1, 15, 19, 55, 57, 58, 59])
+
 export class StepCalls {
   constructor(parse) {
     this.parse = parse
@@ -789,12 +791,14 @@ export class StepCalls {
           this.exec36++
           continue
         }
-        if (e.wire !== 2 || e.num === 15 || e.num === 19) continue
-        for (const a of this.parse(e.data)) if (a.wire === 2 && a.data.length && a.data.length <= 512) {
-          const s = a.data.toString("utf8")
-          this.execs.add(s)
-          this.byCursor.delete(s)
-        }
+        if (e.wire !== 2 || EXEC_META.has(e.num)) continue
+        try {
+          for (const a of this.parse(e.data)) if (a.wire === 2 && a.data.length && a.data.length <= 512) {
+            const s = a.data.toString("utf8")
+            this.execs.add(s)
+            this.byCursor.delete(s)
+          }
+        } catch {}
       }
     } catch {}
   }
