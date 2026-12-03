@@ -4566,6 +4566,33 @@ const makePlugin = (site) => async ({ client }) => {
     } catch {}
   }
 
+  // saveRenewal keeps a renewed sign-in, tried three times: Trae has spent
+  // the refresh token it replaces, so one that never reaches the store signs
+  // the account out at the next start (plugins#1909). One that fails is said
+  // in magpie's log, and saved again at the account's next use (fresh).
+  const saveRenewal = async (auth) => {
+    if (typeof client?.auth?.set !== "function") return undefined
+    let why
+    for (let i = 0; i < 3; i++) {
+      if (i) await sleep(100 * i)
+      try {
+        await client.auth.set({ path: { id: site.id }, body: auth })
+        return true
+      } catch (e) {
+        why = e
+      }
+    }
+    try {
+      await client.app?.log?.({ body: { service: site.id, level: "error", message: `saving the renewed ${site.realm} sign-in: ${why?.message ?? why}; tried again at its next use` } })
+    } catch {}
+    return false
+  }
+
+  // renewals whose save failed, by the refresh token each spent: saved again
+  // while the store still holds that token. Another renewal saved meanwhile
+  // stands.
+  const unsaved = new Map()
+
   const renew = (a, keep) => {
     const key = a.refresh
     let r = renewing.get(key)
@@ -4575,7 +4602,12 @@ const makePlugin = (site) => async ({ client }) => {
         const got = { ...a, token: x.token, refresh: x.refresh, expires: x.expires || jwtExp(x.token) || Date.now() + DAY, clientId: x.clientId || a.clientId, renewed: true }
         if (x.devicePrivateKey) Object.assign(got, { devicePublicKey: x.devicePublicKey, devicePrivateKey: x.devicePrivateKey })
         renewed.set(a.uid || a.name, { was: a.refresh, got })
-        if (keep) await save(toAuth(got, site))
+        if (keep && (await saveRenewal(toAuth(got, site))) === false) {
+          // with the token it replaced: a device-bound renewal keeps the
+          // refresh token, so that alone doesn't tell the store unchanged
+          unsaved.set(a.refresh, { body: toAuth(got, site), access: a.token })
+          while (unsaved.size > 32) unsaved.delete(unsaved.keys().next().value)
+        }
         return got
       })().finally(() => renewing.delete(key))
       renewing.set(key, r)
@@ -4583,10 +4615,30 @@ const makePlugin = (site) => async ({ client }) => {
     return r
   }
 
+  // storedNewer is the sign-in as stored now when it holds a refresh token
+  // other than those spent, waiting SETTLE_MS for one; else undefined
+  const storedNewer = async (getAuth, spent) => {
+    for (const ms of [0, ..._internal.settleMs]) {
+      if (ms) await sleep(ms)
+      const now = await Promise.resolve().then(getAuth).catch(() => undefined)
+      if (now?.type === "oauth" && now.access && now.refresh && !spent.includes(now.refresh)) return now
+    }
+  }
+
   // fresh is the account with a token that has a while to go, renewed
-  // when it hasn't
-  const fresh = async (getAuth) => {
-    let a = fromAuth(await getAuth(), site)
+  // when it hasn't. snapshot: getAuth gives the sign-in a hook was handed,
+  // which never changes, so a refused refresh token isn't waited on.
+  const fresh = async (getAuth, { snapshot = false, spent = [], again = 0 } = {}) => {
+    let stored = await getAuth()
+    // a renewal whose save failed: saved now, the store still holding the
+    // token it spent
+    const kept = stored?.refresh && unsaved.get(stored.refresh)
+    if (kept && kept.access !== stored.access) unsaved.delete(stored.refresh)
+    else if (kept && !snapshot && (await saveRenewal(kept.body))) {
+      unsaved.delete(stored.refresh)
+      stored = kept.body
+    }
+    let a = fromAuth(stored, site)
     if (!a) throw new Expired(`${site.realm}: not signed in`)
     // a renewal the sign-in doesn't hold yet. A device-bound one keeps the
     // refresh token, so the token tells it, and it is renewed in its turn
@@ -4595,6 +4647,13 @@ const makePlugin = (site) => async ({ client }) => {
     try {
       return await renew(a, true)
     } catch (e) {
+      // spent by another process of magpie's a moment ago, which saves what
+      // it got: that one is used. Signed out only when the store still holds
+      // the refused token (plugins#1909).
+      if (e instanceof Expired && !snapshot && again < 3) {
+        const refused = [...spent, a.refresh, stored.refresh].filter(Boolean)
+        if (await storedNewer(getAuth, refused)) return fresh(getAuth, { spent: refused, again: again + 1 })
+      }
       // a hiccup: the token in hand may still do
       if (!(e instanceof Expired) && a.expires > Date.now()) return a
       throw e
@@ -4614,7 +4673,14 @@ const makePlugin = (site) => async ({ client }) => {
       expires: s.expires,
       ...(s.devicePrivateKey && s.devicePrivateKey !== a.devicePrivateKey ? { devicePublicKey: s.devicePublicKey, devicePrivateKey: s.devicePrivateKey } : {}),
     })
-    if (newerHere(a)) return out(last.got)
+    if (newerHere(a)) {
+      // a renewal whose save failed is handed to magpie here, which saves
+      // what refresh gives (plugins#1909); renewed in its turn, from its own
+      // refresh token, when its token is near its end too
+      unsaved.delete(a.refresh)
+      if (last.got.refresh && (last.got.expires || 0) - Date.now() <= LEAD_MS) return out(await renew({ ...last.got, renewed: false }, false))
+      return out(last.got)
+    }
     return out(await renew(a, false))
   }
 
@@ -5130,7 +5196,7 @@ const makePlugin = (site) => async ({ client }) => {
       async models(provider, { auth }) {
         if (auth?.type !== "oauth" || !auth.access) return provider.models
         try {
-          const a = await fresh(async () => auth)
+          const a = await fresh(async () => auth, { snapshot: true })
           const [{ models: all, expired }, identity] = await Promise.all([readList(a, { strict: true }), accountPlan(a)])
           // a lapse must reach the host here, so the account is marked: a
           // request path deliberately lets it pass instead. A fresh instance:
@@ -5419,4 +5485,11 @@ const makePlugin = (site) => async ({ client }) => {
 export const TraeCNAuthPlugin = makePlugin(SITES["trae-cn"])
 export const TraeGlobalAuthPlugin = makePlugin(SITES["trae-global"])
 
-export const _internal = { chatModel, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, dollarUsageOf, seatPoolOf, seatSpentOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, twinId, identityOf, identitiesOf }
+// SETTLE_MS are the waits, one after another, for a save another process
+// of magpie's may be making when Trae turned a refresh token away: the two
+// spent it at once, and the one Trae answered saves what it got a moment
+// after. The account is signed out only once the store still holds the
+// refused token after them (plugins#1909).
+const SETTLE_MS = [250, 500, 750]
+
+export const _internal = { settleMs: SETTLE_MS, chatModel, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, dollarUsageOf, seatPoolOf, seatSpentOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, twinId, identityOf, identitiesOf }
