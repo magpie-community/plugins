@@ -250,6 +250,10 @@ function repairJsonLoose(s) {
     if (c === '{' || c === '[') { stack.push(c); out += c; i++; continue; }
     if (c === '}' || c === ']') { stack.pop(); out += c; i++; continue; }
     if (c === ':') { out += c; i++; continue; }
+    // Whitespace after ':' is a separator, not the start of the value.
+    // Falling through would make the run begin at the space and wrap the
+    // separator, the quotes and the value into one string.
+    if (isWs(c)) { out += c; i++; continue; }
     if (c === ',') {
       let k = i + 1;
       while (k < n && isWs(s[k])) k++;
