@@ -1717,6 +1717,16 @@ export async function handle(home, input, init = {}) {
 // model's and still sends it here under that id. A variant sends its level
 // as reasoning_effort, for OpenCode, which says no X-Magpie-Effort.
 export function modelEntry(m) {
+  const caps = {
+    // a model with levels says it thinks in its capabilities, where the
+    // host reads a models hook's: reasoning beside the variants alone read
+    // as a model that doesn't, with no level to pick in the agent
+    // (lijiho96940561 on X, dsh)
+    ...(m.variants?.length ? { reasoning: true } : {}),
+    // Gemini's and Claude's see the images agy attaches, as agy-cli says,
+    // and Gemini's the videos too
+    ...(/^(?:gemini-|claude-)/.test(m.id) ? { attachment: true, input: { text: true, image: true, video: m.id.startsWith("gemini-"), audio: false, pdf: false }, output: { text: true } } : {}),
+  }
   return {
     id: m.id,
     name: m.name,
@@ -1724,9 +1734,7 @@ export function modelEntry(m) {
     api: { id: m.id, url: "agy-tui://local", npm: NPM },
     limit: { context: contextOf(m.id), output: 65_536 },
     ...(m.variants?.length ? { reasoning: true, variants: Object.fromEntries(m.variants.map((e) => [e, { reasoningEffort: e }])), former: m.former ?? [] } : {}),
-    // Gemini's and Claude's see the images agy attaches, as agy-cli says,
-    // and Gemini's the videos too
-    ...(/^(?:gemini-|claude-)/.test(m.id) ? { capabilities: { attachment: true, input: { text: true, image: true, video: m.id.startsWith("gemini-"), audio: false, pdf: false }, output: { text: true } } } : {}),
+    ...(Object.keys(caps).length ? { capabilities: caps } : {}),
   }
 }
 

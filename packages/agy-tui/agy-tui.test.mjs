@@ -367,6 +367,11 @@ describe("attaching", () => {
     expect(modelEntry({ id: "claude-sonnet-4-6", name: "C" }).capabilities.input).toEqual({ text: true, image: true, video: false, audio: false, pdf: false })
     expect(modelEntry({ id: "gpt-oss-120b-medium", name: "O" }).capabilities).toBeUndefined()
   })
+  test("a model with levels says it thinks in its capabilities, where the host reads it", () => {
+    expect(modelEntry({ id: "claude-opus-5-5", name: "C", variants: ["low", "high"], former: ["claude-opus-5-5-low", "claude-opus-5-5-high"] }).capabilities).toMatchObject({ reasoning: true, attachment: true })
+    expect(modelEntry({ id: "w", name: "W", variants: ["low", "high"], former: ["w-low", "w-high"] }).capabilities).toEqual({ reasoning: true })
+    expect(modelEntry({ id: "claude-sonnet-4-6", name: "C" }).capabilities.reasoning).toBeUndefined()
+  })
 })
 
 test("parseModels reads agy models' lines", () => {
