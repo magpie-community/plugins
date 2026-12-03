@@ -3240,6 +3240,27 @@ class RuntimeMissing extends Error {
 const noCampaign = (name) =>
   `${name} check-in: ${name} offered this device's identity, read from this machine's own ${name} runtime-info, no daily credits campaign right now. ${name} decides per device whether to offer it; if ${name} desktop shows today's credits, claim them there`
 
+// FREE_PLAN is the plan Qoder's and Qoder CN's usage name a free (体验版)
+// personal account by. From 2026-11-19 10:00 (Beijing) neither site gives
+// such an account the daily credits (plugins#1926), so a check-in that
+// finds none for one says that, not that the device is the reason.
+const FREE_PLAN = "personal_standard"
+
+// freePlan: env, a usage envelope, says the account is on the free plan.
+// Anything else, an envelope that can't be read included, is no word that
+// it is.
+function freePlan(env) {
+  const u = env?.qoderUsage
+  if (env?.displayMode !== "qoder" || !u || typeof u !== "object" || Array.isArray(u)) return false
+  return (u.userType !== undefined ? u.userType : u.user_type) === FREE_PLAN
+}
+
+// freeNoCredits is why a free account gets no daily credits, with the
+// site's own page saying so (site.freeCredits: who still gets them, and
+// where).
+const freeNoCredits = (site) =>
+  `${site.name} check-in: this account is on ${site.name}'s free plan, and since 2026-11-19 ${site.name} gives the daily credits only to ${site.freeCredits.who}, not to free accounts (${site.freeCredits.page}); installing ${site.name} won't change that`
+
 // Read the SDK identity as Qoder does: environment 3 is international, 0
 // Qoder CN; on Windows and macOS the uid goes over stdin, never into the
 // command line.
@@ -3695,6 +3716,7 @@ const SITES = {
     // installed, instead of leaving it in the tab while this polls (#276)
     redirect: "",
     models: MODELS,
+    freeCredits: { who: "Pro trials and paid personal plans", page: "https://docs.qoder.com/events/100credits" },
   },
   "qoder-cn": {
     id: "qoder-cn",
@@ -3710,6 +3732,7 @@ const SITES = {
     // -openapi and -gateway hosts, as Qoder CN's CLI builds it in
     vpcDomain: "vpc.qoder.com.cn",
     models: CN_MODELS,
+    freeCredits: { who: "trials, paid personal plans and membership cards (会员卡)", page: "https://docs.qoder.cn/events/100credits" },
   },
   // Qoder CN's Teams (团队版) households. qoder.com.cn is where an
   // organization is managed and where its invitations and SSO point; it
@@ -4166,6 +4189,26 @@ const makePlugin = (site) => async ({ client }) => {
     }
   }
 
+  // onFreePlan: the account's usage says it is on the free plan, read as
+  // creditsSpent reads it. Asked only once a check-in has found no daily
+  // credits to claim, to say why; false when the site has no such rule or
+  // the usage can't be read, which leaves the reason as it was.
+  const onFreePlan = async (getAuth, cred) => {
+    if (!site.freeCredits || site.usagePath) return false
+    try {
+      if (cred.lingma) return false
+      if (cred.patAuth && !cred.deviceToken) return freePlan(await fetchUsage(siteOf(site, cred), cred.access))
+      return freePlan(await usageEnv(getAuth, cred))
+    } catch {
+      return false
+    }
+  }
+  // unclaimed is the check-in's answer when there was nothing to claim for
+  // the reason given (outcome, message), unless the account is on the free
+  // plan: then that is the reason, an answer for the day
+  const unclaimed = async (getAuth, cred, outcome, message) =>
+    (await onFreePlan(getAuth, cred)) ? { outcome: "ineligible", message: freeNoCredits(site) } : { outcome, message }
+
   // campaign is a campaigns page (the daily check-in) asked as the account:
   // a refused device token is rotated once, as usage does, and asked again
   const campaign = async (getAuth, input, url, init) => {
@@ -4257,13 +4300,16 @@ const makePlugin = (site) => async ({ client }) => {
         // Asked without Qoder CN's identity and offered nothing: what an
         // international list says to a request without one, so say why
         // (no Qoder CN on this machine) or ask again (it didn't answer).
-        if (unread instanceof RuntimeMissing) return { outcome: "ineligible", message: unread.message }
+        // A free account gets none on any device since 2026-11-19
+        // (plugins#1926), so that is said instead.
+        if (unread instanceof RuntimeMissing) return unclaimed(getAuth, cred, "ineligible", unread.message)
         if (unread) return { outcome: "failed", message: unread.message }
         // Asked with this machine's own identity and still offered nothing:
         // Qoder decides per device (plugins#304, a Linux CLI identity was
         // offered none while the same account's desktop identity was), so
-        // say that much, and where the credits can still be claimed.
-        return { outcome: "inactive", message: noCampaign(site.name) }
+        // say that much, and where the credits can still be claimed, unless
+        // the account is free.
+        return unclaimed(getAuth, cred, "inactive", noCampaign(site.name))
       }
       const claimRes = await call(base.replace(/\/$/, "") + "/" + encodeURIComponent(campaign.campaignId) + "/claim", "POST", "{}")
       let claim = {}
@@ -4283,8 +4329,9 @@ const makePlugin = (site) => async ({ client }) => {
       return { outcome: "failed", message: `claim: ${said || "unknown answer"}` }
     } catch (e) {
       // no Qoder on this machine: an answer for the day, not a failure
-      // magpie would ask again every 30 minutes (plugins#304)
-      if (e instanceof RuntimeMissing) return { outcome: "ineligible", message: e.message }
+      // magpie would ask again every 30 minutes (plugins#304); on a free
+      // account, installing Qoder wouldn't bring them either (plugins#1926)
+      if (e instanceof RuntimeMissing) return unclaimed(getAuth, cred, "ineligible", e.message)
       return { outcome: "failed", message: e?.message ?? String(e), ...(e?.expired ? { signIn: "expired" } : {}) }
     }
   }

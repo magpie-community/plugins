@@ -612,6 +612,21 @@ Qoder CN's `runtime-info` for environment `0` (the international one is
   daily claim from a request without the identity, as the international
   site does, is inferred from its clients, not seen.
 
+Free accounts (since 0.2.88, #1926): from 2026-11-19 10:00 (Beijing)
+neither site gives the daily credits to a free (体验版) account
+([Qoder](https://docs.qoder.com/events/100credits),
+[Qoder CN](https://docs.qoder.cn/events/100credits)). When a check-in
+finds nothing to claim, for want of the device identity or because the
+list offers none, it reads the account's usage, and if the plan
+(`userType`) is `personal_standard` it is `ineligible` for the day with a
+message saying so and linking the site's page, instead of saying to
+install Qoder or that Qoder decides per device. A plan that is anything
+else, or a usage that can't be read, keeps those messages. The plan never
+stops a claim: a list that offers `CLAIMABLE` is claimed whatever the
+plan (a Qoder CN membership card, 会员卡, still gets the credits).
+- Not tried with a real free account: what the campaigns list now
+  answers one is taken from the official pages, not seen.
+
 - **List:** `GET <openapi>/sash/api/v1/me/campaigns`: `campaigns[]` with
   `campaignId`, `actionType`, `claimStatus` (`CLAIMABLE`, `CLAIMED`),
   `startAt`, `endAt`, `benefit.amount`.
