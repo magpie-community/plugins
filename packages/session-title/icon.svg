@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Session Title">
+  <defs>
+    <linearGradient id="st-bg" x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1e1b4b"/>
+      <stop offset="52%" stop-color="#3730a3"/>
+      <stop offset="100%" stop-color="#6366f1"/>
+    </linearGradient>
+    <linearGradient id="st-pill" x1="14" y1="24" x2="26" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#fbbf24"/>
+    </linearGradient>
+    <linearGradient id="st-spark" x1="44" y1="6" x2="56" y2="18" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fef08a"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#st-bg)"/>
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="14.25" fill="none" stroke="#c7d2fe" stroke-opacity="0.3" stroke-width="1.5"/>
+  <rect x="10" y="21" width="44" height="14" rx="5.5" fill="#ffffff"/>
+  <rect x="14" y="25" width="11" height="6" rx="3" fill="url(#st-pill)"/>
+  <rect x="27.5" y="24.5" width="2.2" height="7" rx="1.1" fill="#818cf8"/>
+  <rect x="32.5" y="25.5" width="17.5" height="5" rx="2.5" fill="#312e81"/>
+  <rect x="10" y="39" width="44" height="12" rx="5" fill="#ffffff" fill-opacity="0.22"/>
+  <rect x="14" y="42.5" width="9" height="5" rx="2.5" fill="#c7d2fe" fill-opacity="0.78"/>
+  <rect x="25.5" y="42" width="2" height="6" rx="1" fill="#a5b4fc" fill-opacity="0.72"/>
+  <rect x="30" y="43" width="16" height="4" rx="2" fill="#e0e7ff" fill-opacity="0.88"/>
+  <path d="M50 6.5 C50.6 10.6 52 12 56.1 12.6 C52 13.2 50.6 14.6 50 18.7 C49.4 14.6 48 13.2 43.9 12.6 C48 12 49.4 10.6 50 6.5 Z" fill="url(#st-spark)"/>
+  <path d="M40.5 9.5 C40.8 11.4 41.5 12.1 43.4 12.4 C41.5 12.7 40.8 13.4 40.5 15.3 C40.2 13.4 39.5 12.7 37.6 12.4 C39.5 12.1 40.2 11.4 40.5 9.5 Z" fill="#fef08a" fill-opacity="0.85"/>
+</svg>

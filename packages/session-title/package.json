@@ -1,10 +1,28 @@
 {
   "name": "@magpie-community/middleware-session-title",
-  "version": "0.1.0",
-  "description": "Claude Desktop's automatic session titles under your own rule: a format line, a verb list, a topic length, examples, or a whole prompt",
+  "version": "0.2.0",
+  "description": "Format automatic session titles across Claude Desktop, Claude Code, Codex, DeepSeek Harness (dsh), and custom clients: presets, custom format lines, verbs, timezone-aware dates, reply sanitization, and a visual settings page",
   "type": "module",
-  "files": ["session-title.middleware.js", "README.md"],
-  "keywords": ["magpie", "magpie-middleware", "claude-desktop", "session-title", "naming", "llm-gateway"],
+  "files": [
+    "session-title.middleware.js",
+    "icon.svg",
+    "page/*.html",
+    "page/*.css",
+    "page/*.js",
+    "page/*.svg",
+    "README.md"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-middleware",
+    "claude-desktop",
+    "claude-code",
+    "codex",
+    "dsh",
+    "session-title",
+    "naming",
+    "llm-gateway"
+  ],
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -13,22 +31,31 @@
   },
   "magpie": {
     "middleware": "./session-title.middleware.js",
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByb2xlPSJpbWciIGFyaWEtbGFiZWw9IlNlc3Npb24gVGl0bGUiPgogIDxkZWZzPgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJzdC1iZyIgeDE9IjQiIHkxPSI0IiB4Mj0iNjAiIHkyPSI2MCIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjMWUxYjRiIi8+CiAgICAgIDxzdG9wIG9mZnNldD0iNTIlIiBzdG9wLWNvbG9yPSIjMzczMGEzIi8+CiAgICAgIDxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iIzYzNjZmMSIvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0ic3QtcGlsbCIgeDE9IjE0IiB5MT0iMjQiIHgyPSIyNiIgeTI9IjMwIiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiNmNTllMGIiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjZmJiZjI0Ii8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJzdC1zcGFyayIgeDE9IjQ0IiB5MT0iNiIgeDI9IjU2IiB5Mj0iMTgiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iI2ZlZjA4YSIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiNmNTllMGIiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxyZWN0IHg9IjIiIHk9IjIiIHdpZHRoPSI2MCIgaGVpZ2h0PSI2MCIgcng9IjE1IiBmaWxsPSJ1cmwoI3N0LWJnKSIvPgogIDxyZWN0IHg9IjIuNzUiIHk9IjIuNzUiIHdpZHRoPSI1OC41IiBoZWlnaHQ9IjU4LjUiIHJ4PSIxNC4yNSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjYzdkMmZlIiBzdHJva2Utb3BhY2l0eT0iMC4zIiBzdHJva2Utd2lkdGg9IjEuNSIvPgogIDxyZWN0IHg9IjEwIiB5PSIyMSIgd2lkdGg9IjQ0IiBoZWlnaHQ9IjE0IiByeD0iNS41IiBmaWxsPSIjZmZmZmZmIi8+CiAgPHJlY3QgeD0iMTQiIHk9IjI1IiB3aWR0aD0iMTEiIGhlaWdodD0iNiIgcng9IjMiIGZpbGw9InVybCgjc3QtcGlsbCkiLz4KICA8cmVjdCB4PSIyNy41IiB5PSIyNC41IiB3aWR0aD0iMi4yIiBoZWlnaHQ9IjciIHJ4PSIxLjEiIGZpbGw9IiM4MThjZjgiLz4KICA8cmVjdCB4PSIzMi41IiB5PSIyNS41IiB3aWR0aD0iMTcuNSIgaGVpZ2h0PSI1IiByeD0iMi41IiBmaWxsPSIjMzEyZTgxIi8+CiAgPHJlY3QgeD0iMTAiIHk9IjM5IiB3aWR0aD0iNDQiIGhlaWdodD0iMTIiIHJ4PSI1IiBmaWxsPSIjZmZmZmZmIiBmaWxsLW9wYWNpdHk9IjAuMjIiLz4KICA8cmVjdCB4PSIxNCIgeT0iNDIuNSIgd2lkdGg9IjkiIGhlaWdodD0iNSIgcng9IjIuNSIgZmlsbD0iI2M3ZDJmZSIgZmlsbC1vcGFjaXR5PSIwLjc4Ii8+CiAgPHJlY3QgeD0iMjUuNSIgeT0iNDIiIHdpZHRoPSIyIiBoZWlnaHQ9IjYiIHJ4PSIxIiBmaWxsPSIjYTViNGZjIiBmaWxsLW9wYWNpdHk9IjAuNzIiLz4KICA8cmVjdCB4PSIzMCIgeT0iNDMiIHdpZHRoPSIxNiIgaGVpZ2h0PSI0IiByeD0iMiIgZmlsbD0iI2UwZTdmZiIgZmlsbC1vcGFjaXR5PSIwLjg4Ii8+CiAgPHBhdGggZD0iTTUwIDYuNSBDNTAuNiAxMC42IDUyIDEyIDU2LjEgMTIuNiBDNTIgMTMuMiA1MC42IDE0LjYgNTAgMTguNyBDNDkuNCAxNC42IDQ4IDEzLjIgNDMuOSAxMi42IEM0OCAxMiA0OS40IDEwLjYgNTAgNi41IFoiIGZpbGw9InVybCgjc3Qtc3BhcmspIi8+CiAgPHBhdGggZD0iTTQwLjUgOS41IEM0MC44IDExLjQgNDEuNSAxMi4xIDQzLjQgMTIuNCBDNDEuNSAxMi43IDQwLjggMTMuNCA0MC41IDE1LjMgQzQwLjIgMTMuNCAzOS41IDEyLjcgMzcuNiAxMi40IEMzOS41IDEyLjEgNDAuMiAxMS40IDQwLjUgOS41IFoiIGZpbGw9IiNmZWYwOGEiIGZpbGwtb3BhY2l0eT0iMC44NSIvPgo8L3N2Zz4K",
+    "page": {
+      "title": "Session Title",
+      "titles": { "zh": "会话命名" },
+      "file": "page/index.html",
+      "icon": "page/icon.svg"
+    },
+    "permissions": [],
     "options": {
       "enabled": true,
-      "prompt": "",
+      "preset": "zh-dated",
+      "targets": ["claude-desktop-code", "claude-code", "codex", "dsh"],
       "rule": "{date} | {verb}丨{topic}",
-      "verbs": ["调研", "排查", "优化", "开发", "修复", "配置", "部署", "测试", "分析", "整理", "设计", "编写", "审查", "规划", "咨询", "调试", "迁移", "备份", "同步", "监控", "评估", "搭建", "评审", "学习", "讨论", "使用", "验证", "重构", "采集", "生成"],
+      "verbs": [
+        "调研", "排查", "优化", "开发", "修复", "配置", "部署", "测试", "分析", "整理",
+        "设计", "编写", "审查", "规划", "咨询", "调试", "迁移", "备份", "同步", "监控",
+        "评估", "搭建", "评审", "学习", "讨论", "使用", "验证", "重构", "采集", "生成"
+      ],
       "topicMaxChars": 12,
       "topicLanguage": "zh",
       "branch": true,
       "branchPrefix": "claude/",
       "dateFormat": "M.D",
-      "examples": [
-        { "description": "帮我看下登录按钮在手机上点不动的问题", "title": "{date} | 排查丨移动端登录按钮失效", "branch": "claude/mobile-login-button-bug" },
-        { "description": "调研一下竞品在语音方向都在做什么", "title": "{date} | 调研丨竞品语音方向", "branch": "claude/competitor-voice-research" }
-      ],
-      "systemIncludes": "You write short session titles",
-      "promptIncludes": "git branch name for a coding session",
+      "sanitizeResponse": true,
+      "prompt": "",
       "today": ""
     }
   }
