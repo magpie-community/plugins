@@ -8,7 +8,8 @@ Antigravity's models through agy's own interactive mode (its TUI). Each request 
 
 1. Install the [Antigravity CLI](https://antigravity.google/docs/cli) (`agy`), version 1.5.19 or newer. An older agy is refused with "Update agy", and its sign-in says to run `agy update` (one before 1.5.0 has no `agy acp --login`).
 2. Install this plugin from magpie's Plugins page, add **Antigravity (agy TUI)** under Providers and pick "Sign in with Google": magpie opens agy's sign-in link, and you paste back the code the page shows.
-3. The models are the ones `agy models` lists: asked at sign-in and kept in the account's folder, and asked again only when you refresh the list.
+3. To use an existing Antigravity refresh token, choose “Import accounts from a file…” on the Magpie provider page. Paste a token beginning with `1//`, or choose a JSON file containing `refresh_token`. `agy` renews and verifies the sign-in using its own Google OAuth client. In the CLI, run `magpie accounts import agy-tui <file>`, then `magpie provider refresh agy-tui` to update the model list.
+4. `agy models` lists the account's models at sign-in or import. The list is kept in the account's folder and read again from `agy` when you refresh it.
 
 Each account has a home of its own (`~/.local/state/magpie-agy-tui/accounts/<id>`), where agy keeps its sign-in as a file. Your own `~/.gemini`, skills and MCP servers are neither used nor changed.
 
