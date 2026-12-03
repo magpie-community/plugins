@@ -1,0 +1,178 @@
+[
+  {
+    "name": "a custom prompt replaces the title request",
+    "options": {
+      "prompt": "TITLE: {session_description} @ {today}. Reply with <title>x</title>",
+      "today": "12.3",
+      "branch": false
+    },
+    "request": {
+      "model": "m",
+      "system": "You write short session titles. Reply with only the tagged fields the prompt asks for.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "You are coming up with a succinct title and git branch name for a coding session based on the provided description.\n<description>Fix the login button on mobile</description>"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "system": "You write short session titles. Reply with only the tagged fields the prompt asks for.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "TITLE: Fix the login button on mobile @ 12.3. Reply with <title>x</title>"
+        }
+      ]
+    }
+  },
+  {
+    "name": "a custom prompt without the description gets it appended",
+    "options": {
+      "prompt": "Make a short title.",
+      "today": "12.3",
+      "branch": false
+    },
+    "request": {
+      "model": "m",
+      "system": "You write short session titles. Reply with only the tagged fields the prompt asks for.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "git branch name for a coding session\n<description>Fix login</description>"
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "system": "You write short session titles. Reply with only the tagged fields the prompt asks for.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Make a short title.\n\nHere is the session description:\n<description>Fix login</description>\n\nWrap the title in <title> tags."
+        }
+      ]
+    }
+  },
+  {
+    "name": "another system prompt is left alone",
+    "options": {
+      "prompt": "TITLE: {session_description}",
+      "today": "12.3"
+    },
+    "request": {
+      "model": "m",
+      "system": "You are a helpful assistant.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "git branch name for a coding session\n<description>Fix login</description>"
+        }
+      ]
+    }
+  },
+  {
+    "name": "a title prompt without a description is left alone",
+    "options": {
+      "prompt": "TITLE: {session_description}",
+      "today": "12.3"
+    },
+    "request": {
+      "model": "m",
+      "system": "You write short session titles.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "git branch name for a coding session"
+        }
+      ]
+    }
+  },
+  {
+    "name": "content blocks are rewritten in place",
+    "options": {
+      "prompt": "T: {session_description}. Reply with <title>x</title>",
+      "today": "12.3",
+      "branch": false
+    },
+    "request": {
+      "model": "m",
+      "system": [
+        {
+          "type": "text",
+          "text": "You write short session titles. Reply with only the tagged fields."
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "git branch name for a coding session\n<description>Fix login</description>"
+            }
+          ]
+        }
+      ]
+    },
+    "expect_request": {
+      "model": "m",
+      "system": [
+        {
+          "type": "text",
+          "text": "You write short session titles. Reply with only the tagged fields."
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "T: Fix login. Reply with <title>x</title>"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "off leaves the request as it came",
+    "options": {
+      "enabled": false,
+      "prompt": "TITLE: {session_description}",
+      "today": "12.3"
+    },
+    "request": {
+      "model": "m",
+      "system": "You write short session titles.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "git branch name for a coding session\n<description>Fix login</description>"
+        }
+      ]
+    }
+  },
+  {
+    "name": "another protocol is left alone",
+    "ctx": {
+      "protocol": "chat"
+    },
+    "options": {
+      "prompt": "TITLE: {session_description}",
+      "today": "12.3"
+    },
+    "request": {
+      "model": "m",
+      "system": "You write short session titles.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "git branch name for a coding session\n<description>Fix login</description>"
+        }
+      ]
+    }
+  }
+]
