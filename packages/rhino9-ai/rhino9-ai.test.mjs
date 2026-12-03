@@ -10,7 +10,28 @@ test("owns a dedicated MikiRhino config, not a personal agent profile", () => {
     model: "model",
     format: "json",
   });
+  expect(agent.icon).toMatch(/^data:image\/svg\+xml;base64,/);
   expect(agent.ua).toEqual([]);
+});
+
+test("connects cleanly inside a moejs-like sandbox without global URL or selected model", () => {
+  const originalUrl = globalThis.URL;
+  globalThis.URL = undefined;
+  try {
+    expect(connect({
+      gateway: { url: "http://127.0.0.1:3425", v1: "http://127.0.0.1:3425/v1", key: "test-key" },
+    })).toEqual({
+      baseUrl: "http://127.0.0.1:3425/v1",
+      gatewayUrl: "http://127.0.0.1:3425",
+      apiKey: "test-key",
+    });
+
+    expect(() => connect({
+      gateway: { url: "http://user:pass@127.0.0.1:3425", key: "secret" },
+    })).toThrow(/URL/);
+  } finally {
+    globalThis.URL = originalUrl;
+  }
 });
 
 test("writes normalized OpenAI-compatible v1 endpoint and gateway root without rewriting model IDs", () => {
@@ -35,7 +56,8 @@ test("writes normalized OpenAI-compatible v1 endpoint and gateway root without r
 
 test("incomplete connections and unsafe URLs throw cleanly", () => {
   expect(() => connect()).toThrow();
-  expect(() => connect({ gateway: { url: "http://127.0.0.1:3425", key: "key" } })).toThrow();
+  expect(() => connect({ gateway: { url: "http://127.0.0.1:3425" } })).toThrow();
+  expect(() => connect({ gateway: { url: "http://127.0.0.1:3425", key: "key" }, model: { id: "" } })).toThrow();
   expect(() => connect({
     gateway: { url: "file:///etc/passwd", key: "key" },
     model: { id: "gpt-4.1" },
