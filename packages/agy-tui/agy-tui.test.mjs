@@ -5,6 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import { CONTEXT, INPUT_BUDGET, agyEnv, answerOf, attached, carriedOn, chatKey, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, writeMedia } from "./index.mjs"
 import { liveReply, liveText, replyOf, stepOf } from "./live.mjs"
+import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 
 // a turn's spare agy (the next request's) is left only where a test asks
 // for it: the others count what each start was given
@@ -227,6 +228,20 @@ test("parseModels reads agy models' lines", () => {
 // An idle account sends Google nothing of its own (Discord, 12-03): the list
 // `agy models` gave is kept, in memory and in the account's home, and agy is
 // asked again only when the user refreshes or there is no list.
+// `agy models` for an account, made up in the shape agy-cli's tests and
+// Antigravity's own config have: a model at each level it runs at, one at a
+// single level, and Orchestrator's planners
+const AGY_MODELS = [
+  "claude-opus-5-5-high  Claude Opus 5.5 (High)",
+  "claude-opus-5-5-medium  Claude Opus 5.5 (Medium)",
+  "claude-opus-5-5-low  Claude Opus 5.5 (Low)",
+  "gemini-3.8-flash-high  Gemini 3.8 Flash (High)",
+  "gemini-3.8-flash-low  Gemini 3.8 Flash (Low)",
+  "gemini-4-orchestrator-carbon  Orchestrator Carbon",
+  "gemini-4-orchestrator-argon  Orchestrator Argon",
+  "gpt-oss-120b-medium  GPT-OSS 120B (Medium)",
+].join("\n") + "\n"
+
 describe.skipIf(process.platform === "win32")("the account's model list", () => {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-models-")))
   const state = path.join(tmp, "state")
@@ -280,6 +295,20 @@ describe.skipIf(process.platform === "win32")("the account's model list", () => 
     expect(await list(restarted)).toEqual(["claude-sonnet-4-6", "gemini-3.1-pro-low"])
     expect(runs()).toBe(2)
     expect(fs.readdirSync(home).filter((f) => f.endsWith(".tmp"))).toEqual([])
+  })
+
+  test("a model agy lists at several levels is listed once, its levels as variants, saying the ids it was listed by", async () => {
+    const mod = await import("./index.mjs?models-folded")
+    fs.writeFileSync(rows, AGY_MODELS)
+    const models = await (await mod.AgyTuiPlugin()).provider.models(undefined, { auth: { type: "oauth", metadata: { agyHome: id } }, refresh: true })
+    expect(Object.keys(models).sort()).toEqual(["claude-opus-5-5", "gemini-3.8-flash", "gemini-4-orchestrator-argon", "gemini-4-orchestrator-carbon", "gpt-oss-120b-medium"])
+    expect(models["claude-opus-5-5"]).toMatchObject({ id: "claude-opus-5-5", name: "Claude Opus 5.5", reasoning: true, variants: { low: { reasoningEffort: "low" }, medium: { reasoningEffort: "medium" }, high: { reasoningEffort: "high" } }, former: ["claude-opus-5-5-low", "claude-opus-5-5-medium", "claude-opus-5-5-high"], api: { id: "claude-opus-5-5" } })
+    expect(models["claude-opus-5-5"].capabilities.input.image).toBe(true)
+    expect(models["gemini-3.8-flash"].capabilities.input.video).toBe(true)
+    expect(models["gpt-oss-120b-medium"].variants).toBeUndefined()
+    expect(models["gpt-oss-120b-medium"].former).toBeUndefined()
+    // what is kept is what agy listed, each level by its own id
+    expect(JSON.parse(fs.readFileSync(path.join(home, "magpie-models.json"), "utf8")).list.map((m) => m.id)).toContain("claude-opus-5-5-low")
   })
 
   test("a list file torn by another write keeps the last good read; a refresh agy fails keeps the list", async () => {
@@ -487,6 +516,39 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     expect(r.hook[0].decision).toBe("deny")
     expect(r.hook[0].reason).toMatch(/^run_command is turned off in this session/)
   }, 30_000)
+
+  test("a model listed with its levels as variants runs agy at the level asked, high when none is; a level's own id runs as it is", async () => {
+    set("AGY_PATH", current)
+    fs.writeFileSync(path.join(home, "magpie-models.json"), JSON.stringify({ version: 1, fetchedAt: 1, list: parseModels(AGY_MODELS) }))
+    const ran = async (model, extra = {}, headers = undefined) => {
+      fs.rmSync(record, { force: true })
+      const res = await handle(home, "agy-tui://local/chat/completions", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ model, messages: [{ role: "user", content: `hello at ${JSON.stringify(extra)}` }], ...extra }),
+      })
+      expect(res.status).toBe(200)
+      const answer = await res.json()
+      expect(answer.model).toBe(model)
+      const { args } = JSON.parse(fs.readFileSync(record, "utf8"))
+      return args[args.indexOf("--model") + 1]
+    }
+    try {
+      expect(await ran("claude-opus-5-5")).toBe("claude-opus-5-5-high")
+      expect(await ran("claude-opus-5-5", {}, { "X-Magpie-Effort": "low" })).toBe("claude-opus-5-5-low")
+      expect(await ran("claude-opus-5-5", { reasoning_effort: "medium" })).toBe("claude-opus-5-5-medium")
+      // what magpie says the agent asked comes before the body's
+      expect(await ran("claude-opus-5-5", { reasoning_effort: "low" }, { "X-Magpie-Effort": "high" })).toBe("claude-opus-5-5-high")
+      // a level the model hasn't: the nearest, the higher of two as near
+      expect(await ran("gemini-3.8-flash", { reasoning_effort: "medium" })).toBe("gemini-3.8-flash-high")
+      expect(await ran("gemini-3.8-flash", { reasoning_effort: "xhigh" })).toBe("gemini-3.8-flash-high")
+      // a pick, group or agent setting from before: that level, whatever the effort
+      expect(await ran("claude-opus-5-5-low", { reasoning_effort: "high" })).toBe("claude-opus-5-5-low")
+      expect(await ran("gpt-oss-120b-medium")).toBe("gpt-oss-120b-medium")
+    } finally {
+      fs.rmSync(path.join(home, "magpie-models.json"), { force: true })
+    }
+  }, 60_000)
 
   // what a stream's client gets: each content delta, and when it came
   const readStream = async (res) => {
@@ -1320,4 +1382,49 @@ test("a tui-helper from before its tools line is told apart from today's", () =>
   expect(noToolsHelper("tools: no tool server")).toBe(false)
   expect(noToolsHelper(undefined)).toBe(false)
   expect(oldMagpie("0.1.5027", "has a terminal for agy")).toStartWith("the magpie running this plugin is older than 0.1.5027, the first that has a terminal for agy: update that magpie")
+})
+
+describe("one model for each of agy's models, its levels as variants", () => {
+  test("a model at two levels or more is one, by its id without the level, its name without it; others as agy lists them", () => {
+    const { models, routes } = foldModels(parseModels(AGY_MODELS))
+    expect(models).toEqual([
+      { id: "claude-opus-5-5", name: "Claude Opus 5.5", variants: ["low", "medium", "high"], former: ["claude-opus-5-5-low", "claude-opus-5-5-medium", "claude-opus-5-5-high"] },
+      { id: "gemini-3.8-flash", name: "Gemini 3.8 Flash", variants: ["low", "high"], former: ["gemini-3.8-flash-low", "gemini-3.8-flash-high"] },
+      { id: "gemini-4-orchestrator-carbon", name: "Orchestrator Carbon" },
+      { id: "gemini-4-orchestrator-argon", name: "Orchestrator Argon" },
+      { id: "gpt-oss-120b-medium", name: "GPT-OSS 120B (Medium)" },
+    ])
+    expect(routes.get("claude-opus-5-5").defaultEffort).toBe("high")
+  })
+  test("the default is high, else the highest level", () => {
+    const { routes } = foldModels(parseModels("x-1-low  X 1 (Low)\nx-1-medium  X 1 (Medium)\n"))
+    expect(routes.get("x-1").defaultEffort).toBe("medium")
+    expect(agyModelOf("x-1", parseModels("x-1-low  X 1 (Low)\nx-1-medium  X 1 (Medium)\n"), {})).toBe("x-1-medium")
+  })
+  test("left as agy lists them: a model whose id without its level agy lists too, one named at another level than its id, levels said twice", () => {
+    expect(foldModels(parseModels("y-high  Y (High)\ny-low  Y (Low)\ny  Y\n")).models.map((m) => m.id)).toEqual(["y-high", "y-low", "y"])
+    // Antigravity's own config names gemini-3.5-flash-low "(Medium)"
+    expect(foldModels(parseModels("gemini-3.5-flash-low  Gemini 3.5 Flash (Medium)\ngemini-3.5-flash-high  Gemini 3.5 Flash (High)\n")).models.map((m) => m.id)).toEqual(["gemini-3.5-flash-low", "gemini-3.5-flash-high"])
+    expect(foldModels([{ id: "z-low", name: "Z" }, { id: "z-low", name: "Z" }]).models.map((m) => m.id)).toEqual(["z-low", "z-low"])
+    // a name without a level is taken by the id's
+    expect(foldModels(parseModels("w-high  W\nw-low  W\n")).models).toEqual([{ id: "w", name: "W", variants: ["low", "high"], former: ["w-low", "w-high"] }])
+  })
+  test("the level asked: magpie's header first, then the body's; thinking off asks the least there is", () => {
+    expect(effortOf({ reasoning_effort: "low" }, "high")).toBe("high")
+    expect(effortOf({ reasoning_effort: "LOW" })).toBe("low")
+    expect(effortOf({ reasoning: { effort: "medium" } })).toBe("medium")
+    expect(effortOf({ reasoning_effort: "ultra" })).toBe("max")
+    expect(effortOf({ reasoning_effort: "none" })).toBe("minimal")
+    expect(effortOf({ thinking: { type: "disabled" } })).toBe("minimal")
+    expect(effortOf({ reasoning_effort: "bogus" })).toBe("")
+    expect(effortOf({})).toBe("")
+    const list = parseModels(AGY_MODELS)
+    expect(agyModelOf("claude-opus-5-5", list, { reasoning_effort: "none" })).toBe("claude-opus-5-5-low")
+    expect(agyModelOf("claude-opus-5-5", list, {}, "max")).toBe("claude-opus-5-5-high")
+  })
+  test("with no list kept, or a model it doesn't fold, the model runs as asked", () => {
+    expect(agyModelOf("claude-opus-5-5", null, {})).toBe("claude-opus-5-5")
+    expect(agyModelOf("mystery", parseModels(AGY_MODELS), {})).toBe("mystery")
+    expect(agyModelOf("gemini-3.8-flash-low", parseModels(AGY_MODELS), { reasoning_effort: "high" })).toBe("gemini-3.8-flash-low")
+  })
 })

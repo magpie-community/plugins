@@ -8,6 +8,7 @@ import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { agyTooOld, MIN_AGY_VERSION, oldAgyError } from "./agy-version.mjs"
 import { liveReply, callsAfter, usageOf, lastStep } from "./live.mjs"
 import { mcpToolsOf } from "./tools.mjs"
+import { agyModelOf, foldModels } from "./efforts.mjs"
 
 // agy-tui: Antigravity's models through agy's own interactive mode. Each
 // request starts the real `agy` TUI in a terminal magpie gives it (`magpie
@@ -1529,6 +1530,10 @@ export async function handle(home, input, init = {}) {
   const signal = init.signal ?? input?.signal
   const id = `chatcmpl-${randomBytes(12).toString("hex")}`
   const model = String(body.model ?? "")
+  // the level of a model listed with its levels as variants, as the
+  // agent asked (efforts.mjs); a level's own id is run as it is
+  const said = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined) ?? {}).get("x-magpie-effort") ?? ""
+  const agyModel = home ? agyModelOf(model, (modelLists.get(home) ?? readModelList(home))?.list, body, said) : model
   // the result of a call a turn waits on goes on with that turn
   const last = Array.isArray(body.messages) ? body.messages.at(-1) : null
   if (last?.role === "tool") {
@@ -1561,11 +1566,11 @@ export async function handle(home, input, init = {}) {
     const tools = mcpToolsOf(body)
     // the chat's conversation, kept from its last answer, goes on with the
     // new messages alone; any other is typed in whole
-    carried = (await agyHelp(agy)).includes("--conversation") ? await carriedOn(home, body.messages, { agy, model, tools }) : null
+    carried = (await agyHelp(agy)).includes("--conversation") ? await carriedOn(home, body.messages, { agy, model: agyModel, tools }) : null
     const { prompt, media } = carried ?? turnOf(body.messages)
     // agy attaches a video for any model, but only Gemini's see one
     if (media.some((m) => kindOf(m.type) === "video") && !/^gemini-/.test(model)) throw refuse(`${model || "this model"} takes no video; a Gemini model does`)
-    turn = await startTurn({ agy, home, model, prompt, media, tools, signal, conversation: carried?.id ?? null, messages: body.messages })
+    turn = await startTurn({ agy, home, model: agyModel, prompt, media, tools, signal, conversation: carried?.id ?? null, messages: body.messages })
   } catch (error) {
     // a conversation taken for a turn that never began is in a state
     // nothing knows
@@ -1577,6 +1582,11 @@ export async function handle(home, input, init = {}) {
 
 // ---- the plugin
 
+// modelEntry is a model of foldModels': one agy lists at several levels
+// has them as its variants, and says the ids it was listed by before
+// (former), so magpie keeps a pick, group or agent setting of one as the
+// model's and still sends it here under that id. A variant sends its level
+// as reasoning_effort, for OpenCode, which says no X-Magpie-Effort.
 export function modelEntry(m) {
   return {
     id: m.id,
@@ -1584,6 +1594,7 @@ export function modelEntry(m) {
     npm: NPM,
     api: { id: m.id, url: "agy-tui://local", npm: NPM },
     limit: { context: CONTEXT, output: 65_536 },
+    ...(m.variants?.length ? { reasoning: true, variants: Object.fromEntries(m.variants.map((e) => [e, { reasoningEffort: e }])), former: m.former ?? [] } : {}),
     // Gemini's and Claude's see the images agy attaches, as agy-cli says,
     // and Gemini's the videos too
     ...(/^(?:gemini-|claude-)/.test(m.id) ? { capabilities: { attachment: true, input: { text: true, image: true, video: m.id.startsWith("gemini-"), audio: false, pdf: false }, output: { text: true } } } : {}),
@@ -1666,7 +1677,7 @@ export const AgyTuiPlugin = async () => ({
       const agy = findAgy()
       if (!home || !agy) return {}
       const out = {}
-      for (const m of await cachedModels(agy, home, { refresh: ctx?.refresh === true })) out[m.id] = modelEntry(m)
+      for (const m of foldModels(await cachedModels(agy, home, { refresh: ctx?.refresh === true })).models) out[m.id] = modelEntry(m)
       return out
     },
   },
