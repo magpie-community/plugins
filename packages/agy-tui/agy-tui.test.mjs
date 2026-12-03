@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { CONTEXT, INPUT_BUDGET, agyEnv, answerOf, attached, carriedOn, chatKey, handle, homeOfAuth, modelEntry, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, agyEnv, answerOf, attached, carriedOn, chatKey, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, writeMedia } from "./index.mjs"
 import { liveReply, liveText, replyOf, stepOf } from "./live.mjs"
 
 // a turn's spare agy (the next request's) is left only where a test asks
@@ -1009,7 +1009,12 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     try {
       const old = await call({ messages: asked })
       expect(old.status).toBe(501)
-      expect((await old.json()).error.message).toMatch(/update magpie$/)
+      // which magpie, and which version (earayu on X: a server's, reached
+      // as a Remote magpie, told only "update magpie")
+      const said = (await old.json()).error.message
+      expect(said).toContain("the magpie running this plugin is older than 0.1.5217")
+      expect(said).toContain("Remote magpie")
+      expect(said).toContain("ghcr.io/yetone/magpie:latest")
     } finally {
       delete process.env.FAKE_TUI_NO_TOOLS
     }
@@ -1304,4 +1309,15 @@ describe("the caller's tools as agy's MCP tools", () => {
     expect(toolContent([{ type: "text", text: "see" }, { type: "image_url", image_url: { url: pngURL } }])).toEqual([{ type: "text", text: "see" }, { type: "image", data: PNG.toString("base64"), mimeType: "image/png" }])
     expect(() => toolContent([{ type: "image_url", image_url: { url: "https://example.invalid/a.png" } }])).toThrow(/as data/)
   })
+})
+
+// What a tui-helper from 0.1.5027 to 0.1.5216 says to the tools line, as
+// it wrote it (internal/tuihelper at v0.1.5216), and what 0.1.5217's says
+// to a bad first line: only the first is a magpie too old for tools
+test("a tui-helper from before its tools line is told apart from today's", () => {
+  expect(noToolsHelper('the first line is {"start": {"path": …}}')).toBe(true)
+  expect(noToolsHelper('the first line is {"start": {"path": …}}, or {"tools": […]} and then it')).toBe(false)
+  expect(noToolsHelper("tools: no tool server")).toBe(false)
+  expect(noToolsHelper(undefined)).toBe(false)
+  expect(oldMagpie("0.1.5027", "has a terminal for agy")).toStartWith("the magpie running this plugin is older than 0.1.5027, the first that has a terminal for agy: update that magpie")
 })

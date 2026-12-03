@@ -614,6 +614,28 @@ export function screenTail(screen, n = 8) {
   return lines.slice(-n).join("\n")
 }
 
+// The magpie each part of this plugin needs: tui-helper (and MAGPIE_EXE)
+// came in 0.1.5027, its tools line in 0.1.5217 (package.json's
+// engines.magpie). A magpie isn't updated with its plugins everywhere: a
+// Docker image, or a server's `magpie serve`, keeps the version it was
+// started with while plugins update every hour, so the message says which
+// magpie and which version (earayu on X: a server reached as a Remote
+// magpie, told only "update magpie").
+const TUI_HELPER_MAGPIE = "0.1.5027"
+const TOOLS_MAGPIE = "0.1.5217"
+
+// noToolsHelper is whether what tui-helper said is a tui-helper from
+// before its tools line: it asks for start first, and names no tools
+export function noToolsHelper(said) {
+  return typeof said === "string" && said.includes('the first line is {"start"') && !said.includes('"tools"')
+}
+
+// oldMagpie is the error for a magpie older than version, for what that
+// version is the first to do
+export function oldMagpie(version, what) {
+  return `the magpie running this plugin is older than ${version}, the first that ${what}: update that magpie (on a server you reach as a Remote magpie, the server's own; in Docker, pull ghcr.io/yetone/magpie:latest and start the container again)`
+}
+
 class Failure extends Error {
   constructor(status, message, headers) {
     super(message)
@@ -765,7 +787,7 @@ export async function closeSpares() {
 // prompt, media, signal, messages }) waits until it is at its prompt,
 // types the request in and resolves with the turn
 async function launch({ agy, home, model, tools = [], helper = process.env.MAGPIE_EXE, conversation = null }) {
-  if (!helper) throw new Failure(501, "this magpie has no tui-helper: update magpie")
+  if (!helper) throw new Failure(501, oldMagpie(TUI_HELPER_MAGPIE, "has a terminal for agy"))
   settleHome(home)
   const withTools = tools.length > 0
   const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-")))
@@ -954,6 +976,9 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
           await waitFor("tool server", () => mcp, START_MS)
         } catch (error) {
           if (error.status === 499) throw error
+          // a tui-helper from before tools turns the tools line away as
+          // not its first line: the magpie running this plugin is too old
+          if (noToolsHelper(errorLine)) throw new Failure(501, oldMagpie(TOOLS_MAGPIE, "gives agy the agent's tools"))
           throw new Failure(501, `this magpie's terminal can't give agy tools (${errorLine || error.message}): update magpie`)
         }
         fs.writeFileSync(path.join(ownHome, ".gemini", "config", "mcp_config.json"), JSON.stringify(mcpConfig(mcp, tools)), { mode: 0o600 })
