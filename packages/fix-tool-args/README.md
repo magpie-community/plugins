@@ -44,11 +44,16 @@ and at the chunk carrying `finish_reason` emits them as one whole call:
 Everything else passes untouched: text and reasoning deltas, `[DONE]`,
 usage, choices the middleware did not hold fragments for. A chunk that
 carries a fragment keeps its `content`, `reasoning_content` and `role`;
-only its `tool_calls` are taken out while the call is held. The emitted
-finish chunk keeps the original `finish_reason` and the rest of its
-delta, and each held call keeps the `id` and `name` its first fragment
-gave. Clients merge fragments by index, so one whole-argument fragment
-per call is exactly what a well-behaved vendor would have sent.
+only its `tool_calls` are taken out while the call is held, and the chunk
+keeps its own fields (`usage`, `id`, `model`) even when its delta held
+nothing else. The emitted finish chunk keeps the original `finish_reason`
+and the rest of its delta, and each held call keeps the `id` and `name`
+its first fragment gave. Clients merge fragments by index, so one
+whole-argument fragment per call is exactly what a well-behaved vendor
+would have sent. With more than one choice in a chunk, the choice that
+carried the fragments keeps its `finish_reason` and receives the flushed
+calls; the others keep their own fields and lose the fragments, so no
+unrepaired fragment goes out twice.
 
 Two stream shapes lose calls, because magpie has no end-of-stream hook:
 a stream cut before `finish_reason`, and a stream that ends at `[DONE]`
