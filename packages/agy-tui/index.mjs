@@ -261,6 +261,58 @@ async function listModels(agy, home) {
   return models
 }
 
+// The account's list, as `agy models` gave it last (Discord, 12-03: an
+// Antigravity account was banned with no agent using it). An idle account
+// sends Google nothing of its own, so the list is asked at the sign-in, on
+// the user's refresh (ctx.refresh), or when there is none, and kept in the
+// account's home across restarts (magpie-models.json, written to a temp
+// file renamed over it). A file that can't be read keeps the last good read.
+const MODELS_FILE = "magpie-models.json"
+const modelLists = new Map()
+
+function readModelList(home) {
+  try {
+    const saved = JSON.parse(fs.readFileSync(path.join(home, MODELS_FILE), "utf8"))
+    const list = Array.isArray(saved?.list)
+      ? saved.list.filter((m) => typeof m?.id === "string" && m.id && typeof m.name === "string").map(({ id, name }) => ({ id, name }))
+      : []
+    if (!list.length) return modelLists.get(home) ?? null
+    const read = { list, fetchedAt: Number.isFinite(saved.fetchedAt) ? saved.fetchedAt : 0 }
+    modelLists.set(home, read)
+    return read
+  } catch {
+    return modelLists.get(home) ?? null
+  }
+}
+
+function saveModelList(home, list) {
+  const kept = { list, fetchedAt: Date.now() }
+  modelLists.set(home, kept)
+  const file = path.join(home, MODELS_FILE)
+  const temp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`
+  try {
+    fs.writeFileSync(temp, JSON.stringify({ version: 1, ...kept }) + "\n", { mode: 0o600 })
+    fs.renameSync(temp, file)
+  } catch {
+    fs.rmSync(temp, { force: true })
+  }
+}
+
+// cachedModels is the account's list: the one kept, unless refresh (or
+// none is kept) asks agy. A refresh that fails gives the kept list.
+export async function cachedModels(agy, home, { refresh = false } = {}) {
+  const kept = modelLists.get(home) ?? readModelList(home)
+  if (kept && !refresh) return kept.list
+  try {
+    const list = await listModels(agy, home)
+    saveModelList(home, list)
+    return list
+  } catch (error) {
+    if (kept) return kept.list
+    throw error
+  }
+}
+
 function lastLine(text) {
   return String(text ?? "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean).at(-1) ?? ""
 }
@@ -1534,7 +1586,7 @@ function signIn(agy) {
         const done = await login.finish(code, { signal: opts.signal })
         if (done.error) return fail(done.error)
         try {
-          await listModels(agy, account.home)
+          saveModelList(account.home, await listModels(agy, account.home))
         } catch (error) {
           return fail(`agy signed in, but ${error.message}`)
         }
@@ -1584,7 +1636,7 @@ export const AgyTuiPlugin = async () => ({
       const agy = findAgy()
       if (!home || !agy) return {}
       const out = {}
-      for (const m of await listModels(agy, home)) out[m.id] = modelEntry(m)
+      for (const m of await cachedModels(agy, home, { refresh: ctx?.refresh === true })) out[m.id] = modelEntry(m)
       return out
     },
   },

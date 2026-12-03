@@ -224,6 +224,81 @@ test("parseModels reads agy models' lines", () => {
   ])
 })
 
+// An idle account sends Google nothing of its own (Discord, 12-03): the list
+// `agy models` gave is kept, in memory and in the account's home, and agy is
+// asked again only when the user refreshes or there is no list.
+describe.skipIf(process.platform === "win32")("the account's model list", () => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-models-")))
+  const state = path.join(tmp, "state")
+  const id = "0123456789abcdef"
+  const home = path.join(state, "magpie-agy-tui", "accounts", id)
+  const count = path.join(tmp, "models-runs")
+  const rows = path.join(tmp, "rows")
+  const agy = path.join(tmp, "agy")
+  const saved = {}
+  const set = (k, v) => { saved[k] = process.env[k]; process.env[k] = v }
+  const runs = () => fs.existsSync(count) ? fs.readFileSync(count, "utf8").split("\n").filter(Boolean).length : 0
+  const list = async (mod, ctx = {}) => Object.keys(await (await mod.AgyTuiPlugin()).provider.models(undefined, { auth: { type: "oauth", metadata: { agyHome: id } }, ...ctx })).sort()
+
+  beforeAll(() => {
+    fs.mkdirSync(home, { recursive: true })
+    fs.writeFileSync(rows, "gemini-3.1-pro-low  Gemini 3.1 Pro (Low)\n")
+    fs.writeFileSync(agy, [
+      "#!/bin/sh",
+      `case "$1" in`,
+      `  --help) echo "Usage: agy [flags]" ;;`,
+      `  models) echo "$HOME" >> '${count}'; cat '${rows}' ;;`,
+      `  *) exit 1 ;;`,
+      `esac`,
+    ].join("\n") + "\n", { mode: 0o755 })
+    set("XDG_STATE_HOME", state)
+    set("AGY_PATH", agy)
+  })
+  afterAll(() => {
+    for (const [k, v] of Object.entries(saved)) v === undefined ? delete process.env[k] : (process.env[k] = v)
+    fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  test("listed once, then served from what was kept, across a restart too; a refresh asks agy again", async () => {
+    const first = await import("./index.mjs?models-first")
+    expect(await list(first)).toEqual(["gemini-3.1-pro-low"])
+    expect(runs()).toBe(1)
+    expect(fs.readFileSync(count, "utf8").trim()).toBe(home)
+    fs.writeFileSync(rows, "gemini-3.1-pro-low  Gemini 3.1 Pro (Low)\nclaude-sonnet-4-6  Claude Sonnet 4.6\n")
+    expect(await list(first)).toEqual(["gemini-3.1-pro-low"])
+    expect(runs()).toBe(1)
+    // a host restarted: the list kept in the account's home, agy not asked
+    const restarted = await import("./index.mjs?models-restarted")
+    expect(await list(restarted)).toEqual(["gemini-3.1-pro-low"])
+    expect(runs()).toBe(1)
+    const kept = JSON.parse(fs.readFileSync(path.join(home, "magpie-models.json"), "utf8"))
+    expect(kept.list).toEqual([{ id: "gemini-3.1-pro-low", name: "Gemini 3.1 Pro (Low)" }])
+    expect(Number.isFinite(kept.fetchedAt)).toBe(true)
+    // the user refreshes: agy is asked, and the new list kept
+    expect(await list(restarted, { refresh: true })).toEqual(["claude-sonnet-4-6", "gemini-3.1-pro-low"])
+    expect(runs()).toBe(2)
+    expect(await list(restarted)).toEqual(["claude-sonnet-4-6", "gemini-3.1-pro-low"])
+    expect(runs()).toBe(2)
+    expect(fs.readdirSync(home).filter((f) => f.endsWith(".tmp"))).toEqual([])
+  })
+
+  test("a list file torn by another write keeps the last good read; a refresh agy fails keeps the list", async () => {
+    const mod = await import("./index.mjs?models-torn")
+    fs.writeFileSync(path.join(home, "magpie-models.json"), JSON.stringify({ version: 1, fetchedAt: 1, list: [{ id: "gemini-3.1-pro-low", name: "Gemini 3.1 Pro (Low)" }] }))
+    expect(await list(mod)).toEqual(["gemini-3.1-pro-low"])
+    fs.writeFileSync(path.join(home, "magpie-models.json"), "{\"version\":1,\"li")
+    const before = runs()
+    expect(await list(mod)).toEqual(["gemini-3.1-pro-low"])
+    expect(runs()).toBe(before)
+    fs.writeFileSync(rows, "")
+    expect(await list(mod, { refresh: true })).toEqual(["gemini-3.1-pro-low"])
+    expect(runs()).toBe(before + 1)
+    // a new process with no good read and a torn file asks agy, and says why it can't list
+    const fresh = await import("./index.mjs?models-fresh")
+    await expect(list(fresh)).rejects.toThrow(/agy lists no models/)
+  })
+})
+
 test("an account's agy runs in its home, its sign-in in a file", () => {
   const env = agyEnv("/h", { PATH: "/bin", HOME: "/real" }, "darwin")
   expect(env.HOME).toBe("/h")
