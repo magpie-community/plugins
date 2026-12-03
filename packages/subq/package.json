@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/opencode-subq-auth",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "SubQ (api.subq.ai) with your API key in OpenCode and magpie: the Savant chat models with reasoning effort, images, tools and streaming",
   "homepage": "https://docs.subq.ai/using-the-api/models/",
   "type": "module",

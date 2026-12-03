@@ -11,7 +11,9 @@
 // Its request rules are 400s, not defaults: any temperature but 1, any attempt
 // to turn reasoning off, logprobs and the other unsupported parameters, forcing
 // a tool call, and a response_format other than json_schema. The fetch below
-// rewrites what an agent sends into what SubQ takes.
+// rewrites only what an agent can't help sending (temperature, reasoning off,
+// max_completion_tokens, a forced tool_choice, over-long stop sequences,
+// store); every other refused field goes as sent, so SubQ's 400 names it.
 //
 // The reasoning comes back in `reasoning`, a SubQ field that
 // @ai-sdk/openai-compatible doesn't read (it reads `reasoning_content`), so an
