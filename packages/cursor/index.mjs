@@ -3778,6 +3778,8 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
             send(webSearchAnswer(pb, q))
             break
           }
+          case 8:
+            break
           default:
             count(seen.messages, m.num)
         }
@@ -3840,6 +3842,7 @@ function emptyWhy(how, seen, usage) {
 // caller's tools is returned, the list of them is given, and anything else
 // is refused.
 function exec(msg, tools, send, closeExec, refused, native = false, searchSpill = null) {
+  const startedAt = Date.now()
   const es = native ? nativeFields(msg) : fields(msg)
   // ExecServerMessage.id is a proto3 uint32: an omitted field means zero.
   // Explicit malformed fields must not acquire that valid default.
@@ -3865,7 +3868,8 @@ function exec(msg, tools, send, closeExec, refused, native = false, searchSpill 
     nativeCall ??= call
   }
   const answer = (num, res) => {
-    send(pb().bytes(2, pb().varint(1, id).str(15, execID).bytes(num, res)).done())
+    const elapsed = Math.max(0, Math.min(0x7fffffff, Date.now() - startedAt))
+    send(pb().bytes(2, pb().varint(1, id).str(15, execID).varint(39, elapsed).bytes(num, res)).done())
     closeExec(id)
   }
   const unavailable = () => {

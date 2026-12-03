@@ -1633,8 +1633,10 @@ class NativeSession {
     try {
       for (let i = 0; i < prepared.results.length; i++) {
         const call = batch.calls.find((c) => c.id === prepared.results[i].tool_call_id)
+        const elapsed = call.receivedAt ? Math.max(0, Math.min(0x7fffffff, Date.now() - call.receivedAt)) : 0
         const msg = this.wire.pb().varint(1, call.requestID)
         if (call.execID) msg.str(15, call.execID)
+        msg.varint(39, elapsed)
         msg.bytes(11, prepared.encoded[i])
         this.resultSubmitted = true
         this.send(this.wire.pb().bytes(2, msg).done())
@@ -1672,6 +1674,7 @@ class NativeSession {
     if (call.nativeID && this.nativeCalls.has(call.nativeID)) invalid("native tool-call ID was reused for another exec", 502)
     call.id = `call_cursor_${this.identity}_${this.segments}_${this.segment.calls.length}`
     call.digest = digest
+    call.receivedAt = Date.now()
     this.execs.set(call.requestID, call)
     if (call.nativeID) this.nativeCalls.set(call.nativeID, call)
     this.segment.calls.push(call)
@@ -2151,6 +2154,8 @@ class NativeSession {
               await this.reply(webSearchAnswer(pb, q))
               break
             }
+            case 8:
+              break
           }
         }
       }

@@ -554,3 +554,45 @@ test("Wire trace: scrub takes out what could be an email, id or token (plugins#5
   expect(scrub("Cursor said: user a.b@example.com auth0|abc123 req 0f8e4ebc-1234-4abc-9def-0123456789ab tok eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.sig, Team budget limit reached"))
     .toBe("Cursor said: user <email> <account> req <id> tok <redacted>, Team budget limit reached")
 })
+
+test("native pump ignores ttft_breakdown (#8) and mcp result ExecClientMessage includes local_execution_time_ms (#39)", async () => {
+  const { run, writes, pool, request } = owner()
+  let release
+  const hold = new Promise((r) => { release = r })
+  const pumpDone = run.pump(
+    (async function* () {
+      yield { data: bin(8, uint(1, 42)) }
+      yield* frames([tool(9, "exec-9", "audit_echo", "native-1", "{}"), update(27, uint(1, 1))])
+      await hold
+      yield* frames([update(1, text(1, "done")), update(14, uint(1, 5)), end()])
+    })(),
+  )
+  await until(() => run.state === "awaiting-results")
+  run.delivered()
+  expect(run.error).toBeUndefined()
+  const call = run.segment.calls[0]
+  const nextReq = {
+    ...request,
+    messages: [
+      ...request.messages,
+      { role: "assistant", content: null, tool_calls: [{ id: call.id, type: "function", function: { name: call.name, arguments: call.args } }] },
+      { role: "tool", tool_call_id: call.id, content: "ok" },
+    ],
+  }
+  const prepared = pool.prepare("synthetic-token", nextReq, "synthetic-session", registered)
+  expect(prepared.owner).toBe(run)
+  run.resume(prepared)
+  const execReplies = writes
+    .map((b) => nativeFields(b).find((f) => f.num === 2)?.data)
+    .filter(Boolean)
+    .map((d) => nativeFields(d))
+  expect(execReplies).toHaveLength(1)
+  const timing = execReplies[0].find((f) => f.num === 39)
+  expect(timing).toBeDefined()
+  expect(timing.wire).toBe(0)
+  expect(timing.n).toBeGreaterThanOrEqual(0)
+  expect(execReplies[0].some((f) => f.num === 11)).toBe(true)
+  release()
+  await pumpDone
+  expect(run.error).toBeUndefined()
+})
