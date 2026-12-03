@@ -637,6 +637,25 @@ test("renewed cookies are written back to the account", async () => {
   expect(cookiesOf(last.body)["__Secure-1PSIDTS"]).toBe("ts7")
 })
 
+test("the sign-in opens the browser the user picked", async () => {
+  const g = fakeGoogle()
+  const seen = []
+  const browser = {
+    profileRoot: () => "/root",
+    renew: async () => null,
+    signIn: async (_p, opts) => {
+      seen.push(opts.browser)
+      return { state: "none", closed: false }
+    },
+  }
+  const p = I.createPlugin({ fetchImpl: g, browser })
+  expect(p.auth.methods[0].prompts?.[0]).toMatchObject({ type: "select", key: "browser" })
+  await (await p.auth.methods[0].authorize({ browser: "/opt/edge/msedge" })).callback()
+  expect(seen).toEqual(["/opt/edge/msedge"])
+  await (await p.auth.methods[0].authorize({})).callback()
+  expect(seen[1]).toBeUndefined()
+})
+
 test("the sign-in method signs in through the browser and names the account by its email", async () => {
   const g = fakeGoogle()
   // a browser whose window Gemini's read ends, as signIn's does

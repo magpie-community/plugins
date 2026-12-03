@@ -150,6 +150,32 @@ test("the sign-in methods cover two browser ways, API key, and API key + console
   expect(reuse.prompts[1].validate("nope")).toContain("sk-")
 })
 
+test("the browser sign-in hands the picked browser to the launcher", async () => {
+  // the prompt's value must reach requireBrowser, not just be displayed
+  const seen = []
+  const p = await plugin({
+    browserCandidates: (explicit) => {
+      seen.push(explicit)
+      return explicit ? [explicit] : ["/opt/chromium/chrome"]
+    },
+  })
+  const saved = process.env.DISPLAY
+  if (process.platform === "linux") process.env.DISPLAY = ":0"
+  try {
+    const r = p.auth.methods[0].authorize({ browser: "/opt/edge/msedge" })
+    expect(r.type).toBeUndefined()
+    expect(seen).toContain("/opt/edge/msedge")
+    // no pick -> the machine default list is used
+    p.auth.methods[0].authorize({})
+    expect(seen.at(-1)).toBeUndefined()
+  } finally {
+    if (process.platform === "linux") {
+      if (saved === undefined) delete process.env.DISPLAY
+      else process.env.DISPLAY = saved
+    }
+  }
+})
+
 test("with no Chromium browser the browser sign-in fails at authorize and names the other sign-ins (#825)", async () => {
   // a display is claimed so a displayless runner reaches the browser check
   const display = process.env.DISPLAY
