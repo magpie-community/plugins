@@ -194,6 +194,7 @@ test("one pool alone is shown as before, with nothing set aside", () => {
     },
   })
   expect(u.windows).toEqual([{ name: "Add-on credits", used: (100 * 7) / 600, display: "7 / 600 credits", amount: 7, limit: 600, unit: "credits" }])
+  expect(u.plan).toBe("Free")
 })
 
 test("pools in different units are not added up", () => {
