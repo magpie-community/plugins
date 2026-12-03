@@ -1158,5 +1158,265 @@
     ]
    }
   ]
+ },
+ {
+  "name": "repair: #14676 shape - an invalid escape in a string is doubled",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "e1",
+          "type": "function",
+          "function": {
+           "name": "read",
+           "arguments": "{\"file_path\":\"D:\\Work\\project\"}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "e1",
+         "type": "function",
+         "function": {
+          "name": "read",
+          "arguments": "{\"file_path\":\"D:\\\\Work\\\\project\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: valid escapes stay as they came",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "e2",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"p\":\"a\\nb\\tc\\\"d\\\\e\\/f\"}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "e2",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"p\":\"a\\nb\\tc\\\"d\\\\e\\/f\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: a valid \\uXXXX escape is kept",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "e3",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"p\":\"\\u0041\\u00e9\"}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "e3",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"p\":\"\\u0041\\u00e9\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: an incomplete \\u escape is treated as invalid",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "e4",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{\"p\":\"\\u12\"}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "e4",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"p\":\"\\\\u12\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
  }
 ]

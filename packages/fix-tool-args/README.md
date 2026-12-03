@@ -33,6 +33,10 @@ and at the chunk carrying `finish_reason` emits them as one whole call:
   - a `,` directly before `}` or `]` is dropped (trailing comma);
   - a raw control character inside a string is escaped (the same fix
     pi-ai's own `repairJson` applies client-side);
+  - a backslash before an invalid escape inside a string is doubled the
+    same way (the shape in deepseek-harness#14676): `{"file_path":"D:\Work"}` → `{"file_path":"D:\\Work"}`. Valid escapes,
+    including `\uXXXX`, are left as they came; an ambiguous trailing
+    backslash before a closing quote is left for the client to handle;
 - else the arguments as they came: genuinely broken input is handed over
   unchanged, and the client sees the failure it would have seen without
   the middleware. It never invents values.
