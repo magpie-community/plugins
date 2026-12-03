@@ -700,10 +700,10 @@ const ESTIMATE_STEPS = "estimate_tool_steps"
 const REPORT_CALLS = "report_calls"
 
 // allowedTools is x-cursor-agent-allowed-tools: names of ToolCall's oneof
-// fields. Only the caller's tools (MCP), and Cursor's web search
-// (web_search_tool_call, 18) under the web-search test switch.
+// fields. Only the caller's tools (MCP), and Cursor's web search and fetch
+// (web_search_tool_call 18, web_fetch_tool_call 37) under the web-search test switch.
 function allowedTools(search) {
-  return "mcp_tool_call,get_mcp_tools_tool_call" + (search ? ",web_search_tool_call" : "")
+  return "mcp_tool_call,get_mcp_tools_tool_call" + (search ? ",web_search_tool_call,web_fetch_tool_call" : "")
 }
 
 // enterpriseUsage is the allowance GetCurrentPeriodUsage leaves out on an
