@@ -80,7 +80,7 @@ export function signInFailure(r) {
   }
 }
 
-export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, browser = { signIn, renew, profileRoot } } = {}) {
+export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, browser = { signIn, renew, profileRoot }, browserList } = {}) {
   // one Session per account, kept across requests so the page's tokens
   // and the account's model list are read once, not per request
   const sessions = new Map()
@@ -89,13 +89,19 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
   /** 浏览器选择 prompt 的 options：本机真实存在的浏览器（Chrome 优先）。 */
   const browserSelectOptions = (() => {
     try {
-      const list = browserCandidates()
+      const list = browserList ? browserList() : browserCandidates()
       if (Array.isArray(list) && list.length) return list.map((p) => ({ label: p, value: p }))
     } catch {
       /* no candidate list -> no options; the sign-in error is the real message */
     }
     return undefined
   })()
+
+  // No candidates -> no prompt: the host maps a select prompt's options list,
+  // and the sign-in's own error is the message worth showing.
+  const browserPrompt = browserSelectOptions
+    ? [{ type: "select", key: "browser", message: "用哪个浏览器打开登录窗口？", options: browserSelectOptions }]
+    : []
 
   const sessionFor = (auth) => {
     const key = auth?.accountId || (cookiesOf(auth) ? auth.refresh : ANONYMOUS) || ANONYMOUS
@@ -166,14 +172,7 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
         {
           type: "oauth",
           label: "在单独的浏览器窗口登录 Google 账号",
-          prompts: [
-            {
-              type: "select",
-              key: "browser",
-              message: "用哪个浏览器打开登录窗口？",
-              options: browserSelectOptions,
-            },
-          ],
+          prompts: browserPrompt,
           authorize: async (inputs) => ({
             url: "",
             method: "auto",

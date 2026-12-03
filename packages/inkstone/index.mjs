@@ -466,6 +466,13 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
     return undefined
   })()
 
+  // No candidates -> no prompt: the host would map an undefined options list
+  // (host.js nextPrompt), and authorize's "none is installed" error is the
+  // message worth showing.
+  const browserPrompt = browserSelectOptions
+    ? [{ type: "select", key: "browser", message: "Which browser should open for the sign-in?", options: browserSelectOptions }]
+    : []
+
   /**
    * 两个浏览器登录方式共用的 authorize：display 与候选浏览器的预检、
    * 开窗指令、回调里的建 Key。差别只在粘贴的 Key（第一个方式为空）。
@@ -657,14 +664,7 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
            * 选一个本机浏览器来登录（Edge 优先）；第二个浏览器方式也会问。
            * 两个方式都保留：第一个登录后自动建 Key，第二个可粘贴已有 Key。
            */
-          prompts: [
-            {
-              type: "select",
-              key: "browser",
-              message: "Which browser should open for the sign-in?",
-              options: browserSelectOptions,
-            },
-          ],
+          prompts: browserPrompt,
           authorize(inputs) {
             return browserAuthorize("", inputs?.browser)
           },
@@ -677,12 +677,7 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
            * 都会先问用哪个浏览器；这个多问一个可选的 Key。
            */
           prompts: [
-            {
-              type: "select",
-              key: "browser",
-              message: "Which browser should open for the sign-in?",
-              options: browserSelectOptions,
-            },
+            ...browserPrompt,
             {
               type: "password",
               key: "apiKey",

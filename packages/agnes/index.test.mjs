@@ -76,7 +76,7 @@ describe("config", () => {
 
 describe("sign-in", () => {
   test("keeps the API key for requests and the console token for usage", async () => {
-    const plugin = createPlugin()
+    const plugin = createPlugin({ browserList: () => ["/opt/chromium/chrome"] })
     expect(await plugin.auth.loader(async () => auth)).toEqual({
       baseURL: BASE,
       apiKey,
@@ -100,7 +100,12 @@ describe("sign-in", () => {
     expect(plugin.auth.methods[3].prompts[1]).toMatchObject({ key: "consoleToken" })
     for (const i of [0, 1, 2]) {
       expect(plugin.auth.methods[i].prompts?.[0]).toMatchObject({ type: "select", key: "browser" })
+      expect(plugin.auth.methods[i].prompts[0].options).toEqual([{ label: "/opt/chromium/chrome", value: "/opt/chromium/chrome" }])
     }
+    // no browser on the machine -> no prompt at all: the host would map an
+    // undefined options list, and the sign-in's own error is the useful one
+    const bare = createPlugin({ browserList: () => [] })
+    for (const i of [0, 1, 2]) expect(bare.auth.methods[i].prompts ?? []).toEqual([])
   })
 
   test("the browser sign-in opens the browser the user picked", async () => {
