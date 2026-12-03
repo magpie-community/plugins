@@ -376,6 +376,13 @@ class Conv {
       // Vibe's documented opt-out of the usage and tool events it sends
       // Mistral's datalake; the turns themselves are untouched
       VIBE_ENABLE_TELEMETRY: "false",
+      // Vibe runs in an empty folder of its own, on the computer magpie runs
+      // on, and the client's tools may run on another (a WSL agent's, while
+      // vibe-acp is a Windows program). Vibe's project context would tell
+      // the model that folder's path as the project's ("Absolute path:
+      // C:\Users\...\Temp\mistral-vibe-..."): the client's instructions
+      // say where it works instead
+      VIBE_INCLUDE_PROJECT_CONTEXT: "false",
       VIBE_ENABLED_TOOLS: JSON.stringify(["host_*"]),
       ...(tools.list.length ? {
         VIBE_MCP_SERVERS: JSON.stringify([{

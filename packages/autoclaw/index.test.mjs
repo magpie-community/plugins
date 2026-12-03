@@ -267,7 +267,8 @@ test("DeepSeek Harness is masked everywhere in system, not only its identity lin
 })
 
 test("a lowercase glm powered-by sentence comes out in the GLM form the gateway takes", () => {
-  expect(unflagged("You are a coding agent powered by the glm-5.3-flash model.")).toBe("You are a coding agent powered by the GLM-5.3-flash model.")
+  // #1867: dsh's coding-agent sentence names no model at all (see below)
+  expect(unflagged("You are a coding agent powered by the glm-5.3-flash model.")).toBe("You are a coding agent powered by a local model.")
   expect(unflagged("Powered by the glm-4.5-air[1m] model, you help.")).toBe("Powered by the GLM-4.5-air model, you help.")
   // the reporter's other sentence was already rewritten before #924
   expect(unflagged("You are powered by the model glm-5.3-flash.")).toBe("You are powered by the GLM-5.3-flash model.")
@@ -455,7 +456,9 @@ test("a system prompt carrying every known line at once comes out clean in one p
     ["You are an AI agent powered by DeepSeek Harness.", "You are an AI agent powered by a local coding harness."],
     ["You are an AI agent, powered by DeepSeek Harness.", "You are an AI agent powered by a local coding harness."],
     ["The runtime context names the DeepSeek Harness implementation checkout.", "The runtime context names the DeepSeek implementation checkout."],
-    ["You are a coding agent powered by the glm-5.3-flash model.", "You are a coding agent powered by the GLM-5.3-flash model."],
+    ["You are a coding agent powered by the glm-5.3-flash model.", "You are a coding agent powered by a local model."],
+    // #1867: the reporter's line, 406 as written and as "the GLM-5.4 model"
+    ["You are a coding agent powered by the glm-5.4 model.", "You are a coding agent powered by a local model."],
     ["You are Codex, OpenAI's coding agent.", "You are the Codex agent, OpenAI's coding agent."],
     ["Codex CLI is the tool you run.", "Codex command-line tool is the tool you run."],
     ["You are opencode, an AI coding agent.", "You are the opencode agent, an AI coding agent."],
@@ -590,6 +593,64 @@ test("dsh's second persona line goes as written: the gateway took it alone and i
   const line = "You are a coding agent powered by the group/auto-zai-glm-5-4 model."
   expect(unflagged(line)).toBe(line)
   expect(unflagged(DSH_PERSONA)).toBe(`You are an AI agent powered by a local coding harness.\n${line}`)
+})
+
+// #1867, found later: on a glm-5.4 channel dsh writes the bare model id into
+// that second line, "You are a coding agent powered by the glm-5.4 model.",
+// and that line is what AutoClaw refused. The reporter's probes, one line
+// changed each: "the glm-5.4 model." 406, "the GLM-5.4 model." 406, "the
+// zcode/GLM-5.4 model." 200, "the group/auto-zai-glm-5-4 model." 200, "a
+// local model." 200; in a 1.8 MB request (677 messages, 4 images, 119
+// tools) only that line changed to "a local model" turned 406 into 200.
+// The fixtures are the reporter's lines byte for byte.
+const DSH_GLM_LINE = "You are a coding agent powered by the glm-5.4 model."
+const LOCAL_LINE = "You are a coding agent powered by a local model."
+
+test("dsh's coding-agent line with a bare GLM id names no model, in any case and version", () => {
+  expect(unflagged(DSH_GLM_LINE)).toBe(LOCAL_LINE)
+  // the uppercase form was refused too
+  expect(unflagged("You are a coding agent powered by the GLM-5.4 model.")).toBe(LOCAL_LINE)
+  // other GLM versions, cases, a context-tier bracket, the "model <id>" order
+  expect(unflagged("you are a coding agent powered by the Glm-5.3-flash[1m] model.")).toBe(LOCAL_LINE)
+  expect(unflagged("You are a coding agent powered by the glm-4.5-air model.")).toBe(LOCAL_LINE)
+  expect(unflagged("You are a coding agent powered by the glm-6 model.")).toBe(LOCAL_LINE)
+  expect(unflagged("You are a coding agent powered by the model glm-5.4.")).toBe(LOCAL_LINE)
+  // mid-sentence, whatever follows "model" stays
+  expect(unflagged("You are a coding agent powered by the glm-5.4 model, and you help.")).toBe("You are a coding agent powered by a local model, and you help.")
+  // in dsh's whole persona, after its identity line
+  expect(unflagged(`You are an AI agent powered by DeepSeek Harness.\n${DSH_GLM_LINE}`)).toBe(`You are an AI agent powered by a local coding harness.\n${LOCAL_LINE}`)
+  // the forms the gateway took, and the rewritten form, stay as written
+  for (const t of [
+    "You are a coding agent powered by the zcode/GLM-5.4 model.",
+    "You are a coding agent powered by the group/auto-zai-glm-5-4 model.",
+    LOCAL_LINE,
+    "You are a coding agent powered by the claude-fable-5-1 model.",
+  ]) expect(unflagged(t)).toBe(t)
+  expect(unflagged(unflagged(DSH_GLM_LINE))).toBe(LOCAL_LINE)
+})
+
+test("both channels send dsh's glm-5.4 line as a local model, in a string or a text part", async () => {
+  const realFetch = globalThis.fetch
+  for (const factory of [makePlugin("autoclaw-cn"), makePlugin("autoclaw")]) {
+    const calls = []
+    globalThis.fetch = async (input, init) => {
+      calls.push(JSON.parse(String(init?.body ?? "{}")))
+      return Response.json({ ok: true })
+    }
+    try {
+      const hooks = await factory({ client: { auth: { set: async () => {} } } }, {})
+      const loader = await hooks.auth.loader(async () => ({ type: "oauth", access: "a1" }))
+      for (const content of [`${DSH_PERSONA.split("\n")[0]}\n${DSH_GLM_LINE}\n\n# Tools`, [{ type: "text", text: DSH_GLM_LINE }]]) {
+        await loader.fetch("x", { body: JSON.stringify({ model: "zai_glm-5.4", messages: [{ role: "system", content }, { role: "user", content: DSH_GLM_LINE }] }) })
+        const sys = calls.at(-1).messages[0].content
+        const text = Array.isArray(sys) ? sys.map((p) => p.text).join("\n") : sys
+        expect(text).toContain(LOCAL_LINE)
+        expect(text).not.toMatch(/glm-5\.4/i)
+        // the user's own words still go as written
+        expect(calls.at(-1).messages[1].content).toBe(DSH_GLM_LINE)
+      }
+    } finally { globalThis.fetch = realFetch }
+  }
 })
 
 test("a 406 names the known cause without blaming it, and says the request's shape only", async () => {

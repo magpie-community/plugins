@@ -5,9 +5,11 @@ import os from "node:os"
 import path from "node:path"
 import { startLogin } from "./login.mjs"
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
-import { agyTooOld, MIN_AGY_VERSION, oldAgyError } from "./agy-version.mjs"
+import { agyHasUsageSubcommand, agyTooOld, MIN_AGY_VERSION, oldAgyError, USAGE_SUBCOMMAND_AGY_VERSION } from "./agy-version.mjs"
 import { liveReply, callsAfter, usageOf, lastStep } from "./live.mjs"
 import { mcpToolsOf } from "./tools.mjs"
+import { agyModelOf, foldModels } from "./efforts.mjs"
+import { readUsage } from "./usage.mjs"
 
 // agy-tui: Antigravity's models through agy's own interactive mode. Each
 // request starts the real `agy` TUI in a terminal magpie gives it (`magpie
@@ -427,8 +429,16 @@ function partsOf(content, media) {
 export const INPUT_BUDGET = 180_000
 // the context the models say they have: what fits in INPUT_BUDGET, with
 // agy's own instructions (about 10k tokens) on top, so an agent compacts
-// its conversation before agy would cut it. Gemini's own window is larger,
-// but agy takes no more than this in a message.
+// its conversation before agy would cut it. Gemini's own window is larger
+// (Gemini 4 Hydrogen's is 1,048,576 in agy), but agy takes no more than
+// this in a message. A chat carried on in agy's conversation (carriedOn)
+// types only its new messages, so it could go past this; but a model has
+// one window for every request, and whether a request is carried on is
+// known only when it comes (a compacted, edited or forked chat, a tool
+// result agy stopped waiting for, a conversation past KEEP_MS or MAX_KEPT,
+// AGY_TUI_CARRY=0 or an agy without --conversation all paste it whole), so
+// a larger window would let a pasted chat lose its oldest turns
+// (marovole on X asked for one).
 export const CONTEXT = 64_000
 const bytes = (s) => Buffer.byteLength(s)
 
@@ -1529,6 +1539,10 @@ export async function handle(home, input, init = {}) {
   const signal = init.signal ?? input?.signal
   const id = `chatcmpl-${randomBytes(12).toString("hex")}`
   const model = String(body.model ?? "")
+  // the level of a model listed with its levels as variants, as the
+  // agent asked (efforts.mjs); a level's own id is run as it is
+  const said = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined) ?? {}).get("x-magpie-effort") ?? ""
+  const agyModel = home ? agyModelOf(model, (modelLists.get(home) ?? readModelList(home))?.list, body, said) : model
   // the result of a call a turn waits on goes on with that turn
   const last = Array.isArray(body.messages) ? body.messages.at(-1) : null
   if (last?.role === "tool") {
@@ -1561,11 +1575,11 @@ export async function handle(home, input, init = {}) {
     const tools = mcpToolsOf(body)
     // the chat's conversation, kept from its last answer, goes on with the
     // new messages alone; any other is typed in whole
-    carried = (await agyHelp(agy)).includes("--conversation") ? await carriedOn(home, body.messages, { agy, model, tools }) : null
+    carried = (await agyHelp(agy)).includes("--conversation") ? await carriedOn(home, body.messages, { agy, model: agyModel, tools }) : null
     const { prompt, media } = carried ?? turnOf(body.messages)
     // agy attaches a video for any model, but only Gemini's see one
     if (media.some((m) => kindOf(m.type) === "video") && !/^gemini-/.test(model)) throw refuse(`${model || "this model"} takes no video; a Gemini model does`)
-    turn = await startTurn({ agy, home, model, prompt, media, tools, signal, conversation: carried?.id ?? null, messages: body.messages })
+    turn = await startTurn({ agy, home, model: agyModel, prompt, media, tools, signal, conversation: carried?.id ?? null, messages: body.messages })
   } catch (error) {
     // a conversation taken for a turn that never began is in a state
     // nothing knows
@@ -1577,6 +1591,11 @@ export async function handle(home, input, init = {}) {
 
 // ---- the plugin
 
+// modelEntry is a model of foldModels': one agy lists at several levels
+// has them as its variants, and says the ids it was listed by before
+// (former), so magpie keeps a pick, group or agent setting of one as the
+// model's and still sends it here under that id. A variant sends its level
+// as reasoning_effort, for OpenCode, which says no X-Magpie-Effort.
 export function modelEntry(m) {
   return {
     id: m.id,
@@ -1584,6 +1603,7 @@ export function modelEntry(m) {
     npm: NPM,
     api: { id: m.id, url: "agy-tui://local", npm: NPM },
     limit: { context: CONTEXT, output: 65_536 },
+    ...(m.variants?.length ? { reasoning: true, variants: Object.fromEntries(m.variants.map((e) => [e, { reasoningEffort: e }])), former: m.former ?? [] } : {}),
     // Gemini's and Claude's see the images agy attaches, as agy-cli says,
     // and Gemini's the videos too
     ...(/^(?:gemini-|claude-)/.test(m.id) ? { capabilities: { attachment: true, input: { text: true, image: true, video: m.id.startsWith("gemini-"), audio: false, pdf: false }, output: { text: true } } } : {}),
@@ -1643,6 +1663,21 @@ export const AgyTuiPlugin = async () => ({
         },
       },
     ],
+    // magpie's usage hook (OpenCode ignores it): the account's quota as
+    // `agy usage` tells it, the agy-cli plugin's read (usage.mjs). magpie
+    // asks it only when the user refreshes the account's card or row.
+    usage: async (getAuth, _provider, { signal } = {}) => {
+      const auth = typeof getAuth === "function" ? await getAuth() : getAuth
+      const home = homeOfAuth(auth)
+      if (!home || !fs.existsSync(tokenFile(home))) return { windows: [], error: "agy-tui: the account's agy is signed out; sign in again", signIn: "expired" }
+      const agy = findAgy()
+      if (!agy) return { windows: [], error: `agy CLI not found on this machine: ${AGY_MANUAL}`, signIn: "kept" }
+      const version = await agyVersion(agy)
+      if (!agyHasUsageSubcommand(version)) {
+        return { windows: [], error: `${version ? `agy ${version}` : "this agy"} has no \`agy usage\`, which came in agy ${USAGE_SUBCOMMAND_AGY_VERSION} and is how the quota is read: update agy (agy update)`, signIn: "kept" }
+      }
+      return readUsage(agy, home, { env: agyEnv(home), list: (modelLists.get(home) ?? readModelList(home))?.list ?? [], signal })
+    },
     loader: async (getAuth) => {
       const auth = typeof getAuth === "function" ? await getAuth() : getAuth
       const home = homeOfAuth(auth)
@@ -1666,7 +1701,7 @@ export const AgyTuiPlugin = async () => ({
       const agy = findAgy()
       if (!home || !agy) return {}
       const out = {}
-      for (const m of await cachedModels(agy, home, { refresh: ctx?.refresh === true })) out[m.id] = modelEntry(m)
+      for (const m of foldModels(await cachedModels(agy, home, { refresh: ctx?.refresh === true })).models) out[m.id] = modelEntry(m)
       return out
     },
   },

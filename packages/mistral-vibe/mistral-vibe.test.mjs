@@ -177,6 +177,23 @@ test("a conversation Vibe hasn't seen is sent whole, in a new session", async ()
   expect(p.text).toContain("earlier answer")
 })
 
+test("a client whose tools run on another system is told to use that system's paths, not vibe-acp's folder", async () => {
+  // magpie on Windows and the agent in WSL (a Discord report, 12-03):
+  // vibe-acp runs in a Windows temp folder, and its project context would
+  // put that folder's path in the system prompt as the project's, beside a
+  // bash description for native Windows. The client's tools run in WSL.
+  const system = "You are an agent.\nPrimary working directory: /home/caius/proj\nPlatform: linux\nShell: bash"
+  const tools = [{ name: "Read", description: "Reads a file", input_schema: { type: "object", properties: { file_path: { type: "string" } } } }]
+  const r = await send({ model: "mistral-medium-3.5", stream: true, system, tools, messages: [{ role: "user", content: "SAY ok" }] })
+  expect(streamed(events(await r.text())).text).toBe("ok")
+  const start = stubLog().find((e) => e.kind === "start")
+  expect(start.env.VIBE_INCLUDE_PROJECT_CONTEXT).toBe("false")
+  const p = stubLog().find((e) => e.kind === "prompt")
+  expect(p.text).toContain("Primary working directory: /home/caius/proj")
+  expect(p.text).toContain("They run on the user's computer, as the instructions above describe it")
+  expect(p.text).not.toContain(start.cwd)
+})
+
 test("a client's tool is called through Vibe's question, and the turn goes on with its result", async () => {
   const tools = [{ name: "echo.tool", description: "Echo text", input_schema: { type: "object", properties: { text: { type: "string" } } } }]
   const messages = [{ role: "user", content: 'TOOL echo.tool {"text":"hi"}' }]
