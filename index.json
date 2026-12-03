@@ -6673,6 +6673,101 @@
       "latest": "0.1.0",
       "readme": "# @magpie-community/middleware-reserve\n\nTwo routings for [magpie](https://usemagpie.ai) that keep something in reserve. Pick one for a provider's accounts or keys, or for a routing group's members, and magpie's gateway tries them in the order it gives.\n\nInstall it from magpie's **Plugins › Discover**, or with `magpie plugin add @magpie-community/middleware-reserve`. While it is on, every routing picker offers `reserve/ceiling` and `reserve/accounts-first`. From the command line, a group takes one with:\n\n```sh\nmagpie group set <id> routing=reserve/ceiling\n```\n\n## Routings\n\n**`reserve/ceiling`** fills the accounts in the order listed, but keeps the last share of each one's allowance.\n\n- The first account takes requests until it has used `ceiling` percent of its allowance, then the next one takes over.\n- Once every account is past the ceiling, the least used goes first.\n- A seat whose allowance isn't known (an API key, or an account not read yet) counts as below the ceiling.\n- A seat resting after a failure goes last.\n\nUse it to keep, say, a fifth of your main account's week for when you're at its own app, while the gateway uses the rest.\n\n**`reserve/accounts-first`** puts subscriptions before API keys, so what you have paid for already goes first. A key that bills by the token is used only when no account can take the request.\n\n- Accounts go least used first.\n- Keys go by their weight, highest first, then by what they were sent lately.\n- Seats resting after a failure go last.\n\n## Options\n\n```json\n{ \"ceiling\": 80 }\n```\n\n`ceiling` is the percent of an account's allowance past which `reserve/ceiling` moves on, from 1 to 100. It is 80 when none is set. Set it under **Plugins › Installed › Options**, or with `magpie plugin options reserve '{\"ceiling\": 70}'`.\n\n## Test\n\n`strategies.json` holds the cases: seats in, the order wanted out. `reserve.test.mjs` runs them with `checkStrategies()` from `scripts/middleware.mjs`, and checks that each answer is a permutation of the seats.\n\n```sh\nbun test packages/reserve\n```\n\n中文：两种为账号留余量的路由。`reserve/ceiling` 按列出的顺序使用账号，每个账号用到额度的 `ceiling`%（默认 80）就换下一个，全部超过后用得最少的优先；`reserve/accounts-first` 订阅账号优先于按量计费的 API key，key 按权重排序。休息中的总是排最后。\n"
     },
+    "@magpie-community/middleware-session-title": {
+      "versions": {
+        "0.1.0": {
+          "file": "tgz/magpie-community-middleware-session-title-0.1.0.tgz",
+          "integrity": "sha512-22CyVq6MgWIggTXAIr2CxJjcqAc4kY3DE2cTjNqDb2vYfqb/5lUWAT7ovPypOwfZwES2GTtQlerHC9mLU2FUqQ==",
+          "time": "2026-12-03T08:54:59.432Z",
+          "manifest": {
+            "name": "@magpie-community/middleware-session-title",
+            "version": "0.1.0",
+            "description": "Claude Desktop's automatic session titles under your own rule: a format line, a verb list, a topic length, examples, or a whole prompt",
+            "type": "module",
+            "files": [
+              "session-title.middleware.js",
+              "README.md"
+            ],
+            "keywords": [
+              "magpie",
+              "magpie-middleware",
+              "claude-desktop",
+              "session-title",
+              "naming",
+              "llm-gateway"
+            ],
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/session-title"
+            },
+            "magpie": {
+              "middleware": "./session-title.middleware.js",
+              "options": {
+                "enabled": true,
+                "prompt": "",
+                "rule": "{date} | {verb}丨{topic}",
+                "verbs": [
+                  "调研",
+                  "排查",
+                  "优化",
+                  "开发",
+                  "修复",
+                  "配置",
+                  "部署",
+                  "测试",
+                  "分析",
+                  "整理",
+                  "设计",
+                  "编写",
+                  "审查",
+                  "规划",
+                  "咨询",
+                  "调试",
+                  "迁移",
+                  "备份",
+                  "同步",
+                  "监控",
+                  "评估",
+                  "搭建",
+                  "评审",
+                  "学习",
+                  "讨论",
+                  "使用",
+                  "验证",
+                  "重构",
+                  "采集",
+                  "生成"
+                ],
+                "topicMaxChars": 12,
+                "topicLanguage": "zh",
+                "branch": true,
+                "branchPrefix": "claude/",
+                "dateFormat": "M.D",
+                "examples": [
+                  {
+                    "description": "帮我看下登录按钮在手机上点不动的问题",
+                    "title": "{date} | 排查丨移动端登录按钮失效",
+                    "branch": "claude/mobile-login-button-bug"
+                  },
+                  {
+                    "description": "调研一下竞品在语音方向都在做什么",
+                    "title": "{date} | 调研丨竞品语音方向",
+                    "branch": "claude/competitor-voice-research"
+                  }
+                ],
+                "systemIncludes": "You write short session titles",
+                "promptIncludes": "git branch name for a coding session",
+                "today": ""
+              }
+            }
+          }
+        }
+      },
+      "latest": "0.1.0",
+      "readme": "# @magpie-community/middleware-session-title\n\nClaude Desktop asks the model for a session title when a Code session starts\n(it also asks for a git branch name). The request carries a fixed prompt and\nthe session's first message; the app then shows the returned title in the\nsidebar.\n\nThis middleware rewrites that request to a naming rule of your own: a format\nline with `{date}`, `{verb}` and `{topic}`, the list of verbs, the topic's\nlength, examples, or a whole prompt. The `<title>` / `<branch>` contract the\napp parses is kept, so a title still lands in the sidebar (and a branch name is\nstill offered when one is made).\n\nIt matches only the coding title request: the system prompt asks for\n`You write short session titles` and the user message is the\n`git branch name for a coding session` template. Chat/cowork title prompts\n(`agent chat session`) and every other request pass through unchanged.\n\n```sh\nmagpie plugin add @magpie-community/middleware-session-title\n```\n\nIn the app it's under **Plugins › Discover › Gateway middleware**; its\n**Options** button edits the rule in its row.\n\n## Options\n\nAll of them are optional; the defaults are the rule below.\n\n| Option | Default | |\n| --- | --- | --- |\n| `rule` | `{date} \\| {verb}丨{topic}` | The title format line. `{date}`, `{verb}` and `{topic}` are replaced as described to the model. |\n| `verbs` | 30 two-character Chinese verbs | The verbs `{verb}` may be; the prompt lists them. |\n| `topicMaxChars` | `12` | The longest `{topic}`, in characters. |\n| `topicLanguage` | `zh` | `zh`, `auto` (the description's language), or any language name. |\n| `dateFormat` | `M.D` | `YYYY`, `MM`, `DD`, `M` and `D` tokens. |\n| `branch` | `true` | Ask for a `<branch>` too. `false` leaves the app's own fallback. |\n| `branchPrefix` | `claude/` | The branch name's prefix. |\n| `examples` | two Chinese examples | `[{description, title, branch?}]`; `{date}`/`{today}` in a title become the date. `[]` removes them. |\n| `prompt` | empty | A full prompt template. When set it replaces the built-in prompt. Placeholders: `{today}`, `{session_description}`, `{verbs}`, `{topic_max_chars}`, `{date_format}`, `{branch_prefix}`, `{rule}`. A template without the description gets it appended; one without `<title>`/`<branch>` gets those instructions appended. |\n| `systemIncludes` | `You write short session titles` | The text the request's system prompt must contain. |\n| `promptIncludes` | `git branch name for a coding session` | The text the user message must contain. |\n| `today` | empty | A fixed date for the rule instead of the machine's today (tests, or a script that knows the session's day). |\n| `enabled` | `true` | Off turns the middleware into a pass-through. |\n\nOptions are set in the app, or:\n\n```sh\nmagpie plugin options session-title '{\"rule\":\"[{date}] {verb}: {topic}\",\"verbs\":[\"Research\",\"Build\",\"Fix\"],\"topicMaxChars\":20,\"topicLanguage\":\"auto\",\"examples\":[],\"branch\":false}'\n```\n\n## The default rule\n\n```\n12.3 | 调研丨网上开源agent项目\n```\n\n`{date}` is the machine's day as `month.day`; `{verb}` is one of the listed\ntwo-character verbs; `{topic}` is a short noun phrase without punctuation.\n\n### Why `丨` and not `｜`\n\nClaude Desktop syncs an automatic title to its CLI and reads the CLI's echo\nback. That round trip applies NFKC, which folds the full-width bar `｜`\n(U+FF5C) into ASCII `|` — a thinner glyph with tighter spacing. U+4E28 `丨`\n(a CJK vertical stroke, full-width in CJK fonts) survives NFKC and keeps the\nlook. Put `丨` in your rule if the sidebar matters; a full-width `｜` still\nworks, it just comes back half-width after the app's normalization.\n\nThe same title request also names Code tab chapters, so chapter names follow\nthe rule too. A full `prompt` can't tell the two apart, and neither can the\ngateway.\n\n## A full prompt\n\n```json\n{\n  \"prompt\": \"Name this coding session.\\nToday is {today}.\\nFirst message:\\n<description>{session_description}</description>\\nAnswer with <title>a short title</title> and <branch>claude/a-branch</branch>.\"\n}\n```\n\nAnything a template leaves out (the description, the title tags, the branch\ncontract) is appended, so the app's parser keeps working.\n\n## Tests\n\n`cases.json` runs with `scripts/middleware.mjs` (`check()`), the same way\nmagpie's gateway calls the hook; `session-title.test.mjs` adds the built\nprompt, option validation and the branch/title contracts.\n\n```sh\nbun test packages/session-title\n```\n"
+    },
     "@magpie-community/middleware-system-prompt": {
       "versions": {
         "0.1.0": {
