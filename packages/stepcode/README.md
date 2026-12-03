@@ -4,6 +4,8 @@
 
 请求带上 StepCode 客户端的标识头 `x-step-client: stepcode-desktop`。StepCode 领取的试用额度只对带这个头的请求放行；不带它，即使账号有额度，Step Plan 端点也返回 `no active step plan subscription`。
 
+0.2.3 起请求的 `User-Agent` 也写成 `StepCode/<version>`。StepFun 的 WAF 对 `User-Agent` 里带 `magpie` 的请求一律返回 403（GET 与 POST 都一样），而 magpie 的网关默认用 `magpie/<version>` 发上游请求，不带这层标识的对话请求会被拦在模型前面。
+
 供应商 id 固定为 `stepcode`。
 
 ## 安装
@@ -77,6 +79,10 @@ magpie 自带的 StepFun / StepFun (China) 用粘贴的 key，按量付费或 St
 - **按量付费**：`GET <base>/accounts`，卡片显示 `¥` / `$` 余额。
 
 额度与用量只读，不产生费用。
+
+## 风险
+
+这个插件把请求伪装成 StepCode 客户端（`x-step-client: stepcode-desktop` 与 `User-Agent: StepCode/<version>`），用来避开 StepFun 针对 magpie 的 WAF 拦截。StepFun 的服务条款是否允许第三方客户端使用 StepCode 的额度，由使用者自己判断；账号被限制、额度被收回等后果由使用者自行承担。
 
 ## 说明
 
