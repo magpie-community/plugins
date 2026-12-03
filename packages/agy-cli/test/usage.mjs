@@ -1558,6 +1558,9 @@ test("a reading agy finished after the call gave up waits for the next refresh p
   assert.equal(next.signIn, "kept")
   assert.equal(next.windows.length, 1)
   assert.equal(next.windows[0].used, 25, "not the reading kept from before")
+  // the refresh's read is started, not waited for: its agy writes its log
+  // line once spawned, which a loaded machine takes a while to do
+  for (let i = 0; i < 200 && await runs() < 2; i++) await new Promise(r => setTimeout(r, 25))
   assert.equal(await runs(), 2, "the refresh didn't read again")
   // what that read finished with is the next refresh's, without agy
   await done
