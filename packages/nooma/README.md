@@ -15,9 +15,8 @@ models Nooma may use. magpie writes `~/.nooma/magpie-agent.json`:
   "enabled": true,
   "gatewayUrl": "http://127.0.0.1:3425",
   "v1Url": "http://127.0.0.1:3425/v1",
-  "apiKey": "magpie-nooma",
-  "defaultModel": "",
-  "models": [{ "id": "deepseek/deepseek-flash", "name": "DeepSeek Flash", "context": 128000, "output": 8192, "images": false, "efforts": [], "nativeEndpoints": [] }]
+  "apiKey": "magpie-…",
+  "models": [{ "id": "deepseek/deepseek-flash", "name": "DeepSeek Flash", "context": 128000, "output": 8192, "images": false, "efforts": [] }]
 }
 ```
 

@@ -12,16 +12,18 @@ export const agent = {
   dir: "~/.nooma",
   config: "~/.nooma/magpie-agent.json",
   format: "json",
-  ua: ["nooma", "wanling"],
+  ua: ["nooma"],
 }
 
-export function connect({ gateway, model, models }) {
+export function connect({ gateway, models }) {
+  if (!gateway || typeof gateway.url !== "string" || !gateway.url || typeof gateway.key !== "string" || !gateway.key) {
+    throw new Error("Nooma requires a local Magpie gateway URL and gateway key")
+  }
   return {
     enabled: true,
-    gatewayUrl: gateway && gateway.url ? String(gateway.url) : "",
-    v1Url: gateway && gateway.v1 ? String(gateway.v1) : "",
-    apiKey: gateway && gateway.key ? String(gateway.key) : "magpie-nooma",
-    defaultModel: model && model.id ? String(model.id) : "",
+    gatewayUrl: gateway.url,
+    v1Url: typeof gateway.v1 === "string" && gateway.v1 ? gateway.v1 : gateway.url.replace(/\/+$/, "") + "/v1",
+    apiKey: gateway.key,
     models: Array.isArray(models)
       ? models
           .map((m) => ({
@@ -31,7 +33,6 @@ export function connect({ gateway, model, models }) {
             output: Number(m.output || 0),
             images: Boolean(m.images),
             efforts: Array.isArray(m.efforts) ? m.efforts.map(String) : [],
-            nativeEndpoints: Array.isArray(m.native_endpoints) ? m.native_endpoints.map(String) : [],
           }))
           .filter((m) => m.id)
       : [],
