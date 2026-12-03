@@ -42,9 +42,10 @@ it off, puts the keys back and takes the shell function away. The `model` key
 is removed rather than restored to an older value. Restart freehand after a
 change: it reads the file when a session starts.
 
-Library gives FreeHand the shared instructions in `~/.freehand/AGENTS.md` and
-the skills in `~/.freehand/skills/`. MCP servers are not written: FreeHand
-keeps them under `mcp_servers` in the same file, a shape magpie's `mcpFormat`
-does not have. Use `freehand mcp add`.
+Library gives FreeHand the shared instructions in `~/.freehand/AGENTS.md`,
+the skills in `~/.freehand/skills/`, and MCP servers under `mcp_servers` in
+`~/.freehand/config.json`, beside the model and the gateway keys. Writing MCP
+servers needs magpie 0.1.5530 or later. Servers you add with `freehand mcp
+add` stay.
 
 How agent plugins work: [usemagpie.ai/docs/plugins#agents](https://usemagpie.ai/docs/plugins#agents).
