@@ -448,6 +448,10 @@ else if (version) {
   process.stderr.write("y".repeat(600))
 } else if (mode === "malformed") {
   console.log("invalid secret@example.com")
+} else if (mode === "stderr-only") {
+  // agy 1.5.22's "agy usage" prints request failures to stderr with an empty
+  // stdout, and can still exit 0. It must be reported, not parsed as a report.
+  console.error(process.env.TEST_ERROR || "Error: connection reset")
 } else if (mode === "descendant") {
   const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "inherit", windowsHide: true })
   fs.writeFileSync(process.env.TEST_DESCENDANT, String(child.pid))
@@ -541,6 +545,42 @@ test("queries only the structured command in a private, restricted workspace and
     await assert.rejects(fs.stat(log.cwd), { code: "ENOENT" })
   }
   assert.equal(f.env.AGY_CLI_DISABLE_AUTO_UPDATE, "false")
+  await f.assertClean()
+})
+
+test("agy 1.5.22+ reads usage through `agy usage`, not print mode", async t => {
+  const f = await fixture(t, { TEST_VERSION: "1.5.22" })
+  const result = await fetchUsage(f.executable, f.options)
+  assert.equal(result.windows[0].used, 25)
+  const logs = await f.logs()
+  assert.deepEqual(logs[0].args, ["--version"])
+  assert.deepEqual(logs[1].args, ["usage", "--output-format", "json"])
+  await f.assertClean()
+})
+
+test("agy before 1.5.22 keeps `agy -p /usage`", async t => {
+  const f = await fixture(t, { TEST_VERSION: "1.5.21" })
+  const result = await fetchUsage(f.executable, f.options)
+  assert.equal(result.windows[0].used, 25)
+  const logs = await f.logs()
+  assert.deepEqual(logs[1].args.slice(0, 4), ["-p", "/usage", "--output-format", "json"])
+  assert.equal(logs[1].args[4], "--print-timeout")
+  await f.assertClean()
+})
+
+test("with the app's gateway on, agy 1.5.22+ still uses `-p /usage` for --gemini_dir", async t => {
+  const f = await fixture(t, { TEST_VERSION: "1.5.22" })
+  const folder = path.join(path.dirname(f.env.TEST_LOG), "agy-own")
+  const result = await fetchUsage(f.executable, { ...f.options, geminiDir: async () => ({ gateway: true, dir: folder }) })
+  assert.equal(result.windows[0].used, 25)
+  const logs = await f.logs()
+  assert.deepEqual(logs[1].args.slice(0, 7), ["--gemini_dir", folder, "-p", "/usage", "--output-format", "json", "--print-timeout"])
+  await f.assertClean()
+})
+
+test("agy usage failures printed only to stderr are reported, not parsed as a report", async t => {
+  const f = await fixture(t, { TEST_MODE: "stderr-only", TEST_VERSION: "1.5.22", TEST_ERROR: "Error: connection reset" })
+  await assert.rejects(fetchUsage(f.executable, f.options), /network request/)
   await f.assertClean()
 })
 

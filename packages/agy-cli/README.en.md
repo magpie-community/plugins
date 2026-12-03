@@ -19,7 +19,7 @@ response.
   ACP handshake's `clientInfo` is the plugin's own package name and version
   (`opencode-agy-cli-auth`), not Zed or any other editor. Model requests all
   go through `agy acp`, and the quota too is read through agy alone
-  (`agy -p /usage`, see "Usage quota"), never with agy's stored token.
+  (`agy usage`; older agy uses `agy -p /usage`, see "Usage quota"), never with agy's stored token.
   The plugin sends Google one request of its own with the account: when a
   sign-in finishes (Sign in, Add another Google account, an import) and
   agy's stored sign-in doesn't name its email (no `id_token_email`), it asks
@@ -387,7 +387,8 @@ each model the group names, reading the group's most used limit (the one that
 stops it; Google's own per-model figure was the group's). The plugin never writes Google tokens; it always reports the account agy is signed in to. A window with no
 measurable data shows "Limits not available" rather than a fake 0% or 100%.
 
-The quota is read through agy alone: the plugin runs `agy -p /usage`, so every
+The quota is read through agy alone: the plugin runs `agy usage` on agy 1.5.22+
+and `agy -p /usage` before that, so every
 request Google sees is agy's own. The plugin never reads agy's stored token to
 call Google's quota endpoints itself, nor renews that token (Google has warned
 that third-party tools reading it this way can get accounts flagged). agy's own
@@ -416,7 +417,8 @@ account shows agy's refusal and no numbers. On Windows, where the plugin has
 no terminal to give agy, the refusal stays.
 
 A usage call with `printOnly` (what magpie sends for the one reading it makes
-when you ask for it) runs `agy -p /usage` and nothing else: the refusal
+when you ask for it) runs `agy usage` on agy 1.5.22+ (`agy -p /usage` before)
+and nothing else: the refusal
 stands, and neither agy acp nor agy's terminal UI is started for it
 (plugins#1824).
 
@@ -436,7 +438,7 @@ token to renew it), agy isn't run for usage: a renewal that fails there can
 open a Google sign-in in the browser (#1234). The account says agy's sign-in is
 due to be renewed; a refresh you start yourself (the refresh button on the
 account or its card in magpie, or `magpie quota refresh agy-cli`, magpie
-v0.1.5492 or later) runs `agy -p /usage` anyway, and agy renews the sign-in
+v0.1.5492 or later) runs `agy usage` anyway (or `agy -p /usage` before 1.5.22), and agy renews the sign-in
 itself first, so an account you only watch for its quota is read again (#1923).
 If Google wants you to sign in again then, its page opens while you are there.
 The account's next chat renews it too. magpie's own reads (Switch agy's
