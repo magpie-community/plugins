@@ -697,8 +697,6 @@ export function nativeMcpArgs(input, limits = NATIVE_LIMITS) {
 const field = (fs, n) => fs.find((f) => f.num === n)
 const str = (fs, n) => field(fs, n)?.data.toString("utf8") ?? ""
 const num = (fs, n) => field(fs, n)?.n ?? 0
-const SPILL_PATH = /^agent-tools\/(?!\.{1,2}$)[^/\\\0]+$/
-
 // StepCalls is what Cursor says of a step's calls besides its execs
 // (plugins#550). InteractionUpdate 2 (tool_call_started), 3
 // (tool_call_completed) and 7 (partial_tool_call) each carry the call's
@@ -754,13 +752,13 @@ export class StepCalls {
     this.byCursor.add(id)
     return true
   }
-  // searchWrite reads an ExecServerMessage (2) that spills a page of one of
-  // this Run's web_search_tool_call (18) calls to agent-tools/<file>
-  // (WriteArgs, field 3: path 1, tool_call_id 3). Matched primarily by
-  // tool_call_id in this.searches (kept across steps so a late spill after
-  // sealBatch never counts against the next step), with empty exec_id (15)
-  // and an agent-tools/<file> path as guards; null for any other exec, which
-  // stays refused as unavailable and counted as before (plugins#635).
+  // searchWrite reads an ExecServerMessage (2) whose WriteArgs (field 3:
+  // path 1, tool_call_id 3) belongs to one of this Run's web_search_tool_call
+  // (18) calls, with empty exec_id (15) and no MCP args (11). Every write
+  // carrying a known search's tool_call_id is answered with WriteResult.rejected
+  // (echoing its path) and stays out of execs/answered across steps so a late
+  // write after sealBatch never counts against the next step and only
+  // tool_call_completed (3) counts the search (plugins#635).
   searchWrite(data) {
     try {
       const es = this.parse(data)
@@ -771,7 +769,6 @@ export class StepCalls {
       const callId = str(wf, 3)
       if (!callId || !this.searches.has(callId)) return null
       const path = str(wf, 1)
-      if (!SPILL_PATH.test(path)) return null
       this.listedAfter = false
       return { path }
     } catch {
