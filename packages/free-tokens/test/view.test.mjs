@@ -50,6 +50,12 @@ test("rowHtml none with/without url", () => {
   assert.match(V.rowHtml({ provider: "X", url: "https://e/x", kind: "daily", title: "t" }, ctx()), /复制链接/);
   assert.ok(!/复制链接/.test(V.rowHtml({ provider: "X", url: "javascript:1", kind: "daily", title: "t" }, ctx())));
 });
+test("rowHtml keeps provider, kind and status separate in the compact metadata line", () => {
+  const row = V.rowHtml({ provider: "Long <vendor> name", kind: "weekly", title: "Weekly quota" }, ctx());
+  assert.match(row, /<div class="rtitle">Weekly quota<\/div><div class="rmeta">/);
+  assert.match(row, /<span class="rmeta-provider">Long &lt;vendor&gt; name<\/span><span class="tag">每周<\/span>/);
+  assert.match(row, /<span class="rmeta-status"><span class="dot mut"><\/span>暂无可用插件<\/span>/);
+});
 test("rowHtml escapes kind/title (xss)", () => {
   const r = V.rowHtml({ provider: "X", kind: "<img>", title: "<b>evil</b>", url: "https://e/x" }, ctx({ mapping: {} }));
   assert.ok(!/<img>/.test(r)); assert.match(r, /&lt;img&gt;/);

@@ -51,7 +51,7 @@
       sub = `<span class="dot mut"></span>暂无可用插件`;
       act = url ? `<button class="cta" data-act="copy" data-url="${esc(url)}">复制链接</button>` : "";
     }
-    return `<div class="row">${avatarHtml(d.provider, icons)}<div class="rmain"><div class="rtitle">${esc(d.title)}</div><div class="rmeta">${esc(d.provider)}<span class="tag">${esc(KIND[d.kind] || d.kind || "")}</span>${sub}</div></div><div class="rright"><div class="rval">${esc(yuan)}${yuanSub}</div>${act}</div></div>`;
+    return `<div class="row">${avatarHtml(d.provider, icons)}<div class="rmain"><div class="rtitle">${esc(d.title)}</div><div class="rmeta"><span class="rmeta-provider">${esc(d.provider)}</span><span class="tag">${esc(KIND[d.kind] || d.kind || "")}</span><span class="rmeta-status">${sub}</span></div></div><div class="rright"><div class="rval">${esc(yuan)}${yuanSub}</div>${act}</div></div>`;
   }
   const api = { KIND, esc, safeUrl, colorFor, initials, fmtYuan, resolvePid, bucketOf, counts, avatarHtml, summaryHtml, installSteps, loginSteps, actionOf, rowHtml };
   root.FTView = api;

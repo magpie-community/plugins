@@ -27,7 +27,6 @@
 
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--fg); }
-.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 body { padding: 16px 18px 22px; font: 13px/1.5 var(--font); -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
 button, input { font: inherit; }
 
@@ -76,9 +75,10 @@ h1 { font-size: 17px; font-weight: 600; letter-spacing: -.01em; margin: 0; line-
 
 .rmain { min-width: 0; }
 .rtitle { font-size: 13px; font-weight: 500; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.35; }
-.rmeta { display: flex; align-items: center; gap: 6px; margin-top: 2px; font-size: 11.5px; color: var(--muted); line-height: 1.3; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.rmeta { display: flex; align-items: center; gap: 6px; margin-top: 2px; font-size: 11.5px; color: var(--muted); line-height: 1.3; white-space: nowrap; }
+.rmeta-provider, .rmeta-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tag { flex: none; font-size: 10px; font-weight: 500; padding: 1px 5px; border-radius: 4px; background: var(--pill); color: var(--fg-2); line-height: 1.4; }
-.dot { width: 5px; height: 5px; border-radius: 50%; display: inline-block; background: var(--muted); flex: none; }
+.dot { width: 5px; height: 5px; border-radius: 50%; display: inline-block; background: var(--muted); margin-inline-end: 4px; vertical-align: middle; }
 .dot.ok { background: var(--green); }
 .dot.warn { background: var(--amber); }
 .dot.mut { background: var(--muted); opacity: .5; }
@@ -96,13 +96,11 @@ h1 { font-size: 17px; font-weight: 600; letter-spacing: -.01em; margin: 0; line-
 .foot-note { color: var(--muted); font-size: 11px; line-height: 1.45; margin: 14px 0 0; }
 
 /* 弹层 */
-.pop-dialog { width: 400px; max-width: 92vw; max-height: 82vh; overflow: auto; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; box-shadow: 0 12px 40px rgba(0, 0, 0, .22); }
-.pop-dialog[open] { animation: pop-in .2s cubic-bezier(0.23, 1, 0.32, 1); }
-.pop-dialog[open]::backdrop { animation: pop-fade .2s ease; }
+.pop-wrap { position: fixed; inset: 0; background: rgba(0, 0, 0, .22); display: flex; align-items: center; justify-content: center; padding: 20px; z-index: 50; animation: pop-backdrop .2s ease; }
+.pop { width: 400px; max-width: 100%; max-height: 82vh; overflow: auto; overscroll-behavior: contain; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; box-shadow: 0 12px 40px rgba(0, 0, 0, .22); animation: pop-in .2s cubic-bezier(0.23, 1, 0.32, 1); }
 @keyframes pop-in { from { opacity: 0; transform: translateY(6px) scale(.98); } }
 @keyframes pop-fade { from { opacity: 0; } }
-.pop-dialog::backdrop { background: rgba(0, 0, 0, .22); overflow: hidden; overscroll-behavior: contain; }
-.pop-dialog:modal { overscroll-behavior: contain; }
+@keyframes pop-backdrop { from { background-color: transparent; } }
 .pop-h { font-size: 13px; font-weight: 600; margin-bottom: 8px; line-height: 1.35; }
 .pop-steps { margin: 0 0 10px; padding-left: 18px; font-size: 12.5px; line-height: 1.5; color: var(--fg-2); }
 .pop-copy { display: flex; gap: 6px; align-items: center; }
@@ -114,6 +112,9 @@ h1 { font-size: 17px; font-weight: 600; letter-spacing: -.01em; margin: 0; line-
 .pop-close { font-size: 11.5px; color: var(--fg-2); background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 4px 12px; cursor: pointer; }
 .pop-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
+.toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--fg); color: var(--bg); font-size: 12px; padding: 6px 12px; border-radius: 8px; opacity: 0; pointer-events: none; transition: opacity .18s; }
+.toast.show { opacity: 1; }
+
 @media (max-width: 560px) {
   body { padding: 12px 14px 18px; }
   .tiles { gap: 5px; }
@@ -122,5 +123,5 @@ h1 { font-size: 17px; font-weight: 600; letter-spacing: -.01em; margin: 0; line-
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { transition-duration: .01ms !important; animation-duration: .01ms !important; scroll-behavior: auto !important; }
+  .pop { animation-name: pop-fade; }
 }
