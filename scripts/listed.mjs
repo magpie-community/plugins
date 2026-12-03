@@ -13,8 +13,8 @@
 // asked (an outage, a timeout, a reply that isn't JSON), whether it is
 // published is unknown, and the check fails rather than pass it.
 //
-// It also fails when a page service's default port (declaredPorts in
-// registry.mjs) is one two packages declare, counting each listed package
+// It also fails when a default port a package listens on (declaredPorts
+// in registry.mjs) is one two packages declare, counting each listed package
 // from elsewhere as npm's latest has it (plugins#1931): asked when an entry
 // from elsewhere is added or changed, when a package here declares other
 // ports than at the base, and with --all. scripts/check.mjs checks the
