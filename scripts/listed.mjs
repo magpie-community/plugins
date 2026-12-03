@@ -12,9 +12,17 @@
 // version, and the version too when the entry names one. When npm can't be
 // asked (an outage, a timeout, a reply that isn't JSON), whether it is
 // published is unknown, and the check fails rather than pass it.
+//
+// It also fails when a page service's default port (declaredPorts in
+// registry.mjs) is one two packages declare, counting each listed package
+// from elsewhere as npm's latest has it (plugins#1931): asked when an entry
+// from elsewhere is added or changed, when a package here declares other
+// ports than at the base, and with --all. scripts/check.mjs checks the
+// packages here against each other without npm.
 import { execFileSync } from "node:child_process"
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
+import { declaredPorts, portProblems } from "./registry.mjs"
 
 export const registry = "https://registry.npmjs.org"
 
@@ -79,6 +87,70 @@ export async function onNPM(name, version, fetchImpl = globalThis.fetch, timeout
   throw new Error(why)
 }
 
+// The package.json of name's latest version on npm, its magpie field
+// included (the install document onNPM reads leaves it out), or null when
+// npm has no such package. Rejects when npm couldn't be asked.
+export async function latestManifest(name, fetchImpl = globalThis.fetch, timeoutMs = 20000) {
+  const url = `${registry}/${name.replace("/", "%2F")}/latest`
+  let why
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetchImpl(url, { cache: "no-store", signal: AbortSignal.timeout(timeoutMs) })
+      if (res.status === 404) return null
+      if (res.status !== 200) {
+        why = `npm answered ${res.status}`
+        continue
+      }
+      try {
+        const doc = JSON.parse(await res.text())
+        if (doc && typeof doc === "object" && !Array.isArray(doc)) return doc
+        why = "npm's reply is not a package.json"
+      } catch {
+        why = "npm's reply is not JSON"
+      }
+    } catch (e) {
+      why = e?.name === "TimeoutError" ? `no answer from npm in ${timeoutMs / 1000}s` : `npm couldn't be reached: ${e?.message ?? e}`
+    }
+  }
+  throw new Error(why)
+}
+
+// One line for each default port two packages declare: own is each
+// package.json here, names the listed packages from elsewhere, whose
+// package.json lookup (latestManifest's shape) gives. One npm couldn't say
+// about is unknown and fails; one npm doesn't have declares nothing (the
+// entry's own check says it isn't there).
+export async function portClashes(own, names, lookup) {
+  const pkgs = [...own]
+  const out = []
+  const got = await Promise.all(names.map((name) => lookup(name).then((m) => ({ name, m }), (err) => ({ name, err }))))
+  for (const { name, m, err } of got) {
+    if (err) out.push(`the ports ${name} declares are unknown (${err.message}), so it is not passed; run the check again.`)
+    else if (m) pkgs.push({ ...m, name })
+  }
+  return [...out, ...portProblems(pkgs)]
+}
+
+// The names of the packages here whose declared ports differ from those
+// at the base: before is a package.json's text at the base by its folder
+// name, or null when the base had none.
+export function portsMoved(pkgs, before) {
+  const key = (p) => JSON.stringify(declaredPorts(p).sort((a, b) => a - b))
+  return pkgs
+    .filter(({ dir, pkg }) => {
+      let old = null
+      try {
+        const text = before(dir)
+        old = text === null ? null : JSON.parse(text)
+      } catch {
+        // a base that can't be read counts as moved: checked, never skipped
+        return true
+      }
+      return key(pkg) !== key(old)
+    })
+    .map(({ pkg }) => pkg.name)
+}
+
 // One line for each entry npm doesn't have or couldn't say. lookup is
 // onNPM's shape.
 export async function unlisted(entries, lookup) {
@@ -101,15 +173,13 @@ if (import.meta.main) {
     process.exit(0)
   }
   const root = resolve(import.meta.dir, "..")
-  const own = new Set(
-    readdirSync(join(root, "packages"))
-      .map((n) => join(root, "packages", n, "package.json"))
-      .filter(existsSync)
-      .map((f) => JSON.parse(readFileSync(f, "utf8")).name),
-  )
+  const ownPkgs = readdirSync(join(root, "packages"))
+    .filter((dir) => existsSync(join(root, "packages", dir, "package.json")))
+    .map((dir) => ({ dir, pkg: JSON.parse(readFileSync(join(root, "packages", dir, "package.json"), "utf8")) }))
+  const own = new Set(ownPkgs.map(({ pkg }) => pkg.name))
+  const git = (...a) => execFileSync("git", a, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
   let base = null
   if (arg !== "--all") {
-    const git = (...a) => execFileSync("git", a, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
     // a base git doesn't have is a failure, not "nothing listed before"
     try {
       git("cat-file", "-e", `${arg}^{commit}`)
@@ -123,10 +193,32 @@ if (import.meta.main) {
       base = null
     }
   }
-  const entries = entriesToCheck(readFileSync(join(root, "registry.json"), "utf8"), base, own)
+  const head = readFileSync(join(root, "registry.json"), "utf8")
+  const entries = entriesToCheck(head, base, own)
   const problems = await unlisted(entries, (name, version) => onNPM(name, version))
   for (const p of problems) console.log(`::error file=registry.json::${p}`)
-  if (problems.length) process.exit(1)
+  const moved =
+    arg === "--all"
+      ? []
+      : portsMoved(ownPkgs, (dir) => {
+          try {
+            return git("show", `${arg}:packages/${dir}/package.json`)
+          } catch {
+            return null
+          }
+        })
+  let clashes = []
+  if (arg === "--all" || entries.length || moved.length) {
+    const elsewhere = entriesToCheck(head, null, own).map((e) => e.package)
+    clashes = await portClashes(
+      ownPkgs.map(({ pkg }) => pkg),
+      elsewhere,
+      (name) => latestManifest(name),
+    )
+    for (const p of clashes) console.log(`::error::${p}`)
+  }
+  if (problems.length || clashes.length) process.exit(1)
   const scope = arg === "--all" ? "every entry" : `every entry added or changed since ${arg}`
   console.log(`${scope} from outside packages/ is on npm (${entries.length} checked)`)
+  if (arg === "--all" || entries.length || moved.length) console.log("no two packages declare one default port, listed ones from elsewhere as npm's latest has them")
 }

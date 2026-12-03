@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { agentKindProblems, registryProblems } from "./registry.mjs"
+import { agentKindProblems, declaredPorts, portProblems, registryProblems } from "./registry.mjs"
 
 // Exercise the checker in a tiny independent repository, without loading any
 // real plugin, credential file or network client.
@@ -147,6 +147,31 @@ test("an agent package's entry is kind agent, main or not (#737)", () => {
   const pkgs = ["kimi-desktop", "reasonix-desktop", "aider"].map((n) => JSON.parse(readFileSync(new URL(n + "/package.json", own), "utf8")))
   expect(pkgs.filter((p) => p.main).length).toBe(2)
   expect(agentKindProblems(readFileSync(new URL("../registry.json", import.meta.url), "utf8"), pkgs)).toEqual([])
+})
+
+// a page service's default port is the declared port and the default of
+// the option that moves it; two packages on one fail (plugins#1931)
+test("two packages declaring one default port for their page services fail (plugins#1931)", () => {
+  const page = (name, port, options = { port }) => ({ name, magpie: { page: { file: "p.html", service: { port, option: "port" } }, options } })
+  expect(declaredPorts(page("a", 3481))).toEqual([3481])
+  expect(declaredPorts(page("a", 3481, { port: 3482 }))).toEqual([3481, 3482])
+  expect(declaredPorts(page("a", "3481", { port: "x" }))).toEqual([3481])
+  // a port option the service isn't moved by (an SMTP server's) is no listening port
+  expect(declaredPorts({ name: "m", magpie: { options: { smtp: { port: 465 } } } })).toEqual([])
+  expect(declaredPorts({ name: "s", magpie: { page: { service: { port: 3469 } } } })).toEqual([3469])
+  expect(portProblems([page("a", 3481), page("b", 3485)])).toEqual([])
+  const [two] = portProblems([page("a", 3496), page("b", 3496), page("c", 3495)])
+  expect(two).toStartWith("a and b both declare port 3496")
+  // an options default that differs from the service's port clashes too
+  expect(portProblems([page("a", 3497), page("b", 3493, { port: 3497 })])).toHaveLength(1)
+  expect(portProblems([page("a", 1), page("b", 1), page("c", 1)])[0]).toStartWith("a, b and c all declare port 1")
+  // the packages here, as check.mjs reads them
+  const own = new URL("../packages/", import.meta.url)
+  const pkgs = readdirSync(own)
+    .filter((n) => existsSync(new URL(n + "/package.json", own)))
+    .map((n) => JSON.parse(readFileSync(new URL(n + "/package.json", own), "utf8")))
+  expect(pkgs.filter((p) => declaredPorts(p).length).length).toBeGreaterThan(10)
+  expect(portProblems(pkgs)).toEqual([])
 })
 
 test("check fails a registry.json that is not JSON (#612)", () => {

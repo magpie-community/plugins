@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { entriesToCheck, onNPM, registry, unlisted } from "./listed.mjs"
+import { entriesToCheck, latestManifest, onNPM, portClashes, portsMoved, registry, unlisted } from "./listed.mjs"
 
 // Nothing here reaches npm: every lookup is a stub, and a real fetch throws.
 const realFetch = globalThis.fetch
@@ -96,4 +96,54 @@ test("a package npm doesn't have, or can't say about, fails the check (plugins#1
   expect(problems[0]).toStartWith("magpie-digital-pet is not on npm")
   expect(problems[1]).toStartWith("magpie-translate@9.9.9 is not on npm")
   expect(problems[2]).toStartWith("whether down is on npm is unknown (npm answered 503)")
+})
+
+const page = (name, port) => ({ name, magpie: { page: { file: "p.html", service: { port, option: "port" } }, options: { port } } })
+
+test("a listed package from elsewhere on a port one here declares fails, as npm's latest has it (plugins#1931)", async () => {
+  const own = [page("@magpie-community/gateway-aelios", 3485), page("@magpie-community/page-amp-usage", 3497)]
+  const npm = { "magpie-translate": page("magpie-translate", 3481), "magpie-council-plugin": page("magpie-council-plugin", 3497), "magpie-squeeze": { name: "magpie-squeeze" } }
+  const lookup = async (name) => {
+    if (name === "down") throw new Error("npm answered 503")
+    return npm[name] ?? null
+  }
+  expect(await portClashes(own, ["magpie-translate", "magpie-squeeze", "not-published"], lookup)).toEqual([])
+  const [clash] = await portClashes(own, ["magpie-translate", "magpie-council-plugin"], lookup)
+  expect(clash).toStartWith("@magpie-community/page-amp-usage and magpie-council-plugin both declare port 3497")
+  // two from elsewhere clash with each other too
+  expect(await portClashes([], ["one", "two"], async (n) => page(n, 3481))).toHaveLength(1)
+  const unknown = await portClashes(own, ["down"], lookup)
+  expect(unknown).toHaveLength(1)
+  expect(unknown[0]).toStartWith("the ports down declares are unknown (npm answered 503)")
+})
+
+test("a package's latest package.json is asked for as npm spells it, and npm's failures are unknown", async () => {
+  let asked
+  const doc = page("@vshulcz/magpie-deja", 4000)
+  expect(await latestManifest("@vshulcz/magpie-deja", async (url) => ((asked = url), new Response(JSON.stringify(doc))))).toEqual(doc)
+  expect(asked).toBe(`${registry}/@vshulcz%2Fmagpie-deja/latest`)
+  expect(await latestManifest("magpie-digital-pet", answer(404, { error: "Not found" }))).toBeNull()
+  await expect(latestManifest("x", answer(503, "down"))).rejects.toThrow("npm answered 503")
+  await expect(latestManifest("x", answer(200, "<html>"))).rejects.toThrow("not JSON")
+  await expect(latestManifest("x", answer(200, "[]"))).rejects.toThrow("not a package.json")
+})
+
+test("a package here whose declared ports changed since the base is named; one unchanged or without a port isn't", () => {
+  const pkgs = [
+    { dir: "aelios", pkg: page("@magpie-community/gateway-aelios", 3485) },
+    { dir: "page-harnessweight", pkg: page("@magpie-community/page-harnessweight", 3496) },
+    { dir: "new-page", pkg: page("@magpie-community/page-new", 3500) },
+    { dir: "provider", pkg: { name: "@magpie-community/opencode-x-auth" } },
+    { dir: "broken-base", pkg: page("@magpie-community/page-broken", 3501) },
+  ]
+  const base = {
+    aelios: JSON.stringify(page("@magpie-community/gateway-aelios", 3481)),
+    "page-harnessweight": JSON.stringify(page("@magpie-community/page-harnessweight", 3496)),
+    "broken-base": "{not json",
+  }
+  expect(portsMoved(pkgs, (dir) => base[dir] ?? null)).toEqual([
+    "@magpie-community/gateway-aelios",
+    "@magpie-community/page-new",
+    "@magpie-community/page-broken",
+  ])
 })

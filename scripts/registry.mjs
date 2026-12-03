@@ -74,3 +74,46 @@ export function agentKindProblems(source, pkgs) {
     .filter((p) => typeof p?.magpie?.agent === "string" && p.magpie.agent.trim() && kindOf.has(p.name) && kindOf.get(p.name) !== "agent")
     .map((p) => `${p.name} declares magpie.agent, but its entry's kind is ${JSON.stringify(kindOf.get(p.name) ?? null)}, not "agent"`)
 }
+
+// The ports a package's page service listens on unless its user moves it:
+// magpie.page.service.port, and the default of the option that moves it
+// (magpie.options[service.option]). magpie hands the service the option's
+// value when the user set one, else the declared port (ServicePort in
+// magpie's internal/plugin/page.go). pkg is a package.json, parsed.
+export function declaredPorts(pkg) {
+  const sv = pkg?.magpie?.page?.service
+  if (!sv || typeof sv !== "object") return []
+  const port = (v) => {
+    const n = typeof v === "string" && v.trim() !== "" ? Number(v) : v
+    return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : 0
+  }
+  const out = new Set()
+  if (port(sv.port)) out.add(port(sv.port))
+  const option = typeof sv.option === "string" ? sv.option.trim() : ""
+  const opts = pkg?.magpie?.options
+  if (option && opts && typeof opts === "object" && Object.hasOwn(opts, option) && port(opts[option])) out.add(port(opts[option]))
+  return [...out]
+}
+
+// One line for each port two or more packages declare (declaredPorts):
+// with both installed, the service that starts second can't bind it, or
+// its page opens the other package's (plugins#1931, #1925). pkgs is each
+// package.json, parsed: the packages here, and the listed ones from
+// elsewhere as npm's latest has them.
+export function portProblems(pkgs) {
+  const by = new Map()
+  for (const p of pkgs) {
+    const name = typeof p?.name === "string" ? p.name : "(no name)"
+    for (const port of declaredPorts(p)) {
+      if (!by.has(port)) by.set(port, [])
+      if (!by.get(port).includes(name)) by.get(port).push(name)
+    }
+  }
+  return [...by]
+    .filter(([, names]) => names.length > 1)
+    .sort(([a], [b]) => a - b)
+    .map(([port, names]) => {
+      const who = names.length === 2 ? `${names[0]} and ${names[1]} both` : `${names.slice(0, -1).join(", ")} and ${names.at(-1)} all`
+      return `${who} declare port ${port} as their page service's default: move all but one to a port no other package declares`
+    })
+}
