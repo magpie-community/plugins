@@ -667,10 +667,10 @@ const INCLUDED_ONLY = "included_only"
 const WIRE_TRACE = "wire_trace"
 
 // WEB_SEARCH is a test switch (off by default) for plugins#635: on, a Run
-// lets Cursor's own web search through and approves it when Cursor asks,
-// and a Run in which Cursor asked to search saves its frames as Wire trace
-// does, whether it succeeded or failed. Off, Cursor's web search is refused
-// like its other tools.
+// lets Cursor's own web search and fetch through and approves each when
+// Cursor asks, and a Run in which Cursor asked to search or fetch saves its
+// frames as Wire trace does, whether it succeeded or failed. Off, Cursor's
+// web search and fetch are refused like its other tools.
 const WEB_SEARCH = "web_search_test"
 
 // CHECKPOINT_RESUME is a switch (magpie's plugin options, on by default
@@ -3775,7 +3775,7 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
             break
           }
           case 7: {
-            // interaction_query: Cursor's own web search, approved under the
+            // interaction_query: Cursor's own web search or fetch, approved under the
             // web-search test switch (plugins#635); anything else, or the
             // switch off, goes unanswered as before
             const q = search ? webSearchQuery(m.data, fields) : null
@@ -4252,7 +4252,7 @@ export async function CursorAuthPlugin(input) {
           key: WEB_SEARCH,
           label: "Cursor web search (test)",
           description:
-            "A test for plugins#635: lets Cursor search the web itself and approves each search it asks for, and saves the trace of every request in which Cursor searched, as Wire trace does, whether it worked or not. Cursor's other tools stay refused.",
+            "A test for plugins#635: lets Cursor search the web and fetch web pages itself and approves each search or fetch it asks for, and saves the trace of every request in which Cursor searched or fetched, as Wire trace does, whether it worked or not. Cursor's other tools stay refused.",
         },
         {
           key: CHECKPOINT_RESUME,

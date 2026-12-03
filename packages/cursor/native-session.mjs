@@ -277,10 +277,11 @@ export function setWireTrace(dir) {
 // The web-search test switch (plugins#635, off by default; the plugin's
 // "Cursor web search (test)" option). searchDir is the folder a Run's trace
 // goes to while it is on, "" while off, asked at each Run's start. On, the
-// Run lets Cursor's own web search through (ToolCall.web_search_tool_call,
-// 18) and approves it when Cursor asks, as cursor-agent does when it
-// auto-approves; and a Run in which Cursor asked to search saves its wire
-// trace whether it succeeded or failed. Every other tool of Cursor's own is
+// Run lets Cursor's own web search and fetch through
+// (ToolCall.web_search_tool_call 18, web_fetch_tool_call 37) and approves
+// each when Cursor asks, as cursor-agent does when it auto-approves; and a
+// Run in which Cursor asked to search or fetch saves its wire trace whether
+// it succeeded or failed. Every other tool of Cursor's own is
 // refused as before.
 let searchDir = () => ""
 // The checkpoint-resume switch (plugins#1402, on by default since 0.2.57;
@@ -727,7 +728,7 @@ export class StepCalls {
   // update takes an InteractionUpdate's own field (num) and its fields; it
   // says whether a call was completed by Cursor: one this step wrote (7)
   // and completed (3) with no start on the client (2) and no exec, a
-  // web_search_tool_call (18) Cursor ran on its own side after started (2),
+  // web_search_tool_call (18) or web_fetch_tool_call (37) Cursor ran on its own side after started (2),
   // or a get_mcp_tools_tool_call (44) Cursor completed after started (2)
   // without sending mcp_state_exec_args (36) (plugins#635). A completion of
   // an earlier step's call is never counted again.
@@ -757,7 +758,7 @@ export class StepCalls {
   }
   // searchWrite reads an ExecServerMessage (2) whose WriteArgs (field 3:
   // path 1, tool_call_id 3) belongs to one of this Run's web_search_tool_call
-  // (18) calls, with empty exec_id (15) and no MCP args (11). Every write
+  // (18) or web_fetch_tool_call (37) calls, with empty exec_id (15) and no MCP args (11). Every write
   // carrying a known search's tool_call_id is answered with WriteResult.rejected
   // (echoing its path) and stays out of execs/answered across steps so a late
   // write after sealBatch never counts against the next step and only
@@ -2144,7 +2145,7 @@ class NativeSession {
               }
               break
             case 7: {
-              // interaction_query: Cursor's own web search, approved under
+              // interaction_query: Cursor's own web search or fetch, approved under
               // the web-search test switch (plugins#635); anything else, or
               // the switch off, fails the Run as before
               const q = this.search ? webSearchQuery(m.data) : null
