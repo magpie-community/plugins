@@ -45,7 +45,7 @@ change: it reads the file when a session starts.
 Library gives FreeHand the shared instructions in `~/.freehand/AGENTS.md`,
 the skills in `~/.freehand/skills/`, and MCP servers under `mcp_servers` in
 `~/.freehand/config.json`, beside the model and the gateway keys. Writing MCP
-servers needs a magpie release that knows the `freehand` MCP format. Servers
-you add with `freehand mcp add` stay.
+servers needs magpie 0.1.5530 or later. Servers you add with `freehand mcp
+add` stay.
 
 How agent plugins work: [usemagpie.ai/docs/plugins#agents](https://usemagpie.ai/docs/plugins#agents).
