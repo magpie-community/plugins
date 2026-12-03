@@ -394,6 +394,8 @@
       }
     },
     { "package": "magpie-sparkdash", "name": "sparkDash", "icon": "https://raw.githubusercontent.com/G36maid/magpie-sparkdash/3a91040ee344ea92386425f72a76d3d0558fcf64/icon.png", "providers": ["sparkdash"], "community": true,
-      "summary": { "en": "Point it at your sparkDash dashboard: your DGX Spark fleet's local engines become magpie models, with each engine's live queue depth reported as model load — Busy models last detours to the cloud while an engine is queueing and returns the moment it is free.", "zh": "指向你的 sparkDash 仪表板：DGX Spark 集群的本机引擎变成 magpie 模型，每台引擎的队列深度实时上报为模型负载——引擎排队时 Busy models last 先派云端，队列一空马上回来。" } }
+      "summary": { "en": "Point it at your sparkDash dashboard: your DGX Spark fleet's local engines become magpie models, with each engine's live queue depth reported as model load — Busy models last detours to the cloud while an engine is queueing and returns the moment it is free.", "zh": "指向你的 sparkDash 仪表板：DGX Spark 集群的本机引擎变成 magpie 模型，每台引擎的队列深度实时上报为模型负载——引擎排队时 Busy models last 先派云端，队列一空马上回来。" } },
+    { "package": "magpie-provider-litellm", "name": "LiteLLM", "icon": "https://raw.githubusercontent.com/et84121/magpie-provider-litellm/75e700cb1197df0f0077737b0c142681fce51cc1/icon.svg", "providers": ["litellm"], "community": true,
+      "summary": { "en": "Your own self-hosted LiteLLM proxy, with its URL and a virtual key: the models the key can use, each sent on its native protocol, and the key's, user's and team's budgets as usage.", "zh": "接入你自己部署的 LiteLLM 代理，填写地址和虚拟密钥：自动发现该密钥可用的模型，每个模型走各自的原生协议，并把密钥、用户和团队的预算显示为用量。" } }
   ]
 }
