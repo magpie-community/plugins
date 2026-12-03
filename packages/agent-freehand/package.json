@@ -1,0 +1,12 @@
+{
+  "name": "@magpie-community/agent-freehand",
+  "version": "0.1.0",
+  "description": "FreeHand (microsoft/FreeHand) as a magpie agent: pick one of magpie's models for it on the Agents page",
+  "type": "module",
+  "files": ["freehand.agent.js", "README.md"],
+  "keywords": ["magpie", "magpie-agent", "freehand", "llm-gateway"],
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/magpie-community/plugins.git", "directory": "packages/agent-freehand" },
+  "scripts": { "test": "bun test" },
+  "magpie": { "agent": "./freehand.agent.js" }
+}

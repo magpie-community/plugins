@@ -410,6 +410,8 @@
       }
     },
     { "package": "magpie-council-plugin", "name": "Magpie Council", "kind": "page", "icon": "https://raw.githubusercontent.com/JohnWangggg/magpie-council/main/magpie-plugin/page/icon.svg",
-      "summary": { "en": "Multi-model anonymous debate room in Magpie: live SSE round progress, Borda peer ranking, routing traces, follow-up rounds, provider right-click launch, and 2x PNG share cards. Runs a token-guarded local service on 127.0.0.1:3493 and calls only your local Magpie gateway. Needs the magpie-council binary installed first.", "zh": "Magpie 窗口内的多模型匿名对抗议会：SSE 实时直播轮次进度、Borda 同行打分、路由回溯、追问续辩、供应商右键快捷开会与 2x 高清长图导出。在 127.0.0.1:3493 启动带令牌保护的本地服务，只访问本地 Magpie 网关。需要先安装 magpie-council 可执行文件。" } }
+      "summary": { "en": "Multi-model anonymous debate room in Magpie: live SSE round progress, Borda peer ranking, routing traces, follow-up rounds, provider right-click launch, and 2x PNG share cards. Runs a token-guarded local service on 127.0.0.1:3493 and calls only your local Magpie gateway. Needs the magpie-council binary installed first.", "zh": "Magpie 窗口内的多模型匿名对抗议会：SSE 实时直播轮次进度、Borda 同行打分、路由回溯、追问续辩、供应商右键快捷开会与 2x 高清长图导出。在 127.0.0.1:3493 启动带令牌保护的本地服务，只访问本地 Magpie 网关。需要先安装 magpie-council 可执行文件。" } },
+    { "package": "@magpie-community/agent-freehand", "name": "FreeHand", "kind": "agent", "community": true, "icon": "https://raw.githubusercontent.com/microsoft/FreeHand/c0cdb42939a53883e2465c77bebde9987c021b23/desktop/build/icon.png",
+      "summary": { "en": "FreeHand (microsoft/FreeHand) on magpie's Agents page: pick one of magpie's models for it, and freehand runs on magpie's gateway; the Library gives it instructions and skills. Restart freehand to use a new model.", "zh": "把 FreeHand（microsoft/FreeHand）加到 magpie 的 Agent 页：给它选 magpie 的模型，freehand 走 magpie 网关；Library 提供指令与技能。换模型后重启 freehand。" } }
   ]
 }
