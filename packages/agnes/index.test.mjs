@@ -98,6 +98,23 @@ describe("sign-in", () => {
     expect(plugin.auth.methods[3]).toMatchObject({ type: "api", placeholder: "cpk-…" })
     expect(plugin.auth.methods[3].prompts[0]).toMatchObject({ key: "keyProfile" })
     expect(plugin.auth.methods[3].prompts[1]).toMatchObject({ key: "consoleToken" })
+    for (const i of [0, 1, 2]) {
+      expect(plugin.auth.methods[i].prompts?.[0]).toMatchObject({ type: "select", key: "browser" })
+    }
+  })
+
+  test("the browser sign-in opens the browser the user picked", async () => {
+    const calls = []
+    const plugin = createPlugin({
+      openChrome: async (url, opts) => {
+        calls.push(opts)
+        return fakeBrowserSession()
+      },
+    })
+    await plugin.auth.methods[0].authorize({ browser: "/opt/edge/msedge" })
+    expect(calls).toEqual([{ browser: "/opt/edge/msedge" }])
+    await plugin.auth.methods[0].authorize({})
+    expect(calls[1]).toEqual({ browser: undefined })
   })
 
   test("loads an OAuth account's API key and console token", async () => {
