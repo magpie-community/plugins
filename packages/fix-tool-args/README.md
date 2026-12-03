@@ -42,12 +42,21 @@ and at the chunk carrying `finish_reason` emits them as one whole call:
   the middleware. It never invents values.
 
 Everything else passes untouched: text and reasoning deltas, `[DONE]`,
-usage, choices the middleware did not hold fragments for. The emitted
-finish chunk keeps the original `finish_reason`, and each held call keeps
-the `id` and `name` its first fragment gave. Clients merge fragments by
-index, so one whole-argument fragment per call is exactly what a
-well-behaved vendor would have sent. A stream cut before `finish_reason`
-leaves its fragments held — the client could not have parsed them anyway.
+usage, choices the middleware did not hold fragments for. A chunk that
+carries a fragment keeps its `content`, `reasoning_content` and `role`;
+only its `tool_calls` are taken out while the call is held. The emitted
+finish chunk keeps the original `finish_reason` and the rest of its
+delta, and each held call keeps the `id` and `name` its first fragment
+gave. Clients merge fragments by index, so one whole-argument fragment
+per call is exactly what a well-behaved vendor would have sent.
+
+Two stream shapes lose calls, because magpie has no end-of-stream hook:
+a stream cut before `finish_reason`, and a stream that ends at `[DONE]`
+with no `finish_reason` at all. Both leave the fragments held; a client
+that defaults a fragment's missing `index` to 0 would have joined them
+without the middleware. A fragment with no `index` and no `id` continues
+the last held call, so a vendor that sends `index` only on the first
+fragment is not split in two.
 
 All hooks are wrapped: a throw inside the middleware is logged by magpie
 and the event passes as it was (fail-open).
