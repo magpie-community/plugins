@@ -1,0 +1,126 @@
+:root {
+  color-scheme: light dark;
+  --launcher-bg: var(--magpie-bg, #f6f5f2);
+  --launcher-fg: var(--magpie-fg, #1d2025);
+  --launcher-muted: var(--magpie-muted, #6d7280);
+  --launcher-accent: var(--magpie-accent, #516ef5);
+  --launcher-font: var(--magpie-font, "Microsoft YaHei", "PingFang SC", system-ui, sans-serif);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+}
+
+body {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  padding: 24px;
+  background: var(--launcher-bg);
+  color: var(--launcher-fg);
+  font-family: var(--launcher-font);
+  text-align: center;
+}
+
+.launcher {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  max-width: 420px;
+}
+
+.mark {
+  filter: drop-shadow(0 12px 22px rgb(54 71 163 / 22%));
+}
+
+h1 {
+  margin: 2px 0 0;
+  font-size: 22px;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+}
+
+p {
+  margin: 0;
+  color: var(--launcher-muted);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.dots {
+  display: flex;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.dots i {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--launcher-accent);
+  opacity: 0.35;
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.dots i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.dots i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+button {
+  margin-top: 4px;
+  border: 1px solid color-mix(in srgb, var(--launcher-accent) 45%, transparent);
+  border-radius: 10px;
+  padding: 9px 20px;
+  background: color-mix(in srgb, var(--launcher-accent) 12%, transparent);
+  color: var(--launcher-accent);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+button:hover {
+  background: color-mix(in srgb, var(--launcher-accent) 18%, transparent);
+}
+
+button:focus-visible {
+  outline: 2px solid var(--launcher-accent);
+  outline-offset: 3px;
+}
+
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: translateY(0);
+  }
+  50% {
+    opacity: 0.9;
+    transform: translateY(-2px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dots i {
+    animation: none;
+    opacity: 0.65;
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --launcher-bg: var(--magpie-bg, #16171b);
+    --launcher-fg: var(--magpie-fg, #ececf1);
+    --launcher-muted: var(--magpie-muted, #a0a5b1);
+  }
+}

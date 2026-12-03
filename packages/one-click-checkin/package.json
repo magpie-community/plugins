@@ -1,0 +1,94 @@
+{
+  "name": "@magpie-community/page-one-click-checkin",
+  "version": "0.1.1",
+  "description": "一键签到：在 Magpie 里一次点击，给所有已登录且支持签到的供应商账号领取免费积分。 One-click check-in for every signed-in Magpie account with a daily check-in.",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "lib",
+    "page",
+    "ui",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "magpie": ">=0.1.5452"
+  },
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "magpie-page",
+    "checkin",
+    "check-in",
+    "daily-credits",
+    "one-click",
+    "opencode",
+    "opencode-plugin"
+  ],
+  "author": "TheFold060629",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/one-click-checkin"
+  },
+  "homepage": "https://github.com/magpie-community/plugins/tree/main/packages/one-click-checkin",
+  "bugs": {
+    "url": "https://github.com/magpie-community/plugins/issues"
+  },
+  "magpie": {
+    "name": "一键签到 / One-click check-in",
+    "summary": {
+      "zh": "一次点击，给所有已登录且供应商提供签到入口的账号领取免费积分。只在本机调用 Magpie 官方签到命令，不绕过验证码，不保存登录凭据。",
+      "en": "Claim free daily credits from every signed-in provider account in one click. Runs Magpie's official check-in command locally; never bypasses captchas or stores sign-in credentials."
+    },
+    "page": {
+      "title": "One-click check-in",
+      "titles": {
+        "zh": "一键签到",
+        "zh-TW": "一鍵簽到",
+        "en": "One-click check-in",
+        "ja": "ワンクリックチェックイン"
+      },
+      "file": "page/index.html",
+      "icon": "page/icon.svg",
+      "service": {
+        "port": 3485,
+        "option": "port"
+      }
+    },
+    "actions": [
+      {
+        "id": "checkin-all",
+        "menu": "provider",
+        "title": "Check in all accounts",
+        "titles": {
+          "zh": "一键签到全部账号",
+          "zh-TW": "一鍵簽到全部帳號",
+          "en": "Check in all accounts",
+          "ja": "すべてのアカウントをチェックイン"
+        }
+      },
+      {
+        "id": "checkin-all-toolbar",
+        "menu": "provider-toolbar",
+        "title": "Check in all accounts",
+        "titles": {
+          "zh": "一键签到全部账号",
+          "zh-TW": "一鍵簽到全部帳號",
+          "en": "Check in all accounts",
+          "ja": "すべてのアカウントをチェックイン"
+        }
+      }
+    ],
+    "permissions": [],
+    "options": {
+      "port": 3485
+    },
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCIgZmlsbD0ibm9uZSI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImJnIiB4MT0iMTgiIHkxPSIxMCIgeDI9IjExMiIgeTI9IjEyMCIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPgogICAgICA8c3RvcCBzdG9wLWNvbG9yPSIjNUI3Q0ZBIi8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzdBNERFOCIvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iY2FyZCIgeDE9IjM0IiB5MT0iMzYiIHgyPSI5NCIgeTI9Ijk4IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIHN0b3AtY29sb3I9IiNGRkZGRkYiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjRjBGM0ZGIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogIDwvZGVmcz4KICA8cmVjdCB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCIgcng9IjI4IiBmaWxsPSJ1cmwoI2JnKSIvPgogIDxjaXJjbGUgY3g9IjEwMyIgY3k9IjI1IiByPSIxNyIgZmlsbD0iI0ZGRkZGRiIgZmlsbC1vcGFjaXR5PSIuMTIiLz4KICA8Y2lyY2xlIGN4PSIyNCIgY3k9IjEwOCIgcj0iMjQiIGZpbGw9IiNGRkZGRkYiIGZpbGwtb3BhY2l0eT0iLjA4Ii8+CiAgPHJlY3QgeD0iMjgiIHk9IjMwIiB3aWR0aD0iNzIiIGhlaWdodD0iNzAiIHJ4PSIxNiIgZmlsbD0idXJsKCNjYXJkKSIvPgogIDxwYXRoIGQ9Ik0yOCA0NmMwLTguODM3IDcuMTYzLTE2IDE2LTE2aDQwYzguODM3IDAgMTYgNy4xNjMgMTYgMTZ2OEgyOHYtOFoiIGZpbGw9IiNEQ0U0RkYiLz4KICA8cGF0aCBkPSJNNDQgMjR2MTRNODQgMjR2MTQiIHN0cm9rZT0iI0ZGRkZGRiIgc3Ryb2tlLXdpZHRoPSI4IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz4KICA8cGF0aCBkPSJtNDUgNjggMTIuNSAxMi41TDg1IDUyIiBzdHJva2U9IiM0RjZFRjciIHN0cm9rZS13aWR0aD0iOSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+CiAgPHBhdGggZD0iTTEwMSA5MmMtNy4xOCAwLTEzIDUuODItMTMgMTNzNS44MiAxMyAxMyAxMyAxMy01LjgyIDEzLTEzLTUuODItMTMtMTMtMTNaIiBmaWxsPSIjRkZEMTY2Ii8+CiAgPHBhdGggZD0iTTEwMSA5OHYxNE05NSAxMDVoMTIiIHN0cm9rZT0iIzdBNERFOCIgc3Ryb2tlLXdpZHRoPSI0LjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgo8L3N2Zz4K"
+  }
+}

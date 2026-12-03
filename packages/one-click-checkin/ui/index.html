@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="__CHECKIN_LANG__" data-theme="__CHECKIN_THEME__">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="checkin-token" content="__CHECKIN_TOKEN__" />
+    <meta name="checkin-version" content="__CHECKIN_VERSION__" />
+    <title>__CHECKIN_TITLE__</title>
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="./style.css" />
+    <style>__CHECKIN_TOKENS_CSS__</style>
+    <script src="./bridge.js" defer></script>
+    <script src="./app.js" defer></script>
+  </head>
+  <body>
+    <div class="page">
+      <header class="topbar">
+        <div class="brand">
+          <img class="brand-mark" src="./icon.svg" alt="" width="38" height="38" />
+          <div class="brand-copy">
+            <h1 data-i18n="title">一键签到</h1>
+            <p data-i18n="tagline">每天一次，检查所有能签到的账号</p>
+          </div>
+        </div>
+        <div class="top-meta">
+          <span id="service-dot" class="service-dot" aria-hidden="true"></span>
+          <span id="last-run" class="last-run" data-i18n="notRun">尚未运行</span>
+          <span id="version" class="version"></span>
+        </div>
+      </header>
+
+      <main>
+        <section class="hero card">
+          <div class="hero-copy">
+            <p class="eyebrow" data-i18n="eyebrow">每日免费积分</p>
+            <h2 data-i18n="heroTitle">一次点击，领取今日免费积分</h2>
+            <p class="hero-text" data-i18n="heroText">
+              依次检查所有已登录、且供应商提供签到入口的账号。不会重复领取，也不会绕过验证码。
+            </p>
+            <div class="hero-actions">
+              <button id="checkin" class="primary" type="button" disabled aria-busy="true">
+                <span class="btn-glyph" aria-hidden="true">✓</span>
+                <span id="checkin-label">一键签到</span>
+              </button>
+              <span id="hint" class="hint" data-i18n="firstHint">只在本机运行</span>
+            </div>
+          </div>
+          <div class="hero-art" aria-hidden="true">
+            <div class="orb orb-a"></div>
+            <div class="orb orb-b"></div>
+            <img src="./icon.svg" alt="" width="132" height="132" />
+          </div>
+        </section>
+
+        <section id="notice" class="notice" hidden role="alert">
+          <span class="notice-mark" aria-hidden="true">!</span>
+          <div class="notice-copy">
+            <strong id="notice-title"></strong>
+            <p id="notice-text"></p>
+          </div>
+          <button id="notice-close" class="icon-button" type="button" aria-label="关闭">×</button>
+        </section>
+
+        <section id="summary" class="summary card" hidden aria-live="polite">
+          <div class="summary-head">
+            <div>
+              <p id="summary-kicker" class="eyebrow">本次结果</p>
+              <h3 id="summary-title">签到完成</h3>
+            </div>
+            <span id="summary-time" class="summary-time"></span>
+          </div>
+          <div class="stats">
+            <div class="stat stat-credit">
+              <span class="stat-label" data-i18n="statCredit">本次领取</span>
+              <strong id="stat-credit">+0</strong>
+              <small data-i18n="creditUnit">积分 / 额度</small>
+            </div>
+            <div class="stat">
+              <span class="stat-label" data-i18n="statClaimed">新签到</span>
+              <strong id="stat-claimed">0</strong>
+              <small data-i18n="accountUnit">个账号</small>
+            </div>
+            <div class="stat">
+              <span class="stat-label" data-i18n="statAlready">今日已签</span>
+              <strong id="stat-already">0</strong>
+              <small data-i18n="accountUnit">个账号</small>
+            </div>
+            <div class="stat">
+              <span class="stat-label" data-i18n="statAttention">需要处理</span>
+              <strong id="stat-attention">0</strong>
+              <small data-i18n="accountUnit">个账号</small>
+            </div>
+          </div>
+          <div id="today-gains" class="today-gains" hidden>
+            <div class="today-total">
+              <span data-i18n="todayTotalLabel">今日已到账</span>
+              <strong id="today-total">+0</strong>
+            </div>
+            <div id="vendor-gains" class="vendor-gains"></div>
+            <p class="today-note" data-i18n="todayUnitNote">
+              各供应商的积分或额度单位不同，这里只按返回值做数值汇总。
+            </p>
+          </div>
+          <p id="summary-line" class="summary-line"></p>
+        </section>
+
+        <section id="empty" class="empty card" hidden>
+          <span class="empty-mark" aria-hidden="true">☕</span>
+          <h3 data-i18n="emptyTitle">没有可签到的账号</h3>
+          <p data-i18n="emptyText">
+            请先在 Magpie 的供应商页登录支持签到的账号（WorkBuddy、Trae CN、MiniMax Code、Qoder，或带 auth.checkin 的插件），并在设置里确认这个账号的签到开关是打开的。没有签到入口的供应商不会出现在这里。
+          </p>
+        </section>
+
+        <section id="accounts" class="accounts" hidden aria-live="polite">
+          <div id="groups"></div>
+        </section>
+
+        <section class="notes card">
+          <h3 data-i18n="notesTitle">它是怎么工作的</h3>
+          <ul>
+            <li data-i18n="note1">只处理已登录、且供应商提供每日签到入口的账号；每个账号每天只领一次。</li>
+            <li data-i18n="note2">验证码和“必须在官方客户端签到”的限制不会被绕过，会明确标成需要处理。</li>
+            <li data-i18n="note3">失败不会自动反复重试，避免触发供应商限流；确认网络或客户端后再点一次。</li>
+            <li data-i18n="note4">只在本机运行 Magpie 官方的 accounts checkin 命令，不读取、保存或上传登录凭据。</li>
+          </ul>
+          <details id="diagnostics" class="diagnostics" hidden>
+            <summary data-i18n="diagnostics">诊断信息</summary>
+            <pre id="diagnostics-text"></pre>
+          </details>
+        </section>
+      </main>
+
+      <footer class="footer">
+        <span data-i18n="footerLocal">仅在本机运行 · 127.0.0.1</span>
+        <span class="footer-sep" aria-hidden="true">·</span>
+        <span data-i18n="footerAgent">调用 Magpie 官方签到命令</span>
+      </footer>
+    </div>
+
+    <template id="group-template">
+      <section class="group">
+        <div class="group-head">
+          <h3 class="group-title"></h3>
+          <span class="group-count"></span>
+        </div>
+        <div class="group-list"></div>
+      </section>
+    </template>
+
+    <template id="account-template">
+      <article class="account">
+        <div class="avatar" aria-hidden="true"></div>
+        <div class="account-body">
+          <div class="account-top">
+            <span class="vendor"></span>
+            <span class="chip"></span>
+          </div>
+          <div class="user"></div>
+          <p class="message"></p>
+        </div>
+        <div class="account-meta">
+          <strong class="credit"></strong>
+          <span class="streak"></span>
+        </div>
+      </article>
+    </template>
+  </body>
+</html>

@@ -406,6 +406,16 @@
         "en": "Every Magpie account's quota windows at a glance, on the desktop and in Claude Code. A floating macOS panel in five layouts (card, glass, compact, list, numbers), adjustable background and content opacity, and a right-click menu for the plugin page, refresh and quit. The same percentages go into Claude Code's status line: append, replace only the quota part, or restore the original. Disabled accounts are filtered, old readings are marked, and Magpie is asked to refresh when a reading falls behind.",
         "zh": "一眼看到每个 Magpie 账号的额度周期：macOS 悬浮窗支持卡片、玻璃、紧凑、列表、数值五种样式，背景与内容透明度可分别调节，右键菜单可打开插件页、刷新额度或退出；同样的已用百分比也能放进 Claude Code 状态栏——追加、只替换额度部分，或恢复原样。自动过滤已停用账号、标记旧读数，并在读数落后时请求 Magpie 刷新。"
       }
+    },
+    {
+      "package": "@magpie-community/page-one-click-checkin",
+      "name": "One-click check-in",
+      "kind": "page",
+      "community": true,
+      "summary": {
+        "en": "One click claims the daily free credits every signed-in account offers, through Magpie's own accounts checkin command, and says what happened to each account: claimed now, already claimed today, needs a captcha or the vendor's client, or cannot take part. A click during a run is queued and re-reads the providers and accounts at that moment; an empty, truncated or malformed result is a failure, never success.",
+        "zh": "一次点击，通过 Magpie 自带的 accounts checkin 命令领取所有已登录账号的每日免费积分，并按账号说明结果：本次领取、今日已签、需要验证码或官方客户端、暂时不可参与。运行中再点会排队，结束后按当时的供应商和账号重新运行；空结果、截断输出或畸形条目一律判失败，绝不显示成功。"
+      }
     }
   ]
 }

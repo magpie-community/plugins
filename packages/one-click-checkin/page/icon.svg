@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="18" y1="10" x2="112" y2="120" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#5B7CFA"/>
+      <stop offset="1" stop-color="#7A4DE8"/>
+    </linearGradient>
+    <linearGradient id="card" x1="34" y1="36" x2="94" y2="98" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#F0F3FF"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#bg)"/>
+  <circle cx="103" cy="25" r="17" fill="#FFFFFF" fill-opacity=".12"/>
+  <circle cx="24" cy="108" r="24" fill="#FFFFFF" fill-opacity=".08"/>
+  <rect x="28" y="30" width="72" height="70" rx="16" fill="url(#card)"/>
+  <path d="M28 46c0-8.837 7.163-16 16-16h40c8.837 0 16 7.163 16 16v8H28v-8Z" fill="#DCE4FF"/>
+  <path d="M44 24v14M84 24v14" stroke="#FFFFFF" stroke-width="8" stroke-linecap="round"/>
+  <path d="m45 68 12.5 12.5L85 52" stroke="#4F6EF7" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M101 92c-7.18 0-13 5.82-13 13s5.82 13 13 13 13-5.82 13-13-5.82-13-13-13Z" fill="#FFD166"/>
+  <path d="M101 98v14M95 105h12" stroke="#7A4DE8" stroke-width="4.5" stroke-linecap="round"/>
+</svg>
