@@ -6,7 +6,7 @@
 
 ## 用法
 
-1. 安装 [Antigravity CLI](https://antigravity.google/docs/cli)（`agy`），需要 1.5.19 或更新；更旧的 agy 会被拒绝，并提示「Update agy」。
+1. 安装 [Antigravity CLI](https://antigravity.google/docs/cli)（`agy`），需要 1.5.19 或更新；更旧的 agy 会被拒绝，并提示「Update agy」，登录时会提示运行 `agy update`（1.5.0 之前的 agy 没有 `agy acp --login`）。
 2. 在 magpie 的插件页安装本插件，然后在 Providers 里添加 **Antigravity (agy TUI)**，选「使用 Google 登录」：magpie 打开 agy 的登录链接，把页面上显示的代码粘贴回来即可。
 3. 模型列表来自 `agy models`：登录时问一次，存在账号目录里，之后只在你刷新列表时再问。
 

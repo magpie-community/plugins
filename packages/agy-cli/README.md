@@ -146,6 +146,10 @@ agy 连接 `--ide-mcp-port` 时会运行 `nc 127.0.0.1 <端口>`。插件在 agy
   容器的数据目录在 /config 卷里，重启后还在。你自己装的 agy 优先。
 - 支持 OpenCode 风格 provider 插件的 Magpie。额度查询已在 Magpie 0.1.1599 上验证。
 - 默认 Agent 会话和额度查询要求 agy 1.5.19 或更新版本。检测到更低版本时，插件会提示更新，并在会话初始化或 `/usage` 版本检查处停止。
+- **用旧版 agy 登录**：Magpie 登录前，比 1.5.19 旧的 agy 会先用 `agy update` 更新（你设置了
+  `AGY_CLI_DISABLE_AUTO_UPDATE` 时不会）；更新不成时，插件装一份自己的（见上）并改用它，你的 agy
+  保持原样。1.5.0 之前的 agy 没有登录要运行的 `agy acp --login`；两条路都不通时，登录会说明找到的是哪个
+  agy，并提示运行 `agy update`。
 - **自动更新**：插件启动的 agy 进程默认带 `AGY_CLI_DISABLE_AUTO_UPDATE=true`，免得进程池里的
   多个进程同时更新同一个可执行文件。你自己在终端里运行的 agy 不受影响，照常更新。你自己设置了
   `AGY_CLI_DISABLE_AUTO_UPDATE`（包括设为 `false`）时，插件原样使用你的值。只通过本插件使用

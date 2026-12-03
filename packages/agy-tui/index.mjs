@@ -5,7 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import { startLogin } from "./login.mjs"
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
-import { agyTooOld, MIN_AGY_VERSION } from "./agy-version.mjs"
+import { agyTooOld, MIN_AGY_VERSION, oldAgyError } from "./agy-version.mjs"
 import { liveReply, callsAfter, usageOf, lastStep } from "./live.mjs"
 import { mcpToolsOf } from "./tools.mjs"
 
@@ -1609,6 +1609,11 @@ export const AgyTuiPlugin = async () => ({
         authorize: async () => {
           const agy = findAgy()
           if (!agy) return { type: "failed", error: `agy CLI not found. Install Antigravity CLI: ${AGY_MANUAL}` }
+          // an agy too old for this plugin (one before 1.5.0 has no
+          // `agy acp --login`) says what to run, not agy's own complaint
+          // about the arguments (wangmaoning on X)
+          const version = await agyVersion(agy)
+          if (version && agyTooOld(version)) return { type: "failed", error: oldAgyError(version, agy) }
           return signIn(agy)
         },
       },

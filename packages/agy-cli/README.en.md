@@ -252,6 +252,12 @@ turn); the models a client gets remain agy's decision.
 - Default-agent sessions and usage queries require agy 1.5.19 or later. When
   the plugin detects an older version, it asks you to update and stops during
   session initialization or the `/usage` version check.
+- **Signing in with an older agy**: before Magpie's sign-in, an agy older than
+  1.5.19 is brought up with `agy update` (unless you set
+  `AGY_CLI_DISABLE_AUTO_UPDATE`); where that doesn't work, the plugin installs
+  its own copy (above) and runs that one instead. Your agy is left as it is.
+  An agy before 1.5.0 has no `agy acp --login`, which the sign-in runs; if
+  neither works, the sign-in says which agy it found and to run `agy update`.
 - **Auto-update**: the agy processes the plugin starts get
   `AGY_CLI_DISABLE_AUTO_UPDATE=true` by default, so the processes in the pool
   don't update one binary under each other. agy runs you start yourself are not

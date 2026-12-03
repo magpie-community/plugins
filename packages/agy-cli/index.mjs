@@ -15,7 +15,7 @@ import { sanitizePatternFields } from "./re2-pattern.mjs"
 import { startLogin } from "./login.mjs"
 import { accountsDir, currentHome, dropHome, homeIdOfAuth, homeOf, inAccount, newHome, tokenFile } from "./account.mjs"
 import { IMPORT_FROM, importedAccounts, tokenFileText } from "./import.mjs"
-import { AGY_MANUAL, installAgy, keepAgyCurrent } from "./install.mjs"
+import { AGY_MANUAL, freshenAgy, installAgy, keepAgyCurrent, outdatedAgy, pickAgy } from "./install.mjs"
 import { documentRefusal, documentText } from "./documents.mjs"
 import { ensureGeminiArrayItems } from "./array-items.mjs"
 import { expandToolSchema } from "./tool-schema.mjs"
@@ -29,7 +29,7 @@ import { agentSummaryMode, agentSummaryRewrite, runAgentSummary } from "./agent-
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { spilledOutput } from "./spilled.mjs"
 import { appGatewayOn as gatewayIn, gatewayFreeDir } from "./gateway-free.mjs"
-import { agyTooOld } from "./agy-version.mjs"
+import { agyTooOld, oldAgyError } from "./agy-version.mjs"
 import {
   HOSTED_SEARCH_OPTION,
   buildHostedTool,
@@ -327,7 +327,20 @@ function configuredTimeout(name, fallback) {
     : fallback
 }
 
+// findAgy is the agy the plugin runs: the first one found (agyFound), or
+// the plugin's own copy in its place when that one is too old for the
+// plugin and the copy isn't (pickAgy, install.mjs). The agy the user named
+// in AGY_PATH is never swapped.
 function findAgy() {
+  const found = agyFound()
+  return namedAgy(found) ? found : pickAgy(found)
+}
+
+function namedAgy(file) {
+  return Boolean(file && process.env.AGY_PATH && path.resolve(file) === path.resolve(process.env.AGY_PATH))
+}
+
+function agyFound() {
   // Re-search whenever an input of the search changes (AGY_PATH, PATH/Path,
   // LOCALAPPDATA, home): a cached path from an old environment may be gone.
   const home = os.homedir()
@@ -11069,6 +11082,14 @@ function noAgy() {
   return { type: "failed", error: `agy CLI not found. Update magpie and sign in again to have it installed, or install Antigravity CLI yourself: ${AGY_MANUAL}` }
 }
 
+// tooOldToSignIn is the failed sign-in for an agy too old for the plugin,
+// null for one it runs. magpie's sign-in updates such an agy first (auth.cli);
+// this is for one that couldn't be, and for OpenCode.
+async function tooOldToSignIn(agy) {
+  const old = await outdatedAgy(agy)
+  return old ? { type: "failed", error: oldAgyError(old.version, agy) } : null
+}
+
 // signedInAs is the sign-in's result, named by the Google account agy is
 // signed in to when its keyring (or token file) says (magpie shows the
 // account by it, not as "API key"). An account with a home of its own
@@ -11364,10 +11385,20 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
       cli: {
         name: "Antigravity CLI",
         manual: AGY_MANUAL,
-        installed: async () => findAgy() !== null,
+        // an agy too old for the plugin counts as not installed: the
+        // sign-in brings it up first (freshenAgy), rather than failing in
+        // `agy acp --login` with agy's own complaint (wangmaoning on X)
+        installed: async () => {
+          const agy = findAgy()
+          return agy !== null && !(await outdatedAgy(agy))
+        },
         install: async ({ signal } = {}) => {
-          if (findAgy()) return
-          await installAgy({ signal })
+          const found = findAgy()
+          if (found) {
+            await freshenAgy(found, { signal, copy: !namedAgy(found) })
+          } else {
+            await installAgy({ signal })
+          }
           if (!findAgy()) throw new Error("agy was installed, but the plugin can't run it")
         },
       },
@@ -11399,6 +11430,8 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
           authorize: async () => {
             const agy = findAgy()
             if (!agy) return noAgy()
+            const old = await tooOldToSignIn(agy)
+            if (old) return old
             if ((await probeSignedIn(agy)).ok) {
               return { url: "", instructions: "", method: "auto", callback: async () => signedInAs() }
             }
@@ -11417,6 +11450,8 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
           authorize: async () => {
             const agy = findAgy()
             if (!agy) return noAgy()
+            const old = await tooOldToSignIn(agy)
+            if (old) return old
             let account
             try {
               account = newHome()
