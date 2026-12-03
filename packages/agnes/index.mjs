@@ -249,6 +249,12 @@ function createPlugin({
     return undefined
   })()
 
+  // No candidates -> no prompt: the host maps a select prompt's options list,
+  // and browserAuthorize's "not found" error is the message worth showing.
+  const browserPrompt = browserSelectOptions
+    ? [{ type: "select", key: "browser", message: "Which browser should open for the sign-in?", options: browserSelectOptions }]
+    : []
+
   async function browserAuthorize(profile, chosenBrowser) {
     const browser = typeof chosenBrowser === "string" && chosenBrowser.trim() ? chosenBrowser.trim() : undefined
     const session = await openChrome(LOGIN, { browser })
@@ -325,40 +331,19 @@ function createPlugin({
         {
           type: "oauth",
           label: "Agnes browser sign-in (plan key)",
-          prompts: [
-            {
-              type: "select",
-              key: "browser",
-              message: "Which browser should open for the sign-in?",
-              options: browserSelectOptions,
-            },
-          ],
+          prompts: browserPrompt,
           authorize: (inputs) => browserAuthorize("plan", inputs?.browser),
         },
         {
           type: "oauth",
           label: "Agnes browser sign-in (personal key)",
-          prompts: [
-            {
-              type: "select",
-              key: "browser",
-              message: "Which browser should open for the sign-in?",
-              options: browserSelectOptions,
-            },
-          ],
+          prompts: browserPrompt,
           authorize: (inputs) => browserAuthorize("default", inputs?.browser),
         },
         {
           type: "oauth",
           label: "Agnes browser sign-in (enterprise key)",
-          prompts: [
-            {
-              type: "select",
-              key: "browser",
-              message: "Which browser should open for the sign-in?",
-              options: browserSelectOptions,
-            },
-          ],
+          prompts: browserPrompt,
           authorize: (inputs) => browserAuthorize("enterprise", inputs?.browser),
         },
         {

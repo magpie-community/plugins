@@ -182,6 +182,8 @@ test("with no Chromium browser the browser sign-in fails at authorize and names 
   process.env.DISPLAY = display || ":99"
   try {
     const p = await plugin({ browserCandidates: () => [] })
+    // no candidates -> no select prompt (the host maps its options list)
+    expect(p.auth.methods[0].prompts ?? []).toEqual([])
     const result = p.auth.methods[0].authorize({})
     // never "opened" with instructions that say a window opens
     expect(result.type).toBe("failed")
