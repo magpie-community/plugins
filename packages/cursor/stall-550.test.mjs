@@ -17,7 +17,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { bin, text, uint, message, envelope } from "./native-test-wire.mjs"
 
-const { decode } = _internal
+const { decode, fields, pb } = _internal
 
 // the trace's 195 inbound frames, in order: H heartbeat, get/set a blob
 // request (get_blob/set_blob), T thinking, 8 token_delta, D
@@ -971,4 +971,33 @@ test("native and stateless: a late spill write from step 1 arriving during step 
     setWebSearch("")
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test("StepCalls and exec ignore ExecServerMessage metadata (#55, #57-#59) alongside mcp_args (#11)", () => {
+  const s = new StepCalls(fields)
+  const mcpArgs = pb().str(1, "tools-read_file").str(3, "call_meta_1").str(4, "tools").str(5, "read_file").done()
+  const execMsg = pb()
+    .varint(1, 7)
+    .str(15, "exec-meta-1")
+    .varint(55, 1)
+    .str(57, "machine-host-utf8-abc")
+    .varint(58, 1)
+    .varint(59, 1)
+    .bytes(11, mcpArgs)
+    .done()
+  s.update(7, fields(pb().str(1, "call_meta_1").bytes(2, pb().bytes(15, pb().done()).done()).done()))
+  s.exec(execMsg)
+  expect(s.execs.has("call_meta_1")).toBe(true)
+  expect(s.pendingMcp).toBe(0)
+
+  const refused = new Map()
+  const sent = []
+  const call = _internal.exec(execMsg, [{ name: "read_file" }], (b) => sent.push(b), () => {}, refused)
+  expect(call).toEqual({ id: "call_meta_1", name: "read_file", args: "{}" })
+  expect(refused.size).toBe(0)
+  expect(sent.length).toBe(0)
+
+  const nativeCall = _internal.exec(execMsg, [{ name: "read_file" }], (b) => sent.push(b), () => {}, refused, true)
+  expect(nativeCall).toEqual({ requestID: 7, execID: "exec-meta-1", nativeID: "call_meta_1", name: "read_file", args: "{}" })
+  expect(refused.size).toBe(0)
 })

@@ -251,3 +251,112 @@ test("an empty reply says what the Run sent before it", async () => {
   const [l] = await run({ end: true, data: Buffer.from(JSON.stringify({ metadata: "z".repeat(1000) })) })
   expect(l.error.message.length).toBeLessThan(420)
 })
+
+test("an empty reply ignores ExecServerMessage metadata (#55, #57-#59) when naming refused tools", async () => {
+  const sent = []
+  const frames = [
+    {
+      data: pb()
+        .bytes(
+          2,
+          pb()
+            .varint(1, 1)
+            .str(15, "e1")
+            .varint(55, 1)
+            .str(57, "machine-1")
+            .varint(58, 1)
+            .varint(59, 1)
+            .bytes(60, pb().done())
+            .done(),
+        )
+        .done(),
+    },
+    { data: pb().bytes(2, pb().varint(1, 2).str(15, "e2").varint(58, 1).bytes(2, pb().done()).done()).done() },
+    { data: pb().bytes(2, pb().varint(1, 3).str(15, "e3").varint(59, 1).bytes(3, pb().done()).done()).done() },
+    { data: pb().bytes(1, pb().bytes(14, pb().done())).done() },
+  ]
+  const out = []
+  for await (const p of _internal.decode(frames, { send: (m) => sent.push(m), blobs: new Map(), tools: [], estimate: 1 })) out.push(p)
+  expect(out).toEqual([
+    {
+      error: {
+        status: 502,
+        message:
+          "an empty reply (Cursor ended the turn; with no thinking, no text and no tool call; Cursor counted 0 output tokens; Cursor's own tools asked for and refused: #60, #2, #3; try again)",
+      },
+    },
+  ])
+  expect(sent.length).toBe(6)
+})
+
+test("AgentServerMessage #8 (ttft_breakdown) is ignored as known telemetry and exec replies carry local_execution_time_ms (#39)", async () => {
+  const sent = []
+  const frames = [
+    { data: pb().bytes(8, pb().varint(1, 12).done()).done() },
+    { data: pb().bytes(2, pb().varint(1, 1).str(15, "ctx-1").bytes(10, pb().done()).done()).done() },
+    { data: pb().bytes(2, pb().varint(1, 2).str(15, "mcp-1").bytes(36, pb().done()).done()).done() },
+    { data: pb().bytes(1, pb().bytes(14, pb().done()).done()).done() },
+  ]
+  const out = []
+  for await (const p of _internal.decode(frames, {
+    send: (m) => sent.push(m),
+    blobs: new Map(),
+    tools: [{ name: "read_file", description: "read", schema: { type: "object" }, schemaText: '{"type":"object"}' }],
+    estimate: 1,
+  })) out.push(p)
+  expect(out).toEqual([
+    {
+      error: {
+        status: 502,
+        message: "an empty reply (Cursor ended the turn; with no thinking, no text and no tool call; Cursor counted 0 output tokens; try again)",
+      },
+    },
+  ])
+  const execReplies = sent
+    .map((b) => _internal.fields(b).find((f) => f.num === 2)?.data)
+    .filter(Boolean)
+    .map((d) => _internal.fields(d))
+  expect(execReplies).toHaveLength(2)
+  for (const r of execReplies) {
+    const timing = r.find((f) => f.num === 39)
+    expect(timing).toBeDefined()
+    expect(timing.wire).toBe(0)
+    expect(timing.n).toBeGreaterThanOrEqual(0)
+  }
+  expect(execReplies[0].some((f) => f.num === 10)).toBe(true)
+  expect(execReplies[1].some((f) => f.num === 36)).toBe(true)
+})
+
+test("exec searchSpill WriteResult.rejected reply carries local_execution_time_ms (#39)", () => {
+  const sent = []
+  const closed = []
+  const msg = pb()
+    .varint(1, 9)
+    .str(15, "spill-exec-1")
+    .bytes(3, pb().str(1, "agent-tools/out.txt").str(2, "body").str(3, "ws1").done())
+    .done()
+  const call = _internal.exec(
+    msg,
+    [],
+    (b) => sent.push(b),
+    (id) => closed.push(id),
+    new Map(),
+    false,
+    { path: "agent-tools/out.txt" },
+  )
+  expect(call).toBeNull()
+  expect(closed).toEqual([9])
+  expect(sent).toHaveLength(1)
+  const outer = _internal.fields(sent[0])
+  const reply = _internal.fields(outer.find((f) => f.num === 2).data)
+  expect(reply.find((f) => f.num === 1)?.n).toBe(9)
+  expect(reply.find((f) => f.num === 15)?.data.toString("utf8")).toBe("spill-exec-1")
+  const timing = reply.find((f) => f.num === 39)
+  expect(timing).toBeDefined()
+  expect(timing.wire).toBe(0)
+  expect(timing.n).toBeGreaterThanOrEqual(0)
+  const writeResult = _internal.fields(reply.find((f) => f.num === 3).data)
+  const rejected = _internal.fields(writeResult.find((f) => f.num === 6).data)
+  expect(rejected.find((f) => f.num === 1)?.data.toString("utf8")).toBe("agent-tools/out.txt")
+  expect(rejected.find((f) => f.num === 2)?.data.toString("utf8")).toBe("not available")
+})

@@ -707,6 +707,8 @@ const SPILL_PATH = /^agent-tools\/(?!\.{1,2}$)[^/\\\0]+$/
 // all the same, and no exec of it will come: 0.2.34 waited for it while
 // Cursor waited for the one call it had sent, 240 s, heartbeats only.
 // parse is the path's field reader.
+export const EXEC_META = new Set([1, 15, 19, 55, 57, 58, 59])
+
 export class StepCalls {
   constructor(parse) {
     this.parse = parse
@@ -789,12 +791,14 @@ export class StepCalls {
           this.exec36++
           continue
         }
-        if (e.wire !== 2 || e.num === 15 || e.num === 19) continue
-        for (const a of this.parse(e.data)) if (a.wire === 2 && a.data.length && a.data.length <= 512) {
-          const s = a.data.toString("utf8")
-          this.execs.add(s)
-          this.byCursor.delete(s)
-        }
+        if (e.wire !== 2 || EXEC_META.has(e.num)) continue
+        try {
+          for (const a of this.parse(e.data)) if (a.wire === 2 && a.data.length && a.data.length <= 512) {
+            const s = a.data.toString("utf8")
+            this.execs.add(s)
+            this.byCursor.delete(s)
+          }
+        } catch {}
       }
     } catch {}
   }
@@ -1629,8 +1633,10 @@ class NativeSession {
     try {
       for (let i = 0; i < prepared.results.length; i++) {
         const call = batch.calls.find((c) => c.id === prepared.results[i].tool_call_id)
+        const elapsed = call.receivedAt ? Math.max(0, Math.min(0x7fffffff, Date.now() - call.receivedAt)) : 0
         const msg = this.wire.pb().varint(1, call.requestID)
         if (call.execID) msg.str(15, call.execID)
+        msg.varint(39, elapsed)
         msg.bytes(11, prepared.encoded[i])
         this.resultSubmitted = true
         this.send(this.wire.pb().bytes(2, msg).done())
@@ -1668,6 +1674,7 @@ class NativeSession {
     if (call.nativeID && this.nativeCalls.has(call.nativeID)) invalid("native tool-call ID was reused for another exec", 502)
     call.id = `call_cursor_${this.identity}_${this.segments}_${this.segment.calls.length}`
     call.digest = digest
+    call.receivedAt = Date.now()
     this.execs.set(call.requestID, call)
     if (call.nativeID) this.nativeCalls.set(call.nativeID, call)
     this.segment.calls.push(call)
@@ -2147,6 +2154,8 @@ class NativeSession {
               await this.reply(webSearchAnswer(pb, q))
               break
             }
+            case 8:
+              break
           }
         }
       }
