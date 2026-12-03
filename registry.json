@@ -1,6 +1,7 @@
 {
   "version": 1,
   "plugins": [
+    {"package": "magpie-plugin-starapi", "name": "Star API 飓星", "icon": "https://raw.githubusercontent.com/2995288295/magpie-plugin-starapi/main/icon.svg", "providers": ["starapi"], "summary": {"en": "Star API (token.stellaisle.com) — a new-api relay: OpenAI-compatible chat with per-group model routing, wallet balance, and the daily check-in the panel unlocks after a top-up.", "zh": "Star API 飓星（token.stellaisle.com）—— new-api 中转站：OpenAI 兼容对话并按分组路由模型、钱包余额与赠金，以及需要充值解锁的每日签到。"}},
     { "package": "magpie-squeeze", "name": "Squeeze", "kind": "middleware", "community": true,
       "summary": { "en": "Gateway image hygiene: re-encode oversized uploads with sharp and replace exact duplicate images by default. Text rewriting (tool-text dedupe/truncation, history trimming) is opt-in and off by default. If the client resends the original images on the next turn, image re-encoding or omission of exact duplicates can cause a prompt-cache miss from the affected message onward. The image disk cache lives outside Magpie's data directory and is kept after uninstall.", "zh": "网关端图片与上下文压缩：默认用 sharp 重新编码过大的上传图片，并把完全重复的图片换成占位符。文本改写（工具文本去重/截断、历史精简）为主动开启，默认关闭。如果客户端在下一轮重发原始图片，重新编码图片或省略完全重复的图片都可能使提示缓存从受影响的消息起无法命中。图片磁盘缓存位于 Magpie 数据目录之外，卸载后仍保留。" } },
     { "package": "@magpie-community/opencode-elevenlabs-auth", "name": "ElevenLabs", "icon": "https://elevenlabs.io/favicon.ico", "providers": ["elevenlabs"], "community": true,
