@@ -1,5 +1,10 @@
 # 更新记录
 
+## 0.2.11
+
+- 账号目录里的 `DeepSeek-V4.1-Flash-1017-agent` 与 `Kimi-K3.1-agent` 按目录 `extJson.contextWindowByPlatform['JoyCode Desktop']`（1,048,576 / 1,000,000）声明长上下文，沿用 100k 向下取整的保守口径，上限 1,000,000。`GLM-5.3-agent` 等未列入的 id 仍保持 `maxTotalTokens`。
+- 依据：JoyCode Desktop 的 `joycode_desktop_extended_context_models` 正好列出这两个 id；2026-12-03 经网关实测 519,490 输入 Token 的 Chat 请求正常完成（usage 返回 prompt_tokens=519490），200k 已不是真实上限。更高（约 90 万 Token 起）的单请求仍会被网关以 `1051 模型调用速率过快（TPM）` 拒绝，该限制由套餐速率决定，与上下文声明无关。
+
 ## 0.2.10
 
 - 所有网关请求补上 IDE 身份头 `X-JoyCode-Caller: IDE` 与 `X-JoyCode-IDE-Version: 0.7.0`（`buildGatewayHeaders` 一处，覆盖 `joycode_userInfo`、模型目录与三种协议）。缺这两个头时，已开通模型权限的账号也会被 `AI_GRAY_ACCESS_DENIED` 拒绝。

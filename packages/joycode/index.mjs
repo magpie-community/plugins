@@ -56,6 +56,11 @@ const VERIFIED_CONTEXT_LIMITS = new Map([
   ['GPT-6.1 Sol', 900000],
   ['GLM-5.3', 900000],
   ['DeepSeek-V4.1-Flash', 1000000],
+  // The account catalogue now ships these with -agent/-1017 suffixes. JoyCode
+  // Desktop lists both in joycode_desktop_extended_context_models, and the
+  // catalogue declares 1,048,576 / 1,000,000 for them on 'JoyCode Desktop'.
+  ['DeepSeek-V4.1-Flash-1017-agent', 1000000],
+  ['Kimi-K3.1-agent', 1000000],
 ])
 
 // HMAC signing key, extracted from the JoyCode IDE's bundled extension.js.

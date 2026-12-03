@@ -130,6 +130,14 @@ test('raises context only for exact input-verified models and preserves output l
       chatApiModel: 'Claude-Opus-5-hq', maxTotalTokens: 200000, respMaxTokens: 20000,
       extJson: { adapterType: 'anthropic', contextWindowByPlatform: { 'JoyCode Desktop': 2000000 } },
     },
+    {
+      chatApiModel: 'DeepSeek-V4.1-Flash-1017-agent', maxTotalTokens: 200000, respMaxTokens: 25000,
+      extJson: { contextWindowByPlatform: { 'JoyCode Desktop': 1048576 } },
+    },
+    {
+      chatApiModel: 'Kimi-K3.1-agent', maxTotalTokens: 200000, respMaxTokens: 26000,
+      extJson: { contextWindowByPlatform: { 'JoyCode Desktop': 1000000 } },
+    },
   ] })
   assert.equal(models['GPT-6 Astra'].limit.context, 900000)
   assert.equal(models['GPT-6.1 Sol'].limit.context, 900000)
@@ -137,6 +145,8 @@ test('raises context only for exact input-verified models and preserves output l
   assert.equal(models['GLM-5.3-jcloud'].limit.context, 200000)
   assert.equal(models['GLM-5.3-agent'].limit.context, 200000)
   assert.equal(models['DeepSeek-V4.1-Flash'].limit.context, 1000000)
+  assert.equal(models['DeepSeek-V4.1-Flash-1017-agent'].limit.context, 1000000)
+  assert.equal(models['Kimi-K3.1-agent'].limit.context, 1000000)
   assert.equal(models['GPT-6 Astra-preview'].limit.context, 200000)
   assert.equal(models['GPT-6.1 Sol-preview'].limit.context, 200000)
   assert.equal(models['Claude-Opus-5-hq'].limit.context, 200000)
