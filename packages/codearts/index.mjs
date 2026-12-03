@@ -204,6 +204,19 @@ const SESSION_LIMIT_ERROR = "TM.00001041"
 // a request without it is a session of its own, held for about a minute, so
 // three requests in a minute used to fill the account.
 const SESSION_HEADER = "x-ot-session-id"
+// The user-agent CodeArts Agent's own chats carry (#1900). Its agent kernel
+// (agentkernelServer in the huaweicloud.codearts-snap extension of CodeArts
+// Agent 26.11.200, a Bun 1.4.4 build) signs a chat with getInferhubHcHeaders,
+// which sets no user-agent, and posts it through @ai-sdk/provider-utils 4.0.21,
+// which adds `ai-sdk/provider-utils/4.0.21` and `runtime/<navigator.userAgent,
+// lowercased>`; Bun's navigator.userAgent is `Bun/1.4.4`. What the plugin's
+// fetch sends never carries the caller's: Huawei's WAF answers
+// `magpie/<version>` (and `opencode/…`) with 403 `TM.00000001`. The
+// user-agent is not signed, so this is set after signing.
+const CHAT_USER_AGENT = "ai-sdk/provider-utils/4.0.21 runtime/bun/1.4.4"
+// What Huawei's gateway answers a request its WAF refused (`网络繁忙，请稍后重试`),
+// as a 403: the request was turned away, not the sign-in.
+const GATEWAY_REFUSED = "TM.00000001"
 // A gateway that queues the request answers 429 with `queue-status: queued`
 // and a `trace-id`; the agent polls this until the trace is `promoted`, then
 // sends the request again, and DELETEs it when it gives up.
@@ -1892,12 +1905,29 @@ async function signFor(cred, method, url, body, extraSigned) {
   return headers
 }
 
-/** Mark a 401/403 the way magpie reads a sign-in that is gone. */
-function withSignInMark(res) {
+/**
+ * Mark a 401/403 the way magpie reads a sign-in that is gone; a 403 the
+ * gateway's WAF gave (`TM.00000001`) is the request turned away, not the
+ * sign-in (#1900).
+ */
+async function withSignInMark(res) {
   if (res.status !== 401 && res.status !== 403) return res
+  if (res.status === 403) {
+    const text = await res.text().catch(() => "")
+    if (errorCodeOf(text) === GATEWAY_REFUSED) return gatewayRefusedResponse(text)
+    return rebuildResponse(res, text, { "X-Magpie-Sign-In": "expired" })
+  }
   const h = new Headers(res.headers)
   h.set("X-Magpie-Sign-In", "expired")
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h })
+}
+
+/**
+ * A 403 `TM.00000001` (网络繁忙): the gateway's WAF turned the request away.
+ * The sign-in is kept, and magpie tries the next account or member.
+ */
+function gatewayRefusedResponse(text) {
+  return errorResponse(503, GATEWAY_REFUSED, firstOf(errorMessageOf(text), "网络繁忙，请稍后重试"), { "X-Magpie-Sign-In": "kept" })
 }
 
 /**
@@ -1962,6 +1992,7 @@ async function signedFetch(cred, input, init, context) {
     headers.set("x-ot-span-id", randomHex(8))
     headers.set("x-snap-traceid", randomHex(16))
     headers.set("lang", "en")
+    headers.set("user-agent", CHAT_USER_AGENT)
     return context.fetcher(url, {
       ...init,
       method,
@@ -2047,6 +2078,7 @@ async function signedFetch(cred, input, init, context) {
         }
         return signInExpiredResponse(text)
       }
+      if (res.status === 403 && code === GATEWAY_REFUSED) return gatewayRefusedResponse(text)
       if (res.status === 403) return rebuildResponse(res, text, { "X-Magpie-Sign-In": "expired" })
       // The thinking parameter is the plugin's own: a model that refuses it
       // gets the request again as the caller wrote it.

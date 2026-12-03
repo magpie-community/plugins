@@ -1886,6 +1886,69 @@ test("a 403 is a sign-in the account no longer has, on chats and other requests 
   assert.equal(calls, 2, "a 403 is not retried")
 })
 
+// yanyjb1 (plugins#1900): Huawei's WAF answers these bytes, as a 403, to a
+// request whose user-agent is `magpie/<version>` (also `opencode/1.18.22`,
+// `ureq/3.1.2`), and passes no user-agent, `curl/8.5.0` or the vendor's own.
+const wafRefused = '{"error_code":"TM.00000001","error_msg":"网络繁忙，请稍后重试"}'
+const wafFetcher = (seen) => async (url, init) => {
+  const ua = new Headers(init?.headers).get("user-agent") ?? ""
+  seen.push(ua)
+  if (/^(magpie|opencode|ureq)\//.test(ua)) return new Response(wafRefused, { status: 403, headers: { "content-type": "application/json" } })
+  if (String(url) === CHAT_URL) return sseResponse(okStream)
+  return new Response('{"models":[]}', { status: 200, headers: { "content-type": "application/json" } })
+}
+
+test("every request goes out as CodeArts Agent's own user-agent, never the caller's magpie/<version> (#1900)", async () => {
+  const cred = await makeCred()
+  const seen = []
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: wafFetcher(seen) })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  // as magpie's plugin host hands a request over: its own user-agent among
+  // the request's headers
+  const magpie = { "content-type": "application/json", "user-agent": "magpie/0.1.5448" }
+  for (const stream of [true, false]) {
+    const body = JSON.stringify({ model: "deepseek-v4.1-flash-1017", messages: [{ role: "user", content: "hi" }], stream })
+    const res = await loaded.fetch(CHAT_URL, { method: "POST", headers: magpie, body })
+    assert.equal(res.status, 200, `stream ${stream}`)
+    assert.equal(res.headers.get("x-magpie-sign-in"), null, `stream ${stream}`)
+    await res.text()
+  }
+  // a Request carrying it, and a request that isn't a chat
+  const req = new Request(CHAT_URL, { method: "POST", headers: { ...magpie, "user-agent": "opencode/1.18.22" }, body: JSON.stringify({ model: "glm-5.3-flash", messages: [] }) })
+  assert.equal((await loaded.fetch(req)).status, 200)
+  const other = await loaded.fetch("https://snap-access.cn-north-4.myhuaweicloud.com/api/v1/models", { method: "GET", headers: magpie })
+  assert.equal(other.status, 200)
+  assert.equal(seen.length, 4)
+  // what CodeArts Agent 26.11.200's agent kernel sends with a chat
+  for (const ua of seen) assert.equal(ua, "ai-sdk/provider-utils/4.0.21 runtime/bun/1.4.4")
+})
+
+test("a 403 TM.00000001 is the gateway's WAF turning the request away: the sign-in is kept (#1900)", async () => {
+  const cred = await makeCred()
+  let calls = 0
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, {
+    fetch: async () => {
+      calls += 1
+      return new Response(wafRefused, { status: 403, headers: { "content-type": "application/json" } })
+    },
+  })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  const answers = []
+  for (const stream of [true, false]) {
+    answers.push([`chat, stream ${stream}`, await loaded.fetch(CHAT_URL, chatInit({ model: "deepseek-v4.1-flash-1017", messages: [], stream }))])
+  }
+  answers.push(["not a chat", await loaded.fetch("https://snap-access.cn-north-4.myhuaweicloud.com/api/v1/models", { method: "GET" })])
+  for (const [what, res] of answers) {
+    // a 503 magpie fails over on, never a sign-in to redo
+    assert.equal(res.status, 503, what)
+    assert.equal(res.headers.get("x-magpie-sign-in"), "kept", what)
+    const body = await res.json()
+    assert.equal(body.error.code, "TM.00000001", what)
+    assert.equal(body.error.message, "网络繁忙，请稍后重试 (TM.00000001)", what)
+  }
+  assert.equal(calls, 3, "asked once each, not again")
+})
+
 test("isSignedHostUrl takes only https URLs on the two hosts the plugin calls, by name", () => {
   assert.deepEqual([...x.SIGNED_HOSTS].sort(), [
     "opengw.developer.huaweicloud.com",
