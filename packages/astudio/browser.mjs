@@ -301,12 +301,18 @@ export function browserCandidates({ platform = process.platform, env = process.e
   return candidates.filter((p) => p && !seen.has(p) && seen.add(p))
 }
 
-export async function browserExecutable(explicit, {
-  platform = process.platform,
-  env = process.env,
-  accessImpl = access,
-  run = runCommand,
-} = {}) {
+export async function browserExecutable(explicitOrOptions = {}, maybeOptions = {}) {
+  // Two call forms: the select prompt passes the chosen path first
+  // (browserExecutable(path, {...})); main's newer callers/tests pass a single
+  // options object (browserExecutable({ platform, env, ... })).
+  const explicit = typeof explicitOrOptions === "string" ? explicitOrOptions : undefined
+  const options = explicit ? maybeOptions : explicitOrOptions
+  const {
+    platform = process.platform,
+    env = process.env,
+    accessImpl = access,
+    run = runCommand,
+  } = options
   const pathJoin = platform === "win32" ? win32.join : join
   const pathResolve = platform === "win32" ? win32.resolve : resolve
   const expand = (value) => pathResolve(value.startsWith("~")
@@ -335,7 +341,8 @@ export async function browserExecutable(explicit, {
       env.LOCALAPPDATA && pathJoin(env.LOCALAPPDATA, "Google", "Chrome", "Application", "chrome.exe"),
       env["PROGRAMFILES(X86)"] && pathJoin(env["PROGRAMFILES(X86)"], "Microsoft", "Edge", "Application", "msedge.exe"),
       env.PROGRAMFILES && pathJoin(env.PROGRAMFILES, "Microsoft", "Edge", "Application", "msedge.exe"),
-      env.LOCALAPPDATA && pathJoin(env.LOCALAPPDATA, "Chromium", "Application", "chrome.exe"),    ].filter(Boolean)
+      env.LOCALAPPDATA && pathJoin(env.LOCALAPPDATA, "Chromium", "Application", "chrome.exe"),
+    ].filter(Boolean)
     : platform === "darwin"
       ? [
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -345,7 +352,10 @@ export async function browserExecutable(explicit, {
         "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
       ]
       : ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium", "/usr/bin/microsoft-edge"]
-  return candidates
+  for (const path of candidates) {
+    try { await accessImpl(path); return path } catch {}
+  }
+  throw new Error("找不到 Chrome/Edge；请安装其中一个，或用 ASTUDIO_CHROME_PATH 指到可执行文件")
 }
 
 
