@@ -1831,9 +1831,9 @@
       }
     },
     {
-      "package": "magpie-plugin-omniai",
+      "package": "@magpie-community/opencode-omniai-auth",
       "name": "OmniAI",
-      "icon": "https://raw.githubusercontent.com/KerwinZheung/magpie-plugin-omniai/main/icon.svg",
+      "icon": "https://raw.githubusercontent.com/magpie-community/plugins/main/packages/omniai/icon.svg",
       "providers": [
         "omniai"
       ],
