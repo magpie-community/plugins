@@ -3050,6 +3050,9 @@ class Proc {
     this.hasSentFirstTurn = false
     this.historyInvalid = false
     this.unsentPrompt = null
+    // late results of a turn that ended on the model's reply: the next
+    // prompt opens with them (plugins#1961)
+    this.lateUnsent = null
     this.turn = null
     this.expectedMessages = null
     // the histories of the conversations that opened as this one did and
@@ -3133,6 +3136,7 @@ class Proc {
     this.hasSentFirstTurn = false
     this.historyInvalid = false
     this.unsentPrompt = null
+    this.lateUnsent = null
     this.expectedMessages = null
     this.siblingHistories = []
     this.omittedHistoryTokens = 0
@@ -3911,8 +3915,9 @@ class Proc {
       turn.stepCursor = turn.stepsFile ? modelUsageCursor(turn.stepsFile) : null
       if (turn.stepsFile && turn.stepCursor === null) this.stepUsageTrusted = false
       // Content a cancelled turn never delivered still belongs to the session.
-      let promptParts = mergePromptParts(this.unsentPrompt, toPromptParts(content))
-      this.unsentPrompt = null
+      // So do the late results of a turn that ended on its reply (plugins#1961).
+      let promptParts = mergePromptParts(mergePromptParts(this.lateUnsent, this.unsentPrompt), toPromptParts(content))
+      this.unsentPrompt = this.lateUnsent = null
       let usage = null
       let lateCalls = null
       for (;;) {
@@ -4001,7 +4006,20 @@ class Proc {
         }
         turn.arm()
         await turn.waitLate()
+        if (turn.done) return
         for (const call of late) call.lateDelivered = true
+        if (turn.saidSinceCall && !turn.cancelRequested) {
+          // The model has already answered since its last client call, and
+          // the client has that text. A follow-up prompt here would add a
+          // second reply to the same message (plugins#1961: 10 of 267 late
+          // results in 10 days, two the same reply twice). The turn ends on
+          // the reply, and the results open the next prompt in this session.
+          this.lateUnsent = mergePromptParts(this.lateUnsent, renderLateResultParts(late, this.supportsImages, true))
+          logBridgeEvent(this, turn, "late_results", "after_reply", {}, { late_calls: late.length })
+          await logWatch.close()
+          turn.complete({ ...(result ?? {}), usage })
+          return
+        }
         promptParts = renderLateResultParts(late, this.supportsImages)
         lateCalls = late
       }
@@ -4671,8 +4689,11 @@ class Proc {
   }
 
   canPark() {
+    // a session resumed from its parked entry would not have the late
+    // results this one holds for its next prompt; a new one replays them
+    // from the client's history
     return !!this.sessionId && this.hasSentFirstTurn && !this.historyInvalid && !this.turn &&
-      !this.dead && Array.isArray(this.expectedMessages)
+      !this.dead && Array.isArray(this.expectedMessages) && !this.lateUnsent
   }
 
   stop() {
@@ -4874,16 +4895,18 @@ function textOnlyResult(result) {
   return { ...result, content }
 }
 
-function renderLateResults(calls) {
-  const parts = ["Client tool calls that were still running have finished. Their real results:"]
+function renderLateResults(calls, afterReply = false) {
+  const parts = [afterReply
+    ? "Client tool calls that were still running when you last replied have finished since. Their real results:"
+    : "Client tool calls that were still running have finished. Their real results:"]
   for (const call of calls) {
     parts.push(`[tool result for ${call.name} call_id=${call.id}${call.result?.isError ? " (error)" : ""}]\n${resultText(call.result)}\n[end of tool result]`)
   }
   return parts.join("\n\n")
 }
 
-function renderLateResultParts(calls, includeImages = false) {
-  const out = [{ type: "text", text: renderLateResults(calls) }]
+function renderLateResultParts(calls, includeImages = false, afterReply = false) {
+  const out = [{ type: "text", text: renderLateResults(calls, afterReply) }]
   if (includeImages) {
     for (const call of calls) {
       for (const part of call.result?.content || []) {
