@@ -149,7 +149,9 @@ function parsesAsObject(s) {
 //     needs one (ls a, b) stays broken;
 //   - a ',' directly before } or ] is dropped (trailing comma);
 //   - a raw control character inside a string is escaped (the same fix
-//     pi-ai's own repairJson applies client-side).
+//     pi-ai's own repairJson applies client-side);
+//   - a backslash before an invalid escape inside a string is doubled,
+//     the way pi-ai's repairJson does it (D:\Work -> D:\\Work).
 // An empty run invents nothing, and whatever comes out is parsed before
 // use: genuinely broken input stays broken and is handed over unchanged.
 function repairJsonLoose(s) {
@@ -166,7 +168,18 @@ function repairJsonLoose(s) {
   while (i < n) {
     const c = s[i];
     if (inStr) {
-      if (c === '\\') { out += s.slice(i, i + 2); i += 2; continue; }
+      if (c === '\\') {
+        // pi-ai's repairJson doubles a backslash before an invalid escape
+        // (D:\Work -> D:\\Work). Keep valid escapes, including \uXXXX.
+        const next = s[i + 1];
+        const valid = next !== undefined &&
+          (next === '"' || next === '\\' || next === '/' || next === 'b' ||
+           next === 'f' || next === 'n' || next === 'r' || next === 't' ||
+           (next === 'u' && /^[0-9a-fA-F]{4}$/.test(s.slice(i + 2, i + 6))));
+        out += valid ? '\\' + next : '\\\\';
+        i += valid ? 2 : 1;  // consume the escaped char only when it was valid
+        continue;
+      }
       if (c === '"') { inStr = false; out += c; i++; continue; }
       const code = c.charCodeAt(0);
       if (code < 0x20) {
