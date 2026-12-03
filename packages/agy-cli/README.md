@@ -97,7 +97,14 @@ agy 连接 `--ide-mcp-port` 时会运行 `nc 127.0.0.1 <端口>`。插件在 agy
   也允许 agy 的 `read_file` 或 `view_file`。桥接仍检查权限。客户端工具在客户端自己的权限下运行。
 - **助手预填**：以 assistant 结尾的预填请求（SillyTavern 预设、继续写、bot 框架）不再
   400 拒绝：预填留在本轮并渲染为续写载体，会话跨轮保持对齐，见下文「助手预填」。
-- **批量联网搜索（可选，默认关闭）**：默认仍由 Magpie 自身逐条处理客户端的 `web_search` / `web_fetch`；
+- **原生联网搜索**（0.1.203 起）：客户端请求里带了 Anthropic 的 `web_search` 工具时，模型用 agy 自己的
+  `search_web` 搜索，和 agy 自己搜索时一样，搜索由 agy 在 Google 那边完成，插件不直接请求 Google。只有这样的会话里
+  工作区钩子才放行 `search_web`。客户端收到的是 Anthropic API 回答这个工具的样子：`server_tool_use` 和
+  `web_search_tool_result`（结果从 agy 保存的搜索步骤里读出，链接是 Google 的跳转地址），`usage.server_tool_use`
+  里计数。需要 Magpie 告诉插件它不会自己挑 agy-cli 替别的模型搜索（`magpie.askedOnlySearches`）；更早的 Magpie
+  仍替它搜索。Magpie 设置里仍可以手动把 `agy-cli/<模型>` 选为模型搜索器。`allowed_domains` / `blocked_domains`
+  和 `max_uses` 不检查。`AGY_BRIDGE_NATIVE_SEARCH=0` 关掉，下面的「批量联网搜索」开着时也不用。
+- **批量联网搜索（可选，默认关闭）**：不开时由上面的原生联网搜索（或 Magpie 自身）处理客户端的 `web_search` / `web_fetch`；
   如需在同一次活跃 `agy` 会话内批量执行联网搜索与网页读取（单次调用最多提交 10 条搜索或 3 个 URL，后台每次最多同时执行 2 个，不触发会话重开），
   可在 Magpie 的 **Providers › Antigravity (local agy CLI)** 开关里开启 **「批量联网搜索」**，或运行
   `magpie plugin options agy-cli '{"hosted_search":true}'`（也可用 `AGY_BRIDGE_HOSTED_SEARCH=1` 覆盖）。
@@ -318,6 +325,7 @@ macOS 上，以 LaunchDaemon 方式运行的 Magpie 不在你的登录会话里�
 | `AGY_CLI_DISABLE_AUTO_UPDATE` | 插件启动的 agy 设为 `true` | agy 自己的变量。你设置了就原样传给 agy，见「环境要求」 |
 | `AGY_BRIDGE_PREFILL` | 开启 | 设为 `0` 恢复对 assistant 预填尾巴的原生 400 拒绝，见「助手预填」 |
 | `AGY_BRIDGE_PREFILL_CARRIER_NOTE` | 英文系统提示行 | 预填片段渲染时的提示行文本（发给模型） |
+| `AGY_BRIDGE_NATIVE_SEARCH` | 开启 | 设为 `0` 时客户端的 `web_search` 不再由 agy 的 `search_web` 回答，见「原生联网搜索」 |
 | `AGY_BRIDGE_HOSTED_SEARCH` | 关闭（跟随 UI 开关） | 覆盖「批量联网搜索」开关：`1` 强制开启、`0` 强制关闭 |
 | `AGY_BRIDGE_SEARCH_URL` | 自动发现本机回环 Magpie | 显式指定 Magpie 的 `/mcp/magpie/web-search` 地址（唯一允许非本机地址的方式） |
 | `AGY_BRIDGE_SEARCH_KEY` | 未设置 | 显式设置非本机 `AGY_BRIDGE_SEARCH_URL` 时附带的 Bearer 密钥（本机回环调用不发送密钥，也不读取 `caller-keys.json`） |

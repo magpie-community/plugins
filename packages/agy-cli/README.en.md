@@ -160,8 +160,23 @@ MCP server. The control port listens on loopback only, with a token per process.
   (SillyTavern presets, "continue"/"impersonate", bot frameworks) are served
   instead of rejected; the session ledger stays aligned across turns. See
   "Assistant prefill" below.
-- **Batched web search (opt-in, off by default)**: by default Magpie
-  handles client `web_search` / `web_fetch` tools one by one. To let the model
+- **Native web search** (from 0.1.203): a request that offers Anthropic's
+  `web_search` tool has the model search with agy's own `search_web`, as agy
+  itself searches: agy does the search with Google, and the plugin sends
+  Google nothing itself. Only such a session's workspace hook lets
+  `search_web` through. The client gets what Anthropic's API answers that
+  tool with: `server_tool_use` and `web_search_tool_result` blocks (the pages
+  read from the search step agy keeps; the links are Google's redirects),
+  counted in `usage.server_tool_use`. It needs a Magpie that tells the plugin
+  it never picks agy-cli to search for other models by itself
+  (`magpie.askedOnlySearches`); an older Magpie still searches for it. You can
+  still pick `agy-cli/<model>` as the model searcher in Magpie's settings.
+  `allowed_domains` / `blocked_domains` and `max_uses` aren't checked.
+  `AGY_BRIDGE_NATIVE_SEARCH=0` turns it off, and so does "Batched web search"
+  below while it is on.
+- **Batched web search (opt-in, off by default)**: when it is off, client
+  `web_search` / `web_fetch` tools are handled by the native web search above
+  (or by Magpie itself). To let the model
   submit batched Anthropic hosted `web_search` and `web_fetch` calls inside the
   live `agy` session (up to 10 search queries or 3 URL fetches per call, running
   at most 2 MCP calls at a time without dropping the live session), enable
@@ -485,6 +500,7 @@ The plugin gets these from magpie's own process, so set them before magpie start
 | `AGY_CLI_DISABLE_AUTO_UPDATE` | `true` for the plugin's agy processes | agy's own variable. When you set it, agy gets your value; see "Requirements" |
 | `AGY_BRIDGE_PREFILL` | on | Set to `0` to restore the stock 400 reject for assistant prefill tails; see "Assistant prefill" |
 | `AGY_BRIDGE_PREFILL_CARRIER_NOTE` | English system note | The note line rendered before a prefill fragment (sent to the model) |
+| `AGY_BRIDGE_NATIVE_SEARCH` | on | Set to `0` so a client's `web_search` is no longer answered by agy's `search_web`; see "Native web search" |
 | `AGY_BRIDGE_HOSTED_SEARCH` | off (follows UI switch) | Override the "Batched web search" switch: `1` forces on, `0` forces off |
 | `AGY_BRIDGE_SEARCH_URL` | auto-discovered local loopback Magpie | Explicit URL for Magpie's `/mcp/magpie/web-search` endpoint (only way to target a non-loopback host) |
 | `AGY_BRIDGE_SEARCH_KEY` | unset | Explicit Bearer key sent only when `AGY_BRIDGE_SEARCH_URL` targets a non-loopback host (loopback calls send no key; `caller-keys.json` is never read) |
