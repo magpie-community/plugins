@@ -8,10 +8,24 @@
 - [安全政策](<SECURITY.md>)：敏感信息处理与私密漏洞报告。
 
 - [优化设计与升级指南](<docs/OPTIMIZATION.md>)：问题背景、与参考项目的取舍、兼容边界、升级/回滚与本地验证。
-- [更新日志](<CHANGELOG.md>)：0.1.10 会话资源清理、中文功能选项与历史版本的变化。
+- [更新日志](<CHANGELOG.md>)：0.1.12 登录占位 0/0 余额防覆写修复、0.1.11 上游 Gemini Native 自动适配、会话资源清理与历史版本的变化。
 - [本地签到说明](<LOCAL-CHECKIN.md>)：独立签到工具的使用与安全边界。
 
 > 仓库源码更新不等于 npm 发布或你的网关已升级。请按升级指南自行验证；不要把真实 Cookie、访问令牌、私有词表或抓包提交到仓库。
+
+### 0.1.12：修复登录占位 0/0 余额误覆写（Issue #21）
+
+- **识别登录占位零值**：当 `/api/user/self` 失败并回退到 `POST /api/user/login` 时，`signIn()` 不再把登录响应中的占位 `quota === 0 && used_quota === 0` 当作真实 `$0.00` 余额覆写缓存；真实耗尽账号（`quota === 0 && used_quota > 0`）与正余额零消耗账号（`quota > 0 && used_quota === 0`）保持兼容。
+- **保留 WAF/过期原因与非 WAF 会话补查**：若前序 `/api/user/self` 已确认被阿里云 WAF 拦截，则不再重复撞 WAF，直接保留 `blocked` 原因回退 `spendOf()` 并提示未覆写为 `$0.00`（由宿主保留上次有效余额）；仅在前序未触发 WAF 且登录下发了 `session` Cookie 时，用新会话 Cookie（剥离过期 `accessToken`）补查一次 `/api/user/self`。
+
+### 0.1.11：上游 Gemini Native 自动适配
+
+> **使用提示**：使用 Gemini 系列模型时，请先接入 Agent（比如 Pi）再进行使用。
+
+- **自动协议分流**：`modelsOf` 根据上游 `/v1/models` 返回的 `supported_endpoint_types`（含 `"gemini"` 时启用；缺省时按 `gemini-*` 模型 ID 兜底）将 Gemini 模型声明为 `@ai-sdk/google` 并指向对应的 `/v1beta` 基地址，不再对 Gemini 发送 `/v1/responses`；非 Gemini 模型继续使用 `@ai-sdk/openai` 与 Responses API，原有 GPT 路由不受影响。
+- **能力与思考强度声明**：为 Gemini 模型声明 1M 上下文（`1048576`，上游明确返回正数 `context_length` / `max_output_tokens` 时优先采用）、多模态输入（文本/图像/音频/视频/PDF）与思考强度 `variants`（如 `gemini-4-neon` 含 `low`/`medium`/`high`/`xhigh`，`gemini-4-carbon` 含 `low`/`medium`/`high`），同时为非 Gemini 模型（含降级默认列表）补齐 `capabilities.reasoning` 与 `capabilities.toolcall`。
+- **路径归一化与认证请求头**：`loader.fetch` 自动将宿主可能发往 `/v1/models/{id}:generateContent` 或 `:streamGenerateContent`（含 `?alt=sse`、自定义子路径与含 `/` 的模型 ID）的请求归一化为 `/v1beta/models/...`，按 `send-codex-headers` 开关保留受认可的客户端 `User-Agent`，并同时附带 `x-goog-api-key` 与 `Authorization: Bearer`。
+- **边界与兼容性**：三个 `/responses` 正文开关（`codex-session-repair`、`portable-responses`、`text-filter`）只作用于 `POST .../responses`，不会改动 Gemini `generateContent` 请求体；`send-codex-headers` 与可配置 `retryAfterSeconds` 同样生效，`response.mjs` 对 HTTP `200`/`400`/`429` JSON 及 HTTP `200` SSE 中的单元素数组错误封套 `[{"error": ...}]`（含假 200 内的 5xx 错误体）保守识别并保留业务错误否决，原生 HTTP 5xx JSON 数组直接透传。专项验证运行 `npm run test:gemini`。
 
 ### 0.1.10：会话资源清理与中文功能选项
 
@@ -51,7 +65,7 @@
 - **移除 LinuxDo OAuth 登录入口。** 真实验证结论：`connect.linux.do` 授权后回落到站点注册路由 `https://agentrouter.org/oauth/linuxdo`（并非请求里的 `/oauth/linuxdo/magpie` 子路径），站点前端在该路由挂载时立即请求 `/api/oauth/linuxdo`（真实验证记录到 1 次、HTTP 403）并跳转控制台，地址栏不再保留 `code`/`state`，插件侧手动回填在任何兑换请求之前即被拒绝。公开资料没有关于 LinuxDo redirect_uri 匹配语义的说明，站点前端确认该路由为精确匹配且没有任何可抑制自动兑换的标志位。
 - 移除范围包含 LinuxDo 方法、其常量、`/api/status` 的 `linuxdo_client_id` 读取与死代码 `codeOf`；GitHub 登录链路、提问形状与密钥筛选规则不变。
 
-> **本页登录流程适用于 0.1.10。** 下方命令固定该版本，安装前先查询 npm 官方 registry；源码版本号不等于已发布或你的网关已升级。0.1.7 曾发布 LinuxDo 登录入口，0.1.8 已将其移除，这不改变 0.1.7 已安装账号保存的数据。
+> **本页登录流程适用于 0.1.12。** 下方命令固定该版本，安装前先查询 npm 官方 registry；源码版本号不等于已发布或你的网关已升级。0.1.7 曾发布 LinuxDo 登录入口，0.1.8 已将其移除，这不改变 0.1.7 已安装账号保存的数据。
 
 ### 0.1.7：站点选择与 LinuxDo 登录
 
@@ -75,7 +89,7 @@
 
 ### 0.1.4 变更
 
-- 历史版本改进了系统令牌遮蔽输入和可选签到配置；当前操作请以下文 0.1.10 登录流程为准。
+- 历史版本改进了系统令牌遮蔽输入和可选签到配置；当前操作请以下文 0.1.12 登录流程为准。
 - 修复完整历史消息含空 `logprobs: []` 时漏掉内联重放的情况，保留工具关联、非空概率数据、引用注释和不透明状态。
 - 无法恢复仅存在于其他上游资源的历史或加密状态；这是范围受限的兼容补充，并非所有跨资源错误的通用解法。
 
@@ -91,19 +105,19 @@
 
 ```bash
 # 在有 Node.js / npm 的终端查询目标版本；确认可用后再安装
-npm view opencode-agentrouter-auth@0.1.10 version --registry=https://registry.npmjs.org
+npm view opencode-agentrouter-auth@0.1.12 version --registry=https://registry.npmjs.org
 
 # Docker：查询成功后安装，容器名按你的实际部署修改
-docker exec magpie magpie plugin add npm:opencode-agentrouter-auth@0.1.10
+docker exec magpie magpie plugin add npm:opencode-agentrouter-auth@0.1.12
 
 # 或者，本地 / 原生进程部署
-magpie plugin add npm:opencode-agentrouter-auth@0.1.10
+magpie plugin add npm:opencode-agentrouter-auth@0.1.12
 ```
 
 - Docker 与原生进程命令二选一。安装后用 `magpie plugin list --json`（Docker 中在命令前加 `docker exec magpie`）核对插件，再在面板检查 AgentRouter 的插件选项和登录状态。
 - 如果版本查询返回 `E404`，该版本在所查 registry 尚不可用；不要把源码版本号当成 npm 已发布证明，可改用下方源码安装。若仅宿主安装失败，可运行 `magpie plugin registry` 检查它实际使用的 registry；查询命令不会替你修改宿主设置。
 - 已用本地目录安装的用户，继续更新原目录即可；不要直接再添加一份 npm 插件。先备份并确认宿主如何关联插件路径、认证及选项，再决定是否迁移，避免重复注册或丢失原配置。
-- 固定 `@0.1.10` 便于复现；省略版本会让宿主选择版本，但并不等同于更新所有插件。`magpie plugin update` 则可能更新其他插件，不作为本插件的定点升级步骤。
+- 固定 `@0.1.12` 便于复现；省略版本会让宿主选择版本，但并不等同于更新所有插件。`magpie plugin update` 则可能更新其他插件，不作为本插件的定点升级步骤。
 - 已通过 npm 安装的用户，升级或降级前须确认当前宿主的**单包替换方式以及认证/选项保留行为**；未确认前暂停操作，不直接重复执行 `plugin add`。旧版本也须经 npm 查询确认存在，不能假设仓库旧版本都已发布。下方[升级/回滚指南](<docs/OPTIMIZATION.md#11-升级与回退>)针对本地包/目录备份，不是已验证的 npm 定点降级流程。
 
 #### Docker 源码安装
@@ -131,9 +145,9 @@ magpie plugin add /path/to/agentrouter-magpie-plugin
 
 ---
 
-### 2. 登录并绑定账号（0.1.10）
+### 2. 登录并绑定账号（0.1.12）
 
-以下流程适用于已加载 0.1.10 的宿主，沿用 0.1.8 的登录方式；0.1.7 及更早版本的菜单不同（0.1.7 的 LinuxDo 入口已在 0.1.8 移除）。新账号运行交互式登录命令（升级既有账号不要求重新登录）：
+以下流程适用于已加载 0.1.12 的宿主，沿用 0.1.8 的登录方式；0.1.7 及更早版本的菜单不同（0.1.7 的 LinuxDo 入口已在 0.1.8 移除）。新账号运行交互式登录命令（升级既有账号不要求重新登录）：
 ```bash
 docker exec -it magpie magpie plugin login agentrouter
 # 非 Docker 环境直接运行：magpie plugin login agentrouter
@@ -283,11 +297,11 @@ AgentRouter 的每日额度由**重新登录**触发，余额查询成功不等�
 读取顺序：
 
 1. 有 Cookie 或访问令牌时，带用户 ID 请求 `GET /api/user/self`，读取 `quota`（剩余）和 `used_quota`（累计消耗）。
-2. 失败后，有站点用户名密码则 `POST /api/user/login`，尝试从登录响应读取同样的字段。
+2. 失败后，有站点用户名密码则 `POST /api/user/login`，尝试从登录响应读取同样的字段；若登录响应返回占位零值（`quota = 0` 且 `used_quota = 0`），插件不会将其写成 `$0.00`。当 `/api/user/self` 此前未被 WAF 拦截且登录下发了会话 `session` Cookie 时，会再用该会话补查一次 `/api/user/self`。
 3. 仍无余额时，尝试 `GET /api/log/self/stat`，读取账号累计消耗。
 4. 再失败则用 API 密钥请求 `/v1/dashboard/billing/usage`，将 `total_usage` 的美分换成美元。
 
-只有前两条返回完整额度字段时才显示余额和使用比例。缺字段不会当成零。只读到消耗时，插件返回“累计消耗 $…；剩余额度未知”，不会把消耗计入余额，也不会生成虚假的 0% 使用条。
+只有前两条返回有效额度字段（或非占位零值）时才显示余额和使用比例。缺字段或登录占位 `0 / 0` 不会当成零覆盖缓存。只读到消耗时，插件返回“累计消耗 $…；剩余额度未知”，不会把消耗计入余额，也不会生成虚假的 0% 使用条。
 
 magpie 可能在查询失败时保留上次成功的额度，并标记旧读取时间（`asOf`）。这种余额是历史数据，不能当成刚查到的实时余额；没有历史读数的账号会直接显示上述状态提示。
 
@@ -306,7 +320,7 @@ AgentRouter 的网关只回应它认识的客户端 —— 白名单里是它**�
 | `curl/8.0` | `401 unauthorized client detected` |
 | 空（删掉） | `401` |
 
-**这条只管模型网关**（`/v1/models`、`/v1/responses`）。站点自己的路由（`/api/...`）不看这个头，浏览器 UA 也一样能用；反过来，`codex_cli_rs` 也不会帮忙过滑动验证码。
+**这条只管模型网关**（`/v1/models`、`/v1/responses` 以及 Gemini `/v1beta/models/*:generateContent` 等）。站点自己的路由（`/api/...`）不看这个头，浏览器 UA 也一样能用；反过来，`codex_cli_rs` 也不会帮忙过滑动验证码。
 
 所以请求头在这里不是装饰，是**决定成败**的东西。插件默认发 Codex CLI 的头，可通过开关和以下配置层控制：
 
@@ -330,15 +344,15 @@ AgentRouter 的网关只回应它认识的客户端 —— 白名单里是它**�
 
 `sk-` key 不能代替账号访问令牌。`/api/user/token` 会重新生成访问令牌，使旧令牌失效；插件不调用此接口，GitHub 流程用你填写的系统访问令牌查找已有模型 key 并随成功认证保存，不会把它当作模型 key。
 
-## 协议：只有 Responses API
+## 协议：Responses API 与 Gemini Native
 
-AgentRouter 的模型**不支持** `/v1/chat/completions`：
+AgentRouter 的非 Gemini 模型**不支持** `/v1/chat/completions`：
 
 ```
 400 模型 gpt-5.6-sol 不支持 /v1/chat/completions 接口，请改用 /v1/responses
 ```
 
-所以 provider 声明为 `npm: "@ai-sdk/openai"`（Responses）。agent 发 Chat / Anthropic 请求时，由 magpie 网关负责翻译。
+因此 provider 默认与非 Gemini 模型声明为 `npm: "@ai-sdk/openai"`（Responses API）；对于上游返回 `"gemini"` 端点的模型（缺省时按 `gemini-*` 兜底），插件自动声明为 `@ai-sdk/google` 并路由到对应站点的 `/v1beta` 原生接口，由 magpie 网关负责协议翻译与分发。使用 Gemini 系列模型时，请先接入 Agent（比如 Pi）再进行使用。
 
 ### 跨 OpenAI 资源的历史条目错误（0.1.2）
 
@@ -643,10 +657,11 @@ docker exec magpie magpie plugin options word-guard '{
 在仓库根目录运行：
 
 ```bash
-npm test                 # Node.js 插件与本地签到回归
+npm test                    # Node.js 插件与本地签到回归
+npm run test:gemini         # Gemini Native 适配、路径归一化与错误封套专项回归
 npm run test:session-repair # 会话资源清理、开关与中文说明专项回归
-npm run test:policy      # PR 元数据规则回归
-npm run test:headers     # 需要 Python 3；仅执行维护脚本的 Python 部分，不调用 Docker
+npm run test:policy         # PR 元数据规则回归
+npm run test:headers        # 需要 Python 3；仅执行维护脚本的 Python 部分，不调用 Docker
 ```
 
 ## 文件
@@ -657,6 +672,7 @@ npm run test:headers     # 需要 Python 3；仅执行维护脚本的 Python 部
 - `package.json` — 包描述
 - `set-ar-headers.sh` — 改请求头的小工具
 - `usage.test.mjs` — 额度读取、登录与 HTTP 错误回归测试
+- `gemini-compat.test.mjs` — Gemini Native 适配、路径归一化与错误封套回归测试
 - `loader-stream.test.mjs` — 流内错误、空完成、成功字节、工具调用等回归测试
 - `response-bounds.test.mjs` — 有界缓存、检查超时与取消测试（统一运行 `npm test`）
 

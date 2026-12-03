@@ -1,6 +1,6 @@
-# magpie-openrouter-bulk
+# magpie-openrouter
 
-把批量注册的 OpenRouter Key 一次性导入 magpie 的插件方案。
+把注册的 OpenRouter Key 一次性导入 magpie 的插件方案。
 
 基于 [biyan113/magpie-openrouter](https://github.com/biyan113/magpie-openrouter) 改造，provider id 保持 `openrouter-live`（避开 magpie 内置 `openrouter`），模型写作 `openrouter-live/<id>`。
 
@@ -12,7 +12,7 @@
 - **导入即记账**：导入验证时把 `limit` / `limit_remaining` / `usage` / `free_tier` / `free_daily_limit` 快照进账号 metadata，账本里直接可查每把 key 的身价
 - **路由**：chat 请求走 `openrouter/auto` 时可按 `options.sort`（price/throughput/latency）注入 `provider.sort`；classifier 走 Decisions API
 
-## 防限流（0.7.0，移植自 magpie-marvis 0.8 的风控体系）
+## 防限流0.7.0
 
 58 账号池从**同一出口 IP** 无节流猛打 OpenRouter，一旦被打就交给 magpie 宿主连试 7 次，越打越狠 —— 这就是"总是限流 / 界面一片 429"的根因。本插件现含两层防线：
 

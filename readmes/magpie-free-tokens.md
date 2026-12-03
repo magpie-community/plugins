@@ -15,8 +15,9 @@
 ## 结构
 ```
 index.js            # host：页面打开时拉一次 AIHOT → 分类 → 写 page/data.js（后台不轮询）
-src/turbo.js        # free-tokens.data 零依赖解码
-src/aihot.js        # 取数（诚实 UA / gzip）
+src/freeTokensMd.js # free-tokens.md（Markdown）→ Deal[] 解析
+src/turbo.js        # 旧 free-tokens.data turbo-stream 解码（保留作回退链路）
+src/aihot.js        # 取数 free-tokens.md（诚实 UA / gzip / 超时与错误透传）
 src/inventory.js    # 读 ~/.config/magpie（providers / checkin；读失败=未知）
 src/classify.js     # 白名单过滤 + 脱敏（kind 白名单 / url 限 https）+ 三档状态
 src/allowlist.js    # 官方厂商白名单
@@ -27,7 +28,7 @@ test/               # 离线测试（host 分类 + 页面静态校验 + happy-do
 ```
 
 ## 数据与合规
-- 数据来自 AIHOT `free-tokens.data`，**每台机器在插件宿主启动时（通常是你打开该页面时）直连拉一次**，不随包分发、不缓存成可导出数据集、不做镜像。
+- 数据来自 AIHOT `free-tokens.md`（上游 2026-11-30 前后把程序端点从 `.data` 切到 Markdown 开放入口），**每台机器在插件宿主启动时（通常是你打开该页面时）直连拉一次**，不随包分发、不缓存成可导出数据集、不做镜像。
 - 只读本机 `~/.config/magpie` 的插件/供应商/签到状态，不读取任何密钥。
 - AIHOT 条款：个人非商业小工具可读；**面向公众的插件需书面授权**。发布到 magpie 社区前需取得 AIHOT 授权并按其要求署名。
 

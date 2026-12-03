@@ -4,7 +4,7 @@
   <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/license-MIT-purple"></a>
   <a href="https://github.com/anbulang/opencode-teleagent-auth"><img alt="platform" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows-lightgrey"></a>
   <a href="https://github.com/anbulang/opencode-teleagent-auth"><img alt="magpie" src="https://img.shields.io/badge/magpie-0.1.684%2B-orange"></a>
-  <a href="https://github.com/anbulang/opencode-teleagent-auth"><img alt="tests" src="https://img.shields.io/badge/tests-146%20passing-brightgreen"></a>
+  <a href="https://github.com/anbulang/opencode-teleagent-auth"><img alt="tests" src="https://img.shields.io/badge/tests-268%20passing-brightgreen"></a>
   <a href="https://github.com/anbulang/opencode-teleagent-auth/stargazers"><img alt="stars" src="https://img.shields.io/github/stars/anbulang/opencode-teleagent-auth?style=social"></a>
 </p>
 
@@ -157,6 +157,13 @@ teleagent/chat-nano      轻速 x0.1   极短、极便宜
 
 要发图片就用 `chat-pro` / `chat-flash`。
 
+发给另外三个模型时，插件会在**本地**返回 400 并直接说「该模型不支持图片，请换
+`chat-pro` / `chat-flash`」——请求不会打到上游，也不消耗积分（以前是把图照发上去，
+由上游回一句 `messages.content.type 参数非法`，既看不懂又白失败一次）。
+历史消息里的图片（例如在 `chat-pro` 里看过图、之后切到 `chat-flagship`）会降级成一行
+文字占位，不会让整段对话卡死；PDF / 音频这类非图片附件上游一律不收，同样在本地拦下
+（当前这轮）或省略（历史）。
+
 ### 积分与签到
 
 - 供应商页卡片 / 用量页显示积分余额、最早过期时间、套餐名，对应 `magpie quota`
@@ -269,8 +276,12 @@ sig = hex(HMAC-SHA256(key, msg))
 （只读本地字节，不联网、不解包、不写盘）。四步都失败就发空串，上游回 `40105`，
 插件翻译成「本机 TeleAgent 版本不受支持，请更新插件」。
 
-高级选项：`magpie plugin options teleagent '{"verbose":true}'` 会往 magpie 日志写
-loader/fetch 阶段信息（不含 token、不含正文）。
+高级选项：
+
+- `{"verbose":true}`：往 magpie 日志写 loader/fetch 阶段信息（不含 token、不含正文）
+- `{"apiKey":"…"}`：显式指定网关 apiKey（覆盖上面四级解析）
+- `{"images":"drop"}`：把图片换成文字占位再发（上游把请求接到 text-only 实例时的退路，
+  见「图片与附件」）
 
 ### 流式与错误
 
@@ -373,7 +384,10 @@ magpie provider test teleagent  # 3. 链路通不通（一次真实请求，花�
 | `40109` 账号封禁 | 模型通道被封（积分仍可读） | 停手、换账号，见「封号复盘」 |
 | `402` / `4029` 积分不足 | 余额不够 | `magpie quota` 看余额，签到，或换低倍率模型 |
 | `429` / `4290` 限流 | 请求太密 | 等一会儿；持续出现就别再循环发 |
-| `1210` 内容类型不支持 | 给不支持的模型发了图片 | 换 `chat-pro` / `chat-flash` |
+| `1210` 内容类型不支持 | 给不支持的模型发了图片，或上游把请求接到了只认 text 的实例 | 换 `chat-pro` / `chat-flash` 重试；仍然出现就设 `images: "drop"`（见「图片与附件」的复盘） |
+| `400` 且提示「`chat-flagship`（旗舰）不支持图片输入」 | 这个模型只认 text，图片发不出去 | 插件本地拦下的（**没花钱**）：按提示换 `chat-pro` / `chat-flash` 重发 |
+| `400` 且提示「上游只接受文本与图片内容块」 | 请求里有 PDF / 音频之类上游不认的附件 | 移除附件后重发；同样在本地拦下，不消耗积分 |
+| `400` 且提示「上游拒绝了这次带图片的请求」 | 图片被上游按 text-only 的实例接走了（2026-11-30 那次） | 重试一次；持续这样就用 `magpie plugin options teleagent '{"images":"drop"}'` 让图片退化成占位文字 |
 | `400` 且提示「该模型始终思考，不支持关闭思考」 | agent / 宿主发了上游不认的思考档位（如 `medium`） | 0.1.2 起插件会自己削成 low/high/max，升级即可 |
 | `413` 请求体过大 | 工具 schema 或附件太大 | 减工具、减附件（不是账号问题） |
 | 积分显示「不可用」，模型正常 | cookie 库没初始化 / 分区不对 | 启动桌面端，进一次积分页让它写 cookie |
@@ -394,6 +408,61 @@ magpie provider test teleagent  # 3. 链路通不通（一次真实请求，花�
 两个容易混淆的错误：`40104` 是**签名不对**（token 是好的，更新插件）；
 `40108` 是**身份不对**（token 坏了 / 过期，重新登录）。「积分能读但模型全拒」几乎一定是
 `40109`，别继续试。
+
+### 图片与附件（`messages.content.type 参数非法` 的修法）
+
+上游只接受 `text` 与 `image_url` 两种内容块（另有 `video_url`，但不是所有模型都收），
+图片按模型声明：`chat-pro` / `chat-flash` 支持，另外三个只认 text。宿主的附件按钮并不看
+模型能力，所以插件在 loader 的 fetch 里、发出去之前处理（`lib/content.mjs`）：
+
+- 图片统一成 `{type:'image_url', image_url:{url}}`——兼容 Anthropic 的
+  `image.source.base64`、Responses 的 `input_image`、AI SDK 的 `file` 块等写法；
+- 当前这轮有发不出去的图片 / 附件 → **本地 400**，说清原因和该换的模型，不发上游、不花钱；
+- 历史消息里的图片 / 附件 → 换成占位文字，保证从 `chat-pro` 切到别的模型后对话还能继续；
+- 上游仍然回带图片的 400 时，保留原话并补一句可执行的下一步。
+
+#### 2026-11-30 那次 400 的复盘（声明支持图片也会被拒）
+
+有人（就是本机的 `yxBOJa` 账号）在 Chat 客户端里发图，收到：
+
+```text
+API Error: 400 TeleAgent: messages.content.type 参数非法，取值范围 ['text']
+(HTTP 400, 1210, request id af55a4d0-…)
+```
+
+`~/.config/magpie/usage.jsonl` 里能对上这条：`agent=claude-desktop`、`model=chat-pro`、
+`ep=/v1/messages → /v1/chat/completions`、`up_parts.images≈34KB`，18 秒内 8 次重试全是这个 400；
+**同一会话前后的纯文本请求全部 200**。magpie 的源码（`internal/gateway/chat.go` 的
+`chatImage`）发出去的就是标准
+`{"type":"image_url","image_url":{"url":"data:image/…;base64,…"}}`，形状没问题。
+
+2026-12-03 用同一账号、同一模型、同一桌面端版本（2.7.1）做了 19 次直连复测：
+14 种合法图片形状**全部 200**、模型都正确读出图片；5 次「错误内容块」对照**全部 400**，
+而且文案互不相同：
+
+| 变量 | 结果 |
+|---|---|
+| 纯 `image_url`（data URL）/ 带 `detail` / 多图 | 200 |
+| `stream:true`、`stream:true + tools` | 200 |
+| 95KB 真实 JPEG（900px）、64×64 PNG | 200 |
+| system 70KB + 20~26 个工具（请求体 271KB / 330KB） | 200 |
+| 图片在历史轮、assistant 消息、tool 消息里 | 200 |
+| 同一会话头（`x-teleagent-session` 用出事那次的 id） | 200 |
+| 对照：Anthropic 形状 `{type:'image'}`、`video_url`、HEIC、system 用数组 | 400，但**报错文案完全不同**（“must be text or image_url or video_url”“video_url is only supported by certain models”…） |
+
+结论：**不是模型能力、不是 magpie 拼包、也不是签名**（签名问题会是 `40104`）。那次请求被
+上游一个**只认 text 的实例/后端**接走了——中文「取值范围 ['text']」来自另一套校验器，
+和网关对错误内容块返回的英文报错不是同一个；同一会话的纯文本在它上面仍然正常。这类路由
+是上游自己的事，插件改不了，但可以兜底：
+
+```bash
+magpie plugin options teleagent '{"images":"drop"}'
+```
+
+`images: "drop"` 让图片（当前这轮和历史）都换成 `[图片已省略：插件选项 images=drop]`
+再发出去——至少这一轮能继续，而不是卡在 400 上。默认 `pass`，不悄悄丢图。
+
+打开 `verbose` 选项，日志里会有一行 `内容块：…` 说明它改了什么（不发图片内容）。
 
 ## 隐私
 
@@ -461,7 +530,10 @@ bash scripts/sandbox.sh --real-home   # 真实 HOME：登录 + quota + 一次 pr
 - **平台**：支持 macOS、Windows；Linux 尚未适配
 - **依赖逆向**：上游协议变了就 `40104`，需要适配
 - **凭据约 30 天**：没有 refresh token，到期必须重登
-- **图片只有 2 个模型**：`chat-pro` / `chat-flash`，其余三个实测不支持
+- **图片只有 2 个模型**：`chat-pro` / `chat-flash`，其余三个实测不支持；发给不支持的模型时
+  插件在本地 400（不花积分），历史里的旧图会省略成占位文字
+- **上游图片能力不稳定**：2026-11-30 同一账号的 `chat-pro` 连续 8 次被 400 拒图（纯文本全 200），
+  2026-12-03 复测 14 种形状又全部 200；需要兜底时用 `images: "drop"`
 - **积分 cookie**：支持明文及 Windows v10/旧 DPAPI 加密；其他加密格式会显示积分不可用，模型登录状态不受影响
 - **多账号需要本机真有凭据**：插件不替你换号
 - **封号无法预测**：内置限速只降低概率，不保证安全

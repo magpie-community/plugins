@@ -5,7 +5,7 @@
 <p align="center">A <a href="https://usemagpie.ai">magpie</a> plugin that keeps <b>every machine's per-call usage forever</b> and shows it on one dashboard.</p>
 
 <p align="center">
-  <img alt="version 0.3.0" src="https://img.shields.io/badge/version-0.3.0-blue?style=flat-square">
+  <a href="https://www.npmjs.com/package/magpie-fleet-history"><img alt="npm" src="https://img.shields.io/npm/v/magpie-fleet-history?style=flat-square"></a>
   <img alt="license MIT" src="https://img.shields.io/badge/license-MIT-green?style=flat-square">
   <img alt="magpie plugin" src="https://img.shields.io/badge/magpie-plugin-555?style=flat-square">
   <img alt="runtime Bun" src="https://img.shields.io/badge/runtime-Bun-f9f1e1?style=flat-square&logo=bun&logoColor=black">
@@ -69,6 +69,8 @@ Then set the plugin options in magpie (placeholders shown):
 On the aggregator use `"role": "aggregator"` (or `"both"`).
 
 The dashboard's ranges are Today (from local midnight in `timeZone`, hourly chart), 24 h, 7 / 30 / 90 days, 1 year, All, and a Custom from–to date range. Its language follows magpie's unless `language` pins one (also settable on the setup screen).
+
+The page has three tabs, like magpie's own usage page: **Overview** (totals, cost chart, a daily usage heatmap for the last 53 weeks (tokens, requests or cost), and breakdowns by machine, agent, model and provider), **Requests** (the same heatmap, then every call, newest first, with latency, first-token time and status; search by model, provider, agent or session; per-model speed) and **Sessions** (calls grouped by session id, sortable by tokens, cost, calls or recency). Machine, agent and model filters apply to all three; the range starts at Today. Hover, tap or long-press a chart bar or heatmap day to see its details. Pages are cached until the archive changes and the other tabs are rendered in the background, so switching tabs is instant. On a phone the tabs sit on top, ranges collapse into a menu and request and session rows become cards.
 
 Calls forwarded through a magpie gateway carry the client's host name. Each reporter publishes its own host name in its `meta.json`, so the aggregator counts a forwarded call under the machine it came from without any setup (a match on `deviceName` also works, and a `.local` suffix is ignored). `hostAliases` (aggregator only) maps any remaining host name to a `deviceName`. Hosts that match no machine, typically other people using your gateway, are listed separately under **Colleagues**.
 

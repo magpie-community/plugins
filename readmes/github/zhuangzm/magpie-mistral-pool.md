@@ -77,6 +77,8 @@ vibe-acp --version
 
 `vibe-acp` 3.1.5 与 3.2.0 都受支持。3.2.0 把 `PromptResponse.usage` 改成单回合增量，插件按流式累计 `_meta` 记账并兼容两种口径，升级 CLI 后不需要改配置。
 
+不手动装也行：在 Magpie 里给这个 provider 点「安装」时，插件会先下载**钉死版本（v3.2.0）且逐个平台校验 SHA-256** 的官方 `vibe-acp` 构建，解包到插件自己的数据目录（`~/.magpie-mistral-pool/vibe-acp/...`，不写进系统 PATH），校验失败绝不落盘、绝不执行；下载失败才回退到 `uv tool install`。你自己用 `uv tool install` 装过、或用 `options.vibeAcpPath` 指定的副本**永远优先**，插件自装的那份只作最后兜底。
+
 在 `plugins.json` 里选择它：
 
 ```jsonc
@@ -169,6 +171,8 @@ vibe-acp --version
 
 `whoami` 的读取以 console 的 origin 为根：基址末尾的 `/v1`（或 `/api/v1`）会先被剥掉再拼 `/api/vibe/whoami`，所以永远不会打到 `/v1/api/vibe/whoami`。
 
+登录地址会先校验再跳转：浏览器拿到的 `sign_in_url` 必须与 console **同源**，轮询地址必须落在 console 的 `/api` 路径下，否则直接拒登——避免把登录 token 送到第三方域。改 `options.consoleBase` 时同样按此规则校验。
+
 ## 计费：两本账
 
 用账号的 bearer key 读 `GET /billing/subscription` 与 `GET /billing/budget`：`vibe_budget` 显示为 **Monthly Vibe**，`api_budget` 显示为 **Platform API credits**。key 实际扣的那本账参与路由判定，另一本标 `aside`。
@@ -183,6 +187,8 @@ vibe-acp --version
 ## 模型
 
 优先用账号实时的 `GET /model-catalog?surface=vibe-code`，失败回落 `GET /models`，再回落内置的 Vibe surface 列表。Vibe（或身份未知）的 key 看不到 `codestral`、`ministral`、`pixtral`（它们走 API surface）；API key 只有在 `options.includeApiSurface: true` 时才看得到。
+
+从 v0.2.6 起，两个实时端点都失败时还会读一份 **Vibe CLI 自己缓存的模型目录**（`<VIBE_HOME>/model_catalog_cache.json`：按账号 map、30 天 TTL、按 id 去重）作为**最后兜底**。它只顶替静态表、绝不覆盖实时结果，命中时同样标 `fellBack`；缓存不存在、半写入或损坏都静默回退到静态表，不影响启动。
 
 ## 传输
 
@@ -277,6 +283,8 @@ REPLAY_OVERFLOW 拒收，与重放路径口径一致，不再静默截断。
 代理只解析一次（插件直连与子进程严格同源）、Windows `.cmd`/`.bat` 统一经 `ComSpec` 启动（含空格、`; , =` 等元字符与空参数的实参会整段加引号），
 计费单边失败只写诊断而不再误标 `signIn: "expired"`。
 
+从 v0.2.6 起：回环 MCP listener 对畸形请求目标（`//[`、`//%5B` 等会让 `new URL` 抛错的写法）不再崩宿主进程，一律回 400 并保持服务可用；没有 `vibe-acp` 时可自动下载钉版本官方构建（见「引擎 acp」，校验失败不落盘、不执行，已装副本优先）；登录 URL 增加同源/路径校验（见「登录」）；模型列表在两个实时端点都失败时多一层 Vibe 目录缓存兜底（见「模型」）。`magpie.maxConcurrency` 维持 4（桥内 `maxSessions` 已是 8），等真实多窗口宿主数据再决定是否对齐。
+
 ## 排错
 
 | 现象 | 处理 |
@@ -298,6 +306,7 @@ REPLAY_OVERFLOW 拒收，与重放路径口径一致，不再静默截断。
 - 不伪造 User-Agent、不模拟客户端指纹、不做多 key 轮换；多账号与轮换交给 Magpie 原生能力。
 - 出站请求头走白名单清洗，只保留必要字段，不透传宿主的杂项头。
 - 只读 `billing` / `whoami`，不在本地落额度缓存。
+- 回环 MCP listener 在鉴权之前先做 URL 解析，畸形请求目标会让 `new URL` 抛错；v0.2.6 起捕获并回 400，避免本机任意进程无需 Bearer 就能打崩宿主。
 - ACP 子进程的运行时临时目录（`VIBE_HOME` / runner）在退出、异常重置与下次启动时清理（Windows 走 `taskkill /T` 兜底，并清扫超过 24 h 的孤立目录）；会话存储根按 key 隔离在 `~/.magpie-mistral-pool/<keyId>/sessions`，只含 CLI 自身的会话记录、不含凭证，并按 `sessionRetentionDays` / `maxSavedSessions` 自动轮换。
 
 ## 测试

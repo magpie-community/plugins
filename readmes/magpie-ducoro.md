@@ -8,7 +8,7 @@
 
 A Magpie plugin for setting up Ducoro Bots with models, connectors, skills, and instructions from Magpie.
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-2563EB?style=flat&labelColor=1F2A37)](./LICENSE) [![Version: 0.4.11](https://img.shields.io/badge/Version-0.4.11-D9381E?style=flat&labelColor=1F2A37)](./package.json) [![Language: JavaScript](https://img.shields.io/badge/Language-JavaScript-0E8274?style=flat&labelColor=1F2A37)](./lib/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-2563EB?style=flat&labelColor=1F2A37)](./LICENSE) [![Version: 0.4.12](https://img.shields.io/badge/Version-0.4.12-D9381E?style=flat&labelColor=1F2A37)](./package.json) [![Language: JavaScript](https://img.shields.io/badge/Language-JavaScript-0E8274?style=flat&labelColor=1F2A37)](./lib/)
 
 [Go to Quick Start](#quick-start)
 
@@ -28,13 +28,13 @@ Use Magpie’s default model across Bots or configure each Bot individually. Pre
 
 ## Installation
 
-In Magpie, open **Plugins → Add a plugin** and enter `github:YE4IM/magpie-ducoro#v0.4.11`. From a terminal, you can use the Magpie CLI.
+In Magpie, open **Plugins → Add a plugin** and enter `github:YE4IM/magpie-ducoro#v0.4.12`. From a terminal, you can use the Magpie CLI.
 
 ```bash
-magpie plugin add github:YE4IM/magpie-ducoro#v0.4.11
+magpie plugin add github:YE4IM/magpie-ducoro#v0.4.12
 ```
 
-To install from an archive, extract the release source and add the extracted folder by absolute path. Stop the current plugin host before switching versions. [Release v0.4.11](https://github.com/YE4IM/magpie-ducoro/releases/tag/v0.4.11)
+To install from an archive, extract the release source and add the extracted folder by absolute path. Stop the current plugin host before switching versions. [Release v0.4.12](https://github.com/YE4IM/magpie-ducoro/releases/tag/v0.4.12)
 
 ## Quick Start
 

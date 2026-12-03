@@ -7,7 +7,7 @@ An open-source, zero-dependency multi-device token usage dashboard plugin for [M
 ## Highlights
 
 - **Works out of the box**: local usage (gateway requests plus Magpie-discovered Claude Code, OpenCode, Codex, and Antigravity sessions) renders with zero setup.
-- **Independent multi-device aggregation**: workstations, laptops, and headless `magpie serve` nodes publish automatically via Magpie's read-only hooks — no external cron jobs.
+- **Independent multi-device aggregation**: the plugin can [sync on a schedule](docs/configuration.md#scheduled-sync) while its service runs. Gateway requests can also trigger publishing on headless `magpie serve` nodes.
 
 ## Installation
 
@@ -34,7 +34,7 @@ To combine usage across multiple machines:
 
 1. Create a dedicated **Private** GitHub repository (empty is fine; do not reuse Magpie's config sync repo or a public repo).
 2. Create a GitHub **Fine-grained PAT** scoped strictly to that repository (`Contents: Read and write` for publishing machines, or `Contents: Read-only` for viewer-only machines).
-3. Enter the repository and PAT in **Multi-Device Usage → Settings**, click **Test connection**, then **Save and sync** (or configure via `magpie plugin options` + `MAGPIE_MULTI_USAGE_GITHUB_TOKEN` on headless `magpie serve` nodes).
+3. Enter the repository and PAT in **Multi-Device Usage → Settings → Sync Repository**, click **Test connection**, then **Save and sync** (or configure via `magpie plugin options` + `MAGPIE_MULTI_USAGE_GITHUB_TOKEN` on headless `magpie serve` nodes).
 
 See the full **[Configuration Guide](docs/configuration.md)** for step-by-step GitHub PAT creation instructions, the complete Settings page walkthrough, plugin options and environment variables, headless `magpie serve` setup, and troubleshooting.
 

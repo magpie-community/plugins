@@ -1,6 +1,10 @@
 # DuMate-bridge
 
-DuMate-bridge 是 Magpie 的供应商插件。它把 Magpie 发来的 OpenAI Chat Completions 请求转换为百度搭子 DuMate Agent API 的会话与事件，再把回复转换回 Magpie 可用的格式。插件直接使用 `https://api.dumate.cn/api/dma/v1`，不需要阿里云百炼或百度千帆的密钥。
+**GitHub 源码仓库 · <https://github.com/DaBinBinah/DuMate-bridge>**
+
+DuMate-bridge 是 Magpie 的供应商插件。它把 Magpie 发来的 OpenAI Chat Completions 请求转换为百度搭子 DuMate Agent API 的会话与事件，再把回复转换回 Magpie 可用的格式。
+
+**这是 DuMate 企业版的反代 Magpie 插件，个人版无法使用！**
 
 ## 安装
 
@@ -17,6 +21,12 @@ magpie provider test dumate-bridge qwen4-max
 登录时输入 **DuMate API Key**。模型列表直接显示模型 ID，例如 `qwen4-max` 和 `claude-haiku-5-5`；模型选择器中的供应商 ID 是 `dumate-bridge`，完整模型 ID 例如 `dumate-bridge/qwen4-max`。DuMate 的显示名称 `BC-5.5-H` 对应模型 ID `claude-haiku-5-5`。
 
 插件按账号从 DuMate 获取模型列表。成功获取的模型 ID 会按 API Key 的哈希分别保存在 Magpie 配置目录；接口暂时不可用时使用该账号最近一次成功的目录，缓存文件不含密钥。首次请求会为该账号创建一个名为 `DuMate-bridge-<哈希>` 的 Agent 和云环境，之后复用；每次聊天使用独立 Session。Agent 的内置工具默认关闭，Magpie 发来的函数工具会映射为 DuMate 自定义工具，结果会回填到原 Session。
+
+## 多轮对话与上下文
+
+同一个对话的后续消息会继续使用同一个 DuMate 会话，历史保存在 DuMate 服务端，插件只发送最新一条消息。会话在内存中保留 30 分钟、最多 256 个；对话被编辑、压缩或插件重启后，会新建会话并重新发送整理后的历史。
+
+模型上下文按各厂商官网填写：GPT 1,050,000（输入最多 922,000）、Claude 1,000,000、Kimi K3.1 1,048,576，DeepSeek、Qwen、GLM、ERNIE 1,000,000；未知模型使用 128,000。DuMate 每轮还会在服务端追加自己的提示，实际可用空间略小。
 
 ## 已支持
 

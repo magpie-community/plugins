@@ -67,6 +67,20 @@ magpie library plugin list
 第二条应显示 `magpie-compaction-breaker 3 hooks → codex`。最后把“下次启动 Codex 时信任
 hooks 审查里的 `PreCompact`、`SessionStart` 和 `UserPromptSubmit`”转告用户。
 
+## 查看运行记录
+
+插件自带一个只读 CLI，直接检查本机状态：
+
+```bash
+bun bin/breaker.mjs status          # 会话、churn、trip 和插件版本
+bun bin/breaker.mjs events --limit 20  # 最近的警告/阻断事件
+bun bin/breaker.mjs show <session>  # 单个会话的状态与事件
+bun bin/breaker.mjs doctor          # 版本、安装副本和 Codex hooks 自检
+```
+
+所有查看命令都支持 `--json`。`events` 还支持 `--session`、`--since 7d` 和 `--limit`；
+完整参数见 [配置](docs/configuration.md#状态与-checkpoint)。
+
 ## 警告怎么送到模型
 
 `PreCompact` 的 `systemMessage` 只显示在界面上，不会进入模型上下文。真正让 agent 看到
@@ -80,6 +94,8 @@ checkpoint 要求的是另外两个注入点：
 新增或修改 hook 后，已经在运行的 Codex 不会热加载，必须退出并重新启动一次，并在 hooks
 审查里信任新条目。`UserPromptSubmit` 解决的是 hook 已加载后“压缩被中止、没有
 `SessionStart(compact)`”的断层，不能绕过首次加载和信任。
+插件更新后如何让已有会话用上新版本，以及如何验证，见
+[安装、更新与回滚](docs/install.md#更新后已有-agent-会话怎么用上)。
 
 ## 文档
 
@@ -87,7 +103,8 @@ checkpoint 要求的是另外两个注入点：
 | --- | --- |
 | [安装、更新与回滚](docs/install.md) | 界面与 CLI 安装、两层分别怎么更新、试装隔离、运行环境、回滚 |
 | [工作原理](docs/how-it-works.md) | 为什么需要、两层拦截、Codex 压缩路径、状态机、检测范围、会话归并 |
-| [阻断判据设计](docs/blocking-criteria.md) | Codex 低产出压缩的指标、阈值、状态机、失败边界与校准方法 |
+| [干预判据设计](docs/intervention-criteria.md) | Codex 低产出压缩的警告/阻断判据、指标、状态机、失败边界与校准方法 |
+| [RFC：离线 review 与外部 agent 分析接口](docs/rfc/0001-review-and-explain-interface.md) | 插件只导出证据、校验产物；LLM 由外部 agent 提供，不参与阻断判定 |
 | [配置](docs/configuration.md) | 模式、网关参数、Codex 环境变量、状态与 checkpoint、风险判断 |
 | [开发](docs/development.md) | 测试命令、覆盖范围、代码结构 |
 

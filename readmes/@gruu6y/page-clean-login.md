@@ -29,7 +29,7 @@
 | **npm 包名 / 仓库** | `@gruu6y/page-clean-login` · [GitHub](https://github.com/Gruu6y/magpie-clean-login) |
 | **人类安装入口** | magpie → **Plugins** → **Discover** → **Unofficial** → 搜索 **Clean Login** 安装 |
 | **支持平台** | **Windows x64** · **macOS（Apple Silicon 完整验证 / Intel 尽力支持）** · **Linux x64 / arm64** |
-| **运行时与浏览器** | Bun **≥ 1.4.2**（仅 CLI 可用 Node **≥ 20** 或 Bun **≥ 1.4.2**）；内置一次性下载的精简 Camoufox（`158.0.1-beta.41`，153–176 MB，sha256 校验）与 `fpgen` 模型（下载约 **1.56 MB**，解压约 **213 MB**） |
+| **运行时与浏览器** | Bun **≥ 1.4.2**（仅 CLI 可用 Node **≥ 20** 或 Bun **≥ 1.4.2**）；内置一次性下载的精简 Camoufox（`159.0-beta.43`，161–184 MB，sha256 校验）与 `fpgen` 模型（下载约 **1.56 MB**，解压约 **213 MB**） |
 | **核心页面** | **供应商** · **代理 IP** · **账号** · **资产** · **使用说明**（四语言，自动跟随 magpie 深浅色，开启 `keepAlive` 且切后台自动暂停轮询） |
 | **Agent 一步接入** | 通过 `<dataDir>/service.json` 动态发现服务端口（回退 `3492`）；运行 `clean-login agent` 或 `GET /api/agent`（带 `x-clean-login-token`，变更接口另需 `x-clean-login-client: 1`）获取全量紧凑 JSON 摘要；异步接口支持 `--wait` / `?wait=<ms>` 免轮询 |
 | **核心边界** | 一个账号、一套固定指纹、一条固定出口；**不绕过验证、不替你注册账号、零遥测** |
@@ -96,20 +96,20 @@
 | 宿主 | [magpie](https://usemagpie.ai)（带 Plugins 面板） |
 | 操作系统 | **Windows x64 · macOS（Apple Silicon / Intel）· Linux x64 / arm64** |
 | 运行时 | Bun **≥ 1.4.2**（仅运行随附 CLI 时，Node **≥ 20** 或 Bun **≥ 1.4.2** 均可） |
-| 磁盘空间 | 首次下载 **153–176 MB**（随平台而定）+ **~1.56 MB** `fpgen` 模型压缩包，安装阶段需要约 **1 GB** 可用空间（含浏览器解压、约 **213 MB** `fpgen` 解压后模型与 256 MB 安全余量），仅需一次 |
+| 磁盘空间 | 首次下载 **161–184 MB**（随平台而定）+ **~1.56 MB** `fpgen` 模型压缩包，安装阶段需要约 **1 GB** 可用空间（含浏览器解压、约 **213 MB** `fpgen` 解压后模型与 256 MB 安全余量），仅需一次 |
 | 网络 | 仅用于你显式发起的操作：代理测速、信任分与身份检测、登录浏览器下载、供应商登录 |
 
-各平台精简 Camoufox（`158.0.1-beta.41`，解包前强制校验固定 sha256）实测包体：
+各平台精简 Camoufox（`159.0-beta.43`，解包前强制校验固定 sha256）实测包体：
 
 | 平台与架构 | 压缩包下载 | 解压后大小 | 验证状态 |
 | --- | --- | --- | --- |
-| **Windows x64** (`win32:x64`) | ~176 MB | ~433 MB | 完整验证 |
-| **macOS Apple Silicon** (`darwin:arm64`) | ~154 MB | ~378 MB | 完整验证（含真实 macOS Camoufox + WKWebView E2E，日常推荐） |
-| **macOS Intel** (`darwin:x64`) | ~162 MB | ~398 MB | 尽力支持（Rosetta 2 冒烟通过，按进程架构自动命中） |
-| **Linux x64** (`linux:x64`) | ~159 MB | ~395 MB | 完整验证 |
-| **Linux arm64** (`linux:arm64`) | ~153 MB | ~371 MB | 完整验证 |
+| **Windows x64** (`win32:x64`) | ~184 MB | ~444 MB | 完整验证（真实 headless 页面启动） |
+| **macOS Apple Silicon** (`darwin:arm64`) | ~163 MB | ~386 MB | 完整验证（严格签名校验 + 真实 headless 页面启动） |
+| **macOS Intel** (`darwin:x64`) | ~175 MB | ~409 MB | 完整验证（严格签名校验 + Rosetta 2 headless 页面启动） |
+| **Linux x64** (`linux:x64`) | ~168 MB | ~411 MB | 完整验证（WSL 原生 Linux headless 页面启动） |
+| **Linux arm64** (`linux:arm64`) | ~161 MB | ~386 MB | 包体、字体与校验和已验证；本轮无原生 arm64 主机做启动测试 |
 
-> **macOS 精简包说明：** 精简构建移除了上游 zip 内约 2.1 GB 的 `Camoufox.app/Contents/Resources/fonts/` 多余字体包并保留系统/哨兵字体。为修复删减字体后 `_CodeSignature/CodeResources` 校验失效的问题，macOS 精简 `Camoufox.app` 会执行临时签名重签（`codesign --force --deep --sign -`）并经过 `codesign --verify --deep --strict` 严格校验，插件侧不做 notarize，Gatekeeper 不拦截未带隔离属性的文件。构建脚本见 [`scripts/build-slim-artifact.mjs`](scripts/build-slim-artifact.mjs)，产物校验清单见对应 release 的 `inventory.json`。暂不支持其他架构，需要请提 [issue](https://github.com/Gruu6y/magpie-clean-login/issues)。
+> **macOS 精简包说明：** 精简构建移除了上游 zip 内约 2.1 GB 的 `Camoufox.app/Contents/Resources/fonts/` 多余字体包并保留系统/哨兵字体。为修复删减字体后 `_CodeSignature/CodeResources` 校验失效的问题，macOS 精简 `Camoufox.app` 会执行临时签名重签（`codesign --force --deep --sign -`）并经过 `codesign --verify --deep --strict` 严格校验，插件侧不做 notarize，Gatekeeper 不拦截未带隔离属性的文件。构建脚本见 [`scripts/build-slim-artifact.mjs`](scripts/build-slim-artifact.mjs)，产物校验清单见对应 release 的各平台 `inventory-*.json`。暂不支持其他架构，需要请提 [issue](https://github.com/Gruu6y/magpie-clean-login/issues)。
 
 <a id="install"></a>
 
@@ -137,7 +137,7 @@
 
 打开插件的 **供应商** 页，在顶部 **登录浏览器设置** 卡片点击 **准备浏览器**：
 
-- 下载对应平台的精简 Camoufox（**153–176 MB**，sha256 校验）与 `fpgen` 指纹模型（压缩包下载约 **1.56 MB**，解压后占磁盘约 **213 MB**），并预置 GeoIP MMDB 数据库到插件独立缓存目录，不影响你日常用的浏览器。
+- 下载对应平台的精简 Camoufox（**161–184 MB**，sha256 校验）与 `fpgen` 指纹模型（压缩包下载约 **1.56 MB**，解压后占磁盘约 **213 MB**），并预置 GeoIP MMDB 数据库到插件独立缓存目录，不影响你日常用的浏览器。
 - 徽标变为 **已就绪** 即完成；中途可取消，失败可重试。
 
 ### 第 2 步：添加并测试代理出口
@@ -173,7 +173,7 @@
 
 ![账号页：按供应商筛选、A/B/C/D 判定图例、每个账号固定的指纹、上次登录的地区与出口](assets/screenshot-accounts.png)
 
-- **身份检测**：点行内 **检测** → **开始检测**，插件会用该账号固定的指纹通过指定出口访问第三方站点 `who.1ms.dog`，返回 **`A`–`F` 评级**（其中 `A 干净·可以用 / B 可用·有痕迹 / C 建议换出口 / D 不要用这个出口`，以及更低等级 `E`/`F`）。拿到 `C`–`F` 建议换出口重登。
+- **身份检测**：点行内 **检测** → **开始检测**，插件会用该账号固定的指纹通过指定出口访问第三方站点 `who.1ms.dog`，返回 **`A`–`F` 评级**（其中 `A 干净·可以用 / B 可用·有痕迹 / C 建议换出口 / D 不要用这个出口`，以及更低等级 `E`/`F`）。拿到 `C`–`F` 建议换出口重登。检测会在桌面打开一个隔离的**有头浏览器窗口**，读完判定即关闭；无显示环境的 Linux 则为无头。站点识别无头浏览器并拒绝出判定时会报 `headless_detected`，此时改用有头（页面默认即有头，CLI 加 `--headed`）重试。
 - **普通重登 vs 更换指纹**：普通的「重新登录」会**沿用旧指纹**；只有点 **更换指纹** 才会抽一套新指纹重登并删除旧浏览器配置（且仅在前置检查与浏览器启动就绪后才替换，失败不会破坏旧配置），账号和凭据都会保留。
 
 > **免责口径：** `who.1ms.dog` 是第三方站点的第二意见，**不等于供应商风控结论，也不是本插件自建的指纹评分。**
@@ -271,7 +271,7 @@
 | | `signin status [--wait ms]` / `signin code <code>` / `signin cancel` | 查询登录状态 / 提交一次性验证码 / 取消登录 |
 | | `native start --provider ID [--proxy ID\|direct] [--account KEY] [--rotate] [--wait ms]` / `native status [--wait ms]` / `native paste <text>` / `native cancel` | 驱动 magpie 原生供应商登录（`codex` / `copilot` / `gemini` 等，支持指定出口、续用/轮换身份与粘贴回调） |
 | **环境与检测** | `env [--wait ms]` / `env prepare [--wait ms]` / `env cancel` | 查询、启动或取消一次性登录浏览器下载 |
-| | `check [status\|run\|cancel] <provider> <key> [--proxy ID] [--wait ms]` | 查询、启动（`check run`）或取消账号 `who.1ms.dog` 身份检测（返回 `A`–`F` 评级） |
+| | `check [status\|run\|cancel] <provider> <key> [--proxy ID] [--headed\|--headless] [--wait ms]` | 查询、启动（`check run`）或取消账号 `who.1ms.dog` 身份检测（返回 `A`–`F` 评级；`--headed`/`--headless` 覆盖窗口模式默认） |
 | **市场与反馈** | `market status` / `market install <package>` | 查询市场安装任务 / 从 magpie 市场安装供应商插件 |
 | | `report --provider ID [--note TEXT] [--language LANG]` | 生成脱敏的供应商问题报告正文 |
 
@@ -337,7 +337,7 @@ bun bin/clean-login.mjs score cancel
 | 现象 | 怎么办 |
 | --- | --- |
 | 某张供应商卡没有 **添加账号** | 卡片上会写明原因：市场条目需先在 magpie 安装对应插件（可直接点安装或用 `market install`）；已安装插件则需暴露可驱动的登录方式。 |
-| 登录浏览器显示*未安装* / 下载失败 | 首次运行会下载对应平台的精简包（153–176 MB：Windows x64 约 176 MB、macOS x64 约 162 MB、macOS arm64 约 154 MB、Linux x64 约 159 MB、Linux arm64 约 153 MB）与 `fpgen` 模型（下载约 **1.56 MB**，解压约 **213 MB**），解包前做 sha256 校验。请检查约 1 GB 可用磁盘空间与网络后重试。 |
+| 登录浏览器显示*未安装* / 下载失败 | 首次运行会下载对应平台的精简包（161–184 MB：Windows x64 约 184 MB、macOS x64 约 175 MB、macOS arm64 约 163 MB、Linux x64 约 168 MB、Linux arm64 约 161 MB）与 `fpgen` 模型（下载约 **1.56 MB**，解压约 **213 MB**），解包前做 sha256 校验。请检查约 1 GB 可用磁盘空间与网络后重试。 |
 | 登录报错 `no_url` 或 `method_input_required` | 该供应商登录方式要求先填字段（手机号、站点、密钥）。补全后重试；仍失败请点卡片上的 **报告问题**。 |
 | SOCKS5 代理连接或认证失败 | v0.3.0 会按需启动本地 `127.0.0.1` HTTP-to-SOCKS5 桥接代理，使无认证和带认证的 SOCKS5 均能同时覆盖隔离浏览器与插件 `authorize()` / `callback()` / 续期请求；若仍失败，请核对 SOCKS5 主机、端口、用户名/密码与本机回环监听是否被安全软件拦截。 |
 | 代理测试失败 | 测试直接走该代理真实建连，绝不退回直连。检查主机、端口、账号密码，以及出口能否访问目标站点。 |

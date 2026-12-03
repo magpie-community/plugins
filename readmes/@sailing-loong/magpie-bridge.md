@@ -33,6 +33,8 @@
 
 界面示意由实际 Flutter 组件渲染，账号与数值均为虚构数据。
 
+在「应用 → 全部账号」可以按手机尾号或邮箱可见部分搜索。登录后，LoongPass 使用该账号的授权核对平台资料，将脱敏手机号和邮箱分别保存在本机。账号昵称旁会列出两者，方便在辅助签到、模型权限和切换确认时辨认身份。已有账号也会在资料更新时补全。点进「账号资料」可查看平台提供的信息。两项都未提供时，可选填本机登录备注。
+
 ## 三分钟上手
 
 1. 从官网或 GitHub Release 下载对应系统的安装包。
@@ -52,7 +54,7 @@
 
 每个 Release 附带 `SHA256SUMS` 与 `SOURCE_COMMIT`，用于核对安装包和源码版本。Windows 安装版与便携包共用用户数据目录，应用内更新使用安装程序。
 
-当前 macOS 包使用本地签名，尚未进行 Developer ID 公证。Windows 包尚未配置 Authenticode 发布者签名。应用更新包另有发布密钥签名，由原生更新器验证。实际设备与功能验收范围记录在 [VALIDATION.md](VALIDATION.md)。
+从 1.0.4-beta.76 起，macOS 发布包使用 Developer ID Application 证书签名，并随应用附带 Apple 公证票据。Windows 包尚未配置 Authenticode 发布者签名。应用更新包另有发布密钥签名，由原生更新器验证。实际设备与功能验收范围记录在 [VALIDATION.md](VALIDATION.md)。
 
 ## 支持的平台
 
@@ -79,8 +81,8 @@ Codex 使用已安装官方客户端的登录流程，支持现有文件凭据�
 
 ## 模型、应用与账号
 
-- 在「模型」查看哪些账号能提供同一个官方模型。进入某个模型，在来源行开通、暂停或恢复这一个账号的参与。账号覆盖表也可直接操作。模型发布和 LoongPass Auto 的顺序在这里查看。
-- 在「应用」选择应用和地区。「开放模型」管理该应用可提供的模型名。「应用设置」管理 ZCode 赠送额度与已有个人 Plan 的使用范围，或对应应用的邀请码。账号详情可进一步收紧个人选择。
+- 在「应用 → 开放模型」选择这个应用可以提供的模型。国内版和海外版各有一份清单。打开账号的「用于本机模型」后，新旧账号都按所属应用的清单和各自的官方权益提供模型。升级时会清除旧版逐账号选择或暂停的模型。
+- 在「模型」按官方模型 ID 发布或停止发布，查看各应用来源、账号覆盖和实际可用状态。平台目录明确列出但当前套餐受限的型号会标注「当前套餐未开放」，仅已获该型号权益的账号可承接请求。在「应用设置」管理 ZCode 额度来源或 WorkBuddy 邀请码。ZCode 账号还可单独限用赠送额度。
 - 「调用用量」按所选期间展示实际使用的模型和承接账号，可继续查看单笔请求。无法核实的归因单独列出。改变当前供给权限保留之前的调用记录。
 
 ## 应用更新
@@ -119,7 +121,7 @@ LoongPass 的 Magpie 插件安装、独立发布、账号授权与社区收录�
 
 LoongPass 使用固定版本的 Magpie 原生插件宿主和完整上游插件包。原生插件负责授权、续期、模型目录和供应方请求；Magpie 负责客户端协议、模型分组、账号选路与推理恢复。
 
-1. 在「账号与积分」保存账号，在「模型连接」中开启要展示的模型，并在连接设置里开放对应账号。
+1. 在「应用」添加账号并启用模型调用，在该应用的「开放模型」选择允许的模型，再到「模型」发布给客户端。
 2. 展开连接设置，打开本机模型服务并点击「连接 Magpie」。应用通过 Magpie 原生命令安装本地插件、保存逐账号授权并同步模型分组。
 3. 在 Magpie 中选择 **loongpass/auto**（原生 ID 为 `group/loongpass-auto`），保持 LoongPass 运行。网关也接受旧的 `loongpass/auto` 请求别名。
 
@@ -129,7 +131,7 @@ LoongPass 使用固定版本的 Magpie 原生插件宿主和完整上游插件�
 
 在 Magpie 的「路由」中调整分组顺序，已连接的 LoongPass 每分钟检查一次。默认「模型优先」按这个顺序选择，组内沿用各模型的可用账号和额度排序。「积分到期优先」在相同的模型范围内先选可消费且最早到期的积分，到期相同再按 Magpie 顺序选择。账号没有任何可用候选时，「账号与积分」会标出“无可用模型”。
 
-应用启动、保存账号授权和「刷新账号与额度」会更新来源目录，运行期间每 15 分钟再查一次。已识别官方 ID 的新来源会在成功刷新后归入对应模型。新的标准 ID、未核实的别名或插件协议变动可能需要更新 LoongPass。
+应用启动、保存账号授权和「刷新账号与额度」会更新账号来源，运行期间每 15 分钟再查一次。客户端在启动和每 6 小时检查官网型号目录，校验签名后用新的厂商 ID 和已核实的渠道别名归组。网络中断时使用最近一次验证成功的目录或内置快照。新型号在「全部模型」可查，勾选发布后才加入 Magpie。渠道调用协议变更仍通过插件和应用更新交付。[官方型号目录](https://loongpass.com/catalog/v1/models.json) · [各应用模型授权与接入范围](docs/verification/2026-12-03-regional-model-connections.md)
 
 新会话优先使用本模型适用剩余额度最早到期的可用账号，到期未知的账号后置。同一会话、同一模型优先复用上次成功账号，账号不可用时由 Magpie 原生选路与恢复接续。已确认失效的授权、耗尽或过期的适用额度会退出可用候选。标准名称来自官方模型 ID，渠道别名保留原始调用 ID。尚未核实的模型保留来源标识，进入 auto 前需要确认其标准名称。
 
@@ -162,6 +164,17 @@ xcodebuild -resolvePackageDependencies -project macos/Runner.xcodeproj -scheme R
 python3 tool/check.py
 python3 tool/build_macos_release.py
 ```
+
+对外分发的 macOS ZIP 使用 Developer ID Application 证书签名，再提交 Apple 公证。安装证书及其私钥后，用 `xcrun notarytool store-credentials LoongPass` 在钥匙串保存并验证公证凭据。使用自己的 Apple Developer Team ID 打包。
+
+```bash
+python3 tool/notarize_macos.py build/macos/Build/Products/Release/LoongPass.app \
+  dist/LoongPass-macOS-universal.zip --team-id "$MACOS_DEVELOPER_TEAM_ID" --keychain-profile LoongPass
+```
+
+GitHub Actions 的 `macos-release` 环境只允许 `main` 分支和 `v*` 发布标签。环境变量为 `MACOS_DEVELOPER_TEAM_ID`、`NOTARY_KEY_ID`、`NOTARY_ISSUER_ID`。环境 Secrets 保存 `MACOS_CERTIFICATE_P12_BASE64`、`MACOS_CERTIFICATE_PASSWORD` 和 `NOTARY_KEY_P8_BASE64`，分别对应 Base64 编码的签名身份、导出密码和 Base64 编码的 App Store Connect 团队私钥。
+
+手动从 `main` 运行 Desktop release 并选择 macOS，可以取得已公证的 `LoongPass-macOS-universal` 候选包。签名任务核对同一次构建的提交和归档校验值，使用临时钥匙串签名，公证成功后装订票据，再检查最终 ZIP 的 Gatekeeper 结果和启动窗口。推送发布标签时，Sparkle 对该 ZIP 和更新清单签名。
 
 Windows 构建与打包可在 PowerShell 执行。
 

@@ -31,6 +31,40 @@ magpie plugin login agentrouter
 
 所有入口都提供端点选择和基础自定义头能力。账号名称从真实身份取得，显示别名通过添加后的 Magpie 原生“改名”设置；仅模型 API key 入口可选填写真实账号邮箱，因为模型 key 无法读取站点身份。账号级额外请求头、已有调用密钥 ID 放在可选高级设置中，不要求所有用户依次填密码、Cookie、访问令牌和各种备用凭据。
 
+### 模型端点类型（含 Gemini）
+
+站点地址和模型协议分开选择。五种登录入口都会在站点地址后询问「模型端点类型」：
+
+| 选择 | SDK | 默认模型 API 路径 |
+| --- | --- | --- |
+| 自动识别（默认） | 有 Gemini 端点声明的模型走 Magpie 的 Gemini 兼容，其余走 Responses | 按协议生成 |
+| OpenAI Responses | `@ai-sdk/openai` | `/v1/responses` |
+| OpenAI Chat Completions | `@ai-sdk/openai-compatible` | `/v1/chat/completions` |
+| Anthropic Messages | `@ai-sdk/anthropic` | `/v1/messages` |
+| Gemini 兼容 | `@ai-sdk/google` | `/v1beta/models/{model}:generateContent` 或 `:streamGenerateContent` |
+
+专门调用 Gemini 的账号可以直接选 **Gemini 兼容**；同一账号混用不同协议的模型，建议保持 **自动识别**，仅对需要的模型设置 SDK。账号级选择会作为所有模型的默认协议，并不意味着其他模型也支持它；模型权限仍由上游决定。优先级为：**单模型显式 SDK > 账号手动选择 > 供应商显式 SDK > 账号模型/本站 pricing 端点声明 > Responses 回退**。未保存新字段的旧账号继续自动识别，不修改身份、别名或凭据。
+
+自动模式不会因为模型还声明了 Chat 或 Messages 就改走这些端点，也不会把 Gemini 改送到 Responses。只有显式设置 `models.<模型>.also` 才提供备用协议。Gemini 兼容的请求格式转换和路由由 Magpie 执行，插件不改写 Gemini 请求体。模型列表按账号发现，不会把一个账号的 Gemini 权限分给其它账号。
+
+**已有账号不必删除或重新添加。** 可在 Magpie 的供应商配置中为目标模型设置 SDK，例如（`模型列表中的实际模型ID` 须替换为真实 ID）：
+
+```json
+{
+  "provider": {
+    "agentrouter": {
+      "models": {
+        "模型列表中的实际模型ID": {
+          "provider": { "npm": "@ai-sdk/google" }
+        }
+      }
+    }
+  }
+}
+```
+
+保存后正常刷新模型目录。共享的账号/供应商基础地址若以 `/v1` 或 `/v1beta` 结尾，会按当前协议切换版本；单模型显式 `provider.api` 则原样保留，需要自行填写完整基础地址。模型发现仍使用 OpenAI 格式的 `/v1/models` 和 Bearer 认证，Gemini 推理使用 `x-goog-api-key`；站点登录、余额和签到仍走原站点接口。
+
 账号密码、OAuth 和系统令牌入口会读取账号已有的调用密钥：只有一个有效密钥时使用它；存在多个时要求明确选择数字 ID，不擅自选第一条。没有有效密钥会明确失败，要求用户在站点管理好密钥后再连接。不会调用重置系统访问令牌的 `/api/user/token`，也不会自动创建、旋转或删除调用密钥。
 
 模型 API key 和系统 Access Token 是两类不同凭据，不能混用。API key 入口只提供模型发现和请求保护。
@@ -88,15 +122,33 @@ GitHub 也可选择这种完整网页登录后的交接方式。LinuxDO 的未�
 
 **没有默认模型。** 模型目录按账号发现，公共元数据只补充已发现模型的协议、能力、推理档位和上限，不凭公共定价表或注册表扩大账号可用列表。用户显式声明的模型和 API 地址作为人工覆盖保留，最终权限仍由上游校验。发现失败时保留可信缓存/显式配置，不退回写死的模型名单。
 
+### 按账号自动过滤模型权限
+
+AgentRouter 的模型全集与实际账号权限是两套数据，插件分别读取：
+
+| 站点接口 | 用途 | 是否发送账号凭据 |
+| --- | --- | --- |
+| `GET /api/pricing` | 模型全集、`enable_groups` 分组声明、端点/上限等元数据 | 否，匿名读取 |
+| `GET /api/user/models` | 当前账号**实际可用**的模型 ID 列表 | 是，使用该账号自己的 Cookie/系统令牌和 `New-Api-User` |
+| `GET /api/user/self` | 当前账号所属分组（`group`），用于交叉核对 | 是，同一账号 |
+
+当 `account.key` 存在时，插件先读取带鉴权的 `/v1/models` 作为该账号的基础发现结果；随后用 `/api/pricing` 补全模型全集，用 `/api/user/models` 过滤出该账号真正可用的模型。账号权限列表是过滤器：`/api/pricing` 里的其他模型即使看起来属于同一分组，也不会自动获得。`/api/user/self` 的 `group` 仅作为交叉核对/诊断信息，**不替代** `/api/user/models`；权限接口失败或未返回数组时，插件只保留该账号的 `/v1/models` 发现结果，不按公共分组猜测权限。
+
+只有密码、GitHub、LinuxDO、系统访问令牌或导入站点会话的账号具备站点身份，才能读取 `/api/user/models` 和 `/api/user/self`。仅模型 API key 的账号没有站点 Cookie/用户 ID，不能访问这两个接口；其模型列表仍来自带 API key 的 `/v1/models`，不会查询站点，也不会借用其他账号的权限。
+
+用户显式配置的 `models.<名称>` 是人工覆盖，刷新模型目录时不会被权限过滤静默删除；上游仍会校验其实际权限。`/api/pricing` 返回的 `enable_groups` 会保存在模型对象的 `groups` 字段中供诊断，但当前 Magpie 的模型目录不会导出这个字段，因此不要把它当作 UI 分组或路由权限。
+
 模型元数据逐字段按以下优先级解析：用户覆盖、账号 `/models` 声明、本站 `/api/pricing`、对应服务商注册表、原厂精确型号、可信同族信息，最后才使用宿主已有字段。读取 `limit.context/input/output`、`reasoning_options`、推理/工具/输入输出模态等能力；将原厂声明的 effort 转成 `capabilities.reasoning` 和 `variants`，不统一塞入 `low/medium/high/xhigh`。用户可通过 `variants.<档位>.disabled` 隐藏档位；显式 `reasoning: false` 禁用推理档位。仅有 toggle 或 budget 控制时不编造 effort 档位。注册表只补充总上下文 `context` 和输出上限 `output`，不提供 `input`：Magpie 把插件模型的 `input` 直接当作告知 agent（并导出给 Codex）的窗口，继承厂商规格会把 1M 总窗口压成 922k 输入上限，模型选择器的 1M 徽标也会因此消失；`input` 只认用户覆盖、账号声明、本站 pricing 或宿主已有配置。
 
 优先只读宿主的原始 `models.json` 缓存，避免宿主规范化时丢失 `reasoning_options`；缓存不可用时匿名读取 `https://models.dev/api.json`，不发送账号凭据。内存缓存每五分钟重新检查，可用插件选项 `modelsRegistryPath` 指定只读注册表路径。带日期的别名仅在完整基型号的多个已知版本一致时回退；其他同族回退必须有明确 family 声明，并且只补充原厂多个同族成员一致的字段。不同型号对 `none` 等档位存在分歧时不取并集。
 
 `context` 是总上下文，`input` 是独立输入上限，`output` 是输出上限，不互相冒充，也不通过相加猜测总窗口。缺失值保持未知；低优先级的上限不能覆盖更高优先级声明，也不能留下明显矛盾的窗口。Magpie 可能为 Codex 选择输入上限，并在 compact 模式下另设工作窗口；Codex 的工作窗口不等同于模型总上下文。**不要手改会重新生成的 Codex 模型目录**，更新插件并正常刷新模型，由宿主重新导出。
 
-模型 API 可以是 Responses、Chat Completions、Anthropic Messages 或 Gemini。用户显式 SDK/模型配置优先；不使用一个无条件的 loader `baseURL` 覆盖所有模型的独立地址。AgentRouter 元数据只写 `openai` 时无法区分 Chat 与 Responses，默认按该站点现有 Responses 接入，仍允许用户明确覆盖 SDK。
+模型 API 可以是 Responses、Chat Completions、Anthropic Messages 或 Gemini（Magpie「Gemini 兼容」协议）。协议优先级见「模型端点类型」；单模型显式 SDK/地址优先，不使用一个无条件的 loader `baseURL` 覆盖所有模型的独立地址。AgentRouter 元数据只写 `openai` 时无法区分 Chat 与 Responses，默认按该站点现有 Responses 接入，仍允许用户明确覆盖 SDK。
 
-自定义头不是某种登录的附加特权。模型请求原样透传 Magpie 已合并的本次请求/当前模型头；账号自定义头可以覆盖它们，不混合其他模型的头。兼容客户端标识（默认开启，可关闭）只在 Responses 协议上把网关替换掉的客户端身份恢复为 codex 客户端标识，账号自定义头仍然优先。登录、签到和账户信息等站点请求统一使用 Chrome 浏览器请求头（含 `Origin`/`Referer`），账号自定义头和会话导入的浏览器头优先于默认值。认证头使用当前账号的模型密钥，并按出站协议选择 Bearer、`x-api-key` 或 `x-goog-api-key`。站点 Cookie、系统令牌及用户 ID 不发送到模型接口。
+供应商开关「透传客户端请求头」开启后，正常请求原样保留 Magpie 交给插件的客户端头，不按客户端名称猜测或替换。当前 Magpie 可能先将签入型插件的客户端头替换成自己的标识；插件无法透传宿主未提供的原始头，因此即使实际客户端受支持，透传模式仍可能收到上游的 `unauthorized client detected`。关闭透传时才补兼容标识，已有 Claude Code 标识不改写。账号自定义头仍在最后覆盖，不混合其他模型的头。
+
+模型发现和能识别为宿主模型测试的请求使用兼容头，不受透传开关影响。兼容头不改变协议、路径或请求体。站点接口使用浏览器请求头，账号自定义头和会话导入的浏览器头优先。认证头使用当前账号的模型密钥，并按出站协议选择 Bearer、`x-api-key` 或 `x-goog-api-key`；站点 Cookie、系统令牌及用户 ID 不发送到模型接口。
 
 账号级自定义头不能直接覆盖认证、Cookie、Host、连接与长度等受管理字段；此类凭据应由对应登录方式维护。
 

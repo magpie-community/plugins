@@ -2,7 +2,7 @@
 
 > **双脑合流：Antigravity × GPT / 多 CLI 编排与并行蜂群工作台**
 >
-> 前台由 Gemini 陪你聊架构、看画面做验收，后台把重工程实现交给 GPT / Codex 及 11 种可插拔执行 CLI（支持隔离 Git Worktree 并行、原生线程分叉缓存复用、4 档双向硬门控与 Hive 像素蜂巢融合侧栏）。把执行交给蜂群，把判断留给自己。
+> 前台由 Gemini 陪你聊架构、看画面做验收，后台把重工程实现交给 GPT / Codex 及 11 种可插拔执行 CLI（支持隔离 Git Worktree 并行、原生线程分叉缓存复用、6 档分工与动态编排与 Hive 像素蜂巢融合侧栏）。把执行交给蜂群，把判断留给自己。
 
 [English Quick Start & Docs](./README.en.md) · [Antigravity Plugin README](./plugin/README.md) · [Releases](https://github.com/Tesla-SHT/gempt/releases) · [Third-Party Licenses](./THIRD_PARTY_LICENSES.txt)
 
@@ -90,7 +90,7 @@ gempt init --non-interactive
 | `gpt_ask` | `gempt_ask` | 同步咨询。传 `goal`，可选 `cwd`、`file_paths` 与 `session_id`。整理日志或摘要时传 `tier="chore"`。 |
 | `gpt_ctl` | `gempt_ctl` | 状态查询、转向、中止或回复 `ask_gemini`（`action="status"|"steer"|"interrupt"|"reply"`）。单任务结束后默认返回精简回执，设置 `full: true` 可读取完整 `msg`。在 Antigravity 打开 [GemPT](sidecar://gempt/gempt_live/) 侧栏，可切换至概览（含设置）、请求或会话。 |
 
-`gpt_run` 返回 `run_id`、`session_id` 和 `wait_command`。原样通过 `run_command(WaitMsBeforeAsync=500, NotificationTimeoutSeconds=600)` 后台执行返回的 `wait_command` 等待系统唤醒（终端手动等待可用 `gempt-wait <run_id>`、`gempt-wait id1,id2` 或 `gempt-wait --all id1,id2`）。续聊传 `session_id`。失败返工省略 `session_id` 开新线程。
+`gpt_run` 返回 `run_id`、`session_id` 和 `wait_command`。原样通过 `run_command(WaitMsBeforeAsync=500, NotificationTimeoutSeconds=1800)` 后台执行返回的 `wait_command` 等待系统唤醒（终端手动等待可用 `gempt-wait <run_id>`、`gempt-wait id1,id2` 或 `gempt-wait --all id1,id2`）。续聊传 `session_id`。失败返工省略 `session_id` 开新线程。
 
 新线程按 Antigravity 当前的 Gemini 家族配对，已知家族也可用 `gemini_family` 传入。回执用 `paired:<family>` 标识配对，用 `mcp` 标识未识别家族时走默认模型。旧脚本显式传入 `tier` 时仍按指定档位路由。
 
@@ -100,7 +100,7 @@ gempt init --non-interactive
 
 - **原生 Swarm 内核与工作台。** 用 `gpt_swarm` 分配工位，用 `gpt_board` 按频道通信。普通对话的单任务自动归入当前会话工作台。可在消息板管理频道，在图谱中查看蜂巢或导出提及关系 GIF。手动 AGY `/swarm` 工位沿用相同工作分工。
 - **MCP 编排供 Antigravity 使用。** 在 `Plugins → GemPT` 为 Hydrogen、Neon、Carbon 选择当前 Magpie 网关列出的任意模型（含用户在 Magpie 自建的路由组 ID；仓库任务要求该模型支持 Responses 和工具调用），或选择「默认模型」以使用 Magpie 探测到的默认 Codex 订阅模型。面板同时提供思考强度、Swarm、执行权限和实际 Token 占比。用 `/gempt` 编排任务，用 `/gempt-chore` 做摘要、压缩和分类。
-- **工作分工。** 按 GPT 未缓存 Token（未缓存输入 + 输出）占比分工。`gemini`（0%）阻止新派单与工位唤醒。`assist`（约 15%，目标区间 10–20%）允许咨询，每个用户回合另可执行一次 `gpt_run(access="inspect", workspace="inherit")`。`balanced`（约 50%，45–55%）每回合允许两次工作区读取、搜索或目录探查和一条非元数据命令，源码修改交给 GPT。`delegate`（80% 以上）将工作区探查、所有写入（含文档和配置）及非元数据命令交给 GPT。将调查、修改与验证合并派单，通过 `@peer [handoff]` 交接复核。 现有工位仍可查看或中止。保留 `gemini_first`、`gpt`、`gpt_first` 旧配置别名。
+- **工作分工。** 按 GPT 未缓存输入与输出的占比分工。`gemini`（0%）只用 Gemini，`assist`（约 15%）增加咨询与每轮一次只读检查，`copilot`（约 35%）允许 Gemini 与 GPT 双方写入，`balanced`（约 50%）共享编排并由 GPT 负责写入，`delegate`（约 80%）由 GPT 执行且 Gemini 仍可编排多工位，`autopilot`（约 92%）由 Gemini 单点对接 GPT 老大，由老大派手下、等齐并验收。保留 `gemini_first`、`gpt`、`gpt_first` 旧配置别名。
 - **并发模式。** `routing_policy.concurrency` 独立于工作分工，控制活动 GPT 工位上限和助手深度（`max_depth`）。`solo` 最多 1 个活动工位，深度 0。`auto`（默认）最多 3 个活动工位，深度 1，局部任务用 0–1 个，可并行或高风险任务用 2–3 个。`parallel` 最多 6 个活动工位，深度 1，遇到可独立推进的任务主动分派 2–4 个。用户明确要求「请并行开多个工位」时，本轮可超出配置的活动工位上限，`solo` 也可加一层助手。
 - **按范围派单。** 审阅 1–5 个已知文件用同步 `gpt_ask(file_paths)`。单模块改动用 `gpt_run` 或一个 Swarm 工位。需要多工位时，用一对多 `gpt_swarm` 按文件或领域分工，各工位在 `gpt_board` 用 `@peer [handoff]` 自主交接。
 
@@ -122,6 +122,7 @@ gempt print-mcp --installed
 - **本地数据**：配置与会话默认位于 `~/.config/gempt/`（可用 `GEMPT_CONFIG`、`GEMPT_SESSIONS_DIR` 覆盖）。
 - **工作区边界**：Antigravity stdio `gpt_run` 默认 `access="change"` 并沿用配置的 Codex 沙箱（推荐 `workspace-write`）。建议在外部/敏感环境中配置环境变量 `GEMPT_WORKSPACE_ROOT` 限定允许访问的根目录。
 - **只读与 Worktree 隔离**：`access="inspect"` 严格禁止搭配 `workspace="share"`；`workspace="share"` 从已提交的 `HEAD` 检出（工作区未提交改动不会自动带入），创建时禁用目标仓库 Git hooks，并校验 worktree 归属。
+- **执行权限与联网**：两项设置默认关闭。`codex.unrestricted_inspect: true` 让检查任务也采用 `codex.default_sandbox`，包括续聊和派生。设为 `danger-full-access` 时，检查任务拥有当前用户的读写权限。`codex.network_access: true` 为 Codex 的只读和工作区沙箱开启联网，并允许 OpenCode 的网页工具。Codex 实时搜索由其 `config.toml` 中的 `web_search = "live"` 控制。
 - **回环鉴权**：Magpie 控制面板仅监听 `127.0.0.1:3498`，校验 Host/Origin、`x-gempt-key` 及本机身份文件；共享 Codex `app-server` 仅监听回环并启用 capability-token 认证。
 - **Live 会话隔离**：GemPT 默认按当前绑定的宿主会话过滤（`scope="session"`），未绑定时默认不跨会话泄露历史运行，需显式切到 `scope="all"` 查看全部。
 

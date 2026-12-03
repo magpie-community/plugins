@@ -93,7 +93,7 @@ Get-Content -Wait "$HOME\.config\magpie\agy-native\daemon.log"
   - 端点意外退出、magpie 又没在运行时，这个变量会留到 magpie 下次检查（每 30 秒一次）或你注销为止，这期间新启动的 Antigravity 连不上 Google，打开 magpie 就会恢复。也可以手动删除：`Remove-ItemProperty 'HKCU:\Volatile Environment' CLOUD_CODE_URL`。
 - **改动要重启才生效**：打开或关闭这一行、调整注入的模型之后，都要重启 Antigravity；`agy` 要新开终端。
 - **本地端点承载 Antigravity 的全部 Google 流量**：所有请求都经过 `127.0.0.1:47390`。只要这一行开着、magpie 在运行，端点退出后插件会把它重新拉起。端点不在的那段时间，已经开着的 Antigravity 连不上 Google，重启 Antigravity 就能恢复直连。
-- **退出 magpie 时端点不退出**：已经开着的 Antigravity 照常使用 Google 的模型，magpie 的模型要等 magpie 回来才能用。magpie 退出 2 分钟以上、并且 30 分钟里没有任何请求（说明 Antigravity 也关了）时，端点删掉配置块（Windows 上是环境变量）后退出，之后启动的 Antigravity 直连 Google。再打开 magpie 就会恢复。
+- **退出 magpie 时端点不退出**：已经开着的 Antigravity 照常使用 Google 的模型，magpie 的模型要等 magpie 回来才能用。magpie 退出 2 分钟以上、并且 30 分钟里没有任何请求（说明 Antigravity 也关了）时，端点删掉配置块（Windows 上是环境变量）后退出，之后启动的 Antigravity 直连 Google。再打开 magpie 就会恢复。电脑睡眠的时间不计入这两个时长。
 - **更新插件时**（`magpie plugin update`）：新版本的端点先启动，等旧端点手上的请求都跑完才接手，正在进行的任务不会被打断。如果 30 分钟里始终有请求在进行，旧端点到时也会让位，那时还没完成的请求会中断。
 - **Orchestrator 的取舍**：Google 下发的配置会让 Antigravity 把实验开关的刷新切到新的 AICode 服务。那条路不经过本地端点，几分钟后 magpie 模型就会从 Orchestrator 的候选名单里消失。为了保住名单，插件把 `use-aicode-mendel` 改为 false，让开关刷新继续走 Cloud Code。Google 能看到这个差异。用不到 Orchestrator 的话，把 `orchestrator` 设为 `off` 即可。
 - **账号风险**：

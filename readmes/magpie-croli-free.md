@@ -1,6 +1,10 @@
-# Croli 免费路由 Croli Free：自动发现、多账号独立聊天、积分余额、每日签到（macOS / Windows）
+# Croli 免费路由 Croli Free：自动发现、多账号独立聊天、积分余额、每日签到与首次对话奖励（macOS / Windows）
 
-**解决的问题：Croli 插件自动发现失败、换号后账号被覆盖、退出账号后积分 401、网页授权账号只能看余额不能聊天、每天要手动去任务中心签到。优势：不用手填地址和 Key；网页登录复刻 Croli 桌面端的 OAuth 参数与 UA，登录后自动复用/注册本机设备，macOS / Windows 多账号各自签名聊天、不串号；积分余额、今日免费额度和每日签到一眼看到。**
+**解决的问题：Croli 插件自动发现失败、换号后账号被覆盖、退出账号后积分 401、网页授权账号只能看余额不能聊天、每天要手动去任务中心签到和领首次对话奖励。优势：不用手填地址和 Key；网页登录复刻 Croli 桌面端的 OAuth 参数与 UA，登录后自动复用/注册本机设备，macOS / Windows 多账号各自签名聊天、不串号；积分余额、今日免费额度、每日签到和每日首次对话奖励一眼看到。**
+
+> **安装**：`magpie plugin add magpie-croli-free` · [`magpie://plugin?name=magpie-croli-free`](magpie://plugin?name=magpie-croli-free)
+>
+> 想装 GitHub 上的最新代码：`magpie plugin add github:quinn929/magpie-croli-free`
 
 [Magpie](https://usemagpie.ai/) 供应商插件：自动发现 Croli 免费本机路由，也可以用网页授权单独登录任意 Croli 账号。macOS 上会优先复用 Croli 桌面端已经注册在本机的设备钥匙；账号没有桌面设备钥匙时，会自动注册一把只属于该账号的插件设备钥匙，为每个账号建立独立签名聊天路由，把 **GPT-6.1 Sol、Claude Opus 5.5、GPT-5.6 Sol、Claude Sonnet 5.5、DeepSeek V4.1 Flash** 放到模型选择列表前面。
 
@@ -11,6 +15,17 @@
 ![Croli 免费路由 Croli Free 的账号卡片：每个 Croli 账号独立显示积分余额与今日免费额度](https://github.com/user-attachments/assets/e841461d-a577-493f-8ef7-4c5aff7f9664)
 
 截图里的两个 Croli 账号各占一张卡片，余额和今日免费额度分开显示；换号后重新“自动发现本机 Croli”，旧卡片会保留而不是被覆盖（截图中账号名已打码）。
+
+## 0.6.0：每日首次对话奖励
+
+0.6.0 在每日签到之外，补上 Croli 的 `daily-first-chat` 任务：
+
+- **自动领取**：Magpie 每日调用 `auth.checkin` 时，插件先完成签到，再为每个账号读取任务中心；如果今天的 `daily-first-chat` 还没领取，就按 Croli 桌面任务中心的事件协议上报 `agent_turn_completed`，并回读 `autoGrantedCredits` 和任务状态。
+- **每个账号独立**：每个 Croli 账号用自己的 JWT、自己的 `eventId` 和自己的任务 `periodKey`；A 账号领取不会影响 B 账号，也不会拿 A 的令牌给 B 领取。
+- **防重复**：任务已经是 `claimed`/`completed` 时直接返回“今日已领取”，不会再次上报事件。
+- **可关闭**：Magpie 插件选项里关闭“自动领取每日首次对话”后，只保留原有的每日签到；账号卡片仍保留“领首次对话”手动按钮。
+- **链路说明**：真实调用 `/v1/chat/completions` 不会推进这个任务；Croli 任务中心使用的是 `POST /credits/v1/ops/events` 的 `agent_turn_completed` 事件。插件按这个客户端协议上报，不伪造聊天内容。
+- 401/403 仍只刷新当前账号的令牌；失败不会影响同一轮签到结果。
 
 ## 0.4.0：签到与自动签到
 
@@ -49,7 +64,8 @@ Croli 没有公开的“账号级云端聊天 API”。0.3.0 不是去调一个�
 - 按 Croli 账号的 JWT `sub` 生成独立 Magpie 账号；桌面导入和网页授权用同一个身份，重复授权只更新原卡片
 - 在账号卡片显示 Croli 积分余额与今日免费额度
 - **每日签到与自动签到**：按 `daily-checkin` 任务提交 `taskId`，回读连续签到天数；每个账号独立签到
-- **账号卡片“立即签到”按钮**：支持 Magpie 卡片操作时显示，已签到再点也不会重复领取
+- **每日首次对话奖励**：按 `daily-first-chat` 任务上报 `agent_turn_completed`，自动领取 200 积分；每个账号独立、已领取自动跳过
+- **账号卡片操作按钮**：支持 Magpie 卡片操作时显示“立即签到”和“领首次对话”，已领取再点也不会重复领取
 - 动态读取 `/models`
 - 登录、账户、设备注册和聊天请求都使用 Croli 桌面端 UA；不转发 Node/undici 的 `Accept`、`Accept-Language`、`sec-fetch-*`、`x-stainless-*`
 - API Key、设备私钥只保存在内存或本机配置中，不写入仓库和日志
@@ -73,11 +89,25 @@ http://127.0.0.1:<端口>/r/<当前路由>/v1
 
 ## 安装
 
-Magpie 插件发现页的索引来自 GitHub `magpie-plugin` 话题，索引刷新后可以直接搜到 **Croli Free**；索引还没刷新时，用下面的命令安装：
+npm 上的最新版包含每日签到、自动签到和每日首次对话奖励。推荐按包名安装：
 
-```powershell
+```bash
+magpie plugin add magpie-croli-free
+```
+
+也可以直接打开 Magpie 的插件详情页：
+
+```text
+magpie://plugin?name=magpie-croli-free
+```
+
+如果 npm 索引还没刷新，或想直接装仓库当前代码：
+
+```bash
 magpie plugin add github:quinn929/magpie-croli-free
 ```
+
+GitHub 上打了 `magpie-plugin` topic 的仓库也会出现在「非官方插件 · GitHub」，但这一栏按 Star 排序；刚发布的仓库可能排在很后面，用上面的包名或链接最稳。
 
 ## 使用
 
@@ -86,7 +116,7 @@ magpie plugin add github:quinn929/magpie-croli-free
 3. 选择“自动发现本机 Croli”。
 4. 要给其他账号、已退出账号或需要独立聊天的账号，选择“登录 Croli 账号（网页授权）”。
 5. 如果自动发现不到，选择“手动导入本地地址和 Key”。
-6. 要自动签到，在 Magpie 的插件/供应商设置里打开该供应商的“每日签到”；只想手动签到时，点账号卡片上的“立即签到”。
+6. 要自动签到和领取首次对话奖励，在 Magpie 的插件/供应商设置里打开该供应商的“每日签到”，并保持“自动领取每日首次对话”开启；只想手动操作时，点账号卡片上的“立即签到”或“领首次对话”。
 
 每个 Croli 登录账号会用自己的 JWT `sub` 作为 Magpie 的稳定身份，账号名来自 Croli 的账户资料接口（通常是邮箱）。切换到另一个 Croli 账号后再次点“自动发现本机 Croli”，Magpie 会新增第二个账号，而不是替换第一个。旧账号仍保留；在 macOS / Windows 上，旧账号可以直接走它自己的云端签名路由，不需要把 Croli 桌面端切回去。
 
@@ -200,13 +230,13 @@ Windows 上本机路由、自动发现、网页授权查积分、云端多账号
 
 上游免费池可能冷启动或排队。插件会把上游的 SSE `: PING` 心跳和错误原因透传；如果是账号/设备问题，会明确显示 `x-croli-device-auth` 原因码，而不是只显示 `ECONNREFUSED`。
 
-### 自动签到什么时候跑？
+### 自动签到和首次对话奖励什么时候跑？
 
-Magpie 每个北京日对每个已登录账号调用一次 `auth.checkin`，前提是你在 Magpie 的插件/供应商设置里打开了“每日签到”。插件不会自己在后台起定时器；关掉 Magpie 就不会跑。当天已经签过的账号会直接返回“今日已签到”，不会重复领取。
+Magpie 每个北京日对每个已登录账号调用一次 `auth.checkin`，前提是你在 Magpie 的插件/供应商设置里打开了“每日签到”。插件不会自己在后台起定时器；关掉 Magpie 就不会跑。当天已经签过的账号会直接返回“今日已签到”，不会重复领取。首次对话奖励默认跟随这次调用一起执行；在插件选项里关闭“自动领取每日首次对话”即可只签到。
 
-### 签到会用错账号吗？
+### 签到或首次对话奖励会用错账号吗？
 
-不会。签到和聊天一样在 Magpie 的账号作用域里运行，用这张卡片自己的 Croli JWT。A 账号的签到不会拿 B 账号的令牌；某个账号的令牌失效时，只会尝试刷新它自己的 refresh token。
+不会。签到、首次对话奖励和聊天一样在 Magpie 的账号作用域里运行，用这张卡片自己的 Croli JWT。A 账号不会拿 B 账号的令牌；某个账号的令牌失效时，只会尝试刷新它自己的 refresh token。首次对话事件还会为每个账号生成独立的 `eventId`，服务端按账号和任务周期分别处理。
 
 ## 开发
 
@@ -214,6 +244,8 @@ Magpie 每个北京日对每个已登录账号调用一次 `auth.checkin`，前�
 npm test
 npm run check
 ```
+
+发布流程见 [docs/RELEASING.md](./docs/RELEASING.md)。
 
 ## 声明
 

@@ -2,11 +2,11 @@
 
 **无需 Grok Build（Cursor）订阅也能用**：本插件把 **Magpie** 中配置的模型与路由组接入 Grok Build 的模型菜单，默认隐藏 Grok Build Auto 入口，保留 Grok Build 原有登录与 Tab 补全；也可开启「显示 Grok Build 官方模型」，让官方模型与 Magpie 模型同时可选。
 
-- **当前版本**：`0.2.50`（本地增强版）
-- **适配范围**：Grok Build（Cursor）3.28.x ～ 3.33.4（已实测；3.33.4 已验证）；控制台会读取本机实际版本，超出范围时标记「未验证」并建议先运行自检
-- **平台支持**：macOS（Apple Silicon 与 Intel x64，LaunchAgent 守护；Intel 引擎为 `bin/darwin-x64/cursor-magpie-bridge`）、Windows x64（登录自启动用启动文件夹 VBS，被安全软件拦截时自动回退到 `HKCU` Run 注册表项；控制台的「启动 / 重启」经按需计划任务拉起后台，Magpie 更换插件宿主不会影响桥接；`bin/win32-x64/cursor-magpie-bridge.exe`，无需管理员权限即可常驻；首次信任证书需一次管理员确认）与 Linux x64/arm64（systemd 用户单元守护，`bin/linux-<arch>/cursor-magpie-bridge`；证书写入 Grok Build `argv.json` 与用户 NSS 库，无需 root；无 systemd 用户实例时回退为分离进程）
+- **当前版本**：`0.2.58`（本地增强版）
+- **适配范围**：Grok Build（Cursor）3.28.x ～ 3.33.10（已实测；3.33.10 已验证）；控制台会读取本机实际版本，超出范围时标记「未验证」并建议先运行自检
+- **平台支持**：macOS（Apple Silicon 与 Intel x64，LaunchAgent 守护；Intel 引擎为 `bin/darwin-x64/cursor-magpie-bridge`）、Windows x64（登录自启动用启动文件夹 VBS，被安全软件拦截时自动回退到 `HKCU` Run 注册表项；控制台的「启动 / 重启」经按需计划任务拉起后台，Magpie 更换插件宿主不会影响桥接；0.2.51 起 Agents Window 通过接管开始菜单启动入口注入代理，控制台支持 Windows 运行态诊断；`bin/win32-x64/cursor-magpie-bridge.exe`，无需管理员权限即可常驻；首次信任证书需一次管理员确认）与 Linux x64/arm64（systemd 用户单元守护，`bin/linux-<arch>/cursor-magpie-bridge`；证书写入 Grok Build `argv.json` 与用户 NSS 库，无需 root；无 systemd 用户实例时回退为分离进程）
 - **与上游的关系**：基于 [nodlles/magpie-agent-cursor-bridge](https://github.com/nodlles/magpie-agent-cursor-bridge) `v0.2.2` 与本机 fork 增补，原生核心来自 [leookun/cursor-byok v1.0.1](https://github.com/leookun/cursor-byok/tree/v1.0.1)；Linux 适配参考 [Ice0828/magpie-agent-cursor-bridge-linux](https://github.com/Ice0828/magpie-agent-cursor-bridge-linux)
-- **本仓库定位**：公开增强版，GitHub topic 已标记 `magpie-plugin`；可从 Magpie 插件页安装 `github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.2.50`，也支持本机源码安装
+- **本仓库定位**：公开增强版，GitHub topic 已标记 `magpie-plugin`；可从 Magpie 插件页安装 `github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.2.58`，也支持本机源码安装
 - **变更记录**：[CHANGELOG.md](CHANGELOG.md)
 
 ---
@@ -35,7 +35,7 @@ Grok Build 的 Agent / Composer 默认只认自家订阅与官方后端。通过
 - 实际请求被本机代理截获，转成 Magpie 网关的 OpenAI 兼容请求；
 - 模型的返回再被翻译回 Grok Build 的流式协议，渲染成正常的回复、工具调用与思考过程。
 
-最终效果：在 Grok Build 里直接选择 `Opus`、`Sonnet`、`Fable` 或任意 Magpie 模型，计费与路由全部走 Magpie。同样的模型也可以在 Grok Build CLI（`cursor-agent`）中使用，见 [3.10](#310-接管-grok-build-clicursor-agent)。
+最终效果：在 Grok Build 里直接选择 `Opus`、`Sonnet`、`Fable` 或任意 Magpie 模型，计费与路由全部走 Magpie。同样的模型也可以在 Cursor CLI（`cursor-agent`）与 Grok CLI（`grok`）中使用，见 [3.10](#310-接管-cursor-cli-与-grok-cli)。
 
 ### 1.2 它不是什么
 
@@ -68,9 +68,12 @@ Grok Build 的 Agent / Composer 默认只认自家订阅与官方后端。通过
 | 最近调用与错误视图 | ✅ 0.2.28 |
 | 代理切换后自愈（残留安装锁 / launchd 半加载 / 启动结果可见） | ✅ 0.2.49 |
 | Windows 系统代理切换后桥接不再退出（按需计划任务启动） | ✅ 0.2.50 |
+| Windows Agents Window 代理注入（启动入口接管 + 专用兜底） | ✅ 0.2.51 |
+| Windows Agents Window 运行态诊断与 local-loop 修复 | ✅ 0.2.51 |
 | 控制台 GitHub 仓库入口 | ✅ 0.2.29 |
 | 一键停止并还原 Grok Build 代理 | ✅ 0.2.31 |
-| Grok Build CLI（`cursor-agent`）共用同一套桥接与模型 | ✅ 0.2.33 |
+| Cursor CLI（`cursor-agent`）共用同一套桥接与模型 | ✅ 0.2.33 |
+| Grok CLI（`grok`）模型端点注入（与 Cursor CLI 独立接管） | ✅ 0.2.52 |
 | Orca 聊天接管（官方入口 + 配置兜底） | ✅ 0.2.34 |
 | Orca 接管持久化与后台自动维持 | ✅ 0.2.35 |
 | 参数区分组多行与 `?` 悬浮说明 | ✅ 0.2.35 |
@@ -232,7 +235,7 @@ Grok Build 请求里的 `requested_model.model_id` 是桥接生成的 `model_has
 从 Magpie 插件页安装（推荐）——在 **Magpie → Plugins** 添加固定版本地址：
 
 ```text
-github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.2.50
+github:kingchen95272025/magpie-agent-cursor-bridge-enhanced#v0.2.51
 ```
 
 安装后在终端运行一次包内初始化：
@@ -266,6 +269,7 @@ Windows x64 不必使用终端：在 Magpie 的 **Grok Build（Cursor）· Magpi
 4. 安装目录为 `%LOCALAPPDATA%\magpie-cursor-bridge`，`releases\` 下只保留当前版本，旧版本在每次「启动」后自动清理。
 5. 若 Magpie 插件列表里同时登记了本仓库路径和 `%LOCALAPPDATA%\magpie-cursor-bridge` 两份，请移除其中一份；重复登记会让两个控制服务争用同一端口。安装器检测到重复时会给出提示，但不会擅自删除登记。
 6. Magpie 的 Agent 沙箱在 Windows 下拿不到进程环境，`connection.json` 实际由 Magpie 展开 `~` 写入 `%USERPROFILE%\.config\magpie-cursor-bridge\`；后台会同时读取该位置与 `%APPDATA%\magpie-cursor-bridge\`，无需手动复制。后台状态、数据库与 release 仍在 `%APPDATA%` / `%LOCALAPPDATA%`。
+7. Agents Window 的环境注入不走 shell rc（Windows 不解析登录 shell 环境），而是接管当前用户「开始」菜单中的 Grok Build 快捷方式：`wscript.exe` 运行隐藏启动器，启动器每次启动时读取桥接维护的 `agent-env.cmd` 并注入代理/证书变量后再启动 Cursor.exe。首次安装后请从「开始」菜单启动 Grok Build；任务栏固定项与桌面快捷方式不会被改写（详见 3.11）。
 
 Linux x64/arm64 同样可以在控制台点「启动」或在包目录执行 `bash setup.command`。Linux 的差异：
 
@@ -338,7 +342,7 @@ bash setup.command status    # 输出 status.json 原文
 
 ```json
 {
-  "version": "0.2.46",
+  "version": "0.2.51",
   "state": "connected",
   "mode": "lite",
   "engineMode": "lite",
@@ -405,17 +409,25 @@ bash setup.command uninstall
 | Windows 启动失败：`Access is denied` 或证书未受信任 | 证书未加入本机 Root，或取消了 UAC 授权 | 重新点「启动」，在管理员确认窗口选择「是」；确认 `certmgr.msc` 的「受信任的根证书颁发机构」中存在 `Cursor BYOK Local CA` |
 | Windows 启动失败：引擎退出码 1 / `requires an already trusted CA` | 旧版安装器只写入了当前用户证书存储，随包引擎只认本机存储 | 升级到本版本后重新点「启动」；首次会弹出一次 UAC |
 | Windows 切换 Clash / 系统代理后后台桥接停止 | 旧版 supervisor 由 Magpie 插件宿主派生，代理变化时 Magpie 更换插件宿主并结束旧进程树 | 0.2.50+ 已改为按需计划任务启动；升级后重新点一次「启动」让新启动链路生效 |
+| Windows Agents Window 报 `Model Not Available / Unknown model ID: <hash>`（同一安装的 IDE 窗口正常） | Windows 不解析登录 shell 环境，daemon 拿不到代理/证书；或从任务栏固定项、桌面快捷方式启动，绕过了启动入口 | 升级到 0.2.51+，从「开始」菜单启动一次 Grok Build；控制台「Agents Window」应显示启动入口已安装。仍失败时点「安装/修复 Windows 启动入口」，结束所有 Grok Build / Cursor 进程后重开 |
+| Windows 控制台「Agents Window」显示「连接未验证」 | Windows 无法读取其他进程的环境变量，只能按 Grok Build 进程（或独立 daemon）到桥接端口的 TCP 连接推断；刚启动或尚未发起模型请求时没有代理连接 | 先发一条消息再刷新；同时确认 daemon 未带 `--local-loop`，且 Statsig 状态不是「local-loop 缓存待重启」 |
+| Windows 提示「未找到 Grok Build 安装位置」 | Grok Build 安装在非默认目录，且开始菜单中没有可枚举的官方快捷方式 | 用官方安装器重建开始菜单快捷方式（或正常启动一次 Grok Build），再点「安装/修复 Windows 启动入口」 |
+| Windows 安装启动入口失败 | PowerShell / VBS 被安全软件或组策略拦截，无法改写开始菜单快捷方式 | 把 `%APPDATA%\magpie-cursor-bridge` 与 Grok Build 安装目录加入安全软件白名单后重试；卸载时会保留未恢复的入口并提示原因 |
 | Windows 日志出现 `EADDRINUSE` 或 agent id 重复 | Magpie 插件列表登记了两份本插件 | 在 Magpie 插件页保留一份，移除 `%LOCALAPPDATA%\magpie-cursor-bridge` 或仓库路径的其余登记 |
 | Windows 控制台「后台服务」显示未加载 | 登录自启文件被删除，或从未完成「启动」 | 检查 `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\local.magpie.cursor-bridge.vbs`；若曾因安全软件拦截而回退，另查 `reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v local.magpie.cursor-bridge`。重新点「启动」会重新注册 |
 | Windows setup 提示「启动文件夹自启动不可用」 | 安全软件拦截 Startup 目录中的 `.vbs` | 属预期回退：安装器改用 `HKCU` Run 注册表项，后台照常启动；若同时提示「未能注册登录自启动」，把安装目录加入安全软件白名单后重跑 setup 或点「启动」 |
 | Intel Mac 提示缺少引擎 | 包内缺少 `bin/darwin-x64` 产物 | 使用 v0.2.31+ 版本；或在 Apple Silicon 上运行 `scripts/build-native-macos-x64.sh` 重新构建并更新 `integrity.json` |
-| Grok Build CLI 仍走官方后端 | 未通过包装器启动，或桥接断开 | 用 `cursor-agent-bridge` 启动；确认控制台「Grok Build CLI 接管」中环境文件为「已写入」 |
-| Grok Build CLI 提示证书错误 | 系统未信任桥接 CA，且未注入 `NODE_EXTRA_CA_CERTS` | 重跑 `bash setup.command`；使用包装器启动（会自动注入证书路径） |
-| 后台被强制终止后 Grok Build CLI 连不上 | `agent-env` 残留并指向已停止的代理 | 重新启动后台，或删除 `~/.config/magpie-cursor-bridge/agent-env` |
+| Cursor CLI 仍走官方后端 | 未通过包装器启动，或桥接断开 | 用 `cursor-agent-bridge` 启动；确认控制台「Cursor CLI 接管」中环境文件为「已写入」 |
+| Grok CLI 菜单没有 Magpie 模型 | 未接管、桥接未连接，或 `config.toml` 中已有手动定义的 `magpie-*` 模型 | 在控制台「Grok CLI 接管」中点「接管 Grok CLI」；确认状态为「已接管」且配置文件路径正确 |
+| Grok CLI 菜单只有 Magpie 模型，找不到 grok-4.7 | Grok 2.0.9 的目录行为：存在自定义模型时不再请求官方目录 | 属预期；官方模型可用 `grok -m grok-4.7` 或 `/model grok-4.7`；点「恢复官方配置」可完全回到官方菜单 |
+| Cursor CLI 提示证书错误 | 系统未信任桥接 CA，且未注入 `NODE_EXTRA_CA_CERTS` | 重跑 `bash setup.command`；使用包装器启动（会自动注入证书路径） |
+| 后台被强制终止后 Cursor CLI 连不上 | `agent-env` 残留并指向已停止的代理 | 重新启动后台，或删除 `~/.config/magpie-cursor-bridge/agent-env` |
 
-### 3.10 接管 Grok Build CLI（cursor-agent）
+### 3.10 接管 Cursor CLI 与 Grok CLI（cursor-agent / grok）
 
-Grok Build CLI（`cursor-agent`）与 IDE 使用同一套 `agent.v1` / `BidiAppend` 协议，因此可以共用同一个桥接引擎与同一份模型目录。区别只在接管方式：CLI 不读取 Grok Build 的 `settings.json`，只能通过 `HTTPS_PROXY` 环境变量进入本机代理。
+#### 3.10.1 Cursor CLI（cursor-agent）
+
+Cursor CLI（`cursor-agent`）与 IDE 使用同一套 `agent.v1` / `BidiAppend` 协议，因此可以共用同一个桥接引擎与同一份模型目录。区别只在接管方式：CLI 不读取 Grok Build 的 `settings.json`，只能通过 `HTTPS_PROXY` 环境变量进入本机代理。
 
 setup 会自动安装 `cursor-agent-bridge`（优先 `~/.local/bin`，该目录不在 PATH 时退回安装目录的 `bin/`）：
 
@@ -426,17 +438,38 @@ cursor-agent-bridge -p --model <模型ID> "只回复：收到"
 
 包装器只做三件事：载入桥接写出的 `~/.config/magpie-cursor-bridge/agent-env`、导出 `HTTPS_PROXY` 与 `NODE_EXTRA_CA_CERTS`、启动官方 `cursor-agent`。**不会修改官方二进制**；桥接断开时 `agent-env` 会被删除，包装器自动退回直连。
 
-控制台「Grok Build CLI 接管」卡片提供安装/移除包装器、复制一次性启动命令，并显示 CLI 版本是否落在已实测范围。已实测版本：`2026.11.19`。CLI 运行时会改写 `~/.cursor/cli-config.json` 的默认模型，属正常行为，可用 `/model` 切回。
+控制台「Cursor CLI 接管」卡片提供安装/移除包装器、复制一次性启动命令，并显示 CLI 版本是否落在已实测范围。已实测版本：`2026.11.19`。CLI 运行时会改写 `~/.cursor/cli-config.json` 的默认模型，属正常行为，可用 `/model` 切回。
 
 如果使用 Orca 的「启动聊天」：Orca 会直接 spawn `cursor-agent --list-models` / `cursor-agent acp`，不经过 shell，且忽略它自己的 `agentDefaultEnv` / `agentCmdOverrides`。setup 会把 `~/.local/bin/cursor-agent` 替换为桥接包装器（官方入口保留为 `cursor-agent-official`），使 Orca 聊天、终端与脚本统一接管；控制台「官方入口」可一键恢复。官方 CLI 自更新会重建入口，重跑 setup 或点控制台的「接管官方入口」即可修复。Orca 会持久缓存旧模型目录，接管后若仍显示官方模型，重启一次 Orca 即可。
 
 Orca 自己的 `agentCmdOverrides.cursor` 作为兼容兜底，由控制台「可编辑参数 → 接管 Orca 聊天」持久管理：开启时后台会在 Orca 退出后自动写回（Orca 退出时会重写该文件），关闭时自动移除；Orca 运行中切换会在其退出后完成，setup 也读取同一设置。包装器按磁盘上实际安装的文件识别，不依赖启动进程的 PATH，因此后台服务与控制台的判断一致；包装器未安装时跳过写入。关闭只停用这层兜底，「官方入口」接管不受影响，因此控制台状态会区分「已关闭」与「已关闭 · 官方入口仍接管」。Orca 已配置自定义 cursor 命令时不会被覆盖。
 
-**直接输入 `cursor-agent` 就接管默认开启**（可在控制台「可编辑参数」中关闭）：setup 会在 `~/.zshrc`（或 `~/.bashrc`）写入一个带 `# >>> cursor-bridge >>>` 标记的函数块，通过同名 shell 函数注入环境变量，并用 `command cursor-agent` 调用官方二进制。重新打开终端后生效；仅作用于交互式 shell，脚本与 IDE 集成不受影响。关闭开关只移除该标记块。Windows 不支持函数式接管，请使用 `cursor-agent-bridge`。
+**直接输入 `cursor-agent` 就接管默认开启**（可在控制台「可编辑参数」中关闭）：setup 会在 `~/.zshrc`（或 `~/.bashrc`）写入一个带 `# >>> cursor-bridge >>>` 标记的函数块，通过同名 shell 函数注入环境变量，并用 `command cursor-agent` 调用官方二进制。重新打开终端后生效；仅作用于交互式 shell，脚本与 IDE 集成不受影响。关闭开关只移除该标记块。控制台的「接管 Cursor CLI」为三态：关闭 / 仅 Magpie 模型 / 官方 + Magpie 共存；选第三项会同时开启官方模型目录合并（引擎重启一次），`cursor-agent --list-models` 即可同时看到官方与 Magpie 模型。Windows 不支持函数式接管，请使用 `cursor-agent-bridge`。
+
+#### 3.10.2 Grok CLI（grok）
+
+`grok` 与 `cursor-agent` 来自同一个二进制，但模型目录行为不同：实测 Grok 2.0.9 会过滤桥接注入的 BYOK 模型，经代理与直连的 `grok models` 输出完全一致（只有 `grok-4.7`）。因此 Grok CLI 不用代理包装器，而是把 Magpie 网关写成 Grok 的自定义模型端点：
+
+```toml
+# ~/.grok/config.toml（由桥接维护的标记块，块外配置不受影响）
+[model."magpie-group-opus"]
+model = "group/opus"
+base_url = "http://127.0.0.1:3425/v1"
+name = "Opus · routing group"
+api_key = "<Magpie 网关密钥>"
+api_backend = "chat_completions"
+context_window = 1000000
+```
+
+接管后 `grok models` 会列出全部 Magpie 模型，`grok -m magpie-group-opus` 直接对话；桥接启动时 supervisor 按 `connection.json` 自动写入并随模型目录更新，桥接断开时移除该块、恢复官方菜单。控制台「Grok CLI 接管」卡片提供一键接管/恢复、复制启动命令，设置区「接管 Grok CLI」可即时开关；开关状态保存在 `bridge-settings.json` 的 `grokTakeover`，关闭后不会被后台重连悄悄打开。「模型显示名」中的名称、排序与隐藏列表同样作用于 grok 菜单。
+
+**官方模型共存边界**：Grok 2.0.9 在存在自定义模型时不再请求官方模型目录，菜单无法同时显示 `grok-4.7` 与 Magpie 模型（`[models] default` 指向哪一侧，目录就只显示哪一侧）。接管期间官方 `grok-4.7` 仍可用 `grok -m grok-4.7` 或 `/model grok-4.7` 选择。Cursor CLI 侧不受此限制：设置区「显示 Grok Build 官方模型」开启后，`cursor-agent` 与 IDE 共用「官方 + Magpie」合并目录。Orca 的 Grok 聊天读取同一份 `config.toml`，随配置自动生效，无需单独接管。
+
+块内模型使用稳定 slug（`group/opus` → `magpie-group-opus`）；若 `config.toml` 块外已存在同名 `magpie-*` 表，桥接会拒绝写入并在控制台提示，避免产生重复表。
 
 ### 3.11 Agents Window（Molten）代理环境
 
-Grok Build 的 Agents Window（Molten）由独立的 `grok-agents` 守护进程执行模型回合。它不读取 IDE 的 `settings.json`，也不认 `MOLTEN_GLASS_PROXY_ROUTES`，因此 `http.proxy` 对它无效；桥接必须在 Grok Build 解析登录 shell 环境时，把 `HTTPS_PROXY` / `NODE_EXTRA_CA_CERTS` 注入到主进程。
+Grok Build 的 Agents Window（Molten）由 `grok-agents` 守护进程执行模型回合；3.32.x 实机确认 Beta 模式会单独启动该 daemon，Default 模式则由应用自身的 Node 服务托管。它不读取 IDE 的 `settings.json`，也不认 `MOLTEN_GLASS_PROXY_ROUTES`，因此 `http.proxy` 对它无效；POSIX 平台桥接必须在 Grok Build 解析登录 shell 环境时，把 `HTTPS_PROXY` / `NODE_EXTRA_CA_CERTS` 注入到主进程；Windows 不解析登录 shell 环境，0.2.51 起改用进程级启动入口（见下文）。
 
 0.2.46 起 setup 会在同一个 shell rc 文件中写入第二个**独立**标记块：
 
@@ -452,17 +485,27 @@ fi
 
 - 只在 Grok Build 启动时解析环境的那一刻生效，普通终端与其他应用不受影响；
 - 修改后需要**完全退出并重开 Grok Build**（仅关闭窗口不够）；
-- 仅支持 zsh / bash 等 POSIX shell；fish 与 Windows 暂不支持；
-- 与「Grok Build CLI 接管」开关解耦：关闭 CLI 接管不会移除这个块，卸载会同时移除。
+- POSIX 平台仅支持 zsh / bash；fish 不支持（可在启动 Grok Build 前手动设置环境变量）；Windows 使用下方的启动入口方案；
+- 与「接管 Cursor CLI」开关解耦：关闭 CLI 接管不会移除这个块，卸载会同时移除。
 
 0.2.46 同时修正了 Statsig gate 键的哈希：Cursor 客户端（workbench 与 Molten）实际使用 `hash*31+charCode` 的**十进制**字符串，旧版桥接使用 `5381*33^c` 的 base36，导致 Molten 读不到桥接写入的 `agent_host_local_loop=false`，Agents Window 会切到桥接未实现的 `RunInference`。升级后无需再手工写 `feature-flag-overrides.json`。升级后的第一次重启可能先拉起一次 local-loop daemon（旧缓存为 `true`），引擎会在首次 Statsig 同步后自动重启 daemon；等待数秒即可，后续启动直接使用 `false`。
 
 0.2.47 起升级路径与运行态都有兜底：
 
-- **无需重跑 setup**：`magpie plugin update` 只替换插件文件，不会执行 `setup.command`；supervisor 现在每次启动都会幂等补齐 Agents Window 钩子（内容相同则不重写 rc 文件）。控制台「重新注入 Agents Window 环境」可手动触发，与「接管 Grok Build CLI」开关互不影响。
-- **运行态诊断**：「Agents Window」一行直接读取 `grok-agents` 进程，显示是否运行、是否带 `--local-loop`、环境里有没有 `HTTPS_PROXY` / `NODE_EXTRA_CA_CERTS`，以及 Statsig 缓存中的 `agent_host_local_loop`。状态为「daemon 未走代理」「local-loop 未关闭」时，按提示修复后完全退出并重开 Grok Build；只有直连、没有桥接连接时显示提示（仅 Cursor API 域名经 MITM，其他 443 直连属正常）。
+- **无需重跑 setup**：`magpie plugin update` 只替换插件文件，不会执行 `setup.command`；supervisor 现在每次启动都会幂等补齐 Agents Window 钩子（内容相同则不重写 rc 文件）。控制台「重新注入 Agents Window 环境」可手动触发，与「接管 Cursor CLI」开关互不影响。
+- **运行态诊断**：「Agents Window」一行直接读取 `grok-agents` 进程（新版本没有独立 daemon 时回退到 Grok Build 自身进程），显示是否运行、是否带 `--local-loop`、环境里有没有 `HTTPS_PROXY` / `NODE_EXTRA_CA_CERTS`，以及 Statsig 缓存中的 `agent_host_local_loop`。状态为「daemon 未走代理」「local-loop 未关闭」时，按提示修复后完全退出并重开 Grok Build；只有直连、没有桥接连接时显示提示（仅 Cursor API 域名经 MITM，其他 443 直连属正常）。
 - **旧缓存兜底**：若 3.32.x Beta 的 Statsig 缓存仍为 `true`，点「修复 local-loop」写入 `feature-flag-overrides.json`（原文件备份为 `.cursor-bridge.bak`，卸载时自动恢复或移除桥接创建的文件）。这是显式操作，桥接不会静默修改 Grok Build 数据目录。
 - 修复后必须**完全退出（Cmd+Q）并重开 Grok Build**；仅关闭窗口或重载窗口不会让 daemon 重建环境。
+
+**Windows：进程级启动入口（0.2.51，issue #19）**
+
+Windows 的 Grok Build 不会解析登录 shell 环境（日志中的 `resolveShellEnv(): skipped (Windows)`），POSIX rc 钩子永远不会执行；`grok-agents` daemon 只继承父进程环境，Windows 上 `--environment-file` 又明确不受支持，因此必须在进程启动前注入：
+
+- setup 与 supervisor 会把当前用户「开始」菜单中的 Grok Build 快捷方式（`%APPDATA%\Microsoft\Windows\Start Menu\Programs`，递归查找）改为 `wscript.exe` + `%APPDATA%\magpie-cursor-bridge\grok-build-launch.vbs`；原快捷方式备份为 `.cursor-bridge.bak`，原命令行参数保留并转发；应用升级覆盖快捷方式后，supervisor 下次启动会自动修复。
+- 启动器每次启动时读取 `agent-env.cmd`（UTF-8），只注入 `HTTPS_PROXY` / `HTTP_PROXY` / `NODE_EXTRA_CA_CERTS` / `NODE_USE_ENV_PROXY` / `NO_PROXY`；存在代理时强制 `NODE_USE_ENV_PROXY=1`，并把 `127.0.0.1,localhost,::1` 补进 `NO_PROXY`。
+- 没有可接管的每用户快捷方式时，创建「Grok Build (Magpie Bridge)」兜底入口；控制台提供「安装/修复 Windows 启动入口」与「恢复 Windows 官方入口」。卸载按清单恢复备份并删除启动器。
+- 不改系统代理、不改全局用户环境、不需要管理员权限、不改官方二进制。任务栏固定项、桌面快捷方式与 ProgramData 下的所有用户入口不会被改写；从这些位置启动 Grok Build 不会注入（检测到所有用户入口时控制台会提示）。安全软件拦截 VBS/PowerShell 时入口不可用，setup 会报告原因。
+- Windows 的「Agents Window」运行态诊断读取 daemon pid 文件与命令行、按 PID 统计 TCP 连接（代理端口 vs 443），并读取 Windows 版 Statsig 缓存（`~/.cursor/statsig-cache.json`、`~/.grok/build-desktop/cloud-blobs`、`~/.molten-glass/cloud-blobs`）。Beta 模式读取独立的 `grok-agents` daemon；Default 模式由应用内 Node 服务托管 agent host，没有独立进程时按 Grok Build 自身进程的连接统计，观测到桥接连接同样显示「已生效」；「修复 local-loop」同样可用，修复后仍需完全退出并重开 Grok Build。
 
 ---
 
@@ -489,8 +532,10 @@ fi
 │   └── cursor.svg           # Grok Build（Cursor）官方图标（Agent 行 / 侧栏页）
 ├── lib/
 │   ├── config.js            # connection.json 校验与 Magpie 模型目录拉取
-│   ├── compatibility.js     # Grok Build（Cursor）/ Grok Build CLI 已实测范围与版本比较
-│   ├── cursor-agent.js      # CLI 探测、agent-env 与 cursor-agent-bridge 包装器
+│   ├── compatibility.js     # Grok Build（Cursor）/ Cursor CLI 已实测范围与版本比较
+│   ├── cursor-agent.js      # Cursor CLI 探测、agent-env 与 cursor-agent-bridge 包装器
+│   ├── grok-cli.js          # Grok CLI 自定义模型端点注入与撤销
+│   ├── windows-launch.js    # Windows 启动入口：开始菜单快捷方式接管、VBS 启动器与环境注入
 │   ├── bridge-settings.js   # 可编辑参数（运行模式、保留策略、模型显示名/顺序/隐藏）
 │   ├── supervisor.js        # 引擎启停/重启/断线容错状态机（依赖注入，可测试）
 │   ├── install.js           # 版本配对、证书、release stage、LaunchAgent / systemd 单元
@@ -600,7 +645,7 @@ git -C /tmp/verify apply --check <项目目录>/source.patch
 node --test test/*.test.js
 ```
 
-覆盖：独立 CA 生成、版本配对与摘要、证书信任流程、release 复用与剪枝、release stage 不覆盖运行中版本、激活失败回退、代理设置恢复、配置校验、连接候选兜底、supervisor 状态机（首次连接、网关断线恢复、模式切换、目录热更新、外部改动暂停、引擎崩溃不触碰代理、目录持续故障保留引擎、连接文件半写入、在线保留策略）、自动清理子进程（参数、结果解析、失败与超时）、数据库清理备份与 `quick_check`、在线保留策略、日志尾部/脱敏/错误归类、Grok Build 版本兼容矩阵、分层自检、模型隐藏与单模型测试、最近调用字段与错误脱敏、版本比较；Windows 额外覆盖启动文件夹、Run 注册表兜底、全部自启动方式被拦截仍继续安装、双形式卸载、按需计划任务优先启动与不可用时回退、隐藏启动器与任务注册/卸载清理；Linux 额外覆盖 systemd 单元、argv.json 注释保留、NSS 导入与信任标记、无 systemd 回退。
+覆盖：独立 CA 生成、版本配对与摘要、证书信任流程、release 复用与剪枝、release stage 不覆盖运行中版本、激活失败回退、代理设置恢复、配置校验、连接候选兜底、supervisor 状态机（首次连接、网关断线恢复、模式切换、目录热更新、外部改动暂停、引擎崩溃不触碰代理、目录持续故障保留引擎、连接文件半写入、在线保留策略）、自动清理子进程（参数、结果解析、失败与超时）、数据库清理备份与 `quick_check`、在线保留策略、日志尾部/脱敏/错误归类、Grok Build 版本兼容矩阵、分层自检、模型隐藏与单模型测试、最近调用字段与错误脱敏、版本比较；Windows 额外覆盖启动文件夹、Run 注册表兜底、全部自启动方式被拦截仍继续安装、双形式卸载、按需计划任务优先启动与不可用时回退、隐藏启动器与任务注册/卸载清理、Agents Window 启动入口文本/编码/参数透传、快捷方式接管与恢复、兜底入口与修复状态、真实 cscript 环境注入、Program Files 安装目录发现、应用内 agent host 的桥接连接判定；Linux 额外覆盖 systemd 单元、argv.json 注释保留、NSS 导入与信任标记、无 systemd 回退。
 
 GitHub Actions 在 macOS、Ubuntu、Windows 三平台运行同一套语法检查与测试；Linux 额外安装 `sqlite3` 并校验 `source.patch` 与 `source-linux.patch` 可依次应用。
 
@@ -654,6 +699,7 @@ node test/manual-lifecycle.mjs
 | 运行模式 | 仅文件库 | 默认 + 轻量（内存库） | 轻量模式不写 `bridge.db`，适合磁盘敏感或只做转发的场景 |
 | Multitask 后台子代理 | 完成后不接管，子代理停在 Stopped | 完成即唤醒父代理，状态回写 Success | 完成通知进入运行时，不再当作 unsupported action 丢弃 |
 | 子代理完成通知 header（3.33） | 双 header 强校验，completion 被 400 | 从请求体补全 tool call id，后续 append 复用已绑定 parent | 子代理不再显示 Stopped with error，客户端停止约 90 秒重试 |
+| 后台子代理完成后的回合结束（0.2.57） | 父 turn 延迟结束、续接窗口挂 15 分钟等推送唤醒 | 父 turn 正常结束，完成通知由客户端自行派发并在新 transport 上执行 | 两套唤醒机制互斥；改为客户端派发并做 5 分钟幂等去重 |
 | 分发方式 / 版本 | GitHub 插件页 / 0.2.2 | 本机 fork / 0.2.46 | 避免与上游 release 目录、摘要互相覆盖 |
 
 ### 5.2 0.2.7：Multitask 后台子代理完成后的接管
@@ -671,6 +717,8 @@ Grok Build 的 Multitask 把子代理放到后台：父对话先结束自己的 
 **同步阻塞不受影响**：模型显式 `run_in_background=false` 且客户端同步完成时，两条信号都为空 → `is_background=false` → 工具结果直接回到模型循环，不经过后台状态机。
 
 **3.33 的完成通知 header 兼容（0.2.45）**：Grok Build 3.33 的 `background_task_completion` 只带 `x-parent-request-id` / `x-root-parent-request-id`，父工具调用 id 放在请求体 `BackgroundTaskCompletion.tool_call_id`；同一 `request_id` 的后续 append（心跳、exec 结果）则完全不带 parent header。上游要求两个 header 同时存在，这两种请求都会被 400 拒绝，客户端因此把任务标为「Stopped with error」并每约 90 秒重试。0.2.45 从请求体补全 tool call id、已绑定 parent 的 transport 对后续 append 复用原 parent，并对无法确定父 transport 的完成通知返回 200 确认；三个平台引擎升至 `0.2.19`，Linux 引擎暂保持 `0.2.16` 并在 `integrity.json` 的 `platformEngineVersions` 中单独 pin。
+
+**0.2.57：完成通知改由客户端派发（issue #20）**：Grok Build 在后台任务结束后会自行发一条 `background_task_completion` Run，四个 `x-parent-*` 头全无、tool call id 只在请求体里；0.2.45 的宽容分支把它判为「无法绑定父 transport」并返回 200 空响应，客户端等不到 run 流，便按同一 tool call id 重复上报（实测 5 次 / 5 分钟）。同时 0.2.8 起的服务端主动唤醒要求父 transport 保持打开（延迟 `turn_ended`、续接窗口 15 分钟），而 Grok Build 不接受服务端推送的 run（推送后约 0.6 秒被 cancel），两套机制互斥，主会话因此停在运行态。0.2.57 恢复回合正常结束（父 transport 2 秒空闲释放），把无父头的 completion 当作客户端派发的普通 Run 在当前 transport 上执行，并按 `conversation_id` + `tool_call_id` 做 5 分钟幂等去重；服务端唤醒保留为父 transport 仍存活时的兜底。
 
 ### 5.3 0.2.3：为什么 3.29+ 是“卡住”而不是报错
 

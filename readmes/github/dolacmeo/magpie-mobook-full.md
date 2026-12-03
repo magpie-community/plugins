@@ -1,6 +1,6 @@
 # magpie-mobook-full
 
-**Version: 0.9.1**
+**Version: 0.9.2**
 
 > **Unreviewed build** — this package is not in the community `registry.json` and has not been reviewed
 > by the magpie-community maintainers; Magpie finds it through the GitHub topic `magpie-plugin` and
@@ -45,7 +45,7 @@ itself, so the native gateway, images, TTS and ASR work without the desktop clie
 
 | Route | Signs out a signed-in page/device? | Adds a registered device? |
 |---|---|---|
-| Phone + SMS | no (`deviceToken` registers a client session) | reuses an existing client, registers one only when the list is empty |
+| Phone + SMS | no (`deviceToken` registers a client session) | reuses a client with the plugin's generated name, registers one only when no such client exists |
 | Whole Cookie (opens the sign-in page first) | no (pure reuse) | no |
 | Imported local client state | no (reuses the client's bot token) | no |
 
@@ -53,8 +53,8 @@ The SMS code is requested in the **web app scope only (appId 40)**, the same sco
 
 All three routes return the same oauth-shaped credential (`access` = `_tk`, `refresh` = `''`, `expires`,
 `accountId` = nickname, `uid`). The host keeps `accountId`/`uid` only for that shape, so two accounts stay
-apart (`mobook` + `mobook#…`) and its background renewal works on every route. The agent is always the
-default 「墨宝」 (13).
+apart (`mobook` + `mobook#…`); background renewal can use the stored `botToken` when one is available.
+The agent is always the default 「墨宝」 (13).
 
 ## Accounts, API key and device identity
 
@@ -70,8 +70,8 @@ default 「墨宝」 (13).
 - Ordinary requests carry **no** `deviceId`; only the phone route sends one, to register itself.
 - Device identity is local only:
   - **Phone**: a stable 43-character `deviceToken` derived from the phone number; the client name is
-    `DESKTOP-` plus the first 7 hex digits of `MD5(uid)`; the client list is read first and an existing
-    client is reused (a client is registered only when the list is empty).
+    `DESKTOP-` plus the first 7 hex digits of `MD5(uid)`; the client list is read first and a client
+    with that name is reused (one is registered only when no such client exists).
   - **Cookie / imported client state**: reuse only — no `deviceId`, no bot creation, no change to the
     existing sign-in. Importing reuses the client's real `hardware.fingerprint` and hostname.
   - Hardware probing is cached per process and each command is capped at 6 s, so signing in does not
@@ -79,8 +79,8 @@ default 「墨宝」 (13).
 - The bot lookup is cached in-process for 60 s, keyed by `(uid, appId, platform)`; registering a client
   clears it.
 - `appId` is the product × client number every signed request carries: web `40`, Windows `200`, macOS
-  `210` (standard edition `400`/`410`/`420`). The desktop client stores `110`, which `appIdForApi()`
-  maps to `200`/`210`. Bots are scoped by it.
+  `210`. The desktop client stores `110`, which `appIdForApi()` maps to `200`/`210`. Bots are scoped
+  by it.
 - Growth-plan state lives per account in the plugin's own directory
   (`<magpie config>/mobook-tasks/<uid>/`, or `~/.mobook-plugin/tasks/<uid>/` without magpie; a
   `~/.mobook-harness/mobook-tasks` left by older versions is copied over once): `run.lock` (exclusive
@@ -96,20 +96,23 @@ default 「墨宝」 (13).
   hy4 / hy4-flash.
 - Option `show_all_models` lists all 62 gateway ids; historical aliases (`-l3`, `-unsafe`, old versions)
   fall back to 262,144 / 131,072 because they publish no multiplier or window.
-- `mobook-image` is declared in `config.models` and `provider.models` with `modalities.output:["image"]`.
-  A stock magpie build also lists it in the chat list; that is the host's behaviour — report it to magpie,
-  the package cannot separate it from its side. Generation works either way.
+- `mobook-image` is declared in `config.models` and `provider.models` with `modalities.output:["image"]`;
+  generation works through the plugin's `/v3/images/generations` mapping.
 - `mobook-tts` stays a chat model because `/v1/audio/speech` routes by model.
 - Both media models need the account API key; the plugin fetches it on first use.
 
 ## Usage card
 
-- **墨滴用量** — `used = granted total of all non-expired batches − current balance`. The balance API
-  returns exactly the sum of the remaining amounts of those batches, so the bar and the number always
-  reconcile. `runsOutAt`/`runsOut` are the nearest upcoming expiry among batches that still have
-  something left (every reward has its own 31-day validity, so this is not a calendar month). If the
-  ledger exceeds the read cap (2400 rows per direction) the card says the numbers are approximate.
-- **充值/礼包** — all pools merged into one row, with the earliest expiring batch as `runsOutAt`.
+- **墨滴用量** — `used = granted total of all non-expired batches − current balance`. The current
+  balance comes straight from `/point/getUserPointAccount` and is the remainder the card shows; the
+  spend ledger is not read. The nearest expiry comes from the grant records (each grant has its own
+  expiry — daily 加油站 points about a day, gift/recharge batches longer — so this is not a calendar
+  month). If the grant ledger exceeds the read cap (30,000 rows) the card says the numbers are
+  approximate.
+- **充值/礼包** — grant batches that still have something left are merged into one row: it shows the
+  account balance and the earliest upcoming expiry; the batch count is worked out by applying the
+  balance newest-grant first. When no grant has anything left, the row stays and says there is no
+  recharge/gift available.
 - **录音时长** — recording is free for 60 minutes per account, then 5 points per minute; the numbers
   come from the `录音时长消耗` rows in the ink-drop ledger.
 - **活跃地图** — consecutive active days and makeup-card count; while growth-plan tasks are unfinished
@@ -178,11 +181,11 @@ and from `done.json`, so a day with only them left counts as done.
 
 ## Media
 
-- **Images** — `POST /v3/images/generations` (no model field; returns `{model, data:[{url}]}`), mapped
-  from the host's `/v1/images/generations`.
-- **TTS** — `POST /v3/tts/create` with `seed-audio-1.0`; voices come from the API key's own
-  `speaker_map` / `speaker_audio` / `mega_info`, so with none configured only the default voice works.
-  The response MIME follows the requested format.
+- **Images** — `POST /v3/images/generations` (usually no model field; a specific gateway model id is
+  passed through; returns `{model, data:[{url}]}`), mapped from the host's `/v1/images/generations`.
+- **TTS** — `POST /v3/tts/create` with `seed-audio-1.0`; the request carries the host's
+  `references[].speaker` voice id, and the response MIME follows the requested format. The plugin does
+  not publish a voice list, so the gateway's default voice is used unless a voice id is supplied.
 - **ASR** — `POST /media/startRealtimeTranscription` (provider tencent) returns a signed
   `wss://asr.cloud-rtc.com/…`; 1280-byte frames of 16 kHz/16-bit mono PCM, an end instruction, only
   final sentences kept. WAV is decoded in the plugin, anything else goes through the local `ffmpeg`
@@ -204,7 +207,7 @@ and from `done.json`, so a day with only them left counts as done.
 ## Tests
 
 ```
-bun test   # 119 tests (96 + 23 for the task runner)
+bun test   # 121 tests
 ```
 
 ## 中文
@@ -265,13 +268,13 @@ magpie plugin on mobook
 - 普通请求**不带** `deviceId`；只有手机号登录会带，用来登记客户端。
 - 设备身份只记在本地：
   - **手机号**：`deviceToken` 由手机号派生（43 字符、跨机器恒定）；客户端名是 `DESKTOP-` 加
-    `MD5(uid)` 的前 7 位十六进制；登录后先读客户端列表，已有就复用（列表为空才登记一台）。
+    `MD5(uid)` 的前 7 位十六进制；登录后先读客户端列表，有同名客户端就复用，没有才登记一台。
   - **粘贴 Cookie / 导入客户端**：只复用，不带 `deviceId`、不建 bot、不改动已有登录态；导入时沿用
     客户端真实的 `hardware.fingerprint` 与 hostname。
   - 硬件探测结果在进程内缓存，每条命令 6 秒超时，慢机器上登录不会卡住。
 - bot 查询在进程内缓存 60 秒，键是 `(uid, appId, platform)`；登记客户端会清缓存。
-- `appId` 是每个签名请求都带的“产品 × 接入端”编号：网页 `40`、Windows `200`、macOS `210`
-  （标准版 `400`/`410`/`420`）；桌面客户端存的 `110` 由 `appIdForApi()` 映射。bot 也按它分作用域。
+- `appId` 是每个签名请求都带的“产品 × 接入端”编号：网页 `40`、Windows `200`、macOS `210`；
+  桌面客户端存的 `110` 由 `appIdForApi()` 映射。bot 也按它分作用域。
 - 成长计划状态按账号放在插件自己的目录（`<magpie 配置>/mobook-tasks/<uid>/`，没有 magpie 时
   `~/.mobook-plugin/tasks/<uid>/`；老版本的 `~/.mobook-harness/mobook-tasks` 会一次性复制过来）：
   `run.lock` 独占创建当锁，`run.heartbeat`（15 秒一次、90 秒过期）判活——不看 PID，因为 PID 会被回收再分配。
@@ -284,17 +287,19 @@ magpie plugin on mobook
   deepseek-v4-pro 是 393,216，doubao-seed-2-1-turbo 是 262,144，多数 131,072，hy4 / hy4-flash 是 65,536。
 - 选项 `show_all_models` 打开后列出网关全部 62 个 id；历史别名（`-l3`、`-unsafe`、旧版本号）没有公开倍率，
   上下文按 262,144 / 131,072 兜底。
-- `mobook-image` 在 `config.models` 与 `provider.models` 里都声明，带 `modalities.output:["image"]`。
-  原版 magpie 里它也会出现在对话模型列表；这是宿主行为，请到 magpie 那边反馈，插件侧无法只靠配置分开。画图不受影响。
+- `mobook-image` 在 `config.models` 与 `provider.models` 里都声明，带 `modalities.output:["image"]`；
+  画图经插件的 `/v3/images/generations` 映射。
 - `mobook-tts` 仍是对话模型，因为 `/v1/audio/speech` 按模型路由。
 - 两个媒体模型都需要账号 API Key；插件会在首次用到时自动补取。
 
 ### 用量卡
 
-- **墨滴用量**：已用 = **未过期批次的发放总和 − 账户当前余额**。余额接口返回的正好是这些批次的剩余之和，
-  所以进度条与卡片上的数字天然对账。`runsOutAt`/`runsOut` 取还有剩余的未过期批次里最近的一个到期时间
-  （每笔奖励各自 31 天有效，所以不是自然月）。流水超出读取上限（每方向 2400 条）时卡片会注明数字为近似。
-- **充值/礼包**：所有池子合并成一行，`runsOutAt` 用最早作废的那一笔。
+- **墨滴用量**：已用 = **未过期批次的发放总和 − 账户当前余额**。**剩余墨滴直接取
+  `/point/getUserPointAccount`**，不再读消耗流水逐批倒推；到期时间取自「获得」流水
+  （每笔发放各自到期：今日积分约 1 天，礼包/充值更长，所以不是自然月）。获得流水超出读取上限
+  （3 万条）时卡片会注明数字为近似。
+- **充值/礼包**：把还有剩余的发放批次合并成一行，显示账户余额与最近到期时间；笔数按余额从新到旧回填估算。
+  没有可用批次时这一行仍会显示「暂无可用充值/礼包」。
 - **录音时长**：账号累计免费 60 分钟，之后 5 积分/分钟；数字来自墨滴流水里的「录音时长消耗」。
 - **活跃地图**：连续活跃天数与补登卡数量；成长计划没做完时这一行还会带 `任务 x/y`。
 
@@ -348,10 +353,10 @@ magpie 把插件工具挂到内置 MCP 服务器 `http://127.0.0.1:3425/mcp/magp
 
 ### 媒体
 
-- **图片**：`POST /v3/images/generations`（无 model 字段，回 `{model, data:[{url}]}`），由宿主的
-  `/v1/images/generations` 映射过来。
-- **TTS**：`POST /v3/tts/create`（`seed-audio-1.0`）；音色来自 API Key 自己的 `speaker_map` /
-  `speaker_audio` / `mega_info`，没有配置时只有默认音色。返回的 MIME 按请求的 format 标。
+- **图片**：`POST /v3/images/generations`（通常不带 model 字段；指定具体网关模型 id 时原样透传；
+  回 `{model, data:[{url}]}`），由宿主的 `/v1/images/generations` 映射过来。
+- **TTS**：`POST /v3/tts/create`（`seed-audio-1.0`）；请求里带宿主选的 `references[].speaker`
+  音色 id，返回的 MIME 按请求的 format 标。插件不提供音色列表，未指定音色 id 时用网关默认音色。
 - **ASR**：`POST /media/startRealtimeTranscription`（provider tencent）回带签名的 `wss://asr.cloud-rtc.com/…`；
   每帧 1280 字节、16 kHz/16 bit/单声道 PCM，发 end 指令结束，只收整句。WAV 插件自己解，其它格式走本机
   `ffmpeg`（异步、有大小上限与 10 分钟超时）。超时或提前关闭一律显式报错，不返回半截文本；任何退出路径都会
@@ -370,5 +375,5 @@ magpie 把插件工具挂到内置 MCP 服务器 `http://127.0.0.1:3425/mcp/magp
 ### 测试
 
 ```
-bun test   # 119 个用例（96 + 23），约 2 秒
+bun test   # 121 个用例，约 2 秒
 ```
