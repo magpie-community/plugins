@@ -303,3 +303,21 @@ test("unary ConnectRPC requests omit x-cursor-timezone when Intl.DateTimeFormat 
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test("exchange_user_api_key omits Connect user-agent, timezone, and protocol headers", async () => {
+  const seen = []
+  globalThis.fetch = async (url, init) => {
+    seen.push({ url: String(url), headers: init?.headers })
+    if (String(url).endsWith("/auth/exchange_user_api_key")) return Response.json({ accessToken: "e30.e30.sig" })
+    return Response.json({})
+  }
+  const hooks = await CursorAuthPlugin()
+  await hooks.auth.usage(async () => ({ type: "api", key: "key-" + Math.random() }), { models: {} }).catch(() => {})
+  const ex = seen.find((r) => r.url.endsWith("/auth/exchange_user_api_key"))
+  expect(ex).toBeDefined()
+  expect(ex.headers["user-agent"]).toBeUndefined()
+  expect(ex.headers["x-cursor-timezone"]).toBeUndefined()
+  expect(ex.headers["Connect-Protocol-Version"]).toBeUndefined()
+  expect(Object.hasOwn(ex.headers, "user-agent")).toBe(false)
+  expect(Object.hasOwn(ex.headers, "x-cursor-timezone")).toBe(false)
+})

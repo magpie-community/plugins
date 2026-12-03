@@ -362,9 +362,15 @@ async function keyToken(key) {
   const h = createHash("sha256").update(key).digest("hex")
   const had = exchanged.get(h)
   if (had && (!had.exp || had.exp - Date.now() > SOON)) return had.tok
+  const {
+    "Connect-Protocol-Version": _cpv,
+    "user-agent": _ua,
+    "x-cursor-timezone": _tz,
+    ...headers
+  } = await headersFor(key)
   const res = await fetch(API + "/auth/exchange_user_api_key", {
     method: "POST",
-    headers: { ...(await headersFor(key)), "Connect-Protocol-Version": undefined },
+    headers,
     body: "{}",
     signal: AbortSignal.timeout(15_000),
   }).catch((e) => {
