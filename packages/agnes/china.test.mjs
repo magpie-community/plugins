@@ -251,11 +251,13 @@ describe("agnes-cn usage", () => {
 
 describe("the international provider", () => {
   // testdata/international-0.1.2.json is what 0.1.2 (origin/main e5618ebb)
-  // gave for the same calls.
-  test("config, sign-in methods, models, usage and loader are 0.1.2's", async () => {
+  // gave for the same calls, plus the browser-select prompt this branch adds
+  // to the three browser methods. browserList keeps the options deterministic.
+  test("config, sign-in methods, models, usage and loader are 0.1.2's plus the browser select", async () => {
     const want = JSON.parse(readFileSync(join(import.meta.dir, "testdata/international-0.1.2.json"), "utf8"))
     const plugin = createPlugin({
       fetchImpl: async () => jsonRes(200, { data: [{ id: "agnes-3.0-flash" }, { id: "agnes-new" }] }),
+      browserList: () => ["/opt/chromium/chrome"],
     })
     const cfg = {}
     await plugin.config(cfg)

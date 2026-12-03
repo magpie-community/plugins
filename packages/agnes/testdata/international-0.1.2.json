@@ -105,15 +105,54 @@
   "methods": [
     {
       "type": "oauth",
-      "label": "Agnes browser sign-in (plan key)"
+      "label": "Agnes browser sign-in (plan key)",
+      "prompts": [
+        {
+          "type": "select",
+          "key": "browser",
+          "message": "Which browser should open for the sign-in?",
+          "options": [
+            {
+              "label": "/opt/chromium/chrome",
+              "value": "/opt/chromium/chrome"
+            }
+          ]
+        }
+      ]
     },
     {
       "type": "oauth",
-      "label": "Agnes browser sign-in (personal key)"
+      "label": "Agnes browser sign-in (personal key)",
+      "prompts": [
+        {
+          "type": "select",
+          "key": "browser",
+          "message": "Which browser should open for the sign-in?",
+          "options": [
+            {
+              "label": "/opt/chromium/chrome",
+              "value": "/opt/chromium/chrome"
+            }
+          ]
+        }
+      ]
     },
     {
       "type": "oauth",
-      "label": "Agnes browser sign-in (enterprise key)"
+      "label": "Agnes browser sign-in (enterprise key)",
+      "prompts": [
+        {
+          "type": "select",
+          "key": "browser",
+          "message": "Which browser should open for the sign-in?",
+          "options": [
+            {
+              "label": "/opt/chromium/chrome",
+              "value": "/opt/chromium/chrome"
+            }
+          ]
+        }
+      ]
     },
     {
       "type": "api",
