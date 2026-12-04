@@ -453,6 +453,24 @@ function toolResultText(message, media) {
   return `[${status} of ${message.tool_call_id ?? "a call"}]\n${partsOf(message.content, media).trim()}`
 }
 
+// what a chat that ends on the assistant's own words (a client going on
+// from a cut or finished reply) is typed with, as opencode-agy-cli-auth's
+// continuation carrier says it
+const CONTINUE_NOTE = "(system note: the last message above is part of your own reply; continue exactly from where it stops, and do not repeat it.)"
+
+// continued is the chat with the user's note after a last message of the
+// assistant's that is words alone, so it ends on a message agy can answer.
+// A last message with calls nobody answered, or with no words, or a chat
+// in which the user never spoke, is left as it is, for the caller to
+// refuse.
+export function continued(messages) {
+  const last = Array.isArray(messages) ? messages.at(-1) : null
+  if (last?.role !== "assistant" || (Array.isArray(last.tool_calls) && last.tool_calls.length)) return messages
+  if (!partsOf(last.content, []).trim()) return messages
+  if (!messages.some((m) => m?.role === "user")) return messages
+  return [...messages, { role: "user", content: CONTINUE_NOTE }]
+}
+
 // turnOf is what goes into agy's prompt: the images and videos, attached in
 // the order they came, and the text pasted after them, the last user
 // message alone, or with the instructions and the conversation before it.
@@ -469,6 +487,7 @@ function toolResultText(message, media) {
 // see. One in an earlier turn stays, as what was said then.
 export function turnOf(messages, budget = INPUT_BUDGET) {
   if (!Array.isArray(messages) || !messages.length) throw refuse("no messages")
+  messages = continued(messages)
   // read once to weigh the turns, then again with only the kept ones, so
   // the images are numbered as they are attached
   const read = (list, media) => {
@@ -560,6 +579,7 @@ const GOES_ON = "\n\n[continued in the next message]"
 // came, as their marks in the steps say.
 export function seedSteps(messages, budget = INPUT_BUDGET) {
   if (!Array.isArray(messages) || !messages.length) throw refuse("no messages")
+  messages = continued(messages)
   const media = []
   const system = []
   const groups = []
@@ -1889,30 +1909,31 @@ export async function handle(home, input, init = {}) {
   let carried = null
   try {
     const tools = mcpToolsOf(body)
+    const messages = continued(body.messages)
     const resumable = (await agyHelp(agy)).includes("--conversation")
     let paste = null
     const rebuild = () => {
       try {
-        paste = turnOf(body.messages)
+        paste = turnOf(messages)
       } catch (error) {
         if (!error.long || !resumable || process.env.AGY_TUI_SEED === "0") throw error
       }
       if (resumable && (!paste || paste.cut) && process.env.AGY_TUI_SEED !== "0") {
-        const seeded = seedOf(home, body.messages)
+        const seeded = seedOf(home, messages)
         if (seeded) return seeded
       }
-      paste ??= turnOf(body.messages)
+      paste ??= turnOf(messages)
       return null
     }
     const start = async (c) => {
       const { prompt, media } = c ?? paste
       // agy attaches a video for any model, but only Gemini's see one
       if (media.some((m) => kindOf(m.type) === "video") && !/^gemini-/.test(model)) throw unfit(`${model || "this model"} takes no video; a Gemini model does`)
-      return startTurn({ agy, home, model: agyModel, prompt, media, tools, signal, conversation: c?.id ?? null, place: c?.place ?? null, messages: body.messages, scope })
+      return startTurn({ agy, home, model: agyModel, prompt, media, tools, signal, conversation: c?.id ?? null, place: c?.place ?? null, messages, scope })
     }
     // Local state is an optimization. A different worker can start from
     // the request history alone, even if agy has lost a retained session.
-    carried = resumable ? await carriedOn(home, body.messages, { agy, model: agyModel, tools, scope }) : null
+    carried = resumable ? await carriedOn(home, messages, { agy, model: agyModel, tools, scope }) : null
     carried ??= rebuild()
     for (;;) {
       try {
@@ -1926,7 +1947,7 @@ export async function handle(home, input, init = {}) {
         // Rebuild once from the full request if the old session vanished.
         // If agy also ignores a newly seeded store, use the prompt it takes.
         if (!previous.seeded) carried = rebuild()
-        else paste ??= turnOf(body.messages)
+        else paste ??= turnOf(messages)
       }
     }
   } catch (error) {
