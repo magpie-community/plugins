@@ -276,6 +276,16 @@ test("a call's usage that comes after its tool call went out is reported with th
   }
 })
 
+test("Vibe's commit signature is left to the client", async () => {
+  // CyberCaius on Discord: the agent had co-authoring turned off, and a
+  // commit made through Vibe still ended "Co-Authored-By: Mistral Vibe".
+  // Vibe's include_commit_signature (on by default) asks for it in its
+  // system prompt; the commits are the client's
+  const r = await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, messages: [{ role: "user", content: "SAY ok" }] })
+  expect(streamed(events(await r.text())).text).toBe("ok")
+  expect(stubLog().find((e) => e.kind === "start").env.VIBE_INCLUDE_COMMIT_SIGNATURE).toBe("false")
+})
+
 test("a tool of Vibe's own is refused", async () => {
   const res = await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, messages: [{ role: "user", content: "ASKBASH" }] })
   expect(streamed(events(await res.text())).text).toBe("bash: reject_once")

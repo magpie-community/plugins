@@ -421,6 +421,13 @@ class Conv {
       // C:\Users\...\Temp\mistral-vibe-..."): the client's instructions
       // say where it works instead
       VIBE_INCLUDE_PROJECT_CONTEXT: "false",
+      // Vibe's own setting (include_commit_signature, on by default) for the
+      // part of its system prompt that has every git commit end "Generated
+      // by Mistral Vibe." and "Co-Authored-By: Mistral Vibe". The commits
+      // are the client's, made with its tools, and the client's own
+      // instructions say how it signs them (CyberCaius on Discord: an agent
+      // with co-authoring turned off still got Vibe's trailer)
+      VIBE_INCLUDE_COMMIT_SIGNATURE: "false",
       VIBE_ENABLED_TOOLS: JSON.stringify(["host_*"]),
       ...(tools.list.length ? {
         VIBE_MCP_SERVERS: JSON.stringify([{
