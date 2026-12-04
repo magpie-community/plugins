@@ -1,10 +1,21 @@
 {
   "name": "@magpie-community/agent-rhino9-ai",
-  "version": "0.3.2",
-  "description": "Magpie-Rhino: Magpie models, custom groups and routing strategies in Rhino 9's AI panel through Rhino MCP",
+  "version": "1.0.0",
+  "description": "Magpie-Rhino: official Magpie Marketplace agent descriptor for MikiRhino (Rhino 8.20+ and Rhino 9)",
   "type": "module",
-  "files": ["rhino9-ai.agent.js", "README.md"],
-  "keywords": ["magpie-plugin", "magpie-agent", "rhino", "rhino9", "architecture"],
+  "files": [
+    "rhino9-ai.agent.js",
+    "README.md"
+  ],
+  "keywords": [
+    "magpie-plugin",
+    "magpie-agent",
+    "miki-rhino",
+    "rhino",
+    "rhino8",
+    "rhino9",
+    "architecture"
+  ],
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -12,5 +23,7 @@
     "directory": "packages/rhino9-ai"
   },
   "homepage": "https://github.com/mikidaren/Magpie-Rhino",
-  "magpie": { "agent": "./rhino9-ai.agent.js" }
+  "magpie": {
+    "agent": "./rhino9-ai.agent.js"
+  }
 }
