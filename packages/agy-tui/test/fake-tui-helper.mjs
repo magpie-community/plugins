@@ -181,6 +181,12 @@ rl.on("line", (line) => {
     const attachments = media.splice(0)
     fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.turn`, JSON.stringify({ prompt, media: attachments, pid: process.pid, conversation: carried }))
     out({ screen: `> ${prompt}\n  ${BUSY}` })
+    // FAKE_TUI_ASK: agy asks to approve one of its own tools, as agy 1.5.23
+    // draws it when a call gets no decision, and waits there, answering nothing
+    if (process.env.FAKE_TUI_ASK) {
+      setTimeout(() => out({ screen: `> ${prompt}\n● Explored  1 file (notes.txt) (ctrl+o to expand)\nAllow access to this file?\n> 1. Yes, allow access\n  2. Yes, and always allow non-workspace access\n  3. No, deny access\n  ${BUSY}` }), 200)
+      return
+    }
     const ac = path.join(process.env.HOME, ".gemini", "antigravity-cli")
     // a conversation of its own, as agy's are (a UUID each), or the one it
     // was started with

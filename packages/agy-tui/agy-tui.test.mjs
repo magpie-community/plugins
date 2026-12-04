@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { CONTEXT, INPUT_BUDGET, agyEnv, contextOf, continued, seedSteps, answerOf, attached, attachmentPaste, carriedOn, chatKey, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, agyEnv, askingApproval, contextOf, continued, seedSteps, answerOf, attached, attachmentPaste, carriedOn, chatKey, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { callsAfter, lastStep, liveReply, liveText, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -621,6 +621,14 @@ test("an error shows agy's warning, not its whole screen", () => {
   expect(screenTail("a\nb\n  ? for shortcuts")).toBe("a\nb")
 })
 
+test("agy asking to approve one of its own tools is told from its screen; a reply's own list isn't", () => {
+  // as agy 1.5.23 draws a file read's and a command's
+  expect(askingApproval("> read it\n● Explored  1 file (notes.txt)\nAllow access to this file?\n> 1. Yes, allow access\n  2. Yes, and always allow non-workspace access\n  3. No, deny access\n  esc to cancel")).toBe(true)
+  expect(askingApproval("Command\nRequesting permission for:\n   echo hi\nRun this command?\n> 1. Yes, run command\n  2. Yes, and always allow in this conversation for commands that start with 'echo hi'\n  3. Yes, and always allow for commands that start with 'echo hi' (Persist to settings)\n  4. No, cancel\nesc to cancel")).toBe(true)
+  expect(askingApproval("> is it shared?\n1. Yes, mostly\n2. No, the sticker one is separate\n  esc to cancel")).toBe(false)
+  expect(askingApproval("")).toBe(false)
+})
+
 describe("answerOf", () => {
   const brain = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-brain-"))
   const conv = (id, rows) => {
@@ -817,6 +825,8 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     expect(r.agentsMd).toContain("Answer in text.")
     expect(JSON.parse(r.skills).exclude).toContain("antigravity-guide")
     expect(r.args).toContain("--include-default-customizations=false")
+    // and by agy's own permission rules, for a call the hook gives no decision on
+    expect(JSON.parse(r.args[r.args.indexOf("--settings") + 1]).permissions).toEqual({ deny: ["read_file(*)", "write_file(*)", "command(*)", "execute_url(*)"] })
     expect(r.hook).toHaveLength(1)
     expect(r.hook[0].decision).toBe("deny")
     expect(r.hook[0].reason).toMatch(/^run_command is turned off in this session/)
@@ -874,6 +884,21 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     expect(fs.existsSync(path.join(ac, "brain", bad))).toBe(false)
     expect(fs.existsSync(path.join(ac, "conversations", `${ok}.db`))).toBe(true)
     expect(fs.existsSync(path.join(ac, "brain", ok))).toBe(true)
+  }, 30_000)
+
+  test("agy asking to approve one of its own tools ends the turn at once with what it drew, never waiting out the turn", async () => {
+    set("FAKE_TUI_ASK", "1")
+    try {
+      const at = Date.now()
+      const res = await ask(current)
+      expect(res.status).toBe(502)
+      const { error } = await res.json()
+      expect(error.message).toMatch(/^agy asked to approve one of its own tools/)
+      expect(error.message).toContain("Allow access to this file?")
+      expect(Date.now() - at).toBeLessThan(10_000)
+    } finally {
+      delete process.env.FAKE_TUI_ASK
+    }
   }, 30_000)
 
   test("a model listed with its levels as variants runs agy at the level asked, high when none is; a level's own id runs as it is", async () => {
@@ -1140,7 +1165,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(r.home).not.toBe(home)
       expect(r.mcpConfig.mcpServers.magpie).toMatchObject({ command: "/fake/magpie", args: ["mcp-helper", "/fake/callback", "/fake/tools.json", "/fake/listed"], disabled: false, tools: { read: { eager: true } } })
       expect(r.mcpConfig.mcpServers.magpie.timeoutSeconds).toBeGreaterThanOrEqual(600)
-      expect(JSON.parse(r.args[r.args.indexOf("--settings") + 1]).permissions).toEqual({ allow: ["mcp(magpie/*)"] })
+      expect(JSON.parse(r.args[r.args.indexOf("--settings") + 1]).permissions).toEqual({ allow: ["mcp(magpie/*)"], deny: ["read_file(*)", "write_file(*)", "command(*)", "execute_url(*)"] })
       expect(r.hookMcp[0].decision).toBe("allow")
       expect(r.hook[0].decision).toBe("deny")
       expect(r.agentsMd).toContain("mcp_magpie_<name>")

@@ -14,7 +14,7 @@
 
 每个账号都有自己的 home（`~/.local/state/magpie-agy-tui/accounts/<id>`），agy 的登录信息以文件形式存在那里。你自己的 `~/.gemini`、skills 和 MCP 服务器都不会被用到，也不会被改动。
 
-agy 运行的是它的默认 agent，不用自定义 agent（`--agent`）：agy 1.5.17 起，自定义 agent 的会话大约按 4 倍额度计费。每轮的临时目录里放一个 `AGENTS.md`（让模型只用文字回答）、一个 `.agents/skills.json`（不加载 agy 自带的 skills），以及一个 PreToolUse hook（`.agents/hooks.json`），拒绝 agy 自带工具的所有调用。
+agy 运行的是它的默认 agent，不用自定义 agent（`--agent`）：agy 1.5.17 起，自定义 agent 的会话大约按 4 倍额度计费。每轮的临时目录里放一个 `AGENTS.md`（让模型只用文字回答）、一个 `.agents/skills.json`（不加载 agy 自带的 skills），以及一个 PreToolUse hook（`.agents/hooks.json`），拒绝 agy 自带工具的所有调用。agy 启动时还带上拒绝其文件、命令和 URL 工具的权限规则（`--settings` 的 `permissions.deny`）：hook 没给出决定的调用会被直接拒绝，而不是停在 agy 的确认提示上等一个不会来的批准；若 agy 仍然弹出确认，这一轮立即报错结束。
 
 ## 工具
 

@@ -14,7 +14,7 @@ Antigravity's models through agy's own interactive mode (its TUI). Each request 
 
 Each account has a home of its own (`~/.local/state/magpie-agy-tui/accounts/<id>`), where agy keeps its sign-in as a file. Your own `~/.gemini`, skills and MCP servers are neither used nor changed.
 
-agy runs on its default agent, never a custom one (`--agent`), which agy 1.5.17 and newer bill at about four times the quota. The turn's folder holds an `AGENTS.md` telling the model to answer in text, an `.agents/skills.json` that leaves agy's bundled skills out, and a PreToolUse hook (`.agents/hooks.json`) that turns down every call of agy's own tools.
+agy runs on its default agent, never a custom one (`--agent`), which agy 1.5.17 and newer bill at about four times the quota. The turn's folder holds an `AGENTS.md` telling the model to answer in text, an `.agents/skills.json` that leaves agy's bundled skills out, and a PreToolUse hook (`.agents/hooks.json`) that turns down every call of agy's own tools. agy also starts with permission rules that deny its own file, command and URL tools (`--settings` `permissions.deny`), so a call the hook gives no decision on is turned down instead of waiting at agy's prompt for an approval nothing gives; a turn whose agy asks for one anyway ends with an error at once.
 
 ## Tools
 
