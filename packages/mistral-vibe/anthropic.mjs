@@ -1,0 +1,324 @@
+// The Anthropic Messages side of the bridge: what a request says (its
+// system, messages and tools, rendered as the text Vibe is prompted with)
+// and the response written back, streamed (SSE) or whole.
+import { createHash, randomUUID } from "node:crypto"
+
+export const NO_RETRY = { "x-should-retry": "false" }
+
+export function jsonError(status, message, { headers, noRetry = false, code } = {}) {
+  const type = status === 400 ? "invalid_request_error"
+    : status === 401 ? "authentication_error"
+    : status === 403 ? "permission_error"
+    : status === 429 ? "rate_limit_error"
+    : "api_error"
+  return new Response(
+    JSON.stringify({ type: "error", error: { type, ...(code ? { code } : {}), message: String(message || "unknown error") } }),
+    { status, headers: { "Content-Type": "application/json", ...(noRetry ? NO_RETRY : {}), ...(headers ?? {}) } },
+  )
+}
+
+export function blocksOf(content) {
+  if (typeof content === "string") return content ? [{ type: "text", text: content }] : []
+  return Array.isArray(content) ? content.filter((b) => b && typeof b === "object") : []
+}
+
+// systemText is the request's system prompt as one text, without the line
+// Claude Code puts first that changes with every request.
+export function systemText(body) {
+  const parts = typeof body.system === "string" ? [body.system] : blocksOf(body.system).filter((b) => b.type === "text").map((b) => String(b.text ?? ""))
+  return parts
+    .map((t) => t.split("\n").filter((l) => !/^x-anthropic-billing-header:/i.test(l.trim())).join("\n"))
+    .filter((t) => t.trim())
+    .join("\n\n")
+}
+
+// canonical is a message as far as it is the conversation: no
+// cache_control, no thinking (clients drop or keep it at will).
+function canonical(m) {
+  const content = blocksOf(m?.content)
+    .filter((b) => b.type !== "thinking" && b.type !== "redacted_thinking")
+    .map((b) => {
+      switch (b.type) {
+        case "text": return { t: "text", x: String(b.text ?? "") }
+        case "tool_use": return { t: "tool_use", id: b.id, n: b.name, i: b.input ?? {} }
+        case "tool_result": return { t: "tool_result", id: b.tool_use_id, c: blocksOf(b.content).map((c) => c.type === "text" ? c.text : c.type), e: !!b.is_error }
+        case "image": return { t: "image", d: hash(JSON.stringify(b.source ?? {})) }
+        default: return { t: String(b.type) }
+      }
+    })
+  return { r: m?.role, c: content }
+}
+
+export function hash(text) {
+  return createHash("sha256").update(text).digest("hex")
+}
+
+export function hashMessages(messages) {
+  return hash(JSON.stringify(messages.map(canonical)))
+}
+
+export function conversationKey(body, scope = "") {
+  const first = body.messages?.[0]
+  return hash(scope + "\n" + systemText(body) + "\n===\n" + JSON.stringify(first ? canonical(first) : null))
+}
+
+function resultText(b) {
+  const parts = blocksOf(b.content).map((c) => c.type === "text" ? String(c.text ?? "") : `[${c.type}]`)
+  return (b.is_error ? "(error) " : "") + parts.join("\n")
+}
+
+// renderHistory is a message as text, for a conversation Vibe hasn't seen.
+export function renderMessage(m) {
+  const out = []
+  for (const b of blocksOf(m?.content)) {
+    switch (b.type) {
+      case "text":
+        if (String(b.text ?? "").trim()) out.push(String(b.text))
+        break
+      case "tool_use":
+        out.push(`[tool call ${b.name} (${b.id}): ${JSON.stringify(b.input ?? {})}]`)
+        break
+      case "tool_result":
+        out.push(`[tool result (${b.tool_use_id}): ${resultText(b)}]`)
+        break
+      case "image":
+        out.push("[image]")
+        break
+      case "document":
+        out.push("[document]")
+        break
+      default:
+        break
+    }
+  }
+  return out.join("\n")
+}
+
+// imagesOf are a message's images as ACP image blocks.
+export function imagesOf(m) {
+  const out = []
+  for (const b of blocksOf(m?.content)) {
+    if (b.type === "image" && b.source?.type === "base64" && b.source.data) {
+      out.push({ type: "image", mimeType: b.source.media_type || "image/png", data: b.source.data })
+    }
+  }
+  return out
+}
+
+// A prompt that starts with a slash is a Vibe command; text from the
+// client never is.
+export function guardSlash(text) {
+  return /^\s*\//.test(text) ? `<message>\n${text}\n</message>` : text
+}
+
+// safeToolName is a tool's name as Vibe can call it from a program: Vibe
+// turns every character other than a letter, digit, _ or $ into _, so the
+// bridge names each tool that way itself and keeps the client's name.
+export function toolsOf(body) {
+  const list = []
+  const toSafe = new Map()
+  const fromSafe = new Map()
+  for (const t of Array.isArray(body.tools) ? body.tools : []) {
+    if (!t || typeof t.name !== "string" || !t.name) continue
+    if (t.type && t.type !== "custom" && !t.input_schema) continue // a server tool
+    let safe = t.name.replace(/[^A-Za-z0-9_$]/g, "_")
+    if (/^[0-9]/.test(safe)) safe = "_" + safe
+    let n = 2
+    const base = safe
+    while (fromSafe.has(safe)) safe = `${base}_${n++}`
+    toSafe.set(t.name, safe)
+    fromSafe.set(safe, t.name)
+    list.push({ name: safe, description: String(t.description ?? ""), inputSchema: t.input_schema && typeof t.input_schema === "object" ? t.input_schema : { type: "object" } })
+  }
+  return { list, toSafe, fromSafe, fingerprint: list.length ? hash(JSON.stringify(list)) : "" }
+}
+
+export function toolsDoc(tools) {
+  if (!tools.list.length) return ""
+  const lines = [
+    "Your tools for this conversation are the functions under `tools.mcp_host` in run_typescript. Call one by running a short program that awaits it and returns what it gives, for example:",
+    "```ts",
+    `return await tools.mcp_host.${tools.list[0].name}({ /* arguments */ })`,
+    "```",
+    "Calls that don't depend on each other can go together in one program with Promise.all. Return each result as it is. Use only these functions to act: bash, read_file, write_file and edit are not available here.",
+    "They run on the user's computer, as the instructions above describe it, which can be another system than the one bash's description names: give them that computer's paths, commands and shell.",
+    "",
+  ]
+  for (const t of tools.list) {
+    lines.push(`### tools.mcp_host.${t.name}`)
+    if (t.description.trim()) lines.push(t.description.trim())
+    lines.push("Arguments (JSON Schema): " + JSON.stringify(t.inputSchema))
+    lines.push("")
+  }
+  return lines.join("\n")
+}
+
+// freshPrompt is the whole request as one prompt, for a session that has
+// seen none of it.
+export function freshPrompt(body, tools) {
+  const messages = Array.isArray(body.messages) ? body.messages : []
+  const last = messages[messages.length - 1]
+  const parts = []
+  const system = systemText(body)
+  if (system) parts.push(`<instructions>\n${system}\n</instructions>`)
+  const doc = toolsDoc(tools)
+  if (doc) parts.push(`<tools>\n${doc}\n</tools>`)
+  const history = messages.slice(0, -1).map((m) => `[${m.role}]\n${renderMessage(m)}`).filter((t) => t.trim())
+  if (history.length) parts.push(`<conversation>\n${history.join("\n\n")}\n</conversation>`)
+  const text = last ? renderMessage(last) : ""
+  parts.push(parts.length ? text : guardSlash(text))
+  return [{ type: "text", text: parts.join("\n\n") }, ...imagesOf(last)]
+}
+
+// nextPrompt is what is new since the turn Vibe answered: the user's
+// messages after it.
+export function nextPrompt(messages) {
+  const text = messages.map(renderMessage).filter((t) => t.trim()).join("\n\n")
+  return [{ type: "text", text: guardSlash(text) }, ...messages.flatMap(imagesOf)]
+}
+
+export function estimateTokens(body) {
+  return Math.ceil(JSON.stringify([body.system ?? "", body.messages ?? [], body.tools ?? []]).length / 4)
+}
+
+// Writer is one HTTP response. Its ready is the Response, given at the
+// first thing to say (or startMs, for a stream, so a slow first step
+// doesn't keep the client waiting on headers), or an error's.
+export class Writer {
+  constructor({ stream, model, thinking = false, startMs = 20_000, pingMs = 10_000, onCancel }) {
+    this.stream = !!stream
+    this.model = model
+    this.thinkingOK = thinking
+    this.id = "msg_" + randomUUID().replace(/-/g, "").slice(0, 24)
+    this.content = []
+    this.open = null // the block being streamed: {index, type}
+    this.index = -1
+    this.started = false
+    this.finished = false
+    this.onCancel = onCancel
+    this.ready = new Promise((resolve) => { this.resolve = resolve })
+    if (this.stream) {
+      this.body = new ReadableStream({
+        start: (controller) => { this.controller = controller },
+        cancel: () => {
+          this.#stopTimers()
+          if (!this.finished) {
+            this.onCancel?.()
+            this.finished = true
+          }
+        },
+      })
+      this.startTimer = setTimeout(() => this.#start(), startMs)
+      this.startTimer.unref?.()
+      this.pingMs = pingMs
+    }
+  }
+
+  #stopTimers() {
+    clearTimeout(this.startTimer)
+    clearInterval(this.pinger)
+  }
+
+  #send(event, data) {
+    if (!this.controller || this.finished) return
+    try {
+      this.controller.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`))
+    } catch {}
+  }
+
+  #start() {
+    if (this.started || this.finished) return
+    this.started = true
+    clearTimeout(this.startTimer)
+    if (!this.stream) return
+    this.resolve(new Response(this.body, { status: 200, headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } }))
+    this.#send("message_start", { type: "message_start", message: { id: this.id, type: "message", role: "assistant", model: this.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 0, output_tokens: 0 } } })
+    this.pinger = setInterval(() => this.#send("ping", { type: "ping" }), this.pingMs)
+    this.pinger.unref?.()
+  }
+
+  #close() {
+    if (!this.open) return
+    this.#send("content_block_stop", { type: "content_block_stop", index: this.open.index })
+    this.open = null
+  }
+
+  #block(type, startBlock) {
+    if (this.open?.type === type && type !== "tool_use") return this.content[this.open.index]
+    this.#close()
+    this.index++
+    const block = JSON.parse(JSON.stringify(startBlock))
+    this.content.push(block)
+    this.open = { index: this.index, type }
+    this.#send("content_block_start", { type: "content_block_start", index: this.index, content_block: startBlock })
+    return block
+  }
+
+  text(t) {
+    if (this.finished || !t) return
+    this.#start()
+    const block = this.#block("text", { type: "text", text: "" })
+    block.text += t
+    this.#send("content_block_delta", { type: "content_block_delta", index: this.index, delta: { type: "text_delta", text: t } })
+  }
+
+  thinking(t) {
+    if (this.finished || !t || !this.thinkingOK) return
+    this.#start()
+    const block = this.#block("thinking", { type: "thinking", thinking: "", signature: "" })
+    block.thinking += t
+    this.#send("content_block_delta", { type: "content_block_delta", index: this.index, delta: { type: "thinking_delta", thinking: t } })
+  }
+
+  toolUse(id, name, input) {
+    if (this.finished) return
+    this.#start()
+    this.#block("tool_use", { type: "tool_use", id, name, input: {} })
+    this.content[this.index].input = input ?? {}
+    this.#send("content_block_delta", { type: "content_block_delta", index: this.index, delta: { type: "input_json_delta", partial_json: JSON.stringify(input ?? {}) } })
+    this.#close()
+  }
+
+  end(stopReason, usage = {}) {
+    if (this.finished) return
+    this.#start()
+    this.#close()
+    // Mistral counts a cache hit inside input_tokens; Anthropic reports it
+    // apart, so take it out or the client bills the prompt twice.
+    const total = Math.max(0, usage.input ?? 0)
+    const cachedRead = Math.min(Math.max(0, usage.cachedRead ?? 0), total)
+    const cachedWrite = Math.min(Math.max(0, usage.cachedWrite ?? 0), total - cachedRead)
+    const u = {
+      input_tokens: total - cachedRead - cachedWrite,
+      output_tokens: usage.output ?? 0,
+      cache_read_input_tokens: cachedRead,
+      cache_creation_input_tokens: cachedWrite,
+    }
+    if (this.stream) {
+      this.#send("message_delta", { type: "message_delta", delta: { stop_reason: stopReason, stop_sequence: null }, usage: u })
+      this.#send("message_stop", { type: "message_stop" })
+      this.finished = true
+      this.#stopTimers()
+      try { this.controller.close() } catch {}
+    } else {
+      this.finished = true
+      this.resolve(new Response(JSON.stringify({ id: this.id, type: "message", role: "assistant", model: this.model, content: this.content, stop_reason: stopReason, stop_sequence: null, usage: u }), { status: 200, headers: { "Content-Type": "application/json" } }))
+    }
+  }
+
+  fail(status, message, opts = {}) {
+    if (this.finished) return
+    if (!this.started || !this.stream) {
+      this.finished = true
+      this.#stopTimers()
+      this.resolve(jsonError(status, message, opts))
+      return
+    }
+    this.#close()
+    const type = status === 429 ? "rate_limit_error" : status === 400 ? "invalid_request_error" : status === 401 ? "authentication_error" : "api_error"
+    this.#send("error", { type: "error", error: { type, message: String(message) } })
+    this.finished = true
+    this.#stopTimers()
+    try { this.controller.close() } catch {}
+  }
+}

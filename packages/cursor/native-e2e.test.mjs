@@ -214,7 +214,8 @@ async function agent(options = {}) {
         // once the client answers (AgentClientMessage.interaction_response, 6)
         const q = options.search
         const args = message(text(1, q.term), text(2, "ws1"))
-        const call = (n, result) => update(n, message(text(1, "ws1"), bin(2, bin(18, message(bin(1, args), ...(result ? [bin(2, result)] : []))))))
+        const kind = q.toolKind ?? 18
+        const call = (n, result) => update(n, message(text(1, "ws1"), bin(2, bin(kind, message(bin(1, args), ...(result ? [bin(2, result)] : []))))))
         send(call(7))
         if (q.shell) send(envelope(bin(2, message(uint(1, 78), bin(12, text(1, "synthetic shell request"))))))
         send(envelope(bin(7, message(uint(1, 3), bin(q.query ?? 2, bin(1, args))))))
@@ -2903,7 +2904,7 @@ for (const path of ["native", "stateless"]) {
         expect(result.status).toBe(200)
         expect(choice(result).message.content).toBe("searched answer")
       } else expect(result.status).toBeGreaterThanOrEqual(400)
-      expect(a.allowed[0]).toBe(NO_SEARCH + ",web_search_tool_call")
+      expect(a.allowed[0]).toBe(NO_SEARCH + ",web_search_tool_call,web_fetch_tool_call")
       // InteractionResponse {id 3, web_search_request_response 2 {approved 1 {}}}
       expect(a.answers).toHaveLength(1)
       expect(number(a.answers[0], 1)).toBe(3)
@@ -2939,8 +2940,35 @@ for (const path of ["native", "stateless"]) {
       const input = { directory: dir, magpie: { option: (id, key) => id === "cursor" && key === "web_search_test" } }
       const result = await a.ask(auth(), initial(), { input })
       expect(result.status).toBe(200)
-      expect(a.allowed[0]).toBe(NO_SEARCH + ",web_search_tool_call")
+      expect(a.allowed[0]).toBe(NO_SEARCH + ",web_search_tool_call,web_fetch_tool_call")
       expect(traces(dir)).toEqual([])
+    } finally {
+      setWebSearch("")
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test(`${path}: with the web-search switch on, web_fetch_tool_call (37) and web_fetch_request_query (9) are approved (plugins#635)`, async () => {
+    if (path === "stateless") NATIVE_LIMITS.perProcess = 0
+    const secret = "FETCH-" + randomUUID()
+    const a = await agent(searchFixture(secret, { toolKind: 37, query: 9 }))
+    const dir = mkdtempSync(join(tmpdir(), "cursor-fetch-"))
+    try {
+      const account = auth()
+      const input = { directory: dir, magpie: { option: (id, key) => id === "cursor" && key === "web_search_test" } }
+      const result = await a.ask(account, initial({ messages: [{ role: "user", content: "fetch " + secret }] }), { input })
+      expect(result.status).toBe(200)
+      expect(choice(result).message.content).toBe("searched answer")
+      expect(a.allowed[0]).toBe(NO_SEARCH + ",web_search_tool_call,web_fetch_tool_call")
+      // InteractionResponse {id 3, web_fetch_request_response 9 {approved 1 {}}}
+      expect(a.answers).toHaveLength(1)
+      expect(number(a.answers[0], 1)).toBe(3)
+      expect(readWire(a.answers[0]).map((f) => f.no)).toEqual([1, 9])
+      expect(readWire(nest(a.answers[0], 9)).map((f) => f.no)).toEqual([1])
+      expect(nest(nest(a.answers[0], 9), 1)).toHaveLength(0)
+      await until(() => traces(dir).length > 0)
+      const raw = readFileSync(join(dir, "cursor-traces", traces(dir)[0]), "utf8")
+      expect(raw).not.toContain(secret)
     } finally {
       setWebSearch("")
       rmSync(dir, { recursive: true, force: true })
@@ -2950,8 +2978,8 @@ for (const path of ["native", "stateless"]) {
   test(`${path}: with the web-search switch on, another interaction query is refused as before and saves nothing (plugins#635)`, async () => {
     Object.assign(NATIVE_LIMITS, { idle: 150 })
     if (path === "stateless") NATIVE_LIMITS.perProcess = 0
-    // InteractionQuery.web_fetch_request_query (9)
-    const a = await agent(searchFixture("fetch", { query: 9 }))
+    // InteractionQuery.ask_question_interaction_query (3)
+    const a = await agent(searchFixture("ask", { query: 3 }))
     const dir = mkdtempSync(join(tmpdir(), "cursor-search-"))
     try {
       const input = { directory: dir, magpie: { option: (id, key) => id === "cursor" && key === "web_search_test" } }

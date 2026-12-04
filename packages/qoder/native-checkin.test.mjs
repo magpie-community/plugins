@@ -110,6 +110,7 @@ test("a claim answer with nested data is read", async () => {
 // Qoder CN on no device: no runtime anywhere, as on a machine that never had
 // Qoder CN desktop or its CLI.
 async function noRuntime(run) {
+  const kept = [process.env.QODER_RUNTIME_INFO, process.env.QODERCN_RUNTIME_INFO]
   delete process.env.QODER_RUNTIME_INFO
   delete process.env.QODERCN_RUNTIME_INFO
   const nowhere = spyOn(fsPromises, "stat").mockImplementation(() => Promise.reject(Object.assign(new Error("ENOENT"), { code: "ENOENT" })))
@@ -117,6 +118,7 @@ async function noRuntime(run) {
     return await run()
   } finally {
     nowhere.mockRestore()
+    ;[process.env.QODER_RUNTIME_INFO, process.env.QODERCN_RUNTIME_INFO] = kept
   }
 }
 
@@ -181,7 +183,8 @@ test("no Qoder on this machine is ineligible, saying how to get its identity, an
     expect(p.out.outcome).toBe("ineligible")
     expect(p.out.message).toContain("Install Qoder desktop")
     expect(p.out.message).toContain("QODER_RUNTIME_INFO")
-    expect(p.seen).toHaveLength(0)
+    // no campaigns page is asked; only the usage, for the plan (plugins#1926)
+    expect(p.seen.map((x) => x.path)).toEqual(["/sash/api/v2/me/usage"])
     expect(reads).toHaveLength(0)
   } finally {
     nowhere.mockRestore()
@@ -255,4 +258,65 @@ test("a PAT account's refused check-in is failed, not rotated", async () => {
   const out = await hooks.auth.checkin(async () => auth)
   expect(out).toEqual({ outcome: "failed", message: "campaigns: HTTP 403" })
   expect(seen).toEqual(["/sash/api/v1/me/campaigns"])
+})
+
+// plugins#1926 (ReneXiong): from 2026-11-19 10:00 Qoder and Qoder CN give a
+// free (体验版, userType personal_standard) account no daily credits on any
+// device. Finding none, the check-in said to install Qoder or that Qoder
+// decides per device, so a free user installed it for nothing. The plan is
+// read from the account's usage once nothing was claimable; a plan that
+// isn't free, or a usage that can't be read, keeps the device's reason.
+const USAGE = "/sash/api/v2/me/usage"
+const usage = (userType) => json({ displayMode: "qoder", qoderUsage: { userType, userQuota: { total: 0, used: 0, remaining: 0, unit: "credits" } } })
+const withPlan = (plan, list) => (u) => (u.pathname === USAGE ? (typeof plan === "string" ? usage(plan) : plan()) : list(u))
+const nothing = () => json({ campaigns: [] })
+
+test("a free account offered nothing is ineligible for the day, saying free accounts get no daily credits", async () => {
+  for (const [make, origin, page] of [
+    [QoderAuthPlugin, "https://openapi.qoder.sh", "https://docs.qoder.com/events/100credits"],
+    [QoderCNAuthPlugin, "https://openapi.qoder.com.cn", "https://docs.qoder.cn/events/100credits"],
+  ]) {
+    const p = await checkin(make, withPlan("personal_standard", nothing), origin)
+    expect(p.out.outcome).toBe("ineligible")
+    expect(p.out.message).toContain("free plan")
+    expect(p.out.message).toContain("since 2026-11-19")
+    expect(p.out.message).toContain(page)
+    expect(p.out.message).not.toContain("decides per device")
+    expect(p.seen.map((x) => x.path)).toEqual(["/sash/api/v1/me/campaigns", USAGE])
+  }
+})
+
+test("a free account with no Qoder on this machine is told it's the plan, not the install", async () => {
+  for (const [make, origin, name] of [[QoderAuthPlugin, "https://openapi.qoder.sh", "Qoder"], [QoderCNAuthPlugin, "https://openapi.qoder.com.cn", "Qoder CN"]]) {
+    const p = await noRuntime(() => checkin(make, withPlan("personal_standard", nothing), origin))
+    expect(p.out.outcome).toBe("ineligible")
+    expect(p.out.message).toContain(`${name}'s free plan`)
+    expect(p.out.message).not.toContain(`Install ${name} desktop`)
+    expect(reads).toHaveLength(0)
+  }
+})
+
+test("a plan that isn't free, or can't be read, keeps the device's reason", async () => {
+  for (const plan of ["personal_professional", "personal_professional_trial", "teams", () => new Response("", { status: 500 }), () => json({ displayMode: "qoder", qoderUsage: {} })]) {
+    let p = await checkin(QoderAuthPlugin, withPlan(plan, nothing))
+    expect(p.out.outcome).toBe("inactive")
+    expect(p.out.message).toContain("Qoder decides per device")
+    p = await noRuntime(() => checkin(QoderAuthPlugin, withPlan(plan, nothing)))
+    expect(p.out.outcome).toBe("ineligible")
+    expect(p.out.message).toContain("Install Qoder desktop")
+    p = await noRuntime(() => checkin(QoderCNAuthPlugin, withPlan(plan, nothing), "https://openapi.qoder.com.cn"))
+    expect(p.out.outcome).toBe("ineligible")
+    expect(p.out.message).toContain("Install Qoder CN desktop")
+  }
+})
+
+// A Qoder CN membership card (会员卡) still gets the credits, and its plan
+// may read as the free one: what the server offers is claimed, whatever the
+// plan, and the plan isn't even asked.
+test("a free account offered the credits still claims them", async () => {
+  for (const [make, origin] of [[QoderAuthPlugin, "https://openapi.qoder.sh"], [QoderCNAuthPlugin, "https://openapi.qoder.com.cn"]]) {
+    const p = await checkin(make, withPlan("personal_standard", (u) => (u.pathname.endsWith("/claim") ? json({ status: "CLAIMED" }) : json(LIST))), origin)
+    expect(p.out).toEqual({ outcome: "claimed", credit: 100 })
+    expect(p.seen.map((x) => x.path)).toEqual(["/sash/api/v1/me/campaigns", "/sash/api/v1/me/campaigns/c1/claim"])
+  }
 })

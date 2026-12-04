@@ -126,11 +126,15 @@ it, then reads it again:
 
 ### Grok Build's unified build
 
-Grok Build can update itself to its unified build (`grok 2.0.5
-[unified]`, `agent-host-<version>-<os>-<arch>` in `~/.grok/downloads`).
-That build keeps its own sign-in: its `grok models` exits 0 and leaves
-`auth.json` as it was, so it renews nothing magpie reads, and its
-`grok login` makes no sign-in there.
+Grok Build can update itself to its unified build, Grok Build 2 (`grok
+2.0.9 (…, public 1.0.100) [unified]`, `agent-host-<version>-<os>-<arch>`
+in `~/.grok/downloads`). That build signs in through Cursor: its
+`grok login` opens a cursor.com sign-in, and what it keeps in `auth.json`
+is a key-bound Cursor session (`cursor::session`) for Cursor's servers,
+which Grok's API (`cli-chat-proxy.grok.com`) doesn't take. Its
+`grok models` exits 0 and leaves the xAI sign-in as it was, so it renews
+nothing magpie reads. The plugin never reads a `cursor::` entry as the
+xAI sign-in.
 
 When the `grok` the plugin finds is the unified build, it renews and signs
 in with the newest native `grok-1.x` build left in `~/.grok/downloads`
@@ -142,8 +146,16 @@ the name `grok` links to (`~/.grok/bin/grok → agent-host →
 `grok` that links to or copies a native build is run as before, whatever
 that record says.
 
-With no native build left, the failure says so, and how to put the
-previous build back and keep it:
+With no native build left, the failure says so, and how to go back to
+the native build. Grok Build's own way is
+
+```sh
+grok update --legacy-stable
+```
+
+which saves `build = "legacy"` in `~/.grok/config.toml` and keeps it off
+the unified build. Grok Build offers it only on the unified rollout; where
+it isn't offered, put the previous build back
 
 ```sh
 curl -fsSL https://x.ai/cli/install.sh | bash -s 1.0.92

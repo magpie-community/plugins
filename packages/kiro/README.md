@@ -372,6 +372,8 @@ again.
 - `auth.usage` reads both regions: a window for each, shown only, and their
   sum, which magpie weighs the account by. With overage on, the plans' sum
   comes first, shown only, and the overages' sum is the one magpie weighs.
+  With one region enabled the sum is that region's, so its own windows
+  aren't shown again beside it (#1845).
   From 80% of the sum, a region not enabled is pointed out in its text.
 
 Builder ID, Google, GitHub and API key sign-ins keep one region.

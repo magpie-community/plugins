@@ -14,6 +14,10 @@
 // arguments, JSON) the model writes a line and calls that tool, and the
 // turn waits for its result (FAKE_TUI_RECORD.result) before it answers.
 // FAKE_TUI_NO_TOOLS: a tui-helper from before tools, which refuses them.
+// Each start is added to FAKE_TUI_RECORD.starts (its pid and when), and the
+// turn names the pid that answered it. Started with --conversation <id>, it
+// carries that conversation on, as agy does: its message and answer are
+// added to the transcript and the store after what they hold.
 import { spawnSync } from "node:child_process"
 import { createRequire } from "node:module"
 import fs from "node:fs"
@@ -26,6 +30,8 @@ const BUSY = "esc to cancel"
 const out = (o) => process.stdout.write(JSON.stringify(o) + "\n")
 let typed = ""
 let start = null
+// agy left out the conversation it was started with
+let forgot = false
 const media = []
 
 // mediaOf is the files a paste names, when it names nothing else: one path
@@ -73,6 +79,10 @@ const field = (f, bytes) => [...varint(f * 8 + 2), ...varint(bytes.length), ...b
 // agy 1.5.20's: 20.1 the text, 20.3 the thinking
 const utf8 = (s) => [...new TextEncoder().encode(s)]
 const payload = (status, text, thinking = "") => Uint8Array.from([...varint(8), ...varint(15), ...varint(32), ...varint(status), ...field(20, [...field(1, utf8(text)), ...(thinking ? field(3, utf8(thinking)) : [])])])
+// a model call's token counts, as agy writes them to gen_metadata.data
+// (field 1.4: 2 input, 3 output, 4 cache write, 5 cache read, 9 thinking)
+const usageRow = ({ input = 0, output = 0, write = 0, read = 0, thinking = 0 }) => Uint8Array.from(field(1, field(4, [...varint(16), ...varint(input), ...varint(24), ...varint(output), ...varint(32), ...varint(write), ...varint(40), ...varint(read), ...varint(72), ...varint(thinking)])))
+const genTable = (db) => db.run("CREATE TABLE IF NOT EXISTS gen_metadata (idx integer PRIMARY KEY, data blob)")
 
 let tools = null
 let waiting = null
@@ -110,6 +120,28 @@ rl.on("line", (line) => {
       mcpConfig: tools ? JSON.parse(fs.readFileSync(path.join(process.env.HOME, ".gemini", "config", "mcp_config.json"), "utf8")) : null,
       hookMcp: tools ? hookDecision(dir, "mcp_magpie_read") : null,
     }))
+    fs.appendFileSync(`${process.env.FAKE_TUI_RECORD}.starts`, JSON.stringify({ pid: process.pid, at: Date.now(), args: m.start.args }) + "\n")
+    // what agy's log says of a conversation it is started with: one laid
+    // out as agy's own store (a trajectory_meta) is taken only at
+    // user_version 1, as agy 1.5.20 to 1.5.23 do, and none is with
+    // FAKE_TUI_FORGETS; it is then left out, and the turn's conversation
+    // is one of its own
+    const given = m.start.args.includes("--conversation") ? m.start.args[m.start.args.indexOf("--conversation") + 1] : null
+    if (given) {
+      const ac = path.join(process.env.HOME, ".gemini", "antigravity-cli")
+      const file = path.join(ac, "conversations", `${given}.db`)
+      let takes = !process.env.FAKE_TUI_FORGETS
+      if (takes && fs.existsSync(file)) {
+        const { Database } = require("bun:sqlite")
+        const db = new Database(file, { readonly: true })
+        const seeded = db.query("SELECT name FROM sqlite_master WHERE name = 'trajectory_meta'").get()
+        if (seeded && db.query("PRAGMA user_version").get().user_version !== 1) takes = false
+        db.close()
+      }
+      fs.mkdirSync(path.join(ac, "log"), { recursive: true })
+      fs.appendFileSync(path.join(ac, "log", `cli-fake-${process.pid}.log`), takes ? `I Resuming conversation ${given}\n` : `W Conversation ${given} not found, ignoring --conversation flag\n`)
+      if (!takes) forgot = true
+    }
     out({ started: true })
     if (tools) out({ listed: true })
     out({ screen: `agy\n────\n>\n────\n  ${READY}` })
@@ -127,32 +159,53 @@ rl.on("line", (line) => {
       return
     }
     const prompt = typed.replace(/^\x1b\[200~/, "").replace(/\x1b\[201~$/, "")
-    fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.turn`, JSON.stringify({ prompt, media }))
+    const args = start?.args ?? []
+    const carried = !forgot && args.includes("--conversation") ? args[args.indexOf("--conversation") + 1] : null
+    fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.turn`, JSON.stringify({ prompt, media, pid: process.pid, conversation: carried }))
     out({ screen: `> ${prompt}\n  ${BUSY}` })
     const ac = path.join(process.env.HOME, ".gemini", "antigravity-cli")
-    // a conversation of its own, as agy's are (a UUID each)
-    const conversation = `fake-conversation-${process.pid}`
+    // a conversation of its own, as agy's are (a UUID each), or the one it
+    // was started with
+    const conversation = carried ?? `fake-conversation-${process.pid}`
     const logs = path.join(ac, "brain", conversation, ".system_generated", "logs")
     fs.mkdirSync(logs, { recursive: true })
+    // what a carried conversation has already: its transcript, and its
+    // store's steps and calls, which this turn's go after
+    const transcript = path.join(logs, "transcript_full.jsonl")
+    const prior = carried && fs.existsSync(transcript) ? fs.readFileSync(transcript, "utf8") : ""
+    const writeTranscript = (rows) => fs.writeFileSync(transcript, prior + rows.map((r) => JSON.stringify(r)).join("\n") + "\n")
+    let off = 0
+    let genOff = 0
+    const dbFile = path.join(ac, "conversations", `${conversation}.db`)
+    if (carried && fs.existsSync(dbFile)) {
+      const { Database } = require("bun:sqlite")
+      const db = new Database(dbFile)
+      off = (db.query("SELECT max(idx) AS n FROM steps").get()?.n ?? -1) + 1
+      try { genOff = (db.query("SELECT max(idx) AS n FROM gen_metadata").get()?.n ?? -1) + 1 } catch {}
+      db.close()
+    }
     const asked = { type: "USER_INPUT", content: `<USER_REQUEST>\n${prompt}\n</USER_REQUEST>${media.length ? `\n<ADDITIONAL_METADATA>\nThe user has uploaded ${media.length} image(s)\n</ADDITIONAL_METADATA>` : ""}` }
     const call = process.env.FAKE_TUI_CALL ? JSON.parse(process.env.FAKE_TUI_CALL) : null
     if (call) {
       // a line, the call, and once its result is in, the answer
-      fs.writeFileSync(path.join(logs, "transcript_full.jsonl"), JSON.stringify(asked) + "\n")
+      writeTranscript([asked])
       const { Database } = require("bun:sqlite")
       fs.mkdirSync(path.join(ac, "conversations"), { recursive: true })
-      const db = new Database(path.join(ac, "conversations", `${conversation}.db`))
+      const db = new Database(dbFile)
       db.run("PRAGMA journal_mode = WAL")
       db.run("CREATE TABLE IF NOT EXISTS steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_payload blob)")
-      db.run("INSERT INTO steps VALUES (0, 14, 3, ?)", [Uint8Array.from([8, 14])])
-      db.run("INSERT INTO steps VALUES (1, 15, 3, ?)", [payload(3, "Let me look.")])
+      db.run("INSERT INTO steps VALUES (?, 14, 3, ?)", [off, Uint8Array.from([8, 14])])
+      db.run("INSERT INTO steps VALUES (?, 15, 3, ?)", [off + 1, payload(3, "Let me look.")])
+      genTable(db)
+      db.run("INSERT INTO gen_metadata VALUES (?, ?)", [genOff, usageRow({ input: 1200, output: 30, thinking: 10 })])
       waiting = {
         id: "call_fake1",
         go: () => {
           const answer = "the fake's answer after the tool"
-          db.run("INSERT INTO steps VALUES (2, 15, 3, ?)", [payload(3, answer)])
+          db.run("INSERT INTO steps VALUES (?, 15, 3, ?)", [off + 2, payload(3, answer)])
+          db.run("INSERT INTO gen_metadata VALUES (?, ?)", [genOff + 1, usageRow({ input: 300, read: 1100, output: 50 })])
           db.close()
-          fs.writeFileSync(path.join(logs, "transcript_full.jsonl"), [asked, { type: "PLANNER_RESPONSE", content: "Let me look." }, { type: "PLANNER_RESPONSE", content: answer }].map((r) => JSON.stringify(r)).join("\n") + "\n")
+          writeTranscript([asked, { type: "PLANNER_RESPONSE", content: "Let me look." }, { type: "PLANNER_RESPONSE", content: answer }])
           setTimeout(() => out({ screen: `> ${prompt}\n${answer}\n  ${READY}` }), 300)
         },
       }
@@ -162,28 +215,30 @@ rl.on("line", (line) => {
     const pieces = process.env.FAKE_TUI_STREAM ? JSON.parse(process.env.FAKE_TUI_STREAM) : null
     // the thinking, in pieces, before the text's first
     const thoughts = process.env.FAKE_TUI_THINK ? JSON.parse(process.env.FAKE_TUI_THINK) : []
-    const answer = pieces ? pieces.join("") : "the fake's answer"
+    const answer = pieces ? pieces.join("") : process.env.FAKE_TUI_ANSWER || "the fake's answer"
     const finish = () => {
-      fs.writeFileSync(path.join(logs, "transcript_full.jsonl"), [asked, { type: "PLANNER_RESPONSE", content: answer }].map((r) => JSON.stringify(r)).join("\n") + "\n")
+      writeTranscript([asked, { type: "PLANNER_RESPONSE", content: answer }])
       setTimeout(() => out({ screen: `> ${prompt}\n${answer}\n  ${READY}` }), 300)
     }
     if (!pieces) return finish()
-    fs.writeFileSync(path.join(logs, "transcript_full.jsonl"), JSON.stringify(asked) + "\n")
+    writeTranscript([asked])
     const { Database } = require("bun:sqlite")
     fs.mkdirSync(path.join(ac, "conversations"), { recursive: true })
-    const db = new Database(path.join(ac, "conversations", `${conversation}.db`))
+    const db = new Database(dbFile)
     db.run("PRAGMA journal_mode = WAL")
     db.run("CREATE TABLE IF NOT EXISTS steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_payload blob)")
-    db.run("INSERT INTO steps VALUES (0, 14, 3, ?)", [Uint8Array.from([8, 14])])
+    db.run("INSERT INTO steps VALUES (?, 14, 3, ?)", [off, Uint8Array.from([8, 14])])
     let i = 0
     const steps = thoughts.length + pieces.length
     const next = () => {
       i++
       const thinking = thoughts.slice(0, i).join("")
       const text = pieces.slice(0, Math.max(0, i - thoughts.length)).join("")
-      db.run("INSERT OR REPLACE INTO steps VALUES (1, 15, ?, ?)", [i < steps ? 8 : 3, payload(i < steps ? 8 : 3, text, thinking)])
+      db.run("INSERT OR REPLACE INTO steps VALUES (?, 15, ?, ?)", [off + 1, i < steps ? 8 : 3, payload(i < steps ? 8 : 3, text, thinking)])
       out({ screen: `> ${prompt}\n${text}\n  ${BUSY}` })
       if (i < steps) return setTimeout(next, Number(process.env.FAKE_TUI_STREAM_MS || 300))
+      genTable(db)
+      db.run("INSERT INTO gen_metadata VALUES (?, ?)", [genOff, usageRow({ input: 2000, read: 4000, write: 100, output: 70, thinking: 20 })])
       db.close()
       finish()
     }

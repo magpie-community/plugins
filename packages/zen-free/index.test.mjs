@@ -38,6 +38,9 @@ async function fixture(t, input = {}) {
           ),
         }),
       );
+    } else if (req.url === "/catalog" && state.catalog) {
+      res.writeHead(state.catalogStatus, { "content-type": "application/json" });
+      res.end(JSON.stringify(state.catalog));
     } else if (req.url === "/catalog") {
       res.writeHead(state.catalogStatus, { "content-type": "application/json" });
       res.end(
@@ -498,12 +501,12 @@ test("listed free models are offered when the catalog and the docs can't be read
   const { plugin, state } = await fixture(t);
   state.catalogStatus = 503;
   state.docsStatus = 404;
-  state.ids = ["big-pickle", "step-5-preview-free", "cat-jam-free", "jev-1.13-free", "paid"];
+  state.ids = ["big-pickle", "nemotron-3.5-super-vl-free", "seaglass-alpha-free", "jev-1.13-free", "paid"];
   const models = await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
-  assert.deepEqual(Object.keys(models).sort(), ["big-pickle", "cat-jam-free", "step-5-preview-free"]);
-  assert.equal(models["step-5-preview-free"].api.npm, "@ai-sdk/openai-compatible");
-  assert.equal(models["step-5-preview-free"].name, "Step 5 Preview Free");
-  assert.equal(models["step-5-preview-free"].limit.context, 1000000);
+  assert.deepEqual(Object.keys(models).sort(), ["big-pickle", "nemotron-3.5-super-vl-free", "seaglass-alpha-free"]);
+  assert.equal(models["nemotron-3.5-super-vl-free"].api.npm, "@ai-sdk/openai-compatible");
+  assert.equal(models["nemotron-3.5-super-vl-free"].name, "Nemotron 3.5 Super VL Free");
+  assert.equal(models["nemotron-3.5-super-vl-free"].limit.context, 1048576);
   assert.equal(models[Symbol.for("magpie.fellBack")], undefined);
 });
 
@@ -538,7 +541,9 @@ test("a free model Zen lists that the catalog and the docs don't describe is off
   assert.deepEqual(Object.keys(models).sort(), zenFree);
   assert.equal(models["deepseek-v4.1-flash-free"].api.npm, "@ai-sdk/openai-compatible");
   assert.equal(models["deepseek-v4.1-flash-free"].free, true);
-  assert.equal(models["muse-spark-1.3-contributor-free"].api.npm, "@ai-sdk/openai");
+  // one the snapshot no longer describes either (Zen has retired it
+  // since) is asked as OpenCode asks a model with no package of its own
+  assert.equal(models["muse-spark-1.3-contributor-free"].api.npm, "@ai-sdk/openai-compatible");
   assert.equal(models[Symbol.for("magpie.fellBack")], undefined);
   // a request for it goes to Zen, at chat completions
   const options = await plugin.auth.loader(publicAuth);
@@ -727,6 +732,84 @@ test("accepts Request input and aborts a streaming request", async (t) => {
   const body = response.text();
   controller.abort();
   await assert.rejects(body, /abort/i);
+});
+
+// plugins#1883 (AlanWu-lab): magpie's list had cat-jam-free,
+// longcat-2.5-preview-free, muse-spark-1.3-contributor-free,
+// space-bunny-free and step-5-preview-free, and each was answered 404 in
+// 0 to 11ms: the plugin's own "not available as an OpenCode Zen free
+// model now", since Zen's list no longer had them. They came from the
+// offline snapshot, which is the list before Zen's is first read and
+// while it can't be. Zen's /models on 2026-12-03 (ids only).
+const zenListingNow = readFileSync(
+  new URL("./fixtures/zen-models-2026-12-03.json", import.meta.url),
+  "utf8",
+);
+const retiredSince = [
+  "cat-jam-free",
+  "longcat-2.5-preview-free",
+  "muse-spark-1.3-contributor-free",
+  "space-bunny-free",
+  "step-5-preview-free",
+];
+
+test("the offline list is the free models Zen lists now, none it retired (#1883)", async (t) => {
+  const { bootstrapProvider, bootstrapProtocols } = await import("./models.mjs");
+  const listed = JSON.parse(zenListingNow).data.map((item) => item.id);
+  for (const id of Object.keys(bootstrapProvider.models)) assert.ok(listed.includes(id), id);
+  for (const id of Object.keys(bootstrapProtocols)) assert.ok(listed.includes(id), id);
+  for (const id of retiredSince) {
+    assert.equal(bootstrapProvider.models[id], undefined, id);
+    assert.equal(bootstrapProtocols[id], undefined, id);
+  }
+  // what the plugin offers before Zen's list is read: config's models,
+  // and the list a first failed read falls back to
+  const { plugin, state } = await fixture(t);
+  const cfg = {};
+  await plugin.config(cfg);
+  for (const id of retiredSince) assert.equal(cfg.provider["opencode-zen-free"].models[id], undefined, id);
+  state.modelsStatus = 503;
+  state.catalogStatus = 503;
+  const fallback = await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
+  assert.equal(fallback[Symbol.for("magpie.fellBack")], true);
+  for (const id of retiredSince) assert.equal(fallback[id], undefined, id);
+  assert.ok(fallback["big-pickle"]);
+});
+
+test("Zen's list unread, a model the catalog retired since is no longer offered (#1883)", async (t) => {
+  const { plugin, state, origin } = await fixture(t);
+  const catalog = (status) => ({
+    opencode: {
+      npm: "@ai-sdk/openai-compatible",
+      models: {
+        "big-pickle": { name: "Big Pickle", cost: { input: 0, output: 0 } },
+        "cat-jam-free": { name: "Cat Jam Free", cost: { input: 0, output: 0 }, ...(status && { status }) },
+      },
+    },
+  });
+  state.ids = ["big-pickle", "cat-jam-free"];
+  state.catalog = catalog();
+  const before = await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
+  assert.deepEqual(Object.keys(before).sort(), ["big-pickle", "cat-jam-free"]);
+  // OpenCode retires it, and Zen's list can't be read this time
+  state.catalog = catalog("deprecated");
+  state.modelsStatus = 503;
+  const after = await plugin.provider.models({ models: before }, { auth: await publicAuth() });
+  assert.equal(after[Symbol.for("magpie.fellBack")], true);
+  assert.deepEqual(Object.keys(after), ["big-pickle"]);
+  // and a request for it is not sent to Zen
+  const options = await plugin.auth.loader(publicAuth);
+  const sent = state.calls.length;
+  const response = await options.fetch(`${origin}/v1/chat/completions`, {
+    method: "POST",
+    body: JSON.stringify({ model: "cat-jam-free", messages: [], stream: true }),
+  });
+  assert.equal(response.status, 404);
+  assert.ok(!state.calls.slice(sent).some((call) => call.url === "/v1/chat/completions"));
+  // the catalog unread too: the last list is kept whole, as before
+  state.catalogStatus = 503;
+  const kept = await plugin.provider.models({ models: after }, { auth: await publicAuth() });
+  assert.deepEqual(Object.keys(kept), ["big-pickle"]);
 });
 
 test("chat headers are scoped to this provider and retain the conversation session", async (t) => {

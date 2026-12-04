@@ -15,8 +15,8 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { createGunzip } from "node:zlib"
-import { childEnv, ownAgyPath } from "./platform.mjs"
-import { agyTooOld } from "./agy-version.mjs"
+import { agySpawnSpec, childEnv, ownAgyPath } from "./platform.mjs"
+import { agyTooOld, oldAgyError } from "./agy-version.mjs"
 
 const MANIFESTS = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/"
 export const AGY_MANUAL = process.platform === "win32"
@@ -186,21 +186,35 @@ export async function untarMember(archive, name, file) {
   }
 }
 
-function run(file, args, { timeoutMs = 30_000 } = {}) {
+// run runs agy and resolves with its exit code and output. update runs it
+// as a person's own agy runs, with its updates on (asked only when the user
+// didn't turn them off, updatesOff).
+function run(file, args, { timeoutMs = 30_000, signal, update = false } = {}) {
   return new Promise((resolve) => {
     let output = ""
+    let stdout = ""
     let child
+    const env = childEnv(process.env)
+    if (update) delete env.AGY_CLI_DISABLE_AUTO_UPDATE
     try {
-      child = spawn(file, args, { env: childEnv(process.env), stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
+      const spec = agySpawnSpec(file, args)
+      child = spawn(spec.file, spec.args, { ...spec.options, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
     } catch (error) {
-      resolve({ code: -1, output: String(error?.message || error) })
+      resolve({ code: -1, output: String(error?.message || error), stdout: "" })
       return
     }
-    const timer = setTimeout(() => child.kill(), timeoutMs)
-    child.stdout.on("data", (d) => { output += d })
+    const stop = () => { try { child.kill() } catch {} }
+    const timer = setTimeout(stop, timeoutMs)
+    signal?.addEventListener?.("abort", stop, { once: true })
+    const done = (value) => {
+      clearTimeout(timer)
+      signal?.removeEventListener?.("abort", stop)
+      resolve(value)
+    }
+    child.stdout.on("data", (d) => { output += d; stdout += d })
     child.stderr.on("data", (d) => { output += d })
-    child.on("error", (error) => { clearTimeout(timer); resolve({ code: -1, output: String(error?.message || error) }) })
-    child.on("close", (code) => { clearTimeout(timer); resolve({ code, output }) })
+    child.on("error", (error) => done({ code: -1, output: String(error?.message || error), stdout }))
+    child.on("close", (code) => done({ code, output, stdout }))
   })
 }
 
@@ -277,7 +291,7 @@ export function installedVersion(bin = ownPath()) {
 // itself), a machine where the plugin's copy isn't the one used, and a
 // user who turned agy's updates off (AGY_CLI_DISABLE_AUTO_UPDATE).
 export async function updateOwnAgy({ signal, bin = ownPath(), used, platform = agyPlatform(), env = process.env } = {}) {
-  if (Object.keys(env).some((k) => k.toUpperCase() === "AGY_CLI_DISABLE_AUTO_UPDATE")) return "off"
+  if (updatesOff(env)) return "off"
   if (!fs.existsSync(bin)) return "none"
   if (used && path.resolve(used) !== path.resolve(bin)) return "not used"
   const m = await readManifest(platform, { signal })
@@ -302,4 +316,121 @@ export function keepAgyCurrent(findAgy) {
     setTimeout(tick, KEEP_EVERY_MS).unref?.()
   }
   setTimeout(tick, KEEP_FIRST_MS).unref?.()
+}
+
+// updatesOff says the user turned agy's updates off.
+function updatesOff(env = process.env) {
+  return Object.keys(env).some((k) => k.toUpperCase() === "AGY_CLI_DISABLE_AUTO_UPDATE")
+}
+
+// ---- an agy too old for this plugin ----------------------------------------
+//
+// agy updates itself when a person runs it, so an agy only magpie runs can
+// stay at the version it came at. One before 1.5.0 has no `agy acp --login`
+// and took "acp" for a prompt, so magpie's sign-in failed with "Prompts are
+// read only from -p/--print, …" (wangmaoning on X, an Intel Mac). magpie's
+// sign-in brings it up first: auth.cli's installed() is false for it, and
+// install() runs freshenAgy.
+
+// A first start after an update can take a while to say its version
+// (plugins#1544).
+const VERSION_TIMEOUT_MS = 30_000
+const UPDATE_TIMEOUT_MS = 5 * 60 * 1000
+// path, size and mtime → the read of `agy --version` (a promise), and what
+// it said once it has
+const versionReads = new Map()
+const versionsSaid = new Map()
+
+function binaryKey(file) {
+  try {
+    const st = fs.statSync(file)
+    return `${file}\0${st.size}\0${st.mtimeMs}`
+  } catch {
+    return null
+  }
+}
+
+// agyVersionOf is what `agy --version` says, read once for each binary (an
+// agy updated in place is read again): "" when agy turned the flag down as
+// an argument it doesn't know (one older than its --version), null when it
+// couldn't be run or didn't say (asked again next time).
+export function agyVersionOf(file) {
+  const key = binaryKey(file)
+  if (!key) return Promise.resolve(null)
+  let read = versionReads.get(key)
+  if (!read) {
+    read = run(file, ["--version"], { timeoutMs: VERSION_TIMEOUT_MS }).then((r) => {
+      const said = /\b\d+\.\d+\.\d+\b/.exec(r.stdout)?.[0]
+      const version = r.code === 0 && said ? said : r.code > 0 && NO_VERSION_FLAG.test(r.output) ? "" : null
+      if (version === null) versionReads.delete(key)
+      else versionsSaid.set(key, version)
+      return version
+    })
+    versionReads.set(key, read)
+  }
+  return read
+}
+
+// an agy with no --version takes it for an argument it doesn't know
+const NO_VERSION_FLAG = /unexpected argument|unknown flag|flag provided but not defined|Prompts are read only from/
+
+function isOutdated(version) {
+  return version === "" || Boolean(agyTooOld(version))
+}
+
+// outdatedAgy is { version } when this plugin can't run file: older than
+// MIN_AGY_VERSION, or naming no version at all (an agy older than its
+// --version). null when it can, or when it couldn't be asked.
+export async function outdatedAgy(file) {
+  const version = await agyVersionOf(file)
+  return version !== null && isOutdated(version) ? { version } : null
+}
+
+// pickAgy is found (the agy the search found first), or the plugin's own
+// copy in its place when found is too old and the copy isn't: freshenAgy
+// installs one where found couldn't be updated. It never waits: found's
+// version is what it said already (asked now when it hasn't been), and the
+// copy's is the one installAgy wrote beside it.
+export function pickAgy(found, own = ownPath()) {
+  if (!found || path.resolve(found) === path.resolve(own)) return found
+  try {
+    fs.accessSync(own, fs.constants.X_OK)
+  } catch {
+    return found
+  }
+  const ownVersion = installedVersion(own)
+  if (!ownVersion || isOutdated(ownVersion)) return found
+  const key = binaryKey(found)
+  if (key && versionsSaid.has(key)) return isOutdated(versionsSaid.get(key)) ? own : found
+  agyVersionOf(found).catch(() => {})
+  return found
+}
+
+// freshenAgy brings found, an agy too old for this plugin, up: with agy's
+// own updater (`agy update`, which agy runs itself when a person uses it),
+// unless the user turned agy's updates off; where that leaves it old, with
+// a copy of the plugin's own (installAgy), which pickAgy uses in its place
+// (not copy: the agy the user named in AGY_PATH is never swapped). It says
+// which agy, what it needs and what to run when neither worked.
+export async function freshenAgy(found, { signal, own = ownPath(), platform = agyPlatform(), env = process.env, updateMs = UPDATE_TIMEOUT_MS, copy = true } = {}) {
+  const old = await outdatedAgy(found)
+  if (!old) return "current"
+  const tried = []
+  if (path.resolve(found) !== path.resolve(own) && !updatesOff(env)) {
+    const r = await run(found, ["update"], { timeoutMs: updateMs, signal, update: true })
+    if (signal?.aborted) throw new DOMException("the install was cancelled", "AbortError")
+    const still = await outdatedAgy(found)
+    if (!still) return "updated"
+    tried.push(r.code === 0 ? `"agy update" left it at ${still.version || "the same version"}`
+      : `"agy update" failed (${lastLine(r.output) || `exit ${r.code}`})`)
+  }
+  if (!copy) throw new Error(oldAgyError(old.version, found, tried.join("; ")))
+  try {
+    await installAgy({ signal, bin: own, platform })
+    if (fs.existsSync(own) && !(await outdatedAgy(own))) return "installed"
+  } catch (error) {
+    if (signal?.aborted) throw error
+    tried.push(`installing a copy for magpie failed (${error?.message || error})`)
+  }
+  throw new Error(oldAgyError(old.version, found, tried.join("; ")))
 }

@@ -778,3 +778,13 @@ test("a CRLF stream keeps its line endings", async () => {
       "event: content_block_stop\r\ndata: " + JSON.stringify({ type: "content_block_stop", index: 0 }) + "\r\n\r\n",
   )
 })
+
+test("a key the vendor reflects back is cut, and cut before the body is shortened", () => {
+  expect(I.scrub("bad key vela_ctrl_abc123 here")).toBe("bad key vela_ctrl_… here")
+  expect(I.scrub("sk-amr-XYZ-99")).toBe("sk-amr-…")
+  // the cut runs before the 300-character shortening, or half a key would
+  // survive as a string that no longer matches the pattern
+  const long = "x".repeat(400) + " vela_ctrl_secret"
+  expect(I.said({ error: { message: long } }, "fallback")).not.toContain("secret")
+  expect(I.said({ error: { message: "vela_ctrl_leaked" } }, "fallback")).toBe("vela_ctrl_…")
+})

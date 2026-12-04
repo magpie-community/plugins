@@ -219,7 +219,7 @@ test("a video to a model other than Gemini is refused before agy", async () => {
       assert.equal(response.headers.get("x-should-retry"), "false")
       const body = await response.json()
       assert.equal(body.error.type, "invalid_request_error")
-      assert.equal(body.error.message, `agy bridge: video or audio input to ${model} is not supported. Choose a Gemini model`)
+      assert.equal(body.error.message, `agy bridge: video, audio or PDF input to ${model} is not supported. Choose a Gemini model`)
     }
     assert.equal(kit.acpSpawns.length, 0)
   })
@@ -227,14 +227,57 @@ test("a video to a model other than Gemini is refused before agy", async () => {
 
 test("Gemini models take video and audio; Claude and GPT-OSS don't", async () => {
   await withKit(async (kit) => {
-    await kit.models()
-    // the probe session says what agy offers
+    // the refresh's session says what agy offers
+    await kit.refresh()
     for (let i = 0; i < 20 && kit.children.size; i++) await sleep(10)
     await tick()
     const models = await kit.models()
-    assert.deepEqual(models["gemini-4-argon"].capabilities.input, { text: true, image: true, video: true, audio: true })
-    assert.deepEqual(models["gemini-3.8-flash"].capabilities.input, { text: true, image: true, video: true, audio: true })
+    assert.deepEqual(models["gemini-4-argon"].capabilities.input, { text: true, image: true, video: true, audio: true, pdf: true })
+    assert.deepEqual(models["gemini-3.8-flash"].capabilities.input, { text: true, image: true, video: true, audio: true, pdf: true })
     assert.deepEqual(models["claude-opus-5-5"].capabilities.input, { text: true, image: true })
     assert.equal(models["gpt-oss-120b"].capabilities.input, undefined)
   }, { offeredModels: BASE_MODEL_ROWS })
+})
+
+// #1862: a PDF the user attached went back as HTTP 400. agy's read_file and
+// view_file hand a PDF to the model as they do an image, so it goes the
+// way a video does.
+const PDF = Buffer.from("%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n")
+const pdf = (bytes, title) => ({ type: "document", ...(title ? { title } : {}), source: { type: "base64", media_type: "application/pdf", data: bytes.toString("base64") } })
+
+test("a PDF the user attached goes to agy as a file in the session's folder, read with view_file", async () => {
+  await withKit(async (kit) => {
+    const first = baseBody({ messages: [{ role: "user", content: [pdf(PDF, "paper.pdf"), pdf(Buffer.from("%PDF-1.7 untitled")), { type: "text", text: "summarise it" }] }] })
+    const response = await kit.request(first)
+    assert.equal(response.status, 200, await response.clone().text())
+    const answer = await reply(response)
+    const sent = prompts(kit).at(-1)
+    const attachments = path.join(workspaceOf(kit, sent), "attachments")
+    const file = path.join(attachments, `${sha256(PDF)}.pdf`)
+    const untitled = path.join(attachments, `${sha256(Buffer.from("%PDF-1.7 untitled"))}.pdf`)
+    const text = promptText(sent)
+    assert.ok(text.includes(`[The user attached a PDF (paper.pdf): ${file}. Read it with your file reading tool before answering.]`), text)
+    assert.ok(text.includes(`[The user attached a PDF: ${untitled}. Read it with your file reading tool before answering.]`), text)
+    assert.ok(text.indexOf(file) < text.indexOf("summarise it"))
+    assert.ok(!text.includes(PDF.toString("base64")))
+    assert.deepEqual(fs.readFileSync(file), PDF)
+    assert.equal(agentTools(kit, sent), WITH_MEDIA)
+
+    // the history sends it again: the same file, nothing new in the turn
+    const next = { ...first, messages: [...first.messages, answer, { role: "user", content: "and the title?" }] }
+    await readSse(await kit.request(next))
+    assert.equal(kit.acpSpawns.length, 1)
+    assert.equal(promptText(prompts(kit).at(-1)).includes("attached"), false)
+    assert.equal(fs.readdirSync(attachments).length, 2)
+  })
+})
+
+test("a PDF to a model other than Gemini is refused before agy", async () => {
+  await withKit(async (kit) => {
+    const response = await kit.request(baseBody({ model: "agy-cli/claude-opus-5-5", stream: false, messages: [{ role: "user", content: [
+      pdf(PDF, "paper.pdf"), { type: "text", text: "summarise it" }] }] }))
+    assert.equal(response.status, 400)
+    assert.equal((await response.json()).error.message, "agy bridge: video, audio or PDF input to claude-opus-5-5 is not supported. Choose a Gemini model")
+    assert.equal(kit.acpSpawns.length, 0)
+  })
 })

@@ -1,0 +1,35 @@
+{
+  "name": "@magpie-community/middleware-session-title",
+  "version": "0.1.0",
+  "description": "Claude Desktop's automatic session titles under your own rule: a format line, a verb list, a topic length, examples, or a whole prompt",
+  "type": "module",
+  "files": ["session-title.middleware.js", "README.md"],
+  "keywords": ["magpie", "magpie-middleware", "claude-desktop", "session-title", "naming", "llm-gateway"],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/session-title"
+  },
+  "magpie": {
+    "middleware": "./session-title.middleware.js",
+    "options": {
+      "enabled": true,
+      "prompt": "",
+      "rule": "{date} | {verb}丨{topic}",
+      "verbs": ["调研", "排查", "优化", "开发", "修复", "配置", "部署", "测试", "分析", "整理", "设计", "编写", "审查", "规划", "咨询", "调试", "迁移", "备份", "同步", "监控", "评估", "搭建", "评审", "学习", "讨论", "使用", "验证", "重构", "采集", "生成"],
+      "topicMaxChars": 12,
+      "topicLanguage": "zh",
+      "branch": true,
+      "branchPrefix": "claude/",
+      "dateFormat": "M.D",
+      "examples": [
+        { "description": "帮我看下登录按钮在手机上点不动的问题", "title": "{date} | 排查丨移动端登录按钮失效", "branch": "claude/mobile-login-button-bug" },
+        { "description": "调研一下竞品在语音方向都在做什么", "title": "{date} | 调研丨竞品语音方向", "branch": "claude/competitor-voice-research" }
+      ],
+      "systemIncludes": "You write short session titles",
+      "promptIncludes": "git branch name for a coding session",
+      "today": ""
+    }
+  }
+}

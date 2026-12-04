@@ -25,6 +25,11 @@ const AGED_MS = 86400 * 1000 // and a long-lived sign-in whose access token is t
 const AHEAD_RETRY_MS = 60 * 1000 // a failed ahead renewal waits this, doubled for each failure in a row
 const AHEAD_RETRY_MOST = 30 * 60 * 1000
 const KEEP_RENEWED_MS = 60 * 1000 // how long a refresh's result answers for the old refresh token
+// the waits, one after another, for a save another process of magpie's may
+// be making when WorkBuddy turned a refresh token away as spent: the two
+// spent it at once, and the one WorkBuddy answered saves what it got a
+// moment after (plugins#1909)
+const SETTLE_MS = [250, 500, 750]
 
 // [id, name, context, efforts, output]
 //
@@ -413,12 +418,68 @@ function merged(a, next) {
 }
 const TOKEN_FIELDS = ["access", "refresh", "expires", "refreshExpiresAt", "domain", "tokenType"]
 
+// unsavedSignIns is the renewals whose save failed (saveRenewed), by site
+// and the refresh token each spent: while the store still holds that
+// token, the renewal is gone on with and saved again at the account's next
+// use (fresh). Another renewal saved meanwhile stands.
+const unsavedSignIns = new Map()
+
+// saveRenewed saves a renewed sign-in, tried three times: WorkBuddy has
+// spent the refresh token it replaces, so one that never reaches the store
+// is refused at the next renewal and the account signed out (plugins#1909).
+// One that fails is said in magpie's log and kept by spent, the refresh
+// token it replaced. true when saved, false when not.
+async function saveRenewed(site, client, next, spent) {
+  if (typeof client?.auth?.set !== "function") return undefined
+  let why
+  for (let i = 0; i < 3; i++) {
+    if (i) await sleep(100 * i)
+    try {
+      await client.auth.set({ path: { id: site.id }, body: next })
+      return true
+    } catch (e) {
+      why = e
+    }
+  }
+  try {
+    await client.app?.log?.({ body: { service: site.id, level: "error", message: `saving the renewed ${site.name} sign-in: ${why?.message ?? why}; tried again at its next use` } })
+  } catch {}
+  if (spent) {
+    unsavedSignIns.set(site.id + "\n" + spent, next)
+    if (unsavedSignIns.size > 32) unsavedSignIns.delete(unsavedSignIns.keys().next().value)
+  }
+  return false
+}
+
+// unsavedFor is the newest renewal not saved made from a, the stored
+// sign-in, and the keys it was kept under; undefined when there is none.
+function unsavedFor(site, a) {
+  let next
+  const keys = []
+  for (let r = a?.refresh, i = 0; r && i < 16; i++) {
+    const k = site.id + "\n" + r
+    const got = unsavedSignIns.get(k)
+    if (!got) break
+    keys.push(k)
+    next = got
+    r = got.refresh
+  }
+  return next && { next, keys }
+}
+
 // fresh is the sign-in with an access token that isn't about to end:
 // refreshed (and saved) when it is, or when it comes near the end of a
 // long-lived sign-in's life (ahead). A refresh that fails, or a refresh
 // token that has ended, leaves the access token there is. Its failures
 // are worded as the built-in's (wbFresh), "WorkBuddy" on both sites.
 async function fresh(site, client, a) {
+  // a renewal whose save failed: gone on with, and saved now, the store
+  // still holding the token it spent
+  const unsaved = client && a?.source !== "desktop" ? unsavedFor(site, a) : undefined
+  if (unsaved) {
+    a = merged(a, unsaved.next)
+    if (await saveRenewed(site, client, a)) for (const k of unsaved.keys) unsavedSignIns.delete(k)
+  }
   const early = !stale(a)
   const key = aheadKey(site, a)
   if (early && !ahead(a)) return a
@@ -428,11 +489,7 @@ async function fresh(site, client, a) {
     throw new Error("this WorkBuddy account is signed out; sign in again")
   }
   try {
-    const next = await renew(site, a, async (next) => {
-      try {
-        await client?.auth?.set?.({ path: { id: site.id }, body: next })
-      } catch {}
-    })
+    const next = await renew(site, a, (next) => saveRenewed(site, client, next, a.refresh))
     // an ahead renewal that gave the same access token back renewed
     // nothing: it is held as a failed one is, so the next use (a listing
     // of models, a request) doesn't ask WorkBuddy again at once
@@ -454,13 +511,21 @@ async function refreshed(site, auth) {
   if (auth?.type !== "oauth" || auth.source === "desktop" || !auth.access || !auth.refresh) return undefined
   // a refresh token that has ended is said plainly, never as signIn
   // "expired": the built-in never marked a WorkBuddy account
-  if (!refreshable(auth)) throw new Error("this WorkBuddy account is signed out; sign in again")
-  let next
-  try {
-    next = await renew(site, auth)
-  } catch (e) {
-    if (e?.bare) throw e
-    throw new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`)
+  // a renewal whose save failed, the store still holding the token it
+  // spent (plugins#1909): given as it is, or renewed from its own token
+  // when near its end. magpie saves what this gives.
+  const unsaved = unsavedFor(site, auth)
+  let next = unsaved && merged(auth, unsaved.next)
+  if (unsaved) for (const k of unsaved.keys) unsavedSignIns.delete(k)
+  if (!next || (next.expires && next.expires - Date.now() <= LEAD_MS)) {
+    const a = next ?? auth
+    if (!refreshable(a)) throw new Error("this WorkBuddy account is signed out; sign in again")
+    try {
+      next = await renew(site, a)
+    } catch (e) {
+      if (e?.bare) throw e
+      throw new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`)
+    }
   }
   const out = {}
   for (const k of TOKEN_FIELDS) if (k in next && next[k] !== auth[k]) out[k] = next[k]
@@ -3060,24 +3125,27 @@ async function reissued(site, client, getAuth, a, began) {
     }
     return { why: `${site.name} desktop's own sign-in is the one refused`, kind: "unknown" }
   }
-  const newer = async () => {
-    const now = await getAuth().catch(() => null)
-    return now?.type === "oauth" && now.source !== "desktop" && now.access && now.access !== began && now.access !== a.access ? now : null
+  // settle: WorkBuddy has just turned the refresh token away as spent, so a
+  // save another process of magpie's is making of what it got is waited
+  // for (SETTLE_MS) before the sign-in is taken as gone (plugins#1909)
+  const newer = async (settle = false) => {
+    for (const ms of settle ? [0, ..._internal.settleMs] : [0]) {
+      if (ms) await sleep(ms)
+      const now = await getAuth().catch(() => null)
+      if (now?.type === "oauth" && now.source !== "desktop" && now.access && now.access !== began && now.access !== a.access) return now
+    }
+    return null
   }
   const saved = await newer()
   if (saved) return { a: saved }
   if (!refreshable(a)) return { why: a.refresh ? "its refresh token has ended" : "there is no refresh token to renew it with", kind: "nothing to renew with" }
   try {
-    const next = await renew(site, a, async (n) => {
-      try {
-        await client?.auth?.set?.({ path: { id: site.id }, body: n })
-      } catch {}
-    })
+    const next = await renew(site, a, (n) => saveRenewed(site, client, n, a.refresh))
     return next.access !== a.access ? { a: next } : { why: "renewing it gave the same token", kind: "unknown" }
   } catch (e) {
     if (refreshRefused(e)) {
-      // spent by someone else, who saved what it gave
-      const saved = await newer()
+      // spent by someone else, who saved what it gave, or is saving it
+      const saved = await newer(true)
       if (saved) return { a: saved }
       return { why: `it refused the refresh token too (${e.said ?? e.message})`, kind: "refresh refused" }
     }
@@ -4881,16 +4949,22 @@ async function liveModels(site, a) {
     }
   }
   // tell apart models the config names alike: deepseek-v4.1-flash and
-  // deepseek-v4.1-flash-sg are both "Deepseek-V4.1-Flash"
-  const first = new Map()
-  for (const m of out) {
-    const id = first.get(m.name)
-    if (id === undefined) {
-      first.set(m.name, m.id)
-      continue
+  // deepseek-v4.1-flash-sg are both "Deepseek-V4.1-Flash". The bare name
+  // goes to the model whose id the others' start with, whatever the
+  // config's order (plugins#1881): with -sg listed first, the plain model
+  // read "Deepseek-V4.1-Flash (deepseek-v4.1-flash)" and looked like the
+  // variant. The others are named by the rest of their id ("(SG)"). With no
+  // such id, the first in order keeps the name and the rest show their id.
+  const alike = new Map()
+  for (const m of out) alike.set(m.name, [...(alike.get(m.name) ?? []), m])
+  for (const [name, ms] of alike) {
+    if (ms.length < 2) continue
+    const base = ms.find((b) => ms.every((m) => m === b || m.id.startsWith(b.id + "-"))) ?? ms[0]
+    for (const m of ms) {
+      if (m === base) continue
+      const rest = m.id.startsWith(base.id + "-") ? m.id.slice(base.id.length + 1) : ""
+      m.name = `${name} (${rest ? rest.toUpperCase() : m.id})`
     }
-    const rest = m.id.startsWith(id + "-") ? m.id.slice(id.length + 1) : ""
-    m.name = `${m.name} (${rest ? rest.toUpperCase() : m.id})`
   }
   return out
 }
@@ -6172,4 +6246,4 @@ export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
+export const _internal = { settleMs: SETTLE_MS, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }

@@ -46,6 +46,14 @@ on the request's answer). A clean usage read takes the mark off.
     streamed and had already said something. Then it ends cut short, with
     a note saying so, and `[DONE]` (#91).
 
+Claude Code's billing line (`x-anthropic-billing-header: …`), which opens
+its system prompt and whose `cch` and turn fields change every turn, is
+left out of every request, on each API (#1782). Command Code caches the
+prompt by its prefix, and with that line at the head every turn missed it
+(magpie #1600 measured `cache_read` 4096 with the same `cch` and 0 with
+only `cch` changed). The CLI sends no such line. Text after it, and the
+cache marks, stay.
+
 The plan is read from `/alpha/billing/subscriptions`. It is cached for 10
 minutes; after a failed read, the plugin tries again after 1 minute.
 When the plan isn't known yet and the Provider API refuses the key with
@@ -72,6 +80,37 @@ ZDR requests usually cost more. A model with no ZDR upstream is refused,
 and the refusal reaches the agent as Command Code said it: on the Provider
 API a 422 with code `cmd_zdr_no_providers`, on Go a 400 whose type is
 `cmd_zdr_no_providers`. Turn the switch off, or pick another model.
+
+## Web search
+
+Command Code's Provider API runs a client's web search tool for 12 of its
+models: Claude Sonnet 5.5 and Claude Haiku 5.5 on Messages, and GPT-6
+Luna, GPT-5.6 Sol, GPT-5.6 Luna, Grok 4.5, 4.6 and 4.7 and the four Muse
+Spark models on Responses. The list marks them `searchTool`, so magpie
+sends them the search as the client sent it; every other model, a Go
+account's and every model under Zero Data Retention (which refuses the
+tool) is searched for by magpie.
+
+### Command Code's search, for magpie
+
+The CLI's own `web_search` is run by Command Code's service, not the
+model's vendor, so it serves every model
+([commandcode.ai/docs/reference/tools#web](https://commandcode.ai/docs/reference/tools#web)).
+The plugin gives magpie that service as one of its web search APIs,
+**Command Code** in Settings › Models › Web search (magpie's search hook,
+signed in as one of your Command Code accounts, with no key of its own).
+magpie uses it for the models that can't search by themselves.
+
+Each search is asked as the CLI asks it: `POST /alpha/web-search` with
+`{query, numResults}` (1 to 10) and the CLI's headers, `x-cmd-zdr: 1`
+included while Zero Data Retention is on. It answers the results' titles,
+addresses and snippets. A refusal (out of credits, a window's limit, a key
+turned away) rests that account for search only, never for its models.
+Searches may count against the plan, as the CLI's do.
+
+magpie puts it on the list by itself only while you have never set up a
+search API; a list you set up stays as you left it, and you can add,
+move or remove Command Code there.
 
 ## Models
 

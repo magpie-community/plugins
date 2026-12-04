@@ -1813,9 +1813,43 @@ test("agy's Verification Required ending fails the stream as a no-retry 403 that
     assert.equal(error.type, "permission_error")
     assert.equal(error.status, 403)
     assert.equal(error.noRetry, true)
-    assert.match(error.message, /this Google account needs to be verified: open the Antigravity app, or run `agy` in a terminal/)
+    assert.match(error.message, /this Google account needs to be verified, and agy passed on no link/)
+    assert.match(error.message, /asked on this model request, not at sign-in/)
+    // a user whose terminal agy answers is not sent there to verify
+    assert.doesNotMatch(error.message, /run `agy` in a terminal/)
     assert.ok(!text.includes("⚠"), "no banner reaches the client")
   })
+})
+
+// 0xiaoge0 on X (12-03, macOS, Codex at high on gemini-4-neon): refused
+// with "Verification Required" while `agy` in a terminal, signed in to the
+// same account, answered at Medium. agy's log keeps Google's message, and a
+// whole body's Help detail carries the link Gemini CLI opens.
+test("agy's Verification Required on a model call says Google's logged words, and the Help detail's link", async () => {
+  const link = "https://accounts.google.com/signin/continue?sarp=1&scc=1&plt=AKgnsbv"
+  const words = "PERMISSION_DENIED (code 403): To continue, verify your account."
+  const body = `{"error":{"code":403,"message":"To continue, verify your account.","status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"VALIDATION_REQUIRED","domain":"cloudcode-pa.googleapis.com"},{"@type":"type.googleapis.com/google.rpc.Help","links":[{"description":"Verify your account","url":"${link.replace(/&/g, "\\u0026")}"},{"description":"Learn more","url":"https://support.google.com/accounts?p=al_alert"}]}]}}`
+  for (const [logged, linked] of [[words, false], [`${words}: ${body}`, true]]) {
+    await withKit({}, async (kit) => {
+      kit.defaultPrompt = async (agent) => {
+        fs.appendFileSync(agyLogOf(kit), `E1203 10:21:07.481000 6120 errorreport.go:307] agent executor error: generating and executing: ${logged}\n`)
+        await agent.text(VERIFY)
+        return { stopReason: "end_turn" }
+      }
+      const response = await kit.request(baseBody({ metadata: { user_id: `verify-words-${linked}` },
+        messages: [{ role: "user", content: "hello" }], stream: false }))
+      const reply = await response.json()
+      assert.equal(response.status, 403)
+      assert.equal(reply.error.type, "permission_error")
+      assert.ok(reply.error.message.includes(`Google: "${words}`), reply.error.message)
+      if (linked) {
+        assert.ok(reply.error.message.includes(`this Google account needs to be verified: open ${link} in a browser`), reply.error.message)
+      } else {
+        assert.match(reply.error.message, /agy passed on no link/)
+        assert.doesNotMatch(reply.error.message, /run `agy` in a terminal/)
+      }
+    })
+  }
 })
 
 test("agy's Verification Required ending carries the link agy logged, as a non-stream HTTP 403", async () => {

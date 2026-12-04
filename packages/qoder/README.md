@@ -134,6 +134,18 @@ itself.
     answers no call before it. A result with no call left to answer goes
     as text in the user's turn.
   - Your tools become Qoder's native function tools.
+  - A structured output (`response_format`, which magpie also makes of
+    Responses' `text.format` and Anthropic's `output_config.format`)
+    reaches the model (since 0.2.86, #1854). Qoder's request has no field
+    for it; its own CLI asks for a schema with a `StructuredOutput` tool the
+    model must call once, and so does the plugin: a `json_schema` of an
+    object, on a request with no tools of its own, goes as that one tool,
+    required, and its call's arguments come back as the answer's
+    `content`, finished `stop`, streamed or not. Text the model writes
+    beside the call is dropped; with no call, its text is the answer. With
+    tools of your own, a schema that isn't an object's, or `json_object`,
+    the format is said at the end of the system prompt ("Respond with a
+    single JSON value and nothing else, matching this JSON schema: …").
   - A call the client sent without an id gets one made from its turn, its
     place and its arguments, so it goes out the same on every request.
 - It marks the prompt for Qoder's cache as Qoder's own client does (since
@@ -599,6 +611,21 @@ Qoder CN's `runtime-info` for environment `0` (the international one is
 - Not tried with a real Qoder CN account: whether Qoder CN now hides the
   daily claim from a request without the identity, as the international
   site does, is inferred from its clients, not seen.
+
+Free accounts (since 0.2.88, #1926): from 2026-11-19 10:00 (Beijing)
+neither site gives the daily credits to a free (体验版) account
+([Qoder](https://docs.qoder.com/events/100credits),
+[Qoder CN](https://docs.qoder.cn/events/100credits)). When a check-in
+finds nothing to claim, for want of the device identity or because the
+list offers none, it reads the account's usage, and if the plan
+(`userType`) is `personal_standard` it is `ineligible` for the day with a
+message saying so and linking the site's page, instead of saying to
+install Qoder or that Qoder decides per device. A plan that is anything
+else, or a usage that can't be read, keeps those messages. The plan never
+stops a claim: a list that offers `CLAIMABLE` is claimed whatever the
+plan (a Qoder CN membership card, 会员卡, still gets the credits).
+- Not tried with a real free account: what the campaigns list now
+  answers one is taken from the official pages, not seen.
 
 - **List:** `GET <openapi>/sash/api/v1/me/campaigns`: `campaigns[]` with
   `campaignId`, `actionType`, `claimStatus` (`CLAIMABLE`, `CLAIMED`),

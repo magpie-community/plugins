@@ -229,6 +229,23 @@ async function refresh(a) {
 	return p
 }
 
+// SETTLE_MS are the waits, one after another, for a save another process of
+// magpie's may be making when Cline turned a refresh token away: the two spent
+// it at once, and the one Cline answered saves what it got a moment after. The
+// sign-in is gone only once the store still holds the token turned away after
+// them (plugins#1909).
+const SETTLE_MS = [250, 500, 750]
+
+// storedNewer is the sign-in as stored now when it holds a refresh token other
+// than those named (spent ones), waiting SETTLE_MS for one; else undefined.
+async function storedNewer(getAuth, ...spent) {
+	for (const ms of [0, ..._internal.settleMs]) {
+		if (ms) await sleep(ms)
+		const now = authOf(await getAuth().catch(() => undefined))
+		if (now.type === "oauth" && now.refresh && !spent.includes(now.refresh)) return now
+	}
+}
+
 // ---- the device sign-in ----------------------------------------------------------
 
 // deviceAuthorize starts the flow: a code to approve in the browser
@@ -910,23 +927,44 @@ export const ClinePlugin = async ({ client } = {}, options = {}) => {
 	// vision upstream only for a model that has one
 	const images = new Map(DEFAULT_MODELS.map((m) => [m.id, !!m.input?.image]))
 
-	// remember saves a refreshed pair where magpie keeps it
+	// renewals whose save failed, by the refresh token the store held when each
+	// was made: while the store still holds it, the pair is saved again at the
+	// account's next use (fresh). Another renewal saved meanwhile stands.
+	const unsaved = new Map()
+
+	// remember saves a refreshed pair where magpie keeps it, tried three
+	// times: Cline has spent the token it replaces, so one that never reaches
+	// the store signs the account out at the next start (plugins#1909). One
+	// that still fails is said in magpie's log. true when saved, false when
+	// not, undefined with no store.
 	const remember = async (next) => {
+		if (typeof client?.auth?.set !== "function") return undefined
+		let why
+		for (let i = 0; i < 3; i++) {
+			if (i) await sleep(100 * i)
+			try {
+				await client.auth.set({
+					path: { id: PROVIDER },
+					body: {
+						type: "oauth",
+						access: next.access,
+						refresh: next.refresh,
+						expires: next.expires,
+						uid: next.uid ?? "",
+						email: next.email ?? "",
+						name: next.name ?? "",
+						accountId: next.accountId ?? "",
+					},
+				})
+				return true
+			} catch (e) {
+				why = e
+			}
+		}
 		try {
-			await client?.auth?.set?.({
-				path: { id: PROVIDER },
-				body: {
-					type: "oauth",
-					access: next.access,
-					refresh: next.refresh,
-					expires: next.expires,
-					uid: next.uid ?? "",
-					email: next.email ?? "",
-					name: next.name ?? "",
-					accountId: next.accountId ?? "",
-				},
-			})
+			await client.app?.log?.({ body: { service: PROVIDER, level: "error", message: `saving the renewed Cline sign-in: ${why?.message ?? why}; tried again at its next use` } })
 		} catch {}
+		return false
 	}
 
 	// refreshes are serialized: the refresh token is single-use, and two
@@ -956,35 +994,52 @@ export const ClinePlugin = async ({ client } = {}, options = {}) => {
 	// renewed, and the rotated pair saved back. A transient refresh failure
 	// keeps the token that is still good, as Cline's own client does; only a
 	// token that has actually expired is the sign-in gone.
-	const fresh = (getAuth) =>
-		locked(async () => {
-			const a = authOf(await getAuth())
-			if (a.type === "api") {
-				if (!a.key) throw new Lapsed("Cline: no API key; add one to the account")
-				return { bearer: a.key, renewed: false, accountId: a.accountId }
-			}
-			if (!a.access && !a.refresh) throw new Lapsed("Cline: not signed in")
-			if (a.access && a.expires - Date.now() > REFRESH_LEAD) return { ...a, bearer: bearerOf(a), renewed: false }
-			// a pair this run already rotated is newer than the one getAuth
-			// still hands back: use it rather than re-spending a spent token
-			const h = held.get(a.refresh)
-			const r = h ? { ...a, access: h.access, refresh: h.refresh, expires: h.expires } : a
-			if (r.access && r.expires - Date.now() > REFRESH_LEAD) return { ...r, bearer: bearerOf(r), renewed: false }
-			if (!r.refresh) throw new Lapsed("Cline's access token has expired and there is no refresh token; sign in to Cline again")
-			let next
-			try {
-				next = await spend(a, r)
-			} catch (e) {
-				// a token that is still good rides on through a refresh that
-				// failed for a while; an expired one is the sign-in gone
-				if (!e?.expired && r.access && r.expires - Date.now() > RETRYABLE_GRACE) return { ...r, bearer: bearerOf(r), renewed: false }
-				throw e
-			}
-			await remember(next)
-			const cred = { ...next, bearer: bearerOf(next), renewed: true }
-			renewals.add(cred)
-			return cred
-		})
+	const fresh = (getAuth) => locked(() => freshNow(getAuth))
+
+	// freshNow is fresh's work, under the lock. again counts the re-reads after
+	// a refused refresh.
+	const freshNow = async (getAuth, again = 0) => {
+		const a = authOf(await getAuth())
+		// a renewal whose save failed: saved now, the store still holding
+		// the token it spent
+		const pending = a.refresh && unsaved.get(a.refresh)
+		if (pending && (await remember(pending))) unsaved.delete(a.refresh)
+		if (a.type === "api") {
+			if (!a.key) throw new Lapsed("Cline: no API key; add one to the account")
+			return { bearer: a.key, renewed: false, accountId: a.accountId }
+		}
+		if (!a.access && !a.refresh) throw new Lapsed("Cline: not signed in")
+		if (a.access && a.expires - Date.now() > REFRESH_LEAD) return { ...a, bearer: bearerOf(a), renewed: false }
+		// a pair this run already rotated is newer than the one getAuth
+		// still hands back: use it rather than re-spending a spent token
+		const h = held.get(a.refresh)
+		const r = h ? { ...a, access: h.access, refresh: h.refresh, expires: h.expires } : a
+		if (r.access && r.expires - Date.now() > REFRESH_LEAD) return { ...r, bearer: bearerOf(r), renewed: false }
+		if (!r.refresh) throw new Lapsed("Cline's access token has expired and there is no refresh token; sign in to Cline again")
+		let next
+		try {
+			next = await spend(a, r)
+		} catch (e) {
+			// spent by someone else (another process of magpie's), who saved
+			// the new pair, or is saving it: that one is used. The sign-in is
+			// gone only when the store still holds the one turned away
+			// (plugins#1909).
+			if (e?.expired && again < 3 && (await storedNewer(getAuth, a.refresh, r.refresh))) return freshNow(getAuth, again + 1)
+			// a token that is still good rides on through a refresh that
+			// failed for a while; an expired one is the sign-in gone
+			if (!e?.expired && r.access && r.expires - Date.now() > RETRYABLE_GRACE) return { ...r, bearer: bearerOf(r), renewed: false }
+			throw e
+		}
+		// a save that failed is made again at the account's next use, while
+		// the store still holds a's token
+		if ((await remember(next)) === false) {
+			unsaved.set(a.refresh, next)
+			while (unsaved.size > 32) unsaved.delete(unsaved.keys().next().value)
+		} else unsaved.delete(a.refresh)
+		const cred = { ...next, bearer: bearerOf(next), renewed: true }
+		renewals.add(cred)
+		return cred
+	}
 
 	const signedInError = (e) =>
 		errorResponse({
@@ -1081,7 +1136,13 @@ export const ClinePlugin = async ({ client } = {}, options = {}) => {
 					// yet saying so: that pair, not another spend
 					const h = held.get(a.refresh)
 					const r = h ? { ...a, access: h.access, refresh: h.refresh, expires: h.expires } : a
-					if (h && r.access && r.expires - Date.now() > RENEW_LEAD) return { access: r.access, refresh: r.refresh, expires: r.expires }
+					// a renewal whose save failed is handed over here, and magpie
+					// saves it: no longer saved again at the next use, which
+					// could come between this and magpie's save (plugins#1909)
+					if (h && r.access && r.expires - Date.now() > RENEW_LEAD) {
+						unsaved.delete(a.refresh)
+						return { access: r.access, refresh: r.refresh, expires: r.expires }
+					}
 					let next
 					try {
 						next = await spend(a, r)
@@ -1091,6 +1152,7 @@ export const ClinePlugin = async ({ client } = {}, options = {}) => {
 						if (e?.expired) throw Object.assign(new Error(String(e.message ?? e).replace(/^Cline: /, "")), { signIn: "expired" })
 						throw e
 					}
+					unsaved.delete(a.refresh)
 					const out = { access: next.access, refresh: next.refresh, expires: next.expires }
 					for (const k of ["uid", "email", "name", "accountId"]) if (next[k] && next[k] !== a[k]) out[k] = next[k]
 					return out
@@ -1196,6 +1258,7 @@ export const ClinePlugin = async ({ client } = {}, options = {}) => {
 
 // for tests
 export const _internal = {
+	settleMs: SETTLE_MS,
 	firstOf,
 	compactNumber,
 	toMs,

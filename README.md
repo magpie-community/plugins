@@ -26,6 +26,7 @@ vendor service and makes its requests. The packages work in OpenCode and in
 | [copilot](packages/copilot) | GitHub Copilot on GitHub.com or GitHub Enterprise, with premium request or credit quotas | `github-copilot` |
 | [cursor](packages/cursor) | Cursor subscriptions (Pro, Pro+, Ultra, Teams), on the API cursor-agent talks to | `cursor` |
 | [devin](packages/devin) | Devin subscription (the devin CLI's account) | `devin` |
+| [elevenlabs](packages/elevenlabs) | ElevenLabs text-to-speech with your API key: the account's TTS models on OpenAI's /v1/audio/speech | `elevenlabs` |
 | [factory](packages/factory) | Factory (Droid) subscription | `factory` |
 | [gcp-ai](packages/gcp-ai) | Google Cloud Vertex AI with your own gcloud / ADC login (needs `gcloud` and Chrome), plus the project's promotional credits | `gcp-ai` |
 | [grok](packages/grok) | Grok (SuperGrok / X Premium+), through the Grok Build CLI's sign-in | `grok` |
@@ -39,12 +40,15 @@ vendor service and makes its requests. The packages work in OpenCode and in
 | [kiro](packages/kiro) | Kiro (Free, Pro, Pro+, Power), with Kiro's sign-in, kiro-cli's or the IDE's, or an API key | `kiro` |
 | [loomy](packages/loomy) | iFlytek's Loomy (loomyad.xunfei.cn), with SMS sign-in | `loomy` |
 | [magnific-api](packages/magnific-api) | Magnific image and video generation, with your API key: 20 native image and video models, and tools for every agent that reach all 140 generation endpoints | `magnific` |
+| [magpie-provider-litellm](https://github.com/et84121/magpie-provider-litellm) | Your own LiteLLM proxy, with its URL and a virtual key: the key's models discovered from `/model/info` (embedding, image, audio, rerank and other non-chat modes left out), each sent on its own protocol (Claude on Messages, OpenAI's Responses family on Responses, the rest on Chat Completions), and the key's, user's and team's budgets as usage windows; published as `magpie-provider-litellm` and maintained in its own repository | `litellm` |
+| [magpie-sparkdash](https://github.com/G36maid/magpie-sparkdash) | Your sparkDash dashboard: the DGX Spark fleet's local engines as `sparkdash/<model>` models, with each engine's live queue depth reported as model load, so Busy models last detours to the cloud while an engine is queueing; models, capabilities and context discovered from sparkDash itself; published as `magpie-sparkdash` and maintained in its own repository | `sparkdash` |
 | [mclaw](packages/mclaw) | China Mobile Cloud's MClaw agent (ai.yun.139.com), with a browser sign-in that harvests the ticket and auto-fetches the llm key: live models with token multipliers, aitokens pool usage, auto renewal (unofficial) | `mclaw` |
 | [minimax](packages/minimax) | MiniMax Code (China): account credits and M Plan, with MiniMax Code's device sign-in | `minimax-code` |
 | [minimax](packages/minimax) | MiniMax Code (international): account credits and M Plan, with MiniMax Code's device sign-in | `minimax-code-global` |
 | [minimax-design-auth](packages/minimax-design-auth) | MiniMax Design desktop (China): read-only local session reuse or pasted token, live chat + native image/video/speech/ASR models and credit wallet; separate from MiniMax Code and opposite in direction to agent-minimax-design (unofficial) | `minimax-design` |
 | [minimax-design-auth](packages/minimax-design-auth) | MiniMax Design desktop (international): read-only local session reuse or pasted token, live chat + native image/video/speech/ASR models and credit wallet (unofficial) | `minimax-design-global` |
 | [mimo](packages/mimo) | Xiaomi MiMo, with a Xiaomi account | `mimo-app` |
+| [mistral-vibe](packages/mistral-vibe) | A Mistral Le Chat plan's Vibe allowance, through Mistral's own Vibe over ACP (`vibe-acp`), with Vibe's browser sign-in or a Vibe key, and the plan's Vibe month on the card | `mistral-vibe` |
 | [nous](packages/nous) | Nous Portal models, with Nous Portal's device sign-in | `nous-portal` |
 | [openai-decisions](packages/openai-decisions) | OpenAI's native Decisions API as System One for magpie's classifiers and decision groups, with standard API-key sign-in and per-question refusal handling | `openai-decisions` |
 | [opendesign](packages/opendesign) | Open Design Cloud (open-design.ai), with device sign-in, chat models and native Seedance / Wan / MAGI video generation | `opendesign` |
@@ -56,6 +60,7 @@ vendor service and makes its requests. The packages work in OpenCode and in
 | [sap-aicore](packages/sap-aicore) | SAP AI Core deployments for account-scoped GPT Responses and Claude Messages models | `sap-aicore` |
 | [sensenova](packages/sensenova) | SenseNova (商汤日日新) Token Plan: browser or password sign-in gives the credit pools, windows and grants, and the plan's models — the browser sign-in reuses or creates a Token Plan API key for you | `sensenova-token-plan` |
 | [stepcode](packages/stepcode) | StepCode's StepFun account: the desktop's own login on this machine or a browser sign-in on the Chinese or international site, live Step Plan models, the 5-hour and 7-day windows, monthly credits, and the pay-as-you-go balance (unofficial) | `stepcode` |
+| [subq](packages/subq) | SubQ (subq.ai) with your API key: its Savant chat models with a 4M-token context, the `low`/`high`/`max` reasoning efforts, images, tools and streaming (Snap, the decisions model, serves no completions) | `subq` |
 | [trae](packages/trae) | Trae CN (trae.cn) and Trae international (trae.ai), free tier included, with Trae's browser sign-in (experimental) | `trae-cn`, `trae-global` |
 | [workbuddy](packages/workbuddy) | WorkBuddy (China build, CodeBuddy plan) | `workbuddy` |
 | [workbuddy](packages/workbuddy) | WorkBuddy (international build) | `workbuddy-ai` |
@@ -75,6 +80,7 @@ These packages aren't OpenCode plugins. magpie runs them in its gateway, on the 
 | [param-override](packages/param-override) | New API's 参数覆盖 (`param_override`): set, delete, move, copy or rewrite request fields, for some models or under conditions, or turn a request away |
 | [model-map](packages/model-map) | New API's 模型重定向 (`model_mapping`): send a model under another name, by name or `/pattern/`; replies name the model asked for |
 | [system-prompt](packages/system-prompt) | Your own system prompt on every request, or on some agents' or models', in each API's own place |
+| [session-title](packages/session-title) | Claude Desktop's automatic session titles under your own rule: a format line with verbs and a topic length, examples, or a whole prompt; the title/branch contract is kept |
 | [output-strategy](packages/output-strategy) | Seven composable output styles with a selection panel; off by default, cache-stable, and Codex `instructions` stay untouched |
 | [word-guard](packages/word-guard) | New API's 敏感词过滤: turn away or mask words and patterns in what users send, and in replies |
 | [company-guard](packages/company-guard) | Recognize company names, mask them with stable session aliases and restore replies, with local receipts and explicit Codex session approvals; complements Word Guard's configured-word filter |
@@ -204,7 +210,7 @@ These add a page to magpie's window, in the app and in `magpie web`, under Plugi
 | [nowledge-mem](packages/nowledge-mem) | Connection settings, recall and capture switches, a real connection test, and the scope of what is sent | None |
 | [agent-office](packages/agent-office) | What are my agents doing: a real WebGL 3D office with six scenes, an isometric/2D office, grouped workbench, Today usage and recent conversations | no `magpie.read`; its host part reads local session files of Claude Code, Codex, Copilot CLI, Kimi Code, dsh, Gemini CLI, Qwen Code, Pi, omp, Qoder, WorkBuddy, CodeBuddy and Grok Build, including prompts, replies and tool commands (`text:false` keeps statuses and tool names only) |
 | [page-usage-tree](packages/page-usage-tree) | Account usage: usage as provider -> account -> model, each level expandable, with per-account calls, errors and cost; adds the account layer Usage glance's `usage:summary` does not contain | none (its local service calls Magpie's local usage API) |
-| [page-usage-board](packages/page-usage-board) | Full usage board: quota cards with expiry tiers, daily/per-provider charts, 24h cache-hit and token curves, optional remote attribution and account detail | none (the page reads nothing through the bridge; its local service reads your usage.jsonl, magpie's usage/quota API, and — for optional remote attribution — your magpie config's provider key to query the configured remote magpie) |
+| [page-usage-board](packages/page-usage-board) | Customizable usage board: quota cards with expiry tiers, daily/per-provider charts, 24h cache-hit and token curves, live routing, privacy masking counts, optional remote attribution; show, hide, reorder and resize modules | none (the page reads nothing through the bridge; its local service reads your usage.jsonl, magpie's usage/quota/trace API, magpie's masking switches and daily masking counts, and — for optional remote attribution — your magpie config's provider key to query the configured remote magpie) |
 | [page-model-quota](packages/page-model-quota) | Model quota: how many tokens each model has left, merged across every account and provider; each quota window is turned into tokens from your usage history and split by the model's share in it | none (its local service reads `usage.jsonl` and `quota-history.json`, and calls magpie's local quota API) |
 | [fingerprint](packages/fingerprint) | Numeric response fingerprints to investigate suspected model substitution across providers, with shared challenges, candidate rankings, local evidence and JSON export | none (its local service calls magpie’s gateway; sampling uses provider quota) |
 | [chat](packages/chat) | Chat with magpie's models, your MCP servers, instructions and skills, by Magic_zero ([Magiczerowxy](https://github.com/Magiczerowxy)). Has a host part: a local service the page goes to | none (its service calls magpie's gateway) |
@@ -212,6 +218,7 @@ These add a page to magpie's window, in the app and in `magpie web`, under Plugi
 | [agent-console](packages/agent-console) | Drive the Agent CLIs on this computer (Claude Code, Codex, Cursor, Copilot, OpenCode, Pi, Devin, dsh) with a timeline, Git changes, files and a terminal, by [qingnian108](https://github.com/qingnian108). Has a host part: a gate and a daemon on 127.0.0.1, started when the page opens | none (its daemon runs the Agent CLIs you pick, in the projects you open) |
 | [page-harnessweight](packages/page-harnessweight) | Compare the agent harnesses behind the gateway: tokens, cache, failures, latency and estimated tool-definition size. Has a local service and a read-only gateway hook, by [webkubor](https://github.com/webkubor) | none (the service reads the local usage ledger and the local gateway's agent names and icon keys; the hook records tool names and numerical usage metadata locally) |
 | [ua-switcher](packages/ua-switcher) | Switch the User-Agent (and companion identity headers) magpie sends upstream — Codex CLI, pi, ZCode, opencode, Antigravity or a custom profile — from a local web page, effective immediately. Has a host part: a local service on 127.0.0.1 and an OpenCode `chat.headers` hook | none (writes resolved headers to `providers.json`, preserves existing user headers unless overridden, and checks `@openai/codex` on npm when `autoVersions` is enabled) |
+| [magpie-proxylane](https://github.com/ProxyLane/magpie-proxylane) | One static IP per AI account: each account's exit IP and country, no-proxy and shared-IP flags, a static IP picked for each from your ProxyLane account, and IP labels. Nothing is bought or paid on the page: for more IPs it opens proxylane.dev in the browser. Has a host part: a local service on 127.0.0.1 the page goes to, which answers only the page's own per-start token; published as `magpie-proxylane` and maintained in its own repository | none (its service reads magpie's providers.json, settings.json and `/v1/magpie/quotas` and writes nothing to magpie; when you press Check all accounts it asks proxylane.dev for this computer's address and each proxy's exit address, and after you sign in it calls proxylane.dev for your static IPs and labels) |
 
 ```sh
 magpie plugin add @magpie-community/page-<name>
@@ -313,6 +320,8 @@ it off puts the config back.
 | [meowcode](packages/meowcode) | [MeowCode](https://github.com/MuLiuSaMa/MeowCode): magpie's models in MeowCode's own model list, written to an overlay file beside its settings that MeowCode reads at start-up; restart MeowCode after choosing a model |
 | [lorca](packages/lorca) | [Lorca](https://lorca.app): `~/.lorca/credentials.json` as a custom provider, mirroring Magpie's models with thinking levels and MCP support via `~/.lorca/mcp.json` |
 | [finch](packages/finch) | [Finch](https://finchwork.app/): Magpie's chosen model written into Finch's supported external-model integration file (`~/.finch/config/integrations/magpie.json`), which Finch imports and syncs on the file change with no restart |
+| [reeve](packages/reeve) | [Reeve](https://github.com/MokitaStark/reeve-releases): `~/.config/reeve/models.json`, with automatic model sync, cache pricing, and local fallback |
+| [freehand](packages/agent-freehand) | [FreeHand](https://github.com/microsoft/FreeHand): `~/.freehand/config.json` through its `gateway` route; Library gives it instructions and skills; restart freehand after a change |
 
 ```sh
 magpie plugin add @magpie-community/agent-<name>
@@ -340,7 +349,7 @@ Agent skills for magpie users, in `skills/<name>/SKILL.md`.
 |---|---|
 | [magpie-setup](skills/magpie-setup) | Lets an agent set magpie up as the user asks, through its own `magpie` commands: keys and subscriptions, an agent's model, routing groups with fallbacks and time-of-day rules, gateway keys with budgets, and MCP servers and instructions shared with every agent |
 | [magpie-quota](skills/magpie-quota) | Lets an agent check what is left of every subscription, coding plan and key balance magpie has (`magpie quota --json`), and wait for allowance to come back |
-| [magpie-sessions](skills/magpie-sessions) | Lets an agent search what was said in every coding agent's sessions on this computer (`magpie sessions search`) and read the session a hit is in (`magpie sessions show`) |
+| [magpie-sessions](skills/magpie-sessions) | Lets an agent search what was said in every agent's sessions on this computer (`magpie sessions search`) and read the session a hit is in (`magpie sessions show`) |
 | [magpie-api](skills/magpie-api) | Teaches an agent magpie's own HTTP API: what is left of every subscription, plan and key (`/v1/magpie/quotas`), the models on now (`/v1/models`), and which model a routing group picked for a session and what it fell back from (`/v1/magpie/route`) |
 
 In magpie, they are first under Library › Market › Skills. Elsewhere:

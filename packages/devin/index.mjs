@@ -1939,6 +1939,9 @@ const geminiExtra = (uid, signature, type) => (signature && isGemini(uid) && (ty
 const statusText = (s) =>
   ({ 413: "Request Entity Too Large", 414: "Request URI Too Long", 416: "Requested Range Not Satisfiable", 418: "I'm a teapot", 509: "" })[s] ?? STATUS_CODES[s] ?? ""
 
+// QUOTA_WORDS are words a usage limit is said in
+const QUOTA_WORDS = /quota|limit|usage|credit|exceed|exhaust|balance/
+
 // failure is the status and message for a Connect error: {"code",
 // "message"}, or at a stream's end {"error": {"code", "message"}}.
 function failure(status, text) {
@@ -1953,6 +1956,11 @@ function failure(status, text) {
   msg ||= statusText(status) || `HTTP ${status}`
   const low = msg.toLowerCase()
   if (code === "unauthenticated") return { status: 401, message: msg + " — sign in to Devin again" }
+  // resource_exhausted is also Connect's code for a request bigger than
+  // Devin takes, worded "an internal error occurred" (#1864: every request
+  // to a GPT model of 32 MiB or more): not the account's usage, so no
+  // account rests for it. roundtrip tells a large one as too large.
+  if (code === "resource_exhausted" && low.includes("internal error") && !QUOTA_WORDS.test(low)) return { status: 502, message: msg, code }
   if (code === "resource_exhausted" || low.includes("quota") || low.includes("rate limit")) return { status: 429, message: "usage limit reached: " + msg }
   // Devin turns away some system prompts outright; sent again, the same
   // one is turned away again
@@ -2110,6 +2118,7 @@ async function roundtrip({ key, server, families, keep }, chat, signal, wire = C
     r = await askOnce(key, server, msg, signal, uid)
   }
   if (r.code === "invalid_argument") r = tooLongFor(r, sentOf.get(msg)?.tokens ?? 0, windowOf(families, uid), uid)
+  if (r.code === "resource_exhausted") r = tooLargeFor(r, msg.length)
   if (!r.it) return r
   return { it: keep ? keptAfter(r.it, keep, { key, server, msg, sentAt: r.sentAt }) : r.it, uid }
 }
@@ -2168,6 +2177,20 @@ const TOO_LONG_AT = 0.5
 function tooLongFor(e, tokens, window, uid) {
   if (!window || tokens < window * TOO_LONG_AT) return e
   return { status: 400, message: `input is too long for the model's context: about ${tokens} tokens or more, for ${uid}'s window of ${window} (Devin answered: ${e.message})` }
+}
+
+// TOO_LARGE_AT is how large a request (GetChatMessage, before gzip) Devin
+// answers resource_exhausted "an internal error occurred" (failure) must be
+// to be told as too large: 413, which the agent can compact for and magpie
+// takes as this member's byte cap, not the account's. Devin turned away
+// every one of 32 MiB or more to its GPT models and served those under
+// (#1864, from a deployment's ledgers); the request is a little smaller
+// than the client's JSON, so the line is well below that.
+const TOO_LARGE_AT = 16 << 20
+
+function tooLargeFor(e, bytes) {
+  if (e.status !== 502 || bytes < TOO_LARGE_AT) return e
+  return { status: 413, message: `the request is too large for Devin: ${(bytes / (1 << 20)).toFixed(1)} MiB (Devin answered: ${e.message})` }
 }
 
 // windowOf is the context window of the model uid, from the account's

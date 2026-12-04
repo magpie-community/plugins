@@ -11,10 +11,15 @@ text. Unofficial: Google can change or stop it at any time.
    Chromium, Brave) with a profile of the plugin's own, under
    `~/.config/magpie/gemini-web-browser/<id>` (`%LOCALAPPDATA%\magpie\gemini-web-browser`
    on Windows), at Google's sign-in page. You sign in there yourself; the
-   plugin never sees your password. Once the profile holds Google's
-   session cookies (`__Secure-1PSID`, `__Secure-1PSIDTS`), the plugin reads
-   the google.com cookies through that browser's DevTools endpoint on
-   127.0.0.1 and closes the window. Your everyday browser is not touched.
+   plugin never sees your password. The window stays open through the
+   pages Google may show after the password (recovery options, passkeys,
+   consent) until a tab is on gemini.google.com and the profile holds
+   Google's session cookies (`__Secure-1PSID`, `__Secure-1PSIDTS`). The
+   plugin reads the google.com cookies through that browser's DevTools
+   endpoint on 127.0.0.1 (and the tabs' addresses from its target list,
+   attaching to none), reads Gemini's page with them, and closes the window
+   once Gemini takes them as signed in. A window closed early still gets
+   that one read. Your everyday browser is not touched.
 
    "不登录使用" needs no account: Google then serves the model it gives
    visitors (3.5 Flash-Lite on 2026-11-19).

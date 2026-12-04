@@ -3,7 +3,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto"
 import { readIdentities, testConnection, textsFor } from "./probe.mjs"
 
-const DEFAULT_PORT = 3481
+const DEFAULT_PORT = 3485
 const TOKEN_HEADER = "x-aelios-token"
 let running
 let pluginOptions = {}

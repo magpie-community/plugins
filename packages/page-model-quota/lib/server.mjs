@@ -189,7 +189,7 @@ export function createEngine() {
 
 // ---- HTTP -------------------------------------------------------------------
 
-const DEFAULT_PORT = 3496
+const DEFAULT_PORT = 3495
 const PKG = (() => {
   try { return JSON.parse(readFileSync(join(here, "..", "package.json"), "utf8")) } catch { return {} }
 })()
@@ -296,7 +296,7 @@ export async function startServer({ port, configDir: given } = {}) {
     }
   })
 
-  // 端口：调用方给的值 → 环境变量 → 默认 3496。页面从同一份 options 读，保证一致。
+  // 端口：调用方给的值 → 环境变量 → 默认 3495。页面从同一份 options 读，保证一致。
   const rawWant = port ?? process.env.MAGPIE_MODEL_QUOTA_PORT
   let target = DEFAULT_PORT
   if (rawWant !== undefined && rawWant !== null && rawWant !== "" && Number.isFinite(Number(rawWant))) {

@@ -8550,7 +8550,7 @@ function parseConfig(argv) {
   }
   if (port == null || !Number.isInteger(port) || port < 0 || port > 65535) {
     const envPort = Number(process.env.AGENT_CONSOLE_PORT || "");
-    port = Number.isInteger(envPort) && envPort >= 0 && envPort <= 65535 ? envPort : 3488;
+    port = Number.isInteger(envPort) && envPort >= 0 && envPort <= 65535 ? envPort : 3486;
   }
   const xdg = data ?? process.env.XDG_CONFIG_HOME ?? join2(homedir(), ".config");
   const dataDir = resolve(join2(xdg, "magpie", "agent-console"));
@@ -8925,7 +8925,7 @@ var ThreadsStore = class {
   dir;
   trashDir;
   metas = /* @__PURE__ */ new Map();
-  loaded = false;
+  initialLoad;
   // Serialize meta writes: concurrent patch/appendEvent would overwrite each other (setStatus/patch/provider_session_id run concurrently in the manager)
   writeQ = Promise.resolve();
   serial(fn) {
@@ -8956,9 +8956,10 @@ var ThreadsStore = class {
   timelinePath(id2) {
     return join15(this.tdir(id2), "timeline.jsonl");
   }
-  async loadAll() {
-    if (this.loaded) return;
-    this.loaded = true;
+  loadAll() {
+    return this.initialLoad ??= this.loadFromDisk();
+  }
+  async loadFromDisk() {
     let ids = [];
     try {
       ids = (await readdir4(this.dir)).filter((d) => validId(d));
@@ -10794,7 +10795,7 @@ import { homedir as homedir11 } from "node:os";
 import { basename as basename5, dirname as dirname8, isAbsolute as isAbsolute5, join as join20 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 var MAGPIE_DEFAULT_PORTS = [3425, 3430];
-var GATE_DEFAULT_PORT = 3488;
+var GATE_DEFAULT_PORT = 3486;
 function portOf(addr) {
   if (!addr) return null;
   const m = /:(\d{1,5})\/?$/.exec(addr.trim());

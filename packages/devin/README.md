@@ -110,7 +110,11 @@ The plugin's `fetch` handles this:
     reply's call ids (or words), in memory: after a restart, those go
     back unsigned.
 - Failures keep their statuses: a refused token is a 401, a usage limit a
-  429, a prompt too long for the model a 400.
+  429, a prompt too long for the model a 400. Devin answers a request too
+  large for it (32 MiB or more to its GPT models) with resource_exhausted
+  "an internal error occurred": that is no usage limit, so no account
+  rests for it; a request of 16 MiB or more is told as a 413 (too large),
+  for the agent to compact, a smaller one as a 502 (since 0.1.51).
 - Devin answers "There is an issue with this request, please try a
   different model" to a long conversation it can't take, and every turn
   after fails the same (since 0.1.44):

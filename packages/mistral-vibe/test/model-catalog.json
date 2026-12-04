@@ -1,0 +1,12 @@
+{
+  "models": [
+    { "id": "mistral-large-4-0", "label": "Mistral Large 4", "aliases": [], "recommended": false, "max_context_length": 1048576, "parameters": { "reasoning": ["low", "medium", "high"] }, "capabilities": { "completion_chat": true, "function_calling": true, "vision": true }, "requires": null, "provider": "mistral" },
+    { "id": "mistral-medium-latest", "label": "Mistral Medium 3.5", "aliases": ["mistral-medium-3.5"], "recommended": true, "max_context_length": 262144, "parameters": { "reasoning": ["none", "high"] }, "capabilities": { "completion_chat": true, "function_calling": true, "vision": true }, "requires": null, "provider": "mistral" },
+    { "id": "zai-glm-5-3", "label": "GLM 5.3", "aliases": [], "max_context_length": 262144, "parameters": { "reasoning": ["none", "high"] }, "capabilities": { "completion_chat": true, "function_calling": true, "vision": false }, "requires": null, "provider": "mistral" },
+    { "id": "zai-glm-5-3-flash", "label": "GLM 5.3 Flash", "aliases": [], "max_context_length": 1048576, "parameters": { "reasoning": ["none", "low", "high"] }, "capabilities": { "completion_chat": true, "function_calling": true, "vision": true }, "requires": null, "provider": "mistral" },
+    { "id": "zai-glm-5-3-flash-vibe-free", "label": "GLM 5.3 Flash (Free)", "aliases": [], "max_context_length": 1048576, "parameters": { "reasoning": ["none", "low", "high"] }, "capabilities": { "completion_chat": true, "function_calling": true, "vision": true }, "requires": null, "provider": "mistral" },
+    { "id": "deepseek-v4-1-flash-1017", "label": "DeepSeek V4.1 Flash (Mistral Hosted)", "aliases": [], "max_context_length": 1048576, "parameters": { "reasoning": ["none", "low", "medium", "high"] }, "capabilities": { "completion_chat": true, "function_calling": true, "vision": true }, "requires": null, "provider": "mistral" },
+    { "id": "large", "label": "Large", "requires": { "kind": "higher_plan" }, "capabilities": { "function_calling": true } },
+    { "id": "azure_ai/gpt", "label": "GPT", "provider": "internal-ai-gateway", "capabilities": { "function_calling": true } }
+  ]
+}

@@ -1,5 +1,5 @@
 // Ports the preview proxy never forwards to (1.2): rewriting Origin for them would get around their own checks.
-//   - this daemon's port and the plugin gate's (--gate-port, default 3488)
+//   - this daemon's port and the plugin gate's (--gate-port, default 3486)
 //   - Magpie's local API / gateway and magpie web: their defaults 3425 and 3430, MAGPIE_ADDR / MAGPIE_WEB_ADDR / MAGPIE_URL
 //     where set, and (#582) the port saved in Magpie's own settings.json (Settings → gateway port, settings.Port), read
 //     again on every preview.open: older Magpie builds don't tell plugin hosts MAGPIE_ADDR, and the user can move the
@@ -14,7 +14,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const MAGPIE_DEFAULT_PORTS = [3425, 3430];
-export const GATE_DEFAULT_PORT = 3488;
+export const GATE_DEFAULT_PORT = 3486;
 
 function portOf(addr: string | undefined): number | null {
   if (!addr) return null;

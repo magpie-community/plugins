@@ -90,3 +90,45 @@ test("nothing to renew with is undefined", async () => {
   expect(await hooks.auth.refresh({ type: "oauth", refresh: JSON.stringify({ userId: "42" }), access: "{}", expires: 1 })).toBeUndefined()
   expect(s.signOns).toBe(0)
 })
+
+test("a session whose save failed is said, used, and saved at the next use (plugins#1909)", async () => {
+  const s = serve()
+  let store = account(Date.now() - 1)
+  let busy = true
+  let tries = 0
+  const logs = []
+  const client = {
+    auth: {
+      set: async ({ body }) => {
+        tries++
+        if (busy) throw new Error("EBUSY: resource busy or locked, rename 'plugin-auth.json'")
+        store = body
+      },
+    },
+    app: { log: async ({ body }) => logs.push(body) },
+  }
+  const hooks = await MimoAuthPlugin({ client })
+  const opts = await hooks.auth.loader(async () => store)
+  const ask = () => opts.fetch(opts.baseURL + "/chat/completions", { method: "POST", body: '{"model":"mimo-pro"}' })
+
+  let res = await ask()
+  expect(res.status).toBe(200)
+  expect(s.signOns).toBe(1)
+  expect(tries).toBe(3)
+  expect(logs.length).toBe(1)
+  expect(logs[0].level).toBe("error")
+  expect(logs[0].message).toContain("EBUSY")
+  expect(JSON.parse(store.access)).toEqual({ serviceToken: "st-1", userId: "42" })
+
+  // the store works again: the session is saved, once, with no new sign-on
+  busy = false
+  res = await ask()
+  expect(res.status).toBe(200)
+  expect(tries).toBe(4)
+  expect(JSON.parse(store.access)).toEqual({ serviceToken: "st-2" })
+  await ask()
+  expect(tries).toBe(4)
+  expect(s.signOns).toBe(1)
+  expect(s.chats).toEqual(["serviceToken=st-2", "serviceToken=st-2", "serviceToken=st-2"])
+  expect(logs.length).toBe(1)
+})

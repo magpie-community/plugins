@@ -426,16 +426,38 @@ export const MimoAuthPlugin = async ({ client }) => {
   const renewing = new Map()
   const renewed = new Map()
 
+  // save keeps a new session, tried three times: one that never reaches
+  // the store has every request sign on again (plugins#1909). One that
+  // fails is said in magpie's log, and saved again at the account's next
+  // use (fresh). true when saved, false when not, undefined with no store.
   const save = async (auth) => {
+    if (typeof client?.auth?.set !== "function") return undefined
+    let why
+    for (let i = 0; i < 3; i++) {
+      if (i) await sleep(100 * i)
+      try {
+        await client.auth.set({ path: { id: ID }, body: auth })
+        return true
+      } catch (e) {
+        why = e
+      }
+    }
     try {
-      await client?.auth?.set?.({ path: { id: ID }, body: auth })
+      await client.app?.log?.({ body: { service: ID, level: "error", message: `saving the renewed Xiaomi MiMo sign-in: ${why?.message ?? why}; tried again at its next use` } })
     } catch {}
+    return false
   }
+
+  // unsaved is the sessions whose save failed, by the stored session each
+  // replaced: while the store still holds that one, the new one is used
+  // and saved again. Another session saved meanwhile stands.
+  const unsaved = new Map()
 
   // renew signs the account on again, once at a time: those who come
   // while it runs wait for it. keep saves the new session (the request
-  // path); magpie's auth.refresh saves what it gives itself.
-  const renew = (a, keep) => {
+  // path), spent the stored session it replaces; magpie's auth.refresh
+  // saves what it gives itself.
+  const renew = (a, keep, spent) => {
     const who = String(a.creds.userId ?? "")
     let r = renewing.get(who)
     if (!r) {
@@ -444,7 +466,13 @@ export const MimoAuthPlugin = async ({ client }) => {
         const issued = Date.now()
         const got = { creds: a.creds, cookies: s.cookies, expires: issued + RENEW_AFTER, renewed: true }
         renewed.set(who, got)
-        if (keep) await save(toAuth(a.creds, s.cookies, issued))
+        if (keep) {
+          const auth = toAuth(a.creds, s.cookies, issued)
+          if ((await save(auth)) === false && spent) {
+            unsaved.set(spent, { auth, got })
+            while (unsaved.size > 32) unsaved.delete(unsaved.keys().next().value)
+          }
+        }
         return got
       })().finally(() => {
         renewing.delete(who)
@@ -459,11 +487,19 @@ export const MimoAuthPlugin = async ({ client }) => {
   // turned the last one away); renewed when it was signed on again, which
   // took the built-in's lapse mark off
   const fresh = async (getAuth, force) => {
-    const a = fromAuth(await getAuth())
+    const stored = await getAuth()
+    const a = fromAuth(stored)
     if (!a) throw new Error("Xiaomi MiMo: not signed in")
+    // a session whose save failed: saved now, the store still holding the
+    // one it replaced, and used rather than signing on again
+    const left = unsaved.get(stored.access)
+    if (left) {
+      if (await save(left.auth)) unsaved.delete(stored.access)
+      if (!force && Date.now() < left.got.expires) return { ...left.got, renewed: false }
+    }
     if (!force && Object.keys(a.cookies).length && Date.now() < a.expires) return a
     try {
-      return await renew(a, true)
+      return await renew(a, true, stored.access)
     } catch (e) {
       // a hiccup: the session in hand may still do
       if (!(e instanceof Lapsed) && !force && Object.keys(a.cookies).length) return a

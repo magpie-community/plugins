@@ -218,7 +218,7 @@ test("a region not enabled is shown so, pointed out near the end, and named when
   const u = await (await hooks()).auth.usage(async () => auth())
   expect(u.windows[1]).toMatchObject({ amount: 8500, limit: 10000 })
   expect(u.windows[1].display).toContain("eu-central-1 not enabled: ask your admin to enable it")
-  expect(u.windows[4]).toMatchObject({ name: "Credits (eu-central-1)", display: "not enabled", aside: true })
+  expect(u.windows[2]).toMatchObject({ name: "Credits (eu-central-1)", display: "not enabled", aside: true })
 
   const seen = kiro({ profiles: { "us-east-1": [US] }, chat: { "us-east-1": USED_UP } })
   const r = await ask(await hooks(), auth())
@@ -233,9 +233,30 @@ test("the region enabled comes before the one not enabled, whichever it is", asy
   expect(u.windows.map((w) => [w.name, w.display])).toEqual([
     ["Credits", "2000 / 2000"],
     ["Overage", "744.89 / 10000"],
-    ["Credits (eu-central-1)", "2000 / 2000"],
-    ["Overage (eu-central-1)", "744.89 / 10000"],
     ["Credits (us-east-1)", "not enabled"],
+  ])
+})
+
+// skytechfyh (#1845): a Kiro Power account (10000 credits, no overage) whose
+// organization enabled us-east-1 alone, 450.88 used. The card showed 积分 and
+// Credits (us-east-1) both 9,549.12 / 10,000, the curve two lines of one
+// meter and the credits a day two rows, the second 0. The sum is the one
+// region's month, so it is shown once.
+test("one region enabled: its credits are shown once, as the account's", async () => {
+  kiro({ profiles: { "us-east-1": [US] }, usage: { "us-east-1": { ...limits(450.88, { overage: false }),
+    usageBreakdownList: [{ ...limits(0).usageBreakdownList[0], currentUsageWithPrecision: 450.88, usageLimitWithPrecision: 10000, usageLimit: 10000 }] } } })
+  const u = await (await hooks()).auth.usage(async () => auth())
+  expect(u.windows.map((w) => [w.name, w.display, w.aside])).toEqual([
+    ["Credits", "450.88 / 10000", undefined],
+    ["Credits (eu-central-1)", "not enabled", true],
+  ])
+  expect(u.windows.filter((w) => w.amount === 450.88)).toHaveLength(1)
+  // pinned to one of two enabled regions: that region is the sum, the other shown only
+  kiro({ usage: { "us-east-1": limits(500, { overage: false }), "eu-central-1": limits(700, { overage: false }) } })
+  const v = await (await hooks([], { "eu-central-1-only": true })).auth.usage(async () => auth())
+  expect(v.windows.map((w) => [w.name, w.display, w.aside])).toEqual([
+    ["Credits", "700 / 2000", undefined],
+    ["Credits (us-east-1)", "500 / 2000", true],
   ])
 })
 

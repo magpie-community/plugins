@@ -1,0 +1,37 @@
+{
+  "name": "@magpie-community/opencode-subq-auth",
+  "version": "0.1.1",
+  "description": "SubQ (api.subq.ai) with your API key in OpenCode and magpie: the Savant chat models with reasoning effort, images, tools and streaming",
+  "homepage": "https://docs.subq.ai/using-the-api/models/",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": { ".": "./opencode2.mjs" },
+  "files": [
+    "index.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "magpie",
+    "subq",
+    "savant",
+    "long-context"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/subq"
+  },
+  "scripts": {
+    "test": "bun test"
+  },
+  "magpie": {
+    "icon": "https://docs.subq.ai/logos/subq_symbol.svg",
+    "maxConcurrency": 4
+  }
+}
