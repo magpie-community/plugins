@@ -1477,6 +1477,22 @@ export function resultOf(messages) {
   return { tool, notes }
 }
 
+// A parked turn holds agy's live history up to its waiting tool call; if the
+// client compacted or edited the messages before that assistant message, the
+// parked agy would keep serving the old history and report uncompacted usage.
+export function parkedPrefixMatches(waitingMessages, messages) {
+  if (!Array.isArray(waitingMessages) || !Array.isArray(messages)) return true
+  const assistant = messages.findLastIndex((m) => m?.role === "assistant")
+  if (assistant < 0) return false
+  const prefixKey = chatKey(messages.slice(0, assistant))
+  if (prefixKey === chatKey(waitingMessages)) return true
+  const last = waitingMessages.at(-1)
+  if (last?.role === "user" && last.content === CONTINUE_NOTE) {
+    return prefixKey === chatKey(waitingMessages.slice(0, -1))
+  }
+  return false
+}
+
 function traceToolContinuation(request, outcome, reason, conversation) {
   if (process.env.AGY_TUI_TRACE_RESUME === "1") {
     console.error(JSON.stringify({ plugin: PROVIDER_ID, request, event: "tool_continuation", outcome, reason, conversation }))
@@ -1922,18 +1938,21 @@ export async function handle(home, input, init = {}) {
     const entry = key && parked.get(key)
     const waiting = entry?.turn
     if (waiting && !waiting.ended) {
+      const prefixMatches = parkedPrefixMatches(waiting.messages, body.messages)
       let replies
-      try {
-        if (results.length === entry.ids.length && entry.ids.every((id) => results.some((message) => message.tool_call_id === id))) {
-          const trailing = notes.slice(results.length - 1)
-          replies = results.map((message, i) => ({
-            id: message.tool_call_id,
-            content: resultContent(message, i === results.length - 1 ? trailing : []),
-            isError: message.is_error === true,
-          }))
+      if (prefixMatches) {
+        try {
+          if (results.length === entry.ids.length && entry.ids.every((id) => results.some((message) => message.tool_call_id === id))) {
+            const trailing = notes.slice(results.length - 1)
+            replies = results.map((message, i) => ({
+              id: message.tool_call_id,
+              content: resultContent(message, i === results.length - 1 ? trailing : []),
+              isError: message.is_error === true,
+            }))
+          }
+        } catch {
+          // A fresh prompt can carry content the MCP reply cannot, such as video.
         }
-      } catch {
-        // A fresh prompt can carry content the MCP reply cannot, such as video.
       }
       takeParked(key)
       if (replies && waiting.replyAll(replies)) {
@@ -1942,7 +1961,15 @@ export async function handle(home, input, init = {}) {
         traceToolContinuation(id, "resumed", undefined, waiting.conversation())
         return respond(id, model, waiting, body)
       }
-      traceToolContinuation(id, "replay", replies ? "tool_call_no_longer_pending" : "unsupported_or_incomplete_tool_results")
+      traceToolContinuation(
+        id,
+        "replay",
+        !prefixMatches
+          ? "history_changed"
+          : replies
+            ? "tool_call_no_longer_pending"
+            : "unsupported_or_incomplete_tool_results",
+      )
     } else {
       traceToolContinuation(id, "replay", "no_matching_parked_turn")
     }

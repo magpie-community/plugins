@@ -1543,6 +1543,33 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     })
   }, 30_000)
 
+  test("a compacted history before a tool result closes the parked turn and replays the compacted chat", async () => {
+    await withCall(async () => {
+      const initial = [
+        { role: "user", content: "earlier turn" },
+        { role: "assistant", content: "earlier answer" },
+        ...asked,
+      ]
+      const first = (await (await call({ messages: initial })).json()).choices[0]
+      expect(first.finish_reason).toBe("tool_calls")
+      const parkedRec = JSON.parse(fs.readFileSync(record, "utf8"))
+      delete process.env.FAKE_TUI_CALL
+      const compacted = [
+        { role: "user", content: "[Compacted summary] earlier turn and answer" },
+        first.message,
+        { role: "tool", tool_call_id: "call_fake1", content: "hello" },
+      ]
+      const res = await call({ messages: compacted })
+      expect(res.status).toBe(200)
+      expect((await res.json()).choices[0].finish_reason).toBe("stop")
+      expect(fs.existsSync(`${record}.result`)).toBe(false)
+      expect(await gone(parkedRec.dir)).toBe(true)
+      const replay = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+      expect(replay.prompt).toContain("[Compacted summary] earlier turn and answer")
+      expect(replay.prompt).not.toContain("earlier answer")
+    })
+  }, 30_000)
+
   test("a turn leaves an agy started for the next request of its account, model and tools, which only types into it", async () => {
     const starts = `${record}.starts`
     const read = () => (fs.existsSync(starts) ? fs.readFileSync(starts, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [])
@@ -2497,6 +2524,39 @@ describe("the caller's tools as agy's MCP tools", () => {
       { type: "text", text: "a note" },
     ])
     expect(() => resultContent(toolMsg, [{ role: "user", content: [{ type: "input_audio", input_audio: { data: "", format: "wav" } }] }])).toThrow()
+  })
+
+  test("parkedPrefixMatches rejects compacted or edited history before the waiting tool call", async () => {
+    const { parkedPrefixMatches, continued } = await import("./index.mjs")
+    const asked = [
+      { role: "system", content: "Be brief." },
+      { role: "user", content: "turn 1" },
+      { role: "assistant", content: "reply 1" },
+      { role: "user", content: "render it" },
+    ]
+    // Unchanged prefix (with or without trailing notes after the tool result) matches.
+    expect(parkedPrefixMatches(asked, [...asked, called, toolMsg])).toBe(true)
+    expect(parkedPrefixMatches(asked, [...asked, called, toolMsg, after])).toBe(true)
+    // Multi-round tool continuation: waiting.messages was updated to the prior round's messages.
+    const round1 = [...asked, called, toolMsg]
+    const called2 = { role: "assistant", content: "Next.", tool_calls: [{ id: "call_fake2", type: "function", function: { name: "read", arguments: '{"path":"b.txt"}' } }] }
+    const toolMsg2 = { role: "tool", tool_call_id: "call_fake2", content: "ok" }
+    expect(parkedPrefixMatches(round1, [...round1, called2, toolMsg2])).toBe(true)
+    // Continuation-note prefix added by continued() still matches the client's original history.
+    const endedOnAssistant = [{ role: "user", content: "hi" }, { role: "assistant", content: "partial" }]
+    expect(parkedPrefixMatches(continued(endedOnAssistant), [...endedOnAssistant, called, toolMsg])).toBe(true)
+    // Client-side compaction replacing earlier turns with a checkpoint must NOT match.
+    const compacted = [
+      { role: "system", content: "Be brief." },
+      { role: "user", content: "[Compacted summary of turn 1]" },
+      called,
+      toolMsg,
+    ]
+    expect(parkedPrefixMatches(asked, compacted)).toBe(false)
+    // Edited earlier turn or missing assistant message must NOT match.
+    const edited = [...asked.slice(0, 1), { role: "user", content: "turn 1 edited" }, ...asked.slice(2), called, toolMsg]
+    expect(parkedPrefixMatches(asked, edited)).toBe(false)
+    expect(parkedPrefixMatches(asked, [toolMsg])).toBe(false)
   })
 })
 
