@@ -771,6 +771,60 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     expect(r.hook[0].reason).toMatch(/^run_command is turned off in this session/)
   }, 30_000)
 
+  test("a conversation an older seed wrote on Windows (file://C:\\…, plugins#1967) leaves both of agy's lists, and its files, before agy starts; others stay", async () => {
+    // nonamelane's stores: agy 1.5.20 failed each turn with "failed to
+    // resolve workspace infos: parse \"file://C:\\Users\\...\": invalid port"
+    const BAD = "file://C:\\Users\\nonamelane\\AppData\\Local\\magpie-agy-tui\\accounts\\abcdef0123456789"
+    const GOOD = "file:///C:/Users/nonamelane/AppData/Local/Temp/agy-tui-ws"
+    const bad = "d503cd88-6c87-4c24-8732-3b647bc6b465"
+    const ok = "a22c2b7c-feca-4528-96cc-cd0d0521681c"
+    // an account of its own: the mend runs before a process's first agy of a home
+    const mine = path.join(state, "magpie-agy-tui", "accounts", "13579bdf02468ace")
+    fs.mkdirSync(path.dirname(tokenFile(mine)), { recursive: true })
+    fs.writeFileSync(tokenFile(mine), "")
+    const ac = path.join(mine, ".gemini", "antigravity-cli")
+    fs.mkdirSync(path.join(ac, "cache"), { recursive: true })
+    fs.mkdirSync(path.join(ac, "conversations"), { recursive: true })
+    const summary = (id, uri) => ({ summary: { ID: id, Title: "", NumSteps: 5, WorkspaceURIs: [uri], AppDataDir: "antigravity-cli" }, is_internal: false })
+    const metaFile = path.join(ac, "cache", "conversation_metadata.json")
+    fs.writeFileSync(metaFile, JSON.stringify({ conversations: { [bad]: summary(bad, BAD), [ok]: summary(ok, GOOD) } }, null, 2))
+    fs.writeFileSync(path.join(ac, "cache", "last_conversations.json"), JSON.stringify({ "C:\\Users\\nonamelane\\AppData\\Local\\Temp\\agy-tui-a": bad, "C:\\Users\\nonamelane\\AppData\\Local\\Temp\\agy-tui-b": ok }))
+    // agy's conversation_summaries.db (1.5.23's tables, the columns that matter)
+    const db = new Database(path.join(ac, "conversation_summaries.db"))
+    db.run("PRAGMA journal_mode = WAL")
+    db.run("CREATE TABLE `conversation_summaries` (`conversation_id` text,`title` text NOT NULL DEFAULT '',`workspace_uris` text NOT NULL,`raw_summary` blob,PRIMARY KEY (`conversation_id`))")
+    db.run("CREATE TABLE conversation_parents (conversation_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL) WITHOUT ROWID")
+    let fts = true
+    try { db.run("CREATE VIRTUAL TABLE conversations_fts USING fts5(conversation_id UNINDEXED, chunk_index UNINDEXED, title, workspace, user_body)") } catch { fts = false }
+    for (const [id, uri] of [[bad, BAD], [ok, GOOD]]) {
+      db.run("INSERT INTO conversation_summaries (conversation_id, workspace_uris, raw_summary) VALUES (?, ?, ?)", [id, JSON.stringify([uri]), new TextEncoder().encode(uri)])
+      if (fts) db.run("INSERT INTO conversations_fts VALUES (?, -1, '', 'accounts', 'Start of seeded history.')", [id])
+    }
+    db.run("INSERT INTO conversation_parents VALUES (?, ?)", [bad, ok])
+    db.close()
+    for (const id of [bad, ok]) {
+      fs.writeFileSync(path.join(ac, "conversations", `${id}.db`), "")
+      fs.mkdirSync(path.join(ac, "brain", id), { recursive: true })
+    }
+    set("AGY_PATH", current)
+    const res = await handle(mine, "agy-tui://local/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model: "gemini-3.1-pro-low", messages: [{ role: "user", content: "hello on the default agent" }] }),
+    })
+    expect(res.status).toBe(200)
+    expect(Object.keys(JSON.parse(fs.readFileSync(metaFile, "utf8")).conversations)).toEqual([ok])
+    expect(Object.values(JSON.parse(fs.readFileSync(path.join(ac, "cache", "last_conversations.json"), "utf8")))).toEqual([ok])
+    const after = new Database(path.join(ac, "conversation_summaries.db"))
+    expect(after.query("SELECT conversation_id FROM conversation_summaries").all().map((r) => r.conversation_id)).toEqual([ok])
+    expect(after.query("SELECT count(*) AS n FROM conversation_parents").get().n).toBe(0)
+    if (fts) expect(after.query("SELECT conversation_id FROM conversations_fts").all().map((r) => r.conversation_id)).toEqual([ok])
+    after.close()
+    expect(fs.existsSync(path.join(ac, "conversations", `${bad}.db`))).toBe(false)
+    expect(fs.existsSync(path.join(ac, "brain", bad))).toBe(false)
+    expect(fs.existsSync(path.join(ac, "conversations", `${ok}.db`))).toBe(true)
+    expect(fs.existsSync(path.join(ac, "brain", ok))).toBe(true)
+  }, 30_000)
+
   test("a model listed with its levels as variants runs agy at the level asked, high when none is; a level's own id runs as it is", async () => {
     set("AGY_PATH", current)
     fs.writeFileSync(path.join(home, "magpie-models.json"), JSON.stringify({ version: 1, fetchedAt: 1, list: parseModels(AGY_MODELS) }))

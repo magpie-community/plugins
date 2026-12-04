@@ -67,6 +67,7 @@ function loadOpener() {
         return {
           exec: (sql) => db.exec(sql),
           run: (sql, ...args) => db.prepare(sql).run(...args),
+          all: (sql, ...args) => db.prepare(sql).all(...args),
           close: () => db.close(),
         }
       }
@@ -81,6 +82,7 @@ function loadOpener() {
         return {
           exec: (sql) => db.exec(sql),
           run: (sql, ...args) => db.prepare(sql).run(...args),
+          all: (sql, ...args) => db.prepare(sql).all(...args),
           close: () => db.close(),
         }
       }
@@ -164,6 +166,76 @@ export function writeConversation(home, steps, { ws = home, now = Date.now(), wi
     fs.rmSync(path.join(ac, "brain", id), { recursive: true, force: true })
     for (const end of ["", "-wal", "-shm", "-journal"]) fs.rmSync(file + end, { force: true })
     throw error
+  }
+}
+
+// A workspace URI with a drive letter where a file URL's host goes
+// (file://C:\Users\…), as this plugin's seeds wrote it on Windows before
+// workspaceUri (0.1.16 to 0.1.19; plugins#1967). agy fails such a
+// conversation with "failed to resolve workspace infos: … invalid port",
+// and keeps it in its two lists of conversations,
+// cache/conversation_metadata.json and conversation_summaries.db, which it
+// reconciles with each other.
+const brokenURI = (uri) => typeof uri === "string" && /^file:\/\/[A-Za-z]:/.test(uri)
+
+// mendStores takes every conversation with such a workspace out of both of
+// agy's lists, and gives their ids, for the caller to remove their files.
+// A list that can't be read is left as it is.
+export function mendStores(home) {
+  const ac = path.join(home, ".gemini", "antigravity-cli")
+  const ids = new Set()
+  const metaFile = path.join(ac, "cache", "conversation_metadata.json")
+  let meta = null
+  try { meta = JSON.parse(fs.readFileSync(metaFile, "utf8")) } catch {}
+  const listed = meta?.conversations && typeof meta.conversations === "object" ? meta.conversations : {}
+  for (const [id, c] of Object.entries(listed)) {
+    const uris = c?.summary?.WorkspaceURIs
+    if (Array.isArray(uris) && uris.some(brokenURI)) ids.add(id)
+  }
+  const dbFile = path.join(ac, "conversation_summaries.db")
+  const open = loadOpener()
+  if (open && fs.existsSync(dbFile)) {
+    let db
+    try {
+      db = open(dbFile)
+      db.exec("PRAGMA busy_timeout = 2000")
+      for (const row of db.all("SELECT conversation_id, workspace_uris FROM conversation_summaries")) {
+        let uris = null
+        try { uris = JSON.parse(row.workspace_uris) } catch {}
+        if (Array.isArray(uris) && uris.some(brokenURI)) ids.add(String(row.conversation_id))
+      }
+      for (const id of ids) {
+        db.run("DELETE FROM conversation_summaries WHERE conversation_id = ?", id)
+        // agy's own tables beside it; its search index is FTS5, which a
+        // SQLite without it can't open
+        try { db.run("DELETE FROM conversation_parents WHERE conversation_id = ? OR parent_id = ?", id, id) } catch {}
+        try { db.run("DELETE FROM conversations_fts WHERE conversation_id = ?", id) } catch {}
+      }
+    } catch {} finally {
+      try { db?.close() } catch {}
+    }
+  }
+  const gone = (id) => ids.has(id)
+  if (Object.keys(listed).some(gone)) {
+    for (const id of ids) delete listed[id]
+    writeJSON(metaFile, meta)
+  }
+  const lastFile = path.join(ac, "cache", "last_conversations.json")
+  let last = null
+  try { last = JSON.parse(fs.readFileSync(lastFile, "utf8")) } catch {}
+  if (last && typeof last === "object" && Object.values(last).some(gone)) {
+    writeJSON(lastFile, Object.fromEntries(Object.entries(last).filter(([, id]) => !gone(id))))
+  }
+  return [...ids]
+}
+
+function writeJSON(file, value) {
+  const tmp = `${file}.${process.pid}.tmp`
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(value, null, 2), { mode: 0o600 })
+    fs.renameSync(tmp, file)
+  } catch {
+    try { fs.rmSync(tmp, { force: true }) } catch {}
   }
 }
 

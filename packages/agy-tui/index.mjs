@@ -8,7 +8,7 @@ import { startLogin } from "./login.mjs"
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { agyHasUsageSubcommand, agyTooOld, MIN_AGY_VERSION, oldAgyError, USAGE_SUBCOMMAND_AGY_VERSION } from "./agy-version.mjs"
 import { conversationWorkspace, liveReply, callsAfter, usageOf, lastStep } from "./live.mjs"
-import { canSeed, chunks, resumed, writeConversation } from "./seed.mjs"
+import { canSeed, chunks, mendStores, resumed, writeConversation } from "./seed.mjs"
 import { mcpToolsOf, unfit } from "./tools.mjs"
 import { clientNames, MCP_SERVER, offered } from "./tool-names.mjs"
 import { agyModelOf, foldModels } from "./efforts.mjs"
@@ -263,6 +263,7 @@ export async function agyRefusal(agy) {
 async function listModels(agy, home) {
   // the account's provider, not a modelProvider a settings file names
   const args = (await agyHelp(agy)).includes("--settings") ? ["--settings", '{"modelProvider":""}', "models"] : ["models"]
+  mendHome(home)
   const r = await run(agy, args, { env: agyEnv(home) })
   const models = r.code === 0 ? parseModels(r.stdout) : []
   if (!models.length) throw new Error(`agy lists no models for this account${lastLine(r.stderr || r.stdout) ? `: ${lastLine(r.stderr || r.stdout)}` : ""}`)
@@ -969,6 +970,7 @@ function folderAt(want, prefix) {
 async function launch({ agy, home, model, tools = [], helper = process.env.MAGPIE_EXE, conversation = null, place = null, scope = "" }) {
   if (!helper) throw new Failure(501, oldMagpie(TUI_HELPER_MAGPIE, "has a terminal for agy"))
   settleHome(home)
+  mendHome(home)
   const withTools = tools.length > 0
   const clients = clientNames(tools)
   const ws = folderAt(place?.ws, "agy-tui-")
@@ -1516,6 +1518,28 @@ function forget(brain, id) {
   try {
     for (const name of fs.readdirSync(conv)) if (name.startsWith(`${id}.`)) fs.rmSync(path.join(conv, name), { recursive: true, force: true })
   } catch {}
+}
+
+// mendHome takes out of the account's home, once a run before its first
+// agy, the conversations an older seed wrote with a workspace agy can't
+// parse (mendStores): from agy's lists, from the kept ones, and their
+// files.
+const mended = new Set()
+function mendHome(home) {
+  if (mended.has(home)) return
+  mended.add(home)
+  let ids = []
+  try { ids = mendStores(home) } catch {}
+  if (!ids.length) return
+  const list = keptOf(home)
+  let changed = false
+  for (const [key, e] of list) {
+    if (!ids.includes(e.id)) continue
+    list.delete(key)
+    changed = true
+  }
+  if (changed) saveKept(home, list)
+  for (const id of ids) forget(brainOf(home), id)
 }
 
 // ---- conversations carried on
