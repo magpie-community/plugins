@@ -12,7 +12,7 @@
     <a href="PUBLISHING.md">Publishing</a>
   </p>
   <p>
-    <img src="https://img.shields.io/badge/version-0.2.12-3b5fe0?style=flat-square" alt="Version 0.2.12">
+    <img src="https://img.shields.io/badge/version-0.2.13-3b5fe0?style=flat-square" alt="Version 0.2.13">
     <img src="https://img.shields.io/badge/Go-1.26%2B%20·%20Zero%20CGO-00ADD8?style=flat-square" alt="Go Zero CGO">
     <img src="https://img.shields.io/badge/Magpie-%3E%3D0.1.1340-6366f1?style=flat-square" alt="Magpie >=0.1.1340">
     <img src="https://img.shields.io/badge/license-MIT-10b981?style=flat-square" alt="MIT License">

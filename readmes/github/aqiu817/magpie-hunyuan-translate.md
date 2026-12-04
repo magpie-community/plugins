@@ -7,11 +7,20 @@
 - **无需任何凭据**：登录时 Key 随便填一个非空字符串（如 `hy`）即可启用，插件自动注册匿名身份（deviceId 长期复用，token 失效自动重登）
 - **免费**：上游为匿名接口，无额度概念；上游限流时返回 429，由 magpie 故障转移
 - **三个模型，模型 id 即开关**：
-  - `hunyuan-translation-pro-chat` — MT 机翻（`scene:"web_auto"` JSON 模式）：快、稳
-  - `hunyuan-translation-llm` — LLM 引擎（`scene:"web_selection"` 划词 SSE 模式）：长句/复杂句质量更好
+  - `hunyuan-mt` — MT 机翻（`scene:"web_auto"` JSON 模式）：快、稳
+  - `hunyuan-translate-pro` — LLM 引擎（`scene:"web_selection"` 划词 SSE 模式）：长句/复杂句质量更好
   - `hunyuan-chat` — **通用对话**（`plugin/chat` AG-UI SSE）：真正的免费聊天模型（知识问答/写作/代码），多轮上下文经 history 保留
 - **token 计数**：上游不回传 usage，插件用混元自家 tokenizer（127957 词表，纯 JS BPE）本地估算填充——非流式直接填 `usage` 字段，流式按 OpenAI `include_usage` 标准在流末追加 usage chunk，magpie 仪表盘可见真实调用量
 - 翻译模型无推理/工具调用；chat 车道上游无 function calling 槽位——均已显式关闭
+
+## 实测上下限（2026-11-30 二分探测，~30 请求）
+
+| 车道 | 输入上限 | 输出上限 |
+|---|---|---|
+| `hunyuan-mt` / `hunyuan-translate-pro` | **5000 字符**（按字符不按字节，中英文同限；5001 报 `code 12000`） | ~16K token |
+| `hunyuan-chat` | **4000 字**（`code 29100` 明说；与 history 独立计费） | ~16K token |
+
+输出截断样本收敛于 16384 token 预算（15527 / 15566 / 12667 tok 三处句中截断）。另注意：**高度重复的输入会触发模型侧防循环提前截断**（远低于预算即断、断点不自然），真实多样化文本不受影响。magpie 模型表的 `limit` 字段即这些实测值。
 
 ## 安装
 

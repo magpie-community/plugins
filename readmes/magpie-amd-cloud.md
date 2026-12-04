@@ -17,8 +17,8 @@
 - **供应商行**：`amd-cloud (AMD Cloud, N models)  signed in` / `amd-cloud-lab (AMD Cloud Lab, N models)  signed in`。多把 key 重复登录即多账号。
 - **账号额度卡片 + `magpie quota`**：
   - `amd-cloud`（国内站）：「点数（24h 滚动）」窗口——已用百分比、`已用 / 上限 pts`、重置倒计时（滚动周期：从本周期首次计费起 24 小时后重置，非固定零点）；账号旁显示组织 ID（`oneclick-org-…`）。
-  - `amd-cloud-lab`（国际站）：无用量 API，额度处显示个人页链接 + **本地预估已用**（插件从每次响应的 `usage.cost` 自行累计的进程内计数，标注“本地预估”——装插件前/进程重启前的消耗不含在内）。**Points 是 30 天接入期的总量（10 pts），不是每日重置**——与国内站完全不同；**实际计算与余额以 [TokenLab 个人页](https://notebooks.amd.com/profile) 为准**。
-  - 两站都把这套数字叫 **pts（点数）**，官方明示是免费服务的配额计量而非真实费用；国内站 API 字段名叫 `daily_cost_*_usd`，数值与 pts 完全一致（1 pt ≡ 1 名义美元），插件按 pts 口径展示。
+  - `amd-cloud-lab`（国际站）：无用量 API，额度处显示个人页链接 + **官方剩余**（每个对话响应头都带 `x-ratelimit-remaining-user-budget-usd` 等限流头，插件抓下来显示 `剩余 / 10 pts`——含装插件前消耗的服务端真值，另附周期重置时刻）+ **本地预估已用**（插件从每次响应的 `usage.cost` 自行累计的计数，作为对账参考附在说明里）。**Points 是 30 天接入期的总量（10 pts），不是每日重置**——与国内站完全不同；**续期与逐笔明细（Points history）请到 [TokenLab 个人页](https://notebooks.amd.com/profile)**——续期没有 API，只能网页操作。
+  - 两站都把这套数字叫 **pts（点数）**，官方明示是免费服务的配额计量而非真实费用；国内站 API 字段名叫 `daily_cost_*_usd`，数值与 pts 完全一致（1 pt ≡ 1 名义美元），插件按 pts 口径展示。每个 TokenLab 聊天响应都带 `usage.cost`（本次消耗的 pts，非标字段，实测与目录价逐位吻合；**口径注意：TokenLab 的 `completion_tokens` 已包含 reasoning，计费按 `completion × 输出价`——与国内站 "`completion_tokens` 不含 reasoning、按 `(completion+reasoning) × 输出价`" 的字段语义相反**）——magpie 网关不认识该字段，插件自行记录。
 - **模型选择器 / Agent**：从各站点的 `GET /v1/models` 读取聊天模型。每个站点、每把 API key 在同一插件进程内最多每 60 秒刷新一次，并发查询共用一次刷新。收到 HTTP 429 后，至少等 60 秒或更长的 `Retry-After`；等待期间用上一次成功的目录，没有成功记录时用静态列表。对话与用量查询不受目录冷却影响。
 - **网关 `GET /v1/magpie/quotas`**：暴露同样的额度信息给外部工具。
 - 401 自动标记账号需要重登、429/5xx 自动故障切换到其他账号或模型，均为 magpie 原生行为，插件不掺和。

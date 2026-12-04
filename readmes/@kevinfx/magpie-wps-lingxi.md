@@ -1,5 +1,7 @@
 # @kevinfx/magpie-wps-lingxi
 
+> **当前可用性（2026-12-04）**：Issue #29–#32 报告签到领取和两条推理通路出现 `PermissionDenied / 40301`，部分报告称官方网页也无法对话或提示账号封禁。这些是用户反馈，维护者尚未使用真实账号独立复现；新增签名校验和具体封控条件均未确认。账号资料、目录或额度查询成功不代表推理可用，`cowork_web` 回退也不保证恢复。请勿将重新登录或更换账号视为已验证的解决办法。详见 [#29](https://github.com/KevinFX-code/magpie-wps-lingxi/issues/29)、[#30](https://github.com/KevinFX-code/magpie-wps-lingxi/issues/30)、[#31](https://github.com/KevinFX-code/magpie-wps-lingxi/issues/31)、[#32](https://github.com/KevinFX-code/magpie-wps-lingxi/issues/32)。
+
 <div align="center">
 
 <img src="./icon.png" width="100" height="100" alt="WPS 灵犀 Logo" />

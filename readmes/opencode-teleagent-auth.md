@@ -4,7 +4,7 @@
   <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/license-MIT-purple"></a>
   <a href="https://github.com/anbulang/opencode-teleagent-auth"><img alt="platform" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows-lightgrey"></a>
   <a href="https://github.com/anbulang/opencode-teleagent-auth"><img alt="magpie" src="https://img.shields.io/badge/magpie-0.1.684%2B-orange"></a>
-  <a href="https://github.com/anbulang/opencode-teleagent-auth"><img alt="tests" src="https://img.shields.io/badge/tests-268%20passing-brightgreen"></a>
+  <a href="https://github.com/anbulang/opencode-teleagent-auth"><img alt="tests" src="https://img.shields.io/badge/tests-278%20passing-brightgreen"></a>
   <a href="https://github.com/anbulang/opencode-teleagent-auth/stargazers"><img alt="stars" src="https://img.shields.io/github/stars/anbulang/opencode-teleagent-auth?style=social"></a>
 </p>
 
@@ -461,6 +461,28 @@ magpie plugin options teleagent '{"images":"drop"}'
 
 `images: "drop"` 让图片（当前这轮和历史）都换成 `[图片已省略：插件选项 images=drop]`
 再发出去——至少这一轮能继续，而不是卡在 400 上。默认 `pass`，不悄悄丢图。
+
+#### 老会话一直 400、新会话正常（2026-12-04 补充）
+
+上面的判断后来被证实：**同一个账号、同一分钟里，新会话带图 200，老会话带图 400**。
+`usage.jsonl` 原样记录（2026-12-04 09:53–09:54）：
+
+```text
+09:53:27  chat-pro 400  session=8894fbc1  parts={system:83767, tools:83551, images:39831}
+09:53:28  chat-pro 400  session=8894fbc1  parts={system:73498, tools:213574, images:34887}
+09:54:12  chat-pro 200  session=28d92d56  parts={system:81807, tools:71288, images:37668}   ← 新会话
+09:54:44  chat-pro 400  session=0f543a37  parts={system:72236, tools:70690, images:33700}
+```
+
+即上游按**对话**把请求粘在某个后端上；粘到只认 text 的实例时，这段对话每轮都 400，
+而新对话会被分配到能看图的实例。插件这边因此加了两层兜底：
+
+1. **第一次被拒就自动去掉图片/附件重试一次**（只此一次，不循环）。模型会收到
+   `[图片已省略：上游拒收图片，已自动换成文字]`，这一轮能继续；
+2. **记住这段会话 30 分钟**（`x-teleagent-session`），之后直接走纯文本、不再先失败一轮；
+   新会话不受影响，图片照常发。
+
+日志（`verbose`）里会看到 `上游拒收图片：去掉 N 张图片/附件后重试一次（会话 …）`。
 
 打开 `verbose` 选项，日志里会有一行 `内容块：…` 说明它改了什么（不发图片内容）。
 

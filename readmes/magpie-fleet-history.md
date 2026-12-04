@@ -1,54 +1,85 @@
 <p align="center"><img src="page/card.svg" width="96" alt=""></p>
 
-<h1 align="center">magpie-fleet-history</h1>
+# Fleet Usage History
 
-<p align="center">A <a href="https://usemagpie.ai">magpie</a> plugin that keeps <b>every machine's per-call usage forever</b> and shows it on one dashboard.</p>
+A [magpie](https://usemagpie.ai) plugin that keeps **every computer's per-call usage forever**, past magpie's 90-day sync window, and shows all your computers on one dashboard.
 
-<p align="center">
-  <a href="https://www.npmjs.com/package/magpie-fleet-history"><img alt="npm" src="https://img.shields.io/npm/v/magpie-fleet-history?style=flat-square"></a>
-  <img alt="license MIT" src="https://img.shields.io/badge/license-MIT-green?style=flat-square">
-  <img alt="magpie plugin" src="https://img.shields.io/badge/magpie-plugin-555?style=flat-square">
-  <img alt="runtime Bun" src="https://img.shields.io/badge/runtime-Bun-f9f1e1?style=flat-square&logo=bun&logoColor=black">
-  <br>
-  <img alt="macOS" src="https://img.shields.io/badge/macOS-000?style=flat-square&logo=apple">
-  <img alt="Windows" src="https://img.shields.io/badge/Windows-0078D4?style=flat-square">
-  <img alt="Linux" src="https://img.shields.io/badge/Linux-FCC624?style=flat-square&logo=linux&logoColor=black">
-  <img alt="Docker" src="https://img.shields.io/badge/Docker-2496ED?style=flat-square&logo=docker&logoColor=white">
-</p>
+[![npm](https://img.shields.io/npm/v/magpie-fleet-history?style=flat-square)](https://www.npmjs.com/package/magpie-fleet-history) ![license MIT](https://img.shields.io/badge/license-MIT-green?style=flat-square) ![magpie plugin](https://img.shields.io/badge/magpie-plugin-555?style=flat-square) ![macOS](https://img.shields.io/badge/macOS-000?style=flat-square&logo=apple) ![Windows](https://img.shields.io/badge/Windows-0078D4?style=flat-square) ![Linux](https://img.shields.io/badge/Linux-FCC624?style=flat-square&logo=linux&logoColor=black) ![Docker](https://img.shields.io/badge/Docker-2496ED?style=flat-square&logo=docker&logoColor=white)
 
-<p align="center">
-  <a href="#install">Install</a> ·
-  <a href="#credentials">Credentials</a> ·
-  <a href="#the-page">The page</a> ·
-  <a href="#how-duplicates-are-handled">Dedup</a> ·
-  <a href="#development">Development</a> ·
-  <b>English</b> ·
-  <a href="README.zh-CN.md">简体中文</a>
-</p>
+[Quick start](#quick-start) · [Credentials](#credentials) · [The dashboard](#the-dashboard) · [FAQ](#faq) · [简体中文](https://github.com/logan0001ai-glitch/magpie-fleet-history/blob/main/README.zh-CN.md)
 
-## Why
+## What it does
 
-magpie's cross-machine usage sync keeps about 90 days. Each machine still holds its own full ledger locally, but nothing collects those ledgers in one place for the long term. This plugin does that:
+- **Keeps everything**: magpie's cross-computer sync keeps about 90 days. This plugin saves every call, back to each computer's first one, in **your own private** GitHub repo, and adds new calls every 10 minutes.
+- **One dashboard for all computers**: Overview, Requests and Sessions tabs, like magpie's own usage page, with a year-long daily heatmap and breakdowns by computer, agent, model and provider. Ranges run from Today to All time, or pick your own dates.
+- **Counts each call once**: a call that was synced or forwarded through a gateway leaves several copies; they are merged into one call, credited to the computer that made it.
+- **Flags silent computers**: a computer that hasn't reported for 6 hours is marked on the page.
+- **Your data stays yours**: it lives only in your repo, with no third-party server. The token is never a plugin option and is redacted from logs and the page.
 
-- **reporter** (every machine): reads this machine's own ledger (`/v1/magpie/usage/requests?computer=this`, all the way back to its first call) and commits the raw rows to a **private** GitHub repo as one JSONL file per UTC day: `archive/<computerId>/<YYYY>/<YYYY-MM-DD>.jsonl`, plus `archive/<computerId>/meta.json`. The first run backfills the full history.
-- **aggregator** (usually the server whose web UI you use): imports the archive repo (only blobs that changed) and its own local feed (its own calls plus what magpie's sync brought in) into SQLite, deduplicates, and serves the dashboard page.
+Useful on a single computer too: set it to "both" and its history no longer drops off after 90 days.
 
-A machine can run `"role": "both"`.
+## Quick start
 
-The first time the plugin's page opens on a machine with no repo set, it shows a setup screen: tick whether this machine uploads its usage, shows every machine's usage, or both, and fill in the repo, name and time zone. **Settings** on the page brings the screen back, so the role can be switched any time. Each switch is logged and kept in `role.json` in the data dir. The GitHub token is never entered on the page (options are stored in plain text); see [Credentials](#credentials). Setting the options by hand, as below, still works.
+1. **Install it on every computer**: in magpie, open Plugins → Discover, search for "Fleet Usage History" and click Install. Or run `magpie plugin add magpie-fleet-history`.
+2. **Make a repo and a token**: create a **private** GitHub repo (empty is fine) and a fine-grained token with *Contents: read and write* on that repo only. Save it to `credentials.json` on each computer, as shown under [Credentials](#credentials).
+3. **Pick a role on the page**: open "Fleet Usage History" in magpie's sidebar. The first time, it shows a setup screen.
+   - The computer you look at the stats on: tick both, "Upload this machine's usage to the archive repo" and "Show every machine's usage here".
+   - Every other computer: tick only "Upload this machine's usage to the archive repo".
+   - Give each the same archive repo (`owner/name`), and a friendly name if you like. After saving, the next screen says whether the token was found.
 
-## How duplicates are handled
+The first upload backfills that computer's full history, and data shows on the dashboard within minutes. **Settings** on the page brings the setup screen back to switch roles at any time.
 
-One real call can appear up to three times: the origin machine's row, magpie's synced copy, and a copy logged by a gateway that forwarded the call (`via` set). Row ids differ across machines, so calls are keyed by `response_id`, then `rid`, then a signature of the origin row. A forwarded copy is credited to the origin machine. Copies with no key at all are not counted. The Diagnostics line on the page shows raw rows vs. distinct calls.
+## Roles
 
-## Install
+- **reporter** (every computer): reads this computer's own ledger (`/v1/magpie/usage/requests?computer=this`, back to its first call) and commits the raw rows to the private repo as one JSONL file per day: `archive/<computerId>/<YYYY>/<YYYY-MM-DD>.jsonl`, plus `archive/<computerId>/meta.json`.
+- **aggregator** (the computer you view the stats on): imports the repo (only files that changed) and its own local feed (its own calls plus what magpie's sync brought in) into SQLite, deduplicates, and serves the dashboard.
 
-```sh
-git clone <this repo> magpie-fleet-history
-magpie plugin add ./magpie-fleet-history
+A computer can be `both`. Each role switch is logged and kept in `role.json` in the data dir.
+
+## Credentials
+
+The GitHub token is **never** an option (magpie stores plugin options in plain text). Create a fine-grained PAT with only *Contents: read and write* on the archive repo (read-only is enough for a computer that only views), and put it in the plugin's data dir as `credentials.json`:
+
+```json
+{ "githubToken": "<token>" }
 ```
 
-Then set the plugin options in magpie (placeholders shown):
+| System | Data dir |
+|---|---|
+| macOS / Linux | `~/.local/share/magpie-fleet-history` (under `$XDG_DATA_HOME` if set) |
+| Windows | `%LOCALAPPDATA%\magpie-fleet-history` |
+
+`$MAGPIE_FLEET_HISTORY_DATA_DIR` or the `dataDir` option moves the data dir, and the token can come from `$MAGPIE_FLEET_HISTORY_GITHUB_TOKEN` instead. On macOS/Linux, `chmod 600` the file. The plugin's page shows whether the token was found and where the file belongs.
+
+## The dashboard
+
+- **Overview**: an upload map at the top (each computer → the repo → this archive; a magpie flies along wires that are uploading right now), then totals, cost per day, a daily heatmap for the last 53 weeks (tokens, requests or cost), and breakdowns by computer, agent, model and provider. Each computer shows its first and last call and last upload, with a `STALE` badge after `staleHours` without one.
+- **Requests**: every call, newest first, with latency, first-token time and status. Show only failures, search by model, provider, agent or session, and see each model's speed.
+- **Sessions**: calls grouped by session id, sortable by tokens, cost, calls or recency. Click a session for all its requests.
+
+Computer, agent and model filters apply to all three tabs. Hover, tap or long-press a bar or heatmap day for its details. On a phone the tabs sit on top and requests and sessions become cards. The language follows magpie's, or pin English, 简体中文 or 繁體中文 on the setup screen.
+
+## FAQ
+
+**Is a call counted more than once?** No. One call can have up to three rows: the origin computer's own, magpie's synced copy, and a copy logged by a gateway that forwarded it (`via` set). Calls are keyed by `response_id`, then `rid`, then a signature of the origin row. The Diagnostics line at the bottom of the page shows raw rows vs. distinct calls.
+
+**Whose is a call forwarded through a gateway?** The computer that made it. Each reporter publishes its host name in its `meta.json`, so the aggregator matches forwarded calls without setup (a match on `deviceName` also works, and a `.local` suffix is ignored). `hostAliases` on the aggregator (e.g. `{"client-host": "Mac"}`) maps any host that still doesn't match. Hosts that match no computer, typically other people using your gateway, are listed under **Colleagues**.
+
+**Can I run it without GitHub?** Without `repo`, a reporter keeps a local copy only (`reporter.db`) and an aggregator shows only its local feed.
+
+**What is in the repo?** Raw usage rows: models, token counts, cost, timings and ids. **Keep the repo private.** Files are never deleted, a day's file is rewritten only when its content changed, and commits are batched (≤100 files / 25 MB each) and retried if the branch moved.
+
+**Where do computer names come from?** magpie's `usage-computer.json` in its config dir (read only). If it's missing, the plugin creates a random id once and saves it in its data dir. `deviceName` overrides the display name.
+
+| Data dir file | What |
+|---|---|
+| `reporter.db` | this computer's own rows, the feed cursor, which days still need pushing |
+| `archive.db` | aggregator store (raw rows per source, deduplicated calls) |
+| `plugin.log` | run log (rotates at 1 MB, tokens redacted) |
+
+## Options by hand
+
+Instead of the setup screen, the options can be set in magpie directly (placeholders shown):
 
 ```json
 {
@@ -68,60 +99,27 @@ Then set the plugin options in magpie (placeholders shown):
 
 On the aggregator use `"role": "aggregator"` (or `"both"`).
 
-The dashboard's ranges are Today (from local midnight in `timeZone`, hourly chart), 24 h, 7 / 30 / 90 days, 1 year, All, and a Custom from–to date range. Its language follows magpie's unless `language` pins one (also settable on the setup screen).
+## How the page works
 
-The page has three tabs, like magpie's own usage page: **Overview** (totals, cost chart, a daily usage heatmap for the last 53 weeks (tokens, requests or cost), and breakdowns by machine, agent, model and provider), **Requests** (the same heatmap, then every call, newest first, with latency, first-token time and status; search by model, provider, agent or session; per-model speed) and **Sessions** (calls grouped by session id, sortable by tokens, cost, calls or recency). Machine, agent and model filters apply to all three; the range starts at Today. Hover, tap or long-press a chart bar or heatmap day to see its details. Pages are cached until the archive changes and the other tabs are rendered in the background, so switching tabs is instant. On a phone the tabs sit on top, ranges collapse into a menu and request and session rows become cards.
+The page runs in a sandboxed frame, often behind an access proxy (e.g. Cloudflare Access), so `fetch()`/XHR and module scripts can't be relied on:
 
-Calls forwarded through a magpie gateway carry the client's host name. Each reporter publishes its own host name in its `meta.json`, so the aggregator counts a forwarded call under the machine it came from without any setup (a match on `deviceName` also works, and a `.local` suffix is ignored). `hostAliases` (aggregator only) maps any remaining host name to a `deviceName`. Hosts that match no machine, typically other people using your gateway, are listed separately under **Colleagues**.
+- The launcher (`page/boot.js`, a classic script) navigates the frame to the plugin's own service (`window.magpie.service`, on `127.0.0.1:<port>`; it refuses any other Host header).
+- The service renders a complete HTML page: inline CSS and SVG charts. Ranges, filters and "Sync now" are plain links with query parameters, so everything works without script.
+- One small inline script (`src/nav.mjs`, allowed by its hash in the page's CSP; no fetch, storage or history API) only polishes switching:
+  - The page comes back at the same scroll position.
+  - While the next page loads, the content turns into skeleton cards with magpie's bird hopping on them. The bird follows magpie's "no loading bird" and "reduce motion" settings (and the system's reduced motion).
+  - It submits the search and date forms by building the link, since magpie for Windows drops real form submissions in the sandbox.
 
-### Credentials
-
-The GitHub token is **never** an option. Create a fine-grained PAT that only has *Contents: read and write* on the archive repo (read-only is enough for an aggregator-only machine). Put it in the plugin's data dir as `credentials.json`:
-
-```json
-{ "githubToken": "<token>" }
-```
-
-Data dir: `$MAGPIE_FLEET_HISTORY_DATA_DIR`, else the `dataDir` option, else `~/.local/share/magpie-fleet-history` (`$XDG_DATA_HOME` respected), or `%LOCALAPPDATA%\magpie-fleet-history` on Windows. On POSIX, `chmod 600` the file. The token can also come from `MAGPIE_FLEET_HISTORY_GITHUB_TOKEN`. Tokens are redacted from logs, errors and the page.
-
-Without `repo`, a reporter just keeps a local copy (`reporter.db`) and an aggregator shows only its local feed.
-
-## The page
-
-The page runs in a sandboxed frame, often behind an access proxy, so `fetch()`/XHR and module scripts can't be relied on. The launcher (`page/boot.js`, a classic script) navigates the frame to the plugin's own service (`window.magpie.service`, on `127.0.0.1:<port>`). The service renders a complete HTML page on the server: inline CSS, inline SVG chart, and **no scripts at all**. Range, machine and model filters, and "Sync now", are plain links with query parameters. The service binds to `127.0.0.1` only and refuses any other Host header.
-
-It shows totals, cost per day, a per-machine table (first and last call, last report, a `STALE` badge when a reporter hasn't pushed for `staleHours`), breakdowns by model and by provider, and dedup diagnostics.
-
-## Files written
-
-| Where | What |
-|---|---|
-| data dir `reporter.db` | this machine's own rows, the feed cursor, which days still need pushing |
-| data dir `archive.db` | aggregator store (raw rows per source, deduplicated calls) |
-| data dir `plugin.log` | run log (rotates at 1 MB, tokens redacted) |
-| archive repo | raw usage rows (models, token counts, cost, timings, ids). **Keep the repo private.** |
-
-Files in the repo are never deleted. A day file is rewritten only when its content changed. Commits are batched (≤100 files / 25 MB each) and retried if the branch moved.
-
-## Identity
-
-The computer id and name come from magpie's `usage-computer.json` in its config dir (read only). If that file is missing, the plugin creates a random id once and saves it in its data dir. `deviceName` overrides the display name.
+No npm dependencies: only Bun and Node built-ins (`bun:sqlite`, `fetch`, `node:*`).
 
 ## Development
 
 Contributions go through pull requests; see [CONTRIBUTING.md](CONTRIBUTING.md). Security issues: [SECURITY.md](SECURITY.md).
 
-
 ```sh
-bun test     # uses in-process mocks of the usage feed and the GitHub Git Data API
+bun test   # in-process mocks of the usage feed and the GitHub Git Data API; no network
 ```
 
-No npm dependencies. Only Bun and Node built-ins (`bun:sqlite`, `fetch`, `node:*`).
+## Credits and license
 
-## Credits
-
-Plugin layout and the page-launcher approach were informed by the MIT-licensed community plugin *magpie-multi-usage* by haoyuqi.
-
-## License
-
-MIT
+Plugin layout and the page-launcher approach were informed by the MIT-licensed community plugin *magpie-multi-usage* by haoyuqi. MIT licensed.

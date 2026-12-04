@@ -1,11 +1,66 @@
 [English](README.md) | [中文](README.zh-CN.md)
 
-# magpie-aws-quick — Use your own Amazon Quick (AWS Quick) account in magpie
+# magpie-aws-quick
 
-Turns **your own** Amazon Quick sign-in (browser OAuth or desktop login) into a [magpie](https://github.com/yetone/magpie)
-provider (`aws-quick`), so agents routed through magpie — Claude Code, Codex,
-Gemini CLI, OpenCode, etc. — can use the models behind Quick
-(see `magpie models | grep aws-quick`).
+[![npm](https://img.shields.io/npm/v/magpie-aws-quick.svg)](https://www.npmjs.com/package/magpie-aws-quick)
+[![license](https://img.shields.io/npm/l/magpie-aws-quick.svg)](LICENSE)
+
+An OpenCode / [magpie](https://github.com/yetone/magpie) provider plugin
+(`aws-quick`) that serves the models behind **your own** Amazon Quick
+(AWS Quick) account to any agent routed through magpie: Claude Code, Codex,
+Gemini CLI, OpenCode, pi and others. Sign in through the browser (OAuth) or
+reuse the Quick desktop app's login.
+
+## Architecture
+
+```
+ Claude Code / Codex / OpenCode / pi …
+        │  Anthropic · Responses · Chat · Gemini
+        ▼
+ magpie gateway (127.0.0.1:3425)
+        │  OpenAI Chat Completions (stream / non-stream)
+        ▼
+ magpie-aws-quick ── translate · thread reuse · tool bridge · quota
+        │  bidirectional WebSocket
+        │    up:   JSON events (user_message, session_connect, ping)
+        │    down: AWS event-stream frames → OpenAI SSE chunks
+        ▼
+ Amazon Quick chat service  (direct OAuth session, or the desktop app's local outpost)
+```
+
+## Engineering highlights
+
+- **Streaming protocol translation.** Decodes Quick's AWS event-stream
+  frames (`text_delta`, `thinking_delta`, `turn_usage`, `message_complete`,
+  tool events) and re-emits them as OpenAI SSE `content`,
+  `reasoning_content`, `tool_calls` and `usage`, without buffering the
+  reply. A turn ends on the same rule the desktop renderer uses.
+- **Incremental hash-chain thread reuse.** Quick keeps history server-side
+  per thread, while clients resend the whole transcript on every request.
+  A canonical hash chain over the message list, plus fuzzy anchors and a
+  session-key fallback, finds the exact continuation point, so a reused
+  thread only receives the new messages. Cross-account failover and edited
+  histories fall back safely to a fresh thread. See [Thread reuse](#thread-reuse).
+- **Tiered compaction under the 64 KB frame limit.** Quick caps each
+  `user_message` frame at 64 KB. Tool specs step down from full JSON schema
+  to typed signatures, then a lite form, then names only. The system prompt
+  is clipped at its tail and older history and tool results are trimmed
+  last. The model is told once per thread exactly what was cut.
+- **Client tool bridge.** Client tools run on the user's machine through an
+  honest JSON tool convention that works on every Quick tier (fast,
+  balanced, smart). It includes a streaming, fence-aware parser,
+  case-insensitive name canonicalization, shallow argument validation with
+  correction on the next turn, and aliasing for names that collide with
+  Quick's built-ins.
+- **Quota- and plan-aware routing.** Reads Quick's session and monthly
+  usage windows, reports exhausted windows to magpie with `resetsAt` /
+  `Retry-After`, and steps `advanced` down to `smart` on plans that don't
+  include it. Empty upstream turns stay empty, so magpie can retry or fail
+  over.
+- **Tested without a real account.** 230+ `node --test` cases. Close to 80
+  of them run end-to-end against an in-process fake Quick WebSocket server
+  covering streaming, tool calls, thread reuse, failover, quota and the
+  permission reviewer.
 
 > **Recommended clients: Claude Code or pi (pi-agent).** The plugin is
 > developed against these two. In Claude Code, tool calls, thread reuse
@@ -17,11 +72,6 @@ Gemini CLI, OpenCode, etc. — can use the models behind Quick
 > switches accounts in the official Quick app in one click and copies chat
 > sessions between accounts through Quick's cloud API, with no reverse proxy.
 
-> ⚠️ For personal use with your own account only. This drives the desktop
-> client's internal bidirectional WebSocket protocol (not a public API) and
-> very likely violates AWS terms of service; your account may be limited or
-> banned. Use at your own risk.
-
 ## How it works
 
 magpie has a real plugin mechanism: it loads **OpenCode provider plugins** in
@@ -32,7 +82,7 @@ Agent ──(Anthropic / Responses / Chat / Gemini)──▶ magpie gateway 127.
       ──(OpenAI Chat Completions)──▶ this plugin's fetch ──▶ wss://<qbs-cell>/streaming/quickwork-chat-bidirectional-stream
 ```
 
-The key point: **no packet capture, no proxy, no app patching**. The Amazon
+The key point: **it reuses what the desktop app already ships, and nothing is intercepted or modified**. The Amazon
 Quick desktop app already bundles a Python backend (`quickwork-agent`, packed
 in `resources/agent.zip`). Run standalone with `--outpost-only`, it exposes
 local endpoints — `/health`, `/auth/status`, `/auth/sncs-session`,
@@ -131,6 +181,15 @@ concrete model (`resolved_model_id`/`served_model_id` in `turn_usage`):
 
 The `X-Magpie-Effort` header (or body's `reasoning_effort`/`thinking_effort`)
 maps to `thinking_effort`: `off/low/medium/high/max`.
+
+## Disclaimer
+
+An engineering research plugin for personal use and protocol
+interoperability with your own Amazon Quick account. Not affiliated with or
+endorsed by Amazon/AWS. It uses the same protocol as the Quick desktop
+client, which is not a published API and may change at any time. Please make
+sure your use complies with the AWS terms that apply to your account.
+Provided as is, without warranty (MIT).
 
 ## Install
 
@@ -349,8 +408,8 @@ npm test          # node --test test/*.test.mjs (fake WS server, no real account
 node _research/smoke-plugin.mjs fast   # live smoke (needs Quick signed in locally)
 ```
 
-Protocol details in [PROTOCOL.md](PROTOCOL.md). Research notes and captures
-live in `_research/` (not shipped with the plugin).
+Protocol details in [PROTOCOL.md](PROTOCOL.md). Local scratch scripts live in
+`_research/`, which is git-ignored and not shipped with the plugin.
 
 ## License
 

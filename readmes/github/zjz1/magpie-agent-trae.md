@@ -2,9 +2,9 @@
 
 [English](README.en.md)
 
-在 Trae CN 的模型菜单中使用 Magpie 配置的模型和路由组。自动同步的条目带有“· Magpie”后缀。本文适用于插件 0.5.0。
+在 Trae CN 的模型菜单中使用 Magpie 配置的模型和路由组。自动同步的条目带有“· Magpie”后缀。本文适用于插件 0.5.1。
 
-本项目基于 [`lmy414/magpie-agent-trae`](https://github.com/lmy414/magpie-agent-trae) v0.4.1（commit `52c9f5b`）修改。0.5.0 的用量统计、诊断命令和文档改动由本仓库维护；原项目作者、贡献者和第三方说明见 [`NOTICE.md`](NOTICE.md)。
+本项目基于 [`lmy414/magpie-agent-trae`](https://github.com/lmy414/magpie-agent-trae) v0.4.1（commit `52c9f5b`）修改。0.5.0 的用量统计、0.5.1 的会话归因、诊断命令和文档改动由本仓库维护；原项目作者、贡献者和第三方说明见 [`NOTICE.md`](NOTICE.md)。
 
 ## 兼容性
 
@@ -29,10 +29,10 @@ macOS 标准安装为 `/Applications/Trae CN.app` 或 `~/Applications/Trae CN.ap
 先安装并登录 Trae CN，再在 Magpie 配置可用的模型。然后运行以下命令安装插件。
 
 ```sh
-magpie plugin add "github:zjz1/magpie-agent-trae#v0.5.0"
+magpie plugin add "github:zjz1/magpie-agent-trae#v0.5.1"
 ```
 
-也可以下载发布页面的 `magpie-agent-trae-0.5.0.tgz`，校验 SHA-256 后解压，在 `package` 目录运行 `magpie plugin add .`。[发布页](https://github.com/zjz1/magpie-agent-trae/releases)
+也可以下载发布页面的 `magpie-agent-trae-0.5.1.tgz`，校验 SHA-256 后解压，在 `package` 目录运行 `magpie plugin add .`。[发布页](https://github.com/zjz1/magpie-agent-trae/releases)
 
 在 Magpie 的 Agent 页面打开 Trae 接入开关。如果列表中看不到 Trae，展开底部的“显示其余”。插件在 Windows 和 macOS 上都使用 `dir: '~/.trae-cn'` 发现 Trae。`~/.trae-cn` 是 Trae 的跨平台产品数据目录。
 
@@ -112,7 +112,15 @@ TraeWork 仍由 Trae 云端编排会话。模型请求通过 Trae 原生反向�
 
 ## 会话与用量
 
-Magpie 将桥接请求记到 `trae-local`。桥接将有效的会话 ID 写入 `X-Magpie-Session`，让同一会话的用量可跨模型归集。没有 ID 的请求单独计量。桥接不导入 Trae 本地历史。是否记录会话正文由 Magpie 的设置决定。
+Magpie 将桥接请求记到 `trae-local`。「概览」汇总所有请求；「会话」只汇总 `session` 非空的记录。Trae 不发送会话头，所以 0.5.1 起桥接会自动归因：
+
+- 优先使用请求中的显式会话头；
+- 其次使用请求体中的 `initial_user_message_id` 或 `conversation_id`（如果 Trae 提供）；
+- 否则根据首条用户文本的加盐哈希和本地会话状态匹配已有会话；匹配不到时创建新的 `trae-...`。
+
+桥接只保存会话 ID、哈希、时间和调用次数，不保存提示词、回复或图片正文。自动状态文件是同目录的 `session-state.json`，默认不按天数或会话数量截断，会长期保留全部会话归因记录；单条记录有固定上限，因此文件只会随会话数线性增长。设置 `"sessionAttribution": false` 可以关闭自动归因，显式会话头仍会透传。桥接不导入 Trae 本地历史；是否记录会话正文由 Magpie 的设置决定。
+
+根因、边界和验收记录见 [`docs/session-attribution.md`](docs/session-attribution.md)。
 
 ### Token 用量
 
@@ -132,7 +140,7 @@ magpie-trae usage 7d --check
 
 如果某个供应商拒绝 `stream_options`，可在插件选项中设 `"includeUsage": false`。这样桥接不再补字段，但该供应商的 token 可能继续显示为 0。详细根因和验证记录见 [`docs/usage-accounting.md`](docs/usage-accounting.md)。
 
-请求完成后，可用 `node cli.mjs status` 查看最近一次请求的 `lastRequest.sessionHeader` 和 `lastRequest.usage`。`sessionHeader` 显示识别到的请求头名称，`null` 表示这次请求没有可用的会话头。
+请求完成后，可用 `node cli.mjs status` 查看最近一次请求的 `lastRequest.sessionHeader`、`lastRequest.sessionSource` 和 `lastRequest.usage`。`sessionHeader` 显示识别到的请求头名称，自动归因时为 `null`；`sessionSource` 为 `header`、`body`、`first-user`、`continuation` 或 `none`。
 
 ## 诊断
 
@@ -143,6 +151,7 @@ magpie-trae usage 7d --check
 | 连接信息 | `~/.config/magpie-trae/connection.json` |
 | 模型恢复日志 | 同目录的 `managed-models.json` |
 | 同步状态 | 同目录的 `sync-status.json` |
+| 会话归因状态 | 同目录的 `session-state.json` |
 
 `~` 指当前用户的主目录。在 Windows 上对应 `%USERPROFILE%`。`node cli.mjs restore-client` 仅用于单独清理 0.3.x 的 Windows 遗留文件，不能用来恢复模型配置。
 
@@ -150,9 +159,9 @@ magpie-trae usage 7d --check
 
 ## 开发与验证
 
-0.5.0 在 Windows 上通过了 70 项单元测试。运行测试需要 Node.js 20 或更高版本，无需安装 npm 依赖。用 `npm test` 运行测试，用 `npm pack` 检查安装包。
+0.5.1 在 Windows 上通过了 85 项单元测试。运行测试需要 Node.js 20 或更高版本，无需安装 npm 依赖。用 `npm test` 运行测试，用 `npm pack` 检查安装包。
 
-`npm run acceptance` 需要本机的 Magpie 与其 Bun 宿主。脚本使用临时用户目录和本地测试服务，检查 Agent 注册、目录变化、转发、会话归集、流式 token 用量和资源库恢复。测试夹具只在收到 `include_usage` 时返回 usage，因此能验证桥接补字段是否真的让 Magpie 记账；测试不调用真实模型账户。
+`npm run acceptance` 需要本机的 Magpie 与其 Bun 宿主。脚本使用临时用户目录和本地测试服务，检查 Agent 注册、目录变化、转发、显式与会话自动归集、流式 token 用量和资源库恢复。测试夹具只在收到 `include_usage` 时返回 usage，因此能验证桥接补字段是否真的让 Magpie 记账；测试不调用真实模型账户。
 
 长会话的 `3003 / SSE finish` 错误仍在排查。排查中观察到提交工具结果后续接失败，以及 Trae 云端返回 HTTP 500。根因仍未确认。
 

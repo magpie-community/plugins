@@ -11,8 +11,8 @@ Provider id: `openkodo`.
   **monthly** pool — each with the amount used, the cap, and when it frees up.
   These are **plan credits**, not dollars.
 - The per-model 5-hour request guardrail
-- Early compaction: `limit.input` is 200k even for 1M-context models, so an
-  agent compacts before a single prompt eats a large share of the 5h cap
+- The real model context window is passed through in both `limit.context` and
+  `limit.input`; there is no artificial 200k cap
 - Thinking levels for every model that declares them, taken from the
   authenticated `GET /v1/models` descriptor
 - The live catalog from [`/api/public/models`](https://api.openkodo.dev/api/public/models)

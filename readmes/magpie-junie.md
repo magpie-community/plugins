@@ -74,6 +74,13 @@ PORT=4142 JUNIE_TOKEN=... node bridge-server.mjs  # 指定端口 / 直接给 Bea
 
 direct 模式的链路：harness → magpie → 插件 `bridgeUrl` → 本服务 `POST /v1/chat/completions` → 转成 `POST https://ingrazzio-cloud-prod.labs.jb.gg/v1/responses` → 上游的 `function_call` 转回 `tool_calls`（流式按 SSE 事件增量转换）。
 
+模型能力（`junie-lite` 的 wire 模型是 `gpt-6-luna`，2026-12-04 实测）：
+
+- **多模态输入**：chat 请求里的 `image_url` 块（data URL 或 http(s) URL）转成 Responses 的 `input_image` 上传，上游原生识图。
+- **推理强度**：`reasoning_effort`（`none` / `low` / `medium` / `high` / `xhigh` / `max`）映射成 Responses 的 `reasoning.effort`；显式给 `reasoning` 对象时原样透传。`minimal` 和 `ultra` 是 gpt-6.2 系的档位，luna 拒绝。插件模型声明了 `variants`，magpie UI / 各 agent 的推理强度选择器可直接用。
+- **原生工具调用**：`tools` / `tool_choice` / 多轮 `tool_calls` 历史全部透传。
+- **上下文 / 输出**：上游 `context_length_exceeded` 实测边界在 844k（接受）与 ~1M tokens 之间，模型声明取 1M；`max_output_tokens` 上游不校验数值，但预算超过 ~16k 时模型开始自拒（自报 16377），实际输出按 16384 声明。大预算（128k）非流式请求会触发上游 500，长输出请把预算压在 16k 内。
+
 放行的两个关键头（反编译 `IngrazzioLicenseHeadersKt` / `JunieProjectKt` 实证，2026-11-28）：
 
 | 头 | 值 | 说明 |
