@@ -64,7 +64,11 @@ async function billingUsage(getAuth) {
           expiringBalance += current;
         }
       }
-      const balance = original > 0 ? `${format(gift)} / ${format(original)} remaining` : `${format(gift)} remaining`;
+      // The API's reported balance may still include expired grants.
+      const giftDisplay = format(gift);
+      const totalDisplay = format(original);
+      const showTotal = original > 0 && (gift <= original || giftDisplay === totalDisplay);
+      const balance = showTotal ? `${giftDisplay} / ${totalDisplay} remaining` : `${giftDisplay} remaining`;
       windows.push({
         name: "Gift credits",
         display: expiry ? `${balance} · Next expiration ${expiry.slice(0, 16).replace("T", " ")} UTC` : balance,
