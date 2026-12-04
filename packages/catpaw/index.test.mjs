@@ -635,7 +635,9 @@ describe("chat", () => {
     expect(body.choices[0].message.content).toContain("例如")
   })
 
-  test("a call missing a required arg is dropped", async () => {
+  test("a call naming its tool exactly reaches the agent even missing a required arg", async () => {
+    // dropped, its JSON went out as the answer's text and the agent stopped;
+    // the agent answers a missing argument as the call's result instead
     const callText = JSON.stringify({ tool_calls: [{ name: "Bash", arguments: {} }] })
     fake.state.turnFramesQueue = [
       [
@@ -653,8 +655,32 @@ describe("chat", () => {
       }),
     })
     const body = await res.json()
+    expect(body.choices[0].finish_reason).toBe("tool_calls")
+    expect(body.choices[0].message.tool_calls[0].function.name).toBe("Bash")
+    expect(body.choices[0].message.content ?? "").not.toContain("tool_calls")
+  })
+
+  test("a call whose name only drifted to a tool is dropped when it misses that tool's required arg", async () => {
+    // bash_output resolves to Bash by prefix, but carries BashOutput's args
+    const callText = JSON.stringify({ tool_calls: [{ name: "bash_output", arguments: { bash_id: "1" } }] })
+    fake.state.turnFramesQueue = [
+      [
+        { message: { content: [{ type: "text", text: callText }] } },
+        { message: { content: [{ type: "text", text: callText }] }, finished: true },
+      ],
+    ]
+    const loader = await plugin.auth.loader(getAuth)
+    const res = await loader.fetch(`${fake.url}/api/agent/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({
+        model: "longcat-2.0",
+        messages: [{ role: "user", content: "hi" }],
+        tools: [{ type: "function", function: { name: "Bash", parameters: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } } }],
+      }),
+    })
+    const body = await res.json()
     expect(body.choices[0].finish_reason).toBe("stop")
-    expect(body.choices[0].message.content).toContain("tool_calls")
+    expect(body.choices[0].message.tool_calls).toBeUndefined()
   })
 
   test("a call JSON split across cumulative frames still becomes a call", async () => {
@@ -1214,6 +1240,190 @@ describe("native tool_use frames (kimi-k3.1-pro)", () => {
     const body = await res.json()
     expect(body.choices[0].message.tool_calls[0].function.name).toBe("Bash")
     expect(fake.state.rounds).toBe(1)
+  })
+})
+
+describe("a call after prose (aaron0x10 on X, 0.2.7)", () => {
+  // the model is told to answer with {"tool_calls":[…]} alone, but often
+  // says what it is about to do first. Up to 0.2.7 only a reply that WAS
+  // the JSON (or one fenced block) was read as a call: after prose the
+  // call went to Codex as text, Codex ran nothing and the task stopped.
+  // Frames are cumulative text frames as in testdata/captured-turn.json.
+  const shell = { type: "function", function: { name: "shell", parameters: { type: "object", properties: { command: { type: "array", items: { type: "string" } }, workdir: { type: "string" } }, required: ["command"] } } }
+  // Codex's custom apply_patch as magpie's Responses→Chat translation
+  // offers it (internal/gateway/responses.go customSchema)
+  const applyPatch = { type: "function", function: { name: "apply_patch", description: "Use the `apply_patch` tool to edit files.", parameters: { type: "object", properties: { input: { type: "string", description: "The raw freeform input for this custom tool." } }, required: ["input"], additionalProperties: false } } }
+  const tools = [shell, applyPatch]
+  const lsCall = JSON.stringify({ tool_calls: [{ name: "shell", arguments: { command: ["ls", "-la"] } }] })
+  const ask = async (body) => {
+    const loader = await plugin.auth.loader(getAuth)
+    return loader.fetch(`${fake.url}/api/agent/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "longcat-2.0", messages: [{ role: "user", content: "list the files" }], tools, ...body }),
+    })
+  }
+  // cumulative frames: the text grows by cuts, finished rides the last
+  const growing = (text, cuts) => [
+    ...cuts.map((n) => ({ message: { type: "assistant", status: 1, content: [{ type: "text", text: text.slice(0, n) }] } })),
+    { message: { type: "assistant", status: 1, content: [{ type: "text", text }] }, finished: true },
+  ]
+  const sseOf = (text) => {
+    const chunks = text.split("\n\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)))
+    const content = chunks.map((c) => c.choices?.[0]?.delta?.content ?? "").join("")
+    const calls = []
+    for (const c of chunks) {
+      for (const t of c.choices?.[0]?.delta?.tool_calls ?? []) {
+        calls[t.index] ??= { id: t.id, name: "", arguments: "" }
+        if (t.function?.name) calls[t.index].name = t.function.name
+        calls[t.index].arguments += t.function?.arguments ?? ""
+      }
+    }
+    const finish = chunks.map((c) => c.choices?.[0]?.finish_reason).filter(Boolean)
+    return { content, calls, finish }
+  }
+
+  for (const [label, reply] of [
+    ["a bare JSON line", `I'll list the files first.\n${lsCall}`],
+    ["a ```json fence", "I'll list the files first.\n\n```json\n" + lsCall + "\n```"],
+    ["a bare ``` fence", "I'll list the files first.\n```\n" + lsCall + "\n```\n"],
+  ]) {
+    test(`buffered: ${label} after prose is a call, and the prose stays the content`, async () => {
+      fake.state.turnFramesQueue = [growing(reply, [10])]
+      const body = await (await ask({})).json()
+      expect(body.choices[0].finish_reason).toBe("tool_calls")
+      expect(body.choices[0].message.tool_calls).toHaveLength(1)
+      expect(body.choices[0].message.tool_calls[0].function.name).toBe("shell")
+      expect(JSON.parse(body.choices[0].message.tool_calls[0].function.arguments)).toEqual({ command: ["ls", "-la"] })
+      expect(body.choices[0].message.content).toBe("I'll list the files first.")
+    })
+
+    test(`stream: ${label} after prose is a call; the prose streams, the JSON never does`, async () => {
+      // cut inside the prose, at the payload's first character, and
+      // mid-JSON, so every hold is crossed
+      const at = reply.indexOf("\n")
+      fake.state.turnFramesQueue = [growing(reply, [8, at + 1, at + 2, at + 20, reply.length - 3])]
+      const res = await ask({ stream: true })
+      const raw = await res.text()
+      const { content, calls, finish } = sseOf(raw)
+      expect(finish).toEqual(["tool_calls"])
+      expect(calls).toHaveLength(1)
+      expect(calls[0].name).toBe("shell")
+      expect(JSON.parse(calls[0].arguments)).toEqual({ command: ["ls", "-la"] })
+      expect(content).toContain("I'll list the files first.")
+      expect(content).not.toContain("tool_calls")
+      expect(content).not.toContain("```")
+      expect(raw.endsWith("data: [DONE]\n\n")).toBe(true)
+    })
+  }
+
+  test("stream: cut at every character, a call with escaped quotes and braces in its strings comes out whole", async () => {
+    // the brace scan resumes where the last delta left it, so a delta that
+    // ends on an escape's backslash must not lose the escape
+    const args = { command: ["bash", "-lc", 'echo "}]}]}" \\ done'] }
+    const reply = `Running it.\n${JSON.stringify({ tool_calls: [{ name: "shell", arguments: args }] })}\nDone.`
+    fake.state.turnFramesQueue = [growing(reply, Array.from({ length: reply.length - 1 }, (_, i) => i + 1))]
+    const { content, calls, finish } = sseOf(await (await ask({ stream: true })).text())
+    expect(finish).toEqual(["tool_calls"])
+    expect(calls).toHaveLength(1)
+    expect(JSON.parse(calls[0].arguments)).toEqual(args)
+    expect(content).toBe("Running it.\n\nDone.")
+  })
+
+  test("stream: prose after the call goes out too, and so do two calls with ids of their own", async () => {
+    const pwdCall = JSON.stringify({ name: "shell", arguments: { command: ["pwd"] } })
+    const reply = `Two things to check.\n${lsCall}\nand where I am:\n${pwdCall}\nThen I'll read them.`
+    fake.state.turnFramesQueue = [growing(reply, [5, 30, 60, 90, 120])]
+    const { content, calls, finish } = sseOf(await (await ask({ stream: true })).text())
+    expect(finish).toEqual(["tool_calls"])
+    expect(calls.map((c) => JSON.parse(c.arguments).command)).toEqual([["ls", "-la"], ["pwd"]])
+    expect(new Set(calls.map((c) => c.id)).size).toBe(2)
+    expect(content).toContain("Two things to check.")
+    expect(content).toContain("and where I am:")
+    expect(content).toContain("Then I'll read them.")
+    expect(content).not.toContain('"command"')
+  })
+
+  test("buffered: two calls among prose both come out", async () => {
+    const pwdCall = JSON.stringify({ name: "shell", arguments: { command: ["pwd"] } })
+    fake.state.turnFramesQueue = [growing(`First:\n${lsCall}\nThen:\n${pwdCall}`, [])]
+    const body = await (await ask({})).json()
+    expect(body.choices[0].message.tool_calls.map((c) => JSON.parse(c.function.arguments).command)).toEqual([["ls", "-la"], ["pwd"]])
+    expect(body.choices[0].message.content).toBe("First:\n\nThen:")
+  })
+
+  test("a call written with literal newlines inside a string (kimi) after prose is still a call", async () => {
+    const patch = "*** Begin Patch\n*** Add File: a.txt\n+hi\n*** End Patch"
+    const reply = 'Adding the file.\n{"tool_calls":[{"name":"apply_patch","arguments":{"input":"' + patch + '"}}]}'
+    fake.state.turnFramesQueue = [growing(reply, [12, 40])]
+    const { calls } = sseOf(await (await ask({ stream: true })).text())
+    expect(calls).toHaveLength(1)
+    expect(JSON.parse(calls[0].arguments)).toEqual({ input: patch })
+  })
+
+  test("apply_patch written as a plain string goes into its one argument, input", async () => {
+    const patch = "*** Begin Patch\n*** Add File: a.txt\n+hi\n*** End Patch"
+    const reply = JSON.stringify({ tool_calls: [{ name: "apply_patch", arguments: patch }] })
+    fake.state.turnFramesQueue = [growing(reply, [])]
+    const body = await (await ask({})).json()
+    expect(body.choices[0].finish_reason).toBe("tool_calls")
+    expect(JSON.parse(body.choices[0].message.tool_calls[0].function.arguments)).toEqual({ input: patch })
+  })
+
+  test("among prose, a call missing a required arg stays text: it may be an example", async () => {
+    const reply = 'The shape is:\n{"tool_calls":[{"name":"shell","arguments":{}}]}\nwith a command.'
+    fake.state.turnFramesQueue = [growing(reply, [20])]
+    const body = await (await ask({})).json()
+    expect(body.choices[0].finish_reason).toBe("stop")
+    expect(body.choices[0].message.content).toBe(reply)
+  })
+
+  test("stream: a JSON fence that is not a call goes out whole, in order", async () => {
+    const reply = 'Here is the config:\n```json\n{"port": 8080}\n```\nDone.'
+    fake.state.turnFramesQueue = [growing(reply, [5, 22, 30, 40])]
+    const { content, calls, finish } = sseOf(await (await ask({ stream: true })).text())
+    expect(calls).toHaveLength(0)
+    expect(finish).toEqual(["stop"])
+    expect(content).toBe(reply)
+  })
+
+  test("stream: a call quoted inside a sentence stays text", async () => {
+    const reply = `例如 ${lsCall} 这样的格式。`
+    fake.state.turnFramesQueue = [growing(reply, [3, 20])]
+    const { content, calls, finish } = sseOf(await (await ask({ stream: true })).text())
+    expect(calls).toHaveLength(0)
+    expect(finish).toEqual(["stop"])
+    expect(content).toBe(reply)
+  })
+
+  test("stream: a fence never closed still goes out as text at the end", async () => {
+    const reply = "Partial:\n```json\n" + lsCall.slice(0, 25)
+    fake.state.turnFramesQueue = [growing(reply, [4, 15])]
+    const { content, calls, finish } = sseOf(await (await ask({ stream: true })).text())
+    expect(calls).toHaveLength(0)
+    expect(finish).toEqual(["stop"])
+    expect(content).toBe(reply)
+  })
+
+  test("tool_choice none: a call after prose stays text", async () => {
+    const reply = `I'll list the files first.\n${lsCall}`
+    fake.state.turnFramesQueue = [growing(reply, [])]
+    const body = await (await ask({ tool_choice: "none" })).json()
+    expect(body.choices[0].message.tool_calls).toBeUndefined()
+    expect(body.choices[0].message.content).toBe(reply)
+  })
+
+  test("past calls are shown to the model in the shape it is asked to answer in", async () => {
+    fake.state.turnFramesQueue = [growing("ok", [])]
+    await ask({
+      messages: [
+        { role: "user", content: "list the files" },
+        { role: "assistant", content: "Looking.", tool_calls: [{ id: "c1", type: "function", function: { name: "shell", arguments: '{"command":["ls"]}' } }] },
+        { role: "tool", tool_call_id: "c1", content: "a.txt" },
+      ],
+    })
+    const prompt = fake.state.conversations.at(-1).prompt
+    expect(prompt).toContain('{"tool_calls":[{"name":"shell","arguments":{"command":["ls"]}}]}')
+    expect(prompt).not.toContain("Tool call requested")
   })
 })
 
