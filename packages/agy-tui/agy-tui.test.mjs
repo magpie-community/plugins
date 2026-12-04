@@ -794,8 +794,10 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(events.at(-1)).toBe("[DONE]")
       // the conversation goes with the turn, once agy has
       const conv = path.join(home, ".gemini", "antigravity-cli", "conversations")
-      for (let i = 0; i < 200 && fs.readdirSync(conv).some((f) => f.startsWith("fake-conversation")); i++) await Bun.sleep(50)
-      expect(fs.readdirSync(conv).filter((f) => f.startsWith("fake-conversation"))).toEqual([])
+      const { pid } = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+      const exists = () => fs.existsSync(path.join(conv, `fake-conversation-${pid}.db`))
+      for (let i = 0; i < 200 && exists(); i++) await Bun.sleep(50)
+      expect(exists()).toBe(false)
     } finally {
       delete process.env.FAKE_TUI_STREAM
       delete process.env.FAKE_TUI_STREAM_MS
@@ -832,8 +834,10 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(ended - content.at(-1).at).toBeLessThan(2500)
       // and the conversation still goes, once agy has
       const conv = path.join(home, ".gemini", "antigravity-cli", "conversations")
-      for (let i = 0; i < 200 && fs.readdirSync(conv).some((f) => f.startsWith("fake-conversation")); i++) await Bun.sleep(50)
-      expect(fs.readdirSync(conv).filter((f) => f.startsWith("fake-conversation"))).toEqual([])
+      const { pid } = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+      const exists = () => fs.existsSync(path.join(conv, `fake-conversation-${pid}.db`))
+      for (let i = 0; i < 200 && exists(); i++) await Bun.sleep(50)
+      expect(exists()).toBe(false)
     } finally {
       delete process.env.FAKE_TUI_THINK
       delete process.env.FAKE_TUI_STREAM
