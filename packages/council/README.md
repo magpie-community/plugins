@@ -26,7 +26,7 @@ After enabling, **Council** (`议会` / `議會`) appears under **Plugins** in M
 **Convene Council** (`召开多模型议会`) appears in every provider's right-click menu.
 
 This package is the community-maintained home of what was published on npm as
-`magpie-council-plugin`. The page and the binary are unchanged; the host part now owns the
+`magpie-council-plugin`. The page is unchanged; the host part now owns the
 service lifetime and passes a fresh page token on every start (see below).
 
 ## What it does

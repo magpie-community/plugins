@@ -185,6 +185,18 @@ test("a binary that trusts *.localhost Host headers is refused", { timeout: 3000
   }
 });
 
+test("a strict 0.2.13 that passes the Host probe is still refused by version", { timeout: 30000 }, async () => {
+  const tmp = tempDir();
+  const bin = fakeBinary(tmp);
+  const port = await freePort();
+  const host = startHost({ port, binary: bin }, { TEST_VERSION: "0.2.13" });
+  try {
+    assert.ok(await waitFor(() => host.stderr().includes("predates the token/Host-header fixes")), host.stderr());
+  } finally {
+    host.proc.kill("SIGKILL");
+  }
+});
+
 test("an explicit binary path is never replaced by PATH", { timeout: 30000 }, async () => {
   const tmp = tempDir();
   const binDir = join(tmp, "bin");
