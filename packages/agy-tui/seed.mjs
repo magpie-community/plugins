@@ -229,6 +229,28 @@ export function mendStores(home) {
   return [...ids]
 }
 
+// asWal puts a store this plugin wrote (a copy, never agy's own) in WAL
+// mode, as agy keeps its stores, and leaves it closed with nothing beside
+// it: whether it could.
+export function asWal(file) {
+  const open = loadOpener()
+  if (!open) return false
+  let db
+  try {
+    db = open(file)
+    db.exec("PRAGMA journal_mode=WAL")
+    db.close()
+    db = null
+    // closed, everything is in the file: a sidecar SQLite keeps
+    // (macOS's persists its -wal) is empty
+    for (const end of ["-wal", "-shm"]) fs.rmSync(file + end, { force: true })
+    return true
+  } catch {
+    try { db?.close() } catch {}
+    return false
+  }
+}
+
 function writeJSON(file, value) {
   const tmp = `${file}.${process.pid}.tmp`
   try {

@@ -125,6 +125,25 @@ function withStore(file, fn) {
   }
 }
 
+// copyStore writes a copy of a conversation's store to dest, whole and
+// consistent (SQLite's VACUUM INTO, from a read-only connection, so an agy
+// that has the store open is never waited on or written under); false
+// when it couldn't. The copy keeps the store's page size and
+// user_version, in rollback-journal mode (asWal in seed.mjs turns it
+// back).
+export function copyStore(file, dest) {
+  const quoted = String(dest).replace(/'/g, "''")
+  const ok = withStore(file, (db) => {
+    // a read again (withStore's second try) writes it again
+    fs.rmSync(dest, { force: true })
+    db.all(`VACUUM INTO '${quoted}'`)
+    return true
+  })
+  if (ok) return true
+  fs.rmSync(dest, { force: true })
+  return false
+}
+
 export function conversationDb(home, id) {
   if (typeof id !== "string" || !/^[A-Za-z0-9._-]+$/.test(id)) return null
   return path.join(home, ".gemini", "antigravity-cli", "conversations", `${id}.db`)

@@ -2089,12 +2089,158 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       await whole([...m1, { role: "assistant", content: "not what was said" }, { role: "user", content: "next" }])
       // instructions after the answer
       await whole([...m1, { role: "assistant", content: "the root answer" }, { role: "system", content: "now be terse" }, { role: "user", content: "next" }])
-      // the chat itself goes on once; a fork of it after that starts its own
+      // the chat itself goes on; a fork of it after that gets the
+      // conversation as it was (the tests below)
       const next = [...m1, { role: "assistant", content: "the root answer" }, { role: "user", content: "next" }]
       await say("carried", next)
       expect(startRec().args).toContain("--conversation")
-      await whole([...m1, { role: "assistant", content: "the root answer" }, { role: "user", content: "a fork" }])
     }, 30_000)
+
+    // plugins#2014: a side request (Hermes' background review, /btw) sends
+    // the chat with one more message, and carries the conversation on
+    // first; the chat's own next turn comes back to the same checkpoint
+    const transcriptOf = (account, id) => fs.readFileSync(path.join(account, ".gemini", "antigravity-cli", "brain", id, ".system_generated", "logs", "transcript_full.jsonl"), "utf8")
+    // the replies in a conversation's store, as the fake writes them
+    // streamed (FAKE_TUI_STREAM)
+    const storeReplies = (account, id) => {
+      const db = new Database(path.join(account, ".gemini", "antigravity-cli", "conversations", `${id}.db`), { readonly: true })
+      try {
+        return db.query("SELECT step_payload FROM steps WHERE step_type = 15 ORDER BY idx").all().map((r) => replyOf(r.step_payload))
+      } finally {
+        db.close()
+      }
+    }
+    const accountOf = (name) => {
+      const account = path.join(tmp, name)
+      fs.mkdirSync(path.dirname(tokenFile(account)), { recursive: true })
+      fs.writeFileSync(tokenFile(account), "")
+      return account
+    }
+    const sayStored = async (answer, messages, account) => {
+      set("FAKE_TUI_STREAM", JSON.stringify([answer]))
+      set("FAKE_TUI_STREAM_MS", "20")
+      try {
+        return await say(answer, messages, {}, account)
+      } finally {
+        delete process.env.FAKE_TUI_STREAM
+        delete process.env.FAKE_TUI_STREAM_MS
+      }
+    }
+    const snapshots = (account) => { try { return fs.readdirSync(path.join(account, "agy-tui-snapshots")).sort() } catch { return [] } }
+
+    test("a side request that carries the chat on first leaves the chat's next turn its conversation, put back as it was (plugins#2014)", async () => {
+      const account = accountOf("fork-first-account")
+      const m1 = [{ role: "user", content: "the main question" }]
+      await sayStored("the main answer", m1, account)
+      const id = `fake-conversation-${turnRec().pid}`
+      const dir = startRec().dir
+      // the side request: the same chat and one more message, first
+      const side = [...m1, { role: "assistant", content: "the main answer" }, { role: "user", content: "review the chat" }]
+      await sayStored("reviewed", side, account)
+      expect(turnRec().conversation).toBe(id)
+      expect(storeReplies(account, id)).toEqual(["the main answer", "reviewed"])
+      // the chat's own next turn: the same conversation, in the same
+      // folder, as it was before the side request
+      const m2 = [...m1, { role: "assistant", content: "the main answer" }, { role: "user", content: "the second question" }]
+      await sayStored("the second answer", m2, account)
+      const args = startRec().args
+      expect(args[args.indexOf("--conversation") + 1]).toBe(id)
+      expect(startRec().dir).toBe(dir)
+      expect(turnRec()).toMatchObject({ conversation: id, prompt: "the second question" })
+      await settled()
+      expect(storeReplies(account, id)).toEqual(["the main answer", "the second answer"])
+      const transcript = transcriptOf(account, id)
+      for (const w of ["the main question", "the second question", "the second answer"]) expect(transcript).toContain(w)
+      expect(transcript).not.toContain("review the chat")
+      // the side request's next turn has a conversation of its own
+      await say("reviewed again", [...side, { role: "assistant", content: "reviewed" }, { role: "user", content: "review more" }], {}, account)
+      expect(startRec().args).not.toContain("--conversation")
+      // the chat goes on in place; the checkpoint it came back to is the
+      // past now, and one snapshot is left, of where it is
+      await say("the third answer", [...m2, { role: "assistant", content: "the second answer" }, { role: "user", content: "a third" }], {}, account)
+      expect(turnRec().conversation).toBe(id)
+      expect(snapshots(account)).toEqual([id])
+      await settled()
+      expect(JSON.parse(fs.readFileSync(path.join(account, "agy-tui-conversations.json"), "utf8")).kept.filter((e) => e.id === id).map((e) => Boolean(e.lent))).toEqual([true, false])
+    }, 30_000)
+
+    test("a fork that comes back to a checkpoint the chat went on from gets the conversation as it was, and the chat's later turn starts its own", async () => {
+      const account = accountOf("fork-later-account")
+      const m1 = [{ role: "user", content: "the root" }]
+      await sayStored("the root answer", m1, account)
+      const id = `fake-conversation-${turnRec().pid}`
+      const m2 = [...m1, { role: "assistant", content: "the root answer" }, { role: "user", content: "the main line" }]
+      await sayStored("the main answer", m2, account)
+      expect(turnRec().conversation).toBe(id)
+      // /rewind, or a fork: back to the first checkpoint
+      await sayStored("the forked answer", [...m1, { role: "assistant", content: "the root answer" }, { role: "user", content: "a fork" }], account)
+      expect(turnRec()).toMatchObject({ conversation: id, prompt: "a fork" })
+      await settled()
+      expect(storeReplies(account, id)).toEqual(["the root answer", "the forked answer"])
+      expect(transcriptOf(account, id)).not.toContain("the main line")
+      // the main line's checkpoint went with what it pointed to
+      const kept = JSON.parse(fs.readFileSync(path.join(account, "agy-tui-conversations.json"), "utf8")).kept
+      expect(kept.filter((e) => e.id === id)).toHaveLength(2)
+      await say("cold", [...m2, { role: "assistant", content: "the main answer" }, { role: "user", content: "the main line goes on" }], {}, account)
+      expect(startRec().args).not.toContain("--conversation")
+      expect(turnRec().prompt).toContain("the root")
+    }, 30_000)
+
+    test("a conversation another request has open is never put back: the request that came back starts its own", async () => {
+      const account = accountOf("fork-open-account")
+      const m1 = [{ role: "user", content: "open question" }]
+      await say("open answer", m1, {}, account)
+      const id = `fake-conversation-${turnRec().pid}`
+      // the side request stops at a call of the client's tool, its agy
+      // waiting on the result with the conversation open
+      const side = [...m1, { role: "assistant", content: "open answer" }, { role: "user", content: "use the tool" }]
+      set("FAKE_TUI_CALL", JSON.stringify({ name: "read", arguments: { path: "a.txt" } }))
+      let first
+      try {
+        fs.rmSync(record, { force: true })
+        const res = await chat(side, { tools: [READ] }, account)
+        expect(res.status).toBe(200)
+        first = (await res.json()).choices[0]
+        expect(first.finish_reason).toBe("tool_calls")
+        expect(turnRec().conversation).toBe(id)
+      } finally {
+        delete process.env.FAKE_TUI_CALL
+      }
+      const before = transcriptOf(account, id)
+      await say("its own", [...m1, { role: "assistant", content: "open answer" }, { role: "user", content: "the main line" }], {}, account)
+      expect(startRec().args).not.toContain("--conversation")
+      expect(turnRec().conversation).not.toBe(id)
+      expect(transcriptOf(account, id)).toBe(before)
+      // the side request goes on with the same agy, in its conversation
+      const res2 = await chat([...side, first.message, { role: "tool", tool_call_id: "call_fake1", content: "a.txt" }], { tools: [READ] }, account)
+      expect(res2.status).toBe(200)
+      expect((await res2.json()).choices[0].message.content).toBe("the fake's answer after the tool")
+      expect(transcriptOf(account, id)).toContain("use the tool")
+      await settled()
+    }, 30_000)
+
+    test("an account keeps a snapshot a conversation, MAX_SNAPSHOTS in all, the oldest going first with its checkpoint", async () => {
+      const account = accountOf("snapshot-cap-account")
+      const chats = []
+      for (let i = 0; i < 9; i++) {
+        const m1 = [{ role: "user", content: `chat ${i}` }]
+        await say(`answer ${i}`, m1, {}, account)
+        const id = `fake-conversation-${turnRec().pid}`
+        await say(`next ${i}`, [...m1, { role: "assistant", content: `answer ${i}` }, { role: "user", content: `on ${i}` }], {}, account)
+        expect(turnRec().conversation).toBe(id)
+        chats.push({ m1, id })
+      }
+      await settled()
+      expect(snapshots(account)).toEqual(chats.slice(1).map((c) => c.id).sort())
+      // the oldest checkpoint went, its conversation kept for the turn on from it
+      expect(fs.existsSync(path.join(account, ".gemini", "antigravity-cli", "brain", chats[0].id))).toBe(true)
+      const back = (i) => say(`back ${i}`, [...chats[i].m1, { role: "assistant", content: `answer ${i}` }, { role: "user", content: `back ${i}` }], {}, account)
+      await back(0)
+      expect(startRec().args).not.toContain("--conversation")
+      await back(1)
+      expect(turnRec()).toMatchObject({ conversation: chats[1].id, prompt: "back 1" })
+      await settled()
+    }, 60_000)
 
     test("with AGY_TUI_CARRY=0, or an agy without --conversation, nothing is kept or carried on", async () => {
       const m1 = [{ role: "user", content: "never kept" }]

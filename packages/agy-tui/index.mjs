@@ -9,6 +9,7 @@ import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { agyHasUsageSubcommand, agyTooOld, MIN_AGY_VERSION, oldAgyError, USAGE_SUBCOMMAND_AGY_VERSION } from "./agy-version.mjs"
 import { conversationDb, conversationWorkspace, liveReply, callsAfter, usageOf, lastStep } from "./live.mjs"
 import { canSeed, chunks, experimented, mendStores, resumed, writeConversation } from "./seed.mjs"
+import { MAX_SNAPSHOTS, dropSnapshot, dropStage, hasSnapshot, putBack, stageSnapshot, sweepSnapshots, takeSnapshot } from "./snapshot.mjs"
 import { mcpToolsOf, unfit } from "./tools.mjs"
 import { clientNames, MCP_SERVER, offered } from "./tool-names.mjs"
 import { agyModelOf, foldModels } from "./efforts.mjs"
@@ -709,6 +710,22 @@ export function attached(screen) {
 // ---- one turn in agy's TUI
 
 const claimed = new Set()
+// holding is how many agys have each conversation open, and requests on
+// their way to one (carriedOn's claim, until its agy has it): a
+// conversation is put back as it was (restored) only when none has it
+const holding = new Map()
+function hold(id) {
+  if (!id) return () => {}
+  holding.set(id, (holding.get(id) ?? 0) + 1)
+  let held = true
+  return () => {
+    if (!held) return
+    held = false
+    const n = (holding.get(id) ?? 1) - 1
+    if (n > 0) holding.set(id, n)
+    else holding.delete(id)
+  }
+}
 
 // answerOf is the turn's answer in agy's transcript: a conversation agy
 // started since `before`, whose user input is the prompt, and its last
@@ -1116,7 +1133,7 @@ function leaveSpare(key, opts, terminal, always = false) {
   started.catch(() => {})
   const timer = setTimeout(() => dropSpare(key), SPARE_IDLE_MS)
   timer.unref?.()
-  spares.set(key, { started, timer })
+  spares.set(key, { started, timer, conversation: opts.conversation ?? null })
   return true
 }
 
@@ -1205,6 +1222,16 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   if (conversation) args.push("--conversation", conversation)
   const startedAt = Date.now()
   const child = spawn(helper, ["tui-helper"], { env: { ...agyEnv(ownHome ?? home), ...hookEnv }, cwd: ws, stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
+  // the conversations this agy has open, until it has ended
+  const holds = new Map()
+  let gone = false
+  const opened = (id) => { if (id && !gone && !holds.has(id)) holds.set(id, hold(id)) }
+  child.on("close", () => {
+    gone = true
+    for (const release of holds.values()) release()
+    holds.clear()
+  })
+  opened(conversation)
   let screen = ""
   let ended = null
   let errorLine = ""
@@ -1246,7 +1273,10 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   } : null
   const look = () => {
     found = answerOf(brain, before, prompt, found?.id, from, owns) ?? (from ? { id: from.id, answer: "" } : null)
-    if (found?.id) claimed.add(found.id)
+    if (found?.id) {
+      claimed.add(found.id)
+      opened(found.id)
+    }
   }
   // what the model has said so far, its text and its thinking, from agy's
   // conversation store (live.mjs), for a stream to send as it comes
@@ -1541,6 +1571,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       usageBaselineKnown = baseline !== null
       found = { id: activeConversation, answer: "" }
       claimed.add(activeConversation)
+      opened(activeConversation)
     }
     try {
       let files
@@ -1914,7 +1945,10 @@ function mendHome(home) {
     changed = true
   }
   if (changed) saveKept(home, list)
-  for (const id of ids) forget(brainOf(home), id)
+  for (const id of ids) {
+    dropSnapshot(home, id)
+    forget(brainOf(home), id)
+  }
 }
 
 // ---- conversations carried on
@@ -1928,13 +1962,29 @@ function mendHome(home) {
 // as turns, and agy compacts it when it grows too long. Any other request
 // (a new chat, one the client compacted or edited, an answer the client
 // changed) starts a conversation of its own, the chat typed in as before.
-// One carried on is taken off the list while its turn runs, so two
-// requests never share it; a fork of the chat starts its own. Its agy
-// runs in the folders the turn before ran in (folderAt), so the model's
-// instructions are the same each turn and its cache holds. Each is kept
-// KEEP_MS from its last answer, MAX_KEPT an account (the oldest go first),
-// and the list, hashes, ids and folder paths alone, is in the account's
-// home, so a restart finds them.
+// Its agy runs in the folders the turn before ran in (folderAt), so the
+// model's instructions are the same each turn and its cache holds. Each is
+// kept KEEP_MS from its last answer, MAX_KEPT an account (the oldest go
+// first), and the list, hashes, ids and folder paths alone, is in the
+// account's home, so a restart finds them.
+//
+// A checkpoint is lent, not taken (plugins#2014). A client can send the
+// same chat twice: a side request (Hermes' background review, /btw) and
+// then the chat's own next turn, or the chat after a /rewind. The one that
+// carries the conversation on first has it in place; the checkpoint stays
+// on the list, lent, with a snapshot of the conversation as it was then
+// (snapshot.mjs). The last request to come back to it gets it: the
+// conversation is put back as it was, under its own id and in its own
+// folders, and carried on from there, its cache whole; the requests that
+// went on from it since (the side request's) are taken off the list, so
+// their next turn starts a conversation of its own. agy names the
+// conversation's id and folders in the model's instructions, ahead of the
+// chat, so a copy under another id (or agy's own /fork) would have no
+// cache. A conversation is put back only when no agy has it open and no
+// request is on its way to one; else the request starts its own, as
+// before. A lent checkpoint goes once the conversation is carried on from
+// the next one, with its snapshot; MAX_SNAPSHOTS an account (the oldest
+// go first).
 const KEEP_MS = 24 * 3600_000
 const MAX_KEPT = 32
 const KEPT_FILE = "agy-tui-conversations.json"
@@ -1981,17 +2031,25 @@ function saveKept(home, list) {
   const file = path.join(home, KEPT_FILE)
   const tmp = `${file}.${process.pid}.tmp`
   try {
-    fs.writeFileSync(tmp, JSON.stringify({ kept: [...list].map(([key, e]) => ({ key, id: e.id, replies: e.replies, at: e.at, place: e.place })) }), { mode: 0o600 })
+    fs.writeFileSync(tmp, JSON.stringify({ kept: [...list].map(([key, e]) => ({ key, id: e.id, replies: e.replies, at: e.at, place: e.place, ...(e.lent ? { lent: true } : {}) })) }), { mode: 0o600 })
     fs.renameSync(tmp, file)
   } catch {
     try { fs.rmSync(tmp, { force: true }) } catch {}
   }
 }
 
-// dropKept ends a kept conversation: once its turn's agy has gone, its
-// spare, then its files
-function dropKept(home, e) {
-  leaving(Promise.resolve(e.ready).then(() => (e.spare ? dropSpare(e.spare) : null)).then(() => forget(brainOf(home), e.id)))
+// dropKept ends a kept conversation, taken off the list: its snapshot, and
+// once its turn's agy has gone, its spare, then its files, unless another
+// on the list has them (a lent checkpoint and the turn that went on from
+// it) or an agy has it open
+function dropKept(home, list, e) {
+  if (e.lent) dropSnapshot(home, e.id)
+  const spare = e.spare
+  e.spare = null
+  leaving(Promise.resolve(e.ready).then(() => (spare ? dropSpare(spare) : null)).then(() => {
+    if (holding.has(e.id) || [...list.values()].some((o) => o.id === e.id)) return
+    forget(brainOf(home), e.id)
+  }))
 }
 
 // keptOf is the account's list of kept conversations, by chatKey, oldest
@@ -2009,11 +2067,14 @@ function keptOf(home) {
     for (const e of Array.isArray(saved?.kept) ? saved.kept : []) {
       if (typeof e?.key !== "string" || !CONVERSATION_ID.test(String(e?.id ?? "")) || !Array.isArray(e.replies) || !Number.isFinite(e.at)) continue
       const place = { ws: typeof e.place?.ws === "string" ? e.place.ws : null, ownHome: typeof e.place?.ownHome === "string" ? e.place.ownHome : null }
-      list.set(e.key, { id: e.id, replies: e.replies.filter((r) => typeof r === "string"), at: e.at, place })
+      // a lent checkpoint whose snapshot is gone has nothing to give
+      if (e.lent === true && !hasSnapshot(home, e.id)) continue
+      list.set(e.key, { id: e.id, replies: e.replies.filter((r) => typeof r === "string"), at: e.at, place, ...(e.lent === true ? { lent: true } : {}) })
       // never another turn's answer
       claimed.add(e.id)
     }
     const ids = new Set([...list.values()].map((e) => e.id))
+    sweepSnapshots(home, new Set([...list.values()].filter((e) => e.lent).map((e) => e.id)))
     const ac = path.dirname(brainOf(home))
     for (const [dir, idOf] of [["brain", (n) => n], ["conversations", (n) => n.replace(/\.db(-wal|-shm)?$/, "")]]) {
       let names = []
@@ -2038,7 +2099,7 @@ function prune(home, list) {
   for (const [key, e] of list) {
     if (Date.now() - e.at <= KEEP_MS && list.size <= MAX_KEPT) continue
     list.delete(key)
-    dropKept(home, e)
+    dropKept(home, list, e)
     changed = true
   }
   return changed
@@ -2058,7 +2119,8 @@ function keep(home, scope, messages, id, replies, place, spare, gone) {
   const old = list.get(key)
   if (old) {
     list.delete(key)
-    if (old.id !== id) dropKept(home, old)
+    if (old.id !== id) dropKept(home, list, old)
+    else if (old.lent) dropSnapshot(home, id)
   }
   const e = { id, replies: [...new Set(replies.filter(Boolean).map(replyKey))], at: Date.now(), place, spare, ready: Promise.resolve(gone).catch(() => {}) }
   list.set(key, e)
@@ -2070,11 +2132,12 @@ function carrying() {
   return process.env.AGY_TUI_CARRY !== "0"
 }
 
-// carriedOn is the kept conversation a request's chat carries on, taken
-// off the list, and the prompt of its new messages ({ id, prompt, media }),
+// carriedOn is the kept conversation a request's chat carries on, and
+// the prompt of its new messages ({ id, prompt, media, place, release }),
 // or null: the chat, up to its last answer, is one a turn answered, the
 // answer is the one that turn gave, and what comes after it is the user's
-// alone and fits in one message.
+// alone and fits in one message. The conversation counts as open
+// (holding) until release() is called, once its agy has it.
 export async function carriedOn(home, messages, { agy, model, tools, scope = "" }) {
   if (!carrying() || !Array.isArray(messages)) return null
   const j = messages.findLastIndex((m) => m?.role === "assistant")
@@ -2086,20 +2149,113 @@ export async function carriedOn(home, messages, { agy, model, tools, scope = "" 
   const list = keptOf(home)
   const key = keptKey(scope, messages.slice(0, j))
   const e = list.get(key)
-  if (!e || !e.replies.includes(replyKey(answer.content))) return null
+  // one being claimed now is the other request's
+  if (!e || e.claiming || !e.replies.includes(replyKey(answer.content))) return null
   const { prompt, media } = turnOf(tail, Infinity)
   if (bytes(prompt) > INPUT_BUDGET) return null
-  list.delete(key)
-  saveKept(home, list)
+  e.claiming = true
+  try {
+    const id = e.lent ? await restored(home, list, key, e) : await lent(home, list, key, e, { agy, model, tools, scope })
+    // open from here, before anything else can come between
+    return id ? { id, prompt, media, place: e.place ?? null, release: hold(id) } : null
+  } finally {
+    e.claiming = false
+  }
+}
+
+// lent carries a kept conversation on in place, and keeps its checkpoint
+// lent with a snapshot of it as it is (snapshot.mjs): its id, or null.
+// The checkpoint lent before it, the one this conversation went on from,
+// is the past now and goes. With no snapshot (too large, or one that
+// couldn't be taken), the checkpoint is taken off the list, as before.
+async function lent(home, list, key, e, { agy, model, tools, scope }) {
+  for (const [k, o] of list) {
+    if (k === key || o.id !== e.id || !o.lent) continue
+    list.delete(k)
+    dropKept(home, list, o)
+  }
   // the agy of the turn that kept it gone, and its spare, when it isn't
   // one this request takes, before another agy opens the conversation
   await e.ready
-  if (e.spare && e.spare !== spareKey({ agy, home, model, tools, helper: process.env.MAGPIE_EXE, conversation: e.id, scope })) await dropSpare(e.spare)
+  const spare = e.spare
+  e.spare = null
+  if (spare && spare !== spareKey({ agy, home, model, tools, helper: process.env.MAGPIE_EXE, conversation: e.id, scope })) await dropSpare(spare)
   if (!fs.existsSync(path.join(brainOf(home), e.id))) {
+    if (list.get(key) === e) list.delete(key)
+    saveKept(home, list)
     forget(brainOf(home), e.id)
     return null
   }
-  return { id: e.id, prompt, media, place: e.place ?? null }
+  if (list.get(key) === e && takeSnapshot(home, e.id)) {
+    e.lent = true
+    e.at = Date.now()
+    // the oldest lent go past MAX_SNAPSHOTS
+    const lentOnes = [...list].filter(([, o]) => o.lent && !o.claiming).sort((a, b) => a[1].at - b[1].at)
+    for (const [k, o] of lentOnes.slice(0, Math.max(0, lentOnes.length + 1 - MAX_SNAPSHOTS))) {
+      list.delete(k)
+      dropKept(home, list, o)
+    }
+  } else if (list.get(key) === e) {
+    list.delete(key)
+  }
+  saveKept(home, list)
+  return e.id
+}
+
+// restored puts a lent checkpoint's conversation back as it was, under its
+// own id, for the request that came back to it: its id, or null when it
+// can't be (an agy has it open, a request is on its way to it, the
+// snapshot is gone or couldn't be put back), the request then starting a
+// conversation of its own as before. The turns that went on from the
+// checkpoint since are taken off the list: their conversation is this one,
+// as it was before them.
+async function restored(home, list, key, e) {
+  const id = e.id
+  const since = () => [...list].filter(([k, o]) => k !== key && o.id === id)
+  // their turns' agys gone first, all but the ones left waiting (spares)
+  await Promise.all([e.ready, ...since().map(([, o]) => o.ready)])
+  const stage = stageSnapshot(home, id)
+  if (!stage) {
+    if (list.get(key) === e) {
+      list.delete(key)
+      dropKept(home, list, e)
+      saveKept(home, list)
+    }
+    return null
+  }
+  // only those spares may have it open; a turn that has it, or a request
+  // on its way to it, leaves it as it is
+  const waiting = [...spares].filter(([, s]) => s.conversation === id).map(([k]) => k)
+  if (list.get(key) !== e || since().some(([, o]) => o.claiming) || (holding.get(id) ?? 0) > waiting.length) {
+    dropStage(stage)
+    return null
+  }
+  for (const [k, o] of since()) {
+    list.delete(k)
+    o.spare = null
+    if (o.lent) dropSnapshot(home, o.id)
+  }
+  saveKept(home, list)
+  await Promise.all(waiting.map(dropSpare))
+  // one that still has it can't be told to let go: left as it is
+  if (holding.has(id)) {
+    dropStage(stage)
+    return null
+  }
+  try {
+    putBack(home, id, stage)
+  } catch {
+    // part way: in no state anything knows
+    dropStage(stage)
+    if (list.get(key) === e) list.delete(key)
+    dropSnapshot(home, id)
+    saveKept(home, list)
+    forget(brainOf(home), id)
+    return null
+  }
+  e.at = Date.now()
+  saveKept(home, list)
+  return id
 }
 
 // ---- OpenAI chat completions
@@ -2393,6 +2549,7 @@ export async function handle(home, input, init = {}) {
   let turn
   let carried = null
   let messages = null
+  let release = null
   try {
     const tools = mcpToolsOf(body)
     messages = continued(body.messages)
@@ -2426,6 +2583,7 @@ export async function handle(home, input, init = {}) {
     // Local state is an optimization. A different worker can start from
     // the request history alone, even if agy has lost a retained session.
     carried = resumable ? await carriedOn(home, messages, { agy, model: agyModel, tools, scope }) : null
+    release = carried?.release ?? null
     carried ??= rebuild()
     for (;;) {
       try {
@@ -2448,6 +2606,9 @@ export async function handle(home, input, init = {}) {
     // nothing knows
     if (carried) forget(brainOf(home), carried.id)
     return jsonError(error.status ?? 502, error.message, error.headers)
+  } finally {
+    // its agy has it open now, or never will
+    release?.()
   }
   return respond(id, model, turn, body)
 }
