@@ -14,8 +14,8 @@ import { fileURLToPath } from "node:url";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 const DEFAULT_PORT = 3493;
-// 0.2.13 is the first release whose Host/Origin checks reject *.localhost.
-const MIN_VERSION = [0, 2, 13];
+// 0.2.14 is the first release that rejects *.localhost and requires the token everywhere.
+const MIN_VERSION = [0, 2, 14];
 
 let starting = null;
 let service = null;
@@ -262,15 +262,16 @@ async function startService(options = {}) {
     );
   }
 
-  // The service must reject a forged *.localhost Host (DNS rebinding, fixed in
-  // 0.2.13). An older binary would hand its page token to such a request.
+  // The service must reject a forged *.localhost Host (DNS rebinding) and
+  // require the token on every route (fixed in 0.2.14). An older binary would
+  // hand its page token to such a request or accept a local page's POST.
   const health = await requestHealth(port, `127.0.0.1:${port}`);
   const version = String((health.data && health.data.version) || "");
   const guard = await requestHealth(port, `magpie-council.localhost:${port}`);
   if (guard.status !== 403 || !version || compareVersions(version, MIN_VERSION.join(".")) < 0) {
     stopChild();
     throw new Error(
-      `magpie-council ${version || "(unknown version)"} on ${url} predates the Host-header fix; upgrade to >= ${MIN_VERSION.join(".")} (npm install -g magpie-council@latest)`
+      `magpie-council ${version || "(unknown version)"} on ${url} predates the token/Host-header fixes; upgrade to >= ${MIN_VERSION.join(".")} (npm install -g magpie-council@latest)`
     );
   }
 

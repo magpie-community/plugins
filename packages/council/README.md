@@ -26,7 +26,8 @@ After enabling, **Council** (`议会` / `議會`) appears under **Plugins** in M
 **Convene Council** (`召开多模型议会`) appears in every provider's right-click menu.
 
 This package is the community-maintained home of what was published on npm as
-`magpie-council-plugin`; the page, the host part and the binary are the same.
+`magpie-council-plugin`. The page and the binary are unchanged; the host part now owns the
+service lifetime and passes a fresh page token on every start (see below).
 
 ## What it does
 
@@ -51,8 +52,8 @@ This package is the community-maintained home of what was published on npm as
   `supervise.mjs` (default `3493`; `3497` is `page-amp-usage`, `3492` is `window-warmup`), so the
   service stops when Magpie stops the host, even with `SIGKILL`. It never adopts a service it did not
   start, and an explicit `binary` is used as given or not at all. It requires `magpie-council`
-  `>= 0.2.13` (the release that rejects `*.localhost` `Host`/`Origin` headers) and refuses older
-  binaries. It does not read Magpie's data itself.
+  `>= 0.2.14` (the first release that rejects `*.localhost` `Host`/`Origin` headers and requires the
+  page token on every route) and refuses older binaries. It does not read Magpie's data itself.
 - **Service**: binds only to `127.0.0.1`, accepts only exact loopback `Host`/`Origin` names, guards
   every API/SSE/report route with a token generated per start (passed in
   `MAGPIE_COUNCIL_UI_TOKEN`, never written to disk), and sends model requests only to your configured

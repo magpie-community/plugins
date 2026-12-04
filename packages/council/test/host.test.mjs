@@ -24,7 +24,7 @@ const args = process.argv.slice(2);
 const addr = args[args.indexOf("--addr") + 1];
 const port = Number(String(addr).split(":").pop());
 const strict = process.env.TEST_STRICT_HOST !== "0";
-const version = process.env.TEST_VERSION || "0.2.13";
+const version = process.env.TEST_VERSION || "0.2.14";
 
 if (process.env.TEST_TOKEN_FILE) {
   fs.writeFileSync(process.env.TEST_TOKEN_FILE, process.env.MAGPIE_COUNCIL_UI_TOKEN || "");
@@ -179,7 +179,7 @@ test("a binary that trusts *.localhost Host headers is refused", { timeout: 3000
   const host = startHost({ port, binary: bin }, { TEST_STRICT_HOST: "0", TEST_VERSION: "0.2.12" });
   try {
     assert.ok(await host.ready, host.stderr());
-    assert.ok(await waitFor(() => /predates the Host-header fix/.test(host.stderr())), host.stderr());
+    assert.ok(await waitFor(() => host.stderr().includes("predates the token/Host-header fixes")), host.stderr());
   } finally {
     host.proc.kill("SIGKILL");
   }
