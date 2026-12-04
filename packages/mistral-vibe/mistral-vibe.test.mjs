@@ -246,6 +246,26 @@ async function toolLoop() {
 }
 const streamed1 = (evs) => ({ out: streamed(evs), usage: usageIn(evs) })
 
+test("two tool lists give two MCP server configs, so Vibe's tool cache can't hand one the other's tools", async () => {
+  // Vibe caches a stdio server's tools/list for a day, keyed by the server's
+  // config with its env values left out: two conversations whose servers
+  // differ only in control port and token shared one entry, and a tool only
+  // the second had (a subagent's structured_output) was never called
+  const schema = { type: "object", properties: { text: { type: "string" } } }
+  const a = [{ name: "read", description: "Read", input_schema: schema }]
+  const b = [...a, { name: "structured_output", description: "Report", input_schema: schema }]
+  await (await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, tools: a, messages: [{ role: "user", content: "SAY one" }] })).text()
+  await (await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, tools: b, messages: [{ role: "user", content: "SAY two" }] })).text()
+  const starts = stubLog().filter((e) => e.kind === "start")
+  expect(starts.length).toBe(2)
+  // what Vibe's cache key sees: the config, with the env's names only
+  const keyed = (start) => {
+    const [{ env, ...rest }] = JSON.parse(start.env.VIBE_MCP_SERVERS)
+    return JSON.stringify({ ...rest, env_names: Object.keys(env).sort() })
+  }
+  expect(keyed(starts[0])).not.toBe(keyed(starts[1]))
+})
+
 test("each response of a tool loop reports its own model calls, their cache included", async () => {
   // CyberCaius on Discord: a subagent's requests showed no cache hit rate,
   // and the lead's went up and down. The responses that ended with tool
