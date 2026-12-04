@@ -638,7 +638,7 @@ test("native web_fetch is bounded: 10 URLs a call, 4 in flight, 20 uses a turn, 
   }
 })
 
-test("native_web_fetch stays off when the client offers no search, gives way to the batched search, and runs a client's own web_fetch as declared", async () => {
+test("native_web_fetch stays off when the client offers no search, runs a client's own web_fetch as declared, and the batched search's old switch changes nothing", async () => {
   const mock = await startMockFetchServer(async ({ toolArgs }) => ({
     text: `URL: ${toolArgs.url}\nTitle: Doc\n\n${"X".repeat(12_000)}`,
   }))
@@ -699,8 +699,9 @@ test("native_web_fetch stays off when the client offers no search, gives way to 
       assert.ok(listed[0].inputSchema.properties.target)
     }, { pluginInput: ASKED_WITH_FETCH, env: { AGY_BRIDGE_SEARCH_URL: mock.url } })
 
-    // 4. with the batched search on too, the batched search answers: its
-    // web_search, no search_web, no second web_fetch
+    // 4. the batched search is gone: its switch (hosted_search,
+    // AGY_BRIDGE_HOSTED_SEARCH), still set by someone who had it on, changes
+    // nothing. The search is agy's own search_web, with web_fetch beside it.
     await withKit(async (kit) => {
       let listed = []
       const seen = {}
@@ -708,16 +709,17 @@ test("native_web_fetch stays off when the client offers no search, gives way to 
         const spawn = kit.acpSpawns.at(-1)
         seen.hooks = JSON.parse(fs.readFileSync(path.join(spawn.cwd, ".agents", "hooks.json"), "utf8"))
         listed = ((await agent.listTools())?.result?.tools ?? [])
-        await agent.text("Batched.")
+        await agent.text("Native.")
         return { stopReason: "end_turn" }
       }
       const parsed = await readSse(await kit.request(baseBody({ tools: [WEB_SEARCH] })))
       assert.equal(parsed.stopReason, "end_turn")
-      assert.doesNotMatch(gate(seen), /search_web/)
-      assert.deepEqual(listed.map((t) => t.name), ["web_search"])
+      assert.match(gate(seen), /search_web/)
+      assert.deepEqual(listed.map((t) => t.name), ["web_fetch"])
+      assert.ok(!kit.plugin.auth.options.some((o) => o.key === "hosted_search"))
     }, {
       pluginInput: { magpie: { askedOnlySearches: true, option: (_provider, key) => (key === "hosted_search" || key === "native_web_fetch" ? true : undefined) } },
-      env: { AGY_BRIDGE_SEARCH_URL: mock.url },
+      env: { AGY_BRIDGE_SEARCH_URL: mock.url, AGY_BRIDGE_HOSTED_SEARCH: "1" },
     })
   } finally {
     await mock.close()

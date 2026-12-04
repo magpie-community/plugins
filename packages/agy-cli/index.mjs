@@ -31,13 +31,10 @@ import { spilledOutput } from "./spilled.mjs"
 import { appGatewayOn as gatewayIn, gatewayFreeDir } from "./gateway-free.mjs"
 import { agyTooOld, oldAgyError } from "./agy-version.mjs"
 import {
-  HOSTED_SEARCH_OPTION,
   NATIVE_WEB_FETCH_OPTION,
   buildHostedTool,
   executeHostedTool,
   fetchSlots,
-  hostedSearchEnabled,
-  hostedSearchForcedOff,
   isHostedWebFetchTool,
   isHostedWebSearchTool,
   nativeFetchLimits,
@@ -3142,11 +3139,10 @@ class Proc {
     this.hostedTools = opts.hostedTools instanceof Map ? opts.hostedTools : new Map()
     // the conversation has a hosted tool (updateTools turns this on when a
     // later turn brings one): its blocks may be in the history a client sends
-    // back, or dropped from it (sameHistoryUpToServerTools). Set anew here,
-    // as hostedSearchActive is: an agy taken over for another conversation
-    // (reuse) starts without the last one's.
+    // back, or dropped from it (sameHistoryUpToServerTools). Set anew here:
+    // an agy taken over for another conversation (reuse) starts without the
+    // last one's.
     this.serverToolsSeen = this.hostedTools.size > 0
-    this.hostedSearchActive = Boolean(opts.hostedSearchActive)
     this.toolsSignature = JSON.stringify(this.tools)
     this.instructions = opts.instructions || ""
     this.userId = opts.userId || ""
@@ -3583,12 +3579,11 @@ class Proc {
   }
 
   // Swap the client tool catalog in place; agy re-lists on tools/list_changed.
-  async updateTools(tools, hostedTools = null, hostedSearchActive = null) {
+  async updateTools(tools, hostedTools = null) {
     if (hostedTools instanceof Map) {
       this.hostedTools = hostedTools
       if (hostedTools.size > 0) this.serverToolsSeen = true
     }
-    if (typeof hostedSearchActive === "boolean") this.hostedSearchActive = hostedSearchActive
     const signature = JSON.stringify(tools)
     if (signature === this.toolsSignature) return
     this.tools = tools
@@ -3890,10 +3885,10 @@ class Proc {
     if (sameHistoryUpToImages(this.expectedMessages, messages)) return true
     // Clients such as Kelivo store only the assistant's final text and omit
     // server_tool_use / web_search_tool_result / web_fetch_tool_result blocks
-    // that this live session already produced; gated on the hosted_search switch,
-    // a session that searches with agy's own search_web, or one that had a
-    // hosted tool (a client's own web_fetch beside native search).
-    if ((this.hostedSearchActive || this.search || this.serverToolsSeen) && sameHistoryUpToServerTools(this.expectedMessages, messages)) return true
+    // that this live session already produced; gated on a session that
+    // searches with agy's own search_web, or one that had a hosted tool (a
+    // client's own web_fetch).
+    if ((this.search || this.serverToolsSeen) && sameHistoryUpToServerTools(this.expectedMessages, messages)) return true
     // A client that compacts its own context (billion-context in DeepSeek
     // Harness) folds earlier messages into a summary the live session never
     // saw. agy still holds those messages whole, so the session holds as long
@@ -4493,7 +4488,7 @@ class Proc {
     socket.once("close", () => {
       if (!responded) {
         turn.activeServerTools.delete(active)
-        try { controller.abort(new Error("agy bridge: MCP socket closed during hosted search")) } catch {}
+        try { controller.abort(new Error("agy bridge: MCP socket closed during hosted fetch")) } catch {}
       }
     })
     const usedCount = turn.hostedToolUses.get(hosted.name) || 0
@@ -4529,14 +4524,14 @@ class Proc {
         turn.hostedRejectedStreaks.set(hosted.name, 0)
       }
       if (turn.done || turn.finalized || turn.cancelRequested || controller.signal.aborted) {
-        finish({ error: { code: -32603, message: "agy bridge: turn cancelled during hosted search" } })
+        finish({ error: { code: -32603, message: "agy bridge: turn cancelled during hosted fetch" } })
         return
       }
       turn.arm()
       finish({ result: mcpResult })
     }, (error) => {
       if (turn.done || turn.finalized || turn.cancelRequested || controller.signal.aborted) {
-        finish({ error: { code: -32603, message: "agy bridge: turn cancelled during hosted search" } })
+        finish({ error: { code: -32603, message: "agy bridge: turn cancelled during hosted fetch" } })
         return
       }
       turn.arm()
@@ -6005,7 +6000,7 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
         existing.openingText = openingTextOf(first) || existing.openingText
         existing.openingImages = openingImagesOf(first)
       }
-      await existing.updateTools(opts.tools, opts.hostedTools, opts.hostedSearchActive)
+      await existing.updateTools(opts.tools, opts.hostedTools)
       // agy never listed the tools this request declares (an agy started
       // with none whose MCP server never connected): a new one may.
       if (existing.toolsListed()) return { proc: existing, history: matchedHistory }
@@ -8359,10 +8354,9 @@ function sanitizeInputSchema(schema) {
   return out
 }
 
-// nativeSearch: the client offered its hosted web search, the batched
-// search (allowHosted) is off and native is on (a magpie that said
-// askedOnlySearches, nativeSearchOn): the model answers it with agy's own
-// search_web, not as a tool of the client's.
+// nativeSearch: the client offered its hosted web search and native is on (a
+// magpie that said askedOnlySearches, nativeSearchOn): the model answers it
+// with agy's own search_web, not as a tool of the client's.
 // allowNativeFetch (native_web_fetch): such a session also gets magpie's
 // web_fetch, which agy has no tool for, bounded by nativeFetchLimits. A
 // hosted web_fetch the client declared is run as declared and its blocks
@@ -8370,7 +8364,7 @@ function sanitizeInputSchema(schema) {
 // is the session's alone (declaredByClient false), and none do. With the
 // option off a client's hosted web_fetch is passed over: it was never a
 // client tool to hand back.
-function normalizeToolCatalog(body, allowHosted = hostedSearchEnabled(), native = false, allowNativeFetch = false) {
+function normalizeToolCatalog(body, native = false, allowNativeFetch = false) {
   const hostedTools = new Map()
   if (!Array.isArray(body.tools) || !body.tools.length) return { tools: [], hostedTools, nativeSearch: false }
   const choice = body.tool_choice
@@ -8383,7 +8377,7 @@ function normalizeToolCatalog(body, allowHosted = hostedSearchEnabled(), native 
   let clientHostedFetch = false
   const fetchLimits = allowNativeFetch ? nativeFetchLimits() : null
   for (const tool of body.tools) {
-    if (!allowHosted && native && isHostedWebSearchTool(tool)) {
+    if (native && isHostedWebSearchTool(tool)) {
       const name = typeof tool.name === "string" && tool.name ? tool.name : "web_search"
       if (seen.has(name)) throw new UnsupportedContent(`duplicate tool ${name}`)
       seen.add(name)
@@ -8392,7 +8386,7 @@ function normalizeToolCatalog(body, allowHosted = hostedSearchEnabled(), native 
       nativeName = name
       continue
     }
-    if (!allowHosted && native && isHostedWebFetchTool(tool)) {
+    if (native && isHostedWebFetchTool(tool)) {
       const name = typeof tool.name === "string" && tool.name.trim() ? tool.name.trim() : "web_fetch"
       if (seen.has(name)) throw new UnsupportedContent(`duplicate tool ${name}`)
       seen.add(name)
@@ -8402,16 +8396,6 @@ function normalizeToolCatalog(body, allowHosted = hostedSearchEnabled(), native 
       const hosted = buildHostedTool(tool, { fetchBatch: fetchLimits.maxBatch })
       tools.push(hosted.mcpTool)
       hostedTools.set(name, { ...hosted.config, declaredByClient: true, limits: fetchLimits })
-      continue
-    }
-    const hosted = allowHosted ? buildHostedTool(tool) : null
-    if (hosted) {
-      const name = hosted.mcpTool.name
-      if (seen.has(name)) throw new UnsupportedContent(`duplicate tool ${name}`)
-      seen.add(name)
-      if (selected && name !== selected) continue
-      tools.push(hosted.mcpTool)
-      hostedTools.set(name, hosted.config)
       continue
     }
     if (!tool || typeof tool.name !== "string" || !tool.name) {
@@ -8441,7 +8425,7 @@ function normalizeToolCatalog(body, allowHosted = hostedSearchEnabled(), native 
       inputSchema,
     })
   }
-  if (!allowHosted && native && allowNativeFetch && nativeSearch && !selected && !clientHostedFetch && !seen.has("web_fetch")) {
+  if (native && allowNativeFetch && nativeSearch && !selected && !clientHostedFetch && !seen.has("web_fetch")) {
     const hosted = buildHostedTool({ type: "web_fetch_20250910", name: "web_fetch" }, { fetchBatch: fetchLimits.maxBatch })
     tools.push(hosted.mcpTool)
     hostedTools.set(hosted.mcpTool.name, { ...hosted.config, declaredByClient: false, limits: fetchLimits })
@@ -11774,20 +11758,6 @@ function readUsageOf(home, email = "", printOnly = false, asked = false, renew =
 export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) => {
   keepAgyCurrent(findAgy)
   const magpie = input?.magpie
-  // `config` runs once when Magpie loads the plugin (`searches: true` passes
-  // client hosted search tools through without making agy-cli Magpie's own
-  // searcher). Latch that load-time decision so `config` and request handling
-  // stay in lockstep until Magpie reloads; `AGY_BRIDGE_HOSTED_SEARCH=0` still
-  // forces it off.
-  let latchedHostedSearch = null
-  const computeHostedSearch = () => hostedSearchEnabled(process.env, {
-    magpieOption: magpie?.option?.(PROVIDER_ID, HOSTED_SEARCH_OPTION),
-    pluginOptions,
-  })
-  const hostedSearchForRequest = () => {
-    if (hostedSearchForcedOff(process.env)) return false
-    return latchedHostedSearch !== null ? latchedHostedSearch : computeHostedSearch()
-  }
   // read for each request: it changes no config, so a change needs no reload
   const nativeWebFetchForRequest = () => nativeWebFetchEnabled(process.env, {
     magpieOption: magpie?.option?.(PROVIDER_ID, NATIVE_WEB_FETCH_OPTION),
@@ -11804,24 +11774,6 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
       // Magpie's own switches in Providers › agy-cli and `magpie plugin options`
       // (OpenCode ignores auth.options).
       options: [
-        {
-          key: HOSTED_SEARCH_OPTION,
-          label: "Batched web search",
-          description: "Let the model submit up to 10 search queries or 3 page fetches in one step (running at most 2 at a time), using Magpie's configured search service. Off: Magpie runs searches one by one. Restart Magpie after changing.",
-          default: false,
-          labels: {
-            zh: "批量联网搜索",
-            "zh-TW": "批次聯網搜尋",
-            ja: "一括Web検索",
-            de: "Gebündelte Websuche",
-          },
-          descriptions: {
-            zh: "让模型一步内提交最多 10 个搜索词或 3 个网页抓取请求（每次最多同时执行 2 个），仍使用你在 Magpie 里配置的搜索服务。关闭时由 Magpie 逐条搜索。修改后需重启 Magpie。",
-            "zh-TW": "讓模型一步內提交最多 10 個搜尋詞或 3 個網頁擷取請求（每次最多同時執行 2 個），仍使用你在 Magpie 裡設定的搜尋服務。關閉時由 Magpie 逐條搜尋。修改後需重啟 Magpie。",
-            ja: "1ステップで最大10件の検索または最大3件のページ取得をまとめて送れます（同時実行は最大2件）。Magpieに設定済みの検索サービスを使い、オフ時は1件ずつ検索します。変更後はMagpieを再起動してください。",
-            de: "Lässt das Modell in einem Schritt bis zu 10 Suchanfragen oder 3 Seitenabrufe einreichen (maximal 2 gleichzeitig) über Magpies eingerichteten Suchdienst. Aus: Magpie sucht einzeln. Nach dem Ändern Magpie neu starten.",
-          },
-        },
         {
           // plugins#1923: an account only watched for its quota has nothing
           // that runs agy, so its access token is never renewed and every
@@ -11853,7 +11805,7 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
         {
           key: NATIVE_WEB_FETCH_OPTION,
           label: "Web fetch in native search",
-          description: "When agy answers a client's web search with its own search, also give the model a web_fetch tool that reads pages through Magpie (public addresses only). Ignored while Batched web search is on.",
+          description: "When agy answers a client's web search with its own search, also give the model a web_fetch tool that reads pages through Magpie (public addresses only).",
           default: false,
           labels: {
             zh: "原生搜索附带网页抓取",
@@ -11862,10 +11814,10 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
             de: "Seitenabruf bei nativer Suche",
           },
           descriptions: {
-            zh: "agy 用自带搜索回答客户端的联网搜索时，同时给模型一个由 Magpie 读取网页的 web_fetch 工具（仅访问公网地址）。开启「批量联网搜索」时以批量模式为准。",
-            "zh-TW": "agy 用自帶搜尋回答用戶端的聯網搜尋時，同時給模型一個由 Magpie 讀取網頁的 web_fetch 工具（僅存取公網位址）。開啟「批次聯網搜尋」時以批次模式為準。",
-            ja: "agy が自身の検索でクライアントの Web 検索に答えるとき、Magpie がページを読む web_fetch ツールもモデルに渡します（公開アドレスのみ）。「一括Web検索」がオンの間は無視されます。",
-            de: "Beantwortet agy die Websuche eines Clients mit seiner eigenen Suche, erhält das Modell zusätzlich ein web_fetch-Tool, das Seiten über Magpie liest (nur öffentliche Adressen). Bei aktiver „Gebündelter Websuche“ ohne Wirkung.",
+            zh: "agy 用自带搜索回答客户端的联网搜索时，同时给模型一个由 Magpie 读取网页的 web_fetch 工具（仅访问公网地址）。",
+            "zh-TW": "agy 用自帶搜尋回答用戶端的聯網搜尋時，同時給模型一個由 Magpie 讀取網頁的 web_fetch 工具（僅存取公網位址）。",
+            ja: "agy が自身の検索でクライアントの Web 検索に答えるとき、Magpie がページを読む web_fetch ツールもモデルに渡します（公開アドレスのみ）。",
+            de: "Beantwortet agy die Websuche eines Clients mit seiner eigenen Suche, erhält das Modell zusätzlich ein web_fetch-Tool, das Seiten über Magpie liest (nur öffentliche Adressen).",
           },
         },
       ],
@@ -12146,21 +12098,7 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
             const instructions = sessionInstructions(body, callerWorkDir)
 
             try {
-              const hostedSearchActive = hostedSearchForRequest()
-              // When hosted_search is on and a user manually selects agy-cli/<model>
-              // as Magpie's searcher, Magpie rewrites User-Agent to magpie/<ver>
-              // (gateway.go userAgentFor) and forwards x-magpie-caller-agent: agy-cli
-              // on the loopback MCP hop; refuse immediately before recursing.
-              const callerAgent = (requestHeader(fetchInput, init, "x-magpie-caller-agent") || "").trim().toLowerCase()
-              if (hostedSearchActive && callerAgent === PROVIDER_ID) {
-                return jsonError(
-                  400,
-                  "agy-cli cannot act as magpie's model searcher while hosted_search is enabled; select another searcher or a search API in Settings › Models › Web search",
-                  undefined,
-                  { noRetry: true },
-                )
-              }
-              const { tools, hostedTools, nativeSearch } = normalizeToolCatalog(body, hostedSearchActive, magpie?.askedOnlySearches === true && nativeSearchOn(), nativeWebFetchForRequest())
+              const { tools, hostedTools, nativeSearch } = normalizeToolCatalog(body, magpie?.askedOnlySearches === true && nativeSearchOn(), nativeWebFetchForRequest())
               for (const message of body.messages) {
                 if (message.role !== "assistant" || !Array.isArray(message.content)) continue
                 for (const block of message.content) {
@@ -12179,7 +12117,7 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
                 logBridgeEvent(null, null, "layout_flip", "layout_canonicalized",
                   { reqId, convKey, layout, nonstream: body.stream === false })
               }
-              const acquireOpts = { model, selection, tools, hostedTools, hostedSearchActive, workDir, instructions, history: trailing.history,
+              const acquireOpts = { model, selection, tools, hostedTools, workDir, instructions, history: trailing.history,
                 messages: body.messages, layout, nonstream: body.stream === false, reqId, convKey,
                 legacyConvKey: legacyConvKey !== convKey ? legacyConvKey : "",
                 hasToolResults: resultBlocks.length > 0, userId: body.metadata?.user_id || "", sessionScope,
@@ -12470,8 +12408,6 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
     config: async (cfg) => {
       cfg.provider ??= {}
       const was = cfg.provider[PROVIDER_ID] ?? {}
-      const searches = computeHostedSearch()
-      latchedHostedSearch = searches
       // Each model answers a client's web search with agy's own
       // search_web (normalizeToolCatalog's nativeSearch), so magpie sends
       // that search on to it instead of searching for it (tmr11235 on X).
@@ -12482,7 +12418,7 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
       const native = magpie?.askedOnlySearches === true && nativeSearchOn()
       cfg.provider[PROVIDER_ID] = {
         npm: NPM_ANTHROPIC,
-        ...(searches || native ? { searches: true } : {}),
+        ...(native ? { searches: true } : {}),
         ...was,
         name: was.name || PROVIDER_NAME,
       }

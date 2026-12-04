@@ -103,7 +103,7 @@ agy 连接 `--ide-mcp-port` 时会运行 `nc 127.0.0.1 <端口>`。插件在 agy
   `web_search_tool_result`（结果从 agy 保存的搜索步骤里读出，链接是 Google 的跳转地址），`usage.server_tool_use`
   里计数。需要 Magpie 告诉插件它不会自己挑 agy-cli 替别的模型搜索（`magpie.askedOnlySearches`）；更早的 Magpie
   仍替它搜索。Magpie 设置里仍可以手动把 `agy-cli/<模型>` 选为模型搜索器。`allowed_domains` / `blocked_domains`
-  和 `max_uses` 不检查。`AGY_BRIDGE_NATIVE_SEARCH=0` 关掉，下面的「批量联网搜索」开着时也不用。
+  和 `max_uses` 不检查。`AGY_BRIDGE_NATIVE_SEARCH=0` 关掉。
 - **原生搜索附带网页抓取（可选，默认关闭）**：`agy` 没有读网页的工具。在 Magpie 的
   **Providers › Antigravity (local agy CLI)** 里开启 **「原生搜索附带网页抓取」**（或运行
   `magpie plugin options agy-cli '{"native_web_fetch":true}'`，或设 `AGY_BRIDGE_NATIVE_WEB_FETCH=1`）后，
@@ -114,19 +114,16 @@ agy 连接 `--ide-mcp-port` 时会运行 `nc 127.0.0.1 <端口>`。插件在 agy
   `max_uses` 时用它的），模型同时发几个调用都按一轮合计，可用 `AGY_BRIDGE_NATIVE_FETCH_MAX_URLS`、`AGY_BRIDGE_NATIVE_FETCH_CONCURRENCY`、
   `AGY_BRIDGE_NATIVE_FETCH_MAX_USES` 调高。每页默认 20,000 字符（一次多个网址时平分，`max_chars` 和 `offset`
   可以多读）。`agy` 会把超过约 10 KB 的工具结果截短并整份存盘：这类会话里，钩子只放行 `read_file` 读本会话
-  存下的那个文件，模型可以接着读。下面的「批量联网搜索」开着时以它为准。
-- **批量联网搜索（可选，默认关闭）**：不开时由上面的原生联网搜索（或 Magpie 自身）处理客户端的 `web_search` / `web_fetch`；
-  如需在同一次活跃 `agy` 会话内批量执行联网搜索与网页读取（单次调用最多提交 10 条搜索或 3 个 URL，后台每次最多同时执行 2 个，不触发会话重开），
-  可在 Magpie 的 **Providers › Antigravity (local agy CLI)** 开关里开启 **「批量联网搜索」**，或运行
-  `magpie plugin options agy-cli '{"hosted_search":true}'`（也可用 `AGY_BRIDGE_HOSTED_SEARCH=1` 覆盖）。
-  修改后重启 Magpie 生效。该模式复用 Magpie 本机回环地址 `/mcp/magpie/web-search`（沿用已配置的 Tavily 等搜索源、密钥轮换与代理；
-  本机回环调用无需也不发送网关密钥，不会读取 `caller-keys.json`；只有显式设置 `AGY_BRIDGE_SEARCH_URL` 指向非本机地址时，才允许非回环地址并附带显式配置的 `AGY_BRIDGE_SEARCH_KEY`），
-  默认单轮上限 20 次搜索（尊重客户端 `max_uses`，`AGY_BRIDGE_SEARCH_DEFAULT_MAX_USES` 仅允许在 1–20 内调低）、扣减额度前拦截无关键词的纯 `site:` 查询、失败请求不计入
-  `usage.server_tool_use`。`web_fetch` 在客户端提供读文件或命令行读取工具（如 Claude Code、Codex、OpenCode）时默认预算 20,000 字符（单次调用最高共 100,000 字符，多 URL 平分），
-  纯内联客户端则控制在 7,500 UTF-8 字节内以避开 `agy` 约 10 KiB 的单条工具输出落盘截断，支持单 URL `offset` 或 `requests: [{ url, offset, max_chars }]` 按 URL 独立续读。
-  注意：`allowed_domains` / `blocked_domains` 仅检查初始请求 URL（不检查跳转后的目标地址），`web_fetch` 可抓取模型写出的任意公网 URL（Magpie 抓取器会拦截私网与回环地址）；
-  开启本开关时请勿在 Magpie 设置中手动将 `agy-cli/<模型>` 选为模型搜索器；另外若将 Magpie 搜索源设为「Antigravity (agy)」（`agy-cli:agy`），每条查询都会在当前登录的 Google 账号上单独开启一个 `agy` 会话，不建议与本开关搭配使用。
-  已知限制（实测于 `magpie v0.1.5384`）：开启时 Anthropic 非流式 `/v1/messages` 与 OpenAI `/v1/responses`（流式及非流式）均会正常执行搜索并据此作答，但响应中会省略搜索结果块（`server_tool_use` / `web_search_call`）和 `usage.server_tool_use` 计数。
+  存下的那个文件，模型可以接着读。客户端只带 `web_fetch_*`、不带搜索时不属于这类会话：每次拿到 7,500 UTF-8
+  字节，并给出续读用的精确 `offset`，除非它自己有读文件或命令行工具（Claude Code、Codex、OpenCode）。抓取调用
+  Magpie 本机回环地址的 `/mcp/magpie/web-search`：回环调用无需也不发送网关密钥，不读取 `caller-keys.json`；
+  非本机地址必须用 `AGY_BRIDGE_SEARCH_URL` 显式指定，且只发送显式设置的 `AGY_BRIDGE_SEARCH_KEY`。
+  `allowed_domains` / `blocked_domains` 只检查请求的网址，不检查跳转后的地址；`web_fetch` 可以读模型写出的任何
+  公网网址（Magpie 的抓取会拒绝私网和回环地址）。
+- **批量联网搜索已移除（0.1.213）**：「批量联网搜索」开关（`hosted_search`、`AGY_BRIDGE_HOSTED_SEARCH`）原本让
+  Magpie 自己的搜索服务一次回答多条查询；模型现在用 `agy` 自己的 `search_web` 搜索，这个开关不再需要。之前开着
+  的设置会被忽略：在声明了 `magpie.askedOnlySearches` 的 Magpie 上，客户端的联网搜索由上面的原生联网搜索回答
+  （要读网页请开启「原生搜索附带网页抓取」）；更早的 Magpie 仍替模型逐条搜索。
 - **网页搜索**：给 Magpie 的网页搜索提供 `agy-cli:agy`（`magpie search add agy-cli`），
   用的是 agy 自己的 `search_web`。插件开一个默认 Agent 会话，工作区钩子只允许调用
   `search_web`，从 agy 保存的搜索步骤里读出摘要和来源，然后取消这一轮，模型不写回答。搜索由 agy 在
@@ -344,13 +341,13 @@ macOS 上，以 LaunchDaemon 方式运行的 Magpie 不在你的登录会话里�
 | `AGY_BRIDGE_PREFILL` | 开启 | 设为 `0` 恢复对 assistant 预填尾巴的原生 400 拒绝，见「助手预填」 |
 | `AGY_BRIDGE_PREFILL_CARRIER_NOTE` | 英文系统提示行 | 预填片段渲染时的提示行文本（发给模型） |
 | `AGY_BRIDGE_NATIVE_SEARCH` | 开启 | 设为 `0` 时客户端的 `web_search` 不再由 agy 的 `search_web` 回答，见「原生联网搜索」 |
-| `AGY_BRIDGE_HOSTED_SEARCH` | 关闭（跟随 UI 开关） | 覆盖「批量联网搜索」开关：`1` 强制开启、`0` 强制关闭 |
+| `AGY_BRIDGE_NATIVE_WEB_FETCH` | 关闭（跟随 UI 开关） | 覆盖「原生搜索附带网页抓取」开关：`1` 强制开启、`0` 强制关闭 |
+| `AGY_BRIDGE_NATIVE_FETCH_MAX_URLS` / `AGY_BRIDGE_NATIVE_FETCH_CONCURRENCY` / `AGY_BRIDGE_NATIVE_FETCH_MAX_USES` | 10 / 4 / 20 | `web_fetch` 的上限：每次调用的网址数、一轮内同时抓取数、客户端工具没写 `max_uses` 时每轮的次数（任意正整数，不设上限） |
 | `AGY_BRIDGE_SEARCH_URL` | 自动发现本机回环 Magpie | 显式指定 Magpie 的 `/mcp/magpie/web-search` 地址（唯一允许非本机地址的方式） |
 | `AGY_BRIDGE_SEARCH_KEY` | 未设置 | 显式设置非本机 `AGY_BRIDGE_SEARCH_URL` 时附带的 Bearer 密钥（本机回环调用不发送密钥，也不读取 `caller-keys.json`） |
 | `AGY_BRIDGE_MAGPIE_CONFIG_DIR` | 自动查找 Magpie 配置目录 | 显式指定包含 `gateway.json` / `settings.json` 的 Magpie 配置目录 |
-| `AGY_BRIDGE_SEARCH_DEFAULT_MAX_USES` | 20 | 客户端未传 `max_uses` 时，单轮桥接内托管搜索/抓取的默认上限（仅允许在 1–20 内调低，不可超过 20；客户端 `max_uses` 优先） |
 | `AGY_BRIDGE_FETCH_MAX_CHARS` / `AGY_BRIDGE_SEARCH_MCP_MAX_CHARS` | 20000（纯内联客户端按 7500 字节自适应） / 7500 | 单次 `web_fetch` 的默认字符预算（有读文件工具的客户端默认 20000、多 URL 平分；纯内联客户端控制在 7500 UTF-8 字节内并按码点精确计算续读 `offset`）/ 纯内联场景返回给 agy 的单条输出字节上限 |
-| `AGY_BRIDGE_SEARCH_TIMEOUT_MS` / `AGY_BRIDGE_FETCH_TIMEOUT_MS` | 30000 / 30000 | 单次托管搜索 / 抓取请求的超时时间（毫秒） |
+| `AGY_BRIDGE_FETCH_TIMEOUT_MS` | 30000 | `web_fetch` 抓取一个网页的超时时间（毫秒） |
 
 ## 精简 agent（`AGY_BRIDGE_MINIMAL_AGENT=1`，已不起作用）
 
