@@ -691,6 +691,9 @@ export async function fetchUsage(agy, {
   // the folder agy reads in place of ~/.gemini when the app's gateway is on
   // there: { gateway, dir } (index.mjs's usageGeminiDir)
   geminiDir = async () => ({ gateway: false, dir: null }),
+  // takes out of the folder's summaries file what agy would resume
+  // (index.mjs): /usage starts agy's backend, which reads that file too
+  quietSummaries = async () => {},
   // a usage read alone: an eligibility refusal stands, and neither agy acp
   // nor agy's TUI (servedQuota) is started for it. magpie asks so for the
   // one reading it makes, when the user asks for it: agy's own /usage (the
@@ -705,6 +708,7 @@ export async function fetchUsage(agy, {
   if (!agy) throw new UsageError(NO_AGY)
   const folder = await geminiDir(agy)
   if (folder?.gateway && !folder.dir) throw new UsageError(GATEWAY_NO_FOLDER)
+  await quietSummaries(folder?.quiet)
   // a hidden flag of agy's top level (agy 1.5.18), --gemini-dir's own on acp
   const folderArgs = folder?.gateway ? ["--gemini_dir", folder.dir] : []
   const limit = timeout(timeoutMs)
@@ -938,6 +942,23 @@ function keptUntil(reply, at) {
   return until
 }
 
+// One usage read runs at a time in this process, whichever account it is
+// for: each reader shares its own read with every call that comes while it
+// runs (pending, below), but each account has a reader of its own, and a
+// refresh of the usage page asks every account at once. tmr11235 on X saw
+// seven `agy usage` at once on a four-core server, each a 400 MB agy
+// reading its account's conversations (index.mjs, SUMMARIES_FILE). A read
+// waits for the one before it to end, and its deadline starts when it
+// runs; a caller that stops waiting (waitMs) is answered by the next call,
+// as for any slow read.
+let usageTurn = Promise.resolve()
+function oneAtATime(read) {
+  const before = usageTurn
+  const mine = (async () => { await before; return read() })()
+  usageTurn = mine.then(() => {}, () => {})
+  return mine
+}
+
 export function createUsageReader(resolveAgy, options = {}) {
   const { signIn = () => storedSignIn(), now = () => Date.now(), waitMs = CALL_WAIT_MS, onSettled = () => {}, ...fetchOptions } = options
   const pending = new Map()
@@ -1021,7 +1042,7 @@ export function createUsageReader(resolveAgy, options = {}) {
         return { windows: [], error: DUE_FOR_RENEWAL, signIn: "kept" }
       }
       const entry = { waiting: 0 }
-      entry.done = fetchUsage(agy, { ...fetchOptions, printOnly }).then(result => ({ result }), error => ({ error })).then((outcome) => {
+      entry.done = oneAtATime(() => fetchUsage(agy, { ...fetchOptions, printOnly })).then(result => ({ result }), error => ({ error })).then((outcome) => {
         if (pending.get(reading) === entry) pending.delete(reading)
         const reply = settle(outcome, { agy, binary, key, stored })
         // nobody waits for it any more: the next call takes it

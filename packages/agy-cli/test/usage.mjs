@@ -380,8 +380,11 @@ const record = {
   agentDefinition: fs.existsSync(path.join(process.cwd(), ".agents/agents")),
   mode: fs.statSync(process.cwd()).mode & 0o777,
   guard: guardRun.status,
+  // TEST_BUSY: a file another fake agy holds while it reads
+  ...(process.env.TEST_BUSY && !version ? { busy: fs.existsSync(process.env.TEST_BUSY) } : {}),
 }
 fs.appendFileSync(process.env.TEST_LOG, JSON.stringify(record) + "\n")
+if (process.env.TEST_BUSY && !version) fs.writeFileSync(process.env.TEST_BUSY, String(process.pid))
 const mode = process.env.TEST_MODE
 // plugins#1602: print mode refuses at the eligibility check (agy 1.5.18's
 // bytes); agy acp's session/new names TEST_TIER; the TUI, in a terminal,
@@ -459,6 +462,7 @@ else if (version) {
   console.log(process.env.TEST_REPORT)
 } else {
   if (mode === "delay") await new Promise(resolve => setTimeout(resolve, Number(process.env.TEST_REPORT_DELAY_MS) || 150))
+  if (process.env.TEST_BUSY && !version) fs.rmSync(process.env.TEST_BUSY, { force: true })
   console.log(process.env.TEST_REPORT)
 }
 `)
@@ -616,6 +620,21 @@ test("with the app's gateway on, /usage reads a folder without it (--gemini_dir)
   await read()
   const again = await f.logs()
   assert.deepEqual(again.at(-1).args.slice(0, 3), ["--gemini_dir", folder, "-p"])
+})
+
+// /usage opens a session, and a new agy's first session resumes what the
+// folder's summaries file lists as running (index.mjs quietSummaries)
+test("the folder's summaries are quieted before /usage starts its agy", async t => {
+  const f = await fixture(t)
+  const quieted = []
+  const quietSummaries = async (dir) => {
+    const ran = await f.logs().catch(() => [])
+    quieted.push([dir, ran.filter(log => log.args.includes("/usage")).length])
+  }
+  await fetchUsage(f.executable, { ...f.options, quietSummaries, geminiDir: async () => ({ gateway: false, dir: null, quiet: "/accounts/b/.gemini" }) })
+  await fetchUsage(f.executable, { ...f.options, quietSummaries, geminiDir: async () => ({ gateway: true, dir: "/own", quiet: "/own" }) })
+  // each before its own /usage run
+  assert.deepEqual(quieted, [["/accounts/b/.gemini", 0], ["/own", 1]])
 })
 
 test("with the app's gateway off, /usage runs on agy's own folder as before", async t => {
@@ -823,6 +842,25 @@ test("only concurrent refreshes share work, and callers cannot mutate each other
   // its binary (plugins#1544)
   assert.deepEqual((await f.logs()).map((call) => call.args[0]), ["--version", "-p", "-p"])
   await f.assertClean()
+})
+
+// tmr11235 on X (agy-cli 0.1.211): seven `agy usage` at once, one per
+// account, on a four-core server. Each account's reader is its own, so the
+// one-at-a-time rule is the module's.
+test("one usage read runs at a time, across every account's reader", async t => {
+  const busy = path.join(await fs.mkdtemp(path.join(os.tmpdir(), "agy-usage-busy-")), "busy")
+  t.after(() => fs.rm(path.dirname(busy), { recursive: true, force: true }))
+  const accounts = await Promise.all([0, 1, 2].map(() => fixture(t, { TEST_MODE: "delay", TEST_REPORT_DELAY_MS: "400", TEST_BUSY: busy })))
+  const readers = accounts.map(f => createUsageReader(() => f.executable, f.options))
+  // a refresh asks each account, and one twice: that one is shared
+  const results = await Promise.all([...readers.map(read => read()), readers[0]()])
+  for (const result of results) assert.equal(result.windows[0].used, 25)
+  const reads = []
+  for (const f of accounts) reads.push(...(await f.logs()).filter(log => log.args[0] !== "--version"))
+  assert.equal(reads.length, 3)
+  // none started while another account's agy was reading
+  assert.deepEqual(reads.map(log => log.busy), [false, false, false])
+  for (const f of accounts) await f.assertClean()
 })
 
 test("reports sanitized failures and preserves the bridge sign-in; failures back off, then are retried", async t => {
