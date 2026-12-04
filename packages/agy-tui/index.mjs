@@ -955,20 +955,35 @@ export function optionFor(answer, choices) {
     null
 }
 
-// screenTail is what agy drew last, for an error: its warning when it
-// shows one ("⚠ …" up to the next rule), else the last lines.
-export function screenTail(screen, n = 8) {
+// screenTailOf is screenTail with whether the tail is agy's own warning:
+// a turn that ended with no answer leaves the prompt agy just echoed in its
+// last lines, and that is the user's words, not a warning.
+//
+// With the turn's `prompt`, only a "⚠" drawn below the last place that
+// prompt shows counts: a kept terminal (leaveSpare) still shows an earlier
+// answered turn's banner above it (yetone on #1994). A prompt that can't be
+// found on the screen (agy pastes a long one as a placeholder) leaves the
+// whole screen to look at.
+function screenTailOf(screen, n = 8, prompt = "") {
   const lines = String(screen ?? "").split("\n").map((l) => l.trimEnd()).filter((l) => l.trim() && !l.includes(READY))
+  const key = String(prompt ?? "").split("\n").map((l) => l.trim()).find(Boolean)?.slice(0, 40) ?? ""
+  const from = key ? lines.findLastIndex((l) => l.includes(key)) : -1
   const warn = lines.findLastIndex((l) => l.trimStart().startsWith("⚠"))
-  if (warn >= 0) {
+  if (warn >= 0 && warn > from) {
     const out = []
     for (const l of lines.slice(warn)) {
       if (/^\s*─{3,}/.test(l)) break
       out.push(l.trim())
     }
-    return out.join("\n")
+    return { tail: out.join("\n"), warned: true }
   }
-  return lines.slice(-n).join("\n")
+  return { tail: lines.slice(-n).join("\n"), warned: false }
+}
+
+// screenTail is what agy drew last, for an error: its warning when it
+// shows one ("⚠ …" up to the next rule), else the last lines.
+export function screenTail(screen, n = 8) {
+  return screenTailOf(screen, n).tail
 }
 
 // The magpie each part of this plugin needs: tui-helper (and MAGPIE_EXE)
@@ -999,6 +1014,48 @@ class Failure extends Error {
     this.status = status
     this.headers = headers
   }
+}
+
+// magpie's agyBridgeQuota reads only these two; "quota will reset after" alone
+// would go out as a 429 it can't scope to the model (yetone on #1994)
+const QUOTA_POOL_RE = /\b(?:individual|third-party) quota reached\b|You have exhausted your capacity on this model/i
+const CREDITS_RE = /AI credits balance is too low/i
+const DISABLED_RE = /disabled in this account for violation of Terms of Service|account has been disabled/i
+const AUTH_RE = /\b(?:authentication required|not (?:logged|signed) in|please (?:log|sign) in|invalid_grant)\b/i
+const BUSY_RE = /\bUNAVAILABLE\s*\(code 503\)|\bcode 503\b|high traffic|no capacity/i
+
+// screenFailure classifies what agy drew when a turn ended with no answer,
+// so Antigravity quota, credit, suspension, sign-in and capacity warnings
+// carry their real HTTP status and Antigravity's pool-quota framing (which
+// lets magpie rest only the affected model instead of the whole account,
+// including on older magpie builds and through relays).
+export function screenFailure(screen, prompt = "") {
+  const { tail, warned } = screenTailOf(screen, 8, prompt)
+  if (!tail) return new Failure(502, "agy answered nothing")
+  // Only agy's own "⚠ …" banner classifies: the last lines of a screen
+  // without one are the prompt agy echoed, and "Please sign in" or "code
+  // 503" in a user's own words must not pick the status (yetone on #1994).
+  if (!warned) return new Failure(502, `agy answered nothing:\n${tail}`)
+  const lines = tail.split(/\r?\n/).map((l) => l.replace(/^⚠\s*/, "").trim()).filter(Boolean)
+  const meta = lines.filter((l) => /^Error ID:/i.test(l))
+  const body = lines.filter((l) => !/^Error ID:/i.test(l)).join(" ") || lines.join(" ")
+  const suffix = meta.length ? `\n${meta.join("\n")}` : ""
+  if (AUTH_RE.test(body)) {
+    return new Failure(401, `Antigravity is not signed in: ${body}${suffix}\nSign in again in magpie, or run \`agy\` in a terminal`, { "X-Magpie-Sign-In": "expired" })
+  }
+  if (DISABLED_RE.test(body)) {
+    return new Failure(403, `agy bridge: ${body}${suffix}`)
+  }
+  if (CREDITS_RE.test(body)) {
+    return new Failure(429, `agy bridge: Antigravity AI credits balance is too low to continue\n${body}${suffix}`)
+  }
+  if (QUOTA_POOL_RE.test(body)) {
+    return new Failure(429, `agy bridge: Antigravity quota reached: ${body}${suffix}`)
+  }
+  if (BUSY_RE.test(body)) {
+    return new Failure(503, `agy bridge: ${body}${suffix}`)
+  }
+  return new Failure(502, `agy answered nothing:\n${tail}`)
 }
 
 // sessionHome makes dir the HOME of one turn that has the caller's tools:
@@ -1763,7 +1820,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
           break
         }
         look()
-        if (!found?.answer && !declined.length && !asked) throw new Failure(502, `agy answered nothing${screenTail(screen) ? `:\n${screenTail(screen)}` : ""}`)
+        if (!found?.answer && !declined.length && !asked) throw screenFailure(screen, prompt)
         // the whole of it, read before the conversation goes
         if (storeBaselineKnown && found?.id) publish(liveReply(home, found.id, stepBase))
         const qs = asked ? questionsOf(brain, found?.id, screen) : []
@@ -2375,7 +2432,7 @@ export function streamOf(id, model, turn, parallel = true) {
           c.enqueue(enc.encode(chunk({}, "stop", s.usage)))
         }
       } catch (error) {
-        c.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: error.message, type: "agy_tui_error" } })}\n\n`))
+        c.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: error.message, type: "agy_tui_error", ...(error.status ? { status: error.status } : {}) } })}\n\n`))
       } finally {
         halt()
       }
@@ -2463,7 +2520,7 @@ function respond(id, model, turn, body) {
   if (body.stream) return new Response(streamOf(id, model, turn, parallel), { status: 200, headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } })
   return answered(id, model, turn, parallel).then(
     (body) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } }),
-    (error) => jsonError(error.status ?? 502, error.message),
+    (error) => jsonError(error.status ?? 502, error.message, error.headers),
   )
 }
 
