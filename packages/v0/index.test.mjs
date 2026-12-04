@@ -93,9 +93,27 @@ test("reports monthly and gift credits as separate quota windows", async (t) => 
     ({ name, display, resetsAt, runsOutAt, aside })), [
     { name: "Monthly credits", display: "$12.00 / $20.00 remaining",
       resetsAt: "2027-01-01T00:00:00.000Z", runsOutAt: undefined, aside: true },
-    { name: "Gift credits", display: "$4.00 / $10.00 remaining · Next expiration 2101-01-01 00:00 UTC",
+    { name: "Gift credits", display: "$4.00 / $9.00 remaining · Next expiration 2101-01-01 00:00 UTC",
       resetsAt: undefined, runsOutAt: "2101-01-01T00:00:00.000Z", aside: true },
   ]);
+});
+
+test("omits the Gift total and expiration when all grants expired", async (t) => {
+  const fetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = fetch; });
+  globalThis.fetch = async () => Response.json({ billingType: "token", data: {
+    plan: "premium", role: "owner",
+    balance: { remaining: 12, total: 20 },
+    billingCycle: { start: 1796083200, end: 1798761600 },
+    onDemand: { balance: 0, blocks: [
+      { effectiveDate: 946684800000, originalBalance: 5, currentBalance: 0, expirationDate: 978307200000 },
+    ] },
+  } });
+  const plugin = await V0Plugin();
+  const result = await plugin.auth.usage(async () => ({ type: "api", key: "test-key" }));
+  assert.deepEqual(result.windows[1], {
+    name: "Gift credits", display: "$0.00 remaining", aside: true,
+  });
 });
 
 test("supports the legacy billing shape without inventing Gift credits", async (t) => {
