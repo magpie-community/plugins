@@ -22,6 +22,8 @@
 //
 // FreeHand reads config.json when a session starts; a session already open
 // keeps the settings it began with.
+const KEY_ENV = "MAGPIE_GATEWAY_KEY"
+
 export const agent = {
   id: "freehand",
   name: "FreeHand",
@@ -32,7 +34,8 @@ export const agent = {
   model: "model",
   prefix: "",
   launch: {
-    env: { MAGPIE_GATEWAY_KEY: "{key}" },
+    env: { [KEY_ENV]: "{key}" },
+    plain: ["login", "logout", "gc", "update", "--version", "--help", "-h"],
   },
   notice: "FreeHand reads ~/.freehand/config.json when a session starts: restart it to use the new model.",
   library: {
@@ -43,12 +46,69 @@ export const agent = {
   },
 }
 
+const SERVICE_HOSTS = [
+  ["api.openai.com", "OpenAI"],
+  ["api.anthropic.com", "Anthropic"],
+  ["api.githubcopilot.com", "GitHub Copilot"],
+  ["openrouter.ai", "OpenRouter"],
+  ["generativelanguage.googleapis.com", "Google"],
+  ["api.deepseek.com", "DeepSeek"],
+  ["api.moonshot.ai", "Moonshot"],
+  ["api.moonshot.cn", "Moonshot"],
+  ["dashscope-intl.aliyuncs.com", "Alibaba"],
+  ["dashscope.aliyuncs.com", "Alibaba"],
+  ["api.z.ai", "Z.ai"],
+  ["open.bigmodel.cn", "Zhipu"],
+  ["api.minimax.io", "MiniMax"],
+  ["api.minimax.cn", "MiniMax"],
+  ["api.x.ai", "xAI"],
+  ["api.groq.com", "Groq"],
+  ["api.mistral.ai", "Mistral"],
+]
+
+function hostOf(url) {
+  const m = /^https?:\/\/([^/:?#]+)/i.exec(String(url || "").trim())
+  return m ? m[1].toLowerCase() : ""
+}
+
+// The vendor FreeHand sends a non-magpie model to, matching FreeHand's built-in
+// presets and default providers; empty when unknown (e.g. a custom proxy).
+function directVendor(config) {
+  const host = hostOf(config?.gateway?.api_base || config?.api_base)
+  if (host) {
+    for (const [known, vendor] of SERVICE_HOSTS) {
+      if (host === known || host.endsWith("." + known)) return vendor
+    }
+    return ""
+  }
+  const p = String(config?.provider || "").toLowerCase()
+  if (p === "copilot") return "GitHub Copilot"
+  if (p === "anthropic") return "Anthropic"
+  if (p === "openai-responses" || !p) return "OpenAI"
+  return ""
+}
+
+// The user's own non-magpie model for the picker, hidden while config.json
+// points at magpie's gateway key variable.
+export function own({ config, model } = {}) {
+  const current = typeof model === "string" ? model.trim() : ""
+  if (!current) return []
+  const gwEnv = typeof config?.gateway?.api_key_env === "string" ? config.gateway.api_key_env.trim() : ""
+  if (gwEnv === KEY_ENV) return []
+  const direct = directVendor(config)
+  return [direct ? { value: current, model: current, direct } : { value: current, model: current }]
+}
+
 // The model key is written by magpie. These paths make freehand reach
 // magpie's gateway instead of the vendor's own endpoint, and leave the rest
 // of the user's "gateway" object in place.
-export function connect({ gateway }) {
-  return {
+export function connect({ gateway, model } = {}) {
+  const out = {
     "gateway.api_base": gateway.v1,
-    "gateway.api_key_env": "MAGPIE_GATEWAY_KEY",
+    "gateway.api_key_env": KEY_ENV,
   }
+  if (typeof model?.context === "number" && Number.isSafeInteger(model.context) && model.context > 0) {
+    out.context_window = model.context
+  }
+  return out
 }

@@ -14,12 +14,19 @@ Then pick one of magpie's models in FreeHand's row. magpie writes into
 ```json
 {
   "model": "provider/model",
+  "context_window": 200000,
   "gateway": {
     "api_base": "http://127.0.0.1:3425/v1",
     "api_key_env": "MAGPIE_GATEWAY_KEY"
   }
 }
 ```
+
+`context_window` is written when the selected model reports a known positive
+context window so FreeHand's context meter works out of the box (and omitted
+otherwise). Note that a top-level `context_window` also overrides FreeHand's
+own lookup if you switch models with `/model` inside FreeHand until magpie
+updates the config again.
 
 FreeHand's gateway route points every model at one OpenAI-compatible service.
 The model name picks the API: Responses for most models, Messages for ids with
@@ -31,7 +38,9 @@ The gateway's key comes from the environment variable named by
 one, so models whose id contains `claude-` need it. While FreeHand is on one of
 magpie's models, magpie puts a function named `freehand` in your shells: it
 runs `magpie freehand run`, which starts freehand with `MAGPIE_GATEWAY_KEY` set
-to the agent's own key. Started outside magpie (its desktop app, an IDE, a
+to the agent's own key. Standalone commands and flags (`login`, `logout`, `gc`,
+`update`, `--version`, `--help`, `-h`) bypass the wrapper via `launch.plain`.
+Started outside magpie (its desktop app, an IDE, a
 script), freehand needs `MAGPIE_GATEWAY_KEY` set for those models; ids without
 `claude-` use Responses or Chat Completions and work without it against
 magpie's loopback gateway. No secret is written into the file.
