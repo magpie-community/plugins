@@ -11542,6 +11542,22 @@ async function usageGeminiDir(agy) {
 
 // One usage reader per account: each holds its own last report.
 const usageReaders = new Map()
+// TIER_PLANS are the plans of the tiers agy acp's session/new names
+// (acpTier), as Google names them (loadCodeAssist's paidTier.name). agy's
+// /usage names no plan, so the plan an account came with stayed: one
+// moved from the Antigravity plugin as Google AI Pro read so after it
+// became Ultra (mayne_wong on X: g1-ultra-tier from acp). A tier not here
+// gives no plan rather than a made-up one.
+export const TIER_PLANS = { "g1-ultra-tier": "Google AI Ultra", "g1-pro-tier": "Google AI Pro" }
+
+// withPlan is a usage reading with the plan of the tier agy acp last named
+// for the account (ms().acpTier, kept in its saved catalog), when it is
+// one of TIER_PLANS and the reading names none
+function withPlan(result) {
+  const plan = TIER_PLANS[ms().acpTier]
+  return plan && result && !result.plan ? { ...result, plan } : result
+}
+
 // The accounts of agy's own told agy holds another (by email, lower case):
 // a read once agy holds them again says the sign-in works.
 const toldNotHeld = new Set()
@@ -11582,7 +11598,7 @@ function readUsageOf(home, email = "", printOnly = false, asked = false) {
     // windows map its own models even when usage runs before models().
     const agy = findAgy()
     if (agy) useAgyPath(agy)
-    const result = await read({ printOnly, asked })
+    const result = withPlan(await read({ printOnly, asked }))
     if (email && !result.error && toldNotHeld.delete(email.toLowerCase()) && result.signIn === "kept") {
       return { ...result, signIn: "renewed" }
     }
