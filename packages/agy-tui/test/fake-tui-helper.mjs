@@ -23,6 +23,7 @@ import { createRequire } from "node:module"
 import fs from "node:fs"
 import path from "node:path"
 import readline from "node:readline"
+import { pathToFileURL } from "node:url"
 
 const require = createRequire(import.meta.url)
 const READY = "? for shortcuts"
@@ -39,6 +40,7 @@ const openStore = (file, opts = { create: true }) => {
 }
 let typed = ""
 let start = null
+let activeConversation = null
 // agy left out the conversation it was started with
 let forgot = false
 const media = []
@@ -107,8 +109,10 @@ rl.on("line", (line) => {
     tools = m.tools
     out({ mcp: { command: "/fake/magpie", args: ["mcp-helper", "/fake/callback", "/fake/tools.json", "/fake/listed"] } })
   } else if (m.result) {
-    if (!waiting || m.result.id !== waiting.id) return out({ error: `result: no call ${JSON.stringify(m.result.id)} is waiting` })
+    if (!waiting?.ids.delete(m.result.id)) return out({ error: `result: no call ${JSON.stringify(m.result.id)} is waiting` })
     fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.result`, JSON.stringify(m.result))
+    waiting.results.push(m.result)
+    if (waiting.ids.size) return
     const w = waiting
     waiting = null
     w.go()
@@ -139,7 +143,7 @@ rl.on("line", (line) => {
     if (given) {
       const ac = path.join(process.env.HOME, ".gemini", "antigravity-cli")
       const file = path.join(ac, "conversations", `${given}.db`)
-      let takes = !process.env.FAKE_TUI_FORGETS
+      let takes = !process.env.FAKE_TUI_FORGETS && given !== process.env.FAKE_TUI_FORGETS_ID
       if (takes && fs.existsSync(file)) {
         const db = openStore(file, { readonly: true })
         const seeded = db.query("SELECT name FROM sqlite_master WHERE name = 'trajectory_meta'").get()
@@ -167,14 +171,17 @@ rl.on("line", (line) => {
       return
     }
     const prompt = typed.replace(/^\x1b\[200~/, "").replace(/\x1b\[201~$/, "")
+    typed = ""
     const args = start?.args ?? []
-    const carried = !forgot && args.includes("--conversation") ? args[args.indexOf("--conversation") + 1] : null
-    fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.turn`, JSON.stringify({ prompt, media, pid: process.pid, conversation: carried }))
+    const carried = activeConversation ?? (!forgot && args.includes("--conversation") ? args[args.indexOf("--conversation") + 1] : null)
+    const attachments = media.splice(0)
+    fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.turn`, JSON.stringify({ prompt, media: attachments, pid: process.pid, conversation: carried }))
     out({ screen: `> ${prompt}\n  ${BUSY}` })
     const ac = path.join(process.env.HOME, ".gemini", "antigravity-cli")
     // a conversation of its own, as agy's are (a UUID each), or the one it
     // was started with
     const conversation = carried ?? `fake-conversation-${process.pid}`
+    activeConversation = conversation
     const logs = path.join(ac, "brain", conversation, ".system_generated", "logs")
     fs.mkdirSync(logs, { recursive: true })
     // what a carried conversation has already: its transcript, and its
@@ -185,17 +192,29 @@ rl.on("line", (line) => {
     let off = 0
     let genOff = 0
     const dbFile = path.join(ac, "conversations", `${conversation}.db`)
+    if (!carried && (process.env.FAKE_TUI_WORKSPACE_METADATA || process.env.FAKE_TUI_ANSWER_PID)) {
+      fs.mkdirSync(path.dirname(dbFile), { recursive: true })
+      const db = openStore(dbFile)
+      db.run("PRAGMA journal_mode = WAL")
+      db.run("CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_payload blob)")
+      db.run("CREATE TABLE trajectory_metadata_blob (id text PRIMARY KEY, data blob)")
+      db.run("INSERT INTO trajectory_metadata_blob VALUES ('main', ?)", [Uint8Array.from(field(7, utf8(pathToFileURL(start.dir).href)))])
+      db.close()
+    }
     if (carried && fs.existsSync(dbFile)) {
       const db = openStore(dbFile)
       off = (db.query("SELECT max(idx) AS n FROM steps").get()?.n ?? -1) + 1
       try { genOff = (db.query("SELECT max(idx) AS n FROM gen_metadata").get()?.n ?? -1) + 1 } catch {}
       db.close()
     }
-    const asked = { type: "USER_INPUT", content: `<USER_REQUEST>\n${prompt}\n</USER_REQUEST>${media.length ? `\n<ADDITIONAL_METADATA>\nThe user has uploaded ${media.length} image(s)\n</ADDITIONAL_METADATA>` : ""}` }
+    const asked = { type: "USER_INPUT", content: `<USER_REQUEST>\n${prompt}\n</USER_REQUEST>${attachments.length ? `\n<ADDITIONAL_METADATA>\nThe user has uploaded ${attachments.length} image(s)\n</ADDITIONAL_METADATA>` : ""}` }
     const call = process.env.FAKE_TUI_CALL ? JSON.parse(process.env.FAKE_TUI_CALL) : null
     if (call) {
-      // a line, the call, and once its result is in, the answer
-      writeTranscript([asked])
+      const calls = (Array.isArray(call) ? call : [call]).map((item, i) => ({ ...item, id: `call_fake${i + 1}` }))
+      const planner = { type: "PLANNER_RESPONSE", status: "DONE", step_index: off + 1, content: "Let me look.", tool_calls: calls.map((item) => ({
+        name: `mcp_magpie_${item.name}`, args: { ...item.arguments, toolSummary: "looking" },
+      })) }
+      writeTranscript([asked, planner])
       fs.mkdirSync(path.join(ac, "conversations"), { recursive: true })
       const db = openStore(dbFile)
       db.run("PRAGMA journal_mode = WAL")
@@ -203,25 +222,35 @@ rl.on("line", (line) => {
       db.run("INSERT INTO steps VALUES (?, 14, 3, ?)", [off, Uint8Array.from([8, 14])])
       db.run("INSERT INTO steps VALUES (?, 15, 3, ?)", [off + 1, payload(3, "Let me look.")])
       genTable(db)
-      db.run("INSERT INTO gen_metadata VALUES (?, ?)", [genOff, usageRow({ input: 1200, output: 30, thinking: 10 })])
+      const writeUsage = () => {
+        db.run("INSERT INTO gen_metadata VALUES (?, ?)", [genOff, usageRow({ input: 1200, output: 30, thinking: 10 })])
+        // for a test that waits on the late counts being in
+        fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.usage`, "")
+      }
+      const usageDelay = Number(process.env.FAKE_TUI_USAGE_DELAY_MS || 0)
+      if (usageDelay) setTimeout(writeUsage, usageDelay)
+      else writeUsage()
       waiting = {
-        id: "call_fake1",
+        ids: new Set(calls.map((item) => item.id)),
+        results: [],
         go: () => {
+          fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.results`, JSON.stringify(results))
           const answer = "the fake's answer after the tool"
           db.run("INSERT INTO steps VALUES (?, 15, 3, ?)", [off + 2, payload(3, answer)])
           db.run("INSERT INTO gen_metadata VALUES (?, ?)", [genOff + 1, usageRow({ input: 300, read: 1100, output: 50 })])
           db.close()
-          writeTranscript([asked, { type: "PLANNER_RESPONSE", content: "Let me look." }, { type: "PLANNER_RESPONSE", content: answer }])
+          writeTranscript([asked, planner, { type: "PLANNER_RESPONSE", content: answer }])
           setTimeout(() => out({ screen: `> ${prompt}\n${answer}\n  ${READY}` }), 300)
         },
       }
-      setTimeout(() => out({ call: { id: "call_fake1", name: call.name, arguments: call.arguments } }), 200)
+      const { results } = waiting
+      calls.forEach((item, i) => setTimeout(() => out({ call: item }), 200 + i * 30))
       return
     }
     const pieces = process.env.FAKE_TUI_STREAM ? JSON.parse(process.env.FAKE_TUI_STREAM) : null
     // the thinking, in pieces, before the text's first
     const thoughts = process.env.FAKE_TUI_THINK ? JSON.parse(process.env.FAKE_TUI_THINK) : []
-    const answer = pieces ? pieces.join("") : process.env.FAKE_TUI_ANSWER || "the fake's answer"
+    const answer = pieces ? pieces.join("") : process.env.FAKE_TUI_ANSWER_PID ? `answer from ${process.pid}` : process.env.FAKE_TUI_ANSWER || "the fake's answer"
     const finish = () => {
       writeTranscript([asked, { type: "PLANNER_RESPONSE", content: answer }])
       setTimeout(() => out({ screen: `> ${prompt}\n${answer}\n  ${READY}` }), 300)

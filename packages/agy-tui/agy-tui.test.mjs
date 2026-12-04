@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { CONTEXT, INPUT_BUDGET, agyEnv, contextOf, seedSteps, answerOf, attached, carriedOn, chatKey, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, agyEnv, contextOf, seedSteps, answerOf, attached, attachmentPaste, carriedOn, chatKey, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { liveReply, liveText, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -11,6 +11,35 @@ import { chunks, resumed, workspaceUri, writeConversation } from "./seed.mjs"
 // a turn's spare agy (the next request's) is left only where a test asks
 // for it: the others count what each start was given
 process.env.AGY_TUI_SPARES = "0"
+
+test("generation and tool waits default to 15 minutes", () => {
+  const names = ["AGY_TUI_TURN_TIMEOUT_MS", "AGY_TUI_PARK_TIMEOUT_MS"]
+  const previous = names.map((name) => process.env[name])
+  try {
+    for (const name of names) delete process.env[name]
+    expect(turnTimeout()).toBe(15 * 60_000)
+    expect(parkTimeout()).toBe(15 * 60_000)
+  } finally {
+    for (const [i, name] of names.entries()) {
+      if (previous[i] !== undefined) process.env[name] = previous[i]
+    }
+  }
+})
+
+test("shared mode requires a gateway caller identity even if the client supplies a session", async () => {
+  const previous = process.env.AGY_TUI_REQUIRE_CALLER
+  process.env.AGY_TUI_REQUIRE_CALLER = "1"
+  try {
+    const res = await handle(null, "agy-tui://local/chat/completions", {
+      headers: { "x-magpie-session": "client-session" },
+      body: JSON.stringify({ user: "self-asserted-user" }),
+    })
+    expect(res.status).toBe(403)
+  } finally {
+    if (previous === undefined) delete process.env.AGY_TUI_REQUIRE_CALLER
+    else process.env.AGY_TUI_REQUIRE_CALLER = previous
+  }
+})
 
 // a 1x1 PNG, and the same as a data: URL
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC", "base64")
@@ -386,6 +415,15 @@ describe("attaching", () => {
     expect(pastedPaths(["/t/a/image-1.png", "/t/a/image-2.jpg"], "darwin")).toBe("/t/a/image-1.png\n/t/a/image-2.jpg")
     expect(pastedPaths(["/t/my dir/image-1.png", "/t/it's/x.png"], "linux")).toBe("'/t/my dir/image-1.png'\n'/t/it'\\''s/x.png'")
     expect(pastedPaths(["C:\\Users\\a\\image-1.png", "C:\\Users\\a b\\image-2.png"], "win32")).toBe("C:\\Users\\a\\image-1.png\n\"C:\\Users\\a b\\image-2.png\"")
+  })
+  test("Windows sends the whole bracketed attachment paste as console key events", () => {
+    const files = ["C:\\Temp\\赛 车\\image-1.jpg", "C:\\Temp\\image-2.png"]
+    const expected = `\x1b[200~${pastedPaths(files, "win32")}\x1b[201~`
+    const events = /\x1b\[0;0;(\d+);1;0;1_/g
+    const input = attachmentPaste(files, "win32")
+    expect(input.replace(events, "")).toBe("")
+    expect([...input.matchAll(events)].map((m) => String.fromCharCode(Number(m[1]))).join("")).toBe(expected)
+    expect(attachmentPaste(["/tmp/image.png"], "linux")).toBe("\x1b[200~/tmp/image.png\x1b[201~")
   })
   test("what agy's prompt shows attached is read from its screen", () => {
     expect(attached("x\n  ▸ 📎 1 media attached (file, 80 B, image/png)  (ctrl+o to expand)\n>")).toBe(1)
@@ -786,8 +824,10 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(events.at(-1)).toBe("[DONE]")
       // the conversation goes with the turn, once agy has
       const conv = path.join(home, ".gemini", "antigravity-cli", "conversations")
-      for (let i = 0; i < 200 && fs.readdirSync(conv).some((f) => f.startsWith("fake-conversation")); i++) await Bun.sleep(50)
-      expect(fs.readdirSync(conv).filter((f) => f.startsWith("fake-conversation"))).toEqual([])
+      const { pid } = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+      const exists = () => fs.existsSync(path.join(conv, `fake-conversation-${pid}.db`))
+      for (let i = 0; i < 200 && exists(); i++) await Bun.sleep(50)
+      expect(exists()).toBe(false)
     } finally {
       delete process.env.FAKE_TUI_STREAM
       delete process.env.FAKE_TUI_STREAM_MS
@@ -824,8 +864,10 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(ended - content.at(-1).at).toBeLessThan(2500)
       // and the conversation still goes, once agy has
       const conv = path.join(home, ".gemini", "antigravity-cli", "conversations")
-      for (let i = 0; i < 200 && fs.readdirSync(conv).some((f) => f.startsWith("fake-conversation")); i++) await Bun.sleep(50)
-      expect(fs.readdirSync(conv).filter((f) => f.startsWith("fake-conversation"))).toEqual([])
+      const { pid } = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+      const exists = () => fs.existsSync(path.join(conv, `fake-conversation-${pid}.db`))
+      for (let i = 0; i < 200 && exists(); i++) await Bun.sleep(50)
+      expect(exists()).toBe(false)
     } finally {
       delete process.env.FAKE_TUI_THINK
       delete process.env.FAKE_TUI_STREAM
@@ -946,7 +988,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
   // request with its result going on with the same agy
   const READ = { type: "function", function: { name: "read", description: "Read a file", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } } }
   const asked = [{ role: "user", content: "read a.txt for me" }]
-  const call = (body) => handle(home, "agy-tui://local/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-3.1-pro-low", tools: [READ], ...body }) })
+  const call = (body, headers) => handle(home, "agy-tui://local/chat/completions", { method: "POST", headers, body: JSON.stringify({ model: "gemini-3.1-pro-low", tools: [READ], ...body }) })
   const withCall = async (f) => {
     set("AGY_PATH", current)
     set("FAKE_TUI_CALL", JSON.stringify({ name: "read", arguments: { path: "a.txt" } }))
@@ -1041,6 +1083,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(second.message.content).toBe("the fake's answer after the tool")
       expect(JSON.parse(fs.readFileSync(`${record}.result`, "utf8"))).toEqual({ id: "call_fake1", isError: false, content: [
         { type: "text", text: "hello from a.txt\n\n[The tool returned an image; it follows in the next message.]" },
+        { type: "text", text: "[User message after the tool result]" },
         { type: "text", text: "[From the result of read (tool call call_fake1):]" },
         { type: "image", data: PNG.toString("base64"), mimeType: "image/png" },
         { type: "text", text: "<system-reminder>\nA reminder.\n</system-reminder>" },
@@ -1071,6 +1114,115 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     })
   }, 30_000)
 
+  test("parked tool calls with the same ID are isolated by caller, session, and subagent", async () => {
+    await withCall(async () => {
+      set("FAKE_TUI_WORKSPACE_METADATA", "1")
+      const scopes = [
+        { "x-magpie-caller-id": "alice", "x-magpie-session": "same" },
+        { "x-magpie-caller-id": "bob", "x-magpie-session": "same" },
+        { "x-magpie-caller-id": "alice", "x-magpie-session": "another" },
+        { "x-magpie-caller-id": "alice", "x-magpie-session": "same", "x-magpie-subagent": "child" },
+      ]
+      const first = await Promise.all(scopes.map(async (headers) => {
+        const response = await call({ messages: asked }, headers)
+        expect(response.status).toBe(200)
+        const { choices: [result], usage } = await response.json()
+        expect(result.finish_reason).toBe("tool_calls")
+        expect(result.message.tool_calls[0].id).toBe("call_fake1")
+        expect(usage.prompt_tokens).toBe(1200)
+        return result.message
+      }))
+      for (const [i, headers] of scopes.entries()) {
+        const content = `result for request ${i}`
+        const response = await call({ messages: [...asked, first[i], { role: "tool", tool_call_id: "call_fake1", content }] }, headers)
+        expect(response.status).toBe(200)
+        const { choices: [result], usage } = await response.json()
+        expect(result.finish_reason).toBe("stop")
+        expect(usage.prompt_tokens_details.cached_tokens).toBe(1100)
+        expect(JSON.parse(fs.readFileSync(`${record}.result`, "utf8")).content).toBe(content)
+      }
+    })
+  }, 30_000)
+
+  test("a confirmed tool batch is delivered together and accepts reversed results", async () => {
+    await withCall(async () => {
+      set("FAKE_TUI_CALL", JSON.stringify([
+        { name: "read", arguments: { path: "a.txt" } },
+        { name: "read", arguments: { path: "b.txt" } },
+      ]))
+      set("FAKE_TUI_USAGE_DELAY_MS", "520")
+      try {
+        const first = (await (await call({ messages: asked })).json())
+        const message = first.choices[0].message
+        expect(message.tool_calls.map((tool) => tool.id)).toEqual(["call_fake1", "call_fake2"])
+        expect(first.usage.prompt_tokens).toBe(1200)
+        const answer = await (await call({ messages: [
+          ...asked, message,
+          { role: "tool", tool_call_id: "call_fake2", content: "B" },
+          { role: "tool", tool_call_id: "call_fake1", content: "A" },
+        ] })).json()
+        expect(answer.choices[0].finish_reason).toBe("stop")
+        expect(answer.usage.prompt_tokens).toBe(1400)
+        expect(JSON.parse(fs.readFileSync(`${record}.results`, "utf8"))).toEqual([
+          { id: "call_fake2", content: "B", isError: false },
+          { id: "call_fake1", content: "A", isError: false },
+        ])
+      } finally {
+        delete process.env.FAKE_TUI_USAGE_DELAY_MS
+      }
+    })
+  }, 30_000)
+
+  test("serial policy labels the second tool delivery without counting the first generation again", async () => {
+    await withCall(async () => {
+      set("FAKE_TUI_CALL", JSON.stringify([
+        { name: "read", arguments: { path: "a.txt" } },
+        { name: "read", arguments: { path: "b.txt" } },
+      ]))
+      const request = async (messages) => (await call({ messages, parallel_tool_calls: false })).json()
+      const first = await request(asked)
+      expect(first.choices[0].message.tool_calls.map((tool) => tool.id)).toEqual(["call_fake1"])
+      expect(first.usage.prompt_tokens).toBe(1200)
+      const afterFirst = [...asked, first.choices[0].message, { role: "tool", tool_call_id: "call_fake1", content: "A" }]
+      const second = await request(afterFirst)
+      expect(second.choices[0].message.tool_calls.map((tool) => tool.id)).toEqual(["call_fake2"])
+      expect(second.usage).toEqual({ magpie_usage_state: "tool_handoff" })
+      const last = await request([...afterFirst, second.choices[0].message, { role: "tool", tool_call_id: "call_fake2", content: "B" }])
+      expect(last.choices[0].finish_reason).toBe("stop")
+      expect(last.usage.prompt_tokens).toBe(1400)
+    })
+  }, 30_000)
+
+  test("late usage is recovered once when the next callback belongs to the same generation", async () => {
+    await withCall(async () => {
+      set("FAKE_TUI_CALL", JSON.stringify([
+        { name: "read", arguments: { path: "a.txt" } },
+        { name: "read", arguments: { path: "b.txt" } },
+      ]))
+      // well past the first response's wait for its counts (up to ~2s),
+      // and waited on as a state, not a duration
+      set("FAKE_TUI_USAGE_DELAY_MS", "6000")
+      fs.rmSync(`${record}.usage`, { force: true })
+      try {
+        const request = async (messages) => (await call({ messages, parallel_tool_calls: false })).json()
+        const first = await request(asked)
+        expect(first.usage).toEqual({ magpie_usage_state: "unavailable" })
+        while (!fs.existsSync(`${record}.usage`)) await Bun.sleep(50)
+        const afterFirst = [...asked, first.choices[0].message, { role: "tool", tool_call_id: "call_fake1", content: "A" }]
+        const second = await request(afterFirst)
+        expect(second.usage).toEqual({
+          magpie_usage_state: "tool_handoff",
+          magpie_deferred: { prompt_tokens: 1200, completion_tokens: 30, cached_tokens: 0, cache_write_tokens: 0 },
+        })
+        const last = await request([...afterFirst, second.choices[0].message, { role: "tool", tool_call_id: "call_fake2", content: "B" }])
+        expect(last.usage.prompt_tokens).toBe(1400)
+        expect(last.usage.magpie_deferred).toBeUndefined()
+      } finally {
+        delete process.env.FAKE_TUI_USAGE_DELAY_MS
+      }
+    })
+  }, 30_000)
+
   test("a result no agy waits on any more (gone past its wait) starts a turn of its own, the conversation typed in", async () => {
     await withCall(async () => {
       set("AGY_TUI_PARK_TIMEOUT_MS", "300")
@@ -1088,6 +1240,107 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       } finally {
         delete process.env.AGY_TUI_PARK_TIMEOUT_MS
       }
+    })
+  }, 30_000)
+
+  test("the generation deadline restarts when a parked tool result arrives", async () => {
+    await withCall(async () => {
+      const previous = process.env.AGY_TUI_TURN_TIMEOUT_MS
+      process.env.AGY_TUI_TURN_TIMEOUT_MS = "600"
+      try {
+        const first = (await (await call({ messages: asked })).json()).choices[0]
+        expect(first.finish_reason).toBe("tool_calls")
+        await Bun.sleep(850)
+        const second = await call({
+          messages: [...asked, first.message, { role: "tool", tool_call_id: "call_fake1", content: "hello" }],
+        })
+        expect(second.status).toBe(200)
+        expect((await second.json()).choices[0].finish_reason).toBe("stop")
+      } finally {
+        if (previous === undefined) delete process.env.AGY_TUI_TURN_TIMEOUT_MS
+        else process.env.AGY_TUI_TURN_TIMEOUT_MS = previous
+      }
+    })
+  }, 30_000)
+
+  test("a tool result followed by translated user text and image resumes the parked terminal", async () => {
+    await withCall(async () => {
+      const first = (await (await call({ messages: asked })).json()).choices[0]
+      expect(first.finish_reason).toBe("tool_calls")
+      const started = fs.readFileSync(`${record}.turn`, "utf8")
+      const messages = [
+        ...asked,
+        first.message,
+        { role: "tool", tool_call_id: "call_fake1", content: "error reading a.txt", is_error: true },
+        { role: "user", content: "<system-reminder>Keep the error.</system-reminder>" },
+        { role: "user", content: [{ type: "text", text: "Describe this screenshot." }, { type: "image_url", image_url: { url: pngURL } }] },
+      ]
+      const res = await call({ messages })
+      const { choices: [answer], usage } = await res.json()
+      expect(res.status).toBe(200)
+      expect(answer.finish_reason).toBe("stop")
+      expect(usage.prompt_tokens_details.cached_tokens).toBe(1100)
+      expect(fs.readFileSync(`${record}.turn`, "utf8")).toBe(started)
+      expect(JSON.parse(fs.readFileSync(`${record}.result`, "utf8"))).toEqual({
+        id: "call_fake1",
+        isError: true,
+        content: [
+          { type: "text", text: "error reading a.txt" },
+          { type: "text", text: "[User message after the tool result]" },
+          { type: "text", text: "<system-reminder>Keep the error.</system-reminder>" },
+          { type: "text", text: "[User message after the tool result]" },
+          { type: "text", text: "Describe this screenshot." },
+          { type: "image", mimeType: "image/png", data: PNG.toString("base64") },
+        ],
+      })
+      delete process.env.FAKE_TUI_CALL
+      fs.rmSync(`${record}.result`)
+      const retry = await call({ messages })
+      expect(retry.status).toBe(200)
+      await retry.json()
+      expect(fs.existsSync(`${record}.result`)).toBe(false)
+    })
+  }, 30_000)
+
+  test("a tool result with video is replayed when the waiting MCP call cannot carry it", async () => {
+    await withCall(async () => {
+      const first = (await (await call({ messages: asked })).json()).choices[0]
+      expect(first.finish_reason).toBe("tool_calls")
+      delete process.env.FAKE_TUI_CALL
+      const res = await call({ messages: [
+        ...asked,
+        first.message,
+        { role: "tool", tool_call_id: "call_fake1", content: [
+          { type: "text", text: "The captured clip." },
+          { type: "video_url", video_url: { url: mp4URL } },
+        ] },
+      ] })
+      expect(res.status).toBe(200)
+      expect((await res.json()).choices[0].finish_reason).toBe("stop")
+      expect(fs.existsSync(`${record}.result`)).toBe(false)
+      const replay = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+      expect(replay.prompt).toContain("The captured clip.")
+      expect(replay.media).toEqual([{ name: "video-1.mp4", base64: MP4.toString("base64") }])
+    })
+  }, 30_000)
+
+  test("multiple tool results are replayed with their user message instead of dropping a result", async () => {
+    await withCall(async () => {
+      const first = (await (await call({ messages: asked })).json()).choices[0]
+      expect(first.finish_reason).toBe("tool_calls")
+      delete process.env.FAKE_TUI_CALL
+      const res = await call({ messages: [
+        ...asked,
+        { ...first.message, tool_calls: [...first.message.tool_calls, { id: "call_other", type: "function", function: { name: "read", arguments: '{"path":"b.txt"}' } }] },
+        { role: "tool", tool_call_id: "call_fake1", content: "first result" },
+        { role: "tool", tool_call_id: "call_other", content: "second result failed", is_error: true },
+        { role: "user", content: "Explain both results." },
+      ] })
+      expect(res.status).toBe(200)
+      expect((await res.json()).choices[0].finish_reason).toBe("stop")
+      expect(fs.existsSync(`${record}.result`)).toBe(false)
+      const { prompt } = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+      expect(prompt).toContain("first result\n\nTool: [error result of call_other]\nsecond result failed\n\nUser: Explain both results.")
     })
   }, 30_000)
 
@@ -1142,11 +1395,11 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     const turnRec = () => JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
     const startRec = () => JSON.parse(fs.readFileSync(record, "utf8"))
     const brain = path.join(home, ".gemini", "antigravity-cli", "brain")
-    const chat = (messages, more = {}) => handle(home, "agy-tui://local/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-3.1-pro-low", messages, ...more }) })
-    const say = async (answer, messages, more) => {
+    const chat = (messages, more = {}, account = home) => handle(account, "agy-tui://local/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-3.1-pro-low", messages, ...more }) })
+    const say = async (answer, messages, more, account) => {
       set("FAKE_TUI_ANSWER", answer)
       fs.rmSync(record, { force: true })
-      const res = await chat(messages, more)
+      const res = await chat(messages, more, account)
       expect(res.status).toBe(200)
       return (await res.json()).choices[0].message
     }
@@ -1205,26 +1458,31 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     // another folder adds it beside the last: instructions that change every
     // turn, a cache that never holds (plugins#1963, seen with agy 1.5.23)
     test("a conversation carried on runs in the folders its turn before ran in, its HOME with tools too; a folder taken gets one of its own", async () => {
+      set("AGY_PATH", resumes)
+      const account = path.join(tmp, "workspace-reuse-account")
+      fs.mkdirSync(path.dirname(tokenFile(account)), { recursive: true })
+      fs.writeFileSync(tokenFile(account), "")
       const withTools = { tools: [READ] }
       const m1 = [{ role: "user", content: "same folders" }]
-      await say("folders kept", m1, withTools)
+      await say("folders kept", m1, withTools, account)
       const first = startRec()
       const id = `fake-conversation-${turnRec().pid}`
-      expect(first.home).not.toBe(home)
+      expect(first.home).not.toBe(account)
       await settled()
       expect(fs.existsSync(first.dir)).toBe(false)
       const m2 = [...m1, { role: "assistant", content: "folders kept" }, { role: "user", content: "again" }]
-      await say("again kept", m2, withTools)
+      await say("again kept", m2, withTools, account)
       expect(turnRec().conversation).toBe(id)
       expect(startRec()).toMatchObject({ dir: first.dir, home: first.home })
       // and across a restart: the list keeps the paths
-      expect(JSON.parse(fs.readFileSync(keptFile, "utf8")).kept.some((e) => e.place?.ws === first.dir && e.place?.ownHome === first.home)).toBe(true)
+      const accountKept = path.join(account, "agy-tui-conversations.json")
+      expect(JSON.parse(fs.readFileSync(accountKept, "utf8")).kept.some((e) => e.place?.ws === first.dir && e.place?.ownHome === first.home)).toBe(true)
       // a folder something else has now is never shared
       await settled()
       fs.mkdirSync(first.dir)
       try {
         const m3 = [...m2, { role: "assistant", content: "again kept" }, { role: "user", content: "once more" }]
-        await say("elsewhere", m3, withTools)
+        await say("elsewhere", m3, withTools, account)
         expect(turnRec().conversation).toBe(id)
         expect(startRec().dir).not.toBe(first.dir)
         expect(fs.existsSync(first.dir)).toBe(true)
@@ -1293,27 +1551,71 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         }
       }
     }, 30_000)
-    test("the agy left for a chat's next request is started with its conversation, once the turn's has gone", async () => {
+    test("follow-ups reuse the same live terminal and only send the new message", async () => {
       const starts = `${record}.starts`
       const read = () => (fs.existsSync(starts) ? fs.readFileSync(starts, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [])
       fs.rmSync(starts, { force: true })
+      set("AGY_PATH", resumes)
       process.env.AGY_TUI_SPARES = "1"
       try {
         const m1 = [{ role: "user", content: "with a spare" }]
         await say("spared", m1)
-        const id = `fake-conversation-${turnRec().pid}`
-        // beside the spare for a new chat, one for this chat's next request
-        const carrying = () => read().find((s) => s.args.includes("--conversation"))
-        for (let i = 0; i < 200 && !carrying(); i++) await Bun.sleep(25)
-        const spare = carrying()
-        expect(spare.args[spare.args.indexOf("--conversation") + 1]).toBe(id)
-        // (the fake's answer is what its environment had when it started)
-        expect((await say("spared", [...m1, { role: "assistant", content: "spared" }, { role: "user", content: "go on" }])).content).toBe("spared")
-        expect(turnRec()).toMatchObject({ pid: spare.pid, conversation: id, prompt: "go on" })
+        const pid = turnRec().pid
+        const id = `fake-conversation-${pid}`
+        const messages = [...m1]
+        for (let i = 1; i <= 3; i++) {
+          const prompt = `go on ${i}`
+          messages.push({ role: "assistant", content: "spared" }, { role: "user", content: prompt })
+          expect((await say("spared", messages)).content).toBe("spared")
+          expect(turnRec()).toMatchObject({ pid, conversation: id, prompt })
+        }
+        expect(read().filter((s) => s.args.includes("--conversation"))).toEqual([])
+        await settled()
+        messages.push({ role: "assistant", content: "spared" }, { role: "user", content: "resume after exit" })
+        expect((await say("resumed", messages)).content).toBe("resumed")
+        expect(turnRec()).toMatchObject({ conversation: id, prompt: "resume after exit" })
+        expect(turnRec().pid).not.toBe(pid)
         await settled()
         for (const s of read()) expect(() => process.kill(s.pid, 0)).toThrow()
       } finally {
         process.env.AGY_TUI_SPARES = "0"
+        await settled()
+      }
+    }, 30_000)
+
+    test("identical histories from two gateway callers keep separate live conversations", async () => {
+      set("AGY_PATH", resumes)
+      set("FAKE_TUI_ANSWER_PID", "1")
+      process.env.AGY_TUI_SPARES = "1"
+      const sharedHome = path.join(tmp, "shared-account")
+      fs.mkdirSync(path.dirname(tokenFile(sharedHome)), { recursive: true })
+      fs.writeFileSync(tokenFile(sharedHome), "")
+      const opening = [{ role: "user", content: "shared opening" }]
+      const ask = async (caller, messages) => {
+        const response = await handle(sharedHome, "agy-tui://local/chat/completions", {
+          headers: { "x-magpie-caller-id": caller, "x-magpie-session": "same" },
+          body: JSON.stringify({ model: "gemini-3.1-pro-low", messages }),
+        })
+        const result = await response.json()
+        expect(result.error?.message).toBeUndefined()
+        expect(response.status).toBe(200)
+        const content = result.choices[0].message.content
+        expect(content).toMatch(/^answer from \d+$/)
+        const pid = Number(content.slice("answer from ".length))
+        const id = `fake-conversation-${pid}`
+        return { content, pid, id }
+      }
+      try {
+        const [alice, bob] = await Promise.all([ask("alice", opening), ask("bob", opening)])
+        expect(alice.pid).not.toBe(bob.pid)
+        for (const [caller, previous] of [["alice", alice], ["bob", bob]]) {
+          const follow = [...opening, { role: "assistant", content: previous.content }, { role: "user", content: "go on" }]
+          expect(await ask(caller, follow)).toEqual(previous)
+          expect(turnRec()).toMatchObject({ pid: previous.pid, prompt: "go on", conversation: previous.id })
+        }
+      } finally {
+        process.env.AGY_TUI_SPARES = "0"
+        delete process.env.FAKE_TUI_ANSWER_PID
         await settled()
       }
     }, 30_000)
@@ -1380,6 +1682,30 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       await settled()
       expect(fs.existsSync(path.join(home, ".gemini", "antigravity-cli", "conversations", `${id}.db`))).toBe(false)
       expect(fs.existsSync(path.join(brain, id))).toBe(false)
+    }, 30_000)
+
+    test("a lost retained session is rebuilt with the complete request history", async () => {
+      const history = longChat("lost")
+      expect((await say("answer before the session was lost", history)).content).toBe("answer before the session was lost")
+      const lost = turnRec().conversation
+      expect(lost).toMatch(/^[0-9a-f-]{36}$/)
+      const messages = [
+        ...history,
+        { role: "assistant", content: "answer before the session was lost" },
+        { role: "user", content: "continue on this worker" },
+      ]
+      set("FAKE_TUI_FORGETS_ID", lost)
+      try {
+        expect((await say("reconstructed", messages)).content).toBe("reconstructed")
+        const restored = turnRec().conversation
+        expect(restored).toMatch(/^[0-9a-f-]{36}$/)
+        expect(restored).not.toBe(lost)
+        expect(turnRec().prompt).toBe("continue on this worker")
+        const db = path.join(home, ".gemini", "antigravity-cli", "conversations", `${restored}.db`)
+        expect(seededSteps(db)).toEqual(seedSteps(messages).steps)
+      } finally {
+        delete process.env.FAKE_TUI_FORGETS_ID
+      }
     }, 30_000)
 
     test("a chat that fits, or AGY_TUI_SEED=0, is typed in as before", async () => {
@@ -1465,6 +1791,8 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
   const said = []
   const seen = []
   const offeredSeen = []
+  let seededHistorySeen = false
+  let rebuiltToolResultSeen = false
   let fake
   const saved = {}
   const set = (k, v) => { saved[k] = process.env[k]; process.env[k] = v }
@@ -1483,18 +1811,28 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
         const answered = (body.contents?.at(-1)?.parts ?? []).find((p) => p.functionResponse)?.functionResponse
         const piece = (parts) => new Response(`data: ${JSON.stringify({ candidates: [{ content: { role: "model", parts }, finishReason: "STOP", index: 0 }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 4, totalTokenCount: 14 } })}\r\n\r\n`, { headers: { "Content-Type": "text/event-stream" } })
         if (answered) {
-          offeredSeen.push(answered)
+          offeredSeen.push(body.contents.at(-1).parts)
           const said = JSON.stringify(answered.response ?? {})
           return piece([{ text: said.includes("HELLO FROM THE CLIENT") ? "The file says HELLO FROM THE CLIENT." : `no output: ${said.slice(0, 200)}` }])
+        }
+        if (offered.includes("mcp_magpie_read") && JSON.stringify(body.contents?.at(-1) ?? {}).includes("read both fixtures together")) {
+          return piece(["one.txt", "two.txt"].map((file) => ({
+            functionCall: { name: "mcp_magpie_read", args: { path: file, toolSummary: `reading ${file}` } },
+            thoughtSignature: "c2ln",
+          })))
         }
         if (offered.includes("mcp_magpie_read") && JSON.stringify(body.contents?.at(-1) ?? {}).includes("read notes.txt with the tool")) {
           offeredSeen.push(body.tools)
           return piece([{ text: "Let me look." }, { functionCall: { name: "mcp_magpie_read", args: { path: "notes.txt", toolSummary: "reading notes" } }, thoughtSignature: "c2ln" }])
         }
         let last = ""
+        let seededPromptSeen = false
         for (const c of body.contents ?? []) for (const p of c.parts ?? []) {
           if (c.role === "user" && p.text) last = p.text
           if (c.role === "user" && p.inlineData) seen.push(p.inlineData)
+          if (c.role === "user" && p.text?.includes("Start of seeded history.")) seededHistorySeen = true
+          if (c.role === "user" && p.text?.includes("[result of call_other_worker]\nresult from the first worker")) rebuiltToolResultSeen = true
+          if (c.role === "user" && p.text?.includes("hello agy-tui, after the long history")) seededPromptSeen = true
         }
         said.push(last)
         const saw = seen.some((d) => d.mimeType === "image/png" && d.data === PNG.toString("base64"))
@@ -1521,7 +1859,7 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
             },
           }), { headers: { "Content-Type": "text/event-stream" } })
         }
-        const reply = last.includes("describe the picture") ? (saw ? "a one-pixel picture" : "no picture came") : last.includes("hello agy-tui") ? "pong from the fake" : last.includes("say nothing") ? null : "a title"
+        const reply = last.includes("describe the picture") ? (saw ? "a one-pixel picture" : "no picture came") : seededPromptSeen || last.includes("hello agy-tui") ? "pong from the fake" : last.includes("say nothing") ? null : "a title"
         if (reply === null) return new Response(JSON.stringify({ error: { code: 400, message: "the fake refused", status: "INVALID_ARGUMENT" } }), { status: 400, headers: { "Content-Type": "application/json" } })
         const chunk = {
           candidates: [{ content: { role: "model", parts: [{ text: reply }] }, finishReason: "STOP", index: 0 }],
@@ -1542,6 +1880,8 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     const none = "http://127.0.0.1:9"
     set("XDG_STATE_HOME", state)
     set("AGY_PATH", agy)
+    // These tests assert that their conversations and attachments are removed.
+    set("AGY_TUI_CARRY", "0")
     set("GEMINI_API_KEY", "fake-key")
     set("GOOGLE_GEMINI_BASE_URL", `http://127.0.0.1:${fake.port}`)
     for (const k of ["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"]) set(k, none)
@@ -1563,19 +1903,50 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     return left()
   }
 
-  const ask = (content, stream) => handle(home, "agy-tui://local/chat/completions", {
+  const ask = (content, stream, headers) => handle(home, "agy-tui://local/chat/completions", {
     method: "POST",
+    headers,
     body: JSON.stringify({ model: "gemini-3.1-pro-low", stream, messages: [{ role: "user", content }] }),
   })
 
   test("a message is typed into agy, and its answer comes back", async () => {
-    const res = await ask("hello agy-tui", false)
+    const res = await ask("hello agy-tui", false, { "x-magpie-caller-id": "test-caller", "x-magpie-session": "smoke" })
     const body = await res.json()
     expect(res.status).toBe(200)
     expect(body.choices[0].message.content).toBe("pong from the fake")
     expect(said.some((s) => s.includes("hello agy-tui"))).toBe(true)
     // the turn's conversation is gone from the account's home
     expect(await emptied(brain)).toEqual([])
+  }, 180_000)
+
+  test("a cold worker rebuilds a long tool conversation in a seeded workspace with spaces and Unicode", async () => {
+    const seededHome = path.join(state, "账号 #2")
+    const config = path.join(seededHome, ".gemini", "antigravity-cli")
+    fs.mkdirSync(config, { recursive: true })
+    fs.writeFileSync(path.join(config, "settings.json"), JSON.stringify({ modelProvider: "gemini" }))
+    fs.writeFileSync(tokenFile(seededHome), "")
+    const earlier = "earlier context "
+    const res = await handle(seededHome, "agy-tui://local/chat/completions", {
+      headers: { "x-magpie-caller-id": "test-caller", "x-magpie-session": "other-worker" },
+      signal: AbortSignal.timeout(20_000),
+      body: JSON.stringify({
+        model: "gemini-3.1-pro-low",
+        messages: [
+          { role: "user", content: `Start of seeded history. ${earlier.repeat(Math.ceil(INPUT_BUDGET / earlier.length))}` },
+          { role: "assistant", content: "I have that context." },
+          { role: "user", content: "Read the fixture." },
+          { role: "assistant", content: null, tool_calls: [{ id: "call_other_worker", type: "function", function: { name: "read", arguments: "{}" } }] },
+          { role: "tool", tool_call_id: "call_other_worker", content: "result from the first worker" },
+          { role: "user", content: "<system-reminder>Continue with the tool result.</system-reminder>\nhello agy-tui, after the long history" },
+        ],
+      }),
+    })
+    const body = await res.json()
+    expect(body.error).toBeUndefined()
+    expect(res.status).toBe(200)
+    expect(body.choices[0].message.content).toBe("pong from the fake")
+    expect(seededHistorySeen).toBe(true)
+    expect(rebuiltToolResultSeen).toBe(true)
   }, 180_000)
 
   test("an image reaches Gemini as the image it was, beside the text, and nothing of it is kept", async () => {
@@ -1586,6 +1957,34 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     expect(said.some((s) => s.includes("describe the picture") && !s.includes("image-1.png"))).toBe(true)
     // agy's copy of the upload is in the conversation, which goes with the turn
     expect(await emptied(brain)).toEqual([])
+  }, 180_000)
+
+  test("a JPEG tool result reaches Gemini when the original TUI turn is gone", async () => {
+    const jpeg = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAACAAIDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABgf/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCLAGVxf//Z"
+    const toolCall = { id: "call_read_image", type: "function", function: { name: "read", arguments: '{"path":"qa_car_solid.png"}' } }
+    const messages = [
+      { role: "user", content: "Read the rendered screenshot." },
+      { role: "assistant", content: null, tool_calls: [toolCall] },
+      { role: "tool", tool_call_id: toolCall.id, content: [{ type: "image_url", image_url: { url: `data:image/jpeg;base64,${jpeg}` } }] },
+    ]
+    const from = seen.length
+    const temp = path.join(state, "赛车 图片")
+    const previous = process.env.TEMP
+    fs.mkdirSync(temp)
+    if (process.platform === "win32") process.env.TEMP = temp
+    try {
+      const res = await handle(home, "agy-tui://local/chat/completions", {
+        body: JSON.stringify({ model: "gemini-3.1-pro-low", messages }),
+      })
+      const body = await res.json()
+      expect(body.error).toBeUndefined()
+      expect(res.status).toBe(200)
+      expect(seen.slice(from)).toContainEqual({ mimeType: "image/jpeg", data: jpeg })
+      expect(await emptied(brain)).toEqual([])
+    } finally {
+      if (previous === undefined) delete process.env.TEMP
+      else process.env.TEMP = previous
+    }
   }, 180_000)
 
   test("a video and a TIFF reach Gemini as what they were, and nothing of them is kept", async () => {
@@ -1674,9 +2073,14 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
   test("with tools, the model's call ends the response with it, and its result, sent back, goes on in the same agy", async () => {
     const READ = { type: "function", function: { name: "read", description: "Read a file of the user's", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } } }
     const asked = [{ role: "user", content: "read notes.txt with the tool" }]
-    const call = (messages, stream) => handle(home, "agy-tui://local/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-3.1-pro-low", stream, tools: [READ], messages }) })
+    const call = (messages, stream) => handle(home, "agy-tui://local/chat/completions", {
+      method: "POST",
+      headers: { "x-magpie-caller-id": "test-caller", "x-magpie-session": "tools" },
+      body: JSON.stringify({ model: "gemini-3.1-pro-low", stream, tools: [READ], messages }),
+    })
     const config = path.join(home, ".gemini", "config", "mcp_config.json")
     const before = fs.readFileSync(config, "utf8")
+    const earlierHomes = new Set(fs.readdirSync(os.tmpdir()))
     const res = await call(asked, true)
     expect(res.status).toBe(200)
     const events = (await res.text()).split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)).choices[0])
@@ -1689,15 +2093,27 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     const decl = offeredSeen[0].flatMap((t) => t.functionDeclarations ?? []).find((d) => d.name === "mcp_magpie_read")
     expect(decl.description).toContain("Read a file of the user's")
     const message = { role: "assistant", content: "Let me look.", tool_calls: [{ id: tc.id, type: "function", function: tc.function }] }
-    const res2 = await call([...asked, message, { role: "tool", tool_call_id: tc.id, content: "HELLO FROM THE CLIENT" }], false)
+    const reminder = "<system-reminder>Reply in one sentence.</system-reminder>"
+    const res2 = await call([
+      ...asked, message,
+      { role: "tool", tool_call_id: tc.id, content: "HELLO FROM THE CLIENT" },
+      { role: "user", content: [
+        { type: "text", text: `${reminder}\nKeep the quoted file contents.` },
+        { type: "image_url", image_url: { url: pngURL } },
+      ] },
+    ], false)
     expect(res2.status).toBe(200)
     const body = await res2.json()
     expect(body.choices[0].finish_reason).toBe("stop")
     expect(body.choices[0].message.content).toBe("The file says HELLO FROM THE CLIENT.")
+    const resultOnWire = JSON.stringify(offeredSeen.at(-1))
+    expect(resultOnWire).toContain(reminder)
+    expect(resultOnWire).toContain("Keep the quoted file contents.")
+    expect(resultOnWire).toContain(PNG.toString("base64"))
     // the account's config is as it was, and nothing of the turn is kept
     expect(fs.readFileSync(config, "utf8")).toBe(before)
     expect(await emptied(brain)).toEqual([])
-    const homes = () => fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith("agy-tui-home-"))
+    const homes = () => fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith("agy-tui-home-") && !earlierHomes.has(n))
     for (let i = 0; i < 200 && homes().length; i++) await Bun.sleep(50)
     expect(homes()).toEqual([])
   }, 240_000)
@@ -1707,6 +2123,28 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     expect(res.status).toBe(401)
     expect(res.headers.get("X-Magpie-Sign-In")).toBe("expired")
   })
+
+  test("real agy delivers both tools whether the helper exposes one callback or the entire batch", async () => {
+    const messages = [{ role: "user", content: "read both fixtures together" }]
+    const tools = [{ type: "function", function: { name: "read", description: "Read a fixture", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } } }]
+    const call = () => handle(home, "agy-tui://local/chat/completions", {
+      headers: { "x-magpie-caller-id": "test-caller", "x-magpie-session": "batch" },
+      body: JSON.stringify({ model: "gemini-3.1-pro-low", tools, messages }),
+      signal: AbortSignal.timeout(20_000),
+    })
+    const paths = []
+    let reply = await (await call()).json()
+    for (let delivery = 0; delivery < 2 && reply.choices?.[0]?.finish_reason === "tool_calls"; delivery++) {
+      const message = reply.choices[0].message
+      paths.push(...message.tool_calls.map((tool) => JSON.parse(tool.function.arguments).path))
+      if (delivery) expect(reply.usage.magpie_usage_state).toBe("tool_handoff")
+      messages.push(message, ...message.tool_calls.toReversed().map((tool) => ({ role: "tool", tool_call_id: tool.id, content: "HELLO FROM THE CLIENT" })))
+      reply = await (await call()).json()
+    }
+    expect(paths.sort()).toEqual(["one.txt", "two.txt"])
+    expect(reply.error).toBeUndefined()
+    expect(reply.choices[0].message.content).toBe("The file says HELLO FROM THE CLIENT.")
+  }, 60_000)
 })
 
 describe("the caller's tools as agy's MCP tools", () => {
@@ -1812,12 +2250,17 @@ describe("the caller's tools as agy's MCP tools", () => {
     // the result, then the notes' text and images, as MCP blocks
     expect(resultContent(toolMsg, [after])).toEqual([
       { type: "text", text: toolMsg.content },
+      { type: "text", text: "[User message after the tool result]" },
       { type: "text", text: "[From the result of read (tool call call_fake1):]" },
       { type: "image", data: PNG.toString("base64"), mimeType: "image/png" },
       { type: "text", text: "<system-reminder>\nThe task list is empty.\n</system-reminder>" },
     ])
     expect(resultContent(toolMsg, [])).toBe(toolMsg.content)
-    expect(resultContent(toolMsg, [{ role: "user", content: "and this" }])).toEqual([{ type: "text", text: toolMsg.content }, { type: "text", text: "and this" }])
+    expect(resultContent(toolMsg, [sys])).toEqual([
+      { type: "text", text: toolMsg.content },
+      { type: "text", text: "[System message after the tool result]" },
+      { type: "text", text: "a note" },
+    ])
     expect(() => resultContent(toolMsg, [{ role: "user", content: [{ type: "input_audio", input_audio: { data: "", format: "wav" } }] }])).toThrow()
   })
 })

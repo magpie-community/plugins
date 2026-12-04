@@ -106,6 +106,27 @@ function fields(buf, fn) {
 
 const bytesOf = (v) => v instanceof Uint8Array ? v : ArrayBuffer.isView(v) ? new Uint8Array(v.buffer, v.byteOffset, v.byteLength) : v instanceof ArrayBuffer ? new Uint8Array(v) : null
 
+// The workspace URI in a new conversation's trajectory metadata.
+export function conversationWorkspace(home, id) {
+  const file = conversationDb(home, id)
+  const open = loadOpener()
+  if (!file || !open || !fs.existsSync(file)) return null
+  let db
+  try {
+    db = open(file)
+    const metadata = bytesOf(db.all("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'")[0]?.data)
+    let uri = null
+    if (metadata && fields(metadata, (field, wire, value) => {
+      if (field === 7 && wire === 2) uri = new TextDecoder().decode(value)
+    })) return uri
+  } catch {
+    // agy may still be writing the store.
+  } finally {
+    db?.close()
+  }
+  return null
+}
+
 // stepOf is a PLANNER_RESPONSE step's text (field 20.1 of its payload)
 // and thinking (field 20.3), each "" when it has none yet; null when the
 // payload isn't one.

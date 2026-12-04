@@ -33,9 +33,15 @@ A request's tools (`tools`, function tools) are given to the model through magpi
 
 ## Options (environment)
 
+Behind a load balancer, send the conversation history in each request. A worker without a matching terminal or saved conversation rebuilds from the supplied messages, including tool results. Long requests use agy's conversation store when available. The first generation on that worker may need to read the context again.
+
+When agy's transcript identifies a complete tool batch and all callbacks are available, the plugin can deliver them together and accept the results in any order. If the client sets `parallel_tool_calls: false` or agy exposes callbacks one at a time, the plugin continues to deliver them one at a time.
+
 - `AGY_PATH`: where agy is.
-- `AGY_TUI_TURN_TIMEOUT_MS`: the longest a turn may take, 15 minutes by default.
-- `AGY_TUI_PARK_TIMEOUT_MS`: how long a turn waits for a tool call's result, 10 minutes by default.
+- `AGY_TUI_TURN_TIMEOUT_MS`: the generation deadline per model step, 15 minutes by default.
+- `AGY_TUI_PARK_TIMEOUT_MS`: how long a turn waits for a tool result, 15 minutes by default.
+- `AGY_TUI_TRACE_RESUME=1`: log the request ID, continuation outcome, and the agy conversation ID or replay reason.
+- `AGY_TUI_REQUIRE_CALLER=1`: require the authenticated caller ID supplied by the Magpie gateway for shared service. Give each user a separate gateway key and send a stable, distinct `X-Magpie-Session` for each conversation. Keyed requests without a session use the gateway's conversation ID derived from the opening messages. Use a gateway build that forwards `X-Magpie-Caller-ID` from its authenticated key identity. No Magpie release sends that header yet, so with this set every request is refused.
 - `AGY_TUI_ATTACH_TIMEOUT_MS`: how long agy may take to attach a turn's images and videos, 15 seconds by default.
 - `AGY_TUI_SPARES=0`: no agy started ahead for the next request.
 - `AGY_TUI_CARRY=0`: every request in a new agy conversation, the chat pasted in whole, and no conversation kept.
