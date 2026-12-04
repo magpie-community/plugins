@@ -258,3 +258,123 @@ test("a single search_web whose step output normalizes the query still falls bac
     assert.deepEqual(result.content.map((p) => p.title), ["boot.dev", "symposium.dev", "open-code.ai", "sulat.com", "jsdelivr.com", "opencode-tutorial.com"])
   }, { pluginInput: ASKED_ONLY })
 })
+
+test("searchCalls entries are cleared when a turn ends or cancels so an unfinished search cannot poison the next turn", async () => {
+  await withKit(async (kit) => {
+    let turnNum = 0
+    let searchStartedResolve
+    const searchStarted = new Promise((r) => { searchStartedResolve = r })
+    kit.defaultPrompt = async (agent) => {
+      turnNum++
+      const spawn = kit.acpSpawns.at(-1)
+      if (turnNum === 1) {
+        // Turn 1 starts search_web for "rust 2026" and is cancelled before finishing.
+        agent.update({ sessionUpdate: "tool_call", toolCallId: "cancel-1", name: "search_web", title: "search_web", rawInput: { query: "rust 2026" }, status: "in_progress", kind: "search" })
+        searchStartedResolve()
+        await agent.waitCancel()
+        return { stopReason: "cancelled" }
+      }
+      // Turn 2 reuses the same live session and searches "rust  2026", whose step
+      // output agy normalized to "rust 2026". If cancel-1 remained unsettled in
+      // proc.searchCalls, "rust 2026" would stay in otherQueries and starve Turn 2.
+      const dir = path.join(stepsOf(spawn, agent.sessionId), "9")
+      fs.mkdirSync(dir, { recursive: true })
+      fs.writeFileSync(path.join(dir, "output.txt"), stepOutput("rust 2026", "rust-lang.org", "https://vertexaisearch.cloud.google.com/grounding-api-redirect/rust"))
+      agent.update({ sessionUpdate: "tool_call", toolCallId: "turn2-1", name: "search_web", title: "search_web", rawInput: { query: "rust  2026" }, status: "in_progress", kind: "search" })
+      agent.update({ sessionUpdate: "tool_call_update", toolCallId: "turn2-1", status: "completed" })
+      await agent.text("Rust 1.100.1.")
+      return { stopReason: "end_turn" }
+    }
+
+    const ac = new AbortController()
+    const res1Promise = kit.request(baseBody({ tools: [WEB_SEARCH], messages: [{ role: "user", content: "turn 1" }] }), { signal: ac.signal })
+    const res1 = await res1Promise
+    const reader = res1.body.getReader()
+    const readPump = (async () => {
+      try {
+        while (!(await reader.read()).done) {}
+      } catch {}
+    })()
+    await searchStarted
+    ac.abort()
+    await readPump
+
+    const [proc] = [...kit.module.__agyTestAllProcs]
+    assert.ok(proc)
+    for (let i = 0; i < 30 && proc.turn !== null; i++) await new Promise((r) => setTimeout(r, 20))
+    assert.equal(proc.searchCalls.size, 0, "cancelled turn must prune unfinished searchCalls")
+
+    const t0 = Date.now()
+    const parsed2 = await readSse(await kit.request(baseBody({
+      tools: [WEB_SEARCH],
+      messages: [{ role: "user", content: "turn 1" }, { role: "assistant", content: [] }, { role: "user", content: "turn 2" }],
+    })))
+    const elapsed = Date.now() - t0
+    assert.equal(kit.acpSpawns.length, 1, "turn 2 must reuse the same live session")
+    assert.ok(elapsed < 1000, `turn 2 should match immediately without 2s timeout, took ${elapsed}ms`)
+    const wsResult = parsed2.content.find((b) => b.type === "web_search_tool_result")
+    assert.deepEqual(wsResult?.content.map((p) => p.title), ["rust-lang.org"])
+    assert.equal(proc.searchCalls.size, 0, "completed turn must prune searchCalls")
+  }, { pluginInput: ASKED_ONLY })
+})
+
+test("a cancelled turn's search stops looking for its step output, and leaves the next turn's for that turn", async () => {
+  await withKit(async (kit) => {
+    let turnNum = 0
+    let searchEndedResolve
+    const searchEnded = new Promise((r) => { searchEndedResolve = r })
+    kit.defaultPrompt = async (agent) => {
+      turnNum++
+      const spawn = kit.acpSpawns.at(-1)
+      if (turnNum === 1) {
+        // Turn 1's search_web ends with no step output written yet, so the
+        // bridge is looking for it when the client leaves.
+        agent.update({ sessionUpdate: "tool_call", toolCallId: "left-1", name: "search_web", title: "search_web", rawInput: { query: "rust 2026" }, status: "in_progress", kind: "search" })
+        agent.update({ sessionUpdate: "tool_call_update", toolCallId: "left-1", status: "completed" })
+        searchEndedResolve()
+        await agent.waitCancel()
+        return { stopReason: "cancelled" }
+      }
+      // Turn 2 searches the same words. Its step output is on disk for longer
+      // than one look of turn 1's search before turn 2's own search ends: a
+      // search of turn 1 still looking would take it, and turn 2 would wait
+      // its two seconds out and answer with no sources.
+      const dir = path.join(stepsOf(spawn, agent.sessionId), "9")
+      fs.mkdirSync(dir, { recursive: true })
+      fs.writeFileSync(path.join(dir, "output.txt"), stepOutput("rust 2026", "rust-lang.org", "https://vertexaisearch.cloud.google.com/grounding-api-redirect/rust"))
+      await new Promise((r) => setTimeout(r, 350))
+      agent.update({ sessionUpdate: "tool_call", toolCallId: "turn2-1", name: "search_web", title: "search_web", rawInput: { query: "rust 2026" }, status: "in_progress", kind: "search" })
+      agent.update({ sessionUpdate: "tool_call_update", toolCallId: "turn2-1", status: "completed" })
+      await agent.text("Rust 1.100.1.")
+      return { stopReason: "end_turn" }
+    }
+
+    const ac = new AbortController()
+    const res1 = await kit.request(baseBody({ tools: [WEB_SEARCH], messages: [{ role: "user", content: "turn 1" }] }), { signal: ac.signal })
+    const reader = res1.body.getReader()
+    const readPump = (async () => {
+      try {
+        while (!(await reader.read()).done) {}
+      } catch {}
+    })()
+    await searchEnded
+    // let the search's first look at the folder happen before the client leaves
+    await new Promise((r) => setTimeout(r, 150))
+    ac.abort()
+    await readPump
+    const [proc] = [...kit.module.__agyTestAllProcs]
+    assert.ok(proc)
+    for (let i = 0; i < 30 && proc.turn !== null; i++) await new Promise((r) => setTimeout(r, 20))
+
+    const t0 = Date.now()
+    const parsed2 = await readSse(await kit.request(baseBody({
+      tools: [WEB_SEARCH],
+      messages: [{ role: "user", content: "turn 1" }, { role: "assistant", content: [] }, { role: "user", content: "turn 2" }],
+    })))
+    const elapsed = Date.now() - t0
+    assert.equal(kit.acpSpawns.length, 1, "turn 2 must reuse the same live session")
+    const wsResult = parsed2.content.find((b) => b.type === "web_search_tool_result")
+    assert.deepEqual(wsResult?.content.map((p) => p.title), ["rust-lang.org"])
+    assert.ok(elapsed < 1500, `turn 2's search should find its step output at once, took ${elapsed}ms`)
+  }, { pluginInput: ASKED_ONLY })
+})

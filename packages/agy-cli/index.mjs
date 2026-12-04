@@ -3676,7 +3676,7 @@ class Proc {
     const useId = "srvtoolu_" + randomUUID().replace(/-/g, "").slice(0, 24)
     const failed = update.status === "failed"
     if (failed) call.settled = true
-    const read = failed ? Promise.resolve(null) : this.#searchStep(call)
+    const read = failed ? Promise.resolve(null) : this.#searchStep(turn, call)
     read.catch(() => null).then((found) => {
       const query = call.query || searchedFor(found?.text)
       const pages = found ? pagesOfSearchWeb(found.text) : []
@@ -3694,11 +3694,21 @@ class Proc {
     })
   }
 
+  // A turn's searches are forgotten when it starts, is cancelled or ends:
+  // one agy never finished (the client left mid-search) would stay unsettled,
+  // and the next turn's search for the same words would wait its two seconds
+  // out and then pass its own step output over as that one's.
+  #clearSearchCalls() {
+    for (const call of this.searchCalls.values()) call.settled = true
+    this.searchCalls.clear()
+  }
+
   // The step output of the search_web call that just ended: agy writes it
-  // as the call ends, so it is looked for again for up to two seconds. An
-  // unmatched step output whose query belongs to another in-flight search is
-  // left for that search rather than taken as a fallback.
-  async #searchStep(call) {
+  // as the call ends, so it is looked for again for up to two seconds, or
+  // until the turn is cancelled or over. An unmatched step output whose query
+  // belongs to another in-flight search is left for that search rather than
+  // taken as a fallback.
+  async #searchStep(turn, call) {
     const { query, at: since } = call
     const sessionId = this.sessionId
     if (!this.agyDir || !sessionId) {
@@ -3707,6 +3717,7 @@ class Proc {
     }
     if (this.searchStepsRead.session !== sessionId) this.searchStepsRead = Object.assign(new Set(), { session: sessionId })
     const skip = this.searchStepsRead
+    const stopped = () => !turn || turn.cancelRequested || turn.finalized || this.dead
     const poll = (i) => {
       const others = [...this.searchCalls.values()].filter((c) => c !== call && !c.settled)
       const otherQueries = new Set(others.map((c) => c.query).filter((q) => q && q !== query))
@@ -3715,10 +3726,15 @@ class Proc {
     }
     try {
       for (let i = 0; i < 20; i++) {
+        if (stopped()) return null
         let found = await poll(i)
         while (found && skip.has(found.step)) {
+          if (stopped()) return null
           found = await poll(i)
         }
+        // the turn ended while the folder was read: what was found may be
+        // the next turn's step, which is that turn's to take
+        if (stopped()) return null
         if (found) {
           skip.add(found.step)
           return found
@@ -3748,6 +3764,7 @@ class Proc {
     // step's results went in (recordToolResults): where a rebase may cut
     // the session (sessionPrefix)
     turn.rowMarks = [messages.map((message) => ({ ...message }))]
+    this.#clearSearchCalls()
     this.turn = turn
     this.expectedMessages = messages.map((message) => ({ ...message }))
     this.historyInvalid = false
@@ -4156,6 +4173,7 @@ class Proc {
     if (turn.cancelRequested || turn.done || turn.finalized) return false
     if (turn.hasPendingMcp() || this.dead) return false
     turn.cancelRequested = true
+    this.#clearSearchCalls()
     turn.abortServerTools()
     turn.detach()
     if (this.expectedMessages && partialContent.length) {
@@ -4684,6 +4702,7 @@ class Proc {
       }
     }
     if (this.turn === turn) {
+      this.#clearSearchCalls()
       this.turn = null
       if (!this.stopping && !this.retiring) {
         if (this.canPark()) park(this)
