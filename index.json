@@ -6972,10 +6972,108 @@
               }
             }
           }
+        },
+        "0.2.0": {
+          "file": "tgz/magpie-community-middleware-session-title-0.2.0.tgz",
+          "integrity": "sha512-qMVT+2e+zj0iK5a5muNctQO6+U6fJb3AwY+q5KiYJKY3aL7mc2q14//gEatBuKhVSz1VuJ2ypI5bgLU4irGrRQ==",
+          "time": "2026-12-04T09:50:10.218Z",
+          "manifest": {
+            "name": "@magpie-community/middleware-session-title",
+            "version": "0.2.0",
+            "description": "Format automatic session titles across Claude Desktop, Claude Code, Codex, DeepSeek Harness (dsh), and custom clients: presets, custom format lines, verbs, timezone-aware dates, reply sanitization, and a visual settings page",
+            "type": "module",
+            "files": [
+              "session-title.middleware.js",
+              "icon.svg",
+              "page/*.html",
+              "page/*.css",
+              "page/*.js",
+              "page/*.svg",
+              "README.md"
+            ],
+            "keywords": [
+              "magpie",
+              "magpie-middleware",
+              "claude-desktop",
+              "claude-code",
+              "codex",
+              "dsh",
+              "session-title",
+              "naming",
+              "llm-gateway"
+            ],
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/session-title"
+            },
+            "magpie": {
+              "middleware": "./session-title.middleware.js",
+              "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByb2xlPSJpbWciIGFyaWEtbGFiZWw9IlNlc3Npb24gVGl0bGUiPgogIDxyZWN0IHdpZHRoPSI2NCIgaGVpZ2h0PSI2NCIgcng9IjE1IiBmaWxsPSIjMWUyMjJhIi8+CiAgPHBhdGggZD0iTTE0IDIwYTYgNiAwIDAgMSA2LTZoMjRhNiA2IDAgMCAxIDYgNnYxOWE2IDYgMCAwIDEtNiA2SDI5bC05IDZ2LTZhNiA2IDAgMCAxLTYtNlYyMHoiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSI0IiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+CiAgPHBhdGggZD0iTTI1IDI1aDE0TTMyIDI1djExIiBmaWxsPSJub25lIiBzdHJva2U9IiMzOGJkZjgiIHN0cm9rZS13aWR0aD0iNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+Cjwvc3ZnPgo=",
+              "page": {
+                "title": "Session Title",
+                "titles": {
+                  "zh": "会话命名"
+                },
+                "file": "page/index.html",
+                "icon": "page/icon.svg"
+              },
+              "permissions": [],
+              "options": {
+                "enabled": true,
+                "preset": "zh-dated",
+                "targets": [
+                  "claude-desktop-code"
+                ],
+                "rule": "{date} | {verb}丨{topic}",
+                "verbs": [
+                  "调研",
+                  "排查",
+                  "优化",
+                  "开发",
+                  "修复",
+                  "配置",
+                  "部署",
+                  "测试",
+                  "分析",
+                  "整理",
+                  "设计",
+                  "编写",
+                  "审查",
+                  "规划",
+                  "咨询",
+                  "调试",
+                  "迁移",
+                  "备份",
+                  "同步",
+                  "监控",
+                  "评估",
+                  "搭建",
+                  "评审",
+                  "学习",
+                  "讨论",
+                  "使用",
+                  "验证",
+                  "重构",
+                  "采集",
+                  "生成"
+                ],
+                "topicMaxChars": 12,
+                "topicLanguage": "zh",
+                "branch": true,
+                "branchPrefix": "claude/",
+                "dateFormat": "M.D",
+                "sanitizeResponse": false,
+                "prompt": "",
+                "today": ""
+              }
+            }
+          }
         }
       },
-      "latest": "0.1.0",
-      "readme": "# @magpie-community/middleware-session-title\n\nClaude Desktop asks the model for a session title when a Code session starts\n(it also asks for a git branch name). The request carries a fixed prompt and\nthe session's first message; the app then shows the returned title in the\nsidebar.\n\nThis middleware rewrites that request to a naming rule of your own: a format\nline with `{date}`, `{verb}` and `{topic}`, the list of verbs, the topic's\nlength, examples, or a whole prompt. The `<title>` / `<branch>` contract the\napp parses is kept, so a title still lands in the sidebar (and a branch name is\nstill offered when one is made).\n\nIt matches only the coding title request: the system prompt asks for\n`You write short session titles` and the user message is the\n`git branch name for a coding session` template. Chat/cowork title prompts\n(`agent chat session`) and every other request pass through unchanged.\n\n```sh\nmagpie plugin add @magpie-community/middleware-session-title\n```\n\nIn the app it's under **Plugins › Discover › Gateway middleware**; its\n**Options** button edits the rule in its row.\n\n## Options\n\nAll of them are optional; the defaults are the rule below.\n\n| Option | Default | |\n| --- | --- | --- |\n| `rule` | `{date} \\| {verb}丨{topic}` | The title format line. `{date}`, `{verb}` and `{topic}` are replaced as described to the model. |\n| `verbs` | 30 two-character Chinese verbs | The verbs `{verb}` may be; the prompt lists them. |\n| `topicMaxChars` | `12` | The longest `{topic}`, in characters. |\n| `topicLanguage` | `zh` | `zh`, `auto` (the description's language), or any language name. |\n| `dateFormat` | `M.D` | `YYYY`, `MM`, `DD`, `M` and `D` tokens. |\n| `branch` | `true` | Ask for a `<branch>` too. `false` leaves the app's own fallback. |\n| `branchPrefix` | `claude/` | The branch name's prefix. |\n| `examples` | two Chinese examples | `[{description, title, branch?}]`; `{date}`/`{today}` in a title become the date. `[]` removes them. |\n| `prompt` | empty | A full prompt template. When set it replaces the built-in prompt. Placeholders: `{today}`, `{session_description}`, `{verbs}`, `{topic_max_chars}`, `{date_format}`, `{branch_prefix}`, `{rule}`. A template without the description gets it appended; one without `<title>`/`<branch>` gets those instructions appended. |\n| `systemIncludes` | `You write short session titles` | The text the request's system prompt must contain. |\n| `promptIncludes` | `git branch name for a coding session` | The text the user message must contain. |\n| `today` | empty | A fixed date for the rule instead of the machine's today (tests, or a script that knows the session's day). |\n| `enabled` | `true` | Off turns the middleware into a pass-through. |\n\nOptions are set in the app, or:\n\n```sh\nmagpie plugin options session-title '{\"rule\":\"[{date}] {verb}: {topic}\",\"verbs\":[\"Research\",\"Build\",\"Fix\"],\"topicMaxChars\":20,\"topicLanguage\":\"auto\",\"examples\":[],\"branch\":false}'\n```\n\n## The default rule\n\n```\n12.3 | 调研丨网上开源agent项目\n```\n\n`{date}` is the machine's day as `month.day`; `{verb}` is one of the listed\ntwo-character verbs; `{topic}` is a short noun phrase without punctuation.\n\n### Why `丨` and not `｜`\n\nClaude Desktop syncs an automatic title to its CLI and reads the CLI's echo\nback. That round trip applies NFKC, which folds the full-width bar `｜`\n(U+FF5C) into ASCII `|` — a thinner glyph with tighter spacing. U+4E28 `丨`\n(a CJK vertical stroke, full-width in CJK fonts) survives NFKC and keeps the\nlook. Put `丨` in your rule if the sidebar matters; a full-width `｜` still\nworks, it just comes back half-width after the app's normalization.\n\nThe same title request also names Code tab chapters, so chapter names follow\nthe rule too. A full `prompt` can't tell the two apart, and neither can the\ngateway.\n\n## A full prompt\n\n```json\n{\n  \"prompt\": \"Name this coding session.\\nToday is {today}.\\nFirst message:\\n<description>{session_description}</description>\\nAnswer with <title>a short title</title> and <branch>claude/a-branch</branch>.\"\n}\n```\n\nAnything a template leaves out (the description, the title tags, the branch\ncontract) is appended, so the app's parser keeps working.\n\n## Tests\n\n`cases.json` runs with `scripts/middleware.mjs` (`check()`), the same way\nmagpie's gateway calls the hook; `session-title.test.mjs` adds the built\nprompt, option validation and the branch/title contracts.\n\n```sh\nbun test packages/session-title\n```\n"
+      "latest": "0.2.0",
+      "readme": "# @magpie-community/middleware-session-title\n\nCoding agents ask the model for a short session title when a conversation starts\n(and Claude Desktop Code also asks for a git branch name). Each client sends a\nfixed prompt with the session's opening text and parses a strict output format\nback into the sidebar.\n\nThis middleware rewrites those automatic title requests to a naming rule of your\nown — using built-in presets, a custom format line (`{date}`, `{verb}`,\n`{topic}`), verb lists, timezone-aware dates, examples, or a full prompt\ntemplate — while keeping every client's output contract intact (`<title>` /\n`<branch>` XML, JSON `{\"title\"}`, or plain text).\n\nBy default, only **Claude Desktop · Code** title requests are rewritten (same\ndefault as `0.1.0`). Additional targets (`claude-code`, `codex`, `dsh`,\n`claude-desktop-chat`) and non-streamed reply sanitization (`sanitizeResponse`)\nare opt-in.\n\nIt ships with a visual **Session Title** settings page (live preview, one-click\npresets, target toggles, bilingual EN/ZH following Magpie's language) and leaves\nevery non-matching request and SSE stream untouched.\n\n```sh\nmagpie plugin add @magpie-community/middleware-session-title\n```\n\nIn the app it appears under **Plugins › Discover › Gateway middleware**; once\ninstalled, open its **Session Title** page in the sidebar or click **Options**\nin its Installed row.\n\n## Built-in targets\n\n| Target | Default | Client | Protocols | Output contract |\n| --- | --- | --- | --- | --- |\n| `claude-desktop-code` | **on** | Claude Desktop Code tab | `anthropic` | `<title>` + optional `<branch>` |\n| `claude-code` | off (opt-in) | Claude Code CLI (`generate_session_title`) | `anthropic` | JSON `{\"title\": \"...\"}` (replaces only the title system block; billing & identity blocks stay byte-identical) |\n| `codex` | off (opt-in) | OpenAI Codex CLI / Desktop (`thread_title`) | `responses`, `chat` | JSON `{\"title\": \"...\"}` (leaves `instructions` and `text.format` schema untouched) |\n| `dsh` | off (opt-in) | DeepSeek Harness (`dsh` first-prompt & all-prompts) | `anthropic`, `chat` | Plain single-line title |\n| `claude-desktop-chat` | off (opt-in) | Claude Desktop Chat & Cowork tab | `anthropic` | `<title>` only |\n\nAny other client on any of Magpie's four protocols (`anthropic`, `chat`,\n`responses`, `gemini`) can be matched with `matchers`. Normal tool-bearing\ncoding turns are skipped automatically on `claude-code`, `codex`, and `dsh`.\nThe Responses `instructions` field is never rewritten (including by custom\nmatchers).\n\n> Note on `claude-code`: enabling `claude-code` rewrites its title-generation\n> system block (preserving the billing header and Claude Code identity blocks).\n> Because altering Claude Code requests is a user choice, `claude-code` is off\n> by default.\n\n## Built-in presets\n\n| Preset | Format | Example |\n| --- | --- | --- |\n| `zh-dated` (default) | `{date} \\| {verb}丨{topic}` | `12.3 \\| 排查丨移动端登录按钮失效` |\n| `en-dated` | `{date} \\| {verb}: {topic}` | `12.3 \\| Debug: Mobile login button` |\n| `compact` | `[{verb}] {topic}` | `[Fix] Mobile login button` |\n| `clean-zh` | `{topic}` | `移动端登录按钮失效` |\n| `clean-en` | `{topic}` | `Mobile login button bug` |\n\nWhenever you override `rule`, `verbs`, `topicLanguage`, or `branchPrefix`\nwithout providing explicit `examples`, the middleware synthesizes matching\nexamples automatically so the prompt never contradicts your rule.\n\n## Options\n\nAll options are optional; defaults match `0.1.0`.\n\n| Option | Default | Description |\n| --- | --- | --- |\n| `enabled` | `true` | `false` turns the middleware into a pass-through. |\n| `preset` | `zh-dated` | One of `zh-dated`, `en-dated`, `compact`, `clean-zh`, `clean-en`. Sets default `rule`, `verbs`, `topicMaxChars`, `topicLanguage`, `dateFormat`, and `examples`. |\n| `targets` | `[\"claude-desktop-code\"]` | Built-in targets to rewrite (`claude-desktop-code`, `claude-code`, `codex`, `dsh`, `claude-desktop-chat`). Set `[]` to disable built-ins and use only `matchers`. |\n| `rule` | preset default | Format line. `{date}`/`{today}`, `{verb}`, and `{topic}` are filled or instructed in the prompt. |\n| `verbs` | preset default | Array of allowed `{verb}` strings. |\n| `topicMaxChars` | preset default | Maximum length of `{topic}` in characters (1–200). |\n| `topicLanguage` | preset default | `zh`, `auto` (match description), `en`, or any language name. |\n| `dateFormat` | `M.D` | Tokens: `YYYY`, `YY`, `MM`, `DD`, `M`, `D`. |\n| `timezoneOffset` | local | Fixed UTC offset for `{date}`, e.g. `\"+08:00\"`, `\"-05:00\"`, `\"UTC\"`, or `-5`. Useful when Magpie runs in UTC on a server. |\n| `today` | empty | Fixed date string instead of computing today (for tests or scripts). |\n| `branch` | `true` | Ask for `<branch>` on coding targets that expect one. |\n| `branchPrefix` | `claude/` | Prefix for generated git branch names. |\n| `sanitizeResponse` | `false` (opt-in) | Clean matched **non-streamed (buffered JSON)** replies in `onResponse`: strip stray outer quotes or markdown code fences, flatten newlines, fix full-width `｜` to `丨` when `rule` uses `丨`, cap title at 200 chars, and normalize `<branch>` slugs to lowercase ASCII kebab-case (max 60 chars). **Streamed SSE replies (such as Codex and `dsh` with `stream: true`) are not cleaned**, because Magpie only invokes `onResponse` for non-streamed responses. |\n| `examples` | preset default | `[{description, title, branch?}]`; `{date}`/`{today}` become the formatted date. `[]` omits examples. |\n| `prompt` | empty | Full prompt template replacing the built-in prompt. Single-pass placeholders: `{today}`, `{date}`, `{session_description}`, `{verbs}`, `{topic_max_chars}`, `{date_format}`, `{branch_prefix}`, `{rule}`. Missing description or output contract instructions are appended automatically. |\n| `agents` | `[]` (all) | Limit rewriting to specific Magpie `ctx.agent` values (case-insensitive). |\n| `models` | `[]` (all) | Limit rewriting to specific model prefixes (matched at the start or after `/`). |\n| `protocols` | target default | Override protocols accepted by built-in targets (`anthropic`, `chat`, `responses`, `gemini`). |\n| `matchers` | `[]` | Custom matchers for any client/protocol (see below). |\n| `systemIncludes` | `You write short session titles` | System prompt substring for Claude Desktop targets. |\n| `promptIncludes` | `git branch name for a coding session` | User prompt substring for `claude-desktop-code`. |\n| `maxDescriptionChars` | `0` (unlimited) | Optional surrogate-safe cap on extracted session descriptions (`0` = no cap; positive integer `100`–`20000` truncates safely). |\n\nCLI examples:\n\n```sh\n# Opt in to Claude Code, Codex, and dsh with English dated titles\nmagpie plugin options session-title '{\"preset\":\"en-dated\",\"targets\":[\"claude-desktop-code\",\"claude-code\",\"codex\",\"dsh\"],\"timezoneOffset\":\"+08:00\"}'\n\n# Enable non-streamed reply sanitization for Claude Desktop\nmagpie plugin options session-title '{\"sanitizeResponse\":true}'\n```\n\n## Custom matchers (any protocol)\n\nAdd entries to `matchers` to rewrite title requests from any OpenAI Chat,\nOpenAI Responses, Anthropic Messages, or Gemini client:\n\n```json\n{\n  \"preset\": \"compact\",\n  \"matchers\": [\n    {\n      \"protocol\": \"chat\",\n      \"systemIncludes\": \"Generate a short conversation title\",\n      \"promptIncludes\": \"Conversation:\",\n      \"outputFormat\": \"plain\",\n      \"rewriteSystem\": true\n    }\n  ]\n}\n```\n\nEach matcher supports:\n\n- `protocol`: `\"anthropic\"`, `\"chat\"`, `\"responses\"`, `\"gemini\"`, or `\"any\"` (default `\"any\"`)\n- `systemIncludes` / `promptIncludes`: at least one non-empty substring to match\n- `descriptionTag`: optional XML tag name (e.g. `\"description\"` or `\"session\"`); if omitted, the entire user message is used as the description\n- `outputFormat`: `\"xml\"`, `\"json\"`, or `\"plain\"` (default `\"plain\"`)\n- `branch`: `true` to also request `<branch>` (only when `outputFormat` is `\"xml\"`)\n- `rewriteSystem`: `true` to replace the system block matching `systemIncludes` (requires a non-empty `systemIncludes`; ignored when `systemIncludes` is empty. On Responses, only matching `system`/`developer` items in `input` are rewritten; `instructions` is never modified)\n\n## Changes from 0.1.0\n\nFor a `0.1.0` user who keeps the default options, behavior on Claude Desktop\nCode requests is unchanged (same default target, same prompt wording, no reply\nrewriting, and no description cap). If you already customized `verbs`, `rule`,\n`topicLanguage`, or `branchPrefix` without passing explicit `examples`:\n\n- Built-in examples are now synthesized to match your custom `rule`/`verbs`/\n  `topicLanguage`/`branchPrefix` instead of repeating the default Chinese\n  examples. Pass `examples` explicitly (or `[]`) to pin them.\n- When `verbs` contains entries whose length is not 2 characters (for example\n  English verbs), the prompt now says `these verbs:` instead of\n  `these two-character verbs:`.\n\n## Why `丨` and not `｜`\n\nClaude Desktop syncs automatic titles through its CLI and reads the echo back.\nThat round trip applies Unicode NFKC, folding full-width `｜` (U+FF5C) into\nASCII `|`. U+4E28 `丨` (a CJK vertical stroke, full-width in CJK fonts) survives\nNFKC and keeps the visual spacing intact. With `sanitizeResponse: true`, any\nstray `｜` in a non-streamed reply is also normalized to `丨` when your rule\nuses `丨`.\n\n## Tests\n\n```sh\nHOME=$(mktemp -d) bun test packages/session-title\n```\n\n- `cases.json` runs through `scripts/middleware.mjs` (`check()`), covering real client request shapes across all four protocols, targets, and opt-in `onResponse` sanitization.\n- `session-title.test.mjs` covers 0.1.0 default preservation, opt-in target defaults, presets, example synthesis, placeholder injection safety, timezone math, malformed input fuzzing, immutability, and icon sync.\n- `page.test.mjs` audits the settings page CSP/sandbox compliance and exercises load, edit, preset, preview, reset, save, and EN/ZH localization flows.\n"
     },
     "@magpie-community/middleware-system-prompt": {
       "versions": {
