@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { CONTEXT, INPUT_BUDGET, agyEnv, contextOf, seedSteps, answerOf, attached, carriedOn, chatKey, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, agyEnv, contextOf, seedSteps, answerOf, attached, attachmentPaste, carriedOn, chatKey, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, writeMedia } from "./index.mjs"
 import { liveReply, liveText, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, resumed, writeConversation } from "./seed.mjs"
@@ -356,6 +356,15 @@ describe("attaching", () => {
     expect(pastedPaths(["/t/a/image-1.png", "/t/a/image-2.jpg"], "darwin")).toBe("/t/a/image-1.png\n/t/a/image-2.jpg")
     expect(pastedPaths(["/t/my dir/image-1.png", "/t/it's/x.png"], "linux")).toBe("'/t/my dir/image-1.png'\n'/t/it'\\''s/x.png'")
     expect(pastedPaths(["C:\\Users\\a\\image-1.png", "C:\\Users\\a b\\image-2.png"], "win32")).toBe("C:\\Users\\a\\image-1.png\n\"C:\\Users\\a b\\image-2.png\"")
+  })
+  test("Windows sends the whole bracketed attachment paste as console key events", () => {
+    const files = ["C:\\Temp\\赛 车\\image-1.jpg", "C:\\Temp\\image-2.png"]
+    const expected = `\x1b[200~${pastedPaths(files, "win32")}\x1b[201~`
+    const events = /\x1b\[0;0;(\d+);1;0;1_/g
+    const input = attachmentPaste(files, "win32")
+    expect(input.replace(events, "")).toBe("")
+    expect([...input.matchAll(events)].map((m) => String.fromCharCode(Number(m[1]))).join("")).toBe(expected)
+    expect(attachmentPaste(["/tmp/image.png"], "linux")).toBe("\x1b[200~/tmp/image.png\x1b[201~")
   })
   test("what agy's prompt shows attached is read from its screen", () => {
     expect(attached("x\n  ▸ 📎 1 media attached (file, 80 B, image/png)  (ctrl+o to expand)\n>")).toBe(1)
@@ -1410,6 +1419,8 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     const none = "http://127.0.0.1:9"
     set("XDG_STATE_HOME", state)
     set("AGY_PATH", agy)
+    // These tests assert that their conversations and attachments are removed.
+    set("AGY_TUI_CARRY", "0")
     set("GEMINI_API_KEY", "fake-key")
     set("GOOGLE_GEMINI_BASE_URL", `http://127.0.0.1:${fake.port}`)
     for (const k of ["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"]) set(k, none)
@@ -1454,6 +1465,34 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     expect(said.some((s) => s.includes("describe the picture") && !s.includes("image-1.png"))).toBe(true)
     // agy's copy of the upload is in the conversation, which goes with the turn
     expect(await emptied(brain)).toEqual([])
+  }, 180_000)
+
+  test("a JPEG tool result reaches Gemini when the original TUI turn is gone", async () => {
+    const jpeg = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAACAAIDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABgf/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCLAGVxf//Z"
+    const toolCall = { id: "call_read_image", type: "function", function: { name: "read", arguments: '{"path":"qa_car_solid.png"}' } }
+    const messages = [
+      { role: "user", content: "Read the rendered screenshot." },
+      { role: "assistant", content: null, tool_calls: [toolCall] },
+      { role: "tool", tool_call_id: toolCall.id, content: [{ type: "image_url", image_url: { url: `data:image/jpeg;base64,${jpeg}` } }] },
+    ]
+    const from = seen.length
+    const temp = path.join(state, "赛车 图片")
+    const previous = process.env.TEMP
+    fs.mkdirSync(temp)
+    if (process.platform === "win32") process.env.TEMP = temp
+    try {
+      const res = await handle(home, "agy-tui://local/chat/completions", {
+        body: JSON.stringify({ model: "gemini-3.1-pro-low", messages }),
+      })
+      const body = await res.json()
+      expect(body.error).toBeUndefined()
+      expect(res.status).toBe(200)
+      expect(seen.slice(from)).toContainEqual({ mimeType: "image/jpeg", data: jpeg })
+      expect(await emptied(brain)).toEqual([])
+    } finally {
+      if (previous === undefined) delete process.env.TEMP
+      else process.env.TEMP = previous
+    }
   }, 180_000)
 
   test("a video and a TIFF reach Gemini as what they were, and nothing of them is kept", async () => {

@@ -632,6 +632,19 @@ export function pastedPaths(files, platform = process.platform) {
   }).join("\n")
 }
 
+export function attachmentPaste(files, platform = process.platform) {
+  const paste = `\x1b[200~${pastedPaths(files, platform)}\x1b[201~`
+  if (platform !== "win32") return paste
+  // ConPTY drops the paste markers from ordinary VT input. Win32 input
+  // mode carries the whole paste as Unicode key-down events, markers and all.
+  // Each record is CSI Vk;Sc;Uc;Kd;Cs;Rc_, with Uc one UTF-16 code unit.
+  let input = ""
+  for (let i = 0; i < paste.length; i++) {
+    input += `\x1b[0;0;${paste.charCodeAt(i)};1;0;1_`
+  }
+  return input
+}
+
 // attached is how many files agy's prompt shows attached ("📎 2 media
 // attached"), 0 for none.
 export function attached(screen) {
@@ -1133,7 +1146,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         // pasted alone, the paths are attached, as files dragged onto the
         // terminal are; the turn waits until agy shows every one attached,
         // so a path agy took for text is never sent as the message
-        send({ write: `\x1b[200~${pastedPaths(files)}\x1b[201~` })
+        send({ write: attachmentPaste(files) })
         try {
           await waitFor("attachment", () => attached(screen) >= files.length, attachTimeout())
         } catch (error) {
