@@ -15,8 +15,10 @@ import { arch, cpus, homedir, hostname, release, totalmem, userInfo } from "node
 import { dirname, isAbsolute, join } from "node:path"
 import { createGunzip, gzipSync } from "node:zlib"
 
-const POLL_MS = 1000
-const SIGN_IN_MS = 5 * 60 * 1000
+// SIGN_IN is how a browser sign-in waits for WorkBuddy to confirm it:
+// asking every poll ms for at most total ms, each ask given ask ms to be
+// answered, and given up after unanswered asks in a row get no answer.
+const SIGN_IN = { poll: 1000, total: 5 * 60 * 1000, ask: 15000, unanswered: 3 }
 const EARLY_MS = 60 * 1000 // a token this close to its end is refreshed before a request
 const LEAD_MS = 5 * 60 * 1000 // and this close, magpie renews it ahead of time (auth.refresh)
 const AHEAD_MS = 10 * 86400 * 1000 // a sign-in this near its end is renewed before a request: its access token lives 28 days, its refresh token 30
@@ -206,7 +208,7 @@ class WBError extends Error {
 
 // call makes a request of WorkBuddy's plugin API, which answers
 // {code, msg, data}; a code but 0 is an error.
-async function call(site, method, path, headers = {}, body) {
+async function call(site, method, path, headers = {}, body, signal = AbortSignal.timeout(30000)) {
   const res = await fetch(site.endpoint + path, {
     method,
     headers: {
@@ -216,7 +218,7 @@ async function call(site, method, path, headers = {}, body) {
       ...headers,
     },
     body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(30000),
+    signal,
   })
   const text = await res.text()
   let env = {}
@@ -2683,28 +2685,84 @@ function coalesced(res, flushMs = FLUSH_MS, tap = null) {
 
 // ---- signing in -------------------------------------------------------------
 
+// unreached is what a sign-in says of a request to site that got no
+// answer at all, err as it failed: a WBError is WorkBuddy's own answer,
+// anything else never reached it or never came back. WorkBuddy's web page
+// may say "登录成功" by then, while magpie, asking copilot.tencent.com
+// through a proxy that holds the request, waited on "this finishes by
+// itself" (Bjing on Discord, 2026-12-04, with 全局代理 and the account's
+// usage read failing the same way); "The operation timed out." named
+// neither the host nor what was in the way.
+function unreached(site, err, times = 1) {
+  const host = new URL(site.endpoint).host
+  const why = String(err?.message ?? err).trim().replace(/\.$/, "")
+  const asked = times > 1 ? `${times} times in a row` : "in time"
+  return new Error(
+    `${site.name} (${host}) didn't answer ${asked}: ${why}. ` +
+      `A proxy, VPN or firewall between magpie and ${host} is holding the request: ` +
+      `pick another proxy for this subscription, or none, and sign in again.`,
+  )
+}
+
+// asked is path's answer, asked within ms or signal, whichever ends first.
+// The wait is bounded here as well, should a fetch not honour its signal.
+async function asked(site, path, headers, signal, ms) {
+  const timeout = AbortSignal.timeout(ms)
+  const either = signal ? AbortSignal.any([signal, timeout]) : timeout
+  let timer
+  const held = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new DOMException("The operation timed out.", "TimeoutError")), ms + 1000)
+  })
+  try {
+    return await Promise.race([call(site, "GET", path, headers, undefined, either), held])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 // poll asks path until WorkBuddy answers with data, retrying the codes
-// that mean "not yet".
-async function poll(site, path, headers, retry, deadline) {
+// that mean "not yet", until deadline or signal (magpie gave up on the
+// sign-in). A request that gets no answer is asked again, up to
+// SIGN_IN.unanswered times in a row, then the sign-in fails saying so.
+async function poll(site, path, headers, retry, deadline, signal) {
+  let missed = 0
+  let last
   for (;;) {
-    if (Date.now() > deadline) throw new Error(`${site.name} sign-in timed out`)
+    if (signal?.aborted) throw signal.reason ?? new DOMException("the sign-in was cancelled", "AbortError")
+    const left = deadline - Date.now()
+    if (left <= 0) {
+      if (missed) throw unreached(site, last, missed)
+      throw new Error(`${site.name} didn't confirm the sign-in within ${Math.round(SIGN_IN.total / 60000)} minutes; sign in again`)
+    }
     try {
-      const data = await call(site, "GET", path, headers)
+      const data = await asked(site, path, headers, signal, Math.min(SIGN_IN.ask, left))
+      missed = 0
       if (data && Object.keys(data).length) return data
     } catch (e) {
-      if (!(retry.includes(e.code) || e.status === 408 || e.status === 429)) throw e
+      if (signal?.aborted) throw e
+      if (!(e instanceof WBError)) {
+        last = e
+        if (++missed >= SIGN_IN.unanswered) throw unreached(site, e, missed)
+      } else if (retry.includes(e.code) || e.status === 408 || e.status === 429) missed = 0
+      else throw e
     }
-    await sleep(POLL_MS)
+    await sleep(SIGN_IN.poll)
   }
 }
 
 async function browserSignIn(site) {
-  const state = await call(site, "POST", `/v2/plugin/auth/state?platform=${encodeURIComponent(site.platform)}`, {
-    "X-No-Authorization": "true",
-    "X-No-User-Id": "true",
-    "X-No-Enterprise-Id": "true",
-    "X-No-Department-Info": "true",
-  }, {})
+  let state
+  try {
+    state = await call(site, "POST", `/v2/plugin/auth/state?platform=${encodeURIComponent(site.platform)}`, {
+      "X-No-Authorization": "true",
+      "X-No-User-Id": "true",
+      "X-No-Enterprise-Id": "true",
+      "X-No-Department-Info": "true",
+    }, {})
+  } catch (e) {
+    if (e instanceof WBError || e?.name === "AbortError") throw e
+    throw unreached(site, e)
+  }
   if (!state?.state || !state?.authUrl) throw new Error(`${site.name} gave no sign-in page`)
   const url = new URL(state.authUrl)
   if (url.protocol !== "https:") throw new Error(`${site.name}'s sign-in page isn't https`)
@@ -2719,11 +2777,12 @@ async function browserSignIn(site) {
     url: url.toString(),
     instructions: `Sign in to ${site.name} in the browser; this finishes by itself.`,
     method: "auto",
-    async callback() {
+    // magpie hands its signal (it gave up on the sign-in); OpenCode none
+    async callback(_code, { signal } = {}) {
       try {
-        const deadline = Date.now() + SIGN_IN_MS
+        const deadline = Date.now() + SIGN_IN.total
         const q = encodeURIComponent(state.state)
-        const token = await poll(site, `/v2/plugin/auth/token?state=${q}`, {}, [11217], deadline)
+        const token = await poll(site, `/v2/plugin/auth/token?state=${q}`, {}, [11217], deadline, signal)
         if (!token.accessToken) return { type: "failed", error: `${site.name} sent back no token` }
         let a = merge({}, token)
         const who = await poll(site, `/v2/plugin/login/account?state=${q}`, {
@@ -2731,7 +2790,7 @@ async function browserSignIn(site) {
           "X-Domain": domainOf(site, a),
           "X-No-User-Id": "true",
           "X-No-Enterprise-Id": "true",
-        }, [12151], deadline)
+        }, [12151], deadline, signal)
         a.uid = who.uid ?? ""
         const ent = await enterpriseOf(site, a, who)
         a.enterpriseId = ent.id
@@ -6246,4 +6305,4 @@ export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { settleMs: SETTLE_MS, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
+export const _internal = { settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
