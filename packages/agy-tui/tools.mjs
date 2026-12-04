@@ -10,8 +10,17 @@ import { ensureGeminiArrayItems } from "./array-items.mjs"
 import { sanitizePatternFields } from "./re2-pattern.mjs"
 import { fitTools } from "./tool-budget.mjs"
 import { expandToolSchema } from "./tool-schema.mjs"
+import { noted, shortenTools } from "./tool-names.mjs"
 
 const refuse = (message) => Object.assign(new Error(message), { status: 400 })
+
+// unfit is a 400 over something agy alone can't be given, which another
+// model's API may take as it is (a tool that isn't a function, a link to
+// an image, audio): magpie's routing group asks its next member for it,
+// where a request at fault (refuse) ends there. Older magpies read it as
+// refuse.
+export const SHAPE_REFUSED_HEADER = "X-Magpie-Shape-Refused"
+export const unfit = (message) => Object.assign(refuse(message), { headers: { [SHAPE_REFUSED_HEADER]: "1" } })
 
 function appendSchemaHint(node, hint) {
   if (!hint) return
@@ -173,7 +182,9 @@ function sanitizeInputSchema(schema) {
 // mcpToolsOf is the body's tools as MCP tools; none when it declares none
 // or turns them off (tool_choice "none"). A tool_choice naming one function
 // offers only that one. A tool agy can't be given (no name, a name used
-// twice, a schema that isn't an object) is refused, never dropped.
+// twice, a schema that isn't an object) is refused, never dropped. A name
+// too long for agy's functions goes under a short one (tool-names.mjs),
+// with `client`, the name the conversation knows, beside it.
 export function mcpToolsOf(body) {
   const list = body?.tools
   if (!Array.isArray(list) || !list.length) return []
@@ -183,10 +194,10 @@ export function mcpToolsOf(body) {
   const seen = new Set()
   const tools = []
   for (const entry of list) {
-    if (entry?.type && entry.type !== "function") throw refuse(`agy-tui offers function tools only; the request has a ${entry.type} tool`)
+    if (entry?.type && entry.type !== "function") throw unfit(`agy-tui offers function tools only; the request has a ${entry.type} tool`)
     const fn = entry?.function ?? entry
     const name = fn?.name
-    if (typeof name !== "string" || !/^[A-Za-z0-9_.:-]{1,64}$/.test(name)) throw refuse(`a tool without a valid name${typeof name === "string" ? ` (${JSON.stringify(name.slice(0, 80))})` : ""}`)
+    if (typeof name !== "string" || !/^[A-Za-z0-9_.:-]+$/.test(name)) throw refuse(`a tool without a valid name${typeof name === "string" ? ` (${JSON.stringify(name.slice(0, 80))})` : ""}`)
     if (seen.has(name)) throw refuse(`the tool ${name} is declared twice`)
     seen.add(name)
     if (selected && name !== selected) continue
@@ -200,5 +211,5 @@ export function mcpToolsOf(body) {
     tools.push({ name, description: typeof fn.description === "string" ? fn.description : "", inputSchema })
   }
   if (selected && !tools.length) throw refuse(`tool_choice names ${selected}, which the request doesn't declare`)
-  return fitTools(tools)
+  return fitTools(shortenTools(tools).map(noted)).map(noted)
 }

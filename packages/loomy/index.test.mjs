@@ -184,6 +184,40 @@ describe("chat", () => {
     expect(fake.state.chatCalls[0].body.model).toBe("spark-x")
   })
 
+  test("a chat names itself as Loomy 2.0's client does (#1970)", async () => {
+    saved = { ...saved, userId: "u-42" }
+    const loader = await plugin.auth.loader(getAuth)
+    const send = () =>
+      loader.fetch(`${fake.gatewayUrl}/api/v1/chat/completions`, {
+        method: "POST",
+        body: JSON.stringify({ model: "spark-x", stream: true, messages: [{ role: "user", content: "hi" }] }),
+      })
+    expect((await send()).status).toBe(200)
+    expect((await send()).status).toBe(200)
+    const [one, two] = fake.state.chatCalls.map((c) => c.headers)
+    // the fingerprint contract: client and kernel, versions only
+    expect(one["x-loomy-client"]).toBe("loomy-desktop/2.0.0")
+    expect(one["x-loomy-kernel"]).toBe("pi/1.4.0")
+    // the per-request trace and turn, fresh each time
+    expect(one.traceparent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/)
+    expect(one.turnid).toMatch(/^[0-9a-f-]{36}$/)
+    expect(two.traceparent).not.toBe(one.traceparent)
+    expect(two.turnid).not.toBe(one.turnid)
+    // one install per account, in the shape the client's id store writes
+    expect(one["x-loomy-device-id"]).toMatch(/^desktop-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    expect(two["x-loomy-device-id"]).toBe(one["x-loomy-device-id"])
+    expect(_internal.deviceId({ userId: "u-43" })).not.toBe(one["x-loomy-device-id"])
+    // the sign-in headers the gateway reads stay as they were
+    expect(one.token).toBe(fake.state.session)
+    expect(one.authorization).toBe(`Bearer ${fake.state.session}`)
+    expect(one["content-type"]).toBe("application/json;charset=utf-8")
+  })
+
+  test("an account with no id sends no device id", () => {
+    expect(_internal.deviceId({})).toBeNull()
+    expect(_internal.clientHeaders({})["X-Loomy-Device-ID"]).toBeUndefined()
+  })
+
   test("a genuinely over-length Kimi-k2.6 request still comes back 400", async () => {
     // 150 万 ASCII 字符 ≈ 37.5 万 token，对 262,144 窗口的 Kimi-k2.6 是真超长。
     // 旧实现按固定 200 万字符阈值判成「上游瞬时故障」并改成 502，magpie 会换号重试到整轮失败。
@@ -349,6 +383,10 @@ describe("images (#609)", () => {
     expect(call.token).toBe(fake.state.session)
     expect(call.bearer).toBe(fake.state.session)
     expect(call.accept).toBe("application/json")
+    // as Loomy 2.0's image tool sends it: the client and the purpose, no kernel (#1970)
+    expect(call.headers["x-loomy-client"]).toBe("loomy-desktop/2.0.0")
+    expect(call.headers["x-loomy-request-purpose"]).toBe("image_generate")
+    expect(call.headers["x-loomy-kernel"]).toBeUndefined()
     expect(call.body).toEqual(JSON.parse(drawBody))
     expect(fake.state.chatCalls).toHaveLength(0)
   })

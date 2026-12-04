@@ -2221,6 +2221,22 @@ function autoGrow() {
   input.style.height = Math.min(input.scrollHeight, 180) + "px";
 }
 
+// 输入框的宽度一变（侧栏、设置栏、输入框宽度、窗口），就重新量一次高度：窄的时候
+// 占位文字会折成两行，只按一行高画就会溢出，WebKit 会把它画两遍（#1946）。只看
+// 宽度：高度的变化正是 autoGrow 自己造成的。boot() 每次重试都会调，这里只装一次。
+var growWatch = null;
+function watchGrow() {
+  if (growWatch || typeof ResizeObserver !== "function") return;
+  var lastWidth = 0;
+  growWatch = new ResizeObserver(function (entries) {
+    var width = entries.length ? entries[entries.length - 1].contentRect.width : 0;
+    if (!width || width === lastWidth) return;
+    lastWidth = width;
+    autoGrow();
+  });
+  growWatch.observe($("#dropZone"));
+}
+
 function updateSend() {
   var btn = $("#send");
   var input = $("#input");
@@ -2760,6 +2776,7 @@ function bindUI() {
 function boot() {
   bindUI();
   autoGrow();
+  watchGrow();
   updateSend();
   renderMessages();
 

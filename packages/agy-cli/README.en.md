@@ -19,7 +19,7 @@ response.
   ACP handshake's `clientInfo` is the plugin's own package name and version
   (`opencode-agy-cli-auth`), not Zed or any other editor. Model requests all
   go through `agy acp`, and the quota too is read through agy alone
-  (`agy -p /usage`, see "Usage quota"), never with agy's stored token.
+  (`agy usage`; older agy uses `agy -p /usage`, see "Usage quota"), never with agy's stored token.
   The plugin sends Google one request of its own with the account: when a
   sign-in finishes (Sign in, Add another Google account, an import) and
   agy's stored sign-in doesn't name its email (no `id_token_email`), it asks
@@ -102,12 +102,14 @@ MCP server. The control port listens on loopback only, with a token per process.
 - **The models agy offers**: the list follows the model option agy advertises
   in the ACP session. A model `agy models` lists but the session does not offer
   this client (agy may keep Claude and GPT-OSS for clients it recognises) is
-  left out. To list models, the plugin opens one session with `agy acp` (no
-  prompt is sent) and reads what it offers; until it has, only Gemini is listed.
-  The last list agy gave and offered is kept in `models.json` beside the session
-  state file, so after a restart that list is served while agy is asked again:
-  both what it lists and what a session offers, and again whenever the list
-  changes (another account or plan).
+  left out. An idle account sends Google nothing of its own: `agy models` runs
+  at sign-in, when you refresh the model list, or when there is no list yet.
+  What agy offers comes from each request's own session; apart from that,
+  `agy acp` is asked once (a session, no prompt) at sign-in and on a refresh,
+  run as a request runs it (telemetry off, no default customizations). Until
+  agy has said, only Gemini is listed. What agy listed and offered, and the
+  account's tier, are kept in `models.json` beside the session state file and
+  served as they are after a restart, without asking agy again.
   Models and thinking levels can be switched mid-conversation without losing
   history.
   `agy models` runs with `--settings '{"modelProvider":""}'`, so a
@@ -158,8 +160,23 @@ MCP server. The control port listens on loopback only, with a token per process.
   (SillyTavern presets, "continue"/"impersonate", bot frameworks) are served
   instead of rejected; the session ledger stays aligned across turns. See
   "Assistant prefill" below.
-- **Batched web search (opt-in, off by default)**: by default Magpie
-  handles client `web_search` / `web_fetch` tools one by one. To let the model
+- **Native web search** (from 0.1.203): a request that offers Anthropic's
+  `web_search` tool has the model search with agy's own `search_web`, as agy
+  itself searches: agy does the search with Google, and the plugin sends
+  Google nothing itself. Only such a session's workspace hook lets
+  `search_web` through. The client gets what Anthropic's API answers that
+  tool with: `server_tool_use` and `web_search_tool_result` blocks (the pages
+  read from the search step agy keeps; the links are Google's redirects),
+  counted in `usage.server_tool_use`. It needs a Magpie that tells the plugin
+  it never picks agy-cli to search for other models by itself
+  (`magpie.askedOnlySearches`); an older Magpie still searches for it. You can
+  still pick `agy-cli/<model>` as the model searcher in Magpie's settings.
+  `allowed_domains` / `blocked_domains` and `max_uses` aren't checked.
+  `AGY_BRIDGE_NATIVE_SEARCH=0` turns it off, and so does "Batched web search"
+  below while it is on.
+- **Batched web search (opt-in, off by default)**: when it is off, client
+  `web_search` / `web_fetch` tools are handled by the native web search above
+  (or by Magpie itself). To let the model
   submit batched Anthropic hosted `web_search` and `web_fetch` calls inside the
   live `agy` session (up to 10 search queries or 3 URL fetches per call, running
   at most 2 MCP calls at a time without dropping the live session), enable
@@ -250,6 +267,12 @@ turn); the models a client gets remain agy's decision.
 - Default-agent sessions and usage queries require agy 1.5.19 or later. When
   the plugin detects an older version, it asks you to update and stops during
   session initialization or the `/usage` version check.
+- **Signing in with an older agy**: before Magpie's sign-in, an agy older than
+  1.5.19 is brought up with `agy update` (unless you set
+  `AGY_CLI_DISABLE_AUTO_UPDATE`); where that doesn't work, the plugin installs
+  its own copy (above) and runs that one instead. Your agy is left as it is.
+  An agy before 1.5.0 has no `agy acp --login`, which the sign-in runs; if
+  neither works, the sign-in says which agy it found and to run `agy update`.
 - **Auto-update**: the agy processes the plugin starts get
   `AGY_CLI_DISABLE_AUTO_UPDATE=true` by default, so the processes in the pool
   don't update one binary under each other. agy runs you start yourself are not
@@ -364,7 +387,8 @@ each model the group names, reading the group's most used limit (the one that
 stops it; Google's own per-model figure was the group's). The plugin never writes Google tokens; it always reports the account agy is signed in to. A window with no
 measurable data shows "Limits not available" rather than a fake 0% or 100%.
 
-The quota is read through agy alone: the plugin runs `agy -p /usage`, so every
+The quota is read through agy alone: the plugin runs `agy usage` on agy 1.5.22+
+and `agy -p /usage` before that, so every
 request Google sees is agy's own. The plugin never reads agy's stored token to
 call Google's quota endpoints itself, nor renews that token (Google has warned
 that third-party tools reading it this way can get accounts flagged). agy's own
@@ -393,7 +417,8 @@ account shows agy's refusal and no numbers. On Windows, where the plugin has
 no terminal to give agy, the refusal stays.
 
 A usage call with `printOnly` (what magpie sends for the one reading it makes
-when you ask for it) runs `agy -p /usage` and nothing else: the refusal
+when you ask for it) runs `agy usage` on agy 1.5.22+ (`agy -p /usage` before)
+and nothing else: the refusal
 stands, and neither agy acp nor agy's terminal UI is started for it
 (plugins#1824).
 
@@ -411,9 +436,14 @@ only `config/config.json` differs, without `gateway` and `models`. Your
 While agy's access token has ended or ends within two minutes (with a refresh
 token to renew it), agy isn't run for usage: a renewal that fails there can
 open a Google sign-in in the browser (#1234). The account says agy's sign-in is
-due to be renewed; agy renews it on the account's next chat, and a refresh
-after that chat reads the quota (nothing reads it by itself). Until then the
-last quota read stays shown.
+due to be renewed; a refresh you start yourself (the refresh button on the
+account or its card in magpie, or `magpie quota refresh agy-cli`, magpie
+v0.1.5492 or later) runs `agy usage` anyway (or `agy -p /usage` before 1.5.22), and agy renews the sign-in
+itself first, so an account you only watch for its quota is read again (#1923).
+If Google wants you to sign in again then, its page opens while you are there.
+The account's next chat renews it too. magpie's own reads (Switch agy's
+account automatically) keep the guard, and nothing sends a model request to
+renew it. Until then the last quota read stays shown.
 
 A signed-out agy opens Google's sign-in page in the browser when it runs, so
 before running agy for usage or the model list, the plugin looks at agy's stored
@@ -472,6 +502,7 @@ The plugin gets these from magpie's own process, so set them before magpie start
 | `AGY_CLI_DISABLE_AUTO_UPDATE` | `true` for the plugin's agy processes | agy's own variable. When you set it, agy gets your value; see "Requirements" |
 | `AGY_BRIDGE_PREFILL` | on | Set to `0` to restore the stock 400 reject for assistant prefill tails; see "Assistant prefill" |
 | `AGY_BRIDGE_PREFILL_CARRIER_NOTE` | English system note | The note line rendered before a prefill fragment (sent to the model) |
+| `AGY_BRIDGE_NATIVE_SEARCH` | on | Set to `0` so a client's `web_search` is no longer answered by agy's `search_web`; see "Native web search" |
 | `AGY_BRIDGE_HOSTED_SEARCH` | off (follows UI switch) | Override the "Batched web search" switch: `1` forces on, `0` forces off |
 | `AGY_BRIDGE_SEARCH_URL` | auto-discovered local loopback Magpie | Explicit URL for Magpie's `/mcp/magpie/web-search` endpoint (only way to target a non-loopback host) |
 | `AGY_BRIDGE_SEARCH_KEY` | unset | Explicit Bearer key sent only when `AGY_BRIDGE_SEARCH_URL` targets a non-loopback host (loopback calls send no key; `caller-keys.json` is never read) |

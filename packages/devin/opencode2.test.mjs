@@ -101,7 +101,7 @@ test("v2Chat maps system, user and assistant parts", () => {
   ])
 })
 
-test("v2Chat splits a tool result's text from its images, and the images ride the next user message", () => {
+test("v2Chat keeps a tool result's images on its own tool message, and the user's words stay theirs", () => {
   const png = new Uint8Array([1, 2, 3])
   const chat = v2Chat(
     {
@@ -127,14 +127,20 @@ test("v2Chat splits a tool result's text from its images, and the images ride th
     },
     "swe-2",
   )
-  expect(chat.messages[0]).toEqual({ role: "tool", tool_call_id: "c1", content: "screenshot taken" })
-  expect(chat.messages[1].role).toBe("user")
-  const urls = chat.messages[1].content.filter((p) => p.type === "image_url").map((p) => p.image_url.url)
-  expect(urls).toEqual([`data:image/png;base64,${Buffer.from(png).toString("base64")}`])
-  expect(chat.messages[1].content.at(-1)).toEqual({ type: "text", text: "what's in it" })
+  expect(chat.messages).toEqual([
+    {
+      role: "tool",
+      tool_call_id: "c1",
+      content: [
+        { type: "text", text: "screenshot taken" },
+        { type: "image_url", image_url: { url: `data:image/png;base64,${Buffer.from(png).toString("base64")}` } },
+      ],
+    },
+    { role: "user", content: [{ type: "text", text: "what's in it" }] },
+  ])
 })
 
-test("v2Chat sends a result's trailing images on a user message of their own", () => {
+test("v2Chat sends a result of an image alone on its tool message, not a user message of its own (#1979)", () => {
   const chat = v2Chat(
     {
       prompt: [
@@ -147,8 +153,7 @@ test("v2Chat sends a result's trailing images on a user message of their own", (
     "swe-2",
   )
   expect(chat.messages).toEqual([
-    { role: "tool", tool_call_id: "c1", content: "" },
-    { role: "user", content: [{ type: "image_url", image_url: { url: "data:image/png;base64,aGk=" } }] },
+    { role: "tool", tool_call_id: "c1", content: [{ type: "text", text: "" }, { type: "image_url", image_url: { url: "data:image/png;base64,aGk=" } }] },
   ])
 })
 

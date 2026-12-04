@@ -110,9 +110,9 @@ function link(to, at) {
 // rolled lays out Grok Build after its rollout on macOS or Linux:
 // bin/grok → agent-host → ../downloads/agent-host-2.0.5-<os>-<arch>, and
 // the switch recorded. natives are the native builds left in downloads.
-function rolled(natives = [], previous = "1.0.92") {
+function rolled(natives = [], previous = "1.0.92", build = "2.0.5") {
   const os = osName()
-  const ah = `agent-host-2.0.5-${os}-${ARCH}`
+  const ah = `agent-host-${build}-${os}-${ARCH}`
   bunAt(join(grok, "downloads", ah))
   link(`../downloads/${ah}`, join(grok, "bin", "agent-host"))
   link("agent-host", join(grok, "bin", "grok"))
@@ -329,4 +329,63 @@ test.skipIf(windows)("a sign-in runs the native build, and says what happened wh
   hooks = await plugin()
   const a = await hooks.auth.methods[0].authorize()
   expect(a.url).toBe("https://accounts.x.ai/oauth2/device?user_code=AB12-CD34&by=login")
+})
+
+// plugins#1910: Grok Build 2 (agent-host-2.0.9, "grok 2.0.9 (a43f92cc35ed,
+// public 1.0.100) [unified]"), laid out as its installer and the rollout
+// lay it out, signs in through Cursor: `grok login`, with --device-code or
+// --oauth, opens https://cursor.com/api/auth/login?redirect_uri=
+// /loginDeepControl…&surface=grok-build, and the session it keeps is
+// "credential_store_form access=cursor::session.key,
+// refresh=cursor::session.refresh_token" in its auth.json, a key-bound
+// session for api2.cursor.sh. The Cursor entry below has the fields that
+// build names; no real one was made (no account was signed in).
+const XAI = "https://auth.x.ai::b1a00492-073a-47ea-816f-4c329264a828"
+const cursorSession = { key: "cursor-tok", refresh_token: "cursor-rt", user_id: "user_01", email: "g@x.ai", cursor_team_id: 0 }
+
+test.skipIf(windows)("Grok Build 2.0.9 with no native build left says it signs in through Cursor, and gives its own way back", async () => {
+  rolled([], "1.0.92", "2.0.9")
+  const auth = signedIn("tok-0", Date.now() - 60_000)
+  const hooks = await plugin()
+  const e = await hooks.auth.refresh(structuredClone(auth)).then(() => null, (e) => e)
+  expect(e?.message).toContain(`Grok Build updated itself to its unified build (agent-host-2.0.9-${osName()}-${ARCH} at ${join(grok, "bin", "grok")})`)
+  expect(e.message).toContain("signs in through Cursor")
+  expect(e.message).toContain("`grok update --legacy-stable`")
+  expect(e.message).toContain("`curl -fsSL https://x.ai/cli/install.sh | bash -s 1.0.92`")
+  expect(e.message).toContain(`auto_update = false in ${join(grok, "config.toml")}`)
+  expect(ran()).toEqual([])
+})
+
+test("Grok Build 2's Cursor session beside the xAI sign-in: the xAI token is the one sent", async () => {
+  bunAt(join(grok, "bin", windows ? "grok.exe" : "grok"))
+  const later = new Date(Date.now() + 3600_000).toISOString()
+  writeFileSync(join(home, "auth.json"), JSON.stringify({ "cursor::session": cursorSession, [XAI]: { key: "tok-x", email: "g@x.ai", expires_at: later } }))
+  const sent = []
+  globalThis.fetch = async (url, init) => {
+    sent.push(new Headers(init?.headers).get("Authorization"))
+    return Response.json({ ok: true })
+  }
+  const hooks = await plugin()
+  const opts = await hooks.auth.loader(async () => ({ type: "oauth", refresh: home, access: "tok-x", expires: Date.parse(later), accountId: "g@x.ai" }))
+  const res = await opts.fetch("https://cli-chat-proxy.grok.com/v1/responses", { method: "POST", body: '{"model":"grok-4.7","input":"hi"}' })
+  expect(res.status).toBe(200)
+  expect(sent).toEqual(["Bearer tok-x"])
+  expect(ran()).toEqual([])
+})
+
+test.skipIf(windows)("Grok Build 2's Cursor session alone is not taken as Grok Build's sign-in, and says how to go back", async () => {
+  rolled([], "1.0.92", "2.0.9")
+  writeFileSync(join(grok, "auth.json"), JSON.stringify({ "cursor::session": cursorSession }))
+  let hooks = await plugin()
+  const e = await hooks.auth.methods[1].authorize().then(() => null, (e) => e)
+  expect(e?.message).toContain(`Grok is not signed in with xAI: ${join(grok, "auth.json")} has only Grok Build 2's Cursor sign-in (cursor::session)`)
+  expect(e.message).toContain("`grok update --legacy-stable`")
+  expect(e.message).not.toContain("run `grok login`")
+
+  // with a native build left, its login is the way to sign in with xAI
+  const native = join(grok, "downloads", `grok-1.0.92-${osName()}-${ARCH}`)
+  bunAt(native)
+  hooks = await plugin()
+  await expect(hooks.auth.methods[1].authorize()).rejects.toThrow(`has only Grok Build 2's Cursor sign-in (cursor::session), which Cursor's servers take and Grok's don't; run \`${native} login\`, or sign in with the device code`)
+  expect(ran(grok)).toEqual([])
 })

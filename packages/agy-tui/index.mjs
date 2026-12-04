@@ -3,11 +3,16 @@ import { createHash, randomBytes } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { startLogin } from "./login.mjs"
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
-import { agyTooOld, MIN_AGY_VERSION } from "./agy-version.mjs"
-import { liveReply, callsAfter, usageOf, lastStep } from "./live.mjs"
-import { mcpToolsOf } from "./tools.mjs"
+import { agyHasUsageSubcommand, agyTooOld, MIN_AGY_VERSION, oldAgyError, USAGE_SUBCOMMAND_AGY_VERSION } from "./agy-version.mjs"
+import { conversationDb, conversationWorkspace, liveReply, callsAfter, usageOf, lastStep } from "./live.mjs"
+import { canSeed, chunks, experimented, mendStores, resumed, writeConversation } from "./seed.mjs"
+import { mcpToolsOf, unfit } from "./tools.mjs"
+import { clientNames, MCP_SERVER, offered } from "./tool-names.mjs"
+import { agyModelOf, foldModels } from "./efforts.mjs"
+import { readUsage } from "./usage.mjs"
 
 // agy-tui: Antigravity's models through agy's own interactive mode. Each
 // request starts the real `agy` TUI in a terminal magpie gives it (`magpie
@@ -41,7 +46,6 @@ const AGY_MANUAL = "https://antigravity.google/docs/cli"
 // with the caller's tools: agy's own stay off, and the caller's come as
 // functions agy names mcp_magpie_<name> (its MCP server's name and the
 // tool's), each the tool the conversation calls <name>
-const MCP_SERVER = "magpie"
 const MCP_FUNCTIONS = `mcp_${MCP_SERVER}_*`
 const TOOL_INSTRUCTIONS = `agy's own tools are turned off in this session. The user's tools are given to you as ${MCP_FUNCTIONS.slice(0, -1)}<name>: each is the tool the conversation calls <name>, run on the user's computer. Call them when the task needs one.`
 
@@ -78,21 +82,32 @@ const PASTE_SETTLE_MS = 300
 const IDLE_MS = 5_000
 // how often a running turn's reply is read from agy's store (live.mjs)
 const LIVE_POLL_MS = 100
+// how many LIVE_POLL_MS a turn that starts with a conversation waits for
+// agy's log to say whether it took it
+const RESUME_TRIES = 20
 // how long agy waits for a call of the caller's tool, which the client
 // runs: as long as a turn waits for its result (parkTimeout) and more
 const MCP_CALL_SECONDS = 3600
 // agy lists the tools as it starts, before its prompt shows
 const LISTED_MS = 20_000
-// how many turns may wait on a call's result at once
-const MAX_PARKED = 8
+const DEFAULT_TIMEOUT_MS = 15 * 60_000
+// Reject new tool waits at capacity without evicting someone else's turn.
+const MAX_PARKED = 32
 // how long a response's end waits for agy to write its calls' token counts
 const USAGE_POLL_MS = 100
 const USAGE_TRIES = 15
 
 // how long a turn waits for the request with a call's result
-function parkTimeout() {
+export function parkTimeout() {
   const n = Number(process.env.AGY_TUI_PARK_TIMEOUT_MS)
-  return Number.isFinite(n) && n > 0 ? n : 10 * 60_000
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_TIMEOUT_MS
+}
+
+// how long a turn's message waits for agy to have its experiments
+// (experimented): agy fetches them a few seconds after it starts
+function experimentsTimeout() {
+  const n = Number(process.env.AGY_TUI_EXPERIMENTS_MS)
+  return Number.isFinite(n) && n > 0 ? n : 10_000
 }
 
 function attachTimeout() {
@@ -100,9 +115,9 @@ function attachTimeout() {
   return Number.isFinite(n) && n > 0 ? n : 15_000
 }
 
-function turnTimeout() {
+export function turnTimeout() {
   const n = Number(process.env.AGY_TUI_TURN_TIMEOUT_MS)
-  return Number.isFinite(n) && n > 0 ? n : 15 * 60_000
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_TIMEOUT_MS
 }
 
 // ---- accounts
@@ -255,10 +270,63 @@ export async function agyRefusal(agy) {
 async function listModels(agy, home) {
   // the account's provider, not a modelProvider a settings file names
   const args = (await agyHelp(agy)).includes("--settings") ? ["--settings", '{"modelProvider":""}', "models"] : ["models"]
+  mendHome(home)
   const r = await run(agy, args, { env: agyEnv(home) })
   const models = r.code === 0 ? parseModels(r.stdout) : []
   if (!models.length) throw new Error(`agy lists no models for this account${lastLine(r.stderr || r.stdout) ? `: ${lastLine(r.stderr || r.stdout)}` : ""}`)
   return models
+}
+
+// The account's list, as `agy models` gave it last (Discord, 12-03: an
+// Antigravity account was banned with no agent using it). An idle account
+// sends Google nothing of its own, so the list is asked at the sign-in, on
+// the user's refresh (ctx.refresh), or when there is none, and kept in the
+// account's home across restarts (magpie-models.json, written to a temp
+// file renamed over it). A file that can't be read keeps the last good read.
+const MODELS_FILE = "magpie-models.json"
+const modelLists = new Map()
+
+function readModelList(home) {
+  try {
+    const saved = JSON.parse(fs.readFileSync(path.join(home, MODELS_FILE), "utf8"))
+    const list = Array.isArray(saved?.list)
+      ? saved.list.filter((m) => typeof m?.id === "string" && m.id && typeof m.name === "string").map(({ id, name }) => ({ id, name }))
+      : []
+    if (!list.length) return modelLists.get(home) ?? null
+    const read = { list, fetchedAt: Number.isFinite(saved.fetchedAt) ? saved.fetchedAt : 0 }
+    modelLists.set(home, read)
+    return read
+  } catch {
+    return modelLists.get(home) ?? null
+  }
+}
+
+function saveModelList(home, list) {
+  const kept = { list, fetchedAt: Date.now() }
+  modelLists.set(home, kept)
+  const file = path.join(home, MODELS_FILE)
+  const temp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`
+  try {
+    fs.writeFileSync(temp, JSON.stringify({ version: 1, ...kept }) + "\n", { mode: 0o600 })
+    fs.renameSync(temp, file)
+  } catch {
+    fs.rmSync(temp, { force: true })
+  }
+}
+
+// cachedModels is the account's list: the one kept, unless refresh (or
+// none is kept) asks agy. A refresh that fails gives the kept list.
+export async function cachedModels(agy, home, { refresh = false } = {}) {
+  const kept = modelLists.get(home) ?? readModelList(home)
+  if (kept && !refresh) return kept.list
+  try {
+    const list = await listModels(agy, home)
+    saveModelList(home, list)
+    return list
+  } catch (error) {
+    if (kept) return kept.list
+    throw error
+  }
 }
 
 function lastLine(text) {
@@ -306,10 +374,10 @@ function named(type) {
 // file, so a link elsewhere would have to be fetched for it.
 function mediaOf(url, mediaType) {
   const m = /^data:([^;,]*)((?:;[^;,]*)*),(.*)$/s.exec(String(url ?? ""))
-  if (!m) throw refuse(`agy-tui takes images and videos sent inline (a data: URL), not a link to one`)
+  if (!m) throw unfit(`agy-tui takes images and videos sent inline (a data: URL), not a link to one`)
   let type = (m[1].trim() || String(mediaType ?? "").trim()).toLowerCase()
   type = SAME_TYPE[type] ?? type
-  if (!MEDIA_TYPES[type]) throw refuse(`${TAKES}; the message has ${named(type)}`)
+  if (!MEDIA_TYPES[type]) throw unfit(`${TAKES}; the message has ${named(type)}`)
   const base64 = /;base64$/i.test(m[2])
   let data
   try {
@@ -318,7 +386,7 @@ function mediaOf(url, mediaType) {
     throw refuse(`the message has ${kindOf(type) === "video" ? "a video" : "an image"} that can't be read`)
   }
   if (!data.length) throw refuse(`the message has an empty ${kindOf(type)}`)
-  if (data.length > maxBytes(type)) throw refuse(`${kindOf(type) === "video" ? "a video" : "an image"} is ${Math.ceil(data.length / MB)} MB; agy attaches up to ${maxBytes(type) / MB} MB of one`)
+  if (data.length > maxBytes(type)) throw unfit(`${kindOf(type) === "video" ? "a video" : "an image"} is ${Math.ceil(data.length / MB)} MB; agy attaches up to ${maxBytes(type) / MB} MB of one`)
   return { type, data }
 }
 
@@ -336,11 +404,11 @@ function fileOf(part) {
   const type = String(f.mediaType ?? f.media_type ?? f.mime_type ?? typeByName(f.filename) ?? "").toLowerCase()
   const src = f.file_data ?? f.data ?? f.file_url ?? f.url
   if (typeof src !== "string" || !src) {
-    throw refuse(`${TAKES}; the message has ${f.file_id ? "a file by its id" : named(type)}`)
+    throw unfit(`${TAKES}; the message has ${f.file_id ? "a file by its id" : named(type)}`)
   }
   if (src.startsWith("data:")) return mediaOf(src, type)
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(src)) {
-    if (!MEDIA_TYPES[SAME_TYPE[type] ?? type]) throw refuse(`${TAKES}; the message has ${named(type)}`)
+    if (!MEDIA_TYPES[SAME_TYPE[type] ?? type]) throw unfit(`${TAKES}; the message has ${named(type)}`)
     return mediaOf(src)
   }
   return mediaOf(`data:${type};base64,${src}`)
@@ -362,8 +430,8 @@ function partsOf(content, media) {
     else if (type === "image_url" || type === "input_image") add(mediaOf(typeof part.image_url === "string" ? part.image_url : part.image_url?.url))
     else if (type === "video_url" || type === "input_video") add(mediaOf(typeof part.video_url === "string" ? part.video_url : part.video_url?.url))
     else if (type === "file" || type === "input_file") add(fileOf(part))
-    else if (type === "input_audio" || type === "audio") throw refuse(`${TAKES}; the message has audio${part.input_audio?.format ? ` (${part.input_audio.format})` : ""}`)
-    else if (type) throw refuse(`${TAKES}; the message has a ${type} part`)
+    else if (type === "input_audio" || type === "audio") throw unfit(`${TAKES}; the message has audio${part.input_audio?.format ? ` (${part.input_audio.format})` : ""}`)
+    else if (type) throw unfit(`${TAKES}; the message has a ${type} part`)
   }
   return out.join("\n")
 }
@@ -373,12 +441,43 @@ function partsOf(content, media) {
 // long paste and never its end, the newest message. What turnOf pastes is
 // held under INPUT_BUDGET, the margin for what agy adds around it.
 export const INPUT_BUDGET = 180_000
-// the context the models say they have: what fits in INPUT_BUDGET, with
-// agy's own instructions (about 10k tokens) on top, so an agent compacts
-// its conversation before agy would cut it. Gemini's own window is larger,
-// but agy takes no more than this in a message.
-export const CONTEXT = 64_000
+// the context a model says it has: its own window in agy (agy-cli's
+// table, from Antigravity's own model list). A chat longer than one
+// message takes goes to agy as a conversation of its own (seedOf), each
+// turn whole, so the window is the model's, not one message's (64K until
+// 0.1.16; baranwang on X).
+export const CONTEXT = 1_048_576
+export function contextOf(id) {
+  const family = String(id ?? "").replace(/-(?:minimal|low|medium|high|xhigh|max)$/i, "")
+  if (/^claude-(?:opus|sonnet)-4-6(?:-thinking)?$/i.test(family)) return 250_000
+  if (/^claude-/i.test(family)) return 1_000_000
+  if (/^gpt-oss-120b$/i.test(family)) return 131_072
+  return CONTEXT
+}
 const bytes = (s) => Buffer.byteLength(s)
+
+function toolResultText(message, media) {
+  const status = message.is_error === true ? "error result" : "result"
+  return `[${status} of ${message.tool_call_id ?? "a call"}]\n${partsOf(message.content, media).trim()}`
+}
+
+// what a chat that ends on the assistant's own words (a client going on
+// from a cut or finished reply) is typed with, as opencode-agy-cli-auth's
+// continuation carrier says it
+const CONTINUE_NOTE = "(system note: the last message above is part of your own reply; continue exactly from where it stops, and do not repeat it.)"
+
+// continued is the chat with the user's note after a last message of the
+// assistant's that is words alone, so it ends on a message agy can answer.
+// A last message with calls nobody answered, or with no words, or a chat
+// in which the user never spoke, is left as it is, for the caller to
+// refuse.
+export function continued(messages) {
+  const last = Array.isArray(messages) ? messages.at(-1) : null
+  if (last?.role !== "assistant" || (Array.isArray(last.tool_calls) && last.tool_calls.length)) return messages
+  if (!partsOf(last.content, []).trim()) return messages
+  if (!messages.some((m) => m?.role === "user")) return messages
+  return [...messages, { role: "user", content: CONTINUE_NOTE }]
+}
 
 // turnOf is what goes into agy's prompt: the images and videos, attached in
 // the order they came, and the text pasted after them, the last user
@@ -396,6 +495,7 @@ const bytes = (s) => Buffer.byteLength(s)
 // see. One in an earlier turn stays, as what was said then.
 export function turnOf(messages, budget = INPUT_BUDGET) {
   if (!Array.isArray(messages) || !messages.length) throw refuse("no messages")
+  messages = continued(messages)
   // read once to weigh the turns, then again with only the kept ones, so
   // the images are numbered as they are attached
   const read = (list, media) => {
@@ -413,7 +513,7 @@ export function turnOf(messages, budget = INPUT_BUDGET) {
         const text = said.filter(Boolean).join("\n")
         if (text) turns.push({ role: m.role, text, m })
       } else if (m?.role === "tool") {
-        turns.push({ role: "tool", text: `[result of ${m.tool_call_id ?? "a call"}]\n${partsOf(m?.content, media).trim()}`, m })
+        turns.push({ role: "tool", text: toolResultText(m, media), m })
       }
     }
     return { system, turns }
@@ -421,13 +521,16 @@ export function turnOf(messages, budget = INPUT_BUDGET) {
   let { system, turns } = read(messages, [])
   if (!turns.length || turns.at(-1).role === "assistant") throw refuse("the last message is not the user's or a tool's result")
   const note = ATTACHMENT_NOTE.exec(turns.at(-1).text)
-  if (note) throw refuse(`${TAKES}; the message has ${named(note[1])}`)
+  if (note) throw unfit(`${TAKES}; the message has ${named(note[1])}`)
   const said = (t) => `${{ user: "User", assistant: "Assistant", tool: "Tool" }[t.role]}: ${t.text}`
   // a user's message with nothing before it goes as it was written
   const bare = turns.length === 1 && turns[0].role === "user"
   const lastText = bare ? turns[0].text : said(turns.at(-1))
   if (bytes(lastText) > budget) {
-    throw refuse(`the last message is ${bytes(lastText)} bytes, more than agy takes in one message (${budget}): send less of it at once`)
+    const error = unfit(`the last message is ${bytes(lastText)} bytes, more than agy takes in one message (${budget}): send less of it at once`)
+    // seedOf takes the chat as a conversation instead
+    error.long = true
+    throw error
   }
   // what is left once the last message and the parts' blank lines are in
   const earlier = turns.slice(0, -1)
@@ -452,19 +555,93 @@ export function turnOf(messages, budget = INPUT_BUDGET) {
   const kept = new Set([...earlier.slice(from), turns.at(-1)].map((t) => t.m))
   const media = []
   ;({ system, turns } = read(messages.filter((m) => m?.role === "system" || m?.role === "developer" || kept.has(m)), media))
-  if (bare && !system.length) return { prompt: turns[0].text, media }
+  // cut: something of the chat is left out
+  const cut = cutInstructions || from > 0
+  if (bare && !system.length) return { prompt: turns[0].text, media, cut }
   const parts = []
   if (system.length) parts.push(cutInstructions ? instructions : system.join("\n\n"))
   const before = turns.slice(0, -1).map(said)
   if (from > 0) before.unshift(`[${from} earlier message${from === 1 ? " is" : "s are"} left out here: the conversation is longer than one message takes]`)
   if (before.length) parts.push(before.join("\n\n"))
   parts.push(bare ? turns[0].text : said(turns.at(-1)))
-  return { prompt: parts.join("\n\n"), media }
+  return { prompt: parts.join("\n\n"), media, cut }
 }
 
 // promptOf is the text turnOf pastes.
 export function promptOf(messages) {
   return turnOf(messages).prompt
+}
+
+// what ends a user's step a message too long for one goes on from
+const GOES_ON = "\n\n[continued in the next message]"
+
+// seedSteps is a chat as the steps of an agy conversation (seed.mjs) and
+// the message typed into it: the instructions and the turns before the
+// newest message as steps, the user's and the tool results in a row as
+// one user's step, each assistant's words and calls (written in as turnOf
+// writes them) as the model's; the newest message, the user's or the tool
+// results after the last answer, typed. A user's step over budget goes as
+// several in a row, each but the last saying the next goes on with it, a
+// newest message over budget too, its last part typed. The images and
+// videos are attached to the typed message, numbered in the order they
+// came, as their marks in the steps say.
+export function seedSteps(messages, budget = INPUT_BUDGET) {
+  if (!Array.isArray(messages) || !messages.length) throw refuse("no messages")
+  messages = continued(messages)
+  const media = []
+  const system = []
+  const groups = []
+  const add = (role, text) => {
+    const g = groups.at(-1)
+    if (g?.role === role) g.text += `\n\n${text}`
+    else groups.push({ role, text })
+  }
+  for (const m of messages) {
+    if (m?.role === "system" || m?.role === "developer") {
+      const text = partsOf(m?.content, media).trim()
+      if (text) system.push(text)
+    } else if (m?.role === "user") {
+      const text = partsOf(m?.content, media).trim()
+      if (text) add("user", text)
+    } else if (m?.role === "assistant") {
+      const said = [partsOf(m?.content, media).trim()]
+      if (Array.isArray(m.tool_calls)) {
+        for (const c of m.tool_calls) said.push(`[called ${c?.function?.name ?? "a tool"} ${c?.function?.arguments || "{}"} as ${c?.id ?? "a call"}]`)
+      }
+      const text = said.filter(Boolean).join("\n")
+      if (text) add("model", text)
+    } else if (m?.role === "tool") {
+      add("user", toolResultText(m, media))
+    }
+  }
+  if (groups.at(-1)?.role !== "user") throw refuse("the last message is not the user's or a tool's result")
+  const instructions = system.join("\n\n")
+  if (instructions) {
+    if (groups[0].role === "user") groups[0].text = `${instructions}\n\n${groups[0].text}`
+    else groups.unshift({ role: "user", text: instructions })
+  }
+  const users = (text) => chunks(text, budget - bytes(GOES_ON)).map((c, i, all) => (i < all.length - 1 ? c + GOES_ON : c))
+  const steps = []
+  const newest = groups.pop()
+  for (const g of groups) {
+    if (g.role === "model") steps.push(g)
+    else for (const text of users(g.text)) steps.push({ role: "user", text })
+  }
+  const typed = users(newest.text)
+  const prompt = typed.pop()
+  for (const text of typed) steps.push({ role: "user", text })
+  return { steps, prompt, media }
+}
+
+// seedOf is a chat too long for one message (turnOf would leave some of it
+// out, or its newest message is longer than one) written as a conversation
+// of the account's agy, for a turn to start with: { id, prompt, media,
+// seeded }, or null when no store can be written here.
+export function seedOf(home, messages) {
+  if (!canSeed()) return null
+  const { steps, prompt, media } = seedSteps(messages)
+  const id = writeConversation(home, steps)
+  return id ? { id, prompt, media, seeded: true } : null
 }
 
 // writeMedia writes a turn's images and videos into dir, named in order
@@ -490,6 +667,19 @@ export function pastedPaths(files, platform = process.platform) {
   }).join("\n")
 }
 
+export function attachmentPaste(files, platform = process.platform) {
+  const paste = `\x1b[200~${pastedPaths(files, platform)}\x1b[201~`
+  if (platform !== "win32") return paste
+  // ConPTY drops the paste markers from ordinary VT input. Win32 input
+  // mode carries the whole paste as Unicode key-down events, markers and all.
+  // Each record is CSI Vk;Sc;Uc;Kd;Cs;Rc_, with Uc one UTF-16 code unit.
+  let input = ""
+  for (let i = 0; i < paste.length; i++) {
+    input += `\x1b[0;0;${paste.charCodeAt(i)};1;0;1_`
+  }
+  return input
+}
+
 // attached is how many files agy's prompt shows attached ("📎 2 media
 // attached"), 0 for none.
 export function attached(screen) {
@@ -507,7 +697,7 @@ const claimed = new Set()
 // call there too. A turn that carries a conversation on (`from`: its id
 // and the transcript's length in lines before the turn) looks in that
 // one alone, past those lines.
-export function answerOf(brain, before, prompt, own = null, from = null) {
+export function answerOf(brain, before, prompt, own = null, from = null, owns = null) {
   // its own words, not an image's or a video's mark, which other turns have too
   const lines = prompt.split("\n").map((l) => l.trim())
   const snip = (lines.find((l) => l.replace(MEDIA_MARK, "").trim()) ?? lines.find(Boolean))?.slice(0, 60) ?? ""
@@ -534,16 +724,59 @@ export function answerOf(brain, before, prompt, own = null, from = null) {
         mine = true
       }
     }
-    if (mine) return { id, answer }
+    if (mine && (from || !owns || id === own || owns(id))) return { id, answer }
   }
   return null
 }
 
 const transcriptOf = (brain, id) => path.join(brain, id, ".system_generated", "logs", "transcript_full.jsonl")
 
+// A completed planner row declares the full batch. The helper's callbacks
+// alone cannot tell us if another call belongs to the same generation.
+function toolBatchOf(brain, id, after) {
+  if (!id) return null
+  let lines
+  try { lines = fs.readFileSync(transcriptOf(brain, id), "utf8").trimEnd().split("\n") } catch { return null }
+  for (const line of lines.reverse()) {
+    let row
+    try { row = JSON.parse(line) } catch { continue }
+    if (row.type !== "PLANNER_RESPONSE") continue
+    if (row.status !== "DONE" || !Number.isInteger(row.step_index) || row.step_index <= after || !row.tool_calls?.length) return null
+    return { step: row.step_index, calls: row.tool_calls.map((call) => toolIdentity(call.name, call.args)) }
+  }
+  return null
+}
+
+function toolIdentity(name, args) {
+  const sorted = (value) => {
+    if (Array.isArray(value)) return value.map(sorted)
+    if (!value || typeof value !== "object") return value
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, sorted(value[key])]))
+  }
+  const { toolSummary, ...parameters } = args ?? {}
+  return JSON.stringify([String(name ?? "").replace(/^mcp_magpie_/, ""), sorted(parameters)])
+}
+
 // transcriptLines is how many lines the conversation's transcript has
 function transcriptLines(brain, id) {
   try { return fs.readFileSync(transcriptOf(brain, id), "utf8").split("\n").length - 1 } catch { return 0 }
+}
+
+// What agy's own permission rules deny, beside the PreToolUse hook
+// (default-agent.mjs): its file, command and URL tools. The hook turns every
+// such call down first; a call it gives no decision on (an empty answer)
+// goes on to agy's own permission check, which, with no rule, asks at agy's
+// prompt ("Allow access to this file?", "Run this command?") and waits for
+// an approval nothing here gives. Each is a grant agy 1.5.23 takes, and
+// turns the call down with "permission check failed"; edit_file is checked
+// as write_file. mcp(…) is left out: the caller's tools are agy's MCP tools.
+export const AGY_DENIED = ["read_file(*)", "write_file(*)", "command(*)", "execute_url(*)"]
+
+// askingApproval is whether agy is asking at its prompt to approve one of its
+// own tools: numbered choices from "1. Yes, …" to "N. No, deny …" or
+// "N. No, cancel", as agy 1.5.23 draws them. Nothing here answers that.
+export function askingApproval(screen) {
+  return /^[ \t>]*1\.\s+Yes\b[^\n]*\n(?:[^\n]*\n){0,8}?[ \t>]*\d+\.\s+No, (?:deny|cancel)\b/m.test(String(screen ?? ""))
 }
 
 // screenTail is what agy drew last, for an error: its warning when it
@@ -560,6 +793,28 @@ export function screenTail(screen, n = 8) {
     return out.join("\n")
   }
   return lines.slice(-n).join("\n")
+}
+
+// The magpie each part of this plugin needs: tui-helper (and MAGPIE_EXE)
+// came in 0.1.5027, its tools line in 0.1.5217 (package.json's
+// engines.magpie). A magpie isn't updated with its plugins everywhere: a
+// Docker image, or a server's `magpie serve`, keeps the version it was
+// started with while plugins update every hour, so the message says which
+// magpie and which version (earayu on X: a server reached as a Remote
+// magpie, told only "update magpie").
+const TUI_HELPER_MAGPIE = "0.1.5027"
+const TOOLS_MAGPIE = "0.1.5217"
+
+// noToolsHelper is whether what tui-helper said is a tui-helper from
+// before its tools line: it asks for start first, and names no tools
+export function noToolsHelper(said) {
+  return typeof said === "string" && said.includes('the first line is {"start"') && !said.includes('"tools"')
+}
+
+// oldMagpie is the error for a magpie older than version, for what that
+// version is the first to do
+export function oldMagpie(version, what) {
+  return `the magpie running this plugin is older than ${version}, the first that ${what}: update that magpie (on a server you reach as a Remote magpie, the server's own; in Docker, pull ghcr.io/yetone/magpie:latest and start the container again)`
 }
 
 class Failure extends Error {
@@ -629,8 +884,8 @@ export function mcpConfig(mcp, tools) {
 // own tools stay off. With a conversation (an id agy kept, carried), agy
 // starts with it and the prompt carries it on; `messages` is the request's
 // whole chat, which the conversation is kept under when the turn answers.
-export async function startTurn({ agy, home, model, prompt, media = [], tools = [], signal, helper = process.env.MAGPIE_EXE, conversation = null, messages = null }) {
-  const opts = { agy, home, model, tools, helper, conversation }
+export async function startTurn({ agy, home, model, prompt, media = [], tools = [], signal, helper = process.env.MAGPIE_EXE, conversation = null, messages = null, place = null, scope = "" }) {
+  const opts = { agy, home, model, tools, helper, conversation, place, scope }
   const key = spareKey(opts)
   let turn = null
   const spare = await takeSpare(key)
@@ -646,7 +901,7 @@ export async function startTurn({ agy, home, model, prompt, media = [], tools = 
   if (!turn) turn = await (await launch(opts)).begin({ prompt, media, signal, messages })
   // agy has the message: the next request's agy starts now (a chat carried
   // on has its own, left as its turn ends)
-  if (!conversation) leaveSpare(key, { ...opts, conversation: null })
+  if (!conversation) leaveSpare(key, { ...opts, conversation: null, place: null })
   return turn
 }
 
@@ -656,67 +911,95 @@ export async function startTurn({ agy, home, model, prompt, media = [], tools = 
 // the account, its plan and its models before it takes a message (a median
 // of 3.8s a start on a real account, 11s at worst). So each turn leaves an
 // agy started for the next request with the same account, model and tools,
-// which only types its message into it. One waits per kind, for
-// SPARE_IDLE_MS at most.
-const SPARE_IDLE_MS = 10 * 60_000
+// which only types its message into it. A finished chat can also keep the
+// terminal it just used. Both kinds share the same idle limit and pool.
+const SPARE_IDLE_MS = DEFAULT_TIMEOUT_MS
 const MAX_SPARES = 3
 const spares = new Map()
+const closingSpares = new Map()
 
-function spareKey({ agy, home, model, tools, helper, conversation }) {
-  return createHash("sha256").update(JSON.stringify([agy, home, model ?? "", tools, helper ?? "", conversation ?? ""])).digest("hex")
+function spareKey({ agy, home, model, tools, helper, conversation, scope = "" }) {
+  return sha(JSON.stringify([agy, home, model ?? "", tools, helper ?? "", conversation ?? "", scope]))
 }
 
 async function takeSpare(key) {
   const s = spares.get(key)
-  if (!s) return null
+  if (!s) {
+    await closingSpares.get(key)
+    return null
+  }
   spares.delete(key)
   clearTimeout(s.timer)
   const a = await s.started.catch(() => null)
   if (a?.alive()) return a
-  a?.close()
+  await a?.close()
   return null
 }
 
-// dropSpare ends the spare of key, if one waits; it resolves once its agy
-// has gone
+// Track shutdown after removing the spare so a resumed chat can wait for
+// the old terminal to finish with its conversation store.
 function dropSpare(key) {
   const s = spares.get(key)
-  if (!s) return Promise.resolve()
+  if (!s) return closingSpares.get(key) ?? Promise.resolve()
   spares.delete(key)
   clearTimeout(s.timer)
-  return s.started.then((a) => a.close(), () => {})
+  const closed = s.started.then((a) => a.close(), () => {})
+  closingSpares.set(key, closed)
+  const forget = () => { if (closingSpares.get(key) === closed) closingSpares.delete(key) }
+  closed.then(forget, forget)
+  return closed
 }
 
-function leaveSpare(key, opts) {
+function leaveSpare(key, opts, terminal) {
   if (process.env.AGY_TUI_SPARES === "0" || spares.has(key)) return
   while (spares.size >= MAX_SPARES) dropSpare(spares.keys().next().value)
-  const started = launch(opts)
+  const started = terminal ? Promise.resolve(terminal) : launch(opts)
   started.catch(() => {})
   const timer = setTimeout(() => dropSpare(key), SPARE_IDLE_MS)
   timer.unref?.()
   spares.set(key, { started, timer })
+  return true
 }
 
 // closeSpares ends every agy that waits for a request
 export async function closeSpares() {
-  const all = [...spares.values()]
-  spares.clear()
-  await Promise.all(all.map(async (s) => {
-    clearTimeout(s.timer)
-    const a = await s.started.catch(() => null)
-    await a?.close()
-  }))
+  await Promise.all([...closingSpares.values(), ...[...spares.keys()].map(dropSpare)])
+}
+
+// folderAt is a new, empty folder for a turn: at `want`, the path the
+// conversation it carries on ran in before, when that is one of ours (in
+// the temp folder, named as ours are) and nothing has it now; else one of
+// its own. agy writes the folder's path into the model's instructions
+// (the workspace's AGENTS.md rule, its active workspaces, the command
+// folder, with tools the HOME's app data folder), and a conversation
+// started again in another adds it beside the last ones: the instructions
+// would change every turn, and every token after them miss the model's
+// cache (plugins#1963).
+function folderAt(want, prefix) {
+  const tmp = fs.realpathSync(os.tmpdir())
+  if (typeof want === "string" && path.dirname(want) === tmp && new RegExp(`^${prefix}[A-Za-z0-9]{6}$`).test(path.basename(want))) {
+    try {
+      fs.mkdirSync(want, { mode: 0o700 })
+      return fs.realpathSync(want)
+    } catch {}
+  }
+  return fs.realpathSync(fs.mkdtempSync(path.join(tmp, prefix)))
 }
 
 // launch starts agy for a turn, in a folder of its own (with the
-// conversation it carries on, if any), and resolves at once: begin({
-// prompt, media, signal, messages }) waits until it is at its prompt,
-// types the request in and resolves with the turn
-async function launch({ agy, home, model, tools = [], helper = process.env.MAGPIE_EXE, conversation = null }) {
-  if (!helper) throw new Failure(501, "this magpie has no tui-helper: update magpie")
+// conversation it carries on, if any, in the folders it ran in before,
+// `place`), and resolves at once: begin({ prompt, media, signal, messages
+// }) waits until it is at its prompt, types the request in and resolves
+// with the turn
+async function launch({ agy, home, model, tools = [], helper = process.env.MAGPIE_EXE, conversation = null, place = null, scope = "" }) {
+  if (!helper) throw new Failure(501, oldMagpie(TUI_HELPER_MAGPIE, "has a terminal for agy"))
   settleHome(home)
+  mendHome(home)
   const withTools = tools.length > 0
-  const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-")))
+  const clients = clientNames(tools)
+  // the tools (by the name agy has them under) whose schema has a toolSummary
+  const summarized = new Set(tools.filter((t) => t.inputSchema?.properties && Object.hasOwn(t.inputSchema.properties, "toolSummary")).map((t) => t.name))
+  const ws = folderAt(place?.ws, "agy-tui-")
   // agy's default agent, never --agent: the instructions in AGENTS.md, agy's
   // bundled skills left out, and a PreToolUse hook that denies every call of
   // agy's own tools (what the old agent's `tools: []` did); with tools, the
@@ -730,7 +1013,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       geminiDir: path.join(home, ".gemini"),
     })
     if (withTools) {
-      ownHome = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-home-")))
+      ownHome = folderAt(place?.ownHome, "agy-tui-home-")
       sessionHome(home, ownHome)
     }
   } catch (error) {
@@ -743,11 +1026,15 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   let prompt = ""
   let before
   try { before = new Set(fs.readdirSync(brain)) } catch { before = new Set() }
+  // agy's logs from before it starts: its own is the one it adds
+  let logsBefore
+  try { logsBefore = new Set(fs.readdirSync(path.join(home, ".gemini", "antigravity-cli", "log"))) } catch { logsBefore = new Set() }
 
   // the folder is trusted for this session only (never saved); the
   // caller's tools run without agy asking at its prompt
-  const settings = { trustedWorkspaces: [ws] }
-  if (withTools) settings.permissions = { allow: [`mcp(${MCP_SERVER}/*)`] }
+  // agy's own tools denied by rule too (AGY_DENIED), so none waits at its
+  // prompt for an approval
+  const settings = { trustedWorkspaces: [ws], permissions: { ...(withTools ? { allow: [`mcp(${MCP_SERVER}/*)`] } : {}), deny: AGY_DENIED } }
   const args = ["--settings", JSON.stringify(settings)]
   // agy's own default customizations stay out, as the old agent's
   // inheritCustomizations: false kept them
@@ -757,6 +1044,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   const resumable = help.includes("--conversation")
   if (model) args.push("--model", model)
   if (conversation) args.push("--conversation", conversation)
+  const startedAt = Date.now()
   const child = spawn(helper, ["tui-helper"], { env: { ...agyEnv(ownHome ?? home), ...hookEnv }, cwd: ws, stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
   let screen = ""
   let ended = null
@@ -784,13 +1072,28 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   // transcript (from) and its store (stepBase)
   let from = null
   let stepBase = -1
+  // whether stepBase is where this turn starts in the store (a carried-on
+  // conversation's store that can't be read leaves it unknown)
+  let storeBaselineKnown = true
+  // A scoped terminal may run beside another one typing the same prompt.
+  // The workspace in agy's store ties a new conversation to its terminal.
+  const owns = scope ? (id) => {
+    try {
+      const dir = path.normalize(fileURLToPath(conversationWorkspace(home, id)))
+      return process.platform === "win32" ? dir.toLowerCase() === ws.toLowerCase() : dir === ws
+    } catch {
+      return false
+    }
+  } : null
   const look = () => {
-    found = answerOf(brain, before, prompt, found?.id, from) ?? (from ? { id: from.id, answer: "" } : null)
+    found = answerOf(brain, before, prompt, found?.id, from, owns) ?? (from ? { id: from.id, answer: "" } : null)
     if (found?.id) claimed.add(found.id)
   }
   // what the model has said so far, its text and its thinking, from agy's
   // conversation store (live.mjs), for a stream to send as it comes
-  const live = { text: "", thinking: "", listeners: new Set() }
+  let live
+  let activeConversation = conversation
+  let checkedResume = false
   const publish = (reply) => {
     let grew = false
     for (const k of ["text", "thinking"]) {
@@ -804,16 +1107,25 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   // none): agy writes a call's counts as the call ends, so a moment is
   // given for them
   let usageAt = null
-  const spent = async () => {
-    for (let i = 0; i < USAGE_TRIES; i++) {
+  let usageBaselineKnown = true
+  const spent = async (tries = USAGE_TRIES, deferred = false) => {
+    if (!usageBaselineKnown) return null
+    for (let i = 0; i < tries; i++) {
       if (!found?.id) look()
       const got = found?.id ? callsAfter(home, found.id, usageAt) : null
-      if (!got) return null
-      if (got.calls.length) {
+      if (got?.calls.length) {
         usageAt = got.cursor
+        if (deferred) {
+          return got.calls.reduce((total, call) => ({
+            prompt_tokens: total.prompt_tokens + call.input + call.read + call.write,
+            completion_tokens: total.completion_tokens + call.output,
+            cached_tokens: total.cached_tokens + call.read,
+            cache_write_tokens: total.cache_write_tokens + call.write,
+          }), { prompt_tokens: 0, completion_tokens: 0, cached_tokens: 0, cache_write_tokens: 0 })
+        }
         return usageOf(got.calls)
       }
-      await new Promise((r) => setTimeout(r, USAGE_POLL_MS))
+      if (i + 1 < tries) await new Promise((r) => setTimeout(r, USAGE_POLL_MS))
     }
     return null
   }
@@ -836,9 +1148,8 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         // what the model wrote before the call goes first
         pending.add(o.call.id)
         if (!found?.id) look()
-        if (found?.id) publish(liveReply(home, found.id, stepBase))
-        const call = o.call
-        spent().then((usage) => stop({ call, usage }))
+        if (found?.id && storeBaselineKnown) publish(liveReply(home, found.id, stepBase))
+        stop({ call: o.call })
       }
       if (o.dropped) pending.delete(o.dropped)
     }
@@ -849,10 +1160,8 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   const closed = new Promise((resolve) => child.on("close", () => { ended ??= { code: -1, error: errorLine || lastLine(stderr) || "the terminal ended" }; poke(); resolve() }))
   child.on("error", (e) => { errorLine = e.message })
   const send = (v) => { try { child.stdin.write(JSON.stringify(v) + "\n") } catch {} }
-  let cleaned = false
-  const cleanup = async () => {
-    if (cleaned) return
-    cleaned = true
+  let cleaning
+  const cleanup = () => cleaning ??= (async () => {
     send({ stop: true })
     try { child.stdin.end() } catch {}
     const late = setTimeout(() => { try { child.kill("SIGKILL") } catch {} }, 5000)
@@ -862,7 +1171,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
     if (ownHome) fs.rmSync(ownHome, { recursive: true, force: true })
     if (process.env.AGY_TUI_KEEP) return
     fs.rmSync(ws, { recursive: true, force: true })
-  }
+  })()
   // the request the turn answers now: its end, before the turn's, ends it
   let sig = null
   const onAbort = () => { cleanup() }
@@ -897,11 +1206,14 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
     try {
       if (withTools) {
         // the tool server first: agy reads its config as it starts
-        send({ tools })
+        send({ tools: offered(tools) })
         try {
           await waitFor("tool server", () => mcp, START_MS)
         } catch (error) {
           if (error.status === 499) throw error
+          // a tui-helper from before tools turns the tools line away as
+          // not its first line: the magpie running this plugin is too old
+          if (noToolsHelper(errorLine)) throw new Failure(501, oldMagpie(TOOLS_MAGPIE, "gives agy the agent's tools"))
           throw new Failure(501, `this magpie's terminal can't give agy tools (${errorLine || error.message}): update magpie`)
         }
         fs.writeFileSync(path.join(ownHome, ".gemini", "config", "mcp_config.json"), JSON.stringify(mcpConfig(mcp, tools)), { mode: 0o600 })
@@ -910,6 +1222,19 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       await waitFor("prompt", ready, START_MS)
       // a message sent before agy listed the tools may find none of them
       if (withTools) await waitFor("tools listed", () => listed, LISTED_MS)
+      // agy settles what a conversation takes of the workspace (the
+      // AGENTS.md rule, the MCP servers, the hooks) by the experiments it
+      // fetches once signed in, as the first message goes. One typed
+      // sooner waits for them about 3s and goes without: the model has
+      // agy's own tools and not the caller's, no hook turns them away, and
+      // every call is refused by rule or waits at agy's prompt (agy 1.5.23,
+      // measured). An agy started for a carried-on chat is at its prompt in
+      // half a second, before them; its message waits, a bounded time, and
+      // goes on without them if they don't come or agy couldn't fetch them.
+      let fetched = false
+      await waitFor("experiments", () => fetched ||= experimented(home, ws, logsBefore), experimentsTimeout()).catch((error) => {
+        if (error.status !== 504) throw error
+      })
     } catch (error) {
       await cleanup()
       throw error
@@ -923,20 +1248,50 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   const begin = async (req) => {
     prompt = req.prompt
     const media = req.media ?? []
+    live = { text: "", thinking: "", listeners: new Set() }
     watch(req.signal)
     try {
       await booted
+      if (ended || cleaning) throw new Failure(502, "agy's waiting terminal has ended")
     } catch (error) {
       error.boot = true
       throw error
     }
-    if (conversation) {
+    if (conversation && !checkedResume) {
+      // agy that ignored the conversation (its log says it found none) has
+      // started one of its own, which the message would go to without the
+      // chat: the request goes without it (handle). Its log says one or
+      // the other as it starts; one that says neither is let go on.
+      let took = resumed(home, conversation, startedAt)
+      for (let i = 0; took === null && i < RESUME_TRIES; i++) {
+        await new Promise((r) => setTimeout(r, LIVE_POLL_MS))
+        took = resumed(home, conversation, startedAt)
+      }
+      if (took === false) {
+        await cleanup()
+        throw Object.assign(new Failure(502, `agy didn't start with conversation ${conversation}`), { ignored: true })
+      }
+      checkedResume = true
+    }
+    if (activeConversation) {
       // what the conversation has already, before this turn's message
-      from = { id: conversation, line: transcriptLines(brain, conversation) }
-      stepBase = lastStep(home, conversation) ?? -1
-      usageAt = callsAfter(home, conversation)?.cursor ?? null
-      found = { id: conversation, answer: "" }
-      claimed.add(conversation)
+      from = { id: activeConversation, line: transcriptLines(brain, activeConversation) }
+      // a store on disk that still can't be read leaves where this turn
+      // starts unknown: nothing is streamed from it then (the transcript
+      // gives the answer), never every earlier turn's reply from step 0
+      const base = lastStep(home, activeConversation)
+      const store = conversationDb(home, activeConversation)
+      storeBaselineKnown = base !== null || !(store && fs.existsSync(store))
+      stepBase = base ?? -1
+      let baseline = callsAfter(home, activeConversation)
+      for (let i = 0; baseline === null && i < 3; i++) {
+        await new Promise((r) => setTimeout(r, USAGE_POLL_MS))
+        baseline = callsAfter(home, activeConversation)
+      }
+      usageAt = baseline?.cursor ?? null
+      usageBaselineKnown = baseline !== null
+      found = { id: activeConversation, answer: "" }
+      claimed.add(activeConversation)
     }
     try {
       let files
@@ -952,7 +1307,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         // pasted alone, the paths are attached, as files dragged onto the
         // terminal are; the turn waits until agy shows every one attached,
         // so a path agy took for text is never sent as the message
-        send({ write: `\x1b[200~${pastedPaths(files)}\x1b[201~` })
+        send({ write: attachmentPaste(files) })
         try {
           await waitFor("attachment", () => attached(screen) >= files.length, attachTimeout())
         } catch (error) {
@@ -965,14 +1320,63 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       send({ write: "\r" })
       // agy has the message once it is in a turn, or its transcript has it
       // (a turn that failed at once may never draw "esc to cancel")
-      await waitFor("turn", () => screen.includes(BUSY) || Boolean(answerOf(brain, before, prompt, null, from)), SUBMIT_MS)
+      await waitFor("turn", () => screen.includes(BUSY) || Boolean(answerOf(brain, before, prompt, null, from, owns)), SUBMIT_MS)
     } catch (error) {
       await cleanup()
       throw error
     }
 
+    let until = Date.now() + turnTimeout()
+    let batchStep = stepBase
+    let previousCalls = []
+    let usageMissing = false
+    // agy takes toolSummary out of a call before it reaches the tool server
+    // (tools.mjs leaves it out of required for that), so a client whose
+    // tool declares one (Antigravity's run_command requires it) gets a
+    // value back, as agy-cli gives one (#1174, #1990). One the call has
+    // stays.
+    const clientCall = (call) => {
+      const name = clients.get(call.name) ?? call.name
+      let args = call.arguments
+      if (summarized.has(call.name) && args && typeof args === "object" && !Array.isArray(args) && !Object.hasOwn(args, "toolSummary")) {
+        args = { ...args, toolSummary: name === "run_command" ? "Run command" : name }
+      }
+      return { ...call, name, arguments: args }
+    }
+    const toolStop = async (first, parallel) => {
+      let batch
+      let size = 1
+      const identity = (call) => toolIdentity(call.name, call.arguments)
+      // Give the transcript and the remaining callbacks a short chance
+      // to arrive. The timeout itself is never evidence of a batch.
+      for (let i = 0; i < 7; i++) {
+        if (!found?.id) look()
+        batch = toolBatchOf(brain, found?.id, batchStep)
+        if (batch && batch.calls.includes(identity(first))) {
+          if (!parallel || batch.calls.length > MAX_PARKED || batch.calls.length === 1) break
+          const queued = [first, ...stops.slice(0, batch.calls.length - 1).map((s) => s.call)]
+          if (queued.length === batch.calls.length && queued.every(Boolean) &&
+            JSON.stringify(queued.map(identity).sort()) === JSON.stringify([...batch.calls].sort())) {
+            size = queued.length
+            break
+          }
+        }
+        if (i < 6) await new Promise((r) => setTimeout(r, USAGE_POLL_MS))
+      }
+      const calls = [first, ...stops.splice(0, size - 1).map((s) => s.call)]
+      if (batch?.calls.includes(identity(first))) {
+        batchStep = batch.step
+        previousCalls = [...batch.calls]
+        for (const call of calls) previousCalls.splice(previousCalls.indexOf(identity(call)), 1)
+      }
+      const usage = await spent()
+      usageMissing = !usage
+      return { calls: calls.map(clientCall), usage: usage ?? { magpie_usage_state: "unavailable" } }
+    }
     const turn = {
       live,
+      home,
+      scope,
       // the request's chat, which the conversation is kept under once the
       // turn answers (handle gives each request's that goes on with it)
       messages: req.messages ?? null,
@@ -981,17 +1385,33 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       sent: "",
       thought: "",
       ended: false,
-      next: async () => {
+      next: async (parallel) => {
         while (!stops.length) await new Promise((r) => { wake = r })
-        return stops.shift()
+        const next = stops.shift()
+        if (!next.call) return next
+        const position = previousCalls.indexOf(toolIdentity(next.call.name, next.call.arguments))
+        const latest = position < 0 ? null : toolBatchOf(brain, found?.id, batchStep - 1)
+        if (latest?.step !== batchStep) {
+          previousCalls = []
+          return toolStop(next.call, parallel)
+        }
+        previousCalls.splice(position, 1)
+        const late = usageMissing ? await spent(1, true) : null
+        if (late) usageMissing = false
+        return { calls: [clientCall(next.call)], usage: { magpie_usage_state: "tool_handoff", ...(late ? { magpie_deferred: late } : {}) } }
       },
-      // reply answers a call agy waits on; false when it waits no more
-      reply: (id, content, isError = false) => {
-        if (!pending.delete(id)) return false
-        send({ result: { id, content, isError } })
+      // Validate the full batch before replying to any call.
+      replyAll: (replies) => {
+        if (!replies.every(({ id }) => pending.has(id))) return false
+        until = Date.now() + turnTimeout()
+        for (const result of replies) {
+          pending.delete(result.id)
+          send({ result })
+        }
         return true
       },
       watch,
+      conversation: () => found?.id,
       close: () => cleanup(),
     }
 
@@ -1000,12 +1420,15 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       let polled = 0
       // a turn waiting on the client's tool has no clock: the time is the
       // client's (a parked turn has its own, parkTimeout)
-      let until = Date.now() + turnTimeout()
       try {
         // back at its prompt with nothing in the transcript for a while:
         // the turn failed, and what agy drew says why (a quota, a refusal)
         let idleSince = 0
+        // agy asking to approve one of its own tools would wait out the
+        // turn's timeout: the turn ends now, with what agy drew
+        let asked = false
         await waitFor("answer", () => {
+          if (askingApproval(screen)) return (asked = true)
           if (pending.size) {
             until = Date.now() + turnTimeout()
             idleSince = 0
@@ -1016,7 +1439,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
             if (Date.now() - polled >= LIVE_POLL_MS) {
               polled = Date.now()
               if (!found?.id) look()
-              if (found?.id) publish(liveReply(home, found.id, stepBase))
+              if (found?.id && storeBaselineKnown) publish(liveReply(home, found.id, stepBase))
             }
             return false
           }
@@ -1025,67 +1448,110 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
           idleSince ||= Date.now()
           return Date.now() - idleSince > IDLE_MS
         }, () => until)
+        if (asked) throw new Failure(502, `agy asked to approve one of its own tools, which this plugin never does:\n${screenTail(screen, 12)}`)
         if (!found?.answer) throw new Failure(502, `agy answered nothing${screenTail(screen) ? `:\n${screenTail(screen)}` : ""}`)
         // the whole of it, read before the conversation goes
-        publish(liveReply(home, found.id, stepBase))
-        last = { text: found.answer, usage: await spent() }
+        if (storeBaselineKnown) publish(liveReply(home, found.id, stepBase))
+        last = { text: found.answer, usage: await spent() ?? { magpie_usage_state: "unavailable" } }
       } catch (error) {
         last = { error }
       } finally {
-        // the end is told at once: agy's exit can wait on its own network
-        // (a telemetry flush on the way out), and the client needn't. The
-        // turn's files go after, once agy has.
+        // The client can finish while agy waits for another message or
+        // shuts down. Keep the live terminal only for this conversation.
         turn.ended = true
+        if (parked.get(turn.parkedKey)?.turn === turn) takeParked(turn.parkedKey)
         watch(null)
         stop(last)
-        // an answered turn's conversation is kept for the chat's next
-        // request, from now (that request can come before agy has gone,
-        // and waits for it); any other goes
         const id = found?.id
-        const answered = Boolean(resumable && last.text && id && turn.messages)
-        const out = cleanup()
-        if (answered) keep(home, turn.messages, id, [found.answer, since(turn, live.text)], { agy, home, model, tools, helper }, out)
-        await leaving(out.then(() => {
-          if (!answered) forget(brain, id)
-        }))
+        const answered = Boolean(resumable && last.text && CONVERSATION_ID.test(id ?? "") && turn.messages && carrying())
+        if (answered) {
+          activeConversation = id
+          const next = { agy, home, model, tools, helper, conversation: id, scope }
+          const key = spareKey(next)
+          const reused = !ended && !cleaning && leaveSpare(key, next, terminal)
+          keep(home, scope, turn.messages, id, [found.answer, since(turn, live.text)], { ws, ownHome }, reused ? key : null, reused ? null : leaving(cleanup()))
+        } else {
+          await leaving(cleanup().then(() => forget(brain, id)))
+        }
       }
     })()
     return turn
   }
-  return { begin, alive: () => !ended && !cleaned, close: () => cleanup() }
+  const terminal = { begin, alive: () => !ended && !cleaning, close: cleanup }
+  return terminal
 }
 
 // ---- turns waiting on the client's tool
 
 // A turn that stopped at a call waits, its agy running, for the request
-// that brings the call's result (by the call's id). One left waiting past
-// parkTimeout, or pushed out by newer ones past MAX_PARKED, ends; its
-// result, when it comes, starts a turn of its own, with the conversation
-// typed in as text.
+// that brings the call's result. A late result can still start a new turn
+// using the supplied history.
 const parked = new Map()
 
-function park(id, turn) {
+function parkedKey(home, scope, id) {
+  return JSON.stringify([home, scope, id])
+}
+
+function park(calls, turn) {
+  const ids = calls.map((call) => call.id)
+  const key = parkedKey(turn.home, turn.scope, ids[0])
+  if (parked.size >= MAX_PARKED || parked.has(key)) {
+    turn.close()
+    throw new Failure(503, "agy-tui cannot accept another waiting tool call")
+  }
   const timer = setTimeout(() => {
-    if (parked.get(id)?.turn !== turn) return
-    parked.delete(id)
+    if (parked.get(key)?.turn !== turn) return
+    takeParked(key)
     turn.close()
   }, parkTimeout())
   timer.unref?.()
-  parked.set(id, { turn, timer })
-  while (parked.size > MAX_PARKED) {
-    const [oldest, p] = parked.entries().next().value
-    parked.delete(oldest)
-    clearTimeout(p.timer)
-    p.turn.close()
+  parked.set(key, { turn, timer, ids })
+  turn.parkedKey = key
+}
+
+// The gateway can append reminders or tool images as user messages.
+const NOTE_ROLES = new Set(["user", "system", "developer"])
+
+export function resultOf(messages) {
+  if (!Array.isArray(messages)) return null
+  const assistant = messages.findLastIndex((m) => m?.role === "assistant")
+  const start = assistant < 0 ? messages.findLastIndex((m) => m?.role !== "tool") : assistant
+  const [tool, ...notes] = messages.slice(start + 1)
+  if (tool?.role !== "tool") return null
+  const calls = messages[assistant]?.tool_calls
+  if (Array.isArray(calls) && !calls.some((call) => call?.id === tool.tool_call_id)) return null
+  return { tool, notes }
+}
+
+// A parked turn holds agy's live history up to its waiting tool call; if the
+// client compacted or edited the messages before that assistant message, the
+// parked agy would keep serving the old history and report uncompacted usage.
+export function parkedPrefixMatches(waitingMessages, messages) {
+  if (!Array.isArray(waitingMessages) || !Array.isArray(messages)) return true
+  const assistant = messages.findLastIndex((m) => m?.role === "assistant")
+  if (assistant < 0) return false
+  const prefixKey = chatKey(messages.slice(0, assistant))
+  if (prefixKey === chatKey(waitingMessages)) return true
+  const last = waitingMessages.at(-1)
+  if (last?.role === "user" && last.content === CONTINUE_NOTE) {
+    return prefixKey === chatKey(waitingMessages.slice(0, -1))
+  }
+  return false
+}
+
+function traceToolContinuation(request, outcome, reason, conversation) {
+  if (process.env.AGY_TUI_TRACE_RESUME === "1") {
+    console.error(JSON.stringify({ plugin: PROVIDER_ID, request, event: "tool_continuation", outcome, reason, conversation }))
   }
 }
 
-function unpark(id) {
-  const p = typeof id === "string" ? parked.get(id) : null
+function takeParked(key) {
+  const p = parked.get(key)
   if (!p) return null
-  parked.delete(id)
+  parked.delete(key)
   clearTimeout(p.timer)
-  return p.turn
+  delete p.turn.parkedKey
+  return p
 }
 
 // toolContent is a tool message's content as the tool server answers it: a
@@ -1099,11 +1565,31 @@ export function toolContent(content) {
     else if (part?.type === "image_url" || part?.type === "input_image") {
       const url = typeof part.image_url === "string" ? part.image_url : part.image_url?.url
       const m = /^data:([^;,]+);base64,(.*)$/s.exec(String(url ?? ""))
-      if (!m) throw refuse("a tool result's image goes to agy as data, not a link")
+      if (!m) throw unfit("a tool result's image goes to agy as data, not a link")
       blocks.push({ type: "image", data: m[2], mimeType: m[1] })
-    } else if (part?.type) throw refuse(`a tool result's ${part.type} part can't go to agy`)
+    } else if (part?.type) throw unfit(`a tool result's ${part.type} part can't go to agy`)
   }
   return blocks.length === 1 && blocks[0].type === "text" ? blocks[0].text : blocks
+}
+
+function contentBlocks(content) {
+  return typeof content === "string" ? [{ type: "text", text: content }] : content
+}
+
+// The CLI helper replies to agy through MCP. Keep the tool's own output
+// first and label the later user content as such in separate MCP blocks.
+export function resultContent(tool, notes = []) {
+  const content = toolContent(tool.content)
+  if (!notes.length) return content
+  const blocks = [...contentBlocks(content)]
+  for (const message of notes) {
+    if (!NOTE_ROLES.has(message?.role) || (typeof message.content !== "string" && !Array.isArray(message.content))) {
+      throw new Failure(400, "the tool result is followed by messages that need a new turn")
+    }
+    const role = message.role[0].toUpperCase() + message.role.slice(1)
+    blocks.push({ type: "text", text: `[${role} message after the tool result]` }, ...contentBlocks(toolContent(message.content)))
+  }
+  return blocks
 }
 
 // forget removes the conversation agy kept for a turn from the account's
@@ -1119,6 +1605,28 @@ function forget(brain, id) {
   } catch {}
 }
 
+// mendHome takes out of the account's home, once a run before its first
+// agy, the conversations an older seed wrote with a workspace agy can't
+// parse (mendStores): from agy's lists, from the kept ones, and their
+// files.
+const mended = new Set()
+function mendHome(home) {
+  if (mended.has(home)) return
+  mended.add(home)
+  let ids = []
+  try { ids = mendStores(home) } catch {}
+  if (!ids.length) return
+  const list = keptOf(home)
+  let changed = false
+  for (const [key, e] of list) {
+    if (!ids.includes(e.id)) continue
+    list.delete(key)
+    changed = true
+  }
+  if (changed) saveKept(home, list)
+  for (const id of ids) forget(brainOf(home), id)
+}
+
 // ---- conversations carried on
 //
 // agy keeps each conversation, and starts with one again given its id
@@ -1131,10 +1639,12 @@ function forget(brain, id) {
 // (a new chat, one the client compacted or edited, an answer the client
 // changed) starts a conversation of its own, the chat typed in as before.
 // One carried on is taken off the list while its turn runs, so two
-// requests never share it; a fork of the chat starts its own. Each is kept
+// requests never share it; a fork of the chat starts its own. Its agy
+// runs in the folders the turn before ran in (folderAt), so the model's
+// instructions are the same each turn and its cache holds. Each is kept
 // KEEP_MS from its last answer, MAX_KEPT an account (the oldest go first),
-// and the list, hashes and ids alone, is in the account's home, so a
-// restart finds them.
+// and the list, hashes, ids and folder paths alone, is in the account's
+// home, so a restart finds them.
 const KEEP_MS = 24 * 3600_000
 const MAX_KEPT = 32
 const KEPT_FILE = "agy-tui-conversations.json"
@@ -1181,7 +1691,7 @@ function saveKept(home, list) {
   const file = path.join(home, KEPT_FILE)
   const tmp = `${file}.${process.pid}.tmp`
   try {
-    fs.writeFileSync(tmp, JSON.stringify({ kept: [...list].map(([key, e]) => ({ key, id: e.id, replies: e.replies, at: e.at })) }), { mode: 0o600 })
+    fs.writeFileSync(tmp, JSON.stringify({ kept: [...list].map(([key, e]) => ({ key, id: e.id, replies: e.replies, at: e.at, place: e.place })) }), { mode: 0o600 })
     fs.renameSync(tmp, file)
   } catch {
     try { fs.rmSync(tmp, { force: true }) } catch {}
@@ -1208,7 +1718,8 @@ function keptOf(home) {
     try { saved = JSON.parse(fs.readFileSync(path.join(home, KEPT_FILE), "utf8")) } catch {}
     for (const e of Array.isArray(saved?.kept) ? saved.kept : []) {
       if (typeof e?.key !== "string" || !CONVERSATION_ID.test(String(e?.id ?? "")) || !Array.isArray(e.replies) || !Number.isFinite(e.at)) continue
-      list.set(e.key, { id: e.id, replies: e.replies.filter((r) => typeof r === "string"), at: e.at })
+      const place = { ws: typeof e.place?.ws === "string" ? e.place.ws : null, ownHome: typeof e.place?.ownHome === "string" ? e.place.ownHome : null }
+      list.set(e.key, { id: e.id, replies: e.replies.filter((r) => typeof r === "string"), at: e.at, place })
       // never another turn's answer
       claimed.add(e.id)
     }
@@ -1244,30 +1755,25 @@ function prune(home, list) {
 }
 
 // keep puts an answered turn's conversation on the account's list, under
-// the request's chat, with the words of the answer (as the client may have
-// had it, `replies`), and, once the turn's agy has gone (`gone`), starts an
-// agy with it for the chat's next request (`opts`: the turn's own)
-function keep(home, messages, id, replies, opts, gone) {
-  if (!CONVERSATION_ID.test(String(id ?? "")) || !carrying()) return forget(brainOf(home), id)
+// the request's chat, with the words of the answer as the client may have
+// had it, and its live terminal if there is one.
+function keptKey(scope, messages) {
+  const history = chatKey(messages)
+  return scope ? sha(JSON.stringify([scope, history])) : history
+}
+
+function keep(home, scope, messages, id, replies, place, spare, gone) {
   const list = keptOf(home)
-  const key = chatKey(messages)
+  const key = keptKey(scope, messages)
   const old = list.get(key)
   if (old) {
     list.delete(key)
     if (old.id !== id) dropKept(home, old)
   }
-  const e = { id, replies: [...new Set(replies.filter(Boolean).map(replyKey))], at: Date.now(), ready: Promise.resolve(gone).catch(() => {}) }
+  const e = { id, replies: [...new Set(replies.filter(Boolean).map(replyKey))], at: Date.now(), place, spare, ready: Promise.resolve(gone).catch(() => {}) }
   list.set(key, e)
   prune(home, list)
   saveKept(home, list)
-  if (process.env.AGY_TUI_SPARES === "0") return
-  e.ready.then(() => {
-    // not when the chat went on, or the conversation went, first
-    if (list.get(key) !== e) return
-    const next = { ...opts, conversation: id }
-    e.spare = spareKey(next)
-    leaveSpare(e.spare, next)
-  })
 }
 
 function carrying() {
@@ -1279,7 +1785,7 @@ function carrying() {
 // or null: the chat, up to its last answer, is one a turn answered, the
 // answer is the one that turn gave, and what comes after it is the user's
 // alone and fits in one message.
-export async function carriedOn(home, messages, { agy, model, tools }) {
+export async function carriedOn(home, messages, { agy, model, tools, scope = "" }) {
   if (!carrying() || !Array.isArray(messages)) return null
   const j = messages.findLastIndex((m) => m?.role === "assistant")
   if (j < 0) return null
@@ -1288,7 +1794,7 @@ export async function carriedOn(home, messages, { agy, model, tools }) {
   if (!tail.length || !tail.every((m) => m?.role === "user")) return null
   if (Array.isArray(answer.tool_calls) && answer.tool_calls.length) return null
   const list = keptOf(home)
-  const key = chatKey(messages.slice(0, j))
+  const key = keptKey(scope, messages.slice(0, j))
   const e = list.get(key)
   if (!e || !e.replies.includes(replyKey(answer.content))) return null
   const { prompt, media } = turnOf(tail, Infinity)
@@ -1298,12 +1804,12 @@ export async function carriedOn(home, messages, { agy, model, tools }) {
   // the agy of the turn that kept it gone, and its spare, when it isn't
   // one this request takes, before another agy opens the conversation
   await e.ready
-  if (e.spare && e.spare !== spareKey({ agy, home, model, tools, helper: process.env.MAGPIE_EXE, conversation: e.id })) await dropSpare(e.spare)
+  if (e.spare && e.spare !== spareKey({ agy, home, model, tools, helper: process.env.MAGPIE_EXE, conversation: e.id, scope })) await dropSpare(e.spare)
   if (!fs.existsSync(path.join(brainOf(home), e.id))) {
     forget(brainOf(home), e.id)
     return null
   }
-  return { id: e.id, prompt, media }
+  return { id: e.id, prompt, media, place: e.place ?? null }
 }
 
 // ---- OpenAI chat completions
@@ -1325,11 +1831,11 @@ function since(turn, text, had = turn.sent) {
 }
 
 // stopped ends a response at a call: the turn waits for its result
-function stopped(turn, call) {
+function stopped(turn, calls) {
   turn.watch(null)
   turn.sent = turn.live.text
   turn.thought = turn.live.thinking
-  park(call.id, turn)
+  park(calls, turn)
 }
 
 function completion(id, model, message, finish, usage = null) {
@@ -1344,15 +1850,15 @@ function completion(id, model, message, finish, usage = null) {
 }
 
 // answered is the turn's next stop as one completion.
-async function answered(id, model, turn) {
-  const s = await turn.next()
+async function answered(id, model, turn, parallel) {
+  const s = await turn.next(parallel)
   if (s.error) throw s.error
   const thinking = since(turn, turn.live.thinking, turn.thought)
   const reasoning = thinking ? { reasoning_content: thinking } : {}
-  if (s.call) {
+  if (s.calls) {
     const text = since(turn, turn.live.text)
-    stopped(turn, s.call)
-    return completion(id, model, { content: text || null, ...reasoning, tool_calls: [toolCallOf(s.call)] }, "tool_calls", s.usage)
+    stopped(turn, s.calls)
+    return completion(id, model, { content: text || null, ...reasoning, tool_calls: s.calls.map((call) => toolCallOf(call)) }, "tool_calls", s.usage)
   }
   return completion(id, model, { content: turn.sent ? since(turn, turn.live.text) || s.text : s.text, ...reasoning }, "stop", s.usage)
 }
@@ -1361,7 +1867,7 @@ async function answered(id, model, turn) {
 // writes it (turn.live), each piece once; at the end, what the store has
 // whole, or, with nothing read from it, the transcript's answer; at a call,
 // the call.
-export function streamOf(id, model, turn) {
+export function streamOf(id, model, turn, parallel = true) {
   const { live } = turn
   const enc = new TextEncoder()
   const created = Math.floor(Date.now() / 1000)
@@ -1407,13 +1913,13 @@ export function streamOf(id, model, turn) {
         quiet = Date.now()
       }, 5_000)
       try {
-        const s = await turn.next()
+        const s = await turn.next(parallel)
         halt()
         if (s.error) throw s.error
         send()
-        if (s.call) {
-          stopped(turn, s.call)
-          c.enqueue(enc.encode(chunk({ tool_calls: [toolCallOf(s.call, 0)] })))
+        if (s.calls) {
+          stopped(turn, s.calls)
+          c.enqueue(enc.encode(chunk({ tool_calls: s.calls.map(toolCallOf) })))
           c.enqueue(enc.encode(chunk({}, "tool_calls", s.usage)))
         } else {
           if (!sent && s.text) c.enqueue(enc.encode(chunk({ content: s.text })))
@@ -1431,9 +1937,10 @@ export function streamOf(id, model, turn) {
   })
 }
 
-function respond(id, model, turn, stream) {
-  if (stream) return new Response(streamOf(id, model, turn), { status: 200, headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } })
-  return answered(id, model, turn).then(
+function respond(id, model, turn, body) {
+  const parallel = body.parallel_tool_calls !== false
+  if (body.stream) return new Response(streamOf(id, model, turn, parallel), { status: 200, headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } })
+  return answered(id, model, turn, parallel).then(
     (body) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } }),
     (error) => jsonError(error.status ?? 502, error.message),
   )
@@ -1451,29 +1958,69 @@ export async function handle(home, input, init = {}) {
   }
   const signal = init.signal ?? input?.signal
   const id = `chatcmpl-${randomBytes(12).toString("hex")}`
-  const model = String(body.model ?? "")
-  // the result of a call a turn waits on goes on with that turn
-  const last = Array.isArray(body.messages) ? body.messages.at(-1) : null
-  if (last?.role === "tool") {
-    const waiting = unpark(last.tool_call_id)
-    if (waiting && !waiting.ended) {
-      waiting.messages = body.messages
-      let content
-      try { content = toolContent(last.content) } catch (error) {
-        waiting.close()
-        return jsonError(error.status ?? 400, error.message)
-      }
-      if (waiting.reply(last.tool_call_id, content)) {
-        waiting.watch(signal)
-        return respond(id, model, waiting, body.stream)
-      }
-    }
-    // agy no longer waits on it: a turn of its own, the conversation
-    // typed in as text
-    waiting?.close()
+  const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined) ?? {})
+  const caller = headers.get("x-magpie-caller-id") ?? ""
+  const session = headers.get("x-magpie-session") || headers.get("x-magpie-conversation") || ""
+  const subagent = headers.get("x-magpie-subagent") ?? ""
+  if (process.env.AGY_TUI_REQUIRE_CALLER === "1" && !caller) {
+    return jsonError(403, "agy-tui shared mode requires an authenticated Magpie gateway caller key")
   }
+  const scope = caller || session || subagent ? sha(JSON.stringify([caller, session, subagent])) : ""
   if (!home) return jsonError(401, "agy-tui: no account; sign in again", { "X-Magpie-Sign-In": "expired" })
   if (!fs.existsSync(tokenFile(home))) return jsonError(401, "agy-tui: the account's agy is signed out; sign in again", { "X-Magpie-Sign-In": "expired" })
+  const model = String(body.model ?? "")
+  // the level of a model listed with its levels as variants, as the
+  // agent asked (efforts.mjs); a level's own id is run as it is
+  const said = headers.get("x-magpie-effort") ?? ""
+  const agyModel = agyModelOf(model, (modelLists.get(home) ?? readModelList(home))?.list, body, said)
+  // Chat translation can put a user message immediately after a tool result.
+  const continuation = resultOf(body.messages)
+  if (continuation) {
+    const { tool: result, notes } = continuation
+    const noteAt = notes.findIndex((message) => message?.role !== "tool")
+    const results = [result, ...(noteAt < 0 ? notes : notes.slice(0, noteAt))]
+    const keys = results.map((message) => parkedKey(home, scope, message.tool_call_id))
+    const key = keys.find((candidate) => parked.has(candidate))
+    const entry = key && parked.get(key)
+    const waiting = entry?.turn
+    if (waiting && !waiting.ended) {
+      const prefixMatches = parkedPrefixMatches(waiting.messages, body.messages)
+      let replies
+      if (prefixMatches) {
+        try {
+          if (results.length === entry.ids.length && entry.ids.every((id) => results.some((message) => message.tool_call_id === id))) {
+            const trailing = notes.slice(results.length - 1)
+            replies = results.map((message, i) => ({
+              id: message.tool_call_id,
+              content: resultContent(message, i === results.length - 1 ? trailing : []),
+              isError: message.is_error === true,
+            }))
+          }
+        } catch {
+          // A fresh prompt can carry content the MCP reply cannot, such as video.
+        }
+      }
+      takeParked(key)
+      if (replies && waiting.replyAll(replies)) {
+        waiting.messages = body.messages
+        waiting.watch(signal)
+        traceToolContinuation(id, "resumed", undefined, waiting.conversation())
+        return respond(id, model, waiting, body)
+      }
+      traceToolContinuation(
+        id,
+        "replay",
+        !prefixMatches
+          ? "history_changed"
+          : replies
+            ? "tool_call_no_longer_pending"
+            : "unsupported_or_incomplete_tool_results",
+      )
+    } else {
+      traceToolContinuation(id, "replay", "no_matching_parked_turn")
+    }
+    waiting?.close()
+  }
   const agy = findAgy()
   if (!agy) return jsonError(503, `agy CLI not found on this machine: ${AGY_MANUAL}`)
   const refusal = await agyRefusal(agy)
@@ -1482,34 +2029,82 @@ export async function handle(home, input, init = {}) {
   let carried = null
   try {
     const tools = mcpToolsOf(body)
-    // the chat's conversation, kept from its last answer, goes on with the
-    // new messages alone; any other is typed in whole
-    carried = (await agyHelp(agy)).includes("--conversation") ? await carriedOn(home, body.messages, { agy, model, tools }) : null
-    const { prompt, media } = carried ?? turnOf(body.messages)
-    // agy attaches a video for any model, but only Gemini's see one
-    if (media.some((m) => kindOf(m.type) === "video") && !/^gemini-/.test(model)) throw refuse(`${model || "this model"} takes no video; a Gemini model does`)
-    turn = await startTurn({ agy, home, model, prompt, media, tools, signal, conversation: carried?.id ?? null, messages: body.messages })
+    const messages = continued(body.messages)
+    const resumable = (await agyHelp(agy)).includes("--conversation")
+    let paste = null
+    const rebuild = () => {
+      try {
+        paste = turnOf(messages)
+      } catch (error) {
+        if (!error.long || !resumable || process.env.AGY_TUI_SEED === "0") throw error
+      }
+      if (resumable && (!paste || paste.cut) && process.env.AGY_TUI_SEED !== "0") {
+        const seeded = seedOf(home, messages)
+        if (seeded) return seeded
+      }
+      paste ??= turnOf(messages)
+      return null
+    }
+    const start = async (c) => {
+      const { prompt, media } = c ?? paste
+      // agy attaches a video for any model, but only Gemini's see one
+      if (media.some((m) => kindOf(m.type) === "video") && !/^gemini-/.test(model)) throw unfit(`${model || "this model"} takes no video; a Gemini model does`)
+      return startTurn({ agy, home, model: agyModel, prompt, media, tools, signal, conversation: c?.id ?? null, place: c?.place ?? null, messages, scope })
+    }
+    // Local state is an optimization. A different worker can start from
+    // the request history alone, even if agy has lost a retained session.
+    carried = resumable ? await carriedOn(home, messages, { agy, model: agyModel, tools, scope }) : null
+    carried ??= rebuild()
+    for (;;) {
+      try {
+        turn = await start(carried)
+        break
+      } catch (error) {
+        if (!carried || !error.ignored) throw error
+        const previous = carried
+        carried = null
+        forget(brainOf(home), previous.id)
+        // Rebuild once from the full request if the old session vanished.
+        // If agy also ignores a newly seeded store, use the prompt it takes.
+        if (!previous.seeded) carried = rebuild()
+        else paste ??= turnOf(messages)
+      }
+    }
   } catch (error) {
     // a conversation taken for a turn that never began is in a state
     // nothing knows
     if (carried) forget(brainOf(home), carried.id)
     return jsonError(error.status ?? 502, error.message, error.headers)
   }
-  return respond(id, model, turn, body.stream)
+  return respond(id, model, turn, body)
 }
 
 // ---- the plugin
 
+// modelEntry is a model of foldModels': one agy lists at several levels
+// has them as its variants, and says the ids it was listed by before
+// (former), so magpie keeps a pick, group or agent setting of one as the
+// model's and still sends it here under that id. A variant sends its level
+// as reasoning_effort, for OpenCode, which says no X-Magpie-Effort.
 export function modelEntry(m) {
+  const caps = {
+    // a model with levels says it thinks in its capabilities, where the
+    // host reads a models hook's: reasoning beside the variants alone read
+    // as a model that doesn't, with no level to pick in the agent
+    // (lijiho96940561 on X, dsh)
+    ...(m.variants?.length ? { reasoning: true } : {}),
+    // Gemini's and Claude's see the images agy attaches, as agy-cli says,
+    // and Gemini's the videos too
+    ...(/^(?:gemini-|claude-)/.test(m.id) ? { attachment: true, input: { text: true, image: true, video: m.id.startsWith("gemini-"), audio: false, pdf: false }, output: { text: true } } : {}),
+  }
   return {
     id: m.id,
     name: m.name,
     npm: NPM,
     api: { id: m.id, url: "agy-tui://local", npm: NPM },
-    limit: { context: CONTEXT, output: 65_536 },
-    // Gemini's and Claude's see the images agy attaches, as agy-cli says,
-    // and Gemini's the videos too
-    ...(/^(?:gemini-|claude-)/.test(m.id) ? { capabilities: { attachment: true, input: { text: true, image: true, video: m.id.startsWith("gemini-"), audio: false, pdf: false }, output: { text: true } } } : {}),
+    limit: { context: contextOf(m.id), output: 65_536 },
+    ...(m.variants?.length ? { reasoning: true, variants: Object.fromEntries(m.variants.map((e) => [e, { reasoningEffort: e }])), former: m.former ?? [] } : {}),
+    ...(Object.keys(caps).length ? { capabilities: caps } : {}),
   }
 }
 
@@ -1534,7 +2129,7 @@ function signIn(agy) {
         const done = await login.finish(code, { signal: opts.signal })
         if (done.error) return fail(done.error)
         try {
-          await listModels(agy, account.home)
+          saveModelList(account.home, await listModels(agy, account.home))
         } catch (error) {
           return fail(`agy signed in, but ${error.message}`)
         }
@@ -1557,10 +2152,30 @@ export const AgyTuiPlugin = async () => ({
         authorize: async () => {
           const agy = findAgy()
           if (!agy) return { type: "failed", error: `agy CLI not found. Install Antigravity CLI: ${AGY_MANUAL}` }
+          // an agy too old for this plugin (one before 1.5.0 has no
+          // `agy acp --login`) says what to run, not agy's own complaint
+          // about the arguments (wangmaoning on X)
+          const version = await agyVersion(agy)
+          if (version && agyTooOld(version)) return { type: "failed", error: oldAgyError(version, agy) }
           return signIn(agy)
         },
       },
     ],
+    // magpie's usage hook (OpenCode ignores it): the account's quota as
+    // `agy usage` tells it, the agy-cli plugin's read (usage.mjs). magpie
+    // asks it only when the user refreshes the account's card or row.
+    usage: async (getAuth, _provider, { signal } = {}) => {
+      const auth = typeof getAuth === "function" ? await getAuth() : getAuth
+      const home = homeOfAuth(auth)
+      if (!home || !fs.existsSync(tokenFile(home))) return { windows: [], error: "agy-tui: the account's agy is signed out; sign in again", signIn: "expired" }
+      const agy = findAgy()
+      if (!agy) return { windows: [], error: `agy CLI not found on this machine: ${AGY_MANUAL}`, signIn: "kept" }
+      const version = await agyVersion(agy)
+      if (!agyHasUsageSubcommand(version)) {
+        return { windows: [], error: `${version ? `agy ${version}` : "this agy"} has no \`agy usage\`, which came in agy ${USAGE_SUBCOMMAND_AGY_VERSION} and is how the quota is read: update agy (agy update)`, signIn: "kept" }
+      }
+      return readUsage(agy, home, { env: agyEnv(home), list: (modelLists.get(home) ?? readModelList(home))?.list ?? [], signal })
+    },
     loader: async (getAuth) => {
       const auth = typeof getAuth === "function" ? await getAuth() : getAuth
       const home = homeOfAuth(auth)
@@ -1584,7 +2199,7 @@ export const AgyTuiPlugin = async () => ({
       const agy = findAgy()
       if (!home || !agy) return {}
       const out = {}
-      for (const m of await listModels(agy, home)) out[m.id] = modelEntry(m)
+      for (const m of foldModels(await cachedModels(agy, home, { refresh: ctx?.refresh === true })).models) out[m.id] = modelEntry(m)
       return out
     },
   },

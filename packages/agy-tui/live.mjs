@@ -16,6 +16,7 @@
 import { createRequire } from "node:module"
 import fs from "node:fs"
 import path from "node:path"
+import { pathToFileURL } from "node:url"
 
 const MODEL_STEP = 15
 const require = createRequire(import.meta.url)
@@ -23,15 +24,18 @@ const require = createRequire(import.meta.url)
 let opener
 
 // bun:sqlite under Bun (magpie's plugin host), node:sqlite on Node 22.5+;
-// read-only, and a busy store is not waited for.
+// read-only, URI-capable (for ?immutable=1 on a cleanly closed WAL store),
+// and a busy store is not waited for.
 function loadOpener() {
   if (opener !== undefined) return opener
   opener = null
   try {
     const { Database, constants } = require("bun:sqlite")
     if (typeof Database === "function") {
-      opener = (file) => {
-        const db = new Database(file, constants.SQLITE_OPEN_READONLY)
+      // Bun's bundled SQLite on Linux/Windows disables URI filenames unless SQLITE_OPEN_URI is passed.
+      const flags = constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI
+      opener = (target) => {
+        const db = new Database(target, flags)
         return {
           all(sql) {
             const stmt = db.prepare(sql)
@@ -46,14 +50,79 @@ function loadOpener() {
   try {
     const { DatabaseSync } = require("node:sqlite")
     if (typeof DatabaseSync === "function") {
-      opener = (file) => {
-        const db = new DatabaseSync(file, { readOnly: true, timeout: 0 })
+      opener = (target) => {
+        const db = new DatabaseSync(target, { readOnly: true, timeout: 0 })
         return { all: (sql) => db.prepare(sql).all(), close: () => db.close() }
       }
       return opener
     }
   } catch {}
   return opener
+}
+
+function isCheckpointedWal(file) {
+  if (fs.existsSync(`${file}-wal`) || fs.existsSync(`${file}-shm`) || fs.existsSync(`${file}-journal`)) return false
+  let fd
+  try {
+    fd = fs.openSync(file, "r")
+    const header = new Uint8Array(20)
+    if (fs.readSync(fd, header, 0, 20, 0) < 20) return false
+    return header[18] === 2 && header[19] === 2
+  } catch {
+    return false
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd) } catch {}
+    }
+  }
+}
+
+// SQLite rejects non-localhost URI authorities (`file://server/share/...`)
+// unless compiled with SQLITE_ALLOW_URI_AUTHORITY, and pathToFileURL rejects
+// `\\?\...` extended paths; prefixing Windows `\\...` paths directly after
+// `file:` avoids any `//authority` segment.
+function immutableUri(resolved) {
+  if (process.platform === "win32" && resolved.startsWith("\\\\")) {
+    return `file:${resolved.replace(/[%?# ]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`)}?immutable=1`
+  }
+  return `${pathToFileURL(resolved).href}?immutable=1`
+}
+
+function runReadOnly(open, target, fn) {
+  let db
+  try {
+    db = open(target)
+    return fn(db)
+  } finally {
+    try { db?.close() } catch {}
+  }
+}
+
+// When agy exits cleanly, SQLite checkpoints the WAL store and removes its
+// -wal and -shm sidecars, leaving only the main file with WAL header bytes
+// (18..19 = 2, 2). Opening that file with SQLITE_OPEN_READONLY fails with
+// SQLITE_CANTOPEN under macOS libsqlite3 and creates sidecar files under
+// upstream SQLite. Open with ?immutable=1 when no sidecars are on disk, and
+// re-read once against the live resolved path if -wal appears mid-read.
+function withStore(file, fn) {
+  if (typeof file !== "string" || !file || file.includes("\0")) return null
+  const resolved = path.resolve(file)
+  if (!fs.existsSync(resolved)) return null
+  const open = loadOpener()
+  if (!open) return null
+  if (isCheckpointedWal(resolved)) {
+    try {
+      const result = runReadOnly(open, immutableUri(resolved), fn)
+      if (!fs.existsSync(`${resolved}-wal`)) return result
+    } catch {
+      if (!fs.existsSync(`${resolved}-wal`)) return null
+    }
+  }
+  try {
+    return runReadOnly(open, resolved, fn)
+  } catch {
+    return null
+  }
 }
 
 export function conversationDb(home, id) {
@@ -106,6 +175,21 @@ function fields(buf, fn) {
 
 const bytesOf = (v) => v instanceof Uint8Array ? v : ArrayBuffer.isView(v) ? new Uint8Array(v.buffer, v.byteOffset, v.byteLength) : v instanceof ArrayBuffer ? new Uint8Array(v) : null
 
+// The workspace URI in a new conversation's trajectory metadata.
+// null when it can't be read (agy may still be writing the store).
+export function conversationWorkspace(home, id) {
+  const file = conversationDb(home, id)
+  if (!file) return null
+  return withStore(file, (db) => {
+    const metadata = bytesOf(db.all("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'")[0]?.data)
+    let uri = null
+    if (metadata && fields(metadata, (field, wire, value) => {
+      if (field === 7 && wire === 2) uri = new TextDecoder().decode(value)
+    })) return uri
+    return null
+  })
+}
+
 // stepOf is a PLANNER_RESPONSE step's text (field 20.1 of its payload)
 // and thinking (field 20.3), each "" when it has none yet; null when the
 // payload isn't one.
@@ -138,12 +222,8 @@ export function replyOf(payload) {
 // null when the store can't be read.
 export function liveReply(home, id, after = -1) {
   const file = conversationDb(home, id)
-  if (!file || !fs.existsSync(file)) return null
-  const open = loadOpener()
-  if (!open) return null
-  let db
-  try {
-    db = open(file)
+  if (!file) return null
+  return withStore(file, (db) => {
     const rows = db.all(`SELECT idx, step_payload FROM steps WHERE step_type = ${MODEL_STEP} AND idx > ${Number.isFinite(Number(after)) ? Number(after) : -1} ORDER BY idx`)
     const texts = []
     const thoughts = []
@@ -153,30 +233,18 @@ export function liveReply(home, id, after = -1) {
       if (step?.thinking) thoughts.push(step.thinking)
     }
     return { text: texts.join("\n\n"), thinking: thoughts.join("\n\n") }
-  } catch {
-    return null
-  } finally {
-    try { db?.close() } catch {}
-  }
+  })
 }
 
 // lastStep is the conversation's last step (-1 for none), what a turn
 // that carries it on reads past; null when the store can't be read.
 export function lastStep(home, id) {
   const file = conversationDb(home, id)
-  if (!file || !fs.existsSync(file)) return null
-  const open = loadOpener()
-  if (!open) return null
-  let db
-  try {
-    db = open(file)
+  if (!file) return null
+  return withStore(file, (db) => {
     const n = db.all("SELECT max(idx) AS n FROM steps")[0]?.n
     return n == null ? -1 : Number(n)
-  } catch {
-    return null
-  } finally {
-    try { db?.close() } catch {}
-  }
+  })
 }
 
 // liveText is liveReply's text alone.
@@ -244,12 +312,8 @@ const rowsOf = (db, sql) => {
 // cursor }. null when the store can't be read.
 export function callsAfter(home, id, cursor = null) {
   const file = conversationDb(home, id)
-  if (!file || !fs.existsSync(file)) return null
-  const open = loadOpener()
-  if (!open) return null
-  let db
-  try {
-    db = open(file)
+  if (!file) return null
+  return withStore(file, (db) => {
     const read = (source) => {
       const after = cursor?.source === source ? cursor.idx : -1
       const rows = source === "gen_metadata"
@@ -272,11 +336,7 @@ export function callsAfter(home, id, cursor = null) {
     const steps = read("steps")
     if (steps?.calls.length) return steps
     return { calls: [], cursor: null }
-  } catch {
-    return null
-  } finally {
-    try { db?.close() } catch {}
-  }
+  })
 }
 
 // usageOf is calls as an OpenAI usage: the prompt the last call sent

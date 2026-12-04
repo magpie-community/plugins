@@ -145,7 +145,7 @@ export function fakeLoomy() {
         const ct = req.headers.get("content-type") ?? ""
         if (!/charset\s*=\s*"?utf-8/i.test(ct)) return json(400, { code: "100009", desc: "content-type must name utf-8" })
         const body = await req.json().catch(() => ({}))
-        state.chatCalls.push({ body })
+        state.chatCalls.push({ body, headers: Object.fromEntries(req.headers) })
         if (state.chatRefusal) return json(400, { error: { message: state.chatRefusal, type: "invalid_request_error" } })
         if (state.chatCode) return json(200, { ...state.chatCode, trace_id: "t", data: {} })
         const reply = body.stream
@@ -165,7 +165,7 @@ export function fakeLoomy() {
       if (url.pathname === "/api/v1/images/generations") {
         const ct = req.headers.get("content-type") ?? ""
         if (!/charset\s*=\s*"?utf-8/i.test(ct)) return json(400, { code: "100009", desc: "content-type must name utf-8" })
-        state.imageCalls.push({ accept: req.headers.get("accept"), token, bearer, body: await req.json().catch(() => null) })
+        state.imageCalls.push({ accept: req.headers.get("accept"), token, bearer, headers: Object.fromEntries(req.headers), body: await req.json().catch(() => null) })
         if (state.imageStatus) return json(state.imageStatus, { error: { message: `refused ${state.imageStatus}` } })
         // the reporter's measured answer, byte for byte (#609)
         return new Response('{"created":1793554989,"data":[{"url":"https://aigc-output-image-...png"}],"points_consumed":110}', { headers: { "content-type": "application/json" } })

@@ -205,6 +205,32 @@ test("a Windows sign-in names gcloud by its own path, so the batch file finds it
   }
 })
 
+test("a failing Windows gcloud reports its exit code without echoing stderr", { skip: process.platform !== "win32" }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "magpie gcloud failure "))
+  const bin = join(root, "bin")
+  const previous = process.env.CLOUDSDK_ROOT_DIR
+  try {
+    await mkdir(bin)
+    await writeFile(join(bin, "gcloud.cmd"), "@echo off\r\n>&2 echo SECRET-ERROR-OUTPUT\r\nexit /b 23\r\n")
+    process.env.CLOUDSDK_ROOT_DIR = root
+    const options = { cloudsdkConfig: join(root, "empty-config") }
+    const login = await beginAdcLogin(options)
+    const check = (error) => {
+      assert.match(error.message, /exit code 23/)
+      assert.doesNotMatch(error.message, /SECRET/)
+      return true
+    }
+    await Promise.all([
+      assert.rejects(login.done, check),
+      assert.rejects(runGcloud(["config", "get-value", "project"], options), check),
+    ])
+  } finally {
+    if (previous === undefined) delete process.env.CLOUDSDK_ROOT_DIR
+    else process.env.CLOUDSDK_ROOT_DIR = previous
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test("a Windows command line built this way starts the program it names", { skip: process.platform !== "win32" }, async () => {
   const script = join(tmpdir(), `magpie-windows-command-${process.pid}.cmd`)
   await writeFile(script, "@echo off\r\necho started\r\n")
@@ -254,8 +280,14 @@ test("gcloud resolves explicit and configured identities and rejects missing or 
     await assert.rejects(resolveAccount(), /No Google Cloud account/)
     await assert.rejects(resolveProject({ project: "bad/project" }), /project ID/)
     await assert.rejects(resolveAccount({ account: "--bad@example.com" }), /account email/)
-    await fixture.set({ fail: true })
-    await assert.rejects(runGcloud(["auth", "print-access-token"]), (error) => !error.message.includes("SECRET") && /gcloud auth login/.test(error.message))
+    await fixture.set({ fail: true, stderr: "ERROR: (gcloud.auth.print-access-token) You do not currently have an active account selected.\nSECRET-ERROR-OUTPUT" })
+    await assert.rejects(runGcloud(["auth", "print-access-token"]), (error) => {
+      assert.match(error.message, /exit code 1/)
+      assert.match(error.message, /no active Google Cloud account/i)
+      assert.match(error.message, /gcloud auth login/)
+      assert.doesNotMatch(error.message, /SECRET/)
+      return true
+    })
   } finally { await fixture.close() }
 })
 
@@ -426,7 +458,7 @@ test("ADC setup reads gcloud's complete consent URL and distinguishes saved ADC 
     child.stdout = new EventEmitter()
     child.stderr = new EventEmitter()
     child.kill = () => {}
-    setTimeout(() => { for (const piece of pieces) child.stderr.emit("data", piece); setTimeout(() => child.emit("exit", code), 10) }, 5)
+    setTimeout(() => { for (const piece of pieces) child.stderr.emit("data", piece); setTimeout(() => child.emit("close", code), 10) }, 5)
     return child
   }
   const missing = () => {
@@ -466,7 +498,12 @@ test("ADC setup reads gcloud's complete consent URL and distinguishes saved ADC 
       setTimeout(() => child.emit("exit", code), 40)
       return child
     }
-    const slow = (pieces) => split([...pieces, "\n"], 0)
+    const closed = (pieces, code) => {
+      const child = split(pieces, code)
+      child.once("exit", () => child.emit("close", code))
+      return child
+    }
+    const slow = (pieces) => closed([...pieces, "\n"], 0)
     const splitLogin = await beginAdcLogin({}, () => slow(["https://accounts.google.com/o/oauth2/auth?response_type=code", "&client_id=x&state=y"]))
     const splitUrl = await splitLogin.url
     await splitLogin.done
@@ -484,14 +521,25 @@ test("ADC setup reads gcloud's complete consent URL and distinguishes saved ADC 
       setTimeout(async () => {
         child.stderr.emit("data", "https://accounts.google.com/o/oauth2/auth?response_type=code&client_id=x&state=y\n")
         await fixture.setAdc({ quota_project_id: "adc-project" })
-        child.emit("exit", 1)
+        child.emit("close", 1)
       }, 5)
       return child
     }
     await (await beginAdcLogin({}, writesThenFails)).done
     // Nothing written: that is a real failure.
     await fixture.clearAdc()
-    await assert.rejects((await beginAdcLogin({}, () => split(["https://accounts.google.com/o/oauth2/auth?response_type=code&client_id=x&state=y\n"], 1))).done, /gcloud could not set up ADC/)
+    const failure = split(["https://accounts.google.com/o/oauth2/auth?response_type=code&client_id=x&state=y\n"], 23)
+    failure.once("exit", (code) => {
+      failure.stderr.emit("data", "ERROR: (gcloud.auth.application-default.login) Failed to start a local webserver listening on any port between 8085 and 8185.\nSECRET-ERROR-OUTPUT\n")
+      failure.emit("close", code)
+    })
+    await assert.rejects((await beginAdcLogin({}, () => failure)).done, (error) => {
+      assert.match(error.message, /exit code 23/)
+      assert.match(error.message, /local OAuth callback server/)
+      assert.match(error.message, /gcloud auth application-default login/)
+      assert.doesNotMatch(error.message, /state=y|SECRET/)
+      return true
+    })
     await assert.rejects((await beginAdcLogin({}, missing)).done, /gcloud CLI was not found/)
   } finally { await fixture.close() }
 })

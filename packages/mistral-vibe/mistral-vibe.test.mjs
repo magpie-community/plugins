@@ -177,6 +177,23 @@ test("a conversation Vibe hasn't seen is sent whole, in a new session", async ()
   expect(p.text).toContain("earlier answer")
 })
 
+test("a client whose tools run on another system is told to use that system's paths, not vibe-acp's folder", async () => {
+  // magpie on Windows and the agent in WSL (a Discord report, 12-03):
+  // vibe-acp runs in a Windows temp folder, and its project context would
+  // put that folder's path in the system prompt as the project's, beside a
+  // bash description for native Windows. The client's tools run in WSL.
+  const system = "You are an agent.\nPrimary working directory: /home/caius/proj\nPlatform: linux\nShell: bash"
+  const tools = [{ name: "Read", description: "Reads a file", input_schema: { type: "object", properties: { file_path: { type: "string" } } } }]
+  const r = await send({ model: "mistral-medium-3.5", stream: true, system, tools, messages: [{ role: "user", content: "SAY ok" }] })
+  expect(streamed(events(await r.text())).text).toBe("ok")
+  const start = stubLog().find((e) => e.kind === "start")
+  expect(start.env.VIBE_INCLUDE_PROJECT_CONTEXT).toBe("false")
+  const p = stubLog().find((e) => e.kind === "prompt")
+  expect(p.text).toContain("Primary working directory: /home/caius/proj")
+  expect(p.text).toContain("They run on the user's computer, as the instructions above describe it")
+  expect(p.text).not.toContain(start.cwd)
+})
+
 test("a client's tool is called through Vibe's question, and the turn goes on with its result", async () => {
   const tools = [{ name: "echo.tool", description: "Echo text", input_schema: { type: "object", properties: { text: { type: "string" } } } }]
   const messages = [{ role: "user", content: 'TOOL echo.tool {"text":"hi"}' }]
@@ -202,6 +219,91 @@ test("a client's tool is called through Vibe's question, and the turn goes on wi
   expect(perm.answer.outcome.optionId).toBe("allow_once")
   // one turn of Vibe's over both responses
   expect(stubLog().filter((e) => e.kind === "prompt").length).toBe(1)
+})
+
+// what a streamed response reported: its message_delta's usage
+const usageIn = (evs) => evs.find((e) => e.type === "message_delta").usage
+
+// one Claude Code tool loop over a fresh conversation: the response with
+// the tool call, then the one with the answer, then the next message
+async function toolLoop() {
+  const tools = [{ name: "echo", description: "Echo", input_schema: { type: "object" } }]
+  const messages = [{ role: "user", content: 'TOOL echo {"text":"x"}' }]
+  const r1 = streamed1(events(await (await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, tools, messages })).text()))
+  const id = r1.out.tools[0].id
+  const looped = [
+    ...messages,
+    { role: "assistant", content: [{ type: "tool_use", id, name: "echo", input: { text: "x" } }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "pong" }] },
+  ]
+  const r2 = streamed1(events(await (await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, tools, messages: looped })).text()))
+  const r3 = streamed1(events(await (await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, tools, messages: [
+    ...looped,
+    { role: "assistant", content: [{ type: "text", text: r2.out.text }] },
+    { role: "user", content: "SAY next" },
+  ] })).text()))
+  return [r1, r2, r3]
+}
+const streamed1 = (evs) => ({ out: streamed(evs), usage: usageIn(evs) })
+
+test("two tool lists give two MCP server configs, so Vibe's tool cache can't hand one the other's tools", async () => {
+  // Vibe caches a stdio server's tools/list for a day, keyed by the server's
+  // config with its env values left out: two conversations whose servers
+  // differ only in control port and token shared one entry, and a tool only
+  // the second had (a subagent's structured_output) was never called
+  const schema = { type: "object", properties: { text: { type: "string" } } }
+  const a = [{ name: "read", description: "Read", input_schema: schema }]
+  const b = [...a, { name: "structured_output", description: "Report", input_schema: schema }]
+  await (await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, tools: a, messages: [{ role: "user", content: "SAY one" }] })).text()
+  await (await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, tools: b, messages: [{ role: "user", content: "SAY two" }] })).text()
+  const starts = stubLog().filter((e) => e.kind === "start")
+  expect(starts.length).toBe(2)
+  // what Vibe's cache key sees: the config, with the env's names only
+  const keyed = (start) => {
+    const [{ env, ...rest }] = JSON.parse(start.env.VIBE_MCP_SERVERS)
+    return JSON.stringify({ ...rest, env_names: Object.keys(env).sort() })
+  }
+  expect(keyed(starts[0])).not.toBe(keyed(starts[1]))
+})
+
+test("each response of a tool loop reports its own model calls, their cache included", async () => {
+  // CyberCaius on Discord: a subagent's requests showed no cache hit rate,
+  // and the lead's went up and down. The responses that ended with tool
+  // calls reported no tokens at all, and the turn's last one all of the
+  // turn's calls. Vibe sends its session's totals after each call.
+  const [r1, r2, r3] = await toolLoop()
+  expect(r1.out.stop).toBe("tool_use")
+  expect(r1.usage).toEqual({ input_tokens: 400, output_tokens: 20, cache_read_input_tokens: 600, cache_creation_input_tokens: 0 })
+  expect(r2.out.stop).toBe("end_turn")
+  expect(r2.usage).toEqual({ input_tokens: 100, output_tokens: 4, cache_read_input_tokens: 1000, cache_creation_input_tokens: 0 })
+  // the next turn, in the same session, reports its own call alone
+  expect(r3.out.text).toBe("next")
+  expect(r3.usage).toEqual({ input_tokens: 10, output_tokens: 3, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 })
+  const prompts = stubLog().filter((e) => e.kind === "prompt")
+  expect(new Set(prompts.map((p) => p.sessionId)).size).toBe(1)
+})
+
+test("a call's usage that comes after its tool call went out is reported with the next response, once", async () => {
+  process.env.VIBE_BRIDGE_STUB_LATE_USAGE = "1"
+  try {
+    const [r1, r2, r3] = await toolLoop()
+    expect(r1.usage).toEqual({ input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 })
+    // both calls of the turn, as Vibe's usage for it says
+    expect(r2.usage).toEqual({ input_tokens: 500, output_tokens: 24, cache_read_input_tokens: 1600, cache_creation_input_tokens: 0 })
+    expect(r3.usage).toEqual({ input_tokens: 10, output_tokens: 3, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 })
+  } finally {
+    delete process.env.VIBE_BRIDGE_STUB_LATE_USAGE
+  }
+})
+
+test("Vibe's commit signature is left to the client", async () => {
+  // CyberCaius on Discord: the agent had co-authoring turned off, and a
+  // commit made through Vibe still ended "Co-Authored-By: Mistral Vibe".
+  // Vibe's include_commit_signature (on by default) asks for it in its
+  // system prompt; the commits are the client's
+  const r = await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, messages: [{ role: "user", content: "SAY ok" }] })
+  expect(streamed(events(await r.text())).text).toBe("ok")
+  expect(stubLog().find((e) => e.kind === "start").env.VIBE_INCLUDE_COMMIT_SIGNATURE).toBe("false")
 })
 
 test("a tool of Vibe's own is refused", async () => {
@@ -401,6 +503,71 @@ test("the idle vibe-acp goes when there are more conversations than the cap", as
     const live = [...bridge.convs.values()].filter((c) => c.proc)
     expect(live.length).toBe(1)
     expect(stubLog().filter((e) => e.kind === "start").length).toBe(2)
+  } finally {
+    bridge.close()
+  }
+})
+
+// CyberCaius on Discord (12-04): a main agent's 40.1K prompt read 7.97%
+// from the cache, ~3.2K, Vibe's own system prompt: its conversation had
+// been sent whole into a new session. Vibe's prompt cache follows the
+// session (x-affinity), so a conversation keeps its session through a
+// pause longer than a one-off ask's wait, and a client's side asks (a
+// title and a suggestion each turn) never push it out.
+test("a conversation that went on, or an agent's, keeps its session through a long pause", async () => {
+  const bridge = new Bridge({ findAcp: () => process.env.VIBE_ACP_PATH, vibeHome: path.join(tmp, "home3"), idleMs: 60_000 })
+  try {
+    const ask = async (system, messages, tools) => streamed(events(await (await bridge.handle({ model: "mistral-medium-3.5", stream: true, system, tools, messages }, { apiKey: "k" })).text())).text
+    const chat = [{ role: "user", content: "SAY one" }]
+    await ask(SYSTEM, chat)
+    chat.push({ role: "assistant", content: [{ type: "text", text: "one" }] }, { role: "user", content: "SAY two" })
+    await ask(SYSTEM, chat)
+    const tools = [{ name: "Read", description: "Reads a file", input_schema: { type: "object", properties: { file_path: { type: "string" } } } }]
+    const agent = [{ role: "user", content: "SAY a" }]
+    await ask("You are an agent.", agent, tools)
+    await ask("Generate a title.", [{ role: "user", content: "SAY a title" }])
+    expect(stubLog().filter((e) => e.kind === "start").length).toBe(3)
+
+    // longer than a one-off ask waits, well short of an hour
+    bridge.reap(Date.now() + 5 * 60_000)
+    const live = [...bridge.convs.values()].filter((c) => c.proc)
+    expect(live.length).toBe(2)
+
+    chat.push({ role: "assistant", content: [{ type: "text", text: "two" }] }, { role: "user", content: "SAY three" })
+    expect(await ask(SYSTEM, chat)).toBe("three")
+    agent.push({ role: "assistant", content: [{ type: "text", text: "a" }] }, { role: "user", content: "SAY b" })
+    expect(await ask("You are an agent.", agent, tools)).toBe("b")
+    const prompts = stubLog().filter((e) => e.kind === "prompt")
+    expect(prompts.map((p) => p.text).slice(-2)).toEqual(["SAY three", "SAY b"])
+    expect(prompts.at(-2).sessionId).toBe(prompts[0].sessionId)
+    expect(prompts.at(-1).sessionId).toBe(prompts[2].sessionId)
+    expect(stubLog().filter((e) => e.kind === "start").length).toBe(3)
+
+    // an hour on, they go too
+    bridge.reap(Date.now() + 61 * 60_000)
+    expect([...bridge.convs.values()].filter((c) => c.proc).length).toBe(0)
+  } finally {
+    bridge.close()
+  }
+})
+
+test("at the cap, an ask made once goes before a conversation that went on", async () => {
+  const bridge = new Bridge({ findAcp: () => process.env.VIBE_ACP_PATH, vibeHome: path.join(tmp, "home4"), maxProcs: 2 })
+  try {
+    const ask = async (system, messages) => streamed(events(await (await bridge.handle({ model: "mistral-medium-3.5", stream: true, system, messages }, { apiKey: "k" })).text())).text
+    const chat = [{ role: "user", content: "SAY one" }]
+    await ask(SYSTEM, chat)
+    chat.push({ role: "assistant", content: [{ type: "text", text: "one" }] }, { role: "user", content: "SAY two" })
+    await ask(SYSTEM, chat)
+    // a client's title and suggestion asks, after the conversation's turn
+    await ask("Generate a title.", [{ role: "user", content: "SAY a title" }])
+    await ask("Suggest the next prompt.", [{ role: "user", content: "SAY a suggestion" }])
+    chat.push({ role: "assistant", content: [{ type: "text", text: "two" }] }, { role: "user", content: "SAY three" })
+    expect(await ask(SYSTEM, chat)).toBe("three")
+    const prompts = stubLog().filter((e) => e.kind === "prompt")
+    expect(prompts.at(-1).text).toBe("SAY three")
+    expect(prompts.at(-1).sessionId).toBe(prompts[0].sessionId)
+    expect(stubLog().filter((e) => e.kind === "start").length).toBe(3)
   } finally {
     bridge.close()
   }

@@ -2129,6 +2129,83 @@ test("a refresh token spent a moment ago by someone else: their renewal is taken
   await next.text()
 })
 
+// The body STS gave in plugins#1909, word for word.
+const spentBody1909 = '{"error_code":"STS5.1806","error_msg":"invalid refresh token: \'the refresh token has been used\'"}'
+
+test("a refresh token turned away as spent while another process is still saving its renewal: theirs is waited for (plugins#1909)", async () => {
+  const cred = await makeCred()
+  const theirs = { ...cred, access_key_id: "AK3", secret_access_key: "SK3", security_token: "ST3", refresh_token: "R3" }
+  let stored = cred
+  let sts = 0
+  const sent = []
+  const fetcher = async (url, init) => {
+    if (String(url) === x.STS_TOKEN_ENDPOINT) {
+      sts += 1
+      // Another process spent it first and saves what it got a moment later.
+      setTimeout(() => { stored = theirs }, 300)
+      return new Response(spentBody1909, { status: 400 })
+    }
+    const authz = new Headers(init.headers).get("authorization")
+    sent.push(authz)
+    return /Access=AK,/.test(authz) ? new Response(staleBody, { status: 401 }) : sseResponse(okStream)
+  }
+  const plugin = await CodeArtsAuthPlugin({ client: {} }, { fetch: fetcher })
+  const loaded = await plugin.auth.loader(async () => makeAuth(stored))
+  const res = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [], stream: true }))
+  assert.equal(res.status, 200)
+  assert.equal(res.headers.get("x-magpie-sign-in"), null)
+  assert.equal(await res.text(), okStream)
+  assert.match(sent.at(-1), /Access=AK3,/)
+  assert.equal(sts, 1)
+})
+
+test("a renewal whose save failed is said in magpie's log and saved at the next use (plugins#1909)", async () => {
+  const cred = await makeCred()
+  let stored = makeAuth(cred)
+  let down = true
+  let tries = 0
+  const logs = []
+  const client = {
+    auth: {
+      set: async ({ body }) => {
+        tries += 1
+        if (down) throw new Error("EBUSY: resource busy or locked, rename 'plugin-auth.json'")
+        stored = body
+      },
+    },
+    app: { log: async ({ body }) => { logs.push(body) } },
+  }
+  let sts = 0
+  const fetcher = async (url, init) => {
+    if (String(url) === x.STS_TOKEN_ENDPOINT) {
+      sts += 1
+      return new Response(stsBody("AK2", "R2"), { status: 200 })
+    }
+    return /Access=AK,/.test(new Headers(init.headers).get("authorization")) ? new Response(staleBody, { status: 401 }) : sseResponse(okStream)
+  }
+  const plugin = await CodeArtsAuthPlugin({ client }, { fetch: fetcher })
+  const loaded = await plugin.auth.loader(async () => stored)
+  const a = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [], stream: true }))
+  assert.equal(a.status, 200)
+  await a.text()
+  assert.equal(tries, 3, "the save is tried again")
+  assert.equal(logs.length, 1)
+  assert.equal(logs[0].level, "error")
+  assert.match(logs[0].message, /EBUSY/)
+  assert.equal(stored.refresh, "R", "nothing reached the store")
+
+  down = false
+  const b = await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [], stream: true }))
+  assert.equal(b.status, 200)
+  await b.text()
+  assert.equal(stored.refresh, "R2", "the renewal is saved at the next use")
+  assert.equal(JSON.parse(stored.access).access_key_id, "AK2")
+  const saves = tries
+  await (await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [], stream: true }))).text()
+  assert.equal(tries, saves, "saved once")
+  assert.equal(sts, 1)
+})
+
 test("a reshaped body goes without the caller's Content-Length", async () => {
   const cred = await makeCred()
   const seen = []
@@ -4527,6 +4604,77 @@ test("an officeace record renewal keeps a stored phone accountId", async () => {
   const of = await OfficeAceAuthPlugin({ client: { auth: { set: async () => {} } } }, { fetch: fetcher, ledgerPath: path.join(dir, "l.json") })
   const out = await of.auth.refresh(stored)
   assert.ok(out.accountId === undefined || out.accountId === "189****8051", "a renewal must keep the stored accountId as it was")
+})
+
+test("an OfficeAce renewal whose save failed is said in magpie's log and saved at the next request (plugins#1909)", async () => {
+  oa.renewalGates.clear()
+  const { officeace } = await probeRecords()
+  let stored = officeace
+  let down = true
+  let tries = 0
+  const logs = []
+  const client = {
+    auth: {
+      set: async ({ body }) => {
+        tries += 1
+        if (down) throw new Error("EBUSY: resource busy or locked, rename 'plugin-auth.json'")
+        stored = body
+      },
+    },
+    app: { log: async ({ body }) => { logs.push(body) } },
+  }
+  const x2 = oaRefreshToken({ principal_urn: "iam::d1:user:hwprobe", jti: "X2" })
+  let chats = 0
+  const fetcher = async (url) => {
+    if (String(url) === x.STS_TOKEN_ENDPOINT) {
+      return new Response(JSON.stringify({ credentials: { access_key_id: "AK-X2", secret_access_key: "s", security_token: "t", expiration: "2031-01-02T00:00:00Z" }, refresh_token: x2 }), { status: 200 })
+    }
+    chats += 1
+    return chats === 1 ? new Response("{}", { status: 401 }) : sseResponse(okStream)
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oa-unsaved-"))
+  const of = await OfficeAceAuthPlugin({ client }, { fetch: fetcher, ledgerPath: path.join(dir, "l.json") })
+  const loaded = await of.auth.loader(async () => stored)
+  // MaaS turns the request away; the renewal that follows can't be saved.
+  await (await loaded.fetch("https://example.invalid/v2/chat/completions", chatInit({ model: "glm-5", messages: [], stream: true }))).text()
+  assert.equal(tries, 3, "the save is tried again")
+  assert.equal(logs.filter((l) => l.level === "error").length, 1)
+  assert.match(logs.find((l) => l.level === "error").message, /EBUSY/)
+  assert.equal(stored, officeace, "nothing reached the store")
+
+  down = false
+  await (await loaded.fetch("https://example.invalid/v2/chat/completions", chatInit({ model: "glm-5", messages: [], stream: true }))).text()
+  assert.equal(stored.refresh, x2, "the renewal is saved at the next request")
+  const saves = tries
+  await (await loaded.fetch("https://example.invalid/v2/chat/completions", chatInit({ model: "glm-5", messages: [], stream: true }))).text()
+  assert.equal(tries, saves, "saved once")
+})
+
+test("magpie's renewal of an OfficeAce sign-in whose renewal here wasn't saved gives that renewal, not a spent token (plugins#1909)", async () => {
+  oa.renewalGates.clear()
+  const { officeace } = await probeRecords()
+  const client = { auth: { set: async () => { throw new Error("EBUSY: resource busy or locked, rename 'plugin-auth.json'") } }, app: { log: async () => {} } }
+  const x2 = oaRefreshToken({ principal_urn: "iam::d1:user:hwprobe", jti: "X2" })
+  let sts = 0
+  let chats = 0
+  const fetcher = async (url) => {
+    if (String(url) === x.STS_TOKEN_ENDPOINT) {
+      sts += 1
+      return sts === 1
+        ? new Response(JSON.stringify({ credentials: { access_key_id: "AK-X2", secret_access_key: "s", security_token: "t", expiration: "2031-01-02T00:00:00Z" }, refresh_token: x2 }), { status: 200 })
+        : new Response(spentBody1909, { status: 400 })
+    }
+    chats += 1
+    return chats === 1 ? new Response("{}", { status: 401 }) : sseResponse(okStream)
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oa-unsaved-"))
+  const of = await OfficeAceAuthPlugin({ client }, { fetch: fetcher, ledgerPath: path.join(dir, "l.json") })
+  const loaded = await of.auth.loader(async () => officeace)
+  await (await loaded.fetch("https://example.invalid/v2/chat/completions", chatInit({ model: "glm-5", messages: [], stream: true }))).text()
+  assert.equal(sts, 1)
+  const out = await of.auth.refresh(officeace)
+  assert.equal(out.refresh, x2)
+  assert.equal(sts, 1, "the spent token isn't sent")
 })
 
 // ---- a removed account stays removed ---------------------------------------

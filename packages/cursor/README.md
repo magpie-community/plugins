@@ -462,11 +462,15 @@ Turn it off again when you're done.
 **Cursor web search (test)** under **Plugin options** (`"web_search_test":
 true`) is off by default. It is a test for
 [#635](https://github.com/magpie-community/plugins/issues/635). When on,
-Cursor may search the web itself: magpie approves each search Cursor asks
-for, as cursor-agent does when it auto-approves. Cursor's other tools stay
-refused. Every request in which Cursor asked to search saves its trace in
-`cursor-traces`, whether it worked or failed. The trace is the same shape
-as a Wire trace's, with no search terms or results in it.
+Cursor may search the web and fetch web pages itself (`web_search_tool_call`
+and `web_fetch_tool_call`): magpie approves each search or fetch Cursor asks
+for, as cursor-agent does when it auto-approves, and declines writes carrying
+a search's or fetch's call id with `WriteResult.rejected` so Cursor returns
+the inline results without writing files or referencing local spill paths.
+Cursor's other tools stay refused. Every request in which Cursor asked to
+search or fetch saves its trace in `cursor-traces`, whether it worked or
+failed. The trace is the same shape as a Wire trace's, with no search terms,
+URLs, or results in it.
 
 Sign in to the Cursor account linked in Grok Bot. A linked SuperGrok
 subscription grants Bot access without a paid Cursor plan; see
@@ -554,8 +558,8 @@ without magpie, there are no plugin options, so it stays off.
 
 ## Not included
 
-- Web search: Cursor's own web search is refused like its other tools,
-  except under the Cursor web search test switch above.
+- Web search and web fetch: Cursor's own web search and fetch are refused
+  like its other tools, except under the Cursor web search test switch above.
 - Switching between several accounts. OpenCode keeps one sign-in per
   provider.
 - The Responses and Messages APIs: only chat completions are answered.

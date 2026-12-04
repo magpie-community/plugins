@@ -146,3 +146,127 @@ test("a refresh without a current auth reader is persisted only when one becomes
   expect((await live(auth, { getAuth: async () => auth })).refresh).toBe("next")
   expect(writes).toBe(1)
 })
+
+// plugins#1909: two processes of magpie's spend one refresh token at once;
+// Warp's token service turns the late one away while the other saves what
+// it got. The store is read again for a while before the account is expired.
+test("a refresh token turned away while another process saves its renewal goes on with theirs (plugins#1909)", async () => {
+  const theirs = token("a@test.invalid")
+  let current = account({ access: "expired", expires: 1 })
+  const timer = setTimeout(() => (current = account({ access: theirs, refresh: "theirs" })), 300)
+  let exchanges = 0, writes = 0
+  const sent = []
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes("securetoken") || String(url).includes("/proxy/")) {
+      exchanges++
+      return Response.json({ error: { code: 400, message: "INVALID_REFRESH_TOKEN" } }, { status: 400 })
+    }
+    sent.push(new Headers(init.headers).get("authorization"))
+    return Response.json({ data: { user: { user: { requestLimitInfo: { isUnlimited: false, requestsUsedSinceLastRefresh: 1, requestLimit: 150 } } } } })
+  }
+  try {
+    const p = await _internal.createPlugin({ client: { auth: { set: async () => writes++ } } }, { readUser: async () => null })
+    const u = await p.auth.usage(async () => current)
+    expect(u.error).toBeUndefined()
+    expect(u.signIn).toBe("kept")
+    expect(u.windows[0].display).toBe("1/150 requests")
+    expect(exchanges).toBe(1)
+    expect(sent).toEqual([`Bearer ${theirs}`])
+    expect(writes).toBe(0)
+  } finally {
+    clearTimeout(timer)
+  }
+})
+
+test("a renewal whose save fails is said in the log and saved at the next use (plugins#1909)", async () => {
+  let exchanges = 0, busy = true
+  const tries = [], writes = [], logs = []
+  globalThis.fetch = async () => { exchanges++; return Response.json({ id_token: token("a@test.invalid"), refresh_token: "next", expires_in: "3600" }) }
+  let current = account({ access: "expired", expires: 1 })
+  const was = JSON.stringify(current)
+  const getAuth = async () => current
+  const live = _internal.createTokenSession({
+    auth: { set: async (v) => {
+      tries.push(v)
+      if (busy) throw new Error("EBUSY: resource busy or locked, rename 'plugin-auth.json'")
+      writes.push(v.body.refresh)
+      current = v.body
+    } },
+    app: { log: async (v) => void logs.push(v.body) },
+  }, async () => null)
+  expect((await live(current, { getAuth })).refresh).toBe("next")
+  expect(tries.length).toBe(3)
+  expect(logs.length).toBe(1)
+  expect(logs[0]).toMatchObject({ service: "warp", level: "error" })
+  expect(logs[0].message).toContain("EBUSY")
+  expect(JSON.stringify(current)).toBe(was)
+  busy = false
+  expect((await live(current, { getAuth })).refresh).toBe("next")
+  expect(writes).toEqual(["next"])
+  expect((await live(current, { getAuth })).refresh).toBe("next")
+  expect(writes).toEqual(["next"])
+  expect(exchanges).toBe(1)
+  expect(logs.length).toBe(1)
+})
+
+// plugins#1909: a renewal whose save failed leaves the spent refresh token
+// in the store, and magpie's auth.refresh may come with it before the next
+// use saves it again: the kept renewal is given, or renewed from its own
+// token when near its end.
+async function unsavedRenewal(minutes) {
+  let exchanges = 0
+  const sent = []
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes("securetoken") || String(url).includes("/proxy/")) {
+      sent.push(String(init.body))
+      return Response.json(exchanges++
+        ? { id_token: token("a@test.invalid"), refresh_token: "newer", expires_in: "3600" }
+        : { id_token: token("a@test.invalid", minutes), refresh_token: "next", expires_in: String(minutes * 60) })
+    }
+    return Response.json({ data: { user: { user: { requestLimitInfo: { isUnlimited: false, requestsUsedSinceLastRefresh: 1, requestLimit: 150 } } } } })
+  }
+  const stored = account({ access: "expired", expires: 1 })
+  const client = { auth: { set: async () => { throw new Error("EBUSY: resource busy or locked, rename 'plugin-auth.json'") } }, app: { log: async () => {} } }
+  const p = await _internal.createPlugin({ client }, { readUser: async () => null })
+  expect((await p.auth.usage(async () => stored)).error).toBeUndefined()
+  return { p, stored, sent, exchanges: () => exchanges }
+}
+
+test("auth.refresh with a spent token gives the renewal whose save failed (plugins#1909)", async () => {
+  const { p, stored, exchanges } = await unsavedRenewal(60)
+  expect(await p.auth.refresh(stored)).toMatchObject({ refresh: "next" })
+  expect(exchanges()).toBe(1)
+})
+
+test("auth.refresh renews a kept renewal near its end from its own token (plugins#1909)", async () => {
+  const { p, stored, sent, exchanges } = await unsavedRenewal(3)
+  expect(await p.auth.refresh(stored)).toMatchObject({ refresh: "newer" })
+  expect(exchanges()).toBe(2)
+  expect(sent[1]).toContain("next")
+})
+
+// plugins#1909: a renewal kept in memory is saved again only over the
+// refresh token it spent; another renewal saved meanwhile stands.
+test("a renewal not saved never writes over another renewal saved meanwhile (plugins#1909)", async () => {
+  let busy = true
+  const writes = []
+  globalThis.fetch = async () => Response.json({ id_token: token("a@test.invalid"), refresh_token: "next", expires_in: "3600" })
+  const metadata = { source: "manual", session: "s1" }
+  let current = account({ access: "expired", expires: 1, metadata })
+  const getAuth = async () => current
+  const live = _internal.createTokenSession({
+    auth: { set: async (v) => {
+      if (busy) throw new Error("EBUSY: resource busy or locked, rename 'plugin-auth.json'")
+      writes.push(v.body.refresh)
+      current = v.body
+    } },
+    app: { log: async () => {} },
+  }, async () => null)
+  expect((await live(current, { getAuth })).refresh).toBe("next")
+  busy = false
+  // another process renewed the same sign-in and saved it
+  current = account({ access: token("a@test.invalid", 30), refresh: "theirs", expires: Date.now() + 30 * 60_000, metadata })
+  await live(current, { getAuth })
+  expect(writes).toEqual([])
+  expect(current.refresh).toBe("theirs")
+})

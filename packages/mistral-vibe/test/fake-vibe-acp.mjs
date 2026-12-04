@@ -16,6 +16,15 @@
 //                         answer "cached", reporting that much input,
 //                         of it read from and written to the prompt cache
 //
+// As vibe-acp 3.2.0 does, each model call adds its tokens to the session's
+// running totals and sends them in a usage_update (_meta promptTokens,
+// completionTokens, cachedTokens), and session/prompt's usage is the
+// turn's: the totals' growth since it began. TOOL makes two calls, one
+// that calls the tool (1000 in, 600 of it cached, 20 out) and one that
+// answers (1100 in, 1000 cached, 4 out); every other answer one call of
+// 10 in and 3 out. With VIBE_BRIDGE_STUB_LATE_USAGE set, the tool call's
+// usage_update comes only once the tool's question is answered.
+//
 // Each message in and out is appended to VIBE_BRIDGE_STUB_LOG as JSON.
 //
 // VIBE_BRIDGE_STUB_CATALOG names a file holding the account's model
@@ -145,13 +154,32 @@ async function prompt(id, p) {
   const text = (p.prompt || []).filter((b) => b.type === "text").map((b) => b.text).join("\n")
   log({ kind: "prompt", sessionId: p.sessionId, text, images: (p.prompt || []).filter((b) => b.type === "image").length, model: s.model, thinking: s.thinking, mode: s.mode })
   const last = text.trim().split("\n").filter((l) => l.trim()).pop() || ""
-  const done = (outputTokens = 3) => send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { totalTokens: 10 + outputTokens, inputTokens: 10, outputTokens } } })
+  s.used ??= { prompt: 0, completion: 0, cached: 0 }
+  const start = { ...s.used }
+  // a model call: its tokens added to the session's totals, which Vibe
+  // sends in a usage_update (vibe/acp/agent.py _send_usage_update)
+  const step = (prompt, completion, cached = 0) => {
+    s.used.prompt += prompt
+    s.used.completion += completion
+    s.used.cached += cached
+  }
+  const meter = () => update(p.sessionId, { sessionUpdate: "usage_update", used: s.used.prompt, size: 262144,
+    _meta: { steps: 1, promptTokens: s.used.prompt, completionTokens: s.used.completion, cachedTokens: s.used.cached, totalTokens: s.used.prompt + s.used.completion } })
+  // the turn's end, its usage what the totals grew by since it began
+  // (vibe/acp/agent.py _usage)
+  const done = (call = [10, 3, 0]) => {
+    step(...call)
+    meter()
+    const inputTokens = s.used.prompt - start.prompt
+    const outputTokens = s.used.completion - start.completion
+    const cached = s.used.cached - start.cached
+    send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { totalTokens: inputTokens + outputTokens, inputTokens, outputTokens, ...(cached ? { cachedReadTokens: cached } : {}) } } })
+  }
   s.cancel = null
   if (last.startsWith("SAY ")) {
     update(p.sessionId, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking it over" } })
     const words = last.slice(4).split(/(?<= )/)
     for (const w of words) update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: w } })
-    update(p.sessionId, { sessionUpdate: "usage_update", used: 13, size: 262144, _meta: { promptTokens: 10, completionTokens: 3 } })
     return done()
   }
   const cache = /^CACHE (\d+) (\d+) (\d+)$/.exec(last)
@@ -189,7 +217,12 @@ async function prompt(id, p) {
     update(p.sessionId, { sessionUpdate: "tool_call", toolCallId: runId, title: "run_typescript", kind: "other", status: "in_progress", rawInput: { code: `return await tools.mcp_host.${safe}(${m[2]})` }, _meta: { tool_name: "run_typescript", effect_kind: "tool" } })
     const callId = "effect-" + randomUUID()
     update(p.sessionId, { sessionUpdate: "tool_call", toolCallId: callId, title: `mcp_host.${safe}`, kind: "other", status: "in_progress", rawInput: args, _meta: { tool_name: `mcp_host.${safe}`, effect_kind: "tool" } })
+    // the call that made the program: its stats come with its tool calls
+    step(1000, 20, 600)
+    const late = !!process.env.VIBE_BRIDGE_STUB_LATE_USAGE
+    if (!late) meter()
     const answer = await ask("session/request_permission", { sessionId: p.sessionId, toolCall: { toolCallId: callId }, options: OPTIONS })
+    if (late) meter()
     log({ kind: "permission", tool: safe, answer })
     if (answer.outcome?.optionId !== "allow_once") {
       update(p.sessionId, { sessionUpdate: "tool_call_update", toolCallId: callId, status: "failed", rawOutput: { type: "failure", content: "denied" } })
@@ -203,7 +236,7 @@ async function prompt(id, p) {
     update(p.sessionId, { sessionUpdate: "tool_call_update", toolCallId: callId, status: "completed", rawOutput: { type: "success", content: out } })
     update(p.sessionId, { sessionUpdate: "tool_call_update", toolCallId: runId, status: "completed", rawOutput: { type: "success", content: out } })
     update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `RESULT: ${out}${r.result?.isError ? " (error)" : ""}` } })
-    return done()
+    return done([1100, 4, 1000])
   }
   update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } })
   done()

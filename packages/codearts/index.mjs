@@ -832,6 +832,62 @@ function isDeadRefreshToken(text) {
 
 const isPermanentRefreshFailure = (e) => e?.signIn === "expired" || isDeadRefreshToken(e?.message ?? e)
 
+/**
+ * The waits, one after another, for a save another process of magpie's may be
+ * making when STS turned a refresh token away as spent (`STS5.1806`): the two
+ * spent it at once, and the one STS answered saves what it got a moment after.
+ * The sign-in is given up only once the store still holds the spent token after
+ * them (plugins#1909).
+ */
+const SETTLE_MS = [250, 500, 750]
+
+/**
+ * Save a record under `id`, tried three times: STS has spent the token the
+ * renewal replaced, so a record that never reaches the store signs the account
+ * out at the next start (plugins#1909). One that still fails is said in
+ * magpie's log. true when saved, false when not, undefined with no store.
+ */
+async function saveRecord(client, id, body, service) {
+  if (typeof client?.auth?.set !== "function") return undefined
+  let why
+  for (let i = 0; i < 3; i++) {
+    if (i) await delay(100 * i)
+    try {
+      await client.auth.set({ path: { id }, body })
+      return true
+    } catch (e) {
+      why = e
+    }
+  }
+  try {
+    await client.app?.log?.({ body: { service, level: "error", message: `saving the renewed sign-in: ${why?.message ?? why}; tried again at its next use` } })
+  } catch {
+    /* no log channel */
+  }
+  return false
+}
+
+/**
+ * Renewals whose save failed (saveRecord), by the refresh token each spent:
+ * while the store still holds that token, the record is saved again at the
+ * account's next use. Another renewal saved meanwhile stands.
+ */
+const unsavedRecords = new Map()
+
+function keepUnsaved(spent, record) {
+  if (!spent) return
+  unsavedRecords.set(spent, record)
+  while (unsavedRecords.size > 32) unsavedRecords.delete(unsavedRecords.keys().next().value)
+}
+
+/** Save again what a failed save left behind, if `stored` still holds the token it spent. */
+async function saveUnsaved(client, id, stored, service) {
+  const spent = stored?.refresh
+  const record = spent && unsavedRecords.get(spent)
+  if (!record) return
+  if (await saveRecord(client, id, record, service)) unsavedRecords.delete(spent)
+}
+
 function exchangeAuthorizationCode(code, codeVerifier, port, keyPair, fetcher, label = "CodeArts") {
   return requestToken({
     client_id: CLIENT_ID,
@@ -3948,13 +4004,20 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
         let signInDead = false
         // Another renewal may have landed already (magpie's own, or another
         // process's): the stored one, when it is newer than `than`.
-        const takeStored = async (than) => {
-          const latest = await getAuth().catch(() => null)
-          const stored = credentialOf(latest)
-          if (!stored || !than(stored)) return { latest, stored: null }
-          cred = stored
-          account = latest
-          return { latest, stored }
+        // `settle`: STS has just turned the token away as spent, so a save
+        // another process is making of what it got is waited for (SETTLE_MS).
+        const takeStored = async (than, settle = false) => {
+          let latest = null
+          for (const ms of settle ? [0, ..._internal.settleMs] : [0]) {
+            if (ms) await delay(ms)
+            latest = await getAuth().catch(() => null)
+            const stored = credentialOf(latest)
+            if (!stored || !than(stored)) continue
+            cred = stored
+            account = latest
+            return { latest, stored }
+          }
+          return { latest, stored: null }
         }
         const renewCredential = (stale) => {
           if (signInDead) return Promise.resolve(null)
@@ -3970,7 +4033,7 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
             } catch (e) {
               if (!isPermanentRefreshFailure(e)) return null
               // The token was spent a moment ago by someone else: theirs stands.
-              const after = await takeStored((s) => !!s.refresh_token && s.refresh_token !== base.refresh_token)
+              const after = await takeStored((s) => !!s.refresh_token && s.refresh_token !== base.refresh_token, true)
               if (after.stored) return after.stored
               signInDead = true
               return null
@@ -3981,6 +4044,9 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
           return refreshing
         }
         const current = async () => {
+          // a renewal whose save failed: saved now, the store still holding
+          // the token it spent
+          if (unsavedRecords.size) await saveUnsaved(client, PROVIDER, await getAuth().catch(() => null), "codearts")
           if (signInDead || !nearExpiry(cred)) return cred
           return (await renewCredential(cred)) ?? cred
         }
@@ -4129,16 +4195,15 @@ async function persistCredential(client, account, cred) {
     ...(accountId ? { accountId } : {}),
     ...(uid ? { uid } : {}),
   }
-  try {
-    await client?.auth?.set?.({ path: { id: PROVIDER }, body })
-  } catch {
-    /* best effort */
+  if ((await saveRecord(client, PROVIDER, body, "codearts")) === false) {
+    keepUnsaved(account?.refresh ?? credentialOf(account)?.refresh_token, body)
   }
   return body
 }
 
 // for tests (never a plugin: magpie only calls exported functions)
 export const _internal = {
+  settleMs: SETTLE_MS, unsavedRecords,
   PROVIDER, NPM, CATALOG, CONTEXT_WINDOWS, BENEFIT_MODEL_FALLBACK, MAX_OUTPUT_TOKENS,
   CHAT_API_BASE, SNAP_MODEL_BUILTIN_URL, SNAP_STATISTICS_URL, OPENGW_GATEWAY_CONFIG_URL, BENEFIT_BALANCE_URL,
   OPS_DELIVERY_URL, OPS_CLAIM_URL, OPS_CONFIRM_URL, SESSION_LIMIT_ERROR, ACCOUNT_MAX_INFLIGHT,
@@ -5270,10 +5335,8 @@ async function persistOfficeAceRecord(client, cred, prev) {
     ...(accountId ? { accountId } : {}),
     ...(uid ? { uid } : {}),
   }
-  try {
-    await client?.auth?.set?.({ path: { id: OFFICEACE_PROVIDER }, body: record })
-  } catch {
-    /* best effort: the next renewal writes it again */
+  if ((await saveRecord(client, OFFICEACE_PROVIDER, record, "officeace")) === false) {
+    keepUnsaved(prev?.refresh ?? officeAceCredentialOf(prev)?.refresh_token, record)
   }
   return record
 }
@@ -5433,9 +5496,13 @@ export const OfficeAceAuthPlugin = async ({ client } = {}, options = {}) => {
 
       /** Renew this account's credential — this card's record only. */
       async refresh(auth) {
-        const cred = credential(auth)
+        // a renewal here whose save failed spent the token magpie holds: it
+        // is the one given (plugins#1909)
+        const kept = auth?.refresh ? unsavedRecords.get(auth.refresh) : undefined
+        if (kept) unsavedRecords.delete(auth.refresh)
+        const cred = credential(kept ?? auth)
         if (!cred) return undefined
-        const next = await renewNow(cred)
+        const next = kept && !nearOfficeAceExpiry(cred) ? cred : await renewNow(cred)
         if (!next) return undefined
         const body = officeAceRecordBody(next)
         // magpie merges this into the stored record. `accountId` is what the
@@ -5494,6 +5561,7 @@ export const OfficeAceAuthPlugin = async ({ client } = {}, options = {}) => {
           apiKey: "",
           async fetch(input, init) {
             const freshRecord = await getAuth().catch(() => null)
+            if (unsavedRecords.size) await saveUnsaved(client, OFFICEACE_PROVIDER, freshRecord, "officeace")
             const fresh = credential(freshRecord) ?? cred
             return officeAceChatFetch({
               input,

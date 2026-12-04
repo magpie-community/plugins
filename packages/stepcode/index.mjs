@@ -55,6 +55,7 @@ const LOGIN_PATH = "/api/stdhttp/v1/cli-login"
 const AUTHORIZE_PATH = "/cli-login-remote"
 const CLIENT = { name: "stepcode", version: "1.0.1", platform: `${process.platform}-${process.arch}` }
 const REQUEST_TIMEOUT_MS = 15 * 1000
+const PROBE_TIMEOUT_MS = 5 * 1000
 const POLL_MIN_MS = 1000
 const POLL_MAX_MS = 60 * 1000
 // 一次登录最多等这么久，服务端给的有效期再长也按这个算。
@@ -63,7 +64,15 @@ const MAX_LOGIN_WAIT_MS = 15 * 60 * 1000
 const USABLE_MODEL_TYPES = new Set(["大语言模型", "路由模型"])
 // StepCode 客户端的标识。活动额度只对带这个头的请求放行，少了它账号即使有
 // 领取的额度，Step Plan 端点也回 no active subscription。
-const CLIENT_HEADERS = { "x-step-client": "stepcode-desktop", "x-step-client-version": CLIENT.version }
+//
+// User-Agent 一并换掉：StepFun 的 WAF 见到 UA 里带 magpie 的请求直接回 403
+// 拦截页（GET 与 POST 都拦），而 magpie 网关发给带账号的插件供应商的 UA 正是
+// magpie/<version>。这里按它模拟的客户端自称，跟 x-step-client 保持一致。
+const CLIENT_HEADERS = {
+  "x-step-client": "stepcode-desktop",
+  "x-step-client-version": CLIENT.version,
+  "user-agent": `StepCode/${CLIENT.version}`,
+}
 const CAMPAIGN_PATH = "/api/step.openapi.devcenter.Dashboard/ListMyCreditGrants"
 const PASSPORT_REFRESH_PATH = "/passport/proto.api.passport.v1.PassportService/RefreshToken"
 
@@ -316,8 +325,8 @@ function createPlugin({
   const failedLogins = new Map()
   const loginSignature = (login) => `${login.accessToken}\u0000${login.refreshToken}`
 
-  async function requestJson(url, init) {
-    const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+  async function requestJson(url, init, timeoutMs = REQUEST_TIMEOUT_MS) {
+    const timeout = AbortSignal.timeout(timeoutMs)
     const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout
     const response = await fetchImpl(url, { ...init, redirect: "error", signal })
     const text = await response.text()
@@ -348,6 +357,116 @@ function createPlugin({
     if (!response.ok) throw new Error(`StepFun 拒绝了这次确认（HTTP ${response.status}）`)
     await response.text()
     return true
+  }
+
+  // probeKey reads one site and use with the key. A 401/403 means the key
+  // belongs to another site or to the other kind of endpoint.
+  async function probeKey(key, profile) {
+    const site = SITES[profile.site]
+    const url = profile.plan ? `${site.planBase}/usage` : `${site.paygBase}/accounts`
+    try {
+      const body = await requestJson(
+        url,
+        { headers: { accept: "application/json", authorization: `Bearer ${key}` } },
+        PROBE_TIMEOUT_MS,
+      )
+      return { ok: true, body }
+    } catch (error) {
+      if (error?.httpStatus === 401 || error?.httpStatus === 403) return { ok: false }
+      throw error
+    }
+  }
+
+  // localProfileForKey reuses the profile StepCode already saved for this exact
+  // key, so a key pasted from the machine's own login is not guessed again.
+  function localProfileForKey(key) {
+    let text
+    try {
+      text = readFileImpl(join(homedir, ".stepcode", "auth.json"))
+    } catch {
+      return undefined
+    }
+    let parsed
+    try {
+      parsed = JSON.parse(text)
+    } catch {
+      return undefined
+    }
+    const step = parsed?.step
+    if (!step || typeof step.access !== "string" || step.access.trim() !== key) return undefined
+    return typeof step.profile === "string" && PROFILES[step.profile] ? step.profile : undefined
+  }
+
+  // keyHasActivePlan separates a running plan from the 200 that a Platform key
+  // also gets from /usage: family "none" plus no_active_subscription.
+  function keyHasActivePlan(body) {
+    const plan = body?.plan && typeof body.plan === "object" ? body.plan : {}
+    const quota = body?.quota && typeof body.quota === "object" ? body.quota : {}
+    return Boolean(
+      plan.subscription ||
+        (typeof plan.family === "string" && plan.family !== "none") ||
+        quota.allowed === true ||
+        (Array.isArray(quota.windows) && quota.windows.length) ||
+        (Array.isArray(quota.credit_buckets) && quota.credit_buckets.length),
+    )
+  }
+
+  // inspectKeyProfile classifies a pasted key from read-only endpoints. It
+  // returns one profile, two choices when a campaign key and a Platform key
+  // look identical, or undefined when no site accepts it.
+  const keyProfiles = new Map()
+  async function inspectKeyProfile(key) {
+    if (keyProfiles.has(key)) return keyProfiles.get(key)
+    const remember = (result) => {
+      if (!result) return result
+      keyProfiles.set(key, result)
+      if (keyProfiles.size > 32) keyProfiles.delete(keyProfiles.keys().next().value)
+      return result
+    }
+    let lastError
+    const local = localProfileForKey(key)
+    if (local) {
+      try {
+        if ((await probeKey(key, PROFILES[local])).ok) return remember({ profileId: local })
+      } catch (error) {
+        lastError = error
+      }
+    }
+    const single = []
+    for (const [plan, payg] of [
+      ["step_plan", "platform_cn"],
+      ["step_plan_oversea", "platform_oversea"],
+    ]) {
+      let planAccepted = false
+      try {
+        const result = await probeKey(key, PROFILES[plan])
+        if (result.ok && keyHasActivePlan(result.body)) return remember({ profileId: plan })
+        planAccepted = result.ok
+      } catch (error) {
+        lastError = error
+      }
+      let paygAccepted = false
+      try {
+        paygAccepted = (await probeKey(key, PROFILES[payg])).ok
+      } catch (error) {
+        lastError = error
+      }
+      if (planAccepted && paygAccepted) return remember({ choices: [plan, payg] })
+      if (planAccepted) single.push(plan)
+      if (paygAccepted) single.push(payg)
+    }
+    if (single.length === 1) return remember({ profileId: single[0] })
+    if (single.length > 1) return remember({ choices: single })
+    if (lastError) throw lastError
+    return undefined
+  }
+
+  function profileOption(profileId) {
+    const profile = PROFILES[profileId]
+    return {
+      label: profile.plan ? `Step Plan（${SITES[profile.site].label}）` : `按量付费（${SITES[profile.site].label}）`,
+      value: profileId,
+    }
   }
 
   // readLocalCredential 读本机 StepCode 的登录；没有这个档案、文件读不出或登录
@@ -547,44 +666,59 @@ function createPlugin({
   }
 
   function apiKeyMethod() {
+    const keyPrompt = {
+      type: "password",
+      key: "key",
+      message: "StepFun API Key",
+      placeholder: "sk-…",
+      validate: (value) => (typeof value === "string" && value.trim() ? undefined : "必填"),
+    }
+    // OpenCode reads prompts and never calls ask. It therefore asks the profile
+    // every time after the key; Magpie, which calls ask, sees this prompt only
+    // when the endpoint probes leave the use ambiguous.
+    const profilePrompt = {
+      type: "select",
+      key: "profile",
+      message: "选择站点与 key 的用途",
+      options: ["step_plan", "platform_cn", "step_plan_oversea", "platform_oversea"].map(profileOption),
+    }
     return {
       type: "api",
       label: "粘贴 StepFun API Key",
-      prompts: [
-        {
+      prompts: [keyPrompt, profilePrompt],
+      // Magpie asks this as the answers arrive. Only the campaign-key case
+      // needs a second question; an active plan or a site that takes just one
+      // endpoint still finishes with the key alone.
+      async ask(inputs = {}) {
+        const key = String(inputs.key ?? "").trim()
+        if (!key) return keyPrompt
+        if (typeof inputs.profile === "string" && PROFILES[inputs.profile]) return null
+        const found = await inspectKeyProfile(key)
+        if (!found?.choices?.length) return null
+        return {
           type: "select",
-          key: "site",
-          message: "站点",
-          options: [
-            { label: "国内站（platform.stepfun.com）", value: "cn" },
-            { label: "国际站（platform.stepfun.ai）", value: "global" },
-          ],
-        },
-        {
-          type: "select",
-          key: "plan",
-          message: "Key 的类型",
-          options: [
-            { label: "Step Plan", value: "plan" },
-            { label: "按量付费", value: "payg" },
-          ],
-        },
-        {
-          type: "password",
-          key: "key",
-          message: "StepFun API Key",
-          validate: (value) => (typeof value === "string" && value.trim() ? undefined : "必填"),
-        },
-      ],
+          key: "profile",
+          message: "这个 key 同时可用于 Step Plan 和按量付费，请选择实际用途",
+          options: found.choices.map(profileOption),
+        }
+      },
       async authorize(inputs) {
         const key = String(inputs?.key ?? "").trim()
         if (!key) return { type: "failed", error: "API Key 必填" }
-        const site = inputs?.site === "global" ? "global" : "cn"
-        const plan = inputs?.plan !== "payg"
-        const profileId = profileIdOf(site, plan)
-        if (!(await verifyKey(key, PROFILES[profileId]))) {
-          return { type: "failed", error: "StepFun 拒绝了这把 key，请确认站点、类型与 key 是否对应" }
+        const found = await inspectKeyProfile(key)
+        if (!found) return { type: "failed", error: "StepFun 拒绝了这把 key，请确认它是有效的 StepCode / Step Plan API Key" }
+        const chosen = typeof inputs?.profile === "string" && PROFILES[inputs.profile] ? inputs.profile : undefined
+        if (found.choices) {
+          if (!chosen || !found.choices.includes(chosen)) {
+            keyProfiles.delete(key)
+            return { type: "failed", error: "这个 key 同时可用于 Step Plan 和按量付费，请选择实际用途" }
+          }
+        } else if (chosen && chosen !== found.profileId) {
+          keyProfiles.delete(key)
+          return { type: "failed", error: "这把 key 不属于所选的用途，请重新登录" }
         }
+        const profileId = chosen ?? found.profileId
+        keyProfiles.delete(key)
         return success({ key }, profileId, "paste")
       },
     }
@@ -735,9 +869,13 @@ function createPlugin({
           const plan = profileOf(auth).plan
           const usage = plan ? await readPlanUsage(auth, signal) : await readPaygUsage(auth, signal)
           const empty = plan ? !!usage.error : !(usage.balanceValue > 0)
-          if (!empty) return usage
+          // 活动额度是另一本账：有订阅、有余额时也读，读到就作为额外一张卡
+          // 挂在后面；读不到只丢这张卡，不影响订阅与余额。
           const campaign = await readCampaignUsage(auth, signal).catch(() => undefined)
-          return campaign ?? usage
+          if (!campaign) return usage
+          if (empty) return campaign
+          const windows = [...(Array.isArray(usage.windows) ? usage.windows : []), ...campaign.windows]
+          return { ...usage, windows }
         } catch (error) {
           if (error?.httpStatus === 401) {
             return { error: "StepFun 拒绝了这份凭据（HTTP 401），请重新登录", signIn: "expired", windows: [] }
@@ -779,6 +917,15 @@ function createPlugin({
         for (const model of KNOWN_MODELS) rows[model.id] ??= rowFromKnown(model)
         return rows
       },
+    },
+
+    // magpie 的插件宿主合并请求头时，loader 的 headers 在前面，网关带来的
+    // 请求头会把它盖掉（host.js fetchAs），所以 User-Agent 要在最后一步写：
+    // chat.headers 钩子，只改本供应商的请求。
+    "chat.headers": async (input, output) => {
+      if (input?.model?.providerID !== ID) return
+      output.headers ??= {}
+      output.headers["user-agent"] = CLIENT_HEADERS["user-agent"]
     },
   }
 }

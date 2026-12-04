@@ -15,6 +15,8 @@
 ## 说明
 
 - 每个对话在自己的 `vibe-acp` 里运行，用的是插件自己的 Vibe 目录，不读也不改你的 `~/.vibe` 和系统钥匙串。
+- Vibe 的提示缓存跟着会话走，所以 Agent 的对话在最后一条消息后保留 `vibe-acp` 一小时，一次性的请求（生成标题、补全建议）保留十分钟。同时超过八个对话时，先让出一次性的请求。必须重开的对话（magpie 或插件重启、工具变了）会整段发进新会话，这第一条消息只有 Vibe 自己的系统提示能命中缓存。
 - Agent 的工具以 MCP 的形式交给 Vibe。Vibe 每次调用工具前都会询问，插件把这个询问转成 `tool_use` 交回 Agent，拿到结果后同一轮继续。
 - Vibe 不会为对话生成标题，不保存会话记录，也不向 Mistral 发送它的使用和工具事件（Vibe 自带的遥测开关已关闭）。
+- Vibe 不会在提交里加 "Co-Authored-By: Mistral Vibe"（它的 `include_commit_signature` 已关闭），提交怎么署名由智能体自己的设置决定。
 - 模型：账号的 Vibe 模型目录里有的（视套餐而定，包括 DeepSeek V4.1 Flash、GLM 5.3 等）；Vibe 第一次对话后几秒下载好目录，在那之前是 Mistral Medium 3.5 和 Mistral Large 4。

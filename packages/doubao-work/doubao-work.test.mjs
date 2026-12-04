@@ -4,7 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import vm from "node:vm"
 import { App, Page, copies, portIn, bundleOf } from "./cdp.mjs"
-import { Doubao, NEW_TASK, CLOUD, MENU, LIST, SEND, READ, STOP, ACTS, local, STATE, MODELS, EFFORT, spentNotice, maySpend, backAt, idFor, tableFrom, listOf, lookup, effortFor, rateIn, APPS, binary, choose, dataDir, installedAt, hintsWin, hintsMac, owns, isChat, usageOf, QUOTA, quotaOf, OWN_QUERY, rateOf, LANDING, CHECKIN, REPORT, DETAIL, CHECKIN_GROUP, signinOf, checkinOf, drawPrompt, ratioOf, IMAGES_MAX } from "./doubao.mjs"
+import { Doubao, NEW_TASK, CLOUD, MENU, LIST, SEND, READ, STOP, ACTS, local, RUNTIME, STATE, MODELS, EFFORT, spentNotice, maySpend, backAt, idFor, tableFrom, listOf, lookup, effortFor, rateIn, APPS, binary, choose, dataDir, installedAt, hintsWin, hintsMac, owns, isChat, usageOf, QUOTA, quotaOf, OWN_QUERY, rateOf, LANDING, CHECKIN, REPORT, DETAIL, CHECKIN_GROUP, signinOf, checkinOf, drawPrompt, ratioOf, IMAGES_MAX } from "./doubao.mjs"
 import { Streamer, sse, completion } from "./openai.mjs"
 import { flatten, parse, heldFrom } from "./prompt.mjs"
 import { _internal as I } from "./index.mjs"
@@ -436,14 +436,64 @@ test("an agent that starts acting is stopped at once, and none of its words are 
 })
 
 test("a task that leaves 云电脑 for this computer is stopped too", async () => {
+  // no message says where the task runs: the button's label, once it has
+  // stayed off the cloud for settle
   for (const mode of ["本地电脑", "Mac"]) {
     const page = fakePage([{ sends: 1, reply: true, acts: [], mode, text: "已切回 Mac 环境", reasoning: "", finished: false }])
-    const d = new Doubao({ app: fakeApp, openPage: async () => page, poll: 1, idle: 200 })
+    const d = new Doubao({ app: fakeApp, openPage: async () => page, poll: 1, idle: 200, settle: 5 })
     await expect(d.ask("x")).rejects.toMatchObject({ code: "doubao_acted" })
     expect(page.stops).toBe(1)
   }
   expect(local("云电脑")).toBe(false)
   expect(local("")).toBe(false)
+})
+
+// #1908 (CaFeeling): Seedream ran on 云电脑 (the app's log: computer_type
+// "cloud", is_local_computer_on 0) while the mode button read 本地电脑 for a
+// moment, and the plugin stopped the task at its first read, before the send
+// was even seen: Doubao drew and charged, magpie answered 502 doubao_acted.
+
+test("a task whose messages say 云电脑 is followed to its picture, whatever the mode button reads (#1908)", async () => {
+  const url = "https://p3-flow-imagex-sign.byteimg.com/tos-cn-i-a9rns2rl98/1a2b3c.png~tplv-a9rns2rl98-image.png"
+  const page = fakePage([
+    // the issue's own read: before the send is seen
+    { mode: "本地电脑", acts: [], images: [], sends: 0 },
+    { sends: 1, reply: false, acts: [], mode: "本地电脑", runtime: "cloud", images: [], refused: 0 },
+    { ...drew([], { finished: false, text: "" }), mode: "本地电脑", runtime: "cloud" },
+    { ...drew([], { finished: false, text: "" }), mode: "本地电脑", runtime: "cloud" },
+    { ...drew([url]), mode: "本地电脑", runtime: "cloud" },
+  ])
+  // settle is 1ms: the label stays 本地电脑 well past it, and the
+  // messages still decide
+  const d = new Doubao({ app: fakeApp, openPage: async () => page, poll: 2, settle: 1 })
+  const r = await d.draw({ prompt: "生成点的图片" })
+  expect(r.images).toEqual([url])
+  expect(page.stops).toBe(0)
+})
+
+test("a message that says 本地电脑 stops the task at once, whatever the mode button reads", async () => {
+  const page = fakePage([{ sends: 1, reply: true, acts: [], mode: "云电脑", runtime: "local", text: "已切回 Mac 环境", reasoning: "", finished: false }])
+  const d = new Doubao({ app: fakeApp, openPage: async () => page, poll: 1, idle: 200 })
+  const err = await d.ask("x").catch((e) => e)
+  expect(err).toMatchObject({ code: "doubao_acted", status: 502 })
+  expect(err.message).toContain("切到了本地电脑")
+  expect(page.stops).toBe(1)
+  expect(page.calls.filter((c) => c === READ).length).toBe(1)
+})
+
+test("with no message saying, a mode button that reads 本地电脑 for a moment is waited out, before the send and after it", async () => {
+  // before the send the label never counts: four reads, at least 80ms,
+  // outlast settle's 50ms; after it, one read is less than settle
+  const before = { mode: "本地电脑", acts: [], images: [], sends: 0 }
+  const page = fakePage([
+    before, before, before, before,
+    { sends: 1, reply: false, acts: [], mode: "本地电脑", images: [] },
+    { sends: 1, reply: false, acts: [], mode: "本地电脑", images: [] },
+    { sends: 1, reply: true, acts: [], mode: "云电脑", text: "Hello", reasoning: "", finished: true, reason: "succeed" },
+  ])
+  const d = new Doubao({ app: fakeApp, openPage: async () => page, poll: 20, settle: 50 })
+  expect((await d.ask("x")).text).toBe("Hello")
+  expect(page.stops).toBe(0)
 })
 
 test("a text reply is answered and its finished task is not stopped", async () => {
@@ -483,13 +533,14 @@ test("the plugin answers an agent that acts with an error, whole and streamed, n
 
 // fakeDom is a page's document as READ and STOP read it: receive_message
 // elements carrying their message on a React fiber, and the mode button.
-function fakeDom({ messages = [], mode = "云电脑", sends = 1, buttons = [], dialog = [] }) {
+function fakeDom({ messages = [], mode = "云电脑", sends = 1, sent = [], buttons = [], dialog = [] }) {
   const pressed = []
   const el = (props) => ({ ...props, dispatchEvent(e) { if (e.type === "click") pressed.push(props.name) }, getAttribute: (k) => (k === "class" ? props.cls ?? "" : null) })
-  const received = messages.map((m) => el({ name: "reply", __reactFiber$x: { memoizedProps: {}, return: { memoizedProps: { message: m } } } }))
+  const fiber = (m) => ({ __reactFiber$x: { memoizedProps: {}, return: { memoizedProps: { message: m } } } })
+  const received = messages.map((m) => el({ name: "reply", ...fiber(m) }))
   const modeButton = mode == null ? null : el({ name: "mode", innerText: mode })
   const all = {
-    "[data-testid=send_message]": Array.from({ length: sends }, () => el({ name: "sent" })),
+    "[data-testid=send_message]": Array.from({ length: Math.max(sends, sent.length) }, (_, i) => el({ name: "sent", ...(sent[i] ? fiber(sent[i]) : {}) })),
     "[data-testid=receive_message]": received,
     "[data-testid=chat_input_action_mode]": modeButton ? [modeButton] : [],
     "[data-testid=chat_input_local_break_button]": buttons.filter((b) => b.name === "break").map(el),
@@ -523,6 +574,61 @@ test("READ names what the agent did, from every reply of the task, and reads the
   expect(await searching.run(READ)).toMatchObject({ acts: [], reasoning: "hm" })
   // before any reply: still what the mode is
   expect(await fakeDom({ messages: [], mode: "本地电脑", sends: 0 }).run(READ)).toMatchObject({ reply: false, acts: [], mode: "本地电脑" })
+})
+
+// A task's messages carry where it runs as the app's own
+// ext.general_task_param, a JSON string whose runtime_type is the app's
+// RuntimeType (1 Cloud_VM, 2 Local_PC, 3 Cloud_Host); the app reports
+// is_local_computer_on "1" for Local_PC alone. Shapes from Doubao 2.38.20's
+// page JS (hot_update_biz.pak 1.0.11.11), not captured from a real task.
+const taskParam = (runtime_type) => JSON.stringify({ runtime_type, agent_task_param: {}, client_option: {} })
+
+test("READ says where the task runs from its messages, not from the mode button (#1908)", async () => {
+  // the issue's case: the sent message is on 云电脑, the button reads 本地电脑
+  const sent = { message_id: "", local_message_id: "l1", content_blocks_v2: [textBlock("生成点的图片")], ext: { general_task_param: taskParam(1) } }
+  expect(await fakeDom({ sent: [sent], mode: "本地电脑" }).run(READ)).toMatchObject({ reply: false, mode: "本地电脑", runtime: "cloud" })
+  // a reply that says this computer is this computer, even beside a cloud one
+  const reply = (rt) => ({ message_id: 2, content_blocks_v2: [textBlock("已切回 Mac 环境")], ext: { general_task_param: taskParam(rt) } })
+  expect(await fakeDom({ sent: [sent], messages: [reply(2)] }).run(READ)).toMatchObject({ reply: true, mode: "云电脑", runtime: "local" })
+  expect(await fakeDom({ sent: [sent], messages: [reply(3)], mode: "本地电脑" }).run(READ)).toMatchObject({ runtime: "cloud" })
+  // nothing says: none set, none parsed, or no message on the element
+  const bare = { message_id: 3, content_blocks_v2: [textBlock("hi")], ext: { general_task_param: "{" } }
+  expect(await fakeDom({ messages: [bare, { ...bare, ext: {} }, { ...bare, ext: { general_task_param: taskParam(0) } }] }).run(READ)).toMatchObject({ runtime: "" })
+  expect(await fakeDom({ messages: [], sends: 1 }).run(READ)).toMatchObject({ runtime: "" })
+  expect(RUNTIME).toEqual({ 1: "cloud", 2: "local", 3: "cloud" })
+})
+
+// fakeModeDom is the mode button and its menu as CLOUD presses them. The
+// button reads labels in turn (the last one kept) until 云电脑 is picked in
+// its menu; the first lost presses of the button open nothing, as a press
+// on a button the page is replacing.
+function fakeModeDom({ labels, lost = 0 }) {
+  let reads = 0, open = false, presses = 0, picked = false
+  const button = { get innerText() { return picked ? "云电脑" : labels[Math.min(reads++, labels.length - 1)] }, dispatchEvent(e) { if (e.type === "pointerdown" && ++presses > lost) open = true } }
+  const item = (t) => ({ innerText: t, dispatchEvent(e) { if (e.type === "pointerdown" && open && t === "云电脑") { picked = true; open = false } } })
+  const items = [item("本地电脑"), item("云电脑")]
+  const all = { "[data-testid=chat_input_action_mode]": [button], "[role=menuitem]": items }
+  const document = { querySelectorAll: (s) => (s === "[role=menuitem]" && !open ? [] : all[s] ?? []), querySelector: (s) => (s === "[role=menuitem]" && !open ? null : (all[s] ?? [])[0] ?? null), body: {} }
+  class MouseEvent { constructor(type) { this.type = type } }
+  const run = (expr) => vm.runInNewContext(expr, { document, window: {}, MouseEvent, PointerEvent: MouseEvent, setTimeout, Promise, JSON, String, Object, Set, Array, location: { href: "" }, performance: { getEntriesByType: () => [] }, localStorage: { getItem: () => null } })
+  return { run, presses: () => presses, picked: () => picked }
+}
+
+test("CLOUD reads the mode button once it settles: a new task's stale 云电脑 is not taken for its own (#1908)", async () => {
+  const stale = fakeModeDom({ labels: ["云电脑", "本地电脑"] })
+  expect(await stale.run(CLOUD)).toBe("")
+  expect(stale.picked()).toBe(true)
+  // a task already on 云电脑 is left alone
+  const there = fakeModeDom({ labels: ["云电脑"] })
+  expect(await there.run(CLOUD)).toBe("")
+  expect(there.presses()).toBe(0)
+})
+
+test("CLOUD presses the mode button again when its menu didn't open (#1908: no 云电脑 in the mode menu)", async () => {
+  const dom = fakeModeDom({ labels: ["本地电脑"], lost: 1 })
+  expect(await dom.run(CLOUD)).toBe("")
+  expect(dom.presses()).toBe(2)
+  expect(dom.picked()).toBe(true)
 })
 
 test("STOP presses the break button a running task shows, the reply's 停止 else, and confirms", async () => {

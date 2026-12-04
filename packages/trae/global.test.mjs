@@ -140,12 +140,26 @@ test("an international enterprise account reads the console's seat pool, in doll
     "/trae/gtm/tob/api/v1/config/get_personal_quota",
     "/trae/gtm/tob/api/v1/config/get_user_model_usage",
     "/trae/gtm/tob/api/v1/config/get_personal_core_data",
+    "/cloudide/api/v3/trae/GetUserInfo",
   ])
   expect(u.plan).toBe("Enterprise")
   expect(u.user).toBe("Ann")
   expect(u.signIn).toBe("kept")
   // the realm has no consumer credits page, so the card is the pool alone
   expect(u.windows).toEqual([{ name: "Seat Usage", used: 20, display: "$20.00 / $100.00", amount: 20, limit: 100, unit: "usd", resetsAt: new Date(1796054400000).toISOString() }])
+})
+
+// #1989's token-metered seat on the international console, whose build
+// decides it the same way. NOT VERIFIED against a real account either.
+test("an international token-metered seat shows its pool in tokens (#1989)", async () => {
+  f = fakeTrae("trae-global")
+  f.route("POST /trae/gtm/tob/api/v1/config/get_personal_quota", () => json({ code: 0, message: "success", user_model_quota: { user_id: "u-1", seat_pool_currency_quota: 9999999999, seat_pool_token_quota: 2000, has_user_quota: true } }))
+  f.route("POST /trae/gtm/tob/api/v1/config/get_user_model_usage", () => json({ code: 0, message: "success", user_usage_list: [{ user_id: "u-1", in_seat_detail: { chat_usage_details: [{ total_token_usage: 4000000 }, { total_token_usage: 1000000 }] }, seat_total_cost_currency: null }] }))
+  f.route("POST /cloudide/api/v3/trae/GetUserInfo", () => json({ Data: { TenantInfoBase: { ProductType: 210 } } }))
+  const hooks = await TraeGlobalAuthPlugin({ client: {} })
+  const u = await hooks.auth.usage(async () => signedIn({ host: "https://console.enterprise.trae.ai" }))
+  expect(u.balance).toBeUndefined()
+  expect(u.windows).toEqual([{ name: "Seat Usage", used: 25, display: "5,000,000 / 20,000,000", amount: 5000000, limit: 20000000, unit: "tokens" }])
 })
 
 test("an international seat pool of nothing is an error, not a blank card (#1143)", async () => {

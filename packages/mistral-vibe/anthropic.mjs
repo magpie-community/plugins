@@ -141,6 +141,7 @@ export function toolsDoc(tools) {
     `return await tools.mcp_host.${tools.list[0].name}({ /* arguments */ })`,
     "```",
     "Calls that don't depend on each other can go together in one program with Promise.all. Return each result as it is. Use only these functions to act: bash, read_file, write_file and edit are not available here.",
+    "They run on the user's computer, as the instructions above describe it, which can be another system than the one bash's description names: give them that computer's paths, commands and shell.",
     "",
   ]
   for (const t of tools.list) {

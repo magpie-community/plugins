@@ -775,9 +775,10 @@ const legacyModel = "agy-cli/gemini-test-low"
 }
 
 {
-  // models() serves a cached catalog and refreshes it in the background. Point
-  // AGY_PATH at a copy of the same wrapper so this probe always starts a real
-  // refresh, wait for it, then restore the original executable.
+  // models() serves the kept catalog; the user's refresh lists it again and
+  // asks agy's ACP server what it offers. Point AGY_PATH at a copy of the
+  // same wrapper so this refresh starts from no list, then restore the
+  // original executable.
   // Same directory and extension (.cmd on Windows), only a different name.
   const probeWrapper = path.join(path.dirname(wrapper), "probe-" + path.basename(wrapper))
   fs.copyFileSync(wrapper, probeWrapper)
@@ -787,7 +788,7 @@ const legacyModel = "agy-cli/gemini-test-low"
   let models = {}
   for (let attempt = 0; attempt < 50 && !(models["gemini-test"] && models["claude-test-medium"]); attempt++) {
     if (attempt) await new Promise(resolve => setTimeout(resolve, 100))
-    models = await plugin.provider.models()
+    models = await plugin.provider.models(undefined, { refresh: attempt === 0 })
   }
   const probes = logs().filter(event => event.type === "models").slice(probesBefore)
   check("directory refresh disables auto update when the user set nothing", probes.length > 0 && probes.every(event => event.update === "true"))
@@ -799,9 +800,9 @@ const legacyModel = "agy-cli/gemini-test-low"
   check("grouped model declares sorted variants", Object.keys(models["gemini-test"]?.variants || {}).join(",") === "low,medium,high")
   check("grouped model declares Magpie and OpenCode reasoning", models["gemini-test"]?.capabilities?.reasoning === true && models["gemini-test"]?.reasoning === true)
   check("Gemini models expose image input to the host", models["gemini-test"]?.capabilities?.input?.image === true)
-  // Listing asks agy's ACP server what it offers this client (a session, no
-  // prompt), so a non-Gemini model it offers is served before any request.
-  check("listing models learns what agy's ACP server offers, before any request", !!models["claude-test-medium"], Object.keys(models).join(","))
+  // A refresh asks agy's ACP server what it offers this client (a session,
+  // no prompt), so a non-Gemini model it offers is served before any request.
+  check("a refresh learns what agy's ACP server offers, before any request", !!models["claude-test-medium"], Object.keys(models).join(","))
   process.env.AGY_PATH = wrapper
   // The original executable gets its own fresh catalog before later requests route on it.
   for (let attempt = 0; attempt < 50 && !(await plugin.provider.models())["gemini-test"]; attempt++) {
@@ -1756,8 +1757,15 @@ for (const [title, tools, want, name] of [
   const quitBody = { model, messages: [{ role: "user", content: "LONGQUIT build" }], tools: [echoTool] }
   const quitEvents = (await readSSE(await callFetch(quitBody))).events
   await new Promise(resolve => setTimeout(resolve, 400))
-  const quitFinal = (await readSSE(await callFetch(continuation(quitBody, quitEvents, "late-output")))).events
-  check("a result agy stopped waiting for is delivered in a follow-up prompt", stopOf(quitFinal) === "end_turn" && textOf(quitFinal).includes("Late result seen: late-output"), textOf(quitFinal))
+  const quitCont = continuation(quitBody, quitEvents, "late-output")
+  const quitFinal = (await readSSE(await callFetch(quitCont))).events
+  // agy replied after it stopped waiting: the turn ends on that reply, never
+  // a second reply glued onto it (plugins#1961), and the result opens the
+  // next prompt
+  check("a result agy stopped waiting for after it replied leaves the reply alone", stopOf(quitFinal) === "end_turn" && textOf(quitFinal) === "I will not wait. deferred", textOf(quitFinal))
+  const quitNext = { ...quitCont, messages: [...quitCont.messages, { role: "assistant", content: textOf(quitFinal) }, { role: "user", content: "what did it print?" }] }
+  const quitNextEvents = (await readSSE(await callFetch(quitNext))).events
+  check("a result agy stopped waiting for is delivered in the next prompt", stopOf(quitNextEvents) === "end_turn" && textOf(quitNextEvents).includes("Late result seen: late-output"), textOf(quitNextEvents))
 
   const renamedLongBody = { model, messages: [{ role: "user", content: "LONGTOOL renamed id" }], tools: [echoTool] }
   const renamedLongEvents = (await readSSE(await callFetch(renamedLongBody))).events

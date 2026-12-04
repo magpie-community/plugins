@@ -227,8 +227,8 @@ test("a video to a model other than Gemini is refused before agy", async () => {
 
 test("Gemini models take video and audio; Claude and GPT-OSS don't", async () => {
   await withKit(async (kit) => {
-    await kit.models()
-    // the probe session says what agy offers
+    // the refresh's session says what agy offers
+    await kit.refresh()
     for (let i = 0; i < 20 && kit.children.size; i++) await sleep(10)
     await tick()
     const models = await kit.models()

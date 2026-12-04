@@ -40,6 +40,7 @@ afterEach(() => {
   _internal.topBalance.clear()
   _internal.renewed.clear()
   _internal.renewing.clear()
+  _internal.unsaved.clear()
 })
 
 function startServer(routes) {
@@ -2213,4 +2214,137 @@ test("an expired sign-in on v2 is said, not read from v1 (plugins #1833)", async
   const r = await hooks.auth.checkin(async () => ({ ...raccoonAuth1809(), refresh: "" }))
   expect(r.outcome).toBe("failed")
   expect(calls.v1).toBe(0)
+})
+
+// plugins#1909: the words Raccoon turned a spent refresh token away with, as
+// the issue's log has them
+const SPENT = () => Response.json({ code: 200003, message: "authorization verify failed" }, { status: 401 })
+
+test("a refresh token spent by another process takes the renewal it saves (plugins#1909)", async () => {
+  const staleTok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) - 5 })
+  const theirTok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
+  let refreshCalls = 0
+  const seen = []
+  startServer({
+    "POST /api/web/auth/v1/refresh": () => {
+      refreshCalls += 1
+      return SPENT()
+    },
+    "POST /api/web/llm/v2/chat/completions": (req) => {
+      seen.push(req.headers.get("authorization"))
+      return Response.json({ id: "1", choices: [] })
+    },
+  })
+  let stored = { type: "oauth", access: staleTok, refresh: "R0", expires: Date.now() - 5000 }
+  // the other process saves what it got a moment after
+  setTimeout(() => (stored = { type: "oauth", access: theirTok, refresh: "R1", expires: Date.now() + 3600_000 }), 300)
+  const hooks = await RaccoonAuthPlugin({ client: { auth: { set: async ({ body }) => (stored = body) } } })
+  const loaded = await hooks.auth.loader(async () => stored)
+  const res = await loaded.fetch(`${loaded.baseURL}/chat/completions`, {
+    method: "POST",
+    body: JSON.stringify({ model: "sn-kimi-k3", messages: [] }),
+  })
+  expect(res.status).toBe(200)
+  expect(res.headers.get("x-magpie-sign-in")).not.toBe("expired")
+  expect(seen).toEqual([`Bearer ${theirTok}`])
+  expect(refreshCalls).toBe(1)
+  expect(stored.refresh).toBe("R1")
+})
+
+test("a renewal whose save failed is said, and saved at the next use (plugins#1909)", async () => {
+  const staleTok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) - 5 })
+  const freshTok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
+  let refreshCalls = 0
+  const seen = []
+  startServer({
+    "POST /api/web/auth/v1/refresh": () => {
+      refreshCalls += 1
+      return Response.json({ code: 0, data: { access_token: freshTok, refresh_token: "R1" } })
+    },
+    "POST /api/web/llm/v2/chat/completions": (req) => {
+      seen.push(req.headers.get("authorization"))
+      return Response.json({ id: "1", choices: [] })
+    },
+  })
+  let stored = { type: "oauth", access: staleTok, refresh: "R0", expires: Date.now() - 5000 }
+  let busy = true
+  let tries = 0
+  const logs = []
+  const client = {
+    auth: {
+      set: async ({ body }) => {
+        tries++
+        if (busy) throw new Error("EBUSY: resource busy or locked, rename 'plugin-auth.json'")
+        stored = body
+      },
+    },
+    app: { log: async ({ body }) => logs.push(body) },
+  }
+  const hooks = await RaccoonAuthPlugin({ client })
+  const loaded = await hooks.auth.loader(async () => stored)
+  const ask = () => loaded.fetch(`${loaded.baseURL}/chat/completions`, { method: "POST", body: JSON.stringify({ model: "sn-kimi-k3", messages: [] }) })
+
+  expect((await ask()).status).toBe(200)
+  expect(tries).toBe(3)
+  expect(logs.length).toBe(1)
+  expect(logs[0].level).toBe("error")
+  expect(logs[0].message).toContain("EBUSY")
+  expect(stored.refresh).toBe("R0")
+
+  // past the 60s memo too: the renewal is kept until it is saved
+  _internal.renewed.clear()
+  busy = false
+  expect((await ask()).status).toBe(200)
+  expect(tries).toBe(4)
+  expect(stored).toMatchObject({ access: freshTok, refresh: "R1" })
+  expect((await ask()).status).toBe(200)
+  expect(tries).toBe(4)
+  expect(refreshCalls).toBe(1)
+  expect(seen).toEqual([`Bearer ${freshTok}`, `Bearer ${freshTok}`, `Bearer ${freshTok}`])
+  expect(logs.length).toBe(1)
+})
+
+test("auth.refresh handed the spent token of a renewal whose save failed gives that renewal, past the 60s memo (plugins#1909)", async () => {
+  const staleTok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) - 5 })
+  const freshTok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
+  const asked = []
+  startServer({
+    "POST /api/web/auth/v1/refresh": async (req) => {
+      const { refresh_token } = await req.json()
+      asked.push(refresh_token)
+      return asked.length > 1 ? SPENT() : Response.json({ code: 0, data: { access_token: freshTok, refresh_token: "R1" } })
+    },
+    "POST /api/web/llm/v2/chat/completions": () => Response.json({ id: "1", choices: [] }),
+  })
+  let stored = { type: "oauth", access: staleTok, refresh: "R0", expires: Date.now() - 5000 }
+  let busy = true
+  let tries = 0
+  const client = {
+    auth: {
+      set: async ({ body }) => {
+        tries++
+        if (busy) throw new Error("EBUSY: resource busy or locked, rename 'plugin-auth.json'")
+        stored = body
+      },
+    },
+    app: { log: async () => {} },
+  }
+  const hooks = await RaccoonAuthPlugin({ client })
+  const loaded = await hooks.auth.loader(async () => stored)
+  const ask = () => loaded.fetch(`${loaded.baseURL}/chat/completions`, { method: "POST", body: JSON.stringify({ model: "sn-kimi-k3", messages: [] }) })
+  await ask() // renewed to R1, not saved
+  expect(stored.refresh).toBe("R0")
+
+  // magpie's hook, handed the store as it is: the renewal, not R0 again
+  _internal.renewed.clear()
+  const got = await hooks.auth.refresh(stored)
+  expect(got).toMatchObject({ access: freshTok, refresh: "R1" })
+  expect(asked).toEqual(["R0"])
+
+  // magpie saves it; the next use saves nothing more
+  stored = { ...stored, ...got }
+  busy = false
+  expect((await ask()).status).toBe(200)
+  expect(tries).toBe(3)
+  expect(asked).toEqual(["R0"])
 })

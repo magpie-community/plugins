@@ -277,10 +277,11 @@ export function setWireTrace(dir) {
 // The web-search test switch (plugins#635, off by default; the plugin's
 // "Cursor web search (test)" option). searchDir is the folder a Run's trace
 // goes to while it is on, "" while off, asked at each Run's start. On, the
-// Run lets Cursor's own web search through (ToolCall.web_search_tool_call,
-// 18) and approves it when Cursor asks, as cursor-agent does when it
-// auto-approves; and a Run in which Cursor asked to search saves its wire
-// trace whether it succeeded or failed. Every other tool of Cursor's own is
+// Run lets Cursor's own web search and fetch through
+// (ToolCall.web_search_tool_call 18, web_fetch_tool_call 37) and approves
+// each when Cursor asks, as cursor-agent does when it auto-approves; and a
+// Run in which Cursor asked to search or fetch saves its wire trace whether
+// it succeeded or failed. Every other tool of Cursor's own is
 // refused as before.
 let searchDir = () => ""
 // The checkpoint-resume switch (plugins#1402, on by default since 0.2.57;
@@ -417,10 +418,11 @@ export function webSearchDir() {
 }
 // webSearchQuery reads an InteractionQuery (AgentServerMessage field 7):
 // id (1, uint32) and the query, a oneof of which web_search_request_query
-// is field 2 (WebSearchRequestQuery: args, 1, a WebSearchArgs of
-// search_term 1 and tool_call_id 2). It is {id, args} for a web search
-// (args false when Cursor sent none), null for any other query or one that
-// can't be read. parse is the path's field reader.
+// is field 2 (WebSearchRequestQuery: args 1, WebSearchArgs of search_term 1
+// and tool_call_id 2) and web_fetch_request_query is field 9
+// (WebFetchRequestQuery: args 1, WebFetchArgs of url 1 and tool_call_id 2).
+// It is {id, field, args} for a web search or fetch (args false when Cursor
+// sent none), null for any other query or one that can't be read.
 export function webSearchQuery(data, parse = nativeFields) {
   try {
     const fs = parse(data)
@@ -428,21 +430,23 @@ export function webSearchQuery(data, parse = nativeFields) {
     if (id && (id.wire !== 0 || !Number.isInteger(id.n) || id.n < 0 || id.n > 0xffffffff)) return null
     // a oneof: the last of its fields is the query
     const q = fs.filter((f) => f.num !== 1).at(-1)
-    if (!q || q.num !== 2 || q.wire !== 2) return null
+    if (!q || (q.num !== 2 && q.num !== 9) || q.wire !== 2) return null
     const args = parse(q.data).some((f) => f.num === 1 && f.wire === 2)
-    return { id: id?.n ?? 0, args }
+    return { id: id?.n ?? 0, field: q.num, args }
   } catch {
     return null
   }
 }
 // webSearchAnswer is the AgentClientMessage that answers it: interaction_response
 // (6), an InteractionResponse of the query's id (1) and web_search_request_response
-// (2), a WebSearchRequestResponse that is approved (1, an empty message), or
-// rejected (2, reason 1) when Cursor named nothing to search, as cursor-agent
-// answers that
+// (2) or web_fetch_request_response (9), approved (1, an empty message), or
+// rejected (2, reason 1) when Cursor named nothing to search or fetch, as
+// cursor-agent answers that
 export function webSearchAnswer(pb, q) {
-  const res = q.args ? pb().bytes(1, Buffer.alloc(0)) : pb().bytes(2, pb().str(1, "Missing web search arguments"))
-  return pb().bytes(6, pb().varint(1, q.id).bytes(2, res)).done()
+  const kind = q.field === 9 ? 9 : 2
+  const missing = kind === 9 ? "Missing web fetch arguments" : "Missing web search arguments"
+  const res = q.args ? pb().bytes(1, Buffer.alloc(0)) : pb().bytes(2, pb().str(1, missing))
+  return pb().bytes(6, pb().varint(1, q.id).bytes(kind, res)).done()
 }
 const TRACE_HEAD = 2000 // the Run's first frames, kept
 const TRACE_TAIL = 3000 // and its last, the ones in between counted only
@@ -697,7 +701,6 @@ export function nativeMcpArgs(input, limits = NATIVE_LIMITS) {
 const field = (fs, n) => fs.find((f) => f.num === n)
 const str = (fs, n) => field(fs, n)?.data.toString("utf8") ?? ""
 const num = (fs, n) => field(fs, n)?.n ?? 0
-
 // StepCalls is what Cursor says of a step's calls besides its execs
 // (plugins#550). InteractionUpdate 2 (tool_call_started), 3
 // (tool_call_completed) and 7 (partial_tool_call) each carry the call's
@@ -706,6 +709,8 @@ const num = (fs, n) => field(fs, n)?.n ?? 0
 // all the same, and no exec of it will come: 0.2.34 waited for it while
 // Cursor waited for the one call it had sent, 240 s, heartbeats only.
 // parse is the path's field reader.
+export const EXEC_META = new Set([1, 15, 19, 55, 57, 58, 59])
+
 export class StepCalls {
   constructor(parse) {
     this.parse = parse
@@ -713,40 +718,88 @@ export class StepCalls {
     this.execs = new Set() // the short strings of each exec's args: its tool_call_id among them
     this.partial = new Set() // calls the model is writing in this step
     this.mcp = new Set() // MCP calls announced by a partial or started update
+    this.mcpList = new Set() // get_mcp_tools_tool_call (44) calls announced in this step
+    this.searches = new Set() // web_search_tool_call (18) and web_fetch_tool_call (37) call_ids seen in this Run
+    this.completed44 = new Set() // get_mcp_tools_tool_call (44) completions in this step
+    this.exec36 = 0 // mcp_state_exec_args (36) execs in this step (0 bytes, no call_id)
     this.byCursor = new Set()
     this.listedAfter = false // whether tool_requests_listed came after the latest call/update
   }
   // update takes an InteractionUpdate's own field (num) and its fields; it
   // says whether a call was completed by Cursor: one this step wrote (7)
-  // and completed (3) with no start on the client (2) and no exec. A
-  // completion of an earlier step's call is never counted again.
+  // and completed (3) with no start on the client (2) and no exec, a
+  // web_search_tool_call (18) or web_fetch_tool_call (37) Cursor ran on its own side after started (2),
+  // or a get_mcp_tools_tool_call (44) Cursor completed after started (2)
+  // without sending mcp_state_exec_args (36) (plugins#635). A completion of
+  // an earlier step's call is never counted again.
   update(n, uf) {
     if (n !== 2 && n !== 3 && n !== 7) return false
     this.listedAfter = false
     const id = str(uf, 1)
     if (!id) return false
-    const call = field(uf, 2)
-    if (n !== 3 && call && this.parse(call.data).some((f) => f.num === 15)) this.mcp.add(id)
+    const call = n !== 3 ? field(uf, 2) : null
+    const kinds = call ? this.parse(call.data) : null
+    if (kinds?.some((f) => f.num === 15)) this.mcp.add(id)
+    if (kinds?.some((f) => f.num === 18 || f.num === 37)) this.searches.add(id)
+    if (kinds?.some((f) => f.num === 44)) this.mcpList.add(id)
     if (n === 2) this.started.add(id)
     if (n === 7) this.partial.add(id)
     if (n !== 3) return false
-    if (!this.partial.has(id) || this.started.has(id) || this.execs.has(id) || this.byCursor.has(id)) return false
+    if (this.mcpList.has(id)) {
+      if (!this.partial.has(id) || this.completed44.has(id)) return false
+      const before = this.completed
+      this.completed44.add(id)
+      return this.completed > before
+    }
+    const ownSearch = this.searches.has(id)
+    if (!this.partial.has(id) || (!ownSearch && this.started.has(id)) || this.execs.has(id) || this.byCursor.has(id)) return false
     this.byCursor.add(id)
     return true
   }
+  // searchWrite reads an ExecServerMessage (2) whose WriteArgs (field 3:
+  // path 1, tool_call_id 3) belongs to one of this Run's web_search_tool_call
+  // (18) or web_fetch_tool_call (37) calls, with empty exec_id (15) and no MCP args (11). Every write
+  // carrying a known search's tool_call_id is answered with WriteResult.rejected
+  // (echoing its path) and stays out of execs/answered across steps so a late
+  // write after sealBatch never counts against the next step and only
+  // tool_call_completed (3) counts the search (plugins#635).
+  searchWrite(data) {
+    try {
+      const es = this.parse(data)
+      if (es.some((e) => e.num === 11 || (e.num === 15 && (e.wire !== 2 || e.data.length > 0)))) return null
+      const w = es.findLast((e) => e.num === 3 && e.wire === 2)
+      if (!w) return null
+      const wf = this.parse(w.data)
+      const callId = str(wf, 3)
+      if (!callId || !this.searches.has(callId)) return null
+      const path = str(wf, 1)
+      this.listedAfter = false
+      return { path }
+    } catch {
+      return null
+    }
+  }
   // exec notes an exec's args, whatever its kind: each kind keeps its
-  // tool_call_id at a field of its own (ShellArgs 4, ReadArgs 2, McpArgs 3).
-  // If #3 came before its exec, it was not completed by Cursor after all.
+  // tool_call_id at a field of its own (ShellArgs 4, ReadArgs 2, McpArgs 3),
+  // except mcp_state_exec_args (36), which is empty and paired by count with
+  // get_mcp_tools_tool_call (44) completions. If #3 came before its exec, it
+  // was not completed by Cursor after all.
   exec(data) {
     this.listedAfter = false
     try {
       for (const e of this.parse(data)) {
-        if (e.wire !== 2 || e.num === 15 || e.num === 19) continue
-        for (const a of this.parse(e.data)) if (a.wire === 2 && a.data.length && a.data.length <= 512) {
-          const s = a.data.toString("utf8")
-          this.execs.add(s)
-          this.byCursor.delete(s)
+        if (e.wire === 2 && e.num === 36) {
+          this.exec36++
+          continue
         }
+        if (e.wire !== 2 || EXEC_META.has(e.num)) continue
+        try {
+          for (const a of this.parse(e.data)) if (a.wire === 2 && a.data.length && a.data.length <= 512) {
+            const s = a.data.toString("utf8")
+            this.execs.add(s)
+            this.byCursor.delete(s)
+          }
+        } catch {}
       }
     } catch {}
   }
@@ -754,7 +807,7 @@ export class StepCalls {
     this.listedAfter = true
   }
   get completed() {
-    return this.byCursor.size
+    return this.byCursor.size + Math.max(0, this.completed44.size - this.exec36)
   }
   // Announced MCP calls still awaiting an exec or a Cursor-side completion.
   // A checkpoint can omit them while their execs are still on the way.
@@ -768,13 +821,18 @@ export class StepCalls {
   // Cursor's own still running, or one still to be sent
   get writing() {
     let n = 0
-    for (const id of this.partial) if (!this.started.has(id) && !this.execs.has(id) && !this.byCursor.has(id)) n++
+    for (const id of this.partial) if ((!this.started.has(id) || this.searches.has(id)) && !this.execs.has(id) && !this.byCursor.has(id) && !this.completed44.has(id)) n++
     return n
   }
-  // nextStep starts the next step's count
+  // nextStep starts the next step's count (searches stays for the whole Run
+  // so a late spill write from an earlier search never counts against the
+  // next step; partial.clear() keeps late completions out of completed)
   nextStep() {
     this.partial.clear()
     this.mcp.clear()
+    this.mcpList.clear()
+    this.completed44.clear()
+    this.exec36 = 0
     this.byCursor.clear()
     this.listedAfter = false
   }
@@ -1576,8 +1634,10 @@ class NativeSession {
     try {
       for (let i = 0; i < prepared.results.length; i++) {
         const call = batch.calls.find((c) => c.id === prepared.results[i].tool_call_id)
+        const elapsed = call.receivedAt ? Math.max(0, Math.min(0x7fffffff, Date.now() - call.receivedAt)) : 0
         const msg = this.wire.pb().varint(1, call.requestID)
         if (call.execID) msg.str(15, call.execID)
+        msg.varint(39, elapsed)
         msg.bytes(11, prepared.encoded[i])
         this.resultSubmitted = true
         this.send(this.wire.pb().bytes(2, msg).done())
@@ -1615,6 +1675,7 @@ class NativeSession {
     if (call.nativeID && this.nativeCalls.has(call.nativeID)) invalid("native tool-call ID was reused for another exec", 502)
     call.id = `call_cursor_${this.identity}_${this.segments}_${this.segment.calls.length}`
     call.digest = digest
+    call.receivedAt = Date.now()
     this.execs.set(call.requestID, call)
     if (call.nativeID) this.nativeCalls.set(call.nativeID, call)
     this.segment.calls.push(call)
@@ -2041,9 +2102,11 @@ class NativeSession {
               }
               break
             case 2: {
-              this.stepCalls.exec(m.data)
-              const c = exec(m.data, this.chatTools, (b) => this.send(b), (id) => this.execClose(id), null, true)
+              const sw = this.search ? this.stepCalls.searchWrite(m.data) : null
+              if (!sw) this.stepCalls.exec(m.data)
+              const c = exec(m.data, this.chatTools, (b) => this.send(b), (id) => this.execClose(id), null, true, sw)
               if (c) this.acceptCall(c)
+              else if (sw) { if (this.batchTimer) this.waitForBatch() }
               // request_context is Cursor asking for the environment, not a call
               else if (!nativeFields(m.data).some((e) => e.num === 10)) this.answeredCall()
               break
@@ -2082,15 +2145,18 @@ class NativeSession {
               }
               break
             case 7: {
-              // interaction_query: Cursor's own web search, approved under
+              // interaction_query: Cursor's own web search or fetch, approved under
               // the web-search test switch (plugins#635); anything else, or
               // the switch off, fails the Run as before
               const q = this.search ? webSearchQuery(m.data) : null
               if (!q) invalid("unsupported native interaction query", 502)
               this.quiet.trace?.searchAsked()
+              if (this.batchTimer) this.waitForBatch()
               await this.reply(webSearchAnswer(pb, q))
               break
             }
+            case 8:
+              break
           }
         }
       }

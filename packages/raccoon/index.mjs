@@ -293,6 +293,60 @@ async function renewToken(a, save) {
   return merged
 }
 
+// SETTLE_MS are the waits, one after another, for a save another process
+// of magpie's may be making when Raccoon turned a refresh token away: the
+// two spent it at once, and the one Raccoon answered saves what it got a
+// moment after. The sign-in is expired only once the store still holds the
+// token turned away after them (plugins#1909).
+const SETTLE_MS = [250, 500, 750]
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+// storedNewer is the sign-in as stored now when it holds a refresh token
+// other than those named (spent ones), waiting SETTLE_MS for one; else
+// undefined.
+async function storedNewer(getAuth, ...spent) {
+  for (const ms of [0, ..._internal.settleMs]) {
+    if (ms) await sleep(ms)
+    const now = await getAuth().catch(() => undefined)
+    if (now?.type === "oauth" && now.refresh && now.source !== "desktop" && !spent.includes(now.refresh)) return now
+  }
+}
+
+// unsaved is the renewals whose save failed, by the refresh token the store
+// held (the one each spent): while the store still holds it, the renewal is
+// used and saved again. Another renewal saved meanwhile stands.
+const unsaved = new Map()
+
+// saveRenewed keeps a renewed sign-in, tried three times: Raccoon has spent
+// the refresh token it replaces, so one that never reaches the store signs
+// the account out at the next start (plugins#1909). One that fails is said
+// in magpie's log and kept in unsaved. true when saved, false when not,
+// undefined with no store.
+async function saveRenewed(client, body, spent) {
+  if (typeof client?.auth?.set !== "function") return undefined
+  let why
+  for (let i = 0; i < 3; i++) {
+    if (i) await sleep(100 * i)
+    try {
+      await client.auth.set({ path: { id: PROVIDER_ID }, body })
+      return true
+    } catch (e) {
+      why = e
+    }
+  }
+  try {
+    await client.app?.log?.({ body: { service: PROVIDER_ID, level: "error", message: `saving the renewed Raccoon sign-in: ${why?.message ?? why}; tried again at its next use` } })
+  } catch {}
+  if (spent) {
+    // a renewal of an unsaved one: the store holds the token the first spent
+    for (const [k, v] of unsaved) if (v.refresh === spent) unsaved.set(k, body)
+    unsaved.set(spent, body)
+    while (unsaved.size > 32) unsaved.delete(unsaved.keys().next().value)
+  }
+  return false
+}
+
 function isStale(a, marginMs = EARLY_MS) {
   const exp = Number(a?.expires) || jwtExpiryMs(a?.access)
   return exp > 0 && Date.now() >= exp - marginMs
@@ -321,7 +375,10 @@ function sameAccount(seat, read) {
   return true
 }
 
-async function currentAuth(client, auth, force = false) {
+// opts.getAuth reads the store again (the request path, usage, checkin): a
+// refresh token Raccoon turned away is then waited on for another process's
+// save. opts.host is magpie's auth.refresh, which saves what it gives itself.
+async function currentAuth(client, auth, force = false, opts = {}) {
   if (auth?.source === "desktop") {
     const d = readDesktopAuth()
     // the app holds this seat's account: its token is the newest there is,
@@ -356,7 +413,22 @@ async function currentAuth(client, auth, force = false) {
     throw err
   }
 
-  let a = { ...auth }
+  const save = opts.host
+    ? async (body) => {
+        try {
+          await client?.auth?.set?.({ path: { id: PROVIDER_ID }, body })
+        } catch {}
+      }
+    : (body) => saveRenewed(client, body, auth.refresh)
+  // a renewal whose save failed: saved now, the store still holding the
+  // token it spent; magpie's auth.refresh (host) is given it to save
+  let base = auth
+  const left = auth.refresh ? unsaved.get(auth.refresh) : undefined
+  if (left) {
+    base = { ...auth, ...left }
+    if (!opts.host && (await saveRenewed(client, base, auth.refresh))) unsaved.delete(auth.refresh)
+  }
+  let a = { ...base }
   for (let i = 0; i < 8 && a.refresh; i++) {
     const d = renewed.get(a.refresh)
     if (!d || Date.now() - d.at >= KEEP_RENEWED_MS) break
@@ -365,11 +437,7 @@ async function currentAuth(client, auth, force = false) {
   if (!a.expires && a.access) a.expires = jwtExpiryMs(a.access)
   const alreadyRenewed = a.access !== auth.access || a.refresh !== auth.refresh
   if ((alreadyRenewed || !force) && !isStale(a, EARLY_MS)) {
-    if (alreadyRenewed) {
-      try {
-        await client?.auth?.set?.({ path: { id: PROVIDER_ID }, body: a })
-      } catch {}
-    }
+    if (a.access !== base.access || a.refresh !== base.refresh) await save(a)
     return { a, didRenew: alreadyRenewed }
   }
   if (!a.refresh) {
@@ -378,11 +446,19 @@ async function currentAuth(client, auth, force = false) {
     err.signIn = "expired"
     throw err
   }
-  const next = await renewToken(a, async (updated) => {
-    try {
-      await client?.auth?.set?.({ path: { id: PROVIDER_ID }, body: updated })
-    } catch {}
-  })
+  let next
+  try {
+    next = await renewToken(a, save)
+  } catch (e) {
+    // spent by someone else (another process of magpie's), who saved the
+    // new one, or is saving it: that one is used. Expired only when the
+    // store still holds the one turned away (plugins#1909).
+    const again = opts.again ?? 0
+    const now = e?.signIn === "expired" && opts.getAuth && again < 3 ? await storedNewer(opts.getAuth, a.refresh, auth.refresh) : undefined
+    if (!now) throw e
+    const theirs = await currentAuth(client, now, false, { ...opts, again: again + 1 })
+    return { a: theirs.a, didRenew: true }
+  }
   return { a: next, didRenew: true }
 }
 
@@ -1718,7 +1794,9 @@ export const RaccoonAuthPlugin = async ({ client }) => {
       async refresh(auth) {
         if (auth?.type !== "oauth" || !auth.access || auth.source === "desktop") return undefined
         if (!auth.refresh) return undefined
-        const { a, didRenew } = await currentAuth(client, auth, true)
+        const { a, didRenew } = await currentAuth(client, auth, true, { host: true })
+        // handed to magpie, which saves what this gives (plugins#1909)
+        unsaved.delete(auth.refresh)
         if (!didRenew) return undefined
         // An account stored by an older version was named by `Raccoon-pu-…`;
         // its renewal is where the phone can still be read and put on the card.
@@ -1751,7 +1829,7 @@ export const RaccoonAuthPlugin = async ({ client }) => {
             let a
             let didRenew = false
             try {
-              ;({ a, didRenew } = await currentAuth(client, await getAuth()))
+              ;({ a, didRenew } = await currentAuth(client, await getAuth(), false, { getAuth }))
             } catch (e) {
               const expired = e?.signIn === "expired"
               return new Response(
@@ -1806,7 +1884,7 @@ export const RaccoonAuthPlugin = async ({ client }) => {
             let res = await sendOnce(a)
             if (res.status === 401 && a.refresh && a.source !== "desktop") {
               try {
-                const retryAuth = await currentAuth(client, a, true)
+                const retryAuth = await currentAuth(client, a, true, { getAuth })
                 a = retryAuth.a
                 didRenew = true
                 res = await sendOnce(a)
@@ -1825,13 +1903,13 @@ export const RaccoonAuthPlugin = async ({ client }) => {
           return { error: "not signed in", signIn: "kept" }
         }
         try {
-          let { a, didRenew } = await currentAuth(client, auth)
+          let { a, didRenew } = await currentAuth(client, auth, false, { getAuth })
           let result
           try {
             result = await queryUsage(a.access, usageAccount(a))
           } catch (e) {
             if (e?.status === 401 && a.refresh && a.source !== "desktop") {
-              const retryAuth = await currentAuth(client, a, true)
+              const retryAuth = await currentAuth(client, a, true, { getAuth })
               a = retryAuth.a
               didRenew = true
               result = await queryUsage(a.access, usageAccount(a))
@@ -1859,12 +1937,12 @@ export const RaccoonAuthPlugin = async ({ client }) => {
           return { outcome: "failed", message: "not signed in" }
         }
         try {
-          let { a } = await currentAuth(client, auth)
+          let { a } = await currentAuth(client, auth, false, { getAuth })
           try {
             return await performCheckIn(a, saveAuth)
           } catch (e) {
             if (e?.status === 401 && a.refresh && a.source !== "desktop") {
-              ;({ a } = await currentAuth(client, a, true))
+              ;({ a } = await currentAuth(client, a, true, { getAuth }))
               return await performCheckIn(a, saveAuth)
             }
             throw e
@@ -1895,6 +1973,8 @@ export const RaccoonAuthPlugin = async ({ client }) => {
 }
 
 export const _internal = {
+  settleMs: SETTLE_MS,
+  unsaved,
   topBalance,
   browserSignIn,
   desktopAuthPath,

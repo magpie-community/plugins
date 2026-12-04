@@ -15,6 +15,8 @@ The account's card shows the plan's Vibe month.
 ## Notes
 
 - Each conversation runs in its own `vibe-acp`, in the plugin's own Vibe folder. Your `~/.vibe` and the system keyring are neither read nor changed.
+- Vibe's prompt cache follows its session, so an agent's conversation keeps its `vibe-acp` for an hour after its last message, and a one-off ask (a title, a suggestion) for ten minutes. With more than eight conversations at once, one-off asks make room first. A conversation that has to start over (magpie or the plugin restarted, its tools changed) is sent whole into a new session, and only Vibe's own system prompt is read from the cache for that first message.
 - The agent's tools reach Vibe as an MCP server. Vibe asks before it runs each one; the plugin hands that question back to the agent as a `tool_use` and goes on with the same turn once the result comes.
 - Vibe makes no conversation titles, keeps no session log, and sends Mistral none of its usage and tool events (Vibe's own telemetry opt-out).
+- Vibe adds no "Co-Authored-By: Mistral Vibe" to commits (its `include_commit_signature` is off): the agent's own settings decide how its commits are signed.
 - Models: the ones your account's Vibe model catalog offers (DeepSeek V4.1 Flash and GLM 5.3 among them, as the plan allows); Mistral Medium 3.5 and Mistral Large 4 until Vibe has downloaded the catalog, a few seconds after its first conversation.

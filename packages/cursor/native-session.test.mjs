@@ -518,39 +518,93 @@ test("native protocol: Wire trace writes a failed Run, never a cancelled one, an
   }
 })
 
-// plugins#635: InteractionQuery {id 1, web_search_request_query 2 {args 1
-// {search_term 1, tool_call_id 2}}} is read as a web search on both paths'
-// readers; any other query, or one that can't be read, is not
-test("web search: only a web_search_request_query is read, and its answer is an approval (plugins#635)", async () => {
+// plugins#635: InteractionQuery {id 1, web_search_request_query 2 | web_fetch_request_query 9}
+// is read on both paths' readers; any other query, or one that can't be read, is not
+test("web search and fetch: web_search_request_query (2) and web_fetch_request_query (9) are read and approved (plugins#635)", async () => {
   const { webSearchQuery, webSearchAnswer } = await import("./native-session.mjs")
   const args = bin(1, message(text(1, "term"), text(2, "ws1")))
   for (const parse of [nativeFields, _internal.fields]) {
-    expect(webSearchQuery(message(uint(1, 3), bin(2, args)), parse)).toEqual({ id: 3, args: true })
-    expect(webSearchQuery(message(uint(1, 3), bin(2, Buffer.alloc(0))), parse)).toEqual({ id: 3, args: false })
-    // web_fetch_request_query, ask_question: not a search
-    expect(webSearchQuery(message(uint(1, 3), bin(9, args)), parse)).toBeNull()
+    expect(webSearchQuery(message(uint(1, 3), bin(2, args)), parse)).toEqual({ id: 3, field: 2, args: true })
+    expect(webSearchQuery(message(uint(1, 3), bin(2, Buffer.alloc(0))), parse)).toEqual({ id: 3, field: 2, args: false })
+    expect(webSearchQuery(message(uint(1, 5), bin(9, args)), parse)).toEqual({ id: 5, field: 9, args: true })
+    expect(webSearchQuery(message(uint(1, 5), bin(9, Buffer.alloc(0))), parse)).toEqual({ id: 5, field: 9, args: false })
+    // ask_question, switch_mode: not search or fetch
     expect(webSearchQuery(message(uint(1, 3), bin(3, args)), parse)).toBeNull()
+    expect(webSearchQuery(message(uint(1, 3), bin(4, args)), parse)).toBeNull()
     // a oneof: the last field is the query
-    expect(webSearchQuery(message(uint(1, 3), bin(2, args), bin(9, args)), parse)).toBeNull()
-    // no query at all, or a search that isn't a message
+    expect(webSearchQuery(message(uint(1, 3), bin(2, args), bin(9, args)), parse)).toEqual({ id: 3, field: 9, args: true })
+    expect(webSearchQuery(message(uint(1, 3), bin(9, args), bin(3, args)), parse)).toBeNull()
+    // no query at all, or a query that isn't a message
     expect(webSearchQuery(uint(1, 3), parse)).toBeNull()
     expect(webSearchQuery(message(uint(1, 3), uint(2, 1)), parse)).toBeNull()
+    expect(webSearchQuery(message(uint(1, 3), uint(9, 1)), parse)).toBeNull()
   }
   expect(webSearchQuery(Buffer.from([0x0a, 0x7f]))).toBeNull()
   // AgentClientMessage {interaction_response 6 {id 1, web_search_request_response 2 {approved 1 {}}}}
-  const yes = webSearchAnswer(_internal.pb, { id: 3, args: true })
+  const yes = webSearchAnswer(_internal.pb, { id: 3, field: 2, args: true })
   expect(readWire(yes).map((f) => f.no)).toEqual([6])
   expect(number(nest(yes, 6), 1)).toBe(3)
   expect(readWire(nest(nest(yes, 6), 2)).map((f) => f.no)).toEqual([1])
   expect(nest(nest(nest(yes, 6), 2), 1)).toHaveLength(0)
-  // no args: rejected {reason 1}, as cursor-agent answers it
-  const no = webSearchAnswer(_internal.pb, { id: 4, args: false })
+  // AgentClientMessage {interaction_response 6 {id 1, web_fetch_request_response 9 {approved 1 {}}}}
+  const fetchYes = webSearchAnswer(_internal.pb, { id: 7, field: 9, args: true })
+  expect(readWire(fetchYes).map((f) => f.no)).toEqual([6])
+  expect(number(nest(fetchYes, 6), 1)).toBe(7)
+  expect(readWire(nest(nest(fetchYes, 6), 9)).map((f) => f.no)).toEqual([1])
+  expect(nest(nest(nest(fetchYes, 6), 9), 1)).toHaveLength(0)
+  // no args: rejected {reason 1}, as cursor-agent answers each
+  const no = webSearchAnswer(_internal.pb, { id: 4, field: 2, args: false })
   expect(readWire(nest(nest(no, 6), 2)).map((f) => f.no)).toEqual([2])
   expect(nest(nest(nest(nest(no, 6), 2), 2), 1).toString()).toBe("Missing web search arguments")
+  const fetchNo = webSearchAnswer(_internal.pb, { id: 8, field: 9, args: false })
+  expect(readWire(nest(nest(fetchNo, 6), 9)).map((f) => f.no)).toEqual([2])
+  expect(nest(nest(nest(nest(fetchNo, 6), 9), 2), 1).toString()).toBe("Missing web fetch arguments")
 })
 
 test("Wire trace: scrub takes out what could be an email, id or token (plugins#550)", async () => {
   const { scrub } = await import("./native-session.mjs")
   expect(scrub("Cursor said: user a.b@example.com auth0|abc123 req 0f8e4ebc-1234-4abc-9def-0123456789ab tok eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.sig, Team budget limit reached"))
     .toBe("Cursor said: user <email> <account> req <id> tok <redacted>, Team budget limit reached")
+})
+
+test("native pump ignores ttft_breakdown (#8) and mcp result ExecClientMessage includes local_execution_time_ms (#39)", async () => {
+  const { run, writes, pool, request } = owner()
+  let release
+  const hold = new Promise((r) => { release = r })
+  const pumpDone = run.pump(
+    (async function* () {
+      yield { data: bin(8, uint(1, 42)) }
+      yield* frames([tool(9, "exec-9", "audit_echo", "native-1", "{}"), update(27, uint(1, 1))])
+      await hold
+      yield* frames([update(1, text(1, "done")), update(14, uint(1, 5)), end()])
+    })(),
+  )
+  await until(() => run.state === "awaiting-results")
+  run.delivered()
+  expect(run.error).toBeUndefined()
+  const call = run.segment.calls[0]
+  const nextReq = {
+    ...request,
+    messages: [
+      ...request.messages,
+      { role: "assistant", content: null, tool_calls: [{ id: call.id, type: "function", function: { name: call.name, arguments: call.args } }] },
+      { role: "tool", tool_call_id: call.id, content: "ok" },
+    ],
+  }
+  const prepared = pool.prepare("synthetic-token", nextReq, "synthetic-session", registered)
+  expect(prepared.owner).toBe(run)
+  run.resume(prepared)
+  const execReplies = writes
+    .map((b) => nativeFields(b).find((f) => f.num === 2)?.data)
+    .filter(Boolean)
+    .map((d) => nativeFields(d))
+  expect(execReplies).toHaveLength(1)
+  const timing = execReplies[0].find((f) => f.num === 39)
+  expect(timing).toBeDefined()
+  expect(timing.wire).toBe(0)
+  expect(timing.n).toBeGreaterThanOrEqual(0)
+  expect(execReplies[0].some((f) => f.num === 11)).toBe(true)
+  release()
+  await pumpDone
+  expect(run.error).toBeUndefined()
 })

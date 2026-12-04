@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Session Title</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="intro">
+      <div class="intro-copy">
+        <h1>Session Title</h1>
+        <p class="lede">Format automatic session titles across Claude Desktop, Claude Code, Codex, and DeepSeek Harness (dsh).</p>
+      </div>
+      <label class="master-toggle" for="enabledToggle">
+        <input id="enabledToggle" type="checkbox" checked>
+        <span id="enabledLabel" class="toggle-text">Enabled</span>
+      </label>
+    </header>
+
+    <section class="preview-card" aria-labelledby="previewHeading">
+      <div class="preview-head">
+        <h2 id="previewHeading">Live preview</h2>
+        <span id="previewBadge" class="badge">zh-dated</span>
+      </div>
+      <div id="customPromptNotice" class="notice" hidden>Custom prompt template is active and overrides the built-in format rule below.</div>
+      <div class="sidebar-mock">
+        <div class="mock-row active">
+          <span class="mock-dot" aria-hidden="true"></span>
+          <div class="mock-body">
+            <div id="previewTitle1" class="mock-title">12.3 | 排查丨移动端登录按钮失效</div>
+            <div id="previewBranchRow" class="mock-branch-row">
+              <span class="mock-branch-label">branch</span>
+              <code id="previewBranch1" class="mock-branch">claude/mobile-login-button-bug</code>
+            </div>
+          </div>
+        </div>
+        <div class="mock-row secondary">
+          <span class="mock-dot" aria-hidden="true"></span>
+          <div class="mock-body">
+            <div id="previewTitle2" class="mock-title">12.3 | 调研丨竞品语音方向</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <form id="settingsForm">
+      <fieldset id="settingsFieldset" disabled>
+        <legend class="sr-only">Session title settings</legend>
+
+        <section class="panel" aria-labelledby="presetsHeading">
+          <div class="section-head">
+            <h2 id="presetsHeading">Presets</h2>
+            <p class="section-hint">One-click starting styles; tweak any field below.</p>
+          </div>
+          <div id="presetList" class="preset-grid" role="group" aria-label="Naming presets">
+            <button type="button" class="preset-btn" id="preset-zh-dated" data-preset="zh-dated">
+              <span class="preset-name">ZH Dated</span>
+              <span class="preset-sample">12.3 | 排查丨移动端登录</span>
+            </button>
+            <button type="button" class="preset-btn" id="preset-en-dated" data-preset="en-dated">
+              <span class="preset-name">EN Dated</span>
+              <span class="preset-sample">12.3 | Debug: Mobile login</span>
+            </button>
+            <button type="button" class="preset-btn" id="preset-compact" data-preset="compact">
+              <span class="preset-name">Compact</span>
+              <span class="preset-sample">[Fix] Mobile login</span>
+            </button>
+            <button type="button" class="preset-btn" id="preset-clean-zh" data-preset="clean-zh">
+              <span class="preset-name">Clean ZH</span>
+              <span class="preset-sample">移动端登录按钮失效</span>
+            </button>
+            <button type="button" class="preset-btn" id="preset-clean-en" data-preset="clean-en">
+              <span class="preset-name">Clean EN</span>
+              <span class="preset-sample">Mobile login button bug</span>
+            </button>
+          </div>
+        </section>
+
+        <section class="panel" aria-labelledby="targetsHeading">
+          <div class="section-head">
+            <h2 id="targetsHeading">Targets</h2>
+            <p class="section-hint">Choose which clients' title requests are rewritten.</p>
+          </div>
+          <div class="check-list">
+            <label class="check-row" for="targetDesktopCode">
+              <span class="check-copy">
+                <span class="check-title">Claude Desktop · Code</span>
+                <span class="check-desc">Coding session titles and git branch names (&lt;title&gt; / &lt;branch&gt;).</span>
+              </span>
+              <input id="targetDesktopCode" type="checkbox" checked>
+            </label>
+            <label class="check-row" for="targetClaudeCode">
+              <span class="check-copy">
+                <span class="check-title">Claude Code CLI</span>
+                <span class="check-desc">Terminal session titles (opt-in; rewrites title system block while preserving billing/identity blocks, JSON {"title"}).</span>
+              </span>
+              <input id="targetClaudeCode" type="checkbox">
+            </label>
+            <label class="check-row" for="targetCodex">
+              <span class="check-copy">
+                <span class="check-title">Codex</span>
+                <span class="check-desc">Codex CLI &amp; Desktop thread titles (opt-in; keeps base instructions &amp; JSON {"title"} schema).</span>
+              </span>
+              <input id="targetCodex" type="checkbox">
+            </label>
+            <label class="check-row" for="targetDsh">
+              <span class="check-copy">
+                <span class="check-title">DeepSeek Harness (dsh)</span>
+                <span class="check-desc">DSH automatic session titles (opt-in; first-prompt &amp; all-prompts on Anthropic/Chat).</span>
+              </span>
+              <input id="targetDsh" type="checkbox">
+            </label>
+            <label class="check-row" for="targetDesktopChat">
+              <span class="check-copy">
+                <span class="check-title">Claude Desktop · Chat &amp; Cowork</span>
+                <span class="check-desc">General chat session titles (&lt;title&gt; only).</span>
+              </span>
+              <input id="targetDesktopChat" type="checkbox">
+            </label>
+          </div>
+        </section>
+
+        <section class="panel" aria-labelledby="ruleHeading">
+          <div class="section-head">
+            <h2 id="ruleHeading">Title rule</h2>
+            <p class="section-hint">Placeholders are filled or instructed in the prompt.</p>
+          </div>
+
+          <div class="field">
+            <div class="label-row">
+              <label for="ruleInput">Format line</label>
+              <div class="chip-row" aria-label="Insert placeholder">
+                <button type="button" class="chip" id="chipDate" data-token="{date}">{date}</button>
+                <button type="button" class="chip" id="chipVerb" data-token="{verb}">{verb}</button>
+                <button type="button" class="chip" id="chipTopic" data-token="{topic}">{topic}</button>
+                <button type="button" class="chip" id="chipBar" data-token="丨">丨</button>
+              </div>
+            </div>
+            <input id="ruleInput" type="text" autocomplete="off" spellcheck="false" placeholder="{date} | {verb}丨{topic}">
+            <p class="field-hint">Tip: U+4E28 丨 survives NFKC normalization in Claude Desktop, unlike full-width ｜.</p>
+          </div>
+
+          <div class="field-grid">
+            <div class="field">
+              <label for="dateFormatInput">Date format</label>
+              <input id="dateFormatInput" type="text" autocomplete="off" spellcheck="false" list="dateFormatSuggestions" placeholder="M.D">
+              <datalist id="dateFormatSuggestions">
+                <option value="M.D"></option>
+                <option value="MM-DD"></option>
+                <option value="YYYY-MM-DD"></option>
+                <option value="YY.M.D"></option>
+              </datalist>
+            </div>
+            <div class="field">
+              <label for="timezoneOffsetInput">Timezone offset</label>
+              <input id="timezoneOffsetInput" type="text" autocomplete="off" spellcheck="false" placeholder="Local (e.g. +08:00 or UTC)">
+            </div>
+            <div class="field">
+              <label for="topicLanguageSelect">Topic language</label>
+              <select id="topicLanguageSelect">
+                <option value="zh">Chinese (zh)</option>
+                <option value="auto">Match description (auto)</option>
+                <option value="en">English (en)</option>
+                <option value="Japanese">Japanese</option>
+                <option value="Korean">Korean</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="topicMaxCharsInput">Max topic length</label>
+              <input id="topicMaxCharsInput" type="number" min="1" max="200" step="1" value="12">
+            </div>
+          </div>
+
+          <div id="verbsField" class="field">
+            <div class="label-row">
+              <label for="verbsInput">Allowed verbs</label>
+              <span id="verbsCount" class="count-pill">30</span>
+            </div>
+            <textarea id="verbsInput" rows="3" spellcheck="false" placeholder="Space or comma separated verbs"></textarea>
+            <p class="field-hint">Used when the format line contains {verb}. Separate with spaces or commas.</p>
+          </div>
+        </section>
+
+        <section class="panel" aria-labelledby="outputHeading">
+          <div class="section-head">
+            <h2 id="outputHeading">Output &amp; cleanup</h2>
+            <p class="section-hint">Keep sidebar titles and git branches clean.</p>
+          </div>
+          <div class="check-list">
+            <label class="check-row" for="branchToggle">
+              <span class="check-copy">
+                <span class="check-title">Generate git branch name</span>
+                <span class="check-desc">Ask for a lowercase ASCII branch in &lt;branch&gt; tags for coding sessions.</span>
+              </span>
+              <input id="branchToggle" type="checkbox" checked>
+            </label>
+            <div class="sub-field">
+              <label for="branchPrefixInput">Branch prefix</label>
+              <input id="branchPrefixInput" type="text" autocomplete="off" spellcheck="false" placeholder="claude/">
+            </div>
+            <label class="check-row" for="sanitizeToggle">
+              <span class="check-copy">
+                <span class="check-title">Sanitize non-streamed replies</span>
+                <span class="check-desc">Opt-in: strip stray quotes or code fences, fix ｜ to 丨, and normalize branch slugs on buffered JSON replies (does not alter SSE streams).</span>
+              </span>
+              <input id="sanitizeToggle" type="checkbox">
+            </label>
+          </div>
+        </section>
+
+        <details id="advancedDetails" class="panel advanced">
+          <summary>Advanced</summary>
+          <div class="advanced-body">
+            <div class="field-grid">
+              <div class="field">
+                <label for="agentsInput">Agents filter</label>
+                <input id="agentsInput" type="text" autocomplete="off" spellcheck="false" placeholder="All agents (e.g. claude-desktop, claude)">
+              </div>
+              <div class="field">
+                <label for="modelsInput">Models filter</label>
+                <input id="modelsInput" type="text" autocomplete="off" spellcheck="false" placeholder="All models (e.g. haiku, sonnet)">
+              </div>
+              <div class="field">
+                <label for="todayInput">Fixed date override</label>
+                <input id="todayInput" type="text" autocomplete="off" spellcheck="false" placeholder="Empty uses today's date">
+              </div>
+              <div class="field">
+                <label for="systemIncludesInput">Desktop system matcher</label>
+                <input id="systemIncludesInput" type="text" autocomplete="off" spellcheck="false" placeholder="You write short session titles">
+              </div>
+            </div>
+            <div class="field">
+              <label for="promptIncludesInput">Desktop Code prompt matcher</label>
+              <input id="promptIncludesInput" type="text" autocomplete="off" spellcheck="false" placeholder="git branch name for a coding session">
+            </div>
+            <div class="field">
+              <label for="promptInput">Full prompt template</label>
+              <textarea id="promptInput" rows="4" spellcheck="false" placeholder="Leave empty to use the format rule above. Placeholders: {today}, {session_description}, {verbs}, {rule}"></textarea>
+            </div>
+            <p id="preservedNote" class="field-hint" hidden>Extra JSON options (such as custom matchers or examples) are preserved when you save.</p>
+          </div>
+        </details>
+      </fieldset>
+
+      <div class="form-footer">
+        <p id="formMessage" class="form-message" role="status" aria-live="polite">Reading settings…</p>
+        <div class="footer-actions">
+          <button id="resetButton" type="button" class="btn-secondary" disabled>Reset defaults</button>
+          <button id="saveButton" type="submit" class="btn-primary" disabled>Save changes</button>
+        </div>
+      </div>
+    </form>
+    <noscript><p class="inline-error">JavaScript is required to edit session title settings.</p></noscript>
+  </main>
+
+  <script src="_magpie/bridge.js"></script>
+  <script src="i18n.js"></script>
+  <script src="app.js" defer></script>
+</body>
+</html>
