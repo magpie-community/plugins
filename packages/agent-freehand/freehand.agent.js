@@ -4,17 +4,31 @@
 // most ids, Messages for ids with "claude-", Chat Completions for ids with
 // "gemini-". magpie's gateway serves all three.
 //
-// The gateway's key comes from the environment variable named by
-// "gateway.api_key_env"; freehand has no field for a key written into the
-// file. FreeHand's Anthropic provider refuses to send without one, so magpie
-// starts freehand through its shell function with MAGPIE_GATEWAY_KEY while
-// the agent is on a magpie model. A freehand started outside magpie (desktop
-// app, IDE, a script) needs the variable set for models whose id contains
-// "claude-"; the other routes work without it against magpie's loopback
-// gateway. Nothing secret is written into the file.
+// The gateway's key comes from the variable named by "gateway.api_key_env":
+// from the environment, else from ~/.freehand/auth.json's api_keys, where
+// `freehand login --key-env NAME` saves one (providers.api_key). freehand has
+// no field for a key written into config.json. FreeHand's Anthropic provider
+// refuses to send without one, so magpie starts freehand through its shell
+// function with MAGPIE_GATEWAY_KEY while the agent is on a magpie model. A
+// freehand started outside a shell (desktop app, IDE, a script) needs the key
+// saved once with `freehand login --key-env MAGPIE_GATEWAY_KEY` for models
+// whose id contains "claude-"; the other routes work without it against
+// magpie's loopback gateway. Nothing secret is written into config.json.
 //
 // The keys are returned as paths, so the user's other gateway members and
-// every other config key stay.
+// every other config key stay. magpie keeps what each key held before its
+// first write (the user's own "model" too) and puts it back when it lets go.
+//
+// Connection profiles (connections.py): the top-level settings are the
+// active connection, and FreeHand copies them into
+// connections[active_connection].config on each of its own writes and before
+// a switch (session.sync_connection). Written over the user's active profile,
+// magpie's gateway would be copied into that profile and stay there after
+// magpie lets go. So magpie is a connection of its own: "connections.magpie"
+// (merged beside the user's, taken out again after) and active_connection
+// pointing at it while FreeHand is on magpie; the user's active connection
+// comes back with the rest. A switch to another connection inside FreeHand
+// copies magpie's settings into magpie's profile only.
 //
 // MCP servers live under the root key "mcp_servers" in the same file; the
 // Library writes them there with the "freehand" MCP format, beside the model
@@ -23,6 +37,8 @@
 // FreeHand reads config.json when a session starts; a session already open
 // keeps the settings it began with.
 const KEY_ENV = "MAGPIE_GATEWAY_KEY"
+// magpie's connection profile, an id FreeHand accepts ([A-Za-z0-9_-]{1,80})
+const PROFILE = "magpie"
 
 export const agent = {
   id: "freehand",
@@ -38,6 +54,12 @@ export const agent = {
     plain: ["login", "logout", "gc", "update", "--version", "--help", "-h"],
   },
   notice: "FreeHand reads ~/.freehand/config.json when a session starts: restart it to use the new model.",
+  // connections: magpie's profile beside the user's. gateway: written as
+  // paths (so a hand edit shows as drift), and named here so the object goes
+  // again when magpie made it and leaves it empty: FreeHand reads a "gateway"
+  // of {} as one that differs from no gateway, and stops saving /model's pick
+  // (session.save_session_setting).
+  merge: ["connections", "gateway"],
   library: {
     instructions: "~/.freehand/AGENTS.md",
     mcp: "~/.freehand/config.json",
@@ -101,14 +123,20 @@ export function own({ config, model } = {}) {
 
 // The model key is written by magpie. These paths make freehand reach
 // magpie's gateway instead of the vendor's own endpoint, and leave the rest
-// of the user's "gateway" object in place.
+// of the user's "gateway" object in place. magpie's profile holds the same
+// connection settings, so the top level and the active profile agree.
 export function connect({ gateway, model } = {}) {
   const out = {
     "gateway.api_base": gateway.v1,
     "gateway.api_key_env": KEY_ENV,
   }
+  const config = { gateway: { api_base: gateway.v1, api_key_env: KEY_ENV } }
+  if (typeof model?.id === "string" && model.id) config.model = model.id
   if (typeof model?.context === "number" && Number.isSafeInteger(model.context) && model.context > 0) {
     out.context_window = model.context
+    config.context_window = model.context
   }
+  out.active_connection = PROFILE
+  out.connections = { [PROFILE]: { name: "magpie", config } }
   return out
 }

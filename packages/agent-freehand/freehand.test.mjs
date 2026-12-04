@@ -35,21 +35,28 @@ test("points freehand at magpie's gateway in place", () => {
     expect(connect({ gateway, model: { id: "provider/model" }, models: [] })).toEqual({
       "gateway.api_base": v1,
       "gateway.api_key_env": "MAGPIE_GATEWAY_KEY",
+      active_connection: "magpie",
+      connections: { magpie: { name: "magpie", config: { gateway: { api_base: v1, api_key_env: "MAGPIE_GATEWAY_KEY" }, model: "provider/model" } } },
     })
   }
 })
 
 test("writes context_window only when the selected model reports a positive integer window", () => {
   const gateway = { url: "http://127.0.0.1:3425", v1: "http://127.0.0.1:3425/v1", key: "magpie-freehand" }
+  const gw = { api_base: gateway.v1, api_key_env: "MAGPIE_GATEWAY_KEY" }
   expect(connect({ gateway, model: { id: "provider/model", context: 200000 }, models: [] })).toEqual({
     "gateway.api_base": gateway.v1,
     "gateway.api_key_env": "MAGPIE_GATEWAY_KEY",
     context_window: 200000,
+    active_connection: "magpie",
+    connections: { magpie: { name: "magpie", config: { gateway: gw, model: "provider/model", context_window: 200000 } } },
   })
   for (const bad of [0, -1, 128.5, null, undefined]) {
     expect(connect({ gateway, model: { id: "provider/model", context: bad }, models: [] })).toEqual({
       "gateway.api_base": gateway.v1,
       "gateway.api_key_env": "MAGPIE_GATEWAY_KEY",
+      active_connection: "magpie",
+      connections: { magpie: { name: "magpie", config: { gateway: gw, model: "provider/model" } } },
     })
   }
 })
@@ -58,6 +65,8 @@ test("tolerates a catalog refresh without a selected model", () => {
   expect(connect({ gateway: { v1: "http://localhost:9000/v1", key: "rotated" }, models: [] })).toEqual({
     "gateway.api_base": "http://localhost:9000/v1",
     "gateway.api_key_env": "MAGPIE_GATEWAY_KEY",
+    active_connection: "magpie",
+    connections: { magpie: { name: "magpie", config: { gateway: { api_base: "http://localhost:9000/v1", api_key_env: "MAGPIE_GATEWAY_KEY" } } } },
   })
 })
 
@@ -115,4 +124,113 @@ test("lists FreeHand's own non-magpie model with its vendor and hides magpie-wir
   ])
   expect(own({ config: { gateway: { api_key_env: "MAGPIE_GATEWAY_KEY" } }, model: "provider/model" })).toEqual([])
   expect(own({ config: {}, model: "" })).toEqual([])
+})
+
+// FreeHand's own profile handling, as session.py and connections.py have it
+// (microsoft/FreeHand bbf24ccf): the top level is the active connection, and
+// each of FreeHand's writes, and a switch, copies it into that profile first.
+const CONNECTION_SETTINGS = ["provider", "gateway", "reasoning_effort", "model", "api_base", "auth", "api_key_env",
+  "request_extra", "context_window", "max_output_tokens", "model_options", "service_tier"]
+const clone = (v) => (v === undefined ? v : JSON.parse(JSON.stringify(v)))
+function syncConnection(data) {
+  const p = data.connections?.[data.active_connection]
+  if (p) p.config = Object.fromEntries(CONNECTION_SETTINGS.filter((k) => k in data).map((k) => [k, clone(data[k])]))
+}
+function activate(data, cid) {
+  syncConnection(data)
+  for (const k of CONNECTION_SETTINGS) delete data[k]
+  Object.assign(data, clone(data.connections[cid].config))
+  data.provider ??= "openai-responses"
+  data.active_connection = cid
+}
+
+// magpie's side, as internal/agent/plugged.go does it: each path written,
+// a merge key's members one by one, what each held before kept and put back
+// (absent ones taken out), a merge object made by magpie taken out when empty.
+const getPath = (o, p) => p.split(".").reduce((v, k) => (v == null ? undefined : v[k]), o)
+function setPath(o, p, v) {
+  const ks = p.split(".")
+  let cur = o
+  for (const k of ks.slice(0, -1)) cur = cur[k] ??= {}
+  cur[ks.at(-1)] = clone(v)
+}
+function delPath(o, p) {
+  const ks = p.split(".")
+  const parent = getPath(o, ks.slice(0, -1).join(".")) ?? (ks.length === 1 ? o : undefined)
+  if (parent) delete parent[ks.at(-1)]
+}
+function wire(file, id, out) {
+  const kvs = [["model", id]]
+  for (const [k, v] of Object.entries(out)) {
+    if (agent.merge?.includes(k)) for (const [m, mv] of Object.entries(v)) kvs.push([`${k}.${m}`, mv])
+    else kvs.push([k, v])
+  }
+  const had = {}
+  const made = (agent.merge || []).filter((k) => getPath(file, k) === undefined)
+  for (const [k, v] of kvs) {
+    had[k] = clone(getPath(file, k))
+    setPath(file, k, v)
+  }
+  return { had, made }
+}
+function unwire(file, { had, made }) {
+  for (const [k, v] of Object.entries(had)) (v === undefined ? delPath(file, k) : setPath(file, k, v))
+  for (const k of made) if (JSON.stringify(getPath(file, k)) === "{}") delPath(file, k)
+}
+
+function userFile() {
+  const work = { provider: "openai-chat", api_base: "https://openrouter.ai/api/v1", api_key_env: "OPENROUTER_API_KEY", model: "anthropic/claude-opus-5.5" }
+  const home = { provider: "openai-responses", model: "gpt-6.1-sol" }
+  return {
+    ...clone(work),
+    theme: "dark",
+    active_connection: "work",
+    connections: { work: { name: "Work", config: clone(work) }, home: { name: "Home", config: clone(home) } },
+  }
+}
+const gateway = { url: "http://127.0.0.1:3425", v1: "http://127.0.0.1:3425/v1", key: "magpie-freehand" }
+
+test("FreeHand's own writes while on magpie don't put magpie into the user's profile (#1971)", () => {
+  expect(agent.merge).toEqual(["connections", "gateway"])
+  const before = userFile()
+  const file = clone(before)
+  const st = wire(file, "deepseek/pro", connect({ gateway, model: { id: "deepseek/pro", context: 128000 } }))
+  // FreeHand writes (a /model saved, Settings opened and saved): its sync
+  syncConnection(file)
+  expect(file.connections.work).toEqual(before.connections.work)
+  expect(file.connections.magpie.config.gateway.api_base).toBe(gateway.v1)
+  expect(file.connections.magpie.config.model).toBe("deepseek/pro")
+  // magpie lets go: the user's file as it was, their model and profile back
+  unwire(file, st)
+  expect(file).toEqual(before)
+  // and FreeHand's next write or switch keeps it so
+  activate(file, "home")
+  activate(file, "work")
+  expect(file.gateway).toBeUndefined()
+  expect(file.model).toBe("anthropic/claude-opus-5.5")
+  expect(JSON.stringify(file)).not.toContain("3425")
+})
+
+test("a switch inside FreeHand while on magpie leaves the other profiles as they were (#1971)", () => {
+  const before = userFile()
+  const file = clone(before)
+  const st = wire(file, "deepseek/pro", connect({ gateway, model: { id: "deepseek/pro" } }))
+  activate(file, "home") // the user picks Home in FreeHand while magpie has it
+  expect(file.connections.work).toEqual(before.connections.work)
+  expect(file.connections.home).toEqual(before.connections.home)
+  unwire(file, st)
+  expect(file.active_connection).toBe("work")
+  expect(file.connections).toEqual(before.connections)
+  activate(file, "home")
+  activate(file, "work")
+  expect(JSON.stringify(file.connections)).not.toContain("3425")
+})
+
+test("a file with no profiles gets none left behind (#1971)", () => {
+  const before = { model: "gpt-6.1-sol", theme: "dark" }
+  const file = clone(before)
+  const st = wire(file, "deepseek/pro", connect({ gateway, model: { id: "deepseek/pro" } }))
+  expect(file.active_connection).toBe("magpie")
+  unwire(file, st)
+  expect(file).toEqual(before)
 })
