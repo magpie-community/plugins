@@ -1330,11 +1330,14 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
   test("the generation deadline restarts when a parked tool result arrives", async () => {
     await withCall(async () => {
       const previous = process.env.AGY_TUI_TURN_TIMEOUT_MS
-      process.env.AGY_TUI_TURN_TIMEOUT_MS = "600"
+      // The fake answers 300ms after the result, plus its MCP relay: a
+      // 2s turn leaves a loaded machine room, and the 2.5s wait outlasts
+      // a deadline that wasn't restarted.
+      process.env.AGY_TUI_TURN_TIMEOUT_MS = "2000"
       try {
         const first = (await (await call({ messages: asked })).json()).choices[0]
         expect(first.finish_reason).toBe("tool_calls")
-        await Bun.sleep(850)
+        await Bun.sleep(2500)
         const second = await call({
           messages: [...asked, first.message, { role: "tool", tool_call_id: "call_fake1", content: "hello" }],
         })
