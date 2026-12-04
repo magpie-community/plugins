@@ -2,21 +2,13 @@ import { test } from "bun:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
-import { fetchFreeTokens, makeUserAgent, INSTANCE_ID, USER_AGENT, SOURCE } from "../src/aihot.js";
+import { fetchFreeTokens, SOURCE } from "../src/aihot.js";
 
 const REAL = fs.readFileSync(fileURLToPath(new URL("./fixtures/free-tokens.md", import.meta.url)), "utf8");
 // AIHOT 2026-11-28 对 free-tokens.data 的原话
 const REFUSED = '{"error":"use_open_interfaces","message":"网页和网页自用的数据不给程序批量读取，请改用开放入口"}';
 
-test("makeUserAgent builds a per-instance honest identifier", () => {
-  assert.equal(makeUserAgent("7f3a2c1e"), "magpie-token-wool/0.1 (+local-desktop-plugin; instance/7f3a2c1e)");
-  assert.notEqual(makeUserAgent("7f3a2c1e"), makeUserAgent("deadbeef"));
-  assert.match(INSTANCE_ID, /^[0-9a-f]{8}$/);
-  assert.equal(USER_AGENT, makeUserAgent(INSTANCE_ID));
-  assert.ok(!/magpie-free-tokens/i.test(USER_AGENT), "never the blocklisted product prefix");
-  assert.ok(!/Mozilla|Chrome|Safari/i.test(USER_AGENT), "never a browser's UA");
-});
-test("reads AIHOT's open entry with a per-instance honest User-Agent", async () => {
+test("reads AIHOT's open entry with the honest UA", async () => {
   let seen = null;
   const fake = async (url, init) => { seen = { url, init }; return { ok: true, status: 200, text: async () => REAL }; };
   const d = await fetchFreeTokens(fake);
@@ -25,8 +17,7 @@ test("reads AIHOT's open entry with a per-instance honest User-Agent", async () 
   assert.equal(SOURCE, seen.url);
   const headers = new Headers(seen.init.headers);
   const ua = headers.get("User-Agent");
-  assert.match(ua, /^magpie-token-wool\/0\.1 \(\+local-desktop-plugin; instance\/[0-9a-f]{8}\)$/);
-  assert.ok(!/magpie-free-tokens/i.test(ua), "never the blocklisted product prefix");
+  assert.equal(ua, "magpie-free-tokens/0.1 (+local-desktop-plugin)");
   assert.ok(!/Mozilla|Chrome|Safari/i.test(ua), "never a browser's UA");
   assert.match(headers.get("Accept"), /text\/markdown/);
   assert.match(headers.get("Accept-Encoding"), /\bgzip\b/);
@@ -43,6 +34,14 @@ test("567 blocked is reported without retrying with a different identity", async
   };
   await assert.rejects(() => fetchFreeTokens(fake), /AIHOT 567 blocked/);
   assert.equal(calls, 1);
+});
+test("567 blocked carries AIHOT's requestId when present", async () => {
+  const fake = async () => new Response('{"error":"blocked","code":567,"requestId":"abc123"}', { status: 567 });
+  await assert.rejects(() => fetchFreeTokens(fake), /AIHOT 567 blocked \(requestId abc123\)/);
+});
+test("Bun's 'Unknown Status' on 567 is left out of the message", async () => {
+  const fake = async () => ({ ok: false, status: 567, statusText: "Unknown Status", text: async () => '{"error":"blocked","code":567,"requestId":"abc123"}' });
+  await assert.rejects(() => fetchFreeTokens(fake), (e) => /AIHOT 567 blocked \(requestId abc123\)/.test(e.message) && !/Unknown Status/.test(e.message));
 });
 test("non-ok without a JSON body throws", async () => {
   const fake = async () => ({ ok: false, status: 500, text: async () => "<html>oops</html>" });
