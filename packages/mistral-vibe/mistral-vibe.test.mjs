@@ -488,6 +488,71 @@ test("the idle vibe-acp goes when there are more conversations than the cap", as
   }
 })
 
+// CyberCaius on Discord (12-04): a main agent's 40.1K prompt read 7.97%
+// from the cache, ~3.2K, Vibe's own system prompt: its conversation had
+// been sent whole into a new session. Vibe's prompt cache follows the
+// session (x-affinity), so a conversation keeps its session through a
+// pause longer than a one-off ask's wait, and a client's side asks (a
+// title and a suggestion each turn) never push it out.
+test("a conversation that went on, or an agent's, keeps its session through a long pause", async () => {
+  const bridge = new Bridge({ findAcp: () => process.env.VIBE_ACP_PATH, vibeHome: path.join(tmp, "home3"), idleMs: 60_000 })
+  try {
+    const ask = async (system, messages, tools) => streamed(events(await (await bridge.handle({ model: "mistral-medium-3.5", stream: true, system, tools, messages }, { apiKey: "k" })).text())).text
+    const chat = [{ role: "user", content: "SAY one" }]
+    await ask(SYSTEM, chat)
+    chat.push({ role: "assistant", content: [{ type: "text", text: "one" }] }, { role: "user", content: "SAY two" })
+    await ask(SYSTEM, chat)
+    const tools = [{ name: "Read", description: "Reads a file", input_schema: { type: "object", properties: { file_path: { type: "string" } } } }]
+    const agent = [{ role: "user", content: "SAY a" }]
+    await ask("You are an agent.", agent, tools)
+    await ask("Generate a title.", [{ role: "user", content: "SAY a title" }])
+    expect(stubLog().filter((e) => e.kind === "start").length).toBe(3)
+
+    // longer than a one-off ask waits, well short of an hour
+    bridge.reap(Date.now() + 5 * 60_000)
+    const live = [...bridge.convs.values()].filter((c) => c.proc)
+    expect(live.length).toBe(2)
+
+    chat.push({ role: "assistant", content: [{ type: "text", text: "two" }] }, { role: "user", content: "SAY three" })
+    expect(await ask(SYSTEM, chat)).toBe("three")
+    agent.push({ role: "assistant", content: [{ type: "text", text: "a" }] }, { role: "user", content: "SAY b" })
+    expect(await ask("You are an agent.", agent, tools)).toBe("b")
+    const prompts = stubLog().filter((e) => e.kind === "prompt")
+    expect(prompts.map((p) => p.text).slice(-2)).toEqual(["SAY three", "SAY b"])
+    expect(prompts.at(-2).sessionId).toBe(prompts[0].sessionId)
+    expect(prompts.at(-1).sessionId).toBe(prompts[2].sessionId)
+    expect(stubLog().filter((e) => e.kind === "start").length).toBe(3)
+
+    // an hour on, they go too
+    bridge.reap(Date.now() + 61 * 60_000)
+    expect([...bridge.convs.values()].filter((c) => c.proc).length).toBe(0)
+  } finally {
+    bridge.close()
+  }
+})
+
+test("at the cap, an ask made once goes before a conversation that went on", async () => {
+  const bridge = new Bridge({ findAcp: () => process.env.VIBE_ACP_PATH, vibeHome: path.join(tmp, "home4"), maxProcs: 2 })
+  try {
+    const ask = async (system, messages) => streamed(events(await (await bridge.handle({ model: "mistral-medium-3.5", stream: true, system, messages }, { apiKey: "k" })).text())).text
+    const chat = [{ role: "user", content: "SAY one" }]
+    await ask(SYSTEM, chat)
+    chat.push({ role: "assistant", content: [{ type: "text", text: "one" }] }, { role: "user", content: "SAY two" })
+    await ask(SYSTEM, chat)
+    // a client's title and suggestion asks, after the conversation's turn
+    await ask("Generate a title.", [{ role: "user", content: "SAY a title" }])
+    await ask("Suggest the next prompt.", [{ role: "user", content: "SAY a suggestion" }])
+    chat.push({ role: "assistant", content: [{ type: "text", text: "two" }] }, { role: "user", content: "SAY three" })
+    expect(await ask(SYSTEM, chat)).toBe("three")
+    const prompts = stubLog().filter((e) => e.kind === "prompt")
+    expect(prompts.at(-1).text).toBe("SAY three")
+    expect(prompts.at(-1).sessionId).toBe(prompts[0].sessionId)
+    expect(stubLog().filter((e) => e.kind === "start").length).toBe(3)
+  } finally {
+    bridge.close()
+  }
+})
+
 test("tool names Vibe can't call are made callable, and told apart", () => {
   const t = toolsOf({ tools: [{ name: "a.b", input_schema: {} }, { name: "a-b", input_schema: {} }, { name: "9x", input_schema: {} }] })
   expect(t.list.map((x) => x.name)).toEqual(["a_b", "a_b_2", "_9x"])
