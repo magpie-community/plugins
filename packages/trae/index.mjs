@@ -198,12 +198,17 @@ const SITES = {
         // says "席位额度将于 <ResetTime> 重置" from exactly this call, while
         // get_personal_quota names the allowance and no date at all
         core: { path: "/trae/gtm/tob/api/v1/config/get_personal_core_data" },
-        read: ({ quota, spent, core, credits: page }, a, signIn, { credits, round }) => {
-          const q = seatPoolOf(quota)
+        // the tenant's product, which says whether its seat pool is counted
+        // in tokens or in money (tokenBilled)
+        user: { path: "/cloudide/api/v3/trae/GetUserInfo" },
+        read: ({ quota, spent, core, user, credits: page }, a, signIn, { credits, round }) => {
+          const tokens = tokenSeatOf(quota, spent, core, user)
+          const q = tokens ? { limit: 0, unlimited: false } : seatPoolOf(quota)
           if (!q) return { error: "Trae CN usage: the console named no seat pool", signIn, user: a.name }
           const out = { plan: "Enterprise", user: a.name || a.uid, signIn }
           const windows = []
-          if (q.unlimited) out.balance = "unlimited"
+          if (tokens?.unlimited || q.unlimited) out.balance = "unlimited"
+          else if (tokens) windows.push(tokens.window)
           else if (q.limit > 0) windows.push(seatUsageWindow(q, seatSpentOf(spent, quota?.user_model_quota?.user_id), entResetOf(core), yuan, "CNY"))
           const c = page ? credits(page) : null
           if (c && !c.unlimited && c.limit > 0) {
@@ -358,7 +363,10 @@ const SITES = {
         quota: { path: "/trae/gtm/tob/api/v1/config/get_personal_quota" },
         spent: { path: "/trae/gtm/tob/api/v1/config/get_user_model_usage" },
         core: { path: "/trae/gtm/tob/api/v1/config/get_personal_core_data" },
-        read: ({ quota, spent, core }, a, signIn) => {
+        user: { path: "/cloudide/api/v3/trae/GetUserInfo" },
+        read: ({ quota, spent, core, user }, a, signIn) => {
+          const tokens = tokenSeatOf(quota, spent, core, user)
+          if (tokens) return { plan: "Enterprise", user: a.name || a.uid, signIn, ...(tokens.unlimited ? { balance: "unlimited" } : { windows: [tokens.window] }) }
           const q = seatPoolOf(quota)
           if (!q) return { error: "Trae Global usage: the console named no seat pool", signIn, user: a.name }
           const out = { plan: "Enterprise", user: a.name || a.uid, signIn }
@@ -4312,7 +4320,7 @@ function seatPoolOf(v) {
 // null when there is nothing to add up honestly: no usage list at all (the
 // read failed, and a failed read is not a spend of zero), or several seats
 // with no way to say which is the account's.
-function seatSpentOf(v, uid) {
+function seatSpentOf(v, uid, field = "total_cost_currency") {
   const list = v?.user_usage_list
   if (!Array.isArray(list)) return null
   const me = uid === undefined || uid === null || uid === "" ? null : String(uid)
@@ -4329,7 +4337,7 @@ function seatSpentOf(v, uid) {
   let used = 0
   for (const u of seats) {
     for (const m of u?.in_seat_detail?.chat_usage_details ?? []) {
-      const c = Number(m?.total_cost_currency)
+      const c = Number(m?.[field])
       if (Number.isFinite(c) && c > 0) used += c
     }
   }
@@ -4344,6 +4352,54 @@ function seatSpentOf(v, uid) {
 function entResetOf(v) {
   const t = whenOf(v?.Data?.ResetTime)
   return t > 0 ? new Date(t).toISOString() : null
+}
+
+// TOKEN_PRODUCTS are the tenant products whose seat pool the console counts
+// in tokens, not money: TeamStarter (210), TeamGroup (220), TeamFlagship
+// (230) and PrivateEnt (310), as the console's own build decides it for the
+// personal usage page (GetUserInfo's Data.TenantInfoBase.ProductType).
+const TOKEN_PRODUCTS = new Set([210, 220, 230, 310])
+
+// tokenBilled says whether an enterprise account's seat pool is counted in
+// tokens (#1989): the tenant's product says so, as GetUserInfo names it.
+// When GetUserInfo did not answer, the product is unknown, and the quota
+// alone cannot tell: a money-billed tenant's quota carries a token figure
+// too (#1040's real answer has seat_pool_token_quota 5000 beside ¥800), and
+// a real tenant's money pool of ¥0 was a money tenant's (#1143). So an
+// unknown product is read as money, as before.
+function tokenBilled(user) {
+  const pt = user?.Data?.TenantInfoBase?.ProductType
+  if (pt === null || pt === undefined || pt === "" || !Number.isFinite(Number(pt))) return false
+  return TOKEN_PRODUCTS.has(Number(pt))
+}
+
+// seatTokenPoolOf reads a token-metered seat pool, in tokens. The console
+// names it in units of 10,000 tokens (seat_pool_token_quota 5000 is the
+// page's "5000万"), and hands the same 9999999999 as a money pool for no
+// limit. null, "" and 0 are no pool, as the page reads them.
+function seatTokenPoolOf(v) {
+  const raw = v?.user_model_quota?.seat_pool_token_quota
+  if (raw === null || raw === undefined || raw === "") return null
+  const n = Number(raw)
+  if (!Number.isFinite(n) || n === 0) return null
+  if (n < 0 || n >= PAYGO_UNLIMITED) return { limit: 0, unlimited: true }
+  return { limit: n * 1e4, unlimited: false }
+}
+
+// tokenCount is a token count as the card shows it.
+const tokenCount = (n) => Math.round(Number(n)).toLocaleString("en-US")
+
+// tokenSeatOf is a token-metered seat's row: the pool in tokens, and what
+// the account's own seat used (each model's total_token_usage, as the
+// console's usage page adds them up), resetting with the console's period.
+// { unlimited } for a token pool of no limit; null when the seat is not
+// counted in tokens, or names no token pool, so the money pool is read.
+function tokenSeatOf(quota, spent, core, user) {
+  if (!tokenBilled(user)) return null
+  const t = seatTokenPoolOf(quota)
+  if (!t) return null
+  if (t.unlimited) return { unlimited: true }
+  return { window: seatUsageWindow(t, seatSpentOf(spent, quota?.user_model_quota?.user_id, "total_token_usage"), entResetOf(core), tokenCount, "tokens") }
 }
 
 // isEnterprise: the sign-in named the realm's enterprise console as the
@@ -4930,6 +4986,15 @@ const makePlugin = (site) => async ({ client }) => {
       const got = await ask(ent.core.path)
       if (!got.gone && !got.error) core = got
     } catch {}
+    // the tenant's product, for whether the seat pool is counted in tokens:
+    // a failure leaves it unknown, and the pool is read in money, as before
+    let user = { v: null }
+    if (ent.user) {
+      try {
+        const got = await ask(ent.user.path)
+        if (!got.gone && !got.error) user = got
+      } catch {}
+    }
     // the credits page is the card's second row, never the count: a failure
     // there leaves the seat pool standing. Trae Global has no such page —
     // its own usage page is the dollar billing's, read above as the pool.
@@ -4941,7 +5006,7 @@ const makePlugin = (site) => async ({ client }) => {
         if (r.status === 200 && (!e.code || String(e.code) === "0")) page = r.v
       } catch {}
     }
-    return ent.read({ quota: quota.v, spent: spent.v, core: core.v, credits: page }, a, signIn, { credits, round })
+    return ent.read({ quota: quota.v, spent: spent.v, core: core.v, user: user.v, credits: page }, a, signIn, { credits, round })
   }
 
   const usage = async (getAuth) => {
@@ -5536,4 +5601,4 @@ export const TraeGlobalAuthPlugin = makePlugin(SITES["trae-global"])
 // refused token after them (plugins#1909).
 const SETTLE_MS = [250, 500, 750]
 
-export const _internal = { settleMs: SETTLE_MS, chatModel, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, dollarUsageOf, seatPoolOf, seatSpentOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, twinId, identityOf, identitiesOf }
+export const _internal = { settleMs: SETTLE_MS, chatModel, cutFinish, ending, TRAE_CUT, continued, addUsage, GO_ON, THINK_ON, reasoned, CUT_ROUNDS, THOUGHT_ROUNDS, tune, ownClient, clientStoragePaths, clientDevice, clientProfiles, deviceNote, clientDecode, thisMachine, traeHost, accountOf, HOSTS: SITES["trae-cn"].hosts, MODELS: SITES["trae-cn"].models, TextTools, NativeCalls, looseJSON, glmCall, nameCall, toolNamed, unwrapped, traeMessages, chatBody, nativeTools, moonshotSchema, credits, dollarUsageOf, seatPoolOf, seatSpentOf, seatTokenPoolOf, tokenBilled, tokenSeatOf, entResetOf, isEnterprise, yuan, whenOf, newDevice, ugDevice, proofOf, SITES, SESSION, conversationID, LEVELS, levelsOf, variantsOf, effortOf, offered, traeRateOf, directOf, directBody, directParts, directRefused, turnBilling, twinId, identityOf, identitiesOf }
