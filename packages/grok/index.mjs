@@ -1569,10 +1569,10 @@ async function transcribe(auth, req, init) {
 // ---- the plugin ---------------------------------------------------------------
 
 // A Responses stream that dies before its first byte is asked again, up
-// to three times, before this answer is returned. A retry's 429 or 401
-// is that answer: note sees it, and it is not folded into a 200. Once a
-// byte has arrived, response.created and reasoning included, it is
-// passed on at once. A later cut is not asked again and not rewritten.
+// to three attempts in all, before this answer is returned. Each attempt
+// shares the request's one 401 renewal. Any remaining HTTP error is returned
+// as itself. Once a byte has arrived, response.created and reasoning
+// included, it is passed on at once. A later cut is not asked again or rewritten.
 // The stream just ends. magpie 0.1.3298 and newer closes a Responses
 // stream that ends short as response.failed, with the stream's id,
 // created_at and the next sequence_number (yetone/magpie 29bfd5dc8).
@@ -1819,40 +1819,37 @@ export const GrokAuthPlugin = async ({ client, magpie }) => {
             // so magpie rests the account a moment and asks the next, and
             // never says to sign in again. How long Grok took to answer is
             // in the words: the wait is Grok's, not the plugin's.
-            let res = await send(c.key)
-            if (res.status === 401 && (typeof body === "string" || body == null)) {
-              const took = Date.now() - at
-              const said = (await res.text().catch(() => "")).slice(0, 300)
-              try {
-                c = await token(home, c.key, said)
-              } catch (e) {
-                note(home, res)
-                const after = took >= 1000 ? ` after ${Math.round(took / 1000)}s` : ""
-                if (e?.transient) {
-                  return kept(
-                    new Response(JSON.stringify({ error: { message: `${e.message}. Grok answered 401${after}`, type: "server_error", code: "auth_refused_transient" } }), {
+            let triedRenewal = false
+            const sendWithRenewal = async () => {
+              let res = await send(c.key)
+              if (res.status === 401 && !triedRenewal && (typeof body === "string" || body == null)) {
+                triedRenewal = true
+                const took = Date.now() - at
+                const said = (await res.text().catch(() => "")).slice(0, 300)
+                try {
+                  c = await token(home, c.key, said)
+                } catch (e) {
+                  note(home, res)
+                  const after = took >= 1000 ? ` after ${Math.round(took / 1000)}s` : ""
+                  if (e?.transient) {
+                    return new Response(JSON.stringify({ error: { message: `${e.message}. Grok answered 401${after}`, type: "server_error", code: "auth_refused_transient" } }), {
                       status: 503,
                       headers: { "content-type": "application/json", "retry-after": String(RETRY_SECS) },
-                    }),
-                  )
-                }
-                return kept(
-                  new Response(JSON.stringify({ error: { message: `${e.message}${said ? `. Grok said${after}: ${said}` : ""}`, type: "authentication_error", code: "sign_in_unrenewed" } }), {
+                    })
+                  }
+                  return new Response(JSON.stringify({ error: { message: `${e.message}${said ? `. Grok said${after}: ${said}` : ""}`, type: "authentication_error", code: "sign_in_unrenewed" } }), {
                     status: 401,
                     statusText: res.statusText,
                     headers: { "content-type": "application/json" },
-                  }),
-                )
+                  })
+                }
+                await remember(auth, c)
+                res = await send(c.key)
               }
-              await remember(auth, c)
-              res = await send(c.key)
+              note(home, res)
+              return res
             }
-            note(home, res)
-            return kept(await cutRetry(res, async () => {
-              const next = await send(c.key)
-              note(home, next)
-              return next
-            }))
+            return kept(await cutRetry(await sendWithRenewal(), sendWithRenewal))
           },
         }
       },
