@@ -47,7 +47,13 @@ async function open(url, answers, token) {
     scripts,
     meta: { "harnessweight-token": token },
     fetch: async (u, init) => {
-      const res = await fetch(u, init)
+      // Node's fetch keeps the connection to the copy that went away and
+      // fails on its reset or close; a browser sends the request again on a
+      // new one (plugins#1934)
+      const res = await fetch(u, init).catch((e) => {
+        if (!["ECONNRESET", "UND_ERR_SOCKET"].includes(e?.cause?.code)) throw e
+        return fetch(u, init)
+      })
       if (new URL(u).pathname === "/api/summary") answers.push(res.status)
       return res
     },
