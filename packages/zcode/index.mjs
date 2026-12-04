@@ -67,6 +67,22 @@ const loginOf = (l) => (l in LOGINS ? l : "zai")
 const labelOf = (login) => `ZCode: ${LOGINS[login].name}${login === "bigmodel" ? " (智谱)" : ""} GLM Coding Plan`
 
 const platform = () => `${process.platform}-${process.arch}` // darwin-arm64, win32-x64, linux-x64, as ZCode names them
+// computerOf is the sign-in's computer as its state names it, or null: it is
+// all five fields or nothing, so a state written by hand with part of one
+// sends this computer's values, as a state without one does.
+function computerOf(c) {
+  if (!c || typeof c !== "object" || Array.isArray(c)) return null
+  const { platform, arch, osVersion, language, timezone } = c
+  if (![platform, arch, osVersion, language, timezone].every((v) => typeof v === "string" && v)) return null
+  if (!["darwin", "win32", "linux"].includes(platform) || !["arm64", "x64"].includes(arch)) return null
+  if (!/^\d+\.\d+(\.\d+)?[\w.-]*$/.test(osVersion) || !/^[a-z]{2}(-[A-Za-z0-9]{2,8})*$/.test(language)) return null
+  try {
+    new Intl.DateTimeFormat(undefined, { timeZone: timezone })
+  } catch {
+    return null
+  }
+  return { platform, arch, osVersion, language, timezone }
+}
 const uuid = () => crypto.randomUUID()
 const anyDevice = uuid() // X-Device-Mid for calls made signed out (the model list)
 // uuidOf is a version 4 shaped UUID made from a seed: the same seed gives
@@ -969,7 +985,7 @@ const CAPTCHA_CLAIM = "claim it in the ZCode app: ZCode asks its security check 
 // under an older version's header the feed answers empty (11-03, #678:
 // the day's banner showed for 3.17.2 and for no older one), so they go,
 // as every call does, as the current client (APP_VERSION) sends them.
-const marketingHeaders = () => ({ "X-ZCode-App-Version": APP_VERSION, "X-Platform": platform(), "X-Client-Language": clientLanguage() })
+const marketingHeaders = (computer) => ({ "X-ZCode-App-Version": APP_VERSION, "X-Platform": computer ? `${computer.platform}-${computer.arch}` : platform(), "X-Client-Language": clientLanguage(computer?.language) })
 
 // claimOne asks /billing/claim for one plan and says what its body says:
 // "claimed" (code 0), "done" (code 1003, claimed before), "captcha" (the
@@ -982,7 +998,7 @@ async function claimOne(s, planID) {
   try {
     res = await fetch(`${ZCODE}/api/v1/zcode-plan/billing/claim`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json", "User-Agent": UA, Authorization: "Bearer " + s.jwt, "X-Device-Mid": s.device || anyDevice, ...marketingHeaders() },
+      headers: { "Content-Type": "application/json", Accept: "application/json", "User-Agent": UA, Authorization: "Bearer " + s.jwt, "X-Device-Mid": s.device || anyDevice, ...marketingHeaders(s.computer) },
       body: JSON.stringify({ plan_id: planID }),
     })
     text = await res.text()
@@ -1028,11 +1044,15 @@ let touchSeq = 0
 // clientLanguage is the language ZCode names to marketing/touch: zh-CN or
 // en-US, its two UI languages, never another (marketingTouchService's
 // localeSchema), so a computer set to zh-Hans-CN or en-GB asks as ZCode does.
-const clientLanguage = () => {
-  let l = ""
-  try {
-    l = Intl.DateTimeFormat().resolvedOptions().locale || ""
-  } catch {}
+// language is the sign-in's computer's when its state names one, else this
+// computer's.
+const clientLanguage = (language) => {
+  let l = language ?? ""
+  if (!language) {
+    try {
+      l = Intl.DateTimeFormat().resolvedOptions().locale || ""
+    } catch {}
+  }
   return /^zh\b/i.test(l) ? "zh-CN" : "en-US"
 }
 
@@ -1076,7 +1096,7 @@ async function toClaim(s) {
   }
   let d
   try {
-    d = await call("GET", `${ZCODE}${TOUCH}?seq=${touchSeq++}`, { auth: "Bearer " + s.jwt, device: s.device, headers: marketingHeaders() })
+    d = await call("GET", `${ZCODE}${TOUCH}?seq=${touchSeq++}`, { auth: "Bearer " + s.jwt, device: s.device, headers: marketingHeaders(s.computer) })
   } catch (e) {
     unread.push(`gift plans to claim: ${e?.message ?? String(e)}`)
     // rate is the ms ZCode asked to wait (0 when it sent no Retry-After),
@@ -2611,7 +2631,11 @@ function stateOf(auth) {
     }
     const site = siteOf(s.site)
     const key = s.key ?? (s.jwt ? "" : auth.access)
-    return { ...s, site, base: s.base || SITES[site].base, key, device: s.device || (key ? keyDevice(key) : anyDevice) }
+    // the computer only as a whole and valid one: a broken one is left
+    // out, as none was given, and is not written back into the state
+    const { computer: given, ...rest } = s
+    const computer = computerOf(given)
+    return { ...rest, site, base: s.base || SITES[site].base, key, device: s.device || (key ? keyDevice(key) : anyDevice), ...(computer ? { computer } : {}) }
   }
   if (auth?.type === "api") {
     const site = siteOf(auth.metadata?.site)
@@ -3332,8 +3356,10 @@ function startBlocked(res, text) {
   return new Response(JSON.stringify({ type: "error", error }), { status: res.status, statusText: res.statusText, headers: h })
 }
 
-const osVersion = () => `${process.platform} ${release()} ${arch()}`
-const osCategory = () => (process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux")
+// osVersion and osCategory name the computer given (the sign-in's), or
+// this one
+const osVersion = (computer) => (computer ? `${computer.platform} ${computer.osVersion} ${computer.arch}` : `${process.platform} ${release()} ${arch()}`)
+const osCategory = (p = process.platform) => (p === "darwin" ? "macos" : p === "win32" ? "windows" : "linux")
 
 function intl() {
   try {
@@ -3352,7 +3378,7 @@ function intl() {
 // Start Plan: its tool search beta is for coding plans only). Accept and
 // accept-encoding are left to the HTTP client, as ZCode leaves them to
 // Node's.
-function startHeaders(h, jwt) {
+function startHeaders(h, jwt, computer = null) {
   const out = new Headers()
   out.set("content-type", h.get("content-type") || "application/json")
   out.set("Authorization", "Bearer " + jwt)
@@ -3367,15 +3393,17 @@ function startHeaders(h, jwt) {
   // app's calls and no desktop prompt texts, as this plugin does
   out.set("X-Title", "Z Code@electron")
   out.set("X-Release-Channel", "production")
-  const o = intl()
+  // a Start Plan request goes as the sign-in's computer when its state
+  // names one, else as this computer's
+  const o = computer ? { locale: computer.language, timeZone: computer.timezone } : intl()
   out.set("X-Client-Language", o.locale || "unknown")
   out.set("X-Client-Timezone", o.timeZone || "unknown")
   out.set("X-ZCode-Agent", "glm")
-  out.set("X-Platform", platform())
-  out.set("X-Os-Category", osCategory())
+  out.set("X-Platform", computer ? `${computer.platform}-${computer.arch}` : platform())
+  out.set("X-Os-Category", osCategory(computer?.platform))
   // os.release() alone, as ZCode's buildZCodeSourceHeadersFromContext
   // has it; the prompt's OS line is osVersion()
-  out.set("X-Os-Version", release())
+  out.set("X-Os-Version", computer ? computer.osVersion : release())
   out.set("x-request-id", uuid())
   out.set("x-zcode-session-type", "main")
   out.set("x-zcode-trace-id", uuid())
@@ -3614,31 +3642,34 @@ function workPlace(h) {
 // repository are the agent's, as magpie tells them (place), and each is
 // left out when it isn't told rather than said as magpie's own (#86). The
 // agent's shell isn't known here either, so it isn't said; the platform
-// and OS version are this computer's, as ZCode's X-Os-* headers say them.
-function environment(place = {}) {
+// and OS version are the sign-in's computer's when its state names one,
+// else this computer's, as ZCode's X-Os-* headers say them.
+function environment(place = {}, computer = null) {
   const e = PROMPT.environment
   const lines = [e.heading, e.invokedLine]
   if (place.dir) {
     lines.push(` - ${e.cwdLabel}: ${place.dir}`)
     if (place.git) lines.push(` - ${e.gitLabel}: ${place.git === "yes" ? e.gitYes : e.gitNo}`)
   }
-  lines.push(` - ${e.platformLabel}: ${process.platform}`, ` - ${e.osVersionLabel}: ${osVersion()}`)
+  lines.push(` - ${e.platformLabel}: ${computer?.platform ?? process.platform}`, ` - ${e.osVersionLabel}: ${osVersion(computer)}`)
   lines.push(` - ${e.untrustedNote}`)
   return lines.join("\n")
 }
 
-// today is the local date, YYYY-MM-DD.
-function today(now = new Date()) {
+// today is the local date, YYYY-MM-DD: in the timezone given (the
+// sign-in's computer's), else this computer's.
+function today(now = new Date(), timezone) {
   const p = (n) => String(n).padStart(2, "0")
-  return `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`
+  const d = timezone ? new Date(now.toLocaleString("en-US", { timeZone: timezone })) : now
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
 }
 
 // contextPrefix is the user turn ZCode puts before the agent's: the day in
 // a <system-reminder>, the tags hugging the text, as 3.17.2's current-date
 // section says it alone.
-function contextPrefix() {
+function contextPrefix(computer = null) {
   const c = PROMPT.context
-  return { role: "user", content: [{ type: "text", text: "<system-reminder>" + c.currentDateLine.replace("{date}", today()) + "</system-reminder>" }] }
+  return { role: "user", content: [{ type: "text", text: "<system-reminder>" + c.currentDateLine.replace("{date}", today(undefined, computer?.timezone)) + "</system-reminder>" }] }
 }
 
 // dress is a Messages request body as ZCode sends it: ZCode's three cached
@@ -3649,7 +3680,7 @@ function contextPrefix() {
 // sign-in's device. site names the powered-by line's provider, place where
 // the agent works (workPlace). A body that isn't a Messages request goes as
 // it is.
-function dress(text, site, device, place, session) {
+function dress(text, site, device, place, session, computer = null) {
   if (typeof text !== "string" || !text.includes("messages")) return text
   let b
   try {
@@ -3680,13 +3711,13 @@ function dress(text, site, device, place, session) {
   const dynamic = [
     PROMPT.dynamicBehavior,
     ...(skill ? [PROMPT.sessionGuidance] : []),
-    environment(place),
+    environment(place, computer),
     ...(model ? [PROMPT.poweredBy.replace("{provider}", provider).replace("{model}", model)] : []),
     PROMPT.contextManagement,
     ...own,
   ]
   b.system = [cached(PROMPT.cliPrefix), cached(PROMPT.stableSections.join("\n\n")), cached("\n\n" + dynamic.join("\n\n"))]
-  b.messages = [contextPrefix(), ...b.messages]
+  b.messages = [contextPrefix(computer), ...b.messages]
   let last = null
   for (const m of b.messages) {
     if (!m || m.role === "system") continue
@@ -4084,11 +4115,11 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
               swap(START_BASE)
               // the Start Plan is served only to what looks like ZCode's own request
               url = startURL(url)
-              h = startHeaders(h, s.jwt)
+              h = startHeaders(h, s.jwt, s.computer)
               h.set("x-session-id", sid)
               if (opts.body != null) {
                 const text = orig ?? (typeof opts.body === "string" ? opts.body : await new Response(opts.body).text())
-                opts.body = dress(text, s.site, s.device, place, sid)
+                opts.body = dress(text, s.site, s.device, place, sid, s.computer)
                 const q = queryOf(text, sid)
                 if (q) h.set("x-query-id", q)
                 delete opts.duplex
