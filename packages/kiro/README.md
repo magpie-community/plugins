@@ -193,7 +193,10 @@ request:
     hash and its calls come back under the full name.
   - A tool's images (a screenshot, Codex's view_image) go with the
     message that answers the call, as Kiro's tool results hold text alone.
-  - Only the latest images are sent.
+    A result of images alone says they are attached to the message, not
+    `(no output)`, which the model took for a failed call.
+  - Only the latest images are sent. A result whose images are no longer
+    sent says so, and that they can be read again.
   - An image Kiro would turn away for size (over 5 MiB as Base64, which is
     3.75 MiB of file) is made smaller on the request being sent: its long
     edge brought to 2000 pixels, then WebP or JPEG, smaller each try. One

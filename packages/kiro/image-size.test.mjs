@@ -147,7 +147,7 @@ test("the reported tool image goes under the limit as an image Kiro can read, th
   for (const u of [...users(a), ...users(b)]) for (const x of u.images ?? []) delete x.format
   expect(a).toEqual(b)
   expect(s.currentMessage.userInputMessage.userInputMessageContext.toolResults).toEqual([
-    { toolUseId: "call_view1", status: "success", content: [{ text: "(no output)" }] },
+    { toolUseId: "call_view1", status: "success", content: [{ text: "(this tool returned an image, attached to this message)" }] },
   ])
   // the caller's request is untouched
   expect(req).toEqual(before)

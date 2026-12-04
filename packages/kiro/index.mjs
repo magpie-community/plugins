@@ -1259,6 +1259,10 @@ async function loadModelCatalog(a, auth) {
 const PROCEED = "Please proceed with the task." // Kiro takes no empty message
 const NO_RESULT = "Tool use was interrupted and did not produce a result."
 const RESULT_LIMIT = 250000 // a tool's output is cut at this, as Kiro's own agent cuts it
+// what a tool result holding images and no text says, as its images go with
+// the message (#1976): "(no output)" read as a failed call (Claude Code's Read)
+const imageNote = (n) => `(this tool returned ${n === 1 ? "an image" : `${n} images`}, attached to this message)`
+const goneNote = (n) => `(this tool returned ${n === 1 ? "an image" : `${n} images`}, no longer attached; read again to see ${n === 1 ? "it" : "them"})`
 const TOOL_ID = /^[a-zA-Z0-9_.:-]{1,64}$/
 
 // toolID is a tool call's id as Kiro takes one: another vendor's becomes
@@ -1631,6 +1635,7 @@ function kiroRequest(req, model, profile, budget, conversation, scope, catalog) 
   }
   const user = () => ({ content: "", modelId: model, origin: "AI_EDITOR" })
   const resultsOnly = new WeakSet() // the messages made to carry a reply's web search results
+  const imagesOnly = new WeakMap() // a tool result told by imageNote → its image count
   for (const m of contextFirst(req.messages ?? [])) {
     const parts = typeof m.content === "string" ? [{ type: "text", text: m.content }] : m.content ?? []
     const texts = []
@@ -1694,10 +1699,14 @@ function kiroRequest(req, model, profile, budget, conversation, scope, catalog) 
       else if (p?.type === "tool_result") {
         let out = textOf(p.content)
         if (out.length > RESULT_LIMIT) out = out.slice(0, RESULT_LIMIT) + "\n… (cut)"
-        results.push({ toolUseId: toolID(p.tool_use_id), status: p.is_error ? "error" : "success", content: [{ text: out || "(no output)" }] })
         // a tool's images (a screenshot, Codex's view_image) go with the
         // message, as Kiro's tool results carry text alone (magpie #369, #1861)
+        const before = u.images.length
         if (Array.isArray(p.content)) for (const c of p.content) if (c?.type === "image") addImage(u.images, c)
+        const n = u.images.length - before
+        const result = { toolUseId: toolID(p.tool_use_id), status: p.is_error ? "error" : "success", content: [{ text: out || (n ? imageNote(n) : "(no output)") }] }
+        if (!out && n) imagesOnly.set(result, n)
+        results.push(result)
       }
     }
     u.content = texts.join("\n\n")
@@ -1757,7 +1766,10 @@ function kiroRequest(req, model, profile, budget, conversation, scope, catalog) 
     }
   entries.forEach((e, i) => {
     const u = e.userInputMessage
-    if (u && (i !== latest || !u.images.length)) delete u.images
+    if (!u || (i === latest && u.images.length)) return
+    // a result whose images aren't sent again says so, not that they're attached
+    for (const r of u.userInputMessageContext?.toolResults ?? []) if (imagesOnly.has(r)) r.content = [{ text: goneNote(imagesOnly.get(r)) }]
+    delete u.images
   })
   for (const e of entries) if (e.assistantResponseMessage && !e.assistantResponseMessage.toolUses.length) delete e.assistantResponseMessage.toolUses
   // the instructions go as a turn of their own, before the conversation,

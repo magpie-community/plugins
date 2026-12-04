@@ -33,7 +33,7 @@ test("a tool's image goes with the message that answers its call", () => {
   const s = sent(viewImage([{ type: "image", source: { type: "base64", media_type: "image/png", data: PNG } }]))
   const u = s.currentMessage.userInputMessage
   expect(u.images).toEqual([{ format: "png", source: { bytes: PNG } }])
-  expect(u.userInputMessageContext.toolResults).toEqual([{ toolUseId: "call_view1", status: "success", content: [{ text: "(no output)" }] }])
+  expect(u.userInputMessageContext.toolResults).toEqual([{ toolUseId: "call_view1", status: "success", content: [{ text: "(this tool returned an image, attached to this message)" }] }])
 })
 
 test("a tool's text and images both go, every image in order", () => {
@@ -63,4 +63,43 @@ test("only the latest tool image is sent again, as Kiro's own agent sends only t
   const s = sent(r)
   expect(s.currentMessage.userInputMessage.images).toEqual([{ format: "jpeg", source: { bytes: JPG } }])
   for (const e of s.history) expect(e.userInputMessage?.images).toBeUndefined()
+})
+
+// Claude Code's Read on a PNG answers with a tool_result holding the image
+// alone. Told as "(no output)", the model took the call for a failure and
+// left the attached image unread (#1976), so the result says where it went.
+const read = (id) => ({ role: "assistant", content: [{ type: "tool_use", id, name: "Read", input: { file_path: `${id}.png` } }] })
+const readResult = (id, content) => ({ role: "user", content: [{ type: "tool_result", tool_use_id: id, content }] })
+const png = { type: "image", source: { type: "base64", media_type: "image/png", data: PNG } }
+const jpg = { type: "image", source: { type: "base64", media_type: "image/jpeg", data: JPG } }
+const reads = (...turns) => ({
+  model: "claude-opus-5.5",
+  messages: [{ role: "user", content: "Read the images" }, ...turns.flatMap(([id, content]) => [read(id), readResult(id, content)])],
+  tools: [{ name: "Read", description: "Read a file", input_schema: { type: "object", properties: { file_path: { type: "string" } } } }],
+})
+const resultText = (u, id) => u.userInputMessageContext.toolResults.find((r) => r.toolUseId === id).content[0].text
+
+test("a result of images alone counts them", () => {
+  const u = sent(reads(["toolu_a", [png, jpg]])).currentMessage.userInputMessage
+  expect(resultText(u, "toolu_a")).toBe("(this tool returned 2 images, attached to this message)")
+  expect(u.images).toHaveLength(2)
+})
+
+test("an image with no bytes to send is not called attached", () => {
+  const u = sent(reads(["toolu_a", [{ type: "image", source: { type: "url", url: "https://example.invalid/a.png" } }]])).currentMessage.userInputMessage
+  expect(resultText(u, "toolu_a")).toBe("(no output)")
+})
+
+test("a result whose image is no longer sent says so, and the latest still says attached", () => {
+  const s = sent(reads(["toolu_a", [png]], ["toolu_b", [jpg]]))
+  const old = s.history.find((e) => e.userInputMessage?.userInputMessageContext?.toolResults?.some((r) => r.toolUseId === "toolu_a")).userInputMessage
+  expect(old.images).toBeUndefined()
+  expect(resultText(old, "toolu_a")).toBe("(this tool returned an image, no longer attached; read again to see it)")
+  expect(resultText(s.currentMessage.userInputMessage, "toolu_b")).toBe("(this tool returned an image, attached to this message)")
+})
+
+test("a result with text keeps its text when its image is no longer sent", () => {
+  const s = sent(reads(["toolu_a", [{ type: "text", text: "a.png" }, png]], ["toolu_b", [jpg]]))
+  const old = s.history.find((e) => e.userInputMessage?.userInputMessageContext?.toolResults?.some((r) => r.toolUseId === "toolu_a")).userInputMessage
+  expect(resultText(old, "toolu_a")).toBe("a.png")
 })
