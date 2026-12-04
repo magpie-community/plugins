@@ -17,6 +17,12 @@
 // A request whose history Vibe has (the turn it answered, then the user's
 // new message) is prompted with the new message alone; any other is a
 // fresh session, prompted with the whole conversation rendered as text.
+//
+// Each response reports the tokens of Vibe's model calls since the one
+// before it, read from the usage_update Vibe sends after each call (its
+// session's running totals), so a response that ends with tool calls has
+// its calls' input, output and cache too, and the turn's last response
+// only what is left of the turn's.
 import fs from "node:fs"
 import net from "node:net"
 import os from "node:os"
@@ -90,6 +96,14 @@ function mcpContent(block) {
   return { content: out, isError: block?.is_error === true }
 }
 
+// METERED are the counts a session's usage_update keeps running totals of
+// (vibe/acp/agent.py _send_usage_update: stats.session_prompt_tokens,
+// session_completion_tokens, session_cached_tokens), by the names the
+// Writer takes.
+const METERED = { input: "promptTokens", output: "completionTokens", cachedRead: "cachedTokens" }
+const ZERO = () => ({ input: 0, output: 0, cachedRead: 0 })
+const count = (v) => Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0
+
 const ALLOW = (p) => ({ outcome: { outcome: "selected", optionId: (p.options || []).find((o) => o.kind === "allow_once")?.optionId ?? "allow_once" } })
 const REJECT = (p) => ({ outcome: { outcome: "selected", optionId: (p.options || []).find((o) => o.kind === "reject_once")?.optionId ?? "reject_once" } })
 const CANCELLED = { outcome: { outcome: "cancelled" } }
@@ -114,6 +128,9 @@ class Turn {
     this.yieldTimer = null
     this.waitTimer = null
     this.nonce = randomBytes(4).toString("hex")
+    // the session's totals when the turn began, what Vibe's own usage for
+    // the turn (session/prompt's) is counted from
+    this.base = { ...conv.billed }
   }
 
   emit(kind, ...args) {
@@ -228,7 +245,9 @@ class Turn {
       this.bridge.byToolUse.set(call.toolUseId, { turn: this, id })
       this.emit("toolUse", call.toolUseId, call.name, call.input)
     }
-    this.emit("end", "tool_use", {})
+    // the calls that led here: Vibe made them for this response, and a
+    // response without them reads as a prompt of nothing (no cache)
+    this.emit("end", "tool_use", this.conv.bill())
     this.sink = null
     this.waitTimer = setTimeout(() => this.cancel("the client didn't send the tool results in time"), this.bridge.toolWaitMs)
     this.waitTimer.unref?.()
@@ -261,15 +280,15 @@ class Turn {
 
   finish(result) {
     if (this.done) return
-    const u = result?.usage || {}
+    const u = result?.usage
     this.#end()
     const reason = result?.stopReason === "max_tokens" ? "max_tokens" : result?.stopReason === "refusal" ? "refusal" : "end_turn"
-    this.emit("end", reason, {
-      input: u.inputTokens ?? 0,
-      output: u.outputTokens ?? 0,
-      cachedRead: u.cachedReadTokens ?? 0,
-      cachedWrite: u.cachedWriteTokens ?? 0,
-    })
+    // Vibe's usage is the whole turn's: what this turn's responses that
+    // ended with tool calls reported of it is taken off
+    const upTo = u && typeof u === "object"
+      ? { input: this.base.input + count(u.inputTokens), output: this.base.output + count(u.outputTokens), cachedRead: this.base.cachedRead + count(u.cachedReadTokens) }
+      : this.conv.meter
+    this.emit("end", reason, { ...this.conv.bill(upTo), cachedWrite: count(u?.cachedWriteTokens) })
     this.conv.turnEnded(this, true)
   }
 
@@ -312,6 +331,25 @@ class Conv {
     this.seen = null // {count, hash} of the messages Vibe has answered
     this.turn = null
     this.used = Date.now()
+    this.meter = ZERO() // the session's totals, as Vibe last said them
+    this.billed = ZERO() // how much of them the responses have reported
+  }
+
+  // metered takes a usage_update's running totals for the session.
+  metered(meta) {
+    if (!meta || typeof meta !== "object") return
+    for (const [k, name] of Object.entries(METERED)) this.meter[k] = Math.max(this.meter[k], count(meta[name]))
+  }
+
+  // bill is what of the session's totals up to upTo no response has
+  // reported yet, and is reported now.
+  bill(upTo = this.meter) {
+    const out = {}
+    for (const k of Object.keys(METERED)) {
+      out[k] = Math.max(0, count(upTo?.[k]) - this.billed[k])
+      this.billed[k] += out[k]
+    }
+    return out
   }
 
   turnEnded(turn, ok, error) {
@@ -405,6 +443,12 @@ class Conv {
           if (p.sessionId === this.sessionId && Array.isArray(p.update.configOptions)) this.configured(p.update.configOptions)
           return
         }
+        // the session's running totals, after each model call: taken
+        // whenever they come, while a turn waits on the client's tools too
+        if (p.update?.sessionUpdate === "usage_update") {
+          if (p.sessionId === this.sessionId) this.metered(p.update._meta)
+          return
+        }
         const t = this.turn
         if (t && p.sessionId === t.sessionId) t.onUpdate(p.update || {})
       },
@@ -464,6 +508,9 @@ class Conv {
     this.sessionId = s.sessionId
     this.opened = Date.now()
     this.seen = null
+    // a new session's totals start at nothing
+    this.meter = ZERO()
+    this.billed = ZERO()
     this.configured(Array.isArray(s.configOptions) ? s.configOptions : [])
     await this.setOption("mode", "ask")
   }

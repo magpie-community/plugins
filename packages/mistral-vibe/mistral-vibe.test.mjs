@@ -221,6 +221,61 @@ test("a client's tool is called through Vibe's question, and the turn goes on wi
   expect(stubLog().filter((e) => e.kind === "prompt").length).toBe(1)
 })
 
+// what a streamed response reported: its message_delta's usage
+const usageIn = (evs) => evs.find((e) => e.type === "message_delta").usage
+
+// one Claude Code tool loop over a fresh conversation: the response with
+// the tool call, then the one with the answer, then the next message
+async function toolLoop() {
+  const tools = [{ name: "echo", description: "Echo", input_schema: { type: "object" } }]
+  const messages = [{ role: "user", content: 'TOOL echo {"text":"x"}' }]
+  const r1 = streamed1(events(await (await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, tools, messages })).text()))
+  const id = r1.out.tools[0].id
+  const looped = [
+    ...messages,
+    { role: "assistant", content: [{ type: "tool_use", id, name: "echo", input: { text: "x" } }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "pong" }] },
+  ]
+  const r2 = streamed1(events(await (await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, tools, messages: looped })).text()))
+  const r3 = streamed1(events(await (await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, tools, messages: [
+    ...looped,
+    { role: "assistant", content: [{ type: "text", text: r2.out.text }] },
+    { role: "user", content: "SAY next" },
+  ] })).text()))
+  return [r1, r2, r3]
+}
+const streamed1 = (evs) => ({ out: streamed(evs), usage: usageIn(evs) })
+
+test("each response of a tool loop reports its own model calls, their cache included", async () => {
+  // CyberCaius on Discord: a subagent's requests showed no cache hit rate,
+  // and the lead's went up and down. The responses that ended with tool
+  // calls reported no tokens at all, and the turn's last one all of the
+  // turn's calls. Vibe sends its session's totals after each call.
+  const [r1, r2, r3] = await toolLoop()
+  expect(r1.out.stop).toBe("tool_use")
+  expect(r1.usage).toEqual({ input_tokens: 400, output_tokens: 20, cache_read_input_tokens: 600, cache_creation_input_tokens: 0 })
+  expect(r2.out.stop).toBe("end_turn")
+  expect(r2.usage).toEqual({ input_tokens: 100, output_tokens: 4, cache_read_input_tokens: 1000, cache_creation_input_tokens: 0 })
+  // the next turn, in the same session, reports its own call alone
+  expect(r3.out.text).toBe("next")
+  expect(r3.usage).toEqual({ input_tokens: 10, output_tokens: 3, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 })
+  const prompts = stubLog().filter((e) => e.kind === "prompt")
+  expect(new Set(prompts.map((p) => p.sessionId)).size).toBe(1)
+})
+
+test("a call's usage that comes after its tool call went out is reported with the next response, once", async () => {
+  process.env.VIBE_BRIDGE_STUB_LATE_USAGE = "1"
+  try {
+    const [r1, r2, r3] = await toolLoop()
+    expect(r1.usage).toEqual({ input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 })
+    // both calls of the turn, as Vibe's usage for it says
+    expect(r2.usage).toEqual({ input_tokens: 500, output_tokens: 24, cache_read_input_tokens: 1600, cache_creation_input_tokens: 0 })
+    expect(r3.usage).toEqual({ input_tokens: 10, output_tokens: 3, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 })
+  } finally {
+    delete process.env.VIBE_BRIDGE_STUB_LATE_USAGE
+  }
+})
+
 test("a tool of Vibe's own is refused", async () => {
   const res = await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, messages: [{ role: "user", content: "ASKBASH" }] })
   expect(streamed(events(await res.text())).text).toBe("bash: reject_once")
