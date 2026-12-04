@@ -48,6 +48,18 @@ export const MODELS = {
 const CARBON = "95a4c0abcba24364"
 const CARBON_SLOTS = { 6: [1], 30: [], 49: 40, 68: 2, 83: 1, 91: 1, 96: 1, 98: 1 }
 
+// KNOWN adds the paid plans' models, under the id their picker entry gets
+// (slug of otAQ7b's short name). It is used only when the account's own
+// list couldn't be read: a failed read says nothing of what the account
+// has, so a model the plugin knows goes to Google, which decides (#1968).
+// Neon's hex and mode are the app's own, as github2lj's browser sent them
+// for 4 Neon (header slots 4 and 14).
+export const KNOWN = {
+  ...MODELS,
+  "gemini-neon": { name: "Neon", hex: "e6fa609c3fa255c0", mode: 3 },
+  "gemini-carbon": { name: "Carbon", hex: CARBON, mode: 8 },
+}
+
 export const slug = (name) =>
   "gemini-" +
   String(name)
@@ -455,20 +467,28 @@ export class Session {
     return outcome(f)
   }
 
-  // models lists what the account's model picker shows (otAQ7b)
+  // models lists what the account's model picker shows (otAQ7b). A reply
+  // with no list is an error that says what came back, never an empty list.
   async models({ signal } = {}) {
-    const t = await this.tokens({ signal })
-    const form = { "f.req": JSON.stringify([[["otAQ7b", "[]", null, "generic"]]]) }
-    if (t.at) form.at = t.at
-    const q = new URLSearchParams({ rpcids: "otAQ7b", "source-path": "/app", bl: t.bl, "f.sid": t.sid, hl: "en", _reqid: String(10000 + Math.floor(Math.random() * 90000)), rt: "c" })
-    const res = await this.fetch(BATCH + "?" + q, {
-      method: "POST",
-      headers: this.headers({ "content-type": "application/x-www-form-urlencoded;charset=UTF-8", "x-same-domain": "1", origin: APP, referer: APP + "/" }),
-      body: new URLSearchParams(form),
-      signal,
-    })
-    if (!res.ok) throw new GeminiError(`otAQ7b 回复 HTTP ${res.status}`)
-    return parseModels(await res.text())
+    for (let attempt = 0; ; attempt++) {
+      const t = await this.tokens({ signal, force: attempt > 0 })
+      const form = { "f.req": JSON.stringify([[["otAQ7b", "[]", null, "generic"]]]) }
+      if (t.at) form.at = t.at
+      const q = new URLSearchParams({ rpcids: "otAQ7b", "source-path": "/app", bl: t.bl, "f.sid": t.sid, hl: "en", _reqid: String(10000 + Math.floor(Math.random() * 90000)), rt: "c" })
+      const res = await this.fetch(BATCH + "?" + q, {
+        method: "POST",
+        headers: this.headers({ "content-type": "application/x-www-form-urlencoded;charset=UTF-8", "x-same-domain": "1", origin: APP, referer: APP + "/" }),
+        body: new URLSearchParams(form),
+        signal,
+      })
+      // stale page tokens: read the page again, once, as ask does
+      if (attempt === 0 && (res.status === 400 || res.status === 401 || res.status === 403)) continue
+      if (!res.ok) throw new GeminiError(`otAQ7b 回复 HTTP ${res.status}`)
+      const raw = await res.text()
+      const out = parseModels(raw)
+      if (Object.keys(out).length) return out
+      throw new GeminiError(`otAQ7b 的回复里没有模型列表（${noModels(raw)}）`)
+    }
   }
 }
 
@@ -504,6 +524,41 @@ export function outcome(f) {
       { code: "gemini_failed", status: 502 },
     )
   return { text: f.text, reasoning: f.reasoning, model: f.model }
+}
+
+// noModels says what an otAQ7b reply with no list held instead: its size,
+// the entry's status when it has no payload, or the payload's slot 14 (the
+// account's status, 1000 when it may use Gemini) and what slot 15 was.
+// Nothing of the account's own data is quoted.
+export function noModels(raw) {
+  const said = [`${raw.length} 字节`]
+  for (const line of raw.split("\n")) {
+    if (!line.startsWith("[")) continue
+    let rows
+    try {
+      rows = JSON.parse(line)
+    } catch {
+      continue
+    }
+    for (const e of Array.isArray(rows) ? rows : []) {
+      if (!Array.isArray(e) || e[0] !== "wrb.fr" || e[1] !== "otAQ7b") continue
+      if (typeof e[2] !== "string") {
+        said.push(`没有内容，状态 ${JSON.stringify(e[5] ?? null)}`)
+        continue
+      }
+      let b
+      try {
+        b = JSON.parse(e[2])
+      } catch {
+        said.push("内容不是 JSON")
+        continue
+      }
+      const s15 = Array.isArray(b?.[15]) ? `${b[15].length} 项` : JSON.stringify(b?.[15] ?? null)
+      said.push(`账号状态 ${JSON.stringify(b?.[14] ?? null)}，第 15 位 ${s15}`)
+    }
+  }
+  if (said.length === 1) said.push("没有 otAQ7b 条目")
+  return said.join("，")
 }
 
 // parseModels reads otAQ7b's reply: slot 15 of its payload lists the

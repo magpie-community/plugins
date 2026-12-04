@@ -1,7 +1,7 @@
 import { test, expect } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
-import { FAILURE_TEXTS, Frames, GeminiError, MAX_PROMPT, MODELS, Session, clean, failureText, innerRequest, mayBeFailure, mergeSetCookie, modelHeader, outcome, pageTokens, parseModels, slug } from "./gemini.mjs"
+import { FAILURE_TEXTS, Frames, GeminiError, KNOWN, MAX_PROMPT, MODELS, Session, clean, failureText, innerRequest, mayBeFailure, mergeSetCookie, modelHeader, noModels, outcome, pageTokens, parseModels, slug } from "./gemini.mjs"
 import { browserArgs, googleCookies, onGemini, renew, signIn } from "./browser.mjs"
 import { _internal as I, cookiesOf, signInFailure } from "./index.mjs"
 import plugin from "./opencode.mjs"
@@ -57,7 +57,7 @@ const streamOf = (chunks) =>
 
 // fakeGoogle answers /app, StreamGenerate, batchexecute and RotateCookies
 // as Google does, and records what was asked
-function fakeGoogle({ page = () => PAGE(), generate = () => [PONG], status = () => 200, setCookie = [], models = OTAQ7B, rotate = 200 } = {}) {
+function fakeGoogle({ page = () => PAGE(), generate = () => [PONG], status = () => 200, setCookie = [], models = OTAQ7B, listStatus = () => 200, rotate = 200 } = {}) {
   const calls = []
   const f = async (url, init = {}) => {
     const u = new URL(String(url))
@@ -67,7 +67,10 @@ function fakeGoogle({ page = () => PAGE(), generate = () => [PONG], status = () 
     for (const c of setCookie) h.append("set-cookie", c)
     if (u.pathname === "/app") return new Response(page(init), { status: 200, headers: h })
     if (u.pathname === "/RotateCookies") return new Response("", { status: rotate, headers: h })
-    if (u.pathname.endsWith("/batchexecute")) return new Response(models, { status: 200, headers: h })
+    if (u.pathname.endsWith("/batchexecute")) {
+      const s = listStatus(calls)
+      return new Response(s === 200 ? models : "nope", { status: s, headers: h })
+    }
     if (u.pathname.endsWith("/StreamGenerate")) {
       const s = status(calls)
       if (s !== 200) return new Response("nope", { status: s, headers: h })
@@ -217,9 +220,9 @@ test("the request is a temporary chat with the prompt inline", () => {
   expect(modelHeader({})).toBe(null)
   // a picked model's mode and thinking level go in the request too, as
   // the app sends them (#1968); Google's own pick (auto) has neither
-  const neon = innerRequest("x", { hex: "797f3d0293f288ad", mode: 3 })
+  const neon = innerRequest("x", { hex: "e6fa609c3fa255c0", mode: 3 })
   expect([neon[79], neon[80]]).toEqual([3, 1])
-  const nh = JSON.parse(modelHeader({ hex: "797f3d0293f288ad", mode: 3 }))
+  const nh = JSON.parse(modelHeader({ hex: "e6fa609c3fa255c0", mode: 3 }))
   expect([nh[14], nh[15]]).toEqual([neon[79], neon[80]])
   expect([r[79], r[80]]).toEqual([null, null])
   const h = JSON.parse(modelHeader(MODELS["gemini-3.1-pro"]))
@@ -560,6 +563,65 @@ test("models: the account's picker list, or the built-in list marked as a fallba
   const fell = await p2.provider.models({}, { auth: SIGNED_IN })
   expect(Object.keys(fell)).toEqual(Object.keys(MODELS))
   expect(fell[Symbol.for("magpie.fellBack")]).toBe(true)
+})
+
+// #1968: github2lj's browser, on 4 Neon, sent this header (from its
+// batchexecute call, word for word; the hex is 4 Neon's, slot 14 its mode)
+const NEON_HEADER =
+  '[1,null,null,null,"e6fa609c3fa255c0",null,"zh-CN",null,[4,33,22,5,6,8,16,19,20,38],null,null,null,null,null,3,4,"CADEB949-483F-4BE1-8BC7-040441DB2B9A",["boq_gemini-web-uiserver_20261203.08_p0"],null,null,null,null,null,null,null,null,null,"Etc/GMT-8"]'
+
+test("a list that can't be read lets a model the plugin knows through, as the app picks it (#1968)", async () => {
+  const app = JSON.parse(NEON_HEADER)
+  for (const broken of [{ models: "<html>500</html>" }, { listStatus: () => 500 }]) {
+    const g = fakeGoogle(broken)
+    const { ask } = await load(g, SIGNED_IN)
+    const res = await ask({ model: "gemini-neon", messages: [{ role: "user", content: "ping" }] })
+    expect(res.status).toBe(200)
+    expect((await res.json()).choices[0].message.content).toBe("pong")
+    const sent = JSON.parse(g.generates()[0].headers["x-goog-ext-525001261-jspb"])
+    expect([sent[4], sent[14]]).toEqual([app[4], app[14]])
+    const inner = JSON.parse(JSON.parse(g.generates()[0].body["f.req"])[1])
+    expect(inner[79]).toBe(app[14])
+    // a model the plugin doesn't know is refused, and the refusal says why
+    // the account's own list isn't known
+    const no = await ask({ model: "gemini-nope", messages: [{ role: "user", content: "x" }] })
+    expect(no.status).toBe(404)
+    const msg = (await no.json()).error.message
+    expect(msg).toContain("没能读到这个账号的模型列表")
+    expect(msg).toContain("otAQ7b")
+    expect(msg).toContain("gemini-neon")
+  }
+  expect(KNOWN["gemini-neon"]).toMatchObject({ hex: app[4], mode: app[14] })
+})
+
+test("an account whose list was read and has no Neon is told so, without it going to Google", async () => {
+  const g = fakeGoogle()
+  const { ask } = await load(g, SIGNED_IN)
+  const res = await ask({ model: "gemini-neon", messages: [{ role: "user", content: "x" }] })
+  expect(res.status).toBe(404)
+  expect((await res.json()).error.message).toBe("没有模型 gemini-neon。这个账号的 Gemini 网页版模型有：gemini-auto。")
+  expect(g.generates().length).toBe(0)
+})
+
+test("the list is read again with fresh page tokens after a 400, and an empty reply says what it held", async () => {
+  const g = fakeGoogle({ listStatus: (calls) => (calls.filter((c) => c.path.endsWith("/batchexecute")).length === 1 ? 400 : 200) })
+  expect(Object.keys(await new Session({ cookies: COOKIES, fetchImpl: g }).models())).toEqual(["gemini-auto"])
+  expect(g.calls.filter((c) => c.path === "/app").length).toBe(2)
+  // the real free account's reply with its list taken out
+  const empty = OTAQ7B.split("\n")
+    .map((l) => {
+      if (!l.startsWith("[[\"wrb.fr\"")) return l
+      const rows = JSON.parse(l)
+      const b = JSON.parse(rows[0][2])
+      b[15] = null
+      rows[0][2] = JSON.stringify(b)
+      return JSON.stringify(rows)
+    })
+    .join("\n")
+  const e = await new Session({ cookies: COOKIES, fetchImpl: fakeGoogle({ models: empty }) }).models().catch((e) => e)
+  expect(e).toBeInstanceOf(GeminiError)
+  expect(e.message).toContain("账号状态 null，第 15 位 null")
+  expect(noModels("<html>500</html>")).toBe("16 字节，没有 otAQ7b 条目")
 })
 
 test("renewed cookies are written back to the account", async () => {

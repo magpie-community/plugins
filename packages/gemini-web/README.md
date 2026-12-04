@@ -44,8 +44,11 @@ text. Unofficial: Google can change or stop it at any time.
 Signed in, the list is your account's own model picker (the `otAQ7b` call
 the page makes), named `gemini-` plus the picker's name: `gemini-auto`,
 `gemini-3.6-flash`, `gemini-3.1-pro`, and whatever your plan shows. Before
-it has been read the plugin offers Auto, 3.6 Flash and 3.1 Pro. A visitor
-gets `gemini-auto` only.
+it has been read the plugin offers Auto, 3.6 Flash and 3.1 Pro. While the
+list can't be read, a request for a model the plugin knows (those three,
+`gemini-neon` and `gemini-carbon`) is sent and Google decides; any other
+model is refused with why the list wasn't read. A visitor gets
+`gemini-auto` only.
 
 Google decides what is served: on a free account Auto was served as
 "4 Hydrogen" whichever model was asked for.
@@ -99,7 +102,7 @@ time to start answering.
 - **登录**：在插件自己的 Chrome 配置（不影响你平时的浏览器）里，由你自己登录 Google 账号；插件不接触密码，登录后通过本机 127.0.0.1 的 DevTools 读取 google.com 的 Cookie 并关闭窗口。也可以不登录，以访客使用（目前是 3.5 Flash-Lite）。
 - **请求**：每个请求是对网页版 `StreamGenerate` 的一次 POST，整段请求放进一条消息，用临时对话（不进 Gemini 历史），边生成边返回。页面令牌缓存 15 分钟，不会每次请求都去取。没有本地后端、没有文件上传、没有重试等待。
 - **保持登录**：Google 回复里更新的 Cookie 会存回账号；每十分钟按网页的方式续期；失效时先续期，再无窗口地打开同一个配置让 Chrome 自己续期，都不行才请你重新登录。
-- **模型**：登录后读取你账号自己的模型选择器（`otAQ7b`）。
+- **模型**：登录后读取你账号自己的模型选择器（`otAQ7b`）。读不到时，插件认识的模型（内置三个和 `gemini-neon`、`gemini-carbon`）照常发给 Google，由 Google 决定；其他模型会被拒绝，并说明列表为什么没读到。
 - **限制**：超过 60 万字符的请求直接返回 413；每个账号同时两个请求；图片和文件不会发出。
 - **出错时**：Gemini 没生成出回答时会用固定文字当回复（如 "I encountered an error doing what you asked. Could you try again?"，HTTP 200），或在回复里带错误码（1037 用量到顶、1052 模型不可用、1060 出口被限）；插件都按 HTTP 错误（502、429 或 503）返回并说明原因，不会当成模型的回答。
 - **没试过**：用插件的窗口真实登录 Google（Google 可能拒绝开着 DevTools 端口的浏览器登录，遇到请提 issue）；DBSC 是否会挡住续期；思考输出和付费模型。
