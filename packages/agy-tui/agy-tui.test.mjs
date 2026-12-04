@@ -1196,6 +1196,67 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     }
   }, 30_000)
 
+  // Antigravity's run_command requires toolSummary, which agy takes out of
+  // every call before its tool server sees it (#1990, as agy-cli's #1174):
+  // a tool whose schema declares one gets a value back, one the call has
+  // stays, and a tool without one is left as it was
+  test("a call of a tool that declares toolSummary comes back with one; others as agy made them", async () => {
+    const { shortName } = await import("./tool-names.mjs")
+    const summary = { toolSummary: { type: "string" } }
+    const RUN = { type: "function", function: { name: "run_command", description: "Run a command", parameters: { type: "object", properties: { CommandLine: { type: "string" }, WaitMsBeforeAsync: { type: "integer" }, ...summary }, required: ["CommandLine", "WaitMsBeforeAsync", "toolSummary"] } } }
+    const VIEW = { type: "function", function: { name: "view_file", description: "View a file", parameters: { type: "object", properties: { AbsolutePath: { type: "string" }, ...summary }, required: ["AbsolutePath", "toolSummary"] } } }
+    const LONG = "mcp__plugin_antigravity-desktop-extension_workspace__list_directory_entries_recursive"
+    const DIR = { type: "function", function: { name: LONG, description: "List a folder", parameters: { type: "object", properties: { DirectoryPath: { type: "string" }, ...summary }, required: ["DirectoryPath"] } } }
+    const tools = [RUN, VIEW, DIR, READ]
+    set("AGY_PATH", current)
+    set("FAKE_TUI_CALL", JSON.stringify([
+      { name: "run_command", arguments: { CommandLine: "pwd", WaitMsBeforeAsync: 1000 } },
+      { name: "view_file", arguments: { AbsolutePath: "/w/a.txt", toolSummary: "Read a.txt" } },
+      { name: shortName(LONG), arguments: { DirectoryPath: "/w" } },
+      { name: "read", arguments: { path: "a.txt" } },
+    ]))
+    for (const f of [record, `${record}.result`, `${record}.results`, `${record}.turn`]) fs.rmSync(f, { force: true })
+    const ask = (body) => handle(home, "agy-tui://local/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-3.1-pro-low", tools, ...body }) })
+    try {
+      const res = await ask({ messages: asked })
+      expect(res.status).toBe(200)
+      const r = JSON.parse(fs.readFileSync(record, "utf8"))
+      // agy itself is still given no required toolSummary
+      expect(r.tools.find((t) => t.name === "run_command").inputSchema.required).toEqual(["CommandLine", "WaitMsBeforeAsync"])
+      const message = (await res.json()).choices[0].message
+      expect(message.tool_calls.map((c) => [c.function.name, JSON.parse(c.function.arguments)])).toEqual([
+        ["run_command", { CommandLine: "pwd", WaitMsBeforeAsync: 1000, toolSummary: "Run command" }],
+        ["view_file", { AbsolutePath: "/w/a.txt", toolSummary: "Read a.txt" }],
+        [LONG, { DirectoryPath: "/w", toolSummary: LONG }],
+        ["read", { path: "a.txt" }],
+      ])
+      const answer = await (await ask({ messages: [...asked, message, ...message.tool_calls.map((c) => ({ role: "tool", tool_call_id: c.id, content: "ok" }))] })).json()
+      expect(answer.choices[0].finish_reason).toBe("stop")
+      expect(await gone(r.home)).toBe(true)
+    } finally {
+      delete process.env.FAKE_TUI_CALL
+    }
+  }, 30_000)
+
+  test("streamed, a call of run_command comes back with its toolSummary too", async () => {
+    const RUN = { type: "function", function: { name: "run_command", parameters: { type: "object", properties: { CommandLine: { type: "string" }, toolSummary: { type: "string" } }, required: ["CommandLine", "toolSummary"] } } }
+    set("AGY_PATH", current)
+    set("FAKE_TUI_CALL", JSON.stringify({ name: "run_command", arguments: { CommandLine: "pwd" } }))
+    for (const f of [record, `${record}.result`, `${record}.turn`]) fs.rmSync(f, { force: true })
+    const ask = (body) => handle(home, "agy-tui://local/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-3.1-pro-low", tools: [RUN], stream: true, ...body }) })
+    try {
+      const { events } = await readStream(await ask({ messages: asked }))
+      const parsed = events.filter((e) => e !== "[DONE]").map((e) => JSON.parse(e).choices[0])
+      const [tool] = parsed.find((c) => c.delta.tool_calls).delta.tool_calls
+      expect(JSON.parse(tool.function.arguments)).toEqual({ CommandLine: "pwd", toolSummary: "Run command" })
+      const message = { role: "assistant", content: "Let me look.", tool_calls: [{ id: tool.id, type: "function", function: tool.function }] }
+      const { events: e2 } = await readStream(await ask({ messages: [...asked, message, { role: "tool", tool_call_id: tool.id, content: "/w" }] }))
+      expect(e2.filter((e) => e !== "[DONE]").map((e) => JSON.parse(e).choices[0]).at(-1).finish_reason).toBe("stop")
+    } finally {
+      delete process.env.FAKE_TUI_CALL
+    }
+  }, 30_000)
+
   // Claude Code sends a reminder beside a tool_result, and a tool's image
   // comes in a user message after its result (magpie's gateway): the
   // result goes to the agy that waits on it all the same, with them, not

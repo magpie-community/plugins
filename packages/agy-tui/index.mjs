@@ -973,6 +973,8 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   mendHome(home)
   const withTools = tools.length > 0
   const clients = clientNames(tools)
+  // the tools (by the name agy has them under) whose schema has a toolSummary
+  const summarized = new Set(tools.filter((t) => t.inputSchema?.properties && Object.hasOwn(t.inputSchema.properties, "toolSummary")).map((t) => t.name))
   const ws = folderAt(place?.ws, "agy-tui-")
   // agy's default agent, never --agent: the instructions in AGENTS.md, agy's
   // bundled skills left out, and a PreToolUse hook that denies every call of
@@ -1287,7 +1289,19 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
     let batchStep = stepBase
     let previousCalls = []
     let usageMissing = false
-    const clientCall = (call) => ({ ...call, name: clients.get(call.name) ?? call.name })
+    // agy takes toolSummary out of a call before it reaches the tool server
+    // (tools.mjs leaves it out of required for that), so a client whose
+    // tool declares one (Antigravity's run_command requires it) gets a
+    // value back, as agy-cli gives one (#1174, #1990). One the call has
+    // stays.
+    const clientCall = (call) => {
+      const name = clients.get(call.name) ?? call.name
+      let args = call.arguments
+      if (summarized.has(call.name) && args && typeof args === "object" && !Array.isArray(args) && !Object.hasOwn(args, "toolSummary")) {
+        args = { ...args, toolSummary: name === "run_command" ? "Run command" : name }
+      }
+      return { ...call, name, arguments: args }
+    }
     const toolStop = async (first, parallel) => {
       let batch
       let size = 1
