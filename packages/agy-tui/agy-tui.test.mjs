@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { CONTEXT, INPUT_BUDGET, agyEnv, askingApproval, contextOf, continued, seedSteps, answerOf, attached, attachmentPaste, carriedOn, chatKey, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, agyEnv, askingApproval, waitingOnUser, contextOf, continued, seedSteps, answerOf, attached, attachmentPaste, carriedOn, chatKey, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { callsAfter, lastStep, liveReply, liveText, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -661,6 +661,27 @@ test("agy asking to approve one of its own tools is told from its screen; a repl
   expect(askingApproval("")).toBe(false)
 })
 
+test("agy stopping at a prompt of its own is told from its screen, each as agy 1.5.23 draws it; a reply quoting one isn't", () => {
+  // its ask_question tool, which no permission rule covers
+  expect(waitingOnUser("> pick one\n? Which one?\nQuestion\n────────\nQuestion 1/1: Which one?\n> 1. a\n  2. b\n  3. Write-in...\n  ↑/↓ Navigate · enter Select · esc Skip\nesc to cancel")).toBe("asked a question of its own (its ask_question tool)")
+  // the folder trust dialog, at its start
+  expect(waitingOnUser("Accessing workspace:\n/w\nDo you trust the contents of this project?\nAntigravity CLI requires permission to read, edit, and execute files here.\n> Yes, I trust this folder\n  No, exit\n  ↑/↓ Navigate · enter Confirm")).toBe("asked whether to trust the folder")
+  // a command outside the sandbox, as a workflow runs one
+  expect(waitingOnUser("⚠️ Confirm the command is safe to run outside of the sandbox with full network and disk access.\n> 1. Yes, run command\n2. Yes, and always allow in this conversation for commands that start with 'echo x'\n3. Yes, and always allow for commands that start with 'echo x' (Persist to settings.json)\n4. No, cancel\n↑/↓ Navigate · tab Amend · ctrl+g edit/expand command\nesc to cancel")).toBe("asked to approve one of its own tools")
+  // any other choice it draws, by its hint at the foot
+  expect(waitingOnUser("> go\nApprove plan\n> Proceed\n  Revise\n  ↑/↓ Navigate · enter Confirm\nesc to cancel")).toBe("asked the user to choose")
+  // the file and command pickers agy 1.5.23 draws for a message's "@" or "/"
+  expect(waitingOnUser("> look at @\n> Type to search workspace files...  File        Keep typing to filter files or directories\n\n\n  ↑/↓ Navigate · enter Select · tab Complete")).toBe("")
+  expect(waitingOnUser("────\n> /\n────\n> /add-dir            Add a directory to the workspace\n  /agents             List available custom agents\n   ↓ 35 more\n\n  ↑/↓ Navigate · enter Select · tab Complete\nesc to cancel                    Gemini 3.1 Pro · low")).toBe("")
+  // a reply that quotes the hint, back at the prompt, and one still going
+  expect(waitingOnUser("> how do I pick?\nPress keys as the hint says: ↑/↓ Navigate · enter Select\n────\n>\n────\n  ? for shortcuts")).toBe("")
+  expect(waitingOnUser("> how do I pick?\n  ↑/↓ Navigate · enter Select, the hint says, then the next part\n  and more of the answer\n  and more\n  still more\n  esc to cancel")).toBe("")
+  expect(waitingOnUser("> is it shared?\n1. Yes, mostly\n2. No, the sticker one is separate\n  esc to cancel")).toBe("")
+  // a finished reply that quotes agy's own prompts, back at the prompt
+  expect(waitingOnUser("> what does agy ask?\nIt asks: Do you trust the contents of this project?\n> Yes, I trust this folder\nand Question 1/1: …, esc Skip\n1. Yes, allow access\n3. No, deny access\n────\n>\n────\n  ? for shortcuts")).toBe("")
+  expect(waitingOnUser("")).toBe("")
+})
+
 describe("answerOf", () => {
   const brain = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-brain-"))
   const conv = (id, rows) => {
@@ -932,6 +953,36 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       delete process.env.FAKE_TUI_ASK
     }
   }, 30_000)
+
+  test("agy asking a question of its own (ask_question) ends the turn at once with what it drew, never waiting out the turn", async () => {
+    set("FAKE_TUI_QUESTION", "1")
+    try {
+      const at = Date.now()
+      const res = await ask(current)
+      expect(res.status).toBe(502)
+      const { error } = await res.json()
+      expect(error.message).toMatch(/^agy asked a question of its own/)
+      expect(error.message).toContain("Question 1/1: Which one?")
+      expect(Date.now() - at).toBeLessThan(10_000)
+    } finally {
+      delete process.env.FAKE_TUI_QUESTION
+    }
+  }, 30_000)
+
+  test("agy asking at its start whether to trust the folder ends the request at once, never waiting out its start", async () => {
+    set("FAKE_TUI_TRUST", "1")
+    try {
+      const at = Date.now()
+      const res = await ask(current)
+      expect(res.status).toBe(502)
+      const { error } = await res.json()
+      expect(error.message).toMatch(/^agy asked whether to trust the folder/)
+      expect(error.message).toContain("Do you trust the contents of this project?")
+      expect(Date.now() - at).toBeLessThan(10_000)
+    } finally {
+      delete process.env.FAKE_TUI_TRUST
+    }
+  }, 120_000)
 
   test("a model listed with its levels as variants runs agy at the level asked, high when none is; a level's own id runs as it is", async () => {
     set("AGY_PATH", current)
