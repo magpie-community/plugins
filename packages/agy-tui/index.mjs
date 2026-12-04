@@ -755,6 +755,23 @@ function transcriptLines(brain, id) {
   try { return fs.readFileSync(transcriptOf(brain, id), "utf8").split("\n").length - 1 } catch { return 0 }
 }
 
+// What agy's own permission rules deny, beside the PreToolUse hook
+// (default-agent.mjs): its file, command and URL tools. The hook turns every
+// such call down first; a call it gives no decision on (an empty answer)
+// goes on to agy's own permission check, which, with no rule, asks at agy's
+// prompt ("Allow access to this file?", "Run this command?") and waits for
+// an approval nothing here gives. Each is a grant agy 1.5.23 takes, and
+// turns the call down with "permission check failed"; edit_file is checked
+// as write_file. mcp(…) is left out: the caller's tools are agy's MCP tools.
+export const AGY_DENIED = ["read_file(*)", "write_file(*)", "command(*)", "execute_url(*)"]
+
+// askingApproval is whether agy is asking at its prompt to approve one of its
+// own tools: numbered choices from "1. Yes, …" to "N. No, deny …" or
+// "N. No, cancel", as agy 1.5.23 draws them. Nothing here answers that.
+export function askingApproval(screen) {
+  return /^[ \t>]*1\.\s+Yes\b[^\n]*\n(?:[^\n]*\n){0,8}?[ \t>]*\d+\.\s+No, (?:deny|cancel)\b/m.test(String(screen ?? ""))
+}
+
 // screenTail is what agy drew last, for an error: its warning when it
 // shows one ("⚠ …" up to the next rule), else the last lines.
 export function screenTail(screen, n = 8) {
@@ -1005,8 +1022,9 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
 
   // the folder is trusted for this session only (never saved); the
   // caller's tools run without agy asking at its prompt
-  const settings = { trustedWorkspaces: [ws] }
-  if (withTools) settings.permissions = { allow: [`mcp(${MCP_SERVER}/*)`] }
+  // agy's own tools denied by rule too (AGY_DENIED), so none waits at its
+  // prompt for an approval
+  const settings = { trustedWorkspaces: [ws], permissions: { ...(withTools ? { allow: [`mcp(${MCP_SERVER}/*)`] } : {}), deny: AGY_DENIED } }
   const args = ["--settings", JSON.stringify(settings)]
   // agy's own default customizations stay out, as the old agent's
   // inheritCustomizations: false kept them
@@ -1383,7 +1401,11 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         // back at its prompt with nothing in the transcript for a while:
         // the turn failed, and what agy drew says why (a quota, a refusal)
         let idleSince = 0
+        // agy asking to approve one of its own tools would wait out the
+        // turn's timeout: the turn ends now, with what agy drew
+        let asked = false
         await waitFor("answer", () => {
+          if (askingApproval(screen)) return (asked = true)
           if (pending.size) {
             until = Date.now() + turnTimeout()
             idleSince = 0
@@ -1403,6 +1425,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
           idleSince ||= Date.now()
           return Date.now() - idleSince > IDLE_MS
         }, () => until)
+        if (asked) throw new Failure(502, `agy asked to approve one of its own tools, which this plugin never does:\n${screenTail(screen, 12)}`)
         if (!found?.answer) throw new Failure(502, `agy answered nothing${screenTail(screen) ? `:\n${screenTail(screen)}` : ""}`)
         // the whole of it, read before the conversation goes
         if (storeBaselineKnown) publish(liveReply(home, found.id, stepBase))
