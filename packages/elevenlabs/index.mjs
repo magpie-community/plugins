@@ -117,8 +117,11 @@ function refused(status, text) {
   const type = String(detail?.type ?? "").toLowerCase()
   const quota = status === 402 || QUOTA_CODES.has(code) || QUOTA_CODES.has(reason) || type === "payment_required"
   const named = reason ? AUTH_CODES.has(reason) : AUTH_CODES.has(code) || type === "authentication_error"
+  // an sk_ key ElevenLabs doesn't know is a 400 authentication_error
+  // invalid_api_key on the live API, not a 401
+  const dead = status === 401 || (status === 400 && type === "authentication_error")
   return {
-    signIn: status === 401 && !quota && named ? "expired" : "kept",
+    signIn: dead && !quota && named ? "expired" : "kept",
     quota,
   }
 }
