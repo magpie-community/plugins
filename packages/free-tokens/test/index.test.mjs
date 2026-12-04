@@ -76,6 +76,16 @@ test("a later failed fetch keeps the last good data, tiers re-read from now", as
   assert.ok(p.demoState.installed.zed);
   const d = readData(out); assert.equal(d.error, undefined); assert.equal(d.meta.stale, true);
 });
+test("a 567 block after a good read also keeps the last good data", async () => {
+  const out = path.join(tmp(), "data.js");
+  await refresh({}, { configDir: () => "/x", readLocal: () => ({ providers: [], checkin: {} }), fetchFreeTokens: async () => ({ deals: [deal], basis: {} }), dataPath: out });
+  const first = readData(out).meta.fetchedAt;
+  const p = await refresh({}, { configDir: () => "/x", readLocal: () => ({ providers: [], checkin: {} }), fetchFreeTokens: async () => { throw new Error("AIHOT 567 blocked"); }, dataPath: out });
+  assert.equal(p.meta.stale, true);
+  assert.equal(p.meta.fetchedAt, first);
+  assert.equal(p.deals.length, 1);
+  assert.equal(readData(out).meta.stale, true);
+});
 test("a corrupt or empty last copy is not used", async () => {
   for (const bad of ["{bad", JSON.stringify({ fetchedAt: "x", ft: { deals: [] } }), JSON.stringify({ ft: { deals: [deal] } })]) {
     const out = path.join(tmp(), "data.js");
