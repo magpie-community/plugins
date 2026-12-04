@@ -35,6 +35,7 @@ for (const [name, mocks] of [
   ["rebase-resume.mjs", false],
   ["repeat-batch.mjs", false],
   ["unmatched-results.mjs", false],
+  ["expanded-batch-results.mjs", false],
   ["conversation-key.mjs", false],
   ["windows-nc.mjs", false],
   ["spare.mjs", false],
