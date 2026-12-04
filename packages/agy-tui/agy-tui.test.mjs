@@ -1083,6 +1083,82 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     })
   }, 30_000)
 
+  test("a confirmed tool batch is delivered together and accepts reversed results", async () => {
+    await withCall(async () => {
+      set("FAKE_TUI_CALL", JSON.stringify([
+        { name: "read", arguments: { path: "a.txt" } },
+        { name: "read", arguments: { path: "b.txt" } },
+      ]))
+      set("FAKE_TUI_USAGE_DELAY_MS", "520")
+      try {
+        const first = (await (await call({ messages: asked })).json())
+        const message = first.choices[0].message
+        expect(message.tool_calls.map((tool) => tool.id)).toEqual(["call_fake1", "call_fake2"])
+        expect(first.usage.prompt_tokens).toBe(1200)
+        const answer = await (await call({ messages: [
+          ...asked, message,
+          { role: "tool", tool_call_id: "call_fake2", content: "B" },
+          { role: "tool", tool_call_id: "call_fake1", content: "A" },
+        ] })).json()
+        expect(answer.choices[0].finish_reason).toBe("stop")
+        expect(answer.usage.prompt_tokens).toBe(1400)
+        expect(JSON.parse(fs.readFileSync(`${record}.results`, "utf8"))).toEqual([
+          { id: "call_fake2", content: "B", isError: false },
+          { id: "call_fake1", content: "A", isError: false },
+        ])
+      } finally {
+        delete process.env.FAKE_TUI_USAGE_DELAY_MS
+      }
+    })
+  }, 30_000)
+
+  test("serial policy labels the second tool delivery without counting the first generation again", async () => {
+    await withCall(async () => {
+      set("FAKE_TUI_CALL", JSON.stringify([
+        { name: "read", arguments: { path: "a.txt" } },
+        { name: "read", arguments: { path: "b.txt" } },
+      ]))
+      const request = async (messages) => (await call({ messages, parallel_tool_calls: false })).json()
+      const first = await request(asked)
+      expect(first.choices[0].message.tool_calls.map((tool) => tool.id)).toEqual(["call_fake1"])
+      expect(first.usage.prompt_tokens).toBe(1200)
+      const afterFirst = [...asked, first.choices[0].message, { role: "tool", tool_call_id: "call_fake1", content: "A" }]
+      const second = await request(afterFirst)
+      expect(second.choices[0].message.tool_calls.map((tool) => tool.id)).toEqual(["call_fake2"])
+      expect(second.usage).toEqual({ magpie_usage_state: "tool_handoff" })
+      const last = await request([...afterFirst, second.choices[0].message, { role: "tool", tool_call_id: "call_fake2", content: "B" }])
+      expect(last.choices[0].finish_reason).toBe("stop")
+      expect(last.usage.prompt_tokens).toBe(1400)
+    })
+  }, 30_000)
+
+  test("late usage is recovered once when the next callback belongs to the same generation", async () => {
+    await withCall(async () => {
+      set("FAKE_TUI_CALL", JSON.stringify([
+        { name: "read", arguments: { path: "a.txt" } },
+        { name: "read", arguments: { path: "b.txt" } },
+      ]))
+      set("FAKE_TUI_USAGE_DELAY_MS", "2500")
+      try {
+        const request = async (messages) => (await call({ messages, parallel_tool_calls: false })).json()
+        const first = await request(asked)
+        expect(first.usage).toEqual({ magpie_usage_state: "unavailable" })
+        await Bun.sleep(1200)
+        const afterFirst = [...asked, first.choices[0].message, { role: "tool", tool_call_id: "call_fake1", content: "A" }]
+        const second = await request(afterFirst)
+        expect(second.usage).toEqual({
+          magpie_usage_state: "tool_handoff",
+          magpie_deferred: { prompt_tokens: 1200, completion_tokens: 30, cached_tokens: 0, cache_write_tokens: 0 },
+        })
+        const last = await request([...afterFirst, second.choices[0].message, { role: "tool", tool_call_id: "call_fake2", content: "B" }])
+        expect(last.usage.prompt_tokens).toBe(1400)
+        expect(last.usage.magpie_deferred).toBeUndefined()
+      } finally {
+        delete process.env.FAKE_TUI_USAGE_DELAY_MS
+      }
+    })
+  }, 30_000)
+
   test("a result no agy waits on any more (gone past its wait) starts a turn of its own, the conversation typed in", async () => {
     await withCall(async () => {
       set("AGY_TUI_PARK_TIMEOUT_MS", "300")
@@ -1675,6 +1751,12 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
           const said = JSON.stringify(answered.response ?? {})
           return piece([{ text: said.includes("HELLO FROM THE CLIENT") ? "The file says HELLO FROM THE CLIENT." : `no output: ${said.slice(0, 200)}` }])
         }
+        if (offered.includes("mcp_magpie_read") && JSON.stringify(body.contents?.at(-1) ?? {}).includes("read both fixtures together")) {
+          return piece(["one.txt", "two.txt"].map((file) => ({
+            functionCall: { name: "mcp_magpie_read", args: { path: file, toolSummary: `reading ${file}` } },
+            thoughtSignature: "c2ln",
+          })))
+        }
         if (offered.includes("mcp_magpie_read") && JSON.stringify(body.contents?.at(-1) ?? {}).includes("read notes.txt with the tool")) {
           offeredSeen.push(body.tools)
           return piece([{ text: "Let me look." }, { functionCall: { name: "mcp_magpie_read", args: { path: "notes.txt", toolSummary: "reading notes" } }, thoughtSignature: "c2ln" }])
@@ -1977,6 +2059,28 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     expect(res.status).toBe(401)
     expect(res.headers.get("X-Magpie-Sign-In")).toBe("expired")
   })
+
+  test("real agy delivers both tools whether the helper exposes one callback or the entire batch", async () => {
+    const messages = [{ role: "user", content: "read both fixtures together" }]
+    const tools = [{ type: "function", function: { name: "read", description: "Read a fixture", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } } }]
+    const call = () => handle(home, "agy-tui://local/chat/completions", {
+      headers: { "x-magpie-caller-id": "test-caller", "x-magpie-session": "batch" },
+      body: JSON.stringify({ model: "gemini-3.1-pro-low", tools, messages }),
+      signal: AbortSignal.timeout(20_000),
+    })
+    const paths = []
+    let reply = await (await call()).json()
+    for (let delivery = 0; delivery < 2 && reply.choices?.[0]?.finish_reason === "tool_calls"; delivery++) {
+      const message = reply.choices[0].message
+      paths.push(...message.tool_calls.map((tool) => JSON.parse(tool.function.arguments).path))
+      if (delivery) expect(reply.usage.magpie_usage_state).toBe("tool_handoff")
+      messages.push(message, ...message.tool_calls.toReversed().map((tool) => ({ role: "tool", tool_call_id: tool.id, content: "HELLO FROM THE CLIENT" })))
+      reply = await (await call()).json()
+    }
+    expect(paths.sort()).toEqual(["one.txt", "two.txt"])
+    expect(reply.error).toBeUndefined()
+    expect(reply.choices[0].message.content).toBe("The file says HELLO FROM THE CLIENT.")
+  }, 60_000)
 })
 
 describe("the caller's tools as agy's MCP tools", () => {

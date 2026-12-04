@@ -703,6 +703,32 @@ export function answerOf(brain, before, prompt, own = null, from = null, owns = 
 
 const transcriptOf = (brain, id) => path.join(brain, id, ".system_generated", "logs", "transcript_full.jsonl")
 
+// A completed planner row declares the full batch. The helper's callbacks
+// alone cannot tell us if another call belongs to the same generation.
+function toolBatchOf(brain, id, after) {
+  if (!id) return null
+  let lines
+  try { lines = fs.readFileSync(transcriptOf(brain, id), "utf8").trimEnd().split("\n") } catch { return null }
+  for (const line of lines.reverse()) {
+    let row
+    try { row = JSON.parse(line) } catch { continue }
+    if (row.type !== "PLANNER_RESPONSE") continue
+    if (row.status !== "DONE" || !Number.isInteger(row.step_index) || row.step_index <= after || !row.tool_calls?.length) return null
+    return { step: row.step_index, calls: row.tool_calls.map((call) => toolIdentity(call.name, call.args)) }
+  }
+  return null
+}
+
+function toolIdentity(name, args) {
+  const sorted = (value) => {
+    if (Array.isArray(value)) return value.map(sorted)
+    if (!value || typeof value !== "object") return value
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, sorted(value[key])]))
+  }
+  const { toolSummary, ...parameters } = args ?? {}
+  return JSON.stringify([String(name ?? "").replace(/^mcp_magpie_/, ""), sorted(parameters)])
+}
+
 // transcriptLines is how many lines the conversation's transcript has
 function transcriptLines(brain, id) {
   try { return fs.readFileSync(transcriptOf(brain, id), "utf8").split("\n").length - 1 } catch { return 0 }
@@ -1025,16 +1051,25 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   // none): agy writes a call's counts as the call ends, so a moment is
   // given for them
   let usageAt = null
-  const spent = async () => {
-    for (let i = 0; i < USAGE_TRIES; i++) {
+  let usageBaselineKnown = true
+  const spent = async (tries = USAGE_TRIES, deferred = false) => {
+    if (!usageBaselineKnown) return null
+    for (let i = 0; i < tries; i++) {
       if (!found?.id) look()
       const got = found?.id ? callsAfter(home, found.id, usageAt) : null
-      if (!got) return null
-      if (got.calls.length) {
+      if (got?.calls.length) {
         usageAt = got.cursor
+        if (deferred) {
+          return got.calls.reduce((total, call) => ({
+            prompt_tokens: total.prompt_tokens + call.input + call.read + call.write,
+            completion_tokens: total.completion_tokens + call.output,
+            cached_tokens: total.cached_tokens + call.read,
+            cache_write_tokens: total.cache_write_tokens + call.write,
+          }), { prompt_tokens: 0, completion_tokens: 0, cached_tokens: 0, cache_write_tokens: 0 })
+        }
         return usageOf(got.calls)
       }
-      await new Promise((r) => setTimeout(r, USAGE_POLL_MS))
+      if (i + 1 < tries) await new Promise((r) => setTimeout(r, USAGE_POLL_MS))
     }
     return null
   }
@@ -1058,8 +1093,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         pending.add(o.call.id)
         if (!found?.id) look()
         if (found?.id) publish(liveReply(home, found.id, stepBase))
-        const call = o.call
-        spent().then((usage) => stop({ call, usage }))
+        stop({ call: o.call })
       }
       if (o.dropped) pending.delete(o.dropped)
     }
@@ -1174,7 +1208,13 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       // what the conversation has already, before this turn's message
       from = { id: activeConversation, line: transcriptLines(brain, activeConversation) }
       stepBase = lastStep(home, activeConversation) ?? -1
-      usageAt = callsAfter(home, activeConversation)?.cursor ?? null
+      let baseline = callsAfter(home, activeConversation)
+      for (let i = 0; baseline === null && i < 3; i++) {
+        await new Promise((r) => setTimeout(r, USAGE_POLL_MS))
+        baseline = callsAfter(home, activeConversation)
+      }
+      usageAt = baseline?.cursor ?? null
+      usageBaselineKnown = baseline !== null
       found = { id: activeConversation, answer: "" }
       claimed.add(activeConversation)
     }
@@ -1212,6 +1252,39 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
     }
 
     let until = Date.now() + turnTimeout()
+    let batchStep = stepBase
+    let previousCalls = []
+    let usageMissing = false
+    const toolStop = async (first, parallel) => {
+      let batch
+      let size = 1
+      const identity = (call) => toolIdentity(call.name, call.arguments)
+      // Give the transcript and the remaining callbacks a short chance
+      // to arrive. The timeout itself is never evidence of a batch.
+      for (let i = 0; i < 7; i++) {
+        if (!found?.id) look()
+        batch = toolBatchOf(brain, found?.id, batchStep)
+        if (batch && batch.calls.includes(identity(first))) {
+          if (!parallel || batch.calls.length > MAX_PARKED || batch.calls.length === 1) break
+          const queued = [first, ...stops.slice(0, batch.calls.length - 1).map((s) => s.call)]
+          if (queued.length === batch.calls.length && queued.every(Boolean) &&
+            JSON.stringify(queued.map(identity).sort()) === JSON.stringify([...batch.calls].sort())) {
+            size = queued.length
+            break
+          }
+        }
+        if (i < 6) await new Promise((r) => setTimeout(r, USAGE_POLL_MS))
+      }
+      const calls = [first, ...stops.splice(0, size - 1).map((s) => s.call)]
+      if (batch?.calls.includes(identity(first))) {
+        batchStep = batch.step
+        previousCalls = [...batch.calls]
+        for (const call of calls) previousCalls.splice(previousCalls.indexOf(identity(call)), 1)
+      }
+      const usage = await spent()
+      usageMissing = !usage
+      return { calls, usage: usage ?? { magpie_usage_state: "unavailable" } }
+    }
     const turn = {
       live,
       home,
@@ -1224,15 +1297,29 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       sent: "",
       thought: "",
       ended: false,
-      next: async () => {
+      next: async (parallel) => {
         while (!stops.length) await new Promise((r) => { wake = r })
-        return stops.shift()
+        const next = stops.shift()
+        if (!next.call) return next
+        const position = previousCalls.indexOf(toolIdentity(next.call.name, next.call.arguments))
+        const latest = position < 0 ? null : toolBatchOf(brain, found?.id, batchStep - 1)
+        if (latest?.step !== batchStep) {
+          previousCalls = []
+          return toolStop(next.call, parallel)
+        }
+        previousCalls.splice(position, 1)
+        const late = usageMissing ? await spent(1, true) : null
+        if (late) usageMissing = false
+        return { calls: [next.call], usage: { magpie_usage_state: "tool_handoff", ...(late ? { magpie_deferred: late } : {}) } }
       },
-      // reply answers a call agy waits on; false when it waits no more
-      reply: (id, content, isError = false) => {
-        if (!pending.delete(id)) return false
+      // Validate the full batch before replying to any call.
+      replyAll: (replies) => {
+        if (!replies.every(({ id }) => pending.has(id))) return false
         until = Date.now() + turnTimeout()
-        send({ result: { id, content, isError } })
+        for (const result of replies) {
+          pending.delete(result.id)
+          send({ result })
+        }
         return true
       },
       watch,
@@ -1272,7 +1359,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         if (!found?.answer) throw new Failure(502, `agy answered nothing${screenTail(screen) ? `:\n${screenTail(screen)}` : ""}`)
         // the whole of it, read before the conversation goes
         publish(liveReply(home, found.id, stepBase))
-        last = { text: found.answer, usage: await spent() }
+        last = { text: found.answer, usage: await spent() ?? { magpie_usage_state: "unavailable" } }
       } catch (error) {
         last = { error }
       } finally {
@@ -1312,8 +1399,9 @@ function parkedKey(home, scope, id) {
   return JSON.stringify([home, scope, id])
 }
 
-function park(id, turn) {
-  const key = parkedKey(turn.home, turn.scope, id)
+function park(calls, turn) {
+  const ids = calls.map((call) => call.id)
+  const key = parkedKey(turn.home, turn.scope, ids[0])
   if (parked.size >= MAX_PARKED || parked.has(key)) {
     turn.close()
     throw new Failure(503, "agy-tui cannot accept another waiting tool call")
@@ -1324,12 +1412,8 @@ function park(id, turn) {
     turn.close()
   }, parkTimeout())
   timer.unref?.()
-  parked.set(key, { turn, timer })
+  parked.set(key, { turn, timer, ids })
   turn.parkedKey = key
-}
-
-function unpark(home, scope, id) {
-  return typeof id === "string" ? takeParked(parkedKey(home, scope, id)) : null
 }
 
 // The gateway can append reminders or tool images as user messages.
@@ -1358,7 +1442,7 @@ function takeParked(key) {
   parked.delete(key)
   clearTimeout(p.timer)
   delete p.turn.parkedKey
-  return p.turn
+  return p
 }
 
 // toolContent is a tool message's content as the tool server answers it: a
@@ -1616,11 +1700,11 @@ function since(turn, text, had = turn.sent) {
 }
 
 // stopped ends a response at a call: the turn waits for its result
-function stopped(turn, call) {
+function stopped(turn, calls) {
   turn.watch(null)
   turn.sent = turn.live.text
   turn.thought = turn.live.thinking
-  park(call.id, turn)
+  park(calls, turn)
 }
 
 function completion(id, model, message, finish, usage = null) {
@@ -1635,15 +1719,15 @@ function completion(id, model, message, finish, usage = null) {
 }
 
 // answered is the turn's next stop as one completion.
-async function answered(id, model, turn) {
-  const s = await turn.next()
+async function answered(id, model, turn, parallel) {
+  const s = await turn.next(parallel)
   if (s.error) throw s.error
   const thinking = since(turn, turn.live.thinking, turn.thought)
   const reasoning = thinking ? { reasoning_content: thinking } : {}
-  if (s.call) {
+  if (s.calls) {
     const text = since(turn, turn.live.text)
-    stopped(turn, s.call)
-    return completion(id, model, { content: text || null, ...reasoning, tool_calls: [toolCallOf(s.call)] }, "tool_calls", s.usage)
+    stopped(turn, s.calls)
+    return completion(id, model, { content: text || null, ...reasoning, tool_calls: s.calls.map((call) => toolCallOf(call)) }, "tool_calls", s.usage)
   }
   return completion(id, model, { content: turn.sent ? since(turn, turn.live.text) || s.text : s.text, ...reasoning }, "stop", s.usage)
 }
@@ -1652,7 +1736,7 @@ async function answered(id, model, turn) {
 // writes it (turn.live), each piece once; at the end, what the store has
 // whole, or, with nothing read from it, the transcript's answer; at a call,
 // the call.
-export function streamOf(id, model, turn) {
+export function streamOf(id, model, turn, parallel = true) {
   const { live } = turn
   const enc = new TextEncoder()
   const created = Math.floor(Date.now() / 1000)
@@ -1698,13 +1782,13 @@ export function streamOf(id, model, turn) {
         quiet = Date.now()
       }, 5_000)
       try {
-        const s = await turn.next()
+        const s = await turn.next(parallel)
         halt()
         if (s.error) throw s.error
         send()
-        if (s.call) {
-          stopped(turn, s.call)
-          c.enqueue(enc.encode(chunk({ tool_calls: [toolCallOf(s.call, 0)] })))
+        if (s.calls) {
+          stopped(turn, s.calls)
+          c.enqueue(enc.encode(chunk({ tool_calls: s.calls.map(toolCallOf) })))
           c.enqueue(enc.encode(chunk({}, "tool_calls", s.usage)))
         } else {
           if (!sent && s.text) c.enqueue(enc.encode(chunk({ content: s.text })))
@@ -1722,9 +1806,10 @@ export function streamOf(id, model, turn) {
   })
 }
 
-function respond(id, model, turn, stream) {
-  if (stream) return new Response(streamOf(id, model, turn), { status: 200, headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } })
-  return answered(id, model, turn).then(
+function respond(id, model, turn, body) {
+  const parallel = body.parallel_tool_calls !== false
+  if (body.stream) return new Response(streamOf(id, model, turn, parallel), { status: 200, headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } })
+  return answered(id, model, turn, parallel).then(
     (body) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } }),
     (error) => jsonError(error.status ?? 502, error.message),
   )
@@ -1761,23 +1846,34 @@ export async function handle(home, input, init = {}) {
   const continuation = resultOf(body.messages)
   if (continuation) {
     const { tool: result, notes } = continuation
-    const waiting = unpark(home, scope, result.tool_call_id)
+    const noteAt = notes.findIndex((message) => message?.role !== "tool")
+    const results = [result, ...(noteAt < 0 ? notes : notes.slice(0, noteAt))]
+    const keys = results.map((message) => parkedKey(home, scope, message.tool_call_id))
+    const key = keys.find((candidate) => parked.has(candidate))
+    const entry = key && parked.get(key)
+    const waiting = entry?.turn
     if (waiting && !waiting.ended) {
-      let content
+      let replies
       try {
-        content = resultContent(result, notes)
+        if (results.length === entry.ids.length && entry.ids.every((id) => results.some((message) => message.tool_call_id === id))) {
+          const trailing = notes.slice(results.length - 1)
+          replies = results.map((message, i) => ({
+            id: message.tool_call_id,
+            content: resultContent(message, i === results.length - 1 ? trailing : []),
+            isError: message.is_error === true,
+          }))
+        }
       } catch {
         // A fresh prompt can carry content the MCP reply cannot, such as video.
-        traceToolContinuation(id, "replay", "unsupported_tool_continuation_content")
-        content = null
       }
-      if (content !== null && waiting.reply(result.tool_call_id, content, result.is_error === true)) {
+      takeParked(key)
+      if (replies && waiting.replyAll(replies)) {
         waiting.messages = body.messages
         waiting.watch(signal)
         traceToolContinuation(id, "resumed", undefined, waiting.conversation())
-        return respond(id, model, waiting, body.stream)
+        return respond(id, model, waiting, body)
       }
-      if (content !== null) traceToolContinuation(id, "replay", "tool_call_no_longer_pending")
+      traceToolContinuation(id, "replay", replies ? "tool_call_no_longer_pending" : "unsupported_or_incomplete_tool_results")
     } else {
       traceToolContinuation(id, "replay", "no_matching_parked_turn")
     }
@@ -1837,7 +1933,7 @@ export async function handle(home, input, init = {}) {
     if (carried) forget(brainOf(home), carried.id)
     return jsonError(error.status ?? 502, error.message, error.headers)
   }
-  return respond(id, model, turn, body.stream)
+  return respond(id, model, turn, body)
 }
 
 // ---- the plugin

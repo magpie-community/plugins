@@ -109,8 +109,10 @@ rl.on("line", (line) => {
     tools = m.tools
     out({ mcp: { command: "/fake/magpie", args: ["mcp-helper", "/fake/callback", "/fake/tools.json", "/fake/listed"] } })
   } else if (m.result) {
-    if (!waiting || m.result.id !== waiting.id) return out({ error: `result: no call ${JSON.stringify(m.result.id)} is waiting` })
+    if (!waiting?.ids.delete(m.result.id)) return out({ error: `result: no call ${JSON.stringify(m.result.id)} is waiting` })
     fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.result`, JSON.stringify(m.result))
+    waiting.results.push(m.result)
+    if (waiting.ids.size) return
     const w = waiting
     waiting = null
     w.go()
@@ -208,8 +210,11 @@ rl.on("line", (line) => {
     const asked = { type: "USER_INPUT", content: `<USER_REQUEST>\n${prompt}\n</USER_REQUEST>${attachments.length ? `\n<ADDITIONAL_METADATA>\nThe user has uploaded ${attachments.length} image(s)\n</ADDITIONAL_METADATA>` : ""}` }
     const call = process.env.FAKE_TUI_CALL ? JSON.parse(process.env.FAKE_TUI_CALL) : null
     if (call) {
-      // a line, the call, and once its result is in, the answer
-      writeTranscript([asked])
+      const calls = (Array.isArray(call) ? call : [call]).map((item, i) => ({ ...item, id: `call_fake${i + 1}` }))
+      const planner = { type: "PLANNER_RESPONSE", status: "DONE", step_index: off + 1, content: "Let me look.", tool_calls: calls.map((item) => ({
+        name: `mcp_magpie_${item.name}`, args: { ...item.arguments, toolSummary: "looking" },
+      })) }
+      writeTranscript([asked, planner])
       fs.mkdirSync(path.join(ac, "conversations"), { recursive: true })
       const db = openStore(dbFile)
       db.run("PRAGMA journal_mode = WAL")
@@ -217,19 +222,25 @@ rl.on("line", (line) => {
       db.run("INSERT INTO steps VALUES (?, 14, 3, ?)", [off, Uint8Array.from([8, 14])])
       db.run("INSERT INTO steps VALUES (?, 15, 3, ?)", [off + 1, payload(3, "Let me look.")])
       genTable(db)
-      db.run("INSERT INTO gen_metadata VALUES (?, ?)", [genOff, usageRow({ input: 1200, output: 30, thinking: 10 })])
+      const writeUsage = () => db.run("INSERT INTO gen_metadata VALUES (?, ?)", [genOff, usageRow({ input: 1200, output: 30, thinking: 10 })])
+      const usageDelay = Number(process.env.FAKE_TUI_USAGE_DELAY_MS || 0)
+      if (usageDelay) setTimeout(writeUsage, usageDelay)
+      else writeUsage()
       waiting = {
-        id: "call_fake1",
+        ids: new Set(calls.map((item) => item.id)),
+        results: [],
         go: () => {
+          fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.results`, JSON.stringify(results))
           const answer = "the fake's answer after the tool"
           db.run("INSERT INTO steps VALUES (?, 15, 3, ?)", [off + 2, payload(3, answer)])
           db.run("INSERT INTO gen_metadata VALUES (?, ?)", [genOff + 1, usageRow({ input: 300, read: 1100, output: 50 })])
           db.close()
-          writeTranscript([asked, { type: "PLANNER_RESPONSE", content: "Let me look." }, { type: "PLANNER_RESPONSE", content: answer }])
+          writeTranscript([asked, planner, { type: "PLANNER_RESPONSE", content: answer }])
           setTimeout(() => out({ screen: `> ${prompt}\n${answer}\n  ${READY}` }), 300)
         },
       }
-      setTimeout(() => out({ call: { id: "call_fake1", name: call.name, arguments: call.arguments } }), 200)
+      const { results } = waiting
+      calls.forEach((item, i) => setTimeout(() => out({ call: item }), 200 + i * 30))
       return
     }
     const pieces = process.env.FAKE_TUI_STREAM ? JSON.parse(process.env.FAKE_TUI_STREAM) : null
