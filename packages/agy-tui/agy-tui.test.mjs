@@ -6,7 +6,7 @@ import path from "node:path"
 import { CONTEXT, INPUT_BUDGET, agyEnv, contextOf, seedSteps, answerOf, attached, carriedOn, chatKey, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, writeMedia } from "./index.mjs"
 import { liveReply, liveText, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
-import { chunks, resumed, writeConversation } from "./seed.mjs"
+import { chunks, resumed, workspaceUri, writeConversation } from "./seed.mjs"
 
 // a turn's spare agy (the next request's) is left only where a test asks
 // for it: the others count what each start was given
@@ -240,6 +240,36 @@ describe("a chat too long for one message, as a conversation of agy's", () => {
       expect(tables).toEqual(["battle_mode_infos", "executor_metadata", "gen_metadata", "parent_references", "steps", "trajectory_meta", "trajectory_metadata_blob"])
       expect(db.query("SELECT cascade_id FROM trajectory_meta").get().cascade_id).toBe(id)
       db.close()
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+  // lijiho96940561 on X: every seeded chat on Windows got agy's
+  // "file://C:\\Users\\…": invalid port ":\\Users\\…", file:// put before
+  // the account's Windows path as it was
+  test("the conversation's workspace is a file URI agy can read, a Windows folder's too", () => {
+    const WIN = "C:\\Users\\Li Ji\\.local\\state\\magpie-agy-tui\\accounts\\a1"
+    expect(workspaceUri(WIN, true)).toBe("file:///C:/Users/Li Ji/.local/state/magpie-agy-tui/accounts/a1")
+    expect(workspaceUri("\\\\?\\C:\\Users\\x", true)).toBe("file:///C:/Users/x")
+    expect(workspaceUri("\\\\server\\share\\x", true)).toBe("file://server/share/x")
+    expect(workspaceUri("\\\\?\\UNC\\server\\share\\x", true)).toBe("file://server/share/x")
+    expect(workspaceUri("C:/Users/x#1%?", true)).toBe("file:///C:/Users/x%231%25%3F")
+    expect(workspaceUri("/Users/x/.local/state/magpie-agy-tui/accounts/a1", false)).toBe("file:///Users/x/.local/state/magpie-agy-tui/accounts/a1")
+    for (const uri of [workspaceUri(WIN, true), workspaceUri("\\\\server\\share\\x", true)]) {
+      const u = new URL(uri)
+      expect(u.protocol).toBe("file:")
+      expect(u.port).toBe("")
+    }
+    expect(new URL(workspaceUri(WIN, true)).pathname).toBe("/C:/Users/Li%20Ji/.local/state/magpie-agy-tui/accounts/a1")
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-seed-win-"))
+    try {
+      const id = writeConversation(home, [{ role: "user", text: "hi" }], { ws: WIN, win: true })
+      const db = new Database(path.join(home, ".gemini", "antigravity-cli", "conversations", `${id}.db`), { readonly: true })
+      const blob = pb(Buffer.from(db.query("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'").get().data))
+      db.close()
+      const want = "file:///C:/Users/Li Ji/.local/state/magpie-agy-tui/accounts/a1"
+      expect(Buffer.from(pb(blob[1][0])[1][0]).toString()).toBe(want)
+      expect(Buffer.from(blob[7][0]).toString()).toBe(want)
     } finally {
       fs.rmSync(home, { recursive: true, force: true })
     }

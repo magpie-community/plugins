@@ -90,6 +90,22 @@ function loadOpener() {
   return opener
 }
 
+// workspaceUri is a folder as the file URI agy keeps a conversation's
+// workspace under. On Windows a path is C:\Users\…, and file:// before it
+// as it is gave file://C:\Users\…, which agy reads as a host C with a port
+// ":\Users\…" and turns the conversation away (lijiho96940561 on X, every
+// seeded chat on Windows from 0.1.16): there the drive goes after
+// file:/// with forward slashes, and a share (\\server\share) is the
+// URI's host. The characters a URI reads as its own (%, # and ?) are
+// escaped on every system.
+export function workspaceUri(dir, win = process.platform === "win32") {
+  const esc = (p) => p.replace(/[%#?]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
+  if (!win) return `file://${esc(dir)}`
+  const p = dir.replace(/^\\\\[?.]\\(?:UNC\\)?/i, (m) => (/UNC/i.test(m) ? "\\\\" : "")).replace(/\\/g, "/")
+  if (p.startsWith("//")) return `file:${esc(p)}`
+  return `file:///${esc(p.replace(/^\/+/, ""))}`
+}
+
 // canSeed is whether a store can be written here
 export function canSeed() {
   return Boolean(loadOpener())
@@ -109,7 +125,7 @@ CREATE TABLE battle_mode_infos (idx integer,data blob,PRIMARY KEY (idx));`
 // order) as a conversation in the account's store (home), with its brain
 // folder, and gives its id; null when no store can be written here. A
 // conversation half written is taken away again.
-export function writeConversation(home, steps, { ws = home, now = Date.now() } = {}) {
+export function writeConversation(home, steps, { ws = home, now = Date.now(), win = process.platform === "win32" } = {}) {
   const open = loadOpener()
   if (!open) return null
   const ac = path.join(home, ".gemini", "antigravity-cli")
@@ -126,7 +142,7 @@ export function writeConversation(home, steps, { ws = home, now = Date.now() } =
     db.exec(SCHEMA)
     db.exec("BEGIN")
     db.run("INSERT INTO trajectory_meta VALUES (?,?,4,17)", traj, id)
-    const uri = `file://${ws}`
+    const uri = workspaceUri(ws, win)
     db.run("INSERT INTO trajectory_metadata_blob (id, data) VALUES ('main', ?)", encode([[1, [[1, uri], [3, ""]]], [2, stamp(now)], [3, randomUUID()], [6, id], [7, uri], [25, 1]]))
     let turn = -1
     steps.forEach((s, idx) => {
