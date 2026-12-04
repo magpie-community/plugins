@@ -43,6 +43,9 @@ const openStore = (file, opts = { create: true }) => {
 }
 let typed = ""
 let start = null
+// a prompt of agy's own it waits at (trust, approval, question): the keys
+// go to it, as agy's do
+let dialog = null
 let experiments = false
 let activeConversation = null
 // agy left out the conversation it was started with
@@ -55,6 +58,11 @@ function mediaOf(paste) {
   const lines = paste.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => l.replace(/^'(.*)'$|^"(.*)"$/, (_, a, b) => a ?? b))
   if (!lines.length || !lines.every((f) => path.isAbsolute(f) && /\.(png|jpe?g|gif|webp|bmp|tiff?|svg|mp4|mov|webm|avi)$/i.test(f) && fs.existsSync(f))) return null
   return lines
+}
+
+// list is a prompt's choices as agy draws them, the highlighted one marked
+function list(options, at, numbered = true) {
+  return options.map((o, i) => `${i === at ? ">" : " "} ${numbered ? `${i + 1}. ` : ""}${o}`).join("\n")
 }
 
 function listing(dir, base = dir) {
@@ -174,10 +182,33 @@ rl.on("line", (line) => {
     // FAKE_TUI_TRUST: agy asks whether to trust the folder, as agy 1.5.23
     // draws it for one its settings don't trust, and waits there
     if (process.env.FAKE_TUI_TRUST) {
-      out({ screen: `Accessing workspace:\n${dir}\nDo you trust the contents of this project?\nAntigravity CLI requires permission to read, edit, and execute files here.\n> Yes, I trust this folder\n  No, exit\n  ↑/↓ Navigate · enter Confirm` })
+      dialog = {
+        options: ["Yes, I trust this folder", "No, exit"],
+        at: 0,
+        draw: (d) => `Accessing workspace:\n${dir}\nDo you trust the contents of this project?\nAntigravity CLI requires permission to read, edit, and execute files here.\n${list(d.options, d.at, false)}\n  ↑/↓ Navigate · enter Confirm`,
+        enter: (d) => {
+          fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.trust`, d.options[d.at])
+          if (d.at) {
+            out({ exit: { code: 0 } })
+            process.exit(0)
+          }
+          dialog = null
+          out({ screen: `agy\n────\n>\n────\n  ${READY}` })
+        },
+      }
+      out({ screen: dialog.draw(dialog) })
       return
     }
     out({ screen: `agy\n────\n>\n────\n  ${READY}` })
+  } else if (typeof m.write === "string" && dialog) {
+    // agy's own prompt takes the keys: arrows move, enter picks; a
+    // question's write-in takes a paste first
+    const paste = /^\x1b\[200~([\s\S]*)\x1b\[201~$/.exec(m.write)?.[1]
+    if (m.write === "\x1b[B") dialog.at = Math.min(dialog.options.length - 1, dialog.at + 1)
+    else if (m.write === "\x1b[A") dialog.at = Math.max(0, dialog.at - 1)
+    else if (paste != null && dialog.writing) dialog.written = (dialog.written ?? "") + paste
+    else if (m.write === "\r") return dialog.enter(dialog)
+    out({ screen: dialog.draw(dialog) })
   } else if (typeof m.write === "string") {
     if (m.write !== "\r") {
       const paste = /^\x1b\[200~([\s\S]*)\x1b\[201~$/.exec(m.write)?.[1]
@@ -204,16 +235,6 @@ rl.on("line", (line) => {
     out({ screen: `> ${prompt}\n  ${BUSY}` })
     // FAKE_TUI_ASK: agy asks to approve one of its own tools, as agy 1.5.23
     // draws it when a call gets no decision, and waits there, answering nothing
-    if (process.env.FAKE_TUI_ASK) {
-      setTimeout(() => out({ screen: `> ${prompt}\n● Explored  1 file (notes.txt) (ctrl+o to expand)\nAllow access to this file?\n> 1. Yes, allow access\n  2. Yes, and always allow non-workspace access\n  3. No, deny access\n  ${BUSY}` }), 200)
-      return
-    }
-    // FAKE_TUI_QUESTION: the model called agy's own ask_question tool, which
-    // agy 1.5.23 draws as a question and waits on, BUSY still showing
-    if (process.env.FAKE_TUI_QUESTION) {
-      setTimeout(() => out({ screen: `> ${prompt}\n? Which one?\nQuestion\n────────\nQuestion 1/1: Which one?\n> 1. a\n  2. b\n  3. Write-in...\n  ↑/↓ Navigate · enter Select · esc Skip\n${BUSY}` }), 200)
-      return
-    }
     const ac = path.join(process.env.HOME, ".gemini", "antigravity-cli")
     // a conversation of its own, as agy's are (a UUID each), or the one it
     // was started with
@@ -245,6 +266,66 @@ rl.on("line", (line) => {
       db.close()
     }
     const asked = { type: "USER_INPUT", content: `<USER_REQUEST>\n${prompt}\n</USER_REQUEST>${attachments.length ? `\n<ADDITIONAL_METADATA>\nThe user has uploaded ${attachments.length} image(s)\n</ADDITIONAL_METADATA>` : ""}` }
+    // FAKE_TUI_ASK: agy asks to approve one of its own tools, as agy 1.5.23
+    // draws it when a call gets no decision, and waits there. The choice
+    // made is recorded (FAKE_TUI_RECORD.approval); declined, agy writes
+    // the refusal and is back at its prompt, calling the model no more.
+    if (process.env.FAKE_TUI_ASK) {
+      const planner = { type: "PLANNER_RESPONSE", content: "Let me read it.", tool_calls: [{ name: "view_file", args: { AbsolutePath: "/notes.txt" } }] }
+      writeTranscript([asked, planner])
+      dialog = {
+        options: ["Yes, allow access", "Yes, and always allow non-workspace access", "No, deny access"],
+        at: 0,
+        draw: (d) => `> ${prompt}\nLet me read it.\n● Explored  1 file (notes.txt) (ctrl+o to expand)\nAllow access to this file?\n${list(d.options, d.at)}\n  ${BUSY}`,
+        enter: (d) => {
+          fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.approval`, d.options[d.at])
+          dialog = null
+          writeTranscript([asked, planner, { type: "ERROR", content: "User declined the tool call" }])
+          out({ screen: `> ${prompt}\nLet me read it.\n  User declined the tool call\n  Interrupted\n────\n>\n────\n  ${READY}` })
+        },
+      }
+      setTimeout(() => out({ screen: dialog.draw(dialog) }), 200)
+      return
+    }
+    // FAKE_TUI_QUESTION: the model calls agy's own ask_question tool (its
+    // questions, JSON, or "1" for one), which agy 1.5.24 draws a question
+    // at a time and waits on, BUSY still showing. Each answer is an
+    // option or written in; once all are, agy writes them to the
+    // transcript ("A1: …") and the model answers
+    // (FAKE_TUI_RECORD.answers, with the pid that took them).
+    if (process.env.FAKE_TUI_QUESTION) {
+      const qs = process.env.FAKE_TUI_QUESTION === "1" ? [{ question: "Which one?", options: ["a", "b"] }] : JSON.parse(process.env.FAKE_TUI_QUESTION)
+      const planner = { type: "PLANNER_RESPONSE", content: "Let me ask.", tool_calls: [{ name: "ask_question", args: { questions: qs } }] }
+      writeTranscript([asked, planner])
+      const answers = []
+      const ask = (i) => ({
+        options: [...qs[i].options, "Write-in..."],
+        at: 0,
+        draw: (d) => d.writing
+          ? `> ${prompt}\nQuestion ${i + 1}/${qs.length}: ${qs[i].question}\nYour answer: ${d.written ?? ""}\n  enter Submit · esc Back\n${BUSY}`
+          : `> ${prompt}\nLet me ask.\n${qs.map((q) => `? ${q.question}`).join("\n")}\nQuestion\n────────\nQuestion ${i + 1}/${qs.length}: ${qs[i].question}\n${list(d.options, d.at)}\n  ↑/↓ Navigate · enter ${i + 1 < qs.length ? "Select" : "Submit All"} · esc Skip\n${BUSY}`,
+        enter: (d) => {
+          if (d.at === d.options.length - 1 && !d.writing) {
+            d.writing = true
+            return out({ screen: d.draw(d) })
+          }
+          answers.push(d.writing ? d.written ?? "" : d.options[d.at])
+          if (i + 1 < qs.length) {
+            dialog = ask(i + 1)
+            return out({ screen: dialog.draw(dialog) })
+          }
+          dialog = null
+          fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.answers`, JSON.stringify({ answers, pid: process.pid }))
+          const answer = `answered ${answers.join(" and ")}`
+          writeTranscript([asked, planner, { type: "GENERIC", content: `Created At: now\nCompleted At: now\n${answers.map((a, n) => `A${n + 1}: ${a}`).join("\n")}` }, { type: "PLANNER_RESPONSE", content: answer }])
+          out({ screen: `> ${prompt}\n  ${BUSY}` })
+          setTimeout(() => out({ screen: `> ${prompt}\n${answer}\n  ${READY}` }), 300)
+        },
+      })
+      dialog = ask(0)
+      setTimeout(() => out({ screen: dialog.draw(dialog) }), 200)
+      return
+    }
     const call = process.env.FAKE_TUI_CALL ? JSON.parse(process.env.FAKE_TUI_CALL) : null
     if (call) {
       const calls = (Array.isArray(call) ? call : [call]).map((item, i) => ({ ...item, id: `call_fake${i + 1}` }))

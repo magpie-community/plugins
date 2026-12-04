@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, agyEnv, askingApproval, waitingOnUser, contextOf, continued, seedSteps, answerOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, carriedOn, chatKey, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, contextOf, continued, seedSteps, answerOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, carriedOn, chatKey, closeSpares, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { callsAfter, lastStep, liveReply, liveText, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -694,7 +694,59 @@ test("agy stopping at a prompt of its own is told from its screen, each as agy 1
   expect(waitingOnUser("> is it shared?\n1. Yes, mostly\n2. No, the sticker one is separate\n  esc to cancel")).toBe("")
   // a finished reply that quotes agy's own prompts, back at the prompt
   expect(waitingOnUser("> what does agy ask?\nIt asks: Do you trust the contents of this project?\n> Yes, I trust this folder\nand Question 1/1: …, esc Skip\n1. Yes, allow access\n3. No, deny access\n────\n>\n────\n  ? for shortcuts")).toBe("")
+  // the trust dialog, answered, stays drawn above agy's screen (1.5.24), and a
+  // question answered stays in the reply: a turn going on asks nothing
+  const trusted = "Accessing workspace:\n/w\nDo you trust the contents of this project?\nAntigravity CLI requires permission to read, edit, and execute files here.\n> Yes, I trust this folder\n  No, exit\n  ↑/↓ Navigate · enter Confirm\n                         Gemini 3.1 Pro · low\n      ▄▀▀▄        Antigravity CLI 1.5.24\n────\n> hello\n⣷  Generating...\n────\n>\n────\nesc to cancel                    Gemini 3.1 Pro · low"
+  expect(waitingOnUser(trusted)).toBe("")
+  expect(waitingOnUser("> pick one\n? Which one?\nQuestion 1/1: Which one?\n  esc Skip\n  A1: b\n  thinking it over\n⣷  Generating...\n────\n>\n────\nesc to cancel")).toBe("")
   expect(waitingOnUser("")).toBe("")
+})
+
+test("agy's question is read from its transcript's call, else from its screen, and given as a reply", () => {
+  const brain = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-q-"))
+  try {
+    const screen = "> pick\nLet me ask.\n? Which color?\n? Why?\nQuestion\n────────\nQuestion 1/2: Which color?\n> 1. red\n  2. blue\n  3. Write-in...\n  ↑/↓ Navigate · enter Select · esc Skip\nesc to cancel"
+    expect(promptKind(screen)).toBe("question")
+    expect(choicesOf(screen, /^[ \t]*Question \d+\/\d+:/)).toEqual([{ n: 1, text: "red", picked: true }, { n: 2, text: "blue", picked: false }, { n: 3, text: "Write-in...", picked: false }])
+    // no transcript: what the screen shows, the shown question's options
+    expect(questionsOf(brain, "c1", screen)).toEqual([{ question: "Which color?", options: ["red", "blue"] }, { question: "Why?", options: [] }])
+    const logs = path.join(brain, "c1", ".system_generated", "logs")
+    fs.mkdirSync(logs, { recursive: true })
+    const qs = [{ question: "Which color?", options: ["red", "blue"] }, { question: "Why?", options: ["fast", "cheap"] }]
+    fs.writeFileSync(path.join(logs, "transcript_full.jsonl"), [{ type: "USER_INPUT", content: "pick" }, { type: "PLANNER_RESPONSE", content: "Let me ask.", tool_calls: [{ name: "ask_question", args: { questions: qs } }] }].map((r) => JSON.stringify(r)).join("\n") + "\n")
+    expect(questionsOf(brain, "c1", screen)).toEqual(qs)
+    expect(questionText(qs.slice(0, 1))).toBe("Which color?\n\n1. red\n2. blue")
+    expect(questionText([{ question: "Anything else?", options: [] }])).toBe("Anything else?")
+    expect(questionText(qs)).toBe("1. Which color?\n   - red\n   - blue\n\n2. Why?\n   - fast\n   - cheap\n\nAnswer each on its own line, by its number: 1. …, 2. …")
+  } finally {
+    fs.rmSync(brain, { recursive: true, force: true })
+  }
+})
+
+test("a message answers agy's questions: numbered lines one each, an option by its number or words, anything else written in", () => {
+  expect(answersOf(" blue ", 1)).toEqual(["blue"])
+  expect(answersOf("1. blue\n2) because\nit is", 2)).toEqual(["blue", "because\nit is"])
+  expect(answersOf("A1: blue\nA2: fast", 2)).toEqual(["blue", "fast"])
+  // not numbered, or numbered short: the first takes it all
+  expect(answersOf("blue, because it is", 2)).toEqual(["blue, because it is", "See A1."])
+  expect(answersOf("1. blue", 2)).toEqual(["1. blue", "See A1."])
+  const choices = [{ n: 1, text: "red", picked: true }, { n: 2, text: "blue", picked: false }, { n: 3, text: "Write-in...", picked: false }]
+  expect(optionFor("2", choices).text).toBe("blue")
+  expect(optionFor("Blue.", choices).text).toBe("blue")
+  expect(optionFor("3", choices).text).toBe("Write-in...")
+  expect(optionFor("9", choices).text).toBe("Write-in...")
+  expect(optionFor("blue, the darker one", choices).text).toBe("Write-in...")
+  expect(optionFor("x", [{ n: 1, text: "red", picked: true }])).toBe(null)
+})
+
+test("yes to trusting the folder is a plain yes, never a message that only starts with one", () => {
+  for (const yes of ["yes", "Yes.", " y ", "ok", "1", "trust it", "I trust this folder", "是", "好的", "可以！"]) expect(saysYes(yes)).toBe(true)
+  for (const no of ["no", "yes but first tell me what it is", "what folder?", "", "不"]) expect(saysYes(no)).toBe(false)
+})
+
+test("a declined approval's word says what agy asked", () => {
+  expect(declinedNote(["Allow access to this file?"])).toBe("agy asked for approval to run one of its own tools, and it was declined:\n\nAllow access to this file?")
+  expect(declinedNote(["a?", "b?"])).toBe("agy asked for approval to run its own tools, and each was declined:\n\na?\n\nb?")
 })
 
 describe("answerOf", () => {
@@ -954,46 +1006,116 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     expect(fs.existsSync(path.join(ac, "brain", ok))).toBe(true)
   }, 30_000)
 
-  test("agy asking to approve one of its own tools ends the turn at once with what it drew, never waiting out the turn", async () => {
-    set("FAKE_TUI_ASK", "1")
-    try {
-      const at = Date.now()
-      const res = await ask(current)
-      expect(res.status).toBe(502)
-      const { error } = await res.json()
-      expect(error.message).toMatch(/^agy asked to approve one of its own tools/)
-      expect(error.message).toContain("Allow access to this file?")
-      expect(Date.now() - at).toBeLessThan(10_000)
-    } finally {
-      delete process.env.FAKE_TUI_ASK
+  // a chat's request, and what each turn recorded, cleared first
+  const chatOn = (agy, messages, stream = false) => {
+    set("AGY_PATH", agy)
+    return handle(home, "agy-tui://local/chat/completions", {
+      method: "POST",
+      body: JSON.stringify({ model: "gemini-3.1-pro-low", messages, stream }),
+    })
+  }
+  const clearRecords = () => {
+    for (const end of ["", ".turn", ".starts", ".answers", ".approval", ".trust"]) fs.rmSync(record + end, { force: true })
+  }
+  const recorded = (end) => JSON.parse(fs.readFileSync(record + end, "utf8"))
+  const streamed = async (res) => {
+    let text = ""
+    for (const line of (await res.text()).split("\n")) {
+      if (!line.startsWith("data: {")) continue
+      const o = JSON.parse(line.slice(6))
+      if (o.error) throw new Error(o.error.message)
+      text += o.choices[0].delta.content ?? ""
     }
-  }, 30_000)
+    return text
+  }
+  const hello = { role: "user", content: "hello on the default agent" }
 
-  test("agy asking a question of its own (ask_question) ends the turn at once with what it drew, never waiting out the turn", async () => {
+  test("agy's own question (ask_question) is the turn's reply, and the next message answers it, by an option's number, in the same agy", async () => {
     set("FAKE_TUI_QUESTION", "1")
     try {
+      clearRecords()
       const at = Date.now()
-      const res = await ask(current)
-      expect(res.status).toBe(502)
-      const { error } = await res.json()
-      expect(error.message).toMatch(/^agy asked a question of its own/)
-      expect(error.message).toContain("Question 1/1: Which one?")
+      const res = await chatOn(resumes, [hello])
+      expect(res.status).toBe(200)
+      const first = (await res.json()).choices[0]
+      expect(first.finish_reason).toBe("stop")
+      expect(first.message.content).toBe("Let me ask.\n\nWhich one?\n\n1. a\n2. b")
       expect(Date.now() - at).toBeLessThan(10_000)
+      const { pid } = recorded(".turn")
+      const next = await chatOn(resumes, [hello, { role: "assistant", content: first.message.content }, { role: "user", content: "2" }])
+      expect(next.status).toBe(200)
+      expect((await next.json()).choices[0].message.content).toBe("answered b")
+      // agy that asked took the answer, at its question: no other started
+      expect(recorded(".answers")).toEqual({ answers: ["b"], pid })
+      expect(fs.readFileSync(record + ".starts", "utf8").trim().split("\n").length).toBe(1)
     } finally {
       delete process.env.FAKE_TUI_QUESTION
     }
   }, 30_000)
 
-  test("agy asking at its start whether to trust the folder ends the request at once, never waiting out its start", async () => {
+  test("agy's several questions go as one streamed reply, and numbered lines answer each, an option by its words or written in", async () => {
+    set("FAKE_TUI_QUESTION", JSON.stringify([{ question: "Which color?", options: ["red", "blue"] }, { question: "Why?", options: ["fast", "cheap"] }]))
+    try {
+      clearRecords()
+      const text = await streamed(await chatOn(resumes, [hello], true))
+      expect(text).toBe("Let me ask.\n\n1. Which color?\n   - red\n   - blue\n\n2. Why?\n   - fast\n   - cheap\n\nAnswer each on its own line, by its number: 1. …, 2. …")
+      const answer = await streamed(await chatOn(resumes, [hello, { role: "assistant", content: text }, { role: "user", content: "1. Blue\n2. because it is\nshorter" }], true))
+      expect(answer).toBe("answered blue and because it is\nshorter")
+      expect(recorded(".answers").answers).toEqual(["blue", "because it is\nshorter"])
+    } finally {
+      delete process.env.FAKE_TUI_QUESTION
+    }
+  }, 30_000)
+
+  test("agy asking to approve one of its own tools is declined, never approved, and the reply says so; the chat goes on in its conversation", async () => {
+    set("FAKE_TUI_ASK", "1")
+    try {
+      clearRecords()
+      const at = Date.now()
+      const res = await chatOn(resumes, [hello])
+      expect(res.status).toBe(200)
+      const content = (await res.json()).choices[0].message.content
+      expect(content).toBe("Let me read it.\n\nagy asked for approval to run one of its own tools, and it was declined:\n\n● Explored  1 file (notes.txt)\nAllow access to this file?")
+      expect(fs.readFileSync(record + ".approval", "utf8")).toBe("No, deny access")
+      expect(Date.now() - at).toBeLessThan(10_000)
+      const { pid } = recorded(".turn")
+      delete process.env.FAKE_TUI_ASK
+      const next = await chatOn(resumes, [hello, { role: "assistant", content }, { role: "user", content: "fine, go on without it" }])
+      expect(next.status).toBe(200)
+      expect(recorded(".turn")).toMatchObject({ prompt: "fine, go on without it", conversation: `fake-conversation-${pid}` })
+    } finally {
+      delete process.env.FAKE_TUI_ASK
+    }
+  }, 30_000)
+
+  test("agy asking at its start to trust the folder asks the user in the reply; yes trusts it and sends the message", async () => {
     set("FAKE_TUI_TRUST", "1")
     try {
-      const at = Date.now()
-      const res = await ask(current)
-      expect(res.status).toBe(502)
-      const { error } = await res.json()
-      expect(error.message).toMatch(/^agy asked whether to trust the folder/)
-      expect(error.message).toContain("Do you trust the contents of this project?")
-      expect(Date.now() - at).toBeLessThan(10_000)
+      clearRecords()
+      const res = await chatOn(current, [hello])
+      expect(res.status).toBe(200)
+      const content = (await res.json()).choices[0].message.content
+      expect(content).toMatch(/^agy asks whether to trust the folder it works in, \/.*agy-tui-[A-Za-z0-9]{6}, before it reads your message\./)
+      expect(fs.existsSync(record + ".turn")).toBe(false)
+      const next = await chatOn(current, [hello, { role: "assistant", content }, { role: "user", content: "Yes" }])
+      expect(next.status).toBe(200)
+      expect((await next.json()).choices[0].message.content).toBe("the fake's answer")
+      expect(fs.readFileSync(record + ".trust", "utf8")).toBe("Yes, I trust this folder")
+      expect(recorded(".turn").prompt).toBe("hello on the default agent")
+    } finally {
+      delete process.env.FAKE_TUI_TRUST
+    }
+  }, 120_000)
+
+  test("agy asking to trust the folder, told anything but yes, leaves it and sends nothing", async () => {
+    set("FAKE_TUI_TRUST", "1")
+    try {
+      clearRecords()
+      const content = (await (await chatOn(current, [hello])).json()).choices[0].message.content
+      const next = await chatOn(current, [hello, { role: "assistant", content }, { role: "user", content: "no, what is it?" }])
+      expect((await next.json()).choices[0].message.content).toBe("The folder was left untrusted, and your message wasn't sent to agy.")
+      expect(fs.existsSync(record + ".trust")).toBe(false)
+      expect(fs.existsSync(record + ".turn")).toBe(false)
     } finally {
       delete process.env.FAKE_TUI_TRUST
     }
@@ -2233,6 +2355,10 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
   const offeredSeen = []
   let seededHistorySeen = false
   let rebuiltToolResultSeen = false
+  // what agy's ask_question gave the model, and the last turn's contents
+  const questionAnswers = []
+  const ranWorkflow = []
+  let lastContents = []
   let fake
   const saved = {}
   const set = (k, v) => { saved[k] = process.env[k]; process.env[k] = v }
@@ -2250,6 +2376,24 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
         const offered = (body.tools ?? []).flatMap((t) => t.functionDeclarations ?? []).map((d) => d.name)
         const answered = (body.contents?.at(-1)?.parts ?? []).find((p) => p.functionResponse)?.functionResponse
         const piece = (parts) => new Response(`data: ${JSON.stringify({ candidates: [{ content: { role: "model", parts }, finishReason: "STOP", index: 0 }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 4, totalTokenCount: 14 } })}\r\n\r\n`, { headers: { "Content-Type": "text/event-stream" } })
+        lastContents = body.contents ?? []
+        // agy's own ask_question, called as a model calls it, and what the
+        // user answered, as agy gives it back
+        const lastText = JSON.stringify(body.contents?.at(-1) ?? {})
+        if (answered?.name === "run_workflow") ranWorkflow.push(JSON.stringify(answered.response ?? {}))
+        if (lastText.includes("run the probe workflow") && !answered) {
+          return piece([{ text: "Let me run it." }, { functionCall: { name: "run_workflow", args: { Script: "echo probe-wf", Description: "echo" } }, thoughtSignature: "c2ln" }])
+        }
+        if (answered?.name === "ask_question") {
+          questionAnswers.push(JSON.stringify(answered.response ?? {}))
+          return piece([{ text: "Noted your answer." }])
+        }
+        const questions = lastText.includes("ask me two questions")
+          ? [{ question: "Which fruit?", options: ["apple", "banana"] }, { question: "Why that one?", options: ["taste", "price"] }]
+          : lastText.includes("ask me which fruit") ? [{ question: "Which fruit?", options: ["apple", "banana"] }] : null
+        if (questions && !(body.contents ?? []).some((c) => c.parts?.some((p) => p.functionResponse))) {
+          return piece([{ text: "Let me ask." }, { functionCall: { name: "ask_question", args: { questions } }, thoughtSignature: "c2ln" }])
+        }
         if (answered) {
           offeredSeen.push(body.contents.at(-1).parts)
           const said = JSON.stringify(answered.response ?? {})
@@ -2516,6 +2660,135 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     expect(res.status).toBe(200)
     expect((await res.json()).choices[0].message.content).toBe("pong from the fake")
   }, 180_000)
+
+  // agy's own questions, drawn when the hook gives no decision on a call:
+  // the plugin's hook turns ask_question down, so here an agy wrapper puts
+  // a hook that answers nothing in its place, as a hook that can't answer
+  // in time does (the X report 0.1.29 fixed)
+  describe.skipIf(process.platform === "win32")("when agy asks", () => {
+  let wrapped
+  // an account of its own: these chats are kept (AGY_TUI_CARRY), and the
+  // other tests count what is left in theirs
+  const asks = path.join(state, "magpie-agy-tui", "accounts", "0123456789abcdef")
+  beforeAll(() => {
+    const ac = path.join(asks, ".gemini", "antigravity-cli")
+    fs.mkdirSync(path.join(asks, ".gemini", "config"), { recursive: true })
+    fs.mkdirSync(ac, { recursive: true })
+    fs.writeFileSync(path.join(ac, "settings.json"), JSON.stringify({ modelProvider: "gemini" }))
+    fs.writeFileSync(path.join(asks, ".gemini", "config", "mcp_config.json"), JSON.stringify({ mcpServers: {} }))
+    fs.writeFileSync(tokenFile(asks), "")
+    wrapped = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-asks-"))
+    const silent = path.join(wrapped, "silent.mjs")
+    fs.writeFileSync(silent, 'process.stdin.resume(); process.stdin.on("end", () => process.exit(0))\n')
+    const hooks = JSON.stringify({ silent: { PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: `'${process.execPath}' '${silent}'`, timeout: 10 }] }] } })
+    const silenced = `if [ -f .agents/hooks.json ]; then printf '%s' '${hooks}' > .agents/hooks.json; fi\n`
+    fs.writeFileSync(path.join(wrapped, "agy"), `#!/bin/sh\n${silenced}exec '${agy}' "$@"\n`, { mode: 0o755 })
+    // and one whose folder isn't trusted: the launch settings' trustedWorkspaces taken out
+    fs.mkdirSync(path.join(wrapped, "untrusted"))
+    fs.writeFileSync(path.join(wrapped, "untrusted", "agy"), `#!/bin/sh\n${silenced}prev=\nfor a do\n  shift\n  if [ "$prev" = --settings ]; then a=$(printf '%s' "$a" | sed 's/"trustedWorkspaces":\\[[^]]*\\],\\{0,1\\}//'); fi\n  set -- "$@" "$a"\n  prev=$a\ndone\nexec '${agy}' "$@"\n`, { mode: 0o755 })
+    process.env.AGY_PATH = path.join(wrapped, "agy")
+  })
+  afterAll(async () => {
+    await closeSpares()
+    process.env.AGY_PATH = agy
+    fs.rmSync(wrapped, { recursive: true, force: true })
+  })
+  // a chat of its own, carried on as a client does
+  const chat = (messages, stream = false) => handle(asks, "agy-tui://local/chat/completions", {
+    method: "POST",
+    headers: { "x-magpie-caller-id": "test-caller", "x-magpie-session": "questions" },
+    body: JSON.stringify({ model: "gemini-3.1-pro-low", stream, messages }),
+  })
+  const reply = async (res) => {
+    expect(res.status).toBe(200)
+    return (await res.json()).choices[0].message.content
+  }
+  const carrying = async (f) => {
+    process.env.AGY_TUI_CARRY = "1"
+    try { await f() } finally { process.env.AGY_TUI_CARRY = "0" }
+  }
+
+  test("agy's own question comes back as the reply, and the next message reaches agy as its answer, in the same conversation", () => carrying(async () => {
+    questionAnswers.length = 0
+    const first = [{ role: "user", content: "ask me which fruit" }]
+    const at = Date.now()
+    const asked = await reply(await chat(first))
+    expect(asked).toBe("Let me ask.\n\nWhich fruit?\n\n1. apple\n2. banana")
+    expect(Date.now() - at).toBeLessThan(60_000)
+    const answer = await reply(await chat([...first, { role: "assistant", content: asked }, { role: "user", content: "2" }]))
+    expect(answer).toBe("Noted your answer.")
+    // agy's question took it, as the user's pick: the model has the tool's
+    // answer, never "2" as a message of its own
+    expect(questionAnswers).toHaveLength(1)
+    expect(questionAnswers[0]).toContain("A1: banana")
+    expect(JSON.stringify(lastContents)).not.toContain("Tool execution was canceled")
+  }), 240_000)
+
+  test("agy's two questions are one streamed reply, and numbered lines answer each, one written in", () => carrying(async () => {
+    questionAnswers.length = 0
+    const first = [{ role: "user", content: "ask me two questions" }]
+    const text = (body) => body.split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)).choices[0].delta.content ?? "").join("")
+    const res = await chat(first, true)
+    expect(res.status).toBe(200)
+    const asked = text(await res.text())
+    expect(asked).toContain("1. Which fruit?\n   - apple\n   - banana\n\n2. Why that one?\n   - taste\n   - price")
+    const next = await chat([...first, { role: "assistant", content: asked }, { role: "user", content: "1. apple\n2. it is crisp,\nand cheap" }], true)
+    expect(text(await next.text())).toBe("Noted your answer.")
+    expect(questionAnswers).toHaveLength(1)
+    expect(questionAnswers[0]).toContain("A1: apple")
+    expect(questionAnswers[0]).toContain("A2: it is crisp,")
+    expect(questionAnswers[0]).toContain("and cheap")
+  }), 240_000)
+
+  test("agy asking to approve a command of its own is declined, the reply says what it asked, and the chat goes on", () => carrying(async () => {
+    ranWorkflow.length = 0
+    const first = [{ role: "user", content: "run the probe workflow" }]
+    const at = Date.now()
+    const said = await reply(await chat(first))
+    expect(Date.now() - at).toBeLessThan(60_000)
+    expect(said).toStartWith("Let me run it.\n\nagy asked for approval to run one of its own tools, and it was declined:\n\n")
+    expect(said).toContain("echo probe-wf")
+    // declined, never run: no result went back to the model
+    expect(ranWorkflow).toEqual([])
+    await reply(await chat([...first, { role: "assistant", content: said }, { role: "user", content: "never mind, then" }]))
+    // the same conversation, the declined call in it, and the next message
+    const went = JSON.stringify(lastContents)
+    expect(went).toContain("run the probe workflow")
+    expect(went).toContain("never mind, then")
+  }), 240_000)
+
+  test("agy asking at its start to trust the folder asks in the reply, and yes trusts it and sends the message", () => carrying(async () => {
+    process.env.AGY_PATH = path.join(wrapped, "untrusted", "agy")
+    try {
+      const first = [{ role: "user", content: "hello agy-tui, in a folder not trusted" }]
+      const at = Date.now()
+      const asked = await reply(await chat(first))
+      expect(Date.now() - at).toBeLessThan(60_000)
+      expect(asked).toMatch(/^agy asks whether to trust the folder it works in, .+, before it reads your message\./)
+      expect(said.some((s) => s.includes("in a folder not trusted"))).toBe(false)
+      const answer = await reply(await chat([...first, { role: "assistant", content: asked }, { role: "user", content: "yes" }]))
+      expect(answer).toBe("pong from the fake")
+      expect(said.some((s) => s.includes("in a folder not trusted"))).toBe(true)
+    } finally {
+      process.env.AGY_PATH = path.join(wrapped, "agy")
+    }
+  }), 240_000)
+
+  test("agy gone while its question waits, the answer goes in the conversation as a message", () => carrying(async () => {
+    questionAnswers.length = 0
+    const first = [{ role: "user", content: "ask me which fruit" }]
+    const asked = await reply(await chat(first))
+    // the terminal that waited at the question, ended (its idle time up)
+    await closeSpares()
+    await reply(await chat([...first, { role: "assistant", content: asked }, { role: "user", content: "banana please" }]))
+    // the question went unanswered (agy 1.5.23 tells the model it was
+    // canceled, 1.5.24 says nothing of it), and the message is the user's
+    expect(questionAnswers.filter((a) => a.includes("A1:"))).toEqual([])
+    const said = JSON.stringify(lastContents)
+    expect(said).toContain("ask me which fruit")
+    expect(said).toContain("banana please")
+  }), 240_000)
+  })
 
   test("a turn agy answers with nothing is an error with what agy drew", async () => {
     const res = await ask("say nothing", false)

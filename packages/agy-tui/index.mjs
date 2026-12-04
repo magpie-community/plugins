@@ -77,9 +77,15 @@ export const REPLIES = [
 const START_MS = 90_000
 const SUBMIT_MS = 60_000
 const PASTE_SETTLE_MS = 300
+// how long agy may take to draw what a key it was sent at its own prompt
+// does (a question's next choice, its next question)
+const KEY_MS = 5_000
 // how long agy may sit at its prompt after a turn before the transcript has
 // its answer
 const IDLE_MS = 5_000
+// how long after agy declined an approval at its prompt, back at it with
+// no answer in the transcript, the turn ends with what it has
+const DECLINED_IDLE_MS = 1_000
 // how often a running turn's reply is read from agy's store (live.mjs)
 const LIVE_POLL_MS = 100
 // how many LIVE_POLL_MS a turn that starts with a conversation waits for
@@ -792,30 +798,144 @@ export function askingApproval(screen) {
   return /^[ \t>]*1\.\s+Yes\b[^\n]*\n(?:[^\n]*\n){0,8}?[ \t>]*\d+\.\s+No, (?:deny|cancel)\b/m.test(String(screen ?? ""))
 }
 
-// waitingOnUser is what agy stopped to ask at its prompt, as an error
-// says it ("asked …"), or "" when it isn't asking: nothing here answers
-// agy's own prompts, so a request waiting on one would only wait out its
-// timeout (15 minutes for a turn). As agy 1.5.23 draws them:
-// - an approval of one of its own tools (askingApproval);
-// - its ask_question tool, which no permission rule covers: "Question 1/1:
-//   …", numbered choices, "↑/↓ Navigate · enter Select · esc Skip";
-// - the folder trust dialog, "Do you trust the contents of this project?";
-// - any other choice it draws in a turn, told by the "↑/↓ Navigate · …"
-//   hint at the foot of a screen that is busy (a reply's own text that
-//   quotes the hint is above the prompt box, never at the foot). The file
-//   and command pickers agy draws for a message's "@" or "/" ("… · tab
-//   Complete") are agy reading the message, not asking.
+// promptKind is which prompt of its own agy stopped at, or "" when it
+// isn't asking, as agy 1.5.23 and 1.5.24 draw them:
+// - "approval": an approval of one of its own tools (askingApproval),
+//   declined at once (decline in launch);
+// - "question": its ask_question tool, which no permission rule covers:
+//   "Question 1/2: …", numbered choices ending in "Write-in...",
+//   "↑/↓ Navigate · … · esc Skip"; the turn ends with the question as its
+//   reply and the next message answers it (answerQuestions);
+// - "trust": the folder trust dialog, "Do you trust the contents of this
+//   project?", which the launch settings' trustedWorkspaces keep away;
+// - "choice": any other choice it draws in a turn, told by the "↑/↓
+//   Navigate · …" hint at the foot of a screen that is busy (a reply's own
+//   text that quotes the hint is above the prompt box, never at the foot).
+//   The file and command pickers agy draws for a message's "@" or "/" ("…
+//   · tab Complete") are agy reading the message, not asking.
 // A screen back at agy's prompt asks nothing, whatever its text quotes.
-export function waitingOnUser(screen) {
+export function promptKind(screen) {
   const s = String(screen ?? "")
   if (s.includes(READY)) return ""
-  if (askingApproval(s)) return "asked to approve one of its own tools"
-  if (/^[ \t]*Question \d+\/\d+:/m.test(s) && /esc Skip/.test(s)) return "asked a question of its own (its ask_question tool)"
-  if (/Do you trust the contents of this project\?/.test(s) && /Yes, I trust this folder/.test(s)) return "asked whether to trust the folder"
-  if (!s.includes(BUSY)) return ""
+  if (askingApproval(s)) return "approval"
+  // a question or the trust dialog is asking while its own lines are at
+  // the foot: the trust dialog stays drawn above agy's screen once it is
+  // answered
   const foot = s.split("\n").filter((l) => l.trim()).slice(-4)
-  if (foot.some((l) => /^\s*↑\/↓ Navigate · /.test(l) && !l.includes("tab Complete"))) return "asked the user to choose"
+  if (/^[ \t]*Question \d+\/\d+:/m.test(s) && foot.some((l) => /esc (?:Skip|Back)/.test(l))) return "question"
+  if (/Do you trust the contents of this project\?/.test(s) && foot.some((l) => /^[ \t>]*(?:Yes, I trust this folder|No, exit)\b/.test(l))) return "trust"
+  if (!s.includes(BUSY)) return ""
+  if (foot.some((l) => /^\s*↑\/↓ Navigate · /.test(l) && !l.includes("tab Complete"))) return "choice"
   return ""
+}
+
+const ASKED = {
+  approval: "asked to approve one of its own tools",
+  question: "asked a question of its own (its ask_question tool)",
+  trust: "asked whether to trust the folder",
+  choice: "asked the user to choose",
+}
+
+// waitingOnUser is what agy stopped to ask at its prompt, as an error says
+// it ("asked …"), or "" when it isn't asking
+export function waitingOnUser(screen) {
+  return ASKED[promptKind(screen)] ?? ""
+}
+
+// choicesOf is the choices agy draws below the last line `from` matches
+// (from it, `inclusive`, when it is the first choice), down to its "↑/↓
+// Navigate" hint: each one's text, its number when it has one, and
+// whether it is the one picked ("> ")
+export function choicesOf(screen, from, inclusive = false) {
+  const lines = String(screen ?? "").split("\n")
+  const at = lines.findLastIndex((l) => from.test(l))
+  if (at < 0) return []
+  const out = []
+  for (const l of lines.slice(inclusive ? at : at + 1)) {
+    if (/↑\/↓ Navigate|^\s*enter (?:Submit|Confirm)/.test(l) || l.includes(BUSY) || l.includes(READY)) break
+    const m = /^[ \t]*(>)?[ \t]*(?:(\d+)\.\s+)?(\S.*?)\s*$/.exec(l)
+    if (m) out.push({ n: m[2] ? Number(m[2]) : null, text: m[3], picked: Boolean(m[1]) })
+  }
+  return out
+}
+
+// questionsOf is what agy's ask_question asks, [{ question, options }]:
+// the arguments of the conversation's last call of it in its transcript,
+// as agy writes the call before it draws the question, else what the
+// screen shows (each question, the options of the one shown)
+export function questionsOf(brain, id, screen) {
+  let rows = []
+  try { rows = fs.readFileSync(transcriptOf(brain, id), "utf8").trimEnd().split("\n") } catch {}
+  for (const line of rows.reverse()) {
+    let row
+    try { row = JSON.parse(line) } catch { continue }
+    if (row.type !== "PLANNER_RESPONSE" || !Array.isArray(row.tool_calls)) continue
+    const call = row.tool_calls.findLast((c) => c?.name === "ask_question")
+    const qs = call?.args?.questions
+    if (Array.isArray(qs) && qs.length && qs.every((q) => typeof q?.question === "string")) {
+      return qs.map((q) => ({ question: q.question, options: Array.isArray(q.options) ? q.options.map(String) : [] }))
+    }
+    break
+  }
+  const s = String(screen ?? "")
+  const shown = /^[ \t]*Question (\d+)\/\d+:\s*(.*)$/m.exec(s)
+  const asked = s.split("\n").map((l) => /^\? (.+)$/.exec(l.trim())?.[1]).filter((q) => q && q !== "for shortcuts")
+  const options = choicesOf(s, /^[ \t]*Question \d+\/\d+:/).filter((c) => c.n && !/^Write-in/.test(c.text)).map((c) => c.text)
+  if (!asked.length && shown) asked.push(shown[2])
+  return asked.map((question, i) => ({ question, options: shown && Number(shown[1]) === i + 1 ? options : [] }))
+}
+
+// questionText is agy's questions as a reply the client shows: one with
+// its numbered options, several numbered, each with its options
+export function questionText(qs) {
+  if (qs.length === 1) return [qs[0].question, ...(qs[0].options.length ? ["", ...qs[0].options.map((o, i) => `${i + 1}. ${o}`)] : [])].join("\n")
+  return [
+    ...qs.map((q, i) => [`${i + 1}. ${q.question}`, ...q.options.map((o) => `   - ${o}`)].join("\n")),
+    "Answer each on its own line, by its number: 1. …, 2. …",
+  ].join("\n\n")
+}
+
+// answersOf splits a message into the answers to n questions: lines
+// numbered 1 to n ("1. …", "2) …", "A2: …") are one each; a message that
+// isn't numbered so answers the first, and each other one points to it
+export function answersOf(text, n) {
+  const t = String(text ?? "").trim()
+  if (n <= 1) return [t]
+  const mark = /^[ \t]*(?:[AQ])?(\d+)[ \t]*[.):：、][ \t]*/i
+  const parts = []
+  for (const line of t.split("\n")) {
+    const m = mark.exec(line)
+    if (m && Number(m[1]) === parts.length + 1) parts.push(line.slice(m[0].length))
+    else if (parts.length) parts[parts.length - 1] += `\n${line}`
+    else return [t, ...Array(n - 1).fill("See A1.")]
+  }
+  if (parts.length !== n) return [t, ...Array(n - 1).fill("See A1.")]
+  return parts.map((p) => p.trim())
+}
+
+// declinedNote is a reply's word on the approvals agy asked for and was
+// declined (decline), each with what agy asked
+export function declinedNote(asked) {
+  const which = asked.length === 1 ? "one of its own tools, and it was" : "its own tools, and each was"
+  return [`agy asked for approval to run ${which} declined:`, ...asked.filter(Boolean)].join("\n\n")
+}
+
+// joined is a reply's words and what is added after them
+export function joined(text, more) {
+  return [text, more].filter(Boolean).join("\n\n")
+}
+
+// optionFor is the choice of agy's question an answer picks: an option
+// by its number or its words (case and a closing stop aside), else
+// "Write-in...", which takes the answer as it is
+export function optionFor(answer, choices) {
+  const plain = (s) => String(s).trim().toLowerCase().replace(/[.。!！]+$/, "")
+  const a = plain(answer)
+  const options = choices.filter((c) => c.n && !/^Write-in/.test(c.text))
+  return (/^\d+$/.test(a) && options.find((c) => c.n === Number(a))) ||
+    options.find((c) => plain(c.text) === a) ||
+    choices.find((c) => c.n && /^Write-in/.test(c.text)) ||
+    null
 }
 
 // screenTail is what agy drew last, for an error: its warning when it
@@ -989,8 +1109,8 @@ function dropSpare(key) {
   return closed
 }
 
-function leaveSpare(key, opts, terminal) {
-  if (process.env.AGY_TUI_SPARES === "0" || spares.has(key)) return
+function leaveSpare(key, opts, terminal, always = false) {
+  if ((process.env.AGY_TUI_SPARES === "0" && !always) || spares.has(key)) return
   while (spares.size >= MAX_SPARES) dropSpare(spares.keys().next().value)
   const started = terminal ? Promise.resolve(terminal) : launch(opts)
   started.catch(() => {})
@@ -1133,6 +1253,8 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   let live
   let activeConversation = conversation
   let checkedResume = false
+  // agy asked whether to trust the folder as it started (booted)
+  let trustAsked = false
   const publish = (reply) => {
     let grew = false
     for (const k of ["text", "thinking"]) {
@@ -1222,15 +1344,16 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   }
 
   // waitFor resolves once ok() holds; ms is how long it may take, or a
-  // function giving the time it must hold by
-  const waitFor = (what, ok, ms) => new Promise((resolve, reject) => {
+  // function giving the time it must hold by. agy stopping at a prompt of
+  // its own ends the wait at once, its kind in the error's `asking` (the
+  // answer's wait and the start's handle some), unless the wait is one
+  // that answers a prompt (`answering`)
+  const waitFor = (what, ok, ms, answering = false) => new Promise((resolve, reject) => {
     const end = typeof ms === "function" ? ms : ((at) => () => at)(Date.now() + ms)
     const secs = Math.round((typeof ms === "function" ? turnTimeout() : ms) / 1000)
     const check = () => {
-      // agy stopped at a prompt of its own: every wait (its start, the
-      // message, the answer) ends now with what it drew
-      const asking = waitingOnUser(screen)
-      if (asking) return done(() => reject(new Failure(502, `agy ${asking}, which this plugin never answers:\n${screenTail(screen, 12)}`)))
+      const kind = answering ? "" : promptKind(screen)
+      if (kind) return done(() => reject(Object.assign(new Failure(502, `agy ${ASKED[kind]}, which this plugin can't answer:\n${screenTail(screen, 12)}`), { asking: kind })))
       if (ok()) return done(resolve)
       if (sig?.aborted) return done(() => reject(new Failure(499, "the request was cancelled")))
       if (ended) return done(() => reject(new Failure(502, `agy ended ${what}: ${errorLine || ended.error || `exit ${ended.code}`}${screenTail(screen) ? `\n${screenTail(screen)}` : ""}`)))
@@ -1262,22 +1385,17 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         fs.writeFileSync(path.join(ownHome, ".gemini", "config", "mcp_config.json"), JSON.stringify(mcpConfig(mcp, tools)), { mode: 0o600 })
       }
       send({ start: { path: agy, args, dir: ws, replies: REPLIES } })
-      await waitFor("prompt", ready, START_MS)
-      // a message sent before agy listed the tools may find none of them
-      if (withTools) await waitFor("tools listed", () => listed, LISTED_MS)
-      // agy settles what a conversation takes of the workspace (the
-      // AGENTS.md rule, the MCP servers, the hooks) by the experiments it
-      // fetches once signed in, as the first message goes. One typed
-      // sooner waits for them about 3s and goes without: the model has
-      // agy's own tools and not the caller's, no hook turns them away, and
-      // every call is refused by rule or waits at agy's prompt (agy 1.5.23,
-      // measured). An agy started for a carried-on chat is at its prompt in
-      // half a second, before them; its message waits, a bounded time, and
-      // goes on without them if they don't come or agy couldn't fetch them.
-      let fetched = false
-      await waitFor("experiments", () => fetched ||= experimented(home, ws, logsBefore), experimentsTimeout()).catch((error) => {
-        if (error.status !== 504) throw error
-      })
+      try {
+        await waitFor("prompt", ready, START_MS)
+      } catch (error) {
+        // the settings trust the folder, so agy shouldn't ask; one that
+        // does anyway waits there for the request, which asks the user
+        // (begin)
+        if (error.asking !== "trust") throw error
+        trustAsked = true
+        return
+      }
+      await settle()
     } catch (error) {
       await cleanup()
       throw error
@@ -1285,6 +1403,79 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   })()
   // told to the request that begins, not before
   booted.catch(() => {})
+
+  // what agy does after its prompt shows, before it takes a message
+  async function settle() {
+    // a message sent before agy listed the tools may find none of them
+    if (withTools) await waitFor("tools listed", () => listed, LISTED_MS)
+    // agy settles what a conversation takes of the workspace (the
+    // AGENTS.md rule, the MCP servers, the hooks) by the experiments it
+    // fetches once signed in, as the first message goes. One typed
+    // sooner waits for them about 3s and goes without: the model has
+    // agy's own tools and not the caller's, no hook turns them away, and
+    // every call is refused by rule or waits at agy's prompt (agy 1.5.23,
+    // measured). An agy started for a carried-on chat is at its prompt in
+    // half a second, before them; its message waits, a bounded time, and
+    // goes on without them if they don't come or agy couldn't fetch them.
+    let fetched = false
+    await waitFor("experiments", () => fetched ||= experimented(home, ws, logsBefore), experimentsTimeout()).catch((error) => {
+      if (error.status !== 504) throw error
+    })
+  }
+
+  // pick moves agy's highlight onto the choice `want` finds, of those
+  // choicesOf reads below `from`, and presses enter
+  const pick = async (what, from, want, inclusive = false) => {
+    for (let i = 0; i < 16; i++) {
+      const choices = choicesOf(screen, from, inclusive)
+      const to = choices.findIndex(want)
+      const at = choices.findIndex((c) => c.picked)
+      if (to < 0 || at < 0) throw new Failure(502, `agy's ${what} shows no choice to pick:\n${screenTail(screen, 12)}`)
+      if (to === at) {
+        send({ write: "\r" })
+        return choices[to]
+      }
+      send({ write: to > at ? "\x1b[B" : "\x1b[A" })
+      await waitFor(what, () => choicesOf(screen, from, inclusive).findIndex((c) => c.picked) !== at, KEY_MS, true)
+    }
+    throw new Failure(502, `agy's ${what}: the choice couldn't be reached:\n${screenTail(screen, 12)}`)
+  }
+
+  // answerQuestions answers agy's ask_question with a message: each
+  // question by its option when the answer names one, else written in
+  const answerQuestions = async (text) => {
+    const shown = /^[ \t]*Question \d+\/(\d+):/m.exec(screen)
+    const n = Number(shown?.[1]) || 1
+    const answers = answersOf(text, n)
+    const from = /^[ \t]*Question \d+\/\d+:/
+    for (let i = 1; i <= n; i++) {
+      const at = new RegExp(`^[ \\t]*Question ${i}/${n}:`, "m")
+      await waitFor("question", () => at.test(screen), KEY_MS, true)
+      const choice = optionFor(answers[i - 1], choicesOf(screen, from))
+      if (!choice) throw new Failure(502, `agy's question takes none of its options as the answer:\n${screenTail(screen, 12)}`)
+      await pick("question", from, (c) => c.n === choice.n)
+      if (!/^Write-in/.test(choice.text)) continue
+      await waitFor("question", () => /Your answer:/.test(screen), KEY_MS, true)
+      send({ write: `\x1b[200~${answers[i - 1]}\x1b[201~` })
+      await new Promise((r) => setTimeout(r, PASTE_SETTLE_MS))
+      send({ write: "\r" })
+    }
+    await waitFor("answer to its question", () => promptKind(screen) !== "question", SUBMIT_MS, true)
+  }
+
+  // decline says no to agy's approval of one of its own tools ("No, deny
+  // …", "No, cancel"), never yes: the caller's tools are the turn's, and
+  // the hook (default-agent.mjs) turns agy's own down when it decides in
+  // time. What agy asked, for the reply.
+  const decline = async () => {
+    const lines = screen.split("\n").map((l) => l.trimEnd())
+    const yes = lines.findIndex((l) => /^[ \t>]*1\.\s+Yes\b/.test(l))
+    const head = lines.slice(0, yes).findLastIndex((l) => /^\s*●/.test(l))
+    const asked = lines.slice(head < 0 ? Math.max(0, yes - 4) : head, yes).map((l) => l.trim().replace(/\s*\(ctrl\+o to expand\)$/, "")).filter(Boolean)
+    await pick("approval", /^[ \t>]*1\.\s+Yes\b/, (c) => /^No, (?:deny|cancel)\b/.test(c.text), true)
+    await waitFor("approval declined", () => promptKind(screen) !== "approval", SUBMIT_MS, true)
+    return asked.join("\n")
+  }
 
   // begin types a request into this agy, its files and then its message,
   // and resolves with the turn once agy has it
@@ -1299,6 +1490,21 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
     } catch (error) {
       error.boot = true
       throw error
+    }
+    if (trustAsked) {
+      // the request that met agy asking to trust the folder asks the user
+      // in its reply, this agy waiting at the question (handle); the next
+      // one, told yes, trusts it and types the first one's message
+      if (!req.trust) throw Object.assign(new Failure(502, `agy ${ASKED.trust}`), { trusting: { terminal, ws, prompt: req.prompt, media } })
+      try {
+        await pick("trust", /Do you trust the contents of this project\?/, (c) => /^Yes, I trust this folder/.test(c.text))
+        await waitFor("prompt", ready, START_MS, true)
+        trustAsked = false
+        await settle()
+      } catch (error) {
+        await cleanup()
+        throw error
+      }
     }
     if (conversation && !checkedResume) {
       // agy that ignored the conversation (its log says it found none) has
@@ -1346,7 +1552,15 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       } catch (error) {
         throw new Failure(500, `agy-tui couldn't ready the turn's folder: ${error.message}`)
       }
-      if (files.length) {
+      const answering = promptKind(screen) === "question"
+      if (answering) {
+        // agy waits at its own question, which the turn before gave the
+        // user as its reply: the message is the answer. agy writes it to
+        // its transcript as "A1: …", what the answer is found after. The
+        // images and videos go to no question.
+        prompt = "A1:"
+        await answerQuestions(req.prompt)
+      } else if (files.length) {
         // pasted alone, the paths are attached, as files dragged onto the
         // terminal are; the turn waits until agy shows every one attached,
         // so a path agy took for text is never sent as the message. More
@@ -1364,12 +1578,15 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
           throw new Failure(502, `agy didn't attach the ${files.length === 1 ? kindOf(media[0].type) : `${files.length} files`} (it shows ${attached(screen)})${screenTail(screen) ? `:\n${screenTail(screen)}` : ""}`)
         }
       }
-      send({ write: `\x1b[200~${prompt}\x1b[201~` })
-      await new Promise((r) => setTimeout(r, PASTE_SETTLE_MS))
-      send({ write: "\r" })
+      if (!answering) {
+        send({ write: `\x1b[200~${prompt}\x1b[201~` })
+        await new Promise((r) => setTimeout(r, PASTE_SETTLE_MS))
+        send({ write: "\r" })
+      }
       // agy has the message once it is in a turn, or its transcript has it
-      // (a turn that failed at once may never draw "esc to cancel")
-      await waitFor("turn", () => screen.includes(BUSY) || Boolean(answerOf(brain, before, prompt, null, from, owns)), SUBMIT_MS)
+      // (a turn that failed at once may never draw "esc to cancel"); a
+      // prompt of its own agy stops at is the answer's to meet
+      await waitFor("turn", () => screen.includes(BUSY) || Boolean(answerOf(brain, before, prompt, null, from, owns)), SUBMIT_MS, true)
     } catch (error) {
       await cleanup()
       throw error
@@ -1473,33 +1690,57 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         // back at its prompt with nothing in the transcript for a while:
         // the turn failed, and what agy drew says why (a quota, a refusal)
         let idleSince = 0
-        // agy stopping at a prompt of its own (an approval, a question)
-        // would wait out the turn's timeout: waitFor ends the turn now,
-        // with what agy drew
-        await waitFor("answer", () => {
-          if (pending.size) {
-            until = Date.now() + turnTimeout()
-            idleSince = 0
-            return false
-          }
-          if (!ready()) {
-            idleSince = 0
-            if (Date.now() - polled >= LIVE_POLL_MS) {
-              polled = Date.now()
-              if (!found?.id) look()
-              if (found?.id && storeBaselineKnown) publish(liveReply(home, found.id, stepBase))
+        // agy stopping at a prompt of its own would wait out the turn's
+        // timeout, so waitFor ends the wait at once: an approval of one of
+        // agy's own tools is declined and the turn goes on, its reply
+        // saying so; its own question ends the turn with the question as
+        // the reply, agy waiting at it for the answer (begin); any other
+        // ends it with what agy drew
+        const declined = []
+        let asked = false
+        for (;;) try {
+          await waitFor("answer", () => {
+            if (pending.size) {
+              until = Date.now() + turnTimeout()
+              idleSince = 0
+              return false
             }
-            return false
+            if (!ready()) {
+              idleSince = 0
+              if (Date.now() - polled >= LIVE_POLL_MS) {
+                polled = Date.now()
+                if (!found?.id) look()
+                if (found?.id && storeBaselineKnown) publish(liveReply(home, found.id, stepBase))
+              }
+              return false
+            }
+            look()
+            if (found?.answer) return true
+            idleSince ||= Date.now()
+            // agy declined at its prompt calls the model no more
+            return Date.now() - idleSince > (declined.length ? DECLINED_IDLE_MS : IDLE_MS)
+          }, () => until)
+          break
+        } catch (error) {
+          if (error.asking === "approval") {
+            declined.push(await decline())
+            until = Date.now() + turnTimeout()
+            continue
           }
-          look()
-          if (found?.answer) return true
-          idleSince ||= Date.now()
-          return Date.now() - idleSince > IDLE_MS
-        }, () => until)
-        if (!found?.answer) throw new Failure(502, `agy answered nothing${screenTail(screen) ? `:\n${screenTail(screen)}` : ""}`)
+          if (error.asking !== "question") throw error
+          asked = true
+          break
+        }
+        look()
+        if (!found?.answer && !declined.length && !asked) throw new Failure(502, `agy answered nothing${screenTail(screen) ? `:\n${screenTail(screen)}` : ""}`)
         // the whole of it, read before the conversation goes
-        if (storeBaselineKnown) publish(liveReply(home, found.id, stepBase))
-        last = { text: found.answer, usage: await spent() ?? { magpie_usage_state: "unavailable" } }
+        if (storeBaselineKnown && found?.id) publish(liveReply(home, found.id, stepBase))
+        const qs = asked ? questionsOf(brain, found?.id, screen) : []
+        const more = asked
+          ? (qs.length ? questionText(qs) : screenTail(screen, 12))
+          : declined.length ? declinedNote(declined) : ""
+        const base = found?.answer ?? ""
+        last = { text: joined(base, more), base, more, usage: await spent() ?? { magpie_usage_state: "unavailable" } }
       } catch (error) {
         last = { error }
       } finally {
@@ -1515,8 +1756,10 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
           activeConversation = id
           const next = { agy, home, model, tools, helper, conversation: id, scope }
           const key = spareKey(next)
-          const reused = !ended && !cleaning && leaveSpare(key, next, terminal)
-          keep(home, scope, turn.messages, id, [found.answer, since(turn, live.text)], { ws, ownHome }, reused ? key : null, reused ? null : leaving(cleanup()))
+          // agy waiting at its question is kept for the answer, spares or
+          // not: one started again has it cancelled
+          const reused = !ended && !cleaning && leaveSpare(key, next, terminal, promptKind(screen) === "question")
+          keep(home, scope, turn.messages, id, [last.text, joined(since(turn, live.text), last.more)], { ws, ownHome }, reused ? key : null, reused ? null : leaving(cleanup()))
         } else {
           await leaving(cleanup().then(() => forget(brain, id)))
         }
@@ -1907,7 +2150,8 @@ async function answered(id, model, turn, parallel) {
     stopped(turn, s.calls)
     return completion(id, model, { content: text || null, ...reasoning, tool_calls: s.calls.map((call) => toolCallOf(call)) }, "tool_calls", s.usage)
   }
-  return completion(id, model, { content: turn.sent ? since(turn, turn.live.text) || s.text : s.text, ...reasoning }, "stop", s.usage)
+  const said = (turn.sent && since(turn, turn.live.text)) || (s.base ?? s.text)
+  return completion(id, model, { content: s.more ? joined(said, s.more) : said, ...reasoning }, "stop", s.usage)
 }
 
 // streamOf sends the turn's reply up to its next stop as agy's model
@@ -1969,7 +2213,9 @@ export function streamOf(id, model, turn, parallel = true) {
           c.enqueue(enc.encode(chunk({ tool_calls: s.calls.map(toolCallOf) })))
           c.enqueue(enc.encode(chunk({}, "tool_calls", s.usage)))
         } else {
+          // what agy asked or was declined goes after the words sent
           if (!sent && s.text) c.enqueue(enc.encode(chunk({ content: s.text })))
+          else if (sent && s.more) c.enqueue(enc.encode(chunk({ content: `\n\n${s.more}` })))
           c.enqueue(enc.encode(chunk({}, "stop", s.usage)))
         }
       } catch (error) {
@@ -1982,6 +2228,78 @@ export function streamOf(id, model, turn, parallel = true) {
     },
     cancel() { halt() },
   })
+}
+
+// ---- agy asking to trust its folder
+//
+// The settings agy starts with trust its folder (trustedWorkspaces), so it
+// shouldn't ask. If it does anyway, the request's reply asks the user, agy
+// waiting at its dialog, and the next message says: yes trusts the folder
+// and types the first message in; anything else leaves it and sends
+// nothing.
+const trusting = new Map()
+const MAX_TRUSTING = 8
+
+// trustQuestion is the reply that asks
+export function trustQuestion(ws) {
+  return `agy asks whether to trust the folder it works in, ${ws}, before it reads your message. It is a new, empty folder of its own. Reply "yes" to trust it and send your message; anything else leaves it untrusted and sends nothing.`
+}
+
+export const NOT_TRUSTED = "The folder was left untrusted, and your message wasn't sent to agy."
+
+// saysYes is whether a message says yes to trusting the folder
+export function saysYes(text) {
+  return /^\s*(?:1|y|yes|ok(?:ay)?|sure|trust(?: it)?|i trust(?: it| this folder)?|yes,? i trust this folder|是|是的|好|好的|可以|信任|确定)\s*[.!。！]?\s*$/i.test(String(text ?? ""))
+}
+
+function holdTrusting(home, scope, messages, t) {
+  const key = JSON.stringify([home, keptKey(scope, messages)])
+  trusting.get(key)?.terminal.close()
+  trusting.delete(key)
+  while (trusting.size >= MAX_TRUSTING) {
+    const [oldest, e] = trusting.entries().next().value
+    trusting.delete(oldest)
+    clearTimeout(e.timer)
+    e.terminal.close()
+  }
+  const text = trustQuestion(t.ws)
+  const timer = setTimeout(() => {
+    if (trusting.get(key)?.terminal !== t.terminal) return
+    trusting.delete(key)
+    t.terminal.close()
+  }, SPARE_IDLE_MS)
+  timer.unref?.()
+  trusting.set(key, { ...t, reply: replyKey(text), timer })
+  return text
+}
+
+// trustedNext is the waiting trust question a request's chat answers,
+// taken off the list, with whether it said yes, or null
+function trustedNext(home, scope, messages) {
+  if (!trusting.size || !Array.isArray(messages)) return null
+  const j = messages.findLastIndex((m) => m?.role === "assistant")
+  const tail = messages.slice(j + 1)
+  if (j < 0 || !tail.length || !tail.every((m) => m?.role === "user")) return null
+  const key = JSON.stringify([home, keptKey(scope, messages.slice(0, j))])
+  const e = trusting.get(key)
+  if (!e || e.reply !== replyKey(messages[j].content)) return null
+  trusting.delete(key)
+  clearTimeout(e.timer)
+  let text = ""
+  try { text = turnOf(tail, Infinity).prompt } catch {}
+  return { ...e, yes: saysYes(text) }
+}
+
+// told is a turn whose one stop is a reply agy didn't write
+function told(text) {
+  return {
+    live: { text: "", thinking: "", listeners: new Set() },
+    sent: "",
+    thought: "",
+    next: async () => ({ text, base: text, usage: { magpie_usage_state: "unavailable" } }),
+    watch() {},
+    close() {},
+  }
 }
 
 function respond(id, model, turn, body) {
@@ -2074,9 +2392,16 @@ export async function handle(home, input, init = {}) {
   if (refusal) return jsonError(503, refusal)
   let turn
   let carried = null
+  let messages = null
   try {
     const tools = mcpToolsOf(body)
-    const messages = continued(body.messages)
+    messages = continued(body.messages)
+    const trust = trustedNext(home, scope, messages)
+    if (trust && !trust.yes) {
+      trust.terminal.close()
+      return respond(id, model, told(NOT_TRUSTED), body)
+    }
+    if (trust) return respond(id, model, await trust.terminal.begin({ prompt: trust.prompt, media: trust.media, signal, messages, trust: true }), body)
     const resumable = (await agyHelp(agy)).includes("--conversation")
     let paste = null
     const rebuild = () => {
@@ -2118,6 +2443,7 @@ export async function handle(home, input, init = {}) {
       }
     }
   } catch (error) {
+    if (error.trusting) return respond(id, model, told(holdTrusting(home, scope, messages, error.trusting)), body)
     // a conversation taken for a turn that never began is in a state
     // nothing knows
     if (carried) forget(brainOf(home), carried.id)
