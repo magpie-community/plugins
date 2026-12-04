@@ -472,10 +472,46 @@ export function fileSignIn(home = os.homedir()) {
   }
 }
 
+// A new agy, on its first session, resumes every conversation that
+// antigravity-cli/jetbox_summaries_proto.pb lists as running, as if agy had
+// crashed: "[Notice] All your background tasks have been stopped due to
+// server restart … Please resume your work", and a model call with the
+// conversation's whole context. Every agy of the bridge keeps that file in
+// one folder, and a conversation whose agy waits for its client's tool
+// result is running there, so each agy started meanwhile (a subagent, a
+// side request, another conversation, a spare taken) sent the waiting
+// conversation's context again under its own system instruction: nothing
+// cached, billed to the account, and recorded in that conversation's own
+// store, where the bridge read it as the conversation's own next call
+// (9,802 uncached) and then stopped trusting the store for estimates
+// (liuyuexue2020 on X: 14.7% cached). A folder where the file goes leaves
+// agy nothing to read or write there, so a new agy finds nothing to
+// resume. agy still keeps every conversation (and conversation_summaries.db),
+// and session/resume works without the file. Only in folders no one
+// else's agy uses: on ~/.gemini the file lists the user's own
+// conversations.
+const summariesHeld = new Set()
+
+export async function holdSummaries(geminiDir) {
+  if (!geminiDir || summariesHeld.has(geminiDir)) return
+  if (path.resolve(geminiDir) === path.join(os.homedir(), ".gemini")) return
+  const at = path.join(geminiDir, "antigravity-cli", "jetbox_summaries_proto.pb")
+  try {
+    const stat = await fs.promises.lstat(at).catch(() => null)
+    if (stat && !stat.isDirectory()) await fs.promises.rm(at, { force: true })
+    await fs.promises.mkdir(at, { recursive: true, mode: 0o700 })
+    summariesHeld.add(geminiDir)
+  } catch {}
+}
+
 export async function geminiDirArgs(agyPath, env = process.env) {
   // an account with a home of its own (account.mjs) keeps its sign-in in
   // a file under that home's .gemini, which agy reads only as its own
-  if (currentHome()) return { args: [], dir: null }
+  const home = currentHome()
+  if (home) {
+    if (fs.existsSync(home)) await holdSummaries(path.join(home, ".gemini"))
+    return { args: [], dir: null }
+  }
   let dir = bridgeGeminiDir(env)
   if (!dir || (!env.AGY_BRIDGE_GEMINI_DIR && fileSignIn())) {
     // agy stays on its own ~/.gemini, unless the app's gateway is on there:
@@ -491,6 +527,7 @@ export async function geminiDirArgs(agyPath, env = process.env) {
   } catch {
     return { args: [], dir: null }
   }
+  await holdSummaries(dir)
   return { args: ["--gemini-dir", dir], dir }
 }
 
