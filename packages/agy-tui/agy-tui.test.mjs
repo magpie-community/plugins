@@ -1251,11 +1251,11 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     const turnRec = () => JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
     const startRec = () => JSON.parse(fs.readFileSync(record, "utf8"))
     const brain = path.join(home, ".gemini", "antigravity-cli", "brain")
-    const chat = (messages, more = {}) => handle(home, "agy-tui://local/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-3.1-pro-low", messages, ...more }) })
-    const say = async (answer, messages, more) => {
+    const chat = (messages, more = {}, account = home) => handle(account, "agy-tui://local/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-3.1-pro-low", messages, ...more }) })
+    const say = async (answer, messages, more, account) => {
       set("FAKE_TUI_ANSWER", answer)
       fs.rmSync(record, { force: true })
-      const res = await chat(messages, more)
+      const res = await chat(messages, more, account)
       expect(res.status).toBe(200)
       return (await res.json()).choices[0].message
     }
@@ -1315,26 +1315,30 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     // turn, a cache that never holds (plugins#1963, seen with agy 1.5.23)
     test("a conversation carried on runs in the folders its turn before ran in, its HOME with tools too; a folder taken gets one of its own", async () => {
       set("AGY_PATH", resumes)
+      const account = path.join(tmp, "workspace-reuse-account")
+      fs.mkdirSync(path.dirname(tokenFile(account)), { recursive: true })
+      fs.writeFileSync(tokenFile(account), "")
       const withTools = { tools: [READ] }
       const m1 = [{ role: "user", content: "same folders" }]
-      await say("folders kept", m1, withTools)
+      await say("folders kept", m1, withTools, account)
       const first = startRec()
       const id = `fake-conversation-${turnRec().pid}`
-      expect(first.home).not.toBe(home)
+      expect(first.home).not.toBe(account)
       await settled()
       expect(fs.existsSync(first.dir)).toBe(false)
       const m2 = [...m1, { role: "assistant", content: "folders kept" }, { role: "user", content: "again" }]
-      await say("again kept", m2, withTools)
+      await say("again kept", m2, withTools, account)
       expect(turnRec().conversation).toBe(id)
       expect(startRec()).toMatchObject({ dir: first.dir, home: first.home })
       // and across a restart: the list keeps the paths
-      expect(JSON.parse(fs.readFileSync(keptFile, "utf8")).kept.some((e) => e.place?.ws === first.dir && e.place?.ownHome === first.home)).toBe(true)
+      const accountKept = path.join(account, "agy-tui-conversations.json")
+      expect(JSON.parse(fs.readFileSync(accountKept, "utf8")).kept.some((e) => e.place?.ws === first.dir && e.place?.ownHome === first.home)).toBe(true)
       // a folder something else has now is never shared
       await settled()
       fs.mkdirSync(first.dir)
       try {
         const m3 = [...m2, { role: "assistant", content: "again kept" }, { role: "user", content: "once more" }]
-        await say("elsewhere", m3, withTools)
+        await say("elsewhere", m3, withTools, account)
         expect(turnRec().conversation).toBe(id)
         expect(startRec().dir).not.toBe(first.dir)
         expect(fs.existsSync(first.dir)).toBe(true)
