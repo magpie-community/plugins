@@ -440,8 +440,15 @@ class Conv {
       VIBE_INCLUDE_COMMIT_SIGNATURE: "false",
       VIBE_ENABLED_TOOLS: JSON.stringify(["host_*"]),
       ...(tools.list.length ? {
+        // the tools' fingerprint is in args so Vibe's tool cache tells two
+        // lists apart: Vibe keeps a stdio server's tools/list for a day
+        // under the server's config with its env values left out
+        // (_server_fingerprint in vibe/app_server/_mcp_auth.py), and the
+        // control port and token are all that differs between two
+        // conversations' servers. Without it a conversation got the tools of
+        // the first one Vibe cached, and a tool only it has was never called
         VIBE_MCP_SERVERS: JSON.stringify([{
-          name: "host", transport: "stdio", command: process.execPath, args: [MCP_SERVER],
+          name: "host", transport: "stdio", command: process.execPath, args: [MCP_SERVER, tools.fingerprint],
           env: { VIBE_BRIDGE_CONTROL_PORT: String(control.address().port), VIBE_BRIDGE_TOKEN: token },
           tool_timeout_sec: Math.ceil(b.toolWaitMs / 1000) + 60, startup_timeout_sec: 30,
         }]),
