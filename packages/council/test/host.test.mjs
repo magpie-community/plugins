@@ -81,7 +81,9 @@ function freePort() {
 }
 
 function startHost(options, env) {
-  const proc = spawn(process.execPath, [runner, moduleUrl, JSON.stringify(options)], {
+  // A plain Node runtime: the test runner may be Bun, and nesting Bun inside
+  // Bun hides which runtime a timeout came from.
+  const proc = spawn(process.env.COUNCIL_TEST_NODE || "node", [runner, moduleUrl, JSON.stringify(options)], {
     env: { ...process.env, ...env },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -91,9 +93,18 @@ function startHost(options, env) {
   });
   const ready = new Promise((resolve) => {
     let out = "";
+    const timer = setTimeout(() => resolve(false), 15000);
+    timer.unref?.();
     proc.stdout.on("data", (c) => {
       out += String(c);
-      if (out.includes("READY")) resolve(true);
+      if (out.includes("READY")) {
+        clearTimeout(timer);
+        resolve(true);
+      }
+    });
+    proc.once("exit", () => {
+      clearTimeout(timer);
+      resolve(false);
     });
   });
   return { proc, ready, stderr: () => stderr };
@@ -121,7 +132,7 @@ function readIf(file) {
   return existsSync(file) ? readFileSync(file, "utf8") : "";
 }
 
-test("the service stops when the plugin host is SIGKILLed", async () => {
+test("the service stops when the plugin host is SIGKILLed", { timeout: 30000 }, async () => {
   const tmp = tempDir();
   const bin = fakeBinary(tmp);
   const tokenFile = join(tmp, "token");
@@ -140,7 +151,7 @@ test("the service stops when the plugin host is SIGKILLed", async () => {
   }
 });
 
-test("each start gets its own page token", async () => {
+test("each start gets its own page token", { timeout: 30000 }, async () => {
   const tmp = tempDir();
   const bin = fakeBinary(tmp);
   const port = await freePort();
@@ -161,7 +172,7 @@ test("each start gets its own page token", async () => {
   assert.notEqual(tokens[0], tokens[1]);
 });
 
-test("a binary that trusts *.localhost Host headers is refused", async () => {
+test("a binary that trusts *.localhost Host headers is refused", { timeout: 30000 }, async () => {
   const tmp = tempDir();
   const bin = fakeBinary(tmp);
   const port = await freePort();
@@ -174,7 +185,7 @@ test("a binary that trusts *.localhost Host headers is refused", async () => {
   }
 });
 
-test("an explicit binary path is never replaced by PATH", async () => {
+test("an explicit binary path is never replaced by PATH", { timeout: 30000 }, async () => {
   const tmp = tempDir();
   const binDir = join(tmp, "bin");
   const { mkdirSync } = await import("node:fs");
