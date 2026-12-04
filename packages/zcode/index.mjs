@@ -398,8 +398,52 @@ function teamHeaders(base, org, project) {
 const keysURL = (root, org, project) =>
   `${root}/api/biz/v1/organization/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}/api_keys`
 
+// CODING_PLAN_SCENE is the usageScene ZCode makes its keys with: 1, a
+// coding plan's (API_KEY_USAGE_SCENE.CODING_PLAN in zai-org/ZCode
+// packages/shared/src/api-key-usage-scene.ts; 2 is pay as you go).
+const CODING_PLAN_SCENE = 1
+
+// CopyRefused is a key whose secret the site won't give: its copy answered
+// 403 (BigModel's 「请求地址不允许访问」, Eliot on Discord, 12-03), while the
+// same sign-in listed the project's keys a moment before. ZCode itself
+// stopped reading the secret in 4.0 (docs/model-provider-project-access-token.md:
+// "删除 Copy Secret"): it trades the key's id for a short-lived project
+// token (projectToken) each time, and so does this, then.
+class CopyRefused extends Error {
+  constructor(apiKeyId, message) {
+    super(message)
+    this.apiKeyId = apiKeyId
+  }
+}
+
+// bare is a sign-in's token without its "Bearer ".
+const bare = (t) => String(t ?? "").trim().replace(/^Bearer\s+/i, "")
+
+// projectToken is a project access token for the key apiKeyId, as ZCode 4.0
+// asks one (ProjectAccessTokenClient in zai-org/ZCode
+// packages/shared/src/project-access-token-client.ts): POSTed to the key's
+// access_tokens with the sign-in's token as a Bearer, for either site, and
+// sent where the key went. { key, exp, renew }: exp is when it ends, renew
+// two minutes before, as ZCode renews it; enable false is a token turned
+// off, said so.
+async function projectToken(origin, org, project, apiKeyId, token, signal) {
+  const asked = Date.now()
+  const d = await call("POST", `${keysURL(origin, org, project)}/${encodeURIComponent(apiKeyId)}/access_tokens`, {
+    auth: "Bearer " + bare(token),
+    body: { clientType: "zcode", clientVersion: APP_VERSION },
+    signal,
+  })
+  if (d && d.enable === false) throw new ZError("the plan's project token is turned off", 200)
+  const key = first(d?.accessToken)
+  const exp = Math.min(...[Number(d?.expiresAt) * 1000, asked + Number(d?.expiresIn) * 1000].filter((n) => Number.isFinite(n) && n > 0))
+  if (!key || !Number.isFinite(exp) || exp <= Date.now()) throw new ZError("no project token", 200)
+  return { key, exp, renew: Math.max(asked, exp - 120_000) }
+}
+
 // projectKey finds the project's key named want.name (of want.keyType, when
 // given), makes it when it isn't there and reads its secret: `<id>.<secret>`.
+// A key made is made for the coding plan (CODING_PLAN_SCENE), as ZCode
+// makes it. A secret refused is CopyRefused.
 async function projectKey(site, keys, auth, headers, want) {
   const name = SITES[site].name
   let list
@@ -415,7 +459,7 @@ async function projectKey(site, keys, auth, headers, want) {
   }
   if (!id) {
     try {
-      id = first((await call("POST", keys, { auth, headers, body: want }))?.apiKey)
+      id = first((await call("POST", keys, { auth, headers, body: { ...want, usageScene: CODING_PLAN_SCENE } }))?.apiKey)
     } catch (e) {
       throw new Error(`${name} API key: ${e.message}`)
     }
@@ -425,6 +469,7 @@ async function projectKey(site, keys, auth, headers, want) {
     try {
       secret = first((await call("GET", `${keys}/copy/${encodeURIComponent(id)}`, { auth, headers }))?.secretKey)
     } catch (e) {
+      if (e?.status === 403) throw new CopyRefused(id, `${name} API key: ${e.message}`)
       throw new Error(`${name} API key: ${e.message}`)
     }
   }
@@ -438,17 +483,32 @@ const teamKeys = new Map()
 async function teamKey(s) {
   if (s.key) return s.key
   const id = [s.token, s.org, s.project].join("\0")
+  const site = s.base.includes("bigmodel.cn") ? "bigmodel" : "zai"
   const got = teamKeys.get(id)
+  if (got?.loc) {
+    // its secret refused before: its project token (located)
+    Object.assign(s, { site, loc: got.loc })
+    await located(s)
+    return s.key
+  }
   if (got && (!got.err || Date.now() - got.at < 60_000)) {
     if (got.err) throw got.err
     return got.key
   }
-  const site = s.base.includes("bigmodel.cn") ? "bigmodel" : "zai"
   try {
     const key = await projectKey(site, keysURL(SITES[site].api, s.org, s.project), s.token, teamHeaders(s.base, s.org, s.project), { name: "zcode-team-api-key", keyType: 2 })
     teamKeys.set(id, { key, at: Date.now() })
     return key
   } catch (e) {
+    // a secret refused: the key's project token, renewed as it runs out
+    // (located); the caller keeps the location, never the token
+    if (e instanceof CopyRefused) {
+      const loc = { origin: SITES[site].api, org: s.org, project: s.project, apiKeyId: e.apiKeyId, pat: true }
+      teamKeys.set(id, { loc, at: Date.now() })
+      Object.assign(s, { site, loc })
+      await located(s)
+      return s.key
+    }
     const err = new Error(`ZCode's team plan: ${e.message} — sign in to ZCode again`)
     teamKeys.set(id, { err, at: Date.now() })
     throw err
@@ -1466,10 +1526,17 @@ async function mintKey(site, root, auth, info) {
     }
   }
   if (!org) throw new Error(`this ${SITES[site].name} account has no project for an API key`)
-  const key = await projectKey(site, keysURL(root, org, proj), auth, undefined, { name: "zcode-api-key" })
-  const s = { key, base: SITES[site].base }
+  let s
   try {
-    return { s, plan: await plan(s) }
+    s = { key: await projectKey(site, keysURL(root, org, proj), auth, undefined, { name: "zcode-api-key" }), base: SITES[site].base }
+  } catch (e) {
+    if (!(e instanceof CopyRefused)) throw e
+    // the key's secret refused: the sign-in keeps where the key is, and
+    // its project token is asked for each time (located), as ZCode does
+    s = { key: "", base: SITES[site].base, site, token: bare(auth), loc: { origin: root, org, project: proj, apiKeyId: e.apiKeyId, pat: true } }
+  }
+  try {
+    return { s, plan: await plan(await located({ ...s })) }
   } catch (e) {
     throw new Error(`GLM Coding Plan: ${e.message}`)
   }
@@ -1502,12 +1569,22 @@ async function teamSignIn(site, root, auth, info) {
       continue
     }
     let key
+    let loc
     try {
       key = await projectKey(site, keysURL(root, p.org, p.project), auth, teamHeaders(base, p.org, p.project), { name: "zcode-team-api-key", keyType: 2 })
     } catch (e) {
-      return { err: `the team's GLM Coding Plan: ${e.message}`, why: `the team's GLM Coding Plan: ${e.message}` }
+      // a secret refused: the seat's project token, as the account's own (mintKey)
+      if (e instanceof CopyRefused) {
+        key = ""
+        loc = { origin: root, org: p.org, project: p.project, apiKeyId: e.apiKeyId, pat: true }
+        try {
+          await located({ site, token: auth, loc })
+        } catch (e2) {
+          return { err: `the team's GLM Coding Plan: ${e2.message}`, why: `the team's GLM Coding Plan: ${e2.message}` }
+        }
+      } else return { err: `the team's GLM Coding Plan: ${e.message}`, why: `the team's GLM Coding Plan: ${e.message}` }
     }
-    return { s: { key, base, token: auth, org: p.org, project: p.project }, plan: first(d.productName, "GLM Coding Team") }
+    return { s: { key, base, token: auth, org: p.org, project: p.project, ...(loc ? { site, loc } : {}) }, plan: first(d.productName, "GLM Coding Team") }
   }
   if (why) return { err: why, why }
   const err = `the team's GLM Coding Plan: ${last || "no seat on it"}`
@@ -2331,25 +2408,48 @@ function ownLocation(store, key) {
 // before is thrown marked unreached, which serve answers as a wall
 // (wallAnswer): it is the network, not the sign-in, so it says nothing of
 // signing in again.
+//
+// A location whose secret the site refuses (403, CopyRefused), or one a
+// sign-in here kept for that (loc.pat), gets the key's project token
+// instead (projectToken), as ZCode 4.0 does for every key: kept until two
+// minutes before it ends, and while a renewal can't reach the site, the
+// last one serves until its own end.
 const locatedKeys = new Map()
 const lastKeys = new Map()
+const copyRefused = new Set() // locations whose secret was refused, so their token is asked
 const KEY_READ_MS = 20_000
 async function located(s) {
   if (!s || s.key || !s.loc || !s.token) return s
   const l = s.loc
   const at = [s.site, l.origin, l.org, l.project, l.apiKeyId].join("\0")
-  const id = s.token + "\0" + at
+  const id = bare(s.token) + "\0" + at
   let got = locatedKeys.get(id)
-  if (!got || (got.err && Date.now() - got.at >= 60_000)) {
-    const auth = s.site === "zai" ? "Bearer " + s.token : s.token
-    try {
-      const secret = first((await call("GET", `${keysURL(l.origin, l.org, l.project)}/copy/${encodeURIComponent(l.apiKeyId)}`, { auth, signal: AbortSignal.timeout(KEY_READ_MS) }))?.secretKey)
-      got = secret ? { key: `${l.apiKeyId}.${secret}` } : { err: new Error("no secret for the key") }
-    } catch (e) {
-      got = e?.status === 404 ? { key: "" } : { err: e }
+  if (!got || (got.err && Date.now() - got.at >= 60_000) || (got.renew && Date.now() >= got.renew)) {
+    const was = got
+    const tok = bare(s.token)
+    const auth = s.site === "zai" ? "Bearer " + tok : tok
+    const signal = AbortSignal.timeout(KEY_READ_MS)
+    got = null
+    if (!l.pat && !copyRefused.has(at)) {
+      try {
+        const secret = first((await call("GET", `${keysURL(l.origin, l.org, l.project)}/copy/${encodeURIComponent(l.apiKeyId)}`, { auth, signal }))?.secretKey)
+        got = secret ? { key: `${l.apiKeyId}.${secret}` } : { err: new Error("no secret for the key") }
+      } catch (e) {
+        if (e?.status === 403) copyRefused.add(at)
+        else got = e?.status === 404 ? { key: "" } : { err: e }
+      }
+      if (got?.err && unreached(got.err) && lastKeys.get(at)) got.key = lastKeys.get(at)
+      else if (got && !got.err) lastKeys.set(at, got.key)
     }
-    if (got.err && unreached(got.err) && lastKeys.get(at)) got.key = lastKeys.get(at)
-    else if (!got.err) lastKeys.set(at, got.key)
+    if (!got) {
+      try {
+        got = await projectToken(l.origin, l.org, l.project, l.apiKeyId, tok, signal)
+      } catch (e) {
+        got = e?.status === 404 ? { key: "" } : { err: e }
+        // a renewal that never reached the site: the token it renews, to its end
+        if (unreached(e) && was?.exp > Date.now()) got = { key: was.key, exp: was.exp, renew: Math.min(was.exp, Date.now() + 5_000) }
+      }
+    }
     got.at = Date.now()
     locatedKeys.set(id, got)
   }
@@ -3814,7 +3914,7 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
             if (isTeam(s) && !key) {
               key = await teamKey(s)
               if (auth?.type === "oauth") {
-                const next = { ...auth, refresh: JSON.stringify({ ...s, key }), access: key }
+                const next = s.loc ? { ...auth, refresh: JSON.stringify({ ...s, key: "" }) } : { ...auth, refresh: JSON.stringify({ ...s, key }), access: key }
                 await client?.auth?.set?.({ path: { id }, body: next }).catch?.(() => {})
               }
             }
@@ -4172,7 +4272,7 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
             if (!key) {
               key = await teamKey(s)
               if (auth?.type === "oauth") {
-                const next = { ...auth, refresh: JSON.stringify({ ...s, key }), access: key }
+                const next = s.loc ? { ...auth, refresh: JSON.stringify({ ...s, key: "" }) } : { ...auth, refresh: JSON.stringify({ ...s, key }), access: key }
                 await client?.auth?.set?.({ path: { id: provider?.id ?? PROVIDER }, body: next }).catch?.(() => {})
               }
             }
@@ -4255,4 +4355,4 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
 // config sets what zcodeConfig has read, for tests: null is ZCode's config
 // out of reach, undefined forgets it
 const config = (cfg) => (cfgCache = cfg === undefined ? null : { cfg, at: Date.now() })
-export const _internal = { wallAnswer, unreached, planFull, notePlan, planFullUntil, locatedKeys, lastKeys, edge, EDGE_HOLD, busyHold, startGate, NARROW_FOR, limitOf, BUSY_N, BUSY_WINDOW, BUSY_HOLD, busyCap, busyHeld, config, entry, limitWindows, termOf, startUsage, routes, blocked, sidelined, plansOf, giftOf, dualUsage, claimHint, unclaimed, unclaimedSeen, aloneGift, aloneSeen, aloneNames, claimDaily, spentUp, spentSaid, refusedEnvelope, versionRefused, APP_VERSION, FALLBACK_APP_VERSION, appVersion, installedAppVersion, giftServes, modelOf, teamKeys, ownSignIn, stateOf, giftSignIn, osKeys, located, dress, queryOf, PROMPT, marked, keyDevice, sessionOf, busy, BUSY_WAITS, DEFAULT_CONCURRENCY, ADDRESS, startSlots }
+export const _internal = { wallAnswer, copyRefused, projectToken, CODING_PLAN_SCENE, unreached, planFull, notePlan, planFullUntil, locatedKeys, lastKeys, edge, EDGE_HOLD, busyHold, startGate, NARROW_FOR, limitOf, BUSY_N, BUSY_WINDOW, BUSY_HOLD, busyCap, busyHeld, config, entry, limitWindows, termOf, startUsage, routes, blocked, sidelined, plansOf, giftOf, dualUsage, claimHint, unclaimed, unclaimedSeen, aloneGift, aloneSeen, aloneNames, claimDaily, spentUp, spentSaid, refusedEnvelope, versionRefused, APP_VERSION, FALLBACK_APP_VERSION, appVersion, installedAppVersion, giftServes, modelOf, teamKeys, ownSignIn, stateOf, giftSignIn, osKeys, located, dress, queryOf, PROMPT, marked, keyDevice, sessionOf, busy, BUSY_WAITS, DEFAULT_CONCURRENCY, ADDRESS, startSlots }

@@ -14,6 +14,15 @@ over Anthropic's Messages API. Provider id: `zcode`.
     account's default project, or makes it if it isn't there, as ZCode does.
     Requests go to `api.z.ai/api/anthropic` or
     `open.bigmodel.cn/api/anthropic`.
+  - A key it makes is made for the coding plan (`usageScene: 1`), as
+    ZCode 4.0 makes it.
+  - Since 0.1.77, when the site refuses to copy the key's secret (BigModel
+    answers 403 「请求地址不允许访问」), the plugin does what ZCode 4.0 does
+    for every key: it keeps where the key is and asks a short-lived project
+    access token for it (`POST …/api_keys/<id>/access_tokens`, with
+    `clientType: "zcode"`), and asks a new one two minutes before it ends.
+    The token is never saved; the ZCode app's sign-in and a team seat take
+    it the same way.
   - If the account has no plan of its own, it looks for a seat on a team's
     plan and uses that team project's `zcode-team-api-key`.
   - Failing both, it uses ZCode's free **Start Plan**, served by zcode.z.ai
@@ -123,6 +132,8 @@ In OpenCode's `auth.json` (magpie: `plugin-auth.json`), under `zcode`:
   - `access` is the key.
   - `refresh` is JSON holding the site, the endpoint, the key, ZCode's
     token, the team project, the plan and a device id of this plugin's own.
+    A key whose secret the site won't copy is kept as its location (`loc`)
+    and the sign-in's token instead, with `key` empty.
 - **A pasted key** is kept as an `api` entry, with the site in `metadata`.
 
 The plugin never writes ZCode's own credential store. It reads it only for
