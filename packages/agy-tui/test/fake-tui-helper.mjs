@@ -28,6 +28,15 @@ const require = createRequire(import.meta.url)
 const READY = "? for shortcuts"
 const BUSY = "esc to cancel"
 const out = (o) => process.stdout.write(JSON.stringify(o) + "\n")
+// a conversation's store, opened as agy 1.5 opens it (mode=rw or mode=ro,
+// &_busy_timeout=5000): a store the plugin is reading at that moment is
+// waited for, not a crash
+const openStore = (file, opts = { create: true }) => {
+  const { Database } = require("bun:sqlite")
+  const db = new Database(file, opts)
+  db.run("PRAGMA busy_timeout = 5000")
+  return db
+}
 let typed = ""
 let start = null
 // agy left out the conversation it was started with
@@ -132,8 +141,7 @@ rl.on("line", (line) => {
       const file = path.join(ac, "conversations", `${given}.db`)
       let takes = !process.env.FAKE_TUI_FORGETS
       if (takes && fs.existsSync(file)) {
-        const { Database } = require("bun:sqlite")
-        const db = new Database(file, { readonly: true })
+        const db = openStore(file, { readonly: true })
         const seeded = db.query("SELECT name FROM sqlite_master WHERE name = 'trajectory_meta'").get()
         if (seeded && db.query("PRAGMA user_version").get().user_version !== 1) takes = false
         db.close()
@@ -178,8 +186,7 @@ rl.on("line", (line) => {
     let genOff = 0
     const dbFile = path.join(ac, "conversations", `${conversation}.db`)
     if (carried && fs.existsSync(dbFile)) {
-      const { Database } = require("bun:sqlite")
-      const db = new Database(dbFile)
+      const db = openStore(dbFile)
       off = (db.query("SELECT max(idx) AS n FROM steps").get()?.n ?? -1) + 1
       try { genOff = (db.query("SELECT max(idx) AS n FROM gen_metadata").get()?.n ?? -1) + 1 } catch {}
       db.close()
@@ -189,9 +196,8 @@ rl.on("line", (line) => {
     if (call) {
       // a line, the call, and once its result is in, the answer
       writeTranscript([asked])
-      const { Database } = require("bun:sqlite")
       fs.mkdirSync(path.join(ac, "conversations"), { recursive: true })
-      const db = new Database(dbFile)
+      const db = openStore(dbFile)
       db.run("PRAGMA journal_mode = WAL")
       db.run("CREATE TABLE IF NOT EXISTS steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_payload blob)")
       db.run("INSERT INTO steps VALUES (?, 14, 3, ?)", [off, Uint8Array.from([8, 14])])
@@ -222,9 +228,8 @@ rl.on("line", (line) => {
     }
     if (!pieces) return finish()
     writeTranscript([asked])
-    const { Database } = require("bun:sqlite")
     fs.mkdirSync(path.join(ac, "conversations"), { recursive: true })
-    const db = new Database(dbFile)
+    const db = openStore(dbFile)
     db.run("PRAGMA journal_mode = WAL")
     db.run("CREATE TABLE IF NOT EXISTS steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_payload blob)")
     db.run("INSERT INTO steps VALUES (?, 14, 3, ?)", [off, Uint8Array.from([8, 14])])
