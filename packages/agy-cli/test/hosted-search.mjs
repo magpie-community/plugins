@@ -14,6 +14,7 @@ import fs from "node:fs"
 import http from "node:http"
 import os from "node:os"
 import path from "node:path"
+import * as hostedSearch from "../hosted-search.mjs"
 import {
   HOSTED_SEARCH_OPTION,
   buildHostedTool,
@@ -183,6 +184,64 @@ test("hostedSearchEnabled defaults off and respects env > magpie option > plugin
   assert.equal(hostedSearchEnabled({}, { pluginOptions: { hostedSearch: true } }), true)
   assert.equal(hostedSearchEnabled({ AGY_BRIDGE_HOSTED_SEARCH: "1" }, { magpieOption: false }), true)
   assert.equal(hostedSearchEnabled({ AGY_BRIDGE_HOSTED_SEARCH: "0" }, { magpieOption: true }), false)
+})
+
+test("nativeWebFetchEnabled defaults off and respects env > magpie option > pluginOptions", () => {
+  const { NATIVE_WEB_FETCH_OPTION, nativeWebFetchEnabled } = hostedSearch
+  assert.equal(NATIVE_WEB_FETCH_OPTION, "native_web_fetch")
+  assert.equal(nativeWebFetchEnabled({}), false)
+  assert.equal(nativeWebFetchEnabled({}, { magpieOption: true }), true)
+  assert.equal(nativeWebFetchEnabled({}, { magpieOption: false, pluginOptions: { native_web_fetch: true } }), false)
+  assert.equal(nativeWebFetchEnabled({}, { pluginOptions: { native_web_fetch: true } }), true)
+  assert.equal(nativeWebFetchEnabled({}, { pluginOptions: { nativeWebFetch: true } }), true)
+  assert.equal(nativeWebFetchEnabled({ AGY_BRIDGE_NATIVE_WEB_FETCH: "1" }, { magpieOption: false }), true)
+  assert.equal(nativeWebFetchEnabled({ AGY_BRIDGE_NATIVE_WEB_FETCH: "0" }, { magpieOption: true }), false)
+})
+
+test("a web_fetch with native limits takes that many URLs a call, runs that many at once and has that budget; without them it keeps the batched search's 3, 2 and 20", async () => {
+  const { nativeFetchLimits } = hostedSearch
+  assert.deepEqual(nativeFetchLimits({}), { maxBatch: 10, concurrency: 4, maxUses: 20 })
+  // each is raised by its variable, with no ceiling of the plugin's; a value that is no positive number is the default
+  assert.deepEqual(
+    nativeFetchLimits({ AGY_BRIDGE_NATIVE_FETCH_MAX_URLS: "500", AGY_BRIDGE_NATIVE_FETCH_CONCURRENCY: "64", AGY_BRIDGE_NATIVE_FETCH_MAX_USES: "1000" }),
+    { maxBatch: 500, concurrency: 64, maxUses: 1000 },
+  )
+  assert.deepEqual(
+    nativeFetchLimits({ AGY_BRIDGE_NATIVE_FETCH_MAX_URLS: "0", AGY_BRIDGE_NATIVE_FETCH_CONCURRENCY: "many", AGY_BRIDGE_NATIVE_FETCH_MAX_USES: "-3" }),
+    { maxBatch: 10, concurrency: 4, maxUses: 20 },
+  )
+  const fifty = Array.from({ length: 50 }, (_, i) => `https://u${i + 1}.test`)
+  assert.equal(extractFetchTasksInfo({ urls: fifty }, { maxBatch: 10 }).items.length, 10)
+  assert.equal(extractFetchTasksInfo({ urls: fifty }, { maxBatch: 10 }).omittedCount, 40)
+  assert.equal(extractFetchTasksInfo({ urls: fifty }).items.length, 3)
+  // the tool tells the model how many
+  assert.match(buildHostedTool(HOSTED_WEB_FETCH, { fetchBatch: 10 }).mcpTool.inputSchema.properties.urls.description, /^Up to 10 /)
+  assert.match(buildHostedTool(HOSTED_WEB_FETCH).mcpTool.inputSchema.properties.urls.description, /^Up to 3 /)
+
+  const mock = await startMockMcpServer(async ({ toolArgs }) => {
+    await new Promise((r) => setTimeout(r, 40))
+    return { text: `URL: ${toolArgs.url}\n\nBody` }
+  })
+  try {
+    const base = buildHostedTool(HOSTED_WEB_FETCH).config
+    // 50 URLs in one call: 10 are fetched, never more than 4 at once, and the rest are named as left out
+    const native = await executeHostedWebFetch({ ...base, limits: nativeFetchLimits({}) }, { urls: fifty }, { env: { AGY_BRIDGE_SEARCH_URL: mock.url } })
+    assert.equal(mock.calls.length, 10)
+    assert.equal(mock.maxInFlight, 4)
+    assert.equal(native.usedDelta, 10)
+    assert.match(native.mcpResult.content[0].text, /capped at 10 URLs per call \(40 omitted\)/)
+    // the turn's 20 are counted across calls
+    const spent = await executeHostedWebFetch({ ...base, limits: nativeFetchLimits({}) }, { urls: fifty.slice(10) }, { usedCount: 15, env: { AGY_BRIDGE_SEARCH_URL: mock.url } })
+    assert.equal(spent.usedDelta, 5)
+    assert.equal(mock.calls.length, 15)
+    // a tool with no limits of its own is the batched search's, as it was
+    const before = mock.calls.length
+    const batched = await executeHostedWebFetch(base, { urls: fifty }, { env: { AGY_BRIDGE_SEARCH_URL: mock.url } })
+    assert.equal(mock.calls.length - before, 3)
+    assert.equal(batched.usedDelta, 3)
+  } finally {
+    await mock.close()
+  }
 })
 
 test("resolveSearchEndpoint and resolveSearchApiKey send no key on loopback, ignore caller-keys.json, and follow ~/.config/magpie", () => {
