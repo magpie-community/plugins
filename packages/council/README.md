@@ -47,12 +47,16 @@ This package is the community-maintained home of what was published on npm as
   'none'`, no inline scripts). It declares `"permissions": []`, reads nothing through
   `_magpie/bridge.js` except the plugin's own options and theme/language, and navigates the frame to
   the local or proxied service URL.
-- **Host part** (`index.mjs`): adopts a running `magpie-council ui` daemon or spawns one on
-  `127.0.0.1:<port>` (default `3493`; `3497` is `page-amp-usage`, `3492` is `window-warmup`). It does
-  not read Magpie's data itself.
-- **Service**: binds only to `127.0.0.1`, checks loopback `Host` headers, guards every API/SSE/report
-  route with a per-start token, and sends model requests only to your configured local Magpie
-  gateway. No credentials are stored and no telemetry is sent.
+- **Host part** (`index.mjs`): starts `magpie-council ui` on `127.0.0.1:<port>` through
+  `supervise.mjs` (default `3493`; `3497` is `page-amp-usage`, `3492` is `window-warmup`), so the
+  service stops when Magpie stops the host, even with `SIGKILL`. It never adopts a service it did not
+  start, and an explicit `binary` is used as given or not at all. It requires `magpie-council`
+  `>= 0.2.13` (the release that rejects `*.localhost` `Host`/`Origin` headers) and refuses older
+  binaries. It does not read Magpie's data itself.
+- **Service**: binds only to `127.0.0.1`, accepts only exact loopback `Host`/`Origin` names, guards
+  every API/SSE/report route with a token generated per start (passed in
+  `MAGPIE_COUNCIL_UI_TOKEN`, never written to disk), and sends model requests only to your configured
+  local Magpie gateway. No credentials are stored and no telemetry is sent.
 
 ## Options
 

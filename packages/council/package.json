@@ -6,6 +6,7 @@
   "main": "./index.mjs",
   "files": [
     "index.mjs",
+    "supervise.mjs",
     "page",
     "README.md",
     "LICENSE"
