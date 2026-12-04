@@ -1,0 +1,40 @@
+{
+  "name": "@magpie-community/opencode-qwen-token-plan-cookie-auth",
+  "version": "0.2.0",
+  "description": "Qianwen Token Plan API-key models and console-Cookie usage for OpenCode and magpie, with an optional isolated read-only usage fallback",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": { ".": "./opencode2.mjs" },
+  "files": [
+    "index.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/qwen-token-plan-cookie"
+  },
+  "keywords": [
+    "magpie",
+    "opencode-plugin",
+    "qwen",
+    "qianwen",
+    "token-plan",
+    "usage"
+  ],
+  "scripts": {
+    "test": "bun test"
+  },
+  "magpie": {
+    "name": "Qwen Token Plan (Cookie)",
+    "icon": "https://platform.qianwenai.com/favicon.ico",
+    "summary": {
+      "zh": "同一插件提供两个独立入口：API Key 动态获取并调用千问 Token Plan 模型；官网 Cookie 只读显示官方实际返回的额度窗口和重置时间，可选择隔离的后备只读接口。不改 Magpie 内核和现有 qwen 登录。",
+      "en": "Two independent entries in one package: API-key model discovery and chat, plus read-only console-Cookie usage with an optional isolated read-only fallback. Magpie's core and existing Qwen sign-in stay untouched."
+    }
+  }
+}

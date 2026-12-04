@@ -55,6 +55,7 @@ vendor service and makes its requests. The packages work in OpenCode and in
 | [qoder](packages/qoder) | Qoder subscription (qoder.com), with Qoder's device sign-in | `qoder` |
 | [qoder](packages/qoder) | Qoder CN subscription (qoder.cn), with Qoder CN's device sign-in | `qoder-cn` |
 | [qoder](packages/qoder) | Qoder CN Teams (qoder.com.cn), with Qoder CN's device sign-in and the organization kept on the account | `qoder-team` |
+| [qwen-token-plan-cookie](packages/qwen-token-plan-cookie) | Qianwen Token Plan: independently validated API-key text models on Chat and Anthropic Messages, and read-only console-Cookie usage with an optional isolated read-only fallback; it does not take over the built-in provider or select models | `qwen-token-plan-api`, `qwen-token-plan-cookie` |
 | [raccoon](packages/raccoon) | SenseTime Raccoon (商汤小浣熊, xiaohuanxiong.com): account credits and daily check-in, with browser sign-in or Raccoon desktop's sign-in | `raccoon` |
 | [river](packages/river) | River (river.ai) pay-as-you-go inference, with your API key: per-account models, documented reasoning efforts and live prices | `river` |
 | [sap-aicore](packages/sap-aicore) | SAP AI Core deployments for account-scoped GPT Responses and Claude Messages models | `sap-aicore` |
