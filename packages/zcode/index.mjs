@@ -67,9 +67,8 @@ const loginOf = (l) => (l in LOGINS ? l : "zai")
 const labelOf = (login) => `ZCode: ${LOGINS[login].name}${login === "bigmodel" ? " (智谱)" : ""} GLM Coding Plan`
 
 const platform = () => `${process.platform}-${process.arch}` // darwin-arm64, win32-x64, linux-x64, as ZCode names them
-// computerOf is the sign-in's computer as its state names it, or null: it is
-// all five fields or nothing, so a state written by hand with part of one
-// sends this computer's values, as a state without one does.
+// A computer is all five fields or nothing: a state written by hand with
+// part of one sends this computer's values, as a state without one does.
 function computerOf(c) {
   if (!c || typeof c !== "object" || Array.isArray(c)) return null
   const { platform, arch, osVersion, language, timezone } = c
@@ -985,7 +984,8 @@ const CAPTCHA_CLAIM = "claim it in the ZCode app: ZCode asks its security check 
 // under an older version's header the feed answers empty (11-03, #678:
 // the day's banner showed for 3.17.2 and for no older one), so they go,
 // as every call does, as the current client (APP_VERSION) sends them.
-const marketingHeaders = (computer) => ({ "X-ZCode-App-Version": APP_VERSION, "X-Platform": computer ? `${computer.platform}-${computer.arch}` : platform(), "X-Client-Language": clientLanguage(computer?.language) })
+const platformOf = (computer) => (computer ? `${computer.platform}-${computer.arch}` : platform())
+const marketingHeaders = (computer) => ({ "X-ZCode-App-Version": APP_VERSION, "X-Platform": platformOf(computer), "X-Client-Language": clientLanguage(computer?.language) })
 
 // claimOne asks /billing/claim for one plan and says what its body says:
 // "claimed" (code 0), "done" (code 1003, claimed before), "captcha" (the
@@ -1042,10 +1042,9 @@ const CLAIM_ACTION = "claim_zcode_plan"
 // seen at one seq and not another is a delivery arriving later.
 let touchSeq = 0
 // clientLanguage is the language ZCode names to marketing/touch: zh-CN or
-// en-US, its two UI languages, never another (marketingTouchService's
-// localeSchema), so a computer set to zh-Hans-CN or en-GB asks as ZCode does.
-// language is the sign-in's computer's when its state names one, else this
-// computer's.
+// en-US, its two UI languages, and never another (marketingTouchService's
+// localeSchema), so a computer set to zh-Hans-CN or en-GB asks as ZCode
+// does; with none given, this computer's is used.
 const clientLanguage = (language) => {
   let l = language ?? ""
   if (!language) {
@@ -2631,8 +2630,7 @@ function stateOf(auth) {
     }
     const site = siteOf(s.site)
     const key = s.key ?? (s.jwt ? "" : auth.access)
-    // the computer only as a whole and valid one: a broken one is left
-    // out, as none was given, and is not written back into the state
+    // a broken computer is left out, as none was given, and is not written back into the state
     const { computer: given, ...rest } = s
     const computer = computerOf(given)
     return { ...rest, site, base: s.base || SITES[site].base, key, device: s.device || (key ? keyDevice(key) : anyDevice), ...(computer ? { computer } : {}) }
@@ -3356,8 +3354,6 @@ function startBlocked(res, text) {
   return new Response(JSON.stringify({ type: "error", error }), { status: res.status, statusText: res.statusText, headers: h })
 }
 
-// osVersion and osCategory name the computer given (the sign-in's), or
-// this one
 const osVersion = (computer) => (computer ? `${computer.platform} ${computer.osVersion} ${computer.arch}` : `${process.platform} ${release()} ${arch()}`)
 const osCategory = (p = process.platform) => (p === "darwin" ? "macos" : p === "win32" ? "windows" : "linux")
 
@@ -3393,13 +3389,11 @@ function startHeaders(h, jwt, computer = null) {
   // app's calls and no desktop prompt texts, as this plugin does
   out.set("X-Title", "Z Code@electron")
   out.set("X-Release-Channel", "production")
-  // a Start Plan request goes as the sign-in's computer when its state
-  // names one, else as this computer's
   const o = computer ? { locale: computer.language, timeZone: computer.timezone } : intl()
   out.set("X-Client-Language", o.locale || "unknown")
   out.set("X-Client-Timezone", o.timeZone || "unknown")
   out.set("X-ZCode-Agent", "glm")
-  out.set("X-Platform", computer ? `${computer.platform}-${computer.arch}` : platform())
+  out.set("X-Platform", platformOf(computer))
   out.set("X-Os-Category", osCategory(computer?.platform))
   // os.release() alone, as ZCode's buildZCodeSourceHeadersFromContext
   // has it; the prompt's OS line is osVersion()
@@ -3641,9 +3635,9 @@ function workPlace(h) {
 // not in the agent's folder: the working directory and whether it is a git
 // repository are the agent's, as magpie tells them (place), and each is
 // left out when it isn't told rather than said as magpie's own (#86). The
-// agent's shell isn't known here either, so it isn't said; the platform
-// and OS version are the sign-in's computer's when its state names one,
-// else this computer's, as ZCode's X-Os-* headers say them.
+// agent's shell isn't known here either, so it isn't said. The platform and
+// OS version are the sign-in's computer's when its state names one, else
+// this computer's, as ZCode's X-Os-* headers say them.
 function environment(place = {}, computer = null) {
   const e = PROMPT.environment
   const lines = [e.heading, e.invokedLine]
@@ -3656,8 +3650,8 @@ function environment(place = {}, computer = null) {
   return lines.join("\n")
 }
 
-// today is the local date, YYYY-MM-DD: in the timezone given (the
-// sign-in's computer's), else this computer's.
+// today is the local date, YYYY-MM-DD, in the timezone given or this
+// computer's.
 function today(now = new Date(), timezone) {
   const p = (n) => String(n).padStart(2, "0")
   const d = timezone ? new Date(now.toLocaleString("en-US", { timeZone: timezone })) : now
