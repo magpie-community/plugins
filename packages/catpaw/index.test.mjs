@@ -296,6 +296,38 @@ describe("chat", () => {
     expect(fake.state.conversations.at(-1).prompt).toContain("Tool result")
   })
 
+  test("a stream that carries tool history but declares no tools says its reply once", async () => {
+    // the tool path runs for the history alone; its reply streamed live and
+    // then went out again whole at the end
+    fake.state.turnFramesQueue = [
+      [
+        { message: { content: [{ type: "text", text: "Hello" }] } },
+        { message: { content: [{ type: "text", text: "Hello there" }] }, finished: true },
+      ],
+    ]
+    const loader = await plugin.auth.loader(getAuth)
+    const res = await loader.fetch(`${fake.url}/api/agent/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({
+        model: "longcat-2.0",
+        stream: true,
+        messages: [
+          { role: "user", content: "list the files" },
+          { role: "assistant", tool_calls: [{ id: "c1", function: { name: "Bash", arguments: "{\"command\":\"ls\"}" } }] },
+          { role: "tool", tool_call_id: "c1", content: "a.txt" },
+        ],
+      }),
+    })
+    const text = await res.text()
+    const content = text
+      .split("\n\n")
+      .filter((l) => l.startsWith("data: {"))
+      .map((l) => JSON.parse(l.slice(6)).choices?.[0]?.delta?.content ?? "")
+      .join("")
+    expect(content).toBe("Hello there")
+    expect(text).toContain('"finish_reason":"stop"')
+  })
+
   test("tool_choice=required retries once when the reply has no call", async () => {
     const callText = JSON.stringify({ tool_calls: [{ name: "Bash", arguments: { command: "ls" } }] })
     fake.state.turnFramesQueue = [

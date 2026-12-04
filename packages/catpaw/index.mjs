@@ -1191,7 +1191,8 @@ export async function CatPawAuthPlugin({ client } = {}) {
                     } else {
                       // prose that was held (it started JSON-shaped but never
                       // parsed) still goes out — answering beats silence
-                      if (!committed && fullText) push(sse(fullText))
+                      // (with no tools wanted, every delta already went out live)
+                      if (wantsTools && !committed && fullText) push(sse(fullText))
                       push(sse(null, "stop"))
                     }
                   } catch (e) {
