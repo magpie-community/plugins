@@ -283,7 +283,7 @@ describe("stability, immutability, and fuzz resilience", () => {
     expect(JSON.stringify(resBody)).toBe(resSnap)
   })
 
-  test("claude-code passes through unchanged when system marker is split across blocks (never touches billing header)", () => {
+  test("a system marker split across blocks doesn't match", () => {
     const splitReq = {
       model: "claude-haiku-4-5",
       tools: [],
@@ -295,6 +295,35 @@ describe("stability, immutability, and fuzz resilience", () => {
       messages: [{ role: "user", content: [{ type: "text", text: "<session>\nFix bug\n</session>" }] }],
     }
     const out = mod.onRequest(splitReq, { protocol: "anthropic", options: { targets: ["claude-code"], today: "12.3" }, state: {} })
+    expect(out).toBeUndefined()
+  })
+
+  test("replaceBlockList never falls back to block 0 when a multiline marker spans adjacent blocks", () => {
+    const req = {
+      model: "m",
+      system: [
+        { type: "text", text: "x-anthropic-billing-header: keep-me" },
+        { type: "text", text: "alpha" },
+        { type: "text", text: "beta" },
+      ],
+      messages: [{ role: "user", content: "Title request: fix bug" }],
+    }
+    const out = mod.onRequest(req, {
+      protocol: "anthropic",
+      options: {
+        targets: [],
+        matchers: [
+          {
+            protocol: "anthropic",
+            systemIncludes: "alpha\nbeta",
+            promptIncludes: "Title request:",
+            outputFormat: "plain",
+            rewriteSystem: true,
+          },
+        ],
+      },
+      state: {},
+    })
     expect(out).toBeUndefined()
   })
 
@@ -399,6 +428,46 @@ describe("opt-in codex and dsh targets", () => {
     expect(text).not.toContain("Reply with only the single-line title")
     expect(text).not.toContain("<title>")
     expect(text).toContain("User: Add retry jitter to worker")
+  })
+
+  test("dsh does not hijack Claude Code or Claude Desktop requests that quote dsh's prompt line", () => {
+    const ccReq = {
+      model: "claude-haiku-4-5",
+      system: [
+        { type: "text", text: "x-anthropic-billing-header: cc_version=2.1.316.abc; cc_entrypoint=cli; cch=00000;" },
+        { type: "text", text: "You are Claude Code, Anthropic's official CLI for Claude." },
+        { type: "text", text: "You are naming a coding session so the user can pick it out of a long list." },
+      ],
+      messages: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: '<session>\nwhy does dsh send "Generate the session title from this JSON array of human messages:" twice?\n</session>\n\nWrite the title in the predominant language of the session.',
+            },
+          ],
+        },
+      ],
+    }
+    expect(mod.onRequest(ccReq, { protocol: "anthropic", options: { targets: ["dsh"] }, state: {} })).toBeUndefined()
+
+    const ccOut = mod.onRequest(ccReq, { protocol: "anthropic", options: { targets: ["dsh", "claude-code"], today: "12.3" }, state: {} })
+    expect(ccOut.system[0].text).toBe("x-anthropic-billing-header: cc_version=2.1.316.abc; cc_entrypoint=cli; cch=00000;")
+    expect(ccOut.system[1].text).toBe("You are Claude Code, Anthropic's official CLI for Claude.")
+    expect(ccOut.system[2].text).toBe('You write short session titles. Return JSON with a single "title" field.')
+
+    const desktopReq = request(
+      'git branch name for a coding session\n<description>why does dsh send "Generate the session title from this JSON array of human messages:" twice?</description>',
+    )
+    const desktopOut = mod.onRequest(desktopReq, {
+      protocol: "anthropic",
+      options: { targets: ["dsh", "claude-desktop-code"], today: "12.3" },
+      state: {},
+    })
+    expect(desktopOut.system).toBe(desktopReq.system)
+    expect(desktopOut.messages[0].content).toContain("<title>")
+    expect(desktopOut.messages[0].content).toContain("<branch>")
   })
 
   test("dsh runs only on anthropic/chat (never touches Responses instructions) and skips tool-bearing turns", () => {

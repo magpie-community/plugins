@@ -870,7 +870,7 @@ function buildSpecs(options) {
       specs.push({
         id: "dsh",
         protocols: overrideProtocols || ["anthropic", "chat"],
-        systemIncludes: "",
+        systemIncludes: "Create a concise title for an AI coding-assistant session",
         promptIncludes: [
           "Generate the session title from this JSON array of human messages:",
           "Update the session title from this JSON object:",
