@@ -34804,10 +34804,53 @@
               ".": "./opencode2.mjs"
             }
           }
+        },
+        "0.1.3": {
+          "file": "tgz/magpie-community-opencode-gemini-web-auth-0.1.3.tgz",
+          "integrity": "sha512-IWllRTquc9p8TSPS0974J+6gULhNY8t/fgXHAgWzJ+n+pSR+vkDD0P2cu2OMOcnTQ8zmAYHnkNjWVwEPtIVe+w==",
+          "time": "2026-12-04T04:02:13.934Z",
+          "manifest": {
+            "name": "@magpie-community/opencode-gemini-web-auth",
+            "version": "0.1.3",
+            "type": "module",
+            "main": "./opencode.mjs",
+            "files": [
+              "index.mjs",
+              "gemini.mjs",
+              "browser.mjs",
+              "openai.mjs",
+              "prompt.mjs",
+              "opencode.mjs",
+              "opencode2.mjs",
+              "README.md",
+              "LICENSE"
+            ],
+            "description": "The Gemini web app (gemini.google.com) as a model provider: your Google account signed in through a browser window of its own, each request one streamed call to the app's own endpoint",
+            "magpie": {
+              "icon": "gemini-color",
+              "maxConcurrency": 2
+            },
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/gemini-web"
+            },
+            "keywords": [
+              "magpie",
+              "magpie-plugin",
+              "opencode-plugin",
+              "gemini",
+              "gemini-web"
+            ],
+            "license": "MIT",
+            "exports": {
+              ".": "./opencode2.mjs"
+            }
+          }
         }
       },
-      "latest": "0.1.2",
-      "readme": "# Gemini 网页版 (Gemini web app)\n\n**This is not Google's Gemini API.** It is the Gemini web app,\ngemini.google.com, on your Google account (or on none), used the way the\napp's own page uses it. Text only; the client's tools are asked for as\ntext. Unofficial: Google can change or stop it at any time.\n\n## How it works\n\n1. **Sign in.** \"在单独的浏览器窗口登录 Google 账号\" opens Chrome (or Edge,\n   Chromium, Brave) with a profile of the plugin's own, under\n   `~/.config/magpie/gemini-web-browser/<id>` (`%LOCALAPPDATA%\\magpie\\gemini-web-browser`\n   on Windows), at Google's sign-in page. You sign in there yourself; the\n   plugin never sees your password. The window stays open through the\n   pages Google may show after the password (recovery options, passkeys,\n   consent) until a tab is on gemini.google.com and the profile holds\n   Google's session cookies (`__Secure-1PSID`, `__Secure-1PSIDTS`). The\n   plugin reads the google.com cookies through that browser's DevTools\n   endpoint on 127.0.0.1 (and the tabs' addresses from its target list,\n   attaching to none), reads Gemini's page with them, and closes the window\n   once Gemini takes them as signed in. A window closed early still gets\n   that one read. Your everyday browser is not touched.\n\n   \"不登录使用\" needs no account: Google then serves the model it gives\n   visitors (3.5 Flash-Lite on 2026-11-19).\n2. **Each request** is one POST to the app's own `StreamGenerate`\n   endpoint, with the whole request (system prompt, tools, every turn)\n   inline as one message, in a temporary chat, so nothing is kept in your\n   Gemini history. The reply is read as it streams and given back as an\n   OpenAI chat completion (SSE or whole). The page's tokens (`SNlM0e`,\n   `cfb2h`, `FdrFJe`) are read from `/app` once and kept for 15 minutes,\n   not fetched before every request.\n3. **Tools** are asked for as `<tool_call>{\"name\": …, \"arguments\": …}</tool_call>`\n   blocks and given back as `tool_calls`.\n4. **Keeping the sign-in.** Cookies Google renews on its replies are saved\n   back to the account. Every ten minutes the short-lived cookie is renewed\n   the way the app's page does it (`RotateCookies`). When Google takes the\n   cookies as signed out, the plugin renews them once more, and then opens\n   the same profile again without a window, where Chrome renews them\n   itself. Only when that fails too are you asked to sign in again.\n\n## Models\n\nSigned in, the list is your account's own model picker (the `otAQ7b` call\nthe page makes), named `gemini-` plus the picker's name: `gemini-auto`,\n`gemini-3.6-flash`, `gemini-3.1-pro`, and whatever your plan shows. Before\nit has been read the plugin offers Auto, 3.6 Flash and 3.1 Pro. A visitor\ngets `gemini-auto` only.\n\nGoogle decides what is served: on a free account Auto was served as\n\"4 Hydrogen\" whichever model was asked for.\n\n## Why it is faster than going through a local backend\n\nThere is no second process, no file upload and no retry sleep: one HTTPS\nrequest per chat request, streamed straight back. Measured on 2026-11-19:\nthe first text came about 3.5 s after the request signed in (in the app's\nown page), and 7 to 8 s as a visitor through this plugin (14 s for the\nfirst request, which also reads the page). Most of that is Google's own\ntime to start answering.\n\n## Limits\n\n- Prompts over 600,000 characters are refused with HTTP 413 before they are\n  sent. Measured: 315K characters were answered in full, 900K came back but\n  ignored the request, and 1.8M was refused by Google (error 3).\n- Google's refusal (error 3) also comes back when the model is not on your\n  plan or requests come too fast; the message says so.\n- Two requests at a time per account.\n- Text only: images and files in a request are left out.\n\n## Not tried\n\n- A real Google sign-in through the plugin's window. The flow, the cookie\n  read and the request are tested with Google's real replies; a sign-in\n  itself was not made, and Google may refuse to sign in a browser that\n  has a DevTools port open (\"This browser or app may not be secure\"). If\n  it does, say so in an issue.\n- Whether Chrome's device-bound sessions (DBSC) stop `RotateCookies`; the\n  windowless renewal is there for that case.\n- Thinking output and paid-plan models (4 Carbon, 4 Neon).\n\n## Settings\n\n- `GEMINI_WEB_BROWSER`: the browser to open, when it isn't found.\n- `GEMINI_WEB_PROFILE`: where the plugin keeps its browser profiles.\n\n---\n\n## 中文\n\n**这不是 Google 的 Gemini API**，而是 Gemini 网页版（gemini.google.com），按网页自己的方式调用。只支持文本，客户端的工具以文本方式调用。非官方，Google 随时可能改动。\n\n- **登录**：在插件自己的 Chrome 配置（不影响你平时的浏览器）里，由你自己登录 Google 账号；插件不接触密码，登录后通过本机 127.0.0.1 的 DevTools 读取 google.com 的 Cookie 并关闭窗口。也可以不登录，以访客使用（目前是 3.5 Flash-Lite）。\n- **请求**：每个请求是对网页版 `StreamGenerate` 的一次 POST，整段请求放进一条消息，用临时对话（不进 Gemini 历史），边生成边返回。页面令牌缓存 15 分钟，不会每次请求都去取。没有本地后端、没有文件上传、没有重试等待。\n- **保持登录**：Google 回复里更新的 Cookie 会存回账号；每十分钟按网页的方式续期；失效时先续期，再无窗口地打开同一个配置让 Chrome 自己续期，都不行才请你重新登录。\n- **模型**：登录后读取你账号自己的模型选择器（`otAQ7b`）。\n- **限制**：超过 60 万字符的请求直接返回 413；每个账号同时两个请求；图片和文件不会发出。\n- **没试过**：用插件的窗口真实登录 Google（Google 可能拒绝开着 DevTools 端口的浏览器登录，遇到请提 issue）；DBSC 是否会挡住续期；思考输出和付费模型。\n"
+      "latest": "0.1.3",
+      "readme": "# Gemini 网页版 (Gemini web app)\n\n**This is not Google's Gemini API.** It is the Gemini web app,\ngemini.google.com, on your Google account (or on none), used the way the\napp's own page uses it. Text only; the client's tools are asked for as\ntext. Unofficial: Google can change or stop it at any time.\n\n## How it works\n\n1. **Sign in.** \"在单独的浏览器窗口登录 Google 账号\" opens Chrome (or Edge,\n   Chromium, Brave) with a profile of the plugin's own, under\n   `~/.config/magpie/gemini-web-browser/<id>` (`%LOCALAPPDATA%\\magpie\\gemini-web-browser`\n   on Windows), at Google's sign-in page. You sign in there yourself; the\n   plugin never sees your password. The window stays open through the\n   pages Google may show after the password (recovery options, passkeys,\n   consent) until a tab is on gemini.google.com and the profile holds\n   Google's session cookies (`__Secure-1PSID`, `__Secure-1PSIDTS`). The\n   plugin reads the google.com cookies through that browser's DevTools\n   endpoint on 127.0.0.1 (and the tabs' addresses from its target list,\n   attaching to none), reads Gemini's page with them, and closes the window\n   once Gemini takes them as signed in. A window closed early still gets\n   that one read. Your everyday browser is not touched.\n\n   \"不登录使用\" needs no account: Google then serves the model it gives\n   visitors (3.5 Flash-Lite on 2026-11-19).\n2. **Each request** is one POST to the app's own `StreamGenerate`\n   endpoint, with the whole request (system prompt, tools, every turn)\n   inline as one message, in a temporary chat, so nothing is kept in your\n   Gemini history. The reply is read as it streams and given back as an\n   OpenAI chat completion (SSE or whole). The page's tokens (`SNlM0e`,\n   `cfb2h`, `FdrFJe`) are read from `/app` once and kept for 15 minutes,\n   not fetched before every request.\n3. **Tools** are asked for as `<tool_call>{\"name\": …, \"arguments\": …}</tool_call>`\n   blocks and given back as `tool_calls`.\n4. **Keeping the sign-in.** Cookies Google renews on its replies are saved\n   back to the account. Every ten minutes the short-lived cookie is renewed\n   the way the app's page does it (`RotateCookies`). When Google takes the\n   cookies as signed out, the plugin renews them once more, and then opens\n   the same profile again without a window, where Chrome renews them\n   itself. Only when that fails too are you asked to sign in again.\n\n## Models\n\nSigned in, the list is your account's own model picker (the `otAQ7b` call\nthe page makes), named `gemini-` plus the picker's name: `gemini-auto`,\n`gemini-3.6-flash`, `gemini-3.1-pro`, and whatever your plan shows. Before\nit has been read the plugin offers Auto, 3.6 Flash and 3.1 Pro. A visitor\ngets `gemini-auto` only.\n\nGoogle decides what is served: on a free account Auto was served as\n\"4 Hydrogen\" whichever model was asked for.\n\n## Why it is faster than going through a local backend\n\nThere is no second process, no file upload and no retry sleep: one HTTPS\nrequest per chat request, streamed straight back. Measured on 2026-11-19:\nthe first text came about 3.5 s after the request signed in (in the app's\nown page), and 7 to 8 s as a visitor through this plugin (14 s for the\nfirst request, which also reads the page). Most of that is Google's own\ntime to start answering.\n\n## Limits\n\n- Prompts over 600,000 characters are refused with HTTP 413 before they are\n  sent. Measured: 315K characters were answered in full, 900K came back but\n  ignored the request, and 1.8M was refused by Google (error 3).\n- Google's refusal (error 3) also comes back when the model is not on your\n  plan or requests come too fast; the message says so.\n- When Gemini fails to answer, it writes a fixed text as the reply (\"I\n  encountered an error doing what you asked. Could you try again?\" and\n  others) with HTTP 200, or an error code in the reply (1037 usage limit,\n  1052 model unavailable, 1060 network blocked). Either goes back as an\n  HTTP error (502, 429 or 503) that says which, never as the model's text.\n- Two requests at a time per account.\n- Text only: images and files in a request are left out.\n\n## Not tried\n\n- A real Google sign-in through the plugin's window. The flow, the cookie\n  read and the request are tested with Google's real replies; a sign-in\n  itself was not made, and Google may refuse to sign in a browser that\n  has a DevTools port open (\"This browser or app may not be secure\"). If\n  it does, say so in an issue.\n- Whether Chrome's device-bound sessions (DBSC) stop `RotateCookies`; the\n  windowless renewal is there for that case.\n- Thinking output and paid-plan models (4 Carbon, 4 Neon).\n\n## Settings\n\n- `GEMINI_WEB_BROWSER`: the browser to open, when it isn't found.\n- `GEMINI_WEB_PROFILE`: where the plugin keeps its browser profiles.\n\n---\n\n## 中文\n\n**这不是 Google 的 Gemini API**，而是 Gemini 网页版（gemini.google.com），按网页自己的方式调用。只支持文本，客户端的工具以文本方式调用。非官方，Google 随时可能改动。\n\n- **登录**：在插件自己的 Chrome 配置（不影响你平时的浏览器）里，由你自己登录 Google 账号；插件不接触密码，登录后通过本机 127.0.0.1 的 DevTools 读取 google.com 的 Cookie 并关闭窗口。也可以不登录，以访客使用（目前是 3.5 Flash-Lite）。\n- **请求**：每个请求是对网页版 `StreamGenerate` 的一次 POST，整段请求放进一条消息，用临时对话（不进 Gemini 历史），边生成边返回。页面令牌缓存 15 分钟，不会每次请求都去取。没有本地后端、没有文件上传、没有重试等待。\n- **保持登录**：Google 回复里更新的 Cookie 会存回账号；每十分钟按网页的方式续期；失效时先续期，再无窗口地打开同一个配置让 Chrome 自己续期，都不行才请你重新登录。\n- **模型**：登录后读取你账号自己的模型选择器（`otAQ7b`）。\n- **限制**：超过 60 万字符的请求直接返回 413；每个账号同时两个请求；图片和文件不会发出。\n- **出错时**：Gemini 没生成出回答时会用固定文字当回复（如 \"I encountered an error doing what you asked. Could you try again?\"，HTTP 200），或在回复里带错误码（1037 用量到顶、1052 模型不可用、1060 出口被限）；插件都按 HTTP 错误（502、429 或 503）返回并说明原因，不会当成模型的回答。\n- **没试过**：用插件的窗口真实登录 Google（Google 可能拒绝开着 DevTools 端口的浏览器登录，遇到请提 issue）；DBSC 是否会挡住续期；思考输出和付费模型。\n"
     },
     "@magpie-community/opencode-grok-auth": {
       "versions": {
@@ -38941,10 +38984,45 @@
               "directory": "packages/loomy"
             }
           }
+        },
+        "0.1.14": {
+          "file": "tgz/magpie-community-opencode-loomy-auth-0.1.14.tgz",
+          "integrity": "sha512-6Yw1/ARDTpUmd7Lt0d+E3WGsxZfH/R8eoisMQPubkrOPjNHDAKh4vNdunpn1jGLK1tMjaFCTvAsbuLxV8I/WCw==",
+          "time": "2026-12-04T04:02:14.162Z",
+          "manifest": {
+            "name": "@magpie-community/opencode-loomy-auth",
+            "version": "0.1.14",
+            "description": "OpenCode & Magpie provider plugin for Loomy (讯飞, loomyad.xunfei.cn): SMS sign-in, chat, models, the two point wallets and the daily first-login grant",
+            "type": "module",
+            "main": "./opencode.mjs",
+            "exports": {
+              ".": "./opencode2.mjs"
+            },
+            "files": [
+              "index.mjs",
+              "opencode.mjs",
+              "opencode2.mjs",
+              "README.md"
+            ],
+            "keywords": [
+              "opencode",
+              "opencode-plugin",
+              "magpie",
+              "loomy",
+              "xunfei",
+              "讯飞"
+            ],
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/loomy"
+            }
+          }
         }
       },
-      "latest": "0.1.13",
-      "readme": "# @magpie-community/opencode-loomy-auth\n\n[OpenCode](https://opencode.ai) / [magpie](https://usemagpie.ai) provider 插件：**Loomy（讯飞，`loomyad.xunfei.cn`）**——登录、模型清单、聊天转发、双积分钱包与每日赠送积分刷新（签到）。\n\n请求形态移植自 [aimod-cc/agent2api](https://github.com/aimod-cc/agent2api)（MIT）的 `providers/loomy`，按 magpie 插件 API 重写。\n\n## 安装\n\n```\nmagpie plugin add @magpie-community/opencode-loomy-auth\nmagpie plugin login loomy     # 选「短信验证码登录」或「手动粘贴 session」\n```\n\n## 能力\n\n- **登录**：`短信验证码登录`（发码 → 输入 6 位码完成，session **14 天**）或 `手动粘贴 session`。\n- **无续期接口**：session 过期（业务码 `020002`/`100002`）需重新登录（短信或粘贴）。网关对失效的 session 回 HTTP 200 加业务码（对话、画图也一样），插件把它报成 401 并告诉 magpie 登录已失效；其它业务码报成 502，带上厂商的原话。HTTP 401/403 只有带着这两个业务码才算登录失效；不带的（代理、防火墙拦下的请求）报成 502 并保留登录，magpie 换下一个账号，不会要求重新登录。登录失效的提示会写上这次登录的日期。\n- **聊天**：`POST {modelBase}/chat/completions`，OpenAI 形态基本透传，两处适配（参照实现 `reasoning_patch` / `images.rs`）：思考档折进 low/medium/high（超档删除）、旧版 DeepSeek（deepseek-v4-flash-0731）的 data-URI 图片转 `<image_base64>` 标记（只有 deepseek-v4-flash / -0731；DeepSeek-V4.1-Flash 和 deepseek-v4-flash-1017 收 OpenAI `image_url`，不转，#811、#1139）；SSE；请求头必须带 `charset=utf-8`（上游对无 charset 的 body 按 GBK 解码）。\n- **画图**：`POST {modelBase}/images/generations`（doubao-seedream-5-lite / qwen-image-3.0-pro / Hy-Image-3.5-preview），body 按 magpie 写的原样透传，`Accept: application/json`（不是 SSE），回答是普通 JSON（`data[].url`、`points_consumed`）。401/403 同对话：带登录失效业务码才算失效。`/images/edits`（改图）暂不转发：magpie 发给插件的改图是 multipart，Loomy 网关收不收这种改图没有实测过（#609）。\n- **模型**：登录前给静态表（2026-10-16 实抓 `/api/v1/models` 的 chat 模型：DeepSeek-V4.1-Flash / deepseek-v4-flash-0731 / MiniMax-M3 / Kimi-k2.6 / qwen-3.8-max / GLM-5.3-Flash / qwen3.8-flash / spark-x / mimo-v2.5 / auto），登录后以 `GET /api/v1/models` 的实时目录为准（能力位读 `capabilities`；展示名尾部倍率 `(x3.0)` 拆为 rate 字段）。\n- **余额（usage）**：`GET /api/v2/points/records?...` → 永久积分 + 每日赠送积分两个窗口；每日窗口用厂商自己的 `dailyLimitPoints`/`dailyRemainingPoints` 报「已用/剩余/上限」，厂商未带这一对时按无上限的余额展示（不编造上限）。响应缺余额字段时报 error（\"未知\"不冒充 0）。路由读的是两者合计的「积分合计」窗口（已用 = 每日已用，上限 = 已用 + 每日剩余 + 永久积分），两个钱包作为 aside 并列展示：每日积分用完、永久积分还有时账号仍可路由；每日剩余积分在北京时间零点失效，用 `runsOutAt`/`runsOut` 报出，让路由先花掉它们。\n- **签到判定**：`first-login` 接口对\"当天首登\"与\"重复调用\"都返回成功，插件用调用前后的每日余额差判定——涨了 = `claimed`（今日首登奖励），没涨 = `done`（已领过/无每日钱包）。\n- **每日签到（checkin）**：`POST /api/v1/points/first-login`（body `{}`）——服务端按\"当天是否第一次\"把每日赠送刷回；按天幂等，重复调=成功。这是厂商客户端自己就会发的那个单请求（判定见上）。\n\n## 账号域签名说明\n\n登录两步（`POST https://account.xfinfr.com/login/phone/{sendMsgCode,checkCode}`）带 HMAC-SHA1 签名头（9 段待签串，AK/SK 为客户端内置常量），插件按参照实现同款实现（见 `index.mjs` 的 `signHeaders`）。\n\n## 环境变量（测试 / 镜像用，与 agent2api 同名）\n\n| 变量 | 默认 |\n|---|---|\n| `LOOMY_XFYUN_BASE_URL` | `https://account.xfinfr.com`（登录域，HMAC 签名；来自客户端安装包 `app.asar` 内解密的 `.env.prod` 的 `VITE_XFYUN_BASE_URL`，是讯飞账号域 CAccount 自己的 host） |\n| `LOOMY_POINTS_BASE_URL` | `https://loomyad.xunfei.cn`（积分/签到/模型网关） |\n\n## 测试\n\n```\nbun test packages/loomy\n```\n\n测试打到本地假上游（`fake.mjs`），不触网、不使用真实 token。\n\n## 许可\n\nMIT。请求逻辑移植自 aimod-cc/agent2api（MIT）。\n"
+      "latest": "0.1.14",
+      "readme": "# @magpie-community/opencode-loomy-auth\n\n[OpenCode](https://opencode.ai) / [magpie](https://usemagpie.ai) provider 插件：**Loomy（讯飞，`loomyad.xunfei.cn`）**——登录、模型清单、聊天转发、双积分钱包与每日赠送积分刷新（签到）。\n\n请求形态移植自 [aimod-cc/agent2api](https://github.com/aimod-cc/agent2api)（MIT）的 `providers/loomy`，按 magpie 插件 API 重写。\n\n## 安装\n\n```\nmagpie plugin add @magpie-community/opencode-loomy-auth\nmagpie plugin login loomy     # 选「短信验证码登录」或「手动粘贴 session」\n```\n\n## 能力\n\n- **登录**：`短信验证码登录`（发码 → 输入 6 位码完成，session **14 天**）或 `手动粘贴 session`。\n- **无续期接口**：session 过期（业务码 `020002`/`100002`）需重新登录（短信或粘贴）。网关对失效的 session 回 HTTP 200 加业务码（对话、画图也一样），插件把它报成 401 并告诉 magpie 登录已失效；其它业务码报成 502，带上厂商的原话。HTTP 401/403 只有带着这两个业务码才算登录失效；不带的（代理、防火墙拦下的请求）报成 502 并保留登录，magpie 换下一个账号，不会要求重新登录。登录失效的提示会写上这次登录的日期。\n- **聊天**：`POST {modelBase}/chat/completions`，OpenAI 形态基本透传，两处适配（参照实现 `reasoning_patch` / `images.rs`）：思考档折进 low/medium/high（超档删除）、旧版 DeepSeek（deepseek-v4-flash-0731）的 data-URI 图片转 `<image_base64>` 标记（只有 deepseek-v4-flash / -0731；DeepSeek-V4.1-Flash 和 deepseek-v4-flash-1017 收 OpenAI `image_url`，不转，#811、#1139）；SSE；请求头必须带 `charset=utf-8`（上游对无 charset 的 body 按 GBK 解码）。聊天和画图都带上 Loomy 2.0 客户端自报的身份头：`X-Loomy-Client: loomy-desktop/2.0.0`（聊天另带 `X-Loomy-Kernel: pi/1.4.0`）、`traceparent`、`TurnId` 和每个账号固定的 `X-Loomy-Device-ID`（#1970）。\n- **画图**：`POST {modelBase}/images/generations`（doubao-seedream-5-lite / qwen-image-3.0-pro / Hy-Image-3.5-preview），body 按 magpie 写的原样透传，`Accept: application/json`（不是 SSE），回答是普通 JSON（`data[].url`、`points_consumed`）。401/403 同对话：带登录失效业务码才算失效。`/images/edits`（改图）暂不转发：magpie 发给插件的改图是 multipart，Loomy 网关收不收这种改图没有实测过（#609）。\n- **模型**：登录前给静态表（2026-10-16 实抓 `/api/v1/models` 的 chat 模型：DeepSeek-V4.1-Flash / deepseek-v4-flash-0731 / MiniMax-M3 / Kimi-k2.6 / qwen-3.8-max / GLM-5.3-Flash / qwen3.8-flash / spark-x / mimo-v2.5 / auto），登录后以 `GET /api/v1/models` 的实时目录为准（能力位读 `capabilities`；展示名尾部倍率 `(x3.0)` 拆为 rate 字段）。\n- **余额（usage）**：`GET /api/v2/points/records?...` → 永久积分 + 每日赠送积分两个窗口；每日窗口用厂商自己的 `dailyLimitPoints`/`dailyRemainingPoints` 报「已用/剩余/上限」，厂商未带这一对时按无上限的余额展示（不编造上限）。响应缺余额字段时报 error（\"未知\"不冒充 0）。路由读的是两者合计的「积分合计」窗口（已用 = 每日已用，上限 = 已用 + 每日剩余 + 永久积分），两个钱包作为 aside 并列展示：每日积分用完、永久积分还有时账号仍可路由；每日剩余积分在北京时间零点失效，用 `runsOutAt`/`runsOut` 报出，让路由先花掉它们。\n- **签到判定**：`first-login` 接口对\"当天首登\"与\"重复调用\"都返回成功，插件用调用前后的每日余额差判定——涨了 = `claimed`（今日首登奖励），没涨 = `done`（已领过/无每日钱包）。\n- **每日签到（checkin）**：`POST /api/v1/points/first-login`（body `{}`）——服务端按\"当天是否第一次\"把每日赠送刷回；按天幂等，重复调=成功。这是厂商客户端自己就会发的那个单请求（判定见上）。\n\n## 账号域签名说明\n\n登录两步（`POST https://account.xfinfr.com/login/phone/{sendMsgCode,checkCode}`）带 HMAC-SHA1 签名头（9 段待签串，AK/SK 为客户端内置常量），插件按参照实现同款实现（见 `index.mjs` 的 `signHeaders`）。\n\n## 环境变量（测试 / 镜像用，与 agent2api 同名）\n\n| 变量 | 默认 |\n|---|---|\n| `LOOMY_XFYUN_BASE_URL` | `https://account.xfinfr.com`（登录域，HMAC 签名；来自客户端安装包 `app.asar` 内解密的 `.env.prod` 的 `VITE_XFYUN_BASE_URL`，是讯飞账号域 CAccount 自己的 host） |\n| `LOOMY_POINTS_BASE_URL` | `https://loomyad.xunfei.cn`（积分/签到/模型网关） |\n\n## 测试\n\n```\nbun test packages/loomy\n```\n\n测试打到本地假上游（`fake.mjs`），不触网、不使用真实 token。\n\n## 许可\n\nMIT。请求逻辑移植自 aimod-cc/agent2api（MIT）。\n"
     },
     "@magpie-community/opencode-mclaw-auth": {
       "versions": {
@@ -40577,9 +40655,65 @@
               "maxConcurrency": 8
             }
           }
+        },
+        "0.1.4": {
+          "file": "tgz/magpie-community-opencode-mistral-vibe-auth-0.1.4.tgz",
+          "integrity": "sha512-SWPbcPCILrE3EwkW0Yt6NUY5CpKjHMyiOX65XYkvzcKLmBhyowFRF9iYN0md76h4qN5GecSLcgC/Ub2A3tOGfQ==",
+          "time": "2026-12-04T04:02:14.392Z",
+          "manifest": {
+            "name": "@magpie-community/opencode-mistral-vibe-auth",
+            "version": "0.1.4",
+            "description": "Magpie/OpenCode model provider for a Mistral Le Chat plan's Vibe allowance, through Mistral's own Vibe harness over the Agent Client Protocol (vibe-acp)",
+            "type": "module",
+            "main": "./opencode.mjs",
+            "exports": {
+              ".": "./opencode2.mjs"
+            },
+            "files": [
+              "index.mjs",
+              "relay.mjs",
+              "anthropic.mjs",
+              "acp.mjs",
+              "mcp-server.mjs",
+              "platform.mjs",
+              "install.mjs",
+              "signin.mjs",
+              "usage.mjs",
+              "opencode.mjs",
+              "opencode2.mjs",
+              "README.md",
+              "README.en.md",
+              "LICENSE",
+              "NOTICE.md"
+            ],
+            "keywords": [
+              "magpie",
+              "magpie-plugin",
+              "opencode",
+              "opencode-plugin",
+              "mistral",
+              "vibe",
+              "acp"
+            ],
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/mistral-vibe"
+            },
+            "scripts": {
+              "test": "bun test"
+            },
+            "engines": {
+              "magpie": ">=0.1.4246"
+            },
+            "magpie": {
+              "maxConcurrency": 8
+            }
+          }
         }
       },
-      "latest": "0.1.3",
+      "latest": "0.1.4",
       "readme": "# Mistral Vibe\n\n用 Le Chat 套餐（Pro、Team、Student）里的 Vibe 额度，在任意 Agent 里使用 Mistral 的模型。\n\n请求由 Mistral 自己的 Vibe 通过 ACP（`vibe-acp`）发出，本插件自己不向 Mistral 发模型请求（唯一自己发的是卡片读取套餐账单，和 Vibe CLI 读的一样）。Mistral 的说法是：通过 ACP 在第三方工具里使用 Mistral 的 harness 是允许的。所以从 12-01 起，用量照样算在套餐的 Vibe 额度里，不算 API 额度。\n\n## 使用\n\n1. 在 magpie 的「插件」页安装 Mistral Vibe。\n2. 在「提供方」里添加 Mistral Vibe，点「使用 Mistral 登录」，在浏览器里登录并选工作区。也可以粘贴在 console.mistral.ai 上生成的 Vibe 密钥。\n3. 本机没有 `vibe-acp` 时，登录会自动把 Mistral 发布的 vibe-acp 3.2.0 装到插件自己的目录。已经用 `uv tool install mistral-vibe` 装过的，会优先用那一份。\n\n账号卡片显示套餐本月的 Vibe 额度。\n\n## 说明\n\n- 每个对话在自己的 `vibe-acp` 里运行，用的是插件自己的 Vibe 目录，不读也不改你的 `~/.vibe` 和系统钥匙串。\n- Agent 的工具以 MCP 的形式交给 Vibe。Vibe 每次调用工具前都会询问，插件把这个询问转成 `tool_use` 交回 Agent，拿到结果后同一轮继续。\n- Vibe 不会为对话生成标题，不保存会话记录，也不向 Mistral 发送它的使用和工具事件（Vibe 自带的遥测开关已关闭）。\n- 模型：账号的 Vibe 模型目录里有的（视套餐而定，包括 DeepSeek V4.1 Flash、GLM 5.3 等）；Vibe 第一次对话后几秒下载好目录，在那之前是 Mistral Medium 3.5 和 Mistral Large 4。\n"
     },
     "@magpie-community/opencode-mobook-auth": {
