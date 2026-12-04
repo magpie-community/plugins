@@ -46202,9 +46202,53 @@
               "maxConcurrency": 4
             }
           }
+        },
+        "0.1.1": {
+          "file": "tgz/magpie-community-opencode-subq-auth-0.1.1.tgz",
+          "integrity": "sha512-tor12D6kzWqk/WXAGCvlrD23eqKNoUqJl3Dj+gWvP8v7D2XL5T9iVzBAq/zLXv04ClBAj3vzmcToGTPfsriwQw==",
+          "time": "2026-12-04T00:15:52.185Z",
+          "manifest": {
+            "name": "@magpie-community/opencode-subq-auth",
+            "version": "0.1.1",
+            "description": "SubQ (api.subq.ai) with your API key in OpenCode and magpie: the Savant chat models with reasoning effort, images, tools and streaming",
+            "homepage": "https://docs.subq.ai/using-the-api/models/",
+            "type": "module",
+            "main": "./opencode.mjs",
+            "exports": {
+              ".": "./opencode2.mjs"
+            },
+            "files": [
+              "index.mjs",
+              "opencode.mjs",
+              "opencode2.mjs",
+              "README.md",
+              "LICENSE"
+            ],
+            "keywords": [
+              "opencode",
+              "opencode-plugin",
+              "magpie",
+              "subq",
+              "savant",
+              "long-context"
+            ],
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/subq"
+            },
+            "scripts": {
+              "test": "bun test"
+            },
+            "magpie": {
+              "icon": "https://docs.subq.ai/logos/subq_symbol.svg",
+              "maxConcurrency": 4
+            }
+          }
         }
       },
-      "latest": "0.1.0",
+      "latest": "0.1.1",
       "readme": "# SubQ\n\nSubQ ([subq.ai](https://subq.ai)) with your API key, in\n[OpenCode](https://opencode.ai) and [magpie](https://usemagpie.ai). SubQ serves an\nOpenAI-compatible API at `https://api.subq.ai/v1`, one key signs every request, and\nthis plugin makes its chat models reachable like any other provider's — several\naccounts, fallback, usage and the rest.\n\n**Provider id:** `subq`\n\n## Sign-in\n\nA SubQ API key from the [API keys page](https://console.subq.ai/api-keys) of the\nSubQ console. It is saved as `{ \"type\": \"api\", \"key\": \"…\" }` in OpenCode's\n`auth.json` and magpie's `plugin-auth.json` (mode 600). A key SubQ refuses (HTTP\n401 `invalid_api_key`) marks the account for sign-in again.\n\n## Models\n\nThe Savant line of the account's catalog, from `GET /v1/models`, which is also\n[captured here](testdata/models.json). Snap is **not** listed: Snap answers the\n[Decisions API](https://docs.subq.ai/endpoints/decisions-api/) (`POST /v1/systemone`),\nwhich is not OpenAI-compatible, and asked for a completion it returns `400`\n\n```\nModel 'subq-snap-1.2' does not support completions requests.\n```\n\nLimits, prices and names are the documented ones\n([docs.subq.ai/using-the-api/models](https://docs.subq.ai/using-the-api/models/)).\nThe 4M context is the models page's; the 128,000-token output is SubQ's own split\nof it, from the VS Code setup on\n[docs.subq.ai/cookbook/coding-agents](https://docs.subq.ai/cookbook/coding-agents/)\n(`maxInputTokens` 3,872,000 + `maxOutputTokens` 128,000):\n\n| Model | Context | Output | Effort | Input / cached / output per 1M |\n| --- | --- | --- | --- | --- |\n| `subq-savant-1.4` | 4M | 128,000 | `low` / `high` / `max` | $0.10 / $0.01 / $0.50 |\n| `subq-savant-latest` | 4M | 128,000 | `low` / `high` / `max` | $0.10 / $0.01 / $0.50 |\n\n`-latest` moves to the newest version as SubQ releases one. A Savant version the\ndocs don't list yet is still offered, with unknown limits and no price: an\nunderstated window makes an agent compact early, an overstated one turns a request\ninto a `400 context_length_exceeded`. Every Savant model reasons, calls tools and\nreads images (text output only), which is what the rows say.\n\n## What it sends\n\nSavant always reasons before it answers and always samples at temperature `1`, and\nSubQ answers a request that breaks its rules with `400`, before the key is even\nlooked at. The plugin's `fetch` rewrites what an agent sends into what SubQ takes:\n\n| The agent sends | SubQ gets |\n| --- | --- |\n| `temperature: 0.2` | nothing (the model samples at `1`; `1` itself is kept) |\n| `reasoning_effort: \"none\"` / `\"minimal\"` | `\"low\"` — reasoning cannot be turned off |\n| `reasoning_effort: \"medium\"` / `\"xhigh\"` | `\"high\"` / `\"max\"` |\n| `reasoning: { effort: … }`, `reasoning: { enabled: false }` | `reasoning_effort` (`\"low\"` when disabled) |\n| `max_completion_tokens: 9000` | `max_tokens: 9000` |\n| `logprobs`, `top_logprobs`, `logit_bias`, `audio`, `web_search_options`, `functions`, `function_call`, `modalities` | **as sent** — SubQ accepts their empty forms and answers a real value with a `400 unsupported_parameter` that names the field |\n| `tool_choice: \"required\"`, or a named function | `\"auto\"` — a call can be allowed or refused, never forced, and the model's tools stay |\n| more than 4 stop sequences, or any over 256 characters | the first four kept, the long ones dropped rather than cut |\n| `store: false` | nothing (`store` is not a field of this endpoint; conversation state is the Responses API's) |\n\nLegacy tools are never lost. A client that still sends `functions` or\n`function_call` gets SubQ's own refusal, which names the field — `functions is\ndeprecated and not supported. Use tools and tool_choice.` — instead of a model\nthat quietly answers as if it had no tools. A real `logit_bias`, `audio` or\n`web_search_options` is refused the same way, rather than served without what was\nasked for. The current `tools`/`tool_choice` pair goes through untouched, apart\nfrom a `tool_choice` that names or requires a function. `response_format` is\npassed through too: a JSON Schema is what SubQ documents, and anything else is\nSubQ's to answer rather than this plugin's to rewrite.\n\n`max_tokens` caps the answer **and** the reasoning together, so a small cap can\ncome back `200` with `content: null` and `finish_reason: \"length\"`: retry with a\nhigher cap or a lower effort. SubQ recommends leaving it above 16,000, or unset.\n\n## Reasoning\n\nSubQ returns the model's reasoning in `reasoning`, a field of its own that\n`@ai-sdk/openai-compatible` doesn't read (it reads `reasoning_content`), so an\nanswer is rewritten with `reasoning_content` beside it — on the message, and on\nevery streamed delta before the `content` deltas. `reasoning` stays where SubQ put\nit, and nothing else in the answer is touched.\n\n## Usage and the balance\n\nSubQ bills a **prepaid credit balance** per request and publishes nothing that\nreads it: the wallet endpoint behind the console\n(`https://platform.api.subq.ai/v1/organization/wallet`) wants the console's own\nsession, an Auth0 access token with `X-Organization-Id`, not an API key — a SubQ\nAPI key there answers `401 Unauthorized`, and `api.subq.ai` has no balance route\nof its own. So the card can't show a number it can't read.\n\nWhat it shows instead:\n\n- the plan, **Pay as you go**;\n- a **Balance in the console** button, which opens\n  [console.subq.ai/billing](https://console.subq.ai/billing) in your browser —\n  the credit balance is also on the console's Overview page, and the invoices and\n  top-ups on Billing. magpie shows the button where it shows its own cards'\n  buttons (the Usage page, the menu bar panel, `magpie quota`, and\n  `magpie quota action subq balance`); OpenCode has no card buttons and shows\n  none.\n\nThe usage hook itself checks the key, by reading `GET /v1/files?limit=1`, which\nanswers `401` to a key SubQ refuses and costs nothing. An empty balance answers\n`402 insufficient_credits` on the next request, which magpie passes on as the\nvendor sent it.\n\nSubQ's documented defaults for Savant are 250 requests a minute, 5.5M tokens a\nminute and 10 concurrent requests, counted per organization across all of its\nkeys, so the package asks magpie for 4 concurrent requests an account.\n`GET /v1/models` answers without a key too, so the list is the catalog rather\nthan one key's; a model a key may not use answers `403 model_not_allowed` on the\nrequest, which fails over like any other refusal.\n\n## Not served here\n\n- **Snap and the Decisions API.** Snap returns typed decisions with probabilities,\n  not completions; magpie's decision providers are the place for that, and this\n  plugin is a chat provider.\n- **The Responses API and its web search.** It is stateful (`previous_response_id`,\n  conversations) and this provider speaks chat completions, so every request sends\n  the whole conversation as SubQ documents it.\n- **Files by `file_id`.** Uploaded files are for the Responses API; images travel\n  inline, as `image_url` data URIs, which is the one file part\n  `@ai-sdk/openai-compatible` sends.\n\n## Development\n\n    bun test packages/subq\n    bun scripts/check.mjs subq\n\n`testdata/models.json` is the catalog as `GET https://api.subq.ai/v1/models`\nanswered it on 2026-12-03 (that endpoint answers without a key). The restricted\nparameters were checked against the live API on the same day: a temperature other\nthan `1`, `reasoning_effort: \"none\"`, `reasoning.effort: \"none\"`,\n`reasoning.enabled: false` and a Snap id on `/chat/completions` are `400`s\nreturned before authentication, while `minimal`, `medium`, `xhigh` and `max` are\naccepted.\n"
     },
     "@magpie-community/opencode-tabbit-auth": {
