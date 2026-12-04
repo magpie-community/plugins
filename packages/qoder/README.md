@@ -624,8 +624,18 @@ install Qoder or that Qoder decides per device. A plan that is anything
 else, or a usage that can't be read, keeps those messages. The plan never
 stops a claim: a list that offers `CLAIMABLE` is claimed whatever the
 plan (a Qoder CN membership card, 会员卡, still gets the credits).
+- Since 0.2.90: a list that names the daily campaign without offering it
+  (`claimStatus` neither `CLAIMABLE` nor a running `CLAIMED`) was
+  "today's credits aren't offered yet", `failed` and asked again all day,
+  on a free account too (onezion12344 on #1926, a Free card on
+  qoder.com). Once no campaign listed is still to start, a free account
+  is `ineligible` with the plan's message; one still to start (before
+  10:00 Beijing) is waited for whatever the plan. A helper that is there
+  but can't be read is the plan's `ineligible` too on a free account,
+  since no identity would bring the credits.
 - Not tried with a real free account: what the campaigns list now
-  answers one is taken from the official pages, not seen.
+  answers one is taken from the official pages and the reporters'
+  cards, not seen.
 
 - **List:** `GET <openapi>/sash/api/v1/me/campaigns`: `campaigns[]` with
   `campaignId`, `actionType`, `claimStatus` (`CLAIMABLE`, `CLAIMED`),

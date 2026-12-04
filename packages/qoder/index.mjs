@@ -4294,18 +4294,26 @@ const makePlugin = (site) => async ({ client }) => {
           return { outcome: "done", ...(Number.isFinite(amount) && amount > 0 ? { credit: amount } : {}), ...askAgain(nextOpens(done)) }
         }
         // the next day's credits open at a time the list says: ask then,
-        // not half an hour later
+        // not half an hour later. A free account is listed the campaign and
+        // never offered it (plugins#1926, onezion12344: "today's credits
+        // aren't offered yet" on a Free card, retried all day), so once no
+        // campaign listed is still to start, the plan is the reason. One
+        // yet to start (before 10:00 Beijing) is waited for whatever the
+        // plan: a Qoder CN membership card may read as free.
         if (campaigns.length) {
           const next = Math.min(...campaigns.flatMap((c) => [at(c.startAt), nextOpens(c)]).filter((t) => t > now))
-          return { outcome: "failed", message: "campaigns: today's credits aren't offered yet", ...askAgain(next) }
+          const notYet = { outcome: "failed", message: "campaigns: today's credits aren't offered yet", ...askAgain(next) }
+          if (campaigns.some((c) => at(c.startAt) > now)) return notYet
+          return (await onFreePlan(getAuth, cred)) ? { outcome: "ineligible", message: freeNoCredits(site) } : notYet
         }
         // Asked without Qoder CN's identity and offered nothing: what an
         // international list says to a request without one, so say why
         // (no Qoder CN on this machine) or ask again (it didn't answer).
         // A free account gets none on any device since 2026-11-19
-        // (plugins#1926), so that is said instead.
+        // (plugins#1926), so that is said instead, and when the helper
+        // couldn't be read too: no identity would bring them.
         if (unread instanceof RuntimeMissing) return unclaimed(getAuth, cred, "ineligible", unread.message)
-        if (unread) return { outcome: "failed", message: unread.message }
+        if (unread) return unclaimed(getAuth, cred, "failed", unread.message)
         // Asked with this machine's own identity and still offered nothing:
         // Qoder decides per device (plugins#304, a Linux CLI identity was
         // offered none while the same account's desktop identity was), so

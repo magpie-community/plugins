@@ -320,3 +320,62 @@ test("a free account offered the credits still claims them", async () => {
     expect(p.seen.map((x) => x.path)).toEqual(["/sash/api/v1/me/campaigns", "/sash/api/v1/me/campaigns/c1/claim"])
   }
 })
+
+// plugins#1926 (onezion12344, 12-04): a Free card on qoder.com read "Check-in
+// failed; magpie tries again later · campaigns: today's credits aren't
+// offered yet" all day. The list named the daily campaign, already open,
+// without offering it, and only an empty list asked the plan. A free
+// account is ineligible there too; a paid one still waits for tomorrow's.
+const openNotOffered = (claimStatus) => {
+  const s = Math.floor(Date.now() / 1000)
+  return { campaigns: [{ campaignId: "c1", actionType: "CLAIM_BENEFIT", claimStatus, startAt: s - 3600, endAt: s + 3600, benefit: { amount: 100 } }] }
+}
+
+test("a free account listed today's campaign without it offered is ineligible, not tried again all day", async () => {
+  for (const [make, origin, page] of [
+    [QoderAuthPlugin, "https://openapi.qoder.sh", "https://docs.qoder.com/events/100credits"],
+    [QoderCNAuthPlugin, "https://openapi.qoder.com.cn", "https://docs.qoder.cn/events/100credits"],
+  ]) {
+    for (const status of ["DISABLED", "INELIGIBLE", undefined]) {
+      const p = await checkin(make, withPlan("personal_standard", () => json(openNotOffered(status))), origin)
+      expect(p.out.outcome).toBe("ineligible")
+      expect(p.out.message).toContain("free plan")
+      expect(p.out.message).toContain(page)
+      expect(p.out.message).not.toContain("aren't offered yet")
+      expect(p.out.until).toBeUndefined()
+    }
+  }
+})
+
+test("a campaign listed without it offered keeps 'not offered yet' on a plan that isn't free, or can't be read", async () => {
+  for (const plan of ["personal_professional", "personal_professional_trial", () => new Response("", { status: 500 }), () => json({ displayMode: "qoder", qoderUsage: {} })]) {
+    const p = await checkin(QoderAuthPlugin, withPlan(plan, () => json(openNotOffered("DISABLED"))))
+    expect(p.out).toMatchObject({ outcome: "failed", message: "campaigns: today's credits aren't offered yet" })
+    expect(p.out.until).toBeDefined()
+  }
+})
+
+// Before 10:00 (Beijing) today's campaign is listed still to start: that is
+// waited for, on a free plan too (a Qoder CN membership card may read as
+// free), and the plan isn't asked.
+test("a campaign still to start is waited for whatever the plan", async () => {
+  const s = Math.floor(Date.now() / 1000)
+  const soon = { campaigns: [{ campaignId: "c2", actionType: "CLAIM_BENEFIT", claimStatus: "DISABLED", startAt: s + 1800, endAt: s + 1800 + 86400, benefit: { amount: 100 } }] }
+  const p = await checkin(QoderCNAuthPlugin, withPlan("personal_standard", () => json(soon)), "https://openapi.qoder.com.cn")
+  expect(p.out).toMatchObject({ outcome: "failed", message: "campaigns: today's credits aren't offered yet" })
+  expect(Date.parse(p.out.until)).toBe((s + 1800) * 1000 + 60_000)
+  expect(p.seen.map((x) => x.path)).toEqual(["/sash/api/v1/me/campaigns"])
+})
+
+// The helper there but unreadable, and nothing offered: no identity would
+// bring a free account the credits, so it is the plan's answer for the day.
+test("a free account whose helper can't be read and is offered nothing is ineligible", async () => {
+  nativeError = new Error("fixture helper unavailable")
+  const p = await checkin(QoderCNAuthPlugin, withPlan("personal_standard", nothing), "https://openapi.qoder.com.cn")
+  expect(p.out.outcome).toBe("ineligible")
+  expect(p.out.message).toContain("Qoder CN's free plan")
+  nativeError = new Error("fixture helper unavailable")
+  const q = await checkin(QoderCNAuthPlugin, withPlan("personal_professional", nothing), "https://openapi.qoder.com.cn")
+  expect(q.out.outcome).toBe("failed")
+  expect(q.out.message).toContain("could not read device identity")
+})
