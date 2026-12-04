@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { QwenTokenPlanCookiePlugin, QwenTokenPlanAPIPlugin } from "./index.mjs"
+import { QwenTokenPlanCookiePlugin } from "./index.mjs"
 
 const COOKIE = "sid=secret; login_ticket=ticket"
 const NOW = 1_800_000_000_000
@@ -38,24 +38,6 @@ function json(body, headers = {}) {
   })
 }
 
-function fallbackBody(overrides = {}) {
-  return {
-    plan: "Standard",
-    monthly_limit: 80000,
-    used_credits: 77648.917008,
-    remaining_credits: 2351.082992,
-    remaining_percent: 2.93885374,
-    reset_at: "2026-12-16T00:00:00+08:00",
-    observed_at: new Date(NOW - 30 * 60_000).toISOString(),
-    sync_status: "ok",
-    stale: false,
-    token_usage: {
-      days: [{ date: new Date(NOW).toLocaleDateString("en-CA", { timeZone: "Asia/Shanghai" }), total_tokens: 17_023_806 }],
-    },
-    ...overrides,
-  }
-}
-
 const cookieAccount = (extra = {}) => ({
   type: "api",
   key: "cookie-slot",
@@ -91,43 +73,38 @@ async function hooks(fetch = fakeQwen(), client = {}) {
   )
 }
 
-async function apiHooks(fetch = fakeQwen(), client = {}) {
-  return QwenTokenPlanAPIPlugin({ client: { app: { log: async () => {} }, ...client } }, { fetch, now: () => NOW })
-}
-
 describe("Qwen Token Plan Cookie provider", () => {
-  test("declares API-key models and a separate Cookie usage account without taking over qwen", async () => {
+  test("declares two sign-in methods on one neutral provider without taking over qwen", async () => {
     const plugin = await hooks()
     const config = { provider: {} }
     await plugin.config(config)
     const provider = config.provider["qwen-token-plan-cookie"]
-    expect(provider.name).toBe("Qwen Token Plan (Cookie)")
-    expect(provider.npm).toBeUndefined()
-    expect(provider.api).toBeUndefined()
-    expect(provider.models).toEqual({})
+    expect(provider.name).toBe("Qwen Token Plan")
+    expect(provider.npm).toBe("@ai-sdk/openai-compatible")
+    expect(provider.api).toBe("https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1")
     const mixed = { provider: { "qwen-token-plan-cookie": { name: "old", npm: "@ai-sdk/openai-compatible", api: "https://old.invalid", models: { old: {} } } } }
     await plugin.config(mixed)
-    expect(mixed.provider["qwen-token-plan-cookie"]).toEqual({ name: "Qwen Token Plan (Cookie)", models: {} })
+    expect(mixed.provider["qwen-token-plan-cookie"].name).toBe("Qwen Token Plan")
     expect(plugin.auth.provider).toBe("qwen-token-plan-cookie")
     expect(plugin.auth.single).toBe(false)
     expect(typeof plugin.auth.loader).toBe("function")
     expect(typeof plugin.auth.usage).toBe("function")
-    expect(plugin.auth.methods).toHaveLength(1)
+    expect(plugin.auth.methods).toHaveLength(2)
     expect(plugin.auth.methods[0].type).toBe("api")
-    expect(plugin.auth.methods[0].prompts[0].type).toBe("password")
-    expect(plugin.auth.methods[0].prompts[1].validate("")).toBeUndefined()
-    const api = await apiHooks()
-    const apiConfig = { provider: {} }
-    await api.config(apiConfig)
-    const models = apiConfig.provider["qwen-token-plan-api"].models
-    expect(Object.keys(models).slice(0, 10)).toEqual([
-      "qwen4-max", "qwen3.8-max", "deepseek-v4.1-flash-1017", "auto", "qwen3.8-flash",
-      "qwen3.7-max", "qwen3.7-plus", "qwen3.6-flash", "deepseek-v4.1-flash", "deepseek-v4-pro",
+    expect(plugin.auth.methods[0].label).toBe("Token Plan API Key")
+    expect(plugin.auth.methods[0].prompts).toBeUndefined()
+    expect(plugin.auth.methods[1].type).toBe("api")
+    expect(plugin.auth.methods[1].prompts[0].type).toBe("password")
+    expect(plugin.auth.methods[1].prompts).toHaveLength(1)
+    expect(plugin.auth.methods[1].prompts[0].key).toBe("cookie")
+    const models = provider.models
+    expect(Object.keys(models)).toEqual([
+      "auto", "qwen4-max", "qwen4-max-preview", "qwen3.8-max", "qwen3.8-flash",
+      "qwen3.7-max", "qwen3.7-plus", "qwen3.6-flash", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017",
+      "deepseek-v4-pro", "deepseek-v4-pro-0813", "deepseek-v4-flash-0731", "glm-5.3", "glm-5.2",
     ])
-    expect(apiConfig.provider["qwen-token-plan-api"].catalog).toBeUndefined()
-    expect(models["qwen4-max-preview"]).toBeUndefined()
     expect(models["qwen4-max"].also).toEqual(["@ai-sdk/anthropic"])
-    expect(models.auto.also).toBeUndefined()
+    expect(models.auto.also).toEqual(["@ai-sdk/anthropic"])
     expect(Object.keys(models["qwen4-max"].variants)).toEqual(["none", "low", "high", "xhigh"])
     expect(Object.keys(models["qwen3.8-max"].variants)).toEqual(["low", "medium", "xhigh"])
     expect(models["qwen3.7-plus"].variants).toBeUndefined()
@@ -138,10 +115,22 @@ describe("Qwen Token Plan Cookie provider", () => {
     expect(models["qwen3.8-max"].modalities.input).toContain("pdf")
   })
 
+  test("lets Magpie own its native API-key credential and validates it through models", async () => {
+    const seen = []
+    const plugin = await hooks(async (input, init) => {
+      seen.push({ url: String(input), headers: init.headers })
+      return json({ data: [{ id: "qwen4-max" }] })
+    })
+    expect(plugin.auth.methods[0].authorize).toBeUndefined()
+    const models = await plugin.provider.models({}, { auth: { type: "api", key: "sk-sp-native" } })
+    expect(Object.keys(models)).toEqual(["qwen4-max"])
+    expect(seen[0].headers.Authorization).toBe("Bearer sk-sp-native")
+  })
+
   test("validates the Cookie and returns real plan windows in Magpie's shape", async () => {
     const seen = []
     const plugin = await hooks(fakeQwen({ seen }))
-    const result = await plugin.auth.methods[0].authorize({ cookie: ` Cookie: ${COOKIE} ` })
+    const result = await plugin.auth.methods[1].authorize({ cookie: ` Cookie: ${COOKIE} ` })
     expect(result.type).toBe("success")
     expect(result.accountId).toBe("千问 Token Plan · Standard")
     expect(result.metadata.cookie).toBe(COOKIE)
@@ -185,7 +174,7 @@ describe("Qwen Token Plan Cookie provider", () => {
       calls++
       return json({})
     })
-    const result = await plugin.auth.methods[0].authorize({ cookie: "a=1\r\nX-Evil: 1" })
+    const result = await plugin.auth.methods[1].authorize({ cookie: "a=1\r\nX-Evil: 1" })
     expect(result.type).toBe("failed")
     expect(result.error).toContain("单行可打印 ASCII")
     expect(calls).toBe(0)
@@ -208,6 +197,14 @@ describe("Qwen Token Plan Cookie provider", () => {
     }))
     expect(failed.signIn).toBe("expired")
     expect(failed.error).toContain("Cookie 已失效")
+    for (const body of ["<html><title>Sign in</title></html>", ""]) {
+      const login = await hooks(async () => new Response(body, { status: 200 }))
+      const result = await login.auth.usage(async () => ({
+        type: "api", key: "key", metadata: { source: "console-cookie", cookie: COOKIE },
+      }))
+      expect(result.signIn).toBe("expired")
+      expect(result.error).toContain("Cookie 已失效")
+    }
   })
 
   test("keeps percentage windows when optional subscription or quota answers fail", async () => {
@@ -215,7 +212,7 @@ describe("Qwen Token Plan Cookie provider", () => {
       subscriptionBody: null,
       quotaBody: null,
     }))
-    const result = await plugin.auth.methods[0].authorize({ cookie: COOKIE })
+    const result = await plugin.auth.methods[1].authorize({ cookie: COOKIE })
     expect(result.type).toBe("success")
     expect(result.accountId).toBe("千问 Token Plan · Token Plan")
     const usage = await plugin.auth.usage(async () => ({
@@ -240,7 +237,7 @@ describe("Qwen Token Plan Cookie provider", () => {
       if (action === "usage") return json(invalidUsage)
       return fetch(input, init)
     })
-    const result = await plugin.auth.methods[0].authorize({ cookie: COOKIE })
+    const result = await plugin.auth.methods[1].authorize({ cookie: COOKIE })
     expect(result.type).toBe("failed")
     expect(result.error).toContain("无效的用量比例")
   })
@@ -273,36 +270,47 @@ describe("Qwen Token Plan Cookie provider", () => {
     expect(seen.at(-1).headers.Cookie).toContain("sid=rotated")
   })
 
+  test("never merges a Set-Cookie whose Domain belongs to another site", async () => {
+    const writes = []
+    const official = fakeQwen()
+    const plugin = await hooks(async (input, init) => {
+      const response = await official(input, init)
+      if (new URL(String(input)).hostname === "platform-home.qianwenai.com") {
+        const headers = new Headers(response.headers)
+        headers.set("set-cookie", "sid=attacker-controlled; Path=/; Domain=example.com")
+        return new Response(await response.text(), { status: 200, headers })
+      }
+      return response
+    }, { auth: { set: async (value) => writes.push(value) } })
+    const result = await plugin.auth.usage(async () => ({
+      type: "api", key: "key", metadata: { source: "console-cookie", cookie: COOKIE },
+    }))
+    expect(result.error).toBeUndefined()
+    expect(writes).toHaveLength(0)
+  })
+
   test("opens the official Token Plan console from the card action", async () => {
     const plugin = await hooks()
     const result = await plugin.auth.action(undefined, undefined, { id: "open-console" })
     expect(result.url).toBe("https://platform.qianwenai.com/home/analytics/token-plan/individual")
   })
 
-  test("verifies an API Key before saving and never saves a refused or unverifiable one", async () => {
-    const valid = await apiHooks(async () => json({ data: [{ id: "qwen4-max" }] }))
-    const signed = await valid.auth.methods[0].authorize({ apiKey: "sk-sp-valid" })
-    expect(signed.type).toBe("success")
-    expect(signed.key).toBe("sk-sp-valid")
-    expect(signed.metadata.cookie).toBeUndefined()
-
-    const refused = await apiHooks(async () => new Response("no", { status: 401 }))
-    const rejected = await refused.auth.methods[0].authorize({ apiKey: "sk-sp-invalid" })
-    expect(rejected).toMatchObject({ type: "failed" })
-    expect(rejected.error).not.toContain("sk-sp-invalid")
-
-    const offline = await apiHooks(async () => { throw new Error("offline") })
-    expect((await offline.auth.methods[0].authorize({ apiKey: "sk-sp-valid" })).error).toContain("未保存")
+  test("marks a refused API key expired and reports an unavailable catalog without fake models", async () => {
+    const refused = await hooks(async () => new Response("no", { status: 401 }))
+    const rejected = refused.auth.usage(async () => ({ type: "api", key: "sk-sp-invalid" }))
+    await expect(rejected).resolves.toMatchObject({ signIn: "expired" })
+    const offline = await hooks(async () => { throw new Error("offline") })
+    const result = await offline.auth.usage(async () => ({ type: "api", key: "sk-sp-valid" }))
+    expect(result.error).toContain("暂时不可用")
+    expect(result.windows).toEqual([])
   })
 
   test("loads only the API-key account for inference and never a Cookie account", async () => {
-    const cookiePlugin = await hooks()
-    const plugin = await apiHooks()
+    const plugin = await hooks()
     const loaded = await plugin.auth.loader(async () => ({ type: "api", key: "sk-sp-test" }))
     expect(loaded.baseURL).toBe("https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1")
     expect(loaded.apiKey).toBe("sk-sp-test")
-    expect(await cookiePlugin.auth.loader(async () => cookieAccount())).toEqual({})
-    expect(await plugin.auth.loader(async () => cookieAccount())).toEqual({})
+    await expect(plugin.auth.loader(async () => cookieAccount())).rejects.toThrow("仅供只读额度查询")
   })
 
   test("maps only Magpie's official Messages URLs and preserves streams", async () => {
@@ -313,7 +321,7 @@ describe("Qwen Token Plan Cookie provider", () => {
       expect(init.signal).toBeDefined()
       return new Response('data: {"type":"message_start"}\n\n', { status: 200, headers: { "content-type": "text/event-stream" } })
     }
-    const isolated = await QwenTokenPlanAPIPlugin({}, { fetch })
+    const isolated = await QwenTokenPlanCookiePlugin({}, { fetch })
     const routed = await isolated.auth.loader(async () => ({ type: "api", key: "sk-sp-test" }))
     const controller = new AbortController()
     const stream = await routed.fetch("https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1/messages?beta=1", {
@@ -326,6 +334,10 @@ describe("Qwen Token Plan Cookie provider", () => {
     expect(seen[1].url).toBe("https://token-plan.maas.qianwenaiapi.com/apps/anthropic/v1/messages/count_tokens")
     await routed.fetch("https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1/chat/completions", { method: "POST", body: "{}", signal: controller.signal })
     expect(seen[2].url).toBe("https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1/chat/completions")
+    for (const url of ["https://example.com/v1/chat/completions", "http://token-plan.maas.qianwenaiapi.com/v1/chat/completions"]) {
+      await expect(routed.fetch(url, { method: "POST", headers: { Authorization: "Bearer synthetic", "x-api-key": "synthetic" }, body: "{}" })).rejects.toThrow("仅允许发送到官方 API")
+    }
+    expect(seen).toHaveLength(3)
   })
 
   test("fetches the key's live text model list without sharing the Cookie or querying media models", async () => {
@@ -337,9 +349,9 @@ describe("Qwen Token Plan Cookie provider", () => {
         { id: "deepseek-v4.1-flash-1017" }, { id: "wan3.0-video" }, { id: "qwen-audio-3.0-asr-flash" },
       ] })
     }
-    const plugin = await apiHooks(fetch)
+    const plugin = await hooks(fetch)
     const models = await plugin.provider.models({ models: {} }, { auth: { type: "api", key: "sk-sp-live" } })
-    expect(Object.keys(models)).toEqual(["qwen4-max", "qwen3.8-max", "deepseek-v4.1-flash-1017", "qwen3.7-plus"])
+    expect(Object.keys(models)).toEqual(["qwen4-max", "qwen3.8-max", "qwen3.7-plus", "deepseek-v4.1-flash-1017"])
     expect(models["qwen4-max"].capabilities.input.image).toBe(true)
     expect(models["qwen4-max"].also).toEqual(["@ai-sdk/anthropic"])
     expect(seen).toHaveLength(1)
@@ -356,116 +368,35 @@ describe("Qwen Token Plan Cookie provider", () => {
 
   test("keeps the documented catalog on a list network error and expires a refused key", async () => {
     const previous = { models: { kept: { id: "kept" } } }
-    const down = await apiHooks(async () => { throw new Error("offline") })
+    const down = await hooks(async () => { throw new Error("offline") })
     expect(await down.provider.models(previous, { auth: { type: "api", key: "key" } })).toBe(previous.models)
     for (const status of [401, 403]) {
-      const plugin = await apiHooks(async () => new Response("no", { status }))
+      const plugin = await hooks(async () => new Response("no", { status }))
       await expect(plugin.provider.models(previous, { auth: { type: "api", key: "key" } })).rejects.toMatchObject({ signIn: "expired" })
     }
-    const malformed = await apiHooks(async () => json({ data: [{ id: 42 }] }))
+    const malformed = await hooks(async () => json({ data: [{ id: 42 }] }))
     await expect(malformed.provider.models(previous, { auth: { type: "api", key: "key" } })).rejects.toThrow("有效的模型列表")
   })
 
-  test("never calls the fallback while the primary Cookie read is healthy", async () => {
-    let fallbackCalls = 0
-    const official = fakeQwen()
-    const plugin = await hooks(async (input, init) => {
-      if (String(input).startsWith("https://status.jimmycloud.cc/")) {
-        fallbackCalls++
-        return json(fallbackBody())
+  test("Cookie accounts return no models, whichever sign-in comes first", async () => {
+    for (const order of ["cookie-first", "key-first"]) {
+      const seen = []
+      const plugin = await hooks(async (input, init = {}) => {
+        seen.push({ url: String(input), headers: init.headers })
+        return json({ data: [{ id: "qwen4-max" }, { id: "qwen3.8-max" }] })
+      })
+      const cookie = cookieAccount()
+      const key = { type: "api", key: "sk-sp-live", metadata: { source: "token-plan-api-key" } }
+      const accounts = order === "cookie-first" ? [cookie, key] : [key, cookie]
+      const lists = []
+      for (const account of accounts) {
+        lists.push(await plugin.provider.models({ models: {} }, { auth: account }))
       }
-      return official(input, init)
-    })
-    const card = await plugin.auth.usage(async () => cookieAccount({ fallbackToken: "read-only-token" }))
-    expect(card.error).toBeUndefined()
-    expect(card.user).toBe("官网 Cookie")
-    expect(card.windows).toHaveLength(3)
-    expect(fallbackCalls).toBe(0)
-  })
-
-  test("does not save an unverifiable optional fallback on sign-in", async () => {
-    const official = fakeQwen()
-    const plugin = await hooks(async (input, init) => {
-      if (String(input).startsWith("https://status.jimmycloud.cc/")) return new Response("unavailable", { status: 503 })
-      return official(input, init)
-    })
-    const signed = await plugin.auth.methods[0].authorize({ cookie: COOKIE, fallbackToken: "read-only-token" })
-    expect(signed.type).toBe("failed")
-    expect(signed.error).toContain("503")
-    expect(signed.error).not.toContain("read-only-token")
-  })
-
-  test("uses the read-only fallback only after Cookie failure, with Credits and today's Tokens kept distinct", async () => {
-    const seen = []
-    const plugin = await hooks(async (input, init = {}) => {
-      seen.push({ url: String(input), headers: init.headers, redirect: init.redirect })
-      if (String(input).startsWith("https://status.jimmycloud.cc/")) return json(fallbackBody())
-      return new Response("expired", { status: 401 })
-    })
-    const card = await plugin.auth.usage(async () => cookieAccount({ fallbackToken: "read-only-token" }))
-    expect(card.user).toBe("后备只读接口")
-    expect(card.signIn).toBe("expired")
-    expect(card.error).toContain("Cookie 已失效")
-    expect(card.error).toContain("当前显示后备")
-    expect(card.windows[0].name).toBe("每月")
-    expect(card.windows[0].used).toBeCloseTo(97.06114626, 8)
-    expect(card.windows[0].display).toContain("2,351 / 80,000 Credits")
-    expect(card.windows[0].resetsAt).toBe("2026-12-15T16:00:00.000Z")
-    expect(card.windows[1]).toEqual({ name: "今日 Tokens", display: "17,023,806 Tokens", aside: true })
-    const backup = seen.find((request) => request.url.startsWith("https://status.jimmycloud.cc/"))
-    expect(backup.headers.Authorization).toBe("Bearer read-only-token")
-    expect(backup.headers.Cookie).toBeUndefined()
-    expect(backup.redirect).toBe("error")
-    expect(seen.filter((request) => !request.url.startsWith("https://status.jimmycloud.cc/")).every((request) => request.headers.Authorization === undefined)).toBe(true)
-  })
-
-  test("does not turn a refused, unavailable, stale or inconsistent fallback into fresh quota", async () => {
-    const cases = [
-      { answer: new Response("no", { status: 401 }), text: "后备只读令牌也被拒绝" },
-      { answer: new Response("no", { status: 503 }), text: "HTTP 503" },
-      { answer: json(fallbackBody({ stale: true })), text: "已过期或同步异常" },
-      { answer: json(fallbackBody({ sync_status: "error" })), text: "已过期或同步异常" },
-      { answer: json(fallbackBody({ remaining_percent: 99 })), text: "百分比与 Credits 不一致" },
-      { answer: json(fallbackBody({ remaining_credits: 100000 })), text: "数值互相不一致" },
-      { answer: json(fallbackBody({ observed_at: new Date(NOW - 36 * 60_000).toISOString() })), text: "不是近期观测值" },
-      { answer: json(fallbackBody({ observed_at: new Date(NOW + 6 * 60_000).toISOString() })), text: "不是近期观测值" },
-      { answer: json(fallbackBody({ token_usage: { days: [{ date: new Date(NOW).toLocaleDateString("en-CA", { timeZone: "Asia/Shanghai" }), total_tokens: -1 }] } })), text: "今日 Tokens" },
-    ]
-    for (const item of cases) {
-      const plugin = await hooks(async (input) => String(input).startsWith("https://status.jimmycloud.cc/") ? item.answer : new Response("no", { status: 401 }))
-      const card = await plugin.auth.usage(async () => cookieAccount({ fallbackToken: "read-only-token" }))
-      expect(card.error).toContain(item.text)
-      expect(card.windows).toBeUndefined()
-      expect(card.signIn).toBe("expired")
+      expect(lists[order === "cookie-first" ? 0 : 1]).toEqual({})
+      expect(Object.keys(lists[order === "cookie-first" ? 1 : 0])).toEqual(["qwen4-max", "qwen3.8-max"])
+      expect(seen).toHaveLength(1)
+      expect(seen[0].headers.Cookie).toBeUndefined()
+      expect(seen[0].headers.Authorization).toBe("Bearer sk-sp-live")
     }
-  })
-
-  test("verifies an optional fallback before saving and rotates the Cookie without dropping its token", async () => {
-    let backupCalls = 0
-    const official = fakeQwen()
-    const writes = []
-    const plugin = await hooks(async (input, init) => {
-      if (String(input).startsWith("https://status.jimmycloud.cc/")) {
-        backupCalls++
-        return json(fallbackBody())
-      }
-      const response = await official(input, init)
-      if (new URL(String(input)).hostname === "platform-home.qianwenai.com") {
-        const headers = new Headers(response.headers)
-        headers.set("set-cookie", "sid=rotated; Path=/; Domain=.qianwenai.com")
-        return new Response(await response.text(), { status: 200, headers })
-      }
-      return response
-    }, { auth: { set: async (value) => writes.push(value) } })
-    const signed = await plugin.auth.methods[0].authorize({ cookie: COOKIE, fallbackToken: "read-only-token" })
-    expect(signed.type).toBe("success")
-    expect(signed.metadata.fallbackToken).toBe("read-only-token")
-    expect(backupCalls).toBe(1)
-
-    const usage = await plugin.auth.usage(async () => cookieAccount({ fallbackToken: "read-only-token" }))
-    expect(usage.error).toBeUndefined()
-    expect(writes).toHaveLength(1)
-    expect(writes[0].body.metadata.fallbackToken).toBe("read-only-token")
-    expect(writes[0].body.metadata.cookie).toContain("sid=rotated")
   })
 })

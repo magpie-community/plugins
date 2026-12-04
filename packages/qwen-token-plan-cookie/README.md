@@ -1,131 +1,150 @@
-# Qwen Token Plan · API Key models + console Cookie usage
+# Qwen Token Plan · API Key models + user-pasted console Cookie usage
 
-One package with two deliberately separate Magpie providers:
+One Magpie provider, `qwen-token-plan-cookie`, with two sign-in methods:
 
-| Provider | What it is for | Credential |
+| Method | What it is for | Credential |
 |---|---|---|
-| `qwen-token-plan-api` | Discover and serve the account's text models | Token Plan API Key |
-| `qwen-token-plan-cookie` | Read Token Plan usage, plan and reset time | Signed-in console Cookie; optional separate read-only fallback token |
+| **Token Plan API Key** | The normal model account: validate the key, discover its text models and serve Chat / Anthropic requests | Token Plan API Key |
+| **官网 Cookie（只读额度）** | Read the plan, usage windows and reset times shown by the signed-in console | A Cookie the user deliberately copies from that console |
 
-This is not a replacement for Magpie's built-in `qwen` or `qwen-token-plan`
-provider, its CLI sign-in, or its model settings. Installing this package
-does not move an existing account, enable a model, or change model order.
+The provider's name is **Qwen Token Plan**. The API Key is the first sign-in
+method and the ordinary account; the console Cookie is a separate second
+method that reads only Token Plan usage. This package does not replace
+Magpie's built-in `qwen` or `qwen-token-plan`, move an existing account,
+enable a model, or change model order. Discovery is not activation: a model
+appearing in the available catalog is not selected by this package.
 
-The two providers are separate because Magpie uses the first account's model
-list for the provider. Mixing a usage-only Cookie into a model provider would
-leave it with no models and could send a session credential on inference.
+## Why a separate community package?
 
-## Model entry: API Key
+Magpie's built-in `qwen-token-plan` already offers API-key models and can read
+usage through the official QianWen CLI device authorization. This package's
+narrow alternative is **a user-pasted web-console Cookie for that read-only
+usage**, alongside the API-key sign-in on the same provider page. It is not a
+claim that Cookie authorization is more durable, an official new capability,
+or a replacement for the built-in CLI path.
 
-1. Create a dedicated Token Plan API Key in the official console.
-2. Choose **Qwen Token Plan (API) → Sign in** and paste the key.
-3. Select only the models you want in Magpie's normal provider editor.
+This follows QianFan's data ownership: API keys serve models; the independent
+console session reads plan usage. Magpie's built-in QianFan editor also has a
+core-managed Cookie field outside its account list. The community plugin
+protocol does not expose that field, so this package offers the Cookie as a
+second sign-in method on the same provider instead. It does not patch Magpie's
+core or claim to reproduce QianFan's core-specific UI.
 
-The plugin validates the key with a real `GET /models` before saving it.
-It requests the live model list on refresh and filters it to the documented
-text-chat catalog. Image generation, audio, video-generation and withdrawn
-models are not put on a chat endpoint.
+## Add API Key and Cookie on the same page
 
-Official upstreams:
+1. Install this package and open **Qwen Token Plan** in Magpie.
+2. Choose **Token Plan API Key** and paste a dedicated
+   `sk-sp-…` key from the official console. Magpie owns this native key
+   credential; the plugin reads the official `GET /models` to discover and
+   check its models.
+3. Add another account and choose **官网 Cookie（只读额度）**. Paste the Cookie
+   you copied from your own signed-in console.
+
+The two methods can be added in either order. The Cookie account returns an
+explicitly empty model list; the API-key account supplies its dynamically
+discovered models. Magpie's actual plugin host merges those per-account lists,
+so a Cookie added first does not leave the provider with no models. The
+request loader independently refuses a Cookie account even if account routing
+is manually misconfigured.
+
+The API-key account's usage card only reports model discovery. It does not
+pretend that an API Key reveals the subscription's Credits; add the Cookie
+account for that separate read-only source.
+
+## Official model APIs
 
 - Chat Completions: `https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1`
 - Anthropic Messages: `https://token-plan.maas.qianwenaiapi.com/apps/anthropic`
 
 Magpie applies a loader's base to both protocols. This package therefore
-rewrites only its two exact Messages paths on the official host, keeping
-their query strings and streaming bodies. Other paths are not rewritten.
+rewrites only its two exact Messages paths on the official host, keeping their
+query strings and streaming bodies. Other paths are not rewritten.
 
-`qwen4-max`, `qwen3.8-max` and `deepseek-v4.1-flash-1017` were verified on
-both APIs, including tool calls. The account used during development accepted
-`auto` on Chat but rejected it on Messages with `Workspace access denied`;
-the package consequently declares Chat only for `auto`.
+The neutral catalog order follows Magpie's current built-in Token Plan
+provider. Live discovery filters `/models` to documented text-chat models;
+image generation, audio and video-generation models are not put on a chat
+endpoint. Capabilities, limits and reasoning choices come from a checked
+public-catalog snapshot and may need updating when the vendor changes them.
 
-The live account returned 14 supported text models at verification time.
-Discovery is not activation: `qwen3.7-plus` can appear in the available
-catalog but is never selected or enabled by this package. All capabilities,
-limits and reasoning choices come from a checked public-catalog snapshot;
-they may need updating when the provider changes its catalog.
-
-## Usage entry: console Cookie
+## Read usage with a console Cookie
 
 1. Open the [official Token Plan usage page](https://platform.qianwenai.com/home/analytics/token-plan/individual) in a browser where **your own account** is signed in.
 2. Open Developer Tools → Network and refresh the page.
 3. Select a request to a `qianwenai.com` host and copy its complete **Cookie request header** value.
-4. Choose **Qwen Token Plan (Cookie) → Sign in** and paste it.
+4. Choose **官网 Cookie（只读额度）** and paste it.
 
 The package performs a real read-only usage query before saving the Cookie.
 It never reads another browser's cookie database, automates a login, solves a
 captcha, or attempts to extend a server-side session beyond its validity.
 
-The official console currently exchanges the Cookie for a short-lived query
-token, then reads usage and optional subscription/plan-limit information.
-The card includes only windows actually returned by that account. If it
-returns only monthly usage, only monthly usage is shown; the plugin does not
-invent weekly or five-hour windows. Approximate remaining Credits are
-calculated from the official used ratio and plan limit and labelled **约剩**.
-Missing subscription or limit answers never become zero.
+The console exchanges the Cookie for a short-lived query token, then reads
+usage and optional subscription/plan-limit information. The card includes only
+windows actually returned by that account. If it returns only monthly usage,
+only monthly usage is shown; the plugin does not invent weekly or five-hour
+windows. Approximate remaining Credits are calculated from the official used
+ratio and plan limit and labelled **约剩**. Missing subscription or limit
+answers never become zero.
 
-### Optional fallback
-
-The second sign-in prompt accepts a separately issued token for the plugin
-author's companion read-only service at `status.jimmycloud.cc`. Leave it empty
-to use only the official Cookie. It is not a general-purpose Qianwen login
-and is not needed for model calls.
-
-When supplied, its token is verified before saving. The fallback is called
-only after the primary official read fails. Its Credits, percentages, reset
-time, freshness and consistency are checked; stale or invalid data is not
-presented as live. The console Cookie and model API Key are **never** sent to
-this service. Its approximately 30-minute observations are clearly labelled
-as fallback data. Use of this optional service is subject to its own terms.
-
-Neither the Cookie nor the optional token makes the official session
-permanent. An expired session is marked for sign-in again; the card action
-opens the official usage page. No background login service is installed.
+The Cookie does not make the official session permanent. A 401/403, HTML login
+page or empty response marks the sign-in as expired. The card action opens the
+official usage page. No background login service or third-party usage fallback
+is installed.
 
 ## Credential boundaries
 
 - API Keys go only to the official model host; Cookies go only to
   `platform-home.qianwenai.com` and `cs-data.qianwenai.com`.
-- The two providers have separate Magpie authentication scopes. The API
-  provider cannot read the Cookie provider's fallback token or Cookie.
+- The Cookie account has no inference loader, and its Cookie is never added
+  to model-list or model requests. The API Key is never added to console usage
+  requests.
 - Magpie stores sign-ins in its normal plugin auth storage. This package
   stores no additional credential file and logs no Cookie, query token,
-  API Key, fallback token or upstream response body.
-- Redirects are refused for usage queries and forwarded model requests.
-- Signing out or removing either account leaves the other account and all
-  existing built-in Qianwen settings alone.
+  API Key or upstream response body.
+- Usage redirects are refused. Only valid same-site `Set-Cookie` updates are
+  merged: an unrelated `Domain=` is never accepted.
+- Signing out or removing one account does not sign out the other or modify
+  existing built-in Qianwen settings. Removing the package from this version
+  leaves any old separate `qwen-token-plan-api` sign-in stored; it does not
+  silently delete that user's data.
 
 ## Install from a checkout or package
 
 ```sh
 magpie plugin add ./packages/qwen-token-plan-cookie
 # Or unpack a locally built archive and install its package directory:
-tar -xzf magpie-community-opencode-qwen-token-plan-cookie-auth-0.2.0.tgz
+tar -xzf magpie-community-opencode-qwen-token-plan-cookie-auth-0.3.0.tgz
 magpie plugin add ./package
 ```
 
-Sign in to the API and Cookie providers independently. For source and release
-status, see the repository registry entry. A local archive does not publish
-the package to npm or submit it to the community marketplace.
+Then choose the sign-in methods above. A local archive does not publish the
+package to npm or submit it to the community marketplace.
 
-For an npm/community-market installation, use the package name after its
-reviewed publication:
+## Development and isolated verification
 
 ```sh
-magpie plugin add @magpie-community/opencode-qwen-token-plan-cookie-auth
-```
-
-## Development
-
-```sh
-bun test packages/qwen-token-plan-cookie
+bun test packages/qwen-token-plan-cookie/index.test.mjs
 bun scripts/check.mjs qwen-token-plan-cookie
 ```
 
 Fixtures contain synthetic credentials and never read Magpie's real auth
-store or a browser. Live-account verification, when performed, must be
-reported separately from these offline tests.
+store or a browser. The opt-in host integration runs Magpie's real Bun
+JSON-RPC host in a temporary HOME with a deterministic synthetic fetch. It
+checks both sign-in orders, account-specific model lists, usage, and refusal
+of Cookie-account loading and its actual request-fetch path. It neither
+accesses the real network nor touches production configuration:
+
+```sh
+RUN_MAGPIE_HOST_TEST=1 \
+MAGPIE_HOST_PATH=/path/to/magpie/internal/plugin/host.js \
+MAGPIE_BUN_PATH=/path/to/bun \
+bun test packages/qwen-token-plan-cookie/host.test.mjs
+```
+
+Sandbox tests alone are not live-account or production-UI acceptance. Report
+those separately only after actually performing them.
+
+See `TEST_REPORT.md` for this candidate's evidence and the explicitly pending
+multi-day Cookie observation.
 
 ## Official references
 

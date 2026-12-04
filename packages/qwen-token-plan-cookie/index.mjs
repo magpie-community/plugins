@@ -1,15 +1,12 @@
-// Qwen Token Plan: API-key models and console-Cookie usage for magpie.
-//
-// Only the optional fallback in the Cookie account's second password prompt
-// points at the author's companion read-only usage service. No value is sent
-// there until its owner deliberately pastes that service's own read-only
-// token. The Cookie and model API Key never leave their official hosts.
+// Qwen Token Plan: user-pasted console-Cookie usage beside API-key models.
 //
 // The provider id deliberately stays qwen-token-plan-cookie so installing
 // this plugin cannot take over magpie's built-in qwen-token-plan provider.
-// API-key and Cookie accounts are separate. Only an API-key account receives
-// a model loader; a Cookie account never serves inference and its Cookie is
-// never sent to the fallback usage service.
+// Both sign-in methods belong to that one provider. Magpie's host merges
+// per-account model lists: a Cookie account always returns an empty list,
+// while an API-key account discovers the text models it can serve. The
+// loader independently refuses Cookie accounts, even if account routing is
+// manually misconfigured. Neither credential is sent to the other's hosts.
 //
 // The Cookie is user-authorized from the signed-in console. It is sent only
 // to the two fixed hosts below, never to an input URL, and is stored by
@@ -19,9 +16,7 @@
 import { createHash } from "node:crypto"
 
 const PROVIDER = "qwen-token-plan-cookie"
-const MODEL_PROVIDER = "qwen-token-plan-api"
-const PROVIDER_NAME = "Qwen Token Plan (Cookie)"
-const MODEL_PROVIDER_NAME = "Qwen Token Plan (API)"
+const PROVIDER_NAME = "Qwen Token Plan"
 const CONSOLE = "https://platform.qianwenai.com/home/analytics/token-plan/individual"
 const USER_INFO = "https://platform-home.qianwenai.com/tool/user/info.json"
 const GATEWAY = "https://cs-data.qianwenai.com/data/api.json"
@@ -32,22 +27,21 @@ const TIMEOUT = 20_000
 const USAGE_TTL = 60_000
 const MODEL_BASE = "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"
 const ANTHROPIC_BASE = "https://token-plan.maas.qianwenaiapi.com/apps/anthropic/v1"
-const FALLBACK_USAGE = "https://status.jimmycloud.cc/api/v1/qwen/usage"
 const MAX_TOKEN = 16 * 1024
 
-// The official Token Plan overview, with this user's three preferred models
-// first and the withdrawn qwen4-max-preview omitted. Discovery never enables
-// a model by itself; in particular qwen3.7-plus is not a default selection.
+// Neutral catalog order from magpie's current built-in qwen-token-plan.
+// Discovery never enables a model or changes the user's selection/order.
 const DOCUMENTED_MODELS = [
-  "qwen4-max",
-  "qwen3.8-max",
-  "deepseek-v4.1-flash-1017",
   "auto",
+  "qwen4-max",
+  "qwen4-max-preview",
+  "qwen3.8-max",
   "qwen3.8-flash",
   "qwen3.7-max",
   "qwen3.7-plus",
   "qwen3.6-flash",
   "deepseek-v4.1-flash",
+  "deepseek-v4.1-flash-1017",
   "deepseek-v4-pro",
   "deepseek-v4-pro-0813",
   "deepseek-v4-flash-0731",
@@ -472,11 +466,6 @@ function apiAccount(auth) {
     auth.metadata?.source !== "console-cookie" && !auth.metadata?.cookie
 }
 
-function fallbackToken(auth) {
-  const value = auth?.metadata?.fallbackToken
-  return typeof value === "string" && value.trim() ? value.trim() : ""
-}
-
 function modelName(id) {
   return id.replace(/(^|[-_.])([a-z0-9])/gi, (_match, separator, letter) => `${separator ? " " : ""}${letter.toUpperCase()}`)
 }
@@ -516,9 +505,7 @@ function modelRow(id, { internal = false } = {}) {
     modalities: { input: inputs, output: ["text"] },
     ...(efforts.length ? { variants: Object.fromEntries(efforts.map((effort) => [effort, { reasoningEffort: effort }])) } : {}),
     api: { id, url: MODEL_BASE, npm },
-    // The current account accepts `auto` on Chat but its Messages request
-    // returned Workspace access denied. Don't advertise that failed route.
-    ...(id === "auto" ? {} : { also: ["@ai-sdk/anthropic"] }),
+    also: ["@ai-sdk/anthropic"],
   }
   if (!internal) return base
   return {
@@ -574,84 +561,6 @@ async function listModels(fetchImpl, auth, signal) {
   return modelRows(DOCUMENTED_MODELS.filter((id) => ids.includes(id)), { internal: true })
 }
 
-function finite(value, label, { positive = false } = {}) {
-  const number = numberOr(value)
-  if (number === null || number < 0 || positive && number <= 0) {
-    throw new UpstreamProblem("invalid", `后备接口的${label}无效`)
-  }
-  return number
-}
-
-function isoTime(value, label) {
-  if (typeof value !== "string" || !value.trim()) throw new UpstreamProblem("invalid", `后备接口没有${label}`)
-  const time = Date.parse(value)
-  if (!Number.isFinite(time)) throw new UpstreamProblem("invalid", `后备接口的${label}无效`)
-  return new Date(time).toISOString()
-}
-
-async function readFallback(fetchImpl, rawToken, signal, now) {
-  let token
-  try {
-    token = cleanToken(rawToken, "后备只读令牌")
-  } catch {
-    return null
-  }
-  let response
-  try {
-    response = await fetchImpl(FALLBACK_USAGE, {
-      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
-      redirect: "error",
-      signal: combineSignals(signal),
-    })
-  } catch (error) {
-    if (signal?.aborted) throw error
-    throw new UpstreamProblem("fallback", "官网 Cookie 和后备接口暂时都不可用")
-  }
-  if (response.status === 401 || response.status === 403) {
-    throw new UpstreamProblem("fallback", "官网 Cookie 已失效，后备只读令牌也被拒绝，请更新授权")
-  }
-  if (!response.ok) throw new UpstreamProblem("fallback", `官网 Cookie 已失效，后备接口返回 HTTP ${response.status}`)
-  const body = await responseJson(response, "后备接口")
-  const usage = body?.data ?? body
-  if (!usage || typeof usage !== "object" || Array.isArray(usage) || usage.sync_status !== "ok" || usage.stale !== false) {
-    throw new UpstreamProblem("fallback", "后备接口的数据已过期或同步异常，未作为实时额度显示")
-  }
-  const total = finite(usage.monthly_limit, "月总额度", { positive: true })
-  const used = finite(usage.used_credits, "已用 Credits")
-  const remaining = finite(usage.remaining_credits, "剩余 Credits")
-  const percent = finite(usage.remaining_percent, "剩余百分比")
-  if (used > total || remaining > total || percent > 100 || Math.abs(used + remaining - total) > Math.max(0.01, total * 0.000001)) {
-    throw new UpstreamProblem("fallback", "后备接口的 Credits 数值互相不一致")
-  }
-  if (Math.abs(remaining / total * 100 - percent) > 0.01) {
-    throw new UpstreamProblem("fallback", "后备接口的剩余百分比与 Credits 不一致")
-  }
-  const observed = Date.parse(isoTime(usage.observed_at, "观测时间"))
-  if (observed > now() + 5 * 60_000 || now() - observed > 35 * 60_000) {
-    throw new UpstreamProblem("fallback", "后备接口的数据不是近期观测值，未作为实时额度显示")
-  }
-  const plan = typeof usage.plan === "string" && usage.plan.trim() ? usage.plan.trim() : "Token Plan"
-  const window = {
-    name: "每月",
-    used: 100 - percent,
-    unit: "Credits",
-    display: `剩 ${count(remaining)} / ${count(total)} Credits`,
-    resetsAt: isoTime(usage.reset_at, "重置时间"),
-  }
-  const windows = [window]
-  for (const item of Array.isArray(usage.token_usage?.days) ? usage.token_usage.days : []) {
-    if (!item || typeof item !== "object" || item.date !== new Date(now()).toLocaleDateString("en-CA", { timeZone: "Asia/Shanghai" })) continue
-    const tokens = finite(item.total_tokens, "今日 Tokens")
-    windows.push({ name: "今日 Tokens", display: `${count(tokens)} Tokens`, aside: true })
-  }
-  return {
-    plan,
-    windows,
-    source: "后备只读接口",
-    ...(typeof usage.expires_at === "string" && usage.expires_at ? { until: isoTime(usage.expires_at, "套餐到期时间") } : {}),
-  }
-}
-
 function failure(error) {
   const known = {
     empty: "请粘贴已登录千问控制台的 Cookie 请求头",
@@ -663,14 +572,12 @@ function failure(error) {
     timeout: "千问控制台请求超时",
     redirect: "千问返回了重定向；为安全起见已阻止",
     http: error?.message || "千问控制台请求失败",
-    fallback: error?.message || "官网 Cookie 和后备接口暂时都不可用",
   }
   if (error?.code === "invalid" && error.message === "千问没有返回可用的短期查询令牌") {
     known.invalid = "千问官网会话未被接受，请重新登录控制台并粘贴新的 Cookie"
   }
   return {
     error: known[error?.code] ?? "千问额度读取失败",
-    fallback: error?.code === "fallback",
     ...(error?.code === "expired" || error?.code === "invalid" && known.invalid === "千问官网会话未被接受，请重新登录控制台并粘贴新的 Cookie" ? { signIn: "expired" } : { signIn: "kept" }),
   }
 }
@@ -693,16 +600,11 @@ export async function QwenTokenPlanCookiePlugin({ client } = {}, options = {}) {
     } catch {}
   }
 
-  async function authorize(inputs, { signal } = {}) {
+  async function authorizeCookie(inputs, { signal } = {}) {
     try {
       const result = await readPlan(fetchImpl, inputs?.cookie, signal, now)
       const key = `qwen-token-plan-cookie-${fingerprint(result.cookie)}`
       usageCache.set(cacheKey(result.cookie), { at: now(), value: result })
-      const token = inputs?.fallbackToken?.trim()
-      if (token) {
-        cleanToken(token, "后备只读令牌")
-        await readFallback(fetchImpl, token, signal, now)
-      }
       log(`Token Plan usage verified: ${result.plan}, ${result.windows.length} window(s)`)
       return {
         type: "success",
@@ -715,7 +617,6 @@ export async function QwenTokenPlanCookiePlugin({ client } = {}, options = {}) {
           source: "console-cookie",
           plan: result.plan,
           updatedAt: new Date(now()).toISOString(),
-          ...(token ? { fallbackToken: token } : {}),
         },
       }
     } catch (error) {
@@ -725,18 +626,32 @@ export async function QwenTokenPlanCookiePlugin({ client } = {}, options = {}) {
 
   const auth = {
     provider: PROVIDER,
-    // This account is usage-only. Models have a separate auth hook below:
-    // magpie lists the first account's models provider-wide, so mixing a
-    // Cookie account first and a model key second would list 0 models.
+    // The host asks every account for its own list and merges those lists.
+    // The models hook below makes Cookie-only accounts explicitly empty.
     single: false,
     async loader(getAuth) {
-      return {}
+      const account = await getAuth()
+      if (!apiAccount(account)) {
+        // The host fills in a stored API-type key even when the loader
+        // returns {}. Refuse here so a Cookie account can never become an
+        // inference credential through manual account routing.
+        throw new Error("官网 Cookie 账号仅供只读额度查询；模型请求需要添加 Token Plan API Key")
+      }
+      return modelLoader(fetchImpl, account)
     },
     methods: [
       {
         type: "api",
-        label: "千问官网 Cookie（额度主查询，可选后备接口）",
-        keyless: true,
+        label: "Token Plan API Key",
+        labels: { zh: "Token Plan API Key" },
+        placeholder: "sk-sp-…",
+        // Magpie owns this native key credential. Its account models hook
+        // below asks the official /models endpoint before listing models.
+      },
+      {
+        type: "api",
+        label: "官网 Cookie（只读额度）",
+        labels: { zh: "Token Plan 用量 · 官网 Cookie" },
         placeholder: "Cookie: …",
         prompts: [
           {
@@ -753,24 +668,8 @@ export async function QwenTokenPlanCookiePlugin({ client } = {}, options = {}) {
               }
             },
           },
-          {
-            type: "password",
-            key: "fallbackToken",
-            message: "可选：插件作者的配套只读额度服务（status.jimmycloud.cc，约 30 分钟更新）；请粘贴该服务单独提供的只读令牌，仅在官网 Cookie 查询失败时使用。不是千问 Cookie；后者绝不会发送到这里",
-            placeholder: "留空则不启用后备",
-            required: false,
-            validate(value) {
-              if (!value?.trim()) return undefined
-              try {
-                cleanToken(value, "后备只读令牌")
-                return undefined
-              } catch (error) {
-                return error?.message || "后备只读令牌无效"
-              }
-            },
-          },
         ],
-        authorize,
+        authorize: authorizeCookie,
       },
     ],
     async usage(getAuth) {
@@ -778,10 +677,11 @@ export async function QwenTokenPlanCookiePlugin({ client } = {}, options = {}) {
       if (apiAccount(current)) {
         try {
           const models = await listModels(fetchImpl, current)
+          if (!models || !Object.keys(models).length) throw new Error("千问模型列表暂时不可用，请稍后重试")
           return {
             plan: "Token Plan · API Key",
             user: "模型 Key（额度请添加 Cookie 账号）",
-            windows: [{ name: "可用模型", display: models ? `${Object.keys(models).length} 个文本模型` : "目录暂未刷新", aside: true }],
+            windows: [{ name: "可用模型", display: `${Object.keys(models).length} 个文本模型`, aside: true }],
             signIn: "renewed",
             actions: actions(),
           }
@@ -829,7 +729,6 @@ export async function QwenTokenPlanCookiePlugin({ client } = {}, options = {}) {
                   source: "console-cookie",
                   plan: result.plan,
                   updatedAt: new Date(now()).toISOString(),
-                  ...(fallbackToken(current) ? { fallbackToken: fallbackToken(current) } : {}),
                 },
               },
             }).catch(() => {})
@@ -845,22 +744,6 @@ export async function QwenTokenPlanCookiePlugin({ client } = {}, options = {}) {
           actions: actions(),
         }
       } catch (error) {
-        if (fallbackToken(current)) {
-          try {
-            const result = await readFallback(fetchImpl, fallbackToken(current), undefined, now)
-            log("Token Plan usage read from the read-only fallback after the console Cookie failed")
-            return {
-              ...result,
-              error: `${failure(error).error}；当前显示后备只读接口的近期数据`,
-              user: result.source,
-              signIn: "expired",
-              actions: actions(),
-            }
-          } catch (fallbackError) {
-            log("Token Plan usage failed on both the console Cookie and the read-only fallback")
-            return { error: fallbackError?.message || "官网 Cookie 和后备接口暂时都不可用", signIn: "expired", actions: actions() }
-          }
-        }
         log(`Token Plan usage failed: ${error?.code || "unknown"}`)
         return { ...failure(error), actions: actions() }
       }
@@ -874,134 +757,48 @@ export async function QwenTokenPlanCookiePlugin({ client } = {}, options = {}) {
   return {
     async config(config) {
       config.provider ??= {}
-      // Remove the old experimental combined-entry declaration if present.
-      // A model npm/api here would turn a read-only Cookie into a routable
-      // credential when magpie merges the package's provider configs.
       const existing = { ...(config.provider[PROVIDER] ?? {}) }
-      delete existing.npm
-      delete existing.api
-      delete existing.models
       config.provider[PROVIDER] = {
         ...existing,
         name: PROVIDER_NAME,
-        models: {},
-      }
-    },
-    auth,
-  }
-}
-
-// A separate model entry within the same package, not another installation.
-// It owns no Cookie or fallback token, and cannot read the usage account.
-export async function QwenTokenPlanAPIPlugin({ client } = {}, options = {}) {
-  const fetchImpl = typeof options.fetch === "function" ? options.fetch : (...args) => globalThis.fetch(...args)
-  return {
-    async config(config) {
-      config.provider ??= {}
-      config.provider[MODEL_PROVIDER] = {
-        ...(config.provider[MODEL_PROVIDER] ?? {}),
-        name: MODEL_PROVIDER_NAME,
         npm: "@ai-sdk/openai-compatible",
         api: MODEL_BASE,
-        // models.dev has this catalog under alibaba-token-plan-cn, but
-        // magpie's plugin host doesn't map a provider's `catalog` field.
-        // Carry the verified public metadata explicitly for both hosts.
         models: modelRows(DOCUMENTED_MODELS),
       }
     },
-    auth: {
-      provider: MODEL_PROVIDER,
-      single: false,
-      methods: [{
-        type: "api",
-        label: "千问 Token Plan API Key（模型请求）",
-        placeholder: "sk-sp-…",
-        prompts: [{
-          type: "password",
-          key: "apiKey",
-          message: "千问 Token Plan 的专属 API Key（sk-sp-…），只发送到千问官方 API",
-          placeholder: "sk-sp-…",
-          validate(value) {
-            try {
-              cleanToken(value, "千问 Token Plan API Key")
-              return undefined
-            } catch (error) {
-              return error?.message || "API Key 无效"
-            }
-          },
-        }],
-        async authorize(inputs, { signal } = {}) {
-          let key
-          try {
-            key = cleanToken(inputs?.apiKey, "千问 Token Plan API Key")
-            const models = await listModels(fetchImpl, { type: "api", key }, signal)
-            if (!models || !Object.keys(models).length) {
-              return { type: "failed", error: "千问模型列表暂时不可用，API Key 未保存，请稍后重试" }
-            }
-            return {
-              type: "success",
-              key,
-              accountId: "千问 Token Plan · API Key",
-              username: "千问 Token Plan · API Key",
-              metadata: { source: "token-plan-api-key" },
-            }
-          } catch (error) {
-            return { type: "failed", error: error?.message || "千问 API Key 校验失败" }
-          }
-        },
-      }],
-      async loader(getAuth) {
-        const account = await getAuth()
-        if (!apiAccount(account)) return {}
-        return {
-          baseURL: MODEL_BASE,
-          apiKey: account.key.trim(),
-          async fetch(input, init) {
-            const request = new Request(input, init)
-            const url = new URL(request.url)
-            // magpie applies the loader's base to both protocols. Only its
-            // official Messages paths move; everything else, including an
-            // off-host URL, goes to the normal fetch unchanged. The host
-            // never adds this key to a different origin. redirect:error
-            // prevents an upstream redirect from forwarding it either.
-            if (url.origin === new URL(MODEL_BASE).origin &&
-                (url.pathname === "/compatible-mode/v1/messages" || url.pathname === "/compatible-mode/v1/messages/count_tokens")) {
-              url.href = ANTHROPIC_BASE + url.pathname.slice("/compatible-mode/v1".length) + url.search
-            }
-            const forwarded = new Request(url, request)
-            return fetchImpl(forwarded, { redirect: "error", signal: forwarded.signal })
-          },
-        }
-      },
-      async usage(getAuth) {
-        const account = await getAuth()
-        if (!apiAccount(account)) return { error: "请添加千问 Token Plan API Key", signIn: "expired", windows: [] }
-        try {
-          const models = await listModels(fetchImpl, account)
-          return {
-            plan: "Token Plan · API Key",
-            user: "模型 Key（额度在 Qwen Token Plan (Cookie)）",
-            windows: [{ name: "可用模型", display: models ? `${Object.keys(models).length} 个文本模型` : "目录暂未刷新", aside: true }],
-            signIn: "renewed",
-            actions: actions(),
-          }
-        } catch (error) {
-          return { error: error?.message || "千问 API Key 校验失败", signIn: error?.signIn === "expired" ? "expired" : "kept", windows: [], actions: actions() }
-        }
-      },
-      async action(_getAuth, _provider, { id } = {}) {
-        if (id === "open-console") return { url: CONSOLE }
-        return { message: "未知操作" }
-      },
-    },
+    auth,
     provider: {
-      id: MODEL_PROVIDER,
+      id: PROVIDER,
       async models(provider, { auth: account, signal } = {}) {
+        // This explicit empty list is important when Cookie is added first:
+        // the host still asks the other accounts and merges their models.
+        if (account && !apiAccount(account)) return {}
         if (!account) return modelRows(DOCUMENTED_MODELS, { internal: true })
         const live = await listModels(fetchImpl, account, signal)
         if (live) return live
         return provider?.models ?? modelRows(DOCUMENTED_MODELS, { internal: true })
       },
+    },
+  }
+}
+
+function modelLoader(fetchImpl, account) {
+  return {
+    baseURL: MODEL_BASE,
+    apiKey: account.key.trim(),
+    async fetch(input, init) {
+      const request = new Request(input, init)
+      const url = new URL(request.url)
+      // Never send a model request or its headers to another origin.
+      if (url.origin !== new URL(MODEL_BASE).origin) {
+        throw new Error("千问模型请求仅允许发送到官方 API")
+      }
+      // Magpie applies the loader's base to both protocols.
+      if (url.pathname === "/compatible-mode/v1/messages" || url.pathname === "/compatible-mode/v1/messages/count_tokens") {
+        url.href = ANTHROPIC_BASE + url.pathname.slice("/compatible-mode/v1".length) + url.search
+      }
+      const forwarded = new Request(url, request)
+      return fetchImpl(forwarded, { redirect: "error", signal: forwarded.signal })
     },
   }
 }
