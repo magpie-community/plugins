@@ -14,6 +14,7 @@ import { createRequire } from "node:module"
 import { randomUUID } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
+import { pathToFileURL } from "node:url"
 
 const require = createRequire(import.meta.url)
 const USER_STEP = 14
@@ -126,7 +127,7 @@ export function writeConversation(home, steps, { ws = home, now = Date.now() } =
     db.exec(SCHEMA)
     db.exec("BEGIN")
     db.run("INSERT INTO trajectory_meta VALUES (?,?,4,17)", traj, id)
-    const uri = `file://${ws}`
+    const uri = pathToFileURL(ws).href
     db.run("INSERT INTO trajectory_metadata_blob (id, data) VALUES ('main', ?)", encode([[1, [[1, uri], [3, ""]]], [2, stamp(now)], [3, randomUUID()], [6, id], [7, uri], [25, 1]]))
     let turn = -1
     steps.forEach((s, idx) => {

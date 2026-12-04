@@ -1342,6 +1342,7 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
   const said = []
   const seen = []
   const offeredSeen = []
+  let seededHistorySeen = false
   let fake
   const saved = {}
   const set = (k, v) => { saved[k] = process.env[k]; process.env[k] = v }
@@ -1369,9 +1370,12 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
           return piece([{ text: "Let me look." }, { functionCall: { name: "mcp_magpie_read", args: { path: "notes.txt", toolSummary: "reading notes" } }, thoughtSignature: "c2ln" }])
         }
         let last = ""
+        let seededPromptSeen = false
         for (const c of body.contents ?? []) for (const p of c.parts ?? []) {
           if (c.role === "user" && p.text) last = p.text
           if (c.role === "user" && p.inlineData) seen.push(p.inlineData)
+          if (c.role === "user" && p.text?.includes("Start of seeded history.")) seededHistorySeen = true
+          if (c.role === "user" && p.text?.includes("hello agy-tui, after the long history")) seededPromptSeen = true
         }
         said.push(last)
         const saw = seen.some((d) => d.mimeType === "image/png" && d.data === PNG.toString("base64"))
@@ -1398,7 +1402,7 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
             },
           }), { headers: { "Content-Type": "text/event-stream" } })
         }
-        const reply = last.includes("describe the picture") ? (saw ? "a one-pixel picture" : "no picture came") : last.includes("hello agy-tui") ? "pong from the fake" : last.includes("say nothing") ? null : "a title"
+        const reply = last.includes("describe the picture") ? (saw ? "a one-pixel picture" : "no picture came") : seededPromptSeen || last.includes("hello agy-tui") ? "pong from the fake" : last.includes("say nothing") ? null : "a title"
         if (reply === null) return new Response(JSON.stringify({ error: { code: 400, message: "the fake refused", status: "INVALID_ARGUMENT" } }), { status: 400, headers: { "Content-Type": "application/json" } })
         const chunk = {
           candidates: [{ content: { role: "model", parts: [{ text: reply }] }, finishReason: "STOP", index: 0 }],
@@ -1455,6 +1459,31 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     expect(said.some((s) => s.includes("hello agy-tui"))).toBe(true)
     // the turn's conversation is gone from the account's home
     expect(await emptied(brain)).toEqual([])
+  }, 180_000)
+
+  test("a long chat starts from a seeded workspace whose path contains spaces and Unicode", async () => {
+    const seededHome = path.join(state, "账号 #2")
+    const config = path.join(seededHome, ".gemini", "antigravity-cli")
+    fs.mkdirSync(config, { recursive: true })
+    fs.writeFileSync(path.join(config, "settings.json"), JSON.stringify({ modelProvider: "gemini" }))
+    fs.writeFileSync(tokenFile(seededHome), "")
+    const earlier = "earlier context "
+    const res = await handle(seededHome, "agy-tui://local/chat/completions", {
+      signal: AbortSignal.timeout(20_000),
+      body: JSON.stringify({
+        model: "gemini-3.1-pro-low",
+        messages: [
+          { role: "user", content: `Start of seeded history. ${earlier.repeat(Math.ceil(INPUT_BUDGET / earlier.length))}` },
+          { role: "assistant", content: "I have that context." },
+          { role: "user", content: "hello agy-tui, after the long history" },
+        ],
+      }),
+    })
+    const body = await res.json()
+    expect(body.error).toBeUndefined()
+    expect(res.status).toBe(200)
+    expect(body.choices[0].message.content).toBe("pong from the fake")
+    expect(seededHistorySeen).toBe(true)
   }, 180_000)
 
   test("an image reaches Gemini as the image it was, beside the text, and nothing of it is kept", async () => {
