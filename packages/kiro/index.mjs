@@ -596,7 +596,12 @@ function goG(x) {
 // still sends means nothing, and the plan's credits are the month.
 const count = (used, limit) => used.toFixed(2).replace(/0+$/, "").replace(/\.$/, "") + " / " + goG(limit)
 const num = (x) => (typeof x === "number" && Number.isFinite(x) ? x : 0)
-const BONUS_SHOWN = new Set(["ACTIVE", "EXHAUSTED"])
+// BONUS_GONE are the statuses of a bonus that is no more: not shown. One
+// Kiro marks otherwise (a status it adds later) is shown, its status
+// beside its count, so a new kind of bonus isn't lost from the card; only
+// an ACTIVE one counts as credits left.
+const BONUS_GONE = new Set(["EXPIRED", "REVOKED", "CANCELLED", "CANCELED"])
+const BONUS_KNOWN = new Set(["ACTIVE", "EXHAUSTED"])
 const ON_BONUS = { aside: true, credits: true }
 const overageOn = (l) =>
   String(l?.overageConfiguration?.overageStatus ?? "").toUpperCase() === "ENABLED" || l?.overageConfiguration?.overageEnabled === true
@@ -619,13 +624,18 @@ function readUsage(l, now = Date.now()) {
     const bonuses = [], spendable = []
     for (const b of Array.isArray(u?.bonuses) ? u.bonuses : []) {
       const used = num(b?.currentUsage), limit = num(b?.usageLimit), expires = num(b?.expiresAt)
-      if (!BONUS_SHOWN.has(String(b?.status ?? "").toUpperCase()) || limit <= 0 || (expires > 0 && expires * 1000 <= now)) continue
+      const status = String(b?.status ?? "").toUpperCase()
+      if (!status || BONUS_GONE.has(status) || limit <= 0 || (expires > 0 && expires * 1000 <= now)) continue
       const left = Math.max(0, limit - used)
-      bonuses.push({ name: b?.displayName || "Bonus credits", used: (100 * used) / limit, display: count(used, limit),
-        amount: used, limit, unit: "credits", ...(expires > 0 && left > 0 ? { runsOutAt: at(expires), runsOut: left } : {}), aside: true })
-      // only an ACTIVE bonus is spent: one Kiro marks EXHAUSTED has nothing
-      // to go on with, whatever its count says
-      if (left > 0 && String(b?.status ?? "").toUpperCase() === "ACTIVE") spendable.push(expires)
+      const said = BONUS_KNOWN.has(status) ? "" : ` · ${status.toLowerCase().replace(/_/g, " ")}`
+      // only an ACTIVE bonus is spent: one Kiro marks EXHAUSTED, or in a
+      // status not known, has nothing to go on with, whatever its count
+      // says, so it tells no credits lapsing either (magpie reminds of
+      // those before they lapse)
+      const live = left > 0 && status === "ACTIVE"
+      bonuses.push({ name: b?.displayName || "Bonus credits", used: (100 * used) / limit, display: count(used, limit) + said,
+        amount: used, limit, unit: "credits", ...(expires > 0 && live ? { runsOutAt: at(expires), runsOut: left } : {}), aside: true })
+      if (live) spendable.push(expires)
     }
     const used = num(u?.currentUsageWithPrecision), limit = num(u?.usageLimitWithPrecision)
     const cap = overage ? num(u?.overageCapWithPrecision) || num(u?.overageCap) : 0
@@ -686,6 +696,11 @@ function regionsUsage(reads, now = Date.now(), only = "") {
   const regions = []
   const missing = []
   let amount = 0, limit = 0, inPlan = 0, ofPlan = 0, resets = 0, first, monthName, anyOver = false, allOver = true
+  // what the counted regions' stops say once used up: a bonus left goes on
+  // past them (credits), or one lapsing before the reset sets them aside
+  // only (readUsage's onBonus); one region's bonus lapsing before the reset
+  // sets the sum aside only, so that bonus isn't asked last and lost
+  let onCredits = false, setAside = false, lapsing = false
   for (const r of reads) {
     const name = `Credits (${r.region})`
     if (r.error) {
@@ -717,6 +732,9 @@ function regionsUsage(reads, now = Date.now(), only = "") {
       regions.push({ region: r.region, full: stop.amount >= stop.limit, resetsAt: Date.parse(stop.resetsAt ?? "") > 0 ? Date.parse(stop.resetsAt) : 0 })
       continue
     }
+    onCredits ||= stop.credits === true
+    setAside ||= stop.aside === true
+    lapsing ||= stop.aside === true && stop.credits !== true
     amount += stop.amount
     limit += stop.limit
     inPlan += plan.amount
@@ -737,8 +755,13 @@ function regionsUsage(reads, now = Date.now(), only = "") {
     // a region the user said not to use is not asked to be enabled
     const ask = only ? missing.filter((r) => r === only) : missing
     if (ask.length && (100 * amount) / limit >= REMIND_SHARE) display += ` · ${ask.join(", ")} not enabled: ask your admin to enable it`
+    // used up, the sum goes on on a bonus as a region's own stop does
+    // (readUsage's onBonus): before, an Identity Center account with its
+    // month spent and a bonus left was taken for spent
+    const full = amount >= limit
     windows.push({ name: allOver ? "Overage" : monthName, used: (100 * amount) / limit, ...resetsAt,
-      display, amount, limit, unit: "credits", span: 30 * 24 * 3600 })
+      display, amount, limit, unit: "credits", span: 30 * 24 * 3600,
+      ...(full && (onCredits || setAside) ? { aside: true } : {}), ...(full && onCredits && !lapsing ? { credits: true } : {}) })
   } else if (only) {
     // the region the account is pinned to is not enabled or couldn't be read:
     // no window to weigh, so magpie would go on asking an account every
