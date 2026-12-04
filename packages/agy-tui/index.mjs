@@ -8,7 +8,8 @@ import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { agyHasUsageSubcommand, agyTooOld, MIN_AGY_VERSION, oldAgyError, USAGE_SUBCOMMAND_AGY_VERSION } from "./agy-version.mjs"
 import { liveReply, callsAfter, usageOf, lastStep } from "./live.mjs"
 import { canSeed, chunks, resumed, writeConversation } from "./seed.mjs"
-import { mcpToolsOf } from "./tools.mjs"
+import { mcpToolsOf, unfit } from "./tools.mjs"
+import { clientNames, MCP_SERVER, offered } from "./tool-names.mjs"
 import { agyModelOf, foldModels } from "./efforts.mjs"
 import { readUsage } from "./usage.mjs"
 
@@ -44,7 +45,6 @@ const AGY_MANUAL = "https://antigravity.google/docs/cli"
 // with the caller's tools: agy's own stay off, and the caller's come as
 // functions agy names mcp_magpie_<name> (its MCP server's name and the
 // tool's), each the tool the conversation calls <name>
-const MCP_SERVER = "magpie"
 const MCP_FUNCTIONS = `mcp_${MCP_SERVER}_*`
 const TOOL_INSTRUCTIONS = `agy's own tools are turned off in this session. The user's tools are given to you as ${MCP_FUNCTIONS.slice(0, -1)}<name>: each is the tool the conversation calls <name>, run on the user's computer. Call them when the task needs one.`
 
@@ -364,10 +364,10 @@ function named(type) {
 // file, so a link elsewhere would have to be fetched for it.
 function mediaOf(url, mediaType) {
   const m = /^data:([^;,]*)((?:;[^;,]*)*),(.*)$/s.exec(String(url ?? ""))
-  if (!m) throw refuse(`agy-tui takes images and videos sent inline (a data: URL), not a link to one`)
+  if (!m) throw unfit(`agy-tui takes images and videos sent inline (a data: URL), not a link to one`)
   let type = (m[1].trim() || String(mediaType ?? "").trim()).toLowerCase()
   type = SAME_TYPE[type] ?? type
-  if (!MEDIA_TYPES[type]) throw refuse(`${TAKES}; the message has ${named(type)}`)
+  if (!MEDIA_TYPES[type]) throw unfit(`${TAKES}; the message has ${named(type)}`)
   const base64 = /;base64$/i.test(m[2])
   let data
   try {
@@ -376,7 +376,7 @@ function mediaOf(url, mediaType) {
     throw refuse(`the message has ${kindOf(type) === "video" ? "a video" : "an image"} that can't be read`)
   }
   if (!data.length) throw refuse(`the message has an empty ${kindOf(type)}`)
-  if (data.length > maxBytes(type)) throw refuse(`${kindOf(type) === "video" ? "a video" : "an image"} is ${Math.ceil(data.length / MB)} MB; agy attaches up to ${maxBytes(type) / MB} MB of one`)
+  if (data.length > maxBytes(type)) throw unfit(`${kindOf(type) === "video" ? "a video" : "an image"} is ${Math.ceil(data.length / MB)} MB; agy attaches up to ${maxBytes(type) / MB} MB of one`)
   return { type, data }
 }
 
@@ -394,11 +394,11 @@ function fileOf(part) {
   const type = String(f.mediaType ?? f.media_type ?? f.mime_type ?? typeByName(f.filename) ?? "").toLowerCase()
   const src = f.file_data ?? f.data ?? f.file_url ?? f.url
   if (typeof src !== "string" || !src) {
-    throw refuse(`${TAKES}; the message has ${f.file_id ? "a file by its id" : named(type)}`)
+    throw unfit(`${TAKES}; the message has ${f.file_id ? "a file by its id" : named(type)}`)
   }
   if (src.startsWith("data:")) return mediaOf(src, type)
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(src)) {
-    if (!MEDIA_TYPES[SAME_TYPE[type] ?? type]) throw refuse(`${TAKES}; the message has ${named(type)}`)
+    if (!MEDIA_TYPES[SAME_TYPE[type] ?? type]) throw unfit(`${TAKES}; the message has ${named(type)}`)
     return mediaOf(src)
   }
   return mediaOf(`data:${type};base64,${src}`)
@@ -420,8 +420,8 @@ function partsOf(content, media) {
     else if (type === "image_url" || type === "input_image") add(mediaOf(typeof part.image_url === "string" ? part.image_url : part.image_url?.url))
     else if (type === "video_url" || type === "input_video") add(mediaOf(typeof part.video_url === "string" ? part.video_url : part.video_url?.url))
     else if (type === "file" || type === "input_file") add(fileOf(part))
-    else if (type === "input_audio" || type === "audio") throw refuse(`${TAKES}; the message has audio${part.input_audio?.format ? ` (${part.input_audio.format})` : ""}`)
-    else if (type) throw refuse(`${TAKES}; the message has a ${type} part`)
+    else if (type === "input_audio" || type === "audio") throw unfit(`${TAKES}; the message has audio${part.input_audio?.format ? ` (${part.input_audio.format})` : ""}`)
+    else if (type) throw unfit(`${TAKES}; the message has a ${type} part`)
   }
   return out.join("\n")
 }
@@ -487,13 +487,13 @@ export function turnOf(messages, budget = INPUT_BUDGET) {
   let { system, turns } = read(messages, [])
   if (!turns.length || turns.at(-1).role === "assistant") throw refuse("the last message is not the user's or a tool's result")
   const note = ATTACHMENT_NOTE.exec(turns.at(-1).text)
-  if (note) throw refuse(`${TAKES}; the message has ${named(note[1])}`)
+  if (note) throw unfit(`${TAKES}; the message has ${named(note[1])}`)
   const said = (t) => `${{ user: "User", assistant: "Assistant", tool: "Tool" }[t.role]}: ${t.text}`
   // a user's message with nothing before it goes as it was written
   const bare = turns.length === 1 && turns[0].role === "user"
   const lastText = bare ? turns[0].text : said(turns.at(-1))
   if (bytes(lastText) > budget) {
-    const error = refuse(`the last message is ${bytes(lastText)} bytes, more than agy takes in one message (${budget}): send less of it at once`)
+    const error = unfit(`the last message is ${bytes(lastText)} bytes, more than agy takes in one message (${budget}): send less of it at once`)
     // seedOf takes the chat as a conversation instead
     error.long = true
     throw error
@@ -901,6 +901,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   if (!helper) throw new Failure(501, oldMagpie(TUI_HELPER_MAGPIE, "has a terminal for agy"))
   settleHome(home)
   const withTools = tools.length > 0
+  const clients = clientNames(tools)
   const ws = folderAt(place?.ws, "agy-tui-")
   // agy's default agent, never --agent: the instructions in AGENTS.md, agy's
   // bundled skills left out, and a PreToolUse hook that denies every call of
@@ -1023,7 +1024,8 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         pending.add(o.call.id)
         if (!found?.id) look()
         if (found?.id) publish(liveReply(home, found.id, stepBase))
-        const call = o.call
+        // a tool agy has under a short name goes back under the client's
+        const call = { ...o.call, name: clients.get(o.call.name) ?? o.call.name }
         spent().then((usage) => stop({ call, usage }))
       }
       if (o.dropped) pending.delete(o.dropped)
@@ -1083,7 +1085,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
     try {
       if (withTools) {
         // the tool server first: agy reads its config as it starts
-        send({ tools })
+        send({ tools: offered(tools) })
         try {
           await waitFor("tool server", () => mcp, START_MS)
         } catch (error) {
@@ -1301,9 +1303,9 @@ export function toolContent(content) {
     else if (part?.type === "image_url" || part?.type === "input_image") {
       const url = typeof part.image_url === "string" ? part.image_url : part.image_url?.url
       const m = /^data:([^;,]+);base64,(.*)$/s.exec(String(url ?? ""))
-      if (!m) throw refuse("a tool result's image goes to agy as data, not a link")
+      if (!m) throw unfit("a tool result's image goes to agy as data, not a link")
       blocks.push({ type: "image", data: m[2], mimeType: m[1] })
-    } else if (part?.type) throw refuse(`a tool result's ${part.type} part can't go to agy`)
+    } else if (part?.type) throw unfit(`a tool result's ${part.type} part can't go to agy`)
   }
   return blocks.length === 1 && blocks[0].type === "text" ? blocks[0].text : blocks
 }
@@ -1708,7 +1710,7 @@ export async function handle(home, input, init = {}) {
       let content
       try { content = toolContent(tool.content) } catch (error) {
         waiting.close()
-        return jsonError(error.status ?? 400, error.message)
+        return jsonError(error.status ?? 400, error.message, error.headers)
       }
       // a note a result can't carry: the chat typed in, as before
       try { content = resultContent(tool, notes) } catch { content = null }
@@ -1753,7 +1755,7 @@ export async function handle(home, input, init = {}) {
     const start = async (c) => {
       const { prompt, media } = c ?? paste
       // agy attaches a video for any model, but only Gemini's see one
-      if (media.some((m) => kindOf(m.type) === "video") && !/^gemini-/.test(model)) throw refuse(`${model || "this model"} takes no video; a Gemini model does`)
+      if (media.some((m) => kindOf(m.type) === "video") && !/^gemini-/.test(model)) throw unfit(`${model || "this model"} takes no video; a Gemini model does`)
       return startTurn({ agy, home, model: agyModel, prompt, media, tools, signal, conversation: c?.id ?? null, place: c?.place ?? null, messages: body.messages })
     }
     try {

@@ -958,6 +958,37 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     })
   }, 30_000)
 
+  // Claude Code's plugin MCP tools have names past what agy's functions
+  // take with mcp_magpie_ before them (mayne_wong on X: a 400 for every
+  // request with one): agy is given a short name, and the call goes back
+  // to the client under its own
+  test("a tool whose name is too long for agy goes under a short name, and its call comes back under the client's", async () => {
+    const { shortName } = await import("./tool-names.mjs")
+    const LONG = "mcp__plugin_claude-code-home-assistant_home-assistant__ha_get_entity_state_history"
+    const short = shortName(LONG)
+    const tool = { type: "function", function: { ...READ.function, name: LONG } }
+    set("AGY_PATH", current)
+    set("FAKE_TUI_CALL", JSON.stringify({ name: short, arguments: { path: "a.txt" } }))
+    for (const f of [record, `${record}.result`, `${record}.turn`]) fs.rmSync(f, { force: true })
+    try {
+      const res = await handle(home, "agy-tui://local/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-3.1-pro-low", tools: [tool, READ], messages: asked }) })
+      expect(res.status).toBe(200)
+      const r = JSON.parse(fs.readFileSync(record, "utf8"))
+      expect(r.tools.map((t) => t.name)).toEqual([short, "read"])
+      expect(r.tools.every((t) => !("client" in t))).toBe(true)
+      expect(r.tools[0].description).toBe(`The conversation calls this tool ${LONG}. Read a file`)
+      expect(Object.keys(r.mcpConfig.mcpServers.magpie.tools)).toEqual([short, "read"])
+      const first = (await res.json()).choices[0]
+      expect(first.message.tool_calls).toEqual([{ id: "call_fake1", type: "function", function: { name: LONG, arguments: '{"path":"a.txt"}' } }])
+      const res2 = await handle(home, "agy-tui://local/chat/completions", { method: "POST", body: JSON.stringify({ model: "gemini-3.1-pro-low", tools: [tool, READ], messages: [...asked, first.message, { role: "tool", tool_call_id: "call_fake1", content: "hello from a.txt" }] }) })
+      expect(res2.status).toBe(200)
+      expect((await res2.json()).choices[0].message.content).toBe("the fake's answer after the tool")
+      expect(await gone(r.home)).toBe(true)
+    } finally {
+      delete process.env.FAKE_TUI_CALL
+    }
+  }, 30_000)
+
   // Claude Code sends a reminder beside a tool_result, and a tool's image
   // comes in a user message after its result (magpie's gateway): the
   // result goes to the agy that waits on it all the same, with them, not
@@ -1669,6 +1700,59 @@ describe("the caller's tools as agy's MCP tools", () => {
     expect(() => mcpToolsOf({ tools: [fn("a b")] })).toThrow(/valid name/)
     expect(() => mcpToolsOf({ tools: [{ type: "web_search" }] })).toThrow(/function tools only/)
     expect(() => mcpToolsOf({ tools: [fn("a")], tool_choice: { type: "function", function: { name: "c" } } })).toThrow(/doesn't declare/)
+  })
+  test("a name too long for agy's functions is a short one of the same tool, stable and unique, with the client's name beside it", async () => {
+    const { mcpToolsOf } = await import("./tools.mjs")
+    const { NAME_ROOM, clientNames, offered, shortName } = await import("./tool-names.mjs")
+    expect(NAME_ROOM).toBe(64 - "mcp_magpie_".length)
+    const fn = (name, description = "Does it") => ({ type: "function", function: { name, description, parameters: { type: "object", properties: {} } } })
+    // the reporter's shape, mcp__plugin_<plugin>_<server>__<tool>, and two
+    // that share a long start and the same end
+    const reporter = "mcp__plugin_claude-code-home-assistant_home-assistant__ha_get_entity_state_history"
+    const a = "mcp__plugin_superpowers-chrome-devtools_chrome-devtools-a__take_snapshot"
+    const b = "mcp__plugin_superpowers-chrome-devtools_chrome-devtools-b__take_snapshot"
+    const body = { tools: [fn(reporter), fn(a), fn(b), fn("read")] }
+    const tools = mcpToolsOf(body)
+    const names = tools.map((t) => t.name)
+    expect(names.at(-1)).toBe("read")
+    expect(new Set(names).size).toBe(4)
+    for (const n of names) {
+      expect(`mcp_magpie_${n}`.length).toBeLessThanOrEqual(64)
+      expect(n).toMatch(/^[A-Za-z0-9_.:-]+$/)
+    }
+    expect(names[1]).not.toBe(names[2])
+    expect(names[0].startsWith("mcp__plugin_cl")).toBe(true)
+    expect(names[0].endsWith("get_entity_state_history")).toBe(true)
+    expect(tools.map((t) => t.client)).toEqual([reporter, a, b, undefined])
+    expect(tools[0].description).toBe(`The conversation calls this tool ${reporter}. Does it`)
+    expect(tools[3].description).toBe("Does it")
+    // the same tools, the same names: a turn's spare is keyed by them
+    expect(mcpToolsOf(structuredClone(body))).toEqual(tools)
+    expect(clientNames(tools)).toEqual(new Map([[names[0], reporter], [names[1], a], [names[2], b]]))
+    expect(offered(tools).some((t) => "client" in t)).toBe(false)
+    // a short name never takes another tool's own name
+    const taken = shortName(a)
+    const both = mcpToolsOf({ tools: [fn(taken), fn(a)] }).map((t) => t.name)
+    expect(both[0]).toBe(taken)
+    expect(both[1]).not.toBe(taken)
+    expect(both[1].length).toBeLessThanOrEqual(NAME_ROOM)
+    // a tool_choice names the client's tool
+    expect(mcpToolsOf({ ...body, tool_choice: { type: "function", function: { name: reporter } } }).map((t) => t.client)).toEqual([reporter])
+    // a description trimmed to agy's budget keeps the note
+    const big = mcpToolsOf({ tools: Array.from({ length: 40 }, (_, i) => fn(`${a}_${i}`, "x".repeat(4000))) })
+    expect(big.every((t) => t.description.startsWith(`The conversation calls this tool ${t.client}.`))).toBe(true)
+  })
+  test("what agy alone can't be given is refused so another member may take it; a request at fault is refused plainly", async () => {
+    const { mcpToolsOf, SHAPE_REFUSED_HEADER } = await import("./tools.mjs")
+    const { turnOf } = await import("./index.mjs")
+    const headersOf = (f) => { try { f() } catch (error) { return { status: error.status, headers: error.headers ?? {} } } return null }
+    expect(headersOf(() => mcpToolsOf({ tools: [{ type: "web_search" }] }))).toEqual({ status: 400, headers: { [SHAPE_REFUSED_HEADER]: "1" } })
+    expect(headersOf(() => turnOf([{ role: "user", content: [{ type: "image_url", image_url: { url: "https://example.com/a.png" } }] }]))).toEqual({ status: 400, headers: { [SHAPE_REFUSED_HEADER]: "1" } })
+    expect(headersOf(() => turnOf([{ role: "user", content: [{ type: "input_audio", input_audio: { data: "AAAA", format: "wav" } }] }]))).toEqual({ status: 400, headers: { [SHAPE_REFUSED_HEADER]: "1" } })
+    const fn = (name) => ({ type: "function", function: { name } })
+    expect(headersOf(() => mcpToolsOf({ tools: [fn("a"), fn("a")] }))).toEqual({ status: 400, headers: {} })
+    expect(headersOf(() => mcpToolsOf({ tools: [fn("a b")] }))).toEqual({ status: 400, headers: {} })
+    expect(headersOf(() => turnOf([{ role: "assistant", content: "hi" }]))).toEqual({ status: 400, headers: {} })
   })
   test("a tool result is text, or MCP blocks with its images as data", async () => {
     const { toolContent } = await import("./index.mjs")
