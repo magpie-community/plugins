@@ -27,7 +27,7 @@ API Key 是可选的：不填，账号仍显示额度，只是不服务模型。
 
 | 方式 | 做什么 | 产出 |
 |---|---|---|
-| **浏览器登录（推荐）** | **零提示**：点一下就直接开窗。用**插件自己的专用浏览器 profile** 打开控制台，你在里面登录（密码 / 短信 / 扫码），登录完成后自动创建 `ink-*` API Key。**所有平台插件都自己判断登录完成并自动关窗**（Windows 读窗口标题；macOS / Linux 轮询专用 profile 的 cookie 存储，看到控制台会话就关窗——Chrome 约每 30 秒才把 cookie 写盘，所以通常在登录完成后**半分钟内**关窗，不必手动关闭，开着也行）。之后的续期/重登都静默完成 | 额度 + 模型 |
+| **浏览器登录（推荐）** | **先选浏览器**：选一个本机已装的浏览器（Edge 优先），点一下开窗。用**插件自己的专用浏览器 profile** 打开控制台，你在里面登录（密码 / 短信 / 扫码），登录完成后自动创建 `ink-*` API Key。**所有平台插件都自己判断登录完成并自动关窗**（Windows 读窗口标题；macOS / Linux 轮询专用 profile 的 cookie 存储，看到控制台会话就关窗——Chrome 约每 30 秒才把 cookie 写盘，所以通常在登录完成后**半分钟内**关窗，不必手动关闭，开着也行）。之后的续期/重登都静默完成 | 额度 + 模型 |
 | **浏览器登录 + 复用已有 Key** | 同上，但开窗前会先问一句要不要粘贴现有 Key（留空则新建） | 额度 + 模型 |
 | **仅 API Key** | 只粘贴 Key；`GET /v1/models` 探活 | 只有模型 |
 | **API Key + 控制台 token** | 粘贴 Key，再粘贴 `uaa-token=…` 那一项（DevTools → Application → Cookies，复制整条 `uaa-token=…` 即可，插件只取值） | 额度 + 模型 |
@@ -191,8 +191,8 @@ MIT
 Unofficial. One console sign-in gives both the ink credits (balance, 5-hour and
 7-day windows, credit packs) and the plan's models over OpenAI Chat Completions.
 
-Four sign-in methods produce the same `intern-inkstone` account: a **zero-prompt
-browser sign-in** (one click opens the plugin's own browser profile; the plugin
+Four sign-in methods produce the same `intern-inkstone` account: a **browser
+sign-in that asks which installed browser to open** (one click opens the plugin's own browser profile; the plugin
 watches for the console session — the window title on Windows, the profile's
 cookie store elsewhere, where Chrome flushes cookies on a timer, so the window
 closes within about half a minute — and closes it itself, then creates an `ink-*``
