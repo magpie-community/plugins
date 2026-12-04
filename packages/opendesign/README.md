@@ -138,8 +138,8 @@ task API, from a JSON or multipart body. `seconds`/`duration`, `size`,
 `ratio` and `resolution` are mapped to its task fields. For the five models
 above, an explicit `ratio`, `resolution` or duration must be one the model
 offers, while a `size` such as `1024x1792` picks the closest ratio it
-offers. `input_reference` supplies a first frame; `reference_images`
-supplies additional references. An image uploaded in magpie arrives as a
+offers. `input_reference` supplies a first frame, `last_frame` a last
+frame, and `reference_images` additional references. An image uploaded in magpie arrives as a
 data URL, and a multipart body can carry one as a file. The plugin uploads
 the image with `POST /uploads`, a PUT of the bytes and `/commit` before the
 task is submitted. An image URL (`http://` or `https://`) gets a 400 and is
@@ -147,8 +147,9 @@ never downloaded, so a request can't have this computer fetch an address
 on its network and upload what it answers. That includes a URL a client
 sends through magpie: upload the image instead. A caller that uses the
 plugin directly, not through magpie, can also pass the id of an asset it
-has already committed. Seedance and Wan accept one first frame; MAGI-2
-accepts up to five references. MAGI-2 always produces audio, so
+has already committed. Seedance and Wan accept one first frame (Open
+Design hasn't opened their last frame); MAGI-2 accepts up to five images:
+a first frame, a last frame and references. MAGI-2 always produces audio, so
 `generate_audio:false` is refused. Every check runs before an image is
 uploaded or a paid task is created.
 
