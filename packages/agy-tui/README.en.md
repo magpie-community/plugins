@@ -43,6 +43,7 @@ When agy's transcript identifies a complete tool batch and all callbacks are ava
 - `AGY_TUI_TRACE_RESUME=1`: log the request ID, continuation outcome, and the agy conversation ID or replay reason.
 - `AGY_TUI_REQUIRE_CALLER=1`: require the authenticated caller ID supplied by the Magpie gateway for shared service. Give each user a separate gateway key and send a stable, distinct `X-Magpie-Session` for each conversation. Keyed requests without a session use the gateway's conversation ID derived from the opening messages. Use a gateway build that forwards `X-Magpie-Caller-ID` from its authenticated key identity. No Magpie release sends that header yet, so with this set every request is refused.
 - `AGY_TUI_ATTACH_TIMEOUT_MS`: how long agy may take to attach a turn's images and videos, 15 seconds by default.
+- `AGY_TUI_EXPERIMENTS_MS`: how long a message waits for agy to load its experiments before it is typed, 10 seconds by default. agy decides from them, as its first message goes, whether the workspace's AGENTS.md rule, MCP tools and hooks take part. A message stops waiting once agy's log says it couldn't fetch them.
 - `AGY_TUI_SPARES=0`: no agy started ahead for the next request.
 - `AGY_TUI_CARRY=0`: every request in a new agy conversation, the chat pasted in whole, and no conversation kept.
 - `AGY_TUI_KEEP=1`: keep each turn's folder (its images and videos too) and agy's conversation, to look into a problem.

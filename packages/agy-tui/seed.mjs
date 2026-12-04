@@ -262,6 +262,34 @@ export function resumed(home, id, since) {
   return took
 }
 
+// EXPERIMENTS is what agy's log says once it has the experiments it fetches
+// after signing in, EXPERIMENTS_FAILED what it says when it couldn't fetch
+// them (agy 1.5.23's experiment_manager.go)
+export const EXPERIMENTS = "Experiments refreshed after login"
+export const EXPERIMENTS_FAILED = "Failed to refresh experiments"
+
+// experimented is whether agy, started in ws, says in its log that it has
+// its experiments, or that it couldn't fetch them: its log is one not among
+// `before` (the log folder's names as it started) that names ws as its
+// workspace, so the log of an earlier turn in the same folder, or of
+// another agy starting beside it, isn't taken for its own. ws is named by
+// its folder's own name (agy-tui-XXXXXX, a turn's own), as agy may write
+// the path before it otherwise than it is given here (a drive letter's
+// case, a short name, the slashes on Windows).
+export function experimented(home, ws, before) {
+  const dir = path.join(home, ".gemini", "antigravity-cli", "log")
+  const base = ws.split(/[\\/]/).pop().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  const named = new RegExp(`workspaceDirs=\\[(?:[^\\]\\n]*[\\\\/])?${base}\\]`)
+  let names = []
+  try { names = fs.readdirSync(dir).filter((n) => n.endsWith(".log") && !before.has(n)) } catch { return false }
+  for (const name of names) {
+    let text
+    try { text = fs.readFileSync(path.join(dir, name), "utf8") } catch { continue }
+    if (named.test(text) && (text.includes(EXPERIMENTS) || text.includes(EXPERIMENTS_FAILED))) return true
+  }
+  return false
+}
+
 // chunks cuts text into pieces of at most max bytes, at a line's end where
 // one is near, never inside a character
 export function chunks(text, max) {
