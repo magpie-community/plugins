@@ -1,4 +1,4 @@
-# Qwen Token Plan · API Key models + user-pasted console Cookie usage
+# Qwen Token Plan (Cookie) · API Key models + console Cookie usage
 
 One Magpie provider, `qwen-token-plan-cookie`, with two sign-in methods:
 
@@ -7,7 +7,7 @@ One Magpie provider, `qwen-token-plan-cookie`, with two sign-in methods:
 | **Token Plan API Key** | The normal model account: validate the key, discover its text models and serve Chat / Anthropic requests | Token Plan API Key |
 | **官网 Cookie（只读额度）** | Read the plan, usage windows and reset times shown by the signed-in console | A Cookie the user deliberately copies from that console |
 
-The provider's name is **Qwen Token Plan**. The API Key is the first sign-in
+The provider's name is **Qwen Token Plan (Cookie)**. The API Key is the first sign-in
 method and the ordinary account; the console Cookie is a separate second
 method that reads only Token Plan usage. This package does not replace
 Magpie's built-in `qwen` or `qwen-token-plan`, move an existing account,
@@ -32,7 +32,7 @@ core or claim to reproduce QianFan's core-specific UI.
 
 ## Add API Key and Cookie on the same page
 
-1. Install this package and open **Qwen Token Plan** in Magpie.
+1. Install this package and open **Qwen Token Plan (Cookie)** in Magpie.
 2. Choose **Token Plan API Key** and paste a dedicated
    `sk-sp-…` key from the official console. Magpie owns this native key
    credential; the plugin reads the official `GET /models` to discover and
@@ -103,16 +103,14 @@ is installed.
 - Usage redirects are refused. Only valid same-site `Set-Cookie` updates are
   merged: an unrelated `Domain=` is never accepted.
 - Signing out or removing one account does not sign out the other or modify
-  existing built-in Qianwen settings. Removing the package from this version
-  leaves any old separate `qwen-token-plan-api` sign-in stored; it does not
-  silently delete that user's data.
+  existing built-in Qianwen settings.
 
 ## Install from a checkout or package
 
 ```sh
 magpie plugin add ./packages/qwen-token-plan-cookie
 # Or unpack a locally built archive and install its package directory:
-tar -xzf magpie-community-opencode-qwen-token-plan-cookie-auth-0.3.0.tgz
+tar -xzf magpie-community-opencode-qwen-token-plan-cookie-auth-0.4.0.tgz
 magpie plugin add ./package
 ```
 
@@ -143,7 +141,7 @@ bun test packages/qwen-token-plan-cookie/host.test.mjs
 Sandbox tests alone are not live-account or production-UI acceptance. Report
 those separately only after actually performing them.
 
-See `TEST_REPORT.md` for this candidate's evidence and the explicitly pending
+See the community PR for verification evidence and the explicitly pending
 multi-day Cookie observation.
 
 ## Official references

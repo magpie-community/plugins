@@ -16,7 +16,7 @@
 import { createHash } from "node:crypto"
 
 const PROVIDER = "qwen-token-plan-cookie"
-const PROVIDER_NAME = "Qwen Token Plan"
+const PROVIDER_NAME = "Qwen Token Plan (Cookie)"
 const CONSOLE = "https://platform.qianwenai.com/home/analytics/token-plan/individual"
 const USER_INFO = "https://platform-home.qianwenai.com/tool/user/info.json"
 const GATEWAY = "https://cs-data.qianwenai.com/data/api.json"
@@ -353,7 +353,7 @@ function planFrom(usage, subscription, quota) {
   const windows = []
 
   for (const def of WINDOWS) {
-    if (!(def.field in usage)) continue
+    if (!(def.field in usage) || usage[def.field] === null) continue
     const ratio = numberOr(usage[def.field])
     if (ratio === null || ratio < 0 || ratio > 1) {
       throw new UpstreamProblem("invalid", "千问返回了无效的用量比例")
@@ -464,6 +464,10 @@ async function readPlan(fetchImpl, rawCookie, signal, now) {
 function apiAccount(auth) {
   return auth?.type === "api" && typeof auth.key === "string" && auth.key.trim() &&
     auth.metadata?.source !== "console-cookie" && !auth.metadata?.cookie
+}
+
+function usageAccount(auth) {
+  return auth?.metadata?.source === "console-cookie" || !!auth?.metadata?.cookie
 }
 
 function modelName(id) {
@@ -680,8 +684,8 @@ export async function QwenTokenPlanCookiePlugin({ client } = {}, options = {}) {
           if (!models || !Object.keys(models).length) throw new Error("千问模型列表暂时不可用，请稍后重试")
           return {
             plan: "Token Plan · API Key",
-            user: "模型 Key（额度请添加 Cookie 账号）",
-            windows: [{ name: "可用模型", display: `${Object.keys(models).length} 个文本模型`, aside: true }],
+            user: "API Key · 添加官网 Cookie 账号以读取额度",
+            windows: [],
             signIn: "renewed",
             actions: actions(),
           }
@@ -772,7 +776,7 @@ export async function QwenTokenPlanCookiePlugin({ client } = {}, options = {}) {
       async models(provider, { auth: account, signal } = {}) {
         // This explicit empty list is important when Cookie is added first:
         // the host still asks the other accounts and merges their models.
-        if (account && !apiAccount(account)) return {}
+        if (account && usageAccount(account)) return {}
         if (!account) return modelRows(DOCUMENTED_MODELS, { internal: true })
         const live = await listModels(fetchImpl, account, signal)
         if (live) return live

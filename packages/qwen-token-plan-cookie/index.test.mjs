@@ -38,10 +38,10 @@ function json(body, headers = {}) {
   })
 }
 
-const cookieAccount = (extra = {}) => ({
+const cookieAccount = (extra = {}, withCookie = true) => ({
   type: "api",
   key: "cookie-slot",
-  metadata: { cookie: COOKIE, ...extra },
+  metadata: { source: "console-cookie", ...(withCookie ? { cookie: COOKIE } : {}), ...extra },
 })
 
 function fakeQwen({ subscriptionBody = subscription, quotaBody = quota, seen = [] } = {}) {
@@ -79,12 +79,12 @@ describe("Qwen Token Plan Cookie provider", () => {
     const config = { provider: {} }
     await plugin.config(config)
     const provider = config.provider["qwen-token-plan-cookie"]
-    expect(provider.name).toBe("Qwen Token Plan")
+    expect(provider.name).toBe("Qwen Token Plan (Cookie)")
     expect(provider.npm).toBe("@ai-sdk/openai-compatible")
     expect(provider.api).toBe("https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1")
     const mixed = { provider: { "qwen-token-plan-cookie": { name: "old", npm: "@ai-sdk/openai-compatible", api: "https://old.invalid", models: { old: {} } } } }
     await plugin.config(mixed)
-    expect(mixed.provider["qwen-token-plan-cookie"].name).toBe("Qwen Token Plan")
+    expect(mixed.provider["qwen-token-plan-cookie"].name).toBe("Qwen Token Plan (Cookie)")
     expect(plugin.auth.provider).toBe("qwen-token-plan-cookie")
     expect(plugin.auth.single).toBe(false)
     expect(typeof plugin.auth.loader).toBe("function")
@@ -225,6 +225,31 @@ describe("Qwen Token Plan Cookie provider", () => {
     expect(usage.windows.every((window) => window.display === undefined)).toBe(true)
   })
 
+  test("skips a null ratio window while keeping the valid monthly reading", async () => {
+    const partialUsage = envelope({
+      per1MonthPercentage: 0.25,
+      per1MonthResetTime: 1_797_350_400_000,
+      per1WeekPercentage: null,
+      per1WeekResetTime: 1_799_318_400_000,
+      per5HourPercentage: null,
+    })
+    const fetch = fakeQwen()
+    const plugin = await hooks(async (input, init) => {
+      const url = new URL(String(input))
+      const action = url.searchParams.get("api")?.split("/").at(-1)
+      if (action === "usage") return json(partialUsage)
+      return fetch(input, init)
+    })
+    const result = await plugin.auth.methods[1].authorize({ cookie: COOKIE })
+    expect(result.type).toBe("success")
+    const usage = await plugin.auth.usage(async () => ({
+      type: "api", key: result.key, metadata: result.metadata,
+    }))
+    expect(usage.windows).toHaveLength(1)
+    expect(usage.windows[0].name).toBe("每月")
+    expect(usage.windows[0].used).toBe(25)
+  })
+
   test("does not turn a missing or invalid ratio into zero", async () => {
     const invalidUsage = envelope({
       per1MonthPercentage: "not-a-number",
@@ -362,8 +387,8 @@ describe("Qwen Token Plan Cookie provider", () => {
 
     const card = await plugin.auth.usage(async () => ({ type: "api", key: "sk-sp-live" }))
     expect(card.plan).toBe("Token Plan · API Key")
-    expect(card.windows[0].display).toBe("4 个文本模型")
-    expect(card.windows[0].aside).toBe(true)
+    expect(card.windows).toEqual([])
+    expect(seen).toHaveLength(2)
   })
 
   test("keeps the documented catalog on a list network error and expires a refused key", async () => {
@@ -398,5 +423,30 @@ describe("Qwen Token Plan Cookie provider", () => {
       expect(seen[0].headers.Cookie).toBeUndefined()
       expect(seen[0].headers.Authorization).toBe("Bearer sk-sp-live")
     }
+  })
+
+  test("a Cookie account supplies no models even when account routing is misconfigured", async () => {
+    const seen = []
+    const plugin = await hooks(async (input) => {
+      seen.push(String(input))
+      return json({ data: [{ id: "qwen4-max" }] })
+    })
+    expect(await plugin.provider.models({ models: {} }, { auth: cookieAccount() })).toEqual({})
+    expect(seen).toEqual([])
+
+    const full = await plugin.provider.models({ models: {} }, {
+      auth: { type: "api", key: "sk-sp-live" },
+    })
+    expect(Object.keys(full)).toEqual(["qwen4-max"])
+    expect(seen).toEqual(["https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1/models"])
+
+    const cookieOnly = cookieAccount({}, false)
+    expect(cookieOnly.metadata.cookie).toBeUndefined()
+    expect(cookieOnly.metadata.source).toBe("console-cookie")
+    expect(await plugin.provider.models({ models: {} }, { auth: cookieOnly })).toEqual({})
+    expect(seen).toHaveLength(1)
+
+    const cookieDenied = await hooks(async () => new Response("no", { status: 401 }))
+    await expect(cookieDenied.provider.models({ models: {} }, { auth: cookieAccount() })).resolves.toEqual({})
   })
 })
