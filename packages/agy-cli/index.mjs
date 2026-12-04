@@ -7998,7 +7998,78 @@ function foldSplitCalls(body) {
         : Array.isArray(block.content) ? block.content : block.content == null ? [] : [block.content]
       const ordered = uses.map((use) => byId.get(use.id))
       const merged = { ...byId.get(head.id), content: ordered.flatMap(parts) }
-      if (ordered.every((block) => block.is_error)) merged.is_error = true
+      if (ordered.every((block) => block?.is_error)) merged.is_error = true
+      else delete merged.is_error
+      for (let at = index + 1; at < end; at++) {
+        const content = out[at]?.content
+        if (!Array.isArray(content) || !content.some((block) => block?.type === "tool_result" && ids.has(block.tool_use_id))) continue
+        out[at] = { ...out[at], content: content.flatMap((block) => {
+          if (block?.type !== "tool_result" || !ids.has(block.tool_use_id)) return [block]
+          return block.tool_use_id === head.id ? [merged] : []
+        }) }
+      }
+      // a message left with nothing (its results all folded away) goes
+      for (let at = end - 1; at > index; at--) {
+        if (Array.isArray(out[at]?.content) && out[at].content.length === 0) { out.splice(at, 1); end-- }
+      }
+    }
+    changed = true
+  }
+  return changed ? { ...body, messages: out } : body
+}
+
+// NewMax, a Claude Code harness, expands a batch call it lists
+// (newmax_read_files, newmax_write_files, …) into the native calls it runs
+// before recording the assistant message: the first keeps the bridge's id
+// (the call becomes that native tool), each later one the same id with
+// "_<kind>_<n>" appended (toolu_…, toolu_…_read_1, …). The session has one
+// call, so the appended ids matched nothing and the turn ended in 409. Folded
+// back to the call the bridge remembers, its results joined in order, for
+// both result matching and the history comparison that keeps the session.
+const EXPANDED_CALL_SUFFIX = /^_[a-z]+_\d+$/
+
+function foldExpandedBridgeCalls(body) {
+  const messages = body?.messages
+  if (!Array.isArray(messages)) return body
+  let changed = false
+  const out = messages.map((message) => message)
+  for (let index = 0; index < out.length; index++) {
+    const message = out[index]
+    if (message?.role !== "assistant" || !Array.isArray(message.content)) continue
+    const uses = message.content.filter((block) => block?.type === "tool_use")
+    if (uses.length < 2) continue
+    const head = uses[0]
+    const entry = typeof head?.id === "string" ? toolCalls.get(head.id) : null
+    if (!entry?.call) continue
+    // the rest of the round is the client's expansion of this call: ids the
+    // bridge never makes, each the bridge's id and a suffix it appended
+    if (uses.slice(1).some((use) => typeof use?.id !== "string" ||
+      !use.id.startsWith(head.id) || !EXPANDED_CALL_SUFFIX.test(use.id.slice(head.id.length)))) continue
+    const ids = new Set(uses.map((use) => use.id))
+    if (ids.size !== uses.length) continue
+    const results = []
+    let end = index + 1
+    while (end < out.length && out[end]?.role !== "assistant") end++
+    for (let at = index + 1; at < end; at++) {
+      const content = out[at]?.content
+      if (!Array.isArray(content)) continue
+      for (const block of content) if (block?.type === "tool_result" && ids.has(block.tool_use_id)) results.push(block)
+    }
+    const byId = new Map(results.map((block) => [block.tool_use_id, block]))
+    // a round still waiting has no results; one whose results are not all here is left as it is
+    if (results.length && uses.some((use) => !byId.has(use.id))) continue
+    const call = entry.call
+    const folded = { type: "tool_use", id: head.id, name: call.name, input: call.arguments ?? {} }
+    out[index] = { ...message, content: message.content
+      .filter((block) => block?.type !== "tool_use" || block === head)
+      .map((block) => (block === head ? folded : block)) }
+    if (results.length) {
+      const byId = new Map(results.map((block) => [block.tool_use_id, block]))
+      const parts = (block) => typeof block.content === "string" ? [{ type: "text", text: block.content }]
+        : Array.isArray(block.content) ? block.content : block.content == null ? [] : [block.content]
+      const ordered = uses.map((use) => byId.get(use.id))
+      const merged = { ...byId.get(head.id), content: ordered.flatMap(parts) }
+      if (ordered.every((block) => block?.is_error)) merged.is_error = true
       else delete merged.is_error
       for (let at = index + 1; at < end; at++) {
         const content = out[at]?.content
@@ -12055,7 +12126,9 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
             // One canonical form for both opening-system layouts, before anything
             // derives a key, instructions or history from the body.
             const layout = requestLayout(body)
-            body = { ...foldSplitCalls(canonicalBody(body)), model: requestedModel }
+            // the expanded round is the bridge's one call first; a split round
+            // the client made of its own is the Hermes one foldSplitCalls knows
+            body = { ...foldSplitCalls(foldExpandedBridgeCalls(canonicalBody(body))), model: requestedModel }
             if (isOrchestrator(requestedModel)) return jsonError(400, orchestratorRefusal(requestedModel), undefined, { noRetry: true })
             const sessionScope = requestSessionScope(fetchInput, init) +
               (requestHeader(fetchInput, init, "x-magpie-subagent") && agentSummaryAsk(body) ? AGENT_SUMMARY_SCOPE : "")
