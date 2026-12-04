@@ -75,6 +75,7 @@ function computerOf(c) {
   if (![platform, arch, osVersion, language, timezone].every((v) => typeof v === "string" && v)) return null
   if (!["darwin", "win32", "linux"].includes(platform) || !["arm64", "x64"].includes(arch)) return null
   if (!/^\d+\.\d+(\.\d+)?[\w.-]*$/.test(osVersion) || !/^[a-z]{2}(-[A-Za-z0-9]{2,8})*$/.test(language)) return null
+  if ([osVersion, language, timezone].some((v) => /[^\x20-\x7e]/.test(v))) return null
   try {
     new Intl.DateTimeFormat(undefined, { timeZone: timezone })
   } catch {
@@ -3653,9 +3654,8 @@ function environment(place = {}, computer = null) {
 // today is the local date, YYYY-MM-DD, in the timezone given or this
 // computer's.
 function today(now = new Date(), timezone) {
-  const p = (n) => String(n).padStart(2, "0")
-  const d = timezone ? new Date(now.toLocaleString("en-US", { timeZone: timezone })) : now
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+  const get = (type) => new Intl.DateTimeFormat("en-CA", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(now).find((p) => p.type === type)?.value
+  return `${get("year")}-${get("month")}-${get("day")}`
 }
 
 // contextPrefix is the user turn ZCode puts before the agent's: the day in
