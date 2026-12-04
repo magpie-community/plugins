@@ -191,9 +191,14 @@ request:
   - Tool ids Kiro wouldn't take are rewritten. A tool name over 64
     characters (an MCP plugin's, in Claude Code) is sent shortened with a
     hash and its calls come back under the full name.
-  - A tool's images (a screenshot, Codex's view_image) go with the
-    message that answers the call, as Kiro's tool results hold text alone.
-  - Only the latest images are sent.
+  - A tool's images (a screenshot, Codex's view_image, Claude Code's Read
+    of an image) go with the message that answers the call, as Kiro's tool
+    results hold text alone. The result says how many it returned and that
+    they are attached, where a result of images alone said `(no output)`
+    and read as a failed call (0.1.52, #1976).
+  - Only the latest images are sent. A result whose images are no longer
+    sent says so, and that the tool can be called again to see them; one
+    whose image was left out for its size says that.
   - An image Kiro would turn away for size (over 5 MiB as Base64, which is
     3.75 MiB of file) is made smaller on the request being sent: its long
     edge brought to 2000 pixels, then WebP or JPEG, smaller each try. One

@@ -147,7 +147,7 @@ test("the reported tool image goes under the limit as an image Kiro can read, th
   for (const u of [...users(a), ...users(b)]) for (const x of u.images ?? []) delete x.format
   expect(a).toEqual(b)
   expect(s.currentMessage.userInputMessage.userInputMessageContext.toolResults).toEqual([
-    { toolUseId: "call_view1", status: "success", content: [{ text: "(no output)" }] },
+    { toolUseId: "call_view1", status: "success", content: [{ text: "(this tool returned an image, attached to this message)" }] },
   ])
   // the caller's request is untouched
   expect(req).toEqual(before)
@@ -206,7 +206,7 @@ test("small images beside a large one are left as they are, in their order", asy
   expect(got[0]).toEqual({ format: "png", source: { bytes: small } })
   expect(got[2]).toEqual({ format: "png", source: { bytes: small } })
   expect(got[1].source.bytes.length).toBeLessThanOrEqual(LIMIT)
-  expect(s.currentMessage.userInputMessage.userInputMessageContext.toolResults[0].content).toEqual([{ text: "two images" }])
+  expect(s.currentMessage.userInputMessage.userInputMessageContext.toolResults[0].content).toEqual([{ text: "two images\n\n(this tool returned 3 images, attached to this message)" }])
 }, 60_000)
 
 test("an image that can't be read, or claims too many pixels, becomes a note and the turn still goes", async () => {
@@ -225,10 +225,27 @@ test("an image that can't be read, or claims too many pixels, becomes a note and
     // the note names no bytes and no path
     expect(noted.content.length).toBeLessThan(300)
     expect(noted.content).not.toContain("/tmp")
-    // the tool's answer is still paired with its call
-    expect(noted.userInputMessageContext.toolResults[0].toolUseId).toBe("call_view1")
+    // the tool's answer is still paired with its call, and says its image
+    // was left out, not that it is attached (#1976)
+    expect(noted.userInputMessageContext.toolResults[0]).toEqual({
+      toolUseId: "call_view1", status: "success", content: [{ text: "(this tool returned an image, left out of this message, which says why)" }],
+    })
     expect(s.currentMessage.userInputMessage.content).toBe("把图片压缩一下")
   }
+})
+
+test("a result whose images are partly left out counts both", async () => {
+  const small = b64(png(8, 8, { noise: false }))
+  const junk = b64(Buffer.alloc(4_000_000, 0x5a))
+  const req = codex(small)
+  req.messages[2].content[0].content.push(img(junk))
+  const s = await parse(req)
+  const u = s.currentMessage.userInputMessage
+  expect(u.images).toEqual([{ format: "png", source: { bytes: small } }])
+  expect(u.content).toContain("was left out")
+  expect(u.userInputMessageContext.toolResults[0].content).toEqual([
+    { text: "(this tool returned 2 images: 1 attached to this message, 1 left out of it, which says why)" },
+  ])
 })
 
 test("one image is fitted once: again on the next turn, and when sent twice at once", async () => {
@@ -282,6 +299,9 @@ test("a host without Bun.Image sends a note in the image's place", async () => {
     const s = await parse(codex(b64(png(64, 48, { noise: false, size: 3932161 + 3 * 11 }))))
     expect(imagesOf(s)).toEqual([])
     expect(s.currentMessage.userInputMessage.content).toContain("this plugin host can't resize images")
+    expect(s.currentMessage.userInputMessage.userInputMessageContext.toolResults[0].content).toEqual([
+      { text: "(this tool returned an image, left out of this message, which says why)" },
+    ])
   } finally {
     Bun.Image = realImage
   }
