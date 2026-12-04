@@ -62,6 +62,22 @@ const IDLE_MS = positiveTimeout(process.env.AGY_BRIDGE_IDLE_MS, 10 * 60 * 1000)
 function maxProcs() {
   return positiveTimeout(process.env.AGY_BRIDGE_MAX_PROCS, 16)
 }
+// An agy is kept per conversation, and a conversation goes quiet once it has
+// its answer. One quiet this long (an agent's title or side request, a chat
+// the user left) is the first to serve a new conversation of the same launch
+// (reuseIdle) instead of another agy being started, and no more than
+// maxIdle() of them are kept (evictIdle). tmr11235 on X (12-04): four
+// requests at a time to Gemini through agy-cli, and seven agy processes of
+// ~750MB each on a 4-core server. Every new conversation started an agy
+// whose backend boots on its first session (~1s of CPU here), and kept it
+// ten minutes: 3 rounds of 4 conversations left 13 agy running.
+function reuseIdleMs() {
+  return positiveTimeout(process.env.AGY_BRIDGE_REUSE_IDLE_MS, 60_000)
+}
+function maxIdle() {
+  const value = Number(process.env.AGY_BRIDGE_MAX_IDLE)
+  return Number.isSafeInteger(value) && value >= 0 ? value : 2
+}
 // A tool turn whose client detached this long ago yields its process under pool pressure.
 function detachedEvictMs() {
   return positiveTimeout(process.env.AGY_BRIDGE_DETACHED_EVICT_MS, 30_000)
@@ -3163,6 +3179,7 @@ class Proc {
   // any lost session.
   async reuse(convKey, opts) {
     const previous = this.sessionId
+    const toolsBefore = this.toolsSignature
     this.#assign(convKey, opts)
     this.sessionId = null
     this.currentModel = null
@@ -3189,7 +3206,11 @@ class Proc {
       // agy holds a closed session no longer; one it can't close stays
       this.conn.request("session/close", { sessionId: previous }, 10_000).catch(() => {})
     }
-    await this.#withStartTimeout(() => this.#openSession())
+    await this.#withStartTimeout(async () => {
+      // another conversation's tools (reuseIdle): agy lists them again
+      if (this.toolsSignature !== toolsBefore) await this.#announceTools()
+      await this.#openSession()
+    })
   }
 
   async #spawn() {
@@ -5336,7 +5357,9 @@ function unparkSession(convKey, sessionId) {
   if (own(parked.get(convKey)) || readStateFile().some(own)) unpark(convKey)
 }
 
-function writeParked(proc, midTurn, rebase = null) {
+// keepFolder false: the session resumes in a folder of its own, as the agy
+// that held it goes on in its folder for another conversation (reuseIdle)
+function writeParked(proc, midTurn, rebase = null, keepFolder = true) {
   loadParked()
   parked.delete(proc.convKey)
   unparked.delete(proc.convKey)
@@ -5352,7 +5375,7 @@ function writeParked(proc, midTurn, rebase = null) {
     instructionsInSession: !!proc.instructionsInSession,
     defaultAgent: true,
     workDir: proc.workDir,
-    workspace: proc.workspace,
+    workspace: keepFolder ? proc.workspace : null,
     media: proc.media,
     ...proc.search ? { search: true } : {},
     // a rebase entry also names the request that left the session (taken
@@ -5655,7 +5678,9 @@ async function retire(key, proc) {
 async function evictIdle() {
   const now = Date.now()
   const cutoff = now - IDLE_MS
+  const quietSince = now - reuseIdleMs()
   const victims = []
+  const quiet = []
   const stale = []
   for (const [key, proc] of pool) {
     if (proc.retiring) continue
@@ -5664,8 +5689,12 @@ async function evictIdle() {
       // A turn that can never make progress again must not hold a pool slot.
       const verdict = staleTurnVerdict(proc, proc.turn, now)
       if (verdict.stale) stale.push({ proc, turn: proc.turn, reason: verdict.reason })
-    }
+    } else if (proc.lastUsed <= quietSince) quiet.push([key, proc])
   }
+  // the quiet ones past maxIdle(), the longest quiet first; their sessions
+  // are parked, and a follow-up resumes in an agy of its own
+  quiet.sort((a, b) => b[1].lastUsed - a[1].lastUsed)
+  victims.push(...quiet.slice(maxIdle()))
   for (const [key, proc] of victims) await retire(key, proc)
   evictIdleSpares(cutoff)
   for (const { proc, turn, reason } of stale) {
@@ -5826,17 +5855,20 @@ async function acquireProc(agyPath, convKey, opts, isFreshConversation, forceNew
   // never a media request: the agy's folder still holds the clips it was sent
   const launch = !forceNew && isFreshConversation && freshToolless(opts) && !opts.media
     ? await launchKey(agyPath, opts.workDir, opts.media, opts.search).catch(() => null) : null
+  // what a quiet agy must have been started as to serve this conversation (reuseIdle)
+  const idleLaunch = launch ?? (!forceNew && isFreshConversation && !opts.media
+    ? await launchKey(agyPath, opts.workDir, opts.media, opts.search).catch(() => null) : null)
   for (let attempt = 0; ; attempt++) {
     const keys = extra && extra !== convKey ? [convKey, extra] : [convKey]
     const outcome = await withAcquireLocks(keys, async () => {
       const locked = new Set(keys)
       if (!forceNew && !pool.get(convKey)) {
         const candidate = (isFreshConversation ? findLiveContinuedProc(opts) : findRemaskedProc(convKey, opts)) ??
-          findStatelessDonor(opts, launch)
+          findStatelessDonor(opts, launch) ?? (isFreshConversation ? findIdleDonor(opts, idleLaunch) : null)
         const needed = candidate?.convKey
         if (needed && !locked.has(needed) && attempt < 2) return { retry: needed }
       }
-      const value = await acquireProcLocked(agyPath, convKey, opts, isFreshConversation, forceNew, locked, launch)
+      const value = await acquireProcLocked(agyPath, convKey, opts, isFreshConversation, forceNew, locked, launch, idleLaunch)
       return { value: begin ? { ...value, turn: await begin(value.proc, value.history) } : value }
     })
     if (outcome.retry) {
@@ -5848,7 +5880,7 @@ async function acquireProc(agyPath, convKey, opts, isFreshConversation, forceNew
 }
 
 // Caller holds the conversation lock; recovery must not acquire it recursively.
-async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, forceNew = false, lockedKeys = new Set([convKey]), launch = null) {
+async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, forceNew = false, lockedKeys = new Set([convKey]), launch = null, idleLaunch = null) {
   await evictIdle()
   // the shim and the control server, made again if either went (#1766);
   // an agy that can't reach them any more is not taken below (bridgeEpoch)
@@ -5988,6 +6020,15 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
     const donor = findStatelessDonor(opts, launch)
     if (donor && lockedKeys.has(donor.convKey) && key === convKey) return await reuseStateless(donor, key, opts, "stateless_reuse")
   }
+  // a new conversation takes the agy of one gone quiet, before a spare: its
+  // backend is up, so the session opens in milliseconds
+  if (!forceNew && isFreshConversation && idleLaunch && key === convKey) {
+    const donor = findIdleDonor(opts, idleLaunch)
+    if (donor && lockedKeys.has(donor.convKey)) {
+      const reused = await reuseIdle(donor, key, opts, why)
+      if (reused) return reused
+    }
+  }
   // a tool result whose live call is gone (a restarted host) may still go
   // on in the session parked at its step (parkStep)
   // or the live session it left, parked for a rebase (parkRebase)
@@ -6067,6 +6108,55 @@ async function reuseStateless(donor, key, opts, why, siblings = null) {
     ...donor.phases,
   })
   return { proc: donor, history: opts.history }
+}
+
+// Open a new conversation's session in the agy of one gone quiet
+// (findIdleDonor) instead of starting another. The quiet one's session is
+// parked first, without its folder, which stays with this agy: its
+// follow-up resumes the session in an agy and a folder of its own, from
+// where it was, as after the agy was stopped for being idle. Null when the
+// agy couldn't take the conversation; it is stopped, and one is started.
+async function reuseIdle(donor, key, opts, why) {
+  const previousKey = donor.convKey
+  const quietMs = Date.now() - donor.lastUsed
+  if (donor.canPark()) writeParked(donor, false, null, false)
+  else unpark(previousKey)
+  dropFromPool(donor)
+  try {
+    await donor.reuse(key, opts)
+  } catch {
+    donor.retiring = true
+    await donor.stop().catch(() => {})
+    return null
+  }
+  pool.set(key, donor)
+  donor.sessionReason = why
+  logSessionEvent(donor, why, {
+    fresh: true, resumed: false, spare: false, parked: false, reused: true, idle_reuse: true,
+    quiet_s: Math.round(quietMs / 1000),
+    history: Array.isArray(opts.history) ? opts.history.length : null,
+    ...donor.phases,
+  })
+  return { proc: donor, history: opts.history }
+}
+
+// The agy of a conversation quiet for reuseIdleMs() or longer, started as
+// this one would be (launch: the account's home, the binary, the folder,
+// media and search); the longest quiet first. As a spare does, it serves
+// any conversation of that launch: the user id and the session scope only
+// key conversations, and its own session is closed before it takes another.
+function findIdleDonor(opts, launch) {
+  if (!launch || process.env.AGY_BRIDGE_IDLE_REUSE === "0") return null
+  const quietSince = Date.now() - reuseIdleMs()
+  let best = null
+  for (const proc of pool.values()) {
+    if (!proc || proc.dead || proc.stopping || proc.retiring || proc.turn || !proc.closable ||
+      !proc.sessionId || !proc.hasSentFirstTurn || proc.lastUsed > quietSince || proc.lateUnsent ||
+      proc.bridgeEpoch !== bridgeEpoch || proc.launchKey !== launch || !sameAccount(proc) ||
+      proc.workDir !== opts.workDir) continue
+    if (!best || proc.lastUsed < best.lastUsed) best = proc
+  }
+  return best
 }
 
 // Bounded, content-free events: never log prompts, arguments, results or tool IDs.

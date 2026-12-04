@@ -68,6 +68,7 @@ for (const [name, mocks] of [
   ["workspace-handoff.mjs", false],
   ["late-after-reply.mjs", false],
   ["restart-resume.mjs", false],
+  ["idle-reuse.mjs", false],
 ]) {
   test(`test/${name}`, () => {
     // bun's 5s default per test is a fixed wait these process-spawning tests
