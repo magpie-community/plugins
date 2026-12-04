@@ -23,6 +23,7 @@ import { createRequire } from "node:module"
 import fs from "node:fs"
 import path from "node:path"
 import readline from "node:readline"
+import { pathToFileURL } from "node:url"
 
 const require = createRequire(import.meta.url)
 const READY = "? for shortcuts"
@@ -30,6 +31,7 @@ const BUSY = "esc to cancel"
 const out = (o) => process.stdout.write(JSON.stringify(o) + "\n")
 let typed = ""
 let start = null
+let activeConversation = null
 // agy left out the conversation it was started with
 let forgot = false
 const media = []
@@ -159,14 +161,17 @@ rl.on("line", (line) => {
       return
     }
     const prompt = typed.replace(/^\x1b\[200~/, "").replace(/\x1b\[201~$/, "")
+    typed = ""
     const args = start?.args ?? []
-    const carried = !forgot && args.includes("--conversation") ? args[args.indexOf("--conversation") + 1] : null
-    fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.turn`, JSON.stringify({ prompt, media, pid: process.pid, conversation: carried }))
+    const carried = activeConversation ?? (!forgot && args.includes("--conversation") ? args[args.indexOf("--conversation") + 1] : null)
+    const attachments = media.splice(0)
+    fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.turn`, JSON.stringify({ prompt, media: attachments, pid: process.pid, conversation: carried }))
     out({ screen: `> ${prompt}\n  ${BUSY}` })
     const ac = path.join(process.env.HOME, ".gemini", "antigravity-cli")
     // a conversation of its own, as agy's are (a UUID each), or the one it
     // was started with
     const conversation = carried ?? `fake-conversation-${process.pid}`
+    activeConversation = conversation
     const logs = path.join(ac, "brain", conversation, ".system_generated", "logs")
     fs.mkdirSync(logs, { recursive: true })
     // what a carried conversation has already: its transcript, and its
@@ -177,6 +182,15 @@ rl.on("line", (line) => {
     let off = 0
     let genOff = 0
     const dbFile = path.join(ac, "conversations", `${conversation}.db`)
+    if (!carried && (process.env.FAKE_TUI_WORKSPACE_METADATA || process.env.FAKE_TUI_ANSWER_PID)) {
+      const { Database } = require("bun:sqlite")
+      fs.mkdirSync(path.dirname(dbFile), { recursive: true })
+      const db = new Database(dbFile)
+      db.run("CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_payload blob)")
+      db.run("CREATE TABLE trajectory_metadata_blob (id text PRIMARY KEY, data blob)")
+      db.run("INSERT INTO trajectory_metadata_blob VALUES ('main', ?)", [Uint8Array.from(field(7, utf8(pathToFileURL(start.dir).href)))])
+      db.close()
+    }
     if (carried && fs.existsSync(dbFile)) {
       const { Database } = require("bun:sqlite")
       const db = new Database(dbFile)
@@ -184,7 +198,7 @@ rl.on("line", (line) => {
       try { genOff = (db.query("SELECT max(idx) AS n FROM gen_metadata").get()?.n ?? -1) + 1 } catch {}
       db.close()
     }
-    const asked = { type: "USER_INPUT", content: `<USER_REQUEST>\n${prompt}\n</USER_REQUEST>${media.length ? `\n<ADDITIONAL_METADATA>\nThe user has uploaded ${media.length} image(s)\n</ADDITIONAL_METADATA>` : ""}` }
+    const asked = { type: "USER_INPUT", content: `<USER_REQUEST>\n${prompt}\n</USER_REQUEST>${attachments.length ? `\n<ADDITIONAL_METADATA>\nThe user has uploaded ${attachments.length} image(s)\n</ADDITIONAL_METADATA>` : ""}` }
     const call = process.env.FAKE_TUI_CALL ? JSON.parse(process.env.FAKE_TUI_CALL) : null
     if (call) {
       // a line, the call, and once its result is in, the answer
@@ -215,7 +229,7 @@ rl.on("line", (line) => {
     const pieces = process.env.FAKE_TUI_STREAM ? JSON.parse(process.env.FAKE_TUI_STREAM) : null
     // the thinking, in pieces, before the text's first
     const thoughts = process.env.FAKE_TUI_THINK ? JSON.parse(process.env.FAKE_TUI_THINK) : []
-    const answer = pieces ? pieces.join("") : process.env.FAKE_TUI_ANSWER || "the fake's answer"
+    const answer = pieces ? pieces.join("") : process.env.FAKE_TUI_ANSWER_PID ? `answer from ${process.pid}` : process.env.FAKE_TUI_ANSWER || "the fake's answer"
     const finish = () => {
       writeTranscript([asked, { type: "PLANNER_RESPONSE", content: answer }])
       setTimeout(() => out({ screen: `> ${prompt}\n${answer}\n  ${READY}` }), 300)

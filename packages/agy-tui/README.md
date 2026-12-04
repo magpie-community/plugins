@@ -34,8 +34,10 @@ agy 运行的是它的默认 agent，不用自定义 agent（`--agent`）：agy 
 ## 选项（环境变量）
 
 - `AGY_PATH`：agy 的路径。
-- `AGY_TUI_TURN_TIMEOUT_MS`：一轮的最长时间，默认 15 分钟。
-- `AGY_TUI_PARK_TIMEOUT_MS`：一轮等待工具调用结果的最长时间，默认 10 分钟。
+- `AGY_TUI_TURN_TIMEOUT_MS`：每次模型生成的时间上限，默认 15 分钟。
+- `AGY_TUI_PARK_TIMEOUT_MS`：等待工具调用结果的时间上限，默认 15 分钟。
+- `AGY_TUI_TRACE_RESUME=1`：记录请求 ID、续接结果，以及 agy 会话 ID 或回放原因。
+- `AGY_TUI_REQUIRE_CALLER=1`：共享服务要求 Magpie 网关提供已认证的调用者 ID。每个用户使用独立的网关密钥，每个会话使用独立且稳定的 `X-Magpie-Session`。已认证请求未提供会话标识时，使用网关根据开场消息生成的对话 ID。网关版本须支持从认证身份生成 `X-Magpie-Caller-ID`。
 - `AGY_TUI_ATTACH_TIMEOUT_MS`：agy 附加本轮图片和视频的最长等待时间，默认 15 秒。
 - `AGY_TUI_SPARES=0`：不为下一个请求预先启动 agy。
 - `AGY_TUI_CARRY=0`：每个请求都开新的 agy 会话、整段粘贴对话，不保留会话。
