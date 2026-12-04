@@ -271,8 +271,11 @@ agy 的访问令牌已到期或两分钟内到期（有刷新令牌）时，插�
 可能在浏览器里打开 Google 登录页（#1234）。账号显示「agy 的登录待续期」。你自己点的刷新（magpie 里
 账号或额度卡片上的刷新按钮，或 `magpie quota refresh agy-cli`，需要 magpie v0.1.5492 或更新）照样运行
 `agy usage`（旧版 `agy -p /usage`），agy 先自己续期登录，所以只用来看额度的账号也能再读到（#1923）；这时若 Google 要求重新
-登录，页面会在你在场时打开。这个账号下次对话也会续期。magpie 自己发起的读取（自动切换 agy 账号）仍不
-运行 agy，也不会为续期发任何模型请求。在此之前显示上次读到的额度。
+登录，页面会在你在场时打开。这个账号下次对话也会续期。magpie 自己发起的读取（自动切换 agy 账号）默认仍不
+运行 agy，也不会为续期发任何模型请求。在此之前显示上次读到的额度。只用来看额度的账号没有别的东西会运行
+agy，可以在 **Providers › Antigravity (local agy CLI)** 打开 **「后台读取时续期登录」**（0.1.211 起，默认关闭；
+或 `magpie plugin options agy-cli '{"renew_in_background":true}'`、`AGY_BRIDGE_USAGE_RENEW=1`），magpie 自己的读取
+也运行 `agy usage`，由 agy 续期。代价是续期失败时 Google 登录页可能在你不在时打开（Windows 上 agy 绕过插件的浏览器拦截，#1234）。
 
 未登录的 agy 一运行就会在浏览器里打开 Google 登录页，所以插件在为额度或模型列表运行 agy 之前，
 先看系统钥匙串（macOS）或凭据管理器（Windows）里 agy 存的登录，只读有没有、何时到期。没有登录、
@@ -324,6 +327,7 @@ macOS 上，以 LaunchDaemon 方式运行的 Magpie 不在你的登录会话里�
 | `AGY_BRIDGE_AGENT_SUMMARY_TIMEOUT_MS` | 90000 | 这个一次性 agy 最多用多久 |
 | `AGY_BRIDGE_USAGE_TIMEOUT_MS` | 45000 | agy 自己读额度的时间预算，最高 120000 |
 | `AGY_BRIDGE_STORED_SIGNIN` | 未设置 | 设为 `skip` 时插件不读 agy 存的登录 |
+| `AGY_BRIDGE_USAGE_RENEW` | 关闭（跟随 UI 开关） | 覆盖「后台读取时续期登录」开关：`1` 强制开启、`0` 强制关闭 |
 | `AGY_BRIDGE_MCP_TRACE` | 未设置 | 把 MCP 通道流量写入指定文件，仅用于排查 |
 | `AGY_CLI_DISABLE_AUTO_UPDATE` | 插件启动的 agy 设为 `true` | agy 自己的变量。你设置了就原样传给 agy，见「环境要求」 |
 | `AGY_BRIDGE_PREFILL` | 开启 | 设为 `0` 恢复对 assistant 预填尾巴的原生 400 拒绝，见「助手预填」 |

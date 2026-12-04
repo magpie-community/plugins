@@ -848,7 +848,28 @@ const NEEDS_SIGN_IN = "Sign in again from this account's Sign in in magpie, or r
 
 // what usage says while agy's access token is due to be renewed (below)
 export const DUE_FOR_RENEWAL = "agy's sign-in is due to be renewed. Refresh this account's usage in magpie to have agy renew it and read the quota (`magpie quota refresh agy-cli` does too; magpie v0.1.5492 or later); a chat on this account renews it as well. " +
-  "magpie doesn't renew it in a read it makes by itself: a renewal that fails can open a Google sign-in in the browser."
+  "magpie doesn't renew it in a read it makes by itself: a renewal that fails can open a Google sign-in in the browser. " +
+  "The plugin's \"Renew sign-in for background reads\" switch lets those reads renew it too."
+
+// USAGE_RENEW_OPTION is the plugin's switch (auth.options) that lets a read
+// magpie makes by itself run agy, which renews an ended access token, as a
+// read the user asked for does (plugins#1923). Off by default: a renewal
+// that fails can open Google's sign-in in the browser with nobody there
+// (plugins#1234).
+export const USAGE_RENEW_OPTION = "renew_in_background"
+
+// usageRenewEnabled is whether that switch is on: AGY_BRIDGE_USAGE_RENEW
+// (1 or 0, and the like) over magpie's switch, over the plugin's own
+// options (OpenCode's), else off.
+export function usageRenewEnabled(env = process.env, { magpieOption, pluginOptions } = {}) {
+  const raw = String(env?.AGY_BRIDGE_USAGE_RENEW ?? "").trim().toLowerCase()
+  if (raw === "1" || raw === "true" || raw === "on" || raw === "yes") return true
+  if (raw === "0" || raw === "false" || raw === "off" || raw === "no") return false
+  if (typeof magpieOption === "boolean") return magpieOption
+  if (typeof pluginOptions?.[USAGE_RENEW_OPTION] === "boolean") return pluginOptions[USAGE_RENEW_OPTION]
+  if (typeof pluginOptions?.renewInBackground === "boolean") return pluginOptions.renewInBackground
+  return false
+}
 
 // what usage says while agy is still reading, past what the caller waits
 export const STILL_READING = "agy is still reading this account's quota (its own read takes longer here: a slow network or proxy, or agy's first start). " +
@@ -871,7 +892,9 @@ export const STILL_READING = "agy is still reading this account's quota (its own
 //   says) runs agy -p /usage all the same, and agy renews the token on its
 //   own path first: the user is there if Google asks them to sign in, and
 //   an account only watched for its quota (nothing chats through magpie)
-//   is read again (plugins#1923). The plugin never renews it, nor asks
+//   is read again (plugins#1923). So does magpie's own read when the user
+//   turned on USAGE_RENEW_OPTION (renew: an account only watched, which
+//   nothing else ever renews). The plugin never renews it, nor asks
 //   Google itself, and never sends a model request to have it renewed.
 // - an explicit authentication rejection, or an ended token hanging silently
 //   or with sign-in talk, blocks further background runs for that credential.
@@ -954,8 +977,9 @@ export function createUsageReader(resolveAgy, options = {}) {
   // printOnly: a usage read alone (fetchUsage); such a call never joins
   // or takes a read that could have gone on to agy acp or agy's TUI.
   // asked: the user started this read (above); without it, as from a
-  // magpie that doesn't say, the read is magpie's own
-  return async ({ printOnly = false, asked: userAsked = false } = {}) => {
+  // magpie that doesn't say, the read is magpie's own. renew: the user
+  // turned on USAGE_RENEW_OPTION, so magpie's own reads renew it too.
+  return async ({ printOnly = false, asked: userAsked = false, renew = false } = {}) => {
     const asked = Date.now()
     let stored
     try { stored = await signIn() } catch { stored = { state: "unknown" } }
@@ -992,8 +1016,8 @@ export function createUsageReader(resolveAgy, options = {}) {
     if (!read) {
       // an access token that has ended or ends within two minutes, with a
       // refresh token: agy isn't run (plugins#1234, above), unless the
-      // user asked for this read (plugins#1923)
-      if (userAsked !== true && stored?.state === "present" && stored.canRenew && stored.expiresAt > 0 && stored.expiresAt - now() < 2 * 60 * 1000) {
+      // user asked for this read, or turned the switch on (plugins#1923)
+      if (userAsked !== true && renew !== true && stored?.state === "present" && stored.canRenew && stored.expiresAt > 0 && stored.expiresAt - now() < 2 * 60 * 1000) {
         return { windows: [], error: DUE_FOR_RENEWAL, signIn: "kept" }
       }
       const entry = { waiting: 0 }

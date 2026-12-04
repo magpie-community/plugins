@@ -6,7 +6,7 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
-import { agyRefusal, createUsageReader, DUE_FOR_RENEWAL, retryIn, fetchUsage, GATEWAY_NO_FOLDER, parseStatusLineQuota, parseUsageReport, STILL_READING, verifyAskedAtSignIn, verifyLinkIn, verifyRefused } from "../usage.mjs"
+import { agyRefusal, createUsageReader, DUE_FOR_RENEWAL, retryIn, usageRenewEnabled, fetchUsage, GATEWAY_NO_FOLDER, parseStatusLineQuota, parseUsageReport, STILL_READING, verifyAskedAtSignIn, verifyLinkIn, verifyRefused } from "../usage.mjs"
 import { catalogRows, familiesInGroup, modelsInGroup, storeCatalogRows } from "../model-ids.mjs"
 import { inAccount } from "../account.mjs"
 import { forgetStoredSignIn } from "../signin.mjs"
@@ -1564,6 +1564,47 @@ test("a read the user asked for has agy renew an ended access token and read the
     await f.assertClean()
   }
   assert.deepEqual(fetched, [])
+})
+
+// plugins#1923 (shrekcg): an account only watched for its quota has
+// nothing that runs agy, so the guard above held magpie's own reads of it
+// for good. With the user's switch on (renew), magpie's own reads run
+// agy's own /usage as a read the user asked for does; anything but true
+// leaves the guard as it was.
+test("with the background-renewal switch on, magpie's own read has agy renew an ended access token and read the quota", async t => {
+  const fetched = noFetch(t)
+  for (const printOnly of [false, true]) {
+    const f = await fixture(t, { TEST_VERSION: "1.5.19" })
+    const stored = { state: "present", fp: "ended", canRenew: true, expiresAt: 1, expired: true }
+    const read = createUsageReader(() => f.executable, { ...f.options, now: () => 1_000_000, signIn: async () => stored })
+    for (const renew of [undefined, false, "true", 1]) {
+      const result = await read({ printOnly, renew })
+      assert.equal(result.error, DUE_FOR_RENEWAL, String(renew))
+    }
+    await assert.rejects(f.logs(), { code: "ENOENT" })
+    const own = await read({ printOnly, renew: true })
+    assert.equal(own.error, undefined, JSON.stringify(own))
+    assert.equal(own.windows.length, 1)
+    assert.notEqual(own.signIn, "expired")
+    const runs = (await f.logs()).filter(l => l.args[0] !== "--version").map(l => l.args)
+    assert.ok(runs.length > 0)
+    assert.ok(runs.every(a => a[0] === "-p" && a[1] === "/usage"), JSON.stringify(runs))
+    for (const pid of await f.pids([])) await waitForPidExit(pid)
+    await f.assertClean()
+  }
+  assert.deepEqual(fetched, [])
+})
+
+test("the background-renewal switch: AGY_BRIDGE_USAGE_RENEW over magpie's switch over the plugin's own options, else off", () => {
+  assert.equal(usageRenewEnabled({}), false)
+  assert.equal(usageRenewEnabled({}, { magpieOption: true }), true)
+  assert.equal(usageRenewEnabled({}, { magpieOption: false, pluginOptions: { renew_in_background: true } }), false)
+  assert.equal(usageRenewEnabled({}, { pluginOptions: { renew_in_background: true } }), true)
+  assert.equal(usageRenewEnabled({}, { pluginOptions: { renewInBackground: true } }), true)
+  assert.equal(usageRenewEnabled({}, { pluginOptions: { renew_in_background: "yes" } }), false)
+  for (const v of ["1", "true", " ON ", "yes"]) assert.equal(usageRenewEnabled({ AGY_BRIDGE_USAGE_RENEW: v }, { magpieOption: false }), true, v)
+  for (const v of ["0", "false", "off", "no"]) assert.equal(usageRenewEnabled({ AGY_BRIDGE_USAGE_RENEW: v }, { magpieOption: true }), false, v)
+  assert.equal(usageRenewEnabled({ AGY_BRIDGE_USAGE_RENEW: "maybe" }, { magpieOption: true }), true)
 })
 
 // agy -p /usage makes about twelve Code Assist calls in six rounds before

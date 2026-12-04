@@ -442,8 +442,14 @@ v0.1.5492 or later) runs `agy usage` anyway (or `agy -p /usage` before 1.5.22), 
 itself first, so an account you only watch for its quota is read again (#1923).
 If Google wants you to sign in again then, its page opens while you are there.
 The account's next chat renews it too. magpie's own reads (Switch agy's
-account automatically) keep the guard, and nothing sends a model request to
-renew it. Until then the last quota read stays shown.
+account automatically) keep the guard by default, and nothing sends a model
+request to renew it. Until then the last quota read stays shown. On an account
+you only watch, nothing else runs agy: turn on **"Renew sign-in for background
+reads"** under **Providers › Antigravity (local agy CLI)** (0.1.211 or later,
+off by default; or `magpie plugin options agy-cli '{"renew_in_background":true}'`,
+or `AGY_BRIDGE_USAGE_RENEW=1`) and magpie's own reads run `agy usage` too, which
+renews it. The cost: if a renewal fails, Google's sign-in page can open while
+you are away (on Windows agy opens it past the plugin's browser shims, #1234).
 
 A signed-out agy opens Google's sign-in page in the browser when it runs, so
 before running agy for usage or the model list, the plugin looks at agy's stored
@@ -501,6 +507,7 @@ The plugin gets these from magpie's own process, so set them before magpie start
 | `AGY_BRIDGE_AGENT_SUMMARY_TIMEOUT_MS` | 90000 | How long that one-shot agy may take |
 | `AGY_BRIDGE_USAGE_TIMEOUT_MS` | 45000 | Time agy gets for its own usage read, capped at 120000 |
 | `AGY_BRIDGE_STORED_SIGNIN` | unset | `skip` stops the plugin from reading agy's stored sign-in |
+| `AGY_BRIDGE_USAGE_RENEW` | off (follows UI switch) | Override the "Renew sign-in for background reads" switch: `1` forces on, `0` forces off |
 | `AGY_BRIDGE_MCP_TRACE` | unset | Writes MCP channel traffic to the given file; for debugging only |
 | `AGY_CLI_DISABLE_AUTO_UPDATE` | `true` for the plugin's agy processes | agy's own variable. When you set it, agy gets your value; see "Requirements" |
 | `AGY_BRIDGE_PREFILL` | on | Set to `0` to restore the stock 400 reject for assistant prefill tails; see "Assistant prefill" |

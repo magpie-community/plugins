@@ -336,6 +336,70 @@ test("an account of agy's own that agy held once reads its own usage, and sends 
   }
 })
 
+// plugins#1923 (shrekcg): an account only watched for its quota has
+// nothing that runs agy, so once its access token ended every read magpie
+// made by itself said DUE_FOR_RENEWAL, and the panel kept a stale reading
+// until the user refreshed by hand. The plugin's switch (off by default:
+// #1234) lets those reads run agy -p /usage, where agy renews the token
+// itself. Read at each call: a change in magpie holds from the next read.
+test("the background-renewal switch lets magpie's own read have agy renew an ended sign-in; off, the read is held", async () => {
+  const signIn = (email, expiry) => ({
+    token: { access_token: "ya29." + email, refresh_token: "1//" + email, expiry },
+    auth_method: "consumer", id_token_email: email,
+  })
+  const keyring = "go-keyring-base64:" + Buffer.from(JSON.stringify(signIn("a@example.com", "2020-01-01T00:00:00Z"))).toString("base64") + "\n"
+  const asked = []
+  const said = []
+  let on = undefined
+  const options = {
+    platform: "darwin", storedSignIn: keyring, modelsBehavior: DYNAMIC_OK,
+    pluginInput: { magpie: { option: (provider, key) => { said.push(`${provider}/${key}`); return on } } },
+  }
+  options.onSpawn = usageThroughAgy(options, { asked })
+  const net = noFetch()
+  try {
+    await withKit(options, async (kit) => {
+      const switches = kit.plugin.auth.options.find((o) => o.key === "renew_in_background")
+      assert.ok(switches, "auth.options declares renew_in_background")
+      assert.equal(switches.default, false)
+      assert.ok(switches.confirm, "turning it on is confirmed")
+      assert.ok(switches.label.length <= 60 && switches.description.length <= 300 && switches.confirm.length <= 300)
+      for (const m of [switches.labels, switches.descriptions, switches.confirms]) {
+        assert.deepEqual(Object.keys(m).sort(), ["de", "ja", "zh", "zh-TW"])
+      }
+      for (const v of Object.values(switches.labels)) assert.ok(v.length <= 60)
+      for (const v of [...Object.values(switches.descriptions), ...Object.values(switches.confirms)]) assert.ok(v.length <= 300)
+      const a = { type: "oauth", key: "agy", metadata: { email: "a@example.com" } }
+      // off (magpie's default, and a magpie that says nothing): held
+      for (const value of [undefined, false]) {
+        on = value
+        for (const opts of [undefined, { printOnly: true }]) {
+          const due = await kit.plugin.auth.usage(async () => a, {}, opts)
+          assert.deepEqual(due.windows, [])
+          assert.equal(due.error, DUE_FOR_RENEWAL)
+          assert.notEqual(due.signIn, "expired")
+        }
+      }
+      assert.deepEqual(asked, [])
+      assert.ok(said.includes("agy-cli/renew_in_background"), JSON.stringify(said))
+      // turned on: magpie's own read (Switch automatically's printOnly
+      // one) runs agy's own /usage, which renews the token first
+      on = true
+      kit.clock.advance(60_000)
+      const read = await kit.plugin.auth.usage(async () => a, {}, { printOnly: true })
+      assert.equal(read.error, undefined, JSON.stringify(read))
+      assert.notEqual(read.signIn, "expired")
+      assert.equal(read.windows.find(w => !w.model)?.used, 10)
+      assert.deepEqual(asked, ["a@example.com"])
+      assert.ok(kit.execFiles.every(c => c.file !== "/usr/bin/security" || c.args[0] === "find-generic-password"))
+      assert.deepEqual(net.fetched, [], "usage asked Google itself")
+      await settle(kit)
+    })
+  } finally {
+    net.restore()
+  }
+})
+
 // mayne_wong on X: magpie's gateway run as a LaunchDaemon searches only
 // System.keychain, so agy's sign-in in the login keychain reads as none
 // there (44) while the window reads it. An account of agy's own the window

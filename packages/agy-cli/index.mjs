@@ -8,7 +8,7 @@ import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { ACCOUNT_DISABLED_REFUSED, agyRefusal, createUsageReader, isEligibilityRefusal, verifyAskedAtSignIn, verifyLinkIn, verifyRefused } from "./usage.mjs"
+import { ACCOUNT_DISABLED_REFUSED, agyRefusal, createUsageReader, isEligibilityRefusal, USAGE_RENEW_OPTION, usageRenewEnabled, verifyAskedAtSignIn, verifyLinkIn, verifyRefused } from "./usage.mjs"
 import { catalogRows, isOrchestrator, storeCatalogRows } from "./model-ids.mjs"
 import { backgroundBlocked, cannotSignIn, forgetStoredSignIn, heldByAnother, homeForOwn, isKeptId, keepOwn, keptFor, keptOthers, notHeldError, ownerUnknown, signedInEmail, storedEmail, storedSignIn, storedSignInNow, unknownOwnerError, whoOf } from "./signin.mjs"
 import { sanitizePatternFields } from "./re2-pattern.mjs"
@@ -11672,8 +11672,9 @@ function withPlan(result) {
 const toldNotHeld = new Set()
 // printOnly: agy -p /usage alone (usage.mjs's fetchUsage); asked: the user
 // started the read, so an access token due to be renewed is renewed by
-// agy (usage.mjs's createUsageReader, plugins#1923)
-function readUsageOf(home, email = "", printOnly = false, asked = false) {
+// agy (usage.mjs's createUsageReader, plugins#1923); renew: the user
+// turned on the switch that has magpie's own reads renew it as well
+function readUsageOf(home, email = "", printOnly = false, asked = false, renew = false) {
   const key = home ?? ""
   let read = usageReaders.get(key)
   if (!read) {
@@ -11689,12 +11690,12 @@ function readUsageOf(home, email = "", printOnly = false, asked = false) {
       // out of reach, or agy's sign-in can't say whose it is (#1599): read
       // with the sign-in kept for it, when there is one
       const kept = stored?.state === "unreachable" || ownerUnknown(stored) ? keptFor(email) : null
-      if (kept) return readUsageOf(kept, "", printOnly, asked)
+      if (kept) return readUsageOf(kept, "", printOnly, asked, renew)
       if (ownerUnknown(stored) && anotherOwn(email)) return { windows: [], error: unknownOwnerError(email), signIn: "expired" }
       if (heldByAnother(stored, email)) {
         // kept while agy held it: read with its own sign-in
         const kept = keptFor(email)
-        const result = kept ? await readUsageOf(kept, "", printOnly, asked) : null
+        const result = kept ? await readUsageOf(kept, "", printOnly, asked, renew) : null
         if (result && result.signIn !== "expired") {
           return toldNotHeld.delete(email.toLowerCase()) && result.signIn === "kept" ? { ...result, signIn: "renewed" } : result
         }
@@ -11707,7 +11708,7 @@ function readUsageOf(home, email = "", printOnly = false, asked = false) {
     // windows map its own models even when usage runs before models().
     const agy = findAgy()
     if (agy) useAgyPath(agy)
-    const result = withPlan(await read({ printOnly, asked }))
+    const result = withPlan(await read({ printOnly, asked, renew }))
     if (email && !result.error && toldNotHeld.delete(email.toLowerCase()) && result.signIn === "kept") {
       return { ...result, signIn: "renewed" }
     }
@@ -11761,6 +11762,34 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
             de: "Lässt das Modell in einem Schritt bis zu 10 Suchanfragen oder 3 Seitenabrufe einreichen (maximal 2 gleichzeitig) über Magpies eingerichteten Suchdienst. Aus: Magpie sucht einzeln. Nach dem Ändern Magpie neu starten.",
           },
         },
+        {
+          // plugins#1923: an account only watched for its quota has nothing
+          // that runs agy, so its access token is never renewed and every
+          // read magpie makes by itself says DUE_FOR_RENEWAL
+          key: USAGE_RENEW_OPTION,
+          label: "Renew sign-in for background reads",
+          description: "Let magpie's own usage reads run agy when its sign-in is due to be renewed, so an account you only watch keeps its quota current. Off: only a refresh you start, or a chat, renews it.",
+          confirm: "If a renewal fails, agy can open Google's sign-in page in your browser while you're away (on Windows above all). Turn it on?",
+          default: false,
+          labels: {
+            zh: "后台读取时续期登录",
+            "zh-TW": "背景讀取時續期登入",
+            ja: "バックグラウンドの読み取りでサインインを更新",
+            de: "Anmeldung bei Hintergrundabfragen erneuern",
+          },
+          descriptions: {
+            zh: "magpie 自己读取额度时，若 agy 的登录待续期，也运行 agy 续期，只用来看额度的账号也能保持最新。关闭时只有你自己点的刷新或一次对话会续期。",
+            "zh-TW": "magpie 自己讀取額度時，若 agy 的登入待續期，也執行 agy 續期，只用來看額度的帳號也能保持最新。關閉時只有你自己按的重新整理或一次對話會續期。",
+            ja: "agy のサインインが更新時期のとき、magpie 自身の使用量の読み取りでも agy を実行して更新します。クォータを見るだけのアカウントも最新に保てます。オフ時は自分で始めた更新か会話でのみ更新されます。",
+            de: "Lässt Magpies eigene Nutzungsabfragen agy ausführen, wenn seine Anmeldung erneuert werden muss, damit ein nur beobachtetes Konto aktuell bleibt. Aus: Nur eine selbst gestartete Aktualisierung oder ein Chat erneuert sie.",
+          },
+          confirms: {
+            zh: "续期失败时，agy 可能在你不在时于浏览器中打开 Google 登录页（Windows 上尤其如此）。要开启吗？",
+            "zh-TW": "續期失敗時，agy 可能在你不在時於瀏覽器中開啟 Google 登入頁（Windows 上尤其如此）。要開啟嗎？",
+            ja: "更新に失敗すると、不在の間に agy がブラウザで Google のサインインページを開くことがあります（特に Windows）。オンにしますか？",
+            de: "Schlägt eine Erneuerung fehl, kann agy die Google-Anmeldeseite im Browser öffnen, während Sie nicht da sind (vor allem unter Windows). Einschalten?",
+          },
+        },
       ],
       // Magpie's hook for the CLI a plugin runs through: a sign-in on a
       // machine without agy (magpie in Docker) installs it first, into the
@@ -11797,7 +11826,10 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
         // saved without its email, beside another account of agy's own:
         // whose agy's sign-in is can't be told for it (#1599)
         if (given && !home && !email && anotherOwn("")) return { windows: [], error: unknownOwnerError(""), signIn: "expired" }
-        return readUsageOf(home, email, printOnly === true, asked === true)
+        // the user's switch (USAGE_RENEW_OPTION), read at each call: a
+        // change in magpie holds from the next read on
+        const renew = usageRenewEnabled(process.env, { magpieOption: magpie?.option?.(PROVIDER_ID, USAGE_RENEW_OPTION), pluginOptions })
+        return readUsageOf(home, email, printOnly === true, asked === true, renew)
       },
       // magpie's "Import accounts from a file…" (OpenCode ignores it): the
       // retired Antigravity plugin's sign-ins, which magpie's Move hands over
