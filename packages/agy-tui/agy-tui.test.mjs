@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, contextOf, continued, seedSteps, answerOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, carriedOn, chatKey, closeSpares, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, contextOf, continued, seedSteps, answerOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, carriedOn, chatKey, closeSpares, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenFailure, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { callsAfter, lastStep, liveReply, liveText, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -747,6 +747,88 @@ test("yes to trusting the folder is a plain yes, never a message that only start
 test("a declined approval's word says what agy asked", () => {
   expect(declinedNote(["Allow access to this file?"])).toBe("agy asked for approval to run one of its own tools, and it was declined:\n\nAllow access to this file?")
   expect(declinedNote(["a?", "b?"])).toBe("agy asked for approval to run its own tools, and each was declined:\n\na?\n\nb?")
+})
+
+describe("screenFailure", () => {
+  test("classifies Antigravity pool quota warnings as 429 with agy bridge pool-quota framing", () => {
+    const wrapped = [
+      "────",
+      "⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to",
+      "increase your limits. Resets in 2h58m47s.",
+      "Error ID: 42951911-bb95-4c94-a7c9-3dbedbdca2cd-1",
+      "────────",
+      "  ? for shortcuts",
+    ].join("\n")
+    const err = screenFailure(wrapped)
+    expect(err.status).toBe(429)
+    expect(err.message).toBe(
+      "agy bridge: Antigravity quota reached: Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 2h58m47s.\nError ID: 42951911-bb95-4c94-a7c9-3dbedbdca2cd-1",
+    )
+
+    const individual = screenFailure("⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 3h35m38s.\n────────")
+    expect(individual.status).toBe(429)
+    expect(individual.message).toBe("agy bridge: Antigravity quota reached: Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 3h35m38s.")
+  })
+
+  test("classifies credits, ToS suspension, sign-in expiry, capacity, and unknown warnings", () => {
+    const credits = screenFailure("⚠ AI credits balance is too low to continue.\n────────")
+    expect(credits.status).toBe(429)
+    expect(credits.message).toContain("AI credits balance is too low")
+
+    const disabled = screenFailure("⚠ This service has been disabled in this account for violation of Terms of Service.\n────────")
+    expect(disabled.status).toBe(403)
+    expect(disabled.message).toContain("violation of Terms of Service")
+
+    const auth = screenFailure("⚠ Authentication required. Please sign in.\n────────")
+    expect(auth.status).toBe(401)
+    expect(auth.headers).toEqual({ "X-Magpie-Sign-In": "expired" })
+    expect(auth.message).toContain("Authentication required. Please sign in.")
+
+    const busy = screenFailure("⚠ UNAVAILABLE (code 503): high traffic\n────────")
+    expect(busy.status).toBe(503)
+
+    const unknown = screenFailure("⚠ the fake refused\n────────")
+    expect(unknown.status).toBe(502)
+    expect(unknown.message).toBe("agy answered nothing:\n⚠ the fake refused")
+
+    const empty = screenFailure("")
+    expect(empty.status).toBe(502)
+    expect(empty.message).toBe("agy answered nothing")
+  })
+
+  test("a screen with no warning banner keeps 502, whatever the echoed prompt says", () => {
+    const cases = [
+      '> Write the copy for our login page: … show "Please sign in".\n  thinking…',
+      "> Why does my API say quota will reset after midnight?\n  thinking…",
+      "> Our server returns code 503 under high traffic, what should I do?\n  thinking…",
+      "> My subscription ran out: Individual quota reached, AI credits balance is too low.\n  thinking…",
+      "> Authentication required — invalid_grant, please sign in again.\n  thinking…",
+    ]
+    for (const screen of cases) {
+      const err = screenFailure(screen)
+      expect(err.status).toBe(502)
+      expect(err.headers).toBeUndefined()
+      expect(err.message).toBe(`agy answered nothing:\n${screenTail(screen)}`)
+    }
+  })
+
+  test("only a banner under this turn's own prompt classifies: one left from an answered turn on a kept terminal stays 502", () => {
+    const old = "⚠ Third-party quota reached. Resets in 2h.\n────────\n"
+    const screen = `> first question\n${old}  an answer\n> second question\n  thinking…`
+    const err = screenFailure(screen, "second question")
+    expect(err.status).toBe(502)
+    expect(err.headers).toBeUndefined()
+    expect(err.message.startsWith("agy answered nothing:\n")).toBe(true)
+    // a banner drawn under this turn's prompt still classifies
+    expect(screenFailure(`${screen}\n⚠ Individual quota reached. Resets in 1h.\n────────`, "second question").status).toBe(429)
+    // a prompt not on the screen leaves the whole screen to look at
+    expect(screenFailure(screen, "something else").status).toBe(429)
+  })
+
+  test("\"quota will reset after\" alone is no pool quota: magpie couldn't scope it to the model", () => {
+    expect(screenFailure("⚠ Your quota will reset after 2h.\n────────").status).toBe(502)
+    expect(screenFailure("⚠ You have exhausted your capacity on this model. Your quota will reset after 2h.\n────────").status).toBe(429)
+  })
 })
 
 describe("answerOf", () => {
