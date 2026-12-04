@@ -104,6 +104,17 @@ agy 连接 `--ide-mcp-port` 时会运行 `nc 127.0.0.1 <端口>`。插件在 agy
   里计数。需要 Magpie 告诉插件它不会自己挑 agy-cli 替别的模型搜索（`magpie.askedOnlySearches`）；更早的 Magpie
   仍替它搜索。Magpie 设置里仍可以手动把 `agy-cli/<模型>` 选为模型搜索器。`allowed_domains` / `blocked_domains`
   和 `max_uses` 不检查。`AGY_BRIDGE_NATIVE_SEARCH=0` 关掉，下面的「批量联网搜索」开着时也不用。
+- **原生搜索附带网页抓取（可选，默认关闭）**：`agy` 没有读网页的工具。在 Magpie 的
+  **Providers › Antigravity (local agy CLI)** 里开启 **「原生搜索附带网页抓取」**（或运行
+  `magpie plugin options agy-cli '{"native_web_fetch":true}'`，或设 `AGY_BRIDGE_NATIVE_WEB_FETCH=1`）后，
+  用 `search_web` 回答客户端联网搜索的会话同时得到一个 `web_fetch` 工具，由 Magpie 自己的网页抓取执行
+  （只访问公网地址，不经过 Google 账号）。客户端只提供了搜索时，抓取的块不发给它；客户端自己带的
+  `web_fetch_*` 工具按它的声明执行（`max_uses`、域名、`max_content_tokens`），块照常发给它。开关关着时，
+  客户端的 `web_fetch_*` 被略过。一次调用最多 10 个网址；一轮同时抓 4 个、最多 20 次（客户端的工具写了
+  `max_uses` 时用它的），模型同时发几个调用都按一轮合计，可用 `AGY_BRIDGE_NATIVE_FETCH_MAX_URLS`、`AGY_BRIDGE_NATIVE_FETCH_CONCURRENCY`、
+  `AGY_BRIDGE_NATIVE_FETCH_MAX_USES` 调高。每页默认 20,000 字符（一次多个网址时平分，`max_chars` 和 `offset`
+  可以多读）。`agy` 会把超过约 10 KB 的工具结果截短并整份存盘：这类会话里，钩子只放行 `read_file` 读本会话
+  存下的那个文件，模型可以接着读。下面的「批量联网搜索」开着时以它为准。
 - **批量联网搜索（可选，默认关闭）**：不开时由上面的原生联网搜索（或 Magpie 自身）处理客户端的 `web_search` / `web_fetch`；
   如需在同一次活跃 `agy` 会话内批量执行联网搜索与网页读取（单次调用最多提交 10 条搜索或 3 个 URL，后台每次最多同时执行 2 个，不触发会话重开），
   可在 Magpie 的 **Providers › Antigravity (local agy CLI)** 开关里开启 **「批量联网搜索」**，或运行

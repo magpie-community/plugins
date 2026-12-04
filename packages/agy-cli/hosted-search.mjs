@@ -17,6 +17,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 export const HOSTED_SEARCH_OPTION = "hosted_search"
+export const NATIVE_WEB_FETCH_OPTION = "native_web_fetch"
 
 const HOSTED_WEB_SEARCH_RE = /^web_search(?:_\d{8}|_latest)?$/
 const HOSTED_WEB_FETCH_RE = /^web_fetch(?:_\d{8}|_latest)?$/
@@ -36,6 +37,17 @@ const DEFAULT_FETCH_MAX_CHARS = 20_000
 const MAX_FETCH_MAX_CHARS = 100_000
 const DEFAULT_MCP_MAX_CHARS = 7_500
 const MAX_QUERY_CHARS = 512
+// The web_fetch a native search session gets (native_web_fetch) has bounds
+// of its own, beside the batched search's 3 URLs a call, 2 in flight and 20
+// uses a turn: a model that read search results often reads several of the
+// pages. A fetched page can tell the model to fetch more, and a client that
+// offered only its search is shown none of it, so each stays bounded here:
+// magpie bounds one fetch, not how many run. A user raises one with its
+// environment variable (nativeFetchLimits), a plugin option being a switch
+// and never a number.
+const NATIVE_FETCH_MAX_URLS = 10
+const NATIVE_FETCH_CONCURRENCY = 4
+const NATIVE_FETCH_MAX_USES = 20
 
 const DEFAULT_USER_AGENT = (() => {
   try {
@@ -66,6 +78,50 @@ export function hostedSearchEnabled(env = process.env, { magpieOption, pluginOpt
   if (typeof pluginOptions?.hosted_search === "boolean") return pluginOptions.hosted_search
   if (typeof pluginOptions?.hostedSearch === "boolean") return pluginOptions.hostedSearch
   return false
+}
+
+export function nativeWebFetchEnabled(env = process.env, { magpieOption, pluginOptions } = {}) {
+  const raw = String(env?.AGY_BRIDGE_NATIVE_WEB_FETCH ?? "").trim().toLowerCase()
+  if (raw === "1" || raw === "true" || raw === "on" || raw === "yes") return true
+  if (raw === "0" || raw === "false" || raw === "off" || raw === "no") return false
+  if (typeof magpieOption === "boolean") return magpieOption
+  if (typeof pluginOptions?.native_web_fetch === "boolean") return pluginOptions.native_web_fetch
+  if (typeof pluginOptions?.nativeWebFetch === "boolean") return pluginOptions.nativeWebFetch
+  return false
+}
+
+// nativeFetchLimits are the bounds of a native search session's web_fetch:
+// URLs a call, fetches in flight, and uses a turn when the client's own tool
+// names no max_uses. Each is a positive whole number from its environment
+// variable, with no ceiling of the plugin's, else the default.
+export function nativeFetchLimits(env = process.env) {
+  return {
+    maxBatch: positiveInt(env?.AGY_BRIDGE_NATIVE_FETCH_MAX_URLS, NATIVE_FETCH_MAX_URLS),
+    concurrency: positiveInt(env?.AGY_BRIDGE_NATIVE_FETCH_CONCURRENCY, NATIVE_FETCH_CONCURRENCY),
+    maxUses: positiveInt(env?.AGY_BRIDGE_NATIVE_FETCH_MAX_USES, NATIVE_FETCH_MAX_USES),
+  }
+}
+
+// fetchSlots is the in-flight bound the native web_fetch calls of one turn
+// share. agy runs the tool calls of one step at once, so a pool each call
+// kept for itself would be the bound that many times over: five calls of 10
+// URLs ran 20 at a time. run(fn) runs fn once a slot is free.
+export function fetchSlots(limit) {
+  let free = Math.max(1, limit)
+  const waiting = []
+  return {
+    async run(fn) {
+      if (free > 0) free--
+      else await new Promise((resolve) => waiting.push(resolve))
+      try {
+        return await fn()
+      } finally {
+        const next = waiting.shift()
+        if (next) next()
+        else free++
+      }
+    },
+  }
 }
 
 export function isHostedWebSearchTool(tool) {
@@ -105,7 +161,9 @@ function cleanDomainList(value) {
 // into:
 //   - mcpTool: pure MCP tool spec exposed to agy (supports batched calls)
 //   - config: internal metadata kept on Proc.hostedTools (never sent to agy)
-export function buildHostedTool(tool) {
+// fetchBatch is how many URLs one web_fetch call takes, as the tool tells the
+// model: the batched search's 3, or a native search session's own.
+export function buildHostedTool(tool, { fetchBatch = MAX_FETCH_BATCH } = {}) {
   if (isHostedWebSearchTool(tool)) {
     const name = typeof tool.name === "string" && tool.name.trim() ? tool.name.trim() : "web_search"
     const allowedDomains = cleanDomainList(tool.allowed_domains)
@@ -164,7 +222,7 @@ export function buildHostedTool(tool) {
       name,
       description:
         "Fetch readable text from http(s) web pages. " +
-        "Use `url` (with optional `offset`) to read or continue a single page, `urls` to preview up to 3 pages from the start in one step, " +
+        "Use `url` (with optional `offset`) to read or continue a single page, `urls` to preview up to " + fetchBatch + " pages from the start in one step, " +
         "or `requests` when fetching multiple pages with per-URL `offset` values.",
       inputSchema: {
         type: "object",
@@ -176,11 +234,11 @@ export function buildHostedTool(tool) {
           urls: {
             type: "array",
             items: { type: "string" },
-            description: "Up to 3 http(s) URLs to fetch in one step from the start (offset 0 only).",
+            description: "Up to " + fetchBatch + " http(s) URLs to fetch in one step from the start (offset 0 only).",
           },
           requests: {
             type: "array",
-            description: "Up to 3 per-URL fetch requests, each with its own `url` and optional `offset` / `max_chars`.",
+            description: "Up to " + fetchBatch + " per-URL fetch requests, each with its own `url` and optional `offset` / `max_chars`.",
             items: {
               type: "object",
               properties: {
@@ -286,8 +344,7 @@ function nonNegativeInt(value, fallback = 0) {
   return Number.isInteger(n) && n >= 0 ? n : -1
 }
 
-export function extractFetchTasksInfo(args) {
-  const maxBatch = MAX_FETCH_BATCH
+export function extractFetchTasksInfo(args, { maxBatch = MAX_FETCH_BATCH } = {}) {
   const topOffset = nonNegativeInt(args?.offset, 0)
   if (topOffset < 0) {
     return { items: [], invalidError: "offset must be a non-negative integer.", omittedCount: 0, maxBatch }
@@ -967,19 +1024,29 @@ export async function executeHostedWebSearch(config, args, {
 
 // Executes a hosted web_fetch MCP call (single or batched, at most 2 in flight)
 // and emits Anthropic server_tool_use / web_fetch_tool_result events onto `emit`.
+// A native search session's tool carries its own bounds in config.limits
+// (nativeFetchLimits): URLs a call, fetches in flight, and uses a turn when
+// the client's tool names no max_uses. The batched search's keeps the fixed
+// ones. A native session's calls of one step run at once, so they are bounded
+// together: usedNow is the turn's uses as they stand, read as each URL takes
+// one (usedCount, read as a call began, would give every call the whole
+// budget), and slots (fetchSlots) is the turn's one in-flight bound.
 export async function executeHostedWebFetch(config, args, {
   emit,
   usedCount = 0,
   rejectedStreak = 0,
   canReadSpilled = false,
   onReserve,
+  usedNow,
+  slots,
   signal,
   env = process.env,
   fetchImpl = fetch,
   userAgent = DEFAULT_USER_AGENT,
   batchDeadlineMs = DEFAULT_BATCH_DEADLINE_MS,
 } = {}) {
-  const extracted = extractFetchTasksInfo(args)
+  const limits = config?.limits
+  const extracted = extractFetchTasksInfo(args, limits ? { maxBatch: limits.maxBatch } : undefined)
   if (extracted.multiUrlOffsetError) {
     const id = newServerToolId()
     emit?.({ type: "server_tool_use", id, name: config.name, input: { url: extracted.attemptedUrl, offset: extracted.offset } })
@@ -1036,9 +1103,14 @@ export async function executeHostedWebFetch(config, args, {
     ? positiveInt(env.AGY_BRIDGE_FETCH_MAX_CHARS, DEFAULT_FETCH_MAX_CHARS, MAX_FETCH_MAX_CHARS)
     : null
 
-  const maxUses = effectiveMaxUses(config, env)
+  const maxUses = limits && config?.maxUses == null ? limits.maxUses : effectiveMaxUses(config, env)
   let remainingUses = Math.max(0, maxUses - usedCount)
   let reserved = 0
+  const live = Boolean(limits) && typeof usedNow === "function"
+  const usesLeft = () => live ? Math.max(0, maxUses - usedNow()) : remainingUses
+  const runAll = limits && slots
+    ? (fn) => Promise.all(items.map((item) => slots.run(() => fn(item))))
+    : (fn) => runBatchWithConcurrency(items, limits?.concurrency ?? MAX_BATCH_CONCURRENCY, fn)
 
   const worstCaseFooterBytes = 240
   const bodyBudget = Math.max(512, maxMcpBytes - worstCaseFooterBytes)
@@ -1047,7 +1119,7 @@ export async function executeHostedWebFetch(config, args, {
     : 0
   const perUrlByteBudget = Math.max(384, Math.floor((bodyBudget - batchHeaderBytes) / items.length))
 
-  const outcomes = await runBatchWithConcurrency(items, MAX_BATCH_CONCURRENCY, async (item) => {
+  const outcomes = await runAll(async (item) => {
     if (signal?.aborted) {
       return { url: item.url, ok: false, skipped: true, text: "Fetch cancelled." }
     }
@@ -1059,7 +1131,7 @@ export async function executeHostedWebFetch(config, args, {
     try { parsed = new URL(item.url) } catch {}
     if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) rejectedCode = "invalid_input"
     else if (!domainAllowed(item.url, config.allowedDomains, config.blockedDomains)) rejectedCode = "url_not_allowed"
-    else if (remainingUses <= 0) rejectedCode = "max_uses_exceeded"
+    else if (usesLeft() <= 0) rejectedCode = "max_uses_exceeded"
 
     if (rejectedCode) {
       emit?.({ type: "server_tool_use", id, name: config.name, input })
@@ -1153,6 +1225,7 @@ export async function executeHostedWebFetch(config, args, {
 
   const allMaxUsesRejected = outcomes.length > 0 && outcomes.every((o) => o.rejectedCode === "max_uses_exceeded")
   const anyOk = outcomes.some((o) => o.ok)
+  if (live) remainingUses = usesLeft()
   const footers = []
   if (omittedCount > 0 && remainingUses > 0) {
     footers.push(`[Note: capped at ${maxBatch} URLs per call (${omittedCount} omitted); call ${config.name} again if needed.]`)

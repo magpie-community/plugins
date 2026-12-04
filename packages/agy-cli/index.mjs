@@ -32,11 +32,16 @@ import { appGatewayOn as gatewayIn, gatewayFreeDir } from "./gateway-free.mjs"
 import { agyTooOld, oldAgyError } from "./agy-version.mjs"
 import {
   HOSTED_SEARCH_OPTION,
+  NATIVE_WEB_FETCH_OPTION,
   buildHostedTool,
   executeHostedTool,
+  fetchSlots,
   hostedSearchEnabled,
   hostedSearchForcedOff,
+  isHostedWebFetchTool,
   isHostedWebSearchTool,
+  nativeFetchLimits,
+  nativeWebFetchEnabled,
 } from "./hosted-search.mjs"
 
 export { agyTooOld, MIN_AGY_VERSION } from "./agy-version.mjs"
@@ -2308,7 +2313,9 @@ export function ideToolOf(toolCall) {
 // search: the client offered its hosted web search (web_search_20250305),
 // which the model answers with agy's own search_web, as agy itself
 // searches; its result reaches the client as the web_search blocks it asked
-// for (nativeSearchOf, tmr11235 on X).
+// for (nativeSearchOf, tmr11235 on X). There the hook also lets read_file
+// open one kind of file: a tool output of this session that agy cut short
+// and saved whole (tool-gate.mjs), which the model is told it may read.
 const IDE_TOOLS = `${IDE_TOOL_PREFIX}*`
 const MEDIA_TOOLS = ["read_file", "view_file"]
 const SEARCH_TOOLS = ["search_web"]
@@ -2321,7 +2328,8 @@ function bridgeAgentFiles(media, allowAgyTools, search = false) {
     const why = [...(media ? ["read_file opens the video, audio or PDF files the conversation names"] : []),
       ...(search ? ["search_web searches the web when the user's request needs it"] : [])]
     const off = ["run_command", ...(media ? [] : ["read_file"]), "write_file", "edit_file", ...(search ? [] : ["search_web"]), "invoke_subagent"]
-    lines.push(`Antigravity's own tools are turned off in this session but for ${own.join(" and ")}: ${why.join(", and ")}. Every call to another (${off.join(", ")} and the rest) fails: otherwise use only the tools named ${IDE_TOOLS}.`)
+    const saved = media ? "" : " When a tool's output is cut short and saved to this session's brain/<conversation-id>/.system_generated/steps/<step>/output.txt, read_file may open that file and no other."
+    lines.push(`Antigravity's own tools are turned off in this session but for ${own.join(" and ")}: ${why.join(", and ")}. Every call to another (${off.join(", ")} and the rest) fails: otherwise use only the tools named ${IDE_TOOLS}.${saved}`)
   } else {
     lines.push(media
       ? `Antigravity's own tools are turned off in this session but for read_file, which opens the video, audio or PDF files the conversation names, and every call to another (run_command, write_file, edit_file, search_web, invoke_subagent and the rest) fails: otherwise use only the tools named ${IDE_TOOLS}.`
@@ -3132,6 +3140,12 @@ class Proc {
     this.selection = opts.selection
     this.tools = opts.tools ?? []
     this.hostedTools = opts.hostedTools instanceof Map ? opts.hostedTools : new Map()
+    // the conversation has a hosted tool (updateTools turns this on when a
+    // later turn brings one): its blocks may be in the history a client sends
+    // back, or dropped from it (sameHistoryUpToServerTools). Set anew here,
+    // as hostedSearchActive is: an agy taken over for another conversation
+    // (reuse) starts without the last one's.
+    this.serverToolsSeen = this.hostedTools.size > 0
     this.hostedSearchActive = Boolean(opts.hostedSearchActive)
     this.toolsSignature = JSON.stringify(this.tools)
     this.instructions = opts.instructions || ""
@@ -3290,6 +3304,8 @@ class Proc {
           PATH: bin + path.delimiter + inheritedPath,
           AGY_BRIDGE_CONTROL_PORT: String(port),
           AGY_BRIDGE_TOKEN: this.token,
+          // where the hook finds this session's saved tool outputs (tool-gate.mjs)
+          AGY_BRIDGE_AGY_DIR: this.agyDir,
           // view_file reads agy's temp folder unasked: the workspace, not
           // the one every other session's workspace is in
           ...this.media ? { TMPDIR: this.workspace, TMP: this.workspace, TEMP: this.workspace } : {},
@@ -3568,7 +3584,10 @@ class Proc {
 
   // Swap the client tool catalog in place; agy re-lists on tools/list_changed.
   async updateTools(tools, hostedTools = null, hostedSearchActive = null) {
-    if (hostedTools instanceof Map) this.hostedTools = hostedTools
+    if (hostedTools instanceof Map) {
+      this.hostedTools = hostedTools
+      if (hostedTools.size > 0) this.serverToolsSeen = true
+    }
     if (typeof hostedSearchActive === "boolean") this.hostedSearchActive = hostedSearchActive
     const signature = JSON.stringify(tools)
     if (signature === this.toolsSignature) return
@@ -3872,8 +3891,9 @@ class Proc {
     // Clients such as Kelivo store only the assistant's final text and omit
     // server_tool_use / web_search_tool_result / web_fetch_tool_result blocks
     // that this live session already produced; gated on the hosted_search switch,
-    // or a session that searches with agy's own search_web.
-    if ((this.hostedSearchActive || this.search) && sameHistoryUpToServerTools(this.expectedMessages, messages)) return true
+    // a session that searches with agy's own search_web, or one that had a
+    // hosted tool (a client's own web_fetch beside native search).
+    if ((this.hostedSearchActive || this.search || this.serverToolsSeen) && sameHistoryUpToServerTools(this.expectedMessages, messages)) return true
     // A client that compacts its own context (billion-context in DeepSeek
     // Harness) folds earlier messages into a summary the live session never
     // saw. agy still holds those messages whole, so the session holds as long
@@ -4478,7 +4498,9 @@ class Proc {
     })
     const usedCount = turn.hostedToolUses.get(hosted.name) || 0
     const rejectedStreak = turn.hostedRejectedStreaks.get(hosted.name) || 0
-    const canReadSpilled = clientCanReadSpilledOutput(this.tools, this.hostedTools)
+    // a native search session reads a saved output itself, with agy's own
+    // read_file, which the hook lets open that file (tool-gate.mjs)
+    const canReadSpilled = Boolean(this.search) || clientCanReadSpilledOutput(this.tools, this.hostedTools)
     executeHostedTool(hosted, args, {
       usedCount,
       rejectedStreak,
@@ -4487,11 +4509,18 @@ class Proc {
       onReserve: (delta) => {
         if (delta > 0) turn.hostedToolUses.set(hosted.name, (turn.hostedToolUses.get(hosted.name) || 0) + delta)
       },
+      // a native session's web_fetch calls of one step run at once: each URL
+      // takes its use from the turn's count as it stands, and all of them
+      // share the turn's in-flight bound
+      usedNow: () => turn.hostedToolUses.get(hosted.name) || 0,
+      slots: hosted.limits ? (turn.fetchSlots ??= fetchSlots(hosted.limits.concurrency)) : undefined,
       signal: controller.signal,
       emit: (event) => {
         if (turn.done || turn.finalized || turn.cancelRequested || controller.signal.aborted) return
         turn.arm()
-        turn.push(event)
+        // a web_fetch the client never declared is the session's alone: its
+        // blocks would be ones the client has no tool for
+        if (hosted.declaredByClient !== false) turn.push(event)
       },
     }).then(({ usedDelta, allMaxUsesRejected, mcpResult }) => {
       if (allMaxUsesRejected) {
@@ -8334,7 +8363,14 @@ function sanitizeInputSchema(schema) {
 // search (allowHosted) is off and native is on (a magpie that said
 // askedOnlySearches, nativeSearchOn): the model answers it with agy's own
 // search_web, not as a tool of the client's.
-function normalizeToolCatalog(body, allowHosted = hostedSearchEnabled(), native = false) {
+// allowNativeFetch (native_web_fetch): such a session also gets magpie's
+// web_fetch, which agy has no tool for, bounded by nativeFetchLimits. A
+// hosted web_fetch the client declared is run as declared and its blocks
+// reach the client; the one added for a client that offered only its search
+// is the session's alone (declaredByClient false), and none do. With the
+// option off a client's hosted web_fetch is passed over: it was never a
+// client tool to hand back.
+function normalizeToolCatalog(body, allowHosted = hostedSearchEnabled(), native = false, allowNativeFetch = false) {
   const hostedTools = new Map()
   if (!Array.isArray(body.tools) || !body.tools.length) return { tools: [], hostedTools, nativeSearch: false }
   const choice = body.tool_choice
@@ -8344,6 +8380,8 @@ function normalizeToolCatalog(body, allowHosted = hostedSearchEnabled(), native 
   const tools = []
   let nativeSearch = false
   let nativeName = null
+  let clientHostedFetch = false
+  const fetchLimits = allowNativeFetch ? nativeFetchLimits() : null
   for (const tool of body.tools) {
     if (!allowHosted && native && isHostedWebSearchTool(tool)) {
       const name = typeof tool.name === "string" && tool.name ? tool.name : "web_search"
@@ -8352,6 +8390,18 @@ function normalizeToolCatalog(body, allowHosted = hostedSearchEnabled(), native 
       if (selected && name !== selected) continue
       nativeSearch = true
       nativeName = name
+      continue
+    }
+    if (!allowHosted && native && isHostedWebFetchTool(tool)) {
+      const name = typeof tool.name === "string" && tool.name.trim() ? tool.name.trim() : "web_fetch"
+      if (seen.has(name)) throw new UnsupportedContent(`duplicate tool ${name}`)
+      seen.add(name)
+      clientHostedFetch = true
+      if (!allowNativeFetch) continue
+      if (selected && name !== selected) continue
+      const hosted = buildHostedTool(tool, { fetchBatch: fetchLimits.maxBatch })
+      tools.push(hosted.mcpTool)
+      hostedTools.set(name, { ...hosted.config, declaredByClient: true, limits: fetchLimits })
       continue
     }
     const hosted = allowHosted ? buildHostedTool(tool) : null
@@ -8390,6 +8440,11 @@ function normalizeToolCatalog(body, allowHosted = hostedSearchEnabled(), native 
       description: typeof tool.description === "string" ? tool.description : "",
       inputSchema,
     })
+  }
+  if (!allowHosted && native && allowNativeFetch && nativeSearch && !selected && !clientHostedFetch && !seen.has("web_fetch")) {
+    const hosted = buildHostedTool({ type: "web_fetch_20250910", name: "web_fetch" }, { fetchBatch: fetchLimits.maxBatch })
+    tools.push(hosted.mcpTool)
+    hostedTools.set(hosted.mcpTool.name, { ...hosted.config, declaredByClient: false, limits: fetchLimits })
   }
   if (selected && !tools.length && selected !== nativeName) throw new UnsupportedContent(`tool_choice names undeclared tool ${selected}`)
   return { tools, hostedTools, nativeSearch }
@@ -11733,6 +11788,11 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
     if (hostedSearchForcedOff(process.env)) return false
     return latchedHostedSearch !== null ? latchedHostedSearch : computeHostedSearch()
   }
+  // read for each request: it changes no config, so a change needs no reload
+  const nativeWebFetchForRequest = () => nativeWebFetchEnabled(process.env, {
+    magpieOption: magpie?.option?.(PROVIDER_ID, NATIVE_WEB_FETCH_OPTION),
+    pluginOptions,
+  })
   return {
     // magpie's web search (Settings › Models › Web search), as the signed-in
     // account, through agy's own search_web; OpenCode ignores it
@@ -11788,6 +11848,24 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
             "zh-TW": "續期失敗時，agy 可能在你不在時於瀏覽器中開啟 Google 登入頁（Windows 上尤其如此）。要開啟嗎？",
             ja: "更新に失敗すると、不在の間に agy がブラウザで Google のサインインページを開くことがあります（特に Windows）。オンにしますか？",
             de: "Schlägt eine Erneuerung fehl, kann agy die Google-Anmeldeseite im Browser öffnen, während Sie nicht da sind (vor allem unter Windows). Einschalten?",
+          },
+        },
+        {
+          key: NATIVE_WEB_FETCH_OPTION,
+          label: "Web fetch in native search",
+          description: "When agy answers a client's web search with its own search, also give the model a web_fetch tool that reads pages through Magpie (public addresses only). Ignored while Batched web search is on.",
+          default: false,
+          labels: {
+            zh: "原生搜索附带网页抓取",
+            "zh-TW": "原生搜尋附帶網頁擷取",
+            ja: "ネイティブ検索でページ取得",
+            de: "Seitenabruf bei nativer Suche",
+          },
+          descriptions: {
+            zh: "agy 用自带搜索回答客户端的联网搜索时，同时给模型一个由 Magpie 读取网页的 web_fetch 工具（仅访问公网地址）。开启「批量联网搜索」时以批量模式为准。",
+            "zh-TW": "agy 用自帶搜尋回答用戶端的聯網搜尋時，同時給模型一個由 Magpie 讀取網頁的 web_fetch 工具（僅存取公網位址）。開啟「批次聯網搜尋」時以批次模式為準。",
+            ja: "agy が自身の検索でクライアントの Web 検索に答えるとき、Magpie がページを読む web_fetch ツールもモデルに渡します（公開アドレスのみ）。「一括Web検索」がオンの間は無視されます。",
+            de: "Beantwortet agy die Websuche eines Clients mit seiner eigenen Suche, erhält das Modell zusätzlich ein web_fetch-Tool, das Seiten über Magpie liest (nur öffentliche Adressen). Bei aktiver „Gebündelter Websuche“ ohne Wirkung.",
           },
         },
       ],
@@ -12082,7 +12160,7 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
                   { noRetry: true },
                 )
               }
-              const { tools, hostedTools, nativeSearch } = normalizeToolCatalog(body, hostedSearchActive, magpie?.askedOnlySearches === true && nativeSearchOn())
+              const { tools, hostedTools, nativeSearch } = normalizeToolCatalog(body, hostedSearchActive, magpie?.askedOnlySearches === true && nativeSearchOn(), nativeWebFetchForRequest())
               for (const message of body.messages) {
                 if (message.role !== "assistant" || !Array.isArray(message.content)) continue
                 for (const block of message.content) {

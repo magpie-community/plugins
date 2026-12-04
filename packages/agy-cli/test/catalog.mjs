@@ -2160,13 +2160,15 @@ test("config names the provider, keeping the user's own name", async () => {
     const own = { provider: { "agy-cli": { name: "My agy", npm: "x", options: { x: 1 } } } }
     await kit.plugin.config(own)
     assert.deepEqual(own.provider["agy-cli"], { name: "My agy", npm: "x", options: { x: 1 } })
-    const toggle = kit.plugin.auth.options?.find((o) => o.key === "hosted_search")
-    assert.ok(toggle, "auth.options declares hosted_search switch")
-    assert.equal(toggle.default, false)
-    assert.ok(toggle.label.length <= 60)
-    assert.ok(toggle.description.length <= 300)
-    for (const v of Object.values(toggle.labels || {})) assert.ok(v.length <= 60)
-    for (const v of Object.values(toggle.descriptions || {})) assert.ok(v.length <= 300)
+    for (const key of ["hosted_search", "native_web_fetch"]) {
+      const toggle = kit.plugin.auth.options?.find((o) => o.key === key)
+      assert.ok(toggle, `auth.options declares ${key} switch`)
+      assert.equal(toggle.default, false)
+      assert.ok(toggle.label.length <= 60)
+      assert.ok(toggle.description.length <= 300)
+      for (const v of Object.values(toggle.labels || {})) assert.ok(v.length <= 60)
+      for (const v of Object.values(toggle.descriptions || {})) assert.ok(v.length <= 300)
+    }
   })
 })
 

@@ -174,6 +174,26 @@ MCP server. The control port listens on loopback only, with a token per process.
   `allowed_domains` / `blocked_domains` and `max_uses` aren't checked.
   `AGY_BRIDGE_NATIVE_SEARCH=0` turns it off, and so does "Batched web search"
   below while it is on.
+- **Web fetch in native search (opt-in, off by default)**: `agy` has no tool
+  that reads a page. With **"Web fetch in native search"** on (under
+  **Providers › Antigravity (local agy CLI)**,
+  `magpie plugin options agy-cli '{"native_web_fetch":true}'`, or
+  `AGY_BRIDGE_NATIVE_WEB_FETCH=1`), a session that answers a client's web
+  search with `search_web` also gets a `web_fetch` tool, run by Magpie's own
+  page fetch (public addresses only, no Google account involved). A client that
+  offered only its search is sent none of the fetch blocks; a client's own
+  `web_fetch_*` tool is run as declared (`max_uses`, domains,
+  `max_content_tokens`) and its blocks are sent. With the option off a
+  client's `web_fetch_*` is passed over. One call takes up to 10 URLs; a turn
+  runs 4 fetches at a time and has 20 of them unless the client's tool names a
+  `max_uses`, however many calls the model makes at once. Raise them with
+  `AGY_BRIDGE_NATIVE_FETCH_MAX_URLS`,
+  `AGY_BRIDGE_NATIVE_FETCH_CONCURRENCY` and `AGY_BRIDGE_NATIVE_FETCH_MAX_USES`.
+  A page comes at 20,000 characters by default (several URLs in a call share
+  them; `max_chars` and `offset` read more). `agy` cuts a tool result over
+  about 10 KB short and saves it whole: in these sessions the hook lets
+  `read_file` open that saved file of the session and no other, so the model
+  reads on. "Batched web search" below takes over while it is on.
 - **Batched web search (opt-in, off by default)**: when it is off, client
   `web_search` / `web_fetch` tools are handled by the native web search above
   (or by Magpie itself). To let the model
