@@ -1199,12 +1199,15 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         { name: "read", arguments: { path: "a.txt" } },
         { name: "read", arguments: { path: "b.txt" } },
       ]))
-      set("FAKE_TUI_USAGE_DELAY_MS", "2500")
+      // well past the first response's wait for its counts (up to ~2s),
+      // and waited on as a state, not a duration
+      set("FAKE_TUI_USAGE_DELAY_MS", "6000")
+      fs.rmSync(`${record}.usage`, { force: true })
       try {
         const request = async (messages) => (await call({ messages, parallel_tool_calls: false })).json()
         const first = await request(asked)
         expect(first.usage).toEqual({ magpie_usage_state: "unavailable" })
-        await Bun.sleep(1200)
+        while (!fs.existsSync(`${record}.usage`)) await Bun.sleep(50)
         const afterFirst = [...asked, first.choices[0].message, { role: "tool", tool_call_id: "call_fake1", content: "A" }]
         const second = await request(afterFirst)
         expect(second.usage).toEqual({

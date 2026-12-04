@@ -222,7 +222,11 @@ rl.on("line", (line) => {
       db.run("INSERT INTO steps VALUES (?, 14, 3, ?)", [off, Uint8Array.from([8, 14])])
       db.run("INSERT INTO steps VALUES (?, 15, 3, ?)", [off + 1, payload(3, "Let me look.")])
       genTable(db)
-      const writeUsage = () => db.run("INSERT INTO gen_metadata VALUES (?, ?)", [genOff, usageRow({ input: 1200, output: 30, thinking: 10 })])
+      const writeUsage = () => {
+        db.run("INSERT INTO gen_metadata VALUES (?, ?)", [genOff, usageRow({ input: 1200, output: 30, thinking: 10 })])
+        // for a test that waits on the late counts being in
+        fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.usage`, "")
+      }
       const usageDelay = Number(process.env.FAKE_TUI_USAGE_DELAY_MS || 0)
       if (usageDelay) setTimeout(writeUsage, usageDelay)
       else writeUsage()
