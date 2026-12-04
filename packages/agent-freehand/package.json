@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/agent-freehand",
-  "version": "0.1.1",
+  "version": "0.1.3",
   "description": "FreeHand (microsoft/FreeHand) as a magpie agent: pick one of magpie's models for it on the Agents page",
   "type": "module",
   "files": ["freehand.agent.js", "README.md"],

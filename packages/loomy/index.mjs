@@ -91,6 +91,43 @@ const makeBase = () => ({
   traceid: [...createHash("md5").update(randomUUID()).digest().slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join(""),
 })
 
+// ── what Loomy 2.0's own client puts on a model request ────────────────────
+//
+// Loomy 2.0.0 (loomy-desktop-v2, 2026-12) names itself on every request to
+// its model service: X-Loomy-Client is a fixed contract with the service's
+// request fingerprint (the client's src/adapters/models/client-identity.js,
+// "loomy-core docs/2026-11-27-desktop-client-fingerprint.md"), set on each
+// request that carries the sign-in (core-fetch.js); X-Loomy-Kernel names the
+// agent behind it, pi/1.4.0 for the default one (harness/shared/
+// kernel-identity.js, model-proxy.js). A chat also carries a W3C traceparent,
+// TurnId (which the service adds a turn's points up by) and the install's
+// X-Loomy-Device-ID, `desktop-<uuid>` (official-provider-headers.js,
+// device-id-store.js); a draw names its purpose (images/provider.js). The
+// plugin had none of these (#1970). The device id here is one per account,
+// made from its user id, so an account always looks like the same install.
+const CLIENT_VERSION = "2.0.0"
+const KERNEL = "pi/1.4.0"
+const hex = (n) => randomUUID().replaceAll("-", "").slice(0, n)
+function deviceId(a) {
+  const who = String(a?.userId || a?.uid || a?.accountId || "").trim()
+  if (!who) return null
+  const h = createHash("sha256").update(`loomy-device:${who}`).digest("hex")
+  // a v4-shaped uuid, as the client's randomUUID() gives
+  const v = ((parseInt(h[16], 16) & 0x3) | 0x8).toString(16)
+  return `desktop-${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-${v}${h.slice(17, 20)}-${h.slice(20, 32)}`
+}
+function clientHeaders(a, { kernel = true, purpose } = {}) {
+  const device = deviceId(a)
+  return {
+    "X-Loomy-Client": `loomy-desktop/${CLIENT_VERSION}`,
+    ...(kernel ? { "X-Loomy-Kernel": KERNEL } : {}),
+    ...(purpose ? { "X-Loomy-Request-Purpose": purpose } : {}),
+    traceparent: `00-${hex(32)}-${hex(16)}-01`,
+    TurnId: randomUUID(),
+    ...(device ? { "X-Loomy-Device-ID": device } : {}),
+  }
+}
+
 // ── small helpers ──────────────────────────────────────────────────────────
 
 const toNum = (v) => {
@@ -604,6 +641,7 @@ export async function LoomyAuthPlugin({ client } = {}) {
                 Accept: "application/json",
                 token: session,
                 Authorization: `Bearer ${session}`,
+                ...clientHeaders(now, { kernel: false, purpose: "image_generate" }),
               },
               body,
               signal,
@@ -657,6 +695,7 @@ export async function LoomyAuthPlugin({ client } = {}) {
                   Accept: "text/event-stream",
                   token: session,
                   Authorization: `Bearer ${session}`,
+                  ...clientHeaders(now),
                 },
                 body: JSON.stringify(chat),
                 signal: init.signal,
@@ -848,4 +887,6 @@ export const _internal = {
   toNum,
   beijingMidnight,
   totalOf,
+  deviceId,
+  clientHeaders,
 }

@@ -17,4 +17,5 @@ The account's card shows the plan's Vibe month.
 - Each conversation runs in its own `vibe-acp`, in the plugin's own Vibe folder. Your `~/.vibe` and the system keyring are neither read nor changed.
 - The agent's tools reach Vibe as an MCP server. Vibe asks before it runs each one; the plugin hands that question back to the agent as a `tool_use` and goes on with the same turn once the result comes.
 - Vibe makes no conversation titles, keeps no session log, and sends Mistral none of its usage and tool events (Vibe's own telemetry opt-out).
+- Vibe adds no "Co-Authored-By: Mistral Vibe" to commits (its `include_commit_signature` is off): the agent's own settings decide how its commits are signed.
 - Models: the ones your account's Vibe model catalog offers (DeepSeek V4.1 Flash and GLM 5.3 among them, as the plan allows); Mistral Medium 3.5 and Mistral Large 4 until Vibe has downloaded the catalog, a few seconds after its first conversation.

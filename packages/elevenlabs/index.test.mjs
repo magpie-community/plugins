@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { ElevenLabsPlugin, _internal } from "./index.mjs"
 
-const { createPlugin, modelsOf, refused, row, BASE, ORIGIN, ID, FORMATS } = _internal
+const { createPlugin, modelsOf, refused, row, bootModels, BASE, ORIGIN, ID, FORMATS } = _internal
 
 const auth = { type: "api", key: "el-key" }
 
@@ -260,6 +260,86 @@ describe("refused", () => {
     expect(refused(401, '{"detail":{"code":"quota_exceeded","message":"out"}}')).toEqual({ signIn: "kept", quota: true })
     expect(refused(402, '{"detail":{"code":"insufficient_credits"}}')).toEqual({ signIn: "kept", quota: true })
     expect(refused(403, '{"detail":{"code":"insufficient_permissions"}}')).toEqual({ signIn: "kept", quota: false })
+  })
+})
+
+// ElevenLabs' own answer to GET /v1/models for a key made without the
+// models_read permission (#1974): the dead-key type and code, and the real
+// reason in the legacy `status`.
+const MISSING_MODELS_READ = {
+  detail: {
+    status: "missing_permissions",
+    message: "Missing permission: models_read",
+    type: "authentication_error",
+    code: "unauthorized",
+  },
+}
+
+describe("a key missing a permission (#1974)", () => {
+  test("refused keeps the sign-in when the status names a missing permission", () => {
+    expect(refused(401, JSON.stringify(MISSING_MODELS_READ))).toEqual({ signIn: "kept", quota: false })
+    expect(refused(401, '{"detail":{"type":"authentication_error","code":"unauthorized","status":"insufficient_permissions"}}')).toEqual({ signIn: "kept", quota: false })
+  })
+  test("a status that names the key still expires it", () => {
+    expect(refused(401, '{"detail":{"status":"invalid_api_key","message":"Invalid API key"}}')).toEqual({ signIn: "expired", quota: false })
+    expect(refused(401, '{"detail":{"type":"authentication_error","code":"unauthorized","status":"invalid_api_key"}}')).toEqual({ signIn: "expired", quota: false })
+  })
+  test("the models hook keeps the sign-in and says which permission the key lacks", async () => {
+    const plugin = await createPlugin({ fetchImpl: fakeFetch([], { models: () => json(MISSING_MODELS_READ, 401) }) })
+    const err = await plugin.provider.models({ models: bootModels() }, { auth }).catch((e) => e)
+    expect(err).toBeInstanceOf(Error)
+    expect(err.signIn).toBeUndefined()
+    expect(err.message).toContain("models_read")
+  })
+  test("speech and the voice list keep the sign-in on the same refusal", async () => {
+    const missing = (perm) => json({ detail: { ...MISSING_MODELS_READ.detail, message: `Missing permission: ${perm}` } }, 401)
+    const spoke = await loader(fakeFetch([], { speech: () => missing("text_to_speech") }))
+    const res = await spoke.fetch(`${BASE}/audio/speech`, {
+      method: "POST",
+      body: JSON.stringify({ model: "eleven_v3", input: "Hi.", voice: "voiceAdam00000000000" }),
+    })
+    expect(res.status).toBe(401)
+    expect(res.headers.get("x-magpie-sign-in")).toBe("kept")
+    const listed = await loader(fakeFetch([], { voices: () => missing("voices_read") }))
+    const res2 = await listed.fetch(`${BASE}/audio/speech`, {
+      method: "POST",
+      body: JSON.stringify({ model: "eleven_v3", input: "Hi.", voice: "nova" }),
+    })
+    expect(res2.headers.get("x-magpie-sign-in")).toBe("kept")
+    expect(await res2.text()).toContain("voices_read")
+  })
+})
+
+// ElevenLabs' live answer to an sk_ key it doesn't know: 400, not 401.
+const INVALID_SK = {
+  detail: {
+    type: "authentication_error",
+    code: "invalid_api_key",
+    message: "API key is invalid.",
+    status: "invalid_api_key",
+    request_id: "16f08379282a2dba0f92895f0839aad3",
+    param: "api_key",
+  },
+}
+
+describe("a dead key ElevenLabs answers with 400", () => {
+  test("refused expires it, and leaves any other 400 alone", () => {
+    expect(refused(400, JSON.stringify(INVALID_SK))).toEqual({ signIn: "expired", quota: false })
+    expect(refused(400, '{"detail":{"type":"validation_error","code":"invalid_parameters","status":"invalid_parameters","param":"text"}}')).toEqual({ signIn: "kept", quota: false })
+    expect(refused(400, '{"detail":{"type":"invalid_request","code":"unauthorized"}}')).toEqual({ signIn: "kept", quota: false })
+  })
+  test("the models hook marks the sign-in expired", async () => {
+    const plugin = await createPlugin({ fetchImpl: fakeFetch([], { models: () => json(INVALID_SK, 400) }) })
+    await expect(plugin.provider.models({ models: bootModels() }, { auth })).rejects.toMatchObject({ signIn: "expired" })
+  })
+  test("speech says the sign-in expired", async () => {
+    const loaded = await loader(fakeFetch([], { speech: () => json(INVALID_SK, 400) }))
+    const res = await loaded.fetch(`${BASE}/audio/speech`, {
+      method: "POST",
+      body: JSON.stringify({ model: "eleven_v3", input: "Hi.", voice: "voiceAdam00000000000" }),
+    })
+    expect(res.status).toBe(400)
+    expect(res.headers.get("x-magpie-sign-in")).toBe("expired")
   })
 })
 

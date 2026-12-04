@@ -66,6 +66,11 @@ time to start answering.
   ignored the request, and 1.8M was refused by Google (error 3).
 - Google's refusal (error 3) also comes back when the model is not on your
   plan or requests come too fast; the message says so.
+- When Gemini fails to answer, it writes a fixed text as the reply ("I
+  encountered an error doing what you asked. Could you try again?" and
+  others) with HTTP 200, or an error code in the reply (1037 usage limit,
+  1052 model unavailable, 1060 network blocked). Either goes back as an
+  HTTP error (502, 429 or 503) that says which, never as the model's text.
 - Two requests at a time per account.
 - Text only: images and files in a request are left out.
 
@@ -96,4 +101,5 @@ time to start answering.
 - **保持登录**：Google 回复里更新的 Cookie 会存回账号；每十分钟按网页的方式续期；失效时先续期，再无窗口地打开同一个配置让 Chrome 自己续期，都不行才请你重新登录。
 - **模型**：登录后读取你账号自己的模型选择器（`otAQ7b`）。
 - **限制**：超过 60 万字符的请求直接返回 413；每个账号同时两个请求；图片和文件不会发出。
+- **出错时**：Gemini 没生成出回答时会用固定文字当回复（如 "I encountered an error doing what you asked. Could you try again?"，HTTP 200），或在回复里带错误码（1037 用量到顶、1052 模型不可用、1060 出口被限）；插件都按 HTTP 错误（502、429 或 503）返回并说明原因，不会当成模型的回答。
 - **没试过**：用插件的窗口真实登录 Google（Google 可能拒绝开着 DevTools 端口的浏览器登录，遇到请提 issue）；DBSC 是否会挡住续期；思考输出和付费模型。

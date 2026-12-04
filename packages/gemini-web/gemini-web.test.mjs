@@ -1,7 +1,7 @@
 import { test, expect } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
-import { Frames, GeminiError, MAX_PROMPT, MODELS, Session, clean, innerRequest, mergeSetCookie, modelHeader, outcome, pageTokens, parseModels, slug } from "./gemini.mjs"
+import { FAILURE_TEXTS, Frames, GeminiError, MAX_PROMPT, MODELS, Session, clean, failureText, innerRequest, mayBeFailure, mergeSetCookie, modelHeader, outcome, pageTokens, parseModels, slug } from "./gemini.mjs"
 import { browserArgs, googleCookies, onGemini, renew, signIn } from "./browser.mjs"
 import { _internal as I, cookiesOf, signInFailure } from "./index.mjs"
 import plugin from "./opencode.mjs"
@@ -130,6 +130,74 @@ test("a refusal with no content says why, not 'no content'", () => {
   expect(() => outcome(empty)).toThrow(GeminiError)
 })
 
+// #1968: what Gemini writes when it failed to answer, word for word as
+// github2lj got it from 4 Neon, with HTTP 200 and no error frame
+const FAILED = "I encountered an error doing what you asked. Could you try again?"
+// an error frame as StreamGenerate sends it: BardErrorInfo in slot 5
+const errorFrame = (code) => {
+  const row = JSON.stringify([["wrb.fr", null, null, null, null, [8, null, [["type.googleapis.com/assistant.boq.bard.application.BardErrorInfo", [code]]]]]])
+  return `)]}'\n\n${row.length + 2}\n${row}\n`
+}
+const thrown = (fn) => {
+  try {
+    fn()
+  } catch (e) {
+    return e
+  }
+  return null
+}
+
+test("Gemini's failure text is an error, not the model's answer (#1968)", () => {
+  const f = new Frames()
+  f.push(reply(PONG, FAILED))
+  f.end()
+  const e = thrown(() => outcome(f))
+  expect(e).toBeInstanceOf(GeminiError)
+  expect([e.status, e.code]).toEqual([502, "gemini_failed"])
+  expect(e.message).toContain(FAILED)
+  for (const t of FAILURE_TEXTS) expect(failureText(" " + t + "\n")).toBe(true)
+  expect(failureText("http://googleusercontent.com/card_content/3")).toBe(true)
+  // an answer that only begins like one is an answer
+  expect(failureText("I encountered an error doing what you asked: the file is missing.")).toBe(false)
+  expect(mayBeFailure("I encountered an err")).toBe(true)
+  expect(mayBeFailure("I encountered a bug")).toBe(false)
+  expect(mayBeFailure("")).toBe(false)
+})
+
+test("an error code in the reply is an error with its status, even after text", () => {
+  const cases = [
+    [1037, 429, "rate_limited"],
+    [1052, 502, "gemini_model_unavailable"],
+    [1060, 503, "gemini_blocked"],
+    [1013, 502, "gemini_temporary"],
+    [1234, 502, "gemini_error"],
+  ]
+  for (const [code, status, type] of cases) {
+    for (const raw of [errorFrame(code), reply(PONG, "half an ans") + errorFrame(code)]) {
+      const f = new Frames()
+      f.push(raw)
+      f.end()
+      const e = thrown(() => outcome(f))
+      expect([e?.status, e?.code]).toEqual([status, type])
+    }
+  }
+})
+
+test("Session.ask never streams the failure text, and streams an answer that starts like it", async () => {
+  const grow = (texts) => texts.map((t) => reply(PONG, t))
+  const g = fakeGoogle({ generate: () => grow(["I encountered", "I encountered an error doing", FAILED]) })
+  const seen = []
+  const e = await new Session({ cookies: COOKIES, fetchImpl: g }).ask("x", { onUpdate: (u) => seen.push(u.text) }).catch((e) => e)
+  expect(e.code).toBe("gemini_failed")
+  expect(seen.filter(Boolean)).toEqual([])
+  const real = "I encountered a bug: the loop never ends."
+  const g2 = fakeGoogle({ generate: () => grow(["I encountered", real]) })
+  const seen2 = []
+  const r = await new Session({ cookies: COOKIES, fetchImpl: g2 }).ask("x", { onUpdate: (u) => seen2.push(u.text) })
+  expect(r.text).toBe(real)
+  expect(seen2).toEqual([real])
+})
+
 test("code-run artifacts are taken out of the text", () => {
   expect(clean("a\n```python?code_reference&code_event_index=2\nprint(1)\n```\nb")).toBe("a\nb")
   expect(clean("```python\nprint(1)\n```")).toBe("```python\nprint(1)\n```")
@@ -147,6 +215,13 @@ test("the request is a temporary chat with the prompt inline", () => {
   const c = innerRequest("x", { hex: "95a4c0abcba24364", mode: 8 })
   expect([c[6], c[30], c[49], c[68], c[98]]).toEqual([[1], [], 40, 2, 1])
   expect(modelHeader({})).toBe(null)
+  // a picked model's mode and thinking level go in the request too, as
+  // the app sends them (#1968); Google's own pick (auto) has neither
+  const neon = innerRequest("x", { hex: "797f3d0293f288ad", mode: 3 })
+  expect([neon[79], neon[80]]).toEqual([3, 1])
+  const nh = JSON.parse(modelHeader({ hex: "797f3d0293f288ad", mode: 3 }))
+  expect([nh[14], nh[15]]).toEqual([neon[79], neon[80]])
+  expect([r[79], r[80]]).toEqual([null, null])
   const h = JSON.parse(modelHeader(MODELS["gemini-3.1-pro"]))
   expect([h[4], h[14]]).toEqual(["9d8ca3786ebdfbea", 3])
 })
@@ -459,6 +534,20 @@ test("a refusal goes back as an HTTP error, not a 200 stream", async () => {
   const res = await ask({ model: "gemini-auto", stream: true, messages: [{ role: "user", content: "ping" }] })
   expect(res.status).toBe(502)
   expect((await res.json()).error.type).toBe("gemini_refused")
+})
+
+test("the failure text goes back as an HTTP error, streamed or not (#1968)", async () => {
+  for (const stream of [true, false]) {
+    const { ask } = await load(fakeGoogle({ generate: () => [reply(PONG, FAILED)] }), SIGNED_IN)
+    const res = await ask({ model: "gemini-auto", stream, messages: [{ role: "user", content: "ping" }] })
+    expect(res.status).toBe(502)
+    const j = await res.json()
+    expect(j.error.type).toBe("gemini_failed")
+    expect(j.error.message).toContain(FAILED)
+  }
+  const { ask } = await load(fakeGoogle({ generate: () => [errorFrame(1037)] }), SIGNED_IN)
+  const res = await ask({ model: "gemini-auto", stream: true, messages: [{ role: "user", content: "ping" }] })
+  expect(res.status).toBe(429)
 })
 
 test("models: the account's picker list, or the built-in list marked as a fallback", async () => {
