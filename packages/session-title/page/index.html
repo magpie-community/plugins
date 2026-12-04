@@ -94,23 +94,23 @@
             <label class="check-row" for="targetClaudeCode">
               <span class="check-copy">
                 <span class="check-title">Claude Code CLI</span>
-                <span class="check-desc">Terminal session titles (preserves JSON {"title"} output contract).</span>
+                <span class="check-desc">Terminal session titles (opt-in; rewrites title system block while preserving billing/identity blocks, JSON {"title"}).</span>
               </span>
-              <input id="targetClaudeCode" type="checkbox" checked>
+              <input id="targetClaudeCode" type="checkbox">
             </label>
             <label class="check-row" for="targetCodex">
               <span class="check-copy">
                 <span class="check-title">Codex</span>
-                <span class="check-desc">Codex CLI &amp; Desktop thread titles (preserves base developer instructions).</span>
+                <span class="check-desc">Codex CLI &amp; Desktop thread titles (opt-in; keeps base instructions &amp; JSON {"title"} schema).</span>
               </span>
-              <input id="targetCodex" type="checkbox" checked>
+              <input id="targetCodex" type="checkbox">
             </label>
             <label class="check-row" for="targetDsh">
               <span class="check-copy">
                 <span class="check-title">DeepSeek Harness (dsh)</span>
-                <span class="check-desc">DSH automatic session titles (first-prompt &amp; all-prompts providers).</span>
+                <span class="check-desc">DSH automatic session titles (opt-in; first-prompt &amp; all-prompts on Anthropic/Chat).</span>
               </span>
-              <input id="targetDsh" type="checkbox" checked>
+              <input id="targetDsh" type="checkbox">
             </label>
             <label class="check-row" for="targetDesktopChat">
               <span class="check-copy">
@@ -202,10 +202,10 @@
             </div>
             <label class="check-row" for="sanitizeToggle">
               <span class="check-copy">
-                <span class="check-title">Sanitize model replies</span>
-                <span class="check-desc">Strip stray quotes or code fences, fix ｜ to 丨, and normalize branch slugs.</span>
+                <span class="check-title">Sanitize non-streamed replies</span>
+                <span class="check-desc">Opt-in: strip stray quotes or code fences, fix ｜ to 丨, and normalize branch slugs on buffered JSON replies (does not alter SSE streams).</span>
               </span>
-              <input id="sanitizeToggle" type="checkbox" checked>
+              <input id="sanitizeToggle" type="checkbox">
             </label>
           </div>
         </section>

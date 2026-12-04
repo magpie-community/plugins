@@ -57,7 +57,7 @@
   }
 
   var PRESET_IDS = ["zh-dated", "en-dated", "compact", "clean-zh", "clean-en"]
-  var DEFAULT_TARGETS = ["claude-desktop-code", "claude-code", "codex", "dsh"]
+  var DEFAULT_TARGETS = ["claude-desktop-code"]
   var DEFAULT_SYSTEM_INCLUDES = "You write short session titles"
   var DEFAULT_PROMPT_INCLUDES = "git branch name for a coding session"
 
@@ -211,7 +211,7 @@
       topicMaxChars: maxChars,
       branch: branchToggle ? branchToggle.checked === true : true,
       branchPrefix: branchPrefixInput && branchPrefixInput.value.trim() ? branchPrefixInput.value.trim() : "claude/",
-      sanitizeResponse: sanitizeToggle ? sanitizeToggle.checked === true : true,
+      sanitizeResponse: sanitizeToggle ? sanitizeToggle.checked === true : false,
       agents: parseList(agentsInput ? agentsInput.value : ""),
       models: parseList(modelsInput ? modelsInput.value : ""),
       today: todayInput ? todayInput.value.trim() : "",
@@ -296,7 +296,7 @@
 
     if (branchToggle) branchToggle.checked = opts.branch !== false
     if (branchPrefixInput) branchPrefixInput.value = typeof opts.branchPrefix === "string" && opts.branchPrefix.trim() ? opts.branchPrefix : "claude/"
-    if (sanitizeToggle) sanitizeToggle.checked = opts.sanitizeResponse !== false
+    if (sanitizeToggle) sanitizeToggle.checked = opts.sanitizeResponse === true
 
     if (agentsInput) agentsInput.value = Array.isArray(opts.agents) ? opts.agents.join(", ") : ""
     if (modelsInput) modelsInput.value = Array.isArray(opts.models) ? opts.models.join(", ") : ""
@@ -408,7 +408,7 @@
       targets: DEFAULT_TARGETS,
       branch: true,
       branchPrefix: "claude/",
-      sanitizeResponse: true,
+      sanitizeResponse: false,
       systemIncludes: DEFAULT_SYSTEM_INCLUDES,
       promptIncludes: DEFAULT_PROMPT_INCLUDES,
       prompt: "",

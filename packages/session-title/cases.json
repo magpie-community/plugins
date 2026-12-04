@@ -176,34 +176,50 @@
     }
   },
   {
-    "name": "claude-code CLI title request keeps sibling system block and cleans JSON reply",
+    "name": "claude-code CLI title request keeps billing and identity blocks byte-identical and cleans non-streamed JSON reply when opted in",
     "options": {
+      "targets": ["claude-code"],
+      "sanitizeResponse": true,
       "prompt": "Format title as {rule} for: {session_description}. Return JSON {\"title\": \"...\"}",
       "today": "12.3"
     },
     "request": {
       "model": "claude-haiku-4-5",
+      "tools": [],
       "system": [
-        { "type": "text", "text": "x-anthropic-billing-header: cc" },
-        { "type": "text", "text": "You are naming a coding session. Write 3-6 words." }
+        { "type": "text", "text": "x-anthropic-billing-header: cc_version=2.1.316; cc_entrypoint=cli" },
+        { "type": "text", "text": "You are Claude Code, Anthropic's official CLI for Claude." },
+        { "type": "text", "text": "You are naming a coding session so the user can pick it out of a long list of sessions. Return JSON with a single \"title\" field." }
       ],
       "messages": [
         {
           "role": "user",
-          "content": "Generate a title:\n<session>Fix timeout in webhook worker</session>"
+          "content": [
+            {
+              "type": "text",
+              "text": "<session>\nFix timeout in webhook worker\n</session>\n\nWrite the title in the predominant language of the session — a stray word or code token in another language doesn't change it, and neither does the English of these instructions."
+            }
+          ]
         }
       ]
     },
     "expect_request": {
       "model": "claude-haiku-4-5",
+      "tools": [],
       "system": [
-        { "type": "text", "text": "x-anthropic-billing-header: cc" },
+        { "type": "text", "text": "x-anthropic-billing-header: cc_version=2.1.316; cc_entrypoint=cli" },
+        { "type": "text", "text": "You are Claude Code, Anthropic's official CLI for Claude." },
         { "type": "text", "text": "You write short session titles. Return JSON with a single \"title\" field." }
       ],
       "messages": [
         {
           "role": "user",
-          "content": "Format title as 12.3 | {verb}丨{topic} for: Fix timeout in webhook worker. Return JSON {\"title\": \"...\"}"
+          "content": [
+            {
+              "type": "text",
+              "text": "Format title as 12.3 | {verb}丨{topic} for: \nFix timeout in webhook worker\n. Return JSON {\"title\": \"...\"}"
+            }
+          ]
         }
       ]
     },
@@ -270,8 +286,9 @@
     }
   },
   {
-    "name": "onResponse sanitizes XML title quotes, full-width bar, and branch slug",
+    "name": "onResponse sanitizes non-streamed XML title quotes, full-width bar, and branch slug when opted in",
     "options": {
+      "sanitizeResponse": true,
       "prompt": "T: {session_description} <title>x</title> <branch>claude/x</branch>",
       "today": "12.3"
     },
@@ -316,6 +333,7 @@
     "name": "onResponse leaves HTTP error responses untouched",
     "status": 429,
     "options": {
+      "sanitizeResponse": true,
       "prompt": "T: {session_description} <title>x</title>",
       "today": "12.3",
       "branch": false
@@ -350,12 +368,13 @@
     }
   },
   {
-    "name": "custom matcher rewrites OpenAI Chat protocol and cleans plain reply",
+    "name": "custom matcher rewrites OpenAI Chat protocol and cleans non-streamed plain reply",
     "ctx": {
       "protocol": "chat"
     },
     "options": {
       "targets": [],
+      "sanitizeResponse": true,
       "rule": "[{verb}] {topic}",
       "prompt": "Name this: {session_description}",
       "matchers": [
@@ -404,12 +423,13 @@
     }
   },
   {
-    "name": "custom matcher rewrites OpenAI Responses protocol and cleans output_text",
+    "name": "custom matcher on OpenAI Responses keeps instructions byte-identical even with rewriteSystem",
     "ctx": {
       "protocol": "responses"
     },
     "options": {
       "targets": [],
+      "sanitizeResponse": true,
       "prompt": "Title for {session_description}",
       "matchers": [
         {
@@ -434,7 +454,7 @@
     },
     "expect_request": {
       "model": "gpt-5-mini",
-      "instructions": "You write short session titles. Reply with only the title.",
+      "instructions": "Summarize into a title.",
       "input": [
         {
           "role": "user",
@@ -466,6 +486,7 @@
     },
     "options": {
       "targets": [],
+      "sanitizeResponse": true,
       "prompt": "Gemini title: {session_description}",
       "matchers": [
         {
@@ -570,23 +591,34 @@
     }
   },
   {
-    "name": "codex thread title preserves developer instructions and environment_context",
+    "name": "codex 0.172 thread_title preserves instructions, text.format schema and environment_context",
     "ctx": {
       "protocol": "responses"
     },
     "options": {
+      "targets": ["codex"],
       "prompt": "CODEX: {session_description} @ {today}",
       "today": "12.3"
     },
     "request": {
-      "model": "gpt-5.1-codex",
+      "model": "gpt-5.2-codex",
+      "stream": true,
+      "instructions": "You are Codex, based on GPT-5. You are running as a coding agent in the Codex CLI on a user's computer.",
       "tools": [],
+      "text": {
+        "format": {
+          "type": "json_schema",
+          "name": "codex_output_schema",
+          "strict": true,
+          "schema": {
+            "type": "object",
+            "properties": { "title": { "type": "string" } },
+            "required": ["title"],
+            "additionalProperties": false
+          }
+        }
+      },
       "input": [
-        {
-          "type": "message",
-          "role": "developer",
-          "content": [{ "type": "input_text", "text": "You are a coding agent running in the Codex CLI." }]
-        },
         {
           "type": "message",
           "role": "user",
@@ -598,21 +630,31 @@
           "content": [
             {
               "type": "input_text",
-              "text": "Generate a concise, single-line task title of at most 36 characters and under five words where possible. Do not answer the request.\n\nUser prompt:\nFix flaky websocket reconnect test"
+              "text": "Generate a concise, single-line task title of at most 36 characters and under five words where possible. Start with an imperative verb. Do not answer the request.\n\nUser prompt:\nFix flaky websocket reconnect test"
             }
           ]
         }
       ]
     },
     "expect_request": {
-      "model": "gpt-5.1-codex",
+      "model": "gpt-5.2-codex",
+      "stream": true,
+      "instructions": "You are Codex, based on GPT-5. You are running as a coding agent in the Codex CLI on a user's computer.",
       "tools": [],
+      "text": {
+        "format": {
+          "type": "json_schema",
+          "name": "codex_output_schema",
+          "strict": true,
+          "schema": {
+            "type": "object",
+            "properties": { "title": { "type": "string" } },
+            "required": ["title"],
+            "additionalProperties": false
+          }
+        }
+      },
       "input": [
-        {
-          "type": "message",
-          "role": "developer",
-          "content": [{ "type": "input_text", "text": "You are a coding agent running in the Codex CLI." }]
-        },
         {
           "type": "message",
           "role": "user",
@@ -621,23 +663,7 @@
         {
           "type": "message",
           "role": "user",
-          "content": [{ "type": "input_text", "text": "CODEX: Fix flaky websocket reconnect test @ 12.3" }]
-        }
-      ]
-    },
-    "response": {
-      "output": [
-        {
-          "type": "message",
-          "content": [{ "type": "output_text", "text": "\"12.3 | 修复｜WebSocket重连测试\"" }]
-        }
-      ]
-    },
-    "expect_response": {
-      "output": [
-        {
-          "type": "message",
-          "content": [{ "type": "output_text", "text": "12.3 | 修复丨WebSocket重连测试" }]
+          "content": [{ "type": "input_text", "text": "CODEX: Fix flaky websocket reconnect test @ 12.3\n\nReturn JSON with a single \"title\" field." }]
         }
       ]
     }
@@ -648,11 +674,14 @@
       "protocol": "responses"
     },
     "options": {
+      "targets": ["codex"],
       "prompt": "CODEX: {session_description}",
       "today": "12.3"
     },
     "request": {
-      "model": "gpt-5.1-codex",
+      "model": "gpt-5.2-codex",
+      "stream": true,
+      "instructions": "You are Codex, based on GPT-5.",
       "tools": [{ "type": "function", "name": "shell" }],
       "input": [
         {
@@ -669,20 +698,22 @@
     }
   },
   {
-    "name": "dsh first-prompt title rewrites system and extracts JSON messages on chat",
+    "name": "dsh first-prompt streamed title rewrites system and extracts JSON messages on chat",
     "ctx": {
       "protocol": "chat"
     },
     "options": {
+      "targets": ["dsh"],
       "prompt": "DSH: {session_description} @ {today}",
       "today": "12.3"
     },
     "request": {
       "model": "deepseek-chat",
+      "stream": true,
       "messages": [
         {
           "role": "system",
-          "content": "Create a concise title for an AI coding-assistant session from the supplied human messages."
+          "content": "Create a concise title for an AI coding-assistant session from the supplied human messages.\nReturn only the title on one line, **in plain text of natural language**, with no quotes, prefix, explanation, Markdown, XML, or terminal control codes. No code is allowed.\nUse the language of the messages.\nAim for about 5 words in non-CJK languages or 10 CJK characters.\nIf the messages give little to name, still return a short best-effort title, such as Greeting, instead of explaining."
         },
         {
           "role": "user",
@@ -692,6 +723,7 @@
     },
     "expect_request": {
       "model": "deepseek-chat",
+      "stream": true,
       "messages": [
         {
           "role": "system",
@@ -702,40 +734,22 @@
           "content": "DSH: 排查 Redis 连接池泄漏 @ 12.3"
         }
       ]
-    },
-    "response": {
-      "choices": [
-        {
-          "message": {
-            "role": "assistant",
-            "content": "\"12.3 | 排查｜Redis连接池泄漏\""
-          }
-        }
-      ]
-    },
-    "expect_response": {
-      "choices": [
-        {
-          "message": {
-            "role": "assistant",
-            "content": "12.3 | 排查丨Redis连接池泄漏"
-          }
-        }
-      ]
     }
   },
   {
-    "name": "dsh all-prompts refresh extracts currentTitle and messages on anthropic",
+    "name": "dsh all-prompts streamed refresh extracts currentTitle and messages on anthropic",
     "ctx": {
       "protocol": "anthropic"
     },
     "options": {
+      "targets": ["dsh"],
       "prompt": "DSH-UPDATE:\n{session_description}",
       "today": "12.3"
     },
     "request": {
       "model": "deepseek-chat",
-      "system": "Create a concise title for an AI coding-assistant session from the supplied human messages.",
+      "stream": true,
+      "system": "Create a concise title for an AI coding-assistant session from the supplied human messages.\nReturn only the title on one line, **in plain text of natural language**, with no quotes, prefix, explanation, Markdown, XML, or terminal control codes. No code is allowed.\nUse the language of the messages.\nAim for about 5 words in non-CJK languages or 10 CJK characters.\nIf the messages give little to name, still return a short best-effort title, such as Greeting, instead of explaining.",
       "messages": [
         {
           "role": "user",
@@ -745,6 +759,7 @@
     },
     "expect_request": {
       "model": "deepseek-chat",
+      "stream": true,
       "system": "You write short session titles. Reply with only the title.",
       "messages": [
         {
@@ -755,9 +770,8 @@
     }
   },
   {
-    "name": "sanitizeResponse false leaves model output unmodified",
+    "name": "default sanitizeResponse off leaves model output unmodified",
     "options": {
-      "sanitizeResponse": false,
       "prompt": "T: {session_description} <title>x</title>",
       "branch": false
     },

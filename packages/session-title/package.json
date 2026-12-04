@@ -45,10 +45,7 @@
       "enabled": true,
       "preset": "zh-dated",
       "targets": [
-        "claude-desktop-code",
-        "claude-code",
-        "codex",
-        "dsh"
+        "claude-desktop-code"
       ],
       "rule": "{date} | {verb}丨{topic}",
       "verbs": [
@@ -88,7 +85,7 @@
       "branch": true,
       "branchPrefix": "claude/",
       "dateFormat": "M.D",
-      "sanitizeResponse": true,
+      "sanitizeResponse": false,
       "prompt": "",
       "today": ""
     }

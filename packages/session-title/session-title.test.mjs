@@ -18,12 +18,13 @@ function run(options, content = "git branch name for a coding session\n<descript
   return mod.onRequest(request(content), { protocol: "anthropic", options, state: {}, ...extraCtx })
 }
 
-test("the default rule builds the title prompt", () => {
+test("the default rule builds the exact 0.1.0 title prompt", () => {
   const out = run({ today: "12.3" })
   const text = out.messages[0].content
   expect(text).toContain("Title format (exact): 12.3 | {verb}丨{topic}")
   expect(text).toContain("调研 排查 优化")
   expect(text).toContain("at most 12 characters")
+  expect(text).toContain("If it is a question or discussion, still pick the closest verb and use the topic;")
   expect(text).toContain("<title>12.3 | 排查丨移动端登录按钮失效</title>")
   expect(text).toContain("<branch>claude/mobile-login-button-bug</branch>")
   expect(text).toContain("<description>Fix login</description>")
@@ -35,7 +36,6 @@ test("verbs and the topic length are configurable", () => {
   expect(text).toContain("整理 归档")
   expect(text).not.toContain("调研 排查")
   expect(text).toContain("at most 8 characters")
-  // Dynamic example synthesis keeps examples consistent with custom verbs
   expect(text).toContain("<title>12.3 | 整理丨移动端登录按钮失效</title>")
   expect(text).toContain("<title>12.3 | 归档丨竞品语音方向</title>")
 })
@@ -89,6 +89,76 @@ test("the date format is configurable including YY token", () => {
   expect(out2.messages[0].content).toMatch(/Title format \(exact\): \d{2}\.\d{2}\.\d{2} \{topic\}/)
 })
 
+describe("0.1.0 defaults preserved (opt-in targets and no default cap/sanitization)", () => {
+  test("claude-code, codex, and dsh title requests pass through unchanged with no options set", () => {
+    const claudeCodeReq = {
+      model: "claude-haiku-4-5",
+      tools: [],
+      system: [
+        { type: "text", text: "x-anthropic-billing-header: cc_version=2.1.316; cc_entrypoint=cli" },
+        { type: "text", text: "You are Claude Code, Anthropic's official CLI for Claude." },
+        { type: "text", text: "You are naming a coding session so the user can pick it out." },
+      ],
+      messages: [
+        {
+          role: "user",
+          content: [{ type: "text", text: "<session>\nFix timeout\n</session>\n\nWrite the title in the predominant language of the session." }],
+        },
+      ],
+    }
+    expect(mod.onRequest(claudeCodeReq, { protocol: "anthropic", options: {}, state: {} })).toBeUndefined()
+
+    const codexReq = {
+      model: "gpt-5.2-codex",
+      stream: true,
+      instructions: "You are Codex, based on GPT-5.",
+      tools: [],
+      text: {
+        format: {
+          type: "json_schema",
+          name: "codex_output_schema",
+          strict: true,
+          schema: { type: "object", properties: { title: { type: "string" } }, required: ["title"], additionalProperties: false },
+        },
+      },
+      input: [
+        {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: "Generate a concise, single-line task title of at most 36 characters.\n\nUser prompt:\nFix flaky test" }],
+        },
+      ],
+    }
+    expect(mod.onRequest(codexReq, { protocol: "responses", options: {}, state: {} })).toBeUndefined()
+
+    const dshReq = {
+      model: "deepseek-chat",
+      stream: true,
+      messages: [
+        { role: "system", content: "Create a concise title for an AI coding-assistant session from the supplied human messages." },
+        { role: "user", content: 'Generate the session title from this JSON array of human messages:\n[{"seq":1,"text":"Fix leak"}]' },
+      ],
+    }
+    expect(mod.onRequest(dshReq, { protocol: "chat", options: {}, state: {} })).toBeUndefined()
+  })
+
+  test("descriptions are uncapped by default and replies are not rewritten unless sanitizeResponse is opted in", () => {
+    const longDesc = "x".repeat(5500)
+    const ctx = { protocol: "anthropic", options: { today: "12.3" }, state: {} }
+    const out = mod.onRequest(
+      request(`git branch name for a coding session\n<description>${longDesc}</description>`),
+      ctx,
+    )
+    expect(out.messages[0].content).toContain(longDesc)
+
+    const res = mod.onResponse(
+      { content: [{ type: "text", text: '<title>"12.3 | 排查｜测试"</title>' }] },
+      { ...ctx, status: 200 },
+    )
+    expect(res).toBeUndefined()
+  })
+})
+
 describe("presets and dynamic example synthesis", () => {
   test("en-dated preset formats English dated titles without claiming two-character verbs", () => {
     const out = run({ preset: "en-dated", today: "12.3" })
@@ -113,6 +183,7 @@ describe("presets and dynamic example synthesis", () => {
     const zh = run({ preset: "clean-zh" }).messages[0].content
     expect(zh).toContain("Title format (exact): {topic}")
     expect(zh).not.toContain("- {verb}:")
+    expect(zh).toContain("still follow the format and use the topic")
     expect(zh).toContain("<title>移动端登录按钮失效</title>")
 
     const en = run({ preset: "clean-en" }).messages[0].content
@@ -154,7 +225,7 @@ describe("placeholder and extraction safety", () => {
     expect(out.messages[0].content).toBe(`D: ${inner} <title>x</title>`)
   })
 
-  test("maxDescriptionChars truncates without splitting UTF-16 surrogate pairs", () => {
+  test("maxDescriptionChars truncates without splitting UTF-16 surrogate pairs when configured", () => {
     const emoji = "😀"
     const longText = "a".repeat(99) + emoji + "tail"
     const out = run(
@@ -163,7 +234,6 @@ describe("placeholder and extraction safety", () => {
     )
     const desc = out.messages[0].content.replace("<title>x</title>", "")
     expect(desc).toBe("a".repeat(99))
-    // No unpaired high surrogate at the end
     const last = desc.charCodeAt(desc.length - 1)
     expect(last < 0xd800 || last > 0xdbff).toBe(true)
   })
@@ -194,13 +264,14 @@ describe("stability, immutability, and fuzz resilience", () => {
     const reqBody = {
       model: "claude-haiku-4-5",
       system: [
-        { type: "text", text: "x-anthropic-billing-header: 1" },
+        { type: "text", text: "x-anthropic-billing-header: cc_version=2.1.316" },
+        { type: "text", text: "You are Claude Code, Anthropic's official CLI for Claude." },
         { type: "text", text: "You are naming a coding session." },
       ],
-      messages: [{ role: "user", content: [{ type: "text", text: "<session>Refactor router</session>" }] }],
+      messages: [{ role: "user", content: [{ type: "text", text: "<session>\nRefactor router\n</session>" }] }],
     }
     const reqSnap = JSON.stringify(reqBody)
-    const ctx = { protocol: "anthropic", options: { today: "12.3" }, state: {} }
+    const ctx = { protocol: "anthropic", options: { targets: ["claude-code"], sanitizeResponse: true, today: "12.3" }, state: {} }
     const outReq = mod.onRequest(reqBody, ctx)
     expect(outReq).toBeDefined()
     expect(JSON.stringify(reqBody)).toBe(reqSnap)
@@ -210,6 +281,21 @@ describe("stability, immutability, and fuzz resilience", () => {
     const outRes = mod.onResponse(resBody, { ...ctx, status: 200 })
     expect(outRes).toBeDefined()
     expect(JSON.stringify(resBody)).toBe(resSnap)
+  })
+
+  test("claude-code passes through unchanged when system marker is split across blocks (never touches billing header)", () => {
+    const splitReq = {
+      model: "claude-haiku-4-5",
+      tools: [],
+      system: [
+        { type: "text", text: "x-anthropic-billing-header: cc_version=2.1.316" },
+        { type: "text", text: "You are naming" },
+        { type: "text", text: "a coding session." },
+      ],
+      messages: [{ role: "user", content: [{ type: "text", text: "<session>\nFix bug\n</session>" }] }],
+    }
+    const out = mod.onRequest(splitReq, { protocol: "anthropic", options: { targets: ["claude-code"], today: "12.3" }, state: {} })
+    expect(out).toBeUndefined()
   })
 
   test("malformed inputs and fuzz options never throw", () => {
@@ -234,8 +320,8 @@ describe("stability, immutability, and fuzz resilience", () => {
     expect(() => mod.onResponse({ content: [{ type: "text", text: "{broken json" }] }, { status: 200, state: { sessionTitle: { outputFormat: "json", sanitizeResponse: true } } })).not.toThrow()
   })
 
-  test("onResponse caps excessively long titles at 200 chars and branch at 60 chars", () => {
-    const ctx = { protocol: "anthropic", options: { today: "12.3" }, state: {} }
+  test("onResponse caps excessively long titles at 200 chars and branch at 60 chars when opted in", () => {
+    const ctx = { protocol: "anthropic", options: { today: "12.3", sanitizeResponse: true }, state: {} }
     mod.onRequest(request("git branch name for a coding session\n<description>x</description>"), ctx)
     const longTitle = "A".repeat(260)
     const longBranch = "claude/" + "segment-".repeat(20)
@@ -262,12 +348,27 @@ describe("stability, immutability, and fuzz resilience", () => {
   })
 })
 
-describe("codex and dsh built-in targets", () => {
-  test("codex recent conversation update builds plain-text prompt without touching instructions", () => {
+describe("opt-in codex and dsh targets", () => {
+  test("codex built-in prompt matches Codex 0.172 JSON schema contract and keeps instructions & text.format byte-identical", () => {
+    const textFormat = {
+      format: {
+        type: "json_schema",
+        name: "codex_output_schema",
+        strict: true,
+        schema: {
+          type: "object",
+          properties: { title: { type: "string" } },
+          required: ["title"],
+          additionalProperties: false,
+        },
+      },
+    }
     const body = {
       model: "gpt-5.2-codex",
+      stream: true,
       instructions: "Codex official instructions",
       tools: [],
+      text: textFormat,
       input: [
         {
           type: "message",
@@ -284,56 +385,62 @@ describe("codex and dsh built-in targets", () => {
         },
       ],
     }
-    const out = mod.onRequest(body, { protocol: "responses", options: { preset: "en-dated", today: "12.3" }, state: {} })
+    const out = mod.onRequest(body, {
+      protocol: "responses",
+      options: { targets: ["codex"], preset: "en-dated", today: "12.3" },
+      state: {},
+    })
     expect(out.instructions).toBe("Codex official instructions")
+    expect(out.text).toEqual(textFormat)
     const text = out.input[0].content[0].text
     expect(text).toContain("Title format (exact): 12.3 | {verb}: {topic}")
-    expect(text).toContain("Reply with only the single-line title")
+    expect(text).toContain('Return JSON with a single "title" field')
+    expect(text).toContain('{"title":"12.3 | Debug: Mobile login button"}')
+    expect(text).not.toContain("Reply with only the single-line title")
     expect(text).not.toContain("<title>")
     expect(text).toContain("User: Add retry jitter to worker")
   })
 
-  test("dsh skips requests carrying tool declarations and handles malformed JSON gracefully", () => {
-    const withTools = {
-      model: "deepseek-chat",
-      tools: [{ type: "function", function: { name: "read_file" } }],
-      messages: [
-        { role: "user", content: "Generate the session title from this JSON array of human messages:\n[{\"text\":\"hi\"}]" },
-      ],
-    }
-    expect(mod.onRequest(withTools, { protocol: "chat", options: { today: "12.3" }, state: {} })).toBeUndefined()
-
-    const rawFallback = {
-      model: "deepseek-chat",
-      messages: [
-        { role: "system", content: "Create a concise title for an AI coding-assistant session." },
-        { role: "user", content: "Generate the session title from this JSON array of human messages:\nnot-json-body" },
-      ],
-    }
-    const out = mod.onRequest(rawFallback, { protocol: "chat", options: { today: "12.3" }, state: {} })
-    expect(out.messages[0].content).toBe("You write short session titles. Reply with only the title.")
-    expect(out.messages[1].content).toContain("not-json-body")
-    expect(out.messages[1].content).toContain("Title format (exact): 12.3 | {verb}丨{topic}")
-  })
-
-  test("targets option can selectively disable codex or dsh", () => {
-    const body = {
-      model: "gpt-5.1-codex",
+  test("dsh runs only on anthropic/chat (never touches Responses instructions) and skips tool-bearing turns", () => {
+    const responsesBody = {
+      model: "gpt-5.2-codex",
+      stream: true,
+      instructions: "Base Codex instructions",
       tools: [],
       input: [
         {
           type: "message",
           role: "user",
-          content: [{ type: "input_text", text: "Generate a concise, single-line task title.\n\nUser prompt:\nFix build" }],
+          content: [{ type: "input_text", text: 'Generate the session title from this JSON array of human messages:\n[{"seq":1,"text":"hi"}]' }],
         },
       ],
     }
-    const skipped = mod.onRequest(body, {
-      protocol: "responses",
-      options: { targets: ["claude-desktop-code", "claude-code"], today: "12.3" },
-      state: {},
-    })
-    expect(skipped).toBeUndefined()
+    expect(
+      mod.onRequest(responsesBody, { protocol: "responses", options: { targets: ["dsh"], today: "12.3" }, state: {} }),
+    ).toBeUndefined()
+
+    const withTools = {
+      model: "deepseek-chat",
+      stream: true,
+      tools: [{ type: "function", function: { name: "read_file" } }],
+      messages: [
+        { role: "user", content: 'Generate the session title from this JSON array of human messages:\n[{"text":"hi"}]' },
+      ],
+    }
+    expect(mod.onRequest(withTools, { protocol: "chat", options: { targets: ["dsh"], today: "12.3" }, state: {} })).toBeUndefined()
+
+    const rawFallback = {
+      model: "deepseek-chat",
+      stream: true,
+      messages: [
+        { role: "system", content: "Create a concise title for an AI coding-assistant session from the supplied human messages." },
+        { role: "user", content: "Generate the session title from this JSON array of human messages:\nnot-json-body" },
+      ],
+    }
+    const out = mod.onRequest(rawFallback, { protocol: "chat", options: { targets: ["dsh"], today: "12.3" }, state: {} })
+    expect(out.messages[0].content).toBe("You write short session titles. Reply with only the title.")
+    expect(out.messages[1].content).toContain("not-json-body")
+    expect(out.messages[1].content).toContain("Title format (exact): 12.3 | {verb}丨{topic}")
   })
 })
 

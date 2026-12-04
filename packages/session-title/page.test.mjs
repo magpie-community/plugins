@@ -137,7 +137,7 @@ async function boot({ current = {}, lang = "en", failGet = false, failSet = fals
 }
 
 describe("settings page sandbox & static audit", () => {
-  test("ships English HTML, zero inline scripts/styles, zero network or storage calls", () => {
+  test("ships English HTML, zero inline scripts/styles, zero network or storage calls, and opt-in checkboxes unticked", () => {
     expect(htmlSource).toContain('<html lang="en">')
     const scripts = [...htmlSource.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)]
     expect(scripts.length).toBeGreaterThan(0)
@@ -147,6 +147,14 @@ describe("settings page sandbox & static audit", () => {
     }
     expect(htmlSource).not.toMatch(/<style[\s>]/i)
     expect(htmlSource).not.toMatch(/\son[a-z]+\s*=/i)
+
+    // Only Claude Desktop Code is checked by default in index.html
+    expect(htmlSource).toMatch(/<input id="targetDesktopCode"[^>]*checked/i)
+    for (const id of ["targetClaudeCode", "targetCodex", "targetDsh", "targetDesktopChat", "sanitizeToggle"]) {
+      const m = new RegExp(`<input id="${id}"[^>]*>`, "i").exec(htmlSource)
+      expect(m).not.toBeNull()
+      expect(m[0]).not.toMatch(/\bchecked\b/i)
+    }
 
     for (const src of [i18nSource, appSource]) {
       expect(src).not.toMatch(/\bfetch\s*\(/)
@@ -163,7 +171,7 @@ describe("settings page sandbox & static audit", () => {
 })
 
 describe("settings page interactions", () => {
-  test("loads options, preserves unknown keys, and saves edits cleanly", async () => {
+  test("loads 0.1.0 defaults (desktop code only, sanitize off), preserves unknown keys, and saves edits cleanly", async () => {
     const current = {
       today: "12.3",
       matchers: [{ protocol: "chat", systemIncludes: "Name chat" }],
@@ -173,10 +181,17 @@ describe("settings page interactions", () => {
     expect(document.nodes.settingsFieldset.disabled).toBe(false)
     expect(document.nodes.saveButton.disabled).toBe(true)
     expect(document.nodes.preservedNote.hidden).toBe(false)
+    expect(document.nodes.targetDesktopCode.checked).toBe(true)
+    expect(document.nodes.targetClaudeCode.checked).toBe(false)
+    expect(document.nodes.targetCodex.checked).toBe(false)
+    expect(document.nodes.targetDsh.checked).toBe(false)
+    expect(document.nodes.targetDesktopChat.checked).toBe(false)
+    expect(document.nodes.sanitizeToggle.checked).toBe(false)
     expect(document.nodes.previewTitle1.textContent).toBe("12.3 | 排查丨移动端登录按钮失效")
     expect(document.nodes.previewBranch1.textContent).toBe("claude/mobile-login-button-bug")
 
-    // Toggle chat target and update rule
+    document.nodes.targetCodex.checked = true
+    document.nodes.targetCodex.dispatch("change")
     document.nodes.targetDesktopChat.checked = true
     document.nodes.targetDesktopChat.dispatch("change")
     expect(document.nodes.saveButton.disabled).toBe(false)
@@ -188,7 +203,8 @@ describe("settings page interactions", () => {
     expect(writes).toHaveLength(1)
     expect(writes[0].customExtra).toBe("keep-me")
     expect(writes[0].matchers).toEqual(current.matchers)
-    expect(writes[0].targets).toEqual(["claude-desktop-code", "claude-code", "codex", "dsh", "claude-desktop-chat"])
+    expect(writes[0].targets).toEqual(["claude-desktop-code", "codex", "claude-desktop-chat"])
+    expect(writes[0].sanitizeResponse).toBe(false)
     expect(document.nodes.formMessage.textContent).toBe("Saved.")
     expect(document.nodes.saveButton.disabled).toBe(true)
   })
@@ -224,11 +240,24 @@ describe("settings page interactions", () => {
     expect(document.nodes.previewBranchRow.hidden).toBe(true)
   })
 
-  test("reset defaults restores zh-dated settings as unsaved", async () => {
-    const { document } = await boot({ current: { preset: "compact", rule: "[{verb}] {topic}", branch: false } })
+  test("reset defaults restores 0.1.0 defaults (desktop code only, sanitize off) as unsaved", async () => {
+    const { document } = await boot({
+      current: {
+        preset: "compact",
+        rule: "[{verb}] {topic}",
+        targets: ["claude-desktop-code", "claude-code", "codex", "dsh"],
+        sanitizeResponse: true,
+        branch: false,
+      },
+    })
     expect(document.nodes.previewBadge.textContent).toBe("compact")
     document.nodes.resetButton.dispatch("click")
     expect(document.nodes.ruleInput.value).toBe("{date} | {verb}丨{topic}")
+    expect(document.nodes.targetDesktopCode.checked).toBe(true)
+    expect(document.nodes.targetClaudeCode.checked).toBe(false)
+    expect(document.nodes.targetCodex.checked).toBe(false)
+    expect(document.nodes.targetDsh.checked).toBe(false)
+    expect(document.nodes.sanitizeToggle.checked).toBe(false)
     expect(document.nodes.branchToggle.checked).toBe(true)
     expect(document.nodes.saveButton.disabled).toBe(false)
     expect(document.nodes.formMessage.textContent).toBe("Reset to defaults (unsaved).")
