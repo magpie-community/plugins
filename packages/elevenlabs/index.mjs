@@ -98,19 +98,27 @@ const QUOTA_CODES = new Set(["quota_exceeded", "insufficient_credits", "payment_
 // refused says what a vendor refusal means for the sign-in, and whether it
 // is the account's credits: "expired" only when ElevenLabs says the key
 // itself is invalid; "kept" for a permission refusal, a quota or a rate
-// limit. Its body is {"detail": {type, code, message}}; a body that names
-// neither keeps the sign-in — a 401 is also how ElevenLabs sends
+// limit. Its body is {"detail": {type, code, message, status}}; a body that
+// names neither keeps the sign-in — a 401 is also how ElevenLabs sends
 // quota_exceeded, and an account out of credits is not signed out.
+//
+// `status` is the docs' legacy field, but it is where ElevenLabs names the
+// reason when type and code are generic: a key made without a permission
+// (models_read, voices_read…) gets 401 authentication_error/unauthorized
+// with status "missing_permissions" (#1974), and the key still speaks. So
+// a status that names something other than the key keeps the sign-in.
 function refused(status, text) {
   let detail
   try {
     detail = JSON.parse(text)?.detail
   } catch {}
-  const code = String(detail?.code ?? detail?.status ?? "").toLowerCase()
+  const code = String(detail?.code ?? "").toLowerCase()
+  const reason = String(detail?.status ?? "").toLowerCase()
   const type = String(detail?.type ?? "").toLowerCase()
-  const quota = status === 402 || QUOTA_CODES.has(code) || type === "payment_required"
+  const quota = status === 402 || QUOTA_CODES.has(code) || QUOTA_CODES.has(reason) || type === "payment_required"
+  const named = reason ? AUTH_CODES.has(reason) : AUTH_CODES.has(code) || type === "authentication_error"
   return {
-    signIn: status === 401 && !quota && (AUTH_CODES.has(code) || type === "authentication_error") ? "expired" : "kept",
+    signIn: status === 401 && !quota && named ? "expired" : "kept",
     quota,
   }
 }
@@ -344,7 +352,8 @@ function createPlugin({ fetchImpl = globalThis.fetch } = {}) {
           }
           // a permission refusal, a quota or a rate limit keeps the
           // sign-in and the list magpie had; the editor says why
-          throw new Error(verdict.quota ? `ElevenLabs has no credits for this key: ${why}` : `ElevenLabs could not list its models: ${why}`)
+          const perm = /models_read/i.test(why) ? " (give the key the models_read permission at elevenlabs.io → Settings → API keys)" : ""
+          throw new Error(verdict.quota ? `ElevenLabs has no credits for this key: ${why}` : `ElevenLabs could not list its models: ${why}${perm}`)
         }
         let body
         try {
