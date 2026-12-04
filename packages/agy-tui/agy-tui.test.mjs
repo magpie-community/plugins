@@ -958,6 +958,39 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     })
   }, 30_000)
 
+  // Claude Code sends a reminder beside a tool_result, and a tool's image
+  // comes in a user message after its result (magpie's gateway): the
+  // result goes to the agy that waits on it all the same, with them, not
+  // the whole chat into a new agy as a new conversation, whose prompt the
+  // model's cache has never seen (plugins#1963)
+  test("a call's result with notes the client sent after it goes on in the same agy, the notes with the result", async () => {
+    await withCall(async () => {
+      const first = (await (await call({ messages: asked })).json()).choices[0]
+      expect(first.finish_reason).toBe("tool_calls")
+      const r = JSON.parse(fs.readFileSync(record, "utf8"))
+      const res = await call({ messages: [
+        ...asked,
+        first.message,
+        { role: "tool", tool_call_id: "call_fake1", content: "hello from a.txt\n\n[The tool returned an image; it follows in the next message.]" },
+        { role: "user", content: [{ type: "text", text: "[From the result of read (tool call call_fake1):]" }, { type: "image_url", image_url: { url: pngURL } }, { type: "text", text: "<system-reminder>\nA reminder.\n</system-reminder>" }] },
+      ] })
+      expect(res.status).toBe(200)
+      const second = (await res.json()).choices[0]
+      expect(second.finish_reason).toBe("stop")
+      expect(second.message.content).toBe("the fake's answer after the tool")
+      expect(JSON.parse(fs.readFileSync(`${record}.result`, "utf8"))).toEqual({ id: "call_fake1", isError: false, content: [
+        { type: "text", text: "hello from a.txt\n\n[The tool returned an image; it follows in the next message.]" },
+        { type: "text", text: "[From the result of read (tool call call_fake1):]" },
+        { type: "image", data: PNG.toString("base64"), mimeType: "image/png" },
+        { type: "text", text: "<system-reminder>\nA reminder.\n</system-reminder>" },
+      ] })
+      // the same agy: started once, nothing typed in again
+      expect(JSON.parse(fs.readFileSync(record, "utf8")).dir).toBe(r.dir)
+      expect(JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt).toBe("read a.txt for me")
+      expect(await gone(r.dir)).toBe(true)
+    })
+  }, 30_000)
+
   test("streamed, the text before a call comes, then the call; the rest after the result, not again what came before", async () => {
     await withCall(async () => {
       const { events } = await readStream(await call({ stream: true, messages: asked }))
@@ -1068,6 +1101,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(a1.content).toBe("the first answer")
       expect(startRec().args).not.toContain("--conversation")
       const id = `fake-conversation-${turnRec().pid}`
+      const dir = startRec().dir
       // kept, under hashes and the id alone
       await settled()
       const saved = fs.readFileSync(keptFile, "utf8")
@@ -1083,6 +1117,9 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       const args = startRec().args
       expect(args[args.indexOf("--conversation") + 1]).toBe(id)
       expect(turnRec().prompt).toBe("the second question")
+      // in the folder the turn before ran in: agy names it in the model's
+      // instructions, which stay the same for the cache (plugins#1963)
+      expect(startRec().dir).toBe(dir)
 
       // and again: two user messages after the answer, both typed in
       const m3 = [...m2, a2, { role: "user", content: "a third" }, { role: "user", content: "and a fourth" }]
@@ -1099,6 +1136,40 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       // one conversation, every turn in it
       const transcript = fs.readFileSync(path.join(brain, id, ".system_generated", "logs", "transcript_full.jsonl"), "utf8")
       for (const w of ["the first question", "the second question", "and a fourth", "the third answer"]) expect(transcript).toContain(w)
+    }, 30_000)
+
+    // agy writes the workspace's path into the model's instructions (its
+    // AGENTS.md rule, the active workspaces, the command folder) and, with
+    // tools, the HOME's app data folder; a conversation started again in
+    // another folder adds it beside the last: instructions that change every
+    // turn, a cache that never holds (plugins#1963, seen with agy 1.5.23)
+    test("a conversation carried on runs in the folders its turn before ran in, its HOME with tools too; a folder taken gets one of its own", async () => {
+      const withTools = { tools: [READ] }
+      const m1 = [{ role: "user", content: "same folders" }]
+      await say("folders kept", m1, withTools)
+      const first = startRec()
+      const id = `fake-conversation-${turnRec().pid}`
+      expect(first.home).not.toBe(home)
+      await settled()
+      expect(fs.existsSync(first.dir)).toBe(false)
+      const m2 = [...m1, { role: "assistant", content: "folders kept" }, { role: "user", content: "again" }]
+      await say("again kept", m2, withTools)
+      expect(turnRec().conversation).toBe(id)
+      expect(startRec()).toMatchObject({ dir: first.dir, home: first.home })
+      // and across a restart: the list keeps the paths
+      expect(JSON.parse(fs.readFileSync(keptFile, "utf8")).kept.some((e) => e.place?.ws === first.dir && e.place?.ownHome === first.home)).toBe(true)
+      // a folder something else has now is never shared
+      await settled()
+      fs.mkdirSync(first.dir)
+      try {
+        const m3 = [...m2, { role: "assistant", content: "again kept" }, { role: "user", content: "once more" }]
+        await say("elsewhere", m3, withTools)
+        expect(turnRec().conversation).toBe(id)
+        expect(startRec().dir).not.toBe(first.dir)
+        expect(fs.existsSync(first.dir)).toBe(true)
+      } finally {
+        fs.rmSync(first.dir, { recursive: true, force: true })
+      }
     }, 30_000)
 
     test("streamed, a turn carried on gives its own reply and the model calls it made, none before them", async () => {
@@ -1605,6 +1676,35 @@ describe("the caller's tools as agy's MCP tools", () => {
     expect(toolContent([{ type: "text", text: "hi" }])).toBe("hi")
     expect(toolContent([{ type: "text", text: "see" }, { type: "image_url", image_url: { url: pngURL } }])).toEqual([{ type: "text", text: "see" }, { type: "image", data: PNG.toString("base64"), mimeType: "image/png" }])
     expect(() => toolContent([{ type: "image_url", image_url: { url: "https://example.invalid/a.png" } }])).toThrow(/as data/)
+  })
+
+  // what magpie's gateway gives a plugin for Claude Code's tool_result with
+  // an image and a reminder beside it (internal/gateway/chat.go: a tool
+  // message holds text only, so the image, and the text, go in a user
+  // message after it; plugins#1963)
+  const called = { role: "assistant", content: "Let me look.", tool_calls: [{ id: "call_fake1", type: "function", function: { name: "read", arguments: '{"path":"render.png"}' } }] }
+  const toolMsg = { role: "tool", tool_call_id: "call_fake1", content: "Rendered.\n\n[The tool returned an image; it follows in the next message.]" }
+  const after = { role: "user", content: [{ type: "text", text: "[From the result of read (tool call call_fake1):]" }, { type: "image_url", image_url: { url: pngURL } }, { type: "text", text: "<system-reminder>\nThe task list is empty.\n</system-reminder>" }] }
+  test("a request ending in a call's result is told, with the notes the client sent after it", async () => {
+    const { resultOf, resultContent } = await import("./index.mjs")
+    const asked = [{ role: "user", content: "render it" }]
+    expect(resultOf([...asked, called, toolMsg])).toEqual({ tool: toolMsg, notes: [] })
+    const sys = { role: "system", content: "a note" }
+    expect(resultOf([...asked, called, toolMsg, after, sys])).toEqual({ tool: toolMsg, notes: [after, sys] })
+    // the user's next turn, after an answer, isn't a result
+    expect(resultOf([...asked, called, toolMsg, { role: "assistant", content: "done" }, { role: "user", content: "next" }])).toBeNull()
+    expect(resultOf([...asked, called])).toBeNull()
+    expect(resultOf([...asked])).toBeNull()
+    // the result, then the notes' text and images, as MCP blocks
+    expect(resultContent(toolMsg, [after])).toEqual([
+      { type: "text", text: toolMsg.content },
+      { type: "text", text: "[From the result of read (tool call call_fake1):]" },
+      { type: "image", data: PNG.toString("base64"), mimeType: "image/png" },
+      { type: "text", text: "<system-reminder>\nThe task list is empty.\n</system-reminder>" },
+    ])
+    expect(resultContent(toolMsg, [])).toBe(toolMsg.content)
+    expect(resultContent(toolMsg, [{ role: "user", content: "and this" }])).toEqual([{ type: "text", text: toolMsg.content }, { type: "text", text: "and this" }])
+    expect(() => resultContent(toolMsg, [{ role: "user", content: [{ type: "input_audio", input_audio: { data: "", format: "wav" } }] }])).toThrow()
   })
 })
 
