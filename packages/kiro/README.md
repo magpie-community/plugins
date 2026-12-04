@@ -314,8 +314,12 @@ beside the model. Claude models and Auto have thinking budget variants. Models w
 
 `auth.usage` reads `Get-Usage-Limits`: the month's credits, the Free trial
 while it is active, and each bonus (`bonuses`: a first upgrade's trial
-credits, a promotion's) while it is `ACTIVE` or `EXHAUSTED` (used up) and
-not expired, as a window of its own with its count and when it lapses.
+credits, a promotion's such as re:Invent's) that is not expired, as a window
+of its own with its count and when it lapses. A bonus is read by where it
+sits in the answer, not by its `bonusType` or name, so a new promotion shows
+without a new version. One `EXPIRED` or revoked is left out; one in a status
+the plugin doesn't know is shown with its status beside its count, and
+doesn't count as credits left.
 Bonus windows are shown only. Kiro spends the plan's credits first, then
 the bonus, so a month used up while a bonus has credits left goes on on
 credits (`credits: true`): magpie asks that account after the provider's
@@ -334,6 +338,10 @@ is two windows, as the Kiro IDE shows it: the plan's credits, shown only
 which counts the overage alone, not the plan's credits with it. A Power
 account that used 12589.24 shows `10000 / 10000` and `2589.24 / 37500`.
 With overage off, the plan's credits are the month.
+
+An Identity Center account's summed window (its regions' months added up)
+goes on on credits the same way: once every counted region is used up while
+a bonus has credits left, it says `credits: true` and `aside: true`.
 
 Each request's cost is what Kiro's `meteringEvent`s say, in credits, summed
 over the request (a web search's turns included). Kiro has already applied

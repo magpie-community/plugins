@@ -212,6 +212,25 @@ test("an exhausted bonus is no credits left, and one lapsing before the reset is
   expect(later[0]).toMatchObject({ name: "Credits", used: 100, aside: true, credits: true })
 })
 
+// A bonus in a status Kiro may add later is shown, its status beside its
+// count, so a new kind of bonus isn't lost from the card; only an ACTIVE
+// one is credits left, so with the month used up it stops the account.
+// A promotion's bonus (no bonusType, re:Invent's) is shown as any other.
+test("a bonus in a status not known is shown, and is no credits left", () => {
+  const now = 1790000000_000
+  const promo = trialCredits({ bonusType: null, displayName: "Kiro re:Invent bonus credits", usageLimit: 10000, currentUsage: 320,
+    description: "Usage credits granted via a promotion" })
+  const shown = _internal.usageOf(withBreakdown(PRO, { bonuses: [promo] }), now).windows
+  expect(shown[1]).toMatchObject({ name: "Kiro re:Invent bonus credits", display: "320 / 10000", runsOut: 9680, aside: true })
+  const pending = _internal.usageOf(withBreakdown(PRO, { currentUsageWithPrecision: 984, bonuses: [{ ...promo, status: "PENDING_ACTIVATION" }] }), now).windows
+  expect(pending[1]).toMatchObject({ name: "Kiro re:Invent bonus credits", display: "320 / 10000 · pending activation", aside: true })
+  expect(pending[0]).toMatchObject({ name: "Credits", used: 100 })
+  expect(pending[0].credits).toBeUndefined()
+  expect(pending[0].aside).toBeUndefined()
+  for (const status of ["REVOKED", "expired", ""])
+    expect(_internal.usageOf(withBreakdown(PRO, { bonuses: [{ ...promo, status }] }), now).windows).toEqual([MONTH])
+})
+
 // With overage on, the overage used up while a trial has credits left
 // goes on on them; the plan's own window, shown only, never says credits.
 test("the overage used up with a trial left goes on on credits", () => {
