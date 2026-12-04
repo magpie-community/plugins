@@ -17,7 +17,10 @@
 // Each start is added to FAKE_TUI_RECORD.starts (its pid and when), and the
 // turn names the pid that answered it. Started with --conversation <id>, it
 // carries that conversation on, as agy does: its message and answer are
-// added to the transcript and the store after what they hold.
+// added to the transcript and the store after what they hold. Its log names
+// its workspace as it starts, and says it has its experiments after
+// FAKE_TUI_EXPERIMENTS_MS (never with FAKE_TUI_NO_EXPERIMENTS); the turn
+// records whether its message came after them.
 import { spawnSync } from "node:child_process"
 import { createRequire } from "node:module"
 import fs from "node:fs"
@@ -40,6 +43,7 @@ const openStore = (file, opts = { create: true }) => {
 }
 let typed = ""
 let start = null
+let experiments = false
 let activeConversation = null
 // agy left out the conversation it was started with
 let forgot = false
@@ -134,6 +138,13 @@ rl.on("line", (line) => {
       hookMcp: tools ? hookDecision(dir, "mcp_magpie_read") : null,
     }))
     fs.appendFileSync(`${process.env.FAKE_TUI_RECORD}.starts`, JSON.stringify({ pid: process.pid, at: Date.now(), args: m.start.args }) + "\n")
+    const logs = path.join(process.env.HOME, ".gemini", "antigravity-cli", "log")
+    const logFile = path.join(logs, `cli-fake-${process.pid}.log`)
+    fs.mkdirSync(logs, { recursive: true })
+    fs.appendFileSync(logFile, `I Creating CLI server backend: product=antigravity workspaceDirs=[${dir}]\n`)
+    const fetched = () => { fs.appendFileSync(logFile, "I Experiments refreshed after login\n"); experiments = true }
+    const after = Number(process.env.FAKE_TUI_EXPERIMENTS_MS) || 0
+    if (!process.env.FAKE_TUI_NO_EXPERIMENTS) after ? setTimeout(fetched, after) : fetched()
     // what agy's log says of a conversation it is started with: one laid
     // out as agy's own store (a trajectory_meta) is taken only at
     // user_version 1, as agy 1.5.20 to 1.5.23 do, and none is with
@@ -179,7 +190,7 @@ rl.on("line", (line) => {
     const args = start?.args ?? []
     const carried = activeConversation ?? (!forgot && args.includes("--conversation") ? args[args.indexOf("--conversation") + 1] : null)
     const attachments = media.splice(0)
-    fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.turn`, JSON.stringify({ prompt, media: attachments, pid: process.pid, conversation: carried }))
+    fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.turn`, JSON.stringify({ prompt, media: attachments, pid: process.pid, conversation: carried, experiments }))
     out({ screen: `> ${prompt}\n  ${BUSY}` })
     // FAKE_TUI_ASK: agy asks to approve one of its own tools, as agy 1.5.23
     // draws it when a call gets no decision, and waits there, answering nothing

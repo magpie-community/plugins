@@ -43,6 +43,7 @@ agy 日志确认同一批工具调用、且所有回调均已到达时，插件�
 - `AGY_TUI_TRACE_RESUME=1`：记录请求 ID、续接结果，以及 agy 会话 ID 或回放原因。
 - `AGY_TUI_REQUIRE_CALLER=1`：共享服务要求 Magpie 网关提供已认证的调用者 ID。每个用户使用独立的网关密钥，每个会话使用独立且稳定的 `X-Magpie-Session`。已认证请求未提供会话标识时，使用网关根据开场消息生成的对话 ID。网关版本须支持从认证身份生成 `X-Magpie-Caller-ID`；目前还没有 Magpie 版本发送这个请求头，开启后每个请求都会被拒绝。
 - `AGY_TUI_ATTACH_TIMEOUT_MS`：agy 附加本轮图片和视频的最长等待时间，默认 15 秒。
+- `AGY_TUI_EXPERIMENTS_MS`：输入消息前等待 agy 加载实验配置的最长时间，默认 10 秒。agy 在发送第一条消息时，根据这些配置决定是否加载工作区的 AGENTS.md 规则、MCP 工具和 hook。agy 日志说拉取失败时不再等待。
 - `AGY_TUI_SPARES=0`：不为下一个请求预先启动 agy。
 - `AGY_TUI_CARRY=0`：每个请求都开新的 agy 会话、整段粘贴对话，不保留会话。
 - `AGY_TUI_KEEP=1`：保留每轮的临时目录（包括图片和视频）和 agy 的对话记录，方便排查。

@@ -6,7 +6,7 @@ import path from "node:path"
 import { CONTEXT, INPUT_BUDGET, agyEnv, askingApproval, contextOf, continued, seedSteps, answerOf, attached, attachmentPaste, carriedOn, chatKey, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { callsAfter, lastStep, liveReply, liveText, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
-import { chunks, resumed, workspaceUri, writeConversation } from "./seed.mjs"
+import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, resumed, workspaceUri, writeConversation } from "./seed.mjs"
 
 // a turn's spare agy (the next request's) is left only where a test asks
 // for it: the others count what each start was given
@@ -329,6 +329,38 @@ describe("a chat too long for one message, as a conversation of agy's", () => {
       const want = "file:///C:/Users/Li Ji/.local/state/magpie-agy-tui/accounts/a1"
       expect(Buffer.from(pb(blob[1][0])[1][0]).toString()).toBe(want)
       expect(Buffer.from(blob[7][0]).toString()).toBe(want)
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+  test("agy has its experiments, or couldn't fetch them, when its own log, new since it started and naming its folder, says so", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-log-"))
+    try {
+      const log = path.join(home, ".gemini", "antigravity-cli", "log")
+      const ws = "/tmp/agy-tui-AbC123"
+      expect(experimented(home, ws, new Set())).toBe(false)
+      fs.mkdirSync(log, { recursive: true })
+      // the turn before, in the same folder
+      fs.writeFileSync(path.join(log, "cli-1.log"), `I workspaceDirs=[${ws}]\nI ${EXPERIMENTS}\n`)
+      const before = new Set(fs.readdirSync(log))
+      expect(experimented(home, ws, before)).toBe(false)
+      // another agy starting beside it
+      fs.writeFileSync(path.join(log, "cli-2.log"), `I workspaceDirs=[/tmp/agy-tui-Other1]\nI ${EXPERIMENTS}\n`)
+      expect(experimented(home, ws, before)).toBe(false)
+      fs.writeFileSync(path.join(log, "cli-3.log"), `I workspaceDirs=[${ws}]\n`)
+      expect(experimented(home, ws, before)).toBe(false)
+      fs.appendFileSync(path.join(log, "cli-3.log"), `I ${EXPERIMENTS}\n`)
+      expect(experimented(home, ws, before)).toBe(true)
+      // agy couldn't fetch them: nothing more to wait for
+      const again = new Set(fs.readdirSync(log))
+      fs.writeFileSync(path.join(log, "cli-4.log"), `I workspaceDirs=[${ws}]\nW ${EXPERIMENTS_FAILED}: context deadline exceeded\n`)
+      expect(experimented(home, ws, again)).toBe(true)
+      // on Windows agy may write the folder otherwise than it was given (a
+      // drive letter's case, a short name): its own name is what tells it
+      const win = "C:\\Users\\runneradmin\\AppData\\Local\\Temp\\agy-tui-Win456"
+      fs.writeFileSync(path.join(log, "cli-5.log"), `I workspaceDirs=[c:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\agy-tui-Win456]\nI ${EXPERIMENTS}\n`)
+      expect(experimented(home, win, again)).toBe(true)
+      expect(experimented(home, "C:\\Temp\\agy-tui-Win45", again)).toBe(false)
     } finally {
       fs.rmSync(home, { recursive: true, force: true })
     }
@@ -1739,6 +1771,37 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         expect(fs.existsSync(first.dir)).toBe(true)
       } finally {
         fs.rmSync(first.dir, { recursive: true, force: true })
+      }
+    }, 30_000)
+
+    // agy settles what a conversation takes of the workspace (the AGENTS.md
+    // rule, the MCP servers, the hooks) by the experiments it fetches once
+    // signed in; a message typed before them went without, and the model
+    // called agy's own tools, each refused by rule (agy 1.5.23, seen)
+    test("a carried-on turn's message waits for agy's experiments, and goes on without them after a while", async () => {
+      const withTools = { tools: [READ] }
+      const m1 = [{ role: "user", content: "experiments first" }]
+      await say("one", m1, withTools)
+      expect(turnRec().experiments).toBe(true)
+      const id = turnRec().conversation ?? `fake-conversation-${turnRec().pid}`
+      set("FAKE_TUI_EXPERIMENTS_MS", "700")
+      try {
+        // the earlier turn's log names the same folder and has them: it
+        // isn't taken for this agy's
+        const m2 = [...m1, { role: "assistant", content: "one" }, { role: "user", content: "after them" }]
+        await say("two", m2, withTools)
+        expect(turnRec().conversation).toBe(id)
+        expect(turnRec().experiments).toBe(true)
+        set("FAKE_TUI_NO_EXPERIMENTS", "1")
+        set("AGY_TUI_EXPERIMENTS_MS", "400")
+        const m3 = [...m2, { role: "assistant", content: "two" }, { role: "user", content: "without them" }]
+        const at = Date.now()
+        expect((await say("three", m3, withTools)).content).toBe("three")
+        expect(turnRec().conversation).toBe(id)
+        expect(turnRec().experiments).toBe(false)
+        expect(Date.now() - at).toBeGreaterThanOrEqual(400)
+      } finally {
+        for (const k of ["FAKE_TUI_EXPERIMENTS_MS", "FAKE_TUI_NO_EXPERIMENTS", "AGY_TUI_EXPERIMENTS_MS"]) delete process.env[k]
       }
     }, 30_000)
 

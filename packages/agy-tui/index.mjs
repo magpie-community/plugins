@@ -8,7 +8,7 @@ import { startLogin } from "./login.mjs"
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { agyHasUsageSubcommand, agyTooOld, MIN_AGY_VERSION, oldAgyError, USAGE_SUBCOMMAND_AGY_VERSION } from "./agy-version.mjs"
 import { conversationDb, conversationWorkspace, liveReply, callsAfter, usageOf, lastStep } from "./live.mjs"
-import { canSeed, chunks, mendStores, resumed, writeConversation } from "./seed.mjs"
+import { canSeed, chunks, experimented, mendStores, resumed, writeConversation } from "./seed.mjs"
 import { mcpToolsOf, unfit } from "./tools.mjs"
 import { clientNames, MCP_SERVER, offered } from "./tool-names.mjs"
 import { agyModelOf, foldModels } from "./efforts.mjs"
@@ -101,6 +101,13 @@ const USAGE_TRIES = 15
 export function parkTimeout() {
   const n = Number(process.env.AGY_TUI_PARK_TIMEOUT_MS)
   return Number.isFinite(n) && n > 0 ? n : DEFAULT_TIMEOUT_MS
+}
+
+// how long a turn's message waits for agy to have its experiments
+// (experimented): agy fetches them a few seconds after it starts
+function experimentsTimeout() {
+  const n = Number(process.env.AGY_TUI_EXPERIMENTS_MS)
+  return Number.isFinite(n) && n > 0 ? n : 10_000
 }
 
 function attachTimeout() {
@@ -1019,6 +1026,9 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   let prompt = ""
   let before
   try { before = new Set(fs.readdirSync(brain)) } catch { before = new Set() }
+  // agy's logs from before it starts: its own is the one it adds
+  let logsBefore
+  try { logsBefore = new Set(fs.readdirSync(path.join(home, ".gemini", "antigravity-cli", "log"))) } catch { logsBefore = new Set() }
 
   // the folder is trusted for this session only (never saved); the
   // caller's tools run without agy asking at its prompt
@@ -1212,6 +1222,19 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       await waitFor("prompt", ready, START_MS)
       // a message sent before agy listed the tools may find none of them
       if (withTools) await waitFor("tools listed", () => listed, LISTED_MS)
+      // agy settles what a conversation takes of the workspace (the
+      // AGENTS.md rule, the MCP servers, the hooks) by the experiments it
+      // fetches once signed in, as the first message goes. One typed
+      // sooner waits for them about 3s and goes without: the model has
+      // agy's own tools and not the caller's, no hook turns them away, and
+      // every call is refused by rule or waits at agy's prompt (agy 1.5.23,
+      // measured). An agy started for a carried-on chat is at its prompt in
+      // half a second, before them; its message waits, a bounded time, and
+      // goes on without them if they don't come or agy couldn't fetch them.
+      let fetched = false
+      await waitFor("experiments", () => fetched ||= experimented(home, ws, logsBefore), experimentsTimeout()).catch((error) => {
+        if (error.status !== 504) throw error
+      })
     } catch (error) {
       await cleanup()
       throw error
