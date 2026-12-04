@@ -667,6 +667,19 @@ export function pastedPaths(files, platform = process.platform) {
   }).join("\n")
 }
 
+// PASTE_LINES is the most lines one paste of paths may have: agy 1.5.24
+// folds a paste of more into "[Pasted text #1 +21 lines]", text that
+// attaches nothing (#2002), so more files go in pastes of this many.
+export const PASTE_LINES = 20
+
+// attachmentPastes is the pastes that attach the files, PASTE_LINES paths
+// at most each, in order.
+export function attachmentPastes(files, platform = process.platform) {
+  const out = []
+  for (let i = 0; i < files.length; i += PASTE_LINES) out.push(attachmentPaste(files.slice(i, i + PASTE_LINES), platform))
+  return out
+}
+
 export function attachmentPaste(files, platform = process.platform) {
   const paste = `\x1b[200~${pastedPaths(files, platform)}\x1b[201~`
   if (platform !== "win32") return paste
@@ -1336,10 +1349,16 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       if (files.length) {
         // pasted alone, the paths are attached, as files dragged onto the
         // terminal are; the turn waits until agy shows every one attached,
-        // so a path agy took for text is never sent as the message
-        send({ write: attachmentPaste(files) })
+        // so a path agy took for text is never sent as the message. More
+        // than PASTE_LINES go in several pastes, each one waited for, as
+        // agy folds a longer one into a placeholder (#2002)
         try {
-          await waitFor("attachment", () => attached(screen) >= files.length, attachTimeout())
+          let sent = 0
+          for (const paste of attachmentPastes(files)) {
+            send({ write: paste })
+            sent = Math.min(files.length, sent + PASTE_LINES)
+            await waitFor("attachment", () => attached(screen) >= sent, attachTimeout())
+          }
         } catch (error) {
           if (error.status !== 504) throw error
           throw new Failure(502, `agy didn't attach the ${files.length === 1 ? kindOf(media[0].type) : `${files.length} files`} (it shows ${attached(screen)})${screenTail(screen) ? `:\n${screenTail(screen)}` : ""}`)

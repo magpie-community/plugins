@@ -3,7 +3,8 @@ import { Database } from "bun:sqlite"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { CONTEXT, INPUT_BUDGET, agyEnv, askingApproval, waitingOnUser, contextOf, continued, seedSteps, answerOf, attached, attachmentPaste, carriedOn, chatKey, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import zlib from "node:zlib"
+import { CONTEXT, INPUT_BUDGET, agyEnv, askingApproval, waitingOnUser, contextOf, continued, seedSteps, answerOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, carriedOn, chatKey, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { callsAfter, lastStep, liveReply, liveText, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -45,6 +46,20 @@ test("shared mode requires a gateway caller identity even if the client supplies
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC", "base64")
 const pngURL = `data:image/png;base64,${PNG.toString("base64")}`
 // a few bytes standing for an MP4 (agy reads a video's bytes as they are)
+// pngOf is a 1×1 PNG of its own colour for each n, so each of many images
+// is told from the others where it arrives
+function pngOf(n) {
+  const chunk = (type, data) => {
+    const head = Buffer.alloc(4)
+    head.writeUInt32BE(data.length)
+    const crc = Buffer.alloc(4)
+    crc.writeUInt32BE(Bun.hash.crc32(Buffer.concat([Buffer.from(type), data])) >>> 0)
+    return Buffer.concat([head, Buffer.from(type), data, crc])
+  }
+  const ihdr = Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0])
+  const idat = zlib.deflateSync(Buffer.from([0, n & 255, (n >> 8) & 255, 128]))
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", idat), chunk("IEND", Buffer.alloc(0))])
+}
 const MP4 = Buffer.from("AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDE=", "base64")
 const mp4URL = `data:video/mp4;base64,${MP4.toString("base64")}`
 const TAKES = /agy's prompt attaches images \(PNG, JPEG, GIF, WebP, BMP, TIFF, SVG\) and videos \(MP4, MOV, WebM, AVI\) only/
@@ -1185,6 +1200,30 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     expect(turn.media).toEqual([{ name: "video-1.mp4", base64: MP4.toString("base64") }, { name: "image-1.png", base64: PNG.toString("base64") }])
     expect(await gone(JSON.parse(fs.readFileSync(record, "utf8")).dir)).toBe(true)
   }, 30_000)
+
+  // agy folds a paste of more than 20 lines into "[Pasted text #1 +21
+  // lines]", which attaches nothing (#2002): more images go in pastes of 20
+  for (const n of [21, 25]) test(`${n} images are pasted 20 at most at a time, and agy attaches every one, in order`, async () => {
+    set("AGY_PATH", current)
+    fs.rmSync(`${record}.turn`, { force: true })
+    const images = Array.from({ length: n }, (_, i) => pngOf(i).toString("base64"))
+    const res = await askImage([{ type: "text", text: "what are these" }, ...images.map((data) => ({ type: "image_url", image_url: { url: `data:image/png;base64,${data}` } }))])
+    const body = await res.json()
+    expect(body.error).toBeUndefined()
+    expect(res.status).toBe(200)
+    const turn = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+    expect(turn.media).toEqual(images.map((base64, i) => ({ name: `image-${i + 1}.png`, base64 })))
+    expect(turn.prompt).toBe(["what are these", ...images.map((_, i) => `[Image ${i + 1}]`)].join("\n"))
+  }, 30_000)
+
+  test("the paste of paths is split at 20 lines, each a bracketed paste of its own", () => {
+    const files = Array.from({ length: 45 }, (_, i) => `/t/a/image-${i + 1}.png`)
+    const pastes = attachmentPastes(files, "darwin")
+    expect(PASTE_LINES).toBe(20)
+    expect(pastes).toEqual([attachmentPaste(files.slice(0, 20), "darwin"), attachmentPaste(files.slice(20, 40), "darwin"), attachmentPaste(files.slice(40), "darwin")])
+    expect(attachmentPastes(files.slice(0, 20), "darwin")).toEqual([attachmentPaste(files.slice(0, 20), "darwin")])
+    expect(attachmentPastes(files.slice(0, 21), "win32")).toEqual([attachmentPaste(files.slice(0, 20), "win32"), attachmentPaste(files.slice(20, 21), "win32")])
+  })
 
   test("a PDF, a sound, or a video for a model that sees none is refused before agy starts", async () => {
     set("AGY_PATH", current)
@@ -2407,6 +2446,21 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     expect(said.some((s) => s.includes("what happens in the clip") && !s.includes("video-1.mp4"))).toBe(true)
     expect(await emptied(brain)).toEqual([])
   }, 180_000)
+
+  // agy folds a paste of more than 20 lines into "[Pasted text #1 +21
+  // lines]", which attaches nothing (#2002): 21 and 25 images go in pastes
+  // of 20 at most, and every one reaches Gemini
+  for (const n of [21, 25]) test(`${n} images each reach Gemini, in the order given`, async () => {
+    const images = Array.from({ length: n }, (_, i) => pngOf(1000 * n + i).toString("base64"))
+    const from = seen.length
+    const res = await ask([{ type: "text", text: `what are these ${n} pictures` }, ...images.map((data) => ({ type: "image_url", image_url: { url: `data:image/png;base64,${data}` } }))], false)
+    const body = await res.json()
+    expect(body.error).toBeUndefined()
+    expect(res.status).toBe(200)
+    expect([...new Set(seen.slice(from).filter((d) => d.mimeType === "image/png").map((d) => d.data))]).toEqual(images)
+    expect(said.some((s) => s.includes(`what are these ${n} pictures`) && !s.includes("Pasted text"))).toBe(true)
+    expect(await emptied(brain)).toEqual([])
+  }, 240_000)
 
   test("streamed, the answer comes as chunks", async () => {
     const res = await ask("hello agy-tui, streamed", true)

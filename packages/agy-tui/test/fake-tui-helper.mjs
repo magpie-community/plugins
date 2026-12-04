@@ -181,14 +181,18 @@ rl.on("line", (line) => {
   } else if (typeof m.write === "string") {
     if (m.write !== "\r") {
       const paste = /^\x1b\[200~([\s\S]*)\x1b\[201~$/.exec(m.write)?.[1]
-      const files = paste != null && !process.env.FAKE_TUI_NO_MEDIA ? mediaOf(paste) : null
+      // agy 1.5.24 folds a paste of more than 20 lines into a placeholder,
+      // which is text: paths in it attach nothing (#2002)
+      const folded = paste != null && paste.split("\n").length > 20
+      const files = paste != null && !folded && !process.env.FAKE_TUI_NO_MEDIA ? mediaOf(paste) : null
       if (files) {
         for (const f of files) media.push({ name: path.basename(f), base64: fs.readFileSync(f).toString("base64") })
         out({ screen: `agy\n  ▸ 📎 ${media.length} media attached  (ctrl+o to expand)\n────\n>\n────\n  ${READY}` })
         return
       }
       typed += m.write
-      if (paste != null) out({ screen: `agy\n────\n> ${typed.replace(/\x1b\[20[01]~/g, "")}\n────\n  ${READY}` })
+      if (folded) out({ screen: `agy\n────\n> [Pasted text #1 +${paste.split("\n").length} lines]\n────\n  ${READY}` })
+      else if (paste != null) out({ screen: `agy\n────\n> ${typed.replace(/\x1b\[20[01]~/g, "")}\n────\n  ${READY}` })
       return
     }
     const prompt = typed.replace(/^\x1b\[200~/, "").replace(/\x1b\[201~$/, "")
