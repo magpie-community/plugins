@@ -779,6 +779,32 @@ export function askingApproval(screen) {
   return /^[ \t>]*1\.\s+Yes\b[^\n]*\n(?:[^\n]*\n){0,8}?[ \t>]*\d+\.\s+No, (?:deny|cancel)\b/m.test(String(screen ?? ""))
 }
 
+// waitingOnUser is what agy stopped to ask at its prompt, as an error
+// says it ("asked …"), or "" when it isn't asking: nothing here answers
+// agy's own prompts, so a request waiting on one would only wait out its
+// timeout (15 minutes for a turn). As agy 1.5.23 draws them:
+// - an approval of one of its own tools (askingApproval);
+// - its ask_question tool, which no permission rule covers: "Question 1/1:
+//   …", numbered choices, "↑/↓ Navigate · enter Select · esc Skip";
+// - the folder trust dialog, "Do you trust the contents of this project?";
+// - any other choice it draws in a turn, told by the "↑/↓ Navigate · …"
+//   hint at the foot of a screen that is busy (a reply's own text that
+//   quotes the hint is above the prompt box, never at the foot). The file
+//   and command pickers agy draws for a message's "@" or "/" ("… · tab
+//   Complete") are agy reading the message, not asking.
+// A screen back at agy's prompt asks nothing, whatever its text quotes.
+export function waitingOnUser(screen) {
+  const s = String(screen ?? "")
+  if (s.includes(READY)) return ""
+  if (askingApproval(s)) return "asked to approve one of its own tools"
+  if (/^[ \t]*Question \d+\/\d+:/m.test(s) && /esc Skip/.test(s)) return "asked a question of its own (its ask_question tool)"
+  if (/Do you trust the contents of this project\?/.test(s) && /Yes, I trust this folder/.test(s)) return "asked whether to trust the folder"
+  if (!s.includes(BUSY)) return ""
+  const foot = s.split("\n").filter((l) => l.trim()).slice(-4)
+  if (foot.some((l) => /^\s*↑\/↓ Navigate · /.test(l) && !l.includes("tab Complete"))) return "asked the user to choose"
+  return ""
+}
+
 // screenTail is what agy drew last, for an error: its warning when it
 // shows one ("⚠ …" up to the next rule), else the last lines.
 export function screenTail(screen, n = 8) {
@@ -1188,6 +1214,10 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
     const end = typeof ms === "function" ? ms : ((at) => () => at)(Date.now() + ms)
     const secs = Math.round((typeof ms === "function" ? turnTimeout() : ms) / 1000)
     const check = () => {
+      // agy stopped at a prompt of its own: every wait (its start, the
+      // message, the answer) ends now with what it drew
+      const asking = waitingOnUser(screen)
+      if (asking) return done(() => reject(new Failure(502, `agy ${asking}, which this plugin never answers:\n${screenTail(screen, 12)}`)))
       if (ok()) return done(resolve)
       if (sig?.aborted) return done(() => reject(new Failure(499, "the request was cancelled")))
       if (ended) return done(() => reject(new Failure(502, `agy ended ${what}: ${errorLine || ended.error || `exit ${ended.code}`}${screenTail(screen) ? `\n${screenTail(screen)}` : ""}`)))
@@ -1424,11 +1454,10 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         // back at its prompt with nothing in the transcript for a while:
         // the turn failed, and what agy drew says why (a quota, a refusal)
         let idleSince = 0
-        // agy asking to approve one of its own tools would wait out the
-        // turn's timeout: the turn ends now, with what agy drew
-        let asked = false
+        // agy stopping at a prompt of its own (an approval, a question)
+        // would wait out the turn's timeout: waitFor ends the turn now,
+        // with what agy drew
         await waitFor("answer", () => {
-          if (askingApproval(screen)) return (asked = true)
           if (pending.size) {
             until = Date.now() + turnTimeout()
             idleSince = 0
@@ -1448,7 +1477,6 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
           idleSince ||= Date.now()
           return Date.now() - idleSince > IDLE_MS
         }, () => until)
-        if (asked) throw new Failure(502, `agy asked to approve one of its own tools, which this plugin never does:\n${screenTail(screen, 12)}`)
         if (!found?.answer) throw new Failure(502, `agy answered nothing${screenTail(screen) ? `:\n${screenTail(screen)}` : ""}`)
         // the whole of it, read before the conversation goes
         if (storeBaselineKnown) publish(liveReply(home, found.id, stepBase))

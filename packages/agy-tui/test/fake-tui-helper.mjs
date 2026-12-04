@@ -171,6 +171,12 @@ rl.on("line", (line) => {
     }
     out({ started: true })
     if (tools) out({ listed: true })
+    // FAKE_TUI_TRUST: agy asks whether to trust the folder, as agy 1.5.23
+    // draws it for one its settings don't trust, and waits there
+    if (process.env.FAKE_TUI_TRUST) {
+      out({ screen: `Accessing workspace:\n${dir}\nDo you trust the contents of this project?\nAntigravity CLI requires permission to read, edit, and execute files here.\n> Yes, I trust this folder\n  No, exit\n  ↑/↓ Navigate · enter Confirm` })
+      return
+    }
     out({ screen: `agy\n────\n>\n────\n  ${READY}` })
   } else if (typeof m.write === "string") {
     if (m.write !== "\r") {
@@ -196,6 +202,12 @@ rl.on("line", (line) => {
     // draws it when a call gets no decision, and waits there, answering nothing
     if (process.env.FAKE_TUI_ASK) {
       setTimeout(() => out({ screen: `> ${prompt}\n● Explored  1 file (notes.txt) (ctrl+o to expand)\nAllow access to this file?\n> 1. Yes, allow access\n  2. Yes, and always allow non-workspace access\n  3. No, deny access\n  ${BUSY}` }), 200)
+      return
+    }
+    // FAKE_TUI_QUESTION: the model called agy's own ask_question tool, which
+    // agy 1.5.23 draws as a question and waits on, BUSY still showing
+    if (process.env.FAKE_TUI_QUESTION) {
+      setTimeout(() => out({ screen: `> ${prompt}\n? Which one?\nQuestion\n────────\nQuestion 1/1: Which one?\n> 1. a\n  2. b\n  3. Write-in...\n  ↑/↓ Navigate · enter Select · esc Skip\n${BUSY}` }), 200)
       return
     }
     const ac = path.join(process.env.HOME, ".gemini", "antigravity-cli")
