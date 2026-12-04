@@ -87,7 +87,8 @@ function varint(n) {
 const field = (f, bytes) => [...varint(f * 8 + 2), ...varint(bytes.length), ...bytes]
 // agy 1.5.20's: 20.1 the text, 20.3 the thinking
 const utf8 = (s) => [...new TextEncoder().encode(s)]
-const payload = (status, text, thinking = "") => Uint8Array.from([...varint(8), ...varint(15), ...varint(32), ...varint(status), ...field(20, [...field(1, utf8(text)), ...(thinking ? field(3, utf8(thinking)) : [])])])
+const callField = (c) => field(7, [...field(1, utf8(c.id)), ...field(2, utf8(c.mcpName ?? `mcp_magpie_${c.name}`))])
+const payload = (status, text, thinking = "", calls = []) => Uint8Array.from([...varint(8), ...varint(15), ...varint(32), ...varint(status), ...field(20, [...field(1, utf8(text)), ...(thinking ? field(3, utf8(thinking)) : []), ...calls.flatMap(callField)])])
 // a model call's token counts, as agy writes them to gen_metadata.data
 // (field 1.4: 2 input, 3 output, 4 cache write, 5 cache read, 9 thinking)
 const usageRow = ({ input = 0, output = 0, write = 0, read = 0, thinking = 0 }) => Uint8Array.from(field(1, field(4, [...varint(16), ...varint(input), ...varint(24), ...varint(output), ...varint(32), ...varint(write), ...varint(40), ...varint(read), ...varint(72), ...varint(thinking)])))
@@ -107,11 +108,16 @@ rl.on("line", (line) => {
     tools = m.tools
     out({ mcp: { command: "/fake/magpie", args: ["mcp-helper", "/fake/callback", "/fake/tools.json", "/fake/listed"] } })
   } else if (m.result) {
-    if (!waiting || m.result.id !== waiting.id) return out({ error: `result: no call ${JSON.stringify(m.result.id)} is waiting` })
+    if (!waiting || !waiting.ids.has(m.result.id)) return out({ error: `result: no call ${JSON.stringify(m.result.id)} is waiting` })
+    waiting.ids.delete(m.result.id)
+    waiting.received.push(m.result)
     fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.result`, JSON.stringify(m.result))
-    const w = waiting
-    waiting = null
-    w.go()
+    fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.results`, JSON.stringify(waiting.received))
+    if (waiting.ids.size === 0) {
+      const w = waiting
+      waiting = null
+      w.go()
+    }
   } else if (m.start) {
     start = m.start
     const dir = m.start.dir
@@ -192,22 +198,38 @@ rl.on("line", (line) => {
       db.close()
     }
     const asked = { type: "USER_INPUT", content: `<USER_REQUEST>\n${prompt}\n</USER_REQUEST>${media.length ? `\n<ADDITIONAL_METADATA>\nThe user has uploaded ${media.length} image(s)\n</ADDITIONAL_METADATA>` : ""}` }
-    const call = process.env.FAKE_TUI_CALL ? JSON.parse(process.env.FAKE_TUI_CALL) : null
-    if (call) {
-      // a line, the call, and once its result is in, the answer
-      writeTranscript([asked])
-      fs.mkdirSync(path.join(ac, "conversations"), { recursive: true })
-      const db = openStore(dbFile)
-      db.run("PRAGMA journal_mode = WAL")
-      db.run("CREATE TABLE IF NOT EXISTS steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_payload blob)")
-      db.run("INSERT INTO steps VALUES (?, 14, 3, ?)", [off, Uint8Array.from([8, 14])])
-      db.run("INSERT INTO steps VALUES (?, 15, 3, ?)", [off + 1, payload(3, "Let me look.")])
-      genTable(db)
-      db.run("INSERT INTO gen_metadata VALUES (?, ?)", [genOff, usageRow({ input: 1200, output: 30, thinking: 10 })])
+    const rawCall = process.env.FAKE_TUI_CALL ? JSON.parse(process.env.FAKE_TUI_CALL) : null
+    if (rawCall) {
+      const callList = (Array.isArray(rawCall) ? rawCall : [rawCall]).map((c, idx) => ({
+        id: c.id ?? `call_fake${idx + 1}`,
+        name: c.name,
+        arguments: c.arguments ?? {},
+        delayMs: Number.isFinite(c.delayMs) ? c.delayMs : (idx === 0 ? 200 : 200 + idx * 10),
+        omit: Boolean(c.omit),
+      }))
+      const recordSteps = process.env.FAKE_TUI_CALL_STEPS !== "0" && (Array.isArray(rawCall) || process.env.FAKE_TUI_CALL_STEPS === "1")
+      const delayStoreMs = Number(process.env.FAKE_TUI_DELAY_STORE_MS || 0)
+      let db = null
+      const commitCallStore = () => {
+        writeTranscript([asked])
+        fs.mkdirSync(path.join(ac, "conversations"), { recursive: true })
+        db = openStore(dbFile)
+        db.run("PRAGMA journal_mode = WAL")
+        db.run("CREATE TABLE IF NOT EXISTS steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_payload blob)")
+        db.run("INSERT INTO steps VALUES (?, 14, 3, ?)", [off, Uint8Array.from([8, 14])])
+        db.run("INSERT INTO steps VALUES (?, 15, 3, ?)", [off + 1, payload(3, "Let me look.", "", recordSteps ? callList : [])])
+        genTable(db)
+        db.run("INSERT INTO gen_metadata VALUES (?, ?)", [genOff, usageRow({ input: 1200, output: 30, thinking: 10 })])
+      }
+      if (!delayStoreMs) commitCallStore()
+      else setTimeout(commitCallStore, delayStoreMs)
+      const emitted = callList.filter((c) => !c.omit)
       waiting = {
-        id: "call_fake1",
+        ids: new Set(emitted.map((c) => c.id)),
+        received: [],
         go: () => {
-          const answer = "the fake's answer after the tool"
+          const answer = process.env.FAKE_TUI_ANSWER || "the fake's answer after the tool"
+          if (!db) commitCallStore()
           db.run("INSERT INTO steps VALUES (?, 15, 3, ?)", [off + 2, payload(3, answer)])
           db.run("INSERT INTO gen_metadata VALUES (?, ?)", [genOff + 1, usageRow({ input: 300, read: 1100, output: 50 })])
           db.close()
@@ -215,7 +237,9 @@ rl.on("line", (line) => {
           setTimeout(() => out({ screen: `> ${prompt}\n${answer}\n  ${READY}` }), 300)
         },
       }
-      setTimeout(() => out({ call: { id: "call_fake1", name: call.name, arguments: call.arguments } }), 200)
+      for (const c of emitted) {
+        setTimeout(() => out({ call: { id: c.id, name: c.name, arguments: c.arguments } }), c.delayMs)
+      }
       return
     }
     const pieces = process.env.FAKE_TUI_STREAM ? JSON.parse(process.env.FAKE_TUI_STREAM) : null

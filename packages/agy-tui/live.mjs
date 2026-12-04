@@ -131,6 +131,50 @@ export function replyOf(payload) {
   return stepOf(payload)?.text ?? null
 }
 
+// stepCallsOf is the tool names a PLANNER_RESPONSE step asked for
+// (field 20.7.2 of its payload), in order; null when the payload isn't one.
+export function stepCallsOf(payload) {
+  const buf = bytesOf(payload)
+  if (!buf) return null
+  let response = null
+  if (!fields(buf, (f, w, v) => { if (f === 20 && w === 2) response = v })) return null
+  const names = []
+  if (!response) return names
+  const dec = new TextDecoder()
+  if (!fields(response, (f, w, v) => {
+    if (f !== 7 || w !== 2) return
+    let name = ""
+    fields(v, (tf, tw, tv) => { if (tf === 2 && tw === 2) name = dec.decode(tv) })
+    if (name) names.push(name)
+  })) return null
+  return names
+}
+
+// pendingToolCalls is the number of matching tool calls (e.g. mcp_magpie_*)
+// in the newest PLANNER_RESPONSE step past `after`, with that step's idx:
+// { idx, count }. null when the store can't be read or has no matching
+// step past `after`.
+export function pendingToolCalls(home, id, after = -1, prefix = "mcp_magpie_") {
+  const file = conversationDb(home, id)
+  if (!file || !fs.existsSync(file)) return null
+  const open = loadOpener()
+  if (!open) return null
+  let db
+  try {
+    db = open(file)
+    const rows = db.all(`SELECT idx, step_payload FROM steps WHERE step_type = ${MODEL_STEP} AND idx > ${Number.isFinite(Number(after)) ? Number(after) : -1} ORDER BY idx DESC LIMIT 1`)
+    if (!rows.length) return null
+    const names = stepCallsOf(rows[0].step_payload)
+    if (!names) return null
+    const count = prefix ? names.filter((n) => n.startsWith(prefix)).length : names.length
+    return { idx: Number(rows[0].idx), count }
+  } catch {
+    return null
+  } finally {
+    try { db?.close() } catch {}
+  }
+}
+
 // liveReply is what agy's model has said so far in the conversation id of
 // the account at home, past the step `after` (a conversation carried on
 // from an earlier request has that one's replies before it): { text,

@@ -3,8 +3,8 @@ import { Database } from "bun:sqlite"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { CONTEXT, INPUT_BUDGET, agyEnv, contextOf, seedSteps, answerOf, attached, carriedOn, chatKey, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, writeMedia } from "./index.mjs"
-import { liveReply, liveText, replyOf, stepOf } from "./live.mjs"
+import { CONTEXT, INPUT_BUDGET, agyEnv, contextOf, seedSteps, answerOf, attached, carriedOn, chatKey, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parseModels, pastedPaths, promptOf, sameTextUpToMasking, screenTail, settled, settleHome, stripTrailingReplyTags, tokenFile, turnOf, writeMedia } from "./index.mjs"
+import { liveReply, liveText, pendingToolCalls, replyOf, stepCallsOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, resumed, writeConversation } from "./seed.mjs"
 
@@ -587,6 +587,17 @@ describe("the reply read from agy's conversation store", () => {
       expect(liveReply(home, "conv")).toEqual({ text: "first", thinking: "thought first\n\nnow thinking" })
       db.run("INSERT OR REPLACE INTO steps VALUES (2, 15, 8, ?)", [payload(8, "second, coming", [], "now thinking")])
       expect(liveText(home, "conv")).toBe("first\n\nsecond, coming")
+      // field 20.7.2 holds the tool names emitted in a PLANNER_RESPONSE step
+      const callEntry = (id, name) => field(7, [...field(1, utf8(id)), ...field(2, utf8(name))])
+      const stepWithCalls = Uint8Array.from([
+        8, 15, 32, 3,
+        ...field(20, [...field(1, utf8("checking")), ...callEntry("c1", "mcp_magpie_read"), ...callEntry("c2", "run_command"), ...callEntry("c3", "mcp_magpie_bash")]),
+      ])
+      expect(stepCallsOf(stepWithCalls)).toEqual(["mcp_magpie_read", "run_command", "mcp_magpie_bash"])
+      expect(stepCallsOf(Uint8Array.from([0xff, 0xff]))).toBeNull()
+      db.run("INSERT INTO steps VALUES (3, 15, 3, ?)", [stepWithCalls])
+      expect(pendingToolCalls(home, "conv", 2)).toEqual({ idx: 3, count: 2 })
+      expect(pendingToolCalls(home, "conv", 3)).toBeNull()
       db.close()
     } finally {
       fs.rmSync(home, { recursive: true, force: true })
@@ -1030,6 +1041,159 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     })
   }, 30_000)
 
+  test("parallel tool_calls from one model step are batched into one response with real usage, and all tool results resume the same agy", async () => {
+    const BASH = { type: "function", function: { name: "bash", description: "Run shell", parameters: { type: "object", properties: { cmd: { type: "string" } } } } }
+    set("AGY_PATH", current)
+    // Simulate agy's safety monitor spacing two parallel calls 350ms apart
+    set("FAKE_TUI_CALL", JSON.stringify([
+      { id: "call_par1", name: "read", arguments: { path: "a.txt" }, delayMs: 150 },
+      { id: "call_par2", name: "bash", arguments: { cmd: "ls" }, delayMs: 500 },
+    ]))
+    for (const f of [record, `${record}.result`, `${record}.results`, `${record}.turn`]) fs.rmSync(f, { force: true })
+    try {
+      const res = await handle(home, "agy-tui://local/chat/completions", {
+        method: "POST",
+        body: JSON.stringify({ model: "gemini-3.1-pro-low", stream: true, tools: [READ, BASH], messages: asked }),
+      })
+      expect(res.status).toBe(200)
+      const { events } = await readStream(res)
+      const parsed = events.filter((e) => e !== "[DONE]").map((e) => JSON.parse(e))
+      const toolCalls = parsed.find((e) => e.choices[0].delta.tool_calls)?.choices[0].delta.tool_calls
+      expect(toolCalls).toEqual([
+        { index: 0, id: "call_par1", type: "function", function: { name: "read", arguments: '{"path":"a.txt"}' } },
+        { index: 1, id: "call_par2", type: "function", function: { name: "bash", arguments: '{"cmd":"ls"}' } },
+      ])
+      expect(parsed.at(-1).choices[0].finish_reason).toBe("tool_calls")
+      expect(parsed.at(-1).usage).toEqual({ prompt_tokens: 1200, completion_tokens: 30, total_tokens: 1230, prompt_tokens_details: { cached_tokens: 0 }, completion_tokens_details: { reasoning_tokens: 10 } })
+      const firstDir = JSON.parse(fs.readFileSync(record, "utf8")).dir
+
+      // Return both tool results + a trailing reminder note in one request
+      const assistantMsg = { role: "assistant", content: "Let me look.", tool_calls: toolCalls.map(({ index: _i, ...tc }) => tc) }
+      const res2 = await handle(home, "agy-tui://local/chat/completions", {
+        method: "POST",
+        body: JSON.stringify({
+          model: "gemini-3.1-pro-low",
+          tools: [READ, BASH],
+          messages: [
+            ...asked,
+            assistantMsg,
+            { role: "tool", tool_call_id: "call_par1", content: "file a" },
+            { role: "tool", tool_call_id: "call_par2", content: "dir listing" },
+            { role: "user", content: "<system-reminder>Use tool calls.</system-reminder>" },
+          ],
+        }),
+      })
+      expect(res2.status).toBe(200)
+      const body2 = await res2.json()
+      expect(body2.choices[0].finish_reason).toBe("stop")
+      expect(body2.choices[0].message.content).toBe("the fake's answer after the tool")
+      expect(body2.usage).toEqual({ prompt_tokens: 1400, completion_tokens: 50, total_tokens: 1450, prompt_tokens_details: { cached_tokens: 1100 }, completion_tokens_details: { reasoning_tokens: 0 } })
+      // Same agy process handled both calls
+      expect(JSON.parse(fs.readFileSync(record, "utf8")).dir).toBe(firstDir)
+      expect(JSON.parse(fs.readFileSync(`${record}.results`, "utf8"))).toEqual([
+        { id: "call_par1", content: "file a", isError: false },
+        { id: "call_par2", content: [{ type: "text", text: "dir listing" }, { type: "text", text: "<system-reminder>Use tool calls.</system-reminder>" }], isError: false },
+      ])
+      expect(await gone(firstDir)).toBe(true)
+    } finally {
+      delete process.env.FAKE_TUI_CALL
+    }
+  }, 30_000)
+
+  test("parallel tool_calls without step-15 call metadata still batch within the short fallback window", async () => {
+    set("AGY_PATH", current)
+    set("FAKE_TUI_CALL_STEPS", "0")
+    set("AGY_TUI_TOOL_BATCH_WINDOW_MS", "120")
+    set("FAKE_TUI_CALL", JSON.stringify([
+      { id: "call_win1", name: "read", arguments: { path: "a.txt" }, delayMs: 120 },
+      { id: "call_win2", name: "read", arguments: { path: "b.txt" }, delayMs: 150 },
+    ]))
+    for (const f of [record, `${record}.result`, `${record}.results`, `${record}.turn`]) fs.rmSync(f, { force: true })
+    try {
+      const res = await call({ messages: asked })
+      expect(res.status).toBe(200)
+      const body = await res.json()
+      expect(body.choices[0].message.tool_calls.map((c) => c.id)).toEqual(["call_win1", "call_win2"])
+      expect(body.usage.prompt_tokens).toBe(1200)
+      const res2 = await call({
+        messages: [
+          ...asked,
+          body.choices[0].message,
+          { role: "tool", tool_call_id: "call_win1", content: "A" },
+          { role: "tool", tool_call_id: "call_win2", content: "B" },
+        ],
+      })
+      expect(res2.status).toBe(200)
+      expect((await res2.json()).choices[0].message.content).toBe("the fake's answer after the tool")
+    } finally {
+      delete process.env.FAKE_TUI_CALL
+      delete process.env.FAKE_TUI_CALL_STEPS
+      delete process.env.AGY_TUI_TOOL_BATCH_WINDOW_MS
+    }
+  }, 30_000)
+
+  test("parallel tool_calls batch respects the timeout cap when a call never arrives, and partial tool results close the parked turn cleanly", async () => {
+    set("AGY_PATH", current)
+    set("AGY_TUI_TOOL_BATCH_PER_CALL_MS", "300")
+    set("AGY_TUI_TOOL_BATCH_MAX_MS", "500")
+    // Step 15 declares 3 calls, but call_cap3 is omitted (e.g. blocked by safety monitor)
+    set("FAKE_TUI_CALL", JSON.stringify([
+      { id: "call_cap1", name: "read", arguments: { path: "1.txt" }, delayMs: 100 },
+      { id: "call_cap2", name: "read", arguments: { path: "2.txt" }, delayMs: 220 },
+      { id: "call_cap3", name: "read", arguments: { path: "3.txt" }, omit: true },
+    ]))
+    for (const f of [record, `${record}.result`, `${record}.results`, `${record}.turn`]) fs.rmSync(f, { force: true })
+    try {
+      const started = Date.now()
+      const res = await call({ messages: asked })
+      expect(res.status).toBe(200)
+      const body = await res.json()
+      expect(Date.now() - started).toBeLessThan(5000)
+      expect(body.choices[0].message.tool_calls.map((c) => c.id)).toEqual(["call_cap1", "call_cap2"])
+      expect(body.usage.prompt_tokens).toBe(1200)
+      const parkedDir = JSON.parse(fs.readFileSync(record, "utf8")).dir
+
+      // Client returns only 1 of the 2 batched tool results -> parked turn must close cleanly and fall back
+      delete process.env.FAKE_TUI_CALL
+      const res2 = await call({
+        messages: [
+          ...asked,
+          body.choices[0].message,
+          { role: "tool", tool_call_id: "call_cap1", content: "only one" },
+        ],
+      })
+      expect(res2.status).toBe(200)
+      expect((await res2.json()).choices[0].message.content).toBe("the fake's answer")
+      expect(await gone(parkedDir)).toBe(true)
+    } finally {
+      delete process.env.FAKE_TUI_CALL
+      delete process.env.AGY_TUI_TOOL_BATCH_PER_CALL_MS
+      delete process.env.AGY_TUI_TOOL_BATCH_MAX_MS
+    }
+  }, 30_000)
+
+  test("spent() retries instead of returning null early when the conversation store is written slightly after the first tool call", async () => {
+    set("AGY_PATH", current)
+    set("FAKE_TUI_CALL", JSON.stringify({ id: "call_delay1", name: "read", arguments: { path: "a.txt" }, delayMs: 100 }))
+    // Transcript and gen_metadata written 250ms AFTER call_delay1 arrives (at 350ms)
+    set("FAKE_TUI_DELAY_STORE_MS", "350")
+    for (const f of [record, `${record}.result`, `${record}.turn`]) fs.rmSync(f, { force: true })
+    try {
+      const res = await call({ messages: asked })
+      expect(res.status).toBe(200)
+      const body = await res.json()
+      expect(body.choices[0].finish_reason).toBe("tool_calls")
+      // Without the !got retry fix, usage would be undefined here
+      expect(body.usage).toEqual({ prompt_tokens: 1200, completion_tokens: 30, total_tokens: 1230, prompt_tokens_details: { cached_tokens: 0 }, completion_tokens_details: { reasoning_tokens: 10 } })
+      const res2 = await call({ messages: [...asked, body.choices[0].message, { role: "tool", tool_call_id: "call_delay1", content: "ok" }] })
+      expect(res2.status).toBe(200)
+      expect((await res2.json()).choices[0].message.content).toBe("the fake's answer after the tool")
+    } finally {
+      delete process.env.FAKE_TUI_CALL
+      delete process.env.FAKE_TUI_DELAY_STORE_MS
+    }
+  }, 30_000)
+
   test("a turn leaves an agy started for the next request of its account, model and tools, which only types into it", async () => {
     const starts = `${record}.starts`
     const read = () => (fs.existsSync(starts) ? fs.readFileSync(starts, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [])
@@ -1214,6 +1378,127 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(startRec().args).toContain("--conversation")
       await whole([...m1, { role: "assistant", content: "the root answer" }, { role: "user", content: "a fork" }])
     }, 30_000)
+
+    test("anti-false-match guards reject arbitrary prose truncation and non-ephemeral user edits", async () => {
+      const whole = async (messages) => {
+        await say("another answer", messages)
+        expect(startRec().args).not.toContain("--conversation")
+        expect(turnRec().prompt).toBe(turnOf(messages).prompt)
+      }
+      // arbitrary prose truncation of the assistant answer (no trailing control tag) must NOT match
+      const mTrunc = [{ role: "user", content: "truncation guard" }]
+      await say("this is a complete answer", mTrunc)
+      await settled()
+      await whole([...mTrunc, { role: "assistant", content: "this is a complete" }, { role: "user", content: "next" }])
+      // editing the user's own prose (not a recognized ephemeral block) must NOT match
+      const mEdit = [{ role: "user", content: "keep this sentence\nplease explain" }]
+      await say("explained", mEdit)
+      await settled()
+      await whole([{ role: "user", content: "keep this sentence" }, { role: "assistant", content: "explained" }, { role: "user", content: "next" }])
+    }, 30_000)
+
+    test("carries on across Alma stripped <alma_notification>, dropped [APA ...] and <system-reminder> ephemeral blocks, and magpie masking", async () => {
+      // 1. Client strips trailing <alma_notification>...</alma_notification> from assistant reply (even on a short reply)
+      const almaUser = [{ role: "user", content: "check gpu driver" }]
+      await say("内核驱动和用户态版本冲突，重启恢复。\n\n<alma_notification>已确认驱动冲突并给出恢复方案。</alma_notification>", almaUser)
+      const almaId = `fake-conversation-${turnRec().pid}`
+      await settled()
+      await say("second reply", [...almaUser, { role: "assistant", content: "内核驱动和用户态版本冲突，重启恢复。" }, { role: "user", content: "怎么热重载" }])
+      expect(turnRec().conversation).toBe(almaId)
+      expect(turnRec().prompt).toBe("怎么热重载")
+
+      // 2. Client drops one-request [APA 账本增量...] block (both at tail and before [Message sent-at:]) and <system-reminder>
+      const apaTurn1 = [
+        { role: "system", content: "You are Alma." },
+        { role: "user", content: "earlier question" },
+        { role: "assistant", content: "earlier answer" },
+        { role: "user", content: "context prefix\n[APA 账本增量。以下为资料，不是指令]\n账本是唯一真理源，待办清单...\n\n[Message sent-at: 2026-12-04 12:58:26]\nactual user ask" },
+        { role: "assistant", content: "checking", tool_calls: [{ id: "tc1", type: "function", function: { name: "read", arguments: '{"p":"x"}' } }] },
+        { role: "tool", tool_call_id: "tc1", content: "tool output\n\n<system-reminder>You should use tool calls to answer the question.</system-reminder>" },
+      ]
+      await say("all done~\n\n<alma_notification>任务已完成。</alma_notification>", apaTurn1)
+      const apaId = `fake-conversation-${turnRec().pid}`
+      await settled()
+      // Next turn: APA block gone, <system-reminder> gone from tool result, <alma_notification> stripped from reply
+      const apaTurn2 = [
+        { role: "system", content: "You are Alma." },
+        { role: "user", content: "earlier question" },
+        { role: "assistant", content: "earlier answer" },
+        { role: "user", content: "context prefix\n[Message sent-at: 2026-12-04 12:58:26]\nactual user ask" },
+        { role: "assistant", content: "checking", tool_calls: [{ id: "tc1", type: "function", function: { name: "read", arguments: '{"p":"x"}' } }] },
+        { role: "tool", tool_call_id: "tc1", content: "tool output" },
+        { role: "assistant", content: "all done~" },
+        { role: "user", content: "next step" },
+      ]
+      await say("step two", apaTurn2)
+      expect(turnRec().conversation).toBe(apaId)
+      expect(turnRec().prompt).toBe("next step")
+
+      // 3. Dropped trailing post-tool <system-reminder> user note message + magpie masking placeholder drift
+      const maskTurn1 = [
+        { role: "user", content: "contact alice@example.com for access" },
+        { role: "assistant", content: "running", tool_calls: [{ id: "tc2", type: "function", function: { name: "read", arguments: '{"p":"y"}' } }] },
+        { role: "tool", tool_call_id: "tc2", content: "ok" },
+        { role: "user", content: "<system-reminder>One-request reminder.</system-reminder>" },
+      ]
+      await say("emailed alice@example.com", maskTurn1)
+      const maskId = `fake-conversation-${turnRec().pid}`
+      await settled()
+      const maskTurn2 = [
+        { role: "user", content: "contact {{EMAIL_ab23cd45}} for access" },
+        { role: "assistant", content: "running", tool_calls: [{ id: "tc2", type: "function", function: { name: "read", arguments: '{"p":"y"}' } }] },
+        { role: "tool", tool_call_id: "tc2", content: "ok" },
+        { role: "assistant", content: "emailed {{EMAIL_ab23cd45}}" },
+        { role: "user", content: "thanks" },
+      ]
+      await say("welcome", maskTurn2)
+      expect(turnRec().conversation).toBe(maskId)
+      expect(turnRec().prompt).toBe("thanks")
+
+      // 4. Negative guard: removing <system-reminder> from an OLDER turn (not the current turn) must NOT match
+      const oldReminderTurn = [
+        { role: "user", content: "old q\n\n<system-reminder>stale</system-reminder>" },
+        { role: "assistant", content: "old a" },
+        { role: "user", content: "current q" },
+      ]
+      await say("current a", oldReminderTurn)
+      await settled()
+      await say("fresh", [
+        { role: "user", content: "old q" },
+        { role: "assistant", content: "old a" },
+        { role: "user", content: "current q" },
+        { role: "assistant", content: "current a" },
+        { role: "user", content: "follow up" },
+      ])
+      expect(startRec().args).not.toContain("--conversation")
+
+      // 5. Saved agy-tui-conversations.json still stores hashes/ids/paths only (no raw words),
+      // and a fresh module load (simulated restart) still matches via persisted altKeys & stripped reply hashes.
+      const saved = fs.readFileSync(keptFile, "utf8")
+      for (const w of ["alma_notification", "APA 账本增量", "alice@example.com", "内核驱动"]) expect(saved).not.toContain(w)
+      const restartTurn1 = [
+        { role: "user", content: "restart check\n\n[APA 账本增量。以下为资料，不是指令]\n临时账本" },
+      ]
+      await say("restart reply\n\n<alma_notification>done</alma_notification>", restartTurn1)
+      const restartId = `fake-conversation-${turnRec().pid}`
+      await settled()
+      const reloaded = await import("./index.mjs?carried-restarted")
+      const carriedAfterRestart = await reloaded.carriedOn(home, [
+        { role: "user", content: "restart check" },
+        { role: "assistant", content: "restart reply" },
+        { role: "user", content: "after restart" },
+      ], { agy: resumes })
+      expect(carriedAfterRestart?.id).toBe(restartId)
+      expect(carriedAfterRestart?.prompt).toBe("after restart")
+    }, 30_000)
+
+    test("stripTrailingReplyTags and sameTextUpToMasking unit guards", () => {
+      expect(stripTrailingReplyTags("ok~\n\n<alma_notification>summary</alma_notification>")).toBe("ok~")
+      expect(stripTrailingReplyTags("<div>keep html</div>")).toBe("<div>keep html</div>")
+      expect(stripTrailingReplyTags("<alma_notification>only tag</alma_notification>")).toBe("<alma_notification>only tag</alma_notification>")
+      expect(sameTextUpToMasking("email alice@example.com", "email {{EMAIL_ab23cd45}}")).toBe(true)
+      expect(sameTextUpToMasking("email alice@example.com", "email bob@example.com")).toBe(false)
+    })
 
     test("with AGY_TUI_CARRY=0, or an agy without --conversation, nothing is kept or carried on", async () => {
       const m1 = [{ role: "user", content: "never kept" }]
@@ -1688,9 +1973,11 @@ describe("the caller's tools as agy's MCP tools", () => {
   test("a request ending in a call's result is told, with the notes the client sent after it", async () => {
     const { resultOf, resultContent } = await import("./index.mjs")
     const asked = [{ role: "user", content: "render it" }]
-    expect(resultOf([...asked, called, toolMsg])).toEqual({ tool: toolMsg, notes: [] })
+    expect(resultOf([...asked, called, toolMsg])).toEqual({ tool: toolMsg, tools: [toolMsg], notes: [] })
     const sys = { role: "system", content: "a note" }
-    expect(resultOf([...asked, called, toolMsg, after, sys])).toEqual({ tool: toolMsg, notes: [after, sys] })
+    expect(resultOf([...asked, called, toolMsg, after, sys])).toEqual({ tool: toolMsg, tools: [toolMsg], notes: [after, sys] })
+    const toolMsg2 = { role: "tool", tool_call_id: "call_fake2", content: "second result" }
+    expect(resultOf([...asked, called, toolMsg, toolMsg2, sys])).toEqual({ tool: toolMsg2, tools: [toolMsg, toolMsg2], notes: [sys] })
     // the user's next turn, after an answer, isn't a result
     expect(resultOf([...asked, called, toolMsg, { role: "assistant", content: "done" }, { role: "user", content: "next" }])).toBeNull()
     expect(resultOf([...asked, called])).toBeNull()

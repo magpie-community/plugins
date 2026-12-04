@@ -6,7 +6,7 @@ import path from "node:path"
 import { startLogin } from "./login.mjs"
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { agyHasUsageSubcommand, agyTooOld, MIN_AGY_VERSION, oldAgyError, USAGE_SUBCOMMAND_AGY_VERSION } from "./agy-version.mjs"
-import { liveReply, callsAfter, usageOf, lastStep } from "./live.mjs"
+import { liveReply, callsAfter, usageOf, lastStep, pendingToolCalls, conversationDb } from "./live.mjs"
 import { canSeed, chunks, resumed, writeConversation } from "./seed.mjs"
 import { mcpToolsOf } from "./tools.mjs"
 import { agyModelOf, foldModels } from "./efforts.mjs"
@@ -94,6 +94,28 @@ const MAX_PARKED = 8
 // how long a response's end waits for agy to write its calls' token counts
 const USAGE_POLL_MS = 100
 const USAGE_TRIES = 15
+// parallel tool calls emitted in one model step: when agy's store says how
+// many MCP calls the step made, wait up to this cap for the rest (agy's
+// safety monitor approves each MCP call in ~1-1.6s); otherwise use a short
+// fallback window so calls arriving together still leave in one response.
+const TOOL_BATCH_WINDOW_MS = 40
+const TOOL_BATCH_PER_CALL_MS = 4_000
+const TOOL_BATCH_MAX_MS = 12_000
+
+function toolBatchWindowMs() {
+  const n = Number(process.env.AGY_TUI_TOOL_BATCH_WINDOW_MS)
+  return Number.isFinite(n) && n >= 0 ? n : TOOL_BATCH_WINDOW_MS
+}
+
+function toolBatchPerCallMs() {
+  const n = Number(process.env.AGY_TUI_TOOL_BATCH_PER_CALL_MS)
+  return Number.isFinite(n) && n > 0 ? n : TOOL_BATCH_PER_CALL_MS
+}
+
+function toolBatchMaxMs() {
+  const n = Number(process.env.AGY_TUI_TOOL_BATCH_MAX_MS)
+  return Number.isFinite(n) && n >= 0 ? n : TOOL_BATCH_MAX_MS
+}
 
 // how long a turn waits for the request with a call's result
 function parkTimeout() {
@@ -990,18 +1012,109 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   // none): agy writes a call's counts as the call ends, so a moment is
   // given for them
   let usageAt = null
-  const spent = async () => {
+  let lastToolStepIdx = -1
+  let awaitingUsage = true
+  let turnEnded = false
+  let activeBatch = null
+  let stopChain = Promise.resolve()
+  const enqueueStop = (fn) => { stopChain = stopChain.then(fn, fn) }
+  const spent = async (final = false) => {
     for (let i = 0; i < USAGE_TRIES; i++) {
       if (!found?.id) look()
       const got = found?.id ? callsAfter(home, found.id, usageAt) : null
-      if (!got) return null
-      if (got.calls.length) {
+      if (got?.calls.length) {
         usageAt = got.cursor
         return usageOf(got.calls)
       }
-      await new Promise((r) => setTimeout(r, USAGE_POLL_MS))
+      // At a finished turn's end (transcript already written), if no store
+      // file exists at all there are no counts to wait on.
+      if (final && !got && found?.id && !fs.existsSync(conversationDb(home, found.id) ?? "")) return null
+      if (i + 1 < USAGE_TRIES) await new Promise((r) => setTimeout(r, USAGE_POLL_MS))
     }
     return null
+  }
+
+  const clearBatch = () => {
+    if (!activeBatch) return
+    clearTimeout(activeBatch.timer)
+    activeBatch.flushed = true
+    activeBatch = null
+  }
+
+  const flushBatch = () => {
+    const b = activeBatch
+    if (!b || b.flushed) return
+    b.flushed = true
+    clearTimeout(b.timer)
+    activeBatch = null
+    if (!b.calls.length) return
+    if (b.stepIdx >= 0) lastToolStepIdx = Math.max(lastToolStepIdx, b.stepIdx)
+    const calls = b.calls
+    const wantUsage = awaitingUsage
+    awaitingUsage = false
+    enqueueStop(async () => {
+      if (turnEnded) return
+      if (!found?.id) look()
+      if (found?.id) publish(liveReply(home, found.id, stepBase))
+      const usage = wantUsage ? await spent() : null
+      if (turnEnded) return
+      stop({ calls, call: calls[0], usage })
+    })
+  }
+
+  const checkBatch = () => {
+    const b = activeBatch
+    if (!b || b.flushed) return
+    if (!found?.id) look()
+    if (b.expected === 0 && found?.id) {
+      const info = pendingToolCalls(home, found.id, lastToolStepIdx)
+      if (info && info.count >= 1) {
+        b.expected = info.count
+        b.stepIdx = info.idx
+      }
+    }
+    if (b.expected > 0 && b.calls.length >= b.expected) {
+      flushBatch()
+      return
+    }
+    const elapsed = Date.now() - b.startedAt
+    const cap = toolBatchMaxMs()
+    if (elapsed >= cap) {
+      flushBatch()
+      return
+    }
+    clearTimeout(b.timer)
+    if (b.expected > b.calls.length) {
+      const target = Math.min(cap, (b.expected - 1) * toolBatchPerCallMs())
+      const wait = Math.max(0, target - elapsed)
+      if (wait === 0) return flushBatch()
+      b.timer = setTimeout(flushBatch, wait)
+    } else {
+      const windowMs = Math.min(cap, toolBatchWindowMs())
+      const wait = Math.max(0, windowMs - elapsed)
+      if (wait === 0) return flushBatch()
+      b.timer = setTimeout(() => {
+        const cur = activeBatch
+        if (!cur || cur !== b || cur.flushed) return
+        if (!found?.id) look()
+        if (cur.expected === 0 && found?.id) {
+          const info = pendingToolCalls(home, found.id, lastToolStepIdx)
+          if (info && info.count > cur.calls.length) {
+            cur.expected = info.count
+            cur.stepIdx = info.idx
+            const nowElapsed = Date.now() - cur.startedAt
+            const waitMore = Math.max(0, Math.min(toolBatchMaxMs(), (cur.expected - 1) * toolBatchPerCallMs()) - nowElapsed)
+            if (waitMore > 0) {
+              cur.timer = setTimeout(flushBatch, waitMore)
+              cur.timer.unref?.()
+              return
+            }
+          }
+        }
+        flushBatch()
+      }, wait)
+    }
+    b.timer.unref?.()
   }
 
   let buf = ""
@@ -1019,14 +1132,31 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       if (o.mcp) mcp = o.mcp
       if (o.listed) listed = true
       if (o.call?.id) {
-        // what the model wrote before the call goes first
+        // what the model wrote before the call goes first; parallel calls
+        // from the same model step are collected into one batch response
         pending.add(o.call.id)
         if (!found?.id) look()
         if (found?.id) publish(liveReply(home, found.id, stepBase))
-        const call = o.call
-        spent().then((usage) => stop({ call, usage }))
+        if (!activeBatch || activeBatch.flushed) {
+          activeBatch = { calls: [o.call], expected: 0, stepIdx: -1, startedAt: Date.now(), timer: null, flushed: false }
+        } else if (!activeBatch.calls.some((c) => c.id === o.call.id)) {
+          activeBatch.calls.push(o.call)
+        }
+        checkBatch()
       }
-      if (o.dropped) pending.delete(o.dropped)
+      if (o.dropped) {
+        pending.delete(o.dropped)
+        if (activeBatch && !activeBatch.flushed) {
+          const at = activeBatch.calls.findIndex((c) => c.id === o.dropped)
+          if (at >= 0) {
+            activeBatch.calls.splice(at, 1)
+            if (!activeBatch.calls.length) clearBatch()
+          } else if (activeBatch.expected > 1) {
+            activeBatch.expected--
+            checkBatch()
+          }
+        }
+      }
     }
     poke()
   })
@@ -1039,6 +1169,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   const cleanup = async () => {
     if (cleaned) return
     cleaned = true
+    clearBatch()
     send({ stop: true })
     try { child.stdin.end() } catch {}
     const late = setTimeout(() => { try { child.kill("SIGKILL") } catch {} }, 5000)
@@ -1136,6 +1267,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       // what the conversation has already, before this turn's message
       from = { id: conversation, line: transcriptLines(brain, conversation) }
       stepBase = lastStep(home, conversation) ?? -1
+      lastToolStepIdx = stepBase
       usageAt = callsAfter(home, conversation)?.cursor ?? null
       found = { id: conversation, answer: "" }
       claimed.add(conversation)
@@ -1190,6 +1322,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       // reply answers a call agy waits on; false when it waits no more
       reply: (id, content, isError = false) => {
         if (!pending.delete(id)) return false
+        if (pending.size === 0) awaitingUsage = true
         send({ result: { id, content, isError } })
         return true
       },
@@ -1230,16 +1363,18 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         if (!found?.answer) throw new Failure(502, `agy answered nothing${screenTail(screen) ? `:\n${screenTail(screen)}` : ""}`)
         // the whole of it, read before the conversation goes
         publish(liveReply(home, found.id, stepBase))
-        last = { text: found.answer, usage: await spent() }
+        last = { text: found.answer, usage: await spent(true) }
       } catch (error) {
         last = { error }
       } finally {
         // the end is told at once: agy's exit can wait on its own network
         // (a telemetry flush on the way out), and the client needn't. The
         // turn's files go after, once agy has.
+        clearBatch()
+        turnEnded = true
         turn.ended = true
         watch(null)
-        stop(last)
+        enqueueStop(() => stop(last))
         // an answered turn's conversation is kept for the chat's next
         // request, from now (that request can come before agy has gone,
         // and waits for it); any other goes
@@ -1259,35 +1394,68 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
 
 // ---- turns waiting on the client's tool
 
-// A turn that stopped at a call waits, its agy running, for the request
-// that brings the call's result (by the call's id). One left waiting past
-// parkTimeout, or pushed out by newer ones past MAX_PARKED, ends; its
+// A turn that stopped at one or more calls waits, its agy running, for the
+// request that brings the calls' results (by their ids). One left waiting
+// past parkTimeout, or pushed out by newer ones past MAX_PARKED, ends; its
 // result, when it comes, starts a turn of its own, with the conversation
 // typed in as text.
 const parked = new Map()
+const parkedTurns = new Set()
 
-function park(id, turn) {
-  const timer = setTimeout(() => {
-    if (parked.get(id)?.turn !== turn) return
-    parked.delete(id)
-    turn.close()
-  }, parkTimeout())
-  timer.unref?.()
-  parked.set(id, { turn, timer })
-  while (parked.size > MAX_PARKED) {
-    const [oldest, p] = parked.entries().next().value
-    parked.delete(oldest)
-    clearTimeout(p.timer)
-    p.turn.close()
+function removeParked(entry) {
+  clearTimeout(entry.timer)
+  parkedTurns.delete(entry)
+  for (const id of entry.ids) {
+    if (parked.get(id) === entry) parked.delete(id)
   }
 }
 
-function unpark(id) {
-  const p = typeof id === "string" ? parked.get(id) : null
-  if (!p) return null
-  parked.delete(id)
-  clearTimeout(p.timer)
-  return p.turn
+function park(ids, turn) {
+  const list = (Array.isArray(ids) ? ids : [ids]).filter((id) => typeof id === "string" && id)
+  if (!list.length) return
+  const entry = { turn, ids: new Set(list), timer: null }
+  entry.timer = setTimeout(() => {
+    if (!parkedTurns.has(entry)) return
+    removeParked(entry)
+    turn.close()
+  }, parkTimeout())
+  entry.timer.unref?.()
+  parkedTurns.add(entry)
+  for (const id of entry.ids) parked.set(id, entry)
+  while (parkedTurns.size > MAX_PARKED) {
+    const oldest = parkedTurns.values().next().value
+    removeParked(oldest)
+    oldest.turn.close()
+  }
+}
+
+function unparkBatch(ids) {
+  const incoming = new Set((Array.isArray(ids) ? ids : [ids]).filter((id) => typeof id === "string" && id))
+  if (!incoming.size) return null
+  let entry = null
+  for (const id of incoming) {
+    const found = parked.get(id)
+    if (!found) continue
+    if (entry && entry !== found) {
+      removeParked(entry)
+      entry.turn.close()
+      removeParked(found)
+      found.turn.close()
+      return null
+    }
+    entry = found
+  }
+  if (!entry) return null
+  removeParked(entry)
+  for (const id of entry.ids) {
+    if (!incoming.has(id)) {
+      // Partial tool results: agy would remain blocked on the unanswered
+      // call(s), so close the parked turn cleanly and let handle() fall back.
+      entry.turn.close()
+      return null
+    }
+  }
+  return { turn: entry.turn, ids: entry.ids }
 }
 
 // toolContent is a tool message's content as the tool server answers it: a
@@ -1315,10 +1483,10 @@ export function toolContent(content) {
 // tool message (a tool message holds text only)
 const NOTE_ROLES = new Set(["user", "system", "developer"])
 
-// resultOf is the tool message a request ends with that answers a call,
-// and the notes the client sent after it ({ tool, notes }), or null: what
-// came after the request's last assistant message is tool messages, then
-// notes alone.
+// resultOf is the tool messages a request ends with that answer one or more
+// calls, and the notes the client sent after them ({ tool, tools, notes }),
+// or null: what came after the request's last assistant message is tool
+// messages, then notes alone.
 export function resultOf(messages) {
   if (!Array.isArray(messages)) return null
   const tail = messages.slice(messages.findLastIndex((m) => m?.role === "assistant") + 1)
@@ -1326,7 +1494,7 @@ export function resultOf(messages) {
   if (k < 0 || !tail.slice(0, k).every((m) => m?.role === "tool")) return null
   const notes = tail.slice(k + 1)
   if (!notes.every((m) => NOTE_ROLES.has(m?.role))) return null
-  return { tool: tail[k], notes }
+  return { tool: tail[k], tools: tail.slice(0, k + 1), notes }
 }
 
 // resultContent is what agy gets as a call's result: the tool's content,
@@ -1400,29 +1568,512 @@ function contentKey(c) {
 
 const argsKey = (a) => { try { return JSON.stringify(JSON.parse(a)) } catch { return String(a ?? "") } }
 
-// chatKey is what a chat is kept under: each message's role, content,
-// calls and the call it answers, nothing a client adds beside them
-// (reasoning, cache marks)
-export function chatKey(messages) {
-  return sha(JSON.stringify(messages.map((m) => [
+function messageRow(m) {
+  return [
     m?.role === "developer" ? "system" : m?.role,
     contentKey(m?.content),
     (Array.isArray(m?.tool_calls) ? m.tool_calls : []).map((c) => [c?.id ?? "", c?.function?.name ?? "", argsKey(c?.function?.arguments)]),
     m?.tool_call_id ?? "",
-  ])))
+  ]
+}
+
+const rowHash = (row) => sha(JSON.stringify(row))
+
+// chatKey is what a chat is kept under: each message's role, content,
+// calls and the call it answers, nothing a client adds beside them
+// (reasoning, cache marks)
+export function chatKey(messages) {
+  return sha(JSON.stringify(messages.map(messageRow)))
+}
+
+// ---- history tolerance (masking, ephemeral one-request blocks, trailing reply tags)
+//
+// Ported from opencode-agy-cli-auth's matchesHistory(): magpie masking can
+// turn an earlier value into {{KIND_xxxxxxxx}} or a shaped key on a later
+// request, hooks/clients can inject one-request blocks (<system-reminder>,
+// <system_message>, [APA ...], [Context: <reminder>...]) that disappear on
+// the next turn, and clients like Alma strip trailing control tags such as
+// <alma_notification>...</alma_notification> from the stored assistant reply.
+
+const PLACEHOLDER_SOURCE = String.raw`\{\{\s*[A-Za-z][A-Za-z0-9_]*_[A-Za-z2-7]{8}\s*\}\}|(?<![\p{L}\p{N}_])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_[a-z2-7]{8}(?![\p{L}\p{N}_])`
+const PLACEHOLDER_IN_TEXT_RE = new RegExp(PLACEHOLDER_SOURCE, "u")
+const PLACEHOLDERS_IN_TEXT_RE = new RegExp(PLACEHOLDER_SOURCE, "gu")
+const MASK_TOKEN_RE = new RegExp(`${PLACEHOLDER_SOURCE}|[\\p{L}\\p{N}_](?:[\\p{L}\\p{N}_.-]*[\\p{L}\\p{N}_])?|\\s+|[^]`, "gu")
+const MASKED_VALUE_MAX = 1024
+const MASK_DIFF_MAX_EDITS = 256
+const SHAPED_KEY_PREFIXES = ["sk-ant-api03-", "sk-ant-oat01-", "sk-ant-admin01-", "sk-proj-", "sk-svcacct-", "sk-or-v1-", "github_pat_"]
+
+function shapedKeyHead(value) {
+  const prefix = SHAPED_KEY_PREFIXES.find((head) => value.startsWith(head))
+  if (prefix) return prefix
+  if (value.startsWith("AKIA") || value.startsWith("ASIA")) return value.slice(0, 4)
+  return /^[A-Za-z]{1,4}[-_]/.exec(value)?.[0] || ""
+}
+
+function charKind(ch) {
+  return /[a-z]/.test(ch) ? "a" : /[A-Z]/.test(ch) ? "A" : /[0-9]/.test(ch) ? "0" : ch
+}
+
+function shapedKeyHunk(a, b) {
+  if (a.length !== b.length || a.length < 8 || !/^[A-Za-z0-9_.-]+$/.test(a) || !/^[A-Za-z0-9_.-]+$/.test(b)) return false
+  const head = shapedKeyHead(a)
+  if (!head || head !== shapedKeyHead(b)) return false
+  let made = 0
+  for (let i = 0; i < a.length; i++) {
+    if (charKind(a[i]) !== charKind(b[i])) return false
+    if (a[i] !== b[i]) made++
+  }
+  return made >= 6
+}
+
+function maskingHunk(placeholders, value) {
+  if (!placeholders.length || !value.length) return false
+  const masked = placeholders.join("")
+  const written = value.join("")
+  const found = [...masked.matchAll(PLACEHOLDERS_IN_TEXT_RE)]
+  if (!found.length) return false
+  const start = found[0].index
+  const end = found.at(-1).index + found.at(-1)[0].length
+  if (masked.slice(start, end).replace(PLACEHOLDERS_IN_TEXT_RE, "").trim()) return false
+  const before = masked.slice(0, start).trim() ? masked.slice(0, start) : ""
+  const after = masked.slice(end).trim() ? masked.slice(end) : ""
+  if (written.length <= before.length + after.length || !written.startsWith(before) || !written.endsWith(after)) return false
+  return written.length - before.length - after.length <= MASKED_VALUE_MAX
+}
+
+function tokenHunks(a, b, maxEdits) {
+  let start = 0
+  while (start < a.length && start < b.length && a[start] === b[start]) start++
+  let endA = a.length
+  let endB = b.length
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+    endA--
+    endB--
+  }
+  const x0 = a.slice(start, endA)
+  const y0 = b.slice(start, endB)
+  const n = x0.length
+  const m = y0.length
+  if (!n && !m) return []
+  const offset = maxEdits + 1
+  const v = new Int32Array(2 * maxEdits + 3).fill(-1)
+  v[offset + 1] = 0
+  const trace = []
+  let found = -1
+  for (let d = 0; d <= maxEdits && found < 0; d++) {
+    trace.push(v.slice())
+    for (let k = -d; k <= d; k += 2) {
+      let x = k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1]) ? v[offset + k + 1] : v[offset + k - 1] + 1
+      let y = x - k
+      while (x < n && y < m && x0[x] === y0[y]) { x++; y++ }
+      v[offset + k] = x
+      if (x >= n && y >= m) { found = d; break }
+    }
+  }
+  if (found < 0) return null
+  const ops = []
+  let x = n
+  let y = m
+  for (let d = found; d > 0; d--) {
+    const prev = trace[d]
+    const k = x - y
+    const prevK = k === -d || (k !== d && prev[offset + k - 1] < prev[offset + k + 1]) ? k + 1 : k - 1
+    const prevX = prev[offset + prevK]
+    const prevY = prevX - prevK
+    while (x > prevX && y > prevY) { ops.push(0); x--; y-- }
+    ops.push(x === prevX ? 1 : -1)
+    x = prevX
+    y = prevY
+  }
+  ops.reverse()
+  const hunks = []
+  let i = 0
+  let j = 0
+  let hunk = null
+  for (const op of [...new Array(x).fill(0), ...ops]) {
+    if (op === 0) { hunk = null; i++; j++; continue }
+    if (!hunk) { hunk = { removed: [], added: [] }; hunks.push(hunk) }
+    if (op < 0) hunk.removed.push(x0[i++])
+    else hunk.added.push(y0[j++])
+  }
+  return hunks
+}
+
+export function sameTextUpToMasking(a, b) {
+  if (a === b) return true
+  if (typeof a !== "string" || typeof b !== "string") return false
+  if (!PLACEHOLDER_IN_TEXT_RE.test(a) && !PLACEHOLDER_IN_TEXT_RE.test(b) && a.length !== b.length) return false
+  const hunks = tokenHunks(a.match(MASK_TOKEN_RE) || [], b.match(MASK_TOKEN_RE) || [], MASK_DIFF_MAX_EDITS)
+  return hunks != null && hunks.every(({ removed, added }) =>
+    maskingHunk(removed, added) || maskingHunk(added, removed) || shapedKeyHunk(removed.join(""), added.join("")))
+}
+
+function sameUpToMasking(a, b) {
+  if (a === b) return true
+  if (typeof a === "string" || typeof b === "string") return typeof a === "string" && typeof b === "string" && sameTextUpToMasking(a, b)
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, i) => sameUpToMasking(item, b[i]))
+  }
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false
+  const keysA = Object.keys(a).filter((k) => a[k] !== undefined).sort()
+  const keysB = Object.keys(b).filter((k) => b[k] !== undefined).sort()
+  return keysA.length === keysB.length && keysA.every((k, i) => k === keysB[i] && sameUpToMasking(a[k], b[k]))
+}
+
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+
+// Linear parser: true iff trimmed text is non-empty and consists solely of
+// one or more well-formed <tag ...>...</tag> blocks.
+function isWholeTagBlocks(text, allowedTagRe = null) {
+  let rest = String(text ?? "").trim()
+  if (!rest) return false
+  while (rest) {
+    const open = /^<([a-z][a-z0-9_:-]*)(?:\s[^>]*)?>/i.exec(rest)
+    if (!open) return false
+    const tag = open[1]
+    if (allowedTagRe && !allowedTagRe.test(tag)) return false
+    const lowerTag = tag.toLowerCase()
+    const lowerRest = rest.toLowerCase()
+    const closeTag = `</${lowerTag}`
+    const closeRe = new RegExp(`^</${escapeRe(lowerTag)}\\s*>`)
+    let at = open[0].length
+    let closed = false
+    for (;;) {
+      at = lowerRest.indexOf(closeTag, at)
+      if (at < 0) return false
+      const end = lowerRest.indexOf(">", at)
+      if (end < 0) return false
+      if (closeRe.test(lowerRest.slice(at, end + 1))) {
+        rest = rest.slice(end + 1).trimStart()
+        closed = true
+        break
+      }
+      at = end + 1
+    }
+    if (!closed) return false
+  }
+  return true
+}
+
+const HOOK_TAG_RE = /^(?:system-reminder|system_message)$/i
+const TRAILING_CONTROL_TAG_RE = /^(?:alma_notification|system-reminder|system_message|[a-z][a-z0-9_-]*(?:_notification|-notification|_meta|-meta|_status|-status|_control|-control))$/i
+
+function wholeHookBlocks(text) {
+  return isWholeTagBlocks(text, HOOK_TAG_RE)
+}
+
+// Linearly strips closed <system-reminder>...</system-reminder> and
+// <system_message>...</system_message> blocks from text.
+function stripHookBlocks(text) {
+  const s = String(text ?? "")
+  const lower = s.toLowerCase()
+  if (!lower.includes("<system-reminder") && !lower.includes("<system_message")) return s
+  let out = ""
+  let pos = 0
+  while (pos < s.length) {
+    const i1 = lower.indexOf("<system-reminder", pos)
+    const i2 = lower.indexOf("<system_message", pos)
+    const next = i1 < 0 ? i2 : i2 < 0 ? i1 : Math.min(i1, i2)
+    if (next < 0) { out += s.slice(pos); break }
+    const open = /^<(system-reminder|system_message)(?:\s[^>]*)?>/.exec(lower.slice(next))
+    if (!open) { out += s.slice(pos, next + 1); pos = next + 1; continue }
+    const closeTag = `</${open[1]}`
+    const closeRe = new RegExp(`^</${open[1]}\\s*>`)
+    let at = next + open[0].length
+    let endPos = -1
+    for (;;) {
+      at = lower.indexOf(closeTag, at)
+      if (at < 0) break
+      const end = lower.indexOf(">", at)
+      if (end < 0) break
+      if (closeRe.test(lower.slice(at, end + 1))) { endPos = end + 1; break }
+      at = end + 1
+    }
+    if (endPos < 0) { out += s.slice(pos); break }
+    out += s.slice(pos, next)
+    pos = endPos
+  }
+  return out.replace(/\n{3,}/g, "\n\n").trim()
+}
+
+// stripTrailingReplyTags removes trailing closed control/notification XML
+// tag blocks (such as <alma_notification>...</alma_notification>) from the
+// end of an assistant reply, keeping the original text if stripping would
+// leave nothing.
+export function stripTrailingReplyTags(text) {
+  let s = String(text ?? "").trim()
+  for (;;) {
+    const close = /<\/([a-z][a-z0-9_:-]*)\s*>$/i.exec(s)
+    if (!close || !TRAILING_CONTROL_TAG_RE.test(close[1])) break
+    const tag = close[1].toLowerCase()
+    const lower = s.toLowerCase()
+    const openNeedle = `<${tag}`
+    const openRe = new RegExp(`^<${escapeRe(tag)}(?:\\s[^>]*)?>`)
+    let searchEnd = close.index
+    let cut = -1
+    while (searchEnd > 0) {
+      const pos = lower.lastIndexOf(openNeedle, searchEnd - 1)
+      if (pos < 0) break
+      if (openRe.test(lower.slice(pos))) { cut = pos; break }
+      searchEnd = pos
+    }
+    if (cut <= 0) break
+    const next = s.slice(0, cut).trimEnd()
+    if (!next) break
+    s = next
+  }
+  return s
+}
+
+function isEphemeralBracketHeader(text) {
+  const t = String(text ?? "").trimStart()
+  return t.startsWith("[APA ") || t.startsWith("[Context: <reminder>") || t.startsWith("[How to talk here]")
+}
+
+// Strips known one-request ephemeral blocks from a user/tool message text
+// (for disk-persisted altKeys and multi-block ephemeral fallback matching).
+function stripEphemeralBlocks(text) {
+  let s = stripHookBlocks(text)
+  // [APA ...] injected either before \n\n[Message sent-at: ...] or at the tail
+  s = s.replace(/(?:^|\n)\[APA [^\n]*\][\s\S]*?(?=\n\n\[Message sent-at:|$)/g, "\n")
+  // trailing [Context: <reminder>...] block
+  s = s.replace(/(?:^|\n\n)\[Context: <reminder>[\s\S]*$/g, "")
+  return s.replace(/\n{3,}/g, "\n\n").trim()
+}
+
+// Whether `actual` equals `expected` after dropping only ephemeral
+// one-request blocks (such as <system-reminder>, <system_message>,
+// [APA 账本增量...], [Context: <reminder>...]), optionally with masking
+// differences. Never allows text to grow or non-ephemeral text to vanish.
+function droppedEphemeralText(expected, actual) {
+  if (typeof expected !== "string" || typeof actual !== "string") return false
+  if (actual.length > expected.length) return false
+  if (expected === actual) return true
+  const checkSpan = (exp, act) => {
+    if (act.length > exp.length) return false
+    if (exp === act) return true
+    let p = 0
+    while (p < exp.length && p < act.length && exp[p] === act[p]) p++
+    let s = 0
+    while (s < exp.length - p && s < act.length - p && exp[exp.length - 1 - s] === act[act.length - 1 - s]) s++
+    if (p + s !== act.length) return false
+    // Align cut onto a line boundary when the dropped block and the
+    // following text share a leading character (e.g. "[APA ...]\n\n[Message sent-at: ...]")
+    while (p > 0 && exp[p - 1] === exp[exp.length - s - 1]) { p--; s++ }
+    const removed = exp.slice(p, exp.length - s)
+    const trimmed = removed.trim()
+    if (!trimmed) return false
+    const startsAtLine = p === 0 || exp[p - 1] === "\n" || removed.startsWith("\n")
+    const endsAtLine = s === 0 || exp[exp.length - s] === "\n" || removed.endsWith("\n")
+    if (!startsAtLine || !endsAtLine) return false
+    return wholeHookBlocks(trimmed) || isEphemeralBracketHeader(trimmed)
+  }
+  if (checkSpan(expected, actual)) return true
+  const withoutHooks = stripHookBlocks(expected)
+  if (withoutHooks !== expected) {
+    if (sameTextUpToMasking(withoutHooks, actual) || checkSpan(withoutHooks, actual)) return true
+  }
+  const stripped = stripEphemeralBlocks(expected)
+  if (stripped !== expected && sameTextUpToMasking(stripped, actual)) return true
+  return false
+}
+
+function droppedEphemeralContent(expected, actual) {
+  if (typeof expected === "string" && typeof actual === "string") return droppedEphemeralText(expected, actual)
+  if (!Array.isArray(expected) || !Array.isArray(actual) || actual.length > expected.length) return false
+  let ei = 0
+  let ai = 0
+  while (ei < expected.length && ai < actual.length) {
+    const e = expected[ei]
+    const a = actual[ai]
+    if (typeof e === "string" && typeof a === "string") {
+      if (sameTextUpToMasking(e, a) || droppedEphemeralText(e, a)) { ei++; ai++; continue }
+      if (wholeHookBlocks(e) || isEphemeralBracketHeader(e)) { ei++; continue }
+      return false
+    }
+    if (sameUpToMasking(e, a)) { ei++; ai++; continue }
+    if (typeof e === "string" && (wholeHookBlocks(e) || isEphemeralBracketHeader(e))) { ei++; continue }
+    return false
+  }
+  if (ai !== actual.length) return false
+  while (ei < expected.length) {
+    const e = expected[ei++]
+    if (typeof e !== "string" || (!wholeHookBlocks(e) && !isEphemeralBracketHeader(e))) return false
+  }
+  return true
+}
+
+// Start index of the most recent user turn in rows: walks back past any
+// trailing tool loop (tool results, post-tool notes, assistant tool_calls)
+// to the user message that started the turn.
+function lastTurnStart(rows) {
+  let i = rows.length - 1
+  while (i >= 0) {
+    const role = rows[i][0]
+    if (role === "user") {
+      if (i > 0 && rows[i - 1][0] === "tool") { i--; continue }
+      return i
+    }
+    if (role === "tool" || role === "system") { i--; continue }
+    if (role === "assistant" && rows[i][2].length > 0) { i--; continue }
+    break
+  }
+  return Math.max(0, rows.length - 1)
+}
+
+function sameCallsUpToMasking(expCalls, actCalls) {
+  if (expCalls.length !== actCalls.length) return false
+  for (let i = 0; i < expCalls.length; i++) {
+    if (expCalls[i][0] !== actCalls[i][0] || expCalls[i][1] !== actCalls[i][1]) return false
+    if (!sameTextUpToMasking(expCalls[i][2], actCalls[i][2])) return false
+  }
+  return true
+}
+
+function sameRowUpToMasking(expRow, actRow) {
+  return expRow[0] === actRow[0] &&
+    expRow[3] === actRow[3] &&
+    sameCallsUpToMasking(expRow[2], actRow[2]) &&
+    sameUpToMasking(expRow[1], actRow[1])
+}
+
+function rowMatchesCurrentTurn(expRow, expHash, actRow, actHash) {
+  if (expHash && actHash && expHash === actHash) return true
+  if (expRow[0] !== actRow[0] || expRow[3] !== actRow[3]) return false
+  if (!sameCallsUpToMasking(expRow[2], actRow[2])) return false
+  if (sameUpToMasking(expRow[1], actRow[1])) return true
+  if (expRow[0] === "user" || expRow[0] === "tool") return droppedEphemeralContent(expRow[1], actRow[1])
+  return false
+}
+
+// A NOTE_ROLES row right after a tool row that was only injected for one
+// request (e.g. a trailing <system-reminder> or proxy nudge after tool results).
+function isDroppablePostToolNote(row, isLastRow) {
+  if (!NOTE_ROLES.has(row[0]) || row[2].length || row[3]) return false
+  if (typeof row[1] !== "string") return false
+  return isLastRow || wholeHookBlocks(row[1]) || isEphemeralBracketHeader(row[1])
+}
+
+function matchesKeptRows(expectedRows, expectedHashes, actualRows, actualHashes) {
+  if (!Array.isArray(expectedRows) || !Array.isArray(actualRows)) return false
+  if (actualRows.length > expectedRows.length) return false
+  const turnStart = lastTurnStart(expectedRows)
+  if (actualRows.length < turnStart) return false
+  // Earlier turns before the most recent user turn: strict 1-to-1 (exact or masking only)
+  for (let i = 0; i < turnStart; i++) {
+    if (expectedHashes?.[i] && actualHashes[i] && expectedHashes[i] === actualHashes[i]) continue
+    if (!sameRowUpToMasking(expectedRows[i], actualRows[i])) return false
+  }
+  // Current turn window: allow ephemeral block stripping on user/tool rows
+  // and dropped one-request note rows right after tool rows.
+  let ei = turnStart
+  let ai = turnStart
+  while (ei < expectedRows.length && ai < actualRows.length) {
+    if (rowMatchesCurrentTurn(expectedRows[ei], expectedHashes?.[ei], actualRows[ai], actualHashes[ai])) {
+      ei++
+      ai++
+      continue
+    }
+    if (ei > 0 && expectedRows[ei - 1][0] === "tool" && isDroppablePostToolNote(expectedRows[ei], ei === expectedRows.length - 1)) {
+      ei++
+      continue
+    }
+    return false
+  }
+  if (ai !== actualRows.length) return false
+  while (ei < expectedRows.length) {
+    if (!(ei > 0 && expectedRows[ei - 1][0] === "tool" && isDroppablePostToolNote(expectedRows[ei], ei === expectedRows.length - 1))) return false
+    ei++
+  }
+  return true
+}
+
+// Alternate full-chat SHA-256 keys (no raw words) with known ephemeral
+// blocks stripped from the current turn, so disk-persisted entries still
+// match across a plugin host restart.
+function altKeysOf(rows, primaryKey) {
+  const turnStart = lastTurnStart(rows)
+  const stripRow = (row) => {
+    if (row[0] !== "user" && row[0] !== "tool") return row
+    if (typeof row[1] === "string") {
+      const stripped = stripEphemeralBlocks(row[1])
+      return stripped === row[1] ? row : [row[0], stripped, row[2], row[3]]
+    }
+    if (Array.isArray(row[1])) {
+      const next = row[1].map((p) => (typeof p === "string" ? stripEphemeralBlocks(p) : p)).filter((p) => p !== "")
+      return [row[0], next.length === 1 && typeof next[0] === "string" ? next[0] : next, row[2], row[3]]
+    }
+    return row
+  }
+  const strippedInline = rows.map((r, i) => (i >= turnStart ? stripRow(r) : r))
+  const withoutNotes = []
+  for (let i = 0; i < strippedInline.length; i++) {
+    const r = strippedInline[i]
+    if (i >= turnStart && i > 0 && rows[i - 1][0] === "tool" && isDroppablePostToolNote(rows[i], i === rows.length - 1)) continue
+    withoutNotes.push(r)
+  }
+  const alts = new Set()
+  for (const variant of [strippedInline, withoutNotes]) {
+    const k = sha(JSON.stringify(variant))
+    if (k !== primaryKey) alts.add(k)
+  }
+  return [...alts]
+}
+
+const replyText = (c) => {
+  const k = contentKey(c)
+  return (typeof k === "string" ? k : JSON.stringify(k)).replace(/\s+/g, " ").trim()
 }
 
 // replyKey is an answer as it is matched: its words, whitespace aside
-const replyKey = (c) => {
-  const k = contentKey(c)
-  return sha((typeof k === "string" ? k : JSON.stringify(k)).replace(/\s+/g, " ").trim())
+const replyKey = (c) => sha(replyText(c))
+
+function replyKeysOf(replies) {
+  const keys = new Set()
+  for (const r of replies) {
+    if (!r) continue
+    const norm = replyText(r)
+    if (!norm) continue
+    keys.add(sha(norm))
+    const stripped = stripTrailingReplyTags(norm)
+    if (stripped && stripped !== norm) keys.add(sha(stripped))
+  }
+  return [...keys]
+}
+
+function matchesReply(e, actualContent) {
+  const actual = replyText(actualContent)
+  if (!actual) return false
+  if (e.replies.includes(sha(actual))) return true
+  if (!Array.isArray(e.replyTexts)) return false
+  for (const expected of e.replyTexts) {
+    if (sameTextUpToMasking(expected, actual)) return true
+    const stripped = stripTrailingReplyTags(expected)
+    if (stripped && stripped !== expected && sameTextUpToMasking(stripped, actual)) return true
+    // Non-empty prefix tolerance when the client stripped any well-formed
+    // trailing XML control/notification tag block(s) from the reply.
+    if (expected.startsWith(actual) && actual.length < expected.length) {
+      const removed = expected.slice(actual.length).trim()
+      if (isWholeTagBlocks(removed)) return true
+    }
+  }
+  return false
 }
 
 function saveKept(home, list) {
   const file = path.join(home, KEPT_FILE)
   const tmp = `${file}.${process.pid}.tmp`
   try {
-    fs.writeFileSync(tmp, JSON.stringify({ kept: [...list].map(([key, e]) => ({ key, id: e.id, replies: e.replies, at: e.at, place: e.place })) }), { mode: 0o600 })
+    fs.writeFileSync(tmp, JSON.stringify({
+      kept: [...list].map(([key, e]) => ({
+        key,
+        ...(e.altKeys?.length ? { altKeys: e.altKeys } : {}),
+        id: e.id,
+        replies: e.replies,
+        at: e.at,
+        place: e.place,
+      })),
+    }), { mode: 0o600 })
     fs.renameSync(tmp, file)
   } catch {
     try { fs.rmSync(tmp, { force: true }) } catch {}
@@ -1450,7 +2101,8 @@ function keptOf(home) {
     for (const e of Array.isArray(saved?.kept) ? saved.kept : []) {
       if (typeof e?.key !== "string" || !CONVERSATION_ID.test(String(e?.id ?? "")) || !Array.isArray(e.replies) || !Number.isFinite(e.at)) continue
       const place = { ws: typeof e.place?.ws === "string" ? e.place.ws : null, ownHome: typeof e.place?.ownHome === "string" ? e.place.ownHome : null }
-      list.set(e.key, { id: e.id, replies: e.replies.filter((r) => typeof r === "string"), at: e.at, place })
+      const altKeys = Array.isArray(e.altKeys) ? e.altKeys.filter((k) => typeof k === "string") : []
+      list.set(e.key, { id: e.id, replies: e.replies.filter((r) => typeof r === "string"), altKeys, at: e.at, place })
       // never another turn's answer
       claimed.add(e.id)
     }
@@ -1492,13 +2144,25 @@ function prune(home, list) {
 function keep(home, messages, id, replies, opts, gone) {
   if (!CONVERSATION_ID.test(String(id ?? "")) || !carrying()) return forget(brainOf(home), id)
   const list = keptOf(home)
-  const key = chatKey(messages)
+  const rows = messages.map(messageRow)
+  const key = sha(JSON.stringify(rows))
   const old = list.get(key)
   if (old) {
     list.delete(key)
     if (old.id !== id) dropKept(home, old)
   }
-  const e = { id, replies: [...new Set(replies.filter(Boolean).map(replyKey))], at: Date.now(), place: opts.place ?? null, ready: Promise.resolve(gone).catch(() => {}) }
+  const replyTexts = [...new Set(replies.filter(Boolean).map(replyText).filter(Boolean))]
+  const e = {
+    id,
+    replies: replyKeysOf(replies),
+    replyTexts,
+    rows,
+    rowHashes: rows.map(rowHash),
+    altKeys: altKeysOf(rows, key),
+    at: Date.now(),
+    place: opts.place ?? null,
+    ready: Promise.resolve(gone).catch(() => {}),
+  }
   list.set(key, e)
   prune(home, list)
   saveKept(home, list)
@@ -1530,12 +2194,43 @@ export async function carriedOn(home, messages, { agy, model, tools }) {
   if (!tail.length || !tail.every((m) => m?.role === "user")) return null
   if (Array.isArray(answer.tool_calls) && answer.tool_calls.length) return null
   const list = keptOf(home)
-  const key = chatKey(messages.slice(0, j))
-  const e = list.get(key)
-  if (!e || !e.replies.includes(replyKey(answer.content))) return null
+  const prefix = messages.slice(0, j)
+  const key = chatKey(prefix)
+  let matchedKey = null
+  let e = null
+  const exact = list.get(key)
+  if (exact && matchesReply(exact, answer.content)) {
+    matchedKey = key
+    e = exact
+  }
+  if (!e) {
+    // Newest kept entries first: check disk-persisted altKeys, then in-memory
+    // structured per-message matching (masking + dropped ephemeral blocks).
+    const entries = [...list.entries()].reverse()
+    for (const [k, cand] of entries) {
+      if (cand.altKeys?.includes(key) && matchesReply(cand, answer.content)) {
+        matchedKey = k
+        e = cand
+        break
+      }
+    }
+    if (!e) {
+      const actualRows = prefix.map(messageRow)
+      const actualHashes = actualRows.map(rowHash)
+      for (const [k, cand] of entries) {
+        if (!cand.rows || !matchesReply(cand, answer.content)) continue
+        if (matchesKeptRows(cand.rows, cand.rowHashes, actualRows, actualHashes)) {
+          matchedKey = k
+          e = cand
+          break
+        }
+      }
+    }
+  }
+  if (!e) return null
   const { prompt, media } = turnOf(tail, Infinity)
   if (bytes(prompt) > INPUT_BUDGET) return null
-  list.delete(key)
+  list.delete(matchedKey)
   saveKept(home, list)
   // the agy of the turn that kept it gone, and its spare, when it isn't
   // one this request takes, before another agy opens the conversation
@@ -1566,12 +2261,13 @@ function since(turn, text, had = turn.sent) {
   return text.startsWith(had) ? text.slice(had.length).replace(/^\n+/, "") : ""
 }
 
-// stopped ends a response at a call: the turn waits for its result
-function stopped(turn, call) {
+// stopped ends a response at one or more calls: the turn waits for their results
+function stopped(turn, calls) {
+  const list = Array.isArray(calls) ? calls : [calls]
   turn.watch(null)
   turn.sent = turn.live.text
   turn.thought = turn.live.thinking
-  park(call.id, turn)
+  park(list.map((c) => c.id), turn)
 }
 
 function completion(id, model, message, finish, usage = null) {
@@ -1591,10 +2287,11 @@ async function answered(id, model, turn) {
   if (s.error) throw s.error
   const thinking = since(turn, turn.live.thinking, turn.thought)
   const reasoning = thinking ? { reasoning_content: thinking } : {}
-  if (s.call) {
+  const calls = s.calls ?? (s.call ? [s.call] : null)
+  if (calls?.length) {
     const text = since(turn, turn.live.text)
-    stopped(turn, s.call)
-    return completion(id, model, { content: text || null, ...reasoning, tool_calls: [toolCallOf(s.call)] }, "tool_calls", s.usage)
+    stopped(turn, calls)
+    return completion(id, model, { content: text || null, ...reasoning, tool_calls: calls.map((call) => toolCallOf(call)) }, "tool_calls", s.usage)
   }
   return completion(id, model, { content: turn.sent ? since(turn, turn.live.text) || s.text : s.text, ...reasoning }, "stop", s.usage)
 }
@@ -1653,9 +2350,10 @@ export function streamOf(id, model, turn) {
         halt()
         if (s.error) throw s.error
         send()
-        if (s.call) {
-          stopped(turn, s.call)
-          c.enqueue(enc.encode(chunk({ tool_calls: [toolCallOf(s.call, 0)] })))
+        const calls = s.calls ?? (s.call ? [s.call] : null)
+        if (calls?.length) {
+          stopped(turn, calls)
+          c.enqueue(enc.encode(chunk({ tool_calls: calls.map((call, index) => toolCallOf(call, index)) })))
           c.enqueue(enc.encode(chunk({}, "tool_calls", s.usage)))
         } else {
           if (!sent && s.text) c.enqueue(enc.encode(chunk({ content: s.text })))
@@ -1698,30 +2396,48 @@ export async function handle(home, input, init = {}) {
   // agent asked (efforts.mjs); a level's own id is run as it is
   const said = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined) ?? {}).get("x-magpie-effort") ?? ""
   const agyModel = home ? agyModelOf(model, (modelLists.get(home) ?? readModelList(home))?.list, body, said) : model
-  // the result of a call a turn waits on goes on with that turn, with the
-  // notes the client sent after it
+  // the result(s) of a call batch a turn waits on go on with that turn,
+  // with the notes the client sent after them
   const result = resultOf(body.messages)
   if (result) {
-    const { tool, notes } = result
-    const waiting = unpark(tool.tool_call_id)
+    const { tools: toolMsgs, notes } = result
+    const matched = unparkBatch(toolMsgs.map((t) => t.tool_call_id))
+    const waiting = matched?.turn ?? null
     if (waiting && !waiting.ended) {
-      let content
-      try { content = toolContent(tool.content) } catch (error) {
-        waiting.close()
-        return jsonError(error.status ?? 400, error.message)
+      const byId = new Map()
+      for (const t of toolMsgs) {
+        if (typeof t.tool_call_id === "string") byId.set(t.tool_call_id, t)
       }
-      // a note a result can't carry: the chat typed in, as before
-      try { content = resultContent(tool, notes) } catch { content = null }
-      if (content !== null) {
+      const ordered = [...matched.ids].map((cid) => byId.get(cid)).filter(Boolean)
+      const contents = []
+      let badNote = false
+      for (let i = 0; i < ordered.length; i++) {
+        const t = ordered[i]
+        let content
+        try { content = toolContent(t.content) } catch (error) {
+          waiting.close()
+          return jsonError(error.status ?? 400, error.message)
+        }
+        if (i === ordered.length - 1 && notes.length) {
+          // a note a result can't carry: the chat typed in, as before
+          try { content = resultContent(t, notes) } catch { badNote = true; break }
+        }
+        contents.push([t.tool_call_id, content])
+      }
+      if (!badNote && contents.length === matched.ids.size) {
         waiting.messages = body.messages
-        if (waiting.reply(tool.tool_call_id, content)) {
+        let allReplied = true
+        for (const [cid, content] of contents) {
+          if (!waiting.reply(cid, content)) { allReplied = false; break }
+        }
+        if (allReplied) {
           waiting.watch(signal)
           return respond(id, model, waiting, body.stream)
         }
       }
     }
-    // agy no longer waits on it: a turn of its own, the conversation
-    // typed in as text
+    // agy no longer waits on it (or only part of the batch was answered):
+    // a turn of its own, the conversation typed in as text
     waiting?.close()
   }
   if (!home) return jsonError(401, "agy-tui: no account; sign in again", { "X-Magpie-Sign-In": "expired" })
