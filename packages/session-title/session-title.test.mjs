@@ -327,6 +327,67 @@ describe("stability, immutability, and fuzz resilience", () => {
     expect(out).toBeUndefined()
   })
 
+  test("custom matcher with rewriteSystem true and empty systemIncludes leaves system blocks and chat system messages unchanged", () => {
+    const options = {
+      targets: [],
+      today: "12.3",
+      matchers: [{ promptIncludes: "Conversation:", rewriteSystem: true }],
+    }
+    const anthReq = {
+      model: "claude-sonnet-4-5",
+      tools: [{ name: "Bash", input_schema: { type: "object" } }],
+      system: [
+        { type: "text", text: "x-anthropic-billing-header: cc_version=2.1.316" },
+        { type: "text", text: "You are Claude Code, Anthropic's official CLI for Claude." },
+        { type: "text", text: "Main coding agent prompt." },
+      ],
+      messages: [{ role: "user", content: "Conversation: please summarise the bug in auth.go" }],
+    }
+    const anthOut = mod.onRequest(anthReq, { protocol: "anthropic", options, state: {} })
+    expect(anthOut).toBeDefined()
+    expect(anthOut.system).toEqual(anthReq.system)
+
+    const chatReq = {
+      model: "gpt-4o-mini",
+      messages: [
+        { role: "system", content: "You are a helpful coding agent." },
+        { role: "user", content: "Conversation: please summarise the bug in auth.go" },
+      ],
+    }
+    const chatOut = mod.onRequest(chatReq, { protocol: "chat", options, state: {} })
+    expect(chatOut).toBeDefined()
+    expect(chatOut.messages[0]).toEqual(chatReq.messages[0])
+  })
+
+  test("chat rewriteSystem never falls back to the first system message when a multiline marker spans separate system messages", () => {
+    const chatReq = {
+      model: "gpt-4o-mini",
+      messages: [
+        { role: "system", content: "keep-first-system" },
+        { role: "system", content: "alpha" },
+        { role: "system", content: "beta" },
+        { role: "user", content: "Title request: fix bug" },
+      ],
+    }
+    const out = mod.onRequest(chatReq, {
+      protocol: "chat",
+      options: {
+        targets: [],
+        matchers: [
+          {
+            protocol: "chat",
+            systemIncludes: "alpha\nbeta",
+            promptIncludes: "Title request:",
+            outputFormat: "plain",
+            rewriteSystem: true,
+          },
+        ],
+      },
+      state: {},
+    })
+    expect(out).toBeUndefined()
+  })
+
   test("malformed inputs and fuzz options never throw", () => {
     const badInputs = [null, undefined, 0, "str", [], { messages: null }, { messages: [null, { role: "user", content: 123 }] }]
     const badOptions = [

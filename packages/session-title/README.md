@@ -129,7 +129,7 @@ Each matcher supports:
 - `descriptionTag`: optional XML tag name (e.g. `"description"` or `"session"`); if omitted, the entire user message is used as the description
 - `outputFormat`: `"xml"`, `"json"`, or `"plain"` (default `"plain"`)
 - `branch`: `true` to also request `<branch>` (only when `outputFormat` is `"xml"`)
-- `rewriteSystem`: `true` to replace the matching system block (on Responses, only matching `system`/`developer` items in `input` are rewritten; `instructions` is never modified)
+- `rewriteSystem`: `true` to replace the system block matching `systemIncludes` (requires a non-empty `systemIncludes`; ignored when `systemIncludes` is empty. On Responses, only matching `system`/`developer` items in `input` are rewritten; `instructions` is never modified)
 
 ## Changes from 0.1.0
 

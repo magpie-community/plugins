@@ -216,7 +216,7 @@ function normalizeMatchers(raw) {
       descriptionTag: tag,
       outputFormat: outputFormat,
       branch: m.branch === true && outputFormat === "xml",
-      rewriteSystem: m.rewriteSystem === true,
+      rewriteSystem: m.rewriteSystem === true && sys.length > 0,
     })
   }
   return out
@@ -926,9 +926,11 @@ function systemReplacementFor(outputFormat) {
 }
 
 function rewriteSystemInBody(body, protocol, replacement, marker) {
+  if (!marker) return null
   const out = Object.assign({}, body)
   if (protocol === "anthropic") {
     if (typeof out.system === "string") {
+      if (out.system.indexOf(marker) < 0) return null
       out.system = replacement
       return out
     }
@@ -945,27 +947,24 @@ function rewriteSystemInBody(body, protocol, replacement, marker) {
     if (!Array.isArray(body.messages)) return null
     const messages = body.messages.slice()
     let sysIdx = -1
-    let firstSysIdx = -1
     for (let i = 0; i < messages.length; i++) {
       const m = messages[i]
       if (m && (m.role === "system" || m.role === "developer")) {
-        if (firstSysIdx < 0) firstSysIdx = i
         const t = textOfBlocks(m.content, ["text"])
-        if (!marker || t.indexOf(marker) >= 0) {
+        if (t.indexOf(marker) >= 0) {
           sysIdx = i
           break
         }
       }
     }
-    const targetIdx = sysIdx >= 0 ? sysIdx : marker ? -1 : firstSysIdx
-    if (targetIdx < 0) return null
-    const sm = messages[targetIdx]
+    if (sysIdx < 0) return null
+    const sm = messages[sysIdx]
     if (typeof sm.content === "string") {
-      messages[targetIdx] = Object.assign({}, sm, { content: replacement })
+      messages[sysIdx] = Object.assign({}, sm, { content: replacement })
     } else if (Array.isArray(sm.content)) {
       const blocks = replaceBlockList(sm.content, replacement, marker, ["text"])
       if (!blocks) return null
-      messages[targetIdx] = Object.assign({}, sm, { content: blocks })
+      messages[sysIdx] = Object.assign({}, sm, { content: blocks })
     } else {
       return null
     }
@@ -980,7 +979,7 @@ function rewriteSystemInBody(body, protocol, replacement, marker) {
         const it = input[i]
         if (it && (it.role === "system" || it.role === "developer")) {
           const t = textOfBlocks(it.content, ["input_text", "text"])
-          if (!marker || t.indexOf(marker) >= 0) {
+          if (t.indexOf(marker) >= 0) {
             if (typeof it.content === "string") {
               input[i] = Object.assign({}, it, { content: replacement })
             } else if (Array.isArray(it.content)) {
