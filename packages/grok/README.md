@@ -190,9 +190,10 @@ API (`@ai-sdk/openai`), signed as the CLI signs them:
   on a Responses request, as Grok Build sends them: the proxy then stops a
   reply that repeats itself after ~1K tokens instead of letting it run on.
 - A Responses stream that dies before its first byte (the connection
-  reset, with nothing sent yet) is asked again, up to three times. The
-  retry goes out before the answer is returned, so a 429 or a 401 comes
-  back as itself. Once a byte has arrived, `response.created` and
+  reset, with nothing sent yet) is asked again, with up to three attempts
+  in all. The first try and the retries share one token renewal on 401
+  for a request that can be replayed. A 429 goes back as itself. Once a
+  byte has arrived, `response.created` and
   reasoning included, it is passed on at once. A later cut is not asked
   again and not rewritten: the stream ends, and magpie 0.1.3298 or newer
   closes it as `response.failed` with `created_at` and `sequence_number`.
