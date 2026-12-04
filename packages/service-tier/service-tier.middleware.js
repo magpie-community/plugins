@@ -11,14 +11,21 @@
 //   {"policy": "force_flex"}      OpenAI's Flex processing, service_tier "flex"
 //   {"policy": "force_ultrafast"} OpenAI's Ultrafast, service_tier "ultrafast"
 //
-// service_tier is the OpenAI APIs' field, so this acts on Chat and Responses
-// requests alone (Codex's /backend-api/codex route included), whatever
-// provider serves them; Anthropic's speed and Gemini's options are other
-// things and are left alone. magpie's own tier settings (Codex's service
-// tier, a gateway key's) are applied before the middleware runs, so the
-// policy has the last word on what the client asked for; a model's Fast
-// pick and a provider's extra body can still add a tier of magpie's own
-// after it (yetone/magpie#8853).
+// service_tier is the OpenAI APIs' field, so this acts on Chat and
+// Responses requests alone, whatever provider serves them — a force covers
+// every provider the gateway serves on those APIs, not only OpenAI's;
+// Anthropic's speed and Gemini's options are other things and are left
+// alone. magpie's own tier settings (Codex's service tier, a gateway
+// key's) are applied before the middleware runs, so the policy has the
+// last word on what the client asked for. What it can't reach
+// (yetone/magpie#8853): a model's Fast pick and a provider's extra body
+// add a tier of magpie's own after the middleware, and a turn on the
+// user's own ChatGPT sign-in, on Codex's /backend-api/codex route, runs
+// the request hooks and never reaches the middleware at all — so block is
+// not a spending cap. The forced speeds cost more or less than the
+// standard rate on OpenAI's prices — priority about 2×, ultrafast about
+// 6×, flex about half — and flex is the slower lane, refused when
+// capacity is short; magpie still takes away a tier an upstream refuses.
 //
 // "block" turns away a request whose service_tier is one of the Fast/Flex
 // tiers — "priority" (and Codex's "fast" word for it), "flex" or
