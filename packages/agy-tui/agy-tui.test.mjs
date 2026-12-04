@@ -1124,6 +1124,28 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     })
   }, 30_000)
 
+  test("a tool result with video is replayed when the waiting MCP call cannot carry it", async () => {
+    await withCall(async () => {
+      const first = (await (await call({ messages: asked })).json()).choices[0]
+      expect(first.finish_reason).toBe("tool_calls")
+      delete process.env.FAKE_TUI_CALL
+      const res = await call({ messages: [
+        ...asked,
+        first.message,
+        { role: "tool", tool_call_id: "call_fake1", content: [
+          { type: "text", text: "The captured clip." },
+          { type: "video_url", video_url: { url: mp4URL } },
+        ] },
+      ] })
+      expect(res.status).toBe(200)
+      expect((await res.json()).choices[0].finish_reason).toBe("stop")
+      expect(fs.existsSync(`${record}.result`)).toBe(false)
+      const replay = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+      expect(replay.prompt).toContain("The captured clip.")
+      expect(replay.media).toEqual([{ name: "video-1.mp4", base64: MP4.toString("base64") }])
+    })
+  }, 30_000)
+
   test("multiple tool results are replayed with their user message instead of dropping a result", async () => {
     await withCall(async () => {
       const first = (await (await call({ messages: asked })).json()).choices[0]
@@ -1441,6 +1463,30 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(fs.existsSync(path.join(brain, id))).toBe(false)
     }, 30_000)
 
+    test("a lost retained session is rebuilt with the complete request history", async () => {
+      const history = longChat("lost")
+      expect((await say("answer before the session was lost", history)).content).toBe("answer before the session was lost")
+      const lost = turnRec().conversation
+      expect(lost).toMatch(/^[0-9a-f-]{36}$/)
+      const messages = [
+        ...history,
+        { role: "assistant", content: "answer before the session was lost" },
+        { role: "user", content: "continue on this worker" },
+      ]
+      set("FAKE_TUI_FORGETS_ID", lost)
+      try {
+        expect((await say("reconstructed", messages)).content).toBe("reconstructed")
+        const restored = turnRec().conversation
+        expect(restored).toMatch(/^[0-9a-f-]{36}$/)
+        expect(restored).not.toBe(lost)
+        expect(turnRec().prompt).toBe("continue on this worker")
+        const db = path.join(home, ".gemini", "antigravity-cli", "conversations", `${restored}.db`)
+        expect(seededSteps(db)).toEqual(seedSteps(messages).steps)
+      } finally {
+        delete process.env.FAKE_TUI_FORGETS_ID
+      }
+    }, 30_000)
+
     test("a chat that fits, or AGY_TUI_SEED=0, is typed in as before", async () => {
       await say("short", [{ role: "user", content: "a short chat" }])
       expect(startRec().args).not.toContain("--conversation")
@@ -1525,6 +1571,7 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
   const seen = []
   const offeredSeen = []
   let seededHistorySeen = false
+  let rebuiltToolResultSeen = false
   let fake
   const saved = {}
   const set = (k, v) => { saved[k] = process.env[k]; process.env[k] = v }
@@ -1557,6 +1604,7 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
           if (c.role === "user" && p.text) last = p.text
           if (c.role === "user" && p.inlineData) seen.push(p.inlineData)
           if (c.role === "user" && p.text?.includes("Start of seeded history.")) seededHistorySeen = true
+          if (c.role === "user" && p.text?.includes("[result of call_other_worker]\nresult from the first worker")) rebuiltToolResultSeen = true
           if (c.role === "user" && p.text?.includes("hello agy-tui, after the long history")) seededPromptSeen = true
         }
         said.push(last)
@@ -1644,7 +1692,7 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     expect(await emptied(brain)).toEqual([])
   }, 180_000)
 
-  test("a long chat starts from a seeded workspace whose path contains spaces and Unicode", async () => {
+  test("a cold worker rebuilds a long tool conversation in a seeded workspace with spaces and Unicode", async () => {
     const seededHome = path.join(state, "账号 #2")
     const config = path.join(seededHome, ".gemini", "antigravity-cli")
     fs.mkdirSync(config, { recursive: true })
@@ -1652,13 +1700,17 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     fs.writeFileSync(tokenFile(seededHome), "")
     const earlier = "earlier context "
     const res = await handle(seededHome, "agy-tui://local/chat/completions", {
+      headers: { "x-magpie-caller-id": "test-caller", "x-magpie-session": "other-worker" },
       signal: AbortSignal.timeout(20_000),
       body: JSON.stringify({
         model: "gemini-3.1-pro-low",
         messages: [
           { role: "user", content: `Start of seeded history. ${earlier.repeat(Math.ceil(INPUT_BUDGET / earlier.length))}` },
           { role: "assistant", content: "I have that context." },
-          { role: "user", content: "hello agy-tui, after the long history" },
+          { role: "user", content: "Read the fixture." },
+          { role: "assistant", content: null, tool_calls: [{ id: "call_other_worker", type: "function", function: { name: "read", arguments: "{}" } }] },
+          { role: "tool", tool_call_id: "call_other_worker", content: "result from the first worker" },
+          { role: "user", content: "<system-reminder>Continue with the tool result.</system-reminder>\nhello agy-tui, after the long history" },
         ],
       }),
     })
@@ -1667,6 +1719,7 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
     expect(res.status).toBe(200)
     expect(body.choices[0].message.content).toBe("pong from the fake")
     expect(seededHistorySeen).toBe(true)
+    expect(rebuiltToolResultSeen).toBe(true)
   }, 180_000)
 
   test("an image reaches Gemini as the image it was, beside the text, and nothing of it is kept", async () => {

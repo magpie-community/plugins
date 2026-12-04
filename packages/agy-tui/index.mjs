@@ -1737,16 +1737,11 @@ export async function handle(home, input, init = {}) {
     const waiting = unpark(home, scope, result.tool_call_id)
     if (waiting && !waiting.ended) {
       let content
-      try { content = toolContent(result.content) } catch (error) {
-        waiting.close()
-        return jsonError(error.status ?? 400, error.message)
-      }
       try {
-        content = withUserContext(content, after)
+        content = withUserContext(toolContent(result.content), after)
       } catch {
-        // This helper sends one result at a time. Replay the full request
-        // when the remainder needs more than that MCP reply can carry.
-        traceToolContinuation(id, "replay", "unsupported_messages_after_tool_result")
+        // A fresh prompt can carry content the MCP reply cannot, such as video.
+        traceToolContinuation(id, "replay", "unsupported_tool_continuation_content")
         content = null
       }
       if (content !== null && waiting.reply(result.tool_call_id, content, result.is_error === true)) {
@@ -1770,20 +1765,19 @@ export async function handle(home, input, init = {}) {
   try {
     const tools = mcpToolsOf(body)
     const resumable = (await agyHelp(agy)).includes("--conversation")
-    // the chat's conversation, kept from its last answer, goes on with the
-    // new messages alone; any other is typed in whole, and one too long
-    // for one message is written into agy's store as a conversation
-    // (seedOf) that the turn starts with, its newest message typed
-    carried = resumable ? await carriedOn(home, body.messages, { agy, model: agyModel, tools, scope }) : null
     let paste = null
-    if (!carried) {
+    const rebuild = () => {
       try {
         paste = turnOf(body.messages)
       } catch (error) {
-        if (!error.long || !resumable) throw error
+        if (!error.long || !resumable || process.env.AGY_TUI_SEED === "0") throw error
       }
-      if (resumable && (!paste || paste.cut) && process.env.AGY_TUI_SEED !== "0") carried = seedOf(home, body.messages)
-      if (!carried && !paste) paste = turnOf(body.messages)
+      if (resumable && (!paste || paste.cut) && process.env.AGY_TUI_SEED !== "0") {
+        const seeded = seedOf(home, body.messages)
+        if (seeded) return seeded
+      }
+      paste ??= turnOf(body.messages)
+      return null
     }
     const start = async (c) => {
       const { prompt, media } = c ?? paste
@@ -1791,16 +1785,24 @@ export async function handle(home, input, init = {}) {
       if (media.some((m) => kindOf(m.type) === "video") && !/^gemini-/.test(model)) throw refuse(`${model || "this model"} takes no video; a Gemini model does`)
       return startTurn({ agy, home, model: agyModel, prompt, media, tools, signal, conversation: c?.id ?? null, messages: body.messages, scope })
     }
-    try {
-      turn = await start(carried)
-    } catch (error) {
-      if (!error.ignored) throw error
-      // an agy that wouldn't start with the conversation: the chat typed
-      // in, as much of it as one message takes
-      forget(brainOf(home), carried.id)
-      carried = null
-      paste ??= turnOf(body.messages)
-      turn = await start(null)
+    // Local state is an optimization. A different worker can start from
+    // the request history alone, even if agy has lost a retained session.
+    carried = resumable ? await carriedOn(home, body.messages, { agy, model: agyModel, tools, scope }) : null
+    carried ??= rebuild()
+    for (;;) {
+      try {
+        turn = await start(carried)
+        break
+      } catch (error) {
+        if (!carried || !error.ignored) throw error
+        const previous = carried
+        carried = null
+        forget(brainOf(home), previous.id)
+        // Rebuild once from the full request if the old session vanished.
+        // If agy also ignores a newly seeded store, use the prompt it takes.
+        if (!previous.seeded) carried = rebuild()
+        else paste ??= turnOf(body.messages)
+      }
     }
   } catch (error) {
     // a conversation taken for a turn that never began is in a state

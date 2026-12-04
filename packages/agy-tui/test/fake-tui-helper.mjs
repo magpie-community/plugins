@@ -132,7 +132,7 @@ rl.on("line", (line) => {
     if (given) {
       const ac = path.join(process.env.HOME, ".gemini", "antigravity-cli")
       const file = path.join(ac, "conversations", `${given}.db`)
-      let takes = !process.env.FAKE_TUI_FORGETS
+      let takes = !process.env.FAKE_TUI_FORGETS && given !== process.env.FAKE_TUI_FORGETS_ID
       if (takes && fs.existsSync(file)) {
         const { Database } = require("bun:sqlite")
         const db = new Database(file, { readonly: true })

@@ -33,6 +33,8 @@ A request's tools (`tools`, function tools) are given to the model through magpi
 
 ## Options (environment)
 
+Behind a load balancer, send the conversation history in each request. A worker without a matching terminal or saved conversation rebuilds from the supplied messages, including tool results. Long requests use agy's conversation store when available. The first generation on that worker may need to read the context again.
+
 - `AGY_PATH`: where agy is.
 - `AGY_TUI_TURN_TIMEOUT_MS`: the generation deadline per model step, 15 minutes by default.
 - `AGY_TUI_PARK_TIMEOUT_MS`: how long a turn waits for a tool result, 15 minutes by default.
