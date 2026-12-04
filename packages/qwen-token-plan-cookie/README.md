@@ -100,13 +100,21 @@ opens the official usage page. No background login service is installed.
 
 ```sh
 magpie plugin add ./packages/qwen-token-plan-cookie
-# Or, from a locally built archive:
-magpie plugin add /path/to/magpie-community-opencode-qwen-token-plan-cookie-auth-0.2.0.tgz
+# Or unpack a locally built archive and install its package directory:
+tar -xzf magpie-community-opencode-qwen-token-plan-cookie-auth-0.2.0.tgz
+magpie plugin add ./package
 ```
 
 Sign in to the API and Cookie providers independently. For source and release
 status, see the repository registry entry. A local archive does not publish
 the package to npm or submit it to the community marketplace.
+
+For an npm/community-market installation, use the package name after its
+reviewed publication:
+
+```sh
+magpie plugin add @magpie-community/opencode-qwen-token-plan-cookie-auth
+```
 
 ## Development
 
