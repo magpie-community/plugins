@@ -167,6 +167,22 @@ test("both regions' months used up with a bonus left: the sum goes on on credits
   const room = (await (await hooks()).auth.usage(async () => auth())).windows[0]
   expect(room.credits).toBeUndefined()
   expect(room.aside).toBeUndefined()
+  // one region's bonus lapses before the month's reset: the sum is set
+  // aside only, as one region's own month is, so that bonus isn't asked
+  // last and lost
+  const next = Math.trunc(Date.now() / 1000) + 20 * 86400
+  const renewing = (bonus) => {
+    const l = spent(bonus)
+    l.nextDateReset = l.usageBreakdownList[0].nextDateReset = next
+    return l
+  }
+  const outlasts = promo({ expiresAt: next + 31 * 86400 })
+  kiro({ usage: { "us-east-1": renewing(outlasts), "eu-central-1": renewing(outlasts) } })
+  expect((await (await hooks()).auth.usage(async () => auth())).windows[0]).toMatchObject({ used: 100, aside: true, credits: true })
+  kiro({ usage: { "us-east-1": renewing(outlasts), "eu-central-1": renewing(promo({ expiresAt: next - 5 * 86400 })) } })
+  const soon = (await (await hooks()).auth.usage(async () => auth())).windows[0]
+  expect(soon).toMatchObject({ name: "Credits", used: 100, aside: true })
+  expect(soon.credits).toBeUndefined()
   // the bonus spent: the account is spent
   const gone = promo({ status: "EXHAUSTED", currentUsage: 10000 })
   kiro({ usage: { "us-east-1": spent(gone), "eu-central-1": spent(gone) } })

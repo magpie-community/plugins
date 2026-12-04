@@ -203,6 +203,9 @@ test("an exhausted bonus is no credits left, and one lapsing before the reset is
   expect(odd[0]).toMatchObject({ name: "Credits", used: 100 })
   expect(odd[0].aside).toBeUndefined()
   expect(odd[0].credits).toBeUndefined()
+  // and its count left isn't told as lapsing: Kiro won't spend it
+  expect(odd[1].runsOutAt).toBeUndefined()
+  expect(odd[1].runsOut).toBeUndefined()
   const soon = _internal.usageOf(withBreakdown(PRO, { currentUsageWithPrecision: 984,
     bonuses: [trialCredits({ currentUsage: 10, expiresAt: 1796083200 - 86400 })] }), now).windows
   expect(soon[0]).toMatchObject({ name: "Credits", used: 100, aside: true })
@@ -224,6 +227,9 @@ test("a bonus in a status not known is shown, and is no credits left", () => {
   expect(shown[1]).toMatchObject({ name: "Kiro re:Invent bonus credits", display: "320 / 10000", runsOut: 9680, aside: true })
   const pending = _internal.usageOf(withBreakdown(PRO, { currentUsageWithPrecision: 984, bonuses: [{ ...promo, status: "PENDING_ACTIVATION" }] }), now).windows
   expect(pending[1]).toMatchObject({ name: "Kiro re:Invent bonus credits", display: "320 / 10000 · pending activation", aside: true })
+  // nothing to spend, so no credits lapsing are told (magpie would remind of them)
+  expect(pending[1].runsOutAt).toBeUndefined()
+  expect(pending[1].runsOut).toBeUndefined()
   expect(pending[0]).toMatchObject({ name: "Credits", used: 100 })
   expect(pending[0].credits).toBeUndefined()
   expect(pending[0].aside).toBeUndefined()

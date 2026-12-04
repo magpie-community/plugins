@@ -319,7 +319,9 @@ of its own with its count and when it lapses. A bonus is read by where it
 sits in the answer, not by its `bonusType` or name, so a new promotion shows
 without a new version. One `EXPIRED` or revoked is left out; one in a status
 the plugin doesn't know is shown with its status beside its count, and
-doesn't count as credits left.
+doesn't count as credits left. Only an `ACTIVE` bonus with credits left
+tells when they lapse (`runsOutAt`, `runsOut`): one `EXHAUSTED` or in a
+status not known has nothing Kiro would spend.
 Bonus windows are shown only. Kiro spends the plan's credits first, then
 the bonus, so a month used up while a bonus has credits left goes on on
 credits (`credits: true`): magpie asks that account after the provider's
@@ -341,7 +343,8 @@ With overage off, the plan's credits are the month.
 
 An Identity Center account's summed window (its regions' months added up)
 goes on on credits the same way: once every counted region is used up while
-a bonus has credits left, it says `credits: true` and `aside: true`.
+a bonus has credits left, it says `credits: true` and `aside: true`, and
+`aside` alone when a region's bonus lapses before the month's reset.
 
 Each request's cost is what Kiro's `meteringEvent`s say, in credits, summed
 over the request (a web search's turns included). Kiro has already applied

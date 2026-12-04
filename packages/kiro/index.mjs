@@ -628,11 +628,14 @@ function readUsage(l, now = Date.now()) {
       if (!status || BONUS_GONE.has(status) || limit <= 0 || (expires > 0 && expires * 1000 <= now)) continue
       const left = Math.max(0, limit - used)
       const said = BONUS_KNOWN.has(status) ? "" : ` · ${status.toLowerCase().replace(/_/g, " ")}`
+      // only an ACTIVE bonus is spent: one Kiro marks EXHAUSTED, or in a
+      // status not known, has nothing to go on with, whatever its count
+      // says, so it tells no credits lapsing either (magpie reminds of
+      // those before they lapse)
+      const live = left > 0 && status === "ACTIVE"
       bonuses.push({ name: b?.displayName || "Bonus credits", used: (100 * used) / limit, display: count(used, limit) + said,
-        amount: used, limit, unit: "credits", ...(expires > 0 && left > 0 ? { runsOutAt: at(expires), runsOut: left } : {}), aside: true })
-      // only an ACTIVE bonus is spent: one Kiro marks EXHAUSTED has nothing
-      // to go on with, whatever its count says
-      if (left > 0 && status === "ACTIVE") spendable.push(expires)
+        amount: used, limit, unit: "credits", ...(expires > 0 && live ? { runsOutAt: at(expires), runsOut: left } : {}), aside: true })
+      if (live) spendable.push(expires)
     }
     const used = num(u?.currentUsageWithPrecision), limit = num(u?.usageLimitWithPrecision)
     const cap = overage ? num(u?.overageCapWithPrecision) || num(u?.overageCap) : 0
@@ -695,7 +698,9 @@ function regionsUsage(reads, now = Date.now(), only = "") {
   let amount = 0, limit = 0, inPlan = 0, ofPlan = 0, resets = 0, first, monthName, anyOver = false, allOver = true
   // what the counted regions' stops say once used up: a bonus left goes on
   // past them (credits), or one lapsing before the reset sets them aside
-  let onCredits = false, setAside = false
+  // only (readUsage's onBonus); one region's bonus lapsing before the reset
+  // sets the sum aside only, so that bonus isn't asked last and lost
+  let onCredits = false, setAside = false, lapsing = false
   for (const r of reads) {
     const name = `Credits (${r.region})`
     if (r.error) {
@@ -729,6 +734,7 @@ function regionsUsage(reads, now = Date.now(), only = "") {
     }
     onCredits ||= stop.credits === true
     setAside ||= stop.aside === true
+    lapsing ||= stop.aside === true && stop.credits !== true
     amount += stop.amount
     limit += stop.limit
     inPlan += plan.amount
@@ -755,7 +761,7 @@ function regionsUsage(reads, now = Date.now(), only = "") {
     const full = amount >= limit
     windows.push({ name: allOver ? "Overage" : monthName, used: (100 * amount) / limit, ...resetsAt,
       display, amount, limit, unit: "credits", span: 30 * 24 * 3600,
-      ...(full && (onCredits || setAside) ? { aside: true } : {}), ...(full && onCredits ? { credits: true } : {}) })
+      ...(full && (onCredits || setAside) ? { aside: true } : {}), ...(full && onCredits && !lapsing ? { credits: true } : {}) })
   } else if (only) {
     // the region the account is pinned to is not enabled or couldn't be read:
     // no window to weigh, so magpie would go on asking an account every
