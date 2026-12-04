@@ -331,6 +331,10 @@ class Conv {
     this.seen = null // {count, hash} of the messages Vibe has answered
     this.turn = null
     this.used = Date.now()
+    // agent: the client gave it tools; wentOn: a later message of it was
+    // prompted in the session Vibe had (see Bridge.reap)
+    this.agent = false
+    this.wentOn = false
     this.meter = ZERO() // the session's totals, as Vibe last said them
     this.billed = ZERO() // how much of them the responses have reported
   }
@@ -364,6 +368,12 @@ class Conv {
       // cancelled (session/cancel) or refused leaves it running.
       if (error && !(error instanceof AcpError)) this.kill()
     }
+  }
+
+  // lasting is how much the conversation is worth keeping: 2 when it has
+  // gone on, 1 an agent's, 0 an ask made once (a title, a suggestion)
+  lasting() {
+    return this.wentOn ? 2 : this.agent ? 1 : 0
   }
 
   kill() {
@@ -596,13 +606,19 @@ function watch(turn, writer, signal) {
 }
 
 export class Bridge {
-  constructor({ findAcp, vibeHome, version = "0.1.0", extraEnv = {}, maxProcs, idleMs, toolWaitMs, batchMs, catalogWaitMs, onOffered } = {}) {
+  constructor({ findAcp, vibeHome, version = "0.1.0", extraEnv = {}, maxProcs, idleMs, keepMs, toolWaitMs, batchMs, catalogWaitMs, onOffered } = {}) {
     this.findAcp = findAcp
     this.vibeHome = vibeHome
     this.version = version
     this.extraEnv = extraEnv
     this.maxProcs = num(maxProcs, 8)
     this.idleMs = num(idleMs, 10 * 60_000)
+    // a conversation that goes on, or an agent's, waits longer: its next
+    // message continues the session, which Vibe's prompt cache is keyed
+    // to (x-affinity); a new session reads only Vibe's own system prompt
+    // from the cache, ~3.2K tokens, and the whole conversation again
+    // (CyberCaius on Discord: 40.1K in, 7.97% read)
+    this.keepMs = Math.max(this.idleMs, num(keepMs, 60 * 60_000))
     this.toolWaitMs = num(toolWaitMs, 30 * 60_000)
     this.batchMs = num(batchMs, 150)
     // Vibe gives its catalog download 15s (MODEL_CATALOG_FETCH_TIMEOUT_S)
@@ -643,18 +659,21 @@ export class Bridge {
 
   reap(now = Date.now()) {
     for (const [key, c] of this.convs) {
-      if (!c.turn && now - c.used > this.idleMs) {
+      if (!c.turn && now - c.used > (c.lasting() ? this.keepMs : this.idleMs)) {
         c.kill()
         this.convs.delete(key)
       }
     }
   }
 
-  // room makes room for one more vibe-acp: the one idle longest goes.
+  // room makes room for one more vibe-acp: of the idle ones, an ask made
+  // once goes before an agent's conversation, and that before one that
+  // went on; the one idle longest of them. A client's side asks (titles,
+  // suggestions: two a turn) never push its conversation out.
   #room() {
     const live = [...this.convs.values()].filter((c) => c.proc)
     if (live.length < this.maxProcs) return
-    const idle = live.filter((c) => !c.turn).sort((a, b) => a.used - b.used)
+    const idle = live.filter((c) => !c.turn).sort((a, b) => a.lasting() - b.lasting() || a.used - b.used)
     if (idle[0]) idle[0].kill()
   }
 
@@ -724,7 +743,9 @@ export class Bridge {
         prompt = freshPrompt(body, tools)
       } else {
         prompt = nextPrompt(messages.slice(seen.count + 1))
+        conv.wentOn = true
       }
+      if (tools.list.length) conv.agent = true
       if (model) await conv.setModel(model, apiKey)
       const level = conv.thinkingFor(effort)
       if (level) await conv.setOption("thinking", level)
