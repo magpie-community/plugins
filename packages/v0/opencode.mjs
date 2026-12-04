@@ -28,31 +28,49 @@ async function billingUsage(getAuth) {
     });
     if (!response.ok) return { plan, error: `v0 billing HTTP ${response.status}` };
 
-    const { data } = await response.json();
-    const remaining = amount(data.balance ? data.balance.remaining : data.remaining);
-    const total = amount(data.balance ? data.balance.total : data.limit);
+    const { billingType, data } = await response.json();
+    if (billingType !== "token" && billingType !== "legacy") throw new Error("Unknown billing type");
+    const tokenBilling = billingType === "token";
+    const remaining = amount(tokenBilling ? data.balance.remaining : data.remaining);
+    const total = amount(tokenBilling ? data.balance.total : data.limit);
+    const reset = tokenBilling ? date(data.billingCycle.end) : data.reset == null ? undefined : date(data.reset);
+    const formatBalance = tokenBilling ? format : String;
     if (remaining > total) throw new Error("Invalid monthly balance");
     const windows = [{
-      name: "Monthly credits",
-      display: `${format(remaining)} / ${format(total)} remaining`,
-      resetsAt: date(data.balance ? data.billingCycle.end : data.reset),
+      name: tokenBilling ? "Monthly credits" : "Legacy allowance",
+      display: `${formatBalance(remaining)} / ${formatBalance(total)} remaining`,
+      ...(reset ? { resetsAt: reset } : {}),
       aside: true,
       ...(total > 0 ? { used: 100 * (total - remaining) / total } : {}),
     }];
-    if (data.onDemand) {
+    if (tokenBilling && data.onDemand) {
       const gift = amount(data.onDemand.balance);
       const blocks = data.onDemand.blocks ?? [];
       const original = blocks.reduce((sum, block) => sum + amount(block.originalBalance), 0);
-      const expiry = blocks.map(block => date(block.expirationDate)).sort()[0];
+      const now = Date.now();
+      let expiry;
+      let expiringBalance = 0;
+      for (const block of blocks) {
+        if (block.expirationDate == null) continue;
+        const current = amount(block.currentBalance);
+        const expiresAt = date(block.expirationDate);
+        if (current === 0 || Date.parse(expiresAt) <= now) continue;
+        if (!expiry || expiresAt < expiry) {
+          expiry = expiresAt;
+          expiringBalance = current;
+        } else if (expiresAt === expiry) {
+          expiringBalance += current;
+        }
+      }
       const balance = blocks.length ? `${format(gift)} / ${format(original)} remaining` : `${format(gift)} remaining`;
       windows.push({
         name: "Gift credits",
         display: expiry ? `${balance} · Next expiration ${expiry.slice(0, 16).replace("T", " ")} UTC` : balance,
-        ...(expiry ? { runsOutAt: expiry } : {}),
+        ...(expiry ? { runsOutAt: expiry, runsOut: expiringBalance, unit: "USD" } : {}),
         aside: true,
       });
     }
-    return { plan, balance: format(remaining), windows };
+    return { plan, balance: formatBalance(remaining), windows };
   } catch {
     return { plan, error: "Unable to read v0 billing" };
   }
