@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { CONTEXT, INPUT_BUDGET, agyEnv, contextOf, seedSteps, answerOf, attached, carriedOn, chatKey, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, agyEnv, contextOf, continued, seedSteps, answerOf, attached, carriedOn, chatKey, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, writeMedia } from "./index.mjs"
 import { liveReply, liveText, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, resumed, writeConversation } from "./seed.mjs"
@@ -63,7 +63,9 @@ describe("promptOf", () => {
     ])).toBe("User: summarize this[attachment application/pdf]\n\nAssistant: It is a report.\n\nUser: thanks")
   })
   test("the last message is the user's, or a tool's result", () => {
-    expect(() => promptOf([{ role: "user", content: "a" }, { role: "assistant", content: "b" }])).toThrow(/user/)
+    expect(() => promptOf([{ role: "user", content: "a" }, { role: "assistant", content: "b", tool_calls: [{ id: "c", type: "function", function: { name: "read", arguments: "{}" } }] }])).toThrow(/user/)
+    // the assistant's words alone at the end are gone on from, not refused
+    expect(promptOf([{ role: "user", content: "a" }, { role: "assistant", content: "b" }])).toMatch(/^User: a\n\nAssistant: b\n\nUser: \(system note:/)
   })
 })
 
@@ -205,7 +207,33 @@ describe("a chat too long for one message, as a conversation of agy's", () => {
     expect(media.length).toBe(2)
     // a chat that starts with the model's: the instructions are a step of their own
     expect(seedSteps([{ role: "system", content: "S" }, { role: "assistant", content: "hello" }, { role: "user", content: "hi" }]).steps).toEqual([{ role: "user", text: "S" }, { role: "model", text: "hello" }])
-    expect(() => seedSteps([{ role: "user", content: "q" }, { role: "assistant", content: "a" }])).toThrow(/the last message is not the user's/)
+    expect(() => seedSteps([{ role: "user", content: "q" }, { role: "assistant", content: "a", tool_calls: [{ id: "c", type: "function", function: { name: "read", arguments: "{}" } }] }])).toThrow(/the last message is not the user's/)
+  })
+  test("a chat ending on the assistant's words alone goes on with a note typed, short or long; calls nobody answered are still refused", () => {
+    const call = { id: "c1", type: "function", function: { name: "read", arguments: "{}" } }
+    const chat = [{ role: "system", content: "Be brief." }, { role: "user", content: "q" }, { role: "assistant", content: "a half" }]
+    const note = continued(chat).at(-1)
+    expect(note.role).toBe("user")
+    expect(continued(chat).slice(0, -1)).toEqual(chat)
+    expect(continued(continued(chat))).toEqual(continued(chat))
+    // short: the whole chat before is kept, the note is the newest message
+    const turn = turnOf(chat)
+    expect(turn.prompt).toBe(`Be brief.\n\nUser: q\n\nAssistant: a half\n\nUser: ${note.content}`)
+    // long: the chat is steps, the note typed
+    const big = long("U", 400_000)
+    const { steps, prompt } = seedSteps([{ role: "user", content: big }, { role: "assistant", content: "a half" }])
+    expect(steps.at(-1)).toEqual({ role: "model", text: "a half" })
+    expect(steps.filter((s) => s.role === "user").map((s) => s.text.replace(/\n\n\[continued in the next message\]$/, "")).join("")).toBe(big)
+    expect(prompt).toBe(note.content)
+    // calls nobody answered, an assistant alone: refused as before
+    for (const bad of [
+      [{ role: "user", content: "q" }, { role: "assistant", content: "x", tool_calls: [call] }],
+      [{ role: "assistant", content: "x", tool_calls: [call] }],
+    ]) {
+      expect(() => turnOf(bad)).toThrow(/the last message is not the user's/)
+      expect(() => seedSteps(bad)).toThrow(/the last message is not the user's/)
+    }
+    expect(continued([{ role: "user", content: "q" }])).toEqual([{ role: "user", content: "q" }])
   })
   test("a user's message over what one takes goes as several steps, each but the last saying the next goes on; the model's go whole; nothing is left out", () => {
     const big = long("U", 400_000)

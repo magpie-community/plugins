@@ -446,6 +446,22 @@ export function contextOf(id) {
 }
 const bytes = (s) => Buffer.byteLength(s)
 
+// what a chat that ends on the assistant's own words (a client going on
+// from a cut or finished reply) is typed with, as opencode-agy-cli-auth's
+// continuation carrier says it
+const CONTINUE_NOTE = "(system note: the last message above is part of your own reply; continue exactly from where it stops, and do not repeat it.)"
+
+// continued is the chat with the user's note after a last message of the
+// assistant's that is words alone, so it ends on a message agy can answer.
+// A last message with calls nobody answered, or with no words, is left as
+// it is, for the caller to refuse.
+export function continued(messages) {
+  const last = Array.isArray(messages) ? messages.at(-1) : null
+  if (last?.role !== "assistant" || (Array.isArray(last.tool_calls) && last.tool_calls.length)) return messages
+  if (!partsOf(last.content, []).trim()) return messages
+  return [...messages, { role: "user", content: CONTINUE_NOTE }]
+}
+
 // turnOf is what goes into agy's prompt: the images and videos, attached in
 // the order they came, and the text pasted after them, the last user
 // message alone, or with the instructions and the conversation before it.
@@ -462,6 +478,7 @@ const bytes = (s) => Buffer.byteLength(s)
 // see. One in an earlier turn stays, as what was said then.
 export function turnOf(messages, budget = INPUT_BUDGET) {
   if (!Array.isArray(messages) || !messages.length) throw refuse("no messages")
+  messages = continued(messages)
   // read once to weigh the turns, then again with only the kept ones, so
   // the images are numbered as they are attached
   const read = (list, media) => {
@@ -553,6 +570,7 @@ const GOES_ON = "\n\n[continued in the next message]"
 // came, as their marks in the steps say.
 export function seedSteps(messages, budget = INPUT_BUDGET) {
   if (!Array.isArray(messages) || !messages.length) throw refuse("no messages")
+  messages = continued(messages)
   const media = []
   const system = []
   const groups = []
@@ -1734,27 +1752,28 @@ export async function handle(home, input, init = {}) {
   let carried = null
   try {
     const tools = mcpToolsOf(body)
+    const messages = continued(body.messages)
     const resumable = (await agyHelp(agy)).includes("--conversation")
     // the chat's conversation, kept from its last answer, goes on with the
     // new messages alone; any other is typed in whole, and one too long
     // for one message is written into agy's store as a conversation
     // (seedOf) that the turn starts with, its newest message typed
-    carried = resumable ? await carriedOn(home, body.messages, { agy, model: agyModel, tools }) : null
+    carried = resumable ? await carriedOn(home, messages, { agy, model: agyModel, tools }) : null
     let paste = null
     if (!carried) {
       try {
-        paste = turnOf(body.messages)
+        paste = turnOf(messages)
       } catch (error) {
         if (!error.long || !resumable) throw error
       }
-      if (resumable && (!paste || paste.cut) && process.env.AGY_TUI_SEED !== "0") carried = seedOf(home, body.messages)
-      if (!carried && !paste) paste = turnOf(body.messages)
+      if (resumable && (!paste || paste.cut) && process.env.AGY_TUI_SEED !== "0") carried = seedOf(home, messages)
+      if (!carried && !paste) paste = turnOf(messages)
     }
     const start = async (c) => {
       const { prompt, media } = c ?? paste
       // agy attaches a video for any model, but only Gemini's see one
       if (media.some((m) => kindOf(m.type) === "video") && !/^gemini-/.test(model)) throw refuse(`${model || "this model"} takes no video; a Gemini model does`)
-      return startTurn({ agy, home, model: agyModel, prompt, media, tools, signal, conversation: c?.id ?? null, place: c?.place ?? null, messages: body.messages })
+      return startTurn({ agy, home, model: agyModel, prompt, media, tools, signal, conversation: c?.id ?? null, place: c?.place ?? null, messages })
     }
     try {
       turn = await start(carried)
@@ -1764,7 +1783,7 @@ export async function handle(home, input, init = {}) {
       // in, as much of it as one message takes
       forget(brainOf(home), carried.id)
       carried = null
-      paste ??= turnOf(body.messages)
+      paste ??= turnOf(messages)
       turn = await start(null)
     }
   } catch (error) {
