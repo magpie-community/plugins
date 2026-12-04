@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url"
 import { startLogin } from "./login.mjs"
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { agyHasUsageSubcommand, agyTooOld, MIN_AGY_VERSION, oldAgyError, USAGE_SUBCOMMAND_AGY_VERSION } from "./agy-version.mjs"
-import { conversationWorkspace, liveReply, callsAfter, usageOf, lastStep } from "./live.mjs"
+import { conversationDb, conversationWorkspace, liveReply, callsAfter, usageOf, lastStep } from "./live.mjs"
 import { canSeed, chunks, mendStores, resumed, writeConversation } from "./seed.mjs"
 import { mcpToolsOf, unfit } from "./tools.mjs"
 import { clientNames, MCP_SERVER, offered } from "./tool-names.mjs"
@@ -1042,6 +1042,9 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   // transcript (from) and its store (stepBase)
   let from = null
   let stepBase = -1
+  // whether stepBase is where this turn starts in the store (a carried-on
+  // conversation's store that can't be read leaves it unknown)
+  let storeBaselineKnown = true
   // A scoped terminal may run beside another one typing the same prompt.
   // The workspace in agy's store ties a new conversation to its terminal.
   const owns = scope ? (id) => {
@@ -1115,7 +1118,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         // what the model wrote before the call goes first
         pending.add(o.call.id)
         if (!found?.id) look()
-        if (found?.id) publish(liveReply(home, found.id, stepBase))
+        if (found?.id && storeBaselineKnown) publish(liveReply(home, found.id, stepBase))
         stop({ call: o.call })
       }
       if (o.dropped) pending.delete(o.dropped)
@@ -1230,7 +1233,13 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
     if (activeConversation) {
       // what the conversation has already, before this turn's message
       from = { id: activeConversation, line: transcriptLines(brain, activeConversation) }
-      stepBase = lastStep(home, activeConversation) ?? -1
+      // a store on disk that still can't be read leaves where this turn
+      // starts unknown: nothing is streamed from it then (the transcript
+      // gives the answer), never every earlier turn's reply from step 0
+      const base = lastStep(home, activeConversation)
+      const store = conversationDb(home, activeConversation)
+      storeBaselineKnown = base !== null || !(store && fs.existsSync(store))
+      stepBase = base ?? -1
       let baseline = callsAfter(home, activeConversation)
       for (let i = 0; baseline === null && i < 3; i++) {
         await new Promise((r) => setTimeout(r, USAGE_POLL_MS))
@@ -1371,7 +1380,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
             if (Date.now() - polled >= LIVE_POLL_MS) {
               polled = Date.now()
               if (!found?.id) look()
-              if (found?.id) publish(liveReply(home, found.id, stepBase))
+              if (found?.id && storeBaselineKnown) publish(liveReply(home, found.id, stepBase))
             }
             return false
           }
@@ -1382,7 +1391,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         }, () => until)
         if (!found?.answer) throw new Failure(502, `agy answered nothing${screenTail(screen) ? `:\n${screenTail(screen)}` : ""}`)
         // the whole of it, read before the conversation goes
-        publish(liveReply(home, found.id, stepBase))
+        if (storeBaselineKnown) publish(liveReply(home, found.id, stepBase))
         last = { text: found.answer, usage: await spent() ?? { magpie_usage_state: "unavailable" } }
       } catch (error) {
         last = { error }

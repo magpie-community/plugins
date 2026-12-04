@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { CONTEXT, INPUT_BUDGET, agyEnv, contextOf, continued, seedSteps, answerOf, attached, attachmentPaste, carriedOn, chatKey, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
-import { liveReply, liveText, replyOf, stepOf } from "./live.mjs"
+import { callsAfter, lastStep, liveReply, liveText, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, resumed, workspaceUri, writeConversation } from "./seed.mjs"
 
@@ -687,6 +687,57 @@ describe("the reply read from agy's conversation store", () => {
       expect(liveText(home, "conv")).toBe("first\n\nsecond, coming")
       db.close()
     } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  test("checkpointed WAL store with no -wal or -shm is read cleanly without creating sidecars", () => {
+    const src = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-wal-src-"))
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-wal-clean-"))
+    const varint = (n) => { const out = []; while (n > 127) { out.push((n & 127) | 128); n = Math.floor(n / 128) } out.push(n); return out }
+    const genRow = ({ input, output, read, thinking }) => Uint8Array.from(field(1, field(4, [
+      ...varint(16), ...varint(input), ...varint(24), ...varint(output), ...varint(40), ...varint(read), ...varint(72), ...varint(thinking),
+    ])))
+    try {
+      const srcDb = path.join(src, "conv.db")
+      const w = new Database(srcDb)
+      w.run("PRAGMA journal_mode = WAL")
+      w.run("CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, status integer, step_payload blob)")
+      w.run("CREATE TABLE gen_metadata (idx integer PRIMARY KEY, data blob)")
+      w.run("INSERT INTO steps VALUES (0, 14, 3, ?)", [Uint8Array.from([8, 14])])
+      w.run("INSERT INTO steps VALUES (1, 15, 3, ?)", [payload(3, "first", [], "thought first")])
+      w.run("INSERT INTO gen_metadata VALUES (0, ?)", [genRow({ input: 2000, output: 70, read: 4000, thinking: 20 })])
+      w.run("PRAGMA wal_checkpoint(TRUNCATE)")
+      w.close()
+
+      // Copy only the main .db file, as agy leaves it after a clean exit removes -wal and -shm.
+      const dir = path.join(home, ".gemini", "antigravity-cli", "conversations")
+      fs.mkdirSync(dir, { recursive: true })
+      const file = path.join(dir, "conv.db")
+      fs.copyFileSync(srcDb, file)
+      expect(fs.readdirSync(dir)).toEqual(["conv.db"])
+
+      expect(lastStep(home, "conv")).toBe(1)
+      expect(callsAfter(home, "conv")).toEqual({
+        calls: [{ input: 2000, output: 70, write: 0, read: 4000, thinking: 20 }],
+        cursor: { source: "gen_metadata", idx: 0 },
+      })
+      expect(liveReply(home, "conv")).toEqual({ text: "first", thinking: "thought first" })
+      // Must neither fail SQLITE_CANTOPEN nor leave -wal/-shm sidecars behind.
+      expect(fs.readdirSync(dir)).toEqual(["conv.db"])
+
+      // Once a writer opens the store again and writes into WAL, reads see the new WAL frames.
+      const live = new Database(file)
+      try {
+        live.run("PRAGMA wal_autocheckpoint = 0")
+        live.run("INSERT INTO steps VALUES (2, 15, 8, ?)", [payload(8, "second", [], "thought second")])
+        expect(lastStep(home, "conv")).toBe(2)
+        expect(liveReply(home, "conv", 1)).toEqual({ text: "second", thinking: "thought second" })
+      } finally {
+        live.close()
+      }
+    } finally {
+      fs.rmSync(src, { recursive: true, force: true })
       fs.rmSync(home, { recursive: true, force: true })
     }
   })
@@ -1594,6 +1645,42 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         expect(second.deltas.map((d) => d.content).join("")).toBe("Two replies.")
         expect(JSON.parse(second.events.at(-2)).usage).toEqual(usage1)
       } finally {
+        delete process.env.FAKE_TUI_STREAM
+        delete process.env.FAKE_TUI_STREAM_MS
+      }
+    }, 30_000)
+
+    test("streamed, a turn carried on after agy closed its WAL store (no -wal/-shm) gives only its own reply, thinking, and usage", async () => {
+      set("FAKE_TUI_STREAM_MS", "50")
+      try {
+        const m1 = [{ role: "user", content: "wal one" }]
+        set("FAKE_TUI_THINK", JSON.stringify(["Think one."]))
+        set("FAKE_TUI_STREAM", JSON.stringify(["One ", "reply."]))
+        const first = await readStream(await chat(m1, { stream: true }))
+        const usage1 = JSON.parse(first.events.at(-2)).usage
+        expect(usage1.prompt_tokens).toBe(6100)
+        const id = turnRec().conversation ?? `fake-conversation-${turnRec().pid}`
+        await settled()
+
+        // Simulate real agy's clean SQLite shutdown: checkpoint WAL and remove -wal/-shm.
+        const dbFile = path.join(home, ".gemini", "antigravity-cli", "conversations", `${id}.db`)
+        const w = new Database(dbFile)
+        w.run("PRAGMA wal_checkpoint(TRUNCATE)")
+        w.close()
+        fs.rmSync(`${dbFile}-wal`, { force: true })
+        fs.rmSync(`${dbFile}-shm`, { force: true })
+        expect(fs.existsSync(`${dbFile}-wal`)).toBe(false)
+        expect(fs.existsSync(`${dbFile}-shm`)).toBe(false)
+
+        set("FAKE_TUI_THINK", JSON.stringify(["Think two."]))
+        set("FAKE_TUI_STREAM", JSON.stringify(["Two ", "replies."]))
+        const second = await readStream(await chat([...m1, { role: "assistant", content: "One reply." }, { role: "user", content: "wal two" }], { stream: true }))
+        expect(turnRec().conversation).toBe(id)
+        expect(second.deltas.map((d) => d.content).filter(Boolean).join("")).toBe("Two replies.")
+        expect(second.deltas.map((d) => d.reasoning).filter(Boolean).join("")).toBe("Think two.")
+        expect(JSON.parse(second.events.at(-2)).usage).toEqual(usage1)
+      } finally {
+        delete process.env.FAKE_TUI_THINK
         delete process.env.FAKE_TUI_STREAM
         delete process.env.FAKE_TUI_STREAM_MS
       }

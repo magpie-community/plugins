@@ -145,7 +145,11 @@ rl.on("line", (line) => {
       const file = path.join(ac, "conversations", `${given}.db`)
       let takes = !process.env.FAKE_TUI_FORGETS && given !== process.env.FAKE_TUI_FORGETS_ID
       if (takes && fs.existsSync(file)) {
-        const db = openStore(file, { readonly: true })
+        const { Database, constants } = require("bun:sqlite")
+        const noSidecars = !fs.existsSync(`${file}-wal`) && !fs.existsSync(`${file}-shm`)
+        const db = noSidecars
+          ? new Database(`${pathToFileURL(path.resolve(file)).href}?immutable=1`, constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI)
+          : openStore(file, { readonly: true })
         const seeded = db.query("SELECT name FROM sqlite_master WHERE name = 'trajectory_meta'").get()
         if (seeded && db.query("PRAGMA user_version").get().user_version !== 1) takes = false
         db.close()
