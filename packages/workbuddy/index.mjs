@@ -2724,15 +2724,25 @@ async function asked(site, path, headers, signal, ms) {
 // that mean "not yet", until deadline or signal (magpie gave up on the
 // sign-in). A request that gets no answer is asked again, up to
 // SIGN_IN.unanswered times in a row, then the sign-in fails saying so.
-async function poll(site, path, headers, retry, deadline, signal) {
+async function poll(site, path, headers, retry, deadline, signal, page = "") {
   let missed = 0
+  let notYet = 0
   let last
   for (;;) {
     if (signal?.aborted) throw signal.reason ?? new DOMException("the sign-in was cancelled", "AbortError")
     const left = deadline - Date.now()
     if (left <= 0) {
       if (missed) throw unreached(site, last, missed)
-      throw new Error(`${site.name} didn't confirm the sign-in within ${Math.round(SIGN_IN.total / 60000)} minutes; sign in again`)
+      const mins = Math.round(SIGN_IN.total / 60000)
+      // WorkBuddy answered every check, "not yet": the page never finished
+      // this sign-in. One that said 登录成功 at once was a browser signed
+      // in already, which may not have been this sign-in's.
+      if (notYet && page)
+        throw new Error(
+          `${site.name} answered "not finished yet" for ${mins} minutes (${notYet} checks): its page never finished this sign-in. ` +
+            `If the page said you were signed in without asking you to, sign out on ${page} or use a private window, then sign in again.`,
+        )
+      throw new Error(`${site.name} didn't confirm the sign-in within ${mins} minutes; sign in again`)
     }
     try {
       const data = await asked(site, path, headers, signal, Math.min(SIGN_IN.ask, left))
@@ -2743,8 +2753,10 @@ async function poll(site, path, headers, retry, deadline, signal) {
       if (!(e instanceof WBError)) {
         last = e
         if (++missed >= SIGN_IN.unanswered) throw unreached(site, e, missed)
-      } else if (retry.includes(e.code) || e.status === 408 || e.status === 429) missed = 0
-      else throw e
+      } else if (retry.includes(e.code) || e.status === 408 || e.status === 429) {
+        missed = 0
+        notYet++
+      } else throw e
     }
     await sleep(SIGN_IN.poll)
   }
@@ -2782,7 +2794,7 @@ async function browserSignIn(site) {
       try {
         const deadline = Date.now() + SIGN_IN.total
         const q = encodeURIComponent(state.state)
-        const token = await poll(site, `/v2/plugin/auth/token?state=${q}`, {}, [11217], deadline, signal)
+        const token = await poll(site, `/v2/plugin/auth/token?state=${q}`, {}, [11217], deadline, signal, url.host)
         if (!token.accessToken) return { type: "failed", error: `${site.name} sent back no token` }
         let a = merge({}, token)
         const who = await poll(site, `/v2/plugin/login/account?state=${q}`, {

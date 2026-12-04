@@ -79,7 +79,21 @@ test("a sign-in WorkBuddy never confirms ends at its deadline", async () => {
   fake(() => notYet())
   const r = await (await _internal.browserSignIn(site)).callback()
   expect(r.type).toBe("failed")
-  expect(r.error).toContain("didn't confirm the sign-in")
+  expect(r.error).toContain('answered "not finished yet" for 0 minutes')
+  expect(r.error).toContain("sign out on www.workbuddy.cn or use a private window")
+})
+
+test("a sign-in whose page WorkBuddy confirmed, but whose account it never named, says it timed out", async () => {
+  Object.assign(_internal.SIGN_IN, { poll: 10, total: 300, ask: 100, unanswered: 3 })
+  globalThis.fetch = async (url) => {
+    const p = new URL(String(url)).pathname
+    if (p.endsWith("/auth/state")) return state()
+    if (p.endsWith("/auth/token")) return token()
+    return new Response(JSON.stringify({ code: 12151, msg: "not yet" }))
+  }
+  const r = await (await _internal.browserSignIn(site)).callback()
+  expect(r.type).toBe("failed")
+  expect(r.error).toContain("didn't confirm the sign-in within 0 minutes")
 })
 
 test("a sign-in magpie gave up on stops asking", async () => {
