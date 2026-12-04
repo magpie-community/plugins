@@ -427,11 +427,12 @@ describe("Qwen Token Plan Cookie provider", () => {
 
   test("a Cookie account supplies no models even when account routing is misconfigured", async () => {
     const seen = []
+    const catalog = { models: { "qwen4-max": { id: "qwen4-max" } } }
     const plugin = await hooks(async (input) => {
       seen.push(String(input))
       return json({ data: [{ id: "qwen4-max" }] })
     })
-    expect(await plugin.provider.models({ models: {} }, { auth: cookieAccount() })).toEqual({})
+    expect(await plugin.provider.models(catalog, { auth: cookieAccount() })).toEqual({})
     expect(seen).toEqual([])
 
     const full = await plugin.provider.models({ models: {} }, {
@@ -443,10 +444,10 @@ describe("Qwen Token Plan Cookie provider", () => {
     const cookieOnly = cookieAccount({}, false)
     expect(cookieOnly.metadata.cookie).toBeUndefined()
     expect(cookieOnly.metadata.source).toBe("console-cookie")
-    expect(await plugin.provider.models({ models: {} }, { auth: cookieOnly })).toEqual({})
+    expect(await plugin.provider.models(catalog, { auth: cookieOnly })).toEqual({})
     expect(seen).toHaveLength(1)
 
     const cookieDenied = await hooks(async () => new Response("no", { status: 401 }))
-    await expect(cookieDenied.provider.models({ models: {} }, { auth: cookieAccount() })).resolves.toEqual({})
+    await expect(cookieDenied.provider.models(catalog, { auth: cookieAccount() })).resolves.toEqual({})
   })
 })
