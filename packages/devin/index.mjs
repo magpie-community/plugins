@@ -2962,19 +2962,13 @@ function v2Credential(methodID, r) {
 // v2Chat is the chat completion a LanguageModelV3 call becomes: system
 // messages as system, an assistant's tool calls as tool_calls with the
 // call's input as its arguments JSON, a tool message of the results that
-// follow the calls they answer. A result's own content parts go as its
-// text; its images go with the next user message, as Devin's tool message
-// is text only.
+// follow the calls they answer. A result's text and images go on its own
+// tool message, which build sends to Devin with the images on it (field
+// 10), as a chat's tool message with images goes (#1979): in a user
+// message after it, nothing tied them to the call, and an image-only
+// result read as "(no output)".
 function v2Chat(options, modelID) {
   const messages = []
-  // images a tool result carried, headed into the user message that follows
-  // them (Devin's tool message is text only)
-  let pending = []
-  const flush = (content) => {
-    if (!pending.length) return
-    content.push(...pending)
-    pending = []
-  }
   for (const m of options.prompt ?? []) {
     if (m.role === "system") {
       messages.push({ role: "system", content: m.content })
@@ -3000,14 +2994,12 @@ function v2Chat(options, modelID) {
       for (const p of m.content ?? []) {
         if (p.type !== "tool-result") continue
         const { text, files } = v2ToolParts(p.output)
-        messages.push({ role: "tool", tool_call_id: p.toolCallId, content: text })
-        pending.push(...files)
+        messages.push({ role: "tool", tool_call_id: p.toolCallId, content: files.length ? [{ type: "text", text }, ...files] : text })
       }
       continue
     }
     if (m.role !== "user") continue
     const content = []
-    flush(content)
     for (const p of m.content ?? []) {
       if (p.type === "text") content.push({ type: "text", text: p.text })
       else if (p.type === "file") {
@@ -3017,7 +3009,6 @@ function v2Chat(options, modelID) {
     }
     if (content.length) messages.push({ role: "user", content })
   }
-  if (pending.length) messages.push({ role: "user", content: pending })
   return {
     model: modelID,
     messages,
@@ -3045,9 +3036,8 @@ function v2Effort(options) {
   return ""
 }
 
-// v2ToolParts is a tool result's output as the text its tool message takes
-// and the image parts it can't — those go with the next user message, the
-// way a result's images reach Devin otherwise.
+// v2ToolParts is a tool result's output as its text and its images, as
+// chat image parts.
 function v2ToolParts(output) {
   if (!output || typeof output !== "object") return { text: String(output ?? ""), files: [] }
   if (output.type === "text" || output.type === "error")
