@@ -172,8 +172,7 @@ MCP server. The control port listens on loopback only, with a token per process.
   (`magpie.askedOnlySearches`); an older Magpie still searches for it. You can
   still pick `agy-cli/<model>` as the model searcher in Magpie's settings.
   `allowed_domains` / `blocked_domains` and `max_uses` aren't checked.
-  `AGY_BRIDGE_NATIVE_SEARCH=0` turns it off, and so does "Batched web search"
-  below while it is on.
+  `AGY_BRIDGE_NATIVE_SEARCH=0` turns it off.
 - **Web fetch in native search (opt-in, off by default)**: `agy` has no tool
   that reads a page. With **"Web fetch in native search"** on (under
   **Providers › Antigravity (local agy CLI)**,
@@ -193,42 +192,25 @@ MCP server. The control port listens on loopback only, with a token per process.
   them; `max_chars` and `offset` read more). `agy` cuts a tool result over
   about 10 KB short and saves it whole: in these sessions the hook lets
   `read_file` open that saved file of the session and no other, so the model
-  reads on. "Batched web search" below takes over while it is on.
-- **Batched web search (opt-in, off by default)**: when it is off, client
-  `web_search` / `web_fetch` tools are handled by the native web search above
-  (or by Magpie itself). To let the model
-  submit batched Anthropic hosted `web_search` and `web_fetch` calls inside the
-  live `agy` session (up to 10 search queries or 3 URL fetches per call, running
-  at most 2 MCP calls at a time without dropping the live session), enable
-  **"Batched web search"** under **Providers › Antigravity (local agy CLI)**, run
-  `magpie plugin options agy-cli '{"hosted_search":true}'`, or set
-  `AGY_BRIDGE_HOSTED_SEARCH=1`. Restart Magpie after changing the switch. It
-  calls Magpie's local loopback `/mcp/magpie/web-search` endpoint (reusing
-  configured search providers, keys, and proxies; loopback calls need and send
-  no gateway key and never read `caller-keys.json`, while non-loopback URLs
-  require setting `AGY_BRIDGE_SEARCH_URL` explicitly and only send an explicit
-  `AGY_BRIDGE_SEARCH_KEY`), defaults to 20 searches per turn when `max_uses` is
-  omitted (`AGY_BRIDGE_SEARCH_DEFAULT_MAX_USES` can lower that cap within 1–20,
-  never past 20), rejects keyword-less `site:`-only queries before spending
-  quota, and never bills failed searches in `usage.server_tool_use`. `web_fetch`
-  defaults to 20,000 characters (up to 100,000 per call, split across batched
-  URLs) when the client provides a
-  file-reading or shell tool (such as Claude Code, Codex, or OpenCode), or fits
-  within 7,500 UTF-8 bytes with exact code-point `offset`s for inline-only
-  clients (staying below `agy`'s ~10 KiB single-tool-output spill cliff),
-  supporting per-URL continuation via single-URL `url` + `offset` or
-  `requests: [{ url, offset, max_chars }]`.
-  Notes: `allowed_domains` and `blocked_domains` check initial URLs only (not
-  redirect targets), and `web_fetch` accepts any public URL the model writes
-  (Magpie's fetcher blocks private and loopback addresses); do not manually
-  select `agy-cli/<model>` as Magpie's model searcher while this switch is on,
-  and note that with **"Antigravity (agy)"** (`agy-cli:agy`) as Magpie's search
-  source every query opens a separate `agy` session on the signed-in Google
-  account (so avoid pairing that search source with this switch). Known limitation (verified on `magpie v0.1.5384`):
-  while enabled, Anthropic non-streaming `/v1/messages` and OpenAI
-  `/v1/responses` (streaming and non-streaming) execute searches and answer from
-  them, while omitting search result blocks (`server_tool_use` /
-  `web_search_call`) and `server_tool_use` usage counts from the response.
+  reads on. A client's `web_fetch_*` without its search is no such session:
+  it gets a page 7,500 UTF-8 bytes at a time, with the exact `offset` to read
+  on from, unless it has a file-reading or shell tool of its own (Claude Code,
+  Codex, OpenCode). The fetch calls Magpie's local loopback
+  `/mcp/magpie/web-search` endpoint: loopback calls need and send no gateway
+  key and never read `caller-keys.json`, and a non-loopback URL has to be set
+  with `AGY_BRIDGE_SEARCH_URL` and is sent only an explicit
+  `AGY_BRIDGE_SEARCH_KEY`. `allowed_domains` and `blocked_domains` check the
+  URL asked for, not where a redirect leads, and `web_fetch` reads any public
+  URL the model writes (Magpie's fetch refuses private and loopback
+  addresses).
+- **Batched web search is gone (0.1.213)**: the "Batched web search" switch
+  (`hosted_search`, `AGY_BRIDGE_HOSTED_SEARCH`), which had Magpie's own search
+  service answer several queries a call, is removed now that the model
+  searches with `agy`'s own `search_web`. A setting left on is ignored: on a
+  Magpie that says `magpie.askedOnlySearches` the client's web search is
+  answered by the native web search above (turn on "Web fetch in native
+  search" for page reads); an older Magpie searches for the model itself, one
+  query at a time.
 - **Web search**: the plugin gives Magpie's web search `agy-cli:agy`
   (`magpie search add agy-cli`), through agy's own `search_web`. It opens a
   default-agent session whose workspace hook allows only `search_web`, asks
@@ -533,13 +515,13 @@ The plugin gets these from magpie's own process, so set them before magpie start
 | `AGY_BRIDGE_PREFILL` | on | Set to `0` to restore the stock 400 reject for assistant prefill tails; see "Assistant prefill" |
 | `AGY_BRIDGE_PREFILL_CARRIER_NOTE` | English system note | The note line rendered before a prefill fragment (sent to the model) |
 | `AGY_BRIDGE_NATIVE_SEARCH` | on | Set to `0` so a client's `web_search` is no longer answered by agy's `search_web`; see "Native web search" |
-| `AGY_BRIDGE_HOSTED_SEARCH` | off (follows UI switch) | Override the "Batched web search" switch: `1` forces on, `0` forces off |
+| `AGY_BRIDGE_NATIVE_WEB_FETCH` | off (follows UI switch) | Override the "Web fetch in native search" switch: `1` forces on, `0` forces off |
+| `AGY_BRIDGE_NATIVE_FETCH_MAX_URLS` / `AGY_BRIDGE_NATIVE_FETCH_CONCURRENCY` / `AGY_BRIDGE_NATIVE_FETCH_MAX_USES` | 10 / 4 / 20 | Bounds of `web_fetch`: URLs a call, fetches in flight in a turn, and fetches a turn when the client's tool names no `max_uses` (any positive number; no ceiling) |
 | `AGY_BRIDGE_SEARCH_URL` | auto-discovered local loopback Magpie | Explicit URL for Magpie's `/mcp/magpie/web-search` endpoint (only way to target a non-loopback host) |
 | `AGY_BRIDGE_SEARCH_KEY` | unset | Explicit Bearer key sent only when `AGY_BRIDGE_SEARCH_URL` targets a non-loopback host (loopback calls send no key; `caller-keys.json` is never read) |
 | `AGY_BRIDGE_MAGPIE_CONFIG_DIR` | auto-discovered Magpie config dir | Explicit Magpie config directory containing `gateway.json` / `settings.json` |
-| `AGY_BRIDGE_SEARCH_DEFAULT_MAX_USES` | 20 | Default per-turn cap for in-bridge hosted search/fetch when the client omits `max_uses` (1–20; can lower the cap, never raise past 20; client `max_uses` wins) |
 | `AGY_BRIDGE_FETCH_MAX_CHARS` / `AGY_BRIDGE_SEARCH_MCP_MAX_CHARS` | 20000 (7500-byte fit for inline-only clients) / 7500 | Default character budget per `web_fetch` call (20000 split across URLs when the client provides a file-reading tool, or fitted within 7500 UTF-8 bytes with exact code-point `offset`s for inline-only clients) / UTF-8 byte cap per inline MCP reply returned to agy |
-| `AGY_BRIDGE_SEARCH_TIMEOUT_MS` / `AGY_BRIDGE_FETCH_TIMEOUT_MS` | 30000 / 30000 | Per-call timeout in ms for hosted `web_search` / `web_fetch` |
+| `AGY_BRIDGE_FETCH_TIMEOUT_MS` | 30000 | Timeout in ms for one page of `web_fetch` |
 
 ## Minimal agent (`AGY_BRIDGE_MINIMAL_AGENT=1`, no longer has an effect)
 
