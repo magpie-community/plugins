@@ -1,125 +1,107 @@
 # MuseBridge for Magpie
 
-想让 Magpie 直接用上 muse.ai？这个插件就是缺的那块拼图。
+想让 Magpie 直接用上 muse.ai？这个插件把你的 [MuseBridge](https://github.com/DaBinBinah/muse-bridge) 完整接进 Magpie：
 
-前提只有一个：你已经跑起来了 [MuseBridge](https://github.com/DaBinBinah/muse-bridge)。
-它把 muse.ai 变成一个 OpenAI 兼容接口，重活全归它干——多账号自动轮换、可视化管理
-面板、工具调用（模拟）。而这个插件只做一件小事：把 Magpie 的请求转发给你的
-MuseBridge，就这么简单。
+- **对话（含识图与模拟工具调用）**：原样转发 Chat Completions / SSE，`chat.headers` 传递会话 ID 供上游亲和调度；
+- **原生生图 / 生视频模型**：在目录中按 `modalities` 声明 `muse-image` / `muse-video`（及 `dall-e-3` / `gpt-image-1` / `sora`），Magpie「设置 → 模型 → 生图模型」可直接选中；
+- **Agent 媒体工具**：注册 `generate_image`、`image_status`、`generate_video`、`video_status` 四个工具，支持本地参考图自动转 data URL、透明背景抠图与异步轮询；
+- **两种登录方式**：直接填 MuseBridge API Key（登录前实时校验 `/v1/models`），或在 Magpie 里拉起独立浏览器窗口登录 `muse.ai`、自动抓取 Cookie 导入 MuseBridge 账号池；
+- **账号池状态卡片**：通过 `auth.usage` 展示 MuseBridge `/readyz` 的账号池可用数与并发状态，401 自动标记登录过期。
 
 > 小声说明：这是第三方社区插件，Magpie 官方没审过也没收录；MuseBridge 跟
 > Meta/Muse AI 也没有任何官方关系。
 
-## 工作方式
-
-Magpie 的供应商插件不用起本地服务，只要提供一个自定义 `fetch` 就行。MuseBridge
-本来就说 OpenAI 的"话"（Chat Completions），所以插件只干三件事：
-
-1. 把 Magpie 网关生成的请求**原样转发**给你的 MuseBridge，顺手带上你的 API Key；
-2. 从服务的 `GET /v1/models` **按账号刷新模型列表**（服务不在时就用内置目录）；
-3. 上游报什么错就**原样传什么错**——401（Key 失效）、404（模型不可用）、
-   429/5xx（限流/切换），Magpie 都认识，该切号切号。
-
-服务没启动？你会收到一句人话："无法连接 MuseBridge 服务（地址）：……请确认
-muse2api 已启动"。Magpie 按 5xx 处理，不会冤枉你的账号。
-
 ## 登录
 
-在 Magpie 里选择 MuseBridge 后（或终端 `magpie plugin login musebridge`）会问两项：
+在 Magpie 里选择 MuseBridge 后（或终端 `magpie plugin login musebridge`）提供两种方式：
+
+### 方式一 · MuseBridge API Key（推荐）
 
 | 项目 | 说明 | 默认 |
 |---|---|---|
-| **API Key** | `m2a-` 开头，在 MuseBridge 管理面板「API 密钥」创建；首次启动时服务也会自动生成一个，存在服务端 `data/api_key` | 必填 |
-| **服务地址** | MuseBridge 服务的地址 | `http://127.0.0.1:18610` |
+| **API Key** | `m2a-` 开头，在 MuseBridge 管理面板「API 密钥」创建；首次启动时服务也会自动生成一个，存在服务端 `data/api_key`（允许带 `Bearer ` 前缀） | 必填 |
+| **服务地址** | MuseBridge 服务的地址（末尾多写了 `/v1` 会自动去掉） | `http://127.0.0.1:18610` |
+
+登录时插件会自动请求 `GET /v1/models` 校验连通性与 Key 有效性。
+
+### 方式二 · muse.ai 网页登录（自动导入 Cookie）
+
+在 Magpie 里拉起一个独立临时 profile 的 Chromium 系浏览器（Chrome / Edge / Chromium / Brave；装了多个时登录前可直接下拉选择，也可通过 `MUSE_CHROME` 指定路径、`MUSE_PROXY` 指定代理）打开 `https://muse.ai/`：
+
+- 检测到 `hatch_sess` 后自动跳转 `/thread/new` 补齐网关/VM 会话 Cookie（`hatch_gw` / `hatch_vml`），随后调用 MuseBridge 的 `POST /admin/accounts` 导入账号池（同一账号重复登录时按本地指纹账本走 `PATCH /admin/accounts/{id}` 刷新，不会重复建号）；
+- 需要传入 MuseBridge 管理员密钥或默认主密钥（也可先在插件选项填好 `baseUrl` / `apiKey`）；
+- 登录结束（成功、失败或 15 分钟超时）立即优雅关闭窗口并删除临时 profile，不碰你日常浏览器配置；无图形桌面的 Linux 环境会直接给出清晰提示；
+- 支持 `auth.refresh` 在会话到期前 10 分钟自动校验/续期（服务暂时不可达时不会误判登录过期）。
 
 ## 凭证保存在哪里
 
 登录信息由 Magpie 宿主统一保管在 `~/.config/magpie/plugin-auth.json`
-（权限 600）。这个插件**不落盘任何密钥**，仓库里也没有任何真实凭证；每个
-Magpie 账号作用域独立，支持在同一插件下登录多个 MuseBridge 服务/Key。
+（权限 600）。网页登录的账号指纹账本仅记录 SHA-256 哈希与账号 ID（不含 Cookie 明文），保存在 `~/.config/magpie/plugins/musebridge-login-ledger.json`。
 
-MuseBridge 自己的 muse.ai Cookie 依旧只存在你的 MuseBridge 服务端
-（`data/accounts.json`），插件永远接触不到。
+MuseBridge 自己的 muse.ai Cookie 只存在你的 MuseBridge 服务端（`data/accounts.json`）。
 
 ## 模型列表
 
-内置目录（全部路由到 muse.ai 的对话助手，`tool_call` 为模拟实现、尽力而为）：
+| 模型 id | 类型 | 说明 |
+|---|---|---|
+| `muse-chat` | 对话 | 默认对话模型（支持文本+识图、模拟工具调用） |
+| `gpt-4o` / `gpt-4o-mini` / `gpt-4.1` / `gpt-5` / `claude-sonnet-4` / `deepseek-chat` | 对话 | 常用别名 |
+| `muse-image` / `dall-e-3` / `gpt-image-1` | 生图 | 文生图 / 图生图（Magpie 生图模型选择器原生可见） |
+| `muse-video` / `sora` | 生视频 | 文生视频 / 首帧图生视频 |
 
-| 模型 id | 说明 |
-|---|---|
-| `muse-chat` | 默认对话模型 |
-| `gpt-4o` / `gpt-4o-mini` / `gpt-4.1` / `gpt-5` | 常用别名 |
-| `claude-sonnet-4` / `deepseek-chat` | 其他别名 |
+登录后插件会从 `GET /v1/models` 刷新模型列表，并按上游返回的 `kind` 字段（`chat` / `image` / `video`）自动归类新增别名；服务不可达时回退静态目录。
 
-登录后插件会从你的 MuseBridge 服务刷新 `GET /v1/models`：服务器认识的
-新别名会自动出现，图像/视频模型（`muse-image`、`muse-video`、`dall-e-3`、
-`sora` 等）会被过滤掉——Magpie 的对话网关用不了它们。
+## 图片 / 视频 Agent 工具
+
+插件会自动注册四个工具（在 Magpie 中带插件前缀调用）：
+
+| 工具 | 核心参数 | 说明 |
+|---|---|---|
+| `generate_image` | `prompt`、`size`、`n`、`background`（支持 `transparent` 本地抠图）、`reference_images`（最多 4 张，支持 URL / 本地路径）、`model` | 异步提交 `POST /v1/images/generations`，立即返回 `task_id` |
+| `image_status` | `task_id`、`wait_seconds`（默认/上限 40） | 在宿主 55s 工具时限内短轮询 `GET /v1/images/generations/{task_id}`，完成后返回图片 URL |
+| `generate_video` | `prompt`、`duration`、`size`、`first_frame`（URL / 本地路径）、`model` | 提交 `POST /v1/videos`，返回 `task_id` |
+| `video_status` | `task_id` | 单次查询 `GET /v1/videos/{task_id}` |
+
+工具连接信息解析优先级：**插件选项**（`baseUrl` / `apiKey`）→ **环境变量**（`MUSE2API_BASE_URL` / `MUSE2API_KEY`）→ **当前进程已登录的 MuseBridge 凭证**。
 
 ## 安装
 
-前置：先在一台机器上跑起 MuseBridge 服务（见其
-[README](https://github.com/DaBinBinah/muse-bridge#readme)），面板能打开即就绪。
-
-**方式一 · 本地目录（开发/试用）**
+前置：先跑起 MuseBridge 服务（见 [DaBinBinah/muse-bridge](https://github.com/DaBinBinah/muse-bridge#readme)）。
 
 ```bash
+# 方式一 · npm
+magpie plugin add muse-bridge-magpie
+
+# 方式二 · GitHub
+magpie plugin add github:DaBinBinah/muse-bridge-magpie
+
+# 方式三 · 本地目录
 git clone https://github.com/DaBinBinah/muse-bridge-magpie.git
 magpie plugin add ./muse-bridge-magpie
-magpie plugin login musebridge   # 输入 m2a- Key 和服务地址
-magpie provider test musebridge muse-chat
-```
-
-**方式二 · Magpie「插件 → 发现」页面**
-
-仓库加了 `magpie-plugin` topic 后会出现在「非官方插件 · GitHub」列表里
-（按 star 排序，标注"未审阅"），点安装即可。
-
-**方式三 · npm（如果已发布）**
-
-npm 包：https://www.npmjs.com/package/muse-bridge-magpie
-主仓库：https://github.com/DaBinBinah/muse-bridge
-
-```bash
-magpie plugin add muse-bridge-magpie
 ```
 
 ## 测试
 
-仓库自带三层检查，都可以本地跑：
-
 ```bash
-npm run check        # ① node --test 纯函数单测 + ② 模拟宿主加载检查
+npm run check        # ① node --test 纯函数单测 + ② 模拟宿主全量契约检查
 npm run real-check   # ③ 对真实服务发一次对话（需要环境变量）
 ```
-
-③ 的用法（密钥走环境变量，不会出现在任何输出里）：
 
 ```bash
 MUSE2API_KEY=m2a-你的key MUSE2API_BASE=http://127.0.0.1:18610 npm run real-check
 ```
 
-更完整的沙盒（隔离 HOME，不碰你真实的 Magpie 配置）：
+## 致谢
 
-```bash
-sb=$(mktemp -d)
-m() { env HOME=$sb XDG_CONFIG_HOME=$sb/.config XDG_CACHE_HOME=$sb/.cache \
-  MAGPIE_ADDR=127.0.0.1:3499 magpie "$@"; }
-m plugin add ./muse-bridge-magpie </dev/null
-m plugin --json
-m plugin login musebridge
-m provider test musebridge muse-chat
-```
+v1.1.0 的媒体工具、原生模态声明、网页登录导入与额度卡片设计参考并适配了 Magpie 社区的优秀 MIT 开源插件：
 
-## 卸载
-
-在 Magpie 插件管理里移除 MuseBridge 即可（或参考 `magpie plugin --help`
-的移除命令）。登录信息留在 `~/.config/magpie/plugin-auth.json`，介意的话
-手动删掉对应条目；MuseBridge 服务与其 muse.ai Cookie 不受影响。
+- [teddyztd/magpie-plugin-muse2api](https://github.com/teddyztd/magpie-plugin-muse2api)
+- [JohnWangggg/magpie-muse-web](https://github.com/JohnWangggg/magpie-muse-web)
 
 ## 相关仓库
 
-- 服务端（就是想让你看到的这个）：[DaBinBinah/muse-bridge](https://github.com/DaBinBinah/muse-bridge)
-- 发布步骤（建仓 / topic / npm / 社区列表 PR）：见本仓库 [PUBLISH.md](PUBLISH.md)
+- 服务端：[DaBinBinah/muse-bridge](https://github.com/DaBinBinah/muse-bridge)
+- 发布步骤：[PUBLISH.md](PUBLISH.md)
 
 ## License
 

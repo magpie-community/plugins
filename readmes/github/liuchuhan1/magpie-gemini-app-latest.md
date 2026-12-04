@@ -8,7 +8,7 @@ Zero-dependency OpenCode v1 & Magpie provider plugin connecting directly to Goog
 
 ## Upstream Source & Attribution / 来源仓库与致谢
 
-This repository (`magpie-gemini-app-latest`) is an updated native Magpie / OpenCode v1 plugin fork of **[50ways2sayhard/magpie-gemini-app](https://github.com/50ways2sayhard/magpie-gemini-app)** built directly on top of **[ShawTim/gemini-app2api](https://github.com/ShawTim/gemini-app2api)** by `shawtim` (MIT License), synced from commit [`3dfec00`](https://github.com/ShawTim/gemini-app2api/commit/3dfec00) (`v1.11.0`).
+This repository (`magpie-gemini-app-latest`) is an updated native Magpie / OpenCode v1 plugin fork of **[50ways2sayhard/magpie-gemini-app](https://github.com/50ways2sayhard/magpie-gemini-app)** built directly on top of **[ShawTim/gemini-app2api](https://github.com/ShawTim/gemini-app2api)** by `shawtim` (MIT License). The bundled core matches the `v1.11.0` release and was verified against upstream `main` at [`802a0ad`](https://github.com/ShawTim/gemini-app2api/commit/802a0ad08c604e1172663c5fea20d4a44108cc9f).
 
 - **From `ShawTim/gemini-app2api` (`core/`, `LICENSE`, `DISCLAIMER.md`)**: Native HTTP/2 `RobinService/ProcessQuery` transport, protobuf codec, OAuth 2.0 loopback defaults, caller-validated tool protocol (with deferred tool-call emission and targeted JSON recovery), OpenAI contract & usage accounting, structured output handling, concurrent image upload (`Blob-ID` cache) / download, outbound HTTP(S) `CONNECT` proxy support, `GetUserStatus` (`cap529`) subscription detection, `GetUsageInfo` quota decoding, and `DeleteConversation` cleanup. Synced via `scripts/sync-core.mjs`.
 - **Added for Magpie / OpenCode (`index.mjs`, `lib/`, `test/`)**: Zero-runtime-dependency OpenCode v1 & Magpie provider entrypoint, Magpie `auth.usage` / `auth.refresh` / `provider.models` hooks, dynamic `node:http2` + env proxy-aware transport, multi-account Google email/`uid` identity lookup, configurable `cloak_sheet` workaround for the upstream standalone-`sheet` hang, and offline unit tests.
@@ -33,6 +33,10 @@ This repository (`magpie-gemini-app-latest`) is an updated native Magpie / OpenC
 | `gemini-auto` | Gemini Auto | `128,000` | `8,192` | All (`Free` & Paid) | Text, Image, Tools |
 
 Free accounts are automatically filtered to `gemini-auto` by `provider.models` and routed to `gemini-auto` at request time.
+
+Use the stable IDs in the table for provider-scoped model settings in Magpie. The upstream reference families are Gemini 4 Neon, Carbon, and Hydrogen. The protocol verifies their modes and codenames. For Flash Lite it verifies mode `6`. Those checks do not establish a model version, so use the short IDs in requests. The legacy alias `gemini-argon` still resolves to `gemini-neon`.
+
+Gemini App uses consumer subscription quotas. Token counts reported by the plugin are local estimates. For the mode mapping and pricing context, see the [upstream model reference](https://github.com/ShawTim/gemini-app2api/blob/802a0ad08c604e1172663c5fea20d4a44108cc9f/docs/API_SUPPORT.md#reference-model-mapping-and-downstream-catalog-boundary).
 
 ## Authentication & Privacy
 

@@ -146,9 +146,13 @@ AgentRouter 的模型全集与实际账号权限是两套数据，插件分别�
 
 模型 API 可以是 Responses、Chat Completions、Anthropic Messages 或 Gemini（Magpie「Gemini 兼容」协议）。协议优先级见「模型端点类型」；单模型显式 SDK/地址优先，不使用一个无条件的 loader `baseURL` 覆盖所有模型的独立地址。AgentRouter 元数据只写 `openai` 时无法区分 Chat 与 Responses，默认按该站点现有 Responses 接入，仍允许用户明确覆盖 SDK。
 
-供应商开关「透传客户端请求头」开启后，正常请求原样保留 Magpie 交给插件的客户端头，不按客户端名称猜测或替换。当前 Magpie 可能先将签入型插件的客户端头替换成自己的标识；插件无法透传宿主未提供的原始头，因此即使实际客户端受支持，透传模式仍可能收到上游的 `unauthorized client detected`。关闭透传时才补兼容标识，已有 Claude Code 标识不改写。账号自定义头仍在最后覆盖，不混合其他模型的头。
+供应商开关「透传客户端请求头」默认开启，正常请求保留 Magpie 交给插件的头。关闭后会省略收到的 `User-Agent`、`Originator` 等客户端身份头，不再自动套用 Codex 测试身份。账号自定义头仍优先；如需真实透传，不要设置同名的固定头。
 
-模型发现和能识别为宿主模型测试的请求使用兼容头，不受透传开关影响。兼容头不改变协议、路径或请求体。站点接口使用浏览器请求头，账号自定义头和会话导入的浏览器头优先。认证头使用当前账号的模型密钥，并按出站协议选择 Bearer、`x-api-key` 或 `x-goog-api-key`；站点 Cookie、系统令牌及用户 ID 不发送到模型接口。
+**Magpie 0.1.5619：** 签入型插件默认收到的是 `magpie/...`，即使真实客户端受支持，上游也可能返回 `401 unauthorized client detected`。宿主支持为 `agentrouter` 的 `providers.json` 条目设置 `passHeaders`，例如 `"passHeaders": ["User-Agent", "Originator", "Version", "X-App"]`。这是 Magpie 的供应商设置，不是插件选项；此版本的签入型供应商编辑器没有显示该字段。只列出需要透传的头，不要加入认证、Cookie 或客户端签入凭据。设置后在本地网关已验证 Responses 和 Gemini 兼容都能收到原始头。
+
+模型目录刷新 `/v1/models` 与普通端点的独立模型探测仍使用兼容头，不受透传开关影响。`X-Magpie-Fallback` 也用于正常流量的队列控制，不能单独作为测试标记。Magpie 0.1.5619 不向签入型插件开放原生「以 Codex 身份测试」菜单，Gemini 的翻译式右键测试也没有专用标记，因此插件不会给它猜测测试身份。这不影响从真实客户端发起的 Gemini 推理。
+
+站点接口使用浏览器请求头，账号自定义头和会话导入的浏览器头优先。认证头使用当前账号的模型密钥，并按出站协议选择 Bearer、`x-api-key` 或 `x-goog-api-key`；站点 Cookie、系统令牌及用户 ID 不发送到模型接口。
 
 账号级自定义头不能直接覆盖认证、Cookie、Host、连接与长度等受管理字段；此类凭据应由对应登录方式维护。
 

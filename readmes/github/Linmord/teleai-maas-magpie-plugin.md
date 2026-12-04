@@ -5,10 +5,13 @@
 - 接口文档：<https://www.teleai.com.cn/doc/cQo5DXMRNoHECdaPasOv/hjQ3zhABy0YZFlT3o42b>
 - 端点：`https://api-maas.teleai.com.cn/v1`（OpenAI 兼容 Chat Completions）
 - 鉴权：API Key（天翼 AI 控制台 → 应用及API Key）。点一次「浏览器登录控制台」会自动把这个账号已有的 Key 领回来，也可以自己贴
+- 除 3 个对话模型外，还接入了 **Xing-Image2.0（图像生成）** 与 **Xing-Video2.1（视频生成）**：magpie 侧仍按 OpenAI 的图像 / 视频协议调用，插件在本地把请求翻译成电信的自有端点（详见下文「图像与视频生成」）
 
 重复执行 `magpie plugin login teleai-maas` 会多出一个 `teleai-maas#xxxx` 账号，不是替换旧 key。
 
 ## 模型
+
+### 对话（OpenAI 兼容 Chat Completions）
 
 | 模型 | 思考 | 工具调用 | 结构化输出 |
 | --- | --- | --- | --- |
@@ -17,6 +20,17 @@
 | TeleChat3-438B-A24B | 无 | 支持 | json_object / json_schema |
 
 模型 id 用小写（与平台 `/v1/models` 一致），发请求时自动转成文档写法。上下文与最大输出按 131072 / 32768 估算，文档未写明。
+
+### 图像 / 视频（独立协议，插件负责翻译）
+
+| 模型 id | 类型 | 上游能力 | 说明 |
+| --- | --- | --- | --- |
+| `Xing-Image2.0` | 图像生成 | 文生图 | 批量 1~4 张，支持 1:1 / 16:9 / 9:16 等宽高比 |
+| `Xing-Video2.1` | 视频生成 | 文生视频 / 首帧图生视频 | 时长 5~15 秒，720P / 480P |
+
+用法：装好后在 **设置 › 模型** 里把「图像模型 / 视频模型」选成上面两个（也可以在 `~/.config/magpie/settings.json` 里把 `imageGen` / `videoGen` 指到 `teleai-maas/Xing-Image2.0`、`teleai-maas/Xing-Video2.1`）。之后在 magpie 里画图、出片即可，模型名无需手填。
+
+> 模型能力是通过 `provider.models` 钩子返回的 `capabilities` 声明的（`output.image` / `output.video`）。`config` 里那份模型是 OpenCode 的 config 形态，只认 `modalities`/`tool_call` 这些顶层字段，不读 `capabilities`——所以 `lib/models.mjs` 的 `staticModels()` 两份形态都写，缺一不可。只写 `capabilities` 会让两个生成模型被当成纯文本。
 
 ## 安装
 
@@ -155,18 +169,33 @@ cookie: <控制台登录态>
 - 除了 Cookie 别的头都不用给，`AUTH_TOKEN_TY` / `operToken` 留空即可；
 - 响应里每个模型一份 `yuLiangList`：`balanceInit` 总量、`balanceValue` 剩余、`unitName` 单位、`isFree` 是不是免费包；付费包也在里面（`isFree: false`）。
 
+## 图像与视频生成
+
+magpie 宿主对生成类模型只认 OpenAI 的两套协议，插件在 `loader.fetch` 里按路径把请求翻译成电信自有端点（`lib/generate.mjs`）：
+
+| 宿主调用 | 实际转发到 | 说明 |
+| --- | --- | --- |
+| `POST {base}/images/generations` | `POST /aipaas/mllm/v1/aiGeneratedImage/multimodal` | 提交后按 `seq_id` 轮询 `GET /aipaas/lm/v1/asyncResult/query?requestId=…`，结果转回 `data[].url` / `data[].b64_json` |
+| `POST {base}/videos` | `POST /v1/services/aigc/video-generation/video-synthesis` | 返回 OpenAI 视频对象，`id` 就是电信的 `task_id` |
+| `GET {base}/videos/{id}` | `GET /v1/tasks/{task_id}` | `PENDING/RUNNING/SUCCEEDED/FAILED` → `queued/in_progress/completed/failed` |
+| `GET {base}/videos/{id}/content` | 取 `video_url` | 完成后拉视频字节回传 |
+| `POST {base}/images/edits` | — | Xing-Image2.0 不支持图像编辑，明确返回 400 |
+
+图像和视频产物都是电信的「带签名相对路径」，下载时插件会自动拼上 `https://api-maas.teleai.com.cn/aipaas-file/lm`。图像接口需要 `X-APP-ID` 头，登录控制台时插件会把应用 appId 一起存进 `config.json` 的 `consoleAppId`。**手动贴 API Key 的登录不会带出这个字段**：缺它时图像请求会被网关 403（code=10011013）拒掉，插件会在本地快速失败并提示——用控制台登录重新登录一次自动获取，或手动把控制台「应用及API Key」里的应用 ID 补进 `consoleAppId`。
+
 ## 做了哪些适配
 
 - `max_tokens` → `max_completion_tokens`（`max_tokens` 已弃用）
 - 删除 `reasoning_effort`（三个模型都不支持）；取值为 none / minimal / off 时改用 `chat_template_kwargs.enable_thinking=false` 关闭思考
-- 流式请求照原样转发，不再补 `stream_options`（本机不记账了）
+- `stream: true` 时补 `stream_options.include_usage`，流式响应里才能拿到用量
 - `messages[].content` 数组只保留文本部分（接口只支持 text）
 - 401 响应带 `X-Magpie-Sign-In: expired`，magpie 会提示重新登录
+- 图像 / 视频：把 OpenAI 的 `/images/generations`、`/videos` 协议翻译成电信自有端点（见「图像与视频生成」）
 
 ## 开发
 
 ```sh
-node --test          # 32 个用例
+node --test          # 66 个用例
 ```
 
-目录：`index.mjs` 入口；`login.mjs` 登录控制台取 Cookie（`login.cmd` 双击跑）；`lib/models.mjs` 模型表；`lib/request.mjs` 请求改写；`lib/console.mjs` 控制台额度 + 从控制台领 API Key；`lib/browser-login.mjs` 用 CDP 开浏览器登控制台读 Cookie；`lib/paths.mjs` 数据目录与 `config.json`。
+目录：`index.mjs` 入口（`config` + `auth` + `provider.models` 钩子）；`login.mjs` 登录控制台取 Cookie（`login.cmd` 双击跑）；`lib/models.mjs` 模型表（config / capabilities 两份形态）；`lib/request.mjs` 请求改写；`lib/generate.mjs` 图像 / 视频协议翻译；`lib/console.mjs` 控制台额度 + 从控制台领 API Key；`lib/browser-login.mjs` 用 CDP 开浏览器登控制台读 Cookie；`lib/paths.mjs` 数据目录与 `config.json`。

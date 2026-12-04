@@ -49,7 +49,10 @@
     <td width="50%"><img src="docs/images/widgets.png" alt="小组件视图"><br><sub><b>小组件</b>：按一件事一块汇总所有账号</sub></td>
   </tr>
   <tr>
-    <td colspan="2"><img src="docs/images/usage.png" alt="用量页：今日总消耗、收支趋势和排行" width="88%"><br><sub><b>用量</b>：查看今日合计，按日期、版别或账号筛选，点击柱子下钻</sub></td>
+    <td colspan="2"><img src="docs/images/usage.png" alt="用量页：今日积分收支、双向柱图和排行" width="88%"><br><sub><b>用量 · 收支柱图</b>：查看今日合计，按日期、版别或账号筛选，点击柱子下钻</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="docs/images/usage-curves.png" alt="深色用量页：获得与消耗的面积曲线" width="88%"><br><sub><b>用量 · 趋势曲线</b>：同一份数据可切换成曲线，点选日期查看明细</sub></td>
   </tr>
   <tr>
     <td width="50%"><img src="docs/images/models-cn.png" alt="模型视图：国内版"><br><sub><b>模型 · 国内版</b>：每个模型的 ID、原生推理档位、上下文和倍率，标出订阅优先、限时免费和夜间折扣</sub></td>
@@ -536,6 +539,8 @@ magpie plugin options <插件名> '{"port":4389}'
 
 **从 Magpie 安装**：在 Magpie「扩展 → 插件 → 已安装」更新。要自动更新，在同一处打开 WorkBuddy Plus 的「自动更新」（需要 Magpie v0.1.5308 或更新版本）。Plus 的旧开关不会替你打开 Magpie 的开关。未固定版本的 GitHub 安装由 Magpie 跟踪仓库默认分支，不限于正式 Release；如果只想安装正式版，可以手动选用 Release 标签。固定了标签或提交的安装（也包括旧 Plus 更新器固定的提交）不会跟随默认分支；如要跟随，按下方「固定版本」改为不带版本的仓库地址。旧版 Magpie、源码或镜像预装副本仍可按原方式手动更新。若已打开的侧栏还显示旧版本，重新打开侧栏即可。
 
+**GitHub 安装查不到新版**：先看 `magpie plugin list` 中 Plus 的完整来源。带 `#` 的标签或提交仍会检查那个固定引用；不带 `#` 的 GitHub 地址仍查 GitHub，不会自动转去 npm。想改为只跟踪正式发布，可以在运行 Magpie 的同一环境（Docker 就进同一个容器）执行 `magpie plugin add npm:magpie-workbuddy-plus`。Magpie v0.1.5624 已验证可原位换源，不用先卸载；插件选项、自动更新开关、Plus 配置和记录都保留。执行后先确认插件列表里只有一份 Plus。
+
 **从源码安装 macOS 后台版**：在源码目录更新并重新安装，配置与记录会保留。
 
 ```sh
@@ -550,9 +555,19 @@ bun install.mjs
 
 | 事项 | 说明 |
 | --- | --- |
-| 固定版本 | 如果 `magpie plugin list` 显示标签或提交后缀（如 `#v0.8.24`），想跟随默认分支时才移除该安装，再用 `magpie plugin add github:sabercomo/magpie-workbuddy-plus` 添加。先记下宿主插件选项（例如端口），以便重新设置；不需要删除 Plus 的配置或执行记录。 |
+| 固定版本 | `magpie plugin list` 显示标签或提交后缀（如 `#v0.8.24`）时，可按上方方法切到 npm 正式版。要继续跟随 GitHub 默认分支，用不带 `#` 的 `github:sabercomo/magpie-workbuddy-plus` 安装地址。不需要删除 Plus 的配置或执行记录。 |
 | 0.5.5 起 | 从 0.5.5 起，Magpie 重载更新后的插件时会发现旧版后台服务、请它退出并以新版启动，不用再手动重启（有任务正在执行时会等它跑完，每分钟再试）。 |
 | 0.5.4 或更早 | 从 0.5.4 及更早版本升级时，旧服务还不认识这个请求，需要最后一次结束它（或注销、重启电脑、重启容器）。 |
+
+**v0.8.30 变更**
+
+- Windows 后台遇到 PID 已复用的旧锁时，若 `Get-Process` 读不到进程启动时间，改用 CIM 核对。仍无法确认时保留锁，不删除配置和执行记录（[#40](https://github.com/sabercomo/magpie-workbuddy-plus/pull/40)）。
+- 补充从 GitHub 原位切换到 npm 的更新说明。不必先卸载插件（[#38](https://github.com/sabercomo/magpie-workbuddy-plus/issues/38)）。
+
+**v0.8.29 变更**
+
+- 升级「用量」页统计图表为纯原生 SVG 双视图，支持在「收支柱图」与「趋势曲线」之间一键切换。收支柱图采用等比动态零轴、纵向渐变柱、多级网格、日均/月均参考线与柱端数值标注，企业视图自动切换为向上的纯消耗柱图；趋势曲线采用平滑单调贝塞尔面积折线并在缺失日期处断线。
+- 图表悬停与键盘聚焦改用避让式悬浮明细卡展示获得、消耗、净变化与扣分次数；统一时间与范围分段器外观，精简统计卡片与排行中的冗余说明，并将数据口径与边界说明归入 [DEFENSIVE_NOTES.txt](DEFENSIVE_NOTES.txt)。
 
 **v0.8.28 变更**
 

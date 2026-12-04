@@ -222,6 +222,7 @@
 
 - **离线品牌图标**：内置 magpie 供应商图标集（`assets/icons/`，来源索引见 `assets/icons/index.json`，归属声明见 `assets/icons/NOTICES.md`），随主题自动着色，绘制图标零网络请求。
 - **四语言 & 主题热同步**：支持 English、简体中文、繁體中文、日本語，语言与深浅色均实时跟随 magpie。
+- **隔离浏览器直达供应商站点**：「打开隔离浏览器」对已知供应商默认打开其官网/控制台（映射表见 `lib/account-browser.mjs` 的 `PROVIDER_HOME_URLS`），未收录的供应商仍打开 `about:blank`；CLI/API 可用 `--target` / `url` 指定目标，显式传 `about:blank` 保留空白页。浏览器复用该账号的持久化 profile，手动登录过的 Web 会话会保留；但 **API 登录型供应商（如 loomy 短信验证码）的 token 不等于 Web 会话**，打开后仍需在浏览器里手动登录一次，之后会话随 profile 持久化。
 - **页面保活与后台降噪**：`package.json` 声明 `magpie.page.keepAlive: true`，切页保留状态；并通过 `window.magpie?.onVisibility` 与 `visibilitychange` 在页面隐藏时自动暂停轮询。
 
 <a id="cli"></a>
@@ -263,7 +264,7 @@
 | | `accounts exit <provider> <key> [--mode inherit\|direct\|custom] [--proxy ID]` | 查看或设置账号生效出口 |
 | | `accounts note <provider> <key> <text>` / `accounts delete <provider> <key>` | 设置备注 / 删除已退出账号 |
 | | `accounts prune` | 清理无凭据孤立目录 |
-| | `accounts browser [status\|open\|close] <provider> <key> [--target URL]` | 查询、打开或关闭该账号的独立指纹浏览器（`status` 可省略动作词直接传 `<provider> <key>`） |
+| | `accounts browser [status\|open\|close] <provider> <key> [--target URL]` | 查询、打开或关闭该账号的独立指纹浏览器（`status` 可省略动作词直接传 `<provider> <key>`；`open` 默认打开已知供应商的主页，可用 `--target` 覆盖） |
 | | `accounts hosting` / `accounts hosting [get\|enable\|disable\|run\|cancel] <provider> <key>` | 查看全局托管总览，或按账号查询 / 开通 / 关闭 / 立即触发 / 取消续期托管 |
 | **资产管理** | `assets` / `assets get <id>` | 列出全部已登记资产 / 按 ID 获取单条资产 |
 | | `assets add <type> <account> [--note TEXT]` / `assets update <id> [--type T] [--account A] [--note TEXT]` / `assets delete <id>` | 新增、修改或删除资产（`type` 支持 `google-mail\|microsoft-mail\|cn-phone\|apple-id`） |

@@ -2,14 +2,14 @@
 
 面向 **Magpie** 的 AnyRouter（`https://anyrouter.top`）供应商插件。本分支只保留 **PAT 登录**：一个 PAT 入口，可选择填写或导入已有模型 API Key，支持余额、北京时间今日消耗、可选站外用量同步、签到，以及 Claude / GPT / Gemini 模型分派。
 
-**当前主分支为 PAT-only 实现；0.3.0 为首个 PAT-only 发布版。** OAuth/密码登录的完整实现保留在本地归档分支 `archive/oauth-login`，供未来上游行为变化时参考；本分支不再包含浏览器登录、密码登录或 RT 续期。
+**当前主分支为 PAT-only 实现；0.3.0 起为 PAT-only 发布版。** OAuth/密码登录的完整实现保留在本地归档分支 `archive/oauth-login`，供未来上游行为变化时参考；本分支不再包含浏览器登录、密码登录或 RT 续期。
 
 ## 安装
 
 ### 从 GitHub 安装（发布版）
 
 ```sh
-magpie plugin add github:Guardinary/opencode-anyrouter-auth#v0.3.0
+magpie plugin add github:Guardinary/opencode-anyrouter-auth#v0.3.1
 magpie plugin login anyrouter
 magpie quota anyrouter --json
 ```
@@ -57,7 +57,7 @@ magpie quota anyrouter --json
 - 今日消耗默认开启，使用有界 `GET /api/log/self` 消费日志汇总；关闭 `site-pat-today-spend` 后只显示余额和累计消耗。
 - 站外用量同步默认关闭。仅支持无模型 Key 的 PAT 账号；启用前会提示来源字段不可靠、可能重复计账的风险。
 - 签到由 Magpie 调度，不因登录、查余额或同步自动发生。先读 `GET /api/user/checkin`，只有站点明确开放且今日未签到时才提交一次 `POST /api/user/checkin`；缺少 `wallet:read` 或 `wallet:write` 会明确报错，不提交部分签到。
-- 限流时所有站点请求共享冷却；模型推理不受影响。
+- 限流时所有站点请求共享冷却；模型推理不受影响。验证码和限流错误同时识别 `message_key` 与 `message`；已知 edge Cookie 仅在单次站点操作内使用，不落盘、不进入模型请求。
 
 ## 模型与协议
 

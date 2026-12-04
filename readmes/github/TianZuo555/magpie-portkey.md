@@ -4,7 +4,7 @@ Providers for [Magpie](https://github.com/yetone/magpie) and [pi](https://pi.dev
 
 | Folder | Provider ids | What it is |
 |---|---|---|
-| this folder | `portkey-aws` | AWS Bedrock through [Portkey](https://portkey.ai) |
+| this folder | `portkey-aws` | AWS Bedrock and native Vertex Gemini through [Portkey](https://portkey.ai) |
 | [`workbuddy/`](workbuddy/) | `workbuddy`, `workbuddy-ai` | TypeScript backup of the original Magpie/OpenCode plugin, including desktop sign-in |
 
 The `workbuddy/` folder is a TypeScript conversion of the original plugin from
@@ -12,9 +12,9 @@ The `workbuddy/` folder is a TypeScript conversion of the original plugin from
 version `0.1.29`. It uses Magpie's native plugin hooks and has no pi extension
 manifest. See [conversion provenance and local installation](workbuddy/BACKUP.md).
 
-## Portkey AWS Bedrock
+## Portkey gateway
 
-A provider for AWS Bedrock models through Portkey. It uses Magpie’s official pi package bridge and the Bedrock AI SDK transport. The same package also works in pi.
+A provider for AWS Bedrock models through Portkey. It uses Magpie’s official pi package bridge and the Bedrock AI SDK transport. A model with `protocol: vertex-gemini` instead uses Vertex’s native `generateContent` protocol through Portkey’s passthrough route. The same package also works in pi.
 
 The provider id is **`portkey-aws`**. Its models are available to every agent connected to Magpie.
 
@@ -79,7 +79,8 @@ A company gateway needs its own file, for example `~/.config/magpie/portkey.json
   "baseUrl": "https://your-gateway.example.com/v1",
   "apiKeyEnv": "PORTKEY_API_KEY",
   "provider": "@aws-bedrock-use2",
-  "headers": { "x-portkey-debug": "false" }
+  "headers": { "x-portkey-debug": "false" },
+  "vertex": { "project": "my-gcp-project", "location": "global" }
 }
 ```
 
@@ -88,31 +89,58 @@ A company gateway needs its own file, for example `~/.config/magpie/portkey.json
 - `provider`: optional `x-portkey-provider` route. Leave it out to send no header. The public default is `aws-bedrock`. A company gateway usually serves Bedrock through one provider integration that already exists in that gateway, and the value is the integration slug with a leading `@`, for example `@aws-bedrock-use2`. A wrong value fails with `HTTP 400` and the message `Invalid provider passed`.
 - `configId`: optional `x-portkey-config` configuration id. Use a route or configuration with AWS credentials already configured in Portkey.
 - `headers`: additional non-secret gateway headers.
+- `vertex`: optional GCP project and region of the saved Vertex provider. Models with `protocol: vertex-gemini` need both: Vertex’s path carries them, and Google refuses a path whose location does not match the region host that Portkey picks. A model without them fails before a request is sent.
 
 `x-portkey-debug: false` is Portkey’s DO NOT TRACK. The gateway records tokens, cost and latency, and records no request or reply content. The public default sends it, so Portkey Logs answer what a request cost, not what the user said. Set `"x-portkey-debug": "true"` in your own file to record the full request and the full reply. Do that only where the prompt may be stored.
 
 Troubleshooting: `Invalid provider passed` means `provider` does not match the gateway. A `403` with `Portkey Error: Forbidden` means the gateway rejected the key, not the URL.
 
-Credentials belong in Magpie’s sign-in or the environment. The reader rejects API keys and secret headers embedded in JSON. Requests send the selected account’s key as both `Authorization: Bearer …` and `x-portkey-api-key`. Restart the plugin after configuration changes.
+Credentials belong in Magpie’s sign-in or the environment. The reader rejects API keys and secret headers embedded in JSON. Bedrock requests send the selected account’s key as both `Authorization: Bearer …` and `x-portkey-api-key`. Native Vertex requests send only `x-portkey-api-key` and no `Authorization`, so the Portkey key never reaches Google. Restart the plugin after configuration changes.
 
 ## Models
 
 `models.json` is an editable catalog. Set `PORTKEY_MODELS_PATH` to an absolute file path to keep it outside the package. Entries may be model ID strings or objects with `id`, `name`, `reasoning`, `thinkingLevelMap`, `input`, `contextWindow`, `maxTokens` and `cost`. Prices are USD per million tokens, with separate `input`, `output`, `cacheRead` and `cacheWrite` values.
+
+A model may also set `provider` and `protocol`. The gateway can serve more than one provider, and a model on another route needs its own provider header and wire protocol. `provider` sets `x-portkey-provider` for that model. `protocol` selects `bedrock` (the default) or `vertex-gemini`. A `vertex-gemini` request goes to Vertex’s native `streamGenerateContent` path. The pi adapter keeps thought signatures on their parts and replays them to the same model. Magpie’s Anthropic bridge carries thinking and tool-call signatures. It drops signatures attached to ordinary text.
+
+```json
+{
+  "id": "@dsvertex/gemini-4-neon",
+  "provider": "@dsvertex",
+  "protocol": "vertex-gemini",
+  "reasoning": true,
+  "input": ["text", "image"],
+  "contextWindow": 1048576,
+  "maxTokens": 65536,
+  "cost": { "input": 3, "output": 15, "cacheRead": 0.15, "cacheWrite": 0 }
+}
+```
+
+The route header belongs to each model, not to the provider: pi merges provider auth headers over model headers, so a provider-wide route would override the route of a model on another provider.
 
 The included catalog comes from the original pi integration. Availability, limits and prices depend on your AWS account and Portkey route; update the catalog to match them.
 
 | Model id | Context | Max output |
 | --- | ---: | ---: |
 | `us.anthropic.claude-haiku-4-5-20251001-v1:0` | 200,000 | 64,000 |
+| `us.anthropic.claude-fable-5` | 1,000,000 | 128,000 |
+| `us.anthropic.claude-fable-5-1` | 1,000,000 | 128,000 |
+| `us.anthropic.claude-fable-5-2` | 1,000,000 | 128,000 |
 | `us.anthropic.claude-opus-4-8` | 1,000,000 | 64,000 |
 | `us.anthropic.claude-opus-5` | 1,000,000 | 64,000 |
 | `us.anthropic.claude-opus-5-5` | 1,000,000 | 128,000 |
 | `us.anthropic.claude-sonnet-5` | 1,000,000 | 64,000 |
 | `us.anthropic.claude-sonnet-5-5` | 1,000,000 | 128,000 |
+| `@dsvertex/gemini-4-neon` | 1,048,576 | 65,536 |
+
+The gateway lists `@dsvertex/gemini-4-neon` but publishes no limits or price for it. The catalog values come from pi’s `google-vertex` entry: $3 input, $15 output, $0.15 cache read per million tokens. Confirm them with the gateway before you trust a bill. The model runs on the gateway’s `@dsvertex` route through Vertex’s native `streamGenerateContent` path; set the `vertex` block in your gateway config.
+
+The Vertex path and signature handling are adapted from [yangwudong/magpie-portkey-vertex](https://github.com/yangwudong/magpie-portkey-vertex) (MIT).
 
 ## Features
 
 - Native Bedrock Converse streaming through `@ai-sdk/amazon-bedrock`.
+- Native Vertex streaming through `@ai-sdk/google-vertex` for models with `protocol: vertex-gemini`, with thought summaries and signed tool calls.
 - Text, vision, streamed tool arguments and tool results, including image results and failed tools.
 - Reasoning levels, including `xhigh` and `max` where declared; signed and redacted reasoning survives replay. Thinking streams with `display: summarized`, so the first token arrives while the model reasons instead of after the whole reasoning pass.
 - Two explicit prompt-cache checkpoints: the system prompt and the final conversation message. Bedrock determines cache eligibility and retention.
@@ -154,7 +182,7 @@ git clone --depth 1 https://github.com/yetone/magpie.git /tmp/magpie
 MAGPIE_SOURCE_DIR=/tmp/magpie npm run check
 ```
 
-This starts Magpie’s actual `internal/plugin/host.js` under Bun in a temporary configuration directory. It loads the package through Magpie’s pi bridge, signs in test accounts, and sends Anthropic requests through a local Bedrock fixture server. Without `MAGPIE_SOURCE_DIR`, that integration test is skipped. Live Portkey access is not part of the automated tests.
+This starts Magpie’s `internal/plugin/host.js` under Bun in a temporary configuration directory. It loads the package through Magpie’s pi bridge and signs in test accounts. A local fixture server checks Bedrock and Vertex routing and the replay of a signed Gemini tool call. Set `MAGPIE_SOURCE_DIR` to run the integration test. The automated tests use local fixtures.
 
 `npm pack` creates an installable archive containing the provider, public defaults, catalog and documentation. Dependencies, tests and local overrides are excluded.
 

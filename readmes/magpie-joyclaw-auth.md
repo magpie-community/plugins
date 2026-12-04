@@ -4,10 +4,10 @@
 
 ## 特性
 
-- **每天签到领 10,000 积分（当天可用，不累计；后台启动客户端默认关闭、需手动开启）**
-  - 实现 Magpie 原生 `auth.checkin` 签到钩子，先通过 HTTP 接口查询当日积分是否已到账。
-  - 积分**仅限当天可用，次日 00:00 清零不累计**。由于纯 HTTP 请求不会触发官方每日积分发放，**默认情况下插件不会自动启动任何本地桌面程序**（当日积分为 0 时会提示手动打开 JoyClaw 客户端）。
-  - 如需开启全自动签到，请显式设置环境变量 **`JOYCLAW_AUTO_LAUNCH=1`**（可选 `JOYCLAW_EXE` 指定客户端路径）：开启后，当检测到当日积分为 0 时，插件会在后台串行拉起供应商的本地 JoyClaw 桌面客户端独立隔离实例（`--user-data-dir`，Windows 下会隐藏窗口最长 120 秒），确认积分到账后自动关闭进程并立即清理临时凭证文件（隔离目录位于用户私有数据目录，目录权限 `0700`、凭证文件权限 `0600`）。
+- **每天纯 HTTP 自动签到领 10,000 积分（免打开客户端、全平台可用）**
+  - 实现 Magpie 原生 `auth.checkin` 签到钩子：先查询当日积分是否已到账，若未到账则直接调用 JoyClaw 官方纯 HTTP 唤起接口（`POST https://joyclaw-api.jd.com/api/saas/joyclawbase/v1/report-client-wakeup`，`triggerMoment: "daily_first_wakeup"`）领取当日 10,000 积分。
+  - **无需安装或启动本地 JoyClaw 桌面客户端**，也不再需要配置任何环境变量，Windows / macOS / Linux 均可直接全自动签到；积分当天可用、次日 00:00 清零不累计。
+  - 启动时会自动清理 `0.1.0` 遗留在系统临时目录下的 `magpie-joyclaw-instances` 文件夹。
 - **三种登录方式**
   1. **从本机 JoyClaw 客户端导入（推荐）**：跨平台自动扫描 Windows / macOS / Linux 的 JoyClaw 状态目录，读取 `apiKey` 与 `ptKey`。
   2. **粘贴 `ptKey` 登录**：无需装客户端即可自动换取 `Bearer` API Key，并支持实时查积分。
