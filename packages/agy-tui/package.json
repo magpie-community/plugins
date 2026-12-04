@@ -16,6 +16,7 @@
     "agy-version.mjs",
     "tool-gate.mjs",
     "tools.mjs",
+    "tool-names.mjs",
     "tool-schema.mjs",
     "re2-pattern.mjs",
     "array-items.mjs",
