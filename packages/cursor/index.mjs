@@ -356,21 +356,29 @@ async function planOf(tok) {
 // exchanged are API keys' tokens, by the key's hash.
 const exchanged = new Map()
 
+// exchangeHeaders are the headers cursor-agent 2026.11.17's loginWithApiKey
+// sends for /auth/exchange_user_api_key: Content-Type and Authorization
+// only, plus the MDM sign-in-policy headers on a managed machine, which
+// this plugin never sends. The Connect and client headers headersFor adds
+// (x-cursor-client-version, x-cursor-client-type, x-ghost-mode,
+// x-cursor-team-id) are not sent by the CLI on this request (#1953), so
+// the exchange builds its own headers instead of reusing headersFor.
+function exchangeHeaders(key) {
+  return {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${key}`,
+  }
+}
+
 // keyToken is the access token for a Cursor API key, as the CLI gets it
 // for CURSOR_API_KEY: /auth/exchange_user_api_key, again when it runs out.
 async function keyToken(key) {
   const h = createHash("sha256").update(key).digest("hex")
   const had = exchanged.get(h)
   if (had && (!had.exp || had.exp - Date.now() > SOON)) return had.tok
-  const {
-    "Connect-Protocol-Version": _cpv,
-    "user-agent": _ua,
-    "x-cursor-timezone": _tz,
-    ...headers
-  } = await headersFor(key)
   const res = await fetch(API + "/auth/exchange_user_api_key", {
     method: "POST",
-    headers,
+    headers: exchangeHeaders(key),
     body: "{}",
     signal: AbortSignal.timeout(15_000),
   }).catch((e) => {

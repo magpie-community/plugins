@@ -136,6 +136,24 @@ export function heldByAnother(stored, saved) {
   return Boolean(now && was && now !== was)
 }
 
+// anotherAccount says sign-in b is another Google account than sign-in a
+// (both storedSignIn reads), false when either can't name its account: a
+// renewed token is the same account, and an agy started on a stays on it.
+export function anotherAccount(a, b) {
+  const was = a?.state === "present" && typeof a.who === "string" ? a.who : ""
+  const now = b?.state === "present" && typeof b.who === "string" ? b.who : ""
+  return Boolean(was && now && was !== now)
+}
+
+// anotherSignIn is anotherAccount, or, where either doesn't name its
+// account, another sign-in (its fp): what was learned of a's account is
+// not b's.
+export function anotherSignIn(a, b) {
+  if (a?.state !== "present" || b?.state !== "present") return false
+  if (a.who && b.who) return a.who !== b.who
+  return Boolean(a.fp && b.fp && a.fp !== b.fp)
+}
+
 // ownerUnknown says agy's own sign-in (stored, a storedSignIn read, null
 // before the first) can't say which Google account it is: not read yet,
 // unreadable, or stored without id_token_email. agy 1.5.18 writes that

@@ -1010,6 +1010,94 @@ test("native retention: an owner past a busy reservation is resumed by its own c
   expect(parent.state).toBe("awaiting-results")
 })
 
+// plugins#2062 (jjaychen1e): Claude Code puts its reminders (task_reminder
+// every ~8-10 tool calls, command_permissions) in the user message that
+// carries the tool results. magpie's /v1/messages translation (chat.go
+// buildChat) sends them after the tool messages as one user message, the
+// blocks' text joined with nothing between: these are its bytes, from a
+// probe of magpie 10266eaa71's buildChat.
+const TASK_REMINDER = "<system-reminder>\nThe task tools haven't been used recently. If you're working on tasks that would benefit from tracking progress, consider using TaskCreate to add new tasks and TaskUpdate to update task status (set to in_progress when starting, completed when done). Also consider cleaning up the task list if it has become stale. Only use these if relevant to the current work. This is just a gentle reminder - ignore if not applicable. Make sure that you NEVER mention this reminder to the user\n\n</system-reminder>"
+const PERMISSIONS = "<system-reminder>\nThe user has allowed these commands without asking: Bash(git status:*)\n</system-reminder>"
+const REMINDED = {
+  "a task reminder": [TASK_REMINDER, [TASK_REMINDER]],
+  "two reminders, joined": [TASK_REMINDER + PERMISSIONS, [TASK_REMINDER + PERMISSIONS]],
+  "reminders as text parts": [[{ type: "text", text: TASK_REMINDER }, { type: "text", text: PERMISSIONS }], [TASK_REMINDER, PERMISSIONS]],
+}
+for (const [kind, [content, words]] of Object.entries(REMINDED)) test(`native retention: ${kind} beside the tool result goes to the model in it, on the same Run (plugins#2062)`, async () => {
+  const a = await agent(), account = auth(), chat = initial()
+  const first = await a.ask(account, chat)
+  const marker = "synthetic-" + randomUUID()
+  const next = withNewInput(chat, first.body, [marker], content)
+  const before = JSON.stringify(next)
+  const second = await a.ask(account, next)
+  expect(second.status).toBe(200)
+  expect(second.diagnostic).toMatch(/^same-run;/)
+  expect(JSON.stringify(next)).toBe(before)
+  expect(JSON.parse(choice(second).message.tool_calls[0].function.arguments)).toEqual({ value: marker })
+  expect(a.results[0].content).toEqual([{ type: "text", text: marker }, ...words.map((text) => ({ type: "text", text }))])
+  const final = await a.ask(account, continueWith(next, second.body, ["done"]))
+  expect(final.status).toBe(200)
+  expect(choice(final).message.content).toBe("done")
+  expect(a.runs).toHaveLength(1)
+  expect(a.results).toHaveLength(2)
+  expect(a.errors).toEqual([])
+})
+
+test("native retention: a reminder beside parallel results goes in the last one, on the same Run (plugins#2062)", async () => {
+  const a = await agent({ parallel: true }), account = auth(), chat = initial()
+  const first = await a.ask(account, chat)
+  const next = withNewInput(chat, first.body, ["left", "right"], TASK_REMINDER)
+  const second = await a.ask(account, next)
+  expect(second.status).toBe(200)
+  expect(second.diagnostic).toMatch(/^same-run;/)
+  expect(choice(second).message.content).toBe("left|right")
+  const last = next.messages.at(-2).tool_call_id
+  const ids = next.messages.filter((m) => m.role === "tool").map((m) => m.tool_call_id)
+  expect(a.results).toHaveLength(2)
+  const byText = Object.fromEntries(a.results.map((r) => [r.content[0].text, r.content.slice(1)]))
+  expect(byText[ids.indexOf(last) === 1 ? "right" : "left"]).toEqual([{ type: "text", text: TASK_REMINDER }])
+  expect(byText[ids.indexOf(last) === 1 ? "left" : "right"]).toEqual([])
+  expect(a.runs).toHaveLength(1)
+})
+
+// Any word of the user's beside the reminders is new input: a Run of its
+// own past the parent, as in #706, the words in its history.
+const NOT_REMINDERS = {
+  "words after a reminder": TASK_REMINDER + "\nand also check the logs",
+  "words before a reminder": "check the logs" + TASK_REMINDER,
+  "a reminder left open": "<system-reminder>\nunclosed check the logs",
+  "a reminder inside another": "<system-reminder>a<system-reminder>b</system-reminder>c</system-reminder>",
+  "a reminder and an image": [{ type: "text", text: TASK_REMINDER }, { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }],
+  "an empty message": "",
+}
+for (const [kind, content] of Object.entries(NOT_REMINDERS)) test(`native retention: ${kind} beside the tool result is new input, a Run of its own (plugins#2062)`, async () => {
+  const a = await agent({ finalAfterFirst: true }), account = auth(), chat = initial()
+  const first = await a.ask(account, chat)
+  const parent = [...nativeSessions.entries][0]
+  const res = await a.ask(account, withNewInput(chat, first.body, ["already-provided"], content))
+  expect(res.status).toBe(200)
+  expect(choice(res).message.content).toContain("rebuilt:already-provided")
+  expect(a.results).toEqual([])
+  expect(a.runs).toHaveLength(2)
+  expect(parent.state).toBe("awaiting-results")
+})
+
+// Reminders whose results' owner can't take them go as they did before
+// (#706): a Run of the conversation with the reminder in its history, not
+// a stateless one for an owner gone.
+test("native retention: a reminder beside results whose owner is gone starts a Run with it in its history (plugins#2062)", async () => {
+  const a = await agent({ finalAfterFirst: true }), account = auth(), chat = initial()
+  const first = await a.ask(account, chat)
+  await nativeSessions.clear()
+  const res = await a.ask(account, withNewInput(chat, first.body, ["late result"], TASK_REMINDER))
+  expect(res.status).toBe(200)
+  expect(res.diagnostic).toMatch(/^same-run;/)
+  expect(choice(res).message.content).toContain("rebuilt:late result")
+  expect(JSON.stringify(a.histories.at(-1))).toContain("The task tools haven't been used recently.")
+  expect(a.results).toEqual([])
+  expect(a.runs).toHaveLength(2)
+})
+
 for (const bound of ["perAccount", "perProcess"]) test(`native retention: ${bound} capacity selects production stateless fallback`, async () => {
   NATIVE_LIMITS[bound] = 1
   const a = await agent(), account = auth(), chat = initial()
@@ -1395,6 +1483,85 @@ test("checkpoint resume: a checkpoint is lent, not used up: two forks of a turn,
   resumedOn(await a.ask(account, nextOf(forkA, ra.body, "another third"), RESUME), "another third")
   wentOn(a, t2, 3)
   expect(a.errors).toEqual([])
+})
+
+// plugins#2062 (jjaychen1e): words beside a tool result start a Run past
+// the parent awaiting results (#706), which keeps the conversation's
+// reservation until resultWait (5 minutes). Once that later Run has
+// finished and kept its turn, the next user turn goes on from it, rather
+// than from its whole history while the parent still waits.
+test("checkpoint resume: the next turn after a Run past a waiting parent goes on from that Run's checkpoint (plugins#2062)", async () => {
+  const a = await agent({ real: true }), account = auth(), chat = initial()
+  const first = await a.ask(account, chat, RESUME)
+  expect(choice(first).finish_reason).toBe("tool_calls")
+  const parent = [...nativeSessions.entries][0]
+  const key = parent.account + ":" + parent.selector
+  const branch = withNewInput(chat, first.body, ["already-provided"], "the user hasn't heard from you")
+  const res = await a.ask(account, branch, RESUME)
+  expect(res.status).toBe(200)
+  expect(choice(res).finish_reason).toBe("stop")
+  const later = [...nativeSessions.entries].at(-1)
+  expect(later).not.toBe(parent)
+  expect(later.state).toBe("complete")
+  expect(nativeSessions.selectors.get(key)).toBe(parent)
+  const kept = a.states.at(-1)
+  resumedOn(await a.ask(account, nextOf(branch, res.body, "third synthetic question"), RESUME), "third synthetic question")
+  wentOn(a, kept, 2)
+  expect(nativeSessions.selectors.has(key)).toBe(false)
+  expect(parent.state).toBe("awaiting-results")
+  expect(a.runs).toHaveLength(3)
+  // the parent is let go of its reservation only: its own results still
+  // find it, and it answers them on its Run
+  const own = await a.ask(account, continueWith(chat, first.body, ["parent result"]), RESUME)
+  expect(own.status).toBe(200)
+  expect(own.diagnostic).toMatch(/^same-run;/)
+  expect(a.results.map((r) => r.content[0].text)).toEqual(["parent result"])
+  expect(a.runs).toHaveLength(3)
+  expect(a.errors).toEqual([])
+})
+
+// The reporter's turn end to end: a reminder mid-turn stays on the turn's
+// one Run, and the next user turn goes on from its checkpoint.
+test("checkpoint resume: a turn with a reminder beside a tool result is one Run, and the next turn goes on from its checkpoint (plugins#2062)", async () => {
+  const a = await agent({ real: true }), account = auth(), chat = initial()
+  const first = await a.ask(account, chat, RESUME)
+  expect(choice(first).finish_reason).toBe("tool_calls")
+  const marker = "synthetic-" + randomUUID()
+  const secondChat = withNewInput(chat, first.body, [marker], TASK_REMINDER)
+  const second = await a.ask(account, secondChat, RESUME)
+  expect(second.diagnostic).toMatch(/^same-run;/)
+  expect(choice(second).finish_reason).toBe("tool_calls")
+  const finalChat = continueWith(secondChat, second.body, [marker])
+  const final = await a.ask(account, finalChat, RESUME)
+  expect(choice(final).finish_reason).toBe("stop")
+  expect(a.runs).toHaveLength(1)
+  expect(a.results[0].content).toEqual([{ type: "text", text: marker }, { type: "text", text: TASK_REMINDER }])
+  const kept = a.states.at(-1)
+  resumedOn(await a.ask(account, nextOf(finalChat, final.body, "third synthetic question"), RESUME), "third synthetic question")
+  wentOn(a, kept, 2)
+  expect(a.runs).toHaveLength(2)
+  expect(a.errors).toEqual([])
+})
+
+// A later Run still at work, here waiting on its own calls' results, keeps
+// the parent's reservation: new input past both is a Run of its own again.
+test("checkpoint resume: a Run past a waiting parent still waiting itself keeps the parent's reservation (plugins#2062)", async () => {
+  const a = await agent({ real: true, toolRuns: [1, 2] }), account = auth(), chat = initial()
+  const first = await a.ask(account, chat, RESUME)
+  const parent = [...nativeSessions.entries][0]
+  const key = parent.account + ":" + parent.selector
+  const branch = withNewInput(chat, first.body, ["already-provided"], "the user hasn't heard from you")
+  const step = await a.ask(account, branch, RESUME)
+  expect(choice(step).finish_reason).toBe("tool_calls")
+  const later = [...nativeSessions.entries].at(-1)
+  expect(later.state).toBe("awaiting-results")
+  const again = withNewInput(branch, step.body, ["its own result"], "and the user has more to say")
+  const res = await a.ask(account, again, RESUME)
+  expect(res.status).toBe(200)
+  expect(res.diagnostic).toMatch(/^same-run; bootstrap=imported-history;/)
+  expect(nativeSessions.selectors.get(key)).toBe(parent)
+  expect(later.state).toBe("awaiting-results")
+  expect(a.runs).toHaveLength(3)
 })
 
 test("checkpoint resume: forks of one turn in other sessions at once each go on from it (plugins#1735)", async () => {

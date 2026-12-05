@@ -3425,10 +3425,12 @@ function when(v) {
 // account stops: the plan's credits, the account's own add-on credits and,
 // on a team, the organisation's shared add-on credits (docs.qoder.com/Credits
 // and account/teams/shared-add-on-credits: the soonest to expire first, the
-// plan's before add-on on the same day). The envelope's own
-// totalUsagePercentage counts them as one too. So the account has left what
+// plan's before add-on on the same day). So the account has left what
 // they have left together: a plan used up beside add-on credits is no
-// account used up (magpie-community/plugins#454).
+// account used up (magpie-community/plugins#454). The envelope's own
+// totalUsagePercentage counts the dedicated packages in as well (6,511 of
+// 31,100 on #2058's account), which aren't spent in turn: each is spent
+// first only on its own model or agent.
 const SPENT_IN_TURN = new Set(["Credits", "Add-on credits", "Shared credits"])
 
 // spentOf is the credits a usage envelope says the account has used of
@@ -3508,8 +3510,6 @@ function parseUsage(env) {
     if (until && turn.some((p) => p.w.resetsAt)) sum.resetsAt = until
     out.windows.unshift(sum)
   }
-  const dedicated = field("dedicatedResourcePackages", "dedicated_resource_packages")
-  for (const b of Array.isArray(dedicated) ? dedicated : []) add(b, "Dedicated credits")
   // A free account (personal_standard) with no add-on credits has a plan of
   // 0 and nothing else: Qoder's client shows that pool as 0/0 and counts the
   // account as out of credits. Without a window of its own magpie showed no
@@ -3519,7 +3519,50 @@ function parseUsage(env) {
     const pools = [field("userQuota", "user_quota"), field("addOnQuota", "add_on_quota"), field("orgResourcePackage", "org_resource_package")]
     if (pools.some(zero)) out.windows.push({ name: "Credits", used: 100, display: "0 credits left" })
   }
+  // A dedicated package is named and dated as Qoder's own panel does it
+  // (Qoder 0.4.3's buildUsageItemGroups): its displayLabels title, else its
+  // name, which is an internal id such as act-20261203-307 (#2058), and
+  // "Expires on" its expiresAt. Each is spent first on one model or agent
+  // only (SOTA's on Sonus, QBot's on QBot), so it is set aside: one used up
+  // stops nothing else, and what is left in it lapses on its own day.
+  const dedicated = field("dedicatedResourcePackages", "dedicated_resource_packages")
+  for (const b of Array.isArray(dedicated) ? dedicated : []) {
+    const n = out.windows.length
+    add(b, "Dedicated credits")
+    const w = out.windows[n]
+    if (!w) continue
+    // two packages under one title stay two windows, each its own
+    const name = packageTitle(b) || w.name
+    let k = 1
+    while (out.windows.some((o, i) => i !== n && o.name === (k === 1 ? name : `${name} ${k}`))) k++
+    w.name = k === 1 ? name : `${name} ${k}`
+    w.aside = true
+    const lapses = when(b.expiresAt ?? b.expires_at)
+    const left = w.limit - Math.min(w.amount, w.limit)
+    if (lapses && left > 0) {
+      w.runsOutAt = lapses
+      w.runsOut = left
+    }
+  }
   return out
+}
+
+// packageTitle is a dedicated package's title as its displayLabels give it
+// (dimension "title"): in English, so the window's name stays one whatever
+// the language (magpie's quota history goes by it), else in the language
+// it has; "" when it has none. The label's bare value ("sota model series")
+// is a key Qoder's client looks up in a table of its own, never shown.
+function packageTitle(b) {
+  const labels = b.displayLabels ?? b.display_labels
+  if (!Array.isArray(labels)) return ""
+  const l = labels.find((x) => x && typeof x === "object" && typeof x.dimension === "string" && x.dimension.trim().toLowerCase() === "title")
+  const i18n = l?.valueI18n ?? l?.value_i18n
+  if (!i18n || typeof i18n !== "object" || Array.isArray(i18n)) return ""
+  const names = Object.entries(i18n)
+    .filter(([, v]) => typeof v === "string" && v.trim())
+    .map(([k, v]) => [k.trim().replaceAll("_", "-").toLowerCase(), v.trim()])
+  const pick = (f) => names.find(([k]) => f(k))?.[1]
+  return pick((k) => k === "en-us") || pick((k) => k === "en" || k.startsWith("en-")) || names[0]?.[1] || ""
 }
 
 // SITES are Qoder's two sites, each a subscription of its own.
@@ -4950,4 +4993,4 @@ export async function QwenWorkEnterpriseAuthPlugin({ client }) {
 export const protocol = { makePlugin, deviceSignIn, openapi, siteOf }
 
 // for tests
-export const _internal = { settleMs: SETTLE_MS, spentOf, OUTPUT_CAPS, LEARNED_CAPS, outputCap, fetchListing, accountIdentity, deviceRefreshBody, qwenworkClientHeaders, freeView, maskPhone, phoneLabelOf, realEmailOf, orgOf, teamOf, cardNameOf, chatHeaders, machineOS, machineHostname, cosyHeaders, typedUnions, Splitter, campaignRuntime, RUNTIMES, campaignPage, campaignTarget, vpcInstance, vpcSite, dedicatedOrigin, dedicatedHost, dedicatedSite, lingmaRoots, lingmaDecode, lingmaSite, lingmaHeaders, LINGMA_MODELS, parseUsage, gfmt, when, failure, modelInfo, qoderBody, formatted, formatLine, formatAnswer, FORMAT_TOOL, answer, asAgentSDK, harnessComma, neutralKimi, nameAlone, qoderMessages, kimiModel, cacheMarked, sessionOf, namedSession, taskOf, TASKS, TASK_MAX, TASK_IDLE, SESSION, SITES, decodeBody, events, QUEUE, queueState, queueReady }
+export const _internal = { settleMs: SETTLE_MS, spentOf, OUTPUT_CAPS, LEARNED_CAPS, outputCap, fetchListing, accountIdentity, deviceRefreshBody, qwenworkClientHeaders, freeView, maskPhone, phoneLabelOf, realEmailOf, orgOf, teamOf, cardNameOf, chatHeaders, machineOS, machineHostname, cosyHeaders, typedUnions, Splitter, campaignRuntime, RUNTIMES, campaignPage, campaignTarget, vpcInstance, vpcSite, dedicatedOrigin, dedicatedHost, dedicatedSite, lingmaRoots, lingmaDecode, lingmaSite, lingmaHeaders, LINGMA_MODELS, parseUsage, packageTitle, gfmt, when, failure, modelInfo, qoderBody, formatted, formatLine, formatAnswer, FORMAT_TOOL, answer, asAgentSDK, harnessComma, neutralKimi, nameAlone, qoderMessages, kimiModel, cacheMarked, sessionOf, namedSession, taskOf, TASKS, TASK_MAX, TASK_IDLE, SESSION, SITES, decodeBody, events, QUEUE, queueState, queueReady }

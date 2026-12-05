@@ -345,3 +345,39 @@ test("omits zcode X-Device-Mid, avoids SIGINT/SIGTERM listeners, and removes use
   fs.writeFileSync(path.join(legacyDir, "ua-switcher-userid.json"), "{}")
   expect(paths.adoptLegacy(path.join(dir, "ua-switcher-userid.json"), () => fakeHome)).toBe("")
 })
+
+// #2046: ui.html's path came from new URL(import.meta.url).pathname under Node,
+// which keeps a space as %20 (and a Windows drive as /C:), so the page was never found.
+test("finds ui.html under Node and Bun when the package sits in a folder with a space", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ua-switcher-space-"))
+  tempDirs.push(root)
+  const pkgDir = path.join(root, "John Smith", "ua-switcher")
+  fs.mkdirSync(pkgDir, { recursive: true })
+  const pkg = JSON.parse(fs.readFileSync(path.join(import.meta.dir, "package.json"), "utf8"))
+  for (const f of ["package.json", ...pkg.files]) fs.copyFileSync(path.join(import.meta.dir, f), path.join(pkgDir, f))
+  const home = path.join(root, "home")
+  fs.mkdirSync(home)
+  const want = fs.readFileSync(path.join(import.meta.dir, "ui.html"), "utf8")
+  const script = `
+    import { pathToFileURL } from "node:url"
+    const { _internal } = await import(pathToFileURL(process.argv.at(-1)).href)
+    process.stdout.write(_internal.page())
+  `
+  for (const runtime of ["node", process.execPath]) {
+    const r = Bun.spawnSync([runtime, "--input-type=module", "-e", script, path.join(pkgDir, "index.mjs")], {
+      env: {
+        ...process.env,
+        HOME: home,
+        USERPROFILE: home,
+        UA_SWITCHER_CONFIG: path.join(home, "ua-switcher.json"),
+        UA_SWITCHER_PROVIDERS: path.join(home, "providers.json"),
+        UA_SWITCHER_MAGPIE_DIR: home,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const out = r.stdout.toString()
+    expect([runtime, r.exitCode, r.stderr.toString(), out.includes("无法加载 ui.html") ? out : "ok"]).toEqual([runtime, 0, "", "ok"])
+    expect(out).toBe(want)
+  }
+})

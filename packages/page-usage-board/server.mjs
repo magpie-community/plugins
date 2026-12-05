@@ -59,8 +59,9 @@ function gatewayCandidates(optionsGateway) {
   if (addr) {
     // $1=地址 $2=冒号：换掉地址、保住端口分隔
     const text = String(addr).trim().replace(/^(0\.0\.0\.0|\[::\])(:|$)/, '127.0.0.1$2');
-    // host:port 或 [v6]:port；URL 里的 IPv6 字面量必须带方括号
-    if (/^(\[[0-9a-f:.]+\]|[\w.-]+):\d+$/.test(text)) push('http://' + text);
+    // host:port 或 [v6]:port；URL 里的 IPv6 字面量必须带方括号，十六进制大小写都行
+    // （[FE80::1]，#2057；与 page-usage-tree 0.1.7 一致）
+    if (/^(\[[0-9a-f:.]+\]|[\w.-]+):\d+$/i.test(text)) push('http://' + text);
   }
   push('http://127.0.0.1:3425');
   return out;

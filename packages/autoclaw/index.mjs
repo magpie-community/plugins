@@ -1601,16 +1601,21 @@ const CAMPAIGN_TTL_MS = 10 * 60 * 1000;
 const CAMPAIGN_CACHE_MAX = 100;
 const campaignCache = new Map(); // accountKey → { at, value, promise }
 function campaignCached(key, loader) {
-  const held = campaignCache.get(key);
+  return heldRead(campaignCache, CAMPAIGN_TTL_MS, key, loader);
+}
+
+/** 按账号键缓存一次读：在途共享，成功缓存 ttl，失败不缓存（返回 null）。 */
+function heldRead(cache, ttl, key, loader) {
+  const held = cache.get(key);
   if (held?.promise) return held.promise;
-  if (held && Date.now() - held.at < CAMPAIGN_TTL_MS) return Promise.resolve(held.value);
+  if (held && Date.now() - held.at < ttl) return Promise.resolve(held.value);
   // 淘汰最旧的「已定」条目（跳过在途读——撕掉在途 gate 会让该次读的结果无处
   // 写回，白打一次网络）；全在途时宁可暂时超上限。长驻进程里账号数量不定，
   // 不设上限会无限堆积。
-  while (campaignCache.size >= CAMPAIGN_CACHE_MAX) {
+  while (cache.size >= CAMPAIGN_CACHE_MAX) {
     let evicted = false;
-    for (const [k, g] of campaignCache) {
-      if (!g.promise) { campaignCache.delete(k); evicted = true; break; }
+    for (const [k, g] of cache) {
+      if (!g.promise) { cache.delete(k); evicted = true; break; }
     }
     if (!evicted) break;
   }
@@ -1621,16 +1626,109 @@ function campaignCached(key, loader) {
       gate.at = Date.now();
       gate.value = v;
       // 只在仍是持有者时写回：失效可能发生在读取途中。
-      if (campaignCache.get(key) === gate) campaignCache.set(key, gate);
+      if (cache.get(key) === gate) cache.set(key, gate);
       return v;
     },
     () => {
-      if (campaignCache.get(key) === gate) campaignCache.delete(key);
+      if (cache.get(key) === gate) cache.delete(key);
       return null;
     },
   );
-  campaignCache.set(key, gate);
+  cache.set(key, gate);
   return gate.promise;
+}
+
+// ---------------------------------------------------------------------------
+// 即将到期的积分（官方客户端「积分即将过期」提示读的那一个接口）
+// ---------------------------------------------------------------------------
+//
+// GET /agent-assetmgr/api/v1/points/expiring-instances —— 官方 2.6.0（国内）/
+// 2.6.1（海外）dist/main.cjs 的 bVe.readExpiringBatches/readExpiringBatchesPage
+// 与解析器 wVc/mfn：经 identity_gateway，query 为 biz_app_id、window_seconds
+// （60…366 天）、page_size=100、page_token；回包 data =
+// { server_time, summary: { expire_to, expiring_points, instance_count,
+//   nearest_expires_at }, instances: [{ wallet_id, balance, effective_at,
+//   expires_at }], next_page_token }，时间都是 epoch 秒，最多读 5 页、按
+// wallet_id 去重。任何一条缺字段，官方就把整次读当作读不到。
+//
+// 它是服务端按实例算好的「还剩多少、何时作废」，不分 wallet_scope：签到、
+// 连签卡片、活动、年度积分都在里面。活动流水（上面的 ledgers_std）只看
+// campaign，而服务端先扣的积分可能在别的实例里：煮酒（12-05 Discord）三个
+// 账号里 A 花掉 1,177 积分，流水算出的「47 积分 12-08 作废」一分没动，
+// 路由便一直停在 A 上。所以到期时间先读这个接口，读不到才退回流水。
+const EXPIRING_PATH = "/agent-assetmgr/api/v1/points/expiring-instances";
+// 看 31 天：路由只用最早一批，更远的不改变排序；窗口小，实例少，5 页够用。
+const EXPIRING_WINDOW_S = 31 * 86400;
+const EXPIRING_PAGE_SIZE = 100;
+const EXPIRING_PAGES = 5;
+// 1 分钟：magpie 每分钟至多读一次额度，账号花掉最早一批后，下一次读就换人。
+const EXPIRING_TTL_MS = 60 * 1000;
+const expiringCache = new Map(); // accountKey → { at, value, promise }
+
+/** 非负整数（epoch 秒、积分）；不是就 null。 */
+function wholeOrNull(v) {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null;
+}
+
+/**
+ * 读到期批次的各页 data → { lapseAt（毫秒，0 = 窗口内没有）, lapsing }，
+ * 读不准时 null（调用方退回流水）。与官方解析同口径：任何实例缺 wallet_id /
+ * balance / effective_at / expires_at 就整次作废；按 wallet_id 去重。
+ * 没读完（还有下一页）且服务端说的最早到期早于读到的，也按读不准。
+ */
+function expiringSoonest(pages, now = Date.now()) {
+  if (!Array.isArray(pages) || pages.length === 0) return null;
+  const seen = new Map();
+  for (const d of pages) {
+    if (!d || typeof d !== "object" || !Array.isArray(d.instances)) return null;
+    for (const i of d.instances) {
+      const id = typeof i?.wallet_id === "string" ? i.wallet_id.trim() : "";
+      const balance = wholeOrNull(i?.balance);
+      const effective = wholeOrNull(i?.effective_at);
+      const expires = wholeOrNull(i?.expires_at);
+      if (!id || balance === null || effective === null || expires === null) return null;
+      if (!seen.has(id)) seen.set(id, { balance, expires: expires * 1000 });
+    }
+  }
+  let lapseAt = 0;
+  let lapsing = 0;
+  for (const { balance, expires } of seen.values()) {
+    if (!(balance > 0) || !(expires > now)) continue;
+    if (!lapseAt || expires < lapseAt) (lapseAt = expires), (lapsing = balance);
+    else if (expires === lapseAt) lapsing += balance;
+  }
+  const last = pages[pages.length - 1];
+  const more = typeof last.next_page_token === "string" && last.next_page_token.trim() !== "";
+  if (more) {
+    const nearest = wholeOrNull(pages[0].summary?.nearest_expires_at);
+    if (nearest === null || (nearest > 0 && nearest * 1000 > now && (!lapseAt || nearest * 1000 < lapseAt))) return null;
+  }
+  return { lapseAt, lapsing };
+}
+
+/**
+ * 读到期批次的各页（官方请求形态：identity_gateway 的 host 与 2.6 请求头）。
+ * 成功返回 data 数组；任何一页失败/非 0 code/形态不对就 throw（不缓存，下次重试，
+ * usage 这次退回流水）。
+ */
+async function fetchExpiring(accessToken, providerId) {
+  const hosts = checkinCardHosts(providerId);
+  const cn = providerId === "autoclaw-cn";
+  const pages = [];
+  let token = "";
+  for (let n = 0; n < EXPIRING_PAGES; n++) {
+    const q = new URLSearchParams({ biz_app_id: PRODUCT, window_seconds: String(EXPIRING_WINDOW_S), page_size: String(EXPIRING_PAGE_SIZE) });
+    if (token) q.set("page_token", token);
+    const got = await checkinCall(hosts, `${EXPIRING_PATH}?${q}`, { method: "GET", headers: () => checkinHeaders(accessToken, cn) });
+    const env = got?.env;
+    if (!env || env.code !== 0 || !env.data || typeof env.data !== "object" || !Array.isArray(env.data.instances)) {
+      throw new Error(`AutoClaw expiring points: ${env ? `code ${env.code}` : "no reply"}`);
+    }
+    pages.push(env.data);
+    token = typeof env.data.next_page_token === "string" ? env.data.next_page_token.trim() : "";
+    if (!token) break;
+  }
+  return pages;
 }
 
 /** 每日签到（幂等）。失败（含封禁/登录失效/额度用尽）一律返回 null——
@@ -2515,14 +2613,20 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
           // 缓存按账号键；checkin 里 user-info 成功时会清掉（活动可能刚到账）。
           let campaignRow = null;
           try {
-            const entries = await campaignCached(signinAccountKey(providerId, auth), () => fetchCampaignLedger(token, hosts));
+            const key = signinAccountKey(providerId, auth);
+            const [pages, entries] = await Promise.all([
+              heldRead(expiringCache, EXPIRING_TTL_MS, key, () => fetchExpiring(token, providerId)),
+              campaignCached(key, () => fetchCampaignLedger(token, hosts)),
+            ]);
             const camp = campaignBreakdown(entries);
-            // 活动积分到期作废：在余额窗口上标出何时丢多少（runsOutAt / runsOut），
+            // 积分到期作废：在余额窗口上标出何时丢多少（runsOutAt / runsOut），
             // 路由会在那之前先花这个账号。不另开带 balance 的窗口——那会被
-            // 当成第二个资金池。丢的不会多于账户总余额。
-            if (camp?.lapseAt && camp.lapsing > 0 && total > 0) {
+            // 当成第二个资金池。丢的不会多于账户总余额。服务端的到期批次
+            // （每个实例此刻还剩多少）为准；读不到才用活动流水算的。
+            const lapse = expiringSoonest(pages) ?? camp;
+            if (lapse?.lapseAt && lapse.lapsing > 0 && total > 0) {
               const bal = windows.find((w) => w.name === "积分余额");
-              if (bal) Object.assign(bal, { runsOutAt: new Date(camp.lapseAt).toISOString(), runsOut: Math.min(total, camp.lapsing) });
+              if (bal) Object.assign(bal, { runsOutAt: new Date(lapse.lapseAt).toISOString(), runsOut: Math.min(total, lapse.lapsing) });
             }
             if (camp && (camp.claimed > 0 || camp.expired > 0)) {
               const label = camp.labels.length === 1 ? `（${camp.labels[0].slice(0, 40)}）`
@@ -2634,7 +2738,10 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
           // 放在 attempt 内而不是收尾处——签到随后抛错（401/网络）也不能让
           // 刚领的奖励在缓存里 stale 10 分钟。两次 attempt 的账号键可能不同
           // （无 uid 账号键含 RT 哈希，renewOnce 换 RT），各删各的，覆盖新旧。
-          if (uiReached) campaignCache.delete(signinAccountKey(providerId, auth));
+          if (uiReached) {
+            campaignCache.delete(signinAccountKey(providerId, auth));
+            expiringCache.delete(signinAccountKey(providerId, auth));
+          }
 
           // ② 连续签到卡片（2.6 的第二套签到，与 daily_signin 分账）。先于
           //    每日签到：每日签到的 401 会抛出去续期重试整轮，卡片已拿到的结果
@@ -3229,7 +3336,8 @@ export const _internal = {
   refreshShared, rememberRotated, magpieCfgDir,
   clearRefreshGates: () => refreshGates.clear(),
   clearRotatedMemo: () => rotatedMemo.clear(),
-  clearCampaignLedger: () => campaignCache.clear(),
+  clearCampaignLedger: () => { campaignCache.clear(); expiringCache.clear(); },
+  expiringSoonest, EXPIRING_PATH,
   campaignBreakdown, fetchCampaignLedger, fmtPoints, campaignCached,
   balanceObserve, usageStatePath: () => usageStatePath ?? usageStatePathDefault(), setUsageStatePath, beijingDayOf,
   fetchUserProfile, accountDeviceId, accountDisplayName, startLocalOAuth,

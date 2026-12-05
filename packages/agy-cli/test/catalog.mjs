@@ -1794,6 +1794,37 @@ test("#3501 Google 拒了账号：models() 说出原因，不给静态目录冒�
   })
 })
 
+// A refusal is the refused Google account's (nowayjose2022 on X, 12-05):
+// once agy holds another account, its list is asked for, not answered with
+// the one agy held before's refusal. A renewed token is the same account.
+test("#3501 a refusal is the Google account's: once agy holds another, its list is asked for", async () => {
+  const keyring = (email, access = "ya29." + email) => "go-keyring-base64:" + Buffer.from(JSON.stringify({
+    token: { access_token: access, refresh_token: "1//" + email, expiry: "0001-01-01T00:00:00Z" },
+    auth_method: "consumer", id_token_email: email,
+  })).toString("base64") + "\n"
+  const options = { platform: "darwin", storedSignIn: keyring("a@example.com"), modelsBehavior: REFUSED_LISTING }
+  await withKit(options, async (kit) => {
+    await kit.models().catch(() => {})
+    await warmed(kit)
+    assert.match((await kit.models().then(() => null, e => e))?.message ?? "", /#3501/)
+    const spawned = kit.modelsSpawns.length
+    options.storedSignIn = keyring("a@example.com", "ya29.renewed")
+    kit.clock.advance(60_000)
+    await kit.models().catch(() => {})
+    await warmed(kit)
+    assert.match((await kit.models().then(() => null, e => e))?.message ?? "", /#3501/, "a renewed token dropped the refusal")
+    assert.equal(kit.modelsSpawns.length, spawned, "a renewed token of the refused account asked agy again")
+    options.storedSignIn = keyring("b@example.com")
+    kit.modelsBehavior = DYNAMIC_OK
+    kit.clock.advance(60_000)
+    await kit.models().catch(() => {})
+    await warmed(kit)
+    const list = await kit.models().then(l => l, e => e)
+    assert.ok(!(list instanceof Error), `b's list answered with a's refusal: ${list?.message}`)
+    assert.ok(list["gemini-9-test"], "b's list was never asked for")
+  })
+})
+
 test("#3501 别的失败（网络、超时、未知输出）仍给静态目录，不说成拒绝", async () => {
   await withKit({ modelsBehavior: { code: 1, stderr: "Error: Eligibility check failed: EOF\n" } }, async (kit) => {
     await kit.models()

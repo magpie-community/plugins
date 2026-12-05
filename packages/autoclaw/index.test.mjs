@@ -2526,8 +2526,9 @@ const led = (entries, extra = {}) =>
   Response.json({ code: 0, msg: "SUCCESS", data: { entries, next_page_token: "", ...extra } })
 
 // 活动测试统一路由：按 pathname 分支（"wallet_scope" 会撞 includes("wallet")）。
-const campFetch = ({ total = 5000, ledger, calls = [], signin = null, complete = null, card = null } = {}) => (input, init) => {
+const campFetch = ({ total = 5000, ledger, calls = [], signin = null, complete = null, card = null, expiring = null } = {}) => (input, init) => {
   const url = new URL(String(input))
+  if (url.pathname === "/agent-assetmgr/api/v1/points/expiring-instances" && expiring) return expiring(url, init)
   if (url.pathname.startsWith("/asset-operation/api/v1/checkin/")) {
     return typeof card === "function" ? card(url, init) : hiddenCard()
   }
@@ -3689,6 +3690,179 @@ test("campaign: the balance window says how much lapses and when, with no second
     campCleanup(realFetch, dir)
   }
 })
+
+// 煮酒（12-05 Discord）：同一订阅三个账号，A 花掉 1,177 积分，活动流水算出的
+// 「47 积分 12-08 作废」一分没动，B、C 一直没被用。服务端先扣的积分不在
+// campaign 流水里，所以到期时间改读官方「积分即将过期」用的接口：
+// points/expiring-instances。没有真实账号的回包，以下按官方 2.6.0 dist/main.cjs
+// 的解析器（bVe.readExpiringBatchesPage、wVc、mfn）的字段构造：时间都是 epoch 秒。
+const expInst = (wallet_id, balance, expires_at, effective_at = expires_at - 7 * 86400) => ({ wallet_id, balance, effective_at, expires_at })
+const expPage = (instances, { next = "", nearest } = {}) => {
+  const now = Math.floor(Date.now() / 1000)
+  const live = instances.filter((i) => i.expires_at > now)
+  return Response.json({
+    code: 0, msg: "SUCCESS",
+    data: {
+      server_time: now,
+      summary: {
+        expire_to: now + 31 * 86400,
+        expiring_points: live.reduce((a, i) => a + i.balance, 0),
+        instance_count: live.length,
+        nearest_expires_at: nearest ?? (live.length ? Math.min(...live.map((i) => i.expires_at)) : 0),
+      },
+      instances, next_page_token: next,
+    },
+  })
+}
+
+test("expiring: the server's soonest batch, whatever its scope, is what the balance window says lapses", async () => {
+  const realFetch = globalThis.fetch
+  const dir = mkdtempSync(join(tmpdir(), "autoclaw-expiring-"))
+  _internal.setUsageStatePath(join(dir, ".usage-state.json"))
+  const now = Math.floor(Date.now() / 1000)
+  const tonight = now + 3600
+  const dec8 = now + 3 * 86400
+  const asked = []
+  // 流水只看得到 campaign 的 47（12-08）；服务端说今晚还有 23 积分作废
+  globalThis.fetch = campFetch({
+    total: 7509,
+    ledger: [liveCredit(dec8), { ...liveCredit(dec8), id: "d1", mutation_type: "debit", amount: -4953 }],
+    expiring: (url, init) => {
+      asked.push({ url, headers: new Headers(init?.headers) })
+      return expPage([expInst("wlt_daily_a", 23, tonight), expInst("wlt_6872d6eff7be7a8990bd", 47, dec8)])
+    },
+  })
+  try {
+    const hooks = await campHooks()
+    const u = await hooks.auth.usage(async () => campAuth("exp-a"))
+    const bal = u.windows.find((w) => w.name === "积分余额")
+    expect(bal).toEqual({ name: "积分余额", balance: 7509, unit: "积分", runsOutAt: new Date(tonight * 1000).toISOString(), runsOut: 23 })
+    // 官方请求形态：identity_gateway 的海外 host、2.6.1 请求头、同一组 query
+    expect(asked).toHaveLength(1)
+    expect(asked[0].url.origin).toBe("https://autoglm-api.autoglm.ai")
+    expect([...asked[0].url.searchParams]).toEqual([["biz_app_id", "autoclaw"], ["window_seconds", String(31 * 86400)], ["page_size", "100"]])
+    expect(asked[0].headers.get("x-version")).toBe("2.6.1")
+    expect(asked[0].headers.get("authorization")).toBe("Bearer at-camp-exp-a")
+    // 今晚那批花完了：下一次读，作废时刻换成 12-08 的 47
+    _internal.clearCampaignLedger()
+    globalThis.fetch = campFetch({
+      total: 7486,
+      ledger: [liveCredit(dec8), { ...liveCredit(dec8), id: "d1", mutation_type: "debit", amount: -4953 }],
+      expiring: () => expPage([expInst("wlt_6872d6eff7be7a8990bd", 47, dec8)]),
+    })
+    const after = await hooks.auth.usage(async () => campAuth("exp-a"))
+    expect(after.windows.find((w) => w.name === "积分余额")).toEqual({ name: "积分余额", balance: 7486, unit: "积分", runsOutAt: new Date(dec8 * 1000).toISOString(), runsOut: 47 })
+    // 服务端说窗口内没有要作废的：不报，流水说的 47 不作数
+    _internal.clearCampaignLedger()
+    globalThis.fetch = campFetch({ total: 7400, ledger: [liveCredit(dec8)], expiring: () => expPage([]) })
+    const none = await hooks.auth.usage(async () => campAuth("exp-a"))
+    expect(none.windows.find((w) => w.name === "积分余额")).toEqual({ name: "积分余额", balance: 7400, unit: "积分" })
+  } finally {
+    campCleanup(realFetch, dir)
+  }
+})
+
+test("expiring: the CN account asks the managed host with 2.6.0's headers, and every page", async () => {
+  const realFetch = globalThis.fetch
+  const dir = mkdtempSync(join(tmpdir(), "autoclaw-expiring-cn-"))
+  _internal.setUsageStatePath(join(dir, ".usage-state.json"))
+  const now = Math.floor(Date.now() / 1000)
+  const asked = []
+  globalThis.fetch = campFetch({
+    total: 4058,
+    expiring: (url, init) => {
+      asked.push({ url, headers: new Headers(init?.headers) })
+      // 最早那批（明天）一半在第一页、一半在第二页，第二页又重复了第一页的
+      // w3（按 wallet_id 去重，不算两次）
+      if (!url.searchParams.get("page_token")) {
+        return expPage([expInst("w1", 300, now + 6 * 86400), expInst("w3", 60, now + 86400)], { next: "p2" })
+      }
+      return expPage([expInst("w3", 60, now + 86400), expInst("w2", 100, now + 2 * 86400), expInst("w4", 40, now + 86400)])
+    },
+  })
+  try {
+    const hooks = await AutoclawCnAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    const u = await hooks.auth.usage(async () => campAuth("exp-cn"))
+    expect(u.windows.find((w) => w.name === "积分余额")).toEqual({ name: "积分余额", balance: 4058, unit: "积分", runsOutAt: new Date((now + 86400) * 1000).toISOString(), runsOut: 100 })
+    expect(asked.map((a) => a.url.origin)).toEqual(["https://autoglm-acceleration-api.zhipuai.cn", "https://autoglm-acceleration-api.zhipuai.cn"])
+    expect(asked[1].url.searchParams.get("page_token")).toBe("p2")
+    expect(asked[0].headers.get("x-version")).toBe("2.6.0")
+  } finally {
+    campCleanup(realFetch, dir)
+  }
+})
+
+test("expiring: a read that fails or is malformed falls back to the campaign ledger, and is asked again", async () => {
+  const realFetch = globalThis.fetch
+  const dir = mkdtempSync(join(tmpdir(), "autoclaw-expiring-fail-"))
+  _internal.setUsageStatePath(join(dir, ".usage-state.json"))
+  const now = Math.floor(Date.now() / 1000)
+  const dec8 = now + 3 * 86400
+  const fromLedger = { name: "积分余额", balance: 8686, unit: "积分", runsOutAt: new Date(dec8 * 1000).toISOString(), runsOut: 5000 }
+  const cases = [
+    { failed: true, answer: () => Response.json({ code: 500100, msg: "busy" }) },
+    { failed: true, answer: () => new Response("<html>bad gateway</html>", { status: 502 }) },
+    { failed: true, answer: () => Response.json({ code: 0, data: { server_time: now, instances: null } }) },
+    // 官方解析器：缺 effective_at 的实例让整次读作废（读到了，只是读不准）
+    { failed: false, answer: () => expPage([{ wallet_id: "w1", balance: 23, expires_at: now + 3600 }]) },
+  ]
+  try {
+    const hooks = await campHooks()
+    for (const { failed, answer } of cases) {
+      _internal.clearCampaignLedger()
+      let asked = 0
+      globalThis.fetch = campFetch({ total: 8686, ledger: [liveCredit(dec8)], expiring: () => (asked++, answer()) })
+      const u = await hooks.auth.usage(async () => campAuth("exp-fail"))
+      expect(u.windows.find((w) => w.name === "积分余额")).toEqual(fromLedger)
+      // 读失败不缓存：下一次 usage 再问
+      await hooks.auth.usage(async () => campAuth("exp-fail"))
+      expect(asked).toBe(failed ? 2 : 1)
+    }
+    // 还有下一页没读、服务端说的最早到期又早于读到的：按读不准，退回流水
+    _internal.clearCampaignLedger()
+    globalThis.fetch = campFetch({
+      total: 8686, ledger: [liveCredit(dec8)],
+      expiring: () => expPage([expInst("w9", 500, now + 20 * 86400)], { next: "more", nearest: now + 3600 }),
+    })
+    const cut = await hooks.auth.usage(async () => campAuth("exp-fail"))
+    expect(cut.windows.find((w) => w.name === "积分余额")).toEqual(fromLedger)
+  } finally {
+    campCleanup(realFetch, dir)
+  }
+})
+
+test("expiring: a read is kept for a minute, then asked again", async () => {
+  const realFetch = globalThis.fetch
+  const dir = mkdtempSync(join(tmpdir(), "autoclaw-expiring-ttl-"))
+  _internal.setUsageStatePath(join(dir, ".usage-state.json"))
+  const start = Date.now()
+  const now = Math.floor(start / 1000)
+  let asked = 0
+  globalThis.fetch = campFetch({ total: 1900, expiring: () => (asked++, expPage([expInst("w1", 110, now + 3 * 86400)])) })
+  try {
+    const hooks = await campHooks()
+    await hooks.auth.usage(async () => campAuth("exp-ttl"))
+    await hooks.auth.usage(async () => campAuth("exp-ttl"))
+    expect(asked).toBe(1)
+    setSystemTime(new Date(start + 61_000))
+    await hooks.auth.usage(async () => campAuth("exp-ttl"))
+    expect(asked).toBe(2)
+  } finally {
+    setSystemTime()
+    campCleanup(realFetch, dir)
+  }
+})
+
+test("expiringSoonest: sums what lapses at the soonest moment, skips spent and past batches", () => {
+  const now = 1_800_000_000
+  const soon = expiringSoonestOf([expInst("a", 0, now + 10), expInst("b", 5, now - 1), expInst("c", 7, now + 20), expInst("d", 3, now + 20), expInst("e", 9, now + 30)], now)
+  expect(soon).toEqual({ lapseAt: (now + 20) * 1000, lapsing: 10 })
+  expect(expiringSoonestOf([], now)).toEqual({ lapseAt: 0, lapsing: 0 })
+  expect(_internal.expiringSoonest(null)).toBe(null)
+  expect(expiringSoonestOf([{ ...expInst("a", 1, now + 9), wallet_id: "" }], now)).toBe(null)
+})
+const expiringSoonestOf = (instances, now) =>
+  _internal.expiringSoonest([{ server_time: now, summary: {}, instances, next_page_token: "" }], now * 1000)
 
 // The model list comes from the managed gateway, as the official client
 // (AutoClaw 2.5.3, XAn.load/TLu) reads it. The fixture's shape is the one that

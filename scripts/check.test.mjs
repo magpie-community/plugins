@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { agentKindProblems, codePorts, declaredPorts, portProblems, registryProblems, ships, sourceFiles, undeclaredPortProblems } from "./registry.mjs"
 
 // Exercise the checker in a tiny independent repository, without loading any
@@ -197,15 +198,18 @@ test("a port a package's shipped code sets but its package.json doesn't declare 
   expect(ships("page/boot.js", ["page/*.js", "!page/data.js"])).toBe(true)
   expect(ships("page/data.js", ["page/*.js", "!page/data.js"])).toBe(false)
   expect(ships("anything.mjs", undefined)).toBe(true)
-  // every package here
+  // every package here. sourceFiles takes a path: a URL's pathname keeps a
+  // space as %20 and on Windows starts "/C:/" (plugins#2016).
   const own = new URL("../packages/", import.meta.url)
   const dirs = readdirSync(own).filter((n) => existsSync(new URL(n + "/package.json", own)))
-  const problems = dirs.flatMap((n) => undeclaredPortProblems(JSON.parse(readFileSync(new URL(n + "/package.json", own), "utf8")), sourceFiles(new URL(n, own).pathname)))
+  const problems = dirs.flatMap((n) => undeclaredPortProblems(JSON.parse(readFileSync(new URL(n + "/package.json", own), "utf8")), sourceFiles(fileURLToPath(new URL(n, own)))))
   expect(problems).toEqual([])
-  const agentConsole = sourceFiles(new URL("agent-console", own).pathname)
+  const agentConsole = sourceFiles(fileURLToPath(new URL("agent-console", own)))
   expect(agentConsole.some((f) => f.path === "daemon/dist/main.js")).toBe(true)
   expect(agentConsole.some((f) => f.path.startsWith("test/") || f.path.startsWith("scripts/"))).toBe(false)
-})
+  // It reads every package's source, over 3,000 files: about 0.1s when they
+  // are cached, but 9.3s on Windows in a fresh copy, past bun's default 5s.
+}, 60_000)
 
 test("check fails a registry.json that is not JSON (#612)", () => {
   const result = check(fine, okRegistry.slice(0, -2))

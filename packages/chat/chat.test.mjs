@@ -1189,6 +1189,31 @@ test("the gateway candidates include the port from magpie settings.json", async 
   expect(list.some((u) => u.includes(":18086"))).toBe(true)
 })
 
+// #2051: MAGPIE_ADDR is host:port, and a bracketed IPv6 host ([::1]) is kept,
+// in either case of hex (#2057); only a wildcard becomes 127.0.0.1
+test("MAGPIE_ADDR with a bracketed IPv6 host stays the first gateway candidate", async () => {
+  const { gatewayCandidates } = await import("./lib/gateway.mjs")
+  const saved = { addr: process.env.MAGPIE_ADDR, chat: process.env.MAGPIE_CHAT_GATEWAY }
+  delete process.env.MAGPIE_CHAT_GATEWAY
+  const first = (addr) => {
+    process.env.MAGPIE_ADDR = addr
+    return gatewayCandidates({})[0]
+  }
+  try {
+    expect(first("[::1]:3425")).toBe("http://[::1]:3425")
+    expect(first("[fe80::1]:3425")).toBe("http://[fe80::1]:3425")
+    expect(first("[FE80::1]:3425")).toBe("http://[FE80::1]:3425")
+    expect(first("[::]:3425")).toBe("http://127.0.0.1:3425")
+    expect(first("0.0.0.0:18086")).toBe("http://127.0.0.1:18086")
+    expect(first("localhost:3430")).toBe("http://localhost:3430")
+  } finally {
+    for (const [k, v] of [["MAGPIE_ADDR", saved.addr], ["MAGPIE_CHAT_GATEWAY", saved.chat]]) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+  }
+})
+
 // ---------- review feedback ----------
 
 test("the chat UI never auto-loads a remote image", () => {
