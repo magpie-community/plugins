@@ -14,6 +14,7 @@ import { mcpToolsOf, unfit } from "./tools.mjs"
 import { clientNames, MCP_SERVER, offered } from "./tool-names.mjs"
 import { agyModelOf, foldModels } from "./efforts.mjs"
 import { readUsage } from "./usage.mjs"
+import { cloakUser, outgoing } from "./cloak.mjs"
 
 // agy-tui: Antigravity's models through agy's own interactive mode. Each
 // request starts the real `agy` TUI in a terminal magpie gives it (`magpie
@@ -463,9 +464,44 @@ export function contextOf(id) {
 }
 const bytes = (s) => Buffer.byteLength(s)
 
-function toolResultText(message, media) {
+// An earlier tool call is written into the turn of the tool's result, as
+// a record of what the assistant did, never into the assistant's own turn
+// (plugins#2023): a model shown its own turns calling tools as a line of
+// text goes on to call its next tool the same way, as text, and the turn
+// ends with no call. callsOf is the chat's calls by their id, and which of
+// them a tool's result answers.
+function callsOf(messages) {
+  const byId = new Map()
+  const answered = new Set()
+  for (const m of messages) {
+    if (m?.role === "assistant" && Array.isArray(m.tool_calls)) {
+      for (const c of m.tool_calls) if (c?.id != null) byId.set(c.id, c)
+    } else if (m?.role === "tool" && m.tool_call_id != null) {
+      answered.add(m.tool_call_id)
+    }
+  }
+  return { byId, answered }
+}
+
+// what a call is called in the record
+const callNamed = (c) => `${c?.function?.name ?? "a tool"} ${c?.function?.arguments || "{}"} (${c?.id ?? "no id"})`
+
+function toolResultText(message, media, calls) {
   const status = message.is_error === true ? "error result" : "result"
-  return `[${status} of ${message.tool_call_id ?? "a call"}]\n${partsOf(message.content, media).trim()}`
+  const c = calls?.byId.get(message.tool_call_id)
+  const of = c ? `the assistant's call ${callNamed(c)}` : message.tool_call_id ?? "a call"
+  return `[${status} of ${of}]\n${partsOf(message.content, media).trim()}`
+}
+
+// endsOnAssistant is whether the chat's last turn is the assistant's (its
+// calls written into the turn after it would otherwise look like one)
+const endsOnAssistant = (messages) => messages.findLast((m) => m?.role !== "system" && m?.role !== "developer")?.role === "assistant"
+
+// unanswered is the record of an assistant's calls no tool result in the
+// chat answers, for the turn after it
+function unanswered(m, calls) {
+  if (!Array.isArray(m?.tool_calls)) return ""
+  return m.tool_calls.filter((c) => !calls.answered.has(c?.id)).map((c) => `[the assistant's call ${callNamed(c)} has no result]`).join("\n")
 }
 
 // what a chat that ends on the assistant's own words (a client going on
@@ -508,31 +544,47 @@ export function turnOf(messages, budget = INPUT_BUDGET) {
   const read = (list, media) => {
     const system = []
     const turns = []
+    // the calls are the whole chat's, so a result whose call was left out
+    // still names it
+    const calls = callsOf(messages)
+    // calls nobody answered, written at the start of the next turn
+    let owed = ""
+    const owing = (text) => {
+      const out = owed ? `${owed}\n${text}` : text
+      owed = ""
+      return out
+    }
     for (const m of list) {
       if (m?.role === "system" || m?.role === "developer") {
         const text = partsOf(m?.content, media).trim()
         if (text) system.push(text)
-      } else if (m?.role === "user" || m?.role === "assistant") {
-        const said = [partsOf(m?.content, media).trim()]
-        if (m.role === "assistant" && Array.isArray(m.tool_calls)) {
-          for (const c of m.tool_calls) said.push(`[called ${c?.function?.name ?? "a tool"} ${c?.function?.arguments || "{}"} as ${c?.id ?? "a call"}]`)
-        }
-        const text = said.filter(Boolean).join("\n")
+      } else if (m?.role === "user") {
+        const text = partsOf(m?.content, media).trim()
+        if (text || owed) turns.push({ role: m.role, text: owing(text).trim(), m })
+      } else if (m?.role === "assistant") {
+        const text = partsOf(m?.content, media).trim()
         if (text) turns.push({ role: m.role, text, m })
+        const note = unanswered(m, calls)
+        if (note) owed = owed ? `${owed}\n${note}` : note
       } else if (m?.role === "tool") {
-        turns.push({ role: "tool", text: toolResultText(m, media), m })
+        turns.push({ role: "tool", text: owing(toolResultText(m, media, calls)), m })
       }
     }
     return { system, turns }
   }
   let { system, turns } = read(messages, [])
-  if (!turns.length || turns.at(-1).role === "assistant") throw refuse("the last message is not the user's or a tool's result")
+  if (!turns.length || turns.at(-1).role === "assistant" || endsOnAssistant(messages)) throw refuse("the last message is not the user's or a tool's result")
   const note = ATTACHMENT_NOTE.exec(turns.at(-1).text)
   if (note) throw unfit(`${TAKES}; the message has ${named(note[1])}`)
-  const said = (t) => `${{ user: "User", assistant: "Assistant", tool: "Tool" }[t.role]}: ${t.text}`
-  // a user's message with nothing before it goes as it was written
+  // a turn is typed as it is said, except a user's turn and a tool result:
+  // the lines Antigravity turns away in a user's turn are reworded, as
+  // agy-cli's cloakUser does. The model's own turns go as written: those
+  // lines went through as written there, on a real account.
+  const said = (t) => `${{ user: "User", assistant: "Assistant", tool: "Tool" }[t.role]}: ${t.role === "assistant" ? t.text : cloakUser(t.text)}`
+  // a user's message with nothing before it goes on its own, reworded as a
+  // user's turn is
   const bare = turns.length === 1 && turns[0].role === "user"
-  const lastText = bare ? turns[0].text : said(turns.at(-1))
+  const lastText = bare ? cloakUser(turns[0].text) : said(turns.at(-1))
   if (bytes(lastText) > budget) {
     const error = unfit(`the last message is ${bytes(lastText)} bytes, more than agy takes in one message (${budget}): send less of it at once`)
     // seedOf takes the chat as a conversation instead
@@ -543,7 +595,9 @@ export function turnOf(messages, budget = INPUT_BUDGET) {
   const earlier = turns.slice(0, -1)
   const LEFT_OUT = 120
   let room = budget - bytes(lastText) - 8
-  let instructions = system.join("\n\n")
+  // the instructions go as agy-cli's outgoing sends them: every line
+  // Antigravity turns away reworded, and the paragraphs it answers badly
+  let instructions = outgoing(system.join("\n\n"))
   const cutInstructions = bytes(instructions) > room - (earlier.length ? LEFT_OUT : 0)
   if (cutInstructions) {
     const cut = `\n\n[the rest of the instructions, ${bytes(instructions)} bytes in all, is left out: the conversation is longer than one message takes]`
@@ -564,9 +618,9 @@ export function turnOf(messages, budget = INPUT_BUDGET) {
   ;({ system, turns } = read(messages.filter((m) => m?.role === "system" || m?.role === "developer" || kept.has(m)), media))
   // cut: something of the chat is left out
   const cut = cutInstructions || from > 0
-  if (bare && !system.length) return { prompt: turns[0].text, media, cut }
+  if (bare && !system.length) return { prompt: lastText, media, cut }
   const parts = []
-  if (system.length) parts.push(cutInstructions ? instructions : system.join("\n\n"))
+  if (system.length) parts.push(instructions)
   const before = turns.slice(0, -1).map(said)
   if (from > 0) before.unshift(`[${from} earlier message${from === 1 ? " is" : "s are"} left out here: the conversation is longer than one message takes]`)
   if (before.length) parts.push(before.join("\n\n"))
@@ -603,6 +657,7 @@ export function seedSteps(messages, budget = INPUT_BUDGET) {
     if (g?.role === role) g.text += `\n\n${text}`
     else groups.push({ role, text })
   }
+  const calls = callsOf(messages)
   for (const m of messages) {
     if (m?.role === "system" || m?.role === "developer") {
       const text = partsOf(m?.content, media).trim()
@@ -611,22 +666,24 @@ export function seedSteps(messages, budget = INPUT_BUDGET) {
       const text = partsOf(m?.content, media).trim()
       if (text) add("user", text)
     } else if (m?.role === "assistant") {
-      const said = [partsOf(m?.content, media).trim()]
-      if (Array.isArray(m.tool_calls)) {
-        for (const c of m.tool_calls) said.push(`[called ${c?.function?.name ?? "a tool"} ${c?.function?.arguments || "{}"} as ${c?.id ?? "a call"}]`)
-      }
-      const text = said.filter(Boolean).join("\n")
+      // the model's words alone: its calls go with their results
+      const text = partsOf(m?.content, media).trim()
       if (text) add("model", text)
+      const note = unanswered(m, calls)
+      if (note) add("user", note)
     } else if (m?.role === "tool") {
-      add("user", toolResultText(m, media))
+      add("user", toolResultText(m, media, calls))
     }
   }
-  if (groups.at(-1)?.role !== "user") throw refuse("the last message is not the user's or a tool's result")
-  const instructions = system.join("\n\n")
+  if (groups.at(-1)?.role !== "user" || endsOnAssistant(messages)) throw refuse("the last message is not the user's or a tool's result")
+  // the instructions go as agy-cli's outgoing sends them, and a user's step
+  // as its cloakUser does; the model's steps go as written
+  const instructions = outgoing(system.join("\n\n"))
   if (instructions) {
     if (groups[0].role === "user") groups[0].text = `${instructions}\n\n${groups[0].text}`
     else groups.unshift({ role: "user", text: instructions })
   }
+  for (const g of groups) if (g.role === "user") g.text = cloakUser(g.text)
   const users = (text) => chunks(text, budget - bytes(GOES_ON)).map((c, i, all) => (i < all.length - 1 ? c + GOES_ON : c))
   const steps = []
   const newest = groups.pop()
@@ -2295,8 +2352,79 @@ function completion(id, model, message, finish, usage = null) {
   }
 }
 
+// ---- a call written as text
+//
+// Until 0.1.33 a replayed chat wrote each earlier call into the model's
+// own turn as "[called <name> <arguments> as <id>]" (plugins#2023), and a
+// model shown many of them could write its next call the same way, as
+// the end of its text, so the reply ended with no call and the client's
+// agent loop stopped. Replays no longer write that, but a conversation
+// seeded before keeps it for as long as it is carried on. A reply that
+// ends in such lines, every one naming a tool the request offers with a
+// JSON object for its arguments and an id of a call's characters, comes
+// back as those calls, each with an id of its own: the one the model made
+// up names no call. Anything else, a line in the middle of the text, a
+// tool the request doesn't offer, arguments that aren't an object, stays
+// text.
+const CALLED = "[called "
+const CALLED_LINE = /^\[called ([A-Za-z0-9_.:-]+) (\{.*\}) as [A-Za-z0-9_.:-]{1,128}\]$/
+
+// offeredOf is the names of the tools a request offers the model, as the
+// client calls them (mcpToolsOf's choice)
+export function offeredOf(body) {
+  const list = Array.isArray(body?.tools) ? body.tools : []
+  const choice = body?.tool_choice
+  if (choice === "none" || choice?.type === "none") return new Set()
+  const selected = choice?.type === "function" ? choice.function?.name ?? choice.name : null
+  return new Set(list.map((e) => (e?.function ?? e)?.name).filter((n) => typeof n === "string" && (!selected || n === selected)))
+}
+
+// textCalls is a reply that ends in calls written as text, as the text
+// before them and the calls ({ text, calls }); null when it doesn't, or
+// when one of those lines is not a call of an offered tool
+export function textCalls(text, offered, parallel = true) {
+  if (!offered?.size || typeof text !== "string") return null
+  const lines = text.trimEnd().split("\n")
+  const calls = []
+  while (lines.length) {
+    const m = CALLED_LINE.exec(lines.at(-1).replace(/\r$/, ""))
+    if (!m) break
+    if (!offered.has(m[1])) return null
+    let args
+    try { args = JSON.parse(m[2]) } catch { return null }
+    if (!args || typeof args !== "object" || Array.isArray(args)) return null
+    calls.unshift({ id: `call_${randomBytes(12).toString("hex")}`, name: m[1], arguments: args })
+    lines.pop()
+  }
+  // a line before them that starts as one but isn't one leaves it all text
+  if (!calls.length || lines.at(-1)?.startsWith(CALLED)) return null
+  if (!parallel && calls.length > 1) return null
+  return { text: lines.join("\n").trimEnd(), calls }
+}
+
+// heldFrom is where a streamed reply's text may be turning into calls
+// written as text: the start of its last lines when each is one so far
+// (the last one maybe still coming), with the space before them; held
+// back until the reply is whole
+export function heldFrom(text) {
+  let at = text.length
+  let end = text.length
+  for (;;) {
+    const start = text.lastIndexOf("\n", end - 1) + 1
+    const line = text.slice(start, end)
+    const maybe = end === text.length ? line.startsWith(CALLED) || CALLED.startsWith(line) : line.startsWith(CALLED)
+    if (!maybe) break
+    at = start
+    if (start === 0) break
+    end = start - 1
+  }
+  // and the blank space before them, which a call's text would lose
+  while (at > 0 && /\s/.test(text[at - 1])) at--
+  return at
+}
+
 // answered is the turn's next stop as one completion.
-async function answered(id, model, turn, parallel) {
+async function answered(id, model, turn, parallel, offered = new Set()) {
   const s = await turn.next(parallel)
   if (s.error) throw s.error
   const thinking = since(turn, turn.live.thinking, turn.thought)
@@ -2307,6 +2435,8 @@ async function answered(id, model, turn, parallel) {
     return completion(id, model, { content: text || null, ...reasoning, tool_calls: s.calls.map((call) => toolCallOf(call)) }, "tool_calls", s.usage)
   }
   const said = (turn.sent && since(turn, turn.live.text)) || (s.base ?? s.text)
+  const written = s.more ? null : textCalls(said, offered, parallel)
+  if (written) return completion(id, model, { content: written.text || null, ...reasoning, tool_calls: written.calls.map((call) => toolCallOf(call)) }, "tool_calls", s.usage)
   return completion(id, model, { content: s.more ? joined(said, s.more) : said, ...reasoning }, "stop", s.usage)
 }
 
@@ -2314,7 +2444,7 @@ async function answered(id, model, turn, parallel) {
 // writes it (turn.live), each piece once; at the end, what the store has
 // whole, or, with nothing read from it, the transcript's answer; at a call,
 // the call.
-export function streamOf(id, model, turn, parallel = true) {
+export function streamOf(id, model, turn, parallel = true, offered = new Set()) {
   const { live } = turn
   const enc = new TextEncoder()
   const created = Math.floor(Date.now() / 1000)
@@ -2334,14 +2464,17 @@ export function streamOf(id, model, turn, parallel = true) {
       // left to the end. The thinking goes as it comes, as
       // reasoning_content, so a model that thinks a while before its first
       // word shows it from the first thought
-      const send = () => {
+      // what may be a call written as text waits for the reply's end
+      // (textCalls), unless whole is said
+      const send = (whole = false) => {
         const think = since(turn, live.thinking, turn.thought)
         if (think.length > thought.length && think.startsWith(thought)) {
           try { c.enqueue(enc.encode(chunk({ reasoning_content: think.slice(thought.length) }))) } catch { return }
           thought = think
           quiet = Date.now()
         }
-        const full = since(turn, live.text)
+        let full = since(turn, live.text)
+        if (!whole && offered.size) full = full.slice(0, heldFrom(full))
         if (full.length <= sent.length || !full.startsWith(sent)) return
         try { c.enqueue(enc.encode(chunk({ content: full.slice(sent.length) }))) } catch { return }
         sent = full
@@ -2363,12 +2496,20 @@ export function streamOf(id, model, turn, parallel = true) {
         const s = await turn.next(parallel)
         halt()
         if (s.error) throw s.error
-        send()
-        if (s.calls) {
+        const written = s.calls || s.more ? null : textCalls(since(turn, live.text) || (s.base ?? s.text), offered, parallel)
+        if (written) {
+          // the words before the calls, what of them is still held back
+          send()
+          if (written.text.length > sent.length && written.text.startsWith(sent)) c.enqueue(enc.encode(chunk({ content: written.text.slice(sent.length) })))
+          c.enqueue(enc.encode(chunk({ tool_calls: written.calls.map(toolCallOf) })))
+          c.enqueue(enc.encode(chunk({}, "tool_calls", s.usage)))
+        } else if (s.calls) {
+          send(true)
           stopped(turn, s.calls)
           c.enqueue(enc.encode(chunk({ tool_calls: s.calls.map(toolCallOf) })))
           c.enqueue(enc.encode(chunk({}, "tool_calls", s.usage)))
         } else {
+          send(true)
           // what agy asked or was declined goes after the words sent
           if (!sent && s.text) c.enqueue(enc.encode(chunk({ content: s.text })))
           else if (sent && s.more) c.enqueue(enc.encode(chunk({ content: `\n\n${s.more}` })))
@@ -2460,8 +2601,9 @@ function told(text) {
 
 function respond(id, model, turn, body) {
   const parallel = body.parallel_tool_calls !== false
-  if (body.stream) return new Response(streamOf(id, model, turn, parallel), { status: 200, headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } })
-  return answered(id, model, turn, parallel).then(
+  const offered = offeredOf(body)
+  if (body.stream) return new Response(streamOf(id, model, turn, parallel, offered), { status: 200, headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } })
+  return answered(id, model, turn, parallel, offered).then(
     (body) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } }),
     (error) => jsonError(error.status ?? 502, error.message),
   )
