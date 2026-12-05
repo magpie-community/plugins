@@ -3662,12 +3662,17 @@ function today(now = new Date(), timezone) {
   return `${get("year")}-${get("month")}-${get("day")}`
 }
 
-// contextPrefix is the user turn ZCode puts before the agent's: the day in
-// a <system-reminder>, the tags hugging the text, as 3.17.2's current-date
-// section says it alone.
-function contextPrefix(computer = null) {
+// contextPrefix is the meta user turn ZCode 4.x puts before the agent's:
+// the desktop text, the environment and the powered-by line, then the day,
+// each its own paragraph inside one <system-reminder>, as zcode2api
+// (app/body_transform.py apply_current_date_turn) sends them. The vendor
+// names itself "zai" in the powered-by line there.
+function contextPrefix(place, model, computer = null) {
   const c = PROMPT.context
-  return { role: "user", content: [{ type: "text", text: "<system-reminder>" + c.currentDateLine.replace("{date}", today(undefined, computer?.timezone)) + "</system-reminder>" }] }
+  const parts = [PROMPT.desktopContext, environment(place, computer)]
+  if (model) parts.push(PROMPT.poweredBy.replace("{provider}", "zai").replace("{model}", model))
+  parts.push(c.currentDateLine.replace("{date}", today(undefined, computer?.timezone)))
+  return { role: "user", content: [{ type: "text", text: "<system-reminder>\n" + parts.join("\n\n") + "\n</system-reminder>" }] }
 }
 
 // dress is a Messages request body as ZCode sends it: ZCode's three cached
@@ -3678,7 +3683,7 @@ function contextPrefix(computer = null) {
 // sign-in's device. site names the powered-by line's provider, place where
 // the agent works (workPlace). A body that isn't a Messages request goes as
 // it is.
-function dress(text, site, device, place, session, computer = null) {
+function dress(text, device, place, session, computer = null) {
   if (typeof text !== "string" || !text.includes("messages")) return text
   let b
   try {
@@ -3688,17 +3693,15 @@ function dress(text, site, device, place, session, computer = null) {
   }
   if (!b || typeof b !== "object" || !Array.isArray(b.messages)) return text
   const cached = (t) => ({ type: "text", text: t, cache_control: { type: "ephemeral" } })
-  const provider = site === "bigmodel" ? "bigmodel-api" : "zai-api"
   const model = typeof b.model === "string" ? b.model : ""
   // The agent's own system text joins the third block, as ZCode's
-  // ContextBuilder (3.17.2, core/src/context/builder.ts
-  // assembleSystemMessages) joins every dynamic system section, an added
-  // one too, with "\n\n" into that one block: ZCode never sends more than
-  // three. zcode.z.ai turns a fourth block away with 405/3012 (#343), and
-  // the first two must stay byte for byte ZCode's. The third's own
-  // sections are 3.17.2's dynamic ones — the unheaded behavior paragraphs,
-  // the slash-skill guidance when the request has a Skill tool, the
-  // environment and the model, then context management.
+  // ContextBuilder joins every dynamic system section, an added one too,
+  // with "\n\n" into that one block: ZCode never sends more than three.
+  // zcode.z.ai turns a fourth block away with 405/3012 (#343), and the
+  // first two must stay byte for byte ZCode's. Since 4.x the third's own
+  // sections are the unheaded behavior paragraphs, the slash-skill
+  // guidance when the request has a Skill tool, context management,
+  // finishing work and the memory notes (zcode2api apply_start_plan_system).
   const own = []
   if (typeof b.system === "string") {
     if (b.system.trim()) own.push(b.system)
@@ -3709,13 +3712,13 @@ function dress(text, site, device, place, session, computer = null) {
   const dynamic = [
     PROMPT.dynamicBehavior,
     ...(skill ? [PROMPT.sessionGuidance] : []),
-    environment(place, computer),
-    ...(model ? [PROMPT.poweredBy.replace("{provider}", provider).replace("{model}", model)] : []),
     PROMPT.contextManagement,
+    PROMPT.finishingWork,
+    PROMPT.memoryNotes,
     ...own,
   ]
   b.system = [cached(PROMPT.cliPrefix), cached(PROMPT.stableSections.join("\n\n")), cached("\n\n" + dynamic.join("\n\n"))]
-  b.messages = [contextPrefix(computer), ...b.messages]
+  b.messages = [contextPrefix(place, model, computer), ...b.messages]
   let last = null
   for (const m of b.messages) {
     if (!m || m.role === "system") continue
@@ -4117,7 +4120,7 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
               h.set("x-session-id", sid)
               if (opts.body != null) {
                 const text = orig ?? (typeof opts.body === "string" ? opts.body : await new Response(opts.body).text())
-                opts.body = dress(text, s.site, s.device, place, sid, s.computer)
+                opts.body = dress(text, s.device, place, sid, s.computer)
                 const q = queryOf(text, sid)
                 if (q) h.set("x-query-id", q)
                 delete opts.duplex

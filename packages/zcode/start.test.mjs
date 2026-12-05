@@ -125,7 +125,7 @@ const computerRequest = (r, computer) => {
   expect(h["x-os-category"]).toBe({ darwin: "macos", win32: "windows" }[computer.platform] ?? "linux")
   expect(h["x-os-version"]).toBe(computer.osVersion)
   expect(h["x-client-timezone"]).toBe(computer.timezone)
-  const text = JSON.parse(r.body).system[2].text
+  const text = JSON.parse(r.body).messages[0].content[0].text
   expect(text).toContain(` - Platform: ${computer.platform}\n`)
   expect(text).toContain(` - OS Version: ${computer.platform} ${computer.osVersion} ${computer.arch}\n`)
   expect(JSON.parse(JSON.parse(r.body).metadata.user_id).device_id).toBe(DEVICE)
@@ -133,22 +133,31 @@ const computerRequest = (r, computer) => {
 const poweredBy = (powered) => PROMPT.poweredBy.replace("{provider}", powered.split("/")[0]).replace("{model}", powered.split("/").slice(1).join("/"))
 const eph = { type: "ephemeral" }
 // zcodeSystem is ZCode's three blocks, the agent's own system texts (own)
-// joined to the end of the third
-const zcodeSystem = (powered, where, own = []) => [
+// joined to the end of the third; with a Skill tool, the slash-skill
+// guidance follows the behavior paragraphs (skill)
+const zcodeSystem = (own = [], skill = false) => [
   { type: "text", text: PROMPT.cliPrefix, cache_control: eph },
   { type: "text", text: PROMPT.stableSections.join("\n\n"), cache_control: eph },
   {
     type: "text",
     text:
       "\n\n" +
-      [PROMPT.dynamicBehavior, environment(where), ...(powered ? [poweredBy(powered)] : []), PROMPT.contextManagement, ...own].join("\n\n"),
+      [PROMPT.dynamicBehavior, ...(skill ? [PROMPT.sessionGuidance] : []), PROMPT.contextManagement, PROMPT.finishingWork, PROMPT.memoryNotes, ...own].join("\n\n"),
     cache_control: eph,
   },
 ]
-const reminder = {
+// metaTurn is the meta user turn ZCode 4.x puts first: the desktop text, the
+// environment and the powered-by line, then the day, one <system-reminder>
+const metaTurn = (powered, where = []) => ({
   role: "user",
-  content: [{ type: "text", text: "<system-reminder>Today's date is " + day + ".</system-reminder>" }],
-}
+  content: [{
+    type: "text",
+    text:
+      "<system-reminder>\n" +
+      [PROMPT.desktopContext, environment(where), ...(powered ? [poweredBy(powered)] : []), "Today's date is " + day + "."].join("\n\n") +
+      "\n</system-reminder>",
+  }],
+})
 // the device, and the conversation as x-session-id names it; the agent named none
 const userID = () => JSON.stringify({ device_id: DEVICE, account_uuid: "", session_id: _internal.sessionOf("", DEVICE) })
 
@@ -191,16 +200,16 @@ test("a Start Plan request's system is ZCode's three blocks, the agent's text at
     const r = await send(start("zai"), JSON.stringify({ model: "GLM-5.3", max_tokens: 8, system, messages: [{ role: "user", content: "hi" }] }))
     const b = JSON.parse(r.body)
     expect(b.system.length).toBe(3)
-    expect(b.system).toEqual(zcodeSystem("zai-api/GLM-5.3", undefined, own))
+    expect(b.system).toEqual(zcodeSystem(own))
     // the first two are ZCode's byte for byte; the third ends with the agent's
     expect(sha(b.system[0].text)).toBe("7779642ea44a4696")
-    expect(sha(b.system[1].text)).toBe("8eaf38ce3f1f2f15")
-    expect(b.system[2].text.endsWith(PROMPT.contextManagement + "\n\n" + own.join("\n\n"))).toBe(true)
+    expect(sha(b.system[1].text)).toBe("aac4ba4cc7b555b3")
+    expect(b.system[2].text.endsWith(PROMPT.memoryNotes + "\n\n" + own.join("\n\n"))).toBe(true)
   }
   // with no system of the agent's, the third block ends where ZCode's does
   got.length = 0
   const r = await send(start("zai"), JSON.stringify({ model: "GLM-5.3", max_tokens: 8, messages: [{ role: "user", content: "hi" }] }))
-  expect(JSON.parse(r.body).system).toEqual(zcodeSystem("zai-api/GLM-5.3"))
+  expect(JSON.parse(r.body).system).toEqual(zcodeSystem())
 })
 
 // plugins#348 (XinOrigin, 11-04): zcode.z.ai lets a Start Plan request
@@ -233,7 +242,7 @@ test("an agent's system goes out as the shape zcode.z.ai lets through (plugins#3
     expect(b.system[1].text).toBe(PROMPT.stableSections.join("\n\n"))
     expect(b.system[2].text.startsWith("\n\n" + PROMPT.dynamicBehavior)).toBe(true)
     const own = system === undefined ? [] : typeof system === "string" ? [system] : system.map((x) => x.text)
-    expect(b.system[2].text.endsWith(PROMPT.contextManagement + (own.length ? "\n\n" + own.join("\n\n") : ""))).toBe(true)
+    expect(b.system[2].text.endsWith(PROMPT.memoryNotes + (own.length ? "\n\n" + own.join("\n\n") : ""))).toBe(true)
     for (const k of Object.keys(extra)) expect(b[k]).toEqual(extra[k])
   }
 })
@@ -241,19 +250,21 @@ test("an agent's system goes out as the shape zcode.z.ai lets through (plugins#3
 test("the prompt texts are the plugin's, byte for byte", () => {
   expect(sha(PROMPT.cliPrefix)).toBe("7779642ea44a4696")
   expect(PROMPT.cliPrefix).toBe("You are ZCode, an interactive agent")
-  expect(PROMPT.stableSections.length).toBe(2)
+  expect(PROMPT.stableSections.length).toBe(1)
   expect(sha(PROMPT.stableSections[0])).toBe("aac4ba4cc7b555b3")
   expect(PROMPT.stableSections[0].length).toBe(1229)
-  expect(sha(PROMPT.stableSections[1])).toBe("86e0396775d5ed0e")
-  expect(PROMPT.stableSections[1].length).toBe(1377)
-  expect(sha(PROMPT.stableSections.join("\n\n"))).toBe("8eaf38ce3f1f2f15")
-  expect(PROMPT.stableSections.join("\n\n").length).toBe(2608)
   expect(sha(PROMPT.dynamicBehavior)).toBe("7d843753f3adae93")
   expect(PROMPT.dynamicBehavior.length).toBe(975)
   expect(sha(PROMPT.sessionGuidance)).toBe("6596a0131800c779")
   expect(PROMPT.sessionGuidance.length).toBe(163)
   expect(sha(PROMPT.contextManagement)).toBe("406a0480d88086cd")
   expect(PROMPT.contextManagement.length).toBe(559)
+  expect(sha(PROMPT.finishingWork)).toBe("1e5fddd219170280")
+  expect(PROMPT.finishingWork.length).toBe(1304)
+  expect(sha(PROMPT.memoryNotes)).toBe("6725e50b481e213a")
+  expect(PROMPT.memoryNotes.length).toBe(1710)
+  expect(sha(PROMPT.desktopContext)).toBe("39a1e86c93452c01")
+  expect(PROMPT.desktopContext.length).toBe(1100)
 })
 
 test("a Start Plan request carries ZCode's headers, and only those", async () => {
@@ -344,9 +355,9 @@ test("a Start Plan request's body is dressed as ZCode's", async () => {
     model: "GLM-5.3-Flash",
     max_tokens: 32000,
     thinking: { type: "enabled", budget_tokens: 16000 },
-    system: zcodeSystem("zai-api/GLM-5.3-Flash", undefined, ["You are opencode, an agent.", "Project instructions."]),
+    system: zcodeSystem(AGENT_OWN),
     messages: [
-      reminder,
+      metaTurn("zai/GLM-5.3-Flash"),
       { role: "user", content: [{ type: "text", text: "hi" }] },
       { role: "assistant", content: [{ type: "text", text: "hello" }, { type: "tool_use", id: "t1", name: "read", input: { path: "a" } }] },
       { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "x" }, { type: "text", text: "and now?", cache_control: eph }] },
@@ -357,14 +368,16 @@ test("a Start Plan request's body is dressed as ZCode's", async () => {
   })
   // the blocks' texts, by the plugin's hashes
   expect(sha(b.system[0].text)).toBe("7779642ea44a4696")
-  expect(sha(b.system[1].text)).toBe("8eaf38ce3f1f2f15")
+  expect(sha(b.system[1].text)).toBe("aac4ba4cc7b555b3")
   const dyn = b.system[2].text
-  expect(dyn.startsWith("\n\n" + PROMPT.dynamicBehavior + "\n\n# Environment\n")).toBe(true)
-  expect(dyn.includes("\n\n" + poweredBy("zai-api/GLM-5.3-Flash") + "\n\n" + PROMPT.contextManagement)).toBe(true)
-  expect(dyn.endsWith("\n\n" + PROMPT.contextManagement + "\n\nYou are opencode, an agent.\n\nProject instructions.")).toBe(true)
+  expect(dyn.startsWith("\n\n" + PROMPT.dynamicBehavior + "\n\n" + PROMPT.contextManagement)).toBe(true)
+  expect(dyn.endsWith(PROMPT.memoryNotes + "\n\nYou are opencode, an agent.\n\nProject instructions.")).toBe(true)
   expect(sha(dyn.slice(2, 2 + PROMPT.dynamicBehavior.length))).toBe("7d843753f3adae93")
   // no slash-skill guidance without a Skill tool in the request
   expect(dyn.includes(PROMPT.sessionGuidance)).toBe(false)
+  // the environment and the powered-by line ride in the meta turn instead
+  expect(dyn.includes("# Environment")).toBe(false)
+  expect(sha(b.system[2].text)).toBe(sha("\n\n" + [PROMPT.dynamicBehavior, PROMPT.contextManagement, PROMPT.finishingWork, PROMPT.memoryNotes, ...AGENT_OWN].join("\n\n")))
   expect(b.metadata.user_id).toBe(userID())
   // exactly one cache mark in the turns, and none on the tools
   expect((r.body.match(/cache_control/g) ?? []).length).toBe(4)
@@ -375,19 +388,19 @@ test("a Skill tool brings the slash-skill guidance into the third block", async 
   const r = await send(start("zai"), JSON.stringify(body))
   const b = JSON.parse(r.body)
   const dyn = b.system[2].text
-  expect(dyn.startsWith("\n\n" + PROMPT.dynamicBehavior + "\n\n" + PROMPT.sessionGuidance + "\n\n# Environment\n")).toBe(true)
-  expect(b.system).toEqual(zcodeSystem("zai-api/GLM-5.3-Flash", undefined, ["You are opencode, an agent.", "Project instructions."]).map((x, i) => (i === 2 ? { ...x, text: dyn } : x)))
+  expect(dyn.startsWith("\n\n" + PROMPT.dynamicBehavior + "\n\n" + PROMPT.sessionGuidance + "\n\n" + PROMPT.contextManagement)).toBe(true)
+  expect(b.system).toEqual(zcodeSystem(AGENT_OWN, true))
 })
 
-test("a BigModel sign-in's Start Plan names bigmodel-api; a string turn takes the cache mark", async () => {
+test("a BigModel sign-in's Start Plan goes as ZCode 4.x sends it; a string turn takes the cache mark", async () => {
   const body = { model: "GLM-5.2", max_tokens: 100, system: "  Be brief.  ", messages: [{ role: "user", content: "hello" }] }
   const r = await send(start("bigmodel"), JSON.stringify(body), { url: "https://open.bigmodel.cn/api/anthropic/v1/messages" })
   expect(r.path).toBe("/zcode.z.ai/api/v1/zcode-plan/anthropic/v1/messages")
   expect(JSON.parse(r.body)).toEqual({
     model: "GLM-5.2",
     max_tokens: 100,
-    system: zcodeSystem("bigmodel-api/GLM-5.2", undefined, ["  Be brief.  "]),
-    messages: [reminder, { role: "user", content: [{ type: "text", text: "hello", cache_control: eph }] }],
+    system: zcodeSystem(["  Be brief.  "]),
+    messages: [metaTurn("zai/GLM-5.2"), { role: "user", content: [{ type: "text", text: "hello", cache_control: eph }] }],
     metadata: { user_id: userID() },
   })
 })
@@ -395,8 +408,8 @@ test("a BigModel sign-in's Start Plan names bigmodel-api; a string turn takes th
 test("a Start Plan body with no model has no powered-by line; a blank system adds nothing", async () => {
   const r = await send(start("zai"), JSON.stringify({ system: "   ", messages: [{ role: "user", content: [{ type: "text", text: "x" }] }] }))
   expect(JSON.parse(r.body)).toEqual({
-    system: zcodeSystem(""),
-    messages: [reminder, { role: "user", content: [{ type: "text", text: "x", cache_control: eph }] }],
+    system: zcodeSystem(),
+    messages: [metaTurn(""), { role: "user", content: [{ type: "text", text: "x", cache_control: eph }] }],
     metadata: { user_id: userID() },
   })
 })
@@ -404,7 +417,7 @@ test("a Start Plan body with no model has no powered-by line; a blank system add
 test("a Start Plan request made as a Request, its body a stream, is dressed too", async () => {
   const r = await send(start("zai"), JSON.stringify(agentBody), { asRequest: true })
   expect(r.headers["x-title"]).toBe("Z Code@electron")
-  expect(JSON.parse(r.body).system).toEqual(zcodeSystem("zai-api/GLM-5.3-Flash", undefined, AGENT_OWN))
+  expect(JSON.parse(r.body).system).toEqual(zcodeSystem(AGENT_OWN))
   expect(Number(r.headers["content-length"])).toBe(Buffer.byteLength(r.body))
 })
 
@@ -417,24 +430,25 @@ test("a Start Plan request made as a Request, its body a stream, is dressed too"
 test("a Start Plan request says the agent's folder as magpie tells it, and no folder when not told (#86)", async () => {
   const dir = "C:\\Users\\me\\My Proj 中文 & <x>"
   let r = await send(start("zai"), JSON.stringify(agentBody), { place: { dir: encodeURIComponent(dir), git: "yes" } })
-  expect(JSON.parse(r.body).system).toEqual(
-    zcodeSystem("zai-api/GLM-5.3-Flash", [" - Primary working directory: " + dir, " - Is a git repository: true"], AGENT_OWN),
+  expect(JSON.parse(r.body).system).toEqual(zcodeSystem(AGENT_OWN))
+  expect(JSON.parse(r.body).messages[0]).toEqual(
+    metaTurn("zai/GLM-5.3-Flash", [" - Primary working directory: " + dir, " - Is a git repository: true"]),
   )
   expect(r.headers["x-magpie-work-dir"]).toBeUndefined()
   expect(r.headers["x-magpie-work-git"]).toBeUndefined()
   got.length = 0
   r = await send(start("zai"), JSON.stringify(agentBody), { place: { dir: encodeURIComponent("/Users/me/notes"), git: "no" } })
-  expect(JSON.parse(r.body).system[2].text).toContain(" - Primary working directory: /Users/me/notes\n - Is a git repository: false\n - Platform: ")
+  expect(JSON.parse(r.body).messages[0].content[0].text).toContain(" - Primary working directory: /Users/me/notes\n - Is a git repository: false\n - Platform: ")
   got.length = 0
   // a folder whose repository magpie doesn't know: no git line
   r = await send(start("zai"), JSON.stringify(agentBody), { place: { dir: encodeURIComponent("/srv/x") } })
-  expect(JSON.parse(r.body).system[2].text).toContain(" - Primary working directory: /srv/x\n - Platform: ")
+  expect(JSON.parse(r.body).messages[0].content[0].text).toContain(" - Primary working directory: /srv/x\n - Platform: ")
   got.length = 0
   // nothing told (an older magpie, an agent that says no folder): neither
   // line, and never the plugin's own folder or shell
   r = await send(start("zai"), JSON.stringify(agentBody), { place: { git: "yes" } })
-  const text = JSON.parse(r.body).system[2].text
-  expect(JSON.parse(r.body).system).toEqual(zcodeSystem("zai-api/GLM-5.3-Flash", undefined, AGENT_OWN))
+  const text = JSON.parse(r.body).messages[0].content[0].text
+  expect(JSON.parse(r.body).system).toEqual(zcodeSystem(AGENT_OWN))
   expect(text).not.toContain("Primary working directory")
   expect(text).not.toContain("Is a git repository")
   expect(text).not.toContain(" - Shell:")
@@ -889,7 +903,7 @@ test("a computer that isn't whole or valid names this computer instead", async (
     expect(h["x-platform"]).toBe(`${process.platform}-${process.arch}`)
     expect(h["x-os-version"]).toBe(release())
     expect(h["x-client-timezone"]).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone)
-    expect(JSON.parse(r.body).system[2].text).toContain(` - Platform: ${process.platform}\n - OS Version: ${osVersion}\n`)
+    expect(JSON.parse(r.body).messages[0].content[0].text).toContain(` - Platform: ${process.platform}\n - OS Version: ${osVersion}\n`)
   }
 })
 
