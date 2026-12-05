@@ -836,6 +836,202 @@ function usageOf(m, windows = []) {
   }
 }
 
+// ---- off-peak (night) billing ------------------------------------------------
+
+// MiniMax's own docs (platform.minimax.cn and platform.minimax.io,
+// /docs/m-plan/off-peak-offer): during the promotion, M Plan and Token Plan
+// subscribers using language models in MiniMax Code between 23:00 and 09:00
+// UTC+8 have subscription quota deducted at 0.5x. It is automatic, limited-
+// time, MiniMax Code only, and does not cover credit packs. Remaining quota
+// still comes from remains_percent / remains; there is no off-peak API field.
+// weekly_boost_permille is a plan bonus, not this multiplier. Whether Magpie
+// traffic actually gets 0.5x is unverified.
+const BJ_MS = 8 * 3600_000
+function nowMs() {
+  return _internal.now()
+}
+
+function bjParts(ms) {
+  const d = new Date(ms + BJ_MS)
+  return { y: d.getUTCFullYear(), mo: d.getUTCMonth(), day: d.getUTCDate(), h: d.getUTCHours() }
+}
+
+function bjInstant(y, mo, day, h) {
+  return Date.UTC(y, mo, day, h) - BJ_MS
+}
+
+// offPeakOf is whether `now` is in the daily 23:00–09:00 UTC+8 window, and
+// when that window starts and ends.
+function offPeakOf(now = nowMs()) {
+  const { y, mo, day, h } = bjParts(now)
+  const active = h >= 23 || h < 9
+  const startToday = bjInstant(y, mo, day, 23)
+  if (active) {
+    const ends = h >= 23 ? bjInstant(y, mo, day + 1, 9) : bjInstant(y, mo, day, 9)
+    const starts = h >= 23 ? startToday : bjInstant(y, mo, day - 1, 23)
+    return { active: true, startsAt: new Date(starts).toISOString(), endsAt: new Date(ends).toISOString() }
+  }
+  return { active: false, startsAt: new Date(startToday).toISOString(), endsAt: new Date(bjInstant(y, mo, day + 1, 9)).toISOString() }
+}
+
+function offPeakWindow(now = nowMs()) {
+  const o = offPeakOf(now)
+  return {
+    name: "Off-peak",
+    aside: true,
+    display: o.active
+      ? "On now · 23:00–09:00 UTC+8 · 0.5× on MiniMax Code only (unverified on Magpie)"
+      : "23:00–09:00 UTC+8 · 0.5× on MiniMax Code only (unverified on Magpie)",
+    ...(o.active ? { resetsAt: o.endsAt } : {}),
+  }
+}
+
+// ---- reset cards -------------------------------------------------------------
+
+// MiniMax Code's login-session APIs, confirmed by yetone on magpie#1884:
+// GET  /backend/account/reset_card/list
+// POST /backend/account/reset_card/use   body { source_type, out_biz_no }
+// Taken from each list item; nothing else is required. Using a card is
+// irreversible. The JSON schema is unpublished, so the list is parsed for
+// an array and an expiry, and a shape this plugin does not know is a
+// failed read — never a made-up zero. A failed read must not break the
+// rest of the usage card, same as a failed credit ledger.
+const RESET_LIST = "/backend/account/reset_card/list"
+const RESET_USE = "/backend/account/reset_card/use"
+const USE_RESET = "use-reset"
+const AUTO_USE = "auto_use_reset_cards"
+const USE_LABEL = "Use a reset card · 用一张重置卡"
+const USE_CONFIRM = "Using a reset card is irreversible: it spends the card that expires soonest and clears the plan windows. · 使用重置卡不可撤销：会用掉最早到期的一张并重置套餐额度。"
+const API_KEY_RESET = "only MiniMax Code plugin login can list or use reset cards; an API Key has no session"
+
+function pick(raw, ...keys) {
+  for (const k of keys) {
+    const v = raw?.[k]
+    if (v !== undefined && v !== null && v !== "") return v
+  }
+}
+
+function timeOf(v) {
+  if (v == null || v === "") return undefined
+  if (typeof v === "number" && Number.isFinite(v) && v > 0) {
+    return new Date(v < 1e12 ? v * 1000 : v).toISOString()
+  }
+  if (typeof v === "string") {
+    const t = v.trim()
+    if (!t) return undefined
+    if (/^\d+(\.\d+)?$/.test(t)) return timeOf(Number(t))
+    const withZone = /T/.test(t) || /Z|[+-]\d{2}:?\d{2}$/.test(t) ? t : t.replace(" ", "T") + "+08:00"
+    const ms = Date.parse(withZone)
+    return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined
+  }
+}
+
+function firstArray(env) {
+  if (Array.isArray(env)) return env
+  const o = obj(env)
+  if (!o) return
+  for (const k of ["items", "list", "cards", "reset_cards", "reset_card_list", "card_list", "records", "rows"]) {
+    if (Array.isArray(o[k])) return o[k]
+  }
+  for (const k of ["data", "result", "payload"]) {
+    const inner = obj(o[k]) ?? (Array.isArray(o[k]) ? o[k] : undefined)
+    if (Array.isArray(inner)) return inner
+    if (!inner) continue
+    for (const n of ["items", "list", "cards", "reset_cards", "reset_card_list", "card_list", "records", "rows"]) {
+      if (Array.isArray(inner[n])) return inner[n]
+    }
+  }
+}
+
+function expiryOf(raw) {
+  return timeOf(pick(raw, "expire_at_ms", "expireAtMs", "expire_time_ms", "expire_at", "expireAt", "expires_at", "expiresAt", "expire_time", "expireTime", "expired_at", "expiredAt", "valid_until", "validUntil", "end_time", "endTime"))
+}
+
+function spentState(raw) {
+  const s = String(pick(raw, "state", "status", "card_status", "cardStatus") ?? "").trim().toLowerCase()
+  return s !== "" && /^(used|spent|expired|invalid|unavailable|consumed)$/.test(s)
+}
+
+function usableParams(raw) {
+  const source_type = pick(raw, "source_type", "sourceType")
+  const out_biz_no = pick(raw, "out_biz_no", "outBizNo")
+  if (source_type === undefined || out_biz_no === undefined) return
+  return { source_type, out_biz_no }
+}
+
+// resetCardsOf reads a list reply as available cards: unexpired, not
+// already spent. Unknown shape throws so the card omits the count rather
+// than saying none.
+function resetCardsOf(env, now = nowMs()) {
+  const items = firstArray(env)
+  if (!items) {
+    const wrap = obj(env?.data) ?? obj(env)
+    const n = num(wrap?.remaining_count) ?? num(wrap?.remain_count) ?? num(wrap?.available_count) ?? num(wrap?.available_num)
+    if (n === undefined) throw new Error("reset cards: a shape this plugin does not know")
+    const until = expiryOf(wrap)
+    return { count: n, until, cards: [] }
+  }
+  const cards = []
+  for (const raw of items) {
+    if (!raw || typeof raw !== "object") continue
+    if (spentState(raw)) continue
+    const until = expiryOf(raw)
+    if (until && Date.parse(until) <= now) continue
+    cards.push({ ...usableParams(raw), until })
+  }
+  let soonest
+  for (const c of cards) {
+    const t = Date.parse(c.until ?? "")
+    if (!Number.isFinite(t)) continue
+    if (!soonest || t < Date.parse(soonest)) soonest = c.until
+  }
+  return { count: cards.length, until: soonest, cards }
+}
+
+// cardToSpend is the unexpired card that runs out first among those that
+// still have the use parameters. An unreadable date goes last.
+function cardToSpend(cards) {
+  const ready = (cards ?? []).filter((c) => c?.source_type !== undefined && c?.out_biz_no !== undefined)
+  const at = (c) => {
+    const t = Date.parse(c?.until ?? "")
+    return Number.isFinite(t) ? t : Infinity
+  }
+  return [...ready].sort((a, b) => at(a) - at(b))[0] ?? null
+}
+
+function planExhausted(windows) {
+  const week = (windows ?? []).find((w) => !w.aside && w.used !== undefined && /7 days|^weekly$/i.test(w.name ?? ""))
+  if (week) return week.used >= 100
+  // an unlimited week is not exhausted: a spent general 5-hour window is
+  // not the plan, and on Go/Explore/Build M4 / image / video use the week
+  if ((windows ?? []).some((w) => /7 days|^weekly$/i.test(w.name ?? "") && /unlimited/i.test(String(w.display ?? "")))) return false
+  const gating = (windows ?? []).filter((w) => !w.aside && w.used !== undefined && w.name !== "Credits")
+  return gating.length > 0 && gating.every((w) => w.used >= 100)
+}
+
+async function listResetCards(site, access, userID, now = nowMs()) {
+  return resetCardsOf(await accountCall(site, RESET_LIST, { access, userID, origin: site.agent }, "reset cards"), now)
+}
+
+async function useResetCard(site, access, userID, card) {
+  if (card?.source_type === undefined || card?.out_biz_no === undefined || card.source_type === "" || card.out_biz_no === "") {
+    throw new Error("reset cards: missing source_type or out_biz_no")
+  }
+  return accountCall(site, RESET_USE, { access, userID, origin: site.agent, body: { source_type: card.source_type, out_biz_no: card.out_biz_no } }, "reset cards")
+}
+
+function resetsOf(cards) {
+  if (!cards) return
+  return { count: cards.count, ...(cards.until ? { until: cards.until } : {}) }
+}
+
+function apiKeyUsage() {
+  return {
+    windows: [{ name: "Reset cards", aside: true, display: API_KEY_RESET }],
+    signIn: "kept",
+  }
+}
+
 // ---- check-in ----------------------------------------------------------------
 
 // MiniMax pays a few credits for the daily check-in (每日签到). The panel
@@ -1091,6 +1287,11 @@ function makePlugin(site) {
     const fresh = accountSession(site, client)
     // magpie's host (OpenCode has no magpie): see inputsOf
     const host = Boolean(magpie)
+    const cardActions = Boolean(magpie?.cardActions)
+    const autoUseOn = () => {
+      try { return magpie?.option?.(site.id, AUTO_USE) === true } catch { return false }
+    }
+    const using = new Map()
 
     // one conversation id for requests that come with none of their own
     const session = randomUUID()
@@ -1220,9 +1421,25 @@ function makePlugin(site) {
             },
           }
         },
-        // the account's credits and M Plan
+        // magpie's own switch (#1884): off until the user turns it on.
+        // Using a card is irreversible, so the confirm is asked first.
+        options: [
+          {
+            key: AUTO_USE,
+            label: "Auto-use reset cards",
+            description: "When the plan's weekly quota is exhausted and an unexpired reset card remains, spend the card that expires soonest and refresh usage. Off by default. Plugin login only; an API Key cannot list or use reset cards. Using a card is irreversible.",
+            confirm: USE_CONFIRM,
+            labels: { zh: "自动使用重置卡" },
+            descriptions: {
+              zh: "套餐周额度用尽且还有未过期重置卡时，自动使用最早到期的一张并刷新额度。默认关闭。仅插件登录可用；API Key 不能查询或使用重置卡。使用一张卡不可撤销。",
+            },
+            confirms: { zh: "使用重置卡不可撤销：会用掉最早到期的一张并重置套餐额度。" },
+          },
+        ],
+        // the account's credits, M Plan, reset cards and off-peak label
         async usage(getAuth) {
           const auth = await getAuth()
+          if (auth?.type === "api") return apiKeyUsage()
           if (auth?.type !== "oauth" || !auth.access) return { error: "not signed in" }
           let a, did
           try {
@@ -1254,14 +1471,69 @@ function makePlugin(site) {
               const cw = b && creditsWindow(b)
               if (cw) windows = [...windows, m.hasTokenPlan ? { ...cw, aside: true } : cw]
             } catch {}
-            return {
+            // reset cards: same policy as a failed credit ledger
+            let cards
+            try {
+              cards = await listResetCards(site, a.access, who.realUserID)
+            } catch {}
+            if (autoUseOn() && m.hasTokenPlan && planExhausted(windows)) {
+              const pick = cardToSpend(cards?.cards)
+              if (pick) {
+                try {
+                  await useResetCard(site, a.access, who.realUserID, pick)
+                  if (m.hasTokenPlan && m.opGroupId) {
+                    windows = await planQuota(site, a.access, m.opGroupId).catch(() => windows)
+                    try {
+                      const b = await ledgerBatches(site, a.access, who.realUserID)
+                      const cw = b && creditsWindow(b)
+                      if (cw) windows = [...windows.filter((w) => w.name !== "Credits"), { ...cw, aside: true }]
+                    } catch {}
+                  }
+                  try { cards = await listResetCards(site, a.access, who.realUserID) } catch { cards = undefined }
+                } catch {}
+              }
+            }
+            if (m.hasTokenPlan) windows = [...windows, offPeakWindow()]
+            const out = {
               ...usageOf(title ? { ...m, title } : m, windows),
+              ...(resetsOf(cards) ? { resets: resetsOf(cards) } : {}),
               ...(error ? { error } : {}),
               user: who.email || who.name || who.realUserID,
               signIn: did ? "renewed" : "kept",
             }
+            if (cardActions && cardToSpend(cards?.cards)) {
+              out.actions = [{ id: USE_RESET, label: USE_LABEL, confirm: USE_CONFIRM }]
+            }
+            return out
           } catch (e) {
             return { error: e?.message ?? String(e), signIn: "kept" }
+          }
+        },
+        // the usage-card button: spends the soonest-expiring card. Magpie
+        // refreshes the card after this returns. An older magpie without
+        // cardActions never draws the button and is refused here.
+        async action(getAuth, provider, { id } = {}) {
+          if (id !== USE_RESET) throw new Error(`${site.name} has no card action called ${id}`)
+          if (!cardActions) throw new Error("This magpie does not run card actions; nothing was spent.")
+          const auth = await getAuth()
+          if (auth?.type === "api") throw new Error(API_KEY_RESET)
+          if (auth?.type !== "oauth" || !auth.access) throw new Error("not signed in")
+          const { a } = await fresh(getAuth)
+          const who = a.realUserID ? { realUserID: a.realUserID } : await identity(site, a.access)
+          const key = site.id + "\n" + who.realUserID
+          if (using.has(key)) return using.get(key)
+          const run = (async () => {
+            const cards = await listResetCards(site, a.access, who.realUserID)
+            const pick = cardToSpend(cards.cards)
+            if (!pick) throw new Error("This account has no reset card to spend.")
+            await useResetCard(site, a.access, who.realUserID, pick)
+            return { message: "Reset card used. Using a card is irreversible. · 已使用一张重置卡，不可撤销。" }
+          })()
+          using.set(key, run)
+          try {
+            return await run
+          } finally {
+            using.delete(key)
           }
         },
         // the daily check-in (每日签到): magpie runs it once a day per
@@ -1536,4 +1808,4 @@ export const MiniMaxCodeAuthPlugin = makePlugin(SITES["minimax-code"])
 export const MiniMaxCodeGlobalAuthPlugin = makePlugin(SITES["minimax-code-global"])
 
 // for tests
-export const _internal = { settleMs: SETTLE_MS, SITES, MODELS, createToolRequest, postTool, makeTokenRequest, parseToolEnvelope, toolHttpError, signed, md5, parseModels, planWindows, membershipOf, usageOf, credits, creditsWindow, ledgerBatches, variants, renewing, renewed, startDevice, pollDevice, checkinOf }
+export const _internal = { now: () => Date.now(), settleMs: SETTLE_MS, SITES, MODELS, createToolRequest, postTool, makeTokenRequest, parseToolEnvelope, toolHttpError, signed, md5, parseModels, planWindows, membershipOf, usageOf, credits, creditsWindow, ledgerBatches, variants, renewing, renewed, startDevice, pollDevice, checkinOf, offPeakOf, offPeakWindow, resetCardsOf, cardToSpend, planExhausted, listResetCards, useResetCard }

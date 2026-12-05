@@ -276,9 +276,46 @@ The usage card shows:
   console's `token_plan/remains_percent`, so what MiniMax granted the account
   is what shows: `126 / 150 %` left for its `总额度 150% · 已用 24%`, and
   Unlimited for a window it doesn't limit. `coding_plan/remains` is the
-  fallback.
+  fallback. `weekly_boost_permille` is a plan bonus on that week, not the
+  off-peak night multiplier;
+- for a plan, an Off-peak line: MiniMax's docs say M Plan and Token Plan
+  subscribers using language models in MiniMax Code from 23:00 to 09:00
+  UTC+8 have subscription quota deducted at 0.5× (double token quota). It
+  is automatic, limited-time, MiniMax Code only, and does not cover credit
+  packs. Remaining quota still comes from `remains_percent` / `remains`.
+  Official docs limit the offer to MiniMax Code; whether Magpie traffic
+  actually gets 0.5× is unverified, and the card does not claim that it
+  does. On Go, Explore and Build, M4 / image / video consume only the
+  weekly window, so a used-up general 5-hour window is not treated as
+  exhausting those;
+- the account's reset cards (限额重置), from `GET /backend/account/reset_card/list`
+  on the same MiniMax Code login session as usage and check-in (the China
+  site falls back from `agent.minimaxi.com` to `agent.minimax.cn` as the
+  rest of the account API does). The card shows how many are still
+  available and when the soonest of them expires. A list that cannot be
+  read is omitted, same as a failed credit ledger: the rest of the card
+  still shows. **Plugin login only.** An API Key has no MiniMax Code
+  session, so it cannot list or use reset cards.
 
 These are read the way MiniMax Code reads them, with its signed account API.
+
+## Reset cards
+
+A reset card clears the plan's usage windows once. Using one is
+**irreversible**. Magpie that supports card actions draws a *Use a reset
+card* button on the usage card; it spends the unexpired card that expires
+soonest (`POST /backend/account/reset_card/use` with that item's
+`source_type` and `out_biz_no`, the only use parameters MiniMax's
+maintainer confirmed). After a successful use, Magpie refreshes usage.
+
+An independent **Auto-use reset cards** switch (Settings → the provider's
+plugin options) defaults **off**. When on, a usage reading that finds the
+plan's weekly quota exhausted and an unexpired card remaining spends the
+soonest-expiring card and refreshes the windows. The switch asks for
+confirmation before it is turned on.
+
+Only this plugin's MiniMax Code login can list or use reset cards. An API
+Key cannot. OpenCode does not call usage or card actions.
 
 ## Check-in
 
