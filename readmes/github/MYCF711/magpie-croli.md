@@ -1,6 +1,6 @@
 # Croli 免费模型 Croli Free Models for magpie
 
-> 采用 MIT License，详见 [NOTICE.md](./NOTICE.md)。0.1.11 吸收了
+> 采用 MIT License，详见 [NOTICE.md](./NOTICE.md)。0.1.12 修了设备凭据损坏时的错误文案；0.1.11 吸收了
 > [qaz139688/magpie-croli](https://github.com/qaz139688/magpie-croli) 二改维护版的设备签名、
 > 登录续期持久化与客户端门槛识别，清单与差异见 [CHANGELOG.md](./CHANGELOG.md) 的 0.1.11 一节。
 
@@ -118,6 +118,14 @@ curl http://127.0.0.1:3425/v1/models
 打开 Croli 客户端登录一次即可（插件会从 Windows 凭据管理器读取设备私钥并自动重签）。
 这条错误是 `400`（`code: invalid_request`）：插件**没有把请求发出去**，所以它既不会把账号误标成登录失效，
 也换号换模型都没用 —— 该修的是本机客户端，不是 magpie 里的账号。
+
+**模型调用报「本机设备凭据无法解析，可能已损坏」怎么办？**
+同样是本机问题，但和上一条不同：凭据管理器里 `secret:free-device-key.croli` **有**这一条，
+内容却解不成合法的 PKCS#8 设备私钥（客户端写坏、被截断、或被别的程序用同名凭据覆盖）。
+重新打开 Croli 客户端登录一次以重新注册设备，然后重试即可。
+同样是 `400`（`code: invalid_request`，插件侧标记 `device_key_corrupt`），
+**不是账号或网关 Key 失效**，不要重新导入账号；换号换模型也没用。
+排查用的原始 OpenSSL 错误（`ERR_OSSL_*`）保留在异常的 `cause` 里，不占用户可见的第一行。
 
 **模型调用报「Croli 拒绝了本机设备签名」怎么办？**
 这句是**上游**回的（`403 access_denied`，文案里会提到把 Croli 升级到 0.0.18 及以上）。

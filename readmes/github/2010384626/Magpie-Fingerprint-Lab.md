@@ -13,7 +13,7 @@
   Compare model fingerprints from three number samples, and see every route's results on one board.
 </p>
 
-<p align="center" style="text-align: center;"><a href="https://www.npmjs.com/package/magpie-fingerprint-lab"><img src="https://img.shields.io/badge/npm-v0.1.2-8c9eff?labelColor=1f2328" alt="npm"></a> <a href="https://usemagpie.ai"><img src="https://img.shields.io/badge/magpie-%E2%89%A50.1.1340-8c9eff?labelColor=1f2328" alt="magpie"></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-8c9eff?labelColor=1f2328" alt="license"></a></p>
+<p align="center" style="text-align: center;"><a href="https://www.npmjs.com/package/magpie-fingerprint-lab"><img src="https://img.shields.io/badge/npm-v0.1.3-8c9eff?labelColor=1f2328" alt="npm"></a> <a href="https://usemagpie.ai"><img src="https://img.shields.io/badge/magpie-%E2%89%A50.1.1340-8c9eff?labelColor=1f2328" alt="magpie"></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-8c9eff?labelColor=1f2328" alt="license"></a></p>
 
 <p align="center" style="text-align: center;"><a href="#quick-start"><b>Install</b></a> · <a href="#features">Preview</a> · <a href="#test-a-provider-or-a-routing-group">Start testing</a> · <a href="#reading-the-results">Reading results</a> · <a href="#privacy--usage">Privacy &amp; usage</a> · <b>English</b> · <a href="README_zh.md">简体中文</a></p>
 
@@ -30,6 +30,7 @@ Relays, aggregators and pools of API keys make models easy to get, and make it h
 - **History and trends**: every run is saved in full, so you can see when a model started to change.
 - **Scheduled checks**: automatic checks at an interval, with random jitter, active hours and a daily cap.
 - **Overrides**: pin a few settings for a provider or a family of models; they take precedence over presets.
+- **Notifications**: send results to the desktop, the browser, a webhook, QQ, WeCom, DingTalk, Feishu or Telegram when a check finishes.
 
 Detection only exchanges numbers and never touches your conversations. If you only use official APIs and never go through a relay, you probably won't need it most of the time.
 
@@ -68,9 +69,13 @@ The result shows the verdict, the measured top candidate, the confidence and the
 
 ### Board
 
-A provider × model grid where each cell shows the model's last 12 verdicts: line weight shows severity, color shows the latest verdict. You can tell at a glance which model is off, and whether it's a one-off or ongoing. Routing groups get one cell per member. Show only problems, or run a one-click "Checkup" of every model of a provider or routing group.
+A provider × model grid where each cell shows the model's last 12 verdicts: line weight shows severity, color shows the latest verdict. You can tell at a glance which model is off, and whether it's a one-off or ongoing. Routing groups get one cell per member. Click a number in the summary at the top to show only that verdict; each provider or routing group can be collapsed on its own, or all at once.
 
-<img src="docs/images/en/board.png" width="900" alt="Board: claude-opus-5.5 and gpt-6.2-sol on 星河中转 have kept mismatching lately">
+A "Checkup" tests every model of a provider or routing group in one click. When a provider has several keys, tick the ones to use and the models are handed to the ticked keys in turn. Several checkups running at once are merged into one table on the Detect page, each with its own progress strip and its own Stop.
+
+A model that is no longer in the provider's model list is marked "Delisted": it is greyed out, can no longer be tested, and is left out of the totals, checkups and schedules, while its trend and history stay available. A run where the upstream says the model does not exist is marked "Possibly delisted".
+
+<img src="docs/images/en/board.png" width="900" alt="Board: of 17 models, only gpt-6.2-sol on 星河中转 mismatches">
 
 ### History and trends
 
@@ -78,7 +83,7 @@ Every run saves its prompts, replies, scores, request URL and header names. Filt
 
 Pick one model (or one member of a routing group) and the trend view lays out each run's confidence and verdict over time, and counts problems by hour of day. Whether it has been stable all along, gets swapped now and then, or switched to another model from a certain day, it shows.
 
-<img src="docs/images/en/history.png" width="900" alt="Trend: gpt-6.2-sol on OpenRouter matched in 45 of its last 48 runs and mismatched in 3">
+<img src="docs/images/en/history.png" width="900" alt="Trend: gpt-6.2-sol on 星河中转 mismatched in 3 of its last 28 runs, including the latest">
 
 ### Scheduled checks
 
@@ -98,18 +103,34 @@ A preset is a set of detection settings (API protocol, client mode, reasoning ef
 
 When the API protocol is set to Auto and a specific client is chosen, the plugin prefers that client's protocol: Messages for Claude Code, Responses for Codex, Gemini API for Antigravity. If the provider doesn't support it, the protocol set for the provider in magpie is used instead. If the upstream rejects the request because the protocol isn't supported, the plugin switches to another protocol, retests, and notes this in the result. Choosing Match protocol as the client works the other way round: the client follows the protocol finally used, with Standard API for Chat Completions.
 
-An override pins a few settings for a provider or some models, and takes precedence over the preset. For example, if a relay only exposes the Chat API, pin the API protocol for it; if you want more rounds for the Opus family, pin the round count for `claude-opus-*`. Model names support the `*` wildcard. The effective settings stack in this order, later ones winning:
+An override pins a few settings for a provider or some models, and takes precedence over the preset. For example, if a relay only exposes the Chat API, pin the API protocol for it; if you want more rounds for the Opus family, pin the round count for `claude-opus-*`. Model names support the `*` wildcard. Overrides stack from the top of the list down, so a lower rule wins over the same field in a rule above it; drag the handle on the left to reorder them. The effective settings stack in this order, later ones winning:
 
 ```
-preset → provider override → model override → settings changed by hand for this run
+preset → overrides (top to bottom) → settings changed by hand for this run
 ```
 
 <img src="docs/images/en/overrides.png" width="900" alt="Overrides: pin some settings by provider or by model wildcard">
+
+### Notifications
+
+When a whole batch of checks finishes, the results are summed up in one message and sent to the channels you set up. Notifications are off by default; turn them on in "Settings › Notifications".
+
+| | |
+| :-- | :-- |
+| **Channels** | Desktop (system notification), browser notification, generic webhook, QQ bot (OneBot or the official bot), WeCom, DingTalk, Feishu / Lark and Telegram; add as many as you like |
+| **Which checks notify** | Schedules, manual detection and checkups, each on or off; only schedules by default |
+| **What to send** | Ticked per channel: results, abnormal, undecided, possibly delisted, back to match |
+| **No repeats** | The same issue on the same model (and key) is sent only once within the hours you set |
+
+The title gives the number of problems (e.g. "3 abnormal"), and the body lists the summary and, for each abnormal model, its closest candidate. Desktop notifications are shown by the computer the plugin runs on, even with the page closed, as long as magpie is running; browser notifications only appear when the plugin is opened directly in a browser at its local address. For the official QQ bot, click "Get openid" in Settings and send the bot a message to fill it in. Every channel can send a test first.
+
+<img src="docs/images/en/notify.png" width="900" alt="Notifications: once enabled, each channel picks which kinds of notification it receives">
 
 ### Also
 
 - **Four API protocols**: Chat Completions, Responses, Messages and Gemini API.
 - **Client presets**: make requests carry the traits of Claude Code, Codex or Antigravity.
+- **Key concurrency**: direct requests respect each key's concurrency limit set in magpie.
 - **Reference bank updates**: the reference bank and the detector SDK check for updates automatically (can be turned off); a new bank replaces the old one only after it passes verification.
 - **Interface**: Chinese and English; light, dark or follow the system.
 
@@ -143,8 +164,8 @@ All data stays on your machine under `<magpie config dir>/fingerprint-lab/` (the
 
 | Path | Contents |
 | :-- | :-- |
-| `state.json` | Settings, provider list (without keys), presets, overrides, schedules, client presets |
-| `secrets.json` | Only the keys and sensitive headers of providers added by hand in this plugin |
+| `state.json` | Settings, provider list (without keys), presets, overrides, schedules, client presets, notification settings |
+| `secrets.json` | The keys and sensitive headers of providers added by hand in this plugin, plus notification channel secrets (webhook URLs, bot tokens and the like) |
 | `runs/<id>.json` | The full record of each run |
 | `runs-index.json` | Run summaries read by the board, the list and the trends |
 | `bank/` | Reference bank |
@@ -157,7 +178,7 @@ Only one service instance writes to a data folder at a time; an instance started
 
 The service listens only on `127.0.0.1`, checks `Host` and `Origin`, and its API requires a key generated at random on each start. The interface only shows masked keys (such as `sk-…a1b2`). No API response, log, run record or export contains a key in plain text, and keys echoed back in upstream errors are scrubbed first. For providers in magpie, keys are not copied but read from magpie on every request; subscription and plugin providers send their requests through magpie's local gateway.
 
-The plugin only contacts the API addresses of the providers you test (or magpie's local gateway), the reference bank hosts (`lm.ikale.io` / `cdn.jsdmirror.com`) and the npm registry (`registry.npmjs.org` / `registry.npmmirror.com`, for SDK updates, verified by sha512 after download). There is no telemetry; the last two can be turned off in Settings.
+The plugin only contacts the API addresses of the providers you test (or magpie's local gateway), the reference bank hosts (`lm.ikale.io` / `cdn.jsdmirror.com`) and the npm registry (`registry.npmjs.org` / `registry.npmmirror.com`, for SDK updates, verified by sha512 after download). There is no telemetry; the last two can be turned off in Settings. With notifications on, it also contacts the channel addresses you add; like other secrets, channel secrets show only as "Saved" in the interface and are never sent back.
 
 | | |
 | :-- | :-- |

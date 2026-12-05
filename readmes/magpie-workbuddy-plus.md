@@ -559,6 +559,10 @@ bun install.mjs
 | 0.5.5 起 | 从 0.5.5 起，Magpie 重载更新后的插件时会发现旧版后台服务、请它退出并以新版启动，不用再手动重启（有任务正在执行时会等它跑完，每分钟再试）。 |
 | 0.5.4 或更早 | 从 0.5.4 及更早版本升级时，旧服务还不认识这个请求，需要最后一次结束它（或注销、重启电脑、重启容器）。 |
 
+**v0.8.31 变更**
+
+- 修复 Magpie 侧栏保存设置或手动提交任务后跳回看板的问题：保存后留在设置页，提交任务后保留原页签（[#42](https://github.com/sabercomo/magpie-workbuddy-plus/issues/42)）。
+
 **v0.8.30 变更**
 
 - Windows 后台遇到 PID 已复用的旧锁时，若 `Get-Process` 读不到进程启动时间，改用 CIM 核对。仍无法确认时保留锁，不删除配置和执行记录（[#40](https://github.com/sabercomo/magpie-workbuddy-plus/pull/40)）。
