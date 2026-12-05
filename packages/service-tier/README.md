@@ -35,4 +35,4 @@ A policy magpie doesn't know is read as `pass`, so a typo changes nothing.
 
 For anything conditional — one policy for one model, one agent, one provider — use [param-override](../param-override) with `{"operations":[{"path":"service_tier","mode":"set","value":"flex"}]}` and its conditions.
 
-中文：Sub2API 的「OpenAI Fast/Flex 策略」作为 magpie 网关中间件：一个开关决定 agent 请求里的 `service_tier` 是透传、删除、拒绝还是强制改写，作用于所有 OpenAI Chat/Responses 请求（含 Codex 的 backend 路由）。
+中文：Sub2API 的「OpenAI Fast/Flex 策略」作为 magpie 网关中间件：一个开关决定 agent 请求里的 `service_tier` 是透传、删除、拒绝还是强制改写，作用于 magpie 所路由的 OpenAI Chat/Responses 请求。不作用于 Codex 自有 ChatGPT 登录的请求，所以 `block` 不是花费上限；`force_priority` 约为 OpenAI 标准价的 2 倍，`force_ultrafast` 约 6 倍。
