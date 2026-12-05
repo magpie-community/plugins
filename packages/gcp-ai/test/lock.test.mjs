@@ -3,7 +3,8 @@ import test from "node:test"
 import { mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { abandoned, apart, take } from "../lib/lock.mjs"
+import { abandoned, apart, take, wanted } from "../lib/lock.mjs"
+import { until } from "./until.mjs"
 
 // Two accounts on one Chrome profile are read one after the other, and magpie
 // may run each account's read in a process of its own — so the lock that keeps
@@ -18,7 +19,12 @@ test("a lock held by another process is waited for, then taken", async () => {
     // A second taker does not fail: it waits, and gets the lock once released.
     let taken = false
     const waiter = take(file, { poll: 20 }).then((done) => { taken = true; return done })
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    // The waiter has found the lock held and marked that it waits: it has
+    // tried and did not get it.
+    await until(async () => {
+      assert.equal(taken, false, "the waiter took a lock that is still held")
+      return (await wanted(file)) > 0
+    }, "the waiter's mark")
     assert.equal(taken, false)
     await release()
     const second = await waiter
