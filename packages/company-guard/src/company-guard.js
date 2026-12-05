@@ -1,7 +1,7 @@
 import { sign, scopedSigner, same, validKey } from "./crypto.js";
-import { PROOF, TOKEN_PREFIX, configuredNames, detectNames, directive, escapeRE, expandAllowed, identity, nameFieldValue, namePattern, readProof, taskAliases, validName, webTool } from "./policy.js";
+import { PROOF, TOKEN_PREFIX, configuredNames, detectNameCandidates, directive, escapeRE, expandAllowed, identity, nameFieldCandidate, namePattern, readProof, taskAliases, validName, webTool } from "./policy.js";
 import { inspectRequest, publicContextSafe, safeInput } from "./protocols.js";
-import {resolveAuthorization} from "./session-authorization.js";
+import {approvalReviewTurn,resolveAuthorization} from "./session-authorization.js";
 
 const ESCAPED_STRING = /"[^"\\]*(?:\\.[^"\\]*)+"/g;
 const TOKEN = /\[\[NERO_ORG_[a-f0-9]{24}\]\]/g;
@@ -19,7 +19,7 @@ function addNote(body, protocol) {
   } else if (Array.isArray(body.messages)) body.messages.unshift({role: "system", content: NOTE});
 }
 
-export function prepareRequest(body, ctx) {
+export function prepareRequest(body, ctx, verifiedReview = null) {
   const budget = () => { if (ctx.signal?.aborted) throw new Error("本地处理已取消"); };
   ctx.state.guard = {reverse: Object.create(null), buffers: Object.create(null), ready: false, failed: false};
   try {
@@ -27,7 +27,7 @@ export function prepareRequest(body, ctx) {
     if (!validKey(o.authKey)) { fail(ctx, "尚未配置本地保护密钥"); return; }
     let proof = readProof(body[PROOF], body, o.authKey, ctx);
     delete body[PROOF];
-    const managed = resolveAuthorization(body,ctx);
+    const managed = verifiedReview ?? resolveAuthorization(body,ctx);
     if (managed.managed) proof = managed.record ? {mode:"original",scope:"session_task",coverage:managed.record.coverage,names:managed.record.names,pattern:managed.record.pattern} : null;
     if (!["responses", "chat", "anthropic", "gemini"].includes(ctx.protocol)) throw new Error("不支持的请求协议");
     safeInput(body, ctx.protocol);
@@ -55,27 +55,43 @@ export function prepareRequest(body, ctx) {
     metrics.authorization = ctx.state.guard.authorization;
     metrics.authorizationReason = managed.managed ? managed.reason : proof ? (proof.scope === "session_task" ? "session_task_active" : "turn_grant_active") : (ctx.grantStatus || "no_matching_grant");
     metrics.authorizationCoverage=proof?"names":"none";
-    const names = new Set(configuredNames(o));
-    const aliases = taskAliases(view.slots);
-    for (const n of aliases.names) names.add(n);
+    const configured = configuredNames(o), protectedNames = new Set(configured.map(n=>n.toLowerCase()));
+    const names = new Map();
+    const addCandidate = candidate => {
+      if (!candidate) return;
+      const {name,source,boundaries=[]} = candidate;
+      const prior = names.get(name) || {sources:new Set(),boundaries:new Set()};
+      prior.sources.add(source); for (const boundary of boundaries) prior.boundaries.add(boundary);
+      names.set(name,prior);
+    };
+    for (const name of configured) addCandidate({name,source:"configured"});
+    const aliases = taskAliases(view.slots,protectedNames);
+    for (const name of aliases.names) addCandidate({name,source:"declared_alias"});
     metrics.taskAliases = aliases.names.length;
     metrics.aliasConflicts = aliases.conflicts;
     metrics.aliasLimitReached = aliases.limited;
-    if(!proof?.pattern)for (const n of allowed) names.add(n);
+    if(!proof?.pattern)for (const name of allowed) addCandidate({name,source:"turn_directive"});
     for (const s of view.slots) {
       budget();
       const text = s.owner[s.key];
-      for (const n of detectNames(text)) names.add(n);
-      if (s.nameField) { const name = nameFieldValue(text, s.nameField); if (name) names.add(name); }
+      for (const candidate of detectNameCandidates(text,protectedNames)) addCandidate(candidate);
+      if (s.nameField) addCandidate(nameFieldCandidate(text,s.nameField,protectedNames));
       // Historical control text is a recognition hint, never an authorization.
-      if (s.source === "user") for (const n of directive(text)?.names || []) names.add(n);
+      if (s.source === "user") for (const name of directive(text)?.names || []) addCandidate({name,source:"turn_directive"});
       if (text.includes("\\u")) for (const q of text.matchAll(ESCAPED_STRING)) {
         let t; try { t = JSON.parse(q[0]); } catch { continue; }
-        for (const n of detectNames(t)) names.add(n);
+        for (const candidate of detectNameCandidates(t,protectedNames)) addCandidate(candidate);
       }
 
     }
-    const candidates = [...names].filter(n => typeof n === "string" && n.length >= 2).sort((a, b) => b.length - a.length);
+    const candidates = [...names.keys()].filter(n => typeof n === "string" && n.length >= 2).sort((a, b) => b.length - a.length);
+    const recognition = ctx.state.guard.recognition = Object.create(null), folded = new Map();
+    for (const [name,info] of names) {
+      const key = name.toLowerCase(), prior = folded.get(key) || {sources:new Set(),boundaries:new Set()};
+      for (const source of info.sources) prior.sources.add(source);
+      for (const boundary of info.boundaries) prior.boundaries.add(boundary);
+      folded.set(key,prior);
+    }
     const pattern = candidates.length ? namePattern(candidates) : "";
     const matcher = candidates.length ? new RegExp("\\[\\[NERO_ORG_[a-f0-9]{24}\\]\\]|(?:" + pattern + ")", "gi") : null;
     const prefixMatcher = candidates.length ? new RegExp(namePattern([...new Set(candidates.map(n=>n.slice(0,2)))]),"i") : null;
@@ -100,6 +116,8 @@ export function prepareRequest(body, ctx) {
       matched.add(name); metrics.matchedNames = matched.size;
       if (allow && allowedFold.has(name.toLowerCase())) { metrics.allowedOccurrences++; return name; }
       const token = tokenFor(name);
+      const info = folded.get(name.toLowerCase());
+      if (info) recognition[token] = {sources:[...info.sources],boundaries:[...info.boundaries].filter(b=>b!=="uncertain" || !info.sources.has("configured"))};
       metrics.replacements++; metrics.scopes[currentScope].replacements++;
       return token;
     };
@@ -153,7 +171,7 @@ export function prepareRequest(body, ctx) {
 }
 
 function restore(text, state, json = false) {
-  if (typeof text !== "string") return text;
+  if (typeof text !== "string" || !text.includes(TOKEN_PREFIX)) return text;
   return text.replace(TOKEN, token => {
     const name = state.reverse[token];
     if (name !== undefined && state.restoredTokens) state.restoredTokens[token] = true;
@@ -172,6 +190,9 @@ function whole(value, state, depth = 0, data = false) {
 
 function chunk(text, state, key, json = false, final = false) {
   if (typeof text !== "string") return text;
+  // Most deltas carry ordinary text. A pending split label must still take
+  // the full path, even when this fragment has no opening bracket of its own.
+  if (!state.buffers[key] && !text.includes("[")) return text;
   let value = (state.buffers[key] || "") + text;
   state.buffers[key] = "";
   if (!final) {
@@ -203,7 +224,10 @@ function streamError(ctx, state) {
 export function onEvent(ev, ctx) {
   const state = ctx.state.guard;
   if (!state?.ready) return;
-  if (!Object.keys(state.reverse).length) { if (terminalEvent(ev, ctx.protocol)) receiptEvent(state, "reply_processed", terminalOK(ev), terminalOK(ev) ? "processed" : "upstream_incomplete", terminalLabel(ev, ctx.protocol)); return; }
+  // The restoration map is fixed after request preparation. Do not enumerate
+  // all names again for every delta in a long response.
+  state.hasNames ??= Object.keys(state.reverse).length > 0;
+  if (!state.hasNames) { if (terminalEvent(ev, ctx.protocol)) receiptEvent(state, "reply_processed", terminalOK(ev), terminalOK(ev) ? "processed" : "upstream_incomplete", terminalLabel(ev, ctx.protocol)); return; }
   if (state.failed) return null;
   try {
     if (ctx.protocol === "responses") {
@@ -290,6 +314,13 @@ export function onRequest(body, ctx) {
     if (!same(sign(key, envelope.payload), envelope.mac)) throw new Error("本地脱敏处理结果签名不匹配");
     const p = JSON.parse(envelope.payload), now = Date.now();
     if (p.v !== 1 || p.protocol !== ctx.protocol || p.expires < now || p.expires > now + 30000 || p.thread !== (identity(body)?.thread || "")) throw new Error("本地脱敏结果已失效");
+    if (p.review) {
+      const turn = approvalReviewTurn(body.client_metadata);
+      const matching = ctx.options?.sessionAuthorizations?.filter(e => e.session === p.session);
+      if (!turn || turn.thread !== p.review.thread || turn.turn !== p.review.turn ||
+          (ctx.session && ctx.session !== p.session) || matching?.length !== 1 || matching[0].mac !== p.review.grantMac)
+        throw new Error("后台审批来源或授权已变化，请重试");
+    }
     if (p.error) throw new Error(p.error);
     const reverse = Object.create(null);
     for (const [token, name] of Object.entries(p.reverse || {})) {

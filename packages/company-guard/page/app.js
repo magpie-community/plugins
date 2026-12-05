@@ -52,7 +52,7 @@ async function showDetail(r,tr,button) {
   cell.append(el('div','替换内容','detail-title'),content);content.append(el('p','正在读取本机明细…','detail-message'));
   for(const [k,v] of [['智能体',r.agentLabel || '来源未记录'],['处理结果',label(statusOf(r))],['同步检查',r.requestChecked?'已确认':'缺少确认'],['回复处理',r.replyProcessingOK===true?'成功':r.replyProcessingOK===false?'未成功':'缺少确认'],['完成确认',r.completionSource==='stream'?'流式回复已正常结束':r.hostCompletionObserved===true?'宿主已完成':r.hostCompletionObserved===false?'调用未完成':'尚未取得']])meta.append(el('span',k+'：'+v));
   for(const [key,s] of Object.entries(r.scopes || {}))meta.append(el('span',`${scopeNames[key] || key} ${s.replacements} 处 / 检查 ${s.checkedTexts} 段`));
-  const reasonNames={session_all_active:'全部名称授权有效',session_names_active:'指定名单授权有效',task_not_active:'授权已失效',task_request_too_large:'请求超出授权检查容量',grant_state_unavailable:'授权记录暂不可用',request_identity_unavailable:'无法核验授权身份',authorization_invalid:'授权校验未通过',session_revoked:'此会话已恢复脱敏',task_identity_mismatch:'会话或工作目录不匹配',session_active:'会话授权有效',session_task_active:'会话授权有效',turn_grant_active:'本轮授权有效',no_matching_grant:'没有匹配授权'};
+  const reasonNames={session_all_active:'全部名称授权有效',session_names_active:'指定名单授权有效',task_not_active:'授权已失效',task_request_too_large:'请求超出授权检查容量',grant_state_unavailable:'授权记录暂不可用',request_identity_unavailable:'无法核验授权身份',review_all_active:'已核验为本会话的后台审批，全部名称放行',review_names_active:'已核验为本会话的后台审批，按名单放行',review_identity_unverified:'未核实后台审批所属会话或目录，默认脱敏',independent_approval_review:'独立工具审批请求，按默认规则脱敏',authorization_invalid:'授权校验未通过',session_revoked:'此会话已恢复脱敏',task_identity_mismatch:'会话或工作目录不匹配',session_active:'会话授权有效',session_task_active:'会话授权有效',turn_grant_active:'本轮授权有效',no_matching_grant:'没有匹配授权'};
   meta.append(el('span','保护方式：'+({original:'按授权放行',public_lookup:'公开查询范围放行',masked:'默认脱敏'}[r.authorization]||'未记录')),el('span','授权范围：'+({all:'全部名称',names:'指定名单',none:'无'}[r.authorizationCoverage]||'未记录')),el('span','放行处数：'+(r.authorization==='original'&&r.authorizationCoverage==='all'?'全部名称授权，不逐项统计':count(r.allowedOccurrences))),el('span','授权核对：'+(reasonNames[r.authorizationReason]||'详见当前授权范围')));
   meta.append(el('span','采用自动简称：'+count(r.taskAliases)),el('span','简称冲突：'+count(r.aliasConflicts)));
   if(r.aliasLimitReached||r.aliasConflicts)cell.append(el('p','部分自动简称未采用：'+(r.aliasLimitReached?'超过本次识别数量上限。':'存在指向不同主体的冲突。')+'请核对材料，必要时补充自定义规则。','detail-message'));
@@ -65,7 +65,14 @@ async function showDetail(r,tr,button) {
     if(!d.available){content.append(el('p','未保留明细或已过期。新请求的原名称与代号可查看 30 分钟，重启后清空。','detail-message'));return;}
     if(!d.pairs.length){content.append(el('p','本次没有名称替换。','detail-message'));return;}
     const table=el('table',undefined,'pairs'),head=el('thead'),hr=el('tr');hr.append(el('th','替换前'),el('th','替换后的代号'));head.append(hr);table.append(head);const body=el('tbody');
-    for(const pair of d.pairs){const line=el('tr');line.append(el('td',pair.original),el('td',pair.token,'mono'));body.append(line);}table.append(body);content.append(table);
+    const sourceLabels={configured:'自定义规则',explicit_field:'明确名称字段',automatic:'内置全称识别',declared_alias:'材料中的简称关系',turn_directive:'本轮名称指令'};
+    const boundaryLabels={sentence_prefix:'已排除句子前缀',numbering:'已排除有分隔的编号',leading_digits:'已按中文名称规则分离数字或连字符',chinese_length_limit:'已按中文全称20汉字上限截取',uncertain:'边界待核实，已保守脱敏'};
+    for(const pair of d.pairs){
+      const line=el('tr'),name=el('td',pair.original),sources=(pair.sources||[]).map(s=>sourceLabels[s]).filter(Boolean),boundaries=(pair.boundaries||[]).map(s=>boundaryLabels[s]).filter(Boolean);
+      const notes=[sources.length?'来源：'+sources.join('、'):'',...boundaries].filter(Boolean);
+      if(notes.length)name.append(el('small',notes.join(' · '),'recognition-note'));
+      line.append(name,el('td',pair.token,'mono'));body.append(line);
+    }table.append(body);content.append(table,el('p','识别来源用于定位规则依据，不代表已经人工核实；缺少可靠边界的名称仍保守脱敏。','detail-message'));
     expiryTimer=setTimeout(()=>{if(expanded===r.id)content.replaceChildren(el('p','明细已过期，回执数量仍可核对。','detail-message'));},Math.max(0,d.expiresAt-Date.now()));
   } catch {if(expanded===r.id)content.replaceChildren(el('p','明细服务暂时不可用，请稍后刷新重试。','detail-message'));}
 }
@@ -83,7 +90,18 @@ function render() {
   for(const r of rows){
     const tr=el('tr'),d=new Date(r.at),time=el('td',Number.isNaN(d.getTime())?'未知':d.toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}));time.title=r.at || '';tr.append(time);
     tr.append(el('td',r.agentLabel || '来源未记录','agent-source'));
-    const ids=el('td'),task=el('span',r.taskTitle||'会话 '+short(r.task||r.thread),'task-name');task.title=r.taskTitle||r.task||r.thread||'未知';ids.append(task,el('span',short(r.task||r.thread)+' / '+short(r.id),'mono muted'));ids.title=(r.task||r.thread||'未知')+' / '+r.id;tr.append(ids);
+    const ids=el('td'),task=el('span',r.taskTitle||'会话 '+short(r.task||r.thread),'task-name');task.title=r.taskTitle||r.task||r.thread||'未知';const review=r.requestSource==='guardian_review'||r.authorizationReason==='independent_approval_review';
+    if(review){
+      const heading=el('div',undefined,'receipt-task-heading');
+      let label='后台审批';
+      if(r.preparedStatus==='failed')label+=' · 处理失败';
+      else if(r.authorization==='original')label+=r.authorizationCoverage==='all'?' · 已放行':' · 按名单放行';
+      else if(r.replacements>0)label+=' · 已脱敏';
+      else if(r.replacements===0)label+=' · 未命中';
+      const badge=el('span',label,'review-request-badge');
+      heading.append(task,badge);ids.append(heading);
+    }else ids.append(task);
+    ids.append(el('span',short(r.task||r.thread)+' / '+short(r.id),'mono muted'));ids.title=(r.task||r.thread||'未知')+' / '+r.id;tr.append(ids);
     tr.append(el('td',count(r.replacedNames)+' / '+count(r.replacements),'number'),el('td',count(r.restoredNames),'number'),el('td',r.processingMs==null?'—':r.processingMs+' ms','number'));
     const cell=el('td'),button=el('button','查看','view');button.type='button';button.setAttribute('aria-label','查看请求 '+short(r.id));button.setAttribute('aria-expanded','false');button.addEventListener('click',()=>showDetail(r,tr,button));cell.append(button);tr.append(cell);body.append(tr);
   }

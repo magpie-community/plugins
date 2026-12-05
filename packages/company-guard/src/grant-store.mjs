@@ -4,7 +4,7 @@ import path from "node:path";
 import os from "node:os";
 import { createHash, randomBytes } from "node:crypto";
 import {inspectRequest} from "./protocols.js";
-import {sessionIdentity, sessionWorkspace} from "./session-authorization.js";
+import {AUTHORIZATION_ENTRY_LIMIT, readAuthorization, sessionIdentity, sessionWorkspace} from "./session-authorization.js";
 
 export const hash = s => createHash("sha256").update(s).digest("hex");
 export const configRoot = () => path.join(path.isAbsolute(process.env.XDG_CONFIG_HOME || "") ? process.env.XDG_CONFIG_HOME : path.join(os.homedir(), ".config"), "magpie");
@@ -27,6 +27,62 @@ export async function readGrant(root, session) {
     return record;
   } finally { await f.close(); }
 }
+// Use the local Codex session header to authenticate the relationship. Request
+// text and the display task label are never evidence of the review workspace.
+async function reviewHeader(thread) {
+  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(thread)) return null;
+  const started = parseInt(thread.slice(0, 13).replace("-", ""), 16);
+  const home = process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
+  const matches = [];
+  for (const offset of [0, -1, 1]) {
+    const day = new Date(started + offset * 86400000).toISOString().slice(0,10).replaceAll("-", "/");
+    const dir = path.join(home, "sessions", day);
+    let names;
+    try { names = await fs.readdir(dir); } catch (error) { if (error.code === "ENOENT") continue; throw error; }
+    for (const name of names) {
+      if (name.startsWith("rollout-") && name.endsWith("-" + thread + ".jsonl")) matches.push(path.join(dir,name));
+    }
+  }
+  if (matches.length !== 1 || await fs.realpath(matches[0]) !== matches[0]) return null;
+  const file = await fs.open(matches[0], constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.uid !== process.getuid() || (stat.mode & 0o022)) return null;
+    const buffer = Buffer.alloc(256 * 1024);
+    for (let pos = 0; pos < buffer.length;) {
+      const {bytesRead} = await file.read(buffer, pos, Math.min(8192, buffer.length - pos), pos);
+      if (!bytesRead) return null;
+      const end = buffer.subarray(pos,pos+bytesRead).indexOf(10);
+      if (end >= 0) {
+        const header = JSON.parse(buffer.toString("utf8",0,pos+end));
+        return header.type === "session_meta" ? header.payload : null;
+      }
+      pos += bytesRead;
+    }
+    return null;
+  } finally { await file.close(); }
+}
+
+export async function reviewAuthorization(receipt, ctx) {
+  const masked = reason => ({managed:true,record:null,reason});
+  if (receipt.requestSource !== "guardian_review") return null;
+  const entries = ctx.options?.sessionAuthorizations;
+  if (!Array.isArray(entries) || entries.length > AUTHORIZATION_ENTRY_LIMIT) return masked("independent_approval_review");
+  const matching = entries.filter(e => e?.session === ctx.session);
+  if (matching.length !== 1) return masked("independent_approval_review");
+  const record = readAuthorization(matching[0], ctx.options.authKey);
+  if (!record || record.state !== "active" || record.allowApprovalReview !== true) return masked("independent_approval_review");
+  try {
+    const header = await reviewHeader(receipt.thread);
+    if (header?.source?.subagent?.other === "guardian" && header.thread_source === "guardian_review" &&
+        header.id === receipt.thread && header.parent_thread_id === ctx.session && header.cwd === record.workspace &&
+        (!ctx.cwd || ctx.cwd === record.workspace)) {
+      return {managed:true,record,mac:matching[0].mac,reason:record.coverage === "all" ? "review_all_active" : "review_names_active"};
+    }
+  } catch { /* Missing or malformed local metadata keeps the request masked. */ }
+  return masked("review_identity_unverified");
+}
+
 export async function writeGrant(root, session, record) {
   await secureDir(root, true); await secureDir(path.join(root, "grants"), true);
   const file = grantPath(root, session), temp = file + "." + randomBytes(8).toString("hex");
