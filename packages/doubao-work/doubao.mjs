@@ -1271,6 +1271,9 @@ export class Doubao {
     const old = this.modelList()
     let rows = null
     try { rows = listOf(await page.eval(LIST)) } catch {}
+    // brief_list sends a model's tags whole on every read: one it tagged
+    // says its rate, or that it has none ("小额免费") (#1798)
+    const tagged = new Set((rows ?? []).filter((r) => r.lines).map((r) => r.label))
     let menu = null
     if (!rows || inTask) {
       if (!inTask) {
@@ -1285,10 +1288,10 @@ export class Doubao {
     else if (menu) rows = rows.map((r) => ({ ...r, rate: rateIn(menu, r.label, rows) }))
     const table = tableFrom(rows)
     // a model whose multiple the menu didn't show this time keeps the one
-    // it showed before
+    // it showed before, unless brief_list tagged it
     for (const m of Object.values(table)) {
       const was = Object.values(old).find((o) => o?.label === m.label)
-      if (!(m.rate > 0) && was?.rate > 0) m.rate = was.rate
+      if (!(m.rate > 0) && was?.rate > 0 && !tagged.has(m.label)) m.rate = was.rate
     }
     this.#save(table)
     return table
