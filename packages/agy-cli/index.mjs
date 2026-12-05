@@ -3658,6 +3658,7 @@ class Proc {
         if (!session || typeof session !== "object") throw new Error("empty session/resume result")
         this.sessionId = this.resumeFrom.sessionId
         noteSession(this.sessionId)
+        holdSession(this.convKey, this.sessionId)
         this.resumed = true
         this.hasSentFirstTurn = true
         this.expectedMessages = this.resumeFrom.expectedMessages.map((message) => ({ ...message }))
@@ -3674,6 +3675,7 @@ class Proc {
       if (!session?.sessionId) throw new Error("agy session/new returned no sessionId")
       this.sessionId = session.sessionId
       noteSession(this.sessionId, this.agyDir)
+      holdSession(this.convKey, this.sessionId)
     }
     this.phases.session_ms = Date.now() - opened
     // A resumed session reports the account default; always apply the selection.
@@ -4673,6 +4675,8 @@ class Proc {
       readTool: (this.tools.find((item) => /^(?:read|read_file|view|view_file)$/i.test(item.name)) ??
         this.tools.find((item) => /read|view/i.test(item.name)))?.name ?? "",
       here: this.clientHere === true,
+      // this conversation's own saved outputs only (plugins#2027)
+      sessions: sessionsHeld(this),
     })
     if (spilled) {
       socket.end(JSON.stringify({ result: spilled }) + "\n")
@@ -7802,7 +7806,43 @@ function rekeyProc(proc, newKey) {
   unpark(oldKey)
   proc.convKey = newKey
   pool.set(newKey, proc)
+  // the same conversation under its new key: the sessions it held are
+  // still its own
+  for (const sessionId of heldSessions.get(oldKey) ?? []) holdSession(newKey, sessionId)
   return proc
+}
+
+// The agy sessions each conversation has held, by its key (plugins#2027).
+// A tool output agy saved under one of them is the conversation's own, and
+// spilledOutput reads only those for it: every conversation's agy on one
+// folder shares its brain/, so any other session's folder holds another
+// conversation's tool results (another gateway client's, when magpie serves
+// several). A conversation replayed into a new session (its agy lost, or
+// taken by another conversation: Proc.reuse) may still be told to read a
+// file of the one before, so every session it held counts, and only those:
+// a session a Proc held for another conversation stays under that one's key.
+// Kept in memory: after the bridge restarts, a conversation holds the
+// session it resumes or opens from then on.
+const HELD_SESSIONS_PER_KEY = 64
+const HELD_SESSION_KEYS = 4096
+const heldSessions = new Map()
+
+function holdSession(convKey, sessionId) {
+  if (typeof convKey !== "string" || !convKey || typeof sessionId !== "string" || !sessionId) return
+  const held = heldSessions.get(convKey) ?? new Set()
+  // the newest last: a long-lived conversation keeps its latest sessions
+  heldSessions.delete(convKey)
+  held.delete(sessionId)
+  held.add(sessionId)
+  while (held.size > HELD_SESSIONS_PER_KEY) held.delete(held.values().next().value)
+  heldSessions.set(convKey, held)
+  while (heldSessions.size > HELD_SESSION_KEYS) heldSessions.delete(heldSessions.keys().next().value)
+}
+
+function sessionsHeld(proc) {
+  const held = new Set(heldSessions.get(proc.convKey) ?? [])
+  if (proc.sessionId) held.add(proc.sessionId)
+  return held
 }
 
 
