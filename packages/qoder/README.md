@@ -503,6 +503,18 @@ A sign-in reads the user info, and a renewal reads it again (outside the token l
 so an account stored by an earlier version shows the phone on the card at its next
 renewal. A failed read changes nothing and never costs a sign-in.
 
+## Dedicated credit packages (since 0.2.91)
+
+A package in the usage's `dedicatedResourcePackages` (SOTA Exclusive
+Credits, QBot Exclusive Credits) is a window named as Qoder's own panel
+names it: the English title in its `displayLabels`, else the title it has
+in another language, else its `name` (an internal id such as
+`act-20261203-307`, #2058). What is left in it and its `expiresAt` are the
+window's `runsOut` and `runsOutAt`, so magpie says when it lapses. Each is
+spent first on one model or agent only, so it is set aside: one used up
+doesn't stop the account, and "Total credits" counts only the plan, add-on
+and shared credits.
+
 ## QwenWork (千问办公)
 
 `QwenWork` and `QwenWork 企业版` serve Alibaba's own QwenWork (qwenwork.cn)
