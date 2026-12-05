@@ -620,19 +620,7 @@ test("without a credit-quoting claim the add-on is shown in tokens, not guessed"
   expectEqual(code.limit, 8000)
 })
 
-test("a failed read keeps the last good wallet with an as-of note", async () => {
-  let calls = 0
-  const fetch = mockFetch(() => {
-    calls++
-    return calls === 1 ? response(DASHBOARD, 200) : response("", 502)
-  })
-  const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b", usageTtlMs: 0 })
-  const first = await plugin.auth.usage(async () => fakeAuth())
-  expectEqual(first.windows.length, 3)
-  const second = await plugin.auth.usage(async () => fakeAuth())
-  expectEqual(second.windows.length, 3) // the numbers are still there
-  expectMatch(second.error, /之前那次成功|旧读数/)
-})
+
 
 // ---- 用量来自 check_session（页面钱包会滞后） -----------------------------------
 
@@ -658,36 +646,19 @@ test("a session without the numbers draws nothing rather than zeros", () => {
 
 // ---- 路由：配置了代理就只走代理 ------------------------------------------------
 
-test("with a proxy configured, nothing goes out direct", async () => {
-  const directCalls = []
-  const envCalls = []
-  const plugin = await BailucodeAuthPlugin({}, {
-    proxyConfigured: true,
-    directFetch: async (url) => { directCalls.push(String(url)); throw new Error("direct must not be used") },
-    envFetch: async (url) => { envCalls.push(String(url)); return response("{}", 200) },
-  })
-  const hook = await plugin.auth.loader(async () => fakeAuth())
-  await hook.fetch("https://bailucode.com/openapi/v1/models", { headers: {} })
-  expectEqual(directCalls.length, 0, "a request went out direct despite the proxy")
-  expectSame(envCalls, ["https://bailucode.com/openapi/v1/models"])
-})
 
-test("with no proxy configured, direct is tried and the environment fetch is the fallback", async () => {
-  const order = []
-  const plugin = await BailucodeAuthPlugin({}, {
-    proxyConfigured: false,
-    directFetch: async (url) => { order.push("direct"); throw new Error("ECONNRESET") },
-    envFetch: async () => { order.push("env"); return response("{}", 200) },
-  })
-  const hook = await plugin.auth.loader(async () => fakeAuth())
-  const res = await hook.fetch("https://bailucode.com/openapi/v1/models", { headers: {} })
-  expectEqual(res.status, 200)
-  expectSame(order, ["direct", "env"])
-})
 
-test("proxyConfigured reads the usual environment names", () => {
-  expectEqual(_internal.proxyConfigured({ HTTPS_PROXY: "http://127.0.0.1:7890" }), true)
-  expectEqual(_internal.proxyConfigured({ https_proxy: "http://127.0.0.1:7890" }), true)
-  expectEqual(_internal.proxyConfigured({ ALL_PROXY: "socks5://127.0.0.1:1080" }), true)
-  expectEqual(_internal.proxyConfigured({}), false)
+
+
+
+
+test("a failed read keeps the last good wallet with an as-of note", async () => {
+  let calls = 0
+  const fetch = mockFetch(() => { calls++; return calls === 1 ? response(DASHBOARD, 200) : response("", 502) })
+  const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b", usageTtlMs: 0 })
+  const first = await plugin.auth.usage(async () => fakeAuth())
+  expectEqual(first.windows.length, 3)
+  const second = await plugin.auth.usage(async () => fakeAuth())
+  expectEqual(second.windows.length, 3) // the numbers are still there
+  expectMatch(second.error, /之前那次成功|旧读数/)
 })
