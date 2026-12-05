@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>codex工具箱</title>
+  <style>
+    :root { color-scheme: light dark; }
+    html, body { height: 100%; margin: 0; }
+    body { display:grid; place-items:center; align-content:center; gap:12px; padding:24px; box-sizing:border-box; font:14px/1.6 "PingFang SC","Microsoft YaHei",system-ui,sans-serif; color:var(--magpie-fg,CanvasText); background:var(--magpie-bg,Canvas); }
+    .box { max-width:480px; border:2px solid #1D1B3A; border-radius:20px; padding:20px; background:#FFF7E8; color:#1D1B3A; box-shadow:4px 4px 0 #1D1B3A; }
+    b { font-size:18px; }
+    span { color:#5D5A82; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <b>codex工具箱</b><br>
+    <span id="msg">正在连接本地服务…</span>
+  </div>
+  <script src="_magpie/bridge.js"></script>
+  <script src="boot.js"></script>
+</body>
+</html>

@@ -1,0 +1,64 @@
+{
+  "name": "@magpie-community/page-codex-toolbox",
+  "version": "0.10.0",
+  "description": "Codex 工具箱：注入 / 皮肤 / 任务仪表盘三个开关，由本插件的本地服务托管。A Codex toolbox page: inject, skin and task-dashboard switches, hosted by the plugin's own local service.",
+  "type": "module",
+  "main": "./index.mjs",
+  "scripts": {
+    "test": "node --test test/",
+    "check": "node --check index.mjs && node --check lib/toml.mjs && node --check lib/config.mjs && node --check lib/takeover.mjs && node --check lib/chatgpt-compat.mjs && node --check lib/virtual-auth.mjs && node --check lib/compat-daemon.mjs && node --check lib/launch-env.mjs && node --check lib/cert.mjs && node --check lib/tls-bundle.mjs && node --check lib/hosts.mjs && node --check lib/ui-service.mjs && node --check lib/hidden-command.mjs && node --check lib/unlock.js && node --check page/boot.js"
+  },
+  "license": "MIT",
+  "engines": {
+    "node": ">=22",
+    "magpie": ">=0.1.1340"
+  },
+  "keywords": [
+    "magpie",
+    "magpie-page",
+    "magpie-plugin",
+    "codex",
+    "config"
+  ],
+  "files": [
+    "index.mjs",
+    "lib/",
+    "page/",
+    "ui/",
+    "compat/",
+    "hosts/",
+    "README.md",
+    "LICENSE"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/codex-toolbox"
+  },
+  "magpie": {
+    "name": "codex工具箱",
+    "summary": {
+      "zh": "三个开关：注入（局部补丁 config.toml + CDP 接管）、皮肤、任务仪表盘；后两者由本地服务托管各自的后台宿主。",
+      "en": "Three switches: inject (config.toml patch + CDP takeover), skin, and task dashboard; the last two are hosted by the local service."
+    },
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTgiIGZpbGw9IiNGRkY3RTgiIHN0cm9rZT0iIzFEMUIzQSIgc3Ryb2tlLXdpZHRoPSI0Ii8+PHJlY3QgeD0iMTIiIHk9IjEzIiB3aWR0aD0iNDAiIGhlaWdodD0iMTAiIHJ4PSI0IiBmaWxsPSIjRkY2QTNEIiBzdHJva2U9IiMxRDFCM0EiIHN0cm9rZS13aWR0aD0iMyIvPjxyZWN0IHg9IjEyIiB5PSIzMSIgd2lkdGg9IjQwIiBoZWlnaHQ9IjEwIiByeD0iNCIgZmlsbD0iIzFGOUU5MiIgc3Ryb2tlPSIjMUQxQjNBIiBzdHJva2Utd2lkdGg9IjMiLz48cGF0aCBkPSJNMTIgNTBoMTciIHN0cm9rZT0iIzFEMUIzQSIgc3Ryb2tlLXdpZHRoPSI0IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48L3N2Zz4NCg==",
+    "permissions": [],
+    "page": {
+      "title": "codex工具箱",
+      "titles": {
+        "zh": "codex工具箱",
+        "en": "Codex Toolbox"
+      },
+      "file": "page/index.html",
+      "icon": "page/icon.svg",
+      "service": {
+        "port": 4399,
+        "option": "port"
+      }
+    },
+    "options": {
+      "port": 4399,
+      "compatPort": 8000
+    }
+  }
+}
