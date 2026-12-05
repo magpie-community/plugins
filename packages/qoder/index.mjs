@@ -1059,6 +1059,11 @@ function modelInfo(raw) {
       }
       const rank = (s) => (EFFORT_ORDER.includes(s) ? EFFORT_ORDER.indexOf(s) : EFFORT_ORDER.length)
       m.efforts.sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0))
+      // A model whose thinking can be turned off (thinking_config.disabled
+      // != null, i.e. !m.alwaysThinks) also offers "none": effortFor already
+      // turns thinking off for it, but variants never listed it, so Magpie
+      // rewrote a "none" request to the lowest effort instead (#1483).
+      if (!m.alwaysThinks) m.efforts.push("none")
     }
   }
   return m
