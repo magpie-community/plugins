@@ -39,21 +39,20 @@ test("parseAuthFile maps the CLI file without exposing raw text", () => {
 });
 
 test("resolveAuthFilePath expands only the current user's home and absolute paths", () => {
-  const env = { HOME: "/home/alice" };
+  const home = join("/home", "alice");
+  const absolute = join("/var", "lib", "atomcode", "auth.toml");
+  const env = { HOME: home };
   assert.equal(
     resolveAuthFilePath(undefined, env),
-    "/home/alice/.atomcode/auth.toml",
+    join(home, ".atomcode", "auth.toml"),
   );
-  assert.equal(resolveAuthFilePath("", env), "/home/alice/.atomcode/auth.toml");
-  assert.equal(resolveAuthFilePath("~", env), "/home/alice");
+  assert.equal(resolveAuthFilePath("", env), join(home, ".atomcode", "auth.toml"));
+  assert.equal(resolveAuthFilePath("~", env), home);
   assert.equal(
     resolveAuthFilePath("~/.atomcode/custom.toml", env),
-    "/home/alice/.atomcode/custom.toml",
+    join(home, ".atomcode", "custom.toml"),
   );
-  assert.equal(
-    resolveAuthFilePath("/var/lib/atomcode/auth.toml", env),
-    "/var/lib/atomcode/auth.toml",
-  );
+  assert.equal(resolveAuthFilePath(absolute, env), absolute);
 });
 
 test("resolveAuthFilePath rejects relative, NUL, oversized and other-user paths", () => {
