@@ -10,8 +10,8 @@
 
 | 供应商 id | 登录方式 | 上游 host | 模型引用 |
 |---|---|---|---|
-| `autoclaw` | Google / z.ai 网页 OAuth | `autoglm-api.autoglm.ai` | `autoclaw/zai_auto` 等 |
-| `autoclaw-cn` | 手机验证码（+86） | `autoglm-api.zhipuai.cn` | `autoclaw-cn/zai_auto` 等 |
+| `autoclaw` | Google / z.ai 网页 OAuth、粘贴 accessToken | `autoglm-api.autoglm.ai` | `autoclaw/zai_auto` 等 |
+| `autoclaw-cn` | 手机验证码（+86）、粘贴 accessToken | `autoglm-api.zhipuai.cn` | `autoclaw-cn/zai_auto` 等 |
 
 两个供应商都支持 magpie 的多账号、故障切换、token 自动轮换与积分余额显示。实测可用的 4 个在线模型为带前缀的 routeModelId（`zai_` 智谱 / `zaicoding_` coding plan）：
 
@@ -27,13 +27,16 @@
 
 ```sh
 magpie plugin add @magpie-community/opencode-autoclaw-auth
-magpie plugin login autoclaw                   # Google / z.ai 网页登录
-magpie plugin login autoclaw-cn                # 手机验证码
+magpie plugin login autoclaw "AutoClaw 网页登录（Google / z.ai）"   # Google / z.ai 网页登录
+magpie plugin login autoclaw-cn "AutoClaw 手机验证码登录（国内）"   # 手机验证码
+magpie plugin login autoclaw "AutoClaw 粘贴 accessToken 登录"      # 直接贴 accessToken
 magpie provider test autoclaw zai_auto
 magpie quota                                   # 积分余额
 ```
 
 OpenCode 同样可加载（`opencode auth login`）。登录信息保存在 magpie 的 `plugin-auth.json`（600 权限）/ OpenCode 的 `auth.json`。
+
+**粘贴 accessToken 登录**：手上已有可用 AT（网页端或桌面端抓到的）时可以跳过验证码与本地 OAuth，直接贴进登录框，`Bearer ` 前缀自动剥掉。refreshToken 可留空——**没有它，token 到期后要重新粘贴登录**；带 RT 的账号照常自动轮换。贴进去的 token 会先向上游确认，无效的直接拒绝。命令行不带方法名时 magpie 会列出两种登录方式让你选。
 
 **对话端点**：`POST {host}/autoclaw-proxy/proxy/autoclaw/v1/chat/completions`，`X-Authorization: Bearer <access token>` 鉴权（与登录/积分接口各自的头分开）。token 过期前自动轮换——refresh token 一次一换，`auth.refresh` 钩子交给 magpie 串行化，同一令牌的刷新在途共享（60 秒内复用），**不会双花**；轮换结果记入内存兜底，写回失败也不丢。
 

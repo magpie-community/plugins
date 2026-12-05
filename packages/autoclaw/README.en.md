@@ -10,8 +10,8 @@ One package registers two providers, split by where the account lives:
 
 | Provider id | Sign-in | Upstream host | Model refs |
 |---|---|---|---|
-| `autoclaw` | Google / z.ai web OAuth | `autoglm-api.autoglm.ai` | `autoclaw/zai_auto` etc. |
-| `autoclaw-cn` | Phone SMS (+86) | `autoglm-api.zhipuai.cn` | `autoclaw-cn/zai_auto` etc. |
+| `autoclaw` | Google / z.ai web OAuth, pasted access token | `autoglm-api.autoglm.ai` | `autoclaw/zai_auto` etc. |
+| `autoclaw-cn` | Phone SMS (+86), pasted access token | `autoglm-api.zhipuai.cn` | `autoclaw-cn/zai_auto` etc. |
 
 Both providers support magpie's multi-account pools, failover, automatic token rotation and credit balance display. 4 online models verified working, as prefixed routeModelIds (`zai_` Zhipu / `zaicoding_` coding plan):
 
@@ -27,13 +27,16 @@ Like the official client (AutoClaw 2.5.3), the model list is read live from the 
 
 ```sh
 magpie plugin add @magpie-community/opencode-autoclaw-auth
-magpie plugin login autoclaw                   # Google / z.ai web sign-in
-magpie plugin login autoclaw-cn                # phone SMS
+magpie plugin login autoclaw "AutoClaw 网页登录（Google / z.ai）"   # Google / z.ai web sign-in
+magpie plugin login autoclaw-cn "AutoClaw 手机验证码登录（国内）"   # phone SMS
+magpie plugin login autoclaw "AutoClaw 粘贴 accessToken 登录"      # paste an access token
 magpie provider test autoclaw zai_auto
 magpie quota                                   # credit balance
 ```
 
 OpenCode works the same way (`opencode auth login`). Sign-ins are kept in magpie's `plugin-auth.json` (mode 600) or OpenCode's `auth.json`.
+
+**Pasting an access token**: when you already hold a working AT (from the web app or the desktop client) you can skip both the SMS code and the local OAuth and paste it straight in; a `Bearer ` prefix is stripped for you. The refresh token may be left empty — **without one, you sign in again when the token expires**; accounts that do bring an RT keep rotating as before. A pasted token is confirmed with the upstream first, and an invalid one is refused. On the command line, leaving the method out makes magpie list both sign-in methods to pick from.
 
 **The chat endpoint**: `POST {host}/autoclaw-proxy/proxy/autoclaw/v1/chat/completions`, authenticated with `X-Authorization: Bearer <access token>` (separate from the headers the sign-in/credit endpoints use). Access tokens rotate before they expire — the refresh token is one-time, the `auth.refresh` hook is serialized by magpie, in-flight refreshes for the same token are shared (reused within 60 s), so **a refresh token is never spent twice**; every rotation lands in an in-memory fallback, so a failed write-back loses nothing.
 
