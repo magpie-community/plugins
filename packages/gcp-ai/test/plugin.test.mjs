@@ -4,6 +4,7 @@ import test from "node:test"
 import plugin from "../index.mjs"
 import { createHash } from "node:crypto"
 import { execFile } from "node:child_process"
+import { existsSync } from "node:fs"
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { delimiter, dirname, join } from "node:path"
@@ -1751,4 +1752,16 @@ test("usage accepts plugin-level aliases while provider options take precedence"
     options: { ...provider.options, consoleAccountAliases: { "old@example.com": "invalid-email" } },
   })
   assert.match(override.error, /intended Google account email/)
+})
+
+test("browser select only lists browsers that exist on disk", async () => {
+  const hooks = await plugin({}, { browserCandidates: () => [process.execPath, "C:/gcp-missing/chrome.exe"] })
+  const select = hooks.auth.methods[0].prompts.find((p) => p.type === "select" && p.key === "browser")
+  assert.ok(select)
+  assert.deepEqual(select.options, [{ label: process.execPath, value: process.execPath }])
+})
+
+test("browser select is omitted when no browser is installed", async () => {
+  const hooks = await plugin({}, { browserCandidates: () => ["C:/gcp-missing/chrome.exe"] })
+  assert.equal(hooks.auth.methods[0].prompts.some((p) => p.type === "select" && p.key === "browser"), false)
 })

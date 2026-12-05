@@ -103,12 +103,17 @@ test('llm key 自动获取失败（网络抖动）→ 登录失败并提示重�
   expect(fb.state.released).toBe(1)
 })
 
-test('authorize 不需要任何输入：无 prompts，直接开登', async () => {
+test('authorize 无需输入也能开登；登录方法带一个浏览器选择 prompt', async () => {
   f = fakeUpstream()
   fb = fakeBrowserModule({ ticket: TICKET_A })
+  fb.module.browserCandidates = () => [process.execPath]
   const plugin = await MclawAuthPlugin({}, { browserModule: fb.module, signinAbortMs: 60_000 })
   const method = oauthMethod(plugin)
-  expect(method.prompts).toBeUndefined()
+  // 浏览器选择 prompt：type select，key browser。注入一个存在的候选，让测试
+  // 不依赖测试机实际装了哪个浏览器。
+  expect(Array.isArray(method.prompts)).toBe(true)
+  const select = method.prompts.find((p) => p.type === 'select' && p.key === 'browser')
+  expect(select).toBeTruthy()
   const flow = await method.authorize()
   expect(flow.opened).toBe(true)
   fb.module.deliverHarvest()
@@ -165,7 +170,9 @@ test('预检失败（找不到浏览器）→ authorize 直接 failed，不开 h
     browserModule: fb.module, browserCandidates: [], signinAbortMs: 60_000,
     signinPlatform: 'linux', signinEnv: { DISPLAY: ':0' },
   })
-  const out = await oauthMethod(plugin).authorize({})
+  const method = oauthMethod(plugin)
+  expect(method.prompts.some((p) => p.type === 'select' && p.key === 'browser')).toBe(false)
+  const out = await method.authorize({})
   expect(out.type).toBe('failed')
   expect(out.error).toContain('找不到可用的 Chrome')
   expect(out.opened).toBeUndefined()
