@@ -34,6 +34,12 @@ test("MAGPIE_ADDR accepts other bracketed IPv6 literals", () => {
   });
 });
 
+test("MAGPIE_ADDR accepts a bracketed IPv6 literal in uppercase hex", () => {
+  withEnv({ MAGPIE_ADDR: "[FE80::1]:3425" }, () => {
+    assert.equal(gatewayCandidates()[0], "http://[FE80::1]:3425");
+  });
+});
+
 test("MAGPIE_ADDR wildcards still rewrite to 127.0.0.1", () => {
   withEnv({ MAGPIE_ADDR: "0.0.0.0:3425" }, () => {
     assert.equal(gatewayCandidates()[0], "http://127.0.0.1:3425");

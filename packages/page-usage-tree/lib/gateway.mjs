@@ -28,7 +28,7 @@ export function gatewayCandidates(options = {}) {
     // [::1] is an explicit IPv6 loopback, not a wildcard: rewriting it to
     // 127.0.0.1 would send requests nowhere when the gateway only listens
     // on [::1] (same rule as page-usage-board).
-    if (/^(\[[0-9a-f:.]+\]|[\w.-]+):\d+$/.test(loopback)) push(`http://${loopback}`);
+    if (/^(\[[0-9a-f:.]+\]|[\w.-]+):\d+$/i.test(loopback)) push(`http://${loopback}`);
   }
   push(DEFAULT_GATEWAY);
   return out;
