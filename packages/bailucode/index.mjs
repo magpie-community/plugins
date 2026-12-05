@@ -217,9 +217,29 @@ function tokensPerCredit(S) {
   }
   return 0
 }
-// windows, as magpie draws them: used is a percentage, display is the line.
+// windows, as magpie draws them: `amount / limit unit · 已用 used%` is what the
+// host composes for the card — `display` is never printed there, and the host's
+// convention is amount = USED (its own providers send used, not remaining; the
+// directed-pack row proves it: 0 used renders "0 / 20,000,000"). The host
+// rounds the percent to one decimal, so a tiny share prints "0.0%"; the row's
+// NAME carries the precise share so the usage is always visible.
 // A row whose source fields are absent is left out: an unknown balance must
 // not read as an empty one.
+const pctName = (name, used, limit) => {
+  if (!(limit > 0) || !(used > 0)) return name
+  const share = (used / limit) * 100
+  // the host prints one decimal; keep enough here that the usage survives it
+  const pct =
+    share >= 1
+      ? share.toFixed(1).replace(/\.0$/, "")
+      : share >= 0.1
+        ? share.toFixed(2)
+        : share.toFixed(3) === "0.000"
+          ? share.toFixed(4)
+          : share.toFixed(3)
+  return `${name}（已用 ${pct}%）`
+}
+
 function quotaWindows(S, html, now = new Date()) {
   const windows = []
   const code = S?.code ?? {}
@@ -231,16 +251,13 @@ function quotaWindows(S, html, now = new Date()) {
   if (planRemain !== undefined && planQuota !== undefined) {
     const rate = tokensPerCredit(S) // tokens per credit, from the portal's own words
     const addonCredits = rate > 0 ? (addonTokens ?? 0) / rate : undefined
-    const creditsLeft = addonCredits === undefined ? planRemain : planRemain + addonCredits
+    const planUsed = Math.max(0, planQuota - planRemain)
     windows.push({
-      name: "白鹿编码",
-      used: planQuota > 0 ? Math.max(0, Math.min(100, ((planQuota - planRemain) / planQuota) * 100)) : 0,
-      amount: creditsLeft,
+      name: pctName("白鹿编码", planUsed, planQuota),
+      used: planQuota > 0 ? Math.max(0, Math.min(100, (planUsed / planQuota) * 100)) : 0,
+      amount: planUsed,
       limit: addonCredits === undefined ? planQuota : planQuota + addonCredits,
-      display:
-        addonCredits === undefined
-          ? `${fmtNum(planRemain)} / ${fmtNum(planQuota)} Credits（附加 ${fmtCN(addonTokens ?? 0)} Tokens）`
-          : `${fmtNum(creditsLeft)} Credits`,
+      display: `已用 ${fmtNum(planUsed)} / ${fmtNum(planQuota)} Credits（附加 ${fmtCN(addonTokens ?? 0)} Tokens）`,
       unit: "credits",
     })
   }
@@ -250,11 +267,11 @@ function quotaWindows(S, html, now = new Date()) {
   if (usedEff !== undefined && quotaEff !== undefined && quotaEff > 0) {
     const reset = resetsAtFrom(html, now)
     windows.push({
-      name: "API 平台",
+      name: pctName("API 平台", usedEff, quotaEff),
       used: Math.max(0, Math.min(100, (usedEff / quotaEff) * 100)),
       amount: usedEff,
       limit: quotaEff,
-      display: `${fmtNum(usedEff)} / ${fmtCN(quotaEff)} Tokens`,
+      display: `已用 ${fmtNum(usedEff)} / ${fmtCN(quotaEff)} Tokens`,
       unit: "tokens",
       ...(reset ? { resetsAt: reset } : {}),
     })
@@ -265,11 +282,11 @@ function quotaWindows(S, html, now = new Date()) {
     const used = numberOr(pack?.u)
     if (total === undefined || used === undefined || total <= 0) continue
     windows.push({
-      name: PACK_LABELS[pack?.id] ?? `${pack?.id} 定向`,
+      name: pctName(PACK_LABELS[pack?.id] ?? `${pack?.id} 定向`, used, total),
       used: Math.max(0, Math.min(100, (used / total) * 100)),
       amount: used,
       limit: total,
-      display: `剩 ${fmtCN(Math.max(0, total - used))} / 共 ${fmtCN(total)} Tokens`,
+      display: `已用 ${fmtNum(used)} / 共 ${fmtCN(total)} Tokens`,
       unit: "tokens",
       aside: true,
     })
@@ -396,11 +413,11 @@ function sessionWindows(user) {
   const planUsed = n(user?.credits_used), planQuota = n(user?.credits_quota)
   if (planUsed !== undefined && planQuota !== undefined) {
     windows.push({
-      name: "白鹿编码",
+      name: pctName("白鹿编码", planUsed, planQuota),
       used: pct(planUsed, planQuota),
-      amount: planQuota - planUsed,
+      amount: planUsed,
       limit: planQuota,
-      display: `${fmtNum(planQuota - planUsed)} / ${fmtNum(planQuota)} Credits`,
+      display: `已用 ${fmtNum(planUsed)} / ${fmtNum(planQuota)} Credits`,
       unit: "credits",
     })
   }
@@ -409,9 +426,9 @@ function sessionWindows(user) {
     windows.push({
       name: "附加 Credits",
       used: pct(addonUsed ?? 0, (addonUsed ?? 0) + addon),
-      amount: addon,
+      amount: addonUsed ?? 0,
       limit: (addonUsed ?? 0) + addon,
-      display: `剩 ${fmtNum(addon)} Credits`,
+      display: `已用 ${fmtNum(addonUsed ?? 0)} / 共 ${fmtNum((addonUsed ?? 0) + addon)} Credits`,
       unit: "credits",
       aside: true,
     })
@@ -420,11 +437,11 @@ function sessionWindows(user) {
   const apiUsed = n(user?.api_tokens_used), apiQuota = n(user?.api_tokens_quota)
   if (apiUsed !== undefined && apiQuota !== undefined) {
     windows.push({
-      name: "API 平台",
+      name: pctName("API 平台", apiUsed, apiQuota),
       used: pct(apiUsed, apiQuota),
       amount: apiUsed,
       limit: apiQuota,
-      display: `${fmtNum(apiUsed)} / ${fmtCN(apiQuota)} Tokens`,
+      display: `已用 ${fmtNum(apiUsed)} / ${fmtCN(apiQuota)} Tokens`,
       unit: "tokens",
     })
   }
@@ -441,11 +458,11 @@ function sessionWindows(user) {
     const total = n(pack?.q), used = n(pack?.u)
     if (total === undefined || used === undefined || total <= 0) continue
     windows.push({
-      name: PACK_LABELS[id] ?? `${id} 定向`,
+      name: pctName(PACK_LABELS[id] ?? `${id} 定向`, used, total),
       used: pct(used, total),
       amount: used,
       limit: total,
-      display: `剩 ${fmtCN(Math.max(0, total - used))} / 共 ${fmtCN(total)} Tokens`,
+      display: `已用 ${fmtNum(used)} / 共 ${fmtCN(total)} Tokens`,
       unit: "tokens",
       aside: true,
     })
