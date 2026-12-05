@@ -1717,7 +1717,10 @@ test("usage：单发 403 退避后重试一次，成功则照常返回", async (
     ],
   });
   try {
-    const plugin = await AtomCodePlugin({}, { locale: "en", autoVersion: false });
+    const plugin = await AtomCodePlugin(
+      {},
+      { locale: "en", autoVersion: false, statusForbiddenBackoffMs: 0 },
+    );
     const usage = await plugin.auth.usage(async () => AUTH);
     assert.equal(usage.plan, "CodingPlan Lite-体验版", "重试成功后返回正常额度");
     assert.equal(usage.error, undefined);
@@ -1735,12 +1738,62 @@ test("usage：403 重试仍失败时才落 stale，且账号保持 kept", async 
     statusStatus: 403,
   });
   try {
-    const plugin = await AtomCodePlugin({}, { locale: "en", autoVersion: false });
+    const plugin = await AtomCodePlugin(
+      {},
+      { locale: "en", autoVersion: false, statusForbiddenBackoffMs: 0 },
+    );
     const usage = await plugin.auth.usage(async () => AUTH);
     assert.equal(usage.signIn, "kept");
     assert.ok(usage.error, "重试仍失败时返回错误信息");
     const statusCalls = stub.calls.filter((call) => call.url.includes("status-v2"));
     assert.equal(statusCalls.length, 2, "首发 + 一次退避重试，共两次");
+  } finally {
+    stub.restore();
+  }
+});
+
+test("usage：凭据类 403 且无 refresh token → 立即 expired，不重试不 sleep", async () => {
+  const stub = stubFetch({
+    statusBody: { message: "invalid token" },
+    statusStatus: 403,
+  });
+  try {
+    const plugin = await AtomCodePlugin(
+      {},
+      { locale: "en", autoVersion: false, statusForbiddenBackoffMs: 0 },
+    );
+    const usage = await plugin.auth.usage(async () => ({
+      ...AUTH,
+      refresh: undefined,
+      expires: Date.now() + 3600_000,
+    }));
+    assert.equal(usage.signIn, "expired", "凭据被拒且无法续期 → expired");
+    const statusCalls = stub.calls.filter((call) => call.url.includes("status-v2"));
+    assert.equal(statusCalls.length, 1, "只首发一次，不退避重试");
+  } finally {
+    stub.restore();
+  }
+});
+
+test("usage：权益类 403（配额文案）不退避重试，只调一次", async () => {
+  const stub = stubFetch({
+    statusBody: { message: "CodingPlan quota exhausted" },
+    statusStatus: 403,
+  });
+  try {
+    const plugin = await AtomCodePlugin(
+      {},
+      { locale: "en", autoVersion: false, statusForbiddenBackoffMs: 0 },
+    );
+    const usage = await plugin.auth.usage(async () => ({
+      ...AUTH,
+      refresh: "r",
+      expires: Date.now() + 3600_000,
+    }));
+    assert.equal(usage.signIn, "kept", "权益类 403 不是凭据失败");
+    const statusCalls = stub.calls.filter((call) => call.url.includes("status-v2"));
+    assert.equal(statusCalls.length, 1, "真没额度时每次轮询只调一次，不白白重试");
+    assert.equal(stub.calls.filter((call) => call.url.includes("oauth/refresh")).length, 0);
   } finally {
     stub.restore();
   }

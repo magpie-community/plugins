@@ -7,11 +7,15 @@ Keep a Changelog and the project uses semantic versioning.
 
 ### Changed
 
-- The quota poll retries a lone 403 once after a short backoff. A
-  non-credential 403 on `status-v2` (a token-rotation race or a one-off policy
-  probe) now settles within the same poll instead of landing on the
-  diagnostics page as "forbidden · HTTP 403" next to an otherwise green
-  window; a 403 that persists still surfaces with its upstream message.
+- The quota poll retries a plain 403 (no credential or entitlement words in
+  the body) once after a short backoff, bounded by the poll's remaining
+  budget; a persistent 403 still surfaces with its upstream message.
+- A new `statusForbiddenBackoffMs` option (default 1500, `0` disables the
+  retry) holds the backoff wait.
+- `codingplan.mjs` classifies upstream errors by the body's own message
+  instead of the wrapped "CodingPlan returned HTTP …" text, whose
+  "CodingPlan" prefix used to turn every 403 into entitlement_forbidden and
+  hide real policy refusals.
 
 ## 0.3.1 - 2026-11-15
 

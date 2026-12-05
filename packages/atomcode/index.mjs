@@ -109,6 +109,13 @@ export async function AtomCodePlugin(input = {}, options = {}) {
   /** Options that were rejected while reading; reported once `log` exists. */
   const optionWarnings = [];
   const warnInvalid = (name) => optionWarnings.push({ key: "optionInvalid", name });
+  /** An integer ≥ 0, or `fallback` when the value is anything else. */
+  const nonNegativeInteger = (name, value, fallback, max = Number.MAX_SAFE_INTEGER) => {
+    const parsed = Number(value);
+    if (Number.isInteger(parsed) && parsed >= 0 && parsed <= max) return parsed;
+    if (value !== undefined) warnInvalid(name, value);
+    return fallback;
+  };
   const positiveInteger = (name, value, fallback, max = Number.MAX_SAFE_INTEGER) => {
     const parsed = Number(value);
     if (Number.isInteger(parsed) && parsed > 0 && parsed <= max) return parsed;
@@ -197,6 +204,13 @@ export async function AtomCodePlugin(input = {}, options = {}) {
       options.maxOutputTokens,
       32_768,
       1_000_000,
+    ),
+    // 0 是合法值：测试用它跳过退避 sleep（非负整数，与 positiveInteger 不同）。
+    statusForbiddenBackoffMs: nonNegativeInteger(
+      "statusForbiddenBackoffMs",
+      options.statusForbiddenBackoffMs,
+      STATUS_FORBIDDEN_BACKOFF_MS,
+      10_000,
     ),
     diagnosticsPort: selectedDiagnosticsPort,
   };
@@ -1233,26 +1247,26 @@ export async function AtomCodePlugin(input = {}, options = {}) {
           try {
             status = await readStatus(credentials, 7_000);
           } catch (error) {
-            if (!isCredentialFailure(error) || !credentials.refresh) {
-              // A lone 403 from the quota poll (a rotation race or a one-off
-              // policy probe) self-heals on the next poll; one short backoff
-              // retry settles it here instead of leaving a "forbidden ·
-              // HTTP 403" line on an otherwise green diagnostics page.
-              if (error?.status === 403) {
-                await sleep(STATUS_FORBIDDEN_BACKOFF_MS);
-                status = await readStatus(credentials, 7_000);
-              } else {
-                throw error;
-              }
-            } else {
+            if (isCredentialFailure(error) && credentials.refresh) {
               const retry = await currentCredentials(raw, { forceRefresh: true, deadline, getAuth });
               if (!retry.credentials?.access || retry.credentials.access === credentials.access) {
                 throw error;
               }
               ({ raw, credentials } = retry);
-              user = userLabel(raw);
-              cacheKey = credentials.uid ?? credentials.access;
               status = await readStatus(credentials, 7_000);
+            } else if (
+              error?.status === 403 &&
+              classifyError(error, { stage: "usage" }).category === FAILURE.FORBIDDEN &&
+              (remainingMs(deadline) ?? Infinity) > STATUS_FORBIDDEN_BACKOFF_MS + 1_000
+            ) {
+              // A lone plain 403 (no credential or entitlement words): one
+              // short backoff retry settles a transient policy probe inside
+              // this poll instead of leaving a "forbidden · HTTP 403" line
+              // on an otherwise green diagnostics page.
+              await sleep(opts.statusForbiddenBackoffMs);
+              status = await readStatus(credentials, 7_000);
+            } else {
+              throw error;
             }
           }
           // 签到语义：套餐缺失/到期 → 自动重领一次，成功后重取状态再映射。
