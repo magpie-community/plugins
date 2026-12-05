@@ -279,6 +279,8 @@ test("a Start Plan request carries ZCode's headers, and only those", async () =>
     "x-platform": `${process.platform}-${process.arch}`,
     "x-os-category": { darwin: "macos", win32: "windows" }[process.platform] ?? "linux",
     "x-os-version": release(),
+    // the machine the sign-in stored, named on every request
+    "x-device-mid": DEVICE,
     "x-request-id": h["x-request-id"],
     "x-zcode-session-type": "main",
     "x-zcode-trace-id": h["x-zcode-trace-id"],
@@ -290,7 +292,7 @@ test("a Start Plan request carries ZCode's headers, and only those", async () =>
   })
   expect(h["x-query-id"]).toMatch(UUID)
   expect(h["x-api-key"]).toBeUndefined()
-  expect(h["x-device-mid"]).toBeUndefined()
+  expect(h["x-device-mid"]).toBe(DEVICE)
 })
 
 // What Claude Code sends magpie, which magpie's gateway passes on to a
@@ -323,7 +325,7 @@ test("a Start Plan request from Claude Code goes with ZCode's headers alone, wit
     const h = own(r.headers)
     for (const k of Object.keys(CLAUDE_CODE)) if (!TRANSPORT.has(k)) expect(h[k]).toBeUndefined()
     expect(Object.keys(h).sort()).toEqual(
-      ["authorization", "anthropic-version", "content-type", "http-referer", "user-agent", "x-zcode-app-version", "x-title", "x-release-channel", "x-client-language", "x-client-timezone", "x-zcode-agent", "x-platform", "x-os-category", "x-os-version", "x-request-id", "x-zcode-session-type", "x-zcode-trace-id", "x-zcode-query-source", "x-query-id", "x-session-id"].sort(),
+      ["authorization", "anthropic-version", "content-type", "http-referer", "user-agent", "x-zcode-app-version", "x-title", "x-release-channel", "x-client-language", "x-client-timezone", "x-zcode-agent", "x-platform", "x-os-category", "x-os-version", "x-device-mid", "x-request-id", "x-zcode-session-type", "x-zcode-trace-id", "x-zcode-query-source", "x-query-id", "x-session-id"].sort(),
     )
     expect(r.headers.accept).not.toBe(CLAUDE_CODE.accept)
   }

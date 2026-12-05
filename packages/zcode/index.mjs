@@ -3375,7 +3375,7 @@ function intl() {
 // Start Plan: its tool search beta is for coding plans only). Accept and
 // accept-encoding are left to the HTTP client, as ZCode leaves them to
 // Node's.
-function startHeaders(h, jwt, computer = null) {
+function startHeaders(h, jwt, computer = null, device = null) {
   const out = new Headers()
   out.set("content-type", h.get("content-type") || "application/json")
   out.set("Authorization", "Bearer " + jwt)
@@ -3387,7 +3387,8 @@ function startHeaders(h, jwt, computer = null) {
   // zcode-protocol-entrypoint passes sourceTitle "electron", and a bare
   // run under app-server says the same (Mvc in glm/zcode.cjs); "cli" is
   // the zcode command line's alone, which sends no X-Device-Mid on the
-  // app's calls and no desktop prompt texts, as this plugin does
+  // app's calls and no desktop prompt texts — this plugin sends the
+  // desktop texts, so it names the machine too
   out.set("X-Title", "Z Code@electron")
   out.set("X-Release-Channel", "production")
   const o = computer ? { locale: computer.language, timeZone: computer.timezone } : intl()
@@ -3399,6 +3400,9 @@ function startHeaders(h, jwt, computer = null) {
   // os.release() alone, as ZCode's buildZCodeSourceHeadersFromContext
   // has it; the prompt's OS line is osVersion()
   out.set("X-Os-Version", computer ? computer.osVersion : release())
+  // the app names its machine on every request it makes: the same id the
+  // sign-in stored, never one drawn per request
+  if (device) out.set("X-Device-Mid", device)
   out.set("x-request-id", uuid())
   out.set("x-zcode-session-type", "main")
   out.set("x-zcode-trace-id", uuid())
@@ -4109,7 +4113,7 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
               swap(START_BASE)
               // the Start Plan is served only to what looks like ZCode's own request
               url = startURL(url)
-              h = startHeaders(h, s.jwt, s.computer)
+              h = startHeaders(h, s.jwt, s.computer, s.device)
               h.set("x-session-id", sid)
               if (opts.body != null) {
                 const text = orig ?? (typeof opts.body === "string" ? opts.body : await new Response(opts.body).text())
