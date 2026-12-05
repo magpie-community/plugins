@@ -17,6 +17,7 @@ function serve(me = () => signedOn("st-2")) {
   const s = { signOns: 0, saves: [], chats: [] }
   globalThis.fetch = async (url, init = {}) => {
     const u = new URL(String(url))
+    if (u.host === "account.xiaomi.com") return new Response("<html>sign in</html>", { status: 200, headers: { "content-type": "text/html" } })
     if (u.pathname.endsWith("/user/xiaomi/me")) {
       s.signOns++
       await new Promise((r) => setTimeout(r, 30))
@@ -63,7 +64,8 @@ test("one sign-on with a request renewing at the same time", async () => {
 })
 
 test("a passToken Xiaomi no longer takes is signIn expired", async () => {
-  const s = serve(() => new Response("<html>sign in</html>", { status: 200 }))
+  // the server sends the sign-on to Xiaomi, which keeps it on its sign-in page
+  const s = serve(() => new Response("", { status: 302, headers: { location: "https://account.xiaomi.com/pass/serviceLogin?sid=mimosgp" } }))
   const hooks = await MimoAuthPlugin({ client: s.client })
   const e = await hooks.auth.refresh(account(Date.now() + 60_000)).catch((e) => e)
   expect(e).toBeInstanceOf(Error)
