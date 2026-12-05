@@ -24,7 +24,6 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { spawn } from "node:child_process"
-import https from "node:https"
 
 const PROVIDER = "bailucode"
 const PROVIDER_NAME = "BAILU（白鹿）"
@@ -653,88 +652,6 @@ async function claimOne(cookie, target, ticket, fetchImpl = fetchImplGlobal) {
   }
   return { status: res.status, data }
 }
-// A fetch that always talks direct: node:https does not read the proxy env, so
-// the proxy flapping cannot take the wallet or the model list down with it.
-// Same response surface as fetch for the fields this plugin uses.
-// A proxy the user configured is their routing, not a fallback: when the
-// environment names one, every request goes through it (model calls too), and
-// direct is used only when nothing is configured.
-function proxyConfigured(env = process.env) {
-  return Boolean(
-    env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy || env.ALL_PROXY || env.all_proxy
-  )
-}
-
-function directFetch(url, init = {}) {
-  return new Promise((resolve, reject) => {
-    let u
-    try {
-      u = new URL(String(url))
-    } catch (error) {
-      reject(error)
-      return
-    }
-// node:https takes a plain object; a Headers instance or a pair list would be
-// sent as nothing at all, which is how a request lost its Authorization.
-function plainHeaders(headers) {
-  const out = {}
-  if (!headers) return out
-  if (typeof headers.forEach === "function" && typeof headers.entries !== "function") {
-    headers.forEach((value, key) => {
-      if (value !== undefined && value !== null) out[key] = String(value)
-    })
-    return out
-  }
-  if (typeof headers.entries === "function") {
-    for (const [key, value] of headers.entries()) out[key] = String(value)
-    return out
-  }
-  if (Array.isArray(headers)) {
-    for (const [key, value] of headers) if (value !== undefined && value !== null) out[key] = String(value)
-    return out
-  }
-  for (const [key, value] of Object.entries(headers)) {
-    if (value !== undefined && value !== null) out[key] = Array.isArray(value) ? value.join(", ") : String(value)
-  }
-  return out
-}
-    const req = https.request(
-      {
-        hostname: u.hostname,
-        port: u.port || (u.protocol === "https:" ? 443 : 80),
-        path: u.pathname + u.search,
-        method: init.method || "GET",
-        headers: plainHeaders(init.headers),
-        agent: false,
-        timeout: 30_000,
-      },
-      (res) => {
-        const headers = new Headers()
-        for (const [key, value] of Object.entries(res.headers)) {
-          if (value !== undefined) headers.set(key, Array.isArray(value) ? value.join(", ") : String(value))
-        }
-        // a real Response, so the AI SDK can stream it (SSE) as usual
-        const body = new ReadableStream({
-          start(controller) {
-            res.on("data", (chunk) => controller.enqueue(new Uint8Array(chunk)))
-            res.on("end", () => {
-              try {
-                controller.close()
-              } catch {}
-            })
-            res.on("error", (error) => controller.error(error))
-          },
-        })
-        resolve(new Response(body, { status: res.statusCode || 0, headers }))
-      }
-    )
-    req.on("timeout", () => req.destroy(new Error("timeout")))
-    req.on("error", reject)
-    if (init.body) req.write(String(init.body))
-    req.end()
-  })
-}
-
 // ---- the plugin --------------------------------------------------------------
 
 export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {}) {
@@ -743,19 +660,10 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
       client?.app?.log?.({ body: { service: "bailucode", level: "info", message } })
     } catch {}
   }
-  const envFetch = typeof options.envFetch === "function" ? options.envFetch : (...args) => globalThis.fetch(...args)
-  const direct = typeof options.directFetch === "function" ? options.directFetch : directFetch
-  const proxySet = typeof options.proxyConfigured === "boolean" ? options.proxyConfigured : proxyConfigured()
-  async function fetchEither(url, init = {}) {
-    if (proxySet) return envFetch(url, init)
-    try {
-      return await direct(url, init)
-    } catch (directError) {
-      if (typeof envFetch !== "function") throw directError
-      return envFetch(url, init)
-    }
-  }
-  const fetchImpl = typeof options.fetch === "function" ? options.fetch : fetchEither
+  // The host's globalThis.fetch already applies magpie's routing: the global
+  // proxy, the provider's own proxy, a provider set to direct, LAN bypasses.
+  // node:https with agent:false would skip all of that, so it is gone.
+  const fetchImpl = typeof options.fetch === "function" ? options.fetch : (...args) => globalThis.fetch(...args)
   const signInWithBrowser = typeof options.browserSignIn === "function" ? options.browserSignIn : browserSignIn
   const usageCache = new Map()
   const lastGood = new Map()
@@ -833,7 +741,7 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
     async loader(getAuth) {
       const auth = await getAuth()
       if (auth?.type !== "api" || !auth.key) return {}
-      return { baseURL: baseOf(auth), apiKey: auth.key, headers: headersOf(auth), fetch: fetchEither }
+      return { baseURL: baseOf(auth), apiKey: auth.key, headers: headersOf(auth) }
     },
     methods: [
       {
@@ -1107,7 +1015,6 @@ export const _internal = {
   fmtCN,
   cookieHeader,
   sessionWindows,
-  proxyConfigured,
   workingKey,
   parseDevToolsPort,
   SESSION_CANDIDATES,
