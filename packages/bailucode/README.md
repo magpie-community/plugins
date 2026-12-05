@@ -86,6 +86,12 @@ open again.
 
 ## Notes
 
+- The card's usage comes from `POST /api/auth {"action":"check_session"}` (`credits_used`,
+  `api_tokens_used`, `api_directed_packs`), which is live; the wallet the dashboard
+  page embeds lags behind it and is only a fallback.
+- Its own requests try a direct connection first and then the proxy environment,
+  because on some networks each has been the only route that worked.
+
 - Cloudflare answers a browser-shaped user agent sent over a non-browser TLS
   stack with a challenge; this plugin keeps an honest client user agent on every
   request, which the gateway accepts.
