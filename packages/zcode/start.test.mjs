@@ -146,15 +146,15 @@ const zcodeSystem = (own = [], skill = false) => [
     cache_control: eph,
   },
 ]
-// metaTurn is the meta user turn ZCode 4.x puts first: the desktop text, the
-// environment and the powered-by line, then the day, one <system-reminder>
+// metaTurn is the meta user turn ZCode 4.x puts first: the environment, the
+// desktop text and the powered-by line, then the day, one <system-reminder>
 const metaTurn = (powered, where = []) => ({
   role: "user",
   content: [{
     type: "text",
     text:
       "<system-reminder>\n" +
-      [PROMPT.desktopContext, environment(where), ...(powered ? [poweredBy(powered)] : []), "Today's date is " + day + "."].join("\n\n") +
+      [environment(where), PROMPT.desktopContext, ...(powered ? [poweredBy(powered)] : []), "Today's date is " + day + "."].join("\n\n") +
       "\n</system-reminder>",
   }],
 })
@@ -357,7 +357,7 @@ test("a Start Plan request's body is dressed as ZCode's", async () => {
     thinking: { type: "enabled", budget_tokens: 16000 },
     system: zcodeSystem(AGENT_OWN),
     messages: [
-      metaTurn("zai/GLM-5.3-Flash"),
+      metaTurn("account:zai-start-plan/GLM-5.3-Flash"),
       { role: "user", content: [{ type: "text", text: "hi" }] },
       { role: "assistant", content: [{ type: "text", text: "hello" }, { type: "tool_use", id: "t1", name: "read", input: { path: "a" } }] },
       { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "x" }, { type: "text", text: "and now?", cache_control: eph }] },
@@ -400,7 +400,7 @@ test("a BigModel sign-in's Start Plan goes as ZCode 4.x sends it; a string turn 
     model: "GLM-5.2",
     max_tokens: 100,
     system: zcodeSystem(["  Be brief.  "]),
-    messages: [metaTurn("zai/GLM-5.2"), { role: "user", content: [{ type: "text", text: "hello", cache_control: eph }] }],
+    messages: [metaTurn("account:bigmodel-start-plan/GLM-5.2"), { role: "user", content: [{ type: "text", text: "hello", cache_control: eph }] }],
     metadata: { user_id: userID() },
   })
 })
@@ -432,7 +432,7 @@ test("a Start Plan request says the agent's folder as magpie tells it, and no fo
   let r = await send(start("zai"), JSON.stringify(agentBody), { place: { dir: encodeURIComponent(dir), git: "yes" } })
   expect(JSON.parse(r.body).system).toEqual(zcodeSystem(AGENT_OWN))
   expect(JSON.parse(r.body).messages[0]).toEqual(
-    metaTurn("zai/GLM-5.3-Flash", [" - Primary working directory: " + dir, " - Is a git repository: true"]),
+    metaTurn("account:zai-start-plan/GLM-5.3-Flash", [" - Primary working directory: " + dir, " - Is a git repository: true"]),
   )
   expect(r.headers["x-magpie-work-dir"]).toBeUndefined()
   expect(r.headers["x-magpie-work-git"]).toBeUndefined()

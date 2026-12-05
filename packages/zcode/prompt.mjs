@@ -1,8 +1,9 @@
 // ZCode's own prompt texts, which zcode.z.ai looks for on a Start Plan
 // request, byte for byte as the ZCode app sends them. Since 4.x the desktop
 // text, the environment and the powered-by line are not system sections any
-// more: they ride in the meta user turn before the agent's first message
-// (same layout as zcode2api app/body_transform.py). The three system blocks
+// more: they ride in the meta user turn before the agent's first message, as
+// the app's buildEnvInfoContent (4.1.2's index.cjs: jNo) and buildModelSection
+// (N2n) write them into an input attachment. The three system blocks
 // keep cliPrefix, the one stable section, and dynamicBehavior +
 // (sessionGuidance) + contextManagement + finishingWork + memoryNotes + the
 // agent's own text.

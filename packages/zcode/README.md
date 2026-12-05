@@ -141,7 +141,16 @@ In OpenCode's `auth.json` (magpie: `plugin-auth.json`), under `zcode`:
     timezone headers, the prompt's platform and OS lines, the day in its
     first turn and the marketing touch go as that computer's; without it,
     or with a field missing or not valid, they are the plugin's own
-    computer's.
+    computer's. The ZCode app's sign-in keeps a `computer` it was signed in
+    with (nothing here writes one; an import or the registrar may add it to
+    `refresh` by hand).
+    The trade-off: the prompt's Platform and OS Version lines then name a
+    computer the agent's tools don't run on, so a model told `win32` while
+    the tools run on macOS may answer in PowerShell. The headers and the
+    marketing touch are the parts that must match the sign-in's computer;
+    leave `computer` out when the prompt should describe this machine.
+    ZCode's environment also has a Shell line, which is left out here: the
+    agent's shell isn't known to the plugin.
 - **A pasted key** is kept as an `api` entry, with the site in `metadata`.
 
 The plugin never writes ZCode's own credential store. It reads it only for

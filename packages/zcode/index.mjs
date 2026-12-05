@@ -2626,7 +2626,7 @@ function stateOf(auth) {
       const legacyName = String(auth.accountId ?? "") === "ZCode" && !auth.uid
       if (own && (own.user === String(auth.accountId ?? "") || legacyName) && (!own.uid || !auth.uid || own.uid === String(auth.uid))) {
         const { user, uid: _uid, ...now } = own
-        s = { source: "zcode", device: s.device, plan: s.plan, ...(s.osKey ? { osKey: s.osKey } : {}), ...now }
+        s = { source: "zcode", device: s.device, plan: s.plan, ...(s.osKey ? { osKey: s.osKey } : {}), ...(s.computer ? { computer: s.computer } : {}), ...now }
       }
     }
     const site = siteOf(s.site)
@@ -2648,12 +2648,14 @@ function stateOf(auth) {
 
 // planID is ZCode's providerId for the plan served at base; a team's plan
 // has the individual one's models.
-const planID = (base) =>
-  base.includes("/zcode-plan/")
-    ? "account:zai-start-plan"
-    : base.includes("bigmodel.cn")
-      ? "account:bigmodel-individual-coding-plan"
-      : "account:zai-individual-coding-plan"
+// startPlanID is the providerId a Start Plan request names: served from the
+// zai endpoint for both sites, the plan is the sign-in's site's own.
+const startPlanID = (site) => (site === "bigmodel" ? "account:bigmodel-start-plan" : "account:zai-start-plan")
+const planID = (base) => {
+  const bigmodel = base.includes("bigmodel.cn")
+  if (base.includes("/zcode-plan/")) return bigmodel ? "account:bigmodel-start-plan" : "account:zai-start-plan"
+  return bigmodel ? "account:bigmodel-individual-coding-plan" : "account:zai-individual-coding-plan"
+}
 
 const efforts = (vs) => [...new Set(vs.map((v) => (v === "disabled" ? "none" : v === "enabled" ? "high" : v)))]
 
@@ -3663,14 +3665,16 @@ function today(now = new Date(), timezone) {
 }
 
 // contextPrefix is the meta user turn ZCode 4.x puts before the agent's:
-// the desktop text, the environment and the powered-by line, then the day,
-// each its own paragraph inside one <system-reminder>, as zcode2api
-// (app/body_transform.py apply_current_date_turn) sends them. The vendor
-// names itself "zai" in the powered-by line there.
-function contextPrefix(place, model, computer = null) {
+// the environment, the desktop text and the powered-by line, then the day,
+// each its own paragraph inside one <system-reminder>. The environment
+// comes first and the desktop text follows a blank line, as ZCode 4.1.2's
+// buildEnvInfoContent (jNo) joins them; the powered-by line names the
+// plan's provider id and the model, as its buildModelSection (N2n) writes
+// it.
+function contextPrefix(place, model, computer = null, provider = "zai") {
   const c = PROMPT.context
-  const parts = [PROMPT.desktopContext, environment(place, computer)]
-  if (model) parts.push(PROMPT.poweredBy.replace("{provider}", "zai").replace("{model}", model))
+  const parts = [environment(place, computer), PROMPT.desktopContext]
+  if (model) parts.push(PROMPT.poweredBy.replace("{provider}", provider).replace("{model}", model))
   parts.push(c.currentDateLine.replace("{date}", today(undefined, computer?.timezone)))
   return { role: "user", content: [{ type: "text", text: "<system-reminder>\n" + parts.join("\n\n") + "\n</system-reminder>" }] }
 }
@@ -3683,7 +3687,7 @@ function contextPrefix(place, model, computer = null) {
 // sign-in's device. site names the powered-by line's provider, place where
 // the agent works (workPlace). A body that isn't a Messages request goes as
 // it is.
-function dress(text, device, place, session, computer = null) {
+function dress(text, device, place, session, computer = null, provider = "zai") {
   if (typeof text !== "string" || !text.includes("messages")) return text
   let b
   try {
@@ -3701,7 +3705,7 @@ function dress(text, device, place, session, computer = null) {
   // first two must stay byte for byte ZCode's. Since 4.x the third's own
   // sections are the unheaded behavior paragraphs, the slash-skill
   // guidance when the request has a Skill tool, context management,
-  // finishing work and the memory notes (zcode2api apply_start_plan_system).
+  // finishing work and the memory notes, as the app's start-plan system does.
   const own = []
   if (typeof b.system === "string") {
     if (b.system.trim()) own.push(b.system)
@@ -3718,7 +3722,7 @@ function dress(text, device, place, session, computer = null) {
     ...own,
   ]
   b.system = [cached(PROMPT.cliPrefix), cached(PROMPT.stableSections.join("\n\n")), cached("\n\n" + dynamic.join("\n\n"))]
-  b.messages = [contextPrefix(place, model, computer), ...b.messages]
+  b.messages = [contextPrefix(place, model, computer, provider), ...b.messages]
   let last = null
   for (const m of b.messages) {
     if (!m || m.role === "system") continue
@@ -4120,7 +4124,7 @@ export async function ZCodeAuthPlugin({ client, magpie } = {}, options = {}) {
               h.set("x-session-id", sid)
               if (opts.body != null) {
                 const text = orig ?? (typeof opts.body === "string" ? opts.body : await new Response(opts.body).text())
-                opts.body = dress(text, s.device, place, sid, s.computer)
+                opts.body = dress(text, s.device, place, sid, s.computer, startPlanID(s.site))
                 const q = queryOf(text, sid)
                 if (q) h.set("x-query-id", q)
                 delete opts.duplex
