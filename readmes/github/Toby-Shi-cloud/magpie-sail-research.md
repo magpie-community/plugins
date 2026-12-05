@@ -14,12 +14,18 @@ A custom provider with Sail’s API URL and your key is enough for foreground ch
 - **Service tiers in routing groups.** Add Kimi ASAP and Kimi Flex as separate members with the same Sail credentials. Choose ASAP for interactive conversations or Flex for background work.
 - **Balance history.** The plugin retrieves the balance, and Magpie plots successive readings. When Sail supplies an organization or account identifier, the plugin passes it to Magpie so it can group keys for the same account.
 
+## Model pricing
+
+Magpie’s model catalog shows Sail’s published rates for input, cached input and output in USD per million tokens. Pinned entries show the price for their tier. Unpinned entries show the configured default tier’s price; Flex-only models always show Flex pricing.
+
+In tests with Kimi K3.1 Pro on Magpie 0.1.5629, the request ledger recorded the served tier correctly but showed the same estimated cost for ASAP, Balanced and Flex at identical token counts. This occurred with both request-level overrides and pinned models. Use Sail’s billing records for actual charges.
+
 ## Installation
 
 Create an API key in the Sail console. Run these commands and enter the key at Magpie’s login prompt.
 
 ```sh
-magpie plugin add 'github:Toby-Shi-cloud/magpie-sail-research#v1.0.1'
+magpie plugin add 'github:Toby-Shi-cloud/magpie-sail-research#v1.0.2'
 magpie plugin login sail-research
 ```
 

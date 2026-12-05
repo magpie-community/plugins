@@ -6,6 +6,7 @@
 - 端点：`https://api-maas.teleai.com.cn/v1`（OpenAI 兼容 Chat Completions）
 - 鉴权：API Key（天翼 AI 控制台 → 应用及API Key）。点一次「浏览器登录控制台」会自动把这个账号已有的 Key 领回来，也可以自己贴
 - 除 3 个对话模型外，还接入了 **Xing-Image2.0（图像生成）** 与 **Xing-Video2.1（视频生成）**：magpie 侧仍按 OpenAI 的图像 / 视频协议调用，插件在本地把请求翻译成电信的自有端点（详见下文「图像与视频生成」）
+- 另外接入了 **Xing-VL2.0（视觉理解）** 与 **TeleOCR-Parse / TeleOCR-KIE（文档解析、字段抽取）**：宿主仍按 OpenAI chat 形状调用，插件按模型名分流到电信的视觉 / OCR 端点（详见「视觉与文档解析」）
 
 重复执行 `magpie plugin login teleai-maas` 会多出一个 `teleai-maas#xxxx` 账号，不是替换旧 key。
 
@@ -20,6 +21,31 @@
 | TeleChat3-438B-A24B | 无 | 支持 | json_object / json_schema |
 
 模型 id 用小写（与平台 `/v1/models` 一致），发请求时自动转成文档写法。上下文与最大输出按 131072 / 32768 估算，文档未写明。
+
+### 视觉与文档解析（chat 形状，插件负责分流）
+
+| 模型 id | 输入 | 输出 | 说明 |
+| --- | --- | --- | --- |
+| `Xing-VL2.0` | 文本 + 图片 | 文本 | 视觉理解对话，思考可关；单图 ≤40M、单上下文 ≤50 图 |
+| `TeleOCR-Parse` | 图片 / PDF | Markdown | 文档解析：提交后轮询 `asyncResult/query`，PDF 支持多页，文件 ≤10M |
+| `TeleOCR-KIE` | 图片 | 键值文本 | 字段抽取：同步返回，默认身份证字段组，PDF 只处理首页 |
+
+用法：在 magpie 对话里把模型选成上面任一个，消息里**附上图片**发出去即可（VL 也可以只发文字）。三个模型都要求 `config.json` 里有 `consoleAppId`（图像 / 视觉 / OCR 共用同一个 `X-APP-ID` 头，手动贴 Key 的登录没有它会快速失败并提示补）。OCR 两个模型如果没有图片会直接 400。
+
+几条使用细节：
+
+- **OCR 只取消息里的第一张图片**，多图会被忽略（接口一次处理一份文档）。
+- `TeleOCR-Parse` 是异步任务：插件提交后轮询最多 120 秒（`timeoutMs`），解析完成但没有 markdown 时报 `502 empty_result`，真超时才报 `504`。
+- `Xing-VL2.0` 的单次请求超时默认 **120 秒**（视觉问答比纯文本慢，真机一次约 23 秒）；可用插件选项 `vlTimeoutMs` 调整。**流式请求不挂超时**，避免 SSE 被半路掐断。
+- 账户无余额 / 订单失效（网关 `code=10011041`）统一报 `429 insufficient_quota`，不管是 HTTP 429 还是 HTTP 200 带这个 code。
+
+`TeleOCR-KIE` 的字段可以自定义：在消息文本里写一段 JSON schema（只要 `type:"object"` 带 `properties` 就认，接口只支持 String 字段），例如：
+
+```
+请抽取以下字段：{"type":"object","properties":{"发票号":{"type":"string"},"金额":{"type":"string"}}}
+```
+
+不写就用默认的身份证字段组（姓名 / 性别 / 民族 / 出生 / 住址 / 公民身份号码）。解析不了就当没写、用默认，不会报错。字段类型**一律按 string 发**（接口 V1.0 只支持 String），写 `number` / `boolean` 也会被强制成 `string`。
 
 ### 图像 / 视频（独立协议，插件负责翻译）
 
@@ -80,6 +106,8 @@ teleai-maas · 免费资源包（控制台） · API key …xxxx  subscription
 每个模型的免费包是**各自 100 百万 Tokens**（不是总共十亿）；`Xing4.1-Preview` 还多一份 1000 的付费包，也会一起显示。
 
 上面这两条命令每次都去控制台取真数。magpie **界面里那张卡片显示的是宿主自己的快照**（`~/.config/magpie/quotas.json`，带时间戳），只有它去刷新时才重新问插件——所以发完消息数字没动是正常的，点一下刷新（或跑一次 `magpie quota`）就对上了。插件这边不做本地缓存。
+
+额度分两个目录拉：`Semantic`（对话模型）与 `Multimodal`（`Xing-VL2.0`、`TeleOCR-Parse`、`TeleOCR-KIE`），合并后一起显示。**单位各不相同**：对话与 VL 是「百万Tokens」，OCR 是「页」「次」；面板按原单位显示，`429 free_pack_exhausted` 的 token 求和只算「Tokens」单位的包——页 / 次的包不会混进去误拦对话，OCR 请求本身也不走 token 额度闸（余量由上游判定）。
 
 ### 三种登录方式
 
@@ -149,6 +177,7 @@ teleai-maas · 免费资源包（控制台） · API key …xxxx  subscription
 | --- | --- |
 | `consoleCookie` | 控制台的 Cookie；`login.cmd` 会自动写，也可以手动填 |
 | `allowOverage` | 控制台显示免费包用完时是否继续转发，默认 `false` |
+| `vlTimeoutMs` | Xing-VL2.0 单次请求超时（毫秒），默认 `120000`；流式请求不受它约束 |
 
 优先级：插件选项 > `config.json` > 环境变量（`TELEAI_MAAS_CONSOLE_COOKIE`）；数据目录可以用 `TELEAI_MAAS_DATA` 覆盖，登录用的端口可以用 `TELEAI_LOGIN_PORT` 指定。
 
@@ -165,7 +194,7 @@ cookie: <控制台登录态>
 ```
 
 - `muluRoute` 必填，缺了报「muluRoute和muluRoutes不能同时为空」；
-- 取值是 `"Semantic"`（概览页 `/product/overview/TeleModel/Semantic` 的最后一段）。填 `"TeleModel"` 只回空列表，填带斜杠的路径报「目录路由不存在」；
+- 取值是目录路由，概览页路径 `/product/overview/TeleModel/<路由>` 的最后一段。实测可用：`"Semantic"`（4 个对话模型）、`"Multimodal"`（Xing-VL2.0 / TeleOCR-Parse / TeleOCR-KIE）；填 `"TeleModel"` 只回空列表，填别的报「目录路由不存在」；
 - 除了 Cookie 别的头都不用给，`AUTH_TOKEN_TY` / `operToken` 留空即可；
 - 响应里每个模型一份 `yuLiangList`：`balanceInit` 总量、`balanceValue` 剩余、`unitName` 单位、`isFree` 是不是免费包；付费包也在里面（`isFree: false`）。
 
@@ -191,11 +220,13 @@ magpie 宿主对生成类模型只认 OpenAI 的两套协议，插件在 `loader
 - `messages[].content` 数组只保留文本部分（接口只支持 text）
 - 401 响应带 `X-Magpie-Sign-In: expired`，magpie 会提示重新登录
 - 图像 / 视频：把 OpenAI 的 `/images/generations`、`/videos` 协议翻译成电信自有端点（见「图像与视频生成」）
+- 视觉理解：`xing-vl2.0` 的 chat 请求改写到 `telemm30b/completions`、带 `X-APP-ID`，请求 / 响应原样透传（见「视觉与文档解析」）
+- 文档解析：`TeleOCR-Parse` / `TeleOCR-KIE` 是伪对话模型——从 `messages` 里取图片，转 OCR 端点，结果包成 `chat.completion` 返回
 
 ## 开发
 
 ```sh
-node --test          # 66 个用例
+node --test          # 97 个用例
 ```
 
 目录：`index.mjs` 入口（`config` + `auth` + `provider.models` 钩子）；`login.mjs` 登录控制台取 Cookie（`login.cmd` 双击跑）；`lib/models.mjs` 模型表（config / capabilities 两份形态）；`lib/request.mjs` 请求改写；`lib/generate.mjs` 图像 / 视频协议翻译；`lib/console.mjs` 控制台额度 + 从控制台领 API Key；`lib/browser-login.mjs` 用 CDP 开浏览器登控制台读 Cookie；`lib/paths.mjs` 数据目录与 `config.json`。
