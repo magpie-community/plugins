@@ -276,7 +276,17 @@ The usage card shows:
   console's `token_plan/remains_percent`, so what MiniMax granted the account
   is what shows: `126 / 150 %` left for its `总额度 150% · 已用 24%`, and
   Unlimited for a window it doesn't limit. `coding_plan/remains` is the
-  fallback.
+  fallback;
+- the account's reset cards (限额重置), from `GET /backend/account/reset_card/list`
+  on the same MiniMax Code login session as usage and check-in (the China
+  site falls back from `agent.minimaxi.com` to `agent.minimax.cn` as the
+  rest of the account API does). The card shows how many are still
+  available and when the soonest of them expires. A list that cannot be
+  read is omitted, same as a failed credit ledger: the rest of the card
+  still shows. **Plugin login only.** An API Key has no MiniMax Code
+  session, so it cannot list reset cards; unsigned sessions stay
+  `{ error: "not signed in" }`. Spending a card (`POST /backend/account/reset_card/use`)
+  is not in this package yet.
 
 These are read the way MiniMax Code reads them, with its signed account API.
 

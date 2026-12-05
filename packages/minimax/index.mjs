@@ -836,6 +836,118 @@ function usageOf(m, windows = []) {
   }
 }
 
+// ---- reset cards -------------------------------------------------------------
+
+// MiniMax Code's login-session list, confirmed by yetone on magpie#1884:
+// GET /backend/account/reset_card/list
+// Use (POST /backend/account/reset_card/use) is not in this plugin yet:
+// spending a card is irreversible and waits on a real-account test.
+// The JSON schema is unpublished, so the list is parsed for an array and
+// an expiry, and a shape this plugin does not know is a failed read —
+// never a made-up zero. A failed read must not break the rest of the
+// usage card, same as a failed credit ledger. A status the plugin does
+// not know (a number such as 2, or any word that is not a spent word
+// below) is omitted from the count, never treated as available.
+const RESET_LIST = "/backend/account/reset_card/list"
+
+function nowMs() {
+  return _internal.now()
+}
+
+function pick(raw, ...keys) {
+  for (const k of keys) {
+    const v = raw?.[k]
+    if (v !== undefined && v !== null && v !== "") return v
+  }
+}
+
+function timeOf(v) {
+  if (v == null || v === "") return undefined
+  if (typeof v === "number" && Number.isFinite(v) && v > 0) {
+    return new Date(v < 1e12 ? v * 1000 : v).toISOString()
+  }
+  if (typeof v === "string") {
+    const t = v.trim()
+    if (!t) return undefined
+    if (/^\d+(\.\d+)?$/.test(t)) return timeOf(Number(t))
+    const withZone = /T/.test(t) || /Z|[+-]\d{2}:?\d{2}$/.test(t) ? t : t.replace(" ", "T") + "+08:00"
+    const ms = Date.parse(withZone)
+    return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined
+  }
+}
+
+function firstArray(env) {
+  if (Array.isArray(env)) return env
+  const o = obj(env)
+  if (!o) return
+  for (const k of ["items", "list", "cards", "reset_cards", "reset_card_list", "card_list", "records", "rows"]) {
+    if (Array.isArray(o[k])) return o[k]
+  }
+  for (const k of ["data", "result", "payload"]) {
+    const inner = obj(o[k]) ?? (Array.isArray(o[k]) ? o[k] : undefined)
+    if (Array.isArray(inner)) return inner
+    if (!inner) continue
+    for (const n of ["items", "list", "cards", "reset_cards", "reset_card_list", "card_list", "records", "rows"]) {
+      if (Array.isArray(inner[n])) return inner[n]
+    }
+  }
+}
+
+function expiryOf(raw) {
+  return timeOf(pick(raw, "expire_at_ms", "expireAtMs", "expire_time_ms", "expire_at", "expireAt", "expires_at", "expiresAt", "expire_time", "expireTime", "expired_at", "expiredAt", "valid_until", "validUntil", "end_time", "endTime"))
+}
+
+// cardState is "spent", "unknown", or "" (no status: still listed if
+// unexpired). Known spent words only; a numeric status such as 2 is
+// unknown and is not counted as available.
+function cardState(raw) {
+  const v = pick(raw, "state", "status", "card_status", "cardStatus")
+  if (v === undefined) return ""
+  const s = String(v).trim().toLowerCase()
+  if (!s) return ""
+  if (/^(used|spent|expired|invalid|unavailable|consumed)$/.test(s)) return "spent"
+  return "unknown"
+}
+
+// resetCardsOf reads a list reply as available cards: unexpired, no
+// unknown or spent status. Unknown shape throws so the card omits the
+// count rather than saying none.
+function resetCardsOf(env, now = nowMs()) {
+  const items = firstArray(env)
+  if (!items) {
+    const wrap = obj(env?.data) ?? obj(env)
+    const n = num(wrap?.remaining_count) ?? num(wrap?.remain_count) ?? num(wrap?.available_count) ?? num(wrap?.available_num)
+    if (n === undefined) throw new Error("reset cards: a shape this plugin does not know")
+    const until = expiryOf(wrap)
+    return { count: n, until, cards: [] }
+  }
+  const cards = []
+  for (const raw of items) {
+    if (!raw || typeof raw !== "object") continue
+    const state = cardState(raw)
+    if (state === "spent" || state === "unknown") continue
+    const until = expiryOf(raw)
+    if (until && Date.parse(until) <= now) continue
+    cards.push({ until })
+  }
+  let soonest
+  for (const c of cards) {
+    const t = Date.parse(c.until ?? "")
+    if (!Number.isFinite(t)) continue
+    if (!soonest || t < Date.parse(soonest)) soonest = c.until
+  }
+  return { count: cards.length, until: soonest, cards }
+}
+
+async function listResetCards(site, access, userID, now = nowMs()) {
+  return resetCardsOf(await accountCall(site, RESET_LIST, { access, userID, origin: site.agent }, "reset cards"), now)
+}
+
+function resetsOf(cards) {
+  if (!cards) return
+  return { count: cards.count, ...(cards.until ? { until: cards.until } : {}) }
+}
+
 // ---- check-in ----------------------------------------------------------------
 
 // MiniMax pays a few credits for the daily check-in (每日签到). The panel
@@ -1220,7 +1332,7 @@ function makePlugin(site) {
             },
           }
         },
-        // the account's credits and M Plan
+        // the account's credits, M Plan, and reset-card count
         async usage(getAuth) {
           const auth = await getAuth()
           if (auth?.type !== "oauth" || !auth.access) return { error: "not signed in" }
@@ -1254,8 +1366,14 @@ function makePlugin(site) {
               const cw = b && creditsWindow(b)
               if (cw) windows = [...windows, m.hasTokenPlan ? { ...cw, aside: true } : cw]
             } catch {}
+            // reset cards: same policy as a failed credit ledger
+            let cards
+            try {
+              cards = await listResetCards(site, a.access, who.realUserID)
+            } catch {}
             return {
               ...usageOf(title ? { ...m, title } : m, windows),
+              ...(resetsOf(cards) ? { resets: resetsOf(cards) } : {}),
               ...(error ? { error } : {}),
               user: who.email || who.name || who.realUserID,
               signIn: did ? "renewed" : "kept",
@@ -1536,4 +1654,4 @@ export const MiniMaxCodeAuthPlugin = makePlugin(SITES["minimax-code"])
 export const MiniMaxCodeGlobalAuthPlugin = makePlugin(SITES["minimax-code-global"])
 
 // for tests
-export const _internal = { settleMs: SETTLE_MS, SITES, MODELS, createToolRequest, postTool, makeTokenRequest, parseToolEnvelope, toolHttpError, signed, md5, parseModels, planWindows, membershipOf, usageOf, credits, creditsWindow, ledgerBatches, variants, renewing, renewed, startDevice, pollDevice, checkinOf }
+export const _internal = { now: () => Date.now(), settleMs: SETTLE_MS, SITES, MODELS, createToolRequest, postTool, makeTokenRequest, parseToolEnvelope, toolHttpError, signed, md5, parseModels, planWindows, membershipOf, usageOf, credits, creditsWindow, ledgerBatches, variants, renewing, renewed, startDevice, pollDevice, checkinOf, resetCardsOf, listResetCards }
