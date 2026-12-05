@@ -109,8 +109,6 @@ function account(f, { plan = false } = {}) {
   f.route("GET /backend/account/reset_card/list", () => json({ statusInfo: { code: 0 }, data: { items: [] } }))
 }
 
-const gating = (u) => (u.windows ?? []).filter((w) => w.name !== "Off-peak")
-
 test("a plan reads the console's windows and title, and goes on without them", async () => {
   f = fakeMiniMax()
   account(f, { plan: true })
@@ -145,8 +143,7 @@ test("the console's endpoints not answering leave the coding_plan/remains window
   expect(Date.now() - start).toBeLessThan(8000)
   expect(u.error).toBeUndefined()
   expect(u.plan).toBe("Token Plan Plus")
-  expect(gating(u).map((w) => [w.name, w.used])).toEqual([["5 hours", 40], ["7 days", 25]])
-  expect(u.windows.at(-1).name).toBe("Off-peak")
+  expect(u.windows.map((w) => [w.name, w.used])).toEqual([["5 hours", 40], ["7 days", 25]])
 }, 15000)
 
 test("a free account shows its credits", async () => {
@@ -173,8 +170,7 @@ test("an M Plan shows its tier, its end and its windows", async () => {
   expect(u.plan).toBe("Token Plan Plus")
   expect(u.until).toBe(new Date(1800000000000).toISOString())
   expect(u.balance).toBe("88.5 credits")
-  expect(gating(u).map((w) => [w.name, w.used])).toEqual([["5 hours", 40], ["7 days", 25]])
-  expect(u.windows.at(-1).name).toBe("Off-peak")
+  expect(u.windows.map((w) => [w.name, w.used])).toEqual([["5 hours", 40], ["7 days", 25]])
   const q = f.seen.find((r) => r.path === "/v1/api/openplatform/coding_plan/remains")
   expect(q.headers.get("x-group-id")).toBe("grp-7")
   expect(q.headers.get("authorization")).toBe("Bearer tok")
@@ -229,7 +225,6 @@ test("a free account's card shows how much of its credits is used", async () => 
   expect(u.balance).toBe("1200 credits")
   expect(u.windows).toEqual([{ name: "Credits", used: 10, display: "200 / 2000", amount: 200, limit: 2000, unit: "credits",
     runsOutAt: new Date(live).toISOString(), runsOut: 40 }])
-  expect(u.windows.some((w) => w.name === "Off-peak")).toBe(false)
   const asks = f.seen.filter((r) => r.path === "/minimax-cloud/api/v1/credit/details")
   expect(asks.map((r) => [r.method, r.query.get("page_number"), r.query.get("page_size"), r.query.get("include_expired"), r.query.get("user_id")]))
     .toEqual([["GET", "1", "20", "true", "u-42"], ["GET", "2", "20", "true", "u-42"]])
@@ -242,13 +237,12 @@ test("beside an M Plan the credits are aside; a ledger it can't read leaves the 
   ledger(f, [[batch(1, "100", "25", "75", Date.now() + day)]])
   const hooks = await MiniMaxCodeAuthPlugin({ client: {} })
   let u = await hooks.auth.usage(async () => auth)
-  expect(gating(u).map((w) => [w.name, w.used, !!w.aside])).toEqual([["5 hours", 40, false], ["7 days", 25, false], ["Credits", 25, true]])
-  expect(u.windows.at(-1)).toMatchObject({ name: "Off-peak", aside: true })
+  expect(u.windows.map((w) => [w.name, w.used, !!w.aside])).toEqual([["5 hours", 40, false], ["7 days", 25, false], ["Credits", 25, true]])
   // a list cut short tells no share
   f.route("GET /minimax-cloud/api/v1/credit/details", (r) => json({ statusInfo: { code: 0 },
     details: r.query.get("page_number") === "1" ? [batch(1, "100", "0", "100", Date.now() + day)] : [], total_count: 5 }))
   u = await hooks.auth.usage(async () => auth)
-  expect(gating(u).map((w) => w.name)).toEqual(["5 hours", "7 days"])
+  expect(u.windows.map((w) => w.name)).toEqual(["5 hours", "7 days"])
   expect(u.error).toBeUndefined()
   f.route("GET /minimax-cloud/api/v1/credit/details", () => new Response("no", { status: 500 }))
   u = await hooks.auth.usage(async () => auth)
@@ -282,254 +276,102 @@ test("a site without the membership API shows its credits and no plan", async ()
 // usage and check-in. The list schema is unpublished, so the parser is
 // defensive; a shape it does not know is a failed read, never a made-up zero.
 const LIST = "/backend/account/reset_card/list"
-const USE = "/backend/account/reset_card/use"
-const NIGHT = Date.parse("2026-12-05T16:00:00.000Z") // 00:00 UTC+8
-const DAYTIME = Date.parse("2026-12-05T02:00:00.000Z") // 10:00 UTC+8
-const soon = NIGHT + 2 * day
-const later = NIGHT + 10 * day
 
 function resetList(f, items, extra = {}) {
   f.route("GET " + LIST, () => json({ statusInfo: { code: 0 }, data: { items, ...extra } }))
 }
 
-function remains(f, { weeklyLeft = 75, intervalLeft = 60, weeklyStatus = 1, intervalStatus = 1 } = {}) {
-  f.route("GET /v1/api/openplatform/coding_plan/remains", () => json({ model_remains: [
-    { model_name: "general", start_time: 1790800000000, end_time: 1790800000000 + 5 * h, current_interval_remaining_percent: intervalLeft, current_interval_status: intervalStatus,
-      weekly_start_time: 1790500000000, weekly_end_time: 1790500000000 + 168 * h, current_weekly_remaining_percent: weeklyLeft, current_weekly_status: weeklyStatus },
-  ], base_resp: { status_code: 0 } }))
-}
-
-test("resetCardsOf reads count and soonest expiry, skipping spent and expired", () => {
+test("resetCardsOf reads count and soonest expiry, skipping spent, expired and unknown status", () => {
+  const now = Date.now()
+  const soon = now + 2 * day
+  const later = now + 10 * day
   const got = _internal.resetCardsOf({
     statusInfo: { code: 0 },
     data: { items: [
       { source_type: "gift", out_biz_no: "later", expire_at_ms: later },
       { source_type: "checkin", out_biz_no: "soon", expire_at_ms: soon },
       { source_type: "gift", out_biz_no: "used", expire_at_ms: later, status: "used" },
-      { source_type: "gift", out_biz_no: "old", expire_at_ms: NIGHT - 1000 },
+      { source_type: "gift", out_biz_no: "num", expire_at_ms: later, status: 2 },
+      { source_type: "gift", out_biz_no: "old", expire_at_ms: now - 1000 },
     ] },
-  }, NIGHT)
+  }, now)
   expect(got.count).toBe(2)
   expect(got.until).toBe(new Date(soon).toISOString())
-  expect(_internal.cardToSpend(got.cards)).toMatchObject({ source_type: "checkin", out_biz_no: "soon" })
   // camelCase, a nested list, a unix-seconds expiry, a Beijing wall time
+  const wall = now + 3 * day
+  const beijing = new Date(wall + 8 * 3600_000)
+  const stamp = beijing.getUTCFullYear() + "-"
+    + String(beijing.getUTCMonth() + 1).padStart(2, "0") + "-"
+    + String(beijing.getUTCDate()).padStart(2, "0") + " "
+    + String(beijing.getUTCHours()).padStart(2, "0") + ":"
+    + String(beijing.getUTCMinutes()).padStart(2, "0") + ":"
+    + String(beijing.getUTCSeconds()).padStart(2, "0")
   const alt = _internal.resetCardsOf({ data: { list: [
-    { sourceType: "pool", outBizNo: "c1", expireAt: "2026-12-08 12:00:00" },
-  ] } }, NIGHT)
+    { sourceType: "pool", outBizNo: "c1", expireAt: stamp },
+  ] } }, now)
   expect(alt.count).toBe(1)
-  expect(alt.until).toBe("2026-12-08T04:00:00.000Z")
-  expect(_internal.resetCardsOf({ data: { remaining_count: 3, expire_at_ms: soon } }, NIGHT))
+  expect(alt.until).toBe(new Date(Date.parse(stamp.replace(" ", "T") + "+08:00")).toISOString())
+  expect(_internal.resetCardsOf({ data: { remaining_count: 3, expire_at_ms: soon } }, now))
     .toEqual({ count: 3, until: new Date(soon).toISOString(), cards: [] })
   expect(() => _internal.resetCardsOf({ data: { foo: 1 } })).toThrow(/does not know/)
-})
-
-test("planExhausted prefers the weekly window, not a spent 5-hour one", () => {
-  expect(_internal.planExhausted([{ name: "5 hours", used: 100 }, { name: "7 days", used: 25 }])).toBe(false)
-  expect(_internal.planExhausted([{ name: "5 hours", used: 40 }, { name: "7 days", used: 100 }])).toBe(true)
-  expect(_internal.planExhausted([{ name: "5 hours", used: 100 }, { name: "7 days", display: "Unlimited", aside: true }])).toBe(false)
-  expect(_internal.planExhausted([{ name: "Credits", used: 100 }, { name: "Off-peak", aside: true }])).toBe(false)
-})
-
-test("off-peak is 23:00–09:00 UTC+8 and says MiniMax Code only, unverified on Magpie", () => {
-  const night = _internal.offPeakOf(NIGHT)
-  expect(night.active).toBe(true)
-  expect(night.startsAt).toBe("2026-12-05T15:00:00.000Z")
-  expect(night.endsAt).toBe("2026-12-06T01:00:00.000Z")
-  expect(_internal.offPeakWindow(NIGHT).display).toContain("On now")
-  expect(_internal.offPeakWindow(NIGHT).resetsAt).toBe(night.endsAt)
-  const day = _internal.offPeakOf(DAYTIME)
-  expect(day.active).toBe(false)
-  expect(_internal.offPeakWindow(DAYTIME).display).not.toContain("On now")
-  expect(_internal.offPeakWindow(DAYTIME).resetsAt).toBeUndefined()
-  // 09:00 UTC+8 is daytime; 23:00 UTC+8 is the start
-  expect(_internal.offPeakOf(Date.parse("2026-12-06T01:00:00.000Z")).active).toBe(false)
-  expect(_internal.offPeakOf(Date.parse("2026-12-05T15:00:00.000Z")).active).toBe(true)
-  for (const w of [_internal.offPeakWindow(NIGHT), _internal.offPeakWindow(DAYTIME)]) {
-    expect(w.name).toBe("Off-peak")
-    expect(w.aside).toBe(true)
-    expect(w.display).toContain("23:00–09:00 UTC+8")
-    expect(w.display).toContain("0.5×")
-    expect(w.display).toContain("MiniMax Code only")
-    expect(w.display).toContain("unverified on Magpie")
-    expect(w.display).not.toMatch(/weekly_boost|1\.5|permille/)
-  }
+  expect(_internal.resetCardsOf({ data: { items: [
+    { out_biz_no: "a", expire_at_ms: later, status: 2 },
+    { out_biz_no: "b", expire_at_ms: later, status: 1 },
+  ] } }, now).count).toBe(0)
 })
 
 test("the usage card lists reset cards; a failed list leaves the rest of the card", async () => {
+  const now = Date.now()
+  _internal.now = () => now
+  const soon = now + 2 * day
+  const later = now + 10 * day
   f = fakeMiniMax()
   account(f, { plan: true })
   resetList(f, [
     { source_type: "gift", out_biz_no: "later", expire_at_ms: later },
     { source_type: "checkin", out_biz_no: "soon", expire_at_ms: soon },
   ])
-  const hooks = await MiniMaxCodeAuthPlugin({ client: {}, magpie: { cardActions: true } })
+  const hooks = await MiniMaxCodeAuthPlugin({ client: {} })
   const u = await hooks.auth.usage(async () => auth)
   expect(u.resets).toEqual({ count: 2, until: new Date(soon).toISOString() })
   expect(u.plan).toBe("Token Plan Plus")
-  expect(gating(u).map((w) => w.name)).toEqual(["5 hours", "7 days"])
-  expect(u.actions).toEqual([{ id: "use-reset", label: expect.any(String), confirm: expect.stringMatching(/irreversible/) }])
+  expect(u.windows.map((w) => w.name)).toEqual(["5 hours", "7 days"])
+  expect(u.actions).toBeUndefined()
   const listed = f.seen.find((r) => r.path === LIST)
   expect(listed.method).toBe("GET")
   expect(listed.query.get("user_id")).toBe("u-42")
   expect(listed.headers.get("x-signature")).toMatch(/^[0-9a-f]{32}$/)
   expect(listed.headers.get("authorization")).toBe("Bearer tok")
-  expect(f.seen.some((r) => r.path === USE)).toBe(false)
+  expect(f.seen.some((r) => r.path.includes("reset_card/use"))).toBe(false)
 
   f.route("GET " + LIST, () => new Response("no", { status: 500 }))
   const failed = await hooks.auth.usage(async () => auth)
   expect(failed.resets).toBeUndefined()
-  expect(failed.actions).toBeUndefined()
   expect(failed.plan).toBe("Token Plan Plus")
   expect(failed.error).toBeUndefined()
-  expect(gating(failed).map((w) => [w.name, w.used])).toEqual([["5 hours", 40], ["7 days", 25]])
+  expect(failed.windows.map((w) => [w.name, w.used])).toEqual([["5 hours", 40], ["7 days", 25]])
 })
 
 test("the international site lists reset cards on the same session", async () => {
+  const now = Date.now()
+  _internal.now = () => now
+  const later = now + 10 * day
   f = fakeMiniMax()
   account(f, { plan: true })
   resetList(f, [{ sourceType: "gift", outBizNo: "g1", expiresAt: later }])
-  const hooks = await MiniMaxCodeGlobalAuthPlugin({ client: {}, magpie: { cardActions: true } })
+  const hooks = await MiniMaxCodeGlobalAuthPlugin({ client: {} })
   const u = await hooks.auth.usage(async () => auth)
   expect(u.resets).toEqual({ count: 1, until: new Date(later).toISOString() })
-  expect(u.windows.at(-1).name).toBe("Off-peak")
+  expect(u.windows.map((w) => w.name)).toEqual(["5 hours", "7 days"])
   expect(f.seen.some((r) => r.path === LIST)).toBe(true)
 })
 
-test("an API Key cannot list or use reset cards", async () => {
+test("an API Key or unsigned session is not signed in, not a Reset-cards aside", async () => {
   f = fakeMiniMax()
-  const hooks = await MiniMaxCodeAuthPlugin({ client: {}, magpie: { cardActions: true } })
-  const u = await hooks.auth.usage(async () => ({ type: "api", key: "sk-x" }))
-  expect(u.windows).toEqual([{ name: "Reset cards", aside: true, display: expect.stringMatching(/plugin login/) }])
-  expect(u.windows[0].display).toMatch(/API Key/)
-  expect(u.resets).toBeUndefined()
+  const hooks = await MiniMaxCodeAuthPlugin({ client: {} })
+  expect(await hooks.auth.usage(async () => ({ type: "api", key: "sk-x" }))).toEqual({ error: "not signed in" })
+  expect(await hooks.auth.usage(async () => undefined)).toEqual({ error: "not signed in" })
   expect(f.seen).toEqual([])
-  await expect(hooks.auth.action(async () => ({ type: "api", key: "sk-x" }), { id: "minimax-code" }, { id: "use-reset" }))
-    .rejects.toThrow(/plugin login/)
-})
-
-test("useResetCard posts only source_type and out_biz_no", async () => {
-  f = fakeMiniMax()
-  f.route("POST " + USE, () => json({ statusInfo: { code: 0 } }))
-  await _internal.useResetCard(_internal.SITES["minimax-code"], "tok", "u-42", { source_type: "gift", out_biz_no: "n1", extra: "no" })
-  const r = f.seen.find((x) => x.path === USE)
-  expect(r.method).toBe("POST")
-  expect(r.json).toEqual({ source_type: "gift", out_biz_no: "n1" })
-  expect(r.query.get("user_id")).toBe("u-42")
-  await expect(_internal.useResetCard(_internal.SITES["minimax-code"], "tok", "u-42", { source_type: "gift" }))
-    .rejects.toThrow(/source_type or out_biz_no/)
-  await expect(_internal.useResetCard(_internal.SITES["minimax-code"], "tok", "u-42", { out_biz_no: "n1" }))
-    .rejects.toThrow(/source_type or out_biz_no/)
-})
-
-test("the usage-card button spends the soonest card; Magpie without cardActions does not", async () => {
-  f = fakeMiniMax()
-  account(f, { plan: true })
-  let items = [
-    { source_type: "gift", out_biz_no: "later", expire_at_ms: later },
-    { source_type: "checkin", out_biz_no: "soon", expire_at_ms: soon },
-  ]
-  f.route("GET " + LIST, () => json({ statusInfo: { code: 0 }, data: { items } }))
-  f.route("POST " + USE, (r) => {
-    expect(r.json).toEqual({ source_type: "checkin", out_biz_no: "soon" })
-    items = items.filter((c) => c.out_biz_no !== r.json.out_biz_no)
-    return json({ statusInfo: { code: 0 } })
-  })
-  const plain = await MiniMaxCodeAuthPlugin({ client: {} })
-  expect((await plain.auth.usage(async () => auth)).actions).toBeUndefined()
-  await expect(plain.auth.action(async () => auth, {}, { id: "use-reset" })).rejects.toThrow(/does not run card actions/)
-  expect(f.seen.some((r) => r.path === USE)).toBe(false)
-
-  const hooks = await MiniMaxCodeAuthPlugin({ client: {}, magpie: { cardActions: true } })
-  const out = await hooks.auth.action(async () => auth, { id: "minimax-code" }, { id: "use-reset" })
-  expect(out.message).toMatch(/irreversible/)
-  expect(f.seen.filter((r) => r.path === USE && r.method === "POST")).toHaveLength(1)
-  const after = await hooks.auth.usage(async () => auth)
-  expect(after.resets.count).toBe(1)
-  expect(after.resets.until).toBe(new Date(later).toISOString())
-})
-
-test("auto-use is off unless said, and then only when the weekly quota is exhausted", async () => {
-  f = fakeMiniMax()
-  account(f, { plan: true })
-  remains(f, { weeklyLeft: 0, weeklyStatus: 2, intervalLeft: 0, intervalStatus: 2 })
-  let items = [{ source_type: "gift", out_biz_no: "soon", expire_at_ms: soon }]
-  f.route("GET " + LIST, () => json({ statusInfo: { code: 0 }, data: { items } }))
-  f.route("POST " + USE, (r) => {
-    items = []
-    remains(f, { weeklyLeft: 100, weeklyStatus: 1, intervalLeft: 100, intervalStatus: 1 })
-    return json({ statusInfo: { code: 0 }, data: { used: r.json } })
-  })
-  const off = await MiniMaxCodeAuthPlugin({ client: {}, magpie: { cardActions: true, option: () => false } })
-  expect((await off.auth.usage(async () => auth)).resets.count).toBe(1)
-  expect(f.seen.some((r) => r.path === USE)).toBe(false)
-
-  // a spent 5-hour window with week left is not the plan exhausted
-  remains(f, { weeklyLeft: 40, weeklyStatus: 1, intervalLeft: 0, intervalStatus: 2 })
-  const asked = []
-  const magpie = {
-    cardActions: true,
-    option: (provider, key) => {
-      asked.push(provider + "/" + key)
-      return true
-    },
-  }
-  const hooks = await MiniMaxCodeAuthPlugin({ client: {}, magpie })
-  expect((await hooks.auth.usage(async () => auth)).resets.count).toBe(1)
-  expect(f.seen.some((r) => r.path === USE)).toBe(false)
-  expect(asked).toEqual(["minimax-code/auto_use_reset_cards"])
-
-  remains(f, { weeklyLeft: 0, weeklyStatus: 2, intervalLeft: 0, intervalStatus: 2 })
-  const spent = await hooks.auth.usage(async () => auth)
-  expect(f.seen.filter((r) => r.path === USE && r.method === "POST").map((r) => r.json))
-    .toEqual([{ source_type: "gift", out_biz_no: "soon" }])
-  expect(spent.resets).toEqual({ count: 0 })
-  expect(spent.windows.find((w) => w.name === "7 days").used).toBe(0)
-})
-
-test("auto-use does not fire on a free account or without a magpie host", async () => {
-  f = fakeMiniMax()
-  account(f)
-  resetList(f, [{ source_type: "gift", out_biz_no: "soon", expire_at_ms: soon }])
-  const magpie = { cardActions: true, option: () => true }
-  const hooks = await MiniMaxCodeAuthPlugin({ client: {}, magpie })
-  const u = await hooks.auth.usage(async () => auth)
-  expect(u.plan).toBe("Free")
-  expect(u.resets.count).toBe(1)
-  expect(f.seen.some((r) => r.path === USE)).toBe(false)
-
-  f = fakeMiniMax()
-  account(f, { plan: true })
-  remains(f, { weeklyLeft: 0, weeklyStatus: 2 })
-  resetList(f, [{ source_type: "gift", out_biz_no: "soon", expire_at_ms: soon }])
-  f.route("POST " + USE, () => json({ statusInfo: { code: 0 } }))
-  const open = await MiniMaxCodeAuthPlugin({ client: {} })
-  await open.auth.usage(async () => auth)
-  expect(f.seen.some((r) => r.path === USE)).toBe(false)
-})
-
-test("a plan's usage card shows Off-peak by a frozen clock, not weekly_boost_permille", async () => {
-  f = fakeMiniMax()
-  account(f, { plan: true })
-  _internal.now = () => NIGHT
-  const hooks = await MiniMaxCodeAuthPlugin({ client: {} })
-  const night = await hooks.auth.usage(async () => auth)
-  expect(night.windows.at(-1)).toMatchObject({ name: "Off-peak", aside: true, display: expect.stringMatching(/^On now/) })
-  _internal.now = () => DAYTIME
-  const day = await hooks.auth.usage(async () => auth)
-  expect(day.windows.at(-1).display).toMatch(/^23:00–09:00 UTC\+8/)
-  expect(day.windows.at(-1).display).toContain("unverified on Magpie")
-})
-
-test("the auto-use switch is declared off unless said", async () => {
-  const hooks = await MiniMaxCodeAuthPlugin({ client: {} })
-  const o = hooks.auth.options.filter((option) => option.key === "auto_use_reset_cards")
-  expect(o).toHaveLength(1)
-  expect(o[0].key).toMatch(/^[a-z0-9_-]{1,40}$/)
-  expect(o[0].label.length).toBeLessThanOrEqual(60)
-  expect(o[0].description.length).toBeLessThanOrEqual(300)
-  expect(o[0].confirm.length).toBeLessThanOrEqual(300)
-  expect(o[0].default).toBeUndefined()
-  expect(o[0].description).toMatch(/Off by default/)
-  expect(o[0].description).toMatch(/irreversible/)
-  expect(o[0].description).toMatch(/API Key/)
+  expect(hooks.auth.action).toBeUndefined()
+  expect(hooks.auth.options).toBeUndefined()
 })
