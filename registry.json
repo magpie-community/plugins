@@ -58,6 +58,8 @@
       "summary": { "en": "Command Code plans — Pro, GOAT, Max, Ultra, Go and Teams.", "zh": "Command Code 各档套餐：Pro、GOAT、Max、Ultra、Go 和 Teams。" } },
     { "package": "@magpie-community/opencode-mimo-auth", "name": "Xiaomi MiMo", "icon": "mimocode", "providers": ["mimo-app"], "community": true, "replaces": "mimo-app",
       "summary": { "en": "Xiaomi MiMo models with your Xiaomi account.", "zh": "用小米账号使用小米 MiMo 模型。" } },
+    { "package": "@magpie-community/opencode-mimo-desktop-auth", "name": "MiMo Desktop", "icon": "mimocode", "providers": ["mimo-desktop"], "community": true,
+      "summary": { "en": "The domestic MiMo Desktop free channel with your Xiaomi account.", "zh": "用小米账号使用国内 MiMo 桌面版的免费通道。" } },
     { "package": "@magpie-community/opencode-cursor-auth", "name": "Cursor", "icon": "cursor", "providers": ["cursor"], "community": true, "replaces": "cursor",
       "summary": { "en": "Cursor Pro, Pro+, Ultra and Teams — every model your plan has, with tool calls.", "zh": "Cursor Pro、Pro+、Ultra 与 Teams：套餐里的所有模型，支持工具调用。" } },
     { "package": "@magpie-community/opencode-kiro-auth", "name": "Kiro", "icon": "kiro-color", "providers": ["kiro"], "community": true, "replaces": "kiro",
