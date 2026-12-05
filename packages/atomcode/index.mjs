@@ -86,6 +86,8 @@ const AUTH_REFRESH_SKEW_MS = 30_000;
 // magpie renews a sign-in this long before its end (auth.refresh)
 const REFRESH_LEAD_MS = 5 * 60 * 1000;
 const USAGE_BUDGET_MS = 18_000;
+/** Wait before the usage poll's one retry of a lone (non-credential) 403. */
+const STATUS_FORBIDDEN_BACKOFF_MS = 1_500;
 
 /**
  * Build the plugin.
@@ -1232,16 +1234,26 @@ export async function AtomCodePlugin(input = {}, options = {}) {
             status = await readStatus(credentials, 7_000);
           } catch (error) {
             if (!isCredentialFailure(error) || !credentials.refresh) {
-              throw error;
+              // A lone 403 from the quota poll (a rotation race or a one-off
+              // policy probe) self-heals on the next poll; one short backoff
+              // retry settles it here instead of leaving a "forbidden ·
+              // HTTP 403" line on an otherwise green diagnostics page.
+              if (error?.status === 403) {
+                await sleep(STATUS_FORBIDDEN_BACKOFF_MS);
+                status = await readStatus(credentials, 7_000);
+              } else {
+                throw error;
+              }
+            } else {
+              const retry = await currentCredentials(raw, { forceRefresh: true, deadline, getAuth });
+              if (!retry.credentials?.access || retry.credentials.access === credentials.access) {
+                throw error;
+              }
+              ({ raw, credentials } = retry);
+              user = userLabel(raw);
+              cacheKey = credentials.uid ?? credentials.access;
+              status = await readStatus(credentials, 7_000);
             }
-            const retry = await currentCredentials(raw, { forceRefresh: true, deadline, getAuth });
-            if (!retry.credentials?.access || retry.credentials.access === credentials.access) {
-              throw error;
-            }
-            ({ raw, credentials } = retry);
-            user = userLabel(raw);
-            cacheKey = credentials.uid ?? credentials.access;
-            status = await readStatus(credentials, 7_000);
           }
           // 签到语义：套餐缺失/到期 → 自动重领一次，成功后重取状态再映射。
           if (await ensurePlan(credentials, { status, deadline })) {

@@ -3,6 +3,16 @@
 All notable changes to this project are documented here. The format follows
 Keep a Changelog and the project uses semantic versioning.
 
+## 0.3.5 - 2026-12-05
+
+### Changed
+
+- The quota poll retries a lone 403 once after a short backoff. A
+  non-credential 403 on `status-v2` (a token-rotation race or a one-off policy
+  probe) now settles within the same poll instead of landing on the
+  diagnostics page as "forbidden · HTTP 403" next to an otherwise green
+  window; a 403 that persists still surfaces with its upstream message.
+
 ## 0.3.1 - 2026-11-15
 
 ### Fixed
