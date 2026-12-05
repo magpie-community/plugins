@@ -5,6 +5,15 @@ const validId = value => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]
 export const AUTHORIZATION_REQUEST = "申请本会话原名放行";
 export const AUTHORIZATION_ENTRY_LIMIT = 100;
 
+export function approvalReviewTurn(metadata) {
+  let turn = metadata?.["x-codex-turn-metadata"] ?? metadata;
+  if (typeof turn === "string") {
+    try { turn = JSON.parse(turn); } catch { return null; }
+  }
+  if (turn?.thread_source !== "guardian_review" || !validId(turn.thread_id) || !validId(turn.turn_id)) return null;
+  return {thread:turn.thread_id, turn:turn.turn_id};
+}
+
 export function sessionIdentity(body, ctx) {
   if (ctx?.agent !== "codex" || (ctx.origin && !["local", "magpie-key"].includes(ctx.origin))) return null;
   let meta = body?.client_metadata?.["x-codex-turn-metadata"] || body?.client_metadata;
@@ -44,6 +53,7 @@ export function readAuthorization(envelope, key, verifyContents=true) {
   let record; try { record = JSON.parse(envelope.payload); } catch { return null; }
   record.names=envelope.names;record.pattern=envelope.pattern;
   if (record.v !== 1 || !validId(record.session) || record.session !== envelope.session || typeof record.workspace !== "string" || !record.workspace.startsWith("/") || !["active","revoked"].includes(record.state) || !["all","names"].includes(record.coverage) || !Number.isFinite(record.created) || record.created > Date.now() || !Array.isArray(record.names) || record.names.length > 32 || record.names.some(n => typeof n !== "string" || n.length < 2 || n.length > 120) || (record.coverage === "names" && record.state === "active" && !record.names.length) || (record.coverage === "all" && record.names.length)) return null;
+  if (record.allowApprovalReview !== undefined && typeof record.allowApprovalReview !== "boolean") return null;
   if(record.nameCount!==record.names.length||typeof record.pattern!=="string")return null;
   // Complete list integrity is verified in the page service before publishing.
   // The request runtime receives immutable host options, never a grant from the

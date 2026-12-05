@@ -395,6 +395,36 @@ test("receipt application reuses the pending queue and cannot grant authorizatio
   assert(receiptAuthorizationSessions([{...stale,authorizationWorkspace:ROOT+'/other'}],[],setup.options.authKey,[],rejected).every(r=>r.workspace!==ROOT+'/other'||!r.reapplyRequestId),'a different verified workspace never reuses the rejected scope');
   const renewed=await queueAuthorizationRequest(root,{session:SESSION,turn:SESSION},ROOT);assert.notEqual(renewed.id,first.id);assert.equal((await listAuthorizationRequests(root)).length,1);assert.equal(await fs.readFile(setup.configFile,'utf8'),before);
 });
+test("independent Codex approval review has its own thread receipt and remains masked", async t => {
+  const setup = await installation(t);
+  const options = await initializeOptions(setup.options);
+  const ctx = context("responses", options);
+  ctx.options.sessionAuthorizations = [authorization(ctx, "active", "all")];
+  const body = request("responses");
+  body.client_metadata = {"x-codex-turn-metadata": JSON.stringify({
+    ...metadata(), thread_source:"guardian_review", thread_id:TURN
+  })};
+  const checked = await hookRequest(body, ctx);
+  assert(!JSON.stringify(checked.input).includes(NAME));
+  const report = await getReceiptReport({root:path.dirname(setup.keyFile)});
+  const row = report.rows.find(r => r.id === ctx.state.receipt.id);
+  assert.equal(row.requestSource, "guardian_review");
+  assert.equal(row.authorizationReason, "independent_approval_review");
+  assert.equal(row.authorizationCoverage, "none");
+  assert.equal(row.thread, TURN);
+  assert.equal(row.task, SESSION);
+  assert.equal(receiptAuthorizationTarget(row), null);
+
+  // Even an opted-in parent cannot confer access using request metadata alone.
+  const opted = signAuthorization({...readAuthorization(ctx.options.sessionAuthorizations[0],options.authKey),allowApprovalReview:true},options.authKey);
+  ctx.options.sessionAuthorizations = [opted];
+  const next = request("responses");
+  next.client_metadata = body.client_metadata;
+  const masked = await hookRequest(next,ctx);
+  assert(!JSON.stringify(masked.input).includes(NAME));
+  const after = await getReceiptReport({root:path.dirname(setup.keyFile)});
+  assert.equal(after.rows.find(r=>r.id===ctx.state.receipt.id).authorizationReason,"review_identity_unverified");
+});
 test("full-session approval suppresses ordinary receipts; partial approvals and failures remain visible",async t=>{
   const setup=await installation(t),options=await initializeOptions(setup.options),root=path.dirname(setup.keyFile);
   const all=context("responses",options);all.options.sessionAuthorizations=[authorization(all,"active","all")];

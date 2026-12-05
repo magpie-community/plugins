@@ -602,15 +602,89 @@ var GENERIC_PARTS = /(?:非上市|拟上市|非公众|供应商|交易对手|发
 var FIELD_DESCRIPTION = /的(?:公司|集团)$|避免|当作|当成|没有|并非|不是|是否|能否|不能|不应|不要|只对|仅对|包含|保留|保护|替换|脱敏|识别|显示|看到|查看|核实|确认|表示|说明|继续|启动|存在|属于|涉及|上传|下载|配置|插件|页面|功能|工具|规则|名称|原名|本轮|本次|字段|提示词|样本|包括|以及|而非|等非|某个|某家|一家|一个|哪些|这些|这种|这类|用于|构成|均以|通过|提供的/;
 var cleanName = (name) => name.replace(/^.*(?:映射最初包含|另查到|单独归入)/, "").replace(/^(?:(?:请帮我|帮我|请|查询|核查|分析|关于|公司名为|客户为|供应商为|交易对手为|以及|来自))+/, "");
 var genericName = (name) => name.replace(KIND_SUFFIX, "").replace(GENERIC_PARTS, "") === "";
-function nameFieldValue(text, field = "") {
+var SENTENCE_BOUNDARY = /^(?:为(?:了)?(?:进一步)?(?:提升|规范)|(?:本|该|此)项目(?:拟|将|计划)?由(?:公司|发行人|其)?(?:全资|控股)?子公司|(?:本|该|此)(?:项目|次|公司|企业)[\u3400-\u9fff]{0,24}?(?:主体|单位|对象|客户|供应商|交易对手)(?:为|是)(?:持有)?|(?:以下|上述)关于|于[\u3400-\u9fff]{1,24}?(?:时|前|后)在)/;
+var NUMBER_BOUNDARY = /^(?:[（(](?:[0-9０-９]{1,6}|[一二三四五六七八九十百千零〇]{1,8})[）)]|[0-9０-９]{1,6}[．.])(?=[\u3400-\u9fffA-Za-z])/;
+function chineseNameTail(name) {
+  if (/[A-Za-z]/.test(name)) return name;
+  let after = 0;
+  for (const marker of name.matchAll(/[0-9０-９]+(?:[.．\-‐‑‒–—－−]+)?|[\-‐‑‒–—－−]+/g)) after = marker.index + marker[0].length;
+  let depth = 0;
+  for (let i = 0; i < after; i++) {
+    if (/[（(]/.test(name[i])) depth++;
+    else if (/[）)]/.test(name[i])) depth = Math.max(0, depth - 1);
+  }
+  if (depth) {
+    let end = after;
+    for (; end < name.length && depth; end++) {
+      if (/[（(]/.test(name[end])) depth++;
+      else if (/[）)]/.test(name[end])) depth--;
+    }
+    if (depth) return "";
+    after = end;
+  }
+  return after ? name.slice(after) : name;
+}
+function legalCandidate(raw, before = "", protectedNames = /* @__PURE__ */ new Set()) {
+  if (protectedNames.has(raw.toLowerCase())) return { name: raw, source: "configured", boundaries: [] };
+  let name = cleanName(raw);
+  const boundaries = name !== raw ? ["sentence_prefix"] : [];
+  const complete = (value) => {
+    const m = LEGAL_NAME.exec(value);
+    return m?.[0] === value && !genericName(value);
+  };
+  for (let pass = 0; pass < 2; pass++) {
+    if (/(?:^|[\n\r|：:"“])\s*$/.test(before) && NUMBER_BOUNDARY.test(name) && complete(name.replace(NUMBER_BOUNDARY, ""))) {
+      name = name.replace(NUMBER_BOUNDARY, "");
+      boundaries.push("numbering");
+    }
+    const tail = chineseNameTail(name);
+    if (tail !== name) {
+      if (!complete(tail)) return null;
+      name = tail;
+      boundaries.push("leading_digits");
+    }
+    const prefix = SENTENCE_BOUNDARY.exec(name);
+    if (prefix && complete(name.slice(prefix[0].length))) {
+      name = name.slice(prefix[0].length);
+      boundaries.push("sentence_prefix");
+    }
+  }
+  if (name.startsWith("\u4E0E") && /(?:用户|您|你|贵方)[”"」』]?[）)]$/.test(before.trimEnd().replace(/\\+(?=")/g, ""))) {
+    name = name.slice(1);
+    boundaries.push("sentence_prefix");
+  }
+  if (!/[A-Za-z]/.test(name)) {
+    const han = [...name.matchAll(/[\u3400-\u9fff]/g)];
+    if (han.length > 20) {
+      name = name.slice(han[han.length - 20].index);
+      boundaries.push("chinese_length_limit");
+    }
+  }
+  if (!validName(name) || genericName(name) || !LEGAL_NAME.test(name)) return null;
+  if (SENTENCE_BOUNDARY.test(name) || /^[0-9０-９]|^(?:为了|以下关于|本次|本项目)|^(?:发展|科技|电子|信息|投资|贸易)(?:股份有限公司|有限责任公司|有限公司)$/.test(name) || /[0-9０-９]/.test(name) && !/[A-Za-z]/.test(name) || FIELD_DESCRIPTION.test(name)) boundaries.push("uncertain");
+  return { name, source: "automatic", boundaries: [...new Set(boundaries)] };
+}
+function nameFieldCandidate(text, field = "", protectedNames = /* @__PURE__ */ new Set()) {
   if (typeof text !== "string") return null;
   const name = text.trim();
   if (!validName(name) || genericName(name)) return null;
   if (/^(?:unknown|none|null|n\/a|string|number|boolean|object|array)$/i.test(name)) return null;
+  if (protectedNames.has(name.toLowerCase())) return { name, source: "configured", boundaries: [] };
   const full = LEGAL_NAME.exec(name);
-  if (full && full[0] === name) return name;
+  if (full && full[0] === name) {
+    const candidate = legalCandidate(name, "", protectedNames);
+    return candidate && { ...candidate, source: candidate.source === "configured" ? "configured" : "explicit_field" };
+  }
+  const tail = chineseNameTail(name);
+  if (tail !== name) {
+    const candidate = nameFieldCandidate(tail, field, protectedNames);
+    return candidate && { ...candidate, boundaries: [.../* @__PURE__ */ new Set([...candidate.boundaries, "leading_digits"])] };
+  }
   if (/^(?:company|customer|supplier|counterparty)$/i.test(field) && /^(?:[A-Za-z_][A-Za-z0-9_]*\.)*[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/.test(name)) return null;
-  return FIELD_DESCRIPTION.test(name) ? null : name;
+  return FIELD_DESCRIPTION.test(name) ? null : { name, source: "explicit_field", boundaries: [] };
+}
+function nameFieldValue(text, field = "", protectedNames) {
+  return nameFieldCandidate(text, field, protectedNames)?.name || null;
 }
 function recognitionText(text, quotes = false) {
   return text.replace(/\\+(r\\+n|[nrt"])?/g, (raw, escaped) => !escaped ? raw : escaped === '"' ? quotes ? '"' : raw : "\n");
@@ -640,39 +714,36 @@ function scanLegalNames(text, visit) {
     visit(m);
   }
 }
-function detectNames(text) {
+function detectNameCandidates(text, protectedNames = /* @__PURE__ */ new Set()) {
   const out = [];
-  const add = (s) => {
-    if (validName(s)) out.push(s);
+  const add = (candidate) => {
+    if (candidate && validName(candidate.name)) out.push(candidate);
   };
   const legalHint = LEGAL_HINT.test(text), englishHint = ENGLISH_HINT.test(text), fieldHint = FIELD_HINT.test(text);
   if (!legalHint && !englishHint && !fieldHint) return out;
   text = recognitionText(text);
   if (legalHint) scanLegalNames(text, (m) => {
-    let name = cleanName(m[0]);
-    if (name.startsWith("\u4E0E") && /(?:用户|您|你|贵方)[”"」』]?[）)]$/.test(text.slice(Math.max(0, m.index - 24), m.index).trimEnd().replace(/\\+(?=")/g, ""))) name = name.slice(1);
-    if (!genericName(name)) add(name);
+    add(legalCandidate(m[0], text.slice(Math.max(0, m.index - 80), m.index), protectedNames));
   });
   const en = new RegExp(/\b[A-Z][A-Za-z0-9&.'’-]*(?:[ \t]+[A-Za-z0-9&.'’-]+){0,7}[ ,]+/.source + ENGLISH_KIND + /\b\.?/.source, "g");
   for (const m of englishHint ? text.matchAll(en) : []) {
-    if (!/\bBUT\s+NOT\s+LIMITED\.?$/i.test(m[0])) add(m[0]);
+    if (!/\bBUT\s+NOT\s+LIMITED\.?$/i.test(m[0])) add({ name: m[0], source: "automatic", boundaries: [] });
   }
   const fields = /(?:"(company(?:_name)?|customer(?:_name)?|supplier(?:_name)?|counterparty(?:_name)?|entity_name|公司名称|客户名称|供应商名称|交易对手名称)"\s*:\s*"((?:[^"\\]|\\.)*)"|(?:公司名称|客户名称|供应商名称|交易对手名称)[：:]\s*([^\n,，;；|\t]{2,120}))/gi;
   for (const m of fieldHint ? text.matchAll(fields) : []) {
     if (m[2] !== void 0) {
       try {
-        const name = nameFieldValue(JSON.parse('"' + m[2] + '"'), m[1]);
-        if (name) add(name);
+        add(nameFieldCandidate(JSON.parse('"' + m[2] + '"'), m[1], protectedNames));
       } catch {
       }
-    } else {
-      const name = nameFieldValue(m[3]);
-      if (name) add(name);
-    }
+    } else add(nameFieldCandidate(m[3], "", protectedNames));
   }
-  return [...new Set(out)];
+  return out;
 }
-function taskAliases(slots) {
+function detectNames(text, protectedNames) {
+  return [...new Set(detectNameCandidates(text, protectedNames).map((c) => c.name))];
+}
+function taskAliases(slots, protectedNames) {
   const relations = /* @__PURE__ */ new Map(), blocked = /* @__PURE__ */ new Set();
   const generic = /^(?:我们|我方|对方|双方|各方|甲方|乙方|丙方|用户|您|你|本平台|本服务|本产品|本项目|本系统|平台|服务|产品|游戏|项目|系统|科技|电子|信息|中国|简称|全称|co|corp|inc|ltd|llc)$/i;
   const quoted = /^[“"「『]([^”"」』]{2,40})[”"」』]/;
@@ -684,7 +755,7 @@ function taskAliases(slots) {
     const definitions = /[（(，,][ \t]*(?:(?:以下|下文)(?:简称|亦称|称)|简称(?:为)?)[ \t]*[：:]?[ \t]*(?=[“"「『])/g;
     for (const marker of text.matchAll(definitions)) {
       const prefix = text.slice(Math.max(0, marker.index - 180), marker.index).trimEnd();
-      const full = detectNames(prefix).filter((n) => prefix.endsWith(n) && (LEGAL_NAME.test(n) || /(?:Corporation|Corp\.?|Incorporated|Inc\.?|Limited|Ltd\.?|LLC|L\.L\.C\.|PLC|GmbH)$/i.test(n))).sort((a, b) => b.length - a.length)[0];
+      const full = detectNames(prefix, protectedNames).filter((n) => prefix.endsWith(n) && (LEGAL_NAME.test(n) || /(?:Corporation|Corp\.?|Incorporated|Inc\.?|Limited|Ltd\.?|LLC|L\.L\.C\.|PLC|GmbH)$/i.test(n))).sort((a, b) => b.length - a.length)[0];
       if (!full || /(?:例如|示例|举例|样例|例子|假设|虚构)/.test(prefix.slice(prefix.lastIndexOf("\n") + 1, -full.length))) continue;
       let tail = text.slice(marker.index + marker[0].length, marker.index + marker[0].length + 180);
       for (let count = 0; count < 4; count++) {
@@ -862,6 +933,18 @@ function safeInput(body, protocol) {
 var PREFIX = "nero.session.authorization.v1\0";
 var validId = (value) => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{1,127}$/.test(value);
 var AUTHORIZATION_ENTRY_LIMIT = 100;
+function approvalReviewTurn(metadata) {
+  let turn = metadata?.["x-codex-turn-metadata"] ?? metadata;
+  if (typeof turn === "string") {
+    try {
+      turn = JSON.parse(turn);
+    } catch {
+      return null;
+    }
+  }
+  if (turn?.thread_source !== "guardian_review" || !validId(turn.thread_id) || !validId(turn.turn_id)) return null;
+  return { thread: turn.thread_id, turn: turn.turn_id };
+}
 function sessionIdentity(body, ctx) {
   if (ctx?.agent !== "codex" || ctx.origin && !["local", "magpie-key"].includes(ctx.origin)) return null;
   let meta = body?.client_metadata?.["x-codex-turn-metadata"] || body?.client_metadata;
@@ -902,6 +985,7 @@ function readAuthorization(envelope, key, verifyContents = true) {
   record.names = envelope.names;
   record.pattern = envelope.pattern;
   if (record.v !== 1 || !validId(record.session) || record.session !== envelope.session || typeof record.workspace !== "string" || !record.workspace.startsWith("/") || !["active", "revoked"].includes(record.state) || !["all", "names"].includes(record.coverage) || !Number.isFinite(record.created) || record.created > Date.now() || !Array.isArray(record.names) || record.names.length > 32 || record.names.some((n) => typeof n !== "string" || n.length < 2 || n.length > 120) || record.coverage === "names" && record.state === "active" && !record.names.length || record.coverage === "all" && record.names.length) return null;
+  if (record.allowApprovalReview !== void 0 && typeof record.allowApprovalReview !== "boolean") return null;
   if (record.nameCount !== record.names.length || typeof record.pattern !== "string") return null;
   if (verifyContents && digest(JSON.stringify({ names: record.names, pattern: record.pattern })) !== record.contentsHash) return null;
   return record;
@@ -940,7 +1024,7 @@ function addNote(body, protocol) {
     body.systemInstruction.parts.push({ text: NOTE });
   } else if (Array.isArray(body.messages)) body.messages.unshift({ role: "system", content: NOTE });
 }
-function prepareRequest(body, ctx) {
+function prepareRequest(body, ctx, verifiedReview = null) {
   var _a;
   const budget = () => {
     if (ctx.signal?.aborted) throw new Error("\u672C\u5730\u5904\u7406\u5DF2\u53D6\u6D88");
@@ -954,7 +1038,7 @@ function prepareRequest(body, ctx) {
     }
     let proof = readProof(body[PROOF], body, o.authKey, ctx);
     delete body[PROOF];
-    const managed = resolveAuthorization(body, ctx);
+    const managed = verifiedReview ?? resolveAuthorization(body, ctx);
     if (managed.managed) proof = managed.record ? { mode: "original", scope: "session_task", coverage: managed.record.coverage, names: managed.record.names, pattern: managed.record.pattern } : null;
     if (!["responses", "chat", "anthropic", "gemini"].includes(ctx.protocol)) throw new Error("\u4E0D\u652F\u6301\u7684\u8BF7\u6C42\u534F\u8BAE");
     safeInput(body, ctx.protocol);
@@ -988,22 +1072,29 @@ function prepareRequest(body, ctx) {
     metrics.authorization = ctx.state.guard.authorization;
     metrics.authorizationReason = managed.managed ? managed.reason : proof ? proof.scope === "session_task" ? "session_task_active" : "turn_grant_active" : ctx.grantStatus || "no_matching_grant";
     metrics.authorizationCoverage = proof ? "names" : "none";
-    const names = new Set(configuredNames(o));
-    const aliases = taskAliases(view.slots);
-    for (const n of aliases.names) names.add(n);
+    const configured = configuredNames(o), protectedNames = new Set(configured.map((n) => n.toLowerCase()));
+    const names = /* @__PURE__ */ new Map();
+    const addCandidate = (candidate) => {
+      if (!candidate) return;
+      const { name, source, boundaries = [] } = candidate;
+      const prior = names.get(name) || { sources: /* @__PURE__ */ new Set(), boundaries: /* @__PURE__ */ new Set() };
+      prior.sources.add(source);
+      for (const boundary of boundaries) prior.boundaries.add(boundary);
+      names.set(name, prior);
+    };
+    for (const name of configured) addCandidate({ name, source: "configured" });
+    const aliases = taskAliases(view.slots, protectedNames);
+    for (const name of aliases.names) addCandidate({ name, source: "declared_alias" });
     metrics.taskAliases = aliases.names.length;
     metrics.aliasConflicts = aliases.conflicts;
     metrics.aliasLimitReached = aliases.limited;
-    if (!proof?.pattern) for (const n of allowed) names.add(n);
+    if (!proof?.pattern) for (const name of allowed) addCandidate({ name, source: "turn_directive" });
     for (const s of view.slots) {
       budget();
       const text = s.owner[s.key];
-      for (const n of detectNames(text)) names.add(n);
-      if (s.nameField) {
-        const name = nameFieldValue(text, s.nameField);
-        if (name) names.add(name);
-      }
-      if (s.source === "user") for (const n of directive(text)?.names || []) names.add(n);
+      for (const candidate of detectNameCandidates(text, protectedNames)) addCandidate(candidate);
+      if (s.nameField) addCandidate(nameFieldCandidate(text, s.nameField, protectedNames));
+      if (s.source === "user") for (const name of directive(text)?.names || []) addCandidate({ name, source: "turn_directive" });
       if (text.includes("\\u")) for (const q of text.matchAll(ESCAPED_STRING)) {
         let t;
         try {
@@ -1011,10 +1102,17 @@ function prepareRequest(body, ctx) {
         } catch {
           continue;
         }
-        for (const n of detectNames(t)) names.add(n);
+        for (const candidate of detectNameCandidates(t, protectedNames)) addCandidate(candidate);
       }
     }
-    const candidates = [...names].filter((n) => typeof n === "string" && n.length >= 2).sort((a, b) => b.length - a.length);
+    const candidates = [...names.keys()].filter((n) => typeof n === "string" && n.length >= 2).sort((a, b) => b.length - a.length);
+    const recognition = ctx.state.guard.recognition = /* @__PURE__ */ Object.create(null), folded = /* @__PURE__ */ new Map();
+    for (const [name, info] of names) {
+      const key = name.toLowerCase(), prior = folded.get(key) || { sources: /* @__PURE__ */ new Set(), boundaries: /* @__PURE__ */ new Set() };
+      for (const source of info.sources) prior.sources.add(source);
+      for (const boundary of info.boundaries) prior.boundaries.add(boundary);
+      folded.set(key, prior);
+    }
     const pattern = candidates.length ? namePattern(candidates) : "";
     const matcher = candidates.length ? new RegExp("\\[\\[NERO_ORG_[a-f0-9]{24}\\]\\]|(?:" + pattern + ")", "gi") : null;
     const prefixMatcher = candidates.length ? new RegExp(namePattern([...new Set(candidates.map((n) => n.slice(0, 2)))]), "i") : null;
@@ -1045,6 +1143,8 @@ function prepareRequest(body, ctx) {
         return name;
       }
       const token = tokenFor(name);
+      const info = folded.get(name.toLowerCase());
+      if (info) recognition[token] = { sources: [...info.sources], boundaries: [...info.boundaries].filter((b) => b !== "uncertain" || !info.sources.has("configured")) };
       metrics.replacements++;
       metrics.scopes[currentScope].replacements++;
       return token;
@@ -1110,7 +1210,7 @@ function prepareRequest(body, ctx) {
   }
 }
 function restore(text, state, json = false) {
-  if (typeof text !== "string") return text;
+  if (typeof text !== "string" || !text.includes(TOKEN_PREFIX)) return text;
   return text.replace(TOKEN, (token) => {
     const name = state.reverse[token];
     if (name !== void 0 && state.restoredTokens) state.restoredTokens[token] = true;
@@ -1127,6 +1227,7 @@ function whole(value, state, depth = 0, data = false) {
 }
 function chunk(text, state, key, json = false, final = false) {
   if (typeof text !== "string") return text;
+  if (!state.buffers[key] && !text.includes("[")) return text;
   let value = (state.buffers[key] || "") + text;
   state.buffers[key] = "";
   if (!final) {
@@ -1165,7 +1266,8 @@ function streamError(ctx, state) {
 function onEvent(ev, ctx) {
   const state = ctx.state.guard;
   if (!state?.ready) return;
-  if (!Object.keys(state.reverse).length) {
+  state.hasNames ?? (state.hasNames = Object.keys(state.reverse).length > 0);
+  if (!state.hasNames) {
     if (terminalEvent(ev, ctx.protocol)) receiptEvent(state, "reply_processed", terminalOK(ev), terminalOK(ev) ? "processed" : "upstream_incomplete", terminalLabel(ev, ctx.protocol));
     return;
   }
@@ -1260,6 +1362,12 @@ function onRequest(body, ctx) {
     if (!same(sign(key, envelope.payload), envelope.mac)) throw new Error("\u672C\u5730\u8131\u654F\u5904\u7406\u7ED3\u679C\u7B7E\u540D\u4E0D\u5339\u914D");
     const p = JSON.parse(envelope.payload), now = Date.now();
     if (p.v !== 1 || p.protocol !== ctx.protocol || p.expires < now || p.expires > now + 3e4 || p.thread !== (identity(body)?.thread || "")) throw new Error("\u672C\u5730\u8131\u654F\u7ED3\u679C\u5DF2\u5931\u6548");
+    if (p.review) {
+      const turn = approvalReviewTurn(body.client_metadata);
+      const matching = ctx.options?.sessionAuthorizations?.filter((e) => e.session === p.session);
+      if (!turn || turn.thread !== p.review.thread || turn.turn !== p.review.turn || ctx.session && ctx.session !== p.session || matching?.length !== 1 || matching[0].mac !== p.review.grantMac)
+        throw new Error("\u540E\u53F0\u5BA1\u6279\u6765\u6E90\u6216\u6388\u6743\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u8BD5");
+    }
     if (p.error) throw new Error(p.error);
     const reverse = /* @__PURE__ */ Object.create(null);
     for (const [token, name] of Object.entries(p.reverse || {})) {
