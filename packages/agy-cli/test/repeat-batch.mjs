@@ -2473,9 +2473,9 @@ for (const [scenario, log] of [
 
 // Magpie's quotaResetAfter in internal/gateway/routing.go.
 const quotaResetAfter = /\b(?:quota will reset after|(?:individual|third-party) quota reached\b[^\n]{0,160}?\bresets in) ((?:\d+h)?(?:\d+m)?(?:\d+(?:\.\d+)?s)?)/i
-for (const [code, reset, duration] of [
-  ["code 429", "Your quota will reset after 80.5s", "80.5s"],
-  ["RESOURCE_EXHAUSTED", "Resets in 1h18m40s", "1h18m40s"],
+for (const [code, reset, duration, seconds] of [
+  ["code 429", "Your quota will reset after 80.5s", "80.5s", 81],
+  ["RESOURCE_EXHAUSTED", "Resets in 1h18m40s", "1h18m40s", 4720],
 ]) {
   test(`agy safety pre-check fallback carries its quota reset of ${duration}`, async () => {
     await withKit({ env: { AGY_BRIDGE_CAPACITY_POLL_MS: "50" } }, async (kit) => {
@@ -2488,9 +2488,12 @@ for (const [code, reset, duration] of [
       assert.equal(response.status, 429)
       const { error } = await response.json()
       assert.equal(quotaResetAfter.exec(error.message)?.[1], duration, error.message)
+      assert.equal(response.headers.get("retry-after"), String(seconds))
       assert.deepEqual(error, {
         type: "rate_limit_error",
         message: `agy bridge: Antigravity safety pre-check was rate limited (code 429). Your quota will reset after ${duration}.`,
+        // in whole seconds, rounded up (plugins#1416)
+        resets_in_seconds: seconds,
       })
       assert.ok(kit.acpLog.some(({ method }) => method === "session/cancel"))
     })
@@ -2708,6 +2711,8 @@ for (const split of [false, true]) {
           message: ending === "reset"
             ? "agy bridge: Antigravity quota reached: " + QUOTA_LINE.replace(/^⚠ /, "")
             : "agy bridge: Antigravity safety pre-check was rate limited (code 429). Your quota will reset after 2s.",
+          // the reset it names, as magpie reads a rest (plugins#1416)
+          resets_in_seconds: ending === "reset" ? 4720 : 2,
         })
         assert.equal(kit.acpLog.some(({ method }) => method === "session/cancel"), ending === "ordinary text")
       })

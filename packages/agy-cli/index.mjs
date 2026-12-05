@@ -201,6 +201,39 @@ const UNAUTH_CORE = "⚠ UNAUTHENTICATED (code 401)"
 const AUTH_EXPIRED_CORE = "⚠ Authentication expired. Please log back in."
 const AUTH_CORES = [UNAUTH_CORE, AUTH_EXPIRED_CORE]
 const AUTH_MARKERS = AUTH_CORES.map((core) => "\n" + core)
+// agy's notice for any model call that failed every retry, from its own
+// "%s (code %d): %s": "⚠ FAILED_PRECONDITION (code 400): User location is
+// not supported for the API use." (solarwind0, #1416), "⚠
+// RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this
+// model. Your quota will reset after …" (saiswj, #1416, agy 1.5.22). The
+// words after the colon are Google's and vary, so beside the endings above
+// that name their words, the notice is matched by its shape, as a line of
+// its own that nothing follows (statusEnding). Answered as text, each was
+// the whole reply, a 200, and the 429's reset reached only the client.
+const STATUS_CORE = "⚠ STATUS (code N)"
+const STATUS_LINE = /^⚠ ([A-Z][A-Z0-9_]*) \(code (\d{3})\): ?(.*)$/
+// What of a status notice's start a line has so far, piece by piece:
+// "full" once its "(code N): " is there, "partial" while the line is a
+// start of one, else null.
+const STATUS_HEAD = ["⚠ ", /^[A-Z][A-Z0-9_]*/, " (code ", /^\d+/, "): "]
+function statusHead(line) {
+  let rest = line
+  for (const piece of STATUS_HEAD) {
+    if (!rest) return "partial"
+    if (typeof piece === "string") {
+      if (rest.startsWith(piece)) rest = rest.slice(piece.length)
+      else return piece.startsWith(rest) ? "partial" : null
+      continue
+    }
+    const m = piece.exec(rest)
+    if (!m) return null
+    rest = rest.slice(m[0].length)
+    if (piece === STATUS_HEAD[3] && m[0].length > 3) return null
+    if (!rest) return "partial"
+    if (piece === STATUS_HEAD[3] && m[0].length !== 3) return null
+  }
+  return "full"
+}
 // agy 1.5.8 writes each failed attempt of a model call into the reply as one
 // line, then tries again in the same turn (#1136). The line is agy's.
 const ATTEMPT_CORE = "⚠ API error (attempt "
@@ -1474,11 +1507,20 @@ async function searchAsAccount(query, count, email, abort) {
 }
 
 // resetSeconds is the time agy's quota notice says the quota is back
-// ("Resets in 1h18m40s"), in seconds, as magpie reads a retryAfter
+// ("Resets in 1h18m40s", "Resets in 6d2h", Google's 429 "Your quota will
+// reset after 2h7m3.5s"), in whole seconds, as magpie reads a retryAfter
 function resetSeconds(notice) {
-  const m = /Resets in (?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?/.exec(notice)
-  const seconds = m ? (+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + (+m[3] || 0) : 0
+  const m = /\b(?:Resets in|reset after) (?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m(?!s))?(?:(\d+(?:\.\d+)?)s)?/i.exec(notice || "")
+  const seconds = m ? Math.ceil((+m[1] || 0) * 86400 + (+m[2] || 0) * 3600 + (+m[3] || 0) * 60 + (+m[4] || 0)) : 0
   return seconds ? String(seconds) : undefined
+}
+
+// withReset gives a rate limit the reset its notice names, if it names
+// one: streamErrorOf passes it on, and a non-stream reply's Retry-After
+function withReset(error, notice) {
+  const reset = resetSeconds(notice)
+  if (reset) error.retryAfter = reset
+  return error
 }
 
 function catalogOf(entry) {
@@ -2101,6 +2143,10 @@ export function streamErrorOf(error) {
   if (type === "authentication_error") out.status = 401
   // Google had no capacity for the model (BUSY_CORE): try again, or elsewhere
   if (type === "overloaded_error") out.status = 503
+  // agy's status notice (#statusError): the status Google answered
+  if (error?.httpStatus) out.status = error.httpStatus
+  // when the quota is back (withReset), as magpie reads it from an error
+  if (error?.retryAfter) out.resets_in_seconds = Number(error.retryAfter)
   if (error?.noRetry) out.noRetry = true
   return out
 }
@@ -2833,6 +2879,8 @@ class Turn {
       this.heldQuota = ending === quota
       return ending
     }
+    const status = this.statusEnding(text, true)
+    if (status >= 0) return status
     for (let keep = Math.min(text.length, HOLD_MAX); keep > 0; keep--) {
       const at = text.length - keep
       const tail = text.slice(at)
@@ -2882,6 +2930,24 @@ class Turn {
     if (at < 0) return -1
     if (!this.startsLine(text, at) || text.slice(at).trimEnd().includes("\n")) return -1
     return this.lineFrom(text, at)
+  }
+
+  // Where agy's status notice (STATUS_LINE) starts in text, with the newline
+  // before it: the start of a line that only whitespace follows, so far,
+  // and that is a whole notice, or with `partial` the start of one still
+  // streaming. -1 when there is none: one the model quotes mid-line, or
+  // that more text follows, is the model's.
+  statusEnding(text, partial = false) {
+    const end = text.trimEnd().length
+    for (let at = text.lastIndexOf("⚠", end - 1); at >= 0; at = at > 0 ? text.lastIndexOf("⚠", at - 1) : -1) {
+      const line = text.slice(at, end)
+      if (line.includes("\n")) return -1
+      if (!this.startsLine(text, at)) continue
+      const head = statusHead(line)
+      if (head === "full" || (partial && head === "partial")) return this.lineFrom(text, at)
+      return -1
+    }
+    return -1
   }
 
   // Removes agy's retry banners, each with its leading and one trailing
@@ -2987,6 +3053,14 @@ class Turn {
         this.agentError = true
         this.agentErrorCore = authCore
         this.quotaNotice = this.heldText.trim().replace(/^⚠ /, "")
+        this.heldText = ""
+        return
+      }
+      const status = this.statusEnding(this.heldText)
+      if (status >= 0) {
+        this.agentError = true
+        this.agentErrorCore = STATUS_CORE
+        this.quotaNotice = this.heldText.slice(status).trim().replace(/^⚠ /, "")
         this.heldText = ""
       }
     }
@@ -4262,8 +4336,9 @@ class Proc {
     if (core === QUOTA_CORE) {
       // Google's own words, the reset with them: magpie rests the account
       // until then and asks the next one
-      return new AgentTurnError(`agy bridge: Antigravity quota reached: ${turn.quotaNotice}`, "rate_limit_error")
+      return withReset(new AgentTurnError(`agy bridge: Antigravity quota reached: ${turn.quotaNotice}`, "rate_limit_error"), turn.quotaNotice)
     }
+    if (core === STATUS_CORE) return this.#statusError(turn.quotaNotice)
     if (core === BUSY_CORE) {
       return new AgentTurnError(`agy bridge: Antigravity has no capacity for this model now: ${turn.quotaNotice}`, "overloaded_error")
     }
@@ -4289,6 +4364,32 @@ class Proc {
     return this.#formatAgentError(detail)
   }
 
+  // agy's status notice ending the reply (statusEnding), without its "⚠ ":
+  // the error its code names, with Google's words. A 429 goes as agy's 429
+  // ending does (#formatAgentError), with the reset it names, so magpie
+  // rests the account until then and asks the next one.
+  #statusError(notice) {
+    const code = Number(STATUS_LINE.exec("⚠ " + notice)?.[2]) || 0
+    if (code === 429 || QUOTA_DETAIL_RE.test(notice)) return this.#formatAgentError(notice)
+    if (code === 401) return authError(notice)
+    if (code === 403) {
+      const refused = agyRefusal(notice)
+      if (refused) return refusedError(refused)
+    }
+    const kind = code === 403 ? "permission_error"
+      : code === 404 ? "not_found_error"
+      : code === 413 ? "request_too_large"
+      : code === 503 || code === 529 ? "overloaded_error"
+      : code >= 400 && code < 500 ? "invalid_request_error"
+      : "api_error"
+    // Google's region refusal (solarwind0, #1416): said with what to do
+    const region = /\bUser location is not supported\b/i.test(notice)
+      ? " — Antigravity isn't offered in every region: turn off a VPN or proxy that puts you in another one" : ""
+    const error = new AgentTurnError(`agy bridge: agy stopped the turn because of an error: ${notice}${region}`, kind)
+    if (code >= 400 && code < 600) error.httpStatus = code
+    return error
+  }
+
   #formatAgentError(detail) {
     // The system prompt turned away, not a quota (cloak.mjs): a 400 the next
     // member of a group is asked after, and the client doesn't retry. It says
@@ -4306,10 +4407,10 @@ class Proc {
       )
     }
     if (QUOTA_DETAIL_RE.test(detail) || quotaReached(detail)) {
-      return new AgentTurnError(
+      return withReset(new AgentTurnError(
         `agy bridge: Antigravity quota or rate limit reached${detail ? ": " + detail : ""}${refused429(detail) ? " — Antigravity answers this same bare 429 to a system prompt it turns away whatever quota is left, so if quota is left it is not a quota and waiting won't help: something in this agent's system prompt is being matched" : ""}`,
         "rate_limit_error",
-      )
+      ), detail)
     }
     const refused = agyRefusal(detail)
     if (refused) return refusedError(refused)
@@ -4398,7 +4499,7 @@ class Proc {
       if (turn.promptInFlight || this.seeding) this.conn.notify("session/cancel", { sessionId })
       const reset = /(?:quota will reset after|resets in) ((?:\d+h)?(?:\d+m)?(?:\d+(?:\.\d+)?s)?)/i.exec(fallback)?.[1]
       const message = `agy bridge: Antigravity safety pre-check was rate limited (code 429)${reset ? `. Your quota will reset after ${reset}.` : ""}`
-      this.fail(new AgentTurnError(message, "rate_limit_error")).catch(() => {})
+      this.fail(withReset(new AgentTurnError(message, "rate_limit_error"), message)).catch(() => {})
     }
     const scan = async () => {
       if (!cursor) return
@@ -11344,9 +11445,10 @@ async function jsonResponseFromStream(stream, fallbackModel, fallbackId) {
 
   if (streamError) {
     const status = streamError.status || (streamError.type === "rate_limit_error" ? 429 : 502)
+    const reset = streamError.resets_in_seconds > 0 ? { "Retry-After": String(streamError.resets_in_seconds) } : {}
     return new Response(JSON.stringify({ type: "error", error: streamError }), {
       status,
-      headers: { "Content-Type": "application/json", ...(streamError.noRetry ? NO_RETRY_HEADERS : {}) },
+      headers: { "Content-Type": "application/json", ...reset, ...(streamError.noRetry ? NO_RETRY_HEADERS : {}) },
     })
   }
   return new Response(JSON.stringify(message), {
