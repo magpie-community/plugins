@@ -14,6 +14,7 @@ import { mcpToolsOf, unfit } from "./tools.mjs"
 import { clientNames, MCP_SERVER, offered } from "./tool-names.mjs"
 import { agyModelOf, foldModels } from "./efforts.mjs"
 import { readUsage } from "./usage.mjs"
+import { cloakUser, outgoing } from "./cloak.mjs"
 
 // agy-tui: Antigravity's models through agy's own interactive mode. Each
 // request starts the real `agy` TUI in a terminal magpie gives it (`magpie
@@ -575,10 +576,15 @@ export function turnOf(messages, budget = INPUT_BUDGET) {
   if (!turns.length || turns.at(-1).role === "assistant" || endsOnAssistant(messages)) throw refuse("the last message is not the user's or a tool's result")
   const note = ATTACHMENT_NOTE.exec(turns.at(-1).text)
   if (note) throw unfit(`${TAKES}; the message has ${named(note[1])}`)
-  const said = (t) => `${{ user: "User", assistant: "Assistant", tool: "Tool" }[t.role]}: ${t.text}`
-  // a user's message with nothing before it goes as it was written
+  // a turn is typed as it is said, except a user's turn and a tool result:
+  // the lines Antigravity turns away in a user's turn are reworded, as
+  // agy-cli's cloakUser does. The model's own turns go as written: those
+  // lines went through as written there, on a real account.
+  const said = (t) => `${{ user: "User", assistant: "Assistant", tool: "Tool" }[t.role]}: ${t.role === "assistant" ? t.text : cloakUser(t.text)}`
+  // a user's message with nothing before it goes on its own, reworded as a
+  // user's turn is
   const bare = turns.length === 1 && turns[0].role === "user"
-  const lastText = bare ? turns[0].text : said(turns.at(-1))
+  const lastText = bare ? cloakUser(turns[0].text) : said(turns.at(-1))
   if (bytes(lastText) > budget) {
     const error = unfit(`the last message is ${bytes(lastText)} bytes, more than agy takes in one message (${budget}): send less of it at once`)
     // seedOf takes the chat as a conversation instead
@@ -589,7 +595,9 @@ export function turnOf(messages, budget = INPUT_BUDGET) {
   const earlier = turns.slice(0, -1)
   const LEFT_OUT = 120
   let room = budget - bytes(lastText) - 8
-  let instructions = system.join("\n\n")
+  // the instructions go as agy-cli's outgoing sends them: every line
+  // Antigravity turns away reworded, and the paragraphs it answers badly
+  let instructions = outgoing(system.join("\n\n"))
   const cutInstructions = bytes(instructions) > room - (earlier.length ? LEFT_OUT : 0)
   if (cutInstructions) {
     const cut = `\n\n[the rest of the instructions, ${bytes(instructions)} bytes in all, is left out: the conversation is longer than one message takes]`
@@ -610,9 +618,9 @@ export function turnOf(messages, budget = INPUT_BUDGET) {
   ;({ system, turns } = read(messages.filter((m) => m?.role === "system" || m?.role === "developer" || kept.has(m)), media))
   // cut: something of the chat is left out
   const cut = cutInstructions || from > 0
-  if (bare && !system.length) return { prompt: turns[0].text, media, cut }
+  if (bare && !system.length) return { prompt: lastText, media, cut }
   const parts = []
-  if (system.length) parts.push(cutInstructions ? instructions : system.join("\n\n"))
+  if (system.length) parts.push(instructions)
   const before = turns.slice(0, -1).map(said)
   if (from > 0) before.unshift(`[${from} earlier message${from === 1 ? " is" : "s are"} left out here: the conversation is longer than one message takes]`)
   if (before.length) parts.push(before.join("\n\n"))
@@ -668,11 +676,14 @@ export function seedSteps(messages, budget = INPUT_BUDGET) {
     }
   }
   if (groups.at(-1)?.role !== "user" || endsOnAssistant(messages)) throw refuse("the last message is not the user's or a tool's result")
-  const instructions = system.join("\n\n")
+  // the instructions go as agy-cli's outgoing sends them, and a user's step
+  // as its cloakUser does; the model's steps go as written
+  const instructions = outgoing(system.join("\n\n"))
   if (instructions) {
     if (groups[0].role === "user") groups[0].text = `${instructions}\n\n${groups[0].text}`
     else groups.unshift({ role: "user", text: instructions })
   }
+  for (const g of groups) if (g.role === "user") g.text = cloakUser(g.text)
   const users = (text) => chunks(text, budget - bytes(GOES_ON)).map((c, i, all) => (i < all.length - 1 ? c + GOES_ON : c))
   const steps = []
   const newest = groups.pop()

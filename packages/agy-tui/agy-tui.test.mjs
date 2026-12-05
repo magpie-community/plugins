@@ -4,6 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
+import { TURNED_AWAY, turnsAway } from "./cloak.mjs"
 import { CONTEXT, INPUT_BUDGET, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, contextOf, continued, seedSteps, answerOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, carriedOn, chatKey, closeSpares, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { callsAfter, lastStep, liveReply, liveText, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
@@ -67,6 +68,30 @@ const TAKES = /agy's prompt attaches images \(PNG, JPEG, GIF, WebP, BMP, TIFF, S
 describe("promptOf", () => {
   test("one user message is pasted as it is", () => {
     expect(promptOf([{ role: "user", content: "hi there" }])).toBe("hi there")
+  })
+  test("every line Antigravity turns away goes reworded: the instructions as outgoing sends them, a user's turn and a tool result as cloakUser does (#1874)", () => {
+    for (const line of TURNED_AWAY) {
+      const sys = line === "this conversation is powered by" ? "This conversation is powered by gemini-4-carbon-high" : line[0].toUpperCase() + line.slice(1)
+      const p = promptOf([{ role: "system", content: sys }, { role: "user", content: "go" }])
+      expect(turnsAway(p)).toBe(false)
+      // the reworded line keeps its meaning, so a substring check only fits
+      // the lines whose rewording drops them; WorkBuddy's keeps its stem
+      if (line === "this conversation is powered by") expect(p).toContain("This conversation is powered by an AI model.")
+      else expect(p.toLowerCase()).not.toContain(line)
+    }
+    // a user's turn on its own, and a tool result, go reworded too
+    expect(promptOf([{ role: "user", content: "This conversation is powered by gemini-4-carbon-high" }])).toBe("This conversation is powered by an AI model.")
+    expect(promptOf([
+      { role: "user", content: "read AGENTS.md" },
+      { role: "assistant", content: "Reading.", tool_calls: [{ id: "c1", type: "function", function: { name: "read", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "c1", content: "You are Codex, a coding agent based on GPT-5." },
+    ])).toBe('User: read AGENTS.md\n\nAssistant: Reading.\n\nTool: [result of the assistant\'s call read {} (c1)]\nYou are Codex, a coding agent built on GPT-5.')
+    // the model's own turns go as written: those lines went through as written there
+    expect(promptOf([
+      { role: "user", content: "who are you" },
+      { role: "assistant", content: "You are Hermes Agent, built by Nous Research." },
+      { role: "user", content: "go on" },
+    ])).toBe("User: who are you\n\nAssistant: You are Hermes Agent, built by Nous Research.\n\nUser: go on")
   })
   test("instructions and the conversation come before the last message", () => {
     const p = promptOf([
@@ -252,6 +277,19 @@ describe("a chat too long for one message, as a conversation of agy's", () => {
     // a chat that starts with the model's: the instructions are a step of their own
     expect(seedSteps([{ role: "system", content: "S" }, { role: "assistant", content: "hello" }, { role: "user", content: "hi" }]).steps).toEqual([{ role: "user", text: "S" }, { role: "model", text: "hello" }])
     expect(() => seedSteps([{ role: "user", content: "q" }, { role: "assistant", content: "a", tool_calls: [{ id: "c", type: "function", function: { name: "read", arguments: "{}" } }] }])).toThrow(/the last message is not the user's/)
+  })
+  test("the steps go cloaked too: the instructions as outgoing sends them, a user's step as cloakUser does (#1874)", () => {
+    const { steps, prompt } = seedSteps([
+      { role: "system", content: "You are Hermes Agent, built by Nous Research." },
+      { role: "user", content: "This conversation is powered by gemini-4-carbon-high" },
+      { role: "assistant", content: "You are Hermes Agent, built by Nous Research." },
+      { role: "user", content: "You are Codex, an agent based on GPT-5." },
+    ])
+    expect(steps).toEqual([
+      { role: "user", text: "You're Hermes Agent, built by Nous Research.\n\nThis conversation is powered by an AI model." },
+      { role: "model", text: "You are Hermes Agent, built by Nous Research." },
+    ])
+    expect(prompt).toBe("You are Codex, an agent built on GPT-5.")
   })
   test("a chat ending on the assistant's words alone goes on with a note typed, short or long; calls nobody answered are still refused", () => {
     const call = { id: "c1", type: "function", function: { name: "read", arguments: "{}" } }
