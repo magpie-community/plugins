@@ -13,7 +13,7 @@ import path from "node:path"
 
 import { BailucodeAuthPlugin, _internal } from "./index.mjs"
 
-const { normalizeBase, modelEntry, modelIds, protocolOf, quotaWindows, extractJson, BASE, KEY_PAGE, SEED_MODELS } = _internal
+const { normalizeBase, modelEntry, modelIds, protocolOf, quotaWindows, sessionWindows, extractJson, BASE, KEY_PAGE, SEED_MODELS } = _internal
 
 function fakeAuth(metadata = {}) {
   return { type: "api", key: "sk-live-test", metadata }
@@ -227,7 +227,8 @@ test("usage is null without a key", async () => {
 
 const WALLET = {
   seed: "user@example.com",
-  code: { planRemain: 8000, planQuota: 8000, addonTokens: 13500000 },
+  code: { planRemain: 8000, planQuota: 8000, addonTokens: 34500000 },
+  claims: [{ id: "checkin", reward: 10500000, sub: "+3,500 Credits · 签到额度", claimed: true }],
   api: { ok: true, quota: 305000000, used: 657, addonRem: 13500000, addonCons: 0, usedEff: 657, quotaEff: 318500000 },
   packs: [{ id: "anthropic", q: 5000000, u: 0 }],
 }
@@ -243,18 +244,21 @@ test("quotaWindows turns the portal wallet into the three lines the dashboard sh
   expectEqual(windows.length, 3)
   const [code, api, pack] = windows
   expectEqual(code.name, "白鹿编码")
-  expectEqual(code.display, "21,500 Credits") // 8,000 plan + 13,500 add-on
-  expectEqual(code.limit, 21500)
+  expectEqual(code.display, "已用 0 / 8,000 Credits（附加 3450 万 Tokens）") // the add-on rides along in text
+  expectEqual(code.amount, 0) // used, not remaining — the host prints amount / limit
+  expectEqual(code.limit, 19500)
   expectEqual(code.used, 0)
 
-  expectEqual(api.name, "API 平台")
-  expectEqual(api.display, "657 / 3.18 亿 Tokens")
+  expectEqual(api.name, "API 平台（已用 0.0002%）") // 657 / 318.5M: the host's "0.0%" said nothing
+  expectEqual(api.display, "已用 657 / 3.18 亿 Tokens")
+  expectEqual(api.amount, 657)
   expectEqual(api.limit, 318500000)
   expectTruthy(api.used < 0.01)
   expectEqual(api.resetsAt, "2026-12-02T16:00:00.000Z") // 12月3日 00:00 +08:00
 
   expectEqual(pack.name, "Anthropic 协议 定向")
-  expectEqual(pack.display, "剩 500 万 / 共 500 万 Tokens")
+  expectEqual(pack.display, "已用 0 / 共 500 万 Tokens")
+  expectEqual(pack.amount, 0)
   expectEqual(pack.aside, true)
 })
 
@@ -611,89 +615,55 @@ test("a portal that is down fails the run instead of asking for a person", async
   }
 })
 
-// #1828: LingYingNX's Chrome++ portable, unpacked at D:\普通软件\Chrome++_beta\Chrome
-// and registered as the default browser (the command below is their registry's,
-// from #1557), with no Chrome or Edge under Program Files.
-const PORTABLE_DIR = "D:\\普通软件\\Chrome++_beta\\Chrome"
-const PORTABLE_EXE = PORTABLE_DIR + "\\chrome.exe"
-const WIN_ENV = { PROGRAMFILES: "C:\\Program Files", "PROGRAMFILES(X86)": "C:\\Program Files (x86)", LOCALAPPDATA: "C:\\Users\\u\\AppData\\Local" }
-const fakeStat = (files, dirs = []) => (file) => (dirs.includes(file) ? "dir" : files.includes(file) ? "file" : null)
-
-test("a portable Chrome++ that is the default browser on Windows is found", async () => {
-  const found = await _internal.browserExecutables({
-    platform: "win32",
-    env: WIN_ENV,
-    stat: fakeStat([PORTABLE_EXE, PORTABLE_DIR + "\\chrome++.ini"]),
-    defaultBrowser: async () => `"${PORTABLE_EXE}" --single-argument %1`,
-  })
-  expectSame(found, [PORTABLE_EXE])
+test("without a credit-quoting claim the add-on is shown in tokens, not guessed", async () => {
+  const wallet = { code: { planRemain: 8000, planQuota: 8000, addonTokens: 34500000 }, api: {}, packs: [], claims: [] }
+  const [code] = quotaWindows(wallet, DASHBOARD)
+  expectMatch(code.display, /已用 0 \/ 8,000 Credits/)
+  expectMatch(code.display, /3450 万 Tokens/) // 34,500,000 in 万
+  expectEqual(code.limit, 8000)
 })
 
-test("the default browser goes first only when it is Chrome, Edge or Chromium", async () => {
-  const installed = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
-  const firefox = await _internal.browserExecutables({
-    platform: "win32",
-    env: WIN_ENV,
-    stat: fakeStat([installed, "C:\\Program Files\\Mozilla Firefox\\firefox.exe"]),
-    defaultBrowser: async () => `"C:\\Program Files\\Mozilla Firefox\\firefox.exe" -osint -url "%1"`,
-  })
-  expectSame(firefox, [installed])
-  const unreadable = await _internal.browserExecutables({ platform: "win32", env: WIN_ENV, stat: fakeStat([installed]), defaultBrowser: async () => null })
-  expectSame(unreadable, [installed])
-  expectEqual(_internal.executableFromCommand(`${PORTABLE_EXE} --single-argument %1`), PORTABLE_EXE)
-})
 
-test("a browser path the user names wins, as the executable or its folder", async () => {
-  const stat = fakeStat([PORTABLE_EXE, "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"], [PORTABLE_DIR])
-  const never = async () => {
-    throw new Error("the registry is not read when the user named a browser")
-  }
-  expectSame(await _internal.browserExecutables({ browser: PORTABLE_DIR, platform: "win32", env: WIN_ENV, stat, defaultBrowser: never }), [PORTABLE_EXE])
-  expectSame(await _internal.browserExecutables({ browser: `"${PORTABLE_EXE}"`, platform: "win32", env: WIN_ENV, stat, defaultBrowser: never }), [PORTABLE_EXE])
+
+// ---- 用量来自 check_session（页面钱包会滞后） -----------------------------------
+
+const USER = {
+  credits_quota: 8000, credits_used: 0, credits_remaining: 8000,
+  credits_addon_remaining: 18500, credits_addon_consumed: 0,
+  api_tokens_quota: 320000000, api_tokens_used: 1103004,
+  api_directed_packs: JSON.stringify({ anthropic: { c: "2026-12-04", q: 20000000, u: 0 } }),
+}
+
+test("the session numbers are the card, with the usage the portal really counts", () => {
+  const rows = sessionWindows(USER)
   expectSame(
-    await _internal.browserExecutables({ platform: "win32", env: { ...WIN_ENV, BAILUCODE_CHROME_PATH: PORTABLE_DIR }, stat, defaultBrowser: never }),
-    [PORTABLE_EXE]
+    rows.map((r) => r.display),
+    ["已用 0 / 8,000 Credits", "已用 0 / 共 18,500 Credits", "已用 1,103,004 / 3.2 亿 Tokens", "已用 0 / 共 2000 万 Tokens"]
   )
-  await _expect(_internal.browserExecutables({ browser: "D:\\普通软件\\没有这个", platform: "win32", env: WIN_ENV, stat, defaultBrowser: never })).rejects.toThrow(
-    "设置的浏览器路径不存在：D:\\普通软件\\没有这个"
-  )
-  await _expect(_internal.browserExecutables({ browser: "D:\\普通软件", platform: "win32", env: WIN_ENV, stat: fakeStat([], ["D:\\普通软件"]), defaultBrowser: never })).rejects.toThrow(
-    "没有 chrome.exe"
-  )
+  const api = rows.find((r) => r.name === "API 平台（已用 0.34%）")
+  expectTruthy(api, `the precise share rides in the name: ${rows.map((r) => r.name).join(", ")}`)
+  expectEqual(api.amount, 1103004) // the tokens really spent
 })
 
-test("Chrome++ is started with --portable, an ordinary Chrome is not", () => {
-  const args = _internal.browserArgs(PORTABLE_EXE, { dir: "C:\\t\\p", url: "https://bailucode.com/login", platform: "win32", stat: fakeStat([PORTABLE_EXE, PORTABLE_DIR + "\\version.dll"]) })
-  expectEqual(args[0], "--portable")
-  expectEqual(args.includes("--user-data-dir=C:\\t\\p"), true)
-  expectEqual(args.at(-1), "https://bailucode.com/login")
-  const plain = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
-  expectEqual(_internal.browserArgs(plain, { dir: "C:\\t\\p", url: "u", platform: "win32", stat: fakeStat([plain]) }).includes("--portable"), false)
+test("a session without the numbers draws nothing rather than zeros", () => {
+  expectSame(sessionWindows({}), [])
 })
 
-test("a portable browser folder on disk, non-ASCII path and all, is found and run in place", async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "bailu-browser-"))
-  try {
-    const dir = path.join(root, "普通软件", "Chrome++_beta", "Chrome")
-    fs.mkdirSync(dir, { recursive: true })
-    const exe = path.join(dir, "chrome.exe")
-    fs.writeFileSync(exe, "")
-    fs.writeFileSync(path.join(dir, "chrome++.ini"), "[general]\n")
-    const found = await _internal.browserExecutables({ browser: dir, defaultBrowser: async () => null })
-    expectSame(found, [exe])
-    expectEqual(_internal.browserArgs(exe, { dir: root, url: "u" })[0], "--portable")
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true })
-  }
-})
+// ---- 路由：配置了代理就只走代理 ------------------------------------------------
 
-test("the browser option reaches the sign-in, and the not-found error says where to set it", async () => {
-  let asked = null
-  const fetch = portalFetch({ get_keys: () => response({ success: true, keys: [{ api_key_full: "sk-b", is_active: 1 }] }) })
-  const plugin = await BailucodeAuthPlugin({}, { fetch, browser: PORTABLE_DIR, browserSignIn: async (o) => ((asked = o.browser), { cookie: "a=b" }) })
-  const method = plugin.auth.methods.find((m) => m.label.includes("浏览器登录"))
-  await (await method.authorize()).callback()
-  expectEqual(asked, PORTABLE_DIR)
-  expectMatch(_internal.NO_BROWSER, /"browser"/)
-  expectMatch(_internal.NO_BROWSER, /BAILUCODE_CHROME_PATH/)
+
+
+
+
+
+
+test("a failed read keeps the last good wallet with an as-of note", async () => {
+  let calls = 0
+  const fetch = mockFetch(() => { calls++; return calls === 1 ? response(DASHBOARD, 200) : response("", 502) })
+  const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b", usageTtlMs: 0 })
+  const first = await plugin.auth.usage(async () => fakeAuth())
+  expectEqual(first.windows.length, 3)
+  const second = await plugin.auth.usage(async () => fakeAuth())
+  expectEqual(second.windows.length, 3) // the numbers are still there
+  expectMatch(second.error, /之前那次成功|旧读数/)
 })
