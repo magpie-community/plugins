@@ -203,6 +203,7 @@ export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => 
                 // resolve to the project and profile it used.
                 configured = { ...configured, options: { ...(configured.options ?? {}), ...options } }
                 const record = { type: "success", access: "", refresh: "", expires: 0, source: "gcloud", authMode: identity.authMode, project: identity.project, billingAccount: options.billingAccount, profile: options.profile, ...(options.profileDirectory ? { profileDirectory: options.profileDirectory } : {}), creditsSession: identity.creditsSession }
+                if (identity.creditsSession === "ready") record.creditsSignedInAt = Date.now()
                 // Each account's ADC lives in its own directory: without this
                 // the next sign-in would resolve against another account's.
                 if (identity.cloudsdkConfig) record.cloudsdkConfig = identity.cloudsdkConfig
@@ -311,7 +312,9 @@ export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => 
             }
           }
           if (aliased) options.consoleAccount = mapped
-          const credits = await fetchCredits({ ...options, force: forceCredits, holdConsoleSignIn: canRetryCredits })
+          const credits = await fetchCredits({
+            ...options, force: forceCredits, holdConsoleSignIn: canRetryCredits, creditsSignedInAt: auth.creditsSignedInAt,
+          })
           // A browser read can outlive a sign-out or replacement: its result
           // is dropped before any label is updated or balance returned.
           if (JSON.stringify(await getAuth()) !== JSON.stringify(saved)) {

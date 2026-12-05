@@ -1,6 +1,6 @@
 import "./network.mjs"
 import assert from "node:assert/strict"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, rm, rmdir, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
@@ -9,6 +9,7 @@ import plugin from "../index.mjs"
 import { assertConsoleSession, safeGoto } from "../lib/browser.mjs"
 import { Browser } from "../lib/cdp.mjs"
 import { fetchCredits } from "../lib/credits.mjs"
+import { fakeGcloud } from "./gcloud.mjs"
 
 const timeout = () => Object.assign(new Error("Timed out after 100ms waiting for the page"), { name: "TimeoutError" })
 
@@ -114,6 +115,63 @@ test("an expired Console session stays paused for its account until an explicit 
   assert.equal((await f.read({ account: "second@example.com" })).remaining, 12)
   assert.equal((await f.read({ ...account, force: true })).remaining, 12)
   assert.equal((await f.read(account)).cached, true)
+  assert.equal(f.attempts(), 3)
+})
+
+test("a successful row sign-in lets the next usage read try Chrome again", { skip: process.platform === "win32" }, async (t) => {
+  const f = await fixture(t)
+  const gcloud = await fakeGcloud()
+  try {
+    const account = "user@example.com"
+    const googleSubject = "google-user-1"
+    t.mock.method(globalThis, "fetch", async () => ({
+      ok: true, json: async () => ({ email: account, sub: googleSubject }),
+    }))
+    const { auth, config } = await plugin({ magpie: { cardActions: true } })
+    const options = { ...f.options, account, authMode: "gcloud" }
+    await config({ provider: { "gcp-ai": { options } } })
+    let record = { ...options, accountId: account, googleSubject, creditsSession: "ready" }
+    const getAuth = async () => record
+    f.setPage("login")
+    await assert.rejects(f.read({ account, googleSubject }), /Google session expired/)
+    assert.match((await auth.usage(getAuth)).error, /Google session expired/)
+
+    // The gcloud sign-in waits for the Chrome window to close successfully.
+    const chrome = join(gcloud.directory, "chrome")
+    await writeFile(chrome, "#!/bin/sh\nexit 0\n", { mode: 0o700 })
+    process.env.VERTEX_CHROME_PATH = chrome
+    f.advance(1)
+    const authorization = await auth.methods[0].authorize()
+    record = await authorization.callback()
+    assert.equal(record.type, "success", record.error)
+    assert.equal(record.creditsSession, "ready")
+
+    // With the real hold still on disk, this signals that usage tried Chrome.
+    await rmdir(f.options.profile)
+    await writeFile(f.options.profile, "")
+    assert.match((await auth.usage(getAuth)).error, /EEXIST.*profile/i)
+  } finally {
+    await gcloud.close()
+  }
+})
+
+test("a new Console sign-in releases the old failure and a later expiration pauses again", async (t) => {
+  const f = await fixture(t)
+  f.setPage("login")
+  await assert.rejects(f.read(), /Google session expired/)
+
+  f.advance(1)
+  const record = { creditsSignedInAt: Date.now() }
+  f.setPage("ready")
+  assert.equal((await f.read(record)).remaining, 12)
+  assert.equal(f.attempts(), 2)
+
+  f.advance(300)
+  f.setPage("login")
+  await assert.rejects(f.read(record), /Google session expired/)
+  f.advance(1200)
+  f.setPage("ready")
+  await assert.rejects(f.read(record), /Google session expired/)
   assert.equal(f.attempts(), 3)
 })
 

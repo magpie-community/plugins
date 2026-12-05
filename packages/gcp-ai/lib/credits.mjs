@@ -371,9 +371,12 @@ export async function fetchCredits(options = {}) {
   }
   const cached = (data) => {
     if (!data || settings.force) return undefined
-    const age = Date.now() - Date.parse(data.failedAt ?? data.fetchedAt)
+    const checkedAt = Date.parse(data.failedAt ?? data.fetchedAt)
+    const age = Date.now() - checkedAt
     if (data.failedAt) {
       const signInRequired = data.code === CONSOLE_SIGN_IN_REQUIRED
+      // A successful row sign-in supersedes an earlier Console sign-in failure.
+      if (signInRequired && checkedAt < settings.creditsSignedInAt) return undefined
       const held = signInRequired && settings.holdConsoleSignIn !== false
       const retryTtl = transientFailure(data) ? (transientTtl && (data.retryDelay ?? transientTtl)) : failureTtl
       if (held || (age >= 0 && age < retryTtl * 1000)) {
