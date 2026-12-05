@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, contextOf, continued, seedSteps, answerOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, carriedOn, chatKey, closeSpares, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, contextOf, continued, seedSteps, answerOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, carriedOn, chatKey, closeSpares, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { callsAfter, lastStep, liveReply, liveText, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -77,12 +77,12 @@ describe("promptOf", () => {
     ])
     expect(p).toBe("Be brief.\n\nUser: one\n\nAssistant: two\n\nUser: three")
   })
-  test("a tool call and its result are typed in as what was done, and a result may come last", () => {
+  test("a tool call is typed in with its result, as what was done, and a result may come last", () => {
     expect(promptOf([
       { role: "user", content: "read a.txt" },
       { role: "assistant", content: "Reading.", tool_calls: [{ id: "call_1", type: "function", function: { name: "read", arguments: '{"path":"a.txt"}' } }] },
       { role: "tool", tool_call_id: "call_1", content: "hello" },
-    ])).toBe('User: read a.txt\n\nAssistant: Reading.\n[called read {"path":"a.txt"} as call_1]\n\nTool: [result of call_1]\nhello')
+    ])).toBe('User: read a.txt\n\nAssistant: Reading.\n\nTool: [result of the assistant\'s call read {"path":"a.txt"} (call_1)]\nhello')
   })
   test("a part agy can't attach is refused, not dropped", () => {
     const one = (part) => () => promptOf([{ role: "user", content: [{ type: "text", text: "read it" }, part] }])
@@ -231,7 +231,7 @@ describe("a chat too long for one message, as a conversation of agy's", () => {
     for (const x of l.slice(0, -1)) expect(x.endsWith("\n")).toBe(true)
     expect(chunks("short", 1000)).toEqual(["short"])
   })
-  test("every turn becomes a step, whole: instructions with the first user's, tool results with the user's, calls with the model's; the newest message is typed", () => {
+  test("every turn becomes a step, whole: instructions with the first user's, tool results with the user's, each with its call; the newest message is typed", () => {
     const { steps, prompt, media } = seedSteps([
       { role: "system", content: "Be brief." },
       { role: "user", content: [{ type: "text", text: "look" }, { type: "image_url", image_url: { url: pngURL } }] },
@@ -243,8 +243,8 @@ describe("a chat too long for one message, as a conversation of agy's", () => {
     ])
     expect(steps).toEqual([
       { role: "user", text: "Be brief.\n\nlook\n[Image 1]" },
-      { role: "model", text: "I'll read it.\n[called read {\"p\":1} as c1]" },
-      { role: "user", text: "[result of c1]\nthe file\n\nand?" },
+      { role: "model", text: "I'll read it." },
+      { role: "user", text: "[result of the assistant's call read {\"p\":1} (c1)]\nthe file\n\nand?" },
       { role: "model", text: "it says hi" },
     ])
     expect(prompt).toBe("[Image 2]\nand this?")
@@ -399,6 +399,122 @@ describe("a chat too long for one message, as a conversation of agy's", () => {
     } finally {
       fs.rmSync(home, { recursive: true, force: true })
     }
+  })
+})
+
+// plugins#2023: a chat replayed into agy wrote each earlier call into the
+// model's own turn as "[called <name> <arguments> as <id>]", and after a
+// long replay the model wrote its next call that way, as text. The
+// fixtures are the reporter's: a Claude Code session seeded as 477 steps,
+// its model steps each with a Bash call (call_<24 hex>) and its result,
+// and a Codex session with an exec_command call nobody answered.
+describe("earlier calls in a replay (plugins#2023)", () => {
+  const hex = (i) => i.toString(16).padStart(24, "0")
+  const ARGS = '{"command":"…","timeout":900000}'
+  const longChat = () => {
+    const messages = [{ role: "system", content: "You are Claude Code." }, { role: "user", content: "reconcile the LAN status" }]
+    for (let i = 0; i < 234; i++) {
+      messages.push({ role: "assistant", content: `Progress ${i}: checking.`, tool_calls: [
+        { id: `call_${hex(2 * i)}`, type: "function", function: { name: "Bash", arguments: ARGS } },
+        { id: `call_${hex(2 * i + 1)}`, type: "function", function: { name: "Bash", arguments: ARGS } },
+      ] })
+      messages.push({ role: "tool", tool_call_id: `call_${hex(2 * i)}`, content: `out ${2 * i}` })
+      messages.push({ role: "tool", tool_call_id: `call_${hex(2 * i + 1)}`, content: `out ${2 * i + 1}` })
+    }
+    return messages
+  }
+  const CALL_TEXT = /\[called |call_[0-9a-f]{24}|"timeout":900000/
+
+  test("seeded, the model's steps hold its words only; each call is written with its result in the user's step", () => {
+    const { steps, prompt } = seedSteps(longChat())
+    const model = steps.filter((s) => s.role === "model")
+    expect(model.length).toBe(234)
+    for (const s of model) expect(s.text).not.toMatch(CALL_TEXT)
+    expect(model[0].text).toBe("Progress 0: checking.")
+    const user = steps.filter((s) => s.role === "user").map((s) => s.text).join("\n")
+    expect(user).not.toContain("[called ")
+    expect(user).toContain(`[result of the assistant's call Bash ${ARGS} (call_${hex(0)})]\nout 0`)
+    // the newest results, typed, carry their calls too
+    expect(prompt).toBe(`[result of the assistant's call Bash ${ARGS} (call_${hex(466)})]\nout 466\n\n[result of the assistant's call Bash ${ARGS} (call_${hex(467)})]\nout 467`)
+  })
+
+  test("typed in, the assistant's turns hold its words only; each call is written with its result in the tool's turn", () => {
+    const { prompt } = turnOf(longChat())
+    const parts = prompt.split("\n\n")
+    const assistant = parts.filter((p) => p.startsWith("Assistant: "))
+    expect(assistant.length).toBeGreaterThan(100)
+    for (const p of assistant) expect(p).not.toMatch(CALL_TEXT)
+    expect(prompt).not.toContain("[called ")
+    expect(prompt.endsWith(`Tool: [result of the assistant's call Bash ${ARGS} (call_${hex(467)})]\nout 467`)).toBe(true)
+  })
+
+  test("a call nobody answered (the Codex session) is said in the turn after it, never in the model's; a chat ending on calls is still refused", () => {
+    const chat = [
+      { role: "user", content: "run it" },
+      { role: "assistant", content: "Running.", tool_calls: [{ id: "call_918c0d2e6f7a8b9c0d1e2f3a", type: "function", function: { name: "exec_command", arguments: '{"cmd":"…"}' } }] },
+      { role: "user", content: "go on" },
+    ]
+    const { steps, prompt } = seedSteps([...chat, { role: "assistant", content: "Done." }, { role: "user", content: "and now?" }])
+    expect(steps).toEqual([
+      { role: "user", text: "run it" },
+      { role: "model", text: "Running." },
+      { role: "user", text: '[the assistant\'s call exec_command {"cmd":"…"} (call_918c0d2e6f7a8b9c0d1e2f3a) has no result]\n\ngo on' },
+      { role: "model", text: "Done." },
+    ])
+    expect(prompt).toBe("and now?")
+    expect(turnOf(chat).prompt).toBe('User: run it\n\nAssistant: Running.\n\nUser: [the assistant\'s call exec_command {"cmd":"…"} (call_918c0d2e6f7a8b9c0d1e2f3a) has no result]\ngo on')
+    const endsOnCalls = [{ role: "user", content: "run it" }, { role: "assistant", content: null, tool_calls: chat[1].tool_calls }]
+    expect(() => seedSteps(endsOnCalls)).toThrow(/the last message is not the user's/)
+    expect(() => turnOf(endsOnCalls)).toThrow(/the last message is not the user's/)
+  })
+
+  test("a reply ending in the reporter's line becomes the call, with an id of its own; anything less strict stays text", () => {
+    const bash = new Set(["Bash", "Read"])
+    const reply = 'Progress: the reconcile is still running.\n\n[called Bash {"command":"…","timeout":900000} as call_reconcile_status_01]'
+    const got = textCalls(reply, bash)
+    expect(got.text).toBe("Progress: the reconcile is still running.")
+    expect(got.calls.length).toBe(1)
+    expect(got.calls[0]).toMatchObject({ name: "Bash", arguments: { command: "…", timeout: 900000 } })
+    expect(got.calls[0].id).toMatch(/^call_[0-9a-f]{24}$/)
+    expect(got.calls[0].id).not.toBe("call_reconcile_status_01")
+    // a line alone, and two in a row
+    expect(textCalls('[called Bash {"command":"ls"} as call_lan_status_01]\n', bash).text).toBe("")
+    const two = textCalls('Both.\n[called Bash {"command":"a"} as x1]\n[called Read {"path":"b"} as x2]', bash)
+    expect(two.calls.map((c) => c.name)).toEqual(["Bash", "Read"])
+    expect(two.calls[0].id).not.toBe(two.calls[1].id)
+    // one at a time, two are left as text
+    expect(textCalls('Both.\n[called Bash {"command":"a"} as x1]\n[called Read {"path":"b"} as x2]', bash, false)).toBeNull()
+    // the issue's own shortening ({…}) is not JSON
+    expect(textCalls("[called Bash {…} as call_lan_status_01]", bash)).toBeNull()
+    // a tool the request doesn't offer, or none at all
+    expect(textCalls(reply, new Set(["Read"]))).toBeNull()
+    expect(textCalls(reply, new Set())).toBeNull()
+    // in the middle of the text, inside a sentence, or in a code block
+    expect(textCalls(`${reply}\n\nThat is how it was called.`, bash)).toBeNull()
+    expect(textCalls('It was written as [called Bash {"command":"ls"} as c1] before.', bash)).toBeNull()
+    expect(textCalls('```\n[called Bash {"command":"ls"} as c1]\n```', bash)).toBeNull()
+    expect(textCalls('  [called Bash {"command":"ls"} as c1]', bash)).toBeNull()
+    // arguments that aren't an object, an id with a space, a broken line before
+    expect(textCalls('[called Bash ["ls"] as c1]', bash)).toBeNull()
+    expect(textCalls('[called Bash {"command":"ls"} as the call]', bash)).toBeNull()
+    expect(textCalls('[called Bash {"command":\n[called Bash {"command":"ls"} as c1]', bash)).toBeNull()
+  })
+
+  test("the tools a reply may call are the request's, as tool_choice leaves them", () => {
+    const tools = [{ type: "function", function: { name: "Bash" } }, { type: "function", function: { name: "Read" } }]
+    expect([...offeredOf({ tools })]).toEqual(["Bash", "Read"])
+    expect([...offeredOf({ tools, tool_choice: "none" })]).toEqual([])
+    expect([...offeredOf({ tools, tool_choice: { type: "function", function: { name: "Read" } } })]).toEqual(["Read"])
+    expect([...offeredOf({})]).toEqual([])
+  })
+
+  test("a streamed reply holds back only lines that are, or may become, such a call", () => {
+    expect(heldFrom("Progress.\n\n[called Bash {")).toBe("Progress.".length)
+    expect(heldFrom("Progress.\n\n[cal")).toBe("Progress.".length)
+    expect(heldFrom("Progress.\n[called a {} as b]\n[called c {")).toBe("Progress.".length)
+    expect(heldFrom("See [the docs](https://example.invalid)")).toBe("See [the docs](https://example.invalid)".length)
+    expect(heldFrom("A list:\n[x] done")).toBe("A list:\n[x] done".length)
+    expect(heldFrom("words\n")).toBe("words".length)
   })
 })
 
@@ -1700,7 +1816,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         const res = await call({ messages: [...asked, first.message, { role: "tool", tool_call_id: "call_fake1", content: "hello" }] })
         expect(res.status).toBe(200)
         expect((await res.json()).choices[0].message.content).toBe("the fake's answer")
-        expect(JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt).toBe('User: read a.txt for me\n\nAssistant: Let me look.\n[called read {"path":"a.txt"} as call_fake1]\n\nTool: [result of call_fake1]\nhello')
+        expect(JSON.parse(fs.readFileSync(`${record}.turn`, "utf8")).prompt).toBe('User: read a.txt for me\n\nAssistant: Let me look.\n\nTool: [result of the assistant\'s call read {"path":"a.txt"} (call_fake1)]\nhello')
         expect(fs.existsSync(`${record}.result`)).toBe(false)
       } finally {
         delete process.env.AGY_TUI_PARK_TIMEOUT_MS
@@ -1808,8 +1924,64 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect((await res.json()).choices[0].finish_reason).toBe("stop")
       expect(fs.existsSync(`${record}.result`)).toBe(false)
       const { prompt } = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
-      expect(prompt).toContain("first result\n\nTool: [error result of call_other]\nsecond result failed\n\nUser: Explain both results.")
+      expect(prompt).toContain('first result\n\nTool: [error result of the assistant\'s call read {"path":"b.txt"} (call_other)]\nsecond result failed\n\nUser: Explain both results.')
     })
+  }, 30_000)
+
+  // plugins#2023: the model of a conversation seeded before 0.1.33 ends its
+  // reply with a call written as text, the reporter's line
+  const WRITTEN = 'Progress: the reconcile is still running.\n\n[called read {"path":"b.txt","timeout":900000} as call_reconcile_status_01]'
+
+  test("a reply that ends in a call written as text comes back as that call, with an id of its own (plugins#2023)", async () => {
+    set("AGY_PATH", current)
+    set("FAKE_TUI_ANSWER", WRITTEN)
+    try {
+      const body = await (await call({ messages: asked })).json()
+      const choice = body.choices[0]
+      expect(choice.finish_reason).toBe("tool_calls")
+      expect(choice.message.content).toBe("Progress: the reconcile is still running.")
+      expect(choice.message.tool_calls.length).toBe(1)
+      const tc = choice.message.tool_calls[0]
+      expect(tc.type).toBe("function")
+      expect(tc.function.name).toBe("read")
+      expect(JSON.parse(tc.function.arguments)).toEqual({ path: "b.txt", timeout: 900000 })
+      expect(tc.id).toMatch(/^call_[0-9a-f]{24}$/)
+      // a tool the request doesn't offer: the text as it was
+      const other = { type: "function", function: { name: "write", parameters: { type: "object", properties: {} } } }
+      const plain = (await (await call({ messages: asked, tools: [other] })).json()).choices[0]
+      expect(plain.finish_reason).toBe("stop")
+      expect(plain.message.content).toBe(WRITTEN)
+    } finally {
+      delete process.env.FAKE_TUI_ANSWER
+    }
+  }, 30_000)
+
+  test("streamed, a call written as text never reaches the client as text; it ends the stream as the call (plugins#2023)", async () => {
+    set("AGY_PATH", current)
+    // the line arrives in pieces, as the model writes it
+    set("FAKE_TUI_STREAM", JSON.stringify(["Progress: the reconcile ", "is still running.\n\n[", "called read {\"path\":", "\"b.txt\",\"timeout\":900000} as call_reconcile_status_01]"]))
+    set("FAKE_TUI_STREAM_MS", "150")
+    try {
+      const res = await call({ messages: asked, stream: true })
+      const events = (await res.text()).split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)).choices[0])
+      expect(events.map((c) => c.delta.content ?? "").join("")).toBe("Progress: the reconcile is still running.")
+      const tc = events.find((c) => c.delta.tool_calls)?.delta.tool_calls
+      expect(tc.length).toBe(1)
+      expect(tc[0].index).toBe(0)
+      expect(tc[0].function.name).toBe("read")
+      expect(JSON.parse(tc[0].function.arguments)).toEqual({ path: "b.txt", timeout: 900000 })
+      expect(tc[0].id).not.toBe("call_reconcile_status_01")
+      expect(events.at(-1).finish_reason).toBe("tool_calls")
+      // a reply that only starts like one is sent whole, a stop
+      set("FAKE_TUI_STREAM", JSON.stringify(["See the list:\n[", "x] done\n[called it ", "a day]"]))
+      const res2 = await call({ messages: asked, stream: true })
+      const events2 = (await res2.text()).split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)).choices[0])
+      expect(events2.map((c) => c.delta.content ?? "").join("")).toBe("See the list:\n[x] done\n[called it a day]")
+      expect(events2.at(-1).finish_reason).toBe("stop")
+    } finally {
+      delete process.env.FAKE_TUI_STREAM
+      delete process.env.FAKE_TUI_STREAM_MS
+    }
   }, 30_000)
 
   test("a compacted history before a tool result closes the parked turn and replays the compacted chat", async () => {
@@ -2561,7 +2733,7 @@ describe.skipIf(!agy || !process.env.MAGPIE_EXE)("the real agy", () => {
           if (c.role === "user" && p.text) last = p.text
           if (c.role === "user" && p.inlineData) seen.push(p.inlineData)
           if (c.role === "user" && p.text?.includes("Start of seeded history.")) seededHistorySeen = true
-          if (c.role === "user" && p.text?.includes("[result of call_other_worker]\nresult from the first worker")) rebuiltToolResultSeen = true
+          if (c.role === "user" && p.text?.includes("[result of the assistant's call read {} (call_other_worker)]\nresult from the first worker")) rebuiltToolResultSeen = true
           if (c.role === "user" && p.text?.includes("hello agy-tui, after the long history")) seededPromptSeen = true
         }
         said.push(last)
