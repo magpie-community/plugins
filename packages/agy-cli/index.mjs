@@ -28,7 +28,7 @@ import { reapOneshotChildren } from "./oneshot-acp.mjs"
 import { agentSummaryMode, agentSummaryRewrite, runAgentSummary } from "./agent-summary.mjs"
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { spilledOutput } from "./spilled.mjs"
-import { appGatewayOn as gatewayIn, gatewayFreeDir } from "./gateway-free.mjs"
+import { appGatewayOn as gatewayIn, gatewayFreeDir, usageOnlyDir } from "./gateway-free.mjs"
 import { agyTooOld, oldAgyError } from "./agy-version.mjs"
 import {
   NATIVE_WEB_FETCH_OPTION,
@@ -11838,7 +11838,7 @@ function readUsageOf(home, email = "", printOnly = false, asked = false, renew =
     // agy acp, when the reading starts one (usage.mjs's servedQuota), is
     // run as a turn's is: the same flags and client name
     const acpArgs = async (agy) => [...await noDefaultCustomizationsArgs(agy), ...await telemetryArgs(agy)]
-    usageReaders.set(key, (read = createUsageReader(findAgy, { geminiDir: usageGeminiDir, quietSummaries, acpArgs, clientInfo: CLIENT_INFO })))
+    usageReaders.set(key, (read = createUsageReader(findAgy, { geminiDir: usageGeminiDir, usageDir: (source) => usageOnlyDir(source), quietSummaries, acpArgs, clientInfo: CLIENT_INFO })))
   }
   return inAccount(home, async () => {
     if (email) {

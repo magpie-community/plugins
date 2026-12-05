@@ -704,6 +704,12 @@ export async function fetchUsage(agy, {
   // (async), and its client name
   acpArgs = async () => [],
   clientInfo,
+  // the folder of agy's quota read alone for the folder agy would read
+  // (index.mjs's usageOnlyDir from gateway-free.mjs), or null
+  usageDir = () => null,
+  // the read may renew agy's sign-in (its access token ends soon): it runs
+  // on the folder agy keeps the sign-in in, so a renewed token lands there
+  renewDue = false,
 } = {}) {
   if (!agy) throw new UsageError(NO_AGY)
   const folder = await geminiDir(agy)
@@ -772,20 +778,43 @@ export async function fetchUsage(agy, {
     // slow proxy (2 to 3 seconds a call, plugins#1255), or on agy's first
     // start. It gets the whole deadline.
     // agy 1.5.22 added `agy usage`, which asks the same question without
-    // entering print mode (and does not accept --print-timeout). The app's
-    // gateway folder is passed as --gemini_dir, which `agy usage` does not
-    // take, so a gateway account keeps the print-mode call.
+    // entering print mode (and does not accept --print-timeout, nor
+    // --gemini_dir after it). --gemini_dir before it, as agy's top-level
+    // flag, is taken (agy 1.5.22 and 1.5.23 parse it, plugins#1935; 1.5.24
+    // reads the quota with it, 2026-12-05).
+    // On agy with `agy usage`, the quota is read on a folder of its own
+    // (usageOnlyDir in gateway-free.mjs): the sign-in and settings of the
+    // folder agy would read, and none of the conversations its backend
+    // otherwise goes through on every start. A read that may renew the
+    // sign-in (renewDue), or with no such folder, reads where agy would:
+    // the user's folder, or the gateway-free one by -p /usage.
     const reportedVersion = version.stdout.trim()
-    const usageArgs = !folderArgs.length && agyHasUsageSubcommand(reportedVersion)
-      ? ["usage", "--output-format", "json"]
-      : [...folderArgs, "-p", "/usage", "--output-format", "json", "--print-timeout", `${Math.max(1, Math.ceil((deadline - Date.now()) / 1000))}s`]
-    const result = await run(agy, usageArgs, options).catch((error) => {
+    const source = folder?.gateway ? folder.dir : path.join(currentHome() || os.homedir(), ".gemini")
+    let own = null
+    if (!renewDue && agyHasUsageSubcommand(reportedVersion)) {
+      try { own = await usageDir(source) } catch {}
+    }
+    const printArgs = (dirArgs) => [...dirArgs, "-p", "/usage", "--output-format", "json", "--print-timeout", `${Math.max(1, Math.ceil((deadline - Date.now()) / 1000))}s`]
+    const argsFor = (dirArgs, alone) => alone && agyHasUsageSubcommand(reportedVersion) ? [...dirArgs, "usage", "--output-format", "json"] : printArgs(dirArgs)
+    const readUsage = (args) => run(agy, args, options).catch((error) => {
       if (error?.kind !== "timeout") throw error
       throw new UsageError(`agy's own usage read didn't finish in ${limit / 1000}s. agy asks Google about twelve times, one after another, before it has the quota, which takes longer behind a slow network or proxy. If this stays, check agy's network or proxy.`, { kind: "timeout", output: error.output })
     })
-    if (folderArgs.length && result.code !== 0 && NO_GEMINI_DIR_FLAG.test(result.stderr + "\n" + result.stdout)) throw new UsageError(GATEWAY_NO_FOLDER)
-    let report
-    try { report = JSON.parse(result.stdout) } catch {}
+    const noFolderFlag = (result) => result.code !== 0 && NO_GEMINI_DIR_FLAG.test(result.stderr + "\n" + result.stdout)
+    const answered = (result) => {
+      let report
+      try { report = JSON.parse(result.stdout) } catch {}
+      return { report, ok: result.code === 0 && (report?.status === "SUCCESS" || !report?.status && !!result.stdout.trim()) }
+    }
+    let result = own ? await readUsage(argsFor(["--gemini_dir", own], true)) : null
+    // anything but a quota from that folder (an agy that doesn't take the
+    // flag, a sign-in agy finds only in its own folder) is read again where
+    // agy would read it, as before: a sign-in is never called ended, nor
+    // an error shown, for the folder alone. A read out of time isn't run
+    // twice.
+    if (!result || !answered(result).ok) result = await readUsage(argsFor(folderArgs, !folderArgs.length))
+    if (folderArgs.length && noFolderFlag(result)) throw new UsageError(GATEWAY_NO_FOLDER)
+    const { report } = answered(result)
     if (result.code === 0 && report?.status === "SUCCESS") return parseUsageReport(report)
     if (result.code === 0 && !report?.status && result.stdout.trim()) return parseUsageReport(result.stdout)
     const said = report?.status && report.status !== "SUCCESS"
@@ -952,6 +981,11 @@ function keptUntil(reply, at) {
 // runs; a caller that stops waiting (waitMs) is answered by the next call,
 // as for any slow read.
 let usageTurn = Promise.resolve()
+// agy renews an access token a few minutes before it ends; a usage read
+// on the usage folder (usageOnlyDir) leaves well before that to the folder
+// agy keeps the sign-in in.
+export const USAGE_DIR_RENEW_MS = 15 * 60 * 1000
+
 function oneAtATime(read) {
   const before = usageTurn
   const mine = (async () => { await before; return read() })()
@@ -1042,7 +1076,11 @@ export function createUsageReader(resolveAgy, options = {}) {
         return { windows: [], error: DUE_FOR_RENEWAL, signIn: "kept" }
       }
       const entry = { waiting: 0 }
-      entry.done = oneAtATime(() => fetchUsage(agy, { ...fetchOptions, printOnly })).then(result => ({ result }), error => ({ error })).then((outcome) => {
+      // a read agy may renew the sign-in in runs on the folder agy keeps it
+      // in (fetchUsage's usageDir): an access token said to end within
+      // USAGE_DIR_RENEW_MS, or one whose end isn't known
+      const renewDue = stored?.state !== "present" || !(stored.expiresAt > 0) || stored.expiresAt - now() < USAGE_DIR_RENEW_MS
+      entry.done = oneAtATime(() => fetchUsage(agy, { ...fetchOptions, printOnly, renewDue })).then(result => ({ result }), error => ({ error })).then((outcome) => {
         if (pending.get(reading) === entry) pending.delete(reading)
         const reply = settle(outcome, { agy, binary, key, stored })
         // nobody waits for it any more: the next call takes it

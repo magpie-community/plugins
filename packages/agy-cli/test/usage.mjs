@@ -8,6 +8,7 @@ import path from "node:path"
 import { test } from "node:test"
 import { agyRefusal, createUsageReader, DUE_FOR_RENEWAL, retryIn, usageRenewEnabled, fetchUsage, GATEWAY_NO_FOLDER, parseStatusLineQuota, parseUsageReport, STILL_READING, verifyAskedAtSignIn, verifyLinkIn, verifyRefused } from "../usage.mjs"
 import { catalogRows, familiesInGroup, modelsInGroup, storeCatalogRows } from "../model-ids.mjs"
+import { USAGE_ONLY_NAMES, usageOnlyDir } from "../gateway-free.mjs"
 import { inAccount } from "../account.mjs"
 import { forgetStoredSignIn } from "../signin.mjs"
 
@@ -440,6 +441,10 @@ if (mode === "eligibility" && !version) {
 }
 else if (version) {
   console.log(process.env.TEST_VERSION || "1.5.19")
+} else if (mode === "fail-in-dir" && args[0] === "--gemini_dir") {
+  // a read on a usage folder agy finds no sign-in in
+  console.error("Error: Please sign in to view account usage.")
+  process.exitCode = 1
 } else if (mode === "fail") {
   console.error(process.env.TEST_ERROR || "oops secret@example.com https://secret.invalid/token")
   if (process.env.TEST_FAILURE_REPORT) console.log(process.env.TEST_FAILURE_REPORT)
@@ -620,6 +625,103 @@ test("with the app's gateway on, /usage reads a folder without it (--gemini_dir)
   await read()
   const again = await f.logs()
   assert.deepEqual(again.at(-1).args.slice(0, 3), ["--gemini_dir", folder, "-p"])
+})
+
+// tmr11235 (on X): every usage read started agy on the folder of the
+// user's 4,162 conversations, and agy's backend goes through all of them
+// on each start. The quota is read on a folder with the sign-in alone.
+test("agy usage reads the quota on the usage folder (--gemini_dir before `usage`), not the user's", async t => {
+  const f = await fixture(t, { TEST_VERSION: "1.5.24" })
+  const own = path.join(path.dirname(f.env.TEST_LOG), "usage-only")
+  const sources = []
+  const usageDir = async (source) => { sources.push(source); return own }
+  const result = await fetchUsage(f.executable, { ...f.options, usageDir, geminiDir: async () => ({ gateway: false, dir: null, quiet: "/accounts/b/.gemini" }) })
+  assert.equal(result.windows[0].used, 25)
+  const logs = await f.logs()
+  assert.equal(logs.length, 2)
+  assert.deepEqual(logs[1].args, ["--gemini_dir", own, "usage", "--output-format", "json"])
+  assert.deepEqual(sources, [path.join(os.homedir(), ".gemini")])
+  // with the app's gateway on, the usage folder stands for the gateway-free one
+  await fetchUsage(f.executable, { ...f.options, usageDir, geminiDir: async () => ({ gateway: true, dir: "/agy-own" }) })
+  assert.deepEqual((await f.logs()).at(-1).args, ["--gemini_dir", own, "usage", "--output-format", "json"])
+  assert.equal(sources.at(-1), "/agy-own")
+})
+
+test("a read on the usage folder that fails is read again where agy would read it", async t => {
+  const f = await fixture(t, { TEST_VERSION: "1.5.24", TEST_MODE: "fail-in-dir" })
+  const own = path.join(path.dirname(f.env.TEST_LOG), "usage-only")
+  const result = await fetchUsage(f.executable, { ...f.options, usageDir: async () => own })
+  assert.equal(result.windows[0].used, 25)
+  const logs = await f.logs()
+  assert.deepEqual(logs.slice(1).map(log => log.args), [
+    ["--gemini_dir", own, "usage", "--output-format", "json"],
+    ["usage", "--output-format", "json"],
+  ])
+})
+
+test("with no usage folder, a read that may renew the sign-in, or agy before `agy usage`, reads as before", async t => {
+  const f = await fixture(t, { TEST_VERSION: "1.5.24" })
+  const own = path.join(path.dirname(f.env.TEST_LOG), "usage-only")
+  await fetchUsage(f.executable, { ...f.options, usageDir: async () => null })
+  assert.deepEqual((await f.logs()).at(-1).args, ["usage", "--output-format", "json"])
+  await fetchUsage(f.executable, { ...f.options, usageDir: async () => { throw new Error("EPERM") } })
+  assert.deepEqual((await f.logs()).at(-1).args, ["usage", "--output-format", "json"])
+  await fetchUsage(f.executable, { ...f.options, usageDir: async () => own, renewDue: true })
+  assert.deepEqual((await f.logs()).at(-1).args, ["usage", "--output-format", "json"])
+  const old = await fixture(t, { TEST_VERSION: "1.5.21" })
+  await fetchUsage(old.executable, { ...old.options, usageDir: async () => own })
+  assert.deepEqual((await old.logs()).at(-1).args.slice(0, 2), ["-p", "/usage"])
+})
+
+test("the reader uses the usage folder only while agy's access token has well over USAGE_DIR_RENEW_MS left", async t => {
+  const f = await fixture(t, { TEST_VERSION: "1.5.24" })
+  const own = path.join(path.dirname(f.env.TEST_LOG), "usage-only")
+  const clock = 1_000_000_000
+  const at = (expiresAt, state = "present") => async () => (state === "present" ? { state, fp: "a", canRenew: true, expiresAt, expired: false } : { state })
+  const argsOf = async (signIn) => {
+    const read = createUsageReader(() => f.executable, { ...f.options, signIn, now: () => clock, usageDir: async () => own })
+    const reply = await read({ asked: true })
+    assert.equal(reply.error, undefined, reply.error)
+    return (await f.logs()).at(-1).args
+  }
+  assert.deepEqual(await argsOf(at(clock + 60 * 60 * 1000)), ["--gemini_dir", own, "usage", "--output-format", "json"])
+  assert.deepEqual(await argsOf(at(clock + 10 * 60 * 1000)), ["usage", "--output-format", "json"])
+  assert.deepEqual(await argsOf(at(0)), ["usage", "--output-format", "json"])
+  assert.deepEqual(await argsOf(at(0, "unknown")), ["usage", "--output-format", "json"])
+})
+
+test("usageOnlyDir links the sign-in and settings, no conversation, and follows the source", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "agy-usage-dir-"))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const source = path.join(root, "home", ".gemini")
+  const cli = path.join(source, "antigravity-cli")
+  await fs.mkdir(path.join(cli, "conversations"), { recursive: true })
+  await fs.mkdir(path.join(source, "config"), { recursive: true })
+  await fs.writeFile(path.join(source, "config", "config.json"), "{}")
+  for (const name of USAGE_ONLY_NAMES) await fs.writeFile(path.join(cli, name), name)
+  await fs.writeFile(path.join(cli, "conversations", "a.db"), "x")
+  await fs.writeFile(path.join(cli, "conversation_summaries.db"), "x")
+  const env = { XDG_STATE_HOME: path.join(root, "state") }
+  const dir = usageOnlyDir(source, env)
+  assert.ok(dir.startsWith(path.join(root, "state", "magpie-agy-bridge", "usage") + path.sep))
+  assert.equal(usageOnlyDir(source, env), dir)
+  assert.notEqual(usageOnlyDir(path.join(root, "other", ".gemini"), env), dir)
+  assert.deepEqual((await fs.readdir(path.join(dir, "antigravity-cli"))).sort(), [...USAGE_ONLY_NAMES].sort())
+  assert.equal(await fs.readlink(path.join(dir, "antigravity-cli", "antigravity-oauth-token")), path.join(cli, "antigravity-oauth-token"))
+  assert.equal(await fs.readFile(path.join(dir, "config", "config.json"), "utf8"), "{}")
+  // agy wrote its renewed token over the link: the next read links the source again
+  await fs.rm(path.join(dir, "antigravity-cli", "antigravity-oauth-token"))
+  await fs.writeFile(path.join(dir, "antigravity-cli", "antigravity-oauth-token"), "agy's own")
+  usageOnlyDir(source, env)
+  assert.equal(await fs.readFile(path.join(dir, "antigravity-cli", "antigravity-oauth-token"), "utf8"), "antigravity-oauth-token")
+  // signed out in the source: no sign-in is kept here either
+  await fs.rm(path.join(cli, "antigravity-oauth-token"))
+  usageOnlyDir(source, env)
+  await assert.rejects(fs.lstat(path.join(dir, "antigravity-cli", "antigravity-oauth-token")))
+  // a folder that can't be made: none, the read goes where agy would
+  await fs.writeFile(path.join(root, "file"), "")
+  assert.equal(usageOnlyDir(source, { XDG_STATE_HOME: path.join(root, "file") }), null)
+  assert.equal(usageOnlyDir("", env), null)
 })
 
 // /usage opens a session, and a new agy's first session resumes what the
