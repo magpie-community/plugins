@@ -10,7 +10,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { ACCOUNT_DISABLED_REFUSED, agyRefusal, createUsageReader, isEligibilityRefusal, USAGE_RENEW_OPTION, usageRenewEnabled, verifyAskedAtSignIn, verifyLinkIn, verifyRefused } from "./usage.mjs"
 import { catalogRows, isOrchestrator, storeCatalogRows } from "./model-ids.mjs"
-import { backgroundBlocked, cannotSignIn, forgetStoredSignIn, heldByAnother, homeForOwn, isKeptId, keepOwn, keptFor, keptOthers, notHeldError, ownerUnknown, signedInEmail, storedEmail, storedSignIn, storedSignInNow, unknownOwnerError, whoOf } from "./signin.mjs"
+import { anotherAccount, anotherSignIn, backgroundBlocked, cannotSignIn, forgetStoredSignIn, heldByAnother, homeForOwn, isKeptId, keepOwn, keptFor, keptOthers, notHeldError, ownerUnknown, signedInEmail, storedEmail, storedSignIn, storedSignInNow, unknownOwnerError, whoOf } from "./signin.mjs"
 import { sanitizePatternFields } from "./re2-pattern.mjs"
 import { startLogin } from "./login.mjs"
 import { accountsDir, currentHome, dropHome, homeIdOfAuth, homeOf, inAccount, newHome, tokenFile } from "./account.mjs"
@@ -829,14 +829,27 @@ async function servedDespite(agyPath, why, { ask = false } = {}) {
 // answered, and a turn that then can't pick its model says it too.
 const refusals = new Map()
 
+// Each is kept with the sign-in it was said of: agy's own home is whichever
+// Google account agy holds, and a refusal of the one it held before is not
+// the one it holds now's.
 function noteRefusal(why) {
   const home = currentHome() ?? ""
-  if (why) refusals.set(home, why)
+  if (why) refusals.set(home, { why, signIn: storedSignInNow() })
   else refusals.delete(home)
 }
 
+function refusalHeld() {
+  const home = currentHome() ?? ""
+  const held = refusals.get(home)
+  if (held && anotherSignIn(held.signIn, storedSignInNow())) {
+    refusals.delete(home)
+    return null
+  }
+  return held ?? null
+}
+
 function refusalOf() {
-  return refusals.get(currentHome() ?? "") || ""
+  return refusalHeld()?.why || ""
 }
 
 // An account Google disabled (agy's "This service has been disabled in
@@ -847,20 +860,27 @@ function refusalOf() {
 // magpie's ten tries in a minute were ten new sessions at Google for a
 // suspended account (dmiedog, #1563). Ten minutes, not for good: an
 // account whose appeal is granted is asked again after them.
+// By home and the sign-in that was refused: agy's own home is whichever
+// Google account agy holds, and once agy holds another (signed in to it in
+// the Antigravity app or a terminal), the hold was the other account's.
+// Keyed by home alone, a working account was refused as disabled for the
+// ten minutes, and magpie rested it a month on that refusal (nowayjose2022
+// on X, 12-05: "账户停用" while the web and the agy app answer).
 const disabledHeld = new Map()
 const DISABLED_HOLD_MS = 10 * 60_000
 
-function holdDisabled(home) {
-  disabledHeld.set(home ?? "", Date.now())
+function holdDisabled(home, signIn) {
+  disabledHeld.set(home ?? "", { at: Date.now(), signIn: signIn ?? null })
 }
 
 // disabledNow is how long ago this account was found disabled, null when
-// it wasn't or the hold is over.
-function disabledNow(home) {
-  const at = disabledHeld.get(home ?? "")
-  if (at == null) return null
-  const ago = Date.now() - at
-  if (ago >= DISABLED_HOLD_MS) {
+// it wasn't, the hold is over, or agy holds another sign-in now (stored,
+// the last storedSignIn read).
+function disabledNow(home, stored) {
+  const held = disabledHeld.get(home ?? "")
+  if (held == null) return null
+  const ago = Date.now() - held.at
+  if (ago >= DISABLED_HOLD_MS || anotherSignIn(held.signIn, stored)) {
     disabledHeld.delete(home ?? "")
     return null
   }
@@ -874,7 +894,7 @@ function isDisabledRefusal(error) {
 // refusalNow is the account's refusal, asking agy once when no listing of
 // it has said yet (a request before the first models()).
 async function refusalNow(agyPath) {
-  if (refusals.has(currentHome() ?? "")) return refusalOf()
+  if (refusalHeld()) return refusalOf()
   if (!agyPath || await backgroundBlocked()) return ""
   // the gateway's listing says nothing of the Google account
   if (await gatewayListed(agyPath)) return ""
@@ -3246,6 +3266,10 @@ class Proc {
     // account's, also when agy's output arrives outside the account's
     // scope (#1229)
     this.home = currentHome()
+    // and the sign-in agy held when it started (null before the first
+    // read): agy keeps the account it started on, so another account's
+    // request never goes on in it (sameAccount)
+    this.signIn = storedSignInNow()
     this.#assign(convKey, opts)
     this.workDir = opts.workDir
     this.media = !!opts.media
@@ -4308,7 +4332,7 @@ class Proc {
         turn.complete({ stopReason: "cancelled" })
         return
       }
-      if (isDisabledRefusal(error)) holdDisabled(this.home)
+      if (isDisabledRefusal(error)) holdDisabled(this.home, this.signIn ?? inAccount(this.home, () => storedSignInNow()))
       if (error instanceof AgentTurnError && error.keepProcess !== false && !this.dead && !turn.calls.length) {
         // agy kept the session; a retry of the same request continues in it.
         this.expectedMessages = turn.baseHistory
@@ -6003,7 +6027,11 @@ async function launchKey(agyPath, workDir, media = false, search = false) {
   let mtime = 0
   try { mtime = (await fs.promises.stat(agyPath)).mtimeMs } catch {}
   const own = await geminiDirArgs(agyPath)
-  return digest(JSON.stringify([currentHome(), agyPath, mtime, workDir || "", media,
+  // the Google account agy holds (sameAccount): a spare started on another
+  // goes on as that one
+  const signIn = storedSignInNow()
+  const who = signIn?.state === "present" ? signIn.who || "" : ""
+  return digest(JSON.stringify([currentHome(), who, agyPath, mtime, workDir || "", media,
     await noDefaultCustomizationsArgs(agyPath), await telemetryArgs(agyPath), own.args, childEnv(process.env),
     // a session opened with search_web (bridgeAgentFiles); the keys of
     // the others are as they were
@@ -6205,7 +6233,7 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
     // while the opening is unanswered: an answered one's session holds more
     // than the empty history, so matchesHistory turns the next one away.
     const retriedOpening = isFreshConversation && existing.failedOpening
-    const compatible = !forceNew && !existing.dead && !existing.retiring &&
+    const compatible = !forceNew && !existing.dead && !existing.retiring && sameAccount(existing) &&
       existing.bridgeEpoch === bridgeEpoch && existing.workDir === opts.workDir && existing.media === opts.media &&
       existing.search === !!opts.search && sameInstructions(existing.instructions, opts.instructions) &&
       (existing.matchesHistory(matchedHistory) || continuedFresh)
@@ -6228,6 +6256,7 @@ async function acquireProcLocked(agyPath, convKey, opts, isFreshConversation, fo
       const newOpening = isFreshConversation && existing.hasSentFirstTurn && !continuedFresh &&
         Array.isArray(matchedHistory) && !matchedHistory.length
       why = forceNew ? "forced" : existing.dead ? "dead" : existing.retiring ? "retiring" :
+        !sameAccount(existing) ? "sign_in" :
         existing.bridgeEpoch !== bridgeEpoch ? "bridge_moved" :
         existing.workDir !== opts.workDir ? "work_dir" :
         existing.media !== opts.media ? "media" :
@@ -8269,8 +8298,13 @@ function promptSuggestionAsk(body) {
 // ids match: it would be answered with that account's credentials and
 // quota, and its 429 would rest this account too (Archivemylife on X:
 // two Google accounts used up and reset together).
+// agy's own home is whichever account agy holds: an agy started while agy
+// held another Google account goes on as that one, so once agy holds
+// another it is not taken either (nowayjose2022 on X: a banned account's
+// 403 answered for the working one agy was signed in to since).
 function sameAccount(proc) {
-  return !!proc && (proc.home ?? null) === (currentHome() ?? null)
+  return !!proc && (proc.home ?? null) === (currentHome() ?? null) &&
+    !anotherAccount(proc.signIn, storedSignInNow())
 }
 
 function sameSessionScope(proc, sessionScope = "") {
@@ -12191,7 +12225,7 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
             if (own.refuse) {
               return jsonError(401, own.refuse, undefined, { headers: { "X-Magpie-Sign-In": "expired" } })
             }
-            const disabledAgo = disabledNow(home)
+            const disabledAgo = disabledNow(home, stored)
             if (disabledAgo != null) {
               logBridgeEvent(null, null, "refuse_held", "account_disabled", {}, { held_ms: disabledAgo })
               return jsonError(403, `agy bridge: ${ACCOUNT_DISABLED_REFUSED}`, undefined, { headers: NO_RETRY_HEADERS })
