@@ -2651,11 +2651,12 @@ function stateOf(auth) {
 // startPlanID is the providerId a Start Plan request names: served from the
 // zai endpoint for both sites, the plan is the sign-in's site's own.
 const startPlanID = (site) => (site === "bigmodel" ? "account:bigmodel-start-plan" : "account:zai-start-plan")
-const planID = (base) => {
-  const bigmodel = base.includes("bigmodel.cn")
-  if (base.includes("/zcode-plan/")) return bigmodel ? "account:bigmodel-start-plan" : "account:zai-start-plan"
-  return bigmodel ? "account:bigmodel-individual-coding-plan" : "account:zai-individual-coding-plan"
-}
+const planID = (base) =>
+  base.includes("/zcode-plan/")
+    ? "account:zai-start-plan"
+    : base.includes("bigmodel.cn")
+      ? "account:bigmodel-individual-coding-plan"
+      : "account:zai-individual-coding-plan"
 
 const efforts = (vs) => [...new Set(vs.map((v) => (v === "disabled" ? "none" : v === "enabled" ? "high" : v)))]
 
@@ -3671,7 +3672,7 @@ function today(now = new Date(), timezone) {
 // buildEnvInfoContent (jNo) joins them; the powered-by line names the
 // plan's provider id and the model, as its buildModelSection (N2n) writes
 // it.
-function contextPrefix(place, model, computer = null, provider = "zai") {
+function contextPrefix(place, model, computer, provider) {
   const c = PROMPT.context
   const parts = [environment(place, computer), PROMPT.desktopContext]
   if (model) parts.push(PROMPT.poweredBy.replace("{provider}", provider).replace("{model}", model))
@@ -3684,10 +3685,10 @@ function contextPrefix(place, model, computer = null, provider = "zai") {
 // third (#343); the context
 // prefix as the first turn; no cache mark in the turns but on the last
 // block of the last; none on the tools; metadata.user_id naming the
-// sign-in's device. site names the powered-by line's provider, place where
+// sign-in's device. provider is the powered-by line's provider id, place where
 // the agent works (workPlace). A body that isn't a Messages request goes as
 // it is.
-function dress(text, device, place, session, computer = null, provider = "zai") {
+function dress(text, device, place, session, computer, provider) {
   if (typeof text !== "string" || !text.includes("messages")) return text
   let b
   try {
