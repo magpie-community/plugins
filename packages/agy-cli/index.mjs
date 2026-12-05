@@ -30,6 +30,7 @@ import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { spilledOutput } from "./spilled.mjs"
 import { appGatewayOn as gatewayIn, gatewayFreeDir, usageOnlyDir } from "./gateway-free.mjs"
 import { agyTooOld, oldAgyError } from "./agy-version.mjs"
+import { HOUR_MS, MADE_SESSIONS_FILE, historyTtlMs, pruneHistory, recordSessions } from "./history-gc.mjs"
 import {
   NATIVE_WEB_FETCH_OPTION,
   buildHostedTool,
@@ -1198,6 +1199,10 @@ async function askOffer(agyPath) {
       })
       if (agyTooOld(init?.agentInfo?.version ?? null)) return
       const session = await conn.request("session/new", { cwd: workspace, mcpServers: [] })
+      if (typeof session?.sessionId === "string") {
+        noteSession(session.sessionId, own.dir ? path.join(own.dir, "antigravity-cli")
+          : path.join(home || os.homedir(), ".gemini", "antigravity-cli"))
+      }
       if (gen === state.offeredGen) {
         inAccount(home, () => {
           // the tier agy acp says the account is served on (plugins#1602)
@@ -1482,6 +1487,7 @@ async function searchAsAccount(query, count, email, abort) {
       }
       sessionId = session?.sessionId
       if (!sessionId) throw new Error("agy session/new returned no sessionId")
+      noteSession(sessionId, agyDir)
       const model = searchModel(session?.models)
       if (model && model !== session?.models?.currentModelId) {
         await conn.request("session/set_model", { sessionId, modelId: model }, 30_000).catch(() => {})
@@ -3651,6 +3657,7 @@ class Proc {
         })
         if (!session || typeof session !== "object") throw new Error("empty session/resume result")
         this.sessionId = this.resumeFrom.sessionId
+        noteSession(this.sessionId)
         this.resumed = true
         this.hasSentFirstTurn = true
         this.expectedMessages = this.resumeFrom.expectedMessages.map((message) => ({ ...message }))
@@ -3666,6 +3673,7 @@ class Proc {
       session = await this.conn.request("session/new", { cwd: this.workspace, mcpServers: [], ...meta })
       if (!session?.sessionId) throw new Error("agy session/new returned no sessionId")
       this.sessionId = session.sessionId
+      noteSession(this.sessionId, this.agyDir)
     }
     this.phases.session_ms = Date.now() - opened
     // A resumed session reports the account default; always apply the selection.
@@ -5518,6 +5526,105 @@ function sessionStateFile() {
   if (process.env.AGY_BRIDGE_STATE_FILE) return process.env.AGY_BRIDGE_STATE_FILE
   const base = process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state")
   return path.join(base, "magpie-agy-bridge", "sessions.json")
+}
+
+// The sessions the bridge opens are written down (history-gc.mjs) so that
+// they, and only they, can be removed from agy's folder once they are past
+// any use (plugins#2024). An id is written as session/new answers it, in
+// the agy folder it was opened in, and moved on when a session/resume
+// takes it again; a resumed id never written down (one the bridge didn't
+// open) is not added. Written off the turn's path, one write at a time.
+const madeNotes = new Map()
+let madeWrites = Promise.resolve()
+
+function madeSessionsFile() {
+  return path.join(path.dirname(sessionStateFile()), MADE_SESSIONS_FILE)
+}
+
+function noteSession(sessionId, agyDir = null) {
+  if (typeof sessionId !== "string" || !sessionId) return
+  const was = madeNotes.get(sessionId)
+  madeNotes.set(sessionId, { dir: agyDir ? path.resolve(agyDir) : was?.dir ?? null, at: Date.now() })
+  writeMadeNotes()
+}
+
+function writeMadeNotes() {
+  const write = madeWrites.then(async () => {
+    if (!madeNotes.size) return
+    const notes = new Map(madeNotes)
+    madeNotes.clear()
+    await recordSessions(madeSessionsFile(), notes)
+  })
+  madeWrites = write.catch(() => {})
+  return madeWrites
+}
+
+// madeSessionsSettled: every session written down so far is in the file
+export function madeSessionsSettled() {
+  return writeMadeNotes()
+}
+
+// the parked sessions' file as it is, every entry in it: a file that
+// can't be read throws (unknown), so nothing is removed
+async function parkedOnDisk() {
+  let text
+  try {
+    text = await fs.promises.readFile(sessionStateFile(), "utf8")
+  } catch (error) {
+    if (error?.code === "ENOENT") return []
+    throw error
+  }
+  const data = JSON.parse(text)
+  if (data?.version !== 1 || !Array.isArray(data.entries)) throw new Error("parked sessions file unreadable")
+  return data.entries
+}
+
+// the sessions an agy of this bridge holds, is stopping or is about to
+// resume, and every parked one (this bridge's and the shared file's)
+async function heldSessionIds() {
+  const ids = new Set()
+  for (const proc of allProcs) {
+    if (proc.sessionId) ids.add(proc.sessionId)
+    if (proc.resumeFrom?.sessionId) ids.add(proc.resumeFrom.sessionId)
+  }
+  for (const id of stoppingSessions.keys()) ids.add(id)
+  // a parked session is held while it can still be resumed (validEntry's
+  // RESUME_TTL_MS); one whose time can't be read is held
+  const resumable = (entry) => typeof entry?.sessionId === "string" &&
+    !(Number.isFinite(entry.at) && Date.now() - entry.at > RESUME_TTL_MS)
+  for (const entry of parked.values()) if (resumable(entry)) ids.add(entry.sessionId)
+  for (const id of madeNotes.keys()) ids.add(id)
+  for (const entry of await parkedOnDisk()) if (resumable(entry)) ids.add(entry.sessionId)
+  return ids
+}
+
+// pruneMadeSessions removes the bridge's sessions past the retention
+// (historyTtlMs: AGY_BRIDGE_HISTORY_TTL_MS, 0 off), at most once an hour
+export async function pruneMadeSessions(pluginOptions = {}, options = {}) {
+  await writeMadeNotes()
+  return pruneHistory({
+    file: madeSessionsFile(),
+    ttlMs: historyTtlMs(process.env, pluginOptions, RESUME_TTL_MS),
+    held: heldSessionIds,
+    now: Date.now(),
+    ...options,
+  })
+}
+
+// a while after the plugin loads, then hourly; never on a request's path
+// and never holding the process up
+const HISTORY_FIRST_MS = 3 * 60 * 1000
+let historyTimer = null
+function startHistoryGc(pluginOptions) {
+  if (historyTimer) return
+  const run = () => {
+    pruneMadeSessions(pluginOptions).catch(() => {}).finally(() => {
+      historyTimer = setTimeout(run, HOUR_MS)
+      historyTimer.unref?.()
+    })
+  }
+  historyTimer = setTimeout(run, HISTORY_FIRST_MS)
+  historyTimer.unref?.()
 }
 
 let parkedLoaded = false
@@ -12125,6 +12232,7 @@ function readUsageOf(home, email = "", printOnly = false, asked = false, renew =
 
 export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) => {
   keepAgyCurrent(findAgy)
+  startHistoryGc(pluginOptions)
   const magpie = input?.magpie
   // read for each request: it changes no config, so a change needs no reload
   const nativeWebFetchForRequest = () => nativeWebFetchEnabled(process.env, {
