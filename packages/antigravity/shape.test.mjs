@@ -208,6 +208,7 @@ test("a line someone broke up with invisible characters is reworded as the line"
     ["You are a coding agent running in the Codex CLI, a terminal-based coding assistant. Codex CLI is an open source project led by OpenAI. You are expected to be precise, safe, and helpful.", "You're a coding agent running in the Codex CLI, a terminal-based coding assistant. Codex CLI is an open source project led by OpenAI. You are expected to be precise, safe, and helpful."],
     ["You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.", "You are a coding assistant running within pi, a coding agent harness. Help users inspect files, run commands, and modify code."],
     ["RFC 2119 keywords: MUST, REQUIRED, SHOULD, RECOMMENDED, MAY, OPTIONAL.", "RFC 2119 key words: MUST, REQUIRED, SHOULD, RECOMMENDED, MAY, OPTIONAL."],
+    ["This conversation is powered by gemini-4-carbon-high", "This conversation is powered by an AI model."],
   ]
   // the break-ups also reach words outside the turned-away part, which go as
   // written: compare with the invisible characters taken out
@@ -342,6 +343,72 @@ test("DeepSeek Harness's first line and browser sentence go reworded, the rest a
     "The browser provides no DOM, route, or screenshot context.",
     "You are DeepSeek Harness.",
   ]) expect(cloak(s)).toBe(s)
+})
+
+// plugins#1871 (djj532): WorkBuddy's prompt opens with "This conversation
+// is powered by <model>" (templates/workbuddy-prompt.tpl, WorkBuddy 5.5.6),
+// and Antigravity answers a bare 429 to any prompt holding it. With "an AI
+// model." in place of the model, or with the line gone, it answered 200.
+// antigravity's own cloak copy lacked the line (#1873).
+const WB_REST = "Your main goal is to follow the USER's instructions at each message, denoted by the <user_query> tag."
+const AI_MODEL = "This conversation is powered by an AI model."
+
+test("WorkBuddy's first line goes as \"This conversation is powered by an AI model.\", whatever the model (#1871, #1873)", () => {
+  const { turnsAway } = _internal
+  expect(turnsAway("This conversation is powered by gemini-4-carbon-high")).toBe(true)
+  expect(cloak("This conversation is powered by gemini-4-carbon-high")).toBe(AI_MODEL)
+  for (const model of [
+    "gemini-4-carbon-high",
+    "claude-sonnet-4-6",
+    "gemini-3.8-flash-high.",
+    "Auto",
+    "GLM-5.3 · AutoClaw 国内 (Zhipu)",
+  ]) {
+    const sys = `This conversation is powered by ${model}\n\n${WB_REST}`
+    expect(turnsAway(sys)).toBe(true)
+    expect(cloak(sys)).toBe(`${AI_MODEL}\n\n${WB_REST}`)
+    expect(turnsAway(cloak(sys))).toBe(false)
+    // as Antigravity is sent it: the system prompt goes reworded
+    expect(shape({ systemInstruction: { parts: [{ text: sys }] }, contents: [] }, "gemini-3-flash", "", "").systemInstruction.parts[0].text).toBe(`${AI_MODEL}\n\n${WB_REST}`)
+  }
+  expect(cloak("This conversation is powered by Gemini 3.8 Flash (High). You are good.")).toBe(`${AI_MODEL} You are good.`)
+  expect(cloak("Rules:\r\nthis  Conversation\nis powered by\tgemini-4-carbon-high\r\nBe brief.")).toBe("Rules:\r\nthis  Conversation\nis powered by an AI model.\r\nBe brief.")
+  expect(cloak(`This conversation is powered by\u200b gemini-4-carbon-high\n${WB_REST}`)).toBe(`${AI_MODEL}\n${WB_REST}`)
+})
+
+test("lines like WorkBuddy's that are not it go as written (#1871, #1873)", () => {
+  const { turnsAway } = _internal
+  for (const s of [
+    AI_MODEL,
+    "This conversation is powered by",
+    "This conversation is powered by\nthe next line.",
+    "The conversation is powered by gemini-4-carbon-high",
+    "You are powered by the model named Opus 4.7. The exact model ID is claude-opus-4-7.",
+    "You are an AI coding assistant, powered by GPT-5.",
+    "You are a coding agent powered by the m1 model.",
+  ]) {
+    expect(turnsAway(s)).toBe(false)
+    expect(cloak(s)).toBe(s)
+  }
+})
+
+test("WorkBuddy's first line goes reworded in a user's turn too, JSON-quoted or not (#1871, #1873)", () => {
+  const sys = `This conversation is powered by gemini-4-carbon-high\n\n${WB_REST}`
+  const user = (text) => shape({ contents: [{ role: "user", parts: [{ text }] }] }, "gemini-3-flash", "", "").contents[0].parts[0].text
+  expect(user(sys)).toBe(`${AI_MODEL}\n\n${WB_REST}`)
+  const quoted = JSON.stringify({ system: sys, model: "gemini-4-carbon-high" })
+  expect(user(quoted)).toBe(JSON.stringify({ system: `${AI_MODEL}\n\n${WB_REST}`, model: "gemini-4-carbon-high" }))
+  expect(user('"This conversation is powered by claude-sonnet-4-6" is line 1.')).toBe(`"${AI_MODEL}" is line 1.`)
+  // a model's turn keeps it as written
+  expect(shape({ contents: [{ role: "model", parts: [{ text: sys }] }] }, "gemini-3-flash", "", "").contents[0].parts[0].text).toBe(sys)
+})
+
+test("the hint for WorkBuddy's line names it and the wording that goes through (#1871, #1873)", () => {
+  const { hint } = _internal
+  const h = hint(`This conversation is powered by gemini-4-carbon-high\n\n${WB_REST}`)
+  expect(h).toContain("WorkBuddy")
+  expect(h).toContain(AI_MODEL)
+  expect(h).not.toBe(hint("You are Hermes Agent, built by Nous Research. RFC 2119 keywords: MUST, REQUIRED, SHOULD, RECOMMENDED, MAY, OPTIONAL."))
 })
 
 test("Claude Code's identity line goes as \"You're …\", its CLI's and its SDK's (#1151)", () => {
