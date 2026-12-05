@@ -63065,9 +63065,82 @@
             "main": "./index.mjs",
             "type": "module"
           }
+        },
+        "0.1.18": {
+          "file": "tgz/magpie-community-page-chat-0.1.18.tgz",
+          "integrity": "sha512-cxZgHakfuhijZECstjVgQIDkK/keXsgpKszr2/olFj7F/jw5TPIfzpadGzQWdHxi3BThNSeUJOYda+/ZArPfRA==",
+          "time": "2026-12-05T07:21:37.700Z",
+          "manifest": {
+            "name": "@magpie-community/page-chat",
+            "version": "0.1.18",
+            "description": "在 magpie 窗口里加一个「对话」页面：用 magpie 自己的模型、MCP 服务器、指令和技能聊天，支持图片与 LaTeX。A chat page inside magpie's window: talk with magpie's own models, MCP servers, instructions and skills, with images and LaTeX.",
+            "author": "Magic_zero (https://github.com/Magiczerowxy)",
+            "files": [
+              "index.mjs",
+              "lib",
+              "chat",
+              "page",
+              "assets",
+              "serve.mjs",
+              "start-server.cmd",
+              "start-server.vbs",
+              "install-autostart.cmd",
+              "install-autostart.ps1",
+              "README.md",
+              "SERVE.md",
+              "LICENSE"
+            ],
+            "keywords": [
+              "magpie",
+              "magpie-page",
+              "magpie-plugin",
+              "opencode",
+              "opencode-plugin",
+              "chat",
+              "llm"
+            ],
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/chat"
+            },
+            "bugs": {
+              "url": "https://github.com/magpie-community/plugins/issues"
+            },
+            "homepage": "https://github.com/Magiczerowxy/magpie-chat#readme",
+            "engines": {
+              "magpie": ">=0.1.1340"
+            },
+            "magpie": {
+              "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPHJlY3Qgd2lkdGg9IjEyOCIgaGVpZ2h0PSIxMjgiIHJ4PSIyOCIgZmlsbD0iIzRmNDZlNSIvPgogIDxwYXRoIGQ9Ik0zMCAzOGg2OGE4IDggMCAwIDEgOCA4djM0YTggOCAwIDAgMS04IDhINjBsLTE2IDE0di0xNGgtMTRhOCA4IDAgMCAxLTgtOFY0NmE4IDggMCAwIDEgOC04eiIgZmlsbD0iI2ZmZiIvPgogIDxnIGZpbGw9IiM0ZjQ2ZTUiPgogICAgPGNpcmNsZSBjeD0iNDYiIGN5PSI1OCIgcj0iNSIvPgogICAgPGNpcmNsZSBjeD0iNjQiIGN5PSI1OCIgcj0iNSIvPgogICAgPGNpcmNsZSBjeD0iODIiIGN5PSI1OCIgcj0iNSIvPgogIDwvZz4KPC9zdmc+Cg==",
+              "page": {
+                "title": "Chat",
+                "titles": {
+                  "zh": "对话",
+                  "zh-TW": "對話",
+                  "ja": "チャット"
+                },
+                "file": "page/index.html",
+                "icon": "assets/icon.svg",
+                "service": {
+                  "port": 3477,
+                  "option": "port"
+                }
+              },
+              "options": {
+                "port": 3477
+              }
+            },
+            "scripts": {
+              "start": "node serve.mjs"
+            },
+            "main": "./index.mjs",
+            "type": "module"
+          }
         }
       },
-      "latest": "0.1.17",
+      "latest": "0.1.18",
       "readme": "# @magpie-community/page-chat\n\nA chat page in [magpie](https://usemagpie.ai)'s window. Talk to magpie's own models with your MCP servers, instructions and skills, with images and LaTeX, without starting an agent.\n\nMade by **Magic_zero** ([Magiczerowxy](https://github.com/Magiczerowxy)), from [Magiczerowxy/magpie-chat](https://github.com/Magiczerowxy/magpie-chat) (0.1.21). This package is that code, with the changes listed under [Changes from the original](#changes-from-the-original).\n\n![Chat inside magpie's window](https://raw.githubusercontent.com/Magiczerowxy/magpie-chat/main/screenshots/23-math-and-layout.png)\n\n## Install\n\nFrom magpie's **Plugins › Discover**, or:\n\n```sh\nmagpie plugin add @magpie-community/page-chat\n```\n\nIt then has a tab, **Chat** (对话, 對話, チャット), under Plugins in the sidebar.\n\n## What it does\n\n- **magpie's models.** The list comes from the gateway's `/v1/models`. Models with reasoning levels get an effort picker. Each model shows its brand icon (OpenAI, Claude, Gemini, DeepSeek, Qwen, Kimi, GLM, MiniMax and more) in the picker and next to its name in the transcript. The icons come from [@lobehub/icons](https://github.com/lobehub/lobe-icons) (MIT); see `chat/icons/models/NOTICE`.\n- **magpie's library.** Tick instructions and skills from `~/.config/magpie/library/` (folded into the system prompt), and MCP servers from `library.json` (their tools run as real `tool_calls`, at most 8 rounds, Streamable HTTP and stdio). The switch \"使用 magpie 的全部 MCP 服务器\" at the top of the MCP list uses every server in the library instead, one added to magpie later too; it is off by default, and turning it off brings back the servers you ticked. magpie's own MCP servers (web search, image recognition, image generation, plugin tools) are in the list beside the library's while they are on in magpie (asked of the gateway's `/v1/magpie/mcp`, magpie v0.1.2397 and later; an older magpie lists none); one turned off in magpie's Settings is left out, and a library server of the same name, such as an installed `magpie-image`, is used in its place. A Streamable HTTP server that magpie is signed in to (Signed in, in the Library) is reached through magpie's gateway, at `/mcp/<name>`, which carries magpie's sign-in and renews it; the chat page never holds the token. It is matched by name and URL both, and needs a magpie that lists its sign-ins on `/v1/magpie/mcp` (plugins#873); with an older magpie the server is called at its own URL, as before.\n- **EPUB books.** Chat reads selectable text in chapter order when you send a message. An EPUB already in the conversation history also works. Each follow-up sends the text again while the attachment is in history, so it counts toward the selected model's input limit each time. Attaching the same file twice sends one copy of the text. Chat does not transcribe images.\n- **Images and files.** Pick, drop or paste them. Images go to the model as `image_url`. Replies can carry base64 data-URI images, which render inline and open full size on click. Remote `![alt](https://…)` images are shown as a link instead of being loaded — fetching them automatically would let a reply make the page request an arbitrary URL.\n- **Streaming.** Reasoning unfolds while it arrives, then collapses. While the answer streams, the page follows it down unless you scroll up yourself; scroll back to the bottom and it resumes.\n- **Model status.** Every reply ends with a line saying what the model is doing: `Magpie正在觅食ing… · 2s` with a running timer while it generates, green `Magpie找到了食物！ · 2s` when done, red `Magpie没有找到食物` on failure. The elapsed time is kept with the conversation.\n- **Math.** `$…$`, `$$…$$`, `\\(…\\)` and `\\[…\\]` render with a bundled KaTeX 0.16.11. No CDN.\n- **Conversations kept**, pinned, renamed or deleted, under `~/.config/magpie/magpie-chat/`. Clicking \"+\" starts a draft row in the sidebar; it becomes a real conversation as soon as you send, and disappears if you switch away without writing anything. The pencil button on each row renames it inline.\n- **Layout.** Conversation width and composer width are adjustable in the sidebar; a **Sync** switch keeps the two equal — move either one and the other follows.\n- **System prompt switch.** The text you write under 系统提示词 can be turned off without deleting it; ticked instructions and skills still apply.\n- **Looks like magpie.** Colors and fonts come from the window's theme.\n\nIt registers no provider, asks for no sign-in and stores no credentials of its own. Every request goes out through magpie's gateway, so usage, routing and failover are the same as an agent's.\n\n## How it works\n\nA plugin page runs in a sandboxed frame with no network (`connect-src 'none'`). Its only way out is to navigate itself. So this plugin has two parts:\n\n1. `page/index.html` and `page/boot.js`: a launcher magpie hosts. It reads the window's theme and the `port` option through `_magpie/bridge.js`, then sends its frame to `http://127.0.0.1:<port>/`. It makes no request of its own.\n2. `index.mjs`: an OpenCode v1 plugin (`export default {id, server}`). When magpie's plugin host calls `server()`, it starts a local service on `127.0.0.1:3477` (the `port` option). `lib/server.mjs` serves the chat UI in `chat/` and `/api/*`, and forwards chat to magpie's gateway.\n\n### What the service reads and sends\n\n- From magpie's config folder (`$XDG_CONFIG_HOME/magpie` or `~/.config/magpie`): `caller-keys.json` (the first gateway key, sent as `Authorization: Bearer` to the gateway, so the chat's usage is counted on that key), `providers.json` and `routing.json` (icons), `settings.json` (fonts, and the gateway `port` when the build writes one there), `library.json` and `library/` (MCP servers, instructions, skills).\n- To magpie's gateway: `MAGPIE_CHAT_GATEWAY` if set, else `MAGPIE_ADDR`, else the `port` from magpie's `settings.json` (the portable build writes its real port there, e.g. `18086`), else `http://127.0.0.1:3425`. The key goes there, so set `MAGPIE_CHAT_GATEWAY` only to a gateway you trust.\n- To your MCP servers: what the model asks their tools, with the headers you configured for them. A stdio server's command is run as you configured it. magpie's own MCP servers are on the gateway, and get the gateway key.\n\n### Who can use the service\n\nOnly the chat page it served:\n\n- Every `/api/` route needs `x-magpie-chat-token`, a random token made each time the service starts. The service writes it into the chat page's HTML, which it sends without CORS headers, so another page can't read it. `/api/ping`, `/api/fonts.css` and `/api/icon/*` are open; they give nothing secret.\n- `Host` must be `127.0.0.1:<port>` or `localhost:<port>`, so a DNS-rebound page is turned away.\n- `Origin` must be `null` (the sandboxed frame) or the service's own.\n\n## Options\n\n```json\n{ \"port\": 3477 }\n```\n\nThe launcher and the service both read it. Change it if something else holds 3477.\n\nWhen magpie swaps plugin hosts (a plugin updated, installed or set) while the old host is still finishing a call, the old host's service keeps the port until that call ends. The new host's service waits for it, trying again every second, and takes the port once it is free. The open page's next request then gets a new token and the page reloads itself.\n\n## Starting it without magpie's host\n\n`serve.mjs` (`node serve.mjs`, or `start-server.cmd` / `start-server.vbs` on Windows) starts the same service on its own, and `install-autostart.cmd` puts it in Windows' Startup folder. See [SERVE.md](SERVE.md). None of these runs unless you start it.\n\n## Changes from the original\n\n- The service answered `Origin: null` and requests with no Origin, and didn't check `Host`. Any website's sandboxed iframe sends `Origin: null`, so it could chat on your gateway key, read and change conversations and settings, and drive your MCP tools. A DNS-rebound page could read conversations. The token and the Host check above close it.\n- The service started when `index.mjs` was imported, on 3477 whatever the `port` option said, while the launcher went to the option's port. It now starts when the host calls `server()`, on the option's port.\n- A remote provider icon answered 302 with no `Location`. It has one.\n- `/api/bootstrap` said version `0.1.0` whatever the version. It says the package's.\n\n## Known limits\n\n- The page opens the service on this computer's 127.0.0.1, so `magpie web` used from another machine won't reach it.\n- MCP has no legacy GET SSE stream and no reconnect.\n- Images go inline as base64, at most 24MB each.\n- Built-in provider icons live inside magpie's binary; when one can't be read, the service draws a letter badge.\n\n## Test\n\n```sh\nbun test packages/chat\n```\n\nThe test starts the service on a free port against a fake gateway, in a temporary config folder.\n\n## License\n\nMIT, © 2026 Magiczerowxy. See [LICENSE](LICENSE).\n\n---\n\n中文：Magic_zero（[Magiczerowxy](https://github.com/Magiczerowxy)）做的「对话」页面，来自 [Magiczerowxy/magpie-chat](https://github.com/Magiczerowxy/magpie-chat)。装好后侧栏「插件」里点「对话」，就能用 magpie 自己的模型聊天，带上你的 MCP 服务器、指令和技能，支持图片与 LaTeX。它不注册供应商、不保存凭据，请求都经 magpie 网关发出，用的是 `caller-keys.json` 里第一把网关 key。本地服务只听 127.0.0.1，每个 `/api/` 请求都要带上服务写进对话页里的口令，并检查 `Host`，别的网页用不了它。\n"
     },
     "@magpie-community/page-day-card": {
@@ -65733,9 +65806,96 @@
               "esbuild": "0.28.2"
             }
           }
+        },
+        "0.2.1": {
+          "file": "tgz/magpie-community-page-usage-board-0.2.1.tgz",
+          "integrity": "sha512-qV/R7vXznCCcaRlGFzcGbFbDewXCE8QlQATCqiMNuS2fCkpiCEwuZutUpeo2HDTf5dzDbUn1IdpUg9to/og7nA==",
+          "time": "2026-12-05T07:21:37.980Z",
+          "manifest": {
+            "name": "@magpie-community/page-usage-board",
+            "version": "0.2.1",
+            "description": "在 magpie 窗口里查看用量的可自定义看板：额度到期卡片墙、每日/模型/provider 用量图表、正在路由、脱敏，模块可显隐、排序、调宽窄，由插件自带的本机服务供数。A customizable usage board in magpie's window: quota cards with expiry tiers, daily and per-provider charts, live routing and privacy masking, with modules you show, hide, reorder and resize, served by the plugin's own local service.",
+            "type": "module",
+            "main": "./index.mjs",
+            "files": [
+              "index.mjs",
+              "server.mjs",
+              "page",
+              "static",
+              "build",
+              "LICENSE",
+              "README.md",
+              "scripts",
+              "NOTICE",
+              "docs",
+              "LICENSES"
+            ],
+            "scripts": {
+              "start": "node server.mjs",
+              "test": "node --test",
+              "build:echarts": "node scripts/build-echarts.mjs",
+              "prepack": "node scripts/prepack.mjs"
+            },
+            "engines": {
+              "node": ">=22",
+              "magpie": ">=0.1.1340"
+            },
+            "keywords": [
+              "magpie",
+              "magpie-page",
+              "magpie-plugin",
+              "usage",
+              "dashboard",
+              "quota",
+              "charts",
+              "token"
+            ],
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/page-usage-board"
+            },
+            "homepage": "https://github.com/magpie-community/plugins/tree/main/packages/page-usage-board",
+            "bugs": {
+              "url": "https://github.com/magpie-community/plugins/issues"
+            },
+            "magpie": {
+              "name": "Usage Board",
+              "summary": {
+                "en": "A customizable board for a second screen: quota cards with expiry tiers, daily/per-provider charts, 24h cache-hit and token curves, live routing (agent, model, provider, masked account) and privacy masking counts. Show, hide, reorder and resize each module; the layout is kept. Runs its own zero-dependency local service reading this machine's Magpie usage, trace and masking data; optional remote attribution queries the configured remote magpie.",
+                "zh": "适合放在副屏的可自定义看板：额度到期卡片墙、每日与 provider 用量图表、24 小时缓存命中与 token 曲线、正在路由（agent、模型、provider、打码的账号）与脱敏计数。每个模块可显隐、排序、调宽窄，布局会保存。自带零依赖本机服务，读本机 Magpie 用量、路由与脱敏数据；远端归因会查询所配置的远端 magpie。"
+              },
+              "page": {
+                "title": "Usage Board",
+                "titles": {
+                  "en": "Usage Board",
+                  "zh": "用量看板"
+                },
+                "file": "page/index.html",
+                "icon": "page/icon.svg",
+                "service": {
+                  "port": 3455,
+                  "option": "port"
+                }
+              },
+              "permissions": [],
+              "options": {
+                "port": 3455,
+                "attribution": "local",
+                "remoteCallers": "",
+                "remoteProviders": "magpie-direct,magpie-cf,remote-magpie"
+              },
+              "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDAgMTAwIj4KICA8IS0tIFVzYWdlIGJvYXJkOiBkYXJrIHJvdW5kZWQgcGxhdGUsIGJsdWUgdXNhZ2UgbGluZSwgb25lIGFtYmVyIGJhciAtLT4KICA8cmVjdCB4PSI0IiB5PSI0IiB3aWR0aD0iOTIiIGhlaWdodD0iOTIiIHJ4PSIyMCIgZmlsbD0iIzFlMjQzMCIvPgogIDwhLS0gYW1iZXIgYmFyIChxdW90YSB0b2RheSkgLS0+CiAgPHJlY3QgeD0iMjQiIHk9IjU2IiB3aWR0aD0iMTAiIGhlaWdodD0iMjQiIHJ4PSIzIiBmaWxsPSIjZjVhNjIzIi8+CiAgPCEtLSBibHVlIHVzYWdlIGxpbmUgb3ZlciB0aGUgbGFzdCBob3VycyAtLT4KICA8cG9seWxpbmUgcG9pbnRzPSIyMiw2NiAzNiw1MiA1MCw1OCA2NCwzOCA3OCwzMCIKICAgIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzRjOWZmZSIgc3Ryb2tlLXdpZHRoPSI3IgogICAgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+CiAgPCEtLSBlbmRwb2ludCBkb3QgLS0+CiAgPGNpcmNsZSBjeD0iNzgiIGN5PSIzMCIgcj0iNS41IiBmaWxsPSIjNGM5ZmZlIi8+Cjwvc3ZnPgo="
+            },
+            "devDependencies": {
+              "echarts": "5.5.1",
+              "esbuild": "0.28.2"
+            }
+          }
         }
       },
-      "latest": "0.2.0",
+      "latest": "0.2.1",
       "readme": "# magpie usage board\n\nA usage dashboard page inside [magpie](https://usemagpie.ai)'s window, served by the plugin's\nown zero-dependency local service.\n\n**Most of this board repeats magpie's own Usage page** — the allowance cards, the\nper-provider and per-model totals and the request list are all there already. Install this\npage for the five things Usage does not show:\n\n1. **Remote attribution by caller key** — traffic routed through a remote magpie, split by\n   which caller key caused it (opt-in; see *Remote attribution*).\n2. **TTFT p50/p90 per provider** — latency quality next to the volume.\n3. **A 7×24 heatmap** — when the calls actually happen, by weekday and hour.\n4. **Direct-vs-remote split of the last 24 hours** — how much went out through a remote\n   magpie versus straight out of this machine.\n5. **Expiry tiers on the quota cards** — how soon each allowance lapses, not just how much\n   is left. WorkBuddy's daily `tokens (est.)` window is not treated as expiring credits.\n\nEverything else is convenience around those: daily and per-provider charts, 24-hour\ncache-hit and token curves, per-account detail for the remote side.\n\nWhere [`@magpie-community/page-usage`](https://github.com/magpie-community/plugins/tree/main/packages/usage)\nis a bridge-only glance at magpie's summary totals, this page is the full board. Where\n[`page-usage-tree`](https://github.com/magpie-community/plugins/tree/main/packages/page-usage-tree)\ndrills provider → account → model, this one puts quotas, costs and quality on one screen.\n\n## Your own board\n\nThe board is made of modules: the KPIs, daily tokens, models, providers, TTFT, accounts,\n24h cache hits, traffic split, heatmap, quotas, recent requests, and two that start hidden:\n\n- **Now routing** — the gateway's live routes, newest first: agent, the model asked for and\n  the one served, the provider and account it landed on, status (sending, streaming, a\n  fallback, canceled, failed) and time. Accounts are masked the way magpie masks them; the\n  eye button shows them in full. It reads magpie's `/v1/magpie/trace` every 2 seconds, only\n  while the module is shown and the page is visible. Prompts never leave the service.\n- **Privacy** — whether masking is on (magpie's Privacy switches), how many values were\n  masked today, distinct values, blocked requests, the kinds masked, and the last seven\n  days. It counts magpie's daily masking records the way magpie's Privacy page does; only\n  counts and kind names reach the page.\n\nPress **Edit** to show or hide a module, move it with the arrows or by dragging its handle,\nswitch it between one column and the full row, or fill the whole window (for a second\nscreen). **Reset** brings back the default board, which is the board as it was before\nmodules existed. The layout is saved by the local service in\n`<magpie config dir>/page-usage-board/layout.json` (mode 0600), because the page runs in\na sandboxed frame without storage, and it is applied before the first paint.\n\n## What it answers\n\n1. **Which providers were used** — local direct traffic plus traffic that landed on a remote\n   magpie (opt-in), merged under real provider names (daily chart, provider pies).\n2. **How much** — calls, tokens, daily trend; the quota wall shows what is left and when it\n   lapses.\n3. **How good** — TTFT P50/P90, per-account detail and error counts for the remote side.\n\nThe two accounting views (KPI ledger vs. provider charts) and the exit-alias rules are\ndocumented in [`docs/data-semantics.md`](docs/data-semantics.md).\n\n## How it works\n\nTwo layers, the same shape the community uses for host-part pages:\n\n1. `index.mjs` is an OpenCode v1 plugin loaded by magpie's Bun host. When magpie calls its\n   `server()` entry it starts `server.mjs`, a zero-dependency Node 22+/Bun HTTP service on\n   `127.0.0.1:3455`.\n2. `page/index.html` + `page/boot.js` is the hosted page. It asks the bridge for\n   `magpie.service` first: when `magpie web` runs on another machine it proxies the local\n   service under magpie's own origin, so **magpie's own key/auth is the outer gate** and the\n   page never leaves that origin. A desktop window has no service, so it falls back to\n   `http://127.0.0.1:3455/` — the port it read from `magpie.options.get()`, the same value\n   the service was started with. An 8-second `<meta refresh>` is the fallback if the boot\n   script is blocked.\n\nThe 8-second `<meta refresh>` is deliberate: an earlier all-script page could be declared dead\nby the host after 10 seconds when the bridge handshake raced; the meta fallback still\nnavigates if `boot.js` never runs, and the window is wide enough for slow bridge handshakes\nthat `boot.js` resolves first.\n\n### Why a local service (and its token)\n\nmagpie's bridge exposes a small set of reads — the bridge-only `usage` page uses just\n`usage:summary`. This board needs quotas, per-provider/per-day totals, a 7×24 heatmap,\nrecent requests, TTFT and account detail; those are not in that summary. Like\n[`page-usage-tree`](https://github.com/magpie-community/plugins/tree/main/packages/page-usage-tree),\nit therefore runs a small local service that reads `usage.jsonl`.\n\nThat service is a separate origin on `127.0.0.1`, outside magpie's auth. The gate is the same\nmodel the community [`page-usage-tree`](https://github.com/magpie-community/plugins/tree/main/packages/page-usage-tree)\nuses: the board page is served only on a loopback bind **and** a loopback `Host` — any\nnon-loopback bind answers 403 for the page — and the service injects its token into the\nserved HTML (`window.__KEY__`), so nobody types it. `/api/*` (except the two anonymous\nliveness routes below) checks the same token from the `x-dash-key` request header. There is\nno `?key=` query authentication and no token cookie: a key must never reach a URL, where\nproxy and browser-history logs would record it.\n\nThe token comes from the `PAGE_KEY` environment variable when you set one (for scripts that\ncall the API); otherwise every start generates a fresh random token that is never written to\ndisk and never appears in a log line or URL. When `magpie web` is remote, the page goes\nthrough `magpie.service` and stays under magpie's origin, so magpie's key remains the outer\ngate.\n\n## Install\n\nRequires Node 22+. Inside magpie (once the package is merged into the community registry):\n\n```sh\nmagpie plugin add @magpie-community/page-usage-board\n```\n\nStandalone, from a checkout or the npm package:\n\n```sh\nnpm start            # or: node server.mjs\n# [magpie-usage] listening on http://127.0.0.1:3455/\n```\n\nThe board is local-only: the page answers loopback binds and loopback `Host` names, and a\nnon-loopback bind never serves it (403) — there is no remote-visitor auth channel. Scripts\nthat want the API set `PAGE_KEY` and send it as the `x-dash-key` request header. The service\nreads `~/.config/magpie/usage.jsonl`.\n\n## Configuration\n\n| Variable | Default | Meaning |\n|---|---|---|\n| `PORT` | `3455` | Listen port; `0` = let the OS pick. When the port is held, the service retries for ~8s, then reuses a live instance of the **same build** (recognised anonymously via the build id on `/api/ping`) or fails with a clear error when a different build or a foreign process holds it. It never scans upward. |\n| `HOST` | `127.0.0.1` | Bind address. Keep loopback: the board page answers loopback binds and loopback `Host` names only, and other local users of this machine can reach a loopback-bound board. |\n| `PAGE_KEY` | generated | Optional token for scripts that call the API (sent as the `x-dash-key` header). When unset, every start generates a random token — not persisted, not logged, not in any URL. Set it **empty explicitly** (`PAGE_KEY=`) to serve the API without a token. |\n| `ALLOWED_HOSTS` | empty | Comma-separated extra `Host` names the **API** may be reached by (e.g. behind a reverse proxy). The page stays loopback-only regardless. |\n| `GATEWAY` | `http://127.0.0.1:3425` | magpie's local gateway API. Resolved in this order: manifest `options.gateway` → `GATEWAY` → `MAGPIE_GATEWAY` → **`MAGPIE_ADDR`** (set by magpie's plugin host; a `0.0.0.0:`/`[::]:` prefix is normalised to loopback) → the `3425` default. |\n| `MAGPIE_KEY` | empty | Bearer key for the gateway, when the gateway requires one. |\n| `USAGE_JSONL` | `~/.config/magpie/usage.jsonl` | magpie's usage log. |\n| `MAGPIE_CONFIG_DIR` | `~/.config/magpie` | Explicit override for magpie's config directory (magpie itself has no such env — this is for tests and unusual layouts). The service resolves the dir the way magpie does: the **host's cwd** when it carries magpie markers (`usage.jsonl` / `plugins.json` / `providers.json` — the plugin host starts the service with the data dir as cwd, which covers portable installs) → `XDG_CONFIG_HOME/magpie` → `~/.config/magpie`. `usage.jsonl`, `plugin-providers.json` and `providers.json` default to files inside it. |\n| `MAGPIE_PROVIDERS_FILE` | `<magpie config dir>/plugin-providers.json` | Where brand logos are read from (magpie's own provider registry — see *Brand logos*). |\n| `ATTRIBUTION` | `local` | Remote attribution is **opt-in**: the default `local` keeps attribution on this machine's log; `ATTRIBUTION=remote` (or manifest `options.attribution: \"remote\"`) makes the service query the configured remote magpie — the provider key is sent to that remote magpie. |\n| `MAGPIE_PROVIDERS` | `~/.config/magpie/providers.json` | Where the remote URL and key are read from (used only with `ATTRIBUTION=remote`). |\n| `REMOTE_BASE` / `REMOTE_KEY` | empty | Explicit remote override (both required) instead of `providers.json`. |\n| `REMOTE_CALLERS` | empty | Caller names kept for the remote charts. **No default** — empty means no caller filtering. |\n| `REMOTE_PROVIDERS` | `magpie-direct,magpie-cf,remote-magpie` | Provider aliases counted as \"remote\" in the 24-hour split. The default is exactly magpie's own three route names; override via manifest `options.remoteProviders`. |\n\n## Manifest options\n\nThe magpie manifest (`magpie.options` in package.json) carries the same knobs. Options take\nprecedence over environment variables, and the built-in default applies when neither is set:\n\n| Option | Default | Meaning |\n|---|---|---|\n| `port` | `3455` | Service port. `magpie.page.service.option: \"port\"` tells magpie to inject the user's chosen port into `server(input, options)`; `index.mjs` forwards it to `startServer`. |\n| `attribution` | `\"local\"` | Keep `\"local\"` to hold attribution on this machine (the default — remote is never enabled implicitly). `\"remote\"` is the explicit opt-in that queries the configured remote magpie and sends the provider key to it. |\n| `remoteCallers` | `\"\"` | Caller filter for the remote charts; empty means no filtering. |\n| `remoteProviders` | `\"magpie-direct,magpie-cf,remote-magpie\"` | Provider aliases counted as \"remote\" in the 24-hour split. |\n\n## Languages\n\nThe interface ships in Chinese and English. `?lang=zh` or `?lang=en` forces one; otherwise\nthe page follows `navigator.language` automatically.\n\n## Brand logos\n\nThe quota wall shows provider brand icons. Their only source is magpie's own\n`plugin-providers.json` — the registry magpie maintains next to `usage.jsonl`\n(`MAGPIE_PROVIDERS_FILE` overrides the path). At startup the service reads that file once,\nkeeps only `data:image/...` URIs (each capped at 2 MB, at most 4 MB injected in total) and\ninjects them into the served HTML. There is no plugin-directory scanning, no download, no\ndisk cache and no `/logos` route: `https://` icons are deliberately not fetched, so the\nboard never contacts a third-party CDN on your behalf — providers without a data-URI icon\nfall back to a colored first-letter block.\n\n## Data and privacy\n\n- Reads this machine's `usage.jsonl` and magpie's local gateway API. The board itself sends\n  no telemetry; its Content-Security-Policy allows no third-party host at all.\n- **Remote attribution is opt-in and off by default.** Only `ATTRIBUTION=remote` (or manifest\n  `options.attribution: \"remote\"`) enables it: the service then makes read-only requests to\n  the configured remote magpie's own `/v1/magpie/usage/requests`, using the provider key\n  already configured in this machine's `providers.json` — that key is sent to that remote\n  magpie and nowhere else. Rows are filtered by `REMOTE_CALLERS` (no default filter) and\n  aggregated locally; no prompts or message bodies are involved. There is no second service\n  and no separate page key.\n- The page and its assets are served from `127.0.0.1`. The trust boundary is the local\n  machine: other local users can reach a loopback-bound board, and remote attribution reads\n  every caller's rows on the shared remote magpie (filtered for display, disclosed in the\n  Pages table).\n- The anonymous surface is exactly two routes: `GET /api/ping` (an identity fingerprint +\n  build id, used to recognise a live instance of the same build) and `GET /api/health`\n  (liveness). Every other `/api/*` route requires the token via the `x-dash-key` header,\n  every route checks `Host` to block DNS rebinding, and the board page itself is never\n  served on a non-loopback bind or a public `Host` name.\n- No prompts or message bodies reach the page — the service aggregates model, provider,\n  tokens, cost, timing and error counts. *Now routing* keeps only each route's agent,\n  models, provider, account (masked unless you press the eye), status and timing from the\n  trace. *Privacy* reads `settings.json`'s `redact` / `redactPersonal` switches and\n  `masking/<day>.jsonl`, and passes on counts and kind names only.\n- The layout file holds module ids, sizes and two switches, nothing else.\n\n## Develop\n\nThese commands run from a git checkout — the npm package (`npm pack`) ships the runtime,\ndocs and notices; `test/` stays in the checkout.\n\n```sh\nnode --test             # auth/host/page gate, caller filtering, package metadata, layout, routing, privacy\nnpm run build:echarts   # rebuild static/echarts.min.js byte-for-byte (verify: git diff --exit-code static/echarts.min.js)\n```\n\n- `static/index.html` is the page source; at request time the service injects\n  `window.__DATA__`, `window.QLOGOS` (brand logos), `window.__LAYOUT__` (the saved layout)\n  and, on a loopback bind, `window.__KEY__` into the served HTML.\n- `static/layout.js` is the one list of modules, shared by the page and the service.\n- `npm test` / `npm pack` run the same checks; `prepack` refuses to package a stray\n  `remote.js` or a literal page key.\n- Remote attribution defaults to off and must be opted into (see *Configuration*).\n\n## License\n\nMIT. `static/echarts.min.js` is a custom Apache-2.0 build of Apache ECharts, reproducible\nbyte-for-byte with `npm run build:echarts` (see `NOTICE`). Provider logos are collected at\nruntime from magpie's `plugin-providers.json` and are the trademarks of their owners, used\nonly to identify providers (see `NOTICE`).\n"
     },
     "@magpie-community/page-usage-tree": {
