@@ -116,6 +116,14 @@ When the account has campaign ledger activity (credits, spends or expiries), `us
 - **The row never carries `balance`**: magpie (≥ v0.1.1790) treats a window's `balance` as a prepaid routing pool (#3950) and would double-count it.
 - **Numbers are grouped in threes** (`fmtPoints`, locale-independent); the wallet breakdown inside the balance line is not (yet).
 
+### When credits lapse (for routing)
+
+The 积分余额 window carries `runsOutAt` / `runsOut`: when the soonest batch of credits lapses and how much of it (never more than the balance). magpie's smart / expiring routing spends the account before then, and moves on once that batch is gone.
+
+- **Source**: the endpoint the official client's "credits expiring" notice reads, `GET /agent-assetmgr/api/v1/points/expiring-instances?biz_app_id=autoclaw&window_seconds=2678400&page_size=100` (identity_gateway: the CN acceleration host / autoglm.ai overseas, the 2.6 client's headers; up to 5 pages, deduplicated by `wallet_id`). It is the server's own per-instance balance, check-in, streak card, campaign and annual credits alike.
+- The campaign ledger alone misses the other instances the server spends first: an account spent over a thousand credits, the lapsing batch the ledger computed never moved, and routing stayed on that account (Discord, 12-05).
+- **Cached** for 1 minute (magpie reads usage at most once a minute); a failed read is not cached. When it can't be read, or can't be trusted (an instance missing a field, or pages left unread while the server's nearest expiry is sooner), the campaign ledger's lapse above is used.
+
 ## Options
 
 The legacy path has **two switches** (plugin options first, config file fallback; the native check-in switch lives only in the GUI's Settings):
