@@ -974,10 +974,13 @@ async function probeSignedIn(agy) {
     noteRefusal(refused)
     return { ok: false, why: refused }
   }
-  const why = probe.timedOut
-    ? "`agy models` timed out after 15s"
-    : `\`agy models\` says: ${(probe.stderr || probe.stdout || "").trim().split(/\r?\n/).filter(Boolean).at(-1) || probe.err?.message || `exit ${probe.code}`}`
-  return { ok: false, why }
+  const detail = (probe.stderr || probe.stdout || "").trim().split(/\r?\n/).filter(Boolean).at(-1) || probe.err?.message || `exit ${probe.code}`
+  // A shell launcher can run but fail to exec its helper under the account's HOME.
+  // This is not a Google rejection, and a retry with the same wrapper won't help.
+  if (currentHome() && !probe.timedOut && (probe.code === 126 || probe.code === 127 || probe.err?.code === "ENOENT" || probe.err?.code === "EACCES")) {
+    return { ok: false, launchFailed: true, why: `could not run agy models in the isolated account home: ${detail}. Set AGY_PATH to the native agy executable instead of a launcher that depends on HOME.` }
+  }
+  return { ok: false, why: probe.timedOut ? "`agy models` timed out after 15s" : `\`agy models\` says: ${detail}` }
 }
 
 const EFFORT_ORDER = ["minimal", "low", "medium", "high", "xhigh", "max"]
@@ -12119,7 +12122,7 @@ async function importSignIns(texts) {
       const probe = await probeSignedIn(agy)
       if (!probe.ok) {
         dropHome(account.home)
-        return failed(`agy couldn't sign in with it: ${probe.why}`)
+        return failed(probe.launchFailed ? probe.why : `agy couldn't sign in with it: ${probe.why}`)
       }
       return signedInAs(account.id)
     }))
