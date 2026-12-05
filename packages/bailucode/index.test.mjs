@@ -244,18 +244,21 @@ test("quotaWindows turns the portal wallet into the three lines the dashboard sh
   expectEqual(windows.length, 3)
   const [code, api, pack] = windows
   expectEqual(code.name, "白鹿编码")
-  expectEqual(code.display, "19,500 Credits") // 8,000 plan + 34,500,000/3,000 add-on
+  expectEqual(code.display, "已用 0 / 8,000 Credits（附加 3450 万 Tokens）") // the add-on rides along in text
+  expectEqual(code.amount, 0) // used, not remaining — the host prints amount / limit
   expectEqual(code.limit, 19500)
   expectEqual(code.used, 0)
 
-  expectEqual(api.name, "API 平台")
-  expectEqual(api.display, "657 / 3.18 亿 Tokens")
+  expectEqual(api.name, "API 平台（已用 0.0002%）") // 657 / 318.5M: the host's "0.0%" said nothing
+  expectEqual(api.display, "已用 657 / 3.18 亿 Tokens")
+  expectEqual(api.amount, 657)
   expectEqual(api.limit, 318500000)
   expectTruthy(api.used < 0.01)
   expectEqual(api.resetsAt, "2026-12-02T16:00:00.000Z") // 12月3日 00:00 +08:00
 
   expectEqual(pack.name, "Anthropic 协议 定向")
-  expectEqual(pack.display, "剩 500 万 / 共 500 万 Tokens")
+  expectEqual(pack.display, "已用 0 / 共 500 万 Tokens")
+  expectEqual(pack.amount, 0)
   expectEqual(pack.aside, true)
 })
 
@@ -615,7 +618,7 @@ test("a portal that is down fails the run instead of asking for a person", async
 test("without a credit-quoting claim the add-on is shown in tokens, not guessed", async () => {
   const wallet = { code: { planRemain: 8000, planQuota: 8000, addonTokens: 34500000 }, api: {}, packs: [], claims: [] }
   const [code] = quotaWindows(wallet, DASHBOARD)
-  expectMatch(code.display, /8,000 \/ 8,000 Credits/)
+  expectMatch(code.display, /已用 0 \/ 8,000 Credits/)
   expectMatch(code.display, /3450 万 Tokens/) // 34,500,000 in 万
   expectEqual(code.limit, 8000)
 })
@@ -635,9 +638,11 @@ test("the session numbers are the card, with the usage the portal really counts"
   const rows = sessionWindows(USER)
   expectSame(
     rows.map((r) => r.display),
-    ["8,000 / 8,000 Credits", "剩 18,500 Credits", "1,103,004 / 3.2 亿 Tokens", "剩 2000 万 / 共 2000 万 Tokens"]
+    ["已用 0 / 8,000 Credits", "已用 0 / 共 18,500 Credits", "已用 1,103,004 / 3.2 亿 Tokens", "已用 0 / 共 2000 万 Tokens"]
   )
-  expectEqual(rows.find((r) => r.name === "API 平台").amount, 1103004) // the tokens really spent
+  const api = rows.find((r) => r.name === "API 平台（已用 0.34%）")
+  expectTruthy(api, `the precise share rides in the name: ${rows.map((r) => r.name).join(", ")}`)
+  expectEqual(api.amount, 1103004) // the tokens really spent
 })
 
 test("a session without the numbers draws nothing rather than zeros", () => {
