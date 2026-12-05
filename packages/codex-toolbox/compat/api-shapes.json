@@ -1,0 +1,1756 @@
+{
+  "/payments/checkout": {
+    "checkout_session_id": {}
+  },
+  "/veterans/create_verification": {
+    "redirect_url": {},
+    "name": {},
+    "metadata": {}
+  },
+  "/trusted_contact/{trusted_contact_id}": {
+    "trusted_contact_id": {}
+  },
+  "/hermes/apps/browse": {
+    "recommended_apps": {},
+    "workspace_apps": {},
+    "public_apps": {}
+  },
+  "/files/library/automation-plans/{automation_id}/plan-summary": {
+    "state": {}
+  },
+  "/aip/connectors/{connector_id}": {
+    "status": {},
+    "value": {},
+    "connector_type": {},
+    "type": {}
+  },
+  "/projects/{project_id}/connector_scopes": {
+    "save_id": {},
+    "creator_id": {}
+  },
+  "/writing-blocks/page": {
+    "page_id": {}
+  },
+  "/accounts/{account_id}/admin/pending_request_count": {
+    "workspace_id": {}
+  },
+  "/files/library/reference-images": {
+    "asset_pointer": {},
+    "entity_name": {},
+    "entity_type": {},
+    "id": {}
+  },
+  "/accounts/transfer/status": {
+    "status": {}
+  },
+  "/amphora": {
+    "id": {},
+    "seen_at": {},
+    "reacted_to_at": {}
+  },
+  "/amphora/notifications": {
+    "items": []
+  },
+  "/amphora/{amphora_id}/members": {
+    "status": {},
+    "cursor": null,
+    "items": {}
+  },
+  "/accounts/{account_id}/customer-balance": {
+    "has_redeemed_gift_card": {}
+  },
+  "/gizmos/business-agents/{business_agent_id}/interactions": {
+    "gizmo_resource": {}
+  },
+  "/gizmos/{gizmo_id_or_short_url}": {
+    "status": {},
+    "id": {}
+  },
+  "/profiles/me": {
+    "is_self": {},
+    "page": {}
+  },
+  "/tpp/work-handoff/convert": {
+    "status": {},
+    "handoff_id": {},
+    "source_conversation_id": {},
+    "destination_conversation_id": {},
+    "source_user_message_id": {},
+    "destination_user_message_id": {}
+  },
+  "/image-gen/message-select": {
+    "metadata": {}
+  },
+  "/ecosystem/file_download_url": {
+    "download_url": {}
+  },
+  "/gizmos/oauth_redirect": {
+    "redirect_uri": {}
+  },
+  "/wham/usage/chatpass/limits": {
+    "per_app_percentage": {},
+    "id": {},
+    "allowed_usage_percent": {}
+  },
+  "/wham/usage/plan_limit_balance_history": {
+    "next_cursor": null,
+    "plan_type": {},
+    "estimated_reset_at": {},
+    "observed_at": {}
+  },
+  "/wham/usage/daily-workspace-user-credit-usage": {
+    "data": [],
+    "data_freshness_ts": {},
+    "model": {},
+    "on_demand_credits": {}
+  },
+  "/ps/plugins/workspace/created": {
+    "plugins": []
+  },
+  "/public/plugins/workspace/upload-url": {
+    "file_id": {},
+    "upload_url": {},
+    "can_refresh_from_source": {}
+  },
+  "/shopping/feeds/{feed_id}/runs": {
+    "run_id": {},
+    "upload_url": {}
+  },
+  "/conversations/{conversation_id}/files": {
+    "items": {},
+    "cursor": null,
+    "size": {}
+  },
+  "/ai/account_linking/pre_check": {
+    "entity_id": {},
+    "error_code": {}
+  },
+  "/pages/tasks/assigned": {
+    "items": [],
+    "cursor": null
+  },
+  "/spaces/v2": {
+    "items": [],
+    "next_cursor": null
+  },
+  "/files/library/favorites": {
+    "cursor": null,
+    "items": []
+  },
+  "/pages/{page_id}/delete": {
+    "status": {}
+  },
+  "/pages/{page_id}/preview": {
+    "preview_url": {}
+  },
+  "/received-shares": {
+    "cursor": null,
+    "items": []
+  },
+  "/payments/billing_info": {
+    "tax_ids": {}
+  },
+  "/subscriptions/auto_top_up/settings": {
+    "error": {}
+  },
+  "/accounts/{account_id}/workspace_admin_requests": {
+    "items": {},
+    "cursor": null
+  },
+  "/payments/payment_method": {
+    "status": {},
+    "client_secret": {}
+  },
+  "/subscriptions/auto_top_up/enable": {
+    "mandate_setup": {}
+  },
+  "/accounts/{account_id}/invites": {
+    "items": [],
+    "total": {},
+    "has_more": {}
+  },
+  "/accounts/{account_id}/users": {
+    "items": [],
+    "has_more": {},
+    "total": {}
+  },
+  "/subscriptions/complete_payment/invoice_details": {
+    "available": {},
+    "delinquent_upgrade_recovery_supported": {},
+    "payment_retry_safe": {}
+  },
+  "/subscriptions/complete_payment": {
+    "status": "",
+    "payment_intent": {},
+    "payment_method_failure_reason": {}
+  },
+  "/global/search": {
+    "items": [],
+    "cursor": null,
+    "source_statuses": []
+  },
+  "/pages/{page_id}": {
+    "status": {},
+    "drive_space_id": {},
+    "deleted_at": {},
+    "title": {},
+    "page_id": {}
+  },
+  "/aip/connectors/links/noauth": {
+    "auth_type": ""
+  },
+  "/aip/ledger/oauth/submit-public-token": {
+    "data": {}
+  },
+  "/aip/ledger/links/{ledger_link_id}": {
+    "data": {}
+  },
+  "/aip/ledger/links/{ledger_link_id}/accounts/{ledger_account_id}": {
+    "data": {}
+  },
+  "/aip/ledger/credit/connection": {
+    "status": {}
+  },
+  "/files/library/files/{library_file_id}/thumbnail_url": {
+    "thumbnail_url": {}
+  },
+  "/unified_user_signals": {
+    "data": {}
+  },
+  "/local/entity-shares": {
+    "entity_id": {},
+    "url": {}
+  },
+  "/chat/frontend/v1/saved-entities/status": {
+    "saved_targets": [],
+    "saved_entities": []
+  },
+  "/conversations/{conversation_id}": {
+    "is_archived": {}
+  },
+  "/chat/frontend/v1/business-profiles/{business_profile_id}/claim-preparation": {
+    "business_profile_id": {}
+  },
+  "/chat/frontend/v1/business-profiles/{business_profile_id}/verification-flows/{flow_id}/shopify-challenge": {
+    "status": {},
+    "persona_verification": {},
+    "action_required": {},
+    "verification_issue": {},
+    "phone_verification_outcome": {},
+    "id": {}
+  },
+  "/chat/frontend/v1/business-profiles/{business_profile_id}/verification-flows/{flow_id}": {
+    "status": {},
+    "persona_verification": {},
+    "action_required": {},
+    "verification_issue": {},
+    "phone_verification_outcome": {},
+    "id": {}
+  },
+  "/chat/frontend/v1/business-profiles/{business_profile_id}/verification-flows/{flow_id}/domain-challenge": {
+    "business_profile_id": {},
+    "id": {},
+    "domain_verification": {}
+  },
+  "/chat/frontend/v1/business-profiles/{business_profile_id}/verification-flows/{flow_id}/resume": {
+    "name": {}
+  },
+  "/chat/frontend/v1/business-profiles/resolve": {
+    "business_profile_id": {},
+    "ownership_state_enabled": {},
+    "dispute_business_profile_id": {},
+    "claim_preparation_business_profile_id": {},
+    "eligible_verification_methods": [],
+    "claim_domain": {},
+    "persona_verification_available": {}
+  },
+  "/chat/frontend/v1/business-profiles/{business_profile_id}/verification-flows/{flow_id}/email-challenge": {
+    "status": {},
+    "business_profile_id": {},
+    "id": {},
+    "flow_type": {}
+  },
+  "/chat/frontend/v1/business-profiles/{business_profile_id}/verification-flows/{flow_id}/verifications/{verification_id}/phone-otp": {
+    "status": {},
+    "policy_version": {}
+  },
+  "/business-profiles/shopify/connect": {
+    "oauth_url": []
+  },
+  "/chat/frontend/v1/business-profiles/shopify/discovery": {
+    "shop_gid": {},
+    "myshopify_domain": {}
+  },
+  "/pages/{page_id}/realtime-token": {
+    "page_metadata": {}
+  },
+  "/shopping/entities/{entity_share_id}": {
+    "entity_share_id": {},
+    "references": {},
+    "status": {}
+  },
+  "/amphora/clear_settings_cache": {
+    "data": {}
+  },
+  "/trusted_contact/removal": {
+    "user_name": {}
+  },
+  "/me": {
+    "data": {}
+  },
+  "/files/download/{file_id}": {
+    "download_url": {},
+    "status": {}
+  },
+  "/gizmos/{gizmo_id}/share": {
+    "error": {}
+  },
+  "/gizmos/validate_openapi": {
+    "content": {},
+    "display": {}
+  },
+  "/gizmos/fetch_openapi": {
+    "content": {},
+    "display": {}
+  },
+  "/gizmos/{gizmo_id}/promote": {
+    "error": {}
+  },
+  "/pageConfigs/billing": {
+    "credits": {}
+  },
+  "/pageConfigs/usage_limits": {
+    "show_buy_credits": {},
+    "metadata": {}
+  },
+  "/students/refresh_enrollment_status": {
+    "metadata": {}
+  },
+  "/messaging/plugin-suggestions/{reference}": {
+    "dot_id": {}
+  },
+  "/ps/plugins/search": {
+    "plugins": [],
+    "auth_capability_connector_ids": []
+  },
+  "/codex/sites/toolbar/prewarm": {
+    "visit_ticket": {}
+  },
+  "/files/library/mounted/{provider_key}/file_metadata": {
+    "file_id": {},
+    "name": {},
+    "mime_type": {},
+    "file_size_bytes": {},
+    "access_kind": {},
+    "library_file_category": {},
+    "library_artifact_type": {}
+  },
+  "/files/library/files/{library_file_id}/node": {
+    "id": {}
+  },
+  "/files/library/files/{library_file_id}": {
+    "status": {},
+    "items": {}
+  },
+  "/files/library/files/{library_file_id}/versions": {
+    "items": {}
+  },
+  "/files/library": {
+    "items": [],
+    "cursor": null
+  },
+  "/sidebar/personalized_information_questionnaire_feedback": {
+    "citation_uuid": {},
+    "conversation_context_type": {},
+    "conversation_id": {},
+    "message_id": {},
+    "question_id": {},
+    "questionnaire_id": {}
+  },
+  "/hazelnuts/{hazelnut_id}": {
+    "sediment_id": {},
+    "permissions": {},
+    "files": {}
+  },
+  "/messaging/connector-auth/{reference}/start": {
+    "oauth_state_id": {},
+    "completion_token": {},
+    "redirect_url": {}
+  },
+  "/dictation/custom_dictionary": {
+    "max_entry_utf16_units": {},
+    "type": {}
+  },
+  "/ps/plugins/{plugin_id}/ensure": {
+    "enabled": {}
+  },
+  "/pages/metadata/batch": {
+    "items": [],
+    "name": {}
+  },
+  "/wham/settings/code_review/{repo_id}": {
+    "edit_blocked_reason": {},
+    "funding_authorization_required": {},
+    "security_review": {}
+  },
+  "/wham/settings/code_review": {
+    "repo_review_settings": []
+  },
+  "/wham/settings/code_review_search": {
+    "repo_review_settings": []
+  },
+  "/files/library/nodes": {
+    "items": [],
+    "cursor": null
+  },
+  "/conversation/implicit_message_feedback": {
+    "title": {},
+    "children": {}
+  },
+  "/pages/archived": {
+    "items": [],
+    "page_id": {},
+    "next_cursor": null
+  },
+  "/pages/{page_id}/archive": {
+    "status": {},
+    "operation_id": {}
+  },
+  "/spaces/{space_id}/archive-status": {
+    "status": {},
+    "operation_id": {}
+  },
+  "/pages/{page_id}/archive-operation": {
+    "operation_id": {},
+    "name": {},
+    "status": {}
+  },
+  "/spaces/{space_id}/archive": {
+    "operation_id": {}
+  },
+  "/locked_chats/unlock": {
+    "project_id": {},
+    "gizmo_id": {},
+    "conversation_id": {}
+  },
+  "/shopping/business-profiles/{business_profile_id}/agent-builder/v2": {
+    "field_key": {}
+  },
+  "/spaces/people": {
+    "items": [],
+    "data": {}
+  },
+  "/wham/gitlab/operations/read-media": {
+    "status": {}
+  },
+  "/wham/github/operations/gh-pr-label-update": {
+    "id": {}
+  },
+  "/automation/{automation_id}/runs/latest": {
+    "last_run": {},
+    "latest_update": {}
+  },
+  "/accounts/deactivate": {
+    "status": {}
+  },
+  "/conversation/{conversation_id}/stream_status": {
+    "status": {},
+    "kind": ""
+  },
+  "/websites/{project_id}/share_access": {
+    "status": "",
+    "role_id": {}
+  },
+  "/record/hosted-meetings/active": {
+    "items": [],
+    "next_cursor": null
+  },
+  "/profiles/me/page/pins": {
+    "error": {}
+  },
+  "/pages/mentions/inbox/{notification_id}": {
+    "notification_id": {},
+    "page_id": {},
+    "read_at": {},
+    "notification_kind": {},
+    "items": []
+  },
+  "/share/prompt-share": {
+    "post_id": {}
+  },
+  "/share/post/{post_id}/prompt-share": {
+    "title": {}
+  },
+  "/accounts/check/{version}": {
+    "accounts": {}
+  },
+  "/payments/customer_portal": {
+    "url": {}
+  },
+  "/tbo/name/validate": {
+    "name": {}
+  },
+  "/students/create_verification": {
+    "verification_id": {},
+    "account_verification_id": {}
+  },
+  "/ps/plugins/installed": {
+    "plugins": [],
+    "enabled": {},
+    "status": {},
+    "disabled_reason": {},
+    "installation_policy": {}
+  },
+  "/accounts/{account_id}/users/{user_id}": {
+    "id": {}
+  },
+  "/pages/{page_id}/duplicate-operations/{operation_id}": {
+    "operation_id": {},
+    "status": {},
+    "copied_page_id": {},
+    "copied_pages": {}
+  },
+  "/payments/stripe_client_bootstrap": {
+    "publishable_key": {},
+    "additional_setup_payment_method_types": {}
+  },
+  "/tbo/onboarding/connections": {
+    "provider": {},
+    "can_skip": {},
+    "disclosure_markdown": {},
+    "google_disclosure_markdown": {}
+  },
+  "/password-managers/1password/enrollment": {
+    "authorization_url": {},
+    "restart_authorization_url": {},
+    "state": {},
+    "enrollment_url": {}
+  },
+  "/tbo/{tbo_id}": {
+    "active_root_thread_id": {}
+  },
+  "/tbo/{tbo_id}/automations/{automation_id}": {
+    "id": {},
+    "webhook_triggers": [],
+    "default_timezone": {},
+    "title": {},
+    "is_enabled": {},
+    "notifications_enabled": {},
+    "email_enabled": {}
+  },
+  "/subscriptions/update": {
+    "status": {}
+  },
+  "/promotions/{promo_code}/claim": {
+    "is_eligible": {},
+    "ineligible_reason": {}
+  },
+  "/promotions/eligibility/{code}": {
+    "is_eligible": {}
+  },
+  "/pages/suggestions": {
+    "expires_at": {}
+  },
+  "/wham/life-sciences/enroll": {
+    "data": [],
+    "type": {}
+  },
+  "/onboarding/recommendations": {
+    "status": {},
+    "provider_id": {}
+  },
+  "/aip/connectors/mcp/oauth_config": {
+    "oauth_config": {}
+  },
+  "/hermes/agent/{agent_id}/skills/{skill_id}/definition": {
+    "id": {},
+    "nodes": [],
+    "root_node_id": {}
+  },
+  "/hermes/agent/{agent_id}/builder-view": {
+    "draft_version": {},
+    "draft_revision": {}
+  },
+  "/aip/connectors/batch": {
+    "id": {},
+    "status": {},
+    "files": [],
+    "file_id": {},
+    "file_response_type": {},
+    "size": {},
+    "name": {}
+  },
+  "/files/{file_id}": {
+    "size": {},
+    "name": {},
+    "kind": {},
+    "status": {}
+  },
+  "/gizmos/{gizmo_id}/migrate/plugin": {
+    "plugin_id": {},
+    "failed_files": {},
+    "skipped_files": []
+  },
+  "/hazelnuts/draft": {
+    "kind": {},
+    "reference": {}
+  },
+  "/accounts/{account_id}/migration-candidates/count": {
+    "workspace_id": {}
+  },
+  "/files/import_image": {
+    "file_id": {},
+    "size_bytes": {}
+  },
+  "/pages/{page_id}/versions/{checkpoint_id}/checkpoint-bootstrap": {
+    "page_id": {}
+  },
+  "/files/library/trash": {
+    "deleted_count": {},
+    "failed_count": {},
+    "node": {}
+  },
+  "/aip/workspace/connector-recommendation": {
+    "connector_id": {},
+    "mx_provider": ""
+  },
+  "/conversations/batch": {
+    "id": {},
+    "gizmo_id": {},
+    "is_archived": {}
+  },
+  "/chat/frontend/v1/business-profiles/presence": {
+    "has_business_profiles": {},
+    "next_cursor": null
+  },
+  "/pages/import/jobs": {
+    "import_id": {},
+    "status": {}
+  },
+  "/pages/import/jobs/{import_id}": {
+    "import_id": {},
+    "status": {}
+  },
+  "/notifications": {
+    "enabled": {}
+  },
+  "/pages/mentions/inbox": {
+    "items": [],
+    "next_cursor": null
+  },
+  "/pages/mentions/inbox/{notification_id}/read": {
+    "items": [],
+    "notification_id": {},
+    "read_at": {}
+  },
+  "/pages/{page_id}/metadata": {
+    "metadata": {}
+  },
+  "/hermes/agent/{agent_id}/pin": {
+    "is_pinned": {}
+  },
+  "/chat/frontend/v1/business-profiles/invitations": {
+    "tenant_invitations": [],
+    "business_profile_id": {},
+    "kind": {},
+    "tenant_id": {},
+    "pending_tenant_user_id": {},
+    "invitation_id": {}
+  },
+  "/shopping/business-profiles/{business_profile_id}/agent-builder/insights/target": {
+    "business_agent_id": {}
+  },
+  "/wham/profiles/me": {
+    "profile": {}
+  },
+  "/spaces/{space_id}/pages": {
+    "items": [],
+    "drive_space_id": {},
+    "page_id": {}
+  },
+  "/ps/v2/connectors/{connector_id}/safety_prompt": {
+    "safety_prompt": {},
+    "can_edit": {}
+  },
+  "/tbo/{tbo_id}/automations": {
+    "cursor": null,
+    "items": {}
+  },
+  "/messaging/rooms/{room_id}/files/{file_id}": {
+    "download_url": {}
+  },
+  "/widget_server_action": {
+    "status": "",
+    "data": {},
+    "id": {},
+    "draft_primary_category_id": {}
+  },
+  "/aip/ledger/files": {
+    "files": []
+  },
+  "/flora/browser/credential-operations/{operation_id}/reconcile": {
+    "operation_id": {}
+  },
+  "/image-gen/layer-extractions/documents/{document_id}": {
+    "reference": {},
+    "content": {}
+  },
+  "/image-gen/layer-extractions/documents/{document_id}/snapshots": {
+    "document_id": {},
+    "version": {},
+    "image_asset_pointer": {},
+    "id": {}
+  },
+  "/image-gen/layer-extractions": {
+    "id": {}
+  },
+  "/image-gen/layer-extractions/{extraction_id}": {
+    "status": "",
+    "assets": {}
+  },
+  "/websites/automation-attachments": {
+    "id": {},
+    "automation_ids": [],
+    "project_id": {}
+  },
+  "/payments/payment_method/confirm": {
+    "status": {},
+    "client_secret": {},
+    "payment_method_id": {},
+    "finalization_status": {}
+  },
+  "/rosalind/applications": {
+    "items": [],
+    "cursor": null,
+    "state": "",
+    "id": {}
+  },
+  "/rosalind/applications/{application_id}/activation": {
+    "can_start_checkout": {}
+  },
+  "/rosalind/applications/{application_id}": {
+    "state": {},
+    "id": {}
+  },
+  "/rosalind/applications/drafts/{draft_id}/persona/status": {
+    "id": {},
+    "persona_status": {}
+  },
+  "/translation-block/translate": {
+    "text": {}
+  },
+  "/shopping/merchant-agreement/status": {
+    "user_id": {},
+    "account_id": {},
+    "workspace_id": {}
+  },
+  "/shopping/feeds/{feed_id}/uploads": {
+    "status": {},
+    "uploaded_at": {},
+    "upload_id": {}
+  },
+  "/share/all": {
+    "status": {}
+  },
+  "/shared_textdocs": {
+    "status": {}
+  },
+  "/share/posts/mine": {
+    "status": {}
+  },
+  "/ps/plugins/{plugin_id}/templates/{template_id}/oauth-config": {
+    "token_endpoint_auth_methods_supported": {},
+    "registration_url": {},
+    "client_id_metadata_document_supported": {}
+  },
+  "/chat/frontend/v1/business-profiles/{business_profile_id}/members/{member_id}/remove": {
+    "type": {}
+  },
+  "/chat/frontend/v1/business-profiles/{business_profile_id}/member-ad-accounts/preview": {
+    "accounts": []
+  },
+  "/chat/frontend/v1/business-profiles/{business_profile_id}/ad-account-invitations": {
+    "id": {}
+  },
+  "/tbo/{tbo_id}/activity/topics": {
+    "data": [],
+    "next_cursor": null
+  },
+  "/tbo/{tbo_id}/activity/topics/{topic_id}/items": {
+    "data": []
+  },
+  "/tbo/{tbo_id}/runtime/resume": {
+    "status": {},
+    "thread_id": {}
+  },
+  "/tbo/{tbo_id}/shares/{share_id}": {
+    "share_id": {}
+  },
+  "/files/library/directories/path": {
+    "sharing_entry_id": {},
+    "access_kind": {},
+    "id": {},
+    "name": {},
+    "library_artifact_type": {}
+  },
+  "/sharing/invitations/{invitation_id}": {
+    "status": {},
+    "id": {},
+    "invitation_id": {}
+  },
+  "/files/drive/entries/{entry_id}/invitation": {
+    "status": {},
+    "id": {},
+    "invitation_id": {},
+    "next_curso": {}
+  },
+  "/sharing/invitations": {
+    "status": {},
+    "invitation_id": {},
+    "next_cursor": null,
+    "id": {},
+    "kind": {}
+  },
+  "/referrals/invite/eligibility": {
+    "should_show": {}
+  },
+  "/referrals/invite/tracking": {
+    "items": [],
+    "cursor": null
+  },
+  "/websites/{project_id}/custom_domains/{custom_domain_id}/refresh": {
+    "status": {},
+    "requested_slug": {}
+  },
+  "/websites/{project_id}/environment": {
+    "status": {},
+    "requested_slug": {},
+    "id": {}
+  },
+  "/websites/{project_id}/metadata": {
+    "updated_at": {},
+    "title": {}
+  },
+  "/websites/{project_id}/custom_domains/{custom_domain_id}": {
+    "status": {},
+    "id": {}
+  },
+  "/websites/{project_id}": {
+    "current_user_role": {}
+  },
+  "/websites": {
+    "items": []
+  },
+  "/websites/access": {
+    "is_pinned": {},
+    "remix_enabled": {},
+    "title": {},
+    "description": {},
+    "slug": {},
+    "status": {},
+    "current_live_url": {},
+    "latest_edit_context": {},
+    "screenshot_url": {},
+    "disabled_by": {},
+    "current_user_role": {},
+    "access_policy": {},
+    "updated_at": {}
+  },
+  "/aip/connectors/links/api_key": {
+    "id": {}
+  },
+  "/aip/connectors/github/has_installations": {
+    "has_installations": {}
+  },
+  "/automations": {
+    "items": []
+  },
+  "/automation/{automation_id}": {
+    "team_id": {}
+  },
+  "/automation/{automation_id}/runs/{run_id}": {
+    "status": {},
+    "items": []
+  },
+  "/automation/{automation_id}/runs/{run_id}/read": {
+    "id": {},
+    "updated_at": {},
+    "status": {},
+    "items": []
+  },
+  "/pets": {
+    "cursor": null
+  },
+  "/files/library/mounted/materialize": {
+    "file_id": {}
+  },
+  "/files/{file_id}/simple": {
+    "is_library_file": {},
+    "is_project": {},
+    "gizmo_id": {}
+  },
+  "/f/conversation/prepare": {
+    "conduit_token": {}
+  },
+  "/system_hints": {
+    "system_hints": {}
+  },
+  "/files": {
+    "status": {},
+    "error_code": {},
+    "file_id": {},
+    "size": {}
+  },
+  "/gizmos/firstparty/sidebar": {
+    "status": {}
+  },
+  "/gizmos/{gizmo_id}/conversations": {
+    "items": [],
+    "cursor": null
+  },
+  "/gizmos/snorlax/sidebar": {
+    "cursor": null,
+    "items": []
+  },
+  "/projects/{project_id}/files/{file_id}": {
+    "items": []
+  },
+  "/paragen_submission": {
+    "name": {}
+  },
+  "/conversations": {
+    "items": []
+  },
+  "/composer/items": {
+    "image_options": {}
+  },
+  "/conversation/{conversation_id}/messages/{message_id}/existence": {
+    "conversation_id": {},
+    "message_id": {},
+    "status": {}
+  },
+  "/sectioned-conversations/{id}/on-section-complete": {
+    "id": {}
+  },
+  "/conversations/search": {
+    "items": [],
+    "cursor": null
+  },
+  "/projects": {
+    "error": {}
+  },
+  "/wham/github/operations/account": {
+    "state": {},
+    "account": {}
+  },
+  "/wham/github/operations/gh-pr-reviews": {
+    "content_type": {},
+    "text": {}
+  },
+  "/wham/github/operations/summaries": {
+    "status": "",
+    "state": {}
+  },
+  "/wham/github/operations/gh-pr-review-snapshot": {
+    "state": {}
+  },
+  "/wham/github/operations/gh-pr-revision-diff": {
+    "state": {}
+  },
+  "/wham/github/operations/gh-pr-revision-file": {
+    "state": {}
+  },
+  "/wham/github/operations/gh-user-search": {
+    "state": {},
+    "account": {}
+  },
+  "/wham/github/operations/gh-pr-reactions": {
+    "account": {}
+  },
+  "/wham/github/operations/gh-pr-reaction-update": {
+    "id": {}
+  },
+  "/wham/github/operations/gh-pr-update": {
+    "id": {}
+  },
+  "/wham/github/operations/gh-pr-merge": {
+    "status": {}
+  },
+  "/wham/github/operations/gh-pr-submit-review": {
+    "id": {}
+  },
+  "/wham/github/operations/gh-pr-comment": {
+    "id": {}
+  },
+  "/wham/rate-limit-reset-credits": {
+    "available_count": {},
+    "credits": [],
+    "id": {}
+  },
+  "/user_granular_consent": {
+    "granular_consent": {}
+  },
+  "/pages/catalog": {
+    "order_by": {},
+    "next_cursor": null,
+    "items": []
+  },
+  "/files/library/slides": {
+    "items": [],
+    "cursor": null
+  },
+  "/files/library/files/{library_file_id}/content_url": {
+    "content_url": {},
+    "download_url": {},
+    "source_type": {},
+    "update_time": {}
+  },
+  "/files/library/files/{library_file_id}/download_url": {
+    "content_url": {},
+    "download_url": {},
+    "source_type": {},
+    "update_time": {}
+  },
+  "/files/library/mounted/search": {
+    "kind": {},
+    "name": {},
+    "state": {},
+    "id": {},
+    "access_kind": {},
+    "cloud_doc_url": {},
+    "parent_directory_id": {},
+    "external_account": {},
+    "file_extension": {},
+    "file_size_bytes": {},
+    "file_upload_time": {},
+    "gizmo_id": {},
+    "library_artifact_type": {},
+    "library_file_category": {},
+    "mime_type": {},
+    "record_creation_time": {},
+    "shared_by": {},
+    "thumbnail_url": {},
+    "provider": {}
+  },
+  "/files/library/mounted/dropbox/preview": {
+    "shared_link_url": {},
+    "file_id": {},
+    "status": {},
+    "provider": {}
+  },
+  "/files/library/mounted/sharepoint/preview": {
+    "file_id": {},
+    "preview_url": {},
+    "web_url": {}
+  },
+  "/wham/onboarding/context": {
+    "desktop_onboarding_completed_at": {}
+  },
+  "/tbo/{tbo_id}/runtime/pause": {
+    "thread_id": {},
+    "status": {},
+    "id": {}
+  },
+  "/cloud-aeons/avatar-snapshots": {
+    "asset_pointer": {}
+  },
+  "/tbo/{tbo_id}/threads": {
+    "items": {},
+    "cursor": null
+  },
+  "/tbo": {
+    "items": []
+  },
+  "/pages/{page_id}/chats": {
+    "items": {},
+    "next_cursor": null
+  },
+  "/pages/{page_id}/chats/default": {
+    "status": {},
+    "conversation_id": {},
+    "host_id": {}
+  },
+  "/spaces/v2/{space_id}/share-submissions/{submission_id}": {
+    "status": {},
+    "error_code": {}
+  },
+  "/pages/{page_id}/versions": {
+    "current_sequence": {},
+    "current_editor_summary": {},
+    "items": {},
+    "next_cursor": null
+  },
+  "/pages/{source_page_id}/link-resolutions": {
+    "items": {}
+  },
+  "/pages": {
+    "items": [],
+    "next_cursor": null
+  },
+  "/pins/content": {
+    "item_type": {},
+    "metadata": {},
+    "id": {}
+  },
+  "/pages/product-access": {
+    "status": {}
+  },
+  "/spaces/v2/{space_id}": {
+    "id": {},
+    "root_page_id": {}
+  },
+  "/codex/notification/subscriptions": {
+    "account_user_id": {},
+    "account_id": {},
+    "renewal_seconds": {}
+  },
+  "/profiles/me/page": {
+    "is_self": {}
+  },
+  "/wham/profiles/me/photo": {
+    "asset_pointer": {}
+  },
+  "/wham/machines": {
+    "id": {}
+  },
+  "/ps/plugins/{plugin_id}/skills/{skill_name}": {
+    "skill_md_contents": {},
+    "included_files": {}
+  },
+  "/wham/work/settings": {
+    "settings": {}
+  },
+  "/subscriptions/renew": {
+    "deactivates_at": {}
+  },
+  "/accounts/{account_id}/renewal-prompt/request": {
+    "deactivates_at": {}
+  },
+  "/payments/non_profit_org_eligibility": {
+    "symbol_code": {},
+    "business_prolite": {}
+  },
+  "/accounts/{account_id}/reactivation/paid_members": {
+    "items": []
+  },
+  "/accounts/{account_id}/reactivation/paid_members/{user_id}": {
+    "status": {}
+  },
+  "/payments/checkout/{processor_entity}/{checkout_session_id}": {
+    "status": {}
+  },
+  "/payments/checkout/taxes": {
+    "checkout_session": {}
+  },
+  "/payments/checkout/update": {
+    "checkout_session": {}
+  },
+  "/payments/checkout/approve": {
+    "result": {}
+  },
+  "/accounts/discoverable-workspaces/v2": {
+    "next_cursor": null
+  },
+  "/hermes/agent/{agent_id}/triggers/{trigger_id}/run_now": {
+    "status": {},
+    "conversation_id": {},
+    "run_id": {}
+  },
+  "/hermes/agent/{agent_id}/conversations": {
+    "items": [],
+    "fiber_id": {}
+  },
+  "/college-plan/initialize": {
+    "project_id": {}
+  },
+  "/hermes/agent/{agent_id}/save": {
+    "draft_revision": {},
+    "pending_deletion": {},
+    "materialized_trigger_id": {}
+  },
+  "/hermes/agent": {
+    "id": {}
+  },
+  "/hermes/agent/{agent_id}/clone": {
+    "id": {}
+  },
+  "/messaging/rooms/{room_id}/messages": {
+    "attachment_id": {},
+    "type": {},
+    "file": {},
+    "thumbnail_metadata": {},
+    "image_metadata": {},
+    "thumbnail_url": {},
+    "image_url": {},
+    "title": {},
+    "messages": [],
+    "file_id": {},
+    "post_id": {},
+    "conversation_id": {},
+    "sticker_id": {},
+    "url": {},
+    "video_url": {}
+  },
+  "/messaging/rooms/{room_id}/messages/{message_id}/email": {
+    "operation_id": {},
+    "fill_status": {},
+    "save_status": {}
+  },
+  "/messaging/rooms/{room_id}/messages/{message_id}/elicitation": {
+    "result": {}
+  },
+  "/messaging/rooms/{room_id}/messages/{message_id}/elicitation/response": {
+    "count": {}
+  },
+  "/tbo/{tbo_id}/messaging-room": {
+    "id": {},
+    "messaging_room_id": {}
+  },
+  "/pages/bulk-delete-operations/{operation_id}": {
+    "failed_page_ids": []
+  },
+  "/tbo/intro": {
+    "title_markdown": {},
+    "body_markdown": {}
+  },
+  "/tbo/create_personal_dot": {
+    "id": {},
+    "messaging_room": {},
+    "messaging_room_id": {},
+    "setup_step": {},
+    "profile": {}
+  },
+  "/tbo/primary": {
+    "profile": {}
+  },
+  "/tbo/start_dot_thread/{dot_id}": {
+    "profile": {}
+  },
+  "/ecosystem/launcher/auto_install": {
+    "normalized_app_uri": {},
+    "connector_id": {}
+  },
+  "/ecosystem/launch_widget": {
+    "tool_response_metadata": {},
+    "tool_response": {},
+    "missing_widget_reason": {}
+  },
+  "/ecosystem/widget": {
+    "error": {}
+  },
+  "/chat/frontend/v1/business-profiles/{business_profile_id}/ad-accounts": {
+    "business_profile_id": {},
+    "accounts": {}
+  },
+  "/shopping/business-profiles/{business_profile_id}/feeds": {
+    "items": [],
+    "next_cursor": null
+  },
+  "/shopping/business-profiles/{business_profile_id}/agent-builder/verification": {
+    "challenge_id": {},
+    "url": {}
+  },
+  "/chat/frontend/v1/business-profiles/{business_profile_id}/link-workspace": {
+    "business_profile_id": {},
+    "workspace_id": {},
+    "tenant_id": {},
+    "granted_admin_count": {},
+    "id": {},
+    "name": {}
+  },
+  "/shopping/business-profiles/{business_profile_id}/agent-builder/insights": {
+    "business_agent_id": {}
+  },
+  "/shopping/business-profiles/{business_profile_id}/agent-builder/insights/improvements": {
+    "business_agent_id": {}
+  },
+  "/local/entities/{entity_id}": {
+    "entity_id": {}
+  },
+  "/chat/frontend/v1/business-profiles/{business_profile_id}/pending-identity": {
+    "business_profile_id": {},
+    "entity_lookup_id": {}
+  },
+  "/chat/frontend/v1/business-profiles/{business_profile_id}/manager/verification-flows/{flow_id}": {
+    "field_key": {},
+    "flow_id": {},
+    "submission_revision": {}
+  },
+  "/shopping/category-deals": {
+    "most_drop": {},
+    "merchant_sections": []
+  },
+  "/shopping/for-you/gmail": {
+    "gmail_state": {}
+  },
+  "/shopping/for-you/profile-selection": {
+    "task_id": {},
+    "status": {}
+  },
+  "/shopping/for-you/profile-tasks": {
+    "status": {}
+  },
+  "/composer/intents": {
+    "status": {},
+    "draft_revision": {},
+    "context_revision": {},
+    "selected_intent": {},
+    "decision_id": {}
+  },
+  "/share/post/resolve/{post_id}": {
+    "status": {},
+    "content": {}
+  },
+  "/accounts/business_workspace_provisioning": {
+    "status": {},
+    "state": {}
+  },
+  "/accounts/pending_team_workspace": {
+    "status": ""
+  },
+  "/share/v2/create": {
+    "current_node_id": {},
+    "share_url": {},
+    "share_id": {}
+  },
+  "/templates/{page_id}/use/{operation_id}": {
+    "operation_id": {},
+    "status": {},
+    "copied_page_id": {}
+  },
+  "/wham/gitlab/operations/read-mergeability": {
+    "error": {},
+    "data": {}
+  },
+  "/wham/gitlab/operations/submit-review": {
+    "status": {},
+    "error": {}
+  },
+  "/share/create": {
+    "moderation_state": {}
+  },
+  "/share/post/link": {
+    "id": {}
+  },
+  "/conversation/{conversation_id}/followup_suggestions": {
+    "conversation_id": {},
+    "assistant_message_id": {},
+    "data": {}
+  },
+  "/aip/connectors/email/send_email": {
+    "send_id": {},
+    "unsend_expires_at": {},
+    "status": {},
+    "error_message": {}
+  },
+  "/aip/connectors/email/unsend_email": {
+    "status": {},
+    "error_message": {}
+  },
+  "/aip/connectors/email/send_email_status": {
+    "status": {},
+    "error_message": {}
+  },
+  "/locked_chats/pin/reset": {
+    "project_id": {}
+  },
+  "/locked_chats/status": {
+    "has_pin": {},
+    "pin_reset_status": {}
+  },
+  "/client_applications/{client_id}/permissions/revoke": {
+    "status": {}
+  },
+  "/client_applications/{client_id}": {
+    "items": [],
+    "id": {},
+    "name": {}
+  },
+  "/notifications/settings": {
+    "account_user_id": {}
+  },
+  "/aip/ledger/oauth/start": {
+    "size": {}
+  },
+  "/aip/ledger/oauth/state/{oauth_state_id}": {
+    "size": {}
+  },
+  "/flora/browser/password-managers/{provider}/access-requests": {
+    "provider": {},
+    "access_handle": {},
+    "operation_id": {},
+    "state": {},
+    "approval_url": {},
+    "expires_at": {}
+  },
+  "/flora/browser/password-managers/{provider}/access-requests/status": {
+    "provider": {},
+    "access_handle": {},
+    "operation_id": {},
+    "state": {}
+  },
+  "/learning/courses/{course_id}": {
+    "course_id": {},
+    "course_metadata": {},
+    "lesson_number": {}
+  },
+  "/pets/share/{shared_pet_id}/adopt": {
+    "pet_was_auto_selected": {}
+  },
+  "/wham/settings/user": {
+    "status": {},
+    "error": {}
+  },
+  "/payments/payment_method/default": {
+    "status": {}
+  },
+  "/payments/checkout_session": {
+    "checkout_kind": {},
+    "auto_top_up_enabled_after_checkout": {},
+    "entry_point": {},
+    "mandate_requirement_unmet": {}
+  },
+  "/compliance/npi_verification/persona/inquiries": {
+    "message": {}
+  },
+  "/profiles/me/page/pin_options": {
+    "items": {},
+    "next_cursor": null
+  },
+  "/tpp/onboarding/suggestions": {
+    "raw_json": {},
+    "description": {},
+    "status": {}
+  },
+  "/widget_server_action/public": {
+    "status": {},
+    "status_message": {},
+    "data": {}
+  },
+  "/product-account-links/accounts/{account_id}/ads-benefits/{program_id}": {
+    "ineligibility_reason": {},
+    "claim_status": {}
+  },
+  "/hermes/agent/{agent_id}/persistent-folder/files/{file_id}/download_url": {
+    "mime_type": {},
+    "file_name": {},
+    "size_bytes": {},
+    "needs_auth_token": {}
+  },
+  "/data-import/conversation": {
+    "status": {}
+  },
+  "/plugins/featured": {
+    "next_page_token": null
+  },
+  "/my/recent/image_gen": {
+    "items": []
+  },
+  "/hermes/agent/{agent_id}/skills/{skill_id}/download-url": {
+    "download_url": {},
+    "file_name": {},
+    "needs_auth_token": {}
+  },
+  "/file_upload_action_suggestions": {
+    "metadata": {},
+    "action_metadata": {},
+    "title": {}
+  },
+  "/report_flow/report": {
+    "shop_id": {},
+    "seller_report_reason_category_id": {},
+    "seller_report_reason_category_label": {},
+    "seller_report_reason_subcategory_id": {},
+    "seller_report_reason_subcategory_label": {}
+  },
+  "/profiles/v2/me/page/pin_options": {
+    "items": {},
+    "next_cursor": null
+  },
+  "/profiles/v2/me/page/pins": {
+    "error": {}
+  },
+  "/accounts/{account_id}/settings/auto_accept_requests/pending": {
+    "size": {}
+  },
+  "/accounts/{account_id}/settings/auto_accept_requests": {
+    "auto_accept_requests": {},
+    "owner_setup_join_preference_confirmed": {}
+  },
+  "/flora/browser/handoff": {
+    "novnc_url": {}
+  },
+  "/codex/sites/projects/{project_id}/owner": {
+    "items": [],
+    "id": {}
+  },
+  "/accounts/{account_id}/admin/usage_recovery": {
+    "requester_account_user_id": {},
+    "recovery_actions": [],
+    "credit_limits": []
+  },
+  "/files/library/directories/{directory_id}": {
+    "value": {},
+    "node": {}
+  },
+  "/files/library/files/delete-batch": {
+    "files": [],
+    "id": {},
+    "type": {},
+    "name": {}
+  },
+  "/spaces/{space_id}/restore": {
+    "archived_at": {},
+    "operation_id": {}
+  },
+  "/spaces/{space_id}/delete-forever/confirmed": {
+    "root_page_id": {}
+  },
+  "/learning/courses/{course_id}/reminder": {
+    "status": {}
+  },
+  "/ecosystem/call_mcp": {
+    "name": {},
+    "metadata": {}
+  },
+  "/user_information/grants/{grant_id}": {
+    "id": {}
+  },
+  "/payments/checkout/confirm": {
+    "status": {},
+    "type": {},
+    "conditional_offer_preflight": {},
+    "client_secret": {}
+  },
+  "/gizmos/business-agents/{business_agent_id}/conversation-starter": {
+    "data": {},
+    "state": {}
+  },
+  "/files/library/shared/search": {
+    "items": [],
+    "cursor": null
+  },
+  "/payments/transaction-history": {
+    "next_cursor": null
+  },
+  "/wham/github/operations/searches": {
+    "status": {},
+    "filters": {},
+    "account": {},
+    "url": {},
+    "title": {},
+    "state": {}
+  },
+  "/wham/gitlab/operations/search-pull-requests": {
+    "status": {}
+  },
+  "/bazaar/event": {
+    "click_source": {},
+    "image_load_state": {},
+    "ad_data_token": {}
+  },
+  "/wham/usage/plan_limit_history": {
+    "window_minutes": {}
+  },
+  "/files/library/image-favorites/status": {
+    "library_file_id": {},
+    "favorite_id": {}
+  },
+  "/files/library/image-favorites": {
+    "favorite_id": {},
+    "library_file_id": {}
+  },
+  "/share/post": {
+    "id": {}
+  },
+  "/projects/share": {
+    "error": {}
+  },
+  "/plugins/{plugin_id}/instances": {
+    "next_cursor": null,
+    "status": {}
+  },
+  "/record/pages/{page_id}/transcript-window": {
+    "state": {}
+  },
+  "/ps/plugins/admin/{plugin_id}": {
+    "id": {},
+    "workspace_id": {},
+    "type": {}
+  },
+  "/payments/billing/mandate-authorization": {
+    "status": {}
+  },
+  "/payments/payment_method/backup": {
+    "enabled": {},
+    "id": {}
+  },
+  "/chat/frontend/v1/business-profiles/{business_profile_id}/claim-access/redeem": {
+    "business_profile_id": {}
+  },
+  "/chat/frontend/v1/business-profiles/{business_profile_id}/ad-accounts/connection-lifecycle": {
+    "business_profile_id": {},
+    "ad_account_id": {},
+    "operation_id": {},
+    "state": {},
+    "primary_revision": []
+  },
+  "/chat/frontend/v1/business-profiles/{business_profile_id}/ad-accounts/connect": {
+    "status": {}
+  },
+  "/memories/{memory_id}": {
+    "id": {}
+  },
+  "/settings/clear_account_user_memory": {
+    "id": {}
+  },
+  "/bazaar/feedback-form": {
+    "ads_request_id": {}
+  },
+  "/bazaar/feedback-form/submit": {
+    "ads_request_id": {}
+  },
+  "/pages/suggestions/{suggestion_id}/create": {
+    "metadata": {},
+    "setup_prompt": {}
+  },
+  "/automation/{automation_id}/webhook_batch_state": {
+    "is_enabled": {}
+  },
+  "/college-plan/items": {
+    "items": [],
+    "next_cursor": null
+  },
+  "/conversation/{conversation_id}/message/{message_id}/dil/view_state": {
+    "status": {},
+    "updated_scopes": {},
+    "message_id": {},
+    "conversation_id": {}
+  },
+  "/aip/connectors/service_accounts/links/{link_id}": {
+    "status": {},
+    "links": [],
+    "id": {},
+    "connector_id": {},
+    "canonical_app_id": {}
+  },
+  "/ps/v2/links/{link_id}": {
+    "id": {}
+  },
+  "/browser/windows": {
+    "active_window_id": {}
+  },
+  "/tbo/{tbo_id}/primary-computer": {
+    "installation_id": {}
+  },
+  "/ps/plugins/{plugin_id}/install": {
+    "app_ids_needing_auth": {}
+  },
+  "/ps/v2/links/siwc/start": {
+    "status": {}
+  },
+  "/accounts/data_export": {
+    "id": {}
+  },
+  "/shopping/business-profiles/{business_profile_id}/merchant-agreement": {
+    "user_id": {},
+    "business_profile_id": {}
+  },
+  "/shopping/business-profiles/{business_profile_id}/feeds/{feed_id}/uploads": {
+    "items": []
+  },
+  "/shopping/business-profiles/{business_profile_id}/feeds/{feed_id}/hosted-url/runs": {
+    "upload_id": {}
+  },
+  "/shopping/business-profiles/{business_profile_id}/feeds/{feed_id}/hosted-url": {
+    "source_revision": {}
+  },
+  "/public-api/business_agents/native_saved_preview/open": {
+    "kind": {},
+    "expires_at_epoch_seconds": {},
+    "metadata": {},
+    "composer_ready": {}
+  },
+  "/user_segments/business_upsell": {
+    "status": ""
+  },
+  "/images/image-tags/{image_tag_id}": {
+    "id": {}
+  },
+  "/user_system_messages": {
+    "message": {}
+  },
+  "/wham/models": {
+    "model": {}
+  },
+  "/settings/announcement_viewed": {
+    "state": {}
+  },
+  "/memories/about_you/summary/checksum": {
+    "data": {}
+  },
+  "/chat/frontend/v1/business-profiles/{business_profile_id}/ad-accounts/{ad_account_id}/connect-enrollment/retry": {
+    "operation_id": {}
+  },
+  "/chat/frontend/v1/business-profiles/{business_profile_id}/ad-accounts/connect-operations": {
+    "operation_id": {}
+  },
+  "/files/library/saved-chat-messages": {
+    "file": {},
+    "favorite_id": {},
+    "favorited_at": {}
+  },
+  "/files/library/files/{library_file_id}/deep-research/tools/{tool_name}": {
+    "meta": {}
+  },
+  "/chat/frontend/v1/business-profiles/search": {
+    "results": [],
+    "local_results": []
+  },
+  "/aip/connectors/links/{link_id}": {
+    "id": {}
+  },
+  "/aip/connectors/links": {
+    "id": {}
+  },
+  "/hermes/agent/{agent_id}/files/nodes": {
+    "node": {},
+    "file": {}
+  },
+  "/hermes/agent/{agent_id}/files/upload-sessions": {
+    "upload_url": {},
+    "session_id": {},
+    "draft_revision": {}
+  },
+  "/hermes/skills/upload": {
+    "id": {}
+  },
+  "/hermes/slack/join_channel": {
+    "agent_handle": {}
+  },
+  "/hermes/agent/{agent_id}/slack_handle": {
+    "agent_handle": {}
+  },
+  "/pages/{page_id}/mentions/access": {
+    "can_share": {},
+    "items": {}
+  },
+  "/files/library/sites/{project_id}": {
+    "id": {}
+  },
+  "/files/library/files/{library_file_id}/opened": {
+    "id": {}
+  },
+  "/quorum/preverify_npi": {
+    "name": {}
+  },
+  "/accounts/create_quorum_workspace": {
+    "workspace_id": {}
+  },
+  "/files/library/recents": {
+    "items": []
+  },
+  "/files/library/files/{library_file_id}/thumbnail": {
+    "thumbnail_url": {}
+  }
+}
