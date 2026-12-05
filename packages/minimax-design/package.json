@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/agent-minimax-design",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "MiniMax Design as a Magpie agent, with native text/image/video/speech model sync and Library skills/MCP",
   "type": "module",
   "main": "./index.mjs",
@@ -9,5 +9,5 @@
   "license": "MIT",
   "repository": { "type": "git", "url": "git+https://github.com/magpie-community/plugins.git", "directory": "packages/minimax-design" },
   "magpie": { "agent": "./minimax-design.agent.js", "icon": "https://design.minimax.io/favicon.ico",
-    "options": { "imageRoutes": {}, "mediaParameters": {}, "mediaRequests": {}, "mediaModelAllowlist": {}, "pausedMediaProviders": [] } }
+    "options": { "edition": "auto", "imageRoutes": {}, "mediaParameters": {}, "mediaRequests": {}, "mediaModelAllowlist": {}, "pausedMediaProviders": [] } }
 }

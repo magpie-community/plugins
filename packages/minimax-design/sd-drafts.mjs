@@ -210,13 +210,15 @@ export function previewIndexer(paths, refresh) {
   }
 }
 
-export function draftTool(paths, connection, refresh) {
+export function draftTool(getPaths, connection, refresh) {
   return {
     description: "Design SD 样片记录及正片查询。仅在用户看过样片并明确确认另行计费后才可以升级。",
     args: { type: "object", properties: { action: { type: "string", enum: ["save", "preview", "upgrade", "result"] },
       route: { type: "string", enum: [local, remote] }, job: { type: "string" }, handle: { type: "string" },
       confirm: { type: "boolean" } }, required: ["action", "route"], additionalProperties: false },
     async execute({ action, route, job, handle, confirm }, context) {
+      const paths = getPaths()
+      if (!paths) throw new Error("MiniMax Design 尚未初始化，请检查版本选择。")
       const origin = source(paths, connection(paths), route)
       if (!origin) throw new Error("原 Magpie 来源不可用。")
       const { folder } = origin

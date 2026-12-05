@@ -1,5 +1,19 @@
 # Compatibility record
 
+## macOS Global and domestic configuration — December 5, 2026
+
+Both official 4.0.20 editions were launched on Apple Silicon. Under
+`~/Library/Application Support/@hilo/`, domestic creates `desktop/hub-config.json`;
+Global creates `MiniMax Hub Global/hub-config-global.json` and can also leave
+an empty `desktop/` directory.
+
+With stock Magpie 0.1.5730 and disposable Mac homes, connect and disconnect
+were exercised for domestic only, Global only and both installed (each
+explicit choice). Magpie restored a pre-existing provider in the selected
+file; the other edition's file remained absent or byte-for-byte unchanged.
+The installed Global 4.0.20 validator accepted the generated text provider.
+This does not establish Global GUI, inference, media or Library acceptance.
+
 ## Speech error handling — November 28, 2026
 
 With plugin 0.4.4, the macOS Design executor rejects a JSON response to a
@@ -121,8 +135,9 @@ paths follow the observed Design 4.x layout.
 ## Boundaries
 
 - Linux is refused explicitly; Windows paths are not expanded there.
-- The tested desktop is the domestic production edition. Global, staging,
-  test and development profiles have separate storage and are not targeted.
+- Global configuration support is macOS only. Staging, test and development
+  profiles are not targeted. The media and Library acceptance below concerns
+  the domestic production build unless otherwise noted.
 - New user skills may initially be disabled by Design. Library manages
   placement/removal; Design retains its own permission toggle.
 - The companion saves Library MCP services to the encrypted native vault

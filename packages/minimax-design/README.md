@@ -6,12 +6,33 @@
 magpie plugin add @magpie-community/agent-minimax-design
 ```
 
-**macOS and Windows, domestic production edition.** Uses Magpie's existing
-Agent and companion plugin interfaces; no modified Magpie build is required.
+**macOS: domestic and Global production editions. Windows: domestic edition.**
+Start the intended edition once, then quit it. On macOS the companion looks
+for its native configuration file, not the `.app` name or an empty directory:
+
+| Edition | File under `~/Library/Application Support/@hilo/` |
+| --- | --- |
+| Domestic | `desktop/hub-config.json` |
+| Global | `MiniMax Hub Global/hub-config-global.json` |
+
+The `edition` plugin option defaults to `auto`. If both files exist and
+there is no previous binding, set `edition` to `domestic` or `global` in
+plugin Options before connecting. Wait for the status tool to report
+`path: synced` before using `magpie minimax-design provider magpie`: forcing
+the CLI while unbound can create an ordinary `~/.minimax-design` directory
+instead of editing either edition. Only one edition is managed at a time.
 The companion creates `~/.minimax-design` as a directory link to Design's
-existing data directory (a junction on Windows). The Agent and Library use
-that shared path to edit the original files. No configuration is copied.
-An occupied path is reported without replacing it. Linux is unsupported.
+existing data directory (a junction on Windows). For Global, it also creates
+a relative `hub-config.json` link beside `hub-config-global.json`; Magpie
+writes through it. No configuration is copied. Occupied paths are never
+replaced. Linux is unsupported.
+
+An existing binding stays on its edition even if you install the other one.
+To switch, quit Design, withdraw any Library items, disconnect the current
+Agent and let cleanup finish. Stop Magpie, verify `~/.minimax-design` is
+the old directory **symlink**, and unlink only that link, not its target.
+Set `edition` to the new edition before reconnecting. The same procedure
+applies if an older plugin bound to the empty domestic folder on a Global Mac.
 
 Quit MiniMax Design, switch the agent on in Magpie's Agents page, then
 start Design and pick a model under **Magpie**. Disconnecting restores the
@@ -40,7 +61,7 @@ Library controls as other agents:
   New skills may need enabling in Design; existing permissions are preserved.
 - Library stages OpenCode-format MCP definitions in
   `~/.minimax-design/library-mcp.json`. With Design closed, the companion
-  saves them into the native encrypted `customMcpVault` in `hub-config.json`.
+  saves them into the native encrypted `customMcpVault` in the selected config.
   Design loads those saved records and manages runtime connections on restart.
   Pending changes wait while Design runs; media refresh continues.
 - Native MCP toggles are preserved until Library explicitly changes its
@@ -162,11 +183,9 @@ Image outputs and authenticated video downloads go through Design's media
 executor. No separate generation service is installed. Changing the model
 list does not submit generation jobs or incur inference charges.
 
-On macOS the data directory is
-`~/Library/Application Support/@hilo/desktop`; on Windows it is
-`%APPDATA%\@hilo\desktop`. Detection uses the data directory so moving the
-app between `/Applications` and `~/Applications` does not break it.
-Start Design once before connecting.
+On Windows the data directory remains `%APPDATA%\@hilo\desktop`.
+Moving the Mac app between `/Applications` and `~/Applications` does not
+change the native configuration path.
 If Design was first launched after installing the plugin, the running companion
 creates the shared entry on its next check.
 When upgrading from 0.4.1 or an older local package, quit Design and disconnect
@@ -196,8 +215,8 @@ separate streaming adapter and is not imported by this release.
 
 ## How it works
 
-Design keeps custom models in `hub-config.json` under that data directory,
-at `config.customModels.<id>`:
+Design keeps custom models in the edition's configuration file at
+`config.customModels.<id>`:
 
 ```json
 {

@@ -12,31 +12,56 @@ const adapter = fs.readFileSync(new URL("./media.adapter.js", import.meta.url), 
 const digest = (value) => createHash("sha256").update(value).digest("hex").slice(0, 24)
 const validModelID = (value) => typeof value === "string" && value.length > 0 && value.length <= 256 &&
   value.trim() === value && !/[\u0000-\u001f\u007f]/.test(value)
+const isNativeConfig = (file) => fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() === true
 
-export function mediaPaths(home = os.homedir(), platform = process.platform, appData = process.env.APPDATA) {
+export function mediaPaths(home = os.homedir(), platform = process.platform, appData = process.env.APPDATA, edition = "auto") {
   if (platform !== "darwin" && platform !== "win32") throw new Error("MiniMax Design requires macOS or Windows.")
   if (platform === "win32" && !appData) throw new Error("APPDATA is required on Windows.")
-  const data = platform === "darwin"
-    ? path.join(home, "Library/Application Support/@hilo/desktop")
-    : path.join(appData, "@hilo/desktop")
+  if (!["auto", "domestic", "global"].includes(edition)) throw new Error("edition must be auto, domestic or global.")
+  if (edition === "global" && platform !== "darwin") throw new Error("Global edition support requires macOS.")
+  const root = path.join(platform === "darwin" ? path.join(home, "Library/Application Support") : appData, "@hilo")
+  const domestic = path.join(root, "desktop", "hub-config.json")
+  const global = path.join(root, "MiniMax Hub Global", "hub-config-global.json")
+  const entry = path.join(home, ".minimax-design")
+  let control = edition === "global" ? global : domestic
+  if (platform === "darwin" && edition === "auto" && isNativeConfig(global)) {
+    if (!isNativeConfig(domestic)) control = global
+    else {
+      // Keep an existing binding so disconnect can restore the same edition.
+      const bound = fs.lstatSync(entry, { throwIfNoEntry: false })?.isSymbolicLink() && fs.realpathSync(entry)
+      if (bound === fs.realpathSync(path.dirname(global))) control = global
+      else if (bound !== fs.realpathSync(path.dirname(domestic))) {
+        throw new Error("Both MiniMax Design editions are initialized. Set the plugin option edition to domestic or global.")
+      }
+    }
+  }
+  const data = path.dirname(control)
   const configHome = path.isAbsolute(process.env.XDG_CONFIG_HOME ?? "") ? process.env.XDG_CONFIG_HOME : path.join(home, ".config")
-  return { control: path.join(data, "hub-config.json"), store: path.join(data, "media-models"),
-    stash: path.join(configHome, "magpie", "stash.json"), agentControl: path.join(home, ".minimax-design", "hub-config.json"),
+  return { platform, control, store: path.join(data, "media-models"),
+    stash: path.join(configHome, "magpie", "stash.json"), agentControl: path.join(entry, "hub-config.json"),
     state: path.join(data, ".magpie-media", "ownership.json") }
 }
 
 export function prepareAgentPath(paths, home = os.homedir()) {
   const target = path.dirname(paths.control)
-  if (!fs.existsSync(target)) return false
+  const initialized = paths.platform === "darwin" ? isNativeConfig(paths.control) : fs.existsSync(target)
+  if (!initialized) return false
   const entry = path.join(home, ".minimax-design")
   const existing = fs.lstatSync(entry, { throwIfNoEntry: false })
-  if (existing) {
-    if (!existing.isSymbolicLink() || fs.realpathSync(entry) !== fs.realpathSync(target)) {
-      throw new Error(`MiniMax Design agent path is occupied: ${entry}`)
-    }
-    return true
+  if (existing && (!existing.isSymbolicLink() || fs.realpathSync(entry) !== fs.realpathSync(target))) {
+    throw new Error(`MiniMax Design agent path is occupied: ${entry}. Disconnect before changing editions.`)
   }
-  fs.symlinkSync(target, entry, process.platform === "win32" ? "junction" : "dir")
+  // Magpie follows the final file symlink for atomic JSON writes. Design itself
+  // continues to read and replace the native file, never the alias.
+  if (path.basename(paths.control) !== "hub-config.json") {
+    const alias = path.join(target, "hub-config.json")
+    const current = fs.lstatSync(alias, { throwIfNoEntry: false })
+    if (!current) fs.symlinkSync(path.basename(paths.control), alias)
+    else if (!current.isSymbolicLink() || fs.realpathSync(alias) !== fs.realpathSync(paths.control)) {
+      throw new Error(`MiniMax Design config alias is occupied: ${alias}`)
+    }
+  }
+  if (!existing) fs.symlinkSync(target, entry, process.platform === "win32" ? "junction" : "dir")
   return true
 }
 

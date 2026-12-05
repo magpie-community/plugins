@@ -55,7 +55,7 @@ function fixture(t) {
     }
     return Response.json({ result: { content: [{ text: JSON.stringify(data) }] } })
   }
-  const execute = args => draftTool(paths, () => gateway, () => state.refresh++).execute({ route: local, ...args }, {})
+  const execute = args => draftTool(() => paths, () => gateway, () => state.refresh++).execute({ route: local, ...args }, {})
   const load = async (route = local) => {
     const catalogue = [local, remote].map(ref => ({ ref, route: local, type: "video", name: "Seedance 2.5 Draft · 小云雀", images: true }))
     applyMedia(paths, gateway, catalogue)

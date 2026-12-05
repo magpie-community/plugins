@@ -9,7 +9,7 @@ const instance = Symbol.for("magpie.minimax-design.media.v1")
 
 export default async function MiniMaxDesignMediaPlugin(_input, options = {}) {
   if (globalThis[instance]) return {}
-  const paths = mediaPaths()
+  let paths
   let running = false
   let lastConnection
   let lastRefresh = 0
@@ -17,7 +17,7 @@ export default async function MiniMaxDesignMediaPlugin(_input, options = {}) {
   const status = { path: "pending", skills: "pending", mcp: "pending", media: "pending" }
   let mediaModels = 0
   let config
-  const indexPreviews = previewIndexer(paths, () => { lastRefresh = 0 })
+  let indexPreviews
   async function run(name, sync) {
     try {
       const result = await sync()
@@ -42,7 +42,20 @@ export default async function MiniMaxDesignMediaPlugin(_input, options = {}) {
     if (running) return
     running = true
     try {
-      if (!await run("path", () => prepareAgentPath(paths))) return
+      const ready = await run("path", () => {
+        const selected = mediaPaths(os.homedir(), process.platform, process.env.APPDATA, options.edition)
+        if (!prepareAgentPath(selected)) return false
+        if (paths?.control !== selected.control) {
+          indexPreviews = previewIndexer(selected, () => { lastRefresh = 0 })
+          lastRefresh = 0
+        }
+        paths = selected
+        return true
+      })
+      if (!ready) {
+        paths = undefined
+        return
+      }
       await run("skills", () => syncSkills({
         staging: path.join(path.dirname(paths.control), "library-skills"),
         target: path.join(os.homedir(), "Movies/Hub/skills"),
@@ -74,14 +87,14 @@ export default async function MiniMaxDesignMediaPlugin(_input, options = {}) {
   timer.unref()
   globalThis[instance] = timer
   process.once("exit", () => {
-    try { if (!connection(paths)) applyMedia(paths, null, []) }
+    try { if (paths && !connection(paths)) applyMedia(paths, null, []) }
     catch { console.error("[minimax-design] Media cleanup pending; ownership record retained.") }
   })
   await tick()
   return {
     config(value) { config = value; lastRefresh = 0 },
     tool: {
-      sd_draft: draftTool(paths, connection, () => { lastRefresh = 0 }),
+      sd_draft: draftTool(() => paths, connection, () => { lastRefresh = 0 }),
       status: {
         description: "Read MiniMax Design's Magpie media and Library sync status.",
         args: { type: "object", properties: {}, additionalProperties: false },
