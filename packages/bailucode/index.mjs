@@ -656,19 +656,13 @@ async function claimOne(cookie, target, ticket, fetchImpl = fetchImplGlobal) {
 // A fetch that always talks direct: node:https does not read the proxy env, so
 // the proxy flapping cannot take the wallet or the model list down with it.
 // Same response surface as fetch for the fields this plugin uses.
-// Direct first, then the proxy environment: on this network each path has
-// been the only working one for days at a time, so the plugin tries both.
-async function fetchEither(url, init = {}) {
-  try {
-    return await directFetch(url, init)
-  } catch (directError) {
-    if (typeof globalThis.fetch !== "function") throw directError
-    const viaProxy = await globalThis.fetch(url, init).catch((error) => {
-      error.message = `${directError.message}; then ${error.message}`
-      throw error
-    })
-    return viaProxy
-  }
+// A proxy the user configured is their routing, not a fallback: when the
+// environment names one, every request goes through it (model calls too), and
+// direct is used only when nothing is configured.
+function proxyConfigured(env = process.env) {
+  return Boolean(
+    env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy || env.ALL_PROXY || env.all_proxy
+  )
 }
 
 function directFetch(url, init = {}) {
@@ -712,7 +706,6 @@ function plainHeaders(headers) {
         method: init.method || "GET",
         headers: plainHeaders(init.headers),
         agent: false,
-        family: 4, // the portal's IPv6 answers time out from this network
         timeout: 30_000,
       },
       (res) => {
@@ -749,6 +742,18 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
     try {
       client?.app?.log?.({ body: { service: "bailucode", level: "info", message } })
     } catch {}
+  }
+  const envFetch = typeof options.envFetch === "function" ? options.envFetch : (...args) => globalThis.fetch(...args)
+  const direct = typeof options.directFetch === "function" ? options.directFetch : directFetch
+  const proxySet = typeof options.proxyConfigured === "boolean" ? options.proxyConfigured : proxyConfigured()
+  async function fetchEither(url, init = {}) {
+    if (proxySet) return envFetch(url, init)
+    try {
+      return await direct(url, init)
+    } catch (directError) {
+      if (typeof envFetch !== "function") throw directError
+      return envFetch(url, init)
+    }
   }
   const fetchImpl = typeof options.fetch === "function" ? options.fetch : fetchEither
   const signInWithBrowser = typeof options.browserSignIn === "function" ? options.browserSignIn : browserSignIn
@@ -1102,6 +1107,7 @@ export const _internal = {
   fmtCN,
   cookieHeader,
   sessionWindows,
+  proxyConfigured,
   workingKey,
   parseDevToolsPort,
   SESSION_CANDIDATES,
