@@ -4722,3 +4722,19 @@ test("paste login: a code 0 profile that names no user is rejected", async () =>
     } finally { up.restore() }
   }
 })
+
+// 评审建议：明确拒绝优先。profile 给出身份也不能推翻「每个积分 host 都拒绝」。
+test("paste login: a profile naming a user cannot outweigh every credit host refusing", async () => {
+  const up = pasteUpstream({
+    wallets: UNAUTH,
+    profile: () => Response.json({ code: 0, msg: "ok", data: { user_id: "u-1", user_name: "Pasted" } }),
+  })
+  try {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    const started = await pasteOf(hooks).authorize({ accessToken: "not-a-jwt", refreshToken: "" })
+    let threw
+    try { await started.callback() } catch (e) { threw = e }
+    expect(threw).toBeInstanceOf(Error)
+    expect(threw.message).toContain("已被上游拒绝")
+  } finally { up.restore() }
+})

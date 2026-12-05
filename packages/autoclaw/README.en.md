@@ -27,18 +27,16 @@ Like the official client (AutoClaw 2.5.3), the model list is read live from the 
 
 ```sh
 magpie plugin add @magpie-community/opencode-autoclaw-auth
-magpie plugin login autoclaw                   # Google / z.ai web sign-in
-magpie plugin login autoclaw-cn                # phone SMS
-magpie plugin login autoclaw "AutoClaw 粘贴 accessToken 登录"   # paste an access token
+magpie plugin login autoclaw "AutoClaw 网页登录（Google / z.ai）"   # Google / z.ai web sign-in
+magpie plugin login autoclaw-cn "AutoClaw 手机验证码登录（国内）"   # phone SMS
+magpie plugin login autoclaw "AutoClaw 粘贴 accessToken 登录"      # paste an access token
 magpie provider test autoclaw zai_auto
 magpie quota                                   # credit balance
 ```
 
 OpenCode works the same way (`opencode auth login`). Sign-ins are kept in magpie's `plugin-auth.json` (mode 600) or OpenCode's `auth.json`.
 
-**Pasting an access token**: when you already hold a working AT (from the web app or the desktop client) you can skip both the SMS code and the local OAuth and paste it straight in. A `Bearer ` prefix is stripped for you; the refresh token may be left empty. A pasted token has to be **positively confirmed by the upstream** before it is accepted — an invalid token answers `HTTP 200 + {"code":410000,"msg":"Please log in to continue."}` rather than 401/403, so judging by status code alone would sign in any string at all; the plugin requires the credit endpoint to answer `code === 0`, or the user-profile to name an identity, and refuses when neither holds. A token whose own JWT `exp` has passed is refused before any request is sent.
-
-> **An account with no refresh token necessarily drops out at `exp`**: with no RT to spend, `auth.refresh` raises `signIn: "expired"` and says to paste again, and the host returns to the sign-in page. Accounts that do bring an RT keep rotating as before.
+**Pasting an access token**: when you already hold a working AT (from the web app or the desktop client) you can skip both the SMS code and the local OAuth and paste it straight in; a `Bearer ` prefix is stripped for you. The refresh token may be left empty — **without one, you sign in again when the token expires**; accounts that do bring an RT keep rotating as before. A pasted token is confirmed with the upstream first, and an invalid one is refused. On the command line, leaving the method out makes magpie list both sign-in methods to pick from.
 
 **The chat endpoint**: `POST {host}/autoclaw-proxy/proxy/autoclaw/v1/chat/completions`, authenticated with `X-Authorization: Bearer <access token>` (separate from the headers the sign-in/credit endpoints use). Access tokens rotate before they expire — the refresh token is one-time, the `auth.refresh` hook is serialized by magpie, in-flight refreshes for the same token are shared (reused within 60 s), so **a refresh token is never spent twice**; every rotation lands in an in-memory fallback, so a failed write-back loses nothing.
 

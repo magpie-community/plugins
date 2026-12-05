@@ -2434,7 +2434,9 @@ function pasteTokenMethod(homeHost, providerId) {
         async callback() {
           const probe = await probePastedToken(access, hosts);
           const profile = await fetchUserProfile(access, homeHost, undefined, refresh || undefined);
-          if (!probe.ok && !profile) {
+          // 明确拒绝优先：每个积分 host 都说 410000 / 401 / 403 时，
+          // profile 就算给出了身份也不算数
+          if (probe.refused || (!probe.ok && !profile)) {
             throw new Error(probe.refused
               ? "AutoClaw: 粘贴的 accessToken 已被上游拒绝（未登录 410000 / 401），请重新获取"
               : "AutoClaw: 粘贴的 accessToken 无法通过校验（上游未确认身份），请重新获取");
