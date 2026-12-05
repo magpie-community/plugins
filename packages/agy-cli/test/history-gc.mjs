@@ -196,6 +196,17 @@ test("only sessions opened are written down; a resume moves one on", async () =>
   }
 })
 
+// plugins#2059: a quota read agy -p refuses starts agy acp for the tier
+// (usage.mjs's servedQuota), and its session/new leaves a session too.
+// test/usage.mjs checks that its id and folder are handed to onSession;
+// this checks that the bridge's usage reader hands them to noteSession.
+test("the usage reader hands the session it opens for the tier to the record", () => {
+  const source = fs.readFileSync(new URL("../index.mjs", import.meta.url), "utf8")
+  const call = source.match(/createUsageReader\(findAgy, \{[^\n]*\}\)/)
+  assert.ok(call, "index.mjs's createUsageReader call not found")
+  assert.match(call[0], /\bonSession: noteSession\b/)
+})
+
 test("the retention: max(48h, twice the resume time), its env and option, 0 off", () => {
   assert.equal(historyTtlMs({}, {}, 6 * HOUR), 48 * HOUR)
   assert.equal(historyTtlMs({}, {}, 30 * HOUR), 60 * HOUR)

@@ -12195,7 +12195,7 @@ function readUsageOf(home, email = "", printOnly = false, asked = false, renew =
     // agy acp, when the reading starts one (usage.mjs's servedQuota), is
     // run as a turn's is: the same flags and client name
     const acpArgs = async (agy) => [...await noDefaultCustomizationsArgs(agy), ...await telemetryArgs(agy)]
-    usageReaders.set(key, (read = createUsageReader(findAgy, { geminiDir: usageGeminiDir, usageDir: (source) => usageOnlyDir(source), quietSummaries, acpArgs, clientInfo: CLIENT_INFO })))
+    usageReaders.set(key, (read = createUsageReader(findAgy, { geminiDir: usageGeminiDir, usageDir: (source) => usageOnlyDir(source), quietSummaries, acpArgs, clientInfo: CLIENT_INFO, onSession: noteSession })))
   }
   return inAccount(home, async () => {
     if (email) {
