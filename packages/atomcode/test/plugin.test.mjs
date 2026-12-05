@@ -1626,6 +1626,62 @@ test("loader：凭证类 403 会续期一次，额度类 403 保留登录且不�
   }
 });
 
+test("loader：空 body 的 403（网关侧裸拒绝）在退避后原样重发一次", async () => {
+  const chatResponses = [
+    { status: 403, body: "" },
+    { status: 200, body: "{}" },
+  ];
+  const bareStub = stubFetch({ chatResponses });
+  try {
+    const plugin = await AtomCodePlugin(
+      {},
+      { autoVersion: false, statusForbiddenBackoffMs: 1 },
+    );
+    const { fetch: patched } = await plugin.auth.loader(async () => ({
+      ...AUTH,
+      refresh: "must-not-refresh",
+      expires: Date.now() + 3600_000,
+    }));
+    const response = await patched(`${GATEWAY}/chat/completions`, {
+      method: "POST",
+      body: "{}",
+    });
+    assert.equal(response.status, 200);
+    const chatCalls = bareStub.calls.filter((call) => call.url.includes("chat/completions"));
+    assert.equal(chatCalls.length, 2, "首发 + 一次退避重发");
+  } finally {
+    bareStub.restore();
+  }
+});
+
+test("loader：statusForbiddenBackoffMs 为 0 时不重发裸 403", async () => {
+  const chatResponses = [
+    { status: 403, body: "" },
+    { status: 200, body: "{}" },
+  ];
+  const zeroStub = stubFetch({ chatResponses });
+  try {
+    const plugin = await AtomCodePlugin(
+      {},
+      { autoVersion: false, statusForbiddenBackoffMs: 0 },
+    );
+    const { fetch: patched } = await plugin.auth.loader(async () => ({
+      ...AUTH,
+      refresh: "must-not-refresh",
+      expires: Date.now() + 3600_000,
+    }));
+    const response = await patched(`${GATEWAY}/chat/completions`, {
+      method: "POST",
+      body: "{}",
+    });
+    assert.equal(response.status, 403, "backoff 为 0 → 不重发，403 直接回宿主");
+    const chatCalls = zeroStub.calls.filter((call) => call.url.includes("chat/completions"));
+    assert.equal(chatCalls.length, 1, "只首发一次");
+  } finally {
+    zeroStub.restore();
+  }
+});
+
 test("usage：重启后网络失败返回磁盘上的 stale 额度而不是清空窗口", async () => {
   const directory = await mkdtemp(join(tmpdir(), "atomcode-stale-usage-"));
   const first = stubFetch({ statusBody: VALID_STATUS });
@@ -1703,6 +1759,115 @@ test("usage：额度类 403 不把账号标记为 expired", async () => {
     }));
     assert.notEqual(usage.signIn, "expired");
     assert.equal(usage.signIn, "kept");
+    assert.equal(stub.calls.filter((call) => call.url.includes("oauth/refresh")).length, 0);
+  } finally {
+    stub.restore();
+  }
+});
+
+test("usage：单发 403 退避后重试一次，成功则照常返回", async () => {
+  const stub = stubFetch({
+    statusResponses: [
+      { status: 403, body: JSON.stringify({ message: "forbidden" }) },
+      { status: 200, body: JSON.stringify(VALID_STATUS) },
+    ],
+  });
+  try {
+    const plugin = await AtomCodePlugin(
+      {},
+      { locale: "en", autoVersion: false, statusForbiddenBackoffMs: 1 },
+    );
+    const usage = await plugin.auth.usage(async () => AUTH);
+    assert.equal(usage.plan, "CodingPlan Lite-体验版", "重试成功后返回正常额度");
+    assert.equal(usage.error, undefined);
+    const statusCalls = stub.calls.filter((call) => call.url.includes("status-v2"));
+    assert.equal(statusCalls.length, 2, "首发 403 + 退避重试一次");
+    assert.equal(stub.calls.filter((call) => call.url.includes("oauth/refresh")).length, 0, "非凭据 403 不触发续期");
+  } finally {
+    stub.restore();
+  }
+});
+
+test("usage：403 重试仍失败时才落 stale，且账号保持 kept", async () => {
+  const stub = stubFetch({
+    statusBody: { message: "forbidden" },
+    statusStatus: 403,
+  });
+  try {
+    const plugin = await AtomCodePlugin(
+      {},
+      { locale: "en", autoVersion: false, statusForbiddenBackoffMs: 1 },
+    );
+    const usage = await plugin.auth.usage(async () => AUTH);
+    assert.equal(usage.signIn, "kept");
+    assert.ok(usage.error, "重试仍失败时返回错误信息");
+    const statusCalls = stub.calls.filter((call) => call.url.includes("status-v2"));
+    assert.equal(statusCalls.length, 2, "首发 + 一次退避重试，共两次");
+  } finally {
+    stub.restore();
+  }
+});
+
+test("usage：statusForbiddenBackoffMs:0 完全跳过重试（不只是不等待）", async () => {
+  const stub = stubFetch({
+    statusBody: { message: "forbidden" },
+    statusStatus: 403,
+  });
+  try {
+    const plugin = await AtomCodePlugin(
+      {},
+      { locale: "en", autoVersion: false, statusForbiddenBackoffMs: 0 },
+    );
+    const usage = await plugin.auth.usage(async () => AUTH);
+    assert.equal(usage.signIn, "kept");
+    const statusCalls = stub.calls.filter((call) => call.url.includes("status-v2"));
+    assert.equal(statusCalls.length, 1, "backoff 为 0 → 不重试，只首发一次");
+  } finally {
+    stub.restore();
+  }
+});
+
+test("usage：凭据类 403 且无 refresh token → 立即 expired，不重试不 sleep", async () => {
+  const stub = stubFetch({
+    statusBody: { message: "invalid token" },
+    statusStatus: 403,
+  });
+  try {
+    const plugin = await AtomCodePlugin(
+      {},
+      { locale: "en", autoVersion: false, statusForbiddenBackoffMs: 0 },
+    );
+    const usage = await plugin.auth.usage(async () => ({
+      ...AUTH,
+      refresh: undefined,
+      expires: Date.now() + 3600_000,
+    }));
+    assert.equal(usage.signIn, "expired", "凭据被拒且无法续期 → expired");
+    const statusCalls = stub.calls.filter((call) => call.url.includes("status-v2"));
+    assert.equal(statusCalls.length, 1, "只首发一次，不退避重试");
+  } finally {
+    stub.restore();
+  }
+});
+
+test("usage：权益类 403（配额文案）不退避重试，只调一次", async () => {
+  const stub = stubFetch({
+    statusBody: { message: "CodingPlan quota exhausted" },
+    statusStatus: 403,
+  });
+  try {
+    const plugin = await AtomCodePlugin(
+      {},
+      { locale: "en", autoVersion: false, statusForbiddenBackoffMs: 0 },
+    );
+    const usage = await plugin.auth.usage(async () => ({
+      ...AUTH,
+      refresh: "r",
+      expires: Date.now() + 3600_000,
+    }));
+    assert.equal(usage.signIn, "kept", "权益类 403 不是凭据失败");
+    const statusCalls = stub.calls.filter((call) => call.url.includes("status-v2"));
+    assert.equal(statusCalls.length, 1, "真没额度时每次轮询只调一次，不白白重试");
     assert.equal(stub.calls.filter((call) => call.url.includes("oauth/refresh")).length, 0);
   } finally {
     stub.restore();
