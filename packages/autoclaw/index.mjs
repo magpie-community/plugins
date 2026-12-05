@@ -2367,6 +2367,96 @@ function rewriteManagedBody(body) {
   return { payload, model };
 }
 
+/**
+ * 粘贴的 token 要正向证明有效：上游对无效 token 回的是 HTTP 200 +
+ * {"code":410000,"msg":"Please log in to continue."}，不是 401/403，
+ * 所以只看状态码会把垃圾 token 放进来。
+ */
+async function probePastedToken(accessToken, hosts) {
+  let refused = 0;
+  const unique = dedupe(hosts);
+  for (const host of unique) {
+    try {
+      const res = await fetch(host + WALLETS_PATH, {
+        method: "GET",
+        headers: bizHeaders(accessToken),
+        redirect: "error",
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (res.status === 401 || res.status === 403) {
+        refused++;
+        try { res.body?.cancel?.(); } catch {}
+        continue;
+      }
+      const payload = await res.json().catch(() => null);
+      if (payload && payload.code === 0) return { ok: true, refused: false };
+      if (payload && payload.code === 410000) refused++;
+    } catch {}
+  }
+  return { ok: false, refused: refused === unique.length };
+}
+
+/**
+ * bareToken 先 trim 再剥前缀：粘贴内容只剩 "Bearer " 时 trim 成 "Bearer"，
+ * 前缀循环不再命中，会留下一个名为 "Bearer" 的假 token。粘贴框里这很常见。
+ */
+function pastedToken(v) {
+  const t = bareToken(v);
+  return /^bearer$/i.test(t) ? "" : t;
+}
+
+/**
+ * 粘贴 accessToken 登录：手上有可用 AT（网页/桌面端抓的）就能直接进，
+ * 不走验证码也不走本地 OAuth。refreshToken 可选——没有它 AT 到期即失效。
+ */
+function pasteTokenMethod(homeHost, providerId) {
+  const hosts = providerId === "autoclaw-cn" ? [CN_HOST, GLOBAL_HOST] : [GLOBAL_HOST, CN_HOST];
+  return {
+    type: "oauth",
+    label: "AutoClaw 粘贴 accessToken 登录",
+    async authorize(inputs) {
+      const access = pastedToken(inputs?.accessToken ?? "");
+      if (!access) throw new Error("请粘贴 accessToken（eyJ… 开头，可带 Bearer 前缀）");
+      const refresh = bareToken(inputs?.refreshToken ?? "");
+      const exp = jwtExpiresAtMs(access);
+      if (exp !== undefined && exp <= Date.now()) {
+        throw new Error(`AutoClaw: 粘贴的 accessToken 已过期（exp=${new Date(exp).toISOString()}），请重新获取`);
+      }
+      return {
+        url: "",
+        instructions: "已读取粘贴的 accessToken，正在校验账号…",
+        method: "auto",
+        async callback() {
+          const probe = await probePastedToken(access, hosts);
+          const profile = await fetchUserProfile(access, homeHost, undefined, refresh || undefined);
+          if (!probe.ok && !profile) {
+            throw new Error(probe.refused
+              ? "AutoClaw: 粘贴的 accessToken 已被上游拒绝（未登录 410000 / 401），请重新获取"
+              : "AutoClaw: 粘贴的 accessToken 无法通过校验（上游未确认身份），请重新获取");
+          }
+          const name = accountDisplayName(profile, "");
+          const expiresAt = exp ?? Date.now() + FALLBACK_EXPIRES_IN_S * 1000;
+          return {
+            type: "success",
+            access,
+            refresh,
+            expires: expiresAt - OAUTH_EXPIRY_SKEW_MS,
+            accountId: name || "已登录",
+            email: name || "已登录",
+            uid: profile?.userId ?? nonEmptyString(jwtClaim(access, "user_id")),
+          };
+        },
+      };
+    },
+    prompts: [
+      { type: "password", key: "accessToken", message: "accessToken（eyJ…，可带 Bearer 前缀）",
+        placeholder: "eyJhbGciOi...",
+        validate: (v) => (pastedToken(v) ? undefined : "必填") },
+      { type: "password", key: "refreshToken", message: "refreshToken（可选，有则自动续期）", required: false },
+    ],
+  };
+}
+
 function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod }) {
   return async ({ client }, options) => ({
     config: async (cfg) => {
@@ -2381,10 +2471,15 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
 
     auth: {
       provider: providerId,
-      methods: [loginMethod],
+      methods: [loginMethod, pasteTokenMethod(homeHost, providerId)],
 
       async refresh(auth) {
-        const t = await refreshShared(bareToken(auth.refresh), [homeHost]);
+        const spent = bareToken(auth.refresh);
+        // 粘贴登录的账号没有 RT：AT 到期就是登录失效，让宿主直接回到登录
+        if (!spent) {
+          throw Object.assign(new Error("AutoClaw: 粘贴的 accessToken 已过期，请重新粘贴登录"), { signIn: "expired" });
+        }
+        const t = await refreshShared(spent, [homeHost]);
         // 写回失败的续期已由内存兜底交给宿主，宿主会保存它：不必再在下次使用时写
         unsavedRenewals.delete(bareToken(auth.refresh));
         // 旧链路自动补签（signinOnUsage，默认关）：task-complete 只完成每日签到，
