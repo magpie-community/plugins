@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/opencode-qwen-token-plan-cookie-auth",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Qwen Token Plan (Cookie): user-pasted console-Cookie usage instead of built-in CLI device authorization, beside API-key models",
   "type": "module",
   "main": "./opencode.mjs",

@@ -110,7 +110,7 @@ is installed.
 ```sh
 magpie plugin add ./packages/qwen-token-plan-cookie
 # Or unpack a locally built archive and install its package directory:
-tar -xzf magpie-community-opencode-qwen-token-plan-cookie-auth-0.4.0.tgz
+tar -xzf magpie-community-opencode-qwen-token-plan-cookie-auth-0.4.1.tgz
 magpie plugin add ./package
 ```
 

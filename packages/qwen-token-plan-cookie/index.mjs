@@ -45,6 +45,7 @@ const DOCUMENTED_MODELS = [
   "deepseek-v4-pro",
   "deepseek-v4-pro-0813",
   "deepseek-v4-flash-0731",
+  "glm-5.4",
   "glm-5.3",
   "glm-5.2",
 ]
@@ -58,6 +59,7 @@ const EFFORTS = {
   "deepseek-v4-pro": ["high", "max"],
   "deepseek-v4-pro-0813": ["low", "high", "max"],
   "deepseek-v4-flash-0731": ["low", "high", "max"],
+  "glm-5.4": ["low", "high", "max"],
   "glm-5.3": ["low", "high", "max"],
   "glm-5.2": ["high", "max"],
 }
@@ -488,20 +490,32 @@ const MODEL_INFO = {
   "deepseek-v4-pro": { name: "DeepSeek V4 Pro", output: 384000, inputs: ["text"] },
   "deepseek-v4-pro-0813": { name: "DeepSeek V4 Pro 0813", output: 384000, inputs: ["text"] },
   "deepseek-v4-flash-0731": { name: "DeepSeek V4 Flash 0731", output: 384000, inputs: ["text"] },
+  "glm-5.4": { name: "GLM-5.4", context: 1048576, output: 131072, inputs: ["text", "image"] },
   "glm-5.3": { name: "GLM-5.3", output: 131072, inputs: ["text"] },
   "glm-5.2": { name: "GLM-5.2", output: 131072, inputs: ["text"] },
 }
 
+// A chat model /models names that this catalog doesn't know yet (#2085: the
+// plan took GLM-5.4 before this list did). Its row has only an id, so it is
+// offered as text-only, without efforts, until the catalog names it; the
+// plan's image, video and speech models never pass.
+const CHAT_FAMILY = /^(qwen\d|deepseek-|glm-|kimi-|minimax-)/i
+const NOT_CHAT = /(image|video|audio|tts|asr|realtime|omni|embed|rerank|ocr|[-.]vl\b|t2v|i2v|r2v)/i
+
+function newChatModel(id) {
+  return !DOCUMENTED_MODELS.includes(id) && CHAT_FAMILY.test(id) && !NOT_CHAT.test(id)
+}
+
 function modelRow(id, { internal = false } = {}) {
   const efforts = EFFORTS[id] ?? []
-  const image = !TEXT_ONLY.has(id)
+  const image = DOCUMENTED_MODELS.includes(id) && !TEXT_ONLY.has(id)
   const npm = "@ai-sdk/openai-compatible"
   const known = MODEL_INFO[id] ?? {}
   const inputs = known.inputs ?? (image ? ["text", "image"] : ["text"])
   const reasoning = known.inputs ? true : efforts.length > 0
   const base = {
     id,
-    name: known.name ?? modelName(id),
+    name: known.name ?? (DOCUMENTED_MODELS.includes(id) ? modelName(id) : id),
     reasoning,
     tool_call: true,
     attachment: image,
@@ -562,7 +576,9 @@ async function listModels(fetchImpl, auth, signal) {
   // /models also names image, audio and video models. This provider declares
   // only chat models; it never sends a media model through a chat endpoint.
   const ids = body.data.map((model) => model.id.trim())
-  return modelRows(DOCUMENTED_MODELS.filter((id) => ids.includes(id)), { internal: true })
+  const known = DOCUMENTED_MODELS.filter((id) => ids.includes(id))
+  const fresh = [...new Set(ids.filter(newChatModel))]
+  return modelRows([...known, ...fresh], { internal: true })
 }
 
 function failure(error) {
