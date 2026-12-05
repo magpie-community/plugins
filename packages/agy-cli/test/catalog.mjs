@@ -1762,6 +1762,90 @@ test("已登录时登录结果用 agy 存的 Google 账号命名，而不是一�
   })
 })
 
+// DistantGuy on Discord: magpie said "couldn't list its models: the
+// plugin couldn't get its vendor's list", its own guess, whatever kept the
+// list from being agy's: no agy, no sign-in, `agy models` failing, or agy
+// still answering. models() says which beside the fell-back mark.
+const FELL_BACK_WHY = Symbol.for("magpie.fellBackWhy")
+
+test("fell back 的目录说出为什么：没有 agy、没登录、agy models 失败、还在列、agy acp 还在答", async () => {
+  await withKit({ agyPath: null }, async (kit) => {
+    const got = await kit.models()
+    assert.equal(got[FELL_BACK], true)
+    assert.match(got[FELL_BACK_WHY], /^agy CLI not found \(looked in AGY_PATH, PATH, /)
+    assert.match(got[FELL_BACK_WHY], /Sign in again to have magpie install it/)
+  })
+  await withKit({ platform: "darwin", storedSignIn: "missing", modelsBehavior: DYNAMIC_OK }, async (kit) => {
+    await kit.models()
+    await warmed(kit)
+    const got = await kit.models()
+    assert.equal(got[FELL_BACK], true)
+    assert.equal(got[FELL_BACK_WHY], "agy isn't signed in, so it can't list this account's models. Sign in again.")
+    assert.equal(kit.modelsSpawns.length, 0, "没登录也跑了 agy models")
+    await warmed(kit)
+  })
+  await withKit({ modelsBehavior: { code: 1, stderr: "I1206 10:00:00.000000 1 log.go:1] noise\nError: failed to reach cloudcode-pa.googleapis.com: connection reset by peer\n" } }, async (kit) => {
+    await kit.models()
+    await warmed(kit)
+    const got = await kit.models()
+    assert.equal(got[FELL_BACK], true)
+    assert.equal(got[FELL_BACK_WHY], "`agy models` failed: Error: failed to reach cloudcode-pa.googleapis.com: connection reset by peer")
+    await warmed(kit)
+  })
+  await withKit({ modelsBehavior: { error: true } }, async (kit) => {
+    await kit.models()
+    await warmed(kit)
+    const got = await kit.models()
+    assert.equal(got[FELL_BACK], true)
+    assert.match(got[FELL_BACK_WHY], /^couldn't run agy at .+: spawn agy ENOENT \(test\)$/)
+    await warmed(kit)
+  })
+  await withKit({ modelsBehavior: { stdout: "" } }, async (kit) => {
+    await kit.models()
+    await warmed(kit)
+    const got = await kit.models()
+    assert.equal(got[FELL_BACK_WHY], "`agy models` listed no model for this account")
+    await warmed(kit)
+  })
+  await withKit(SLOW_AGY, async (kit) => {
+    const first = await kit.models()
+    assert.equal(first[FELL_BACK], true)
+    assert.equal(first[FELL_BACK_WHY], "agy is still listing this account's models (`agy models` takes a few seconds). Refresh the list in a moment.")
+    await warmed(kit)
+    const listed = await kit.models()
+    assert.equal(listed[FELL_BACK], undefined)
+    assert.equal(listed[FELL_BACK_WHY], undefined, "账号自己的目录还说了 fell back 的原因")
+  })
+  await withKit({ modelsBehavior: DYNAMIC_OK, sessionNewDelayMs: SLOW_MS, offeredModels: OFFERED_CLAUDE }, async (kit) => {
+    const refreshing = kit.refresh()
+    for (let i = 0; i < 300 && kit.acpSpawns.length === 0; i++) await sleep(10)
+    const first = await kit.models()
+    assert.equal(first[FELL_BACK], true)
+    assert.equal(first[FELL_BACK_WHY], "agy acp is still saying which models it offers this account. Refresh the list in a moment.")
+    await refreshing
+    await warmed(kit)
+  })
+})
+
+// a listing that failed is still said while the next one runs: one that
+// fails every time read as "still listing" on every ask
+test("agy models 一直失败：下一次在列时仍说上次失败的原因，列出来后不再说", async () => {
+  await withKit({ modelsBehavior: { code: 1, stderr: "Error: boom\n" } }, async (kit) => {
+    await kit.models()
+    await warmed(kit)
+    kit.modelsBehavior = { stdout: modelsOutput(BASE_MODEL_ROWS), delayMs: SLOW_MS }
+    kit.clock.advance(60_000)
+    const spawned = kit.modelsSpawns.length
+    const got = await kit.models()
+    assert.equal(kit.modelsSpawns.length, spawned + 1, "过了重试间隔没再问 agy models")
+    assert.equal(got[FELL_BACK_WHY], "`agy models` failed: Error: boom")
+    await warmed(kit)
+    const listed = await kit.models()
+    assert.equal(listed[FELL_BACK], undefined)
+    assert.equal(listed[FELL_BACK_WHY], undefined)
+  })
+})
+
 // agy 1.5.9 when Google answers 403 #3501 at its eligibility check (run
 // against a fake Code Assist, 11-16): every command, `agy models` included,
 // ends with this and exit 1. Three people on X got a fallback list, "model …

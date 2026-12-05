@@ -10,7 +10,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { ACCOUNT_DISABLED_REFUSED, agyRefusal, createUsageReader, isEligibilityRefusal, USAGE_RENEW_OPTION, usageRenewEnabled, verifyAskedAtSignIn, verifyLinkIn, verifyRefused } from "./usage.mjs"
 import { catalogRows, isOrchestrator, storeCatalogRows } from "./model-ids.mjs"
-import { anotherAccount, anotherSignIn, backgroundBlocked, cannotSignIn, forgetStoredSignIn, heldByAnother, homeForOwn, isKeptId, keepOwn, keptFor, keptOthers, notHeldError, ownerUnknown, signedInEmail, storedEmail, storedSignIn, storedSignInNow, unknownOwnerError, whoOf } from "./signin.mjs"
+import { OUT_OF_REACH, anotherAccount, anotherSignIn, backgroundBlocked, cannotSignIn, forgetStoredSignIn, heldByAnother, homeForOwn, isKeptId, keepOwn, keptFor, keptOthers, notHeldError, ownerUnknown, signedInEmail, storedEmail, storedSignIn, storedSignInNow, unknownOwnerError, whoOf } from "./signin.mjs"
 import { sanitizePatternFields } from "./re2-pattern.mjs"
 import { startLogin } from "./login.mjs"
 import { accountsDir, currentHome, dropHome, homeIdOfAuth, homeOf, inAccount, newHome, tokenFile } from "./account.mjs"
@@ -797,27 +797,49 @@ async function listOffered(agyPath, { ask = false } = {}) {
 }
 
 // ask: the list is being asked for (a sign-in, a refresh, or no list yet),
-// so agy acp may be asked in place of `agy models`; asked says it was.
+// so agy acp may be asked in place of `agy models`; asked says it was, and
+// asked.why says why a listing that gave no list gave none (notListedWhy).
 async function listAgyModels(agyPath, { ask = false, asked = {} } = {}) {
   // a listing nobody asked for doesn't run an agy that would start its own
   // Google sign-in (signin.mjs); the catalog it has stays
-  if (await backgroundBlocked()) return null
+  const blocked = await backgroundBlocked()
+  if (blocked) {
+    asked.why = blocked === OUT_OF_REACH ? blocked : `${blocked}, so it can't list this account's models. Sign in again.`
+    return null
+  }
   if (await gatewayListed(agyPath)) {
     asked.offer = ask
-    return listOffered(agyPath, { ask })
+    const list = await listOffered(agyPath, { ask })
+    if (!list) asked.why = "agy acp offered no model: agy is not signed in to Google. Sign in again."
+    return list
   }
   const { err, stdout, stderr, code, timedOut } = await execOnce(agyPath, await modelsArgs(agyPath), { timeoutMs: 15_000, unrefTimer: true })
   // null, not FALLBACK_MODELS: a failed listing must not overwrite a dynamic catalog.
   if (err || timedOut || code !== 0) {
-    if (err || timedOut) return null
+    if (err) {
+      asked.why = `couldn't run agy at ${agyPath}: ${err.message ?? err}`
+      return null
+    }
+    if (timedOut) {
+      asked.why = "`agy models` didn't answer in 15s. Refresh the list to ask it again."
+      return null
+    }
     const why = agyRefusal(`${stderr}\n${stdout}`)
     if (ask && isEligibilityRefusal(why)) asked.offer = true
     const served = await servedDespite(agyPath, why, { ask })
     noteRefusal(served ? "" : why)
+    if (!served) asked.why = why || `\`agy models\` failed: ${lastLine(stderr, stdout) || `exit ${code}`}`
     return served
   }
   noteRefusal("")
-  return parseAgyModels(stdout)
+  const list = parseAgyModels(stdout)
+  if (!list) asked.why = "`agy models` listed no model for this account"
+  return list
+}
+
+// lastLine is the last line agy wrote, its error as it says it.
+function lastLine(...outputs) {
+  return outputs.map(o => String(o ?? "").trim()).find(Boolean)?.split(/\r?\n/).map(l => l.trim()).filter(Boolean).at(-1) ?? ""
 }
 
 // plugins#1602 (cyclonevox: Google AI Pro, region SG): loadCodeAssist names
@@ -1045,6 +1067,8 @@ const OFFER_RECHECK_MS = 5 * 60 * 1000
 // - offerAskPromise, offeredGen: askOffer below.
 // - offerRecheckAt: when a request last put the offer in doubt
 //   (recheckOffer).
+// - listFailed: why the last listing gave no list ("" once one did), which
+//   models() tells magpie (notListedWhy).
 const modelStates = new Map()
 
 function ms() {
@@ -1061,6 +1085,7 @@ function ms() {
       offerAskPromise: null,
       offeredGen: 0,
       offerRecheckAt: null,
+      listFailed: "",
     }
     modelStates.set(home, state)
   }
@@ -1828,6 +1853,8 @@ function useAgyPath(agyPath) {
   if (ms().cachedModelCatalog.agyPath !== null) forgetOffered()
   ms().cachedModelCatalog = startingModelCatalog(agyPath)
   ms().modelCatalogRefreshPromise = null
+  // what another agy failed with isn't this one's
+  ms().listFailed = ""
 }
 
 function listKey(list) {
@@ -1842,6 +1869,7 @@ function storeListedCatalog(agyPath, list, lastAttemptAt) {
   saveCatalog(agyPath, { list })
   // The usage reader names ids on its windows from the catalog being served.
   storeCatalogRows(list)
+  ms().listFailed = ""
   ms().cachedModelCatalog = {
     agyPath,
     list,
@@ -1891,15 +1919,19 @@ async function loadModelCatalog(agyPath, { refresh = false } = {}) {
     // eligibility refusal agy acp serves anyway) agy acp is asked in its
     // place. The offer apart from that is asked on a refresh only.
     const asked = {}
+    const state = ms()
     const listing = listAgyModels(agyPath, { ask: true, asked }).then(async (list) => {
       if (list?.length && ms().cachedModelCatalog === current) {
         storeListedCatalog(agyPath, list, current.lastAttemptAt)
         // the user asked: what agy acp offers is asked too, unless the
         // listing asked it already (a gateway agy, an eligibility refusal)
         if (refresh && !asked.offer) await askOfferOnce(agyPath)
+      } else if (!list?.length && state.cachedModelCatalog === current) {
+        state.listFailed = asked.why || "`agy models` listed no model for this account"
       }
-    }).catch(() => {
+    }).catch((e) => {
       // Keep the last successful catalog, including dynamic-only models.
+      if (state.cachedModelCatalog === current) state.listFailed = `listing agy's models failed: ${e?.message ?? e}`
     }).finally(() => {
       if (ms().modelCatalogRefreshPromise === listing) ms().modelCatalogRefreshPromise = null
     })
@@ -1909,6 +1941,31 @@ async function loadModelCatalog(agyPath, { refresh = false } = {}) {
     await briefly(ms().modelCatalogRefreshPromise, refresh ? MODEL_CATALOG_REFRESH_WAIT_MS : MODEL_CATALOG_FAST_WAIT_MS)
   }
   return catalogOf(ms().cachedModelCatalog)
+}
+
+// notListedWhy is why models() serves no list of the account's own yet, in
+// words the user can act on: no agy, agy's last listing failed (and how),
+// or agy is still answering.
+function notListedWhy(agy) {
+  if (!agy) return agyNotFoundWhy()
+  const state = ms()
+  if (!state.cachedModelCatalog.isFallback) {
+    return "agy acp is still saying which models it offers this account. Refresh the list in a moment."
+  }
+  // a listing that failed says so while the next one runs: one that fails
+  // every time would otherwise read as still running
+  if (state.listFailed) return state.listFailed
+  if (state.modelCatalogRefreshPromise) {
+    return "agy is still listing this account's models (`agy models` takes a few seconds). Refresh the list in a moment."
+  }
+  return "agy hasn't listed this account's models yet. Refresh the list to ask it."
+}
+
+function agyNotFoundWhy() {
+  const where = process.platform === "win32"
+    ? "AGY_PATH, PATH, %LOCALAPPDATA%\\agy\\bin, %LOCALAPPDATA%\\Programs\\Antigravity\\bin, ~\\.local\\bin and ~\\.gemini\\bin"
+    : "AGY_PATH, PATH, ~/.local/bin, ~/.gemini/bin, /usr/local/bin and /opt/homebrew/bin"
+  return `agy CLI not found (looked in ${where}). Sign in again to have magpie install it, or install Antigravity CLI yourself: ${AGY_MANUAL}`
 }
 
 function modelLimits(id) {
@@ -12988,7 +13045,11 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
         // still running): a short offer frozen into magpie's list hid the
         // full one agy acp gave seconds later (plugins#1804).
         if (ms().cachedModelCatalog.isFallback || ((!ms().acpOfferedModels || ms().offeredStale) && (ms().modelCatalogRefreshPromise || ms().offerAskPromise))) {
+          // true, as every magpie compares it; and why beside it, which a
+          // magpie that reads it shows in place of its own guess ("the
+          // plugin couldn't get its vendor's list", DistantGuy on Discord)
           out[Symbol.for("magpie.fellBack")] = true
+          out[Symbol.for("magpie.fellBackWhy")] = notListedWhy(agy)
         }
         for (const model of catalog.models) {
           const imageModel = /^(?:gemini-|claude-)/.test(model.id)
