@@ -2128,6 +2128,54 @@ test("agy 1.5.10's banned-account ending fails the turn as a no-retry 403, strea
   })
 })
 
+// agy 1.5.24, a banned account (plugins#2084, yumi233): the same sentence,
+// then the appeal link agy writes under it ("Submit Appeal" is agy's own
+// label). The link after the notice made it read as the model quoting it,
+// and the whole reply was a 200 that no other account was asked after.
+const BANNED_1524 = "\n⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.\n\nSubmit Appeal: https://antigravity.google.com/appeal\n"
+
+test("plugins#2084: agy 1.5.24's banned ending with its appeal link fails the turn as a no-retry 403", async () => {
+  // whole, cut inside the notice, cut inside the link's label and inside its URL
+  for (const chunks of [
+    [BANNED_1524],
+    [BANNED_1524.slice(0, 20), BANNED_1524.slice(20)],
+    [BANNED_1524.slice(0, 150), BANNED_1524.slice(150, 160), BANNED_1524.slice(160)],
+    [BANNED_1524.slice(0, -20), BANNED_1524.slice(-20, -1), BANNED_1524.slice(-1)],
+  ]) {
+    await withKit({}, async (kit) => {
+      markerAgent(kit, chunks)
+      const response = await kit.request(baseBody({ metadata: { user_id: "banned-1524" },
+        messages: [{ role: "user", content: "111" }] }))
+      const text = await response.text()
+      const error = sseError(text)
+      assert.equal(error.type, "permission_error")
+      assert.equal(error.status, 403)
+      assert.equal(error.noRetry, true)
+      assert.match(error.message, /disabled this account's access[\s\S]*Terms of Service[\s\S]*appeal/)
+      assert.ok(!text.includes("⚠") && !text.includes("Submit Appeal"), "no banner reaches the client")
+    })
+  }
+  await withKit({}, async (kit) => {
+    markerAgent(kit, [BANNED_1524.trimStart()])
+    const response = await kit.request(baseBody({ metadata: { user_id: "banned-1524-json" },
+      messages: [{ role: "user", content: "111" }], stream: false }))
+    assert.equal(response.status, 403)
+    assert.equal(response.headers.get("x-should-retry"), "false")
+    assert.equal((await response.json()).error.type, "permission_error")
+  })
+})
+
+test("plugins#2084: the model quoting the banned notice and a link, then going on, is still its reply", async () => {
+  const quoted = BANNED_1524 + "\nThat is what agy prints when Google has disabled the account."
+  await withKit({}, async (kit) => {
+    markerAgent(kit, [quoted.slice(0, 160), quoted.slice(160)])
+    const parsed = await readSse(await kit.request(baseBody({ metadata: { user_id: "banned-1524-quoted" },
+      messages: [{ role: "user", content: "what does a banned agy print?" }] })))
+    assert.equal(parsed.error, null)
+    assert.equal(replyText(parsed), quoted)
+  })
+})
+
 // dmiedog (#1563): a suspended account's request failed with the banned
 // ending, magpie read the stream's 403 as a 502 and tried again, ten
 // times in a minute, and each try started a new agy session that asked

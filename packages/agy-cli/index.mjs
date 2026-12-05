@@ -150,6 +150,19 @@ const AGENT_ERROR_MARKERS = [
   "\n⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.\n",
 ]
 const AGENT_ERROR_CORES = AGENT_ERROR_MARKERS.map((marker) => marker.trim())
+// What agy may write under one of those notices: a help link of Google's on
+// a line of its own. agy 1.5.24 puts "Submit Appeal: https://…" (its own
+// label) under the banned-account notice, and a notice with that link after
+// it read as the model quoting it, so the ban was a 200 answer (plugins#2084).
+// partial: the last line may be one such link still streaming.
+const NOTICE_LINK_LINE = /^[A-Z][A-Za-z ]{0,40}: https:\/\/\S+$/
+const NOTICE_LINK_START = /^[A-Z][A-Za-z ]{0,40}(?::(?: (?:h(?:t(?:t(?:p(?:s(?::(?:\/(?:\/\S*)?)?)?)?)?)?)?)?)?)?$/
+function noticeTail(rest, partial = false) {
+  const lines = rest.split("\n").map((line) => line.trim())
+  if (lines[0]) return false
+  const last = lines.length - 1
+  return lines.every((line, i) => !line || NOTICE_LINK_LINE.test(line) || (partial && i === last && !rest.endsWith("\n") && NOTICE_LINK_START.test(line)))
+}
 // agy's ending for an account whose own quota is used up, with Google's
 // time until it is back on the same line: "⚠ Individual quota reached.
 // Please upgrade your subscription to increase your limits. Resets in
@@ -2906,7 +2919,7 @@ class Turn {
     if (this.openBanner >= 0) return this.openBanner
     for (const core of AGENT_ERROR_CORES) {
       const marker = text.lastIndexOf(core)
-      if (marker >= 0 && !text.slice(marker + core.length).trim()) return this.lineFrom(text, marker)
+      if (marker >= 0 && noticeTail(text.slice(marker + core.length), true)) return this.lineFrom(text, marker)
     }
     const quota = this.quotaEnding(text)
     const ending = Math.max(
@@ -3071,7 +3084,8 @@ class Turn {
 
   // The prompt ended: a marker still held was agy's own.
   endText() {
-    const core = AGENT_ERROR_CORES.find((core) => this.heldText.includes(core))
+    const core = AGENT_ERROR_CORES.find((core) => this.heldText.includes(core) &&
+      noticeTail(this.heldText.slice(this.heldText.lastIndexOf(core) + core.length)))
     if (core) {
       this.agentError = true
       this.agentErrorCore = core
