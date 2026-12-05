@@ -37,11 +37,17 @@ test("releasing twice frees the lock once, and the gap counts from the release",
     const held = await take(file)
     await release()
     await assert.rejects(take(file, { timeout: 50, poll: 10 }), /still using|retry shortly/)
+    const letGo = Date.now()
     await held()
-    // The recorded release time is what the next reader waits out.
-    const before = Date.now()
+    // The release records its own moment, and that is what the next reader
+    // waits out: the wait ends 300ms after it, however late apart is called
+    // (plugins#2028). A clock read after held() returns would take any delay
+    // since the release off the measured wait.
+    const since = Date.parse(await readFile(`${file}.since`, "utf8"))
+    assert.ok(since >= letGo - 1 && since <= Date.now(), "the release time is when held() let go")
     await apart(file, 300)
-    assert.ok(Date.now() - before >= 250)
+    // A timer may fire up to a millisecond before Date.now() says it is due.
+    assert.ok(Date.now() >= since + 300 - 2, `apart returned ${since + 300 - Date.now()}ms early`)
     await apart(file, 0)
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
