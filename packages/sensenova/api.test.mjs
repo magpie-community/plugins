@@ -175,7 +175,18 @@ test("the loader serves the models with the key, at the platform's base URL", as
   // itself (host.js sdkHeaders), so the loader only says where and with what
   expect(loader.apiKey).toBe("sk-test")
   expect(loader.baseURL).toBe(f.origin)
-  expect(loader.fetch).toBeUndefined()
+  // The loader now supplies a plugin-local context guard (context-guard.mjs).
+  // It is a function and only intercepts an over-window request; upstream
+  // errors are passed through untouched (context-guard.test.mjs).
+  expect(typeof loader.fetch).toBe("function")
+  // An over-window request is rejected locally before any upstream call.
+  const res = await loader.fetch(`${f.origin}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "sensenova-6.8-flash-lite", messages: [{ role: "user", content: "x".repeat(800_000) }], max_tokens: 1000 }),
+  })
+  expect(res.status).toBe(400)
+  expect((await res.json()).error.type).toBe("context_length_exceeded")
 })
 
 test("the renewal lead is where the host reads it", async () => {

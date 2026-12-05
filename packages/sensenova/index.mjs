@@ -12,6 +12,7 @@
  */
 
 import { browserCandidates, startLoginCapture } from "./lib/browser.mjs";
+import { guardFetch } from "./lib/context-guard.mjs";
 import { seal, unseal } from "./lib/dpapi.mjs";
 import { ensureKey } from "./lib/keys.mjs";
 import { createPkce } from "./lib/pkce.mjs";
@@ -629,7 +630,16 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         const auth = await getAuth();
         const apiKey = await apiKeyOf(auth);
         if (!apiKey) return {};
-        return { baseURL, apiKey };
+        // Plugin-local context guard: reject an over-window request before it
+        // reaches SenseNova's ambiguous generic 400. Opt out via the host
+        // option `contextGuard: false`. Upstream errors are never rewritten.
+        const guardOn = optionEnabled(magpie, options, "contextGuard", true);
+        const upstreamFetch = globalThis.fetch;
+        return {
+          baseURL,
+          apiKey,
+          fetch: guardFetch(upstreamFetch, () => chatModels(FALLBACK_MODELS), guardOn),
+        };
       },
 
       async usage(getAuth) {
