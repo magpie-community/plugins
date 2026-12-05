@@ -293,6 +293,60 @@ async function renewToken(a, save) {
   return merged
 }
 
+// SETTLE_MS are the waits, one after another, for a save another process
+// of magpie's may be making when Raccoon turned a refresh token away: the
+// two spent it at once, and the one Raccoon answered saves what it got a
+// moment after. The sign-in is expired only once the store still holds the
+// token turned away after them (plugins#1909).
+const SETTLE_MS = [250, 500, 750]
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+// storedNewer is the sign-in as stored now when it holds a refresh token
+// other than those named (spent ones), waiting SETTLE_MS for one; else
+// undefined.
+async function storedNewer(getAuth, ...spent) {
+  for (const ms of [0, ..._internal.settleMs]) {
+    if (ms) await sleep(ms)
+    const now = await getAuth().catch(() => undefined)
+    if (now?.type === "oauth" && now.refresh && now.source !== "desktop" && !spent.includes(now.refresh)) return now
+  }
+}
+
+// unsaved is the renewals whose save failed, by the refresh token the store
+// held (the one each spent): while the store still holds it, the renewal is
+// used and saved again. Another renewal saved meanwhile stands.
+const unsaved = new Map()
+
+// saveRenewed keeps a renewed sign-in, tried three times: Raccoon has spent
+// the refresh token it replaces, so one that never reaches the store signs
+// the account out at the next start (plugins#1909). One that fails is said
+// in magpie's log and kept in unsaved. true when saved, false when not,
+// undefined with no store.
+async function saveRenewed(client, body, spent) {
+  if (typeof client?.auth?.set !== "function") return undefined
+  let why
+  for (let i = 0; i < 3; i++) {
+    if (i) await sleep(100 * i)
+    try {
+      await client.auth.set({ path: { id: PROVIDER_ID }, body })
+      return true
+    } catch (e) {
+      why = e
+    }
+  }
+  try {
+    await client.app?.log?.({ body: { service: PROVIDER_ID, level: "error", message: `saving the renewed Raccoon sign-in: ${why?.message ?? why}; tried again at its next use` } })
+  } catch {}
+  if (spent) {
+    // a renewal of an unsaved one: the store holds the token the first spent
+    for (const [k, v] of unsaved) if (v.refresh === spent) unsaved.set(k, body)
+    unsaved.set(spent, body)
+    while (unsaved.size > 32) unsaved.delete(unsaved.keys().next().value)
+  }
+  return false
+}
+
 function isStale(a, marginMs = EARLY_MS) {
   const exp = Number(a?.expires) || jwtExpiryMs(a?.access)
   return exp > 0 && Date.now() >= exp - marginMs
@@ -321,7 +375,10 @@ function sameAccount(seat, read) {
   return true
 }
 
-async function currentAuth(client, auth, force = false) {
+// opts.getAuth reads the store again (the request path, usage, checkin): a
+// refresh token Raccoon turned away is then waited on for another process's
+// save. opts.host is magpie's auth.refresh, which saves what it gives itself.
+async function currentAuth(client, auth, force = false, opts = {}) {
   if (auth?.source === "desktop") {
     const d = readDesktopAuth()
     // the app holds this seat's account: its token is the newest there is,
@@ -356,7 +413,22 @@ async function currentAuth(client, auth, force = false) {
     throw err
   }
 
-  let a = { ...auth }
+  const save = opts.host
+    ? async (body) => {
+        try {
+          await client?.auth?.set?.({ path: { id: PROVIDER_ID }, body })
+        } catch {}
+      }
+    : (body) => saveRenewed(client, body, auth.refresh)
+  // a renewal whose save failed: saved now, the store still holding the
+  // token it spent; magpie's auth.refresh (host) is given it to save
+  let base = auth
+  const left = auth.refresh ? unsaved.get(auth.refresh) : undefined
+  if (left) {
+    base = { ...auth, ...left }
+    if (!opts.host && (await saveRenewed(client, base, auth.refresh))) unsaved.delete(auth.refresh)
+  }
+  let a = { ...base }
   for (let i = 0; i < 8 && a.refresh; i++) {
     const d = renewed.get(a.refresh)
     if (!d || Date.now() - d.at >= KEEP_RENEWED_MS) break
@@ -365,11 +437,7 @@ async function currentAuth(client, auth, force = false) {
   if (!a.expires && a.access) a.expires = jwtExpiryMs(a.access)
   const alreadyRenewed = a.access !== auth.access || a.refresh !== auth.refresh
   if ((alreadyRenewed || !force) && !isStale(a, EARLY_MS)) {
-    if (alreadyRenewed) {
-      try {
-        await client?.auth?.set?.({ path: { id: PROVIDER_ID }, body: a })
-      } catch {}
-    }
+    if (a.access !== base.access || a.refresh !== base.refresh) await save(a)
     return { a, didRenew: alreadyRenewed }
   }
   if (!a.refresh) {
@@ -378,11 +446,19 @@ async function currentAuth(client, auth, force = false) {
     err.signIn = "expired"
     throw err
   }
-  const next = await renewToken(a, async (updated) => {
-    try {
-      await client?.auth?.set?.({ path: { id: PROVIDER_ID }, body: updated })
-    } catch {}
-  })
+  let next
+  try {
+    next = await renewToken(a, save)
+  } catch (e) {
+    // spent by someone else (another process of magpie's), who saved the
+    // new one, or is saving it: that one is used. Expired only when the
+    // store still holds the one turned away (plugins#1909).
+    const again = opts.again ?? 0
+    const now = e?.signIn === "expired" && opts.getAuth && again < 3 ? await storedNewer(opts.getAuth, a.refresh, auth.refresh) : undefined
+    if (!now) throw e
+    const theirs = await currentAuth(client, now, false, { ...opts, again: again + 1 })
+    return { a: theirs.a, didRenew: true }
+  }
   return { a: next, didRenew: true }
 }
 
@@ -393,6 +469,143 @@ let catalogCache = { origin: "", models: null, at: 0 }
 function numOf(v) {
   const n = typeof v === "number" ? v : typeof v === "string" && v.trim() ? Number(v.trim()) : NaN
   return Number.isFinite(n) && n >= 0 ? n : undefined
+}
+
+// ---- thinking levels --------------------------------------------------------
+//
+// The vendor does not take OpenAI's reasoning_effort: it takes a private field,
+// raccoon_thinking_level, whose values are level_1 ... level_5 and whose valid set
+// differs per model (a model may publish level_1/level_3/level_5 or
+// level_1/level_2/level_4/level_5). The catalog publishes both in
+// params.raccoon_thinking, so the levels are read from it rather than guessed.
+
+// EFFORT_LEVEL is the level each effort name means, straight off the vendor's own
+// labels: level_1 Minimal, level_2 Low, level_3 Medium, level_4 High, level_5 Max.
+// A model that publishes all five gets a one-to-one mapping.
+const EFFORT_NAMES = ["minimal", "low", "medium", "high", "max"]
+const EFFORT_LEVEL = { minimal: 1, low: 2, medium: 3, high: 4, max: 5, xhigh: 5 }
+
+function normalizeRaccoonThinking(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const levels = (Array.isArray(raw.display_levels) ? raw.display_levels : [])
+    .map((l) => {
+      const value = String(l?.value ?? l?.level ?? "").trim()
+      const label = String(l?.label ?? "").trim()
+      return value ? { value, label } : null
+    })
+    .filter(Boolean)
+  const supported = raw.supported === true
+  const canDisable = raw.can_disable === true
+  const defaultLevel = String(raw.default_level ?? "").trim()
+  if (!supported && !levels.length) return null
+  return { supported, canDisable, defaultLevel, levels }
+}
+
+// levelNumber reads the N of level_N, so a model that skips a level still sorts.
+function levelNumber(value) {
+  const m = /^level[_-]?(\d+)$/i.exec(String(value ?? "").trim())
+  return m ? Number(m[1]) : NaN
+}
+
+function levelsOf(thinking) {
+  return [...(thinking?.levels ?? [])].sort(
+    (a, b) => (levelNumber(a.value) || 0) - (levelNumber(b.value) || 0),
+  )
+}
+
+// levelForEffort turns an effort name into one of the levels this model
+// publishes, or null when the model publishes none. A model missing the level an
+// effort names (qwen4 has level_1/3/5, not 2 or 4) takes the next level up; when
+// it publishes nothing above, the highest it has.
+function levelForEffort(effort, thinking) {
+  if (!thinking || !levelsOf(thinking).length) return null
+  const name = String(effort ?? "").trim().toLowerCase()
+  if (!name) return null
+  if (name === "off" || name === "none") return thinking.canDisable ? "off" : null
+  const ordered = levelsOf(thinking)
+  // the name itself may be a level ("level_3"), its number ("3"), or a label ("Medium")
+  const byName = ordered.find(
+    (l) =>
+      l.value.toLowerCase() === name ||
+      (l.label && l.label.toLowerCase() === name) ||
+      levelNumber(l.value) === Number(name),
+  )
+  if (byName) return byName.value
+  const target = EFFORT_LEVEL[name]
+  if (target === undefined) return null
+  const numbers = ordered.map((l) => levelNumber(l.value))
+  if (numbers.every((n) => Number.isFinite(n))) {
+    const above = ordered.find((l) => levelNumber(l.value) >= target)
+    if (above) return above.value
+    return ordered[ordered.length - 1].value
+  }
+  // levels that are not level_N: fall back to their place in the sorted list
+  const index = Math.round(((ordered.length - 1) * (target - 1)) / 4)
+  return ordered[index]?.value ?? null
+}
+
+// applyThinkingLevel rewrites a request body for the vendor: the level is set for
+// the effort asked for, and the effort name never goes out — the vendor reads it
+// as a different knob and thinks measurably less when it sees one, so once the
+// model's levels are known the field is dropped even when no level matches.
+// Returns null when there is nothing to change.
+function applyThinkingLevel(bodyText, thinking) {
+  if (typeof bodyText !== "string" || !bodyText.trim()) return null
+  if (!thinking || !levelsOf(thinking).length) return null
+  let body
+  try {
+    body = JSON.parse(bodyText)
+  } catch {
+    return null
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null
+  let changed = false
+  const level = levelForEffort(body.reasoning_effort, thinking)
+  if (level === "off") {
+    // the vendor's "off" value does not stop a model that thinks by default
+    // (measured on sn-deepseek-v4-1-flash-1017: "off" 452 tokens, no field 409),
+    // so the best this can do is fall back to the model's own default.
+    if ("raccoon_thinking_level" in body) {
+      delete body.raccoon_thinking_level
+      changed = true
+    }
+  } else if (level && body.raccoon_thinking_level !== level) {
+    body.raccoon_thinking_level = level
+    changed = true
+  }
+  if ("reasoning_effort" in body) {
+    delete body.reasoning_effort
+    changed = true
+  }
+  return changed ? JSON.stringify(body) : null
+}
+
+// variantsFor is the level picker a client reads: an effort name, or off, mapped
+// to the field the vendor wants.
+function variantsFor(thinking) {
+  if (!thinking || !levelsOf(thinking).length) return {}
+  const out = {}
+  if (thinking.canDisable) out.off = {}
+  for (const name of EFFORT_NAMES) {
+    const level = levelForEffort(name, thinking)
+    if (level && level !== "off") out[name] = { raccoon_thinking_level: level }
+  }
+  return out
+}
+
+// thinkingOf finds a model's levels in the cached catalog. Three spellings of the
+// same model have to meet: the id the catalog carries (which some builds suffix
+// with "-p"), the bare id a client asks for, and the id the gateway prefixes with
+// its provider.
+function thinkingOf(modelId, models = catalogCache.models) {
+  const id = String(modelId ?? "").trim()
+  if (!id) return null
+  const bare = id.includes("/") ? id.slice(id.lastIndexOf("/") + 1) : id
+  const norm = (s) => String(s ?? "").trim().toLowerCase().replace(/-p$/, "")
+  const wanted = norm(bare)
+  if (!wanted) return null
+  const hit = (models ?? []).find((m) => norm(m.id) === wanted)
+  return hit?.thinking ?? null
 }
 
 function parseCatalog(payload) {
@@ -416,13 +629,21 @@ function parseCatalog(payload) {
       const rate = effRate ?? baseRate
       const free = rate === 0
       const rateWas = baseRate !== undefined && effRate !== undefined && effRate < baseRate ? baseRate : undefined
+      // The catalog already says whether a model thinks and at which levels;
+      // claiming thinking for every model is what #598 opened about. A catalog
+      // that names no raccoon_thinking at all keeps the old claim, so nothing
+      // regresses before the vendor serves the field.
+      const rawThinking = entry?.params?.raccoon_thinking
+      const thinking = normalizeRaccoonThinking(rawThinking)
+      const declaresThinking = !!rawThinking && typeof rawThinking === "object" && !Array.isArray(rawThinking)
       out.push({
         id,
         name: displayName,
         context,
         output,
         images,
-        reasoning: true,
+        reasoning: declaresThinking ? thinking?.supported === true : true,
+        ...(thinking ? { thinking } : {}),
         free,
         ...(rate !== undefined ? { rate } : {}),
         ...(rateWas !== undefined ? { rateWas } : {}),
@@ -452,6 +673,34 @@ async function fetchLiveModels(token) {
   if (!models.length) throw new Error("empty catalog")
   catalogCache = { origin: base, models, at: Date.now() }
   return models
+}
+
+// warmCatalog reads the catalog for a chat request that arrives before any model
+// listing. It waits at most WARM_WAIT_MS, and a read that failed is not tried
+// again for WARM_RETRY_MS, so a slow or failing catalog never holds every
+// request up for fetchLiveModels' 10s.
+const WARM_WAIT_MS = 2_000
+const WARM_RETRY_MS = 60_000
+let catalogWarm = { origin: "", retryAt: 0, pending: null }
+
+async function warmCatalog(token) {
+  const base = llmBase()
+  if (catalogCache.models && catalogCache.origin === base) return
+  if (catalogWarm.origin !== base) catalogWarm = { origin: base, retryAt: 0, pending: null }
+  const w = catalogWarm
+  if (!w.pending) {
+    if (Date.now() < w.retryAt) return
+    w.pending = fetchLiveModels(token)
+      .catch(() => {
+        w.retryAt = Date.now() + WARM_RETRY_MS
+      })
+      .finally(() => {
+        w.pending = null
+      })
+  }
+  let timer
+  await Promise.race([w.pending, new Promise((r) => (timer = setTimeout(r, WARM_WAIT_MS)))])
+  clearTimeout(timer)
 }
 
 // fellBack marks a list that isn't the account's own: magpie's plugin host
@@ -502,11 +751,72 @@ function runtimeModel(provider, m) {
       interleaved: false,
     },
     release_date: "",
-    variants: {},
+    variants: variantsFor(m.thinking),
     free: !!m.free,
     ...(m.rate !== undefined ? { rate: m.rate } : {}),
     ...(m.rateWas !== undefined ? { rateWas: m.rateWas } : {}),
   }
+}
+
+// ---- An account Raccoon restricted ------------------------------------------
+//
+// Raccoon answers a chat on an account its risk control flagged with code
+// 200109, HTTP 429: "检测到异常调用或非官方客户端访问，账号已临时限制使用，限制将
+// 在几小时后自动解除，期间不支持提前恢复" (plugins#1839). The account is out
+// for "a few hours" and can't be let back sooner. Passed on bare, the 429
+// named no time, so it read as a rate limit: the account was asked again a
+// minute later, then every few minutes, each ask refused, and each one more
+// "abnormal call" on an account already flagged for them.
+//
+// Answered instead as a 429 that says when it is back: resets_at (unix
+// seconds) in the error, which magpie believes for hours (a Retry-After
+// alone it holds to an hour), and Retry-After, for OpenCode and any agent
+// that waits on it. Three hours: "几小时" is more than one or two, and with no
+// early recovery a rest that ends too soon only adds refused asks; one more
+// ask every three hours costs the account little, and magpie's Routing page
+// lifts a rest at once for a user who knows it is back.
+const RESTRICTED_CODE = 200109
+const RESTRICTED_REST_S = 3 * 60 * 60
+
+// restrictedSaid says a refusal's body is Raccoon's 200109: as its code, at
+// the top or under error, or written in its words ("… [200109]").
+function restrictedSaid(payload, text) {
+  if ([payload?.code, payload?.error?.code].some((c) => c != null && String(c).trim() === String(RESTRICTED_CODE))) return true
+  return text.includes(`[${RESTRICTED_CODE}]`)
+}
+
+// restrictedAnswer is the answer for res when it is Raccoon's 429 with code
+// 200109, and null for any other answer, which goes on as it came. Only a
+// 429's body is read here: it is the status the restriction comes with,
+// and any other answer, a stream above all, is left unread.
+async function restrictedAnswer(res, signInState) {
+  if (res.status !== 429) return null
+  let text = ""
+  try {
+    text = await res.clone().text()
+  } catch {
+    return null
+  }
+  let payload = null
+  try {
+    payload = JSON.parse(text)
+  } catch {}
+  if (!restrictedSaid(payload, text)) return null
+  res.body?.cancel().catch(() => {})
+  const said = vendorErrorText(payload, "") || text.trim().slice(0, 500) || "商汤小浣熊已临时限制这个账号"
+  const message = `${said}${said.includes(String(RESTRICTED_CODE)) ? "" : ` [${RESTRICTED_CODE}]`}（这个账号暂停使用 3 小时）`
+  const resetsAt = Math.ceil(Date.now() / 1000) + RESTRICTED_REST_S
+  return new Response(
+    JSON.stringify({ error: { message, type: "raccoon_restricted", code: RESTRICTED_CODE, resets_at: resetsAt } }),
+    {
+      status: 429,
+      headers: {
+        "Content-Type": "application/json",
+        "Retry-After": String(RESTRICTED_REST_S),
+        "X-Magpie-Sign-In": signInState,
+      },
+    },
+  )
 }
 
 // ---- SSE model rewrite ------------------------------------------------------
@@ -624,23 +934,85 @@ async function claimDesktopOnboardingGrant(token) {
   return { points: 0, settled: false }
 }
 
-// allBills is the account's grant (income) bills. The endpoint caps a page
-// at 100 rows and ignores paging.offset; on a busy account the newest rows
-// are all spends, so the grants a balance is made of fall out of view and
-// the Credits window disappears. "type=income" asks the vendor for grants
-// only (daily/reward/topup), which is what the window is built from. A
-// vendor that refuses the filter keeps the old paged read.
+// BILLS_V2_LIMIT and BILLS_V2_PAGES bound a read of /points/v2/bills: a page
+// of 100 rows (v1's cap), and at most 5 pages (500 grants, over a year of
+// daily grants). A read cut off there is marked full, as v1's one page was.
+const BILLS_V2_LIMIT = 100
+const BILLS_V2_PAGES = 5
+
+// incomeBillsV2 is the account's income bills from /points/v2/bills, the
+// endpoint the vendor's desktop client reads them from: paging.limit, type
+// and cursor in, items and next_cursor out, read page by page until no
+// next_cursor comes back. /points/v1/bills answers 403 to every oauth
+// sign-in (plugins #1833: 42 of 42, with or without a device id or the
+// desktop headers) while v2 lists the same day's daily_grant. A cursor that
+// comes back a second time (the vendor ignoring it) or a read cut off at
+// BILLS_V2_PAGES is marked full: what it lists may leave grants out.
+async function incomeBillsV2(token) {
+  const items = []
+  const keys = new Set()
+  const cursors = new Set()
+  let cursor = ""
+  for (let page = 0; page < BILLS_V2_PAGES; page++) {
+    const q = new URLSearchParams({ type: "income", "paging.limit": String(BILLS_V2_LIMIT) })
+    if (cursor) q.set("cursor", cursor)
+    const d = await apiGetJson(`/api/web/points/v2/bills?${q}`, token)
+    if (!Array.isArray(d?.items)) throw new Error("v2 积分账单没有 items")
+    for (const item of d.items) {
+      const k = billKey(item)
+      if (keys.has(k)) continue
+      keys.add(k)
+      items.push(item)
+    }
+    const next = d.next_cursor ?? d.paging?.next_cursor
+    const nextCursor = next == null ? "" : String(next)
+    if (!nextCursor || d.items.length === 0) return { items, full: false }
+    if (cursors.has(nextCursor)) return { items, full: true }
+    cursors.add(nextCursor)
+    cursor = nextCursor
+  }
+  return { items, full: true }
+}
+
+// allBills is the account's grant (income) bills, from /points/v2/bills
+// first (incomeBillsV2). v1 stays behind it for a sign-in v2 refuses: on v1
+// the endpoint caps a page at 100 rows and ignores paging.offset; on a busy
+// account the newest rows are all spends, so the grants a balance is made
+// of fall out of view and the Credits window disappears. "type=income" asks
+// the vendor for grants only (daily/reward/topup), which is what the window
+// is built from. A vendor that refuses the filter keeps the old paged read.
+// A v1 page that comes back full may have left grants out (offset is
+// ignored, so there is no next page to read), so it is marked full: what it
+// lists is then a floor, not every grant (plugins #1807).
+// An expired sign-in is said at once; when every read fails, the error is
+// v2's, the endpoint the vendor's own client reads.
 async function allBills(token) {
+  let first
+  try {
+    return await incomeBillsV2(token)
+  } catch (e) {
+    if (e?.signIn === "expired") throw e
+    first = e
+  }
   try {
     const income = await apiGetJson(`/api/web/points/v1/bills?type=income&paging.limit=200&paging.offset=0`, token)
-    if (Array.isArray(income?.items)) return income
-  } catch {}
-  let bills = null
-  for (const limit of [1000, 5000]) {
-    bills = await apiGetJson(`/api/web/points/v1/bills?paging.limit=${limit}&paging.offset=0`, token)
-    if (!Array.isArray(bills?.items) || bills.items.length < limit) break
+    if (Array.isArray(income?.items)) return { ...income, full: income.items.length >= 200 }
+  } catch (e) {
+    if (e?.signIn === "expired") throw e
   }
-  return bills
+  let bills = null
+  try {
+    for (const limit of [1000, 5000]) {
+      bills = await apiGetJson(`/api/web/points/v1/bills?paging.limit=${limit}&paging.offset=0`, token)
+      if (!Array.isArray(bills?.items)) break
+      if (bills.items.length < limit) return bills
+    }
+  } catch (e) {
+    if (e?.signIn === "expired") throw e
+    throw first
+  }
+  if (Array.isArray(bills?.items)) return { ...bills, full: true }
+  throw first
 }
 
 // availablePoints is the account's balance. /points/v1/balance answers 403,
@@ -725,12 +1097,26 @@ function saveTop(account, grants, top) {
 }
 
 // The daily pool: 300 credits granted per day, each slice lasting 7 days, so
-// the ceiling the vendor's own rule implies is 2,100. This is only the window's
-// limit; the remaining side always comes from the vendor's daily_points, never
-// from this arithmetic. A vendor that grants more per day still reads right,
-// because the bills' unexpired daily grants are summed too and the limit takes
-// whichever is larger.
+// the ceiling the vendor's own rule implies is 2,100. The pool's limit is the
+// unexpired daily grants the bills list (dailyPoolLimit); this ceiling is only
+// what it falls back to when the bills can't say. The remaining side always
+// comes from the vendor's daily_points, never from this arithmetic.
 const DAILY_POOL_CAP = 2100
+
+// dailyPoolLimit is what the daily pool holds when nothing of it is spent:
+// the face value of its unexpired daily grants. On a day whose grant isn't
+// claimed yet that is six grants (1,800), not seven, and a fixed 2,100 read
+// the unclaimed 300 as spent (plugins #1807: 634 / 2100 where the vendor's
+// bills say 334 / 1800). When the bills can't account for the pool - they
+// weren't read, the page came back full and may have left grants out, or
+// daily_points is over every unexpired grant they list (a grant past
+// expire_at not swept yet) - the grants are unknown, not 0, and the limit
+// falls back to the vendor's 2,100, never under what daily_points says is
+// left.
+function dailyPoolLimit(bills, dailyRemain, dailyUnexpired) {
+  const known = Array.isArray(bills?.items) && !bills.full && dailyUnexpired >= dailyRemain
+  return known ? dailyUnexpired : Math.max(DAILY_POOL_CAP, dailyRemain, dailyUnexpired)
+}
 
 async function queryUsage(token, account = "") {
   const [pool, entitlement, bills] = await Promise.all([
@@ -752,14 +1138,12 @@ async function queryUsage(token, account = "") {
   // Sum only what the vendor actually reports as granted in bills.
   // If bills don't account for the current balance, report the balance with no window.
   let grantedFromBills = 0
-  let soonestExpMs = 0
-  let expiringPts = 0
-  // The daily pool's own slice: what will expire inside the vendor's 7-day
-  // window, and when. Kept apart from the aggregate so the card can show it
-  // on its own line (300/day, 7 days deep).
+  // The daily pool's unexpired grants are summed apart from the aggregate so
+  // the window's limit can cover a larger grant schedule (300/day, 7 days).
   let dailyUnexpired = 0
-  let dailySoonestMs = 0
-  let dailySoonestPts = 0
+  // Unexpired grants, for what each still holds (heldByGrants): daily ones
+  // apart, since the vendor reports the daily pool's balance on its own.
+  const live = []
   const expired = []
   const grantKeys = []
   const now = Date.now()
@@ -774,23 +1158,9 @@ async function queryUsage(token, account = "") {
       continue
     }
     grantedFromBills += pts
-    if (String(item?.biz_type ?? "") === "daily_grant" && expMs > now) {
-      dailyUnexpired += pts
-      if (!dailySoonestMs || expMs < dailySoonestMs) {
-        dailySoonestMs = expMs
-        dailySoonestPts = pts
-      } else if (expMs === dailySoonestMs) {
-        dailySoonestPts += pts
-      }
-    }
-    if (expMs > now) {
-      if (!soonestExpMs || expMs < soonestExpMs) {
-        soonestExpMs = expMs
-        expiringPts = pts
-      } else if (expMs === soonestExpMs) {
-        expiringPts += pts
-      }
-    }
+    const daily = String(item?.biz_type ?? "") === "daily_grant" && expMs > now
+    if (daily) dailyUnexpired += pts
+    live.push({ pts, expMs: expMs > now ? expMs : Infinity, daily })
   }
   // A grant past its expire_at can still be in the balance: the vendor takes
   // what is left of it some time later, not at expire_at (plugins #936: a
@@ -816,8 +1186,21 @@ async function queryUsage(token, account = "") {
     saveTop(account, grants, top)
     grantedFromBills = top
   }
-  const runsOutAt = soonestExpMs ? new Date(soonestExpMs).toISOString() : null
-  const runsOut = soonestExpMs ? Math.min(avail, expiringPts) : 0
+  // What runs out next is what the soonest grant still holding credits
+  // holds, not its face value (plugins #1776: a daily grant spent to 0 read
+  // "300 即将过期" and weighed in routing). With the daily pool's balance
+  // known, daily grants share daily_points and the rest share what is left
+  // of the balance; without it, every grant shares the balance.
+  const dailyKnown = typeof pool.daily === "number"
+  const held = dailyKnown
+    ? [
+        ...heldByGrants(live.filter((g) => g.daily), pool.daily),
+        ...heldByGrants(live.filter((g) => !g.daily), Math.max(0, avail - pool.daily)),
+      ]
+    : heldByGrants(live, avail)
+  const next = nextToRunOut(held)
+  const runsOutAt = next ? new Date(next.at).toISOString() : null
+  const runsOut = next ? next.left : 0
 
   // The daily pool comes first when the vendor reports it: 300 credits a day,
   // each slice good for 7 days, so what will lapse is the vendor's
@@ -833,13 +1216,11 @@ async function queryUsage(token, account = "") {
   // Credits then keeps its routing weight.
   const dailyRemain = typeof pool.daily === "number" && pool.daily > 0 ? Math.floor(pool.daily) : null
   if (dailyRemain !== null) {
-    // The limit is the vendor's 300/day x 7 days, but never less than what it
-    // says is left or than the unexpired daily grants in bills already add up
-    // to - so a larger grant schedule reads as "0% used" instead of a negative
-    // one, and the percentage stays honest.
-    const limit = Math.max(DAILY_POOL_CAP, dailyRemain, dailyUnexpired)
+    // The limit is what the unexpired daily grants add up to, so what is used
+    // is those grants less what the vendor says is left (dailyPoolLimit).
+    const limit = dailyPoolLimit(bills, dailyRemain, dailyUnexpired)
     const usedPts = Math.max(0, limit - dailyRemain)
-    const dailySoonestAt = dailySoonestMs ? new Date(dailySoonestMs).toISOString() : null
+    const dailyNext = nextToRunOut(heldByGrants(live.filter((g) => g.daily), dailyRemain))
     windows.push({
       name: "Daily pool",
       used: limit > 0 ? (100 * usedPts) / limit : 0,
@@ -847,7 +1228,7 @@ async function queryUsage(token, account = "") {
       amount: usedPts,
       limit,
       unit: "credits",
-      ...(dailySoonestAt ? { runsOutAt: dailySoonestAt, runsOut: Math.min(dailyRemain, dailySoonestPts || dailyRemain) } : {}),
+      ...(dailyNext ? { runsOutAt: new Date(dailyNext.at).toISOString(), runsOut: dailyNext.left } : {}),
     })
   }
 
@@ -882,6 +1263,46 @@ async function queryUsage(token, account = "") {
   }
 }
 
+// heldByGrants says what each grant still holds of a balance. The bills give
+// only a grant's face value (points), never what is left of it, and a busy
+// account's spend bills can't all be read to settle them: a page holds at
+// most 100 rows and paging.offset is ignored (see allBills). So spending is taken to draw on the grant that expires first (the
+// vendor doesn't document its order; this is the order that wastes the
+// least): the balance then sits in the grants that expire last. It is handed
+// out from the grant that expires last backwards (one that never expires
+// first), each holding at most its face value; what the grants can't hold
+// (a remainder of a grant past expire_at not swept yet, or credits that came
+// back outside income bills) is left out.
+function heldByGrants(grants, balance) {
+  let left = Math.max(0, Math.floor(Number(balance) || 0))
+  return [...grants]
+    .sort((a, b) => b.expMs - a.expMs)
+    .map((g) => {
+      const held = Math.min(g.pts, left)
+      left -= held
+      return { expMs: g.expMs, held }
+    })
+}
+
+// nextToRunOut is when the soonest grant that still holds credits expires,
+// and how much the grants expiring then hold, or null when none that
+// expires holds any. A grant spent to 0 is passed over: nothing of it is
+// lost, and RunsOutAt is when the soonest of what is left is lost.
+function nextToRunOut(held) {
+  let at = 0
+  let left = 0
+  for (const g of held) {
+    if (g.held <= 0 || !Number.isFinite(g.expMs)) continue
+    if (!at || g.expMs < at) {
+      at = g.expMs
+      left = g.held
+    } else if (g.expMs === at) {
+      left += g.held
+    }
+  }
+  return at ? { at, left } : null
+}
+
 function usageAccount(a) {
   return String(a?.accountId || a?.uid || a?.phone || a?.name || "")
 }
@@ -901,6 +1322,32 @@ function isCheckinGrantBill(item, today) {
 
 const desktopOnboardingSettled = new Set()
 
+// CHECKIN_RECHECK_MS is when a check-in that found no daily grant today is
+// asked again (its until): the grant can come later in the day, and a
+// plugin's inactive is otherwise settled for the Beijing day from noon on.
+const CHECKIN_RECHECK_MS = 30 * 60_000
+
+// grantBillsToday are the income bills granted today (isCheckinGrantBill),
+// read as the usage read reads them (allBills: the income filter first, so
+// a busy account's spends don't push the day's grant out of view, as the
+// newest 20 bills of every kind did). A read that fails throws.
+async function grantBillsToday(token, today) {
+  const bills = await allBills(token)
+  if (!Array.isArray(bills?.items)) throw new Error("积分账单没有 items")
+  return bills.items.filter((x) => isCheckinGrantBill(x, today))
+}
+
+// performCheckIn calls setting_info, which the vendor's clients call on
+// opening and which can hand out the day's credits, and claims the desktop
+// onboarding grant once. setting_info answering is no proof of a grant
+// (plugins #1809: accounts with no daily_grant today read "今日已签到"), so
+// what it comes to is read from the income bills:
+//   - a grant bill not there before the call: claimed, with its points;
+//   - a daily_grant created today (Beijing day) already there: done;
+//   - none today: inactive, said so, and asked again in 30 minutes (until);
+//   - bills that can't be read after the call: failed, tried again later.
+// A before-read that fails leaves only claimed from done untold: a grant
+// today then reads done, never claimed.
 async function performCheckIn(a, save) {
   const token = a.access
   const today = beijingTodayKey()
@@ -909,9 +1356,7 @@ async function performCheckIn(a, save) {
   // check-in on the same day reports "done" rather than "claimed" again.
   let beforeKeys = null
   try {
-    const before = await apiGetJson("/api/web/points/v1/bills?paging.limit=20&paging.offset=0", token)
-    const items = Array.isArray(before?.items) ? before.items : []
-    beforeKeys = new Set(items.filter((x) => isCheckinGrantBill(x, today)).map(billKey))
+    beforeKeys = new Set((await grantBillsToday(token, today)).map(billKey))
   } catch {}
 
   await apiGetJson("/api/web/office/v3/setting_info", token, {
@@ -934,10 +1379,12 @@ async function performCheckIn(a, save) {
     }
   }
 
-  // If the before-snapshot of bills could not be read, avoid false positives
-  // from historical bills or repeating popup grants, while still reporting an
-  // onboarding grant that this call just claimed.
-  if (!beforeKeys) {
+  let after
+  try {
+    after = await grantBillsToday(token, today)
+  } catch (e) {
+    if (e?.status === 401) throw e
+    // the onboarding grant answered for itself; the day's grant is unknown
     if (onboardingPts > 0) {
       return {
         outcome: "claimed",
@@ -946,29 +1393,28 @@ async function performCheckIn(a, save) {
       }
     }
     return {
-      outcome: "done",
-      message: "今日已签到",
+      outcome: "failed",
+      message: `读不到积分账单，无法确认今日是否已签到：${e?.message ?? String(e)}`,
     }
   }
 
-  const bills = await apiGetJson("/api/web/points/v1/bills?paging.limit=20&paging.offset=0", token)
   let newlyGranted = 0
   let hasNewRewardBill = false
   const names = []
-  const items = Array.isArray(bills?.items) ? bills.items : []
-  items.forEach((item) => {
-    if (!isCheckinGrantBill(item, today)) return
-    if (beforeKeys.has(billKey(item))) return
-    const pts = Math.floor(Number(item?.points) || 0)
-    newlyGranted += pts
-    if (String(item?.biz_type ?? "") === "reward_grant") hasNewRewardBill = true
-    const ev = String(item?.event_name || "积分发放")
-    if (!names.includes(ev)) names.push(ev)
-  })
+  if (beforeKeys) {
+    after.forEach((item) => {
+      if (beforeKeys.has(billKey(item))) return
+      const pts = Math.floor(Number(item?.points) || 0)
+      newlyGranted += pts
+      if (String(item?.biz_type ?? "") === "reward_grant") hasNewRewardBill = true
+      const ev = String(item?.event_name || "积分发放")
+      if (!names.includes(ev)) names.push(ev)
+    })
+  }
 
   // Sum daily check-in bills and the one-time onboarding grant when both land
   // in one call, unless the onboarding grant is already present as a new
-  // reward_grant bill in /points/v1/bills (which would double-count it).
+  // reward_grant bill in the income bills (which would double-count it).
   if (onboardingPts > 0 && !hasNewRewardBill) {
     newlyGranted += onboardingPts
     if (!names.includes("桌面端首次登录奖励")) names.push("桌面端首次登录奖励")
@@ -982,9 +1428,16 @@ async function performCheckIn(a, save) {
       message: `${names.join(" + ") || "今日积分"} +${totalCredit}`,
     }
   }
+  if (after.some((item) => String(item?.biz_type ?? "") === "daily_grant")) {
+    return {
+      outcome: "done",
+      message: "今日已签到",
+    }
+  }
   return {
-    outcome: "done",
-    message: "今日已签到",
+    outcome: "inactive",
+    message: "今日每日积分未入账：收入账单里还没有今天的每日发放（daily_grant）",
+    until: new Date(Date.now() + CHECKIN_RECHECK_MS).toISOString(),
   }
 }
 
@@ -1341,7 +1794,9 @@ export const RaccoonAuthPlugin = async ({ client }) => {
       async refresh(auth) {
         if (auth?.type !== "oauth" || !auth.access || auth.source === "desktop") return undefined
         if (!auth.refresh) return undefined
-        const { a, didRenew } = await currentAuth(client, auth, true)
+        const { a, didRenew } = await currentAuth(client, auth, true, { host: true })
+        // handed to magpie, which saves what this gives (plugins#1909)
+        unsaved.delete(auth.refresh)
         if (!didRenew) return undefined
         // An account stored by an older version was named by `Raccoon-pu-…`;
         // its renewal is where the phone can still be read and put on the card.
@@ -1374,7 +1829,7 @@ export const RaccoonAuthPlugin = async ({ client }) => {
             let a
             let didRenew = false
             try {
-              ;({ a, didRenew } = await currentAuth(client, await getAuth()))
+              ;({ a, didRenew } = await currentAuth(client, await getAuth(), false, { getAuth }))
             } catch (e) {
               const expired = e?.signIn === "expired"
               return new Response(
@@ -1393,6 +1848,16 @@ export const RaccoonAuthPlugin = async ({ client }) => {
                 },
               )
             }
+            // The levels a model takes come from the catalog. Warm it here, and
+            // again when the base URL changed, so a request that arrives before
+            // any model listing still gets levelled.
+            await warmCatalog(a.access)
+            const thinking = thinkingOf(requestedModel)
+            if (thinking) {
+              const levelled = applyThinkingLevel(bodyText, thinking)
+              if (levelled) bodyText = levelled
+            }
+
             const sendOnce = (cred) => {
               const headers = new Headers(init?.headers ?? req?.headers)
               const session = sessionFor(headers, parsedBody, cred?.uid || cred?.accountId || "")
@@ -1419,13 +1884,15 @@ export const RaccoonAuthPlugin = async ({ client }) => {
             let res = await sendOnce(a)
             if (res.status === 401 && a.refresh && a.source !== "desktop") {
               try {
-                const retryAuth = await currentAuth(client, a, true)
+                const retryAuth = await currentAuth(client, a, true, { getAuth })
                 a = retryAuth.a
                 didRenew = true
                 res = await sendOnce(a)
               } catch {}
             }
             const signInState = res.status === 401 ? "expired" : didRenew && res.ok ? "renewed" : "kept"
+            const restricted = await restrictedAnswer(res, signInState)
+            if (restricted) return restricted
             return rewriteSseModel(res, requestedModel, signInState)
           },
         }
@@ -1436,13 +1903,13 @@ export const RaccoonAuthPlugin = async ({ client }) => {
           return { error: "not signed in", signIn: "kept" }
         }
         try {
-          let { a, didRenew } = await currentAuth(client, auth)
+          let { a, didRenew } = await currentAuth(client, auth, false, { getAuth })
           let result
           try {
             result = await queryUsage(a.access, usageAccount(a))
           } catch (e) {
             if (e?.status === 401 && a.refresh && a.source !== "desktop") {
-              const retryAuth = await currentAuth(client, a, true)
+              const retryAuth = await currentAuth(client, a, true, { getAuth })
               a = retryAuth.a
               didRenew = true
               result = await queryUsage(a.access, usageAccount(a))
@@ -1470,12 +1937,12 @@ export const RaccoonAuthPlugin = async ({ client }) => {
           return { outcome: "failed", message: "not signed in" }
         }
         try {
-          let { a } = await currentAuth(client, auth)
+          let { a } = await currentAuth(client, auth, false, { getAuth })
           try {
             return await performCheckIn(a, saveAuth)
           } catch (e) {
             if (e?.status === 401 && a.refresh && a.source !== "desktop") {
-              ;({ a } = await currentAuth(client, a, true))
+              ;({ a } = await currentAuth(client, a, true, { getAuth }))
               return await performCheckIn(a, saveAuth)
             }
             throw e
@@ -1506,6 +1973,8 @@ export const RaccoonAuthPlugin = async ({ client }) => {
 }
 
 export const _internal = {
+  settleMs: SETTLE_MS,
+  unsaved,
   topBalance,
   browserSignIn,
   desktopAuthPath,
@@ -1518,6 +1987,11 @@ export const _internal = {
   extractUserId,
   extractDisplayName,
   parseCatalog,
+  normalizeRaccoonThinking,
+  levelForEffort,
+  applyThinkingLevel,
+  variantsFor,
+  thinkingOf,
   parseCallbackInput,
   rewriteSseModel,
   beijingTodayKey,

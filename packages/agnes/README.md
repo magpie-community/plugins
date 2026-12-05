@@ -7,11 +7,11 @@ discovers the account's text models, and reads both Token Plan and Agent Plan
 usage. Its primary sign-in opens the official Agnes login in a private Chrome
 window and finishes without asking for your password or a copied token.
 
-**Provider id:** `agnes`
+**Provider ids:** `agnes` (international site) and `agnes-cn` (China site)
 
-This package targets the **international site**: `platform.agnes-ai.com` and
-`apihub.agnes-ai.com`. The CN site would need its own package and provider id,
-for example `agnes-cn`.
+`agnes` is the **international site**: `platform.agnes-ai.com` and
+`apihub.agnes-ai.com`. The China site's accounts are separate, so it is a
+provider of its own, `agnes-cn`; see [China site](#china-site-agnes-cn).
 
 ## Sign-in
 
@@ -115,6 +115,38 @@ future upstream change may require a plugin update.
 Only accounts signed in with a **plan key** query Token Plan/Agent Plan
 usage. **Personal** and **enterprise** accounts show only the wallet balance.
 Plan-key accounts do not show the wallet balance.
+
+## China site (`agnes-cn`)
+
+Agnes's China site has accounts of its own: the console at
+[platform.agnes-ai.cn](https://platform.agnes-ai.cn) (email sign-in) and the
+API at `https://api.agnes-ai.cn/v1`, the base URL the China docs name. An
+international account or key does not work there, and the other way round.
+(`apihub.agnes-ai.cn` is not the China API: it serves the international
+backend, so a China key is refused there. 0.1.3 sent keys to it.)
+
+- **Sign-in:** paste a pay-as-you-go API key created on the China console's
+  **API 密钥** page,
+  [platform.agnes-ai.cn/settings/apiKeys](https://platform.agnes-ai.cn/settings/apiKeys).
+  Not the console's `localStorage.token`: that is the console's own sign-in,
+  not an API key, and the plugin doesn't send it anywhere; an account signed
+  in with it says to paste a key instead. There is no browser sign-in: the
+  China console's plan interfaces differ from the international ones
+  (`/user/subscription` doesn't exist there).
+- **Models:** the key's live list from `GET /v1/models`, without image and
+  video models. Before the first list arrives, the international model ids
+  stand in, without prices: the international USD list prices don't apply.
+- **Usage:** what is left on the key, read with the key itself from the
+  API's OpenAI-style billing routes (`/v1/dashboard/billing/subscription`
+  less `/v1/dashboard/billing/usage`). The routes don't name a currency, so
+  none is shown; an unlimited key shows no amount. When they can't be read,
+  the card shows the plan alone, without an error.
+
+```sh
+magpie plugin add @magpie-community/opencode-agnes-auth
+magpie plugin login agnes-cn
+magpie provider test agnes-cn
+```
 
 ## Install
 

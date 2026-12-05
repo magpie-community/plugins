@@ -7,12 +7,21 @@ import { join } from "node:path"
 import { createInterface } from "node:readline"
 import { pathToFileURL } from "node:url"
 import { GumloopPlugin, _internal } from "./index.mjs"
-import { LOCK_STALE_MS, LOCK_WAIT_MS, Store } from "./gumloop.mjs"
+import { LOCK_STALE_MS, LOCK_WAIT_MS, Store, monthKey } from "./gumloop.mjs"
 
 // Node's absolute path, found once on the PATH this file started with, so a
 // later change to process.env.PATH can't hide it from the Node children.
 // Not found, the Node tests fail as before ("node" not on PATH): no skip.
 const node = Bun.which("node") ?? "node"
+
+// bun test runs this file in UTC when TZ isn't set, without putting TZ in the
+// environment, so a child would run in the system's zone. The ledger's month
+// is local time: in the hours each month when the two zones' months differ,
+// a child's charge lands in a month this file doesn't read (#1770). A host
+// starts in this file's zone, as every host of one magpie shares a zone.
+const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+const host = (runtime, source, stdio) =>
+  spawn(runtime, ["--input-type=module", "--eval", source], { stdio, env: { ...process.env, TZ: zone } })
 
 const auth = { type: "api", key: "mock-regression-key", metadata: { userId: "regression-user" } }
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
@@ -63,7 +72,7 @@ async function holdLock(directory, runtime = process.execPath, phase = "held") {
     const { Store } = await import(${JSON.stringify(module)});
     new Store(${JSON.stringify(join(directory, "gumloop-ledger.json"))}).withLock(() => { ${pause} });
   `
-  const child = spawn(runtime, ["--input-type=module", "--eval", script], { stdio: ["ignore", "pipe", "pipe"] })
+  const child = host(runtime, script, ["ignore", "pipe", "pipe"])
   const lines = createInterface({ input: child.stdout })
   const done = once(child, "exit")
   let errors = ""
@@ -149,9 +158,18 @@ describe("exclusive ledger updates", () => {
 
     const old = new Date(Date.now() - LOCK_STALE_MS - 2000)
     utimesSync(lockPath, old, old)
-    const t1 = performance.now()
-    expect((await chat(p)).res.status).toBe(200)
-    expect(performance.now() - t1).toBeLessThan(200)
+    // The lock waits for a peer only in Atomics.wait, so a stale record that
+    // isn't removed at once shows as a wait here, however loaded the machine
+    // (a time bound went red on CI at 283ms, #1948).
+    const wait = Atomics.wait
+    let waits = 0
+    Atomics.wait = (...args) => (waits++, wait(...args))
+    try {
+      expect((await chat(p)).res.status).toBe(200)
+    } finally {
+      Atomics.wait = wait
+    }
+    expect(waits).toBe(0)
     expect(existsSync(lockPath)).toBe(false)
     // The charge that waited out the fresh record was kept, not dropped.
     expect(store.remaining(auth.metadata.userId)).toBe(4998)
@@ -307,6 +325,22 @@ describe("exclusive ledger updates", () => {
   })
 
   for (const [name, runtime] of [["Node", node], ["Bun", process.execPath]]) {
+    test(`${name}: a host runs in this file's time zone, so its charges land in the month read here`, async () => {
+      const child = host(runtime, `
+        const { monthKey } = await import(${JSON.stringify(new URL("./gumloop.mjs", import.meta.url).href)});
+        const at = Date.UTC(2026, 10, 30, 23, 53);
+        console.log(JSON.stringify({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone, month: monthKey(at) }));
+      `, ["ignore", "pipe", "pipe"])
+      let out = ""
+      let stderr = ""
+      child.stdout.on("data", (chunk) => { out += chunk })
+      child.stderr.on("data", (chunk) => { stderr += chunk })
+      expect((await once(child, "exit"))[0]).toBe(0)
+      expect(stderr).toBe("")
+      // #1770's minute: 07:53 on December 1st in UTC+8, still November in UTC.
+      expect(JSON.parse(out)).toEqual({ zone, month: monthKey(Date.UTC(2026, 10, 30, 23, 53)) })
+    }, 15000)
+
     test(`${name}: a host that exits while its charge waits for a busy peer still writes it`, async () => {
       const directory = tempDir()
       const file = join(directory, "gumloop-ledger.json")
@@ -329,7 +363,7 @@ describe("exclusive ledger updates", () => {
         // Exit at once: no retry timer gets to run, only the exit hook.
         process.stdin.once("data", () => process.exit(0));
       `
-      const child = spawn(runtime, ["--input-type=module", "--eval", source], { stdio: ["pipe", "pipe", "pipe"] })
+      const child = host(runtime, source, ["pipe", "pipe", "pipe"])
       const lines = createInterface({ input: child.stdout })
       const done = once(child, "exit")
       let stderr = ""
@@ -389,7 +423,7 @@ describe("exclusive ledger updates", () => {
         process.stdin.destroy();
       `
       const children = [0, 1].map(() => {
-        const child = spawn(runtime, ["--input-type=module", "--eval", source], { stdio: ["pipe", "pipe", "pipe"] })
+        const child = host(runtime, source, ["pipe", "pipe", "pipe"])
         const lines = createInterface({ input: child.stdout })
         const ready = once(lines, "line")
         const done = once(child, "exit")

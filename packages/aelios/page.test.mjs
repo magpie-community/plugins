@@ -126,7 +126,7 @@ test('first connect saves then opens automatic testing, and a failed save never 
       expect(page.elements.get('result').dataset.message).toBe('saveFailed');
     } else {
       expect(page.options.serverUrl).toBe('https://example.test/');
-      expect(page.target).toBe('http://127.0.0.1:3481/test?lang=zh&auto=1');
+      expect(page.target).toBe('http://127.0.0.1:3485/test?lang=zh&auto=1');
     }
   }
   const blank = await setup(); await blank.connect();
@@ -178,7 +178,7 @@ test('testing blocks dirty edits and navigates only using saved options and them
   expect(page.elements.get('identity').value).toBe('draft');
   expect(page.elements.get('result').dataset.message).toBe('saveFirst');
   await page.save(); await page.test();
-  expect(page.target).toBe('http://127.0.0.1:3481/test?lang=zh&auto=1');
+  expect(page.target).toBe('http://127.0.0.1:3485/test?lang=zh&auto=1');
   page.updateOptions({ ...page.options, port: 4567 }); await page.test();
   expect(page.target).toBe('http://127.0.0.1:4567/test?lang=zh&auto=1');
   page.magpie.service = 'https://host.test/plugin-service/'; page.magpie.theme.lang = 'en'; page.magpie.onThemeChange();

@@ -137,6 +137,19 @@ function accountsOf(provider, input) {
       ...pickModels(provider, q.account, input)
     });
   }
+  const carded = new Set([...seenUsers].map((u) => u.toLowerCase()));
+  for (const user of input.logins ?? []) {
+    if (!user || carded.has(user.toLowerCase()))
+      continue;
+    carded.add(user.toLowerCase());
+    accounts.push({
+      id: user,
+      label: user,
+      kind: "login",
+      windows: [],
+      ...pickModels(provider, user, input)
+    });
+  }
   accounts.sort(byId);
   return { accounts, autoAccountModels: autoAccountModelsOf(provider, input) };
 }
@@ -828,6 +841,32 @@ async function refreshQuotaCard(base, provider, user) {
   const q = new URLSearchParams({ provider, user });
   await requestJSON(base, `/v1/magpie/quotas/refresh?${q}`, undefined, CARD_REFRESH_TIMEOUT_MS, "POST");
 }
+async function fetchLogins(base) {
+  const out = new Map;
+  let data;
+  try {
+    data = await requestJSON(base, "/v1/magpie/accounts");
+  } catch {
+    return out;
+  }
+  for (const item of dataArray(data)) {
+    if (typeof item !== "object" || item === null)
+      continue;
+    const a = item;
+    if (a.kind !== "account")
+      continue;
+    const provider = typeof a.provider === "string" ? a.provider : "";
+    const user = typeof a.user === "string" ? a.user : "";
+    if (!provider || !user)
+      continue;
+    const list = out.get(provider);
+    if (list)
+      list.push(user);
+    else
+      out.set(provider, [user]);
+  }
+  return out;
+}
 var fetchQuotas = createQuotaReader();
 async function fetchModels(base, signal) {
   const data = await requestJSON(base, "/v1/models", signal);
@@ -847,9 +886,10 @@ function modelProvider(m) {
   return owner || (m.id.includes("/") ? m.id.slice(0, m.id.indexOf("/")) : "");
 }
 async function fetchCatalog(base) {
-  const [models, quotas] = await Promise.all([
+  const [models, quotas, logins] = await Promise.all([
     fetchModels(base),
-    fetchQuotas(base).catch(() => ({ at: new Date, entries: [] }))
+    fetchQuotas(base).catch(() => ({ at: new Date, entries: [] })),
+    fetchLogins(base)
   ]);
   const providers = new Map;
   const rawModels = new Map;
@@ -883,6 +923,7 @@ async function fetchCatalog(base) {
     const built = accountsOf(p.id, {
       models: raws.map((m) => m.id),
       quotas: quotas.entries,
+      logins: logins.get(p.id) ?? [],
       keyDir,
       cache: await readDefaultModelCache(p.id),
       chosen
@@ -963,7 +1004,7 @@ import { randomBytes, timingSafeEqual } from "crypto";
 import { mkdir as mkdir2, readFile as readFile3, writeFile as writeFile2 } from "fs/promises";
 import path2, { basename, extname, join as join4, resolve as resolve2 } from "path";
 // package.json
-var version = "0.1.6";
+var version = "0.1.9";
 
 // src/diagnostics.ts
 var DIAGNOSTICS_SCHEMA = "window-warmup-diagnostics/1";
@@ -2446,12 +2487,13 @@ async function startService(opts) {
     }
     html = html.replace("</head>", `<script type="application/json" id="boot" nonce="${nonce}">${boot}</script>
 </head>`);
+    const own = `http://127.0.0.1:${server.port} http://localhost:${server.port}`;
     const headers = {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
       "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",
-      "content-security-policy": `default-src 'self'; script-src 'self' 'nonce-${nonce}'; ` + "connect-src 'self' http: https:; frame-ancestors *"
+      "content-security-policy": `default-src 'self' ${own}; script-src 'self' ${own} 'nonce-${nonce}'; ` + "connect-src 'self' http: https:; frame-ancestors *"
     };
     return new Response(req.method === "HEAD" ? null : html, { headers });
   }

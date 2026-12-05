@@ -3,7 +3,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto"
 import { readIdentities, testConnection, textsFor } from "./probe.mjs"
 
-const DEFAULT_PORT = 3481
+const DEFAULT_PORT = 3485
 const TOKEN_HEADER = "x-aelios-token"
 let running
 let pluginOptions = {}
@@ -35,6 +35,21 @@ table { width: 100%; border-collapse: collapse; } th,td { text-align: left; padd
   const state = document.getElementById("state");
   const run = document.getElementById("run");
   document.getElementById("back").addEventListener("click", () => history.back());
+  // After a host swap (an update, a restart) the service that answers has a
+  // token of its own: the page loads itself again once to take it, and runs
+  // the test it was asked for (plugins#1813). The mark goes in the address,
+  // since storage throws in Magpie's sandboxed frame. A document that such a
+  // reload brought and whose token was never let in shows the error instead
+  // of reloading again; one whose token worked recovers from the next swap.
+  let tokenTaken = false;
+  function reloadForToken() {
+    const url = new URL(location.href);
+    if (url.searchParams.has("reauth") && !tokenTaken) return false;
+    url.searchParams.set("reauth", String(Date.now()));
+    url.searchParams.set("auto", "1");
+    location.replace(url.href);
+    return true;
+  }
   async function test() {
     run.disabled = true;
     document.getElementById('mappings').hidden = true;
@@ -44,6 +59,8 @@ table { width: 100%; border-collapse: collapse; } th,td { text-align: left; padd
       // Resolved against this page, not the origin root: Magpie serves a
       // browser's page through its own /_magpie/service/ prefix.
       const response = await fetch(new URL("api/test", location.href), { method: "POST", headers: { "${TOKEN_HEADER}": document.querySelector('meta[name="aelios-token"]').content } });
+      if (response.status === 403 && reloadForToken()) return;
+      if (response.ok) tokenTaken = true;
       const result = await response.json();
       state.textContent = (result.ok ? t[result.code] : t.failed + " · " + (t[result.code] || t.invalid)) + " · " + t.checked + ": " + result.checkedIdentities + " · " + result.ms + " ms";
       if (result.ok) {
@@ -90,7 +107,7 @@ async function handle(req) {
   const url = new URL(req.url)
   const headers = { "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" }
   if (url.pathname === "/test" && req.method === "GET") {
-    if ([...url.searchParams.keys()].some(key => !["lang", "auto"].includes(key)) || (url.searchParams.has('auto') && url.searchParams.get('auto') !== '1')) return new Response("Invalid request", { status: 400, headers })
+    if ([...url.searchParams.keys()].some(key => !["lang", "auto", "reauth"].includes(key)) || (url.searchParams.has('auto') && url.searchParams.get('auto') !== '1')) return new Response("Invalid request", { status: 400, headers })
     return new Response(page(url.searchParams.get("lang"), url.searchParams.get('auto') === '1'), { headers: { ...headers, "content-type": "text/html; charset=utf-8" } })
   }
   if (url.pathname === "/api/test" && ["POST", "OPTIONS"].includes(req.method)) {

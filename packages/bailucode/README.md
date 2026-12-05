@@ -11,20 +11,33 @@ account's quota on the provider card, and the portal's daily check-in.
 
 ## Signing in
 
-Two ways, both from the provider's own sign-in:
+Three ways, all from the provider's own sign-in:
 
 - **API key** — paste `sk-…`. Nothing else is asked: the gateway address is
   fixed, and a different one comes from the plugin's options
   (`{"baseURL":"https://your-mirror/openapi/v1"}`).
+- **Pasted portal cookie** — the same key prompt plus the `白鹿通行证` cookie
+  (F12 → Network → the `auth/` request → `Cookie:`). It is kept on that
+  account's metadata, the same place the browser route keeps it.
 - **Browser sign-in** — the plugin opens Chrome against a throwaway profile
   (created per sign-in, removed afterwards) on the portal's login page; you
   finish the email sign-in there, and it reads the cookies over CDP (httpOnly
   included), trades them for the key your account already holds
   (`POST /api/api_keys {"action":"get_keys"}`), and keeps that session **on the
   account itself** (its `metadata`), never in a file another account would read.
-  With a working session on that account it skips the browser entirely. Only an
-  account with no *active* key gets one created (`create_key`, name `magpie`;
-  a disabled key counts as none).
+  It always signs in through the browser: a plugin-wide `{"session": …}`,
+  `BAILUCODE_SESSION` or `sessionFile` belongs to the account that set it, so it
+  never decides who a new account signs in as. Only an account with no *active*
+  key gets one created (`create_key`, name `magpie`; a disabled key counts as
+  none).
+
+  The browser is the one you name first: the plugin's `browser` option
+  (Plugins › BAILU（白鹿）› Options, `{"browser": "D:\\Apps\\Chrome\\chrome.exe"}`)
+  or `BAILUCODE_CHROME_PATH`, the executable or the folder holding it. Without
+  one it is, on Windows, the default browser when that is Chrome, Edge or
+  Chromium (a portable Chrome++ registers itself there), then the usual install
+  paths. Chrome++ (`chrome++.ini` or `version.dll` beside `chrome.exe`) is
+  started with `--portable`, so it runs in place instead of starting itself again.
 
 ## What the card shows
 
@@ -54,14 +67,19 @@ called.
 ## Check-in
 
 `magpie accounts checkin` (or the card's check-in entry) takes the portal's
-three daily items when it can, and says what happened when it can't:
+three daily items when it can, and reports what the portal said when it can't:
 
 - `done` — all three already taken today (nothing is sent)
-- `captcha` — a claim needs Cap human verification, which this plugin never
-  solves: open <https://bailucode.com/auth/> and tap the claim, or hand it a
-  ticket (`{"captchaTicket":"…"}`, `BAILUCODE_CAPTCHA`)
-- `claimed` — with a ticket it posts `claim_daily_checkin` /
-  `claim_anthropic_promo` / `claim_openclaw_promo`, and reports the credit
+- `captcha` — the portal would not take a claim from here: it wants Cap human
+  verification, or it answers a bare `Unsupported action` to a request that is
+  not its own page's. The plugin does not guess which — it repeats what the
+  portal said and points at <https://bailucode.com/auth/>, where one tap claims
+  it and magpie reads the result next round. A ticket can be handed in instead
+  (`{"captchaTicket":"…"}`, `BAILUCODE_CAPTCHA`).
+- `claimed` — at least one item was taken and the credit is reported; anything
+  refused is named in the same message rather than replacing the result, and a
+  refusal on one item never stops the next from being sent.
+- `failed` — only when the request itself broke and nothing was taken or refused.
 
 `until` is the portal's next midnight (Asia/Shanghai), which is when the three
 open again.
@@ -73,6 +91,7 @@ open again.
   request, which the gateway accepts.
 - The gateway has no per-key quota route (probed over a hundred paths), so
   without a portal session the card shows only whether the key is accepted.
+
 
 ## Test
 

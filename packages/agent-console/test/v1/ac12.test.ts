@@ -72,7 +72,7 @@ describe("preview URL rules", () => {
   });
   it("denies the daemon, gate and Magpie ports", () => {
     const d = previewDeniedPorts({ port: 41000, gatePort: 3499 }, { MAGPIE_ADDR: "127.0.0.1:3525" });
-    for (const p of [41000, 3499, 3488, 3425, 3430, 3525]) expect(deniedPort(p, d)).toBe(true);
+    for (const p of [41000, 3499, 3486, 3425, 3430, 3525]) expect(deniedPort(p, d)).toBe(true);
     expect(deniedPort(5173, d)).toBe(false);
     expect(previewDeniedPorts({ port: 1 }, { AGENT_CONSOLE_PREVIEW_DENY: "9000, 9001" })).toEqual(expect.arrayContaining([9000, 9001]));
     expect(parseConfig(["--port", "0", "--gate-port", "3555"]).gatePort).toBe(3555);

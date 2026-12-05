@@ -2253,12 +2253,17 @@ export async function AntigravityAuthPlugin({ client, magpie } = {}) {
     },
     provider: {
       id: PROVIDER,
-      async models(provider, { auth } = {}) {
+      // The list read last is served as it is: an idle account sends Google
+      // nothing of its own (Discord, 12-03: an Antigravity account was
+      // banned with no agent using it). Code Assist is asked (its tiers,
+      // then fetchAvailableModels) only when the user refreshes the list
+      // (refresh) or none was read in this run.
+      async models(provider, { auth, refresh } = {}) {
         const s = stateOf(auth)
         if (!s) return provider.models
-        let l
+        let l = refresh === true ? undefined : lists.get(s.rt)
         try {
-          l = await modelInfo(s)
+          l ??= await modelInfo(s, true)
         } catch (e) {
           if (e instanceof SignedOut) throw Object.assign(e, { signIn: "expired" })
           throw /^Antigravity\b/.test(e?.message ?? "") ? e : new Error(`Antigravity: this account's models couldn't be read: ${e?.message ?? e}`)

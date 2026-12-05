@@ -117,7 +117,8 @@ agent's `POST https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat`:
   - The function is the one whose model list has the model, the first that
     names a `__dev` model for it (in the order `chat_v3`, the classic IDE's;
     `solo_work_lite`, SOLO's Work mode; `solo_agent`, the TRAE agent's;
-    `solo_agent_lite`; `solo_coder`, SOLO's coder roster). If Trae answers
+    `solo_agent_lite`; `solo_coder`, SOLO's coder roster; `builder_v3`,
+    the Trae IDE's Builder; `builder`, its default agent). If Trae answers
     4001, 4023 or 1005, the plugin tries the others once and remembers which
     one worked.
   - `session_id` is the conversation's, as the IDE keeps one per conversation:
@@ -285,11 +286,22 @@ agent's `POST https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat`:
 The model list is the account's own, from
 `/api/ide/v1/batch_get_detail_param`, every function's list in one ask, as
 TRAE SOLO CN asks it (`/api/ide/v1/get_detail_param`, one function at a
-time, when the batch gives none). The lists are put together: SOLO and the
+time, when the batch gives none, or only empty lists). Since 2026-12-03
+Trae Global's `get_detail_param` answers an empty list for every function,
+so a read where neither gives a model is a read that failed, not an
+account with none (0.2.64, plugins#1928): the last list that answered
+stands, and magpie is told the list wasn't read now, so it keeps its own.
+The lists are put together: SOLO and the
 TRAE agent list models `chat_v3` doesn't (deepseek-v4.1-flash is the TRAE
 agent's, `solo_agent`), and SOLO's coder roster lists models no other chat
 function does (`glm-5v-turbo`, `kimi-k2.5`, `minimax-m2.7`,
-`qwen-3.6-plus`, each answering through `solo_coder`). Left out are the
+`qwen-3.6-plus`, each answering through `solo_coder`). The Trae IDE's
+own lists are asked too (0.2.63): `builder_v3`, the one its model picker
+shows outside SOLO, and `builder`, its default agent's, as Trae CN 3.4.24
+asks them beside `chat_v3` and `solo_agent`. Before, a model the IDE
+offers only there (a free model in its picker, Kuka in a Discord report) wasn't
+listed. They are asked last, so a model SOLO lists too keeps its
+function. Left out are the
 IDE's helpers (`usage` other than
 `chat_completion`: summary, fast_apply…), configs switched off and the
 custom-model slots. An enterprise's own built-in models
@@ -314,7 +326,29 @@ couldn't be asked (#1605). An enterprise model no preset shares a name with
 keeps its `config_name` as its id, and answers to `<provider>//<config_name>`
 too. A refused chat's error names
 the model, the functions tried and the host, says when the account's
-list doesn't have the model, and names a preset's enterprise twin. Context is the list's
+list doesn't have the model, and names a preset's enterprise twin.
+
+On Trae CN an account is listed only the models its plan has (0.2.61).
+Trae's list names every model to every account, each entry's
+`display_contact_config` naming the plans that may use it
+(`access.data.identity_list`: Free 0, Pro 1, Pro+ 2, Ultra 3, Trial 4,
+Lite 5, Express 100), and Trae's IDE greys out the rest; asked anyway,
+Trae answers 1005 with `extra` `{"plan":N}` (a Lite account asking
+Kimi-K3.1-Pro, plan 5). The account's plan is read as trae.cn's own site
+reads it, from the credits page's packs (`ide_user_ent_usage`): each pack
+not hidden whose `product_type` is a plan's (Express 100, Ultra 6, Pro+ 4,
+Pro 1, Lite 8, Free 0), the highest first, then the latest to start; none
+is Free, and a pack bought on top (2, 3, 5, 7, 9) doesn't count. A model
+whose identities leave the plan out is left out of that account's list,
+its Max with it. When the page can't be read, or an entry names no
+identities, nothing is left out; an enterprise seat's plan isn't read, and
+an enterprise model is never left out. A model Trae turns away with a plan
+anyway is left out of that account's list for 6 hours, or until its plan
+reads otherwise (#1501's glm-5.4). Trae Global's billing is another page
+and its plans another table, so its lists are served whole as before.
+**Not tried on a real account of each plan.**
+
+Context is the list's
 `context_window_tokens.max` for a model measured to serve a prompt past its
 `dev` budget on the base entry (yetone/magpie#5809 and the measurements in
 its follow-up, all on Trae CN; the models are listed in `WIDENED`, and
@@ -497,7 +531,7 @@ IDE may therefore ask you to sign in again after magpie renews.
 | --- | --- |
 | 401 / code 1001 (both), 20101 (Global) | 401, and the account is marked for a new sign-in |
 | code 4008 / 1005 (quota, plan; both), 4011 (Global) | 429 |
-| code 1005 naming a plan (`extra` `{"plan":2}`), from any function | 403 "the model is not available to this account's plan", naming the plan, the model and the functions tried |
+| code 1005 naming a plan (`extra` `{"plan":2}`), from any function | 403 "the model … is not available to this account's plan", naming the account's plan, the plans the model is on, up to six models the plan has, the code, the model and the functions tried; the model is left out of that account's list |
 | Anything else | Trae's message and code, as a 502 or Trae's own status |
 
 ### Seeing what is sent

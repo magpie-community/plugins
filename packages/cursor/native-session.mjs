@@ -4,9 +4,16 @@ import { join } from "node:path"
 
 // Retention is process-local and optional. A lost owner rebuilds Chat history
 // on a fresh Run; it never resubmits a result to an uncertain native exec.
-// Checkpoints are retained evidence, not restart handles.
+// A checkpoint is no restart handle for an exec. With the Checkpoint resume
+// option on (plugins#1402, on by default), a finished turn's last
+// checkpoint is kept for the conversation's next user turn, which goes on
+// from it only when its history is exactly what that checkpoint holds.
 export const NATIVE_LIMITS = {
-  resultWait: 120_000,
+  // How long a retained Run waits for a tool batch's results: as long as a
+  // continuation could still go on in it, the lifetime less continueReserve.
+  // A tool of more than two minutes (a build, a test run) cut the Run at
+  // 120 s, and its results rebuilt the whole history uncached (plugins#1402).
+  resultWait: 5 * 60_000,
   lifetime: 15 * 60_000,
   // How much of the lifetime a retained Run must have left to take a tool
   // batch's results and go on; with less, the step starts on a fresh Run
@@ -51,6 +58,16 @@ export const NATIVE_LIMITS = {
   quiet: 240_000,
   perAccount: 8,
   perProcess: 32,
+  // A finished turn's checkpoint, kept for the conversation's next turn
+  // (plugins#1402) and for a rewind or a fork of it (plugins#1735): at
+  // most this many per conversation, per account and per process, this
+  // many bytes of them in all (a blob two of them share counted once),
+  // and for this long.
+  savedPerConversation: 8,
+  savedPerAccount: 32,
+  savedPerProcess: 64,
+  savedBytes: 128 << 20,
+  savedTTL: 30 * 60_000,
 }
 
 const HANDLE = /^call_cursor_[a-f0-9]+_\d+_\d+$/
@@ -260,12 +277,135 @@ export function setWireTrace(dir) {
 // The web-search test switch (plugins#635, off by default; the plugin's
 // "Cursor web search (test)" option). searchDir is the folder a Run's trace
 // goes to while it is on, "" while off, asked at each Run's start. On, the
-// Run lets Cursor's own web search through (ToolCall.web_search_tool_call,
-// 18) and approves it when Cursor asks, as cursor-agent does when it
-// auto-approves; and a Run in which Cursor asked to search saves its wire
-// trace whether it succeeded or failed. Every other tool of Cursor's own is
+// Run lets Cursor's own web search and fetch through
+// (ToolCall.web_search_tool_call 18, web_fetch_tool_call 37) and approves
+// each when Cursor asks, as cursor-agent does when it auto-approves; and a
+// Run in which Cursor asked to search or fetch saves its wire trace whether
+// it succeeded or failed. Every other tool of Cursor's own is
 // refused as before.
 let searchDir = () => ""
+// The checkpoint-resume switch (plugins#1402, on by default since 0.2.57;
+// the plugin's "Checkpoint resume" option), asked at each request. On, a
+// finished turn's checkpoint is kept and the conversation's next user turn
+// goes on from it (NativeSessionPool.save, buildResume). Off, nothing is
+// kept and every new user turn goes from the request's history, as in
+// 0.2.55.
+let resumeOn = () => true
+export function setCheckpointResume(on) {
+  resumeOn = typeof on === "function" ? on : () => !!on
+}
+function checkpointResume() {
+  try {
+    return resumeOn() === true
+  } catch {
+    return false
+  }
+}
+// The estimate switch (plugins#1615, off by default; the plugin's "Estimate
+// tool steps" option), asked as a step is handed over. On, a tool step
+// Cursor sent no count for says its estimated prompt instead of 0, marked
+// magpie_estimated, which magpie leaves out of what it records (the step's
+// real count comes later, as magpie_deferred): a client that compacts by
+// prompt_tokens (OpenCode) still sees how full the context is. Off, such a
+// step says 0, as before.
+let estimateOn = () => false
+export function setEstimateSteps(on) {
+  estimateOn = typeof on === "function" ? on : () => !!on
+}
+export function estimateSteps() {
+  try {
+    return estimateOn() === true
+  } catch {
+    return false
+  }
+}
+// estimatedUsage is a tool step's usage when it says the estimate e of
+// its prompt for want of Cursor's count
+export function estimatedUsage(e, extra = {}) {
+  return {
+    prompt_tokens: e, completion_tokens: 0, total_tokens: e,
+    prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
+    ...extra,
+    magpie_estimated: { prompt_tokens: e, completion_tokens: 0 },
+  }
+}
+// StepScale is how far off the estimate is, per conversation (plugins#1615):
+// Cursor's count of the last step it counted over the plugin's estimate of
+// that step's prompt. The estimate is characters / 4, and Cursor's
+// tokenizers count about 1.6 times that for code and JSON (more for CJK
+// text), so a scaled estimate follows the model's own count. Only an
+// estimate told under the switch is scaled; nothing booked is. A step whose
+// estimate is under minEstimate is not learned from: there Cursor's own
+// part of the prompt weighs more than the tokenizer. The factor is held to
+// [min, max].
+//
+// A conversation not counted yet takes the last factor of its account and
+// session, else of its account and model, else the plain estimate. An
+// OpenCode compaction starts a new conversation as the plugin sees it (its
+// first user message becomes a <conversation-checkpoint>), under the same
+// session, and the ratio is the model's tokenizer more than the
+// conversation's. Each of the three keeps at most `size` keys, the least
+// recently counted going first.
+export class StepScale {
+  constructor({ size = 256, min = 0.5, max = 4, minEstimate = 1000 } = {}) {
+    Object.assign(this, { size, min, max, minEstimate })
+    this.factors = new Map()
+    this.sessions = new Map()
+    this.models = new Map()
+  }
+  // key is the account (a hash of its token) and the conversation: a
+  // request without a conversation id has none, and learns nothing
+  static key(tok, selector) {
+    return tok && selector ? hash(String(tok)) + ":" + selector : ""
+  }
+  // scope is what a request learns under and is scaled by: its account's
+  // conversation, session and model. Without a conversation it has none of
+  // them, as before: it is never scaled and teaches nothing.
+  static scope(tok, { conversation, session, model } = {}) {
+    const conv = StepScale.key(tok, conversation)
+    if (!conv) return { conv: "", session: "", model: "" }
+    const account = hash(String(tok))
+    return {
+      conv,
+      session: session ? account + ":" + hash("session\0" + session) : "",
+      model: model ? account + ":" + hash("model\0" + model) : "",
+    }
+  }
+  // a bare string is a conversation's key alone
+  static of(scope) {
+    if (typeof scope === "string") return { conv: scope, session: "", model: "" }
+    return scope?.conv ? { conv: scope.conv, session: scope.session || "", model: scope.model || "" } : { conv: "", session: "", model: "" }
+  }
+  learn(scope, counted, estimate) {
+    const s = StepScale.of(scope)
+    if (!s.conv || !(estimate >= this.minEstimate) || !(counted > 0) || !Number.isFinite(counted)) return
+    const f = Math.min(this.max, Math.max(this.min, counted / estimate))
+    for (const [map, key] of [[this.factors, s.conv], [this.sessions, s.session], [this.models, s.model]]) {
+      if (!key) continue
+      map.delete(key)
+      map.set(key, f)
+      while (map.size > this.size) map.delete(map.keys().next().value)
+    }
+  }
+  factor(scope) {
+    const s = StepScale.of(scope)
+    if (!s.conv) return 1
+    for (const [map, key] of [[this.factors, s.conv], [this.sessions, s.session], [this.models, s.model]]) {
+      const f = key ? map.get(key) : undefined
+      if (f) return f
+    }
+    return 1
+  }
+  scaled(scope, estimate) {
+    return Math.round(estimate * this.factor(scope))
+  }
+  clear() {
+    this.factors.clear()
+    this.sessions.clear()
+    this.models.clear()
+  }
+}
+export const stepScale = new StepScale()
 export function setWebSearch(dir) {
   searchDir = typeof dir === "function" ? dir : () => dir || ""
 }
@@ -278,10 +418,11 @@ export function webSearchDir() {
 }
 // webSearchQuery reads an InteractionQuery (AgentServerMessage field 7):
 // id (1, uint32) and the query, a oneof of which web_search_request_query
-// is field 2 (WebSearchRequestQuery: args, 1, a WebSearchArgs of
-// search_term 1 and tool_call_id 2). It is {id, args} for a web search
-// (args false when Cursor sent none), null for any other query or one that
-// can't be read. parse is the path's field reader.
+// is field 2 (WebSearchRequestQuery: args 1, WebSearchArgs of search_term 1
+// and tool_call_id 2) and web_fetch_request_query is field 9
+// (WebFetchRequestQuery: args 1, WebFetchArgs of url 1 and tool_call_id 2).
+// It is {id, field, args} for a web search or fetch (args false when Cursor
+// sent none), null for any other query or one that can't be read.
 export function webSearchQuery(data, parse = nativeFields) {
   try {
     const fs = parse(data)
@@ -289,21 +430,23 @@ export function webSearchQuery(data, parse = nativeFields) {
     if (id && (id.wire !== 0 || !Number.isInteger(id.n) || id.n < 0 || id.n > 0xffffffff)) return null
     // a oneof: the last of its fields is the query
     const q = fs.filter((f) => f.num !== 1).at(-1)
-    if (!q || q.num !== 2 || q.wire !== 2) return null
+    if (!q || (q.num !== 2 && q.num !== 9) || q.wire !== 2) return null
     const args = parse(q.data).some((f) => f.num === 1 && f.wire === 2)
-    return { id: id?.n ?? 0, args }
+    return { id: id?.n ?? 0, field: q.num, args }
   } catch {
     return null
   }
 }
 // webSearchAnswer is the AgentClientMessage that answers it: interaction_response
 // (6), an InteractionResponse of the query's id (1) and web_search_request_response
-// (2), a WebSearchRequestResponse that is approved (1, an empty message), or
-// rejected (2, reason 1) when Cursor named nothing to search, as cursor-agent
-// answers that
+// (2) or web_fetch_request_response (9), approved (1, an empty message), or
+// rejected (2, reason 1) when Cursor named nothing to search or fetch, as
+// cursor-agent answers that
 export function webSearchAnswer(pb, q) {
-  const res = q.args ? pb().bytes(1, Buffer.alloc(0)) : pb().bytes(2, pb().str(1, "Missing web search arguments"))
-  return pb().bytes(6, pb().varint(1, q.id).bytes(2, res)).done()
+  const kind = q.field === 9 ? 9 : 2
+  const missing = kind === 9 ? "Missing web fetch arguments" : "Missing web search arguments"
+  const res = q.args ? pb().bytes(1, Buffer.alloc(0)) : pb().bytes(2, pb().str(1, missing))
+  return pb().bytes(6, pb().varint(1, q.id).bytes(kind, res)).done()
 }
 const TRACE_HEAD = 2000 // the Run's first frames, kept
 const TRACE_TAIL = 3000 // and its last, the ones in between counted only
@@ -558,7 +701,6 @@ export function nativeMcpArgs(input, limits = NATIVE_LIMITS) {
 const field = (fs, n) => fs.find((f) => f.num === n)
 const str = (fs, n) => field(fs, n)?.data.toString("utf8") ?? ""
 const num = (fs, n) => field(fs, n)?.n ?? 0
-
 // StepCalls is what Cursor says of a step's calls besides its execs
 // (plugins#550). InteractionUpdate 2 (tool_call_started), 3
 // (tool_call_completed) and 7 (partial_tool_call) each carry the call's
@@ -567,6 +709,8 @@ const num = (fs, n) => field(fs, n)?.n ?? 0
 // all the same, and no exec of it will come: 0.2.34 waited for it while
 // Cursor waited for the one call it had sent, 240 s, heartbeats only.
 // parse is the path's field reader.
+export const EXEC_META = new Set([1, 15, 19, 55, 57, 58, 59])
+
 export class StepCalls {
   constructor(parse) {
     this.parse = parse
@@ -574,40 +718,88 @@ export class StepCalls {
     this.execs = new Set() // the short strings of each exec's args: its tool_call_id among them
     this.partial = new Set() // calls the model is writing in this step
     this.mcp = new Set() // MCP calls announced by a partial or started update
+    this.mcpList = new Set() // get_mcp_tools_tool_call (44) calls announced in this step
+    this.searches = new Set() // web_search_tool_call (18) and web_fetch_tool_call (37) call_ids seen in this Run
+    this.completed44 = new Set() // get_mcp_tools_tool_call (44) completions in this step
+    this.exec36 = 0 // mcp_state_exec_args (36) execs in this step (0 bytes, no call_id)
     this.byCursor = new Set()
     this.listedAfter = false // whether tool_requests_listed came after the latest call/update
   }
   // update takes an InteractionUpdate's own field (num) and its fields; it
   // says whether a call was completed by Cursor: one this step wrote (7)
-  // and completed (3) with no start on the client (2) and no exec. A
-  // completion of an earlier step's call is never counted again.
+  // and completed (3) with no start on the client (2) and no exec, a
+  // web_search_tool_call (18) or web_fetch_tool_call (37) Cursor ran on its own side after started (2),
+  // or a get_mcp_tools_tool_call (44) Cursor completed after started (2)
+  // without sending mcp_state_exec_args (36) (plugins#635). A completion of
+  // an earlier step's call is never counted again.
   update(n, uf) {
     if (n !== 2 && n !== 3 && n !== 7) return false
     this.listedAfter = false
     const id = str(uf, 1)
     if (!id) return false
-    const call = field(uf, 2)
-    if (n !== 3 && call && this.parse(call.data).some((f) => f.num === 15)) this.mcp.add(id)
+    const call = n !== 3 ? field(uf, 2) : null
+    const kinds = call ? this.parse(call.data) : null
+    if (kinds?.some((f) => f.num === 15)) this.mcp.add(id)
+    if (kinds?.some((f) => f.num === 18 || f.num === 37)) this.searches.add(id)
+    if (kinds?.some((f) => f.num === 44)) this.mcpList.add(id)
     if (n === 2) this.started.add(id)
     if (n === 7) this.partial.add(id)
     if (n !== 3) return false
-    if (!this.partial.has(id) || this.started.has(id) || this.execs.has(id) || this.byCursor.has(id)) return false
+    if (this.mcpList.has(id)) {
+      if (!this.partial.has(id) || this.completed44.has(id)) return false
+      const before = this.completed
+      this.completed44.add(id)
+      return this.completed > before
+    }
+    const ownSearch = this.searches.has(id)
+    if (!this.partial.has(id) || (!ownSearch && this.started.has(id)) || this.execs.has(id) || this.byCursor.has(id)) return false
     this.byCursor.add(id)
     return true
   }
+  // searchWrite reads an ExecServerMessage (2) whose WriteArgs (field 3:
+  // path 1, tool_call_id 3) belongs to one of this Run's web_search_tool_call
+  // (18) or web_fetch_tool_call (37) calls, with empty exec_id (15) and no MCP args (11). Every write
+  // carrying a known search's tool_call_id is answered with WriteResult.rejected
+  // (echoing its path) and stays out of execs/answered across steps so a late
+  // write after sealBatch never counts against the next step and only
+  // tool_call_completed (3) counts the search (plugins#635).
+  searchWrite(data) {
+    try {
+      const es = this.parse(data)
+      if (es.some((e) => e.num === 11 || (e.num === 15 && (e.wire !== 2 || e.data.length > 0)))) return null
+      const w = es.findLast((e) => e.num === 3 && e.wire === 2)
+      if (!w) return null
+      const wf = this.parse(w.data)
+      const callId = str(wf, 3)
+      if (!callId || !this.searches.has(callId)) return null
+      const path = str(wf, 1)
+      this.listedAfter = false
+      return { path }
+    } catch {
+      return null
+    }
+  }
   // exec notes an exec's args, whatever its kind: each kind keeps its
-  // tool_call_id at a field of its own (ShellArgs 4, ReadArgs 2, McpArgs 3).
-  // If #3 came before its exec, it was not completed by Cursor after all.
+  // tool_call_id at a field of its own (ShellArgs 4, ReadArgs 2, McpArgs 3),
+  // except mcp_state_exec_args (36), which is empty and paired by count with
+  // get_mcp_tools_tool_call (44) completions. If #3 came before its exec, it
+  // was not completed by Cursor after all.
   exec(data) {
     this.listedAfter = false
     try {
       for (const e of this.parse(data)) {
-        if (e.wire !== 2 || e.num === 15 || e.num === 19) continue
-        for (const a of this.parse(e.data)) if (a.wire === 2 && a.data.length && a.data.length <= 512) {
-          const s = a.data.toString("utf8")
-          this.execs.add(s)
-          this.byCursor.delete(s)
+        if (e.wire === 2 && e.num === 36) {
+          this.exec36++
+          continue
         }
+        if (e.wire !== 2 || EXEC_META.has(e.num)) continue
+        try {
+          for (const a of this.parse(e.data)) if (a.wire === 2 && a.data.length && a.data.length <= 512) {
+            const s = a.data.toString("utf8")
+            this.execs.add(s)
+            this.byCursor.delete(s)
+          }
+        } catch {}
       }
     } catch {}
   }
@@ -615,7 +807,7 @@ export class StepCalls {
     this.listedAfter = true
   }
   get completed() {
-    return this.byCursor.size
+    return this.byCursor.size + Math.max(0, this.completed44.size - this.exec36)
   }
   // Announced MCP calls still awaiting an exec or a Cursor-side completion.
   // A checkpoint can omit them while their execs are still on the way.
@@ -629,13 +821,18 @@ export class StepCalls {
   // Cursor's own still running, or one still to be sent
   get writing() {
     let n = 0
-    for (const id of this.partial) if (!this.started.has(id) && !this.execs.has(id) && !this.byCursor.has(id)) n++
+    for (const id of this.partial) if ((!this.started.has(id) || this.searches.has(id)) && !this.execs.has(id) && !this.byCursor.has(id) && !this.completed44.has(id)) n++
     return n
   }
-  // nextStep starts the next step's count
+  // nextStep starts the next step's count (searches stays for the whole Run
+  // so a late spill write from an earlier search never counts against the
+  // next step; partial.clear() keeps late completions out of completed)
   nextStep() {
     this.partial.clear()
     this.mcp.clear()
+    this.mcpList.clear()
+    this.completed44.clear()
+    this.exec36 = 0
     this.byCursor.clear()
     this.listedAfter = false
   }
@@ -710,9 +907,40 @@ function controlsOf(chat, selector, tools) {
   for (const k of ["messages", "stream", "stream_options"]) delete controls[k]
   return hash(canonical({ selector, controls, tools }))
 }
+// A kept turn's controls are a live Run's without the conversation: a fork
+// of it (plugins#1735) is another conversation, its prompt_cache_key a new
+// session's, and goes on from the same checkpoint. The model, its
+// parameters and the tools are still the turn's.
+function keptControlsOf(chat, tools) {
+  const { prompt_cache_key, ...rest } = chat
+  return controlsOf(rest, "", tools)
+}
+// Where a request's kept turn would end: before the answer, the run of
+// assistant messages before the request's last message (nextTurn).
+function keptEnd(messages) {
+  let at = Math.max(messages.length - 1, 0)
+  while (at > 0 && messages[at - 1]?.role === "assistant") at--
+  return at
+}
 const toolAttachment = (m) => m?.role === "user" && Array.isArray(m.content) && m.content.length > 1
   && m.content[0]?.type === "text" && m.content[0].text === "Attached image(s) from tool result:"
   && m.content.slice(1).every((p) => p?.type === "image_url")
+// Claude Code's reminders beside a tool result (plugins#2062): the text
+// blocks it puts in the results' own user message (a task reminder, the
+// command permissions), which magpie's chat translation sends after the
+// tool messages as one user message of their text, joined. Only a message
+// that is nothing but <system-reminder> blocks is one: any other word in it
+// is the user's, new input that starts a Run of its own as before (#706).
+const REMINDERS = /^\s*(?:<system-reminder>(?:(?!<\/?system-reminder>)[\s\S])*<\/system-reminder>\s*)+$/
+function remindersOnly(m) {
+  if (m?.role !== "user" || Object.keys(m).some((k) => k !== "role" && k !== "content")) return false
+  const parts = typeof m.content === "string" ? [{ type: "text", text: m.content }] : m.content
+  if (!Array.isArray(parts) || !parts.length) return false
+  if (!parts.every((p) => p?.type === "text" && typeof p.text === "string" && Object.keys(p).length === 2)) return false
+  return REMINDERS.test(parts.map((p) => p.text).join(""))
+}
+// the reminders' words, each block as sent, for the tool result they go in
+const reminderParts = (m) => (typeof m.content === "string" ? [m.content] : m.content.map((p) => p.text)).map((text) => ({ type: "text", text }))
 // A complete result batch is validated before reserving or writing any exec.
 // Only the current exported assistant may omit display reasoning. All earlier
 // accepted history must match, including instruction order and attachments.
@@ -749,6 +977,17 @@ function matchResults(batch, messages) {
     if (!Array.isArray(content)) invalid("unsupported native tool result")
     results = [{ ...result, content: [...content, ...attachment.content.slice(1)] }]
   }
+  // Claude Code's reminders after the results go to the model in the last
+  // result, after its own output: the live Run takes no user message
+  // mid-turn, and a new Run for them rebuilt the whole history uncached
+  // (plugins#2062). The request keeps them as sent, so the next step's
+  // history and a kept turn's match it byte for byte.
+  if (results.length > 1 && results.at(-2)?.role === "tool" && remindersOnly(results.at(-1))) {
+    const result = results.at(-2)
+    const content = typeof result.content === "string" ? [{ type: "text", text: result.content }] : result.content
+    if (!Array.isArray(content)) invalid("unsupported native tool result")
+    results = [...results.slice(0, -2), { ...result, content: [...content, ...reminderParts(results.at(-1))] }]
+  }
   if (results.some((m) => m?.role !== "tool")) invalid("new input cannot be interleaved with pending native results")
   const ids = new Set()
   for (const m of results) {
@@ -758,6 +997,85 @@ function matchResults(batch, messages) {
   }
   if (ids.size !== expected.length) invalid("all parallel native tool results must be submitted together", 400)
   return [...results].sort((a, b) => a.tool_call_id.localeCompare(b.tool_call_id))
+}
+
+// A finished turn's checkpoint, kept for the conversation's next user turn
+// (plugins#1402). The next turn's Run starts from the checkpoint's bytes with
+// the new user message appended (buildResume), so what the model sees of the
+// earlier turns is what Cursor kept of them, its own tool-call ids and
+// signed thinking included, and its prompt cache still holds. It is kept
+// only when it holds exactly this Run's turn: no call still pending, the
+// turns before it and this one, every blob it names, the user's words as
+// they were sent, and the final answer as the caller was given it. Else
+// finishedTurn says why not ({why}), for the next turn's diagnostic.
+function finishedTurn(owner) {
+  const cp = owner.checkpoint
+  const sent = owner.sent
+  if (!cp) return { why: "no-checkpoint" }
+  if (!sent || cp.bytes.length + owner.blobSize > owner.limits.blobBytes) return { why: "size" }
+  let state
+  try { state = nativeFields(cp.bytes) } catch { return { why: "malformed" } }
+  if (state.some((f) => f.num === 4)) return { why: "pending" } // pending_tool_calls
+  const turns = state.filter((f) => f.num === 8)
+  if (turns.length !== (owner.from?.entry.turns ?? 0) + 1) return { why: "turns" }
+  const blob = (id) => owner.blobs.get(id.toString("hex"))
+  // every blob the state names directly is here to be served again
+  for (const f of state) if ([1, 3, 6, 7, 11, 13].includes(f.num) && f.data.length && !blob(f.data)) return { why: "blob" }
+  try {
+    let last
+    for (const t of turns) {
+      const turn = blob(t.data)
+      if (!turn) return { why: "blob" }
+      const tf = nativeFields(turn)
+      const agent = field(tf, 1)
+      if (!agent || tf.length !== 1) return { why: "turn-shape" }
+      last = nativeFields(agent.data)
+      const user = field(last, 1)
+      if (!user || !blob(user.data)) return { why: "blob" }
+      for (const step of last.filter((a) => a.num === 2)) if (!blob(step.data)) return { why: "blob" }
+    }
+    const user = nativeFields(blob(field(last, 1).data))
+    if (str(user, 1) !== sent.text) return { why: "user" }
+    if (field(user, 2) && str(user, 2) !== sent.id) return { why: "user" }
+    if (field(last, 10) && str(last, 10) !== sent.id) return { why: "user" }
+    // the answer: the assistant text after the turn's last tool call
+    const said = []
+    for (const step of last.filter((a) => a.num === 2).reverse()) {
+      const sf = nativeFields(blob(step.data))
+      if (sf.length !== 1) return { why: "turn-shape" }
+      if (sf[0].num === 2) break
+      if (sf[0].num === 1) said.unshift(str(nativeFields(sf[0].data), 1))
+    }
+    if (!said.length || said.join("") !== owner.segment.content) return { why: "answer" }
+  } catch { return { why: "malformed" } }
+  return { turns: turns.length }
+}
+// What the next request adds to a kept turn: the answer as the caller was
+// given it, then exactly one new user message of text only. Anything else
+// (an edit, a compaction, another answer, tool calls, an image, two user
+// messages, a system message) is not the conversation the checkpoint
+// holds, and the turn is rebuilt from the request's history as before.
+function nextTurn(entry, messages, digest = historyDigest(messages.slice(0, entry.prefixLength))) {
+  if (digest !== entry.prefixDigest) return null
+  let at = entry.prefixLength
+  let content = ""
+  let reasoning = ""
+  while (messages[at]?.role === "assistant") {
+    const m = messages[at++]
+    if (Object.keys(m).some((k) => !["role", "content", "reasoning", "reasoning_content", "reasoning_text"].includes(k))) return null
+    const display = assistantDisplay(m)
+    content += display.text
+    reasoning += display.reasoning
+  }
+  if (at === entry.prefixLength || content !== entry.content || reasoning && reasoning !== entry.reasoning) return null
+  const rest = messages.slice(at)
+  if (rest.length !== 1) return null
+  const [m] = rest
+  if (m?.role !== "user" || Object.keys(m).some((k) => !["role", "content", "name"].includes(k))) return null
+  const parts = typeof m.content === "string" ? [{ type: "text", text: m.content }] : m.content
+  if (!Array.isArray(parts) || !parts.length) return null
+  for (const p of parts) if (p?.type !== "text" || typeof p.text !== "string") return null
+  return parts.some((p) => p.text.trim()) ? m : null
 }
 
 class Segment {
@@ -842,6 +1160,18 @@ class Segment {
 // conversation is not lost (asked again, the history goes on a fresh Run),
 // and they say so in words agents retry on: "timed out" (Pi, magpie's
 // passingSaid) and "retry your request" (plugins#616, yetone/magpie#4419).
+// resumeSaid is what X-Magpie-Cursor-Continuity says of the Checkpoint
+// resume option for a request: off, or on and, when its Run didn't go on
+// from a kept checkpoint, why not (checkpoint=refused: Cursor failed the
+// Run that did, before any output, and the request went from history).
+// Without a prepared request (or with one that fell back before a Run
+// was prepared), only the option.
+export function resumeSaid(prepared = {}) {
+  if (!("resuming" in prepared ? prepared.resuming : checkpointResume())) return "checkpoint-resume=off"
+  const why = prepared.refused ? "refused" : prepared.from || !("resuming" in prepared) ? "" : prepared.keptWhy || "none"
+  return "checkpoint-resume=on" + (why ? "; checkpoint=" + why : "")
+}
+
 export const LIFETIME_EXPIRED = "native Run lifetime expired: the Run timed out; retry your request"
 
 export class NativeSessionPool {
@@ -850,6 +1180,13 @@ export class NativeSessionPool {
     this.entries = new Set()
     this.handles = new Map()
     this.selectors = new Map()
+    // finished turns' checkpoints (finishedTurn), least recently used
+    // first; the blobs they hold, by account and content hash; and why
+    // the last turn of a conversation (account:selector) wasn't kept
+    this.saved = new Map()
+    this.blobPool = new Map()
+    this.pooledBytes = 0
+    this.unkept = new Map()
   }
   // selector is conversationID(chat, session): session/cache key AND first
   // user identity. Task subagents sharing a session must not own its parent.
@@ -859,10 +1196,12 @@ export class NativeSessionPool {
     const account = hash(tok)
     const controls = controlsOf(chat, selector, tools)
     const trailing = []
-    const end = chat.messages.length - (toolAttachment(chat.messages.at(-1)) ? 2 : 1)
+    const last = chat.messages.at(-1)
+    const reminded = chat.messages.at(-2)?.role === "tool" && remindersOnly(last)
+    const end = chat.messages.length - (toolAttachment(last) || reminded ? 2 : 1)
     for (let i = end; i >= 0 && chat.messages[i]?.role === "tool"; i--) trailing.push(chat.messages[i].tool_call_id)
     const handles = trailing.filter((id) => typeof id === "string" && HANDLE.test(id))
-    if (handles.length) {
+    const goOn = () => {
       // Look up ownership before inspecting native history. Restarted callers
       // only need the same permissive history shape the stateless path accepts.
       const found = handles.map((id) => this.handles.get(id))
@@ -896,6 +1235,12 @@ export class NativeSessionPool {
         return fallback("history incompatible with retained owner")
       }
     }
+    if (handles.length) {
+      const resumed = goOn()
+      // Reminders the results' owner can't take (gone, busy, changed) are
+      // new input past it, as they were before plugins#2062: below.
+      if (!reminded || !resumed.fallback) return resumed
+    }
     // Pending ancestors, new input, and terminal old handles are ordinary
     // imported history, even while a parent Run is still awaiting its results.
     // A fresh user turn whose old native calls all have results imports them
@@ -903,20 +1248,190 @@ export class NativeSessionPool {
     const historical = chat.messages.flatMap((m) => (m?.tool_calls ?? []).filter((c) => HANDLE.test(c?.id ?? "")))
     if (historical.length) {
       const answered = new Set(chat.messages.filter((m) => m?.role === "tool").map((m) => m.tool_call_id))
-      const last = chat.messages.at(-1)
       const freshTurn = last?.role === "user" && !toolAttachment(last)
       if (!freshTurn || historical.some((c) => !answered.has(c.id))) return fallback("historical native calls")
     }
     if (selector && this.selectors.has(account + ":" + selector)) {
       if (!historical.length) return fallback("owner busy")
       // New input after results the caller already gave its native calls
-      // (Claude Code sends a reminder beside a tool result, which a chat
-      // request carries as a user message after the tool message). The
+      // (words beside a tool result, which a chat request carries as a user
+      // message after the tool message; Claude Code's reminders alone go on
+      // the results' own Run when it can take them, plugins#2062). The
       // reservation's holder, a parent awaiting results, is left as it is:
       // this Run takes no reservation, and only its own calls resume it.
-      return { account, selector, controls, selected: false, chat }
+      if (!this.superseded(account + ":" + selector)) return { account, selector, controls, keptControls: keptControlsOf(chat, tools), selected: false, chat, resuming: checkpointResume() }
+      // The holder waits on results the conversation gave a later Run, and
+      // the conversation's latest Run has finished: none of it is live, so
+      // the reservation goes, and this request takes it and may go on from
+      // that Run's kept turn. Held, it skipped savedFor until resultWait
+      // let the holder go (plugins#2062). The holder is not cancelled: its
+      // own results still find it by their handles.
+      this.selectors.delete(account + ":" + selector)
     }
-    return { account, selector, controls, selected: !!selector, chat }
+    const resuming = checkpointResume()
+    if (!resuming) this.dropAll()
+    const keptControls = keptControlsOf(chat, tools)
+    const found = resuming && selector ? this.savedFor(account, selector, keptControls, chat) : null
+    return { account, selector, controls, keptControls, selected: !!selector, chat, resuming, kept: found?.entry ? found : null, keptWhy: found?.why ?? (resuming && !selector ? "no-session" : "") }
+  }
+  // savedFor is the kept turn this request goes on from, if its history is
+  // exactly that turn's and then the user's new words (nextTurn): looked
+  // up by the history's digest up to the answer, under this account and
+  // with this model, its parameters and tools (plugins#1735). The turn may
+  // be any of the conversation's kept ones, an earlier one when the user
+  // went back and edited a later turn (a rewind). Another conversation's
+  // (a fork, with a new session) is used only when its history holds tool
+  // calls a native Run made, whose ids are 96 random bits: nobody else on
+  // the account can send that history without having been given it, as a
+  // short common opening ("hi") could be. The conversation's own kept
+  // turn is taken first, then the newest.
+  // Else {why}: expired, changed (tools, request fields, model), history
+  // (none of this history, or an edited answer), unkept- and why the
+  // conversation's last turn wasn't kept, or none kept.
+  savedFor(account, selector, controls, chat) {
+    const conv = account + ":" + selector
+    const now = Date.now()
+    const end = keptEnd(chat.messages)
+    let digest
+    const prefix = () => (digest ??= historyDigest(chat.messages.slice(0, end)))
+    let expired = false
+    for (const [k, e] of this.saved) {
+      if (now - e.at <= this.limits.savedTTL) continue
+      if (e.account === account && (e.conv === conv || e.prefixLength === end && e.prefixDigest === prefix())) expired = true
+      this.drop(k)
+    }
+    const same = []
+    for (const e of this.saved.values()) {
+      if (e.account !== account || e.prefixLength !== end || !(e.conv === conv || e.forkable)) continue
+      if (e.prefixDigest === prefix()) same.push(e)
+    }
+    const usable = same.filter((e) => e.controls === controls)
+    // newest first, the conversation's own before a fork's
+    usable.reverse().sort((a, b) => (b.conv === conv) - (a.conv === conv))
+    for (const entry of usable) {
+      try {
+        const message = nextTurn(entry, chat.messages, digest)
+        if (message) return { entry, message }
+      } catch (e) {
+        if (!(e instanceof NativeSessionError)) throw e
+      }
+    }
+    if (same.length && !usable.length) return { why: "changed" }
+    if (usable.length) return { why: "history" }
+    if (expired) return { why: "expired" }
+    if (this.unkept.has(conv)) return { why: "unkept-" + this.unkept.get(conv) }
+    for (const e of this.saved.values()) if (e.conv === conv) return { why: e.controls === controls ? "history" : "changed" }
+    return { why: "none" }
+  }
+  // save keeps a delivered final turn's checkpoint for the conversation's
+  // next turn, beside its earlier ones (plugins#1735), so that a rewind to
+  // one of them or a fork of it goes on from Cursor's state too. A blob
+  // the kept turns share (the system prompt, the earlier turns' tool
+  // results) is kept once per account, by its content's hash, and counted
+  // once against savedBytes: a blob's id may not be its hash.
+  save(owner) {
+    if (!owner.resuming || !checkpointResume()) return
+    if (!owner.selector || owner.error || owner.state !== "complete" || !owner.segment.clean) return
+    const conv = owner.account + ":" + owner.selector
+    const turn = finishedTurn(owner)
+    if (!turn.turns) {
+      // the turns kept before it stay: a rewind may still go on from them
+      this.unkept.delete(conv)
+      this.unkept.set(conv, turn.why)
+      while (this.unkept.size > this.limits.savedPerProcess) this.unkept.delete(this.unkept.keys().next().value)
+      return
+    }
+    this.unkept.delete(conv)
+    const segment = owner.segment
+    const controls = owner.keptControls
+    if (!controls) return
+    const key = [conv, controls, segment.prefixDigest, hash(segment.content + "\0" + segment.reasoning)].join(":")
+    this.drop(key)
+    const blobs = new Map()
+    for (const [id, buf] of owner.blobs) {
+      const at = owner.account + ":" + hash(buf)
+      const pooled = this.blobPool.get(at)
+      if (pooled) pooled.refs++
+      else {
+        this.blobPool.set(at, { buf, refs: 1 })
+        this.pooledBytes += buf.length
+      }
+      blobs.set(id, at)
+    }
+    this.saved.set(key, {
+      key,
+      account: owner.account,
+      selector: owner.selector,
+      conv,
+      controls,
+      // a fork may go on from it: its history holds this Run's tool
+      // calls, or the kept turn's it went on from
+      forkable: owner.segments > 0 || !!owner.from?.entry.forkable,
+      resolution: canonical(owner.resolution ?? null),
+      prefixLength: segment.prefixLength,
+      prefixDigest: segment.prefixDigest,
+      content: segment.content,
+      reasoning: segment.reasoning,
+      state: Buffer.from(owner.checkpoint.bytes),
+      blobs,
+      known: new Set(owner.knownHashes),
+      turns: turn.turns,
+      at: Date.now(),
+    })
+    const now = Date.now()
+    for (const [k, e] of this.saved) if (now - e.at > this.limits.savedTTL) this.drop(k)
+    const count = (f) => { let n = 0; for (const e of this.saved.values()) if (f(e)) n++; return n }
+    const bytes = () => { let n = this.pooledBytes; for (const e of this.saved.values()) n += e.state.length; return n }
+    for (;;) {
+      const conversationOver = count((e) => e.conv === conv) > this.limits.savedPerConversation
+      const accountOver = count((e) => e.account === owner.account) > this.limits.savedPerAccount
+      if (!conversationOver && !accountOver && this.saved.size <= this.limits.savedPerProcess && bytes() <= this.limits.savedBytes) break
+      // the least recently used, of this conversation or account when it is
+      // the one over
+      const oldest = [...this.saved.values()].find((e) => conversationOver ? e.conv === conv : !accountOver || e.account === owner.account)
+      if (!oldest) break
+      this.drop(oldest.key)
+    }
+  }
+  // drop lets a kept turn go, and every pooled blob only it held.
+  drop(key) {
+    const entry = this.saved.get(key)
+    if (!entry) return
+    this.saved.delete(key)
+    for (const at of entry.blobs.values()) {
+      const pooled = this.blobPool.get(at)
+      if (!pooled || --pooled.refs > 0) continue
+      this.blobPool.delete(at)
+      this.pooledBytes -= pooled.buf.length
+    }
+  }
+  // refused is a kept turn Cursor failed a Run of before any output
+  // (stale, or naming what Cursor lost): it is not tried again.
+  refused(lent) {
+    if (lent?.kept && this.saved.get(lent.kept.key) === lent.kept) this.drop(lent.kept.key)
+  }
+  // take lends a kept turn to a Run that goes on from it, by the model and
+  // parameters it was made with. The turn stays kept, read only, for the
+  // next rewind or fork of it (plugins#1735), and is used again first.
+  take(prepared, resolution) {
+    const found = prepared.kept
+    prepared.kept = null
+    if (!found) return null
+    const entry = this.saved.get(found.entry.key)
+    if (entry !== found.entry) {
+      prepared.keptWhy = "taken"
+      return null
+    }
+    if (entry.resolution !== canonical(resolution ?? null)) {
+      prepared.keptWhy = "model"
+      return null
+    }
+    this.saved.delete(entry.key)
+    entry.at = Date.now()
+    this.saved.set(entry.key, entry)
+    const blobs = new Map()
+    for (const [id, at] of entry.blobs) blobs.set(id, this.blobPool.get(at).buf)
+    return { entry: { ...entry, blobs, kept: entry }, message: found.message }
   }
   create(prepared, resolution, wire) {
     if (prepared.fallback || prepared.selected && this.selectors.has(prepared.account + ":" + prepared.selector)) return null
@@ -927,12 +1442,14 @@ export class NativeSessionPool {
       if (!finished) return null
       this.forget(finished)
     }
+    const from = this.take(prepared, resolution)
     let owner
     try { owner = new NativeSession(this, prepared, resolution, wire) }
     catch (e) {
       if (!(e instanceof NativeSessionError)) throw e
       return null
     }
+    owner.from = from
     // A Run of this conversation still live may be abandoned after this one
     // starts: what it then owes is bounded before this start, so this Run's
     // own dashboard events are never collected as its debt.
@@ -947,6 +1464,23 @@ export class NativeSessionPool {
     this.entries.add(owner)
     if (prepared.selected) this.selectors.set(owner.account + ":" + owner.selector, owner)
     return owner
+  }
+  // superseded: the reservation's holder waits on results, and a later Run
+  // of its conversation began (with the results, past it) and has
+  // finished, the conversation's latest. A holder still running, or any Run
+  // of the conversation still at work (opening, running, writing results,
+  // finishing), keeps it single-flight as before.
+  superseded(key) {
+    const holder = this.selectors.get(key)
+    if (holder?.state !== "awaiting-results") return false
+    const ended = new Set(["awaiting-results", "complete", "failed", "cancelled", "expired"])
+    let latest
+    for (const e of this.entries) {
+      if (e.account + ":" + e.selector !== key) continue
+      if (!ended.has(e.state)) return false
+      latest = e
+    }
+    return latest !== holder && latest?.state === "complete"
   }
   release(owner) {
     const key = owner.account + ":" + owner.selector
@@ -966,7 +1500,14 @@ export class NativeSessionPool {
     owner.usageOrder = []
     owner.lastStepUsage = null
   }
+  dropAll() {
+    this.saved.clear()
+    this.blobPool.clear()
+    this.pooledBytes = 0
+    this.unkept.clear()
+  }
   async clear() {
+    this.dropAll()
     await Promise.all([...this.entries].map((e) => e.cancel("native owner removed")))
     for (const e of this.entries) {
       clearTimeout(e.replayTimer)
@@ -1013,6 +1554,11 @@ class NativeSession {
     this.quiet = new Quiet(this.limits, (e) => this.fail(e), { path: "native", model: resolution?.id, search: this.search })
     this.quiet.nextStep(this.steps)
   }
+  // the account's conversation, session and model, for stepScale
+  // (plugins#1615): answerOf sets scale; without it, the conversation alone
+  get scaleKey() {
+    return this.scale ?? (this.account && this.selector ? this.account + ":" + this.selector : "")
+  }
   // expireIn sets the Run's absolute deadline ms from now: from its start,
   // the whole lifetime; a test brings it in after the first answer
   expireIn(ms) {
@@ -1037,7 +1583,10 @@ class NativeSession {
     if (this.error) return
     segment.clean = true
     segment.detach?.()
-    if (this.state === "complete" && segment === this.segment) this.accounting?.delivered()
+    if (this.state === "complete" && segment === this.segment) {
+      this.accounting?.delivered()
+      this.pool.save(this)
+    }
   }
   closeTransport() {
     if (this.transportClosed) return
@@ -1071,7 +1620,7 @@ class NativeSession {
     this.fail({ status: 410, message }, "cancelled")
     await this.pumpTask
   }
-  bind(transport, blobs, estimate) {
+  bind(transport, blobs, estimate, known = blobs.keys()) {
     if (this.transportClosed || this.error) {
       transport.close()
       return
@@ -1080,7 +1629,7 @@ class NativeSession {
     this.estimate = estimate
     this.stepEstimate = estimate
     this.blobs = blobs
-    this.knownHashes = new Set(blobs.keys())
+    this.knownHashes = new Set(known)
     this.blobSize = [...blobs.values()].reduce((n, b) => n + b.length, 0)
     if (this.blobSize > this.limits.blobBytes) invalid("native bootstrap blob limit reached", 503)
     if (this.error) return this.closeTransport()
@@ -1144,8 +1693,10 @@ class NativeSession {
     try {
       for (let i = 0; i < prepared.results.length; i++) {
         const call = batch.calls.find((c) => c.id === prepared.results[i].tool_call_id)
+        const elapsed = call.receivedAt ? Math.max(0, Math.min(0x7fffffff, Date.now() - call.receivedAt)) : 0
         const msg = this.wire.pb().varint(1, call.requestID)
         if (call.execID) msg.str(15, call.execID)
+        msg.varint(39, elapsed)
         msg.bytes(11, prepared.encoded[i])
         this.resultSubmitted = true
         this.send(this.wire.pb().bytes(2, msg).done())
@@ -1166,7 +1717,7 @@ class NativeSession {
       cancel: () => replay ? Promise.resolve() : this.cancel("the Chat response was cancelled"),
       resolution: this.resolution,
       delivered: () => replay || this.delivered(segment),
-      diagnostic: `same-run; bootstrap=imported-history; new-turn=stateless; missing-owner=stateless${replay ? "; replay=true" : ""}`,
+      diagnostic: `same-run; bootstrap=${this.from ? "checkpoint" : "imported-history"}; new-turn=${this.resuming ? "checkpoint" : "stateless"}; missing-owner=stateless; ${resumeSaid(this)}${replay ? "; replay=true" : ""}`,
     }
   }
   acceptCall(call) {
@@ -1183,6 +1734,7 @@ class NativeSession {
     if (call.nativeID && this.nativeCalls.has(call.nativeID)) invalid("native tool-call ID was reused for another exec", 502)
     call.id = `call_cursor_${this.identity}_${this.segments}_${this.segment.calls.length}`
     call.digest = digest
+    call.receivedAt = Date.now()
     this.execs.set(call.requestID, call)
     if (call.nativeID) this.nativeCalls.set(call.nativeID, call)
     this.segment.calls.push(call)
@@ -1250,17 +1802,21 @@ class NativeSession {
     if (segment.closed || this.error) return
     const counted = entry && (entry.measuredInput || entry.measuredOutput)
     if (!counted) {
-      segment.finish({ stop: "tool_calls", usage: {
-        prompt_tokens: 0, completion_tokens: 0, total_tokens: 0,
-        prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
-        magpie_native: { accounting: "pending" },
-      } })
+      const e = this.stepEstimate ?? 0
+      segment.finish({ stop: "tool_calls", usage: e > 0 && estimateSteps()
+        ? estimatedUsage(stepScale.scaled(this.scaleKey, e), { magpie_native: { accounting: "pending" } })
+        : {
+            prompt_tokens: 0, completion_tokens: 0, total_tokens: 0,
+            prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
+            magpie_native: { accounting: "pending" },
+          } })
       return
     }
     entry.billed = true
     this.billedSteps = (this.billedSteps ?? 0) + 1
     const u = entry.usage
     const prompt = u.input + u.cacheRead + u.cacheWrite
+    if (entry.measuredInput) stepScale.learn(this.scaleKey, prompt, this.stepEstimate ?? 0)
     segment.finish({ stop: "tool_calls", usage: {
       prompt_tokens: prompt, completion_tokens: u.output, total_tokens: prompt + u.output,
       prompt_tokens_details: { cached_tokens: u.cacheRead, cache_write_tokens: u.cacheWrite },
@@ -1517,6 +2073,10 @@ class NativeSession {
         for (const k of Object.keys(earlier)) if (!summed || fromTurn[k]) earlier[k] = Math.max(0, earlier[k] - billed[k])
       }
     }
+    // the last model call's prompt as Cursor counted it, against the
+    // estimate of it, for the conversation's next estimated steps
+    // (plugins#1615): one step's own count, never a share of the turn's
+    if (this.steps > 1 ? last?.measuredInput : measuredInput) stepScale.learn(this.scaleKey, u.input + u.cacheRead + u.cacheWrite, this.stepEstimate ?? 0)
     // What a later Run collected of this Run's event while this one waited on
     // results (handover) is in the turn's totals too: it comes off them, from
     // the earlier steps' share first, so the event counts once.
@@ -1601,9 +2161,11 @@ class NativeSession {
               }
               break
             case 2: {
-              this.stepCalls.exec(m.data)
-              const c = exec(m.data, this.chatTools, (b) => this.send(b), (id) => this.execClose(id), null, true)
+              const sw = this.search ? this.stepCalls.searchWrite(m.data) : null
+              if (!sw) this.stepCalls.exec(m.data)
+              const c = exec(m.data, this.chatTools, (b) => this.send(b), (id) => this.execClose(id), null, true, sw)
               if (c) this.acceptCall(c)
+              else if (sw) { if (this.batchTimer) this.waitForBatch() }
               // request_context is Cursor asking for the environment, not a call
               else if (!nativeFields(m.data).some((e) => e.num === 10)) this.answeredCall()
               break
@@ -1642,15 +2204,18 @@ class NativeSession {
               }
               break
             case 7: {
-              // interaction_query: Cursor's own web search, approved under
+              // interaction_query: Cursor's own web search or fetch, approved under
               // the web-search test switch (plugins#635); anything else, or
               // the switch off, fails the Run as before
               const q = this.search ? webSearchQuery(m.data) : null
               if (!q) invalid("unsupported native interaction query", 502)
               this.quiet.trace?.searchAsked()
+              if (this.batchTimer) this.waitForBatch()
               await this.reply(webSearchAnswer(pb, q))
               break
             }
+            case 8:
+              break
           }
         }
       }

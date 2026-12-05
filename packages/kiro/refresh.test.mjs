@@ -78,14 +78,15 @@ test("a request's refresh and magpie's renewal spend the refresh token once", as
   expect(seen.refreshes.length).toBe(1)
 })
 
-// as the built-in, a refusal doesn't mark the account lapsed either
-test("a refresh token Kiro refused is thrown plainly, the account not marked", async () => {
+// a refusal marks the account for a new sign-in, as auth.usage does
+// (plugins#1716); backoff.test.mjs has what follows it
+test("a refresh token Kiro refused is thrown marked expired", async () => {
   for (const status of [400, 401, 403]) {
     kiro(status)
     const { hooks } = await hooksWith()
     const e = await hooks.auth.refresh(signIn()).catch((e) => e)
     expect(e.message).toBe("Kiro's sign-in has expired; sign in again with `kiro-cli login` or the Kiro IDE")
-    expect(e.signIn).toBeUndefined()
+    expect(e.signIn).toBe("expired")
   }
 })
 
@@ -142,4 +143,108 @@ test("an external IdP sign-in from the Kiro IDE is renewed by the IdP, with its 
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+// plugins#1909: two processes of magpie's spend one refresh token at once;
+// Kiro turns the late one away while the other saves what it got. The
+// store is read again for a while before the sign-in is taken as gone.
+const FREE = { subscriptionInfo: { subscriptionTitle: "KIRO FREE" }, userInfo: { email: "me@example.com" },
+  usageBreakdownList: [{ displayName: "Credit", displayNamePlural: "Credits", currentUsageWithPrecision: 1, usageLimitWithPrecision: 50,
+    nextDateReset: 1790000000 }] }
+function kiroUsage(refreshStatus) {
+  const seen = { refreshes: [], sent: [] }
+  globalThis.fetch = async (url, init) => {
+    if (String(url) === REFRESH) {
+      seen.refreshes.push(JSON.parse(init.body))
+      if (refreshStatus !== 200) return new Response("{}", { status: refreshStatus })
+      return Response.json({ accessToken: "new", refreshToken: "r2", expiresIn: 3600 })
+    }
+    seen.sent.push(new Headers(init.headers).get("Authorization"))
+    return Response.json(FREE)
+  }
+  return seen
+}
+
+test("a refresh token turned away while another process saves its renewal goes on with theirs (plugins#1909)", async () => {
+  const seen = kiroUsage(400)
+  let stored = signIn({ expires: Date.now() - 1000 })
+  const timer = setTimeout(() => (stored = signIn({ access: "theirs", refresh: "r3", expires: Date.now() + 3600_000 })), 300)
+  try {
+    const { hooks, saves } = await hooksWith()
+    const u = await hooks.auth.usage(async () => stored)
+    expect(u.signIn).toBe("renewed")
+    expect(u.error).toBeUndefined()
+    expect(seen.refreshes).toEqual([{ refreshToken: "r1" }])
+    expect(seen.sent).toEqual(["Bearer theirs"])
+    expect(saves).toEqual([])
+  } finally {
+    clearTimeout(timer)
+  }
+})
+
+test("a renewal whose save fails is said in the log and saved at the next use (plugins#1909)", async () => {
+  const seen = kiroUsage(200)
+  const stored = signIn({ expires: Date.now() - 1000 })
+  const was = JSON.stringify(stored)
+  let busy = true
+  const tries = [], saves = [], logs = []
+  const client = {
+    auth: { set: async (r) => {
+      tries.push(r)
+      if (busy) throw new Error("EBUSY: resource busy or locked, rename 'plugin-auth.json'")
+      saves.push(r)
+    } },
+    app: { log: async (r) => void logs.push(r.body) },
+  }
+  const hooks = await plugin({ client })
+  const usage = () => hooks.auth.usage(async () => stored)
+  expect((await usage()).signIn).toBe("renewed")
+  expect(tries.length).toBe(3)
+  expect(logs.length).toBe(1)
+  expect(logs[0]).toMatchObject({ service: "kiro", level: "error" })
+  expect(logs[0].message).toContain("EBUSY")
+  expect(JSON.stringify(stored)).toBe(was)
+  expect(seen.sent).toEqual(["Bearer new"])
+  busy = false
+  expect((await usage()).signIn).toBe("renewed")
+  expect(saves.length).toBe(1)
+  expect(saves[0].body).toMatchObject({ access: "new", refresh: "r2" })
+  expect((await usage()).signIn).toBe("renewed")
+  expect(saves.length).toBe(1)
+  expect(seen.refreshes.length).toBe(1)
+  expect(logs.length).toBe(1)
+})
+
+// plugins#1909: a renewal whose save failed leaves the spent refresh token
+// in the store, and magpie may renew from it before the next use saves it
+// again. auth.refresh gives the kept renewal, or renews from its token.
+async function unsavedRenewal(expiresIn) {
+  const seen = { refreshes: [] }
+  const answers = [{ accessToken: "new", refreshToken: "r2", expiresIn }, { accessToken: "newer", refreshToken: "r3", expiresIn: 3600 }]
+  globalThis.fetch = async (url, init) => {
+    if (String(url) === REFRESH) {
+      seen.refreshes.push(JSON.parse(init.body))
+      return Response.json(answers[seen.refreshes.length - 1])
+    }
+    return Response.json(FREE)
+  }
+  const stored = signIn({ expires: Date.now() - 1000 })
+  const client = { auth: { set: async () => { throw new Error("EBUSY: resource busy or locked, rename 'plugin-auth.json'") } }, app: { log: async () => {} } }
+  const hooks = await plugin({ client })
+  expect((await hooks.auth.usage(async () => stored)).signIn).toBe("renewed")
+  return { seen, hooks, stored }
+}
+
+test("auth.refresh with a spent token gives the renewal whose save failed (plugins#1909)", async () => {
+  const { seen, hooks, stored } = await unsavedRenewal(3600)
+  const got = await hooks.auth.refresh(stored)
+  expect(got).toMatchObject({ access: "new", refresh: "r2" })
+  expect(seen.refreshes).toEqual([{ refreshToken: "r1" }])
+})
+
+test("auth.refresh renews a kept renewal near its end from its own token (plugins#1909)", async () => {
+  const { seen, hooks, stored } = await unsavedRenewal(300)
+  const got = await hooks.auth.refresh(stored)
+  expect(got).toMatchObject({ access: "newer", refresh: "r3" })
+  expect(seen.refreshes).toEqual([{ refreshToken: "r1" }, { refreshToken: "r2" }])
 })

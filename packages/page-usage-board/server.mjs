@@ -8,12 +8,13 @@
 //          REMOTE_CALLERS/REMOTE_PROVIDERS/MAGPIE_PROVIDERS/MAGPIE_PROVIDERS_FILE
 import { createServer } from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
+import './static/layout.js'; // 看板布局的模块清单与校验：页面与服务共用一份（挂在 globalThis.BoardLayout）
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const HOST = process.env.HOST || '127.0.0.1';
@@ -58,8 +59,9 @@ function gatewayCandidates(optionsGateway) {
   if (addr) {
     // $1=地址 $2=冒号：换掉地址、保住端口分隔
     const text = String(addr).trim().replace(/^(0\.0\.0\.0|\[::\])(:|$)/, '127.0.0.1$2');
-    // host:port 或 [v6]:port；URL 里的 IPv6 字面量必须带方括号
-    if (/^(\[[0-9a-f:.]+\]|[\w.-]+):\d+$/.test(text)) push('http://' + text);
+    // host:port 或 [v6]:port；URL 里的 IPv6 字面量必须带方括号，十六进制大小写都行
+    // （[FE80::1]，#2057；与 page-usage-tree 0.1.7 一致）
+    if (/^(\[[0-9a-f:.]+\]|[\w.-]+):\d+$/i.test(text)) push('http://' + text);
   }
   push('http://127.0.0.1:3425');
   return out;
@@ -118,6 +120,193 @@ async function upstream(p) {
     await new Promise((r2) => setTimeout(r2, 500 * (i + 1)));
   }
   return { code: 0, json: { error: String(last && last.message || last).slice(0, 200) } };
+}
+
+// ---- 看板布局：存在本机服务这边 ----
+// 插件页在 magpie 的沙盒 frame 里（opaque origin），localStorage 一读就抛；桥接的
+// options.set 每次都会重启插件宿主（还限速一秒一次）。所以布局由本服务落盘：
+// <magpie 配置目录>/page-usage-board/layout.json，先写临时文件再 rename（半截文件不会被读到）。
+const BoardLayout = globalThis.BoardLayout;
+const LAYOUT_FILE = path.join(CONFIG_DIR, 'page-usage-board', 'layout.json');
+// 读不到（没存过、坏了）→ null，页面按默认布局显示；坏文件不覆盖，等用户下次保存
+async function readLayout() {
+  try { return BoardLayout.normalize(JSON.parse(await readFile(LAYOUT_FILE, 'utf8'))); } catch { return null; }
+}
+let layoutWrite = Promise.resolve();
+function saveLayout(l) {
+  const run = async () => {
+    const dir = path.dirname(LAYOUT_FILE);
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const tmpFile = path.join(dir, `.layout.${process.pid}.${Date.now()}.tmp`);
+    await writeFile(tmpFile, JSON.stringify(l, null, 2) + '\n', { mode: 0o600 });
+    await rename(tmpFile, LAYOUT_FILE);
+  };
+  // 两次保存挨着来时排队：后写的赢，不会两份 rename 交错
+  const p = layoutWrite.then(run, run);
+  layoutWrite = p.catch(() => {});
+  return p;
+}
+function readBody(req, limit = 16 * 1024) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    // 超长：不再收，但读到底再答 413（中途断开连接，客户端只会看到连接被重置）
+    req.on('data', (c) => {
+      size += c.length;
+      if (size <= limit) chunks.push(c);
+    });
+    req.on('end', () => {
+      if (size > limit) reject(Object.assign(new Error('body too large'), { code: 413 }));
+      else resolve(Buffer.concat(chunks).toString('utf8'));
+    });
+    req.on('error', reject);
+  });
+}
+
+// ---- 正在路由：读 magpie 路由页同一份数据（/v1/magpie/trace）----
+// 账号照 magpie 的样子遮：每个字符换成按前文哈希出的替身字母（@ 和 . 保留），
+// 同一个账号每次遮出来都一样，看得出「换没换号」，看不出是谁。（magpie app.js 的 dots）
+function dots(s) {
+  let h = 7;
+  return String(s || '').replace(/[^@.]/g, (c) => (h = (h * 31 + c.charCodeAt(0)) >>> 0, 'aeiounrstlcmdh'[h % 14]));
+}
+const AGENT_CANCELED = 'the agent canceled the request';
+const canceledBy = (status, error) => status === 499 && error === AGENT_CANCELED;
+// 一条路由 → 看板的一行。只挑页面用到的字段（trace 里的提示词摘要、会话、全部候选都不往外带）。
+// 当前账号 = 最后一次尝试的那个席位：order 里 id 与模型都对得上的那个（magpie 自己的 activityOf 同一规则）；
+// 还没开始尝试时就是排在第一的席位。
+function routeRow(r) {
+  const tries = Array.isArray(r && r.tries) ? r.tries : [];
+  const order = Array.isArray(r && r.order) ? r.order : [];
+  const last = tries.length ? tries[tries.length - 1] : null;
+  const seat = last
+    ? order.find((s) => s && s.id === last.id && s.model === last.model) || null
+    : order[0] || null;
+  const done = !!r.done;
+  const status = done ? (r.status || 0) : (last && last.status) || 0;
+  const error = done ? r.error : last && last.error;
+  const canceled = !!r.canceled || canceledBy(status, error || '');
+  const failed = !canceled && (status >= 400 || !!error);
+  let phase = 'start';
+  if (done) phase = 'done';
+  else if (r.phase === 'redact') phase = 'mask';
+  else if (last && last.done) phase = 'tried';
+  else if (last && (last.ttft || r.ttft)) phase = 'stream';
+  else if (last) phase = 'send';
+  const who = seat && seat.kind !== 'provider' ? String(seat.who || '') : '';
+  return {
+    id: r.id,
+    t: r.time || '',
+    agent: String(r.agent || ''),
+    asked: String(r.model || ''),
+    served: String((last && (last.served || last.model)) || r.served || ''),
+    provider: String((seat && (seat.name || seat.provider)) || r.provider || ''),
+    providerId: String((seat && seat.provider) || r.provider || ''),
+    kind: seat ? String(seat.kind || '') : '',
+    account: dots(who),
+    who, // 原样：只在用户点了「显示账号」后才画出来（本页面就是这台电脑的主人在看）
+    plan: String((seat && seat.plan) || ''),
+    group: String((r.group && (r.group.name || r.group.ref)) || ''),
+    tries: tries.length,
+    fallback: tries.length > 1 || !!(seat && seat.fallback),
+    phase,
+    status,
+    failed,
+    canceled,
+    ms: (done ? r.ms : last && last.ms) || 0,
+    ttft: r.ttft || (last && last.ttft) || 0,
+    masked: (r.masked && r.masked.n) || 0,
+  };
+}
+// trace 的增量合并：after=seq 只回改过的路由，ids 是网关还留着的全部路由 id。
+// 网关换了进程（pid 变）或从头计数（seq 变小）→ 清空重来。只存映射后的行，不存原始路由。
+function mergeTrace(cache, t) {
+  if (!t || typeof t !== 'object') return cache;
+  if (t.pid !== cache.pid || (typeof t.seq === 'number' && t.seq < cache.seq)) {
+    cache.rows = new Map();
+    cache.seq = 0;
+  }
+  for (const r of Array.isArray(t.routes) ? t.routes : []) {
+    if (r && r.id != null) cache.rows.set(r.id, routeRow(r));
+  }
+  if (Array.isArray(t.ids)) {
+    const keep = new Set(t.ids);
+    for (const id of cache.rows.keys()) if (!keep.has(id)) cache.rows.delete(id);
+  }
+  cache.pid = t.pid;
+  cache.seq = typeof t.seq === 'number' ? t.seq : cache.seq;
+  cache.totals = t.totals && typeof t.totals === 'object' ? t.totals : cache.totals;
+  return cache;
+}
+const newestRows = (cache, n) => [...cache.rows.values()].sort((a, b) => b.id - a.id).slice(0, n);
+const traceCache = { rows: new Map(), seq: 0, pid: null, totals: null };
+let traceInflight = null;
+// 多个看板同时轮询也只问网关一次
+function pollTrace() {
+  if (!traceInflight) {
+    traceInflight = upstream('/v1/magpie/trace' + (traceCache.seq ? '?after=' + traceCache.seq : ''))
+      .then((r) => {
+        if (r.code === 200 && r.json && r.json.object === 'trace') { mergeTrace(traceCache, r.json); return { ok: true }; }
+        return { ok: false, code: r.code, error: (r.json && (r.json.error && (r.json.error.message || r.json.error))) || 'trace ' + (r.code || 'no response') };
+      })
+      .finally(() => { traceInflight = null; });
+  }
+  return traceInflight;
+}
+
+// ---- 隐私：脱敏开关 + 今天脱敏了多少，与 magpie 隐私页同一口径 ----
+// 网关没有这份数据的接口（GUI 的 /api/masking/summary 插件够不着），所以直接读 magpie 的文件：
+// settings.json 的 redact（脱敏密钥）/ redactPersonal（脱敏个人信息），任一开着即「始终开着」；
+// masking/<本地日期>.jsonl 每行一个请求的脱敏记录（不含原值），按 maskrec 的 dayAgg 汇总。
+const localDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+function maskDay(text) {
+  const a = { requests: 0, n: 0, warned: 0, blocked: 0, kinds: {}, vals: new Set() };
+  for (const line of String(text || '').split('\n')) {
+    if (!line.trim()) continue;
+    let r;
+    try { r = JSON.parse(line); } catch { continue; } // 正在写的半行：跳过，下次再读
+    if (!r || typeof r !== 'object') continue;
+    a.requests++;
+    a.n += Number(r.n) || 0;
+    if (r.blocked) a.blocked++;
+    for (const v of Array.isArray(r.values) ? r.values : []) {
+      if (!v || typeof v !== 'object') continue;
+      if (v.a === 'warn') { a.warned += Number(v.n) || 0; continue; }
+      a.kinds[v.k] = (a.kinds[v.k] || 0) + (Number(v.n) || 0);
+      a.vals.add(v.p);
+    }
+  }
+  return { requests: a.requests, n: a.n, distinct: a.vals.size, warned: a.warned, blocked: a.blocked,
+    kinds: Object.entries(a.kinds).map(([name, n]) => ({ name, n })).sort((x, y) => y.n - x.n || (x.name < y.name ? -1 : 1)) };
+}
+// settings.json 缺失 = magpie 的默认（两个开关都关）；读到但解析失败 = 不知道（null），绝不猜成关
+function maskingOn(text, missing) {
+  if (missing) return { on: false, secrets: false, personal: false };
+  try {
+    const s = JSON.parse(text);
+    return { on: !!(s.redact || s.redactPersonal), secrets: !!s.redact, personal: !!s.redactPersonal };
+  } catch { return { on: null, secrets: null, personal: null }; }
+}
+const maskCache = new Map(); // 文件 → {size, sum}：大小没变不重读
+async function readPrivacy(now = new Date(), dir = CONFIG_DIR) {
+  let st;
+  try { st = maskingOn(await readFile(path.join(dir, 'settings.json'), 'utf8'), false); }
+  catch (e) { st = e && e.code === 'ENOENT' ? maskingOn('', true) : { on: null, secrets: null, personal: null }; }
+  const days = [];
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+    const f = path.join(dir, 'masking', localDay(d) + '.jsonl');
+    let sum;
+    try {
+      const size = statSync(f).size;
+      const c = maskCache.get(f);
+      if (c && c.size === size) sum = c.sum;
+      else { sum = maskDay(await readFile(f, 'utf8')); maskCache.set(f, { size, sum }); }
+    } catch { sum = maskDay(''); }
+    days.push({ day: localDay(d), ...sum });
+  }
+  const today = days[days.length - 1];
+  return { ...st, today, days: days.map((d) => ({ day: d.day, n: d.n, requests: d.requests })) };
 }
 
 // usage.jsonl 聚合：按天×provider、7×24 热力、最近请求（60s 缓存）。
@@ -543,8 +732,8 @@ async function handleRequest(req, res, url) {
     if (req.method === 'OPTIONS') {
       if (!cors(req, res)) { res.writeHead(403); return res.end(); }
       res.writeHead(204, {
-        'Access-Control-Allow-Methods': 'GET, OPTIONS',
-        'Access-Control-Allow-Headers': 'x-dash-key',
+        'Access-Control-Allow-Methods': 'GET, PUT, OPTIONS', // PUT：保存看板布局
+        'Access-Control-Allow-Headers': 'x-dash-key, content-type',
         'Access-Control-Max-Age': '86400',
       });
       return res.end();
@@ -579,6 +768,29 @@ async function handleRequest(req, res, url) {
         return json(res, 200, { period, usage: u.code === 200 ? u.json : null, detail,
           limit: (lim && lim.code === 200 && lim.json) || undefined,
           note: notes.length ? notes.join('；') : undefined });
+      }
+      if (p === '/api/layout') {
+        if (req.method === 'PUT') {
+          let body;
+          try { body = JSON.parse(await readBody(req)); } catch (e) {
+            return json(res, e && e.code === 413 ? 413 : 400, { error: e && e.code === 413 ? 'layout too large' : 'layout is not JSON' });
+          }
+          const l = BoardLayout.normalize(body);
+          await saveLayout(l);
+          return json(res, 200, { layout: l });
+        }
+        if (req.method !== 'GET') return json(res, 405, { error: 'GET or PUT' });
+        const l = await readLayout();
+        return json(res, 200, { layout: l || BoardLayout.defaults(), saved: !!l });
+      }
+      if (p === '/api/routing') {
+        const n = Math.max(1, Math.min(50, Number(url.searchParams.get('n')) || 12));
+        const r = await pollTrace();
+        if (!r.ok && !traceCache.rows.size) return json(res, 502, { error: String(r.error), code: r.code || 0 });
+        return json(res, 200, { rows: newestRows(traceCache, n), totals: traceCache.totals, stale: !r.ok || undefined });
+      }
+      if (p === '/api/privacy') {
+        return json(res, 200, await readPrivacy());
       }
       // /api/icon/ 已退役（2026-11-04）：前端 logo 全走 QLOGOS manifest，仅 README 提及历史
       if (p === '/api/hourly') {
@@ -665,6 +877,9 @@ async function handleRequest(req, res, url) {
     // 品牌 logo 映射 = magpie 自己的 plugin-providers.json（data URI，启动时读一次）
     const inject = `<script>window.__DATA__=${JSON.stringify(data).replace(/</g, '\\u003c')};window.__NOTE__=${JSON.stringify(note)};window.QLOGOS=${JSON.stringify(providerLogos).replace(/</g, '\\u003c')};window.__BUILD__=${JSON.stringify(`${VERSION}/${BUILD_ID}`)};</script>`;
     // 页面需要的口令只出现在这份 HTML 里；API 路由仍校验它，URL/书签里不出现
+    // 存过的布局随页面一起到：首帧就按用户的排法画，不闪默认布局
+    const layout = await readLayout();
+    html = html.replace('<head>', () => `<head><script>window.__LAYOUT__=${JSON.stringify(layout).replace(/</g, '\\u003c')};</script>`);
     const keyInject = PAGE_KEY ? `<script>window.__KEY__=${JSON.stringify(PAGE_KEY).replace(/</g, '\\u003c')};</script>` : '';
     html = html.replace('<head>', () => '<head>' + keyInject + trap + inject);
     const boundPort = server.address()?.port || 0;
@@ -731,7 +946,7 @@ process.on('unhandledRejection', (e) => {
 const VERSION = (() => {
   try { const v = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version; return typeof v === 'string' ? v : '0'; } catch { return '0'; }
 })();
-const BUILD_FILES = ['server.mjs', 'index.mjs', 'package.json', 'static/index.html', 'static/echarts.min.js', 'page/index.html', 'page/boot.js'];
+const BUILD_FILES = ['server.mjs', 'index.mjs', 'package.json', 'static/index.html', 'static/layout.js', 'static/echarts.min.js', 'page/index.html', 'page/boot.js'];
 const BUILD_ID = (() => {
   try {
     const h = createHash('sha256');
@@ -909,7 +1124,7 @@ function startServer(options = {}) {
   return bootPromise;
 }
 
-export { startServer, aggregateAttribution };
+export { startServer, aggregateAttribution, routeRow, mergeTrace, dots, maskDay, maskingOn, readPrivacy };
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   startServer().catch((e) => { console.error(`[magpie-usage] not started: ${e.message}`); process.exit(1); });

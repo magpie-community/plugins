@@ -40,6 +40,7 @@ afterEach(() => {
   _internal.topBalance.clear()
   _internal.renewed.clear()
   _internal.renewing.clear()
+  _internal.unsaved.clear()
 })
 
 function startServer(routes) {
@@ -352,16 +353,19 @@ test("usage reports Credits window when unexpired bills account for total grante
   }))
   expect(u.balance).toBeUndefined()
   // the daily pool (daily_points: 519) is reported on its own line first,
-  // the aggregate beside it, display-only
+  // the aggregate beside it, display-only. Of 519, b1 (expiring last) holds
+  // its 300 and b2 the 219 left, so 219 runs out on 10-17, not b2's face
+  // value of 300 (plugins #1776). Its limit is the two live daily grants
+  // (600), not 2,100: 81 of them is spent, not 1,581 (plugins #1807)
   expect(u.windows.length).toBe(2)
   expect(u.windows[0]).toMatchObject({
     name: "Daily pool",
-    amount: 1581,
-    limit: 2100,
-    display: "1581 / 2100",
+    amount: 81,
+    limit: 600,
+    display: "81 / 600",
     unit: "credits",
     runsOutAt: "2029-10-17T15:59:59.000Z",
-    runsOut: 300,
+    runsOut: 219,
   })
   expect(u.windows[1]).toMatchObject({
     name: "Credits",
@@ -371,7 +375,7 @@ test("usage reports Credits window when unexpired bills account for total grante
     unit: "credits",
     aside: true,
     runsOutAt: "2029-10-17T15:59:59.000Z",
-    runsOut: 300,
+    runsOut: 219,
   })
 })
 
@@ -972,6 +976,54 @@ test("loader refreshes on 401, strips x-api-key, rewrites split SSE stream, and 
   expect(res402.headers.get("x-magpie-sign-in")).toBe("kept")
 })
 
+// plugins#1839: the reporter's words, as Raccoon answers a chat on an
+// account its risk control restricted.
+const RESTRICTED_SAID = "检测到异常调用或非官方客户端访问，账号已临时限制使用，限制将在几小时后自动解除，期间不支持提前恢复"
+
+async function chatAnswered(answer) {
+  const tok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
+  startServer({ "POST /api/web/llm/v2/chat/completions": answer })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const loaded = await hooks.auth.loader(async () => ({ type: "oauth", access: tok, expires: Date.now() + 3600_000 }))
+  return loaded.fetch(`${loaded.baseURL}/chat/completions`, {
+    method: "POST",
+    body: JSON.stringify({ model: "sn-kimi-k3", messages: [{ role: "user", content: "hi" }], stream: true }),
+  })
+}
+
+test("a 200109 restriction says it is back in three hours, in Raccoon's words (plugins#1839)", async () => {
+  for (const [name, answer] of [
+    ["its {code, message}", () => Response.json({ code: 200109, message: RESTRICTED_SAID }, { status: 429 })],
+    ["under error, the code a string", () => Response.json({ error: { code: "200109", message: RESTRICTED_SAID } }, { status: 429 })],
+    ["the code in its words", () => Response.json({ message: `${RESTRICTED_SAID} [200109]` }, { status: 429 })],
+  ]) {
+    const before = Math.floor(Date.now() / 1000)
+    const res = await chatAnswered(answer)
+    const after = Math.ceil(Date.now() / 1000)
+    expect(res.status, name).toBe(429)
+    expect(res.headers.get("retry-after"), name).toBe("10800")
+    expect(res.headers.get("x-magpie-sign-in"), name).toBe("kept")
+    const { error } = await res.json()
+    // magpie rests the account until resets_at (a Retry-After alone is
+    // held to an hour there)
+    expect(error.resets_at, name).toBeGreaterThanOrEqual(before + 10800)
+    expect(error.resets_at, name).toBeLessThanOrEqual(after + 10800)
+    expect(error.code, name).toBe(200109)
+    expect(error.message.startsWith(RESTRICTED_SAID), name).toBe(true)
+    expect(error.message.split("200109").length - 1, name).toBe(1)
+    server.stop(true)
+    server = null
+  }
+})
+
+test("any other 429 goes on as Raccoon said it, with no rest added (plugins#1839)", async () => {
+  const body = JSON.stringify({ code: 200108, message: "请求过于频繁，请稍后再试" })
+  const res = await chatAnswered(() => new Response(body, { status: 429, headers: { "content-type": "application/json" } }))
+  expect(res.status).toBe(429)
+  expect(res.headers.get("retry-after")).toBeNull()
+  expect(await res.text()).toBe(body)
+})
+
 test("loader names the conversation and turn as the desktop client does", async () => {
   const tok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
   const seen = []
@@ -1375,18 +1427,19 @@ test("renewToken cache hit inside 60s invokes save with merged tokens", async ()
 test("checkin returns done instead of claimed when before-snapshot bills fail", async () => {
   const validTok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
   const today = _internal.beijingTodayKey()
-  let billCalls = 0
+  let opened = false
 
   startServer({
-    "GET /api/web/office/v3/setting_info": () =>
-      Response.json({
+    "GET /api/web/office/v3/setting_info": () => {
+      opened = true
+      return Response.json({
         code: 0,
         data: { point_grant_popups: { points: 300 } },
-      }),
+      })
+    },
     "GET /api/web/points/v1/bills": () => {
-      billCalls += 1
-      if (billCalls === 1) {
-        // First snapshot fails
+      if (!opened) {
+        // the snapshot fails, the income filter and the paged read both
         return new Response("gateway timeout", { status: 504 })
       }
       return Response.json({
@@ -1482,8 +1535,9 @@ test("failed onboarding grant (500) is not marked settled and retries on next ch
     },
   })
 
+  // no daily grant in the bills: not checked in (plugins #1809)
   const r1 = await hooks.auth.checkin(async () => browserStored)
-  expect(r1.outcome).toBe("done")
+  expect(r1.outcome).toBe("inactive")
   expect(grantCalls).toBe(1)
   expect(saves.length).toBe(0)
   expect(browserStored.onboardingSettled).toBeUndefined()
@@ -1495,7 +1549,7 @@ test("failed onboarding grant (500) is not marked settled and retries on next ch
   const deskAuth = { type: "oauth", source: "desktop", uid: "7615755", access: validTok, expires: Date.now() + 3600_000 }
 
   const r2 = await hooks.auth.checkin(async () => deskAuth)
-  expect(r2.outcome).toBe("done")
+  expect(r2.outcome).toBe("inactive")
   expect(grantCalls).toBe(2)
   expect(_internal.desktopOnboardingSettled.has("7615755")).toBe(false)
 
@@ -1586,29 +1640,156 @@ test("checkin reports claimed onboarding grant when before-snapshot fails, and s
   expect(res3).toMatchObject({ outcome: "claimed", credit: 3300 })
 })
 
-test("setting_info popup without new bill reports done when before-snapshot succeeds", async () => {
-  const validTok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
+// plugins #1809 (PanXinglin): setting_info answers code 0 with empty
+// point_grant_popups whether or not a daily credit came, and accounts with
+// no daily_grant today read "今日已签到". The bills below are the shapes of
+// the income bills the report read (/points/v1/bills?type=income).
+function raccoon1809Server({ bills, failBillsBeforeOpen = false, failBillsAfterOpen = false, onOpen } = {}) {
+  let opened = false
+  const calls = { settingInfo: 0, bills: [] }
   startServer({
-    "GET /api/web/office/v3/setting_info": () =>
-      Response.json({
-        code: 0,
-        data: {
-          point_grant_popups: { points: 300 },
-          point_grant_toast: { points: 300 },
-        },
-      }),
-    "GET /api/web/points/v1/bills": () => Response.json({ code: 0, data: { items: [] } }),
+    "GET /api/web/office/v3/setting_info": () => {
+      opened = true
+      calls.settingInfo += 1
+      onOpen?.()
+      return Response.json({ code: 0, message: "success", data: { point_grant_popups: [] } })
+    },
+    "POST /api/web/desktop/v1/login/points/grant": () => Response.json({ code: 0, data: { granted: false } }),
+    "GET /api/web/points/v1/bills": (_req, u) => {
+      calls.bills.push(u.search)
+      if ((!opened && failBillsBeforeOpen) || (opened && failBillsAfterOpen)) {
+        return new Response("gateway timeout", { status: 504 })
+      }
+      return Response.json({ code: 0, data: { items: bills() } })
+    },
   })
+  return calls
+}
 
+const raccoonAuth1809 = () => ({
+  type: "oauth",
+  access: fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 }),
+  refresh: "R1",
+  expires: Date.now() + 3600_000,
+  onboardingSettled: true,
+})
+
+const beijingDayBefore = (day) => new Date(Date.parse(`${day}T00:00:00Z`) - 86400_000).toISOString().slice(0, 10)
+
+const dailyGrant = (id, day) => ({
+  bill_id: id,
+  biz_type: "daily_grant",
+  event_name: "每日积分发放",
+  points: 300,
+  created_at: `${day}T08:00:00+08:00`,
+  expire_at: `${day}T23:59:59+08:00`,
+})
+
+test("setting_info 200 with no daily_grant today is not 今日已签到 (plugins #1809)", async () => {
+  const today = _internal.beijingTodayKey()
+  const yesterday = beijingDayBefore(today)
+  // the last grant is yesterday's
+  const calls = raccoon1809Server({ bills: () => [dailyGrant("d-y", yesterday)] })
   const hooks = await RaccoonAuthPlugin({ client: {} })
-  const res = await hooks.auth.checkin(async () => ({
-    type: "oauth",
-    access: validTok,
-    refresh: "R1",
-    expires: Date.now() + 3600_000,
-    onboardingSettled: true,
+  const before = Date.now()
+  const r = await hooks.auth.checkin(async () => raccoonAuth1809())
+  expect(calls.settingInfo).toBe(1)
+  expect(r.outcome).toBe("inactive")
+  expect(r.message).not.toContain("已签到")
+  expect(r.message).toContain("未入账")
+  // asked again in 30 minutes: the grant can come later in the day
+  const until = Date.parse(r.until)
+  expect(until).toBeGreaterThanOrEqual(before + 30 * 60_000)
+  expect(until).toBeLessThanOrEqual(Date.now() + 30 * 60_000)
+  // read through the income filter, as the usage read reads them
+  expect(calls.bills.every((q) => q.includes("type=income"))).toBe(true)
+})
+
+test("bills unread before the call, setting_info 200: never 今日已签到 (plugins #1809)", async () => {
+  const today = _internal.beijingTodayKey()
+  const yesterday = beijingDayBefore(today)
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+
+  // read after the call, with no grant today: not checked in
+  raccoon1809Server({ bills: () => [dailyGrant("d-y", yesterday)], failBillsBeforeOpen: true })
+  const r1 = await hooks.auth.checkin(async () => raccoonAuth1809())
+  expect(r1.outcome).toBe("inactive")
+  expect(r1.message).not.toContain("已签到")
+  server.stop(true)
+
+  // read neither before nor after: unknown, a failure tried again later
+  raccoon1809Server({ bills: () => [dailyGrant("d-y", yesterday)], failBillsBeforeOpen: true, failBillsAfterOpen: true })
+  const r2 = await hooks.auth.checkin(async () => raccoonAuth1809())
+  expect(r2.outcome).toBe("failed")
+  expect(r2.message).toContain("无法确认")
+  expect(r2.message).not.toContain("今日已签到")
+})
+
+test("a daily_grant today from another client reads done (plugins #1809)", async () => {
+  const today = _internal.beijingTodayKey()
+  const yesterday = beijingDayBefore(today)
+  raccoon1809Server({ bills: () => [dailyGrant("d-t", today), dailyGrant("d-y", yesterday)] })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r = await hooks.auth.checkin(async () => raccoonAuth1809())
+  expect(r).toMatchObject({ outcome: "done", message: "今日已签到" })
+  expect(r.until).toBeUndefined()
+})
+
+test("a daily_grant that lands after a chat turns the next check-in done (plugins #1809)", async () => {
+  const today = _internal.beijingTodayKey()
+  const yesterday = beijingDayBefore(today)
+  const items = [dailyGrant("d-y", yesterday)]
+  raccoon1809Server({ bills: () => items })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r1 = await hooks.auth.checkin(async () => raccoonAuth1809())
+  expect(r1.outcome).toBe("inactive")
+  // a chat in the desktop client, and the day's grant is in the bills
+  items.unshift(dailyGrant("d-t", today))
+  const r2 = await hooks.auth.checkin(async () => raccoonAuth1809())
+  expect(r2).toMatchObject({ outcome: "done", message: "今日已签到" })
+})
+
+test("a chat with still no income keeps it not checked in (plugins #1809)", async () => {
+  const today = _internal.beijingTodayKey()
+  const yesterday = beijingDayBefore(today)
+  // the report's accounts: desktop LLM spends today, no grant today
+  const items = [dailyGrant("d-y", yesterday)]
+  raccoon1809Server({ bills: () => items })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r1 = await hooks.auth.checkin(async () => raccoonAuth1809())
+  expect(r1.outcome).toBe("inactive")
+  items.unshift({ bill_id: "e1", biz_type: "llm_consume", event_name: "桌面端LLM对话消耗", client_type: "desktop", points: -12, created_at: `${today}T09:30:00+08:00` })
+  const r2 = await hooks.auth.checkin(async () => raccoonAuth1809())
+  expect(r2.outcome).toBe("inactive")
+  expect(r2.message).not.toContain("已签到")
+})
+
+test("a busy account's grant is found past its spends (plugins #1809)", async () => {
+  const today = _internal.beijingTodayKey()
+  const spends = Array.from({ length: 40 }, (_, i) => ({
+    bill_id: `e${i}`,
+    biz_type: "llm_consume",
+    event_name: "桌面端LLM对话消耗",
+    points: -5,
+    created_at: `${today}T10:${String(i).padStart(2, "0")}:00+08:00`,
   }))
-  expect(res.outcome).toBe("done")
+  let granted = false
+  startServer({
+    "GET /api/web/office/v3/setting_info": () => {
+      granted = true
+      return Response.json({ code: 0, message: "success", data: { point_grant_popups: [] } })
+    },
+    "GET /api/web/points/v1/bills": (_req, u) => {
+      const grants = granted ? [dailyGrant("d-t", today)] : []
+      const limit = Number(u.searchParams.get("paging.limit")) || 20
+      // the newest first: spends, then the grant
+      const items = u.searchParams.get("type") === "income" ? grants : [...spends, ...grants]
+      return Response.json({ code: 0, data: { items: items.slice(0, limit) } })
+    },
+  })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r = await hooks.auth.checkin(async () => raccoonAuth1809())
+  expect(r).toMatchObject({ outcome: "claimed", credit: 300 })
 })
 
 test("X-Client-Platform header derives desktop-mac on darwin and desktop-windows otherwise", async () => {
@@ -1711,4 +1892,459 @@ test("a model list the vendor gave is the account's own", async () => {
   const got = await hooks.provider.models({ models: {} }, { auth: { type: "oauth", access: tok, refresh: "r", expires: Date.now() + 3_600_000 } })
   expect(Object.keys(got)).toContain("sn-kimi-k3-1-pro")
   expect(got[Symbol.for("magpie.fellBack")]).toBeUndefined()
+})
+
+// plugins #1776 (PanXinglin): runsOut was an income bill's face value capped
+// by the whole balance, so a daily batch already spent still read "300 即将过期"
+// and weighed in `expiring` and `pace-drain` routing. The bills carry no
+// remainder, so it is derived: spending is taken to draw on the grant that
+// expires first, so the balance sits in the grants that expire last.
+// The reporter's account: 300 a day, each grant good for 7 days, so seven
+// unexpired daily grants of 300 (2,100) behind a daily_points of 2,100 - used.
+function weekOfDailyGrants(now) {
+  const items = []
+  for (let k = 6; k >= 0; k--) {
+    items.push({ bill_id: `d${k}`, biz_type: "daily_grant", event_name: "每日积分发放", points: 300, expire_at: iso(now + 3_600_000 + k * day) })
+  }
+  return items
+}
+
+function raccoonUsage({ balance, setting, items, bills }) {
+  const validTok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
+  startServer({
+    "GET /api/web/points/v1/balance": balance ? () => Response.json({ code: 0, data: balance }) : forbidden,
+    "GET /api/web/auth/v1/entitlement_info": () => Response.json({ code: 0, data: {} }),
+    ...(setting ? { "GET /api/web/office/v3/setting_info": () => Response.json({ code: 0, data: setting }) } : {}),
+    "GET /api/web/points/v1/bills": bills || (() => Response.json({ code: 0, data: { items } })),
+  })
+  return RaccoonAuthPlugin({ client: {} }).then((hooks) =>
+    hooks.auth.usage(async () => ({ type: "oauth", access: validTok, refresh: "rt1", expires: Date.now() + 3_600_000 })),
+  )
+}
+
+const at = (ms) => new Date(Date.parse(iso(ms))).toISOString()
+
+test("an oldest daily grant already spent is not reported as running out (plugins #1776)", async () => {
+  const now = Date.now()
+  const items = [...weekOfDailyGrants(now), { bill_id: "r1", biz_type: "reward_grant", points: 9000 }]
+  // daily_points 1,800: the grant expiring in an hour is spent, the six after it are whole
+  const u = await raccoonUsage({
+    balance: { available_points: 10800, daily_points: 1800, reward_points: 9000, monthly_points: 0, topup_points: 0 },
+    items,
+  })
+  expect(u.windows[0]).toMatchObject({ name: "Daily pool", amount: 300, limit: 2100 })
+  // what runs out next is the next grant that still holds credits, a day later
+  expect(u.windows[0].runsOutAt).toBe(at(now + 3_600_000 + day))
+  expect(u.windows[0].runsOut).toBe(300)
+  expect(u.windows[1]).toMatchObject({ name: "Credits", aside: true })
+  expect(u.windows[1].runsOutAt).toBe(at(now + 3_600_000 + day))
+  expect(u.windows[1].runsOut).toBe(300)
+})
+
+test("the soonest daily grant runs out with what is left of it, not its face value (plugins #1776)", async () => {
+  // the reporter's five accounts, each with its Daily pool's used amount
+  for (const used of [187, 23, 3, 30, 54]) {
+    const now = Date.now()
+    const items = [...weekOfDailyGrants(now), { bill_id: "r1", biz_type: "reward_grant", points: 9000 }]
+    const u = await raccoonUsage({
+      balance: { available_points: 9000 + 2100 - used, daily_points: 2100 - used, reward_points: 9000, monthly_points: 0, topup_points: 0 },
+      items,
+    })
+    expect(u.windows[0]).toMatchObject({ name: "Daily pool", amount: used, limit: 2100, display: `${used} / 2100` })
+    expect(u.windows[0].runsOutAt).toBe(at(now + 3_600_000))
+    expect(u.windows[0].runsOut).toBe(300 - used)
+    expect(u.windows[1]).toMatchObject({ name: "Credits", amount: used, runsOutAt: at(now + 3_600_000), runsOut: 300 - used })
+    server.stop(true)
+    server = null
+  }
+})
+
+test("a spent daily pool leaves nothing running out (plugins #1776)", async () => {
+  const now = Date.now()
+  // every daily grant spent, the reward untouched: nothing that lapses is left
+  const items = [...weekOfDailyGrants(now), { bill_id: "r1", biz_type: "reward_grant", points: 9000 }]
+  const u = await raccoonUsage({
+    balance: { available_points: 9000, daily_points: 0, reward_points: 9000, monthly_points: 0, topup_points: 0 },
+    items,
+  })
+  expect(u.windows.length).toBe(1)
+  expect(u.windows[0]).toMatchObject({ name: "Credits", amount: 2100, limit: 11100 })
+  expect(u.windows[0].runsOutAt).toBeUndefined()
+  expect(u.windows[0].runsOut).toBeUndefined()
+})
+
+test("with the balance from setting_info, grants that never lapse hold the balance last (plugins #1776)", async () => {
+  const now = Date.now()
+  // no daily_points on this path: 9,000 of reward that never lapses and 1,913
+  // of daily credits (187 spent), which sit in the grants expiring last
+  const items = [...weekOfDailyGrants(now), { bill_id: "r1", biz_type: "reward_grant", points: 9000 }]
+  const u = await raccoonUsage({ setting: { available_points: 10913 }, items })
+  expect(u.windows.length).toBe(1)
+  expect(u.windows[0]).toMatchObject({ name: "Credits", amount: 187, limit: 11100 })
+  expect(u.windows[0].runsOutAt).toBe(at(now + 3_600_000))
+  expect(u.windows[0].runsOut).toBe(113)
+})
+
+// plugins #1807 (PanXinglin): the Daily pool's limit was forced up to 2,100
+// (7 x 300). On a day whose grant isn't claimed yet only six daily grants are
+// live (1,800), so the unclaimed 300 read as spent. The reporter's bills, read
+// with type=income: six live daily_grant bills of 300 (the soonest expiring
+// today), and grants from earlier days already past expire_at, which the
+// vendor's daily_expire bill swept at 23:59:59 on their day.
+function sixDaysOfDailyGrants(now) {
+  const items = []
+  for (let k = 5; k >= 0; k--) {
+    items.push({ bill_id: `d${k}`, biz_type: "daily_grant", event_name: "每日积分发放", points: 300, expire_at: iso(now + 3_600_000 + k * day) })
+  }
+  // expired grants are listed too and count for nothing
+  for (let k = 1; k <= 2; k++) {
+    items.push({ bill_id: `x${k}`, biz_type: "daily_grant", event_name: "每日积分发放", points: 300, expire_at: iso(now - k * day) })
+  }
+  return items
+}
+
+test("an unclaimed day's grant is not read as spent (plugins #1807, account A)", async () => {
+  const now = Date.now()
+  const u = await raccoonUsage({
+    balance: { available_points: 1466, daily_points: 1466, reward_points: 0, monthly_points: 0, topup_points: 0 },
+    items: sixDaysOfDailyGrants(now),
+  })
+  // 1,800 live less 1,466 left: 334 used, not 634 of 2,100
+  expect(u.windows[0]).toMatchObject({ name: "Daily pool", amount: 334, limit: 1800, display: "334 / 1800" })
+  // first to expire, first spent: today's 300 is spent and passed over, and
+  // tomorrow's holds 1,466 less the four whole grants after it (266)
+  expect(u.windows[0].runsOutAt).toBe(at(now + 3_600_000 + day))
+  expect(u.windows[0].runsOut).toBe(266)
+  expect(u.windows[1]).toMatchObject({ name: "Credits", amount: 334, limit: 1800, aside: true })
+})
+
+test("an unclaimed day's grant is not read as spent (plugins #1807, account B)", async () => {
+  // daily_points went from 1,598 to 1,578 as the reporter used it
+  for (const left of [1598, 1578]) {
+    const now = Date.now()
+    const u = await raccoonUsage({
+      balance: { available_points: left, daily_points: left, reward_points: 0, monthly_points: 0, topup_points: 0 },
+      items: sixDaysOfDailyGrants(now),
+    })
+    const used = 1800 - left
+    expect(u.windows[0]).toMatchObject({ name: "Daily pool", amount: used, limit: 1800, display: `${used} / 1800` })
+    // today's batch is not spent yet: it is what runs out next, with what is left of it
+    expect(u.windows[0].runsOutAt).toBe(at(now + 3_600_000))
+    expect(u.windows[0].runsOut).toBe(300 - used)
+    server.stop(true)
+    server = null
+  }
+})
+
+test("claiming the day's grant raises the limit and leaves what is used alone (plugins #1807)", async () => {
+  const now = Date.now()
+  // account A once today's 300 is claimed: seven live grants, 1,766 left
+  const u = await raccoonUsage({
+    balance: { available_points: 1766, daily_points: 1766, reward_points: 0, monthly_points: 0, topup_points: 0 },
+    items: [{ bill_id: "d6", biz_type: "daily_grant", event_name: "每日积分发放", points: 300, expire_at: iso(now + 3_600_000 + 6 * day) }, ...sixDaysOfDailyGrants(now)],
+  })
+  expect(u.windows[0]).toMatchObject({ name: "Daily pool", amount: 334, limit: 2100, display: "334 / 2100" })
+  expect(u.windows[0].runsOutAt).toBe(at(now + 3_600_000 + day))
+  expect(u.windows[0].runsOut).toBe(266)
+})
+
+test("unread bills fall back to 2,100, not to a pool of 0 (plugins #1807)", async () => {
+  const u = await raccoonUsage({
+    balance: { available_points: 1466, daily_points: 1466, reward_points: 0, monthly_points: 0, topup_points: 0 },
+    bills: () => new Response("upstream error", { status: 502 }),
+  })
+  expect(u.windows.length).toBe(1)
+  expect(u.windows[0]).toMatchObject({ name: "Daily pool", amount: 634, limit: 2100 })
+  expect(u.windows[0].runsOutAt).toBeUndefined()
+})
+
+test("a full page of income bills may have left grants out, so the pool falls back to 2,100 (plugins #1807)", async () => {
+  const now = Date.now()
+  // 200 rows is the most a page holds and paging.offset is ignored: the six
+  // daily grants it shows may not be every one
+  const items = sixDaysOfDailyGrants(now)
+  for (let i = items.length; i < 200; i++) items.push({ bill_id: `r${i}`, biz_type: "reward_grant", points: 1 })
+  const u = await raccoonUsage({
+    balance: { available_points: 1660, daily_points: 1466, reward_points: 194, monthly_points: 0, topup_points: 0 },
+    items,
+  })
+  expect(u.windows[0]).toMatchObject({ name: "Daily pool", amount: 634, limit: 2100 })
+})
+
+test("a daily pool over the live daily grants the bills list falls back to 2,100 (plugins #1807)", async () => {
+  const now = Date.now()
+  // 1,850 left against six live grants (1,800): 50 of a grant past expire_at
+  // not swept yet, so the bills don't account for the pool
+  const u = await raccoonUsage({
+    balance: { available_points: 1850, daily_points: 1850, reward_points: 0, monthly_points: 0, topup_points: 0 },
+    items: sixDaysOfDailyGrants(now),
+  })
+  expect(u.windows[0]).toMatchObject({ name: "Daily pool", amount: 250, limit: 2100 })
+})
+
+// plugins #1833 (sixsixdog): /points/v1/bills answers 403 to every oauth
+// sign-in (42 of 42 accounts, with or without a device id or the desktop
+// client's headers), so every check-in read "读不到积分账单，无法确认今日是否已
+// 签到：HTTP 403" while the day's daily_grant (+300, the 00:27 batch) was in
+// /points/v2/bills. The vendor's desktop client reads v2: paging.limit, type
+// and cursor in, items and next_cursor out. v1 here answers as the report
+// found it; v2 answers in the report's shape.
+function raccoon1833Server({ pages, onOpen, v2 } = {}) {
+  let opened = false
+  const calls = { v1: 0, v2: [] }
+  startServer({
+    "GET /api/web/points/v1/balance": forbidden,
+    "GET /api/web/auth/v1/entitlement_info": forbidden,
+    "GET /api/web/office/v3/setting_info": () => {
+      opened = true
+      onOpen?.()
+      return Response.json({ code: 0, message: "success", data: { available_points: 1466, point_grant_popups: [] } })
+    },
+    "POST /api/web/desktop/v1/login/points/grant": () => Response.json({ code: 0, data: { granted: false } }),
+    "GET /api/web/points/v1/bills": () => {
+      calls.v1 += 1
+      return forbidden()
+    },
+    "GET /api/web/points/v2/bills": (req, u) => {
+      calls.v2.push(Object.fromEntries(u.searchParams))
+      if (v2) return v2(req, u, opened)
+      const p = pages(opened)
+      const i = u.searchParams.get("cursor") ? Number(u.searchParams.get("cursor")) : 0
+      return Response.json({ code: 0, data: { items: p[i], ...(i + 1 < p.length ? { next_cursor: String(i + 1) } : {}) } })
+    },
+  })
+  return calls
+}
+
+const grant0027 = (id, day) => ({
+  bill_id: id,
+  biz_type: "daily_grant",
+  event_name: "每日积分发放",
+  points: 300,
+  created_at: `${day}T00:27:00+08:00`,
+  expire_at: `${day}T23:59:59+08:00`,
+})
+
+test("check-in reads the bills from v2 when v1 answers 403 (plugins #1833)", async () => {
+  const today = _internal.beijingTodayKey()
+  const yesterday = beijingDayBefore(today)
+  const calls = raccoon1833Server({ pages: () => [[grant0027("d-t", today), grant0027("d-y", yesterday)]] })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r = await hooks.auth.checkin(async () => raccoonAuth1809())
+  expect(r).toMatchObject({ outcome: "done", message: "今日已签到" })
+  // read as the desktop client reads them: income, a page size, no cursor on the first page
+  expect(calls.v2[0]).toEqual({ type: "income", "paging.limit": "100" })
+  // v2 answered, so v1 was never asked
+  expect(calls.v1).toBe(0)
+})
+
+test("a v2 grant that lands with setting_info is claimed (plugins #1833)", async () => {
+  const today = _internal.beijingTodayKey()
+  const yesterday = beijingDayBefore(today)
+  raccoon1833Server({
+    pages: (opened) => [opened ? [grant0027("d-t", today), grant0027("d-y", yesterday)] : [grant0027("d-y", yesterday)]],
+  })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r = await hooks.auth.checkin(async () => raccoonAuth1809())
+  expect(r).toMatchObject({ outcome: "claimed", credit: 300 })
+})
+
+test("check-in follows v2's next_cursor to a grant past the first page (plugins #1833)", async () => {
+  const today = _internal.beijingTodayKey()
+  const yesterday = beijingDayBefore(today)
+  // a page of reward grants from earlier days, then today's grant on the next page
+  const earlier = Array.from({ length: 100 }, (_, i) => ({ bill_id: `r${i}`, biz_type: "reward_grant", points: 1, created_at: `${yesterday}T10:00:00+08:00` }))
+  const calls = raccoon1833Server({ pages: () => [earlier, [grant0027("d-t", today)]] })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r = await hooks.auth.checkin(async () => raccoonAuth1809())
+  expect(r).toMatchObject({ outcome: "done", message: "今日已签到" })
+  expect(calls.v2.map((q) => q.cursor)).toContain("1")
+})
+
+test("usage builds the Daily pool from v2's pages when v1 answers 403 (plugins #1833)", async () => {
+  const now = Date.now()
+  const items = sixDaysOfDailyGrants(now)
+  let pagesRead = 0
+  startServer({
+    "GET /api/web/points/v1/balance": () =>
+      Response.json({ code: 0, data: { available_points: 1466, daily_points: 1466, reward_points: 0, monthly_points: 0, topup_points: 0 } }),
+    "GET /api/web/auth/v1/entitlement_info": () => Response.json({ code: 0, data: {} }),
+    "GET /api/web/points/v1/bills": forbidden,
+    // three grants a page, the next page named by next_cursor
+    "GET /api/web/points/v2/bills": (_req, u) => {
+      pagesRead += 1
+      const from = Number(u.searchParams.get("cursor") || 0)
+      const page = items.slice(from, from + 3)
+      return Response.json({ code: 0, data: { items: page, ...(from + 3 < items.length ? { next_cursor: String(from + 3) } : {}) } })
+    },
+  })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const u = await hooks.auth.usage(async () => ({ type: "oauth", access: raccoonAuth1809().access, refresh: "rt1", expires: Date.now() + 3600_000 }))
+  // the six live grants are on two pages, the expired ones on a third
+  expect(pagesRead).toBe(3)
+  expect(u.windows[0]).toMatchObject({ name: "Daily pool", amount: 334, limit: 1800, display: "334 / 1800" })
+  expect(u.windows[0].runsOut).toBe(266)
+})
+
+test("a v2 cursor the vendor ignores ends the read, marked full (plugins #1833)", async () => {
+  const now = Date.now()
+  let pagesRead = 0
+  startServer({
+    "GET /api/web/points/v1/balance": () =>
+      Response.json({ code: 0, data: { available_points: 1466, daily_points: 1466, reward_points: 0, monthly_points: 0, topup_points: 0 } }),
+    "GET /api/web/auth/v1/entitlement_info": () => Response.json({ code: 0, data: {} }),
+    "GET /api/web/points/v1/bills": forbidden,
+    // the same page and the same next_cursor whatever cursor is sent
+    "GET /api/web/points/v2/bills": () => {
+      pagesRead += 1
+      return Response.json({ code: 0, data: { items: sixDaysOfDailyGrants(now), next_cursor: "c1" } })
+    },
+  })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const u = await hooks.auth.usage(async () => ({ type: "oauth", access: raccoonAuth1809().access, refresh: "rt1", expires: Date.now() + 3600_000 }))
+  expect(pagesRead).toBe(2)
+  // what was read may leave grants out: the pool falls back to 2,100, and no grant is counted twice
+  expect(u.windows[0]).toMatchObject({ name: "Daily pool", amount: 634, limit: 2100 })
+  expect(u.windows[1]).toMatchObject({ name: "Credits", limit: 1800 })
+})
+
+test("an expired sign-in on v2 is said, not read from v1 (plugins #1833)", async () => {
+  const calls = raccoon1833Server({ v2: () => new Response(JSON.stringify({ code: 200001, message: "token expired" }), { status: 200 }) })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r = await hooks.auth.checkin(async () => ({ ...raccoonAuth1809(), refresh: "" }))
+  expect(r.outcome).toBe("failed")
+  expect(calls.v1).toBe(0)
+})
+
+// plugins#1909: the words Raccoon turned a spent refresh token away with, as
+// the issue's log has them
+const SPENT = () => Response.json({ code: 200003, message: "authorization verify failed" }, { status: 401 })
+
+test("a refresh token spent by another process takes the renewal it saves (plugins#1909)", async () => {
+  const staleTok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) - 5 })
+  const theirTok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
+  let refreshCalls = 0
+  const seen = []
+  startServer({
+    "POST /api/web/auth/v1/refresh": () => {
+      refreshCalls += 1
+      return SPENT()
+    },
+    "POST /api/web/llm/v2/chat/completions": (req) => {
+      seen.push(req.headers.get("authorization"))
+      return Response.json({ id: "1", choices: [] })
+    },
+  })
+  let stored = { type: "oauth", access: staleTok, refresh: "R0", expires: Date.now() - 5000 }
+  // the other process saves what it got a moment after
+  setTimeout(() => (stored = { type: "oauth", access: theirTok, refresh: "R1", expires: Date.now() + 3600_000 }), 300)
+  const hooks = await RaccoonAuthPlugin({ client: { auth: { set: async ({ body }) => (stored = body) } } })
+  const loaded = await hooks.auth.loader(async () => stored)
+  const res = await loaded.fetch(`${loaded.baseURL}/chat/completions`, {
+    method: "POST",
+    body: JSON.stringify({ model: "sn-kimi-k3", messages: [] }),
+  })
+  expect(res.status).toBe(200)
+  expect(res.headers.get("x-magpie-sign-in")).not.toBe("expired")
+  expect(seen).toEqual([`Bearer ${theirTok}`])
+  expect(refreshCalls).toBe(1)
+  expect(stored.refresh).toBe("R1")
+})
+
+test("a renewal whose save failed is said, and saved at the next use (plugins#1909)", async () => {
+  const staleTok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) - 5 })
+  const freshTok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
+  let refreshCalls = 0
+  const seen = []
+  startServer({
+    "POST /api/web/auth/v1/refresh": () => {
+      refreshCalls += 1
+      return Response.json({ code: 0, data: { access_token: freshTok, refresh_token: "R1" } })
+    },
+    "POST /api/web/llm/v2/chat/completions": (req) => {
+      seen.push(req.headers.get("authorization"))
+      return Response.json({ id: "1", choices: [] })
+    },
+  })
+  let stored = { type: "oauth", access: staleTok, refresh: "R0", expires: Date.now() - 5000 }
+  let busy = true
+  let tries = 0
+  const logs = []
+  const client = {
+    auth: {
+      set: async ({ body }) => {
+        tries++
+        if (busy) throw new Error("EBUSY: resource busy or locked, rename 'plugin-auth.json'")
+        stored = body
+      },
+    },
+    app: { log: async ({ body }) => logs.push(body) },
+  }
+  const hooks = await RaccoonAuthPlugin({ client })
+  const loaded = await hooks.auth.loader(async () => stored)
+  const ask = () => loaded.fetch(`${loaded.baseURL}/chat/completions`, { method: "POST", body: JSON.stringify({ model: "sn-kimi-k3", messages: [] }) })
+
+  expect((await ask()).status).toBe(200)
+  expect(tries).toBe(3)
+  expect(logs.length).toBe(1)
+  expect(logs[0].level).toBe("error")
+  expect(logs[0].message).toContain("EBUSY")
+  expect(stored.refresh).toBe("R0")
+
+  // past the 60s memo too: the renewal is kept until it is saved
+  _internal.renewed.clear()
+  busy = false
+  expect((await ask()).status).toBe(200)
+  expect(tries).toBe(4)
+  expect(stored).toMatchObject({ access: freshTok, refresh: "R1" })
+  expect((await ask()).status).toBe(200)
+  expect(tries).toBe(4)
+  expect(refreshCalls).toBe(1)
+  expect(seen).toEqual([`Bearer ${freshTok}`, `Bearer ${freshTok}`, `Bearer ${freshTok}`])
+  expect(logs.length).toBe(1)
+})
+
+test("auth.refresh handed the spent token of a renewal whose save failed gives that renewal, past the 60s memo (plugins#1909)", async () => {
+  const staleTok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) - 5 })
+  const freshTok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
+  const asked = []
+  startServer({
+    "POST /api/web/auth/v1/refresh": async (req) => {
+      const { refresh_token } = await req.json()
+      asked.push(refresh_token)
+      return asked.length > 1 ? SPENT() : Response.json({ code: 0, data: { access_token: freshTok, refresh_token: "R1" } })
+    },
+    "POST /api/web/llm/v2/chat/completions": () => Response.json({ id: "1", choices: [] }),
+  })
+  let stored = { type: "oauth", access: staleTok, refresh: "R0", expires: Date.now() - 5000 }
+  let busy = true
+  let tries = 0
+  const client = {
+    auth: {
+      set: async ({ body }) => {
+        tries++
+        if (busy) throw new Error("EBUSY: resource busy or locked, rename 'plugin-auth.json'")
+        stored = body
+      },
+    },
+    app: { log: async () => {} },
+  }
+  const hooks = await RaccoonAuthPlugin({ client })
+  const loaded = await hooks.auth.loader(async () => stored)
+  const ask = () => loaded.fetch(`${loaded.baseURL}/chat/completions`, { method: "POST", body: JSON.stringify({ model: "sn-kimi-k3", messages: [] }) })
+  await ask() // renewed to R1, not saved
+  expect(stored.refresh).toBe("R0")
+
+  // magpie's hook, handed the store as it is: the renewal, not R0 again
+  _internal.renewed.clear()
+  const got = await hooks.auth.refresh(stored)
+  expect(got).toMatchObject({ access: freshTok, refresh: "R1" })
+  expect(asked).toEqual(["R0"])
+
+  // magpie saves it; the next use saves nothing more
+  stored = { ...stored, ...got }
+  busy = false
+  expect((await ask()).status).toBe(200)
+  expect(tries).toBe(3)
+  expect(asked).toEqual(["R0"])
 })

@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/gateway-aelios",
-  "version": "0.1.1",
+  "version": "0.1.3",
   "description": "Aelios long-term memory for every agent behind magpie: recall before each turn, optional recording after it",
   "type": "module",
   "files": [
@@ -32,13 +32,13 @@
       "requestTimeoutMs": 4000,
       "recallBackoffMs": 30000,
       "record": false,
-      "port": 3481
+      "port": 3485
     },
     "page": {
       "title": "Aelios",
       "file": "page/settings.html",
       "icon": "page/icon.svg",
-      "service": { "port": 3481, "option": "port" }
+      "service": { "port": 3485, "option": "port" }
     }
   },
   "main": "./service.mjs",

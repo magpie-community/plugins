@@ -1,0 +1,678 @@
+// Tests against test/fake-vibe-acp.mjs, a stand-in that speaks vibe-acp's
+// protocol, and fake console and billing servers on 127.0.0.1. Nothing
+// here reaches the network or a real Vibe.
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test"
+import fs from "node:fs"
+import http from "node:http"
+import os from "node:os"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+
+const here = path.dirname(fileURLToPath(import.meta.url))
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mistral-vibe-test-"))
+const LOG = path.join(tmp, "stub.log")
+process.env.XDG_DATA_HOME = path.join(tmp, "data")
+process.env.LOCALAPPDATA = path.join(tmp, "data")
+process.env.VIBE_ACP_PATH = path.join(here, "test", "fake-vibe-acp.mjs")
+process.env.VIBE_BRIDGE_STUB_LOG = LOG
+// how long a model vibe-acp refuses waits for its catalog; a test that
+// waits sets its own
+process.env.VIBE_BRIDGE_CATALOG_WAIT_MS = "200"
+// the user's own Vibe settings and key never reach the account's vibe-acp
+process.env.VIBE_ACTIVE_MODEL = "users-own"
+process.env.MISTRAL_API_KEY = "users-own-key"
+
+const plugin = await import("./index.mjs")
+const { Bridge } = await import("./relay.mjs")
+const { readUsage, budgetWindow } = await import("./usage.mjs")
+const { startSignIn, under } = await import("./signin.mjs")
+const { installVibeAcp, assetFor } = await import("./install.mjs")
+const { findVibeAcp, dataDir } = await import("./platform.mjs")
+const { Writer, toolsOf, freshPrompt, hashMessages } = await import("./anthropic.mjs")
+
+const servers = []
+afterEach(() => plugin.closeBridge())
+afterAll(() => {
+  plugin.closeBridge()
+  for (const s of servers) s.close()
+  fs.rmSync(tmp, { recursive: true, force: true })
+})
+
+function stubLog() {
+  try {
+    return fs.readFileSync(LOG, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l))
+  } catch {
+    return []
+  }
+}
+beforeAll(() => fs.rmSync(LOG, { force: true }))
+afterEach(() => fs.rmSync(LOG, { force: true }))
+
+async function waitFor(fn, ms = 5000) {
+  const until = Date.now() + ms
+  for (;;) {
+    const v = fn()
+    if (v) return v
+    if (Date.now() > until) throw new Error("timed out waiting")
+    await new Promise((r) => setTimeout(r, 20))
+  }
+}
+
+const URL_ = "vibe://local/v1/messages"
+function send(body, { key = "vibe-key-1", headers = {}, signal, url = URL_ } = {}) {
+  return plugin.handle(url, { method: "POST", body: JSON.stringify(body), headers, signal }, key)
+}
+
+function events(text) {
+  return text.split("\n\n").filter((b) => b.trim()).map((b) => {
+    const data = b.split("\n").find((l) => l.startsWith("data: "))
+    return JSON.parse(data.slice(6))
+  })
+}
+
+function streamed(evs) {
+  const out = { text: "", thinking: "", tools: [], stop: null }
+  for (const e of evs) {
+    if (e.type === "content_block_start" && e.content_block.type === "tool_use") out.tools.push({ ...e.content_block, json: "" })
+    if (e.type === "content_block_delta") {
+      if (e.delta.type === "text_delta") out.text += e.delta.text
+      if (e.delta.type === "thinking_delta") out.thinking += e.delta.thinking
+      if (e.delta.type === "input_json_delta") out.tools.at(-1).json += e.delta.partial_json
+    }
+    if (e.type === "message_delta") out.stop = e.delta.stop_reason
+  }
+  for (const t of out.tools) t.input = JSON.parse(t.json || "{}")
+  return out
+}
+
+const SYSTEM = "You are a helpful assistant."
+
+test("a turn runs in vibe-acp with the account's key, in the plugin's own home", async () => {
+  const res = await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, thinking: { type: "enabled", budget_tokens: 1024 }, messages: [{ role: "user", content: "SAY hello there" }] })
+  expect(res.status).toBe(200)
+  expect(res.headers.get("content-type")).toBe("text/event-stream")
+  const out = streamed(events(await res.text()))
+  expect(out.text).toBe("hello there")
+  expect(out.thinking).toBe("thinking it over")
+  expect(out.stop).toBe("end_turn")
+
+  const start = stubLog().find((e) => e.kind === "start")
+  expect(start.env.MISTRAL_API_KEY).toBe("vibe-key-1")
+  expect(start.env.VIBE_HOME).toBe(path.join(dataDir(), "home"))
+  expect(start.env.VIBE_SESSION_LOGGING__GENERATE_TITLES).toBe("false")
+  expect(start.env.VIBE_SESSION_LOGGING__ENABLED).toBe("false")
+  expect(start.env.VIBE_ENABLE_TELEMETRY).toBe("false")
+  expect(start.env.VIBE_ACTIVE_MODEL).toBeUndefined()
+  expect(start.cwd.startsWith(fs.realpathSync(os.tmpdir())) || start.cwd.startsWith(os.tmpdir())).toBe(true)
+  const prompt = stubLog().find((e) => e.kind === "prompt")
+  expect(prompt.mode).toBe("ask")
+  expect(prompt.text).toContain(SYSTEM)
+})
+
+test("a request without streaming gets one JSON message", async () => {
+  const res = await send({ model: "mistral-medium-3.5", system: SYSTEM, messages: [{ role: "user", content: "SAY whole answer" }] })
+  expect(res.status).toBe(200)
+  const msg = await res.json()
+  expect(msg.type).toBe("message")
+  expect(msg.stop_reason).toBe("end_turn")
+  expect(msg.content.filter((b) => b.type === "text").map((b) => b.text).join("")).toBe("whole answer")
+  // thinking wasn't asked for, so none is given
+  expect(msg.content.some((b) => b.type === "thinking")).toBe(false)
+  expect(msg.usage.output_tokens).toBe(3)
+})
+
+test("a reply's cache counts reach the client, apart from the input", async () => {
+  // Mistral counts a cache hit inside its input; Anthropic reports it apart,
+  // so a client that adds them up bills the prompt once. The stub's CACHE
+  // says how much of that input was read from and written to the cache.
+  const res = await send({ model: "mistral-medium-3.5", system: SYSTEM, messages: [{ role: "user", content: "CACHE 1000 900 0" }] })
+  expect((await res.json()).usage).toEqual({ input_tokens: 100, output_tokens: 2, cache_read_input_tokens: 900, cache_creation_input_tokens: 0 })
+})
+
+// the conversion itself, with no vibe-acp behind it
+async function usageOf(usage, stream = false) {
+  const w = new Writer({ stream, model: "mistral-medium-3.5" })
+  w.end("end_turn", usage)
+  const res = await w.ready
+  return stream ? events(await res.text()).find((e) => e.type === "message_delta").usage : (await res.json()).usage
+}
+
+test("cache counts are taken out of the input, and never below zero", async () => {
+  // a read and a write, both counted in the input Mistral reports
+  expect(await usageOf({ input: 500, output: 2, cachedRead: 200, cachedWrite: 100 }))
+    .toEqual({ input_tokens: 200, output_tokens: 2, cache_read_input_tokens: 200, cache_creation_input_tokens: 100 })
+  // a reply that says nothing of its cache reports none, not a missing field
+  expect(await usageOf({ input: 10, output: 3 }))
+    .toEqual({ input_tokens: 10, output_tokens: 3, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 })
+  // a count the provider oversells can't take the input below zero
+  expect(await usageOf({ input: 100, output: 1, cachedRead: 90, cachedWrite: 90 }))
+    .toEqual({ input_tokens: 0, output_tokens: 1, cache_read_input_tokens: 90, cache_creation_input_tokens: 10 })
+  // the streamed message_delta carries the same counts
+  expect(await usageOf({ input: 1000, output: 4, cachedRead: 900 }, true))
+    .toEqual({ input_tokens: 100, output_tokens: 4, cache_read_input_tokens: 900, cache_creation_input_tokens: 0 })
+})
+
+test("the next message of a conversation is prompted alone, in the same session", async () => {
+  const first = [{ role: "user", content: "SAY one" }]
+  const r1 = await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, messages: first })
+  await r1.text()
+  const r2 = await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, messages: [...first, { role: "assistant", content: [{ type: "text", text: "one" }] }, { role: "user", content: "SAY two" }] })
+  expect(streamed(events(await r2.text())).text).toBe("two")
+  const prompts = stubLog().filter((e) => e.kind === "prompt")
+  expect(prompts.length).toBe(2)
+  expect(prompts[1].sessionId).toBe(prompts[0].sessionId)
+  expect(prompts[1].text).toBe("SAY two")
+  expect(stubLog().filter((e) => e.kind === "start").length).toBe(1)
+})
+
+test("a conversation Vibe hasn't seen is sent whole, in a new session", async () => {
+  const r = await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, messages: [
+    { role: "user", content: "earlier question" },
+    { role: "assistant", content: "earlier answer" },
+    { role: "user", content: "SAY again" },
+  ] })
+  expect(streamed(events(await r.text())).text).toBe("again")
+  const p = stubLog().find((e) => e.kind === "prompt")
+  expect(p.text).toContain("earlier question")
+  expect(p.text).toContain("earlier answer")
+})
+
+test("a client whose tools run on another system is told to use that system's paths, not vibe-acp's folder", async () => {
+  // magpie on Windows and the agent in WSL (a Discord report, 12-03):
+  // vibe-acp runs in a Windows temp folder, and its project context would
+  // put that folder's path in the system prompt as the project's, beside a
+  // bash description for native Windows. The client's tools run in WSL.
+  const system = "You are an agent.\nPrimary working directory: /home/caius/proj\nPlatform: linux\nShell: bash"
+  const tools = [{ name: "Read", description: "Reads a file", input_schema: { type: "object", properties: { file_path: { type: "string" } } } }]
+  const r = await send({ model: "mistral-medium-3.5", stream: true, system, tools, messages: [{ role: "user", content: "SAY ok" }] })
+  expect(streamed(events(await r.text())).text).toBe("ok")
+  const start = stubLog().find((e) => e.kind === "start")
+  expect(start.env.VIBE_INCLUDE_PROJECT_CONTEXT).toBe("false")
+  const p = stubLog().find((e) => e.kind === "prompt")
+  expect(p.text).toContain("Primary working directory: /home/caius/proj")
+  expect(p.text).toContain("They run on the user's computer, as the instructions above describe it")
+  expect(p.text).not.toContain(start.cwd)
+})
+
+test("a client's tool is called through Vibe's question, and the turn goes on with its result", async () => {
+  const tools = [{ name: "echo.tool", description: "Echo text", input_schema: { type: "object", properties: { text: { type: "string" } } } }]
+  const messages = [{ role: "user", content: 'TOOL echo.tool {"text":"hi"}' }]
+  const r1 = await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, tools, messages })
+  const out1 = streamed(events(await r1.text()))
+  expect(out1.stop).toBe("tool_use")
+  expect(out1.tools.length).toBe(1)
+  expect(out1.tools[0].name).toBe("echo.tool")
+  expect(out1.tools[0].input).toEqual({ text: "hi" })
+  expect(stubLog().find((e) => e.kind === "tools").tools).toEqual(["echo_tool"])
+  expect(stubLog().some((e) => e.kind === "permission")).toBe(false) // held
+
+  const id = out1.tools[0].id
+  const r2 = await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, tools, messages: [
+    ...messages,
+    { role: "assistant", content: [{ type: "tool_use", id, name: "echo.tool", input: { text: "hi" } }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: [{ type: "text", text: "pong" }] }] },
+  ] })
+  const out2 = streamed(events(await r2.text()))
+  expect(out2.text).toBe("RESULT: pong")
+  expect(out2.stop).toBe("end_turn")
+  const perm = stubLog().find((e) => e.kind === "permission")
+  expect(perm.answer.outcome.optionId).toBe("allow_once")
+  // one turn of Vibe's over both responses
+  expect(stubLog().filter((e) => e.kind === "prompt").length).toBe(1)
+})
+
+// what a streamed response reported: its message_delta's usage
+const usageIn = (evs) => evs.find((e) => e.type === "message_delta").usage
+
+// one Claude Code tool loop over a fresh conversation: the response with
+// the tool call, then the one with the answer, then the next message
+async function toolLoop() {
+  const tools = [{ name: "echo", description: "Echo", input_schema: { type: "object" } }]
+  const messages = [{ role: "user", content: 'TOOL echo {"text":"x"}' }]
+  const r1 = streamed1(events(await (await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, tools, messages })).text()))
+  const id = r1.out.tools[0].id
+  const looped = [
+    ...messages,
+    { role: "assistant", content: [{ type: "tool_use", id, name: "echo", input: { text: "x" } }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "pong" }] },
+  ]
+  const r2 = streamed1(events(await (await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, tools, messages: looped })).text()))
+  const r3 = streamed1(events(await (await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, tools, messages: [
+    ...looped,
+    { role: "assistant", content: [{ type: "text", text: r2.out.text }] },
+    { role: "user", content: "SAY next" },
+  ] })).text()))
+  return [r1, r2, r3]
+}
+const streamed1 = (evs) => ({ out: streamed(evs), usage: usageIn(evs) })
+
+test("two tool lists give two MCP server configs, so Vibe's tool cache can't hand one the other's tools", async () => {
+  // Vibe caches a stdio server's tools/list for a day, keyed by the server's
+  // config with its env values left out: two conversations whose servers
+  // differ only in control port and token shared one entry, and a tool only
+  // the second had (a subagent's structured_output) was never called
+  const schema = { type: "object", properties: { text: { type: "string" } } }
+  const a = [{ name: "read", description: "Read", input_schema: schema }]
+  const b = [...a, { name: "structured_output", description: "Report", input_schema: schema }]
+  await (await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, tools: a, messages: [{ role: "user", content: "SAY one" }] })).text()
+  await (await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, tools: b, messages: [{ role: "user", content: "SAY two" }] })).text()
+  const starts = stubLog().filter((e) => e.kind === "start")
+  expect(starts.length).toBe(2)
+  // what Vibe's cache key sees: the config, with the env's names only
+  const keyed = (start) => {
+    const [{ env, ...rest }] = JSON.parse(start.env.VIBE_MCP_SERVERS)
+    return JSON.stringify({ ...rest, env_names: Object.keys(env).sort() })
+  }
+  expect(keyed(starts[0])).not.toBe(keyed(starts[1]))
+})
+
+test("each response of a tool loop reports its own model calls, their cache included", async () => {
+  // CyberCaius on Discord: a subagent's requests showed no cache hit rate,
+  // and the lead's went up and down. The responses that ended with tool
+  // calls reported no tokens at all, and the turn's last one all of the
+  // turn's calls. Vibe sends its session's totals after each call.
+  const [r1, r2, r3] = await toolLoop()
+  expect(r1.out.stop).toBe("tool_use")
+  expect(r1.usage).toEqual({ input_tokens: 400, output_tokens: 20, cache_read_input_tokens: 600, cache_creation_input_tokens: 0 })
+  expect(r2.out.stop).toBe("end_turn")
+  expect(r2.usage).toEqual({ input_tokens: 100, output_tokens: 4, cache_read_input_tokens: 1000, cache_creation_input_tokens: 0 })
+  // the next turn, in the same session, reports its own call alone
+  expect(r3.out.text).toBe("next")
+  expect(r3.usage).toEqual({ input_tokens: 10, output_tokens: 3, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 })
+  const prompts = stubLog().filter((e) => e.kind === "prompt")
+  expect(new Set(prompts.map((p) => p.sessionId)).size).toBe(1)
+})
+
+test("a call's usage that comes after its tool call went out is reported with the next response, once", async () => {
+  process.env.VIBE_BRIDGE_STUB_LATE_USAGE = "1"
+  try {
+    const [r1, r2, r3] = await toolLoop()
+    expect(r1.usage).toEqual({ input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 })
+    // both calls of the turn, as Vibe's usage for it says
+    expect(r2.usage).toEqual({ input_tokens: 500, output_tokens: 24, cache_read_input_tokens: 1600, cache_creation_input_tokens: 0 })
+    expect(r3.usage).toEqual({ input_tokens: 10, output_tokens: 3, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 })
+  } finally {
+    delete process.env.VIBE_BRIDGE_STUB_LATE_USAGE
+  }
+})
+
+test("Vibe's commit signature is left to the client", async () => {
+  // CyberCaius on Discord: the agent had co-authoring turned off, and a
+  // commit made through Vibe still ended "Co-Authored-By: Mistral Vibe".
+  // Vibe's include_commit_signature (on by default) asks for it in its
+  // system prompt; the commits are the client's
+  const r = await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, messages: [{ role: "user", content: "SAY ok" }] })
+  expect(streamed(events(await r.text())).text).toBe("ok")
+  expect(stubLog().find((e) => e.kind === "start").env.VIBE_INCLUDE_COMMIT_SIGNATURE).toBe("false")
+})
+
+test("a tool of Vibe's own is refused", async () => {
+  const res = await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, messages: [{ role: "user", content: "ASKBASH" }] })
+  expect(streamed(events(await res.text())).text).toBe("bash: reject_once")
+})
+
+test("a request that leaves a tool call unanswered cancels that turn", async () => {
+  const tools = [{ name: "echo", description: "Echo", input_schema: { type: "object" } }]
+  const r1 = await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, tools, messages: [{ role: "user", content: 'TOOL echo {"text":"x"}' }] })
+  expect(streamed(events(await r1.text())).stop).toBe("tool_use")
+  // the user edits their message and sends it again
+  const r2 = await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, tools, messages: [{ role: "user", content: 'TOOL echo {"text":"x"}' }] })
+  expect(streamed(events(await r2.text())).stop).toBe("tool_use")
+  const perms = await waitFor(() => stubLog().filter((e) => e.kind === "permission").length >= 1 && stubLog().filter((e) => e.kind === "permission"))
+  expect(perms[0].answer.outcome.outcome).toBe("cancelled")
+})
+
+test("a client that goes away cancels Vibe's turn", async () => {
+  const ac = new AbortController()
+  const res = await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, messages: [{ role: "user", content: "SLOW" }] }, { signal: ac.signal })
+  expect(res.status).toBe(200)
+  const reader = res.body.getReader()
+  await reader.read()
+  ac.abort()
+  await waitFor(() => stubLog().some((e) => e.kind === "in" && e.method === "session/cancel"))
+})
+
+test("an exhausted Vibe allowance is a 429 with when it resets, not retried", async () => {
+  const res = await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, messages: [{ role: "user", content: "LIMIT" }] })
+  expect(res.status).toBe(429)
+  expect(res.headers.get("x-should-retry")).toBe("false")
+  const secs = Number(res.headers.get("retry-after"))
+  expect(secs > 3500 && secs <= 3600).toBe(true)
+  expect((await res.json()).error.message).toContain("Vibe allowance")
+})
+
+test("a key Mistral refuses asks for a new sign-in", async () => {
+  const res = await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, messages: [{ role: "user", content: "SAY hi" }] }, { key: "bad-key" })
+  expect(res.status).toBe(401)
+  expect(res.headers.get("x-magpie-sign-in")).toBe("expired")
+})
+
+test("no key is a sign-in, with nothing started", async () => {
+  const res = await send({ model: "mistral-medium-3.5", messages: [{ role: "user", content: "SAY hi" }] }, { key: "" })
+  expect(res.status).toBe(401)
+  expect(stubLog().length).toBe(0)
+})
+
+test("count_tokens is answered here, with nothing started", async () => {
+  const res = await send({ model: "mistral-medium-3.5", messages: [{ role: "user", content: "x".repeat(400) }] }, { url: "vibe://local/v1/messages/count_tokens" })
+  expect(res.status).toBe(200)
+  expect((await res.json()).input_tokens > 100).toBe(true)
+  expect(stubLog().length).toBe(0)
+})
+
+test("the model and its thinking level are set on the session", async () => {
+  const r1 = await send({ model: "mistral-large-4-0", stream: true, system: SYSTEM, messages: [{ role: "user", content: "SAY a" }] }, { headers: { "x-magpie-effort": "low" } })
+  await r1.text()
+  const r2 = await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM + " 2", thinking: { type: "disabled" }, messages: [{ role: "user", content: "SAY b" }] })
+  await r2.text()
+  const prompts = stubLog().filter((e) => e.kind === "prompt")
+  expect([prompts[0].model, prompts[0].thinking]).toEqual(["mistral-large-4-0", "low"])
+  expect([prompts[1].model, prompts[1].thinking]).toEqual(["mistral-medium-3.5", "off"])
+  // the models the session offered are listed from now on
+  const models = await plugin.modelList()
+  expect(Object.keys(models).sort()).toEqual(["mistral-large-4-0", "mistral-medium-3.5"])
+  expect(models[Symbol.for("magpie.fellBack")]).toBeUndefined()
+  expect(Object.keys(models["mistral-medium-3.5"].variants).sort()).toEqual(["high", "none"])
+})
+
+test("a model Vibe doesn't offer is a 400, not retried", async () => {
+  const res = await send({ model: "gpt-5", stream: true, system: SYSTEM, messages: [{ role: "user", content: "SAY hi" }] })
+  expect(res.status).toBe(400)
+  expect(res.headers.get("x-should-retry")).toBe("false")
+})
+
+// ---- the account's model catalog (#1892), the models the reporter's
+// account was offered: vibe-acp 3.2.0 downloads it into its VIBE_HOME a
+// few seconds after its first session/new, with no config_option_update.
+// test/model-catalog.json has the reporter's six ids, then two entries
+// Vibe hides (a locked model, another provider) from Vibe's own
+// tests/core/model_catalog/test_cache.py.
+const CATALOG_FILE = path.join(here, "test", "model-catalog.json")
+const REPORTED = ["deepseek-v4-1-flash-1017", "mistral-large-4-0", "mistral-medium-latest", "zai-glm-5-3", "zai-glm-5-3-flash", "zai-glm-5-3-flash-vibe-free"]
+
+async function withCatalog(env, fn) {
+  const files = [path.join(dataDir(), "home", "model_catalog_cache.json"), path.join(dataDir(), "models.json")]
+  for (const f of files) fs.rmSync(f, { force: true })
+  plugin.closeBridge()
+  Object.assign(process.env, { VIBE_BRIDGE_STUB_CATALOG: CATALOG_FILE, ...env })
+  const was = process.env.VIBE_BRIDGE_CATALOG_WAIT_MS
+  try {
+    await fn(files[0])
+  } finally {
+    plugin.closeBridge()
+    for (const k of ["VIBE_BRIDGE_STUB_CATALOG", ...Object.keys(env)]) delete process.env[k]
+    process.env.VIBE_BRIDGE_CATALOG_WAIT_MS = was
+    for (const f of files) fs.rmSync(f, { force: true })
+  }
+}
+
+test("the account's catalog, downloaded after the first session, is listed and served", async () => {
+  await withCatalog({ VIBE_BRIDGE_STUB_CATALOG_MS: "100" }, async (cache) => {
+    const first = [{ role: "user", content: "SAY one" }]
+    const r1 = await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, messages: first })
+    expect(streamed(events(await r1.text())).text).toBe("one")
+    await waitFor(() => fs.existsSync(cache))
+
+    const models = plugin.modelList()
+    expect(Object.keys(models).sort()).toEqual(REPORTED)
+    expect(models[Symbol.for("magpie.fellBack")]).toBeUndefined()
+    const ds = models["deepseek-v4-1-flash-1017"]
+    expect(ds.name).toBe("DeepSeek V4.1 Flash (Mistral Hosted)")
+    expect(ds.limit.context).toBe(1_048_576)
+    expect(Object.keys(ds.variants).sort()).toEqual(["high", "low", "medium", "none"])
+    expect(models["zai-glm-5-3"].capabilities.input.image).toBe(false)
+
+    // the same session, which offered two models and said nothing since
+    const r2 = await send({ model: "deepseek-v4-1-flash-1017", stream: true, system: SYSTEM, messages: [
+      ...first, { role: "assistant", content: [{ type: "text", text: "one" }] }, { role: "user", content: "SAY two" },
+    ] })
+    expect(r2.status).toBe(200)
+    expect(streamed(events(await r2.text())).text).toBe("two")
+    const prompts = stubLog().filter((e) => e.kind === "prompt")
+    expect(prompts.map((p) => p.model)).toEqual(["mistral-medium-3.5", "deepseek-v4-1-flash-1017"])
+    expect(prompts[1].sessionId).toBe(prompts[0].sessionId)
+  })
+})
+
+test("a first request for a catalog model waits for vibe-acp's catalog", async () => {
+  await withCatalog({ VIBE_BRIDGE_STUB_CATALOG_MS: "200", VIBE_BRIDGE_CATALOG_WAIT_MS: "8000" }, async () => {
+    const r = await send({ model: "deepseek-v4-1-flash-1017", stream: true, system: SYSTEM, messages: [{ role: "user", content: "SAY ds" }] })
+    expect(r.status).toBe(200)
+    expect(streamed(events(await r.text())).text).toBe("ds")
+    expect(stubLog().find((e) => e.kind === "prompt").model).toBe("deepseek-v4-1-flash-1017")
+    // asked for before the catalog came, and again once it had
+    const asked = () => stubLog().filter((e) => e.kind === "in" && e.method === "session/set_config_option" && e.params.configId === "model")
+    expect(asked().map((e) => e.params.value)).toEqual(["deepseek-v4-1-flash-1017", "deepseek-v4-1-flash-1017"])
+    // once the catalog is there, a model it doesn't have is refused, asked once
+    const bad = await send({ model: "gpt-5", stream: true, system: SYSTEM + " 2", messages: [{ role: "user", content: "SAY no" }] })
+    expect(bad.status).toBe(400)
+    expect(asked().filter((e) => e.params.value === "gpt-5").length).toBe(1)
+  })
+}, 20_000)
+
+test("options vibe-acp changes mid-session are kept", async () => {
+  await withCatalog({ VIBE_BRIDGE_STUB_CATALOG_MS: "50", VIBE_BRIDGE_STUB_CATALOG_NOTIFY: "1" }, async () => {
+    const r = await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, messages: [{ role: "user", content: "SAY hi" }] })
+    await r.text()
+    const kept = await waitFor(() => {
+      try {
+        const list = JSON.parse(fs.readFileSync(path.join(dataDir(), "models.json"), "utf8"))
+        return list.length === REPORTED.length && list
+      } catch {
+        return null
+      }
+    })
+    expect(kept.map((m) => m.id).sort()).toEqual(REPORTED)
+  })
+}, 15_000)
+
+test("Vibe's catalog cache is read as Vibe reads it", () => {
+  const file = path.join(tmp, "catalog-cache.json")
+  const payload = JSON.parse(fs.readFileSync(CATALOG_FILE, "utf8"))
+  const now = Date.now()
+  const at = Math.floor(now / 1000)
+  // an entry past Vibe's 30 days is one Vibe doesn't use
+  fs.writeFileSync(file, JSON.stringify({
+    old: { stored_at_timestamp: at - 31 * 86400, payload },
+    other: { stored_at_timestamp: at, payload: { models: payload.models.filter((m) => m.id === "zai-glm-5-3") } },
+  }))
+  expect(plugin.readCatalog(file, now).map((m) => m.id)).toEqual(["zai-glm-5-3"])
+  // every account signed in here, a locked model and another provider's left out
+  fs.writeFileSync(file, JSON.stringify({ a: { stored_at_timestamp: at, payload }, b: { stored_at_timestamp: at - 10, payload } }))
+  expect(plugin.readCatalog(file, now).map((m) => m.id).sort()).toEqual(REPORTED)
+  // one being written: the last one read stands
+  fs.writeFileSync(file, '{"a":{"stored_at_timestamp":')
+  expect(plugin.readCatalog(file, now).length).toBe(REPORTED.length)
+  fs.rmSync(file)
+  expect(plugin.readCatalog(file, now)).toBeNull()
+})
+
+test("a message that starts with a slash isn't a Vibe command", async () => {
+  const res = await send({ model: "mistral-medium-3.5", stream: true, messages: [{ role: "user", content: "/compact" }] })
+  await res.text()
+  const p = stubLog().find((e) => e.kind === "prompt")
+  expect(p.text.trim().startsWith("/")).toBe(false)
+})
+
+test("the idle vibe-acp goes when there are more conversations than the cap", async () => {
+  const bridge = new Bridge({ findAcp: () => process.env.VIBE_ACP_PATH, vibeHome: path.join(tmp, "home2"), maxProcs: 1 })
+  try {
+    const go = async (text) => (await bridge.handle({ model: "mistral-medium-3.5", stream: true, system: text, messages: [{ role: "user", content: `SAY ${text}` }] }, { apiKey: "k" })).text()
+    await go("first")
+    await go("second")
+    const live = [...bridge.convs.values()].filter((c) => c.proc)
+    expect(live.length).toBe(1)
+    expect(stubLog().filter((e) => e.kind === "start").length).toBe(2)
+  } finally {
+    bridge.close()
+  }
+})
+
+// CyberCaius on Discord (12-04): a main agent's 40.1K prompt read 7.97%
+// from the cache, ~3.2K, Vibe's own system prompt: its conversation had
+// been sent whole into a new session. Vibe's prompt cache follows the
+// session (x-affinity), so a conversation keeps its session through a
+// pause longer than a one-off ask's wait, and a client's side asks (a
+// title and a suggestion each turn) never push it out.
+test("a conversation that went on, or an agent's, keeps its session through a long pause", async () => {
+  const bridge = new Bridge({ findAcp: () => process.env.VIBE_ACP_PATH, vibeHome: path.join(tmp, "home3"), idleMs: 60_000 })
+  try {
+    const ask = async (system, messages, tools) => streamed(events(await (await bridge.handle({ model: "mistral-medium-3.5", stream: true, system, tools, messages }, { apiKey: "k" })).text())).text
+    const chat = [{ role: "user", content: "SAY one" }]
+    await ask(SYSTEM, chat)
+    chat.push({ role: "assistant", content: [{ type: "text", text: "one" }] }, { role: "user", content: "SAY two" })
+    await ask(SYSTEM, chat)
+    const tools = [{ name: "Read", description: "Reads a file", input_schema: { type: "object", properties: { file_path: { type: "string" } } } }]
+    const agent = [{ role: "user", content: "SAY a" }]
+    await ask("You are an agent.", agent, tools)
+    await ask("Generate a title.", [{ role: "user", content: "SAY a title" }])
+    expect(stubLog().filter((e) => e.kind === "start").length).toBe(3)
+
+    // longer than a one-off ask waits, well short of an hour
+    bridge.reap(Date.now() + 5 * 60_000)
+    const live = [...bridge.convs.values()].filter((c) => c.proc)
+    expect(live.length).toBe(2)
+
+    chat.push({ role: "assistant", content: [{ type: "text", text: "two" }] }, { role: "user", content: "SAY three" })
+    expect(await ask(SYSTEM, chat)).toBe("three")
+    agent.push({ role: "assistant", content: [{ type: "text", text: "a" }] }, { role: "user", content: "SAY b" })
+    expect(await ask("You are an agent.", agent, tools)).toBe("b")
+    const prompts = stubLog().filter((e) => e.kind === "prompt")
+    expect(prompts.map((p) => p.text).slice(-2)).toEqual(["SAY three", "SAY b"])
+    expect(prompts.at(-2).sessionId).toBe(prompts[0].sessionId)
+    expect(prompts.at(-1).sessionId).toBe(prompts[2].sessionId)
+    expect(stubLog().filter((e) => e.kind === "start").length).toBe(3)
+
+    // an hour on, they go too
+    bridge.reap(Date.now() + 61 * 60_000)
+    expect([...bridge.convs.values()].filter((c) => c.proc).length).toBe(0)
+  } finally {
+    bridge.close()
+  }
+})
+
+test("at the cap, an ask made once goes before a conversation that went on", async () => {
+  const bridge = new Bridge({ findAcp: () => process.env.VIBE_ACP_PATH, vibeHome: path.join(tmp, "home4"), maxProcs: 2 })
+  try {
+    const ask = async (system, messages) => streamed(events(await (await bridge.handle({ model: "mistral-medium-3.5", stream: true, system, messages }, { apiKey: "k" })).text())).text
+    const chat = [{ role: "user", content: "SAY one" }]
+    await ask(SYSTEM, chat)
+    chat.push({ role: "assistant", content: [{ type: "text", text: "one" }] }, { role: "user", content: "SAY two" })
+    await ask(SYSTEM, chat)
+    // a client's title and suggestion asks, after the conversation's turn
+    await ask("Generate a title.", [{ role: "user", content: "SAY a title" }])
+    await ask("Suggest the next prompt.", [{ role: "user", content: "SAY a suggestion" }])
+    chat.push({ role: "assistant", content: [{ type: "text", text: "two" }] }, { role: "user", content: "SAY three" })
+    expect(await ask(SYSTEM, chat)).toBe("three")
+    const prompts = stubLog().filter((e) => e.kind === "prompt")
+    expect(prompts.at(-1).text).toBe("SAY three")
+    expect(prompts.at(-1).sessionId).toBe(prompts[0].sessionId)
+    expect(stubLog().filter((e) => e.kind === "start").length).toBe(3)
+  } finally {
+    bridge.close()
+  }
+})
+
+test("tool names Vibe can't call are made callable, and told apart", () => {
+  const t = toolsOf({ tools: [{ name: "a.b", input_schema: {} }, { name: "a-b", input_schema: {} }, { name: "9x", input_schema: {} }] })
+  expect(t.list.map((x) => x.name)).toEqual(["a_b", "a_b_2", "_9x"])
+  expect(t.fromSafe.get("a_b_2")).toBe("a-b")
+  const p = freshPrompt({ system: "s", tools: [{ name: "a.b", input_schema: {} }], messages: [{ role: "user", content: "hi" }] }, toolsOf({ tools: [{ name: "a.b", input_schema: {} }] }))
+  expect(p[0].text).toContain("tools.mcp_host.a_b")
+  // cache_control and thinking don't change what a conversation is
+  expect(hashMessages([{ role: "assistant", content: [{ type: "thinking", thinking: "x" }, { type: "text", text: "a", cache_control: { type: "ephemeral" } }] }]))
+    .toBe(hashMessages([{ role: "assistant", content: [{ type: "text", text: "a" }] }]))
+})
+
+// ---- the account's card, sign-in and install, against local servers
+
+function serve(handler) {
+  return new Promise((resolve) => {
+    const s = http.createServer(handler)
+    servers.push(s)
+    s.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${s.address().port}`))
+  })
+}
+
+test("a Vibe key's card is the plan's Vibe month", async () => {
+  const seen = []
+  const base = await serve((req, res) => {
+    seen.push([req.url, req.headers.authorization])
+    if (req.headers.authorization !== "Bearer good") return res.writeHead(401).end("{}")
+    const body = req.url === "/api/vibe/whoami" ? { plan_type: "chat" }
+      : req.url === "/v1/billing/budget" ? { vibe_budget: { initial_budget: 20, usage_percentage: 25, currency: "eur", reset_at: "2026-12-31T00:00:00Z" }, api_budget: { initial_budget: 5, usage_percentage: 90, currency: "eur" } }
+      : req.url === "/v1/billing/subscription" ? { plan_name: "INDIVIDUAL", vibe_payg_enabled: false }
+      : null
+    if (!body) return res.writeHead(404).end()
+    res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(body))
+  })
+  const env = { VIBE_BRIDGE_CONSOLE: base + "/api", VIBE_BRIDGE_BILLING: base + "/v1" }
+  const u = await readUsage("good", { env })
+  expect(u.plan).toBe("Pro")
+  expect(u.windows.length).toBe(1)
+  expect(u.windows[0]).toMatchObject({ name: "Month", used: 25, limit: 20, amount: 5, unit: "EUR", resetsAt: "2026-12-31T00:00:00.000Z", span: 30 * 86400 })
+  expect(u.windows[0].aside).toBeUndefined()
+  const refused = await readUsage("old", { env })
+  expect(refused.signIn).toBe("expired")
+  expect(budgetWindow({ initial_budget: 0 }, "Month")).toBeNull()
+})
+
+test("signing in polls the console and exchanges for a key", async () => {
+  let polls = 0
+  let exchanged = null
+  const base = await serve((req, res) => {
+    let data = ""
+    req.on("data", (c) => (data += c))
+    req.on("end", () => {
+      const json = (status, body) => res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(body))
+      if (req.method === "POST" && req.url === "/api/vibe/sign-in") {
+        expect(JSON.parse(data).code_challenge_method).toBe("S256")
+        return json(200, { process_id: "p1", sign_in_url: `${base}/vibe/sign-in/p1`, poll_url: `${base}/api/vibe/sign-in/p1`, expires_at: new Date(Date.now() + 60_000).toISOString() })
+      }
+      if (req.method === "GET" && req.url === "/api/vibe/sign-in/p1") return json(200, ++polls < 2 ? { status: "pending" } : { status: "completed", exchange_token: "tok" })
+      if (req.method === "POST" && req.url === "/api/vibe/sign-in/p1/exchange") {
+        exchanged = JSON.parse(data)
+        return json(200, { api_key: " the-key " })
+      }
+      json(404, {})
+    })
+  })
+  const s = await startSignIn({ env: { VIBE_BRIDGE_CONSOLE: base + "/api" }, pollMs: 10 })
+  expect(s.url).toBe(`${base}/vibe/sign-in/p1`)
+  expect(await s.wait()).toBe("the-key")
+  expect(exchanged.exchange_token).toBe("tok")
+  expect(exchanged.code_verifier.length > 40).toBe(true)
+  expect(under("https://evil.example/api/x", "https://console.mistral.ai/api")).toBe(false)
+  expect(under("https://console.mistral.ai/api/../x", "https://console.mistral.ai/api")).toBe(false)
+  expect(under("https://console.mistral.ai/api/vibe/p", "https://console.mistral.ai/api")).toBe(true)
+})
+
+test("a sign-in page outside the console isn't opened", async () => {
+  const base = await serve((req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ process_id: "p", sign_in_url: "https://evil.example/x", poll_url: "https://evil.example/p" }))
+  })
+  await expect(startSignIn({ env: { VIBE_BRIDGE_CONSOLE: base + "/api" } })).rejects.toThrow("outside")
+})
+
+test("an install whose download isn't Mistral's release installs nothing", async () => {
+  if (!assetFor()) return
+  const base = await serve((req, res) => res.writeHead(200).end("not the release"))
+  const env = { ...process.env, VIBE_BRIDGE_INSTALL_BASE: base + "/" }
+  await expect(installVibeAcp({ env })).rejects.toThrow("SHA-256")
+  const noPath = { ...env, VIBE_ACP_PATH: "", PATH: "" }
+  expect(findVibeAcp(noPath, tmp)).toBeNull()
+})
+
+test("the plugin is what magpie's host loads", async () => {
+  expect(plugin.default.id).toBe("mistral-vibe")
+  const hooks = await plugin.default.server({})
+  expect(hooks.auth.provider).toBe("mistral-vibe")
+  expect(hooks.auth.methods.map((m) => m.type)).toEqual(["oauth", "api"])
+  const cfg = {}
+  await hooks.config(cfg)
+  expect(cfg.provider["mistral-vibe"]).toEqual({ npm: "@ai-sdk/anthropic", name: "Mistral Vibe" })
+  const loaded = await hooks.auth.loader(async () => ({ type: "api", key: "vibe-key-1" }))
+  expect(loaded.baseURL).toBe("vibe://local")
+  const res = await loaded.fetch("vibe://local/v1/messages", { method: "POST", body: JSON.stringify({ model: "mistral-medium-3.5", messages: [{ role: "user", content: "SAY via loader" }] }) })
+  expect((await res.json()).content.map((b) => b.text).join("")).toBe("via loader")
+})

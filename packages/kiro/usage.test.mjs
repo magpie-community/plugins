@@ -203,6 +203,9 @@ test("an exhausted bonus is no credits left, and one lapsing before the reset is
   expect(odd[0]).toMatchObject({ name: "Credits", used: 100 })
   expect(odd[0].aside).toBeUndefined()
   expect(odd[0].credits).toBeUndefined()
+  // and its count left isn't told as lapsing: Kiro won't spend it
+  expect(odd[1].runsOutAt).toBeUndefined()
+  expect(odd[1].runsOut).toBeUndefined()
   const soon = _internal.usageOf(withBreakdown(PRO, { currentUsageWithPrecision: 984,
     bonuses: [trialCredits({ currentUsage: 10, expiresAt: 1796083200 - 86400 })] }), now).windows
   expect(soon[0]).toMatchObject({ name: "Credits", used: 100, aside: true })
@@ -210,6 +213,28 @@ test("an exhausted bonus is no credits left, and one lapsing before the reset is
   const later = _internal.usageOf(withBreakdown(PRO, { currentUsageWithPrecision: 984,
     bonuses: [trialCredits({ currentUsage: 10, expiresAt: 1796083200 + 86400 })] }), now).windows
   expect(later[0]).toMatchObject({ name: "Credits", used: 100, aside: true, credits: true })
+})
+
+// A bonus in a status Kiro may add later is shown, its status beside its
+// count, so a new kind of bonus isn't lost from the card; only an ACTIVE
+// one is credits left, so with the month used up it stops the account.
+// A promotion's bonus (no bonusType, re:Invent's) is shown as any other.
+test("a bonus in a status not known is shown, and is no credits left", () => {
+  const now = 1790000000_000
+  const promo = trialCredits({ bonusType: null, displayName: "Kiro re:Invent bonus credits", usageLimit: 10000, currentUsage: 320,
+    description: "Usage credits granted via a promotion" })
+  const shown = _internal.usageOf(withBreakdown(PRO, { bonuses: [promo] }), now).windows
+  expect(shown[1]).toMatchObject({ name: "Kiro re:Invent bonus credits", display: "320 / 10000", runsOut: 9680, aside: true })
+  const pending = _internal.usageOf(withBreakdown(PRO, { currentUsageWithPrecision: 984, bonuses: [{ ...promo, status: "PENDING_ACTIVATION" }] }), now).windows
+  expect(pending[1]).toMatchObject({ name: "Kiro re:Invent bonus credits", display: "320 / 10000 · pending activation", aside: true })
+  // nothing to spend, so no credits lapsing are told (magpie would remind of them)
+  expect(pending[1].runsOutAt).toBeUndefined()
+  expect(pending[1].runsOut).toBeUndefined()
+  expect(pending[0]).toMatchObject({ name: "Credits", used: 100 })
+  expect(pending[0].credits).toBeUndefined()
+  expect(pending[0].aside).toBeUndefined()
+  for (const status of ["REVOKED", "expired", ""])
+    expect(_internal.usageOf(withBreakdown(PRO, { bonuses: [{ ...promo, status }] }), now).windows).toEqual([MONTH])
 })
 
 // With overage on, the overage used up while a trial has credits left

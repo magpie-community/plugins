@@ -23,7 +23,7 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { spawn } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
 
 const PROVIDER = "bailucode"
 const PROVIDER_NAME = "BAILU（白鹿）"
@@ -269,21 +269,105 @@ const cookieHeader = (cookies) =>
     .map((c) => `${c.name}=${c.value}`)
     .join("; ")
 
-function browserExecutables() {
-  const roots = [process.env["PROGRAMFILES"], process.env["PROGRAMFILES(X86)"], process.env.LOCALAPPDATA].filter(Boolean)
-  const found = []
-  for (const root of roots) {
-    found.push(path.join(root, "Google", "Chrome", "Application", "chrome.exe"))
-    found.push(path.join(root, "Microsoft", "Edge", "Application", "msedge.exe"))
+// The user's own browser comes first: the plugin option `browser` or
+// BAILUCODE_CHROME_PATH, either the executable or the folder it sits in (a
+// portable Chrome++ lives wherever it was unpacked, D:\…\Chrome++_beta\Chrome).
+// Then, on Windows, the default browser for http when it is Chrome, Edge or
+// Chromium: a portable one registers itself there and nowhere else. Then the
+// usual install paths.
+const BROWSER_FILES = ["chrome.exe", "msedge.exe", "chromium.exe", "chrome", "chromium"]
+const DEFAULT_BROWSER = /^(chrome|msedge|chromium)\.exe$/i
+const NO_BROWSER = "找不到 Chrome 或 Edge。便携版或装在别处的浏览器：在插件页 BAILU（白鹿）的「选项」里填 {\"browser\": \"chrome.exe 的完整路径\"}，或设环境变量 BAILUCODE_CHROME_PATH，再登录一次"
+
+const statOf = (file) => {
+  try {
+    const st = fs.statSync(file)
+    return st.isDirectory() ? "dir" : st.isFile() ? "file" : null
+  } catch {
+    return null
   }
-  found.push(path.join("/usr/bin", "google-chrome"), path.join("/usr/bin", "chromium"), "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
-  return found.filter((file) => {
-    try {
-      return fs.existsSync(file)
-    } catch {
-      return false
-    }
+}
+
+// The registry's open command for the default http handler. The output is
+// UTF-8 so a path like D:\普通软件\… arrives whole on a Chinese Windows.
+const DEFAULT_BROWSER_PROBE = String.raw`
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$choice = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice' -ErrorAction SilentlyContinue
+if ($choice.ProgId) {
+  $command = Get-ItemProperty ('Registry::HKEY_CLASSES_ROOT\' + $choice.ProgId + '\shell\open\command') -ErrorAction SilentlyContinue
+  if ($command -and $command.'(default)') { $command.'(default)' }
+}
+`
+
+const windowsDefaultBrowser = () =>
+  new Promise((resolve) => {
+    execFile(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", DEFAULT_BROWSER_PROBE],
+      { encoding: "utf8", timeout: 15000, windowsHide: true },
+      (error, stdout) => resolve(error ? null : String(stdout || "").trim() || null),
+    )
   })
+
+// `"D:\…\chrome.exe" --single-argument %1` → the executable.
+function executableFromCommand(command) {
+  const text = String(command ?? "").trim()
+  const quoted = /^"([^"]+\.exe)"/i.exec(text)
+  if (quoted) return quoted[1]
+  return /^(.+?\.exe)(?:\s|$)/i.exec(text)?.[1]?.trim() || null
+}
+
+async function browserExecutables({ browser, platform = process.platform, env = process.env, stat = statOf, defaultBrowser = windowsDefaultBrowser } = {}) {
+  const p = platform === "win32" ? path.win32 : path.posix
+  const chosen = [browser, env.BAILUCODE_CHROME_PATH]
+    .map((v) => (typeof v === "string" ? v.trim().replace(/^"(.*)"$/, "$1").trim() : ""))
+    .find(Boolean)
+  if (chosen) {
+    const kind = stat(chosen)
+    if (kind === "file") return [chosen]
+    if (kind === "dir") {
+      const inside = BROWSER_FILES.map((name) => p.join(chosen, name))
+      if (/\.app$/i.test(chosen)) inside.push(p.join(chosen, "Contents", "MacOS", p.basename(chosen).replace(/\.app$/i, "")))
+      const found = inside.find((file) => stat(file) === "file")
+      if (found) return [found]
+      throw new Error(`设置的浏览器文件夹里没有 chrome.exe 或 msedge.exe：${chosen}`)
+    }
+    throw new Error(`设置的浏览器路径不存在：${chosen}`)
+  }
+
+  const found = []
+  if (platform === "win32") {
+    const fromDefault = executableFromCommand(await defaultBrowser())
+    if (fromDefault && DEFAULT_BROWSER.test(p.basename(fromDefault))) found.push(fromDefault)
+    const roots = [env["PROGRAMFILES"], env["PROGRAMFILES(X86)"], env.LOCALAPPDATA].filter(Boolean)
+    for (const root of roots) {
+      found.push(p.join(root, "Google", "Chrome", "Application", "chrome.exe"))
+      found.push(p.join(root, "Microsoft", "Edge", "Application", "msedge.exe"))
+    }
+  } else {
+    found.push("/usr/bin/google-chrome", "/usr/bin/chromium", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+  }
+  return [...new Set(found)].filter((file) => stat(file) === "file")
+}
+
+// Chrome++ (version.dll and chrome++.ini beside chrome.exe) starts Chrome a
+// second time with --portable and exits, so the browser the plugin started is
+// gone and the one left on screen is never closed. Given --portable itself it
+// runs in place.
+function browserArgs(executable, { dir, url, platform = process.platform, stat = statOf }) {
+  const p = platform === "win32" ? path.win32 : path.posix
+  const portable = ["chrome++.ini", "version.dll"].some((marker) => stat(p.join(p.dirname(executable), marker)) === "file")
+  return [
+    ...(portable ? ["--portable"] : []),
+    `--user-data-dir=${dir}`,
+    "--remote-debugging-port=0",
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-features=Translate",
+    "--start-maximized",
+    "--new-window",
+    url,
+  ]
 }
 
 // Chrome writes "<port>\n<websocket path>" into the profile once it listens.
@@ -374,9 +458,9 @@ async function portalWallet(cookie, fetchImpl = fetchImplGlobal) {
 // Opens the portal in a throwaway Chrome profile, waits for the person to
 // finish the email sign-in there, and hands back the session cookie the
 // browser then holds. Nothing is typed by the plugin.
-async function browserSignIn({ log, timeoutMs = 5 * 60_000, profileDir, url = `${PORTAL}login?return_url=%2Fauth%2F` }) {
-  const executables = browserExecutables()
-  if (!executables.length) throw new Error("找不到 Chrome 或 Edge")
+async function browserSignIn({ log, timeoutMs = 5 * 60_000, profileDir, browser, url = `${PORTAL}login?return_url=%2Fauth%2F` }) {
+  const executables = await browserExecutables({ browser })
+  if (!executables.length) throw new Error(NO_BROWSER)
   // One throwaway profile per sign-in: reusing a fixed directory would keep
 // the previous account's cookies and sign the next person straight into it.
 const owned = !profileDir
@@ -401,7 +485,8 @@ fs.mkdirSync(dir, { recursive: true })
   }
 
   try {
-    child = spawn(executables[0], [`--user-data-dir=${dir}`, "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", "--disable-features=Translate", "--start-maximized", "--new-window", url], {
+    log(`用这个浏览器登录：${executables[0]}`)
+    child = spawn(executables[0], browserArgs(executables[0], { dir, url }), {
       stdio: "ignore",
       detached: false,
     })
@@ -634,6 +719,20 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
         prompts: [],
       },
       {
+        // 贴 Cookie 的登录方式：额度与签到都靠它，key 仍然是必填的那一枚。
+        type: "api",
+        label: "粘贴通行证 Cookie（显示额度、可签到；仍需上面的 API key）",
+        placeholder: "auth/ 请求里的 Cookie 整行",
+        prompts: [
+          {
+            type: "password",
+            key: "session",
+            message: "浏览器 F12 → Network → 刷新 → 第一条 auth/ 请求 → Request Headers 的 Cookie 整行",
+            placeholder: "session_token=…; PHPSESSID=…",
+          },
+        ],
+      },
+      {
         type: "oauth",
         label: "浏览器登录白鹿通行证（自动取 key + 显示额度）",
         // magpie 的 oauth 约定：authorize 先交回一个会话（url/instructions/callback），
@@ -643,22 +742,12 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
           instructions: "在打开的浏览器里用邮箱验证码登录，插件会自己接住并取回你的 API key",
           method: "auto",
           opened: true,
-          callback: async (result) => {
-            // 这个账号自己的会话（magpie 把上一次登录的 metadata 交回来）；
-            // 没有的话才开浏览器，绝不去读全局文件里的别人的会话。
-            const mine = result?.metadata?.session
-            let jar = typeof mine === "string" && mine.trim() ? mine.trim() : null
-            if (jar) {
-              const live = await portalWallet(jar, fetchImpl).catch(() => null)
-              if (live) {
-                log("复用已存的通行证会话，跳过浏览器")
-              } else {
-                log("已存的通行证会话失效，改为打开浏览器登录")
-                jar = null
-              }
-            }
+          callback: async () => {
+            // 浏览器登录永远是浏览器登录：插件级 {"session"} / BAILUCODE_SESSION /
+            // sessionFile 属于配置它的那个账号，不能拿来给新账号发 key（复核 point 1）。
+            let jar = null
             if (!jar) {
-              const opened = await signInWithBrowser({ log, timeoutMs: Number(options.loginTimeoutMs) || 5 * 60_000 })
+              const opened = await signInWithBrowser({ log, browser: options.browser, timeoutMs: Number(options.loginTimeoutMs) || 5 * 60_000 })
               jar = opened.cookie
             }
             const found = await portalKeys(jar, fetchImpl)
@@ -696,9 +785,13 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
             plan: "白鹿通行证",
             windows,
             ...(email ? { user: String(email) } : {}),
-            ...(wallet?.api?.ok === false ? { error: "API 额度当前不可用（门户显示未开通或已停用）" } : {}),
-            // 一行都算不出来 = 读到的字段不认识，不是「余额为 0」
-            ...(windows.length ? {} : { error: "门户的额度字段读不到（页面可能改版），不敢当成 0 显示" }),
+            // 「额度未开通」比「字段读不到」更具体，先报它；只有它不成立时
+            // 才说页面可能改版。
+            ...(wallet?.api?.ok === false
+              ? { error: "API 额度当前不可用（门户显示未开通或已停用）" }
+              : windows.length
+                ? {}
+                : { error: "门户的额度字段读不到（页面可能改版），不敢当成 0 显示" }),
           }
           log(`BAILU: quota read — ${windows.length} window(s)`)
         } catch (error) {
@@ -750,33 +843,47 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
       if (!pending.length) return { outcome: "done", message: "今天三项都已领取", until: midnight }
       const ticket = String(options.captchaTicket || process.env.BAILUCODE_CAPTCHA || "").trim()
       const done = []
+      const refused = [] // the portal would not take it from here; a person can
+      const failed = [] // the request itself broke
       let credit = 0
       for (const claim of pending) {
         const target = CLAIMS[claim.id]
         let data
+        let status = 0
         try {
-          ;({ data } = await claimOne(jar, target, ticket, fetchImpl))
+          ;({ status, data } = await claimOne(jar, target, ticket, fetchImpl))
         } catch (error) {
-          return { outcome: "failed", message: `${target.label}：${error?.message || error}`, until: midnight }
+          failed.push(target.label + "（" + (error?.message || error) + "）")
+          continue
+        }
+        // 门户挂了 / 限流 / 回了空 body：这是「下次再试」，不是「要人去点」
+        if (status >= 500 || status === 429 || data == null) {
+          failed.push(target.label + "（HTTP " + status + "）")
+          continue
         }
         if (data?.success || data?.already_claimed) {
-          done.push(`${target.label}${data?.already_claimed ? "已领" : `+${claim.reward || 0}`}`)
+          done.push(target.label + (data?.already_claimed ? "已领" : "+" + (claim.reward || 0)))
           credit += Number(claim.reward) || 0
           continue
         }
-        if (/人机验证|安全验证|滑块/.test(String(data?.message || ""))) {
-          usageCache.clear()
-          return {
-            outcome: done.length ? "claimed" : "captcha",
-            message: `${done.length ? done.join(" · ") + "；" : ""}门户要人机验证：去 ${PORTAL} 点一次「${target.label}」的领取`,
-            ...(credit ? { credit } : {}),
-            until: midnight,
-          }
-        }
-        return { outcome: "failed", message: data?.message || "领取失败", until: midnight }
+        // 门户既可能要求人机验证，也可能直接回「不认这个 action」——两种都不该
+        // 被插件替它解释成「已领」或「关闭」；只记下原话，让人到门户去点。
+        refused.push(target.label + "：" + String(data?.message || "领取被拒").trim())
       }
       usageCache.clear()
-      return { outcome: "claimed", message: done.join(" · ") || "已领取", credit, until: midnight }
+      const tail = [
+        refused.length ? "其余需要在门户点一次（" + PORTAL + "）：" + refused.join("；") : "",
+        failed.length ? "失败：" + failed.join("；") : "",
+      ]
+        .filter(Boolean)
+        .join("；")
+      if (done.length) {
+        return { outcome: "claimed", message: tail ? done.join(" · ") + "；" + tail : done.join(" · "), credit, until: midnight }
+      }
+      if (refused.length) {
+        return { outcome: "captcha", message: "门户没有接受这次领取（" + refused.join("；") + "）。到 " + PORTAL + " 点一次对应项，magpie 随后会读到结果", until: midnight }
+      }
+      return { outcome: "failed", message: tail || "领取没有结果", until: midnight }
     },
   }
 
@@ -860,5 +967,9 @@ export const _internal = {
   cookieHeader,
   workingKey,
   parseDevToolsPort,
+  browserExecutables,
+  browserArgs,
+  executableFromCommand,
+  NO_BROWSER,
   SESSION_CANDIDATES,
 }

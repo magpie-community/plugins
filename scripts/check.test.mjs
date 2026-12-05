@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test"
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { agentKindProblems, registryProblems } from "./registry.mjs"
+import { fileURLToPath } from "node:url"
+import { agentKindProblems, codePorts, declaredPorts, portProblems, registryProblems, ships, sourceFiles, undeclaredPortProblems } from "./registry.mjs"
 
 // Exercise the checker in a tiny independent repository, without loading any
 // real plugin, credential file or network client.
@@ -148,6 +149,67 @@ test("an agent package's entry is kind agent, main or not (#737)", () => {
   expect(pkgs.filter((p) => p.main).length).toBe(2)
   expect(agentKindProblems(readFileSync(new URL("../registry.json", import.meta.url), "utf8"), pkgs)).toEqual([])
 })
+
+// a package's default ports are its page service's port, the default of
+// the option that moves it, and every top-level *port option's default;
+// two packages on one fail, whichever pair it is (plugins#1931, #1933)
+test("any two packages declaring one default port fail (plugins#1931, #1933)", () => {
+  const page = (name, port, options = { port }) => ({ name, magpie: { page: { file: "p.html", service: { port, option: "port" } }, options } })
+  expect(declaredPorts(page("a", 3481))).toEqual([3481])
+  expect(declaredPorts(page("a", 3481, { port: 3482 }))).toEqual([3481, 3482])
+  expect(declaredPorts(page("a", "3481", { port: "x" }))).toEqual([3481])
+  // a port option the service isn't moved by (an SMTP server's) is no listening port
+  expect(declaredPorts({ name: "m", magpie: { options: { smtp: { port: 465 } } } })).toEqual([])
+  expect(declaredPorts({ name: "s", magpie: { page: { service: { port: 3469 } } } })).toEqual([3469])
+  // a server a package starts by itself, declared only as an option
+  expect(declaredPorts({ name: "k", magpie: { options: { settingsPort: 3491, port: 3486, model: 3, name: "x" } } })).toEqual([3486, 3491])
+  expect(declaredPorts({ name: "k", magpie: { options: { port: "x", importPort: 0 } } })).toEqual([])
+  expect(portProblems([{ name: "gate", magpie: { options: { port: 3488 } } }, page("fp", 3488)])[0]).toStartWith("gate and fp both declare port 3488")
+  expect(portProblems([page("a", 3481), page("b", 3485)])).toEqual([])
+  const [two] = portProblems([page("a", 3496), page("b", 3496), page("c", 3495)])
+  expect(two).toStartWith("a and b both declare port 3496")
+  // an options default that differs from the service's port clashes too
+  expect(portProblems([page("a", 3497), page("b", 3493, { port: 3497 })])).toHaveLength(1)
+  expect(portProblems([page("a", 1), page("b", 1), page("c", 1)])[0]).toStartWith("a, b and c all declare port 1")
+  // the packages here, as check.mjs reads them
+  const own = new URL("../packages/", import.meta.url)
+  const pkgs = readdirSync(own)
+    .filter((n) => existsSync(new URL(n + "/package.json", own)))
+    .map((n) => JSON.parse(readFileSync(new URL(n + "/package.json", own), "utf8")))
+  expect(pkgs.filter((p) => declaredPorts(p).length).length).toBeGreaterThan(10)
+  expect(portProblems(pkgs)).toEqual([])
+})
+
+// a port set in code only is one the check above can't see, so it has
+// to be declared too (page-agent-console's gate on 3488, plugins#1933)
+test("a port a package's shipped code sets but its package.json doesn't declare fails (plugins#1933)", () => {
+  expect(codePorts("const DEFAULT_PORT = 3488;\nexport const GATE_DEFAULT_PORT = 3488\nvar SETTINGS_PORT=3491\nconst PORT_BASE = 3455")).toEqual([3455, 3488, 3491])
+  // names that only contain PORT, counts and lowercase locals are not ports
+  expect(codePorts("const IMPORT_MAX_FILES = 20000\nconst IMPORT_MOST = 100\nconst CALLBACK_PORT_TRIES = 20\nport = 3497\nconst MAGPIE_DEFAULT_PORTS = [3425]")).toEqual([])
+  const gate = { name: "gate", magpie: { page: { file: "p.html" } } }
+  const files = [{ path: "index.mjs", text: "const DEFAULT_PORT = 3488;" }, { path: "daemon/dist/main.js", text: "var GATE_DEFAULT_PORT = 3488;" }]
+  const [line, ...rest] = undeclaredPortProblems(gate, files)
+  expect(rest).toEqual([])
+  expect(line).toStartWith("gate sets port 3488 in index.mjs but doesn't declare it")
+  expect(undeclaredPortProblems({ ...gate, magpie: { ...gate.magpie, options: { port: 3488 } } }, files)).toEqual([])
+  // only what npm packs counts
+  expect(ships("daemon/dist/main.js", ["index.mjs", "daemon/dist"])).toBe(true)
+  expect(ships("scripts/shot-v1.mjs", ["index.mjs", "daemon/dist"])).toBe(false)
+  expect(ships("page/boot.js", ["page/*.js", "!page/data.js"])).toBe(true)
+  expect(ships("page/data.js", ["page/*.js", "!page/data.js"])).toBe(false)
+  expect(ships("anything.mjs", undefined)).toBe(true)
+  // every package here. sourceFiles takes a path: a URL's pathname keeps a
+  // space as %20 and on Windows starts "/C:/" (plugins#2016).
+  const own = new URL("../packages/", import.meta.url)
+  const dirs = readdirSync(own).filter((n) => existsSync(new URL(n + "/package.json", own)))
+  const problems = dirs.flatMap((n) => undeclaredPortProblems(JSON.parse(readFileSync(new URL(n + "/package.json", own), "utf8")), sourceFiles(fileURLToPath(new URL(n, own)))))
+  expect(problems).toEqual([])
+  const agentConsole = sourceFiles(fileURLToPath(new URL("agent-console", own)))
+  expect(agentConsole.some((f) => f.path === "daemon/dist/main.js")).toBe(true)
+  expect(agentConsole.some((f) => f.path.startsWith("test/") || f.path.startsWith("scripts/"))).toBe(false)
+  // It reads every package's source, over 3,000 files: about 0.1s when they
+  // are cached, but 9.3s on Windows in a fresh copy, past bun's default 5s.
+}, 60_000)
 
 test("check fails a registry.json that is not JSON (#612)", () => {
   const result = check(fine, okRegistry.slice(0, -2))

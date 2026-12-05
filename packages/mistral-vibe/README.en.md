@@ -1,0 +1,22 @@
+# Mistral Vibe
+
+Mistral's models in any agent, on a Le Chat plan's (Pro, Team, Student) Vibe allowance.
+
+Requests are made by Mistral's own Vibe over ACP (`vibe-acp`); the plugin never sends Mistral a model request itself (the card's read of the plan's billing, as Vibe's CLI reads it, is the one call it makes). Mistral accepts the use of its harnesses via ACP with third-party tools, so from 12-01 the use still counts against the plan's Vibe allowance, not the API allowance.
+
+## Use
+
+1. Install Mistral Vibe from magpie's Plugins page.
+2. Add Mistral Vibe under Providers and choose Sign in with Mistral, then sign in and pick the workspace in your browser. Or paste a Vibe key made on console.mistral.ai.
+3. If this computer has no `vibe-acp`, signing in installs Mistral's release build of vibe-acp 3.2.0 into the plugin's own folder. One installed with `uv tool install mistral-vibe` is used first.
+
+The account's card shows the plan's Vibe month.
+
+## Notes
+
+- Each conversation runs in its own `vibe-acp`, in the plugin's own Vibe folder. Your `~/.vibe` and the system keyring are neither read nor changed.
+- Vibe's prompt cache follows its session, so an agent's conversation keeps its `vibe-acp` for an hour after its last message, and a one-off ask (a title, a suggestion) for ten minutes. With more than eight conversations at once, one-off asks make room first. A conversation that has to start over (magpie or the plugin restarted, its tools changed) is sent whole into a new session, and only Vibe's own system prompt is read from the cache for that first message.
+- The agent's tools reach Vibe as an MCP server. Vibe asks before it runs each one; the plugin hands that question back to the agent as a `tool_use` and goes on with the same turn once the result comes.
+- Vibe makes no conversation titles, keeps no session log, and sends Mistral none of its usage and tool events (Vibe's own telemetry opt-out).
+- Vibe adds no "Co-Authored-By: Mistral Vibe" to commits (its `include_commit_signature` is off): the agent's own settings decide how its commits are signed.
+- Models: the ones your account's Vibe model catalog offers (DeepSeek V4.1 Flash and GLM 5.3 among them, as the plan allows); Mistral Medium 3.5 and Mistral Large 4 until Vibe has downloaded the catalog, a few seconds after its first conversation.

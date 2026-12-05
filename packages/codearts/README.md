@@ -86,6 +86,24 @@ once the IDE has renewed it, never through STS. Until then a renewal only fails 
 (`503`, the sign-in kept); signing in to another account in the IDE doesn't change this one.
 The account is the IDE's `domainId`.
 
+**Sign in from the CodeArts Desktop on this machine** (since 0.3.31): the CodeArts Desktop app
+(the Electron one, not the Agent IDE above) keeps its sign-in in Electron's safeStorage, so
+when the Desktop is installed and signed in here, another method takes its sign-in instead of a
+browser. Its store is `%APPDATA%\codearts`: `Local State` holds `os_crypt.encrypted_key`, the
+32-byte AES key sealed with DPAPI for the current Windows user, and each
+`secretStorage\*.enc` is base64 of `v10` + a 12-byte nonce + AES-256-GCM ciphertext and tag.
+Decrypted, it holds `session.accessKey` / `secretKey` / `securityToken`, `domainId`,
+`expiresAt` and `stationType` (`HC` is the mainland station).
+
+Windows only: the key is DPAPI's there, so the macOS (Keychain) and Linux (libsecret) stores
+are not read. The files are the Desktop's: they are only ever read, never written, and the
+session's refresh token is deliberately never spent — an STS refresh token is spent once, so
+spending the Desktop's here would sign the Desktop itself out. A sign-in from it is renewed by
+reading the files again once the Desktop has renewed them (it renews its own, about every two
+hours, while it runs), never through STS. A missing store, an unreadable one, or one without
+a whole credential is "unknown": the method isn't offered, or the sign-in fails saying why
+(never with a secret). The account is the Desktop's `domainId`.
+
 **The international station** (since 0.3.10, #998): a credential from the international
 CodeArts (`stationType: "international"`) is sent only to
 `snap-access.ap-southeast-1.myhuaweicloud.com`, and a mainland one only to the mainland hosts.
@@ -160,6 +178,17 @@ rate), shown as `DeepSeek-V4.1-Flash-1017`, not folded into `DeepSeek-V4.1-Flash
   multimodal". Since 0.2.4 magpie is told so, and describes an image for a text-only model or leaves
   it out. That refusal, inside a `200` or with any status, comes back as a `400`, not a `502` an agent
   would ask again.
+- CodeArts' content check (`InferHub.ModelArts.81011.403`, "抱歉，我无法提供关于您提问内容的建议。作为 AI
+  编程助手…") turns a request away for what it asks, not for the account: the same account answers
+  the next request. Since 0.3.30 it comes back, inside a `200` or with any status, as a `400` whose
+  error is `content_filter`, with CodeArts' words and code, so magpie asks the routing group's next
+  member and rests nothing. Its `.403` never renews or marks the sign-in.
+- Every request goes out with the user-agent CodeArts Agent's own chats carry,
+  `ai-sdk/provider-utils/4.0.21 runtime/bun/1.4.4` (its agent kernel, CodeArts Agent 26.11.200),
+  never the caller's. Since 0.3.32 (#1900): Huawei's WAF answers `magpie/<version>` with `403`
+  `TM.00000001` ("网络繁忙，请稍后重试"), so from 2026-12-03 every chat through magpie failed. That `403`
+  turns the request away, not the account: it comes back as a `503` that keeps the sign-in, and
+  magpie asks the next account or member.
 
 ## Usage and check-in
 
@@ -321,6 +350,16 @@ measurements and code of [HuHong-Tao](https://github.com/yuweihao17/codearts/pul
   文件不存在、读不了、写了一半或凭据不全都算「未知」：不提供这个方式，或登录失败并说明原因（不含任何密钥）。
   这种登录没有 refresh token，续期是等 IDE 自己续期后重新读它的文件，绝不走 STS；IDE 还没续期时续期只是暂时失败（`503`，保留登录）。
   账号标识是 IDE 的 `domainId`。
+- **用本机的 CodeArts Desktop 登录**（0.3.31 起）：码道桌面端（就是 Electron 那个，跟上面的码道 IDE 不是同一个程序）
+  把登录放在 Electron 的 safeStorage 里，所以本机装了桌面端且已登录时，多一个登录方式，不开浏览器。
+  桌面端的存储在 `%APPDATA%\codearts`：`Local State` 的 `os_crypt.encrypted_key` 是用 DPAPI 为当前 Windows 用户
+  封起来的 32 字节 AES 钥匙，`secretStorage\*.enc` 是 base64 的 `v10` + 12 字节 nonce + AES-256-GCM 密文与 tag；
+  解开后是 `session.accessKey` / `secretKey` / `securityToken`、`domainId`、`expiresAt` 和 `stationType`（`HC` 是大陆站）。
+  只支持 Windows：那里的钥匙是 DPAPI 封的，macOS（Keychain）和 Linux（libsecret）的存储本插件不读。
+  这些文件是桌面端自己的：插件只读、从不写，并且**故意不花掉**它那个 refresh token——STS 的 refresh token 只能用一次，
+  在这里花掉会把桌面端本身注销掉。这种登录的续期是等桌面端自己续期后重读这些文件（它运行时大约每两小时续一次），
+  绝不走 STS。存储不存在、读不了或凭据不全都算「未知」：不提供这个方式，或登录失败并说明原因（不含任何密钥）。
+  账号标识是桌面端的 `domainId`。
 - **国际站**（0.3.10 起，#998）：国际站凭据（`stationType: "international"`）只发往
   `snap-access.ap-southeast-1.myhuaweicloud.com`，国内凭据只发往国内主机。token 套餐显示为一个窗口：
   `start_date`–`end_date` 内 `package_token_amount` 中已用的 `usage_token_num`，套餐名取 `package_name_en`。
@@ -344,6 +383,14 @@ measurements and code of [HuHong-Tao](https://github.com/yuweihao17/codearts/pul
   `modalities.input: ["text", "image"]`；kernel 也是把图片以 data URL 发到同一个 `/api/v2/chat/completions`，
   五个模型都能读图。其余模型仍声明为只收文本（码道对图片回 `InferHub.001001020.406`「The request model is not multimodal」），
   magpie 会替模型描述图片或把图片略去；这个拒绝不论放在 200 里还是带别的状态码，都换算为 `400`，而不是让智能体反复重试的 `502`。
+  码道的内容审核（`InferHub.ModelArts.81011.403`「抱歉，我无法提供关于您提问内容的建议…」）拒绝的是这一轮请求的内容，
+  不是账号，同一账号下一次请求照常回答。0.3.30 起它不论放在 200 里还是带别的状态码，都换算为错误类型
+  `content_filter` 的 `400`（附码道原话和错误码），magpie 会交给路由组的下一个成员，不让账号休息；
+  其中的 `.403` 不会触发续期，也不会把登录标为过期。
+  0.3.32 起（#1900）每个请求都带码道客户端自己对话时的 user-agent `ai-sdk/provider-utils/4.0.21 runtime/bun/1.4.4`
+  （取自 CodeArts Agent 26.11.200 的 agent kernel），不再带调用方的：华为的 WAF 对 `magpie/<版本>` 一律回
+  `403 TM.00000001`「网络繁忙，请稍后重试」。这个 `403` 拒绝的是请求而不是账号，换算为保留登录的 `503`，
+  magpie 改问下一个账号或成员，不再显示成要重新登录。
 - **用量与签到**：总积分决定账号是否可用，其余积分桶只做明细；另有每日免费额度窗口。各批积分的到期
   时间读自码道控制台同一批接口，读不到时退回插件的签到账本 `~/.config/magpie/codearts-checkins.json`
   （这部分仍在用更多账号验证，请以控制台为准）。`auth.checkin` 与客户端「限时福利 → 每日领取」一致
@@ -381,7 +428,8 @@ measurements and code of [HuHong-Tao](https://github.com/yuweihao17/codearts/pul
   会先续期一次再重发，**但只有续期真的换了这对凭据时才重发**。已登录但没开通 MaaS 的账号会得到一条说清原因的 `400`，
   不会把空的 Basic 头发给上游。
 - **OfficeAce 的用量与签到**：`/v1/subscription` 中所有未过期套餐桶（`skus[].quotas`）和活动桶（`bonus_skus`）
-  汇总成唯一参与路由的「总积分」窗口，各桶只作为 `aside` 明细展示；`.trial` 桶没有到期时间就不显示；
+  汇总成唯一参与路由的「总积分」窗口，各桶只作为 `aside` 明细展示。窗口名不带余额（余额在显示的数值里），
+  每个桶就用它的套餐名或活动名，同名的桶再按北京到期日区分，这样多个账号的「总积分」能合计；`.trial` 桶没有到期时间就不显示；
   已过期的桶收进折叠区且不参与有效余额汇总。「总积分」用仍有余额的桶里最早到期者作为 `runsOutAt`，
   并把同一北京自然日到期的余额合为 `runsOut`；如果所有桶都已过期，仍保留一个已用尽的总积分窗口来暂停账号。签到是每个北京自然日一次
   `POST /v1/subscription/bonus/claim`：2xx 但 `bonus_skus` 为空是「今日已无新增可领」（`done`），不是失败。

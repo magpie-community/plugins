@@ -41,11 +41,14 @@ for (const [name, mocks] of [
   ["account-scope.mjs", false],
   ["stateless-reuse.mjs", false],
   ["tools-listed.mjs", false],
+  ["bridge-heal.mjs", false],
   ["slash-commands.mjs", false],
   ["concurrent-convs.mjs", false],
   ["masking-drift.mjs", false],
   ["spilled-output.mjs", false],
   ["web-search.mjs", false],
+  ["hosted-search.mjs", false],
+  ["native-search.mjs", false],
   ["tool-result-prefill.mjs", false],
   ["tool-step-retry.mjs", false],
   ["image-bytes.mjs", false],
@@ -62,6 +65,13 @@ for (const [name, mocks] of [
   ["claude-code-sessions.mjs", false],
   ["media-input.mjs", false],
   ["default-agent.mjs", false],
+  ["workspace-handoff.mjs", false],
+  ["late-after-reply.mjs", false],
+  ["restart-resume.mjs", false],
+  ["idle-reuse.mjs", false],
+  ["status-ending.mjs", false],
+  ["estimate-booked.mjs", false],
+  ["history-gc.mjs", false],
 ]) {
   test(`test/${name}`, () => {
     // bun's 5s default per test is a fixed wait these process-spawning tests

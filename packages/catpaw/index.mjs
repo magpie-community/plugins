@@ -178,6 +178,64 @@ const configModel = (id, m) => ({
 const errorResponse = (status, message, fields = {}, headers = {}) =>
   new Response(JSON.stringify({ error: { message, ...fields } }), { status, headers: { "content-type": "application/json", ...headers } })
 
+// turn 的最后一帧（message.finished=true）带 contextInfo.usage —— 真机抓包
+// 实证 2026-11-28：prompt_tokens 36 / completion_tokens 63 /
+// cache_read_tokens 19200。上游的 prompt_tokens 不含 cache_read 和
+// cache_write，而 OpenAI 口径都含，所以这里把两者都折回 prompt_tokens；
+// 否则网关会以为输入只有 36 token，Claude 写缓存的轮子还会漏算。
+// CatPaw 同时发 snake_case 和 camelCase 两种字段名，两种都收。
+// 旧的"会话协议不返回 token 数"注释是错的，别再照抄。
+function usageFromFrame(frame) {
+  const u = frame?.contextInfo?.usage ?? frame?.contextInfo
+  if (!u || typeof u !== "object" || Array.isArray(u)) return null
+  // 字段可能同时出现两种拼写，也可能一方是 0；取第一个正数，全为 0 才返回 0
+  const pick = (...keys) => {
+    const values = keys
+      .map((key) => u[key])
+      .filter((v) => typeof v === "number" && Number.isFinite(v) && v >= 0)
+      .map((v) => Math.floor(v))
+    return values.find((v) => v > 0) ?? 0
+  }
+  const prompt = pick("prompt_tokens", "promptTokens")
+  const completion = pick("completion_tokens", "completionTokens")
+  const cached = pick("cache_read_tokens", "cacheReadTokens")
+  const wrote = pick("cache_write_tokens", "cacheWriteTokens")
+  const total = pick("total_tokens", "totalTokens")
+  if (!prompt && !completion && !cached && !wrote && !total) return null
+  const promptTokens = prompt + cached + wrote
+  const completionTokens = completion
+  return {
+    prompt_tokens: promptTokens,
+    completion_tokens: completionTokens,
+    // 上游 total 已经是 prompt + read + write + completion，优先照抄
+    total_tokens: total || promptTokens + completionTokens,
+    // magpie 网关从顶层 cached_tokens 和 details 两处都能读到
+    cached_tokens: cached,
+    prompt_tokens_details: { cached_tokens: cached, cache_write_tokens: wrote },
+  }
+}
+
+// forced tool_choice 会再打一次上游，两次都烧 token；只记最后一次会少算
+function addUsage(a, b) {
+  if (!a) return b
+  if (!b) return a
+  const ad = a.prompt_tokens_details ?? {}
+  const bd = b.prompt_tokens_details ?? {}
+  const cached = (a.cached_tokens ?? ad.cached_tokens ?? 0) + (b.cached_tokens ?? bd.cached_tokens ?? 0)
+  const wrote = (ad.cache_write_tokens ?? 0) + (bd.cache_write_tokens ?? 0)
+  const prompt = a.prompt_tokens + b.prompt_tokens
+  const completion = a.completion_tokens + b.completion_tokens
+  return {
+    prompt_tokens: prompt,
+    completion_tokens: completion,
+    total_tokens:
+      (a.total_tokens ?? (a.prompt_tokens + a.completion_tokens)) +
+      (b.total_tokens ?? (b.prompt_tokens + b.completion_tokens)),
+    cached_tokens: cached,
+    prompt_tokens_details: { cached_tokens: cached, cache_write_tokens: wrote },
+  }
+}
+
 // Refused is a failure with the status the agent should see: out of credit
 // a 402 (magpie rests the account for credit, not as broken), a rate limit
 // a 429 with its wait, a lost sign-in a 401 — each with a sentence to read
@@ -495,13 +553,17 @@ function flattenMessagesForPrompt(messages) {
     const calls = Array.isArray(msg.tool_calls) ? msg.tool_calls : []
     if (calls.length) {
       const content = textOfContent(msg.content)
-      const callText = calls
-        .map((call) => {
+      // in the very shape the instruction asks for: the model copies what
+      // it sees itself do, and "Tool call requested: Bash {…}" taught it to
+      // answer with that line, which no parser reads as a call
+      const callText = JSON.stringify({
+        tool_calls: calls.map((call) => {
           const name = call?.function?.name || call?.name || "tool"
           const args = call?.function?.arguments ?? call?.arguments ?? "{}"
-          return `Tool call requested: ${name} ${typeof args === "string" ? args : JSON.stringify(args)}`
-        })
-        .join("\n")
+          const parsed = typeof args === "string" ? (parseJsonLoose(args) ?? args) : args
+          return { name, arguments: parsed }
+        }),
+      })
       out.push({ role: msg.role || "assistant", content: content ? `${content}\n${callText}` : callText })
       continue
     }
@@ -568,20 +630,30 @@ function resolveToolName(rawName, tools) {
   return matches.filter((n) => n.length === best.length).length === 1 ? best : null
 }
 
-// the reply text → OpenAI tool_calls. The whole reply must be the call
-// JSON — a bare object or a single fenced block; an example quoted inside
-// prose is not a call. Unknown names are dropped; a drifted name case is
-// matched back to the declaration; a call missing a required arg is dropped
-// too (half a call fails at the agent anyway, and a forced tool_choice gets
-// its retry)
-function toolCallsFromText(text, tools, toolChoice) {
-  if (normalizeToolChoice(toolChoice).mode === "none") return []
-  if (!Array.isArray(tools) || tools.length === 0) return []
-  const raw = String(text ?? "").trim()
-  if (!raw) return []
-  const fenced = raw.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)
-  const candidate = fenced ? fenced[1].trim() : raw
-  const parsed = parseJsonLoose(candidate) ?? repairJsonControlChars(candidate)
+// a call's id: unique across every payload of one reply, which a
+// Date.now()-and-index id was not once a reply could carry two payloads
+const callId = () => `call_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`
+
+// a call's arguments as an object. A plain string (the model wrote the
+// input itself, as for Codex's apply_patch, offered as {input: string})
+// goes into the tool's one property when it has just one; else {value}
+function argsObject(args, name, tools) {
+  if (typeof args === "string") {
+    const p = parseJsonLoose(args) ?? repairJsonControlChars(args)
+    if (p && typeof p === "object" && !Array.isArray(p)) return p
+    const schema = toolParamsOf(tools.find((t) => toolNameOf(t) === name))
+    const props = schema?.properties && typeof schema.properties === "object" ? Object.keys(schema.properties) : []
+    const required = Array.isArray(schema?.required) ? schema.required : []
+    const only = required.length === 1 ? required[0] : props.length === 1 ? props[0] : null
+    return only ? { [only]: args } : { value: args }
+  }
+  return args && typeof args === "object" && !Array.isArray(args) ? args : {}
+}
+
+// one parsed payload → OpenAI tool_calls: {"tool_calls":[…]}, {"tool_uses":
+// […]}, an array of calls, or one bare {name, arguments}. Unknown names are
+// dropped; a drifted name case is matched back to the declaration
+function callsOfPayload(parsed, tools, toolChoice, strict = false) {
   if (!parsed || typeof parsed !== "object") return []
   let items = Array.isArray(parsed)
     ? parsed
@@ -592,7 +664,7 @@ function toolCallsFromText(text, tools, toolChoice) {
         : []
   // a bare object is one call only when it actually carries arguments —
   // {"name":"Read"} alone reads like an answer, not a call
-  if (!items.length) {
+  if (!items.length && !Array.isArray(parsed)) {
     const bare = parsed.function?.name
       ? { name: parsed.function.name, arguments: parsed.function.arguments }
       : parsed
@@ -605,27 +677,194 @@ function toolCallsFromText(text, tools, toolChoice) {
     const name = resolveToolName(rawName, tools)
     if (!name) continue
     if (choice.mode === "named" && name !== choice.name) continue
-    let args = call?.arguments ?? call?.input ?? call?.parameters ?? call?.function?.arguments ?? {}
-    if (typeof args === "string") {
-      const p = parseJsonLoose(args)
-      args = p && typeof p === "object" ? p : { value: args }
-    }
-    if (!args || typeof args !== "object") args = {}
-    if (missesRequired(name, args, tools)) continue
-    out.push({
-      id: `call_${Date.now().toString(36)}_${out.length}`,
-      type: "function",
-      function: { name, arguments: JSON.stringify(args) },
-    })
+    const args = argsObject(call?.arguments ?? call?.input ?? call?.parameters ?? call?.function?.arguments ?? {}, name, tools)
+    if (missesRequired(rawName, name, args, tools, strict)) continue
+    out.push({ id: callId(), type: "function", function: { name, arguments: JSON.stringify(args) } })
   }
   return out
 }
 
-// a call that leaves out an argument its tool requires is dropped, on either
-// path: a drifted name matched by prefix to the wrong tool (BashOutput's
-// bash_output read as Bash) carries the other tool's arguments, and must not
-// run
-function missesRequired(name, args, tools) {
+const parsePayload = (text) => parseJsonLoose(text) ?? repairJsonControlChars(text)
+
+// where the JSON object that opens at text[from] ("{") closes, or -1 while
+// it is still open. Strings are skipped whole, a literal newline inside one
+// too (kimi writes those, see repairJsonControlChars). memo, when given,
+// keeps how far an open object was read, so a stream that grows it is read
+// once, not again on every delta (a 240KB apply_patch took 2.3s that way)
+function objectEnd(text, from, memo) {
+  let depth = 0
+  let inString = false
+  let i = from
+  if (memo && memo.from === from && memo.i <= text.length) ({ depth, inString, i } = memo)
+  for (; i < text.length; i++) {
+    const ch = text[i]
+    if (inString) {
+      if (ch === "\\") i++
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') inString = true
+    else if (ch === "{" || ch === "[") depth++
+    else if (ch === "}" || ch === "]") {
+      depth--
+      if (depth === 0) return i
+    }
+  }
+  // an escape's backslash as the last character is read again next time
+  if (memo) Object.assign(memo, { from, i: i > text.length ? text.length - 1 : i, depth, inString })
+  return -1
+}
+
+// payloadAt reads what starts on the line at ls: a ```json (or bare ```)
+// fence, or a JSON object standing alone on its lines. {start, end, body}
+// for a whole one, {start, open: true} for one the text so far ends inside
+// (or a line too short yet to tell), null for anything else. A fence of
+// another language, or an object with words after it on its line ("例如
+// {…} 之类" is prose), is null
+function payloadAt(text, ls, memo) {
+  let j = ls
+  while (text[j] === " " || text[j] === "\t") j++
+  const nl = text.indexOf("\n", j)
+  const lineEnd = nl === -1 ? text.length : nl
+  const line = text.slice(j, lineEnd)
+  if (nl === -1 && (line === "" || "```".startsWith(line))) return { start: ls, open: true }
+  if (line.startsWith("```")) {
+    if (nl === -1) return { start: ls, open: true } // the info string isn't whole yet
+    if (!/^(json)?\s*$/i.test(line.slice(3))) return null
+    const close = text.indexOf("```", lineEnd + 1)
+    if (close === -1) return { start: ls, open: true }
+    const after = text.indexOf("\n", close + 3)
+    if (after === -1 && text.slice(close + 3).trim() === "") return { start: ls, open: true } // could still be ````
+    const end = after === -1 ? text.length : after
+    if (text.slice(close + 3, end).trim() !== "") return null
+    return { start: ls, end, body: text.slice(lineEnd + 1, close) }
+  }
+  if (line.startsWith("{")) {
+    const close = objectEnd(text, j, memo)
+    if (close === -1) return { start: ls, open: true }
+    const after = text.indexOf("\n", close + 1)
+    const end = after === -1 ? text.length : after
+    if (text.slice(close + 1, end).trim() !== "") return null
+    return { start: ls, end, body: text.slice(j, close + 1) }
+  }
+  return null
+}
+
+// the line starts in text at or after from
+function* lineStarts(text, from) {
+  let ls = from
+  if (ls > 0 && text[ls - 1] !== "\n") {
+    const nl = text.indexOf("\n", ls)
+    if (nl === -1) return
+    ls = nl + 1
+  }
+  while (ls <= text.length) {
+    yield ls
+    const nl = text.indexOf("\n", ls)
+    if (nl === -1) return
+    ls = nl + 1
+  }
+}
+
+// the reply text → its tool calls and the prose around them. The whole
+// reply may be the call (a bare object or a single fenced block), or the
+// call may follow prose ("I'll list the files.\n{"tool_calls":[…]}"), or
+// sit among it, as long as it stands on lines of its own: models that are
+// asked for JSON alone still say what they are about to do first, and a
+// call after that prose went out to the agent as text, so the agent ran
+// nothing and the turn ended (aaron0x10 on X, catpaw 0.2.7). A call quoted
+// inside a sentence is not a call.
+function splitReply(text, tools, toolChoice) {
+  const raw = String(text ?? "")
+  const none = { calls: [], prose: raw }
+  if (normalizeToolChoice(toolChoice).mode === "none") return none
+  if (!Array.isArray(tools) || tools.length === 0) return none
+  const whole = raw.trim()
+  if (!whole) return none
+  const fenced = whole.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)
+  const calls = callsOfPayload(parsePayload(fenced ? fenced[1].trim() : whole), tools, toolChoice)
+  if (calls.length) return { calls, prose: "" }
+  return callsAmongProse(raw, tools, toolChoice)
+}
+
+// the calls that stand on lines of their own in raw, held to their required
+// arguments, and the prose left around them
+function callsAmongProse(raw, tools, toolChoice) {
+  const none = { calls: [], prose: raw }
+  if (normalizeToolChoice(toolChoice).mode === "none") return none
+  // the reply is whole: its end ends its last line, so a fence that closes
+  // right at the end is closed
+  const src = raw + "\n"
+  const found = []
+  const kept = []
+  let at = 0
+  for (const ls of lineStarts(src, 0)) {
+    if (ls < at || ls >= raw.length) continue
+    const seg = payloadAt(src, ls)
+    if (!seg || seg.open) continue
+    const got = callsOfPayload(parsePayload(seg.body.trim()), tools, toolChoice, true)
+    if (!got.length) continue
+    found.push(...got)
+    kept.push(raw.slice(at, seg.start))
+    at = seg.end
+  }
+  if (!found.length) return none
+  kept.push(raw.slice(at))
+  return { calls: found, prose: kept.join("").replace(/\n{3,}/g, "\n\n").trim() }
+}
+
+// streaming, once the reply reads as prose: how far past from the text can
+// go out now. A line that starts a fence or a JSON object is held until
+// it closes; a call there is taken out (calls), anything else goes out as
+// it was. A line that starts any other way, or the rest of a line already
+// begun, goes out at once
+function streamStep(text, from, tools, toolChoice, memo) {
+  let p = from
+  let emit = ""
+  const calls = []
+  while (p < text.length) {
+    const seg = p === 0 || text[p - 1] === "\n" ? payloadAt(text, p, memo) : null
+    if (seg?.open) break
+    if (seg) {
+      const got = callsOfPayload(parsePayload(seg.body.trim()), tools, toolChoice, true)
+      if (got.length) calls.push(...got)
+      else emit += text.slice(p, seg.end)
+      p = seg.end
+      continue
+    }
+    const nl = text.indexOf("\n", p)
+    const end = nl === -1 ? text.length : nl + 1
+    emit += text.slice(p, end)
+    p = end
+  }
+  return { emit, next: p, calls }
+}
+
+// a whole reply → its calls and the text left to say: native tool_use
+// blocks win, and a text call beside them is the same call written out, so
+// it leaves the text either way
+function callsOfReply(uses, text, chat) {
+  const native = toolCallsFromUses(uses, chat.tools, chat.tool_choice)
+  const { calls, prose } = splitReply(text, chat.tools, chat.tool_choice)
+  return { calls: native.length ? native : calls, text: prose }
+}
+
+// the reply text → OpenAI tool_calls (splitReply's calls)
+function toolCallsFromText(text, tools, toolChoice) {
+  return splitReply(text, tools, toolChoice).calls
+}
+
+// a call that leaves out an argument its tool requires is dropped when its
+// name only drifted to the tool: a name matched by prefix to the wrong tool
+// (BashOutput's bash_output read as Bash) carries the other tool's
+// arguments, and must not run. A call that names the tool exactly goes to
+// the agent as it is: the agent answers the missing argument as the call's
+// result and the model writes it again. Dropped, its JSON went out as the
+// answer's text and the agent stopped. A call found among prose is held to
+// its required arguments either way (strict): there, a whole call is what
+// tells it apart from an example
+function missesRequired(rawName, name, args, tools, strict = false) {
+  if (!strict && String(rawName ?? "").toLowerCase() === name.toLowerCase()) return false
   const schema = toolParamsOf(tools.find((t) => toolNameOf(t) === name))
   const required = Array.isArray(schema?.required) ? schema.required : []
   return required.some((k) => args[k] === undefined)
@@ -651,7 +890,7 @@ function toolCallsFromUses(uses, tools, toolChoice) {
     } catch {
       continue
     }
-    if (missesRequired(name, args, tools)) continue
+    if (missesRequired(use?.name, name, args, tools)) continue
     out.push({
       id: use.id || `call_${Date.now().toString(36)}_${out.length}`,
       type: "function",
@@ -756,6 +995,7 @@ async function* runConversation(token, chat, signal, modelType = modelTypeOf(cha
   let prevReasoning = ""
   let finalText = ""
   let finalReasoning = ""
+  let finalUsage = null
   let frameCount = 0
   // kimi-k3.1-pro intermittently skips the instructed JSON and emits
   // NATIVE tool_use blocks instead; the latest cumulative params per
@@ -780,7 +1020,7 @@ async function* runConversation(token, chat, signal, modelType = modelTypeOf(cha
       const data = line.slice(5).trim()
       if (data === "[DONE]") {
         yield* held()
-        yield { done: true, text: finalText, reasoning: finalReasoning, toolUses: [...toolUses.values()] }
+        yield { done: true, text: finalText, reasoning: finalReasoning, toolUses: [...toolUses.values()], usage: finalUsage }
         return
       }
       let frame
@@ -790,6 +1030,9 @@ async function* runConversation(token, chat, signal, modelType = modelTypeOf(cha
         continue
       }
       frameCount++
+      // 用量只在收尾帧出现，且是累计值：同一轮里取最后一次，不能相加
+      const frameUsage = usageFromFrame(frame)
+      if (frameUsage) finalUsage = frameUsage
       if (frame.error) {
         const said = String(frame.error.message || "")
         if (said.includes("余额不足")) throw outOfCredit(said)
@@ -838,7 +1081,7 @@ async function* runConversation(token, chat, signal, modelType = modelTypeOf(cha
   // the stream ended without [DONE]
   if (finalText === "" && frameCount === 0) throw new Error("妙手 SSE 流结束但没有任何帧")
   yield* held()
-  yield { done: true, text: finalText, reasoning: finalReasoning, toolUses: [...toolUses.values()] }
+  yield { done: true, text: finalText, reasoning: finalReasoning, toolUses: [...toolUses.values()], usage: finalUsage }
 }
 
 // ── the plugin ─────────────────────────────────────────────────────────────
@@ -936,6 +1179,7 @@ export async function CatPawAuthPlugin({ client } = {}) {
                 let text = ""
                 let reasoning = ""
                 let toolUses = []
+                let usage = null
                 for await (const ev of runConversation(token, { ...chat, messages }, init.signal, spec?.type)) {
                   if (ev.delta) text += ev.delta
                   if (ev.reasoningDelta) reasoning += ev.reasoningDelta
@@ -943,25 +1187,27 @@ export async function CatPawAuthPlugin({ client } = {}) {
                     text = ev.text
                     reasoning = ev.reasoning
                     toolUses = Array.isArray(ev.toolUses) ? ev.toolUses : []
+                    usage = ev.usage ?? null
                   }
                 }
-                return { text, reasoning, toolUses }
+                return { text, reasoning, toolUses, usage }
               }
               if (!chat.stream) {
                 // buffered: collect the whole turn, parse, retry once if a
                 // forced tool_choice went unanswered
                 let text = ""
                 let reasoning = ""
+                let usage = null
                 let calls = []
                 try {
                   const out = await runTurn(baseMessages)
                   text = out.text
                   reasoning = out.reasoning
+                  usage = out.usage
                   if (wantsTools) {
                     // native tool_use blocks win; the instructed-JSON text
                     // path stays as the fallback
-                    calls = toolCallsFromUses(out.toolUses, chat.tools, chat.tool_choice)
-                    if (!calls.length) calls = toolCallsFromText(text, chat.tools, chat.tool_choice)
+                    ;({ calls, text } = callsOfReply(out.toolUses, text, chat))
                     if (!calls.length && isToolChoiceRequired(chat.tool_choice)) {
                       // one explicit retry: the failed reply rides along as
                       // an assistant turn, since the retry line alone refers
@@ -973,16 +1219,17 @@ export async function CatPawAuthPlugin({ client } = {}) {
                       ])
                       text = retried.text
                       reasoning = retried.reasoning
-                      calls = toolCallsFromUses(retried.toolUses, chat.tools, chat.tool_choice)
-                      if (!calls.length) calls = toolCallsFromText(text, chat.tools, chat.tool_choice)
+                      usage = addUsage(usage, retried.usage)
+                      ;({ calls, text } = callsOfReply(retried.toolUses, text, chat))
                     }
                   }
                 } catch (e) {
                   return failResponse(e)
                 }
+                // with calls, content is the prose said around them, if any
                 const message = {
                   role: "assistant",
-                  content: calls.length ? null : text,
+                  content: calls.length ? text.trim() || null : text,
                   ...(calls.length ? { tool_calls: calls } : {}),
                   ...(reasoning ? { reasoning_content: reasoning } : {}),
                 }
@@ -993,6 +1240,7 @@ export async function CatPawAuthPlugin({ client } = {}) {
                     created,
                     model,
                     choices: [{ index: 0, message, finish_reason: calls.length ? "tool_calls" : "stop" }],
+                    ...(usage ? { usage } : {}),
                   }),
                   { status: 200, headers: { "content-type": "application/json" } },
                 )
@@ -1022,6 +1270,8 @@ export async function CatPawAuthPlugin({ client } = {}) {
                   `data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta: { tool_calls: [part] }, finish_reason: finish ?? null }] })}\n\n`,
                 )
               const doneFrame = encoder.encode("data: [DONE]\n\n")
+              const usageChunk = (usage) =>
+                encoder.encode(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model, choices: [], usage })}\n\n`)
               const stream = new ReadableStream({
                 async start(controller) {
                   let closed = false
@@ -1057,58 +1307,94 @@ export async function CatPawAuthPlugin({ client } = {}) {
                   push(sse(null, null)) // the role frame
                   let pending = "" // held back: still could be the tool JSON
                   let committed = false // decided prose — streaming live from here
+                  // once committed: the reply so far as its deltas came,
+                  // how far into it has gone out, and the calls found among
+                  // its prose (streamStep holds a fence or an object on its
+                  // own lines until it closes)
+                  let live = ""
+                  let sent = 0
+                  let liveCalls = []
+                  const memo = {}
+                  const goLive = () => {
+                    const step = streamStep(live, sent, chat.tools, chat.tool_choice, memo)
+                    if (step.emit) push(sse(step.emit))
+                    sent = step.next
+                    liveCalls.push(...step.calls)
+                  }
                   let fullText = ""
                   let calls = []
                   let nativeUses = []
+                  let usage = null
                   try {
                     for await (const ev of events) {
                       if (closed) return
                       if (ev.reasoningDelta) push(sse(null, null, ev.reasoningDelta))
                       if (ev.delta) {
                         fullText += ev.delta
-                        if (committed || !wantsTools) push(sse(ev.delta))
-                        else if (forced) {
+                        if (!wantsTools) push(sse(ev.delta))
+                        else if (committed) {
+                          live += ev.delta
+                          goLive()
+                        } else if (forced) {
                           // held whole: the promised retry must stay possible
                           pending += ev.delta
                         } else {
                           pending += ev.delta
                           const head = pending.trimStart()
                           if (head !== "" && !head.startsWith("{") && !head.startsWith("```")) {
-                            // reads as prose: flush everything and go live
+                            // reads as prose: go live from here
                             committed = true
-                            push(sse(pending))
+                            live = pending
                             pending = ""
+                            goLive()
                           }
                         }
                       }
                       if (ev.done) {
                         fullText = ev.text
                         nativeUses = Array.isArray(ev.toolUses) ? ev.toolUses : []
+                        usage = ev.usage ?? null
                       }
                     }
                     // native tool_use blocks win, and count after prose
                     // that already streamed too: the model may say what it
-                    // is about to do and then call. The instructed-JSON text
-                    // path (and its retry) needs the reply held, so it stays
-                    // the fallback while nothing went out
-                    if (wantsTools) calls = toolCallsFromUses(nativeUses, chat.tools, chat.tool_choice)
-                    if (wantsTools && !committed && !calls.length) {
-                      calls = toolCallsFromText(fullText, chat.tools, chat.tool_choice)
-                      if (!calls.length && forced) {
-                        // nothing streamed yet, so a retry is invisible to
-                        // the agent; the failed reply rides along as an
-                        // assistant turn, since the retry line alone refers
-                        // to something the model cannot see
-                        const retried = await runTurn([
-                          ...baseMessages,
-                          { role: "assistant", content: fullText },
-                          { role: "user", content: forcedToolRetryMessage(chat.tool_choice) },
-                        ])
-                        fullText = retried.text
-                        calls = toolCallsFromUses(retried.toolUses, chat.tools, chat.tool_choice)
-                        if (!calls.length) calls = toolCallsFromText(fullText, chat.tools, chat.tool_choice)
+                    // is about to do and then call. A text call counts
+                    // after prose as well: the model says what it is about
+                    // to do, then writes the instructed JSON on its own
+                    // lines, and that went out as text before (aaron0x10,
+                    // 0.2.7). The retry needs the reply held, so it stays
+                    // for a forced choice, where nothing went out
+                    let rest = "" // held text that still goes out
+                    if (wantsTools) {
+                      const native = toolCallsFromUses(nativeUses, chat.tools, chat.tool_choice)
+                      if (committed) {
+                        // what is still held is an object or a fence that
+                        // never closed, or one that closed at the very end
+                        const tail = callsAmongProse(live.slice(sent), chat.tools, chat.tool_choice)
+                        liveCalls.push(...tail.calls)
+                        rest = tail.prose
+                        calls = native.length ? native : liveCalls
+                      } else {
+                        ;({ calls, text: rest } = callsOfReply(nativeUses, fullText, chat))
+                        if (!calls.length && forced) {
+                          // nothing streamed yet, so a retry is invisible to
+                          // the agent; the failed reply rides along as an
+                          // assistant turn, since the retry line alone refers
+                          // to something the model cannot see
+                          const retried = await runTurn([
+                            ...baseMessages,
+                            { role: "assistant", content: fullText },
+                            { role: "user", content: forcedToolRetryMessage(chat.tool_choice) },
+                          ])
+                          usage = addUsage(usage, retried.usage)
+                          ;({ calls, text: rest } = callsOfReply(retried.toolUses, retried.text, chat))
+                        }
                       }
                     }
+                    // prose that was held (it started JSON-shaped but never
+                    // parsed, or sat around a call) still goes out —
+                    // answering beats silence
+                    if (calls.length ? rest.trim() : rest) push(sse(calls.length ? rest.trim() : rest))
                     if (calls.length) {
                       calls.forEach((call, index) => {
                         push(toolChunk({ index, id: call.id, type: "function", function: { name: call.function.name, arguments: "" } }))
@@ -1116,9 +1402,6 @@ export async function CatPawAuthPlugin({ client } = {}) {
                       })
                       push(sse(null, "tool_calls"))
                     } else {
-                      // prose that was held (it started JSON-shaped but never
-                      // parsed) still goes out — answering beats silence
-                      if (!committed && fullText) push(sse(fullText))
                       push(sse(null, "stop"))
                     }
                   } catch (e) {
@@ -1127,6 +1410,7 @@ export async function CatPawAuthPlugin({ client } = {}) {
                     stop()
                     return
                   }
+                  if (usage) push(usageChunk(usage))
                   push(doneFrame)
                   stop()
                 },
@@ -1150,15 +1434,20 @@ export async function CatPawAuthPlugin({ client } = {}) {
                   `data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model, choices })}\n\n`,
                 )
               }
+              const usageChunk = (usage) =>
+                encoder.encode(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model, choices: [], usage })}\n\n`)
               const stream = new ReadableStream({
                 async start(controller) {
                   controller.enqueue(chunk(null, null)) // the role frame
+                  let usage = null
                   try {
                     for await (const ev of events) {
                       if (ev.delta) controller.enqueue(chunk(ev.delta, null))
                       if (ev.reasoningDelta) controller.enqueue(chunk(null, null, ev.reasoningDelta))
                       if (ev.done) {
+                        usage = ev.usage ?? null
                         controller.enqueue(chunk(null, "stop"))
+                        if (usage) controller.enqueue(usageChunk(usage))
                         controller.enqueue(encoder.encode("data: [DONE]\n\n"))
                       }
                     }
@@ -1176,11 +1465,13 @@ export async function CatPawAuthPlugin({ client } = {}) {
 
             let text = ""
             let reasoning = ""
+            let usage = null
             try {
               for await (const ev of runConversation(token, chat, init.signal, spec?.type)) {
                 if (ev.done) {
                   text = ev.text
                   reasoning = ev.reasoning
+                  usage = ev.usage ?? null
                 }
               }
             } catch (e) {
@@ -1193,8 +1484,7 @@ export async function CatPawAuthPlugin({ client } = {}) {
                 created,
                 model,
                 choices: [{ index: 0, message: { role: "assistant", content: text, ...(reasoning ? { reasoning_content: reasoning } : {}) }, finish_reason: "stop" }],
-                // no usage block: the conversation protocol returns no token
-                // counts, and zeros would read as real ones
+                ...(usage ? { usage } : {}),
               }),
               { status: 200, headers: { "content-type": "application/json" } },
             )
@@ -1446,4 +1736,4 @@ export async function CatPawAuthPlugin({ client } = {}) {
 }
 
 // for tests
-export const _internal = { ID, BODY_IDENTITY, NAME, MODELS, modelTypeOf, buildPrompt, gatewayHeaders, gatewayHeadersForTest: gatewayHeaders, readAuth, authPath, configModel, liveModels, liveListFor, primed, forgetLive: () => liveLists.clear(), toolCallsFromUses, repairJsonControlChars, resolveToolName }
+export const _internal = { ID, BODY_IDENTITY, NAME, MODELS, modelTypeOf, buildPrompt, gatewayHeaders, gatewayHeadersForTest: gatewayHeaders, readAuth, authPath, configModel, liveModels, liveListFor, primed, forgetLive: () => liveLists.clear(), toolCallsFromUses, repairJsonControlChars, resolveToolName, streamStep, splitReply, usageFromFrame, addUsage }

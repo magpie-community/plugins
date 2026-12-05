@@ -341,7 +341,24 @@ function parseDataUrl(url) {
   const semi = meta.indexOf(';');
   const mime = semi >= 0 ? meta.slice(0, semi) : meta;
   if (!/^[-\w.]+\/[-\w.+]+$/.test(mime)) return null;
-  return { mime, data: url.slice(comma + 1) };
+  const isBase64 = meta.split(';').some((p) => p.trim().toLowerCase() === 'base64');
+  if (isBase64) return { mime, data: url.slice(comma + 1) };
+  // 非 base64 的 data URL（data:text/plain,hello%20world）按 RFC 2397 是 percent-encoded 字节流：
+  // %XX 就是字节 0xXX，落单的 % 原样保留。逐字节解码（不按 UTF-8），latin1 / 二进制内容不再丢失。
+  const raw = new TextEncoder().encode(url.slice(comma + 1));
+  const bytes = [];
+  for (let i = 0; i < raw.length; i++) {
+    const hex = raw[i] === 0x25 && i + 2 < raw.length ? String.fromCharCode(raw[i + 1], raw[i + 2]) : '';
+    if (/^[0-9a-f]{2}$/i.test(hex)) {
+      bytes.push(parseInt(hex, 16));
+      i += 2;
+    } else {
+      bytes.push(raw[i]);
+    }
+  }
+  let binary = '';
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return { mime, data: btoa(binary) };
 }
 
 /**

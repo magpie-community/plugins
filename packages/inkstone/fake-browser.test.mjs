@@ -9,7 +9,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test"
 import { InkStoneAuthPlugin } from "./index.mjs"
-import { renewSilently, signInWithBrowser } from "./lib/browser.mjs"
+import { renewSession, renewSilently, signInWithBrowser } from "./lib/browser.mjs"
 import { fakeInkStone, json, ok, fail, jwtOf, poolUsageFixture, packagesFixture } from "./fake.mjs"
 
 let fakeExe = ""
@@ -81,7 +81,7 @@ beforeAll(() => {
   profile = mkdtempSync(join(tmpdir(), "inkstone-fake-profile-"))
   // save what we override: bun test runs every file in one process, so these
   // would leak into whatever test file runs next
-  for (const key of ["MAGPIE_INKSTONE_PROFILE", "MAGPIE_INKSTONE_BROWSER", "MAGPIE_INKSTONE_LOGIN_EXIT", "FAKE_BROWSER_HOLD_COOKIE", "DISPLAY"]) {
+  for (const key of ["MAGPIE_INKSTONE_PROFILE", "MAGPIE_INKSTONE_BROWSER", "MAGPIE_INKSTONE_LOGIN_EXIT", "FAKE_BROWSER_HOLD_COOKIE", "FAKE_BROWSER_SESSION", "DISPLAY"]) {
     savedEnv[key] = process.env[key]
   }
   process.env.MAGPIE_INKSTONE_PROFILE = profile
@@ -146,6 +146,33 @@ test("the silent renewal reads the session cookie through a real CDP exchange", 
   expect(token).toBe("fake-uaa-token-for-tests")
   // a second renewal works too: the fake browser was closed and the profile is reusable
   expect(await renewSilently({ browserPath: fakeExe })).toBe("fake-uaa-token-for-tests")
+}, 30_000)
+
+// what a renewal that got no token says, so the plugin knows whether to
+// back off or to wait for a sign-in (AlanWang1027713 on X: a gone session
+// opened Chrome with every credit read)
+test("a renewal left on the login page says the session is gone", async () => {
+  process.env.FAKE_BROWSER_SESSION = "none"
+  try {
+    expect(await renewSession({ browserPath: fakeExe, timeoutMs: 1500 })).toEqual({ token: "", reason: "gone" })
+  } finally {
+    delete process.env.FAKE_BROWSER_SESSION
+  }
+}, 30_000)
+
+test("a renewal left on the browser's network error page is offline, not gone", async () => {
+  process.env.FAKE_BROWSER_SESSION = "offline"
+  try {
+    expect(await renewSession({ browserPath: fakeExe, timeoutMs: 1500 })).toEqual({ token: "", reason: "offline" })
+  } finally {
+    delete process.env.FAKE_BROWSER_SESSION
+  }
+}, 30_000)
+
+test("a browser that doesn't start is a launch failure, not a gone session", async () => {
+  const missing = join(tmpdir(), `inkstone-no-browser-${process.pid}`, "chrome")
+  expect(await renewSession({ browserPath: missing })).toEqual({ token: "", reason: "launch" })
+  expect(await renewSession({ browserPath: fakeExe })).toEqual({ token: "fake-uaa-token-for-tests", reason: "" })
 }, 30_000)
 
 test("a renewed token is written back where the api entry keeps it, under metadata", async () => {

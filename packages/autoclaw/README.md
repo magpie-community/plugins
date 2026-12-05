@@ -39,7 +39,15 @@ OpenCode 同样可加载（`opencode auth login`）。登录信息保存在 magp
 
 **积分显示的口径**：纯积分制，无总量上限，细分钱包（赠送/会员等）以 `余额行（赠送积分 500 · 会员积分 734）` 的括号形式附在 balance 字符串里，不单独成窗口。「本轮消耗」窗口的百分比是**「自上次上涨以来花掉的比例」**（峰值 − 当前），不是池子剩余；开新一轮的条件是**余额出现任何上涨**（相对上次观察值，含从 0 回升——签到、礼包、兑换），**不等涨过旧峰值**（签到常在花费之后到）。每日签到恰好每天开一轮，所以「本轮」≈「自今天签到以来」。
 
-**国际版登录是完整本地实现**：插件在 127.0.0.1 上取官方 TokenServer 端口池中的一个端口（18432/19654/19723/53699，OAuth client 回调白名单；被占自动顺延）起临时服务器，内嵌引导页完成阿里滑块验证（`AliyunCaptcha` SDK，`ali_captcha_verify_param` 回执）→ 获取授权页 → 自动跳转 Google/z.ai → 回调自动捕获 code，全程浏览器完成、无需粘贴；登录结束服务器即关（未完成时 10 分钟后自动关闭释放端口）。回调 code 必须匹配授权页下发的 `state`，其余一律拒收（防伪造回调劫持登录）；本地服务器的写接口仅接受 127.0.0.1/localhost 来源。
+**国际版登录是完整本地实现**：插件在 127.0.0.1 上取官方 TokenServer 端口池中的一个端口（18432/19654/19723/53699，OAuth client 回调白名单；被占自动顺延）起临时服务器，内嵌引导页完成阿里滑块验证（`AliyunCaptcha` SDK，`ali_captcha_verify_param` 回执）→ 获取授权页 → 自动跳转 Google/z.ai → 回调自动捕获 code，全程浏览器完成、无需粘贴；登录结束服务器即关（未完成时 10 分钟后自动关闭释放端口）。回调 code 必须匹配授权页下发的 `state`，其余一律拒收（防伪造回调劫持登录）；本地服务器的写接口仅接受 127.0.0.1/localhost 来源；除回调外，每个请求都要带上 magpie 打开的引导页地址里的 `?k=` 密钥。
+
+**magpie 在 Docker 里（或在服务器上）时**：浏览器在你自己的电脑上，引导页和回调却在容器里。容器里的 127.0.0.1 从外面到不了，所以要让插件监听容器自己的网卡，并把端口映射到你电脑的 127.0.0.1（OAuth client 只认 `http://localhost:<端口>/auth/callback-…` 这个回调，端口也只能是白名单里的，容器里一般拿到 18432）：
+
+```sh
+docker run … -e AUTOCLAW_OAUTH_HOST=0.0.0.0 -p 127.0.0.1:18432:18432 ghcr.io/yetone/magpie
+```
+
+magpie 在另一台服务器上时，再从你的电脑开一条隧道：`ssh -L 18432:127.0.0.1:18432 <服务器>`。之后照常在 magpie 里登录，打开它给的 `http://127.0.0.1:18432/?k=…` 即可。`AUTOCLAW_OAUTH_HOST` 不设时只监听 127.0.0.1。
 
 ## 积分在卡片上怎么显示
 
@@ -108,6 +116,14 @@ OpenCode 同样可加载（`opencode auth login`）。登录信息保存在 magp
 - **活动行不携带 `balance`**：窗口的 `balance` 会被 magpie（≥ v0.1.1790）当作预付路由池（#3950）重复计入路由。
 - **数字三位分组**（`fmtPoints`，不依赖 locale）；余额行里的细分钱包数值暂不分组。
 
+### 积分何时作废（路由用）
+
+「积分余额」窗口带 `runsOutAt` / `runsOut`：最早一批要作废的积分在何时、作废多少（不超过总余额）。magpie 的 smart / expiring 路由据此在作废前先用这个账号，这批花完后换下一个账号。
+
+- **数据来源**：官方客户端「积分即将过期」提示读的 `GET /agent-assetmgr/api/v1/points/expiring-instances?biz_app_id=autoclaw&window_seconds=2678400&page_size=100`（identity_gateway：国内加速域名 / 海外 autoglm.ai，2.6 客户端请求头；最多 5 页，按 `wallet_id` 去重）。它是服务端按实例算好的此刻余额，签到、连签卡片、活动、年度积分都算在内。
+- 只看活动流水会漏掉服务端先扣的其它实例：一个账号花掉上千积分，流水算出的那批作废积分不动，路由就一直停在它身上（12-05 Discord）。
+- **缓存** 1 分钟（magpie 每分钟至多读一次额度）；读失败不缓存。读不到或读不准（实例缺字段、没读完且服务端说的最早到期更早）时，退回上面按活动流水算的作废时间。
+
 ## 配置项
 
 旧链路的开关有**两个通道**（插件 options 优先，配置文件兜底；原生签到开关只在 GUI 的 Settings 里）：
@@ -138,13 +154,14 @@ AutoClaw 对话网关对请求形状有硬性要求，缺任一条都回 `406 No
 - **删除 max_tokens**：网关拒收 `max_tokens` / `max_completion_tokens`，插件会在发送前自动剔除
 - **不发送 X-Harness-Type**：上游收到 `X-Harness-Type` 即报 406，已删除该残留请求头
 - **改写外部 Harness 身份声明**：上游拦截 system 中包含的外部 agent 身份句（如 `You are Codex`、`You are Claude Code` 等），插件的 `unflag` 会自动将其替换为兼容措辞，避免 406 拦截
+- **406 不一定是身份句**：上游的 406 不给理由。身份句是已知的一种原因，但不是唯一一种（#1867：长对话两站都 406，而同一账号发 DSH 完整 system、81 个工具、6 MB 请求体都是 200）。所以插件的 406 说明只说"已知原因之一"，并附上请求形状：system 字符数、消息数、工具数、图片数、请求体字节数、SHA-256 前 12 位，不含任何正文。说明里保留 magpie 认的那句话，组里的下一个成员会接住请求
 - **官方客户端指纹（国际版对话）**：国际版对话请求带官方 AutoClaw 2.0.3 桌面端（`official` 渠道）的整套请求头，取自其 AppImage 的 `dist/main.cjs`：`X-Channel: official`、`X-Version: 2.0.3`、`X-Lang: en`、`X-Client-Type: pc`、`X-Product: autoclaw`、`x_trace_id: autoclaw-desktop`、`X-Auth-Appid/X-Auth-TimeStamp/X-Auth-Sign`（`md5("100003&<秒级时间戳>&<appKey>")`，与登录/积分接口同一签名）、`X-Request-Id` = `X-Trace-Id`（每次请求一个 UUID）、`X-Session-Id`（同一对话不变的 UUID，插件由对话首条消息导出）、OpenAI SDK 6.26.0 的 `User-Agent` 与 `X-Stainless-*`。macOS / Windows 的 `X-Tm` 与官方 `managedPlatform()` 一致（`mac` / `win`）；Linux 国际版省略该头，因为网关仍会对插件账号精确拒收 `X-Tm: linux`（x64/arm64 都是 403 `forbidden`，#367），而省略已由报告者验证可用，也不会伪装成别的系统。
 
 国内版 `autoclaw-cn` 走 AutoClaw 2.1.0 managed gateway（`autoglm-acceleration-api.zhipuai.cn`）；国际版 `autoclaw` 走海外直连网关（`autoglm-api.autoglm.ai`）。两者均已通过真实调用与推理验证。
 
 ### 406 诊断落盘（默认关）
 
-406 的上游 body 是空的，magpie 只留 token 计数——排查"FLAGGED 没盖住的那句"需要被拒请求的原文。开启（`AUTOCLAW_406_DUMP_DIR` 环境变量，或插件选项 `"dump406": true`）后，每次 406 把**改写后实际发出的** system/developer 消息（含 `model` 字段，绝无 user/assistant/tool 内容）写成一份 JSON：文件 0600、目录 0700，只留最近 10 份（按写入时间轮转，只动 `autoclaw-406-*.json` 形状的文件，不动目录里其它任何文件）。
+406 的上游 body 是空的，magpie 只留 token 计数——排查"FLAGGED 没盖住的那句"需要被拒请求的原文。开启（`AUTOCLAW_406_DUMP_DIR` 环境变量，或插件选项 `"dump406": true`）后，每次 406 把**改写后实际发出的** system/developer 消息（含 `model` 字段和上面的请求形状 `shape`，绝无 user/assistant/tool 内容）写成一份 JSON：文件 0600、目录 0700，只留最近 10 份（按写入时间轮转，只动 `autoclaw-406-*.json` 形状的文件，不动目录里其它任何文件）。
 
 **注意隐私**：system prompt 并非不含个人信息——harness 会把工作目录、git 状态、项目指令文件、有时还有用户邮箱放进去。这是本地 0600、默认关闭的诊断文件，但开启前应当知情。`AUTOCLAW_406_DUMP_DIR` 可指向任意已有目录（轮转只删自己写的文件）；默认目录在 Windows 的 GUI 进程（常无 `HOME`）下依次回退 `HOME` → `USERPROFILE` → `os.homedir()`。
 
@@ -153,8 +170,8 @@ AutoClaw 对话网关对请求形状有硬性要求，缺任一条都回 `406 No
 - 手机号账号只认国内 host（走 managed gateway，401/403 标记登录失效）；z.ai/Google 账号只认国际 host（401/403 自动换侧重试，均拒绝时标记失效）。例外：国际网关精确返回裸 `403 forbidden` 时，插件用积分接口确认登录：凭据有效则按客户端指纹拒绝显示上游错误并保留登录；凭据也被拒则标记失效；确认失败则原样透传 403，不猜登录状态。
 - 额度用完不算登录失效：上游以 `403` + `{"code":810000,"message":"GLM-5.3 免费额度已用完,…"}` 回答时（或 403 正文说额度/余额已用完），插件转成 `429`，原样带上游文案，登录保留（`X-Magpie-Sign-In: kept`），国际版也不再换 host 重试（plugins#274）。这句同时记到**这次被请求的模型**名下（见「按模型的免费额度」一节），只挡该模型，同账号其它模型继续服务。
 - 账号被封不算登录失效：上游以 `403` + `{"code":410004,"message":"The account has been banned"}` 回答时（或 code/message 字段说 banned / 封禁 / 账号异常 / 账号被冻结等），对话、刷新、积分与签到都原样带上游文案，对话转成 `403 permission_error`，登录保留（`X-Magpie-Sign-In: kept`），不再换 host 重试。其他 401/403 仍按登录失效处理。
-- 请求过大不算登录失效（plugins#891）：国内网关会对约 200k tokens 的请求回 `401 AutoClaw 登录状态失效`，而同一凭据前后几秒的小请求都是 200。请求体比本进程见过的最大成功请求还大时遇到 401/403，插件先用积分接口确认登录：登录有效就转成 `413 request_too_large`（登录保留），magpie 换一条路由或让 agent 压缩对话；登录也被拒、确认失败，或请求不比已成功的大，仍按登录失效处理。不猜阈值，只拿已成功的最大请求作比较。
-- DeepSeek Harness 在 system 全文遮蔽，不只改身份句（plugins#924）：网关只要在 system / developer 文本任意位置看到这个名字就拒绝，所以其中每处 `DeepSeek Harness` 都改成 `DeepSeek`，身份句（有无逗号均可）改成 `You are an AI agent powered by a local coding harness.`；任意大小写的 `powered by the glm-<x> model` 句式统一写成 `GLM-<x>` 形式。用户消息与工具参数从不改动。
+- 请求过大不算登录失效（plugins#891）：国内网关会对约 200k tokens 的请求回 `401 AutoClaw 登录状态失效`，而同一凭据前后几秒的小请求都是 200。请求体比本进程见过的最大成功请求还大时遇到 401/403，插件先用积分接口确认登录：登录有效就转成 `413 request_too_large`（登录保留），magpie 换一条路由或让 agent 压缩对话；登录也被拒、确认失败，或请求不比已成功的大，仍按登录失效处理。不猜阈值，只拿已成功的最大请求作比较。413 只写被拒请求的大小，不写已成功的最大请求，否则 magpie 会把它当成 AutoClaw 的上限（#1867）。
+- DeepSeek Harness 在 system 全文遮蔽，不只改身份句（plugins#924）：网关只要在 system / developer 文本任意位置看到这个名字就拒绝，所以其中每处 `DeepSeek Harness` 都改成 `DeepSeek`，身份句（有无逗号均可）改成 `You are an AI agent powered by a local coding harness.`；任意大小写的 `powered by the glm-<x> model` 句式统一写成 `GLM-<x>` 形式。DSH 在 GLM 渠道写的 `You are a coding agent powered by the glm-<x> model.`（任意版本、大小写，`[1m]` 一并去掉）改成 `You are a coding agent powered by a local model.`：这句的 `glm-5.4` 和 `GLM-5.4` 两种写法都被 406，带前缀的 `zcode/GLM-5.4`、`group/auto-zai-glm-5-4` 和 `a local model` 都是 200（plugins#1867），带前缀的模型名原样保留。用户消息与工具参数从不改动。
 - 上游模型白名单随版本变化，模型下线时上游返回 `400 非法模型`（原样透传错误消息）。
 - refresh token 与 AutoClaw 桌面端**共用会互踢**（双方都轮换），插件账号请勿同时在桌面端登录。
 - 上游偶发改协议时，`CLIENT_VERSION` / 端点路径可能需要随官方客户端更新。

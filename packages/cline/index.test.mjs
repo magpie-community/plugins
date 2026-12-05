@@ -408,6 +408,107 @@ test("the held pair is kept per rotation chain, so no account is sent on another
 	expect(saved.length).toBe(0)
 })
 
+test("a refresh refused as spent while another process saves its renewal uses theirs, not expired (plugins#1909)", async () => {
+	const { client: c, saved, store, seed } = client()
+	const hooks = await ClinePlugin({ client: c })
+	serve([
+		// another process of magpie's spent r1 a moment before this one
+		["/auth/refresh", () => Response.json({ error: "invalid_grant", error_description: "refresh token already used" }, { status: 400 })],
+		[chatUrl, () => Response.json({ ok: true })],
+	])
+	seed({ type: "oauth", access: "jwt1", refresh: "r1", expires: Date.now() + 1000, uid: "cu1", accountId: "a@b.c" })
+	// and saves what it got ~300ms later
+	const t = setTimeout(() => seed({ type: "oauth", access: "jwt2", refresh: "r2", expires: Date.now() + 3600_000, uid: "cu1", accountId: "a@b.c" }), 300)
+	try {
+		const l = await hooks.auth.loader(store)
+		const res = await l.fetch(chatUrl, chatInit())
+		expect(res.status).toBe(200)
+		expect(res.headers.get("X-Magpie-Sign-In")).not.toBe("expired")
+		expect(calls.filter((x) => x.url.includes("/auth/refresh")).length).toBe(1)
+		expect(calls.find((x) => x.url === chatUrl).init.headers.get("Authorization")).toBe("Bearer workos:jwt2")
+		expect(saved.length).toBe(0)
+	} finally {
+		clearTimeout(t)
+	}
+})
+
+test("a renewal whose save fails is tried three times, logged, and saved at the next use (plugins#1909)", async () => {
+	const { client: c, saved, store, seed } = client()
+	const logs = []
+	c.app.log = async (input) => {
+		logs.push(input.body)
+	}
+	const set = c.auth.set
+	let tries = 0
+	let busy = true
+	c.auth.set = async (input) => {
+		tries++
+		if (busy) throw new Error("EBUSY: resource busy or locked, rename 'plugin-auth.json'")
+		return set(input)
+	}
+	const hooks = await ClinePlugin({ client: c })
+	serve([
+		["/auth/refresh", () => Response.json({ success: true, data: { accessToken: "jwt2", refreshToken: "r2", expiresAt: new Date(Date.now() + 3600_000).toISOString(), userInfo: { clineUserId: "cu1" } } })],
+		[chatUrl, () => Response.json({ ok: true })],
+		[chatUrl, () => Response.json({ ok: true })],
+		[chatUrl, () => Response.json({ ok: true })],
+	])
+	seed({ type: "oauth", access: "jwt1", refresh: "r1", expires: Date.now() + 1000, uid: "cu1", accountId: "a@b.c" })
+	const l = await hooks.auth.loader(store)
+	expect((await l.fetch(chatUrl, chatInit())).status).toBe(200)
+	expect(tries).toBe(3)
+	expect(logs.length).toBe(1)
+	expect(logs[0].level).toBe("error")
+	expect(logs[0].service).toBe("cline")
+	expect(logs[0].message).toContain("EBUSY")
+	// the store still holds the spent token
+	expect((await store()).refresh).toBe("r1")
+	expect(saved.length).toBe(0)
+	// the store works again: the next use saves the renewal, once
+	busy = false
+	expect((await l.fetch(chatUrl, chatInit())).status).toBe(200)
+	expect(saved.length).toBe(1)
+	expect(saved[0].refresh).toBe("r2")
+	expect(saved[0].access).toBe("jwt2")
+	expect((await l.fetch(chatUrl, chatInit())).status).toBe(200)
+	expect(saved.length).toBe(1)
+	expect(calls.filter((x) => x.url.includes("/auth/refresh")).length).toBe(1)
+	expect(calls.filter((x) => x.url === chatUrl).map((x) => x.init.headers.get("Authorization"))).toEqual(["Bearer workos:jwt2", "Bearer workos:jwt2", "Bearer workos:jwt2"])
+	expect(logs.length).toBe(1)
+})
+
+test("auth.refresh given the spent token after a renewal whose save failed hands over that renewal, not a second spend (plugins#1909)", async () => {
+	const { client: c, saved, store, seed } = client()
+	const set = c.auth.set
+	let busy = true
+	c.auth.set = async (input) => {
+		if (busy) throw new Error("EBUSY: resource busy or locked, rename 'plugin-auth.json'")
+		return set(input)
+	}
+	const hooks = await ClinePlugin({ client: c })
+	serve([
+		["/auth/refresh", () => Response.json({ success: true, data: { accessToken: "jwt2", refreshToken: "r2", expiresAt: new Date(Date.now() + 3600_000).toISOString(), userInfo: { clineUserId: "cu1" } } })],
+		// r1 is spent: a second spend is turned away
+		["/auth/refresh", () => Response.json({ error: "invalid_grant", error_description: "refresh token already used" }, { status: 400 })],
+		[chatUrl, () => Response.json({ ok: true })],
+		[chatUrl, () => Response.json({ ok: true })],
+	])
+	seed({ type: "oauth", access: "jwt1", refresh: "r1", expires: Date.now() + 1000, uid: "cu1", accountId: "a@b.c" })
+	const l = await hooks.auth.loader(store)
+	expect((await l.fetch(chatUrl, chatInit())).status).toBe(200)
+	expect((await store()).refresh).toBe("r1")
+	busy = false
+	// magpie renews the stored sign-in, which still holds the spent token
+	const got = await hooks.auth.refresh(await store())
+	expect(got).toMatchObject({ access: "jwt2", refresh: "r2" })
+	expect(calls.filter((x) => x.url.includes("/auth/refresh")).length).toBe(1)
+	// handed over: magpie saves it, and a use before that save doesn't save
+	// it again under magpie
+	expect((await l.fetch(chatUrl, chatInit())).status).toBe(200)
+	expect(saved.length).toBe(0)
+	expect(calls.filter((x) => x.url.includes("/auth/refresh")).length).toBe(1)
+})
+
 test("concurrent requests collapse to one refresh", async () => {
 	const { client: c, store, seed } = client()
 	const hooks = await ClinePlugin({ client: c })

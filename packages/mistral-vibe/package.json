@@ -1,0 +1,51 @@
+{
+  "name": "@magpie-community/opencode-mistral-vibe-auth",
+  "version": "0.1.7",
+  "description": "Magpie/OpenCode model provider for a Mistral Le Chat plan's Vibe allowance, through Mistral's own Vibe harness over the Agent Client Protocol (vibe-acp)",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": {
+    ".": "./opencode2.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "relay.mjs",
+    "anthropic.mjs",
+    "acp.mjs",
+    "mcp-server.mjs",
+    "platform.mjs",
+    "install.mjs",
+    "signin.mjs",
+    "usage.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "README.md",
+    "README.en.md",
+    "LICENSE",
+    "NOTICE.md"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "opencode",
+    "opencode-plugin",
+    "mistral",
+    "vibe",
+    "acp"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/mistral-vibe"
+  },
+  "scripts": {
+    "test": "bun test"
+  },
+  "engines": {
+    "magpie": ">=0.1.4246"
+  },
+  "magpie": {
+    "maxConcurrency": 8
+  }
+}

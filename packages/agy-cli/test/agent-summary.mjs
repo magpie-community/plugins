@@ -43,6 +43,15 @@ function grown(body, count) {
   return { ...body, messages: [...body.messages.slice(0, -1), ...pairs, ...body.messages.slice(-1)] }
 }
 
+// The same first message in the Messages API's other form, a plain string:
+// live streamed captures had it so (Pgooone, plugins#1701), the fixtures as
+// parts. Only that one field differs.
+function stringFirst(body, text = "SUBTASK_BG: run two slow commands") {
+  const messages = structuredClone(body.messages)
+  messages[0] = { role: "user", content: text }
+  return { ...structuredClone(body), messages }
+}
+
 function withModel(body, extra = {}) {
   return { ...structuredClone(body), model: MODEL, ...extra }
 }
@@ -85,6 +94,37 @@ test("Claude Code's captures: the full form and the native short form are each t
     assert.equal(fullAgentSummary(body), null)
   }
   assert.equal(fullAgentSummary(PROGRESS_04).task, "SUBTASK_BG: run two slow commands")
+})
+
+test("a first message sent as a plain string is the same full summary as its text part", () => {
+  const parts = fullAgentSummary(PROGRESS_06)
+  const string = fullAgentSummary(stringFirst(PROGRESS_06))
+  assert.ok(string, "the string form is a full summary")
+  assert.deepEqual(string, parts)
+  assert.equal(summaryNotes(stringFirst(PROGRESS_06)).text, summaryNotes(PROGRESS_06).text)
+  // reminders inline in the string are cut out of the task
+  const inline = `<system-reminder>\nToday's date is 2026-11-23.\n</system-reminder>\nSUBTASK_BG: run two slow commands`
+  assert.equal(fullAgentSummary(stringFirst(PROGRESS_06, inline)).task, "SUBTASK_BG: run two slow commands")
+  // the checks hold for the string too: a task of reminders only, an empty
+  // one, an assistant's first message, a lone string message
+  assert.equal(fullAgentSummary(stringFirst(PROGRESS_06, "<system-reminder>\nonly\n</system-reminder>")), null)
+  assert.equal(fullAgentSummary(stringFirst(PROGRESS_06, "   ")), null)
+  const assistantFirst = stringFirst(PROGRESS_06)
+  assistantFirst.messages[0].role = "assistant"
+  assert.equal(fullAgentSummary(assistantFirst), null)
+  assert.equal(fullAgentSummary({ ...PROGRESS_06, messages: [{ role: "user", content: `SUBTASK_BG: x\n\n${lastText(PROGRESS_06)}` }] }), null)
+  // and the gates: mode, caller, sub-agent
+  const ok = { mode: "short-notes", callerAgent: "claude", subagent: "task-1" }
+  assert.equal(agentSummaryRewrite(stringFirst(PROGRESS_06), ok).kind, "rewritten_short")
+  assert.equal(agentSummaryRewrite(stringFirst(PROGRESS_06), { ...ok, mode: "full" }), null)
+  assert.equal(agentSummaryRewrite(stringFirst(PROGRESS_06), { ...ok, callerAgent: "opencode" }), null)
+  assert.equal(agentSummaryRewrite(stringFirst(PROGRESS_06), { ...ok, subagent: "" }), null)
+})
+
+test("what an agent said as a plain string is in the notes", () => {
+  const body = structuredClone(PROGRESS_06)
+  body.messages.splice(1, 0, { role: "assistant", content: "Starting the slow steps" }, { role: "user", content: "go on" })
+  assert.ok(summaryNotes(body).text.includes("said: Starting the slow steps"), summaryNotes(body).text)
 })
 
 test("text that only quotes the ask is no summary", () => {
@@ -242,6 +282,25 @@ test("on: a full summary is answered by a tool-free one-shot agy from bounded no
     // nothing of it is left
     assert.ok(!fs.existsSync(path.dirname(seen.cwd)), "temp folder removed")
   })
+})
+
+test("on: a streamed summary takes the short path with its first message as a string or as a text part", async () => {
+  for (const [form, body] of [["parts", PROGRESS_06], ["string", stringFirst(PROGRESS_06)]]) {
+    for (const stream of [true, false]) {
+      await withKit({ env: SHORT }, async (kit) => {
+        kit.defaultPrompt = async (agent) => { await agent.text("Running sleep command"); return { stopReason: "end_turn" } }
+        const res = await kit.request(withModel(body, { stream }), { headers: SUB })
+        assert.equal(res.status, 200, await res.clone().text())
+        const parsed = stream ? await readSse(res) : await readJson(res)
+        assert.deepEqual(parsed.content.map((b) => b.text), ["Running sleep command"], `${form} stream=${stream}`)
+        assert.equal(helperSpawns(kit).length, 1, `${form} stream=${stream}: the helper answered`)
+        assert.equal(promptsTo(kit, false).length, 0, `${form} stream=${stream}: no replay`)
+        const [prompt] = promptsTo(kit, true)
+        assert.ok(prompt.startsWith("<notes>\n<task>\nSUBTASK_BG: run two slow commands\n</task>\n"), prompt)
+        assert.ok(prompt.includes('did: Bash - python3 -c "import time; time.sleep(40)"; echo slow0'), prompt)
+      })
+    }
+  }
 })
 
 test("on: the helper runs as the request's account, in that account's home", async () => {

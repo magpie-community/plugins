@@ -153,8 +153,24 @@ test("a page opened before the service restarts keeps working", async (t) => {
   assert.equal(await tokenOf(second), token);
 });
 
-test("a service whose lock is still held waits for it without blocking the host", async (t) => {
+// Its own timeout, not bun's: when bun's runner times a test out, the mocked
+// setTimeout is never put back, and every later file's timers in the same
+// `bun test` stop firing (window-warmup's scheduler tests, plugins#1380).
+// The test's own timeout ends it and restores the real one; 60s gives a
+// loaded machine room.
+test("a service whose lock is still held waits for it without blocking the host", { timeout: 60_000 }, async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
+  // A tick fires only a timer already set, so before each tick the test waits
+  // until the plugin, having found the lock held, has set its retry's wait.
+  const timer = globalThis.setTimeout;
+  let waits = 0;
+  t.mock.method(globalThis, "setTimeout", function (fn, ms, ...rest) {
+    if (ms === 5_000) waits++;
+    return timer.call(this, fn, ms, ...rest);
+  });
+  const until = async (ok) => {
+    while (!(await ok())) await new Promise((r) => setImmediate(r));
+  };
   const warned = t.mock.method(console, "warn", () => {});
   const dir = await mkdtemp(join(tmpdir(), "amp-service-"));
   const port = await new Promise((resolve) => {
@@ -182,16 +198,14 @@ test("a service whose lock is still held waits for it without blocking the host"
   assert.deepEqual(await plugin.server({ directory: dir }, { port }), {});
   assert.equal(warned.mock.callCount(), 1);
   assert.equal(await status(), 0);
+  await until(() => waits >= 1);
   t.mock.timers.tick(5_000);
-  for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
+  // the retry found the lock still held and waits again
+  await until(() => waits >= 2);
+  assert.equal(waits, 2);
   assert.equal(await status(), 0);
   await release();
   t.mock.timers.tick(5_000);
-  let code = 0;
-  for (let i = 0; i < 200 && !code; i++) {
-    await new Promise((r) => setImmediate(r));
-    code = await status();
-  }
-  assert.equal(code, 200);
+  await until(async () => (await status()) === 200);
   assert.equal(warned.mock.callCount(), 1);
 });

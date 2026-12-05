@@ -288,11 +288,16 @@ const EXPIRED_CLI = EXPIRED + " with `kiro-cli login` or the Kiro IDE"
 
 // gone is an error saying the sign-in itself is gone — refused, or never
 // there. The built-in marked no Kiro account lapsed, not even then, nor
-// cleared one: every answer says the account is kept. The usage read says
-// expired for it, and renewed for a clean read (auth.usage).
+// cleared one: every answer says the account is kept. Here it is marked
+// signIn "expired" by magpie's renewal (auth.refresh, once: plugins#1716)
+// and by the usage read, which says renewed for a clean read (auth.usage).
 const gone = (msg) => Object.assign(new Error(msg), { gone: true })
 const EARLY_MS = 2 * 60 * 1000 // a token this close to its end is refreshed before a request
 const LEAD_MS = 10 * 60 * 1000 // and this close, magpie renews it ahead of time (auth.refresh)
+// a renewal auth.refresh asked for that failed waits base before the next,
+// doubling with each failure in a row up to cap (plugins#1716); now is the
+// clock it reads, held in tests
+const backoff = { base: 60 * 1000, cap: 60 * 60 * 1000, now: () => Date.now() }
 const fresh = (c, early = EARLY_MS) => c.method === "apikey" || !c.expires || c.expires - Date.now() > early
 
 async function post(url, contentType, body, headers = {}) {
@@ -496,6 +501,12 @@ const onlyRegion = (magpie) => {
 }
 const SPENT_MS = 60 * 60 * 1000 // a region Kiro said is used up, with no reset known, rests this long
 const PROBE_MS = 10 * 60 * 1000 // a region with no profile is asked for one again at most this often
+// a region that turned down a token another region takes (refuse) rests this
+// long: an organization that changes its Kiro subscription can take a region
+// away from an account whose saved profile there stays, and every call to it
+// is a 403 "The bearer token included in the request is invalid." however
+// often the token is renewed
+const REFUSED_MS = 60 * 60 * 1000
 const REMIND_SHARE = 80 // the share at which a region not enabled is pointed out
 
 // regionKey names an account for its credit regions: kiro-cli's or the
@@ -508,13 +519,17 @@ const sameProfiles = (a, b) => {
 }
 const firstProfile = (profiles) => CREDIT_REGIONS.map((r) => profiles?.[r]).find(Boolean) ?? Object.values(profiles ?? {})[0] ?? ""
 
-// profilesOf is every profile Kiro lists for a sign-in, by its region.
-async function profilesOf(c) {
+// profilesOf is every profile Kiro lists for a sign-in, by its region. The
+// regions whose own listing answered go into answered: one that failed says
+// nothing of its profile.
+async function profilesOf(c, answered = new Set()) {
   const found = {}
   let last
   for (const region of CREDIT_REGIONS) {
     try {
       const out = await managementCall(region, { token: c.access, tokenType: tokenType(c) }, "List-Available-Profiles", null, {})
+      // a reply with no list of profiles names none, and says nothing
+      if (Array.isArray(out?.profiles)) answered.add(region)
       for (const p of out?.profiles ?? []) if (p?.arn) found[regionOf(p.arn, region)] ??= p.arn
     } catch (e) {
       // a Builder ID sign-in the token didn't say was one
@@ -581,7 +596,12 @@ function goG(x) {
 // still sends means nothing, and the plan's credits are the month.
 const count = (used, limit) => used.toFixed(2).replace(/0+$/, "").replace(/\.$/, "") + " / " + goG(limit)
 const num = (x) => (typeof x === "number" && Number.isFinite(x) ? x : 0)
-const BONUS_SHOWN = new Set(["ACTIVE", "EXHAUSTED"])
+// BONUS_GONE are the statuses of a bonus that is no more: not shown. One
+// Kiro marks otherwise (a status it adds later) is shown, its status
+// beside its count, so a new kind of bonus isn't lost from the card; only
+// an ACTIVE one counts as credits left.
+const BONUS_GONE = new Set(["EXPIRED", "REVOKED", "CANCELLED", "CANCELED"])
+const BONUS_KNOWN = new Set(["ACTIVE", "EXHAUSTED"])
 const ON_BONUS = { aside: true, credits: true }
 const overageOn = (l) =>
   String(l?.overageConfiguration?.overageStatus ?? "").toUpperCase() === "ENABLED" || l?.overageConfiguration?.overageEnabled === true
@@ -604,13 +624,18 @@ function readUsage(l, now = Date.now()) {
     const bonuses = [], spendable = []
     for (const b of Array.isArray(u?.bonuses) ? u.bonuses : []) {
       const used = num(b?.currentUsage), limit = num(b?.usageLimit), expires = num(b?.expiresAt)
-      if (!BONUS_SHOWN.has(String(b?.status ?? "").toUpperCase()) || limit <= 0 || (expires > 0 && expires * 1000 <= now)) continue
+      const status = String(b?.status ?? "").toUpperCase()
+      if (!status || BONUS_GONE.has(status) || limit <= 0 || (expires > 0 && expires * 1000 <= now)) continue
       const left = Math.max(0, limit - used)
-      bonuses.push({ name: b?.displayName || "Bonus credits", used: (100 * used) / limit, display: count(used, limit),
-        amount: used, limit, unit: "credits", ...(expires > 0 && left > 0 ? { runsOutAt: at(expires), runsOut: left } : {}), aside: true })
-      // only an ACTIVE bonus is spent: one Kiro marks EXHAUSTED has nothing
-      // to go on with, whatever its count says
-      if (left > 0 && String(b?.status ?? "").toUpperCase() === "ACTIVE") spendable.push(expires)
+      const said = BONUS_KNOWN.has(status) ? "" : ` · ${status.toLowerCase().replace(/_/g, " ")}`
+      // only an ACTIVE bonus is spent: one Kiro marks EXHAUSTED, or in a
+      // status not known, has nothing to go on with, whatever its count
+      // says, so it tells no credits lapsing either (magpie reminds of
+      // those before they lapse)
+      const live = left > 0 && status === "ACTIVE"
+      bonuses.push({ name: b?.displayName || "Bonus credits", used: (100 * used) / limit, display: count(used, limit) + said,
+        amount: used, limit, unit: "credits", ...(expires > 0 && live ? { runsOutAt: at(expires), runsOut: left } : {}), aside: true })
+      if (live) spendable.push(expires)
     }
     const used = num(u?.currentUsageWithPrecision), limit = num(u?.usageLimitWithPrecision)
     const cap = overage ? num(u?.overageCapWithPrecision) || num(u?.overageCap) : 0
@@ -657,13 +682,25 @@ const usageOf = (l, now = Date.now()) => readUsage(l, now).usage
 // whether it is used up and when it resets. Regions read come first, then
 // those that couldn't be read, then those not enabled: a card that shows
 // only the first few windows then shows the credits an account has.
+//
+// With one region counted (the other not enabled, or a pin) the sum is that
+// region's month, so its own windows aren't shown beside it: the card
+// showed 积分 and Credits (us-east-1) with the same 9,549.12 / 10,000, two
+// lines in the curve's legend and two rows of credits a day, one of them 0
+// (skytechfyh, #1845).
 function regionsUsage(reads, now = Date.now(), only = "") {
   const shown = []
+  const ownOf = [] // the counted regions' own windows, each region's
   const failed = []
   const off = []
   const regions = []
   const missing = []
   let amount = 0, limit = 0, inPlan = 0, ofPlan = 0, resets = 0, first, monthName, anyOver = false, allOver = true
+  // what the counted regions' stops say once used up: a bonus left goes on
+  // past them (credits), or one lapsing before the reset sets them aside
+  // only (readUsage's onBonus); one region's bonus lapsing before the reset
+  // sets the sum aside only, so that bonus isn't asked last and lost
+  let onCredits = false, setAside = false, lapsing = false
   for (const r of reads) {
     const name = `Credits (${r.region})`
     if (r.error) {
@@ -695,16 +732,19 @@ function regionsUsage(reads, now = Date.now(), only = "") {
       regions.push({ region: r.region, full: stop.amount >= stop.limit, resetsAt: Date.parse(stop.resetsAt ?? "") > 0 ? Date.parse(stop.resetsAt) : 0 })
       continue
     }
+    onCredits ||= stop.credits === true
+    setAside ||= stop.aside === true
+    lapsing ||= stop.aside === true && stop.credits !== true
     amount += stop.amount
     limit += stop.limit
     inPlan += plan.amount
     ofPlan += plan.limit
     const at = Date.parse(stop.resetsAt ?? "")
     if (at > 0 && (!resets || at < resets)) resets = at
-    shown.push(own(plan, plan.name))
-    if (over) shown.push(own(stop, stop.name))
+    ownOf.push([own(plan, plan.name), ...(over ? [own(stop, stop.name)] : [])])
     regions.push({ region: r.region, full: stop.amount >= stop.limit, resetsAt: at > 0 ? at : 0 })
   }
+  if (ownOf.length > 1) shown.unshift(...ownOf.flat())
   const windows = []
   const resetsAt = resets ? { resetsAt: new Date(resets).toISOString() } : {}
   if (limit > 0) {
@@ -715,8 +755,13 @@ function regionsUsage(reads, now = Date.now(), only = "") {
     // a region the user said not to use is not asked to be enabled
     const ask = only ? missing.filter((r) => r === only) : missing
     if (ask.length && (100 * amount) / limit >= REMIND_SHARE) display += ` · ${ask.join(", ")} not enabled: ask your admin to enable it`
+    // used up, the sum goes on on a bonus as a region's own stop does
+    // (readUsage's onBonus): before, an Identity Center account with its
+    // month spent and a bonus left was taken for spent
+    const full = amount >= limit
     windows.push({ name: allOver ? "Overage" : monthName, used: (100 * amount) / limit, ...resetsAt,
-      display, amount, limit, unit: "credits", span: 30 * 24 * 3600 })
+      display, amount, limit, unit: "credits", span: 30 * 24 * 3600,
+      ...(full && (onCredits || setAside) ? { aside: true } : {}), ...(full && onCredits && !lapsing ? { credits: true } : {}) })
   } else if (only) {
     // the region the account is pinned to is not enabled or couldn't be read:
     // no window to weigh, so magpie would go on asking an account every
@@ -732,6 +777,25 @@ function regionsUsage(reads, now = Date.now(), only = "") {
 }
 
 // ---- the account, as the plugin holds it -------------------------------------------
+
+// SETTLE_MS are the waits, one after another, for a save another process
+// of magpie's may be making when Kiro turned a refresh token away: the two
+// spent it at once, and the one Kiro answered saves what it got a moment
+// after. The sign-in is gone only once the store still holds the token
+// turned away after them (plugins#1909).
+const SETTLE_MS = [250, 500, 750]
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+// storedNewer is the sign-in as stored now when it holds a refresh token
+// other than those named (spent ones), waiting SETTLE_MS for one; else
+// undefined.
+async function storedNewer(getAuth, spent) {
+  for (const ms of [0, ..._internal.settleMs]) {
+    if (ms) await sleep(ms)
+    const now = await getAuth().catch(() => undefined)
+    if (now?.type === "oauth" && !now.source && now.refresh && !spent.includes(now.refresh)) return now
+  }
+}
 
 // credOf is the sign-in a stored auth names: a key, one signed in here, or
 // kiro-cli's or the IDE's, read where they keep it now.
@@ -763,10 +827,37 @@ function account(client, magpie) {
     for (let i = 0; i < 16 && after.has(c.access); i++) c = { ...after.get(c.access) }
     return c
   }
+  // failing is auth.refresh's renewals that failed, by the refresh token
+  // they were tried with (plugins#1716): one isn't tried again till its
+  // next, and one Kiro refused (gone) never, till the account holds another
+  // refresh token (signed in again). What failed reaches magpie once for
+  // each state (failing, ended), not on every pass.
+  const failing = new Map() // refresh token → { n, next, final, e, told }
   const renewed = (c, n) => {
     after.set(c.access, n)
     if (after.size > 16) after.delete(after.keys().next().value)
+    // renewed, by a request's refresh or magpie's: the count starts again
+    failing.delete(c.refresh)
     return n
+  }
+  const failed = (k, e) => {
+    const t = failing.get(k) ?? { n: 0, told: "" }
+    t.n++
+    t.e = e
+    t.final = !!e?.gone
+    t.next = backoff.now() + Math.min(backoff.base * 2 ** (t.n - 1), backoff.cap)
+    failing.set(k, t)
+    if (failing.size > 16) failing.delete(failing.keys().next().value)
+    return t
+  }
+  // told throws a state's failure the first time, and is nothing to renew
+  // after that. A refusal is marked signIn "expired", so magpie shows the
+  // account as one to sign in again and stops asking.
+  const told = (t) => {
+    const state = t.final ? "ended" : "failing"
+    if (t.told === state) return undefined
+    t.told = state
+    throw t.final ? Object.assign(new Error(t.e.message), { gone: true, signIn: "expired" }) : t.e
   }
   let lock = Promise.resolve()
   const locked = (fn) => {
@@ -784,11 +875,43 @@ function account(client, magpie) {
     bareEmail(auth?.accountId) && nameOf(auth.accountId, auth.loginProvider) !== auth.accountId
       ? { accountId: nameOf(auth.accountId, auth.loginProvider) } : {}
   const idFields = (auth) => ({ ...uidField(auth), ...nameField(auth) })
+  const record = (auth, c) => {
+    const { type: _t, ...rest } = auth
+    return { ...rest, type: "oauth", access: c.access, refresh: c.refresh, expires: c.expires,
+      profileArn: c.profile, region: c.region, ...(c.profiles ? { profiles: c.profiles } : {}), ...idFields(auth) }
+  }
   const save = async (auth, c) => {
     if (!c.own || !client?.auth?.set) return
-    const { type: _t, ...rest } = auth
-    await client.auth.set({ path: { id: ID }, body: { ...rest, type: "oauth", access: c.access, refresh: c.refresh, expires: c.expires,
-      profileArn: c.profile, region: c.region, ...(c.profiles ? { profiles: c.profiles } : {}), ...idFields(auth) } }).catch(() => {})
+    await client.auth.set({ path: { id: ID }, body: record(auth, c) }).catch(() => {})
+  }
+  // unsaved is the renewals whose save failed, by the refresh token the
+  // store held (spent by them): saved again at the account's next use
+  // while the store still holds it. Another renewal saved meanwhile stands.
+  const unsaved = new Map()
+  // keep saves a renewal, tried three times: Kiro may have spent the
+  // refresh token it replaces, so one that never reaches the store signs
+  // the account out at the next start (plugins#1909). One that fails is
+  // said in magpie's log, and saved again at the next use.
+  const keep = async (auth, c) => {
+    if (!c.own || typeof client?.auth?.set !== "function") return
+    const spent = auth.refresh
+    let why
+    for (let i = 0; i < 3; i++) {
+      if (i) await sleep(100 * i)
+      try {
+        await client.auth.set({ path: { id: ID }, body: record(auth, c) })
+        unsaved.delete(spent)
+        return
+      } catch (e) {
+        why = e
+      }
+    }
+    try {
+      await client.app?.log?.({ body: { service: ID, level: "error", message: `saving the renewed Kiro sign-in: ${why?.message ?? why}; tried again at its next use` } })
+    } catch {}
+    if (!spent) return
+    unsaved.set(spent, c)
+    if (unsaved.size > 16) unsaved.delete(unsaved.keys().next().value)
   }
   // each account's credit regions (twoRegions), by regionKey: their
   // profiles, when they were last asked for, and the regions used up till
@@ -796,10 +919,14 @@ function account(client, magpie) {
   const regionStates = new Map()
   const stateOf = (key) => {
     let st = regionStates.get(key)
-    if (!st) regionStates.set(key, (st = { profiles: {}, probed: 0, spent: {}, builderID: false }))
+    if (!st) regionStates.set(key, (st = { profiles: {}, probed: 0, spent: {}, refused: {}, recheck: new Set(), builderID: false }))
     return st
   }
-  const creds = (auth, stale = false) =>
+  const refusedNow = (st, r) => st.refused[r] > Date.now()
+  // getAuth reads the store again, where the caller has it (a request's,
+  // usage's): a refresh token Kiro turned away may have been spent by
+  // another process of magpie's, saving what it got (plugins#1909)
+  const creds = (auth, stale = false, getAuth) =>
     locked(async () => {
       const id = auth?.type === "api" ? "key:" + auth.key : "oauth:" + (auth?.source ?? "own")
       // what its owner holds now: it may have refreshed it, signed out, or
@@ -813,17 +940,44 @@ function account(client, magpie) {
             : "this Kiro account's sign-in is gone; add it again in magpie",
         )
       }
+      // a renewal whose save failed: saved now, the store still holding the
+      // token it spent
+      const pending = read.own && read.refresh ? unsaved.get(read.refresh) : undefined
+      if (pending) await keep(auth, pending)
       read = newest(read)
       let c = held?.id === id ? held.c : null
-      let saved = false
+      let saved = !!pending
       if (!c || read.access !== c.access || !fresh(c) || stale) {
         if (!read.profile && c && read.access === c.access) read.profile = c.profile
         if (stale && c && read.access !== c.access && fresh(read)) stale = false // the owner refreshed it already
         c = read
         if (!fresh(c) || stale) {
           if (c.method === "apikey") throw gone("Kiro turned down the API key saved on the provider")
-          c = renewed(c, await refresh(c))
-          await save(auth, c)
+          const spent = [c.refresh, auth.refresh]
+          let theirs = false
+          for (let again = 0; ; again++) {
+            try {
+              c = renewed(c, await refresh(c))
+              break
+            } catch (e) {
+              // spent by someone else (another process of magpie's), who
+              // saved the new one or is saving it: that one is used. Gone
+              // only when the store still holds the one turned away.
+              const now = e?.gone && c.own && getAuth && again < 3 ? await storedNewer(getAuth, spent) : undefined
+              const n = now && (await credOf(now))
+              if (!n?.own) throw e
+              auth = now
+              spent.push(n.refresh)
+              const was = c
+              c = newest(n)
+              if (fresh(c)) {
+                renewed(was, c)
+                theirs = true
+                break
+              }
+            }
+          }
+          if (!theirs) await keep(auth, c)
           saved = true
         }
       }
@@ -831,16 +985,29 @@ function account(client, magpie) {
       const st = stateOf(key)
       if (twoRegions(c) && !st.builderID) {
         c.profiles = { ...st.profiles, ...c.profiles }
-        if (c.profile) c.profiles[regionOf(c.profile, c.region)] ??= c.profile
-        if (CREDIT_REGIONS.some((r) => !c.profiles[r]) && Date.now() - st.probed > PROBE_MS) {
+        // a saved profile in a region that refuses the sign-in isn't put back
+        if (c.profile && !refusedNow(st, regionOf(c.profile, c.region))) c.profiles[regionOf(c.profile, c.region)] ??= c.profile
+        if ((st.recheck.size || CREDIT_REGIONS.some((r) => !c.profiles[r])) && Date.now() - st.probed > PROBE_MS) {
           st.probed = Date.now()
           try {
-            const found = await profilesOf(c)
+            const answered = new Set()
+            const found = await profilesOf(c, answered)
             if (Object.values(found).includes(BUILDER_ID_PROFILE)) {
               st.builderID = true
               c.profile ||= BUILDER_ID_PROFILE
-            } else c.profiles = { ...c.profiles, ...found }
+            } else {
+              // a region that refused the sign-in is gone from the account,
+              // saved without it, only when its own listing answered and
+              // named no profile there; a listing that failed (a 403, a 5xx,
+              // a timeout) keeps it, passed over while refused
+              for (const r of st.recheck) if (answered.has(r) && !found[r]) delete c.profiles[r]
+              if (c.profile && !c.profiles[regionOf(c.profile, c.region)]) c.profile = ""
+              c.profiles = { ...c.profiles, ...found }
+            }
           } catch {}
+          // asked once for each refusal: a region refusing again is
+          // rechecked again (refuse), not every PROBE_MS meanwhile
+          st.recheck.clear()
         }
         st.profiles = c.profiles
         if (st.builderID) delete c.profiles
@@ -877,7 +1044,10 @@ function account(client, magpie) {
       const now = Date.now()
       const only = onlyRegion(magpie)
       const open = CREDIT_REGIONS.filter((r) => c.profiles[r] && (!only || r === only))
-      const pick = open.find((r) => !(st.spent[r] > now))
+      // a region refusing the sign-in is passed over while another takes it;
+      // every region refusing says the token is at fault, not a region
+      const taking = open.filter((r) => !refusedNow(st, r))
+      const pick = (taking.length ? taking : open).find((r) => !(st.spent[r] > now))
       if (pick) Object.assign(a, { region: pick, profile: c.profiles[pick] })
       // pinned to a region this account lacks, or has used up: no region to
       // send to, which ask() answers as every region used up
@@ -891,6 +1061,19 @@ function account(client, magpie) {
     if (until < 0) delete st.spent[region]
     else st.spent[region] = until > Date.now() ? until : Date.now() + SPENT_MS
   }
+  // refuse marks a region of an account as turning its sign-in down
+  // (REFUSED_MS), and has its profiles asked for again on the next call, so a
+  // region Kiro took away from the account is dropped from it
+  creds.refuse = (key, region) => {
+    const st = stateOf(key)
+    st.refused[region] = Date.now() + REFUSED_MS
+    st.recheck.add(region)
+    st.probed = 0
+  }
+  creds.refusing = (key, region) => refusedNow(stateOf(key), region)
+  // reading picks up where a hook has its getAuth: creds that re-read the
+  // store when Kiro turns a refresh token away
+  creds.reading = (getAuth) => Object.assign((auth, stale = false) => creds(auth, stale, getAuth), creds)
   // renew is auth.refresh's: a sign-in kept here (not kiro-cli's or the
   // IDE's, which their owners keep) renewed under the same lock as the
   // requests' refresh, so the two never spend one refresh token. It saves
@@ -900,9 +1083,28 @@ function account(client, magpie) {
       const read = await credOf(auth)
       if (!read?.own || !read.refresh) return undefined
       let c = newest(read)
+      // a renewal whose save failed is given here, the store still holding
+      // the token it spent (plugins#1909); magpie saves what this gives
+      const kept = unsaved.get(read.refresh)
+      if (kept && c.access === read.access) c = newest({ ...kept })
+      unsaved.delete(read.refresh)
       // renewed here already (a request's refresh, or this hook's whose
       // result magpie hasn't saved yet), the store not yet saying so
-      if (c.access === read.access || !fresh(c, LEAD_MS)) c = renewed(c, await refresh(c))
+      if (c.access === read.access || !fresh(c, LEAD_MS)) {
+        const k = c.refresh
+        let t = failing.get(k)
+        // failed lately: not tried again till its time, nor ever once Kiro
+        // refused it
+        if (!t || (!t.final && backoff.now() >= t.next)) {
+          try {
+            c = renewed(c, await refresh(c))
+            t = null
+          } catch (e) {
+            t = failed(k, e)
+          }
+        }
+        if (t) return told(t)
+      }
       held = { id: "oauth:own", c }
       const out = { access: c.access, expires: c.expires }
       if (c.refresh !== auth.refresh) out.refresh = c.refresh
@@ -914,7 +1116,6 @@ function account(client, magpie) {
 
 // ---- models ----------------------------------------------------------------------
 
-const windows = new Map() // a model's context, as Kiro last listed it
 const natives = new Map() // a model's effort levels sent as fields, as Kiro last listed them (nativeOf)
 const catalogLookups = new Map()
 const CATALOG_TTL = 10 * 60 * 1000
@@ -1035,11 +1236,30 @@ async function listModels(a) {
     else list.push(model)
   }
   if (!list.length) throw new Error("Kiro listed no models")
-  for (const m of list) {
-    windows.set(m.id, m.context)
-    natives.set(m.id, m.native)
-  }
+  for (const m of list) natives.set(m.id, m.native)
   return list
+}
+
+// listedModels is the account's list as a chat call is answered: a 403 is
+// asked again with the token renewed, and one still turned down in an
+// Identity Center account's region (refuse) is asked in its other region.
+async function listedModels(creds, auth) {
+  let a = await creds(auth)
+  try {
+    return await listModels(a)
+  } catch (e) {
+    if (e?.status !== 403) throw e
+  }
+  a = await creds(auth, true)
+  try {
+    return await listModels(a)
+  } catch (e) {
+    if (e?.status !== 403 || !a.key || !creds.refuse) throw e
+    creds.refuse(a.key, a.region)
+    const next = await creds(auth)
+    if (next.pinned || next.region === a.region) throw e
+    return listModels(next)
+  }
 }
 
 // Request-time catalog reads are optional metadata.
@@ -1063,6 +1283,29 @@ const PROCEED = "Please proceed with the task." // Kiro takes no empty message
 const NO_RESULT = "Tool use was interrupted and did not produce a result."
 const RESULT_LIMIT = 250000 // a tool's output is cut at this, as Kiro's own agent cuts it
 const TOOL_ID = /^[a-zA-Z0-9_.:-]{1,64}$/
+
+// A tool's images go with the message that answers its call, as Kiro's tool
+// results carry text alone (magpie #369, #1861). The result says so: told
+// "(no output)", a result of images alone (Claude Code's Read on a PNG)
+// read as a failed call, and the model left the image unread (#1976).
+// toolImages keeps each such result's own text and the images it put on
+// its message, for the steps after that send fewer of them.
+const toolImages = new WeakMap()
+const imagesWord = (n) => (n === 1 ? "an image" : `${n} images`)
+// imagesSaid is what a result of n images says when kept of them reach
+// Kiro on its message; fitImages' note in the message says why one didn't.
+const imagesSaid = (n, kept) =>
+  kept === n
+    ? `(this tool returned ${imagesWord(n)}, attached to this message)`
+    : kept === 0
+      ? `(this tool returned ${imagesWord(n)}, left out of this message, which says why)`
+      : `(this tool returned ${imagesWord(n)}: ${kept} attached to this message, ${n - kept} left out of it, which says why)`
+// imagesGone is what it says when its message's images aren't sent again.
+const imagesGone = (n) => `(this tool returned ${imagesWord(n)}, no longer attached; call the tool again to see ${n === 1 ? "it" : "them"})`
+const sayImages = (r, said) => {
+  const t = toolImages.get(r)
+  if (t) r.content = [{ text: joinNonEmpty(t.text, said(t.images)) }]
+}
 
 // toolID is a tool call's id as Kiro takes one: another vendor's becomes
 // one of Kiro's own, the same each time.
@@ -1192,6 +1435,7 @@ async function fitImages(out) {
     if (!u.images?.length) continue
     const kept = []
     const notes = []
+    const dropped = new Set()
     for (const img of u.images) {
       const b64 = img.source?.bytes
       if (typeof b64 !== "string" || b64.length <= IMAGE_LIMIT) {
@@ -1200,14 +1444,20 @@ async function fitImages(out) {
       }
       const r = await fitOne(b64)
       if (r.bytes) kept.push({ ...img, format: r.format, source: { ...img.source, bytes: r.bytes } })
-      else
+      else {
+        dropped.add(img)
         notes.push(
           `[An image (${img.format}, ${mib(b64.length)} as Base64) was left out of this message: Kiro takes at most ${mib(IMAGE_LIMIT)} per image, and ${r.note}.]`,
         )
+      }
     }
     if (kept.length) u.images = kept
     else delete u.images
-    if (notes.length) u.content = joinNonEmpty(u.content, notes.join("\n"))
+    if (notes.length) {
+      u.content = joinNonEmpty(u.content, notes.join("\n"))
+      // a result whose image was left out no longer says it is attached
+      for (const r of u.userInputMessageContext?.toolResults ?? []) sayImages(r, (images) => imagesSaid(images.length, images.filter((x) => !dropped.has(x)).length))
+    }
   }
   return out
 }
@@ -1309,8 +1559,69 @@ function buildKiro(req, model, profile, budget, conversation, scope, catalog) {
 // kiroBody is the body sent: buildKiro's, with every image it keeps under
 // Kiro's size limit.
 async function kiroBody(req, model, profile, budget, conversation, scope, catalog) {
-  return JSON.stringify(await fitImages(kiroRequest(req, model, profile, budget, conversation, scope, catalog)))
+  return JSON.stringify(await kiroSent(req, model, profile, budget, conversation, scope, catalog))
 }
+
+// kiroSent is kiroBody's request before it is written out.
+const kiroSent = (req, model, profile, budget, conversation, scope, catalog) =>
+  fitImages(kiroRequest(req, model, profile, budget, conversation, scope, catalog))
+
+// IMAGE_TOKENS is what promptTokens counts for an image: Anthropic's
+// (width × height / 750) for the largest image Claude reads whole
+// (1568 px on the long edge, about 1.15 megapixels).
+const IMAGE_TOKENS = 1600
+
+// promptTokens is an estimate, in Claude's tokens, of the prompt a request
+// sends Kiro: the instructions, every message, each tool call and result,
+// the tools offered and the images. Kiro gives no token counts (events),
+// so this is the input reported (#1774). The text is counted as four
+// ASCII characters a token, and a token for each other character (CJK
+// and the like). On a real Claude Code 2.1.327 request (12 tools, 92,509
+// characters) OpenAI's cl100k counts 20,815 tokens, 4.44 characters a
+// token, and Claude's tokenizer counts more than cl100k, so four a token
+// sits above cl100k and near Claude's. It counts what the plugin sends,
+// so a tool result cut to RESULT_LIMIT counts as cut, and the
+// instructions' own turn and its answer count.
+function promptTokens(out) {
+  const s = out?.conversationState
+  if (!s) return 0
+  let ascii = 0
+  let other = 0
+  let images = 0
+  const text = (t) => {
+    if (typeof t !== "string" || !t) return
+    const rest = t.replace(/[\x00-\x7f]+/g, "")
+    ascii += t.length - rest.length
+    for (const _ of rest) other++
+  }
+  for (const e of [...(s.history ?? []), s.currentMessage]) {
+    const u = e?.userInputMessage
+    if (u) {
+      text(u.content)
+      images += u.images?.length ?? 0
+      for (const r of u.userInputMessageContext?.toolResults ?? []) for (const c of r?.content ?? []) text(c?.text)
+      for (const t of u.userInputMessageContext?.tools ?? []) {
+        const spec = t?.toolSpecification
+        if (spec) text(spec.name + "\n" + spec.description + "\n" + JSON.stringify(spec.inputSchema?.json ?? {}))
+      }
+    }
+    const a = e?.assistantResponseMessage
+    if (a) {
+      text(a.content)
+      text(a.reasoningContent?.reasoningText?.text)
+      for (const c of a.toolUses ?? []) text(c?.name + JSON.stringify(c?.input ?? {}))
+    }
+  }
+  return Math.ceil(ascii / 4) + other + images * IMAGE_TOKENS
+}
+
+// prompted is the promptTokens of the request each of Kiro's replies
+// answers, by the reply (ask)
+const prompted = new WeakMap()
+
+// SYSTEM_ACK answers the instructions' own turn (kiroRequest), in the
+// words kiro2cc-proxy and AIClient2API use
+const SYSTEM_ACK = "I will follow these instructions."
 
 // UNDERSTOOD is the reply Kiro IDE puts in its history where a turn has
 // none of its own, before the message being answered
@@ -1338,6 +1649,29 @@ function contextFirst(messages) {
   if (turn.some((m) => parts(m).some((p) => p?.type === "tool_result"))) return messages
   if (parts(messages[start - 1]).some((p) => p?.type === "tool_use" || p?.type === "server_tool_use" || p?.type === "web_search_tool_result")) return messages
   return [...messages.slice(0, start), ...context.map((m) => ({ ...m, role: "user" })), { role: "assistant", content: UNDERSTOOD }, ...turn]
+}
+
+// BILLING_LINE is Claude Code's billing line, a system block of its own
+// (or the head of one): "x-anthropic-billing-header: cc_version=…;
+// cc_entrypoint=…; cch=…;", and with a first-party base URL also
+// cc_prompt_id, cc_prompt_index and cc_turn_index. It is for Anthropic,
+// and its fields change every turn.
+const BILLING_LINE = /^x-anthropic-billing-header:[^\n]*(?:\n|$)/
+
+// withoutBillingLine is the instructions' text without Claude Code's billing
+// line (#1774). Kiro's own clients send nothing like it, and Kiro reads it
+// as the first words of the instructions: with
+// cch changing every turn, Kiro's prefix cache missed from that line on, on
+// every call, and each call was billed in full (0.70 credits a call where
+// kiro2cc-proxy, which blanks cch, was billed 0.2 once cached).
+function withoutBillingLine(system) {
+  if (typeof system === "string") return system.replace(BILLING_LINE, "")
+  if (!Array.isArray(system)) return ""
+  return textOf(system.flatMap((b) => {
+    if (b?.type !== "text" || typeof b.text !== "string" || !BILLING_LINE.test(b.text)) return [b]
+    const rest = b.text.replace(BILLING_LINE, "")
+    return rest ? [{ ...b, text: rest }] : []
+  }))
 }
 
 function kiroRequest(req, model, profile, budget, conversation, scope, catalog) {
@@ -1413,10 +1747,15 @@ function kiroRequest(req, model, profile, budget, conversation, scope, catalog) 
       else if (p?.type === "tool_result") {
         let out = textOf(p.content)
         if (out.length > RESULT_LIMIT) out = out.slice(0, RESULT_LIMIT) + "\n… (cut)"
-        results.push({ toolUseId: toolID(p.tool_use_id), status: p.is_error ? "error" : "success", content: [{ text: out || "(no output)" }] })
-        // a tool's images (a screenshot, Codex's view_image) go with the
-        // message, as Kiro's tool results carry text alone (magpie #369, #1861)
+        // a tool's images (a screenshot, Codex's view_image, Claude Code's
+        // Read) go with the message, and its result says so (toolImages)
+        const before = u.images.length
         if (Array.isArray(p.content)) for (const c of p.content) if (c?.type === "image") addImage(u.images, c)
+        const images = u.images.slice(before)
+        const text = images.length ? joinNonEmpty(out, imagesSaid(images.length, images.length)) : out || "(no output)"
+        const result = { toolUseId: toolID(p.tool_use_id), status: p.is_error ? "error" : "success", content: [{ text }] }
+        if (images.length) toolImages.set(result, { text: out, images })
+        results.push(result)
       }
     }
     u.content = texts.join("\n\n")
@@ -1476,11 +1815,14 @@ function kiroRequest(req, model, profile, budget, conversation, scope, catalog) 
     }
   entries.forEach((e, i) => {
     const u = e.userInputMessage
-    if (u && (i !== latest || !u.images.length)) delete u.images
+    if (!u || (i === latest && u.images.length)) return
+    for (const r of u.userInputMessageContext?.toolResults ?? []) sayImages(r, (images) => imagesGone(images.length))
+    delete u.images
   })
   for (const e of entries) if (e.assistantResponseMessage && !e.assistantResponseMessage.toolUses.length) delete e.assistantResponseMessage.toolUses
-  // the instructions go at the head of the first message
-  let system = typeof req.system === "string" ? req.system : textOf(req.system)
+  // the instructions go as a turn of their own, before the conversation,
+  // without Claude Code's billing line (withoutBillingLine)
+  let system = withoutBillingLine(req.system)
   // Kiro has no field for the answer's format: it is told in words, at the
   // end of the instructions, as magpie's built-in tells it (inSystem)
   const format = formatText(req)
@@ -1488,8 +1830,18 @@ function kiroRequest(req, model, profile, budget, conversation, scope, catalog) 
   // a level Kiro takes as a field is sent as one, not also as a budget
   const native = nativeFields(req, model, catalog)
   if (budget && !native) system = `<thinking_mode>enabled</thinking_mode><max_thinking_length>${budget}</max_thinking_length>` + (system ? "\n" + system : "")
-  if (system) entries[0].userInputMessage.content = system + "\n\n" + entries[0].userInputMessage.content
-  if (Array.isArray(req.system)) mark(entries[0].userInputMessage, req.system)
+  // Kiro's cache is read up to a message's end: kiro2cc-proxy, which
+  // sends the instructions as a turn of their own, is billed the cached
+  // rate for them on a one-off call with the same instructions (a title,
+  // a subagent's first turn, a new conversation). At the head of the
+  // first message they ended with that message, so no other call could
+  // read them (#1774). They are answered in kiro2cc-proxy's and
+  // AIClient2API's words.
+  if (system) {
+    const head = { ...user(), content: system }
+    entries.unshift({ userInputMessage: head }, { assistantResponseMessage: { content: SYSTEM_ACK } })
+    if (Array.isArray(req.system)) mark(head, req.system)
+  }
 
   // the caller's tools, and any the conversation used that it no longer
   // offers — Kiro rejects a history naming a tool it wasn't given
@@ -1816,13 +2168,15 @@ function crRefusal(status, text) {
 // responsesBody is a generateAssistantResponse body (kiroRequest's) as
 // the IDE's CreateResponse body: the conversation as input items, the
 // current message's tools as functions, and what went in the state as
-// metadata. The instructions stay at the head of the first message, as
-// the IDE sends them without its system_field_injection feature.
+// metadata. The instructions go at the head of the first message, as the
+// IDE sends them without its system_field_injection feature: kiroRequest's
+// turn of their own (#1774) is for generateAssistantResponse's cache, and
+// is put back here (inlineInstructions).
 function responsesBody(g) {
   const s = g.conversationState
   const current = s.currentMessage?.userInputMessage ?? {}
   const input = []
-  for (const e of [...(s.history ?? []), s.currentMessage]) if (e) input.push(...responsesInput(e))
+  for (const e of inlineInstructions([...(s.history ?? []), s.currentMessage])) if (e) input.push(...responsesInput(e))
   const tools = []
   for (const t of current.userInputMessageContext?.tools ?? []) {
     const spec = t.toolSpecification
@@ -1849,6 +2203,17 @@ function responsesBody(g) {
 // responsesInput is one entry of the conversation as the IDE's input
 // items (its toResponsesInputMessages): tool results, then what the user
 // said (with images, a list of parts); the reply's text, then its calls.
+// inlineInstructions is a conversation with kiroRequest's turn for the
+// instructions (theirs, then SYSTEM_ACK) put back at the head of the
+// message after it, as kiroRequest put them before #1774
+function inlineInstructions(entries) {
+  const [head, ack, next] = entries
+  const m = ack?.assistantResponseMessage
+  if (!head?.userInputMessage || !next?.userInputMessage || m?.content !== SYSTEM_ACK || m.toolUses?.length || m.reasoningContent) return entries
+  const u = next.userInputMessage
+  return [{ userInputMessage: { ...u, content: head.userInputMessage.content + "\n\n" + (u.content ?? "") } }, ...entries.slice(3)]
+}
+
 function responsesInput(e) {
   const out = []
   const u = e.userInputMessage
@@ -2256,7 +2621,8 @@ async function* garMessages(body) {
 
 // events turns Kiro's reply into events: text, thinking, tool calls (the
 // arguments in pieces), then the usage and why it stopped — or an error.
-async function* events(body, model, budget, sse = false, scope) {
+// prompt is the promptTokens of the request it answers.
+async function* events(body, model, budget, sse = false, scope, prompt = 0) {
   const think = new ThinkParser()
   let reasoningText = ""
   let tool = ""
@@ -2270,7 +2636,6 @@ async function* events(body, model, budget, sse = false, scope) {
   // credits: what Kiro's meteringEvents say the request cost, summed;
   // undefined when it sent none
   const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reported: false, credits: undefined }
-  let pct = 0
   let said = 0
   let failed = ""
   try {
@@ -2325,10 +2690,7 @@ async function* events(body, model, budget, sse = false, scope) {
           usage.output += tu.outputTokens || 0
           usage.cacheRead += tu.cacheReadInputTokens || 0
           usage.cacheWrite += tu.cacheWriteInputTokens || 0
-          if (tu.contextUsagePercentage > 0) pct = tu.contextUsagePercentage
         }
-      } else if (kind === "contextUsageEvent") {
-        if (m.contextUsagePercentage > 0) pct = m.contextUsagePercentage
       } else if (kind === "meteringEvent") {
         if (Number.isFinite(m.usage) && m.usage >= 0 && (!m.unit || /^credit/i.test(m.unit))) usage.credits = (usage.credits ?? 0) + m.usage
       }
@@ -2341,9 +2703,15 @@ async function* events(body, model, budget, sse = false, scope) {
     yield { kind: "error", text: failed }
     return
   }
-  const window = windows.get(model) ?? 0
-  // Kiro says how full the context is rather than how many tokens
-  if (!usage.input && pct > 0 && window > 0) usage.input = Math.floor((pct / 100) * window)
+  // Kiro says how full its context window is (contextUsageEvent), not
+  // how many tokens the prompt has, and that came out at 1.2 to 2.5 times
+  // the prompt the plugin sent (#1774: 62.7K for a prompt cl100k counts
+  // 30.2K; a 9k prompt at 11.03% of claude-sonnet-4.5's 200K, 22K): by
+  // Kiro's own count, of more than the prompt, against a window that
+  // isn't the listing's maxInputTokens. The input is the plugin's own
+  // estimate of what it sent (promptTokens), an estimate as ever; the
+  // cache stays unknown (anthropicUsage).
+  if (!usage.reported && prompt > 0) usage.input = prompt
   if (!usage.output) usage.output = Math.floor((said + 3) / 4)
   const full = /^model_context_window_exceeded$/i.test(stop)
   if (full && !said && !tools) {
@@ -2373,7 +2741,7 @@ function finished(content) {
 }
 
 // anthropicUsage is the usage in Messages' words. With no tokenUsage from
-// Kiro the input is reckoned from how full the context is, and what of it
+// Kiro the input is estimated from the prompt sent (promptTokens), and what of it
 // Kiro read from its cache is unknown, not 0: the cache fields are left
 // out and magpie is told so (magpie_cache_unknown), so it shows no hit
 // rate rather than 0%.
@@ -2759,7 +3127,7 @@ async function generate(creds, auth, req, signal, conversation) {
   if (hosted?.error) return errorResponse(400, hosted.error)
   const first = await ask(creds, auth, req, model, budget, signal, conversation)
   if (!first.res) return errorResponse(first.status, first.message, first.wait)
-  const it = hosted ? searching(creds, auth, req, model, budget, signal, hosted, first, conversation) : events(first.res.body, model, budget, responses.has(first.res), first.a.scope)
+  const it = hosted ? searching(creds, auth, req, model, budget, signal, hosted, first, conversation) : events(first.res.body, model, budget, responses.has(first.res), first.a.scope, prompted.get(first.res))
   return kept(await reply(it, model, req.stream === true, toolNames(req)))
 }
 
@@ -2776,7 +3144,10 @@ async function ask(creds, auth, req, model, budget, signal, conversation) {
   const send = async () => {
     const catalog = thinks(model) ? undefined : await loadModelCatalog(a, auth)
     a.scope = reasoningScope(auth, a, model)
-    return paced(a, await kiroBody(req, model, a.profile, budget, conversation, a.scope, catalog), signal)
+    const out = await kiroSent(req, model, a.profile, budget, conversation, a.scope, catalog)
+    const res = await paced(a, JSON.stringify(out), signal)
+    prompted.set(res, promptTokens(out))
+    return res
   }
   let res
   try {
@@ -2792,6 +3163,27 @@ async function ask(creds, auth, req, model, budget, signal, conversation) {
     } catch (e) {
       return { status: 502, message: e.message }
     }
+    try {
+      res = await send()
+    } catch (e) {
+      if (e?.name === "AbortError") throw e
+      return { status: 502, message: e.message }
+    }
+  }
+  // turned down again with a renewed token: the region refuses the sign-in
+  // (refuse), and an Identity Center account goes on in its other region
+  if (res.status === 403 && a.key && creds.refuse) {
+    const text = (await res.text()).slice(0, 1 << 20)
+    const f = { ...failure(res.status, text, requestID(res.headers)), wait: waitOf(res.headers, text) }
+    creds.refuse(a.key, a.region)
+    let next
+    try {
+      next = await creds(auth)
+    } catch (e) {
+      return { status: 401, message: e.message }
+    }
+    if (next.pinned || next.region === a.region) return f
+    a = next
     try {
       res = await send()
     } catch (e) {
@@ -2870,7 +3262,7 @@ async function* searching(creds, auth, req, model, budget, signal, hosted, first
     let client = false
     let current = null
     let stop = null
-    for await (const e of events(res.body, model, budget, responses.has(res), a.scope)) {
+    for await (const e of events(res.body, model, budget, responses.has(res), a.scope, prompted.get(res))) {
       if (e.kind === "toolStart") {
         current = e.name === SEARCH_NAME ? { args: "" } : null
         if (current) calls.push(current)
@@ -3441,8 +3833,10 @@ export async function KiroAuthPlugin({ client, magpie } = {}) {
       // this. kiro-cli's and the IDE's sign-ins have no end magpie knows
       // (expires 0) and are never asked for.
       refreshLead: LEAD_MS,
-      // A failure is thrown as it is, a refusal too: the built-in marked
-      // no Kiro account lapsed (see gone).
+      // A failure is thrown once and then backs off, from a minute doubling
+      // to an hour; a refusal (gone) is thrown once marked signIn
+      // "expired", as auth.usage marks it, and isn't tried again until the
+      // account is signed in again (plugins#1716).
       async refresh(auth) {
         if (auth?.type !== "oauth" || auth.source || !auth.access || !auth.refresh) return undefined
         return creds.renew(auth)
@@ -3467,7 +3861,7 @@ export async function KiroAuthPlugin({ client, magpie } = {}) {
             // magpie's header carries the user's selected effort and takes precedence over the body.
             const effort = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined)).get("x-magpie-effort")
             if (effort) req.output_config = { ...req.output_config, effort }
-            return generate(creds, (await getAuth()) ?? auth, req, init.signal, sessionOf(input, init))
+            return generate(creds.reading(getAuth), (await getAuth()) ?? auth, req, init.signal, sessionOf(input, init))
           },
         }
       },
@@ -3479,7 +3873,7 @@ export async function KiroAuthPlugin({ client, magpie } = {}) {
         const auth = await getAuth()
         if (!(auth?.type === "api" && auth.key) && auth?.type !== "oauth") return { error: "not signed in", signIn: "kept" }
         try {
-          const a = await creds(auth)
+          const a = await creds(auth, false, getAuth)
           let u
           if (a.key) {
             // every credit region, the ones not enabled told as such
@@ -3492,6 +3886,26 @@ export async function KiroAuthPlugin({ client, magpie } = {}) {
               }
             }))
             if (reads.every((r) => r.error || !r.l)) throw reads.find((r) => r.error)?.error ?? new Error("Kiro read no credits")
+            // a region that turns down the token the other took is read again
+            // with the token renewed, as a chat's 403 is, and refuses the
+            // sign-in only if it turns that down too. One already refused
+            // isn't renewed for on every read.
+            const turned = reads.filter((r) => r.error?.status === 403 && !creds.refusing(a.key, r.region))
+            let renewed
+            if (turned.length)
+              try {
+                renewed = await creds(auth, true, getAuth)
+              } catch {}
+            if (renewed)
+              for (const r of turned) {
+                try {
+                  r.l = await usageLimits({ ...renewed, region: r.region, profile: a.profiles[r.region] }, true)
+                  delete r.error
+                } catch (error) {
+                  r.error = error
+                  if (error?.status === 403) creds.refuse(a.key, r.region)
+                }
+              }
             const got = regionsUsage(reads, Date.now(), onlyRegion(magpie))
             for (const r of got.regions) creds.spend(a.key, r.region, r.full ? r.resetsAt || 0 : -1)
             u = got.usage
@@ -3562,7 +3976,7 @@ export async function KiroAuthPlugin({ client, magpie } = {}) {
       async models(provider, { auth } = {}) {
         if (!(auth?.type === "api" && auth.key) && auth?.type !== "oauth") return provider.models
         try {
-          const list = await listModels(await creds(auth))
+          const list = await listedModels(creds, auth)
           return Object.fromEntries(list.map((m) => [m.id, runtimeModel(m)]))
         } catch {
           return provider.models
@@ -3573,4 +3987,4 @@ export async function KiroAuthPlugin({ client, magpie } = {}) {
 }
 
 // for tests
-export const _internal = { generate, responsesBody, crMessages, crRefusal, features, FEATURES, featureKey, waitOf, timing, TRIES, refresh, usageOf, buildKiro, kiroBody, IMAGE_LIMIT, events, reply, failure, toolID, toolName, toolNames, thinking, nativeFields, listModels, rateOf, contextFirst, configModel, runtimeModel, readCLI, readIDE, regionOf, planName, frames, sealReasoning, unsealReasoning, reasoningScope }
+export const _internal = { settleMs: SETTLE_MS, promptTokens, kiroSent, backoff, generate, responsesBody, crMessages, crRefusal, features, FEATURES, featureKey, waitOf, timing, TRIES, refresh, usageOf, buildKiro, kiroBody, IMAGE_LIMIT, events, reply, failure, toolID, toolName, toolNames, thinking, nativeFields, listModels, rateOf, contextFirst, configModel, runtimeModel, readCLI, readIDE, regionOf, planName, frames, sealReasoning, unsealReasoning, reasoningScope }

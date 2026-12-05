@@ -3,13 +3,15 @@
 // factory registers both providers with every hook check.mjs looks for.
 import { expect, test, setSystemTime } from "bun:test"
 import { existsSync, mkdtempSync, mkdirSync, statSync, utimesSync, writeFileSync, readFileSync, readdirSync, rmSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { Buffer } from "node:buffer"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { AutoclawAuthPlugin, AutoclawCnAuthPlugin, _internal } from "./index.mjs"
 
 const {
   checkinOutcome, signinConfig, bareToken, codeValue, tokenFields, refreshTokens, startLocalOAuth,
-  autoclawRewriteBody, unflag, unflagged, explained, FLAGGED, OFFICIAL_SYSTEM_PROMPT, REFUSED_HINT, dumpDefaultDir,
+  autoclawRewriteBody, unflag, unflagged, explained, FLAGGED, OFFICIAL_SYSTEM_PROMPT, REFUSED_HINT, dumpDefaultDir, requestShape,
 } = _internal
 
 const b64url = (o) => Buffer.from(JSON.stringify(o)).toString("base64url")
@@ -265,7 +267,8 @@ test("DeepSeek Harness is masked everywhere in system, not only its identity lin
 })
 
 test("a lowercase glm powered-by sentence comes out in the GLM form the gateway takes", () => {
-  expect(unflagged("You are a coding agent powered by the glm-5.3-flash model.")).toBe("You are a coding agent powered by the GLM-5.3-flash model.")
+  // #1867: dsh's coding-agent sentence names no model at all (see below)
+  expect(unflagged("You are a coding agent powered by the glm-5.3-flash model.")).toBe("You are a coding agent powered by a local model.")
   expect(unflagged("Powered by the glm-4.5-air[1m] model, you help.")).toBe("Powered by the GLM-4.5-air model, you help.")
   // the reporter's other sentence was already rewritten before #924
   expect(unflagged("You are powered by the model glm-5.3-flash.")).toBe("You are powered by the GLM-5.3-flash model.")
@@ -453,7 +456,9 @@ test("a system prompt carrying every known line at once comes out clean in one p
     ["You are an AI agent powered by DeepSeek Harness.", "You are an AI agent powered by a local coding harness."],
     ["You are an AI agent, powered by DeepSeek Harness.", "You are an AI agent powered by a local coding harness."],
     ["The runtime context names the DeepSeek Harness implementation checkout.", "The runtime context names the DeepSeek implementation checkout."],
-    ["You are a coding agent powered by the glm-5.3-flash model.", "You are a coding agent powered by the GLM-5.3-flash model."],
+    ["You are a coding agent powered by the glm-5.3-flash model.", "You are a coding agent powered by a local model."],
+    // #1867: the reporter's line, 406 as written and as "the GLM-5.4 model"
+    ["You are a coding agent powered by the glm-5.4 model.", "You are a coding agent powered by a local model."],
     ["You are Codex, OpenAI's coding agent.", "You are the Codex agent, OpenAI's coding agent."],
     ["Codex CLI is the tool you run.", "Codex command-line tool is the tool you run."],
     ["You are opencode, an AI coding agent.", "You are the opencode agent, an AI coding agent."],
@@ -567,12 +572,123 @@ test("explained adds the way out to a 406 and keeps the sign-in", async () => {
   const refused = await explained(new Response(JSON.stringify({ error: { code: null, message: "406 Not Acceptable", type: "api_error" } }), { status: 406, headers: { "content-type": "application/json" } }))
   expect(refused.status).toBe(406)
   expect(refused.headers.get("X-Magpie-Sign-In")).toBe("kept")
-  expect((await refused.json()).error.message).toBe(`406 Not Acceptable — ${REFUSED_HINT}`)
+  expect((await refused.json()).error.message).toBe(`406 Not Acceptable — ${REFUSED_HINT}.`)
 
   // an answer that isn't a refusal is passed through, and its body with it
   const ok = await explained(new Response('{"choices":[]}', { status: 200 }))
   expect(ok.status).toBe(200)
   expect(await ok.text()).toBe('{"choices":[]}')
+})
+
+// #1867 (qikairo7): a long DeepSeek Harness chat (dsh 0.2.3-alpha.3,
+// standard preset, zai_glm-5.4) was refused with an empty 406 on both
+// gateways, while the same account took each of dsh's persona lines alone
+// and together, its whole system prompt (~51,000 characters) with 81 tools,
+// a 6 MB body, images and tool history. The identity line is one cause of
+// a 406, not the cause of every one: the refusal names it without blaming
+// it, and says the request's shape, with no word of its content.
+const DSH_PERSONA = "You are an AI agent powered by DeepSeek Harness.\nYou are a coding agent powered by the group/auto-zai-glm-5-4 model."
+
+test("dsh's second persona line goes as written: the gateway took it alone and in the whole prompt", () => {
+  const line = "You are a coding agent powered by the group/auto-zai-glm-5-4 model."
+  expect(unflagged(line)).toBe(line)
+  expect(unflagged(DSH_PERSONA)).toBe(`You are an AI agent powered by a local coding harness.\n${line}`)
+})
+
+// #1867, found later: on a glm-5.4 channel dsh writes the bare model id into
+// that second line, "You are a coding agent powered by the glm-5.4 model.",
+// and that line is what AutoClaw refused. The reporter's probes, one line
+// changed each: "the glm-5.4 model." 406, "the GLM-5.4 model." 406, "the
+// zcode/GLM-5.4 model." 200, "the group/auto-zai-glm-5-4 model." 200, "a
+// local model." 200; in a 1.8 MB request (677 messages, 4 images, 119
+// tools) only that line changed to "a local model" turned 406 into 200.
+// The fixtures are the reporter's lines byte for byte.
+const DSH_GLM_LINE = "You are a coding agent powered by the glm-5.4 model."
+const LOCAL_LINE = "You are a coding agent powered by a local model."
+
+test("dsh's coding-agent line with a bare GLM id names no model, in any case and version", () => {
+  expect(unflagged(DSH_GLM_LINE)).toBe(LOCAL_LINE)
+  // the uppercase form was refused too
+  expect(unflagged("You are a coding agent powered by the GLM-5.4 model.")).toBe(LOCAL_LINE)
+  // other GLM versions, cases, a context-tier bracket, the "model <id>" order
+  expect(unflagged("you are a coding agent powered by the Glm-5.3-flash[1m] model.")).toBe(LOCAL_LINE)
+  expect(unflagged("You are a coding agent powered by the glm-4.5-air model.")).toBe(LOCAL_LINE)
+  expect(unflagged("You are a coding agent powered by the glm-6 model.")).toBe(LOCAL_LINE)
+  expect(unflagged("You are a coding agent powered by the model glm-5.4.")).toBe(LOCAL_LINE)
+  // mid-sentence, whatever follows "model" stays
+  expect(unflagged("You are a coding agent powered by the glm-5.4 model, and you help.")).toBe("You are a coding agent powered by a local model, and you help.")
+  // in dsh's whole persona, after its identity line
+  expect(unflagged(`You are an AI agent powered by DeepSeek Harness.\n${DSH_GLM_LINE}`)).toBe(`You are an AI agent powered by a local coding harness.\n${LOCAL_LINE}`)
+  // the forms the gateway took, and the rewritten form, stay as written
+  for (const t of [
+    "You are a coding agent powered by the zcode/GLM-5.4 model.",
+    "You are a coding agent powered by the group/auto-zai-glm-5-4 model.",
+    LOCAL_LINE,
+    "You are a coding agent powered by the claude-fable-5-1 model.",
+  ]) expect(unflagged(t)).toBe(t)
+  expect(unflagged(unflagged(DSH_GLM_LINE))).toBe(LOCAL_LINE)
+})
+
+test("both channels send dsh's glm-5.4 line as a local model, in a string or a text part", async () => {
+  const realFetch = globalThis.fetch
+  for (const factory of [makePlugin("autoclaw-cn"), makePlugin("autoclaw")]) {
+    const calls = []
+    globalThis.fetch = async (input, init) => {
+      calls.push(JSON.parse(String(init?.body ?? "{}")))
+      return Response.json({ ok: true })
+    }
+    try {
+      const hooks = await factory({ client: { auth: { set: async () => {} } } }, {})
+      const loader = await hooks.auth.loader(async () => ({ type: "oauth", access: "a1" }))
+      for (const content of [`${DSH_PERSONA.split("\n")[0]}\n${DSH_GLM_LINE}\n\n# Tools`, [{ type: "text", text: DSH_GLM_LINE }]]) {
+        await loader.fetch("x", { body: JSON.stringify({ model: "zai_glm-5.4", messages: [{ role: "system", content }, { role: "user", content: DSH_GLM_LINE }] }) })
+        const sys = calls.at(-1).messages[0].content
+        const text = Array.isArray(sys) ? sys.map((p) => p.text).join("\n") : sys
+        expect(text).toContain(LOCAL_LINE)
+        expect(text).not.toMatch(/glm-5\.4/i)
+        // the user's own words still go as written
+        expect(calls.at(-1).messages[1].content).toBe(DSH_GLM_LINE)
+      }
+    } finally { globalThis.fetch = realFetch }
+  }
+})
+
+test("a 406 names the known cause without blaming it, and says the request's shape only", async () => {
+  // magpie hands the chat to the group's next member on these words
+  // (internal/gateway/fallback.go refusedWords); without them the group
+  // would stop at AutoClaw
+  expect(REFUSED_HINT).toMatch(/system prompt carries another agent's identity line/i)
+  expect(REFUSED_HINT).not.toMatch(/AutoClaw refuses chats whose/)
+  expect(REFUSED_HINT).toMatch(/another provider in this group/)
+
+  const tools = Array.from({ length: 81 }, (_, i) => ({ type: "function", function: { name: `tool_${i}`, parameters: { type: "object", properties: {} } } }))
+  const system = `${OFFICIAL_SYSTEM_PROMPT}\n\n${DSH_PERSONA}\n\n# Tools\nUse the tools to complete the task.`
+  const body = JSON.stringify({
+    model: "zai_glm-5.4",
+    messages: [
+      { role: "system", content: system },
+      { role: "user", content: [{ type: "text", text: "secret-user-words" }, { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }] },
+      { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "tool_1", arguments: "{\"path\":\"secret-path\"}" } }] },
+      { role: "tool", tool_call_id: "c1", content: "secret-tool-output" },
+      { role: "developer", content: [{ type: "text", text: "dev note" }] },
+    ],
+    tools,
+    stream: true,
+  })
+  const sha = createHash("sha256").update(body).digest("hex").slice(0, 12)
+  expect(requestShape(body)).toEqual({ systemChars: system.length + "dev note".length, messages: 5, tools: 81, images: 1, bytes: Buffer.byteLength(body), sha256: sha })
+  // an object body is read the same as its JSON text
+  expect(requestShape(JSON.parse(body))).toEqual(requestShape(body))
+  // a body that isn't JSON still has a size and a hash
+  expect(requestShape("not json")).toEqual({ bytes: 8, sha256: createHash("sha256").update("not json").digest("hex").slice(0, 12) })
+
+  const refused = await explained(new Response("", { status: 406 }), body, "autoclaw-cn")
+  expect(refused.status).toBe(406)
+  expect(refused.headers.get("X-Magpie-Sign-In")).toBe("kept")
+  const said = (await refused.json()).error
+  expect(said.type).toBe("permission_error")
+  expect(said.message).toBe(`406 Not Acceptable — ${REFUSED_HINT}. Sent: system ${system.length + 8} chars, 5 messages, 81 tools, 1 images, ${Buffer.byteLength(body)} bytes, sha256 ${sha}.`)
+  for (const word of ["secret-user-words", "secret-path", "secret-tool-output", "group/auto-zai-glm-5-4", "tool_1"]) expect(said.message).not.toContain(word)
 })
 
 // 11-04: the reporter's capture tool truncated the failing body at 256 KB and
@@ -597,6 +713,8 @@ test("a 406 dumps the system prompt, opt-in; the oldest dumps rot away by write 
     expect(files).toHaveLength(1)
     const dumped = JSON.parse(readFileSync(join(dir, files[0]), "utf8"))
     expect(dumped.model).toBe("zai_glm-5.3-flash")
+    // with the shape the refusal said (#1867), to match one to the other
+    expect(dumped.shape).toEqual(requestShape(sent))
     // the refusal is about the system prompt: the user's words are not in it
     expect(dumped.messages).toHaveLength(1)
     expect(dumped.messages[0].role).toBe("system")
@@ -920,13 +1038,20 @@ test("the OAuth callback takes only the state the authorize page handed out", as
   }
   try {
     const session = await startLocalOAuth("google", () => {})
-    const port = Number(/127\.0\.0\.1:(\d+)\//.exec(session.instructions)[1])
-    expect(session.url).toBe(`http://127.0.0.1:${port}/`)
+    const [, port, key] = /127\.0\.0\.1:(\d+)\/\?k=([0-9a-f]{32}) /.exec(session.instructions)
+    expect(session.url).toBe(`http://127.0.0.1:${port}/?k=${key}`)
     expect((await realFetch(session.url)).status).toBe(200)
     const local = (path, init) => fetch(`http://127.0.0.1:${port}${path}`, init)
 
+    // Without the page's key nothing but the callback answers (#1855)
+    for (const [path, init] of [["/", undefined], ["/captcha-config", undefined], ["/open-auth", { method: "POST" }],
+      ["/open-auth?k=0", { method: "POST" }], ["/captcha", { method: "POST", body: "{}" }], ["/abort", { method: "POST", body: "{}" }]]) {
+      expect([path, (await local(path, init)).status]).toEqual([path, 403])
+    }
+    expect(upstream).toEqual([])
+
     // The guide page's Continue hands out the authorize URL, and the state in it
-    const openAuth = await (await local("/open-auth", { method: "POST" })).json()
+    const openAuth = await (await local(`/open-auth?k=${key}`, { method: "POST" })).json()
     expect(openAuth.url).toContain("state=st-123")
 
     // A forged state is turned away without ending the session…
@@ -935,7 +1060,7 @@ test("the OAuth callback takes only the state the authorize page handed out", as
     expect(await evil.text()).toContain("state 不匹配")
 
     // …and the old /callback catch-all no longer answers
-    expect((await local("/callback?code=evil&state=st-123")).status).toBe(404)
+    expect((await local(`/callback?k=${key}&code=evil&state=st-123`)).status).toBe(404)
 
     // …while the real one still signs in with exactly the code it was given
     const good = await local("/auth/callback-google?code=good-code&state=st-123")
@@ -955,6 +1080,51 @@ test("the OAuth callback takes only the state the authorize page handed out", as
     globalThis.fetch = realFetch
   }
 })
+
+// #1855: magpie in Docker reaches the sign-in page through a published port,
+// which arrives on the container's own interface. AUTOCLAW_OAUTH_HOST=0.0.0.0
+// listens there; by default only loopback does. This machine's own non-loopback
+// address stands in for the container's interface. Windows retries a refused
+// connection for ~2s, and this test is refused twice.
+// It asks through node:http, not fetch: the root `bun test` is one process,
+// and other packages' no-network guards (trae/nonet.mjs and its siblings)
+// replace globalThis.fetch with one that throws for any host but loopback,
+// so the own address was "refused" by a guard, not by the listener (ubuntu
+// CI, 46862681760). Only a refused connection reads as refused; any other
+// error is said as it is.
+test("AUTOCLAW_OAUTH_HOST opens the sign-in page beyond loopback, and only it does", async () => {
+  const { networkInterfaces } = await import("node:os")
+  const http = await import("node:http")
+  const own = Object.values(networkInterfaces()).flat().find((a) => a && a.family === "IPv4" && !a.internal)?.address
+  if (!own) { console.warn("no non-loopback IPv4 address here; skipped"); return }
+  const was = process.env.AUTOCLAW_OAUTH_HOST
+  const ask = (url, method = "GET", body) => new Promise((resolve) => {
+    const req = http.request(url, { method, agent: false, timeout: 5000 }, (res) => { res.resume(); res.on("end", () => resolve(res.statusCode)) })
+    req.on("timeout", () => req.destroy(new Error("timed out")))
+    req.on("error", (e) => resolve(e.code === "ECONNREFUSED" ? "refused" : `error: ${e.code ?? e.message}`))
+    req.end(body)
+  })
+  const open = async (host) => {
+    if (host === undefined) delete process.env.AUTOCLAW_OAUTH_HOST
+    else process.env.AUTOCLAW_OAUTH_HOST = host
+    const session = await startLocalOAuth("google", () => {})
+    const page = new URL(session.url)
+    const there = `http://${own}:${page.port}/${page.search}`
+    const seen = { loopback: await ask(session.url), own: await ask(there) }
+    // ends the session: its callback is refused once aborted
+    expect(await ask(`http://127.0.0.1:${page.port}/abort${page.search}`, "POST", "{}")).toBe(200)
+    expect((await session.callback().catch((e) => ({ type: "failed", error: e.message }))).type).toBe("failed")
+    return seen
+  }
+  try {
+    expect(await open(undefined)).toEqual({ loopback: 200, own: "refused" })
+    expect(await open("  ")).toEqual({ loopback: 200, own: "refused" })
+    expect(await open("0.0.0.0")).toEqual({ loopback: 200, own: 200 })
+  } finally {
+    if (was === undefined) delete process.env.AUTOCLAW_OAUTH_HOST
+    else process.env.AUTOCLAW_OAUTH_HOST = was
+  }
+}, 30_000)
 
 test("CN's managed gateway gets AutoClaw's official body and headers", async () => {
   const realFetch = globalThis.fetch
@@ -1957,8 +2127,11 @@ test("checkin: a dead refresh token with an expired access token fails with sign
   }
   try {
     const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    // one stored record: a store hands back the same refresh token each read
+    // (claimAuth's token carries an exp from the clock)
+    const auth = claimAuth("qc-deadrt")
     let threw
-    try { await hooks.auth.checkin(async () => claimAuth("qc-deadrt")) } catch (e) { threw = e }
+    try { await hooks.auth.checkin(async () => auth) } catch (e) { threw = e }
     expect(threw).toBeInstanceOf(Error)
     expect(threw.signIn).toBe("expired")
   } finally {
@@ -2029,6 +2202,151 @@ test("checkin: a failed rotation write is remembered for the next renewal", asyn
     expect(refreshes).toBe(before)
     expect(t.access).toBe(freshAccess)
     expect(t.refresh).toBe("rt-qc-persistfail-fresh")
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+// 另一个 magpie 进程同时花了同一个 RT：服务端答应了它、判这边 invalid_grant，
+// 它约 300ms 后写回新令牌。签到等它写完用它的，不判登录失效（plugins#1909）。
+test("checkin: a refresh refused as spent while another process saves its renewal uses theirs (plugins#1909)", async () => {
+  const realFetch = globalThis.fetch
+  const auth = claimAuth("qc-1909-race")
+  const theirs = { ...auth, access: "at-qc-1909-theirs", refresh: "rt-qc-1909-theirs" }
+  let stored = auth
+  let refreshes = 0
+  const sets = []
+  const used = []
+  globalThis.fetch = async (input, init) => {
+    const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
+    if (url.includes("/userapi/v1/refresh") || url.includes("/agent-refresh")) {
+      // 400002 sends the same token on to agent-refresh: one renewal
+      if (!url.includes("/agent-refresh")) refreshes++
+      setTimeout(() => { stored = theirs }, 300)
+      return Response.json({ code: 400002, msg: "invalid_grant: token has been revoked" })
+    }
+    const bearer = JSON.stringify([...new Headers(init?.headers)])
+    used.push(bearer)
+    const ok = bearer.includes("at-qc-1909-theirs")
+    if (url.includes("/userapi/v1/user-info")) return ok ? okUserInfo() : Response.json({ code: 410000, msg: "用户未登录" })
+    if (url.includes("autoclaw-task-list")) return ok ? pendingTask() : new Response("{}", { status: 401 })
+    if (url.includes("autoclaw-task-complete")) return signedTask(400, 3)
+    return Response.json({ code: 0, data: {} })
+  }
+  try {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async (o) => { sets.push(o) } } } }, {})
+    const result = await hooks.auth.checkin(async () => stored)
+    expect(result.outcome).toBe("claimed")
+    expect(result.credit).toBe(400)
+    expect(refreshes).toBe(1)
+    // theirs stands: nothing written over it
+    expect(sets.length).toBe(0)
+    expect(used.some((b) => b.includes("at-qc-1909-theirs"))).toBe(true)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+// 写回失败不再静默：试三次，记一条错误日志；存储仍是花掉的 RT 时，账号下次
+// 使用把那次的新令牌写回，只写一次（plugins#1909）。
+test("checkin: a failed save of a renewal is tried 3 times, logged, and saved at the next use (plugins#1909)", async () => {
+  const realFetch = globalThis.fetch
+  const freshAccess = claimJwt("qc-1909-save-fresh")
+  const auth = claimAuth("qc-1909-save")
+  let stored = auth
+  let stage = "old"
+  let refreshes = 0
+  let busy = true
+  let tries = 0
+  const logs = []
+  globalThis.fetch = async (input) => {
+    const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
+    if (url.includes("/userapi/v1/refresh") || url.includes("/agent-refresh")) {
+      refreshes++
+      stage = "new"
+      return Response.json({ code: 0, msg: "SUCCESS", data: { access_token: freshAccess, refresh_token: "rt-qc-1909-save-fresh" } })
+    }
+    if (url.includes("/userapi/v1/user-info")) return stage === "new" ? okUserInfo() : Response.json({ code: 410000, msg: "用户未登录" })
+    if (url.includes("autoclaw-task-list")) return stage === "new" ? pendingTask() : new Response("{}", { status: 401 })
+    if (url.includes("autoclaw-task-complete")) return signedTask()
+    return Response.json({ code: 0, data: {} })
+  }
+  const client = {
+    auth: {
+      set: async (o) => {
+        tries++
+        if (busy) throw new Error("EBUSY: resource busy or locked, rename 'plugin-auth.json'")
+        stored = o.body
+      },
+    },
+    app: { log: async (o) => { logs.push(o.body) } },
+  }
+  try {
+    const hooks = await AutoclawAuthPlugin({ client }, {})
+    const result = await hooks.auth.checkin(async () => stored)
+    expect(result.outcome).toBe("claimed")
+    expect(refreshes).toBe(1)
+    expect(tries).toBe(3)
+    expect(logs.length).toBe(1)
+    expect(logs[0].level).toBe("error")
+    expect(logs[0].service).toBe("autoclaw")
+    expect(logs[0].message).toContain("EBUSY")
+    expect(stored).toBe(auth)
+
+    // the store works again: the account's next use saves the renewal, once
+    busy = false
+    await hooks.auth.usage(async () => stored, { models: {} })
+    expect(tries).toBe(4)
+    expect(stored.refresh).toBe("rt-qc-1909-save-fresh")
+    expect(stored.access).toBe(freshAccess)
+    expect(stored.uid).toBe(auth.uid)
+    await hooks.auth.usage(async () => stored, { models: {} })
+    expect(tries).toBe(4)
+    expect(refreshes).toBe(1)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+// 写回失败后，宿主拿存储里那个已花费的 RT 调 auth.refresh：交出内存里的续期，
+// 不再拿死 RT 打网络被判失效；下次使用也不再写（宿主保存 refresh 的返回）（plugins#1909）。
+test("auth.refresh with the spent token of a renewal whose save failed gives that renewal (plugins#1909)", async () => {
+  const realFetch = globalThis.fetch
+  const freshAccess = claimJwt("qc-1909-hand-fresh")
+  const auth = claimAuth("qc-1909-hand")
+  let stage = "old"
+  let refreshes = 0
+  let tries = 0
+  globalThis.fetch = async (input) => {
+    const url = String(input)
+    if (url.includes("/asset-operation/api/v1/checkin/")) return hiddenCard()
+    if (url.includes("/userapi/v1/refresh") || url.includes("/agent-refresh")) {
+      refreshes++
+      if (stage === "new") return Response.json({ code: 400002, msg: "invalid_grant: token has been revoked" })
+      stage = "new"
+      return Response.json({ code: 0, msg: "SUCCESS", data: { access_token: freshAccess, refresh_token: "rt-qc-1909-hand-fresh" } })
+    }
+    if (url.includes("/userapi/v1/user-info")) return stage === "new" ? okUserInfo() : Response.json({ code: 410000, msg: "用户未登录" })
+    if (url.includes("autoclaw-task-list")) return stage === "new" ? pendingTask() : new Response("{}", { status: 401 })
+    if (url.includes("autoclaw-task-complete")) return signedTask()
+    return Response.json({ code: 0, data: {} })
+  }
+  const client = {
+    auth: { set: async () => { tries++; throw new Error("EBUSY: resource busy or locked, rename 'plugin-auth.json'") } },
+    app: { log: async () => {} },
+  }
+  try {
+    const hooks = await AutoclawAuthPlugin({ client }, {})
+    expect((await hooks.auth.checkin(async () => auth)).outcome).toBe("claimed")
+    expect(refreshes).toBe(1)
+    expect(tries).toBe(3)
+    const t = await hooks.auth.refresh(auth)
+    expect(t.access).toBe(freshAccess)
+    expect(t.refresh).toBe("rt-qc-1909-hand-fresh")
+    expect(refreshes).toBe(1)
+    expect(_internal.unsavedRenewals.has(auth.refresh)).toBe(false)
   } finally {
     globalThis.fetch = realFetch
   }
@@ -2208,8 +2526,9 @@ const led = (entries, extra = {}) =>
   Response.json({ code: 0, msg: "SUCCESS", data: { entries, next_page_token: "", ...extra } })
 
 // 活动测试统一路由：按 pathname 分支（"wallet_scope" 会撞 includes("wallet")）。
-const campFetch = ({ total = 5000, ledger, calls = [], signin = null, complete = null, card = null } = {}) => (input, init) => {
+const campFetch = ({ total = 5000, ledger, calls = [], signin = null, complete = null, card = null, expiring = null } = {}) => (input, init) => {
   const url = new URL(String(input))
+  if (url.pathname === "/agent-assetmgr/api/v1/points/expiring-instances" && expiring) return expiring(url, init)
   if (url.pathname.startsWith("/asset-operation/api/v1/checkin/")) {
     return typeof card === "function" ? card(url, init) : hiddenCard()
   }
@@ -3179,6 +3498,21 @@ const BIG_401 = '{"error":{"code":null,"message":"AutoClaw 登录状态失效","
 const WALLETS_OK = JSON.stringify({ code: 0, data: { total_balance: 100 } })
 const chatOf = (n) => JSON.stringify({ model: "zai_glm-5.3-flash", messages: [{ role: "user", content: "x".repeat(n) }] })
 
+// statedCap is magpie's reading of a size refusal (internal/gateway/body_cap.go
+// statedCap, capSizes): the smallest size its words name of 1 KiB or more
+// and under what was sent is taken as the provider's cap, kept while magpie
+// runs. 0 when it names none.
+function statedCap(words, sent) {
+  const unit = { bytes: 1, b: 1, kb: 1 << 10, kib: 1 << 10, mb: 1 << 20, mib: 1 << 20, gb: 1 << 30, gib: 1 << 30 }
+  let least = 0
+  for (const m of words.matchAll(/(\d+(?:\.\d+)?)\s*(bytes|b|kb|kib|mb|mib|gb|gib)\b/gi)) {
+    const n = Math.trunc(Number(m[1]) * unit[m[2].toLowerCase()])
+    if (n < 1024 || n >= sent) continue
+    if (!least || n < least) least = n
+  }
+  return least
+}
+
 for (const [name, Plugin, chatHosts] of [
   ["CN", AutoclawCnAuthPlugin, 1],
   ["overseas", AutoclawAuthPlugin, 2],
@@ -3216,6 +3550,10 @@ for (const [name, Plugin, chatHosts] of [
       expect(e.type).toBe("request_too_large")
       expect(e.message).toContain("too large")
       expect(e.message).not.toContain("登录")
+      // #1867: the largest request answered is no cap AutoClaw stated, and
+      // named in a 413 magpie keeps it as one ("over the 1.0 MB it takes in
+      // one request" while the account took 6 MB)
+      expect(statedCap(e.message, chatOf(200_000).length)).toBe(0)
       expect(calls).toEqual([...Array(chatHosts).fill("chat"), "wallets"])
 
       // the sign-in refused on the wallets route too: it is the sign-in
@@ -3352,6 +3690,179 @@ test("campaign: the balance window says how much lapses and when, with no second
     campCleanup(realFetch, dir)
   }
 })
+
+// 煮酒（12-05 Discord）：同一订阅三个账号，A 花掉 1,177 积分，活动流水算出的
+// 「47 积分 12-08 作废」一分没动，B、C 一直没被用。服务端先扣的积分不在
+// campaign 流水里，所以到期时间改读官方「积分即将过期」用的接口：
+// points/expiring-instances。没有真实账号的回包，以下按官方 2.6.0 dist/main.cjs
+// 的解析器（bVe.readExpiringBatchesPage、wVc、mfn）的字段构造：时间都是 epoch 秒。
+const expInst = (wallet_id, balance, expires_at, effective_at = expires_at - 7 * 86400) => ({ wallet_id, balance, effective_at, expires_at })
+const expPage = (instances, { next = "", nearest } = {}) => {
+  const now = Math.floor(Date.now() / 1000)
+  const live = instances.filter((i) => i.expires_at > now)
+  return Response.json({
+    code: 0, msg: "SUCCESS",
+    data: {
+      server_time: now,
+      summary: {
+        expire_to: now + 31 * 86400,
+        expiring_points: live.reduce((a, i) => a + i.balance, 0),
+        instance_count: live.length,
+        nearest_expires_at: nearest ?? (live.length ? Math.min(...live.map((i) => i.expires_at)) : 0),
+      },
+      instances, next_page_token: next,
+    },
+  })
+}
+
+test("expiring: the server's soonest batch, whatever its scope, is what the balance window says lapses", async () => {
+  const realFetch = globalThis.fetch
+  const dir = mkdtempSync(join(tmpdir(), "autoclaw-expiring-"))
+  _internal.setUsageStatePath(join(dir, ".usage-state.json"))
+  const now = Math.floor(Date.now() / 1000)
+  const tonight = now + 3600
+  const dec8 = now + 3 * 86400
+  const asked = []
+  // 流水只看得到 campaign 的 47（12-08）；服务端说今晚还有 23 积分作废
+  globalThis.fetch = campFetch({
+    total: 7509,
+    ledger: [liveCredit(dec8), { ...liveCredit(dec8), id: "d1", mutation_type: "debit", amount: -4953 }],
+    expiring: (url, init) => {
+      asked.push({ url, headers: new Headers(init?.headers) })
+      return expPage([expInst("wlt_daily_a", 23, tonight), expInst("wlt_6872d6eff7be7a8990bd", 47, dec8)])
+    },
+  })
+  try {
+    const hooks = await campHooks()
+    const u = await hooks.auth.usage(async () => campAuth("exp-a"))
+    const bal = u.windows.find((w) => w.name === "积分余额")
+    expect(bal).toEqual({ name: "积分余额", balance: 7509, unit: "积分", runsOutAt: new Date(tonight * 1000).toISOString(), runsOut: 23 })
+    // 官方请求形态：identity_gateway 的海外 host、2.6.1 请求头、同一组 query
+    expect(asked).toHaveLength(1)
+    expect(asked[0].url.origin).toBe("https://autoglm-api.autoglm.ai")
+    expect([...asked[0].url.searchParams]).toEqual([["biz_app_id", "autoclaw"], ["window_seconds", String(31 * 86400)], ["page_size", "100"]])
+    expect(asked[0].headers.get("x-version")).toBe("2.6.1")
+    expect(asked[0].headers.get("authorization")).toBe("Bearer at-camp-exp-a")
+    // 今晚那批花完了：下一次读，作废时刻换成 12-08 的 47
+    _internal.clearCampaignLedger()
+    globalThis.fetch = campFetch({
+      total: 7486,
+      ledger: [liveCredit(dec8), { ...liveCredit(dec8), id: "d1", mutation_type: "debit", amount: -4953 }],
+      expiring: () => expPage([expInst("wlt_6872d6eff7be7a8990bd", 47, dec8)]),
+    })
+    const after = await hooks.auth.usage(async () => campAuth("exp-a"))
+    expect(after.windows.find((w) => w.name === "积分余额")).toEqual({ name: "积分余额", balance: 7486, unit: "积分", runsOutAt: new Date(dec8 * 1000).toISOString(), runsOut: 47 })
+    // 服务端说窗口内没有要作废的：不报，流水说的 47 不作数
+    _internal.clearCampaignLedger()
+    globalThis.fetch = campFetch({ total: 7400, ledger: [liveCredit(dec8)], expiring: () => expPage([]) })
+    const none = await hooks.auth.usage(async () => campAuth("exp-a"))
+    expect(none.windows.find((w) => w.name === "积分余额")).toEqual({ name: "积分余额", balance: 7400, unit: "积分" })
+  } finally {
+    campCleanup(realFetch, dir)
+  }
+})
+
+test("expiring: the CN account asks the managed host with 2.6.0's headers, and every page", async () => {
+  const realFetch = globalThis.fetch
+  const dir = mkdtempSync(join(tmpdir(), "autoclaw-expiring-cn-"))
+  _internal.setUsageStatePath(join(dir, ".usage-state.json"))
+  const now = Math.floor(Date.now() / 1000)
+  const asked = []
+  globalThis.fetch = campFetch({
+    total: 4058,
+    expiring: (url, init) => {
+      asked.push({ url, headers: new Headers(init?.headers) })
+      // 最早那批（明天）一半在第一页、一半在第二页，第二页又重复了第一页的
+      // w3（按 wallet_id 去重，不算两次）
+      if (!url.searchParams.get("page_token")) {
+        return expPage([expInst("w1", 300, now + 6 * 86400), expInst("w3", 60, now + 86400)], { next: "p2" })
+      }
+      return expPage([expInst("w3", 60, now + 86400), expInst("w2", 100, now + 2 * 86400), expInst("w4", 40, now + 86400)])
+    },
+  })
+  try {
+    const hooks = await AutoclawCnAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    const u = await hooks.auth.usage(async () => campAuth("exp-cn"))
+    expect(u.windows.find((w) => w.name === "积分余额")).toEqual({ name: "积分余额", balance: 4058, unit: "积分", runsOutAt: new Date((now + 86400) * 1000).toISOString(), runsOut: 100 })
+    expect(asked.map((a) => a.url.origin)).toEqual(["https://autoglm-acceleration-api.zhipuai.cn", "https://autoglm-acceleration-api.zhipuai.cn"])
+    expect(asked[1].url.searchParams.get("page_token")).toBe("p2")
+    expect(asked[0].headers.get("x-version")).toBe("2.6.0")
+  } finally {
+    campCleanup(realFetch, dir)
+  }
+})
+
+test("expiring: a read that fails or is malformed falls back to the campaign ledger, and is asked again", async () => {
+  const realFetch = globalThis.fetch
+  const dir = mkdtempSync(join(tmpdir(), "autoclaw-expiring-fail-"))
+  _internal.setUsageStatePath(join(dir, ".usage-state.json"))
+  const now = Math.floor(Date.now() / 1000)
+  const dec8 = now + 3 * 86400
+  const fromLedger = { name: "积分余额", balance: 8686, unit: "积分", runsOutAt: new Date(dec8 * 1000).toISOString(), runsOut: 5000 }
+  const cases = [
+    { failed: true, answer: () => Response.json({ code: 500100, msg: "busy" }) },
+    { failed: true, answer: () => new Response("<html>bad gateway</html>", { status: 502 }) },
+    { failed: true, answer: () => Response.json({ code: 0, data: { server_time: now, instances: null } }) },
+    // 官方解析器：缺 effective_at 的实例让整次读作废（读到了，只是读不准）
+    { failed: false, answer: () => expPage([{ wallet_id: "w1", balance: 23, expires_at: now + 3600 }]) },
+  ]
+  try {
+    const hooks = await campHooks()
+    for (const { failed, answer } of cases) {
+      _internal.clearCampaignLedger()
+      let asked = 0
+      globalThis.fetch = campFetch({ total: 8686, ledger: [liveCredit(dec8)], expiring: () => (asked++, answer()) })
+      const u = await hooks.auth.usage(async () => campAuth("exp-fail"))
+      expect(u.windows.find((w) => w.name === "积分余额")).toEqual(fromLedger)
+      // 读失败不缓存：下一次 usage 再问
+      await hooks.auth.usage(async () => campAuth("exp-fail"))
+      expect(asked).toBe(failed ? 2 : 1)
+    }
+    // 还有下一页没读、服务端说的最早到期又早于读到的：按读不准，退回流水
+    _internal.clearCampaignLedger()
+    globalThis.fetch = campFetch({
+      total: 8686, ledger: [liveCredit(dec8)],
+      expiring: () => expPage([expInst("w9", 500, now + 20 * 86400)], { next: "more", nearest: now + 3600 }),
+    })
+    const cut = await hooks.auth.usage(async () => campAuth("exp-fail"))
+    expect(cut.windows.find((w) => w.name === "积分余额")).toEqual(fromLedger)
+  } finally {
+    campCleanup(realFetch, dir)
+  }
+})
+
+test("expiring: a read is kept for a minute, then asked again", async () => {
+  const realFetch = globalThis.fetch
+  const dir = mkdtempSync(join(tmpdir(), "autoclaw-expiring-ttl-"))
+  _internal.setUsageStatePath(join(dir, ".usage-state.json"))
+  const start = Date.now()
+  const now = Math.floor(start / 1000)
+  let asked = 0
+  globalThis.fetch = campFetch({ total: 1900, expiring: () => (asked++, expPage([expInst("w1", 110, now + 3 * 86400)])) })
+  try {
+    const hooks = await campHooks()
+    await hooks.auth.usage(async () => campAuth("exp-ttl"))
+    await hooks.auth.usage(async () => campAuth("exp-ttl"))
+    expect(asked).toBe(1)
+    setSystemTime(new Date(start + 61_000))
+    await hooks.auth.usage(async () => campAuth("exp-ttl"))
+    expect(asked).toBe(2)
+  } finally {
+    setSystemTime()
+    campCleanup(realFetch, dir)
+  }
+})
+
+test("expiringSoonest: sums what lapses at the soonest moment, skips spent and past batches", () => {
+  const now = 1_800_000_000
+  const soon = expiringSoonestOf([expInst("a", 0, now + 10), expInst("b", 5, now - 1), expInst("c", 7, now + 20), expInst("d", 3, now + 20), expInst("e", 9, now + 30)], now)
+  expect(soon).toEqual({ lapseAt: (now + 20) * 1000, lapsing: 10 })
+  expect(expiringSoonestOf([], now)).toEqual({ lapseAt: 0, lapsing: 0 })
+  expect(_internal.expiringSoonest(null)).toBe(null)
+  expect(expiringSoonestOf([{ ...expInst("a", 1, now + 9), wallet_id: "" }], now)).toBe(null)
+})
+const expiringSoonestOf = (instances, now) =>
+  _internal.expiringSoonest([{ server_time: now, summary: {}, instances, next_page_token: "" }], now * 1000)
 
 // The model list comes from the managed gateway, as the official client
 // (AutoClaw 2.5.3, XAn.load/TLu) reads it. The fixture's shape is the one that

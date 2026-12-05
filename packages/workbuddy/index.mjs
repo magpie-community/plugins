@@ -15,8 +15,10 @@ import { arch, cpus, homedir, hostname, release, totalmem, userInfo } from "node
 import { dirname, isAbsolute, join } from "node:path"
 import { createGunzip, gzipSync } from "node:zlib"
 
-const POLL_MS = 1000
-const SIGN_IN_MS = 5 * 60 * 1000
+// SIGN_IN is how a browser sign-in waits for WorkBuddy to confirm it:
+// asking every poll ms for at most total ms, each ask given ask ms to be
+// answered, and given up after unanswered asks in a row get no answer.
+const SIGN_IN = { poll: 1000, total: 5 * 60 * 1000, ask: 15000, unanswered: 3 }
 const EARLY_MS = 60 * 1000 // a token this close to its end is refreshed before a request
 const LEAD_MS = 5 * 60 * 1000 // and this close, magpie renews it ahead of time (auth.refresh)
 const AHEAD_MS = 10 * 86400 * 1000 // a sign-in this near its end is renewed before a request: its access token lives 28 days, its refresh token 30
@@ -25,6 +27,11 @@ const AGED_MS = 86400 * 1000 // and a long-lived sign-in whose access token is t
 const AHEAD_RETRY_MS = 60 * 1000 // a failed ahead renewal waits this, doubled for each failure in a row
 const AHEAD_RETRY_MOST = 30 * 60 * 1000
 const KEEP_RENEWED_MS = 60 * 1000 // how long a refresh's result answers for the old refresh token
+// the waits, one after another, for a save another process of magpie's may
+// be making when WorkBuddy turned a refresh token away as spent: the two
+// spent it at once, and the one WorkBuddy answered saves what it got a
+// moment after (plugins#1909)
+const SETTLE_MS = [250, 500, 750]
 
 // [id, name, context, efforts, output]
 //
@@ -201,7 +208,7 @@ class WBError extends Error {
 
 // call makes a request of WorkBuddy's plugin API, which answers
 // {code, msg, data}; a code but 0 is an error.
-async function call(site, method, path, headers = {}, body) {
+async function call(site, method, path, headers = {}, body, signal = AbortSignal.timeout(30000)) {
   const res = await fetch(site.endpoint + path, {
     method,
     headers: {
@@ -211,7 +218,7 @@ async function call(site, method, path, headers = {}, body) {
       ...headers,
     },
     body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(30000),
+    signal,
   })
   const text = await res.text()
   let env = {}
@@ -413,12 +420,68 @@ function merged(a, next) {
 }
 const TOKEN_FIELDS = ["access", "refresh", "expires", "refreshExpiresAt", "domain", "tokenType"]
 
+// unsavedSignIns is the renewals whose save failed (saveRenewed), by site
+// and the refresh token each spent: while the store still holds that
+// token, the renewal is gone on with and saved again at the account's next
+// use (fresh). Another renewal saved meanwhile stands.
+const unsavedSignIns = new Map()
+
+// saveRenewed saves a renewed sign-in, tried three times: WorkBuddy has
+// spent the refresh token it replaces, so one that never reaches the store
+// is refused at the next renewal and the account signed out (plugins#1909).
+// One that fails is said in magpie's log and kept by spent, the refresh
+// token it replaced. true when saved, false when not.
+async function saveRenewed(site, client, next, spent) {
+  if (typeof client?.auth?.set !== "function") return undefined
+  let why
+  for (let i = 0; i < 3; i++) {
+    if (i) await sleep(100 * i)
+    try {
+      await client.auth.set({ path: { id: site.id }, body: next })
+      return true
+    } catch (e) {
+      why = e
+    }
+  }
+  try {
+    await client.app?.log?.({ body: { service: site.id, level: "error", message: `saving the renewed ${site.name} sign-in: ${why?.message ?? why}; tried again at its next use` } })
+  } catch {}
+  if (spent) {
+    unsavedSignIns.set(site.id + "\n" + spent, next)
+    if (unsavedSignIns.size > 32) unsavedSignIns.delete(unsavedSignIns.keys().next().value)
+  }
+  return false
+}
+
+// unsavedFor is the newest renewal not saved made from a, the stored
+// sign-in, and the keys it was kept under; undefined when there is none.
+function unsavedFor(site, a) {
+  let next
+  const keys = []
+  for (let r = a?.refresh, i = 0; r && i < 16; i++) {
+    const k = site.id + "\n" + r
+    const got = unsavedSignIns.get(k)
+    if (!got) break
+    keys.push(k)
+    next = got
+    r = got.refresh
+  }
+  return next && { next, keys }
+}
+
 // fresh is the sign-in with an access token that isn't about to end:
 // refreshed (and saved) when it is, or when it comes near the end of a
 // long-lived sign-in's life (ahead). A refresh that fails, or a refresh
 // token that has ended, leaves the access token there is. Its failures
 // are worded as the built-in's (wbFresh), "WorkBuddy" on both sites.
 async function fresh(site, client, a) {
+  // a renewal whose save failed: gone on with, and saved now, the store
+  // still holding the token it spent
+  const unsaved = client && a?.source !== "desktop" ? unsavedFor(site, a) : undefined
+  if (unsaved) {
+    a = merged(a, unsaved.next)
+    if (await saveRenewed(site, client, a)) for (const k of unsaved.keys) unsavedSignIns.delete(k)
+  }
   const early = !stale(a)
   const key = aheadKey(site, a)
   if (early && !ahead(a)) return a
@@ -428,11 +491,7 @@ async function fresh(site, client, a) {
     throw new Error("this WorkBuddy account is signed out; sign in again")
   }
   try {
-    const next = await renew(site, a, async (next) => {
-      try {
-        await client?.auth?.set?.({ path: { id: site.id }, body: next })
-      } catch {}
-    })
+    const next = await renew(site, a, (next) => saveRenewed(site, client, next, a.refresh))
     // an ahead renewal that gave the same access token back renewed
     // nothing: it is held as a failed one is, so the next use (a listing
     // of models, a request) doesn't ask WorkBuddy again at once
@@ -454,13 +513,21 @@ async function refreshed(site, auth) {
   if (auth?.type !== "oauth" || auth.source === "desktop" || !auth.access || !auth.refresh) return undefined
   // a refresh token that has ended is said plainly, never as signIn
   // "expired": the built-in never marked a WorkBuddy account
-  if (!refreshable(auth)) throw new Error("this WorkBuddy account is signed out; sign in again")
-  let next
-  try {
-    next = await renew(site, auth)
-  } catch (e) {
-    if (e?.bare) throw e
-    throw new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`)
+  // a renewal whose save failed, the store still holding the token it
+  // spent (plugins#1909): given as it is, or renewed from its own token
+  // when near its end. magpie saves what this gives.
+  const unsaved = unsavedFor(site, auth)
+  let next = unsaved && merged(auth, unsaved.next)
+  if (unsaved) for (const k of unsaved.keys) unsavedSignIns.delete(k)
+  if (!next || (next.expires && next.expires - Date.now() <= LEAD_MS)) {
+    const a = next ?? auth
+    if (!refreshable(a)) throw new Error("this WorkBuddy account is signed out; sign in again")
+    try {
+      next = await renew(site, a)
+    } catch (e) {
+      if (e?.bare) throw e
+      throw new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`)
+    }
   }
   const out = {}
   for (const k of TOKEN_FIELDS) if (k in next && next[k] !== auth[k]) out[k] = next[k]
@@ -2618,28 +2685,96 @@ function coalesced(res, flushMs = FLUSH_MS, tap = null) {
 
 // ---- signing in -------------------------------------------------------------
 
+// unreached is what a sign-in says of a request to site that got no
+// answer at all, err as it failed: a WBError is WorkBuddy's own answer,
+// anything else never reached it or never came back. WorkBuddy's web page
+// may say "登录成功" by then, while magpie, asking copilot.tencent.com
+// through a proxy that holds the request, waited on "this finishes by
+// itself" (Bjing on Discord, 2026-12-04, with 全局代理 and the account's
+// usage read failing the same way); "The operation timed out." named
+// neither the host nor what was in the way.
+function unreached(site, err, times = 1) {
+  const host = new URL(site.endpoint).host
+  const why = String(err?.message ?? err).trim().replace(/\.$/, "")
+  const asked = times > 1 ? `${times} times in a row` : "in time"
+  return new Error(
+    `${site.name} (${host}) didn't answer ${asked}: ${why}. ` +
+      `A proxy, VPN or firewall between magpie and ${host} is holding the request: ` +
+      `pick another proxy for this subscription, or none, and sign in again.`,
+  )
+}
+
+// asked is path's answer, asked within ms or signal, whichever ends first.
+// The wait is bounded here as well, should a fetch not honour its signal.
+async function asked(site, path, headers, signal, ms) {
+  const timeout = AbortSignal.timeout(ms)
+  const either = signal ? AbortSignal.any([signal, timeout]) : timeout
+  let timer
+  const held = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new DOMException("The operation timed out.", "TimeoutError")), ms + 1000)
+  })
+  try {
+    return await Promise.race([call(site, "GET", path, headers, undefined, either), held])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 // poll asks path until WorkBuddy answers with data, retrying the codes
-// that mean "not yet".
-async function poll(site, path, headers, retry, deadline) {
+// that mean "not yet", until deadline or signal (magpie gave up on the
+// sign-in). A request that gets no answer is asked again, up to
+// SIGN_IN.unanswered times in a row, then the sign-in fails saying so.
+async function poll(site, path, headers, retry, deadline, signal, page = "") {
+  let missed = 0
+  let notYet = 0
+  let last
   for (;;) {
-    if (Date.now() > deadline) throw new Error(`${site.name} sign-in timed out`)
+    if (signal?.aborted) throw signal.reason ?? new DOMException("the sign-in was cancelled", "AbortError")
+    const left = deadline - Date.now()
+    if (left <= 0) {
+      if (missed) throw unreached(site, last, missed)
+      const mins = Math.round(SIGN_IN.total / 60000)
+      // WorkBuddy answered every check, "not yet": the page never finished
+      // this sign-in. One that said 登录成功 at once was a browser signed
+      // in already, which may not have been this sign-in's.
+      if (notYet && page)
+        throw new Error(
+          `${site.name} answered "not finished yet" for ${mins} minutes (${notYet} checks): its page never finished this sign-in. ` +
+            `If the page said you were signed in without asking you to, sign out on ${page} or use a private window, then sign in again.`,
+        )
+      throw new Error(`${site.name} didn't confirm the sign-in within ${mins} minutes; sign in again`)
+    }
     try {
-      const data = await call(site, "GET", path, headers)
+      const data = await asked(site, path, headers, signal, Math.min(SIGN_IN.ask, left))
+      missed = 0
       if (data && Object.keys(data).length) return data
     } catch (e) {
-      if (!(retry.includes(e.code) || e.status === 408 || e.status === 429)) throw e
+      if (signal?.aborted) throw e
+      if (!(e instanceof WBError)) {
+        last = e
+        if (++missed >= SIGN_IN.unanswered) throw unreached(site, e, missed)
+      } else if (retry.includes(e.code) || e.status === 408 || e.status === 429) {
+        missed = 0
+        notYet++
+      } else throw e
     }
-    await sleep(POLL_MS)
+    await sleep(SIGN_IN.poll)
   }
 }
 
 async function browserSignIn(site) {
-  const state = await call(site, "POST", `/v2/plugin/auth/state?platform=${encodeURIComponent(site.platform)}`, {
-    "X-No-Authorization": "true",
-    "X-No-User-Id": "true",
-    "X-No-Enterprise-Id": "true",
-    "X-No-Department-Info": "true",
-  }, {})
+  let state
+  try {
+    state = await call(site, "POST", `/v2/plugin/auth/state?platform=${encodeURIComponent(site.platform)}`, {
+      "X-No-Authorization": "true",
+      "X-No-User-Id": "true",
+      "X-No-Enterprise-Id": "true",
+      "X-No-Department-Info": "true",
+    }, {})
+  } catch (e) {
+    if (e instanceof WBError || e?.name === "AbortError") throw e
+    throw unreached(site, e)
+  }
   if (!state?.state || !state?.authUrl) throw new Error(`${site.name} gave no sign-in page`)
   const url = new URL(state.authUrl)
   if (url.protocol !== "https:") throw new Error(`${site.name}'s sign-in page isn't https`)
@@ -2654,11 +2789,12 @@ async function browserSignIn(site) {
     url: url.toString(),
     instructions: `Sign in to ${site.name} in the browser; this finishes by itself.`,
     method: "auto",
-    async callback() {
+    // magpie hands its signal (it gave up on the sign-in); OpenCode none
+    async callback(_code, { signal } = {}) {
       try {
-        const deadline = Date.now() + SIGN_IN_MS
+        const deadline = Date.now() + SIGN_IN.total
         const q = encodeURIComponent(state.state)
-        const token = await poll(site, `/v2/plugin/auth/token?state=${q}`, {}, [11217], deadline)
+        const token = await poll(site, `/v2/plugin/auth/token?state=${q}`, {}, [11217], deadline, signal, url.host)
         if (!token.accessToken) return { type: "failed", error: `${site.name} sent back no token` }
         let a = merge({}, token)
         const who = await poll(site, `/v2/plugin/login/account?state=${q}`, {
@@ -2666,7 +2802,7 @@ async function browserSignIn(site) {
           "X-Domain": domainOf(site, a),
           "X-No-User-Id": "true",
           "X-No-Enterprise-Id": "true",
-        }, [12151], deadline)
+        }, [12151], deadline, signal)
         a.uid = who.uid ?? ""
         const ent = await enterpriseOf(site, a, who)
         a.enterpriseId = ent.id
@@ -3060,24 +3196,27 @@ async function reissued(site, client, getAuth, a, began) {
     }
     return { why: `${site.name} desktop's own sign-in is the one refused`, kind: "unknown" }
   }
-  const newer = async () => {
-    const now = await getAuth().catch(() => null)
-    return now?.type === "oauth" && now.source !== "desktop" && now.access && now.access !== began && now.access !== a.access ? now : null
+  // settle: WorkBuddy has just turned the refresh token away as spent, so a
+  // save another process of magpie's is making of what it got is waited
+  // for (SETTLE_MS) before the sign-in is taken as gone (plugins#1909)
+  const newer = async (settle = false) => {
+    for (const ms of settle ? [0, ..._internal.settleMs] : [0]) {
+      if (ms) await sleep(ms)
+      const now = await getAuth().catch(() => null)
+      if (now?.type === "oauth" && now.source !== "desktop" && now.access && now.access !== began && now.access !== a.access) return now
+    }
+    return null
   }
   const saved = await newer()
   if (saved) return { a: saved }
   if (!refreshable(a)) return { why: a.refresh ? "its refresh token has ended" : "there is no refresh token to renew it with", kind: "nothing to renew with" }
   try {
-    const next = await renew(site, a, async (n) => {
-      try {
-        await client?.auth?.set?.({ path: { id: site.id }, body: n })
-      } catch {}
-    })
+    const next = await renew(site, a, (n) => saveRenewed(site, client, n, a.refresh))
     return next.access !== a.access ? { a: next } : { why: "renewing it gave the same token", kind: "unknown" }
   } catch (e) {
     if (refreshRefused(e)) {
-      // spent by someone else, who saved what it gave
-      const saved = await newer()
+      // spent by someone else, who saved what it gave, or is saving it
+      const saved = await newer(true)
       if (saved) return { a: saved }
       return { why: `it refused the refresh token too (${e.said ?? e.message})`, kind: "refresh refused" }
     }
@@ -3243,7 +3382,7 @@ const compact = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/
 
 // The window WorkBuddy rate limits deepseek-v4.1-flash by, which its credit
 // meter does not show: WorkBuddy AI measured at about 1e8 over ten days, the
-// China build at about 2e8 on 2026-11-02 (see CN_ESTIMATED_WINDOWS).
+// China build at about 2e8 on 2026-11-02 (see CN_WINDOWS).
 //
 // A free account's usage() reports only the credits window, so a plan with
 // 160 credits untouched reads 0% while chats to deepseek-v4.1-flash are
@@ -3307,7 +3446,8 @@ const compact = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/
 //     full whatever the sum says. That is the one exact signal there is,
 //     and routing must not pass over it either.
 //
-// So the sum is an estimate, and it is shown, not routed on: its card is set
+// So the sum is an estimate, and on WorkBuddy AI it is shown, not routed on
+// (the China build shows only the refusal, see CN_WINDOWS): its card is set
 // aside (aside: true), which magpie draws beside the account and never counts
 // as its allowance. Only a refusal's card stops the model. The estimate used
 // to stop it as well, and it read a paid China account at 99% of a cap it had
@@ -3329,32 +3469,79 @@ const compact = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/
 // windows: the same phone number can be signed in to both, and their ledgers
 // stay apart — one build's spending must not fill the other's window.
 //
-// The China caps are measured on this machine from the vendor's own
-// refusals, never the vendor's word, and each is an estimate: 2e8 for
-// deepseek-v4.1-flash (two accounts refused at 200.39M and 200.49M on
-// 2026-11-02), with the card saying so (`~` and "(est.)"). The card is
-// shown only — set aside, plugins#641 — so a cap that goes stale costs a
-// wrong percentage, never a wrongly rested model; the first refusal of a
-// window pins the card full at the reset the vendor names.
+// The China build's windows show the vendor's refusal only (refusedOnly):
+// the card says 100% used until the reset WorkBuddy named, and nothing
+// before it. The ledger's sum against the measured cap was shown as an
+// estimate ("deepseek-v4.1-flash tokens (est.)", 0.2.12 to 0.2.48) and read
+// wrong for the accounts it was shown to:
 //
-// One entry per model, and only models that have been measured: a guessed
-// cap would read wrong every day. Add an entry when another model's window
-// is measured; remove one when the vendor stops applying it.
-const CN_ESTIMATED_WINDOWS = [
+//   - XiaoFeiyu9 (plugins#641): 99% of a cap never refused at, with 2,457
+//     credits left;
+//   - Dazzle_sys on X (2026-11-30): two accounts with every credit spent,
+//     0 / 1,000 and 0 / 7,147, read "160,056,671 / 400,000,000 · 40% left"
+//     together, for a model WorkBuddy charges credits for (x0.11) and so
+//     no longer serves them at all.
+//
+// On the China build the model is charged in credits, about 985 of them
+// over 2e8 tokens (#288's accounts, plugins#641), so the credits meter —
+// the vendor's own count, exact — is what runs out on a Free plan, beside
+// this window. The sum is this machine's ledger only (an account used in
+// WorkBuddy's own app or on another machine reads short: the reporter's
+// 8,147 spent credits would be about 1.6e9 tokens at that rate, were they
+// all spent on this model; the ledger had 2.4e8), and the cap was measured on two Free-plan accounts, never on a
+// paid one. It was set aside, never routed on, so nothing in routing
+// changes: a refusal still pins the card full, and the gateway still rests
+// this model on this account until the reset it names.
+//
+// The cap stays as what was measured (two accounts refused at 200.39M and
+// 200.49M on 2026-11-02). No card reads it unless the provider's switch
+// CN_ESTIMATE is on (plugins#1806, zane668): then the sum is a card again,
+// and a routed one, for accounts spent through this magpie alone.
+const CN_FLASH_CAP = 2e8
+const CN_WINDOWS = [
   {
     provider: "workbuddy",
     model: "deepseek-v4.1-flash",
     aliases: ["deepseek-v4.1-flash-sg"],
-    cap: 2e8,
-    name: "deepseek-v4.1-flash tokens (est.)",
+    cap: CN_FLASH_CAP,
+    refusedOnly: true,
     // the card WorkBuddy's refusal makes: nothing in it is estimated
     refusedName: "deepseek-v4.1-flash tokens",
-    short: "~200M",
+  },
+]
+
+// CN_ESTIMATE is the China build's switch (auth.options, off unless the user
+// turns it on) that counts CN_WINDOWS from the ledger again and routes on
+// the count (plugins#1806, zane668): the card reads the sum (in +
+// cache_read + out) against the measured cap, and is not set aside, so the
+// account's "cap at N%" stops the model before WorkBuddy refuses it. The
+// reporter's accounts, spent through this machine's magpie alone, were
+// refused within about 1% of 2e8, at the first request of the window + 24h.
+//
+// It is for such accounts only, and the switch says so: an account also
+// spent in WorkBuddy's app or on another machine reads short (#641), and
+// one whose credits are spent is not served whatever the sum says
+// (Dazzle_sys) — the credits card stops it there. The size is the measured
+// cap, the same for every account; magpie has no per-account setting for
+// a plugin to declare. A refusal still wins, as it does with the switch off.
+const CN_ESTIMATE = "cn_flash_estimate"
+
+// cnWindows are the China build's windows as the switch has them: off,
+// CN_WINDOWS as they are (refusedOnly); on, each counted and routed.
+function cnWindows(estimate) {
+  if (!estimate) return CN_WINDOWS
+  return CN_WINDOWS.map((w) => ({
+    ...w,
+    refusedOnly: false,
+    routed: true,
+    name: `${w.model} tokens (est.)`,
+    short: `~${w.cap / 1e6}M`,
     // no unit: the name already says tokens, and magpie's narrow account
     // cards cut a unit short ("tok…") beside the nine-digit numbers
     unit: "",
-  },
-]
+  }))
+}
+
 // WorkBuddy AI's window is deepseek-v4.1-flash's while WorkBuddy AI serves
 // that model at x0.00. The card names the model and says its cap is an
 // estimate, as the China build's does (plugins#663): "Free model tokens"
@@ -3529,7 +3716,31 @@ function freeWindowOf(rows, account, now = Date.now(), win = FREE_WINDOW_AI) {
   const end = start + FREE_WINDOW_SPAN
   if (now >= end) return null // lapsed: nothing is exhausted, a new window opens on the next request
 
-  const card = (amount, resetsAt, refused) => ({
+  const card = (amount, resetsAt, refused) => windowCard(win, amount, resetsAt, refused)
+
+  // A refusal still in force is exact: the account is spending this window
+  // from elsewhere too, so the sum undercounts it, and the refusal is the
+  // answer the vendor would give again. Its reset is the window's end,
+  // named by the vendor rather than derived from start.
+  let live = null
+  for (const r of mine) {
+    if (Number(r.status) !== 429) continue
+    const t = resetOf(r)
+    if (!Number.isFinite(t) || t <= now || t <= start) continue
+    if (live === null || t > live) live = t
+  }
+  if (live !== null) return card(0, live, true)
+
+  // the build's sum is not shown, only the vendor's refusal (CN_WINDOWS)
+  if (win.refusedOnly) return null
+  return card(used, end, false)
+}
+
+// windowCard is a window's card: the sum of a window open now (amount, its
+// end resetsAt), or the vendor's refusal (refused, resetsAt the reset it
+// named), which says no count.
+function windowCard(win, amount, resetsAt, refused) {
+  return {
     name: (refused && win.refusedName) || win.name,
     // A refusal is the vendor's word that the window is spent, and says
     // nothing of a count: the card says 100% used and when WorkBuddy said it
@@ -3551,24 +3762,37 @@ function freeWindowOf(rows, account, now = Date.now(), win = FREE_WINDOW_AI) {
     // match finds every id it limits
     models: [win.model, ...win.aliases],
     // the ledger's sum is an estimate, shown and set aside; the vendor's
-    // refusal is the one that stops the model (see the window above)
-    ...(refused ? { refused: true } : { aside: true }),
-  })
+    // refusal is the one that stops the model (see the window above). The
+    // China build's with CN_ESTIMATE on is routed on: the user's switch
+    // says the ledger is the account's whole spending
+    ...(refused ? { refused: true } : win.routed ? {} : { aside: true }),
+  }
+}
 
-  // A refusal still in force is exact: the account is spending this window
-  // from elsewhere too, so the sum undercounts it, and the refusal is the
-  // answer the vendor would give again. Its reset is the window's end,
-  // named by the vendor rather than derived from start.
+// routedWindowOf is the China build's window with CN_ESTIMATE on: a card
+// whatever the ledger holds, so that the switch reads as on. The window
+// open now is freeWindowOf's (its start the first request answered after
+// the last window ended, its end that + 24h, a refusal's reset winning);
+// with none open, a refusal whose reset is still ahead is the card, and
+// else nothing is spent yet: 0, with no end, as the next request opens it.
+// rows null is a ledger that could not be read: the count is unknown, said
+// as a card with no share, never as 0 used (which routing would spend on).
+function routedWindowOf(rows, account, now = Date.now(), win) {
+  if (!Array.isArray(rows)) {
+    return { name: win.name, display: "?", models: [win.model, ...win.aliases], aside: true }
+  }
+  const open = freeWindowOf(rows, account, now, win)
+  if (open) return open
   let live = null
-  for (const r of mine) {
+  for (const r of rows) {
+    if (r?.provider !== win.provider || r.providerAccount !== account || !windowModel(r.model, win)) continue
     if (Number(r.status) !== 429) continue
     const t = resetOf(r)
-    if (!Number.isFinite(t) || t <= now || t <= start) continue
-    if (live === null || t > live) live = t
+    if (Number.isFinite(t) && t > now && (live === null || t > live)) live = t
   }
-  if (live !== null) return card(0, live, true)
-
-  return card(used, end, false)
+  if (live !== null) return windowCard(win, 0, live, true)
+  const { resetsAt, ...idle } = windowCard(win, 0, now, false)
+  return idle
 }
 
 // tokensShort says a token count small: 11.9M, 812k. The credits card's
@@ -4241,7 +4465,17 @@ const creditWindow = (name, { used, total }) => ({ name, used: (100 * used) / to
 // renews with the plan's (its cycle, resetsAt and span), and says the
 // soonest of the two to lapse (runsOutAt, runsOut), as routing reads no
 // window set aside.
-function totalOf(plan, extra) {
+//
+// The extra credits don't renew with it: each package ends on its own day.
+// lasting is how many of them the lists show ending after the plan's
+// reset (outlastsOf), and the window says them as outlasts, at most the
+// extra credits left, so magpie's Use before expiry spreads only the rest
+// over the hours to the reset (yegetables, #1731: a free account with its
+// plan's 500 spent and 2,137.83 extra credits left, the soonest 37.83
+// ending eight days after the reset, went first all day at 2.26%/h). With
+// no reset, or none shown to outlast it, it says none, and magpie takes
+// all that is left as lost at the reset, as before.
+function totalOf(plan, extra, lasting = 0) {
   plan.aside = extra.aside = true
   const w = creditWindow("Total credits", { used: plan.amount + extra.amount, total: plan.limit + extra.limit })
   if (plan.resetsAt) w.resetsAt = plan.resetsAt
@@ -4250,6 +4484,8 @@ function totalOf(plan, extra) {
   const [a, b] = [at(plan), at(extra)]
   const soon = a > 0 && (!(b > 0) || a <= b) ? plan : b > 0 ? extra : null
   if (soon) Object.assign(w, { runsOutAt: soon.runsOutAt, runsOut: soon.runsOut + (a > 0 && a === b ? extra.runsOut : 0) })
+  const outlasts = Math.min(lasting, extra.limit - extra.amount)
+  if (w.resetsAt && outlasts > 0) w.outlasts = outlasts
   return w
 }
 
@@ -4443,18 +4679,38 @@ function endOf(p) {
 // account serves them like any others, so an account whose check-in
 // credits lapse first is spent first (cdredfox on X).
 function runsOutOf(sum, packages, now = Date.now(), only = () => true, site = null) {
-  const counted = new Set((sum?.Packages ?? []).map((p) => p?.PackageCode))
-  if (site) for (const c of site.ai ? [...EXTRA_CODES, ...EXTRA_AI] : EXTRA_CODES) counted.add(c)
   let at = 0, amount = 0
-  for (const p of packages ?? []) {
-    if (!counted.has(p?.PackageCode) || !only(p?.PackageCode) || p?.PackageCode === DAILY_CODE || String(p?.CapacityType) === SLICE) continue
-    const left = capacity(p?.CycleCapacityRemainPrecise ?? p?.CycleCapacityRemain)
-    const end = endOf(p)
-    if (!(left > 0) || end <= now) continue
+  for (const { left, end } of lapsing(sum, packages, only, site)) {
+    if (end <= now) continue
     if (!at || end < at) at = end, amount = left
     else if (end === at) amount += left
   }
   return at ? { runsOutAt: new Date(at).toISOString(), runsOut: amount } : null
+}
+
+// outlastsOf is how many credits left the packages runsOutOf counts hold
+// that are lost only after by (the plan's reset, totalOf). A package with
+// no end it can read, the daily slice and the day's grant are not counted:
+// they are taken as lost at the reset, as magpie took all of them before.
+function outlastsOf(sum, packages, by, only = () => true, site = null) {
+  if (!(by > 0)) return 0
+  let n = 0
+  for (const { left, end } of lapsing(sum, packages, only, site)) if (end > by) n += left
+  return n
+}
+
+// lapsing is each package runsOutOf and outlastsOf count, with credits
+// left, and when they are lost (endOf, 0 when it can't be read).
+function lapsing(sum, packages, only, site) {
+  const counted = new Set((sum?.Packages ?? []).map((p) => p?.PackageCode))
+  if (site) for (const c of site.ai ? [...EXTRA_CODES, ...EXTRA_AI] : EXTRA_CODES) counted.add(c)
+  const out = []
+  for (const p of packages ?? []) {
+    if (!counted.has(p?.PackageCode) || !only(p?.PackageCode) || p?.PackageCode === DAILY_CODE || String(p?.CapacityType) === SLICE) continue
+    const left = capacity(p?.CycleCapacityRemainPrecise ?? p?.CycleCapacityRemain)
+    if (left > 0) out.push({ left, end: endOf(p) })
+  }
+  return out
 }
 
 // cycleOf is when the plan's credits start again, as WorkBuddy's own client
@@ -4764,16 +5020,22 @@ async function liveModels(site, a) {
     }
   }
   // tell apart models the config names alike: deepseek-v4.1-flash and
-  // deepseek-v4.1-flash-sg are both "Deepseek-V4.1-Flash"
-  const first = new Map()
-  for (const m of out) {
-    const id = first.get(m.name)
-    if (id === undefined) {
-      first.set(m.name, m.id)
-      continue
+  // deepseek-v4.1-flash-sg are both "Deepseek-V4.1-Flash". The bare name
+  // goes to the model whose id the others' start with, whatever the
+  // config's order (plugins#1881): with -sg listed first, the plain model
+  // read "Deepseek-V4.1-Flash (deepseek-v4.1-flash)" and looked like the
+  // variant. The others are named by the rest of their id ("(SG)"). With no
+  // such id, the first in order keeps the name and the rest show their id.
+  const alike = new Map()
+  for (const m of out) alike.set(m.name, [...(alike.get(m.name) ?? []), m])
+  for (const [name, ms] of alike) {
+    if (ms.length < 2) continue
+    const base = ms.find((b) => ms.every((m) => m === b || m.id.startsWith(b.id + "-"))) ?? ms[0]
+    for (const m of ms) {
+      if (m === base) continue
+      const rest = m.id.startsWith(base.id + "-") ? m.id.slice(base.id.length + 1) : ""
+      m.name = `${name} (${rest ? rest.toUpperCase() : m.id})`
     }
-    const rest = m.id.startsWith(id + "-") ? m.id.slice(id.length + 1) : ""
-    m.name = `${m.name} (${rest ? rest.toUpperCase() : m.id})`
   }
   return out
 }
@@ -4902,6 +5164,29 @@ function hideDsh(chat) {
   }
   if (Array.isArray(chat.tools)) described(chat.tools)
   return changed
+}
+
+// cnEstimateOption is CN_ESTIMATE as magpie shows it in the provider's
+// editor: what it counts, the size, and whom it is for.
+function cnEstimateOption() {
+  const size = `${CN_FLASH_CAP / 1e6}M`
+  return {
+    key: CN_ESTIMATE,
+    label: "Count deepseek-v4.1-flash's daily tokens",
+    description: `For accounts used only through this magpie. Counts deepseek-v4.1-flash tokens from this computer's usage against the ${size} a day WorkBuddy was measured to allow, so an account's usage cap stops the model before WorkBuddy refuses it. Use elsewhere isn't counted.`,
+    labels: {
+      zh: "统计 deepseek-v4.1-flash 每日 token",
+      "zh-TW": "統計 deepseek-v4.1-flash 每日 token",
+      ja: "deepseek-v4.1-flash の 1 日の token を数える",
+      de: "Tägliche Tokens von deepseek-v4.1-flash zählen",
+    },
+    descriptions: {
+      zh: `只适用于仅通过本机 magpie 使用的账号。按本机用量统计 deepseek-v4.1-flash 的 token，对照实测的每日 ${size} 上限，账号的用量上限会在 WorkBuddy 拒绝之前停用这个模型。在别处的用量不计入。`,
+      "zh-TW": `只適用於僅透過本機 magpie 使用的帳號。依本機用量統計 deepseek-v4.1-flash 的 token，對照實測的每日 ${size} 上限，帳號的用量上限會在 WorkBuddy 拒絕之前停用這個模型。在別處的用量不計入。`,
+      ja: `この magpie だけで使うアカウント向けです。このコンピューターの使用量から deepseek-v4.1-flash の token を数え、実測の 1 日 ${size} に対して表示するので、WorkBuddy に断られる前にアカウントの使用上限でモデルを止められます。ほかでの使用は数えません。`,
+      de: `Nur für Konten, die allein über dieses magpie genutzt werden. Zählt die Tokens von deepseek-v4.1-flash aus der Nutzung dieses Computers gegen die gemessenen ${size} pro Tag, sodass die Nutzungsgrenze des Kontos das Modell stoppt, bevor WorkBuddy ablehnt. Nutzung anderswo wird nicht gezählt.`,
+    },
+  }
 }
 
 // FREE_ONLY is the switch that keeps an account off credits (#430): its
@@ -5277,6 +5562,9 @@ function makePlugin(site) {
     }
   }
   const freeOnly = () => magpie?.option?.(site.id, FREE_ONLY) === true
+  // the China build's switch, off unless the user turns it on; the AI
+  // build declares none (its window is counted already)
+  const cnEstimate = () => !site.ai && magpie?.option?.(site.id, CN_ESTIMATE) === true
   // on by default: magpie hands over the user's value, else the default;
   // OpenCode, with no magpie, has it on
   const dshOff = () => magpie?.option?.(site.id, HIDE_DSH) !== false
@@ -5464,6 +5752,9 @@ function makePlugin(site) {
             de: `Entfernt den Namen von DeepSeek Harness aus dem, was an ${site.name} gesendet wird: die erste Zeile sowie die Zeilen zu seinem Checkout und seiner Web-GUI. Pfade, Befehle und Tools bleiben unverändert.`,
           },
         },
+        // the China build's deepseek-v4.1-flash window counted from this
+        // machine's ledger and routed on (CN_ESTIMATE, plugins#1806)
+        ...(site.ai ? [] : [cnEstimateOption()]),
       ],
       async loader(getAuth) {
         const auth = await getAuth()
@@ -5772,7 +6063,9 @@ function makePlugin(site) {
                 // packages' soonest lapse, the whole the soonest of both
                 Object.assign(credits, runsOutOf(sum, packages, Date.now(), ofPlan) ?? {})
                 Object.assign(extra, runsOutOf(sum, packages, Date.now(), (code) => !ofPlan(code), site) ?? {})
-                out.windows.splice(out.windows.findIndex((w) => w.name === "Total credits"), 1, totalOf(credits, extra))
+                // how many of the extra ones outlast the plan's reset (#1731)
+                const lasting = outlastsOf(sum, packages, Date.parse(credits.resetsAt ?? ""), (code) => !ofPlan(code), site)
+                out.windows.splice(out.windows.findIndex((w) => w.name === "Total credits"), 1, totalOf(credits, extra, lasting))
               } else {
                 // the summary of the plan's credits alone: the extra ones
                 // only the detail lists have (listedExtra) are their window,
@@ -5786,28 +6079,31 @@ function makePlugin(site) {
                 if (more) {
                   const { runsOutAt, runsOut, ...counts } = more
                   const w = { ...creditWindow("Extra credits", counts), ...(runsOutAt ? { runsOutAt, runsOut } : {}) }
-                  out.windows.splice(out.windows.indexOf(credits) + 1, 0, w, totalOf(credits, w))
+                  const lasting = outlastsOf(sum, packages, Date.parse(credits.resetsAt ?? ""), (code) => !ofPlan(code), site)
+                  out.windows.splice(out.windows.indexOf(credits) + 1, 0, w, totalOf(credits, w, lasting))
                 }
               }
             } catch {}
           }
           const known = await spareFree(site, a, out.windows)
           // each measured model's own window, which the credit meter above
-          // does not show: what actually refuses a chat long before the
-          // credits are spent. WorkBuddy AI has one (deepseek, 1e8, ten days
-          // of refusals); the China build's are measured one model at a time
-          // (deepseek at about 2e8, 2026-11-02), each its own card. Shown
-          // only, set aside: the vendor's refusal is what stops a model
-          // (see the window definitions above)
+          // does not show. WorkBuddy AI has one (deepseek, free there, 1e8,
+          // ten days of refusals): the ledger's sum, shown only, set aside.
+          // The China build's (deepseek at about 2e8, charged in credits)
+          // is a card only while WorkBuddy's refusal is in force
+          // (CN_WINDOWS): the vendor's refusal is what stops a model (see
+          // the window definitions above)
           {
             const account = a.accountId || a.user || a.uid || ""
             // known is the list spareFree read for this poll: no request
             // of its own (none read: shown, as the card names its model and
             // says it is an estimate)
-            const wins = site.ai ? [FREE_WINDOW_AI].filter((w) => aiWindowApplies(known, w)) : CN_ESTIMATED_WINDOWS
+            const wins = site.ai ? [FREE_WINDOW_AI].filter((w) => aiWindowApplies(known, w)) : cnWindows(cnEstimate())
             for (const win of wins) {
               const rows = await freeWindowRows(account, Date.now(), process.cwd(), process.env, homedir(), win)
-              const w = rows && freeWindowOf(rows, account, Date.now(), win)
+              // CN_ESTIMATE on: a routed card from the sum, or unknown
+              // when the ledger can't be read (routedWindowOf)
+              const w = win.routed ? routedWindowOf(rows, account, Date.now(), win) : rows && freeWindowOf(rows, account, Date.now(), win)
               if (w) out.windows.push(w)
             }
           }
@@ -6021,4 +6317,4 @@ export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_ESTIMATED_WINDOWS, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
+export const _internal = { settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }

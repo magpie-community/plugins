@@ -1,0 +1,179 @@
+// Nobody has the office open most of the time, so the host reads the
+// session files every 1.5 s only while the page reads live.js, which it
+// sees by live.js's access time (lib/watch.mjs), and once in five minutes
+// otherwise. These hold the watch to what a read shows, a disk that keeps
+// no access times to the old every-tick reading, and the host to both.
+import { afterAll, expect, test } from "bun:test"
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { pathToFileURL } from "node:url"
+import { createReadWatch, due } from "./lib/watch.mjs"
+
+const dir = import.meta.dir
+const roots = []
+const tmp = () => { const r = mkdtempSync(join(tmpdir(), "office-watch-")); roots.push(r); return r }
+afterAll(() => { for (const r of roots) rmSync(r, { recursive: true, force: true }) })
+
+// a file of times only: a read moves atime to now, as APFS and relatime do
+// when atime is not past mtime; keeps says whether the disk keeps atimes
+function fakeFile(keeps = true) {
+  const f = { exists: true, atimeMs: 1000, mtimeMs: 1000, now: 5000, reads: 0, armed: 0 }
+  const fs = {
+    stat() { if (!f.exists) throw new Error("ENOENT"); return { atimeMs: f.atimeMs, mtimeMs: f.mtimeMs } },
+    utimes(_p, a, m) { f.armed++; f.atimeMs = a * 1000; f.mtimeMs = m * 1000 },
+    read() { f.reads++; if (keeps && f.atimeMs <= f.mtimeMs) f.atimeMs = (f.now += 10) },
+  }
+  return { f, fs, read: () => fs.read() }
+}
+
+test("a read of live.js shows once, and nothing shows without one", () => {
+  const { f, fs, read } = fakeFile()
+  const w = createReadWatch("live.js", fs)
+  expect(w.works).toBe(null)
+  expect(w.seen()).toBe(true) // the try itself: unknown until now
+  expect(w.works).toBe(true)
+  expect(f.reads).toBe(1)
+  expect(w.seen()).toBe(false)
+  expect(w.seen()).toBe(false)
+  read()
+  expect(w.seen()).toBe(true)
+  expect(w.seen()).toBe(false) // set back behind mtime after the look
+  read(); read()
+  expect(w.seen()).toBe(true)
+  // a new live.js (written and renamed in) has atime at mtime, and the host
+  // arms it as it writes: unread
+  f.atimeMs = f.mtimeMs = 9000
+  w.wrote()
+  expect(w.seen()).toBe(false)
+  // a read in the same coarse tick as the write leaves atime at mtime
+  f.now = 9000 - 10
+  read()
+  expect(f.atimeMs).toBe(f.mtimeMs)
+  expect(w.seen()).toBe(true)
+})
+
+test("on a disk with coarse times the try still sees its own read", () => {
+  const { f, fs } = fakeFile()
+  f.now = f.mtimeMs - 10 // the read lands in the write's tick: atime = mtime
+  const w = createReadWatch("live.js", fs)
+  expect(w.seen()).toBe(true)
+  expect(w.works).toBe(true)
+  expect(w.seen()).toBe(false)
+})
+
+test("a disk that keeps no access times reads every tick, as before", () => {
+  const { fs, read } = fakeFile(false)
+  const w = createReadWatch("live.js", fs)
+  expect(w.seen()).toBe(true)
+  expect(w.works).toBe(false)
+  for (let i = 0; i < 5; i++) expect(w.seen()).toBe(true)
+  read()
+  expect(w.seen()).toBe(true)
+})
+
+test("no live.js yet, or one that can't be touched, is unknown: read", () => {
+  const { f, fs } = fakeFile()
+  f.exists = false
+  const w = createReadWatch("live.js", fs)
+  expect(w.seen()).toBe(true)
+  expect(w.works).toBe(null) // tried again once it is there
+  f.exists = true
+  expect(w.seen()).toBe(true)
+  expect(w.works).toBe(true)
+  expect(w.seen()).toBe(false)
+  f.exists = false // gone, or no longer ours to stat
+  expect(w.seen()).toBe(true)
+})
+
+test("on this disk a real read shows, if it keeps access times", () => {
+  const live = join(tmp(), "live.js")
+  writeFileSync(live, "globalThis.AgentOfficeLive = {};\n")
+  const w = createReadWatch(live)
+  expect(w.seen()).toBe(true)
+  if (!w.works) return // noatime: reads every tick, held by the test above
+  expect(w.seen()).toBe(false)
+  readFileSync(live)
+  expect(w.seen()).toBe(true)
+  expect(w.seen()).toBe(false)
+  writeFileSync(live + ".tmp", "globalThis.AgentOfficeLive = {a:1};\n")
+  renameSync(live + ".tmp", live)
+  w.wrote()
+  expect(w.seen()).toBe(false)
+  readFileSync(live)
+  expect(w.seen()).toBe(true)
+})
+
+test("due: every tick while read, else once in five minutes, and at once on a clock set back", () => {
+  expect(due(1000, 0, true, 300_000)).toBe(true)
+  expect(due(1000, 0, false, 300_000)).toBe(false)
+  expect(due(299_999, 0, false, 300_000)).toBe(false)
+  expect(due(300_000, 0, false, 300_000)).toBe(true)
+  expect(due(-1, 0, false, 300_000)).toBe(true)
+  expect(due(0, -Infinity, false, 300_000)).toBe(true)
+})
+
+test("the host reads the session files while live.js is read, and not while it isn't", () => {
+  const root = tmp()
+  const home = join(root, "home")
+  const pkgDir = join(root, "pkg")
+  mkdirSync(join(pkgDir, "page"), { recursive: true })
+  cpSync(join(dir, "lib"), join(pkgDir, "lib"), { recursive: true })
+  cpSync(join(dir, "office.hooks.mjs"), join(pkgDir, "office.hooks.mjs"))
+  cpSync(join(dir, "package.json"), join(pkgDir, "package.json"))
+  const project = join(home, ".claude", "projects", "-tmp-watch")
+  mkdirSync(project, { recursive: true })
+  const ts = new Date().toISOString()
+  const session = (id) => writeFileSync(join(project, id + ".jsonl"), [
+    JSON.stringify({ type: "user", sessionId: id, cwd: "/tmp/watch", timestamp: ts, message: { role: "user", content: "hello" } }),
+    JSON.stringify({ type: "assistant", sessionId: id, cwd: "/tmp/watch", timestamp: ts, message: { role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "ok" }] } }),
+  ].join("\n"))
+  session("s1")
+  const live = join(pkgDir, "page", "live.js")
+  const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, ".config"), XDG_CACHE_HOME: join(home, ".cache") }
+  delete env.MAGPIE_AGENT_OFFICE_PAGE
+  // all in one synchronous run, so the host's own timers never fire between
+  // the steps; each step says which sessions live.js holds after it
+  const code = `
+    import { readFileSync, statSync, utimesSync, writeFileSync } from "node:fs"
+    import { join } from "node:path"
+    const h = await import(${JSON.stringify(pathToFileURL(join(pkgDir, "office.hooks.mjs")).href)})
+    h.stop()
+    const live = ${JSON.stringify(live)}, project = ${JSON.stringify(project)}, ts = ${JSON.stringify(ts)}
+    // the test's own look puts the times back, so only the page's read shows
+    const peek = () => { const st = statSync(live); const b = readFileSync(live, "utf8"); utimesSync(live, st.atimeMs / 1000, st.mtimeMs / 1000); return b }
+    const ids = () => JSON.parse(peek().replace(/^[^=]*= /, "").replace(/;\\s*$/, "")).sessions.map((s) => s.session).sort().join(",")
+    const session = (id) => writeFileSync(join(project, id + ".jsonl"), JSON.stringify({ type: "user", sessionId: id, cwd: "/tmp/watch", timestamp: ts, message: { role: "user", content: "hi" } }) + "\\n")
+    let t = Date.now() + 60_000
+    const out = {}
+    h.write(t += 1500)                     // the watch's own try: reads
+    out.first = ids()
+    session("s2"); h.write(t += 1500)      // nobody read live.js
+    out.unread = ids()
+    readFileSync(live); h.write(t += 1500) // the page's read
+    out.read = ids()
+    session("s3"); h.write(t += 1500)
+    out.unreadAgain = ids()
+    h.write(t += 300_000)                  // five minutes on
+    out.idle = ids()
+    session("s4"); h.peek(t += 500)        // between ticks, unread
+    out.peekUnread = ids()
+    readFileSync(live); h.peek(t += 500)   // the page opened: read at once
+    out.peekRead = ids()
+    session("s5"); readFileSync(live); h.peek(t += 500) // reading now: the tick's to look
+    out.peekReading = ids()
+    console.log(JSON.stringify(out))
+  `
+  const r = Bun.spawnSync({ cmd: [process.execPath, "-e", code], cwd: pkgDir, env, stdout: "pipe", stderr: "pipe" })
+  expect(new TextDecoder().decode(r.stderr)).toBe("")
+  expect(r.exitCode).toBe(0)
+  const out = JSON.parse(new TextDecoder().decode(r.stdout).trim())
+  // a disk without access times reads every tick: s2 and s3 at once
+  const atimes = createReadWatch(live)
+  atimes.seen()
+  if (!atimes.works) {
+    expect(out).toEqual({ first: "s1", unread: "s1,s2", read: "s1,s2", unreadAgain: "s1,s2,s3", idle: "s1,s2,s3", peekUnread: "s1,s2,s3", peekRead: "s1,s2,s3", peekReading: "s1,s2,s3" })
+    return
+  }
+  expect(out).toEqual({ first: "s1", unread: "s1", read: "s1,s2", unreadAgain: "s1,s2", idle: "s1,s2,s3", peekUnread: "s1,s2,s3", peekRead: "s1,s2,s3,s4", peekReading: "s1,s2,s3,s4" })
+})

@@ -36,12 +36,30 @@ declare global {
 }
 const apiUrl = (path: string) => new URL(path.replace(/^\//, ''), document.baseURI).toString();
 const token = () => window.__FINGERPRINT__?.token;
+// After a host swap (an update, a restart) the service that answers has a
+// token of its own: the page loads itself again once to take it
+// (plugins#1813). The mark goes in the address, since storage throws in
+// Magpie's sandboxed frame. A document that such a reload brought and whose
+// token was never let in shows the error instead of reloading again; one
+// whose token worked recovers from the next swap.
+let tokenTaken = false;
+let reloading = false;
+function reloadForToken(): boolean {
+  if (reloading) return true;
+  const url = new URL(location.href);
+  if (url.searchParams.has('reauth') && !tokenTaken) return false;
+  url.searchParams.set('reauth', String(Date.now()));
+  reloading = true;
+  location.replace(url.href);
+  return true;
+}
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   if (token()) headers.set('Authorization', `Bearer ${token()}`);
   if (init?.body) headers.set('content-type', 'application/json');
   const r = await fetch(apiUrl(path), { ...init, headers });
-  if (r.status === 401) location.reload();
+  if (r.status === 401 && reloadForToken()) return new Promise<T>(() => {});
+  if (r.ok) tokenTaken = true;
   if (!r.ok) {
     const data = await r.json().catch(() => null);
     throw new Error(data?.error || `${r.status} ${r.statusText}`);
@@ -367,7 +385,8 @@ function App() {
             headers: { Authorization: `Bearer ${token()}` },
             signal: controller.signal,
           });
-          if (response.status === 401) location.reload();
+          if (response.status === 401 && reloadForToken()) return;
+          if (response.ok) tokenTaken = true;
           if (!response.ok || !response.body)
             throw new Error(`Progress connection: HTTP ${response.status}`);
           const reader = response.body.getReader();

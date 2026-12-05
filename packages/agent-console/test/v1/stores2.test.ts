@@ -42,6 +42,17 @@ describe("projects", () => {
 });
 
 describe("threads", () => {
+  it("waits for the same initial load when listing and getting threads", async () => {
+    const dataDir = join(dir, "cold-load");
+    const saved = await new ThreadsStore(dataDir).create({ projectId: "p_cold", provider: "mock" });
+
+    const reopened = new ThreadsStore(dataDir);
+    const [listed, found] = await Promise.all([reopened.list(), reopened.get(saved.id)]);
+
+    expect(listed.map((thread) => thread.id)).toContain(saved.id);
+    expect(found).toEqual(saved);
+  });
+
   it("create/get/patch/append/readEvents/delete→trash", async () => {
     const p = await projects.create(projDir);
     const t = await threads.create({ projectId: p.id, provider: "mock" });

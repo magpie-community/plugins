@@ -1,0 +1,186 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { AgyTuiPlugin, tokenFile } from "./index.mjs"
+
+// The account's quota, as agy's own `agy usage` tells it, read as the
+// agy-cli plugin reads it. A fake agy: no agy is run and nothing reaches
+// Google.
+
+// agy-cli's recorded report (packages/agy-cli/test/usage.mjs, from
+// `agy -p /usage --output-format json`, agy 1.5.9, 2026-11-15), with the
+// rows `agy models` listed for the same account, in agy-tui's kept list.
+const REPORT = {
+  status: "SUCCESS",
+  command: {
+    name: "usage",
+    data: {
+      groups: [
+        {
+          name: "Gemini Models",
+          description: "Models within this group: Gemini 4 Hydrogen, Gemini 3.8 Flash",
+          buckets: [
+            { id: "gemini-weekly", name: "Weekly Limit Remaining", window: "weekly", remaining_fraction: 1, reset_time: "2026-11-22T11:19:33Z" },
+            { id: "gemini-5h", name: "Five Hour Limit Remaining", window: "5h", remaining_fraction: 1, reset_time: "2026-11-15T16:19:33Z" },
+          ],
+        },
+        {
+          name: "Claude and GPT models",
+          description: "Models within this group: Claude Opus 5.5, Claude Sonnet 5.5, GPT-OSS 120B",
+          buckets: [
+            { id: "3p-weekly", name: "Weekly Limit Remaining", window: "weekly", remaining_fraction: 0.3360503911972046, reset_time: "2026-11-20T09:01:10Z" },
+            { id: "3p-5h", name: "Five Hour Limit Remaining", window: "5h", remaining_fraction: 1, reset_time: "2026-11-15T16:19:33Z" },
+          ],
+        },
+      ],
+    },
+  },
+}
+const ROWS = [
+  ["gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)"],
+  ["gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)"],
+  ["gemini-3.8-flash-high", "Gemini 3.8 Flash (High)"],
+  ["gemini-3.8-flash-low", "Gemini 3.8 Flash (Low)"],
+  ["gemini-pro-orchestrator-g1-pro", "Orchestrator (Argon)"],
+  ["claude-opus-5-5-low", "Claude Opus 5.5 (Low)"],
+  ["claude-opus-5-5-medium", "Claude Opus 5.5 (Medium)"],
+  ["claude-opus-5-5-high", "Claude Opus 5.5 (High)"],
+  ["claude-sonnet-5-5-high", "Claude Sonnet 5.5 (High)"],
+  ["gpt-oss-120b-medium", "GPT-OSS 120B (Medium)"],
+].map(([id, name]) => ({ id, name }))
+
+describe.skipIf(process.platform === "win32")("the account's quota, as `agy usage` tells it", () => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agy-tui-usage-")))
+  const state = path.join(tmp, "state")
+  const id = "abcdef0123456789"
+  const other = "0123456789abcdef"
+  const homeOf = (i) => path.join(state, "magpie-agy-tui", "accounts", i)
+  const log = path.join(tmp, "runs")
+  const out = path.join(tmp, "out")
+  const err = path.join(tmp, "err")
+  const saved = {}
+  const set = (k, v) => { saved[k] = process.env[k]; process.env[k] = v }
+  // a fake agy: --version says version; any other command is logged
+  // (its arguments, HOME and folder) and prints out and err
+  const fakeAgy = (name, version) => {
+    const file = path.join(tmp, name)
+    fs.writeFileSync(file, [
+      "#!/bin/sh",
+      `if [ "$1" = --version ]; then echo ${version}; exit 0; fi`,
+      `echo "$* | $HOME | $PWD" >> '${log}'`,
+      `[ -f '${tmp}/slow' ] && sleep 1`,
+      `cat '${out}'; cat '${err}' >&2`,
+      `exit $(cat '${tmp}/code' 2>/dev/null || echo 0)`,
+    ].join("\n") + "\n", { mode: 0o755 })
+    return file
+  }
+  const current = fakeAgy("agy-1.5.22", "1.5.22")
+  const old = fakeAgy("agy-1.5.21", "1.5.21")
+  const runs = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean) : [])
+  const said = ({ stdout = "", stderr = "", code = 0 } = {}) => {
+    fs.writeFileSync(out, stdout)
+    fs.writeFileSync(err, stderr)
+    fs.writeFileSync(path.join(tmp, "code"), String(code))
+    fs.rmSync(log, { force: true })
+  }
+  const usage = async (i = id) => (await AgyTuiPlugin()).auth.usage(async () => ({ type: "oauth", key: `agy-tui:${i}`, metadata: { agyHome: i } }), {})
+
+  beforeAll(() => {
+    for (const i of [id, other]) {
+      fs.mkdirSync(path.dirname(tokenFile(homeOf(i))), { recursive: true })
+      fs.writeFileSync(tokenFile(homeOf(i)), "")
+    }
+    fs.writeFileSync(path.join(homeOf(id), "magpie-models.json"), JSON.stringify({ version: 1, fetchedAt: 1, list: ROWS }))
+    set("XDG_STATE_HOME", state)
+    set("AGY_PATH", current)
+  })
+  afterAll(() => {
+    for (const [k, v] of Object.entries(saved)) v === undefined ? delete process.env[k] : (process.env[k] = v)
+    fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  test("agy's own `agy usage`, in the account's home: each pool's windows, and each model of agy-tui's list reading its pool", async () => {
+    said({ stdout: JSON.stringify(REPORT) })
+    const u = await usage()
+    const [run] = runs()
+    expect(runs()).toHaveLength(1)
+    const [args, home, cwd] = run.split(" | ")
+    expect(args).toBe("usage --output-format json")
+    expect(home).toBe(homeOf(id))
+    expect(cwd).not.toBe(homeOf(id))
+    expect(fs.existsSync(cwd)).toBe(false) // its folder is gone after
+    expect(u.error).toBeUndefined()
+    expect(u.signIn).toBe("kept")
+    const pools = u.windows.filter((w) => !w.model)
+    expect(pools.map((w) => [w.pool, w.name, w.used])).toEqual([
+      ["Gemini", "7 days", 0], ["Gemini", "5 hours", 0], ["Claude & GPT", "7 days", 66.394961], ["Claude & GPT", "5 hours", 0],
+    ])
+    expect(pools.every((w) => w.aside)).toBe(true)
+    // a model agy-tui lists once (efforts.mjs) is the window's model, its
+    // levels' ids beside it, as the ids magpie keeps as its former ones
+    const opus = u.windows.find((w) => w.model === "claude-opus-5-5")
+    expect(opus).toMatchObject({ name: "Claude Opus 5.5", family: "Claude", pool: "Claude & GPT", used: 66.394961, resetsAt: "2026-11-20T09:01:10.000Z", span: 7 * 24 * 60 * 60 })
+    expect(opus.models).toEqual(["claude-opus-5-5", "claude-opus-5-5-high", "claude-opus-5-5-low", "claude-opus-5-5-medium"])
+    expect(u.windows.find((w) => w.model === "gemini-3.8-flash").models).toEqual(["gemini-3.8-flash", "gemini-3.8-flash-high", "gemini-3.8-flash-low"])
+    // Orchestrator, which agy-tui doesn't serve, gets no window
+    expect(u.windows.some((w) => /orchestrator/.test(w.model ?? ""))).toBe(false)
+  })
+
+  test("an account with no list kept still reads its pools; one account's list never names another's windows", async () => {
+    said({ stdout: JSON.stringify(REPORT) })
+    const [a, b] = await Promise.all([usage(id), usage(other)])
+    expect(runs().map((r) => r.split(" | ")[1]).sort()).toEqual([homeOf(other), homeOf(id)].sort())
+    expect(a.windows.some((w) => w.model === "claude-opus-5-5")).toBe(true)
+    expect(b.windows.some((w) => w.model)).toBe(false)
+    expect(b.windows.filter((w) => !w.model)).toHaveLength(4)
+  })
+
+  test("two reads of one account at once run one agy", async () => {
+    said({ stdout: JSON.stringify(REPORT) })
+    fs.writeFileSync(path.join(tmp, "slow"), "")
+    try {
+      const [a, b] = await Promise.all([usage(), usage()])
+      expect(runs()).toHaveLength(1)
+      expect(a).toEqual(b)
+    } finally {
+      fs.rmSync(path.join(tmp, "slow"), { force: true })
+    }
+  })
+
+  test("agy before 1.5.22 has no `agy usage`: it is not read, never through print mode, and the user is told to update", async () => {
+    set("AGY_PATH", old)
+    try {
+      said({ stdout: JSON.stringify(REPORT) })
+      const u = await usage()
+      expect(runs()).toEqual([])
+      expect(u).toMatchObject({ windows: [], signIn: "kept" })
+      expect(u.error).toMatch(/agy 1\.5\.21 has no `agy usage`, which came in agy 1\.5\.22.*agy update/)
+    } finally {
+      set("AGY_PATH", current)
+    }
+  })
+
+  test("a signed-out account is told to sign in again, and agy isn't run", async () => {
+    const gone = "fedcba9876543210"
+    fs.mkdirSync(homeOf(gone), { recursive: true })
+    said({ stdout: JSON.stringify(REPORT) })
+    const u = await usage(gone)
+    expect(runs()).toEqual([])
+    expect(u).toMatchObject({ windows: [], signIn: "expired" })
+    expect(u.error).toMatch(/sign in again/)
+  })
+
+  test("agy saying the sign-in is gone marks it expired; another failure is said and keeps it", async () => {
+    said({ stderr: "Error: not logged in. Please log in.", code: 1 })
+    expect(await usage()).toMatchObject({ windows: [], signIn: "expired", error: expect.stringMatching(/sign in to it again/) })
+    // agy 1.5.22 prints a failed request to stderr alone, exiting 0
+    said({ stderr: "Error: connection reset" })
+    expect(await usage()).toMatchObject({ windows: [], signIn: "kept", error: expect.stringMatching(/network/) })
+    said({ stdout: JSON.stringify({ status: "ERROR", error: "Eligibility check failed: not eligible" }) })
+    expect(await usage()).toMatchObject({ windows: [], signIn: "kept", error: expect.stringMatching(/not eligible/) })
+    // a report with nothing measured is no reading of 0% or 100%
+    said({ stdout: JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups: [{ name: "Gemini Models", buckets: [{ id: "g", window: "weekly" }] }] } } }) })
+    expect(await usage()).toMatchObject({ windows: [], signIn: "kept", error: expect.stringMatching(/Limits not available/) })
+  })
+})

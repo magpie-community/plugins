@@ -14,6 +14,15 @@ over Anthropic's Messages API. Provider id: `zcode`.
     account's default project, or makes it if it isn't there, as ZCode does.
     Requests go to `api.z.ai/api/anthropic` or
     `open.bigmodel.cn/api/anthropic`.
+  - A key it makes is made for the coding plan (`usageScene: 1`), as
+    ZCode 4.0 makes it.
+  - Since 0.1.77, when the site refuses to copy the key's secret (BigModel
+    answers 403 「请求地址不允许访问」), the plugin does what ZCode 4.0 does
+    for every key: it keeps where the key is and asks a short-lived project
+    access token for it (`POST …/api_keys/<id>/access_tokens`, with
+    `clientType: "zcode"`), and asks a new one two minutes before it ends.
+    The token is never saved; the ZCode app's sign-in and a team seat take
+    it the same way.
   - If the account has no plan of its own, it looks for a seat on a team's
     plan and uses that team project's `zcode-team-api-key`.
   - Failing both, it uses ZCode's free **Start Plan**, served by zcode.z.ai
@@ -59,6 +68,18 @@ over Anthropic's Messages API. Provider id: `zcode`.
     when it is a UUID, else as a UUID made from it, so the vendor sees
     only ZCode's format; with none, a UUID made from the device. The same
     id is `metadata.user_id`'s `session_id`, as in ZCode's requests.
+- **ZCode: Z.ai China (国内) GLM Coding Plan**
+  - ZCode's China sign-in (国内, ZCode 3.18 and later): zcode.z.ai opens
+    the same flow with `zai_cn`, and the browser signs in at
+    `zchat.z.ai`. It is an account apart from chat.z.ai's, even with the
+    same email or phone number.
+  - Its plans are the BigModel account's that ZCode links to it by phone
+    number: the plugin takes that account's `zcode-api-key` (or a team
+    seat's) and sends requests to `open.bigmodel.cn/api/anthropic`, as the
+    BigModel sign-in does.
+  - With no BigModel account linked, it uses ZCode's Start Plan; with no
+    Start Plan either, it says so and to subscribe at
+    bigmodel.cn/glm-coding with the same phone number.
 - **ZCode: a team's GLM Coding Plan**
   - For an account with a plan of its own and a seat on a team's plan
     (#285). The sign-ins above take the account's own plan, as ZCode does
@@ -73,7 +94,10 @@ over Anthropic's Messages API. Provider id: `zcode`.
     models and allowance. Plain models spend the team plan; trial entries
     spend the personal gift, with no fallback to the team on refusal.
 - **ZCode app's sign-in**
-  - Uses the account the ZCode app on this computer is signed in to. For
+  - Uses the account the ZCode app on this computer is signed in to, its
+    China sign-in too: then the plan's key is read with the BigModel
+    account ZCode linked to it, only while that link is the signed-in
+    account's. For
     every request it reads ZCode's own credentials (`~/.zcode/v2`), so it
     follows ZCode as it signs in again, renews its session or switches to a
     team's plan, but only while ZCode is signed in to that same account.
@@ -108,6 +132,25 @@ In OpenCode's `auth.json` (magpie: `plugin-auth.json`), under `zcode`:
   - `access` is the key.
   - `refresh` is JSON holding the site, the endpoint, the key, ZCode's
     token, the team project, the plan and a device id of this plugin's own.
+    A key whose secret the site won't copy is kept as its location (`loc`)
+    and the sign-in's token instead, with `key` empty.
+  - `refresh` may also hold `computer`: `{platform, arch, osVersion,
+    language, timezone}`, the computer the sign-in's requests are sent as
+    (platform `darwin`, `win32` or `linux`; arch `arm64` or `x64`). When it
+    is there and whole, a Start Plan request's platform, OS, language and
+    timezone headers, the prompt's platform and OS lines, the day in its
+    first turn and the marketing touch go as that computer's; without it,
+    or with a field missing or not valid, they are the plugin's own
+    computer's. The ZCode app's sign-in keeps a `computer` it was signed in
+    with (nothing here writes one; an import or the registrar may add it to
+    `refresh` by hand).
+    The trade-off: the prompt's Platform and OS Version lines then name a
+    computer the agent's tools don't run on, so a model told `win32` while
+    the tools run on macOS may answer in PowerShell. The headers and the
+    marketing touch are the parts that must match the sign-in's computer;
+    leave `computer` out when the prompt should describe this machine.
+    ZCode's environment also has a Shell line, which is left out here: the
+    agent's shell isn't known to the plugin.
 - **A pasted key** is kept as an `api` entry, with the site in `metadata`.
 
 The plugin never writes ZCode's own credential store. It reads it only for

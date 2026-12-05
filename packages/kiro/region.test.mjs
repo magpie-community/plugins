@@ -145,6 +145,53 @@ test("each region's credits are shown, and their sum is the account's", async ()
   ])
 })
 
+// A promotion's bonus credits (re:Invent's, as Get-Usage-Limits gives
+// them: no bonusType) with each region's month used up: the account goes
+// on on the bonus, so the sum says credits, as one region's own month does
+// (readUsage). With the bonus spent the sum stops the account as before.
+test("both regions' months used up with a bonus left: the sum goes on on credits", async () => {
+  const promo = (over = {}) => ({ bonusCode: "PROMO#0", bonusType: null, displayName: "Kiro re:Invent bonus credits",
+    description: "Usage credits granted via a promotion", status: "ACTIVE", currentUsage: 320, usageLimit: 10000,
+    expiresAt: RESET + 31 * 86400, redeemedAt: RESET - 30 * 86400, ...over })
+  const spent = (bonus) => {
+    const l = limits(2000, { overage: false })
+    l.usageBreakdownList[0].bonuses = [bonus]
+    return l
+  }
+  kiro({ usage: { "us-east-1": spent(promo()), "eu-central-1": spent(promo()) } })
+  const u = await (await hooks()).auth.usage(async () => auth())
+  expect(u.windows[0]).toMatchObject({ name: "Credits", amount: 4000, limit: 4000, used: 100, aside: true, credits: true })
+  expect(u.windows.find((w) => w.name === "Kiro re:Invent bonus credits")).toMatchObject({ amount: 320, limit: 10000, runsOut: 9680, aside: true })
+  // one region still has room: the sum isn't used up and says nothing of credits
+  kiro({ usage: { "us-east-1": spent(promo()), "eu-central-1": limits(500, { overage: false }) } })
+  const room = (await (await hooks()).auth.usage(async () => auth())).windows[0]
+  expect(room.credits).toBeUndefined()
+  expect(room.aside).toBeUndefined()
+  // one region's bonus lapses before the month's reset: the sum is set
+  // aside only, as one region's own month is, so that bonus isn't asked
+  // last and lost
+  const next = Math.trunc(Date.now() / 1000) + 20 * 86400
+  const renewing = (bonus) => {
+    const l = spent(bonus)
+    l.nextDateReset = l.usageBreakdownList[0].nextDateReset = next
+    return l
+  }
+  const outlasts = promo({ expiresAt: next + 31 * 86400 })
+  kiro({ usage: { "us-east-1": renewing(outlasts), "eu-central-1": renewing(outlasts) } })
+  expect((await (await hooks()).auth.usage(async () => auth())).windows[0]).toMatchObject({ used: 100, aside: true, credits: true })
+  kiro({ usage: { "us-east-1": renewing(outlasts), "eu-central-1": renewing(promo({ expiresAt: next - 5 * 86400 })) } })
+  const soon = (await (await hooks()).auth.usage(async () => auth())).windows[0]
+  expect(soon).toMatchObject({ name: "Credits", used: 100, aside: true })
+  expect(soon.credits).toBeUndefined()
+  // the bonus spent: the account is spent
+  const gone = promo({ status: "EXHAUSTED", currentUsage: 10000 })
+  kiro({ usage: { "us-east-1": spent(gone), "eu-central-1": spent(gone) } })
+  const all = (await (await hooks()).auth.usage(async () => auth())).windows[0]
+  expect(all).toMatchObject({ name: "Credits", used: 100 })
+  expect(all.credits).toBeUndefined()
+  expect(all.aside).toBeUndefined()
+})
+
 test("a region used up per the usage read is skipped by the next request", async () => {
   const seen = kiro({ usage: { "us-east-1": limits(12000), "eu-central-1": limits(100) } })
   const h = await hooks()
@@ -218,7 +265,7 @@ test("a region not enabled is shown so, pointed out near the end, and named when
   const u = await (await hooks()).auth.usage(async () => auth())
   expect(u.windows[1]).toMatchObject({ amount: 8500, limit: 10000 })
   expect(u.windows[1].display).toContain("eu-central-1 not enabled: ask your admin to enable it")
-  expect(u.windows[4]).toMatchObject({ name: "Credits (eu-central-1)", display: "not enabled", aside: true })
+  expect(u.windows[2]).toMatchObject({ name: "Credits (eu-central-1)", display: "not enabled", aside: true })
 
   const seen = kiro({ profiles: { "us-east-1": [US] }, chat: { "us-east-1": USED_UP } })
   const r = await ask(await hooks(), auth())
@@ -233,9 +280,30 @@ test("the region enabled comes before the one not enabled, whichever it is", asy
   expect(u.windows.map((w) => [w.name, w.display])).toEqual([
     ["Credits", "2000 / 2000"],
     ["Overage", "744.89 / 10000"],
-    ["Credits (eu-central-1)", "2000 / 2000"],
-    ["Overage (eu-central-1)", "744.89 / 10000"],
     ["Credits (us-east-1)", "not enabled"],
+  ])
+})
+
+// skytechfyh (#1845): a Kiro Power account (10000 credits, no overage) whose
+// organization enabled us-east-1 alone, 450.88 used. The card showed 积分 and
+// Credits (us-east-1) both 9,549.12 / 10,000, the curve two lines of one
+// meter and the credits a day two rows, the second 0. The sum is the one
+// region's month, so it is shown once.
+test("one region enabled: its credits are shown once, as the account's", async () => {
+  kiro({ profiles: { "us-east-1": [US] }, usage: { "us-east-1": { ...limits(450.88, { overage: false }),
+    usageBreakdownList: [{ ...limits(0).usageBreakdownList[0], currentUsageWithPrecision: 450.88, usageLimitWithPrecision: 10000, usageLimit: 10000 }] } } })
+  const u = await (await hooks()).auth.usage(async () => auth())
+  expect(u.windows.map((w) => [w.name, w.display, w.aside])).toEqual([
+    ["Credits", "450.88 / 10000", undefined],
+    ["Credits (eu-central-1)", "not enabled", true],
+  ])
+  expect(u.windows.filter((w) => w.amount === 450.88)).toHaveLength(1)
+  // pinned to one of two enabled regions: that region is the sum, the other shown only
+  kiro({ usage: { "us-east-1": limits(500, { overage: false }), "eu-central-1": limits(700, { overage: false }) } })
+  const v = await (await hooks([], { "eu-central-1-only": true })).auth.usage(async () => auth())
+  expect(v.windows.map((w) => [w.name, w.display, w.aside])).toEqual([
+    ["Credits", "700 / 2000", undefined],
+    ["Credits (us-east-1)", "500 / 2000", true],
   ])
 })
 

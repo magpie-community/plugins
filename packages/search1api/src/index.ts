@@ -56,6 +56,19 @@ export const Search1APIPlugin = async (input: PluginInput, options: Options = {}
     additionalProperties: false,
   };
 
+  // The account magpie picked is the one sent, so a refusal rests the
+  // account that was refused. The option or environment key is used only
+  // where magpie gives no account (a host without getAuth).
+  async function pickedToken(ctx: { abort: AbortSignal; getAuth?: () => Promise<StoredAuth | undefined> }) {
+    if (ctx.getAuth) {
+      const auth = await ctx.getAuth();
+      if (auth?.type === "api" && auth.key) return auth.key;
+      if (auth?.type === "oauth" && auth.access) return auth.access;
+      throw new Error("Not signed in to Search1API.");
+    }
+    return (await credentials.token(ctx.abort)).token;
+  }
+
   // magpie's web search (Settings › Models › Web search): the account magpie
   // picked, already renewed, comes from ctx.getAuth(). Errors keep their HTTP
   // status so magpie rests that account and asks the next search API.
@@ -64,17 +77,7 @@ export const Search1APIPlugin = async (input: PluginInput, options: Options = {}
     ctx: { abort: AbortSignal; getAuth?: () => Promise<StoredAuth | undefined> },
   ) {
     if (typeof query !== "string" || !query.trim()) throw new Error("query is required.");
-    // The account magpie picked is the one sent, so a refusal rests the
-    // account that was refused. The option or environment key is used only
-    // where magpie gives no account (a host without getAuth).
-    let token: string | undefined;
-    if (ctx.getAuth) {
-      const auth = await ctx.getAuth();
-      if (auth?.type === "api" && auth.key) token = auth.key;
-      else if (auth?.type === "oauth" && auth.access) token = auth.access;
-      else throw new Error("Not signed in to Search1API.");
-    }
-    token ??= (await credentials.token(ctx.abort)).token;
+    const token = await pickedToken(ctx);
     const n = Math.trunc(Number(count));
     const result = await request(baseUrl, "search", token, {
       query: query.trim(),
@@ -87,6 +90,24 @@ export const Search1APIPlugin = async (input: PluginInput, options: Options = {}
       .filter((r): r is Record<string, unknown> => !!r && typeof r === "object")
       .map((r) => ({ title: text(r.title), url: text(r.link), text: text(r.snippet), age: text(r.published_date) }))
       .filter((r) => r.url);
+  }
+
+  // magpie's page reader (Settings › Models › Web search › Read pages with):
+  // web_fetch hands a public page's URL here, and Search1API's /crawl reads
+  // it. magpie cuts the text and falls back to its own fetch on an error, so
+  // a refusal keeps its status and an empty page is returned empty.
+  async function readPage(
+    { url }: { url?: unknown },
+    ctx: { abort: AbortSignal; getAuth?: () => Promise<StoredAuth | undefined> },
+  ) {
+    if (typeof url !== "string" || !/^https?:\/\//i.test(url)) throw new Error("url must be an http(s) URL.");
+    const token = await pickedToken(ctx);
+    const result = await request(baseUrl, "crawl", token, { url }, ctx.abort) as { results?: unknown };
+    const page = result?.results && typeof result.results === "object" && !Array.isArray(result.results)
+      ? result.results as Record<string, unknown>
+      : {};
+    const text = (v: unknown) => (typeof v === "string" ? v : "");
+    return { title: text(page.title), url: text(page.link) || url, text: text(page.content) };
   }
 
   return {
@@ -106,7 +127,7 @@ export const Search1APIPlugin = async (input: PluginInput, options: Options = {}
       refresh: (auth: StoredOAuth) => credentials.renew(auth),
     },
     search: {
-      search1api: { name: "Search1API", auth: PROVIDER, execute: webSearch },
+      search1api: { name: "Search1API", auth: PROVIDER, execute: webSearch, read: readPage },
     },
     tool: {
       search: tool("search",
