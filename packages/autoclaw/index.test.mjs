@@ -4687,3 +4687,38 @@ test("paste login: the pasted credential reaches chat with its token and names n
     expect(chat.text.toLowerCase()).not.toContain("magpie")
   } finally { up.restore() }
 })
+
+// 评审复现的两个洞：profile 的信封回 410000 却带着空 data，以及 code:0 却没有任何身份
+// 字段——两种都不是「上游确认了这个 token」，不能凭一个空对象放行。
+test("paste login: a 410000 profile envelope carrying an empty data object is rejected", async () => {
+  const up = pasteUpstream({
+    wallets: UNAUTH,
+    profile: () => Response.json({ code: 410000, msg: "Please log in to continue.", data: {} }),
+  })
+  try {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    const started = await pasteOf(hooks).authorize({ accessToken: "not-a-jwt", refreshToken: "" })
+    let threw
+    try { await started.callback() } catch (e) { threw = e }
+    expect(threw).toBeInstanceOf(Error)
+    expect(threw.message).toContain("已被上游拒绝")
+    expect(up.sent.some((r) => r.url.pathname === "/userapi/v1/user-profile")).toBe(true)
+  } finally { up.restore() }
+})
+
+test("paste login: a code 0 profile that names no user is rejected", async () => {
+  for (const data of [{}, { user_id: "", user_name: "", user_phone: "" }]) {
+    const up = pasteUpstream({
+      wallets: UNAUTH,
+      profile: () => Response.json({ code: 0, msg: "ok", data }),
+    })
+    try {
+      const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+      const started = await pasteOf(hooks).authorize({ accessToken: "not-a-jwt", refreshToken: "" })
+      let threw
+      try { await started.callback() } catch (e) { threw = e }
+      expect(threw).toBeInstanceOf(Error)
+      expect(threw.message).toContain("已被上游拒绝")
+    } finally { up.restore() }
+  }
+})

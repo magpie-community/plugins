@@ -2128,13 +2128,18 @@ async function fetchUserProfile(accessToken, base, deviceId, refreshToken) {
     });
     if (!res.ok) return null;
     const env = await res.json().catch(() => null);
+    // 上游对无效 token 回的是 HTTP 200 + {"code":410000,…}，data 仍可能是个 {}：
+    // 只看 res.ok 与 data 是对象，会把「没有身份」当成「取到了身份」。
+    if (env?.code !== 0) return null;
     const d = env?.data;
     if (!d || typeof d !== "object") return null;
-    return {
+    const profile = {
       userId: nonEmptyString(d.user_id),
       name: nonEmptyString(d.user_name),
       phone: nonEmptyString(d.user_phone),
     };
+    // 没有一个字段能认出是谁：这不是一份身份
+    return profile.userId || profile.name || profile.phone ? profile : null;
   } catch {
     return null;
   }
