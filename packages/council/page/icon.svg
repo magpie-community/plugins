@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Magpie Council">
+  <title>Magpie Council</title>
+  <defs>
+    <linearGradient id="bg" x1="10" y1="6" x2="118" y2="124" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1a274d"/>
+      <stop offset="48%" stop-color="#101831"/>
+      <stop offset="100%" stop-color="#080d1b"/>
+    </linearGradient>
+    <radialGradient id="bloom" cx="64" cy="66" r="46" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366f1" stop-opacity="0.48"/>
+      <stop offset="42%" stop-color="#38bdf8" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#080d1b" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="starGlow" cx="64" cy="66.5" r="22" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#c7d2fe" stop-opacity="0.42"/>
+      <stop offset="55%" stop-color="#818cf8" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#818cf8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="14" y1="8" x2="114" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.28"/>
+      <stop offset="50%" stop-color="#a5b4fc" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="arc1" x1="78" y1="34" x2="100" y2="72" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.94"/>
+      <stop offset="100%" stop-color="#34d399" stop-opacity="0.94"/>
+    </linearGradient>
+    <linearGradient id="arc2" x1="84" y1="98" x2="44" y2="98" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.94"/>
+      <stop offset="52%" stop-color="#818cf8" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#fbbf24" stop-opacity="0.94"/>
+    </linearGradient>
+    <linearGradient id="arc3" x1="28" y1="72" x2="50" y2="34" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fbbf24" stop-opacity="0.94"/>
+      <stop offset="52%" stop-color="#a78bfa" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.94"/>
+    </linearGradient>
+    <linearGradient id="seatA" x1="56" y1="22" x2="72" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7dd3fc"/>
+      <stop offset="100%" stop-color="#0284c7"/>
+    </linearGradient>
+    <linearGradient id="seatB" x1="25" y1="75" x2="42" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fde68a"/>
+      <stop offset="100%" stop-color="#ea580c"/>
+    </linearGradient>
+    <linearGradient id="seatC" x1="86" y1="75" x2="103" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6ee7b7"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <linearGradient id="star" x1="52" y1="51" x2="76" y2="82" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#e0e7ff"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Squircle container with subtle glass rim (sharp on both dark & light themes) -->
+  <rect x="2" y="2" width="124" height="124" rx="28" fill="url(#bg)"/>
+  <rect x="2" y="2" width="124" height="124" rx="28" fill="url(#bloom)"/>
+  <rect x="3" y="3" width="122" height="122" rx="27" fill="none" stroke="url(#rim)" stroke-width="1.6"/>
+
+  <!-- Subtle cross-examination triangle linking all seats -->
+  <path d="M64 33 L33.7 85.5 L94.3 85.5 Z" fill="none" stroke="#c7d2fe" stroke-opacity="0.16" stroke-width="1.8" stroke-linejoin="round"/>
+
+  <!-- Sculpted roundtable consensus arcs with crisp negative-space gaps around seats -->
+  <g fill="none" stroke-width="5.2" stroke-linecap="round">
+    <path d="M79.9 36.8 A35 35 0 0 1 99.0 69.8" stroke="url(#arc1)"/>
+    <path d="M83.1 97.4 A35 35 0 0 1 44.9 97.4" stroke="url(#arc2)"/>
+    <path d="M29.0 69.8 A35 35 0 0 1 48.1 36.8" stroke="url(#arc3)"/>
+  </g>
+
+  <!-- Three distinct council seat discs -->
+  <circle cx="64" cy="33" r="10.6" fill="url(#seatA)"/>
+  <circle cx="64" cy="33" r="10" fill="none" stroke="#ffffff" stroke-opacity="0.34" stroke-width="1.2"/>
+
+  <circle cx="33.7" cy="85.5" r="10.6" fill="url(#seatB)"/>
+  <circle cx="33.7" cy="85.5" r="10" fill="none" stroke="#ffffff" stroke-opacity="0.34" stroke-width="1.2"/>
+
+  <circle cx="94.3" cy="85.5" r="10.6" fill="url(#seatC)"/>
+  <circle cx="94.3" cy="85.5" r="10" fill="none" stroke="#ffffff" stroke-opacity="0.34" stroke-width="1.2"/>
+
+  <!-- Soft radial glow + central verdict spark -->
+  <circle cx="64" cy="66.5" r="22" fill="url(#starGlow)"/>
+  <path d="M64 51 C66.1 60.4 70.1 64.4 79.5 66.5 C70.1 68.6 66.1 72.6 64 82 C61.9 72.6 57.9 68.6 48.5 66.5 C57.9 64.4 61.9 60.4 64 51 Z" fill="url(#star)"/>
+</svg>
