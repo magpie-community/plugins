@@ -7022,6 +7022,48 @@
       "latest": "0.1.0",
       "readme": "# @magpie-community/middleware-reserve\n\nTwo routings for [magpie](https://usemagpie.ai) that keep something in reserve. Pick one for a provider's accounts or keys, or for a routing group's members, and magpie's gateway tries them in the order it gives.\n\nInstall it from magpie's **Plugins › Discover**, or with `magpie plugin add @magpie-community/middleware-reserve`. While it is on, every routing picker offers `reserve/ceiling` and `reserve/accounts-first`. From the command line, a group takes one with:\n\n```sh\nmagpie group set <id> routing=reserve/ceiling\n```\n\n## Routings\n\n**`reserve/ceiling`** fills the accounts in the order listed, but keeps the last share of each one's allowance.\n\n- The first account takes requests until it has used `ceiling` percent of its allowance, then the next one takes over.\n- Once every account is past the ceiling, the least used goes first.\n- A seat whose allowance isn't known (an API key, or an account not read yet) counts as below the ceiling.\n- A seat resting after a failure goes last.\n\nUse it to keep, say, a fifth of your main account's week for when you're at its own app, while the gateway uses the rest.\n\n**`reserve/accounts-first`** puts subscriptions before API keys, so what you have paid for already goes first. A key that bills by the token is used only when no account can take the request.\n\n- Accounts go least used first.\n- Keys go by their weight, highest first, then by what they were sent lately.\n- Seats resting after a failure go last.\n\n## Options\n\n```json\n{ \"ceiling\": 80 }\n```\n\n`ceiling` is the percent of an account's allowance past which `reserve/ceiling` moves on, from 1 to 100. It is 80 when none is set. Set it under **Plugins › Installed › Options**, or with `magpie plugin options reserve '{\"ceiling\": 70}'`.\n\n## Test\n\n`strategies.json` holds the cases: seats in, the order wanted out. `reserve.test.mjs` runs them with `checkStrategies()` from `scripts/middleware.mjs`, and checks that each answer is a permutation of the seats.\n\n```sh\nbun test packages/reserve\n```\n\n中文：两种为账号留余量的路由。`reserve/ceiling` 按列出的顺序使用账号，每个账号用到额度的 `ceiling`%（默认 80）就换下一个，全部超过后用得最少的优先；`reserve/accounts-first` 订阅账号优先于按量计费的 API key，key 按权重排序。休息中的总是排最后。\n"
     },
+    "@magpie-community/middleware-service-tier": {
+      "versions": {
+        "0.1.1": {
+          "file": "tgz/magpie-community-middleware-service-tier-0.1.1.tgz",
+          "integrity": "sha512-IDXZf61npXnVaqkpjNz/HUWNPjcjRz3+w58OtJU6996KLPqL0VCJujwnJk4L7QoZC9NgF3Mcq+nXKF0boAzVIw==",
+          "time": "2026-12-05T16:42:13.721Z",
+          "manifest": {
+            "name": "@magpie-community/middleware-service-tier",
+            "version": "0.1.1",
+            "description": "Sub2API's OpenAI Fast/Flex policy as magpie gateway middleware: pass, filter, block or force the service_tier of Chat and Responses requests",
+            "type": "module",
+            "files": [
+              "service-tier.middleware.js",
+              "README.md"
+            ],
+            "keywords": [
+              "magpie",
+              "magpie-middleware",
+              "sub2api",
+              "service-tier",
+              "fast",
+              "flex",
+              "llm-gateway"
+            ],
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/service-tier"
+            },
+            "magpie": {
+              "middleware": "./service-tier.middleware.js",
+              "options": {
+                "policy": "pass"
+              }
+            }
+          }
+        }
+      },
+      "latest": "0.1.1",
+      "readme": "# @magpie-community/middleware-service-tier\n\nSub2API's **OpenAI Fast/Flex 策略** (its 系统设置 → 网关服务 → OpenAI Fast/Flex policy) as [magpie](https://usemagpie.ai) gateway middleware. One switch decides whether the `service_tier` an agent asks for reaches the provider: passed through, taken out, turned away, or forced to a tier of your own — on every OpenAI Chat and Responses request magpie routes, whichever provider serves it.\n\nInstall it from magpie's **Plugins › Discover**, or with `magpie plugin add @magpie-community/middleware-service-tier`. Then set its options under **Plugins › Installed › Options**, or with `magpie plugin options service-tier '<json>'`. The built-in `middleware` plugin has to be on (it is by default).\n\n## Options\n\n```json\n{ \"policy\": \"pass\" }\n```\n\n| `policy` | |\n|---|---|\n| `pass` | The default: the request goes as it came. magpie itself has already read Codex's `fast` word as `priority` before the middleware runs. |\n| `filter` | The `service_tier` field is taken out: every request goes at the usual speed. |\n| `block` | A request asking a Fast/Flex tier — `priority` (and `fast`), `flex` or `ultrafast` — is turned away with 403 and a message naming the tier; `message` in the options says your own. A request asking no tier, or a standard one (`default`, `auto`), goes on. |\n| `force_default` | The same as `filter`, spelt as a forced tier. |\n| `force_priority` | Every request asks for Codex's Fast, `service_tier: \"priority\"`. Billed higher — about 2× OpenAI's standard rate on its prices — and the force covers every provider the gateway serves on those APIs, not only OpenAI's. |\n| `force_flex` | Every request asks for OpenAI's Flex processing, `service_tier: \"flex\"`: the cheaper lane (about half of OpenAI's standard rate), but slower, and it can be refused when capacity is short. Covers every provider on those APIs the same way. |\n| `force_ultrafast` | Every request asks for Ultrafast, `service_tier: \"ultrafast\"`. Billed about 6× OpenAI's standard rate; covers every provider on those APIs. |\n\nA policy magpie doesn't know is read as `pass`, so a typo changes nothing.\n\n## Where it sits\n\n`service_tier` is the OpenAI APIs' field, so the middleware acts on Chat and Responses requests alone; Anthropic's `speed` and Gemini's options are other things and are left alone. It runs after magpie's own tier settings (Codex's service tier, a gateway key's), so the policy has the last word on what the client asked for. What it can't reach: a model's Fast pick and a provider's own `extraBody` add their tier later, closer to the provider; a turn on the user's own ChatGPT sign-in, on Codex's `/backend-api/codex` route, runs the request hooks and never reaches the middleware at all — so `block` is not a spending cap. magpie also still takes away a tier an upstream refuses. Closing these needs core ([yetone/magpie#8853](https://github.com/yetone/magpie/issues/8853)).\n\n## Recipes\n\n- Serve everything at the usual speed: `{\"policy\": \"filter\"}`.\n- Turn away what agents ask for themselves: `{\"policy\": \"block\"}`. Not a spending cap — see [Where it sits](#where-it-sits) for what still sends a tier without the middleware.\n- Ask for the cheaper, slower Flex lane on everything: `{\"policy\": \"force_flex\"}` (about half of OpenAI's standard rate; refused when capacity is short).\n- Give a team priority processing without letting them choose: `{\"policy\": \"force_priority\"}` (about 2× OpenAI's standard rate, and on every provider the gateway serves on those APIs).\n\nFor anything conditional — one policy for one model, one agent, one provider — use [param-override](../param-override) with `{\"operations\":[{\"path\":\"service_tier\",\"mode\":\"set\",\"value\":\"flex\"}]}` and its conditions.\n\n中文：Sub2API 的「OpenAI Fast/Flex 策略」作为 magpie 网关中间件：一个开关决定 agent 请求里的 `service_tier` 是透传、删除、拒绝还是强制改写，作用于 magpie 所路由的 OpenAI Chat/Responses 请求。不作用于 Codex 自有 ChatGPT 登录的请求，所以 `block` 不是花费上限；`force_priority` 约为 OpenAI 标准价的 2 倍，`force_ultrafast` 约 6 倍。\n"
+    },
     "@magpie-community/middleware-session-title": {
       "versions": {
         "0.1.0": {
