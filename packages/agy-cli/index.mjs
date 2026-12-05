@@ -2685,6 +2685,13 @@ class Turn {
     this.accountedPrompts = new Set()
     this.stepUsageReconciled = false
     this.sawGenerationOutput = false
+    // What magpie has been asked to book of this turn's responses
+    // (bookedOf), what its estimated tool steps told and left to the final
+    // response to book (held), and whether that final settled: a turn
+    // whose final never did leaves what it held to the next (withOwed).
+    this.booked = { input: 0, read: 0, write: 0, output: 0 }
+    this.held = { input: 0, read: 0, write: 0, output: 0 }
+    this.finalSettled = false
     let settle
     this.settled = new Promise((resolve) => { settle = resolve })
     this.settle = settle
@@ -2774,6 +2781,9 @@ class Turn {
     if (step.settled) return
     step.settled = true
     step.usage = usage
+    const booked = bookedOf(usage)
+    for (const key of COUNT_KEYS) this.booked[key] += Math.max(0, booked[key] - (step.carried?.[key] || 0))
+    if (final) this.finalSettled = true
     this.emittedOutputTokens = tokenCount(this.emittedOutputTokens + usage.output_tokens)
     if (!final) this.toolResponseCount++
     const total = usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens
@@ -3295,6 +3305,9 @@ class Proc {
     this.nativeWindow = undefined
     this.omittedHistoryTokens = 0
     this.stepUsageTrusted = true
+    // Turns that ended here; the next response books what agy counted of
+    // one whose final response never settled (owedUsage)
+    this.endedTurns = []
     this.configOptions = []
     this.configMethodUnsupported = false
     this.currentSelectionKey = null
@@ -3412,6 +3425,12 @@ class Proc {
     this.omittedHistoryTokens = 0
     this.lastCacheRatio = undefined
     this.nativeWindow = undefined
+    // agy's store is the session's (sessionDbPath): a generation an
+    // earlier conversation left unread lands in its own session's store,
+    // never the new one's, so its distrust (settleUsage) ends with it.
+    // Kept, it left every later conversation on this agy estimated
+    // (saiswj, plugins#1917).
+    this.stepUsageTrusted = true
     this.pendingFlattenedTurn = undefined
     this.deniedPermissions = 0
     this.deniedHooks = 0
@@ -4966,6 +4985,10 @@ class Proc {
     turn.lastToolStep = null
     if (turn.stepsFile && turn.promptCount > 0 && !turn.stepUsageReconciled) {
       this.stepUsageTrusted = false
+    }
+    if (!turn.finalSettled && COUNT_KEYS.some((key) => turn.held[key] > 0)) {
+      turn.endedModel = this.currentModel
+      this.endedTurns.push(turn)
     }
     turn.detach()
     clearTimeout(turn.timer)
@@ -10993,16 +11016,107 @@ async function settleUsage(proc, turn, step, content, result) {
   if (step.settled) return step.usage
   try {
     const measured = result?.stopReason === "cancelled" ? null : await measuredUsage(turn, step, content, result)
-    if (measured) return measured
+    if (measured) return withOwed(proc, turn, step, measured)
     // Any unconsumed generation from this turn (cancelled, timed out, locked, or
     // an empty `.pb` / unreadable store) could land after the next turn reads
     // MAX(idx) or keep costing 1s per turn. Stop trusting the store on this
     // process and fall back to bounded window estimates.
     turn.stepCursor = null
     if (turn.stepsFile) proc.stepUsageTrusted = false
-    return responseUsage(proc, turn, step, content, result)
+    const usage = responseUsage(proc, turn, step, content, result)
+    return withOwed(proc, turn, step, step.usageKind === "exact" ? usage : estimateBooked(turn, usage, result))
   } finally {
     turn.sawGenerationOutput = false
+  }
+}
+
+// An estimated response (responseUsage) is told the client as it is, a
+// window for its context meter, and booked as agy counted (saiswj,
+// plugins#1917). It went booked as told: each tool step of a generation
+// booked the whole window again, as the measured path did before 0.1.200.
+// A response before the prompt's end is told, not booked
+// (magpie_estimated): agy's count comes with the end. The final response
+// books agy's count for the turn, less what its earlier responses booked
+// (measured ones among them): what it tells beyond that is
+// magpie_estimated, what that has beyond it magpie_deferred. With no count
+// from agy (a cancel that reported none), each response is booked as it
+// told, as before: the final books the tool steps' windows it held too.
+function estimateBooked(turn, usage, result) {
+  if (result === undefined) {
+    const told = bookedOf(usage)
+    for (const key of COUNT_KEYS) turn.held[key] += told[key]
+    return bookAs(usage, { input: 0, read: 0, write: 0, output: 0 })
+  }
+  const counted = countedOf(result?.usage) ?? turnCounted(turn)
+  if (!counted) {
+    if (!COUNT_KEYS.some((key) => turn.held[key] > 0)) return usage
+    const told = bookedOf(usage)
+    return bookAs(usage, Object.fromEntries(COUNT_KEYS.map((key) => [key, told[key] + turn.held[key]])))
+  }
+  return bookAs(usage, Object.fromEntries(COUNT_KEYS.map((key) => [key, Math.max(0, counted[key] - turn.booked[key])])))
+}
+
+// A turn whose final response never settled (its client went away) booked
+// none of the tool steps it held; the next response on this agy, on the
+// same model, books them as magpie_deferred: agy's count for the turn less
+// what it booked, or with no count (a cancel that reported none) the
+// windows they told, as a tool step was booked before.
+function withOwed(proc, turn, step, usage) {
+  const ended = proc.endedTurns.splice(0)
+  const owed = { input: 0, read: 0, write: 0, output: 0 }
+  for (const done of ended) {
+    if (done === turn || done.finalSettled || done.endedModel !== proc.currentModel) continue
+    const counted = turnCounted(done)
+    for (const key of COUNT_KEYS) owed[key] += counted ? Math.max(0, counted[key] - done.booked[key]) : done.held[key]
+    done.finalSettled = true
+  }
+  if (!COUNT_KEYS.some((key) => owed[key] > 0)) return usage
+  step.carried = owed
+  const before = bookedOf({ magpie_deferred: usage.magpie_deferred })
+  return {
+    ...usage,
+    magpie_deferred: anthropicCounts(Object.fromEntries(COUNT_KEYS.map((key) => [key, before[key] + owed[key]]))),
+  }
+}
+
+// agy's count for a turn's prompts, when every prompt it sent was answered
+function turnCounted(turn) {
+  return turn.promptCount > 0 && turn.accountedPrompts.size >= turn.promptCount ? countedOf(turn.rawUsage) : null
+}
+
+// agy's ACP usage in bookedOf's keys, null when it counted nothing
+function countedOf(acp) {
+  if (!acp || typeof acp !== "object") return null
+  const parts = promptUsage(acp)
+  const counted = { input: parts.input, read: parts.read, write: parts.write, output: parts.output }
+  return COUNT_KEYS.some((key) => counted[key] > 0) ? counted : null
+}
+
+const COUNT_FIELDS = {
+  input: "input_tokens", read: "cache_read_input_tokens", write: "cache_creation_input_tokens", output: "output_tokens",
+}
+const COUNT_KEYS = Object.keys(COUNT_FIELDS)
+
+// What magpie books of a response's usage (Usage.billed): what it was told,
+// less what is marked magpie_estimated, plus what is marked magpie_deferred
+function bookedOf(usage) {
+  return Object.fromEntries(Object.entries(COUNT_FIELDS).map(([key, field]) => [key, Math.max(0,
+    tokenCount(usage?.[field]) - tokenCount(usage?.magpie_estimated?.[field]) + tokenCount(usage?.magpie_deferred?.[field]))]))
+}
+
+// usage as told, marked to be booked as target (bookedOf's keys)
+function bookAs(usage, target) {
+  const { magpie_estimated: _estimated, magpie_deferred: _deferred, ...told } = usage
+  const estimated = {}
+  const deferred = {}
+  for (const [key, field] of Object.entries(COUNT_FIELDS)) {
+    estimated[key] = Math.max(0, tokenCount(told[field]) - target[key])
+    deferred[key] = Math.max(0, target[key] - tokenCount(told[field]))
+  }
+  return {
+    ...told,
+    ...(COUNT_KEYS.some((key) => estimated[key] > 0) ? { magpie_estimated: anthropicCounts(estimated) } : {}),
+    ...(COUNT_KEYS.some((key) => deferred[key] > 0) ? { magpie_deferred: anthropicCounts(deferred) } : {}),
   }
 }
 

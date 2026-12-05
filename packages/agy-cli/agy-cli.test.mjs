@@ -70,6 +70,7 @@ for (const [name, mocks] of [
   ["restart-resume.mjs", false],
   ["idle-reuse.mjs", false],
   ["status-ending.mjs", false],
+  ["estimate-booked.mjs", false],
 ]) {
   test(`test/${name}`, () => {
     // bun's 5s default per test is a fixed wait these process-spawning tests
