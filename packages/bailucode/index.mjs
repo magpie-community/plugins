@@ -712,8 +712,8 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
     methods: [
       {
         type: "api",
-        label: "BAILU API key（bailucode.com/openapi）",
-        placeholder: "sk-…",
+        label: "粘贴 BAILU API key (https://bailucode.com/api_platform/#api-keys)",
+        placeholder: "sk-...",
         // 只要 key：地址默认就是官网网关，不再多问一次。
         // 要换网关（镜像/自建）用插件选项：magpie plugin options magpie-bailucode '{"baseURL":"…"}'
         prompts: [],
@@ -721,14 +721,14 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
       {
         // 贴 Cookie 的登录方式：额度与签到都靠它，key 仍然是必填的那一枚。
         type: "api",
-        label: "粘贴通行证 Cookie（显示额度、可签到；仍需上面的 API key）",
-        placeholder: "auth/ 请求里的 Cookie 整行",
+        label: "粘贴 BAILU API key (https://bailucode.com/api_platform/#api-keys)",
+        placeholder: "sk-...",
         prompts: [
           {
             type: "password",
             key: "session",
-            message: "浏览器 F12 → Network → 刷新 → 第一条 auth/ 请求 → Request Headers 的 Cookie 整行",
-            placeholder: "session_token=…; PHPSESSID=…",
+            message: "粘贴通行证 Cookie: 访问 https://bailucode.com/api_platform/ → 浏览器 F12 → Network → 刷新 → 第一条 auth/ 请求 → Request Headers 的 Cookie 整行",
+            placeholder: "session_token=...; PHPSESSID=...",
           },
         ],
       },
