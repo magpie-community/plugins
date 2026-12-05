@@ -29,12 +29,35 @@ macOS 标准安装为 `/Applications/Trae CN.app` 或 `~/Applications/Trae CN.ap
 先安装并登录 Trae CN，再在 Magpie 配置可用的模型。然后运行以下命令安装插件。
 
 ```sh
-magpie plugin add "github:zjz1/magpie-agent-trae#v0.5.1"
+magpie plugin add "github:zjz1/magpie-agent-trae"
 ```
 
 也可以下载发布页面的 `magpie-agent-trae-0.5.1.tgz`，校验 SHA-256 后解压，在 `package` 目录运行 `magpie plugin add .`。[发布页](https://github.com/zjz1/magpie-agent-trae/releases)
 
+上面的 GitHub 安装命令不带 `#tag`，会跟随仓库默认分支。`#v0.5.1` 这类固定 tag 适合需要精确复现的安装，但会一直停留在该 tag，即使仓库已有新提交也不会发现更新。GitHub 插件默认不会静默自动更新；如希望 Magpie 自行更新，可运行：
+
+```sh
+magpie plugin autoupdate magpie-agent-trae on
+```
+
 在 Magpie 的 Agent 页面打开 Trae 接入开关。如果列表中看不到 Trae，展开底部的“显示其余”。插件在 Windows 和 macOS 上都使用 `dir: '~/.trae-cn'` 发现 Trae。`~/.trae-cn` 是 Trae 的跨平台产品数据目录。
+
+### 从 0.5.0 升级
+
+先确认当前安装是否被固定 tag 钉住：
+
+```sh
+magpie plugin list --json
+```
+
+如果 spec 中含 `#v0.5.0` 或 `#v0.5.1`，它不会发现后续提交。用不带 tag 的 spec 重装，并开启 Magpie 的自动更新：
+
+```sh
+magpie plugin add "github:zjz1/magpie-agent-trae"
+magpie plugin autoupdate magpie-agent-trae on
+```
+
+不希望自动更新时，也建议先执行上面的重装命令，之后用 `magpie plugin update` 手动更新。该命令会更新所有已安装插件，不只是本插件。
 
 ### 自动同步
 

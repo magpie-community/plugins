@@ -14,18 +14,18 @@ A [magpie](https://usemagpie.ai) plugin that keeps **every computer's per-call u
 - **One dashboard for all computers**: Overview, Requests and Sessions tabs, like magpie's own usage page, with a year-long daily heatmap and breakdowns by computer, agent, model and provider. Ranges run from Today to All time, or pick your own dates.
 - **Counts each call once**: a call that was synced or forwarded through a gateway leaves several copies; they are merged into one call, credited to the computer that made it.
 - **Flags silent computers**: a computer that hasn't reported for 6 hours is marked on the page.
-- **Your data stays yours**: it lives only in your repo, with no third-party server. The token is never a plugin option and is redacted from logs and the page.
+- **Your data stays yours**: it lives only in your repo, with no third-party server. The token is kept in a file in the plugin's data dir, not in magpie's options, and is redacted from logs and the page.
 
 Useful on a single computer too: set it to "both" and its history no longer drops off after 90 days.
 
 ## Quick start
 
 1. **Install it on every computer**: in magpie, open Plugins → Discover, search for "Fleet Usage History" and click Install. Or run `magpie plugin add magpie-fleet-history`.
-2. **Make a repo and a token**: create a **private** GitHub repo (empty is fine) and a fine-grained token with *Contents: read and write* on that repo only. Save it to `credentials.json` on each computer, as shown under [Credentials](#credentials).
+2. **Make a repo and a token**: create a **private** GitHub repo (empty is fine) and a fine-grained token with *Contents: read and write* on that repo only. Paste it on each computer's setup screen (see [Credentials](#credentials)).
 3. **Pick a role on the page**: open "Fleet Usage History" in magpie's sidebar. The first time, it shows a setup screen.
    - The computer you look at the stats on: tick both, "Upload this machine's usage to the archive repo" and "Show every machine's usage here".
    - Every other computer: tick only "Upload this machine's usage to the archive repo".
-   - Give each the same archive repo (`owner/name`), and a friendly name if you like. After saving, the next screen says whether the token was found.
+   - Give each the same archive repo (`owner/name`), and a friendly name if you like. Paste the token under **GitHub token**. After saving, the next screen says whether the token was found.
 
 The first upload backfills that computer's full history, and data shows on the dashboard within minutes. **Settings** on the page brings the setup screen back to switch roles at any time.
 
@@ -38,7 +38,7 @@ A computer can be `both`. Each role switch is logged and kept in `role.json` in 
 
 ## Credentials
 
-The GitHub token is **never** an option (magpie stores plugin options in plain text). Create a fine-grained PAT with only *Contents: read and write* on the archive repo (read-only is enough for a computer that only views), and put it in the plugin's data dir as `credentials.json`:
+Create a fine-grained PAT with only *Contents: read and write* on the archive repo (read-only is enough for a computer that only views) and paste it under **GitHub token** on the plugin's setup screen (⚙ Settings). magpie stores plugin options in plain text, so the token only passes through them: the plugin moves it into `credentials.json` in its data dir as it starts, and the setup screen saves the options again without it. You can also write the file yourself:
 
 ```json
 { "githubToken": "<token>" }

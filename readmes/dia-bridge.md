@@ -1,5 +1,7 @@
 # dia-bridge
 
+[![M8ven Score](https://m8ven.ai/badge/mcp/dabinbinah/dia-bridge)](https://m8ven.ai/mcp/dabinbinah/dia-bridge?s=readme)
+
 > **先说清楚**：这是一套基于 **MCP** 的桥接方案，不是纯网络协议反代。因为目前 Dia 只有 macOS 和 Windows 桌面端（没有 Linux 版），所以跑 Dia 的机器必须是桌面系统——**当前版本已支持 macOS 与 Windows**，Linux 电脑可以把服务跑在 Mac 或 Windows 宿主机上，再通过 SSH 隧道或 Tailscale 远程连过来用。
 
 ## 3 步快速上手

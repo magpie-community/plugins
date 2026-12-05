@@ -23,6 +23,9 @@ magpie plugin add /path/to/magpie-auto-checkin
 >
 > - 新增 **OmniAI（sub.omniai.cc）** 适配：状态 `/api/checkin/status`、签到
 >   `POST /api/checkin`，重复签到回 409「今日已签到」按 done 处理。
+> - 新增 **APIFULI（apifuli.com）** 适配：状态 `GET /api/v1/redeem/checkin?month=YYYY-MM`、
+>   签到 `POST /api/v1/redeem/checkin`（体 `{}`），重复签到回 409 `CHECKIN_ALREADY_DONE`
+>   按 done 处理，奖励取回包 `data.reward`；靠 `rewards[]` + `streak_day` 与福利站区分。
 > - 包名改为 `magpie-auto-checkin`，插件内部 id 仍是 `auto-checkin`，
 >   已有的账号与签到记录原样接着用。
 
