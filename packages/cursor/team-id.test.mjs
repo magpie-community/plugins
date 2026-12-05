@@ -304,20 +304,57 @@ test("unary ConnectRPC requests omit x-cursor-timezone when Intl.DateTimeFormat 
   }
 })
 
-test("exchange_user_api_key omits Connect user-agent, timezone, and protocol headers", async () => {
+test("exchange_user_api_key sends only Content-Type and Authorization", async () => {
   const seen = []
   globalThis.fetch = async (url, init) => {
     seen.push({ url: String(url), headers: init?.headers })
     if (String(url).endsWith("/auth/exchange_user_api_key")) return Response.json({ accessToken: "e30.e30.sig" })
     return Response.json({})
   }
+  const key = "key-" + Math.random()
   const hooks = await CursorAuthPlugin()
-  await hooks.auth.usage(async () => ({ type: "api", key: "key-" + Math.random() }), { models: {} }).catch(() => {})
+  await hooks.auth.usage(async () => ({ type: "api", key }), { models: {} }).catch(() => {})
   const ex = seen.find((r) => r.url.endsWith("/auth/exchange_user_api_key"))
   expect(ex).toBeDefined()
+  expect(ex.headers).toEqual({ "Content-Type": "application/json", Authorization: `Bearer ${key}` })
   expect(ex.headers["user-agent"]).toBeUndefined()
   expect(ex.headers["x-cursor-timezone"]).toBeUndefined()
   expect(ex.headers["Connect-Protocol-Version"]).toBeUndefined()
+  expect(ex.headers["x-cursor-client-version"]).toBeUndefined()
+  expect(ex.headers["x-cursor-client-type"]).toBeUndefined()
+  expect(ex.headers["x-ghost-mode"]).toBeUndefined()
+  expect(ex.headers["x-cursor-team-id"]).toBeUndefined()
   expect(Object.hasOwn(ex.headers, "user-agent")).toBe(false)
   expect(Object.hasOwn(ex.headers, "x-cursor-timezone")).toBe(false)
+  expect(Object.hasOwn(ex.headers, "x-cursor-client-version")).toBe(false)
+  expect(Object.hasOwn(ex.headers, "x-cursor-client-type")).toBe(false)
+  expect(Object.hasOwn(ex.headers, "x-ghost-mode")).toBe(false)
+  expect(Object.hasOwn(ex.headers, "x-cursor-team-id")).toBe(false)
+})
+
+test("exchange_user_api_key omits x-cursor-team-id even when cli-config has an active team for the key", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "cursor-exchange-team-"))
+  try {
+    await writeFile(join(dir, "cli-config.json"), JSON.stringify({ authInfo: { authId: "auth0|user_abc", activeTeamId: 42 } }))
+    process.env.CURSOR_CONFIG_DIR = dir
+    _internal.expireTeam() // force re-read of cli-config.json
+    const seen = []
+    globalThis.fetch = async (url, init) => {
+      seen.push({ url: String(url), headers: init?.headers })
+      if (String(url).endsWith("/auth/exchange_user_api_key")) return Response.json({ accessToken: "e30.e30.sig" })
+      return Response.json({})
+    }
+    // a JWT-shaped key whose sub matches the config's authId: the old
+    // headersFor-based exchange sent x-cursor-team-id: "42" for it
+    const key = jwt("auth0|user_abc", Math.floor(Date.now() / 1000) + 3600)
+    const hooks = await CursorAuthPlugin()
+    await hooks.auth.usage(async () => ({ type: "api", key }), { models: {} }).catch(() => {})
+    const ex = seen.find((r) => r.url.endsWith("/auth/exchange_user_api_key"))
+    expect(ex).toBeDefined()
+    expect(ex.headers).toEqual({ "Content-Type": "application/json", Authorization: `Bearer ${key}` })
+    expect(ex.headers["x-cursor-team-id"]).toBeUndefined()
+    expect(Object.hasOwn(ex.headers, "x-cursor-team-id")).toBe(false)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })
