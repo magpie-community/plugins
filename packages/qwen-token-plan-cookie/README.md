@@ -61,10 +61,14 @@ rewrites only its two exact Messages paths on the official host, keeping their
 query strings and streaming bodies. Other paths are not rewritten.
 
 The neutral catalog order follows Magpie's current built-in Token Plan
-provider. Live discovery filters `/models` to documented text-chat models;
-image generation, audio and video-generation models are not put on a chat
-endpoint. Capabilities, limits and reasoning choices come from a checked
-public-catalog snapshot and may need updating when the vendor changes them.
+provider. Live discovery keeps the documented text-chat models `/models`
+names, and also a chat model the catalog doesn't know yet (a `qwen<N>`,
+`deepseek-`, `glm-`, `kimi-` or `minimax-` id), offered under its id as
+text-only with no reasoning choices until the catalog names it. Image
+generation, audio, video, realtime, omni, embedding, rerank, OCR and VL
+models are never put on a chat endpoint. Capabilities, limits and reasoning
+choices come from a checked public-catalog snapshot and may need updating
+when the vendor changes them.
 
 ## Read usage with a console Cookie
 
