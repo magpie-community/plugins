@@ -612,11 +612,30 @@ describe("attaching", () => {
   test("Windows sends the whole bracketed attachment paste as console key events", () => {
     const files = ["C:\\Temp\\赛 车\\image-1.jpg", "C:\\Temp\\image-2.png"]
     const expected = `\x1b[200~${pastedPaths(files, "win32")}\x1b[201~`
-    const events = /\x1b\[0;0;(\d+);1;0;1_/g
+    const events = /\x1b\[0+;0+;(\d+);0*1;0+;0*1_/g
     const input = attachmentPaste(files, "win32")
     expect(input.replace(events, "")).toBe("")
     expect([...input.matchAll(events)].map((m) => String.fromCharCode(Number(m[1]))).join("")).toBe(expected)
+    for (const match of input.matchAll(events)) {
+      const start = match.index
+      const end = start + match[0].length - 1
+      expect(Math.floor(start / 256)).toBe(Math.floor(end / 256))
+    }
     expect(attachmentPaste(["/tmp/image.png"], "linux")).toBe("\x1b[200~/tmp/image.png\x1b[201~")
+  })
+  test("Windows attachment paste never splits a key-event record across a 256-byte boundary", () => {
+    const files = Array.from({ length: 20 }, (_, i) => `C:\\Users\\Wizard\\AppData\\Local\\Temp\\agy-tui-1\\attachments\\image-${i + 1}.jpg`)
+    const expected = `\x1b[200~${pastedPaths(files, "win32")}\x1b[201~`
+    const events = /\x1b\[0+;0+;(\d+);0*1;0+;0*1_/g
+    const input = attachmentPaste(files, "win32")
+    expect(input.length).toBeGreaterThan(256 * 50)
+    expect(input.replace(events, "")).toBe("")
+    expect([...input.matchAll(events)].map((m) => String.fromCharCode(Number(m[1]))).join("")).toBe(expected)
+    for (const match of input.matchAll(events)) {
+      const start = match.index
+      const end = start + match[0].length - 1
+      expect(Math.floor(start / 256)).toBe(Math.floor(end / 256))
+    }
   })
   test("what agy's prompt shows attached is read from its screen", () => {
     expect(attached("x\n  ▸ 📎 1 media attached (file, 80 B, image/png)  (ctrl+o to expand)\n>")).toBe(1)

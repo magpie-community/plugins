@@ -733,15 +733,41 @@ export function attachmentPastes(files, platform = process.platform) {
   return out
 }
 
+const WIN32_INPUT_BLOCK = 256
+
+function win32KeyEvent(code, pad = 0) {
+  const params = ["0", "0", String(code), "1", "0", "1"]
+  const slots = [0, 1, 3, 4, 5]
+  for (let i = 0; i < pad; i++) {
+    const slot = slots[i % slots.length]
+    params[slot] = "0" + params[slot]
+  }
+  return `\x1b[${params.join(";")}_`
+}
+
 export function attachmentPaste(files, platform = process.platform) {
   const paste = `\x1b[200~${pastedPaths(files, platform)}\x1b[201~`
   if (platform !== "win32") return paste
   // ConPTY drops the paste markers from ordinary VT input. Win32 input
   // mode carries the whole paste as Unicode key-down events, markers and all.
   // Each record is CSI Vk;Sc;Uc;Kd;Cs;Rc_, with Uc one UTF-16 code unit.
+  // Older Windows ConPTY (e.g. Windows 11 22000 conhost) corrupts a Win32
+  // input-mode sequence that straddles a 256-byte read boundary; leading
+  // zeros on numeric parameters keep every record within one 256-byte block
+  // so the whole paste still goes in a single write.
   let input = ""
+  let block = 0
   for (let i = 0; i < paste.length; i++) {
-    input += `\x1b[0;0;${paste.charCodeAt(i)};1;0;1_`
+    const code = paste.charCodeAt(i)
+    const rec = win32KeyEvent(code)
+    const nextLen = i + 1 < paste.length ? win32KeyEvent(paste.charCodeAt(i + 1)).length : 0
+    if (nextLen && block + rec.length + nextLen > WIN32_INPUT_BLOCK) {
+      input += win32KeyEvent(code, WIN32_INPUT_BLOCK - block - rec.length)
+      block = 0
+    } else {
+      input += rec
+      block = (block + rec.length) % WIN32_INPUT_BLOCK
+    }
   }
   return input
 }
