@@ -755,24 +755,35 @@ describe("chat", () => {
     }
   })
 
-  test("tool results ride as text, images are refused", async () => {
+  test("tool results ride as text, images are uploaded and attached to the turn", async () => {
     const loader = await plugin.auth.loader(getAuth)
     const toolRes = await loader.fetch(`${fake.url}/api/agent/chat/completions`, {
       method: "POST",
       body: JSON.stringify({ model: "longcat-2.0", messages: [{ role: "user", content: "hi" }, { role: "tool", content: "result" }] }),
     })
     expect(toolRes.status).toBe(200)
+
+    fake.state.imageUploads.length = 0
     const imgRes = await loader.fetch(`${fake.url}/api/agent/chat/completions`, {
       method: "POST",
       body: JSON.stringify({ model: "longcat-2.0", messages: [{ role: "user", content: [{ type: "image", image_url: { url: "data:image/png;base64,AAAA" } }] }] }),
     })
-    expect(imgRes.status).toBe(400)
-    expect((await imgRes.json()).error.message).toContain("cannot take images")
+    expect(imgRes.status).toBe(200)
+    // 上传走的是 X-Auth-Token（和余额接口同一套），不是聊天网关的 Cookie
+    expect(fake.state.imageUploads).toHaveLength(1)
+    expect(fake.state.imageUploads[0].fileType).toBe("image/png")
+    expect(fake.state.imageUploads[0].bytes).toBe(3)
+    // 图片挂在 turn 的 message 上；round 那条保持纯文本（挂了模型也看不到）
+    const turn = fake.state.turnBodies.at(-1)
+    const parts = turn.message.content ?? []
+    expect(parts.some((p) => p.type === "image_url" && String(p.imageUrl?.url ?? "").includes("s3plus.meituan.net"))).toBe(true)
+    expect(fake.state.conversations.at(-1).prompt).not.toContain("s3plus")
   })
 
-  test("the OpenAI image shapes (image_url, input_image) are refused too", async () => {
+  test("the OpenAI image shapes (image_url, input_image) are attached too", async () => {
     const loader = await plugin.auth.loader(getAuth)
     for (const type of ["image_url", "input_image"]) {
+      const before = fake.state.imageUploads.length
       const res = await loader.fetch(`${fake.url}/api/agent/chat/completions`, {
         method: "POST",
         body: JSON.stringify({
@@ -780,9 +791,37 @@ describe("chat", () => {
           messages: [{ role: "user", content: [{ type: "text", text: "看这张图" }, { type, image_url: { url: "https://example.com/x.png" } }] }],
         }),
       })
-      expect(res.status).toBe(400)
-      expect((await res.json()).error.message).toContain("cannot take images")
+      expect(res.status).toBe(200)
+      // http(s) 图片没有字节可传，原样挂上去
+      const turn = fake.state.turnBodies.at(-1)
+      expect(turn.message.content.some((p) => p.type === "image_url" && p.imageUrl?.url === "https://example.com/x.png")).toBe(true)
+      expect(fake.state.imageUploads.length).toBe(before)
     }
+  })
+
+  test("more images than the cap is a 400 before round is even sent", async () => {
+    const loader = await plugin.auth.loader(getAuth)
+    const before = fake.state.rounds
+    const parts = [{ type: "text", text: "看图" }]
+    for (let i = 0; i < 9; i++) parts.push({ type: "image_url", image_url: { url: `https://example.com/${i}.png` } })
+    const res = await loader.fetch(`${fake.url}/api/agent/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "longcat-2.0", messages: [{ role: "user", content: parts }] }),
+    })
+    expect(res.status).toBe(400)
+    expect((await res.json()).error.message).toContain("最多支持")
+    // 预检拦住了，不该白跑一轮 round
+    expect(fake.state.rounds).toBe(before)
+  })
+
+  test("a data URI that is not an image is a 400", async () => {
+    const loader = await plugin.auth.loader(getAuth)
+    const res = await loader.fetch(`${fake.url}/api/agent/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "longcat-2.0", messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: "data:text/plain;base64,AAAA" } }] }] }),
+    })
+    expect(res.status).toBe(400)
+    expect((await res.json()).error.message).toContain("图片 MIME")
   })
 
   test("unknown model is rejected", async () => {

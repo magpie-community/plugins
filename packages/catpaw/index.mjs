@@ -15,6 +15,15 @@ const NAME = "妙手 CatPaw"
 
 const ORIGIN = "https://ai.catpaw.meituan.com"
 
+// ── 图片输入 ────────────────────────────────────────────────────────────────
+// 妙手的会话协议只收一段扁平文本 prompt，图片塞进文本里模型看不到。桌面端自己
+// 的做法是：先把字节传到妙手 S3，再把链接作为 `{type:"image_url", imageUrl:{url}}`
+// 挂到 **turn 的 message** 上。round 只存消息、不进模型，挂在那里等于白挂。
+const MAX_IMAGES = 8
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024
+const MAX_IMAGE_TOTAL_BYTES = 20 * 1024 * 1024
+
+
 // the credit balance endpoint. A different host *and* a different auth header
 // from the conversation gateway: it takes `X-Auth-Token` and rejects
 // `X-Passport-Token` / `Cookie` / `Authorization` with 401 code 4010 (see
@@ -281,6 +290,8 @@ function stepRefused(step, status, text) {
 // else a 502 (a 401 when its words say so, as before)
 function failResponse(e) {
   if (e instanceof Refused) return errorResponse(e.status, e.message, e.fields, e.headers)
+  // 图片格式/张数/大小的问题是调用方的错，别报成上游 502
+  if (e instanceof ImageInputError) return errorResponse(400, e.message)
   const message = friendlyUpstreamMessage(e)
   return errorResponse(message.includes("401") ? 401 : 502, message)
 }
@@ -347,6 +358,10 @@ function readAuth() {
 }
 
 class SignedOut extends Error {}
+
+// ImageInputError: 图片本身不对（格式、张数、大小）——是调用方的错，回 400；
+// 上传失败才是上游的错，回 502。两者不能混在一个 catch 里。
+class ImageInputError extends Error {}
 
 // NotHeld is a desktop account the client is no longer signed in to: the
 // desktop file holds one account, and an account saved from it before the
@@ -910,6 +925,117 @@ function friendlyUpstreamMessage(e) {
     : m
 }
 
+// ── 图片输入 ────────────────────────────────────────────────────────────────
+
+// lastUserImages: 取最后一条 user 消息里的图片。三种形状都要认——
+//   OpenAI 的 {"type":"image_url","image_url":{"url"}} 或扁平的 image_url 字符串、
+//   Anthropic 的 {"type":"image","source":{"type":"base64","data"}}、
+//   以及直接把 data: URI 塞进 text 的客户端。
+function lastUserImages(chat) {
+  const out = []
+  for (let i = (chat.messages ?? []).length - 1; i >= 0; i--) {
+    const msg = chat.messages[i]
+    if (msg?.role !== "user") continue
+    if (!Array.isArray(msg.content)) break
+    for (const part of msg.content) {
+      if (part?.type === "image_url") {
+        const url = typeof part.image_url === "string" ? part.image_url : part.image_url?.url
+        if (url) out.push(url)
+      } else if (part?.type === "image" || part?.type === "input_image") {
+        const src = part.source ?? {}
+        if (src.type === "base64") {
+          const mime = src.media_type || src.mediaType || "image/png"
+          const data = src.data ?? src.src
+          if (data) out.push(String(data).startsWith("data:") ? String(data) : `data:${mime};base64,${data}`)
+        } else if (src.url) {
+          out.push(src.url)
+        } else {
+          // 有的客户端把 image_url 写成对象而不是字符串
+          const u = typeof part.image_url === "string" ? part.image_url : part.image_url?.url
+          if (u) out.push(u)
+        }
+      } else if (part?.type === "text" && typeof part.text === "string" && part.text.startsWith("data:image/")) {
+        out.push(part.text)
+      }
+    }
+    break
+  }
+  return out
+}
+
+// prepareImage: 把一条图片地址规范成 {url, mime, bytes}。http(s) 链接原样放行
+// （让服务端自己去取），data: URI 解出字节，好在后面传给上传接口。
+function prepareImage(url, { maxBytes = MAX_IMAGE_BYTES } = {}) {
+  if (typeof url !== "string") throw new ImageInputError("图片地址必须是字符串")
+  if (/^https?:\/\//i.test(url)) return { url, bytes: 0 }
+  const match = /^data:([^;,]+)(;base64)?,(.*)$/s.exec(url)
+  if (!match) throw new ImageInputError("图片必须是 data: URI 或 http(s) 链接")
+  const mime = match[1] || "image/png"
+  if (!mime.toLowerCase().startsWith("image/")) throw new ImageInputError("只接受图片 MIME 类型")
+  let bytes
+  try {
+    bytes = match[2] ? Buffer.from(match[3], "base64") : Buffer.from(decodeURIComponent(match[3]), "binary")
+  } catch {
+    throw new ImageInputError("图片 data URI 无法解码")
+  }
+  if (bytes.length === 0 || bytes.length > maxBytes) {
+    throw new ImageInputError(`单张图片必须在 1 字节到 ${maxBytes} 字节之间`)
+  }
+  return { url, mime, bytes }
+}
+
+// validateImages: 入口预检。格式/张数/大小不对当场 400，别等跑完 round 才发现。
+function validateImages(chat) {
+  const urls = lastUserImages(chat)
+  if (urls.length === 0) return []
+  if (urls.length > MAX_IMAGES) throw new ImageInputError(`最多支持 ${MAX_IMAGES} 张图片`)
+  const prepared = urls.map((u) => prepareImage(u))
+  const total = prepared.reduce((sum, img) => sum + img.bytes, 0)
+  if (total > MAX_IMAGE_TOTAL_BYTES) throw new ImageInputError(`图片总大小不能超过 ${MAX_IMAGE_TOTAL_BYTES} 字节`)
+  return prepared
+}
+
+// uploadImage: 妙手的一键上传接口（桌面端同款），返回可被模型读到的 S3 链接。
+// http(s) 的图片没有字节可传，原样返回。
+async function uploadImage(token, image, conversationId, signal) {
+  if (image.bytes === 0) return image.url
+  const { mime, bytes } = image
+  const name = `image-${Date.now()}.${(mime.split("/")[1] || "png").replace("jpeg", "jpg")}`
+  const q = new URLSearchParams({ fileName: name, fileType: mime, conversationId })
+  const res = await fetch(`${passportBase()}/api/gateway/v1/s3/upload-image?${q}`, {
+    method: "POST",
+    headers: { "X-Auth-Token": token, "content-type": "text/plain" },
+    body: bytes.toString("base64"),
+    signal: signal ?? AbortSignal.timeout(30_000),
+  })
+  const payload = await res.json().catch(() => null)
+  const uploaded = payload?.data?.url
+  if (res.status !== 200 || !uploaded) {
+    throw new Error(`妙手图片上传失败：HTTP ${res.status} ${JSON.stringify(payload ?? {}).slice(0, 200)}`)
+  }
+  return uploaded
+}
+
+// uploadImages: 把校验过的一批图片依次上传，返回链接列表
+async function uploadImages(token, prepared, conversationId, signal) {
+  const out = []
+  for (const image of prepared) out.push(await uploadImage(token, image, conversationId, signal))
+  return out
+}
+
+// withImages: 把链接挂到 message 的 content 上。换一个新 messageId —— round 那条
+// 是纯文本、turn 这条带图，用同一个 id 会让服务端把两条当成同一条消息。
+function withImages(message, urls) {
+  if (urls.length === 0) return message
+  const parts = Array.isArray(message.content) ? [...message.content] : []
+  if (parts.length === 0) {
+    const text = typeof message.content === "string" ? message.content : ""
+    if (text) parts.push({ type: "text", text })
+  }
+  for (const url of urls) parts.push({ type: "image_url", imageUrl: { url } })
+  return { ...message, messageId: crypto.randomUUID(), content: parts }
+}
+
 // runConversation: round → event(running) → turn(SSE), yielding OpenAI-shaped
 // deltas from the cumulative frames (the proxy's catpawComplete, as a stream)
 async function* runConversation(token, chat, signal, modelType = modelTypeOf(chat.model)) {
@@ -917,6 +1043,15 @@ async function* runConversation(token, chat, signal, modelType = modelTypeOf(cha
   const msgId = crypto.randomUUID()
   const turnId = crypto.randomUUID()
   const prompt = buildPrompt(chat.messages ?? [])
+
+  // 图片先传到妙手 S3，再把链接挂到 turn 的 message 上：round 那条保持纯文本
+  // （它只负责建会话、存消息），turn 换一个新 messageId 带上 image_url。
+  const preparedImages = validateImages(chat)
+  const imageUrls = preparedImages.length ? await uploadImages(token, preparedImages, convId, signal) : []
+  const turnMessage = withImages(
+    { type: "user", messageId: msgId, content: [{ type: "text", text: prompt }], finished: true },
+    imageUrls,
+  )
 
   // ① round: create the conversation
   const r1 = await gatewayPost(
@@ -961,7 +1096,7 @@ async function* runConversation(token, chat, signal, modelType = modelTypeOf(cha
   const turnBody = JSON.stringify({
     conversationId: convId,
     turnRequestId: turnId,
-    message: { type: "user", messageId: msgId, content: [{ type: "text", text: prompt }], finished: true },
+    message: turnMessage,
     modelType,
     // see BODY_IDENTITY: round and turn always name the same source
     ...BODY_IDENTITY,
@@ -1114,16 +1249,20 @@ export async function CatPawAuthPlugin({ client } = {}) {
             // tools ride as instructions over the flattened text prompt and
             // the reply is parsed back into OpenAI tool_calls (see
             // messagesWithToolInstruction / toolCallsFromText); a forced
-            // tool_choice gets one explicit retry. Images still cannot ride
-            // along a text-only prompt: refuse them instead of dropping them.
+            // tool_choice gets one explicit retry. Images do not ride the text
+            // prompt either — they are uploaded to CatPaw's S3 and attached to
+            // the *turn* message (see runConversation). Only the shape is
+            // checked here: a bad image should be a 400 before `round`, not a
+            // 502 after it.
             const toolChoiceMode = normalizeToolChoice(chat.tool_choice).mode
             const wantsTools = toolChoiceMode !== "none" && Array.isArray(chat.tools) && chat.tools.length > 0
             const hasToolParts = chat.messages.some((m) => m.role === "tool" || (Array.isArray(m.content) && m.content.some((c) => c?.type === "tool_call" || c?.type === "tool_use" || c?.type === "tool_result")))
-            // image_url is what @ai-sdk/openai-compatible actually sends
-            // ({"type":"image_url","image_url":{…}}); input_image is the
-            // responses-API shape some clients carry over
-            if (chat.messages.some((m) => Array.isArray(m.content) && m.content.some((c) => c?.type === "image" || c?.type === "image_url" || c?.type === "input_image" || (typeof c?.text === "string" && c.text.startsWith("data:image/")))))
-              return errorResponse(400, "this provider cannot take images through the text-only conversation prompt (refused rather than silently dropped)")
+            try {
+              validateImages(chat)
+            } catch (e) {
+              if (e instanceof ImageInputError) return errorResponse(400, e.message)
+              throw e
+            }
 
             // the token: only the desktop method's credentials live in the
             // client's auth.json — a web sign-in or a paste carries its own

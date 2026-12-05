@@ -52,6 +52,7 @@ export function fakeCatPaw() {
     currentUserCalls: 0,
     reset() {
       state.conversations = []
+      state.imageUploads = []
       state.rounds = 0
       state.events = 0
       state.turns = 0
@@ -69,6 +70,7 @@ export function fakeCatPaw() {
       state.modelTypeCalls = []
       state.modelTypeRequests = []
       state.modelTypesFail = false
+      state.imageUploads = []
       state.webSids = new Map()
       state.webTokens = new Set()
       state.pollCalls = 0
@@ -116,6 +118,27 @@ export function fakeCatPaw() {
         if (req.headers.get("x-auth-token") !== state.token && !state.webTokens?.has(req.headers.get("x-auth-token")))
           return json(401, { code: 401, message: "token refused", data: null, errorCode: null })
         return json(200, { code: 0, message: "success", data: { userId: 42, userName: "网页用户" }, errorCode: null })
+      }
+
+      // 图片上传：桌面端同款一键接口。鉴权走 X-Auth-Token（不是聊天网关的
+      // Cookie），请求体是 base64 文本不是 JSON —— 必须赶在 req.json() 之前
+      // 处理，否则流已经被读走，这里拿到空。
+      if (url.pathname === "/api/gateway/v1/s3/upload-image") {
+        const text = await req.text()
+        state.imageUploads.push({
+          fileName: url.searchParams.get("fileName"),
+          fileType: url.searchParams.get("fileType"),
+          conversationId: url.searchParams.get("conversationId"),
+          token: req.headers.get("x-auth-token"),
+          bytes: Buffer.from(text, "base64").length,
+        })
+        const n = state.imageUploads.length
+        return json(200, {
+          code: 0,
+          message: "success",
+          data: { url: `https://s3plus.meituan.net/catpaw-pub-external/images/test-${n}.png` },
+          errorCode: null,
+        })
       }
 
       const token = (req.headers.get("cookie") ?? "").match(/X-Passport-Token=(.+)/)?.[1] ?? ""
