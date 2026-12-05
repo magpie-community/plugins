@@ -23,7 +23,8 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { execFile, spawn } from "node:child_process"
+import { spawn } from "node:child_process"
+import https from "node:https"
 
 const PROVIDER = "bailucode"
 const PROVIDER_NAME = "BAILU（白鹿）"
@@ -205,6 +206,18 @@ const numberOr = (value) => {
   return Number.isFinite(n) ? n : undefined
 }
 
+// tokens per credit, as the portal itself states it: a claim whose reward is
+// in tokens and whose line quotes credits ("+3,500 Credits"). 0 when unknown.
+function tokensPerCredit(S) {
+  for (const claim of Array.isArray(S?.claims) ? S.claims : []) {
+    const credits = /\+\s*([\d,]+)\s*Credits/i.exec(String(claim?.sub || ""))
+    const reward = Number(claim?.reward) || 0
+    if (!credits || reward <= 0) continue
+    const n = Number(credits[1].replace(/,/g, ""))
+    if (n > 0) return reward / n
+  }
+  return 0
+}
 // windows, as magpie draws them: used is a percentage, display is the line.
 // A row whose source fields are absent is left out: an unknown balance must
 // not read as an empty one.
@@ -217,14 +230,18 @@ function quotaWindows(S, html, now = new Date()) {
   const planQuota = numberOr(code.planQuota)
   const addonTokens = numberOr(code.addonTokens)
   if (planRemain !== undefined && planQuota !== undefined) {
-    const addonCredits = (addonTokens ?? 0) / 1000 // 1,000 tokens = 1 credit
-    const creditsLeft = planRemain + addonCredits
+    const rate = tokensPerCredit(S) // tokens per credit, from the portal's own words
+    const addonCredits = rate > 0 ? (addonTokens ?? 0) / rate : undefined
+    const creditsLeft = addonCredits === undefined ? planRemain : planRemain + addonCredits
     windows.push({
       name: "白鹿编码",
       used: planQuota > 0 ? Math.max(0, Math.min(100, ((planQuota - planRemain) / planQuota) * 100)) : 0,
       amount: creditsLeft,
-      limit: planQuota + addonCredits,
-      display: `${fmtNum(creditsLeft)} Credits`,
+      limit: addonCredits === undefined ? planQuota : planQuota + addonCredits,
+      display:
+        addonCredits === undefined
+          ? `${fmtNum(planRemain)} / ${fmtNum(planQuota)} Credits（附加 ${fmtCN(addonTokens ?? 0)} Tokens）`
+          : `${fmtNum(creditsLeft)} Credits`,
       unit: "credits",
     })
   }
@@ -269,105 +286,21 @@ const cookieHeader = (cookies) =>
     .map((c) => `${c.name}=${c.value}`)
     .join("; ")
 
-// The user's own browser comes first: the plugin option `browser` or
-// BAILUCODE_CHROME_PATH, either the executable or the folder it sits in (a
-// portable Chrome++ lives wherever it was unpacked, D:\…\Chrome++_beta\Chrome).
-// Then, on Windows, the default browser for http when it is Chrome, Edge or
-// Chromium: a portable one registers itself there and nowhere else. Then the
-// usual install paths.
-const BROWSER_FILES = ["chrome.exe", "msedge.exe", "chromium.exe", "chrome", "chromium"]
-const DEFAULT_BROWSER = /^(chrome|msedge|chromium)\.exe$/i
-const NO_BROWSER = "找不到 Chrome 或 Edge。便携版或装在别处的浏览器：在插件页 BAILU（白鹿）的「选项」里填 {\"browser\": \"chrome.exe 的完整路径\"}，或设环境变量 BAILUCODE_CHROME_PATH，再登录一次"
-
-const statOf = (file) => {
-  try {
-    const st = fs.statSync(file)
-    return st.isDirectory() ? "dir" : st.isFile() ? "file" : null
-  } catch {
-    return null
-  }
-}
-
-// The registry's open command for the default http handler. The output is
-// UTF-8 so a path like D:\普通软件\… arrives whole on a Chinese Windows.
-const DEFAULT_BROWSER_PROBE = String.raw`
-[Console]::OutputEncoding = [Text.Encoding]::UTF8
-$choice = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice' -ErrorAction SilentlyContinue
-if ($choice.ProgId) {
-  $command = Get-ItemProperty ('Registry::HKEY_CLASSES_ROOT\' + $choice.ProgId + '\shell\open\command') -ErrorAction SilentlyContinue
-  if ($command -and $command.'(default)') { $command.'(default)' }
-}
-`
-
-const windowsDefaultBrowser = () =>
-  new Promise((resolve) => {
-    execFile(
-      "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-Command", DEFAULT_BROWSER_PROBE],
-      { encoding: "utf8", timeout: 15000, windowsHide: true },
-      (error, stdout) => resolve(error ? null : String(stdout || "").trim() || null),
-    )
-  })
-
-// `"D:\…\chrome.exe" --single-argument %1` → the executable.
-function executableFromCommand(command) {
-  const text = String(command ?? "").trim()
-  const quoted = /^"([^"]+\.exe)"/i.exec(text)
-  if (quoted) return quoted[1]
-  return /^(.+?\.exe)(?:\s|$)/i.exec(text)?.[1]?.trim() || null
-}
-
-async function browserExecutables({ browser, platform = process.platform, env = process.env, stat = statOf, defaultBrowser = windowsDefaultBrowser } = {}) {
-  const p = platform === "win32" ? path.win32 : path.posix
-  const chosen = [browser, env.BAILUCODE_CHROME_PATH]
-    .map((v) => (typeof v === "string" ? v.trim().replace(/^"(.*)"$/, "$1").trim() : ""))
-    .find(Boolean)
-  if (chosen) {
-    const kind = stat(chosen)
-    if (kind === "file") return [chosen]
-    if (kind === "dir") {
-      const inside = BROWSER_FILES.map((name) => p.join(chosen, name))
-      if (/\.app$/i.test(chosen)) inside.push(p.join(chosen, "Contents", "MacOS", p.basename(chosen).replace(/\.app$/i, "")))
-      const found = inside.find((file) => stat(file) === "file")
-      if (found) return [found]
-      throw new Error(`设置的浏览器文件夹里没有 chrome.exe 或 msedge.exe：${chosen}`)
-    }
-    throw new Error(`设置的浏览器路径不存在：${chosen}`)
-  }
-
+function browserExecutables() {
+  const roots = [process.env["PROGRAMFILES"], process.env["PROGRAMFILES(X86)"], process.env.LOCALAPPDATA].filter(Boolean)
   const found = []
-  if (platform === "win32") {
-    const fromDefault = executableFromCommand(await defaultBrowser())
-    if (fromDefault && DEFAULT_BROWSER.test(p.basename(fromDefault))) found.push(fromDefault)
-    const roots = [env["PROGRAMFILES"], env["PROGRAMFILES(X86)"], env.LOCALAPPDATA].filter(Boolean)
-    for (const root of roots) {
-      found.push(p.join(root, "Google", "Chrome", "Application", "chrome.exe"))
-      found.push(p.join(root, "Microsoft", "Edge", "Application", "msedge.exe"))
-    }
-  } else {
-    found.push("/usr/bin/google-chrome", "/usr/bin/chromium", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+  for (const root of roots) {
+    found.push(path.join(root, "Google", "Chrome", "Application", "chrome.exe"))
+    found.push(path.join(root, "Microsoft", "Edge", "Application", "msedge.exe"))
   }
-  return [...new Set(found)].filter((file) => stat(file) === "file")
-}
-
-// Chrome++ (version.dll and chrome++.ini beside chrome.exe) starts Chrome a
-// second time with --portable and exits, so the browser the plugin started is
-// gone and the one left on screen is never closed. Given --portable itself it
-// runs in place.
-function browserArgs(executable, { dir, url, platform = process.platform, stat = statOf }) {
-  const p = platform === "win32" ? path.win32 : path.posix
-  const portable = ["chrome++.ini", "version.dll"].some((marker) => stat(p.join(p.dirname(executable), marker)) === "file")
-  return [
-    ...(portable ? ["--portable"] : []),
-    `--user-data-dir=${dir}`,
-    "--remote-debugging-port=0",
-    "--no-first-run",
-    "--no-default-browser-check",
-    "--disable-features=Translate",
-    "--start-maximized",
-    "--new-window",
-    url,
-  ]
+  found.push(path.join("/usr/bin", "google-chrome"), path.join("/usr/bin", "chromium"), "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+  return found.filter((file) => {
+    try {
+      return fs.existsSync(file)
+    } catch {
+      return false
+    }
+  })
 }
 
 // Chrome writes "<port>\n<websocket path>" into the profile once it listens.
@@ -421,6 +354,105 @@ async function cdpSession(port, timeoutMs = 20000) {
 
 const fetchImplGlobal = (...args) => globalThis.fetch(...args)
 
+// The dashboard's own usage numbers come from check_session: credits_used,
+// api_tokens_used and the directed packs are live there, where the page's
+// embedded wallet lags (it showed api.used = 0 after a million tokens).
+async function portalSession(cookie, fetchImpl = fetchImplGlobal) {
+  const res = await fetchImpl("https://bailucode.com/api/auth", {
+    method: "POST",
+    headers: {
+      cookie,
+      "user-agent": `magpie-bailucode/${VERSION}`,
+      accept: "application/json",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ action: "check_session" }),
+    signal: AbortSignal.timeout(TIMEOUT),
+  })
+  const text = await res.text()
+  let body = null
+  try {
+    body = text ? JSON.parse(text) : null
+  } catch {
+    body = null
+  }
+  if (!res.ok || !body?.success || !body?.user) {
+    const error = new Error(body?.message || `check_session 失败（HTTP ${res.status}）`)
+    error.status = res.status
+    throw error
+  }
+  return body.user
+}
+
+// windows straight from the session: what the portal itself calls 已用.
+function sessionWindows(user) {
+  const n = (value) => {
+    if (value === null || value === undefined || value === "") return undefined
+    const x = Number(value)
+    return Number.isFinite(x) ? x : undefined
+  }
+  const pct = (used, limit) => (limit > 0 ? Math.max(0, Math.min(100, (used / limit) * 100)) : 0)
+  const windows = []
+
+  const planUsed = n(user?.credits_used), planQuota = n(user?.credits_quota)
+  if (planUsed !== undefined && planQuota !== undefined) {
+    windows.push({
+      name: "白鹿编码",
+      used: pct(planUsed, planQuota),
+      amount: planQuota - planUsed,
+      limit: planQuota,
+      display: `${fmtNum(planQuota - planUsed)} / ${fmtNum(planQuota)} Credits`,
+      unit: "credits",
+    })
+  }
+  const addon = n(user?.credits_addon_remaining), addonUsed = n(user?.credits_addon_consumed)
+  if (addon !== undefined) {
+    windows.push({
+      name: "附加 Credits",
+      used: pct(addonUsed ?? 0, (addonUsed ?? 0) + addon),
+      amount: addon,
+      limit: (addonUsed ?? 0) + addon,
+      display: `剩 ${fmtNum(addon)} Credits`,
+      unit: "credits",
+      aside: true,
+    })
+  }
+
+  const apiUsed = n(user?.api_tokens_used), apiQuota = n(user?.api_tokens_quota)
+  if (apiUsed !== undefined && apiQuota !== undefined) {
+    windows.push({
+      name: "API 平台",
+      used: pct(apiUsed, apiQuota),
+      amount: apiUsed,
+      limit: apiQuota,
+      display: `${fmtNum(apiUsed)} / ${fmtCN(apiQuota)} Tokens`,
+      unit: "tokens",
+    })
+  }
+
+  let packs = user?.api_directed_packs
+  if (typeof packs === "string") {
+    try {
+      packs = JSON.parse(packs)
+    } catch {
+      packs = null
+    }
+  }
+  for (const [id, pack] of Object.entries(packs || {})) {
+    const total = n(pack?.q), used = n(pack?.u)
+    if (total === undefined || used === undefined || total <= 0) continue
+    windows.push({
+      name: PACK_LABELS[id] ?? `${id} 定向`,
+      used: pct(used, total),
+      amount: used,
+      limit: total,
+      display: `剩 ${fmtCN(Math.max(0, total - used))} / 共 ${fmtCN(total)} Tokens`,
+      unit: "tokens",
+      aside: true,
+    })
+  }
+  return windows
+}
 // The signed-in dashboard page, read-only. `var S = {...}` is its wallet.
 async function portalWallet(cookie, fetchImpl = fetchImplGlobal) {
   const res = await fetchImpl(PORTAL, {
@@ -458,9 +490,9 @@ async function portalWallet(cookie, fetchImpl = fetchImplGlobal) {
 // Opens the portal in a throwaway Chrome profile, waits for the person to
 // finish the email sign-in there, and hands back the session cookie the
 // browser then holds. Nothing is typed by the plugin.
-async function browserSignIn({ log, timeoutMs = 5 * 60_000, profileDir, browser, url = `${PORTAL}login?return_url=%2Fauth%2F` }) {
-  const executables = await browserExecutables({ browser })
-  if (!executables.length) throw new Error(NO_BROWSER)
+async function browserSignIn({ log, timeoutMs = 5 * 60_000, profileDir, url = `${PORTAL}login?return_url=%2Fauth%2F` }) {
+  const executables = browserExecutables()
+  if (!executables.length) throw new Error("找不到 Chrome 或 Edge")
   // One throwaway profile per sign-in: reusing a fixed directory would keep
 // the previous account's cookies and sign the next person straight into it.
 const owned = !profileDir
@@ -485,8 +517,7 @@ fs.mkdirSync(dir, { recursive: true })
   }
 
   try {
-    log(`用这个浏览器登录：${executables[0]}`)
-    child = spawn(executables[0], browserArgs(executables[0], { dir, url }), {
+    child = spawn(executables[0], [`--user-data-dir=${dir}`, "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", "--disable-features=Translate", "--start-maximized", "--new-window", url], {
       stdio: "ignore",
       detached: false,
     })
@@ -622,6 +653,95 @@ async function claimOne(cookie, target, ticket, fetchImpl = fetchImplGlobal) {
   }
   return { status: res.status, data }
 }
+// A fetch that always talks direct: node:https does not read the proxy env, so
+// the proxy flapping cannot take the wallet or the model list down with it.
+// Same response surface as fetch for the fields this plugin uses.
+// Direct first, then the proxy environment: on this network each path has
+// been the only working one for days at a time, so the plugin tries both.
+async function fetchEither(url, init = {}) {
+  try {
+    return await directFetch(url, init)
+  } catch (directError) {
+    if (typeof globalThis.fetch !== "function") throw directError
+    const viaProxy = await globalThis.fetch(url, init).catch((error) => {
+      error.message = `${directError.message}; then ${error.message}`
+      throw error
+    })
+    return viaProxy
+  }
+}
+
+function directFetch(url, init = {}) {
+  return new Promise((resolve, reject) => {
+    let u
+    try {
+      u = new URL(String(url))
+    } catch (error) {
+      reject(error)
+      return
+    }
+// node:https takes a plain object; a Headers instance or a pair list would be
+// sent as nothing at all, which is how a request lost its Authorization.
+function plainHeaders(headers) {
+  const out = {}
+  if (!headers) return out
+  if (typeof headers.forEach === "function" && typeof headers.entries !== "function") {
+    headers.forEach((value, key) => {
+      if (value !== undefined && value !== null) out[key] = String(value)
+    })
+    return out
+  }
+  if (typeof headers.entries === "function") {
+    for (const [key, value] of headers.entries()) out[key] = String(value)
+    return out
+  }
+  if (Array.isArray(headers)) {
+    for (const [key, value] of headers) if (value !== undefined && value !== null) out[key] = String(value)
+    return out
+  }
+  for (const [key, value] of Object.entries(headers)) {
+    if (value !== undefined && value !== null) out[key] = Array.isArray(value) ? value.join(", ") : String(value)
+  }
+  return out
+}
+    const req = https.request(
+      {
+        hostname: u.hostname,
+        port: u.port || (u.protocol === "https:" ? 443 : 80),
+        path: u.pathname + u.search,
+        method: init.method || "GET",
+        headers: plainHeaders(init.headers),
+        agent: false,
+        family: 4, // the portal's IPv6 answers time out from this network
+        timeout: 30_000,
+      },
+      (res) => {
+        const headers = new Headers()
+        for (const [key, value] of Object.entries(res.headers)) {
+          if (value !== undefined) headers.set(key, Array.isArray(value) ? value.join(", ") : String(value))
+        }
+        // a real Response, so the AI SDK can stream it (SSE) as usual
+        const body = new ReadableStream({
+          start(controller) {
+            res.on("data", (chunk) => controller.enqueue(new Uint8Array(chunk)))
+            res.on("end", () => {
+              try {
+                controller.close()
+              } catch {}
+            })
+            res.on("error", (error) => controller.error(error))
+          },
+        })
+        resolve(new Response(body, { status: res.statusCode || 0, headers }))
+      }
+    )
+    req.on("timeout", () => req.destroy(new Error("timeout")))
+    req.on("error", reject)
+    if (init.body) req.write(String(init.body))
+    req.end()
+  })
+}
+
 // ---- the plugin --------------------------------------------------------------
 
 export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {}) {
@@ -630,9 +750,10 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
       client?.app?.log?.({ body: { service: "bailucode", level: "info", message } })
     } catch {}
   }
-  const fetchImpl = typeof options.fetch === "function" ? options.fetch : (...args) => globalThis.fetch(...args)
+  const fetchImpl = typeof options.fetch === "function" ? options.fetch : fetchEither
   const signInWithBrowser = typeof options.browserSignIn === "function" ? options.browserSignIn : browserSignIn
   const usageCache = new Map()
+  const lastGood = new Map()
 
   const metaOf = (auth) => auth?.metadata ?? {}
   const baseOf = (auth) => normalizeBase(metaOf(auth).baseURL || options.baseURL || auth?.baseURL || BASE)
@@ -707,7 +828,7 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
     async loader(getAuth) {
       const auth = await getAuth()
       if (auth?.type !== "api" || !auth.key) return {}
-      return { baseURL: baseOf(auth), apiKey: auth.key, headers: headersOf(auth) }
+      return { baseURL: baseOf(auth), apiKey: auth.key, headers: headersOf(auth), fetch: fetchEither }
     },
     methods: [
       {
@@ -747,7 +868,7 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
             // sessionFile 属于配置它的那个账号，不能拿来给新账号发 key（复核 point 1）。
             let jar = null
             if (!jar) {
-              const opened = await signInWithBrowser({ log, browser: options.browser, timeoutMs: Number(options.loginTimeoutMs) || 5 * 60_000 })
+              const opened = await signInWithBrowser({ log, timeoutMs: Number(options.loginTimeoutMs) || 5 * 60_000 })
               jar = opened.cookie
             }
             const found = await portalKeys(jar, fetchImpl)
@@ -774,13 +895,20 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
       const session = readSession(auth)
       const scope = `${base}|${key.slice(-8)}|${session ? "session" : "key"}`
       const hit = usageCache.get(scope)
-      if (hit && Date.now() - hit.at < USAGE_TTL) return hit.value
+      if (hit && Date.now() - hit.at < Number(options.usageTtlMs ?? USAGE_TTL)) return hit.value
 
       let value
       if (session) {
         try {
           const { wallet, html, email } = await portalWallet(session, fetchImpl)
-          const windows = quotaWindows(wallet, html)
+          // 先用 check_session 的实时数字（已用/剩余都在那儿），页面钱包只作兜底
+          let windows = []
+          try {
+            windows = sessionWindows(await portalSession(session, fetchImpl))
+          } catch (error) {
+            log(`BAILU: check_session failed — ${error?.message || error}`)
+          }
+          if (!windows.length) windows = quotaWindows(wallet, html)
           value = {
             plan: "白鹿通行证",
             windows,
@@ -818,6 +946,14 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
                 ? { plan: "BAILU Open Platform", error: `API key 无效或已过期，去 ${KEY_PAGE} 重新生成` }
                 : { plan: "BAILU Open Platform", error: error?.message || "无法访问 BAILU 网关" }
         }
+      }
+      if (value?.windows?.length) {
+        lastGood.set(scope, value)
+      } else if (value?.error && lastGood.has(scope)) {
+        // 读出错了：保留上次成功的三行，并在错误里写明那是旧读数
+        const prev = lastGood.get(scope)
+        const at = new Date().toLocaleTimeString("zh-CN", { hour12: false })
+        value = { ...prev, error: `${value.error}（显示的是 ${at} 之前那次成功的读数）` }
       }
       usageCache.set(scope, { at: Date.now(), value })
       return value
@@ -965,11 +1101,8 @@ export const _internal = {
   resetsAtFrom,
   fmtCN,
   cookieHeader,
+  sessionWindows,
   workingKey,
   parseDevToolsPort,
-  browserExecutables,
-  browserArgs,
-  executableFromCommand,
-  NO_BROWSER,
   SESSION_CANDIDATES,
 }
