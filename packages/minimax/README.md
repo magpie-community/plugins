@@ -276,27 +276,21 @@ The usage card shows:
   console's `token_plan/remains_percent`, so what MiniMax granted the account
   is what shows: `126 / 150 %` left for its `总额度 150% · 已用 24%`, and
   Unlimited for a window it doesn't limit. `coding_plan/remains` is the
-  fallback.
+  fallback;
+- the account's reset cards (限额重置), from `GET /backend/account/reset_card/list`
+  on the same MiniMax Code login session as usage and check-in (the China
+  site falls back from `agent.minimaxi.com` to `agent.minimax.cn` as the
+  rest of the account API does). The card shows how many are still
+  available and when the soonest of them expires. A list that cannot be
+  read is omitted, same as a failed credit ledger: the rest of the card
+  still shows. A status the plugin does not know leaves the count out,
+  too, rather than a made-up 0 or a partial tally; none left is omitted
+  rather than `{ count: 0 }`. **Plugin login only.** An API Key has no MiniMax Code
+  session, so it cannot list reset cards; unsigned sessions stay
+  `{ error: "not signed in" }`. Spending a card (`POST /backend/account/reset_card/use`)
+  is not in this package yet.
 
 These are read the way MiniMax Code reads them, with its signed account API.
-
-## Reset cards
-
-An M Plan's reset cards (重置卡, MiniMax's 完全重置) are on the card: how
-many are left and when each runs out. One used starts the plan's limits
-again: the text allowance's 5 hours and week, and video's day. It doesn't
-lengthen the subscription or add credits, and it can't be undone.
-
-- They are listed as the console and MiniMax Code list them
-  (`/backend/account/reset_card/list`, with the plan's group). A list that
-  can't be read shows no count and leaves the rest of the card alone.
-- In magpie the card has a *Use a reset* button. After the user confirms,
-  it uses the reset that runs out first (`/backend/account/reset_card/use`,
-  with the card's own `source_type` and `out_biz_no`), and says what MiniMax
-  answered. Only `SUCCESS` and `REPLAYED` (used already, nothing reset
-  again) pass. magpie never uses one by itself.
-- OpenCode gets the count alone. There, use a reset on MiniMax's console
-  (Usage → 重置额度) or in MiniMax Code (Settings → Usage).
 
 ## Check-in
 

@@ -7,7 +7,11 @@ import { MiniMaxCodeAuthPlugin, MiniMaxCodeGlobalAuthPlugin, _internal } from ".
 import { fakeMiniMax, json } from "./fake.mjs"
 
 let f
-afterEach(() => f?.close())
+const realNow = _internal.now
+afterEach(() => {
+  f?.close()
+  _internal.now = realNow
+})
 
 const h = 3600 * 1000
 
@@ -102,6 +106,7 @@ function account(f, { plan = false } = {}) {
     { model_name: "general", start_time: 1790800000000, end_time: 1790800000000 + 5 * h, current_interval_remaining_percent: 60, current_interval_status: 1,
       weekly_start_time: 1790500000000, weekly_end_time: 1790500000000 + 168 * h, current_weekly_remaining_percent: 75, current_weekly_status: 1 },
   ], base_resp: { status_code: 0 } }))
+  f.route("GET /backend/account/reset_card/list", () => json({ statusInfo: { code: 0 }, data: { items: [] } }))
 }
 
 test("a plan reads the console's windows and title, and goes on without them", async () => {
@@ -265,4 +270,122 @@ test("a site without the membership API shows its credits and no plan", async ()
   // one of them failing another way is still an error
   f.route("POST /matrix/api/v1/commerce/get_membership_info", () => new Response("no", { status: 500 }))
   expect((await hooks.auth.usage(async () => auth)).error).toBe("membership: HTTP 500")
+})
+
+// yetone/magpie#1884: reset cards on the same MiniMax Code login session as
+// usage and check-in. The list schema is unpublished, so the parser is
+// defensive; a shape it does not know is a failed read, never a made-up zero.
+const LIST = "/backend/account/reset_card/list"
+
+function resetList(f, items, extra = {}) {
+  f.route("GET " + LIST, () => json({ statusInfo: { code: 0 }, data: { items, ...extra } }))
+}
+
+test("resetCardsOf reads count and soonest expiry, skipping spent and expired", () => {
+  const now = Date.now()
+  const soon = now + 2 * day
+  const later = now + 10 * day
+  const got = _internal.resetCardsOf({
+    statusInfo: { code: 0 },
+    data: { items: [
+      { source_type: "gift", out_biz_no: "later", expire_at_ms: later },
+      { source_type: "checkin", out_biz_no: "soon", expire_at_ms: soon },
+      { source_type: "gift", out_biz_no: "used", expire_at_ms: later, status: "used" },
+      { source_type: "gift", out_biz_no: "old", expire_at_ms: now - 1000 },
+    ] },
+  }, now)
+  expect(got.count).toBe(2)
+  expect(got.until).toBe(new Date(soon).toISOString())
+  // camelCase, a nested list, a unix-seconds expiry, a Beijing wall time
+  const wall = now + 3 * day
+  const beijing = new Date(wall + 8 * 3600_000)
+  const stamp = beijing.getUTCFullYear() + "-"
+    + String(beijing.getUTCMonth() + 1).padStart(2, "0") + "-"
+    + String(beijing.getUTCDate()).padStart(2, "0") + " "
+    + String(beijing.getUTCHours()).padStart(2, "0") + ":"
+    + String(beijing.getUTCMinutes()).padStart(2, "0") + ":"
+    + String(beijing.getUTCSeconds()).padStart(2, "0")
+  const alt = _internal.resetCardsOf({ data: { list: [
+    { sourceType: "pool", outBizNo: "c1", expireAt: stamp },
+  ] } }, now)
+  expect(alt.count).toBe(1)
+  expect(alt.until).toBe(new Date(Date.parse(stamp.replace(" ", "T") + "+08:00")).toISOString())
+  expect(_internal.resetCardsOf({ data: { remaining_count: 3, expire_at_ms: soon } }, now))
+    .toEqual({ count: 3, until: new Date(soon).toISOString(), cards: [] })
+  expect(() => _internal.resetCardsOf({ data: { foo: 1 } })).toThrow(/does not know/)
+  expect(() => _internal.resetCardsOf({ data: { items: [
+    { out_biz_no: "a", expire_at_ms: later, status: 2 },
+    { out_biz_no: "b", expire_at_ms: later, status: 1 },
+  ] } }, now)).toThrow(/status this plugin does not know/)
+})
+
+test("the usage card lists reset cards; a failed list leaves the rest of the card", async () => {
+  const now = Date.now()
+  _internal.now = () => now
+  const soon = now + 2 * day
+  const later = now + 10 * day
+  f = fakeMiniMax()
+  account(f, { plan: true })
+  resetList(f, [
+    { source_type: "gift", out_biz_no: "later", expire_at_ms: later },
+    { source_type: "checkin", out_biz_no: "soon", expire_at_ms: soon },
+  ])
+  const hooks = await MiniMaxCodeAuthPlugin({ client: {} })
+  const u = await hooks.auth.usage(async () => auth)
+  expect(u.resets).toEqual({ count: 2, until: new Date(soon).toISOString() })
+  expect(u.plan).toBe("Token Plan Plus")
+  expect(u.windows.map((w) => w.name)).toEqual(["5 hours", "7 days"])
+  expect(u.actions).toBeUndefined()
+  const listed = f.seen.find((r) => r.path === LIST)
+  expect(listed.method).toBe("GET")
+  expect(listed.query.get("user_id")).toBe("u-42")
+  expect(listed.headers.get("x-signature")).toMatch(/^[0-9a-f]{32}$/)
+  expect(listed.headers.get("authorization")).toBe("Bearer tok")
+  expect(f.seen.some((r) => r.path.includes("reset_card/use"))).toBe(false)
+
+  f.route("GET " + LIST, () => new Response("no", { status: 500 }))
+  const failed = await hooks.auth.usage(async () => auth)
+  expect(failed.resets).toBeUndefined()
+  expect(failed.plan).toBe("Token Plan Plus")
+  expect(failed.error).toBeUndefined()
+  expect(failed.windows.map((w) => [w.name, w.used])).toEqual([["5 hours", 40], ["7 days", 25]])
+})
+
+test("a list whose cards have an unknown status leaves the count out", async () => {
+  const now = Date.now()
+  _internal.now = () => now
+  const later = now + 10 * day
+  f = fakeMiniMax()
+  account(f, { plan: true })
+  resetList(f, [{ source_type: "gift", out_biz_no: "a", expire_at_ms: later, status: 1 }])
+  const hooks = await MiniMaxCodeAuthPlugin({ client: {} })
+  const u = await hooks.auth.usage(async () => auth)
+  expect(u.resets).toBeUndefined()
+  expect(u.plan).toBe("Token Plan Plus")
+  expect(u.error).toBeUndefined()
+  expect(u.windows.map((w) => [w.name, w.used])).toEqual([["5 hours", 40], ["7 days", 25]])
+})
+
+test("the international site lists reset cards on the same session", async () => {
+  const now = Date.now()
+  _internal.now = () => now
+  const later = now + 10 * day
+  f = fakeMiniMax()
+  account(f, { plan: true })
+  resetList(f, [{ sourceType: "gift", outBizNo: "g1", expiresAt: later }])
+  const hooks = await MiniMaxCodeGlobalAuthPlugin({ client: {} })
+  const u = await hooks.auth.usage(async () => auth)
+  expect(u.resets).toEqual({ count: 1, until: new Date(later).toISOString() })
+  expect(u.windows.map((w) => w.name)).toEqual(["5 hours", "7 days"])
+  expect(f.seen.some((r) => r.path === LIST)).toBe(true)
+})
+
+test("an API Key or unsigned session is not signed in, not a Reset-cards aside", async () => {
+  f = fakeMiniMax()
+  const hooks = await MiniMaxCodeAuthPlugin({ client: {} })
+  expect(await hooks.auth.usage(async () => ({ type: "api", key: "sk-x" }))).toEqual({ error: "not signed in" })
+  expect(await hooks.auth.usage(async () => undefined)).toEqual({ error: "not signed in" })
+  expect(f.seen).toEqual([])
+  expect(hooks.auth.action).toBeUndefined()
+  expect(hooks.auth.options).toBeUndefined()
 })
