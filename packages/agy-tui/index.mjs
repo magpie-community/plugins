@@ -105,6 +105,18 @@ const MAX_PARKED = 32
 const USAGE_POLL_MS = 100
 const USAGE_TRIES = 15
 
+// handoffUsage is the usage of a response that hands over a call of a
+// step already counted (magpie_usage_state "tool_handoff"). agy 1.5.23
+// runs a step's MCP calls one at a time, each after the one before has
+// its result, so every call after a step's first comes as a response of
+// its own, with no model call behind it. Without counts a relay in front
+// of magpie (new-api) takes it for a reply that gave none and bills the
+// whole request body again as an uncached prompt (its ValidUsage and
+// PromptTokens == 0 fallbacks): a handoff of a 250K conversation cost 15 to
+// 28 times its step's real, cached call. One token, read from the cache,
+// is a count such a relay keeps as it is; magpie books one cached token.
+const handoffUsage = () => ({ prompt_tokens: 1, completion_tokens: 0, total_tokens: 1, prompt_tokens_details: { cached_tokens: 1 } })
+
 // how long a turn waits for the request with a call's result
 export function parkTimeout() {
   const n = Number(process.env.AGY_TUI_PARK_TIMEOUT_MS)
@@ -1798,7 +1810,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         previousCalls.splice(position, 1)
         const late = usageMissing ? await spent(1, true) : null
         if (late) usageMissing = false
-        return { calls: [clientCall(next.call)], usage: { magpie_usage_state: "tool_handoff", ...(late ? { magpie_deferred: late } : {}) } }
+        return { calls: [clientCall(next.call)], usage: { ...handoffUsage(), magpie_usage_state: "tool_handoff", ...(late ? { magpie_deferred: late } : {}) } }
       },
       // Validate the full batch before replying to any call.
       replyAll: (replies) => {
