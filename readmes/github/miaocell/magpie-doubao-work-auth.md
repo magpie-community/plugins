@@ -12,7 +12,7 @@
 [![Release](https://img.shields.io/github/v/release/miaocell/magpie-doubao-work-auth?style=flat-square)](https://github.com/miaocell/magpie-doubao-work-auth/releases)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 
-[安装](#装) · [登录](#登录) · [模型](#拿到的模型) · [功能](#功能) · [风控](#风控方面的处理) · [致谢](CREDITS.md)
+[安装](#装) · [登录](#登录) · [模型](#拿到的模型) · [功能](#功能) · [风控](#风控方面的处理) · [致谢](CREDITS.md) · [声明](NOTICE.md)
 
 </div>
 
@@ -290,4 +290,7 @@ node --test "test/*.test.mjs"
 
 ## 许可
 
-MIT。
+代码 MIT，见 [LICENSE](LICENSE)。
+
+图标、插件显示名和简介不在此列——它们是使用者认出这个插件的标志，基于本项目开发
+时请换成你自己的。细节和原因见 [NOTICE.md](NOTICE.md)。

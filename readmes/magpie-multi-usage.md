@@ -45,7 +45,7 @@ See the full **[Configuration Guide](docs/configuration.md)** for step-by-step G
 
 ## Relay repository layout
 
-Each device writes exclusively under its own `<prefix>/<device-id>/` folder in a single atomic commit, eliminating cross-machine merge conflicts:
+Each device uses its [persistent device ID](docs/configuration.md#3-settings-page-walkthrough) to write exclusively under its own `<prefix>/<device-id>/` folder in a single atomic commit, eliminating cross-machine merge conflicts:
 
 ```text
 devices/
