@@ -174,7 +174,7 @@ function maskUser(value) {
 
 /** The browser's display name for a select prompt: Edge/Chrome/Chromium/Brave. */
 function browserName(path) {
-  const base = String(path ?? "").split(/[\/]/).pop() ?? ""
+  const base = String(path ?? "").split(/[\\/]/).pop() ?? ""
   const stem = base.replace(/\.exe$/i, "")
   if (stem.includes("edge")) return "Edge"
   if (stem.includes("chromium")) return "Chromium"
