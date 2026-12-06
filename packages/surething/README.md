@@ -72,10 +72,18 @@ plugin update.
 
 - Credits are the account's, at the tier's multiplier.
 - A turn is polled for up to 10 minutes, then given up.
-- Kept conversations live in `~/.config/magpie/surething-plugin.json`
-  (`SURETHING_PLUGIN_STATE` moves it). The session cookie is kept there too,
-  because magpie rewrites its own auth record from its schema on every start.
-- `SURETHING_CDP_PORT` moves the DevTools port the client is read from.
+- The session cookie and the kept conversations live in the plugin's own
+  file, `magpie-surething-plugin/state.json` under the platform config dir
+  (`%APPDATA%` on Windows, `$XDG_CONFIG_HOME` or `~/.config` elsewhere) — not
+  in magpie's folder, which a magpie with `XDG_CONFIG_HOME` set or a portable
+  one keeps elsewhere. The cookie is kept here because magpie rewrites its
+  own auth record from its schema on every start. The file is written 0600.
+- `SURETHING_PLUGIN_STATE` names the state file outright;
+  `SURETHING_CDP_PORT` moves the DevTools port the client is read from.
+- The DevTools endpoint is identified before it is used: 9222 is Chrome's
+  default too, so the plugin checks the browser string says SureThing and
+  attaches only to one of its own pages. A browser debugging there is left
+  alone.
 
 ## Not built yet
 

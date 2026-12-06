@@ -22,8 +22,8 @@
 // or a token from `surething login` also work.
 
 import { createHash, randomUUID } from "node:crypto"
-import { copyFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
-import { homedir } from "node:os"
+import { chmodSync, copyFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { homedir, tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 
 const SITE = {
@@ -108,12 +108,22 @@ const timezone = () => {
 // statePath is where the plugin keeps what magpie's own auth record has no
 // field for: the session cookie, and the conversations. magpie rewrites
 // plugin-auth.json from its own schema on every start, so a cookie kept
-// there is lost; this file is the plugin's alone. magpie's config dir is
-// the default, SURETHING_PLUGIN_STATE moves it.
+// there is lost; this file is the plugin's alone.
+//
+// It is the plugin's own directory, not magpie's: a magpie with
+// XDG_CONFIG_HOME set, or a portable one, keeps its files somewhere else,
+// and a fixed ~/.config/magpie would then be a folder it never reads. The
+// config dir is the platform's own (APPDATA on Windows, XDG_CONFIG_HOME or
+// ~/.config elsewhere), with a name of this plugin's. SURETHING_PLUGIN_STATE
+// names the file outright.
 function statePath() {
   const override = process.env.SURETHING_PLUGIN_STATE
   if (override && override.trim()) return override
-  return join(homedir(), ".config", "magpie", "surething-plugin.json")
+  const base =
+    process.env.XDG_CONFIG_HOME?.trim() ||
+    (process.platform === "win32" ? process.env.APPDATA : "") ||
+    join(homedir(), ".config")
+  return join(base, "magpie-surething-plugin", "state.json")
 }
 
 function readState() {
@@ -124,12 +134,20 @@ function readState() {
   return { conversations: {}, cookie: "" }
 }
 
+// writeState writes the file 0600: it holds the session cookie, so it is a
+// credential, and the mode goes on the temp file before the rename so the
+// file is never briefly readable by others.
 function writeState(state) {
   const path = statePath()
   try {
     mkdirSync(dirname(path), { recursive: true })
     const tmp = `${path}.${process.pid}.tmp`
-    writeFileSync(tmp, JSON.stringify(state, null, 2))
+    writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600 })
+    // Windows ignores the mode, so it is set again on the file; chmod is a
+    // no-op there, where the folder is what protects it
+    try {
+      chmodSync(tmp, 0o600)
+    } catch {}
     renameSync(tmp, path)
   } catch {
     // a state that can't be written only costs a fresh conversation
@@ -189,8 +207,16 @@ function cookieHeader(cookies) {
 async function readLiveCookies() {
   const port = process.env.SURETHING_CDP_PORT || "9222"
   try {
+    // 9222 is Chrome's default too, so the endpoint is identified before it
+    // is used: SureThing is Electron and says so in its browser string. A
+    // browser debugging there is left alone.
+    const version = await (await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(1500) })).json()
+    // the Browser field is plain Chrome even for Electron; the app names
+    // itself in the user agent, so that is what is read
+    if (!isSureThing(version?.["User-Agent"] ?? "")) return ""
     const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(1500) })).json()
-    const page = targets.find((t) => t?.type === "page" && t.webSocketDebuggerUrl)
+    // and the target is one of SureThing's own pages, never another app's
+    const page = targets.find((t) => t?.type === "page" && t.webSocketDebuggerUrl && onSite(t.url))
     if (!page) return ""
     const socket = new WebSocket(page.webSocketDebuggerUrl)
     const answered = new Map()
@@ -223,32 +249,66 @@ async function readLiveCookies() {
   }
 }
 
+// isSureThing is whether a DevTools browser string is the desktop client's.
+// SureThing is Electron, so its string carries the app's name and version
+// ("SureThing/1.0.6") beside Chrome's; a plain Chrome, Edge or another
+// Electron app doesn't.
+function isSureThing(browser) {
+  return /\bSureThing\//i.test(browser)
+}
+
+// onSite is whether a target's URL is on surething.io
+function onSite(url) {
+  try {
+    const { hostname, protocol } = new URL(url)
+    return protocol === "https:" && (hostname === "surething.io" || hostname.endsWith(".surething.io"))
+  } catch {
+    return false
+  }
+}
+
 // readStoredCookies reads the client's cookie store. Electron keeps it in a
 // SQLite file whose values are plain text for these cookies; the file is
-// held open while the app runs, so it is copied first.
+// held open while the app runs, so it is copied first, into the temp
+// directory so a read-only app folder can't fail the copy.
 async function readStoredCookies() {
-  const base = process.env.APPDATA
-  if (!base) return ""
-  const store = join(base, "SureThing", "Network", "Cookies")
-  const copy = join(base, "SureThing", "Network", `Cookies.magpie-${process.pid}`)
+  const store = storedCookiesPath()
+  if (!store) return ""
+  const copy = join(tmpdir(), `surething-cookies-${process.pid}-${Date.now()}`)
   try {
     copyFileSync(store, copy)
   } catch {
     return ""
   }
+  let db
   try {
     const { DatabaseSync } = await import("node:sqlite")
-    const db = new DatabaseSync(copy, { readOnly: true })
+    db = new DatabaseSync(copy, { readOnly: true })
     const rows = db
       .prepare("select name, value from cookies where name in (?, ?, ?) and host_key like '%surething.io'")
       .all(SESSION_COOKIE, LEGACY_SESSION_COOKIE, SESSION_DATA_COOKIE)
-    db.close()
     return cookieHeader(rows)
   } catch {
     return ""
   } finally {
-    rmSync(copy, { force: true })
+    // the copy goes on every path, whether the query threw or not
+    try {
+      db?.close()
+    } catch {}
+    try {
+      rmSync(copy, { force: true })
+    } catch {}
   }
+}
+
+// storedCookiesPath is the desktop client's cookie store, per platform:
+// Electron's user data folder, then its Network folder.
+function storedCookiesPath() {
+  const base = process.env.APPDATA
+  if (base) return join(base, "SureThing", "Network", "Cookies")
+  if (process.platform === "darwin") return join(homedir(), "Library", "Application Support", "SureThing", "Network", "Cookies")
+  const config = process.env.XDG_CONFIG_HOME?.trim() || join(homedir(), ".config")
+  return join(config, "SureThing", "Network", "Cookies")
 }
 
 // ---- talking to SureThing ----------------------------------------------
@@ -839,4 +899,4 @@ export const SureThingAuthPlugin = async () => {
 export default SureThingAuthPlugin
 
 // for tests
-export const _internal = { promptOf, answerOf, textOf, pieces, historyKey, cookieOf, readDesktopCookies, readLiveCookies, readStoredCookies, SITE, TIERS, SESSION_COOKIE, SESSION_DATA_COOKIE }
+export const _internal = { promptOf, answerOf, textOf, pieces, historyKey, cookieOf, readDesktopCookies, readLiveCookies, readStoredCookies, isSureThing, onSite, statePath, SITE, TIERS, SESSION_COOKIE, SESSION_DATA_COOKIE }

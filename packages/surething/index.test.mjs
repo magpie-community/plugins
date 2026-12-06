@@ -2,10 +2,11 @@
 // `node ./test.mjs`
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { join } from "node:path"
 import { SureThingAuthPlugin, _internal } from "./index.mjs"
 
 test("plugin shape, prompt folding and cookie parsing", async () => {
-  const { promptOf, answerOf, textOf, pieces, historyKey, SESSION_COOKIE, SESSION_DATA_COOKIE, cookieOf } = _internal
+  const { promptOf, answerOf, textOf, pieces, historyKey, SESSION_COOKIE, SESSION_DATA_COOKIE, cookieOf, isSureThing, onSite, statePath } = _internal
 
   // the plugin shape the host loads
   const plugin = await SureThingAuthPlugin()
@@ -62,6 +63,28 @@ test("plugin shape, prompt folding and cookie parsing", async () => {
 
   assert.ok(SESSION_COOKIE.includes("session_token"))
 
+
+  // the CDP endpoint is identified before it is used: 9222 is Chrome's too
+  assert.equal(isSureThing("Chrome/144.0.7559.60"), false)
+  assert.equal(isSureThing("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) SureThing/1.0.6 Chrome/144.0.7559.60 Electron/40.0.0 Safari/537.36"), true)
+  assert.equal(isSureThing(""), false)
+  // and the target must be one of SureThing's own pages
+  assert.equal(onSite("https://surething.io/p/abc"), true)
+  assert.equal(onSite("https://app.surething.io/"), true)
+  assert.equal(onSite("https://example.com/"), false)
+  assert.equal(onSite("http://surething.io/"), false)
+  assert.equal(onSite("not a url"), false)
+
+  // the state file is the plugin's own, not magpie's, and is 0600
+  const before = { ...process.env }
+  process.env.SURETHING_PLUGIN_STATE = ""
+  process.env.XDG_CONFIG_HOME = "/xdg"
+  assert.equal(statePath(), join("/xdg", "magpie-surething-plugin", "state.json"))
+  delete process.env.XDG_CONFIG_HOME
+  assert.ok(!statePath().includes(join("magpie", "surething-plugin.json")))
+  process.env.SURETHING_PLUGIN_STATE = "/tmp/x/state.json"
+  assert.equal(statePath(), "/tmp/x/state.json")
+  process.env = before
 
   // cookieOf takes both cookies, in either shape, and refuses half a pair
   assert.equal(cookieOf(`${SESSION_COOKIE}=a\n${SESSION_DATA_COOKIE}=b`), `${SESSION_COOKIE}=a; ${SESSION_DATA_COOKIE}=b`)
