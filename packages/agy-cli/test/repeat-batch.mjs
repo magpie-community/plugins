@@ -1852,6 +1852,36 @@ test("agy's Verification Required on a model call says Google's logged words, an
   }
 })
 
+// sinsoul (plugins#2097, under agy-tui): Google's content safety refusal,
+// as agy logs it, behind agy's generic ending. It was a 502 api_error
+// another account was asked after, and refused again there.
+test("plugins#2097: agy's content safety refusal fails the turn as a 400 content_filter, streamed or not", async () => {
+  const logged = "A response attempt was blocked by content safety filters: The model could not generate output because the input image violates Google's [Generative AI Prohibited Use policy](https://policies.google.com/terms/generative-ai/use-policy). If you think this was an error, [send feedback](https://aistudio.google.com/docs/troubleshooting)."
+  for (const stream of [true, false]) {
+    await withKit({}, async (kit) => {
+      kit.defaultPrompt = async (agent) => {
+        fs.appendFileSync(agyLogOf(kit), `E1206 10:21:07.481000 6120 errorreport.go:307] agent executor error: generating and executing: ${logged}\n`)
+        await agent.text("\n⚠ Agent execution terminated due to error.\n")
+        return { stopReason: "end_turn" }
+      }
+      const response = await kit.request(baseBody({ metadata: { user_id: `content-safety-${stream}` },
+        messages: [{ role: "user", content: "hello" }], stream }))
+      if (stream) {
+        const error = sseError(await response.text())
+        assert.equal(error.type, "content_filter")
+        assert.equal(error.status, 400)
+        assert.ok(error.message.includes(logged), error.message)
+        assert.match(error.message, /sent again unchanged it is refused again/)
+      } else {
+        assert.equal(response.status, 400)
+        const body = await response.json()
+        assert.equal(body.error.type, "content_filter")
+        assert.ok(body.error.message.includes(logged), body.error.message)
+      }
+    })
+  }
+})
+
 test("agy's Verification Required ending carries the link agy logged, as a non-stream HTTP 403", async () => {
   const link = "https://accounts.google.com/signin/continue?sarp=1&scc=1&plt=AKgnsbv"
   await withKit({}, async (kit) => {

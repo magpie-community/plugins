@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, contextOf, continued, seedSteps, answerOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, carriedOn, chatKey, closeSpares, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, contextOf, continued, seedSteps, answerOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, carriedOn, chatKey, closeSpares, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { callsAfter, lastStep, liveReply, liveText, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -819,6 +819,29 @@ test("an error shows agy's warning, not its whole screen", () => {
   expect(disabledNotice(`${real}\nError ID: two words`)).toBe(false)
 })
 
+// sinsoul (plugins#2097): agy's content safety notice as magpie's log kept
+// it, wrapped where agy wrapped it; the log cut its Error ID short, so a
+// whole one of the same shape stands in
+const SAFETY_SEEN = "⚠ agent executor error: generating and executing: A response attempt was blocked by content safety filters: The model could not generate output because the input image violates Google's [Generative\nAI Prohibited Use policy](https://policies.google.com/terms/generative-ai/use-policy). If you think this was an error, [send feedback](https://aistudio.google.com/docs/troubleshooting).\nOutput retries exhausted after 4 attempts\nError ID: 0c1d2e3f-4a5b-6c7d-8e9f-a0b1c2d3e4f5-12"
+const onScreen = (notice) => `> hi\n\n${notice}\n────\n>\n────\n  ? for shortcuts`
+
+test("plugins#2097: agy's content safety notice fails the turn as a 400 content_filter", () => {
+  const of = (notice) => noticeFailure(screenTail(onScreen(notice)))
+  const safety = of(SAFETY_SEEN)
+  expect(safety).toMatchObject({ status: 400, kind: "content_filter" })
+  expect(safety.noRetry).toBeUndefined()
+  expect(safety.message).toMatch(/^agy-tui: A response attempt was blocked by content safety filters: The model could not generate output because the input image violates Google's \[Generative AI Prohibited Use policy\]/)
+  expect(safety.message).toMatch(/sent again unchanged it is refused again/)
+  expect(safety.message).not.toMatch(/Output retries|Error ID|⚠/)
+  // without agy's prefix
+  expect(of("⚠ A response attempt was blocked by content safety filters: no.\nOutput retries exhausted after 1 attempt")).toMatchObject({ status: 400, kind: "content_filter" })
+  // the disabled account, as before
+  expect(of("⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.")).toMatchObject({ status: 403, kind: "permission_error", noRetry: true })
+  // not agy's ending: anything after its own lines, an unknown notice
+  expect(of(`${SAFETY_SEEN}\nand then the model went on`)).toBeNull()
+  expect(of("⚠ agent executor error: quota\nError ID: 1")).toBeNull()
+})
+
 test("agy asking to approve one of its own tools is told from its screen; a reply's own list isn't", () => {
   // as agy 1.5.23 draws a file read's and a command's
   expect(askingApproval("> read it\n● Explored  1 file (notes.txt)\nAllow access to this file?\n> 1. Yes, allow access\n  2. Yes, and always allow non-workspace access\n  3. No, deny access\n  esc to cancel")).toBe(true)
@@ -1284,6 +1307,29 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         const res = await chatOn(resumes, [hello])
         expect(res.status).toBe(502)
         expect((await res.json()).error.message).toMatch(/^agy answered nothing:\n⚠ This service/)
+      } finally {
+        delete process.env.FAKE_TUI_NOTICE
+      }
+    }
+  }, 60_000)
+
+  test("plugins#2097: agy's content safety notice fails the turn as a 400 content_filter, streamed or not", async () => {
+    for (const notice of [SAFETY_SEEN, SAFETY_SEEN.replace(/\n/g, "\n\n")]) {
+      set("FAKE_TUI_NOTICE", notice)
+      try {
+        clearRecords()
+        const res = await chatOn(resumes, [hello])
+        expect(res.status).toBe(400)
+        const { error } = await res.json()
+        expect(error.type).toBe("content_filter")
+        expect(error.message).toMatch(/blocked by content safety filters[\s\S]*sent again unchanged it is refused again/)
+        expect(error.message).not.toMatch(/⚠|Output retries|Error ID/)
+        clearRecords()
+        const text = await (await chatOn(resumes, [hello], true)).text()
+        const events = text.split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)))
+        expect(events.at(-1).error).toMatchObject({ type: "content_filter", status: 400 })
+        expect(events.at(-1).error.noRetry).toBeUndefined()
+        expect(events.every((e) => !e.choices?.[0]?.delta?.content)).toBe(true)
       } finally {
         delete process.env.FAKE_TUI_NOTICE
       }

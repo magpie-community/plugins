@@ -187,6 +187,10 @@ const QUOTA_MARKERS = QUOTA_CORES.map((core) => "\n" + core)
 const quotaReached = (detail) => /\b(?:individual|third-party) quota reached\b/i.test(detail || "")
 const QUOTA_DETAIL_RE = /QUOTA_EXHAUSTED|RESOURCE_EXHAUSTED|MODEL_CAPACITY_EXHAUSTED|code 429\b/i
 const QUOTA_RESET_RE = /Resets in [0-9hms]+|Your quota will reset after [0-9hms]+/i
+// Google's content safety refusal of a model call, as agy logs it
+// ("agent executor error: generating and executing: A response attempt was
+// blocked by content safety filters: …", plugins#2097)
+const CONTENT_SAFETY_RE = /\bA response attempt was blocked by content safety filters\b/i
 const CREDITS_CORE = AGENT_ERROR_CORES[2]
 const VERIFY_CORE = AGENT_ERROR_CORES[5]
 const DISABLED_CORE = AGENT_ERROR_CORES[6]
@@ -4538,6 +4542,17 @@ class Proc {
         `agy bridge: Antigravity answered 429 to this system prompt: ${detail} — ${hint(this.instructions)}`,
         "invalid_request_error",
       )
+    }
+    // Google's content safety filters refused the model call, after agy
+    // tried it again (sinsoul, plugins#2097, under agy-tui): a 400
+    // content_filter, qoder's convention (plugins#1264), which magpie reads
+    // as the request's refusal, so no account is rested for it
+    if (CONTENT_SAFETY_RE.test(detail)) {
+      const error = new AgentTurnError(`agy bridge: ${detail} — Google's content safety filters refused this request; ` +
+        "sent again unchanged it is refused again, so change what was refused (an image or words in the conversation) or start a new conversation",
+      "content_filter")
+      error.httpStatus = 400
+      return error
     }
     if (QUOTA_DETAIL_RE.test(detail) || quotaReached(detail)) {
       return withReset(new AgentTurnError(

@@ -1069,15 +1069,54 @@ export function screenTail(screen, n = 8) {
 const DISABLED_NOTICE = /^⚠\s*(?:PERMISSION_DENIED \(code 403\):\s*)?This service has been disabled in this account for violation of Terms of Service\.\s*Please submit an appeal to continue using this product\.$/
 const NOTICE_LINK_LINE = /^[A-Z][A-Za-z ]{0,40}: https:\/\/\S+$/
 const NOTICE_ID_LINE = /^Error ID: [\w-]+$/
-const noticeEnd = (l) => NOTICE_LINK_LINE.test(l) || NOTICE_ID_LINE.test(l)
+// agy's line under a notice of a model call it tried again and gave up on
+// (#2097: "Output retries exhausted after 4 attempts")
+const NOTICE_RETRIES_LINE = /^Output retries exhausted after \d+ attempts?\.?$/
+const noticeEnd = (l) => NOTICE_LINK_LINE.test(l) || NOTICE_ID_LINE.test(l) || NOTICE_RETRIES_LINE.test(l)
+
+// noticeIn is the notice what agy drew last (screenTail) is, its wrapped
+// lines joined, when only agy's own lines (noticeEnd) follow it, else ""
+function noticeIn(tail) {
+  const lines = String(tail ?? "").split("\n").map((l) => l.trim()).filter(Boolean)
+  const end = lines.findIndex(noticeEnd)
+  if (end >= 0 && !lines.slice(end).every(noticeEnd)) return ""
+  return (end < 0 ? lines : lines.slice(0, end)).join(" ").replace(/\s+/g, " ")
+}
 
 // disabledNotice says whether what agy drew last (screenTail) is that
 // notice alone, wrapped or not, with only link and Error ID lines after it
 export function disabledNotice(tail) {
-  const lines = String(tail ?? "").split("\n").map((l) => l.trim()).filter(Boolean)
-  const end = lines.findIndex(noticeEnd)
-  const notice = (end < 0 ? lines : lines.slice(0, end)).join(" ").replace(/\s+/g, " ")
-  return DISABLED_NOTICE.test(notice) && (end < 0 || lines.slice(end).every(noticeEnd))
+  return DISABLED_NOTICE.test(noticeIn(tail))
+}
+
+// agy's notice for a model call Google's content safety filters refused,
+// after agy tried it again (sinsoul, plugins#2097): "⚠ agent executor
+// error: generating and executing: A response attempt was blocked by
+// content safety filters: The model could not generate output because the
+// input image violates Google's [Generative AI Prohibited Use policy](…)",
+// then "Output retries exhausted after 4 attempts" and its Error ID. It
+// was "agy answered nothing", a 502 another account was asked after,
+// and the same request was refused again there.
+const CONTENT_SAFETY_NOTICE = /^⚠\s*(?:agent executor error:\s*)?(?:generating and executing:\s*)?A response attempt was blocked by content safety filters\b/i
+// failed is a failure of the turn of the kind magpie reads (its error type)
+function failed(status, kind, why) {
+  return Object.assign(new Failure(status, `agy-tui: ${why}`), { kind })
+}
+
+// noticeFailure is how the turn fails when what agy drew last (screenTail)
+// is one of its ending notices alone, or null.
+export function noticeFailure(tail) {
+  const notice = noticeIn(tail)
+  if (!notice.startsWith("⚠")) return null
+  const said = notice.replace(/^⚠\s*/, "")
+  if (DISABLED_NOTICE.test(notice)) return refused(ACCOUNT_DISABLED_REFUSED)
+  if (CONTENT_SAFETY_NOTICE.test(notice)) {
+    // qoder's content_filter (plugins#1264): a 400 whose type magpie reads
+    // as the request's refusal, so no account is rested for it
+    return failed(400, "content_filter", `${said.replace(/^agent executor error:\s*(?:generating and executing:\s*)?/i, "")} — ` +
+      "Google's content safety filters refused this request; sent again unchanged it is refused again, so change what was refused (an image or words in the conversation) or start a new conversation")
+  }
+  return null
 }
 
 // The magpie each part of this plugin needs: tui-helper (and MAGPIE_EXE)
@@ -1862,8 +1901,9 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
             }
             look()
             if (found?.answer) return true
-            // agy's own word that the account is disabled: nothing more comes
-            if (disabledNotice(screenTail(screen))) return true
+            // agy's own ending notice (the account disabled, a content
+            // filter): nothing more comes
+            if (noticeFailure(screenTail(screen))) return true
             idleSince ||= Date.now()
             // agy declined at its prompt calls the model no more
             return Date.now() - idleSince > (declined.length ? DECLINED_IDLE_MS : IDLE_MS)
@@ -1880,7 +1920,8 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
           break
         }
         look()
-        if (!found?.answer && !declined.length && !asked && disabledNotice(screenTail(screen))) throw refused(ACCOUNT_DISABLED_REFUSED)
+        const ending = !found?.answer && !declined.length && !asked && noticeFailure(screenTail(screen))
+        if (ending) throw ending
         if (!found?.answer && !declined.length && !asked) throw new Failure(502, `agy answered nothing${screenTail(screen) ? `:\n${screenTail(screen)}` : ""}`)
         // the whole of it, read before the conversation goes
         if (storeBaselineKnown && found?.id) publish(liveReply(home, found.id, stepBase))
@@ -2577,8 +2618,9 @@ export function streamOf(id, model, turn, parallel = true, offered = new Set()) 
           c.enqueue(enc.encode(chunk({}, "stop", s.usage)))
         }
       } catch (error) {
-        // a refusal of the account names its status, as agy-cli's
-        // streamErrorOf does, for magpie to read it as the account's
+        // a failure of a kind magpie reads (the account refused, a content
+        // filter) names its status, as agy-cli's streamErrorOf does, for
+        // magpie to read it as that
         const refusal = error.kind ? { type: error.kind, status: error.status, ...(error.noRetry ? { noRetry: true } : {}) } : { type: "agy_tui_error" }
         c.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: error.message, ...refusal } })}\n\n`))
       } finally {
