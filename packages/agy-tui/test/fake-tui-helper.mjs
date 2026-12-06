@@ -124,6 +124,13 @@ rl.on("line", (line) => {
     if (!waiting?.ids.delete(m.result.id)) return out({ error: `result: no call ${JSON.stringify(m.result.id)} is waiting` })
     fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.result`, JSON.stringify(m.result))
     waiting.results.push(m.result)
+    // agy 1.5.23 runs a step's calls one at a time: the next goes out once
+    // the one before has its result
+    if (waiting.serial?.length) {
+      const next = waiting.serial.shift()
+      setTimeout(() => out({ call: next }), 30)
+      return
+    }
     if (waiting.ids.size) return
     const w = waiting
     waiting = null
@@ -369,6 +376,11 @@ rl.on("line", (line) => {
         },
       }
       const { results } = waiting
+      if (process.env.FAKE_TUI_SERIAL_CALLS) {
+        waiting.serial = calls.slice(1)
+        setTimeout(() => out({ call: calls[0] }), 200)
+        return
+      }
       calls.forEach((item, i) => setTimeout(() => out({ call: item }), 200 + i * 30))
       return
     }

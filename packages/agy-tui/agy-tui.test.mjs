@@ -1811,6 +1811,85 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     })
   }, 30_000)
 
+  // agy 1.5.23 runs a step's MCP calls one at a time, each after the one
+  // before has its result (its store's step times): with parallel calls
+  // allowed, each call after the first still comes as a response of its
+  // own, and none has a model call behind it. Its usage is one cached
+  // token, never none: a relay in front of magpie (new-api) bills a reply
+  // without a prompt count as the whole request body, uncached.
+  const HANDOFF = { prompt_tokens: 1, completion_tokens: 0, total_tokens: 1, prompt_tokens_details: { cached_tokens: 1 } }
+  test("agy calling a step's tools one at a time: each later call's response counts one cached token, the step's real usage only once", async () => {
+    await withCall(async () => {
+      set("FAKE_TUI_CALL", JSON.stringify([
+        { name: "read", arguments: { path: "a.txt" } },
+        { name: "read", arguments: { path: "b.txt" } },
+        { name: "read", arguments: { path: "c.txt" } },
+      ]))
+      set("FAKE_TUI_SERIAL_CALLS", "1")
+      fs.rmSync(`${record}.results`, { force: true })
+      try {
+        const request = async (messages) => (await call({ messages })).json()
+        let messages = asked
+        const replies = []
+        for (let i = 0; i < 3; i++) {
+          const reply = await request(messages)
+          expect(reply.choices[0].finish_reason).toBe("tool_calls")
+          const message = reply.choices[0].message
+          expect(message.tool_calls.map((tool) => tool.id)).toEqual([`call_fake${i + 1}`])
+          replies.push(reply)
+          messages = [...messages, message, { role: "tool", tool_call_id: `call_fake${i + 1}`, content: `R${i + 1}` }]
+        }
+        // the step's own call, its real counts
+        expect(replies[0].usage.prompt_tokens).toBe(1200)
+        expect(replies[0].usage.magpie_usage_state).toBeUndefined()
+        // the handoffs: a count a relay keeps, never a prompt of 0
+        for (const reply of replies.slice(1)) {
+          expect(reply.usage).toEqual({ ...HANDOFF, magpie_usage_state: "tool_handoff" })
+          expect(reply.usage.prompt_tokens).toBeGreaterThan(0)
+        }
+        const last = await request(messages)
+        expect(last.choices[0].finish_reason).toBe("stop")
+        expect(last.usage.prompt_tokens).toBe(1400)
+        expect(JSON.parse(fs.readFileSync(`${record}.results`, "utf8")).map((r) => [r.id, r.content])).toEqual([
+          ["call_fake1", "R1"], ["call_fake2", "R2"], ["call_fake3", "R3"],
+        ])
+      } finally {
+        delete process.env.FAKE_TUI_SERIAL_CALLS
+      }
+    })
+  }, 30_000)
+
+  test("streamed, a handoff's last chunk carries the one cached token", async () => {
+    await withCall(async () => {
+      set("FAKE_TUI_CALL", JSON.stringify([
+        { name: "read", arguments: { path: "a.txt" } },
+        { name: "read", arguments: { path: "b.txt" } },
+      ]))
+      set("FAKE_TUI_SERIAL_CALLS", "1")
+      const usageOfStream = async (messages) => {
+        const text = await (await call({ messages, stream: true })).text()
+        const chunks = text.split("\n\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)))
+        const calls = chunks.flatMap((c) => c.choices?.[0]?.delta?.tool_calls ?? [])
+        return { calls, usage: chunks.at(-1).usage, finish: chunks.at(-1).choices[0].finish_reason }
+      }
+      try {
+        const first = await usageOfStream(asked)
+        expect(first.calls.map((c) => c.id)).toEqual(["call_fake1"])
+        expect(first.usage.prompt_tokens).toBe(1200)
+        const afterFirst = [...asked, { role: "assistant", content: null, tool_calls: first.calls.map(({ index, ...c }) => c) }, { role: "tool", tool_call_id: "call_fake1", content: "A" }]
+        const second = await usageOfStream(afterFirst)
+        expect(second.finish).toBe("tool_calls")
+        expect(second.calls.map((c) => c.id)).toEqual(["call_fake2"])
+        expect(second.usage).toEqual({ ...HANDOFF, magpie_usage_state: "tool_handoff" })
+        const last = await usageOfStream([...afterFirst, { role: "assistant", content: null, tool_calls: second.calls.map(({ index, ...c }) => c) }, { role: "tool", tool_call_id: "call_fake2", content: "B" }])
+        expect(last.finish).toBe("stop")
+        expect(last.usage.prompt_tokens).toBe(1400)
+      } finally {
+        delete process.env.FAKE_TUI_SERIAL_CALLS
+      }
+    })
+  }, 30_000)
+
   test("a confirmed tool batch is delivered together and accepts reversed results", async () => {
     await withCall(async () => {
       set("FAKE_TUI_CALL", JSON.stringify([
@@ -1853,7 +1932,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       const afterFirst = [...asked, first.choices[0].message, { role: "tool", tool_call_id: "call_fake1", content: "A" }]
       const second = await request(afterFirst)
       expect(second.choices[0].message.tool_calls.map((tool) => tool.id)).toEqual(["call_fake2"])
-      expect(second.usage).toEqual({ magpie_usage_state: "tool_handoff" })
+      expect(second.usage).toEqual({ ...HANDOFF, magpie_usage_state: "tool_handoff" })
       const last = await request([...afterFirst, second.choices[0].message, { role: "tool", tool_call_id: "call_fake2", content: "B" }])
       expect(last.choices[0].finish_reason).toBe("stop")
       expect(last.usage.prompt_tokens).toBe(1400)
@@ -1878,6 +1957,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         const afterFirst = [...asked, first.choices[0].message, { role: "tool", tool_call_id: "call_fake1", content: "A" }]
         const second = await request(afterFirst)
         expect(second.usage).toEqual({
+          ...HANDOFF,
           magpie_usage_state: "tool_handoff",
           magpie_deferred: { prompt_tokens: 1200, completion_tokens: 30, cached_tokens: 0, cache_write_tokens: 0 },
         })
