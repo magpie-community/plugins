@@ -177,6 +177,73 @@ test("a conversation Vibe hasn't seen is sent whole, in a new session", async ()
   expect(p.text).toContain("earlier answer")
 })
 
+// CyberCaius on Discord (12-06): Claude Code's auto mode classifier, served
+// by Vibe, read 0-9% of its ~44K prompts from the cache. It asks every few
+// seconds with the same rules, the user's CLAUDE.md first and a transcript
+// that grows in the middle, never a reply to its last answer, so every
+// request started its conversation over in a new session: a new x-affinity,
+// and nothing but Vibe's own system prompt read from Mistral's cache.
+// Starting over rewinds the session in place, so its id stays.
+const CLASSIFIER = "You are a security monitor for autonomous AI coding agents."
+const classify = (actions) => [
+  { role: "user", content: [{ type: "text", text: "The following is the user's CLAUDE.md configuration.\n<user_claude_md>\nbe careful\n</user_claude_md>" }] },
+  { role: "user", content: [{ type: "text", text: "<transcript>\n" }, ...actions.map((a) => ({ type: "text", text: a + "\n" })), { type: "text", text: "</transcript>\n" }, { type: "text", text: "SAY <block>no" }] },
+]
+
+test("a conversation started over keeps its session, rewound, so Vibe's prompt cache affinity stays", async () => {
+  const r1 = await send({ model: "mistral-medium-3.5", system: CLASSIFIER, messages: classify(["Bash: ls"]) })
+  expect((await r1.json()).usage.output_tokens).toBe(3)
+  const r2 = await send({ model: "mistral-medium-3.5", system: CLASSIFIER, messages: classify(["Bash: ls", "Bash: git status"]) })
+  const m2 = await r2.json()
+  expect(m2.content.map((b) => b.text).join("")).toBe("<block>no")
+  // the second call's own tokens, not the session's totals
+  expect(m2.usage).toEqual({ input_tokens: 10, output_tokens: 3, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 })
+
+  const log = stubLog()
+  const prompts = log.filter((e) => e.kind === "prompt")
+  expect(prompts.length).toBe(2)
+  expect(prompts[1].sessionId).toBe(prompts[0].sessionId)
+  // the whole conversation again, into a session that holds none of the first
+  expect(prompts[1].history).toBe(0)
+  expect(prompts[1].text).toContain("Bash: git status")
+  expect(prompts[1].mode).toBe("ask")
+  expect(log.filter((e) => e.kind === "in" && e.method === "session/new").length).toBe(1)
+  expect(log.filter((e) => e.kind === "in" && e.method === "session/close").length).toBe(0)
+  expect(log.filter((e) => e.kind === "in" && e.method === "_rewind/to").length).toBe(1)
+  expect(log.filter((e) => e.kind === "start").length).toBe(1)
+})
+
+test("a rewound session's responses report their own calls, not what came before", async () => {
+  // Vibe's totals go on through a rewind; a response that ends with a
+  // tool call reports what it read of them since the last response
+  const tools = [{ name: "echo", description: "Echo", input_schema: { type: "object" } }]
+  await (await send({ model: "mistral-medium-3.5", system: SYSTEM, tools, messages: [{ role: "user", content: "SAY a" }] })).json()
+  const r = await send({ model: "mistral-medium-3.5", system: SYSTEM, tools, messages: [{ role: "user", content: "SAY a" }, { role: "user", content: 'TOOL echo {"text":"x"}' }] })
+  const m = await r.json()
+  expect(m.stop_reason).toBe("tool_use")
+  expect(m.usage).toEqual({ input_tokens: 400, output_tokens: 20, cache_read_input_tokens: 600, cache_creation_input_tokens: 0 })
+  const prompts = stubLog().filter((e) => e.kind === "prompt")
+  expect(prompts[1].sessionId).toBe(prompts[0].sessionId)
+  expect(prompts[1].history).toBe(0)
+})
+
+test("a vibe-acp that can't rewind starts a conversation over in a new session", async () => {
+  process.env.VIBE_BRIDGE_STUB_NO_REWIND = "1"
+  try {
+    await (await send({ model: "mistral-medium-3.5", system: CLASSIFIER, messages: classify(["Bash: ls"]) })).json()
+    const r2 = await send({ model: "mistral-medium-3.5", system: CLASSIFIER, messages: classify(["Bash: ls", "Bash: pwd"]) })
+    expect((await r2.json()).content.map((b) => b.text).join("")).toBe("<block>no")
+    const log = stubLog()
+    const prompts = log.filter((e) => e.kind === "prompt")
+    expect(prompts[1].sessionId).not.toBe(prompts[0].sessionId)
+    expect(prompts[1].history).toBe(0)
+    expect(prompts[1].mode).toBe("ask")
+    expect(log.filter((e) => e.kind === "in" && e.method === "session/close").length).toBe(1)
+  } finally {
+    delete process.env.VIBE_BRIDGE_STUB_NO_REWIND
+  }
+})
+
 test("a client whose tools run on another system is told to use that system's paths, not vibe-acp's folder", async () => {
   // magpie on Windows and the agent in WSL (a Discord report, 12-03):
   // vibe-acp runs in a Windows temp folder, and its project context would

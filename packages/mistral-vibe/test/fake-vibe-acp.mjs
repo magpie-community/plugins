@@ -25,6 +25,15 @@
 // 10 in and 3 out. With VIBE_BRIDGE_STUB_LATE_USAGE set, the tool call's
 // usage_update comes only once the tool's question is answered.
 //
+// As vibe-acp 3.2.0 does, a session keeps its user messages, each with
+// an id, and echoes each prompt as a user_message_chunk with that id only
+// to the client named mistral-vibe-vscode (vibe/acp/agent.py prompt).
+// _rewind/to {sessionId, messageId} drops that user message and all after
+// it, in place, as vibe-acp's rewind/to extension does; an id that isn't a
+// user message of the session is an error, and with
+// VIBE_BRIDGE_STUB_NO_REWIND set there is no such method. A prompt's log entry says how
+// many user messages the session held before it (history).
+//
 // Each message in and out is appended to VIBE_BRIDGE_STUB_LOG as JSON.
 //
 // VIBE_BRIDGE_STUB_CATALOG names a file holding the account's model
@@ -100,6 +109,7 @@ function fetchCatalog(sessionId) {
 const models = () => catalog ?? MODELS
 
 const sessions = new Map()
+let client = "" // the clientInfo name initialize was given
 function configOf(s) {
   const model = models().find((m) => m.value === s.model) ?? MODELS.find((m) => m.value === s.model)
   return [
@@ -152,7 +162,10 @@ function startMcp() {
 async function prompt(id, p) {
   const s = sessions.get(p.sessionId)
   const text = (p.prompt || []).filter((b) => b.type === "text").map((b) => b.text).join("\n")
-  log({ kind: "prompt", sessionId: p.sessionId, text, images: (p.prompt || []).filter((b) => b.type === "image").length, model: s.model, thinking: s.thinking, mode: s.mode })
+  log({ kind: "prompt", sessionId: p.sessionId, text, images: (p.prompt || []).filter((b) => b.type === "image").length, model: s.model, thinking: s.thinking, mode: s.mode, history: s.history.length })
+  const messageId = randomUUID()
+  s.history.push(messageId)
+  if (client === "mistral-vibe-vscode") update(p.sessionId, { sessionUpdate: "user_message_chunk", content: { type: "text", text }, messageId })
   const last = text.trim().split("\n").filter((l) => l.trim()).pop() || ""
   s.used ??= { prompt: 0, completion: 0, cached: 0 }
   const start = { ...s.used }
@@ -259,6 +272,7 @@ function handle(m) {
   const p = m.params || {}
   switch (m.method) {
     case "initialize":
+      client = String(p.clientInfo?.name || "")
       return send({ jsonrpc: "2.0", id: m.id, result: {
         protocolVersion: 1,
         agentCapabilities: { loadSession: true, promptCapabilities: { image: true, audio: false, embeddedContext: true }, mcpCapabilities: { http: true, sse: false }, sessionCapabilities: { list: {}, fork: {}, close: {} } },
@@ -271,7 +285,7 @@ function handle(m) {
       }
       const sessionId = randomUUID()
       const first = models()[0]
-      const s = { model: first.value, thinking: first._meta.thinking_levels.at(-1), mode: "accept-edits" }
+      const s = { model: first.value, thinking: first._meta.thinking_levels.at(-1), mode: "accept-edits", history: [] }
       sessions.set(sessionId, s)
       if (process.env.VIBE_MCP_SERVERS) startMcp()
       send({ jsonrpc: "2.0", id: m.id, result: { sessionId, modes: { currentModeId: s.mode, availableModes: [] }, configOptions: configOf(s) } })
@@ -295,6 +309,15 @@ function handle(m) {
       return send({ jsonrpc: "2.0", id: m.id, result: {} })
     case "session/prompt":
       return prompt(m.id, p)
+    case "_rewind/to": {
+      // a vibe-acp without the extension
+      if (process.env.VIBE_BRIDGE_STUB_NO_REWIND) return send({ jsonrpc: "2.0", id: m.id, error: { code: -32601, message: "Method not found" } })
+      const s = sessions.get(p.sessionId)
+      const at = s ? s.history.indexOf(p.messageId) : -1
+      if (at < 0) return send({ jsonrpc: "2.0", id: m.id, error: { code: -32602, message: `Rewindable history entry not found: ${p.messageId}` } })
+      s.history.length = at
+      return send({ jsonrpc: "2.0", id: m.id, result: { messageContent: "", restoreErrors: [], restoredPaths: [] } })
+    }
     case "session/cancel": {
       const s = sessions.get(p.sessionId)
       if (s) {
