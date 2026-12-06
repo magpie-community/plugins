@@ -56,14 +56,6 @@ none/low/high/max，`deepseek-v4-flash` none/minimal/low/medium/high/xhigh/max�
 其余会推理的模型给出 `none` / `low` / `high` 三档——这是一套**刻意收窄的通用值**：
 多给一档会在任务中途冒出 400，少给一档只是少一个选项。
 
-- Mängel des Modells **local abzulehnen, bevor die Anfrage überhaupt
-  gesendet wird**: `estimateNeed` zählt die Token grob ab (Englisch ~6
-  Bytes pro Token, CJK ~1 Zeichen, Bildinhalte werden übersprungen);
-  überschreitet die Schätzung das Fenster, wird lokal 400
-  `context_length_exceeded` zurückgegeben. **Niemals** wird ein
-  Upstream-Fehler umgeschrieben; fehlende Wahrscheinlichkeit deswegen
-  einfach den Schalter `contextGuard: false` setzen.
-
 ## OpenCode 2.x
 
 2.x 的桥没有 magpie 的 `auth.usage`、`auth.refresh` 和 provider options 的位置：
@@ -98,6 +90,14 @@ or another SenseNova account's keys are never reused or pruned; two saved sign-i
 the same account share the prefix. Two provider options:
 create a key on browser sign-in (default on), prune old magpie keys (default off,
 keeps this account's newest two).
+
+A third option adds the context guard (default on): an over-window request is refused
+locally with 400 `context_length_exceeded` before it is sent upstream, instead of
+dying on SenseNova's generic 400 (which it shares with tool-shape and schema errors).
+The estimate deliberately under-counts — English ~6 bytes/token, CJK ~0.5 tokens/char,
+digit runs ~3.5 chars/token, emoji 2 tokens/char, images skipped entirely, reply budget
+not counted — so it never refuses what the vendor would serve. Turn it off with the
+`contextGuard` option if a false refusal appears; upstream errors are never rewritten.
 
 The credit-pool windows carry `notModels` for the dedicated pool's models so a full
 general pool does not gate Flash-Lite. The model listing is the catalogue

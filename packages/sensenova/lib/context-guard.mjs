@@ -18,19 +18,21 @@
  * have served must never be refused locally. The ratios below come from
  * measured behaviour of SenseNova's own tokenizer (see tests and the PR
  * discussion): English/code prose runs at 4-5 UTF-8 bytes per token (this
- * counts 6, i.e. under), CJK runs at one token per character (exact), digit
- * runs at ~3 chars per token (this counts 3.5), and non-ASCII emoji cost 2.
- * Images are skipped entirely: the vendor counts an image by its pixels, not
- * by its encoded size, so an image's text encoding must never enter the
- * estimate. The reply budget (`max_tokens`) is NOT counted: whether SenseNova
- * rejects prompt+max_tokens > window or caps the reply is unproven, and
- * counting it would only add false refusals. The guard refuses only when the
- * prompt alone cannot fit — the narrow reading #5486 wants.
+ * counts 6, i.e. under), CJK runs at one token per character in long texts
+ * but at one token per TWO characters for short strings (你好 = 1 token),
+ * so this counts 0.5 per character, digit runs at ~3 chars per token (this
+ * counts 3.5), and non-ASCII emoji cost 2. Images are skipped entirely: the
+ * vendor counts an image by its pixels, not by its encoded size, so an image's
+ * text encoding must never enter the estimate. The reply budget
+ * (`max_tokens`) is NOT counted: whether SenseNova rejects prompt +
+ * max_tokens > window or caps the reply is unproven, and counting it would
+ * only add false refusals. The guard refuses only when the prompt alone
+ * cannot fit — the narrow reading #5486 wants.
  */
 
 // Under-count ratios (see header). Round down everywhere.
 const ASCII_BYTES_PER_TOKEN = 6; // measured 4-5; 6 under-counts
-const CJK_CHARS_PER_TOKEN = 1; // measured exactly 1:1
+const CJK_CHARS_PER_TOKEN = 0.5; // measured: 你好 = 1 token (2 chars); long prose ~1:1; count 0.5 to under-count
 const DIGIT_CHARS_PER_TOKEN = 3.5; // measured ~3; 3.5 under-counts
 const EMOJI_TOKENS_PER_CHAR = 2; // measured 2 on the API
 const STRUCTURAL_TOKENS = 100; // measured template overhead 104-119; under-count
@@ -78,10 +80,10 @@ export function estimateTokens(text) {
   let digits = 0;
   for (let i = 0; i < text.length; i++) {
     const ch = text.charCodeAt(i);
-    if (ch >= 0x1F000 || (ch >= 0xD800 && ch <= 0xDBFF)) {
-      // astral plane: emoji / rare pictographs / surrogate pair
+    if (ch >= 0xD800 && ch <= 0xDBFF) {
+      // astral plane (surrogate pair): emoji / rare pictographs
       n += EMOJI_TOKENS_PER_CHAR;
-      if (ch >= 0xD800 && ch <= 0xDBFF) i++; // skip low surrogate
+      i++; // skip low surrogate
       continue;
     }
     if (ch >= 0x4E00 && ch <= 0x9FFF || ch >= 0x3400 && ch <= 0x4DBF ||

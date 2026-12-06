@@ -271,3 +271,26 @@ test("tool definitions and tool-call arguments count toward the prompt", () => {
   });
   expect(withCall).toBeGreaterThan(estimateNeed({ model: "m", messages: [] }));
 });
+test("review point: 270K Chinese chars (你好 repeated) pass through flash-lite", async () => {
+  // Yetone's probe: 270,000 chars of 你好 was refused at "about 270101 tokens"
+  // with 1 char/token. Real count is ~135K (你好 = 1 token per 2 chars), so the
+  // request fits the 262K window and must pass through unchanged.
+  let called = 0;
+  const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
+  const fetch = guardFetch(upstream, () => MODELS, true);
+  const zh = "你好".repeat(135_000); // 270,000 chars
+  const res = await fetch("/v1/chat/completions", post({
+    model: "sensenova-6.8-flash-lite",
+    messages: [{ role: "user", content: zh }],
+    max_tokens: 1000,
+  }));
+  expect(res.status).toEqual(200);
+  expect(called).toEqual(1);
+});
+
+test("estimateTokens counts CJK at 0.5 tokens/char (你好 = 1 token)", () => {
+  expect(estimateTokens("你好")).toBeCloseTo(1, 5);
+  expect(estimateTokens("hello")).toBeCloseTo(5 / 6, 5);
+  // pure CJK content is half its char count
+  expect(estimateTokens("你好".repeat(1000))).toBeCloseTo(1000, -2);
+});
