@@ -126,6 +126,17 @@ async function accountModels(fetchImpl, key, base = BASE) {
   })
 }
 
+/** The browser's display name for a select prompt: Edge/Chrome/Chromium/Brave. */
+function browserName(path) {
+  const base = String(path ?? "").split(/[\/]/).pop() ?? ""
+  const stem = base.replace(/\.exe$/i, "")
+  if (stem.includes("edge")) return "Edge"
+  if (stem.includes("chromium")) return "Chromium"
+  if (stem.includes("brave")) return "Brave"
+  if (stem.includes("chrome")) return "Chrome"
+  return stem
+}
+
 function createPlugin({
   fetchImpl = globalThis.fetch,
   openChrome = openChromeSession,
@@ -242,16 +253,18 @@ function createPlugin({
   const browserSelectOptions = (() => {
     try {
       const list = browserList ? browserList() : browserCandidates()
-      if (Array.isArray(list) && list.length) return list.map((p) => ({ label: p, value: p }))
+      if (Array.isArray(list) && list.length) return list.map((p) => ({ label: browserName(p), value: p, hint: p }))
     } catch {
       /* no candidate list -> no options; browserAuthorize's error is the real message */
     }
     return undefined
   })()
 
-  // No candidates -> no prompt: the host maps a select prompt's options list,
-  // and browserAuthorize's "not found" error is the message worth showing.
-  const browserPrompt = browserSelectOptions
+  // One browser -> no prompt: the host draws a button per option and would
+  // only offer the single choice again. Two or more -> the user picks which
+  // one; none -> the host maps a select prompt's options list, and
+  // browserAuthorize's "not found" error is the message worth showing.
+  const browserPrompt = Array.isArray(browserSelectOptions) && browserSelectOptions.length >= 2
     ? [{ type: "select", key: "browser", message: "Which browser should open for the sign-in?", options: browserSelectOptions }]
     : []
 

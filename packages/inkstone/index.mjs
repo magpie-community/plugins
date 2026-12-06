@@ -172,6 +172,17 @@ function maskUser(value) {
   return s
 }
 
+/** The browser's display name for a select prompt: Edge/Chrome/Chromium/Brave. */
+function browserName(path) {
+  const base = String(path ?? "").split(/[\/]/).pop() ?? ""
+  const stem = base.replace(/\.exe$/i, "")
+  if (stem.includes("edge")) return "Edge"
+  if (stem.includes("chromium")) return "Chromium"
+  if (stem.includes("brave")) return "Brave"
+  if (stem.includes("chrome")) return "Chrome"
+  return stem
+}
+
 export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) {
   // The three switches live in the provider editor (auth.options below) and
   // are read at the moment they matter — sign-in reads create/prune, renewal
@@ -202,6 +213,7 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
   // test hooks: the silent renewal in place of the headless browser, and the
   // clock the renewal holds are timed by
   const renewSessionFn = typeof options.renewSession === "function" ? options.renewSession : renewSession
+  const signInWithBrowserFn = typeof options.signInWithBrowser === "function" ? options.signInWithBrowser : signInWithBrowser
   const now = typeof options.now === "function" ? options.now : Date.now
 
   const log = (level, message) => {
@@ -458,7 +470,7 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
     try {
       const list = browserList ? browserList() : browserCandidates()
       if (Array.isArray(list) && list.length) {
-        return list.map((p) => ({ label: p, value: p }))
+        return list.map((p) => ({ label: browserName(p), value: p, hint: p }))
       }
     } catch {
       /* fall through to machine default */
@@ -466,10 +478,11 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
     return undefined
   })()
 
-  // No candidates -> no prompt: the host would map an undefined options list
-  // (host.js nextPrompt), and authorize's "none is installed" error is the
-  // message worth showing.
-  const browserPrompt = browserSelectOptions
+  // One browser -> no prompt: the host draws a button per option and would
+  // only offer the single choice again. Two or more -> the user picks which
+  // one; none -> the host would map an undefined options list, and
+  // authorize's "none is installed" error is the message worth showing.
+  const browserPrompt = Array.isArray(browserSelectOptions) && browserSelectOptions.length >= 2
     ? [{ type: "select", key: "browser", message: "Which browser should open for the sign-in?", options: browserSelectOptions }]
     : []
 
@@ -506,7 +519,7 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
       async callback(_code, { signal } = {}) {
         let token = ""
         try {
-          token = await signInWithBrowser({
+          token = await signInWithBrowserFn({
             browserPath: exe,
             keepSignIn: keepSignInOn(),
             timeoutMs: loginTimeoutMs,

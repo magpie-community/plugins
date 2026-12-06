@@ -65,9 +65,13 @@ test("the browser sign-in opens the browser the user picked", async () => {
   }
   const p = await SenseNovaAuthPlugin(
     { client: { auth: { set: async () => {} } } },
-    { create_key: false, browserCandidates: () => ["/opt/chromium/chrome"] },
+    { create_key: false, browserCandidates: () => ["/opt/chromium/chrome", "/opt/edge/msedge"] },
   )
   expect(p.auth.methods[0].prompts?.[0]).toMatchObject({ type: "select", key: "browser" })
+  expect(p.auth.methods[0].prompts[0].options).toEqual([
+    { label: "Chrome", value: "/opt/chromium/chrome", hint: "/opt/chromium/chrome" },
+    { label: "Edge", value: "/opt/edge/msedge", hint: "/opt/edge/msedge" },
+  ])
   const out = await (await p.auth.methods[0].authorize({ browser: "/opt/edge/msedge" })).callback()
   expect(out.type).toBe("success")
   expect(picked).toBe("/opt/edge/msedge")

@@ -257,7 +257,7 @@ describe("the international provider", () => {
     const want = JSON.parse(readFileSync(join(import.meta.dir, "testdata/international-0.1.2.json"), "utf8"))
     const plugin = createPlugin({
       fetchImpl: async () => jsonRes(200, { data: [{ id: "agnes-3.0-flash" }, { id: "agnes-new" }] }),
-      browserList: () => ["/opt/chromium/chrome"],
+      browserList: () => ["/opt/chromium/chrome", "/opt/edge/msedge"],
     })
     const cfg = {}
     await plugin.config(cfg)
