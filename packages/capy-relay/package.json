@@ -1,0 +1,34 @@
+{
+  "name": "@magpie-community/capy-relay",
+  "version": "0.1.0",
+  "description": "Capy (capy.ai) as a Magpie provider on an OpenAI-compatible endpoint, with the upstream chain of thought forwarded as reasoning_content / thinking blocks (unofficial)",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": {
+    ".": "./opencode2.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "magpie",
+    "capy",
+    "provider",
+    "reasoning",
+    "reasoning-content",
+    "subscription"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/magpie-community/plugins",
+    "directory": "packages/capy-relay"
+  },
+  "magpie": {
+    "maxConcurrency": 2
+  }
+}
