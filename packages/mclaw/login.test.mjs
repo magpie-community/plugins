@@ -4,6 +4,8 @@
 import './nonet.mjs'
 import { beforeEach, afterEach, expect, test } from 'bun:test'
 import { MclawAuthPlugin, _internal } from './index.mjs'
+
+const { browserName, browserSelectEntries } = _internal
 import { fakeUpstream, TICKET_A, TICKET_B, PHONE_A, PHONE_B } from './fake.mjs'
 import { fakeBrowserModule } from './fake-browser.mjs'
 
@@ -166,6 +168,31 @@ test('用户选的浏览器真传到 harvest 那一步', async () => {
   expect(flow.opened).toBe(true)
   fb.module.deliverHarvest()
   expect((await flow.callback()).type).toBe('success')
+})
+
+test('browserName：大小写/空格/平台路径归一化，未知名保持可读', () => {
+  const cases = [
+    ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "Chrome"],
+    ["/Applications/Google Chrome.app/Contents/MacOS/google chrome", "Chrome"],
+    ["/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "Edge"],
+    ["C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", "Edge"],
+    ["/Applications/Chromium.app/Contents/MacOS/Chromium", "Chromium"],
+    ["/Applications/Brave Browser.app/Contents/MacOS/Brave Browser", "Brave"],
+    ["/usr/bin/google-chrome-stable", "Chrome"],
+    ["/usr/bin/chromium-browser", "Chromium"],
+    ["C:\\Users\\me\\AppData\\Local\\Chromium\\Application\\chrome.exe", "Chromium"],
+    ["/usr/bin/firefox", "firefox"],
+    ["C:\\tools\\knowledge.exe", "knowledge"],
+    ["/opt/my-chrome-tool", "my-chrome-tool"],
+  ]
+  for (const [path, expected] of cases) expect(browserName(path)).toBe(expected)
+})
+
+test('同名两份安装加序号', () => {
+  expect(browserSelectEntries(['/a/Google Chrome', '/b/Google Chrome'])).toEqual([
+    { label: 'Chrome', value: '/a/Google Chrome', hint: '/a/Google Chrome' },
+    { label: 'Chrome 2', value: '/b/Google Chrome', hint: '/b/Google Chrome' },
+  ])
 })
 
 test('magpie 式取消：callback 立即被调 + signal abort → 立即收尾', async () => {

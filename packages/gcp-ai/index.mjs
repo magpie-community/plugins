@@ -134,21 +134,30 @@ function endorse(identity, location, owner) {
   return key
 }
 
-/** The browser's display name for a select button: Edge / Chromium / Brave / Chrome. */
-function browserName(path) {
-  const base = String(path ?? "").split(/[\\/]/).pop() ?? ""
+/** The browser's display name for a select button: Edge / Chromium / Brave / Chrome.
+ *  Classification lowercases the stem because the same browser ships as
+ *  "Google Chrome" (macOS), "chrome.exe" (Windows) and "google-chrome" (Linux);
+ *  an unknown name is returned as written so the user still sees what was
+ *  found. Matching is whole-name, never a substring: "knowledge.exe" is not
+ *  Edge and "my-chrome-tool" is not Chrome. */
+export function browserName(path) {
+  const parts = String(path ?? "").split(/[\\/]+/).filter(Boolean)
+  const base = parts.pop() ?? ""
   const stem = base.replace(/\.exe$/i, "")
-  if (stem.includes("edge")) return "Edge"
-  if (stem.includes("chromium")) return "Chromium"
-  if (stem.includes("brave")) return "Brave"
-  if (stem.includes("chrome")) return "Chrome"
+  const key = stem.toLowerCase().replace(/[\s_]+/g, "-")
+  // Chromium's Windows package ships chrome.exe; only its directory names it.
+  const dirs = parts.join("/").toLowerCase()
+  if (/^(msedge|microsoft-edge)(-(stable|beta|dev|canary))?$/.test(key)) return "Edge"
+  if (/^chromium(-browser)?$/.test(key) || (key === "chrome" && /(^|\/)chromium(\/|$)/.test(dirs))) return "Chromium"
+  if (/^(brave|brave-browser)(-(stable|beta|dev|nightly))?$/.test(key)) return "Brave"
+  if (key === "chrome" || /^google-chrome(-(stable|beta|dev|unstable|canary|for-testing))?$/.test(key)) return "Chrome"
   return stem
 }
 
 /** select options: the browser name on the button, the full path as hint and
  *  value. Two installs with the same name (system and user Chrome) get a
  *  numeric suffix so the buttons stay distinct. */
-function browserSelectEntries(paths) {
+export function browserSelectEntries(paths) {
   const seen = new Map()
   return paths.map((path) => {
     const name = browserName(path)

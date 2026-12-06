@@ -761,14 +761,21 @@ async function accountModels(provider, { auth } = {}) {
 
 // ---------------------------------------------------------------- plugin
 
-/** The browser's display name for a select button: Edge / Chromium / Brave / Chrome. */
+/** The browser's display name for a select button: Edge / Chromium / Brave / Chrome.
+ *  归类前先小写（同一浏览器在 macOS 叫 "Google Chrome"、Windows 叫 chrome.exe、
+ *  Linux 叫 google-chrome）；未知名字原样返回，用户仍看得到找到的是什么。
+ *  只匹配完整名字、不做子串匹配："knowledge.exe" 不是 Edge，"my-chrome-tool" 不是 Chrome。 */
 function browserName(path) {
-  const base = String(path ?? '').split(/[\\/]/).pop() ?? ''
+  const parts = String(path ?? '').split(/[\\/]+/).filter(Boolean)
+  const base = parts.pop() ?? ''
   const stem = base.replace(/\.exe$/i, '')
-  if (stem.includes('edge')) return 'Edge'
-  if (stem.includes('chromium')) return 'Chromium'
-  if (stem.includes('brave')) return 'Brave'
-  if (stem.includes('chrome')) return 'Chrome'
+  const key = stem.toLowerCase().replace(/[\s_]+/g, '-')
+  // Windows 的 Chromium 包发的也是 chrome.exe，只有目录名能区分。
+  const dirs = parts.join('/').toLowerCase()
+  if (/^(msedge|microsoft-edge)(-(stable|beta|dev|canary))?$/.test(key)) return 'Edge'
+  if (/^chromium(-browser)?$/.test(key) || (key === 'chrome' && /(^|\/)chromium(\/|$)/.test(dirs))) return 'Chromium'
+  if (/^(brave|brave-browser)(-(stable|beta|dev|nightly))?$/.test(key)) return 'Brave'
+  if (key === 'chrome' || /^google-chrome(-(stable|beta|dev|unstable|canary|for-testing))?$/.test(key)) return 'Chrome'
   return stem
 }
 
@@ -1064,6 +1071,7 @@ export const MclawAuthPlugin = async (_input, options) => {
 
 // 测试面（node --test / bun test）。除插件本身外不要导出别的函数。
 export const _internal = {
+  browserName, browserSelectEntries,
   MODELS, appHeaders, visionByCode, nameFromAppAuth, endTimeMs, basicExpiryMs,
   appAuthOf, llmChannelId, cycleStartMs, normalizeChatResponse, accountModels, HOSTS,
   resetSsoState, resetModelCache,

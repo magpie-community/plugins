@@ -488,6 +488,10 @@ test("a pinned profile directory is the Chrome profile every read opens", { time
   }
 })
 
+test("an explicit browser that is not on disk is rejected", async () => {
+  await assert.rejects(() => chromeExecutable("/no/such/edge"), /does not exist/)
+})
+
 test("Edge gets the compat-layer relaunch switch; Chrome does not", () => {
   // Edge on Windows relaunches through its compat layer and the new process
   // loses the CDP fds the launcher handed it; the switch stops that relaunch.

@@ -5,6 +5,8 @@ import * as astroBrowser from "./browser.mjs"
 
 const {
   createPlugin,
+  browserName,
+  browserSelectEntries,
   rowFromCatalogEntry,
   bootstrapRows,
   readDesktopCredential,
@@ -1179,6 +1181,41 @@ test("the web sign-in harvests with the browser the user picked", async () => {
   assert.equal(browser.calls.harvestOptions[0].browser, "/opt/edge/msedge")
   await webMethod(plugin).authorize({})
   assert.equal(browser.calls.harvestOptions[1].browser, undefined)
+})
+
+test("browser names normalize case, spaces and platform paths", () => {
+  const cases = [
+    ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "Chrome"],
+    ["/Applications/Google Chrome.app/Contents/MacOS/google chrome", "Chrome"],
+    ["/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "Edge"],
+    ["C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", "Edge"],
+    ["/Applications/Chromium.app/Contents/MacOS/Chromium", "Chromium"],
+    ["/Applications/Brave Browser.app/Contents/MacOS/Brave Browser", "Brave"],
+    ["/usr/bin/google-chrome-stable", "Chrome"],
+    ["/usr/bin/chromium-browser", "Chromium"],
+    ["C:\\Users\\me\\AppData\\Local\\Chromium\\Application\\chrome.exe", "Chromium"],
+    ["/usr/bin/firefox", "firefox"],
+    ["C:\\tools\\knowledge.exe", "knowledge"],
+    ["/opt/my-chrome-tool", "my-chrome-tool"],
+  ]
+  for (const [path, expected] of cases) assert.equal(browserName(path), expected, path)
+})
+
+test("two installs with the same name get distinct buttons", () => {
+  assert.deepEqual(browserSelectEntries(["/a/Google Chrome", "/b/Google Chrome"]), [
+    { label: "Chrome", value: "/a/Google Chrome", hint: "/a/Google Chrome" },
+    { label: "Chrome 2", value: "/b/Google Chrome", hint: "/b/Google Chrome" },
+  ])
+})
+
+test("a chosen browser that cannot be launched fails before the window opens", async () => {
+  const browser = {
+    ...fakeBrowser(),
+    browserExecutable: async (explicit) => { throw new Error(`你选择的浏览器不存在：${explicit}`) },
+  }
+  const plugin = createPlugin({ fetchImpl: webFetch(), browserModule: browser })
+  await assert.rejects(() => webMethod(plugin).authorize({ browser: "/no/such/edge" }), /不存在/)
+  assert.equal(browser.calls.started, 0)
 })
 
 test("web login harvests cookies, exchanges the model token, and drops the browser profile", async () => {
