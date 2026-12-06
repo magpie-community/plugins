@@ -125,8 +125,10 @@ test("state store persists models, quota, errors and a private atomic file", asy
 
   const path = join(directory, STATE_FILE_NAME);
   const text = await readFile(path, "utf8");
-  const info = await stat(path);
-  assert.equal(info.mode & 0o777, 0o600);
+  if (process.platform !== "win32") {
+    const info = await stat(path);
+    assert.equal(info.mode & 0o777, 0o600);
+  }
   assert.doesNotMatch(text, /person@example\.com|secret|"uid"|"access"/);
   assert.match(text, /"digest": "[a-f0-9]{16}"/);
   assert.match(text, /"version": "5\.4\.0"/);
