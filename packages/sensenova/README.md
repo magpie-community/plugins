@@ -56,6 +56,14 @@ none/low/high/max，`deepseek-v4-flash` none/minimal/low/medium/high/xhigh/max�
 其余会推理的模型给出 `none` / `low` / `high` 三档——这是一套**刻意收窄的通用值**：
 多给一档会在任务中途冒出 400，少给一档只是少一个选项。
 
+- Mängel des Modells **local abzulehnen, bevor die Anfrage überhaupt
+  gesendet wird**: `estimateNeed` zählt die Token grob ab (Englisch ~6
+  Bytes pro Token, CJK ~1 Zeichen, Bildinhalte werden übersprungen);
+  überschreitet die Schätzung das Fenster, wird lokal 400
+  `context_length_exceeded` zurückgegeben. **Niemals** wird ein
+  Upstream-Fehler umgeschrieben; fehlende Wahrscheinlichkeit deswegen
+  einfach den Schalter `contextGuard: false` setzen.
+
 ## OpenCode 2.x
 
 2.x 的桥没有 magpie 的 `auth.usage`、`auth.refresh` 和 provider options 的位置：

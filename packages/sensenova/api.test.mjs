@@ -183,7 +183,7 @@ test("the loader serves the models with the key, at the platform's base URL", as
   const res = await loader.fetch(`${f.origin}/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ model: "sensenova-6.8-flash-lite", messages: [{ role: "user", content: "x".repeat(800_000) }], max_tokens: 1000 }),
+    body: JSON.stringify({ model: "sensenova-6.8-flash-lite", messages: [{ role: "user", content: "x".repeat(1_800_000) }], max_tokens: 1000 }),
   })
   expect(res.status).toBe(400)
   expect((await res.json()).error.type).toBe("context_length_exceeded")

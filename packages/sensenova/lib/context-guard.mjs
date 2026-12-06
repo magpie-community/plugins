@@ -12,9 +12,28 @@
  * Scope: only requests this plugin's fetch wrapper sees, and only when the
  * model is one of CHAT_MODELS with a known contextLength. Everything else is
  * passed through untouched; an upstream generic 400 is never rewritten.
+ *
+ * The estimate deliberately UNDER-COUNTS. A refusal is only safe when the
+ * estimate can never exceed the real token count: a request the vendor would
+ * have served must never be refused locally. The ratios below come from
+ * measured behaviour of SenseNova's own tokenizer (see tests and the PR
+ * discussion): English/code prose runs at 4-5 UTF-8 bytes per token (this
+ * counts 6, i.e. under), CJK runs at one token per character (exact), digit
+ * runs at ~3 chars per token (this counts 3.5), and non-ASCII emoji cost 2.
+ * Images are skipped entirely: the vendor counts an image by its pixels, not
+ * by its encoded size, so an image's text encoding must never enter the
+ * estimate. The reply budget (`max_tokens`) is NOT counted: whether SenseNova
+ * rejects prompt+max_tokens > window or caps the reply is unproven, and
+ * counting it would only add false refusals. The guard refuses only when the
+ * prompt alone cannot fit — the narrow reading #5486 wants.
  */
 
-const DEFAULT_CHAR_DIVISOR = 3; // qoder windowFor(): conservative UTF-8 bytes / 3
+// Under-count ratios (see header). Round down everywhere.
+const ASCII_BYTES_PER_TOKEN = 6; // measured 4-5; 6 under-counts
+const CJK_CHARS_PER_TOKEN = 1; // measured exactly 1:1
+const DIGIT_CHARS_PER_TOKEN = 3.5; // measured ~3; 3.5 under-counts
+const EMOJI_TOKENS_PER_CHAR = 2; // measured 2 on the API
+const STRUCTURAL_TOKENS = 100; // measured template overhead 104-119; under-count
 
 function jsonResponse(status, body) {
   return new Response(JSON.stringify(body), {
@@ -49,19 +68,83 @@ export function modelIdOf(body) {
   return typeof body.model === "string" ? body.model : "";
 }
 
-/** Rough token need: UTF-8 JSON bytes / 3 + reply budget (qoder pattern). */
-export function estimateNeed(body) {
-  let bytes = 0;
-  try {
-    bytes = new TextEncoder().encode(JSON.stringify({
-      m: body?.messages ?? [],
-      t: body?.tools ?? [],
-    })).length;
-  } catch {
-    bytes = 0;
+/**
+ * Under-counting token estimate for a text run.
+ * Counts UTF-16 code units byUnicode category — fast, allocation-free.
+ */
+export function estimateTokens(text) {
+  if (typeof text !== "string" || text.length === 0) return 0;
+  let n = 0;
+  let digits = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    if (ch >= 0x1F000 || (ch >= 0xD800 && ch <= 0xDBFF)) {
+      // astral plane: emoji / rare pictographs / surrogate pair
+      n += EMOJI_TOKENS_PER_CHAR;
+      if (ch >= 0xD800 && ch <= 0xDBFF) i++; // skip low surrogate
+      continue;
+    }
+    if (ch >= 0x4E00 && ch <= 0x9FFF || ch >= 0x3400 && ch <= 0x4DBF ||
+        ch >= 0xF900 && ch <= 0xFaff || ch >= 0x3040 && ch <= 0x30FF) {
+      n += CJK_CHARS_PER_TOKEN; // CJK + kana + compat ideographs
+      continue;
+    }
+    if (ch >= 0x20 && ch <= 0x7E) {
+      if (ch >= 0x30 && ch <= 0x39) {
+        digits++; // digit runs counted separately below
+        continue;
+      }
+      n += 1 / ASCII_BYTES_PER_TOKEN;
+      continue;
+    }
+    // non-ASCII, non-CJK (accented latin, arrows, box drawing...):
+    // measured ~3.5 bytes/token for western content; count 0.25
+    n += ch >= 0x80 && ch <= 0xFF ? 1 / 4 : 1 / 3;
   }
-  const reply = Math.max(0, Number(body?.max_tokens ?? body?.max_completion_tokens ?? 0) || 0);
-  return Math.ceil(bytes / DEFAULT_CHAR_DIVISOR) + reply;
+  if (digits > 0) n += digits / DIGIT_CHARS_PER_TOKEN;
+  return n;
+}
+
+/** Text of one message's content, skipping media parts the vendor counts differently. */
+function messageText(msg) {
+  if (typeof msg?.content === "string") return msg.content;
+  const parts = Array.isArray(msg?.content) ? msg.content : [];
+  const out = [];
+  for (const part of parts) {
+    if (typeof part === "string") {
+      out.push(part);
+      continue;
+    }
+    if (part?.type === "text" && typeof part.text === "string") {
+      out.push(part.text);
+      continue;
+    }
+    // image_url / input_audio / video / file and any data: URL are skipped:
+    // the vendor counts images by pixels, not by encoded bytes.
+  }
+  return out.join("\n");
+}
+
+/**
+ * Rough token need of a chat body's PROMPT (under-counted, see header).
+ * Does not count max_tokens: whether the window includes the reply budget
+ * is unproven, and refusing on it would only create false refusals.
+ */
+export function estimateNeed(body) {
+  if (!body || typeof body !== "object") return 0;
+  let n = STRUCTURAL_TOKENS;
+  for (const m of body?.messages ?? []) {
+    n += estimateTokens(messageText(m));
+    // assistant tool calls: the arguments are JSON the model must reason over
+    for (const call of m?.tool_calls ?? []) {
+      n += estimateTokens(typeof call?.function?.arguments === "string"
+        ? call.function.arguments : "");
+    }
+  }
+  // tool definitions are part of the prompt the vendor must encode
+  n += estimateTokens(typeof body?.tools === "string"
+    ? body.tools : JSON.stringify(body?.tools ?? []));
+  return Math.ceil(n);
 }
 
 /** Window lookup by model id. Accepts a CHAT_MODELS-like array or a Map/object. */

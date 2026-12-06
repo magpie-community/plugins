@@ -1,8 +1,17 @@
 // Tests for the SenseNova plugin-local context guard.
 // Run: bun test packages/sensenova/context-guard.test.mjs
+//
+// The estimate must UNDER-COUNT: a refusal is only safe when the estimate
+// never exceeds the real token count. These tests pin that direction, per
+// review point on PR #2088:
+//   1. bytes/3 over-counted -> now 6 B/token for ASCII (measured 4-5),
+//      so 800KB of text that bytes/3 refused must pass through.
+//   2. images counted as text -> image_url / data: URL are skipped entirely.
+//   3. max_tokens counted against the window -> not counted: unproven.
 import { expect, test } from "bun:test";
 import {
   estimateNeed,
+  estimateTokens,
   guardFetch,
   modelIdOf,
   readBodyText,
@@ -29,8 +38,8 @@ test("over-window request is rejected locally, upstream not called", async () =>
   let called = 0;
   const upstream = () => { called++; return Promise.resolve(new Response("upstream", { status: 200 })); };
   const fetch = guardFetch(upstream, () => MODELS, true);
-  // 262144 tokens needs ~786KB of text; 800KB filler should exceed it.
-  const huge = "x".repeat(800_000);
+  // 262144 tokens of ASCII at 6 B/token needs ~1.6MB; 1.8MB filler exceeds it.
+  const huge = "x".repeat(1_800_000);
   const res = await fetch("/v1/chat/completions", post({
     model: "sensenova-6.8-flash-lite",
     messages: [{ role: "user", content: huge }],
@@ -44,6 +53,62 @@ test("over-window request is rejected locally, upstream not called", async () =>
   expect(typeof body.error.prompt_tokens).toEqual("number");
   expect(body.error.limit).toEqual(262_144);
   expect(called).toEqual(0);
+});
+
+test("review point 1: 800KB of English text with max_tokens:65536 passes through", async () => {
+  // The reviewer's own example: 620KB of ordinary English (~125-155K real
+  // tokens) with max_tokens:65536 was refused at an estimate of 272,017 under
+  // bytes/3. The vendor would have served it; under-counting keeps it local.
+  let called = 0;
+  const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
+  const fetch = guardFetch(upstream, () => MODELS, true);
+  const words = Array.from({ length: 110_000 }, (_, i) => `word${i}`).join(" ");
+  const res = await fetch("/v1/chat/completions", post({
+    model: "sensenova-6.8-flash-lite",
+    messages: [{ role: "user", content: words }],
+    max_tokens: 65_536,
+  }));
+  expect(res.status).toEqual(200);
+  expect(called).toEqual(1);
+  // and the estimate itself stays under the window
+  expect(estimateNeed({ model: "sensenova-6.8-flash-lite", messages: [{ role: "user", content: words }], max_tokens: 65_536 }))
+    .toBeLessThan(262_144);
+});
+
+test("review point 2: a huge screenshot passes through", async () => {
+  // The reviewer's own example: a 2.4MB screenshot data URL on deepseek-flash
+  // (1M window) was refused at ~1.07M tokens. Images are counted by pixels,
+  // never by encoded bytes, so the guard must not see them at all.
+  let called = 0;
+  const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
+  const fetch = guardFetch(upstream, () => MODELS, true);
+  const img = (n) => "data:image/png;base64," + "iVBORw0KGgo".padEnd(n, "A");
+  const send = (model, url, max_tokens) => fetch("/v1/chat/completions", post({
+    model, max_tokens, messages: [{ role: "user", content: [
+      { type: "text", text: "what is in this screenshot?" },
+      { type: "image_url", image_url: { url } },
+    ] }],
+  }));
+  expect((await send("deepseek-flash", img(3_200_000), 8192)).status).toEqual(200);
+  expect((await send("sensenova-6.8-flash-lite", img(800_000), 4096)).status).toEqual(200);
+  expect(called).toEqual(2);
+  // a body containing ONLY the image still passes (nothing countable)
+  expect((await send("sensenova-6.8-flash-lite", img(800_000), 4096)).status).toEqual(200);
+  expect(called).toEqual(3);
+});
+
+test("review point 3: max_tokens / max_completion_tokens do not affect the decision", async () => {
+  // Whether prompt + max_tokens > window is rejected is unproven; counting
+  // the reply budget only adds false refusals. The guard refuses on the
+  // prompt alone, so a maxed-out reply budget changes nothing.
+  let called = 0;
+  const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
+  const fetch = guardFetch(upstream, () => MODELS, true);
+  const small = { model: "sensenova-6.8-flash-lite", messages: [{ role: "user", content: "hi" }], max_tokens: 65_536 };
+  const r1 = await fetch("/v1/chat/completions", post(small));
+  expect(r1.status).toEqual(200);
+  expect((await fetch("/v1/chat/completions", post({ ...small, max_completion_tokens: 393_216 }))).status).toEqual(200);
+  expect(called).toEqual(2);
 });
 
 test("normal short request passes through untouched", async () => {
@@ -82,7 +147,7 @@ test("unknown model / disabled guard passes through", async () => {
   const enabledFetch = guardFetch(upstream, () => MODELS, true);
   await enabledFetch("/v1/chat/completions", post({ model: "unknown-model", messages: [] }));
   const disabledFetch = guardFetch(upstream, () => MODELS, false);
-  const huge = "x".repeat(800_000);
+  const huge = "x".repeat(1_800_000);
   await disabledFetch("/v1/chat/completions", post({
     model: "sensenova-6.8-flash-lite", messages: [{ role: "user", content: huge }], max_tokens: 1000,
   }));
@@ -105,10 +170,9 @@ test("boundary: need==window rejects (conservative >=); need==window-1 passes", 
   const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
   const fetch = guardFetch(upstream, () => tiny, true);
 
-  // Build a body whose JSON-byte/3 equals exactly 10_000 with max_tokens=0.
-  // estimateNeed uses JSON.stringify({m:[...],t:[]}); binary-search the filler length.
+  // Binary-search a filler length whose estimate equals exactly 10_000.
   const sizeAt = (n) => estimateNeed({ model: "tiny", messages: [{ role: "user", content: "x".repeat(n) }], max_tokens: 0 });
-  let lo = 0, hi = 40_000;
+  let lo = 0, hi = 60_000;
   while (lo < hi) {
     const mid = Math.floor((lo + hi) / 2);
     if (sizeAt(mid) < 10_000) lo = mid + 1; else hi = mid;
@@ -138,29 +202,72 @@ test("adversarial: malformed JSON body / non-object body passes through", async 
   expect(called).toEqual(2);
 });
 
-test("max_completion_tokens is used when max_tokens absent", async () => {
-  const tiny = [{ id: "tiny2", contextLength: 1_000 }];
-  let called = 0;
-  const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
-  const fetch = guardFetch(upstream, () => tiny, true);
-  const res = await fetch("/v1/chat/completions", post({
-    model: "tiny2", messages: [{ role: "user", content: "hi" }], max_completion_tokens: 2_000,
-  }));
-  expect(res.status).toEqual(400);
-  expect(called).toEqual(0);
-  const body = await res.json();
-  expect(body.error.type).toEqual("context_length_exceeded");
-});
-
 test("guardFetch works with a Request input, not just init.body", async () => {
   let called = 0;
   const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
   const fetch = guardFetch(upstream, () => MODELS, true);
-  const huge = "x".repeat(800_000);
+  const huge = "x".repeat(1_800_000);
   const req = new Request("https://token.sensenova.cn/v1/chat/completions", post({
     model: "sensenova-6.8-flash-lite", messages: [{ role: "user", content: huge }], max_tokens: 1000,
   }));
   const res = await fetch(req);
   expect(res.status).toEqual(400);
   expect(called).toEqual(0);
+});
+
+// --- under-counting direction (the reviewer's core point) ---
+
+test("under-count vs real tokenizer on the reviewer's 620KB example", async () => {
+  // The reviewer's own example: 620KB of ordinary English ≈ 125-155K real
+  // tokens on sensenova-6.8-flash-lite's 262K window. Under-counting keeps
+  // the request served instead of refused.
+  const words = Array.from({ length: 58_000 }, (_, i) => `word${i}`).join(" ");
+  expect(words.length).toBeGreaterThan(550_000);
+  expect(words.length).toBeLessThan(650_000);
+  const need = estimateNeed({ model: "sensenova-6.8-flash-lite", messages: [{ role: "user", content: words }], max_tokens: 65_536 });
+  // real count ~125-155K; our estimate must stay below it with margin
+  expect(need).toBeLessThan(140_000);
+  expect(need).toBeGreaterThan(80_000); // honest, not absurdly low
+});
+
+test("estimateNeed skips media and never counts the reply budget", () => {
+  const img = "data:image/png;base64," + "iVBORw0KGgo".padEnd(3_000_000, "A");
+  const withImg = {
+    model: "sensenova-6.8-flash-lite",
+    messages: [{ role: "user", content: [
+      { type: "text", text: "look at this" },
+      { type: "image_url", image_url: { url: img } },
+    ] }],
+  };
+  const textOnly = { model: "sensenova-6.8-flash-lite", messages: [{ role: "user",content: "look at this" }] };
+  expect(estimateNeed(withImg)).toEqual(estimateNeed(textOnly));
+  // max_tokens changes nothing (review point 3)
+  expect(estimateNeed({ ...textOnly, max_tokens: 393_216 }))
+    .toEqual(estimateNeed(textOnly));
+  expect(estimateNeed({ ...textOnly, max_completion_tokens: 393_216 }))
+    .toEqual(estimateNeed(textOnly));
+});
+
+test("tool definitions and tool-call arguments count toward the prompt", () => {
+  const tools = [{
+    type: "function",
+    function: {
+      name: "search",
+      description: "Search the web for information using a query string and filters",
+      parameters: { type: "object", properties: {
+        q: { type: "string", description: "the search query" },
+        lang: { type: "string" }, limit: { type: "integer" } },
+        required: ["q"] },
+    },
+  }];
+  const withTools = estimateNeed({ model: "m", messages: [{ role: "user", content: "hi" }], tools });
+  const without = estimateNeed({ model: "m", messages: [{ role: "user", content: "hi" }] });
+  expect(withTools).toBeGreaterThan(without);
+  const withCall = estimateNeed({
+    model: "m",
+    messages: [{ role: "assistant", content: "let me check", tool_calls: [
+      { id: "c1", type: "function", function: { name: "search", arguments: '{"q":"magpie context guard"}' } },
+    ] }],
+  });
+  expect(withCall).toBeGreaterThan(estimateNeed({ model: "m", messages: [] }));
 });

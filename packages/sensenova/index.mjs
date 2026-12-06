@@ -457,6 +457,25 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
             de: "Ältere magpie-* Keys dieses Kontos werden gelöscht; manuell erstellte Keys und Keys anderer Konten bleiben erhalten.",
           },
         },
+        {
+          key: "contextGuard",
+          label: "Refuse over-window requests locally",
+          labels: {
+            zh: "本地拒绝超出上下文窗口的请求",
+            "zh-TW": "本地拒絕超出上下文視窗的請求",
+            ja: "コンテキストウィンドウを超えるリクエストをローカルで拒否する",
+            de: "Anfragen über das Kontextfenster hinweg lokal ablehnen",
+          },
+          description:
+            "Before a request is sent, estimate its token count; if it cannot fit the model's context window, return 400 context_length_exceeded locally instead of sending it upstream. The estimate under-counts — it refuses only what is provably over the window; false refusals turn this off. Images are skipped (the vendor counts them by pixels), and the reply budget is not counted.",
+          descriptions: {
+            zh: "请求发出前先估算 token 数：装不下模型上下文窗口就本地返回 400 context_length_exceeded，不发给上游。估算刻意偏低——只拒绝能证明超窗的请求；遇到误拒就关掉此项。图片不计入（厂商按像素计），回复预算也不计入。",
+            "zh-TW": "請求發出前先估算 token 數：裝不下模型上下文視窗就本地返回 400 context_length_exceeded，不發給上游。估算刻意偏低——只拒絕能證明超窗的請求；遇到誤拒就關閉此項。圖片不計入（廠商按像素計），回覆預算也不計入。",
+            ja: "リクエスト送信前にトークン数を推定し、モデルのコンテキストウィンドウに収まらない場合は、上流に送らずにローカルで 400 context_length_exceeded を返します。推定値は意図的に低め — ウィンドウを確実に超えるものだけを拒否します。誤拒否に出会ったらこれをオフにしてください。画像はカウント対象外（ベンダーはピクセル単位で数える）、返信予算も数えません。",
+            de: "Schätzt vor dem Senden die Tokenzahl; wenn die Anfrage nicht in das Kontextfenster des Modells passt, wird lokal 400 context_length_exceeded zurückgegeben statt an den Upstream gesendet. Die Schätzung zählt absichtlich niedrig — nur das, was zweifellos das Fenster überschreitet, wird abgelehnt. Falsche Ablehnungen schalten dies ab. Bilder werden übersprungen (der Anbieter zählt nach Pixeln), das Antwort-Budget nicht gezählt.",
+          },
+          default: true,
+        },
       ],
 
       methods: [
