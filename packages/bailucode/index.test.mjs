@@ -667,3 +667,126 @@ test("a failed read keeps the last good wallet with an as-of note", async () => 
   expectEqual(second.windows.length, 3) // the numbers are still there
   expectMatch(second.error, /之前那次成功|旧读数/)
 })
+
+// ---- 浏览器发现（0.6.3 的 #1828，rebase 时被覆盖，现随本次一并恢复） ---------------
+// 每个用例都通过注入的 stat/defaultBrowser/env 完成，不碰真实注册表、不启动 PowerShell，
+// Linux CI 上一样能跑。
+
+// #1828: LingYingNX 的 Chrome++ 便携版，解压在 D:\普通软件\Chrome++_beta\Chrome，
+// 注册成了默认浏览器（下面的命令就是他们的注册表内容，来自 #1557），
+// Program Files 下既没有 Chrome 也没有 Edge。
+const PORTABLE_DIR = "D:\\普通软件\\Chrome++_beta\\Chrome"
+const PORTABLE_EXE = PORTABLE_DIR + "\\chrome.exe"
+const WIN_ENV = { PROGRAMFILES: "C:\\Program Files", "PROGRAMFILES(X86)": "C:\\Program Files (x86)", LOCALAPPDATA: "C:\\Users\\u\\AppData\\Local" }
+const fakeStat = (files, dirs = []) => (file) => (dirs.includes(file) ? "dir" : files.includes(file) ? "file" : null)
+
+test("a portable Chrome++ that is the default browser on Windows is found", async () => {
+  const found = await _internal.browserExecutables({
+    platform: "win32",
+    env: WIN_ENV,
+    stat: fakeStat([PORTABLE_EXE, PORTABLE_DIR + "\\chrome++.ini"]),
+    defaultBrowser: async () => `"${PORTABLE_EXE}" --single-argument %1`,
+  })
+  expectSame(found, [PORTABLE_EXE])
+})
+
+test("the default browser goes first only when it is Chrome, Edge or Chromium", async () => {
+  const installed = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
+  // Firefox 是默认浏览器：跳过它，继续找标准安装路径里的 Chrome。
+  const firefox = await _internal.browserExecutables({
+    platform: "win32",
+    env: WIN_ENV,
+    stat: fakeStat([installed, "C:\\Program Files\\Mozilla Firefox\\firefox.exe"]),
+    defaultBrowser: async () => `"C:\\Program Files\\Mozilla Firefox\\firefox.exe" -osint -url "%1"`,
+  })
+  expectSame(firefox, [installed])
+  const unreadable = await _internal.browserExecutables({ platform: "win32", env: WIN_ENV, stat: fakeStat([installed]), defaultBrowser: async () => null })
+  expectSame(unreadable, [installed])
+  expectEqual(_internal.executableFromCommand(`${PORTABLE_EXE} --single-argument %1`), PORTABLE_EXE)
+})
+
+test("a browser path the user names wins, as the executable or its folder", async () => {
+  const stat = fakeStat([PORTABLE_EXE, "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"], [PORTABLE_DIR])
+  const never = async () => {
+    throw new Error("the registry is not read when the user named a browser")
+  }
+  expectSame(await _internal.browserExecutables({ browser: PORTABLE_DIR, platform: "win32", env: WIN_ENV, stat, defaultBrowser: never }), [PORTABLE_EXE])
+  expectSame(await _internal.browserExecutables({ browser: `"${PORTABLE_EXE}"`, platform: "win32", env: WIN_ENV, stat, defaultBrowser: never }), [PORTABLE_EXE])
+  expectSame(
+    await _internal.browserExecutables({ platform: "win32", env: { ...WIN_ENV, BAILUCODE_CHROME_PATH: PORTABLE_DIR }, stat, defaultBrowser: never }),
+    [PORTABLE_EXE]
+  )
+  await _expect(_internal.browserExecutables({ browser: "D:\\普通软件\\没有这个", platform: "win32", env: WIN_ENV, stat, defaultBrowser: never })).rejects.toThrow(
+    "设置的浏览器路径不存在：D:\\普通软件\\没有这个"
+  )
+  await _expect(_internal.browserExecutables({ browser: "D:\\普通软件", platform: "win32", env: WIN_ENV, stat: fakeStat([], ["D:\\普通软件"]), defaultBrowser: never })).rejects.toThrow(
+    "没有 chrome.exe"
+  )
+})
+
+// 5.5 的补充用例：发现优先级必须是 browser 选项 > BAILUCODE_CHROME_PATH >
+// Windows 默认浏览器 > 标准安装路径。优先级被悄悄改掉时这里先红。
+test("discovery priority: browser option, then env, then default browser, then standard paths", async () => {
+  const installed = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
+  const stat = fakeStat([installed, PORTABLE_EXE], [PORTABLE_DIR])
+  // 1) browser 选项压过 BAILUCODE_CHROME_PATH 与默认浏览器。
+  const withOption = await _internal.browserExecutables({
+    browser: PORTABLE_DIR, platform: "win32",
+    env: { ...WIN_ENV, BAILUCODE_CHROME_PATH: installed },
+    stat, defaultBrowser: async () => `"${installed}" --single-argument %1`,
+  })
+  expectSame(withOption, [PORTABLE_EXE])
+  // 2) 环境变量压过默认浏览器。
+  const withEnv = await _internal.browserExecutables({
+    platform: "win32",
+    env: { ...WIN_ENV, BAILUCODE_CHROME_PATH: PORTABLE_DIR },
+    stat, defaultBrowser: async () => `"${installed}" --single-argument %1`,
+  })
+  expectSame(withEnv, [PORTABLE_EXE])
+  // 3) 默认浏览器压过标准路径（便携 Chrome++ 只注册在这里）。语义是排序优先：
+  //    默认浏览器排第一，仍然存在的标准路径排在后面；第一个元素才是生效的。
+  const withDefault = await _internal.browserExecutables({
+    platform: "win32", env: WIN_ENV, stat,
+    defaultBrowser: async () => `"${PORTABLE_EXE}" --single-argument %1`,
+  })
+  expectSame(withDefault, [PORTABLE_EXE, installed])
+  // 4) 都没有时才轮到标准安装路径。
+  const fallback = await _internal.browserExecutables({ platform: "win32", env: WIN_ENV, stat, defaultBrowser: async () => null })
+  expectSame(fallback, [installed])
+})
+
+test("Chrome++ is started with --portable, an ordinary Chrome is not", () => {
+  const args = _internal.browserArgs(PORTABLE_EXE, { dir: "C:\\t\\p", url: "https://bailucode.com/login", platform: "win32", stat: fakeStat([PORTABLE_EXE, PORTABLE_DIR + "\\version.dll"]) })
+  expectEqual(args[0], "--portable")
+  expectEqual(args.includes("--user-data-dir=C:\\t\\p"), true)
+  expectEqual(args.at(-1), "https://bailucode.com/login")
+  const plain = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
+  expectEqual(_internal.browserArgs(plain, { dir: "C:\\t\\p", url: "u", platform: "win32", stat: fakeStat([plain]) }).includes("--portable"), false)
+})
+
+test("a portable browser folder on disk, non-ASCII path and all, is found and run in place", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "bailu-browser-"))
+  try {
+    const dir = path.join(root, "普通软件", "Chrome++_beta", "Chrome")
+    fs.mkdirSync(dir, { recursive: true })
+    const exe = path.join(dir, "chrome.exe")
+    fs.writeFileSync(exe, "")
+    fs.writeFileSync(path.join(dir, "chrome++.ini"), "[general]\n")
+    const found = await _internal.browserExecutables({ browser: dir, defaultBrowser: async () => null })
+    expectSame(found, [exe])
+    expectEqual(_internal.browserArgs(exe, { dir: root, url: "u" })[0], "--portable")
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("the browser option reaches the sign-in, and the not-found error says where to set it", async () => {
+  let asked = null
+  const fetch = portalFetch({ get_keys: () => response({ success: true, keys: [{ api_key_full: "sk-b", is_active: 1 }] }) })
+  const plugin = await BailucodeAuthPlugin({}, { fetch, browser: PORTABLE_DIR, browserSignIn: async (o) => ((asked = o.browser), { cookie: "a=b" }) })
+  const method = plugin.auth.methods.find((m) => m.label.includes("浏览器登录"))
+  await (await method.authorize()).callback()
+  expectEqual(asked, PORTABLE_DIR)
+  expectMatch(_internal.NO_BROWSER, /"browser"/)
+  expectMatch(_internal.NO_BROWSER, /BAILUCODE_CHROME_PATH/)
+})

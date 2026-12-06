@@ -23,7 +23,7 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { spawn } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
 
 const PROVIDER = "bailucode"
 const PROVIDER_NAME = "BAILU（白鹿）"
@@ -302,21 +302,105 @@ const cookieHeader = (cookies) =>
     .map((c) => `${c.name}=${c.value}`)
     .join("; ")
 
-function browserExecutables() {
-  const roots = [process.env["PROGRAMFILES"], process.env["PROGRAMFILES(X86)"], process.env.LOCALAPPDATA].filter(Boolean)
-  const found = []
-  for (const root of roots) {
-    found.push(path.join(root, "Google", "Chrome", "Application", "chrome.exe"))
-    found.push(path.join(root, "Microsoft", "Edge", "Application", "msedge.exe"))
+// The user's own browser comes first: the plugin option `browser` or
+// BAILUCODE_CHROME_PATH, either the executable or the folder it sits in (a
+// portable Chrome++ lives wherever it was unpacked, D:\…\Chrome++_beta\Chrome).
+// Then, on Windows, the default browser for http when it is Chrome, Edge or
+// Chromium: a portable one registers itself there and nowhere else. Then the
+// usual install paths.
+const BROWSER_FILES = ["chrome.exe", "msedge.exe", "chromium.exe", "chrome", "chromium"]
+const DEFAULT_BROWSER = /^(chrome|msedge|chromium)\.exe$/i
+const NO_BROWSER = "找不到 Chrome 或 Edge。便携版或装在别处的浏览器：在插件页 BAILU（白鹿）的「选项」里填 {\"browser\": \"chrome.exe 的完整路径\"}，或设环境变量 BAILUCODE_CHROME_PATH，再登录一次"
+
+const statOf = (file) => {
+  try {
+    const st = fs.statSync(file)
+    return st.isDirectory() ? "dir" : st.isFile() ? "file" : null
+  } catch {
+    return null
   }
-  found.push(path.join("/usr/bin", "google-chrome"), path.join("/usr/bin", "chromium"), "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
-  return found.filter((file) => {
-    try {
-      return fs.existsSync(file)
-    } catch {
-      return false
-    }
+}
+
+// The registry's open command for the default http handler. The output is
+// UTF-8 so a path like D:\普通软件\… arrives whole on a Chinese Windows.
+const DEFAULT_BROWSER_PROBE = String.raw`
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$choice = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice' -ErrorAction SilentlyContinue
+if ($choice.ProgId) {
+  $command = Get-ItemProperty ('Registry::HKEY_CLASSES_ROOT\' + $choice.ProgId + '\shell\open\command') -ErrorAction SilentlyContinue
+  if ($command -and $command.'(default)') { $command.'(default)' }
+}
+`
+
+const windowsDefaultBrowser = () =>
+  new Promise((resolve) => {
+    execFile(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", DEFAULT_BROWSER_PROBE],
+      { encoding: "utf8", timeout: 15000, windowsHide: true },
+      (error, stdout) => resolve(error ? null : String(stdout || "").trim() || null),
+    )
   })
+
+// `"D:\…\chrome.exe" --single-argument %1` → the executable.
+function executableFromCommand(command) {
+  const text = String(command ?? "").trim()
+  const quoted = /^"([^"]+\.exe)"/i.exec(text)
+  if (quoted) return quoted[1]
+  return /^(.+?\.exe)(?:\s|$)/i.exec(text)?.[1]?.trim() || null
+}
+
+async function browserExecutables({ browser, platform = process.platform, env = process.env, stat = statOf, defaultBrowser = windowsDefaultBrowser } = {}) {
+  const p = platform === "win32" ? path.win32 : path.posix
+  const chosen = [browser, env.BAILUCODE_CHROME_PATH]
+    .map((v) => (typeof v === "string" ? v.trim().replace(/^"(.*)"$/, "$1").trim() : ""))
+    .find(Boolean)
+  if (chosen) {
+    const kind = stat(chosen)
+    if (kind === "file") return [chosen]
+    if (kind === "dir") {
+      const inside = BROWSER_FILES.map((name) => p.join(chosen, name))
+      if (/\.app$/i.test(chosen)) inside.push(p.join(chosen, "Contents", "MacOS", p.basename(chosen).replace(/\.app$/i, "")))
+      const found = inside.find((file) => stat(file) === "file")
+      if (found) return [found]
+      throw new Error(`设置的浏览器文件夹里没有 chrome.exe 或 msedge.exe：${chosen}`)
+    }
+    throw new Error(`设置的浏览器路径不存在：${chosen}`)
+  }
+
+  const found = []
+  if (platform === "win32") {
+    const fromDefault = executableFromCommand(await defaultBrowser())
+    if (fromDefault && DEFAULT_BROWSER.test(p.basename(fromDefault))) found.push(fromDefault)
+    const roots = [env["PROGRAMFILES"], env["PROGRAMFILES(X86)"], env.LOCALAPPDATA].filter(Boolean)
+    for (const root of roots) {
+      found.push(p.join(root, "Google", "Chrome", "Application", "chrome.exe"))
+      found.push(p.join(root, "Microsoft", "Edge", "Application", "msedge.exe"))
+    }
+  } else {
+    found.push("/usr/bin/google-chrome", "/usr/bin/chromium", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+  }
+  return [...new Set(found)].filter((file) => stat(file) === "file")
+}
+
+// Chrome++ (version.dll and chrome++.ini beside chrome.exe) starts Chrome a
+// second time with --portable and exits, so the browser the plugin started is
+// gone and the one left on screen is never closed. Given --portable itself it
+// runs in place.
+function browserArgs(executable, { dir, url, platform = process.platform, stat = statOf } = {}) {
+  const p = platform === "win32" ? path.win32 : path.posix
+  const portable = ["chrome++.ini", "version.dll"].some((marker) => stat(p.join(p.dirname(executable), marker)) === "file")
+  return [
+    ...(portable ? ["--portable"] : []),
+    `--user-data-dir=${dir}`,
+    "--remote-debugging-port=0",
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-features=Translate",
+    "--start-maximized",
+    "--new-window",
+    url,
+  ]
 }
 
 // Chrome writes "<port>\n<websocket path>" into the profile once it listens.
@@ -506,9 +590,9 @@ async function portalWallet(cookie, fetchImpl = fetchImplGlobal) {
 // Opens the portal in a throwaway Chrome profile, waits for the person to
 // finish the email sign-in there, and hands back the session cookie the
 // browser then holds. Nothing is typed by the plugin.
-async function browserSignIn({ log, timeoutMs = 5 * 60_000, profileDir, url = `${PORTAL}login?return_url=%2Fauth%2F` }) {
-  const executables = browserExecutables()
-  if (!executables.length) throw new Error("找不到 Chrome 或 Edge")
+async function browserSignIn({ log, timeoutMs = 5 * 60_000, profileDir, browser, url = `${PORTAL}login?return_url=%2Fauth%2F` }) {
+  const executables = await browserExecutables({ browser })
+  if (!executables.length) throw new Error(NO_BROWSER)
   // One throwaway profile per sign-in: reusing a fixed directory would keep
 // the previous account's cookies and sign the next person straight into it.
 const owned = !profileDir
@@ -533,7 +617,8 @@ fs.mkdirSync(dir, { recursive: true })
   }
 
   try {
-    child = spawn(executables[0], [`--user-data-dir=${dir}`, "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", "--disable-features=Translate", "--start-maximized", "--new-window", url], {
+    log(`用这个浏览器登录：${executables[0]}`)
+    child = spawn(executables[0], browserArgs(executables[0], { dir, url }), {
       stdio: "ignore",
       detached: false,
     })
@@ -798,7 +883,7 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
             // sessionFile 属于配置它的那个账号，不能拿来给新账号发 key（复核 point 1）。
             let jar = null
             if (!jar) {
-              const opened = await signInWithBrowser({ log, timeoutMs: Number(options.loginTimeoutMs) || 5 * 60_000 })
+              const opened = await signInWithBrowser({ log, browser: options.browser, timeoutMs: Number(options.loginTimeoutMs) || 5 * 60_000 })
               jar = opened.cookie
             }
             const found = await portalKeys(jar, fetchImpl)
@@ -1034,5 +1119,9 @@ export const _internal = {
   sessionWindows,
   workingKey,
   parseDevToolsPort,
+  browserExecutables,
+  browserArgs,
+  executableFromCommand,
+  NO_BROWSER,
   SESSION_CANDIDATES,
 }
