@@ -17,6 +17,7 @@ import {
   readBodyText,
   windowForModel,
 } from "./lib/context-guard.mjs";
+import { guardCovers } from "./index.mjs";
 
 const MODELS = [
   { id: "sensenova-6.8-flash-lite", contextLength: 262_144, maxCompletionTokens: 65_536 },
@@ -463,4 +464,73 @@ test("failure mode: an empty tools list adds no token noise", () => {
   // a real tool list does count
   expect(estimateNeed({ ...base, tools: [{ type: "function", function: { name: "f" } }] }))
     .toBeGreaterThan(estimateNeed(base));
+});
+
+// --- guard scope: which models it covers ---
+
+test("scope: default guards only sensenova-* models", async () => {
+  // The guard exists for the vendor whose 400 is ambiguous. DeepSeek answers
+  // with a precise Go unmarshal error, so guarding it adds only false-refusal
+  // risk — a default-on guard must leave it alone.
+  let called = 0;
+  const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
+  const fetch = guardFetch(upstream, () => MODELS, (modelId) => guardCovers(modelId, true, false));
+
+  // deepseek-flash: 1M window, and this body is not over it anyway
+  const res = await fetch("/v1/chat/completions", post({
+    model: "deepseek-flash", messages: [{ role: "user", content: "hello" }],
+  }));
+  expect(res.status).toEqual(200);
+  expect(called).toEqual(1);
+
+  // a vendor-prefixed id resolves the same way
+  expect(guardCovers("vendor/sensenova-6.8-flash-lite", true, false)).toBe(true);
+  expect(guardCovers("vendor/deepseek-flash", true, false)).toBe(false);
+});
+
+test("scope: the sensenova model is guarded, a non-sensenova one is not", async () => {
+  // Same over-window body, two models: the one whose 400 is ambiguous is
+  // refused locally, the other is passed through.
+  const tiny = [
+    { id: "sensenova-6.8-flash-lite", contextLength: 10_000 },
+    { id: "deepseek-flash", contextLength: 1_048_576 },
+  ];
+  let called = 0;
+  const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
+  const fetch = guardFetch(upstream, () => tiny, (modelId) => guardCovers(modelId, true, false));
+  const huge = "x".repeat(1_000_000);
+
+  const snRes = await fetch("/v1/chat/completions", post({
+    model: "sensenova-6.8-flash-lite", messages: [{ role: "user", content: huge }],
+  }));
+  expect(snRes.status).toEqual(400);
+  expect((await snRes.json()).error.type).toEqual("context_length_exceeded");
+  expect(called).toEqual(0);
+
+  const dsRes = await fetch("/v1/chat/completions", post({
+    model: "deepseek-flash", messages: [{ role: "user", content: huge }],
+  }));
+  expect(dsRes.status).toEqual(200);
+  expect(called).toEqual(1);
+});
+
+test("scope: contextGuardAllModels extends coverage, and off disables all", async () => {
+  const tiny = [{ id: "deepseek-flash", contextLength: 10_000 }];
+  let called = 0;
+  const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
+  const huge = "x".repeat(1_000_000);
+
+  // all models: deepseek is guarded too
+  const all = guardFetch(upstream, () => tiny, (m) => guardCovers(m, true, true));
+  expect((await all("/v1/chat/completions", post({
+    model: "deepseek-flash", messages: [{ role: "user", content: huge }],
+  }))).status).toEqual(400);
+  expect(called).toEqual(0);
+
+  // off: nothing is guarded
+  const off = guardFetch(upstream, () => tiny, (m) => guardCovers(m, false, false));
+  expect((await off("/v1/chat/completions", post({
+    model: "deepseek-flash", messages: [{ role: "user", content: huge }],
+  }))).status).toEqual(200);
+  expect(called).toEqual(1);
 });

@@ -101,6 +101,25 @@ export function optionEnabled(magpie, options, key, fallback = false) {
   return typeof options?.[key] === "boolean" ? options[key] : fallback;
 }
 
+/**
+ * Whether the context guard covers a model.
+ *
+ * The guard exists because SenseNova answers an over-window request with one
+ * generic 400 (`inference request is invalid`) that it also uses for
+ * tool-shape, schema and reasoning-field failures, so an agent cannot tell an
+ * over-window request from a malformed one. DeepSeek answers with the
+ * precise Go error (`json: cannot unmarshal ...`), so there the guard adds no
+ * disambiguation and only risks a false refusal — it stays off for those
+ * models unless the user asks for it.
+ */
+export function guardCovers(modelId, enabled, allModels) {
+  if (!enabled || !modelId) return false;
+  if (allModels) return true;
+  // default: only the vendor whose 400 is ambiguous
+  const id = String(modelId).split("/").pop() || String(modelId);
+  return /^sensenova-/i.test(id);
+}
+
 /** The browser method needs a Chromium and, on Linux, a display. */
 function browserAvailable() {
   if (process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) return false;
@@ -459,22 +478,41 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         },
         {
           key: "contextGuard",
-          label: "Refuse over-window requests locally",
+          label: "Refuse over-window requests locally (sensenova models)",
           labels: {
-            zh: "本地拒绝超出上下文窗口的请求",
-            "zh-TW": "本地拒絕超出上下文視窗的請求",
-            ja: "コンテキストウィンドウを超えるリクエストをローカルで拒否する",
-            de: "Anfragen über das Kontextfenster hinweg lokal ablehnen",
+            zh: "本地拒绝超出上下文窗口的请求（仅 sensenova 模型）",
+            "zh-TW": "本地拒絕超出上下文視窗的請求（僅 sensenova 模型）",
+            ja: "コンテキストウィンドウを超えるリクエストをローカルで拒否する（sensenova モデル）",
+            de: "Ueber das Kontextfenster hinausgehende Anfragen lokal ablehnen (sensenova-Modelle)",
           },
           description:
-            "Before a request is sent, estimate its token count; if it cannot fit the model's context window, return 400 context_length_exceeded locally instead of sending it upstream. The estimate under-counts — it refuses only what is provably over the window; false refusals turn this off. Images are skipped (the vendor counts them by pixels), and the reply budget is not counted.",
+            "Before a request is sent, estimate its token count; if it cannot fit the model's context window, return 400 context_length_exceeded locally instead of sending it upstream. Covers sensenova-* models by default: SenseNova answers an over-window request with one generic 400 it shares with tool-shape, schema and reasoning failures, so a local refusal is the only way to tell them apart. The estimate under-counts — it refuses only what is provably over the window; false refusals turn this off. Images are skipped (the vendor counts them by pixels), and the reply budget is not counted.",
           descriptions: {
-            zh: "请求发出前先估算 token 数：装不下模型上下文窗口就本地返回 400 context_length_exceeded，不发给上游。估算刻意偏低——只拒绝能证明超窗的请求；遇到误拒就关掉此项。图片不计入（厂商按像素计），回复预算也不计入。",
-            "zh-TW": "請求發出前先估算 token 數：裝不下模型上下文視窗就本地返回 400 context_length_exceeded，不發給上游。估算刻意偏低——只拒絕能證明超窗的請求；遇到誤拒就關閉此項。圖片不計入（廠商按像素計），回覆預算也不計入。",
-            ja: "リクエスト送信前にトークン数を推定し、モデルのコンテキストウィンドウに収まらない場合は、上流に送らずにローカルで 400 context_length_exceeded を返します。推定値は意図的に低め — ウィンドウを確実に超えるものだけを拒否します。誤拒否に出会ったらこれをオフにしてください。画像はカウント対象外（ベンダーはピクセル単位で数える）、返信予算も数えません。",
-            de: "Schätzt vor dem Senden die Tokenzahl; wenn die Anfrage nicht in das Kontextfenster des Modells passt, wird lokal 400 context_length_exceeded zurückgegeben statt an den Upstream gesendet. Die Schätzung zählt absichtlich niedrig — nur das, was zweifellos das Fenster überschreitet, wird abgelehnt. Falsche Ablehnungen schalten dies ab. Bilder werden übersprungen (der Anbieter zählt nach Pixeln), das Antwort-Budget nicht gezählt.",
+            zh: "请求发出前先估算 token 数：装不下模型上下文窗口就本地返回 400 context_length_exceeded，不发给上游。默认只作用于 sensenova 模型——SenseNova 对超窗请求回通用 400（和工具格式、schema、推理字段的错误共用一句），本地预检是唯一能区分的手段。估算刻意偏低——只拒绝能证明超窗的请求；遇到误拒就关掉此项。图片不计入（厂商按像素计），回复预算也不计入。",
+            "zh-TW": "請求發出前先估算 token 數：裝不下模型上下文視窗就本地返回 400 context_length_exceeded，不發給上游。預設只作用於 sensenova 模型——SenseNova 對超窗請求回通用 400（和工具格式、schema、推理字段的錯誤共用一句），本地預檢是唯一能區分的手段。估算刻意偏低——只拒絕能證明超窗的請求；遇到誤拒就關閉此項。圖片不計入（廠商按像素計），回覆預算也不計入。",
+            ja: "リクエスト送信前にトークン数を推定し、モデルのコンテキストウィンドウに収まらない場合は、上流に送らずにローカルで 400 context_length_exceeded を返します。デフォルトは sensenova モデル — SenseNova は超窗リクエストに対してツール形状・schema・推理フィールドのエラーと共用の汎用 400 を返すため、ローカル拒否だけが区別手段です。推定値は意図的に低め — ウィンドウを確実に超えるものだけを拒否します。誤拒否に出会ったらこれをオフにしてください。画像はカウント対象外（ベンダーはピクセル単位で数える）、返信予算も数えません。",
+            de: "Schätzt vor dem Senden die Tokenzahl; wenn die Anfrage nicht in das Kontextfenster des Modells passt, wird lokal 400 context_length_exceeded zurückgegeben statt an den Upstream gesendet. Standardmäßig für sensenova-Modelle — SenseNova antwortet auf übergroße Anfragen mit einem generösen 400, das es mit Werkzeugform-/Schema-/Verarbeitungsfehlern teilt; eine lokale Ablehnung ist der einzige Unterscheid. Die Schätzung zählt absichtlich niedrig — nur das, was zweifellos das Fenster überschreitet, wird abgelehnt. Falsche Ablehnungen schalten dies ab. Bilder werden übersprungen (der Anbieter zählt nach Pixeln), das Antwort-Budget nicht gezählt.",
           },
           default: true,
+        },
+        {
+          key: "contextGuardAllModels",
+          label: "Also guard non-sensenova models",
+          labels: {
+            zh: "同时守卫非 sensenova 模型",
+            "zh-TW": "同時守衛非 sensenova 模型",
+            ja: "sensenova 以外のモデルも守る",
+            de: "Auch nicht-sensenova-Modelle schützen",
+          },
+          description:
+            "Extends the guard to every model this provider serves. Off by default: DeepSeek answers with a precise Go error (`json: cannot unmarshal ...`), so its over-window 400 is already distinguishable without a local estimate — the guard there only adds false-refusal risk. Turn on only if you want the early local refusal regardless.",
+          descriptions: {
+            zh: "把守卫扩展到供应商提供的所有模型。默认关闭：DeepSeek 返回精确的 Go 错误（`json: cannot unmarshal ...`），超窗 400 不需要本地估算就能区分——在那里加守卫只会增加误拒风险。只有在想要本地提前拒绝时才打开。",
+            "zh-TW": "把守衛擴展到供應商提供的所有模型。預設關閉：DeepSeek 回傳精確的 Go 錯誤（`json: cannot unmarshal ...`），超窗 400 不需要本地估算就能區分——在那裡加守衛只會增加誤拒風險。只有在想要本地提前拒絕時才打開。",
+            ja: "このプロバイダーが提供するすべてのモデルに守りを拡張します。デフォルトはオフ — DeepSeek は正確な Go エラー（`json: cannot unmarshal ...`）を返すため、超窗 400 はローカル推定なしで区別でき、守りは誤拒否リスクを増やします。ローカルでの早期拒否が欲しい場合のみオンにします。",
+            de: "Erweitert den Schutz auf alle Modelle dieses Anbieters. Standardmäßig aus — DeepSeek antwortet mit einem präzisen Go-Fehler (`json: cannot unmarshal ...`), so dass sein übergroßes 400 ohne lokale Schätzung unterscheidbar ist; der Schutz erhöht dort nur das Falsch-Ablehnungsrisiko. Nur einschalten, wenn eine lokale frühe Ablehnung gewünscht ist.",
+          },
+          default: false,
         },
       ],
 
@@ -650,14 +688,20 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         const apiKey = await apiKeyOf(auth);
         if (!apiKey) return {};
         // Plugin-local context guard: reject an over-window request before it
-        // reaches SenseNova's ambiguous generic 400. Opt out via the host
-        // option `contextGuard: false`. Upstream errors are never rewritten.
+        // reaches SenseNova's ambiguous generic 400. The option decides which
+        // models it covers — default: only sensenova-*, whose 400 is the
+        // ambiguous one; "all models": every model this provider serves.
+        // Upstream errors are never rewritten either way.
         const guardOn = optionEnabled(magpie, options, "contextGuard", true);
+        const guardAll = optionEnabled(magpie, options, "contextGuardAllModels", false);
         const upstreamFetch = globalThis.fetch;
+        const models = chatModels(FALLBACK_MODELS);
+        const fetch = guardFetch(upstreamFetch, () => models,
+          (modelId) => guardCovers(modelId, guardOn, guardAll));
         return {
           baseURL,
           apiKey,
-          fetch: guardFetch(upstreamFetch, () => chatModels(FALLBACK_MODELS), guardOn),
+          fetch,
         };
       },
 

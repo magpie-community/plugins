@@ -178,13 +178,12 @@ export function windowForModel(models, id) {
 /**
  * Build a fetch wrapper. `next` is the upstream fetch (or a previous wrapper).
  * `getModels` returns the plugin's CHAT_MODELS (live catalog may override).
- * `enabled` may be a boolean or a function returning boolean.
+ * `enabled` may be a boolean or a function receiving the resolved model id
+ * — a model-scoped guard (e.g. only sensenova-* whose 400 is ambiguous) needs
+ * the id, which is only known after the body is read.
  */
 export function guardFetch(next, getModels, enabled = true) {
   return async function senseNovaGuardFetch(input, init = {}) {
-    const on = typeof enabled === "function" ? enabled() : enabled;
-    if (!on) return next(input, init);
-
     const text = await readBodyText(input, init);
     let body = null;
     if (text) {
@@ -194,6 +193,9 @@ export function guardFetch(next, getModels, enabled = true) {
         body = null;
       }
     }
+    const on = typeof enabled === "function" ? enabled(modelIdOf(body)) : enabled;
+    if (!on) return next(input, init);
+
     const window = body ? windowForModel(getModels?.(), modelIdOf(body)) : 0;
     if (!body || window <= 0) return next(input, init);
 

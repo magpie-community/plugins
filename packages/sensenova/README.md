@@ -94,10 +94,19 @@ keeps this account's newest two).
 A third option adds the context guard (default on): an over-window request is refused
 locally with 400 `context_length_exceeded` before it is sent upstream, instead of
 dying on SenseNova's generic 400 (which it shares with tool-shape and schema errors).
-The estimate deliberately under-counts — English ~6 bytes/token, CJK ~0.5 tokens/char,
+The estimate deliberately under-counts — English ~6 bytes/token, CJK ~0.4 tokens/char,
 digit runs ~3.5 chars/token, emoji 2 tokens/char, images skipped entirely, reply budget
-not counted — so it never refuses what the vendor would serve. Turn it off with the
-`contextGuard` option if a false refusal appears; upstream errors are never rewritten.
+not counted — so it never refuses what the vendor would serve. Upstream errors are never
+rewritten.
+
+The guard covers **sensenova-\* models only** by default: SenseNova's 400 is the
+ambiguous one, so a local refusal is the only way to tell an over-window request from
+a malformed one. DeepSeek answers with a precise Go error (`json: cannot unmarshal ...`),
+so its 400 already says what went wrong — guarding it there would add false-refusal
+risk without adding disambiguation. Two options control this:
+
+- `contextGuard` (default on) — the guard itself; off disables it everywhere.
+- `contextGuardAllModels` (default off) — also guard the non-sensenova models.
 
 The credit-pool windows carry `notModels` for the dedicated pool's models so a full
 general pool does not gate Flash-Lite. The model listing is the catalogue
