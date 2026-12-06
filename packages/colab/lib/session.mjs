@@ -65,6 +65,16 @@ export function bootstrapSource() {
   return readFileSync(BOOTSTRAP, "utf8")
 }
 
+// ssh runs ProxyCommand with the user's shell (`sh -c`). A colab binary or a
+// --config path under `Application Support` / `John Smith` must stay one word.
+export function shSingleQuote(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`
+}
+
+export function proxyCommand({ colabBin, sessionsFile, session }) {
+  return `${shSingleQuote(colabBin)} --auth adc --config ${shSingleQuote(sessionsFile)} ssh --proxy-mode -s ${shSingleQuote(session)}`
+}
+
 function sessionAlive(listing, name) {
   return parseSessions(listing).includes(name)
 }
@@ -139,8 +149,16 @@ export async function ensureTunnel(cli, profile, session, remotePort, auth = {})
   }
   existing?.child?.kill?.()
   // ProxyCommand is how official `colab ssh --proxy-mode` is meant to be used.
-  // The local bind is 127.0.0.1 only — never 0.0.0.0.
-  const proxy = `${colabBin} --auth adc --config ${profile.sessionsFile} ssh --proxy-mode -s ${session}`
+  // The local bind is 127.0.0.1 only — never 0.0.0.0. Paths are single-quoted
+  // because ssh hands this string to `sh -c`.
+  const proxy = proxyCommand({ colabBin, sessionsFile: profile.sessionsFile, session })
+  // StrictHostKeyChecking=no (and empty known-hosts files) is intentional, not
+  // a leftover. Official google-colab-cli documents the same Host block: the
+  // SSH name `root@colab-runtime` is a placeholder. The transport is
+  // `colab ssh --proxy-mode`, which has already authenticated the runtime with
+  // the Colab CLI's session token over its WebSocket bridge, so there is no
+  // stable host key to pin — each VM is ephemeral. /dev/null keeps those keys
+  // out of ~/.ssh/known_hosts.
   const child = cli.spawn("ssh", [
     "-N", "-T",
     "-o", "StrictHostKeyChecking=no",
