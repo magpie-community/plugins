@@ -1,12 +1,12 @@
-// fix-tool-args.audit.test.mjs — defensive audit of the fix-tool-args
-// middleware: malformed JSON, fragmented streams, multiple choices, abnormal
-// termination, event preservation, type preservation, and resource bounds.
+// fix-tool-args.stream.test.mjs — stream-state regression tests for the
+// fix-tool-args middleware: multiple-choice isolation, finish-event
+// attribution, same-event emit counts, event field preservation, conservative
+// repair invariants, fragmentation invariance, lifecycle isolation, type
+// preservation, resource bounds, no-index choices and interleaved finishes.
 //
-// These tests describe what the middleware SHOULD do. Where the current
-// implementation falls short, the test fails and the failing input is the
-// minimal repro (see the audit report). Assertions are never weakened to
-// pass: an expectation of "two calls stay separate" stays "two calls stay
-// separate" even when the middleware merges them.
+// A test is a probe of behavior, not a report of a past review: if the
+// middleware regresses, the test fails with the minimal failing input.
+// Assertions are never weakened to make a test pass.
 import { test, expect } from "bun:test";
 import * as mod from "./fix-tool-args.middleware.js";
 
@@ -685,4 +685,163 @@ test("P0: a choice finishing alone must not wipe another choice's held calls", (
   // each call sits on its own choice's finish chunk
   expect(a.choiceSlot).toBe(0);
   expect(b.choiceSlot).toBe(1);
+});
+
+// --- stream state management: attribution, lifecycle, commit timing ---
+// 1. mixed event: a finished choice + an unfinished choice carrying fragments;
+//    the unfinished choice must NOT be flushed early, and must not be re-emitted later
+test("STREAM-1: a finished choice in one event must not early-flush an unfinished choice's fragments", () => {
+  const c = ctx();
+  const out = stream(c, [
+    // SAME event: choice 0 finishes; choice 1 still streaming fragments
+    {
+      choices: [
+        { index: 0, delta: { tool_calls: [tc(0, '{"a":1}', "a1", "fA")] }, finish_reason: "tool_calls" },
+        { index: 1, delta: { tool_calls: [tc(0, '{"b":', "b1", "fB")] } },
+      ],
+    },
+    // choice 1 continues and finishes later
+    { choices: [{ index: 1, delta: { tool_calls: [tc(0, '2}', "b1", "fB")] }, finish_reason: "tool_calls" }] },
+  ]);
+  // no early emission: the first event must not carry b1 at all (choice 1 not finished)
+  const first = out.filter((e) => typeof e !== "string")[0];
+  const firstCarriedB1 = (first.choices || []).some((ch) =>
+    (ch.delta || {}).tool_calls?.some((t) => t.id === "b1" || (t.function?.arguments || "").includes('{"b":')));
+  expect(firstCarriedB1, "unfinished choice's call emitted early").toBe(false);
+  // choice 1's call emitted exactly once, with joined arguments
+  const b = emittedCalls(out).filter((x) => x.id === "b1");
+  expect(b.length, "b1 emitted more than once").toBe(1);
+  expect(b[0].function.arguments).toBe('{"b":2}');
+  // choice 1's fragment in the first event must not reach the client unrepaired
+  // (choice 0's own finished call on the same event is legitimate — only check choice 1)
+  const firstHadRawFragment = (first.choices || []).some((ch) =>
+    ch.index === 1 && (ch.delta || {}).tool_calls?.some((t) => typeof t.function?.arguments === "string" && t.function.arguments.length > 0));
+  expect(firstHadRawFragment, "raw fragment leaked to client on unfinished choice").toBe(false);
+});
+
+// 2. no-index no-id fragment after another choice's call must not continue THAT choice's call
+test("STREAM-2: a no-index no-id fragment continues its own choice's call, not another choice's", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [tc(0, '{"a":1}', "a1", "fA")] } }] },
+    // choice 1 sends a fragment with no index and no id
+    {
+      choices: [{
+        index: 1,
+        delta: { tool_calls: [{ type: "function", function: { name: "fB", arguments: '{"b":2}' } }] },
+      }],
+    },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }, { index: 1, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length, "calls merged across choices").toBe(2);
+  const a = calls.find((x) => x.id === "a1");
+  expect(a.function.arguments, "choice 0's arguments polluted by choice 1's fragment").toBe('{"a":1}');
+  const b = calls.find((x) => x.id === "");
+  expect(b.function.arguments).toBe('{"b":2}');
+});
+
+// 2b. same-choice no-index no-id continuation still works (documented vendor shape)
+test("STREAM-2b: no-index no-id fragment still continues the same choice's call", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [tc(0, '{"a":', "a1", "fA")] } }] },
+    // same choice, no index no id: continues index 0
+    { choices: [{ index: 0, delta: { tool_calls: [{ type: "function", function: { name: "fA", arguments: "1}" } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(1);
+  expect(JSON.parse(calls[0].function.arguments)).toEqual({ a: 1 });
+});
+
+// 3. interleaved: choices finishing in different events each keep their own fragments
+test("STREAM-3: interleaved finishes keep each choice's fragments until its own finish", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [tc(0, '{"a":1}', "a1", "fA")] } }] },
+    { choices: [{ index: 1, delta: { tool_calls: [tc(0, '{"b":2}', "b1", "fB")] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },     // A finishes first
+    { choices: [{ index: 1, delta: {}, finish_reason: "tool_calls" }] },     // B finishes later
+    // a third turn after both finished: no leakage
+    { choices: [{ index: 0, delta: { tool_calls: [tc(0, '{"c":3}', "c1", "fC")] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.map((x) => x.id).sort()).toEqual(["a1", "b1", "c1"]);
+  expect(JSON.parse(calls.find((x) => x.id === "c1").function.arguments)).toEqual({ c: 3 });
+});
+
+// --- no-index choices and interleaved finishes ---
+// 4. three choices interleaved finish: each emits only at its own finish
+test("STREAM-4: three choices interleaved finishes each keep their own calls", () => {
+  const c = ctx();
+  const out = stream(c, [
+    // all three choices hold a call
+    { choices: [{ index: 0, delta: { tool_calls: [tc(0, '{"a":1}', "a1", "fA")] } }] },
+    { choices: [{ index: 1, delta: { tool_calls: [tc(0, '{"b":2}', "b1", "fB")] } }] },
+    { choices: [{ index: 2, delta: { tool_calls: [tc(0, '{"c":3}', "c1", "fC")] } }] },
+    // choice 0 finishes first, alone
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+    // choices 1 and 2 still hold; choice 1 finishes
+    { choices: [{ index: 1, delta: {}, finish_reason: "tool_calls" }] },
+    // only choice 2 remains
+    { choices: [{ index: 2, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  // each call emitted exactly once, on its own choice's finish
+  expect(calls.map((x) => x.id).sort()).toEqual(["a1", "b1", "c1"]);
+  const want = { a1: { args: '{"a":1}', slot: 0 }, b1: { args: '{"b":2}', slot: 1 }, c1: { args: '{"c":3}', slot: 2 } };
+  for (const x of calls) {
+    expect(x.function.arguments, `${x.id} emitted with full arguments`).toBe(want[x.id].args);
+    expect(x.choiceSlot, `${x.id} emitted on the wrong choice`).toBe(want[x.id].slot);
+  }
+  // No raw fragments leak from a choice that has not finished yet: a choice
+  // that finished in this very event legitimately carries its repaired call.
+  for (const ev of out.filter((e) => typeof e !== "string")) {
+    for (const ch of ev.choices || []) {
+      const finishedHere = typeof ch.finish_reason === 'string' && ch.finish_reason !== '';
+      if (finishedHere) continue;
+      const ts = (ch.delta || {}).tool_calls || [];
+      expect(ts.length, `choice ${ch.index} leaked raw fragments before its finish`).toBe(0);
+    }
+  }
+});
+
+// 5. choice with no index field: choiceKey fallback to shared key
+test("STREAM-5: a choice with no index field is held and flushed correctly", () => {
+  const c = ctx();
+  const noIdxCh = (delta) => ({ delta }); // deliberately no index field
+  const out = stream(c, [
+    // one call, streamed in two fragments: same tool_calls.index, same id
+    // (a different id on the same tool_calls.index is two calls fighting over
+    // one index — clients merge those by index too, so it is not a call split)
+    { choices: [noIdxCh({ tool_calls: [tc(0, '{"a":1', "a1", "fA")] })] },
+    { choices: [noIdxCh({ tool_calls: [tc(0, ',"b":2}', "a1", "fA")] })] },
+    { choices: [{ delta: {}, finish_reason: "tool_calls" }] }, // finish: also no index
+  ]);
+  const calls = emittedCalls(out);
+  // held state collected (fragments joined), flushed exactly once on finish
+  expect(calls.length, "held calls lost or duplicated").toBe(1);
+  expect(calls[0].id).toBe("a1");
+  expect(calls[0].function.arguments).toBe('{"a":1,"b":2}');
+  // cached state fully consumed after flush
+  expect(Object.keys(c.state.hold || {}).length).toBe(0);
+});
+
+// 6. finish event whose choice has no index: matches previously cached state
+test("STREAM-6: a finish event with a no-index choice matches cached state once", () => {
+  const c = ctx();
+  const out = stream(c, [
+    // first fragment under a no-index choice
+    { choices: [{ delta: { tool_calls: [tc(0, '{"k":', "k1", "fK")] } }] },
+    // more fragments, no index
+    { choices: [{ delta: { tool_calls: [tc(0, '1,"u":"中文"}', "k1", "fK")] } }] },
+    // finish event, no index field on the choice
+    { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length, "call emitted more than once or not at all").toBe(1);
+  expect(calls[0].function.arguments).toBe('{"k":1,"u":"中文"}');
+  expect(Object.keys(c.state.hold || {}).length).toBe(0);
 });

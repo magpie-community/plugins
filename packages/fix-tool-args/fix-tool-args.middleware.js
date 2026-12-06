@@ -113,17 +113,23 @@ export function onEvent(ev, ctx) {
     for (const k in ev) if (k !== 'choices') out[k] = ev[k];
     out.choices = choices.map((ch) => {
       if (!ch) return ch;
+      const finished = typeof ch.finish_reason === 'string' && ch.finish_reason !== '';
       const list = heldBy.get(choiceKey(ch));
       if (!list) return ch;                          // nothing held for this choice
-      const calls = list.map((h) => ({
-        index: h.index,
-        id: h.id,
-        type: 'function',
-        function: { name: h.name, arguments: repairedArgs(h.frags.join('')) },
-      }));
       const d = { ...(ch.delta || {}) };
       delete d.tool_calls;
-      d.tool_calls = calls;
+      if (finished) {
+        // this choice finished in this event: emit its repaired calls
+        d.tool_calls = list.map((h) => ({
+          index: h.index,
+          id: h.id,
+          type: 'function',
+          function: { name: h.name, arguments: repairedArgs(h.frags.join('')) },
+        }));
+      }
+      // else: held fragments on a choice that did NOT finish in this event
+      // are withheld, not re-emitted as raw tool_calls — that would leak
+      // unrepaired fragments and duplicate the call later.
       return { ...ch, delta: d };
     });
     return out;
