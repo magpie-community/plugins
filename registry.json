@@ -428,9 +428,9 @@
     { "package": "@magpie-community/opencode-meoo-auth", "name": "秒悟 Meoo", "icon": "https://gw.alicdn.com/imgextra/i4/O1CN01MxUXzS1xYRjMwA2la_!!6000000006455-2-tps-184-184.png", "providers": ["meoo"], "community": true,
       "summary": { "en": "Unofficial Meoo (秒悟, meoo.com) provider: sign in to your own Meoo account and use the models behind its OpenAI-compatible gateway, with only that account's own allowance. Points are shown per grant, the daily login check-in uses the web cookie from browser sign-in or a pasted Cookie header, and chat bodies are kept under the gateway's 1 MiB limit (requests below it are untouched). Browser sign-in is magpie-only.", "zh": "非官方秒悟 Meoo（meoo.com）插件：用自己的 Meoo 账号登录，只使用该账号自身的额度，调用其 OpenAI 兼容网关上的模型。积分按批次分窗展示，每日登录积分使用浏览器登录或手动粘贴得到的网页 Cookie，请求体压在网关 1 MiB 上限内（未超限的请求原样发送）；浏览器登录仅在 magpie 提供。" } },
     { "package": "magpie-freepi-bridge", "name": "FreePi",
-      "icon": "https://raw.githubusercontent.com/duruoxian/freepi-magpie-bridge/28e408ffe5180ddfc3bca69220d5f62e6511d4ae/icon.png",
+      "icon": "https://raw.githubusercontent.com/duruoxian/freepi-magpie-bridge/544b98371376adf3d7641769491600fc06a2295d/icon.png",
       "providers": ["freepi"],
-      "summary": { "en": "FreePi's free model allowance as a local OpenAI-compatible bridge that starts and stops with Magpie; the plugin declares the freepi provider and signs it in by itself. Warning: FreePi's terms forbid bypassing its CLI ads/harness, so accounts may be tiered or banned; session traces may be used for training and shared or sold.", "zh": "把 FreePi 的免费额度接成随 Magpie 启停的本地 OpenAI 兼容桥；插件自己声明 freepi 供应商并自动登录。警告：FreePi 条款禁止绕过其 CLI 广告与 harness，账号可能被降级或封禁；会话轨迹可能用于训练并被共享或出售。" } }
+      "summary": { "en": "Three steps: install Node.js 22.19+, sign in to FreePi once with npx free-pi-cli, then install this plugin in Magpie — it declares the freepi provider and signs in by itself. Warning: FreePi's terms forbid bypassing its CLI ads/harness; the free lane is 5 requests/hour.", "zh": "三步用上：装 Node.js 22.19+ → 用 npx free-pi-cli 登录 FreePi 一次 → 在 Magpie 里安装本插件；供应商和登录全自动。警告：FreePi 条款禁止绕过 CLI 广告/harness；免费通道 5 次/小时。" } }
 
 
   ]
