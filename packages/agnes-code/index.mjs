@@ -18,6 +18,8 @@
 //
 // 桌面端会话（Windows DPAPI）保留，但会把会话里的 bffPublicBaseUrl 读出来并钉死域名：
 // 原版丢掉了这个字段，于是国内站桌面端的 token 被拿去打 .com，必然失败。
+// 两代桌面端都支持：1.x 的 code-auth-session*.v1，与 2.x（爱思办公）的
+// electron/Local State + agh/account/*.enc（base64 的 v10 帧，可多账号）。
 //
 // 云端（与桌面端同源同凭据）：
 //   模型调用  POST {bffBase}/v1/chat/completions（OpenAI chat 协议，Bearer accessToken）
@@ -78,6 +80,9 @@ const EXCHANGE_TIMEOUT_MS = 30 * 1000
 const DESKTOP_POLL_MS = 2000
 const DESKTOP_WAIT_MS = 5 * 60 * 1000
 const DPAPI_TIMEOUT_MS = 15000
+// 签到观测发放：按状态轮询余额（出现即收工），次数有界，不按墙钟等。
+const CHECKIN_POLL_MS = 800
+const CHECKIN_POLLS = 3
 const BALANCE_PATH = "/api/v2/subscription/credits-balance"
 // 桌面端会话文件名按端区分：code-auth-session.v1（国际站）/ code-auth-session.cn.v1（国内站，
 // 实测 657 字节，2026-10-31 写）。只认这一族，别的文件不碰。
@@ -133,6 +138,16 @@ function siteOfBase(value, sites = SITES) {
   for (const site of Object.values(sites)) {
     if (trustBase(value, site) !== null) return site
   }
+  return null
+}
+
+// 2.x 账号记录里的 environment 是它实际连的后端（…agnes-ai.cn / …agnes-ai.com）；
+// 认不出来返回 null，由调用方按要登录的那一端算。
+function siteFromEnvironment(environment) {
+  const text = String(environment ?? "")
+  if (!text) return null
+  if (/agnes-ai\.cn\b/.test(text)) return SITES.cn
+  if (/agnes-ai\.com\b/.test(text)) return SITES.intl
   return null
 }
 
@@ -266,7 +281,8 @@ async function readDesktopCredential({ site, homedir = osHomedir(), platform = p
 
   const problems = []
   let sawOtherSite = null
-  for (const dir of dataDirs) {
+  // 1.x：Local State + code-auth-session*.v1。
+  const readLegacy = async (dir) => {
     const statePath = join(dir, "Local State")
     let keyBlob
     try {
@@ -274,7 +290,7 @@ async function readDesktopCredential({ site, homedir = osHomedir(), platform = p
       keyBlob = parseEncryptedKey(state?.os_crypt?.encrypted_key ?? "")
     } catch (error) {
       if (error?.code !== "ENOENT") problems.push(`${dir}（${error?.message ?? "读取失败"}）`)
-      continue
+      return undefined
     }
 
     let sessionNames
@@ -285,7 +301,7 @@ async function readDesktopCredential({ site, homedir = osHomedir(), platform = p
       // “某个文件读不到”和“这台机器上没有会话”是两件事，不能因为列不了目录就当成后者。
       sessionNames = [site ? `code-auth-session.${site.domain}.v1` : null, "code-auth-session.v1"].filter(Boolean)
     }
-    if (!sessionNames.length) continue
+    if (!sessionNames.length) return undefined
     // 站点专属文件优先，其次无后缀的（国际站），最后是别的端的。
     const rank = (name) => (site && name === `code-auth-session.${site.domain}.v1` ? 0 : name === "code-auth-session.v1" ? 1 : 2)
     sessionNames.sort((left, right) => rank(left) - rank(right) || left.localeCompare(right))
@@ -298,7 +314,7 @@ async function readDesktopCredential({ site, homedir = osHomedir(), platform = p
         keyCache?.set(statePath, key)
       } catch (error) {
         problems.push(`${dir}（解密失败：${error?.message ?? "未知"}）`)
-        continue
+        return undefined
       }
     }
 
@@ -317,8 +333,7 @@ async function readDesktopCredential({ site, homedir = osHomedir(), platform = p
       } catch (error) {
         keyCache?.delete(statePath)
         problems.push(`${dir}\\${name}（解密失败：${error?.message ?? "未知"}）`)
-        key = null
-        break
+        return undefined
       }
       if (typeof session?.accessToken !== "string" || !session.accessToken.trim()) {
         problems.push(`${dir}\\${name}（会话里没有 accessToken）`)
@@ -348,6 +363,74 @@ async function readDesktopCredential({ site, homedir = osHomedir(), platform = p
         : undefined
       return { key: session.accessToken.trim(), accountId: username, username, source: sessionPath, bffBase, domain: sessionSite?.domain }
     }
+    return undefined
+  }
+
+  // 2.x（爱思办公）：主密钥在 electron/Local State，账号记录是 agh/account/*.enc
+  // （base64 包着的同一套 v10 帧）。同一台机器可能存多个账号，逐个试。
+  const readModern = async (dir) => {
+    const statePath = join(dir, "electron", "Local State")
+    let keyBlob
+    try {
+      const state = JSON.parse(readFile(statePath).toString("utf8"))
+      keyBlob = parseEncryptedKey(state?.os_crypt?.encrypted_key ?? "")
+    } catch (error) {
+      if (error?.code !== "ENOENT") problems.push(`${statePath}（${error?.message ?? "读取失败"}）`)
+      return undefined
+    }
+
+    const accountDir = join(dir, "agh", "account")
+    let names
+    try {
+      names = readDir(accountDir).filter((name) => name.endsWith(".enc"))
+    } catch (error) {
+      if (error?.code !== "ENOENT") problems.push(`${accountDir}（${error?.message ?? "读取失败"}）`)
+      return undefined
+    }
+
+    for (const name of names) {
+      const sessionPath = join(accountDir, name)
+      let session
+      try {
+        let key = keyCache?.get(statePath)
+        if (!key) {
+          const dpapi = dpapiImpl ?? ((blob) => dpapiUnprotect(blob))
+          key = await dpapi(keyBlob)
+          keyCache?.set(statePath, key)
+        }
+        session = decryptSessionWithKey(key, Buffer.from(readFile(sessionPath).toString("utf8").trim(), "base64"))
+      } catch (error) {
+        problems.push(`${sessionPath}（解密失败：${error?.message ?? "未知"}）`)
+        continue
+      }
+      const token = typeof session?.token === "string" ? session.token
+        : typeof session?.accessToken === "string" ? session.accessToken : ""
+      if (!token.trim()) {
+        problems.push(`${sessionPath}（会话里没有 token）`)
+        continue
+      }
+      if (isExpiredJwt(token, nowMs)) {
+        throw Object.assign(new Error("Agnes Code 登录已过期，请打开 Agnes Code 重新登录后重试"), { code: "expired" })
+      }
+      // 2.x 记录的 environment 是它实际连的后端；缺省时按调用方要的那一端算。
+      const sessionSite = siteFromEnvironment(session?.environment) ?? site ?? SITES.intl
+      if (site && sessionSite.domain !== site.domain) {
+        sawOtherSite = sessionSite
+        continue
+      }
+      const username = typeof session?.user?.username === "string" && session.user.username.trim()
+        ? session.user.username.trim()
+        : undefined
+      return { key: token.trim(), accountId: username, username, source: sessionPath, bffBase: sessionSite.bffBase, domain: sessionSite.domain }
+    }
+    return undefined
+  }
+
+  for (const dir of dataDirs) {
+    const legacy = await readLegacy(dir)
+    if (legacy) return legacy
+    const modern = await readModern(dir)
+    if (modern) return modern
   }
 
   if (sawOtherSite) {
@@ -605,6 +688,17 @@ export function createPlugin(site, { fetchImpl = globalThis.fetch, env = process
     throw last ?? new Error("积分余额读取失败")
   }
 
+  // 签到观测发放：按状态轮询，余额一涨就收工；读失败直接抛给调用方分类。
+  async function pollBalance(key, before) {
+    let after = before
+    for (let attempt = 0; attempt < CHECKIN_POLLS; attempt += 1) {
+      await sleep(CHECKIN_POLL_MS)
+      after = await readBalance(key)
+      if (after.total_balance > before.total_balance) break
+    }
+    return after
+  }
+
   return {
     config: async (cfg) => {
       cfg.provider ??= {}
@@ -739,10 +833,10 @@ export function createPlugin(site, { fetchImpl = globalThis.fetch, env = process
           return { outcome: "failed", message: error?.message ?? "积分余额读取失败" }
         }
         await fetchModels(auth.key).catch(() => null)
-        await sleep(2500)
+        // 按状态等：余额一涨就收工；等不到才用完轮询次数（次数有界，测试数次数不数墙钟）。
         let after
         try {
-          after = await readBalance(auth.key)
+          after = await pollBalance(auth.key, before)
         } catch (error) {
           if (error?.signIn === "expired") throw error
           return { outcome: "failed", message: error?.message ?? "积分余额读取失败" }

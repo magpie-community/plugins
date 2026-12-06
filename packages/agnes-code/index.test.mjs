@@ -521,6 +521,161 @@ test("check-in propagates dead sessions as signIn expired", async () => {
   )
 })
 
+test("check-in stops polling as soon as the balance moves", async () => {
+  let sleeps = 0
+  let balanceReads = 0
+  const plugin = createPlugin(SITES.intl, {
+    fetchImpl: async (url) => {
+      const text = String(url)
+      if (text.includes("credits-balance")) {
+        balanceReads += 1
+        return jsonRes({ code: "000000", data: { ...BALANCE, total_balance: balanceReads >= 3 ? 1200 : 600 } })
+      }
+      if (text.includes("/v1/models")) return jsonRes({ data: [] })
+      throw new Error(`unexpected ${text}`)
+    },
+    sleepImpl: async () => { sleeps += 1 },
+  })
+  const out = await plugin.auth.checkin(async () => ({ type: "api", key: "k" }))
+  assert.equal(out.outcome, "claimed")
+  assert.equal(out.credit, 600)
+  // 签到前 1 次 + 第 2 次轮询涨了 → 读 3 次、等 2 次就收工。
+  assert.equal(balanceReads, 3)
+  assert.equal(sleeps, 2)
+})
+
+test("check-in spends the whole poll budget when the balance never moves", async () => {
+  let sleeps = 0
+  let balanceReads = 0
+  const plugin = createPlugin(SITES.intl, {
+    fetchImpl: async (url) => {
+      const text = String(url)
+      if (text.includes("credits-balance")) {
+        balanceReads += 1
+        return jsonRes({ code: "000000", data: BALANCE })
+      }
+      if (text.includes("/v1/models")) return jsonRes({ data: [] })
+      throw new Error(`unexpected ${text}`)
+    },
+    sleepImpl: async () => { sleeps += 1 },
+  })
+  const out = await plugin.auth.checkin(async () => ({ type: "api", key: "k" }))
+  assert.equal(out.outcome, "inactive")
+  // 签到前 1 次 + 3 次轮询。
+  assert.equal(balanceReads, 4)
+  assert.equal(sleeps, 3)
+})
+
+// 上游 #2071：读失败/解析失败 = 未知，不是「登录失效」。只有明确鉴权答复才让用户重登。
+test("a 5xx or a cut-off body is an error, not a dead sign-in", async () => {
+  const gatewayDown = createPlugin(SITES.intl, { fetchImpl: async () => ({ ok: false, status: 502, json: async () => { throw new SyntaxError("Unexpected token <") } }) })
+  const out = await gatewayDown.auth.usage(async () => ({ type: "api", key: "k" }))
+  assert.equal(out.signIn, undefined)
+  assert.match(out.error, /HTTP 502/)
+  assert.deepEqual(out.windows, [])
+
+  const cutOff = createPlugin(SITES.intl, { fetchImpl: async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError("Unexpected end of JSON input") } }) })
+  const out2 = await cutOff.auth.usage(async () => ({ type: "api", key: "k" }))
+  assert.equal(out2.signIn, undefined)
+  assert.ok(out2.error)
+})
+
+test("outbound requests pin redirect:error, a timeout signal and the bearer header", async () => {
+  const seen = []
+  const plugin = createPlugin(SITES.intl, { fetchImpl: async (url, init) => {
+    seen.push({ url: String(url), init })
+    return String(url).includes("credits-balance")
+      ? jsonRes({ code: "000000", message: "success", data: BALANCE })
+      : jsonRes({ data: [MODEL_ENTRY] })
+  } })
+  await plugin.provider.models({ models: {} }, { auth: { type: "api", key: "k" } })
+  await plugin.auth.usage(async () => ({ type: "api", key: "k" }))
+  assert.equal(seen.length, 2)
+  for (const { url, init } of seen) {
+    assert.equal(init.redirect, "error", url)
+    assert.ok(init.signal, `${url} 缺少超时 signal`)
+    assert.equal(init.headers.authorization, "Bearer k", url)
+    assert.match(String(init.headers.accept), /json/, url)
+  }
+})
+
+// 2.x（爱思办公）：主密钥在 electron/Local State，账号记录是 agh/account/*.enc。
+function modernStore({ key, records }) {
+  const root = pjoin("C:", "Users", "tester", "AppData", "Roaming", "AgnesCode")
+  const files = {
+    [pjoin(root, "electron", "Local State")]: Buffer.from(JSON.stringify({
+      os_crypt: { encrypted_key: Buffer.concat([Buffer.from("DPAPI", "latin1"), key]).toString("base64") },
+    })),
+  }
+  for (const [name, session] of Object.entries(records)) {
+    files[pjoin(root, "agh", "account", name)] = Buffer.from(frame(key, session).toString("base64"))
+  }
+  const accountDir = pjoin(root, "agh", "account")
+  return {
+    env: { APPDATA: pjoin("C:", "Users", "tester", "AppData", "Roaming") },
+    readFileImpl: fixtureFs(files),
+    readDirImpl: (path) => {
+      if (pjoin(path) === pjoin(accountDir)) return Object.keys(records)
+      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" })
+    },
+    dpapiImpl: async () => key,
+  }
+}
+
+test("readDesktopCredential reads the 2.x account store", async () => {
+  const key = randomBytes(32)
+  const store = modernStore({ key, records: {
+    "0123456789abcdef.enc": { token: "jwt.abc", user: { username: "jy960815" }, environment: "https://api-agnes-code.agnes-ai.com" },
+  } })
+  const cred = await readDesktopCredential({ site: SITES.intl, ...store, nowMs: Date.now() })
+  assert.equal(cred.key, "jwt.abc")
+  assert.equal(cred.username, "jy960815")
+  assert.equal(cred.domain, "intl")
+  assert.match(cred.source, /agh[\\/]account/)
+})
+
+test("the 2.x store routes a China-site record and refuses the other end", async () => {
+  const key = randomBytes(32)
+  const store = modernStore({ key, records: {
+    "fedcba9876543210.enc": { token: "jwt.cn", user: { username: "cn-user" }, environment: "https://api-agnes-code.agnes-ai.cn" },
+  } })
+  const cn = await readDesktopCredential({ site: SITES.cn, ...store, nowMs: Date.now() })
+  assert.equal(cn.domain, "cn")
+  assert.equal(cn.key, "jwt.cn")
+  const noSite = await readDesktopCredential({ ...store, nowMs: Date.now() })
+  assert.equal(noSite.domain, "cn")
+  await assert.rejects(
+    readDesktopCredential({ site: SITES.intl, ...store, nowMs: Date.now() }),
+    (e) => e.code === "domain_mismatch",
+  )
+})
+
+test("a broken 2.x record is reported as unreadable, not as no session", async () => {
+  const key = randomBytes(32)
+  const broken = modernStore({ key, records: { "aaaaaaaaaaaaaaaa.enc": { notASession: true } } })
+  await assert.rejects(
+    readDesktopCredential({ site: SITES.intl, ...broken, nowMs: Date.now() }),
+    (e) => e.code === "unreadable" && /没有 token/.test(e.message),
+  )
+
+  const root = pjoin("C:", "Users", "tester", "AppData", "Roaming", "AgnesCode")
+  const garbage = {
+    env: { APPDATA: pjoin("C:", "Users", "tester", "AppData", "Roaming") },
+    readFileImpl: fixtureFs({
+      [pjoin(root, "electron", "Local State")]: Buffer.from(JSON.stringify({
+        os_crypt: { encrypted_key: Buffer.concat([Buffer.from("DPAPI", "latin1"), key]).toString("base64") },
+      })),
+      [pjoin(root, "agh", "account", "bbbbbbbbbbbbbbbb.enc")]: Buffer.from("not-base64-frame"),
+    }),
+    readDirImpl: (path) => (pjoin(path) === pjoin(root, "agh", "account") ? ["bbbbbbbbbbbbbbbb.enc"] : (() => { throw Object.assign(new Error("ENOENT"), { code: "ENOENT" }) })()),
+    dpapiImpl: async () => key,
+  }
+  await assert.rejects(
+    readDesktopCredential({ site: SITES.intl, ...garbage, nowMs: Date.now() }),
+    (e) => e.code === "unreadable" && /解密失败/.test(e.message),
+  )
+})
+
 test("module export is a plugin factory", async () => {
   const plugin = await AgnesPlugin()
   assert.equal(typeof plugin.config, "function")
