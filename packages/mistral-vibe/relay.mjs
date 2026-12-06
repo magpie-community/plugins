@@ -15,8 +15,15 @@
 // it waits for an approval, so a slow tool doesn't end it.
 //
 // A request whose history Vibe has (the turn it answered, then the user's
-// new message) is prompted with the new message alone; any other is a
-// fresh session, prompted with the whole conversation rendered as text.
+// new message) is prompted with the new message alone; any other starts
+// the conversation's session over, prompted with the whole conversation
+// rendered as text. Starting over rewinds the session to before its first
+// message rather than opening another, so it keeps its id, which Vibe
+// sends as x-affinity, and with it Mistral's prompt cache: a client that
+// asks the same way again and again (Claude Code's auto mode classifier,
+// a request every few seconds with the same rules and a transcript that
+// grows in the middle, never a reply to the last) reads all that is the
+// same from the cache, not only Vibe's own system prompt.
 //
 // Each response reports the tokens of Vibe's model calls since the one
 // before it, read from the usage_update Vibe sends after each call (its
@@ -329,6 +336,7 @@ class Conv {
     this.sessionId = null
     this.config = null // the session's configOptions
     this.seen = null // {count, hash} of the messages Vibe has answered
+    this.first = null // the id of the session's first user message, as Vibe echoed it
     this.turn = null
     this.used = Date.now()
     // agent: the client gave it tools; wentOn: a later message of it was
@@ -381,6 +389,7 @@ class Conv {
     this.proc = null
     this.sessionId = null
     this.seen = null
+    this.first = null
     if (!p) return
     try { p.conn.kill() } catch {}
     try { p.control.close() } catch {}
@@ -473,6 +482,12 @@ class Conv {
           if (p.sessionId === this.sessionId) this.metered(p.update._meta)
           return
         }
+        // the prompt Vibe took, echoed with its id: the first is where
+        // starting the session over rewinds to
+        if (p.update?.sessionUpdate === "user_message_chunk") {
+          if (p.sessionId === this.sessionId && !this.first && typeof p.update.messageId === "string") this.first = p.update.messageId
+          return
+        }
         const t = this.turn
         if (t && p.sessionId === t.sessionId) t.onUpdate(p.update || {})
       },
@@ -493,7 +508,13 @@ class Conv {
     await conn.request("initialize", {
       protocolVersion: 1,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-      clientInfo: { name: "opencode-mistral-vibe-auth", version: b.version },
+      // the name of Mistral's VS Code extension, the one client Vibe
+      // echoes each prompt to, with the id a rewind takes
+      // (vibe/acp/agent.py prompt, utils.py is_mistral_vscode_client);
+      // the name also goes into Vibe's error-report tags and the
+      // attributes Mistral's experiments are assigned by
+      // (vibe/core/experiments/session.py _build_attributes)
+      clientInfo: { name: "mistral-vibe-vscode", version: b.version },
     }, 60_000)
   }
 
@@ -520,9 +541,23 @@ class Conv {
     })
   }
 
-  // openSession starts a new session in the conversation's vibe-acp.
+  // openSession starts the conversation's session over: the one it has,
+  // rewound to before its first message (Vibe's rewind/to, in place), so
+  // the session and its prompt cache affinity stay; a new one when there
+  // is none or the rewind fails.
   async openSession() {
     const conn = this.proc.conn
+    this.seen = null
+    if (this.sessionId && this.first) {
+      const first = this.first
+      this.first = null
+      try {
+        await conn.request("_rewind/to", { sessionId: this.sessionId, messageId: first, restoreFiles: false }, 10_000)
+        // the same session: its options stay, and its totals go on
+        return
+      } catch {}
+    }
+    this.first = null
     if (this.sessionId) {
       const old = this.sessionId
       this.sessionId = null

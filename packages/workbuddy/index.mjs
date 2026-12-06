@@ -10,7 +10,7 @@
 // those of its current desktop app (see SITES' app, cli and appName).
 
 import { createHash, randomBytes } from "node:crypto"
-import { closeSync, createReadStream, openSync, readFileSync, readdirSync, readSync, statSync } from "node:fs"
+import { closeSync, createReadStream, mkdirSync, openSync, readFileSync, readdirSync, readSync, renameSync, statSync, writeFileSync } from "node:fs"
 import { arch, cpus, homedir, hostname, release, totalmem, userInfo } from "node:os"
 import { dirname, isAbsolute, join } from "node:path"
 import { createGunzip, gzipSync } from "node:zlib"
@@ -709,10 +709,91 @@ function accountName(who, ent) {
 // from the chat.headers hook to the loader's fetch. It goes no further.
 const SESSION = "x-magpie-workbuddy-session"
 
+// STATE_FILE keeps what one run learned that shapes a chat's bytes, for the
+// next: the salt the ids are made with, and per site the system prompts
+// sent moved (refusedSystems) or with a comma (commaSystems) and the models
+// given a reply after tool results (endsAfterTools). A conversation goes on
+// after magpie restarts (an update, a quit and a start) as the cache holds
+// it: unscientific-9 on Discord, magpie v0.1.5810, one account and one
+// DeepSeek Harness conversation, 387,584 cached tokens before an update and
+// 640 after. A system prompt is kept as its digest, not its words. The
+// file is the user's alone (0600). OPENCODE_WORKBUDDY_STATE names another
+// file; a test run (NODE_ENV=test) keeps none unless it names one, so no
+// test reads or writes the user's.
+const STATE_KEEP = 256
+const STATE_FILE = stateFile()
+
+function stateFile(env = process.env, home = homedir()) {
+  if (env.OPENCODE_WORKBUDDY_STATE) return env.OPENCODE_WORKBUDDY_STATE
+  if (env.NODE_ENV === "test") return ""
+  const data = env.XDG_DATA_HOME || (process.platform === "win32" ? env.LOCALAPPDATA || join(home, "AppData", "Local") : join(home, ".local", "share"))
+  return join(data, "opencode-workbuddy-auth", "state.json")
+}
+
+// readState is the state file as written, or an empty one when it can't be
+// read or isn't one (a broken file is started over)
+function readState(file) {
+  let s
+  try {
+    s = file ? JSON.parse(readFileSync(file, "utf8")) : null
+  } catch {}
+  if (!s || typeof s !== "object" || Array.isArray(s)) s = {}
+  if (typeof s.salt !== "string" || !/^[0-9a-f]{32}$/.test(s.salt)) s.salt = ""
+  if (!s.sites || typeof s.sites !== "object" || Array.isArray(s.sites)) s.sites = {}
+  return s
+}
+
+const STATE = readState(STATE_FILE)
+
+// keptOf is a site's kept list of kind, as a Set in the order it was kept
+function keptOf(site, kind) {
+  const l = STATE.sites[site]?.[kind]
+  return new Set(Array.isArray(l) ? l.filter((x) => typeof x === "string").slice(-STATE_KEEP) : [])
+}
+
+// keep adds value to a site's kind in set (the run's) and in the file,
+// the oldest going past STATE_KEEP. What another run kept meanwhile stays:
+// the file is read again and the two put together.
+function keep(set, site, kind, value) {
+  set.delete(value)
+  set.add(value)
+  if (set.size > STATE_KEEP) set.delete(set.values().next().value)
+  saveState((s) => {
+    const own = (s.sites[site] ??= {})
+    const l = (Array.isArray(own[kind]) ? own[kind] : []).filter((x) => x !== value)
+    l.push(value)
+    own[kind] = l.slice(-STATE_KEEP)
+  })
+}
+
+// saveState writes the file with change made to what it holds now,
+// through a temp file renamed over it, so a reader never sees half of it
+function saveState(change) {
+  if (!STATE_FILE) return
+  try {
+    const s = readState(STATE_FILE)
+    s.salt ||= SALT
+    change?.(s)
+    mkdirSync(dirname(STATE_FILE), { recursive: true, mode: 0o700 })
+    const tmp = `${STATE_FILE}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`
+    writeFileSync(tmp, JSON.stringify(s), { mode: 0o600 })
+    renameSync(tmp, STATE_FILE)
+  } catch {}
+}
+
+// digestOf is a system prompt as the state file keeps it
+function digestOf(text) {
+  return text ? createHash("sha256").update(text).digest("hex") : ""
+}
+
 // SALT is what the ids are derived with, so an id says nothing of the words
-// it was made from. New in each process, as WorkBuddy's own ids are one
-// conversation's own within a run.
-const SALT = randomBytes(16).toString("hex")
+// it was made from. It is the machine's own, kept in STATE_FILE: a new one
+// each run gave a conversation another X-Conversation-ID after every
+// restart (plugins#2102), where WorkBuddy's own client goes on with a
+// conversation under the id it began with. With no file to keep it in, it
+// is the run's.
+const SALT = STATE.salt || randomBytes(16).toString("hex")
+if (!STATE.salt) saveState()
 
 // idFor is the 32 hex digits WorkBuddy's own ids are made of, made of a
 // name of the thing the id is for (a turn, a conversation) and what names it.
@@ -5518,17 +5599,19 @@ async function heardAnswer(res, format) {
 function makePlugin(site) {
   // the models of this site that refused tool results then the user's
   // message, for this run: their next chats go with replyAfterTools at once
-  const endsAfterTools = new Set()
+  const endsAfterTools = keptOf(site.id, "afterTools")
   // the system prompts this run WorkBuddy refused as an unapproved channel:
   // their next chats go with systemAsUser at once, not refused first
-  const refusedSystems = new Set()
+  const refusedSystems = keptOf(site.id, "moved")
   // the system prompts this run WorkBuddy refused as written and took with
   // OPENERS' comma: their next chats go with the comma set before the first
   // send, as a moved one goes moved. Without it every turn of that agent —
   // and every step of its tool loop — pays a refused round trip first, which
   // is latency on each request and a pattern of channel refusals on the
   // account. Bounded as refusedSystems is.
-  const commaSystems = new Set()
+  const commaSystems = keptOf(site.id, "comma")
+  // each is the run's and the next's: kept in STATE_FILE (keep), as digests
+  // for the system prompts (digestOf)
   return async ({ client, magpie }) => {
   // each account's list as last read, for FREE_ONLY: {at, list}
   const lists = new Map()
@@ -5900,7 +5983,7 @@ function makePlugin(site) {
             const model = chat?.model
             // a system prompt WorkBuddy refused before goes as the user's
             // words at once (see systemAsUser)
-            const sysKey = native ? "" : systemKeyOf(chat)
+            const sysKey = native ? "" : digestOf(systemKeyOf(chat))
             if (sysKey && refusedSystems.has(sysKey) && systemAsUserOn(chat)) changed = true
             // a system prompt whose comma passed once goes with the comma
             // set before the first send (see commaSystems), the way one
@@ -5961,21 +6044,19 @@ function makePlugin(site) {
                 // vendor's check, so this system prompt's next chats go
                 // with it set before the first send
                 else if (sysKey && roles.has("system")) {
-                  commaSystems.add(sysKey)
-                  if (commaSystems.size > 256) commaSystems.delete(commaSystems.values().next().value)
+                  keep(commaSystems, site.id, "comma", sysKey)
                 }
               }
               const moved = res.status === 400 && REFUSED.test(text) && sysKey && !refusedSystems.has(sysKey) ? systemAsUser(body) : null
               if (moved) {
-                refusedSystems.add(sysKey)
-                if (refusedSystems.size > 256) refusedSystems.delete(refusedSystems.values().next().value)
+                keep(refusedSystems, site.id, "moved", sysKey)
                 body = moved
                 res = await send(shaped(body))
                 if (res.status === 400) text = await res.text()
               }
               const again = res.status === 400 && !endsAfterTools.has(model) && AFTER_TOOLS_REFUSED.test(text) ? replyAfterTools(body) : null
               if (again) {
-                endsAfterTools.add(model)
+                keep(endsAfterTools, site.id, "afterTools", model)
                 res = await send(again)
               } else if (res.status === 400) {
                 res = new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers })

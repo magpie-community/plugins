@@ -9,15 +9,26 @@ import { join } from "node:path"
 // checkpoint is kept for the conversation's next user turn, which goes on
 // from it only when its history is exactly what that checkpoint holds.
 export const NATIVE_LIMITS = {
-  // How long a retained Run waits for a tool batch's results: as long as a
-  // continuation could still go on in it, the lifetime less continueReserve.
-  // A tool of more than two minutes (a build, a test run) cut the Run at
-  // 120 s, and its results rebuilt the whole history uncached (plugins#1402).
+  // How long a retained Run waits for a tool batch's results. A tool of
+  // more than two minutes (a build, a test run) cut the Run at 120 s, and
+  // its results rebuilt the whole history uncached (plugins#1402). At most
+  // the lifetime less continueReserve, past which no continuation could go
+  // on anyway. It stayed 5 minutes when the lifetime grew (plugins#2105):
+  // a Run waiting on results is never let go for another conversation's
+  // (perAccount), and no tool of more than 5 minutes was reported.
   resultWait: 5 * 60_000,
-  lifetime: 15 * 60_000,
+  // A Run's absolute deadline from its start, never extended by activity.
+  // It is this plugin's bound, not Cursor's: Cursor served a Run to the
+  // 15 minutes it was in plugins#616, and its own client has an idle
+  // deadline only. At 15 minutes, less continueReserve, a Run took results
+  // for 5 minutes only, and every longer turn was rebuilt from its history
+  // each 5 minutes (plugins#2105); 25 gives a Run 15 minutes of steps, about
+  // the 14 it had before plugins#616.
+  lifetime: 25 * 60_000,
   // How much of the lifetime a retained Run must have left to take a tool
-  // batch's results and go on; with less, the step starts on a fresh Run
-  // from the supplied history. One step can be a long answer: a Pi turn on
+  // batch's results and go on; with less, the step starts on a fresh
+  // retained Run from the supplied history (plugins#2105). One step can be
+  // a long answer: a Pi turn on
   // grok-4.7 went on with 494 s left and was still answering at the
   // deadline (plugins#616, yetone/magpie#4419). At most two thirds of the
   // lifetime, so a short one set in a test still has room to continue.
@@ -941,10 +952,53 @@ function remindersOnly(m) {
 }
 // the reminders' words, each block as sent, for the tool result they go in
 const reminderParts = (m) => (typeof m.content === "string" ? [m.content] : m.content.map((p) => p.text)).map((text) => ({ type: "text", text }))
+// sameArgs is whether arguments a client gave back for a call (given) are
+// the ones Cursor sent for it (sent), under the tool's schema. They are the
+// same value, or differ only where a client rewrites a call it was given
+// (plugins#2106, jjaychen1e):
+//   - a field the model left out that the client filled in with the
+//     default its schema declares (Claude Code's Edit gives back
+//     replace_all: false, which its schema's Zod default adds);
+//   - a string the schema asks for that the model wrote as a JSON object's
+//     text, given back as that object (magpie sends a Gemini model an
+//     object of any fields as a string of JSON text, and reads the string
+//     back into the object for the client: gemini_free_objects.go).
+// Anything else (another value, a field added without that default, one
+// taken away, a string that isn't that object) is a changed call.
+const plain = (v) => !!v && typeof v === "object" && !Array.isArray(v)
+function sameArgs(given, sent, schema, depth = 0) {
+  if (canonical(given) === canonical(sent)) return true
+  if (depth > NATIVE_LIMITS.argumentDepth) return false
+  const s = plain(schema) ? schema : {}
+  if (typeof sent === "string" && plain(given)) {
+    if (s.type !== "string") return false
+    try {
+      const v = JSON.parse(sent)
+      return plain(v) && canonical(v) === canonical(given)
+    } catch { return false }
+  }
+  if (Array.isArray(given) && Array.isArray(sent))
+    return given.length === sent.length && given.every((v, i) => sameArgs(v, sent[i], s.items, depth + 1))
+  if (!plain(given) || !plain(sent)) return false
+  const props = plain(s.properties) ? s.properties : {}
+  const prop = (k) => Object.hasOwn(props, k) && plain(props[k]) ? props[k] : undefined
+  for (const k of Object.keys(sent)) if (!Object.hasOwn(given, k)) return false
+  for (const k of Object.keys(given)) {
+    if (Object.hasOwn(sent, k)) {
+      if (!sameArgs(given[k], sent[k], prop(k), depth + 1)) return false
+      continue
+    }
+    const p = prop(k)
+    if (!p || !Object.hasOwn(p, "default") || canonical(p.default) !== canonical(given[k])) return false
+  }
+  return true
+}
 // A complete result batch is validated before reserving or writing any exec.
 // Only the current exported assistant may omit display reasoning. All earlier
 // accepted history must match, including instruction order and attachments.
-function matchResults(batch, messages) {
+// tools are the request's (toolsOf), which are the owner's: its controls
+// hash them.
+function matchResults(batch, messages, tools = []) {
   if (historyDigest(messages.slice(0, batch.prefixLength)) !== batch.prefixDigest) invalid("native continuation history diverged")
   const suffix = messages.slice(batch.prefixLength)
   const assistants = []
@@ -967,7 +1021,10 @@ function matchResults(batch, messages) {
   if (content !== batch.content || reasoning && reasoning !== batch.reasoning) invalid("native continuation assistant output changed")
   const expected = batch.calls.map((c) => ({ id: c.id, name: c.name, args: argsOf(c.args) }))
   const sorted = (v) => [...v].sort((a, b) => String(a.id).localeCompare(String(b.id)))
-  if (canonical(sorted(calls)) !== canonical(sorted(expected))) invalid("native continuation tool calls changed")
+  const given = sorted(calls), sent = sorted(expected)
+  const schemaOf = (name) => tools.find((t) => t?.name === name)?.schema
+  if (given.length !== sent.length || given.some((c, i) => c.id !== sent[i].id || c.name !== sent[i].name || !sameArgs(c.args, sent[i].args, schemaOf(c.name))))
+    invalid("native continuation tool calls changed")
   let results = suffix.slice(assistants.length)
   // Pi's exact image suffix has no call IDs. Only a single complete result
   // gives it unambiguous ownership; all other shapes rebuild legacy history.
@@ -1210,7 +1267,7 @@ export class NativeSessionPool {
       if (found.some((v) => v.owner !== owner || v.batch !== batch)) return fallback("different native batches")
       if (owner.account !== account || owner.controls !== controls || owner.error) return fallback("owner incompatible or expired")
       try {
-        const results = matchResults(batch, chat.messages)
+        const results = matchResults(batch, chat.messages, tools)
         // Encoding is pure for the entire batch before any reservation or write.
         const encoded = results.map((m) => owner.encodeResult(m))
         const digest = hash(canonical(results))
@@ -1224,10 +1281,16 @@ export class NativeSessionPool {
         // A retained Run's absolute timer spans all tool roundtrips. Rebuild
         // near its deadline before writing this batch: otherwise a new Chat
         // segment can lose its transport after already exposing output.
+        // The step goes on a fresh retained Run from the supplied history,
+        // its results imported, never written to the old exec. As a
+        // stateless step (0.2.71 and before) it left the turn's later steps
+        // nothing to go on in, each stateless again, and its end kept no
+        // checkpoint for the next turn (plugins#2105, jjaychen1e).
         const reserve = Math.min(owner.limits.continueReserve, owner.limits.lifetime * 2 / 3)
         if (owner.expiresAt - Date.now() <= reserve) {
           owner.fail({ status: 410, message: "native Run retired before lifetime deadline" }, "expired")
-          return fallback("owner near lifetime deadline")
+          const key = account + ":" + selector
+          return { account, selector, controls, keptControls: keptControlsOf(chat, tools), selected: !!selector && !this.selectors.has(key), chat, resuming: checkpointResume(), kept: null, keptWhy: "retired" }
         }
         return { owner, batch, results, encoded, digest, chat }
       } catch (e) {
