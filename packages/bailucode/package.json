@@ -1,7 +1,7 @@
 {
   "name": "@magpie-community/opencode-bailucode-auth",
   "version": "0.7.1",
-  "description": "BAILU AI (白鹿, bailucode.com) for OpenCode and magpie: an API key, a pasted portal cookie, or a browser sign-in that fetches the account's key; live models, the 白鹿通行证 quota (credits, tokens, per-protocol packs) on the card, and the portal's daily check-in",
+  "description": "Unofficial BAILU AI (白鹿, bailucode.com) for OpenCode and magpie: an API key, a pasted portal cookie, or a browser sign-in that fetches the account's key; live models, the 白鹿通行证 quota (credits, tokens, per-protocol packs) on the card, and the portal's daily check-in",
   "type": "module",
   "main": "./opencode.mjs",
   "exports": {
@@ -34,11 +34,18 @@
     "name": "BAILU（白鹿）",
     "icon": "https://bailucode.com/assets/svg/bailu-logo.svg",
     "options": {
-      "browser": ""
+      "browser": "",
+      "baseURL": "",
+      "protocol": "",
+      "session": "",
+      "sessionFile": "",
+      "captchaTicket": "",
+      "headers": {},
+      "models": []
     },
     "summary": {
-      "zh": "白鹿 Open Platform（bailucode.com/openapi）接入 magpie：可粘贴 API key，也可用浏览器登录自动取回账号里的 key；模型按 key 实时拉取，卡片显示通行证额度（积分 / Token / 定向额度），并接上门户的每日签到。",
-      "en": "BAILU Open Platform (bailucode.com/openapi) for magpie: paste an API key, or sign in through the browser and let it fetch the account's key; models from the key, the 白鹿通行证 quota (credits, tokens, per-protocol packs) on the card, and the portal's daily check-in."
+      "zh": "非官方的白鹿 Open Platform（bailucode.com/openapi）接入 magpie：可粘贴 API key，也可用浏览器登录自动取回账号里的 key（会启动本机 Chrome/Edge 打开登录页）。模型按 key 实时拉取，卡片显示通行证额度（积分 / Token / 定向额度）。会写门户的只有两处：没有可用 key 时新建一枚 magpie key，以及你主动签到时领每日奖励（默认关闭，需手动点）；其余只读。",
+      "en": "Unofficial BAILU Open Platform (bailucode.com/openapi) for magpie: paste an API key, or sign in through the browser and let it fetch the account's key (opens this machine's Chrome/Edge on the login page). Models from the key; the 白鹿通行证 quota (credits, tokens, per-protocol packs) on the card. The portal is written to in only two cases: creating a magpie key when the account has none, and the daily check-in you trigger yourself (off by default); everything else is read-only."
     }
   }
 }

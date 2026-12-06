@@ -120,7 +120,7 @@ magpie accounts checkin            # 立刻跑一次
 | --- | --- | --- |
 | 三项都领了 | `outcome: "done"`, `until: 次日 00:00 (Asia/Shanghai)` | `✓ … checked in today · already` |
 | 有未领项但没有 Cap ticket | `outcome: "captcha"` + 去哪点的提示 | magpie 不会假装成功；去门户点一次领取 |
-| 带 ticket（`{"captchaTicket":"…"}` 或 `BAILUCODE_CAPTCHA`） | `outcome: "claimed"`, `credit: 合计奖励` | 真发 `claim_daily_checkin` / `claim_anthropic_promo` / `claim_openclaw_promo` |
+| 带 ticket（`{"captchaTicket":"…"}` 或 `BAILUCODE_CAPTCHA`） | `outcome: "claimed"`, `tokens: 合计奖励` | 真发 `claim_daily_checkin` / `claim_anthropic_promo` / `claim_openclaw_promo` |
 
 为什么不能全自动：门户对三项都要求 Cap 人机验证（页面里 `needsCaptcha(c)` 对 `purpose === 'checkin'` 恒真，promo 在当天未过人机验证时同理），实测无 ticket 直接回 `400 请先完成人机验证`。脚本不去解滑块；过一次验证后把 ticket 交给插件，或者干脆在门户点一下，magpie 这边会读到 `done`。
 ## 额度（白鹿通行证）
@@ -170,9 +170,11 @@ magpie plugin options magpie-bailucode '{"sessionFile":"C:/secure/s"}'     # 或
 
 ## 已知限制
 
+- 非官方插件：与白鹿官方无关，API/门户字段变了会失效，报告问题请附 `magpie plugin list` 输出。
 - 没有通行证会话时，卡片只显示 key 是否被接受；额度那三行要按上面的方式放一次 Cookie。
-- 没有实现 OAuth/邮箱登录——白鹿的门户登录要邮箱验证码，插件不做这一步。
+- 没有实现 OAuth/邮箱登录——白鹿的门户登录要邮箱验证码，插件不做这一步（浏览器登录也只是打开页面等人输入）。
 - 模型清单里的上下文/输出长度：白鹿 `GET /models` 不返回时用内置估值（只影响客户端预算，不影响可用性）。
+- OpenCode 2.x 下：magpie 专属的额度卡片、签到与 `chat.headers` 钩子不可用（2.x 没有对应挂点，`opencode2.mjs` 是全仓库共享的逐字节文件，本包不得私改）。2.x 的每个请求仍带 `magpie-bailucode/<version>` UA——它来自 `auth.loader` 的 headers，由共享的 `wrapFetch` 合进每个请求。
 
 ## 请求身份（重要，实测）
 
@@ -185,7 +187,7 @@ magpie plugin options magpie-bailucode '{"sessionFile":"C:/secure/s"}'     # 或
 | 伪装的 `Chrome/131` UA，但 TLS 不是 Chrome | `403` — **声称是浏览器但指纹不符，必被拦** |
 | `node:https` 原始请求 | `401` — 裸 TLS 也放行 |
 
-结论：别伪装浏览器。插件在 `auth.loader` 的 headers 和 `chat.headers` 两处都把 UA 钉成 `magpie-bailucode/<version>`，所以推理请求不会被 Cloudflare 拦。上面三条协议（chat / messages / responses）已用这个 UA 穿过 `HTTP(S)_PROXY=127.0.0.1:7890` 验证，全部返回 `401 invalid_api_key` 而不是 403。
+结论：别伪装浏览器。插件在 `auth.loader` 的 headers（1.x 与 2.x 的每个请求都经过它）和 magpie 的 `chat.headers` 两处都把 UA 钉成 `magpie-bailucode/<version>`，所以推理请求不会被 Cloudflare 拦。上面三条协议（chat / messages / responses）已用这个 UA 穿过 `HTTP(S)_PROXY=127.0.0.1:7890` 验证，全部返回 `401 invalid_api_key` 而不是 403。
 
 ## 排障
 

@@ -111,6 +111,21 @@ test("loader hands magpie the gateway base, the key and headers", async () => {
   expectEqual(hook.headers.accept, "application/json")
 })
 
+test("loader headers carry the honest UA — the OpenCode 2 face has no chat.headers", async () => {
+  // On OpenCode 2.x every request goes through wrapFetch, which merges the
+  // loader's headers into each one (opencode2.mjs "for (const [k, v] of
+  // Object.entries(strings(o.headers))) headers.set(k, v)"), and provider
+  // models reads go out with headersOf(auth) directly. So the loader UA is
+  // what the gateway sees on 2.x — pin it.
+  const plugin = await BailucodeAuthPlugin({}, {})
+  const hook = await plugin.auth.loader(async () => fakeAuth())
+  expectMatch(hook.headers["user-agent"], /^magpie-bailucode\/\d+\.\d+\.\d+$/)
+  // the account's own metadata headers may override, the plugin's options too
+  const custom = await BailucodeAuthPlugin({}, { headers: { "user-agent": "magpie-bailucode/9-custom" } })
+  const hook2 = await custom.auth.loader(async () => fakeAuth())
+  expectEqual(hook2.headers["user-agent"], "magpie-bailucode/9-custom")
+})
+
 test("loader returns nothing without an api key", async () => {
   const plugin = await BailucodeAuthPlugin({}, {})
   expectSame(await plugin.auth.loader(async () => ({ type: "oauth" })), {})
