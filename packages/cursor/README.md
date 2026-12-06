@@ -117,12 +117,19 @@ pending, the turn goes stateless. New input after results already given (a
 reminder Claude Code sends beside a tool result reaches the plugin as a user
 message after it) also gets a retained Run of its own while a parent Run of
 the conversation still awaits results. That Run takes no reservation and
-leaves the parent alone; only its own calls' results resume it. Retention
+leaves the parent alone; only its own calls' results resume it. A call
+given back as the client holds it still continues its Run: with a field the
+model left out filled in with its schema's default (Claude Code's Edit
+`replace_all: false`), or with a string the schema asks for given back as
+the JSON object its text holds (magpie's Gemini rewrite of an object of any
+fields). Any other change to a call rebuilds from history (plugins#2106). Retention
 waits at most 5 minutes for a result batch (a build or test run of more than
-two minutes no longer cuts the Run; plugins#1402) and 15 minutes for a Run's
+two minutes no longer cuts the Run; plugins#1402) and 25 minutes for a Run's
 total lifetime. A continuation arriving with less than 10 minutes of that lifetime
-left rebuilds from supplied history on a fresh Run before submitting results
-to the old one, since one step can be a long answer. The absolute deadline
+left goes on a fresh retained Run built from the supplied history, without
+submitting its results to the old one, since one step can be a long answer;
+the turn's later steps go on in the new Run (plugins#2105). A Run so takes
+results for its first 15 minutes. The absolute deadline
 still applies to an active segment; it is never extended by activity. A Run
 cut by it mid-answer ends with `native Run lifetime expired: the Run timed
 out; retry your request`, words agents ask again on.

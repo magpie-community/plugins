@@ -280,6 +280,24 @@ The usage card shows:
 
 These are read the way MiniMax Code reads them, with its signed account API.
 
+## Reset cards
+
+An M Plan's reset cards (重置卡, MiniMax's 完全重置) are on the card: how
+many are left and when each runs out. One used starts the plan's limits
+again: the text allowance's 5 hours and week, and video's day. It doesn't
+lengthen the subscription or add credits, and it can't be undone.
+
+- They are listed as the console and MiniMax Code list them
+  (`/backend/account/reset_card/list`, with the plan's group). A list that
+  can't be read shows no count and leaves the rest of the card alone.
+- In magpie the card has a *Use a reset* button. After the user confirms,
+  it uses the reset that runs out first (`/backend/account/reset_card/use`,
+  with the card's own `source_type` and `out_biz_no`), and says what MiniMax
+  answered. Only `SUCCESS` and `REPLAYED` (used already, nothing reset
+  again) pass. magpie never uses one by itself.
+- OpenCode gets the count alone. There, use a reset on MiniMax's console
+  (Usage → 重置额度) or in MiniMax Code (Settings → Usage).
+
 ## Check-in
 
 The account's daily check-in (每日签到) is claimed through the same sign-in:

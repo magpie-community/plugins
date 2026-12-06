@@ -154,14 +154,20 @@ const AGENT_ERROR_CORES = AGENT_ERROR_MARKERS.map((marker) => marker.trim())
 // a line of its own. agy 1.5.24 puts "Submit Appeal: https://…" (its own
 // label) under the banned-account notice, and a notice with that link after
 // it read as the model quoting it, so the ban was a 200 answer (plugins#2084).
-// partial: the last line may be one such link still streaming.
+// Real agy also writes the error's own id on a line of its own, "Error ID:
+// 39886947-5706-4b4f-8470-102255a4e128-1", under the link (agy-tui showed
+// it, plugins#2084): one word after the label, and that is agy's too.
+// partial: the last line may be one such link still streaming (an id cut
+// short is a whole id line, or up to "Error ID: " a link's start).
 const NOTICE_LINK_LINE = /^[A-Z][A-Za-z ]{0,40}: https:\/\/\S+$/
 const NOTICE_LINK_START = /^[A-Z][A-Za-z ]{0,40}(?::(?: (?:h(?:t(?:t(?:p(?:s(?::(?:\/(?:\/\S*)?)?)?)?)?)?)?)?)?)?$/
+const NOTICE_ID_LINE = /^Error ID: [\w-]+$/
 function noticeTail(rest, partial = false) {
   const lines = rest.split("\n").map((line) => line.trim())
   if (lines[0]) return false
   const last = lines.length - 1
-  return lines.every((line, i) => !line || NOTICE_LINK_LINE.test(line) || (partial && i === last && !rest.endsWith("\n") && NOTICE_LINK_START.test(line)))
+  return lines.every((line, i) => !line || NOTICE_LINK_LINE.test(line) || NOTICE_ID_LINE.test(line) ||
+    (partial && i === last && !rest.endsWith("\n") && NOTICE_LINK_START.test(line)))
 }
 // agy's ending for an account whose own quota is used up, with Google's
 // time until it is back on the same line: "⚠ Individual quota reached.
@@ -181,6 +187,10 @@ const QUOTA_MARKERS = QUOTA_CORES.map((core) => "\n" + core)
 const quotaReached = (detail) => /\b(?:individual|third-party) quota reached\b/i.test(detail || "")
 const QUOTA_DETAIL_RE = /QUOTA_EXHAUSTED|RESOURCE_EXHAUSTED|MODEL_CAPACITY_EXHAUSTED|code 429\b/i
 const QUOTA_RESET_RE = /Resets in [0-9hms]+|Your quota will reset after [0-9hms]+/i
+// Google's content safety refusal of a model call, as agy logs it
+// ("agent executor error: generating and executing: A response attempt was
+// blocked by content safety filters: …", plugins#2097)
+const CONTENT_SAFETY_RE = /\bA response attempt was blocked by content safety filters\b/i
 const CREDITS_CORE = AGENT_ERROR_CORES[2]
 const VERIFY_CORE = AGENT_ERROR_CORES[5]
 const DISABLED_CORE = AGENT_ERROR_CORES[6]
@@ -4532,6 +4542,17 @@ class Proc {
         `agy bridge: Antigravity answered 429 to this system prompt: ${detail} — ${hint(this.instructions)}`,
         "invalid_request_error",
       )
+    }
+    // Google's content safety filters refused the model call, after agy
+    // tried it again (sinsoul, plugins#2097, under agy-tui): a 400
+    // content_filter, qoder's convention (plugins#1264), which magpie reads
+    // as the request's refusal, so no account is rested for it
+    if (CONTENT_SAFETY_RE.test(detail)) {
+      const error = new AgentTurnError(`agy bridge: ${detail} — Google's content safety filters refused this request; ` +
+        "sent again unchanged it is refused again, so change what was refused (an image or words in the conversation) or start a new conversation",
+      "content_filter")
+      error.httpStatus = 400
+      return error
     }
     if (QUOTA_DETAIL_RE.test(detail) || quotaReached(detail)) {
       return withReset(new AgentTurnError(

@@ -59,7 +59,7 @@ same daily points balance.
 
 AStudio 有「每日登录积分」：账号面 `client-popups/pending` 里的 `DAILY_REWARD_DIALOG` 是**待领取的每日奖励**，桌面端点「知道了」时发 `POST client-popups/complete`，服务端随后记一笔「每日登录赠送」GRANT 流水（体验版 100 分/天，标准版 200，高级/畅享 400；活动期 31 天有效）。
 
-插件为此提供 magpie 的 `auth.checkin`，**先读当日获得流水**（`points/details?direction=CREDIT`，与网页后台「获得明细」同源，时间窗口按北京时间算）：有 `GRANT` 且 reason 为「每日登录赠送」的入账即已发放——此时**零写**，连弹窗都不读。流水为空才去 pending 里精确筛选 `componentType === "DAILY_REWARD_DIALOG"`、`popupId` 为正整数、`instanceKey` 非空的条目，只对这一条 `POST client-popups/complete`（带桌面端 `clientType` / `studioVersion` 身份头；缺 `clientType` 会被服务端以 `11001001` 拒绝），再以流水认定结果：出现 GRANT 行记 `claimed`；流水尚未出现时短延迟复读一次，仍未出现就报 `failed`，**不拿余额差或弹窗文案当证据**。没有待领取弹窗则记 `inactive`。下载奖励、新人礼包、引导等非每日奖励弹窗一律不碰。
+插件为此提供 magpie 的 `auth.checkin`，**先读当日获得流水**（`points/details?direction=CREDIT`，与网页后台「获得明细」同源，时间窗口按北京时间算）：有 `GRANT` 且 reason 为「每日登录赠送」的入账即已发放——此时**零写**，连弹窗都不读。流水为空才去 pending 里精确筛选 `componentType === "DAILY_REWARD_DIALOG"`、`popupId` 为正整数、`instanceKey` 非空的条目，只对这一条 `POST client-popups/complete`（带桌面端 `clientType` / `studioVersion` 身份头；缺 `clientType` 会被服务端以 `11001001` 拒绝），再以流水认定结果：出现 GRANT 行记 `claimed`；流水尚未出现时按 800ms 间隔再读（最多 4 次、约 3.2s，出现即收工），仍未出现就报 `failed`，**不拿余额差或弹窗文案当证据**。没有待领取弹窗则记 `inactive`。下载奖励、新人礼包、引导等非每日奖励弹窗一律不碰。
 
 整个过程只用已保存的网页会话 Cookie，**不启动 AStudio 客户端、不启动浏览器、不发送模型对话**。签到需要账号带网页会话（浏览器登录与桌面端登录态方式默认有）；会话过期会提示重新登录。
 

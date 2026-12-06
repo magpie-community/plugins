@@ -14,7 +14,7 @@ import { mcpToolsOf, unfit } from "./tools.mjs"
 import { clientNames, MCP_SERVER, offered } from "./tool-names.mjs"
 import { agyModelOf, foldModels } from "./efforts.mjs"
 import { readUsage } from "./usage.mjs"
-import { ACCOUNT_DISABLED_REFUSED } from "./usage-report.mjs"
+import { ACCOUNT_DISABLED_REFUSED, agyRefusal as googleRefusal, verifyLinkIn, verifyRefused } from "./usage-report.mjs"
 
 // agy-tui: Antigravity's models through agy's own interactive mode. Each
 // request starts the real `agy` TUI in a terminal magpie gives it (`magpie
@@ -104,6 +104,18 @@ const MAX_PARKED = 32
 // how long a response's end waits for agy to write its calls' token counts
 const USAGE_POLL_MS = 100
 const USAGE_TRIES = 15
+
+// handoffUsage is the usage of a response that hands over a call of a
+// step already counted (magpie_usage_state "tool_handoff"). agy 1.5.23
+// runs a step's MCP calls one at a time, each after the one before has
+// its result, so every call after a step's first comes as a response of
+// its own, with no model call behind it. Without counts a relay in front
+// of magpie (new-api) takes it for a reply that gave none and bills the
+// whole request body again as an uncached prompt (its ValidUsage and
+// PromptTokens == 0 fallbacks): a handoff of a 250K conversation cost 15 to
+// 28 times its step's real, cached call. One token, read from the cache,
+// is a count such a relay keeps as it is; magpie books one cached token.
+const handoffUsage = () => ({ prompt_tokens: 1, completion_tokens: 0, total_tokens: 1, prompt_tokens_details: { cached_tokens: 1 } })
 
 // how long a turn waits for the request with a call's result
 export function parkTimeout() {
@@ -1028,10 +1040,18 @@ export function optionFor(answer, choices) {
     null
 }
 
+// agy's survey, drawn under its notice from agy 1.5.24 (sinsoul,
+// plugins#2093): "How's the CLI experience so far? Help us improve:" and
+// "[1] Good [2] Fine [3] Bad [0] Skip" under it. It is agy's ask, not what
+// went wrong: in the tail, a client got it in the error's message, and no
+// notice drawn above it was agy's ending.
+const SURVEY_LINE = /^(?:How.s the CLI experience so far\?.*|(?:\[\d\]\s*[A-Za-z]+\s*){2,})$/
+
 // screenTail is what agy drew last, for an error: its warning when it
-// shows one ("⚠ …" up to the next rule), else the last lines.
+// shows one ("⚠ …" up to the next rule), else the last lines; agy's
+// survey left out.
 export function screenTail(screen, n = 8) {
-  const lines = String(screen ?? "").split("\n").map((l) => l.trimEnd()).filter((l) => l.trim() && !l.includes(READY))
+  const lines = String(screen ?? "").split("\n").map((l) => l.trimEnd()).filter((l) => l.trim() && !l.includes(READY) && !SURVEY_LINE.test(l.trim()))
   const warn = lines.findLastIndex((l) => l.trimStart().startsWith("⚠"))
   if (warn >= 0) {
     const out = []
@@ -1049,18 +1069,119 @@ export function screenTail(screen, n = 8) {
 // before it or (agy 1.5.10) without, and from agy 1.5.24 agy's own
 // "Submit Appeal: https://…" line under it. Drawn with no answer, it was
 // "agy answered nothing", which a stream told as a 200, and no other
-// account was asked (plugins#2084, yumi233). The same notice and link
-// lines agy-cli 0.1.223 counts as agy's ending (its NOTICE_LINK_LINE).
+// account was asked (plugins#2084, yumi233). Real agy draws the error's
+// own id under the link too ("Error ID: 39886947-…-1"), and with that line
+// the turn was still "agy answered nothing", a 502. The same notice, link
+// and id lines agy-cli counts as agy's ending (its NOTICE_LINK_LINE and
+// NOTICE_ID_LINE).
 const DISABLED_NOTICE = /^⚠\s*(?:PERMISSION_DENIED \(code 403\):\s*)?This service has been disabled in this account for violation of Terms of Service\.\s*Please submit an appeal to continue using this product\.$/
 const NOTICE_LINK_LINE = /^[A-Z][A-Za-z ]{0,40}: https:\/\/\S+$/
+const NOTICE_ID_LINE = /^Error ID: [\w-]+$/
+// agy's line under a notice of a model call it tried again and gave up on
+// (#2097: "Output retries exhausted after 4 attempts")
+const NOTICE_RETRIES_LINE = /^Output retries exhausted after \d+ attempts?\.?$/
+const noticeEnd = (l) => NOTICE_LINK_LINE.test(l) || NOTICE_ID_LINE.test(l) || NOTICE_RETRIES_LINE.test(l)
+
+// noticeIn is the notice what agy drew last (screenTail) is, its wrapped
+// lines joined, when only agy's own lines (noticeEnd) follow it, else ""
+function noticeIn(tail) {
+  const lines = String(tail ?? "").split("\n").map((l) => l.trim()).filter(Boolean)
+  const end = lines.findIndex(noticeEnd)
+  if (end >= 0 && !lines.slice(end).every(noticeEnd)) return ""
+  return (end < 0 ? lines : lines.slice(0, end)).join(" ").replace(/\s+/g, " ")
+}
 
 // disabledNotice says whether what agy drew last (screenTail) is that
-// notice alone, wrapped or not, with only link lines after it
+// notice alone, wrapped or not, with only link and Error ID lines after it
 export function disabledNotice(tail) {
-  const lines = String(tail ?? "").split("\n").map((l) => l.trim()).filter(Boolean)
-  const links = lines.findIndex((l) => NOTICE_LINK_LINE.test(l))
-  const notice = (links < 0 ? lines : lines.slice(0, links)).join(" ").replace(/\s+/g, " ")
-  return DISABLED_NOTICE.test(notice) && (links < 0 || lines.slice(links).every((l) => NOTICE_LINK_LINE.test(l)))
+  return DISABLED_NOTICE.test(noticeIn(tail))
+}
+
+// agy's notice for a model call Google's content safety filters refused,
+// after agy tried it again (sinsoul, plugins#2097): "⚠ agent executor
+// error: generating and executing: A response attempt was blocked by
+// content safety filters: The model could not generate output because the
+// input image violates Google's [Generative AI Prohibited Use policy](…)",
+// then "Output retries exhausted after 4 attempts" and its Error ID. It
+// was "agy answered nothing", a 502 another account was asked after,
+// and the same request was refused again there.
+const CONTENT_SAFETY_NOTICE = /^⚠\s*(?:agent executor error:\s*)?(?:generating and executing:\s*)?A response attempt was blocked by content safety filters\b/i
+// agy's other endings, as agy-cli reads them (its QUOTA_CORES,
+// CREDITS_CORE, VERIFY_CORE, BUSY_CORE, AUTH_CORES and STATUS_LINE), from
+// plugins#2093. Each was "agy answered nothing", a 502, so magpie couldn't
+// rest the account until its quota was back, or show Verify. Their words
+// after the start vary and wrap with the terminal, so they are matched by
+// their start, when agy is back at its prompt with no answer and only its
+// own lines (noticeEnd) follow.
+const QUOTA_NOTICE = /^⚠ (?:Individual|Third-party) quota reached\b/
+const CREDITS_NOTICE = /^⚠ Your AI credits balance is too low to continue\b/
+const VERIFY_NOTICE = /^⚠ Verification Required\.?$/
+const BUSY_NOTICE = /^⚠ Our servers are experiencing high traffic right now\b/
+const AUTH_NOTICE = /^⚠ Authentication expired\. Please log back in\.?$/
+const STATUS_NOTICE = /^⚠ ([A-Z][A-Z0-9_]*) \(code (\d{3})\): ?(.*)$/
+const QUOTA_DETAIL = /QUOTA_EXHAUSTED|RESOURCE_EXHAUSTED|MODEL_CAPACITY_EXHAUSTED|code 429\b/i
+
+// resetSeconds is the time a quota notice says the quota is back ("Resets
+// in 4h41m53s", Google's "Your quota will reset after 2h7m3.5s"), in whole
+// seconds, as agy-cli's resetSeconds reads it
+function resetSeconds(notice) {
+  const m = /\b(?:Resets in|reset after) (?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m(?!s))?(?:(\d+(?:\.\d+)?)s)?/i.exec(notice || "")
+  return m ? Math.ceil((+m[1] || 0) * 86400 + (+m[2] || 0) * 3600 + (+m[3] || 0) * 60 + (+m[4] || 0)) : 0
+}
+
+// failed is a failure of the turn of the kind magpie reads (its error type)
+function failed(status, kind, why) {
+  return Object.assign(new Failure(status, `agy-tui: ${why}`), { kind })
+}
+
+// limited is a 429 with the reset the notice names: Retry-After, and
+// resets_in_seconds on a stream's error, so magpie rests the account until
+// then and asks the next one
+function limited(why, notice) {
+  const error = failed(429, "rate_limit_error", why)
+  const reset = resetSeconds(notice)
+  if (reset) Object.assign(error, { retryAfter: reset, headers: { "Retry-After": String(reset) } })
+  return error
+}
+
+// noticeFailure is how the turn fails when what agy drew last (screenTail)
+// is one of its ending notices alone, with agy's survey left out, or null.
+export function noticeFailure(tail) {
+  const notice = noticeIn(tail)
+  if (!notice.startsWith("⚠")) return null
+  const said = notice.replace(/^⚠\s*/, "")
+  if (DISABLED_NOTICE.test(notice)) return refused(ACCOUNT_DISABLED_REFUSED)
+  if (CONTENT_SAFETY_NOTICE.test(notice)) {
+    // qoder's content_filter (plugins#1264): a 400 whose type magpie reads
+    // as the request's refusal, so no account is rested for it
+    return failed(400, "content_filter", `${said.replace(/^agent executor error:\s*(?:generating and executing:\s*)?/i, "")} — ` +
+      "Google's content safety filters refused this request; sent again unchanged it is refused again, so change what was refused (an image or words in the conversation) or start a new conversation")
+  }
+  if (QUOTA_NOTICE.test(notice)) return limited(`Antigravity quota reached: ${said}`, said)
+  if (CREDITS_NOTICE.test(notice)) return failed(429, "rate_limit_error", `Antigravity AI credits balance is too low to continue: ${said}`)
+  if (VERIFY_NOTICE.test(notice)) return refused(verifyRefused(verifyLinkIn(tail), { request: true }))
+  if (BUSY_NOTICE.test(notice)) return failed(503, "overloaded_error", `Antigravity has no capacity for this model now: ${said}`)
+  if (AUTH_NOTICE.test(notice)) return failed(401, "authentication_error", `Antigravity authentication failed: ${said}`)
+  const status = STATUS_NOTICE.exec(notice)
+  if (!status) return null
+  // the status Google answered, as agy-cli's #statusError gives it
+  const code = Number(status[2])
+  if (code === 429 || QUOTA_DETAIL.test(said)) return limited(`Antigravity quota or rate limit reached: ${said}`, said)
+  if (code === 401) return failed(401, "authentication_error", `Antigravity authentication failed: ${said}`)
+  if (code === 403) {
+    const refusal = googleRefusal(said)
+    if (refusal) return refused(refusal)
+  }
+  const kind = code === 403 ? "permission_error"
+    : code === 404 ? "not_found_error"
+    : code === 413 ? "request_too_large"
+    : code === 503 || code === 529 ? "overloaded_error"
+    : code >= 400 && code < 500 ? "invalid_request_error"
+    : "api_error"
+  // Google's region refusal (agy-cli #1416): said with what to do
+  const region = /\bUser location is not supported\b/i.test(said)
+    ? " — Antigravity isn't offered in every region: turn off a VPN or proxy that puts you in another one" : ""
+  return failed(code >= 400 && code < 600 ? code : 502, kind, `agy stopped the turn because of an error: ${said}${region}`)
 }
 
 // The magpie each part of this plugin needs: tui-helper (and MAGPIE_EXE)
@@ -1793,7 +1914,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         previousCalls.splice(position, 1)
         const late = usageMissing ? await spent(1, true) : null
         if (late) usageMissing = false
-        return { calls: [clientCall(next.call)], usage: { magpie_usage_state: "tool_handoff", ...(late ? { magpie_deferred: late } : {}) } }
+        return { calls: [clientCall(next.call)], usage: { ...handoffUsage(), magpie_usage_state: "tool_handoff", ...(late ? { magpie_deferred: late } : {}) } }
       },
       // Validate the full batch before replying to any call.
       replyAll: (replies) => {
@@ -1845,8 +1966,9 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
             }
             look()
             if (found?.answer) return true
-            // agy's own word that the account is disabled: nothing more comes
-            if (disabledNotice(screenTail(screen))) return true
+            // agy's own ending notice (the account disabled, a quota, a
+            // content filter…): nothing more comes
+            if (noticeFailure(screenTail(screen))) return true
             idleSince ||= Date.now()
             // agy declined at its prompt calls the model no more
             return Date.now() - idleSince > (declined.length ? DECLINED_IDLE_MS : IDLE_MS)
@@ -1863,7 +1985,8 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
           break
         }
         look()
-        if (!found?.answer && !declined.length && !asked && disabledNotice(screenTail(screen))) throw refused(ACCOUNT_DISABLED_REFUSED)
+        const ending = !found?.answer && !declined.length && !asked && noticeFailure(screenTail(screen))
+        if (ending) throw ending
         if (!found?.answer && !declined.length && !asked) throw new Failure(502, `agy answered nothing${screenTail(screen) ? `:\n${screenTail(screen)}` : ""}`)
         // the whole of it, read before the conversation goes
         if (storeBaselineKnown && found?.id) publish(liveReply(home, found.id, stepBase))
@@ -2560,9 +2683,12 @@ export function streamOf(id, model, turn, parallel = true, offered = new Set()) 
           c.enqueue(enc.encode(chunk({}, "stop", s.usage)))
         }
       } catch (error) {
-        // a refusal of the account names its status, as agy-cli's
-        // streamErrorOf does, for magpie to read it as the account's
-        const refusal = error.kind ? { type: error.kind, status: error.status, ...(error.noRetry ? { noRetry: true } : {}) } : { type: "agy_tui_error" }
+        // a failure of a kind magpie reads (the account refused, a quota
+        // with its reset, a content filter) names its status, as agy-cli's
+        // streamErrorOf does, for magpie to read it as that
+        const refusal = error.kind
+          ? { type: error.kind, status: error.status, ...(error.noRetry ? { noRetry: true } : {}), ...(error.retryAfter ? { resets_in_seconds: error.retryAfter } : {}) }
+          : { type: "agy_tui_error" }
         c.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: error.message, ...refusal } })}\n\n`))
       } finally {
         halt()

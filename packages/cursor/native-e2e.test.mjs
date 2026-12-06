@@ -801,22 +801,51 @@ test("native retention: Task parent awaiting results permits a child sharing ses
   expect(a.runs).toHaveLength(2)
 })
 
-test("native retention: a near-expiry Run rebuilds before submitting results or exposing output", async () => {
-  const a = await agent(), account = auth(), chat = initial()
+// A retired step goes on a fresh retained Run from the supplied history:
+// its results are imported, never written to the old exec, and the turn's
+// next step goes on in the new Run. As a stateless step it left every later
+// step of the turn stateless too, and kept no checkpoint for the next turn
+// (plugins#2105, jjaychen1e: 34 such turns, 40% of a day's uncached input).
+async function retiredStep(a, account, chat, first, owner, marker) {
+  const next = await a.ask(account, continueWith(chat, first.body, [marker]))
+  expect(next.status).toBe(200)
+  expect(next.diagnostic).toMatch(/^same-run; bootstrap=imported-history;/)
+  expect(JSON.stringify(a.histories.at(-1))).toContain(marker)
+  expect(a.runs).toHaveLength(2)
+  expect(a.results).toEqual([])
+  expect(owner.state).toBe("expired")
+  expect(nativeSessions.entries.has(owner)).toBe(false)
+  const fresh = [...nativeSessions.entries].find((e) => e !== owner)
+  expect(fresh.state).toBe("awaiting-results")
+  expect(choice(next).message.tool_calls[0].id).toContain(fresh.identity)
+  return { next, fresh }
+}
+async function onTheFreshRun(a, account, chat, next, fresh) {
+  const later = await a.ask(account, continueWith(chat, next.body, ["after-retirement"]))
+  expect(later.status).toBe(200)
+  expect(later.diagnostic).toMatch(/^same-run;/)
+  expect(choice(later).message.content).toBe("after-retirement")
+  expect(a.runs).toHaveLength(2)
+  expect(a.results.map((r) => r.content[0].text)).toEqual(["after-retirement"])
+  expect(fresh.state).toBe("complete")
+}
+
+test("native retention: a near-expiry Run retires onto a fresh retained Run before submitting results or exposing output (plugins#2105)", async () => {
+  const a = await agent({ finalAfterFirst: true, toolRuns: [1, 2] }), account = auth(), chat = initial()
   const first = await a.ask(account, chat)
   expect(first.status).toBe(200)
   const owner = [...nativeSessions.entries][0]
   const now = Date.now.bind(Date)
-  const clock = spyOn(Date, "now").mockImplementation(() => now() + NATIVE_LIMITS.lifetime - 1000)
+  const shift = owner.expiresAt - now() - 1000
+  const clock = spyOn(Date, "now").mockImplementation(() => now() + shift)
+  let step
   try {
     const marker = "result-before-lifetime-boundary"
-    rebuilt(await a.ask(account, continueWith(chat, first.body, [marker])), marker)
-    expect(a.runs).toHaveLength(2)
-    expect(a.results).toEqual([])
-    expect(owner.state).toBe("expired")
-    expect(nativeSessions.entries.has(owner)).toBe(false)
+    const s = await retiredStep(a, account, chat, first, owner, marker)
+    step = { ...s, chat: continueWith(chat, first.body, [marker]) }
     expect(a.errors).toEqual([])
   } finally { clock.mockRestore() }
+  await onTheFreshRun(a, account, step.chat, step.next, step.fresh)
 })
 
 // plugins#616 (yetone/magpie#4419, Okxdd123; ggbdpq's cause and repro): a
@@ -825,8 +854,8 @@ test("native retention: a near-expiry Run rebuilds before submitting results or 
 // deadline cut it. A step with less than continueReserve left starts on a
 // fresh Run instead; one with more still goes on in the same Run. The
 // clock is moved, nothing waits.
-for (const [left, fresh] of [[494_000, true], [NATIVE_LIMITS.continueReserve - 1000, true], [NATIVE_LIMITS.continueReserve + 60_000, false]]) test(`native retention: a continuation with ${left / 1000}s of the lifetime left ${fresh ? "rebuilds on a fresh Run" : "goes on in the same Run"} (#616)`, async () => {
-  const a = await agent(), account = auth(), chat = initial()
+for (const [left, fresh] of [[494_000, true], [NATIVE_LIMITS.continueReserve - 1000, true], [NATIVE_LIMITS.continueReserve + 60_000, false]]) test(`native retention: a continuation with ${left / 1000}s of the lifetime left ${fresh ? "goes on a fresh retained Run" : "goes on in the same Run"} (#616, plugins#2105)`, async () => {
+  const a = await agent({ finalAfterFirst: true, toolRuns: [1, 2] }), account = auth(), chat = initial()
   const first = await a.ask(account, chat)
   expect(first.status).toBe(200)
   const owner = [...nativeSessions.entries][0]
@@ -835,13 +864,9 @@ for (const [left, fresh] of [[494_000, true], [NATIVE_LIMITS.continueReserve - 1
   const clock = spyOn(Date, "now").mockImplementation(() => now() + shift)
   try {
     const marker = "step-with-" + left
-    const next = await a.ask(account, continueWith(chat, first.body, [marker]))
-    if (fresh) {
-      rebuilt(next, marker)
-      expect(a.runs).toHaveLength(2)
-      expect(a.results).toEqual([])
-      expect(owner.state).toBe("expired")
-    } else {
+    if (fresh) await retiredStep(a, account, chat, first, owner, marker)
+    else {
+      const next = await a.ask(account, continueWith(chat, first.body, [marker]))
       expect(next.status).toBe(200)
       expect(next.diagnostic).toMatch(/^same-run/)
       expect(a.runs).toHaveLength(1)
@@ -849,6 +874,57 @@ for (const [left, fresh] of [[494_000, true], [NATIVE_LIMITS.continueReserve - 1
     }
     expect(a.errors).toEqual([])
   } finally { clock.mockRestore() }
+})
+
+// plugins#2105: Cursor served a Run to the 15 minutes it was in (#616); a
+// Run is now kept 25, so it takes results for 15 minutes, not 5.
+test("native retention: a Run takes a step's results for 15 minutes of its lifetime (plugins#2105)", () => {
+  expect(NATIVE_LIMITS.lifetime - Math.min(NATIVE_LIMITS.continueReserve, NATIVE_LIMITS.lifetime * 2 / 3)).toBe(15 * 60_000)
+  expect(NATIVE_LIMITS.continueReserve).toBe(10 * 60_000)
+})
+
+// plugins#2106 (jjaychen1e): a client gives a call back as it holds it,
+// not as Cursor sent it. Claude Code's Edit gives back replace_all: false,
+// the default its schema adds when the model left it out; magpie sends a
+// Gemini model an object of any fields as a string of JSON text and gives
+// the client the object read back (gemini_free_objects.go). Either went on
+// a rebuilt Run, though the call was the one Cursor made. A call changed
+// in any other way still does.
+const EDIT_TOOLS = [{ type: "function", function: { name: "audit_echo", description: "synthetic edit", parameters: { type: "object", properties: { value: { type: "string" }, replace_all: { type: "boolean", default: false, description: "Replace all occurrences" } }, required: ["value"] } } }]
+const OBJECT_TOOLS = [{ type: "function", function: { name: "audit_echo", description: "synthetic object", parameters: { type: "object", properties: { value: { type: "string", description: "The fields (A JSON object, written as JSON text.)" } } } } }]
+const OBJECT_TEXT = '{"path":"src/a.ts","lines":[1,2],"opts":{"deep":true}}'
+for (const [label, options, chatTools, args, same] of [
+  ["a field the model left out, given back with its schema's default", {}, EDIT_TOOLS, { value: "seed", replace_all: false }, true],
+  ["a field the model left out, given back with another value", {}, EDIT_TOOLS, { value: "seed", replace_all: true }, false],
+  ["a field the schema gives no default, added", {}, EDIT_TOOLS, { value: "seed", other: false }, false],
+  ["a field the model wrote, taken away", { argumentValue: text(3, "seed") }, tools, {}, false],
+  ["JSON text given back as the object it holds", { argumentValue: text(3, OBJECT_TEXT) }, OBJECT_TOOLS, { value: { opts: { deep: true }, lines: [1, 2], path: "src/a.ts" } }, true],
+  ["JSON text given back as another object", { argumentValue: text(3, OBJECT_TEXT) }, OBJECT_TOOLS, { value: { path: "src/b.ts", lines: [1, 2], opts: { deep: true } } }, false],
+  ["JSON text given back as an object with a field more", { argumentValue: text(3, OBJECT_TEXT) }, OBJECT_TOOLS, { value: { path: "src/a.ts", lines: [1, 2], opts: { deep: true }, more: 1 } }, false],
+  ["a string that isn't JSON text given back as an object", { argumentValue: text(3, "seed") }, OBJECT_TOOLS, { value: { seed: true } }, false],
+  ["JSON text given back as an object where the schema asks no string", { argumentValue: text(3, OBJECT_TEXT) }, tools.map((t) => ({ ...t, function: { ...t.function, parameters: { type: "object", properties: { value: {} } } } })), { value: JSON.parse(OBJECT_TEXT) }, false],
+]) test(`native retention: ${label} ${same ? "goes on in the same Run" : "is a changed call"} (plugins#2106)`, async () => {
+  const a = await agent({ finalAfterFirst: true, ...options }), account = auth(), chat = initial({ tools: chatTools })
+  const first = await a.ask(account, chat)
+  expect(first.status).toBe(200)
+  const owner = [...nativeSessions.entries][0]
+  const call = choice(first).message.tool_calls[0]
+  const reply = structuredClone(first.body)
+  reply.choices[0].message.tool_calls[0].function.arguments = JSON.stringify(args)
+  const marker = "given-back-" + randomUUID()
+  const next = await a.ask(account, continueWith(chat, reply, [marker]))
+  expect(next.status).toBe(200)
+  expect(call.id).toContain(owner.identity)
+  if (same) {
+    expect(next.diagnostic).toMatch(/^same-run;/)
+    expect(choice(next).message.content).toBe(marker)
+    expect(a.runs).toHaveLength(1)
+    expect(a.results.map((r) => r.content[0].text)).toEqual([marker])
+  } else {
+    expect(next.diagnostic).toMatch(/^stateless;.*reason=history incompatible with retained owner/)
+    expect(a.runs).toHaveLength(2)
+    expect(a.results).toEqual([])
+  }
 })
 
 // When the deadline still lands mid-answer, the 200 is long sent and the
@@ -1754,7 +1830,7 @@ test("checkpoint resume: turning the option off drops what was kept", async () =
 test("native retention: a tool batch's results wait as long as the Run can go on", () => {
   // plugins#1402: a build of more than two minutes cut the Run at 120 s, and
   // its results rebuilt the whole conversation uncached
-  expect(NATIVE_LIMITS.resultWait).toBe(NATIVE_LIMITS.lifetime - NATIVE_LIMITS.continueReserve)
+  expect(NATIVE_LIMITS.resultWait).toBeLessThanOrEqual(NATIVE_LIMITS.lifetime - NATIVE_LIMITS.continueReserve)
   expect(NATIVE_LIMITS.resultWait).toBeGreaterThan(120_000)
 })
 
