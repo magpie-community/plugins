@@ -288,11 +288,11 @@ test("review point: 270K Chinese chars (你好 repeated) pass through flash-lite
   expect(called).toEqual(1);
 });
 
-test("estimateTokens counts CJK at 0.5 tokens/char (你好 = 1 token)", () => {
-  expect(estimateTokens("你好")).toBeCloseTo(1, 5);
+test("estimateTokens counts CJK below the lowest measured ratio (0.4/char)", () => {
+  expect(estimateTokens("你好")).toBeCloseTo(0.8, 5);
   expect(estimateTokens("hello")).toBeCloseTo(5 / 6, 5);
-  // pure CJK content is half its char count
-  expect(estimateTokens("你好".repeat(1000))).toBeCloseTo(1000, -2);
+  // pure CJK content is 0.4x its char count — below the measured minimum
+  expect(estimateTokens("你好".repeat(1000))).toBeCloseTo(800, -2);
 });
 
 test("mixed CJK + emoji does not crash and under-counts", () => {
@@ -303,11 +303,11 @@ test("mixed CJK + emoji does not crash and under-counts", () => {
 });
 
 test("long Chinese prompt over the window is rejected locally", async () => {
-  // 524,288 CJK chars at 0.5 token/char = 262,144 + 100 structural > window
+  // 1,320,000 CJK chars at 0.4 token/char = 528,000 + 100 structural > window
   let called = 0;
   const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
   const fetch = guardFetch(upstream, () => MODELS, true);
-  const zh = "你好".repeat(262_144); // 524,288 chars
+  const zh = "你好".repeat(660_000); // 1.32M chars = 528K tokens at 0.4/char
   const res = await fetch("/v1/chat/completions", post({
     model: "sensenova-6.8-flash-lite",
     messages: [{ role: "user", content: zh }],

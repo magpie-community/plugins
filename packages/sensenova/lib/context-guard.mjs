@@ -18,9 +18,8 @@
  * have served must never be refused locally. The ratios below come from
  * measured behaviour of SenseNova's own tokenizer (see tests and the PR
  * discussion): English/code prose runs at 4-5 UTF-8 bytes per token (this
- * counts 6, i.e. under), CJK runs at one token per character in long texts
- * but at one token per TWO characters for short strings (你好 = 1 token),
- * so this counts 0.5 per character, digit runs at ~3 chars per token (this
+ * counts 6, i.e. under), CJK runs at one token per two characters for short strings (你好 = 1 token)
+ * and slightly above one per character for long prose, so this counts 0.4 per character — below the lowest measurement, digit runs at ~3 chars per token (this
  * counts 3.5), and non-ASCII emoji cost 2. Images are skipped entirely: the
  * vendor counts an image by its pixels, not by its encoded size, so an image's
  * text encoding must never enter the estimate. The reply budget
@@ -32,7 +31,7 @@
 
 // Under-count ratios (see header). Round down everywhere.
 const ASCII_BYTES_PER_TOKEN = 6; // measured 4-5; 6 under-counts
-const CJK_CHARS_PER_TOKEN = 0.5; // measured: 你好 = 1 token (2 chars); long prose ~1:1; count 0.5 to under-count
+const CJK_CHARS_PER_TOKEN = 0.4; // measured: 你好 = 1 token per 2 chars (0.5/char); long prose ~0.62-0.9/char; below the lowest measurement (review 04:54)
 const DIGIT_CHARS_PER_TOKEN = 3.5; // measured ~3; 3.5 under-counts
 const EMOJI_TOKENS_PER_CHAR = 2; // measured 2 on the API
 const STRUCTURAL_TOKENS = 100; // measured template overhead 104-119; under-count
