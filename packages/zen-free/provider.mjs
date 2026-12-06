@@ -202,6 +202,14 @@ function opencodeTmp() {
 // and a model typed in by hand doesn't ask the list on every request.
 const RELIST_AFTER = 60_000;
 
+// Magpie asks a provider for its models on every refresh, and the Zen
+// catalog behind them is 2.6 MB. Keep the parsed catalog for an hour so
+// repeated asks do not download it again; the small model list is still
+// read on every call, so newly free models appear at once.
+const CATALOG_EVERY = 60 * 60 * 1000;
+const CATALOG_CACHE = Symbol.for("magpie.opencode-zen-free.catalog");
+const CATALOG_ASKS = Symbol.for("magpie.opencode-zen-free.catalog-asks");
+
 function httpURL(value) {
   const url = new URL(value);
   if (
@@ -233,6 +241,24 @@ async function readRemote(url, json, headers, callerSignal) {
     throw new Error(`Model discovery returned HTTP ${response.status}`);
   }
   return json ? response.json() : response.text();
+}
+
+function untilAborted(promise, signal) {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", abort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", abort);
+        reject(error);
+      },
+    );
+  });
 }
 
 function normalizeTools(body, protocol) {
@@ -701,6 +727,7 @@ async function server(_input, options = {}) {
   const baseURL = httpURL(options.baseURL ?? DEFAULT_BASE);
   const catalogURL = httpURL(options.catalogURL ?? CATALOG);
   const docsURL = httpURL(options.docsURL ?? DOCS);
+  const catalogTTL = options.catalogTTL ?? CATALOG_EVERY;
   let known = buildModels(
     Object.keys(bootstrapProvider.models),
     bootstrapProvider,
@@ -729,6 +756,29 @@ async function server(_input, options = {}) {
     return versionAsk;
   }
 
+  async function readCatalog(signal) {
+    if (catalogTTL <= 0) return readRemote(catalogURL, true, undefined, signal);
+    const cache = (globalThis[CATALOG_CACHE] ??= new Map());
+    const hit = cache.get(catalogURL);
+    if (hit && performance.now() - hit.at < catalogTTL) return hit.value;
+    // One download per URL: a caller's abort must not cut the others' read,
+    // so the shared read carries only the timeout and each caller races it.
+    const asks = (globalThis[CATALOG_ASKS] ??= new Map());
+    let ask = asks.get(catalogURL);
+    if (!ask) {
+      ask = readRemote(catalogURL, true, undefined, undefined)
+        .then((value) => {
+          if (value?.opencode?.models) {
+            cache.set(catalogURL, { at: performance.now(), value });
+          }
+          return value;
+        })
+        .finally(() => asks.delete(catalogURL));
+      asks.set(catalogURL, ask);
+    }
+    return signal ? untilAborted(ask, signal) : ask;
+  }
+
   async function discover(signal) {
     const headers = {
       authorization: "Bearer public",
@@ -737,7 +787,7 @@ async function server(_input, options = {}) {
     };
     const [listing, catalog, docs] = await Promise.allSettled([
       readRemote(`${baseURL}/models`, true, headers, signal),
-      readRemote(catalogURL, true, undefined, signal),
+      readCatalog(signal),
       readRemote(docsURL, false, undefined, signal),
     ]);
     signal?.throwIfAborted();
