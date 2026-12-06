@@ -847,7 +847,8 @@ function usageOf(m, windows = []) {
 // never a made-up zero. A failed read must not break the rest of the
 // usage card, same as a failed credit ledger. A status the plugin does
 // not know (a number such as 2, or any word that is not a spent word
-// below) is omitted from the count, never treated as available.
+// below) is a failed read too: the count is left out, never 0 or a
+// partial tally. An empty list is omitted rather than `{ count: 0 }`.
 const RESET_LIST = "/backend/account/reset_card/list"
 
 function nowMs() {
@@ -899,7 +900,8 @@ function expiryOf(raw) {
 
 // cardState is "spent", "unknown", or "" (no status: still listed if
 // unexpired). Known spent words only; a numeric status such as 2 is
-// unknown and is not counted as available.
+// unknown. An unexpired unknown card fails the read so the card does
+// not show a made-up 0.
 function cardState(raw) {
   const v = pick(raw, "state", "status", "card_status", "cardStatus")
   if (v === undefined) return ""
@@ -910,8 +912,8 @@ function cardState(raw) {
 }
 
 // resetCardsOf reads a list reply as available cards: unexpired, no
-// unknown or spent status. Unknown shape throws so the card omits the
-// count rather than saying none.
+// unknown or spent status. Unknown shape or unknown status throws so
+// the card omits the count rather than saying none or too few.
 function resetCardsOf(env, now = nowMs()) {
   const items = firstArray(env)
   if (!items) {
@@ -925,9 +927,10 @@ function resetCardsOf(env, now = nowMs()) {
   for (const raw of items) {
     if (!raw || typeof raw !== "object") continue
     const state = cardState(raw)
-    if (state === "spent" || state === "unknown") continue
+    if (state === "spent") continue
     const until = expiryOf(raw)
     if (until && Date.parse(until) <= now) continue
+    if (state === "unknown") throw new Error("reset cards: a status this plugin does not know")
     cards.push({ until })
   }
   let soonest
@@ -944,7 +947,7 @@ async function listResetCards(site, access, userID, now = nowMs()) {
 }
 
 function resetsOf(cards) {
-  if (!cards) return
+  if (!cards || !(cards.count > 0)) return
   return { count: cards.count, ...(cards.until ? { until: cards.until } : {}) }
 }
 

@@ -283,7 +283,9 @@ The usage card shows:
   rest of the account API does). The card shows how many are still
   available and when the soonest of them expires. A list that cannot be
   read is omitted, same as a failed credit ledger: the rest of the card
-  still shows. **Plugin login only.** An API Key has no MiniMax Code
+  still shows. A status the plugin does not know leaves the count out,
+  too, rather than a made-up 0 or a partial tally; none left is omitted
+  rather than `{ count: 0 }`. **Plugin login only.** An API Key has no MiniMax Code
   session, so it cannot list reset cards; unsigned sessions stay
   `{ error: "not signed in" }`. Spending a card (`POST /backend/account/reset_card/use`)
   is not in this package yet.

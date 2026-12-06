@@ -151,7 +151,7 @@ test("a free account shows its credits", async () => {
   account(f)
   const hooks = await MiniMaxCodeAuthPlugin({ client: {} })
   const u = await hooks.auth.usage(async () => auth)
-  expect(u).toEqual({ plan: "Free", balance: "1200 credits", windows: [], user: "a@example.com", signIn: "kept", resets: { count: 0 } })
+  expect(u).toEqual({ plan: "Free", balance: "1200 credits", windows: [], user: "a@example.com", signIn: "kept" })
   // its own workspace's membership was asked for, signed, with its user id
   const m = f.seen.find((r) => r.path === "/matrix/api/v1/commerce/get_membership_info")
   expect(m.json).toEqual({ workspace_id: 7 })
@@ -281,7 +281,7 @@ function resetList(f, items, extra = {}) {
   f.route("GET " + LIST, () => json({ statusInfo: { code: 0 }, data: { items, ...extra } }))
 }
 
-test("resetCardsOf reads count and soonest expiry, skipping spent, expired and unknown status", () => {
+test("resetCardsOf reads count and soonest expiry, skipping spent and expired", () => {
   const now = Date.now()
   const soon = now + 2 * day
   const later = now + 10 * day
@@ -291,7 +291,6 @@ test("resetCardsOf reads count and soonest expiry, skipping spent, expired and u
       { source_type: "gift", out_biz_no: "later", expire_at_ms: later },
       { source_type: "checkin", out_biz_no: "soon", expire_at_ms: soon },
       { source_type: "gift", out_biz_no: "used", expire_at_ms: later, status: "used" },
-      { source_type: "gift", out_biz_no: "num", expire_at_ms: later, status: 2 },
       { source_type: "gift", out_biz_no: "old", expire_at_ms: now - 1000 },
     ] },
   }, now)
@@ -314,10 +313,10 @@ test("resetCardsOf reads count and soonest expiry, skipping spent, expired and u
   expect(_internal.resetCardsOf({ data: { remaining_count: 3, expire_at_ms: soon } }, now))
     .toEqual({ count: 3, until: new Date(soon).toISOString(), cards: [] })
   expect(() => _internal.resetCardsOf({ data: { foo: 1 } })).toThrow(/does not know/)
-  expect(_internal.resetCardsOf({ data: { items: [
+  expect(() => _internal.resetCardsOf({ data: { items: [
     { out_biz_no: "a", expire_at_ms: later, status: 2 },
     { out_biz_no: "b", expire_at_ms: later, status: 1 },
-  ] } }, now).count).toBe(0)
+  ] } }, now)).toThrow(/status this plugin does not know/)
 })
 
 test("the usage card lists reset cards; a failed list leaves the rest of the card", async () => {
@@ -350,6 +349,21 @@ test("the usage card lists reset cards; a failed list leaves the rest of the car
   expect(failed.plan).toBe("Token Plan Plus")
   expect(failed.error).toBeUndefined()
   expect(failed.windows.map((w) => [w.name, w.used])).toEqual([["5 hours", 40], ["7 days", 25]])
+})
+
+test("a list whose cards have an unknown status leaves the count out", async () => {
+  const now = Date.now()
+  _internal.now = () => now
+  const later = now + 10 * day
+  f = fakeMiniMax()
+  account(f, { plan: true })
+  resetList(f, [{ source_type: "gift", out_biz_no: "a", expire_at_ms: later, status: 1 }])
+  const hooks = await MiniMaxCodeAuthPlugin({ client: {} })
+  const u = await hooks.auth.usage(async () => auth)
+  expect(u.resets).toBeUndefined()
+  expect(u.plan).toBe("Token Plan Plus")
+  expect(u.error).toBeUndefined()
+  expect(u.windows.map((w) => [w.name, w.used])).toEqual([["5 hours", 40], ["7 days", 25]])
 })
 
 test("the international site lists reset cards on the same session", async () => {
