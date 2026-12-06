@@ -13,7 +13,7 @@ import path from "node:path"
 
 import { BailucodeAuthPlugin, _internal } from "./index.mjs"
 
-const { normalizeBase, modelEntry, modelIds, protocolOf, quotaWindows, extractJson, BASE, KEY_PAGE, SEED_MODELS } = _internal
+const { normalizeBase, modelEntry, modelIds, protocolOf, quotaWindows, sessionWindows, extractJson, BASE, KEY_PAGE, SEED_MODELS } = _internal
 
 function fakeAuth(metadata = {}) {
   return { type: "api", key: "sk-live-test", metadata }
@@ -109,6 +109,21 @@ test("loader hands magpie the gateway base, the key and headers", async () => {
   expectEqual(hook.baseURL, `${BASE}`)
   expectEqual(hook.apiKey, "sk-live-test")
   expectEqual(hook.headers.accept, "application/json")
+})
+
+test("loader headers carry the honest UA — the OpenCode 2 face has no chat.headers", async () => {
+  // On OpenCode 2.x every request goes through wrapFetch, which merges the
+  // loader's headers into each one (opencode2.mjs "for (const [k, v] of
+  // Object.entries(strings(o.headers))) headers.set(k, v)"), and provider
+  // models reads go out with headersOf(auth) directly. So the loader UA is
+  // what the gateway sees on 2.x — pin it.
+  const plugin = await BailucodeAuthPlugin({}, {})
+  const hook = await plugin.auth.loader(async () => fakeAuth())
+  expectMatch(hook.headers["user-agent"], /^magpie-bailucode\/\d+\.\d+\.\d+$/)
+  // the account's own metadata headers may override, the plugin's options too
+  const custom = await BailucodeAuthPlugin({}, { headers: { "user-agent": "magpie-bailucode/9-custom" } })
+  const hook2 = await custom.auth.loader(async () => fakeAuth())
+  expectEqual(hook2.headers["user-agent"], "magpie-bailucode/9-custom")
 })
 
 test("loader returns nothing without an api key", async () => {
@@ -227,7 +242,8 @@ test("usage is null without a key", async () => {
 
 const WALLET = {
   seed: "user@example.com",
-  code: { planRemain: 8000, planQuota: 8000, addonTokens: 13500000 },
+  code: { planRemain: 8000, planQuota: 8000, addonTokens: 34500000 },
+  claims: [{ id: "checkin", reward: 10500000, sub: "+3,500 Credits · 签到额度", claimed: true }],
   api: { ok: true, quota: 305000000, used: 657, addonRem: 13500000, addonCons: 0, usedEff: 657, quotaEff: 318500000 },
   packs: [{ id: "anthropic", q: 5000000, u: 0 }],
 }
@@ -243,18 +259,21 @@ test("quotaWindows turns the portal wallet into the three lines the dashboard sh
   expectEqual(windows.length, 3)
   const [code, api, pack] = windows
   expectEqual(code.name, "白鹿编码")
-  expectEqual(code.display, "21,500 Credits") // 8,000 plan + 13,500 add-on
-  expectEqual(code.limit, 21500)
+  expectEqual(code.display, "已用 0 / 8,000 Credits（附加 3450 万 Tokens）") // the add-on rides along in text
+  expectEqual(code.amount, 0) // used, not remaining — the host prints amount / limit
+  expectEqual(code.limit, 8000) // the plan alone; the token add-on must not be folded in as credits
   expectEqual(code.used, 0)
 
-  expectEqual(api.name, "API 平台")
-  expectEqual(api.display, "657 / 3.18 亿 Tokens")
+  expectEqual(api.name, "API 平台（已用 0.0002%）") // 657 / 318.5M: the host's "0.0%" said nothing
+  expectEqual(api.display, "已用 657 / 3.18 亿 Tokens")
+  expectEqual(api.amount, 657)
   expectEqual(api.limit, 318500000)
   expectTruthy(api.used < 0.01)
   expectEqual(api.resetsAt, "2026-12-02T16:00:00.000Z") // 12月3日 00:00 +08:00
 
   expectEqual(pack.name, "Anthropic 协议 定向")
-  expectEqual(pack.display, "剩 500 万 / 共 500 万 Tokens")
+  expectEqual(pack.display, "已用 0 / 共 500 万 Tokens")
+  expectEqual(pack.amount, 0)
   expectEqual(pack.aside, true)
 })
 
@@ -297,14 +316,18 @@ test("without a session the card falls back to the key check, never the portal",
 
 // ---- 浏览器登录 -----------------------------------------------------------------
 
-test("only bailucode cookies become the cookie header", () => {
+test("only bailucode cookies become the cookie header — suffix look-alikes are kept out", () => {
   const header = _internal.cookieHeader([
     { name: "a", value: "1", domain: ".bailucode.com" },
     { name: "b", value: "2", domain: "bailucode.com" },
     { name: "c", value: "3", domain: ".example.com" },
     { name: "d", value: "", domain: ".bailucode.com" },
+    { name: "e", value: "4", domain: "notbailucode.com" },
+    { name: "f", value: "5", domain: "evil-bailucode.com" },
+    { name: "session_token", value: "6", domain: "sub.bailucode.com" },
+    { name: "cf_clearance", value: "7", domain: ".bailucode.com" },
   ])
-  expectEqual(header, "a=1; b=2")
+  expectEqual(header, "a=1; b=2; session_token=6; cf_clearance=7")
 })
 
 test("DevToolsActivePort's first line is the port", () => {
@@ -428,7 +451,7 @@ test("with a captcha ticket the claim goes through", async () => {
   const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b", captchaTicket: "ticket-123" })
   const got = await plugin.auth.checkin(async () => fakeAuth())
   expectEqual(got.outcome, "claimed")
-  expectEqual(got.credit, 10500000)
+  expectEqual(got.tokens, 10500000)
   expectMatch(got.message, /白鹿编码签到/)
   expectMatch(got.until, /T\d{2}:00:00\.000Z$/) // 00:00 Asia/Shanghai
 })
@@ -527,7 +550,7 @@ test("a refusal on one claim keeps what was taken and still asks the rest", asyn
   const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b" })
   const got = await plugin.auth.checkin(async () => fakeAuth())
   expectEqual(got.outcome, "claimed")
-  expectEqual(got.credit, 10500000)
+  expectEqual(got.tokens, 10500000)
   expectEqual(fetch.calls.filter((c) => c.init?.method === "POST").length, 2) // the closed one did not stop the next
   expectMatch(got.message, /门户点一次/)
 })
@@ -568,18 +591,19 @@ test("a switched-off API entitlement outranks the field warning", async () => {
   expectNotMatch(usage.error, /改版/)
 })
 
-test("a file in the old default locations is not read on its own", async () => {
+test("no session anywhere means no portal read — not a default file, not an env var", async () => {
+  // The real hazard this pins down: an account without its own cookie must
+  // never quietly read some other file on the machine. Nothing here sets
+  // session, sessionFile or BAILUCODE_SESSION.
   const tmp = path.join(os.tmpdir(), `bailu-default-${Date.now()}`)
   fs.writeFileSync(tmp, "who=old-default-file\n")
-  const candidates = _internal.SESSION_CANDIDATES
-  candidates.unshift(tmp)
   try {
     const fetch = mockFetch(() => response({ data: [{ id: "bailu-2.8" }] }, 200))
-    const plugin = await BailucodeAuthPlugin({}, { fetch }) // no explicit session, no sessionFile
+    const plugin = await BailucodeAuthPlugin({}, { fetch }) // no session, no sessionFile
     await plugin.auth.usage(async () => fakeAuth())
     expectTruthy(!fetch.calls.some((c) => c.url === "https://bailucode.com/auth/"))
+    expectTruthy(!fetch.calls.some((c) => c.url.includes("/api/auth")))
   } finally {
-    candidates.shift()
     fs.rmSync(tmp, { force: true })
   }
 })
@@ -597,7 +621,7 @@ test("a refusal on the first claim still asks the next", async () => {
   const got = await plugin.auth.checkin(async () => fakeAuth())
   expectEqual(fetch.calls.filter((c) => c.init?.method === "POST").length, 2)
   expectEqual(got.outcome, "claimed")
-  expectEqual(got.credit, 5000000)
+  expectEqual(got.tokens, 5000000) // the reward is in tokens; `credit` was the wrong unit name
 })
 
 test("a portal that is down fails the run instead of asking for a person", async () => {
@@ -611,9 +635,86 @@ test("a portal that is down fails the run instead of asking for a person", async
   }
 })
 
-// #1828: LingYingNX's Chrome++ portable, unpacked at D:\普通软件\Chrome++_beta\Chrome
-// and registered as the default browser (the command below is their registry's,
-// from #1557), with no Chrome or Edge under Program Files.
+test("without a credit-quoting claim the add-on is shown in tokens, not guessed", async () => {
+  const wallet = { code: { planRemain: 8000, planQuota: 8000, addonTokens: 34500000 }, api: {}, packs: [], claims: [] }
+  const [code] = quotaWindows(wallet, DASHBOARD)
+  expectMatch(code.display, /已用 0 \/ 8,000 Credits/)
+  expectMatch(code.display, /3450 万 Tokens/) // 34,500,000 in 万
+  expectEqual(code.limit, 8000)
+})
+
+
+
+// ---- 用量来自 check_session（页面钱包会滞后） -----------------------------------
+
+const USER = {
+  credits_quota: 8000, credits_used: 0, credits_remaining: 8000,
+  credits_addon_remaining: 18500, credits_addon_consumed: 0,
+  api_tokens_quota: 320000000, api_tokens_used: 1103004,
+  api_directed_packs: JSON.stringify({ anthropic: { c: "2026-12-04", q: 20000000, u: 0 } }),
+}
+
+test("the session numbers are the card, with the usage the portal really counts", () => {
+  const rows = sessionWindows(USER)
+  expectSame(
+    rows.map((r) => r.display),
+    ["已用 0 / 8,000 Credits", "已用 0 / 共 18,500 Credits", "已用 1,103,004 / 3.2 亿 Tokens", "已用 0 / 共 2000 万 Tokens"]
+  )
+  const api = rows.find((r) => r.name === "API 平台（已用 0.34%）")
+  expectTruthy(api, `the precise share rides in the name: ${rows.map((r) => r.name).join(", ")}`)
+  expectEqual(api.amount, 1103004) // the tokens really spent
+})
+
+test("a session without the numbers draws nothing rather than zeros", () => {
+  expectSame(sessionWindows({}), [])
+})
+
+test("a zero-quota bucket that still shows usage says so instead of a quiet 0%", () => {
+  // limit 0 with used > 0: the host would print "x / 0 · 已用 0.0%" — a lie.
+  // The name says 已用完, the percent is pinned to 100.
+  const rows = sessionWindows({ api_tokens_quota: 0, api_tokens_used: 1234, api_directed_packs: JSON.stringify({ anthropic: { q: 0, u: 500 } }) })
+  expectEqual(rows.length, 2)
+  expectMatch(rows[0].name, /已用完/)
+  expectEqual(rows[0].used, 100)
+  expectEqual(rows[0].limit, 0)
+  expectMatch(rows[1].name, /已用完/)
+  expectEqual(rows[1].used, 100)
+  expectMatch(rows[0].display, /额度 0/)
+})
+
+test("usage above the limit is capped at 100, not a float over it", () => {
+  const rows = sessionWindows({ api_tokens_quota: 1000, api_tokens_used: 1200 })
+  expectEqual(rows[0].used, 100)
+  expectEqual(rows[0].name, "API 平台（已用完）") // 120% would confuse the row; spent is spent
+  expectEqual(rows[0].amount, 1200) // the real usage is still reported
+})
+
+// ---- 路由：配置了代理就只走代理 ------------------------------------------------
+
+
+
+
+
+
+
+test("a failed read keeps the last good wallet with an as-of note", async () => {
+  let calls = 0
+  const fetch = mockFetch(() => { calls++; return calls === 1 ? response(DASHBOARD, 200) : response("", 502) })
+  const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b", usageTtlMs: 0 })
+  const first = await plugin.auth.usage(async () => fakeAuth())
+  expectEqual(first.windows.length, 3)
+  const second = await plugin.auth.usage(async () => fakeAuth())
+  expectEqual(second.windows.length, 3) // the numbers are still there
+  expectMatch(second.error, /之前那次成功|旧读数/)
+})
+
+// ---- 浏览器发现（0.6.3 的 #1828，rebase 时被覆盖，现随本次一并恢复） ---------------
+// 每个用例都通过注入的 stat/defaultBrowser/env 完成，不碰真实注册表、不启动 PowerShell，
+// Linux CI 上一样能跑。
+
+// #1828: LingYingNX 的 Chrome++ 便携版，解压在 D:\普通软件\Chrome++_beta\Chrome，
+// 注册成了默认浏览器（下面的命令就是他们的注册表内容，来自 #1557），
+// Program Files 下既没有 Chrome 也没有 Edge。
 const PORTABLE_DIR = "D:\\普通软件\\Chrome++_beta\\Chrome"
 const PORTABLE_EXE = PORTABLE_DIR + "\\chrome.exe"
 const WIN_ENV = { PROGRAMFILES: "C:\\Program Files", "PROGRAMFILES(X86)": "C:\\Program Files (x86)", LOCALAPPDATA: "C:\\Users\\u\\AppData\\Local" }
@@ -631,6 +732,7 @@ test("a portable Chrome++ that is the default browser on Windows is found", asyn
 
 test("the default browser goes first only when it is Chrome, Edge or Chromium", async () => {
   const installed = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
+  // Firefox 是默认浏览器：跳过它，继续找标准安装路径里的 Chrome。
   const firefox = await _internal.browserExecutables({
     platform: "win32",
     env: WIN_ENV,
@@ -660,6 +762,37 @@ test("a browser path the user names wins, as the executable or its folder", asyn
   await _expect(_internal.browserExecutables({ browser: "D:\\普通软件", platform: "win32", env: WIN_ENV, stat: fakeStat([], ["D:\\普通软件"]), defaultBrowser: never })).rejects.toThrow(
     "没有 chrome.exe"
   )
+})
+
+// 5.5 的补充用例：发现优先级必须是 browser 选项 > BAILUCODE_CHROME_PATH >
+// Windows 默认浏览器 > 标准安装路径。优先级被悄悄改掉时这里先红。
+test("discovery priority: browser option, then env, then default browser, then standard paths", async () => {
+  const installed = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
+  const stat = fakeStat([installed, PORTABLE_EXE], [PORTABLE_DIR])
+  // 1) browser 选项压过 BAILUCODE_CHROME_PATH 与默认浏览器。
+  const withOption = await _internal.browserExecutables({
+    browser: PORTABLE_DIR, platform: "win32",
+    env: { ...WIN_ENV, BAILUCODE_CHROME_PATH: installed },
+    stat, defaultBrowser: async () => `"${installed}" --single-argument %1`,
+  })
+  expectSame(withOption, [PORTABLE_EXE])
+  // 2) 环境变量压过默认浏览器。
+  const withEnv = await _internal.browserExecutables({
+    platform: "win32",
+    env: { ...WIN_ENV, BAILUCODE_CHROME_PATH: PORTABLE_DIR },
+    stat, defaultBrowser: async () => `"${installed}" --single-argument %1`,
+  })
+  expectSame(withEnv, [PORTABLE_EXE])
+  // 3) 默认浏览器压过标准路径（便携 Chrome++ 只注册在这里）。语义是排序优先：
+  //    默认浏览器排第一，仍然存在的标准路径排在后面；第一个元素才是生效的。
+  const withDefault = await _internal.browserExecutables({
+    platform: "win32", env: WIN_ENV, stat,
+    defaultBrowser: async () => `"${PORTABLE_EXE}" --single-argument %1`,
+  })
+  expectSame(withDefault, [PORTABLE_EXE, installed])
+  // 4) 都没有时才轮到标准安装路径。
+  const fallback = await _internal.browserExecutables({ platform: "win32", env: WIN_ENV, stat, defaultBrowser: async () => null })
+  expectSame(fallback, [installed])
 })
 
 test("Chrome++ is started with --portable, an ordinary Chrome is not", () => {
