@@ -160,12 +160,12 @@ magpie plugin options magpie-bailucode '{"sessionFile":"C:/secure/s"}'     # 或
 
 插件不再自动读任何默认路径下的会话文件 —— 那正是两个账号互相串额度的原因。
 
-其它放法（优先级从高到低）：插件选项 `{"session":"…"}`、环境变量 `BAILUCODE_SESSION`、`~/.config/magpie-bailucode/session`、`~/.magpie-bailucode/session`。
+其它放法（优先级从高到低）：插件选项 `{"session":"…"}`、环境变量 `BAILUCODE_SESSION`、`sessionFile` 选项指名的文件。没有其它默认位置 —— 不指名就读不到。
 
 拿 Cookie：在已登录的 bailucode 页面 F12 → Network → 刷新 → 第一条 `auth/` 请求 → Request Headers 的 `Cookie:` 整行。
 
 - **读的是什么**：额度只来自 `GET /auth/`（只读页面）。会写门户的只有两处：没有可用 key 时 `create_key`，以及你主动签到时 `claim_daily_checkin` / `claim_anthropic_promo` / `claim_openclaw_promo`。`/api/logout` 这类登出接口永不调用。
-- 会话过期会明确报「通行证会话已过期」，并在提示里给出文件路径；重新贴一次即可。
+- 会话过期会明确报「通行证会话已过期」，重新贴一次或走一次浏览器登录即可。
 - Cookie 等同账号登录凭证：默认只存在 magpie 的账号元数据里；如果你用 `sessionFile` 指名文件，插件按 0600 写、目录 0700。别提交到仓库。
 
 ## 已知限制

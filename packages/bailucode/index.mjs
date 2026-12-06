@@ -40,12 +40,10 @@ const VERSION = (() => {
   }
 })()
 
-// Where a 白鹿通行证 cookie may be kept. First one found wins.
-const SESSION_CANDIDATES = [
-  process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, "magpie-bailucode", "session.txt") : null,
-  path.join(os.homedir(), ".config", "magpie-bailucode", "session"),
-  path.join(os.homedir(), ".magpie-bailucode", "session"),
-].filter(Boolean)
+// A 白鹿通行证 cookie is kept in the account's metadata; a file is read only
+// when the user names one via the sessionFile option (and BAILUCODE_SESSION
+// works as an env override). There is no default file location: two accounts
+// must never read one wallet.
 
 // The SDK each protocol face is spoken with, as magpie names packages.
 const PROTOCOLS = {
@@ -205,18 +203,6 @@ const numberOr = (value) => {
   return Number.isFinite(n) ? n : undefined
 }
 
-// tokens per credit, as the portal itself states it: a claim whose reward is
-// in tokens and whose line quotes credits ("+3,500 Credits"). 0 when unknown.
-function tokensPerCredit(S) {
-  for (const claim of Array.isArray(S?.claims) ? S.claims : []) {
-    const credits = /\+\s*([\d,]+)\s*Credits/i.exec(String(claim?.sub || ""))
-    const reward = Number(claim?.reward) || 0
-    if (!credits || reward <= 0) continue
-    const n = Number(credits[1].replace(/,/g, ""))
-    if (n > 0) return reward / n
-  }
-  return 0
-}
 // windows, as magpie draws them: `amount / limit unit · 已用 used%` is what the
 // host composes for the card — `display` is never printed there, and the host's
 // convention is amount = USED (its own providers send used, not remaining; the
@@ -226,8 +212,9 @@ function tokensPerCredit(S) {
 // A row whose source fields are absent is left out: an unknown balance must
 // not read as an empty one.
 const pctName = (name, used, limit) => {
-  if (!(limit > 0) || !(used > 0)) return name
+  if (!(limit > 0) || !(used > 0)) return used > 0 && !(limit > 0) ? `${name}（已用完）` : name
   const share = (used / limit) * 100
+  if (share >= 100) return `${name}（已用完）` // also keeps a wild 120% out of the row
   // the host prints one decimal; keep enough here that the usage survives it
   const pct =
     share >= 1
@@ -249,14 +236,15 @@ function quotaWindows(S, html, now = new Date()) {
   const planQuota = numberOr(code.planQuota)
   const addonTokens = numberOr(code.addonTokens)
   if (planRemain !== undefined && planQuota !== undefined) {
-    const rate = tokensPerCredit(S) // tokens per credit, from the portal's own words
-    const addonCredits = rate > 0 ? (addonTokens ?? 0) / rate : undefined
+    // The add-on is a token bucket, not credits on top of the plan: adding it
+    // to `limit` would mix units and shrink the used share. The plan row stays
+    // planQuota; the add-on rides in the display text only.
     const planUsed = Math.max(0, planQuota - planRemain)
     windows.push({
       name: pctName("白鹿编码", planUsed, planQuota),
       used: planQuota > 0 ? Math.max(0, Math.min(100, (planUsed / planQuota) * 100)) : 0,
       amount: planUsed,
-      limit: addonCredits === undefined ? planQuota : planQuota + addonCredits,
+      limit: planQuota,
       display: `已用 ${fmtNum(planUsed)} / ${fmtNum(planQuota)} Credits（附加 ${fmtCN(addonTokens ?? 0)} Tokens）`,
       unit: "credits",
     })
@@ -271,7 +259,7 @@ function quotaWindows(S, html, now = new Date()) {
       used: Math.max(0, Math.min(100, (usedEff / quotaEff) * 100)),
       amount: usedEff,
       limit: quotaEff,
-      display: `已用 ${fmtNum(usedEff)} / ${fmtCN(quotaEff)} Tokens`,
+      display: quotaEff > 0 ? `已用 ${fmtNum(usedEff)} / ${fmtCN(quotaEff)} Tokens` : `已用 ${fmtNum(usedEff)} Tokens（额度 0）`,
       unit: "tokens",
       ...(reset ? { resetsAt: reset } : {}),
     })
@@ -295,10 +283,17 @@ function quotaWindows(S, html, now = new Date()) {
 }
 // ---- signing in through a browser ----------------------------------------------
 
-// Only bailucode.com's own cookies; the string is what the portal expects.
+// Only bailucode.com's own cookies — exact domain matches. A plain suffix
+// check (endsWith) would take a hostile page on `notbailucode.com` or
+// `evil-bailucode.com`; matching the domain as a whole keeps them out while
+// the portal's own cookies, Cloudflare's included, all ride along.
 const cookieHeader = (cookies) =>
   (Array.isArray(cookies) ? cookies : [])
-    .filter((c) => c && c.name && c.value && String(c.domain || "").replace(/^\./, "").endsWith("bailucode.com"))
+    .filter((c) => {
+      if (!c || !c.name || !c.value) return false
+      const domain = String(c.domain || "").replace(/^\./, "").toLowerCase()
+      return domain === "bailucode.com" || domain.endsWith(".bailucode.com")
+    })
     .map((c) => `${c.name}=${c.value}`)
     .join("; ")
 
@@ -425,26 +420,63 @@ async function cdpSession(port, timeoutMs = 20000) {
   const ws = new WebSocket(target.webSocketDebuggerUrl)
   let id = 0
   const pending = new Map()
+  // A call must never hang past the socket: when the browser quits (or the
+  // DevTools socket dies, or it sends a frame that is not JSON) every pending
+  // promise is rejected, or browserSignIn's while-loop would block on
+  // `await cdp.send(...)` forever — its own timeout never reached, the child
+  // browser and the throwaway profile left on the machine.
+  const failAll = (why) => {
+    for (const settle of pending.values()) settle({ error: { message: why } })
+    pending.clear()
+  }
   ws.addEventListener("message", (event) => {
-    const msg = JSON.parse(event.data)
+    let msg
+    try {
+      msg = JSON.parse(event.data)
+    } catch {
+      return
+    }
     if (msg.id && pending.has(msg.id)) {
       pending.get(msg.id)(msg)
       pending.delete(msg.id)
     }
   })
+  ws.addEventListener("close", () => failAll("浏览器的调试连接已断开"))
+  ws.addEventListener("error", () => failAll("浏览器的调试连接出错"))
   await new Promise((resolve, reject) => {
-    ws.addEventListener("open", resolve)
-    ws.addEventListener("error", () => reject(new Error("连不上浏览器的调试端口")))
+    const timer = setTimeout(() => reject(new Error("连不上浏览器的调试端口（打开超时）")), timeoutMs)
+    ws.addEventListener("open", () => {
+      clearTimeout(timer)
+      resolve()
+    })
+    ws.addEventListener("error", () => {
+      clearTimeout(timer)
+      reject(new Error("连不上浏览器的调试端口"))
+    })
   })
-  const send = (method, params = {}) =>
+  const send = (method, params = {}, { timeoutMs: per = 15000 } = {}) =>
     new Promise((resolve, reject) => {
       const myId = ++id
-      pending.set(myId, (msg) => (msg.error ? reject(new Error(msg.error.message)) : resolve(msg.result)))
-      ws.send(JSON.stringify({ id: myId, method, params }))
+      const timer = setTimeout(() => {
+        pending.delete(myId)
+        reject(new Error(`浏览器没有回应 ${method}（${per / 1000}s 超时）`))
+      }, per)
+      pending.set(myId, (msg) => {
+        clearTimeout(timer)
+        msg.error ? reject(new Error(msg.error.message)) : resolve(msg.result)
+      })
+      try {
+        ws.send(JSON.stringify({ id: myId, method, params }))
+      } catch (error) {
+        clearTimeout(timer)
+        pending.delete(myId)
+        reject(error)
+      }
     })
   return {
     send,
     close: () => {
+      failAll("浏览器的调试连接已关闭")
       try {
         ws.close()
       } catch {}
@@ -491,7 +523,7 @@ function sessionWindows(user) {
     const x = Number(value)
     return Number.isFinite(x) ? x : undefined
   }
-  const pct = (used, limit) => (limit > 0 ? Math.max(0, Math.min(100, (used / limit) * 100)) : 0)
+  const pct = (used, limit) => (limit > 0 ? Math.max(0, Math.min(100, (used / limit) * 100)) : used > 0 ? 100 : 0)
   const windows = []
 
   const planUsed = n(user?.credits_used), planQuota = n(user?.credits_quota)
@@ -525,7 +557,7 @@ function sessionWindows(user) {
       used: pct(apiUsed, apiQuota),
       amount: apiUsed,
       limit: apiQuota,
-      display: `已用 ${fmtNum(apiUsed)} / ${fmtCN(apiQuota)} Tokens`,
+      display: apiQuota > 0 ? `已用 ${fmtNum(apiUsed)} / ${fmtCN(apiQuota)} Tokens` : `已用 ${fmtNum(apiUsed)} Tokens（额度 0）`,
       unit: "tokens",
     })
   }
@@ -540,7 +572,22 @@ function sessionWindows(user) {
   }
   for (const [id, pack] of Object.entries(packs || {})) {
     const total = n(pack?.q), used = n(pack?.u)
-    if (total === undefined || used === undefined || total <= 0) continue
+    // q=0 with u>0 is the portal saying the pack is spent: that must show, so
+    // only a pack without numbers (or without usage at all) is skipped.
+    if (total === undefined || used === undefined) continue
+    if (total <= 0 && !(used > 0)) continue
+    if (total <= 0 && used > 0) {
+      windows.push({
+        name: `${PACK_LABELS[id] ?? `${id} 定向`}（已用完）`,
+        used: 100,
+        amount: used,
+        limit: 0,
+        display: `已用 ${fmtNum(used)} Tokens（额度 0）`,
+        unit: "tokens",
+        aside: true,
+      })
+      continue
+    }
     windows.push({
       name: pctName(PACK_LABELS[id] ?? `${id} 定向`, used, total),
       used: pct(used, total),
@@ -623,6 +670,14 @@ fs.mkdirSync(dir, { recursive: true })
       detached: false,
     })
     child.on("error", (error) => log(`浏览器启动失败：${error.message}`))
+    // A Chrome++ without --portable (or a user-closed window) exits early:
+    // say so and stop the wait loop, which would otherwise sit out the full
+    // five minutes talking to a socket nobody answers.
+    let browserGone = false
+    child.on("exit", () => {
+      browserGone = true
+      cdp?.close()
+    })
 
     const portFile = path.join(dir, "DevToolsActivePort")
     const deadline = Date.now() + 30_000
@@ -640,13 +695,19 @@ fs.mkdirSync(dir, { recursive: true })
 
     const until = Date.now() + timeoutMs
     let lastNote = ""
+    let probed = 0
     while (Date.now() < until) {
+      if (browserGone) throw new Error("浏览器提前退出了（便携版没带 --portable？或窗口被手动关闭）；请重试登录")
       const { cookies } = await cdp.send("Network.getAllCookies")
       const header = cookieHeader(cookies)
+      // Poll the portal only once bailucode itself has set a cookie: the login
+      // page alone would otherwise mean a full GET of the portal every 2s for
+      // five minutes — ~150 hits, a Cloudflare challenge waiting to happen.
       if (header) {
+        probed++
         const reachable = await portalWallet(header).catch((error) => ({ error }))
         if (reachable && !reachable.error) {
-          log("浏览器登录完成，已拿到通行证会话")
+          log(`浏览器登录完成，已拿到通行证会话（探测 ${probed} 次）`)
           return { cookie: header, wallet: reachable.wallet, html: reachable.html }
         }
         const note = reachable?.error?.cloudflare ? "浏览器还在过 Cloudflare 验证" : reachable?.error?.message || ""
@@ -996,7 +1057,10 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
       const done = []
       const refused = [] // the portal would not take it from here; a person can
       const failed = [] // the request itself broke
-      let credit = 0
+      // The claims' reward is in Tokens (the portal's own unit — "+3,500
+      // Credits" lines quote tokens as reward). The field says so; calling it
+      // `credit` would invite the host to print a token count as credits.
+      let tokens = 0
       for (const claim of pending) {
         const target = CLAIMS[claim.id]
         let data
@@ -1014,7 +1078,7 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
         }
         if (data?.success || data?.already_claimed) {
           done.push(target.label + (data?.already_claimed ? "已领" : "+" + (claim.reward || 0)))
-          credit += Number(claim.reward) || 0
+          tokens += Number(claim.reward) || 0
           continue
         }
         // 门户既可能要求人机验证，也可能直接回「不认这个 action」——两种都不该
@@ -1029,7 +1093,7 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
         .filter(Boolean)
         .join("；")
       if (done.length) {
-        return { outcome: "claimed", message: tail ? done.join(" · ") + "；" + tail : done.join(" · "), credit, until: midnight }
+        return { outcome: "claimed", message: tail ? done.join(" · ") + "；" + tail : done.join(" · "), tokens, until: midnight }
       }
       if (refused.length) {
         return { outcome: "captcha", message: "门户没有接受这次领取（" + refused.join("；") + "）。到 " + PORTAL + " 点一次对应项，magpie 随后会读到结果", until: midnight }
@@ -1044,11 +1108,14 @@ export async function BailucodeAuthPlugin({ client, magpie } = {}, options = {})
       const was = cfg.provider[PROVIDER] ?? {}
       const npm = PROTOCOLS[protocolOf(options.protocol)]
       const base = normalizeBase(options.baseURL || was.api || BASE)
+      // `...was` last: what the user already configured (their npm, their api,
+      // their name) survives this refresh. The seeds and the fresh gateway are
+      // only the base a previous run built on, never a downgrade of it.
       cfg.provider[PROVIDER] = {
-        name: PROVIDER_NAME,
-        npm,
-        api: base,
         ...was,
+        ...(was.name === undefined ? { name: PROVIDER_NAME } : {}),
+        ...(was.npm === undefined ? { npm } : {}),
+        ...(was.api === undefined ? { api: base } : {}),
         models: {
           ...Object.fromEntries(seedEntries(base, npm)),
           ...(was.models ?? {}),
@@ -1123,5 +1190,4 @@ export const _internal = {
   browserArgs,
   executableFromCommand,
   NO_BROWSER,
-  SESSION_CANDIDATES,
 }

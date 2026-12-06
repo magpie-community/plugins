@@ -246,7 +246,7 @@ test("quotaWindows turns the portal wallet into the three lines the dashboard sh
   expectEqual(code.name, "白鹿编码")
   expectEqual(code.display, "已用 0 / 8,000 Credits（附加 3450 万 Tokens）") // the add-on rides along in text
   expectEqual(code.amount, 0) // used, not remaining — the host prints amount / limit
-  expectEqual(code.limit, 19500)
+  expectEqual(code.limit, 8000) // the plan alone; the token add-on must not be folded in as credits
   expectEqual(code.used, 0)
 
   expectEqual(api.name, "API 平台（已用 0.0002%）") // 657 / 318.5M: the host's "0.0%" said nothing
@@ -301,14 +301,18 @@ test("without a session the card falls back to the key check, never the portal",
 
 // ---- 浏览器登录 -----------------------------------------------------------------
 
-test("only bailucode cookies become the cookie header", () => {
+test("only bailucode cookies become the cookie header — suffix look-alikes are kept out", () => {
   const header = _internal.cookieHeader([
     { name: "a", value: "1", domain: ".bailucode.com" },
     { name: "b", value: "2", domain: "bailucode.com" },
     { name: "c", value: "3", domain: ".example.com" },
     { name: "d", value: "", domain: ".bailucode.com" },
+    { name: "e", value: "4", domain: "notbailucode.com" },
+    { name: "f", value: "5", domain: "evil-bailucode.com" },
+    { name: "session_token", value: "6", domain: "sub.bailucode.com" },
+    { name: "cf_clearance", value: "7", domain: ".bailucode.com" },
   ])
-  expectEqual(header, "a=1; b=2")
+  expectEqual(header, "a=1; b=2; session_token=6; cf_clearance=7")
 })
 
 test("DevToolsActivePort's first line is the port", () => {
@@ -432,7 +436,7 @@ test("with a captcha ticket the claim goes through", async () => {
   const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b", captchaTicket: "ticket-123" })
   const got = await plugin.auth.checkin(async () => fakeAuth())
   expectEqual(got.outcome, "claimed")
-  expectEqual(got.credit, 10500000)
+  expectEqual(got.tokens, 10500000)
   expectMatch(got.message, /白鹿编码签到/)
   expectMatch(got.until, /T\d{2}:00:00\.000Z$/) // 00:00 Asia/Shanghai
 })
@@ -531,7 +535,7 @@ test("a refusal on one claim keeps what was taken and still asks the rest", asyn
   const plugin = await BailucodeAuthPlugin({}, { fetch, session: "a=b" })
   const got = await plugin.auth.checkin(async () => fakeAuth())
   expectEqual(got.outcome, "claimed")
-  expectEqual(got.credit, 10500000)
+  expectEqual(got.tokens, 10500000)
   expectEqual(fetch.calls.filter((c) => c.init?.method === "POST").length, 2) // the closed one did not stop the next
   expectMatch(got.message, /门户点一次/)
 })
@@ -572,18 +576,19 @@ test("a switched-off API entitlement outranks the field warning", async () => {
   expectNotMatch(usage.error, /改版/)
 })
 
-test("a file in the old default locations is not read on its own", async () => {
+test("no session anywhere means no portal read — not a default file, not an env var", async () => {
+  // The real hazard this pins down: an account without its own cookie must
+  // never quietly read some other file on the machine. Nothing here sets
+  // session, sessionFile or BAILUCODE_SESSION.
   const tmp = path.join(os.tmpdir(), `bailu-default-${Date.now()}`)
   fs.writeFileSync(tmp, "who=old-default-file\n")
-  const candidates = _internal.SESSION_CANDIDATES
-  candidates.unshift(tmp)
   try {
     const fetch = mockFetch(() => response({ data: [{ id: "bailu-2.8" }] }, 200))
-    const plugin = await BailucodeAuthPlugin({}, { fetch }) // no explicit session, no sessionFile
+    const plugin = await BailucodeAuthPlugin({}, { fetch }) // no session, no sessionFile
     await plugin.auth.usage(async () => fakeAuth())
     expectTruthy(!fetch.calls.some((c) => c.url === "https://bailucode.com/auth/"))
+    expectTruthy(!fetch.calls.some((c) => c.url.includes("/api/auth")))
   } finally {
-    candidates.shift()
     fs.rmSync(tmp, { force: true })
   }
 })
@@ -601,7 +606,7 @@ test("a refusal on the first claim still asks the next", async () => {
   const got = await plugin.auth.checkin(async () => fakeAuth())
   expectEqual(fetch.calls.filter((c) => c.init?.method === "POST").length, 2)
   expectEqual(got.outcome, "claimed")
-  expectEqual(got.credit, 5000000)
+  expectEqual(got.tokens, 5000000) // the reward is in tokens; `credit` was the wrong unit name
 })
 
 test("a portal that is down fails the run instead of asking for a person", async () => {
@@ -647,6 +652,26 @@ test("the session numbers are the card, with the usage the portal really counts"
 
 test("a session without the numbers draws nothing rather than zeros", () => {
   expectSame(sessionWindows({}), [])
+})
+
+test("a zero-quota bucket that still shows usage says so instead of a quiet 0%", () => {
+  // limit 0 with used > 0: the host would print "x / 0 · 已用 0.0%" — a lie.
+  // The name says 已用完, the percent is pinned to 100.
+  const rows = sessionWindows({ api_tokens_quota: 0, api_tokens_used: 1234, api_directed_packs: JSON.stringify({ anthropic: { q: 0, u: 500 } }) })
+  expectEqual(rows.length, 2)
+  expectMatch(rows[0].name, /已用完/)
+  expectEqual(rows[0].used, 100)
+  expectEqual(rows[0].limit, 0)
+  expectMatch(rows[1].name, /已用完/)
+  expectEqual(rows[1].used, 100)
+  expectMatch(rows[0].display, /额度 0/)
+})
+
+test("usage above the limit is capped at 100, not a float over it", () => {
+  const rows = sessionWindows({ api_tokens_quota: 1000, api_tokens_used: 1200 })
+  expectEqual(rows[0].used, 100)
+  expectEqual(rows[0].name, "API 平台（已用完）") // 120% would confuse the row; spent is spent
+  expectEqual(rows[0].amount, 1200) // the real usage is still reported
 })
 
 // ---- 路由：配置了代理就只走代理 ------------------------------------------------
