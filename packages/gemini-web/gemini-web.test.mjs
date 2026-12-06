@@ -648,8 +648,12 @@ test("the sign-in opens the browser the user picked", async () => {
       return { state: "none", closed: false }
     },
   }
-  const p = I.createPlugin({ fetchImpl: g, browser, browserList: () => ["/opt/chromium/chrome"] })
+  const p = I.createPlugin({ fetchImpl: g, browser, browserList: () => ["/opt/chromium/chrome", "/opt/edge/msedge"] })
   expect(p.auth.methods[0].prompts?.[0]).toMatchObject({ type: "select", key: "browser" })
+  expect(p.auth.methods[0].prompts[0].options).toEqual([
+    { label: "Chrome", value: "/opt/chromium/chrome", hint: "/opt/chromium/chrome" },
+    { label: "Edge", value: "/opt/edge/msedge", hint: "/opt/edge/msedge" },
+  ])
   await (await p.auth.methods[0].authorize({ browser: "/opt/edge/msedge" })).callback()
   expect(seen).toEqual(["/opt/edge/msedge"])
   await (await p.auth.methods[0].authorize({})).callback()

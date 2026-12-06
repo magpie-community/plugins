@@ -113,8 +113,14 @@
           "message": "Which browser should open for the sign-in?",
           "options": [
             {
-              "label": "/opt/chromium/chrome",
-              "value": "/opt/chromium/chrome"
+              "label": "Chrome",
+              "value": "/opt/chromium/chrome",
+              "hint": "/opt/chromium/chrome"
+            },
+            {
+              "label": "Edge",
+              "value": "/opt/edge/msedge",
+              "hint": "/opt/edge/msedge"
             }
           ]
         }
@@ -130,8 +136,14 @@
           "message": "Which browser should open for the sign-in?",
           "options": [
             {
-              "label": "/opt/chromium/chrome",
-              "value": "/opt/chromium/chrome"
+              "label": "Chrome",
+              "value": "/opt/chromium/chrome",
+              "hint": "/opt/chromium/chrome"
+            },
+            {
+              "label": "Edge",
+              "value": "/opt/edge/msedge",
+              "hint": "/opt/edge/msedge"
             }
           ]
         }
@@ -147,8 +159,14 @@
           "message": "Which browser should open for the sign-in?",
           "options": [
             {
-              "label": "/opt/chromium/chrome",
-              "value": "/opt/chromium/chrome"
+              "label": "Chrome",
+              "value": "/opt/chromium/chrome",
+              "hint": "/opt/chromium/chrome"
+            },
+            {
+              "label": "Edge",
+              "value": "/opt/edge/msedge",
+              "hint": "/opt/edge/msedge"
             }
           ]
         }

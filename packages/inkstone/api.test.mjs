@@ -115,8 +115,8 @@ test("the loader serves the models with the key at the platform's base URL", asy
 })
 
 test("the sign-in methods cover two browser ways, API key, and API key + console token", async () => {
-  // a machine with a Chromium browser, whatever the test machine has
-  const p = await plugin({ browserCandidates: () => ["/opt/chromium/chrome"] })
+  // a machine with two Chromium browsers, whatever the test machine has
+  const p = await plugin({ browserCandidates: () => ["/opt/chromium/chrome", "/opt/edge/msedge"] })
   const labels = p.auth.methods.map((m) => m.label)
   // both browser sign-ins let the user pick an installed browser (Edge first)
   expect(labels[0]).toContain("Browser sign-in")
@@ -127,7 +127,10 @@ test("the sign-in methods cover two browser ways, API key, and API key + console
   expect(labels[3]).toContain("console token")
   for (const method of p.auth.methods.slice(0, 2)) {
     expect(method.prompts?.[0]).toMatchObject({ type: "select", key: "browser" })
-    expect(method.prompts[0].options).toEqual([{ label: "/opt/chromium/chrome", value: "/opt/chromium/chrome" }])
+    expect(method.prompts[0].options).toEqual([
+      { label: "Chrome", value: "/opt/chromium/chrome", hint: "/opt/chromium/chrome" },
+      { label: "Edge", value: "/opt/edge/msedge", hint: "/opt/edge/msedge" },
+    ])
   }
   // both browser methods must not block the host's authorize call: the browser
   // work runs in its callback (the host's authorize deadline is short)
@@ -151,23 +154,28 @@ test("the sign-in methods cover two browser ways, API key, and API key + console
 })
 
 test("the browser sign-in hands the picked browser to the launcher", async () => {
-  // the prompt's value must reach requireBrowser, not just be displayed
-  const seen = []
+  // the value from the prompt must reach the callback's launcher call, not
+  // just the precheck: run the callback with a fake signInWithBrowser and
+  // assert the browserPath it receives.
+  const launched = []
   const p = await plugin({
-    browserCandidates: (explicit) => {
-      seen.push(explicit)
-      return explicit ? [explicit] : ["/opt/chromium/chrome"]
+    browserCandidates: () => ["/opt/chromium/chrome", "/opt/edge/msedge"],
+    signInWithBrowser: async ({ browserPath }) => {
+      launched.push(browserPath)
+      throw new Error("stop the test here")
     },
   })
   const saved = process.env.DISPLAY
   if (process.platform === "linux") process.env.DISPLAY = ":0"
   try {
-    const r = p.auth.methods[0].authorize({ browser: "/opt/edge/msedge" })
-    expect(r.type).toBeUndefined()
-    expect(seen).toContain("/opt/edge/msedge")
-    // no pick -> the machine default list is used
-    p.auth.methods[0].authorize({})
-    expect(seen.at(-1)).toBeUndefined()
+    const flow = p.auth.methods[0].authorize({ browser: "/opt/edge/msedge" })
+    expect(flow.type).toBeUndefined()
+    await flow.callback()
+    expect(launched).toEqual(["/opt/edge/msedge"])
+    // no pick -> the machine default reaches the launcher as undefined
+    const flow2 = p.auth.methods[0].authorize({})
+    await flow2.callback()
+    expect(launched[1]).toBeUndefined()
   } finally {
     if (process.platform === "linux") {
       if (saved === undefined) delete process.env.DISPLAY

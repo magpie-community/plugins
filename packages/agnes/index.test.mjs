@@ -76,7 +76,7 @@ describe("config", () => {
 
 describe("sign-in", () => {
   test("keeps the API key for requests and the console token for usage", async () => {
-    const plugin = createPlugin({ browserList: () => ["/opt/chromium/chrome"] })
+    const plugin = createPlugin({ browserList: () => ["/opt/chromium/chrome", "/opt/edge/msedge"] })
     expect(await plugin.auth.loader(async () => auth)).toEqual({
       baseURL: BASE,
       apiKey,
@@ -100,12 +100,18 @@ describe("sign-in", () => {
     expect(plugin.auth.methods[3].prompts[1]).toMatchObject({ key: "consoleToken" })
     for (const i of [0, 1, 2]) {
       expect(plugin.auth.methods[i].prompts?.[0]).toMatchObject({ type: "select", key: "browser" })
-      expect(plugin.auth.methods[i].prompts[0].options).toEqual([{ label: "/opt/chromium/chrome", value: "/opt/chromium/chrome" }])
+      expect(plugin.auth.methods[i].prompts[0].options).toEqual([
+        { label: "Chrome", value: "/opt/chromium/chrome", hint: "/opt/chromium/chrome" },
+        { label: "Edge", value: "/opt/edge/msedge", hint: "/opt/edge/msedge" },
+      ])
     }
-    // no browser on the machine -> no prompt at all: the host would map an
-    // undefined options list, and the sign-in's own error is the useful one
-    const bare = createPlugin({ browserList: () => [] })
-    for (const i of [0, 1, 2]) expect(bare.auth.methods[i].prompts ?? []).toEqual([])
+    // no browser, or exactly one -> no prompt: the host would map an undefined
+    // options list, and with a single option it would only ask for the choice
+    // it already made. The sign-in's own error is the useful message.
+    for (const list of [[], ["/opt/chromium/chrome"]]) {
+      const bare = createPlugin({ browserList: () => list })
+      for (const i of [0, 1, 2]) expect(bare.auth.methods[i].prompts ?? []).toEqual([])
+    }
   })
 
   test("the browser sign-in opens the browser the user picked", async () => {
