@@ -444,6 +444,53 @@ async function deviceSignIn() {
   }
 }
 
+// desktopSignIn takes the running desktop client's sign-in: the cookies are
+// read from the app itself (see readDesktopCookies), so nothing is pasted and
+// nothing has to be started a particular way. The device flow's token is the
+// CLI's and the chat API refuses it, so on a machine where SureThing desktop
+// is installed this is the shortest way in.
+async function desktopSignIn() {
+  return {
+    instructions: `SureThing desktop is read for its sign-in; it has to be running and signed in.`,
+    method: "auto",
+    async callback() {
+      const cookie = await readDesktopCookies()
+      if (!cookie) {
+        return {
+          type: "failed",
+          error: `no sign-in found: start SureThing desktop and sign in there, or paste the ${SESSION_COOKIE} cookie instead`,
+        }
+      }
+      return finishCookie(cookie)
+    },
+  }
+}
+
+// finishCookie checks a Cookie header against the account's own routes and
+// keeps it. get-session answers a session token alone, so the billing route
+// is what proves the cookies work everywhere.
+async function finishCookie(cookie) {
+  try {
+    const me = await readJSON(await call({ cookie }, "/api/auth/get-session"))
+    if (!me?.user?.id) return { type: "failed", error: "that isn't a signed-in session" }
+    const status = await readJSON(await call({ cookie }, "/api/billing/status")).catch(() => null)
+    if (!status) return { type: "failed", error: "the session is signed in but the API refused it; sign in again" }
+    patchState({ cookie })
+    return {
+      type: "success",
+      // the record still needs a non-empty access to count as signed in
+      access: `cookie:${me.user.id}`,
+      refresh: "",
+      expires: 0,
+      accountId: me.user.email ?? me.user.id,
+      userId: me.user.id,
+      email: me.user.email ?? "",
+    }
+  } catch (e) {
+    return { type: "failed", error: e?.message ?? "the cookie was refused" }
+  }
+}
+
 // sessionSignIn takes the desktop client's session cookies: the one thing
 // that reaches the chat API, which the CLI token doesn't. Two cookies are
 // needed — the session token and the session data beside it, which
@@ -458,29 +505,7 @@ async function sessionSignIn() {
     async callback(code) {
       const cookie = cookieOf(String(code ?? ""))
       if (!cookie) return { type: "failed", error: `paste the ${SESSION_COOKIE} cookie` }
-      try {
-        // the account's own route, not get-session: a session token alone
-        // answers get-session and nothing else
-        const me = await readJSON(await call({ cookie }, "/api/auth/get-session"))
-        if (!me?.user?.id) return { type: "failed", error: "that cookie isn't a signed-in session" }
-        const status = await readJSON(await call({ cookie }, "/api/billing/status")).catch(() => null)
-        if (!status) return { type: "failed", error: "the session is signed in but the API refused it; copy both cookies again" }
-        // the cookies are the plugin's own to keep: magpie's auth record
-        // has no field for them and rewrites what it has on every start
-        patchState({ cookie })
-        return {
-          type: "success",
-          // the record still needs a non-empty access to count as signed in
-          access: `cookie:${me.user.id}`,
-          refresh: "",
-          expires: 0,
-          accountId: me.user.email ?? me.user.id,
-          userId: me.user.id,
-          email: me.user.email ?? "",
-        }
-      } catch (e) {
-        return { type: "failed", error: e?.message ?? "the cookie was refused" }
-      }
+      return finishCookie(cookie)
     },
   }
 }
@@ -771,6 +796,11 @@ export const SureThingAuthPlugin = async () => {
           type: "oauth",
           label: `${SITE.name} account (browser)`,
           authorize: () => deviceSignIn(),
+        },
+        {
+          type: "oauth",
+          label: `${SITE.name} desktop client's sign-in`,
+          authorize: () => desktopSignIn(),
         },
         {
           type: "oauth",

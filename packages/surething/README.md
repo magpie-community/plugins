@@ -47,12 +47,13 @@ Two consequences worth knowing before installing:
   `__Secure-better-auth.session_token` cookie from surething.io (DevTools → Application →
   Cookies, or the desktop client's own store) and paste it. The
   `__Secure-better-auth.session_data` cookie beside it helps but isn't required.
-- **The desktop client's own sign-in.** With SureThing running, the plugin
-  reads its session itself — over its DevTools endpoint when it was started
-  with `--remote-debugging-port=9222`, else from its cookie store on disk.
-  This is also what recovers a rotated session: SureThing replaces the
-  cookies as it runs, so a request refused with 401 reads them again and
-  retries once before telling you to sign in.
+- **The desktop client's own sign-in.** Pick this with SureThing desktop
+  running and signed in: the plugin reads its session itself, over its
+  DevTools endpoint when it was started with `--remote-debugging-port=9222`,
+  else from its cookie store on disk. This is the shortest way in on a
+  machine that has the client. It is also what recovers a rotated session:
+  SureThing replaces the cookies as it runs, so a request refused with 401
+  reads them again and retries once before telling you to sign in.
 
 ### The CLI token is the narrowest way in
 
