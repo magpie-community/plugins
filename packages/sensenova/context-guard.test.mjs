@@ -294,3 +294,27 @@ test("estimateTokens counts CJK at 0.5 tokens/char (你好 = 1 token)", () => {
   // pure CJK content is half its char count
   expect(estimateTokens("你好".repeat(1000))).toBeCloseTo(1000, -2);
 });
+
+test("mixed CJK + emoji does not crash and under-counts", () => {
+  const mixed = "你好世界 🌍😀 这是 emoji 和中文混合的文本。";
+  const n = estimateTokens(mixed);
+  expect(n).toBeGreaterThan(0);
+  expect(n).toBeLessThan(mixed.length); // under-count: 19 chars, count < 19
+});
+
+test("long Chinese prompt over the window is rejected locally", async () => {
+  // 524,288 CJK chars at 0.5 token/char = 262,144 + 100 structural > window
+  let called = 0;
+  const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
+  const fetch = guardFetch(upstream, () => MODELS, true);
+  const zh = "你好".repeat(262_144); // 524,288 chars
+  const res = await fetch("/v1/chat/completions", post({
+    model: "sensenova-6.8-flash-lite",
+    messages: [{ role: "user", content: zh }],
+    max_tokens: 1000,
+  }));
+  expect(res.status).toEqual(400);
+  expect(called).toEqual(0);
+  const body = await res.json();
+  expect(body.error.type).toEqual("context_length_exceeded");
+});
