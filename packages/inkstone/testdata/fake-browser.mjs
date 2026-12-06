@@ -3,7 +3,7 @@
 // waitForToken / CDP cookie read run against it. Modes come from argv:
 //   --headless=new  → serve CDP (the renewal / post-sign-in read)
 //   (no headless)   → the login window: wait for the plugin's close
-import { writeFileSync, mkdirSync } from "node:fs"
+import { writeFileSync, appendFileSync, mkdirSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -109,7 +109,15 @@ if (!headless) {
         },
         message(ws, raw) {
           const msg = JSON.parse(String(raw))
-          if (msg.method === "Network.getAllCookies" && session) {
+          if (msg.method === "Network.clearBrowserCookies") {
+            // the pre-sign-in identity check asserts this really ran
+            if (process.env.FAKE_BROWSER_LOG_CLEARS) {
+              try {
+                appendFileSync(join(profilePath, "cookie-clears.log"), `${Date.now()}\n`)
+              } catch {}
+            }
+            ws.send(JSON.stringify({ id: msg.id, result: {} }))
+          } else if (msg.method === "Network.getAllCookies" && session) {
             ws.send(JSON.stringify({ id: msg.id, result: { cookies: [] } }))
           } else if (msg.method === "Network.getAllCookies") {
             ws.send(

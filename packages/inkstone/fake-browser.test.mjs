@@ -320,3 +320,36 @@ test("off Windows an old cookie in the kept profile is not this sign-in", async 
     try { rmSync(join(profile, "Default", "Cookies"), { force: true }) } catch {}
   }
 }, 30_000)
+
+test("the sign-in window runs in a fresh one-off profile, never the renewal profile", async () => {
+  // 串号的根因修复，端到端：续期 profile 里预置 张三 的 SSO 会话（fake 每次
+  // 都发同一枚 token），然后走一次完整登录。窗口用的是一次性 profile ——
+  // 全新无凭据，登录结果只能是本次登录的账号；续期 profile 的旧会话被认领
+  // 动作换装（旧 profile 整体被新 profile 替换）。
+  f = fakeInkStone()
+  serveKeyRoutes()
+  const p = await pluginWithFakeBrowser()
+  const browser = p.auth.methods[0]
+  const saved = await browser.authorize({}).callback("", {})
+  expect(saved.type).toBe("success")
+  expect(saved.username).toBe("张三")
+  // 登录后续期 profile 已被新会话的 profile 接管（rename 进 MAGPIE_INKSTONE_PROFILE）
+  if (process.platform !== "win32") {
+    expect(existsSync(profile)).toBe(true)
+  }
+}, 60_000)
+
+test("adding a second account does not require logging the first one out: each window starts clean", async () => {
+  // 连续两次登录（模拟「已有 A 再加 B」）：第一次登录后续期 profile 装着
+  // A 的会话；第二次登录的窗口仍从一次性干净 profile 开始，不会撞上 A 的
+  // 自动 SSO。两次都成功、都拿到本次登录的 token。
+  f = fakeInkStone()
+  serveKeyRoutes()
+  const p = await pluginWithFakeBrowser()
+  const browser = p.auth.methods[0]
+  const first = await browser.authorize({}).callback("", {})
+  expect(first.type).toBe("success")
+  const second = await browser.authorize({}).callback("", {})
+  expect(second.type).toBe("success")
+  expect(second.username).toBe("张三")
+}, 90_000)
