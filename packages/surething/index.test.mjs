@@ -1,0 +1,71 @@
+// Zero-dependency self-check: the shapes the host reads, without a network.
+// `node ./test.mjs`
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { SureThingAuthPlugin, _internal } from "./index.mjs"
+
+test("plugin shape, prompt folding and cookie parsing", async () => {
+  const { promptOf, answerOf, textOf, pieces, historyKey, SESSION_COOKIE, SESSION_DATA_COOKIE, cookieOf } = _internal
+
+  // the plugin shape the host loads
+  const plugin = await SureThingAuthPlugin()
+  assert.equal(typeof plugin.config, "function")
+  assert.equal(plugin.auth.provider, "surething")
+  assert.ok(plugin.auth.methods.length >= 1)
+  for (const m of plugin.auth.methods) {
+    assert.ok(["oauth", "api"].includes(m.type), `method type ${m.type}`)
+    assert.equal(typeof m.label, "string")
+    if (m.type === "oauth") assert.equal(typeof m.authorize, "function")
+  }
+  for (const hook of ["models", "usage", "loader"]) assert.equal(typeof plugin.auth[hook], "function")
+
+  // config registers the provider and its tiers, and keeps what was there
+  const config = { provider: { surething: { models: { mine: { name: "mine" } } } } }
+  await plugin.config(config)
+  const p = config.provider.surething
+  assert.equal(p.npm, "@ai-sdk/openai-compatible")
+  assert.ok(p.api.startsWith("https://surething.io/"))
+  for (const tier of ["ultra", "smart", "balanced", "lite"]) assert.ok(p.models[tier], tier)
+  assert.ok(p.models.mine, "an existing model survives")
+
+  // the history folds into one text: systems first, then a transcript
+  const prompt = promptOf([
+    { role: "system", content: "Be terse." },
+    { role: "user", content: "Hi" },
+    { role: "assistant", content: "Hello" },
+    { role: "user", content: [{ type: "text", text: "Bye" }] },
+  ])
+  assert.ok(prompt.startsWith("Be terse."))
+  assert.ok(prompt.includes("User: Hi"))
+  assert.ok(prompt.includes("Assistant: Hello"))
+  assert.ok(prompt.endsWith("User: Bye"))
+  assert.equal(promptOf([]), "")
+  assert.equal(promptOf([{ role: "user", content: "only" }]), "User: only")
+
+  // tool traffic says so inline rather than vanishing
+  assert.ok(promptOf([{ role: "tool", content: "42" }]).includes("Tool result: 42"))
+  assert.ok(textOf([{ type: "tool-call", toolName: "add", args: { a: 1 } }]).includes("add"))
+
+  // the reply loses the render protocol's wrappers
+  assert.equal(answerOf({ parts: [{ type: "text", text: "<bubble>hi</bubble>" }] }), "hi")
+  assert.equal(answerOf({ parts: [{ type: "text", text: "a" }, { type: "text", text: "b" }] }), "ab")
+  assert.equal(answerOf({}), "")
+
+  // chunks cover the text whole
+  const text = "x".repeat(200)
+  assert.equal(pieces(text).join(""), text)
+  assert.deepEqual(pieces(""), [""])
+
+  // the history key separates accounts and histories
+  assert.notEqual(historyKey("a", "p"), historyKey("b", "p"))
+  assert.equal(historyKey("a", "p"), historyKey("a", "p"))
+
+  assert.ok(SESSION_COOKIE.includes("session_token"))
+
+
+  // cookieOf takes both cookies, in either shape, and refuses half a pair
+  assert.equal(cookieOf(`${SESSION_COOKIE}=a\n${SESSION_DATA_COOKIE}=b`), `${SESSION_COOKIE}=a; ${SESSION_DATA_COOKIE}=b`)
+  assert.equal(cookieOf(`${SESSION_COOKIE}=a; ${SESSION_DATA_COOKIE}=b`), `${SESSION_COOKIE}=a; ${SESSION_DATA_COOKIE}=b`)
+  assert.equal(cookieOf(`${SESSION_COOKIE}=a`), `${SESSION_COOKIE}=a`)
+  assert.equal(cookieOf(""), "")
+})
