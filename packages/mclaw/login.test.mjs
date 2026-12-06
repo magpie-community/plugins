@@ -103,23 +103,69 @@ test('llm key 自动获取失败（网络抖动）→ 登录失败并提示重�
   expect(fb.state.released).toBe(1)
 })
 
-test('authorize 无需输入也能开登；登录方法带一个浏览器选择 prompt', async () => {
+test('authorize 无需输入也能开登；两个浏览器时带浏览器选择 prompt', async () => {
   f = fakeUpstream()
   fb = fakeBrowserModule({ ticket: TICKET_A })
-  fb.module.browserCandidates = () => [process.execPath]
+  // 两个都存在的候选（重复路径同时验证同名后缀），不依赖测试机装了什么。
+  fb.module.browserCandidates = () => [process.execPath, process.execPath]
   const plugin = await MclawAuthPlugin({}, { browserModule: fb.module, signinAbortMs: 60_000 })
   const method = oauthMethod(plugin)
-  // 浏览器选择 prompt：type select，key browser。注入一个存在的候选，让测试
-  // 不依赖测试机实际装了哪个浏览器。
   expect(Array.isArray(method.prompts)).toBe(true)
   const select = method.prompts.find((p) => p.type === 'select' && p.key === 'browser')
   expect(select).toBeTruthy()
+  expect(select.options.length).toBe(2)
+  for (const option of select.options) {
+    expect(option.value).toBe(process.execPath)
+    expect(option.hint).toBe(process.execPath)
+    expect(typeof option.label).toBe('string')
+    expect(option.label).not.toBe(process.execPath)
+  }
+  expect(select.options[0].label).not.toBe(select.options[1].label)
   const flow = await method.authorize()
   expect(flow.opened).toBe(true)
   fb.module.deliverHarvest()
   const result = await flow.callback()
   expect(result.type).toBe('success')
   expect(result.metadata.email).toBe(PHONE_A)
+})
+
+test('一个浏览器或无浏览器时不弹 select（4a：单选项不问）', async () => {
+  f = fakeUpstream()
+  fb = fakeBrowserModule({ ticket: TICKET_A })
+  for (const list of [[], [process.execPath]]) {
+    fb.module.browserCandidates = () => list
+    const plugin = await MclawAuthPlugin({}, { browserModule: fb.module, signinAbortMs: 60_000 })
+    const method = oauthMethod(plugin)
+    expect(method.prompts.some((p) => p.type === 'select' && p.key === 'browser')).toBe(false)
+  }
+})
+
+test('用户选的浏览器传进预检（不是候选里的第一个）', async () => {
+  f = fakeUpstream()
+  fb = fakeBrowserModule({ ticket: TICKET_A })
+  // 候选里有一个存在；用户选的路径不存在。预检必须按用户选的路径失败，
+  // 不能被候选里的第一个掩盖（4a 的测试缝 bug：{ explicit } 被当成字符串丢）。
+  const plugin = await MclawAuthPlugin({}, {
+    browserModule: fb.module, browserCandidates: [process.execPath],
+    signinPlatform: 'win32', signinEnv: {}, signinAbortMs: 60_000,
+  })
+  const out = await oauthMethod(plugin).authorize({ browser: 'C:/no/such/browser.exe' })
+  expect(out.type).toBe('failed')
+  expect(out.error).toContain('你选择的浏览器不存在')
+  expect(fb.state.harvests).toBe(0)
+})
+
+test('用户选的浏览器真传到 harvest 那一步', async () => {
+  f = fakeUpstream()
+  fb = fakeBrowserModule({ ticket: TICKET_A })
+  const plugin = await MclawAuthPlugin({}, {
+    browserModule: fb.module, signinPrerequisites: async () => {}, signinAbortMs: 60_000,
+  })
+  const flow = await oauthMethod(plugin).authorize({ browser: process.execPath })
+  expect(fb.state.signinBrowsers).toEqual([process.execPath])
+  expect(flow.opened).toBe(true)
+  fb.module.deliverHarvest()
+  expect((await flow.callback()).type).toBe('success')
 })
 
 test('magpie 式取消：callback 立即被调 + signal abort → 立即收尾', async () => {

@@ -70,14 +70,14 @@ export async function chromeExecutable(explicit) {
   if (typeof explicit === "string" && explicit.trim()) {
     const path = expandPath(explicit.trim())
     try { await access(path); return path } catch {}
-    throw new Error(`The browser you chose does not exist: ${path}. Pick another, or set VERTEX_CHROME_PATH to a Chrome / Chromium / Brave executable.`)
+    throw new Error(`The browser you chose does not exist: ${path}. Pick another, or set VERTEX_CHROME_PATH to a Chrome / Edge / Chromium / Brave executable.`)
   }
   if (process.env.VERTEX_CHROME_PATH) return expandPath(process.env.VERTEX_CHROME_PATH)
   const candidates = browserCandidates()
   for (const path of candidates) {
     try { await access(path); return path } catch {}
   }
-  throw new Error("Chrome not found; set VERTEX_CHROME_PATH to its executable")
+  throw new Error("Chrome / Edge / Chromium / Brave not found; set VERTEX_CHROME_PATH to its executable")
 }
 
 // Every Chromium-family browser this plugin could drive, in priority order, on
@@ -428,7 +428,7 @@ export async function openSignInWindow({ profile = defaultProfile(), profileDire
       }
       child.once("exit", (code, signal) => finish(code === 0 || signal ? undefined : new Error(`Chrome exited with code ${code}`)))
       child.once("error", (error) => finish(new Error(error.code === "ENOENT"
-        ? "Chrome not found; set VERTEX_CHROME_PATH to its executable"
+        ? "Chrome / Edge / Chromium / Brave not found; set VERTEX_CHROME_PATH to its executable"
         : `Chrome could not be started: ${error.message}`)))
     })
     // Waiting for the person, with no timeout of its own: the caller decides

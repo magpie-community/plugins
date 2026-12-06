@@ -439,6 +439,30 @@ function reasonOf(error) {
     : "本机没有 AStudio 桌面端登录态"
 }
 
+/** The browser's display name for a select button: Edge / Chromium / Brave / Chrome. */
+function browserName(path) {
+  const base = String(path ?? "").split(/[\\/]/).pop() ?? ""
+  const stem = base.replace(/\.exe$/i, "")
+  if (stem.includes("edge")) return "Edge"
+  if (stem.includes("chromium")) return "Chromium"
+  if (stem.includes("brave")) return "Brave"
+  if (stem.includes("chrome")) return "Chrome"
+  return stem
+}
+
+/** select options: the browser name on the button, the full path as hint and
+ *  value. Two installs with the same name (system and user Chrome) get a
+ *  numeric suffix so the buttons stay distinct. */
+function browserSelectEntries(paths) {
+  const seen = new Map()
+  return paths.map((path) => {
+    const name = browserName(path)
+    const count = (seen.get(name) ?? 0) + 1
+    seen.set(name, count)
+    return { label: count === 1 ? name : `${name} ${count}`, value: path, hint: path }
+  })
+}
+
 function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir = osHomedir(), registryQuery, readFileImpl, sleepImpl, nowMsImpl = () => Date.now(), browserModule = browserDefault } = {}) {
   const sleep = sleepImpl ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
   // 浏览器选择 prompt 的 options：本机真实存在的 Chromium 内核浏览器
@@ -450,17 +474,18 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
       if (Array.isArray(list) && list.length) {
         // Filter to only browsers that actually exist on disk (mclaw's 88f84b90 fix)
         const installed = list.filter(existsSync)
-        if (installed.length) return installed.map((p) => ({ label: p, value: p }))
+        if (installed.length) return browserSelectEntries(installed)
       }
     } catch {
       /* no candidate list -> no options; the sign-in error is the real message */
     }
     return undefined
   })()
-  // No installed candidates -> no prompt: the host maps a select prompt's
-  // options list unconditionally, and authorize's own browser-not-found error
-  // is the message worth showing instead of an empty select (#1437).
-  const browserPrompt = browserSelectOptions
+  // No candidates -> no prompt (the host maps an empty options list, and
+  // authorize's own browser-not-found error is the message worth showing).
+  // Exactly one -> no prompt either: the host draws a button per option,
+  // so it would only ask for the choice it already made (#1437).
+  const browserPrompt = Array.isArray(browserSelectOptions) && browserSelectOptions.length >= 2
     ? [{ type: "select", key: "browser", message: "用哪个浏览器打开登录窗口？", options: browserSelectOptions }]
     : []
 

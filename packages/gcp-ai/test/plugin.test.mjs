@@ -1706,14 +1706,46 @@ test("usage accepts plugin-level aliases while provider options take precedence"
   assert.match(override.error, /intended Google account email/)
 })
 
-test("browser select only lists browsers that exist on disk", async () => {
-  const hooks = await plugin({}, { browserCandidates: () => [process.execPath, "C:/gcp-missing/chrome.exe"] })
+test("browser select lists installed browsers by name, path in hint", async () => {
+  // Two entries both on disk: a select appears, buttons are browser names and the
+  // full path stays in hint/value. The repeated path exercises the same-name
+  // suffix (system-level and user-level Chrome look exactly like this).
+  const hooks = await plugin({}, { browserCandidates: () => [process.execPath, process.execPath, "C:/gcp-missing/chrome.exe"] })
   const select = hooks.auth.methods[0].prompts.find((p) => p.type === "select" && p.key === "browser")
   assert.ok(select)
-  assert.deepEqual(select.options, [{ label: process.execPath, value: process.execPath }])
+  assert.equal(select.options.length, 2)
+  for (const option of select.options) {
+    assert.equal(option.value, process.execPath)
+    assert.equal(option.hint, process.execPath)
+    assert.equal(typeof option.label, "string")
+    assert.ok(option.label.length > 0)
+    assert.notEqual(option.label, process.execPath)
+  }
+  assert.notEqual(select.options[0].label, select.options[1].label)
 })
 
-test("browser select is omitted when no browser is installed", async () => {
-  const hooks = await plugin({}, { browserCandidates: () => ["C:/gcp-missing/chrome.exe"] })
-  assert.equal(hooks.auth.methods[0].prompts.some((p) => p.type === "select" && p.key === "browser"), false)
+test("browser select is omitted with none or exactly one installed browser", async () => {
+  for (const list of [[], ["C:/gcp-missing/chrome.exe"], [process.execPath]]) {
+    const hooks = await plugin({}, { browserCandidates: () => list })
+    assert.equal(hooks.auth.methods[0].prompts.some((p) => p.type === "select" && p.key === "browser"), false)
+  }
+})
+
+test("the browser sign-in opens the browser the user picked", async () => {
+  const calls = []
+  const hooks = await plugin({}, {
+    browserCandidates: () => [process.execPath, process.execPath],
+    startLogin: async (...args) => {
+      calls.push(args)
+      return {
+        result: Promise.resolve({ project: "example-project", authMode: "gcloud", accountId: "user@example.com" }),
+        close: async () => {},
+      }
+    },
+  })
+  const flow = await hooks.auth.methods[0].authorize({ browser: "/opt/edge/msedge" })
+  assert.equal(calls[0][2], "/opt/edge/msedge")
+  await flow.callback()
+  await hooks.auth.methods[0].authorize({})
+  assert.equal(calls[1][2], undefined)
 })

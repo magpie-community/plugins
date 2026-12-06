@@ -761,6 +761,29 @@ async function accountModels(provider, { auth } = {}) {
 
 // ---------------------------------------------------------------- plugin
 
+/** The browser's display name for a select button: Edge / Chromium / Brave / Chrome. */
+function browserName(path) {
+  const base = String(path ?? '').split(/[\\/]/).pop() ?? ''
+  const stem = base.replace(/\.exe$/i, '')
+  if (stem.includes('edge')) return 'Edge'
+  if (stem.includes('chromium')) return 'Chromium'
+  if (stem.includes('brave')) return 'Brave'
+  if (stem.includes('chrome')) return 'Chrome'
+  return stem
+}
+
+/** select options：按钮显示浏览器名，完整路径进 hint 与 value；同名两份安装
+ *  （系统级与用户级 Chrome）加序号后缀，按钮才区分得开。 */
+function browserSelectEntries(paths) {
+  const seen = new Map()
+  return paths.map((path) => {
+    const name = browserName(path)
+    const count = (seen.get(name) ?? 0) + 1
+    seen.set(name, count)
+    return { label: count === 1 ? name : `${name} ${count}`, value: path, hint: path }
+  })
+}
+
 export const MclawAuthPlugin = async (_input, options) => {
   const base = String(options?.base ?? DEFAULT_BASE).replace(/\/+$/, '')
   activeBase = base
@@ -779,17 +802,18 @@ export const MclawAuthPlugin = async (_input, options) => {
       if (Array.isArray(list) && list.length) {
         // Filter to only browsers that actually exist on disk
         const installed = list.filter(existsSync)
-        if (installed.length) return installed.map((p) => ({ label: p, value: p }))
+        if (installed.length) return browserSelectEntries(installed)
       }
     } catch {
       /* no candidate list -> no options; the prerequisites error is the real message */
     }
     return undefined
   })()
-  // No candidates -> no prompt: the host maps a select prompt's options list
-  // unconditionally, and the prerequisites error is the message worth showing
-  // instead of an empty select (#1437's host-compat rule).
-  const browserPrompt = browserSelectOptions
+  // No candidates -> no prompt (the host maps an empty options list, and the
+  // prerequisites error is the message worth showing). Exactly one -> no
+  // prompt either: the host draws a button per option, so it would only ask
+  // for the choice it already made (#1437's host-compat rule).
+  const browserPrompt = Array.isArray(browserSelectOptions) && browserSelectOptions.length >= 2
     ? [{ type: 'select', key: 'browser', message: '用哪个浏览器打开登录窗口？', options: browserSelectOptions }]
     : []
   // 登录前的浏览器/图形界面预检（宿主不会传，测试可注入）。失败要发生在
@@ -800,7 +824,7 @@ export const MclawAuthPlugin = async (_input, options) => {
   // `explicit`（用户在 select prompt 里选的浏览器路径）透传给预检与 harvest。
   const signinPrerequisites = options?.signinPrerequisites
     ?? (options?.browserCandidates !== undefined || options?.signinEnv !== undefined || options?.signinPlatform !== undefined
-      ? (explicit) => browserDefault.assertBrowserSigninPrerequisites({
+      ? ({ explicit } = {}) => browserDefault.assertBrowserSigninPrerequisites({
         ...(options?.signinPlatform !== undefined ? { platform: options.signinPlatform } : {}),
         ...(options?.signinEnv !== undefined ? { env: options.signinEnv } : {}),
         ...(options?.browserCandidates !== undefined ? { candidates: options.browserCandidates } : {}),

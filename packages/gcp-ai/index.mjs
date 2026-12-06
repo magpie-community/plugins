@@ -133,6 +133,30 @@ function endorse(identity, location, owner) {
   return key
 }
 
+/** The browser's display name for a select button: Edge / Chromium / Brave / Chrome. */
+function browserName(path) {
+  const base = String(path ?? "").split(/[\\/]/).pop() ?? ""
+  const stem = base.replace(/\.exe$/i, "")
+  if (stem.includes("edge")) return "Edge"
+  if (stem.includes("chromium")) return "Chromium"
+  if (stem.includes("brave")) return "Brave"
+  if (stem.includes("chrome")) return "Chrome"
+  return stem
+}
+
+/** select options: the browser name on the button, the full path as hint and
+ *  value. Two installs with the same name (system and user Chrome) get a
+ *  numeric suffix so the buttons stay distinct. */
+function browserSelectEntries(paths) {
+  const seen = new Map()
+  return paths.map((path) => {
+    const name = browserName(path)
+    const count = (seen.get(name) ?? 0) + 1
+    seen.set(name, count)
+    return { label: count === 1 ? name : `${name} ${count}`, value: path, hint: path }
+  })
+}
+
 export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => {
   const client = input.client
   let configured = {}
@@ -148,17 +172,18 @@ export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => 
       if (Array.isArray(list) && list.length) {
         // Filter to only browsers that actually exist on disk (mclaw's 88f84b90 fix)
         const installed = list.filter(existsSync)
-        if (installed.length) return installed.map((p) => ({ label: p, value: p }))
+        if (installed.length) return browserSelectEntries(installed)
       }
     } catch {
       /* no candidate list -> no options; the sign-in error is the real message */
     }
     return undefined
   })()
-  // No installed candidates -> no prompt: the host maps a select prompt's
-  // options list unconditionally, and startLogin's browser-not-found error
-  // is the message worth showing instead of an empty select (#1437).
-  const browserPrompt = browserSelectOptions
+  // No candidates -> no prompt (the host maps an empty options list, and
+  // startLogin's browser-not-found error is the message worth showing).
+  // Exactly one -> no prompt either: the host draws a button per option,
+  // so it would only ask for the choice it already made (#1437).
+  const browserPrompt = Array.isArray(browserSelectOptions) && browserSelectOptions.length >= 2
     ? [{ type: "select", key: "browser", message: "Which browser should open for the sign-in?", options: browserSelectOptions }]
     : []
   return {
@@ -215,7 +240,9 @@ export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => 
           const chosenBrowser = typeof inputs?.browser === "string" && inputs.browser.trim() ? inputs.browser.trim() : undefined
           const options = settings(configured)
           options.profileDirectory ??= pluginOptions.profileDirectory
-          const login = await startLogin(options, undefined, chosenBrowser)
+          // 测试缝：假 startLogin 用来断言用户选的浏览器真传到启动那一步。
+          const performLogin = typeof pluginOptions.startLogin === "function" ? pluginOptions.startLogin : startLogin
+          const login = await performLogin(options, undefined, chosenBrowser)
           return {
             url: "", method: "auto",
             instructions: `A Chrome window opens on Google's consent page and you approve it there; when the plugin already has an account, it opens Google's add-account page first so you can pick which account this is. The plugin closes the window itself when gcloud finishes, so leave it open. Google must confirm the new ADC's email and stable subject (sub). A subject already present in a managed ADC is the same Google account even after an email change, so the new credentials are removed and the original ones are kept; if an existing ADC's subject cannot be confirmed, nothing is added. The project is the first of the account's projects that already has the Vertex AI API enabled, chosen automatically; with no such project the sign-in fails instead, so create one and enable the API before trying again. The sign-in expires after ten minutes.`,

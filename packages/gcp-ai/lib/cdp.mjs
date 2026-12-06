@@ -272,7 +272,7 @@ export function launch(executable, args, { timeout = 30000 } = {}) {
     child.once("error", (error) => {
       connection.shut("Chrome could not be started")
       reject(error.code === "ENOENT"
-        ? new Error("Chrome not found; set VERTEX_CHROME_PATH to its executable")
+        ? new Error("Chrome / Edge / Chromium / Brave not found; set VERTEX_CHROME_PATH to its executable")
         : new Error(`Chrome could not be started: ${error.message}`))
     })
     child.once("exit", (code) => {
