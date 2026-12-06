@@ -28,11 +28,11 @@ const given = (value) => value !== undefined && value !== null && value !== ""
 const fail = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra })
 const abortReason = (signal) => signal.reason ?? new Error("The operation was aborted")
 
-function json(body, status = 200, headers = {}) {
+export function json(body, status = 200, headers = {}) {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } })
 }
 
-function errorJSON(status, message, signIn) {
+export function errorJSON(status, message, signIn) {
   const type = status === 401 ? "authentication_error"
     : status === 403 ? "permission_error"
       : status === 429 ? "rate_limit_error"
@@ -40,7 +40,7 @@ function errorJSON(status, message, signIn) {
   return json({ error: { message, type } }, status, signIn ? { "X-Magpie-Sign-In": signIn } : {})
 }
 
-function sleep(ms, signal) {
+export function sleep(ms, signal) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(abortReason(signal))
     const onAbort = () => {
@@ -104,7 +104,7 @@ function videoServed(id, name) {
   }
 }
 
-function catalogRows(body) {
+export function catalogRows(body) {
   if (Array.isArray(body)) return body
   for (const key of ["data", "models"]) if (Array.isArray(body?.[key])) return body[key]
   return []
@@ -189,7 +189,7 @@ function flag(value, label) {
 
 // ---- reference images ------------------------------------------------------------
 
-function sniff(bytes) {
+export function sniff(bytes) {
   if (bytes.length >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return "image/png"
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg"
   if (bytes.length >= 12 && bytes.toString("latin1", 0, 4) === "RIFF" && bytes.toString("latin1", 8, 12) === "WEBP") return "image/webp"
@@ -335,7 +335,7 @@ function transport({ key, fetch, signal }) {
   }
 }
 
-async function responseJSON(res) {
+export async function responseJSON(res) {
   try { return await res.json() } catch { return null }
 }
 
@@ -345,7 +345,7 @@ async function discard(res) {
 
 // issuesOf is what Open Design's validation names, field by field:
 // {"error":"invalid_request","issues":[{"path":"model","message":"unknown or unavailable model"}]}
-function issuesOf(body) {
+export function issuesOf(body) {
   const list = Array.isArray(body?.issues) ? body.issues : Array.isArray(body?.error?.issues) ? body.error.issues : []
   return list.map((issue) => {
     const path = Array.isArray(issue?.path) ? issue.path.join(".") : text(issue?.path)

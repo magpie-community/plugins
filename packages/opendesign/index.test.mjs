@@ -4,6 +4,7 @@ import {
   OpenDesignAuthPlugin,
 } from "./index.mjs"
 import { MODELS } from "./models.mjs"
+import { IMAGE_MODELS } from "./image.mjs"
 import { RATES } from "./rates.mjs"
 import { VIDEO_MODELS } from "./video.mjs"
 
@@ -207,7 +208,7 @@ test("the seed's models carry the measured levels as the config's variants", asy
   const cfg = {}
   await hooks.config(cfg)
   const models = cfg.provider.opendesign.models
-  const levels = Object.fromEntries(Object.entries(models).filter(([id]) => !VIDEO_MODELS[id]).map(([id, m]) => [id, m.reasoning ? Object.keys(m.variants ?? {}) : null]))
+  const levels = Object.fromEntries(Object.entries(models).filter(([id]) => !VIDEO_MODELS[id] && !IMAGE_MODELS[id]).map(([id, m]) => [id, m.reasoning ? Object.keys(m.variants ?? {}) : null]))
   expect(levels).toEqual({
     "claude-haiku-5.5": ["low", "high", "max"],
     "deepseek-v4-flash": ["low", "high", "max"],
@@ -392,7 +393,7 @@ test("the plugin declares the provider and answers its methods", async () => {
     api: "https://amr-link.open-design.ai/v1",
   })
   // the seed models.mjs carries, which a signed-in account's list replaces
-  expect(Object.keys(cfg.provider.opendesign.models)).toHaveLength(17)
+  expect(Object.keys(cfg.provider.opendesign.models)).toHaveLength(26)
   expect(cfg.provider.opendesign.models["deepseek-v4.1-flash"]).toEqual({
     id: "deepseek-v4.1-flash",
     name: "DeepSeek V4.1 Flash",
@@ -500,8 +501,10 @@ test("the account's models are read at its own key", async () => {
   globalThis.fetch = async (url) => String(url).endsWith("/api/v1/media/models")
     ? new Response("{}", { status: 500 })
     : new Response(JSON.stringify(CATALOG), { status: 200 })
-  const fallback = await hooks.provider.models(given, { auth: { access: "sk-amr-b" } })
-  expect(Object.keys(fallback)).toEqual(["gpt-6-luna", "deepseek-v4-pro", "brand-new-9", ...Object.keys(VIDEO_MODELS)])
+  // a fresh account has no successful catalog yet, so a first media failure
+  // still falls back to the seed image rows
+  const fallback = await hooks.provider.models(given, { auth: { access: "sk-amr-c" } })
+  expect(Object.keys(fallback)).toEqual(["gpt-6-luna", "deepseek-v4-pro", "brand-new-9", ...Object.keys(VIDEO_MODELS), ...Object.keys(IMAGE_MODELS)])
   // nothing signed in: the list it was given
   expect(await hooks.provider.models(given, { auth: null })).toBe(given.models)
 })
@@ -524,8 +527,8 @@ test("a video model amr-link also lists among its chat models is served as a vid
   globalThis.fetch = async (url) => String(url).endsWith("/api/v1/media/models")
     ? new Response("{}", { status: 502 })
     : new Response(JSON.stringify(withVideo), { status: 200 })
-  const fallback = await hooks.provider.models({ models: {} }, { auth: { access: "sk-amr-b" } })
-  expect(Object.keys(fallback)).toEqual(["gpt-6-luna", "deepseek-v4-pro", "brand-new-9", ...Object.keys(VIDEO_MODELS), "new-video-9"])
+  const fallback = await hooks.provider.models({ models: {} }, { auth: { access: "sk-amr-c" } })
+  expect(Object.keys(fallback)).toEqual(["gpt-6-luna", "deepseek-v4-pro", "brand-new-9", ...Object.keys(VIDEO_MODELS), "new-video-9", ...Object.keys(IMAGE_MODELS)])
   expect(fallback["new-video-9"].capabilities.output).toMatchObject({ text: false, video: true })
 })
 

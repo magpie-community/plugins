@@ -2,9 +2,10 @@
 
 Open Design (open-design.ai) Cloud as a magpie / OpenCode provider: sign in
 with the Open Design account, use the models its **Design Plan** entitles the
-account to, generate videos with **Seedance 2.5 / 2.5 Flash / 2.0, Wan 2.7
-and MAGI-2**, and watch the plan's **5-hour and 7-day allowance** and wallet
-balance where every other subscription's usage shows.
+account to, generate and edit images with the plan's **Seedream, Nano Banana
+and GPT Image** models, generate videos with **Seedance 2.5 / 2.5 Flash / 2.0,
+Wan 2.7 and MAGI-2**, and watch the plan's **5-hour and 7-day allowance** and
+wallet balance where every other subscription's usage shows.
 
 Works in [magpie](https://usemagpie.ai) (which runs OpenCode provider plugins)
 and in OpenCode.
@@ -165,6 +166,150 @@ later without maintaining local state.
 
 The account's key goes to `amr-link.open-design.ai` only: the presigned
 upload URL and a download redirected to storage never receive it.
+
+### Image generation and edits
+
+The nine image models are native magpie image models, not chat models. They
+use the same `opendesign.access` runtime key as chat and video; no separate,
+metered Cloud API key is needed. Before sign-in, or while the media catalog is
+temporarily unavailable, these models and reference-image limits are seeded:
+
+| Model | ID | Reference images |
+| --- | --- | --- |
+| Seedream 5.5 | `seedream-5.5` | 1 |
+| Seedream 5.0 | `seedream-5.0` | 5 |
+| Seedream 5.0 Pro | `seedream-5.0-pro` | 5 |
+| Seedream 5.0 Flash | `seedream-5.0-flash` | 10 |
+| Nano Banana 2 | `nano-banana-2` | 5 |
+| Nano Banana 2 Lite | `nano-banana-2-lite` | 5 |
+| GPT Image 2 | `gpt-image-2` | 5 |
+| GPT Image 2.6 Flare | `gpt-image-2.6-flare` | 16 |
+| GPT Image 2.6 Sunburst | `gpt-image-2.6-sunburst` | 16 |
+
+After sign-in, the account's `GET /api/v1/media/models` rows with
+`kind: "image"` decide which image models and profiles are offered. A row is
+advertised as `image-edit` and admitted by the edit handler only when it has
+both `capabilities.edits: true` and a positive integer `max_input_images`.
+The seed table above is the fallback only when no successful account catalog
+exists; a successful empty catalog, a missing row, or `edits: false` is
+authoritative and is never re-authorized from the seed. An uncapped dynamic
+row is refused before an upload rather than defaulted to five. The named
+1/5/5 limits stay hard even if a later catalog reports a larger number.
+Every edit accepts one output per request. Accepted: omitted `n`; in
+direct JSON, `n:""`, `n:"1"`, or `n:1` as a number; in multipart, omitted,
+empty (`n=`), or the string `"1"`. Refused before upload in either shape:
+booleans, arrays, objects, `null`, numbers other than `1`, strings other
+than `""` or `"1"`, and any other value.
+
+Text-to-image uses the ordinary OpenAI shape:
+
+```http
+POST /v1/images/generations
+Content-Type: application/json
+
+{"model":"seedream-5.0-flash","prompt":"A ceramic cup on a wooden table","size":"1024x1024"}
+```
+
+The upstream response body is returned unchanged, normally
+`{"created":…,"data":[{"url":"…"}]}`. At the direct plugin boundary,
+`/v1/images/generations` is text-only: any `image`, `images`, `image_url`,
+`input_image`, `input_reference`, `reference_images`, `mask` or `markup`
+field, or a multipart file, gets a 400 that names `/v1/images/edits` before
+any upstream call. Magpie v0.1.4916 rewrites an image-bearing public
+`POST /v1/images/generations` to multipart `/images/edits` before invoking
+the plugin, so the public generations 400 is host-owned and this package
+cannot produce it; public callers get the edit behavior instead.
+
+A public edit can arrive as multipart with one file under `image` and any
+additional files under repeated `image[]` parts; core accepts that mixed
+form:
+
+```http
+POST /v1/images/edits
+Content-Type: multipart/form-data; boundary=…
+
+model=gpt-image-2
+prompt=Replace the background with white
+n=1
+size=16:9
+image=@reference.png
+image[]=@second-reference.png
+```
+
+Core forwards one reference as `image`; for two or more it sends repeated
+`image[]` parts instead. It also forwards `model`, `prompt`, `n`, `size`,
+`quality`, and those image parts. It drops standalone `ratio`,
+`aspect_ratio` and `response_format` on this path, so a public caller must
+put a ratio in `size`, for example `size:"16:9"`. A direct plugin caller may
+instead send JSON with strict JPEG/PNG/WebP data URLs; `image` may be a
+string or array, and `images` and `reference_images` add more references:
+
+```json
+{
+  "model": "nano-banana-2",
+  "prompt": "Put the cup on a blue table",
+  "size": "16:9",
+  "quality": "standard",
+  "images": ["data:image/png;base64,..."]
+}
+```
+
+At the direct plugin boundary, each image is limited to 50 MiB and the whole
+request to 64 MiB; plain HTTP(S) references and local paths are refused, not
+fetched. On the public route, core fetches an HTTP(S) reference before
+invoking the plugin; a local path is still rejected. The object form is
+direct-only: `image.mjs` accepts an object whose `data` field is a data: URL,
+such as `{"type":"base64","data":...}`, but core's `imageSources()` ignores
+an object without `url` or `image_url` and returns 400 `an edit needs the
+image to edit`; public callers should send a string or array of strings
+instead. Masks, markup, empty references and malformed data URLs are refused
+before upload. The plugin then uploads every reference through
+`POST /api/v1/media/uploads`, a credential-free PUT to the presigned URL,
+and `/commit`, submits
+`{model,prompt,images:[asset_id…]}` to `/api/v1/media/images/edits`, polls
+the image task, and returns `{"created":…,"data":[{"url":"…"}]}`. A direct
+caller may request `response_format:"b64_json"` to have the asset
+downloaded bounded to 50 MiB and returned as base64; the default is `url`.
+After a task id is known, any polling failure, including a 4xx, 5xx, or
+network error, returns 502 with the task id and says the edit was submitted
+and may still finish; the adapter never submits it again. A validation error
+before submission keeps the upstream status.
+
+Geometry is sent upstream as the nested `output:{aspect_ratio,resolution}`
+object for every model that publishes edit profiles. A public caller puts a
+pixel size, ratio or tier in `size`; a direct caller may also use `ratio`,
+`aspect_ratio` or `resolution`. A pixel size such as `1024x1024` resolves to
+a published edit profile within 1% and up to a 2K longest side, and is sent
+as `output`, never as the pixel string. For `gpt-image-2`,
+`1024x1024` becomes `{aspect_ratio:"1:1",resolution:"1K"}`. A model with
+tiers but no edit profiles, such as `seedream-5.0-flash`, keeps the legacy
+`size` tier (`1K`, `1.5K` or `2K`); at the direct plugin boundary a ratio or
+pixel size on that kind of model gets a 400. No geometry input sends neither
+`output` nor `size`.
+
+At the direct plugin boundary, a size sent with a conflicting ratio or
+resolution is refused with a 400 before upload rather than silently dropping
+one value; conflicting aliases and unsupported standalone ratio/resolution
+pairs also get a 400. Public core instead accepts those extra fields and
+resolves or drops them before the plugin runs: a size tier plus a different
+resolution can become a pixel `size`, a ratio beside a recognized `size` is
+dropped, and conflicting ratio aliases can leave no geometry.
+`gpt-image-2` accepts `low`/`medium`/`high`; quality-only edits on an
+otherwise editable 2.6 catalog row are allowed and reach upstream without a
+size profile. `standard` is the default-equivalent and omitted for Seedream
+and Nano. The `output` wire shape is verified by the vendor CLI capture and
+the zero-cost live schema probe, with mocked transport tests; the resulting
+pixel dimensions of a paid edit, and the visual effect of `quality`, remain
+live-unverified.
+
+The model rows set boolean `capabilities.input.image` and
+`capabilities.output.image`, image-only `modalities`, and add
+`image-edit` to `supported_endpoint_types` only for entries the shared
+predicate admits, so `?kind=image` can list them while a bare `/v1/models`
+chat listing does not. They also carry a
+top-level numeric `max_input_images` for direct plugin consumers. Magpie's
+model serializer does not currently expose that numeric field; the boolean
+image input/output capabilities are the public edit signal.
 
 `models.mjs` is the seed the provider has *before* anyone signs in. Refresh
 it from the live catalog with:
