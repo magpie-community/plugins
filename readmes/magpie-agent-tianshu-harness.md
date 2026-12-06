@@ -39,7 +39,7 @@
 | 能力维度 | 核心体验 |
 | :--- | :--- |
 | **全形态自动发现** | 同步覆盖 Windows 桌面便携模式 `TianshuData\.rivet`、macOS/Linux 桌面安装包探测、桌面端存储设置 `launcher.json`、`RIVET_HOME` 以及平台默认目录，**只装桌面端、没装 CLI 也能自动检出**。 |
-| **保留选模型 + 按软件分渠道** | 在 Magpie **Agents** 页和 `magpie tianshu <model>` 均可直接选模型；同步进天枢时自动按订阅前缀拆分为独立 `*-magpie` 渠道（支持中文前缀独立哈希隔离，也支持 `MAGPIE_TIANSHU_CHANNEL_MODE=single` 合并单渠道），绝不抢占用户手配的 `magpie` 键。 |
+| **保留选模型 + 按软件分渠道 + 原生设置** | 在 Magpie **Agents** 页和 `magpie tianshu <model>` 均可直接选模型，并可在原生设置抽屉中切换分渠道/合并单渠道、排除前缀与自定义目录；默认按订阅前缀拆分为独立 `*-magpie` 渠道（支持中文前缀独立哈希隔离），绝不抢占用户手配的 `magpie` 键。 |
 | **彻底解决缓存遮蔽与私网拦截** | 联动刷新 `config.json` 与 `provider-keys.json`，严格保证 `provider.name === key` 并自动为本地回环 / 局域网网关注入 `endpointNetworkPolicy`；完整收敛 4.1.54 凭据迁移，不触发死循环重写。 |
 | **完整多模态元数据 + 原子无损回滚** | 透传上下文窗口、钳制后 `maxTokens`、视觉 / 视频 / 生图（`supportsVision` / `supportsVideo` / `supportsImageGen`）、推理档位与每百万 token 定价；支持断电恢复日志、跨进程锁重试与一键体检 `doctor`；取消接入或停用插件时无损恢复原有配置。 |
 
@@ -111,7 +111,7 @@ magpie tianshu default                 # 断开接入并无损恢复天枢原有
 
 | 优先级 | 来源 | 典型路径 |
 | :---: | :--- | :--- |
-| **1** | 插件显式覆写 | `MAGPIE_TIANSHU_CONFIG` / `MAGPIE_TIANSHU_HOMES`（支持多路径分隔） |
+| **1** | 插件显式覆写 | 环境变量 `MAGPIE_TIANSHU_CONFIG` / `MAGPIE_TIANSHU_HOMES` > Magpie 界面设置 `custom-homes`（支持多路径分隔） |
 | **2** | 天枢环境变量 | `RIVET_CONFIG_PATH` / `RIVET_HOME` |
 | **3** | 桌面端安装包自动发现 | Windows 便携 `<安装目录>\TianshuData\.rivet`（含中英文注册表扫描，排除受限 `Program Files`）；macOS `/Applications/Tianshu.app`；Linux 桌面二进制 / `.desktop` / Flatpak |
 | **4** | 桌面端存储设置 | `app.tianshu.desktop/launcher.json` 中配置的 `rivetHome` |
@@ -196,13 +196,15 @@ magpie-tianshu restore                # 强制移除托管渠道并恢复天枢�
 magpie-tianshu restore --disconnect   # 恢复天枢原配置并同时断开 connection.json（防止运行中的 Magpie 重新写回）
 ```
 
-### 可选环境变量策略
+### 原生界面设置与环境变量策略
 
-| 环境变量 | 说明 |
-| :--- | :--- |
-| `MAGPIE_TIANSHU_HOMES` / `MAGPIE_TIANSHU_CONFIG` | 显式指定一个或多个天枢 `.rivet` 目录 / `config.json` 路径（最高优先级） |
-| `MAGPIE_TIANSHU_EXCLUDE_PREFIXES` | 逗号分隔的订阅前缀黑名单（如 `beta,lab`），排除不想同步进天枢的分组（显式选中的默认模型仍会保留） |
-| `MAGPIE_TIANSHU_CHANNEL_MODE` | 默认 `split`（按订阅自动分渠道）；设为 `single` 时将所有模型合并至单一 `auto-magpie` 渠道 |
+在 **Magpie `0.1.51xx+`** 中，可直接打开 **Agents → 天枢 Tianshu → Settings** 图形化调整以下选项（也支持 CLI `magpie tianshu <key>`），无需手动配置环境变量；所有设置由 Magpie 原生保留（跨连接/同步/断开与 `magpie-tianshu restore --disconnect` 均不丢失）。若同时配置了对应环境变量，**显式环境变量优先级高于界面设置**（旧版 Magpie 会自动忽略 `agent.settings`，继续通过环境变量正常工作）：
+
+| Magpie 界面设置 (`key`) | 对应环境变量（优先） | 说明 |
+| :--- | :--- | :--- |
+| `channel-mode`（天枢渠道拆分方式） | `MAGPIE_TIANSHU_CHANNEL_MODE` | 默认 `split`（按订阅自动分渠道）；设为 `single` 时将所有模型合并至单一 `auto-magpie` 渠道 |
+| `exclude-prefixes`（排除订阅前缀，高级） | `MAGPIE_TIANSHU_EXCLUDE_PREFIXES` | 逗号分隔的订阅前缀黑名单（如 `beta,lab`），排除不想同步进天枢的分组（显式选中的默认模型仍会保留） |
+| `custom-homes`（自定义天枢 `.rivet` 目录，高级） | `MAGPIE_TIANSHU_HOMES` / `MAGPIE_TIANSHU_CONFIG` | 显式指定一个或多个便携版/自定义 `.rivet` 目录（Windows 用 `;` 分隔，macOS/Linux 用 `:` 分隔），留空则自动发现 |
 
 ---
 
@@ -211,7 +213,7 @@ magpie-tianshu restore --disconnect   # 恢复天枢原配置并同时断开 con
 - **为什么在天枢里切换了自己的内置模型，Magpie 后台刷新目录时没有把我改回去？**
   当你在 Magpie 中没有更换选中模型、仅发生订阅模型列表增删时，桥接会尊重你在天枢内手动切换的模型（除非你所选的托管模型已从 Magpie 下线）。
 - **绿色便携版解压在非标准盘符下检测不到怎么办？**
-  设置环境变量 `MAGPIE_TIANSHU_HOMES`（例如 `<自定义安装目录>\TianshuData\.rivet`）或天枢自带的 `RIVET_HOME`，插件会优先同步该路径。
+  可在 Magpie 的 **Agents → 天枢 Tianshu → Settings → 高级 → 自定义天枢 `.rivet` 目录**中直接填入 `<自定义安装目录>\TianshuData\.rivet`，或设置环境变量 `MAGPIE_TIANSHU_HOMES` / `RIVET_HOME`，插件会优先同步该路径。
 - **卸载插件或 Magpie 异常强退后如何彻底清理？**
   推荐在卸载或停用插件前先执行一次 `magpie tianshu default` 让桥接自动无损还原；若进程被强制终止导致残留，可随时运行 `magpie-tianshu restore --disconnect` 彻底清理托管渠道并断开连接意图。
 - **能否与其他天枢 Magpie 插件同时安装？**
@@ -223,7 +225,7 @@ magpie-tianshu restore --disconnect   # 恢复天枢原配置并同时断开 con
 
 ```bash
 npm run check   # 全模块语法校验
-npm test        # 运行单元与多根生命周期集成测试（Node >= 20）
+npm test        # 运行单元、多根生命周期集成与契约测试（Node >= 20）
 ```
 
 ## 许可与致谢

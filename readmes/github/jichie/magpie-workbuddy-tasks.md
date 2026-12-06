@@ -9,9 +9,9 @@
 复用你在 Magpie 中**已登录**的个人账号，一站式完成成长任务、微信小程序链式任务、运营活动、猫猫旅行、夜猫子、Buddy 盲盒与连登管家，并提供本地可视化看板、北京时间小时排程与 8 个 MCP 智能体工具。
 
 [![GitHub Stars](https://img.shields.io/github/stars/jichie/magpie-workbuddy-tasks?style=flat-square&logo=github&color=f59e0b)](https://github.com/jichie/magpie-workbuddy-tasks/stargazers)
-[![Version](https://img.shields.io/badge/version-0.4.8-10b981?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.4.9-10b981?style=flat-square)](./CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](./LICENSE)
-[![Tests](https://img.shields.io/badge/tests-714%20passing-success?style=flat-square)](#目录与测试)
+[![Tests](https://img.shields.io/badge/tests-722%20passing-success?style=flat-square)](#目录与测试)
 [![Magpie Plugin](https://img.shields.io/badge/magpie-plugin-6366f1?style=flat-square)](https://usemagpie.ai/docs/zh/plugins)
 
 ```bash
@@ -153,8 +153,8 @@ magpie plugin add /path/to/magpie-workbuddy-tasks
 
 - **凭据复用与原子回写**：读取 Magpie 根目录的 `plugin-auth.json`（仅认 `workbuddy` / `workbuddy#xxxxxxxx`）。若 Token 距过期不足 **5 分钟**，自动续期后以 `tmp + rename`（mode `600`）原子回写 6 个核心字段，**与社区对话插件共享同一对 Token，避免互踢下线**。
 - **两段式账号导入 / 导出**：
-  - **导出**（`GET /api/accounts/export`）：生成 Hub 同款 JSON（默认 `secrets=1` 含 Token，对外分享请务必加 `secrets=0`）。
-  - **导入**（`POST /api/accounts/import`）：先预览（`adds / updates / skips / rejects`），确认后智能合并写回 `plugin-auth.json` 并自动备份（跳过无 refresh 或会覆盖未过期新 Token 的旧项）。写回后在插件管理重开关一次即可生效。
+  - **导出**（`GET / POST /api/accounts/export`）：生成 Hub 同款 JSON；**`GET` 与默认请求均自动脱敏**（`GET` 传 `secrets=1` 返回 `405`），仅 `POST` 显式传 `{"secrets": true}` 才包含 Token。
+  - **导入**（`POST /api/accounts/import`）：先预览拿一次性 `previewToken`（`adds / updates / skips / rejects`），确认后凭 `previewToken` 智能合并写回 `plugin-auth.json` 并自动备份（跳过无 refresh 或会覆盖未过期新 Token 的旧项）。写回后在插件管理重开关一次即可生效。
 - **403 / 11140 风控冻结与手动恢复**：命中账号级风控立即停手并写入 `state/frozen.json`，后续批量、排程、签到与连登管家均自动跳过该账号，**绝不自动冷却重试**（防同设备连坐）。确认环境安全后可在看板点「恢复」或调用 `workbuddy_tasks_unfreeze` 解冻（良性业务 403 提示不会误冻结）。
 
 ---
@@ -198,11 +198,12 @@ magpie plugin add /path/to/magpie-workbuddy-tasks
 ## 网络安全与隐私声明
 
 > [!CAUTION]
-> **免密钥端口边界提醒**
-> 看板与全部 HTTP API **无任何鉴权校验**。能访问守护进程端口的人即可触发任务、导出含 Token 的账号 JSON、写入 `plugin-auth.json` 或关闭守护进程。
+> **免密钥端口边界与安全防护说明**
+> 看板与本地接口默认免手填密钥，靠网络边界与请求校验共同保护：
+> - **防 DNS Rebinding & CSRF**：全路由校验 `Host` 白名单（默认仅放行回环地址、局域网/容器纯 IP 及配置了 `dashboardUrl` / `MAGPIE_PUBLIC_URL` / `WB_ALLOWED_HOSTS` 的白名单域名）；全部写接口拦截跨站 `Origin` / `Sec-Fetch-Site` 与 `no-cors text/plain` 简单请求，禁止经 HTTP 修改上游 `host`，且 `GET` 导出永远脱敏。
 > - 默认仅绑定 `127.0.0.1:4390`（被占用时自动顺延最多 +9 或随机端口，以 `state/daemon.json` 为准）。
-> - **严禁将 `4390` 直接暴露到公网或不受信任的局域网**（如 Docker `-p 0.0.0.0:4390:4390`）。
-> - 跨机或 NAS 访问请务必使用 **SSH 端口转发**（以 SSH 本身作为鉴权边界）：
+> - **严禁将 `4390` 直接暴露到公网或不受信任的局域网**（如 Docker `-p 0.0.0.0:4390:4390`）；若自建反代域名访问，请写入插件选项 `dashboardUrl` 或环境变量 `WB_ALLOWED_HOSTS`；如需自定义上游反代地址，请通过启动环境变量 `WB_GROWTH_BASE` / `WB_ALLOWED_UPSTREAM_HOSTS` 配置。
+> - 跨机或 NAS 访问建议使用 **SSH 端口转发**（以 SSH 本身作为鉴权边界）：
 >
 > ```bash
 > ssh -L 4390:127.0.0.1:4390 <user>@<magpie-host>
@@ -249,10 +250,11 @@ magpie plugin add /path/to/magpie-workbuddy-tasks
 | `POST /api/checkin` | `{uids?}` 手动每日签到（返回 `claimed` / `done` / `pending` / `failed`） |
 | `GET /api/streak` | `?uid=<uid>&refresh=0\|1` 只读查询连登状态与全年日历（10 分钟缓存） |
 | `POST /api/streak/run` | `{uids?}` 运行连登管家 |
-| `POST /api/settings` | 更新排程开关、北京时间窗口、默认腿、领奖与间隔设置 |
+| `POST /api/settings` | 更新排程开关、北京时间窗口、默认腿、领奖与间隔设置（禁止修改上游 `host`） |
 | `POST /api/accounts` | 重新扫描 `plugin-auth.json` 并报告账号增删 |
-| `GET /api/accounts/export` | `?realm=cn\|intl&secrets=0\|1&uid=a,b&download=1` 导出账号 JSON |
-| `POST /api/accounts/import` | 预览 / `confirm:true` 两段式合并导入进 `plugin-auth.json` |
+| `GET /api/accounts/export` | `?realm=cn\|intl&uid=a,b&download=1` 导出脱敏账号 JSON（`secrets=1` 拒绝） |
+| `POST /api/accounts/export` | `{realm?, secrets?, uids?, download?}` 导出账号 JSON（默认脱敏，显式 `secrets:true` 含 Token） |
+| `POST /api/accounts/import` | 预览签发 `previewToken` / `confirm:true` 两段式合并导入进 `plugin-auth.json` |
 | `POST /api/account/toggle` | `{uid, tasksEnabled}` 切换账号参与任务开关 |
 | `POST /api/account/unfreeze` | `{uid}` 或 `{uids}` 解除 403 / 11140 冻结 |
 | `GET /api/credits` | `?uid=<uid>&refresh=0\|1` 查询积分余额与套餐包明细（10 分钟缓存） |
@@ -347,7 +349,7 @@ magpie plugin add /path/to/magpie-workbuddy-tasks
 └── tests-e2e/         # 全链路集成测试（假上游 + 可注入时钟）
 ```
 
-运行完整测试套件（零真实网络请求，全量 **714** 个用例）：
+运行完整测试套件（零真实网络请求，全量 **722** 个用例）：
 
 ```bash
 npm test
@@ -362,6 +364,7 @@ npm test
 
 完整更新日志见 **[CHANGELOG.md](./CHANGELOG.md)**：
 
+- **0.4.9**（2026-12-06）：**安全加固** — 新增全路由 `Host` 白名单防 DNS Rebinding、写接口全量 CSRF 守卫（`Origin` / `Sec-Fetch-Site` / 禁止 `no-cors text/plain` / 拒绝 `OPTIONS` 预检）、`X-Frame-Options` / `CSP` 等安全响应头；禁止经 HTTP `POST /api/settings` 改写上游 `host` 并在引擎出口校核官方上游白名单；`/api/accounts/export` 改为默认脱敏（含凭据迁至 `POST`），`/api/accounts/import` 确认写盘强制一次性 `previewToken`。
 - **0.4.8**（2026-12-01）：看板排程小时窗口补全全部 7 条腿并收拢为「常用 4 项（`小程序` / `连登` / `旅行` / `夜猫子`）+ 按需折叠 3 项（`成长` / `活动` / `盲盒`）」，支持留空清除历史残留窗口并在非 `23:00–08:00` 时给出提示（#16）。
 - **0.4.7**（2026-12-01）：修复猫猫旅行自动接力在中途开启时未补探在途/待领猫猫及跨北京零点被清理的问题，看板补充接力 SSE 通知与跨天时间展示，并优化排程小时窗口格式提示（如 `9,21`，#15）。
 - **0.4.6**（2026-11-30）：看板「实时进度」空态新增 Chrome 离线恐龙风格 1-bit 像素小猫跑酷小游戏（透明融入面板、支持跳跃/下蹲/昼夜循环/最高分与 8-bit 音效持久化，轮询不重置对局、任务启动自动卸载，并支持结束后「返回空闲」）。

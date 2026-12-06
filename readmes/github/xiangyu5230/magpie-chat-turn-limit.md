@@ -1,4 +1,6 @@
-# Magpie 100 轮自动压缩插件
+# magpie-chat-turn-limit
+
+Magpie 100 轮自动压缩插件。
 
 版本：**2.2.0** · [MIT 许可证](./LICENSE)
 
@@ -17,7 +19,7 @@ Codex 会在下一次普通模型采样之前执行原生压缩，然后在原�
 先安装 [Magpie](https://github.com/yetone/magpie)，并确保 `magpie` 命令可用，然后执行：
 
 ```sh
-magpie plugin add github:xiangyu5230/magpie-session-turn-limit
+magpie plugin add github:xiangyu5230/magpie-chat-turn-limit
 ```
 
 **默认对 ChatflowsAI、OmniAi、APIKEY、星驰启用 100 轮压缩保护。**
@@ -39,7 +41,7 @@ magpie plugin list --json
 
 无需 `npm install` 或单独启动后台服务。若之前安装过本地单文件版本，请先用
 `magpie plugin rm <旧注册名或路径>` 移除旧注册，避免重复加载。以下命令使用包名
-`magpie-session-turn-limit`；如果你的 Magpie 版本显示了不同注册名，请使用 `plugin list` 列出的名称。
+`magpie-chat-turn-limit`；如果你的 Magpie 版本显示了不同注册名，请使用 `plugin list` 列出的名称。
 
 ## 行为与计数
 
@@ -103,13 +105,13 @@ origin 是协议与主机（及非默认端口）部分，不包含 `/v1` 路径
 例如：
 
 ```powershell
-magpie plugin options magpie-session-turn-limit '{"turnLimit":100}'
+magpie plugin options magpie-chat-turn-limit '{"turnLimit":100}'
 ```
 
 例如只对另一家服务商生效，将 `my-provider-id` 替换为 Magpie 中实际配置的服务商 ID：
 
 ```powershell
-magpie plugin options magpie-session-turn-limit '{"providers":["my-provider-id"],"origins":[],"turnLimit":100}'
+magpie plugin options magpie-chat-turn-limit '{"providers":["my-provider-id"],"origins":[],"turnLimit":100}'
 ```
 
 `providers` 和 `origins` 是完整值匹配列表，两者是“或”关系；显式空列表不匹配该项。
@@ -144,8 +146,8 @@ Magpie 在响应 middleware 之前记录上游用量。插件没有额外发起�
 ## 停用
 
 ```powershell
-magpie plugin off magpie-session-turn-limit
-magpie plugin rm magpie-session-turn-limit
+magpie plugin off magpie-chat-turn-limit
+magpie plugin rm magpie-chat-turn-limit
 ```
 
 只需临时停用时执行第一条；第二条移除注册。保留 `state` 可在重新启用时延续计数。
@@ -155,8 +157,8 @@ magpie plugin rm magpie-session-turn-limit
 单元测试仅需现代 Node.js（建议 22 或更新版本），无第三方 npm 依赖：
 
 ```sh
-git clone https://github.com/xiangyu5230/magpie-session-turn-limit.git
-cd magpie-session-turn-limit
+git clone https://github.com/xiangyu5230/magpie-chat-turn-limit.git
+cd magpie-chat-turn-limit
 npm test
 ```
 

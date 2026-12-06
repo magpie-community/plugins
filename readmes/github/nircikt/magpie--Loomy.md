@@ -101,6 +101,22 @@ magpie plugin list            # 应看到 loomy (讯飞 Loomy (native))
 | `openresty 504` | 上游网关超时，宿主会换号重试 |
 | 首字几十秒 | 上游容量；同时段换模型对照可确认 |
 | `100002` / `401` | session 过期，重新登录 |
+| 日志里 `团队身份同步失败（不影响目录）` 反复出现 | 宿主进程内对 `loomyad.xunfei.cn` 的 DNS/连接间歇性失败（裸 Bun 同刻正常）。0.2.1 起这只是 warn、目录照常走缓存；可设 `LOOMY_PROXY=http://127.0.0.1:7897` 让失败的那次重试走代理（见下） |
+
+### 宿主内 DNS 间歇性失败（0.2.1）
+
+实测（2026-12-06）：magpie 插件宿主进程内对 `loomyad.xunfei.cn` 的解析/连接会
+**间歇性失败**（`getaddrinfo ENOTFOUND` 或 20 秒超时），而同一刻裸 Bun / PowerShell
+完全正常；单次爆发最长 20 秒 128 条报错。插件侧 0.2.1 已把影响压到最小：
+
+- 目录缓存优先：缓存命中**零网络请求**；身份接口失败只 warn，不再让整份目录挂掉；
+- 只读 GET / 聊天在**连接层失败**时有界重试一次；
+- 可选兜底：设 `LOOMY_PROXY=http://127.0.0.1:7897`（换成你的代理地址）后，
+  失败的那次重试会走代理，由代理侧解析域名、绕开宿主 DNS。
+
+根治在宿主侧：`~/.config/magpie/settings.json` 的 `proxy` 字段置为完整 URL
+（如 `http://127.0.0.1:7897`）后经 `start-magpie.cmd proxy` 重启，宿主会像
+magpie 主进程一样走代理（KNOWN_ISSUES 陷阱 #7/#25）。
 
 ## 安全
 

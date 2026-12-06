@@ -115,6 +115,7 @@ for `api.deepai.org`; with the env vars set, sign-in and quota worked immediatel
 |---|---|---|
 | `403` / `email_unverified` | e-mail not verified | click the verification link DeepAI sent you |
 | `401` | key invalid (re-login rotates it) | sign in to the desktop app again, or paste the new key |
+| `401` "not available with a VPN" / `not_available` | **exit-IP risk control** (since Dec 2025: datacenter/proxy IPs are rejected; the same key gets `auth_required` — normal — from a residential exit and `not_available` from a datacenter one) | **not a sign-in failure, do not re-login** — switch your proxy to a residential exit (home/broadband ISP). Plugin ≥0.2.9 passes the wording through and stops marking the account |
 | `302`/`401` right after a successful web login | stale credential | re-read the desktop credential file |
 | `426` "This version … no longer supported" | upstream raised the lane version | `laneVersion: "auto"` (the default since 0.2.1) re-probes it automatically; older plugin versions need an update |
 | `400` "This request is not one DeepAI Code sends." | old plugin (pre-0.2.1) tripping the upstream client check — on Node hosts it was the default `user-agent: node` | update the plugin to 0.2.1+ |

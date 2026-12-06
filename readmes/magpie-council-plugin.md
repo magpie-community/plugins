@@ -9,10 +9,11 @@
     <a href="#mcp-tools--presets">MCP Tools</a> ·
     <a href="#native-magpie-page-plugin">Magpie Plugin</a> ·
     <a href="#data-and-security">Security</a> ·
+    <a href="CHANGELOG.md">Changelog</a> ·
     <a href="PUBLISHING.md">Publishing</a>
   </p>
   <p>
-    <img src="https://img.shields.io/badge/version-0.2.18-3b5fe0?style=flat-square" alt="Version 0.2.18">
+    <img src="https://img.shields.io/badge/version-0.2.20-3b5fe0?style=flat-square" alt="Version 0.2.20">
     <img src="https://img.shields.io/badge/Go-1.26%2B%20·%20Zero%20CGO-00ADD8?style=flat-square" alt="Go Zero CGO">
     <img src="https://img.shields.io/badge/Magpie-%3E%3D0.1.1340-6366f1?style=flat-square" alt="Magpie >=0.1.1340">
     <img src="https://img.shields.io/badge/license-MIT-10b981?style=flat-square" alt="MIT License">
@@ -33,6 +34,10 @@ Every request goes strictly through your local Magpie gateway (`http://127.0.0.1
 - **Best-of-N opening drafts** — pass `--drafts 2` (or the MCP `drafts` field) to generate N blind openings per seat; the same seat picks its strongest draft with a one-line rationale, and every draft is kept for audit. Calls per seat become N+1, so this is opt-in for decisions worth the cost.
 - **Rubric-scored verdicts** — pass `--criteria "security=40,performance=30,maintainability=30"` (or the MCP `criteria` field); the judge must score every criterion 0–10 with a rationale, and the scores ship with the ledger, transcript, report, and ADR.
 - **Ed25519 verdict signatures** — `--sign-key` (or `MAGPIE_COUNCIL_SIGN_KEY`) signs the completed session; `magpie-council verify <id>` re-checks the canonical JSON and reports the key fingerprint. Pin the expected signer out of band with `--expect-fingerprint SHA256:...` (or `--expect-public-key`) so a rewritten `session.json` cannot swap in a different key. Sign after final claim sign-off; any later edit invalidates the signature instead of silently passing.
+- **Archive health** — the dashboard's rail has one entry that audits the newest N completed sessions and shows pass/fail, error counts, and a per-session list; clicking a failure jumps straight into that session's audit panel. It reuses the same per-session policy as the panel, so the two views never disagree.
+- **Audit gate everywhere** — `magpie-council audit` (and the `council_audit` MCP tool) checks the session signature + pin, approval-signature coverage and operator pins, per-claim evidence and `file:line` sources, sign-off, rubric completeness, and quorum. `audit --all` runs the same policy over the whole archive and prints a pass/fail table with per-session failures, so a team can gate on the entire decision history, not one file. It accepts an exported `session.json`, so CI can gate an artifact; the dashboard exposes the same report in one click.
+- **Opt-in URL evidence checks** — `audit --check-urls` (and MCP `check_urls`) fetches each cited URL once, strips markup, and records whether the quote actually appears on the page. It is off by default, capped (2 MiB body, 10 s timeout, 3 redirects, 20 URLs), refuses private/loopback/link-local addresses after DNS resolution, and supports a host allow list. Results are cached in `source-check.json` next to the session, so the dashboard can show them without ever fetching on its own. `--require-url-sources` turns a miss into a gate failure.
+- **Offline-verifiable receipt bundle** — `magpie-council bundle <session_id> --out receipt.zip` packages `session.json`, the ADR, the transcript, the audit report, and a SHA-256 manifest. `bundle verify receipt.zip --expect-fingerprint SHA256:...` re-checks every hash and the Ed25519 signature without the original data directory. Add `--sign-key` when building to seal the manifest itself (`--require-manifest-signature` / `--expect-manifest-fingerprint` on verify), so derived files such as `adr.md` cannot be rewritten together with their hashes.
 - **Hard cost budget** — pass `--max-cost 0.25` (or MCP `max_cost_usd`) to cap a run in USD. Every paid call reserves a conservative upper bound before it starts; unpriced models are excluded from selection, and if the next call cannot be reserved the run stops and persists the partial session instead of overspending.
 - **Auditable decision ledger** — every claim carries verbatim evidence, verified against the named seat's statement and tagged with the earliest round that supports it. The judge marks adopt / revise / hold, a human can override any claim, and every decision/note is appended to an approval history with operator, timestamp, and source. The ledger is rendered into `transcript.md`, `report.html`, and the `claims` CLI.
 - **Unleash each model's full capacity** — Session ingestion scales to the **strongest** participating model's `context_window` (up to 160k runes in `deep` mode); only smaller-window seats get per-call 70%/30% head+tail smart slicing instead of dragging down the entire council.
@@ -163,7 +168,12 @@ magpie-council session <session_id> --report
 magpie-council claims <session_id>
 
 # Record a human decision on claims; it is persisted beside the judge's call
-magpie-council claims <session_id> --operator alice --decide C2=approve --decide C3=hold --note "verified in staging"
+magpie-council claims <session_id> --operator alice --operator-key ~/.config/magpie-council/alice.key \
+  --decide C2=approve --decide C3=hold --note "verified in staging"
+# `verify` also reports approval-signature coverage and fails on tampered approvals
+magpie-council verify <session_id> --expect-fingerprint SHA256:...
+# Audit gate for CI: exit non-zero on unverified evidence, missing sign-off, or a bad signature
+magpie-council audit <session_id> --require-signature --require-sign-off --require-evidence --min-evidence-ratio 1
 magpie-council claims <session_id> --decide C2=          # clear an operator override
 
 magpie-council claims <session_id> --json
@@ -207,6 +217,37 @@ magpie-council verify <session_id>
 
 # Pin the signer out of band (use the fingerprint printed by keygen)
 magpie-council verify <session_id> --expect-fingerprint SHA256:<fingerprint>
+
+# CI gate: unsigned claims, unverified quotes, or a bad signature exit non-zero
+magpie-council audit <session_id> --require-signature --require-sign-off \
+  --require-evidence --expect-fingerprint SHA256:<fingerprint>
+
+# Pin each operator's key and require two distinct approvers
+magpie-council audit <session_id> --require-signed-approvals \
+  --expect-operator alice=SHA256:... --expect-operator bob=SHA256:... \
+  --require-distinct-operators 2
+
+# Batch-audit the whole archive (team hygiene / release readiness)
+magpie-council audit --all --require-signature --require-evidence
+magpie-council audit --all --limit 50 --json
+
+# Adopt today's findings as the baseline, then gate only on new regressions
+magpie-council audit --all --write-baseline .audit-baseline.json
+magpie-council audit --all --baseline .audit-baseline.json --fail-on-new
+
+# Audit an exported artifact without the local data directory
+magpie-council audit --session-file ./session.json \
+  --require-signature --require-evidence
+
+# Opt-in URL evidence: fetch cited pages and check the quote is really there
+magpie-council audit <session_id> --check-urls --allow-url-hosts docs.example.com
+magpie-council audit <session_id> --require-url-sources   # gate on a miss
+
+# Ship a receipt: session + ADR + transcript + audit + sealed SHA-256 manifest
+magpie-council bundle <session_id> --out receipt.zip --sign-key ~/.config/magpie-council/ed25519.key
+magpie-council bundle verify receipt.zip \
+  --require-manifest-signature --expect-manifest-fingerprint SHA256:... \
+  --expect-fingerprint SHA256:...
 ```
 
 ## MCP Tools & Presets
@@ -218,6 +259,7 @@ magpie-council verify <session_id> --expect-fingerprint SHA256:<fingerprint>
 | `council_providers` | List enabled Magpie providers, custom display names, routing groups, models, context windows, and quota health | `provider` (ID, display name, or substring) |
 | `council_debate` | Convene a new debate or continue an existing `session_id` (supports 12s progress heartbeats and `async: true` background execution) | `topic`, `provider`, `all_models`, `seats`, `models`, `mode`, `preset`, `cost_preference`, `context`, `context_files` (supports `:start-end`), `max_context_runes`, `criteria`, `drafts`, `max_cost_usd`, `session_id`, `follow_up`, `async` |
 | `council_session` | Poll running progress (including live lock & orphan recovery hints) or fetch the final verdict, `report.html` path, and optional verbatim transcript | `session_id`, `include_transcript`, `round` |
+| `council_audit` | Gate a persisted verdict on signature validity/pin, approval-signature coverage, per-claim evidence, sign-off, and rubric completeness | `session_id`, `strict`, `require_signature`, `require_sign_off`, `require_evidence`, `require_signed_approvals`, `operator_pins`, `require_distinct_operators`, `require_rubric`, `min_evidence_ratio`, `expect_fingerprint` |
 
 ### Modes & Presets
 
@@ -281,6 +323,7 @@ The native page plugin in [`magpie-plugin/`](magpie-plugin) follows Magpie's `ki
 | `MAGPIE_COUNCIL_ALLOWED_ROOTS` | *(unrestricted)* | Optional colon-separated allowlist restricting which root directories `context_files` may read |
 | `MAGPIE_COUNCIL_SIGN_KEY` | *(unset)* | Optional Ed25519 key file; completed sessions are signed automatically |
 | `MAGPIE_COUNCIL_OPERATOR` | `$USER` | Default operator name recorded in claim approval history |
+| `MAGPIE_COUNCIL_OPERATOR_KEY` | *(unset)* | Optional Ed25519 key that signs each claim approval, binding it to the claim content |
 | `MAGPIE_COUNCIL_BIN` | Auto-resolved | Explicit path to the `magpie-council` binary used by `magpie-plugin/index.mjs` |
 
 ## Data and Security

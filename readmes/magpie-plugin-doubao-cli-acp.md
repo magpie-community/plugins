@@ -191,7 +191,7 @@ magpie plugin options /path/to/magpie-plugin-doubao-cli-acp '{"autoApprove":"wor
 | `permissionMode` | `"auto"` | 传给 `doubao acp serve --permission-mode`：`default` / `auto` / `plan` / `bypass_permissions` |
 | `autoApprove` | `"workspace"` | `none` / `read` / `workspace` / `all`，见下 |
 | `allowDelete` | `false` | workspace 模式下是否允许删除 cwd 内文件 |
-| `effort` | `""` | 推理强度：`none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max` |
+| `effort` | `""` | 默认推理强度。通常不用设：模型菜单里选的档位会随请求发过来（`reasoning_effort` 或 magpie 的 `X-Magpie-Effort` 头），这里只是没选时的兜底 |
 | `model` | `""` | 启动时 `--model`，通常不用；模型由 magpie 请求里的 model 决定 |
 | `webCookie` | `""` | 豆包网页 Cookie（`sessionid=…`），只用于额度；登录向导会写入本地凭据文件 |
 | `contextWindow` | `200000` | 声明给 agent 的上下文窗口 |

@@ -2,17 +2,58 @@
 
 [English](#english) · **中文**
 
-把 **Today 桌面客户端**（国内版 Today CN / 国际版 Today Global）逆向复用成 OpenAI / Anthropic 兼容接口的
+把 **Today 桌面客户端**（国内版 Today CN / 国际版 Today Global）复用成 OpenAI / Anthropic 兼容接口的
 Magpie 插件。一个插件、两个供应商（`today`、`today-global`），各自登录、各自显示状态。
 桥随 Magpie 启动和退出；令牌由 Magpie 保存并自动续期，**桌面客户端不需要一直开着**。
 
-> Today 没有公开的模型 API。本项目通过分析 Electron 客户端（`app.asar`）并用 CDP 抓包得到真实接口。
+---
 
-> 项目现状、实现要点与排障见 [HANDOFF.md](HANDOFF.md)。
+## 三步用上
+
+### 1. 装 Node.js，登录 Today 桌面端
+
+- 装 [Node.js](https://nodejs.org) 22 或更高，装完**重启 Magpie**（它要能找到 `node.exe`）。
+- 装 **Today 桌面客户端**（国内版和/或国际版），并**登录一次**。插件要读它的会话令牌。
+
+### 2. 在 Magpie 里安装本插件
+
+1. Magpie → 顶部「**插件**」→「**发现**」
+2. 滚到页面底部「**已有想装的？**」
+3. 输入框填：`today-magpie-bridge`
+4. 点「**安装**」，等提示「已安装」
+5. 切到「已安装」，确认它是「**开启**」
+
+> 也可以填 `github:duruoxian/today-magpie-bridge`。
+
+### 3. 在供应商页点一次「登录」
+
+打开「**供应商**」：
+
+- **Today CN** → 点「登录」（读一次国内版桌面端的会话令牌）
+- **Today Global** → 点「登录」（读一次国际版的）
+
+两个版本用哪个就登哪个，不用都登。之后令牌由 Magpie 自动续期，桌面客户端可以关掉。
+
+### 4. 给 agent 选模型
+
+Magpie →「Agent」→ 选要用的 agent（ZCode / Claude Code / Codex / opencode 等）→
+模型选 `today/<模型>` 或 `today-global/<模型>`。
+
+命令行用户也可以在装完后跑一次 `magpie sync`，把 Magpie 的模型同步进各 agent 的配置。
+
+> 全程不需要手敲 `magpie plugin add` / `magpie plugin login`——界面里都有。
+
+## 验证
+
+```bash
+magpie providers                 # 应看到 Today CN / Today Global
+magpie provider today            # 显示已登录和模型列表
+magpie provider test today       # 真实发一条请求
+```
 
 ## 功能
 
-- **一个插件两个供应商**（和 WorkBuddy 插件同款）：
+- **一个插件两个供应商**：
 
   | 供应商 id | 名称 | 客户端 | API |
   |---|---|---|---|
@@ -32,24 +73,14 @@ Magpie 插件。一个插件、两个供应商（`today`、`today-global`），�
   （Complex tasks / Scheduled Tasks / Daily Brief / Memory Updates / Cloud Computer），
   数据来自 `GET /v1/pricing/status`。
 
-## 安装
-
-**前提**：Windows（读桌面端凭据走 DPAPI），机器上有 **Node.js ≥ 22**（桥由 `node` 启动，见 `src/sidecar.mjs`）。
+## 命令行安装（可选）
 
 ```bash
-# 1. 桌面端先登录一次（国内版和/或国际版）
-# 2. 从 GitHub 安装插件
-magpie plugin add https://github.com/duruoxian/today-magpie-bridge
-
-# 3. 分别登录（各读一次桌面端会话令牌）
-magpie plugin login today
-magpie plugin login today-global
-
-# 4. 同步模型
+magpie plugin add today-magpie-bridge
+magpie plugin login today          # 国内版
+magpie plugin login today-global   # 国际版
 magpie sync
 ```
-
-然后在 ZCode / OpenCode 等客户端里选 `today/<模型>` 或 `today-global/<模型>`。
 
 > 更新插件后的顺序：重装 → 重启 Magpie → `magpie sync` → 实测。Magpie 有时会沿用旧的内存副本。
 
@@ -70,6 +101,8 @@ api.todayai.cn（国内）  /  api.today.ai（国际）
 ```
 
 ## 逆向结论
+
+> Today 没有公开的模型 API。本项目通过分析 Electron 客户端（`app.asar`）并用 CDP 抓包得到真实接口。
 
 | 用途 | 请求 |
 |---|---|
@@ -128,7 +161,7 @@ api.todayai.cn（国内）  /  api.today.ai（国际）
 ## 卸载
 
 ```bash
-magpie plugin rm https://github.com/duruoxian/today-magpie-bridge
+magpie plugin rm today-magpie-bridge
 ```
 
 ## 声明
@@ -141,7 +174,16 @@ magpie plugin rm https://github.com/duruoxian/today-magpie-bridge
 
 *Optional. The Chinese section above is the primary documentation.*
 
-A Magpie plugin that reverse-engineers the **Today desktop client** (Today CN / Today Global) into
+### Three steps
+
+1. Install **Node.js 22+** and the **Today desktop client** (CN and/or Global), and sign in to the client once. Restart Magpie after installing Node.
+2. Magpie → **Plugins** → **Discover** → **Have one in mind?** → `today-magpie-bridge` → **Install**. (`github:duruoxian/today-magpie-bridge` works too.)
+3. Open **Providers** and press **Sign in** on Today CN and/or Today Global — it reads the desktop session token once; Magpie renews it after that.
+4. Magpie → **Agent** → pick `today/<model>` or `today-global/<model>`. `magpie sync` does the same for CLI users.
+
+No `magpie plugin add` or `magpie plugin login` needed — the UI covers both.
+
+A Magpie plugin that turns the **Today desktop client** (Today CN / Today Global) into
 OpenAI- and Anthropic-compatible endpoints. One plugin, two providers (`today`, `today-global`),
 each with its own sign-in state. The bridge starts and stops with Magpie; tokens are stored and
 renewed by Magpie, so **the desktop client does not need to stay open**.
@@ -170,10 +212,10 @@ renewed by Magpie, so **the desktop client does not need to stay open**.
   breakdown (Complex tasks / Scheduled Tasks / Daily Brief / Memory Updates / Cloud Computer),
   read from `GET /v1/pricing/status`.
 
-### Install
+### Command line (optional)
 
 ```bash
-magpie plugin add https://github.com/duruoxian/today-magpie-bridge
+magpie plugin add today-magpie-bridge
 magpie plugin login today
 magpie plugin login today-global
 magpie sync
@@ -251,7 +293,7 @@ There is **no** OpenAI-style `/v1/chat/completions` upstream (404) and **no** fu
 ### Uninstall
 
 ```bash
-magpie plugin rm https://github.com/duruoxian/today-magpie-bridge
+magpie plugin rm today-magpie-bridge
 ```
 
 ### Disclaimer

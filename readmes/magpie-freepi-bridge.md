@@ -4,21 +4,54 @@
 
 **简体中文** · [English](README.en.md)
 
-把 [FreePi](https://freepi.ai) 的免费额度接进 [Magpie](https://usemagpie.ai)，让 Claude Code、Codex、opencode 等任何 agent 都能选到 FreePi 的模型。
+把 [FreePi](https://freepi.ai) 的免费额度接进 [Magpie](https://usemagpie.ai)：装好插件，Claude Code、Codex、ZCode、opencode 等 agent 直接选 FreePi 的模型。
 
+---
+
+## 三步用上
+
+### 1. 装 Node.js 22.19+
+
+到 [nodejs.org](https://nodejs.org) 装 LTS 版，一路下一步。装完**重启 Magpie**（否则它看不到 `node.exe`）。
+
+### 2. 登录 FreePi（只需一次）
+
+打开 PowerShell / 终端：
+
+```powershell
+npx -y free-pi-cli@latest
 ```
-agent ──► Magpie ──► 本地桥 127.0.0.1:18442/v1 ──► api.freepi.ai/v1
+
+首次依次：接受条款 → 浏览器登录（GitHub / Google / 邮箱都行）→ 回到终端能对话即成功。然后 `Ctrl+C` 退出。登录态存在 `~\.free-pi\agent\credentials.json`，以后不用再登。
+
+### 3. 在 Magpie 里安装本插件
+
+1. Magpie → 顶部「**插件**」→「**发现**」
+2. 滚到页面底部「**已有想装的？**」
+3. 输入框填：`magpie-freepi-bridge`
+4. 点「**安装**」，等提示「已安装」
+5. 切到「已安装」，确认它是「**开启**」
+
+> 不要用搜索框找——npm 搜索索引对新包有延迟。直接填包名最稳。也可以填 `github:duruoxian/freepi-magpie-bridge`。
+
+装好后打开「**供应商**」：**FreePi 已经出现，显示「已登录」，自动带出当前账号的免费模型**。不需要 `magpie provider add`，也不用填任何 key——插件自己声明供应商、自己生成并保管本机密钥。
+
+### 4. 给 agent 选模型
+
+- **ZCode**：Magpie →「Agent」→ ZCode → 选 `freepi/deepseek-v4.1-flash`；重启一次 ZCode，在它的模型列表里选同一项。
+- **Claude Code / Codex / opencode**：同样在 Magpie 的「Agent」页点选，或 `magpie claude freepi/glm-5.3-flash`。
+
+在 agent 里发一句话，能回就通了。
+
+---
+
+## 验证
+
+```bash
+magpie providers        # 应看到 FreePi
+magpie provider freepi  # 显示已登录和模型列表
+magpie provider test freepi   # 真实发一条请求
 ```
-
-> [!WARNING]
-> **FreePi 的服务条款不允许这样用。** 它的免费推理由自家 CLI 里的广告支撑，条款 §2/§6 禁止用技术手段绕过广告、用量控制或终端 harness，也禁止通过未授权的 API、代理或逆向端点直接取推理。本桥正是直接调用它的 API、不上报广告展示，**可能让账号被降级到 abuse 档（回注入指令/只给通知）或被封禁**。请自行确认你有权这样使用；商用或公开分发前应先取得 FreePi 的书面许可。
->
-> FreePi 的条款还说明它会用会话轨迹训练模型，并可能共享或出售这些数据。选择免费模型前请知悉这一点。
-
-- 插件负责两件事：**随 Magpie 启停本地桥**，并**声明 FreePi 供应商**——装好即已登录，不用手工 `magpie provider add`。
-- 桥的访问密钥由插件生成、存在 Magpie 数据目录，只交给 Magpie；桥除 `/health` 外每条路由都校验它，并拒绝非回环 `Host` 和任何带 `Origin` 的请求——浏览器页面和本机其它程序都用不了你的额度。
-- 桥每次请求都从 free-pi-cli 的登录态现读 token：**重新登录后自动生效**，插件里不需要填任何密钥。
-- 只监听 `127.0.0.1`，不对外暴露；请求体和响应（流式、`tool_calls`、`reasoning_content`）原样透传。
 
 ## 需要什么
 
@@ -26,41 +59,14 @@ agent ──► Magpie ──► 本地桥 127.0.0.1:18442/v1 ──► api.free
 | --- | --- |
 | Node.js ≥ 22.19 | `node -v` |
 | Magpie | 已安装并能打开设置页 |
-| free-pi-cli | 已登录：`npx -y free-pi-cli@latest`，能进对话即可 |
-
-## 安装
-
-```bash
-magpie plugin add github:duruoxian/freepi-magpie-bridge
-# 或从 npm：magpie plugin add magpie-freepi-bridge
-```
-
-打开 Magpie 设置页，`FreePi` 供应商已经出现并显示「已登录」，模型目录由桥自动拉取。
-
-## 验证
-
-```bash
-magpie providers                       # 应看到 FreePi
-magpie provider freepi                 # 9 个模型，状态 signed in
-magpie provider test freepi            # 真实发一条 chat 请求
-```
-
-给某个 agent 用：
-
-```bash
-magpie opencode freepi/deepseek-v4.1-flash
-magpie claude freepi/glm-5.3-flash
-```
+| free-pi-cli | 已登录：`npx -y free-pi-cli@latest` |
+| agent（可选） | ZCode、Claude Code、Codex、opencode 等 |
 
 ## 模型
 
-默认只列**每日免费额度**内的模型（以 `magpie provider freepi` 为准，模型会变）。
-需要积分的模型（例如 `kimi-k3.1-pro`）默认不列出，直接请求会返回 `403 model_requires_credits`。
-想连积分模型一起列出，在插件环境里设：
+默认只列**每日免费额度**内的模型（以 `magpie provider freepi` 为准，模型会变）。需要积分的模型默认不列，直接请求会返回 `403 model_requires_credits`。想连积分模型一起列出，在插件环境里设 `FREEPI_BRIDGE_INCLUDE_PREMIUM=1`。
 
-```bash
-FREEPI_BRIDGE_INCLUDE_PREMIUM=1
-```
+免费通道是**账号级 5 次请求/小时**；对 agent 来说很紧，长期用建议 `/buy-credits`。
 
 ## 配置
 
@@ -91,21 +97,23 @@ node bridge.mjs
 
 | 现象 | 原因 | 处理 |
 | --- | --- | --- |
+| 供应商页没有 FreePi | 插件没开 | 插件页确认「开启」，重启 Magpie |
 | 桥返回 `503 free-pi 未登录` | free-pi-cli 没有登录态 | 跑一次 `npx -y free-pi-cli@latest` 登录 |
 | `401 invalid or expired token` | 登录过期 | 同上，重新登录后桥会自动用新 token |
-| 桥返回 `401 缺少或错误的访问密钥` | 请求没带 bridge.key | 用插件安装；手动调用时带上 `Authorization: Bearer <bridge.key>` |
-| 桥返回 `403 拒绝非回环 Host` / `拒绝带 Origin` | 浏览器页面或反代在调桥 | 这是有意的：只允许本机 Magpie 直连 |
+| `401 缺少或错误的访问密钥` | 请求没带 bridge.key | 把插件关一下再开；仍不行就重装插件 |
+| `403 拒绝非回环 Host` / `拒绝带 Origin` | 浏览器页面或反代在调桥 | 这是有意的：只允许本机 Magpie 直连 |
 | `403 model_requires_credits` | 该模型要积分 | 换 flash 系列免费模型 |
 | `403 image_input_not_allowed` | FreePi 只收纯文本 | 去掉图片、附件 |
-| Magpie 连不上 18442 | 桥没起来 | 确认插件是 on（`magpie plugin list`），或手动 `node bridge.mjs` |
-| 模型列表里没有想要的 | 供应商没勾选 | `magpie provider models freepi +模型名` |
+| `429 hourly_ceiling` | 免费通道 5 次/小时用完了 | 等一小时，或 `/buy-credits` |
+| ZCode 里选不到 freepi | ZCode 启动时读模型列表 | 重启 ZCode；在 Magpie 供应商页确认模型没被取消 |
+| Magpie 连不上 18442 | 桥没起来 | 确认插件是 on，或手动 `node bridge.mjs` |
 
-## 说明
+## 说明与风险
 
-- **服务条款**：本桥绕过了 FreePi CLI 的广告与 harness，直接调用其 API，这违反 FreePi 条款（§2、§6）。账号可能被降级或封禁，风险自负；公开分发前请先取得 FreePi 的书面许可。
+- **服务条款**：本桥绕过了 FreePi CLI 的广告与 harness，直接调用其 API，这违反 FreePi 条款（§2、§6）。账号可能被降级到 abuse 档或封禁，风险自负；公开分发或商用前请先取得 FreePi 的书面许可。
 - **数据**：FreePi 条款说明会使用会话轨迹训练模型，并可能共享或出售这些数据。
-- 账号额度、条款、数据处理规则都以 FreePi 为准：<https://freepi.ai>。
-- 桥读的是你本机的 `~/.free-pi/agent/credentials.json`，等同密码，别提交、别外发。
+- **本机密钥**：桥除 `/health` 外每条路由都要 `Authorization: Bearer <bridge.key>`，并拒绝非回环 Host 和任何带 Origin 的请求；浏览器页面和本机其它程序用不了你的额度。密钥在 `~/.config/magpie/freepi/bridge.key`（0600），别外发。
+- **登录凭证**：`~/.free-pi/agent/credentials.json`，等同密码，别提交、别外发。
 
 ## License
 

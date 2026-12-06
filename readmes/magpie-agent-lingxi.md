@@ -43,6 +43,26 @@ magpie once: the plugin creates its detection marker on first run.
 1. In magpie: **Agent → WPS 灵犀 → switch it on, pick a model**.
 2. That is all. In 灵犀: **选择其他模型 → 自定义模型 → `magpie/<model>`**.
 
+### Reasoning effort (深度思考)
+
+灵犀 asks its models to reason at a level, one of `minimal`, `low`, `medium`,
+`high`, `xhigh` and `max` (its edit-model dialog's 深度思考; `default` is the
+level the model picks, 关 turns reasoning off). magpie's gateway takes the same
+level from a chat request and fits it to the model, so the plugin only has to
+write it into the entries it syncs. The 灵犀 row on magpie's Agents page
+therefore carries magpie's **effort** field:
+
+- **A level picked there** is written into every model the plugin syncs, so
+  灵犀 asks for it on every turn.
+- **Nothing picked** (the field's empty first entry) follows whatever 灵犀
+  itself holds for each model: set 深度思考 in 灵犀's edit-model dialog and the
+  sync keeps it.
+- `LINGXI_REASONING_EFFORT=high` (or `none` to turn reasoning off) overrides
+  both for the daemon's lifetime.
+
+A level a model has no entry for goes to the nearest one it does (magpie's own
+fit), and a model that doesn't reason keeps its reasoning off.
+
 The debug port can only be passed when 灵犀 starts. The plugin therefore adds
 `--remote-debugging-port=9222` to the shortcuts that start 灵犀 (desktop, Start
 menu, taskbar, startup folder and the Run key), so a normal start opens the port
