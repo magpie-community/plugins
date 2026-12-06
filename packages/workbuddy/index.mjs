@@ -2356,6 +2356,128 @@ function unsaid(res) {
   return new Response(body, { status: res.status, statusText: res.statusText, headers })
 }
 
+// cutShort follows a streamed Chat reply the way zed's chatSaid does
+// (#91): which choices said something, which tool calls were begun, and
+// which choices finished. A reply cut short after it said something, with
+// no tool call left open, ends sealed; anything else stays an error, as
+// it came.
+function cutShort() {
+  const said = new Set() // a choice that said content or reasoning
+  const calls = new Map() // a choice's tool call, by choice and call index, to its arguments so far
+  const done = new Set() // a choice with a named finish_reason
+  let meta
+  let ended = false // data: [DONE] seen
+  const parses = (s) => {
+    try {
+      JSON.parse(s)
+      return true
+    } catch {
+      return false
+    }
+  }
+  return {
+    see(ev) {
+      if (!ev || typeof ev !== "object") return
+      meta ??= { id: ev.id, created: ev.created, model: ev.model }
+      for (const c of Array.isArray(ev?.choices) ? ev.choices : []) {
+        const i = c?.index ?? 0
+        const d = c?.delta ?? {}
+        if (typeof d.content === "string" && d.content) said.add(i)
+        if ((typeof d.reasoning_content === "string" && d.reasoning_content) || (typeof d.reasoning === "string" && d.reasoning)) said.add(i)
+        for (const tc of Array.isArray(d.tool_calls) ? d.tool_calls : []) {
+          const key = `${i}:${tc?.index ?? 0}`
+          const at = calls.get(key) ?? { choice: i, args: "" }
+          if (typeof tc?.function?.arguments === "string") at.args += tc.function.arguments
+          calls.set(key, at)
+        }
+        // WorkBuddy sends finish_reason: "" on every delta; only a named
+        // reason ends the choice (as coalesced reads it)
+        if (typeof c?.finish_reason === "string" && c.finish_reason) done.add(i)
+      }
+    },
+    sawDone() {
+      ended = true
+    },
+    // the frames that end the reply cut short, or [] when it ended as it
+    // should, or must fail as it came: nothing said, or a tool call whose
+    // arguments never closed (a half-written call must not be promoted)
+    end() {
+      if (ended) return []
+      const left = [...new Set([...said, ...[...calls.values()].map((at) => at.choice)])].filter((i) => !done.has(i)).sort((a, b) => a - b)
+      if (!left.length) return done.size ? ["data: [DONE]\n\n"] : []
+      for (const at of calls.values()) {
+        if (done.has(at.choice)) continue
+        if (at.args.trim() !== "" && !parses(at.args)) return []
+      }
+      const chunk = (choices) =>
+        `data: ${JSON.stringify({ id: meta?.id ?? "chatcmpl-cut-short", object: "chat.completion.chunk", created: meta?.created ?? Math.floor(Date.now() / 1000), model: meta?.model, choices })}\n\n`
+      const complete = new Set(
+        [...calls.values()].filter((at) => !done.has(at.choice) && (at.args.trim() === "" || parses(at.args))).map((at) => at.choice),
+      )
+      return [
+        chunk(left.map((index) => ({ index, delta: {}, finish_reason: complete.has(index) ? "tool_calls" : "stop" }))),
+        "data: [DONE]\n\n",
+      ]
+    },
+  }
+}
+
+// sealCut is a streamed Chat reply sealed when WorkBuddy's kimi route cut
+// it short: kimi-k3.1-pro ends ~6% of its turns on HTTP 200 with a clean
+// EOF and no finish_reason, no usage and no data: [DONE] (plugins#1480),
+// and a strict OpenAI client fails the whole turn for the missing terminal
+// frame. This is the #91 policy zed and commandcode already apply: a reply
+// that said something, with no tool call left open, gets its finish_reason
+// filled in and [DONE] appended; an empty reply, or one cut off
+// mid-arguments, goes as it came. No note text is appended: the reply is
+// relayed, not translated, so one would read as the model's own words.
+function sealCut(res) {
+  if (!res.body || !/event-stream/i.test(res.headers.get("content-type") ?? "")) return res
+  const headers = new Headers(res.headers)
+  headers.delete("content-length")
+  headers.delete("content-encoding")
+  const dec = new TextDecoder()
+  const enc = new TextEncoder()
+  const cut = cutShort()
+  let rest = ""
+  const observe = (ev) => {
+    for (const line of ev.split("\n")) {
+      const m = /^data:\s?(.*)$/.exec(line)
+      if (!m) continue
+      if (m[1] === "[DONE]") cut.sawDone()
+      else {
+        try {
+          cut.see(JSON.parse(m[1]))
+        } catch {
+          // a line that isn't JSON goes as it came, unobserved
+        }
+      }
+    }
+  }
+  const body = res.body.pipeThrough(
+    new TransformStream({
+      transform(chunk, ctl) {
+        rest = (rest + dec.decode(chunk, { stream: true })).replace(/\r\n/g, "\n")
+        const evs = rest.split("\n\n")
+        rest = evs.pop()
+        for (const ev of evs) {
+          observe(ev)
+          ctl.enqueue(enc.encode(ev + "\n\n"))
+        }
+      },
+      flush(ctl) {
+        rest += dec.decode()
+        if (rest) {
+          observe(rest)
+          ctl.enqueue(enc.encode(rest))
+        }
+        for (const frame of cut.end()) ctl.enqueue(enc.encode(frame))
+      },
+    }),
+  )
+  return new Response(body, { status: res.status, statusText: res.statusText, headers })
+}
+
 
 // ---- the reasoning signature (extra_fields) --------------------------------
 //
@@ -6067,7 +6189,7 @@ function makePlugin(site) {
             if (res.status >= 400) return explained(res, native && !nativeOf(site, model) && [400, 404, 500].includes(res.status) ? messagesHint(site, model) : "")
             // kept as the account it went as, after any renewal
             const keptFor = extraConv ? extraScope(site, a, model, extraConv) : ""
-            const told = native ? res : coalesced(await extraKept(unsaid(await renamed(res, names)), keptFor), FLUSH_MS, extraTap(keptFor))
+            const told = native ? res : sealCut(coalesced(await extraKept(unsaid(await renamed(res, names)), keptFor), FLUSH_MS, extraTap(keptFor)))
             // the ids are the ones the chat went with, after any renewal
             const conv = headers.get("X-Conversation-ID") ?? ""
             const t = step && conv ? { ...step, conv, turn: headers.get("X-Conversation-Request-ID") ?? "", message: headers.get("X-Conversation-Message-ID") ?? "" } : null
@@ -6398,4 +6520,4 @@ export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
+export const _internal = { settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, coalesced, sealCut, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
