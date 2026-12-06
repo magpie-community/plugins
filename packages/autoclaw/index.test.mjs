@@ -2526,8 +2526,9 @@ const led = (entries, extra = {}) =>
   Response.json({ code: 0, msg: "SUCCESS", data: { entries, next_page_token: "", ...extra } })
 
 // 活动测试统一路由：按 pathname 分支（"wallet_scope" 会撞 includes("wallet")）。
-const campFetch = ({ total = 5000, ledger, calls = [], signin = null, complete = null, card = null } = {}) => (input, init) => {
+const campFetch = ({ total = 5000, ledger, calls = [], signin = null, complete = null, card = null, expiring = null } = {}) => (input, init) => {
   const url = new URL(String(input))
+  if (url.pathname === "/agent-assetmgr/api/v1/points/expiring-instances" && expiring) return expiring(url, init)
   if (url.pathname.startsWith("/asset-operation/api/v1/checkin/")) {
     return typeof card === "function" ? card(url, init) : hiddenCard()
   }
@@ -3690,6 +3691,179 @@ test("campaign: the balance window says how much lapses and when, with no second
   }
 })
 
+// 煮酒（12-05 Discord）：同一订阅三个账号，A 花掉 1,177 积分，活动流水算出的
+// 「47 积分 12-08 作废」一分没动，B、C 一直没被用。服务端先扣的积分不在
+// campaign 流水里，所以到期时间改读官方「积分即将过期」用的接口：
+// points/expiring-instances。没有真实账号的回包，以下按官方 2.6.0 dist/main.cjs
+// 的解析器（bVe.readExpiringBatchesPage、wVc、mfn）的字段构造：时间都是 epoch 秒。
+const expInst = (wallet_id, balance, expires_at, effective_at = expires_at - 7 * 86400) => ({ wallet_id, balance, effective_at, expires_at })
+const expPage = (instances, { next = "", nearest } = {}) => {
+  const now = Math.floor(Date.now() / 1000)
+  const live = instances.filter((i) => i.expires_at > now)
+  return Response.json({
+    code: 0, msg: "SUCCESS",
+    data: {
+      server_time: now,
+      summary: {
+        expire_to: now + 31 * 86400,
+        expiring_points: live.reduce((a, i) => a + i.balance, 0),
+        instance_count: live.length,
+        nearest_expires_at: nearest ?? (live.length ? Math.min(...live.map((i) => i.expires_at)) : 0),
+      },
+      instances, next_page_token: next,
+    },
+  })
+}
+
+test("expiring: the server's soonest batch, whatever its scope, is what the balance window says lapses", async () => {
+  const realFetch = globalThis.fetch
+  const dir = mkdtempSync(join(tmpdir(), "autoclaw-expiring-"))
+  _internal.setUsageStatePath(join(dir, ".usage-state.json"))
+  const now = Math.floor(Date.now() / 1000)
+  const tonight = now + 3600
+  const dec8 = now + 3 * 86400
+  const asked = []
+  // 流水只看得到 campaign 的 47（12-08）；服务端说今晚还有 23 积分作废
+  globalThis.fetch = campFetch({
+    total: 7509,
+    ledger: [liveCredit(dec8), { ...liveCredit(dec8), id: "d1", mutation_type: "debit", amount: -4953 }],
+    expiring: (url, init) => {
+      asked.push({ url, headers: new Headers(init?.headers) })
+      return expPage([expInst("wlt_daily_a", 23, tonight), expInst("wlt_6872d6eff7be7a8990bd", 47, dec8)])
+    },
+  })
+  try {
+    const hooks = await campHooks()
+    const u = await hooks.auth.usage(async () => campAuth("exp-a"))
+    const bal = u.windows.find((w) => w.name === "积分余额")
+    expect(bal).toEqual({ name: "积分余额", balance: 7509, unit: "积分", runsOutAt: new Date(tonight * 1000).toISOString(), runsOut: 23 })
+    // 官方请求形态：identity_gateway 的海外 host、2.6.1 请求头、同一组 query
+    expect(asked).toHaveLength(1)
+    expect(asked[0].url.origin).toBe("https://autoglm-api.autoglm.ai")
+    expect([...asked[0].url.searchParams]).toEqual([["biz_app_id", "autoclaw"], ["window_seconds", String(31 * 86400)], ["page_size", "100"]])
+    expect(asked[0].headers.get("x-version")).toBe("2.6.1")
+    expect(asked[0].headers.get("authorization")).toBe("Bearer at-camp-exp-a")
+    // 今晚那批花完了：下一次读，作废时刻换成 12-08 的 47
+    _internal.clearCampaignLedger()
+    globalThis.fetch = campFetch({
+      total: 7486,
+      ledger: [liveCredit(dec8), { ...liveCredit(dec8), id: "d1", mutation_type: "debit", amount: -4953 }],
+      expiring: () => expPage([expInst("wlt_6872d6eff7be7a8990bd", 47, dec8)]),
+    })
+    const after = await hooks.auth.usage(async () => campAuth("exp-a"))
+    expect(after.windows.find((w) => w.name === "积分余额")).toEqual({ name: "积分余额", balance: 7486, unit: "积分", runsOutAt: new Date(dec8 * 1000).toISOString(), runsOut: 47 })
+    // 服务端说窗口内没有要作废的：不报，流水说的 47 不作数
+    _internal.clearCampaignLedger()
+    globalThis.fetch = campFetch({ total: 7400, ledger: [liveCredit(dec8)], expiring: () => expPage([]) })
+    const none = await hooks.auth.usage(async () => campAuth("exp-a"))
+    expect(none.windows.find((w) => w.name === "积分余额")).toEqual({ name: "积分余额", balance: 7400, unit: "积分" })
+  } finally {
+    campCleanup(realFetch, dir)
+  }
+})
+
+test("expiring: the CN account asks the managed host with 2.6.0's headers, and every page", async () => {
+  const realFetch = globalThis.fetch
+  const dir = mkdtempSync(join(tmpdir(), "autoclaw-expiring-cn-"))
+  _internal.setUsageStatePath(join(dir, ".usage-state.json"))
+  const now = Math.floor(Date.now() / 1000)
+  const asked = []
+  globalThis.fetch = campFetch({
+    total: 4058,
+    expiring: (url, init) => {
+      asked.push({ url, headers: new Headers(init?.headers) })
+      // 最早那批（明天）一半在第一页、一半在第二页，第二页又重复了第一页的
+      // w3（按 wallet_id 去重，不算两次）
+      if (!url.searchParams.get("page_token")) {
+        return expPage([expInst("w1", 300, now + 6 * 86400), expInst("w3", 60, now + 86400)], { next: "p2" })
+      }
+      return expPage([expInst("w3", 60, now + 86400), expInst("w2", 100, now + 2 * 86400), expInst("w4", 40, now + 86400)])
+    },
+  })
+  try {
+    const hooks = await AutoclawCnAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    const u = await hooks.auth.usage(async () => campAuth("exp-cn"))
+    expect(u.windows.find((w) => w.name === "积分余额")).toEqual({ name: "积分余额", balance: 4058, unit: "积分", runsOutAt: new Date((now + 86400) * 1000).toISOString(), runsOut: 100 })
+    expect(asked.map((a) => a.url.origin)).toEqual(["https://autoglm-acceleration-api.zhipuai.cn", "https://autoglm-acceleration-api.zhipuai.cn"])
+    expect(asked[1].url.searchParams.get("page_token")).toBe("p2")
+    expect(asked[0].headers.get("x-version")).toBe("2.6.0")
+  } finally {
+    campCleanup(realFetch, dir)
+  }
+})
+
+test("expiring: a read that fails or is malformed falls back to the campaign ledger, and is asked again", async () => {
+  const realFetch = globalThis.fetch
+  const dir = mkdtempSync(join(tmpdir(), "autoclaw-expiring-fail-"))
+  _internal.setUsageStatePath(join(dir, ".usage-state.json"))
+  const now = Math.floor(Date.now() / 1000)
+  const dec8 = now + 3 * 86400
+  const fromLedger = { name: "积分余额", balance: 8686, unit: "积分", runsOutAt: new Date(dec8 * 1000).toISOString(), runsOut: 5000 }
+  const cases = [
+    { failed: true, answer: () => Response.json({ code: 500100, msg: "busy" }) },
+    { failed: true, answer: () => new Response("<html>bad gateway</html>", { status: 502 }) },
+    { failed: true, answer: () => Response.json({ code: 0, data: { server_time: now, instances: null } }) },
+    // 官方解析器：缺 effective_at 的实例让整次读作废（读到了，只是读不准）
+    { failed: false, answer: () => expPage([{ wallet_id: "w1", balance: 23, expires_at: now + 3600 }]) },
+  ]
+  try {
+    const hooks = await campHooks()
+    for (const { failed, answer } of cases) {
+      _internal.clearCampaignLedger()
+      let asked = 0
+      globalThis.fetch = campFetch({ total: 8686, ledger: [liveCredit(dec8)], expiring: () => (asked++, answer()) })
+      const u = await hooks.auth.usage(async () => campAuth("exp-fail"))
+      expect(u.windows.find((w) => w.name === "积分余额")).toEqual(fromLedger)
+      // 读失败不缓存：下一次 usage 再问
+      await hooks.auth.usage(async () => campAuth("exp-fail"))
+      expect(asked).toBe(failed ? 2 : 1)
+    }
+    // 还有下一页没读、服务端说的最早到期又早于读到的：按读不准，退回流水
+    _internal.clearCampaignLedger()
+    globalThis.fetch = campFetch({
+      total: 8686, ledger: [liveCredit(dec8)],
+      expiring: () => expPage([expInst("w9", 500, now + 20 * 86400)], { next: "more", nearest: now + 3600 }),
+    })
+    const cut = await hooks.auth.usage(async () => campAuth("exp-fail"))
+    expect(cut.windows.find((w) => w.name === "积分余额")).toEqual(fromLedger)
+  } finally {
+    campCleanup(realFetch, dir)
+  }
+})
+
+test("expiring: a read is kept for a minute, then asked again", async () => {
+  const realFetch = globalThis.fetch
+  const dir = mkdtempSync(join(tmpdir(), "autoclaw-expiring-ttl-"))
+  _internal.setUsageStatePath(join(dir, ".usage-state.json"))
+  const start = Date.now()
+  const now = Math.floor(start / 1000)
+  let asked = 0
+  globalThis.fetch = campFetch({ total: 1900, expiring: () => (asked++, expPage([expInst("w1", 110, now + 3 * 86400)])) })
+  try {
+    const hooks = await campHooks()
+    await hooks.auth.usage(async () => campAuth("exp-ttl"))
+    await hooks.auth.usage(async () => campAuth("exp-ttl"))
+    expect(asked).toBe(1)
+    setSystemTime(new Date(start + 61_000))
+    await hooks.auth.usage(async () => campAuth("exp-ttl"))
+    expect(asked).toBe(2)
+  } finally {
+    setSystemTime()
+    campCleanup(realFetch, dir)
+  }
+})
+
+test("expiringSoonest: sums what lapses at the soonest moment, skips spent and past batches", () => {
+  const now = 1_800_000_000
+  const soon = expiringSoonestOf([expInst("a", 0, now + 10), expInst("b", 5, now - 1), expInst("c", 7, now + 20), expInst("d", 3, now + 20), expInst("e", 9, now + 30)], now)
+  expect(soon).toEqual({ lapseAt: (now + 20) * 1000, lapsing: 10 })
+  expect(expiringSoonestOf([], now)).toEqual({ lapseAt: 0, lapsing: 0 })
+  expect(_internal.expiringSoonest(null)).toBe(null)
+  expect(expiringSoonestOf([{ ...expInst("a", 1, now + 9), wallet_id: "" }], now)).toBe(null)
+})
+const expiringSoonestOf = (instances, now) =>
+  _internal.expiringSoonest([{ server_time: now, summary: {}, instances, next_page_token: "" }], now * 1000)
+
 // The model list comes from the managed gateway, as the official client
 // (AutoClaw 2.5.3, XAn.load/TLu) reads it. The fixture's shape is the one that
 // client's parser accepts; no live catalog body was captured (no account).
@@ -4319,4 +4493,250 @@ test("0.2.30: a round retried after a token refresh never claims the card a seco
   expect(r.credit).toBe(700)
   expect(up.claims().length).toBe(1)
   expect(up.cards().length).toBe(1)
+})
+
+// ---------------------------------------------------------------------------
+// 粘贴 accessToken 登录
+// ---------------------------------------------------------------------------
+
+// 上游对无效 token 回的是 HTTP 200 + {"code":410000}，不是 401/403：只看状态码
+// 的探测会把垃圾 token 当成登录成功（实测如此）。粘贴的 token 必须正向证明有效。
+const pasteOf = (hooks) => hooks.auth.methods.find((m) => m.label.includes("粘贴 accessToken"))
+const DEVICE = "ab".repeat(32)
+const WALLETS = "/agent-assetmgr/api/v2/wallets"
+
+function pasteUpstream(answers) {
+  const realFetch = globalThis.fetch
+  const sent = []
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input))
+    const headers = [...new Headers(init?.headers)].map(([k, v]) => `${k}: ${v}`).join("\n")
+    sent.push({ url, text: `${url}\n${headers}\n${String(init?.body ?? "")}`, body: String(init?.body ?? "") })
+    if (url.pathname === WALLETS) return answers.wallets(url)
+    if (url.pathname === "/userapi/v1/user-profile") return answers.profile(url)
+    return Response.json({ code: 0, msg: "ok", data: {} })
+  }
+  return { sent, restore: () => { globalThis.fetch = realFetch } }
+}
+
+const UNAUTH = () => Response.json({ code: 410000, msg: "Please log in to continue." })
+
+test("paste login: both providers register it next to their own method", async () => {
+  for (const [Plugin, id] of [[AutoclawAuthPlugin, "autoclaw"], [AutoclawCnAuthPlugin, "autoclaw-cn"]]) {
+    const hooks = await Plugin({ client: { auth: { set: async () => {} } } }, {})
+    expect(hooks.auth.methods.length).toBe(2)
+    expect(hooks.auth.methods[0].label).not.toContain("粘贴")
+    const paste = pasteOf(hooks)
+    expect(paste.type).toBe("oauth")
+    expect(paste.prompts[0].key).toBe("accessToken")
+    expect(paste.prompts[0].required).not.toBe(false)
+    expect(paste.prompts[1].key).toBe("refreshToken")
+    expect(paste.prompts[1].required).toBe(false)
+    expect(paste.prompts[0].validate("")).toBe("必填")
+    expect(paste.prompts[0].validate("  Bearer at-1  ")).toBeUndefined()
+  }
+})
+
+test("paste login: a token the upstream confirms signs in with the account's name and uid", async () => {
+  const access = jwt({ exp: 2_000_000_000, device_id: DEVICE, user_id: "u-1" })
+  const up = pasteUpstream({
+    wallets: () => Response.json({ code: 0, msg: "ok", data: { total: 100 } }),
+    profile: () => Response.json({ code: 0, msg: "ok", data: { user_id: "u-1", user_name: "Pasted" } }),
+  })
+  try {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    const started = await pasteOf(hooks).authorize({ accessToken: `Bearer ${access}`, refreshToken: "" })
+    expect(started.url).toBe("")
+    expect(started.method).toBe("auto")
+    const result = await started.callback()
+    expect(result.type).toBe("success")
+    expect(result.access).toBe(access)
+    expect(result.refresh).toBe("")
+    expect(result.accountId).toBe("Pasted")
+    expect(result.uid).toBe("u-1")
+    // exp 减 10 分钟的宽限，与 tokenFields 同一口径
+    expect(result.expires).toBe(2_000_000_000 * 1000 - 10 * 60 * 1000)
+  } finally { up.restore() }
+})
+
+// 垃圾 token 必须被拒：两个 host 都是 200 + 410000，profile 也取不到身份。
+test("paste login: a token the upstream refuses is rejected, even though it answers HTTP 200", async () => {
+  const up = pasteUpstream({ wallets: UNAUTH, profile: UNAUTH })
+  try {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    const started = await pasteOf(hooks).authorize({ accessToken: "not-a-jwt", refreshToken: "" })
+    let threw
+    try { await started.callback() } catch (e) { threw = e }
+    expect(threw).toBeInstanceOf(Error)
+    expect(threw.message).toContain("已被上游拒绝")
+    // 两个 host 都问过：海外在先，国内在后
+    expect(up.sent.filter((r) => r.url.pathname === WALLETS).map((r) => r.url.origin)).toEqual([
+      "https://autoglm-api.autoglm.ai",
+      "https://autoglm-api.zhipuai.cn",
+    ])
+  } finally { up.restore() }
+})
+
+// 只有一个 host 明确 410000、另一个答不上来时，也不能当成有效。
+test("paste login: a token no host confirms and no profile names is rejected", async () => {
+  const up = pasteUpstream({
+    wallets: () => new Response("bad gateway", { status: 502 }),
+    profile: () => new Response("bad gateway", { status: 502 }),
+  })
+  try {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    const started = await pasteOf(hooks).authorize({ accessToken: "opaque-token", refreshToken: "" })
+    let threw
+    try { await started.callback() } catch (e) { threw = e }
+    expect(threw).toBeInstanceOf(Error)
+    expect(threw.message).toContain("无法通过校验")
+  } finally { up.restore() }
+})
+
+// JWT 自带 exp 且已过期：不必打上游，authorize 阶段直接拒。
+test("paste login: a token whose own exp has passed is refused before any request", async () => {
+  const up = pasteUpstream({ wallets: UNAUTH, profile: UNAUTH })
+  try {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    let threw
+    try { await pasteOf(hooks).authorize({ accessToken: jwt({ exp: 1_000, device_id: DEVICE }), refreshToken: "" }) } catch (e) { threw = e }
+    expect(threw).toBeInstanceOf(Error)
+    expect(threw.message).toContain("已过期")
+    expect(up.sent.length).toBe(0)
+  } finally { up.restore() }
+})
+
+test("paste login: an empty token never reaches the upstream", async () => {
+  const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+  // "Bearer " / "Bearer   " trim to a bare "Bearer", which bareToken keeps
+  const paste = pasteOf(hooks)
+  for (const value of ["", "   ", "Bearer", "Bearer ", "Bearer   ", "bearer", "  BEARER  "]) {
+    let threw
+    try { await paste.authorize({ accessToken: value, refreshToken: "" }) } catch (e) { threw = e }
+    expect(threw).toBeInstanceOf(Error)
+    expect(threw.message).toContain("请粘贴 accessToken")
+    expect(paste.prompts[0].validate(value)).toBe("必填")
+  }
+  // a real token keeps its Bearer prefix stripped, not rejected
+  expect(paste.prompts[0].validate("  Bearer at-1  ")).toBeUndefined()
+})
+
+// 没有 RT 的账号到 exp 就是登录失效：refresh 必须带 signIn:expired 让宿主回到登录，
+// 而不是抛一个没有标记的错误让宿主把账号当活着。
+test("paste login: an account without a refresh token renews into signIn expired", async () => {
+  const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+  let threw
+  try {
+    await hooks.auth.refresh({ type: "oauth", access: "at-1", refresh: "", expires: Date.now() - 1 })
+  } catch (e) { threw = e }
+  expect(threw).toBeInstanceOf(Error)
+  expect(threw.signIn).toBe("expired")
+  expect(threw.message).toContain("请重新粘贴登录")
+})
+
+// 有 RT 的账号走原路：补丁不能改变既有账号的续期。
+test("paste login: an account with a refresh token still rotates as before", async () => {
+  const device = "ef".repeat(32)
+  const realFetch = globalThis.fetch
+  const refreshes = []
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input))
+    if (url.pathname.endsWith("/refresh")) {
+      refreshes.push(url)
+      return Response.json({ code: 0, msg: "ok", data: {
+        access_token: jwt({ exp: 2_000_000_000, device_id: device }),
+        refresh_token: jwt({ device_id: device, source_id: "autoclaw" }),
+      } })
+    }
+    if (url.pathname === "/userapi/v1/user-profile") return Response.json({ code: 0, msg: "ok", data: { user_name: "Tester" } })
+    return Response.json({ code: 0, msg: "ok", data: {} })
+  }
+  try {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    const t = await hooks.auth.refresh({
+      type: "oauth",
+      access: jwt({ exp: 1_000, device_id: device }),
+      refresh: jwt({ device_id: device, source_id: "autoclaw" }),
+      accountId: "已登录",
+    })
+    expect(refreshes.length).toBe(1)
+    expect(t.access).toBe(jwt({ exp: 2_000_000_000, device_id: device }))
+    expect(t.accountId).toBe("Tester")
+  } finally { globalThis.fetch = realFetch }
+})
+
+// 粘贴的凭据与网页登录的凭据走同一个 loader：对话请求带 token，且不漏 magpie 字样。
+test("paste login: the pasted credential reaches chat with its token and names no magpie upstream", async () => {
+  const access = jwt({ exp: 2_000_000_000, device_id: DEVICE, user_id: "u-1" })
+  const up = pasteUpstream({
+    wallets: () => Response.json({ code: 0, msg: "ok", data: { total: 100 } }),
+    profile: () => Response.json({ code: 0, msg: "ok", data: { user_id: "u-1", user_name: "Pasted" } }),
+  })
+  try {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    const loader = await hooks.auth.loader(async () => ({ type: "oauth", access, refresh: "" }))
+    const res = await loader.fetch("x", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Magpie-Session": "s1" },
+      body: JSON.stringify({ model: "zai_auto", messages: [{ role: "user", content: "hi" }] }),
+    })
+    expect(res.status).toBe(200)
+    const chat = up.sent.at(-1)
+    expect(chat.url.pathname).toBe("/autoclaw-proxy/proxy/autoclaw/v1/chat/completions")
+    expect(chat.text).toContain(access)
+    expect(chat.text.toLowerCase()).not.toContain("magpie")
+  } finally { up.restore() }
+})
+
+// 评审复现的两个洞：profile 的信封回 410000 却带着空 data，以及 code:0 却没有任何身份
+// 字段——两种都不是「上游确认了这个 token」，不能凭一个空对象放行。
+// 积分探测故意让它「判不了」（两个 host 都 502）：这样拒绝只可能来自 profile 规则本身，
+// 否则 probe.refused 会先把它拒掉，这条用例就守不住 fetchUserProfile 的收紧。
+test("paste login: a 410000 profile envelope carrying an empty data object is rejected", async () => {
+  const up = pasteUpstream({
+    wallets: () => new Response("bad gateway", { status: 502 }),
+    profile: () => Response.json({ code: 410000, msg: "Please log in to continue.", data: {} }),
+  })
+  try {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    const started = await pasteOf(hooks).authorize({ accessToken: "not-a-jwt", refreshToken: "" })
+    let threw
+    try { await started.callback() } catch (e) { threw = e }
+    expect(threw).toBeInstanceOf(Error)
+    expect(threw.message).toContain("无法通过校验")
+    expect(up.sent.some((r) => r.url.pathname === "/userapi/v1/user-profile")).toBe(true)
+  } finally { up.restore() }
+})
+
+test("paste login: a code 0 profile that names no user is rejected", async () => {
+  for (const data of [{}, { user_id: "", user_name: "", user_phone: "" }]) {
+    const up = pasteUpstream({
+      wallets: () => new Response("bad gateway", { status: 502 }),
+      profile: () => Response.json({ code: 0, msg: "ok", data }),
+    })
+    try {
+      const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+      const started = await pasteOf(hooks).authorize({ accessToken: "not-a-jwt", refreshToken: "" })
+      let threw
+      try { await started.callback() } catch (e) { threw = e }
+      expect(threw).toBeInstanceOf(Error)
+      expect(threw.message).toContain("无法通过校验")
+    } finally { up.restore() }
+  }
+})
+
+// 评审建议：明确拒绝优先。profile 给出身份也不能推翻「每个积分 host 都拒绝」。
+test("paste login: a profile naming a user cannot outweigh every credit host refusing", async () => {
+  const up = pasteUpstream({
+    wallets: UNAUTH,
+    profile: () => Response.json({ code: 0, msg: "ok", data: { user_id: "u-1", user_name: "Pasted" } }),
+  })
+  try {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } }, {})
+    const started = await pasteOf(hooks).authorize({ accessToken: "not-a-jwt", refreshToken: "" })
+    let threw
+    try { await started.callback() } catch (e) { threw = e }
+    expect(threw).toBeInstanceOf(Error)
+    expect(threw.message).toContain("已被上游拒绝")
+  } finally { up.restore() }
 })

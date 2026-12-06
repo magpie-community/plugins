@@ -14,6 +14,7 @@ import { mcpToolsOf, unfit } from "./tools.mjs"
 import { clientNames, MCP_SERVER, offered } from "./tool-names.mjs"
 import { agyModelOf, foldModels } from "./efforts.mjs"
 import { readUsage } from "./usage.mjs"
+import { ACCOUNT_DISABLED_REFUSED } from "./usage-report.mjs"
 
 // agy-tui: Antigravity's models through agy's own interactive mode. Each
 // request starts the real `agy` TUI in a terminal magpie gives it (`magpie
@@ -103,6 +104,18 @@ const MAX_PARKED = 32
 // how long a response's end waits for agy to write its calls' token counts
 const USAGE_POLL_MS = 100
 const USAGE_TRIES = 15
+
+// handoffUsage is the usage of a response that hands over a call of a
+// step already counted (magpie_usage_state "tool_handoff"). agy 1.5.23
+// runs a step's MCP calls one at a time, each after the one before has
+// its result, so every call after a step's first comes as a response of
+// its own, with no model call behind it. Without counts a relay in front
+// of magpie (new-api) takes it for a reply that gave none and bills the
+// whole request body again as an uncached prompt (its ValidUsage and
+// PromptTokens == 0 fallbacks): a handoff of a 250K conversation cost 15 to
+// 28 times its step's real, cached call. One token, read from the cache,
+// is a count such a relay keeps as it is; magpie books one cached token.
+const handoffUsage = () => ({ prompt_tokens: 1, completion_tokens: 0, total_tokens: 1, prompt_tokens_details: { cached_tokens: 1 } })
 
 // how long a turn waits for the request with a call's result
 export function parkTimeout() {
@@ -463,9 +476,44 @@ export function contextOf(id) {
 }
 const bytes = (s) => Buffer.byteLength(s)
 
-function toolResultText(message, media) {
+// An earlier tool call is written into the turn of the tool's result, as
+// a record of what the assistant did, never into the assistant's own turn
+// (plugins#2023): a model shown its own turns calling tools as a line of
+// text goes on to call its next tool the same way, as text, and the turn
+// ends with no call. callsOf is the chat's calls by their id, and which of
+// them a tool's result answers.
+function callsOf(messages) {
+  const byId = new Map()
+  const answered = new Set()
+  for (const m of messages) {
+    if (m?.role === "assistant" && Array.isArray(m.tool_calls)) {
+      for (const c of m.tool_calls) if (c?.id != null) byId.set(c.id, c)
+    } else if (m?.role === "tool" && m.tool_call_id != null) {
+      answered.add(m.tool_call_id)
+    }
+  }
+  return { byId, answered }
+}
+
+// what a call is called in the record
+const callNamed = (c) => `${c?.function?.name ?? "a tool"} ${c?.function?.arguments || "{}"} (${c?.id ?? "no id"})`
+
+function toolResultText(message, media, calls) {
   const status = message.is_error === true ? "error result" : "result"
-  return `[${status} of ${message.tool_call_id ?? "a call"}]\n${partsOf(message.content, media).trim()}`
+  const c = calls?.byId.get(message.tool_call_id)
+  const of = c ? `the assistant's call ${callNamed(c)}` : message.tool_call_id ?? "a call"
+  return `[${status} of ${of}]\n${partsOf(message.content, media).trim()}`
+}
+
+// endsOnAssistant is whether the chat's last turn is the assistant's (its
+// calls written into the turn after it would otherwise look like one)
+const endsOnAssistant = (messages) => messages.findLast((m) => m?.role !== "system" && m?.role !== "developer")?.role === "assistant"
+
+// unanswered is the record of an assistant's calls no tool result in the
+// chat answers, for the turn after it
+function unanswered(m, calls) {
+  if (!Array.isArray(m?.tool_calls)) return ""
+  return m.tool_calls.filter((c) => !calls.answered.has(c?.id)).map((c) => `[the assistant's call ${callNamed(c)} has no result]`).join("\n")
 }
 
 // what a chat that ends on the assistant's own words (a client going on
@@ -508,25 +556,36 @@ export function turnOf(messages, budget = INPUT_BUDGET) {
   const read = (list, media) => {
     const system = []
     const turns = []
+    // the calls are the whole chat's, so a result whose call was left out
+    // still names it
+    const calls = callsOf(messages)
+    // calls nobody answered, written at the start of the next turn
+    let owed = ""
+    const owing = (text) => {
+      const out = owed ? `${owed}\n${text}` : text
+      owed = ""
+      return out
+    }
     for (const m of list) {
       if (m?.role === "system" || m?.role === "developer") {
         const text = partsOf(m?.content, media).trim()
         if (text) system.push(text)
-      } else if (m?.role === "user" || m?.role === "assistant") {
-        const said = [partsOf(m?.content, media).trim()]
-        if (m.role === "assistant" && Array.isArray(m.tool_calls)) {
-          for (const c of m.tool_calls) said.push(`[called ${c?.function?.name ?? "a tool"} ${c?.function?.arguments || "{}"} as ${c?.id ?? "a call"}]`)
-        }
-        const text = said.filter(Boolean).join("\n")
+      } else if (m?.role === "user") {
+        const text = partsOf(m?.content, media).trim()
+        if (text || owed) turns.push({ role: m.role, text: owing(text).trim(), m })
+      } else if (m?.role === "assistant") {
+        const text = partsOf(m?.content, media).trim()
         if (text) turns.push({ role: m.role, text, m })
+        const note = unanswered(m, calls)
+        if (note) owed = owed ? `${owed}\n${note}` : note
       } else if (m?.role === "tool") {
-        turns.push({ role: "tool", text: toolResultText(m, media), m })
+        turns.push({ role: "tool", text: owing(toolResultText(m, media, calls)), m })
       }
     }
     return { system, turns }
   }
   let { system, turns } = read(messages, [])
-  if (!turns.length || turns.at(-1).role === "assistant") throw refuse("the last message is not the user's or a tool's result")
+  if (!turns.length || turns.at(-1).role === "assistant" || endsOnAssistant(messages)) throw refuse("the last message is not the user's or a tool's result")
   const note = ATTACHMENT_NOTE.exec(turns.at(-1).text)
   if (note) throw unfit(`${TAKES}; the message has ${named(note[1])}`)
   const said = (t) => `${{ user: "User", assistant: "Assistant", tool: "Tool" }[t.role]}: ${t.text}`
@@ -603,6 +662,7 @@ export function seedSteps(messages, budget = INPUT_BUDGET) {
     if (g?.role === role) g.text += `\n\n${text}`
     else groups.push({ role, text })
   }
+  const calls = callsOf(messages)
   for (const m of messages) {
     if (m?.role === "system" || m?.role === "developer") {
       const text = partsOf(m?.content, media).trim()
@@ -611,17 +671,16 @@ export function seedSteps(messages, budget = INPUT_BUDGET) {
       const text = partsOf(m?.content, media).trim()
       if (text) add("user", text)
     } else if (m?.role === "assistant") {
-      const said = [partsOf(m?.content, media).trim()]
-      if (Array.isArray(m.tool_calls)) {
-        for (const c of m.tool_calls) said.push(`[called ${c?.function?.name ?? "a tool"} ${c?.function?.arguments || "{}"} as ${c?.id ?? "a call"}]`)
-      }
-      const text = said.filter(Boolean).join("\n")
+      // the model's words alone: its calls go with their results
+      const text = partsOf(m?.content, media).trim()
       if (text) add("model", text)
+      const note = unanswered(m, calls)
+      if (note) add("user", note)
     } else if (m?.role === "tool") {
-      add("user", toolResultText(m, media))
+      add("user", toolResultText(m, media, calls))
     }
   }
-  if (groups.at(-1)?.role !== "user") throw refuse("the last message is not the user's or a tool's result")
+  if (groups.at(-1)?.role !== "user" || endsOnAssistant(messages)) throw refuse("the last message is not the user's or a tool's result")
   const instructions = system.join("\n\n")
   if (instructions) {
     if (groups[0].role === "user") groups[0].text = `${instructions}\n\n${groups[0].text}`
@@ -687,15 +746,41 @@ export function attachmentPastes(files, platform = process.platform) {
   return out
 }
 
+const WIN32_INPUT_BLOCK = 256
+
+function win32KeyEvent(code, pad = 0) {
+  const params = ["0", "0", String(code), "1", "0", "1"]
+  const slots = [0, 1, 3, 4, 5]
+  for (let i = 0; i < pad; i++) {
+    const slot = slots[i % slots.length]
+    params[slot] = "0" + params[slot]
+  }
+  return `\x1b[${params.join(";")}_`
+}
+
 export function attachmentPaste(files, platform = process.platform) {
   const paste = `\x1b[200~${pastedPaths(files, platform)}\x1b[201~`
   if (platform !== "win32") return paste
   // ConPTY drops the paste markers from ordinary VT input. Win32 input
   // mode carries the whole paste as Unicode key-down events, markers and all.
   // Each record is CSI Vk;Sc;Uc;Kd;Cs;Rc_, with Uc one UTF-16 code unit.
+  // Older Windows ConPTY (e.g. Windows 11 22000 conhost) corrupts a Win32
+  // input-mode sequence that straddles a 256-byte read boundary; leading
+  // zeros on numeric parameters keep every record within one 256-byte block
+  // so the whole paste still goes in a single write.
   let input = ""
+  let block = 0
   for (let i = 0; i < paste.length; i++) {
-    input += `\x1b[0;0;${paste.charCodeAt(i)};1;0;1_`
+    const code = paste.charCodeAt(i)
+    const rec = win32KeyEvent(code)
+    const nextLen = i + 1 < paste.length ? win32KeyEvent(paste.charCodeAt(i + 1)).length : 0
+    if (nextLen && block + rec.length + nextLen > WIN32_INPUT_BLOCK) {
+      input += win32KeyEvent(code, WIN32_INPUT_BLOCK - block - rec.length)
+      block = 0
+    } else {
+      input += rec
+      block = (block + rec.length) % WIN32_INPUT_BLOCK
+    }
   }
   return input
 }
@@ -971,6 +1056,69 @@ export function screenTail(screen, n = 8) {
   return lines.slice(-n).join("\n")
 }
 
+// agy's notice for an account Google disabled, drawn under the prompt when
+// the turn's model call is refused: Google's sentence, with its status
+// before it or (agy 1.5.10) without, and from agy 1.5.24 agy's own
+// "Submit Appeal: https://…" line under it. Drawn with no answer, it was
+// "agy answered nothing", which a stream told as a 200, and no other
+// account was asked (plugins#2084, yumi233). Real agy draws the error's
+// own id under the link too ("Error ID: 39886947-…-1"), and with that line
+// the turn was still "agy answered nothing", a 502. The same notice, link
+// and id lines agy-cli counts as agy's ending (its NOTICE_LINK_LINE and
+// NOTICE_ID_LINE).
+const DISABLED_NOTICE = /^⚠\s*(?:PERMISSION_DENIED \(code 403\):\s*)?This service has been disabled in this account for violation of Terms of Service\.\s*Please submit an appeal to continue using this product\.$/
+const NOTICE_LINK_LINE = /^[A-Z][A-Za-z ]{0,40}: https:\/\/\S+$/
+const NOTICE_ID_LINE = /^Error ID: [\w-]+$/
+// agy's line under a notice of a model call it tried again and gave up on
+// (#2097: "Output retries exhausted after 4 attempts")
+const NOTICE_RETRIES_LINE = /^Output retries exhausted after \d+ attempts?\.?$/
+const noticeEnd = (l) => NOTICE_LINK_LINE.test(l) || NOTICE_ID_LINE.test(l) || NOTICE_RETRIES_LINE.test(l)
+
+// noticeIn is the notice what agy drew last (screenTail) is, its wrapped
+// lines joined, when only agy's own lines (noticeEnd) follow it, else ""
+function noticeIn(tail) {
+  const lines = String(tail ?? "").split("\n").map((l) => l.trim()).filter(Boolean)
+  const end = lines.findIndex(noticeEnd)
+  if (end >= 0 && !lines.slice(end).every(noticeEnd)) return ""
+  return (end < 0 ? lines : lines.slice(0, end)).join(" ").replace(/\s+/g, " ")
+}
+
+// disabledNotice says whether what agy drew last (screenTail) is that
+// notice alone, wrapped or not, with only link and Error ID lines after it
+export function disabledNotice(tail) {
+  return DISABLED_NOTICE.test(noticeIn(tail))
+}
+
+// agy's notice for a model call Google's content safety filters refused,
+// after agy tried it again (sinsoul, plugins#2097): "⚠ agent executor
+// error: generating and executing: A response attempt was blocked by
+// content safety filters: The model could not generate output because the
+// input image violates Google's [Generative AI Prohibited Use policy](…)",
+// then "Output retries exhausted after 4 attempts" and its Error ID. It
+// was "agy answered nothing", a 502 another account was asked after,
+// and the same request was refused again there.
+const CONTENT_SAFETY_NOTICE = /^⚠\s*(?:agent executor error:\s*)?(?:generating and executing:\s*)?A response attempt was blocked by content safety filters\b/i
+// failed is a failure of the turn of the kind magpie reads (its error type)
+function failed(status, kind, why) {
+  return Object.assign(new Failure(status, `agy-tui: ${why}`), { kind })
+}
+
+// noticeFailure is how the turn fails when what agy drew last (screenTail)
+// is one of its ending notices alone, or null.
+export function noticeFailure(tail) {
+  const notice = noticeIn(tail)
+  if (!notice.startsWith("⚠")) return null
+  const said = notice.replace(/^⚠\s*/, "")
+  if (DISABLED_NOTICE.test(notice)) return refused(ACCOUNT_DISABLED_REFUSED)
+  if (CONTENT_SAFETY_NOTICE.test(notice)) {
+    // qoder's content_filter (plugins#1264): a 400 whose type magpie reads
+    // as the request's refusal, so no account is rested for it
+    return failed(400, "content_filter", `${said.replace(/^agent executor error:\s*(?:generating and executing:\s*)?/i, "")} — ` +
+      "Google's content safety filters refused this request; sent again unchanged it is refused again, so change what was refused (an image or words in the conversation) or start a new conversation")
+  }
+  return null
+}
+
 // The magpie each part of this plugin needs: tui-helper (and MAGPIE_EXE)
 // came in 0.1.5027, its tools line in 0.1.5217 (package.json's
 // engines.magpie). A magpie isn't updated with its plugins everywhere: a
@@ -999,6 +1147,12 @@ class Failure extends Error {
     this.status = status
     this.headers = headers
   }
+}
+
+// Google refused the account itself: a 403 that no retry on it fixes, as
+// agy-cli's refusedError says it, for magpie to ask another account
+function refused(why) {
+  return Object.assign(new Failure(403, `agy-tui: ${why}`, { "x-should-retry": "false" }), { kind: "permission_error", noRetry: true })
 }
 
 // sessionHome makes dir the HOME of one turn that has the caller's tools:
@@ -1695,7 +1849,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         previousCalls.splice(position, 1)
         const late = usageMissing ? await spent(1, true) : null
         if (late) usageMissing = false
-        return { calls: [clientCall(next.call)], usage: { magpie_usage_state: "tool_handoff", ...(late ? { magpie_deferred: late } : {}) } }
+        return { calls: [clientCall(next.call)], usage: { ...handoffUsage(), magpie_usage_state: "tool_handoff", ...(late ? { magpie_deferred: late } : {}) } }
       },
       // Validate the full batch before replying to any call.
       replyAll: (replies) => {
@@ -1747,6 +1901,9 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
             }
             look()
             if (found?.answer) return true
+            // agy's own ending notice (the account disabled, a content
+            // filter): nothing more comes
+            if (noticeFailure(screenTail(screen))) return true
             idleSince ||= Date.now()
             // agy declined at its prompt calls the model no more
             return Date.now() - idleSince > (declined.length ? DECLINED_IDLE_MS : IDLE_MS)
@@ -1763,6 +1920,8 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
           break
         }
         look()
+        const ending = !found?.answer && !declined.length && !asked && noticeFailure(screenTail(screen))
+        if (ending) throw ending
         if (!found?.answer && !declined.length && !asked) throw new Failure(502, `agy answered nothing${screenTail(screen) ? `:\n${screenTail(screen)}` : ""}`)
         // the whole of it, read before the conversation goes
         if (storeBaselineKnown && found?.id) publish(liveReply(home, found.id, stepBase))
@@ -2260,8 +2419,8 @@ async function restored(home, list, key, e) {
 
 // ---- OpenAI chat completions
 
-function jsonError(status, message, headers = {}) {
-  return new Response(JSON.stringify({ error: { message, type: "agy_tui_error" } }), {
+function jsonError(status, message, headers = {}, type = "agy_tui_error") {
+  return new Response(JSON.stringify({ error: { message, type } }), {
     status,
     headers: { "Content-Type": "application/json", ...headers },
   })
@@ -2295,8 +2454,79 @@ function completion(id, model, message, finish, usage = null) {
   }
 }
 
+// ---- a call written as text
+//
+// Until 0.1.33 a replayed chat wrote each earlier call into the model's
+// own turn as "[called <name> <arguments> as <id>]" (plugins#2023), and a
+// model shown many of them could write its next call the same way, as
+// the end of its text, so the reply ended with no call and the client's
+// agent loop stopped. Replays no longer write that, but a conversation
+// seeded before keeps it for as long as it is carried on. A reply that
+// ends in such lines, every one naming a tool the request offers with a
+// JSON object for its arguments and an id of a call's characters, comes
+// back as those calls, each with an id of its own: the one the model made
+// up names no call. Anything else, a line in the middle of the text, a
+// tool the request doesn't offer, arguments that aren't an object, stays
+// text.
+const CALLED = "[called "
+const CALLED_LINE = /^\[called ([A-Za-z0-9_.:-]+) (\{.*\}) as [A-Za-z0-9_.:-]{1,128}\]$/
+
+// offeredOf is the names of the tools a request offers the model, as the
+// client calls them (mcpToolsOf's choice)
+export function offeredOf(body) {
+  const list = Array.isArray(body?.tools) ? body.tools : []
+  const choice = body?.tool_choice
+  if (choice === "none" || choice?.type === "none") return new Set()
+  const selected = choice?.type === "function" ? choice.function?.name ?? choice.name : null
+  return new Set(list.map((e) => (e?.function ?? e)?.name).filter((n) => typeof n === "string" && (!selected || n === selected)))
+}
+
+// textCalls is a reply that ends in calls written as text, as the text
+// before them and the calls ({ text, calls }); null when it doesn't, or
+// when one of those lines is not a call of an offered tool
+export function textCalls(text, offered, parallel = true) {
+  if (!offered?.size || typeof text !== "string") return null
+  const lines = text.trimEnd().split("\n")
+  const calls = []
+  while (lines.length) {
+    const m = CALLED_LINE.exec(lines.at(-1).replace(/\r$/, ""))
+    if (!m) break
+    if (!offered.has(m[1])) return null
+    let args
+    try { args = JSON.parse(m[2]) } catch { return null }
+    if (!args || typeof args !== "object" || Array.isArray(args)) return null
+    calls.unshift({ id: `call_${randomBytes(12).toString("hex")}`, name: m[1], arguments: args })
+    lines.pop()
+  }
+  // a line before them that starts as one but isn't one leaves it all text
+  if (!calls.length || lines.at(-1)?.startsWith(CALLED)) return null
+  if (!parallel && calls.length > 1) return null
+  return { text: lines.join("\n").trimEnd(), calls }
+}
+
+// heldFrom is where a streamed reply's text may be turning into calls
+// written as text: the start of its last lines when each is one so far
+// (the last one maybe still coming), with the space before them; held
+// back until the reply is whole
+export function heldFrom(text) {
+  let at = text.length
+  let end = text.length
+  for (;;) {
+    const start = text.lastIndexOf("\n", end - 1) + 1
+    const line = text.slice(start, end)
+    const maybe = end === text.length ? line.startsWith(CALLED) || CALLED.startsWith(line) : line.startsWith(CALLED)
+    if (!maybe) break
+    at = start
+    if (start === 0) break
+    end = start - 1
+  }
+  // and the blank space before them, which a call's text would lose
+  while (at > 0 && /\s/.test(text[at - 1])) at--
+  return at
+}
+
 // answered is the turn's next stop as one completion.
-async function answered(id, model, turn, parallel) {
+async function answered(id, model, turn, parallel, offered = new Set()) {
   const s = await turn.next(parallel)
   if (s.error) throw s.error
   const thinking = since(turn, turn.live.thinking, turn.thought)
@@ -2307,6 +2537,8 @@ async function answered(id, model, turn, parallel) {
     return completion(id, model, { content: text || null, ...reasoning, tool_calls: s.calls.map((call) => toolCallOf(call)) }, "tool_calls", s.usage)
   }
   const said = (turn.sent && since(turn, turn.live.text)) || (s.base ?? s.text)
+  const written = s.more ? null : textCalls(said, offered, parallel)
+  if (written) return completion(id, model, { content: written.text || null, ...reasoning, tool_calls: written.calls.map((call) => toolCallOf(call)) }, "tool_calls", s.usage)
   return completion(id, model, { content: s.more ? joined(said, s.more) : said, ...reasoning }, "stop", s.usage)
 }
 
@@ -2314,7 +2546,7 @@ async function answered(id, model, turn, parallel) {
 // writes it (turn.live), each piece once; at the end, what the store has
 // whole, or, with nothing read from it, the transcript's answer; at a call,
 // the call.
-export function streamOf(id, model, turn, parallel = true) {
+export function streamOf(id, model, turn, parallel = true, offered = new Set()) {
   const { live } = turn
   const enc = new TextEncoder()
   const created = Math.floor(Date.now() / 1000)
@@ -2334,14 +2566,17 @@ export function streamOf(id, model, turn, parallel = true) {
       // left to the end. The thinking goes as it comes, as
       // reasoning_content, so a model that thinks a while before its first
       // word shows it from the first thought
-      const send = () => {
+      // what may be a call written as text waits for the reply's end
+      // (textCalls), unless whole is said
+      const send = (whole = false) => {
         const think = since(turn, live.thinking, turn.thought)
         if (think.length > thought.length && think.startsWith(thought)) {
           try { c.enqueue(enc.encode(chunk({ reasoning_content: think.slice(thought.length) }))) } catch { return }
           thought = think
           quiet = Date.now()
         }
-        const full = since(turn, live.text)
+        let full = since(turn, live.text)
+        if (!whole && offered.size) full = full.slice(0, heldFrom(full))
         if (full.length <= sent.length || !full.startsWith(sent)) return
         try { c.enqueue(enc.encode(chunk({ content: full.slice(sent.length) }))) } catch { return }
         sent = full
@@ -2363,19 +2598,31 @@ export function streamOf(id, model, turn, parallel = true) {
         const s = await turn.next(parallel)
         halt()
         if (s.error) throw s.error
-        send()
-        if (s.calls) {
+        const written = s.calls || s.more ? null : textCalls(since(turn, live.text) || (s.base ?? s.text), offered, parallel)
+        if (written) {
+          // the words before the calls, what of them is still held back
+          send()
+          if (written.text.length > sent.length && written.text.startsWith(sent)) c.enqueue(enc.encode(chunk({ content: written.text.slice(sent.length) })))
+          c.enqueue(enc.encode(chunk({ tool_calls: written.calls.map(toolCallOf) })))
+          c.enqueue(enc.encode(chunk({}, "tool_calls", s.usage)))
+        } else if (s.calls) {
+          send(true)
           stopped(turn, s.calls)
           c.enqueue(enc.encode(chunk({ tool_calls: s.calls.map(toolCallOf) })))
           c.enqueue(enc.encode(chunk({}, "tool_calls", s.usage)))
         } else {
+          send(true)
           // what agy asked or was declined goes after the words sent
           if (!sent && s.text) c.enqueue(enc.encode(chunk({ content: s.text })))
           else if (sent && s.more) c.enqueue(enc.encode(chunk({ content: `\n\n${s.more}` })))
           c.enqueue(enc.encode(chunk({}, "stop", s.usage)))
         }
       } catch (error) {
-        c.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: error.message, type: "agy_tui_error" } })}\n\n`))
+        // a failure of a kind magpie reads (the account refused, a content
+        // filter) names its status, as agy-cli's streamErrorOf does, for
+        // magpie to read it as that
+        const refusal = error.kind ? { type: error.kind, status: error.status, ...(error.noRetry ? { noRetry: true } : {}) } : { type: "agy_tui_error" }
+        c.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: error.message, ...refusal } })}\n\n`))
       } finally {
         halt()
       }
@@ -2460,10 +2707,11 @@ function told(text) {
 
 function respond(id, model, turn, body) {
   const parallel = body.parallel_tool_calls !== false
-  if (body.stream) return new Response(streamOf(id, model, turn, parallel), { status: 200, headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } })
-  return answered(id, model, turn, parallel).then(
+  const offered = offeredOf(body)
+  if (body.stream) return new Response(streamOf(id, model, turn, parallel, offered), { status: 200, headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } })
+  return answered(id, model, turn, parallel, offered).then(
     (body) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } }),
-    (error) => jsonError(error.status ?? 502, error.message),
+    (error) => jsonError(error.status ?? 502, error.message, error.headers, error.kind),
   )
 }
 
@@ -2605,7 +2853,7 @@ export async function handle(home, input, init = {}) {
     // a conversation taken for a turn that never began is in a state
     // nothing knows
     if (carried) forget(brainOf(home), carried.id)
-    return jsonError(error.status ?? 502, error.message, error.headers)
+    return jsonError(error.status ?? 502, error.message, error.headers, error.kind)
   } finally {
     // its agy has it open now, or never will
     release?.()

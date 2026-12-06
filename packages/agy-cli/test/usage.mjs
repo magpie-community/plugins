@@ -1546,7 +1546,12 @@ test("an account agy -p calls ineligible while agy acp names its tier reads its 
   storeCatalogRows(LIVE_MODEL_ROWS)
   t.after(() => storeCatalogRows(null))
   const f = await fixture(t, { TEST_MODE: "eligibility", TEST_TIER: PRO_TIER, TEST_QUOTA: JSON.stringify(STATUS_QUOTA), TEST_VERSION: "1.5.19" })
-  const result = await fetchUsage(f.executable, { ...f.options, timeoutMs: 20_000 })
+  // plugins#2059: the session agy acp opened to name the tier is handed on
+  // with the folder agy keeps it in, so the plugin removes it in time
+  const opened = []
+  const home = path.join(path.dirname(f.env.TEST_LOG), "account-home")
+  const result = await inAccount(home, () => fetchUsage(f.executable, { ...f.options, timeoutMs: 20_000, onSession: (...seen) => opened.push(seen) }))
+  assert.deepEqual(opened, [["d622672b-c237-40d5-9037-7861087f972f", path.join(home, ".gemini", "antigravity-cli")]])
   assert.equal(result.error, undefined)
   assert.deepEqual(result.windows.filter(w => !w.model).map(w => [w.pool, w.name, w.used]), [
     ["Gemini", "7 days", 25], ["Gemini", "5 hours", 50], ["Claude & GPT", "7 days", 100], ["Claude & GPT", "5 hours", undefined],
@@ -1570,9 +1575,14 @@ test("an account agy -p calls ineligible while agy acp names its tier reads its 
 
 test("an account agy acp names no tier for keeps the refusal, and agy's TUI is never started", { skip: !PTY }, async t => {
   const f = await fixture(t, { TEST_MODE: "eligibility", TEST_QUOTA: JSON.stringify(STATUS_QUOTA) })
-  await assert.rejects(fetchUsage(f.executable, { ...f.options, timeoutMs: 20_000 }), /not eligible for Antigravity/)
+  // the session it opened is handed on all the same (plugins#2059), in the
+  // gateway's folder when agy reads that one
+  const opened = []
+  const dir = path.join(path.dirname(f.env.TEST_LOG), "agy-own")
+  await assert.rejects(fetchUsage(f.executable, { ...f.options, timeoutMs: 20_000, geminiDir: async () => ({ gateway: true, dir }), onSession: (...seen) => opened.push(seen) }), /not eligible for Antigravity/)
+  assert.deepEqual(opened, [["d622672b-c237-40d5-9037-7861087f972f", path.join(dir, "antigravity-cli")]])
   const logs = await f.logs()
-  assert.deepEqual(logs.filter(l => l.args).map(l => l.args[0]), ["--version", "-p", "acp"])
+  assert.deepEqual(logs.filter(l => l.args).map(l => l.args[0]), ["--version", "--gemini_dir", "acp"])
   assert.ok(!logs.some(l => l.settings))
   for (const pid of await f.pids([])) await waitForPidExit(pid)
   await f.assertClean()

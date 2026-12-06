@@ -68,7 +68,8 @@ function loadOpener() {
           exec: (sql) => db.exec(sql),
           run: (sql, ...args) => db.prepare(sql).run(...args),
           all: (sql, ...args) => db.prepare(sql).all(...args),
-          close: () => db.close(),
+          // Finalize prepared statements so the database file is released immediately.
+          close: () => db.close(true),
         }
       }
       return opener

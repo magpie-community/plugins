@@ -322,6 +322,7 @@ macOS 上，以 LaunchDaemon 方式运行的 Magpie 不在你的登录会话里�
 | `AGY_BRIDGE_STATELESS_REUSE` | 开启 | 不流式、不带工具、只有一条消息的请求（识图、起标题），在已答完一个这类请求的空闲 agy 里新开会话，省掉 agy 首次建会话的几秒；那条旧对话再有下一轮时重放历史。同一个不带工具的开头再次发来（流式或不流式），在它自己空闲的 agy 里新开会话。设为 `0` 关闭 |
 | `AGY_BRIDGE_PRECHECK_CANCEL` | 开启 | 设为 `0` 时，安全初筛限流并改交复审后，本轮继续运行 |
 | `AGY_BRIDGE_RESUME_TTL_MS` | 21600000 | 回收后的会话可续接的时长（6 小时） |
+| `AGY_BRIDGE_HISTORY_TTL_MS` | 172800000 | 插件自己开的 agy 会话在最后一次使用多久后从 agy 文件夹的 `conversations/` 和 `brain/` 删除（48 小时，至少是续接时长的两倍；`0` 关闭；也可用 `magpie plugin options agy-cli '{"history_ttl_ms":0}'`）。只删插件记在 `made-sessions.json` 里的会话，不删你自己在 agy 里的对话、正在用或还能续接的会话，也不删这段时间后又写过的会话（0.1.220 起，#2024） |
 | `AGY_BRIDGE_STATE_FILE` | `$XDG_STATE_HOME/magpie-agy-bridge/sessions.json` | 会话状态文件路径 |
 | `AGY_BRIDGE_IDE_CALL_DEADLINE_MS` | 150000 | 工具运行超过该时间仍未结束时，先返回 "still running" |
 | `AGY_BRIDGE_START_TIMEOUT_MS` / `_TURN_TIMEOUT_MS` / `_TOOL_TIMEOUT_MS` | 60 秒 / 5 分钟 / 30 分钟 | 进程启动、agy 无输出、等待客户端工具结果的超时 |

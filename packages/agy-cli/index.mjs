@@ -10,7 +10,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { ACCOUNT_DISABLED_REFUSED, agyRefusal, createUsageReader, isEligibilityRefusal, USAGE_RENEW_OPTION, usageRenewEnabled, verifyAskedAtSignIn, verifyLinkIn, verifyRefused } from "./usage.mjs"
 import { catalogRows, isOrchestrator, storeCatalogRows } from "./model-ids.mjs"
-import { anotherAccount, anotherSignIn, backgroundBlocked, cannotSignIn, forgetStoredSignIn, heldByAnother, homeForOwn, isKeptId, keepOwn, keptFor, keptOthers, notHeldError, ownerUnknown, signedInEmail, storedEmail, storedSignIn, storedSignInNow, unknownOwnerError, whoOf } from "./signin.mjs"
+import { OUT_OF_REACH, anotherAccount, anotherSignIn, backgroundBlocked, cannotSignIn, forgetStoredSignIn, heldByAnother, homeForOwn, isKeptId, keepOwn, keptFor, keptOthers, notHeldError, ownerUnknown, signedInEmail, storedEmail, storedSignIn, storedSignInNow, unknownOwnerError, whoOf } from "./signin.mjs"
 import { sanitizePatternFields } from "./re2-pattern.mjs"
 import { startLogin } from "./login.mjs"
 import { accountsDir, currentHome, dropHome, homeIdOfAuth, homeOf, inAccount, newHome, tokenFile } from "./account.mjs"
@@ -30,6 +30,7 @@ import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { spilledOutput } from "./spilled.mjs"
 import { appGatewayOn as gatewayIn, gatewayFreeDir, usageOnlyDir } from "./gateway-free.mjs"
 import { agyTooOld, oldAgyError } from "./agy-version.mjs"
+import { HOUR_MS, MADE_SESSIONS_FILE, historyTtlMs, pruneHistory, recordSessions } from "./history-gc.mjs"
 import {
   NATIVE_WEB_FETCH_OPTION,
   buildHostedTool,
@@ -149,6 +150,25 @@ const AGENT_ERROR_MARKERS = [
   "\n⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.\n",
 ]
 const AGENT_ERROR_CORES = AGENT_ERROR_MARKERS.map((marker) => marker.trim())
+// What agy may write under one of those notices: a help link of Google's on
+// a line of its own. agy 1.5.24 puts "Submit Appeal: https://…" (its own
+// label) under the banned-account notice, and a notice with that link after
+// it read as the model quoting it, so the ban was a 200 answer (plugins#2084).
+// Real agy also writes the error's own id on a line of its own, "Error ID:
+// 39886947-5706-4b4f-8470-102255a4e128-1", under the link (agy-tui showed
+// it, plugins#2084): one word after the label, and that is agy's too.
+// partial: the last line may be one such link still streaming (an id cut
+// short is a whole id line, or up to "Error ID: " a link's start).
+const NOTICE_LINK_LINE = /^[A-Z][A-Za-z ]{0,40}: https:\/\/\S+$/
+const NOTICE_LINK_START = /^[A-Z][A-Za-z ]{0,40}(?::(?: (?:h(?:t(?:t(?:p(?:s(?::(?:\/(?:\/\S*)?)?)?)?)?)?)?)?)?)?$/
+const NOTICE_ID_LINE = /^Error ID: [\w-]+$/
+function noticeTail(rest, partial = false) {
+  const lines = rest.split("\n").map((line) => line.trim())
+  if (lines[0]) return false
+  const last = lines.length - 1
+  return lines.every((line, i) => !line || NOTICE_LINK_LINE.test(line) || NOTICE_ID_LINE.test(line) ||
+    (partial && i === last && !rest.endsWith("\n") && NOTICE_LINK_START.test(line)))
+}
 // agy's ending for an account whose own quota is used up, with Google's
 // time until it is back on the same line: "⚠ Individual quota reached.
 // Please upgrade your subscription to increase your limits. Resets in
@@ -167,6 +187,10 @@ const QUOTA_MARKERS = QUOTA_CORES.map((core) => "\n" + core)
 const quotaReached = (detail) => /\b(?:individual|third-party) quota reached\b/i.test(detail || "")
 const QUOTA_DETAIL_RE = /QUOTA_EXHAUSTED|RESOURCE_EXHAUSTED|MODEL_CAPACITY_EXHAUSTED|code 429\b/i
 const QUOTA_RESET_RE = /Resets in [0-9hms]+|Your quota will reset after [0-9hms]+/i
+// Google's content safety refusal of a model call, as agy logs it
+// ("agent executor error: generating and executing: A response attempt was
+// blocked by content safety filters: …", plugins#2097)
+const CONTENT_SAFETY_RE = /\bA response attempt was blocked by content safety filters\b/i
 const CREDITS_CORE = AGENT_ERROR_CORES[2]
 const VERIFY_CORE = AGENT_ERROR_CORES[5]
 const DISABLED_CORE = AGENT_ERROR_CORES[6]
@@ -783,27 +807,49 @@ async function listOffered(agyPath, { ask = false } = {}) {
 }
 
 // ask: the list is being asked for (a sign-in, a refresh, or no list yet),
-// so agy acp may be asked in place of `agy models`; asked says it was.
+// so agy acp may be asked in place of `agy models`; asked says it was, and
+// asked.why says why a listing that gave no list gave none (notListedWhy).
 async function listAgyModels(agyPath, { ask = false, asked = {} } = {}) {
   // a listing nobody asked for doesn't run an agy that would start its own
   // Google sign-in (signin.mjs); the catalog it has stays
-  if (await backgroundBlocked()) return null
+  const blocked = await backgroundBlocked()
+  if (blocked) {
+    asked.why = blocked === OUT_OF_REACH ? blocked : `${blocked}, so it can't list this account's models. Sign in again.`
+    return null
+  }
   if (await gatewayListed(agyPath)) {
     asked.offer = ask
-    return listOffered(agyPath, { ask })
+    const list = await listOffered(agyPath, { ask })
+    if (!list) asked.why = "agy acp offered no model: agy is not signed in to Google. Sign in again."
+    return list
   }
   const { err, stdout, stderr, code, timedOut } = await execOnce(agyPath, await modelsArgs(agyPath), { timeoutMs: 15_000, unrefTimer: true })
   // null, not FALLBACK_MODELS: a failed listing must not overwrite a dynamic catalog.
   if (err || timedOut || code !== 0) {
-    if (err || timedOut) return null
+    if (err) {
+      asked.why = `couldn't run agy at ${agyPath}: ${err.message ?? err}`
+      return null
+    }
+    if (timedOut) {
+      asked.why = "`agy models` didn't answer in 15s. Refresh the list to ask it again."
+      return null
+    }
     const why = agyRefusal(`${stderr}\n${stdout}`)
     if (ask && isEligibilityRefusal(why)) asked.offer = true
     const served = await servedDespite(agyPath, why, { ask })
     noteRefusal(served ? "" : why)
+    if (!served) asked.why = why || `\`agy models\` failed: ${lastLine(stderr, stdout) || `exit ${code}`}`
     return served
   }
   noteRefusal("")
-  return parseAgyModels(stdout)
+  const list = parseAgyModels(stdout)
+  if (!list) asked.why = "`agy models` listed no model for this account"
+  return list
+}
+
+// lastLine is the last line agy wrote, its error as it says it.
+function lastLine(...outputs) {
+  return outputs.map(o => String(o ?? "").trim()).find(Boolean)?.split(/\r?\n/).map(l => l.trim()).filter(Boolean).at(-1) ?? ""
 }
 
 // plugins#1602 (cyclonevox: Google AI Pro, region SG): loadCodeAssist names
@@ -973,10 +1019,13 @@ async function probeSignedIn(agy) {
     noteRefusal(refused)
     return { ok: false, why: refused }
   }
-  const why = probe.timedOut
-    ? "`agy models` timed out after 15s"
-    : `\`agy models\` says: ${(probe.stderr || probe.stdout || "").trim().split(/\r?\n/).filter(Boolean).at(-1) || probe.err?.message || `exit ${probe.code}`}`
-  return { ok: false, why }
+  const detail = (probe.stderr || probe.stdout || "").trim().split(/\r?\n/).filter(Boolean).at(-1) || probe.err?.message || `exit ${probe.code}`
+  // A shell launcher can run but fail to exec its helper under the account's HOME.
+  // This is not a Google rejection, and a retry with the same wrapper won't help.
+  if (currentHome() && !probe.timedOut && (probe.code === 126 || probe.code === 127 || probe.err?.code === "ENOENT" || probe.err?.code === "EACCES")) {
+    return { ok: false, launchFailed: true, why: `could not run agy models in the isolated account home: ${detail}. Set AGY_PATH to the native agy executable instead of a launcher that depends on HOME.` }
+  }
+  return { ok: false, why: probe.timedOut ? "`agy models` timed out after 15s" : `\`agy models\` says: ${detail}` }
 }
 
 const EFFORT_ORDER = ["minimal", "low", "medium", "high", "xhigh", "max"]
@@ -1028,6 +1077,8 @@ const OFFER_RECHECK_MS = 5 * 60 * 1000
 // - offerAskPromise, offeredGen: askOffer below.
 // - offerRecheckAt: when a request last put the offer in doubt
 //   (recheckOffer).
+// - listFailed: why the last listing gave no list ("" once one did), which
+//   models() tells magpie (notListedWhy).
 const modelStates = new Map()
 
 function ms() {
@@ -1044,6 +1095,7 @@ function ms() {
       offerAskPromise: null,
       offeredGen: 0,
       offerRecheckAt: null,
+      listFailed: "",
     }
     modelStates.set(home, state)
   }
@@ -1198,6 +1250,10 @@ async function askOffer(agyPath) {
       })
       if (agyTooOld(init?.agentInfo?.version ?? null)) return
       const session = await conn.request("session/new", { cwd: workspace, mcpServers: [] })
+      if (typeof session?.sessionId === "string") {
+        noteSession(session.sessionId, own.dir ? path.join(own.dir, "antigravity-cli")
+          : path.join(home || os.homedir(), ".gemini", "antigravity-cli"))
+      }
       if (gen === state.offeredGen) {
         inAccount(home, () => {
           // the tier agy acp says the account is served on (plugins#1602)
@@ -1482,6 +1538,7 @@ async function searchAsAccount(query, count, email, abort) {
       }
       sessionId = session?.sessionId
       if (!sessionId) throw new Error("agy session/new returned no sessionId")
+      noteSession(sessionId, agyDir)
       const model = searchModel(session?.models)
       if (model && model !== session?.models?.currentModelId) {
         await conn.request("session/set_model", { sessionId, modelId: model }, 30_000).catch(() => {})
@@ -1806,6 +1863,8 @@ function useAgyPath(agyPath) {
   if (ms().cachedModelCatalog.agyPath !== null) forgetOffered()
   ms().cachedModelCatalog = startingModelCatalog(agyPath)
   ms().modelCatalogRefreshPromise = null
+  // what another agy failed with isn't this one's
+  ms().listFailed = ""
 }
 
 function listKey(list) {
@@ -1820,6 +1879,7 @@ function storeListedCatalog(agyPath, list, lastAttemptAt) {
   saveCatalog(agyPath, { list })
   // The usage reader names ids on its windows from the catalog being served.
   storeCatalogRows(list)
+  ms().listFailed = ""
   ms().cachedModelCatalog = {
     agyPath,
     list,
@@ -1869,15 +1929,19 @@ async function loadModelCatalog(agyPath, { refresh = false } = {}) {
     // eligibility refusal agy acp serves anyway) agy acp is asked in its
     // place. The offer apart from that is asked on a refresh only.
     const asked = {}
+    const state = ms()
     const listing = listAgyModels(agyPath, { ask: true, asked }).then(async (list) => {
       if (list?.length && ms().cachedModelCatalog === current) {
         storeListedCatalog(agyPath, list, current.lastAttemptAt)
         // the user asked: what agy acp offers is asked too, unless the
         // listing asked it already (a gateway agy, an eligibility refusal)
         if (refresh && !asked.offer) await askOfferOnce(agyPath)
+      } else if (!list?.length && state.cachedModelCatalog === current) {
+        state.listFailed = asked.why || "`agy models` listed no model for this account"
       }
-    }).catch(() => {
+    }).catch((e) => {
       // Keep the last successful catalog, including dynamic-only models.
+      if (state.cachedModelCatalog === current) state.listFailed = `listing agy's models failed: ${e?.message ?? e}`
     }).finally(() => {
       if (ms().modelCatalogRefreshPromise === listing) ms().modelCatalogRefreshPromise = null
     })
@@ -1887,6 +1951,31 @@ async function loadModelCatalog(agyPath, { refresh = false } = {}) {
     await briefly(ms().modelCatalogRefreshPromise, refresh ? MODEL_CATALOG_REFRESH_WAIT_MS : MODEL_CATALOG_FAST_WAIT_MS)
   }
   return catalogOf(ms().cachedModelCatalog)
+}
+
+// notListedWhy is why models() serves no list of the account's own yet, in
+// words the user can act on: no agy, agy's last listing failed (and how),
+// or agy is still answering.
+function notListedWhy(agy) {
+  if (!agy) return agyNotFoundWhy()
+  const state = ms()
+  if (!state.cachedModelCatalog.isFallback) {
+    return "agy acp is still saying which models it offers this account. Refresh the list in a moment."
+  }
+  // a listing that failed says so while the next one runs: one that fails
+  // every time would otherwise read as still running
+  if (state.listFailed) return state.listFailed
+  if (state.modelCatalogRefreshPromise) {
+    return "agy is still listing this account's models (`agy models` takes a few seconds). Refresh the list in a moment."
+  }
+  return "agy hasn't listed this account's models yet. Refresh the list to ask it."
+}
+
+function agyNotFoundWhy() {
+  const where = process.platform === "win32"
+    ? "AGY_PATH, PATH, %LOCALAPPDATA%\\agy\\bin, %LOCALAPPDATA%\\Programs\\Antigravity\\bin, ~\\.local\\bin and ~\\.gemini\\bin"
+    : "AGY_PATH, PATH, ~/.local/bin, ~/.gemini/bin, /usr/local/bin and /opt/homebrew/bin"
+  return `agy CLI not found (looked in ${where}). Sign in again to have magpie install it, or install Antigravity CLI yourself: ${AGY_MANUAL}`
 }
 
 function modelLimits(id) {
@@ -2685,6 +2774,13 @@ class Turn {
     this.accountedPrompts = new Set()
     this.stepUsageReconciled = false
     this.sawGenerationOutput = false
+    // What magpie has been asked to book of this turn's responses
+    // (bookedOf), what its estimated tool steps told and left to the final
+    // response to book (held), and whether that final settled: a turn
+    // whose final never did leaves what it held to the next (withOwed).
+    this.booked = { input: 0, read: 0, write: 0, output: 0 }
+    this.held = { input: 0, read: 0, write: 0, output: 0 }
+    this.finalSettled = false
     let settle
     this.settled = new Promise((resolve) => { settle = resolve })
     this.settle = settle
@@ -2774,6 +2870,9 @@ class Turn {
     if (step.settled) return
     step.settled = true
     step.usage = usage
+    const booked = bookedOf(usage)
+    for (const key of COUNT_KEYS) this.booked[key] += Math.max(0, booked[key] - (step.carried?.[key] || 0))
+    if (final) this.finalSettled = true
     this.emittedOutputTokens = tokenCount(this.emittedOutputTokens + usage.output_tokens)
     if (!final) this.toolResponseCount++
     const total = usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens
@@ -2887,7 +2986,7 @@ class Turn {
     if (this.openBanner >= 0) return this.openBanner
     for (const core of AGENT_ERROR_CORES) {
       const marker = text.lastIndexOf(core)
-      if (marker >= 0 && !text.slice(marker + core.length).trim()) return this.lineFrom(text, marker)
+      if (marker >= 0 && noticeTail(text.slice(marker + core.length), true)) return this.lineFrom(text, marker)
     }
     const quota = this.quotaEnding(text)
     const ending = Math.max(
@@ -3052,7 +3151,8 @@ class Turn {
 
   // The prompt ended: a marker still held was agy's own.
   endText() {
-    const core = AGENT_ERROR_CORES.find((core) => this.heldText.includes(core))
+    const core = AGENT_ERROR_CORES.find((core) => this.heldText.includes(core) &&
+      noticeTail(this.heldText.slice(this.heldText.lastIndexOf(core) + core.length)))
     if (core) {
       this.agentError = true
       this.agentErrorCore = core
@@ -3295,6 +3395,9 @@ class Proc {
     this.nativeWindow = undefined
     this.omittedHistoryTokens = 0
     this.stepUsageTrusted = true
+    // Turns that ended here; the next response books what agy counted of
+    // one whose final response never settled (owedUsage)
+    this.endedTurns = []
     this.configOptions = []
     this.configMethodUnsupported = false
     this.currentSelectionKey = null
@@ -3412,6 +3515,12 @@ class Proc {
     this.omittedHistoryTokens = 0
     this.lastCacheRatio = undefined
     this.nativeWindow = undefined
+    // agy's store is the session's (sessionDbPath): a generation an
+    // earlier conversation left unread lands in its own session's store,
+    // never the new one's, so its distrust (settleUsage) ends with it.
+    // Kept, it left every later conversation on this agy estimated
+    // (saiswj, plugins#1917).
+    this.stepUsageTrusted = true
     this.pendingFlattenedTurn = undefined
     this.deniedPermissions = 0
     this.deniedHooks = 0
@@ -3632,6 +3741,8 @@ class Proc {
         })
         if (!session || typeof session !== "object") throw new Error("empty session/resume result")
         this.sessionId = this.resumeFrom.sessionId
+        noteSession(this.sessionId)
+        holdSession(this.convKey, this.sessionId)
         this.resumed = true
         this.hasSentFirstTurn = true
         this.expectedMessages = this.resumeFrom.expectedMessages.map((message) => ({ ...message }))
@@ -3647,6 +3758,8 @@ class Proc {
       session = await this.conn.request("session/new", { cwd: this.workspace, mcpServers: [], ...meta })
       if (!session?.sessionId) throw new Error("agy session/new returned no sessionId")
       this.sessionId = session.sessionId
+      noteSession(this.sessionId, this.agyDir)
+      holdSession(this.convKey, this.sessionId)
     }
     this.phases.session_ms = Date.now() - opened
     // A resumed session reports the account default; always apply the selection.
@@ -4430,6 +4543,17 @@ class Proc {
         "invalid_request_error",
       )
     }
+    // Google's content safety filters refused the model call, after agy
+    // tried it again (sinsoul, plugins#2097, under agy-tui): a 400
+    // content_filter, qoder's convention (plugins#1264), which magpie reads
+    // as the request's refusal, so no account is rested for it
+    if (CONTENT_SAFETY_RE.test(detail)) {
+      const error = new AgentTurnError(`agy bridge: ${detail} — Google's content safety filters refused this request; ` +
+        "sent again unchanged it is refused again, so change what was refused (an image or words in the conversation) or start a new conversation",
+      "content_filter")
+      error.httpStatus = 400
+      return error
+    }
     if (QUOTA_DETAIL_RE.test(detail) || quotaReached(detail)) {
       return withReset(new AgentTurnError(
         `agy bridge: Antigravity quota or rate limit reached${detail ? ": " + detail : ""}${refused429(detail) ? " — Antigravity answers this same bare 429 to a system prompt it turns away whatever quota is left, so if quota is left it is not a quota and waiting won't help: something in this agent's system prompt is being matched" : ""}`,
@@ -4646,6 +4770,8 @@ class Proc {
       readTool: (this.tools.find((item) => /^(?:read|read_file|view|view_file)$/i.test(item.name)) ??
         this.tools.find((item) => /read|view/i.test(item.name)))?.name ?? "",
       here: this.clientHere === true,
+      // this conversation's own saved outputs only (plugins#2027)
+      sessions: sessionsHeld(this),
     })
     if (spilled) {
       socket.end(JSON.stringify({ result: spilled }) + "\n")
@@ -4966,6 +5092,10 @@ class Proc {
     turn.lastToolStep = null
     if (turn.stepsFile && turn.promptCount > 0 && !turn.stepUsageReconciled) {
       this.stepUsageTrusted = false
+    }
+    if (!turn.finalSettled && COUNT_KEYS.some((key) => turn.held[key] > 0)) {
+      turn.endedModel = this.currentModel
+      this.endedTurns.push(turn)
     }
     turn.detach()
     clearTimeout(turn.timer)
@@ -5495,6 +5625,105 @@ function sessionStateFile() {
   if (process.env.AGY_BRIDGE_STATE_FILE) return process.env.AGY_BRIDGE_STATE_FILE
   const base = process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state")
   return path.join(base, "magpie-agy-bridge", "sessions.json")
+}
+
+// The sessions the bridge opens are written down (history-gc.mjs) so that
+// they, and only they, can be removed from agy's folder once they are past
+// any use (plugins#2024). An id is written as session/new answers it, in
+// the agy folder it was opened in, and moved on when a session/resume
+// takes it again; a resumed id never written down (one the bridge didn't
+// open) is not added. Written off the turn's path, one write at a time.
+const madeNotes = new Map()
+let madeWrites = Promise.resolve()
+
+function madeSessionsFile() {
+  return path.join(path.dirname(sessionStateFile()), MADE_SESSIONS_FILE)
+}
+
+function noteSession(sessionId, agyDir = null) {
+  if (typeof sessionId !== "string" || !sessionId) return
+  const was = madeNotes.get(sessionId)
+  madeNotes.set(sessionId, { dir: agyDir ? path.resolve(agyDir) : was?.dir ?? null, at: Date.now() })
+  writeMadeNotes()
+}
+
+function writeMadeNotes() {
+  const write = madeWrites.then(async () => {
+    if (!madeNotes.size) return
+    const notes = new Map(madeNotes)
+    madeNotes.clear()
+    await recordSessions(madeSessionsFile(), notes)
+  })
+  madeWrites = write.catch(() => {})
+  return madeWrites
+}
+
+// madeSessionsSettled: every session written down so far is in the file
+export function madeSessionsSettled() {
+  return writeMadeNotes()
+}
+
+// the parked sessions' file as it is, every entry in it: a file that
+// can't be read throws (unknown), so nothing is removed
+async function parkedOnDisk() {
+  let text
+  try {
+    text = await fs.promises.readFile(sessionStateFile(), "utf8")
+  } catch (error) {
+    if (error?.code === "ENOENT") return []
+    throw error
+  }
+  const data = JSON.parse(text)
+  if (data?.version !== 1 || !Array.isArray(data.entries)) throw new Error("parked sessions file unreadable")
+  return data.entries
+}
+
+// the sessions an agy of this bridge holds, is stopping or is about to
+// resume, and every parked one (this bridge's and the shared file's)
+async function heldSessionIds() {
+  const ids = new Set()
+  for (const proc of allProcs) {
+    if (proc.sessionId) ids.add(proc.sessionId)
+    if (proc.resumeFrom?.sessionId) ids.add(proc.resumeFrom.sessionId)
+  }
+  for (const id of stoppingSessions.keys()) ids.add(id)
+  // a parked session is held while it can still be resumed (validEntry's
+  // RESUME_TTL_MS); one whose time can't be read is held
+  const resumable = (entry) => typeof entry?.sessionId === "string" &&
+    !(Number.isFinite(entry.at) && Date.now() - entry.at > RESUME_TTL_MS)
+  for (const entry of parked.values()) if (resumable(entry)) ids.add(entry.sessionId)
+  for (const id of madeNotes.keys()) ids.add(id)
+  for (const entry of await parkedOnDisk()) if (resumable(entry)) ids.add(entry.sessionId)
+  return ids
+}
+
+// pruneMadeSessions removes the bridge's sessions past the retention
+// (historyTtlMs: AGY_BRIDGE_HISTORY_TTL_MS, 0 off), at most once an hour
+export async function pruneMadeSessions(pluginOptions = {}, options = {}) {
+  await writeMadeNotes()
+  return pruneHistory({
+    file: madeSessionsFile(),
+    ttlMs: historyTtlMs(process.env, pluginOptions, RESUME_TTL_MS),
+    held: heldSessionIds,
+    now: Date.now(),
+    ...options,
+  })
+}
+
+// a while after the plugin loads, then hourly; never on a request's path
+// and never holding the process up
+const HISTORY_FIRST_MS = 3 * 60 * 1000
+let historyTimer = null
+function startHistoryGc(pluginOptions) {
+  if (historyTimer) return
+  const run = () => {
+    pruneMadeSessions(pluginOptions).catch(() => {}).finally(() => {
+      historyTimer = setTimeout(run, HOUR_MS)
+      historyTimer.unref?.()
+    })
+  }
+  historyTimer = setTimeout(run, HISTORY_FIRST_MS)
+  historyTimer.unref?.()
 }
 
 let parkedLoaded = false
@@ -7672,7 +7901,43 @@ function rekeyProc(proc, newKey) {
   unpark(oldKey)
   proc.convKey = newKey
   pool.set(newKey, proc)
+  // the same conversation under its new key: the sessions it held are
+  // still its own
+  for (const sessionId of heldSessions.get(oldKey) ?? []) holdSession(newKey, sessionId)
   return proc
+}
+
+// The agy sessions each conversation has held, by its key (plugins#2027).
+// A tool output agy saved under one of them is the conversation's own, and
+// spilledOutput reads only those for it: every conversation's agy on one
+// folder shares its brain/, so any other session's folder holds another
+// conversation's tool results (another gateway client's, when magpie serves
+// several). A conversation replayed into a new session (its agy lost, or
+// taken by another conversation: Proc.reuse) may still be told to read a
+// file of the one before, so every session it held counts, and only those:
+// a session a Proc held for another conversation stays under that one's key.
+// Kept in memory: after the bridge restarts, a conversation holds the
+// session it resumes or opens from then on.
+const HELD_SESSIONS_PER_KEY = 64
+const HELD_SESSION_KEYS = 4096
+const heldSessions = new Map()
+
+function holdSession(convKey, sessionId) {
+  if (typeof convKey !== "string" || !convKey || typeof sessionId !== "string" || !sessionId) return
+  const held = heldSessions.get(convKey) ?? new Set()
+  // the newest last: a long-lived conversation keeps its latest sessions
+  heldSessions.delete(convKey)
+  held.delete(sessionId)
+  held.add(sessionId)
+  while (held.size > HELD_SESSIONS_PER_KEY) held.delete(held.values().next().value)
+  heldSessions.set(convKey, held)
+  while (heldSessions.size > HELD_SESSION_KEYS) heldSessions.delete(heldSessions.keys().next().value)
+}
+
+function sessionsHeld(proc) {
+  const held = new Set(heldSessions.get(proc.convKey) ?? [])
+  if (proc.sessionId) held.add(proc.sessionId)
+  return held
 }
 
 
@@ -10993,16 +11258,107 @@ async function settleUsage(proc, turn, step, content, result) {
   if (step.settled) return step.usage
   try {
     const measured = result?.stopReason === "cancelled" ? null : await measuredUsage(turn, step, content, result)
-    if (measured) return measured
+    if (measured) return withOwed(proc, turn, step, measured)
     // Any unconsumed generation from this turn (cancelled, timed out, locked, or
     // an empty `.pb` / unreadable store) could land after the next turn reads
     // MAX(idx) or keep costing 1s per turn. Stop trusting the store on this
     // process and fall back to bounded window estimates.
     turn.stepCursor = null
     if (turn.stepsFile) proc.stepUsageTrusted = false
-    return responseUsage(proc, turn, step, content, result)
+    const usage = responseUsage(proc, turn, step, content, result)
+    return withOwed(proc, turn, step, step.usageKind === "exact" ? usage : estimateBooked(turn, usage, result))
   } finally {
     turn.sawGenerationOutput = false
+  }
+}
+
+// An estimated response (responseUsage) is told the client as it is, a
+// window for its context meter, and booked as agy counted (saiswj,
+// plugins#1917). It went booked as told: each tool step of a generation
+// booked the whole window again, as the measured path did before 0.1.200.
+// A response before the prompt's end is told, not booked
+// (magpie_estimated): agy's count comes with the end. The final response
+// books agy's count for the turn, less what its earlier responses booked
+// (measured ones among them): what it tells beyond that is
+// magpie_estimated, what that has beyond it magpie_deferred. With no count
+// from agy (a cancel that reported none), each response is booked as it
+// told, as before: the final books the tool steps' windows it held too.
+function estimateBooked(turn, usage, result) {
+  if (result === undefined) {
+    const told = bookedOf(usage)
+    for (const key of COUNT_KEYS) turn.held[key] += told[key]
+    return bookAs(usage, { input: 0, read: 0, write: 0, output: 0 })
+  }
+  const counted = countedOf(result?.usage) ?? turnCounted(turn)
+  if (!counted) {
+    if (!COUNT_KEYS.some((key) => turn.held[key] > 0)) return usage
+    const told = bookedOf(usage)
+    return bookAs(usage, Object.fromEntries(COUNT_KEYS.map((key) => [key, told[key] + turn.held[key]])))
+  }
+  return bookAs(usage, Object.fromEntries(COUNT_KEYS.map((key) => [key, Math.max(0, counted[key] - turn.booked[key])])))
+}
+
+// A turn whose final response never settled (its client went away) booked
+// none of the tool steps it held; the next response on this agy, on the
+// same model, books them as magpie_deferred: agy's count for the turn less
+// what it booked, or with no count (a cancel that reported none) the
+// windows they told, as a tool step was booked before.
+function withOwed(proc, turn, step, usage) {
+  const ended = proc.endedTurns.splice(0)
+  const owed = { input: 0, read: 0, write: 0, output: 0 }
+  for (const done of ended) {
+    if (done === turn || done.finalSettled || done.endedModel !== proc.currentModel) continue
+    const counted = turnCounted(done)
+    for (const key of COUNT_KEYS) owed[key] += counted ? Math.max(0, counted[key] - done.booked[key]) : done.held[key]
+    done.finalSettled = true
+  }
+  if (!COUNT_KEYS.some((key) => owed[key] > 0)) return usage
+  step.carried = owed
+  const before = bookedOf({ magpie_deferred: usage.magpie_deferred })
+  return {
+    ...usage,
+    magpie_deferred: anthropicCounts(Object.fromEntries(COUNT_KEYS.map((key) => [key, before[key] + owed[key]]))),
+  }
+}
+
+// agy's count for a turn's prompts, when every prompt it sent was answered
+function turnCounted(turn) {
+  return turn.promptCount > 0 && turn.accountedPrompts.size >= turn.promptCount ? countedOf(turn.rawUsage) : null
+}
+
+// agy's ACP usage in bookedOf's keys, null when it counted nothing
+function countedOf(acp) {
+  if (!acp || typeof acp !== "object") return null
+  const parts = promptUsage(acp)
+  const counted = { input: parts.input, read: parts.read, write: parts.write, output: parts.output }
+  return COUNT_KEYS.some((key) => counted[key] > 0) ? counted : null
+}
+
+const COUNT_FIELDS = {
+  input: "input_tokens", read: "cache_read_input_tokens", write: "cache_creation_input_tokens", output: "output_tokens",
+}
+const COUNT_KEYS = Object.keys(COUNT_FIELDS)
+
+// What magpie books of a response's usage (Usage.billed): what it was told,
+// less what is marked magpie_estimated, plus what is marked magpie_deferred
+function bookedOf(usage) {
+  return Object.fromEntries(Object.entries(COUNT_FIELDS).map(([key, field]) => [key, Math.max(0,
+    tokenCount(usage?.[field]) - tokenCount(usage?.magpie_estimated?.[field]) + tokenCount(usage?.magpie_deferred?.[field]))]))
+}
+
+// usage as told, marked to be booked as target (bookedOf's keys)
+function bookAs(usage, target) {
+  const { magpie_estimated: _estimated, magpie_deferred: _deferred, ...told } = usage
+  const estimated = {}
+  const deferred = {}
+  for (const [key, field] of Object.entries(COUNT_FIELDS)) {
+    estimated[key] = Math.max(0, tokenCount(told[field]) - target[key])
+    deferred[key] = Math.max(0, target[key] - tokenCount(told[field]))
+  }
+  return {
+    ...told,
+    ...(COUNT_KEYS.some((key) => estimated[key] > 0) ? { magpie_estimated: anthropicCounts(estimated) } : {}),
+    ...(COUNT_KEYS.some((key) => deferred[key] > 0) ? { magpie_deferred: anthropicCounts(deferred) } : {}),
   }
 }
 
@@ -11858,7 +12214,7 @@ async function importSignIns(texts) {
       const probe = await probeSignedIn(agy)
       if (!probe.ok) {
         dropHome(account.home)
-        return failed(`agy couldn't sign in with it: ${probe.why}`)
+        return failed(probe.launchFailed ? probe.why : `agy couldn't sign in with it: ${probe.why}`)
       }
       return signedInAs(account.id)
     }))
@@ -11974,7 +12330,7 @@ function readUsageOf(home, email = "", printOnly = false, asked = false, renew =
     // agy acp, when the reading starts one (usage.mjs's servedQuota), is
     // run as a turn's is: the same flags and client name
     const acpArgs = async (agy) => [...await noDefaultCustomizationsArgs(agy), ...await telemetryArgs(agy)]
-    usageReaders.set(key, (read = createUsageReader(findAgy, { geminiDir: usageGeminiDir, usageDir: (source) => usageOnlyDir(source), quietSummaries, acpArgs, clientInfo: CLIENT_INFO })))
+    usageReaders.set(key, (read = createUsageReader(findAgy, { geminiDir: usageGeminiDir, usageDir: (source) => usageOnlyDir(source), quietSummaries, acpArgs, clientInfo: CLIENT_INFO, onSession: noteSession })))
   }
   return inAccount(home, async () => {
     if (email) {
@@ -12011,6 +12367,7 @@ function readUsageOf(home, email = "", printOnly = false, asked = false, renew =
 
 export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) => {
   keepAgyCurrent(findAgy)
+  startHistoryGc(pluginOptions)
   const magpie = input?.magpie
   // read for each request: it changes no config, so a change needs no reload
   const nativeWebFetchForRequest = () => nativeWebFetchEnabled(process.env, {
@@ -12709,7 +13066,11 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
         // still running): a short offer frozen into magpie's list hid the
         // full one agy acp gave seconds later (plugins#1804).
         if (ms().cachedModelCatalog.isFallback || ((!ms().acpOfferedModels || ms().offeredStale) && (ms().modelCatalogRefreshPromise || ms().offerAskPromise))) {
+          // true, as every magpie compares it; and why beside it, which a
+          // magpie that reads it shows in place of its own guess ("the
+          // plugin couldn't get its vendor's list", DistantGuy on Discord)
           out[Symbol.for("magpie.fellBack")] = true
+          out[Symbol.for("magpie.fellBackWhy")] = notListedWhy(agy)
         }
         for (const model of catalog.models) {
           const imageModel = /^(?:gemini-|claude-)/.test(model.id)

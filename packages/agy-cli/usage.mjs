@@ -495,7 +495,10 @@ function killGroup(pid) {
 // account ({ id, name }), or null when it names none or doesn't answer.
 // acpArgs and clientInfo are what a turn's agy acp is run with (index.mjs:
 // the same flags and client name), so this one looks like any other.
-export function acpTier(file, folderArgs, { cwd, env, deadline, signal, acpArgs = [], clientInfo }) {
+// session/new leaves a session in agy's folder: its id goes to onSession,
+// tier or not, so the plugin writes it down and removes it with the rest
+// of its sessions (history-gc.mjs, plugins#2059).
+export function acpTier(file, folderArgs, { cwd, env, deadline, signal, acpArgs = [], clientInfo, onSession = () => {} }) {
   return new Promise((resolve) => {
     let child
     let done = false
@@ -544,6 +547,10 @@ export function acpTier(file, folderArgs, { cwd, env, deadline, signal, acpArgs 
           if (message.error) return finish(null)
           send(2, "session/new", { cwd, mcpServers: [] })
         } else if (message?.id === 2) {
+          const sessionId = message.result?.sessionId
+          if (typeof sessionId === "string" && sessionId) {
+            try { onSession(sessionId) } catch {}
+          }
           const tier = message.result?._meta?.antigravity?.tier
           const id = text(tier?.id)
           finish(id ? { id, name: text(tier?.name) } : null)
@@ -675,7 +682,9 @@ export function parseStatusLineQuota(quota) {
 // check while agy serves it (above), or null: the refusal then stands.
 async function servedQuota(agy, folder, options, acp = {}) {
   if (!terminalSpawn()) return null
-  const tier = await acpTier(agy, folder?.gateway ? ["--gemini-dir", folder.dir] : [], { ...options, ...acp })
+  const agyDir = path.join(folder?.gateway ? folder.dir : path.join(currentHome() || os.homedir(), ".gemini"), "antigravity-cli")
+  const onSession = acp.onSession ?? (() => {})
+  const tier = await acpTier(agy, folder?.gateway ? ["--gemini-dir", folder.dir] : [], { ...options, ...acp, onSession: (id) => onSession(id, agyDir) })
   if (!tier) return null
   const quota = await statusLineQuota(agy, folder?.gateway ? ["--gemini_dir", folder.dir] : [], options)
   if (!quota) return null
@@ -710,6 +719,9 @@ export async function fetchUsage(agy, {
   // the read may renew agy's sign-in (its access token ends soon): it runs
   // on the folder agy keeps the sign-in in, so a renewed token lands there
   renewDue = false,
+  // (sessionId, agyDir) of the session agy acp opens to name the tier
+  // (servedQuota), so the plugin removes it in time (index.mjs noteSession)
+  onSession = () => {},
 } = {}) {
   if (!agy) throw new UsageError(NO_AGY)
   const folder = await geminiDir(agy)
@@ -822,7 +834,7 @@ export async function fetchUsage(agy, {
       : result.stderr + "\n" + result.stdout
     const failure = commandFailure(said)
     if (failure.ineligible && !printOnly) {
-      const served = await servedQuota(agy, folder, options, { acpArgs: await acpArgs(agy).catch(() => []), clientInfo })
+      const served = await servedQuota(agy, folder, options, { acpArgs: await acpArgs(agy).catch(() => []), clientInfo, onSession })
       if (served) return served
     }
     throw failure

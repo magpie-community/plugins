@@ -10,8 +10,8 @@ One package registers two providers, split by where the account lives:
 
 | Provider id | Sign-in | Upstream host | Model refs |
 |---|---|---|---|
-| `autoclaw` | Google / z.ai web OAuth | `autoglm-api.autoglm.ai` | `autoclaw/zai_auto` etc. |
-| `autoclaw-cn` | Phone SMS (+86) | `autoglm-api.zhipuai.cn` | `autoclaw-cn/zai_auto` etc. |
+| `autoclaw` | Google / z.ai web OAuth, pasted access token | `autoglm-api.autoglm.ai` | `autoclaw/zai_auto` etc. |
+| `autoclaw-cn` | Phone SMS (+86), pasted access token | `autoglm-api.zhipuai.cn` | `autoclaw-cn/zai_auto` etc. |
 
 Both providers support magpie's multi-account pools, failover, automatic token rotation and credit balance display. 4 online models verified working, as prefixed routeModelIds (`zai_` Zhipu / `zaicoding_` coding plan):
 
@@ -27,13 +27,16 @@ Like the official client (AutoClaw 2.5.3), the model list is read live from the 
 
 ```sh
 magpie plugin add @magpie-community/opencode-autoclaw-auth
-magpie plugin login autoclaw                   # Google / z.ai web sign-in
-magpie plugin login autoclaw-cn                # phone SMS
+magpie plugin login autoclaw "AutoClaw 网页登录（Google / z.ai）"   # Google / z.ai web sign-in
+magpie plugin login autoclaw-cn "AutoClaw 手机验证码登录（国内）"   # phone SMS
+magpie plugin login autoclaw "AutoClaw 粘贴 accessToken 登录"      # paste an access token
 magpie provider test autoclaw zai_auto
 magpie quota                                   # credit balance
 ```
 
 OpenCode works the same way (`opencode auth login`). Sign-ins are kept in magpie's `plugin-auth.json` (mode 600) or OpenCode's `auth.json`.
+
+**Pasting an access token**: when you already hold a working AT (from the web app or the desktop client) you can skip both the SMS code and the local OAuth and paste it straight in; a `Bearer ` prefix is stripped for you. The refresh token may be left empty — **without one, you sign in again when the token expires**; accounts that do bring an RT keep rotating as before. A pasted token is confirmed with the upstream first, and an invalid one is refused. On the command line, leaving the method out makes magpie list both sign-in methods to pick from.
 
 **The chat endpoint**: `POST {host}/autoclaw-proxy/proxy/autoclaw/v1/chat/completions`, authenticated with `X-Authorization: Bearer <access token>` (separate from the headers the sign-in/credit endpoints use). Access tokens rotate before they expire — the refresh token is one-time, the `auth.refresh` hook is serialized by magpie, in-flight refreshes for the same token are shared (reused within 60 s), so **a refresh token is never spent twice**; every rotation lands in an in-memory fallback, so a failed write-back loses nothing.
 
@@ -115,6 +118,14 @@ When the account has campaign ledger activity (credits, spends or expiries), `us
 - **Caching**: per account key (`signinAccountKey`), 10 minutes; invalidated the moment check-in's `user-info` reaches the server (a grant may have just landed); a failed read is not cached (the next `usage()` retries); a protocol change (entries not an array) is treated as unknown and cached for 10 minutes. Any read failure only omits the row — balance and check-in rows are never affected.
 - **The row never carries `balance`**: magpie (≥ v0.1.1790) treats a window's `balance` as a prepaid routing pool (#3950) and would double-count it.
 - **Numbers are grouped in threes** (`fmtPoints`, locale-independent); the wallet breakdown inside the balance line is not (yet).
+
+### When credits lapse (for routing)
+
+The 积分余额 window carries `runsOutAt` / `runsOut`: when the soonest batch of credits lapses and how much of it (never more than the balance). magpie's smart / expiring routing spends the account before then, and moves on once that batch is gone.
+
+- **Source**: the endpoint the official client's "credits expiring" notice reads, `GET /agent-assetmgr/api/v1/points/expiring-instances?biz_app_id=autoclaw&window_seconds=2678400&page_size=100` (identity_gateway: the CN acceleration host / autoglm.ai overseas, the 2.6 client's headers; up to 5 pages, deduplicated by `wallet_id`). It is the server's own per-instance balance, check-in, streak card, campaign and annual credits alike.
+- The campaign ledger alone misses the other instances the server spends first: an account spent over a thousand credits, the lapsing batch the ledger computed never moved, and routing stayed on that account (Discord, 12-05).
+- **Cached** for 1 minute (magpie reads usage at most once a minute); a failed read is not cached. When it can't be read, or can't be trusted (an instance missing a field, or pages left unread while the server's nearest expiry is sooner), the campaign ledger's lapse above is used.
 
 ## Options
 

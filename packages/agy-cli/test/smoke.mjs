@@ -90,7 +90,7 @@ if (argv[0] === "acp" && argv.includes("--login")) {
       const dir = path.join(where.home, ".gemini", "antigravity-cli")
       fs.mkdirSync(dir, { recursive: true })
       fs.writeFileSync(path.join(dir, "antigravity-oauth-token"), JSON.stringify({
-        token: { access_token: "ya29.fake", token_type: "Bearer", refresh_token: "1//fake", expiry: "2099-01-01T00:00:00Z" },
+        token: { access_token: "placeholder", token_type: "Bearer", refresh_token: "1//fake", expiry: "2099-01-01T00:00:00Z" },
         auth_method: "consumer", id_token_email: process.env.FAKE_AGY_FILE_EMAIL,
       }))
     }
@@ -99,6 +99,11 @@ if (argv[0] === "acp" && argv.includes("--login")) {
   }
   process.stderr.write('couldn\'t log in: token exchange failed: oauth2: "invalid_grant" "Bad Request"\n')
   process.exit(1)
+}
+// A launcher whose helper is missing in the isolated account home.
+if (argv.includes("models") && where.ssh && process.env.FAKE_AGY_BROKEN_WRAPPER) {
+  process.stderr.write('agy: line 4: helper: No such file or directory\n')
+  process.exit(127)
 }
 // an account home whose token file Google turned away (a revoked sign-in)
 const homeToken = path.join(where.home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
@@ -917,6 +922,15 @@ const legacyModel = "agy-cli/gemini-test-low"
     check("agy was asked with it in the account's home, from the file", probe.length >= 1 && probe.every(event => event.ssh === "127.0.0.1 0 127.0.0.1 0"), JSON.stringify(probe))
     check("a sign-in agy can't use is turned away and leaves no home",
       revoked?.type === "failed" && revoked.accountId === "revoked@example.com" && /invalid_grant/.test(revoked.error) && fs.readdirSync(accounts).length === 1, JSON.stringify(revoked))
+
+    process.env.FAKE_AGY_BROKEN_WRAPPER = "1"
+    try {
+      const [broken] = await plugin.auth.import([JSON.stringify({ ...old.antigravity, accountId: "wrapper@example.com" })])
+      check("import explains that an isolated-home launcher failure is not a sign-in rejection",
+        broken?.type === "failed" && /could not run.*agy models/i.test(broken.error) && /AGY_PATH/.test(broken.error) && /No such file or directory/.test(broken.error) && fs.readdirSync(accounts).length === 1, JSON.stringify(broken))
+    } finally {
+      delete process.env.FAKE_AGY_BROKEN_WRAPPER
+    }
 
     const again = await plugin.auth.import([JSON.stringify(old.antigravity)])
     check("moved twice, an account is named again, not added twice",

@@ -124,6 +124,13 @@ rl.on("line", (line) => {
     if (!waiting?.ids.delete(m.result.id)) return out({ error: `result: no call ${JSON.stringify(m.result.id)} is waiting` })
     fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.result`, JSON.stringify(m.result))
     waiting.results.push(m.result)
+    // agy 1.5.23 runs a step's calls one at a time: the next goes out once
+    // the one before has its result
+    if (waiting.serial?.length) {
+      const next = waiting.serial.shift()
+      setTimeout(() => out({ call: next }), 30)
+      return
+    }
     if (waiting.ids.size) return
     const w = waiting
     waiting = null
@@ -266,6 +273,13 @@ rl.on("line", (line) => {
       db.close()
     }
     const asked = { type: "USER_INPUT", content: `<USER_REQUEST>\n${prompt}\n</USER_REQUEST>${attachments.length ? `\n<ADDITIONAL_METADATA>\nThe user has uploaded ${attachments.length} image(s)\n</ADDITIONAL_METADATA>` : ""}` }
+    // FAKE_TUI_NOTICE: the model call refused, agy draws its notice (the
+    // variable's text) under the prompt and is back at it, nothing answered
+    if (process.env.FAKE_TUI_NOTICE) {
+      writeTranscript([asked])
+      setTimeout(() => out({ screen: `> ${prompt}\n\n${process.env.FAKE_TUI_NOTICE}\n────\n>\n────\n  ${READY}` }), 300)
+      return
+    }
     // FAKE_TUI_ASK: agy asks to approve one of its own tools, as agy 1.5.23
     // draws it when a call gets no decision, and waits there. The choice
     // made is recorded (FAKE_TUI_RECORD.approval); declined, agy writes
@@ -362,6 +376,11 @@ rl.on("line", (line) => {
         },
       }
       const { results } = waiting
+      if (process.env.FAKE_TUI_SERIAL_CALLS) {
+        waiting.serial = calls.slice(1)
+        setTimeout(() => out({ call: calls[0] }), 200)
+        return
+      }
       calls.forEach((item, i) => setTimeout(() => out({ call: item }), 200 + i * 30))
       return
     }

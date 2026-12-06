@@ -51,6 +51,7 @@ export const GATEWAY_FREE_FILE = path.join(REPO_DIR, "gateway-free.mjs")
 export const DEFAULT_AGENT_FILE = path.join(REPO_DIR, "default-agent.mjs")
 export const AGENT_SUMMARY_FILE = path.join(REPO_DIR, "agent-summary.mjs")
 export const HOSTED_SEARCH_FILE = path.join(REPO_DIR, "hosted-search.mjs")
+export const HISTORY_GC_FILE = path.join(REPO_DIR, "history-gc.mjs")
 export const MESSAGES_URL = "agy://local/v1/messages"
 export const COUNT_TOKENS_URL = "agy://local/v1/messages/count_tokens"
 export const CATALOG_TTL_MS = 5 * 60 * 1000
@@ -778,6 +779,7 @@ export async function createBridgeKit(options = {}) {
     else if (key === "./default-agent.mjs") module = sourceModule(DEFAULT_AGENT_FILE, "", defaultAgentUrl)
     else if (key === "./agent-summary.mjs") module = sourceModule(AGENT_SUMMARY_FILE, "", agentSummaryUrl)
     else if (key === "./hosted-search.mjs") module = sourceModule(HOSTED_SEARCH_FILE, "", hostedSearchUrl)
+    else if (key === "./history-gc.mjs") module = sourceModule(HISTORY_GC_FILE, "", pathToFileURL(HISTORY_GC_FILE).href)
     else if (key === "./agy-version.mjs") {
       const file = path.join(REPO_DIR, "agy-version.mjs")
       module = sourceModule(file, "", pathToFileURL(file).href)
@@ -823,6 +825,8 @@ export async function createBridgeKit(options = {}) {
       await proc.stop().catch(() => {})
     }
     await kit.finishChildren()
+    // the sessions written down (history-gc.mjs) land before tmp goes
+    await ns.madeSessionsSettled?.()
     fs.rmSync(tmp, { recursive: true, force: true })
   }
   return kit

@@ -925,6 +925,22 @@ function keptEnd(messages) {
 const toolAttachment = (m) => m?.role === "user" && Array.isArray(m.content) && m.content.length > 1
   && m.content[0]?.type === "text" && m.content[0].text === "Attached image(s) from tool result:"
   && m.content.slice(1).every((p) => p?.type === "image_url")
+// Claude Code's reminders beside a tool result (plugins#2062): the text
+// blocks it puts in the results' own user message (a task reminder, the
+// command permissions), which magpie's chat translation sends after the
+// tool messages as one user message of their text, joined. Only a message
+// that is nothing but <system-reminder> blocks is one: any other word in it
+// is the user's, new input that starts a Run of its own as before (#706).
+const REMINDERS = /^\s*(?:<system-reminder>(?:(?!<\/?system-reminder>)[\s\S])*<\/system-reminder>\s*)+$/
+function remindersOnly(m) {
+  if (m?.role !== "user" || Object.keys(m).some((k) => k !== "role" && k !== "content")) return false
+  const parts = typeof m.content === "string" ? [{ type: "text", text: m.content }] : m.content
+  if (!Array.isArray(parts) || !parts.length) return false
+  if (!parts.every((p) => p?.type === "text" && typeof p.text === "string" && Object.keys(p).length === 2)) return false
+  return REMINDERS.test(parts.map((p) => p.text).join(""))
+}
+// the reminders' words, each block as sent, for the tool result they go in
+const reminderParts = (m) => (typeof m.content === "string" ? [m.content] : m.content.map((p) => p.text)).map((text) => ({ type: "text", text }))
 // A complete result batch is validated before reserving or writing any exec.
 // Only the current exported assistant may omit display reasoning. All earlier
 // accepted history must match, including instruction order and attachments.
@@ -960,6 +976,17 @@ function matchResults(batch, messages) {
     const content = typeof result.content === "string" ? [{ type: "text", text: result.content }] : result.content
     if (!Array.isArray(content)) invalid("unsupported native tool result")
     results = [{ ...result, content: [...content, ...attachment.content.slice(1)] }]
+  }
+  // Claude Code's reminders after the results go to the model in the last
+  // result, after its own output: the live Run takes no user message
+  // mid-turn, and a new Run for them rebuilt the whole history uncached
+  // (plugins#2062). The request keeps them as sent, so the next step's
+  // history and a kept turn's match it byte for byte.
+  if (results.length > 1 && results.at(-2)?.role === "tool" && remindersOnly(results.at(-1))) {
+    const result = results.at(-2)
+    const content = typeof result.content === "string" ? [{ type: "text", text: result.content }] : result.content
+    if (!Array.isArray(content)) invalid("unsupported native tool result")
+    results = [...results.slice(0, -2), { ...result, content: [...content, ...reminderParts(results.at(-1))] }]
   }
   if (results.some((m) => m?.role !== "tool")) invalid("new input cannot be interleaved with pending native results")
   const ids = new Set()
@@ -1169,10 +1196,12 @@ export class NativeSessionPool {
     const account = hash(tok)
     const controls = controlsOf(chat, selector, tools)
     const trailing = []
-    const end = chat.messages.length - (toolAttachment(chat.messages.at(-1)) ? 2 : 1)
+    const last = chat.messages.at(-1)
+    const reminded = chat.messages.at(-2)?.role === "tool" && remindersOnly(last)
+    const end = chat.messages.length - (toolAttachment(last) || reminded ? 2 : 1)
     for (let i = end; i >= 0 && chat.messages[i]?.role === "tool"; i--) trailing.push(chat.messages[i].tool_call_id)
     const handles = trailing.filter((id) => typeof id === "string" && HANDLE.test(id))
-    if (handles.length) {
+    const goOn = () => {
       // Look up ownership before inspecting native history. Restarted callers
       // only need the same permissive history shape the stateless path accepts.
       const found = handles.map((id) => this.handles.get(id))
@@ -1206,6 +1235,12 @@ export class NativeSessionPool {
         return fallback("history incompatible with retained owner")
       }
     }
+    if (handles.length) {
+      const resumed = goOn()
+      // Reminders the results' owner can't take (gone, busy, changed) are
+      // new input past it, as they were before plugins#2062: below.
+      if (!reminded || !resumed.fallback) return resumed
+    }
     // Pending ancestors, new input, and terminal old handles are ordinary
     // imported history, even while a parent Run is still awaiting its results.
     // A fresh user turn whose old native calls all have results imports them
@@ -1213,18 +1248,25 @@ export class NativeSessionPool {
     const historical = chat.messages.flatMap((m) => (m?.tool_calls ?? []).filter((c) => HANDLE.test(c?.id ?? "")))
     if (historical.length) {
       const answered = new Set(chat.messages.filter((m) => m?.role === "tool").map((m) => m.tool_call_id))
-      const last = chat.messages.at(-1)
       const freshTurn = last?.role === "user" && !toolAttachment(last)
       if (!freshTurn || historical.some((c) => !answered.has(c.id))) return fallback("historical native calls")
     }
     if (selector && this.selectors.has(account + ":" + selector)) {
       if (!historical.length) return fallback("owner busy")
       // New input after results the caller already gave its native calls
-      // (Claude Code sends a reminder beside a tool result, which a chat
-      // request carries as a user message after the tool message). The
+      // (words beside a tool result, which a chat request carries as a user
+      // message after the tool message; Claude Code's reminders alone go on
+      // the results' own Run when it can take them, plugins#2062). The
       // reservation's holder, a parent awaiting results, is left as it is:
       // this Run takes no reservation, and only its own calls resume it.
-      return { account, selector, controls, keptControls: keptControlsOf(chat, tools), selected: false, chat, resuming: checkpointResume() }
+      if (!this.superseded(account + ":" + selector)) return { account, selector, controls, keptControls: keptControlsOf(chat, tools), selected: false, chat, resuming: checkpointResume() }
+      // The holder waits on results the conversation gave a later Run, and
+      // the conversation's latest Run has finished: none of it is live, so
+      // the reservation goes, and this request takes it and may go on from
+      // that Run's kept turn. Held, it skipped savedFor until resultWait
+      // let the holder go (plugins#2062). The holder is not cancelled: its
+      // own results still find it by their handles.
+      this.selectors.delete(account + ":" + selector)
     }
     const resuming = checkpointResume()
     if (!resuming) this.dropAll()
@@ -1422,6 +1464,23 @@ export class NativeSessionPool {
     this.entries.add(owner)
     if (prepared.selected) this.selectors.set(owner.account + ":" + owner.selector, owner)
     return owner
+  }
+  // superseded: the reservation's holder waits on results, and a later Run
+  // of its conversation began (with the results, past it) and has
+  // finished, the conversation's latest. A holder still running, or any Run
+  // of the conversation still at work (opening, running, writing results,
+  // finishing), keeps it single-flight as before.
+  superseded(key) {
+    const holder = this.selectors.get(key)
+    if (holder?.state !== "awaiting-results") return false
+    const ended = new Set(["awaiting-results", "complete", "failed", "cancelled", "expired"])
+    let latest
+    for (const e of this.entries) {
+      if (e.account + ":" + e.selector !== key) continue
+      if (!ended.has(e.state)) return false
+      latest = e
+    }
+    return latest !== holder && latest?.state === "complete"
   }
   release(owner) {
     const key = owner.account + ":" + owner.selector
