@@ -14,6 +14,7 @@ import os from "node:os"
 import path from "node:path"
 
 import { CodeArtsAuthPlugin, OfficeAceAuthPlugin, _internal as x, _officeace as oa } from "./index.mjs"
+import { auxiliaryPrompts, realUserPrompts, auxiliaryPreviews } from "./test/auxiliary-prompts.mjs"
 
 // The record-key file lives beside the check-in ledger; a test must never write
 // the real ~/.config (a fresh CI home hides this, a developer's does not).
@@ -255,6 +256,110 @@ test("stop never reaches the mainland gateway, which refuses any (#1120, magpie#
   assert.deepEqual(intl("zzz").stop, ["zzz"])
   assert.deepEqual(intl(["", "###", 3, "Observation:"]).stop, ["###", "Observation:"])
   for (const v of [[], [""], [null, 3], "", null, 7]) assert.equal("stop" in intl(v), false, JSON.stringify(v))
+})
+
+test("user_prompt extracts the latest valid user text, skipping empty/nontext messages", () => {
+  assert.equal(x.extractUserPrompt(null), "")
+  assert.equal(x.extractUserPrompt([{ role: "system", content: "system" }, { role: "assistant", content: "reply" }]), "")
+  assert.equal(x.extractUserPrompt([
+    { role: "user", content: "older" },
+    { role: "user", content: ["recent", { type: "text", text: "text" }, { type: "input_text", content: "parts" }, { type: "image_url", image_url: { url: "https://offline.invalid/image" } }] },
+    { role: "assistant", content: "assistant must not become preview" },
+    { role: "user", content: [{ type: "image_url", image_url: { url: "https://offline.invalid/only-image" } }] },
+    { role: "user", content: "\t\n" },
+  ]), "recent text parts")
+})
+
+test("user_prompt filters reminder blocks, normalizes whitespace and caps at 500", () => {
+  const content = ' \t实现\r\n\t功能 <system-reminder kind="test">secret\ninternal</system-reminder> 保留\t文本 <SYSTEM-REMINDER>hidden</SYSTEM-REMINDER> '
+  const preview = x.extractUserPrompt([{ role: "user", content }])
+  assert.equal(preview, "实现 功能   保留 文本")
+  assert.equal(/secret|internal|hidden|system-reminder|[\r\n\t]/i.test(preview), false)
+  assert.equal(x.extractUserPrompt([{ role: "user", content: "字".repeat(501) }]), "字".repeat(500))
+  assert.equal(x.extractUserPrompt([{ role: "user", content: "previous valid" }, { role: "user", content: "<system-reminder>only internal</system-reminder>" }]), "")
+})
+
+test("user_prompt labels internal tasks without borrowing earlier user text", () => {
+  for (const [index, content] of auxiliaryPrompts.entries()) {
+    const messages = [{ role: "user", content: "older real request" }, { role: "user", content }, { role: "assistant", content: "tool continuation" }]
+    const snapshot = structuredClone(messages)
+    assert.equal(x.extractUserPrompt(messages), auxiliaryPreviews[index], content)
+    assert.equal(x.prepareChatBody({ model: "glm-5.3", messages }).body.user_prompt, auxiliaryPreviews[index] || undefined)
+    assert.deepEqual(messages, snapshot)
+    // Empty trailing messages may be skipped, but never cross an auxiliary turn.
+    assert.equal(x.extractUserPrompt([...messages, { role: "user", content: "\n\t" }]), auxiliaryPreviews[index])
+  }
+})
+
+test("user_prompt recognizes full untruncated templates across text blocks and reminders", () => {
+  for (const [index, prompt] of auxiliaryPrompts.entries()) {
+    const split = prompt.indexOf(" ")
+    const content = [
+      { type: "text", text: "<system-reminder>internal context</system-reminder>" },
+      { type: "input_text", content: prompt.slice(0, split).toUpperCase() },
+      { type: "text", text: prompt.slice(split + 1) },
+    ]
+    assert.equal(x.extractUserPrompt([{ role: "user", content }]), auxiliaryPreviews[index])
+  }
+  assert.ok(auxiliaryPrompts.some(prompt => prompt.length > 500))
+})
+
+test("user_prompt retains ordinary title/summary questions and templates inside reminders", () => {
+  for (const content of realUserPrompts) assert.equal(x.extractUserPrompt([{ role: "user", content }]), content)
+  const content = `请修复\n问题\t<system-reminder>${auxiliaryPrompts[0]}</system-reminder>`
+  assert.equal(x.extractUserPrompt([{ role: "user", content }]), "请修复 问题")
+  for (const prompt of auxiliaryPrompts) {
+    assert.equal(x.extractUserPrompt([{ role: "user", content: prompt }, { role: "user", content: "继续\n处理\t" + "字".repeat(600) }]), ("继续 处理 " + "字".repeat(600)).slice(0, 500))
+  }
+})
+
+test("user_prompt keeps explicit caller previews even for auxiliary turns", () => {
+  const messages = [{ role: "user", content: auxiliaryPrompts[0] }]
+  for (const user_prompt of ["explicit preview", "", null]) {
+    assert.equal(x.prepareChatBody({ model: "glm-5.3", messages, user_prompt }).body.user_prompt, user_prompt)
+  }
+})
+
+test("user_prompt deeply removes multiple and nested reminders from real input", () => {
+  const content = '真实\n正文<system-reminder>outer <system-reminder>inner</system-reminder> tail</system-reminder>\t继续<system-reminder/>完成'
+  assert.equal(x.extractUserPrompt([{ role: "user", content }]), "真实 正文  继续 完成")
+  assert.equal(x.extractUserPrompt([{ role: "user", content: [{ type: "text", text: "真实正文" }, { type: "text", text: "<system-reminder>outer <system-reminder>inner</system-reminder> tail</system-reminder>" }] }]), "真实正文")
+})
+
+test("known internal labels survive explicit background markers while real previews stay omitted", () => {
+  for (const [index, content] of auxiliaryPrompts.entries()) {
+    const parsed = { model: "glm-5.3", messages: [{ role: "user", content }], metadata: { background: true, parent_session_id: "parent" } }
+    assert.equal(x.prepareChatBody(parsed, { background: true }).body.user_prompt, auxiliaryPreviews[index] || undefined)
+  }
+  assert.equal(x.prepareChatBody({ model: "glm-5.3", messages: [{ role: "user", content: "Title Generation" }], background: true }).body.user_prompt, undefined)
+})
+
+test("user_prompt injection preserves messages, caller fields and explicit previews", () => {
+  const parsed = { model: "glm-5.3", messages: [{ role: "user", content: "hello\nworld" }], custom: { nested: true } }
+  const snapshot = structuredClone(parsed)
+  const { body } = x.prepareChatBody(parsed)
+  assert.equal(body.user_prompt, "hello world")
+  assert.deepEqual(parsed, snapshot)
+  assert.deepEqual(body.messages, snapshot.messages)
+  assert.deepEqual(body.custom, snapshot.custom)
+  for (const value of ["caller preview", "", null]) assert.equal(x.prepareChatBody({ ...parsed, user_prompt: value }).body.user_prompt, value)
+})
+
+test("user_prompt is omitted without valid user text or for marked background subsessions", () => {
+  const parsed = { model: "glm-5.3", messages: [{ role: "user", content: "visible" }] }
+  const omitted = body => assert.equal(Object.hasOwn(body, "user_prompt"), false)
+  omitted(x.prepareChatBody({ ...parsed, messages: [{ role: "system", content: "background summary" }] }).body)
+  omitted(x.prepareChatBody({ ...parsed, messages: [{ role: "user", content: "<system-reminder>internal</system-reminder>" }] }).body)
+  omitted(x.prepareChatBody(parsed, { background: true }).body)
+  for (const extra of [
+    { background: true }, { metadata: { background: true } },
+    { parent_session_id: "parent" }, { parentSessionID: "parent" },
+    { metadata: { parent_session_id: "parent" } }, { metadata: { parentSessionID: "parent" } },
+  ]) omitted(x.prepareChatBody({ ...parsed, ...extra }).body)
+  for (const key of ["x-ot-parent-session-id", "x-opencode-parent-session-id"]) {
+    omitted(x.prepareChatBody(parsed, { headers: new Headers({ [key]: "parent" }) }).body)
+  }
+  assert.equal(x.prepareChatBody({ ...parsed, background: true, user_prompt: "explicit" }).body.user_prompt, "explicit")
 })
 
 test("prepareChatBody reshapes a chat into what the gateway accepts and meters", () => {
@@ -1364,9 +1469,7 @@ test("the five models CodeArts' kernel calls multimodal take images; the rest sa
   const config = {}
   await plugin.config(config)
   for (const [id, m] of Object.entries(config.provider.codearts.models)) {
-    // The config catalog carries two of the five: glm-5.3-flash and
-    // deepseek-v4.1-flash.
-    const sees = id === "glm-5.3-flash" || id === "deepseek-v4.1-flash"
+    const sees = ["deepseek-v4.1-flash-1017", "kimi-k3", "kimi-k3.1-pro", "glm-5.3-flash"].includes(id)
     assert.deepEqual(m.modalities, { input: sees ? ["text", "image"] : ["text"], output: ["text"] }, id)
     assert.equal(m.attachment, sees, id)
   }
@@ -1415,7 +1518,7 @@ test("embeddedErrorStatus sorts the gateway's codes into what magpie acts on", (
   assert.equal(x.embeddedErrorStatus("InferHub.001001020.406"), 400)
 })
 
-test("every chat carries the agent's session headers: one session, a fresh trace", async () => {
+test("identical chat prefixes reuse the OpenCode session and turn trace", async () => {
   const cred = await makeCred()
   const seen = []
   const plugin = await CodeArtsAuthPlugin({ client: {} }, {
@@ -1428,11 +1531,12 @@ test("every chat carries the agent's session headers: one session, a fresh trace
   await (await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [] }))).text()
   await (await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [] }))).text()
   const [a, b] = seen
-  assert.match(a.get("x-ot-session-id"), /^[0-9a-f]{32}$/)
+  assert.match(a.get("x-ot-session-id"), /^ses_[0-9a-f]{12}[A-Za-z0-9]{14}$/)
   assert.equal(a.get("x-ot-session-id"), b.get("x-ot-session-id"))
   assert.equal(a.get("user-session-id"), a.get("x-ot-session-id"))
-  assert.notEqual(a.get("x-ot-trace-id"), b.get("x-ot-trace-id"))
-  assert.notEqual(a.get("x-snap-traceid"), b.get("x-snap-traceid"))
+  assert.equal(a.get("user-msg-id"), b.get("user-msg-id"))
+  assert.equal(a.get("x-ot-trace-id"), b.get("x-ot-trace-id"))
+  assert.equal(a.get("x-snap-traceid"), b.get("x-snap-traceid"))
 })
 
 const signedCred = { access_key_id: "AK", secret_access_key: "SK", security_token: "ST" }
@@ -5021,13 +5125,17 @@ function sqlRun(db, sql, ...params) {
 // A state.vscdb as the CodeArts Agent writes it, in a folder of the test's own.
 async function ideFixture({ value, wal = false, raw } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codearts-ide-test-"))
-  test.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  let db
+  test.after(() => {
+    try { db?.close() } catch {} // Some callers already closed it.
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
   const file = path.join(dir, "state.vscdb")
   if (raw !== undefined) {
     fs.writeFileSync(file, raw)
     return { file, dir }
   }
-  const db = await x.openSqlite(file)
+  db = await x.openSqlite(file)
   if (wal) db.exec("PRAGMA journal_mode=WAL")
   db.exec("CREATE TABLE IF NOT EXISTS ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)")
   sqlRun(db, "INSERT INTO ItemTable (key, value) VALUES (?, ?)", "workbench.other", "{}")

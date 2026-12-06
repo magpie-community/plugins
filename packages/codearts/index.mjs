@@ -31,8 +31,8 @@
 //      `fetch`, and the account's live model list + quota are read from
 //      signed GETs.
 //   6. The gateway caps an account at 3 concurrent sessions (`TM.00001041`).
-//      Each account keeps one stable session id (`x-ot-session-id`), at most
-//      3 of its chats are in flight, and a cap answer is retried until a
+//      Conversations keep OpenCode session IDs (`x-ot-session-id`), at most
+//      3 of an account's chats are in flight, and a cap answer is retried until a
 //      session frees, then handed to magpie as a 429 so it can fail over.
 //   7. Chats always go upstream as SSE streams: CodeArts meters only streamed
 //      answers, so a caller that asked for JSON gets the stream folded back.
@@ -48,6 +48,7 @@ import { createServer } from "node:http"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { clientOptions, createTurnState, inferenceHeaders, textOfUserContent, internalUserPrompt, stripSystemReminders } from "./client-profile.mjs"
 
 const PROVIDER = "codearts"
 const NPM = "@ai-sdk/openai-compatible" // chat completions
@@ -211,8 +212,11 @@ const SESSION_HEADER = "x-ot-session-id"
 // which adds `ai-sdk/provider-utils/4.0.21` and `runtime/<navigator.userAgent,
 // lowercased>`; Bun's navigator.userAgent is `Bun/1.4.4`. What the plugin's
 // fetch sends never carries the caller's: Huawei's WAF answers
-// `magpie/<version>` (and `opencode/…`) with 403 `TM.00000001`. The
-// user-agent is not signed, so this is set after signing.
+// `magpie/<version>` (and `opencode/…`) with 403 `TM.00000001`.
+// Already present since 0.3.32 (#1900). The inspected official SDK appends UA
+// after signing. Chat profiles intentionally sign the same explicit value;
+// this is a reviewable protocol difference, not a proven gateway requirement.
+// Non-chat requests retain the existing post-signing fallback below.
 const CHAT_USER_AGENT = "ai-sdk/provider-utils/4.0.21 runtime/bun/1.4.4"
 // What Huawei's gateway answers a request its WAF refused (`网络繁忙，请稍后重试`),
 // as a 403: the request was turned away, not the sign-in.
@@ -224,9 +228,8 @@ const TRACE_QUEUE_URL = (traceId) => `${SNAP_HOST}/api/v1/concurrency/trace-queu
 const QUEUE_BUDGET_MS = 300_000
 /** magpie's: "1" when another candidate follows this request. */
 const FALLBACK_HEADER = "x-magpie-fallback"
-// Every chat of an account goes out under its one session id, so this gate is
-// what keeps the account within the vendor's 3 sessions: an option may only
-// lower it.
+// All logical conversations of an account share this existing in-flight gate.
+// It limits simultaneous requests; idle session retention is gateway policy.
 const ACCOUNT_MAX_INFLIGHT = 3
 const SESSION_RETRY_DELAYS_MS = [2_000, 4_000, 6_000, 8_000, 10_000] // the last repeats
 const SESSION_RETRY_BUDGET_MS = 150_000
@@ -326,24 +329,32 @@ const BENEFIT_MODEL_FALLBACK = [
 // Context windows (in tokens), keyed by the exact chat model id. Models
 // without an entry leave the window to the backend's default.
 const CONTEXT_WINDOWS = {
+  "deepseek-v4.1-flash-1017": 1048576,
+  "kimi-k3.1-pro": 1048576,
+  "kimi-k3": 1048576,
+  "glm-5.3": 1048576,
   "GLM-5.2": 202752,
+  "glm-5.2-sft-harmony": 202752,
   "glm-5.3-flash": 1048576,
+  "speed": 1048576,
+  "openpangu-2.1-pro": 524288,
   "deepseek-v4-flash": 1048576,
   "deepseek-v4-pro": 1048576,
   "deepseek-v4.1-flash": 1000000,
 }
 
-// The models offered before (or instead of) the account's own live list. `GLM-5`
-// is gone: the endpoint answers `InferHub.002002009.404` for it.
+// Offline reference snapshot supplied for 2026-12-06; live account lists keep
+// their existing precedence. Rates are credit multipliers, not currency prices.
 const CATALOG = [
-  { id: "GLM-5.2", name: "GLM-5.2" },
-  { id: "GLM-5.1", name: "GLM-5.1" },
-  { id: "glm-5.3-flash", name: "GLM-5.3 Flash" },
-  { id: "openpangu-2.0-flash", name: "openPangu 2.0 Flash" },
-  { id: "openpangu-2.0-pro", name: "openPangu 2.0 Pro" },
-  { id: "deepseek-v4-flash-0731", name: "DeepSeek V4 Flash" },
-  { id: "deepseek-v4-pro-0813", name: "DeepSeek V4 Pro" },
-  { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash" },
+  { id: "deepseek-v4.1-flash-1017", name: "DeepSeek-V4.1-Flash-1017", rate: 0.18 },
+  { id: "kimi-k3.1-pro", name: "Kimi-K3.1-Pro", rate: 1.63 },
+  { id: "kimi-k3", name: "Kimi-K3", rate: 2.38 },
+  { id: "glm-5.3-flash", name: "GLM-5.3-Flash", rate: 0.08 },
+  { id: "glm-5.3", name: "GLM-5.3", rate: 0.79 },
+  { id: "GLM-5.2", name: "GLM-5.2", rate: 0.7 },
+  { id: "glm-5.2-sft-harmony", name: "GLM-5.2-ArkTS-SPARK", rate: 0.7, output: 65535 },
+  { id: "speed", name: "智速模式", rate: 0.18 },
+  { id: "openpangu-2.1-pro", name: "OpenPangu-2.1-Pro", rate: 0.07, output: 65535 },
 ]
 
 // CodeArts' agent kernel (0.2.9, measured 2026-11-23) declares these five in
@@ -450,7 +461,9 @@ function creditRateOf(credit) {
 // (`codearts/deepseek-v4.1-flash`): the gateway knows only the bare id, and
 // answers anything else `InferHub.002002009.404`, inside a 200 when streaming.
 function upstreamModelId(id) {
-  return typeof id === "string" && id.startsWith(`${PROVIDER}/`) ? id.slice(PROVIDER.length + 1) : id
+  const route = typeof id === "string" && id.startsWith(`${PROVIDER}/`) ? id.slice(PROVIDER.length + 1) : id
+  if (typeof route !== "string") return route
+  return CATALOG.find((row) => row.id.toLowerCase() === route.toLowerCase() || row.name.toLowerCase() === route.toLowerCase())?.id ?? route
 }
 
 // ---- WebCrypto primitives --------------------------------------------------
@@ -572,9 +585,11 @@ async function signRequestHuawei(ak, sk, securityToken, method, urlStr, body, ex
   headers.set("host", url.host)
   headers.set("x-sdk-date", dateStamp)
   headers.set("x-sdk-content-sha256", payloadHash)
-  headers.set("x-security-token", securityToken)
+  if (securityToken) headers.set("x-security-token", securityToken)
   if (extraHeaders !== undefined) {
-    for (const [k, v] of Object.entries(extraHeaders)) headers.set(k, v)
+    // Sign the transport's exact normalized names and values, including mixed
+    // case X-Language; never sign a name that is later changed by Headers.
+    for (const [k, v] of new Headers(extraHeaders)) if (v !== "") headers.set(k, v)
   }
   if (method.toUpperCase() !== "GET") headers.set("content-type", "application/json")
 
@@ -603,8 +618,9 @@ function credentialFromTokenResponse(token, codeVerifier, keyPair) {
     refresh_token: token?.refresh_token,
     code_verifier: codeVerifier,
     dpop_private_key_jwk: keyPair.privateKeyJwk,
-    // Minted once per sign-in and kept across refreshes: the account's one
-    // upstream session, whichever process sends the request.
+    // Minted once per sign-in and kept across refreshes: a stable account key
+    // for the existing concurrency gate and legacy transport headers. Chat
+    // session/turn IDs are resolved separately from conversation history.
     session_id: randomHex(16),
   }
 }
@@ -1136,6 +1152,34 @@ function isRegularModel(model, state) {
   return !state?.regular || state.regular.has(String(upstreamModelId(model) ?? ""))
 }
 
+// Billing preview only: never change the messages used for inference/turn hashes.
+function userPromptPreview(messages) {
+  if (!Array.isArray(messages)) return { text: "", internal: false }
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role !== "user") continue
+    const label = internalUserPrompt(messages[i].content)
+    if (label !== undefined) return { text: label, internal: true }
+    const text = stripSystemReminders(textOfUserContent(messages[i].content), " ")
+      .replace(/[\r\n\t]+/g, " ")
+      .trim()
+    // A recognized auxiliary turn is a boundary: never fall back to an older
+    // real user's prompt. Inspect the whole instruction before truncating it.
+    if (text) return { text: text.slice(0, 500), internal: false }
+  }
+  return { text: "", internal: false }
+}
+
+function extractUserPrompt(messages) { return userPromptPreview(messages).text }
+
+// Explicit markers identify background/subsessions; the preview extractor also
+// labels known internal host templates without altering inference messages.
+function isBackgroundChat(parsed, headers) {
+  const metadata = asRecord(parsed?.metadata)
+  return parsed?.background === true || metadata.background === true ||
+    !!firstOf(parsed?.parent_session_id, parsed?.parentSessionID, metadata.parent_session_id, metadata.parentSessionID) ||
+    !!firstOf(headers?.get("x-ot-parent-session-id"), headers?.get("x-opencode-parent-session-id"))
+}
+
 /**
  * Reshape a chat body into what the gateway accepts and meters:
  * - the bare model id, without the host's `codearts/` prefix;
@@ -1149,9 +1193,13 @@ function isRegularModel(model, state) {
  *   agent's own, to put back in the answer; null when none was cut).
  * A body that is not a chat (no `model` + `messages`) gives null.
  */
-function prepareChatBody(parsed, { thinking = true, station = "mainland" } = {}) {
+function prepareChatBody(parsed, { thinking = true, station = "mainland", background = false, headers } = {}) {
   if (!parsed || typeof parsed.model !== "string" || !Array.isArray(parsed.messages)) return null
   const body = { ...parsed, model: upstreamModelId(parsed.model) }
+  if (!Object.hasOwn(body, "user_prompt")) {
+    const preview = userPromptPreview(parsed.messages)
+    if (preview.text && (preview.internal || (!background && !isBackgroundChat(parsed, headers)))) body.user_prompt = preview.text
+  }
   const names = shortenToolNames(body)
   // `injected`: ours to take back should a model refuse the parameter.
   //
@@ -1170,11 +1218,12 @@ function prepareChatBody(parsed, { thinking = true, station = "mainland" } = {})
   // of not thinking at all.
   const spoken = typeof body.reasoning_effort === "string" ? body.reasoning_effort.trim().toLowerCase() : ""
   const levels = reasoningLevelsOf(body.model)
+  const known = CATALOG.some((row) => row.id === body.model)
   if (spoken !== "") {
-    if (NO_THINKING.has(spoken)) {
+    if (NO_THINKING.has(spoken) && (!known || levels.includes("none"))) {
       delete body.reasoning_effort
       if (body.thinking === undefined) body.thinking = DISABLE_THINKING
-    } else if (levels.length === 0 || levels.includes(spoken)) {
+    } else if ((!known && levels.length === 0) || levels.includes(spoken)) {
       body.reasoning_effort = spoken
     } else {
       // a level this model does not take: the request goes as it was written,
@@ -1182,7 +1231,7 @@ function prepareChatBody(parsed, { thinking = true, station = "mainland" } = {})
       delete body.reasoning_effort
     }
   }
-  const injected = thinking && spoken === "" && body.thinking === undefined
+  const injected = thinking && spoken === "" && body.thinking === undefined && (!known || levels.length > 0)
   if (injected) body.thinking = ENABLE_THINKING
   // GLM holds a tool call's arguments back until the whole call is written
   // and then sends them in one chunk: nothing reaches the gateway meanwhile,
@@ -1197,7 +1246,8 @@ function prepareChatBody(parsed, { thinking = true, station = "mainland" } = {})
     Array.isArray(body.tools) && body.tools.length > 0 && body.tool_stream === undefined
   if (toolStream) body.tool_stream = true
   for (const k of ["max_tokens", "max_completion_tokens"]) {
-    if (typeof body[k] === "number" && body[k] > MAX_OUTPUT_TOKENS) body[k] = MAX_OUTPUT_TOKENS
+    const output = CATALOG.find((row) => row.id === body.model)?.output ?? MAX_OUTPUT_TOKENS
+    if (typeof body[k] === "number" && body[k] > output) body[k] = output
   }
   normalizeStop(body, station)
   const fold = body.stream !== true
@@ -1988,8 +2038,8 @@ function gatewayRefusedResponse(text) {
 
 /**
  * The plugin's per-request fetch. A chat is reshaped (see prepareChatBody),
- * signed with the account's temporary credentials and sent under the account's
- * one Chat-Id/Session-Id, after taking one of its in-flight permits. Then:
+ * signed with the account's temporary credentials and its conversation/turn
+ * headers, after taking one of the account's in-flight permits. Then:
  * - `TM.00001041` (a 400, or a 200's first event) is retried, re-signed, until
  *   a session frees or the budget runs out — then a 429, which magpie fails
  *   over on;
@@ -2024,7 +2074,10 @@ async function signedFetch(cred, input, init, context) {
   else body = new Uint8Array()
   // The body is part of the signature, so it is reshaped before signing.
   const parsed = body.length > 0 ? safeJson(new TextDecoder().decode(body)) : null
-  const chat = prepareChatBody(parsed, { ...context, station: stationOf(cred).id })
+  // Hash the original history before shortening tool names or shaping thinking.
+  const isChat = typeof parsed?.model === "string" && Array.isArray(parsed.messages)
+  const turn = isChat ? (context.turns ??= createTurnState(context.sessionId)).resolve(parsed.messages, baseHeaders) : null
+  const chat = prepareChatBody(parsed, { ...context, station: stationOf(cred).id, headers: baseHeaders })
   if (chat) body = utf8(JSON.stringify(chat.body))
   const model = upstreamModelId(parsed?.model)
   let extra = isBenefitModel(model, context.state) ? { maas_type: "benefit" } : undefined
@@ -2032,23 +2085,24 @@ async function signedFetch(cred, input, init, context) {
 
   let active = cred
   const send = async () => {
-    const signed = await signFor(active, method, url, body, extra)
+    const identity = turn ? inferenceHeaders(context.clientType ?? "cli", turn, chat.body, CATALOG, { ...context, identityHeaders: baseHeaders }) : {}
+    const signed = await signFor(active, method, url, body, { ...extra, ...identity })
     const headers = new Headers(baseHeaders)
     // The body may have been reshaped: the transport counts it again.
     headers.delete("content-length")
     signed.forEach((value, key) => headers.set(key, value))
     headers.set("Chat-Id", context.chatId)
     headers.set("Session-Id", context.sessionId)
-    // The session headers the CodeArts agent sends: one session per account,
-    // a fresh trace per request.
-    headers.set(SESSION_HEADER, context.sessionId)
-    headers.set("user-session-id", context.sessionId)
-    headers.set("x-ot-parent-session-id", "")
-    headers.set("x-ot-trace-id", randomHex(16))
-    headers.set("x-ot-span-id", randomHex(8))
-    headers.set("x-snap-traceid", randomHex(16))
+    if (!turn) {
+      headers.set(SESSION_HEADER, context.sessionId)
+      headers.set("user-session-id", context.sessionId)
+      headers.set("x-ot-trace-id", randomHex(16))
+      headers.set("x-ot-span-id", randomHex(8))
+      headers.set("x-snap-traceid", randomHex(16))
+    }
+    headers.delete("x-ot-parent-session-id")
     headers.set("lang", "en")
-    headers.set("user-agent", CHAT_USER_AGENT)
+    if (!turn) headers.set("user-agent", CHAT_USER_AGENT)
     return context.fetcher(url, {
       ...init,
       method,
@@ -3612,6 +3666,7 @@ async function checkDesktopCredential(cred, fetcher) {
 
 export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
   const fetcher = typeof options?.fetch === "function" ? options.fetch : fetch
+  const profile = clientOptions(options)
   // Tunables (magpie: `magpie plugin options <name> '{…}'`). `maxInflight` can
   // only lower the gate: above 3 the account would pass the vendor's cap.
   const maxInflight = Number.isInteger(options?.maxInflight) && options.maxInflight > 0
@@ -3637,6 +3692,7 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
   const accountState = (key) => {
     if (!accounts.has(key)) {
       accounts.set(key, {
+        turns: createTurnState(key),
         gate: createConcurrencyGate(maxInflight), benefit: null, regular: null, noBenefit: new Set(),
         claim: null, claiming: null, agentId: "", batches: undefined, batchesAt: 0,
         renewing: null, renewed: null, unconfirmed: null,
@@ -3692,10 +3748,14 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
 
   const configModel = (m) => {
     const sees = isMultimodal(m.id)
+    const levels = reasoningLevelsOf(m.id)
     return {
       name: m.name ?? m.id,
       // Declared so a caller never sends its own, larger default.
-      limit: { context: m.context ?? 0, output: MAX_OUTPUT_TOKENS },
+      limit: { context: m.context ?? CONTEXT_WINDOWS[m.id] ?? 0, output: m.output ?? MAX_OUTPUT_TOKENS },
+      rate: m.rate,
+      reasoning: levels.length > 0,
+      variants: reasoningVariants(levels),
       tool_call: true,
       // Said either way, never left out: magpie reads a missing input.image as
       // unknown and falls back to models.dev's vote for a same-named model.
@@ -3989,7 +4049,12 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
       },
 
       // Every request the account makes is signed here.
-      async loader(getAuth) {
+      async loader(getAuth, provider = {}) {
+        const clientProfile = clientOptions({
+          clientType: provider?.options?.clientType ?? profile.clientType,
+          clientIp: provider?.options?.clientIp ?? profile.clientIp,
+          language: provider?.options?.language ?? profile.language,
+        })
         let account = await getAuth()
         let cred = credentialOf(account)
         if (!cred?.access_key_id || !cred?.secret_access_key) return {}
@@ -4051,13 +4116,15 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
           return (await renewCredential(cred)) ?? cred
         }
 
-        // One account = one upstream session and one in-flight budget.
+        // Stable account IDs still key the budget; wire sessions belong to turns.
         const ids = await accountSessionIds(cred)
         const state = accountState(ids.sessionId)
         // A station without opengw has no free models: none is sent as one.
         if (!stationOf(cred).opengw && state.benefit === null) state.benefit = new Set()
         const context = {
           ...ids,
+          turns: state.turns,
+          ...clientProfile,
           gate: state.gate,
           // The account's own model lists, read at each request (the models
           // hook keeps them current).
@@ -4223,7 +4290,7 @@ export const _internal = {
   claimBenefit, ensureBenefitClaimed, parseAgentModel, fetchAgentModels,
   readGrants, recordGrant, readUnconfirmed, recordUnconfirmed, grantExpiry, grantBatches, soonestLapse, bucketLapse, fetchCreditBatches,
   PACKAGE_CREDIT_PAGE_URL, OPS_CREDIT_OVERVIEW_URL, OPS_CREDIT_CAMPAIGN_URL,
-  toBytes, isBenefitModel, prepareChatBody, signedFetch, signedGet,
+  toBytes, isBenefitModel, extractUserPrompt, isBackgroundChat, prepareChatBody, signedFetch, signedGet,
   TOOL_NAME_LIMIT, cutToolName, shortenToolNames, restoreToolNames, restoreToolNamesInStream,
   parseSseEvents, errorCodeOf, errorMessageOf, isStaleCredential, isRateLimitCode, embeddedErrorStatus, isNotMultimodal, classifyHead,
   peekAnswer, completionFromChunks, createConcurrencyGate, delay, retryDelayMs,
