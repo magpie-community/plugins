@@ -54,8 +54,10 @@ const WEB_SIGNIN_WAIT_MS = 10 * 60 * 1000
 // 等待「用户去装桌面端并登录」的窗口与轮询间隔。
 const DESKTOP_POLL_MS = 2000
 const DESKTOP_WAIT_MS = 5 * 60 * 1000
-// complete 每日奖励弹窗后等入账的一次复读间隔（只复读一次，不重复 complete）。
-const CHECKIN_LEDGER_RETRY_MS = 1500
+// complete 每日奖励弹窗后等入账：按状态轮询流水（出现即收工），次数有界，
+// 不重复 complete。数次数而不是等墙钟，负载下不会假红。
+const CHECKIN_LEDGER_POLL_MS = 800
+const CHECKIN_LEDGER_POLLS = 4
 
 const REGISTRY_KEY = "HKCU\\Software\\AStudioStorage"
 const REGISTRY_PREFIXES = ["Production", "Canary", "Development"]
@@ -853,6 +855,15 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
             return { error }
           }
         }
+        // 按状态等入账：出现即收工，读失败或次数用完就停。
+        const pollGrant = async (read) => {
+          let result = await read()
+          for (let attempt = 0; !result.error && !result.grant && attempt < CHECKIN_LEDGER_POLLS; attempt += 1) {
+            await sleep(CHECKIN_LEDGER_POLL_MS)
+            result = await read()
+          }
+          return result
+        }
         const grantMessage = async (grant, via) => {
           const rawPoints = Number(grant.amount)
           const credit = Number.isFinite(rawPoints) && rawPoints > 0 ? rawPoints : 0
@@ -891,12 +902,8 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
           return { outcome: "failed", message: `每日登录积分领取失败：${error?.message ?? "请求失败"}` }
         }
 
-        // 3) 以流水认定；一次短延迟复读，不重复 complete。
-        let after = await readGrant()
-        if (!after.error && !after.grant) {
-          await sleep(CHECKIN_LEDGER_RETRY_MS)
-          after = await readGrant()
-        }
+        // 3) 以流水认定：按状态轮询，流水一出现就收工；等不到才用完轮询次数。
+        const after = await pollGrant(readGrant)
         if (after.error) {
           return { outcome: "failed", message: `已提交领取，但当日获得流水读取失败：${after.error?.message ?? "未知错误"}` }
         }
