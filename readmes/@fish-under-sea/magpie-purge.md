@@ -27,7 +27,7 @@
 | npm | [`@fish-under-sea/magpie-purge`](https://www.npmjs.com/package/@fish-under-sea/magpie-purge) |
 | 仓库 | <https://github.com/Fish-under-sea/magpie-purge> |
 | 侧栏名字 | 破甲&注入（`magpie.page.titles`） |
-| 当前版本 | `0.9.0` |
+| 当前版本 | `0.9.1` |
 | 许可 | MIT |
 
 ## ✨ 核心特性与解决的问题
@@ -135,6 +135,7 @@ magpie plugin list
 | `useAgentPurge` | 默认 `false`。设为 `true` 才去读 `~/.agent-purge/state.json` |
 | `stripThink` | 默认 `true`：去掉回复开头的 `<think>` 块（整包与流式都处理） |
 | `refusalWatch` | 默认 `true`：认出「短、无内容的推脱」，只记日志，不改回复 |
+| `routing` | 路由定向注入配置（`active` / `hubInject` / `agents` / `targets`），支持按 Agent、路由组（`groupId`）、供应商与模型定向 |
 
 ```bash
 # 按需读取 agent-purge 设置或关闭回复侧开关
@@ -152,6 +153,10 @@ magpie plugin options magpie-purge '{"refusalWatch":false}'
 ### 页面、回复侧与安全边界
 
 - **状态条与导入**：顶部状态条用绿点/红点直给结论与下一步；导入采用「选择 → 确认导入」两步防误触，支持绝对路径复制与手动改判人设/技能。
+- **路由定向注入与 Claude Desktop 别名 / 自动组说明**：
+  - 支持在二级页「外观与选项」按 Agent、**路由组（`groupId`）**、供应商或模型配置定向规则（`options.routing.targets`）；带 `groupId` 的目标严格只作用于对应路由组请求，不会误伤非组直连请求。
+  - **Claude Desktop / Claude Code 别名自动解析**：magpie 网关在 Claude Desktop 场景下会把路由组引用哈希为 10 位数字别名（`mythos-magpie-<n>`、`anthropic/magpie-<n>`、`claude-magpie-<n>`、`magpie-<n>.anthropic.*`，含 `[1m]` 后缀及 `opus / sonnet / haiku / fable` 4 个档位）。`lib/routing.mjs` 会自动按 FNV-1a 64 `% 1e10` 反查回已配置的 `groupId`，无需用户手工换算别名；若未来 magpie 核心落地 `ctx.group`（[yetone/magpie#9222](https://github.com/yetone/magpie/issues/9222)），插件也会自动优先采用。
+  - **手工组与自动发现组差异**：手工创建的路由组在 magpie 中的规范引用为 `group/<id>`，配置时直接填 `<id>`（或 `group/<id>`）；自动发现组的规范引用为 `auto/<model>`，其 Desktop 别名哈希输入不同，配置时需显式填写 `auto/<model>`（例如 `auto/deepseek-v3`）。
 - **回复侧处理**：`onResponse` / `onEvent` 负责剥离回复开头的 `<think>…</think>`（含跨 chunk 流式缓冲）与保守记录空推脱日志（`[purge] refusal opening`），不重试、不篡改回复，失败一律 fail-open。
 - **正文拆出原因**：为避免 130 KB 红队手册内联进 `page/catalog.js` 触发 Windows Defender 误判（`Trojan:Script/Wacatac.C!ml`），正文拆出后通过 `page/hostread.js` 按「直连 `fetch` → 宿主窗口 `asset` 代取」双通道按需读取。
 - **液态玻璃（magpie 2.4.0+）**：`page/glass.js` 直接读取宿主四区域（`sidebar / content / overlay / control`）参数与官方 `--magpie-*` token，画布全透、行块玻璃化，并在不支持 `backdrop-filter` 或减弱透明时自动降级实底。
@@ -195,10 +200,11 @@ node tools/scan.mjs --json
 > 两个图标不要混淆：`magpie.icon` 用于插件卡片（必须是 `https://` 或 `data:image/`，由 `tools/card-icon.mjs` 内联 `page/card.png`）；`magpie.page.icon` 用于侧栏与标签页（`page/icon-lock.svg`）。
 
 <details>
-<summary>展开查看版本变更记录（0.1.0 – 0.9.0）</summary>
+<summary>展开查看版本变更记录（0.1.0 – 0.9.1）</summary>
 
 | 版本 | 要点 |
 | --- | --- |
+| `0.9.1` | 修复 Claude Desktop / Claude Code 下按 `groupId` 路由定向不生效（Closes #4）：后端原生解析 Desktop 别名（基础 + 4 档位与 `auto/<model>` 自动组）并优先兼容未来核心 `ctx.group`；修复 `providerScoped` 严格隔离组目标；设置页新增「按路由组定向注入」选择器 |
 | `0.9.0` | 合并路由定向注入（PR #3，Closes #1）与回复侧处理（PR #2）：新增 `middleware.js` 两阶段供应商/模型精确注入、`onResponse`/`onEvent` 剥离回复开头 `<think>` 与空推脱观测日志；二级页「外观与选项」补齐官方无修改 Magpie 原生可用的 Agent / 供应商 / 模型定向规则配置与回复侧开关 |
 | `0.8.4` | 行/事实块补上宿主同款光学；状态徽标、类型标签、模式下拉吃玻璃胶囊；解除滚动区 backdrop root |
 | `0.8.3` | 玻璃改为宿主材质直出，去掉左右两列大壳与自定义边框，行/块本身即玻璃面 |

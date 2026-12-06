@@ -116,7 +116,7 @@ Requests are sent uncompressed. Portkey's deployed gateway reads the body as pla
 
 ## Models
 
-`models.json` is an editable catalog. Entries may be model ID strings or objects with `id`, `name`, `reasoning`, `thinkingLevelMap`, `input`, `contextWindow`, `maxTokens` and `cost`. Prices are USD per million tokens, with separate `input`, `output`, `cacheRead` and `cacheWrite` values. Fields an entry leaves out take per-family defaults, by version: Claude 4.6 and later get adaptive thinking with `max` (and `xhigh` from 4.7; Opus and Sonnet 5.5 and later cannot stop thinking), image input, a 1M context and 128K output; older Claude a 200K context; Nova 2 reasoning, Nova 1 none; other families text only, no reasoning, 128K context and 8K output. Prices default to 0.
+`models.json` is an editable catalog. Entries may be model ID strings or objects with `id`, `name`, `reasoning`, `thinkingLevelMap`, `input`, `contextWindow`, `maxTokens`, `cost` and `hidden`. Prices are USD per million tokens, with separate `input`, `output`, `cacheRead` and `cacheWrite` values. Fields an entry leaves out take per-family defaults, by version: Claude 4.6 and later get adaptive thinking with `max` (and `xhigh` from 4.7; Opus and Sonnet 5.5 and later cannot stop thinking), image input, a 1M context and 128K output; older Claude a 200K context; Nova 2 reasoning, Nova 1 none; other families text only, no reasoning, 128K context and 8K output. Prices default to 0. `hidden: true` keeps a model out of the picker even when the provider lists it. The catalog hides the ones a provider may list but Bedrock will not run: base Claude ids that need an inference profile (`anthropic.claude-opus-5-5`, `anthropic.claude-sonnet-5`, `anthropic.claude-haiku-4-5-20251001-v1:0`; their `us.` ids work) and models AWS has retired (`us.anthropic.claude-3-haiku-20240307-v1:0`, `us.anthropic.claude-3-5-haiku-20241022-v1:0`, `us.amazon.nova-premier-v1:0`). The table below leaves them out.
 
 The included catalog's names, limits and prices are those of pi's own Amazon Bedrock catalog (US cross-region prices for `us.` ids). Availability, limits and prices depend on your AWS account and Portkey route; update the catalog to match them. When an account is signed in, magpie refreshes the list through the provider's `refreshModels`, which asks for **the models enabled for the account's provider in Portkey's Model Catalog** (Portkey's integrated model list), not Bedrock's own list: that one only answers an AWS principal allowed `bedrock:ListFoundationModels`. What the provider allows is then the model picker, in its order, with models no chat can run (rerankers, embedders, image, video and speech models) left out. Catalog entries keep their metadata, other ids get the defaults above, and models listed in `config.json` stay whatever the provider lists. The catalog's `name` is what magpie's model picker displays (e.g. `Claude Opus 5.5 (US)` instead of the raw Bedrock id); the id remains what requests use.
 
@@ -155,8 +155,6 @@ With `log` off, Portkey stores no request or response content, so neither you no
 | Claude Haiku 5.5 (US) | `us.anthropic.claude-haiku-5-5` | 1,000,000 | 128,000 |
 | Claude Sonnet 4.5 (US) | `us.anthropic.claude-sonnet-4-5-20250929-v1:0` | 200,000 | 64,000 |
 | Claude Opus 4.5 (Global) | `global.anthropic.claude-opus-4-5-20251101-v1:0` | 200,000 | 64,000 |
-| Claude 3.5 Haiku (US) | `us.anthropic.claude-3-5-haiku-20241022-v1:0` | 200,000 | 8,192 |
-| Nova Premier (US) | `us.amazon.nova-premier-v1:0` | 1,000,000 | 10,000 |
 | Nova Pro (US) | `us.amazon.nova-pro-v1:0` | 300,000 | 10,000 |
 | Nova Lite (US) | `us.amazon.nova-lite-v1:0` | 300,000 | 10,000 |
 | Nova Micro (US) | `us.amazon.nova-micro-v1:0` | 128,000 | 10,000 |
@@ -164,6 +162,7 @@ With `log` off, Portkey stores no request or response content, so neither you no
 | Llama 4 Maverick 17B Instruct (US) | `us.meta.llama4-maverick-17b-instruct-v1:0` | 1,000,000 | 8,192 |
 | Llama 4 Scout 17B Instruct (US) | `us.meta.llama4-scout-17b-instruct-v1:0` | 10,000,000 | 8,192 |
 | GPT-6.1 Terra (US) | `us.openai.gpt-6.1-terra` | 1,050,000 | 128,000 |
+| GPT-6.2 Sol (US) | `us.openai.gpt-6.2-sol` | 1,050,000 | 128,000 |
 | Palmyra X5 (US) | `us.writer.palmyra-x5-v1:0` | 1,040,000 | 8,192 |
 | Palmyra X4 (US) | `us.writer.palmyra-x4-v1:0` | 122,880 | 8,192 |
 

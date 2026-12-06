@@ -1,6 +1,6 @@
 # Step Thesis for Magpie
 
-An unofficial Magpie provider plugin for `step-5` at `https://co.air-outer.com/v1`. Enter your dedicated API key once: no model name, Base URL, or manual provider to configure.
+An unofficial Magpie provider plugin for `step-5` at `https://co.air-outer.com/v1`. Separate model and dedicated quota API keys; no model name, Base URL, or manual provider to configure.
 
 ## Install and sign in
 
@@ -11,7 +11,7 @@ magpie plugin add github:sukuangllp/magpie-step5
 magpie plugin login step5-airouter
 ```
 
-The key is checked against `GET /v1/models`, and the plugin serves `step5-airouter/step-5` through OpenAI Chat Completions.
+Enter the existing model API key first and the dedicated quota key second. The plugin validates `GET /v1/models` and `GET /desk/v2/open/cost` independently, then serves `step5-airouter/step-5` through OpenAI Chat Completions.
 
 ```sh
 magpie models
@@ -25,15 +25,14 @@ The plugin does not change the selected model of any existing agent. Choose **St
 
 - A fixed Step 5 model with a 1,000,000-token context and up to 64,000 output tokens.
 - Text, image and video input; tools and `minimal`, `low`, `medium`, `high`, `xhigh`, `max` reasoning settings.
-- Native Magpie usage cards for New API and wallet-style balance responses.
-- A consumed-amount fallback for the OpenAI `total_usage` response. Spend is never presented as remaining credit.
+- The dedicated usage key is used only for `GET /desk/v2/open/cost`; the model key is kept solely for inference.
+- Real quota cards read `data.usage_summary`: exact `total`, `used`, `cost_currency`, the direct used percentage and `max(total - used, 0)` remaining credit. `period_key` labels the window.
+- `unlimited: true` displays actual usage without inventing a total or percentage.
 - A native “local API usage” card even when account balance is unavailable. It reads only Magpie's `usage.jsonl` and estimates spend using Magpie's recognized input, output and cache prices. Zero-token connection tests are excluded. Missing server balance is not a card-level error, so it cannot hide the local window.
 
-Local usage is not a complete server bill: it excludes calls from other software, other computers and before migration. The 1,000-CNY grant and one-month validity are not converted into an invented USD balance or expiry date; dynamic grants and extensions remain server-side facts.
+Local usage is not a complete server bill: it excludes calls from other software, other computers and before migration. Grant amounts and dynamic extensions come from the API, not a hard-coded 1,000 CNY. A period identifier is not a guessed reset date.
 
-With both balance and cumulative spend, the card reports remaining USD, spent USD and the used percentage. If the service exposes only spend, the card says so instead of inventing a balance. Whether a dedicated key can read balance depends on the account fields exposed by the server.
-
-Your key is stored by Magpie, not in this project. The plugin calls only `co.air-outer.com`, not an intermediary operated by the author. It does not create keys, perform check-ins, or change other routing.
+Your model key is stored as Magpie's main credential. The usage key is stored separately in `metadata.usageApiKey`, not in this repository or error messages. The plugin calls only `co.air-outer.com`, never an intermediary operated by the author. Version 0.2.0 requires signing in again to add the usage key to an earlier single-key account.
 
 Current prices are read from `magpie model price step5-airouter/step-5`: $1 / 1M input tokens, $2.7 / 1M output tokens, $0.1 / 1M cached-read tokens and $0 for cache writes. Price changes require a plugin update.
 

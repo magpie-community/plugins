@@ -13,7 +13,7 @@
     <a href="PUBLISHING.md">Publishing</a>
   </p>
   <p>
-    <img src="https://img.shields.io/badge/version-0.2.20-3b5fe0?style=flat-square" alt="Version 0.2.20">
+    <img src="https://img.shields.io/badge/version-0.2.22-3b5fe0?style=flat-square" alt="Version 0.2.22">
     <img src="https://img.shields.io/badge/Go-1.26%2B%20·%20Zero%20CGO-00ADD8?style=flat-square" alt="Go Zero CGO">
     <img src="https://img.shields.io/badge/Magpie-%3E%3D0.1.1340-6366f1?style=flat-square" alt="Magpie >=0.1.1340">
     <img src="https://img.shields.io/badge/license-MIT-10b981?style=flat-square" alt="MIT License">
@@ -34,6 +34,8 @@ Every request goes strictly through your local Magpie gateway (`http://127.0.0.1
 - **Best-of-N opening drafts** — pass `--drafts 2` (or the MCP `drafts` field) to generate N blind openings per seat; the same seat picks its strongest draft with a one-line rationale, and every draft is kept for audit. Calls per seat become N+1, so this is opt-in for decisions worth the cost.
 - **Rubric-scored verdicts** — pass `--criteria "security=40,performance=30,maintainability=30"` (or the MCP `criteria` field); the judge must score every criterion 0–10 with a rationale, and the scores ship with the ledger, transcript, report, and ADR.
 - **Ed25519 verdict signatures** — `--sign-key` (or `MAGPIE_COUNCIL_SIGN_KEY`) signs the completed session; `magpie-council verify <id>` re-checks the canonical JSON and reports the key fingerprint. Pin the expected signer out of band with `--expect-fingerprint SHA256:...` (or `--expect-public-key`) so a rewritten `session.json` cannot swap in a different key. Sign after final claim sign-off; any later edit invalidates the signature instead of silently passing.
+- **Receipts in the dashboard** — every session page has a **Receipt** link that opens the same self-contained receipt page the CLI writes, with a clear banner saying it was generated live and not hash-verified as a bundle.
+- **One policy, three surfaces** — `ui --policy <file>` makes the dashboard judge sessions with the same gates as `audit` and CI. The overlay shows the policy path and enabled gates, and says explicitly when it is on built-in defaults (which may be looser than CI).
 - **Archive health** — the dashboard's rail has one entry that audits the newest N completed sessions and shows pass/fail, error counts, and a per-session list; clicking a failure jumps straight into that session's audit panel. It reuses the same per-session policy as the panel, so the two views never disagree.
 - **Audit gate everywhere** — `magpie-council audit` (and the `council_audit` MCP tool) checks the session signature + pin, approval-signature coverage and operator pins, per-claim evidence and `file:line` sources, sign-off, rubric completeness, and quorum. `audit --all` runs the same policy over the whole archive and prints a pass/fail table with per-session failures, so a team can gate on the entire decision history, not one file. It accepts an exported `session.json`, so CI can gate an artifact; the dashboard exposes the same report in one click.
 - **Opt-in URL evidence checks** — `audit --check-urls` (and MCP `check_urls`) fetches each cited URL once, strips markup, and records whether the quote actually appears on the page. It is off by default, capped (2 MiB body, 10 s timeout, 3 redirects, 20 URLs), refuses private/loopback/link-local addresses after DNS resolution, and supports a host allow list. Results are cached in `source-check.json` next to the session, so the dashboard can show them without ever fetching on its own. `--require-url-sources` turns a miss into a gate failure.
@@ -227,6 +229,24 @@ magpie-council audit <session_id> --require-signed-approvals \
   --expect-operator alice=SHA256:... --expect-operator bob=SHA256:... \
   --require-distinct-operators 2
 
+# Prune by status: preview first, then --force (running is refused by default)
+magpie-council prune --status failed
+magpie-council prune --status failed --older-than 48h --force
+
+# Clean up directories a crashed run left behind (no session.json)
+magpie-council prune --orphans            # preview
+magpie-council prune --orphans --force    # remove
+
+# Deleting is recoverable: sessions go to .trash before removal
+magpie-council trash                      # list recoverable deletions
+magpie-council trash --restore latest     # bring the newest one back
+magpie-council trash --empty              # permanently clear the trash
+
+# Team policy as a reviewed file instead of a wall of CI flags
+magpie-council audit --all --policy .magpie-policy.json --write-policy effective.json
+# --explain turns each error code into the command that clears it
+magpie-council audit <session_id> --explain
+
 # Batch-audit the whole archive (team hygiene / release readiness)
 magpie-council audit --all --require-signature --require-evidence
 magpie-council audit --all --limit 50 --json
@@ -247,7 +267,8 @@ magpie-council audit <session_id> --require-url-sources   # gate on a miss
 magpie-council bundle <session_id> --out receipt.zip --sign-key ~/.config/magpie-council/ed25519.key
 magpie-council bundle verify receipt.zip \
   --require-manifest-signature --expect-manifest-fingerprint SHA256:... \
-  --expect-fingerprint SHA256:...
+  --expect-fingerprint SHA256:... --expect-policy .magpie-policy.json \
+  --html receipt.html   # standalone page: verdict, trust state, issues, fixes
 ```
 
 ## MCP Tools & Presets
@@ -259,7 +280,7 @@ magpie-council bundle verify receipt.zip \
 | `council_providers` | List enabled Magpie providers, custom display names, routing groups, models, context windows, and quota health | `provider` (ID, display name, or substring) |
 | `council_debate` | Convene a new debate or continue an existing `session_id` (supports 12s progress heartbeats and `async: true` background execution) | `topic`, `provider`, `all_models`, `seats`, `models`, `mode`, `preset`, `cost_preference`, `context`, `context_files` (supports `:start-end`), `max_context_runes`, `criteria`, `drafts`, `max_cost_usd`, `session_id`, `follow_up`, `async` |
 | `council_session` | Poll running progress (including live lock & orphan recovery hints) or fetch the final verdict, `report.html` path, and optional verbatim transcript | `session_id`, `include_transcript`, `round` |
-| `council_audit` | Gate a persisted verdict on signature validity/pin, approval-signature coverage, per-claim evidence, sign-off, and rubric completeness | `session_id`, `strict`, `require_signature`, `require_sign_off`, `require_evidence`, `require_signed_approvals`, `operator_pins`, `require_distinct_operators`, `require_rubric`, `min_evidence_ratio`, `expect_fingerprint` |
+| `council_audit` | Gate a persisted verdict on signature validity/pin, approval-signature coverage, per-claim evidence, sign-off, and rubric completeness; returns one how-to-fix entry per error code | `session_id`, `strict`, `require_signature`, `require_sign_off`, `require_evidence`, `require_signed_approvals`, `operator_pins`, `require_distinct_operators`, `require_rubric`, `min_evidence_ratio`, `check_urls`, `require_url_sources`, `explain`, `expect_fingerprint` |
 
 ### Modes & Presets
 

@@ -73,8 +73,6 @@ Get-Content -Wait "$HOME\.config\magpie\agy-native\daemon.log"
 | `proxy` | 空 | 连接 Google 时用的 HTTP 代理；留空则使用 `HTTPS_PROXY`。 |
 | `apiProvider` | `API_PROVIDER_OPENAI_RESPONSES_VERTEX` | 注入条目声明的 apiProvider。改成 Google 系的值，会重新受 256K 上限约束。 |
 
-工作原理和实现细节见 [docs/DESIGN.md](docs/DESIGN.md)。
-
 ## 需要注意什么
 
 - **平台**：整条链路在 macOS（Apple Silicon）和 Windows 11 上验收过。在 Windows 上，Antigravity App 2.37.0 列出了 magpie 的模型，Google 的回合和 magpie 的回合都正常。Linux 上只在服务器上配合 magpie 跑过插件这一侧（端点、shell 配置块、经端点转给 magpie 的请求都正常），还没配合 Antigravity 用过。三个平台上，GitHub Actions 都用 node 和 magpie 用的 Bun 跑全部测试，也验证插件依赖的系统行为：同一端口只能有一个端点，端点不随 magpie 的插件宿主退出，Windows 的易失环境变量能传给之后启动的程序。WSL 没试过。遇到问题欢迎提 issue。

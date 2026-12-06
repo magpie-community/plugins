@@ -10,9 +10,9 @@ Add the repository in Magpie's plugin manager or install it from the command lin
 magpie plugin add github:xinxinxiaoxin/one-hundred-rounds
 ```
 
-Open **one hundred rounds** in the sidebar, select the providers to protect, and save. The selection starts empty. Each selection covers that provider's current and future conversation models when the client uses OpenAI Responses or Anthropic Messages. The page reads provider names and IDs with Magpie's `providers:list` permission.
+Open **one hundred rounds** in the sidebar, select the providers to protect, and save. The picker lists providers enabled in Magpie. The protection selection starts empty. Each selection covers that provider's current and future conversation models when the client uses OpenAI Responses or Anthropic Messages.
 
-Leave **Backup summary model** set to **Follow the current model** to summarize with the current model, or choose an installed Magpie model from the searchable, provider-grouped list. The local catalog is read without accessing account credentials. The chosen model receives the conversation content needed for the summary and can incur usage charges. It can also handle eligible native compaction requests on direct routes. Ordinary task requests keep their original routing.
+Leave **Backup summary model** set to **Follow the current model** to summarize with the current model, or choose an enabled conversation model from an enabled provider. The backup model can belong to any enabled provider, including one outside your protection selection. The chosen model receives the conversation content needed for the summary and can incur usage charges. It can also handle eligible native compaction requests on direct routes. Ordinary task requests keep their original routing.
 
 ## When a conversation gets long
 
@@ -35,20 +35,18 @@ Magpie's configuration directory contains `round-guard/state.json`, under `~/.co
 
 Turning off protection on the plugin page, or deselecting a provider, lets Magpie forward the history supplied by the client again. A long task can then reach the provider's limit. When protection resumes, a saved summary can be reused if the history still matches.
 
-The provider selector starts collapsed, shows the saved selection, and offers search in a scrollable list. The backup model picker reads Magpie's local model catalogs through a plugin service bound to `127.0.0.1:3496`. Magpie Web proxies that service for remote browsers. Its model endpoint returns model IDs and names, and requires a local page token stored in `round-guard/page-token`. Set the plugin option `pagePort` to another free port if needed. Provider selections and the backup model continue to use Magpie's own options storage.
+The provider selector starts collapsed and supports search. The settings page loads inside Magpie and saves changes through its options bridge. Both pickers use the local gateway's enabled accounts and published conversation models. The plugin writes a profile-specific catalog of IDs and display names under `ui/.round-guard-catalog/` in its installed directory. A configuration change updates the catalog. If the directory is read-only or the gateway is unavailable, the page can still pause protection and preserve saved choices. A saved backup model that has been disabled is identified on the page so you can replace it.
 
 ## Limitations
 
-- **Provider counting.** The initial window uses the client's session metadata. After a successful fallback summary or a recognized new native window, the plugin can supply a new Responses `prompt_cache_key` or Messages `metadata.user_id` JSON `session_id`. An opaque `user_id` is preserved. The local 200-request tests counted these body fields. A service that counts by an HTTP session header, account or another identifier may keep its original count after compaction. The plugin has no write access to those headers.
+- **Provider counting.** Each distinguishable protected window and provider gets its own Responses `prompt_cache_key` or Messages `metadata.user_id` JSON `session_id`, including on its first request. The ID persists across restarts and changes after fallback compaction. A matching summary saved by an older release receives an ID on its next use. An opaque `user_id` is preserved. The local 200-request tests counted these body fields. A service that counts by an HTTP session header, account or another identifier may keep its original count after compaction. The plugin has no write access to those headers.
 - **Raw passthrough.** In Magpie 0.1.5733, a local `passthrough: true` provider lost the client's `?beta=true`, session header and original JSON layout while this plugin was loaded. This also happened when only another provider was selected and when protection was paused on the plugin page. If a provider requires raw passthrough, disable this plugin in Magpie's plugin manager. Other active middleware can also affect passthrough. [Magpie plugin documentation](https://usemagpie.ai/docs/zh/plugins)
 - **Early upstream rejection.** In the tested Codex executor, a subagent that received an early HTTP 400 session-limit error stopped. Claude Code recovered from the tested Messages error after translation into a context error. Other status codes and streaming errors can behave differently.
 - **Client and model limits.** History available only as encrypted compaction data requires a compatible native compaction path. An exhausted retry budget or a summary model with insufficient context can stop the task. Live upstream counting, real-model summary quality and the complete desktop GUI and Cowork VM workflows remain unverified.
 
 ## Validation
 
-The 0.1.2 settings page was exercised in isolated Magpie Web with 43 providers and 1,203 models. Provider filtering, model selection, persistence, and preservation of a saved model missing from the catalog were checked. Dark layouts were inspected at 1,100, 600, and 420 pixels. The local page service also has tests for catalog compatibility, access checks, and host restarts that temporarily retain the previous port.
-
-The 0.1.1 preview was exercised with Magpie 0.1.5733 on Windows. Each protocol completed 200 scripted requests. A Codex subagent completed 102 successful image reads and a Claude Code subagent completed 102 successful file reads. Both compacted during the run and delivered their unique results to their parents. The tests used local scripted upstreams. [Validation record](VALIDATION.md)
+Version 0.1.3 was exercised with isolated Magpie on Windows and a local upstream that rejects the 101st request for one session ID. Responses and Messages each completed 200 scripted requests. A Codex subagent completed 102 image reads and a Claude Code subagent completed 102 file reads. Each used separate session IDs from its parent and delivered its final result to the parent. [Validation record](VALIDATION.md)
 
 ```sh
 npm test
