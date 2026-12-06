@@ -810,6 +810,13 @@ test("an error shows agy's warning, not its whole screen", () => {
   expect(disabledNotice(banned.split("\n")[0])).toBe(true)
   expect(disabledNotice(`${banned}\nand then the model went on`)).toBe(false)
   expect(disabledNotice("⚠ agent executor error: quota\nError ID: 1")).toBe(false)
+  // real agy draws the error's id under the link (yumi233 on 0.1.36)
+  const real = `${banned}\nError ID: 39886947-5706-4b4f-8470-102255a4e128-1`
+  expect(disabledNotice(real)).toBe(true)
+  expect(disabledNotice(screenTail(`> hi\n\n${real.replace(/\n/g, "\n\n")}\n\n────\n>\n────\n  ? for shortcuts`))).toBe(true)
+  expect(disabledNotice(`${banned.split("\n")[0]}\nError ID: 1`)).toBe(true)
+  expect(disabledNotice(`${real}\nand then the model went on`)).toBe(false)
+  expect(disabledNotice(`${real}\nError ID: two words`)).toBe(false)
 })
 
 test("agy asking to approve one of its own tools is told from its screen; a reply's own list isn't", () => {
@@ -1238,9 +1245,13 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
   // was asked.
   const BANNED_NOTICE = "⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product."
   const BANNED_LINK = "Submit Appeal: https://antigravity.google.com/appeal"
+  // what real agy drew for yumi233 on 0.1.36, which was still a 502: the
+  // error's id under the link
+  const BANNED_ID = "Error ID: 39886947-5706-4b4f-8470-102255a4e128-1"
   test("plugins#2084: agy's notice of a disabled account, its appeal link under it, fails the turn as a no-retry 403, streamed or not", async () => {
     for (const notice of [`${BANNED_NOTICE}\n\n${BANNED_LINK}`, `${BANNED_NOTICE}\n${BANNED_LINK}`, BANNED_NOTICE,
-      `⚠ PERMISSION_DENIED (code 403): ${BANNED_NOTICE.slice(2)}\n\n${BANNED_LINK}`]) {
+      `⚠ PERMISSION_DENIED (code 403): ${BANNED_NOTICE.slice(2)}\n\n${BANNED_LINK}`,
+      `${BANNED_NOTICE}\n${BANNED_LINK}\n${BANNED_ID}`, `${BANNED_NOTICE}\n\n${BANNED_LINK}\n\n${BANNED_ID}\n`]) {
       set("FAKE_TUI_NOTICE", notice)
       try {
         clearRecords()
@@ -1257,6 +1268,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         expect(events.at(-1).error).toMatchObject({ type: "permission_error", status: 403, noRetry: true })
         expect(events.every((e) => !e.choices?.[0]?.delta?.content)).toBe(true)
         expect(text).not.toContain("Submit Appeal")
+        expect(text).not.toContain("Error ID")
       } finally {
         delete process.env.FAKE_TUI_NOTICE
       }
@@ -1264,16 +1276,19 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
   }, 60_000)
 
   test("plugins#2084: anything else drawn after the notice is still agy's unknown failure, not the account's", async () => {
-    set("FAKE_TUI_NOTICE", `${BANNED_NOTICE}\n\n${BANNED_LINK}\nand something agy said after it`)
-    try {
-      clearRecords()
-      const res = await chatOn(resumes, [hello])
-      expect(res.status).toBe(502)
-      expect((await res.json()).error.message).toMatch(/^agy answered nothing:\n⚠ This service/)
-    } finally {
-      delete process.env.FAKE_TUI_NOTICE
+    for (const notice of [`${BANNED_NOTICE}\n\n${BANNED_LINK}\nand something agy said after it`,
+      `${BANNED_NOTICE}\n${BANNED_LINK}\n${BANNED_ID}\nand something agy said after it`]) {
+      set("FAKE_TUI_NOTICE", notice)
+      try {
+        clearRecords()
+        const res = await chatOn(resumes, [hello])
+        expect(res.status).toBe(502)
+        expect((await res.json()).error.message).toMatch(/^agy answered nothing:\n⚠ This service/)
+      } finally {
+        delete process.env.FAKE_TUI_NOTICE
+      }
     }
-  }, 30_000)
+  }, 60_000)
 
   test("agy asking at its start to trust the folder asks the user in the reply; yes trusts it and sends the message", async () => {
     set("FAKE_TUI_TRUST", "1")

@@ -1049,18 +1049,23 @@ export function screenTail(screen, n = 8) {
 // before it or (agy 1.5.10) without, and from agy 1.5.24 agy's own
 // "Submit Appeal: https://…" line under it. Drawn with no answer, it was
 // "agy answered nothing", which a stream told as a 200, and no other
-// account was asked (plugins#2084, yumi233). The same notice and link
-// lines agy-cli 0.1.223 counts as agy's ending (its NOTICE_LINK_LINE).
+// account was asked (plugins#2084, yumi233). Real agy draws the error's
+// own id under the link too ("Error ID: 39886947-…-1"), and with that line
+// the turn was still "agy answered nothing", a 502. The same notice, link
+// and id lines agy-cli counts as agy's ending (its NOTICE_LINK_LINE and
+// NOTICE_ID_LINE).
 const DISABLED_NOTICE = /^⚠\s*(?:PERMISSION_DENIED \(code 403\):\s*)?This service has been disabled in this account for violation of Terms of Service\.\s*Please submit an appeal to continue using this product\.$/
 const NOTICE_LINK_LINE = /^[A-Z][A-Za-z ]{0,40}: https:\/\/\S+$/
+const NOTICE_ID_LINE = /^Error ID: [\w-]+$/
+const noticeEnd = (l) => NOTICE_LINK_LINE.test(l) || NOTICE_ID_LINE.test(l)
 
 // disabledNotice says whether what agy drew last (screenTail) is that
-// notice alone, wrapped or not, with only link lines after it
+// notice alone, wrapped or not, with only link and Error ID lines after it
 export function disabledNotice(tail) {
   const lines = String(tail ?? "").split("\n").map((l) => l.trim()).filter(Boolean)
-  const links = lines.findIndex((l) => NOTICE_LINK_LINE.test(l))
-  const notice = (links < 0 ? lines : lines.slice(0, links)).join(" ").replace(/\s+/g, " ")
-  return DISABLED_NOTICE.test(notice) && (links < 0 || lines.slice(links).every((l) => NOTICE_LINK_LINE.test(l)))
+  const end = lines.findIndex(noticeEnd)
+  const notice = (end < 0 ? lines : lines.slice(0, end)).join(" ").replace(/\s+/g, " ")
+  return DISABLED_NOTICE.test(notice) && (end < 0 || lines.slice(end).every(noticeEnd))
 }
 
 // The magpie each part of this plugin needs: tui-helper (and MAGPIE_EXE)

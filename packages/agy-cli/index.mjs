@@ -154,14 +154,20 @@ const AGENT_ERROR_CORES = AGENT_ERROR_MARKERS.map((marker) => marker.trim())
 // a line of its own. agy 1.5.24 puts "Submit Appeal: https://…" (its own
 // label) under the banned-account notice, and a notice with that link after
 // it read as the model quoting it, so the ban was a 200 answer (plugins#2084).
-// partial: the last line may be one such link still streaming.
+// Real agy also writes the error's own id on a line of its own, "Error ID:
+// 39886947-5706-4b4f-8470-102255a4e128-1", under the link (agy-tui showed
+// it, plugins#2084): one word after the label, and that is agy's too.
+// partial: the last line may be one such link still streaming (an id cut
+// short is a whole id line, or up to "Error ID: " a link's start).
 const NOTICE_LINK_LINE = /^[A-Z][A-Za-z ]{0,40}: https:\/\/\S+$/
 const NOTICE_LINK_START = /^[A-Z][A-Za-z ]{0,40}(?::(?: (?:h(?:t(?:t(?:p(?:s(?::(?:\/(?:\/\S*)?)?)?)?)?)?)?)?)?)?$/
+const NOTICE_ID_LINE = /^Error ID: [\w-]+$/
 function noticeTail(rest, partial = false) {
   const lines = rest.split("\n").map((line) => line.trim())
   if (lines[0]) return false
   const last = lines.length - 1
-  return lines.every((line, i) => !line || NOTICE_LINK_LINE.test(line) || (partial && i === last && !rest.endsWith("\n") && NOTICE_LINK_START.test(line)))
+  return lines.every((line, i) => !line || NOTICE_LINK_LINE.test(line) || NOTICE_ID_LINE.test(line) ||
+    (partial && i === last && !rest.endsWith("\n") && NOTICE_LINK_START.test(line)))
 }
 // agy's ending for an account whose own quota is used up, with Google's
 // time until it is back on the same line: "⚠ Individual quota reached.
