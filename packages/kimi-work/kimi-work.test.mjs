@@ -147,3 +147,173 @@ test('a 403 that is not about the allowance stays a 403', async () => {
   expect(response.status).toBe(403);
   expect(await response.text()).toBe(body);
 });
+
+// A second account is added from #440's key store without switching the
+// desktop to it: with one other user there is nothing to ask, and its chat
+// goes out with its own Work key. The store is read on the sign-in, never
+// at load.
+test('a second account is added from the key store and chats with its own Work key', async () => {
+  const store = {...session, keys: {otheruid123456: 'synthetic-other-work-token'}};
+  const calls = [];
+  let reads = 0;
+  const p = I.createPlugin({readSession: () => {reads++; return store;}, fetchImpl: async (url, init) => {
+    calls.push({url, init});
+    return Response.json(models);
+  }});
+  expect(reads).toBe(0);
+  const method = p.auth.methods[1];
+  expect(method.label).toBe('添加本机另一个 Kimi Work 账号');
+  expect(method.prompts).toBeUndefined();
+  expect(await method.ask({})).toBeNull();
+  expect(reads).toBe(1);
+  const result = await (await method.authorize()).callback();
+  expect(result).toMatchObject({type: 'success', source: 'kimi-work-desktop', uid: 'otheruid123456', access: '', refresh: '', expires: 0});
+  expect(result.accountId).toBe('Kimi Work · otheru');
+  expect(JSON.stringify(result)).not.toContain('synthetic-other-work-token');
+  expect(calls[0].init.headers.Authorization).toBe('Bearer synthetic-other-work-token');
+  const loader = await p.auth.loader(async () => ({source: 'kimi-work-desktop', uid: 'otheruid123456'}));
+  await loader.fetch(I.BASE + '/chat/completions', {method: 'POST', body: '{}'});
+  expect(calls.at(-1).init.headers.get('authorization')).toBe('Bearer synthetic-other-work-token');
+});
+
+test('several other users are asked for; no choice and an unknown uid are refused', async () => {
+  const store = {...session, keys: {u1: 'k1', u2: 'k2'}};
+  const p = I.createPlugin({readSession: () => store, fetchImpl: async () => Response.json(models)});
+  const method = p.auth.methods[1];
+  const q = await method.ask({});
+  expect(q).toMatchObject({type: 'select', key: 'account'});
+  expect(q.options.map(o => o.value)).toEqual(['u1', 'u2']);
+  expect(await method.ask({account: 'u1'})).toBeNull();
+  expect((await (await method.authorize({})).callback()).type).toBe('failed');
+  expect((await (await method.authorize({account: 'nope'})).callback()).type).toBe('failed');
+  const r = await (await method.authorize({account: 'u2'})).callback();
+  expect(r).toMatchObject({type: 'success', uid: 'u2'});
+});
+
+test('the desktop\'s current user is the first method\'s, and no other users says so', async () => {
+  const only = I.createPlugin({readSession: () => session, fetchImpl: async () => Response.json(models)});
+  expect(await only.auth.methods[1].ask({})).toBeNull();
+  expect((await only.auth.methods[1].authorize()).type).toBe('failed');
+  // The desktop switched to the chosen account between the question and the
+  // callback: it is the first method's now.
+  let n = 0;
+  const p = I.createPlugin({readSession: () => ++n === 1 ? {...session, keys: {u1: 'k1'}} : {...session, uid: 'u1', keys: {u1: 'k1'}},
+    fetchImpl: async () => Response.json(models)});
+  const r = await p.auth.methods[1].authorize({account: 'u1'});
+  expect((await r.callback()).type).toBe('failed');
+});
+
+test('a stored key Kimi refuses asks for a desktop switch, and nothing is saved', async () => {
+  const store = {...session, keys: {dead1: 'synthetic-dead-key'}};
+  const p = I.createPlugin({readSession: () => store, fetchImpl: async () => new Response('{}', {status: 401})});
+  const r = await (await p.auth.methods[1].authorize()).callback();
+  expect(r.type).toBe('failed');
+  expect(r.error).toContain('密钥已失效');
+});
+
+test('Kimi Work exposes current, cached-account and independent-profile login methods only',async()=>{
+  const profileRoot=fs.mkdtempSync(path.join(os.tmpdir(),'kimi-work-methods-'));
+  const p=I.createPlugin({readSession:()=>session,fetchImpl:async()=>Response.json(models),profileRoot});
+  try {
+    expect(p.auth.methods.map(m=>m.label)).toEqual([
+      '使用本机 Kimi Work 登录',
+      '添加本机另一个 Kimi Work 账号',
+      '在独立 Kimi 窗口添加账号',
+    ]);
+    expect(p.auth.methods.some(m=>m.label.includes('粘贴 Work 密钥'))).toBe(false);
+    expect(p.auth.methods.some(m=>m.type==='api')).toBe(false);
+  } finally {fs.rmSync(profileRoot,{recursive:true,force:true});}
+});
+
+
+function writeProfile(userDataDir,{userId='profile-user',workKey='profile-work-key',webToken='profile-web-token',webRefresh='profile-web-refresh'}={}) {
+  const daimon=path.join(userDataDir,'daimon-share','daimon');
+  fs.mkdirSync(daimon,{recursive:true});
+  const credentials={kimiWeb:{accessToken:webToken,userId}};
+  if(workKey)credentials.kimiCode={apiKey:workKey,baseUrl:I.BASE};
+  if(webRefresh)credentials.kimiWeb.refreshToken=webRefresh;
+  fs.writeFileSync(path.join(daimon,'config.json'),JSON.stringify({credentials}));
+}
+
+const independentLoginLabel='在独立 Kimi 窗口添加账号';
+
+test('independent QR sign-in launches a private profile and binds its own Work credentials',async()=>{
+  const profileRoot=fs.mkdtempSync(path.join(os.tmpdir(),'kimi work ; isolated profiles-'));
+  let launchArgs,profileDir,kills=0;
+  const calls=[];
+  try{
+    const p=I.createPlugin({profileRoot,profileLoginTimeoutMs:100,profileLoginPollMs:1,
+      launchKimi:args=>{launchArgs=args;profileDir=args[0].slice('--user-data-dir='.length);writeProfile(profileDir);
+        return {kill:()=>{kills++;}};},
+      fetchImpl:async(url,init)=>{calls.push({url,init});return Response.json(models);}});
+    const method=p.auth.methods.find(m=>m.label===independentLoginLabel);
+    expect(method).toBeDefined();
+    if(!method)return;
+    expect(method.type).toBe('oauth');
+    const flow=await method.authorize(undefined,{signal:new AbortController().signal});
+    expect(flow).toMatchObject({url:'',method:'auto',opened:true});
+    expect(launchArgs).toEqual([`--user-data-dir=${profileDir}`]);
+    expect(path.dirname(profileDir)).toBe(profileRoot);
+    expect(fs.statSync(profileDir).mode&0o777).toBe(0o700);
+    const result=await flow.callback(undefined,{signal:new AbortController().signal});
+    expect(result).toMatchObject({type:'success',source:'kimi-work-profile',profileDir,
+      access:'profile-web-token',refresh:'profile-web-refresh'});
+    expect(result.uid).toBe(I.readProfileSession(profileDir).uid);
+    expect(calls[0].url).toBe(I.BASE+'/models');
+    expect(calls[0].init.headers.Authorization).toBe('Bearer profile-work-key');
+    expect(kills).toBe(0);
+  }finally{fs.rmSync(profileRoot,{recursive:true,force:true});}
+});
+
+test('failed Kimi launch returns an error and removes the unstarted private profile',async()=>{
+  const profileRoot=fs.mkdtempSync(path.join(os.tmpdir(),'kimi work launch failure-'));
+  try{
+    const p=I.createPlugin({profileRoot,launchKimi:()=>{throw Error('synthetic spawn failure');}});
+    const method=p.auth.methods.find(m=>m.label===independentLoginLabel);
+    expect(method).toBeDefined();
+    if(!method)return;
+    const result=await method.authorize(undefined,{signal:new AbortController().signal});
+    expect(result.type).toBe('failed');
+    expect(result.error).toContain('synthetic spawn failure');
+    expect(fs.readdirSync(profileRoot)).toEqual([]);
+  }finally{fs.rmSync(profileRoot,{recursive:true,force:true});}
+});
+
+test('a profile without a provisioned Work key times out without keeping an account',async()=>{
+  const profileRoot=fs.mkdtempSync(path.join(os.tmpdir(),'kimi work not provisioned-'));
+  let profileDir,kills=0;
+  try{
+    const p=I.createPlugin({profileRoot,profileLoginTimeoutMs:15,profileLoginPollMs:1,
+      launchKimi:args=>{profileDir=args[0].slice('--user-data-dir='.length);writeProfile(profileDir,{workKey:''});return {kill:()=>{kills++;}};}});
+    const method=p.auth.methods.find(m=>m.label===independentLoginLabel);
+    expect(method).toBeDefined();
+    if(!method)return;
+    const flow=await method.authorize(undefined,{signal:new AbortController().signal});
+    const result=await flow.callback(undefined,{signal:new AbortController().signal});
+    expect(result.type).toBe('failed');
+    expect(result.error).toContain('超时');
+    expect(kills).toBe(1);
+    expect(fs.existsSync(profileDir)).toBe(false);
+  }finally{fs.rmSync(profileRoot,{recursive:true,force:true});}
+});
+
+test('cancelling the isolated login stops its Kimi child and removes its profile',async()=>{
+  const profileRoot=fs.mkdtempSync(path.join(os.tmpdir(),'kimi work cancelled-'));
+  let profileDir,kills=0;
+  try{
+    const p=I.createPlugin({profileRoot,profileLoginTimeoutMs:1000,profileLoginPollMs:5,
+      launchKimi:args=>{profileDir=args[0].slice('--user-data-dir='.length);return {kill:()=>{kills++;}};}});
+    const method=p.auth.methods.find(m=>m.label===independentLoginLabel);
+    expect(method).toBeDefined();
+    if(!method)return;
+    const flow=await method.authorize(undefined,{signal:new AbortController().signal});
+    const controller=new AbortController();
+    const pending=flow.callback(undefined,{signal:controller.signal});
+    setTimeout(()=>controller.abort(),10);
+    const result=await pending;
+    expect(result.type).toBe('failed');
+    expect(result.error).toContain('取消');
+    expect(kills).toBe(1);
+    expect(fs.existsSync(profileDir)).toBe(false);
+  }finally{fs.rmSync(profileRoot,{recursive:true,force:true});}
+});
