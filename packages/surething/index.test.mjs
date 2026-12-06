@@ -3,10 +3,12 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { join } from "node:path"
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { SureThingAuthPlugin, _internal } from "./index.mjs"
 
 test("plugin shape, prompt folding and cookie parsing", async () => {
-  const { promptOf, answerOf, textOf, pieces, historyKey, SESSION_COOKIE, SESSION_DATA_COOKIE, cookieOf, isSureThing, onSite, statePath } = _internal
+  const { promptOf, answerOf, textOf, pieces, historyKey, SESSION_COOKIE, SESSION_DATA_COOKIE, cookieOf, isSureThing, onSite, statePath, credentialOf } = _internal
 
   // the plugin shape the host loads
   const plugin = await SureThingAuthPlugin()
@@ -63,6 +65,33 @@ test("plugin shape, prompt folding and cookie parsing", async () => {
 
   assert.ok(SESSION_COOKIE.includes("session_token"))
 
+
+  // cookies are kept per account: two accounts on one machine are two
+  // cookies, and one is never served for the other
+  const dir = mkdtempSync(join(tmpdir(), "surething-test-"))
+  const file = join(dir, "state.json")
+  const saved = process.env.SURETHING_PLUGIN_STATE
+  process.env.SURETHING_PLUGIN_STATE = file
+  writeFileSync(
+    file,
+    JSON.stringify({
+      conversations: {},
+      cookie: "",
+      cookies: { "user-a": `${SESSION_COOKIE}=a`, "user-b": `${SESSION_COOKIE}=b` },
+    }),
+  )
+  assert.equal((await credentialOf({ userId: "user-a" })).cookie, `${SESSION_COOKIE}=a`)
+  assert.equal((await credentialOf({ userId: "user-b" })).cookie, `${SESSION_COOKIE}=b`)
+  // an account with no cookie of its own is not signed in, rather than
+  // borrowing the other one's
+  assert.equal(await credentialOf({ userId: "user-c" }), null)
+  // the `cookie:` marker is a record, never a bearer token
+  assert.equal(await credentialOf({ userId: "user-c", access: "cookie:user-c" }), null)
+  // a real CLI token still goes as one
+  assert.equal((await credentialOf({ userId: "user-c", access: "sk-x" })).access, "sk-x")
+  if (saved === undefined) delete process.env.SURETHING_PLUGIN_STATE
+  else process.env.SURETHING_PLUGIN_STATE = saved
+  rmSync(dir, { recursive: true, force: true })
 
   // the CDP endpoint is identified before it is used: 9222 is Chrome's too
   assert.equal(isSureThing("Chrome/144.0.7559.60"), false)

@@ -129,9 +129,9 @@ function statePath() {
 function readState() {
   try {
     const parsed = JSON.parse(readFileSync(statePath(), "utf8"))
-    if (parsed && typeof parsed === "object") return { conversations: {}, cookie: "", ...parsed }
+    if (parsed && typeof parsed === "object") return { conversations: {}, cookie: "", cookies: {}, ...parsed }
   } catch {}
-  return { conversations: {}, cookie: "" }
+  return { conversations: {}, cookie: "", cookies: {} }
 }
 
 // writeState writes the file 0600: it holds the session cookie, so it is a
@@ -164,15 +164,52 @@ const historyKey = (account, prompt) =>
 
 // ---- the credential ----------------------------------------------------
 
-// credentialOf is the account's credential. The session cookies are the
-// ones that reach the chat API, so they are read from the plugin's own
-// state and win whenever they are there; a CLI token (magpie's auth record)
-// is the fallback, and only the CLI's own routes take it.
-function credentialOf(stored) {
-  const cookie = readState().cookie
-  if (cookie) return { cookie, userId: stored?.userId ?? "", email: stored?.email ?? "" }
-  if (stored?.access) return { access: stored.access, userId: stored?.userId ?? "", email: stored?.email ?? "" }
+// credentialOf is the account's credential, for the account magpie asks
+// about. SureThing's session cookies are per account — a machine signed in
+// to two of them has two — so they are kept by user id, never shared. A
+// record whose cookies are missing is not signed in, and says so, rather
+// than borrowing another account's.
+//
+// `cookie` is the single slot earlier versions kept. It is adopted for the
+// account it actually belongs to, once, and only after the account is asked
+// who it is.
+async function credentialOf(stored) {
+  const userId = stored?.userId ?? ""
+  const email = stored?.email ?? ""
+  const state = readState()
+  const cookies = state.cookies ?? {}
+  if (userId && cookies[userId]) return { cookie: cookies[userId], userId, email }
+
+  const legacy = state.cookie
+  if (legacy) {
+    const owner = await ownerOf(legacy)
+    if (owner && (!userId || owner === userId)) {
+      patchState({ cookies: { ...cookies, [owner]: legacy } })
+      return { cookie: legacy, userId: owner || userId, email }
+    }
+  }
+
+  // a CLI token is a real credential for the CLI's own routes; the
+  // `cookie:` marker is not a token at all, so it is never sent as one
+  if (stored?.access && !stored.access.startsWith("cookie:")) return { access: stored.access, userId, email }
   return null
+}
+
+// owners remembers who a cookie belongs to, so the account is asked once
+// per cookie rather than on every request
+const owners = new Map()
+
+async function ownerOf(cookie) {
+  if (owners.has(cookie)) return owners.get(cookie)
+  let owner = ""
+  try {
+    const me = await readJSON(await call({ cookie }, "/api/auth/get-session"))
+    owner = me?.user?.id ?? ""
+  } catch {
+    owner = ""
+  }
+  owners.set(cookie, owner)
+  return owner
 }
 
 // readDesktopCookies reads the session cookies out of the running desktop
@@ -475,7 +512,9 @@ async function finishCookie(cookie) {
     if (!me?.user?.id) return { type: "failed", error: "that isn't a signed-in session" }
     const status = await readJSON(await call({ cookie }, "/api/billing/status")).catch(() => null)
     if (!status) return { type: "failed", error: "the session is signed in but the API refused it; sign in again" }
-    patchState({ cookie })
+    // by account, never one slot: two accounts on a machine are two cookies
+    patchState({ cookies: { ...readState().cookies, [me.user.id]: cookie } })
+    owners.set(cookie, me.user.id)
     return {
       type: "success",
       // the record still needs a non-empty access to count as signed in
@@ -817,14 +856,14 @@ export const SureThingAuthPlugin = async () => {
       ],
 
       async models(provider, { auth } = {}) {
-        const credential = credentialOf(auth)
+        const credential = await credentialOf(auth)
         if (!credential) return provider.models
         const { tiers } = await catalog(credential)
         return Object.fromEntries(tiers.map((t) => [t.id, modelOf(provider, t)]))
       },
 
       async usage(getAuth) {
-        const credential = credentialOf(await getAuth())
+        const credential = await credentialOf(await getAuth())
         if (!credential) return { error: "not signed in", signIn: "kept" }
         try {
           const status = await readJSON(await call(credential, "/api/billing/status"))
@@ -855,12 +894,12 @@ export const SureThingAuthPlugin = async () => {
       async loader(getAuth) {
         // a cookie alone is a sign-in too, and magpie's record may be empty
         // of one (see credentialOf)
-        if (!credentialOf(await getAuth())) return {}
+        if (!(await credentialOf(await getAuth()))) return {}
         return {
           baseURL: "",
           apiKey: "surething",
           async fetch(input, init = {}) {
-            const auth = credentialOf(await getAuth())
+            const auth = await credentialOf(await getAuth())
             if (!auth) return failure("not signed in to SureThing", 401, "unauthorized")
 
             const req = input instanceof Request ? input : null
@@ -898,8 +937,12 @@ export const SureThingAuthPlugin = async () => {
               // try once more before telling the person to sign in again
               if (status === 401 && auth.cookie) {
                 const fresh = await readDesktopCookies()
-                if (fresh && fresh !== auth.cookie) {
-                  patchState({ cookie: fresh })
+                // the desktop client is signed in to one account, so its
+                // cookie replaces this one only when it is this account's:
+                // otherwise the request would be answered as someone else
+                const mine = fresh && fresh !== auth.cookie && (!auth.userId || (await ownerOf(fresh)) === auth.userId)
+                if (mine) {
+                  patchState({ cookies: { ...readState().cookies, [auth.userId]: fresh } })
                   try {
                     const answer = await chat({ ...auth, cookie: fresh }, parsed, signal)
                     return parsed?.stream
@@ -929,4 +972,4 @@ export const SureThingAuthPlugin = async () => {
 export default SureThingAuthPlugin
 
 // for tests
-export const _internal = { promptOf, answerOf, textOf, pieces, historyKey, cookieOf, readDesktopCookies, readLiveCookies, readStoredCookies, isSureThing, onSite, statePath, SITE, TIERS, SESSION_COOKIE, SESSION_DATA_COOKIE }
+export const _internal = { promptOf, answerOf, textOf, pieces, historyKey, cookieOf, credentialOf, readDesktopCookies, readLiveCookies, readStoredCookies, isSureThing, onSite, statePath, SITE, TIERS, SESSION_COOKIE, SESSION_DATA_COOKIE }
