@@ -20,12 +20,21 @@
 // 原生崩溃：收尾时不调用 ws.close()，profile 目录交给系统 rmdir 删。
 
 import { spawn, spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
+import { usersValidate } from "./protocol.mjs"
 import { profileHasNewCookie, cookieBaseline } from "./cookieProbe.mjs"
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+function firstNonEmpty(...values) {
+  for (const v of values) {
+    const s = String(v ?? "").trim()
+    if (s) return s
+  }
+  return ""
+}
 const LOGIN_URL = "https://discovery.intern-ai.org.cn/token-plan/home"
 
 /**
@@ -444,6 +453,11 @@ export async function openSession({ browserPath, profile, headless = false, plai
         }
         return ""
       },
+      // 清掉浏览器里的全部 cookie（专用于本插件的 profile，不碰用户自己的
+      // 浏览器）：登录前清场用。SSO 会话随之消失，登录页回到未登录状态。
+      async clearCookies() {
+        await cdp.send("Network.clearBrowserCookies")
+      },
       async close() {
         if (closed) return
         closed = true
@@ -617,12 +631,20 @@ export async function waitForConsoleWindow(
 export async function signInWithBrowser({ browserPath, keepSignIn = true, timeoutMs = 8 * 60_000, waitForLogin, loginWait, signal, log = () => {} } = {}) {
   // before the one-off profile is made, so a missing browser leaves no folder
   const exe = requireBrowser(browserPath)
-  const dir = keepSignIn ? profileDir() : oneOffProfileDir()
+  // 登录窗口永远从一次性干净 profile 开始：共享续期 profile 里留着上一个账号
+  // 的 SSO 会话，登录页会被它直接放行，"新登录"读回来的是旧账号的 token
+  // （186 串到 153 的根因）。干净 profile 下加任意新账号都不用先登出。
+  // 登录成功后这份新会话的 profile 被认领为续期 profile（installSessionProfile），
+  // 续期由此继续服务最后登录的账号；上一个账号的会话随之消失——共享 SSO 的
+  // 固有限制，续期串号核对会如实点名。
+  const dir = oneOffProfileDir()
   const cancelled = () => Boolean(signal?.aborted)
   return await exclusive(async () => {
-    log("opening the sign-in window")
+    log("opening the sign-in window (a fresh profile, no earlier account's session)")
     killProfileProcesses(dir, log)
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 })
+    // #847: 一次性 profile 从零开始，不会有旧 uaa-token 行，基线恒为空；
+    // 仍按原逻辑取基线，keepSignIn=false 路径复用同一段代码。
     // #847: the profile keeps the previous sign-in's uaa-token row
     // (keep_sign_in defaults on), so "a row exists" is not "this sign-in
     // finished" — remember the rows there now, and accept only one newer
@@ -678,6 +700,15 @@ export async function signInWithBrowser({ browserPath, keepSignIn = true, timeou
           const token = await waitForToken(s, { timeoutMs: 20_000, signal, log })
           if (!token) throw new Error("could not read the console session after the sign-in")
           log("session read; validating the account and creating the key")
+          // keepSignIn：把刚登录的一次性 profile 认领为续期 profile（旧账号
+          // 的会话随删除消失）。失败不挡登录（token 已到手），只损失静默续期。
+          if (keepSignIn) {
+            try {
+              await installSessionProfile({ dir, log })
+            } catch (e) {
+              log(`installing the fresh profile as the renewal profile failed: ${e?.message ?? e}`)
+            }
+          }
           return token
         } catch (e) {
           if (cancelled()) throw Object.assign(new Error("the sign-in was cancelled"), { cancelled: true })
@@ -690,9 +721,41 @@ export async function signInWithBrowser({ browserPath, keepSignIn = true, timeou
         }
       }
     } finally {
-      if (!keepSignIn) await removeProfile(dir)
+      // 一次性 profile 用完即删（未被认领时）；认领后目录已搬走，remove 对
+      // 不存在的路径是 no-op。里面躺着刚登录账号的会话，不删就是明文凭据面。
+      if (existsSync(dir)) await removeProfile(dir)
     }
   })
+}
+
+/**
+ * 把刚登录的一次性 profile 认领为续期 profile：
+ *   · 先杀两个 profile 上的浏览器进程；
+ *   · 删旧续期 profile（里面是上一个账号的 SSO 会话——共享 SSO 的固有代价）；
+ *   · rename 一次性 profile 到续期位置（同一文件系统，原子）。
+ * 之后 renewSession 照常从这里 headless 续「最后登录账号」的 token。
+ * 步骤都包在 exclusive 里：登录流程此刻已在 exclusive 内，这个函数由它
+ * 直接调用（同一线性段），不需要再加锁。
+ */
+async function installSessionProfile({ dir, log = () => {} } = {}) {
+  const keep = profileDir()
+  if (!dir || !existsSync(dir)) return
+  killProfileProcesses(dir, log)
+  killProfileProcesses(keep, log)
+  await sleep(600)
+  try {
+    rmSync(keep, { recursive: true, force: true })
+  } catch (e) {
+    log(`removing the old renewal profile failed: ${e?.message ?? e}`)
+    return
+  }
+  mkdirSync(dirname(keep), { recursive: true, mode: 0o700 })
+  try {
+    renameSync(dir, keep)
+    log("the fresh sign-in's profile is now the renewal profile (the previous account's session is gone with it)")
+  } catch (e) {
+    log(`moving the fresh profile into place failed: ${e?.message ?? e}`)
+  }
 }
 
 /**
@@ -736,6 +799,68 @@ export async function renewSession({ browserPath, timeoutMs = 20_000, log = () =
 /** renewSession's token alone: "" when it didn't get one. */
 export async function renewSilently(opts = {}) {
   return (await renewSession(opts)).token
+}
+
+/**
+ * 读专用 profile 里现存控制台会话属于哪个账号（headless 打开 → CDP 读
+ * uaa-token → usersValidate）。profile 不存在或读不到 token 返回 ""。
+ * 登录前用它判断「profile 里是谁」：是别人就先把他的 SSO 会话清掉，
+ * 不然控制台自动 SSO 直接放行，这次"登录"拿回来的是旧账号的 token。
+ */
+export async function profileAccountName({ browserPath, log = () => {} } = {}) {
+  const dir = profileDir()
+  if (!existsSync(dir)) return ""
+  if (profileBusy > 0) return ""
+  let token = ""
+  try {
+    token = await exclusive(async () => {
+      let session
+      try {
+        session = await openSession({ browserPath, profile: dir, headless: true, log })
+        return await session.token()
+      } catch {
+        return ""
+      } finally {
+        await session?.close().catch(() => {})
+      }
+    })
+  } catch {
+    return ""
+  }
+  if (!token) return ""
+  try {
+    const user = await usersValidate(token)
+    const data = user?.data ?? {}
+    return firstNonEmpty(data.name, data.username, data.nickname, data.phone, data.email)
+  } catch {
+    return ""
+  }
+}
+
+/**
+ * 清掉专用 profile 里控制台域的全部 cookie（SSO 会话、uaa-token 都在内）：
+ * headless 打开 profile，用 CDP 的 Network.clearBrowserCookies。
+ * 用于「profile 里是账号 A 的会话、这次要登录账号 B」——不清理的话 B 的
+ * 登录页会被 A 的 SSO 直接放行，"新登录"实际拿到 A 的 token。
+ */
+export async function clearProfileConsoleCookies({ browserPath, log = () => {} } = {}) {
+  const dir = profileDir()
+  if (!existsSync(dir)) return false
+  if (profileBusy > 0) return false
+  return await exclusive(async () => {
+    let session
+    try {
+      session = await openSession({ browserPath, profile: dir, headless: true, log })
+      await session.clearCookies()
+      log("cleared the profile's console cookies (stale SSO session)")
+      return true
+    } catch (e) {
+      log(`clearing the profile's console cookies failed: ${e?.message ?? e}`)
+      return false
+    } finally {
+      await session?.close().catch(() => {})
+    }
+  })
 }
 
 export { removeProfile, killTree, LOGIN_URL }
