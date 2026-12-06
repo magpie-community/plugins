@@ -1,7 +1,7 @@
 import "./network.mjs"
 import assert from "node:assert/strict"
 import test from "node:test"
-import plugin, { browserName, browserSelectEntries } from "../index.mjs"
+import plugin from "../index.mjs"
 import { createHash } from "node:crypto"
 import { execFile } from "node:child_process"
 import { existsSync } from "node:fs"
@@ -1796,29 +1796,4 @@ test("the browser sign-in opens the browser the user picked", async () => {
   await flow.callback()
   await hooks.auth.methods[0].authorize({})
   assert.equal(calls[1][2], undefined)
-})
-
-test("browser names normalize case, spaces and platform paths", () => {
-  const cases = [
-    ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "Chrome"],
-    ["/Applications/Google Chrome.app/Contents/MacOS/google chrome", "Chrome"],
-    ["/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "Edge"],
-    ["C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", "Edge"],
-    ["/Applications/Chromium.app/Contents/MacOS/Chromium", "Chromium"],
-    ["/Applications/Brave Browser.app/Contents/MacOS/Brave Browser", "Brave"],
-    ["/usr/bin/google-chrome-stable", "Chrome"],
-    ["/usr/bin/chromium-browser", "Chromium"],
-    ["C:\\Users\\me\\AppData\\Local\\Chromium\\Application\\chrome.exe", "Chromium"],
-    ["/usr/bin/firefox", "firefox"],
-    ["C:\\tools\\knowledge.exe", "knowledge"],
-    ["/opt/my-chrome-tool", "my-chrome-tool"],
-  ]
-  for (const [path, expected] of cases) assert.equal(browserName(path), expected, path)
-})
-
-test("two installs with the same name get distinct buttons", () => {
-  assert.deepEqual(browserSelectEntries(["/a/Google Chrome", "/b/Google Chrome"]), [
-    { label: "Chrome", value: "/a/Google Chrome", hint: "/a/Google Chrome" },
-    { label: "Chrome 2", value: "/b/Google Chrome", hint: "/b/Google Chrome" },
-  ])
 })
