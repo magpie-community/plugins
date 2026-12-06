@@ -436,17 +436,8 @@
       "providers": ["today", "today-global"],
       "community": true,
       "summary": {
-        "en": "Unofficial Today AI dual-site provider plugin for magpie and OpenCode: China (todayai.cn, provider 'today') and International
-        (today.ai, provider 'today-global'). Unlike magpie-providers-hub's cookie-only main-chat adapter, this standalone plugin adds one-click
-        browser sign-in in a fresh isolated temporary Chrome/Edge profile (no OS keychain or existing browser profile access;
-        Google/Apple/email/phone supported), native CN phone OTP and international email OTP, per-session task isolation (no message-deletions),
-        image attachments, live v2 /v1/model-services catalog with serialized per-account selection, and quota breakdown reporting (shares the same
-        account quota pool).",
-        "zh": "非官方 Today AI 双端独立插件（国内站 todayai.cn 对应 provider `today`，国际站 today.ai 对应 provider
-        `today-global`）：支持独立临时目录 Chrome/Edge 浏览器一键登录（不读取系统钥匙串或日常浏览器配置，支持 Google / Apple / 邮箱 /
-        手机）、国内站手机短信验证码、国际站邮箱验证码与 Cookie/Bearer；相对 magpie-providers-hub 的纯 Cookie
-        主会话适配，补充了独立浏览器一键登录、双端验证码、每会话独立任务隔离（不删除历史消息）、图片附件上传、v2
-        模型服务实时目录与按账号串行防串模切档，以及额度拆分展示（与 hub-today / hub-today-intl 共用同一账号额度池）。"
+        "en": "Unofficial Today AI dual-site provider plugin for magpie and OpenCode: China (todayai.cn, provider 'today') and International (today.ai, provider 'today-global'). Unlike magpie-providers-hub's cookie-only main-chat adapter, this standalone plugin adds one-click browser sign-in in a fresh isolated temporary Chrome/Edge profile (no OS keychain or existing browser profile access; Google/Apple/email/phone supported), native CN phone OTP and international email OTP, per-session task isolation (no message-deletions), image attachments, live v2 /v1/model-services catalog with serialized per-account selection, and quota breakdown reporting (shares the same account quota pool).",
+        "zh": "非官方 Today AI 双端独立插件（国内站 todayai.cn 对应 provider `today`，国际站 today.ai 对应 provider `today-global`）：支持独立临时目录 Chrome/Edge 浏览器一键登录（不读取系统钥匙串或日常浏览器配置，支持 Google / Apple / 邮箱 / 手机）、国内站手机短信验证码、国际站邮箱验证码与 Cookie/Bearer；相对 magpie-providers-hub 的纯 Cookie主会话适配，补充了独立浏览器一键登录、双端验证码、每会话独立任务隔离（不删除历史消息）、图片附件上传、v2模型服务实时目录与按账号串行防串模切档，以及额度拆分展示（与 hub-today / hub-today-intl 共用同一账号额度池）。"
       }
     }
   ]
