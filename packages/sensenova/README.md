@@ -105,8 +105,8 @@ a malformed one. DeepSeek answers with a precise Go error (`json: cannot unmarsh
 so its 400 already says what went wrong — guarding it there would add false-refusal
 risk without adding disambiguation. Two options control this:
 
-- `contextGuard` (default on) — the guard itself; off disables it everywhere.
-- `contextGuardAllModels` (default off) — also guard the non-sensenova models.
+- `context_guard` (default on) — the guard itself; off disables it everywhere.
+- `context_guard_all_models` (default off) — also guard the non-sensenova models.
 
 The credit-pool windows carry `notModels` for the dedicated pool's models so a full
 general pool does not gate Flash-Lite. The model listing is the catalogue

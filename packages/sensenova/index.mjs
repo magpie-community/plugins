@@ -477,7 +477,7 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
           },
         },
         {
-          key: "contextGuard",
+          key: "context_guard",
           label: "Refuse over-window requests locally (sensenova models)",
           labels: {
             zh: "本地拒绝超出上下文窗口的请求（仅 sensenova 模型）",
@@ -496,7 +496,7 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
           default: true,
         },
         {
-          key: "contextGuardAllModels",
+          key: "context_guard_all_models",
           label: "Also guard non-sensenova models",
           labels: {
             zh: "同时守卫非 sensenova 模型",
@@ -692,8 +692,8 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         // models it covers — default: only sensenova-*, whose 400 is the
         // ambiguous one; "all models": every model this provider serves.
         // Upstream errors are never rewritten either way.
-        const guardOn = optionEnabled(magpie, options, "contextGuard", true);
-        const guardAll = optionEnabled(magpie, options, "contextGuardAllModels", false);
+        const guardOn = optionEnabled(magpie, options, "context_guard", true);
+        const guardAll = optionEnabled(magpie, options, "context_guard_all_models", false);
         const upstreamFetch = globalThis.fetch;
         const models = chatModels(FALLBACK_MODELS);
         const fetch = guardFetch(upstreamFetch, () => models,

@@ -295,16 +295,16 @@ test("guard options are wired through the loader to the guard's scope", async ()
   expect(guardCovers("deepseek-flash", true, true)).toBe(true)
   expect(guardCovers("sensenova-6.8-flash-lite", false, true)).toBe(false)
   // outside magpie, the fallbacks decide: guard on, all-models off
-  const on = optionEnabled(undefined, {}, "contextGuard", true)
-  const all = optionEnabled(undefined, {}, "contextGuardAllModels", false)
+  const on = optionEnabled(undefined, {}, "context_guard", true)
+  const all = optionEnabled(undefined, {}, "context_guard_all_models", false)
   expect(on).toBe(true)
   expect(all).toBe(false)
   expect(guardCovers("deepseek-flash", on, all)).toBe(false)
   // explicit opt-in to guarding every model
-  const opts = { contextGuard: true, contextGuardAllModels: true }
+  const opts = { context_guard: true, context_guard_all_models: true }
   expect(guardCovers("deepseek-flash",
-    optionEnabled(undefined, opts, "contextGuard", true),
-    optionEnabled(undefined, opts, "contextGuardAllModels", false))).toBe(true)
+    optionEnabled(undefined, opts, "context_guard", true),
+    optionEnabled(undefined, opts, "context_guard_all_models", false))).toBe(true)
   // the host value overrides the plugin's fallback
-  expect(optionEnabled({ option: () => false }, { contextGuard: true }, "contextGuard", true)).toBe(false)
+  expect(optionEnabled({ option: () => false }, { context_guard: true }, "context_guard", true)).toBe(false)
 })
