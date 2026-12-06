@@ -138,7 +138,9 @@ export function onEvent(ev, ctx) {
         else delete d.tool_calls;
         return { ...ch, delta: d };
       }
-      const calls = list.map((h) => ({
+      // a placeholder hold (index/type only, never completed) emits nothing —
+      // fabricating an empty-name call would invent one the vendor never sent
+      const calls = list.filter((h) => h.frags.length > 0 || h.id || h.name).map((h) => ({
         index: h.index,
         id: h.id,
         type: 'function',
@@ -197,9 +199,14 @@ function holdFragment(ctx, ch, tc) {
   const f = tc.function;
   const args = f && typeof f === 'object' ? f.arguments : undefined;
   if (typeof args !== 'string') {
-    // no arguments at all yet: only usable as a fragment when it has
-    // some other identity (id, name) to bind later fragments to
-    if (!tc.id && !(f && typeof f.name === 'string' && f.name)) return false;
+    // no arguments yet: takeable when it carries any identity a later
+    // fragment can bind to — id, function name, tool index or type.
+    // The first delta of a call is often just {index,type,id} (OpenAI)
+    // or even {index}; refusing it would leak a raw head the client
+    // then joins with the rebuilt call. {} and {function:{arguments:42}}
+    // carry no identity and stay unholdable.
+    if (!tc.id && !(f && typeof f.name === 'string' && f.name) &&
+        typeof tc.index !== 'number' && typeof tc.type !== 'string') return false;
   }
   const st = ctx.state;
   if (!st.hold) { st.hold = {}; st.holdOrder = []; }

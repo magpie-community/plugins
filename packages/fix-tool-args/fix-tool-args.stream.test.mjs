@@ -1029,3 +1029,55 @@ test("STREAM-7c: multiple valid calls and invalid elements mixed in the finish e
   expect(finTs[0]).toBe(5);
   expect(finTs[1]).toEqual({});
 });
+
+// Bug 1 boundary: the first fragment of a tool call may carry ONLY an index
+// or ONLY a type (real OpenAI shape: first tool_calls delta is often
+// {index,type,id} with name/arguments in later deltas). Such a fragment must
+// be taken over, not left raw in the event — otherwise the raw head leaks and
+// the later bound call is rebuilt without its head.
+test("STREAM-8: a fragment carrying only index is taken over and completed by later fragments", () => {
+  const c = ctx();
+  const out = stream(c, [
+    // first delta: only an index (vendor sends identity later)
+    { choices: [{ index: 0, delta: { tool_calls: [{ index: 0 }] } }] },
+    // later delta carries the identity and arguments
+    { choices: [{ index: 0, delta: { tool_calls: [tc(0, '{"a":1}', "a1", "fA")] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  // no raw head leaks on the hold event
+  const held = out.filter((e) => typeof e !== "string")[0];
+  const rawHead = (held.choices || []).some((ch) =>
+    (ch.delta || {}).tool_calls?.some((t) => t && Object.keys(t).length === 1 && t.index === 0));
+  expect(rawHead, "index-only first fragment leaked raw").toBe(false);
+  // exactly one complete call
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(1);
+  expect(calls[0].function.arguments).toBe('{"a":1}');
+  expect(calls[0].id).toBe("a1");
+});
+
+test("STREAM-8b: a fragment carrying only type is taken over and completed", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [{ type: "function" }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [tc(0, '{"b":2}', "b1", "fB")] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(1);
+  expect(calls[0].function.arguments).toBe('{"b":2}');
+  expect(calls[0].id).toBe("b1");
+});
+
+// identity-only fragments with NO follow-up must not fabricate a call at finish
+test("STREAM-8c: an index-only fragment with no follow-up produces no fabricated call", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [{ index: 3 }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ type: "function" }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  // placeholder holds without id/name/arguments emit nothing (no empty-name call)
+  expect(calls.length, "fabricated call from identity-only placeholder").toBe(0);
+});
