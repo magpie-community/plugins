@@ -281,6 +281,7 @@ async function readDesktopCredential({ site, homedir = osHomedir(), platform = p
 
   const problems = []
   let sawOtherSite = null
+  let sawExpired = null
   // 1.x：Local State + code-auth-session*.v1。
   const readLegacy = async (dir) => {
     const statePath = join(dir, "Local State")
@@ -339,10 +340,6 @@ async function readDesktopCredential({ site, homedir = osHomedir(), platform = p
         problems.push(`${dir}\\${name}（会话里没有 accessToken）`)
         continue
       }
-      if (isExpiredJwt(session.accessToken, nowMs)) {
-        throw Object.assign(new Error("Agnes Code 登录已过期，请打开 Agnes Code 重新登录后重试"), { code: "expired" })
-      }
-
       // 会话自带 BFF 源站：判断账号属于哪一端最可靠的信号；老会话没写这个字段时，
       // 退回文件名里的端标记：带 .cn 的是国内站，其余（含无后缀的 code-auth-session.v1）按国际站算，
       // 这样国内站 provider 读到无后缀文件会明确报 domain_mismatch，而不是拿国际站 token 去打 .cn 得 401。
@@ -351,8 +348,14 @@ async function readDesktopCredential({ site, homedir = osHomedir(), platform = p
       if (rawBase && !sessionSite) {
         throw Object.assign(new Error(`桌面端会话里的 bffPublicBaseUrl 不在信任范围（${rawBase}），已拒绝使用这份凭据`), { code: "untrusted" })
       }
+      // 先比端再比过期：别端的过期会话不该把本端的活账号盖掉。
       if (site && sessionSite && sessionSite.domain !== site.domain) {
         sawOtherSite = sessionSite
+        continue
+      }
+      if (isExpiredJwt(session.accessToken, nowMs)) {
+        // 不在这里抛：1.x 残留的过期会话不能挡住同机上新装的 2.x 活账号。
+        sawExpired = Object.assign(new Error("Agnes Code 登录已过期，请打开 Agnes Code 重新登录后重试"), { code: "expired" })
         continue
       }
 
@@ -388,20 +391,31 @@ async function readDesktopCredential({ site, homedir = osHomedir(), platform = p
       return undefined
     }
 
+    if (!names.length) return undefined
+
+    // 主密钥每个目录只解一次：失败就放弃这个目录，别让每条记录各等一次 15s 的 DPAPI 超时。
+    let key = keyCache?.get(statePath)
+    if (!key) {
+      try {
+        const dpapi = dpapiImpl ?? ((blob) => dpapiUnprotect(blob))
+        key = await dpapi(keyBlob)
+        keyCache?.set(statePath, key)
+      } catch (error) {
+        problems.push(`${statePath}（主密钥解不开：${error?.message ?? "未知"}）`)
+        return undefined
+      }
+    }
+
     for (const name of names) {
       const sessionPath = join(accountDir, name)
       let session
       try {
-        let key = keyCache?.get(statePath)
-        if (!key) {
-          const dpapi = dpapiImpl ?? ((blob) => dpapiUnprotect(blob))
-          key = await dpapi(keyBlob)
-          keyCache?.set(statePath, key)
-        }
         session = decryptSessionWithKey(key, Buffer.from(readFile(sessionPath).toString("utf8").trim(), "base64"))
       } catch (error) {
+        // 主密钥轮换（重装、退出后重登）后缓存里的是旧键：扔掉，下一次 read() 重新解一次。
+        keyCache?.delete(statePath)
         problems.push(`${sessionPath}（解密失败：${error?.message ?? "未知"}）`)
-        continue
+        return undefined
       }
       const token = typeof session?.token === "string" ? session.token
         : typeof session?.accessToken === "string" ? session.accessToken : ""
@@ -409,13 +423,21 @@ async function readDesktopCredential({ site, homedir = osHomedir(), platform = p
         problems.push(`${sessionPath}（会话里没有 token）`)
         continue
       }
-      if (isExpiredJwt(token, nowMs)) {
-        throw Object.assign(new Error("Agnes Code 登录已过期，请打开 Agnes Code 重新登录后重试"), { code: "expired" })
+      // environment 是记录实际连的后端（实测形如 `cn\0https://api-agnes-code.agnes-ai.cn|…`）。
+      // 认不出来就按 1.x 对 bffPublicBaseUrl 的口径拒绝：拿错域名去请求只会得 401，看起来像“登录过期”；
+      // 缺这个字段时按 1.x 对无后缀会话文件的口径算国际站。
+      const rawEnvironment = typeof session?.environment === "string" ? session.environment : ""
+      const sessionSite = rawEnvironment ? siteFromEnvironment(rawEnvironment) : SITES.intl
+      if (rawEnvironment && !sessionSite) {
+        throw Object.assign(new Error(`桌面端账号记录里的 environment 不在信任范围（${rawEnvironment}），已拒绝使用这份凭据`), { code: "untrusted" })
       }
-      // 2.x 记录的 environment 是它实际连的后端；缺省时按调用方要的那一端算。
-      const sessionSite = siteFromEnvironment(session?.environment) ?? site ?? SITES.intl
+      // 先比端再比过期：别端的过期记录不该把本端的活账号盖掉，也不该误报“登录过期”。
       if (site && sessionSite.domain !== site.domain) {
         sawOtherSite = sessionSite
+        continue
+      }
+      if (isExpiredJwt(token, nowMs)) {
+        sawExpired = Object.assign(new Error("Agnes Code 登录已过期，请打开 Agnes Code 重新登录后重试"), { code: "expired" })
         continue
       }
       const username = typeof session?.user?.username === "string" && session.user.username.trim()
@@ -439,6 +461,8 @@ async function readDesktopCredential({ site, homedir = osHomedir(), platform = p
       { code: "domain_mismatch" },
     )
   }
+  // 没有可用凭据、但有本端的过期记录时才报过期；别端的、读不出的记录不算。
+  if (sawExpired) throw sawExpired
 
   const detail = problems.length ? `：${problems.join("；")}` : ""
   const message = problems.length
