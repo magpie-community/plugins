@@ -115,19 +115,23 @@ test("the loader serves the models with the key at the platform's base URL", asy
 })
 
 test("the sign-in methods cover two browser ways, API key, and API key + console token", async () => {
-  // a machine with a Chromium browser, whatever the test machine has
-  const p = await plugin({ browserCandidates: () => ["/opt/chromium/chrome"] })
+  // a machine with two Chromium browsers, whatever the test machine has
+  const p = await plugin({ browserCandidates: () => ["/opt/chromium/chrome", "/opt/edge/msedge"] })
   const labels = p.auth.methods.map((m) => m.label)
-  // zero-prompt browser sign-in first, the paste-optional one second
+  // both browser sign-ins let the user pick an installed browser (Edge first)
   expect(labels[0]).toContain("Browser sign-in")
   expect(labels[0]).not.toContain("reuse")
   expect(labels[1]).toContain("Browser sign-in")
   expect(labels[1]).toContain("reuse")
   expect(labels[2]).toContain("API key only")
   expect(labels[3]).toContain("console token")
-  // the zero-prompt method has no prompts at all: the host opens the window
-  // straight away (sensenova's and cursor's browser sign-in is the same)
-  expect(p.auth.methods[0].prompts ?? []).toEqual([])
+  for (const method of p.auth.methods.slice(0, 2)) {
+    expect(method.prompts?.[0]).toMatchObject({ type: "select", key: "browser" })
+    expect(method.prompts[0].options).toEqual([
+      { label: "Chrome", value: "/opt/chromium/chrome", hint: "/opt/chromium/chrome" },
+      { label: "Edge", value: "/opt/edge/msedge", hint: "/opt/edge/msedge" },
+    ])
+  }
   // both browser methods must not block the host's authorize call: the browser
   // work runs in its callback (the host's authorize deadline is short)
   const browser = p.auth.methods[0]
@@ -144,9 +148,40 @@ test("the sign-in methods cover two browser ways, API key, and API key + console
   }
   // the reuse method's key prompt is optional; a non-sk- one is refused
   const reuse = p.auth.methods[1]
-  expect(reuse.prompts[0].validate("")).toBeUndefined()
-  expect(reuse.prompts[0].validate("sk-abc")).toBeUndefined()
-  expect(reuse.prompts[0].validate("nope")).toContain("sk-")
+  expect(reuse.prompts[1].validate("")).toBeUndefined()
+  expect(reuse.prompts[1].validate("sk-abc")).toBeUndefined()
+  expect(reuse.prompts[1].validate("nope")).toContain("sk-")
+})
+
+test("the browser sign-in hands the picked browser to the launcher", async () => {
+  // the value from the prompt must reach the callback's launcher call, not
+  // just the precheck: run the callback with a fake signInWithBrowser and
+  // assert the browserPath it receives.
+  const launched = []
+  const p = await plugin({
+    browserCandidates: () => ["/opt/chromium/chrome", "/opt/edge/msedge"],
+    signInWithBrowser: async ({ browserPath }) => {
+      launched.push(browserPath)
+      throw new Error("stop the test here")
+    },
+  })
+  const saved = process.env.DISPLAY
+  if (process.platform === "linux") process.env.DISPLAY = ":0"
+  try {
+    const flow = p.auth.methods[0].authorize({ browser: "/opt/edge/msedge" })
+    expect(flow.type).toBeUndefined()
+    await flow.callback()
+    expect(launched).toEqual(["/opt/edge/msedge"])
+    // no pick -> the machine default reaches the launcher as undefined
+    const flow2 = p.auth.methods[0].authorize({})
+    await flow2.callback()
+    expect(launched[1]).toBeUndefined()
+  } finally {
+    if (process.platform === "linux") {
+      if (saved === undefined) delete process.env.DISPLAY
+      else process.env.DISPLAY = saved
+    }
+  }
 })
 
 test("with no Chromium browser the browser sign-in fails at authorize and names the other sign-ins (#825)", async () => {
@@ -155,6 +190,8 @@ test("with no Chromium browser the browser sign-in fails at authorize and names 
   process.env.DISPLAY = display || ":99"
   try {
     const p = await plugin({ browserCandidates: () => [] })
+    // no candidates -> no select prompt (the host maps its options list)
+    expect(p.auth.methods[0].prompts ?? []).toEqual([])
     const result = p.auth.methods[0].authorize({})
     // never "opened" with instructions that say a window opens
     expect(result.type).toBe("failed")

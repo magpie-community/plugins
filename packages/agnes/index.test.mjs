@@ -76,7 +76,7 @@ describe("config", () => {
 
 describe("sign-in", () => {
   test("keeps the API key for requests and the console token for usage", async () => {
-    const plugin = createPlugin()
+    const plugin = createPlugin({ browserList: () => ["/opt/chromium/chrome", "/opt/edge/msedge"] })
     expect(await plugin.auth.loader(async () => auth)).toEqual({
       baseURL: BASE,
       apiKey,
@@ -98,6 +98,34 @@ describe("sign-in", () => {
     expect(plugin.auth.methods[3]).toMatchObject({ type: "api", placeholder: "cpk-…" })
     expect(plugin.auth.methods[3].prompts[0]).toMatchObject({ key: "keyProfile" })
     expect(plugin.auth.methods[3].prompts[1]).toMatchObject({ key: "consoleToken" })
+    for (const i of [0, 1, 2]) {
+      expect(plugin.auth.methods[i].prompts?.[0]).toMatchObject({ type: "select", key: "browser" })
+      expect(plugin.auth.methods[i].prompts[0].options).toEqual([
+        { label: "Chrome", value: "/opt/chromium/chrome", hint: "/opt/chromium/chrome" },
+        { label: "Edge", value: "/opt/edge/msedge", hint: "/opt/edge/msedge" },
+      ])
+    }
+    // no browser, or exactly one -> no prompt: the host would map an undefined
+    // options list, and with a single option it would only ask for the choice
+    // it already made. The sign-in's own error is the useful message.
+    for (const list of [[], ["/opt/chromium/chrome"]]) {
+      const bare = createPlugin({ browserList: () => list })
+      for (const i of [0, 1, 2]) expect(bare.auth.methods[i].prompts ?? []).toEqual([])
+    }
+  })
+
+  test("the browser sign-in opens the browser the user picked", async () => {
+    const calls = []
+    const plugin = createPlugin({
+      openChrome: async (url, opts) => {
+        calls.push(opts)
+        return fakeBrowserSession()
+      },
+    })
+    await plugin.auth.methods[0].authorize({ browser: "/opt/edge/msedge" })
+    expect(calls).toEqual([{ browser: "/opt/edge/msedge" }])
+    await plugin.auth.methods[0].authorize({})
+    expect(calls[1]).toEqual({ browser: undefined })
   })
 
   test("loads an OAuth account's API key and console token", async () => {

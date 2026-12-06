@@ -32,6 +32,7 @@ import { cardOf } from "./lib/quota.mjs"
 import { ensureKey, pruneKeys } from "./lib/keys.mjs"
 import { precheckImages, rewriteBodyChanged, rewriteBodyObj, translateError } from "./lib/preflight.mjs"
 import {
+  browserCandidates,
   jwtExp,
   readUaaToken,
   requireBrowser,
@@ -171,6 +172,17 @@ function maskUser(value) {
   return s
 }
 
+/** The browser's display name for a select prompt: Edge/Chrome/Chromium/Brave. */
+function browserName(path) {
+  const base = String(path ?? "").split(/[\\/]/).pop() ?? ""
+  const stem = base.replace(/\.exe$/i, "")
+  if (stem.includes("edge")) return "Edge"
+  if (stem.includes("chromium")) return "Chromium"
+  if (stem.includes("brave")) return "Brave"
+  if (stem.includes("chrome")) return "Chrome"
+  return stem
+}
+
 export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) {
   // The three switches live in the provider editor (auth.options below) and
   // are read at the moment they matter — sign-in reads create/prune, renewal
@@ -201,6 +213,7 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
   // test hooks: the silent renewal in place of the headless browser, and the
   // clock the renewal holds are timed by
   const renewSessionFn = typeof options.renewSession === "function" ? options.renewSession : renewSession
+  const signInWithBrowserFn = typeof options.signInWithBrowser === "function" ? options.signInWithBrowser : signInWithBrowser
   const now = typeof options.now === "function" ? options.now : Date.now
 
   const log = (level, message) => {
@@ -450,10 +463,34 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
   }
 
   /**
-   * 两个浏览器登录方式共用的 authorize：display 与候选浏览器的预检、
-   * 开窗指令、回调里的建 Key。差别只在粘贴的 Key（零提示方式为空）。
+   * 浏览器选择 prompt 的 options：本机真实存在的浏览器（Edge 优先），
+   * 测试注入的 browserList 优先；一个都没有就退回机器默认查找。
    */
-  const browserAuthorize = (pasted) => {
+  const browserSelectOptions = (() => {
+    try {
+      const list = browserList ? browserList() : browserCandidates()
+      if (Array.isArray(list) && list.length) {
+        return list.map((p) => ({ label: browserName(p), value: p, hint: p }))
+      }
+    } catch {
+      /* fall through to machine default */
+    }
+    return undefined
+  })()
+
+  // One browser -> no prompt: the host draws a button per option and would
+  // only offer the single choice again. Two or more -> the user picks which
+  // one; none -> the host would map an undefined options list, and
+  // authorize's "none is installed" error is the message worth showing.
+  const browserPrompt = Array.isArray(browserSelectOptions) && browserSelectOptions.length >= 2
+    ? [{ type: "select", key: "browser", message: "Which browser should open for the sign-in?", options: browserSelectOptions }]
+    : []
+
+  /**
+   * 两个浏览器登录方式共用的 authorize：display 与候选浏览器的预检、
+   * 开窗指令、回调里的建 Key。差别只在粘贴的 Key（第一个方式为空）。
+   */
+  const browserAuthorize = (pasted, chosenBrowser) => {
     if (process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
       return {
         type: "failed",
@@ -461,9 +498,11 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
           'The browser sign-in needs a display, and this machine has none. Sign in with "API key only", or with "API key + console token" to also get the ink-credit card.',
       }
     }
+    // 用户通过 select prompt 选的浏览器优先；没选就用 options.browser / 机器默认。
+    const exe = typeof chosenBrowser === "string" && chosenBrowser.trim() ? chosenBrowser.trim() : browserPath
     try {
       // an empty list fails here, before the host is told a window opened
-      requireBrowser(browserPath, browserList ? { candidates: browserList } : undefined)
+      requireBrowser(exe, browserList ? { candidates: browserList } : undefined)
     } catch (e) {
       return { type: "failed", error: cleanDetail(e?.message ?? e) }
     }
@@ -480,8 +519,8 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
       async callback(_code, { signal } = {}) {
         let token = ""
         try {
-          token = await signInWithBrowser({
-            browserPath,
+          token = await signInWithBrowserFn({
+            browserPath: exe,
             keepSignIn: keepSignInOn(),
             timeoutMs: loginTimeoutMs,
             waitForLogin: typeof waitForLogin === "function" ? waitForLogin : undefined,
@@ -635,21 +674,23 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
           type: "oauth",
           label: "Browser sign-in (ink credits + creates an API key)",
           /**
-           * 零提示：点一下直接开窗，登录后自动建 ink-* Key。与 sensenova、
-           * cursor、cline 的浏览器登录同款——生态惯例是浏览器登录不问问题。
+           * 选一个本机浏览器来登录（Edge 优先）；第二个浏览器方式也会问。
+           * 两个方式都保留：第一个登录后自动建 Key，第二个可粘贴已有 Key。
            */
-          authorize() {
-            return browserAuthorize("")
+          prompts: browserPrompt,
+          authorize(inputs) {
+            return browserAuthorize("", inputs?.browser)
           },
         },
         {
           type: "oauth",
           label: "Browser sign-in + reuse an existing API key",
           /**
-           * 浏览器登录前可粘贴已有 Key（留空则自动新建）。唯一一个先问
-           * 一句再开窗的浏览器方式；不想被问就用上一个。
+           * 浏览器登录前可粘贴已有 Key（留空则自动新建）。两个浏览器方式
+           * 都会先问用哪个浏览器；这个多问一个可选的 Key。
            */
           prompts: [
+            ...browserPrompt,
             {
               type: "password",
               key: "apiKey",
@@ -663,7 +704,7 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
             },
           ],
           authorize(inputs) {
-            return browserAuthorize(normalizeApiKey(inputs?.apiKey))
+            return browserAuthorize(normalizeApiKey(inputs?.apiKey), inputs?.browser)
           },
         },
         {

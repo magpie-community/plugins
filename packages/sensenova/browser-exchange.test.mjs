@@ -52,6 +52,31 @@ test("a refresh sends no state", async () => {
   expect("state" in form).toBe(false)
 })
 
+test("the browser sign-in opens the browser the user picked", async () => {
+  f = fakeSenseNova()
+  f.route("POST " + TOKEN_PATH, consoleToken)
+  let picked = ""
+  _internal.browserAvailable = () => true
+  _internal.startLoginCapture = async ({ authorizeUrl, expectedState, browserPath }) => {
+    picked = browserPath
+    const state = new URL(authorizeUrl).searchParams.get("state")
+    expect(expectedState).toBe(state)
+    return { result: Promise.resolve({ code: "c-pick", state, redirectUrl: "" }), close: async () => {} }
+  }
+  const p = await SenseNovaAuthPlugin(
+    { client: { auth: { set: async () => {} } } },
+    { create_key: false, browserCandidates: () => ["/opt/chromium/chrome", "/opt/edge/msedge"] },
+  )
+  expect(p.auth.methods[0].prompts?.[0]).toMatchObject({ type: "select", key: "browser" })
+  expect(p.auth.methods[0].prompts[0].options).toEqual([
+    { label: "Chrome", value: "/opt/chromium/chrome", hint: "/opt/chromium/chrome" },
+    { label: "Edge", value: "/opt/edge/msedge", hint: "/opt/edge/msedge" },
+  ])
+  const out = await (await p.auth.methods[0].authorize({ browser: "/opt/edge/msedge" })).callback()
+  expect(out.type).toBe("success")
+  expect(picked).toBe("/opt/edge/msedge")
+})
+
 test("a browser sign-in signs in with the state its authorize URL issued", async () => {
   f = fakeSenseNova()
   f.route("POST " + TOKEN_PATH, consoleToken)
