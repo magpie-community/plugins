@@ -2115,22 +2115,353 @@ function contentKey(c) {
 
 const argsKey = (a) => { try { return JSON.stringify(JSON.parse(a)) } catch { return String(a ?? "") } }
 
-// chatKey is what a chat is kept under: each message's role, content,
-// calls and the call it answers, nothing a client adds beside them
-// (reasoning, cache marks)
+// a message as a chat is kept under it: its role, content, calls and the
+// call it answers, nothing a client adds beside them (reasoning, cache
+// marks)
+const rowOf = (m) => [
+  m?.role === "developer" ? "system" : m?.role,
+  contentKey(m?.content),
+  (Array.isArray(m?.tool_calls) ? m.tool_calls : []).map((c) => [c?.id ?? "", c?.function?.name ?? "", argsKey(c?.function?.arguments)]),
+  m?.tool_call_id ?? "",
+]
+const rowHash = (row) => sha(JSON.stringify(row))
+
+// chatKey is what a chat is kept under: each message's row
 export function chatKey(messages) {
-  return sha(JSON.stringify(messages.map((m) => [
-    m?.role === "developer" ? "system" : m?.role,
-    contentKey(m?.content),
-    (Array.isArray(m?.tool_calls) ? m.tool_calls : []).map((c) => [c?.id ?? "", c?.function?.name ?? "", argsKey(c?.function?.arguments)]),
-    m?.tool_call_id ?? "",
-  ])))
+  return sha(JSON.stringify(messages.map(rowOf)))
 }
 
-// replyKey is an answer as it is matched: its words, whitespace aside
-const replyKey = (c) => {
+// an answer's words, whitespace aside
+const replyText = (c) => {
   const k = contentKey(c)
-  return sha((typeof k === "string" ? k : JSON.stringify(k)).replace(/\s+/g, " ").trim())
+  return (typeof k === "string" ? k : JSON.stringify(k)).replace(/\s+/g, " ").trim()
+}
+// replyKey is an answer as it is matched
+const replyKey = (c) => sha(replyText(c))
+
+// ---- a chat the client changed, a little, since the turn that kept it
+//
+// A client may send the chat back not quite as it was: magpie's masking
+// writes a value as a {{KIND_xxxxxxxx}} placeholder one request and as
+// written the next (or under another placeholder), and a client may have
+// added, for one request only, a block of its own to its newest messages
+// (a reminder, a note of context) that it leaves out after. Such a chat
+// still carries on its conversation (tolerantly): every message before the
+// last turn's user messages the same, or the same but for masking; the
+// last turn's user and tool messages the same but for masking, or with
+// whole-line blocks that close themselves taken out (droppedBlocks); the
+// answer the same, or the same but for masking, or (an operator's choice,
+// AGY_TUI_STRIP_REPLY_TAGS) without its trailing blocks of the tags named.
+// Nothing added is ever forgiven, nor anything taken out that isn't such a
+// block. Only the list in memory has the words to tell (keptRows), and
+// only so many; the list on disk has hashes alone, so after a restart a
+// chat carries on only as it was.
+
+// magpie's masking writes {{KIND_xxxxxxxx}} in place of a value it found
+// (redact.tag: the kind, then 8 lowercase base32 of a keyed hash); the
+// model can write one back mangled (spaces in the braces, braces gone),
+// and magpie restores those too. Ported from agy-cli, but for its
+// made-up keys (shapedKeyHunk): two keys of one form can't be told from a
+// key and its made-up stand-in, so a changed key, whatever its form, is a
+// real edit here.
+const PLACEHOLDER_SOURCE = String.raw`\{\{\s*[A-Za-z][A-Za-z0-9_]*_[A-Za-z2-7]{8}\s*\}\}|(?<![\p{L}\p{N}_])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_[a-z2-7]{8}(?![\p{L}\p{N}_])`
+const PLACEHOLDER_IN_TEXT_RE = new RegExp(PLACEHOLDER_SOURCE, "u")
+const PLACEHOLDERS_IN_TEXT_RE = new RegExp(PLACEHOLDER_SOURCE, "gu")
+// a token is a placeholder, a word (with the '.' and '-' inside it), a run
+// of space, or one other character
+const MASK_TOKEN_RE = new RegExp(`${PLACEHOLDER_SOURCE}|[\\p{L}\\p{N}_](?:[\\p{L}\\p{N}_.-]*[\\p{L}\\p{N}_])?|\\s+|[^]`, "gu")
+// the longest text one placeholder stands in for, in characters
+const MASKED_VALUE_MAX = 1024
+// the most token edits one comparison looks through
+const MASK_DIFF_MAX_EDITS = 256
+
+// Two texts are the same but for masking when every place they differ has
+// placeholders alone on one side (and a value of a value's length on the
+// other). A hunk without a placeholder is a real edit; with no placeholder
+// in either text, the texts are the same or not.
+export function sameTextUpToMasking(a, b) {
+  if (a === b) return true
+  if (typeof a !== "string" || typeof b !== "string") return false
+  if (!PLACEHOLDER_IN_TEXT_RE.test(a) && !PLACEHOLDER_IN_TEXT_RE.test(b)) return false
+  const hunks = tokenHunks(a.match(MASK_TOKEN_RE) || [], b.match(MASK_TOKEN_RE) || [], MASK_DIFF_MAX_EDITS)
+  return hunks != null && hunks.every(({ removed, added }) => maskingHunk(removed, added) || maskingHunk(added, removed))
+}
+
+// placeholders (and the space between them) on one side, a value on the
+// other; text glued to the placeholders is the same on both sides, so a
+// word changed beside a placeholder is still a real edit
+function maskingHunk(placeholders, value) {
+  if (!placeholders.length || !value.length) return false
+  const masked = placeholders.join("")
+  const written = value.join("")
+  const found = [...masked.matchAll(PLACEHOLDERS_IN_TEXT_RE)]
+  if (!found.length) return false
+  const start = found[0].index
+  const end = found.at(-1).index + found.at(-1)[0].length
+  if (masked.slice(start, end).replace(PLACEHOLDERS_IN_TEXT_RE, "").trim()) return false
+  const before = masked.slice(0, start).trim() ? masked.slice(0, start) : ""
+  const after = masked.slice(end).trim() ? masked.slice(end) : ""
+  if (written.length <= before.length + after.length || !written.startsWith(before) || !written.endsWith(after)) return false
+  return written.length - before.length - after.length <= MASKED_VALUE_MAX
+}
+
+// the places two token lists differ, each as the tokens one has there and
+// the other has there (Myers' diff), or null past maxEdits
+function tokenHunks(a, b, maxEdits) {
+  let start = 0
+  while (start < a.length && start < b.length && a[start] === b[start]) start++
+  let endA = a.length
+  let endB = b.length
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+    endA--
+    endB--
+  }
+  const x0 = a.slice(start, endA)
+  const y0 = b.slice(start, endB)
+  const n = x0.length
+  const m = y0.length
+  if (!n && !m) return []
+  const offset = maxEdits + 1
+  const v = new Int32Array(2 * maxEdits + 3).fill(-1)
+  v[offset + 1] = 0
+  const trace = []
+  let found = -1
+  for (let d = 0; d <= maxEdits && found < 0; d++) {
+    trace.push(v.slice())
+    for (let k = -d; k <= d; k += 2) {
+      let x = k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1]) ? v[offset + k + 1] : v[offset + k - 1] + 1
+      let y = x - k
+      while (x < n && y < m && x0[x] === y0[y]) {
+        x++
+        y++
+      }
+      v[offset + k] = x
+      if (x >= n && y >= m) {
+        found = d
+        break
+      }
+    }
+  }
+  if (found < 0) return null
+  const ops = []
+  let x = n
+  let y = m
+  for (let d = found; d > 0; d--) {
+    const prev = trace[d]
+    const k = x - y
+    const prevK = k === -d || (k !== d && prev[offset + k - 1] < prev[offset + k + 1]) ? k + 1 : k - 1
+    const prevX = prev[offset + prevK]
+    const prevY = prevX - prevK
+    while (x > prevX && y > prevY) {
+      ops.push(0)
+      x--
+      y--
+    }
+    ops.push(x === prevX ? 1 : -1)
+    x = prevX
+    y = prevY
+  }
+  ops.reverse()
+  const hunks = []
+  let i = 0
+  let j = 0
+  let hunk = null
+  for (const op of [...new Array(x).fill(0), ...ops]) {
+    if (op === 0) {
+      hunk = null
+      i++
+      j++
+      continue
+    }
+    if (!hunk) {
+      hunk = { removed: [], added: [] }
+      hunks.push(hunk)
+    }
+    if (op < 0) hunk.removed.push(x0[i++])
+    else hunk.added.push(y0[j++])
+  }
+  return hunks
+}
+
+// two contents (contentKey's) the same but for masking: texts so, the
+// rest (files' hashes) exactly
+function sameContentUpToMasking(a, b) {
+  if (typeof a === "string" || typeof b === "string") return sameTextUpToMasking(a, b)
+  return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((p, i) =>
+    typeof p === "string" ? sameTextUpToMasking(p, b[i]) : JSON.stringify(p) === JSON.stringify(b[i]))
+}
+
+// the same role, call answered, and calls (their arguments but for masking)
+function sameFrame(e, a) {
+  return e[0] === a[0] && e[3] === a[3] && e[2].length === a[2].length &&
+    e[2].every((c, i) => c[0] === a[2][i][0] && c[1] === a[2][i][1] && (c[2] === a[2][i][2] || sameTextUpToMasking(c[2], a[2][i][2])))
+}
+
+// A block that closes itself, whole lines of a message:
+// - a tag's: from a line that starts <name ...> to one that ends </name>
+// - a bracket's: from a line that starts [ to one that ends ]
+// - a [...] line's section: from it up to the next [...] line, which stays
+//   (droppedBlocks), so it never runs to the message's end
+const BRACKET_LINE = (l) => /^\[.*\]$/.test(l.trim())
+const OPEN_TAG = /^<([A-Za-z][A-Za-z0-9_:.-]*)(?:\s[^>]*)?>/
+// how far the comparison looks: the lines between the ones both texts
+// start and end with, and the states it goes through
+const DROP_LINES_MAX = 2000
+const DROP_STATES_MAX = 100_000
+
+// Whether actual is expected with blocks that close themselves taken out,
+// whole lines, and blank lines beside them, each line kept the same or the
+// same but for masking. Nothing in actual that isn't in expected.
+export function droppedBlocks(expected, actual) {
+  if (typeof expected !== "string" || typeof actual !== "string") return false
+  if (sameTextUpToMasking(expected, actual)) return true
+  const e = expected.split("\n")
+  const a = actual ? actual.split("\n") : []
+  if (a.length >= e.length) return false
+  // the lines both start and end with, as they are, aside
+  let head = 0
+  while (head < a.length && e[head] === a[head]) head++
+  let tail = 0
+  while (tail < a.length - head && e[e.length - 1 - tail] === a[a.length - 1 - tail]) tail++
+  const eEnd = e.length - tail
+  const aEnd = a.length - tail
+  if (eEnd - head > DROP_LINES_MAX) return false
+  // a section's [...] line after it may be the first of those kept at the end
+  const keptAfter = tail > 0 && BRACKET_LINE(e[eEnd])
+  // the blocks a line starts: where each ends (exclusive), and whether the
+  // line after must be a [...] line that stays
+  const blocksAt = (s) => {
+    const out = []
+    const t = e[s].trim()
+    const tag = OPEN_TAG.exec(t)?.[1]
+    if (tag) for (let x = s; x < eEnd; x++) if (e[x].trimEnd().endsWith(`</${tag}>`)) out.push([x + 1, false])
+    if (t.startsWith("[")) for (let x = s; x < eEnd; x++) if (e[x].trimEnd().endsWith("]")) out.push([x + 1, false])
+    if (BRACKET_LINE(t)) {
+      for (let x = s + 1; x < eEnd; x++) if (BRACKET_LINE(e[x])) out.push([x, true])
+      if (keptAfter) out.push([eEnd, true])
+    }
+    return out
+  }
+  const sameLine = (x, y) => x === y || ((PLACEHOLDER_IN_TEXT_RE.test(x) || PLACEHOLDER_IN_TEXT_RE.test(y)) && sameTextUpToMasking(x, y))
+  const seen = new Set()
+  // i lines of expected and k of actual gone through; need: the next
+  // expected line must be a [...] line that stays. Something taken out
+  // (dropped) or it's the same text.
+  const walk = (i, k, need, dropped) => {
+    if (i === eEnd) return k === aEnd && dropped && (!need || keptAfter)
+    const at = `${i},${k},${need ? 1 : 0},${dropped ? 1 : 0}`
+    if (seen.has(at) || seen.size > DROP_STATES_MAX) return false
+    seen.add(at)
+    if (k < aEnd && sameLine(e[i], a[k]) && (!need || BRACKET_LINE(e[i])) && walk(i + 1, k + 1, false, dropped)) return true
+    if (!e[i].trim() && walk(i + 1, k, need, dropped)) return true
+    return blocksAt(i).some(([end, bounded]) => walk(end, k, need || bounded, true))
+  }
+  try {
+    return walk(head, head, false, false)
+  } catch {
+    // too deep to tell: as if not the same
+    return false
+  }
+}
+
+// the content of a last turn's user or tool message as it was, or as the
+// client has it now with blocks that close themselves taken out
+function droppedContent(e, a) {
+  if (sameContentUpToMasking(e, a)) return true
+  if (typeof e === "string") return droppedBlocks(e, a)
+  return Array.isArray(e) && Array.isArray(a) && e.length === a.length && e.every((p, i) =>
+    typeof p === "string" ? typeof a[i] === "string" && (sameTextUpToMasking(p, a[i]) || droppedBlocks(p, a[i])) : JSON.stringify(p) === JSON.stringify(a[i]))
+}
+
+// where a chat's last turn starts: after its last answer (an assistant
+// message without calls), its system messages before it aside
+function lastTurnStart(rows) {
+  const answer = rows.findLastIndex((r) => r[0] === "assistant" && !r[2].length)
+  return answer + 1
+}
+
+// how much of a chat's words the list keeps in memory, a message and a
+// conversation; past it, the hash alone
+const ROW_TEXT_MAX = 256 * 1024
+const KEPT_TEXT_MAX = 512 * 1024
+
+// keptRows is what the list keeps in memory to match a chat tolerantly:
+// each message's hash, and the words of as many as fit, the last turn's
+// and the answers' first, then the earlier ones from the newest back
+export function keptRows(messages, replies) {
+  const rows = messages.map(rowOf)
+  const hashes = rows.map(rowHash)
+  const turn = lastTurnStart(rows)
+  let budget = KEPT_TEXT_MAX
+  const fits = (n) => n <= ROW_TEXT_MAX && n <= budget && ((budget -= n), true)
+  const texts = new Array(rows.length).fill(null)
+  for (let i = turn; i < rows.length; i++) if (fits(JSON.stringify(rows[i]).length)) texts[i] = rows[i]
+  const answers = [...new Set(replies.filter(Boolean).map(replyText))].filter((r) => fits(r.length))
+  for (let i = turn - 1; i >= 0; i--) if (fits(JSON.stringify(rows[i]).length)) texts[i] = rows[i]
+  return { hashes, roles: rows.map((r) => r[0]), texts, turn, answers }
+}
+
+// a chat's messages up to its answer carry on a kept one's: earlier
+// messages the same but for masking; the last turn's user and tool
+// messages too, or with blocks that close themselves taken out, and a user
+// message after a tool's that was only such blocks gone
+export function matchesRows(kept, messages) {
+  const rows = messages.map(rowOf)
+  return rowsMatch(kept, rows, rows.map(rowHash))
+}
+
+function rowsMatch({ hashes, roles, texts, turn }, rows, rowHashes) {
+  if (rows.length > hashes.length || rows.length < turn) return false
+  const same = (i, k) => hashes[i] === rowHashes[k] || (texts[i] != null && sameFrame(texts[i], rows[k]) && sameContentUpToMasking(texts[i][1], rows[k][1]))
+  for (let i = 0; i < turn; i++) if (!same(i, i)) return false
+  let k = turn
+  for (let i = turn; i < hashes.length; i++) {
+    const e = texts[i]
+    if (k < rows.length && (same(i, k) || (e && (e[0] === "user" || e[0] === "tool") && sameFrame(e, rows[k]) && droppedContent(e[1], rows[k][1])))) {
+      k++
+      continue
+    }
+    // a note after a tool's results, of blocks that close themselves alone
+    if (e && e[0] === "user" && roles[i - 1] === "tool" && !e[2].length && typeof e[1] === "string" && droppedBlocks(e[1], "")) continue
+    return false
+  }
+  return k === rows.length
+}
+
+// the trailing tags an operator lets a client take off an answer
+// (AGY_TUI_STRIP_REPLY_TAGS, names comma-separated): none by default
+function strippedReplyTags() {
+  return String(process.env.AGY_TUI_STRIP_REPLY_TAGS ?? "").split(",").map((t) => t.trim()).filter((t) => /^[A-Za-z][A-Za-z0-9_:-]*$/.test(t))
+}
+
+// an answer without its trailing blocks of those tags, each closed
+function withoutReplyTags(text, tags) {
+  let out = text
+  for (;;) {
+    const end = out.trimEnd()
+    const tag = tags.find((t) => end.endsWith(`</${t}>`))
+    if (!tag) return out.trim()
+    const close = end.length - `</${tag}>`.length
+    let open = -1
+    for (const m of end.slice(0, close).matchAll(new RegExp(`<${tag.replace(/[.:-]/g, "\\$&")}(?=[\\s>])`, "g"))) open = m.index
+    if (open < 0) return out.trim()
+    out = end.slice(0, open)
+  }
+}
+
+// an answer as the client has it is one a kept turn gave: the same, the
+// same but for masking, or (AGY_TUI_STRIP_REPLY_TAGS) without its
+// trailing blocks of the tags named
+export function matchesReply(kept, content) {
+  if (kept.replies?.includes(replyKey(content))) return true
+  const text = replyText(content)
+  const tags = strippedReplyTags()
+  return (kept.answers ?? []).some((r) => {
+    if (sameTextUpToMasking(r, text)) return true
+    if (!tags.length) return false
+    const stripped = withoutReplyTags(r, tags)
+    return stripped !== r && (stripped === text || sameTextUpToMasking(stripped, text))
+  })
 }
 
 function saveKept(home, list) {
@@ -2228,7 +2559,7 @@ function keep(home, scope, messages, id, replies, place, spare, gone) {
     if (old.id !== id) dropKept(home, list, old)
     else if (old.lent) dropSnapshot(home, id)
   }
-  const e = { id, replies: [...new Set(replies.filter(Boolean).map(replyKey))], at: Date.now(), place, spare, ready: Promise.resolve(gone).catch(() => {}) }
+  const e = { id, replies: [...new Set(replies.filter(Boolean).map(replyKey))], at: Date.now(), place, spare, ready: Promise.resolve(gone).catch(() => {}), scope: sha(scope), ...keptRows(messages, replies) }
   list.set(key, e)
   prune(home, list)
   saveKept(home, list)
@@ -2253,10 +2584,18 @@ export async function carriedOn(home, messages, { agy, model, tools, scope = "" 
   if (!tail.length || !tail.every((m) => m?.role === "user")) return null
   if (Array.isArray(answer.tool_calls) && answer.tool_calls.length) return null
   const list = keptOf(home)
-  const key = keptKey(scope, messages.slice(0, j))
-  const e = list.get(key)
+  let key = keptKey(scope, messages.slice(0, j))
+  let e = list.get(key)
   // one being claimed now is the other request's
-  if (!e || e.claiming || !e.replies.includes(replyKey(answer.content))) return null
+  if (!e || e.claiming || !e.replies.includes(replyKey(answer.content))) {
+    // or the chat a little changed since (tolerantly), the newest first
+    const scoped = sha(scope)
+    const rows = messages.slice(0, j).map(rowOf)
+    const hashes = rows.map(rowHash)
+    const found = [...list].reverse().find(([, o]) => !o.claiming && o.hashes && o.scope === scoped && rowsMatch(o, rows, hashes) && matchesReply(o, answer.content))
+    if (!found) return null
+    ;[key, e] = found
+  }
   const { prompt, media } = turnOf(tail, Infinity)
   if (bytes(prompt) > INPUT_BUDGET) return null
   e.claiming = true
