@@ -90,7 +90,10 @@ export function parseThread(
       sent = timeOf(m.sentAt);
     if (m?.role !== "assistant" || !m.usage) return [];
     const r = make(m.usage, false, idOf(m.messageId), m.state?.type);
-    if (r) r.sent = sent;
+    if (r) {
+      r.sent = sent;
+      r.effort = m.effort;
+    }
     return r ? [r] : [];
   });
   const ledger = (
@@ -148,6 +151,7 @@ export function parseThread(
     r.time ||= message.time || message.sent;
     r.tokens[2] ||= message.tokens[2];
     r.tokens[3] ||= message.tokens[3];
+    r.effort = message.effort;
     r.state = message.state;
   }
   const records = [];
@@ -178,7 +182,9 @@ export function parseThread(
       t: r.time,
       agent: "amp",
       provider: "session-unknown",
+      req: r.model,
       model: r.model,
+      ...(r.effort && { effort: r.effort }),
       in: input,
       out: output,
       cache_read: cacheRead,
@@ -225,6 +231,7 @@ export function projectThread(t) {
     "operationType",
     "subagentThreadID",
   ];
+  const efforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
   return {
     id: t.id,
     messages: (t.messages || []).flatMap((m) =>
@@ -234,6 +241,9 @@ export function projectThread(t) {
               role: m.role,
               messageId: m.messageId,
               state: { type: m.state?.type },
+              effort: efforts.includes(m.meta?.openAIReasoning?.effort)
+                ? m.meta.openAIReasoning.effort
+                : undefined,
               usage: pick(m.usage, usageKeys),
             },
           ]

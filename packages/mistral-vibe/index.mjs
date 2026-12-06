@@ -36,14 +36,18 @@ const VERSION = (() => {
   }
 })()
 
-// The models Vibe 3.2.0 offers a Le Chat plan's key, until a session says
-// what it offers (session/new's model option, kept in models.json).
+// The models Vibe 3.2.0 offers a Le Chat plan's key before it has the
+// account's model catalog: what is listed when nothing better is known.
 const KNOWN = {
   "mistral-medium-3.5": { name: "Mistral Medium 3.5", context: 262_144, thinking: ["off", "high"] },
   "mistral-large-4-0": { name: "Mistral Large 4", context: 1_048_576, thinking: ["low", "medium", "high"] },
 }
 const FALLBACK = Object.entries(KNOWN).map(([id, m]) => ({ id, name: m.name, thinking: m.thinking }))
 const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+
+function vibeHome() {
+  return path.join(dataDir(), "home")
+}
 
 function offeredFile() {
   return path.join(dataDir(), "models.json")
@@ -57,6 +61,57 @@ function readOffered() {
     if (Array.isArray(list) && list.length && list.every((m) => m && typeof m.id === "string")) offered = list
   } catch {}
   return offered
+}
+
+// Vibe's model catalog, as vibe-acp keeps it in its VIBE_HOME
+// (vibe/core/model_catalog/cache.py, utils/keyed_json_cache.py): one entry
+// per account, {stored_at_timestamp, payload: {models: [...]}}. vibe-acp
+// downloads it a few seconds after its first session/new, and from then on
+// offers its models instead of its two built-in ones; an entry older than
+// its TTL is one Vibe doesn't use either.
+const CATALOG_TTL_S = 30 * 24 * 60 * 60
+let lastCatalog = null // the last list read whole, for a read that fails
+
+// catalogModels is a catalog entry's models as vibe-acp offers them
+// (vibe/core/config/layers/model_catalog.py, acp/utils.py): an entry Vibe
+// hides (an unknown requirement, another provider), one a plan locks
+// (ACP offers no upsell), and one without tool calls are left out.
+function catalogModels(payload) {
+  const out = []
+  for (const e of Array.isArray(payload?.models) ? payload.models : []) {
+    if (!e || typeof e.id !== "string" || !e.id || typeof e.label !== "string" || !e.label) continue
+    if (e.requires != null) continue
+    if (e.provider != null && e.provider !== "mistral") continue
+    if (e.capabilities?.function_calling !== true) continue
+    const reasoning = Array.isArray(e.parameters?.reasoning) ? e.parameters.reasoning : null
+    out.push({
+      id: e.id,
+      name: e.label,
+      thinking: reasoning ? reasoning.map(String).filter((l) => l.trim()).map((l) => (l === "none" ? "off" : l)) : [],
+      ...(Number.isInteger(e.max_context_length) && e.max_context_length > 0 ? { context: e.max_context_length } : {}),
+      vision: e.capabilities?.vision === true,
+    })
+  }
+  return out
+}
+
+export function readCatalog(file = path.join(vibeHome(), "model_catalog_cache.json"), now = Date.now()) {
+  let entries
+  try {
+    entries = JSON.parse(fs.readFileSync(file, "utf8"))
+  } catch (error) {
+    // none yet, or one being written: the last one read stands
+    return error?.code === "ENOENT" ? (lastCatalog = null) : lastCatalog
+  }
+  if (!entries || typeof entries !== "object" || Array.isArray(entries)) return lastCatalog
+  // every account signed in here, the newest catalog first
+  const fresh = Object.values(entries)
+    .filter((e) => e && Number.isInteger(e.stored_at_timestamp) && e.stored_at_timestamp > now / 1000 - CATALOG_TTL_S)
+    .sort((a, b) => b.stored_at_timestamp - a.stored_at_timestamp)
+  const list = []
+  for (const e of fresh) for (const m of catalogModels(e.payload)) if (!list.some((x) => x.id === m.id)) list.push(m)
+  lastCatalog = list.length ? list : null
+  return lastCatalog
 }
 
 // keepOffered keeps the models a session offered, for models() to list.
@@ -83,11 +138,13 @@ let bridge = null
 function theBridge() {
   bridge ??= new Bridge({
     findAcp: () => findVibeAcp(),
-    vibeHome: path.join(dataDir(), "home"),
+    vibeHome: vibeHome(),
     version: VERSION,
     maxProcs: process.env.VIBE_BRIDGE_MAX_PROCS,
     idleMs: process.env.VIBE_BRIDGE_IDLE_MS,
+    keepMs: process.env.VIBE_BRIDGE_KEEP_MS,
     toolWaitMs: process.env.VIBE_BRIDGE_TOOL_WAIT_MS,
+    catalogWaitMs: process.env.VIBE_BRIDGE_CATALOG_WAIT_MS,
     onOffered: keepOffered,
   })
   return bridge
@@ -164,13 +221,14 @@ export async function handle(input, init = {}, apiKey) {
 function modelEntry(m) {
   const known = KNOWN[m.id]
   const levels = m.thinking?.length ? m.thinking : known?.thinking ?? []
+  const image = m.vision !== false
   const entry = {
     id: m.id,
     name: m.name || known?.name || m.id,
     npm: NPM_ANTHROPIC,
-    limit: { context: known?.context ?? 262_144, output: 32_768 },
+    limit: { context: m.context ?? known?.context ?? 262_144, output: 32_768 },
     api: { id: m.id, url: BASE_URL, npm: NPM_ANTHROPIC },
-    capabilities: { attachment: true, input: { text: true, image: true }, output: { text: true } },
+    capabilities: { attachment: image, input: { text: true, image }, output: { text: true } },
   }
   if (levels.length) {
     entry.reasoning = true
@@ -181,8 +239,11 @@ function modelEntry(m) {
   return entry
 }
 
+// modelList is what vibe-acp offers: the account's catalog once Vibe has
+// downloaded it (the next session offers exactly that), else what a
+// session offered, else the two models Vibe offers before either.
 export function modelList() {
-  const list = readOffered()
+  const list = readCatalog() ?? readOffered()
   const out = {}
   for (const m of list ?? FALLBACK) out[m.id] = modelEntry(m)
   if (!list) out[Symbol.for("magpie.fellBack")] = true

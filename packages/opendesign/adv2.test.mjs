@@ -163,16 +163,28 @@ test("1b: a second host's click that arrives while the first is spending is not 
   const cli = await host(d)
   const first = click(cli)
   await inPost.promise // the CLI holds the lock and its POST is in flight
-  const r2 = await click(gui)
+  // answer the first click while the second is still inside its own click. A
+  // second click that queued on the live lock would take it the moment the
+  // first releases, read the record the first has just settled empty, and spend
+  // a second card. This is an ordering guarantee, not a wait: the second click
+  // is started before the answer is released, and its path to the lock check is
+  // microtasks and synchronous file calls only -- the test's getAuth resolves
+  // immediately, and a live lock is refused without awaiting. The answer has to
+  // come back over the event loop's I/O, which cannot run until that microtask
+  // queue has drained, so the check happens while the lock is still held. If
+  // the sign-in read or the lock decision ever becomes asynchronous before it
+  // decides, gate the release on a signal from the second click instead.
+  const waiting = click(gui)
   releasePost.resolve()
   const r1 = await first
+  const r2 = await waiting
   assert.ok(r1.ok, JSON.stringify({ r1, r2, posts: vendor.posts }))
   assert.match(r2.err ?? "", /Another reset is running/, JSON.stringify({ r1, r2 }))
   assert.equal(vendor.posts.length, 1)
   assert.deepEqual(spent(), ["c2"], `both clicks spent a card: r1=${JSON.stringify(r1)} r2=${JSON.stringify(r2)}`)
 }, 20_000)
 
-test("1c: a second host's click while the first is still spending past the lock wait is refused with no POST", async () => {
+test("1c: a second host's click while the first is still spending is refused while the first still holds the lock", async () => {
   const inPost = deferred()
   const releasePost = deferred()
   reset({ holdPost: async () => { inPost.resolve(); await releasePost.promise } })
@@ -181,6 +193,11 @@ test("1c: a second host's click while the first is still spending past the lock 
   const cli = await host(d)
   const first = click(cli)
   await inPost.promise // the first click is inside its POST, holding the lock
+  // Await the refusal here, before the answer is released: the test does not get
+  // past this line if the second click waits for the first to finish. It does
+  // not measure how long the refusal took, so a click that waits out a budget
+  // and then refuses still passes; 1b is the one that catches a click that
+  // queues on the lock and then spends.
   const r2 = await click(gui)
   assert.match(r2.err ?? "", /Another reset is running/)
   assert.equal(vendor.posts.length, 1) // the refused click never reached the fake
@@ -198,18 +215,18 @@ test("1d: a host whose lock was taken over does not delete the new holder's lock
   const h = await host(d)
   const p = click(h)
   await inPost.promise // the click is inside its POST, holding the lock
-  writeFileSync(join(d, LOCK), "999999 someone-else") // a reclaimer now holds it
+  writeFileSync(join(d, LOCK), `${process.pid} someone-else`) // a second host in this process took it over (same pid, different nonce)
   releasePost.resolve()
   const r = await p
   assert.ok(r.ok, JSON.stringify(r))
-  assert.equal(readFileSync(join(d, LOCK), "utf8"), "999999 someone-else")
+  assert.equal(readFileSync(join(d, LOCK), "utf8"), `${process.pid} someone-else`)
   assert.deepEqual(spent(), ["c2"])
 }, 20_000)
 
 test("1e: a click whose lock was taken over (reclaimed as stale) while it read the cards does not POST", async () => {
   reset()
   const d = dir()
-  vendor.onCards = () => writeFileSync(join(d, LOCK), "999999 reclaimer")
+  vendor.onCards = () => writeFileSync(join(d, LOCK), `${process.pid} reclaimer`)
   const r = await click(await host(d))
   assert.equal(vendor.posts.length, 0, JSON.stringify(r))
   assert.match(r.err ?? "", /took over/)
@@ -253,13 +270,17 @@ test("2c: a lock 100s old is still under the stale bar (135s): no POST", async (
   assert.equal(vendor.posts.length, 0)
 }, 20_000)
 
-test("2d: two hosts reclaim the same stale lock at once, answers lost: one card, one operation", async () => {
+test("2d: a second host's click while a stale lock is being reclaimed, answers lost: one card, one operation", async () => {
   reset({ opAnswer: () => [503, "down"] })
   lose = () => true
   const d = dir()
   writeFileSync(join(d, LOCK), "424242 crashed")
   const old = (Date.now() - 10 * 60_000) / 1000
   utimesSync(join(d, LOCK), old, old)
+  // Both clicks see the same stale lock. reclaimStale is synchronous: the first
+  // to rename it takes it, the other's rename finds nothing and retries after
+  // 100ms. So this pins the record and the create-after-reclaim path, not a
+  // simultaneous rename, which a click cannot produce deterministically.
   const [a, b] = [await host(d), await host(d)]
   const [r1, r2] = await Promise.all([click(a), click(b)])
   assert.deepEqual(spent(), ["c2"], JSON.stringify({ r1, r2 }))

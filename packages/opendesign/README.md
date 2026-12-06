@@ -138,8 +138,8 @@ task API, from a JSON or multipart body. `seconds`/`duration`, `size`,
 `ratio` and `resolution` are mapped to its task fields. For the five models
 above, an explicit `ratio`, `resolution` or duration must be one the model
 offers, while a `size` such as `1024x1792` picks the closest ratio it
-offers. `input_reference` supplies a first frame; `reference_images`
-supplies additional references. An image uploaded in magpie arrives as a
+offers. `input_reference` supplies a first frame, `last_frame` a last
+frame, and `reference_images` additional references. An image uploaded in magpie arrives as a
 data URL, and a multipart body can carry one as a file. The plugin uploads
 the image with `POST /uploads`, a PUT of the bytes and `/commit` before the
 task is submitted. An image URL (`http://` or `https://`) gets a 400 and is
@@ -147,8 +147,9 @@ never downloaded, so a request can't have this computer fetch an address
 on its network and upload what it answers. That includes a URL a client
 sends through magpie: upload the image instead. A caller that uses the
 plugin directly, not through magpie, can also pass the id of an asset it
-has already committed. Seedance and Wan accept one first frame; MAGI-2
-accepts up to five references. MAGI-2 always produces audio, so
+has already committed. Seedance and Wan accept one first frame (Open
+Design hasn't opened their last frame); MAGI-2 accepts up to five images:
+a first frame, a last frame and references. MAGI-2 always produces audio, so
 `generate_audio:false` is refused. Every check runs before an image is
 uploaded or a paid task is created.
 
@@ -191,6 +192,17 @@ of them is signed as that API takes the key — `x-api-key` on `/messages`,
 `Authorization: Bearer` on `/chat/completions` and `/responses` — whatever
 the model is declared on, so a model set to another API in magpie's model
 editor works there too.
+
+## Claude Code's billing line
+
+Claude Code opens its system prompt with a billing line
+(`x-anthropic-billing-header: …`) whose `cch` and turn fields change every
+turn, and magpie hands it on to a Claude model (`claude-haiku-5.5`). The
+plugin's `fetch` leaves it out of every model request, on each of the three
+APIs (#1782): at the head of the instructions it made every turn's request
+differ from its first characters on, so a prefix cache could not match. Open
+Design's own clients send no such line. Text after it, and the cache marks,
+stay; a request without it goes byte for byte.
 
 ## Thinking blocks on Anthropic's messages
 

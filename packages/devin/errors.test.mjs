@@ -100,3 +100,42 @@ test("a metadata-only answer fails and keeps the account signed in", async () =>
     expect(r.signIn).toBe("kept")
   }
 })
+
+// #1864: Devin answers resource_exhausted "an internal error occurred" to
+// every request of 32 MiB or more to its GPT models. That is the request's
+// size, not the account's usage: magpie rests an account on "usage limit",
+// and every account then failed the same way.
+const sized = async (reply, bytes, messages = false) => {
+  globalThis.fetch = async () => reply()
+  const ctx = { key: "k", server: "https://devin.test", families: _internal.familiesOf(_internal.SNAPSHOT) }
+  const content = "x".repeat(bytes)
+  const res = messages
+    ? await _internal.completeMessages(ctx, { model: "swe-2", max_tokens: 100, messages: [{ role: "user", content }] })
+    : await _internal.complete(ctx, { model: "swe-2", stream: true, messages: [{ role: "user", content }] })
+  return { status: res.status, body: JSON.parse(await res.text()) }
+}
+const internalError = () => new Response(end({ error: { code: "resource_exhausted", message: "an internal error occurred" } }))
+
+test("resource_exhausted for an internal error is no usage limit", async () => {
+  const r = await sized(internalError, 1000)
+  expect(r.status).toBe(502)
+  expect(r.body.error.message).toBe("an internal error occurred")
+  expect(_internal.failure(200, JSON.stringify({ code: "resource_exhausted", message: "an internal error occurred" })).status).toBe(502)
+})
+
+test("resource_exhausted for an internal error on a large request is too large, 413", async () => {
+  const r = await sized(internalError, 20 << 20)
+  expect(r.status).toBe(413)
+  expect(r.body.error.message).toMatch(/^the request is too large for Devin: 20\.\d MiB \(Devin answered: an internal error occurred\)$/)
+  const m = await sized(internalError, 20 << 20, true)
+  expect(m.status).toBe(413)
+  expect(m.body.error.type).toBe("request_too_large")
+})
+
+test("a quota or limit stays a usage limit, on a large request too", async () => {
+  for (const message of ["daily quota used up", "rate limit", "internal error: usage limit exceeded"]) {
+    const r = await sized(() => new Response(end({ error: { code: "resource_exhausted", message } })), 20 << 20)
+    expect(r.status).toBe(429)
+    expect(r.body.error.message).toBe("usage limit reached: " + message)
+  }
+})

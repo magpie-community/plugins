@@ -55,6 +55,31 @@ const PROTOCOLS = {
   responses: { npm: "@ai-sdk/openai", video: false },
 };
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * The waits, one after another, for a save another process of magpie's may be
+ * making when Hydra turned a refresh token away (`invalid_grant`): the two spent
+ * it at once, and the one Hydra answered saves what it got a moment after. The
+ * sign-in has expired only once the store still holds the spent token after
+ * them (plugins#1909).
+ */
+const SETTLE_MS = [250, 500, 750];
+
+/**
+ * The sign-in as stored now when its refresh token is none of `spent` (plain
+ * tokens), waiting SETTLE_MS for one; else undefined.
+ */
+async function storedNewer(getAuth, spent) {
+  for (const ms of [0, ..._internal.settleMs]) {
+    if (ms) await sleep(ms);
+    const now = await getAuth().catch(() => undefined);
+    if (now?.type !== "oauth" || !now.access || !now.refresh) continue;
+    const plain = await unseal(now.refresh).catch(() => "");
+    if (plain && !spent.includes(plain)) return now;
+  }
+}
+
 const lifetimeOf = (expiresIn) =>
   Number.isFinite(Number(expiresIn)) && Number(expiresIn) > 0
     ? Number(expiresIn) * 1000
@@ -131,14 +156,51 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
   const refreshTokensFor = (auth, refreshToken) =>
     auth?.tokenHost === "browser" ? refreshTokens(refreshToken) : refreshPasswordTokens(refreshToken);
 
+  /**
+   * Save a renewed sign-in, tried three times: Hydra has spent the token it
+   * replaces, so one that never reaches the store signs the account out at the
+   * next start (plugins#1909). One that still fails is said in magpie's log.
+   */
   const save = async (body) => {
     if (typeof client?.auth?.set !== "function") return false;
-    try {
-      await client.auth.set({ path: { id: PROVIDER_ID }, body });
-      return true;
-    } catch {
-      return false;
+    let why;
+    for (let i = 0; i < 3; i++) {
+      if (i) await sleep(100 * i);
+      try {
+        await client.auth.set({ path: { id: PROVIDER_ID }, body });
+        return true;
+      } catch (e) {
+        why = e;
+      }
     }
+    try {
+      await client?.app?.log?.({
+        body: {
+          service: PROVIDER_ID,
+          level: "error",
+          message: `saving the renewed SenseNova sign-in: ${cleanDetail(why?.message ?? why)}; tried again at its next use`,
+        },
+      });
+    } catch {
+      /* logging is best effort */
+    }
+    return false;
+  };
+
+  /**
+   * Renewals whose save failed, by the refresh token (as stored) each spent:
+   * while the store still holds that token, the renewal is used in its place
+   * and saved again at the account's next use. Another renewal saved meanwhile
+   * stands.
+   */
+  const unsaved = new Map();
+
+  /** `stored`, or the renewal a failed save left behind for it (saved again now). */
+  const withUnsaved = async (stored) => {
+    const next = stored?.refresh ? unsaved.get(stored.refresh) : undefined;
+    if (!next) return stored;
+    if (await save(next)) unsaved.delete(stored.refresh);
+    return next;
   };
 
   const bootModels = () =>
@@ -202,21 +264,25 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
     } catch (e) {
       if (e?.status !== 401) return { error: cleanDetail(e?.message ?? e), signIn: "kept" };
       // A 401 may be a token the host already renewed; look before spending one.
-      const now = await getAuth();
-      if (now?.access && now.access !== auth.access) {
+      const stored = await getAuth();
+      const now = await withUnsaved(stored);
+      const readWith = async (other) => {
         try {
-          const value = toUsage(await fetchPoolUsage(await unseal(now.access)), {
-            username: now.username || now.accountId || "",
+          const value = toUsage(await fetchPoolUsage(await unseal(other.access)), {
+            username: other.username || other.accountId || "",
           });
-          quotaCache.set(now.access, { at: Date.now(), value });
+          quotaCache.set(other.access, { at: Date.now(), value });
           return { ...value, signIn: "renewed" };
         } catch (e2) {
           return { error: cleanDetail(e2?.message ?? e2), signIn: "kept" };
         }
-      }
+      };
+      if (now?.access && now.access !== auth.access) return readWith(now);
       if (!now?.refresh) return { error: "no refresh token; sign in again", signIn: "expired" };
+      let spent = "";
       try {
-        const t = await refreshTokensFor(now, await unseal(now.refresh));
+        spent = await unseal(now.refresh);
+        const t = await refreshTokensFor(now, spent);
         if (!t?.access_token) throw new Error("refresh returned no access token");
         const next = {
           ...now,
@@ -225,15 +291,27 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
           expires: Date.now() + lifetimeOf(t.expires_in),
         };
         if (!(await save(next))) {
-          return { error: "renewed, but the new tokens could not be saved; sign in again", signIn: "kept" };
+          // kept, and saved again at the next use while the store holds the
+          // token it spent
+          unsaved.set(stored?.refresh || now.refresh, next);
+          while (unsaved.size > 32) unsaved.delete(unsaved.keys().next().value);
+          return { error: "renewed, but the new tokens could not be saved; tried again at the next use", signIn: "kept" };
         }
+        unsaved.delete(stored?.refresh || now.refresh);
         const value = toUsage(await fetchPoolUsage(t.access_token), {
           username: next.username || next.accountId || "",
         });
         quotaCache.set(next.access, { at: Date.now(), value });
         return { ...value, signIn: "renewed" };
       } catch (e2) {
-        if (e2?.invalidGrant) return { error: `${cleanDetail(e2?.message ?? e2)}; sign in again`, signIn: "expired" };
+        if (e2?.invalidGrant) {
+          // spent by someone else (another process of magpie's), who saved
+          // the new pair, or is saving it: that one is used (plugins#1909)
+          const stale = [spent, await unseal(stored?.refresh ?? "").catch(() => "")].filter(Boolean);
+          const newer = await storedNewer(getAuth, stale);
+          if (newer) return readWith(newer);
+          return { error: `${cleanDetail(e2?.message ?? e2)}; sign in again`, signIn: "expired" };
+        }
         return { error: cleanDetail(e2?.message ?? e2), signIn: "kept" };
       }
     }
@@ -564,13 +642,26 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
           };
         }
         if (!auth.access) return { error: "not signed in", signIn: "expired" };
-        const value = await readUsage(getAuth, auth);
+        // a renewal whose save failed: saved now, the store still holding the
+        // token it spent
+        const value = await readUsage(getAuth, unsaved.size ? await withUnsaved(auth) : auth);
         if (value?.error) return value;
         return { ...value, user: auth.username || auth.accountId || value.user || "sensenova" };
       },
 
-      async refresh(auth) {
-        if (auth?.type !== "oauth" || !auth.access || !auth.refresh) return undefined;
+      async refresh(stored) {
+        if (stored?.type !== "oauth" || !stored.access || !stored.refresh) return undefined;
+        // a renewal whose save failed, the store still holding the token it
+        // spent: handed over here, and magpie saves it, or renewed from when
+        // near its end, never the spent token again (plugins#1909). No longer
+        // saved again at the next use, which could come between this and
+        // magpie's save.
+        const kept = unsaved.get(stored.refresh);
+        if (kept?.access && kept.expires - Date.now() > EARLY_MS) {
+          unsaved.delete(stored.refresh);
+          return { access: kept.access, refresh: kept.refresh, expires: kept.expires };
+        }
+        const auth = kept?.refresh ? { ...stored, ...kept } : stored;
         let refreshToken = "";
         try {
           refreshToken = await unseal(auth.refresh);
@@ -581,6 +672,7 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
         try {
           const t = await refreshTokensFor(auth, refreshToken);
           if (!t?.access_token) throw new Error("refresh returned no access_token");
+          if (kept) unsaved.delete(stored.refresh);
           return {
             access: await seal(t.access_token, { log }),
             refresh: await seal(t.refresh_token || refreshToken, { log }),
@@ -599,6 +691,7 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
 
 /** Tests point ENDPOINTS at a local fake and replace the crypto/launcher. */
 export const _internal = {
+  settleMs: SETTLE_MS,
   ENDPOINTS,
   startLoginCapture,
   passwordLogin,

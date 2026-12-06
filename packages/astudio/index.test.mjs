@@ -538,6 +538,47 @@ test("studioJson unwraps the envelope and flags dead sessions", async () => {
   )
 })
 
+// 上游 #2071：读失败/解析失败 = 未知，不是「登录失效」。只有明确鉴权答复才让用户重登。
+test("a 5xx or a cut-off body is an error, not a dead sign-in", async () => {
+  const session = { token: "T", ssoSessionId: "S", accountId: "A" }
+  const html = { ok: false, status: 502, json: async () => { throw new SyntaxError("Unexpected token <") } }
+  await assert.rejects(
+    studioJson("points/balance", { session, operation: "测试", fetchImpl: async () => html }),
+    (e) => e.signIn === undefined && /HTTP 502/.test(e.message),
+  )
+  const cutOff = { ok: true, status: 200, json: async () => { throw new SyntaxError("Unexpected end of JSON input") } }
+  await assert.rejects(
+    studioJson("points/balance", { session, operation: "测试", fetchImpl: async () => cutOff }),
+    (e) => e.signIn === undefined && /不是 JSON/.test(e.message),
+  )
+  // 5xx 带 transient 供登录回调重试，且不标记失效。
+  await assert.rejects(
+    studioJson("points/balance", { session, operation: "测试", fetchImpl: async () => ({ ok: false, status: 503, json: async () => ({}) }) }),
+    (e) => e.transient === true && e.signIn === undefined,
+  )
+})
+
+test("outbound requests pin redirect:error, a timeout signal and the bearer header", async () => {
+  const seen = []
+  const plugin = createPlugin({
+    fetchImpl: async (url, init) => {
+      seen.push({ url: String(url), init })
+      return String(url).includes("credits-balance")
+        ? jsonRes({ code: "000000", message: "success", data: BALANCE })
+        : jsonRes({ data: [MODEL_ENTRY] })
+    },
+  })
+  await plugin.provider.models({ models: {} }, { auth: { type: "api", key: "k" } })
+  await plugin.auth.usage(async () => ({ type: "api", key: "k" }))
+  assert.equal(seen.length, 2)
+  for (const { url, init } of seen) {
+    assert.equal(init.redirect, "error", url)
+    assert.ok(init.signal, `${url} 缺少超时 signal`)
+    assert.equal(init.headers.authorization, "Bearer k", url)
+    assert.match(String(init.headers.accept), /json/, url)
+  }
+})
+
 test("studioJson via usage: balance and membership map to quota windows", async () => {
   const session = { token: "T", ssoSessionId: "S", accountId: "A" }
   const plugin = createPlugin({
@@ -901,25 +942,63 @@ test("check-in does not report done when complete succeeds but no grant row appe
   assert.equal(out.outcome, "failed")
   assert.match(out.message, /流水未出现/)
   assert.equal(completed.length, 1)
-  // complete 前 1 次 + complete 后立即 1 次 + 短延迟后 1 次；不无限重试。
-  assert.equal(ledgerReads, 3)
-  assert.equal(sleeps, 1)
+  // complete 前 1 次 + complete 后立即 1 次 + 4 次轮询；不无限重试。
+  assert.equal(ledgerReads, 6)
+  assert.equal(sleeps, 4)
 })
 
-test("check-in reads the ledger once more after a short delay and claims", async () => {
-  const completed = []
+test("check-in stops polling the ledger as soon as the grant lands", async () => {
+  // 流水第 1 次轮询就出现：读 3 次、等 1 次即收工；忽略 grant 的循环会读完 4 次预算。
+  let sleeps = 0
+  let ledgerReads = 0
+  const inner = checkinFetch([7900, 8000], {
+    popups: dailyRewardPopup,
+    ledgerSequence: [[], [], [dailyGrantRow()]],
+    onComplete: () => {},
+  })
   const plugin = createPlugin({
-    fetchImpl: checkinFetch([7900, 8000], {
-      popups: dailyRewardPopup,
-      ledgerSequence: [[], [], [dailyGrantRow()]],
-      onComplete: (body) => completed.push(body),
-    }),
-    sleepImpl: async () => {},
+    fetchImpl: async (input, init) => {
+      if (String(input).includes("points/details")) {
+        const params = new URL(String(input)).searchParams
+        // 只数当日窗口的读；星火到期查询是跨 60 天窗口，不算轮询。
+        if (params.get("startTime")?.slice(0, 10) === params.get("endTime")?.slice(0, 10)) ledgerReads += 1
+      }
+      return inner(input, init)
+    },
+    sleepImpl: async () => { sleeps += 1 },
   })
   const out = await plugin.auth.checkin(async () => checkinAuth)
   assert.equal(out.outcome, "claimed")
   assert.equal(out.credit, 100)
-  assert.equal(completed.length, 1)
+  assert.equal(ledgerReads, 3)
+  assert.equal(sleeps, 1)
+})
+
+test("check-in keeps polling past a single retry when the grant is late", async () => {
+  // 流水第 2 次轮询才出现：读 4 次、等 2 次；main 的单次复读会在这里放弃。
+  let sleeps = 0
+  let ledgerReads = 0
+  const inner = checkinFetch([7900, 8000], {
+    popups: dailyRewardPopup,
+    ledgerSequence: [[], [], [], [dailyGrantRow()]],
+    onComplete: () => {},
+  })
+  const plugin = createPlugin({
+    fetchImpl: async (input, init) => {
+      if (String(input).includes("points/details")) {
+        const params = new URL(String(input)).searchParams
+        // 只数当日窗口的读；星火到期查询是跨 60 天窗口，不算轮询。
+        if (params.get("startTime")?.slice(0, 10) === params.get("endTime")?.slice(0, 10)) ledgerReads += 1
+      }
+      return inner(input, init)
+    },
+    sleepImpl: async () => { sleeps += 1 },
+  })
+  const out = await plugin.auth.checkin(async () => checkinAuth)
+  assert.equal(out.outcome, "claimed")
+  assert.equal(out.credit, 100)
+  assert.equal(ledgerReads, 4)
+  assert.equal(sleeps, 2)
 })
 
 test("check-in surfaces complete failures and does not claim", async () => {

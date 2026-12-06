@@ -44,8 +44,11 @@ API Key 是可选的：不填，账号仍显示额度，只是不服务模型。
 
 `uaa-token` 是网页登录态，不是 OAuth refresh token；平台前端没有 refresh
 逻辑。插件默认保留一个**专用浏览器 profile**，快过期时用 headless 打开控制台
-页面**静默续期**（SSO 会话还在就会换新 cookie）。关掉 `keep_sign_in` 就改成
-一次性 profile：登录完删除，过期后手动重登。
+页面**静默续期**（SSO 会话还在就会换新 cookie）。续期失败后，这个账号
+15 分钟内不再开浏览器，之后每失败一次间隔翻倍，最长 4 小时；SSO 会话本身
+没了（停在登录页），就不再续期，额度卡片提示重新登录，直到你重新登录或粘贴
+新的 token。关掉 `keep_sign_in` 就改成一次性 profile：登录完删除，过期后
+手动重登。
 
 ## 模型
 
@@ -203,7 +206,10 @@ Pruning (default on) touches only that prefix of this machine's and account's
 keys, keeps the newest two and always the key created on this sign-in; manual
 keys are never deleted. A dedicated browser profile keeps the console session
 for silent renewal (`keep_sign_in`, default on); off, each login's profile is
-deleted and an expired token needs a manual sign-in.
+deleted and an expired token needs a manual sign-in. A renewal that fails
+opens no browser for that account for 15 minutes, then twice as long after
+each failure in a row, up to 4 hours; one that finds the SSO session gone
+stops until the account signs in again or a new token is pasted.
 
 The platform caps the pictures of one request. The sizes and formats are the
 earlier (2026-11) observations, which agreed across six models — the free

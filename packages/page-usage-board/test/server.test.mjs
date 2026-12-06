@@ -360,6 +360,43 @@ test('[::1] in MAGPIE_ADDR stays IPv6 loopback, never 127.0.0.1', { timeout: 300
   }
 });
 
+test('a bracketed IPv6 MAGPIE_ADDR in uppercase hex stays the gateway (#2057)', { timeout: 30000 }, async () => {
+  // [::FFFF:7F00:1] 是 IPv4 映射的 127.0.0.1，写成大写十六进制：解析结果必须原样保留，
+  // 而不是退回 3425；请求只会打到本机回环上的 fake 网关，不出本机。
+  let hits = 0;
+  const fake = http.createServer((req, res) => {
+    hits++;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ calls: 11, tokens: 12, cost: 13 }));
+  });
+  await new Promise((resolve) => fake.listen(0, '127.0.0.1', resolve));
+  const gwPort = fake.address().port;
+  // 某些平台连不上 IPv4 映射地址：那里只验证解析结果
+  let mappedReachable = true;
+  try {
+    await fetch(`http://[::FFFF:7F00:1]:${gwPort}/probe`, { signal: AbortSignal.timeout(2000) });
+  } catch {
+    mappedReachable = false;
+  }
+  hits = 0;
+  const s = start({ MAGPIE_ADDR: `[::FFFF:7F00:1]:${gwPort}`, GATEWAY: undefined, MAGPIE_GATEWAY: undefined });
+  try {
+    const p = await s.ready;
+    assert.match(s.captured.out, new RegExp(`gateway=http://\\[::FFFF:7F00:1\\]:${gwPort}\\b`));
+    assert.doesNotMatch(s.captured.out, /gateway=http:\/\/127\.0\.0\.1:3425\b/);
+    if (mappedReachable) {
+      const r = await request(p, '/api/overview', { headers: { 'x-dash-key': TEST_KEY } });
+      assert.equal(r.status, 200);
+      assert.equal(JSON.parse(r.body).usage.calls, 11);
+      assert.ok(hits > 0, 'fake gateway received no requests');
+    }
+  } finally {
+    s.c.kill();
+    try { rmSync(s.dir, { recursive: true, force: true }); } catch {}
+    fake.close(() => {});
+  }
+});
+
 test('config dir: the host cwd carrying magpie markers wins (portable installs)', { timeout: 30000 }, async () => {
   // magpie 宿主以数据目录为 cwd 启动服务（bunCommand(..., settings.Dir(), ...)）——
   // 便携安装因此不需要任何环境变量。不设 USAGE_JSONL，服务应通过 cwd 探测找到它。

@@ -1189,6 +1189,31 @@ test("the gateway candidates include the port from magpie settings.json", async 
   expect(list.some((u) => u.includes(":18086"))).toBe(true)
 })
 
+// #2051: MAGPIE_ADDR is host:port, and a bracketed IPv6 host ([::1]) is kept,
+// in either case of hex (#2057); only a wildcard becomes 127.0.0.1
+test("MAGPIE_ADDR with a bracketed IPv6 host stays the first gateway candidate", async () => {
+  const { gatewayCandidates } = await import("./lib/gateway.mjs")
+  const saved = { addr: process.env.MAGPIE_ADDR, chat: process.env.MAGPIE_CHAT_GATEWAY }
+  delete process.env.MAGPIE_CHAT_GATEWAY
+  const first = (addr) => {
+    process.env.MAGPIE_ADDR = addr
+    return gatewayCandidates({})[0]
+  }
+  try {
+    expect(first("[::1]:3425")).toBe("http://[::1]:3425")
+    expect(first("[fe80::1]:3425")).toBe("http://[fe80::1]:3425")
+    expect(first("[FE80::1]:3425")).toBe("http://[FE80::1]:3425")
+    expect(first("[::]:3425")).toBe("http://127.0.0.1:3425")
+    expect(first("0.0.0.0:18086")).toBe("http://127.0.0.1:18086")
+    expect(first("localhost:3430")).toBe("http://localhost:3430")
+  } finally {
+    for (const [k, v] of [["MAGPIE_ADDR", saved.addr], ["MAGPIE_CHAT_GATEWAY", saved.chat]]) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+  }
+})
+
 // ---------- review feedback ----------
 
 test("the chat UI never auto-loads a remote image", () => {
@@ -1563,4 +1588,41 @@ test("after a host swap the page loads itself again once for the new token", asy
     await svcA?.close()
     await svcB?.close()
   }
+})
+
+// #1946 (starwild): at a page zoom other than 100%, WKWebView painted the
+// empty composer's placeholder twice with a ghost scrollbar, because WebKit
+// counts the placeholder in scrollHeight and the one-line box could scroll
+test("the empty composer can't scroll, and it measures itself again when its width changes", () => {
+  const css = readFileSync(join(dir, "chat/style.css"), "utf8")
+  expect(css).toMatch(/#input:placeholder-shown\s*\{\s*overflow:\s*hidden;\s*\}/)
+
+  const page = attachmentPage("autoGrow = () => { globalThis.grows++ };")
+  page.grows = 0
+  const watchers = []
+  page.ResizeObserver = function (fn) {
+    const w = { fn, observed: [] }
+    watchers.push(w)
+    this.observe = el => w.observed.push(el)
+  }
+  // boot() runs again on every retry while the service starts: one watcher
+  page.watchGrow()
+  page.watchGrow()
+  expect(watchers).toHaveLength(1)
+  expect(watchers[0].observed).toEqual([page.document.querySelector("#dropZone")])
+  const resize = (width, height) => watchers[0].fn([{ contentRect: { width, height } }])
+  resize(640, 60)
+  expect(page.grows).toBe(1)
+  // its own growth changes only the height: no loop
+  resize(640, 92)
+  expect(page.grows).toBe(1)
+  // a narrower composer (settings panel opened, composer width set) wraps the placeholder
+  resize(360, 92)
+  expect(page.grows).toBe(2)
+})
+
+test("without ResizeObserver the composer still boots", () => {
+  const page = attachmentPage()
+  page.ResizeObserver = undefined
+  expect(() => page.watchGrow()).not.toThrow()
 })

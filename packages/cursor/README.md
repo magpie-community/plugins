@@ -395,9 +395,10 @@ come from the dashboard's usage events
 (`DashboardService/GetFilteredUsageEvents`, read page by page from the time
 magpie asks for): each event's id, time, model, tokens (input is the
 uncached part; cache reads and writes are apart) and cost in USD
-(`tokenUsage.totalCents`). On a team, other members' events are left out
-(`owningUser` against `GetMe`'s `userId`). So are the events of the
-conversations this plugin ran itself, which magpie counted already: their
+(`tokenUsage.totalCents`). Events are deduplicated by id across pages
+(keeping the larger token/cost snapshot). On a team, other members' events
+are left out (`owningUser` against `GetMe`'s `userId`). So are the events of
+the conversations this plugin ran itself, which magpie counted already: their
 ids are kept for 40 days in
 `$XDG_DATA_HOME/opencode-cursor-auth/conversations.json`
 (`~/.local/share/…` without it). When magpie asks with `own`
@@ -406,6 +407,16 @@ doesn't count them again, and tells its other computers signed in to the
 same account, through usage sync, that its gateway served them, so they
 don't count them as outside calls either. Cursor's events don't say which
 client made them, so the editor and `cursor-agent` are counted together.
+
+**Report external calls** under **Plugin options** (`"pluginOptions":
+{"cursor": {"report_calls": false}}` in magpie's `settings.json`) is on
+by default. Turn it off to opt out of importing external Cursor usage and
+its notional cost into magpie's Usage page (when asked with `own`, it
+still lists only this plugin's own conversations marked `own: true` so
+other synced computers don't count them as outside calls; without `own`,
+it skips calling Cursor). While the switch is off, magpie's reading
+still moves on, so turning it back on reports calls from then on, not
+the ones made while it was off.
 
 ### Included usage only (optional)
 
@@ -451,11 +462,15 @@ Turn it off again when you're done.
 **Cursor web search (test)** under **Plugin options** (`"web_search_test":
 true`) is off by default. It is a test for
 [#635](https://github.com/magpie-community/plugins/issues/635). When on,
-Cursor may search the web itself: magpie approves each search Cursor asks
-for, as cursor-agent does when it auto-approves. Cursor's other tools stay
-refused. Every request in which Cursor asked to search saves its trace in
-`cursor-traces`, whether it worked or failed. The trace is the same shape
-as a Wire trace's, with no search terms or results in it.
+Cursor may search the web and fetch web pages itself (`web_search_tool_call`
+and `web_fetch_tool_call`): magpie approves each search or fetch Cursor asks
+for, as cursor-agent does when it auto-approves, and declines writes carrying
+a search's or fetch's call id with `WriteResult.rejected` so Cursor returns
+the inline results without writing files or referencing local spill paths.
+Cursor's other tools stay refused. Every request in which Cursor asked to
+search or fetch saves its trace in `cursor-traces`, whether it worked or
+failed. The trace is the same shape as a Wire trace's, with no search terms,
+URLs, or results in it.
 
 Sign in to the Cursor account linked in Grok Bot. A linked SuperGrok
 subscription grants Bot access without a paid Cursor plan; see
@@ -543,8 +558,8 @@ without magpie, there are no plugin options, so it stays off.
 
 ## Not included
 
-- Web search: Cursor's own web search is refused like its other tools,
-  except under the Cursor web search test switch above.
+- Web search and web fetch: Cursor's own web search and fetch are refused
+  like its other tools, except under the Cursor web search test switch above.
 - Switching between several accounts. OpenCode keeps one sign-in per
   provider.
 - The Responses and Messages APIs: only chat completions are answered.

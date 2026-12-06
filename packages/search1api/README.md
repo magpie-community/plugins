@@ -162,6 +162,15 @@ Magpie asks for, without page content. A refused request (401, 402, 429)
 keeps its status, so Magpie rests the account for search and asks the next
 search API.
 
+It can read pages too. Under **Settings → Models → Web search → Advanced →
+Read pages with**, pick Search1API, and a page an agent reads with Magpie's
+`web_fetch` tool (or the chat page reads) is read by Search1API's `crawl`
+endpoint, as the same account, instead of by Magpie's own download. Its URL
+goes to Search1API, so Magpie hands on only a URL at a public address; one on
+your computer or network is read by Magpie itself. When the read fails or
+comes back empty, Magpie reads the page itself. A Magpie without Read pages
+with in its settings keeps reading pages itself.
+
 ## Development
 
 From this folder, on Node 24 or later (or Bun for the tests):

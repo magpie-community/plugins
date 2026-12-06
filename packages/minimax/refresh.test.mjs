@@ -258,3 +258,62 @@ test("magpie's renewal whose save never reached the disk isn't followed by the s
     _internal.renewed.clear()
   }
 })
+
+// plugins#1909: two of magpie's processes spent one refresh token at once.
+// MiniMax answered the other first, and it saved what it got a moment after
+// this one was turned away: the account isn't signed out for it.
+test("a refresh turned away as spent while another process is saving its renewal waits for that save (plugins#1909)", async () => {
+  f = fakeMiniMax()
+  const s = store({ access: "old", refresh: "r1", expires: Date.now() - 1 })
+  f.route("POST /oauth2/token", (r) => {
+    if (r.form.refresh_token !== "r1") return json({ error: "unexpected" }, 500)
+    setTimeout(() => (s.auth = { ...s.auth, access: "theirs", refresh: "r2", expires: Date.now() + 3600_000 }), 300)
+    return json({ error: "invalid_grant", error_description: "refresh token already used" }, 400)
+  })
+  f.route("POST /mavis/api/v1/llm/v1/messages", ok)
+  const hooks = await MiniMaxCodeAuthPlugin({ client: s.client })
+  const res = await chat(await hooks.auth.loader(s.getAuth))
+  expect(res.status).toBe(200)
+  expect(f.seen.find((r) => r.path.endsWith("/messages")).headers.get("authorization")).toBe("Bearer theirs")
+  expect(f.seen.filter((r) => r.path === "/oauth2/token").length).toBe(1)
+  expect(s.saves.length).toBe(0)
+})
+
+test("a renewal whose save failed is said in magpie's log and saved at the next use (plugins#1909)", async () => {
+  f = fakeMiniMax()
+  let n = 0
+  f.route("POST /oauth2/token", () => {
+    n++
+    return json({ access_token: "new" + n, refresh_token: "r" + (n + 1), token_type: "Bearer", expires_in: 3600 })
+  })
+  f.route("POST /mavis/api/v1/llm/v1/messages", ok)
+  const s = store({ access: "old", refresh: "r1", expires: Date.now() - 1 })
+  const set = s.client.auth.set
+  let down = true
+  let tries = 0
+  s.client.auth.set = async (o) => {
+    tries++
+    if (down) throw new Error("EBUSY: resource busy or locked, rename 'plugin-auth.json'")
+    return set(o)
+  }
+  const logs = []
+  s.client.app = { log: async (o) => logs.push(o.body) }
+  const hooks = await MiniMaxCodeAuthPlugin({ client: s.client })
+  const opts = await hooks.auth.loader(s.getAuth)
+  expect((await chat(opts)).status).toBe(200)
+  expect(tries).toBe(3)
+  expect(logs.length).toBe(1)
+  expect(logs[0]).toMatchObject({ service: "minimax-code", level: "error" })
+  expect(logs[0].message).toContain("EBUSY")
+  expect(s.auth.refresh).toBe("r1")
+  // the disk takes writes again: the next request saves what the refresh
+  // gave, so a restart doesn't send the spent r1
+  down = false
+  expect((await chat(opts)).status).toBe(200)
+  expect(s.auth).toMatchObject({ access: "new1", refresh: "r2", accountId: "a@example.com" })
+  expect(f.seen.filter((r) => r.path === "/oauth2/token").map((r) => r.form.refresh_token)).toEqual(["r1"])
+  // saved once, not at every request after
+  const saved = s.saves.length
+  expect((await chat(opts)).status).toBe(200)
+  expect(s.saves.length).toBe(saved)
+})

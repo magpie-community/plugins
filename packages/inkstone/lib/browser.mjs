@@ -178,9 +178,9 @@ export function jwtExp(token) {
 }
 
 /** token 是否还够用（不知道 exp 就当够用，交给 401 去判断）。 */
-export function tokenFresh(token, leadMs) {
+export function tokenFresh(token, leadMs, at = Date.now()) {
   const exp = jwtExp(token)
-  return !exp || exp - Date.now() > leadMs
+  return !exp || exp - at > leadMs
 }
 
 class Cdp {
@@ -417,6 +417,14 @@ export async function openSession({ browserPath, profile, headless = false, plai
     cdp = await Cdp.connect(port, { preferHost: new URL(url).host })
     await cdp.send("Network.enable")
     return {
+      // the addresses its pages are on, read from the debug port's own
+      // list (plain HTTP, nothing run in a page): what a renewal that
+      // timed out was left looking at
+      async pages() {
+        const res = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(3000) })
+        const list = await res.json()
+        return (Array.isArray(list) ? list : []).filter((t) => t?.type === "page" && typeof t.url === "string").map((t) => t.url)
+      },
       async token() {
         const res = await cdp.send("Network.getAllCookies")
         const match = (res?.cookies ?? []).find(
@@ -689,26 +697,45 @@ export async function signInWithBrowser({ browserPath, keepSignIn = true, timeou
 
 /**
  * 静默续期：专用 profile 里 headless 打开控制台页，SSO 会话还在就会重新
- * 下 `uaa-token`。读不到就返回空串（交给调用方提示重新登录），不抛错。
+ * 下 `uaa-token`。不抛错，返回 `{ token, reason }`；没读到 token 时
+ * reason 说为什么，调用方据此决定多久之后才再开浏览器：
+ *   - "no-profile"：从没在插件的浏览器里登录过，没有浏览器可开；
+ *   - "busy"：登录正在进行，没开浏览器；
+ *   - "launch"：浏览器没起来或调试端口连不上（一时的，过一阵再试）；
+ *   - "offline"：页面停在 chrome-error://（网络不通，过一阵再试）；
+ *   - "gone"：浏览器起来了，但等到超时也没拿到 token——SSO 会话没了，
+ *     停在登录页。再开多少次都一样，要等用户重新登录。
  */
-export async function renewSilently({ browserPath, timeoutMs = 20_000, log = () => {} } = {}) {
+export async function renewSession({ browserPath, timeoutMs = 20_000, log = () => {} } = {}) {
   const dir = profileDir()
-  if (!existsSync(dir)) return ""
+  if (!existsSync(dir)) return { token: "", reason: "no-profile" }
   // 登录正在进行时不要抢 profile：下一次额度刷新再续。
-  if (profileBusy > 0) return ""
+  if (profileBusy > 0) return { token: "", reason: "busy" }
   return await exclusive(async () => {
     killProfileProcesses(dir, log)
     let session
     try {
       session = await openSession({ browserPath, profile: dir, headless: true, log })
-      return await waitForToken(session, { timeoutMs, log })
     } catch (e) {
       log(`silent renewal failed: ${e?.message ?? e}`)
-      return ""
+      return { token: "", reason: "launch" }
+    }
+    try {
+      return { token: await waitForToken(session, { timeoutMs, log }), reason: "" }
+    } catch (e) {
+      log(`silent renewal failed: ${e?.message ?? e}`)
+      const pages = await session.pages().catch(() => [])
+      if (pages.length && pages.every((u) => u.startsWith("chrome-error://"))) return { token: "", reason: "offline" }
+      return { token: "", reason: "gone" }
     } finally {
-      await session?.close().catch(() => {})
+      await session.close().catch(() => {})
     }
   })
+}
+
+/** renewSession's token alone: "" when it didn't get one. */
+export async function renewSilently(opts = {}) {
+  return (await renewSession(opts)).token
 }
 
 export { removeProfile, killTree, LOGIN_URL }

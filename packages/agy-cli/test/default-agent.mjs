@@ -16,12 +16,16 @@ import { TOOL_GATE_PATH, toolGateCommand, writeDefaultAgentFiles } from "../defa
 import { baseBody, createBridgeKit, readSse } from "./testkit.mjs"
 
 // as agy runs it: the call on stdin, the decision on stdout
-function gate(allowed, input) {
-  const result = spawnSync(process.execPath, [TOOL_GATE_PATH, ...allowed], { input: typeof input === "string" ? input : JSON.stringify(input), encoding: "utf8" })
+function gate(allowed, input, env = process.env) {
+  const result = spawnSync(process.execPath, [TOOL_GATE_PATH, ...allowed], {
+    input: typeof input === "string" ? input : JSON.stringify(input),
+    encoding: "utf8",
+    env,
+  })
   assert.equal(result.status, 0, result.stderr)
   return JSON.parse(result.stdout)
 }
-const call = (name) => ({ hookEventName: "PreToolUse", toolCall: { name, args: {} } })
+const call = (name, args = {}, extra = {}) => ({ hookEventName: "PreToolUse", toolCall: { name, args }, ...extra })
 
 test("the gate lets the named tools through and a prefix's, and denies every other", () => {
   const allowed = ["mcp_ide-tools_*", "read_file"]
@@ -171,5 +175,138 @@ test("a folder gets AGENTS.md and the hook, and loses an older plugin's agent de
     assert.equal(fs.existsSync(path.join(dir, "AGENTS.md")), true)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("in a native search session the gate allows read_file only on this session's spilled step output.txt and denies every other path or argument smuggling vector", (t) => {
+  // the real path: on macOS os.tmpdir() is under /var, a symlink to
+  // /private/var, and realRoot below has to be a path with no symlink in it
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agy-gate-spilled-")))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const realRoot = path.join(root, "real-home")
+  const symlinkHome = path.join(root, "link-home")
+  fs.mkdirSync(realRoot, { recursive: true })
+  fs.symlinkSync(realRoot, symlinkHome)
+
+  const agyDir = path.join(symlinkHome, ".gemini", "antigravity-cli")
+  const realAgyDir = path.join(realRoot, ".gemini", "antigravity-cli")
+  const convId = "conv-current-123"
+  const otherConv = "conv-other-456"
+  const linkedConv = "conv-symlink-789"
+  const stepFile = path.join(agyDir, "brain", convId, ".system_generated", "steps", "4", "output.txt")
+  const realStepFile = path.join(realAgyDir, "brain", convId, ".system_generated", "steps", "4", "output.txt")
+  const otherStepFile = path.join(agyDir, "brain", otherConv, ".system_generated", "steps", "4", "output.txt")
+  const transcriptFile = path.join(agyDir, "brain", convId, ".system_generated", "logs", "transcript.jsonl")
+  const outsideSecret = path.join(root, "secret.txt")
+  const symlinkStepDir = path.join(agyDir, "brain", convId, ".system_generated", "steps", "9")
+  const symlinkStepFile = path.join(symlinkStepDir, "output.txt")
+  const intraLinkStepDir = path.join(agyDir, "brain", convId, ".system_generated", "steps", "10")
+  const intraLinkStepFile = path.join(intraLinkStepDir, "output.txt")
+
+  for (const f of [stepFile, otherStepFile, transcriptFile, outsideSecret]) {
+    fs.mkdirSync(path.dirname(f), { recursive: true })
+    fs.writeFileSync(f, "content")
+  }
+  fs.mkdirSync(symlinkStepDir, { recursive: true })
+  fs.symlinkSync(outsideSecret, symlinkStepFile)
+  fs.mkdirSync(intraLinkStepDir, { recursive: true })
+  fs.symlinkSync(realStepFile, intraLinkStepFile)
+  // brain/<linkedConv> itself is a symlink pointing to brain/<otherConv>
+  fs.symlinkSync(path.join(realAgyDir, "brain", otherConv), path.join(realAgyDir, "brain", linkedConv))
+
+  const env = { ...process.env, AGY_BRIDGE_AGY_DIR: agyDir }
+  const nativeAllowed = ["mcp_ide-tools_*", "search_web"]
+
+  // 1. Current session's real spilled output.txt is allowed (both via agyDir and realAgyDir, plain or file:/// or file://localhost/, with valid optional fields)
+  assert.deepEqual(
+    gate(nativeAllowed, call("read_file", { Path: stepFile, StartLine: 400, EndLine: 600, toolSummary: "Read output" }, { conversationId: convId }), env),
+    { decision: "allow" },
+  )
+  assert.deepEqual(
+    gate(nativeAllowed, call("read_file", { Path: realStepFile, ByteOffset: 0 }, { conversationId: convId }), env),
+    { decision: "allow" },
+  )
+  assert.deepEqual(
+    gate(nativeAllowed, call("read_file", { Path: `file://${stepFile}`, ByteOffset: 0 }, { conversationId: convId }), env),
+    { decision: "allow" },
+  )
+  assert.deepEqual(
+    gate(nativeAllowed, call("read_file", { Path: `file://localhost${stepFile}` }, { conversationId: convId }), env),
+    { decision: "allow" },
+  )
+  assert.deepEqual(
+    gate(nativeAllowed, call("view_file", { AbsolutePath: stepFile }, { conversationId: convId }), env),
+    { decision: "allow" },
+  )
+
+  // 2. Non-search session or one-shot searcher session keeps calls denied
+  assert.equal(gate(["mcp_ide-tools_*"], call("read_file", { Path: stepFile }, { conversationId: convId }), env).decision, "deny")
+  assert.equal(gate(["search_web"], call("read_file", { Path: stepFile }, { conversationId: convId }), env).decision, "deny")
+  assert.equal(gate(nativeAllowed, call("read_file", { Path: stepFile }, { conversationId: convId }), { PATH: process.env.PATH }).decision, "deny")
+
+  // 3. brain/<linkedConv> symlinked to another session is denied even when conversationId === linkedConv
+  const linkedStepFile = path.join(agyDir, "brain", linkedConv, ".system_generated", "steps", "4", "output.txt")
+  assert.equal(
+    gate(nativeAllowed, call("read_file", { Path: linkedStepFile }, { conversationId: linkedConv }), env).decision,
+    "deny",
+    "brain/<conversationId> symlink to another session must be denied",
+  )
+
+  // 4. Exhaustive traversal, URL parser differential (query/fragment/host), symlink, and unknown/case-folded parameter smuggling checks
+  const traversalOut = `${agyDir}/brain/${convId}/.system_generated/steps/4/../../../../${otherConv}/.system_generated/steps/4/output.txt`
+  const bounceBackTraversal = `${realRoot}/../${path.basename(realRoot)}/.gemini/antigravity-cli/brain/${convId}/.system_generated/steps/4/output.txt`
+  const stepDotDotSame = `${agyDir}/brain/${convId}/.system_generated/steps/4/../4/output.txt`
+
+  for (const badArgs of [
+    { Path: outsideSecret },
+    { Path: `file://${outsideSecret}` },
+    { Path: transcriptFile },
+    { Path: otherStepFile },
+    { Path: `file://${otherStepFile}` },
+    { Path: traversalOut },
+    // Bounce-back `..` that resolves to valid stepFile on disk must still be denied
+    { Path: bounceBackTraversal },
+    { Path: stepDotDotSame },
+    // file:// query, fragment, non-empty/non-localhost host, dot-segments, and percent-encoded separators
+    { Path: `file://${stepFile}?/../../../../etc/passwd` },
+    { Path: `file://${stepFile}#/../../../../etc/passwd` },
+    { Path: `file://${stepFile}?v=1` },
+    { Path: `file://evil.example${stepFile}` },
+    { Path: `file://etc/passwd/../../../..${realStepFile}` },
+    { Path: `file://${realRoot}/..${realStepFile.slice(root.length)}` },
+    { Path: `file:///etc/passwd%2f..%2f..${realStepFile}` },
+    { Path: `file://${realAgyDir}/brain/${convId}/.system_generated/steps/4/%2e%2e/4/output.txt` },
+    { Path: `file://${realStepFile}%00.txt` },
+    // Symlinks (both escaping and intra-tree)
+    { Path: symlinkStepFile },
+    { Path: `file://${symlinkStepFile}` },
+    { Path: intraLinkStepFile },
+    // Relative paths and missing files
+    { Path: ".system_generated/steps/4/output.txt" },
+    { Path: "./output.txt" },
+    { Path: "file://relative/output.txt" },
+    { Path: path.join(agyDir, "brain", convId, ".system_generated", "steps", "999", "output.txt") },
+    // Unknown keys (`Uri`, `AbsoluteUri`, `unknownKey`), case-folded duplicates (`PATH`, `path`), and multiple path keys
+    { Path: stepFile, Uri: "/etc/passwd" },
+    { Path: stepFile, AbsoluteUri: `file://${outsideSecret}` },
+    { Path: stepFile, PATH: outsideSecret },
+    { Path: stepFile, path: stepFile },
+    { Path: stepFile, AbsolutePath: outsideSecret },
+    { Path: stepFile, absolutePath: outsideSecret },
+    { Path: stepFile, unknownKey: "x" },
+    { Path: stepFile, StartLine: "1; evil" },
+    {},
+  ]) {
+    const res = gate(nativeAllowed, call("read_file", badArgs, { conversationId: convId }), env)
+    assert.equal(res.decision, "deny", `expected deny for ${JSON.stringify(badArgs)}`)
+  }
+
+  // 5. Invalid conversationId (traversal, dots, slashes) is denied
+  for (const badConv of ["", ".", "..", "../other", "conv/sub", "conv\\sub", "conv\0x"]) {
+    assert.equal(
+      gate(nativeAllowed, call("read_file", { Path: stepFile }, { conversationId: badConv }), env).decision,
+      "deny",
+      `expected deny for conversationId=${JSON.stringify(badConv)}`,
+    )
   }
 })

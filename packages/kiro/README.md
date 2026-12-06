@@ -191,9 +191,14 @@ request:
   - Tool ids Kiro wouldn't take are rewritten. A tool name over 64
     characters (an MCP plugin's, in Claude Code) is sent shortened with a
     hash and its calls come back under the full name.
-  - A tool's images (a screenshot, Codex's view_image) go with the
-    message that answers the call, as Kiro's tool results hold text alone.
-  - Only the latest images are sent.
+  - A tool's images (a screenshot, Codex's view_image, Claude Code's Read
+    of an image) go with the message that answers the call, as Kiro's tool
+    results hold text alone. The result says how many it returned and that
+    they are attached, where a result of images alone said `(no output)`
+    and read as a failed call (0.1.52, #1976).
+  - Only the latest images are sent. A result whose images are no longer
+    sent says so, and that the tool can be called again to see them; one
+    whose image was left out for its size says that.
   - An image Kiro would turn away for size (over 5 MiB as Base64, which is
     3.75 MiB of file) is made smaller on the request being sent: its long
     edge brought to 2000 pixels, then WebP or JPEG, smaller each try. One
@@ -309,8 +314,14 @@ beside the model. Claude models and Auto have thinking budget variants. Models w
 
 `auth.usage` reads `Get-Usage-Limits`: the month's credits, the Free trial
 while it is active, and each bonus (`bonuses`: a first upgrade's trial
-credits, a promotion's) while it is `ACTIVE` or `EXHAUSTED` (used up) and
-not expired, as a window of its own with its count and when it lapses.
+credits, a promotion's such as re:Invent's) that is not expired, as a window
+of its own with its count and when it lapses. A bonus is read by where it
+sits in the answer, not by its `bonusType` or name, so a new promotion shows
+without a new version. One `EXPIRED` or revoked is left out; one in a status
+the plugin doesn't know is shown with its status beside its count, and
+doesn't count as credits left. Only an `ACTIVE` bonus with credits left
+tells when they lapse (`runsOutAt`, `runsOut`): one `EXHAUSTED` or in a
+status not known has nothing Kiro would spend.
 Bonus windows are shown only. Kiro spends the plan's credits first, then
 the bonus, so a month used up while a bonus has credits left goes on on
 credits (`credits: true`): magpie asks that account after the provider's
@@ -329,6 +340,11 @@ is two windows, as the Kiro IDE shows it: the plan's credits, shown only
 which counts the overage alone, not the plan's credits with it. A Power
 account that used 12589.24 shows `10000 / 10000` and `2589.24 / 37500`.
 With overage off, the plan's credits are the month.
+
+An Identity Center account's summed window (its regions' months added up)
+goes on on credits the same way: once every counted region is used up while
+a bonus has credits left, it says `credits: true` and `aside: true`, and
+`aside` alone when a region's bonus lapses before the month's reset.
 
 Each request's cost is what Kiro's `meteringEvent`s say, in credits, summed
 over the request (a web search's turns included). Kiro has already applied

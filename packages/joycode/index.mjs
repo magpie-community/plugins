@@ -56,6 +56,12 @@ const VERIFIED_CONTEXT_LIMITS = new Map([
   ['GPT-6.1 Sol', 900000],
   ['GLM-5.3', 900000],
   ['DeepSeek-V4.1-Flash', 1000000],
+  // The account catalogue ships this with the -1017/-agent suffixes now, so the
+  // older 'DeepSeek-V4.1-Flash' key no longer matches. A chat with 519,490
+  // input tokens completed on this exact id on 2026-12-03; 500,000 is that
+  // rounded down. About 900k on the same plan is rejected with 1051 (TPM), so
+  // declaring 1,000,000 would let a host grow a session into a rate-limit wall.
+  ['DeepSeek-V4.1-Flash-1017-agent', 500000],
 ])
 
 // HMAC signing key, extracted from the JoyCode IDE's bundled extension.js.
@@ -139,12 +145,20 @@ function buildGatewayUrl(functionId) {
   return u.toString()
 }
 
+// The gateway's grey-release gate checks the caller identity the IDE sends:
+// without these two headers, an entitled account is still answered
+// AI_GRAY_ACCESS_DENIED (verified 2026-12-02). The version is the IDE
+// extension's, not the desktop app's; override it when JoyCode moves on.
+const IDE_VERSION = process.env.JOYCODE_IDE_VERSION || '0.7.0'
+const IDE_HEADERS = { 'X-JoyCode-Caller': 'IDE', 'X-JoyCode-IDE-Version': IDE_VERSION }
+
 /** Credential headers the gateway expects (ptKey is the account auth). */
 function buildGatewayHeaders(ptKey, tenant, loginType = LOGIN_TYPE) {
   return {
     ptkey: ptKey,
     logintype: loginType,
     ...(tenant ? { tenant: encodeURIComponent(tenant) } : {}),
+    ...IDE_HEADERS,
   }
 }
 

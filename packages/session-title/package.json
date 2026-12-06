@@ -1,0 +1,93 @@
+{
+  "name": "@magpie-community/middleware-session-title",
+  "version": "0.2.0",
+  "description": "Format automatic session titles across Claude Desktop, Claude Code, Codex, DeepSeek Harness (dsh), and custom clients: presets, custom format lines, verbs, timezone-aware dates, reply sanitization, and a visual settings page",
+  "type": "module",
+  "files": [
+    "session-title.middleware.js",
+    "icon.svg",
+    "page/*.html",
+    "page/*.css",
+    "page/*.js",
+    "page/*.svg",
+    "README.md"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-middleware",
+    "claude-desktop",
+    "claude-code",
+    "codex",
+    "dsh",
+    "session-title",
+    "naming",
+    "llm-gateway"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/session-title"
+  },
+  "magpie": {
+    "middleware": "./session-title.middleware.js",
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByb2xlPSJpbWciIGFyaWEtbGFiZWw9IlNlc3Npb24gVGl0bGUiPgogIDxyZWN0IHdpZHRoPSI2NCIgaGVpZ2h0PSI2NCIgcng9IjE1IiBmaWxsPSIjMWUyMjJhIi8+CiAgPHBhdGggZD0iTTE0IDIwYTYgNiAwIDAgMSA2LTZoMjRhNiA2IDAgMCAxIDYgNnYxOWE2IDYgMCAwIDEtNiA2SDI5bC05IDZ2LTZhNiA2IDAgMCAxLTYtNlYyMHoiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSI0IiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+CiAgPHBhdGggZD0iTTI1IDI1aDE0TTMyIDI1djExIiBmaWxsPSJub25lIiBzdHJva2U9IiMzOGJkZjgiIHN0cm9rZS13aWR0aD0iNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+Cjwvc3ZnPgo=",
+    "page": {
+      "title": "Session Title",
+      "titles": {
+        "zh": "会话命名"
+      },
+      "file": "page/index.html",
+      "icon": "page/icon.svg"
+    },
+    "permissions": [],
+    "options": {
+      "enabled": true,
+      "preset": "zh-dated",
+      "targets": [
+        "claude-desktop-code"
+      ],
+      "rule": "{date} | {verb}丨{topic}",
+      "verbs": [
+        "调研",
+        "排查",
+        "优化",
+        "开发",
+        "修复",
+        "配置",
+        "部署",
+        "测试",
+        "分析",
+        "整理",
+        "设计",
+        "编写",
+        "审查",
+        "规划",
+        "咨询",
+        "调试",
+        "迁移",
+        "备份",
+        "同步",
+        "监控",
+        "评估",
+        "搭建",
+        "评审",
+        "学习",
+        "讨论",
+        "使用",
+        "验证",
+        "重构",
+        "采集",
+        "生成"
+      ],
+      "topicMaxChars": 12,
+      "topicLanguage": "zh",
+      "branch": true,
+      "branchPrefix": "claude/",
+      "dateFormat": "M.D",
+      "sanitizeResponse": false,
+      "prompt": "",
+      "today": ""
+    }
+  }
+}

@@ -593,12 +593,10 @@ function toUpstreamBody(body, { conversationId, userId }) {
       const t = answerOf(textOf(msg.content)).trim()
       const calls = Array.isArray(msg.tool_calls) ? msg.tool_calls : []
       if (t) turns.push({ role: "assistant", content: t })
-      if (calls.length) {
-        const desc = calls
-          .map((c) => `${c?.function?.name ?? "tool"}(${c?.function?.arguments ?? ""})`)
-          .join("\n")
-        turns.push({ role: "assistant", content: `[called tool]\n${desc}` })
-      }
+      // In the shape the tool instruction asks for: the model writes its calls
+      // the way it sees its past ones, and `[called tool]\nname(args)` taught it
+      // a shape that went out to the agent as text (aaron0x10, 0.1.9).
+      if (calls.length) turns.push({ role: "assistant", content: callText(calls) })
       continue
     }
     const t = textOf(msg.content)
@@ -652,11 +650,15 @@ function toUpstreamBody(body, { conversationId, userId }) {
   // found. It is already part of `transcript`; this keeps it visible when it
   // fell outside it.
   const toolNotes = history
-    .filter((t) => (t.content ?? "").trim() && /\[(called tool|tool result)/.test(t.content))
+    .filter((t) => (t.content ?? "").trim() && /\[tool result|^\{"tool_calls":/.test(t.content))
     .map((t) => t.content.trim())
     .filter((note) => !transcriptPrefix.includes(note))
   const toolPrefix = toolNotes.length ? `${toolNotes.join("\n")}\n\n` : ""
 
+  // The agent's tools travel as instructions: the chat takes none (see
+  // `tools: []` below), and an agent that gets no call back ends its task.
+  const spec = toolsOf(body)
+  if (spec) systems.push(toolInstruction(spec))
   const prefix = systems.length
     ? `[system instructions, higher priority than the conversation]\n${systems.join("\n\n")}\n[end of system instructions]\n\n`
     : ""
@@ -1051,6 +1053,399 @@ function jsonCallHold(line) {
 const TEXT_CALL =
   "the model wrote a tool call as text; OrcaTerm was sent no tools, so it can't be run, and it is not sent on as the answer"
 
+// ---- the agent's tools, over the prompt ---------------------------------------
+// OrcaTerm's chat takes no tool definitions (`tools: []`, see toUpstreamBody), but
+// an agent such as Codex works only through its tools: a turn that brings back no
+// call ends the agent's task. So when the request declares tools, they travel as
+// instructions in the prompt, and a call the model writes back in the instructed
+// shape, on lines of its own, is lifted out of the text and handed to the agent
+// as a real tool call (catpaw does the same, catpaw 0.2.8).
+//
+// aaron0x10 (on X, 0.1.9): with Codex, a turn ended on text like
+// `…/Desktop/aaron/arunbot","yield_time_ms":30000})`. That is a call, written
+// `exec_command({…})` in the very shape this plugin used to show the agent's past
+// calls in (`[called tool]\nname(args)`), which nothing read back: it went out as
+// the answer, finish_reason stop, and Codex stopped. Past calls are now shown in
+// the instructed shape, and both shapes are read as calls.
+
+/** {mode, name} of an OpenAI or Anthropic tool_choice. */
+function normalizeToolChoice(toolChoice) {
+  if (toolChoice === undefined || toolChoice === null) return { mode: "auto" }
+  if (typeof toolChoice === "string") {
+    if (toolChoice === "none") return { mode: "none" }
+    if (toolChoice === "required" || toolChoice === "any") return { mode: "required" }
+    return { mode: "auto" }
+  }
+  if (typeof toolChoice === "object") {
+    const type = toolChoice.type || "auto"
+    if (type === "none") return { mode: "none" }
+    if (type === "required" || type === "any") return { mode: "required" }
+    if (type === "tool" || type === "function") {
+      const name = toolChoice.name || toolChoice.function?.name || ""
+      return name ? { mode: "named", name } : { mode: "required" }
+    }
+  }
+  return { mode: "auto" }
+}
+
+function toolNameOf(tool) {
+  return tool?.function?.name || tool?.name || ""
+}
+
+function toolParamsOf(tool) {
+  return tool?.function?.parameters || tool?.input_schema || tool?.parameters || {}
+}
+
+/**
+ * The tools a request lets the model call, or null when there are none to call:
+ * no tools declared, or tool_choice "none".
+ */
+function toolsOf(body) {
+  const tools = Array.isArray(body?.tools) ? body.tools.filter((t) => toolNameOf(t)) : []
+  if (!tools.length) return null
+  const toolChoice = body?.tool_choice
+  if (normalizeToolChoice(toolChoice).mode === "none") return null
+  return { tools, toolChoice }
+}
+
+function summarizeTool(tool) {
+  const schema = toolParamsOf(tool)
+  const props = schema?.properties && typeof schema.properties === "object" ? schema.properties : {}
+  const required = new Set(Array.isArray(schema?.required) ? schema.required : [])
+  const names = Object.keys(props).slice(0, 16)
+  const params = names.length
+    ? `args: ${names.map((n) => `${n}: ${props[n]?.type ?? "?"}${required.has(n) ? "*" : ""}`).join(", ")}`
+    : "args: object"
+  const desc = String(tool?.function?.description || tool?.description || "").replace(/\s+/g, " ").trim()
+  return `- ${toolNameOf(tool)}: ${desc ? desc.slice(0, 160) : "No description"} (${params})`
+}
+
+/** The shape a call is asked for in, and shown in for the calls already made. */
+const CALL_SHAPE = '{"tool_calls":[{"name":"ToolName","arguments":{"arg":"value"}}]}'
+
+function toolInstruction({ tools, toolChoice }) {
+  const choice = normalizeToolChoice(toolChoice)
+  const lines = [
+    "You can call the tools listed below. They are not yours to run: the caller runs a call and sends back its result.",
+    "To call tools, write exactly one JSON object on a line of its own, in this shape, and nothing after it:",
+    CALL_SHAPE,
+    "Several calls go in the one tool_calls array. Required arguments are marked with *.",
+    "Never say that you ran, read, searched or changed anything unless you called a tool for it and saw its result.",
+  ]
+  if (choice.mode === "required") lines.push("This turn must call a tool.")
+  else if (choice.mode === "named") lines.push(`This turn must call the tool "${choice.name}", and only that tool.`)
+  else lines.push("When no tool is needed, answer normally.")
+  lines.push("Available tools:", ...tools.map(summarizeTool))
+  return lines.join("\n")
+}
+
+/** A past call in the instructed shape, so the model copies that and nothing else. */
+function callText(calls) {
+  return JSON.stringify({
+    tool_calls: calls.map((c) => {
+      const name = c?.function?.name || c?.name || "tool"
+      const args = c?.function?.arguments ?? c?.arguments ?? "{}"
+      const parsed = typeof args === "string" ? (parseJsonLoose(args) ?? args) : args
+      return { name, arguments: parsed }
+    }),
+  })
+}
+
+const parseJsonLoose = (text) => {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return null
+  }
+}
+
+// A model can write a long command with its line breaks or tabs bare inside a
+// string; JSON.parse refuses that. Only control characters inside string
+// literals are escaped, and only after a strict parse failed.
+function repairJsonControlChars(text) {
+  let out = ""
+  let inString = false
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (inString && ch === "\\") {
+      out += ch + (text[i + 1] ?? "")
+      i++
+      continue
+    }
+    if (ch === '"') inString = !inString
+    if (inString && (ch === "\n" || ch === "\r" || ch === "\t")) {
+      out += ch === "\n" ? "\\n" : ch === "\r" ? "\\r" : "\\t"
+      continue
+    }
+    out += ch
+  }
+  return parseJsonLoose(out)
+}
+
+const parsePayload = (text) => parseJsonLoose(text) ?? repairJsonControlChars(text)
+
+/**
+ * The declared tool a written name means: exact (case-insensitive) first, then
+ * one declared name that it drifted from by a prefix. Two equally good matches
+ * stay unknown: ambiguous beats wrong.
+ */
+function resolveToolName(rawName, tools) {
+  const wanted = String(rawName ?? "").toLowerCase()
+  if (!wanted) return null
+  const declared = tools.map(toolNameOf).filter(Boolean)
+  const exact = declared.find((n) => n.toLowerCase() === wanted)
+  if (exact) return exact
+  const matches = declared.filter((n) => {
+    const l = n.toLowerCase()
+    return l.startsWith(wanted) || wanted.startsWith(l)
+  })
+  if (matches.length === 0) return null
+  const best = matches.reduce((a, b) => (b.length > a.length ? b : a))
+  return matches.filter((n) => n.length === best.length).length === 1 ? best : null
+}
+
+const callId = () => `call_${randomUUID().replace(/-/g, "").slice(0, 24)}`
+
+/**
+ * A call's arguments as an object. A plain string (Codex's apply_patch is offered
+ * as {input: string}) goes into the tool's one property.
+ */
+function argsObject(args, name, tools) {
+  if (typeof args === "string") {
+    const p = parsePayload(args)
+    if (p && typeof p === "object" && !Array.isArray(p)) return p
+    const schema = toolParamsOf(tools.find((t) => toolNameOf(t) === name))
+    const props = schema?.properties && typeof schema.properties === "object" ? Object.keys(schema.properties) : []
+    const required = Array.isArray(schema?.required) ? schema.required : []
+    const only = required.length === 1 ? required[0] : props.length === 1 ? props[0] : null
+    return only ? { [only]: args } : { value: args }
+  }
+  return args && typeof args === "object" && !Array.isArray(args) ? args : {}
+}
+
+/**
+ * Whether a call leaves out an argument its tool requires and must not go out.
+ * A call that names its tool exactly goes out anyway when it is the whole reply:
+ * the agent answers the missing argument as its result. Among prose (`strict`),
+ * or with a name that only drifted to the tool, a whole call is what tells it
+ * from an example.
+ */
+function missesRequired(rawName, name, args, tools, strict) {
+  if (!strict && String(rawName ?? "").toLowerCase() === name.toLowerCase()) return false
+  const schema = toolParamsOf(tools.find((t) => toolNameOf(t) === name))
+  const required = Array.isArray(schema?.required) ? schema.required : []
+  return required.some((k) => args[k] === undefined)
+}
+
+/**
+ * One parsed payload → OpenAI tool_calls: {"tool_calls":[…]}, an array of calls,
+ * or one bare {name, arguments}. A name no declared tool answers to is dropped.
+ */
+function callsOfPayload(parsed, { tools, toolChoice }, strict) {
+  if (!parsed || typeof parsed !== "object") return []
+  let items = Array.isArray(parsed) ? parsed : Array.isArray(parsed.tool_calls) ? parsed.tool_calls : []
+  if (!items.length && !Array.isArray(parsed)) {
+    const bare = parsed.function?.name ? { name: parsed.function.name, arguments: parsed.function.arguments } : parsed
+    if ((bare.name || bare.tool) && bare.arguments !== undefined) items = [bare]
+  }
+  const choice = normalizeToolChoice(toolChoice)
+  const out = []
+  for (const call of items) {
+    const rawName = call?.name || call?.tool || call?.function?.name || ""
+    const name = resolveToolName(rawName, tools)
+    if (!name) continue
+    if (choice.mode === "named" && name !== choice.name) continue
+    const args = argsObject(call?.arguments ?? call?.input ?? call?.parameters ?? call?.function?.arguments ?? {}, name, tools)
+    if (missesRequired(rawName, name, args, tools, strict)) continue
+    out.push({ id: callId(), type: "function", function: { name, arguments: JSON.stringify(args) } })
+  }
+  return out
+}
+
+/**
+ * Where the JSON object or array opening at text[from] closes, or -1 while it is
+ * still open. Strings are skipped whole. `memo` keeps how far an open object was
+ * read, so a stream that grows it is read once rather than on every delta.
+ */
+function objectEnd(text, from, memo) {
+  let depth = 0
+  let inString = false
+  let i = from
+  if (memo && memo.from === from && memo.i <= text.length) {
+    if (memo.end !== undefined) return memo.end
+    ;({ depth, inString, i } = memo)
+  }
+  for (; i < text.length; i++) {
+    const ch = text[i]
+    if (inString) {
+      if (ch === "\\") i++
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') inString = true
+    else if (ch === "{" || ch === "[") depth++
+    else if (ch === "}" || ch === "]") {
+      depth--
+      if (depth === 0) {
+        if (memo) Object.assign(memo, { from, i, depth, inString, end: i })
+        return i
+      }
+    }
+  }
+  // an escape's backslash as the last character is read again next time
+  if (memo) Object.assign(memo, { from, i: i > text.length ? text.length - 1 : i, depth, inString, end: undefined })
+  return -1
+}
+
+/** The line this plugin once showed past calls under; a model copies it. */
+const CALLED_MARK = "[called tool]"
+
+/**
+ * What starts on the line at `ls`, as far as calls go:
+ *   null                    the line is prose;
+ *   {open: true}            it may still become a call, so it is held;
+ *   {start, end, calls}     a call (calls non-empty) or a closed candidate that
+ *                           wasn't one (calls empty: it is prose after all).
+ *
+ * A call is one of these, standing on lines of its own:
+ *   - a JSON object, {"tool_calls":[…]} or a bare {name, arguments};
+ *   - a ``` or ```json fence holding one;
+ *   - name({…}) for a declared tool, the shape past calls used to be shown in,
+ *     with the old [called tool] line before it or not.
+ * Anything with words after it on its line is prose.
+ */
+function segmentAt(text, ls, spec, memo, strict) {
+  let j = ls
+  while (text[j] === " " || text[j] === "\t") j++
+  const nl = text.indexOf("\n", j)
+  const lineEnd = nl === -1 ? text.length : nl
+  const line = text.slice(j, lineEnd)
+  // Where a candidate that closed at `close` ends: its line's end, when nothing
+  // but blanks follows on it. Until the line ends, words may still follow (the
+  // scanner ends the last line itself once the reply is whole).
+  const closedAt = (close) => {
+    const after = text.indexOf("\n", close + 1)
+    const rest = text.slice(close + 1, after === -1 ? text.length : after)
+    if (rest.trim() !== "") return null
+    return after === -1 ? "open" : after
+  }
+  if (nl === -1 && (line === "" || "```".startsWith(line))) return { open: true }
+  if (line.startsWith("```")) {
+    if (nl === -1) return { open: true } // the info string isn't whole yet
+    if (!/^(json)?\s*$/i.test(line.slice(3))) return null
+    const close = text.indexOf("```", lineEnd + 1)
+    if (close === -1) return { open: true }
+    const after = text.indexOf("\n", close + 3)
+    if (after === -1 && text.slice(close + 3).trim() === "") return { open: true } // could still be ````
+    const end = after === -1 ? text.length : after
+    if (text.slice(close + 3, end).trim() !== "") return null
+    return { start: ls, end, calls: callsOfPayload(parsePayload(text.slice(lineEnd + 1, close).trim()), spec, strict) }
+  }
+  if (line.startsWith("{")) {
+    const close = objectEnd(text, j, memo)
+    if (close === -1) return { open: true }
+    const end = closedAt(close)
+    if (end === null) return null
+    if (end === "open") return { open: true }
+    return { start: ls, end, calls: callsOfPayload(parsePayload(text.slice(j, close + 1)), spec, strict) }
+  }
+  const low = line.trimEnd().toLowerCase()
+  if (CALLED_MARK.startsWith(low) || low === CALLED_MARK) {
+    if (low !== CALLED_MARK) return nl === -1 ? { open: true } : null
+    if (nl === -1) return { open: true }
+    const next = segmentAt(text, nl + 1, spec, memo, strict)
+    if (!next) return null
+    if (next.open) return next
+    return next.calls.length ? { start: ls, end: next.end, calls: next.calls } : null
+  }
+  return nameCallAt(text, ls, j, nl, line, spec, memo, strict)
+}
+
+/** name({…}) on a line of its own, for a declared tool. See segmentAt. */
+function nameCallAt(text, ls, j, nl, line, spec, memo, strict) {
+  const bare = line.replace(/\s+/g, "").toLowerCase()
+  const heads = spec.tools.flatMap((t) => {
+    const n = toolNameOf(t).toLowerCase()
+    return [`${n}(`, `functions.${n}(`]
+  })
+  if (nl === -1 && heads.some((h) => h.startsWith(bare))) return { open: true }
+  const m = /^((?:functions\.)?[A-Za-z_][\w.-]*)\s*\(\s*/.exec(line)
+  if (!m || !heads.includes(m[1].toLowerCase() + "(")) return null
+  const brace = j + m[0].length
+  if (brace >= text.length || (nl !== -1 && brace >= nl)) return nl === -1 ? { open: true } : null
+  if (text[brace] !== "{") return null
+  const close = objectEnd(text, brace, memo)
+  if (close === -1) return { open: true }
+  // `)` (and a `;`) ends the line; until the line ends it may still come
+  const after = text.indexOf("\n", close + 1)
+  const rest = text.slice(close + 1, after === -1 ? text.length : after)
+  if (after === -1 && /^\s*\)?\s*;?\s*$/.test(rest)) return { open: true }
+  if (!/^\s*\)\s*;?\s*$/.test(rest)) return null
+  const end = after
+  const name = m[1].replace(/^functions\./i, "")
+  const args = parsePayload(text.slice(brace, close + 1))
+  return { start: ls, end, calls: callsOfPayload({ tool_calls: [{ name, arguments: args ?? {} }] }, spec, strict) }
+}
+
+/**
+ * Takes the calls out of an answer as it grows: `step(want, final)` gives the
+ * answer without them, holding back a line that may still become one. `want` is
+ * the answer so far; it only grows, and when it doesn't, the scan starts over.
+ */
+function createCallScanner(spec) {
+  let seen = ""
+  let at = 0
+  let prose = ""
+  let calls = []
+  let memo = {}
+  return {
+    step(want, final) {
+      if (want.length < at || !want.startsWith(seen.slice(0, at))) {
+        at = 0
+        prose = ""
+        calls = []
+        memo = {}
+      }
+      // At the end the last line is whole: what it opened and didn't close is
+      // prose, and a fence closing on the very last character is closed.
+      const text = final ? `${want}\n` : want
+      seen = text
+      let p = at
+      while (p < text.length) {
+        const lineStart = p === 0 || text[p - 1] === "\n"
+        const seg = lineStart ? segmentAt(text, p, spec, memo, prose.trim() !== "" || calls.length > 0) : null
+        if (seg?.open) {
+          if (!final) break
+          prose += text.slice(p)
+          p = text.length
+          break
+        }
+        if (seg) {
+          if (seg.calls.length) calls.push(...seg.calls)
+          else prose += text.slice(p, seg.end)
+          p = seg.end
+          continue
+        }
+        const nl = text.indexOf("\n", p)
+        const end = nl === -1 ? text.length : nl + 1
+        prose += text.slice(p, end)
+        p = end
+      }
+      at = p
+      if (final) {
+        // the line end the scan added is not the answer's; nor, after a call,
+        // are the blank lines that stood around it
+        const out = prose.endsWith("\n") ? prose.slice(0, -1) : prose
+        return calls.length ? out.trimEnd() : out
+      }
+      return prose
+    },
+    calls() {
+      return calls
+    },
+  }
+}
+
 /**
  * The answer inside the assistant's action envelope, for a reply that is still
  * arriving.
@@ -1288,7 +1683,9 @@ function appendedEnvelopePendingAt(s) {
   return s.slice(0, start).trim() ? start : -1
 }
 
-function createAnswerExtractor() {
+function createAnswerExtractor(spec = null) {
+  /** The calls the model wrote for the agent's tools, when the request has any. */
+  const scanner = spec ? createCallScanner(spec) : null
   /** The whole reply as it arrives. */
   let raw = ""
   /** How many characters of the answer have already been sent. */
@@ -1363,7 +1760,9 @@ function createAnswerExtractor() {
    * quoted tag is ordinary text and the reply goes on (trae's rule).
    */
   const answerCut = () => {
-    const want = answerSoFar()
+    // The agent's calls come out first: what is left is the answer, and a call
+    // still arriving is held, not sent as prose.
+    const want = scanner ? scanner.step(answerSoFar(), final) : answerSoFar()
     const at = textCallAt(want, final)
     if (at >= 0 && !quoted(want.slice(0, at))) {
       callAt = at
@@ -1415,6 +1814,10 @@ function createAnswerExtractor() {
      */
     textCall() {
       return callAt >= 0 ? TEXT_CALL : ""
+    },
+    /** The calls for the agent's tools taken out of the reply, read after `finish()`. */
+    calls() {
+      return scanner ? scanner.calls() : []
     },
   }
 }
@@ -1527,10 +1930,10 @@ function answerOf(text) {
  * normal answer with a 200, which is the harm this reading exists to stop
  * (found in review).
  */
-function answerAndCall(text) {
-  const ex = createAnswerExtractor()
+function answerAndCall(text, spec = null) {
+  const ex = createAnswerExtractor(spec)
   const body = ex.push(String(text ?? "")) + ex.finish()
-  return { text: body, call: ex.textCall() }
+  return { text: body, call: ex.textCall(), calls: ex.calls() }
 }
 
 /**
@@ -1692,7 +2095,7 @@ function replayBody(head) {
  * out as is; when a frame turns out to carry the cumulative value (longer than
  * what was sent and starting with it), it is converted to an increment.
  */
-function upstreamToOpenAI(upstreamBody, { model, pacer }) {
+function upstreamToOpenAI(upstreamBody, { model, pacer, tools = null }) {
   const encoder = new TextEncoder()
   const id = uid("chatcmpl-")
   const created = Math.floor(Date.now() / 1000)
@@ -1701,7 +2104,7 @@ function upstreamToOpenAI(upstreamBody, { model, pacer }) {
   let emitText = 0
   let closed = false
   let reader = null
-  const answer = createAnswerExtractor()
+  const answer = createAnswerExtractor(tools)
 
   // Upstream has to be closed when the client disconnects or cancels, or the
   // connection leaks.
@@ -1747,6 +2150,7 @@ function upstreamToOpenAI(upstreamBody, { model, pacer }) {
         // invoke block: neither an answer nor a call (plugins#38, plugins#132;
         // orcaterm had no reader at all).
         let written = skipReasoningFallback ? "" : answer.textCall()
+        let calls = skipReasoningFallback ? [] : answer.calls()
         let tail = held
         // Upstream sent thinking but no text: turn the thinking into text
         // before closing, so the client doesn't show a blank answer.
@@ -1758,11 +2162,14 @@ function upstreamToOpenAI(upstreamBody, { model, pacer }) {
         // is read from the extractor that finds it, not from its own cut output:
         // scanning that always said no, so a call behind a line of thinking went
         // out as the answer with a 200.
-        if (!skipReasoningFallback && emitText === 0 && !written && !tail && sentReasoning) {
-          const ans = answerAndCall(sentReasoning)
+        if (!skipReasoningFallback && emitText === 0 && !written && !tail && !calls.length && sentReasoning) {
+          const ans = answerAndCall(sentReasoning, tools)
           if (ans.call) {
             tail = ans.text
             written = TEXT_CALL
+          } else if (ans.calls.length) {
+            tail = ans.text
+            calls = ans.calls
           } else {
             tail = ans.text || sentReasoning
           }
@@ -1778,6 +2185,12 @@ function upstreamToOpenAI(upstreamBody, { model, pacer }) {
           return
         }
         closed = true
+        // The agent's calls, taken out of the text: the turn ends on them, so
+        // the agent runs them instead of reading the turn as finished.
+        if (calls.length) {
+          push(chunk({ tool_calls: calls.map((c, index) => ({ index, ...c })) }))
+          reason = "tool_calls"
+        }
         push(chunk({}, reason))
         // No usage is reported: upstream returns no token counts, and the
         // character count here is only an estimate. Reported to magpie as real
@@ -1875,7 +2288,7 @@ function upstreamToOpenAI(upstreamBody, { model, pacer }) {
   })
 }
 
-async function upstreamToJSON(upstreamBody, { model, pacer }) {
+async function upstreamToJSON(upstreamBody, { model, pacer, tools = null }) {
   const reader = upstreamBody.getReader()
   const decoder = new TextDecoder()
   let buf = ""
@@ -1948,7 +2361,7 @@ async function upstreamToJSON(upstreamBody, { model, pacer }) {
 
   // The text is the assistant's action envelope, not plain prose: it is decoded
   // by the same extractor the streaming path uses, so the two can't drift apart.
-  const extractor = createAnswerExtractor()
+  const extractor = createAnswerExtractor(tools)
   const visible = extractor.push(content) + extractor.finish()
   // A tool call the model wrote as text, the same as in the streamed path: a 502
   // magpie asks again on, not a 200 whose answer is the raw protocol.
@@ -1959,13 +2372,17 @@ async function upstreamToJSON(upstreamBody, { model, pacer }) {
   // that finds it: scanning its cut output always said no, and a thinking-only
   // call went out as a 200 with the answer.
   let finalContent = visible.trimEnd()
-  if (!finalContent && reasoning) {
-    const ans = answerAndCall(reasoning)
+  let calls = extractor.calls()
+  if (!finalContent && !calls.length && reasoning) {
+    const ans = answerAndCall(reasoning, tools)
     if (ans.call) return openaiError(502, `OrcaTerm: ${TEXT_CALL}`, "text_tool_call")
-    finalContent = (ans.text || reasoning).trimEnd()
+    calls = ans.calls
+    finalContent = (calls.length ? ans.text : ans.text || reasoning).trimEnd()
   }
-  if (!finalContent) finalContent = "(OrcaTerm returned an empty reply)"
-  const message = { role: "assistant", content: finalContent }
+  if (!finalContent && !calls.length) finalContent = "(OrcaTerm returned an empty reply)"
+  // the agent's calls, as calls: a turn that brings none back ends its task
+  const message = { role: "assistant", content: finalContent || null }
+  if (calls.length) message.tool_calls = calls
   if (reasoning) message.reasoning_content = reasoning
   return new Response(
     JSON.stringify({
@@ -1973,7 +2390,7 @@ async function upstreamToJSON(upstreamBody, { model, pacer }) {
       object: "chat.completion",
       created: Math.floor(Date.now() / 1000),
       model,
-      choices: [{ index: 0, message, finish_reason: "stop", logprobs: null }],
+      choices: [{ index: 0, message, finish_reason: calls.length ? "tool_calls" : "stop", logprobs: null }],
     }),
     { status: 200, headers: { "content-type": "application/json; charset=utf-8" } },
   )
@@ -2558,8 +2975,9 @@ export const OrcaTermAuthPlugin = async ({ client } = {}) => {
               // handing the stream to the converters, or the opening text is lost
               const body = replayBody(head)
 
-              if (stream) return upstreamToOpenAI(body, { model, pacer })
-              return await upstreamToJSON(body, { model, pacer })
+              const tools = toolsOf(openaiBody)
+              if (stream) return upstreamToOpenAI(body, { model, pacer, tools })
+              return await upstreamToJSON(body, { model, pacer, tools })
             } catch (err) {
               if (err?.name === "AbortError" || init?.signal?.aborted) {
                 return openaiError(499, "the client cancelled the request")
@@ -2710,6 +3128,8 @@ export const _internal = {
   textCallHold,
   textCallIn,
   quoted,
+  toolsOf,
+  createCallScanner,
   TEXT_CALL,
   csrfCode,
   parseTicket,

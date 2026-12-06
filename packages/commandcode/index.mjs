@@ -1593,9 +1593,153 @@ async function systemOne(key, init, input, place, zdr) {
   return { res: errorResponse(failure(res.status, text)), go: GO_NO_API.test(text) }
 }
 
+// ---- web search: /alpha/web-search ------------------------------------------------
+
+// The CLI's web_search tool is run by Command Code's own service, not the
+// model's vendor, so it serves every model and every plan the CLI runs on
+// (commandcode.ai/docs/reference/tools#web; plugins#1836, boa-z). The CLI
+// asks it as it asks /alpha/generate: POST /alpha/web-search with its own
+// headers (buildCommandAuthHeaders, x-cmd-zdr: 1 under ZDR) and {query,
+// numResults, allowedDomains?, blockedDomains?}, numResults 1 to 10, 5
+// when none is asked (createWebSearchTool and clampNumResults, the same in
+// command-code 1.72.2 and 1.93.6). It answers {results: [{title, url,
+// snippet}]}; the CLI lists those and nothing else, and so does this.
+const WEB_SEARCH = API + "/alpha/web-search"
+const SEARCH_MIN_QUERY = 2
+const SEARCH_RESULTS = { min: 1, max: 10, none: 5 }
+
+// searchCount is the CLI's clampNumResults.
+const searchCount = (n) => {
+  const v = Number(n)
+  return Number.isFinite(v) && v > 0 ? Math.min(SEARCH_RESULTS.max, Math.max(SEARCH_RESULTS.min, Math.round(v))) : SEARCH_RESULTS.none
+}
+
+// webSearch is magpie's search hook (auth: this provider): the account
+// magpie chose, its query asked as the CLI asks it. A refusal throws its
+// status (401, 402, 403, 429…), which rests the account for search only.
+async function webSearch({ query, count } = {}, ctx = {}, magpie) {
+  const q = typeof query === "string" ? query.trim() : ""
+  if (q.length < SEARCH_MIN_QUERY) throw new Error(`a web search needs a query of at least ${SEARCH_MIN_QUERY} characters`)
+  const auth = await ctx.getAuth?.()
+  if (auth?.type !== "api" || !auth.key) throw new Error("not signed in to Command Code")
+  const key = await liveKey(auth)
+  const n = searchCount(count)
+  const res = await fetch(WEB_SEARCH, {
+    method: "POST",
+    headers: generateHeaders(key, zdrOn(magpie)),
+    body: JSON.stringify({ query: q, numResults: n }),
+    signal: ctx.abort,
+  })
+  if (!res.ok) {
+    const f = failure(res.status, (await res.text()).slice(0, 1 << 20))
+    const e = new Error(f.message)
+    e.status = f.status
+    const after = res.headers.get("retry-after")
+    if (after) e.retryAfter = after
+    throw e
+  }
+  const body = await res.json()
+  const rs = Array.isArray(body?.results) ? body.results : []
+  return rs
+    .filter((r) => r && typeof r === "object" && typeof r.url === "string" && r.url)
+    .slice(0, n)
+    .map((r) => ({ title: String(r.title ?? ""), url: r.url, text: String(r.snippet ?? "") }))
+}
+
+// ---- Claude Code's billing line ----------------------------------------------
+
+// BILLING_LINE is Claude Code's billing line, which opens its system prompt
+// (a block of its own, or the head of one): "x-anthropic-billing-header:
+// cc_version=…; cc_entrypoint=…; cch=…;", and with a first-party base URL
+// also cc_prompt_id, cc_prompt_index and cc_turn_index. It is for Anthropic,
+// and cch and the turn's fields change every turn (#1782, as kiro's #1774).
+const BILLING_LINE = /^x-anthropic-billing-header:[^\n]*(?:\n|$)/
+const BILLING_MARK = "x-anthropic-billing-header:"
+// MODEL_API are the paths a model is asked at, on any of the three APIs
+const MODEL_API = /\/(messages(\/count_tokens)?|responses|chat\/completions)\/?$/
+
+// bareContent is a message's content (a string or a list of parts) without
+// the billing line at its head: a part that was only the line goes, and one
+// with text after it keeps that text and its other fields, its cache mark
+// among them. It is the same value when there was no line.
+function bareContent(c) {
+  if (typeof c === "string") return c.replace(BILLING_LINE, "")
+  if (!Array.isArray(c)) return c
+  let changed = false
+  const out = c.flatMap((p) => {
+    if (typeof p?.text !== "string" || !BILLING_LINE.test(p.text)) return [p]
+    changed = true
+    const rest = p.text.replace(BILLING_LINE, "")
+    return rest ? [{ ...p, text: rest }] : []
+  })
+  return changed ? out : c
+}
+const isEmpty = (c) => c === "" || (Array.isArray(c) && !c.length)
+
+// withoutBillingLine is a request body without Claude Code's billing line at
+// the head of its instructions, on each API a model is asked on: Anthropic's
+// messages (system), Responses (instructions, and input's system and
+// developer messages) and chat completions (messages' system and developer
+// messages). The upstream reads the instructions first, so with the line
+// there every turn's request differed from its first characters on and the
+// upstream's prefix cache missed on every call. The product's own clients
+// send nothing like it. A mention of it anywhere but the head of a block is
+// the caller's text and stays. The body is the same object when it had no
+// such line.
+function withoutBillingLine(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return body
+  let out = body
+  const put = (k, v) => {
+    if (v === body[k]) return
+    if (out === body) out = { ...body }
+    if (isEmpty(v)) delete out[k]
+    else out[k] = v
+  }
+  if (body.system !== undefined) put("system", bareContent(body.system))
+  if (typeof body.instructions === "string") put("instructions", bareContent(body.instructions))
+  for (const k of ["messages", "input"]) {
+    if (!Array.isArray(body[k])) continue
+    let changed = false
+    const list = body[k].flatMap((m) => {
+      if (m?.role !== "system" && m?.role !== "developer") return [m]
+      const c = bareContent(m.content)
+      if (c === m.content) return [m]
+      changed = true
+      return isEmpty(c) ? [] : [{ ...m, content: c }]
+    })
+    if (!changed) continue
+    if (out === body) out = { ...body }
+    out[k] = list
+  }
+  return out
+}
+
+// billingLineGone is the body of a request to a model without Claude Code's
+// billing line (withoutBillingLine), or undefined when it goes as it came:
+// not a model's API, not JSON, or no such line in it.
+async function billingLineGone(input, init = {}) {
+  const req = input instanceof Request ? input : null
+  let path = ""
+  try {
+    path = new URL(req ? req.url : String(input)).pathname
+  } catch {}
+  if (!MODEL_API.test(path)) return undefined
+  let text = init.body ?? (req && req.method !== "GET" && req.method !== "HEAD" ? await req.clone().text() : undefined)
+  if (text instanceof ArrayBuffer || ArrayBuffer.isView(text)) text = new TextDecoder().decode(text)
+  if (typeof text !== "string" || !text.includes(BILLING_MARK)) return undefined
+  let body
+  try {
+    body = JSON.parse(text)
+  } catch {
+    return undefined
+  }
+  const bare = withoutBillingLine(body)
+  return bare === body ? undefined : JSON.stringify(bare)
+}
+
 // ---- the plugin ---------------------------------------------------------------
 
-export const _internal = { googleSchema, noSurrogatePatterns, isGoogle, JEV, reasoningAsked, NO_THOUGHT, projectSlug, subsSeen, extraSeen, waits, liveKey, failure, goModels, refuses, GO_MODELS, GO_REFUSED, zdrOn }
+export const _internal = { googleSchema, noSurrogatePatterns, isGoogle, JEV, reasoningAsked, NO_THOUGHT, projectSlug, subsSeen, extraSeen, waits, liveKey, failure, goModels, refuses, GO_MODELS, GO_REFUSED, zdrOn, webSearch, searchCount, WEB_SEARCH }
 
 export async function CommandCodePlugin({ client, magpie } = {}) {
   // isGo keeps a key as Go's, for its models and endpoint: in the
@@ -1645,6 +1789,7 @@ export async function CommandCodePlugin({ client, magpie } = {}) {
             }
             const chatting = /\/chat\/completions$/.test(path)
             let chat
+            let stripped = false
             if (chatting) {
               try {
                 const b = init.body ?? (input instanceof Request ? await input.clone().text() : undefined)
@@ -1652,12 +1797,20 @@ export async function CommandCodePlugin({ client, magpie } = {}) {
               } catch {
                 return errorResponse({ status: 400, message: "a request that isn't JSON" })
               }
+              // without Claude Code's billing line, on the Provider API and
+              // Go's /alpha/generate alike (withoutBillingLine)
+              const sent = chat
+              chat = withoutBillingLine(chat)
+              stripped = chat !== sent
               if ((await planNow(key, saved)) === "Go") return told(key, await generate(key, chat, init.signal, place, zdr))
             }
             // the Provider API's answer goes on as it came, the account
             // kept, unless it is a 401 for a key whoami refuses (told)
             const method = init.method ?? (input instanceof Request ? input.method : "POST")
-            const body = chatting ? providerBody(chat) : undefined
+            // Anthropic's messages and Responses go as they came, but for
+            // Claude Code's billing line (billingLineGone)
+            const body = chatting ? providerBody(chat) ?? (stripped ? JSON.stringify(chat) : undefined) : await billingLineGone(input, init)
+            if (body !== undefined) headers.delete("content-length")
             let res = await (body === undefined
               ? fetch(input, { ...init, headers })
               : fetch(url, { ...init, method, headers, body }))
@@ -1771,6 +1924,16 @@ export async function CommandCodePlugin({ client, magpie } = {}) {
         // the default list stands in, less what the plan refuses
         const out = Object.fromEntries(Object.entries(provider.models ?? {}).filter(([id]) => keep(id)))
         return Object.assign(withJev(out), { [FELL_BACK]: true })
+      },
+    },
+    // magpie's web search APIs (Settings › Models › Web search): Command
+    // Code's own search, as the CLI's web_search asks it, signed in as one
+    // of this provider's accounts
+    search: {
+      commandcode: {
+        name: "Command Code",
+        auth: ID,
+        execute: (args, ctx) => webSearch(args, ctx, magpie),
       },
     },
   }

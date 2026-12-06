@@ -9,6 +9,7 @@ import {
   bootstrapProvider,
   buildModels,
   configModels,
+  isRetired,
   parseProtocolDocs,
 } from "./models.mjs";
 import { collapseResponse } from "./stream.mjs";
@@ -33,9 +34,12 @@ const OPENCODE_BASE = {
 };
 const CATALOG = "https://models.opencode.ai/api.json";
 // OpenCode's table of what each model is asked at; packages/web's zen.mdx,
-// read before, was removed on 2026-10-12 (anomalyco/opencode#54761)
+// read before, was removed on 2026-10-12 (anomalyco/opencode#54761), and
+// services/www's copy moved to services/site on 2026-11-06
+// (anomalyco/opencode#62229): the old path has answered 404 since, so
+// every list was read without it (plugins#1883)
 const DOCS =
-  "https://raw.githubusercontent.com/anomalyco/opencode/dev/services/www/src/docs/content/console/models.mdx";
+  "https://raw.githubusercontent.com/anomalyco/opencode/dev/services/site/src/docs/content/console/models.mdx";
 const PATHS = { chat: "/chat/completions", responses: "/responses", anthropic: "/messages" };
 // OpenCode 2's own core tools, under its names: shell, not 1.x's bash, and
 // `path`, not 1.x's filePath (what 2.2.5 sent on 2026-11-01). 0.1.18 and
@@ -749,6 +753,19 @@ async function server(_input, options = {}) {
       partial = true;
     }
     if (listing.status !== "fulfilled" || !Array.isArray(listing.value?.data)) {
+      // Zen's list unread: the last one is kept, less what the catalog
+      // just read says OpenCode retired. Before Zen's list is first read
+      // the last one is the offline snapshot, and a model retired since it
+      // was written was offered and then answered 404 the moment it was
+      // asked, as the request below finds it in no list (plugins#1883).
+      if (catalog.status === "fulfilled" && catalog.value?.opencode?.models) {
+        known = Object.fromEntries(
+          Object.entries(known).filter(([id]) => {
+            const model = metadata.models?.[id];
+            return !model || !isRetired(model);
+          }),
+        );
+      }
       const fallback = { ...known };
       fallback[Symbol.for("magpie.fellBack")] = true;
       return fallback;

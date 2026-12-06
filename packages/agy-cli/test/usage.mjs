@@ -6,8 +6,9 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { test } from "node:test"
-import { agyRefusal, createUsageReader, DUE_FOR_RENEWAL, retryIn, fetchUsage, GATEWAY_NO_FOLDER, parseStatusLineQuota, parseUsageReport, STILL_READING, verifyLinkIn } from "../usage.mjs"
+import { agyRefusal, createUsageReader, DUE_FOR_RENEWAL, retryIn, usageRenewEnabled, fetchUsage, GATEWAY_NO_FOLDER, parseStatusLineQuota, parseUsageReport, STILL_READING, verifyAskedAtSignIn, verifyLinkIn, verifyRefused } from "../usage.mjs"
 import { catalogRows, familiesInGroup, modelsInGroup, storeCatalogRows } from "../model-ids.mjs"
+import { USAGE_ONLY_NAMES, usageOnlyDir } from "../gateway-free.mjs"
 import { inAccount } from "../account.mjs"
 import { forgetStoredSignIn } from "../signin.mjs"
 
@@ -380,8 +381,11 @@ const record = {
   agentDefinition: fs.existsSync(path.join(process.cwd(), ".agents/agents")),
   mode: fs.statSync(process.cwd()).mode & 0o777,
   guard: guardRun.status,
+  // TEST_BUSY: a file another fake agy holds while it reads
+  ...(process.env.TEST_BUSY && !version ? { busy: fs.existsSync(process.env.TEST_BUSY) } : {}),
 }
 fs.appendFileSync(process.env.TEST_LOG, JSON.stringify(record) + "\n")
+if (process.env.TEST_BUSY && !version) fs.writeFileSync(process.env.TEST_BUSY, String(process.pid))
 const mode = process.env.TEST_MODE
 // plugins#1602: print mode refuses at the eligibility check (agy 1.5.18's
 // bytes); agy acp's session/new names TEST_TIER; the TUI, in a terminal,
@@ -437,6 +441,10 @@ if (mode === "eligibility" && !version) {
 }
 else if (version) {
   console.log(process.env.TEST_VERSION || "1.5.19")
+} else if (mode === "fail-in-dir" && args[0] === "--gemini_dir") {
+  // a read on a usage folder agy finds no sign-in in
+  console.error("Error: Please sign in to view account usage.")
+  process.exitCode = 1
 } else if (mode === "fail") {
   console.error(process.env.TEST_ERROR || "oops secret@example.com https://secret.invalid/token")
   if (process.env.TEST_FAILURE_REPORT) console.log(process.env.TEST_FAILURE_REPORT)
@@ -448,6 +456,10 @@ else if (version) {
   process.stderr.write("y".repeat(600))
 } else if (mode === "malformed") {
   console.log("invalid secret@example.com")
+} else if (mode === "stderr-only") {
+  // agy 1.5.22's "agy usage" prints request failures to stderr with an empty
+  // stdout, and can still exit 0. It must be reported, not parsed as a report.
+  console.error(process.env.TEST_ERROR || "Error: connection reset")
 } else if (mode === "descendant") {
   const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "inherit", windowsHide: true })
   fs.writeFileSync(process.env.TEST_DESCENDANT, String(child.pid))
@@ -455,6 +467,7 @@ else if (version) {
   console.log(process.env.TEST_REPORT)
 } else {
   if (mode === "delay") await new Promise(resolve => setTimeout(resolve, Number(process.env.TEST_REPORT_DELAY_MS) || 150))
+  if (process.env.TEST_BUSY && !version) fs.rmSync(process.env.TEST_BUSY, { force: true })
   console.log(process.env.TEST_REPORT)
 }
 `)
@@ -544,6 +557,42 @@ test("queries only the structured command in a private, restricted workspace and
   await f.assertClean()
 })
 
+test("agy 1.5.22+ reads usage through `agy usage`, not print mode", async t => {
+  const f = await fixture(t, { TEST_VERSION: "1.5.22" })
+  const result = await fetchUsage(f.executable, f.options)
+  assert.equal(result.windows[0].used, 25)
+  const logs = await f.logs()
+  assert.deepEqual(logs[0].args, ["--version"])
+  assert.deepEqual(logs[1].args, ["usage", "--output-format", "json"])
+  await f.assertClean()
+})
+
+test("agy before 1.5.22 keeps `agy -p /usage`", async t => {
+  const f = await fixture(t, { TEST_VERSION: "1.5.21" })
+  const result = await fetchUsage(f.executable, f.options)
+  assert.equal(result.windows[0].used, 25)
+  const logs = await f.logs()
+  assert.deepEqual(logs[1].args.slice(0, 4), ["-p", "/usage", "--output-format", "json"])
+  assert.equal(logs[1].args[4], "--print-timeout")
+  await f.assertClean()
+})
+
+test("with the app's gateway on, agy 1.5.22+ still uses `-p /usage` for --gemini_dir", async t => {
+  const f = await fixture(t, { TEST_VERSION: "1.5.22" })
+  const folder = path.join(path.dirname(f.env.TEST_LOG), "agy-own")
+  const result = await fetchUsage(f.executable, { ...f.options, geminiDir: async () => ({ gateway: true, dir: folder }) })
+  assert.equal(result.windows[0].used, 25)
+  const logs = await f.logs()
+  assert.deepEqual(logs[1].args.slice(0, 7), ["--gemini_dir", folder, "-p", "/usage", "--output-format", "json", "--print-timeout"])
+  await f.assertClean()
+})
+
+test("agy usage failures printed only to stderr are reported, not parsed as a report", async t => {
+  const f = await fixture(t, { TEST_MODE: "stderr-only", TEST_VERSION: "1.5.22", TEST_ERROR: "Error: connection reset" })
+  await assert.rejects(fetchUsage(f.executable, f.options), /network request/)
+  await f.assertClean()
+})
+
 test("with nothing set, usage children run with auto-update off", async t => {
   const f = await fixture(t)
   const env = { ...f.env }
@@ -576,6 +625,118 @@ test("with the app's gateway on, /usage reads a folder without it (--gemini_dir)
   await read()
   const again = await f.logs()
   assert.deepEqual(again.at(-1).args.slice(0, 3), ["--gemini_dir", folder, "-p"])
+})
+
+// tmr11235 (on X): every usage read started agy on the folder of the
+// user's 4,162 conversations, and agy's backend goes through all of them
+// on each start. The quota is read on a folder with the sign-in alone.
+test("agy usage reads the quota on the usage folder (--gemini_dir before `usage`), not the user's", async t => {
+  const f = await fixture(t, { TEST_VERSION: "1.5.24" })
+  const own = path.join(path.dirname(f.env.TEST_LOG), "usage-only")
+  const sources = []
+  const usageDir = async (source) => { sources.push(source); return own }
+  const result = await fetchUsage(f.executable, { ...f.options, usageDir, geminiDir: async () => ({ gateway: false, dir: null, quiet: "/accounts/b/.gemini" }) })
+  assert.equal(result.windows[0].used, 25)
+  const logs = await f.logs()
+  assert.equal(logs.length, 2)
+  assert.deepEqual(logs[1].args, ["--gemini_dir", own, "usage", "--output-format", "json"])
+  assert.deepEqual(sources, [path.join(os.homedir(), ".gemini")])
+  // with the app's gateway on, the usage folder stands for the gateway-free one
+  await fetchUsage(f.executable, { ...f.options, usageDir, geminiDir: async () => ({ gateway: true, dir: "/agy-own" }) })
+  assert.deepEqual((await f.logs()).at(-1).args, ["--gemini_dir", own, "usage", "--output-format", "json"])
+  assert.equal(sources.at(-1), "/agy-own")
+})
+
+test("a read on the usage folder that fails is read again where agy would read it", async t => {
+  const f = await fixture(t, { TEST_VERSION: "1.5.24", TEST_MODE: "fail-in-dir" })
+  const own = path.join(path.dirname(f.env.TEST_LOG), "usage-only")
+  const result = await fetchUsage(f.executable, { ...f.options, usageDir: async () => own })
+  assert.equal(result.windows[0].used, 25)
+  const logs = await f.logs()
+  assert.deepEqual(logs.slice(1).map(log => log.args), [
+    ["--gemini_dir", own, "usage", "--output-format", "json"],
+    ["usage", "--output-format", "json"],
+  ])
+})
+
+test("with no usage folder, a read that may renew the sign-in, or agy before `agy usage`, reads as before", async t => {
+  const f = await fixture(t, { TEST_VERSION: "1.5.24" })
+  const own = path.join(path.dirname(f.env.TEST_LOG), "usage-only")
+  await fetchUsage(f.executable, { ...f.options, usageDir: async () => null })
+  assert.deepEqual((await f.logs()).at(-1).args, ["usage", "--output-format", "json"])
+  await fetchUsage(f.executable, { ...f.options, usageDir: async () => { throw new Error("EPERM") } })
+  assert.deepEqual((await f.logs()).at(-1).args, ["usage", "--output-format", "json"])
+  await fetchUsage(f.executable, { ...f.options, usageDir: async () => own, renewDue: true })
+  assert.deepEqual((await f.logs()).at(-1).args, ["usage", "--output-format", "json"])
+  const old = await fixture(t, { TEST_VERSION: "1.5.21" })
+  await fetchUsage(old.executable, { ...old.options, usageDir: async () => own })
+  assert.deepEqual((await old.logs()).at(-1).args.slice(0, 2), ["-p", "/usage"])
+})
+
+test("the reader uses the usage folder only while agy's access token has well over USAGE_DIR_RENEW_MS left", async t => {
+  const f = await fixture(t, { TEST_VERSION: "1.5.24" })
+  const own = path.join(path.dirname(f.env.TEST_LOG), "usage-only")
+  const clock = 1_000_000_000
+  const at = (expiresAt, state = "present") => async () => (state === "present" ? { state, fp: "a", canRenew: true, expiresAt, expired: false } : { state })
+  const argsOf = async (signIn) => {
+    const read = createUsageReader(() => f.executable, { ...f.options, signIn, now: () => clock, usageDir: async () => own })
+    const reply = await read({ asked: true })
+    assert.equal(reply.error, undefined, reply.error)
+    return (await f.logs()).at(-1).args
+  }
+  assert.deepEqual(await argsOf(at(clock + 60 * 60 * 1000)), ["--gemini_dir", own, "usage", "--output-format", "json"])
+  assert.deepEqual(await argsOf(at(clock + 10 * 60 * 1000)), ["usage", "--output-format", "json"])
+  assert.deepEqual(await argsOf(at(0)), ["usage", "--output-format", "json"])
+  assert.deepEqual(await argsOf(at(0, "unknown")), ["usage", "--output-format", "json"])
+})
+
+test("usageOnlyDir links the sign-in and settings, no conversation, and follows the source", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "agy-usage-dir-"))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const source = path.join(root, "home", ".gemini")
+  const cli = path.join(source, "antigravity-cli")
+  await fs.mkdir(path.join(cli, "conversations"), { recursive: true })
+  await fs.mkdir(path.join(source, "config"), { recursive: true })
+  await fs.writeFile(path.join(source, "config", "config.json"), "{}")
+  for (const name of USAGE_ONLY_NAMES) await fs.writeFile(path.join(cli, name), name)
+  await fs.writeFile(path.join(cli, "conversations", "a.db"), "x")
+  await fs.writeFile(path.join(cli, "conversation_summaries.db"), "x")
+  const env = { XDG_STATE_HOME: path.join(root, "state") }
+  const dir = usageOnlyDir(source, env)
+  assert.ok(dir.startsWith(path.join(root, "state", "magpie-agy-bridge", "usage") + path.sep))
+  assert.equal(usageOnlyDir(source, env), dir)
+  assert.notEqual(usageOnlyDir(path.join(root, "other", ".gemini"), env), dir)
+  assert.deepEqual((await fs.readdir(path.join(dir, "antigravity-cli"))).sort(), [...USAGE_ONLY_NAMES].sort())
+  assert.equal(await fs.readlink(path.join(dir, "antigravity-cli", "antigravity-oauth-token")), path.join(cli, "antigravity-oauth-token"))
+  assert.equal(await fs.readFile(path.join(dir, "config", "config.json"), "utf8"), "{}")
+  // agy wrote its renewed token over the link: the next read links the source again
+  await fs.rm(path.join(dir, "antigravity-cli", "antigravity-oauth-token"))
+  await fs.writeFile(path.join(dir, "antigravity-cli", "antigravity-oauth-token"), "agy's own")
+  usageOnlyDir(source, env)
+  assert.equal(await fs.readFile(path.join(dir, "antigravity-cli", "antigravity-oauth-token"), "utf8"), "antigravity-oauth-token")
+  // signed out in the source: no sign-in is kept here either
+  await fs.rm(path.join(cli, "antigravity-oauth-token"))
+  usageOnlyDir(source, env)
+  await assert.rejects(fs.lstat(path.join(dir, "antigravity-cli", "antigravity-oauth-token")))
+  // a folder that can't be made: none, the read goes where agy would
+  await fs.writeFile(path.join(root, "file"), "")
+  assert.equal(usageOnlyDir(source, { XDG_STATE_HOME: path.join(root, "file") }), null)
+  assert.equal(usageOnlyDir("", env), null)
+})
+
+// /usage opens a session, and a new agy's first session resumes what the
+// folder's summaries file lists as running (index.mjs quietSummaries)
+test("the folder's summaries are quieted before /usage starts its agy", async t => {
+  const f = await fixture(t)
+  const quieted = []
+  const quietSummaries = async (dir) => {
+    const ran = await f.logs().catch(() => [])
+    quieted.push([dir, ran.filter(log => log.args.includes("/usage")).length])
+  }
+  await fetchUsage(f.executable, { ...f.options, quietSummaries, geminiDir: async () => ({ gateway: false, dir: null, quiet: "/accounts/b/.gemini" }) })
+  await fetchUsage(f.executable, { ...f.options, quietSummaries, geminiDir: async () => ({ gateway: true, dir: "/own", quiet: "/own" }) })
+  // each before its own /usage run
+  assert.deepEqual(quieted, [["/accounts/b/.gemini", 0], ["/own", 1]])
 })
 
 test("with the app's gateway off, /usage runs on agy's own folder as before", async t => {
@@ -783,6 +944,25 @@ test("only concurrent refreshes share work, and callers cannot mutate each other
   // its binary (plugins#1544)
   assert.deepEqual((await f.logs()).map((call) => call.args[0]), ["--version", "-p", "-p"])
   await f.assertClean()
+})
+
+// tmr11235 on X (agy-cli 0.1.211): seven `agy usage` at once, one per
+// account, on a four-core server. Each account's reader is its own, so the
+// one-at-a-time rule is the module's.
+test("one usage read runs at a time, across every account's reader", async t => {
+  const busy = path.join(await fs.mkdtemp(path.join(os.tmpdir(), "agy-usage-busy-")), "busy")
+  t.after(() => fs.rm(path.dirname(busy), { recursive: true, force: true }))
+  const accounts = await Promise.all([0, 1, 2].map(() => fixture(t, { TEST_MODE: "delay", TEST_REPORT_DELAY_MS: "400", TEST_BUSY: busy })))
+  const readers = accounts.map(f => createUsageReader(() => f.executable, f.options))
+  // a refresh asks each account, and one twice: that one is shared
+  const results = await Promise.all([...readers.map(read => read()), readers[0]()])
+  for (const result of results) assert.equal(result.windows[0].used, 25)
+  const reads = []
+  for (const f of accounts) reads.push(...(await f.logs()).filter(log => log.args[0] !== "--version"))
+  assert.equal(reads.length, 3)
+  // none started while another account's agy was reading
+  assert.deepEqual(reads.map(log => log.busy), [false, false, false])
+  for (const f of accounts) await f.assertClean()
 })
 
 test("reports sanitized failures and preserves the bridge sign-in; failures back off, then are retried", async t => {
@@ -1327,12 +1507,51 @@ test("the statusLine's buckets read as /usage's groups, by the same names and th
   assert.throws(() => parseStatusLineQuota({}))
 })
 
+// plugins#1891 (keleus, Google AI Ultra): the menu bar showed one figure,
+// "Gemini · Orchestrator (Argon)", for a card of two pools. agy lists
+// Orchestrator (Neon, Carbon, Argon) beside the Gemini models, and the
+// statusLine's Gemini pool, and /usage's Gemini group, named it, so it got
+// a window of its own; the bridge never serves it (orchestratorRefusal), so
+// magpie couldn't tell it from the account's picks, and with the pools'
+// models unpicked it was the one window left. No window, and no pool's
+// list, names it. The rows are an Ultra account's `agy models`, as saved.
+test("Orchestrator, which the bridge doesn't serve, gets no window and no pool lists it", () => {
+  const ultra = [
+    ...LIVE_MODEL_ROWS,
+    { id: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+    { id: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)" },
+    { id: "gemini-pro-orchestrator-argon", name: "Orchestrator (Argon)" },
+  ]
+  const orchestrator = id => /orchestrator/i.test(id)
+  try {
+    storeCatalogRows(ultra)
+    assert.ok(!catalogRows().some(r => orchestrator(r.id)))
+    const status = parseStatusLineQuota(structuredClone(STATUS_QUOTA))
+    // as the /usage group names the models of an account whose card has them
+    const named = parseUsageReport(report([group([bucket(), bucket({ id: "gemini-weekly", name: "Weekly Limit Remaining", window: "weekly", remaining_fraction: 0.794 })], "Gemini Models",
+      "Models within this group: Gemini 4 Hydrogen, Gemini 3.8 Flash, Orchestrator (Neon), Orchestrator (Carbon), Orchestrator (Argon)")]))
+    for (const result of [status, named]) {
+      assert.ok(!result.windows.some(w => /orchestrator/i.test(w.name) || orchestrator(w.model ?? "")), JSON.stringify(result.windows.map(w => w.name)))
+      assert.ok(!result.windows.some(w => (w.models ?? []).some(orchestrator)))
+    }
+    // the Gemini models it names still have theirs
+    assert.deepEqual(named.windows.filter(w => w.model).map(w => w.name), ["Gemini 3.8 Flash", "Gemini 4 Hydrogen"])
+  } finally {
+    storeCatalogRows(null)
+  }
+})
+
 test("an account agy -p calls ineligible while agy acp names its tier reads its quota from agy's TUI", { skip: !PTY }, async t => {
   const asked = noFetch(t)
   storeCatalogRows(LIVE_MODEL_ROWS)
   t.after(() => storeCatalogRows(null))
   const f = await fixture(t, { TEST_MODE: "eligibility", TEST_TIER: PRO_TIER, TEST_QUOTA: JSON.stringify(STATUS_QUOTA), TEST_VERSION: "1.5.19" })
-  const result = await fetchUsage(f.executable, { ...f.options, timeoutMs: 20_000 })
+  // plugins#2059: the session agy acp opened to name the tier is handed on
+  // with the folder agy keeps it in, so the plugin removes it in time
+  const opened = []
+  const home = path.join(path.dirname(f.env.TEST_LOG), "account-home")
+  const result = await inAccount(home, () => fetchUsage(f.executable, { ...f.options, timeoutMs: 20_000, onSession: (...seen) => opened.push(seen) }))
+  assert.deepEqual(opened, [["d622672b-c237-40d5-9037-7861087f972f", path.join(home, ".gemini", "antigravity-cli")]])
   assert.equal(result.error, undefined)
   assert.deepEqual(result.windows.filter(w => !w.model).map(w => [w.pool, w.name, w.used]), [
     ["Gemini", "7 days", 25], ["Gemini", "5 hours", 50], ["Claude & GPT", "7 days", 100], ["Claude & GPT", "5 hours", undefined],
@@ -1356,9 +1575,14 @@ test("an account agy -p calls ineligible while agy acp names its tier reads its 
 
 test("an account agy acp names no tier for keeps the refusal, and agy's TUI is never started", { skip: !PTY }, async t => {
   const f = await fixture(t, { TEST_MODE: "eligibility", TEST_QUOTA: JSON.stringify(STATUS_QUOTA) })
-  await assert.rejects(fetchUsage(f.executable, { ...f.options, timeoutMs: 20_000 }), /not eligible for Antigravity/)
+  // the session it opened is handed on all the same (plugins#2059), in the
+  // gateway's folder when agy reads that one
+  const opened = []
+  const dir = path.join(path.dirname(f.env.TEST_LOG), "agy-own")
+  await assert.rejects(fetchUsage(f.executable, { ...f.options, timeoutMs: 20_000, geminiDir: async () => ({ gateway: true, dir }), onSession: (...seen) => opened.push(seen) }), /not eligible for Antigravity/)
+  assert.deepEqual(opened, [["d622672b-c237-40d5-9037-7861087f972f", path.join(dir, "antigravity-cli")]])
   const logs = await f.logs()
-  assert.deepEqual(logs.filter(l => l.args).map(l => l.args[0]), ["--version", "-p", "acp"])
+  assert.deepEqual(logs.filter(l => l.args).map(l => l.args[0]), ["--version", "--gemini_dir", "acp"])
   assert.ok(!logs.some(l => l.settings))
   for (const pid of await f.pids([])) await waitForPidExit(pid)
   await f.assertClean()
@@ -1457,6 +1681,82 @@ test("an ended or ending access token with a refresh token runs no agy and asks 
   assert.deepEqual(asked, [])
 })
 
+// plugins#1923 (wangzhefawang): accounts added only to watch their quota,
+// with agy run in a terminal, have nothing renew the access token in
+// their own homes, so the guard above held their quota forever. A read
+// the user started (asked: a refresh they pressed or ran) runs agy's own
+// /usage, and agy renews the token on its own path first; reads magpie
+// makes by itself (Switch automatically's printOnly read) and reads from
+// a magpie that doesn't say still run no agy. Nothing sends a model
+// request to have it renewed.
+test("a read the user asked for has agy renew an ended access token and read the quota; magpie's own reads still run no agy", async t => {
+  const fetched = noFetch(t)
+  for (const printOnly of [false, true]) {
+    const f = await fixture(t, { TEST_VERSION: "1.5.19" })
+    const stored = { state: "present", fp: "ended", canRenew: true, expiresAt: 1, expired: true }
+    const read = createUsageReader(() => f.executable, { ...f.options, now: () => 1_000_000, signIn: async () => stored })
+    for (const options of [undefined, {}, { printOnly }, { printOnly, asked: false }, { printOnly, asked: "yes" }]) {
+      const result = await read(options)
+      assert.deepEqual(result.windows, [], JSON.stringify(options))
+      assert.equal(result.error, DUE_FOR_RENEWAL, JSON.stringify(options))
+      assert.equal(result.signIn, "kept")
+    }
+    await assert.rejects(f.logs(), { code: "ENOENT" })
+    const mine = await read({ printOnly, asked: true })
+    assert.equal(mine.error, undefined, JSON.stringify(mine))
+    assert.equal(mine.windows.length, 1)
+    assert.notEqual(mine.signIn, "expired")
+    // agy's own /usage, and nothing else asked of it
+    const runs = (await f.logs()).filter(l => l.args[0] !== "--version").map(l => l.args)
+    assert.ok(runs.length > 0)
+    assert.ok(runs.every(a => a[0] === "-p" && a[1] === "/usage"), JSON.stringify(runs))
+    for (const pid of await f.pids([])) await waitForPidExit(pid)
+    await f.assertClean()
+  }
+  assert.deepEqual(fetched, [])
+})
+
+// plugins#1923 (shrekcg): an account only watched for its quota has
+// nothing that runs agy, so the guard above held magpie's own reads of it
+// for good. With the user's switch on (renew), magpie's own reads run
+// agy's own /usage as a read the user asked for does; anything but true
+// leaves the guard as it was.
+test("with the background-renewal switch on, magpie's own read has agy renew an ended access token and read the quota", async t => {
+  const fetched = noFetch(t)
+  for (const printOnly of [false, true]) {
+    const f = await fixture(t, { TEST_VERSION: "1.5.19" })
+    const stored = { state: "present", fp: "ended", canRenew: true, expiresAt: 1, expired: true }
+    const read = createUsageReader(() => f.executable, { ...f.options, now: () => 1_000_000, signIn: async () => stored })
+    for (const renew of [undefined, false, "true", 1]) {
+      const result = await read({ printOnly, renew })
+      assert.equal(result.error, DUE_FOR_RENEWAL, String(renew))
+    }
+    await assert.rejects(f.logs(), { code: "ENOENT" })
+    const own = await read({ printOnly, renew: true })
+    assert.equal(own.error, undefined, JSON.stringify(own))
+    assert.equal(own.windows.length, 1)
+    assert.notEqual(own.signIn, "expired")
+    const runs = (await f.logs()).filter(l => l.args[0] !== "--version").map(l => l.args)
+    assert.ok(runs.length > 0)
+    assert.ok(runs.every(a => a[0] === "-p" && a[1] === "/usage"), JSON.stringify(runs))
+    for (const pid of await f.pids([])) await waitForPidExit(pid)
+    await f.assertClean()
+  }
+  assert.deepEqual(fetched, [])
+})
+
+test("the background-renewal switch: AGY_BRIDGE_USAGE_RENEW over magpie's switch over the plugin's own options, else off", () => {
+  assert.equal(usageRenewEnabled({}), false)
+  assert.equal(usageRenewEnabled({}, { magpieOption: true }), true)
+  assert.equal(usageRenewEnabled({}, { magpieOption: false, pluginOptions: { renew_in_background: true } }), false)
+  assert.equal(usageRenewEnabled({}, { pluginOptions: { renew_in_background: true } }), true)
+  assert.equal(usageRenewEnabled({}, { pluginOptions: { renewInBackground: true } }), true)
+  assert.equal(usageRenewEnabled({}, { pluginOptions: { renew_in_background: "yes" } }), false)
+  for (const v of ["1", "true", " ON ", "yes"]) assert.equal(usageRenewEnabled({ AGY_BRIDGE_USAGE_RENEW: v }, { magpieOption: false }), true, v)
+  for (const v of ["0", "false", "off", "no"]) assert.equal(usageRenewEnabled({ AGY_BRIDGE_USAGE_RENEW: v }, { magpieOption: true }), false, v)
+  assert.equal(usageRenewEnabled({ AGY_BRIDGE_USAGE_RENEW: "maybe" }, { magpieOption: true }), true)
+})
+
 // agy -p /usage makes about twelve Code Assist calls in six rounds before
 // the quota: 5 to 10 seconds on a quick network, 20 or more behind a slow
 // proxy. It had 15 seconds less what the direct read took, and said only
@@ -1500,6 +1800,120 @@ test("a read longer than magpie waits says agy is still reading, and the next ca
   assert.equal(again.windows.length, 1)
   assert.equal(await runs(), 2)
   await f.assertClean()
+})
+
+// #1877: nothing reads usage in the background, so a reading agy finished
+// after the refresh gave up ("It shows on the next refresh") waits for the
+// next refresh however late it comes, not three minutes. That refresh reads
+// again, and while agy is slow again it answers with the kept reading.
+test("a reading agy finished after the call gave up waits for the next refresh past three minutes", async t => {
+  const f = await fixture(t, { TEST_MODE: "delay", TEST_REPORT_DELAY_MS: "1500" })
+  let settled
+  let clock = 1_000_000
+  const read = createUsageReader(() => f.executable, { ...f.options, waitMs: 300, timeoutMs: 20_000, now: () => clock, onSettled: () => settled() })
+  const runs = async () => (await f.logs()).filter(l => l.args[0] === "-p").length
+  let done = new Promise(r => { settled = r })
+  assert.equal((await read()).error, STILL_READING)
+  await done
+  // two hours on, agy has 50% used now and is slow again
+  clock += 2 * 3600_000
+  f.env.TEST_REPORT = JSON.stringify(report([group([bucket({ remaining_fraction: 0.5 })])]))
+  done = new Promise(r => { settled = r })
+  const next = await read()
+  assert.equal(next.error, undefined, "the reading finished after the first refresh was let go")
+  assert.equal(next.signIn, "kept")
+  assert.equal(next.windows.length, 1)
+  assert.equal(next.windows[0].used, 25, "not the reading kept from before")
+  // the refresh's read is started, not waited for: its agy writes its log
+  // line once spawned, which a loaded machine takes a while to do
+  for (let i = 0; i < 200 && await runs() < 2; i++) await new Promise(r => setTimeout(r, 25))
+  assert.equal(await runs(), 2, "the refresh didn't read again")
+  // what that read finished with is the next refresh's, without agy
+  await done
+  clock += 60_000
+  const after = await read()
+  assert.equal(after.error, undefined)
+  assert.equal(after.windows[0].used, 50)
+  assert.equal(await runs(), 2)
+  await f.assertClean()
+})
+
+test("a kept reading is let go at a window's reset, after five hours, on another sign-in, and after a failed read", async t => {
+  const start = Date.parse("2030-01-01T00:00:00Z")
+  const steps = async (t, { reset = "", stored: given } = {}) => {
+    const f = await fixture(t, { TEST_MODE: "delay", TEST_REPORT_DELAY_MS: "1500", TEST_REPORT: JSON.stringify(report([group([bucket(reset ? { reset_time: reset } : {})])])) })
+    let settled
+    const s = { f, clock: start, stored: given ?? { state: "present", fp: "a", canRenew: true, expiresAt: start + 100 * 3600_000, expired: false } }
+    s.read = createUsageReader(() => f.executable, { ...f.options, waitMs: 300, timeoutMs: 20_000, now: () => s.clock, signIn: async () => s.stored, onSettled: () => settled() })
+    // a call whose read goes on past it, and that read's end (a call that
+    // ran no read fails here rather than waiting for its test's timeout)
+    s.late = async () => {
+      const done = new Promise(r => { settled = r })
+      const reply = await s.read()
+      let guard
+      const none = new Promise((_, reject) => { guard = setTimeout(() => reject(new Error(`no read ran for ${JSON.stringify(reply)}`)), 30_000) })
+      await Promise.race([done, none]).finally(() => clearTimeout(guard))
+      return reply
+    }
+    assert.equal((await s.late()).error, STILL_READING)
+    return s
+  }
+  // a window's reset
+  {
+    const s = await steps(t, { reset: new Date(start + 3600_000).toISOString() })
+    s.clock += 3600_000 - 1000
+    assert.equal((await s.late()).windows[0]?.used, 25, "let go before the reset")
+    s.clock += 1000
+    assert.equal((await s.late()).error, STILL_READING, "kept past its window's reset")
+    await s.f.assertClean()
+  }
+  // five hours, with no reset time
+  {
+    const s = await steps(t)
+    s.clock += 5 * 3600_000 - 1000
+    assert.equal((await s.late()).windows[0]?.used, 25, "let go before five hours")
+    s.clock += 5 * 3600_000
+    assert.equal((await s.late()).error, STILL_READING, "kept past five hours")
+    await s.f.assertClean()
+  }
+  // another account's sign-in, then the first one's again
+  {
+    const s = await steps(t)
+    const a = s.stored
+    s.stored = { ...a, fp: "b" }
+    s.clock += 60_000
+    assert.equal((await s.late()).error, STILL_READING, "another sign-in took the reading")
+    s.stored = a
+    s.clock += 60_000
+    assert.equal((await s.late()).error, STILL_READING, "the reading outlived another sign-in")
+    await s.f.assertClean()
+  }
+  // signed out, then in again
+  {
+    const s = await steps(t)
+    const a = s.stored
+    s.stored = { state: "missing" }
+    assert.equal((await s.read()).signIn, "expired")
+    s.stored = a
+    s.clock += 60_000
+    assert.equal((await s.late()).error, STILL_READING, "the reading outlived signing out")
+    await s.f.assertClean()
+  }
+  // a read after it failed: the failure is what shows
+  {
+    const s = await steps(t)
+    s.clock += 10 * 60_000
+    s.f.env.TEST_MODE = "fail"
+    await s.late()
+    s.f.env.TEST_MODE = "delay"
+    const held = await s.read()
+    assert.deepEqual(held.windows, [])
+    assert.match(held.error, /magpie asks agy again in/)
+    // asked again once the hold is over, and slow again
+    s.clock += 10 * 60_000
+    assert.equal((await s.late()).error, STILL_READING, "the reading outlived a failed read")
+    await s.f.assertClean()
+  }
 })
 
 test("a read that runs out of time says so plainly, and is asked again a minute later", async t => {
@@ -1570,4 +1984,29 @@ test("verifyLinkIn: Google's validation link from a logged error, validation_lin
   assert.equal(verifyLinkIn(body.replace(/,"validation_link":"[^"]+"/, "")), "https://accounts.google.com/signin/continue?sarp=1&x=2")
   assert.equal(verifyLinkIn('validation_url: "http://example.com/x"'), "")
   assert.equal(verifyLinkIn("Verification Required"), "")
+})
+
+test("verifyLinkIn: the Help detail's link past Learn more, only in a VALIDATION_REQUIRED body", () => {
+  const help = (links) => `{"error":{"code":403,"status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"VALIDATION_REQUIRED","domain":"cloudcode-pa.googleapis.com"},{"@type":"type.googleapis.com/google.rpc.Help","links":${JSON.stringify(links)}}]}}`
+  const verify = { description: "Verify your account", url: "https://accounts.google.com/signin/continue?sarp=1&x=2" }
+  const more = { description: "Learn more", url: "https://example.com/learn" }
+  const support = { description: "Help", url: "https://support.google.com/accounts" }
+  assert.equal(verifyLinkIn(help([verify, more])), verify.url)
+  assert.equal(verifyLinkIn(help([more, support, verify])), verify.url)
+  assert.equal(verifyLinkIn(help([more, support])), "")
+  assert.equal(verifyLinkIn(help([{ description: "Open", url: "https://example.com/validate?a=1" }])), "https://example.com/validate?a=1")
+  // another error's Help link (an API to enable) is not a way to verify
+  assert.equal(verifyLinkIn(help([{ description: "Enable the API", url: "https://console.developers.google.com/apis/x" }]).replace("VALIDATION_REQUIRED", "SERVICE_DISABLED")), "")
+})
+
+test("verifyRefused: a model call's refusal with no link never sends the user to run agy in a terminal", () => {
+  const request = verifyRefused("", { request: true, google: "PERMISSION_DENIED (code 403):  Verify\n your account." })
+  assert.match(request, /this Google account needs to be verified, and agy passed on no link/)
+  assert.match(request, /Google: "PERMISSION_DENIED \(code 403\): Verify your account\."/)
+  assert.doesNotMatch(request, /run `agy` in a terminal/)
+  assert.match(verifyRefused(""), /open the Antigravity app, or run `agy` in a terminal/)
+  const link = "https://accounts.google.com/v?a=1"
+  assert.ok(verifyRefused(link, { request: true }).includes(`this Google account needs to be verified: open ${link} in a browser`))
+  assert.ok(verifyAskedAtSignIn("Error: Eligibility check failed: Verify your account to continue."))
+  assert.ok(!verifyAskedAtSignIn("\n⚠ Verification Required\n"))
 })

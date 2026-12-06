@@ -21,6 +21,15 @@ const posixOnly = process.platform !== "win32" && process.getuid?.() !== 0
 
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
 const card = (id, expiresAt, state = "available") => ({ id, state, issuedAt: "2026-11-17T13:01:36.820Z", expiresAt, sourceLabel: "Invite reward" })
+// cardsOf drops a card whose expiry has passed, by the real clock, so a card a
+// check expects to be offered expires relative to now, never on a fixed date:
+// "2026-12-05T00:00:00Z" did, and every check of the button went red that
+// midnight UTC. SOON and LATER are days apart and days ahead, so neither a slow
+// run nor any time zone brings either one to the edge.
+const DAY = 86_400_000
+const inDays = (n) => new Date(Date.now() + n * DAY).toISOString()
+const SOON = inDays(12)
+const LATER = inDays(24)
 const nap = async () => {}
 
 // The answer the vendor gives a spend that landed.
@@ -50,7 +59,7 @@ const reads = (path) => calls.filter((c) => c.method === "GET" && c.url.includes
 
 // wire answers the reads the plugin makes around a spend, in one place, so a
 // check below only says what it is changing about the spend itself.
-function wire({ cards = [card("c2", "2026-12-05T00:00:00Z"), card("c1", "2026-12-17T00:00:00Z")], spend, operation } = {}) {
+function wire({ cards = [card("c2", SOON), card("c1", LATER)], spend, operation } = {}) {
   return stub((call, n) => {
     if (call.url.endsWith("/api/v1/workspaces/current")) return json(200, { activeWorkspaceId: "w1" })
     if (call.url.includes("/billing/preflight")) {
@@ -219,7 +228,7 @@ test("the count is the cards the list holds, and the button names the first to r
   wire()
   const u = await (await plugin()).auth.usage(signedIn)
   assert.equal(u.resets.count, 2)
-  assert.equal(u.resets.until, "2026-12-05T00:00:00.000Z")
+  assert.equal(u.resets.until, SOON)
   assert.equal(u.actions.length, 2)
   assert.equal(u.actions[0].id, "use-reset")
   assert.equal(u.actions[1].id, "reset-cards-help")
@@ -231,13 +240,13 @@ test("the count is the cards the list holds, and the button names the first to r
   assert.match(u.actions[0].label, /用一张重置卡/)
   assert.match(u.actions[0].confirm, /Spend 1 of the 2 reset cards/)
   assert.match(u.actions[0].confirm, /将用掉 2 张重置卡中的 1 张/)
-  assert.match(u.actions[0].confirm, /2026-12-05/)
+  assert.ok(u.actions[0].confirm.includes(SOON.slice(0, 10)), u.actions[0].confirm)
   assert.equal(u.windows.length, 1)
   assert.equal(u.signIn, "kept")
 })
 
 test("the confirm stays inside magpie's 300 characters however many cards there are", async () => {
-  const many = Array.from({ length: 100 }, (_, i) => card(`c${i}`, `2027-01-${String((i % 28) + 1).padStart(2, "0")}T00:00:00Z`))
+  const many = Array.from({ length: 100 }, (_, i) => card(`c${i}`, inDays((i % 28) + 1)))
   wire({ cards: many })
   const u = await (await plugin()).auth.usage(signedIn)
   assert.equal(u.actions[0].confirm.length <= 300, true, `confirm was ${u.actions[0].confirm.length}`)
@@ -658,7 +667,7 @@ test("the workspace a spend targets is read fresh, not taken from the usage cach
   wire()
   const hooks = await plugin()
   await hooks.auth.usage(signedIn) // fills the cache with w1
-  wire({ cards: [card("c2", "2026-12-05T00:00:00Z")] })
+  wire({ cards: [card("c2", SOON)] })
   let current = "w1"
   const inner = globalThis.fetch
   globalThis.fetch = async (url, init = {}) => {

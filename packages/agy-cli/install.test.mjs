@@ -221,6 +221,23 @@ test.if(unix)("only the plugin's own copy is kept current, and not when the user
   expect(installedVersion(bin)).toBe("1.6.0")
 })
 
+// The copy is what pickAgy falls back to where the user's agy is too old
+// for this plugin (install.mjs). A copy that is too old itself stands in
+// for nothing, so not being the agy in use can't be why it is left old:
+// a machine whose own agy never brings itself up (a shadowing `agy` on
+// PATH) would then never have a copy it can use, and would say only that
+// its agy is older than this plugin runs.
+test.if(unix)("a copy too old to stand in for the user's agy is brought up, not left", async () => {
+  const bin = path.join(root, "agy")
+  release("1.5.19")
+  await installAgy({ bin, platform: "linux_amd64" })
+  fs.writeFileSync(`${bin}.version`, "1.5.17\n")
+  release("1.6.0")
+  expect(await updateOwnAgy({ bin, platform: "linux_amd64", env: {}, used: "/usr/local/bin/agy" })).toBe("updated")
+  expect(installedVersion(bin)).toBe("1.6.0")
+  expect(Bun.spawnSync([bin]).stdout.toString()).toContain("agy 1.6.0")
+})
+
 // Both ways a release arrives (the binary inside its archive, or a raw
 // file) are written through a handle whose close the installer awaits
 // before the staged binary is run or renamed: a WriteStream's `finish`

@@ -17,6 +17,12 @@
 // A request whose history Vibe has (the turn it answered, then the user's
 // new message) is prompted with the new message alone; any other is a
 // fresh session, prompted with the whole conversation rendered as text.
+//
+// Each response reports the tokens of Vibe's model calls since the one
+// before it, read from the usage_update Vibe sends after each call (its
+// session's running totals), so a response that ends with tool calls has
+// its calls' input, output and cache too, and the turn's last response
+// only what is left of the turn's.
 import fs from "node:fs"
 import net from "node:net"
 import os from "node:os"
@@ -90,6 +96,14 @@ function mcpContent(block) {
   return { content: out, isError: block?.is_error === true }
 }
 
+// METERED are the counts a session's usage_update keeps running totals of
+// (vibe/acp/agent.py _send_usage_update: stats.session_prompt_tokens,
+// session_completion_tokens, session_cached_tokens), by the names the
+// Writer takes.
+const METERED = { input: "promptTokens", output: "completionTokens", cachedRead: "cachedTokens" }
+const ZERO = () => ({ input: 0, output: 0, cachedRead: 0 })
+const count = (v) => Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0
+
 const ALLOW = (p) => ({ outcome: { outcome: "selected", optionId: (p.options || []).find((o) => o.kind === "allow_once")?.optionId ?? "allow_once" } })
 const REJECT = (p) => ({ outcome: { outcome: "selected", optionId: (p.options || []).find((o) => o.kind === "reject_once")?.optionId ?? "reject_once" } })
 const CANCELLED = { outcome: { outcome: "cancelled" } }
@@ -114,6 +128,9 @@ class Turn {
     this.yieldTimer = null
     this.waitTimer = null
     this.nonce = randomBytes(4).toString("hex")
+    // the session's totals when the turn began, what Vibe's own usage for
+    // the turn (session/prompt's) is counted from
+    this.base = { ...conv.billed }
   }
 
   emit(kind, ...args) {
@@ -228,7 +245,9 @@ class Turn {
       this.bridge.byToolUse.set(call.toolUseId, { turn: this, id })
       this.emit("toolUse", call.toolUseId, call.name, call.input)
     }
-    this.emit("end", "tool_use", {})
+    // the calls that led here: Vibe made them for this response, and a
+    // response without them reads as a prompt of nothing (no cache)
+    this.emit("end", "tool_use", this.conv.bill())
     this.sink = null
     this.waitTimer = setTimeout(() => this.cancel("the client didn't send the tool results in time"), this.bridge.toolWaitMs)
     this.waitTimer.unref?.()
@@ -261,10 +280,15 @@ class Turn {
 
   finish(result) {
     if (this.done) return
-    const u = result?.usage || {}
+    const u = result?.usage
     this.#end()
     const reason = result?.stopReason === "max_tokens" ? "max_tokens" : result?.stopReason === "refusal" ? "refusal" : "end_turn"
-    this.emit("end", reason, { input: u.inputTokens ?? 0, output: u.outputTokens ?? 0 })
+    // Vibe's usage is the whole turn's: what this turn's responses that
+    // ended with tool calls reported of it is taken off
+    const upTo = u && typeof u === "object"
+      ? { input: this.base.input + count(u.inputTokens), output: this.base.output + count(u.outputTokens), cachedRead: this.base.cachedRead + count(u.cachedReadTokens) }
+      : this.conv.meter
+    this.emit("end", reason, { ...this.conv.bill(upTo), cachedWrite: count(u?.cachedWriteTokens) })
     this.conv.turnEnded(this, true)
   }
 
@@ -307,6 +331,29 @@ class Conv {
     this.seen = null // {count, hash} of the messages Vibe has answered
     this.turn = null
     this.used = Date.now()
+    // agent: the client gave it tools; wentOn: a later message of it was
+    // prompted in the session Vibe had (see Bridge.reap)
+    this.agent = false
+    this.wentOn = false
+    this.meter = ZERO() // the session's totals, as Vibe last said them
+    this.billed = ZERO() // how much of them the responses have reported
+  }
+
+  // metered takes a usage_update's running totals for the session.
+  metered(meta) {
+    if (!meta || typeof meta !== "object") return
+    for (const [k, name] of Object.entries(METERED)) this.meter[k] = Math.max(this.meter[k], count(meta[name]))
+  }
+
+  // bill is what of the session's totals up to upTo no response has
+  // reported yet, and is reported now.
+  bill(upTo = this.meter) {
+    const out = {}
+    for (const k of Object.keys(METERED)) {
+      out[k] = Math.max(0, count(upTo?.[k]) - this.billed[k])
+      this.billed[k] += out[k]
+    }
+    return out
   }
 
   turnEnded(turn, ok, error) {
@@ -321,6 +368,12 @@ class Conv {
       // cancelled (session/cancel) or refused leaves it running.
       if (error && !(error instanceof AcpError)) this.kill()
     }
+  }
+
+  // lasting is how much the conversation is worth keeping: 2 when it has
+  // gone on, 1 an agent's, 0 an ask made once (a title, a suggestion)
+  lasting() {
+    return this.wentOn ? 2 : this.agent ? 1 : 0
   }
 
   kill() {
@@ -371,10 +424,31 @@ class Conv {
       // Vibe's documented opt-out of the usage and tool events it sends
       // Mistral's datalake; the turns themselves are untouched
       VIBE_ENABLE_TELEMETRY: "false",
+      // Vibe runs in an empty folder of its own, on the computer magpie runs
+      // on, and the client's tools may run on another (a WSL agent's, while
+      // vibe-acp is a Windows program). Vibe's project context would tell
+      // the model that folder's path as the project's ("Absolute path:
+      // C:\Users\...\Temp\mistral-vibe-..."): the client's instructions
+      // say where it works instead
+      VIBE_INCLUDE_PROJECT_CONTEXT: "false",
+      // Vibe's own setting (include_commit_signature, on by default) for the
+      // part of its system prompt that has every git commit end "Generated
+      // by Mistral Vibe." and "Co-Authored-By: Mistral Vibe". The commits
+      // are the client's, made with its tools, and the client's own
+      // instructions say how it signs them (CyberCaius on Discord: an agent
+      // with co-authoring turned off still got Vibe's trailer)
+      VIBE_INCLUDE_COMMIT_SIGNATURE: "false",
       VIBE_ENABLED_TOOLS: JSON.stringify(["host_*"]),
       ...(tools.list.length ? {
+        // the tools' fingerprint is in args so Vibe's tool cache tells two
+        // lists apart: Vibe keeps a stdio server's tools/list for a day
+        // under the server's config with its env values left out
+        // (_server_fingerprint in vibe/app_server/_mcp_auth.py), and the
+        // control port and token are all that differs between two
+        // conversations' servers. Without it a conversation got the tools of
+        // the first one Vibe cached, and a tool only it has was never called
         VIBE_MCP_SERVERS: JSON.stringify([{
-          name: "host", transport: "stdio", command: process.execPath, args: [MCP_SERVER],
+          name: "host", transport: "stdio", command: process.execPath, args: [MCP_SERVER, tools.fingerprint],
           env: { VIBE_BRIDGE_CONTROL_PORT: String(control.address().port), VIBE_BRIDGE_TOKEN: token },
           tool_timeout_sec: Math.ceil(b.toolWaitMs / 1000) + 60, startup_timeout_sec: 30,
         }]),
@@ -387,6 +461,18 @@ class Conv {
     const conn = new AcpConnection(child, {
       onNotify: (method, p) => {
         if (method !== "session/update") return
+        // Vibe's options changed (a catalog that landed, another profile):
+        // taken whenever they come, a turn running or not
+        if (p.update?.sessionUpdate === "config_option_update") {
+          if (p.sessionId === this.sessionId && Array.isArray(p.update.configOptions)) this.configured(p.update.configOptions)
+          return
+        }
+        // the session's running totals, after each model call: taken
+        // whenever they come, while a turn waits on the client's tools too
+        if (p.update?.sessionUpdate === "usage_update") {
+          if (p.sessionId === this.sessionId) this.metered(p.update._meta)
+          return
+        }
         const t = this.turn
         if (t && p.sessionId === t.sessionId) t.onUpdate(p.update || {})
       },
@@ -444,24 +530,54 @@ class Conv {
     }
     const s = await conn.request("session/new", { cwd: this.proc.cwd, mcpServers: [] }, 60_000)
     this.sessionId = s.sessionId
-    this.config = Array.isArray(s.configOptions) ? s.configOptions : []
+    this.opened = Date.now()
     this.seen = null
-    this.bridge.offered(this.config)
+    // a new session's totals start at nothing
+    this.meter = ZERO()
+    this.billed = ZERO()
+    this.configured(Array.isArray(s.configOptions) ? s.configOptions : [])
     await this.setOption("mode", "ask")
+  }
+
+  // configured takes the session's options as vibe-acp last said them, and
+  // the models they offer.
+  configured(options) {
+    this.config = options
+    this.bridge.offered(options)
   }
 
   option(id) {
     return this.config?.find((o) => o.id === id) ?? null
   }
 
+  // setModel sets the session's model. vibe-acp downloads the account's
+  // catalog a few seconds after its first session/new, and only then knows
+  // most of the account's models: one it refuses before that is asked for
+  // again once the catalog is there, while the session is young enough
+  // for it to come.
+  async setModel(model, apiKey) {
+    try {
+      await this.setOption("model", model)
+    } catch (error) {
+      const offered = this.option("model")?.options?.some((x) => x.value === model)
+      if (!(error instanceof AcpError) || offered || this.bridge.hasCatalog(apiKey)) throw error
+      if (!(await this.bridge.waitCatalog(apiKey, this.opened + this.bridge.catalogWaitMs))) throw error
+      await this.setOption("model", model)
+    }
+  }
+
+  // setOption sets one of the session's options. A model the session
+  // didn't offer is still asked for: vibe-acp resolves the name against
+  // the account's catalog (downloaded after session/new, aliases
+  // included) and refuses one it doesn't have.
   async setOption(id, value) {
     const o = this.option(id)
     if (!o || o.currentValue === value) return
-    if (Array.isArray(o.options) && !o.options.some((x) => x.value === value)) {
+    if (id !== "model" && Array.isArray(o.options) && !o.options.some((x) => x.value === value)) {
       throw new AcpError(-31002, `${id} ${value} isn't offered (${o.options.map((x) => x.value).join(", ")})`)
     }
     const r = await this.proc.conn.request("session/set_config_option", { sessionId: this.sessionId, configId: id, value }, 30_000)
-    if (Array.isArray(r?.configOptions)) this.config = r.configOptions
+    if (Array.isArray(r?.configOptions)) this.configured(r.configOptions)
     else o.currentValue = value
   }
 
@@ -497,15 +613,23 @@ function watch(turn, writer, signal) {
 }
 
 export class Bridge {
-  constructor({ findAcp, vibeHome, version = "0.1.0", extraEnv = {}, maxProcs, idleMs, toolWaitMs, batchMs, onOffered } = {}) {
+  constructor({ findAcp, vibeHome, version = "0.1.0", extraEnv = {}, maxProcs, idleMs, keepMs, toolWaitMs, batchMs, catalogWaitMs, onOffered } = {}) {
     this.findAcp = findAcp
     this.vibeHome = vibeHome
     this.version = version
     this.extraEnv = extraEnv
     this.maxProcs = num(maxProcs, 8)
     this.idleMs = num(idleMs, 10 * 60_000)
+    // a conversation that goes on, or an agent's, waits longer: its next
+    // message continues the session, which Vibe's prompt cache is keyed
+    // to (x-affinity); a new session reads only Vibe's own system prompt
+    // from the cache, ~3.2K tokens, and the whole conversation again
+    // (CyberCaius on Discord: 40.1K in, 7.97% read)
+    this.keepMs = Math.max(this.idleMs, num(keepMs, 60 * 60_000))
     this.toolWaitMs = num(toolWaitMs, 30 * 60_000)
     this.batchMs = num(batchMs, 150)
+    // Vibe gives its catalog download 15s (MODEL_CATALOG_FETCH_TIMEOUT_S)
+    this.catalogWaitMs = num(catalogWaitMs, 15_000)
     this.onOffered = onOffered
     this.convs = new Map()
     this.byToolUse = new Map()
@@ -518,20 +642,45 @@ export class Bridge {
     if (m && Array.isArray(m.options)) this.onOffered?.(m.options)
   }
 
+  // hasCatalog is whether vibe-acp has the account's model catalog in the
+  // plugin's VIBE_HOME (vibe/core/model_catalog/cache.py), under the key's
+  // principal (vibe/core/platform_auth/_api_key.py).
+  hasCatalog(apiKey) {
+    try {
+      const entries = JSON.parse(fs.readFileSync(path.join(this.vibeHome, "model_catalog_cache.json"), "utf8"))
+      return Boolean(entries?.[hash(apiKey).slice(0, 32)]?.payload)
+    } catch {
+      return false
+    }
+  }
+
+  // waitCatalog waits until the account's catalog is there, or the
+  // deadline: whether it came.
+  async waitCatalog(apiKey, deadline) {
+    for (;;) {
+      if (this.hasCatalog(apiKey)) return true
+      if (Date.now() >= deadline) return false
+      await new Promise((r) => setTimeout(r, Math.min(250, Math.max(1, deadline - Date.now()))))
+    }
+  }
+
   reap(now = Date.now()) {
     for (const [key, c] of this.convs) {
-      if (!c.turn && now - c.used > this.idleMs) {
+      if (!c.turn && now - c.used > (c.lasting() ? this.keepMs : this.idleMs)) {
         c.kill()
         this.convs.delete(key)
       }
     }
   }
 
-  // room makes room for one more vibe-acp: the one idle longest goes.
+  // room makes room for one more vibe-acp: of the idle ones, an ask made
+  // once goes before an agent's conversation, and that before one that
+  // went on; the one idle longest of them. A client's side asks (titles,
+  // suggestions: two a turn) never push its conversation out.
   #room() {
     const live = [...this.convs.values()].filter((c) => c.proc)
     if (live.length < this.maxProcs) return
-    const idle = live.filter((c) => !c.turn).sort((a, b) => a.used - b.used)
+    const idle = live.filter((c) => !c.turn).sort((a, b) => a.lasting() - b.lasting() || a.used - b.used)
     if (idle[0]) idle[0].kill()
   }
 
@@ -601,8 +750,10 @@ export class Bridge {
         prompt = freshPrompt(body, tools)
       } else {
         prompt = nextPrompt(messages.slice(seen.count + 1))
+        conv.wentOn = true
       }
-      if (model) await conv.setOption("model", model)
+      if (tools.list.length) conv.agent = true
+      if (model) await conv.setModel(model, apiKey)
       const level = conv.thinkingFor(effort)
       if (level) await conv.setOption("thinking", level)
       const turn = new Turn(this, conv, conv.sessionId, writer, messages, tools)

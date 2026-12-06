@@ -158,9 +158,18 @@ describe("exclusive ledger updates", () => {
 
     const old = new Date(Date.now() - LOCK_STALE_MS - 2000)
     utimesSync(lockPath, old, old)
-    const t1 = performance.now()
-    expect((await chat(p)).res.status).toBe(200)
-    expect(performance.now() - t1).toBeLessThan(200)
+    // The lock waits for a peer only in Atomics.wait, so a stale record that
+    // isn't removed at once shows as a wait here, however loaded the machine
+    // (a time bound went red on CI at 283ms, #1948).
+    const wait = Atomics.wait
+    let waits = 0
+    Atomics.wait = (...args) => (waits++, wait(...args))
+    try {
+      expect((await chat(p)).res.status).toBe(200)
+    } finally {
+      Atomics.wait = wait
+    }
+    expect(waits).toBe(0)
     expect(existsSync(lockPath)).toBe(false)
     // The charge that waited out the fresh record was kept, not dropped.
     expect(store.remaining(auth.metadata.userId)).toBe(4998)

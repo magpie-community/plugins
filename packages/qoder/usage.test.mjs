@@ -64,7 +64,7 @@ test("a refused device token is rotated, saved, and the usage read with it", asy
       { name: "Credits", used: 25, display: "25 / 100 credits", amount: 25, limit: 100, unit: "credits", aside: true },
       { name: "Add-on credits", used: 20, display: "10 / 50 credits", amount: 10, limit: 50, unit: "credits", aside: true },
       { name: "Shared credits", used: 50, display: "10 / 20 credits", amount: 10, limit: 20, unit: "credits", aside: true },
-      { name: "Team", used: 20, display: "2 / 10 credits", amount: 2, limit: 10, unit: "credits" },
+      { name: "Team", used: 20, display: "2 / 10 credits", amount: 2, limit: 10, unit: "credits", aside: true },
     ],
     signIn: "kept",
   })
@@ -116,7 +116,7 @@ test("snake_case fields, an expiry, units, and pools too thin to show", () => {
     until: "2026-10-01T00:00:00.000Z",
     windows: [
       { name: "Credits", used: 75, display: "1.5e+06 / 2e+06 tokens", amount: 1500000, limit: 2000000, unit: "tokens", resetsAt: "2026-10-01T00:00:00.000Z" },
-      { name: "Dedicated credits", used: 100, display: "9 / 5 credits", amount: 9, limit: 5, unit: "credits" },
+      { name: "Dedicated credits", used: 100, display: "9 / 5 credits", amount: 9, limit: 5, unit: "credits", aside: true },
     ],
   })
   expect(_internal.when("2026-10-01T08:00:00+08:00")).toBe("2026-10-01T00:00:00.000Z")
@@ -194,6 +194,7 @@ test("one pool alone is shown as before, with nothing set aside", () => {
     },
   })
   expect(u.windows).toEqual([{ name: "Add-on credits", used: (100 * 7) / 600, display: "7 / 600 credits", amount: 7, limit: 600, unit: "credits" }])
+  expect(u.plan).toBe("Free")
 })
 
 test("pools in different units are not added up", () => {

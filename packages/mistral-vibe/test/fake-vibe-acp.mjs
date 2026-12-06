@@ -12,11 +12,32 @@
 //   ASKBASH               ask to run bash, and answer what was chosen
 //   LIMIT                 fail as an exhausted Vibe allowance
 //   SLOW                  wait for session/cancel
+//   CACHE <in> <read> <write>
+//                         answer "cached", reporting that much input,
+//                         of it read from and written to the prompt cache
+//
+// As vibe-acp 3.2.0 does, each model call adds its tokens to the session's
+// running totals and sends them in a usage_update (_meta promptTokens,
+// completionTokens, cachedTokens), and session/prompt's usage is the
+// turn's: the totals' growth since it began. TOOL makes two calls, one
+// that calls the tool (1000 in, 600 of it cached, 20 out) and one that
+// answers (1100 in, 1000 cached, 4 out); every other answer one call of
+// 10 in and 3 out. With VIBE_BRIDGE_STUB_LATE_USAGE set, the tool call's
+// usage_update comes only once the tool's question is answered.
 //
 // Each message in and out is appended to VIBE_BRIDGE_STUB_LOG as JSON.
+//
+// VIBE_BRIDGE_STUB_CATALOG names a file holding the account's model
+// catalog ({models: [...]}, Mistral's /model-catalog body). As vibe-acp
+// 3.2.0 does, the first session/new without a catalog cached in VIBE_HOME
+// offers the two built-in models, and the catalog is written to
+// VIBE_HOME/model_catalog_cache.json VIBE_BRIDGE_STUB_CATALOG_MS later,
+// with no config_option_update unless VIBE_BRIDGE_STUB_CATALOG_NOTIFY is
+// set. From then on its models are offered instead of the built-in ones.
 import fs from "node:fs"
+import path from "node:path"
 import { spawn } from "node:child_process"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 
 const LOG = process.env.VIBE_BRIDGE_STUB_LOG || ""
 const log = (entry) => {
@@ -39,13 +60,52 @@ const MODELS = [
   { value: "mistral-large-4-0", name: "Mistral Large 4", description: "mistral-large-4-0", _meta: { thinking_levels: ["low", "medium", "high"] } },
 ]
 
+// The account's catalog, as Vibe keeps it (keyed_json_cache.py), under
+// the key's principal (sha256, 32 hex digits).
+const CATALOG = process.env.VIBE_BRIDGE_STUB_CATALOG || ""
+const CACHE = path.join(process.env.VIBE_HOME || ".", "model_catalog_cache.json")
+const principal = createHash("sha256").update(process.env.MISTRAL_API_KEY || "").digest("hex").slice(0, 32)
+let catalog = null // the catalog's models as model options, once there is one
+let aliases = new Map() // a catalog alias → its model's id
+function loadCatalog() {
+  try {
+    const payload = JSON.parse(fs.readFileSync(CACHE, "utf8"))[principal]?.payload
+    if (!payload) return
+    // vibe/core/config/layers/model_catalog.py and acp/utils.py
+    const kept = payload.models.filter((e) => e.requires == null && (e.provider == null || e.provider === "mistral") && e.capabilities?.function_calling)
+    catalog = kept.map((e) => ({ value: e.id, name: e.label, description: e.id,
+      _meta: { thinking_levels: (e.parameters?.reasoning ?? ["off"]).map((l) => (l === "none" ? "off" : l)) } }))
+    aliases = new Map(kept.flatMap((e) => (e.aliases || []).map((a) => [a, e.id])))
+  } catch {}
+}
+loadCatalog()
+let fetching = false
+function fetchCatalog(sessionId) {
+  if (!CATALOG || catalog || fetching) return
+  fetching = true
+  setTimeout(() => {
+    let entries = {}
+    try { entries = JSON.parse(fs.readFileSync(CACHE, "utf8")) } catch {}
+    entries[principal] = { stored_at_timestamp: Math.floor(Date.now() / 1000), payload: JSON.parse(fs.readFileSync(CATALOG, "utf8")) }
+    fs.writeFileSync(CACHE + ".tmp", JSON.stringify(entries))
+    fs.renameSync(CACHE + ".tmp", CACHE)
+    loadCatalog()
+    log({ kind: "catalog", models: catalog.map((m) => m.value) })
+    if (process.env.VIBE_BRIDGE_STUB_CATALOG_NOTIFY) {
+      const s = sessions.get(sessionId)
+      if (s) update(sessionId, { sessionUpdate: "config_option_update", configOptions: configOf(s) })
+    }
+  }, Number(process.env.VIBE_BRIDGE_STUB_CATALOG_MS || 0)).unref?.()
+}
+const models = () => catalog ?? MODELS
+
 const sessions = new Map()
 function configOf(s) {
-  const model = MODELS.find((m) => m.value === s.model)
+  const model = models().find((m) => m.value === s.model) ?? MODELS.find((m) => m.value === s.model)
   return [
     { id: "mode", name: "Session Mode", category: "mode", type: "select", currentValue: s.mode, options: [
       { value: "ask", name: "Ask" }, { value: "accept-edits", name: "Accept Edits" }, { value: "auto-approve", name: "Auto Approve" }] },
-    { id: "model", name: "Model", category: "model", type: "select", currentValue: s.model, options: MODELS },
+    { id: "model", name: "Model", category: "model", type: "select", currentValue: s.model, options: models() },
     { id: "thinking", name: "Thinking", category: "thought_level", type: "select", currentValue: s.thinking,
       options: model._meta.thinking_levels.map((v) => ({ value: v, name: v })) },
   ]
@@ -94,14 +154,42 @@ async function prompt(id, p) {
   const text = (p.prompt || []).filter((b) => b.type === "text").map((b) => b.text).join("\n")
   log({ kind: "prompt", sessionId: p.sessionId, text, images: (p.prompt || []).filter((b) => b.type === "image").length, model: s.model, thinking: s.thinking, mode: s.mode })
   const last = text.trim().split("\n").filter((l) => l.trim()).pop() || ""
-  const done = (outputTokens = 3) => send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { totalTokens: 10 + outputTokens, inputTokens: 10, outputTokens } } })
+  s.used ??= { prompt: 0, completion: 0, cached: 0 }
+  const start = { ...s.used }
+  // a model call: its tokens added to the session's totals, which Vibe
+  // sends in a usage_update (vibe/acp/agent.py _send_usage_update)
+  const step = (prompt, completion, cached = 0) => {
+    s.used.prompt += prompt
+    s.used.completion += completion
+    s.used.cached += cached
+  }
+  const meter = () => update(p.sessionId, { sessionUpdate: "usage_update", used: s.used.prompt, size: 262144,
+    _meta: { steps: 1, promptTokens: s.used.prompt, completionTokens: s.used.completion, cachedTokens: s.used.cached, totalTokens: s.used.prompt + s.used.completion } })
+  // the turn's end, its usage what the totals grew by since it began
+  // (vibe/acp/agent.py _usage)
+  const done = (call = [10, 3, 0]) => {
+    step(...call)
+    meter()
+    const inputTokens = s.used.prompt - start.prompt
+    const outputTokens = s.used.completion - start.completion
+    const cached = s.used.cached - start.cached
+    send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { totalTokens: inputTokens + outputTokens, inputTokens, outputTokens, ...(cached ? { cachedReadTokens: cached } : {}) } } })
+  }
   s.cancel = null
   if (last.startsWith("SAY ")) {
     update(p.sessionId, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking it over" } })
     const words = last.slice(4).split(/(?<= )/)
     for (const w of words) update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: w } })
-    update(p.sessionId, { sessionUpdate: "usage_update", used: 13, size: 262144, _meta: { promptTokens: 10, completionTokens: 3 } })
     return done()
+  }
+  const cache = /^CACHE (\d+) (\d+) (\d+)$/.exec(last)
+  if (cache) {
+    const [input, read, write] = cache.slice(1).map(Number)
+    update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "cached" } })
+    return send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: {
+      totalTokens: input + 2, inputTokens: input, outputTokens: 2,
+      cachedReadTokens: read, cachedWriteTokens: write,
+    } } })
   }
   if (last === "LIMIT") {
     return send({ jsonrpc: "2.0", id, error: { code: -31001, message: "You're out of Vibe allowance.", data: { reason: "usage_limit", resetAt: new Date(Date.now() + 3600_000).toISOString() } } })
@@ -129,7 +217,12 @@ async function prompt(id, p) {
     update(p.sessionId, { sessionUpdate: "tool_call", toolCallId: runId, title: "run_typescript", kind: "other", status: "in_progress", rawInput: { code: `return await tools.mcp_host.${safe}(${m[2]})` }, _meta: { tool_name: "run_typescript", effect_kind: "tool" } })
     const callId = "effect-" + randomUUID()
     update(p.sessionId, { sessionUpdate: "tool_call", toolCallId: callId, title: `mcp_host.${safe}`, kind: "other", status: "in_progress", rawInput: args, _meta: { tool_name: `mcp_host.${safe}`, effect_kind: "tool" } })
+    // the call that made the program: its stats come with its tool calls
+    step(1000, 20, 600)
+    const late = !!process.env.VIBE_BRIDGE_STUB_LATE_USAGE
+    if (!late) meter()
     const answer = await ask("session/request_permission", { sessionId: p.sessionId, toolCall: { toolCallId: callId }, options: OPTIONS })
+    if (late) meter()
     log({ kind: "permission", tool: safe, answer })
     if (answer.outcome?.optionId !== "allow_once") {
       update(p.sessionId, { sessionUpdate: "tool_call_update", toolCallId: callId, status: "failed", rawOutput: { type: "failure", content: "denied" } })
@@ -143,7 +236,7 @@ async function prompt(id, p) {
     update(p.sessionId, { sessionUpdate: "tool_call_update", toolCallId: callId, status: "completed", rawOutput: { type: "success", content: out } })
     update(p.sessionId, { sessionUpdate: "tool_call_update", toolCallId: runId, status: "completed", rawOutput: { type: "success", content: out } })
     update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `RESULT: ${out}${r.result?.isError ? " (error)" : ""}` } })
-    return done()
+    return done([1100, 4, 1000])
   }
   update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } })
   done()
@@ -177,18 +270,21 @@ function handle(m) {
         return send({ jsonrpc: "2.0", id: m.id, error: { code: -32000, message: "Authentication required" } })
       }
       const sessionId = randomUUID()
-      const s = { model: "mistral-medium-3.5", thinking: "high", mode: "accept-edits" }
+      const first = models()[0]
+      const s = { model: first.value, thinking: first._meta.thinking_levels.at(-1), mode: "accept-edits" }
       sessions.set(sessionId, s)
       if (process.env.VIBE_MCP_SERVERS) startMcp()
-      return send({ jsonrpc: "2.0", id: m.id, result: { sessionId, modes: { currentModeId: s.mode, availableModes: [] }, configOptions: configOf(s) } })
+      send({ jsonrpc: "2.0", id: m.id, result: { sessionId, modes: { currentModeId: s.mode, availableModes: [] }, configOptions: configOf(s) } })
+      return fetchCatalog(sessionId)
     }
     case "session/set_config_option": {
       const s = sessions.get(p.sessionId)
       if (!s) return send({ jsonrpc: "2.0", id: m.id, error: { code: -32602, message: "no such session" } })
       if (p.configId === "model") {
-        const model = MODELS.find((x) => x.value === p.value)
+        // the app server resolves the name, a catalog alias included
+        const model = models().find((x) => x.value === (aliases.get(p.value) ?? p.value))
         if (!model) return send({ jsonrpc: "2.0", id: m.id, error: { code: -31002, message: `invalid model ${p.value}` } })
-        s.model = p.value
+        s.model = model.value
         if (!model._meta.thinking_levels.includes(s.thinking)) s.thinking = model._meta.thinking_levels.at(-1)
       } else if (p.configId === "thinking") s.thinking = p.value
       else if (p.configId === "mode") s.mode = p.value

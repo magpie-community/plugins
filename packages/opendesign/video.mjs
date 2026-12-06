@@ -6,7 +6,7 @@ const CHAT = `${ORIGIN}/v1`
 const MAX_UPLOAD = 50 * 1024 * 1024
 const MAX_IMAGES = 5
 const IMAGE_MIMES = new Set(["image/jpeg", "image/png", "image/webp"])
-const ROLES = new Set(["first_frame", "reference"])
+const ROLES = new Set(["first_frame", "last_frame", "reference"])
 const COST = { input: 0, output: 0, cache: { read: 0, write: 0 } }
 const SUBMIT_ATTEMPTS = 3
 const RETRY_STATUSES = new Set([502, 503, 504])
@@ -234,13 +234,19 @@ function allReferences(body) {
   return out
 }
 
+// Open Design's task API takes the roles first_frame, last_frame and
+// reference. Its docs give Seedance and Wan one first frame only ("首尾帧
+// 暂未开放"), so those keep the first_frame-only check below; MAGI-2 and a
+// model only the account's catalog names take a last frame, and Open
+// Design's own answer decides the rest.
 function checkRole(ref) {
-  if (ref.role === "last_frame") throw fail(400, "Open Design video generation does not support a last_frame image")
-  if (!ROLES.has(ref.role)) throw fail(400, "reference image role must be first_frame or reference")
+  if (!ROLES.has(ref.role)) throw fail(400, "reference image role must be first_frame, last_frame or reference")
 }
 
 function checkCounts(model, spec, refs) {
   if (refs.filter((ref) => ref.role === "first_frame").length > 1) throw fail(400, "a video takes at most one first_frame image")
+  if (refs.filter((ref) => ref.role === "last_frame").length > 1) throw fail(400, "a video takes at most one last_frame image")
+  if (spec?.images === 1 && refs.some((ref) => ref.role === "last_frame")) throw fail(400, `${model} takes no last_frame image on Open Design, only a first_frame image (input_reference); MAGI-2 takes both`)
   const max = spec?.images ?? MAX_IMAGES
   if (refs.length > max) throw fail(400, `${model} accepts at most ${max} reference image${max === 1 ? "" : "s"}`)
   if (spec?.images === 1 && refs.some((ref) => ref.role !== "first_frame")) throw fail(400, `${model} accepts only a first_frame image (input_reference)`)

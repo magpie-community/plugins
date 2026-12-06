@@ -418,3 +418,64 @@ for (const outcome of ["abort", "close"]) {
     expect(getEventListeners(ac.signal, "abort")).toHaveLength(0)
   })
 }
+
+test("openH2: keepalive pings fire periodically and clean up on session close", async () => {
+  const prevInterval = H2.pingInterval
+  const prevTimeout = H2.pingTimeout
+  H2.pingInterval = 25
+  H2.pingTimeout = 200
+  const server = http2.createServer()
+  let pings = 0
+  server.on("stream", (stream) => {
+    stream.respond({ ":status": 200, "content-type": "application/connect+proto" })
+  })
+  await new Promise((r) => server.listen(0, "127.0.0.1", r))
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`
+    const o = await openH2(base, headers)
+    expect(o.status).toBe(200)
+    const realPing = o.session.ping.bind(o.session)
+    o.session.ping = (...args) => {
+      pings++
+      return realPing(...args)
+    }
+    await until(() => pings >= 2)
+    o.req.close()
+    o.session.close()
+    await until(() => o.session.closed)
+    const afterClose = pings
+    await new Promise((r) => setTimeout(r, 80))
+    expect(pings).toBe(afterClose)
+  } finally {
+    H2.pingInterval = prevInterval
+    H2.pingTimeout = prevTimeout
+    await new Promise((r) => server.close(r))
+  }
+})
+
+test("openH2: keepalive ping timeout destroys the session", async () => {
+  const prevInterval = H2.pingInterval
+  const prevTimeout = H2.pingTimeout
+  H2.pingInterval = 20
+  H2.pingTimeout = 40
+  const server = http2.createServer()
+  server.on("session", (s) => s.on("error", () => {}))
+  server.on("stream", (stream) => {
+    stream.on("error", () => {})
+    stream.respond({ ":status": 200, "content-type": "application/connect+proto" })
+  })
+  await new Promise((r) => server.listen(0, "127.0.0.1", r))
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`
+    const o = await openH2(base, headers)
+    expect(o.status).toBe(200)
+    o.req.on("error", () => {})
+    o.session.ping = () => true
+    await until(() => o.session.destroyed)
+    expect(o.session.destroyed).toBe(true)
+  } finally {
+    H2.pingInterval = prevInterval
+    H2.pingTimeout = prevTimeout
+    await new Promise((r) => server.close(r))
+  }
+})

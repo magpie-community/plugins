@@ -746,6 +746,107 @@ async function planTitle(site, access, group) {
   }
 }
 
+// ---- reset cards ----------------------------------------------------------------
+
+// An M Plan's reset cards (重置卡, MiniMax's 完全重置). One used starts the
+// plan's limits again: the text allowance's 5 hours and week, and video's
+// day. It doesn't lengthen the subscription or add credits, and it can't
+// be undone. MiniMax grants them now and then, each with its own end, and
+// they need an M Plan to be used.
+//
+// MiniMax's own clients list and use them on the console's account API,
+// with the same client and headers as remains_percent: MiniMax Code's SDK
+// (resetCard: list, use, queryFlows) and the console's usage page.
+//   GET  /backend/account/reset_card/list?page=1&size=20
+//     → { cards: [{ card_id, expire_time (ms), source_type, out_biz_no }], total, base_resp }
+//   POST /backend/account/reset_card/use { source_type, out_biz_no }
+//     → { outcome, base_resp }
+// A base_resp other than 0 failed. MiniMax Code reads the outcome as:
+// SUCCESS reset; REPLAYED the card was used already and nothing was reset
+// again; EXPIRED and NOT_FOUND the card can't be used; LOCK_BUSY another
+// reset is running; RETRYABLE_FAIL try again; anything else unknown.
+const RESET_PAGE = 20
+const RESET_PAGES = 5
+
+// resetCards is the account's cards that can still be used, the one that
+// runs out first first.
+async function resetCards(site, access, group, now = Date.now()) {
+  const headers = { Accept: "application/json", Authorization: "Bearer " + access, ...(group ? { "X-Group-Id": group } : {}) }
+  const out = []
+  // every page within the console's 5 seconds, beside the plan's windows
+  const signal = AbortSignal.timeout(CONSOLE_MS)
+  for (let page = 1; page <= RESET_PAGES; page++) {
+    const res = await siteFetch(site, `${site.platform}/backend/account/reset_card/list?page=${page}&size=${RESET_PAGE}`, { headers, signal }, "reset cards")
+    if (!res.ok) throw new Error(`reset cards: HTTP ${res.status}`)
+    const body = await res.json()
+    baseOk(body, "reset cards")
+    const cards = Array.isArray(body?.cards) ? body.cards : []
+    out.push(...cards)
+    if (!cards.length || out.length >= (num(body?.total) ?? 0)) break
+  }
+  return out
+    .filter((c) => obj(c) && c.source_type != null && c.out_biz_no != null && num(c.expire_time) > now)
+    .sort((a, b) => num(a.expire_time) - num(b.expire_time))
+}
+
+// baseOk throws when a console reply's base_resp says it failed.
+function baseOk(body, what) {
+  const br = obj(body?.base_resp)
+  if (!br || br.status_code !== 0) throw new Error(`${what}: ${str(br, "status_msg") ?? (br ? `MiniMax said ${br.status_code}` : "no answer")}`)
+}
+
+// resetsOf is the card's count of resets and when each runs out.
+function resetsOf(cards) {
+  if (!cards.length) return undefined
+  const at = (c) => new Date(num(c.expire_time)).toISOString()
+  return { count: cards.length, until: at(cards[0]), each: cards.map((c) => ({ until: at(c) })) }
+}
+
+// The card's button, in the window's language as magpie shows it.
+const RESET_ACTION = {
+  id: "reset",
+  label: "Use a reset",
+  labels: { zh: "用一张重置卡", "zh-TW": "用一張重置卡", ja: "リセットを使う", de: "Reset einlösen" },
+  confirm: "Use the reset that runs out first? The plan's 5-hour and weekly limits, and video's daily one, start again. The subscription isn't lengthened and no credits are added. It can't be undone.",
+  confirms: {
+    zh: "使用最早到期的一张重置卡？套餐的 5 小时限额、周限额和视频的当日限额会重新开始。不延长订阅有效期，不增加积分余额。使用后无法撤销。",
+    "zh-TW": "使用最早到期的一張重置卡？方案的 5 小時限額、週限額和影片的當日限額會重新開始。不延長訂閱有效期，不增加積分餘額。使用後無法撤銷。",
+    ja: "期限が最も早いリセットを使いますか？プランの5時間・週の上限と動画の1日の上限がリセットされます。サブスクリプションは延長されず、クレジットも増えません。元に戻せません。",
+    de: "Den Reset einlösen, der zuerst abläuft? Die 5-Stunden- und Wochenlimits des Plans und das Tageslimit für Videos beginnen neu. Das Abo wird nicht verlängert, und es kommen keine Credits dazu. Das lässt sich nicht rückgängig machen.",
+  },
+}
+
+// useReset uses the account's reset that runs out first, and says what
+// came of it; what didn't reset is thrown.
+async function useReset(site, access, group) {
+  const [card] = await resetCards(site, access, group)
+  if (!card) throw new Error("No reset is left to use")
+  const res = await siteFetch(site, `${site.platform}/backend/account/reset_card/use`, {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "application/json", Authorization: "Bearer " + access, ...(group ? { "X-Group-Id": group } : {}) },
+    body: JSON.stringify({ source_type: card.source_type, out_biz_no: card.out_biz_no }),
+    signal: AbortSignal.timeout(FALLBACK_MS),
+  }, "reset")
+  if (!res.ok) throw new Error(`reset: HTTP ${res.status}; read the card again before trying another`)
+  const body = await res.json()
+  baseOk(body, "reset")
+  switch (body?.outcome) {
+    case "SUCCESS":
+      return { message: "The plan's limits are reset", messages: { zh: "额度已重置", "zh-TW": "額度已重置", ja: "上限をリセットしました", de: "Die Limits sind zurückgesetzt" } }
+    case "REPLAYED":
+      return { message: "That reset was used already; nothing was reset again", messages: { zh: "该次重置已使用，本次未再次重置", "zh-TW": "該次重置已使用，本次未再次重置", ja: "このリセットは使用済みのため、再度のリセットはしていません", de: "Dieser Reset war schon eingelöst; es wurde nichts erneut zurückgesetzt" } }
+    case "EXPIRED":
+    case "NOT_FOUND":
+      throw new Error("That reset has run out or is gone; nothing was reset")
+    case "LOCK_BUSY":
+      throw new Error("Another reset is running for this account; try again in a moment")
+    case "RETRYABLE_FAIL":
+      throw new Error("MiniMax couldn't reset now; nothing was reset, try again")
+    default:
+      throw new Error(`MiniMax's answer (${JSON.stringify(body?.outcome ?? null)}) doesn't say whether the reset was used; read the card again before trying another`)
+  }
+}
+
 // credits says a balance as a count of credits: "1234.50" is "1234.5 credits".
 function credits(b) {
   const n = Number(b)
@@ -967,7 +1068,8 @@ function forgetOld() {
 }
 
 // renew spends a's refresh token, once: those who come while it runs wait
-// for it. save keeps what it gave.
+// for it. save keeps what it gave; one it says failed is marked unsaved,
+// and saved again at the next use (unsavedSince).
 function renew(site, a, save) {
   const key = site.id + "\n" + a.refresh
   let r = renewing.get(key)
@@ -976,8 +1078,9 @@ function renew(site, a, save) {
       const t = await refreshToken(site, a.refresh)
       const got = { access: t.access, refresh: t.refresh, expires: t.expires }
       forgetOld()
-      renewed.set(key, { got, at: Date.now() })
-      await save({ ...a, ...got })
+      const d = { got, at: Date.now() }
+      renewed.set(key, d)
+      if ((await save({ ...a, ...got })) === false) d.unsaved = true
       return got
     })().finally(() => renewing.delete(key))
     renewing.set(key, r)
@@ -985,26 +1088,78 @@ function renew(site, a, save) {
   return r
 }
 
+// unsavedSince says a refresh this process made from the stored sign-in a
+// on never reached the store: a holds a refresh token MiniMax has spent.
+function unsavedSince(site, a) {
+  for (let i = 0; i < 16 && a.refresh; i++) {
+    const done = renewed.get(site.id + "\n" + a.refresh)
+    if (!done) return false
+    if (done.unsaved) return true
+    a = { ...a, ...done.got }
+  }
+  return false
+}
+
+// SETTLE_MS are the waits, one after another, for a save another process
+// of magpie's may be making when MiniMax turned a refresh token away as
+// spent: the two spent it at once, and the one MiniMax answered saves what
+// it got a moment after. The account is signed out only once the store
+// still holds the token turned away after them (plugins#1909).
+const SETTLE_MS = [250, 500, 750]
+
+// storedNewer is the sign-in as stored now when it holds a refresh token
+// other than those named (spent ones), waiting SETTLE_MS for one; else
+// undefined.
+async function storedNewer(getAuth, ...spent) {
+  for (const ms of [0, ..._internal.settleMs]) {
+    if (ms) await sleep(ms)
+    const now = await getAuth().catch(() => undefined)
+    if (now?.type === "oauth" && now.refresh && !spent.includes(now.refresh)) return now
+  }
+}
+
 function accountSession(site, client, accountID = site.id) {
+  // save keeps a renewed sign-in, tried three times: MiniMax has spent the
+  // token it replaces, so one that never reaches the store signs the account
+  // out at the next start (plugins#1909). One that fails is said in
+  // magpie's log, and saved again at the account's next use (fresh).
   const save = async (a) => {
-    if (typeof client?.auth?.set !== "function") return false
-    try {
-      await client.auth.set({ path: { id: accountID }, body: a })
-      return true
-    } catch {
-      return false
+    if (typeof client?.auth?.set !== "function") return undefined
+    let why
+    for (let i = 0; i < 3; i++) {
+      if (i) await sleep(100 * i)
+      try {
+        await client.auth.set({ path: { id: accountID }, body: a })
+        return true
+      } catch (e) {
+        why = e
+      }
     }
+    try {
+      await client.app?.log?.({ body: { service: site.id, level: "error", message: `saving the renewed ${site.name} sign-in: ${why?.message ?? why}; tried again at its next use` } })
+    } catch {}
+    return false
   }
 
   // fresh is the account with an access token that isn't about to end,
   // refreshed (and saved) when it is, or when MiniMax turned away the
   // access token rejected and no newer one is had. renewed says the
   // token isn't the one getAuth read: this call or another refreshed it.
-  const fresh = async (getAuth, rejected, again = false) => {
+  const fresh = async (getAuth, rejected, again = 0) => {
     const stored = await getAuth()
     if (stored?.type !== "oauth" || !stored.access) throw new Error(`${site.name} isn't signed in`)
     const a = latest(site, stored)
     const newer = a.access !== stored.access
+    // a refresh whose save failed: saved now, the store still holding the
+    // token it spent
+    if (newer && unsavedSince(site, stored) && (await save({ ...stored, ...a }))) {
+      for (let b = stored, i = 0; i < 16 && b.refresh; i++) {
+        const done = renewed.get(site.id + "\n" + b.refresh)
+        if (!done) break
+        delete done.unsaved
+        b = { ...b, ...done.got }
+      }
+    }
     if (rejected !== undefined && a.access !== rejected) return { a, renewed: true }
     const force = rejected !== undefined
     if (!force && !(a.expires && Date.now() >= a.expires - EARLY_MS)) return { a, renewed: newer }
@@ -1017,9 +1172,11 @@ function accountSession(site, client, accountID = site.id) {
     } catch (e) {
       if (signedOut(e)) {
         // spent by someone else (magpie's renewal, another process of
-        // magpie's), who saved the new one: that one is used
-        const now = again ? undefined : await getAuth().catch(() => undefined)
-        if (now?.type === "oauth" && now.refresh && now.refresh !== a.refresh && now.refresh !== stored.refresh) return fresh(getAuth, rejected, true)
+        // magpie's), who saved the new one, or is saving it: that one is
+        // used. Signed out only when the store still holds the one turned
+        // away (plugins#1909).
+        const now = again < 3 ? await storedNewer(getAuth, a.refresh, stored.refresh) : undefined
+        if (now) return fresh(getAuth, rejected, again + 1)
         throw new SignInExpired(site)
       }
       // passing: the token in hand may still do
@@ -1180,16 +1337,20 @@ function makePlugin(site) {
             let windows = []
             let error
             let title
+            let cards = []
             if (m.hasTokenPlan && m.opGroupId) {
               // asked together: a stalled title costs its 5 seconds at most, not 5 more after the windows
-              ;[windows, title] = await Promise.all([
+              ;[windows, title, cards] = await Promise.all([
                 planQuota(site, a.access, m.opGroupId).catch((e) => {
                   error = e?.message ?? String(e)
                   return []
                 }),
                 planTitle(site, a.access, m.opGroupId),
+                // the reset cards; none shown when they can't be read
+                resetCards(site, a.access, m.opGroupId).catch(() => []),
               ])
             }
+            const resets = resetsOf(cards)
             // the credits as a share of what the live batches granted
             // (#393); beside an M Plan they are its fallback, aside. A
             // ledger that can't be read leaves the balance alone.
@@ -1200,6 +1361,9 @@ function makePlugin(site) {
             } catch {}
             return {
               ...usageOf(title ? { ...m, title } : m, windows),
+              ...(resets ? { resets } : {}),
+              // magpie shows the button and runs it on the user's click (action)
+              ...(resets && magpie?.cardActions ? { actions: [RESET_ACTION] } : {}),
               ...(error ? { error } : {}),
               user: who.email || who.name || who.realUserID,
               signIn: did ? "renewed" : "kept",
@@ -1207,6 +1371,18 @@ function makePlugin(site) {
           } catch (e) {
             return { error: e?.message ?? String(e), signIn: "kept" }
           }
+        },
+        // the card's button: the reset that runs out first used, on the
+        // user's click in magpie alone
+        async action(getAuth, provider, { id } = {}) {
+          if (id !== RESET_ACTION.id) throw new Error(`${site.name}'s card has no action ${JSON.stringify(String(id))}`)
+          const auth = await getAuth()
+          if (auth?.type !== "oauth" || !auth.access) throw new Error("not signed in")
+          const { a } = await fresh(getAuth)
+          const who = a.realUserID ? { realUserID: a.realUserID } : await identity(site, a.access)
+          const m = await membership(site, a.access, who.realUserID)
+          if (!m.hasTokenPlan || !m.opGroupId) throw new Error("A reset needs an M Plan")
+          return useReset(site, a.access, m.opGroupId)
         },
         // the daily check-in (每日签到): magpie runs it once a day per
         // account, and its Check in now button asks right away; the
@@ -1480,4 +1656,4 @@ export const MiniMaxCodeAuthPlugin = makePlugin(SITES["minimax-code"])
 export const MiniMaxCodeGlobalAuthPlugin = makePlugin(SITES["minimax-code-global"])
 
 // for tests
-export const _internal = { SITES, MODELS, createToolRequest, postTool, makeTokenRequest, parseToolEnvelope, toolHttpError, signed, md5, parseModels, planWindows, membershipOf, usageOf, credits, creditsWindow, ledgerBatches, variants, renewing, renewed, startDevice, pollDevice, checkinOf }
+export const _internal = { settleMs: SETTLE_MS, SITES, MODELS, createToolRequest, postTool, makeTokenRequest, parseToolEnvelope, toolHttpError, signed, md5, parseModels, planWindows, membershipOf, usageOf, resetCards, resetsOf, useReset, RESET_ACTION, credits, creditsWindow, ledgerBatches, variants, renewing, renewed, startDevice, pollDevice, checkinOf }

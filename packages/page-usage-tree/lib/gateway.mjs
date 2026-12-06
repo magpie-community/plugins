@@ -24,7 +24,11 @@ export function gatewayCandidates(options = {}) {
   const addr = process.env.MAGPIE_ADDR;
   if (addr) {
     const loopback = String(addr).replace(/^(0\.0\.0\.0|\[::\]):/, "127.0.0.1:");
-    if (/^[\w.-]+:\d+$/.test(loopback)) push(`http://${loopback}`);
+    // host:port or [v6]:port; an IPv6 literal in a URL must stay bracketed.
+    // [::1] is an explicit IPv6 loopback, not a wildcard: rewriting it to
+    // 127.0.0.1 would send requests nowhere when the gateway only listens
+    // on [::1] (same rule as page-usage-board).
+    if (/^(\[[0-9a-f:.]+\]|[\w.-]+):\d+$/i.test(loopback)) push(`http://${loopback}`);
   }
   push(DEFAULT_GATEWAY);
   return out;

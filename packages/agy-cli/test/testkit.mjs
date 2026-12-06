@@ -50,10 +50,11 @@ export const ONESHOT_ACP_FILE = path.join(REPO_DIR, "oneshot-acp.mjs")
 export const GATEWAY_FREE_FILE = path.join(REPO_DIR, "gateway-free.mjs")
 export const DEFAULT_AGENT_FILE = path.join(REPO_DIR, "default-agent.mjs")
 export const AGENT_SUMMARY_FILE = path.join(REPO_DIR, "agent-summary.mjs")
+export const HOSTED_SEARCH_FILE = path.join(REPO_DIR, "hosted-search.mjs")
+export const HISTORY_GC_FILE = path.join(REPO_DIR, "history-gc.mjs")
 export const MESSAGES_URL = "agy://local/v1/messages"
 export const COUNT_TOKENS_URL = "agy://local/v1/messages/count_tokens"
 export const CATALOG_TTL_MS = 5 * 60 * 1000
-export const OFFERED_TTL_MS = 60 * 60 * 1000
 
 const RUNTIME_SPECIFIER = "agy-testkit:runtime"
 const RUNTIME_NAMES = ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "process"]
@@ -745,6 +746,7 @@ export async function createBridgeKit(options = {}) {
   const gatewayFreeUrl = pathToFileURL(GATEWAY_FREE_FILE).href
   const defaultAgentUrl = pathToFileURL(DEFAULT_AGENT_FILE).href
   const agentSummaryUrl = pathToFileURL(AGENT_SUMMARY_FILE).href
+  const hostedSearchUrl = pathToFileURL(HOSTED_SEARCH_FILE).href
   const linker = (specifier) => {
     const key = specifier.startsWith("node:") || specifier.startsWith("./") || specifier === RUNTIME_SPECIFIER
       ? specifier
@@ -767,11 +769,17 @@ export async function createBridgeKit(options = {}) {
     else if (key === "./account.mjs") module = sourceModule(ACCOUNT_FILE, "", accountUrl)
     else if (key === "./import.mjs") module = sourceModule(IMPORT_FILE, "", importUrl)
     else if (key === "./documents.mjs") module = sourceModule(DOCUMENTS_FILE, "", documentsUrl)
+    else if (key === "./spilled.mjs") {
+      const file = path.join(REPO_DIR, "spilled.mjs")
+      module = sourceModule(file, "", pathToFileURL(file).href)
+    }
     else if (key === "./image.mjs") module = sourceModule(IMAGE_FILE, "", imageUrl)
     else if (key === "./oneshot-acp.mjs") module = sourceModule(ONESHOT_ACP_FILE, "", oneshotAcpUrl)
     else if (key === "./gateway-free.mjs") module = sourceModule(GATEWAY_FREE_FILE, "", gatewayFreeUrl)
     else if (key === "./default-agent.mjs") module = sourceModule(DEFAULT_AGENT_FILE, "", defaultAgentUrl)
     else if (key === "./agent-summary.mjs") module = sourceModule(AGENT_SUMMARY_FILE, "", agentSummaryUrl)
+    else if (key === "./hosted-search.mjs") module = sourceModule(HOSTED_SEARCH_FILE, "", hostedSearchUrl)
+    else if (key === "./history-gc.mjs") module = sourceModule(HISTORY_GC_FILE, "", pathToFileURL(HISTORY_GC_FILE).href)
     else if (key === "./agy-version.mjs") {
       const file = path.join(REPO_DIR, "agy-version.mjs")
       module = sourceModule(file, "", pathToFileURL(file).href)
@@ -792,10 +800,13 @@ export async function createBridgeKit(options = {}) {
     if (!kit.turns.includes(this)) kit.turns.push(this)
     return originalRegister.apply(this, args)
   }
-  kit.plugin = await ns.AntigravityBridgePlugin()
+  kit.plugin = await ns.AntigravityBridgePlugin(options.pluginInput, options.pluginOptions)
   kit.loaded = await kit.plugin.auth.loader()
 
-  kit.models = () => kit.plugin.provider.models()
+  // ctx as magpie's host gives it; { refresh: true } is the user refreshing
+  // the list (kit.refresh)
+  kit.models = (ctx) => kit.plugin.provider.models(undefined, ctx)
+  kit.refresh = () => kit.models({ refresh: true })
   kit.fetch = (url, init) => kit.loaded.fetch(url, init)
   kit.request = (body, init = {}) => kit.fetch(MESSAGES_URL, { method: "POST", body: JSON.stringify(body), ...init })
   kit.countTokens = async (body) => {
@@ -814,6 +825,8 @@ export async function createBridgeKit(options = {}) {
       await proc.stop().catch(() => {})
     }
     await kit.finishChildren()
+    // the sessions written down (history-gc.mjs) land before tmp goes
+    await ns.madeSessionsSettled?.()
     fs.rmSync(tmp, { recursive: true, force: true })
   }
   return kit
@@ -864,7 +877,7 @@ export async function readSse(response) {
     } else if (event === "content_block_stop") {
       const block = blocks.get(data.index)
       blocks.delete(data.index)
-      if (block.type === "tool_use") block.input = block.json ? JSON.parse(block.json) : {}
+      if (block.type === "tool_use" || block.type === "server_tool_use") block.input = block.json ? JSON.parse(block.json) : {}
       delete block.json
       content.push(block)
     } else if (event === "message_delta") {
