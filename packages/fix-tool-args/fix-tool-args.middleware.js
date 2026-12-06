@@ -52,6 +52,7 @@ export function onEvent(ev, ctx) {
     let holdSeen = false;
     let finishSeen = false;
     const heldSlots = new Map(); // choiceKey -> Set(slot indexes taken over)
+    const takenSlots = new Map();
     for (const ch of choices) {
       if (!ch || !ch.delta) continue;
       const calls = ch.delta.tool_calls;
@@ -60,7 +61,7 @@ export function onEvent(ev, ctx) {
         calls.forEach((tc, i) => {
           if (holdFragment(ctx, ch, tc)) { taken.add(i); holdSeen = true; }
         });
-        if (taken.size) heldSlots.set(choiceKey(ch), taken);
+        if (taken.size) { heldSlots.set(choiceKey(ch), taken); takenSlots.set(choiceKey(ch), taken); }
       }
       if (typeof ch.finish_reason === 'string' && ch.finish_reason !== '') {
         finishSeen = true;
@@ -120,22 +121,39 @@ export function onEvent(ev, ctx) {
     out.choices = choices.map((ch) => {
       if (!ch) return ch;
       const finished = typeof ch.finish_reason === 'string' && ch.finish_reason !== '';
-      const list = heldBy.get(choiceKey(ch));
-      if (!list) return ch;                          // nothing held for this choice
-      const d = { ...(ch.delta || {}) };
-      delete d.tool_calls;
-      if (finished) {
-        // this choice finished in this event: emit its repaired calls
-        d.tool_calls = list.map((h) => ({
-          index: h.index,
-          id: h.id,
-          type: 'function',
-          function: { name: h.name, arguments: repairedArgs(h.frags.join('')) },
-        }));
+      const key = choiceKey(ch);
+      const taker = takenSlots.get(key); // indexes taken over in THIS event
+      const list = heldBy.get(key);
+      // The finish branch must keep elements this event did not take over:
+      // an invalid element (null, 5, {}) arriving with finish_reason stays
+      // in the delta; only the taken-over slots are replaced by the whole
+      // repaired call.
+      const rest = Array.isArray(ch.delta && ch.delta.tool_calls)
+        ? ch.delta.tool_calls.filter((_v, i) => !(taker && taker.has(i)))
+        : undefined;
+      if (!list) {
+        if (rest === undefined) return ch;           // nothing taken, nothing to strip
+        const d = { ...(ch.delta || {}) };
+        if (rest.length) d.tool_calls = rest;
+        else delete d.tool_calls;
+        return { ...ch, delta: d };
       }
-      // else: held fragments on a choice that did NOT finish in this event
-      // are withheld, not re-emitted as raw tool_calls — that would leak
-      // unrepaired fragments and duplicate the call later.
+      const calls = list.map((h) => ({
+        index: h.index,
+        id: h.id,
+        type: 'function',
+        function: { name: h.name, arguments: repairedArgs(h.frags.join('')) },
+      }));
+      const d = { ...(ch.delta || {}) };
+      if (rest === undefined) {
+        d.tool_calls = finished ? calls : undefined;
+        if (!finished) delete d.tool_calls;
+      } else if (rest.length) {
+        d.tool_calls = finished ? [...rest, ...calls] : rest;
+      } else {
+        d.tool_calls = finished ? calls : undefined;
+      }
+      if (d.tool_calls === undefined) delete d.tool_calls;
       return { ...ch, delta: d };
     });
     return out;
@@ -169,8 +187,20 @@ function choiceKey(ch) {
 // elements the middleware cannot process (null, numbers, ...) — those stay
 // in the event untouched rather than being silently stripped with the
 // fragments beside them.
+// A fragment is takeable only if it can actually form a tool call:
+// a fragment object must have an arguments string (even empty is a
+// legal "empty arguments" call) or carry an id/type/name so a later
+// fragment can supply arguments. {} and {function:{arguments:42}} are
+// NOT takeable — fabricating them would invent calls that never existed.
 function holdFragment(ctx, ch, tc) {
   if (!tc || typeof tc !== 'object') return false;
+  const f = tc.function;
+  const args = f && typeof f === 'object' ? f.arguments : undefined;
+  if (typeof args !== 'string') {
+    // no arguments at all yet: only usable as a fragment when it has
+    // some other identity (id, name) to bind later fragments to
+    if (!tc.id && !(f && typeof f.name === 'string' && f.name)) return false;
+  }
   const st = ctx.state;
   if (!st.hold) { st.hold = {}; st.holdOrder = []; }
   // The hold is keyed by the choice that produced the fragment AND the

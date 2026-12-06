@@ -61,12 +61,21 @@ function assemble(events) {
   return { calls, order };
 }
 
+// A real call is one the middleware generated on a finish event: it has
+// index, type and a function with string arguments. Unholdable elements
+// that stay in the event (null, {}, {function:{arguments:42}}) are not
+// calls and must not be counted as fabricated output.
 function emittedCalls(events) {
   const all = [];
   for (const ev of events) {
     if (typeof ev === "string") continue;
     for (const ch of ev.choices || []) {
-      for (const t of (ch.delta || {}).tool_calls || []) all.push({ choiceSlot: ch.index, ...t });
+      for (const t of (ch.delta || {}).tool_calls || []) {
+        if (t && typeof t === "object" && typeof t.index === "number" &&
+            t.type === "function" && t.function && typeof t.function.arguments === "string") {
+          all.push({ choiceSlot: ch.index, ...t });
+        }
+      }
     }
   }
   return all;
@@ -905,4 +914,118 @@ test("STREAM-5b: invalid fragments beside a valid one do not lose the valid one"
   const calls = emittedCalls(out2);
   expect(calls.length).toBe(1);
   expect(calls[0].function.arguments).toBe('{"a":1}');
+});
+
+// Bug 1: an element that cannot form a tool call must not be taken over.
+// {function:{arguments:42}} has a non-string arguments and no index/id —
+// the middleware cannot hold it, so it must stay in the event untouched
+// instead of being stripped, and it must not fabricate a call.
+test("STREAM-6: an element with non-string arguments is left in the event", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [tc(0, '{"a":1}', "a1", "fA"), { function: { arguments: 42 } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const held = out.filter((e) => typeof e !== "string")[0];
+  // the invalid element survives the hold event beside the held one
+  const ts = (held.choices || []).map((ch) => (ch.delta || {}).tool_calls).flat();
+  expect(ts.length).toBe(1);
+  expect(ts[0]).toEqual({ function: { arguments: 42 } });
+  // the flush emits only the real call, nothing fabricated from the invalid one
+  const calls = emittedCalls(out);
+  expect(calls.length, "phantom call from the invalid element").toBe(1);
+  expect(calls[0].id).toBe("a1");
+  expect(calls[0].function.arguments).toBe('{"a":1}');
+});
+
+test("STREAM-6b: an empty fragment object is not fabricated into a call", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [{}, tc(0, '{"a":1}', "a1", "fA")] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const held = out.filter((e) => typeof e !== "string")[0];
+  const ts = (held.choices || []).map((ch) => (ch.delta || {}).tool_calls).flat();
+  expect(ts.length).toBe(1);
+  expect(ts[0]).toEqual({});
+  const calls = emittedCalls(out);
+  expect(calls.length, "empty fragment fabricated into a call").toBe(1);
+  expect(calls[0].function.arguments).toBe('{"a":1}');
+});
+
+// Bug 2: the finish branch must keep unholdable elements that arrive in the
+// same event — it only strips the fragments it actually took over
+test("STREAM-7: a finish event carrying [null] keeps the null, emits the cached call once", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [tc(0, '{"a":1}', "a1", "fA")] } }] },
+    // finish event carries a null that the middleware cannot hold
+    { choices: [{ index: 0, delta: { tool_calls: [null] }, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  // the cached call emitted exactly once (real calls only)
+  expect(calls.filter((x) => x.id === "a1").length).toBe(1);
+  expect(calls[0].function.arguments).toBe('{"a":1}');
+  // the null survives the finish event (it is not fabricate-able, not dropped)
+  const fin = out.filter((e) => typeof e !== "string" && (e.choices || []).some((ch) => ch.finish_reason))[0];
+  const finTs = (fin.choices || []).map((ch) => (ch.delta || {}).tool_calls).flat();
+  expect(finTs.length, "null dropped from the finish event").toBe(2);
+  expect(finTs[0]).toBe(null);
+  expect(finTs[1].function.arguments).toBe('{"a":1}');
+});
+
+test("STREAM-7b: a finish event carrying a valid new fragment plus an invalid one", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [tc(0, '{"a":1}', "a1", "fA")] } }] },
+    // finish: a NEW valid fragment (different tc index) plus an invalid element
+    { choices: [{ index: 0, delta: { tool_calls: [tc(1, '{"b":2}', "b1", "fB"), null] }, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  // both calls: cached one and the fresh one, each once
+  expect(calls.map((x) => x.id).sort()).toEqual(["a1", "b1"]);
+  expect(calls.find((x) => x.id === "a1").function.arguments).toBe('{"a":1}');
+  expect(calls.find((x) => x.id === "b1").function.arguments).toBe('{"b":2}');
+  // the null stays, not merged into either call
+  const fin = out.filter((e) => typeof e !== "string" && (e.choices || []).some((ch) => ch.finish_reason))[0];
+  const finTs = (fin.choices || []).map((ch) => (ch.delta || {}).tool_calls).flat();
+  expect(finTs.length, "null dropped from the finish event").toBe(3);
+  expect(finTs[0]).toBe(null);
+  expect(finTs[1].function.arguments).toBe('{"a":1}');
+  expect(finTs[2].function.arguments).toBe('{"b":2}');
+});
+
+test("STREAM-7c: multiple valid calls and invalid elements mixed in the finish event", () => {
+  const c = ctx();
+  const out = stream(c, [
+    // cache two calls (different tc indexes)
+    { choices: [{ index: 0, delta: { tool_calls: [tc(0, '{"a":1}', "a1", "fA"), tc(1, '{"b":2}', "b1", "fB")] } }] },
+    // finish event: two valid pending fragments + 5 + {} (all invalid)
+    { choices: [{
+      index: 0,
+      delta: {
+        tool_calls: [
+          tc(0, '{"c":3}', "c1", "fC"),   // new valid on index 0
+          5,                                // invalid
+          tc(1, '{"d":4}', "d1", "fD"),   // new valid on index 1
+          {},                               // invalid
+        ],
+      },
+      finish_reason: "tool_calls",
+    }] },
+  ]);
+  const calls = emittedCalls(out);
+  // two calls, one per tc index; a fragment arriving at the same index
+  // continues that held call (documented keying: fragments accumulate per
+  // (choice, tc.index)), so {"a":1} + {"c":3} and {"b":2} + {"d":4}
+  expect(calls.length, "extra fabricated calls").toBe(2);
+  expect(calls.map((x) => x.index)).toEqual([0, 1]);
+  expect(calls[0].function.arguments).toBe('{"a":1}{"c":3}');
+  expect(calls[1].function.arguments).toBe('{"b":2}{"d":4}');
+  // invalid elements survive the finish event untouched, mixed with the calls
+  const fin = out.filter((e) => typeof e !== "string" && (e.choices || []).some((ch) => ch.finish_reason))[0];
+  const finTs = (fin.choices || []).map((ch) => (ch.delta || {}).tool_calls).flat();
+  expect(finTs.length, "invalid elements dropped from the finish event").toBe(4);
+  expect(finTs[0]).toBe(5);
+  expect(finTs[1]).toEqual({});
 });
