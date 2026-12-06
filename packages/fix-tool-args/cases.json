@@ -2697,5 +2697,135 @@
     ]
    }
   ]
+ },
+ {
+  "name": "repair: #14676 exact shape - a quoted Windows path with a space after ':'",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "call_14676",
+          "type": "function",
+          "function": {
+           "name": "read",
+           "arguments": "{\"file_path\": \"D:\\Work\\project\"}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "call_14676",
+         "type": "function",
+         "function": {
+          "name": "read",
+          "arguments": "{\"file_path\": \"D:\\\\Work\\\\project\"}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "repair: a bare key that looks like a literal, a number or - is quoted",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "index": 0,
+          "id": "call_keys",
+          "type": "function",
+          "function": {
+           "name": "f",
+           "arguments": "{true:1, false:2, null:3, 123:\"x\", -k:4}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "call_keys",
+         "type": "function",
+         "function": {
+          "name": "f",
+          "arguments": "{\"true\":1, \"false\":2, \"null\":3, \"123\":\"x\", \"-k\":4}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
  }
 ]

@@ -673,6 +673,41 @@ test("P1: deep nesting and escape-heavy strings do not blow up", () => {
   expect(escaped.p).toBe("D:\\Work\\new.txt and \\b and \\u00e9");
   expect(ms).toBeLessThan(5000);
 });
+// --- owner issue #14676: the exact streamed shape ------------------------
+// A vendor streamed a QUOTED Windows path, a space after the colon, and a
+// single backslash — so \W and \p are illegal JSON escapes. All three parts
+// matter: the quote keeps it a string value, the space after ':' is
+// separator whitespace (skipping it is what keeps the quotes out of the
+// bare-value repair), and the single backslashes must be doubled. String.raw
+// keeps the bytes exactly as the vendor sent them; an ordinary literal would
+// swallow \W and \p at parse time and test a different input.
+test("REGRESSION #14676: a quoted Windows path with a space after ':' and an invalid escape", () => {
+  const raw = String.raw`{"file_path": "D:\Work\project"}`;
+
+  // The bytes handed to the middleware are the vendor's bytes.
+  expect(raw).toBe('{"file_path": "D:\\Work\\project"}');
+  expect(raw.includes('"file_path": "')).toBe(true);       // value is quoted
+  expect(raw.includes(': "')).toBe(true);                  // colon, then a space
+  expect(raw.split("\\").length - 1).toBe(2);              // single backslashes only
+  expect(raw[raw.indexOf("\\") + 1]).toBe("W");            // \W is an illegal escape
+  expect(raw[raw.indexOf("\\", raw.indexOf("\\") + 1) + 1]).toBe("p"); // so is \p
+  expect(() => JSON.parse(raw)).toThrow();                 // the vendor JSON is invalid
+
+  const out = stream(ctx(), [
+    { choices: [{ index: 0, delta: { tool_calls: [tc(0, raw, "call_14676", "read")] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(1);
+  const emitted = calls[0].function.arguments;
+  // The repaired wire form keeps the quoted value and the space after ':',
+  // and doubles each backslash; the client then sees the path intact.
+  expect(emitted).toBe('{"file_path": "D:\\\\Work\\\\project"}');
+  expect(JSON.parse(emitted)).toEqual({ file_path: "D:\\Work\\project" });
+  expect(calls[0].id).toBe("call_14676");
+  expect(calls[0].function.name).toBe("read");
+});
+
 // --- reviewer pre-check 2026-12-06: partial finish must not clear other choices' holds ---
 test("P0: a choice finishing alone must not wipe another choice's held calls", () => {
   const c = ctx();
