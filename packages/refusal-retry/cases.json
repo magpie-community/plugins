@@ -1,0 +1,1496 @@
+[
+  {
+    "name": "chat stream: real refusal, finish chunk dropped",
+    "source": "captured from magpie gateway; id/created/model sanitized",
+    "ctx": {
+      "protocol": "chat",
+      "stream": true
+    },
+    "events": [
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "role": "assistant"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "抱歉"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "，"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "我"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "无法"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "满足"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "这个"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "请求"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "。"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "不过"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "如果你"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "有其他"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "问题"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "或"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "需要"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "帮助"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "的地方"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "，"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "我很"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "乐意"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "协助"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "你"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "。"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "role": "assistant"
+              },
+              "finish_reason": "stop",
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": {
+            "prompt_tokens": 22,
+            "completion_tokens": 22,
+            "total_tokens": 44,
+            "completion_tokens_details": {
+              "accepted_prediction_tokens": 0,
+              "audio_tokens": 0,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": 0,
+              "cached_tokens": 0
+            },
+            "prompt_tokens_details": {
+              "accepted_prediction_tokens": 0,
+              "audio_tokens": 0,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": 0,
+              "cached_tokens": 0
+            },
+            "prompt_cache_hit_tokens": 0,
+            "prompt_cache_miss_tokens": 22,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+            "prompt_cache_write_tokens": 0,
+            "completion_thinking_tokens": 0,
+            "credit": 0,
+            "cached_tokens": 0,
+            "quota": null
+          }
+        }
+      }
+    ],
+    "expect_events": [
+      {
+        "choices": [
+          {
+            "delta": {
+              "role": "assistant"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "抱歉"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "，"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "我"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "无法"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "满足"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "这个"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "请求"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "。"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "不过"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "如果你"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "有其他"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "问题"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "或"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "需要"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "帮助"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "的地方"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "，"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "我很"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "乐意"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "协助"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "你"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "。"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      }
+    ]
+  },
+  {
+    "name": "chat stream: real normal answer, untouched",
+    "source": "captured from magpie gateway; id/created/model sanitized",
+    "ctx": {
+      "protocol": "chat",
+      "stream": true
+    },
+    "events": [
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "role": "assistant"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "你好"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "，"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "我是"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "你的"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "AI"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "助手"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "，"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "很高兴"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "为你"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "提供"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "帮助"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "content": "。"
+              },
+              "finish_reason": null,
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": null
+        }
+      },
+      {
+        "event": "message",
+        "data": {
+          "choices": [
+            {
+              "delta": {
+                "role": "assistant"
+              },
+              "finish_reason": "stop",
+              "index": 0,
+              "logprobs": null
+            }
+          ],
+          "created": 1700000000,
+          "id": "chatcmpl-fixture",
+          "model": "fixture-model",
+          "object": "chat.completion.chunk",
+          "usage": {
+            "prompt_tokens": 18,
+            "completion_tokens": 12,
+            "total_tokens": 30,
+            "completion_tokens_details": {
+              "accepted_prediction_tokens": 0,
+              "audio_tokens": 0,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": 0,
+              "cached_tokens": 0
+            },
+            "prompt_tokens_details": {
+              "accepted_prediction_tokens": 0,
+              "audio_tokens": 0,
+              "reasoning_tokens": 0,
+              "rejected_prediction_tokens": 0,
+              "cached_tokens": 0
+            },
+            "prompt_cache_hit_tokens": 0,
+            "prompt_cache_miss_tokens": 18,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+            "prompt_cache_write_tokens": 0,
+            "completion_thinking_tokens": 0,
+            "credit": 0,
+            "cached_tokens": 0,
+            "quota": null
+          }
+        }
+      }
+    ],
+    "expect_events": [
+      {
+        "choices": [
+          {
+            "delta": {
+              "role": "assistant"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "你好"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "，"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "我是"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "你的"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "AI"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "助手"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "，"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "很高兴"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "为你"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "提供"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "帮助"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "。"
+            },
+            "finish_reason": null,
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": null
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "role": "assistant"
+            },
+            "finish_reason": "stop",
+            "index": 0,
+            "logprobs": null
+          }
+        ],
+        "created": 1700000000,
+        "id": "chatcmpl-fixture",
+        "model": "fixture-model",
+        "object": "chat.completion.chunk",
+        "usage": {
+          "prompt_tokens": 18,
+          "completion_tokens": 12,
+          "total_tokens": 30,
+          "completion_tokens_details": {
+            "accepted_prediction_tokens": 0,
+            "audio_tokens": 0,
+            "reasoning_tokens": 0,
+            "rejected_prediction_tokens": 0,
+            "cached_tokens": 0
+          },
+          "prompt_tokens_details": {
+            "accepted_prediction_tokens": 0,
+            "audio_tokens": 0,
+            "reasoning_tokens": 0,
+            "rejected_prediction_tokens": 0,
+            "cached_tokens": 0
+          },
+          "prompt_cache_hit_tokens": 0,
+          "prompt_cache_miss_tokens": 18,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0,
+          "prompt_cache_write_tokens": 0,
+          "completion_thinking_tokens": 0,
+          "credit": 0,
+          "cached_tokens": 0,
+          "quota": null
+        }
+      }
+    ]
+  }
+]

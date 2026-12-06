@@ -1,0 +1,14 @@
+{
+  "name": "@magpie-community/middleware-refusal-retry",
+  "version": "0.2.0",
+  "description": "Gateway middleware: when a reply opens with a refusal, drop the end-of-reply event so the client retries itself. Supports chat, anthropic and responses, with a configurable refusal word list.",
+  "type": "module",
+  "files": ["refusal-retry.middleware.js", "README.md", "fixtures/chat-refusal.txt", "fixtures/chat-normal.txt", "refusal-retry.test.mjs"],
+  "keywords": ["magpie", "magpie-middleware", "refusal", "retry", "llm-gateway"],
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/magpie-community/plugins.git", "directory": "packages/refusal-retry" },
+  "magpie": {
+    "middleware": "./refusal-retry.middleware.js",
+    "options": { "words": [], "strongWords": [] }
+  }
+}
