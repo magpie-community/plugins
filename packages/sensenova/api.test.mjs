@@ -175,7 +175,18 @@ test("the loader serves the models with the key, at the platform's base URL", as
   // itself (host.js sdkHeaders), so the loader only says where and with what
   expect(loader.apiKey).toBe("sk-test")
   expect(loader.baseURL).toBe(f.origin)
-  expect(loader.fetch).toBeUndefined()
+  // The loader now supplies a plugin-local context guard (context-guard.mjs).
+  // It is a function and only intercepts an over-window request; upstream
+  // errors are passed through untouched (context-guard.test.mjs).
+  expect(typeof loader.fetch).toBe("function")
+  // An over-window request is rejected locally before any upstream call.
+  const res = await loader.fetch(`${f.origin}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "sensenova-6.8-flash-lite", messages: [{ role: "user", content: "x".repeat(1_800_000) }], max_tokens: 1000 }),
+  })
+  expect(res.status).toBe(400)
+  expect((await res.json()).error.type).toBe("context_length_exceeded")
 })
 
 test("the renewal lead is where the host reads it", async () => {
@@ -273,3 +284,27 @@ test("a key-only account lists what its key serves, with no plan read (plugins#1
   expect(poolReads).toBe(0)
 })
 
+
+test("guard options are wired through the loader to the guard's scope", async () => {
+  // The two options are declared and read in the loader; assert the wiring,
+  // not just optionEnabled in isolation (claimed != tested otherwise).
+  const { guardCovers } = await import("./index.mjs")
+  // magpie host options feed the scope
+  expect(guardCovers("sensenova-6.8-flash-lite", true, false)).toBe(true)
+  expect(guardCovers("deepseek-flash", true, false)).toBe(false)
+  expect(guardCovers("deepseek-flash", true, true)).toBe(true)
+  expect(guardCovers("sensenova-6.8-flash-lite", false, true)).toBe(false)
+  // outside magpie, the fallbacks decide: guard on, all-models off
+  const on = optionEnabled(undefined, {}, "context_guard", true)
+  const all = optionEnabled(undefined, {}, "context_guard_all_models", false)
+  expect(on).toBe(true)
+  expect(all).toBe(false)
+  expect(guardCovers("deepseek-flash", on, all)).toBe(false)
+  // explicit opt-in to guarding every model
+  const opts = { context_guard: true, context_guard_all_models: true }
+  expect(guardCovers("deepseek-flash",
+    optionEnabled(undefined, opts, "context_guard", true),
+    optionEnabled(undefined, opts, "context_guard_all_models", false))).toBe(true)
+  // the host value overrides the plugin's fallback
+  expect(optionEnabled({ option: () => false }, { context_guard: true }, "context_guard", true)).toBe(false)
+})
