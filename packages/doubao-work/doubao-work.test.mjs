@@ -1592,6 +1592,23 @@ test("a model's multiple is read from the menu of the task ask opened, and kept 
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
+test("a model whose brief_list tags lose their 倍率 has none, and only one with no tags keeps the earlier one (#1798)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-models-"))
+  const models = { "deepseek-v4.1-flash": { label: "DeepSeek V4.1 Flash", name: "DeepSeek V4.1 Flash", rate: 0.01 }, "glm-5.4": { label: "GLM 5.4", name: "GLM 5.4", rate: 0.8 }, "kimi-k3": { label: "Kimi K3", name: "Kimi K3", rate: 0.65 } }
+  fs.writeFileSync(path.join(dir, "models.json"), JSON.stringify({ v: 3, at: Date.now(), models }))
+  const list = { conf: { mode_list: { item_list: [{ mode_id: "3", agent_mode: 1, model_list: { item_list: [
+    { name: "DeepSeek V4.1 Flash", model_item_key: "person-deepseek-v4-1-flash-261017", tag_list: [{ text: "小额免费", type: 6 }] },
+    { name: "GLM 5.4", model_item_key: "person-glm-5-4", tag_list: [{ text: "新上线", type: 6 }] },
+    { name: "Kimi K3", model_item_key: "person-kimi-k3-261111" }] } }] } } }
+  const page = fakePage([], { steps: { list } })
+  const t = await new Doubao({ app: { start: async () => 1, dataDir: dir }, openPage: async () => page, poll: 1 }).discover()
+  expect(t["deepseek-v4.1-flash"].rate).toBeUndefined()
+  expect(t["glm-5.4"].rate).toBeUndefined()
+  // an item with no tag_list says nothing of its rate
+  expect(t["kimi-k3"].rate).toBe(0.65)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
 test("ask sends with the send button, and with Enter only when there is none", async () => {
   const ok = { sends: 1, reply: true, text: "ok", reasoning: "", finished: true, reason: "succeed" }
   const page = fakePage([ok], { steps: { send: true } })
