@@ -1,0 +1,688 @@
+// fix-tool-args.audit.test.mjs — defensive audit of the fix-tool-args
+// middleware: malformed JSON, fragmented streams, multiple choices, abnormal
+// termination, event preservation, type preservation, and resource bounds.
+//
+// These tests describe what the middleware SHOULD do. Where the current
+// implementation falls short, the test fails and the failing input is the
+// minimal repro (see the audit report). Assertions are never weakened to
+// pass: an expectation of "two calls stay separate" stays "two calls stay
+// separate" even when the middleware merges them.
+import { test, expect } from "bun:test";
+import * as mod from "./fix-tool-args.middleware.js";
+
+// --- helpers -------------------------------------------------------------
+
+function ctx(options = {}, state = {}) {
+  return { protocol: "chat", stream: true, options, state };
+}
+
+// Feed one event through onEvent; null output = dropped event.
+// Non-object inputs (strings, null, numbers) go to onEvent as they came.
+function feed(ctxObj, data) {
+  const input = typeof data === "string" || data === null || typeof data !== "object" ? data : JSON.parse(JSON.stringify(data));
+  const r = mod.onEvent(input, ctxObj);
+  if (r === null) return null;
+  return r === undefined ? data : r;
+}
+
+// Feed a whole event sequence; returns the emitted events (strings pass
+// through, nulls are dropped).
+function stream(ctxObj, events) {
+  const out = [];
+  for (const e of events) {
+    const r = feed(ctxObj, e);
+    if (r !== null) out.push(r);
+  }
+  return out;
+}
+
+const tc = (index, args, id = "", name = "f") => ({
+  index,
+  id,
+  type: "function",
+  function: { name, arguments: args },
+});
+
+// Client-side assembler: join fragments per tool_calls index, like pi-ai.
+function assemble(events) {
+  const calls = {};
+  const order = [];
+  for (const ev of events) {
+    if (typeof ev === "string") continue;
+    for (const ch of ev.choices || []) {
+      for (const t of (ch.delta || {}).tool_calls || []) {
+        const idx = typeof t.index === "number" ? t.index : 0;
+        if (!calls[idx]) { calls[idx] = { ids: new Set(), args: "" }; order.push(idx); }
+        if (t.id) calls[idx].ids.add(t.id);
+        if (typeof t.function?.arguments === "string") calls[idx].args += t.function.arguments;
+      }
+    }
+  }
+  return { calls, order };
+}
+
+function emittedCalls(events) {
+  const all = [];
+  for (const ev of events) {
+    if (typeof ev === "string") continue;
+    for (const ch of ev.choices || []) {
+      for (const t of (ch.delta || {}).tool_calls || []) all.push({ choiceSlot: ch.index, ...t });
+    }
+  }
+  return all;
+}
+
+const finChunk = (fields = {}, choiceExtra = {}, choiceDelta = {}) => ({
+  ...fields,
+  choices: [{ index: 0, ...choiceExtra, delta: choiceDelta, finish_reason: "tool_calls" }],
+});
+
+// =========================================================================
+// P0 — multiple-choice isolation
+// =========================================================================
+
+test("P0: two choices with the same tool_calls.index must not concatenate", () => {
+  const c = ctx();
+  // choice 0 streams call a1 (tool index 0, broken JSON); choice 1 streams
+  // call b1 (also tool index 0, different broken JSON). Fragments interleave
+  // across choices. The two calls must stay separate and each reassemble
+  // from its own choice's fragments only.
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [tc(0, '{"x":', "a1", "fA")] } }] },
+    { choices: [{ index: 1, delta: { tool_calls: [tc(0, '{"y":', "b1", "fB")] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [tc(0, '1}', "a1", "fA")] } }] },
+    { choices: [{ index: 1, delta: { tool_calls: [tc(0, '2}', "b1", "fB")] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }, { index: 1, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  const byId = Object.fromEntries(calls.map((x) => [x.id, x]));
+  expect(Object.keys(byId).sort()).toEqual(["a1", "b1"]);
+  // The one finish event flushes each choice's own call on that choice
+  const flush = out.filter((e) => typeof e !== "string" && (e.choices || []).some((ch) => ch.finish_reason));
+  expect(flush.length).toBe(1);
+  expect(flush[0].choices[0].delta.tool_calls.map((t) => t.id)).toEqual(["a1"]);
+  expect(flush[0].choices[1].delta.tool_calls.map((t) => t.id)).toEqual(["b1"]);
+  // repaired from each choice's own fragments
+  expect(JSON.parse(byId.a1.function.arguments)).toEqual({ x: 1 });
+  expect(JSON.parse(byId.b1.function.arguments)).toEqual({ y: 2 });
+  expect(byId.a1.function.name).toBe("fA");
+  expect(byId.b1.function.name).toBe("fB");
+});
+
+test("P0: one choice finishing must not flush another choice's unfinished calls", () => {
+  const c = ctx();
+  // choice 0 streams and finishes; choice 1 is still streaming afterwards.
+  // choice 0's finish must carry choice 0's call only.
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [tc(0, '{"a":1}', "a1", "fA")] }, finish_reason: "tool_calls" }] },
+    // choice 1 streams afterwards
+    { choices: [{ index: 1, delta: { tool_calls: [tc(0, '{"b":2}', "b1", "fB")] } }] },
+    { choices: [{ index: 1, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  const firstFlush = calls.find((x) => x.id === "a1");
+  expect(firstFlush).toBeDefined();
+  expect(firstFlush.choiceSlot).toBe(0);
+  // choice 1's call arrives at choice 1's own finish, not on choice 0
+  const secondFlush = calls.filter((x) => x.id === "b1");
+  expect(secondFlush.length).toBe(1);
+  expect(secondFlush[0].choiceSlot).toBe(1);
+});
+
+test("P0: multiple choices finishing in one event each receive their own calls", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [tc(0, '{"a":1}', "a1", "fA")] } }] },
+    { choices: [{ index: 1, delta: { tool_calls: [tc(0, '{"b":2}', "b1", "fB")] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }, { index: 1, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(2);
+  const a = calls.find((x) => x.id === "a1");
+  const b = calls.find((x) => x.id === "b1");
+  expect(a).toBeDefined();
+  expect(b).toBeDefined();
+  // Each call sits on the choice that produced it
+  expect(a.choiceSlot).toBe(0);
+  expect(b.choiceSlot).toBe(1);
+  // The finish event keeps both choices with their own finish_reason
+  const finishEvents = out.filter((e) => typeof e !== "string" && (e.choices || []).some((ch) => ch.finish_reason));
+  expect(finishEvents.length).toBe(1);
+  expect(finishEvents[0].choices[0].finish_reason).toBe("tool_calls");
+  expect(finishEvents[0].choices[1].finish_reason).toBe("tool_calls");
+});
+
+test("P0: text and reasoning deltas stay attached to their own choice", () => {
+  const c = ctx();
+  const frag = { tool_calls: [tc(0, '{"k":1}')] };
+  const out = stream(c, [
+    {
+      choices: [
+        { index: 0, delta: { role: "assistant", content: "a-text" } },
+        { index: 1, delta: { reasoning_content: "b-think", ...frag } },
+      ],
+    },
+    { choices: [{ index: 1, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const got = out.filter((e) => typeof e !== "string");
+  expect(got.length).toBe(2);
+  // The held-fragment chunk keeps choice 0's text and choice 1's reasoning
+  const heldChunk = got[0];
+  expect(heldChunk.choices[0].delta.content).toBe("a-text");
+  expect(heldChunk.choices[0].delta.role).toBe("assistant");
+  expect(heldChunk.choices[1].delta.reasoning_content).toBe("b-think");
+  expect(heldChunk.choices[1].delta.tool_calls).toBeUndefined();
+  // The flushed call goes to the choice that produced it (choice 1, the
+  // only choice in the finish event)
+  const flushChunk = got[1];
+  expect(flushChunk.choices[0].index).toBe(1);
+  expect(flushChunk.choices[0].delta.tool_calls[0].function.arguments).toBe('{"k":1}');
+});
+
+// =========================================================================
+// P0 — event preservation (deep equality except held/reconstructed calls)
+// =========================================================================
+
+test("P0: a fragment chunk keeps every field except the held tool_calls", () => {
+  const c = ctx();
+  const original = {
+    id: "chatcmpl-1", object: "chat.completion.chunk", created: 1700000000,
+    model: "gpt-test", system_fingerprint: "fp_1", usage: { prompt_tokens: 5, completion_tokens: 3 },
+    choices: [{
+      index: 0, logprobs: null, finish_reason: null,
+      delta: { role: "assistant", content: "hi", reasoning_content: "hmm", tool_calls: [tc(0, '{"a":1}')] },
+    }],
+  };
+  const out = stream(c, [original, finChunk({ id: original.id, object: original.object, created: original.created, model: original.model, system_fingerprint: original.system_fingerprint, usage: original.usage }, { logprobs: null })]);
+  const held = out[0];
+  const finish = out[1];
+  expect(held).toEqual({
+    ...original,
+    choices: [{ ...original.choices[0], delta: { role: "assistant", content: "hi", reasoning_content: "hmm" } }],
+  });
+  expect(held.id).toBe(original.id);
+  expect(held.object).toBe(original.object);
+  expect(held.created).toBe(original.created);
+  expect(held.model).toBe(original.model);
+  expect(held.system_fingerprint).toBe(original.system_fingerprint);
+  expect(held.usage).toEqual(original.usage);
+  expect(held.choices[0].index).toBe(0);
+  expect(held.choices[0].logprobs).toBe(null);
+  expect(held.choices[0].finish_reason).toBe(null);
+  expect(held.choices[0].delta.role).toBe("assistant");
+  expect(held.choices[0].delta.content).toBe("hi");
+  expect(held.choices[0].delta.reasoning_content).toBe("hmm");
+  expect(held.choices[0].delta.tool_calls).toBeUndefined();
+  // The finish event keeps the original's own fields and the delta it carried.
+  expect(finish.id).toBe(original.id);
+  expect(finish.object).toBe(original.object);
+  expect(finish.created).toBe(original.created);
+  expect(finish.model).toBe(original.model);
+  expect(finish.system_fingerprint).toBe(original.system_fingerprint);
+  expect(finish.usage).toEqual(original.usage);
+  expect(finish.choices[0].finish_reason).toBe("tool_calls");
+  expect(finish.choices[0].logprobs).toBe(null);
+  expect(finish.choices[0].delta.tool_calls[0].id).toBe("");
+  expect(finish.choices[0].delta.tool_calls[0].function.name).toBe("f");
+});
+
+test("P0: unknown extension fields survive at every level", () => {
+  const c = ctx();
+  const original = {
+    id: "x", vendor_meta: { trace: "t1" },
+    choices: [{
+      index: 0, vendor_ext: { a: 1 },
+      delta: { content: "c", vendor_delta: { b: 2 }, tool_calls: [tc(0, '{"a":1}')] },
+    }],
+  };
+  const out = stream(c, [
+    original,
+    finChunk({ id: "x", vendor_meta: { trace: "t1" } }, { vendor_ext: { a: 1 } }, { vendor_delta: { b: 2 } }),
+  ]);
+  const held = out[0];
+  const finish = out[1];
+  expect(held.vendor_meta).toEqual({ trace: "t1" });
+  expect(held.choices[0].vendor_ext).toEqual({ a: 1 });
+  expect(held.choices[0].delta.vendor_delta).toEqual({ b: 2 });
+  expect(finish.vendor_meta).toEqual({ trace: "t1" });
+  expect(finish.choices[0].vendor_ext).toEqual({ a: 1 });
+  expect(finish.choices[0].delta.vendor_delta).toEqual({ b: 2 });
+  expect(finish.choices[0].delta.content).toBeUndefined();
+  // choice-level unknown fields survive too
+  expect(held.choices[0].vendor_ext).toEqual({ a: 1 });
+});
+
+// =========================================================================
+// P0 — same-event fragment and finish
+// =========================================================================
+
+test("P0: a first fragment arriving with finish_reason is emitted exactly once", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [tc(0, '{"a":1}', "a1", "fA")] }, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(1);
+  expect(calls[0].id).toBe("a1");
+  expect(calls[0].function.arguments).toBe('{"a":1}');
+  expect(out.filter((e) => typeof e !== "string").length).toBe(1);
+});
+
+test("P0: a final fragment arriving with finish_reason is emitted exactly once", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [tc(0, '{"a":', "a1", "fA")] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [tc(0, '1}', "a1", "fA")] }, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(1);
+  expect(calls[0].function.arguments).toBe('{"a":1}');
+  // exactly one flush event, with exactly one call object for a1
+  const flush = out.filter((e) => typeof e !== "string" && (e.choices || []).some((ch) => ch.finish_reason));
+  expect(flush.length).toBe(1);
+  expect(flush[0].choices[0].delta.tool_calls.length).toBe(1);
+});
+
+test("P0: multiple calls in one finish event are each emitted exactly once", () => {
+  const c = ctx();
+  const out = stream(c, [
+    {
+      choices: [{
+        index: 0,
+        delta: {
+          tool_calls: [tc(0, '{"a":1}', "a1", "fA"), tc(1, '{"b":2}', "b1", "fB")],
+        },
+        finish_reason: "tool_calls",
+      }],
+    },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(2);
+  const a = calls.find((x) => x.id === "a1");
+  const b = calls.find((x) => x.id === "b1");
+  expect(a.function.arguments).toBe('{"a":1}');
+  expect(b.function.arguments).toBe('{"b":2}');
+});
+
+// =========================================================================
+// P0 — conservative repair: unrecoverable input passes through unchanged
+// =========================================================================
+
+test("P0: malformed arguments are either passed through unchanged or parse as an object", () => {
+  const bad = [
+    '{"cmd":foo "next":bar}',
+    '{"x":{bad}}',
+    '{"x":[a,{b:c}]}',
+    '{"x":"unterminated',
+    '{"x":foo}}',
+    '{"x":}',
+    '{"a":1,,}',
+    '{',
+    '',
+  ];
+  for (const args of bad) {
+    const c = ctx();
+    const out = stream(c, [
+      { choices: [{ index: 0, delta: { tool_calls: [tc(0, args, "c1", "f")] } }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+    ]);
+    const calls = emittedCalls(out);
+    expect(calls.length, `no call emitted for ${JSON.stringify(args)}`).toBe(1);
+    const emitted = calls[0].function.arguments;
+    if (emitted === args) continue; // unchanged: the documented passthrough
+    // anything else must parse as a JSON object — never a silently
+    // different meaning (a string, a number, an array, or garbage)
+    let parsed;
+    try { parsed = JSON.parse(emitted); } catch { parsed = undefined; }
+    expect(parsed, `repaired-but-invalid output for ${JSON.stringify(args)} -> ${JSON.stringify(emitted)}`).toBeInstanceOf(Object);
+    expect(Array.isArray(parsed)).toBe(false);
+  }
+});
+
+test("P0: garbage events never throw and pass through", () => {
+  const c = ctx();
+  const junk = [null, undefined, 42, "s", [], {}, { choices: "no" }, { choices: [null] }, { choices: [{ delta: null }] }, { choices: [{ delta: { tool_calls: "x" } }] }];
+  for (const j of junk) {
+    const r = feed(c, j);
+    expect(r ?? null).not.toBe("THREW");
+  }
+});
+
+// =========================================================================
+// P1 — fragmentation invariance
+// =========================================================================
+
+test("P1: reconstruction is invariant to chunk boundaries (valid JSON)", () => {
+  const args = '{"pattern":"**/*fd*","path":"D:/x y","n":[0,2,3],"ok":true,"nl":"a\\nb","u":"中文😀"}';
+  const expected = JSON.parse(args);
+  for (let k = 1; k < args.length; k++) {
+    const c = ctx();
+    const out = stream(c, [
+      { choices: [{ index: 0, delta: { tool_calls: [tc(0, args.slice(0, k), "a1", "f")] } }] },
+      { choices: [{ index: 0, delta: { tool_calls: [tc(0, args.slice(k), "a1", "f")] } }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+    ]);
+    const a = assemble(out);
+    expect(JSON.parse(a.calls[0].args), `split at ${k}`).toEqual(expected);
+  }
+});
+
+test("P1: reconstruction is invariant to chunk boundaries (repairable JSON)", () => {
+  const args = '{"pattern":**/*fd*,"path":C:/x y,"n":[1,2],"note":"none"}';
+  const expected = { pattern: "**/*fd*", path: "C:/x y", n: [1, 2], note: "none" };
+  let checked = 0;
+  for (let k = 1; k < args.length; k++) {
+    const c = ctx();
+    const out = stream(c, [
+      { choices: [{ index: 0, delta: { tool_calls: [tc(0, args.slice(0, k), "a1", "f")] } }] },
+      { choices: [{ index: 0, delta: { tool_calls: [tc(0, args.slice(k), "a1", "f")] } }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+    ]);
+    const a = assemble(out);
+    expect(JSON.parse(a.calls[0].args), `split at ${k}`).toEqual(expected);
+    checked++;
+  }
+  expect(checked).toBe(args.length - 1);
+});
+
+test("P1: three-way splits and splits inside escapes/unicode keep the meaning", () => {
+  const args = '{"p":"a\\u00e9\\n\\t\\\\q","z":"中文🎉"}';
+  const expected = JSON.parse(args);
+  for (let k = 1; k < args.length - 1; k++) {
+    for (let m = k + 1; m < args.length; m++) {
+      const c = ctx();
+      const out = stream(c, [
+        { choices: [{ index: 0, delta: { tool_calls: [tc(0, args.slice(0, k), "a1", "f")] } }] },
+        { choices: [{ index: 0, delta: { tool_calls: [tc(0, args.slice(k, m), "a1", "f")] } }] },
+        { choices: [{ index: 0, delta: { tool_calls: [tc(0, args.slice(m), "a1", "f")] } }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+      ]);
+      const a = assemble(out);
+      expect(JSON.parse(a.calls[0].args), `split at ${k},${m}`).toEqual(expected);
+    }
+  }
+});
+
+test("P1: interleaved fragments from multiple indexes assemble per index", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [tc(0, '{"a":', "a1", "fA"), tc(1, '{"b":', "b1", "fB")] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [tc(1, '2}', "b1", "fB"), tc(0, '1}', "a1", "fA")] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const a = assemble(out);
+  expect(JSON.parse(a.calls[0].args)).toEqual({ a: 1 });
+  expect(JSON.parse(a.calls[1].args)).toEqual({ b: 2 });
+  expect(a.calls[0].ids.has("a1")).toBe(true);
+  expect(a.calls[1].ids.has("b1")).toBe(true);
+});
+
+// =========================================================================
+// P1 — lifecycle and isolation
+// =========================================================================
+
+test("P1: two interleaved request contexts do not contaminate each other", () => {
+  // Each request has its own ctx.state; fragments from request B fed into
+  // ctx B must never surface in ctx A's flush, however the events interleave.
+  const ca = ctx();
+  const cb = ctx();
+  const fragA = { choices: [{ index: 0, delta: { tool_calls: [tc(0, '{"a":1}', "a1", "fA")] } }] };
+  const fragB = { choices: [{ index: 0, delta: { tool_calls: [tc(0, '{"b":2}', "b1", "fB")] } }] };
+  const fin = (reason) => ({ choices: [{ index: 0, delta: {}, finish_reason: reason }] });
+  // feed alternating events into their own contexts (each fragment once)
+  feed(ca, fragA); feed(cb, fragB);
+  const outA = stream(ca, [fin("tool_calls")]);
+  const outB = stream(cb, [fin("tool_calls")]);
+  // A: only its own call
+  const callsA = emittedCalls(outA);
+  expect(callsA.map((x) => x.id)).toEqual(["a1"]);
+  expect(JSON.parse(callsA[0].function.arguments)).toEqual({ a: 1 });
+  // B: only its own call
+  const callsB = emittedCalls(outB);
+  expect(callsB.map((x) => x.id)).toEqual(["b1"]);
+  expect(JSON.parse(callsB[0].function.arguments)).toEqual({ b: 2 });
+});
+
+test("P1: consecutive tool-call turns in one request do not leak state", () => {
+  const c = ctx();
+  const out = stream(c, [
+    // turn 1
+    { choices: [{ index: 0, delta: { tool_calls: [tc(0, '{"a":1}', "a1", "fA")] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+    // turn 2 (same connection, fresh call)
+    { choices: [{ index: 0, delta: { tool_calls: [tc(0, '{"b":2}', "b2", "fB")] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(2);
+  expect(calls[0].function.arguments).toBe('{"a":1}');
+  expect(calls[1].function.arguments).toBe('{"b":2}');
+  expect(calls[0].id).toBe("a1");
+  expect(calls[1].id).toBe("b2");
+});
+
+test("P1: empty choices, empty deltas and empty tool_calls are harmless", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [] },
+    { choices: [{ index: 0, delta: {} }] },
+    { choices: [{ index: 0, delta: { tool_calls: [] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+    "[DONE]",
+  ]);
+  // no tool calls held, nothing thrown, [DONE] passes
+  expect(emittedCalls(out).length).toBe(0);
+  expect(out[out.length - 1]).toBe("[DONE]");
+});
+
+test("P1: finish_reason stop, length and tool_calls each flush held calls", () => {
+  for (const reason of ["stop", "length", "tool_calls"]) {
+    const c = ctx();
+    const out = stream(c, [
+      { choices: [{ index: 0, delta: { tool_calls: [tc(0, '{"a":1}', "a1", "f")] } }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: reason }] },
+    ]);
+    const calls = emittedCalls(out);
+    expect(calls.length, `reason=${reason}`).toBe(1);
+    expect(calls[0].function.arguments).toBe('{"a":1}');
+    const flushes = out.filter((e) => typeof e !== "string" && (e.choices || []).some((ch) => ch.finish_reason === reason));
+    expect(flushes.length, `reason=${reason}`).toBe(1);
+  }
+});
+
+test("P1: repeated indexes continue one call; the first id wins on conflict", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [tc(0, '{"a":1', "first", "f")] } }] },
+    // same index again: continues the held call (documented), first id kept,
+    // and the fragments must reassemble into the single object
+    { choices: [{ index: 0, delta: { tool_calls: [tc(0, ',"b":2}', "second", "g")] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(1);
+  expect(calls[0].id).toBe("first");
+  expect(calls[0].function.name).toBe("f");
+  expect(JSON.parse(calls[0].function.arguments)).toEqual({ a: 1, b: 2 });
+});
+
+test("P1: mode off leaves every event unchanged, fragments included", () => {
+  const c = ctx({ mode: "off" });
+  const frag = { id: "x", choices: [{ index: 0, delta: { tool_calls: [tc(0, '{"a":1}', "a1", "f")] } }] };
+  const fin = { id: "y", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] };
+  const out = stream(c, [frag, fin, "[DONE]"]);
+  expect(out.length).toBe(3);
+  expect(out[0]).toEqual(frag);
+  expect(out[1]).toEqual(fin);
+  expect(out[2]).toBe("[DONE]");
+});
+
+test("P1: a request after a throw inside the middleware still works (fail-open)", () => {
+  const c = ctx();
+  // an event that would make a naive implementation throw passes through
+  feed(c, { choices: [{ delta: { tool_calls: [null, 5, { function: { arguments: 42 } }] } }] });
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [tc(0, '{"a":1}', "a1", "f")] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(1);
+  expect(calls[0].function.arguments).toBe('{"a":1}');
+});
+
+// =========================================================================
+// P1 — JSON type preservation
+// =========================================================================
+
+test("P1: true/false/null and numbers keep their JSON types after repair", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [tc(0, '{"t":true,"f":false,"n":null,"i":42,"neg":-3,"d":1.5,"e":1e3,"s":"001","s2":"1e3","s3":"null"}', "a1", "f")] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const a = assemble(out);
+  const v = JSON.parse(a.calls[0].args);
+  expect(v.t).toBe(true);
+  expect(typeof v.t).toBe("boolean");
+  expect(v.f).toBe(false);
+  expect(v.n).toBe(null);
+  expect(v.i).toBe(42);
+  expect(typeof v.i).toBe("number");
+  expect(v.neg).toBe(-3);
+  expect(v.d).toBe(1.5);
+  expect(v.e).toBe(1000);
+  // strings that merely look like literals/numbers stay strings
+  expect(v.s).toBe("001");
+  expect(typeof v.s).toBe("string");
+  expect(v.s2).toBe("1e3");
+  expect(typeof v.s2).toBe("string");
+  expect(v.s3).toBe("null");
+  expect(typeof v.s3).toBe("string");
+});
+
+test("P1: nested objects/arrays and exotic strings survive intact", () => {
+  const c = ctx();
+  const deep = '{"a":{"b":[1,{"c":null}]},"s":"","u":"中文😀","ctl":"a\\u0001b","esc":"q\\\\q"}';
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [tc(0, deep, "a1", "f")] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const a = assemble(out);
+  const v = JSON.parse(a.calls[0].args);
+  expect(v.a.b[1].c).toBe(null);
+  expect(v.s).toBe("");
+  expect(v.u).toBe("中文😀");
+  expect(v.ctl).toBe("a\u0001b");
+  expect(v.esc).toBe("q\\q");
+});
+
+test("P1: bare literal and number values are not quoted by the repair", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [tc(0, '{"t":true,"f":false,"n":null,"i":42,"neg":-0.5,"e":2.5e-3}', "a1", "f")] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const a = assemble(out);
+  const v = JSON.parse(a.calls[0].args);
+  expect(v).toEqual({ t: true, f: false, n: null, i: 42, neg: -0.5, e: 0.0025 });
+});
+
+// =========================================================================
+// P1 — resource boundaries
+// =========================================================================
+
+test("P1: a large argument round-trips through fragments", () => {
+  const size = 512 * 1024;
+  const obj = { big: "x".repeat(size), n: 12345 };
+  const args = JSON.stringify(obj);
+  const c = ctx();
+  const chunkSize = 70000;
+  const events = [];
+  for (let i = 0; i < args.length; i += chunkSize) {
+    events.push({ choices: [{ index: 0, delta: { tool_calls: [tc(0, args.slice(i, i + chunkSize), "a1", "f")] } }] });
+  }
+  events.push({ choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] });
+  const t0 = performance.now();
+  const out = stream(c, events);
+  const ms = performance.now() - t0;
+  const a = assemble(out);
+  expect(JSON.parse(a.calls[0].args)).toEqual(obj);
+  expect(ms).toBeLessThan(5000);
+});
+
+test("P1: many fragments and many parallel calls stay correct", () => {
+  const c = ctx();
+  const nFrag = 500;
+  const nCalls = 50;
+  const events = [];
+  for (let f = 0; f < nFrag; f++) {
+    const tcs = [];
+    for (let k = 0; k < nCalls; k++) {
+      // each call streams its whole argument split across the same nFrag events
+      const full = JSON.stringify({ v: k, pad: "x".repeat(20) });
+      tcs.push(tc(k, full.slice((f * full.length / nFrag) | 0, ((f + 1) * full.length / nFrag) | 0) || "", `id${k}`, `f${k}`));
+    }
+    events.push({ choices: [{ index: 0, delta: { tool_calls: tcs } }] });
+  }
+  events.push({ choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] });
+  const t0 = performance.now();
+  const out = stream(c, events);
+  const ms = performance.now() - t0;
+  const a = assemble(out);
+  expect(a.order.length).toBe(nCalls);
+  for (let k = 0; k < nCalls; k++) {
+    const v = JSON.parse(a.calls[k].args);
+    expect(v).toEqual({ v: k, pad: "x".repeat(20) });
+    expect(a.calls[k].ids.has(`id${k}`)).toBe(true);
+  }
+  expect(ms).toBeLessThan(5000);
+});
+
+test("P1: deep nesting and escape-heavy strings do not blow up", () => {
+  const c = ctx();
+  // deeply nested but balanced
+  let deep = "{}";
+  for (let i = 0; i < 200; i++) deep = '{"a":' + deep + "}";
+  const deepObj = JSON.parse(deep);
+  const escapeHeavy = JSON.stringify({ p: "D:\\Work\\new.txt and \\b and \\u00e9" });
+  const t0 = performance.now();
+  const out1 = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [tc(0, deep, "a1", "f")] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const ms = performance.now() - t0;
+  const a1 = assemble(out1);
+  expect(JSON.parse(a1.calls[0].args)).toEqual(deepObj);
+  const out2 = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [tc(2, escapeHeavy, "a2", "f")] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const a2 = assemble(out2);
+  const escaped = JSON.parse(a2.calls[2].args);
+  // README documents: valid escapes are kept verbatim (\b stays \b, \u00e9
+  // stays \u00e9) — only invalid escapes are doubled.
+  expect(escaped.p).toBe("D:\\Work\\new.txt and \\b and \\u00e9");
+  expect(ms).toBeLessThan(5000);
+});
+// --- reviewer pre-check 2026-12-06: partial finish must not clear other choices' holds ---
+test("P0: a choice finishing alone must not wipe another choice's held calls", () => {
+  const c = ctx();
+  const out = stream(c, [
+    // both choices hold a complete call before either finishes
+    { choices: [{ index: 0, delta: { tool_calls: [tc(0, '{"a":1}', "a1", "fA")] } }] },
+    { choices: [{ index: 1, delta: { tool_calls: [tc(0, '{"b":2}', "b1", "fB")] } }] },
+    // choice 0 finishes first, alone
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+    // choice 1 finishes later with its own call still intact
+    { choices: [{ index: 1, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.map((x) => x.id).sort()).toEqual(["a1", "b1"]);
+  const a = calls.find((x) => x.id === "a1");
+  const b = calls.find((x) => x.id === "b1");
+  expect(a.function.arguments).toBe('{"a":1}');
+  expect(b.function.arguments).toBe('{"b":2}');
+  // each call sits on its own choice's finish chunk
+  expect(a.choiceSlot).toBe(0);
+  expect(b.choiceSlot).toBe(1);
+});

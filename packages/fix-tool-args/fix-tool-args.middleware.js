@@ -15,18 +15,18 @@
 //
 // What it does on an OpenAI chat stream:
 //   - chunks whose delta carries tool_calls argument fragments are held in
-//     ctx.state (per tool index; id/name kept from the first fragment).
-//     Only the tool_calls are taken out of the delta; the chunk's content,
-//     reasoning_content and role still go to the client, and the chunk's
-//     own fields (usage, id, model) go with it;
+//     ctx.state (keyed by choice index and tool index; id/name kept from the
+//     first fragment). Only the tool_calls are taken out of the delta; the
+//     chunk's content, reasoning_content and role still go to the client,
+//     and the chunk's own fields (usage, id, model) go with it;
 //   - every other chunk passes through untouched;
-//   - when the chunk carrying finish_reason arrives, all held fragments are
-//     joined and parsed. Valid JSON is emitted as it was joined. Invalid
-//     JSON goes through a conservative repair (bare keys and bare values
-//     get quoted, except values that are exactly a JSON literal or number;
-//     trailing commas dropped; control chars and invalid escapes inside
-//     strings fixed) and the repaired form is emitted with the ORIGINAL
-//     finish_reason and the rest of its delta preserved. If even the
+//   - when a chunk carrying finish_reason arrives, that choice's held
+//     fragments are joined and parsed. Valid JSON is emitted as it was
+//     joined. Invalid JSON goes through a conservative repair (bare keys and
+//     bare values get quoted, except values that are exactly a JSON literal
+//     or number; trailing commas dropped; control chars and invalid escapes
+//     inside strings fixed) and the repaired form is emitted with the
+//     ORIGINAL finish_reason and the rest of its delta preserved. If even the
 //     repaired form is not an object, the fragments are emitted as they
 //     came — the client sees the same failure it would have seen without
 //     this middleware, never a lie;
@@ -34,10 +34,11 @@
 //     finish_reason, leaves the fragments held: magpie has no end-of-stream
 //     hook (the client loses a call it could not have parsed anyway).
 //
-// One emitted chunk carries every held call in its delta.tool_calls array;
-// clients merge fragments by index, so one whole-argument fragment per
-// call is exactly what a well-behaved vendor would have sent. A fragment
-// with no index and no id continues the last held call.
+// One emitted chunk carries each finished choice's held calls in that
+// choice's delta.tool_calls array; clients merge fragments by index, so one
+// whole-argument fragment per call is exactly what a well-behaved vendor
+// would have sent. A fragment with no index and no id continues the last
+// held call on its choice.
 //
 // mode option: "repair" (default) repairs; "off" passes everything.
 
@@ -55,7 +56,7 @@ export function onEvent(ev, ctx) {
       const calls = ch.delta.tool_calls;
       if (Array.isArray(calls)) {
         for (const tc of calls) {
-          holdFragment(ctx, tc);
+          holdFragment(ctx, ch, tc);
           holdSeen = true;
         }
       }
@@ -86,47 +87,44 @@ export function onEvent(ev, ctx) {
     }
     if (!finishSeen) return;                        // nothing of ours
 
-    // The finish chunk: flush every held call, repaired, in one chunk.
-    const order = (ctx.state && ctx.state.holdOrder) || [];
-    const held = [];
-    for (const idx of order) {
-      const h = ctx.state.hold[idx];
-      if (h) held.push(h);
+    // The finish event: flush every held call, repaired, attached to the
+    // choice whose stream carried it (matched by choiceKey), so two
+    // choices with the same tool_calls.index never merge, and a choice
+    // that did not finish keeps nothing.
+    const heldBy = new Map(); // choiceKey -> [held, ...]
+    for (const ck of ctx.state.holdOrder || []) {
+      const key = ck.slice(0, ck.lastIndexOf('|'));
+      const list = heldBy.get(key);
+      if (list) list.push(ctx.state.hold[ck]);
+      else heldBy.set(key, [ctx.state.hold[ck]]);
     }
-    ctx.state.hold = {};
-    ctx.state.holdOrder = [];
-    if (held.length === 0) return;                  // finish without calls
-
-    const calls = [];
-    for (const h of held) {
-      calls.push({
+    // Flush only the choices that finished in this event. Other choices'
+    // held calls must survive to their own finish — clearing the whole
+    // hold here would silently drop a call whose finish comes later.
+    const finishing = new Set();
+    for (const ch of choices) if (ch && typeof ch.finish_reason === 'string' && ch.finish_reason !== '') {
+      finishing.add(choiceKey(ch));
+    }
+    for (const ck of ctx.state.holdOrder || []) {
+      if (finishing.has(ck.slice(0, ck.lastIndexOf('|')))) delete ctx.state.hold[ck];
+    }
+    ctx.state.holdOrder = (ctx.state.holdOrder || []).filter((ck) => ctx.state.hold[ck]);
+    const out = {};
+    for (const k in ev) if (k !== 'choices') out[k] = ev[k];
+    out.choices = choices.map((ch) => {
+      if (!ch) return ch;
+      const list = heldBy.get(choiceKey(ch));
+      if (!list) return ch;                          // nothing held for this choice
+      const calls = list.map((h) => ({
         index: h.index,
         id: h.id,
         type: 'function',
         function: { name: h.name, arguments: repairedArgs(h.frags.join('')) },
-      });
-    }
-
-    // Rebuild the finish chunk: the choice that carried the fragments keeps
-    // its finish_reason and its whole delta (content, reasoning_content,
-    // role), now carrying the flushed calls at once. Every other choice
-    // keeps its own fields and loses the fragments it carried, so no
-    // unrepaired fragment goes out and no choice keeps a second copy.
-    const out = {};
-    for (const k in ev) {
-      if (k !== 'choices') out[k] = ev[k];
-    }
-    let carrier = 0;
-    for (let i = 0; i < choices.length; i++) {
-      const ch = choices[i];
-      if (ch && ch.delta && Array.isArray(ch.delta.tool_calls)) { carrier = i; break; }
-    }
-    out.choices = choices.map((ch, i) => {
-      const base = ch || {};
-      const d = { ...(base.delta || {}) };
+      }));
+      const d = { ...(ch.delta || {}) };
       delete d.tool_calls;
-      if (i === carrier) d.tool_calls = calls;
-      return { ...base, delta: d };
+      d.tool_calls = calls;
+      return { ...ch, delta: d };
     });
     return out;
   } catch (_) {
@@ -148,26 +146,42 @@ function hasOwnFields(ev) {
   return false;
 }
 
-function holdFragment(ctx, tc) {
+// choiceKey names the choice a fragment belongs to: its own index when it
+// has one, one shared key when it does not (rare; a choice-less delta is
+// not a well-formed completion chunk either way).
+function choiceKey(ch) {
+  return typeof ch.index === 'number' ? 'c' + ch.index : 'c';
+}
+
+function holdFragment(ctx, ch, tc) {
   if (!tc || typeof tc !== 'object') return;
   const st = ctx.state;
   if (!st.hold) { st.hold = {}; st.holdOrder = []; }
-  // A fragment with no index and no id continues the last held call, if
-  // one is open: a vendor that sends index only on the first fragment
-  // would otherwise split one call in two.
+  // The hold is keyed by the choice that produced the fragment AND the
+  // tool_calls index. Vendors number tool_calls per response, so two
+  // choices emitting tool_calls.index 0 are two different calls; keying
+  // by the tool index alone would merge or overwrite them. The choice key
+  // is the choice's own index (stable across events even when a vendor
+  // sends one choice per event); a choice with no index shares one key.
+  // A fragment with no index and no id continues the last held call on
+  // this choice, if one is open: a vendor that sends index only on the
+  // first fragment would otherwise split one call in two.
   let idx;
   if (typeof tc.index === 'number') {
     idx = tc.index;
-  } else if (!tc.id && st.holdOrder.length > 0) {
-    idx = st.holdOrder[st.holdOrder.length - 1];
+  } else if (!tc.id) {
+    const lastKey = st.holdOrder.length > 0 ? String(st.holdOrder[st.holdOrder.length - 1]) : '';
+    const lastIdx = lastKey.slice(lastKey.indexOf('|') + 1);
+    idx = lastIdx !== '' ? Number(lastIdx) : st.holdOrder.length;
   } else {
     idx = st.holdOrder.length;
   }
-  let h = st.hold[idx];
+  const key = choiceKey(ch) + '|' + idx;
+  let h = st.hold[key];
   if (!h) {
     h = { index: idx, id: '', name: '', frags: [] };
-    st.hold[idx] = h;
-    st.holdOrder.push(idx);
+    st.hold[key] = h;
+    st.holdOrder.push(key);
   }
   if (!h.id && typeof tc.id === 'string' && tc.id) h.id = tc.id;
   if (!h.name && tc.function && typeof tc.function.name === 'string' && tc.function.name) {

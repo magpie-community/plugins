@@ -56,10 +56,13 @@ nothing else. The emitted finish chunk keeps the original `finish_reason`
 and the rest of its delta, and each held call keeps the `id` and `name`
 its first fragment gave. Clients merge fragments by index, so one
 whole-argument fragment per call is exactly what a well-behaved vendor
-would have sent. With more than one choice in a chunk, the choice that
-carried the fragments keeps its `finish_reason` and receives the flushed
-calls; the others keep their own fields and lose the fragments, so no
-unrepaired fragment goes out twice.
+would have sent. With more than one choice in a chunk, each choice's
+calls are keyed by both the choice's `index` and the tool-call `index`:
+a choice keeps its own `finish_reason` and receives only the calls its
+own fragments built, so two choices that both emit `tool_calls.index 0`
+never merge, and one choice finishing never flushes another choice's
+unfinished calls. A choice that finishes alone only clears its own held
+calls; other choices keep theirs until their own `finish_reason` arrives.
 
 Two stream shapes lose calls, because magpie has no end-of-stream hook:
 a stream cut before `finish_reason`, and a stream that ends at `[DONE]`
