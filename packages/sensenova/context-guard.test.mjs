@@ -318,3 +318,149 @@ test("long Chinese prompt over the window is rejected locally", async () => {
   const body = await res.json();
   expect(body.error.type).toEqual("context_length_exceeded");
 });
+
+// --- the core promise: our estimate never exceeds what the vendor counted ---
+//
+// Measured against sensenova-6.8-flash-lite on 2026-12-06 (single user
+// message, max_tokens: 1): the API's prompt_tokens minus the fixed +127
+// template overhead is the real content cost. Our estimate must stay at or
+// below every one of those, or the guard refuses a request the vendor would
+// have served (the false-refusal class the review keeps naming).
+//
+// This table is the regression anchor for the ratios: it fails if any ratio
+// is raised above the measured value, which is exactly how the bytes/3 and
+// the 1-char-per-CJK mistakes were caught.
+const MEASURED = [
+  { name: "english sentence", text: "The quick brown fox jumps over the lazy dog. Tokenization splits text into subword units.", content: 19 },
+  { name: "chinese paragraph", text: "商汤日日新大模型提供多模态理解与生成能力，支持中英文对话。", content: 19 },
+  { name: "mixed cjk and english", text: "Magpie 网关把 Anthropic Messages 协议转换成 OpenAI Chat Completions，然后转发给上游 provider。The gateway translates request and response formats.", content: 31 },
+  { name: "two cjk words", text: "你好", content: 1 },
+  { name: "digits", text: "1234567890", content: 4 },
+  { name: "emoji run", text: "\u{1F600}".repeat(10), content: 20 },
+  { name: "code snippet", text: "def f(x):\n    return x * 2 + int(str(x))\n# https://example.com/path?q=1&r=2\nprint(f(10))", content: 36 },
+  { name: "json", text: '{"name":"tokenizer","version":"0.23.3","models":["qwen2-7b"],"flags":{}}', content: 29 },
+  { name: "numbers and symbols", text: "2026-12-06 09:30:45 UTC+08:00 — cost=¥12.50, discount=15%, qty=3.", content: 34 },
+];
+
+test("every measured probe: our estimate is at or below the vendor's count", () => {
+  const over = [];
+  for (const { name, text, content } of MEASURED) {
+    const ours = estimateTokens(text);
+    if (ours > content) over.push(`${name}: ours ${ours.toFixed(2)} > measured ${content}`);
+  }
+  expect(over).toEqual([]);
+});
+
+test("measured table: the guard's own estimate never exceeds the vendor's", () => {
+  const over = [];
+  for (const { name, text, content } of MEASURED) {
+    // the guard counts the text plus structural overhead, so compare the
+    // text part alone against the vendor's content count
+    const ours = estimateNeed({ model: "m", messages: [{ role: "user", content: text }] }) - 100;
+    if (ours > content) over.push(`${name}: ours ${ours.toFixed(2)} > measured ${content}`);
+  }
+  expect(over).toEqual([]);
+});
+
+// --- failure-mode coverage: the shapes that can still go wrong ---
+
+test("failure mode: malformed bodies never crash the guard, they pass through", async () => {
+  // A guard that throws takes the whole request down; a guard that mis-parses
+  // and guesses is worse. Every one of these must reach the upstream intact.
+  let called = 0;
+  const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
+  const fetch = guardFetch(upstream, () => MODELS, true);
+  const shapes = [
+    { model: "sensenova-6.8-flash-lite", messages: "not an array" },
+    { model: "sensenova-6.8-flash-lite", messages: [null] },
+    { model: "sensenova-6.8-flash-lite", messages: [{ role: "user" }] },
+    { model: "sensenova-6.8-flash-lite", messages: [{ role: "user", content: 42 }] },
+    { model: "sensenova-6.8-flash-lite", messages: [{ role: "user", content: [null, 7, { type: "text" }] }] },
+    { model: "sensenova-6.8-flash-lite", messages: [{ role: "user", content: { nested: "object" } }] },
+    { model: "sensenova-6.8-flash-lite", messages: [], tools: "not an array" },
+    { model: "sensenova-6.8-flash-lite", messages: [], tools: [{ type: "function" }] },
+    { model: "sensenova-6.8-flash-lite", messages: [{ role: "assistant", tool_calls: "nope" }] },
+    { model: "sensenova-6.8-flash-lite", messages: [{ role: "assistant", tool_calls: [{}] }] },
+    { model: 123, messages: [] },
+    { model: "sensenova-6.8-flash-lite", messages: [], max_tokens: "not a number" },
+  ];
+  for (const shape of shapes) {
+    const res = await fetch("/v1/chat/completions", post(shape));
+    expect(res.status).toEqual(200);
+  }
+  expect(called).toEqual(shapes.length);
+});
+
+test("failure mode: the guard does not consume the body it inspected", async () => {
+  // A Request body can be read once. If the guard consumed it, the upstream
+  // would receive an empty body and the request would silently change.
+  const payload = { model: "sensenova-6.8-flash-lite", messages: [{ role: "user", content: "hello" }] };
+  let upstreamBody = null;
+  const upstream = async (input, init) => {
+    upstreamBody = await input.clone().text();
+    return new Response("ok", { status: 200 });
+  };
+  const fetch = guardFetch(upstream, () => MODELS, true);
+  const req = new Request("https://token.sensenova.cn/v1/chat/completions", post(payload));
+  const res = await fetch(req);
+  expect(res.status).toEqual(200);
+  expect(JSON.parse(upstreamBody).messages[0].content).toEqual("hello");
+  // and the original Request is still readable by the caller
+  expect(JSON.parse(await req.clone().text()).model).toEqual("sensenova-6.8-flash-lite");
+});
+
+test("failure mode: a non-chat endpoint is not judged by the chat estimator", async () => {
+  // The guard wraps the provider's whole fetch. A body that is not a chat
+  // request (no messages, no model match) must not be refused on a guess.
+  let called = 0;
+  const upstream = () => { called++; return Promise.resolve(new Response("ok", { status: 200 })); };
+  const fetch = guardFetch(upstream, () => MODELS, true);
+  const res = await fetch("/v1/embeddings", post({
+    model: "sensenova-6.8-flash-lite", input: "x".repeat(500_000),
+  }));
+  expect(res.status).toEqual(200);
+  expect(called).toEqual(1);
+});
+
+test("failure mode: window lookup handles every shape getModels may return", () => {
+  const array = [{ id: "m", contextLength: 1000 }];
+  expect(windowForModel(array, "m")).toEqual(1000);
+  expect(windowForModel(array, "vendor/m")).toEqual(1000);
+  expect(windowForModel(new Map([["m", 1000]]), "m")).toEqual(1000);
+  expect(windowForModel(new Map([["m", 1000]]), "vendor/m")).toEqual(1000);
+  expect(windowForModel({ m: 1000 }, "m")).toEqual(1000);
+  expect(windowForModel({ m: 1000 }, "vendor/m")).toEqual(1000);
+  expect(windowForModel(array, "unknown")).toEqual(0);
+  expect(windowForModel(array, "")).toEqual(0);
+  expect(windowForModel(null, "m")).toEqual(0);
+  expect(windowForModel([], "m")).toEqual(0);
+  // all three shapes agree on the boundary: an entry keyed "vendor/m" is not
+  // reachable from a bare "m" request id — the same from array, Map and
+  // plain object, so no caller-visible drift between model shapes
+  const prefixed = [{ id: "vendor/m", contextLength: 1000 }];
+  expect(windowForModel(prefixed, "m")).toEqual(windowForModel(new Map([["vendor/m", 1000]]), "m"));
+  expect(windowForModel(prefixed, "m")).toEqual(windowForModel({ "vendor/m": 1000 }, "m"));
+  expect(windowForModel(prefixed, "m")).toEqual(0);
+});
+
+test("failure mode: a ZWJ emoji cluster is not counted per code point", () => {
+  // Measured on the API: 👨‍👩‍👧 (5 code points) costs 8 tokens, 👍🏽 (a
+  // pictograph plus a skin-tone modifier) costs the same 2 as 👍 alone.
+  // Counting a modifier as a pictograph would double the estimate.
+  expect(estimateTokens("\u{1F44D}\u{1F3FB}")).toBeCloseTo(2, 5);
+  expect(estimateTokens("\u{1F44D}")).toBeCloseTo(2, 5);
+  // a flag is two regional indicators, each its own pictograph
+  expect(estimateTokens("\u{1F1E8}\u{1F1F3}")).toBeCloseTo(4, 5);
+  // a ZWJ-joined sequence is at most its pictographs' cost
+  expect(estimateTokens("\u{1F468}‍\u{1F469}‍\u{1F467}")).toBeLessThanOrEqual(8);
+});
+
+test("failure mode: an empty tools list adds no token noise", () => {
+  const base = { model: "m", messages: [{ role: "user", content: "hi" }] };
+  expect(estimateNeed({ ...base, tools: [] })).toEqual(estimateNeed(base));
+  expect(estimateNeed({ ...base, tools: undefined })).toEqual(estimateNeed(base));
+  expect(estimateNeed({ ...base, tools: "" })).toEqual(estimateNeed(base));
+  // a real tool list does count
+  expect(estimateNeed({ ...base, tools: [{ type: "function", function: { name: "f" } }] }))
+    .toBeGreaterThan(estimateNeed(base));
+});

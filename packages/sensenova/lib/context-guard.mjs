@@ -81,6 +81,14 @@ export function estimateTokens(text) {
     const ch = text.charCodeAt(i);
     if (ch >= 0xD800 && ch <= 0xDBFF) {
       // astral plane (surrogate pair): emoji / rare pictographs
+      const cp = text.codePointAt(i);
+      if (cp >= 0x1F3FB && cp <= 0x1F3FF) {
+        // skin-tone modifier: a combining mark applied to the emoji before
+        // it, not a pictograph of its own. Measured: 👍🏽 costs the same as 👍
+        // (2 tokens for the pair), so the modifier adds nothing.
+        i++; // skip low surrogate
+        continue;
+      }
       n += EMOJI_TOKENS_PER_CHAR;
       i++; // skip low surrogate
       continue;
@@ -142,9 +150,15 @@ export function estimateNeed(body) {
         ? call.function.arguments : "");
     }
   }
-  // tool definitions are part of the prompt the vendor must encode
-  n += estimateTokens(typeof body?.tools === "string"
-    ? body.tools : JSON.stringify(body?.tools ?? []));
+  // tool definitions are part of the prompt the vendor must encode.
+  // An empty/absent tools list contributes nothing: JSON.stringify([]) is
+  // "[]", two characters that would round up to a whole token of noise.
+  const tools = body?.tools;
+  if (typeof tools === "string") {
+    if (tools.length > 0) n += estimateTokens(tools);
+  } else if (Array.isArray(tools) && tools.length > 0) {
+    n += estimateTokens(JSON.stringify(tools));
+  }
   return Math.ceil(n);
 }
 
