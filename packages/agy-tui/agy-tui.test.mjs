@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, contextOf, continued, seedSteps, answerOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, carriedOn, chatKey, closeSpares, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, contextOf, continued, seedSteps, answerOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, carriedOn, chatKey, closeSpares, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { callsAfter, lastStep, liveReply, liveText, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -801,6 +801,15 @@ test("an error shows agy's warning, not its whole screen", () => {
   const screen = "  logo\n────\n> hi\n⚠ agent executor error: quota\nError ID: 1\n────────\n>\n────\n  ? for shortcuts"
   expect(screenTail(screen)).toBe("⚠ agent executor error: quota\nError ID: 1")
   expect(screenTail("a\nb\n  ? for shortcuts")).toBe("a\nb")
+  // yumi233's literal bytes (plugins#2084), as screenTail gave them
+  const banned = "⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.\nSubmit Appeal: https://antigravity.google.com/appeal"
+  expect(disabledNotice(banned)).toBe(true)
+  expect(disabledNotice(screenTail(`> hi\n\n${banned.replace("\n", "\n\n")}\n────\n>\n────\n  ? for shortcuts`))).toBe(true)
+  // wrapped at a narrow terminal
+  expect(disabledNotice(banned.replace(" Please submit", "\nPlease submit"))).toBe(true)
+  expect(disabledNotice(banned.split("\n")[0])).toBe(true)
+  expect(disabledNotice(`${banned}\nand then the model went on`)).toBe(false)
+  expect(disabledNotice("⚠ agent executor error: quota\nError ID: 1")).toBe(false)
 })
 
 test("agy asking to approve one of its own tools is told from its screen; a reply's own list isn't", () => {
@@ -1220,6 +1229,49 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       expect(recorded(".turn")).toMatchObject({ prompt: "fine, go on without it", conversation: `fake-conversation-${pid}` })
     } finally {
       delete process.env.FAKE_TUI_ASK
+    }
+  }, 30_000)
+
+  // yumi233 (plugins#2084, agy 1.5.24): what agy drew for an account
+  // Google disabled, the notice and agy's appeal link under it. Its turn
+  // was "agy answered nothing", streamed as a 200, and no other account
+  // was asked.
+  const BANNED_NOTICE = "⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product."
+  const BANNED_LINK = "Submit Appeal: https://antigravity.google.com/appeal"
+  test("plugins#2084: agy's notice of a disabled account, its appeal link under it, fails the turn as a no-retry 403, streamed or not", async () => {
+    for (const notice of [`${BANNED_NOTICE}\n\n${BANNED_LINK}`, `${BANNED_NOTICE}\n${BANNED_LINK}`, BANNED_NOTICE,
+      `⚠ PERMISSION_DENIED (code 403): ${BANNED_NOTICE.slice(2)}\n\n${BANNED_LINK}`]) {
+      set("FAKE_TUI_NOTICE", notice)
+      try {
+        clearRecords()
+        const res = await chatOn(resumes, [hello])
+        expect(res.status).toBe(403)
+        expect(res.headers.get("x-should-retry")).toBe("false")
+        const { error } = await res.json()
+        expect(error.type).toBe("permission_error")
+        expect(error.message).toMatch(/disabled this account's access[\s\S]*Terms of Service[\s\S]*appeal/)
+        expect(error.message).not.toContain("⚠")
+        clearRecords()
+        const text = await (await chatOn(resumes, [hello], true)).text()
+        const events = text.split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)))
+        expect(events.at(-1).error).toMatchObject({ type: "permission_error", status: 403, noRetry: true })
+        expect(events.every((e) => !e.choices?.[0]?.delta?.content)).toBe(true)
+        expect(text).not.toContain("Submit Appeal")
+      } finally {
+        delete process.env.FAKE_TUI_NOTICE
+      }
+    }
+  }, 60_000)
+
+  test("plugins#2084: anything else drawn after the notice is still agy's unknown failure, not the account's", async () => {
+    set("FAKE_TUI_NOTICE", `${BANNED_NOTICE}\n\n${BANNED_LINK}\nand something agy said after it`)
+    try {
+      clearRecords()
+      const res = await chatOn(resumes, [hello])
+      expect(res.status).toBe(502)
+      expect((await res.json()).error.message).toMatch(/^agy answered nothing:\n⚠ This service/)
+    } finally {
+      delete process.env.FAKE_TUI_NOTICE
     }
   }, 30_000)
 

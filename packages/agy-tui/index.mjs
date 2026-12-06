@@ -14,6 +14,7 @@ import { mcpToolsOf, unfit } from "./tools.mjs"
 import { clientNames, MCP_SERVER, offered } from "./tool-names.mjs"
 import { agyModelOf, foldModels } from "./efforts.mjs"
 import { readUsage } from "./usage.mjs"
+import { ACCOUNT_DISABLED_REFUSED } from "./usage-report.mjs"
 
 // agy-tui: Antigravity's models through agy's own interactive mode. Each
 // request starts the real `agy` TUI in a terminal magpie gives it (`magpie
@@ -1043,6 +1044,25 @@ export function screenTail(screen, n = 8) {
   return lines.slice(-n).join("\n")
 }
 
+// agy's notice for an account Google disabled, drawn under the prompt when
+// the turn's model call is refused: Google's sentence, with its status
+// before it or (agy 1.5.10) without, and from agy 1.5.24 agy's own
+// "Submit Appeal: https://…" line under it. Drawn with no answer, it was
+// "agy answered nothing", which a stream told as a 200, and no other
+// account was asked (plugins#2084, yumi233). The same notice and link
+// lines agy-cli 0.1.223 counts as agy's ending (its NOTICE_LINK_LINE).
+const DISABLED_NOTICE = /^⚠\s*(?:PERMISSION_DENIED \(code 403\):\s*)?This service has been disabled in this account for violation of Terms of Service\.\s*Please submit an appeal to continue using this product\.$/
+const NOTICE_LINK_LINE = /^[A-Z][A-Za-z ]{0,40}: https:\/\/\S+$/
+
+// disabledNotice says whether what agy drew last (screenTail) is that
+// notice alone, wrapped or not, with only link lines after it
+export function disabledNotice(tail) {
+  const lines = String(tail ?? "").split("\n").map((l) => l.trim()).filter(Boolean)
+  const links = lines.findIndex((l) => NOTICE_LINK_LINE.test(l))
+  const notice = (links < 0 ? lines : lines.slice(0, links)).join(" ").replace(/\s+/g, " ")
+  return DISABLED_NOTICE.test(notice) && (links < 0 || lines.slice(links).every((l) => NOTICE_LINK_LINE.test(l)))
+}
+
 // The magpie each part of this plugin needs: tui-helper (and MAGPIE_EXE)
 // came in 0.1.5027, its tools line in 0.1.5217 (package.json's
 // engines.magpie). A magpie isn't updated with its plugins everywhere: a
@@ -1071,6 +1091,12 @@ class Failure extends Error {
     this.status = status
     this.headers = headers
   }
+}
+
+// Google refused the account itself: a 403 that no retry on it fixes, as
+// agy-cli's refusedError says it, for magpie to ask another account
+function refused(why) {
+  return Object.assign(new Failure(403, `agy-tui: ${why}`, { "x-should-retry": "false" }), { kind: "permission_error", noRetry: true })
 }
 
 // sessionHome makes dir the HOME of one turn that has the caller's tools:
@@ -1819,6 +1845,8 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
             }
             look()
             if (found?.answer) return true
+            // agy's own word that the account is disabled: nothing more comes
+            if (disabledNotice(screenTail(screen))) return true
             idleSince ||= Date.now()
             // agy declined at its prompt calls the model no more
             return Date.now() - idleSince > (declined.length ? DECLINED_IDLE_MS : IDLE_MS)
@@ -1835,6 +1863,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
           break
         }
         look()
+        if (!found?.answer && !declined.length && !asked && disabledNotice(screenTail(screen))) throw refused(ACCOUNT_DISABLED_REFUSED)
         if (!found?.answer && !declined.length && !asked) throw new Failure(502, `agy answered nothing${screenTail(screen) ? `:\n${screenTail(screen)}` : ""}`)
         // the whole of it, read before the conversation goes
         if (storeBaselineKnown && found?.id) publish(liveReply(home, found.id, stepBase))
@@ -2332,8 +2361,8 @@ async function restored(home, list, key, e) {
 
 // ---- OpenAI chat completions
 
-function jsonError(status, message, headers = {}) {
-  return new Response(JSON.stringify({ error: { message, type: "agy_tui_error" } }), {
+function jsonError(status, message, headers = {}, type = "agy_tui_error") {
+  return new Response(JSON.stringify({ error: { message, type } }), {
     status,
     headers: { "Content-Type": "application/json", ...headers },
   })
@@ -2531,7 +2560,10 @@ export function streamOf(id, model, turn, parallel = true, offered = new Set()) 
           c.enqueue(enc.encode(chunk({}, "stop", s.usage)))
         }
       } catch (error) {
-        c.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: error.message, type: "agy_tui_error" } })}\n\n`))
+        // a refusal of the account names its status, as agy-cli's
+        // streamErrorOf does, for magpie to read it as the account's
+        const refusal = error.kind ? { type: error.kind, status: error.status, ...(error.noRetry ? { noRetry: true } : {}) } : { type: "agy_tui_error" }
+        c.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: error.message, ...refusal } })}\n\n`))
       } finally {
         halt()
       }
@@ -2620,7 +2652,7 @@ function respond(id, model, turn, body) {
   if (body.stream) return new Response(streamOf(id, model, turn, parallel, offered), { status: 200, headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } })
   return answered(id, model, turn, parallel, offered).then(
     (body) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } }),
-    (error) => jsonError(error.status ?? 502, error.message),
+    (error) => jsonError(error.status ?? 502, error.message, error.headers, error.kind),
   )
 }
 
@@ -2762,7 +2794,7 @@ export async function handle(home, input, init = {}) {
     // a conversation taken for a turn that never began is in a state
     // nothing knows
     if (carried) forget(brainOf(home), carried.id)
-    return jsonError(error.status ?? 502, error.message, error.headers)
+    return jsonError(error.status ?? 502, error.message, error.headers, error.kind)
   } finally {
     // its agy has it open now, or never will
     release?.()

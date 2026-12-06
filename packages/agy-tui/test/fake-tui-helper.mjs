@@ -266,6 +266,13 @@ rl.on("line", (line) => {
       db.close()
     }
     const asked = { type: "USER_INPUT", content: `<USER_REQUEST>\n${prompt}\n</USER_REQUEST>${attachments.length ? `\n<ADDITIONAL_METADATA>\nThe user has uploaded ${attachments.length} image(s)\n</ADDITIONAL_METADATA>` : ""}` }
+    // FAKE_TUI_NOTICE: the model call refused, agy draws its notice (the
+    // variable's text) under the prompt and is back at it, nothing answered
+    if (process.env.FAKE_TUI_NOTICE) {
+      writeTranscript([asked])
+      setTimeout(() => out({ screen: `> ${prompt}\n\n${process.env.FAKE_TUI_NOTICE}\n────\n>\n────\n  ${READY}` }), 300)
+      return
+    }
     // FAKE_TUI_ASK: agy asks to approve one of its own tools, as agy 1.5.23
     // draws it when a call gets no decision, and waits there. The choice
     // made is recorded (FAKE_TUI_RECORD.approval); declined, agy writes
