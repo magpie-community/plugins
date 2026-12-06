@@ -1,5 +1,6 @@
+import { existsSync } from "node:fs"
 import { readFile } from "node:fs/promises"
-import { CONSOLE_SIGN_IN_REQUIRED, defaultProfile, validateProject } from "./lib/browser.mjs"
+import { CONSOLE_SIGN_IN_REQUIRED, browserCandidates, defaultProfile, validateProject } from "./lib/browser.mjs"
 import { resolveIdentity, startLogin, tokenProvider, identityOf } from "./lib/credentials.mjs"
 import { consoleAccountFor, fetchCredits, usageOf } from "./lib/credits.mjs"
 import { hardenRequest } from "./lib/history.mjs"
@@ -133,9 +134,59 @@ function endorse(identity, location, owner) {
   return key
 }
 
+/** The browser's display name for a select button: Edge / Chromium / Brave / Chrome. */
+function browserName(path) {
+  const base = String(path ?? "").split(/[\\/]/).pop() ?? ""
+  const stem = base.replace(/\.exe$/i, "")
+  if (stem.includes("edge")) return "Edge"
+  if (stem.includes("chromium")) return "Chromium"
+  if (stem.includes("brave")) return "Brave"
+  if (stem.includes("chrome")) return "Chrome"
+  return stem
+}
+
+/** select options: the browser name on the button, the full path as hint and
+ *  value. Two installs with the same name (system and user Chrome) get a
+ *  numeric suffix so the buttons stay distinct. */
+function browserSelectEntries(paths) {
+  const seen = new Map()
+  return paths.map((path) => {
+    const name = browserName(path)
+    const count = (seen.get(name) ?? 0) + 1
+    seen.set(name, count)
+    return { label: count === 1 ? name : `${name} ${count}`, value: path, hint: path }
+  })
+}
+
 export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => {
   const client = input.client
   let configured = {}
+  // 浏览器选择 prompt 的 options：本机真实存在的 Chromium 内核浏览器
+  // （Chrome/Edge/Chromium/Brave；Edge 的兼容层重启由 launch 里的
+  // --edge-skip-compat-layer-relaunch 禁用，见 lib/cdp.mjs）。
+  const browserSelectOptions = (() => {
+    try {
+      const candidates = typeof pluginOptions.browserCandidates === "function"
+        ? pluginOptions.browserCandidates
+        : browserCandidates
+      const list = candidates()
+      if (Array.isArray(list) && list.length) {
+        // Filter to only browsers that actually exist on disk (mclaw's 88f84b90 fix)
+        const installed = list.filter(existsSync)
+        if (installed.length) return browserSelectEntries(installed)
+      }
+    } catch {
+      /* no candidate list -> no options; the sign-in error is the real message */
+    }
+    return undefined
+  })()
+  // No candidates -> no prompt (the host maps an empty options list, and
+  // startLogin's browser-not-found error is the message worth showing).
+  // Exactly one -> no prompt either: the host draws a button per option,
+  // so it would only ask for the choice it already made (#1437).
+  const browserPrompt = Array.isArray(browserSelectOptions) && browserSelectOptions.length >= 2
+    ? [{ type: "select", key: "browser", message: "Which browser should open for the sign-in?", options: browserSelectOptions }]
+    : []
   const canRetryCredits = input.magpie?.cardActions === true
   const hooks = {
     // The row's name, protocol and the list it starts with. Magpie lists a
@@ -180,14 +231,20 @@ export const GoogleVertexAuthPlugin = async (input = {}, pluginOptions = {}) => 
       ...(icon ? { icon } : {}),
       methods: [{
         type: "oauth", label: "Google Cloud ADC / gcloud account (Chrome for credits)",
+        // 浏览器选择 prompt：本机真实存在的 Chromium 内核浏览器（Chrome/Edge/
+        // Chromium/Brave；Edge 的兼容层重启由 launch 加开关禁用，见 lib/cdp.mjs）。
+        prompts: browserPrompt,
         // The first account on a machine opens gcloud's consent page directly;
         // a later one opens Google's add-account page first so the account can
         // be picked. Both continue in the same window, and gcloud's exit tells
         // the plugin when to close it; the person never closes it themselves.
-        async authorize() {
+        async authorize(inputs = {}) {
+          const chosenBrowser = typeof inputs?.browser === "string" && inputs.browser.trim() ? inputs.browser.trim() : undefined
           const options = settings(configured)
           options.profileDirectory ??= pluginOptions.profileDirectory
-          const login = await startLogin(options)
+          // 测试缝：假 startLogin 用来断言用户选的浏览器真传到启动那一步。
+          const performLogin = typeof pluginOptions.startLogin === "function" ? pluginOptions.startLogin : startLogin
+          const login = await performLogin(options, undefined, chosenBrowser)
           return {
             url: "", method: "auto",
             instructions: `A Chrome window opens on Google's consent page and you approve it there; when the plugin already has an account, it opens Google's add-account page first so you can pick which account this is. The plugin closes the window itself when gcloud finishes, so leave it open. Google must confirm the new ADC's email and stable subject (sub). A subject already present in a managed ADC is the same Google account even after an email change, so the new credentials are removed and the original ones are kept; if an existing ADC's subject cannot be confirmed, nothing is added. The project is the first of the account's projects that already has the Vertex AI API enabled, chosen automatically; with no such project the sign-in fails instead, so create one and enable the API before trying again. The sign-in expires after ten minutes.`,

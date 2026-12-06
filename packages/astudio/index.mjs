@@ -30,7 +30,7 @@
 // 渲染成「今日已签到」，没发生的不能断言。
 
 import { spawnSync } from "node:child_process"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { homedir as osHomedir } from "node:os"
 import * as browserDefault from "./browser.mjs"
 
@@ -441,8 +441,55 @@ function reasonOf(error) {
     : "本机没有 AStudio 桌面端登录态"
 }
 
+/** The browser's display name for a select button: Edge / Chromium / Brave / Chrome. */
+function browserName(path) {
+  const base = String(path ?? "").split(/[\\/]/).pop() ?? ""
+  const stem = base.replace(/\.exe$/i, "")
+  if (stem.includes("edge")) return "Edge"
+  if (stem.includes("chromium")) return "Chromium"
+  if (stem.includes("brave")) return "Brave"
+  if (stem.includes("chrome")) return "Chrome"
+  return stem
+}
+
+/** select options: the browser name on the button, the full path as hint and
+ *  value. Two installs with the same name (system and user Chrome) get a
+ *  numeric suffix so the buttons stay distinct. */
+function browserSelectEntries(paths) {
+  const seen = new Map()
+  return paths.map((path) => {
+    const name = browserName(path)
+    const count = (seen.get(name) ?? 0) + 1
+    seen.set(name, count)
+    return { label: count === 1 ? name : `${name} ${count}`, value: path, hint: path }
+  })
+}
+
 function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir = osHomedir(), registryQuery, readFileImpl, sleepImpl, nowMsImpl = () => Date.now(), browserModule = browserDefault } = {}) {
   const sleep = sleepImpl ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
+  // 浏览器选择 prompt 的 options：本机真实存在的 Chromium 内核浏览器
+  // （Chrome/Edge/Chromium/Brave；Edge 的兼容层重启由 launch 里的
+  // --edge-skip-compat-layer-relaunch 禁用，见 browser.mjs）。
+  const browserSelectOptions = (() => {
+    try {
+      const list = browserModule.browserCandidates?.()
+      if (Array.isArray(list) && list.length) {
+        // Filter to only browsers that actually exist on disk (mclaw's 88f84b90 fix)
+        const installed = list.filter(existsSync)
+        if (installed.length) return browserSelectEntries(installed)
+      }
+    } catch {
+      /* no candidate list -> no options; the sign-in error is the real message */
+    }
+    return undefined
+  })()
+  // No candidates -> no prompt (the host maps an empty options list, and
+  // authorize's own browser-not-found error is the message worth showing).
+  // Exactly one -> no prompt either: the host draws a button per option,
+  // so it would only ask for the choice it already made (#1437).
+  const browserPrompt = Array.isArray(browserSelectOptions) && browserSelectOptions.length >= 2
+    ? [{ type: "select", key: "browser", message: "用哪个浏览器打开登录窗口？", options: browserSelectOptions }]
+    : []
 
   async function readBalance(session) {
     return await studioJson("points/balance", { session, fetchImpl, operation: "积分余额" })
@@ -576,10 +623,14 @@ function createPlugin({ fetchImpl = globalThis.fetch, env = process.env, homedir
           // 同一账号用桌面端登录时也是 uid，宿主因此把两路登录归到同一格。
           type: "oauth",
           label: "浏览器登录（推荐，可多账号）",
-          async authorize(_inputs, { signal } = {}) {
+          prompts: browserPrompt,
+          async authorize(inputs = {}, { signal } = {}) {
+            // 用户在 select prompt 里选的浏览器（完整路径，可为空→自动探测）。
+            const chosenBrowser = typeof inputs?.browser === "string" && inputs.browser.trim() ? inputs.browser.trim() : undefined
             // 先确认本机有 Chrome/Edge：没有就当场报错，别先说「已弹出」再失败。
-            await browserModule.browserExecutable?.()
-            const harvesting = browserModule.startBrowserHarvest({ deadlineMs: WEB_SIGNIN_WAIT_MS, startUrl: STUDIO_WEB_URL })
+            // 传 chosenBrowser，让预检用用户选的那一个（写错路径给专属报错）。
+            await browserModule.browserExecutable?.(chosenBrowser)
+            const harvesting = browserModule.startBrowserHarvest({ deadlineMs: WEB_SIGNIN_WAIT_MS, startUrl: STUDIO_WEB_URL, browser: chosenBrowser })
             harvesting.promise.catch(() => {})
             const cleanup = setTimeout(() => { harvesting.abort().catch(() => {}) }, WEB_SIGNIN_WAIT_MS)
             // 别让这个兜底定时器拖住宿主的事件循环（测试里变成 5 分钟不退出）。

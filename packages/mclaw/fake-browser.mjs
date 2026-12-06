@@ -7,6 +7,7 @@ export function fakeBrowserModule({ ticket } = {}) {
     harvests: 0,
     refreshes: 0,
     openedProfiles: [],
+    signinBrowsers: [],
     refreshProfiles: [],
     closed: 0,
     released: 0,
@@ -18,11 +19,12 @@ export function fakeBrowserModule({ ticket } = {}) {
   }
   let deliverHarvestNow = undefined
   const module = {
-    startBrowserHarvest({ profilePath } = {}) {
+    startBrowserHarvest({ profilePath, browser } = {}) {
       const session = { promise: undefined, abort: async () => {} }
       state.harvests++
       const profile = profilePath ?? 'fake-profile-signin'
       state.openedProfiles.push(profile)
+      state.signinBrowsers.push(browser)
       session.promise = new Promise((resolve, reject) => {
         session.abort = async () => {
           if (state.aborted) return

@@ -1103,11 +1103,12 @@ test("module export is a plugin factory", async () => {
 
 // 假浏览器模块：startBrowserHarvest 立刻给出一个收割结果，removeProfile 记账。
 function fakeBrowser({ session = { token: "tok-web", accountId: "A-web", ssoSessionId: "sso-web" }, profilePath = "C:/tmp/astudio-profile" } = {}) {
-  const calls = { started: 0, closed: 0, released: 0, removed: [] }
+  const calls = { started: 0, closed: 0, released: 0, removed: [], harvestOptions: [] }
   return {
     calls,
-    startBrowserHarvest() {
+    startBrowserHarvest(options = {}) {
       calls.started++
+      calls.harvestOptions.push(options)
       return {
         promise: Promise.resolve({
           session,
@@ -1133,13 +1134,51 @@ const webFetch = ({ uid = "u-web", token = "tok-model-web", exchangeStatus = 200
 }
 
 test("web login is the recommended oauth method, listed first", () => {
+  // 不在这里断言 browser prompt：它取决于测试机装了几个浏览器（下面两条用
+  // 注入的候选做确定性断言）。
   const plugin = createPlugin()
   const method = webMethod(plugin)
   assert.equal(method.type, "oauth")
   assert.match(method.label, /推荐/)
   assert.match(method.label, /多账号/)
-  assert.equal(method.prompts, undefined)
   assert.equal(plugin.auth.methods[0], method)
+})
+
+test("browser select lists installed browsers by name, path in hint", () => {
+  // 两个都存在的候选（重复路径同时验证同名后缀），不依赖测试机装了什么。
+  const browser = {
+    ...fakeBrowser(),
+    browserCandidates: () => [process.execPath, process.execPath, "C:/astudio-missing/chrome.exe"],
+  }
+  const plugin = createPlugin({ browserModule: browser })
+  const select = webMethod(plugin).prompts.find((p) => p.type === "select" && p.key === "browser")
+  assert.ok(select)
+  assert.equal(select.options.length, 2)
+  for (const option of select.options) {
+    assert.equal(option.value, process.execPath)
+    assert.equal(option.hint, process.execPath)
+    assert.equal(typeof option.label, "string")
+    assert.ok(option.label.length > 0)
+    assert.notEqual(option.label, process.execPath)
+  }
+  assert.notEqual(select.options[0].label, select.options[1].label)
+})
+
+test("browser select is omitted with none or exactly one installed browser", () => {
+  for (const list of [[], ["C:/astudio-missing/chrome.exe"], [process.execPath]]) {
+    const browser = { ...fakeBrowser(), browserCandidates: () => list }
+    const plugin = createPlugin({ browserModule: browser })
+    assert.equal(webMethod(plugin).prompts.some((p) => p.type === "select" && p.key === "browser"), false)
+  }
+})
+
+test("the web sign-in harvests with the browser the user picked", async () => {
+  const browser = fakeBrowser()
+  const plugin = createPlugin({ fetchImpl: webFetch(), browserModule: browser })
+  await webMethod(plugin).authorize({ browser: "/opt/edge/msedge" })
+  assert.equal(browser.calls.harvestOptions[0].browser, "/opt/edge/msedge")
+  await webMethod(plugin).authorize({})
+  assert.equal(browser.calls.harvestOptions[1].browser, undefined)
 })
 
 test("web login harvests cookies, exchanges the model token, and drops the browser profile", async () => {
@@ -1713,4 +1752,14 @@ test("a Spark window with no model to count is shown only", async () => {
   assert.equal(spark.aside, true)
   assert.equal(spark.models, undefined)
   assert.equal(exhaustedFor(out.windows, "xopdsv4flash0731in"), false)
+})
+
+test("Edge gets the compat-layer relaunch switch; Chrome does not", () => {
+  // Edge on Windows relaunches through its compat layer and the new process
+  // loses the CDP fds the launcher handed it; the switch stops that relaunch.
+  assert.deepEqual(astroBrowser.edgeCompatArgs("C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"), ["--edge-skip-compat-layer-relaunch"])
+  assert.deepEqual(astroBrowser.edgeCompatArgs("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"), ["--edge-skip-compat-layer-relaunch"])
+  assert.deepEqual(astroBrowser.edgeCompatArgs("/usr/bin/microsoft-edge"), ["--edge-skip-compat-layer-relaunch"])
+  assert.deepEqual(astroBrowser.edgeCompatArgs("/usr/bin/google-chrome"), [])
+  assert.deepEqual(astroBrowser.edgeCompatArgs("C:\Program Files\Google\Chrome\Application\chrome.exe"), [])
 })
