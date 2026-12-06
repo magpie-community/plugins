@@ -50,7 +50,19 @@ export async function readBodyText(input, init) {
     if (typeof b === "string") return b;
     if (b instanceof ArrayBuffer) return new TextDecoder().decode(b);
     if (ArrayBuffer.isView(b)) return new TextDecoder().decode(b);
-    if (typeof b?.text === "function") return await b.text();
+    if (typeof b?.text === "function") {
+      const text = await b.text();
+      // Blob/URLSearchParams/FormData are re-readable, but a ReadableStream
+      // (and any one-shot body with .text()) is consumed by the read above.
+      // The guard reads the body to decide scope *before* it knows whether
+      // the model is covered; when it is not, the upstream must still get
+      // the original bytes. Put the text back as a plain string body —
+      // fetch accepts it, and it is re-readable by any later reader.
+      if (b instanceof ReadableStream || b.getReader) {
+        init.body = text;
+      }
+      return text;
+    }
   }
   if (input instanceof Request) {
     // clone first: wrapFetch may hand us the original Request again later

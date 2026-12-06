@@ -534,3 +534,31 @@ test("scope: contextGuardAllModels extends coverage, and off disables all", asyn
   }))).status).toEqual(200);
   expect(called).toEqual(1);
 });
+
+test("failure mode (combo): guard-off does not consume a stream init.body", async () => {
+  // The guard reads the body to learn the model id before it knows whether
+  // the model is in scope. For a non-covered model (deepseek-flash by
+  // default), the upstream must still receive a readable body. A one-shot
+  // body with .text() used to be consumed by that read.
+  let upstreamBody = null;
+  const upstream = (input, init) => {
+    upstreamBody = init.body;
+    return Promise.resolve(new Response("ok", { status: 200 }));
+  };
+  const fetch = guardFetch(upstream, () => MODELS, (m) => guardCovers(m, true, false));
+  const payload = JSON.stringify({ model: "deepseek-flash", messages: [{ role: "user", content: "hi" }] });
+  let readCount = 0;
+  const oneShot = {
+    text: async () => {
+      readCount++;
+      return payload;
+    },
+    getReader() {}, // marks it as a one-shot stream for the guard
+  };
+  const res = await fetch("/v1/chat/completions", { method: "POST", body: oneShot });
+  expect(res.status).toEqual(200);
+  expect(readCount).toEqual(1);
+  // the upstream got a re-readable string, not the consumed one-shot object
+  expect(typeof upstreamBody).toEqual("string");
+  expect(JSON.parse(upstreamBody).model).toEqual("deepseek-flash");
+});

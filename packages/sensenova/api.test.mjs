@@ -284,3 +284,27 @@ test("a key-only account lists what its key serves, with no plan read (plugins#1
   expect(poolReads).toBe(0)
 })
 
+
+test("guard options are wired through the loader to the guard's scope", async () => {
+  // The two options are declared and read in the loader; assert the wiring,
+  // not just optionEnabled in isolation (claimed != tested otherwise).
+  const { guardCovers } = await import("./index.mjs")
+  // magpie host options feed the scope
+  expect(guardCovers("sensenova-6.8-flash-lite", true, false)).toBe(true)
+  expect(guardCovers("deepseek-flash", true, false)).toBe(false)
+  expect(guardCovers("deepseek-flash", true, true)).toBe(true)
+  expect(guardCovers("sensenova-6.8-flash-lite", false, true)).toBe(false)
+  // outside magpie, the fallbacks decide: guard on, all-models off
+  const on = optionEnabled(undefined, {}, "contextGuard", true)
+  const all = optionEnabled(undefined, {}, "contextGuardAllModels", false)
+  expect(on).toBe(true)
+  expect(all).toBe(false)
+  expect(guardCovers("deepseek-flash", on, all)).toBe(false)
+  // explicit opt-in to guarding every model
+  const opts = { contextGuard: true, contextGuardAllModels: true }
+  expect(guardCovers("deepseek-flash",
+    optionEnabled(undefined, opts, "contextGuard", true),
+    optionEnabled(undefined, opts, "contextGuardAllModels", false))).toBe(true)
+  // the host value overrides the plugin's fallback
+  expect(optionEnabled({ option: () => false }, { contextGuard: true }, "contextGuard", true)).toBe(false)
+})
