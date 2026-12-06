@@ -433,3 +433,4 @@
 
   ]
 }
+{"pkg":"magpie-today-ai-web-auth","name":"Today AI (Web)","summary":"Standalone unofficial Today AI (today.ai) web provider plugin with explicit per-browser login or token paste (isMainChat: true may feed Today's memory; message-deletions only runs when deleteMessagesAfterTurn: true is enabled, does not undo memory ingestion, and may leave messages if cleanup fails or times out). Differs from hub-today by shipping as an independent single-provider package without bundling unrelated providers and leaving post-turn message deletion off by default."}
