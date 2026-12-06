@@ -26,6 +26,8 @@ const MAX_ASSET = 50 * 1024 * 1024
 const IMAGE_MIMES = new Set(["image/jpeg", "image/png", "image/webp"])
 const SUBMIT_ATTEMPTS = 3
 const RETRY_STATUSES = new Set([502, 503, 504])
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
+const MAX_REDIRECTS = 5
 const COMPLETED = new Set(["succeeded", "success", "completed", "done"])
 const FAILED = new Set(["failed", "error", "cancelled", "canceled", "expired"])
 const RUNNING = new Set(["running", "processing", "in_progress", "generating"])
@@ -684,22 +686,43 @@ function optionsOf(body, spec, support = OPTION_SUPPORT) {
   return out
 }
 
+// Authorized calls use redirect "manual" and follow at most MAX_REDIRECTS
+// hops, keeping the key only when the next URL is still https://amr-link.open-design.ai.
+// A cross-origin https hop is followed without the key; anything that is not https is refused.
 function transport({ key, fetch, signal }) {
   return async (verb, target, { body, contentType, label, idempotencyKey, accept = "application/json", redirect = "follow", auth = true } = {}) => {
-    const url = /^https:\/\//i.test(target) ? target : MEDIA + target
+    let url = /^https:\/\//i.test(target) ? target : MEDIA + target
     const headers = { accept }
-    if (auth && new URL(url).origin === ORIGIN) headers.authorization = `Bearer ${key}`
     let data = body
     if (body !== undefined && !(body instanceof Uint8Array)) {
       headers["content-type"] = "application/json"
       data = JSON.stringify(body)
     } else if (contentType) headers["content-type"] = contentType
     if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey
-    try {
-      return await fetch(url, { method: verb, headers, body: data, signal, redirect })
-    } catch (error) {
-      if (signal?.aborted) throw error
-      throw fail(502, `Open Design ${label}: ${error?.message ?? error}`, { network: true })
+
+    const once = async (nextUrl) => {
+      const hopHeaders = { ...headers }
+      if (auth && new URL(nextUrl).origin === ORIGIN) hopHeaders.authorization = `Bearer ${key}`
+      try {
+        return await fetch(nextUrl, { method: verb, headers: hopHeaders, body: data, signal, redirect: "manual" })
+      } catch (error) {
+        if (signal?.aborted) throw error
+        throw fail(502, `Open Design ${label}: ${error?.message ?? error}`, { network: true })
+      }
+    }
+
+    if (redirect === "manual") return await once(url)
+
+    for (let hop = 0; ; hop++) {
+      const res = await once(url)
+      const location = REDIRECT_STATUSES.has(res.status) ? res.headers.get("location") : null
+      if (!location) return res
+      await discard(res)
+      if (hop >= MAX_REDIRECTS) throw fail(502, `Open Design ${label}: redirected too many times`)
+      let next
+      try { next = new URL(location, url) } catch { throw fail(502, `Open Design ${label}: redirected to an invalid URL`) }
+      if (next.protocol !== "https:") throw fail(502, `Open Design ${label}: redirected away from HTTPS`)
+      url = next.href
     }
   }
 }
@@ -917,7 +940,7 @@ async function createGenerations(input, fetch, { key, signal }) {
     throw fail(400, "image inputs are not accepted by /v1/images/generations; send reference images to /v1/images/edits", { field: name })
   }
   if (input.shape === "multipart") throw fail(400, "image inputs are not accepted by /v1/images/generations; send reference images to /v1/images/edits")
-  return { upstream: GENERATIONS, body: JSON.stringify(body) }
+  return { upstream: GENERATIONS, body }
 }
 
 export async function handleImageFetch(url, { method = "GET", body, headers, signal } = {}, {
@@ -938,18 +961,13 @@ export async function handleImageFetch(url, { method = "GET", body, headers, sig
   try {
     if (verb !== "POST") return errorJSON(405, `use POST to ${route.kind === "edits" ? "edit an image" : "generate an image"}`)
     const input = await parseInput(body, headers, limits.maxBodyBytes ?? MAX_BODY)
+    const send = transport({ key, fetch, signal })
     if (route.kind === "generations") {
       const out = await createGenerations(input, fetch, { key, signal })
-      const res = await fetch(out.upstream, {
-        method: "POST",
-        headers: { accept: "application/json", "content-type": "application/json", authorization: `Bearer ${key}` },
-        body: out.body,
-        signal,
-      })
+      const res = await send("POST", out.upstream, { body: out.body, label: "text-to-image" })
       if (!res.ok) throw await upstreamError(res, "text-to-image", key)
       return res
     }
-    const send = transport({ key, fetch, signal })
     return await createEdit(input, send, {
       credential: key,
       fetch,
@@ -970,6 +988,7 @@ export async function handleImageFetch(url, { method = "GET", body, headers, sig
 }
 
 export const _imageInternal = {
+  transport,
   assetURLs,
   dataImage,
   failureOf,

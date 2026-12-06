@@ -1399,6 +1399,43 @@ test("mixed reference aliases count together and n only accepts omitted, 1 or \"
   expect((await edit(one.fetch, editBody({ n: "1" }))).status).toBe(200)
 })
 
+test("a redirected authorized call keeps the key on amr-link", async () => {
+  const api = fakeImageApi((call) => {
+    if (call.url === "https://amr-link.open-design.ai/v1/images/generations") {
+      return new Response(null, { status: 302, headers: { location: "https://amr-link.open-design.ai/v1/images/generations?via=1" } })
+    }
+    return new Response('{"created":7,"data":[{"url":"https://cdn.example/a.png"}]}', { status: 200, headers: { "content-type": "application/json" } })
+  })
+  const res = await handleImageFetch(`${pluginImages}/generations`, request({ model: "seedream-5.0-flash", prompt: "a cup" }), { key: "sk-test", fetch: api.fetch })
+  expect(res.status).toBe(200)
+  expect(await res.text()).toBe('{"created":7,"data":[{"url":"https://cdn.example/a.png"}]}')
+  expect(api.sent.map((call) => [call.url, call.headers.get("authorization"), call.redirect])).toEqual([
+    ["https://amr-link.open-design.ai/v1/images/generations", "Bearer sk-test", "manual"],
+    ["https://amr-link.open-design.ai/v1/images/generations?via=1", "Bearer sk-test", "manual"],
+  ])
+})
+
+test("a redirected authorized call drops the key off amr-link and refuses non-https", async () => {
+  const api = fakeImageApi((call) => {
+    if (call.url === "https://amr-link.open-design.ai/v1/images/generations") {
+      return new Response(null, { status: 302, headers: { location: "https://cdn.example/generations" } })
+    }
+    return new Response('{"created":7,"data":[{"url":"https://cdn.example/a.png"}]}', { status: 200, headers: { "content-type": "application/json" } })
+  })
+  const res = await handleImageFetch(`${pluginImages}/generations`, request({ model: "seedream-5.0-flash", prompt: "a cup" }), { key: "sk-test", fetch: api.fetch })
+  expect(res.status).toBe(200)
+  expect(api.sent.map((call) => [call.url, call.headers.get("authorization"), call.redirect])).toEqual([
+    ["https://amr-link.open-design.ai/v1/images/generations", "Bearer sk-test", "manual"],
+    ["https://cdn.example/generations", null, "manual"],
+  ])
+
+  const insecure = fakeImageApi(() => new Response(null, { status: 302, headers: { location: "http://cdn.example/generations" } }))
+  expect((await handleImageFetch(`${pluginImages}/generations`, request({ model: "seedream-5.0-flash", prompt: "a cup" }), { key: "sk-test", fetch: insecure.fetch })).status).toBe(502)
+  expect(insecure.sent).toHaveLength(1)
+  expect(insecure.sent[0].redirect).toBe("manual")
+  expect(insecure.sent[0].headers.get("authorization")).toBe("Bearer sk-test")
+})
+
 test("an unprefixed runtime key is scrubbed from upstream errors", async () => {
   const opaque = ["zq8Wm4Lp0Rt7", "Vx2Nc6Hs9Kd3Fb5Gy1"].join("")
   const api = fakeImageApi((call) => {
