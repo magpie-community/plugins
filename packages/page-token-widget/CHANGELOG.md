@@ -1,3 +1,33 @@
+## 0.4.24 · 2026-12-06
+
+The plugin now survives back-to-back Magpie plugin host restarts and graceful
+host recycles without failing on EADDRINUSE or losing its Tailscale forwarding.
+
+> 修复 Magpie 连续重启或优雅回收插件宿主时的端口占用竞态与 Tailscale 转发丢失问题：
+> 旧宿主在 `exit` 回调里同步清理转发期间不再把新宿主撞死，共享模式在原宿主退出后自动接管，
+> 旧宿主退出也不会误删新实例已经接管的尾网转发。
+
+### Fixed
+
+- **Wait out a retiring host holding the console or phone port.** When Magpie
+  restarts its plugin host back-to-back, the old host's synchronous `exit`
+  cleanup can keep the TCP ports bound for a moment after its event loop has
+  stopped answering `/health`. Both the console port and the phone port now
+  retry unanswered `EADDRINUSE` briefly (up to 5s by default) instead of
+  failing to load immediately, while still failing fast if a third-party HTTP
+  service holds the port.
+- **Take over seamlessly from shared mode.** When Magpie recycles its host
+  gracefully (starting the new host before stopping the old one), a `shared`
+  instance now watches the primary service and automatically binds the ports
+  and restores Tailscale forwarding as soon as the old host exits — and never
+  tears down the primary's forwarding if it exits before taking over.
+- **Keep Tailscale forwarding across host handoffs.** Each listening instance
+  writes its own `owner` into `state.json`'s `forward` record so an older host
+  exiting later skips `tailscale serve off`, and a host that waited out or took
+  over from a retiring host re-verifies the forwarding shortly after startup in
+  case a late `off` command ran in parallel.
+- **Five real behaviour tests.** Tested under both Node and Bun.
+
 ## 0.4.23 · 2026-11-23
 
 The review of 0.4.22 is taken up: an answer of the vendors that cannot be read

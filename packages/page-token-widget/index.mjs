@@ -10,6 +10,7 @@ let running;
 let current;
 let lifecycle;
 let directory;
+let activeService;
 
 // The service is shut down and the forwarding of the tailnet is taken away.
 // This is what the host asks for when the plugin is unloaded, and what the
@@ -18,6 +19,7 @@ async function shutdown() {
   const previous = running;
   running = undefined;
   current = undefined;
+  activeService = undefined;
   if (!previous) {
     if (lifecycle) await lifecycle;
     return { ok: true, stopped: false };
@@ -39,10 +41,13 @@ async function restart(previous, input) {
 
 // The last way out. When the program ends, the sockets go with it, but the
 // forwarding of Tailscale is a setting of Tailscale and would stay behind.
-// It is taken away here, and only when it still points where this plugin
-// left it: a forwarding of somebody else is never touched.
+// It is taken away here, and only when this process still owns it: a shared
+// instance or an older host whose forwarding a newer host already took over
+// leaves the forwarding alone.
 function cleanupOnExit() {
-  cleanupForward(directory);
+  const owner = activeService?.owner;
+  if (!owner) return;
+  cleanupForward(directory, undefined, owner);
 }
 
 process.once('exit', cleanupOnExit);
@@ -59,11 +64,15 @@ export default {
     const wanted = JSON.stringify([input.directory, options]);
     if (wanted !== current) {
       current = wanted;
+      activeService = undefined;
       const before = running || lifecycle;
       running = restart(before, {
         dataDir: path.join(input.directory, DATA_DIR),
         magpieDir: input.directory,
         options,
+      }).then((service) => {
+        if (current === wanted) activeService = service;
+        return service;
       });
       lifecycle = running;
       running.catch(() => {

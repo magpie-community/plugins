@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { timingSafeEqual } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -74,18 +74,49 @@ const FORGET_BUDGET_MS = 5 * 60 * 1000;
 const TAILNET_INTERVAL_MS = 5 * 60 * 1000;
 
 // Another Magpie on this computer may already serve this plugin on the port.
-// The health answer says which plugin it is, so two instances of the same
-// plugin can share one service instead of fighting over the port.
-const servedByUs = async (port) => {
+// The health answer says whether the port belongs to us, to another HTTP
+// service, or to a socket that is not answering (for example an older plugin
+// host that is already inside its exit handler releasing the port).
+const probeService = async (port, timeoutMs = 500) => {
   try {
     const response = await fetch(`http://127.0.0.1:${port}/health`, {
-      signal: AbortSignal.timeout(2000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!response.ok) return false;
-    const body = await response.json();
-    return body?.service === PLUGIN;
+    if (!response.ok) return 'other';
+    const body = await response.json().catch(() => null);
+    return body?.service === PLUGIN ? 'us' : 'other';
   } catch {
-    return false;
+    return 'unreachable';
+  }
+};
+
+// When Magpie restarts its plugin host, the old host may still hold the port
+// for a moment while its exit handler clears the Tailscale forwarding. Wait
+// briefly for an unanswered port to be released instead of failing to load at
+// the first EADDRINUSE.
+const bindLoopback = async (make, port, { retryMs = 5000, intervalMs = 100, probe = false } = {}) => {
+  const deadline = Date.now() + Math.max(0, retryMs);
+  let retried = false;
+  while (true) {
+    const server = make();
+    try {
+      await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(port, '127.0.0.1', resolve);
+      });
+      return { ok: true, server, retried };
+    } catch (error) {
+      server.close(() => {});
+      if (error?.code !== 'EADDRINUSE') throw error;
+      if (probe) {
+        const who = await probeService(port, Math.min(500, Math.max(100, retryMs)));
+        if (who === 'us') return { ok: false, shared: true, retried };
+        if (who === 'other') throw error;
+      }
+      if (Date.now() >= deadline) throw error;
+      retried = true;
+      await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    }
   }
 };
 
@@ -190,6 +221,10 @@ export async function startServer({ root, dataDir, magpieDir, options = {} }) {
   // on a different socket than the console of this computer. The scope of a
   // request follows the socket it came in on, not the Host header it carries.
   const phonePort = Number(options.phonePort ?? port + 1);
+  // Each listening instance gets an owner id of its own, written into the
+  // forward record so an older host that exits later never deletes a
+  // forwarding that a newer host has already taken over.
+  const owner = `${process.pid}-${randomBytes(4).toString('hex')}`;
   // The gateway of Magpie that this plugin reads. It is Magpie itself, on
   // this computer. An address that is not a loopback address is refused
   // with a clear reason, and nothing is asked of it: a wrong address would
@@ -477,9 +512,15 @@ export async function startServer({ root, dataDir, magpieDir, options = {} }) {
       forward = { ready: true, port, phonePort, error: '' };
       consoleOpen = true;
       // The forwarding of this plugin is written down, so that the next start
-      // knows that it may take it away again.
-      const record = forwardRecord(port, phonePort, { legacy: Boolean(result.legacy) });
-      if (!state.forward || state.forward.target !== record.target || state.forward.publishedPort !== record.publishedPort) {
+      // knows that it may take it away again, and an older host that exits
+      // later sees that a newer instance owns the forwarding now.
+      const record = forwardRecord(port, phonePort, { legacy: Boolean(result.legacy), owner });
+      if (
+        !state.forward ||
+        state.forward.target !== record.target ||
+        state.forward.publishedPort !== record.publishedPort ||
+        state.forward.owner !== record.owner
+      ) {
         state.forward = record;
         await writeState(stateFile, state).catch(() => {});
       }
@@ -1228,40 +1269,109 @@ export async function startServer({ root, dataDir, magpieDir, options = {} }) {
       });
     });
 
+  const listenRetryMs = Number(options.listenRetryMs ?? 5000);
+  const listenRetryIntervalMs = Number(options.listenRetryIntervalMs ?? 100);
+
   // The window opens the page as soon as the plugin is loaded, so the service
-  // has to be listening before anything slow happens.
-  const server = makeServer('console');
-  try {
-    await new Promise((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(port, '127.0.0.1', resolve);
-    });
-  } catch (error) {
-    server.close(() => {});
-    // A second Magpie on this computer finds the port taken by the first one.
-    // That service already answers everything the page asks for, so this
-    // instance shares it instead of failing to load.
-    if (error?.code !== 'EADDRINUSE' || !(await servedByUs(port))) throw error;
+  // has to be listening before anything slow happens. When another Magpie
+  // instance or a retiring plugin host holds the port, wait for a dying host
+  // to release it, or join a live one and watch for its exit so this host
+  // takes over seamlessly.
+  const consoleBind = await bindLoopback(() => makeServer('console'), port, {
+    retryMs: listenRetryMs,
+    intervalMs: listenRetryIntervalMs,
+    probe: true,
+  });
+  if (consoleBind.shared) {
+    void collector.stop();
+    let sharedClosed = false;
+    let takingOver = false;
+    let takeover = null;
+    let active = null;
+    const watchMs = Number(options.sharedWatchMs ?? 2000);
+
+    const scheduleWatch = () => {
+      if (sharedClosed || active) return null;
+      const timer = setInterval(() => {
+        if (sharedClosed || takingOver || active) return;
+        takingOver = true;
+        takeover = (async () => {
+          const who = await probeService(port, 1000);
+          if (sharedClosed || who === 'us') return;
+          clearInterval(watchTimer);
+          watchTimer = null;
+          const next = await startServer({
+            root,
+            dataDir,
+            magpieDir,
+            options: { ...options, _tookOver: true },
+          });
+          if (sharedClosed) {
+            await next.close().catch(() => {});
+            return;
+          }
+          active = next;
+        })()
+          .catch(() => {
+            if (!sharedClosed && !active && !watchTimer) {
+              watchTimer = scheduleWatch();
+            }
+          })
+          .finally(() => {
+            takingOver = false;
+            takeover = null;
+          });
+      }, watchMs);
+      timer.unref?.();
+      return timer;
+    };
+
+    let watchTimer = scheduleWatch();
     return {
       port,
       phonePort,
-      shared: true,
-      async close() {},
+      get shared() {
+        return active ? Boolean(active.shared) : true;
+      },
+      get owner() {
+        return active ? (active.owner || '') : '';
+      },
+      get collector() {
+        return active?.collector;
+      },
+      async close() {
+        sharedClosed = true;
+        if (watchTimer) {
+          clearInterval(watchTimer);
+          watchTimer = null;
+        }
+        if (takeover) await takeover.catch(() => {});
+        if (active) {
+          const target = active;
+          active = null;
+          await target.close();
+        }
+      },
     };
   }
+  const server = consoleBind.server;
 
   // The phone side of the service. The forwarding of Tailscale points the
   // published port at this port, so a request from the tailnet lands here
   // and is answered as a request of the phone.
-  const phoneServer = makeServer('phone');
+  let phoneServer = null;
+  let phoneRetried = false;
   try {
-    await new Promise((resolve, reject) => {
-      phoneServer.once('error', reject);
-      phoneServer.listen(phonePort, '127.0.0.1', resolve);
+    const phoneBind = await bindLoopback(() => makeServer('phone'), phonePort, {
+      retryMs: listenRetryMs,
+      intervalMs: listenRetryIntervalMs,
+      probe: false,
     });
+    phoneServer = phoneBind.server;
+    phoneRetried = phoneBind.retried;
     phoneBound = true;
-  } catch (error) {
-    phoneServer.close(() => {});
+  } catch {
+    phoneServer = null;
   }
 
   // The phone side may also listen on an address of the own network of the
@@ -1330,6 +1440,7 @@ export async function startServer({ root, dataDir, magpieDir, options = {} }) {
 
   const tailnetListener = makeServer('phone');
   const timers = [];
+  let recheckTimer = null;
 
   const background = async () => {
     if (closed) return;
@@ -1337,6 +1448,18 @@ export async function startServer({ root, dataDir, magpieDir, options = {} }) {
     if (closed) return;
     await settleForward();
     if (closed) return;
+    // If we waited out a dying host or took over from one, its exit handler
+    // may have already been mid-way through removing the Tailscale forwarding.
+    // Verify once shortly after startup so a late removal is restored right
+    // away instead of waiting for the five-minute interval.
+    if (consoleBind.retried || phoneRetried || options._tookOver) {
+      const recheckMs = Number(options.forwardRecheckMs ?? 3000);
+      recheckTimer = setTimeout(() => {
+        recheckTimer = null;
+        if (!closed) void settleForward();
+      }, recheckMs);
+      recheckTimer.unref?.();
+    }
     if (options.listenTailnet !== false && tailnet.tailnetIP && !(await portPublished())) {
       if (closed) return;
       // The address the tailnet listener binds. The permission of a request
@@ -1386,11 +1509,16 @@ export async function startServer({ root, dataDir, magpieDir, options = {} }) {
   return {
     port,
     phonePort,
+    owner,
     // The collector is handed out so that the tests may look at it. Nothing
     // outside this file uses it.
     collector,
     async close() {
       closed = true;
+      if (recheckTimer) {
+        clearTimeout(recheckTimer);
+        recheckTimer = null;
+      }
       for (const timer of timers) clearInterval(timer);
       // The timer of the reading stops at once, and the reading that is still
       // on its way is waited for, so that it does not write the snapshot
@@ -1401,7 +1529,7 @@ export async function startServer({ root, dataDir, magpieDir, options = {} }) {
       await removeForward(port, phonePort, runner, state.forward);
       await stopping;
       await new Promise((resolve) => server.close(resolve));
-      await new Promise((resolve) => phoneServer.close(resolve));
+      if (phoneServer) await new Promise((resolve) => phoneServer.close(resolve));
       if (extraListener) await new Promise((resolve) => extraListener.close(resolve));
       await new Promise((resolve) => tailnetListener.close(resolve));
     },
