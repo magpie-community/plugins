@@ -845,3 +845,64 @@ test("STREAM-6: a finish event with a no-index choice matches cached state once"
   expect(calls[0].function.arguments).toBe('{"k":1,"u":"中文"}');
   expect(Object.keys(c.state.hold || {}).length).toBe(0);
 });
+
+// cross-choice no-index continuation: a fragment with no index and no id on
+// choice 1 must continue choice 1's last held call — not the globally last
+// held call, which may belong to another choice with a different tool index
+test("STREAM-4: a no-index fragment continues its own choice's last held call, not the last one globally", () => {
+  const c = ctx();
+  const out = stream(c, [
+    // event 1: choice 1 holds tool index 1
+    { choices: [{ index: 1, delta: { tool_calls: [tc(1, '{"b":', "b1", "fB")] } }] },
+    // event 2: choice 0 holds tool index 7 (different choice, different index)
+    { choices: [{ index: 0, delta: { tool_calls: [tc(7, '{"a":1}', "a1", "fA")] } }] },
+    // event 3: choice 1 continues with a no-index, no-id fragment
+    { choices: [{ index: 1, delta: { tool_calls: [{ type: "function", function: { name: "fB", arguments: '2}' } }] } }] },
+    // both choices finish
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }, { index: 1, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  // choice 1's call: fragments {"b": + 2} joined into ONE complete call at index 1
+  const b = calls.filter((x) => x.choiceSlot === 1);
+  expect(b.length, "choice 1's call split into two broken calls").toBe(1);
+  expect(b[0].index).toBe(1);
+  expect(b[0].function.arguments).toBe('{"b":2}');
+  expect(b[0].id).toBe("b1");
+  // choice 0's call intact
+  const a = calls.find((x) => x.id === "a1");
+  expect(a.function.arguments).toBe('{"a":1}');
+});
+
+// invalid fragments (null, numbers) must not cause a whole event to be
+// silently dropped: holdFragment skips them, but holdSeen was already true,
+// so the hold strip deleted the whole tool_calls array — losing the event
+// (and any valid fragments sitting beside the invalid ones)
+test("STREAM-5: an event with only invalid tool_call fragments is not silently dropped", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [null] } }] },
+  ]);
+  // the event must still reach the client with its tool_calls intact
+  expect(out.length, "event dropped").toBe(1);
+  const ts = (out[0].choices || []).map((ch) => (ch.delta || {}).tool_calls).flat();
+  expect(ts.length).toBe(1);
+  expect(ts[0]).toBe(null);
+});
+
+test("STREAM-5b: invalid fragments beside a valid one do not lose the valid one", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [tc(0, '{"a":1}', "a1", "fA"), null, 5] } }] },
+  ]);
+  // the valid fragment is taken over (held) and leaves the event; the invalid
+  // elements the middleware cannot process stay in the delta untouched
+  const ts = (out[0].choices || []).map((ch) => (ch.delta || {}).tool_calls).flat();
+  expect(ts.length, "invalid elements lost with the held fragment").toBe(2);
+  expect(ts[0]).toBe(null);
+  expect(ts[1]).toBe(5);
+  // and the valid fragment is actually held for the finish event
+  const out2 = stream(c, [{ choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] }]);
+  const calls = emittedCalls(out2);
+  expect(calls.length).toBe(1);
+  expect(calls[0].function.arguments).toBe('{"a":1}');
+});

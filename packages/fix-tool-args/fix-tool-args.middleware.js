@@ -51,14 +51,16 @@ export function onEvent(ev, ctx) {
 
     let holdSeen = false;
     let finishSeen = false;
+    const heldSlots = new Map(); // choiceKey -> Set(slot indexes taken over)
     for (const ch of choices) {
       if (!ch || !ch.delta) continue;
       const calls = ch.delta.tool_calls;
       if (Array.isArray(calls)) {
-        for (const tc of calls) {
-          holdFragment(ctx, ch, tc);
-          holdSeen = true;
-        }
+        const taken = new Set();
+        calls.forEach((tc, i) => {
+          if (holdFragment(ctx, ch, tc)) { taken.add(i); holdSeen = true; }
+        });
+        if (taken.size) heldSlots.set(choiceKey(ch), taken);
       }
       if (typeof ch.finish_reason === 'string' && ch.finish_reason !== '') {
         finishSeen = true;
@@ -76,8 +78,12 @@ export function onEvent(ev, ctx) {
       let kept = false;
       out.choices = choices.map((ch) => {
         if (!ch || !ch.delta || !Array.isArray(ch.delta.tool_calls)) return ch;
+        const taken = heldSlots.get(choiceKey(ch));
+        if (!taken) return ch;              // nothing taken over on this choice
         const d = { ...ch.delta };
-        delete d.tool_calls;
+        const rest = d.tool_calls.filter((_v, i) => !taken.has(i));
+        if (rest.length) d.tool_calls = rest;
+        else delete d.tool_calls;
         if (Object.keys(d).length > 0) kept = true;
         return { ...ch, delta: d };
       });
@@ -159,8 +165,12 @@ function choiceKey(ch) {
   return typeof ch.index === 'number' ? 'c' + ch.index : 'c';
 }
 
+// Returns true when this fragment was taken over (held); false for
+// elements the middleware cannot process (null, numbers, ...) — those stay
+// in the event untouched rather than being silently stripped with the
+// fragments beside them.
 function holdFragment(ctx, ch, tc) {
-  if (!tc || typeof tc !== 'object') return;
+  if (!tc || typeof tc !== 'object') return false;
   const st = ctx.state;
   if (!st.hold) { st.hold = {}; st.holdOrder = []; }
   // The hold is keyed by the choice that produced the fragment AND the
@@ -176,7 +186,17 @@ function holdFragment(ctx, ch, tc) {
   if (typeof tc.index === 'number') {
     idx = tc.index;
   } else if (!tc.id) {
-    const lastKey = st.holdOrder.length > 0 ? String(st.holdOrder[st.holdOrder.length - 1]) : '';
+    // A fragment with no index and no id continues the last held call ON THIS
+    // CHOICE, not the last one globally: holdOrder mixes choices, and taking
+    // the array's last entry would continue a different choice's call (with
+    // a different tool index) when choices interleave. Find this choice's
+    // own last key walking backwards.
+    const key0 = choiceKey(ch);
+    let lastKey = '';
+    for (let i = st.holdOrder.length - 1; i >= 0; i--) {
+      const k = String(st.holdOrder[i]);
+      if (k.slice(0, k.lastIndexOf('|')) === key0) { lastKey = k; break; }
+    }
     const lastIdx = lastKey.slice(lastKey.indexOf('|') + 1);
     idx = lastIdx !== '' ? Number(lastIdx) : st.holdOrder.length;
   } else {
@@ -195,6 +215,7 @@ function holdFragment(ctx, ch, tc) {
   }
   const a = tc.function && tc.function.arguments;
   if (typeof a === 'string' && a.length > 0) h.frags.push(a);
+  return true;
 }
 
 // repairedArgs returns the arguments string to emit: the join when it
