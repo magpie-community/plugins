@@ -112,7 +112,12 @@ test("首页注入 nonce boot JSON（含 token）并带 CSP", async () => {
   expect(csp).not.toContain("[::1]");
   // sandbox 框架里 WebKit 的 'self' 匹配不上 opaque origin，必须另带 scheme 源，否则 Safari 下 /api/* 全被拦
   expect(csp).toContain("connect-src 'self' http: https:");
-  expect(csp).toContain("frame-ancestors *");
+  // macOS/Linux 的桌面窗口是 wails://localhost，* 不匹配它：少了 wails: 侧边栏里整页空白
+  const ancestors = csp
+    .split(";")
+    .map((part) => part.trim())
+    .find((part) => part.startsWith("frame-ancestors "));
+  expect(ancestors?.split(/\s+/)).toEqual(["frame-ancestors", "*", "wails:"]);
   expect(csp).toContain(`nonce-${nonce}`);
   expect(token).toMatch(/^[0-9a-f]{64}$/); // 32 字节 hex
   expect(token).not.toContain("<");

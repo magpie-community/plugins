@@ -1004,7 +1004,7 @@ import { randomBytes, timingSafeEqual } from "crypto";
 import { mkdir as mkdir2, readFile as readFile3, writeFile as writeFile2 } from "fs/promises";
 import path2, { basename, extname, join as join4, resolve as resolve2 } from "path";
 // package.json
-var version = "0.1.10";
+var version = "0.1.11";
 
 // src/diagnostics.ts
 var DIAGNOSTICS_SCHEMA = "window-warmup-diagnostics/1";
@@ -2493,7 +2493,7 @@ async function startService(opts) {
       "cache-control": "no-store",
       "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",
-      "content-security-policy": `default-src 'self' ${own}; script-src 'self' ${own} 'nonce-${nonce}'; ` + "connect-src 'self' http: https:; frame-ancestors *"
+      "content-security-policy": `default-src 'self' ${own}; script-src 'self' ${own} 'nonce-${nonce}'; ` + "connect-src 'self' http: https:; frame-ancestors * wails:"
     };
     return new Response(req.method === "HEAD" ? null : html, { headers });
   }
