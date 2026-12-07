@@ -127,7 +127,7 @@
     settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2 2 2 0 1 1-4 0 1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 4.6 15a2 2 0 1 1 0-4 1.7 1.7 0 0 0 1.2-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 11.5 4a2 2 0 1 1 4 0 1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1A1.7 1.7 0 0 0 22 11a2 2 0 1 1 0 4Z"/>',
     play: '<path d="M7 4.5v15l12-7.5-12-7.5Z"/>',
     stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
-    restart: '<path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/>',
+    restart: '<path d="M21 12a9 9 0 1 1-9-9c2.5 0 4.9 1 6.7 2.7L21 8"/><path d="M21 3v5h-5"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
     trash: '<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/><path d="M10 11v5M14 11v5"/>',
     copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>',
@@ -343,10 +343,11 @@
   }
 
   function topbar(title, sub, actions) {
-    return `<div class="col grow"><h1>${esc(title)}</h1><div class="sub">${esc(sub || "")}</div></div>
-      ${actions || ""}
+    return `<h1>${esc(title)}</h1>
+      <div class="acts">${actions || ""}
       <button class="btn ghost icon" data-act="toggle-theme" title="${L("切换亮暗", "Toggle theme")}">${ic(S.theme === "dark" ? "sun" : "moon")}</button>
-      <button class="btn ghost icon" data-act="refresh" title="${L("刷新", "Refresh")}">${ic("refresh")}</button>`
+      <button class="btn ghost icon" data-act="refresh" title="${L("刷新", "Refresh")}">${ic("refresh")}</button></div>
+      <div class="sub">${esc(sub || "")}</div>`
   }
 
   // ------------------------------------------------------------- render ---
@@ -438,7 +439,7 @@
   // ---- overview
   VIEWS.overview = {
     title: () => L("概览", "Overview"),
-    sub: () => L("用随机地址分享本地端口，或用自定义域名把它固定下来。", "Share a local port behind a random address, or pin it to your own domain."),
+    sub: () => L("随机地址分享本地端口，或用自定义域名固定下来。", "Share a local port behind a random address, or pin it to your own domain."),
     actions: () => `<button class="btn primary" data-act="new-share" data-mode="quick">${ic("plus")} ${L("新建分享", "New share")}</button>`,
     body() {
       const d = S.data
@@ -466,19 +467,19 @@
       }
 
       html += `<div class="grid c4">
-        <div class="card stat"><div class="k">${ic("share")}${L("运行中的分享", "Running shares")}</div><div class="v">${counts.running || 0}</div><div class="d">${L(`共 ${counts.shares || 0} 个`, `${counts.shares || 0} total`)}</div></div>
-        <div class="card stat"><div class="k">${ic("tunnel")}${L("本机管理的隧道", "Local tunnels")}</div><div class="v">${counts.tunnels || 0}</div><div class="d">${L("含自定义域名", "including custom domains")}</div></div>
-        <div class="card stat"><div class="k">${ic("port")}${L("已保存端口", "Saved ports")}</div><div class="v">${counts.ports || 0}</div><div class="d">${L("用于快速分享", "ready to share")}</div></div>
-        <div class="card stat"><div class="k">${ic("cloud")}${L("Cloudflare", "Cloudflare")}</div><div class="v" style="font-size:15px;margin-top:8px">${d.loggedIn ? pill("ok", L("已登录", "Signed in")) : pill("warn", L("未登录", "Signed out"))}</div><div class="d mono">${esc(cf.version || "")}</div></div>
+        <div class="card stat"><div class="ico">${ic("share")}</div><div class="body"><div class="k">${L("运行中的分享", "Running shares")}</div><div class="v">${counts.running || 0}</div><div class="d">${L(`共 ${counts.shares || 0} 个`, `${counts.shares || 0} total`)}</div></div></div>
+        <div class="card stat"><div class="ico">${ic("tunnel")}</div><div class="body"><div class="k">${L("本机管理的隧道", "Local tunnels")}</div><div class="v">${counts.tunnels || 0}</div><div class="d">${L("含自定义域名", "including custom domains")}</div></div></div>
+        <div class="card stat"><div class="ico">${ic("port")}</div><div class="body"><div class="k">${L("已保存端口", "Saved ports")}</div><div class="v">${counts.ports || 0}</div><div class="d">${L("用于快速分享", "ready to share")}</div></div></div>
+        <div class="card stat"><div class="ico">${ic("cloud")}</div><div class="body"><div class="k">${L("Cloudflare", "Cloudflare")}</div><div class="v pillrow">${d.loggedIn ? pill("ok", L("已登录", "Signed in")) : pill("warn", L("未登录", "Signed out"))}</div><div class="d mono">${esc(cf.version || "")}</div></div></div>
       </div>`
 
       html += `<div class="card">
-        <div class="card-h"><div class="grow"><h2>${L("用随机地址分享一个端口", "Share a port behind a random address")}</h2><div class="muted small">${L("不需要 Cloudflare 账号，几秒后得到一个 trycloudflare.com 地址。地址是临时的，重启会变。", "No Cloudflare account needed. You get a trycloudflare.com address in seconds — it is temporary and changes on restart.")}</div></div></div>
+        <div class="card-h"><div class="grow"><h2>${L("用随机地址分享一个端口", "Share a port behind a random address")}</h2><div class="muted small">${L("无需 Cloudflare 账号，几秒拿到 trycloudflare.com 地址。临时地址，重启会变。", "No Cloudflare account needed. You get a trycloudflare.com address in seconds — temporary, and it changes on restart.")}</div></div></div>
         <div class="card-b">
-          <form data-form="quick-share" class="row wrap" style="align-items:flex-end;gap:10px">
-            <div class="field grow" style="min-width:220px"><label>${L("本地端口或地址", "Local port or URL")}</label><input class="input" name="target" placeholder="8088 / http://127.0.0.1:8088" value="${esc((d.ports[0] && d.ports[0].port) || "")}" spellcheck="false"></div>
-            <div class="field" style="width:160px"><label>${L("名称（可选）", "Label (optional)")}</label><input class="input" name="label" placeholder="${L("本地站点", "Local site")}" value="${esc(S.ui.prefillLabel || "")}"></div>
-            <label class="check" style="height:30px"><input type="checkbox" name="autostart" checked> ${L("随 magpie 启动", "Start with magpie")}</label>
+          <form data-form="quick-share" class="qs">
+            <div class="field"><label>${L("本地端口或地址", "Local port or URL")}</label><input class="input" name="target" placeholder="8088 / http://127.0.0.1:8088" value="${esc((d.ports[0] && d.ports[0].port) || "")}" spellcheck="false"></div>
+            <div class="field"><label>${L("名称（可选）", "Label (optional)")}</label><input class="input" name="label" placeholder="${L("本地站点", "Local site")}" value="${esc(S.ui.prefillLabel || "")}"></div>
+            <label class="check"><input type="checkbox" name="autostart" checked> ${L("随 magpie 启动", "Start with magpie")}</label>
             <button class="btn primary" type="submit">${ic("plus")} ${L("创建", "Create")}</button>
           </form>
           <div class="row small muted mt">${L("要固定地址？", "Need a stable address?")} <a class="link" data-act="new-share" data-mode="custom">${L("用自定义域名分享", "Share with a custom domain")}</a></div>
@@ -487,7 +488,7 @@
 
       html += `<div class="card">
         <div class="card-h"><div class="grow"><h2>${L("分享", "Shares")}</h2></div><button class="btn ghost sm" data-act="go" data-view="shares">${L("全部", "All")} ${ic("chev")}</button></div>
-        <div class="card-b">${shares.length ? shares.slice(0, 6).map(shareCard).join("") : emptyHtml("share", L("还没有分享", "No shares yet"), L("在上面填一个端口，或者从端口页选一个。", "Fill in a port above, or pick one on the Ports page."))}</div>
+        <div class="card-b${shares.length ? "" : " tight"}">${shares.length ? shares.slice(0, 6).map(shareCard).join("") : emptyHtml("share", L("还没有分享", "No shares yet"), L("在上面填一个端口，或者从端口页选一个。", "Fill in a port above, or pick one on the Ports page."))}</div>
       </div>`
 
       if (!running.length && shares.length) {
@@ -498,7 +499,7 @@
   }
 
   function emptyHtml(icon, title, sub) {
-    return `<div class="empty">${ic(icon)}<b>${esc(title)}</b><span class="small">${esc(sub || "")}</span></div>`
+    return `<div class="empty"><div class="ico">${ic(icon)}</div><div class="body"><b>${esc(title)}</b><span>${esc(sub || "")}</span></div></div>`
   }
 
   // ---- share card
@@ -530,7 +531,7 @@
   // ---- shares view
   VIEWS.shares = {
     title: () => L("分享", "Shares"),
-    sub: () => L("每个分享把一个本地服务接到一个地址上。默认随机地址，也可以换成自定义域名。", "Each share maps a local service to an address: a random one by default, or your own hostname."),
+    sub: () => L("每个分享把一个本地服务接到一个地址上，默认是随机地址。", "Each share maps a local service to an address — random by default."),
     actions: () => `<button class="btn primary" data-act="new-share" data-mode="${esc(setting("defaultShareMode", "quick"))}">${ic("plus")} ${L("新建分享", "New share")}</button>`,
     body() {
       const shares = S.data.shares || []
@@ -865,13 +866,13 @@
         <div class="card-h"><div class="grow"><h2>${L("虚拟网络", "Virtual networks")}</h2></div><button class="btn sm primary" data-act="vnet-add">${ic("plus")} ${L("新建", "New")}</button></div>
         <div class="card-b">${vnets.length ? `<div class="table-scroll"><table class="table"><thead><tr><th>${L("名称", "Name")}</th><th>${L("默认", "Default")}</th><th>${L("备注", "Comment")}</th><th class="actions"></th></tr></thead><tbody>${vnets
           .map((v) => `<tr><td class="mono">${esc(v.name)}</td><td>${v.isDefault ? pill("accent", L("默认", "default")) : ""}</td><td class="muted">${esc(v.comment)}</td><td class="actions"><button class="btn sm icon" data-act="vnet-edit" data-id="${esc(v.id)}" data-name="${esc(v.name)}" data-comment="${esc(v.comment)}" data-default="${v.isDefault ? "1" : "0"}" title="${L("编辑", "Edit")}">${ic("edit")}</button><button class="btn sm icon danger" data-act="vnet-delete" data-id="${esc(v.id)}">${ic("trash")}</button></td></tr>`)
-          .join("")}</tbody></table></div>` : `<div class="row"><span class="muted small">${L("尚未读取。点右上角读取，或新建一个。", "Not loaded yet. Refresh, or create one.")}</span></div>`}</div>
+          .join("")}</tbody></table></div>` : emptyHtml("network", L("尚未读取虚拟网络", "Virtual networks not loaded"), L("点右上角读取，或新建一个。", "Refresh, or create one."))}</div>
       </div>
       <div class="card">
         <div class="card-h"><div class="grow"><h2>${L("IP 路由", "IP routes")}</h2></div><button class="btn sm primary" data-act="route-ip-add">${ic("plus")} ${L("添加网段", "Add network")}</button></div>
         <div class="card-b">${routes.length ? `<div class="table-scroll"><table class="table"><thead><tr><th>CIDR</th><th>${L("隧道", "Tunnel")}</th><th>${L("虚拟网络", "VNet")}</th><th>${L("备注", "Comment")}</th><th class="actions"></th></tr></thead><tbody>${routes
           .map((r) => `<tr><td class="mono">${esc(r.cidr)}</td><td class="mono">${esc(r.tunnelName || r.tunnelId)}</td><td class="mono muted">${esc(r.vnetId || "default")}</td><td class="muted">${esc(r.comment)}</td><td class="actions"><button class="btn sm icon danger" data-act="route-ip-delete" data-id="${esc(r.id || r.cidr)}">${ic("trash")}</button></td></tr>`)
-          .join("")}</tbody></table></div>` : `<div class="muted small">${L("还没有路由。", "No routes yet.")}</div>`}</div>
+          .join("")}</tbody></table></div>` : emptyHtml("network", L("还没有 IP 路由", "No IP routes yet"), L("把内网网段加到一条隧道上。", "Add a private CIDR to a tunnel."))}</div>
       </div>`
     },
     after() {
@@ -890,11 +891,11 @@
       return `<div class="grid c2">
         <div class="card"><div class="card-h"><div class="grow"><h2>${L("环境", "Environment")}</h2></div></div><div class="card-b"><dl class="kv">
           <dt>cloudflared</dt><dd class="mono">${esc(cf.version || L("未找到", "not found"))}</dd>
-          <dt>${L("路径", "Path")}</dt><dd class="mono wrap">${esc(cf.path || "—")}</dd>
+          <dt>${L("路径", "Path")}</dt><dd class="mono wrap" title="${esc(cf.path || "")}">${esc(cf.path || "—")}</dd>
           <dt>${L("登录", "Sign-in")}</dt><dd>${d.loggedIn ? pill("ok", L("已登录", "Signed in")) : pill("warn", L("未登录", "Signed out"))}</dd>
-          <dt>${L("证书", "Certificate")}</dt><dd class="mono wrap">${esc(d.certPath)}</dd>
-          <dt>${L("数据目录", "Data folder")}</dt><dd class="mono wrap">${esc(d.app.dataDir)}</dd>
-          <dt>${L("cloudflared 目录", "cloudflared folder")}</dt><dd class="mono wrap">${esc(d.app.cloudflaredDir)}</dd>
+          <dt>${L("证书", "Certificate")}</dt><dd class="mono wrap" title="${esc(d.certPath)}">${esc(d.certPath)}</dd>
+          <dt>${L("数据目录", "Data folder")}</dt><dd class="mono wrap" title="${esc(d.app.dataDir)}">${esc(d.app.dataDir)}</dd>
+          <dt>${L("cloudflared 目录", "cloudflared folder")}</dt><dd class="mono wrap" title="${esc(d.app.cloudflaredDir)}">${esc(d.app.cloudflaredDir)}</dd>
         </dl></div></div>
         <div class="card"><div class="card-h"><div class="grow"><h2>${L("服务", "Service")}</h2></div></div><div class="card-b"><dl class="kv">
           <dt>${L("插件版本", "Plugin")}</dt><dd class="mono">${esc(d.app.version)}</dd>
