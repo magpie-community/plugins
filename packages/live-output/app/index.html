@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live Output</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<div class="boot" id="boot">
+  <div class="boot-mark" aria-hidden="true">
+    <svg viewBox="0 0 24 24" fill="none">
+      <rect x="3" y="4" width="18" height="16" rx="3" stroke="currentColor" stroke-width="1.4"/>
+      <path d="M7 9h6M7 13h10M7 17h4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+    </svg>
+  </div>
+  <p id="boot-said">Connecting to the local service…</p>
+</div>
+
+<div class="app" id="app" hidden>
+  <header class="top">
+    <div class="title">
+      <span class="mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none">
+          <rect x="3" y="4" width="18" height="16" rx="3" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M7 9h6M7 13h10M7 17h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+        </svg>
+      </span>
+      <div class="title-text">
+        <h1 data-t="title">Live Output</h1>
+        <p class="sub" id="sub"></p>
+      </div>
+    </div>
+
+    <div class="counts" id="counts" hidden>
+      <span class="count live"><i class="dot"></i><b id="live-n">0</b> <span data-t="live">live</span></span>
+      <span class="count idle" id="idle-count" hidden><b id="idle-n">0</b> <span data-t="recent">just finished</span></span>
+    </div>
+
+    <div class="grow"></div>
+
+    <div class="tools">
+      <label class="trunc" id="truncate-label" title="">
+        <span id="truncate-pre" data-t="tail">Last</span>
+        <input id="truncate" type="range" min="100" max="200000" step="100" value="200000">
+        <output id="truncate-n">All</output>
+        <span id="truncate-post" data-t="chars">chars</span>
+      </label>
+      <button class="btn ghost icon" id="pause" type="button" title="Pause" aria-label="Pause">
+        <svg viewBox="0 0 24 24" fill="none" class="i-pause"><rect x="7" y="5" width="3.4" height="14" rx="1" fill="currentColor"/><rect x="13.6" y="5" width="3.4" height="14" rx="1" fill="currentColor"/></svg>
+        <svg viewBox="0 0 24 24" fill="none" class="i-play" hidden><path d="M8 5.5v13l11-6.5-11-6.5Z" fill="currentColor"/></svg>
+      </button>
+      <span class="conn" id="conn"><i class="dot"></i><span id="conn-text" data-t="connecting">connecting</span></span>
+    </div>
+  </header>
+
+  <div class="banner" id="banner" hidden>
+    <svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.5"/><path d="M12 7.5v5.5M12 16.2v.1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+    <span id="banner-text"></span>
+  </div>
+
+  <main class="wall" id="wall"></main>
+
+  <div class="empty" id="empty" hidden>
+    <div class="empty-mark" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none"><rect x="3" y="4" width="18" height="16" rx="3" stroke="currentColor" stroke-width="1.3" opacity=".5"/><path d="M7 9h6M7 13h10M7 17h4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" opacity=".5"/></svg>
+    </div>
+    <h2 data-t="emptyTitle">No conversation is producing output</h2>
+    <p class="muted" data-t="emptyBody"></p>
+  </div>
+</div>
+
+<template id="card-tpl">
+  <article class="card">
+    <header class="card-h">
+      <span class="card-kind" data-role="kind" aria-hidden="true"></span>
+      <div class="card-title">
+        <b data-role="title"></b>
+        <span class="card-meta" data-role="meta"></span>
+      </div>
+      <span class="card-state" data-role="state"></span>
+    </header>
+    <div class="card-b">
+      <div class="card-fade" aria-hidden="true"></div>
+      <div class="card-text" data-role="text"><div class="card-lines" data-role="lines"></div></div>
+    </div>
+    <footer class="card-f">
+      <span class="tag" data-role="phase"></span>
+      <span class="grow"></span>
+      <span class="card-chars" data-role="chars"></span>
+      <span class="card-changed" data-role="changed"></span>
+    </footer>
+  </article>
+</template>
+</body>
+</html>

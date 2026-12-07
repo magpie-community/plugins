@@ -1,0 +1,72 @@
+{
+  "name": "@magpie-community/page-live-output",
+  "version": "0.2.0",
+  "description": "Every conversation that is producing output right now, one window each, showing everything it produces as it streams: the prompt, the thinking, the answer, every tool call and its output, and when it last changed. 正在输出内容的对话，一个对话一个窗口，实时显示它产生的全部内容：提问、思考、正文、每次工具调用与输出，以及最后变动时间。",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "server.mjs",
+    "lib",
+    "app",
+    "page",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-page",
+    "magpie-plugin",
+    "opencode",
+    "live",
+    "stream",
+    "monitor",
+    "dashboard",
+    "sessions"
+  ],
+  "license": "MIT",
+  "author": "Sam5440",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/live-output"
+  },
+  "homepage": "https://github.com/magpie-community/plugins/tree/main/packages/live-output",
+  "bugs": {
+    "url": "https://github.com/magpie-community/plugins/issues"
+  },
+  "engines": {
+    "magpie": ">=0.1.1340"
+  },
+  "scripts": {
+    "test": "bun test"
+  },
+  "magpie": {
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSI+CiAgPHJlY3Qgd2lkdGg9IjI0IiBoZWlnaHQ9IjI0IiByeD0iNiIgZmlsbD0iIzFGOEE1QiIvPgogIDxyZWN0IHg9IjQuNiIgeT0iNS4yIiB3aWR0aD0iMTQuOCIgaGVpZ2h0PSIxMy42IiByeD0iMi40IiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iMS41Ii8+CiAgPHBhdGggZD0iTTQuNiAxMC4yaDExLjJNNy44IDEwLjJ2OC42IiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iMS4yIiBvcGFjaXR5PSIuNyIvPgogIDxwYXRoIGQ9Ik0xMi44IDcuNmgzLjltMCAwaC4wMDEiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSIxLjYiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogIDxjaXJjbGUgY3g9IjE2LjciIGN5PSIxNC42IiByPSIxLjUiIGZpbGw9IiNmZmYiLz4KPC9zdmc+Cg==",
+    "page": {
+      "title": "Live Output",
+      "titles": {
+        "zh": "实时输出",
+        "zh-TW": "即時輸出",
+        "ja": "ライブ出力"
+      },
+      "file": "page/index.html",
+      "icon": "page/icon.svg",
+      "service": {
+        "port": 3499,
+        "option": "port"
+      }
+    },
+    "options": {
+      "port": 3499,
+      "truncate": 0,
+      "keepFinished": 90,
+      "maxWindows": 24
+    },
+    "permissions": [],
+    "summary": {
+      "en": "A wall of the conversations that are producing output right now, one window per conversation, each showing everything it produces as it streams: the user's prompt, the model's thinking, the assistant's prose, and every tool call with its output, plus when the conversation last changed. Everything by default, following the newest line. Reads the local OpenCode service's own event stream on this computer only.",
+      "zh": "把此刻正在输出内容的对话排成一面墙，一个对话一个窗口，实时显示它产生的全部内容：用户提问、思考过程、正文，以及每次工具调用和它的输出，并标出最后一次变动的时间。默认全部显示，自动跟随最新内容。只读取本机 OpenCode 服务自己的事件流，不联网。"
+    }
+  }
+}
