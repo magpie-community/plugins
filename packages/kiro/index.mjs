@@ -1189,6 +1189,11 @@ function runtimeModel(m) {
 // Kiro's own list is asked for once signed in; until then, Auto, which
 // picks a model for each request.
 const MODELS = [{ id: "auto", name: "Auto" }]
+// FELL_BACK marks a list handed back for one that couldn't be read
+// (magpie's plugin host keeps the list it had), and FELL_BACK_WHY says why,
+// for a magpie that shows it
+const FELL_BACK = Symbol.for("magpie.fellBack")
+const FELL_BACK_WHY = Symbol.for("magpie.fellBackWhy")
 
 // keyModels is an API key's list, asked as kiro-cli asks it: Kiro's
 // control plane's ListAvailableModels, with no profile, each page.
@@ -3978,8 +3983,13 @@ export async function KiroAuthPlugin({ client, magpie } = {}) {
         try {
           const list = await listedModels(creds, auth)
           return Object.fromEntries(list.map((m) => [m.id, runtimeModel(m)]))
-        } catch {
-          return provider.models
+        } catch (e) {
+          // marked as no list of the account's, so magpie keeps the one it
+          // had and the picks with it: unmarked, its host takes the list
+          // handed back for the account's own whenever the read's last
+          // fetch answered (a 200 with no models in it, a renewal that went
+          // through), and drops every model it lacks
+          return { ...provider.models, [FELL_BACK]: true, [FELL_BACK_WHY]: "Kiro's model list couldn't be read: " + secretless(e?.message ?? e) }
         }
       },
     },

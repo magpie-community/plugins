@@ -1514,7 +1514,9 @@ test("overseas chat: a spent quota on the first host isn't asked of the second, 
     const dead = await loader.fetch("x", { method: "POST", body })
     expect(dead.status).toBe(401)
     expect(dead.headers.get("X-Magpie-Sign-In")).toBe("expired")
-    expect(urls.length).toBe(2)
+    // both chat hosts, then the credits route, refusing it too (plugins#891)
+    expect(urls.filter((u) => !u.includes("/wallets")).length).toBe(2)
+    expect(urls.filter((u) => u.includes("/wallets")).length).toBe(2)
   } finally {
     globalThis.fetch = realFetch
   }
@@ -1537,7 +1539,8 @@ test("overseas chat: only an exact uncoded forbidden enters the fingerprint path
       const expired = await loader.fetch("x", { method: "POST", body })
       expect(expired.status).toBe(401)
       expect(expired.headers.get("X-Magpie-Sign-In")).toBe("expired")
-      expect(calls).toBe(2)
+      // both chat hosts, then the credits route on both, refused alike (plugins#891)
+      expect(calls).toBe(4)
     }
   } finally {
     globalThis.fetch = realFetch
@@ -1682,7 +1685,9 @@ test("overseas chat: a banned account is a 403 with the vendor's words, the sign
     const dead = await loader.fetch("x", { method: "POST", body })
     expect(dead.status).toBe(401)
     expect(dead.headers.get("X-Magpie-Sign-In")).toBe("expired")
-    expect(urls.length).toBe(2)
+    // both chat hosts, then the credits route, refusing it too (plugins#891)
+    expect(urls.filter((u) => !u.includes("/wallets")).length).toBe(2)
+    expect(urls.filter((u) => u.includes("/wallets")).length).toBe(2)
   } finally {
     globalThis.fetch = realFetch
   }
@@ -3491,10 +3496,15 @@ test("0.2.18: a checkin whose task-complete answers 500 with success:true ends t
   }
 })
 
-// plugins#891 (hj01857655): the CN managed gateway answers a ~200k-token
-// request 401 "AutoClaw 登录状态失效" while the same token is answered 200
-// seconds before and after. These are the reporter's bytes for the refusal.
+// plugins#891 (hj01857655): the CN managed gateway answers 401 "AutoClaw
+// 登录状态失效" now and then while the same token is answered 200 seconds
+// before and after, for bodies of the same size. These are the reporter's
+// bytes for the refusal.
 const BIG_401 = '{"error":{"code":null,"message":"AutoClaw 登录状态失效","param":null,"type":"authentication_error"}}'
+// 煮酒 (Discord, 12-06): a 403 at a 274 KB request on both AutoClaw
+// providers, said as "too large for AutoClaw". AutoClaw's words were thrown
+// away, so these are made up: a refusal that names a reason of its own.
+const OTHER_403 = '{"code":10086,"message":"请求被风控拦截，请稍后再试"}'
 const WALLETS_OK = JSON.stringify({ code: 0, data: { total_balance: 100 } })
 const chatOf = (n) => JSON.stringify({ model: "zai_glm-5.3-flash", messages: [{ role: "user", content: "x".repeat(n) }] })
 
@@ -3517,93 +3527,103 @@ for (const [name, Plugin, chatHosts] of [
   ["CN", AutoclawCnAuthPlugin, 1],
   ["overseas", AutoclawAuthPlugin, 2],
 ]) {
-  test(`${name} chat: a 401 for a body larger than any answered, its sign-in holding, is a 413 and the sign-in is kept (plugins#891)`, async () => {
-    _internal.clearLargestServed()
+  test(`${name} chat: a 401/403 whose sign-in holds keeps it and passes AutoClaw's own status and words, at any size (plugins#891)`, async () => {
     const realFetch = globalThis.fetch
     const calls = []
+    let chat = () => new Response(BIG_401, { status: 401 })
     let wallets = () => new Response(WALLETS_OK)
-    globalThis.fetch = async (input, init) => {
+    globalThis.fetch = async (input) => {
       const url = String(input)
       if (url.includes("/wallets")) { calls.push("wallets"); return wallets() }
       calls.push("chat")
-      return String(init?.body).length > 100_000 ? new Response(BIG_401, { status: 401 }) : new Response("ok")
+      return chat()
     }
     try {
       const hooks = await Plugin({ client: { auth: { set: async () => {} } } })
       const loader = await hooks.auth.loader(async () => ({ type: "oauth", access: "a1" }))
 
-      // before anything was answered, a 401 is the sign-in, and no check is made
-      calls.length = 0
-      let r = await loader.fetch("x", { method: "POST", body: chatOf(200_000) })
-      expect(r.status).toBe(401)
-      expect(r.headers.get("X-Magpie-Sign-In")).toBe("expired")
-      expect(calls.filter((c) => c === "wallets").length).toBe(0)
+      for (const [status, body, words, code] of [
+        [401, BIG_401, "AutoClaw 登录状态失效", null],
+        [403, OTHER_403, "请求被风控拦截，请稍后再试", 10086],
+      ]) {
+        chat = () => new Response(body, { status })
+        // the first request since the start, a large one and a small one:
+        // none is said as too large, whatever its size
+        for (const size of [274_281, 200_000, 50_000, 2_000]) {
+          calls.length = 0
+          const r = await loader.fetch("x", { method: "POST", body: chatOf(size) })
+          expect(r.status).toBe(status)
+          expect(r.headers.get("X-Magpie-Sign-In")).toBe("kept")
+          const e = (await r.json()).error
+          expect(e.type).not.toBe("request_too_large")
+          expect(e.message).toContain(words)
+          expect(e.code).toBe(code)
+          expect(e.message).not.toMatch(/too large|larger than/i)
+          expect(statedCap(e.message, chatOf(size).length)).toBe(0)
+          // the request's shape for the next report, never its words
+          expect(e.message).toMatch(/Sent: system \d+ chars, 2 messages, 0 tools, 0 images, \d+ bytes, sha256 [0-9a-f]{12}\./)
+          expect(e.message).not.toContain("xxxxxxxx")
+          expect(calls).toEqual([...Array(chatHosts).fill("chat"), "wallets"])
+        }
+      }
 
-      expect((await loader.fetch("x", { method: "POST", body: chatOf(50_000) })).status).toBe(200)
-
-      // larger than the largest answered, the sign-in holding: too large, not signed out
-      calls.length = 0
-      r = await loader.fetch("x", { method: "POST", body: chatOf(200_000) })
-      expect(r.status).toBe(413)
+      // a refusal with no words says so, and claims no cause
+      chat = () => new Response("", { status: 403 })
+      let r = await loader.fetch("x", { method: "POST", body: chatOf(274_281) })
+      expect(r.status).toBe(403)
       expect(r.headers.get("X-Magpie-Sign-In")).toBe("kept")
-      const e = (await r.json()).error
-      expect(e.type).toBe("request_too_large")
-      expect(e.message).toContain("too large")
-      expect(e.message).not.toContain("登录")
-      // #1867: the largest request answered is no cap AutoClaw stated, and
-      // named in a 413 magpie keeps it as one ("over the 1.0 MB it takes in
-      // one request" while the account took 6 MB)
-      expect(statedCap(e.message, chatOf(200_000).length)).toBe(0)
-      expect(calls).toEqual([...Array(chatHosts).fill("chat"), "wallets"])
+      expect((await r.json()).error.message).toContain("403 with no message")
 
       // the sign-in refused on the wallets route too: it is the sign-in
+      chat = () => new Response(OTHER_403, { status: 403 })
       wallets = () => new Response('{"code":401,"message":"token invalid"}', { status: 401 })
-      r = await loader.fetch("x", { method: "POST", body: chatOf(200_000) })
+      r = await loader.fetch("x", { method: "POST", body: chatOf(274_281) })
       expect(r.status).toBe(401)
       expect(r.headers.get("X-Magpie-Sign-In")).toBe("expired")
 
-      // a check that can't be read is unknown, and the 401 stays the sign-in's
+      // a check that can't be read is unknown, and the refusal stays the sign-in's
       wallets = () => { throw new TypeError("fetch failed") }
-      r = await loader.fetch("x", { method: "POST", body: chatOf(200_000) })
+      r = await loader.fetch("x", { method: "POST", body: chatOf(274_281) })
       expect(r.status).toBe(401)
       expect(r.headers.get("X-Magpie-Sign-In")).toBe("expired")
       wallets = () => new Response(JSON.stringify({ code: 500, message: "busy" }))
-      r = await loader.fetch("x", { method: "POST", body: chatOf(200_000) })
+      r = await loader.fetch("x", { method: "POST", body: chatOf(274_281) })
       expect(r.status).toBe(401)
       expect(r.headers.get("X-Magpie-Sign-In")).toBe("expired")
     } finally {
       globalThis.fetch = realFetch
-      _internal.clearLargestServed()
-    }
-  })
-
-  test(`${name} chat: a 401 for a body no larger than one answered is the sign-in, with no check made (plugins#891)`, async () => {
-    _internal.clearLargestServed()
-    const realFetch = globalThis.fetch
-    const calls = []
-    let refuse = false
-    globalThis.fetch = async (input) => {
-      const url = String(input)
-      calls.push(url.includes("/wallets") ? "wallets" : "chat")
-      if (url.includes("/wallets")) return new Response(WALLETS_OK)
-      return refuse ? new Response(BIG_401, { status: 401 }) : new Response("ok")
-    }
-    try {
-      const hooks = await Plugin({ client: { auth: { set: async () => {} } } })
-      const loader = await hooks.auth.loader(async () => ({ type: "oauth", access: "a1" }))
-      expect((await loader.fetch("x", { method: "POST", body: chatOf(50_000) })).status).toBe(200)
-      refuse = true
-      calls.length = 0
-      const r = await loader.fetch("x", { method: "POST", body: chatOf(50_000) })
-      expect(r.status).toBe(401)
-      expect(r.headers.get("X-Magpie-Sign-In")).toBe("expired")
-      expect(calls).toEqual(Array(chatHosts).fill("chat"))
-    } finally {
-      globalThis.fetch = realFetch
-      _internal.clearLargestServed()
     }
   })
 }
+
+test("overseas chat: a kept refusal names the home host's words, not the other host's refusal of a token it never issued", async () => {
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (input) => {
+    const url = String(input)
+    if (url.includes("/wallets")) return new Response(WALLETS_OK)
+    if (url.startsWith("https://autoglm-api.autoglm.ai/")) return new Response(OTHER_403, { status: 403 })
+    return new Response('{"code":401,"message":"invalid token"}', { status: 401 })
+  }
+  try {
+    const hooks = await AutoclawAuthPlugin({ client: { auth: { set: async () => {} } } })
+    const loader = await hooks.auth.loader(async () => ({ type: "oauth", access: "a1" }))
+    const r = await loader.fetch("x", { method: "POST", body: chatOf(274_281) })
+    expect(r.status).toBe(403)
+    expect(r.headers.get("X-Magpie-Sign-In")).toBe("kept")
+    const e = (await r.json()).error
+    expect(e.message).toContain("请求被风控拦截")
+    expect(e.message).not.toContain("invalid token")
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test("refusalWords: a JSON body's code and message, else its text without tags, cut short", () => {
+  expect(_internal.refusalWords(OTHER_403)).toEqual({ code: 10086, message: "请求被风控拦截，请稍后再试" })
+  expect(_internal.refusalWords("<html><head><title>403 Forbidden</title></head><body>nginx</body></html>").message).toBe("403 Forbidden nginx")
+  expect(_internal.refusalWords("").message).toBe("")
+  expect(_internal.refusalWords("y".repeat(2000)).message.length).toBe(401)
+})
 
 test("signInHolds: taken on any host is true, refused everywhere false, otherwise unknown", async () => {
   const realFetch = globalThis.fetch

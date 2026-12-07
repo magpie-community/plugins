@@ -58,6 +58,14 @@ async function waitFor(fn, ms = 5000) {
   }
 }
 
+// STARTS_MS bounds a test that starts more than one vibe-acp. Each start
+// is a bun process plus initialize and session/new: under 100ms here, but bun's
+// 5s default is three of them at 1.7s, which a loaded machine reaches.
+// Injecting that delay into the fake's initialize reproduces #2116's red
+// exactly: the cap test timed out at 5003ms, bun killed the vibe-acp still
+// starting, and the request it was for got a 502 with no data: line.
+const STARTS_MS = 30_000
+
 const URL_ = "vibe://local/v1/messages"
 function send(body, { key = "vibe-key-1", headers = {}, signal, url = URL_ } = {}) {
   return plugin.handle(url, { method: "POST", body: JSON.stringify(body), headers, signal }, key)
@@ -175,6 +183,192 @@ test("a conversation Vibe hasn't seen is sent whole, in a new session", async ()
   const p = stubLog().find((e) => e.kind === "prompt")
   expect(p.text).toContain("earlier question")
   expect(p.text).toContain("earlier answer")
+})
+
+// CyberCaius on Discord (12-06): Claude Code's auto mode classifier, served
+// by Vibe, read 0-9% of its ~44K prompts from the cache. It asks every few
+// seconds with the same rules, the user's CLAUDE.md first and a transcript
+// that grows in the middle, never a reply to its last answer, so every
+// request started its conversation over in a new session: a new x-affinity,
+// and nothing but Vibe's own system prompt read from Mistral's cache.
+// Starting over rewinds the session in place, so its id stays.
+const CLASSIFIER = "You are a security monitor for autonomous AI coding agents."
+const classify = (actions) => [
+  { role: "user", content: [{ type: "text", text: "The following is the user's CLAUDE.md configuration.\n<user_claude_md>\nbe careful\n</user_claude_md>" }] },
+  { role: "user", content: [{ type: "text", text: "<transcript>\n" }, ...actions.map((a) => ({ type: "text", text: a + "\n" })), { type: "text", text: "</transcript>\n" }, { type: "text", text: "SAY <block>no" }] },
+]
+
+test("a conversation started over keeps its session, rewound, so Vibe's prompt cache affinity stays", async () => {
+  const r1 = await send({ model: "mistral-medium-3.5", system: CLASSIFIER, messages: classify(["Bash: ls"]) })
+  expect((await r1.json()).usage.output_tokens).toBe(3)
+  const r2 = await send({ model: "mistral-medium-3.5", system: CLASSIFIER, messages: classify(["Bash: ls", "Bash: git status"]) })
+  const m2 = await r2.json()
+  expect(m2.content.map((b) => b.text).join("")).toBe("<block>no")
+  // the second call's own tokens, not the session's totals
+  expect(m2.usage).toEqual({ input_tokens: 10, output_tokens: 3, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 })
+
+  const log = stubLog()
+  const prompts = log.filter((e) => e.kind === "prompt")
+  expect(prompts.length).toBe(2)
+  expect(prompts[1].sessionId).toBe(prompts[0].sessionId)
+  // the whole conversation again, into a session that holds none of the first
+  expect(prompts[1].history).toBe(0)
+  expect(prompts[1].text).toContain("Bash: git status")
+  expect(prompts[1].mode).toBe("ask")
+  expect(log.filter((e) => e.kind === "in" && e.method === "session/new").length).toBe(1)
+  expect(log.filter((e) => e.kind === "in" && e.method === "session/close").length).toBe(0)
+  expect(log.filter((e) => e.kind === "in" && e.method === "_rewind/to").length).toBe(1)
+  expect(log.filter((e) => e.kind === "start").length).toBe(1)
+})
+
+test("a rewound session's responses report their own calls, not what came before", async () => {
+  // Vibe's totals go on through a rewind; a response that ends with a
+  // tool call reports what it read of them since the last response
+  const tools = [{ name: "echo", description: "Echo", input_schema: { type: "object" } }]
+  await (await send({ model: "mistral-medium-3.5", system: SYSTEM, tools, messages: [{ role: "user", content: "SAY a" }] })).json()
+  const r = await send({ model: "mistral-medium-3.5", system: SYSTEM, tools, messages: [{ role: "user", content: "SAY a" }, { role: "user", content: 'TOOL echo {"text":"x"}' }] })
+  const m = await r.json()
+  expect(m.stop_reason).toBe("tool_use")
+  expect(m.usage).toEqual({ input_tokens: 400, output_tokens: 20, cache_read_input_tokens: 600, cache_creation_input_tokens: 0 })
+  const prompts = stubLog().filter((e) => e.kind === "prompt")
+  expect(prompts[1].sessionId).toBe(prompts[0].sessionId)
+  expect(prompts[1].history).toBe(0)
+})
+
+test("a vibe-acp that can't rewind starts a conversation over in a new session", async () => {
+  process.env.VIBE_BRIDGE_STUB_NO_REWIND = "1"
+  try {
+    await (await send({ model: "mistral-medium-3.5", system: CLASSIFIER, messages: classify(["Bash: ls"]) })).json()
+    const r2 = await send({ model: "mistral-medium-3.5", system: CLASSIFIER, messages: classify(["Bash: ls", "Bash: pwd"]) })
+    expect((await r2.json()).content.map((b) => b.text).join("")).toBe("<block>no")
+    const log = stubLog()
+    const prompts = log.filter((e) => e.kind === "prompt")
+    expect(prompts[1].sessionId).not.toBe(prompts[0].sessionId)
+    expect(prompts[1].history).toBe(0)
+    expect(prompts[1].mode).toBe("ask")
+    expect(log.filter((e) => e.kind === "in" && e.method === "session/close").length).toBe(1)
+  } finally {
+    delete process.env.VIBE_BRIDGE_STUB_NO_REWIND
+  }
+})
+
+// Claude Code names its session (magpie's X-Magpie-Session), and the
+// requests of one session that aren't its main conversation start in
+// ways of their own: the auto mode classifier without a CLAUDE.md puts
+// the whole transcript in its first message (CyberCaius on Discord: a
+// low cache hit rate with Claude Code).
+const S1 = { "x-magpie-session": "6f1c2d3e-0000-4000-8000-000000000001" }
+const transcript = (actions) => [{ role: "user", content: [{ type: "text", text: "<transcript>\nUser: fix the build\n" }, ...actions.map((a) => ({ type: "text", text: a + "\n" })), { type: "text", text: "</transcript>\n" }, { type: "text", text: "SAY <block>no" }] }]
+const said = async (r) => (await r.json()).content.map((b) => b.text).join("")
+const prompts = () => stubLog().filter((e) => e.kind === "prompt")
+const started = () => stubLog().filter((e) => e.kind === "start").length
+
+test("a session's requests are one conversation whatever their first message, so the classifier keeps one session", async () => {
+  expect(await said(await send({ model: "mistral-medium-3.5", system: CLASSIFIER, messages: transcript(["Bash: ls"]) }, { headers: S1 }))).toBe("<block>no")
+  expect(await said(await send({ model: "mistral-medium-3.5", system: CLASSIFIER, messages: transcript(["Bash: ls", "Bash: pwd"]) }, { headers: S1 }))).toBe("<block>no")
+  const p = prompts()
+  expect(p[1].sessionId).toBe(p[0].sessionId)
+  expect(p[1].history).toBe(0)
+  expect(p[1].text).toContain("Bash: pwd")
+  expect(started()).toBe(1)
+  expect(stubLog().filter((e) => e.kind === "in" && e.method === "_rewind/to").length).toBe(1)
+
+  // another session, another subagent, another system prompt: apart
+  await (await send({ model: "mistral-medium-3.5", system: CLASSIFIER, messages: transcript(["Bash: ls"]) }, { headers: { "x-magpie-session": "6f1c2d3e-0000-4000-8000-000000000002" } })).json()
+  await (await send({ model: "mistral-medium-3.5", system: CLASSIFIER, messages: transcript(["Bash: ls"]) }, { headers: { ...S1, "x-magpie-subagent": "agent-a1" } })).json()
+  await (await send({ model: "mistral-medium-3.5", system: SYSTEM, messages: transcript(["Bash: ls"]) }, { headers: S1 })).json()
+  const ids = new Set(prompts().map((e) => e.sessionId))
+  expect(ids.size).toBe(4)
+  expect(started()).toBe(4)
+})
+
+test("without a session, or with magpie's per-request one, the first message still tells conversations apart", async () => {
+  for (const headers of [{}, { "x-magpie-session": "magpie-0123456789abcdef01234567" }]) {
+    fs.rmSync(LOG, { force: true })
+    plugin.closeBridge()
+    await (await send({ model: "mistral-medium-3.5", system: CLASSIFIER, messages: transcript(["Bash: ls"]) }, { headers })).json()
+    await (await send({ model: "mistral-medium-3.5", system: CLASSIFIER, messages: transcript(["Bash: ls", "Bash: pwd"]) }, { headers })).json()
+    const p = prompts()
+    expect(p[1].sessionId).not.toBe(p[0].sessionId)
+    expect(started()).toBe(2)
+  }
+})
+
+test("a side request made from the history goes on in the main session, and the main conversation's next message is still prompted alone", async () => {
+  const u1 = { role: "user", content: "SAY one" }
+  const a1 = { role: "assistant", content: [{ type: "text", text: "one" }] }
+  expect(await said(await send({ model: "mistral-medium-3.5", system: SYSTEM, messages: [u1] }, { headers: S1 }))).toBe("one")
+  // Claude Code's prompt suggestion: the history, then its own ask
+  expect(await said(await send({ model: "mistral-medium-3.5", system: SYSTEM, messages: [u1, a1, { role: "user", content: "SAY maybe run the tests" }] }, { headers: S1 }))).toBe("maybe run the tests")
+  // the user's real next message: the session is rewound to before the
+  // suggestion, so it goes on from "one"
+  expect(await said(await send({ model: "mistral-medium-3.5", system: SYSTEM, messages: [u1, a1, { role: "user", content: "SAY two" }] }, { headers: S1 }))).toBe("two")
+  const a2 = { role: "assistant", content: [{ type: "text", text: "two" }] }
+  // a compaction made from the history the same way, then the next message
+  expect(await said(await send({ model: "mistral-medium-3.5", system: SYSTEM, messages: [u1, a1, { role: "user", content: "SAY two" }, a2, { role: "user", content: "SAY summary" }] }, { headers: S1 }))).toBe("summary")
+  expect(await said(await send({ model: "mistral-medium-3.5", system: SYSTEM, messages: [u1, a1, { role: "user", content: "SAY two" }, a2, { role: "user", content: "SAY three" }] }, { headers: S1 }))).toBe("three")
+
+  const p = prompts()
+  expect(p.map((e) => e.text)).toEqual([expect.stringContaining("SAY one"), "SAY maybe run the tests", "SAY two", "SAY summary", "SAY three"])
+  expect(p.map((e) => e.history)).toEqual([0, 1, 1, 2, 2])
+  expect(new Set(p.map((e) => e.sessionId)).size).toBe(1)
+  expect(started()).toBe(1)
+  expect(stubLog().filter((e) => e.kind === "in" && e.method === "_rewind/to").length).toBe(2)
+})
+
+test("two kinds of request of one session in turn don't wipe each other's session", async () => {
+  const u1 = { role: "user", content: "SAY one" }
+  const a1 = { role: "assistant", content: [{ type: "text", text: "one" }] }
+  const u2 = { role: "user", content: "SAY two" }
+  const a2 = { role: "assistant", content: [{ type: "text", text: "two" }] }
+  await (await send({ model: "mistral-medium-3.5", system: SYSTEM, messages: [u1] }, { headers: S1 })).json()
+  // a request with the main system prompt that starts another way, and
+  // comes again and again (a summary of the transcript, say)
+  await (await send({ model: "mistral-medium-3.5", system: SYSTEM, messages: transcript(["Bash: ls"]) }, { headers: S1 })).json()
+  expect(await said(await send({ model: "mistral-medium-3.5", system: SYSTEM, messages: [u1, a1, u2] }, { headers: S1 }))).toBe("two")
+  await (await send({ model: "mistral-medium-3.5", system: SYSTEM, messages: transcript(["Bash: ls", "Bash: pwd"]) }, { headers: S1 })).json()
+  expect(await said(await send({ model: "mistral-medium-3.5", system: SYSTEM, messages: [u1, a1, u2, a2, { role: "user", content: "SAY three" }] }, { headers: S1 }))).toBe("three")
+
+  const p = prompts()
+  const [m1, x1, m2, x2, m3] = p
+  expect([m2.text, m3.text]).toEqual(["SAY two", "SAY three"])
+  expect([m2.history, m3.history]).toEqual([1, 2])
+  expect(m2.sessionId).toBe(m1.sessionId)
+  expect(m3.sessionId).toBe(m1.sessionId)
+  // the other kind started over in a session of its own, rewound
+  expect(x1.sessionId).not.toBe(m1.sessionId)
+  expect(x2.sessionId).toBe(x1.sessionId)
+  expect(x2.history).toBe(0)
+  expect(started()).toBe(2)
+})
+
+test("a side request while the main turn waits on its tools leaves that turn be", async () => {
+  const tools = [{ name: "echo", description: "Echo", input_schema: { type: "object" } }]
+  const messages = [{ role: "user", content: 'TOOL echo {"text":"hi"}' }]
+  const out1 = streamed(events(await (await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, tools, messages }, { headers: S1 })).text()))
+  expect(out1.stop).toBe("tool_use")
+  // Claude Code's /btw, asked while the tool runs: the history and a question
+  expect(await said(await send({ model: "mistral-medium-3.5", system: SYSTEM, tools, messages: [...messages, { role: "user", content: "SAY by the way" }] }, { headers: S1 }))).toBe("by the way")
+  const id = out1.tools[0].id
+  const out2 = streamed(events(await (await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, tools, messages: [
+    ...messages,
+    { role: "assistant", content: [{ type: "tool_use", id, name: "echo", input: { text: "hi" } }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: [{ type: "text", text: "pong" }] }] },
+  ] }, { headers: S1 })).text()))
+  expect(out2.text).toBe("RESULT: pong")
+  expect(stubLog().find((e) => e.kind === "permission").answer.outcome.optionId).toBe("allow_once")
+})
+
+test("a request while the session's conversation has a turn running goes to another vibe-acp", async () => {
+  const ac = new AbortController()
+  const slow = await send({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, messages: [{ role: "user", content: "SLOW" }] }, { headers: S1, signal: ac.signal })
+  await waitFor(() => prompts().length === 1)
+  expect(await said(await send({ model: "mistral-medium-3.5", system: SYSTEM, messages: [{ role: "user", content: "SAY meanwhile" }] }, { headers: S1 }))).toBe("meanwhile")
+  const p = prompts()
+  expect(p[1].sessionId).not.toBe(p[0].sessionId)
+  expect(started()).toBe(2)
+  ac.abort()
+  await slow.text().catch(() => {})
 })
 
 test("a client whose tools run on another system is told to use that system's paths, not vibe-acp's folder", async () => {
@@ -506,7 +700,7 @@ test("the idle vibe-acp goes when there are more conversations than the cap", as
   } finally {
     bridge.close()
   }
-})
+}, STARTS_MS)
 
 // CyberCaius on Discord (12-04): a main agent's 40.1K prompt read 7.97%
 // from the cache, ~3.2K, Vibe's own system prompt: its conversation had
@@ -549,7 +743,7 @@ test("a conversation that went on, or an agent's, keeps its session through a lo
   } finally {
     bridge.close()
   }
-})
+}, STARTS_MS)
 
 test("at the cap, an ask made once goes before a conversation that went on", async () => {
   const bridge = new Bridge({ findAcp: () => process.env.VIBE_ACP_PATH, vibeHome: path.join(tmp, "home4"), maxProcs: 2 })
@@ -571,7 +765,37 @@ test("at the cap, an ask made once goes before a conversation that went on", asy
   } finally {
     bridge.close()
   }
-})
+}, STARTS_MS)
+
+// #2116: a vibe-acp that exits while its conversation is held for it to
+// start reached onExit's turn.fail on a placeholder with no fail(), which
+// threw out of the child's exit handler before the process was let go
+// (bun reports it as an unhandled error between tests).
+test("a vibe-acp that exits while it starts is answered, with nothing thrown", async () => {
+  const bridge = new Bridge({ findAcp: () => process.env.VIBE_ACP_PATH, vibeHome: path.join(tmp, "home-exit") })
+  try {
+    const pending = bridge.handle({ model: "mistral-medium-3.5", stream: false, system: SYSTEM, messages: [{ role: "user", content: "SAY hi" }] }, { apiKey: "exit-key" })
+    const conv = [...bridge.convs.values()][0]
+    const starting = conv.turn
+    expect(starting).toBeTruthy()
+    const res = await pending
+    expect(res.status).toBe(502)
+    expect((await res.json()).error.message).toContain("vibe-acp exited")
+    expect(conv.turn).toBe(null)
+    expect(conv.proc).toBe(null)
+    // what else a turn is asked while it is held: none of it throws
+    expect(starting.permission({ options: [{ kind: "reject_once", optionId: "no" }] })).toEqual({ outcome: { outcome: "selected", optionId: "no" } })
+    expect(starting.control("Read", {})).toEqual({ error: "no turn is running" })
+    expect(() => starting.onUpdate({ sessionUpdate: "agent_message_chunk" })).not.toThrow()
+    expect(() => starting.cancel("closing")).not.toThrow()
+
+    // the next request starts a vibe-acp of its own and is answered
+    const again = await bridge.handle({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, messages: [{ role: "user", content: "SAY back" }] }, { apiKey: "k" })
+    expect(streamed(events(await again.text())).text).toBe("back")
+  } finally {
+    bridge.close()
+  }
+}, STARTS_MS)
 
 test("tool names Vibe can't call are made callable, and told apart", () => {
   const t = toolsOf({ tools: [{ name: "a.b", input_schema: {} }, { name: "a-b", input_schema: {} }, { name: "9x", input_schema: {} }] })

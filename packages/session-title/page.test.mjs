@@ -71,6 +71,7 @@ class FakeDocument {
       "ruleInput", "dateFormatInput", "timezoneOffsetInput", "topicLanguageSelect", "topicMaxCharsInput",
       "verbsField", "verbsInput", "verbsCount",
       "branchToggle", "branchPrefixInput", "sanitizeToggle",
+      "shortPromptFallbackToggle", "shortPromptThresholdInput",
       "agentsInput", "modelsInput", "todayInput", "systemIncludesInput", "promptIncludesInput", "promptInput",
       "preservedNote", "formMessage", "resetButton", "saveButton",
     ]
@@ -150,7 +151,7 @@ describe("settings page sandbox & static audit", () => {
 
     // Only Claude Desktop Code is checked by default in index.html
     expect(htmlSource).toMatch(/<input id="targetDesktopCode"[^>]*checked/i)
-    for (const id of ["targetClaudeCode", "targetCodex", "targetDsh", "targetDesktopChat", "sanitizeToggle"]) {
+    for (const id of ["targetClaudeCode", "targetCodex", "targetDsh", "targetDesktopChat", "sanitizeToggle", "shortPromptFallbackToggle"]) {
       const m = new RegExp(`<input id="${id}"[^>]*>`, "i").exec(htmlSource)
       expect(m).not.toBeNull()
       expect(m[0]).not.toMatch(/\bchecked\b/i)
@@ -258,6 +259,9 @@ describe("settings page interactions", () => {
     expect(document.nodes.targetCodex.checked).toBe(false)
     expect(document.nodes.targetDsh.checked).toBe(false)
     expect(document.nodes.sanitizeToggle.checked).toBe(false)
+    expect(document.nodes.shortPromptFallbackToggle.checked).toBe(false)
+    expect(document.nodes.shortPromptThresholdInput.value).toBe("10")
+    expect(document.nodes.shortPromptThresholdInput.disabled).toBe(true)
     expect(document.nodes.branchToggle.checked).toBe(true)
     expect(document.nodes.saveButton.disabled).toBe(false)
     expect(document.nodes.formMessage.textContent).toBe("Reset to defaults (unsaved).")
@@ -302,5 +306,24 @@ describe("settings page interactions", () => {
     expect(document.nodes.saveButton.textContent).toBe("Save changes")
     expect(document.nodes.formMessage.textContent).toBe("Unsaved changes.")
     expect(document.nodes.targetDesktopChat.checked).toBe(true)
+  })
+
+  test("toggles short-prompt fallback and threshold and saves them", async () => {
+    const { document, writes } = await boot({ current: { today: "12.7" } })
+    expect(document.nodes.shortPromptFallbackToggle.checked).toBe(false)
+    expect(document.nodes.shortPromptThresholdInput.disabled).toBe(true)
+
+    document.nodes.shortPromptFallbackToggle.checked = true
+    document.nodes.shortPromptFallbackToggle.dispatch("change")
+    expect(document.nodes.shortPromptThresholdInput.disabled).toBe(false)
+
+    document.nodes.shortPromptThresholdInput.value = "12"
+    document.nodes.shortPromptThresholdInput.dispatch("input")
+    document.nodes.saveButton.dispatch("click")
+    await settle()
+
+    expect(writes.length).toBe(1)
+    expect(writes[0].shortPromptFallback).toBe(true)
+    expect(writes[0].shortPromptThreshold).toBe(12)
   })
 })
