@@ -167,6 +167,7 @@
     </div>
     <div class="toolbar">
       <span class="pill muted" id="sseBadge">SSE Connecting</span>
+      <button id="btnAddAccount" style="border-color:rgba(56,189,248,0.45);color:#7dd3fc;">+ 添加 Google 账号</button>
       <button id="btnKeepAliveToggle">4m 保活: ...</button>
       <button id="btnPingNow">立即保活</button>
       <button id="btnProxy">免 TUN 代理</button>
@@ -257,6 +258,39 @@
       </div>
     </div>
   </section>
+</div>
+
+<div class="modal-backdrop" id="oauthModal">
+  <div class="modal">
+    <div class="modal-head">
+      <div class="section-title">添加 Google Colab 账号（浏览器 OAuth 登录）</div>
+      <button id="btnCloseOAuth">关闭</button>
+    </div>
+    <div class="sub" style="margin-bottom:12px;">无需安装 colab-cli 或使用命令行；授权完成后令牌仅保存在本机。可重复添加多个 Google 账号。</div>
+    <div class="field" style="margin-bottom:10px;">
+      <label>账号别名（可选，留空自动使用 Google 邮箱前缀）</label>
+      <input id="oauthAlias" placeholder="例如 research-a（可留空）">
+    </div>
+    <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;">
+      <button class="primary" id="btnStartOAuth">在浏览器打开 Google 登录</button>
+      <button id="btnCopyOAuthUrl" disabled>复制登录链接</button>
+      <button class="danger" id="btnCancelOAuth" style="display:none;">取消登录</button>
+    </div>
+    <div id="oauthStatusText" class="sub" style="margin-bottom:10px;min-height:18px;"></div>
+    <div id="oauthLinkBox" style="display:none;margin-bottom:12px;">
+      <div class="field" style="margin-bottom:8px;">
+        <label>授权链接（若浏览器未自动弹出，可复制此链接手动打开）</label>
+        <input id="oauthUrlInput" readonly>
+      </div>
+      <div class="field" style="margin-bottom:8px;">
+        <label>若浏览器最终停在打不开的 localhost 页面，请复制其完整回调 URL 粘贴到这里：</label>
+        <div style="display:flex;gap:8px;">
+          <input id="oauthCallbackInput" placeholder="http://localhost:.../callback?code=...&state=..." style="flex:1;">
+          <button class="primary" id="btnCompleteOAuth">完成登录</button>
+        </div>
+      </div>
+    </div>
+  </div>
 </div>
 
 <div class="modal-backdrop" id="proxyModal">
@@ -388,15 +422,18 @@ function render() {
   if (!state.accounts || state.accounts.length === 0) {
     grid.innerHTML = `
       <div class="empty" style="grid-column: 1 / -1; text-align: left; padding: 18px 20px; line-height: 1.7;">
-        <div style="font-weight: 700; color: var(--text); margin-bottom: 6px;">尚未检测到已登录的 Google Colab 账号</div>
-        <div style="margin-bottom: 8px;">新用户只需两步即可接入（支持 Linux / macOS 原生，或 Windows 下的 WSL Ubuntu）：</div>
-        <ol style="margin: 0 0 10px 18px; padding: 0;">
-          <li>安装官方 Colab CLI 并完成首个账号登录：<code>uv tool install google-colab-cli &amp;&amp; colab usage</code>（会自动生成 <code>~/.config/colab-cli/token.json</code>）</li>
-          <li>如需添加更多账号，将对应 <code>token.json</code> 放到 <code>~/.config/colab-cli/accounts/&lt;自定义名称&gt;/token.json</code></li>
-        </ol>
-        <button id="btnReloadAccounts" class="primary" style="margin-top: 4px;">重新扫描本地账号</button>
+        <div style="font-weight: 700; color: var(--text); margin-bottom: 6px;">尚未添加 Google Colab 账号</div>
+        <div style="margin-bottom: 10px;">直接点击下方按钮即可在浏览器完成 Google OAuth 登录并自动添加账号（支持添加多个账号，无需命令行）；也可读取已有 <code>~/.config/colab-cli</code> 登录态。</div>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+          <button id="btnEmptyAddAccount" class="primary">+ 在浏览器登录 Google Colab</button>
+          <button id="btnReloadAccounts">重新扫描本地账号</button>
+        </div>
       </div>
     `;
+    const btnEmptyAdd = document.getElementById("btnEmptyAddAccount");
+    if (btnEmptyAdd) {
+      btnEmptyAdd.onclick = () => openOAuthModal();
+    }
     const btnReload = document.getElementById("btnReloadAccounts");
     if (btnReload) {
       btnReload.onclick = async () => {
@@ -584,6 +621,110 @@ document.getElementById("btnStopSniper").onclick = async () => {
   }
 };
 
+// OAuth modal
+const oauthModal = document.getElementById("oauthModal");
+let lastOAuthSuccessId = "";
+
+function renderOAuthState(oauth) {
+  if (!oauth) return;
+  const statusEl = document.getElementById("oauthStatusText");
+  const linkBox = document.getElementById("oauthLinkBox");
+  const urlInput = document.getElementById("oauthUrlInput");
+  const copyBtn = document.getElementById("btnCopyOAuthUrl");
+  const cancelBtn = document.getElementById("btnCancelOAuth");
+
+  if (oauth.active && oauth.auth_url) {
+    statusEl.style.color = "#fcd34d";
+    statusEl.textContent = oauth.message || "请在浏览器中完成 Google Colab 登录…";
+    linkBox.style.display = "block";
+    urlInput.value = oauth.auth_url;
+    copyBtn.disabled = false;
+    cancelBtn.style.display = "inline-flex";
+  } else {
+    linkBox.style.display = "none";
+    copyBtn.disabled = true;
+    cancelBtn.style.display = "none";
+    if (oauth.status === "success") {
+      statusEl.style.color = "#6ee7b7";
+      statusEl.textContent = oauth.message || "账号添加成功";
+      if (oauth.id && oauth.id !== lastOAuthSuccessId) {
+        lastOAuthSuccessId = oauth.id;
+        toast(oauth.message || "Google 账号登录成功");
+        oauthModal.classList.remove("open");
+      }
+    } else if (oauth.status === "error") {
+      statusEl.style.color = "#fda4af";
+      statusEl.textContent = `登录失败: ${oauth.error || "未知错误"}`;
+    } else {
+      statusEl.style.color = "var(--muted)";
+      statusEl.textContent = oauth.message || "";
+    }
+  }
+}
+
+function openOAuthModal() {
+  document.getElementById("oauthCallbackInput").value = "";
+  renderOAuthState(state?.oauth || { active: false, status: "idle", message: "" });
+  oauthModal.classList.add("open");
+}
+
+document.getElementById("btnAddAccount").onclick = openOAuthModal;
+document.getElementById("btnCloseOAuth").onclick = () => oauthModal.classList.remove("open");
+oauthModal.onclick = (e) => { if (e.target === oauthModal) oauthModal.classList.remove("open"); };
+
+document.getElementById("btnStartOAuth").onclick = async () => {
+  const btn = document.getElementById("btnStartOAuth");
+  btn.disabled = true;
+  try {
+    const alias = document.getElementById("oauthAlias").value.trim();
+    const res = await api("/api/oauth/start", { alias, open_browser: true });
+    renderOAuthState(res.oauth);
+    toast("已打开浏览器登录页，完成后将自动导入");
+  } catch (err) {
+    toast(`启动登录失败: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+document.getElementById("btnCopyOAuthUrl").onclick = async () => {
+  const val = document.getElementById("oauthUrlInput").value;
+  if (!val) return;
+  try {
+    await navigator.clipboard.writeText(val);
+    toast("已复制 Google 登录链接");
+  } catch {
+    document.getElementById("oauthUrlInput").select();
+    document.execCommand?.("copy");
+    toast("已选中登录链接，请按 Ctrl+C 复制");
+  }
+};
+
+document.getElementById("btnCompleteOAuth").onclick = async () => {
+  const cbUrl = document.getElementById("oauthCallbackInput").value.trim();
+  if (!cbUrl) {
+    toast("请先粘贴回调 URL");
+    return;
+  }
+  const btn = document.getElementById("btnCompleteOAuth");
+  btn.disabled = true;
+  try {
+    const res = await api("/api/oauth/complete", { callback_url: cbUrl });
+    renderOAuthState(res.oauth);
+  } catch (err) {
+    toast(`完成登录失败: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+document.getElementById("btnCancelOAuth").onclick = async () => {
+  try {
+    const res = await api("/api/oauth/cancel");
+    renderOAuthState(res.oauth);
+  } catch {}
+};
+
 // Proxy modal
 const proxyModal = document.getElementById("proxyModal");
 document.getElementById("btnProxy").onclick = async () => {
@@ -651,6 +792,7 @@ function connectSse() {
       badge.textContent = "SSE Live";
       badge.className = "pill green";
       render();
+      if (state?.oauth) renderOAuthState(state.oauth);
     } catch {}
   });
   es.onerror = () => {

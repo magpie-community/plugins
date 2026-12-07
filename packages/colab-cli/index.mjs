@@ -1,7 +1,9 @@
 import { normalizeOptions } from "./src/config.mjs";
 import { ColabCli } from "./src/colab.mjs";
 import { AccountRouter } from "./src/router.mjs";
-import { dispatchConsoleTool } from "./src/console/mcp-server.mjs";
+import { callConsoleBridge, dispatchConsoleTool } from "./src/console/mcp-server.mjs";
+import { startGoogleOAuthSession } from "./src/console/oauth.mjs";
+import { createColabProxyFetcher } from "./src/console/proxy.mjs";
 import { startConsoleServer } from "./src/console/server.mjs";
 import { MultiAccountTokenStore } from "./src/console/token-store.mjs";
 
@@ -43,6 +45,88 @@ export const ColabCliPlugin = async (_input, options) => {
   if (config.autoStartConsole) {
     void ensureConsoleServer(config.consolePort);
   }
+  const googleBrowserOAuthMethod = {
+    type: "oauth",
+    label: "Sign in with Google (Browser OAuth)",
+    async authorize(_inputs, { signal } = {}) {
+      const fetcher = createColabProxyFetcher();
+      const session = await startGoogleOAuthSession({ fetcher });
+      return {
+        url: session.authUrl,
+        instructions: "请在浏览器中完成 Google Colab 登录；授权完成后账号会自动保存并出现在这里。",
+        method: "auto",
+        async callback(manualCode, cbContext = {}) {
+          try {
+            if (typeof manualCode === "string" && manualCode.trim()) {
+              const submitted = session.submitManual(manualCode.trim());
+              if (!submitted.ok) {
+                return { type: "failed", error: submitted.error };
+              }
+            }
+            const result = await session.waitAndExchange({ signal: cbContext.signal ?? signal });
+            const store = new MultiAccountTokenStore({ fetcher });
+            store.saveAccountToken(result.accountId, result.tokenPayload);
+            await callConsoleBridge("/api/accounts/reload", {}, { bridgePath: config.consoleBridgePath }).catch(() => {});
+            return {
+              type: "success",
+              access: "",
+              refresh: "",
+              expires: 0,
+              accountId: result.accountId,
+              profileId: result.accountId,
+            };
+          } catch (err) {
+            session.close();
+            return { type: "failed", error: err?.message || "Google sign-in failed" };
+          }
+        },
+      };
+    },
+  };
+
+  const existingProfileMethod = {
+    type: "oauth",
+    label: "Connect an existing Colab CLI account (auto-discovered or configured)",
+    prompts: [{
+      type: "text",
+      key: "profileId",
+      message: "Colab account ID (leave empty for default local colab-cli account, or enter a configured profile ID)",
+    }],
+    async authorize(inputs) {
+      const requested = String(inputs?.profileId ?? "").trim();
+      const configured = config.accounts.find((account) => account.id === requested);
+      let resolvedId = configured?.id ?? "";
+      if (!resolvedId && config.accounts.length === 0) {
+        const discovered = discoverConsoleAccountIds();
+        if (!requested) {
+          resolvedId = discovered.includes("default") ? "default" : (discovered[0] ?? "");
+        } else if (discovered.includes(requested)) {
+          resolvedId = requested;
+        }
+        if (!resolvedId) {
+          const hint = discovered.length
+            ? `Available local colab-cli accounts: ${discovered.join(", ")}`
+            : "Use 'Sign in with Google (Browser OAuth)' or run `colab usage` locally";
+          return { type: "failed", error: `No matching Colab account found. ${hint}` };
+        }
+      }
+      if (!resolvedId) {
+        return { type: "failed", error: "Enter a profile ID from the plugin's accounts options" };
+      }
+      return {
+        url: "",
+        method: "auto",
+        instructions: "Links this local Colab account reference (no Google secrets are stored in Magpie).",
+        async callback() {
+          return {
+            type: "success", access: "", refresh: "", expires: 0,
+            accountId: resolvedId, profileId: resolvedId,
+          };
+        },
+      };
+    },
+  };
+
   return {
     config: async (settings) => {
       settings.provider ??= {};
@@ -51,48 +135,9 @@ export const ColabCliPlugin = async (_input, options) => {
     auth: {
       provider: PROVIDER,
       maxConcurrency: 1,
-      methods: [{
-        type: "oauth",
-        label: "Connect a Colab CLI account (auto-discovered or configured)",
-        prompts: [{
-          type: "text",
-          key: "profileId",
-          message: "Colab account ID (leave empty for default local colab-cli account, or enter a configured profile ID)",
-        }],
-        async authorize(inputs) {
-          const requested = String(inputs?.profileId ?? "").trim();
-          const configured = config.accounts.find((account) => account.id === requested);
-          let resolvedId = configured?.id ?? "";
-          if (!resolvedId && config.accounts.length === 0) {
-            const discovered = discoverConsoleAccountIds();
-            if (!requested) {
-              resolvedId = discovered.includes("default") ? "default" : (discovered[0] ?? "");
-            } else if (discovered.includes(requested)) {
-              resolvedId = requested;
-            }
-            if (!resolvedId) {
-              const hint = discovered.length
-                ? `Available local colab-cli accounts: ${discovered.join(", ")}`
-                : "Sign in locally with `colab usage` (or configure `accounts` in plugin options)";
-              return { type: "failed", error: `No matching Colab account found. ${hint}` };
-            }
-          }
-          if (!resolvedId) {
-            return { type: "failed", error: "Enter a profile ID from the plugin's accounts options" };
-          }
-          return {
-            url: "",
-            method: "auto",
-            instructions: "Links this local Colab account reference (no Google secrets are stored in Magpie).",
-            async callback() {
-              return {
-                type: "success", access: "", refresh: "", expires: 0,
-                accountId: resolvedId, profileId: resolvedId,
-              };
-            },
-          };
-        },
-      }],
+      methods: config.accounts.length > 0
+        ? [existingProfileMethod, googleBrowserOAuthMethod]
+        : [googleBrowserOAuthMethod, existingProfileMethod],
       loader: async () => ({
         fetch: async () => Response.json(
           { error: { message: "Colab provides compute tools; call the execute tool", type: "unsupported_operation" } },

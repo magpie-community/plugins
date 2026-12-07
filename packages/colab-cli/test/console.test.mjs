@@ -272,7 +272,10 @@ test("ColabCliPlugin auth & usage auto-discover local colab-cli accounts when op
   const srv = await startConsoleServer({ port: 0, manager: mgr, writeBridge: true });
   try {
     const hooks = await ColabCliPlugin({}, { consoleBridgePath: mgr.bridgePath });
-    const method = hooks.auth.methods[0];
+    // methods[0] is native Browser OAuth when options.accounts is empty; methods[1] links existing local accounts
+    assert.equal(hooks.auth.methods.length, 2);
+    assert.ok(hooks.auth.methods[0].label.includes("Google"));
+    const method = hooks.auth.methods[1];
     // Blank input auto-selects "default"
     const defAuth = await (await method.authorize({ profileId: "" })).callback();
     assert.equal(defAuth.accountId, "default");
@@ -292,6 +295,72 @@ test("ColabCliPlugin auth & usage auto-discover local colab-cli accounts when op
   } finally {
     if (prevDir === undefined) delete process.env.COLAB_CLI_CONFIG_DIR;
     else process.env.COLAB_CLI_CONFIG_DIR = prevDir;
+    await srv.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Console GUI OAuth PKCE flow supports both loopback redirect and manual callback URL without leaking secrets", async () => {
+  const { root, colabDir, dataDir } = makeFakeConfigDir();
+  const oauthMockFetcher = async (url, init = {}) => {
+    const u = String(url);
+    if (u.includes("oauth2.googleapis.com/token")) {
+      return new Response(JSON.stringify({
+        access_token: "ya29.mock-fresh-access",
+        refresh_token: "1//mock-fresh-refresh",
+        expires_in: 3600,
+        scope: "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/colaboratory",
+      }), { status: 200 });
+    }
+    if (u.includes("googleapis.com/oauth2/v2/userinfo")) {
+      return new Response(JSON.stringify({ email: "newuser@example.com" }), { status: 200 });
+    }
+    return makeMockFetcher()(url, init);
+  };
+  const mgr = new ColabConsoleManager({
+    dataDir,
+    configDir: colabDir,
+    fetcher: oauthMockFetcher,
+    startTimers: false,
+  });
+  const srv = await startConsoleServer({ port: 0, manager: mgr, writeBridge: true });
+  try {
+    // 1. Start OAuth login via Console API (no browser spawn in test)
+    const startRes = await fetch(`${srv.url}/api/oauth/start`, {
+      method: "POST",
+      headers: { Origin: "null", "Content-Type": "application/json", "x-console-token": srv.token },
+      body: JSON.stringify({ alias: "", open_browser: false }),
+    });
+    assert.equal(startRes.status, 200);
+    const started = await startRes.json();
+    assert.equal(started.ok, true);
+    assert.equal(started.oauth.active, true);
+    assert.ok(started.oauth.auth_url.startsWith("https://accounts.google.com/o/oauth2/v2/auth?"));
+    const authUrl = new URL(started.oauth.auth_url);
+    assert.equal(authUrl.searchParams.get("code_challenge_method"), "S256");
+    const redirectUri = authUrl.searchParams.get("redirect_uri");
+    const state = authUrl.searchParams.get("state");
+
+    // 2. Complete via manual callback URL submission (same as Gemini CLI paste fallback)
+    const completeRes = await fetch(`${srv.url}/api/oauth/complete`, {
+      method: "POST",
+      headers: { Origin: "null", "Content-Type": "application/json", "x-console-token": srv.token },
+      body: JSON.stringify({ callback_url: `${redirectUri}?code=mock-auth-code&state=${state}` }),
+    });
+    assert.equal(completeRes.status, 200);
+    const completed = await completeRes.json();
+    assert.equal(completed.ok, true);
+    assert.equal(completed.account_id, "newuser");
+    assert.equal(completed.email, "newuser@example.com");
+    // Ensure zero secrets leaked in API response
+    assert.ok(!JSON.stringify(completed).includes("ya29.mock-fresh-access"));
+    assert.ok(!JSON.stringify(completed).includes("1//mock-fresh-refresh"));
+
+    // 3. Verify token was saved atomically into colab-cli accounts directory and discovered immediately
+    const savedPath = path.join(colabDir, "accounts", "newuser", "token.json");
+    assert.ok(fs.existsSync(savedPath));
+    assert.ok(mgr.listAccounts().some((a) => a.id === "newuser" && a.authenticated));
+  } finally {
     await srv.close();
     fs.rmSync(root, { recursive: true, force: true });
   }

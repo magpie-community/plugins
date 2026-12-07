@@ -22,6 +22,7 @@ import {
   resolveEffectiveColabProxy,
 } from "./proxy.mjs";
 import { DEFAULT_VERIFY_URL, detectLocalProxies } from "./proxy-detect.mjs";
+import { openExternalUrl, startGoogleOAuthSession } from "./oauth.mjs";
 import { MultiAccountTokenStore } from "./token-store.mjs";
 
 const KEEPALIVE_INTERVAL_MS = 4 * 60_000;
@@ -110,6 +111,18 @@ export class ColabConsoleManager {
     this._keepAliveTimer = null;
     this._startupTimer = null;
     this._keepAliveBusy = false;
+    this._oauthSession = null;
+    this._oauthPromise = null;
+    this.oauth = {
+      active: false,
+      id: "",
+      auth_url: "",
+      status: "idle",
+      message: "",
+      error: "",
+      account_id: "",
+      email: "",
+    };
     if (startTimers) {
       this._startKeepAliveLoop();
     }
@@ -232,6 +245,7 @@ export class ColabConsoleManager {
         ...this.queue,
         logs: this.queue.logs.slice(0, 40),
       },
+      oauth: { ...this.oauth },
     };
   }
 
@@ -561,9 +575,118 @@ export class ColabConsoleManager {
     });
   }
 
+  getOAuthState() {
+    return { ...this.oauth };
+  }
+
+  async startOAuthLogin({ alias = "", openBrowser = true } = {}) {
+    this.cancelOAuthLogin();
+    const session = await startGoogleOAuthSession({
+      fetcher: this.fetcher,
+      accountAlias: String(alias || "").trim(),
+    });
+    this._oauthSession = session;
+    this.oauth = {
+      active: true,
+      id: session.id,
+      auth_url: session.authUrl,
+      status: "waiting",
+      message: "请在浏览器中完成 Google Colab 登录，完成后会自动保存并刷新算力。",
+      error: "",
+      account_id: "",
+      email: "",
+    };
+    this._emitChange();
+
+    if (openBrowser) {
+      openExternalUrl(session.authUrl);
+    }
+
+    const runId = session.id;
+    this._oauthPromise = session.waitAndExchange()
+      .then(async (result) => {
+        if (this._oauthSession === session) {
+          this._oauthSession = null;
+        }
+        this.tokenStore.saveAccountToken(result.accountId, result.tokenPayload);
+        this.oauth = {
+          active: false,
+          id: runId,
+          auth_url: "",
+          status: "success",
+          message: `已成功添加账号 ${result.accountId}${result.email ? ` (${result.email})` : ""}`,
+          error: "",
+          account_id: result.accountId,
+          email: result.email || "",
+        };
+        this._emitChange();
+        try {
+          await this.refreshOverview({ account: result.accountId });
+        } catch {}
+        return { ok: true, account_id: result.accountId, email: result.email || "" };
+      })
+      .catch((err) => {
+        if (this._oauthSession === session) {
+          this._oauthSession = null;
+        }
+        const msg = err?.message || String(err);
+        if (this.oauth.id === runId) {
+          this.oauth = {
+            active: false,
+            id: runId,
+            auth_url: "",
+            status: /cancel/i.test(msg) ? "idle" : "error",
+            message: /cancel/i.test(msg) ? "已取消登录" : "",
+            error: /cancel/i.test(msg) ? "" : msg,
+            account_id: "",
+            email: "",
+          };
+          this._emitChange();
+        }
+        return { ok: false, error: msg };
+      });
+
+    return { ok: true, oauth: this.getOAuthState() };
+  }
+
+  async completeOAuthManual({ callback_url = "" } = {}) {
+    if (!this._oauthSession || !this._oauthPromise) {
+      return { ok: false, error: "当前没有进行中的 Google 登录会话，请先点击「打开 Google 登录页」。" };
+    }
+    const submitted = this._oauthSession.submitManual(callback_url);
+    if (!submitted.ok) {
+      return submitted;
+    }
+    const res = await this._oauthPromise;
+    return { ...res, oauth: this.getOAuthState() };
+  }
+
+  cancelOAuthLogin() {
+    if (this._oauthSession) {
+      const s = this._oauthSession;
+      this._oauthSession = null;
+      s.cancel();
+    }
+    if (this.oauth.active) {
+      this.oauth = {
+        active: false,
+        id: "",
+        auth_url: "",
+        status: "idle",
+        message: "已取消登录",
+        error: "",
+        account_id: "",
+        email: "",
+      };
+      this._emitChange();
+    }
+    return { ok: true, oauth: this.getOAuthState() };
+  }
+
   close() {
     clearTimeout(this._startupTimer);
     clearInterval(this._keepAliveTimer);
     this.stopSniper();
+    this.cancelOAuthLogin();
   }
 }

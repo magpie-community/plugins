@@ -233,6 +233,21 @@ export class MultiAccountTokenStore {
     return this.accounts.has(id);
   }
 
+  saveAccountToken(accountId, tokenPayload) {
+    const cleanId = String(accountId || "").trim();
+    if (!cleanId || !ACCOUNT_ID_RE.test(cleanId)) {
+      throw new Error("Invalid Colab account ID");
+    }
+    const baseDir = this.configDir;
+    fs.mkdirSync(baseDir, { recursive: true, mode: 0o700 });
+    const targetPath = cleanId === "default"
+      ? path.join(baseDir, "token.json")
+      : path.join(baseDir, "accounts", cleanId, "token.json");
+    writeJsonAtomic(targetPath, tokenPayload);
+    this.reload();
+    return { id: cleanId, saved: true };
+  }
+
   _readRaw(id) {
     const entry = this.accounts.get(id);
     if (!entry) return null;

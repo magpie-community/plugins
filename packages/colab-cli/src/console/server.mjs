@@ -264,6 +264,37 @@ export async function startConsoleServer({
             sendJson(res, 200, await mgr.testProxy(body), cors);
             return;
           }
+          case "/api/oauth/start": {
+            sendJson(
+              res,
+              200,
+              await mgr.startOAuthLogin({
+                alias: body.alias || "",
+                openBrowser: body.open_browser !== false,
+              }),
+              cors,
+            );
+            return;
+          }
+          case "/api/oauth/complete": {
+            sendJson(
+              res,
+              200,
+              await mgr.completeOAuthManual({
+                callback_url: body.callback_url || body.code || "",
+              }),
+              cors,
+            );
+            return;
+          }
+          case "/api/oauth/cancel": {
+            sendJson(res, 200, mgr.cancelOAuthLogin(), cors);
+            return;
+          }
+          case "/api/oauth/status": {
+            sendJson(res, 200, { ok: true, oauth: mgr.getOAuthState() }, cors);
+            return;
+          }
           default:
             sendJson(res, 404, { ok: false, error: `Unknown endpoint: ${pathname}` }, cors);
             return;
