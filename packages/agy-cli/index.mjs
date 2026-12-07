@@ -373,8 +373,6 @@ const toolCalls = new Map()
 const stoppingSessions = new Map()
 // this host among the bridges that share the state file (rebaseHolderGone)
 const HOST_ID = `${process.pid}-${randomUUID().slice(0, 8)}`
-let cachedAgyPath
-let cachedAgySearchKey
 let controlServer
 let controlServerPromise
 // The port the control server was last on: one made again asks for it
@@ -421,26 +419,16 @@ function namedAgy(file) {
 }
 
 function agyFound() {
-  // Re-search whenever an input of the search changes (AGY_PATH, PATH/Path,
-  // LOCALAPPDATA, home): a cached path from an old environment may be gone.
-  const home = os.homedir()
-  const env = process.env
-  const searchKey = JSON.stringify([env.AGY_PATH, env.PATH, env.Path, env.LOCALAPPDATA, env.XDG_DATA_HOME, home])
-  // and whenever the path found is gone: an agy removed while magpie ran
-  // is installed again by the next sign-in, not spawned where it was
-  if (cachedAgyPath && cachedAgySearchKey === searchKey) {
-    try {
-      fs.accessSync(cachedAgyPath, fs.constants.X_OK)
-      return cachedAgyPath
-    } catch {}
-  }
-  cachedAgyPath = null
-  cachedAgySearchKey = searchKey
-  const candidates = agyCandidates(env, home)
+  // Searched again on every call, never kept: the search is a few dozen
+  // access checks, and a kept path outlived an agy the user installed
+  // where it is found first (agy's installer making ~/.local/bin, ahead
+  // of an older one in /usr/local/bin, ~/.gemini/bin or the plugin's own
+  // copy), which went on being run and reported too old until magpie
+  // restarted (AnderLu29 on X). A path gone since is not spawned either.
+  const candidates = agyCandidates(process.env, os.homedir())
   for (const candidate of candidates) {
     try {
       fs.accessSync(candidate, fs.constants.X_OK)
-      cachedAgyPath = candidate
       return candidate
     } catch {}
   }
