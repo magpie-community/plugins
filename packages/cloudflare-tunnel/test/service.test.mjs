@@ -73,6 +73,14 @@ test("the service serves its page with a token and a strict CSP", async () => {
   expect(csp).toContain(`connect-src 'self' http://127.0.0.1:${app.port}`)
   expect(csp).toContain("script-src 'self'")
   expect(csp).not.toContain("unsafe-eval")
+  // A `*` source matches network schemes only, and magpie's macOS/Linux
+  // window is wails://localhost: without `wails:` WebKit frames nothing and
+  // the page stays blank.
+  const ancestors = csp
+    .split(";")
+    .map((part) => part.trim())
+    .find((part) => part.startsWith("frame-ancestors "))
+  expect(ancestors?.split(/\s+/)).toEqual(["frame-ancestors", "*", "wails:"])
 })
 
 test("the page's own assets are served, and nothing above the app folder", async () => {
