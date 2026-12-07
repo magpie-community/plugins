@@ -370,6 +370,15 @@ function exchangeHeaders(key) {
   }
 }
 
+// pollHeaders are the headers cursor-agent 2026.11.17-f532c45 sends for
+// /auth/poll during `login`: Content-Type alone on an unmanaged machine,
+// without x-cursor-client-version or x-cursor-client-type (#2050).
+function pollHeaders() {
+  return {
+    "Content-Type": "application/json",
+  }
+}
+
 // keyToken is the access token for a Cursor API key, as the CLI gets it
 // for CURSOR_API_KEY: /auth/exchange_user_api_key, again when it runs out.
 async function keyToken(key) {
@@ -420,7 +429,7 @@ async function browserSignIn() {
     instructions: "Sign in to Cursor in the browser; this finishes by itself.",
     method: "auto",
     async callback() {
-      const headers = { "Content-Type": "application/json", "x-cursor-client-version": await clientVersion(), "x-cursor-client-type": "cli" }
+      const headers = pollHeaders()
       let errors = 0
       for (let r = 0; r < 150; r++) {
         const wait = Math.min(1000 * 1.2 ** r, 10_000)
