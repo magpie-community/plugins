@@ -1,0 +1,57 @@
+Third-Party Notices and Attribution
+===================================
+
+This project (`magpie-colab-cli-plugin`) includes code adapted from and
+architectural designs inspired by the following open-source project:
+
+------------------------------------------------------------------------
+agy-colab-panel
+https://github.com/cyscjl/agy-colab-panel
+License: MIT License
+Copyright (c) 2026 cyscjl
+------------------------------------------------------------------------
+
+Adapted Files:
+- `src/console/proxy.mjs`
+- `src/console/proxy-detect.mjs`
+
+These modules are ported and adapted from `cyscjl/agy-colab-panel` under
+the MIT License for the standalone, zero-dependency multi-account Colab
+Console proxy engine (HTTP/HTTPS/SOCKS5 + WebSocket no-TUN transport and
+local proxy auto-detection).
+
+Design Inspiration:
+The multi-account Colab Console (`src/console/colab-api.mjs`,
+`src/console/manager.mjs`, `src/console/server.mjs`,
+`src/console/mcp-server.mjs`) is also heavily inspired by
+`cyscjl/agy-colab-panel`, including:
+- 4-minute dual-state WebSocket keepalive (`idle` silent execution vs.
+  `busy` `kernel_info_request` probing)
+- Jupyter Proxy real-time RAM/VRAM and idle-countdown monitoring
+- GPU sniper auto-queue with HTTP 429 exponential backoff
+- `bridge.json`-based decoupling between the live console daemon and the
+  Stdio MCP server
+
+Original MIT License of `cyscjl/agy-colab-panel`:
+
+MIT License
+
+Copyright (c) 2026 cyscjl
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

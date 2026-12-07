@@ -1,0 +1,19 @@
+{
+  "colabExecutable": "colab",
+  "colabAuth": "adc",
+  "routing": "sticky",
+  "allowExecution": false,
+  "accounts": [
+    { "id": "research-a", "home": "/srv/magpie-colab/accounts/research-a" },
+    { "id": "research-b", "home": "/srv/magpie-colab/accounts/research-b" }
+  ],
+  "minComputeUnits": 0,
+  "pollIntervalMs": 30000,
+  "probeTimeoutMs": 8000,
+  "executionTimeoutMs": 30000,
+  "cooldownMs": 30000,
+  "quotaCooldownMs": 300000,
+  "authCooldownMs": 900000,
+  "maxCooldownMs": 86400000,
+  "pollConcurrency": 4
+}

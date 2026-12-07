@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Colab 多账号控制台</title>
+  <script src="_magpie/bridge.js"></script>
+  <script src="magpie-bootstrap.js" defer></script>
+  <style>
+    body { font: 14px/1.6 system-ui, sans-serif; margin: 28px; color: var(--magpie-fg, #e6edf7); background: var(--magpie-bg, #0b0e14); }
+    main { max-width: 560px; }
+    h1 { font-size: 18px; margin: 0 0 8px; }
+    button { font: inherit; padding: 6px 14px; border-radius: 8px; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Colab 多账号控制台</h1>
+    <p id="message" role="status">正在连接本地 Colab 控制台服务…</p>
+    <button id="retry" hidden>重试 / Retry</button>
+  </main>
+</body>
+</html>

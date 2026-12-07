@@ -1,0 +1,638 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Magpie Colab Console · 多账号算力控制台</title>
+<style>
+  :root {
+    --bg: #0b0e14;
+    --surface: #121722;
+    --surface-2: #182030;
+    --border: #243045;
+    --border-hi: #354766;
+    --text: #e6edf7;
+    --muted: #8b9bb4;
+    --green: #10b981;
+    --green-dim: rgba(16, 185, 129, 0.14);
+    --cyan: #38bdf8;
+    --cyan-dim: rgba(56, 189, 248, 0.14);
+    --amber: #f59e0b;
+    --amber-dim: rgba(245, 158, 11, 0.14);
+    --red: #f43f5e;
+    --red-dim: rgba(244, 63, 94, 0.14);
+    --mono: ui-monospace, "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+    --sans: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: radial-gradient(circle at 12% 0%, #162033 0%, var(--bg) 42%);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 13px;
+    line-height: 1.5;
+    min-height: 100vh;
+  }
+  .wrap { max-width: 1200px; margin: 0 auto; padding: 20px 22px 48px; }
+  header {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    flex-wrap: wrap; padding-bottom: 18px; border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .logo {
+    width: 36px; height: 36px; border-radius: 10px;
+    background: linear-gradient(135deg, #10b981, #0ea5e9);
+    display: grid; place-items: center; font-weight: 800; color: #061018; font-size: 15px;
+    box-shadow: 0 0 24px rgba(16, 185, 129, 0.28);
+  }
+  h1 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: 0.2px; }
+  .sub { color: var(--muted); font-size: 12px; font-family: var(--mono); }
+  .toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  button, select, input {
+    font-family: inherit; font-size: 12.5px; color: var(--text);
+    background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px;
+    padding: 7px 12px; outline: none; transition: border-color .15s, background .15s;
+  }
+  button { cursor: pointer; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
+  button:hover:not(:disabled) { border-color: var(--border-hi); background: #1f2a3e; }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  button.primary { background: var(--green); border-color: var(--green); color: #052016; }
+  button.primary:hover:not(:disabled) { background: #34d399; }
+  button.danger { background: var(--red-dim); border-color: rgba(244, 63, 94, 0.45); color: #fda4af; }
+  button.danger:hover:not(:disabled) { background: rgba(244, 63, 94, 0.24); }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px;
+    border-radius: 999px; font-size: 11.5px; font-weight: 600; font-family: var(--mono);
+  }
+  .pill.green { background: var(--green-dim); color: #6ee7b7; }
+  .pill.cyan { background: var(--cyan-dim); color: #7dd3fc; }
+  .pill.amber { background: var(--amber-dim); color: #fcd34d; }
+  .pill.red { background: var(--red-dim); color: #fda4af; }
+  .pill.muted { background: rgba(139, 155, 180, 0.14); color: var(--muted); }
+
+  .summary-bar {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 12px; margin: 18px 0;
+  }
+  .kpi {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    padding: 14px 16px;
+  }
+  .kpi-label { color: var(--muted); font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.6px; }
+  .kpi-val {
+    font-family: var(--mono); font-size: 24px; font-weight: 700; margin-top: 4px;
+    font-variant-numeric: tabular-nums;
+  }
+  .kpi-sub { color: var(--muted); font-size: 11.5px; margin-top: 4px; }
+
+  .section-head {
+    display: flex; align-items: center; justify-content: space-between; margin: 22px 0 10px;
+  }
+  .section-title { font-size: 14px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+
+  .accounts-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px;
+  }
+  .acct-card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    padding: 14px; cursor: pointer; transition: border-color .15s, transform .12s;
+  }
+  .acct-card:hover { border-color: var(--border-hi); transform: translateY(-1px); }
+  .acct-card.selected { border-color: var(--cyan); box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35); }
+  .acct-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .acct-name { font-family: var(--mono); font-weight: 700; font-size: 14px; }
+  .acct-cu { font-family: var(--mono); font-size: 22px; font-weight: 700; margin: 8px 0 4px; color: #6ee7b7; }
+  .acct-meta { display: flex; justify-content: space-between; color: var(--muted); font-size: 11.5px; font-family: var(--mono); }
+
+  .split { display: grid; grid-template-columns: 1.25fr 1fr; gap: 16px; margin-top: 18px; }
+  @media (max-width: 900px) { .split { grid-template-columns: 1fr; } }
+
+  .panel {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    padding: 16px;
+  }
+  .rt-item {
+    background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px;
+    padding: 12px 14px; margin-bottom: 10px;
+  }
+  .rt-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .rt-name { font-family: var(--mono); font-weight: 700; color: var(--cyan); font-size: 12.5px; }
+  .bar-row { margin-top: 8px; }
+  .bar-label { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--muted); font-family: var(--mono); margin-bottom: 3px; }
+  .bar-track { height: 7px; border-radius: 99px; background: #0c111b; overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 99px; background: linear-gradient(90deg, #10b981, #38bdf8); transition: width .3s; }
+  .bar-fill.warn { background: linear-gradient(90deg, #f59e0b, #f43f5e); }
+
+  .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .field label { display: block; font-size: 11.5px; color: var(--muted); margin-bottom: 4px; }
+  .field select, .field input { width: 100%; }
+  .log-box {
+    margin-top: 12px; background: #090c12; border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px; height: 200px; overflow-y: auto; font-family: var(--mono); font-size: 11.5px;
+  }
+  .log-line { margin-bottom: 4px; word-break: break-word; }
+  .log-line.warn { color: #fcd34d; }
+  .log-line.error { color: #fda4af; }
+  .log-line.success { color: #6ee7b7; }
+  .empty { color: var(--muted); padding: 20px 8px; text-align: center; font-size: 12.5px; }
+
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(4, 7, 12, 0.72);
+    display: none; align-items: center; justify-content: center; z-index: 50; padding: 16px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    background: var(--surface); border: 1px solid var(--border-hi); border-radius: 14px;
+    width: 100%; max-width: 520px; padding: 18px 20px; box-shadow: 0 24px 60px rgba(0,0,0,0.6);
+  }
+  .modal-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+  .toast {
+    position: fixed; right: 20px; bottom: 20px; background: var(--surface-2);
+    border: 1px solid var(--border-hi); border-radius: 10px; padding: 10px 14px;
+    font-size: 12.5px; opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 60;
+  }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <div class="logo">MC</div>
+      <div>
+        <h1>Magpie Colab Console</h1>
+        <div class="sub" id="configMeta">Loading accounts...</div>
+      </div>
+    </div>
+    <div class="toolbar">
+      <span class="pill muted" id="sseBadge">SSE Connecting</span>
+      <button id="btnKeepAliveToggle">4m 保活: ...</button>
+      <button id="btnPingNow">立即保活</button>
+      <button id="btnProxy">免 TUN 代理</button>
+      <button class="primary" id="btnRefresh">刷新全部账号</button>
+    </div>
+  </header>
+
+  <section class="summary-bar">
+    <div class="kpi">
+      <div class="kpi-label">总剩余算力 (Total CU)</div>
+      <div class="kpi-val" id="kpiTotalCu" style="color:#6ee7b7">--</div>
+      <div class="kpi-sub" id="kpiBestAcct">最佳账号: --</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">活跃实例 (Runtimes)</div>
+      <div class="kpi-val" id="kpiActiveRt" style="color:#7dd3fc">0</div>
+      <div class="kpi-sub" id="kpiAcctCount">已认证账号: --</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">WebSocket 保活状态</div>
+      <div class="kpi-val" id="kpiKeepAlive" style="font-size:18px;margin-top:8px">--</div>
+      <div class="kpi-sub" id="kpiKeepAliveSub">每 4 分钟自动双态心跳</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">排队抢算力状态</div>
+      <div class="kpi-val" id="kpiQueue" style="font-size:16px;margin-top:10px">Idle</div>
+      <div class="kpi-sub" id="kpiQueueSub">支持自动选最高余额账号</div>
+    </div>
+  </section>
+
+  <div class="section-head">
+    <div class="section-title">
+      多账号算力总览
+      <span class="pill cyan" id="filterPill">筛选: 全部账号</span>
+    </div>
+    <button id="btnClearFilter" style="padding:4px 10px;font-size:11.5px;">显示全部</button>
+  </div>
+  <section class="accounts-grid" id="accountsGrid"></section>
+
+  <section class="split">
+    <div class="panel">
+      <div class="section-head" style="margin-top:0;">
+        <div class="section-title">运行中实例与实时硬件监控</div>
+        <span class="sub" id="rtSummary">0 active</span>
+      </div>
+      <div id="runtimesList"></div>
+    </div>
+
+    <div class="panel">
+      <div class="section-head" style="margin-top:0;">
+        <div class="section-title">后台排队抢算力 (GPU Sniper)</div>
+        <span class="pill muted" id="queueBadge">Idle</span>
+      </div>
+      <div class="form-grid">
+        <div class="field">
+          <label>目标账号</label>
+          <select id="sniperAccount"></select>
+        </div>
+        <div class="field">
+          <label>加速器 (GPU / TPU)</label>
+          <select id="sniperAccel">
+            <option value="L4" selected>NVIDIA L4</option>
+            <option value="A100">NVIDIA A100</option>
+            <option value="H100">NVIDIA H100</option>
+            <option value="T4">NVIDIA T4</option>
+            <option value="V5E1">TPU v5e-1</option>
+            <option value="CPU">CPU</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>内存规格</label>
+          <select id="sniperShape">
+            <option value="STANDARD" selected>标准内存 (STANDARD)</option>
+            <option value="HIGHMEM">高内存 (HIGHMEM)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>轮询间隔 (秒, 15~300)</label>
+          <input id="sniperInterval" type="number" min="15" max="300" value="30">
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;margin-top:12px;">
+        <button class="primary" id="btnStartSniper" style="flex:1;justify-content:center;">开始排队抢卡</button>
+        <button class="danger" id="btnStopSniper">停止</button>
+      </div>
+      <div class="log-box" id="sniperLogs">
+        <div class="empty">暂无排队日志</div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<div class="modal-backdrop" id="proxyModal">
+  <div class="modal">
+    <div class="modal-head">
+      <div class="section-title">免 TUN 独立代理（含外部智能退让）</div>
+      <button id="btnCloseProxy">关闭</button>
+    </div>
+    <div id="proxyEffective" class="sub" style="margin-bottom:12px;">检测中...</div>
+    <div class="field" style="margin-bottom:10px;">
+      <label><input type="checkbox" id="proxyEnabled" style="width:auto;margin-right:6px;">启用独立代理（支持 http:// / https:// / socks5://）</label>
+    </div>
+    <div class="field" style="margin-bottom:10px;">
+      <label>代理地址</label>
+      <input id="proxyUrl" placeholder="http://127.0.0.1:7897 或 socks5://127.0.0.1:10808">
+    </div>
+    <div class="field" style="margin-bottom:12px;">
+      <label>直连白名单 (NO_PROXY)</label>
+      <input id="proxyBypass" value="localhost,127.0.0.1,::1">
+    </div>
+    <div id="proxyDetectRes" class="sub" style="margin-bottom:12px;min-height:18px;"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
+      <button id="btnProxyDetect">自动检测端口</button>
+      <button id="btnProxyTest">测试连通性</button>
+      <button class="primary" id="btnProxySave">保存生效</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+let state = null;
+let selectedAccount = "all";
+
+function toast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(window.__toastTimer);
+  window.__toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
+}
+
+async function api(path, body = {}) {
+  const rel = path.startsWith("/") ? `.${path}` : path;
+  const res = await fetch(rel, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({ ok: false, error: "Invalid JSON" }));
+  if (!res.ok || data.ok === false) {
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+function fmtBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0, v = bytes;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return `${v.toFixed(v >= 10 ? 1 : 2)} ${units[i]}`;
+}
+
+function fmtIdle(lastAct) {
+  if (!lastAct) return "--";
+  const ms = Date.now() - Date.parse(lastAct);
+  if (!Number.isFinite(ms) || ms < 0) return "刚刚活跃";
+  const mins = Math.floor(ms / 60000);
+  const remain = Math.max(0, 90 - mins);
+  return `空闲 ${mins}m · 约剩 ${remain}m`;
+}
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function render() {
+  if (!state) return;
+  document.getElementById("configMeta").textContent = `${state.config_source || "local"} · ${state.config_dir || ""}`;
+  const s = state.summary || {};
+  document.getElementById("kpiTotalCu").textContent = s.total_balance_cu !== null && s.total_balance_cu !== undefined
+    ? `${s.total_balance_cu.toFixed(2)} CU`
+    : "--";
+  document.getElementById("kpiBestAcct").textContent = `最高余额推荐: ${s.best_account || "--"}`;
+  document.getElementById("kpiActiveRt").textContent = String(s.total_active_runtimes ?? 0);
+  document.getElementById("kpiAcctCount").textContent = `已认证账号: ${s.authenticated_count ?? 0} / ${s.account_count ?? 0}`;
+
+  const ka = state.keep_alive_enabled;
+  const kaStats = state.keep_alive_stats || {};
+  document.getElementById("btnKeepAliveToggle").textContent = ka ? "4m 保活: 已开启" : "4m 保活: 已关闭";
+  document.getElementById("kpiKeepAlive").innerHTML = ka
+    ? `<span style="color:#6ee7b7">运行中 (${kaStats.runs || 0} 次)</span>`
+    : `<span style="color:#8b9bb4">已暂停</span>`;
+  document.getElementById("kpiKeepAliveSub").textContent = kaStats.last_ok_at
+    ? `上次成功: ${new Date(kaStats.last_ok_at).toLocaleTimeString()}`
+    : "每 4 分钟自动双态心跳";
+
+  const q = state.queue || {};
+  document.getElementById("kpiQueue").textContent = q.status_text || "Idle";
+  document.getElementById("kpiQueueSub").textContent = q.running
+    ? `账号 ${q.account} · 已尝试 ${q.attempts} 次`
+    : (q.acquired_runtime ? `已抢到: ${q.acquired_runtime}` : "支持自动选最高余额账号");
+  const qBadge = document.getElementById("queueBadge");
+  qBadge.textContent = q.running ? `排队中 #${q.attempts}` : "Idle";
+  qBadge.className = `pill ${q.running ? "amber" : "muted"}`;
+
+  document.getElementById("filterPill").textContent = selectedAccount === "all" ? "筛选: 全部账号" : `筛选: ${selectedAccount}`;
+
+  // Sniper account dropdown (preserve selection)
+  const sel = document.getElementById("sniperAccount");
+  const prevSel = sel.value || "auto";
+  const opts = [`<option value="auto">自动选择（最高余额: ${esc(s.best_account || "--")}）</option>`];
+  for (const a of state.accounts || []) {
+    const bal = a.overview?.ccu_info?.ok ? `${a.overview.ccu_info.balance?.toFixed(2)} CU` : "--";
+    opts.push(`<option value="${esc(a.id)}">${esc(a.id)} (${bal})</option>`);
+  }
+  sel.innerHTML = opts.join("");
+  if ([...sel.options].some((o) => o.value === prevSel)) sel.value = prevSel;
+
+  // Accounts grid
+  const grid = document.getElementById("accountsGrid");
+  if (!state.accounts || state.accounts.length === 0) {
+    grid.innerHTML = `<div class="empty">未发现已登录的 colab-cli 账号，请检查 ~/.config/colab-cli 目录。</div>`;
+  } else {
+    grid.innerHTML = state.accounts.map((a) => {
+      const ov = a.overview;
+      const ccu = ov?.ccu_info;
+      const bal = ccu?.ok && Number.isFinite(ccu.balance) ? `${ccu.balance.toFixed(2)} CU` : (ov ? "查询失败" : "待刷新");
+      const rate = ccu?.ok && Number.isFinite(ccu.hourly_rate) ? `${ccu.hourly_rate.toFixed(2)}/hr` : "--";
+      const rtCount = Array.isArray(ov?.runtimes) ? ov.runtimes.length : (ccu?.assignments_count ?? 0);
+      const pillClass = rtCount > 0 ? "cyan" : (a.authenticated ? "green" : "red");
+      const pillText = rtCount > 0 ? `${rtCount} 运行中` : (a.authenticated ? "就绪" : "未认证");
+      const isSel = selectedAccount === a.id ? "selected" : "";
+      return `
+        <div class="acct-card ${isSel}" data-acct="${esc(a.id)}">
+          <div class="acct-top">
+            <div class="acct-name">${esc(a.id)}</div>
+            <span class="pill ${pillClass}">${pillText}</span>
+          </div>
+          <div class="acct-cu">${esc(bal)}</div>
+          <div class="acct-meta">
+            <span>消耗: ${esc(rate)}</span>
+            <span>实例: ${rtCount}</span>
+          </div>
+        </div>
+      `;
+    }).join("");
+    grid.querySelectorAll(".acct-card").forEach((card) => {
+      card.onclick = () => {
+        const id = card.getAttribute("data-acct");
+        selectedAccount = selectedAccount === id ? "all" : id;
+        render();
+      };
+    });
+  }
+
+  // Runtimes list
+  const allRts = [];
+  for (const a of state.accounts || []) {
+    if (selectedAccount !== "all" && a.id !== selectedAccount) continue;
+    for (const rt of a.overview?.runtimes || []) {
+      allRts.push({ account: a.id, ...rt });
+    }
+  }
+  document.getElementById("rtSummary").textContent = `${allRts.length} active`;
+  const rtBox = document.getElementById("runtimesList");
+  if (allRts.length === 0) {
+    rtBox.innerHTML = `<div class="empty">当前无运行中 Colab 实例（所有账号均空闲，不消耗 CU）。</div>`;
+  } else {
+    rtBox.innerHTML = allRts.map((rt) => {
+      const spec = rt.runtimeSpec || {};
+      const accel = spec.accelerator && spec.accelerator !== "NONE" ? spec.accelerator : "CPU";
+      const mem = rt.resources?.memory || {};
+      const memUsed = Number(mem.totalBytes || 0) - Number(mem.freeBytes || 0);
+      const memTotal = Number(mem.totalBytes || 0);
+      const memPct = memTotal > 0 ? Math.min(100, Math.round((memUsed / memTotal) * 100)) : 0;
+      const gpus = Array.isArray(rt.resources?.gpus) ? rt.resources.gpus : [];
+      const gpu = gpus[0] || null;
+      const vramUsed = gpu ? Number(gpu.memoryUsedBytes || 0) : 0;
+      const vramTotal = gpu ? Number(gpu.memoryTotalBytes || 0) : 0;
+      const vramPct = vramTotal > 0 ? Math.min(100, Math.round((vramUsed / vramTotal) * 100)) : 0;
+      const idleTxt = fmtIdle(rt.jupyterStatus?.last_activity);
+      return `
+        <div class="rt-item">
+          <div class="rt-head">
+            <div>
+              <span class="pill cyan">${esc(rt.account)}</span>
+              <span class="pill green">${esc(accel)} · ${esc(spec.shape || "STANDARD")}</span>
+              <span class="rt-name" style="margin-left:6px;">${esc(rt.name || "")}</span>
+            </div>
+            <button class="danger btn-del-rt" data-acct="${esc(rt.account)}" data-name="${esc(rt.name || "")}" style="padding:4px 9px;font-size:11.5px;">释放实例</button>
+          </div>
+          <div class="sub" style="margin-top:6px;">状态: ${esc(idleTxt)} · 内核数: ${rt.jupyterStatus?.kernels ?? "--"}</div>
+          ${memTotal > 0 ? `
+          <div class="bar-row">
+            <div class="bar-label"><span>系统内存 (RAM)</span><span>${fmtBytes(memUsed)} / ${fmtBytes(memTotal)} (${memPct}%)</span></div>
+            <div class="bar-track"><div class="bar-fill ${memPct > 85 ? "warn" : ""}" style="width:${memPct}%"></div></div>
+          </div>` : ""}
+          ${vramTotal > 0 ? `
+          <div class="bar-row">
+            <div class="bar-label"><span>GPU 显存 (${esc(gpu.name || accel)})</span><span>${fmtBytes(vramUsed)} / ${fmtBytes(vramTotal)} (${vramPct}%)</span></div>
+            <div class="bar-track"><div class="bar-fill ${vramPct > 85 ? "warn" : ""}" style="width:${vramPct}%"></div></div>
+          </div>` : ""}
+        </div>
+      `;
+    }).join("");
+    rtBox.querySelectorAll(".btn-del-rt").forEach((btn) => {
+      btn.onclick = async () => {
+        const account = btn.getAttribute("data-acct");
+        const name = btn.getAttribute("data-name");
+        if (!confirm(`确认立即释放 [${account}] 的实例 ${name}？`)) return;
+        try {
+          await api("/api/runtime/delete", { account, name });
+          toast(`已释放 ${name}`);
+        } catch (err) {
+          toast(`释放失败: ${err.message}`);
+        }
+      };
+    });
+  }
+
+  // Sniper logs
+  const logBox = document.getElementById("sniperLogs");
+  const logs = q.logs || [];
+  if (logs.length === 0) {
+    logBox.innerHTML = `<div class="empty">暂无排队日志</div>`;
+  } else {
+    logBox.innerHTML = logs.map((l) => {
+      const t = new Date(l.ts).toLocaleTimeString();
+      return `<div class="log-line ${esc(l.level || "info")}">[${t}] ${esc(l.message)}</div>`;
+    }).join("");
+  }
+}
+
+// Event bindings
+document.getElementById("btnRefresh").onclick = async () => {
+  const btn = document.getElementById("btnRefresh");
+  btn.disabled = true;
+  btn.textContent = "刷新中...";
+  try {
+    state = await api("/api/overview", { account: "all", refresh: true });
+    render();
+    toast("全部账号算力已刷新");
+  } catch (err) {
+    toast(`刷新失败: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "刷新全部账号";
+  }
+};
+
+document.getElementById("btnKeepAliveToggle").onclick = async () => {
+  try {
+    const next = !(state?.keep_alive_enabled);
+    await api("/api/keepalive", { enabled: next, trigger: false });
+    toast(next ? "已开启 4 分钟后台双态保活" : "已暂停后台保活");
+  } catch (err) {
+    toast(`切换失败: ${err.message}`);
+  }
+};
+
+document.getElementById("btnPingNow").onclick = async () => {
+  try {
+    await api("/api/keepalive", { trigger: true });
+    toast("已对所有运行中实例发送保活心跳");
+  } catch (err) {
+    toast(`保活失败: ${err.message}`);
+  }
+};
+
+document.getElementById("btnClearFilter").onclick = () => {
+  selectedAccount = "all";
+  render();
+};
+
+document.getElementById("btnStartSniper").onclick = async () => {
+  try {
+    await api("/api/queue/start", {
+      account: document.getElementById("sniperAccount").value || "auto",
+      accelerator: document.getElementById("sniperAccel").value,
+      shape: document.getElementById("sniperShape").value,
+      interval: Number(document.getElementById("sniperInterval").value || 30),
+    });
+    toast("后台抢卡队列已启动");
+  } catch (err) {
+    toast(`启动失败: ${err.message}`);
+  }
+};
+
+document.getElementById("btnStopSniper").onclick = async () => {
+  try {
+    await api("/api/queue/stop");
+    toast("已停止抢卡队列");
+  } catch (err) {
+    toast(`停止失败: ${err.message}`);
+  }
+};
+
+// Proxy modal
+const proxyModal = document.getElementById("proxyModal");
+document.getElementById("btnProxy").onclick = async () => {
+  proxyModal.classList.add("open");
+  try {
+    const res = await api("/api/proxy/status");
+    const p = res.proxy || {};
+    document.getElementById("proxyEnabled").checked = Boolean(p.self_enabled);
+    document.getElementById("proxyUrl").value = p.self_display_url || "";
+    document.getElementById("proxyBypass").value = p.proxy_bypass || "localhost,127.0.0.1,::1";
+    document.getElementById("proxyEffective").textContent =
+      `当前生效路由: ${p.effective_mode || "direct"} (${p.effective_display_url || "直连"})${p.backed_off ? " · 已智能退让给外部代理" : ""}`;
+  } catch (err) {
+    document.getElementById("proxyEffective").textContent = `加载失败: ${err.message}`;
+  }
+};
+document.getElementById("btnCloseProxy").onclick = () => proxyModal.classList.remove("open");
+document.getElementById("btnProxyDetect").onclick = async () => {
+  document.getElementById("proxyDetectRes").textContent = "正在探测本机代理端口...";
+  try {
+    const res = await api("/api/proxy/detect");
+    if (res.recommended?.url) {
+      document.getElementById("proxyUrl").value = res.recommended.url;
+      document.getElementById("proxyDetectRes").textContent = `推荐代理: ${res.recommended.url} (${res.recommended.latencyMs || "--"}ms)`;
+    } else {
+      document.getElementById("proxyDetectRes").textContent = "未探测到可用本地代理端口。";
+    }
+  } catch (err) {
+    document.getElementById("proxyDetectRes").textContent = `探测失败: ${err.message}`;
+  }
+};
+document.getElementById("btnProxyTest").onclick = async () => {
+  document.getElementById("proxyDetectRes").textContent = "正在测试连通 colaboratory.googleapis.com:443 ...";
+  try {
+    const res = await api("/api/proxy/test", { proxy_url: document.getElementById("proxyUrl").value.trim() });
+    document.getElementById("proxyDetectRes").textContent = res.ok
+      ? `连通成功 (${res.latencyMs || "--"}ms)`
+      : `连通失败: ${res.error || "unreachable"}`;
+  } catch (err) {
+    document.getElementById("proxyDetectRes").textContent = `测试失败: ${err.message}`;
+  }
+};
+document.getElementById("btnProxySave").onclick = async () => {
+  try {
+    const res = await api("/api/proxy/save", {
+      proxy_enabled: document.getElementById("proxyEnabled").checked,
+      proxy_url: document.getElementById("proxyUrl").value.trim(),
+      proxy_bypass: document.getElementById("proxyBypass").value.trim(),
+    });
+    toast(res.message || "代理设置已保存");
+    proxyModal.classList.remove("open");
+  } catch (err) {
+    toast(`保存失败: ${err.message}`);
+  }
+};
+
+// Connect SSE live stream
+function connectSse() {
+  const badge = document.getElementById("sseBadge");
+  const es = new EventSource("./api/events");
+  es.addEventListener("state", (ev) => {
+    try {
+      state = JSON.parse(ev.data);
+      badge.textContent = "SSE Live";
+      badge.className = "pill green";
+      render();
+    } catch {}
+  });
+  es.onerror = () => {
+    badge.textContent = "SSE Reconnecting";
+    badge.className = "pill amber";
+  };
+}
+
+fetch("./api/snapshot").then((r) => r.json()).then((d) => { state = d; render(); }).catch(() => {});
+connectSse();
+</script>
+</body>
+</html>

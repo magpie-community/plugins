@@ -1,0 +1,21 @@
+{
+  "wsl": {
+    "distribution": "Ubuntu",
+    "user": "your-wsl-user",
+    "executable": "/home/your-wsl-user/.local/bin/colab",
+    "profilesRoot": "/home/your-wsl-user/.local/share/magpie-colab/accounts"
+  },
+  "colabAuth": "oauth2",
+  "routing": "highest-cu",
+  "allowExecution": false,
+  "accounts": [
+    { "id": "research-a" },
+    { "id": "research-b" },
+    { "id": "research-c" }
+  ],
+  "minComputeUnits": 1,
+  "pollIntervalMs": 30000,
+  "probeTimeoutMs": 15000,
+  "executionTimeoutMs": 30000,
+  "pollConcurrency": 2
+}
