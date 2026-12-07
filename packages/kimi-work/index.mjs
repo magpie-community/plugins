@@ -736,6 +736,7 @@ function createPlugin({readSession=readDesktop,fetchImpl=globalThis.fetch,platfo
       // its own Work key and reads no membership usage until it is the one
       // signed in there (#440's reference account).
       {type:'oauth',label:'添加本机另一个 Kimi Work 账号',
+        prompts:[{type:'select',key:'account',message:'选择要添加的账号（本机 Kimi Work 密钥库中的另一个账号）'}],
         ask:async inputs=>{
           if(typeof inputs?.account==='string'&&inputs.account)return null;
           const c=others();
@@ -919,7 +920,6 @@ function createPlugin({readSession=readDesktop,fetchImpl=globalThis.fetch,platfo
         if(paired)token=auth.access;
         else {
           const s=current(auth);
-          if(s.keyAuth)return {plan,windows:[],error:'粘贴密钥添加的账号读取不了会员额度（对话不受影响）',signIn:'kept'};
           if(s.away)return {plan,windows:[],error:'这个账号不是 Kimi 桌面版当前登录的账号，切换到它后才能读取会员额度（对话不受影响）',signIn:'kept'};
           token=s.webToken;
         }

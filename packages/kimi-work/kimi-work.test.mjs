@@ -163,7 +163,7 @@ test('a second account is added from the key store and chats with its own Work k
   expect(reads).toBe(0);
   const method = p.auth.methods[1];
   expect(method.label).toBe('添加本机另一个 Kimi Work 账号');
-  expect(method.prompts).toBeUndefined();
+  expect(method.prompts).toHaveLength(1);
   expect(await method.ask({})).toBeNull();
   expect(reads).toBe(1);
   const result = await (await method.authorize()).callback();
@@ -176,17 +176,18 @@ test('a second account is added from the key store and chats with its own Work k
   expect(calls.at(-1).init.headers.get('authorization')).toBe('Bearer synthetic-other-work-token');
 });
 
-test('several other users are asked for; no choice and an unknown uid are refused', async () => {
+test('several other users are asked for; the host passes the selected account to authorize', async () => {
   const store = {...session, keys: {u1: 'k1', u2: 'k2'}};
   const p = I.createPlugin({readSession: () => store, fetchImpl: async () => Response.json(models)});
   const method = p.auth.methods[1];
+  const hostAuthorize = inputs => method.authorize(method.prompts?.length ? inputs ?? {} : undefined);
   const q = await method.ask({});
   expect(q).toMatchObject({type: 'select', key: 'account'});
   expect(q.options.map(o => o.value)).toEqual(['u1', 'u2']);
   expect(await method.ask({account: 'u1'})).toBeNull();
-  expect((await (await method.authorize({})).callback()).type).toBe('failed');
-  expect((await (await method.authorize({account: 'nope'})).callback()).type).toBe('failed');
-  const r = await (await method.authorize({account: 'u2'})).callback();
+  expect((await (await hostAuthorize()).callback()).type).toBe('failed');
+  expect((await (await hostAuthorize({account: 'nope'})).callback()).type).toBe('failed');
+  const r = await (await hostAuthorize({account: 'u2'})).callback();
   expect(r).toMatchObject({type: 'success', uid: 'u2'});
 });
 
