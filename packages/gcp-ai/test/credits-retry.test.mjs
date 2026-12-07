@@ -1,9 +1,12 @@
 import "./network.mjs"
+import { restoreFetchAfterEach } from "./restore-fetch.mjs"
 import assert from "node:assert/strict"
 import { mkdtemp, rm, rmdir, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
+
+restoreFetchAfterEach()
 import { runInNewContext } from "node:vm"
 import plugin from "../index.mjs"
 import { assertConsoleSession, safeGoto } from "../lib/browser.mjs"

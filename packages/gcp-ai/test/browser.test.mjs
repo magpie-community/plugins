@@ -1,9 +1,12 @@
 import "./network.mjs"
+import { restoreFetchAfterEach } from "./restore-fetch.mjs"
 import assert from "node:assert/strict"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
+
+restoreFetchAfterEach()
 import { assertConsoleSession, chromeExecutable, closeKeptBrowsers as endKeptBrowsers, extractProjectId, extractAccount, extractConsoleIdentity, openBrowser, routeAll, withPage } from "../lib/browser.mjs"
 
 // A kept browser is meant to outlive one read; a test that opens several must

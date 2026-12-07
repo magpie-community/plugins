@@ -1,4 +1,5 @@
-import "./network.mjs"
+import { guardedFetch } from "./network.mjs"
+import { restoreFetchAfterEach } from "./restore-fetch.mjs"
 import assert from "node:assert/strict"
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
@@ -6,10 +7,11 @@ import test from "node:test"
 import { adcDirectoryFor, knownAccounts, startLogin } from "../lib/credentials.mjs"
 import { fakeGcloud } from "./gcloud.mjs"
 
+restoreFetchAfterEach()
+
 async function fixture(t) {
   const gcloud = await fakeGcloud()
   const root = join(gcloud.directory, ".config", "gcp-ai")
-  const originalFetch = globalThis.fetch
   const identities = new Map()
   const logins = []
   globalThis.fetch = async (url, init) => {
@@ -18,9 +20,12 @@ async function fixture(t) {
     return { ok: Boolean(identity), json: async () => identity }
   }
   t.after(async () => {
-    await Promise.all(logins.map((login) => login.close()))
-    globalThis.fetch = originalFetch
-    await gcloud.close()
+    try {
+      await Promise.all(logins.map((login) => login.close()))
+    } finally {
+      globalThis.fetch = guardedFetch
+      await gcloud.close()
+    }
   })
   const seed = async (email, token) => {
     const directory = adcDirectoryFor(email, root)

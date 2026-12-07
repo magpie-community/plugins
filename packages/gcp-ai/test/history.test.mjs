@@ -1,6 +1,9 @@
 import "./network.mjs"
+import { restoreFetchAfterEach } from "./restore-fetch.mjs"
 import assert from "node:assert/strict"
 import test from "node:test"
+
+restoreFetchAfterEach()
 import plugin from "../index.mjs"
 import { fakeGcloud } from "./gcloud.mjs"
 import { COMPACT_LAST_TEXT, CONTINUE_TEXT, LEADING_USER_TEXT, harden } from "../lib/history.mjs"
