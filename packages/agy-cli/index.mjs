@@ -2392,17 +2392,8 @@ async function sweepShimDirs(parent) {
   const names = await fs.promises.readdir(parent).catch(() => [])
   for (const name of names) {
     const pid = Number(name.startsWith(SHIM_DIR_PREFIX) && /^(\d+)-/.exec(name.slice(SHIM_DIR_PREFIX.length))?.[1])
-    if (!pid || pid === process.pid || processAlive(pid)) continue
+    if (!pid || pid === process.pid || processExists(pid)) continue
     await fs.promises.rm(path.join(parent, name), { recursive: true, force: true }).catch(() => {})
-  }
-}
-
-function processAlive(pid) {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return error?.code === "EPERM"
   }
 }
 
