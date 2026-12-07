@@ -8,10 +8,26 @@
 - [安全政策](<SECURITY.md>)：敏感信息处理与私密漏洞报告。
 
 - [优化设计与升级指南](<docs/OPTIMIZATION.md>)：问题背景、与参考项目的取舍、兼容边界、升级/回滚与本地验证。
-- [更新日志](<CHANGELOG.md>)：0.1.15 安全边界加固与 Magpie 协议/模型/Responses 升级、0.1.14 允许同模型不同后缀与错配提醒、0.1.13 实际模型校验与尝试次数设置及更早历史版本的完整记录。
+- [更新日志](<CHANGELOG.md>)：0.1.17 Antigravity（`agy`）请求头预设、Gemini 专用隔离与自定义请求头面板、0.1.16 余额防超时、401 客户端拒接防误标与面板布局稳定化、0.1.15 安全边界加固与 Magpie 协议/模型/Responses 升级及更早历史版本的完整记录。
 - [本地签到说明](<LOCAL-CHECKIN.md>)：独立签到工具的使用与安全边界。
 
 > 仓库源码更新不等于 npm 发布或你的网关已升级。请按升级指南自行验证；不要把真实 Cookie、访问令牌、私有词表或抓包提交到仓库。
+
+### 0.1.17：Antigravity（agy）请求头预设、Gemini 专用覆盖与自定义请求头面板
+
+- **Antigravity（`agy`）与多客户端预设及 Gemini 专用隔离**：新增 [headers.mjs](<headers.mjs>)（[Issue #26](https://github.com/ZhaoJun233/agentrouter-magpie-plugin/issues/26)），默认保持 `headerPreset: "codex"` 与 `geminiHeaderPreset: "inherit"`，支持 `codex`、`agy`、`agy-hub`、`agy-sdk`、`claude-code`、`opencode`、`none` 预设、`geminiHeaderPreset`（仅作用于 Gemini `/v1beta` 请求）、多行/对象 `customHeaders` 与 `geminiCustomHeaders`，以及 `userAgent` / `geminiUserAgent` 简写；非 Codex 预设或自定义 UA 自动抑制默认 `originator: codex_cli_rs`，并拦截 `Authorization`、`Cookie`、`New-Api-User`、`X-Api-Key`、`X-Goog-Api-Key`、`Host` 等保留头。
+- **「自定义请求头」提供商编辑页面板**：新增 [ui/request-headers.html](<ui/request-headers.html>)（及同目录 `request-headers.{js,css}`），可在 Magpie 的 AgentRouter 编辑页直接切换全局/Gemini 预设、快捷填充模板、实时预览、校验保存并保留其余插件选项，支持一键恢复默认。
+- **401 诊断引导与选项示例**：`modelsOf` 与 [response.mjs](<response.mjs>) 的 401 客户端拒接提示同步指向「自定义请求头」面板（保留 `send-codex-headers` 与 `X-Magpie-Sign-In: kept`）；无面板宿主可用以下插件 JSON 选项（或简写 `{ "userAgent": "agy" }`）：
+
+```json
+{ "headerPreset": "codex", "geminiHeaderPreset": "agy", "customHeaders": "", "geminiCustomHeaders": "" }
+```
+
+### 0.1.16：余额防超时、401 客户端拒接防误标与面板布局稳定化
+
+- **余额查询防超时（`context deadline exceeded`）**：[index.mjs](<index.mjs>) 新增独立余额预算（`USAGE_BUDGET_TIMEOUT = 15s`、单步 `6s`、日志聚合 `/api/log/self/stat` `4s`，低于 Magpie 20s 宿主超时上限）并全链路透传 `options?.signal`；存在 API Key 时 `spendOf()` 优先请求 `/v1/dashboard/billing/usage`（~250ms），失败或无 Key 时再回退 `/api/log/self/stat`。
+- **401 客户端拒接防误标过期与连锁切号**：[response.mjs](<response.mjs>) 在 64 KiB / 2s 边界内识别 `401 unauthorized client detected`，转为 HTTP `400` 并附带 `X-Magpie-Sign-In: kept`，防止关闭 `send-codex-headers` 或使用非白名单 `User-Agent` 时导致账号被误标过期（`lapsed`）及连锁切号；真实 `invalid_api_key` 等其他 401 原样透传。[index.mjs](<index.mjs>) 同步强化了 `send-codex-headers` 说明与 `modelsOf` 401 诊断提示。
+- **校验面板首屏稳定与样式优化**：[ui/model-guard.html](<ui/model-guard.html>) 与 [ui/model-guard.css](<ui/model-guard.css>) 默认以开启态绘制（消除首次高度跳变）、融合 `--magpie-card` 背景并收紧行距；若在旧版 Magpie 编辑页仍看到面板与「高级」重叠（上游 `#7570` 宿主 CSS 问题），请将 Magpie 升级至 `2026-12-02` 之后版本。
 
 ### 0.1.15：安全边界加固与 Magpie 协议/模型/Responses 升级
 
@@ -19,35 +35,7 @@
 - **Magpie 元数据、缓存保护与多协议支持**：补齐 `magpie.{name,icon,summary}` 与 `auth.website`；`modelsOf` 降级时附加 `Symbol.for("magpie.fellBack")` 避免覆写宿主缓存并响应宿主 `signal`；默认声明模型更新为 `gpt-6.2-sol` / `gpt-6.2-astra`（内置 1.05M 上下文、视觉输入与思考强度 `variants`），新增纯 Anthropic 模型识别（`@ai-sdk/anthropic` + `/messages` 注入 `x-api-key`），以及补充 `originator: "codex_cli_rs"` 并保留合法 `codex_cli_rs/*`、`claude-cli/*`、`claude-code/*` 来路 UA。
 - **Responses 压缩/计数路径与工具 Schema 清理**：[request.mjs](<request.mjs>) 新增支持 `/responses/compact` 与 `/responses/input_tokens`（不注入 `store: false`）、保护无 `type` 纯 `{ id }` 引用、支持 `custom_tool_call` / `custom_tool_call_output` / `additional_tools` 内联，并随 `portableResponses` 清理非 `strict` 工具 `parameters.required` 中的悬空字段与空 `required: []`。
 
-### 0.1.14：允许同模型不同后缀与错配提醒
-
-- **允许同一模型的不同后缀（`allowModelSuffixes`，默认关闭）**：在 **AgentRouter 提供商编辑页 → 实际模型校验** 面板勾选 **允许同一模型的不同后缀** 并保存后，对所有模型按主名称与 `-` 连字符边界放行任意非空后缀（如 `-es`、`-ps` 或自定义后缀，不维护后缀白名单）。主名称优先按提供商模型目录最长匹配解析，没有目录依据时直接使用完整请求 ID，不猜测删减末尾词段；仅已知 Gemini `gemini-*` 模型允许省略 `google/` 命名空间前缀。获准后缀保留原始响应与实际模型字段，不追加重试；更换主名称、空后缀、包含 `/`、空白或控制字符的候选，以及同一 SSE 中先返回获准后缀、后出现其他主名称的响应仍会整条丢弃并按预算重试。
-- **模型错配提醒（`modelMismatchNotifications`，默认开启）**：在校验开启时生效，可在同一面板取消勾选或手动关闭。发生错配重试、终止或后缀放行时，通过宿主 `client.tui.showToast`（无该接口时降级到 `client.app.log`）记录请求/实际模型、后缀、尝试次数与后续动作（当前 Magpie 仅写入 `magpie log`，不弹桌面通知），并在支持 `magpie.tag` 时在请求模型旁标注「曾转发后缀 …」「曾转发其他模型」「已放行后缀 …」「已放行同名模型」或「已允许后缀·上游错误」（至多 16 字符；提示内名称清理控制字符并限制 200 字符）。通知桥接缺失、抛错或挂起不会阻塞请求、改变校验结论或泄漏错配输出。
-
-没有面板支持的宿主可通过本插件的 JSON 选项配置（保留已有 `retryAfterSeconds` 等其他选项），保存后重新加载插件：
-
-```json
-{ "modelGuardEnabled": true, "maxModelAttempts": 3, "allowModelSuffixes": false, "modelMismatchNotifications": true }
-```
-
-实现见 [model-guard.mjs](<model-guard.mjs>)、[model-notice.mjs](<model-notice.mjs>) 与 [ui/model-guard.html](<ui/model-guard.html>)，专项验证运行 `npm run test:model-guard`。
-
-### 0.1.13：实际模型校验与尝试次数设置（PR #24）
-
-上游可能把请求的模型路由到其他模型。例如请求 `gemini-4-carbon`，响应 `modelVersion` 却是 `3.1-flash-lite-05-2026`。0.1.13 起默认开启校验：成功响应明确报告其他模型时，整条丢弃，再发送同一份已处理请求；只有匹配的回答才交给客户端。
-
-在 **AgentRouter 提供商编辑页 → 实际模型校验** 面板中设置 **校验实际返回模型**。开启后显示 **最多请求次数** 数字框，关闭时隐藏，修改后点击 **保存设置**。次数包含首次请求，**最小 2、默认 3**；3 只是初始值，不是可填写的上限，可以设为 5、10 等更大的整数。默认 3 次表示首次请求加最多 2 次重试；任意一次匹配即返回，连续错配达到设定次数则返回 HTTP 400、`agentrouter_model_mismatch`、请求模型、各次实际模型和尝试次数，并停止插件重试。
-
-面板使用 Magpie 官方的 `magpie.panels` 与本插件选项桥接接口。原生 `auth.options` 仅支持布尔开关，因此数字框、校验开关、后缀放行与提醒开关在同一面板保存。`modelGuardEnabled: false` 关闭校验；数字框拒绝小于 2 或非整数的输入，手动编辑 JSON 时小于 2 的整数按 2 处理、无效值回退到 3。
-
-- **模型依据**：默认仅比较 API ID，去除首尾空白和开头的 `models/`，不进行别名、日期版本或模糊匹配（开启 `allowModelSuffixes` 后改按同主名称规则匹配）。Gemini Native 检查 URL 中的请求模型与响应 `modelVersion`；Responses / Chat 检查请求 `model` 与响应 `model` / `response.model`；Anthropic Messages 检查响应 `model` / `message_start.message.model`。不扫描回答正文或工具参数中的同名字段。
-- **显示延迟**：为发现末尾才报告的实际模型，开启时先完整暂存 HTTP 200 的 JSON / SSE，校验后再交付，流式回答会等生成结束才显示。暂存后的字节与应用响应头保留，移除失效的 `content-length`、`content-encoding`、`transfer-encoding`。关闭校验恢复原有流式路径。
-- **失败边界**：缺少可识别模型字段时无法判断，保留响应；编码、非 JSON 请求或畸形 URL 等无法识别请求模型时透传。错误响应不因模型校验追加重试；若在零输出前置元数据（如空 `response.created`）后即遇到 `response.failed` / 错误事件，保留上游限流或业务错误并交由 `response.mjs` 诊断；若已出现错配输出或有效工具调用后才出现上游错误，整条丢弃并直接返回终态 400（不经 `response.mjs` 二次改写）。取消后不开始下一次尝试。每次响应检查或请求流暂存上限为 **64 MiB / 10 分钟**，超限、超时或读取失败时返回 400，不放行部分回答。
-- **重复请求影响**：错配重试仍可能重复计费，或重复执行上游内置工具；丢弃客户端可见的工具调用不能撤回服务端已经执行的动作。重试复用相同的已处理正文、认证头和取消信号，不删历史、不切账号、不降级模型。400 用来停止插件预算内的尝试，不能禁止宿主或客户端另行发起请求。模型字段只是服务商的声明，不能证明实际运行的模型身份。
-
-该功能为既有“不新增自动重试”边界确立了明确的模型错配例外，不会将普通限流、业务错误或网络失败变成新的重试入口。
-
-> 更早版本（0.1.12 及以前）的改动日志已归档在 [CHANGELOG.md](<CHANGELOG.md>)。**本页安装与登录流程适用于 0.1.15**，下方命令固定该版本，安装前先查询 npm 官方 registry；源码版本号不等于已发布或你的网关已升级。
+> 更早版本（0.1.14 及以前）的改动日志已归档在 [CHANGELOG.md](<CHANGELOG.md>)。**本页安装与登录流程适用于 0.1.17**，下方命令固定该版本，安装前先查询 npm 官方 registry；源码版本号不等于已发布或你的网关已升级。
 
 ## 快速上手
 
@@ -61,19 +49,19 @@
 
 ```bash
 # 在有 Node.js / npm 的终端查询目标版本；确认可用后再安装
-npm view opencode-agentrouter-auth@0.1.15 version --registry=https://registry.npmjs.org
+npm view opencode-agentrouter-auth@0.1.17 version --registry=https://registry.npmjs.org
 
 # Docker：查询成功后安装，容器名按你的实际部署修改
-docker exec magpie magpie plugin add npm:opencode-agentrouter-auth@0.1.15
+docker exec magpie magpie plugin add npm:opencode-agentrouter-auth@0.1.17
 
 # 或者，本地 / 原生进程部署
-magpie plugin add npm:opencode-agentrouter-auth@0.1.15
+magpie plugin add npm:opencode-agentrouter-auth@0.1.17
 ```
 
 - Docker 与原生进程命令二选一。安装后用 `magpie plugin list --json`（Docker 中在命令前加 `docker exec magpie`）核对插件，再在面板检查 AgentRouter 的插件选项和登录状态。
 - 如果版本查询返回 `E404`，该版本在所查 registry 尚不可用；不要把源码版本号当成 npm 已发布证明，可改用下方源码安装。若仅宿主安装失败，可运行 `magpie plugin registry` 检查它实际使用的 registry；查询命令不会替你修改宿主设置。
 - 已用本地目录安装的用户，继续更新原目录即可；不要直接再添加一份 npm 插件。先备份并确认宿主如何关联插件路径、认证及选项，再决定是否迁移，避免重复注册或丢失原配置。
-- 固定 `@0.1.15` 便于复现；省略版本会让宿主选择版本，但并不等同于更新所有插件。`magpie plugin update` 则可能更新其他插件，不作为本插件的定点升级步骤。
+- 固定 `@0.1.17` 便于复现；省略版本会让宿主选择版本，但并不等同于更新所有插件。`magpie plugin update` 则可能更新其他插件，不作为本插件的定点升级步骤。
 - 已通过 npm 安装的用户，升级或降级前须确认当前宿主的**单包替换方式以及认证/选项保留行为**；未确认前暂停操作，不直接重复执行 `plugin add`。旧版本也须经 npm 查询确认存在，不能假设仓库旧版本都已发布。下方[升级/回滚指南](<docs/OPTIMIZATION.md#11-升级与回退>)针对本地包/目录备份，不是已验证的 npm 定点降级流程。
 
 #### Docker 源码安装
@@ -101,9 +89,9 @@ magpie plugin add /path/to/agentrouter-magpie-plugin
 
 ---
 
-### 2. 登录并绑定账号（0.1.15）
+### 2. 登录并绑定账号（0.1.17）
 
-以下流程适用于已加载 0.1.15 的宿主，沿用 0.1.8 的登录方式；0.1.7 及更早版本的菜单不同（0.1.7 的 LinuxDo 入口已在 0.1.8 移除）。新账号运行交互式登录命令（升级既有账号不要求重新登录）：
+以下流程适用于已加载 0.1.17 的宿主，沿用 0.1.8 的登录方式；0.1.7 及更早版本的菜单不同（0.1.7 的 LinuxDo 入口已在 0.1.8 移除）。新账号运行交互式登录命令（升级既有账号不要求重新登录）：
 ```bash
 docker exec -it magpie magpie plugin login agentrouter
 # 非 Docker 环境直接运行：magpie plugin login agentrouter
@@ -253,8 +241,8 @@ AgentRouter 的每日额度由**重新登录**触发，余额查询成功不等�
 
 1. 有 Cookie 或访问令牌时，带用户 ID 请求 `GET /api/user/self`，读取 `quota`（剩余）和 `used_quota`（累计消耗）。
 2. 失败后，有站点用户名密码则 `POST /api/user/login`，尝试从登录响应读取同样的字段；若登录响应返回占位零值（`quota = 0` 且 `used_quota = 0`），插件不会将其写成 `$0.00`。当 `/api/user/self` 此前未被 WAF 拦截且登录下发了会话 `session` Cookie 时，会再用该会话补查一次 `/api/user/self`。
-3. 仍无余额时，尝试 `GET /api/log/self/stat`，读取账号累计消耗。
-4. 再失败则用 API 密钥请求 `/v1/dashboard/billing/usage`，将 `total_usage` 的美分换成美元。
+3. 仍无余额时，若已配置模型 API 密钥，优先请求 `/v1/dashboard/billing/usage`（将 `total_usage` 的美分换算为美元），避免慢日志聚合接口拖慢刷新。
+4. 无 API 密钥或上一步失败时，再以较短超时回退 `GET /api/log/self/stat`，读取账号累计消耗。
 
 只有前两条返回有效额度字段（或非占位零值）时才显示余额和使用比例。缺字段或登录占位 `0 / 0` 不会当成零覆盖缓存。只读到消耗时，插件返回“累计消耗 $…；剩余额度未知”，不会把消耗计入余额，也不会生成虚假的 0% 使用条。
 
@@ -266,29 +254,35 @@ magpie 可能在查询失败时保留上次成功的额度，并标记旧读取�
 
 ## 为什么需要自定义请求头
 
-AgentRouter 的网关只回应它认识的客户端 —— 白名单里是它**自家客户端**的标识。同一个 key：
+AgentRouter 的网关只回应它认识的客户端 —— 白名单里是受认可客户端的标识（详见站点 `/api/status` 公告与实际响应）：
 
-| User-Agent | 结果 |
-|---|---|
-| `codex_cli_rs/0.101.0` | `200` |
-| 浏览器（Chrome / Mobile Safari 的完整 UA） | `401 unauthorized client detected` |
-| `curl/8.0` | `401 unauthorized client detected` |
-| 空（删掉） | `401` |
+| User-Agent / 客户端预设 | 2026-12-07 实测结论（`/v1/models` 与 `/v1beta`） | 说明 |
+|---|---|---|
+| `codex_cli_rs/0.101.0`（`codex`） | 放行（200 / 无效令牌而非拒接） | 插件默认预设，附带 `originator: codex_cli_rs` |
+| `claude-cli/2.1.0 (external, cli)`（`claude-code`） | 放行 | 适合 Claude 协议或模拟 Claude Code |
+| `opencode/1.0.0`（`opencode`） | 放行 | OpenCode 客户端标识 |
+| `agy` / `agy-hub` / `agy-sdk`（Antigravity 预设） | 站点公告已列 `antigravity`，但上述公开候选 UA 实测暂仍被网关回 `401 unauthorized client detected` | 对应 Issue #26；已内置 Antigravity 协议头预设并开放完整自定义覆盖 |
+| 浏览器完整 UA / `curl/8.0` / 空 | `401 unauthorized client detected` | 非白名单标识会被拒接 |
 
-**这条只管模型网关**（`/v1/models`、`/v1/responses` 以及 Gemini `/v1beta/models/*:generateContent` 等）。站点自己的路由（`/api/...`）不看这个头，浏览器 UA 也一样能用；反过来，`codex_cli_rs` 也不会帮忙过滑动验证码。
+**这条只管模型网关**（`/v1/models`、`/v1/responses`、`/v1/messages` 以及 Gemini `/v1beta/models/*:generateContent` 等）。站点自己的路由（`/api/...`）不看这个头，浏览器 UA 也一样能用；反过来，`codex_cli_rs` 也不会帮忙过滑动验证码。
 
-所以请求头在这里不是装饰，是**决定成败**的东西。插件默认发 Codex CLI 的头，可通过开关和以下配置层控制：
+因此请求头在这里不是装饰，是**决定成败**的东西。插件默认维持 `headerPreset: "codex"` 与 `geminiHeaderPreset: "inherit"`，保证升级后现有调用零回归；同时通过 **AgentRouter 编辑页 →「自定义请求头」面板**、插件 JSON 选项及多层配置开放自定义能力：
 
-- **开关**（提供商编辑器里的「发送 Codex 客户端请求头」）：默认开启。关闭后不再添加默认的 Codex 标识，仍发送自行配置的请求头和默认 `Accept`；适合已有其他可用客户端标识的情况。
+- **开关**（提供商编辑器里的「发送 Codex 客户端请求头」）：默认开启。当未覆盖预设时关闭它可停用默认 Codex 标识；若启用且未设置自定义预设/`User-Agent`，来路为已认可客户端（如 `codex_cli_rs/*`、`claude-cli/*`、`claude-code/*`、`opencode/*` 等）时会保留来路 UA，且不会把 Codex `originator` 泄漏给非 Codex 来路。
+- **插件预设与自定义选项**（可在「自定义请求头」面板直观编辑并保存，或写入本插件 JSON 选项）：
+  - `headerPreset`（全局预设，默认 `"codex"`）：支持 `codex`、`agy`、`agy-hub`、`agy-sdk`、`claude-code`、`opencode`、`none`（也兼容 `"antigravity"`、`"agy-cli"` 等别名）。
+  - `geminiHeaderPreset`（Gemini 专用预设，仅作用于 `/v1beta` 生成接口，默认 `"inherit"` 跟随全局）：可单独设为 `"agy"` 等预设，不影响 `/v1/responses`、`/v1/messages` 与 `/v1/models`。
+  - `customHeaders` / `geminiCustomHeaders`：多行 `Name: value` 文本（或对象），支持 `#` 注释与 `Header-Name:` 显式清除默认头；切换为非 Codex 预设或自定义 `User-Agent` 时，会自动抑制默认的 `originator: codex_cli_rs`（除非显式配置 `originator`）。
+  - 语法糖别名 `userAgent` / `geminiUserAgent`：如配置 `{"userAgent": "agy"}` 会按 `agy` 预设展开；若填自定义 UA 字符串（如 `"my-client/1.0"`）则会覆盖为该 `User-Agent`。
 - **模型配置层**：宿主传入的 `provider.models[*].headers` 对象（provider 编辑器可在模型配置中保存这些头）
 - **provider 级**：宿主传入的 `provider.headers` 多行文本，覆盖模型配置层
-- **账号级**：既有账号的 `metadata.headers`（手动配置），覆盖前述配置层；当前登录流程不询问请求头
+- **账号级**：既有账号的 `metadata.headers`（及可选 `metadata.headerPreset`、`metadata.userAgent`、`metadata.geminiHeaderPreset`、`metadata.geminiHeaders`），覆盖前述对应层；当前登录流程不询问请求头
 
-格式是「一行一个 `Name: value`」，空行和 `#` 开头跳过。这里**只适合放这种头**：不要整段粘贴浏览器 devtools 的请求头 —— Cookie 应放入用途对应的既有 metadata 字段，不在登录时询问，`Authorization` 由插件按 key/令牌设置，而 `User-Agent` 应该填**网关认的客户端标识**，不是浏览器的那一长串。
+格式是「一行一个 `Name: value`」，空行和 `#` 开头跳过；单段文本上限 32 KiB / 64 条 / 单值 2048 字符，控制字符（含 CR/LF）与非法头名会被忽略或在面板拒绝保存。为防止凭据与传输劫持，**`Authorization`、`Proxy-Authorization`、`Cookie`、`Set-Cookie`、`New-Api-User`、`X-Api-Key`、`X-Goog-Api-Key`、`Host`、`Content-Length`、`Transfer-Encoding`、`Connection` 等保留头一律拦截，不会注入或覆盖插件鉴权逻辑**。不要整段粘贴浏览器 devtools 的请求头 —— Cookie 应放入用途对应的既有 metadata 字段，`Authorization` 等鉴权头由插件按 key/令牌自动设置。
 
 > 踩坑记录：把 Mobile Safari 的完整 `User-Agent` 贴进 `headers` 后，`/v1` 一律 401
 > `unauthorized client detected`，而站点路由（余额、签到）却一切正常 —— 很容易以为是 key 或插件坏了。
-> 网关只认它自己的客户端标识，换回 `codex_cli_rs/0.101.0`（或清空、用默认）即恢复。
+> 若上游放行或调整了 Antigravity（`agy`）或其他客户端的准确 UA，可在 **AgentRouter 编辑页 → 自定义请求头** 面板切换预设或直接填写 `User-Agent` 立即适配，无需等待插件发版；如需快速回退，点击「恢复默认」并保存即可恢复 `codex_cli_rs/0.101.0`。
 
 ## 凭据用途
 
@@ -521,9 +515,23 @@ API Key 方式保留宿主原生的一个 key 输入框，插件仅询问站点�
 
 系统访问令牌方式不使用回调与授权码：只带 `Authorization` 系统访问令牌与 `New-Api-User` 用户 ID 读取 `GET /api/token/`。未填 Key ID 时沿用上面的列表与唯一性规则；填写了 Key ID 时按 `GET /api/token/{id}` 只读读取该把 Key（站点确认该路由存在并以 `New-Api-User` 鉴权）。该方式不请求 `/api/oauth/*`，保存 `metadata.site` 与 `apiBase`（国内站）。GitHub 的子路径匹配规则不适用于其他提供商；0.1.7 的 LinuxDo 路径因真实验证失败已在 0.1.8 移除，详见上文「为什么没有 LinuxDo 方案」。
 
-## 改请求头（不用重新登录）
+## 改请求头（面板 / JSON 选项 / 运维脚本）
 
-[维护脚本](<set-ar-headers.sh>)只输出固定成功提示，不回显请求头内容。但命令行参数仍可能进入 shell 历史或进程列表，因此该入口只适合非敏感客户端标识头；不要用它传入 Authorization、Cookie 或其他凭据。
+1. **图形面板（推荐）**：在 Magpie 的 **AgentRouter 提供商编辑页 → 自定义请求头** 面板中，可直接选择全局预设（`codex` / `agy` / `agy-hub` / `agy-sdk` / `claude-code` / `opencode` / `none`）、Gemini 专用预设（仅 `/v1beta`），并编辑多行全局与 Gemini 自定义请求头；支持一键填入 `agy` / `Codex` / `SDK` 模板、实时生效预览、保留头保存拦截与一键恢复默认。
+2. **插件 JSON 选项**（无面板宿主适用，保留已有选项后保存并重载插件）：
+
+```json
+{
+  "headerPreset": "codex",
+  "geminiHeaderPreset": "agy",
+  "customHeaders": "",
+  "geminiCustomHeaders": ""
+}
+```
+
+   也支持简写 `{"userAgent": "agy"}` 或 `{"geminiUserAgent": "antigravity/cli/2.17.0 ..."}`。
+
+3. **运维脚本（修改账号级 `metadata.headers`）**：[维护脚本](<set-ar-headers.sh>)只输出固定成功提示，不回显请求头内容。但命令行参数仍可能进入 shell 历史或进程列表，因此该入口只适合非敏感客户端标识头；不要用它传入 Authorization、Cookie 或其他凭据。
 
 ```bash
 ./set-ar-headers.sh 'User-Agent: codex_cli_rs/0.101.0'
@@ -533,7 +541,9 @@ API Key 方式保留宿主原生的一个 key 输入框，插件仅询问站点�
 脚本默认读 `<magpie 配置目录>/magpie/plugin-auth.json`（Docker 部署常见为
 `/opt/magpie/config/magpie/plugin-auth.json`），用 `AUTH_FILE` 覆盖。
 
-四层覆盖（后者覆盖前者）：插件默认 → 模型配置 `provider.models[*].headers` → provider 级 `provider.headers` → 账号级 `metadata.headers`。当前实现先按枚举顺序汇总该 provider 的模型头，同名项由后面的模型覆盖；这不是按当前请求模型隔离的设置。模型层接受对象，provider 与账号层接受上述多行文本；宿主界面名称及配置映射以其版本为准。
+配置合并优先级（后者覆盖前者，同名头大小写不敏感合并，空值 `Header-Name:` 可显式移除前层设置）：
+`默认 Accept` → `激活预设（Gemini 专用预设 / 全局预设）` → `插件 customHeaders` → `模型配置 provider.models[*].headers` → `provider.headers` → `账号 metadata.headers` → `Gemini 专用覆盖（geminiCustomHeaders / metadata.geminiHeaders，仅 /v1beta）`。
+模型层接受对象，`provider.headers`、账号 `metadata.headers` 与插件自定义请求头均支持多行 `Name: value`（插件选项也支持对象形式）；`provider.models[*].headers` 仍按枚举顺序汇总。
 
 ## 手动配置文件格式（plugin-auth.json）
 
@@ -621,10 +631,11 @@ npm run test:headers        # 需要 Python 3；仅执行维护脚本的 Python 
 
 ## 文件
 
-- `index.mjs` — 插件本体（provider + 自定义头 + 余额 + 签到 + GitHub / 系统访问令牌登录）
+- `index.mjs` — 插件本体（provider + 余额 + 签到 + GitHub / 系统访问令牌登录 + hook 编排）
+- `headers.mjs` — 请求头预设（Codex / Antigravity `agy` / Claude Code / OpenCode）、Gemini 专用覆盖与保留头过滤（安装时必须一起复制）
 - `model-guard.mjs` — 实际模型校验、后缀主名称匹配、响应暂存与有限错配重试（安装时必须一起复制）
 - `model-notice.mjs` — 模型错配与后缀放行非阻塞日志提醒及 `magpie.tag` 标签（安装时必须一起复制）
-- `ui/` — Magpie 提供商编辑页「实际模型校验」面板资源（`model-guard.{html,js,css}`，安装时必须一起复制）
+- `ui/` — Magpie 提供商编辑页「自定义请求头」与「实际模型校验」面板资源（`request-headers.{html,js,css}`、`model-guard.{html,js,css}`，安装时必须一起复制）
 - `response.mjs` — HTTP / SSE 早期失败识别与有界流透传（安装时必须一起复制）
 - `session-repair.mjs` — 默认关闭的发送前会话资源清理，不修改本地日志或数据库（安装时必须一起复制）
 - `package.json` — 包描述
@@ -633,6 +644,7 @@ npm run test:headers        # 需要 Python 3；仅执行维护脚本的 Python 
 - `gemini-compat.test.mjs` — Gemini Native 适配、路径归一化与错误封套回归测试
 - `loader-stream.test.mjs` — 流内错误、空完成、成功字节、工具调用等回归测试
 - `response-bounds.test.mjs` — 有界缓存、检查超时与取消测试（统一运行 `npm test`）
+- `headers.test.mjs` — 客户端预设（含 `agy` / `agy-hub` / `agy-sdk`）、Gemini 路由隔离、合并优先级、保留头安全边界与「自定义请求头」面板测试（统一运行 `npm test` 或 `npm run test:headers-config`）
 
 ## 已知问题与排查
 

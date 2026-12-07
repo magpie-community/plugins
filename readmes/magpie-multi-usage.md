@@ -61,7 +61,7 @@ magpie-multi-usage sync --if-stale
 magpie-multi-usage doctor --strict
 ```
 
-Diagnostic logging (`<dataDir>/logs/plugin.jsonl`) is **off** by default and can be toggled in **Settings → General → Logging** or via `magpie-multi-usage config set logLevel info` and inspected with `magpie-multi-usage logs`. See the **[Headless CLI Reference](docs/cli.md)** for full commands, flags, exit codes, and `--json` contracts.
+Diagnostic logging (`<dataDir>/logs/plugin.jsonl`) is **off** by default and can be toggled in **Settings → General → Logging** or via `magpie-multi-usage config set logLevel info` and inspected with `magpie-multi-usage logs`. `logs --follow` reads incrementally without replaying older history, and Settings keeps the dialog open with a reason when log retention is deferred. See the **[Headless CLI Reference](docs/cli.md)** for full commands, flags, exit codes, and `--json` contracts.
 
 Each `config set` command saves only the setting you specify. Other settings can still inherit their values from Magpie plugin options.
 
@@ -83,8 +83,8 @@ devices/
 
 - [Configuration Guide](docs/configuration.md) — GitHub PAT setup, Settings UI, options, env vars, `<dataDir>` layout, and [Troubleshooting](docs/configuration.md#6-troubleshooting)
 - [Headless CLI Reference](docs/cli.md) — Subcommands, exit codes, headless workflows, and `logs` usage
-- [Code Map](docs/code-map.md) — Modules, HTTP API routes, and runtime file paths
-- [Code Standards](docs/code-standards.md) — Architecture, security boundaries, and testing rules
+- [Code Map](https://github.com/haoyuqi/magpie-multi-usage/blob/main/docs/code-map.md) — Modules, HTTP API routes, and runtime file paths
+- [Code Standards](https://github.com/haoyuqi/magpie-multi-usage/blob/main/docs/code-standards.md) — Architecture, security boundaries, and testing rules
 
 Run the offline test suite in isolated temp directories:
 

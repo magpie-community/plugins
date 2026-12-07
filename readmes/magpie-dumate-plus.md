@@ -157,7 +157,11 @@ finish=stop  工具调用=0  正文=30~86字
 
 - 「诊断日志（帧骨架）」`evidence_log`（默认关）：把每轮响应的帧骨架记到
   `~/.cache/magpie/plugin-store-stopevidence-dumate.jsonl`，只有键名/顺序/`finish_reason`/
-  工具帧数/正文字数，**没有正文**。
+  工具帧数/正文字数/`usage` 的三个 token 计数，**没有正文**。
+  记 token 计数是为了算 `completion_tokens / 可见正文字数`：叙述式 stop 的实测样本里
+  这个比值在 10 以上（可见正文 30~50 字但 completion 218~287），而正常短答接近 1
+  （十来个字配 13~29 token）。这比「正文 ≤ N 字」更能区分「想了想就停」和「答得简短」，
+  所以先攒真实分布，而不是继续猜长度阈值。
 - 复现脚本：`node scripts/probe-narration-stop.mjs --shape d --rounds 8`
   （`d` = 先叙述形态，我们这边稳定 40%+ 命中）。
 

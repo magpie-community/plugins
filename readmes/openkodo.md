@@ -1,15 +1,14 @@
 # OpenKodo Magpie Plugin
 
 Provider plugin that puts [OpenKodo](https://openkodo.dev) into Magpie and
-OpenCode: plans, credits, usage windows, and the live model catalog.
+OpenCode: your plan, usage windows, and the live model catalog.
 Provider id: `openkodo`.
 
 ## What it shows
 
 - Plan name and the OpenKodo mark
-- Three rolling spend windows, shortest first: **5 hours**, **7 days**, and the
-  **monthly** pool — each with the amount used, the cap, and when it frees up.
-  These are **plan credits**, not dollars.
+- Three windows, shortest first: **5 hours**, **7 days** and the **plan** for
+  the month, each as **% used** with the exact time it comes back to 100%
 - The per-model 5-hour request guardrail
 - The real model context window is passed through in both `limit.context` and
   `limit.input`; there is no artificial 200k cap
@@ -17,20 +16,16 @@ Provider id: `openkodo`.
   authenticated `GET /v1/models` descriptor
 - The live catalog from [`/api/public/models`](https://api.openkodo.dev/api/public/models)
 
-The 5-hour and 7-day windows are enforced by OpenKodo, not decoration:
-Go is $25 / 5h and $50 / 7d, Pro is $50 / 5h and $100 / 7d. Reset times are
-rolling — the cap frees up when the oldest spend in the window ages out — so
-they move as new requests arrive.
+## How the windows work
 
-## Plan credits
+Each model has a monthly limit: what your whole plan buys if you use only
+that model. Using part of one model's limit uses the same share of the plan
+for every model, so the card shows shares, not a dollar or credit balance.
 
-Plans give a credit pool: Go 100, Pro 250, Max 1,250. The 5-hour, 7-day and
-monthly windows in the card are **plan credits**, not dollars.
-
-The 5-hour window also estimates **how many requests are left** at your recent
-average credit per request. If that number is small, compact the conversation
-or switch to a lighter model rather than topping up. Large prompts consume
-credits much faster than small ones.
+The 5-hour and 7-day windows are fixed blocks counted from the start of your
+plan period. When a block ends, that window is back to 100%. Percentages are
+truncated, never rounded, so a little use never reads 0% and a nearly full
+window never reads 100%.
 
 ## Install
 

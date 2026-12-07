@@ -2,7 +2,7 @@
 
 Configurable gateway retry policy plugin for [magpie](https://github.com/yetone/magpie).
 
-`magpie-retry` runs inside magpie's embedded `moejs` gateway middleware runtime (`onRetry`) with zero Bun host overhead, and ships both JSON configuration (`plugins.json`) and a built-in visual configuration UI (a sidebar **Retry Policy** page plus a compact **Settings → Plugins** panel).
+`magpie-retry` runs inside magpie's embedded `moejs` gateway middleware runtime (`onRetry`, filtered `onEvent`, and `onResponse`) with zero Bun host overhead, and ships both JSON configuration (`plugins.json`) and a built-in visual configuration UI (a sidebar **Retry Policy** page plus a compact **Settings → Plugins** panel).
 
 > **Requirement:** Requires a build of `magpie` with the `onRetry` gateway middleware hook (see [`PR_GUIDE.md`](./PR_GUIDE.md) for the `./magpie` patch and upstream submission instructions).
 
@@ -25,11 +25,12 @@ Configurable gateway retry policy plugin for [magpie](https://github.com/yetone/
   - 4 jitter modes: `none`, `full`, `equal`, `ratio` (`±jitterRatio`).
   - Upstream `Retry-After` / `Retry-After-Ms` header handling: `respect` (default) | `max` | `min` | `ignore`, with `maxMs` cap and `clamp` vs `abort` behavior.
   - Per-request cumulative wait budget (`maxTotalWaitMs`) with `abort` or `clamp` behavior.
-- **Streaming safety & outgoing status code remapping (`statusMap`)**:
+- **Streaming safety & outgoing error remapping (`statusMap`, `errorTypeMap`, `streamErrorMap`)**:
   - Never retries once response body bytes have started streaming to the client (`streamStarted`).
-  - Rewrites outgoing final HTTP error status codes before headers are sent (for example `524 -> 429` or `529 -> 429` so downstream clients that only retry `429` will retry), while preserving the original upstream error in magpie's internal logs.
+  - Rewrites outgoing final HTTP error status codes (`statusMap`) and JSON `error.type` (`errorTypeMap`) before headers are sent — for example remapping `429` / `5xx` / `network` to `503` + `api_error` so clients like Claude Code get full HTTP retries instead of hitting `429` rate-limit blockers or `529` retry caps (magpie also aligns JSON bodies, wraps non-JSON upstream HTML error pages, and scrubs retry-blocking headers like `X-Should-Retry` and `anthropic-ratelimit-unified-*` whenever a remap fires, while keeping original errors in internal logs).
+  - Rewrites mid-stream SSE error events (`event: error`, `event: response.failed`) and post-keepalive SSE errors via `streamErrorMap` (for example `*` → `overloaded_error` so Claude Code retries mid-stream errors instead of aborting), using `export const events = ["error", "response.failed"]` so normal streaming chunks incur zero JS overhead. By default (`streamErrorSkipNonTransient: true`), wildcard `*` skips context-length overflow, authentication, and billing errors.
 - **Visual UI + JSON options**:
-  - Sidebar page (`Retry Policy` / `重试策略`) with live backoff curve preview, all 4 layer cards, incremental override editors (with provider autocomplete via `providers:list`), `statusMap` editor, and synchronized JSON view.
+  - Sidebar page (`Retry Policy` / `重试策略`) with live backoff curve preview, all 4 layer cards, incremental override editors (with provider autocomplete via `providers:list`), **Error Remap** tab (including a one-click **Claude Code Streaming Retry Preset**), and synchronized JSON view.
   - Compact Settings → Plugins panel for quick toggles.
 
 ---
@@ -91,14 +92,17 @@ All fields are optional; omitted fields inherit defaults.
 | `enabled` | `boolean` | `true` | Master switch. When `false`, returns `undefined` on every layer (100% vanilla magpie). |
 | `retryStatuses` | `(number \| string)[] \| "magpie"` | `[408, 429, 500, 502, 503, 504, 520, 521, 522, 524, 529]` | HTTP status codes to retry. Supports numbers (`429`), ranges (`"500-504"`), classes (`"5xx"`), or `"magpie"` to defer to magpie's built-in status list. |
 | `retryNetworkErrors` | `boolean` | `true` | Retry connection/transport failures (`status: 0`, reset, EOF, timeout). |
-| `ignoreSemanticChecks` | `boolean` | `false` | When `false`, respects magpie's non-transient semantic flags (`invalidRequest`, `authPermanent`, `quota`, `accountSwitch`, `nonRetryable`). Set `true` to retry purely by status code. |
+| `ignoreSemanticChecks` | `boolean` | `false` | When `false`, respects magpie's non-transient semantic flags (`protected`, `refused`, `turnedAway`, `signInLost`, `quota`, `credit`, `walled`, `restricted`, `overflow`). Set `true` to retry purely by status code. |
 | `maxRetries` | `number` | `3` | Maximum in-place retries per candidate/layer. |
 | `maxTotalWaitMs` | `number` | `30000` | Cumulative wait cap across all retries for one request (`0` = unlimited). |
 | `budgetOverCap` | `"abort" \| "clamp"` | `"abort"` | Behavior when the next planned wait would exceed `maxTotalWaitMs`. |
 | `backoff` | `object` | see below | Wait calculation strategy and jitter settings. |
 | `retryAfter` | `object` | see below | Upstream `Retry-After` / `Retry-After-Ms` header policy. |
 | `layers` | `object` | see below | Per-layer overrides for `same`, `replan`, `failover`, `network`, `codex`. |
-| `statusMap` | `Record<string, number>` | `{}` | Outgoing final HTTP error status remap (`400`–`599`), e.g. `{"524": 429, "5xx": 503}`. |
+| `statusMap` | `Record<string, number>` | `{}` | Outgoing final HTTP error status remap (`400`–`599`), e.g. `{"429": 503, "5xx": 503, "network": 503}`. |
+| `errorTypeMap` | `Record<string, string>` | `{}` | Outgoing final HTTP JSON `error.type` remap keyed by original status (`"429"`, `"5xx"`, `"524"`, `"network"`), e.g. `{"429": "api_error", "5xx": "api_error"}`. Supports `mapErrorType` inside `byStatus` rules too. |
+| `streamErrorMap` | `Record<string, string>` | `{}` | SSE mid-stream (`event: error` / `event: response.failed`) & post-keepalive error `type`/`code` remap, keyed by original error type or `"*"`, e.g. `{"*": "overloaded_error"}`. |
+| `streamErrorSkipNonTransient` | `boolean` | `true` | When `true`, wildcard `"*"` in `streamErrorMap` skips non-transient errors (context-length overflow, authentication, billing/credit, permission, bad request) so they fail fast instead of looping. |
 | `byStatus` | `Record<string, Rule>` | `{}` | Incremental overrides keyed by status (`"429"`, `"524"`, `"5xx"`, `"500-504"`, `"network"`). |
 | `byProvider` | `Record<string, Rule>` | `{}` | Incremental overrides keyed by provider id, name, account kind, origin, or glob (`"open*"`). |
 | `byModel` | `Record<string, Rule>` | `{}` | Incremental overrides keyed by model id or glob (`"claude-opus-*"`, `"openai/gpt-5*"`). |
@@ -155,7 +159,40 @@ For each retry decision, options merge incrementally from lowest to highest prec
 
 ## Example Scenarios
 
-### 1. Cloudflare 524: retry twice quickly, then return `429` so the client retries
+### 1. Claude Code Streaming Resilience (recommended)
+
+Map final pre-stream transient errors (`429`, `5xx`, `network`) to HTTP `503` + `api_error` (giving Claude Code full HTTP retry budget without hitting `429` header/billing blocks or the 3-attempt `529` cap) and rewrite mid-stream / post-keepalive SSE errors to `overloaded_error` (the only SSE `error.type` Claude Code directly retries in-stream across all phases while skipping permanent auth/billing/context-overflow errors):
+
+```json
+{
+  "enabled": true,
+  "maxRetries": 5,
+  "maxTotalWaitMs": 120000,
+  "backoff": {
+    "strategy": "capped-exponential",
+    "baseMs": 500,
+    "factor": 2,
+    "maxMs": 10000,
+    "jitter": "full"
+  },
+  "statusMap": {
+    "429": 503,
+    "5xx": 503,
+    "network": 503
+  },
+  "errorTypeMap": {
+    "429": "api_error",
+    "5xx": "api_error",
+    "network": "api_error"
+  },
+  "streamErrorMap": {
+    "*": "overloaded_error"
+  },
+  "streamErrorSkipNonTransient": true
+}
+```
+
+### 2. Cloudflare 524: retry twice quickly, then return `429` so the client retries
 
 ```json
 {
@@ -182,7 +219,7 @@ For each retry decision, options merge incrementally from lowest to highest prec
 }
 ```
 
-### 2. Retry primary provider once before failing over to backup without resting it
+### 3. Retry primary provider once before failing over to backup without resting it
 
 ```json
 {
@@ -198,7 +235,7 @@ For each retry decision, options merge incrementally from lowest to highest prec
 }
 ```
 
-### 3. Disable all magpie retries and only remap `524` → `429` for downstream clients
+### 4. Disable all magpie retries and only remap `524` → `429` for downstream clients
 
 ```json
 {

@@ -23,7 +23,7 @@ Keep Magpie's Middleware feature enabled. Magpie manages the plugin runtime.
 1. Open the **dao** page in Magpie. Enter your QianDao Base URL and concurrency limit, then save. The manual model field is optional.
 2. Open the **dao** provider and sign in with **dao API Key**.
 3. In the **dao** provider editor, click **Fetch models** (or **Fetch models again**), select the models you want, and save.
-4. Enable Fast with the model picker's lightning button. Codex does not need its own Fast control.
+4. In **dao → Model settings**, choose **Standard speed**, **Fast**, or **Ultrafast** for the model. Click **Done**, then **Save** in the provider editor. The saved speed applies to agents without their own speed override. Magpie's agent picker can also set a separate speed for a single agent.
 
 A bare origin receives the `/v1` suffix automatically. An explicit path prefix is preserved. The address is editable; new requests use the saved address while requests already in progress keep their original destination.
 
@@ -69,7 +69,7 @@ Magpie calls belonging to the same client request share one attempt budget and f
 
 Explicit terminal errors retain their meaning. A `response.failed` event with `context_length_exceeded` reaches the client so Codex can compact its context; authentication failures are not retried as temporary outages.
 
-The plugin preserves the selected model, reasoning effort, cache-related fields, client identity headers, and the request's service tier. Enabling Fast in Magpie sends `service_tier: "priority"`, even when Codex supplies no tier. Retries keep that choice. An explicit rejection of Fast is not silently retried as Standard.
+The plugin preserves the selected model, reasoning effort, cache-related fields, client identity headers, and the request's service tier. Fast sends `service_tier: "priority"`. Ultrafast sends `service_tier: "ultrafast"` on GPT-6 Astra, GPT-6.1 Sol, GPT-6.2 Astra and GPT-6.2 Sol, including dated snapshots. Manual and cached entries for these models use the same controls. Standard speed clears the model's default tier. Retries keep the selected tier, and an explicit speed rejection reaches the client.
 
 ## Settings and storage
 
@@ -100,7 +100,7 @@ npm pack
 Pass a release archive as the final argument to test its contents:
 
 ```sh
-node tests/magpie-host.mjs /path/to/magpie /path/to/bun dao-0.1.0-rc.13.tgz
+node tests/magpie-host.mjs /path/to/magpie /path/to/bun dao-0.1.0-rc.14.tgz
 ```
 
 For comparison with the original gateway:
