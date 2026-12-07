@@ -25,6 +25,16 @@
 // grows in the middle, never a reply to the last) reads all that is the
 // same from the cache, not only Vibe's own system prompt.
 //
+// Which conversation a request is of is the client's session when it
+// names one (X-Magpie-Session, with its subagent and the system prompt),
+// whatever the first message is; else the system prompt and the first
+// message. Requests of one session and system prompt that aren't one
+// conversation share those sessions (Bridge.#pick): a side request made
+// from the history (Claude Code's prompt suggestion, memory extraction,
+// /btw) goes on in the main conversation's session, which is rewound to
+// before it when the main conversation's next message comes, so that
+// message is prompted alone.
+//
 // Each response reports the tokens of Vibe's model calls since the one
 // before it, read from the usage_update Vibe sends after each call (its
 // session's running totals), so a response that ends with tool calls has
@@ -38,7 +48,7 @@ import { fileURLToPath } from "node:url"
 import { randomBytes } from "node:crypto"
 import { AcpConnection, AcpError, spawnAcp } from "./acp.mjs"
 import {
-  Writer, jsonError, conversationKey, freshPrompt, hash, hashMessages, nextPrompt, toolsOf, blocksOf,
+  Writer, jsonError, conversationKey, freshPrompt, hash, hashMessages, nextPrompt, openingOf, prefixHashes, toolsOf, blocksOf,
 } from "./anthropic.mjs"
 import { command } from "./platform.mjs"
 
@@ -110,6 +120,12 @@ function mcpContent(block) {
 const METERED = { input: "promptTokens", output: "completionTokens", cachedRead: "cachedTokens" }
 const ZERO = () => ({ input: 0, output: 0, cachedRead: 0 })
 const count = (v) => Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0
+
+// MARKS is how many of a session's latest prompts a request can go back
+// to, and POOL how many sessions a conversation key keeps for requests
+// that start over with another conversation (Bridge.handle).
+const MARKS = 8
+const POOL = 3
 
 const ALLOW = (p) => ({ outcome: { outcome: "selected", optionId: (p.options || []).find((o) => o.kind === "allow_once")?.optionId ?? "allow_once" } })
 const REJECT = (p) => ({ outcome: { outcome: "selected", optionId: (p.options || []).find((o) => o.kind === "reject_once")?.optionId ?? "reject_once" } })
@@ -329,14 +345,19 @@ class Turn {
 
 // Conv is a conversation and the vibe-acp that runs it.
 class Conv {
-  constructor(bridge, key) {
+  constructor(bridge, key, base = key) {
     this.bridge = bridge
     this.key = key
+    this.base = base // the key of the conversations it is one of (Bridge.handle)
     this.proc = null
     this.sessionId = null
     this.config = null // the session's configOptions
     this.seen = null // {count, hash} of the messages Vibe has answered
-    this.first = null // the id of the session's first user message, as Vibe echoed it
+    // marks are the session's prompts, oldest first: the id Vibe echoed
+    // each with, and what the session had answered before it (seen then,
+    // null for the first). Rewinding to one takes the session back to that.
+    this.marks = []
+    this.opening = null // how the conversation the session started over with starts (openingOf)
     this.turn = null
     this.used = Date.now()
     // agent: the client gave it tools; wentOn: a later message of it was
@@ -389,7 +410,8 @@ class Conv {
     this.proc = null
     this.sessionId = null
     this.seen = null
-    this.first = null
+    this.marks = []
+    this.opening = null
     if (!p) return
     try { p.conn.kill() } catch {}
     try { p.control.close() } catch {}
@@ -482,10 +504,11 @@ class Conv {
           if (p.sessionId === this.sessionId) this.metered(p.update._meta)
           return
         }
-        // the prompt Vibe took, echoed with its id: the first is where
-        // starting the session over rewinds to
+        // the prompt Vibe took, echoed with its id: where a rewind to
+        // before it goes
         if (p.update?.sessionUpdate === "user_message_chunk") {
-          if (p.sessionId === this.sessionId && !this.first && typeof p.update.messageId === "string") this.first = p.update.messageId
+          const m = this.marks.at(-1)
+          if (p.sessionId === this.sessionId && m && !m.id && typeof p.update.messageId === "string") m.id = p.update.messageId
           return
         }
         const t = this.turn
@@ -541,23 +564,40 @@ class Conv {
     })
   }
 
+  // marked is a prompt about to be sent: from what the session had
+  // answered, null for one that starts it over.
+  marked(from) {
+    this.marks.push({ seen: from, id: null })
+    // the first is kept for starting over, and the latest few for going
+    // back to (Bridge.handle looks at MARKS of them)
+    if (this.marks.length > 4 * MARKS) this.marks.splice(1, this.marks.length - 1 - MARKS)
+  }
+
+  // rewind takes the session back to before marks[i]'s prompt (Vibe's
+  // rewind/to, in place, so the session and its prompt cache affinity
+  // stay; its options stay and its totals go on): whether it could.
+  async rewind(i) {
+    const m = this.marks[i]
+    if (!this.sessionId || !m?.id) return false
+    try {
+      await this.proc.conn.request("_rewind/to", { sessionId: this.sessionId, messageId: m.id, restoreFiles: false }, 10_000)
+    } catch {
+      return false
+    }
+    this.marks.length = i
+    this.seen = m.seen
+    return true
+  }
+
   // openSession starts the conversation's session over: the one it has,
-  // rewound to before its first message (Vibe's rewind/to, in place), so
-  // the session and its prompt cache affinity stay; a new one when there
-  // is none or the rewind fails.
+  // rewound to before its first message, or a new one when there is none
+  // or the rewind fails.
   async openSession() {
     const conn = this.proc.conn
     this.seen = null
-    if (this.sessionId && this.first) {
-      const first = this.first
-      this.first = null
-      try {
-        await conn.request("_rewind/to", { sessionId: this.sessionId, messageId: first, restoreFiles: false }, 10_000)
-        // the same session: its options stay, and its totals go on
-        return
-      } catch {}
-    }
-    this.first = null
+    if (await this.rewind(0)) return
+    this.seen = null
+    this.marks = []
     if (this.sessionId) {
       const old = this.sessionId
       this.sessionId = null
@@ -728,6 +768,59 @@ export class Bridge {
     this.convs.clear()
   }
 
+  // pick is the conversation of the pool (those of one key) a request goes
+  // to, of those with no turn running: one whose session answered what
+  // the request goes on from (from); else one whose session had, before a
+  // later prompt (mark, which a rewind goes back to: a side request like a
+  // prompt suggestion, made from the history and then dropped by the
+  // client, is taken back); else one to start over in. That is the one
+  // that last started over with a conversation that starts the same way
+  // (Claude Code's auto mode classifier, again and again), and only when
+  // none does, one whose session can't go on, the one least worth keeping.
+  // A conversation that can go on isn't started over for a request that
+  // starts another way while the pool has room for one more (POOL): two
+  // kinds of request in turn don't wipe each other's sessions.
+  #pick(base, pool, messages, prefix, tools) {
+    const goesOn = (s) => Boolean(s) && messages.length > s.count + 1 && prefix[s.count] === s.hash &&
+      messages[s.count]?.role === "assistant" && messages.slice(s.count + 1).every((m) => m.role === "user")
+    const idle = pool.filter((c) => !c.turn)
+    // a vibe-acp with other tools is started again: its session is gone
+    const same = idle.filter((c) => c.sessionId && c.proc?.tools === tools.fingerprint)
+    let best = null
+    for (const c of same) {
+      if (goesOn(c.seen) && (!best || c.seen.count > best.from.count)) best = { conv: c, from: c.seen }
+    }
+    if (best) return best
+    for (const c of same) {
+      for (let i = c.marks.length - 1; i >= Math.max(1, c.marks.length - MARKS); i--) {
+        const m = c.marks[i]
+        if (!m.id || !goesOn(m.seen)) continue
+        if (!best || m.seen.count > best.from.count) best = { conv: c, from: m.seen, mark: i }
+        break
+      }
+    }
+    if (best) return best
+    const opening = openingOf(messages)
+    const alike = (c) => {
+      if (c.opening === null) return false
+      const n = Math.min(c.opening.length, opening.length)
+      return c.opening.slice(0, n) === opening.slice(0, n)
+    }
+    const rank = (c) => [alike(c) ? 0 : 1, c.proc?.tools === tools.fingerprint ? 0 : 1, c.seen ? 1 : 0, c.lasting(), c.used]
+    const order = (a, b) => {
+      const x = rank(a), y = rank(b)
+      for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] - y[i]
+      return 0
+    }
+    const c = idle.sort(order)[0]
+    if (c && (alike(c) || !c.seen || pool.length >= POOL)) return { conv: c, from: null }
+    let key = base
+    for (let n = 2; this.convs.has(key); n++) key = base + "#" + n
+    const conv = new Conv(this, key, base)
+    this.convs.set(key, conv)
+    return { conv, from: null }
+  }
+
   // handle answers one Anthropic Messages request with the account's key.
   async handle(body, { apiKey, effort = "", scope = "", signal } = {}) {
     const messages = Array.isArray(body.messages) ? body.messages : []
@@ -750,19 +843,19 @@ export class Bridge {
       }
     }
 
-    let key = hash(hash(apiKey) + "\n" + conversationKey(body, scope))
-    let conv = this.convs.get(key)
+    const base = hash(hash(apiKey) + "\n" + conversationKey(body, scope))
+    const pool = [...this.convs.values()].filter((c) => c.base === base)
+    const prefix = prefixHashes(messages)
     // a turn waiting on results this request doesn't carry was left: the
-    // client went on without it
-    if (conv?.turn?.waiting) conv.turn.cancel("the client went on without the tool results")
-    for (let n = 2; conv?.turn; n++) {
-      key = key.replace(/#\d+$/, "") + "#" + n
-      conv = this.convs.get(key)
+    // client went on without it (the same request again, or one with the
+    // turn's reply after its messages). A side request made from the same
+    // history meanwhile (Claude Code's /btw) leaves it be.
+    for (const c of pool) {
+      const t = c.turn
+      if (!t?.waiting || messages.length < t.messages.length || prefix[t.messages.length] !== hashMessages(t.messages)) continue
+      if (messages.length === t.messages.length || messages[t.messages.length]?.role === "assistant") t.cancel("the client went on without the tool results")
     }
-    if (!conv) {
-      conv = new Conv(this, key)
-      this.convs.set(key, conv)
-    }
+    const { conv, from, mark } = this.#pick(base, pool, messages, prefix, tools)
     conv.used = Date.now()
     // the conversation is taken now: a request that comes in while its
     // vibe-acp starts goes to another
@@ -774,18 +867,19 @@ export class Bridge {
         this.#room()
         await conv.spawn(apiKey, tools)
       }
+      // the session goes on from what it answered, or from what it had
+      // answered before a prompt of a side request (rewound to that), or
+      // starts over
+      let went = from && conv.sessionId && conv.seen === from ? from : null
+      if (!went && mark !== undefined && conv.marks[mark]?.seen === from && await conv.rewind(mark)) went = from
       let prompt
-      const seen = conv.seen
-      const fresh = !(conv.sessionId && seen && messages.length > seen.count + 1 &&
-        hashMessages(messages.slice(0, seen.count)) === seen.hash &&
-        messages[seen.count]?.role === "assistant" &&
-        messages.slice(seen.count + 1).every((m) => m.role === "user"))
-      if (fresh) {
+      if (went) {
+        prompt = nextPrompt(messages.slice(went.count + 1))
+        conv.wentOn = true
+      } else {
         await conv.openSession()
         prompt = freshPrompt(body, tools)
-      } else {
-        prompt = nextPrompt(messages.slice(seen.count + 1))
-        conv.wentOn = true
+        conv.opening = openingOf(messages)
       }
       if (tools.list.length) conv.agent = true
       if (model) await conv.setModel(model, apiKey)
@@ -793,6 +887,7 @@ export class Bridge {
       if (level) await conv.setOption("thinking", level)
       const turn = new Turn(this, conv, conv.sessionId, writer, messages, tools)
       conv.turn = turn
+      conv.marked(went)
       watch(turn, writer, signal)
       conv.proc.conn.request("session/prompt", { sessionId: conv.sessionId, prompt }).then(
         (r) => turn.finish(r),
