@@ -41,6 +41,7 @@ MCLAW_CHROME_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 | `blian_qwen38_flash` | Qwen3.8-Flash | 0.18 | 推理；并行工具调用实测 8/8 |
 | `blian_qwen38_max` | Qwen3.8-Max | 1.5 | 推理 |
 | `huoshan_glm_5_3` | GLM-5.3 | 3.5 | 推理 |
+| `moma_glm_5_2` | GLM-5.2 | 8.9 | 推理；登录后以账号实际目录为准 |
 | `blian_qwen37_plus` | Qwen3.7-Plus | 1.5 | 推理 |
 | `blian_qwen36_plus` | Qwen3.6-Plus | 1.0 | |
 | `blian_qwen35_plus` | Qwen3.5-Plus | 0.6 | 多模态 |
@@ -49,7 +50,7 @@ MCLAW_CHROME_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 | `vlm_huoshan_2_0_mini_thinking_vision` | Seed-2.0-Mini | 0.3 | 推理+视觉 |
 | `huoshan_deepseek_v4_1_flash` | DeepSeek-V4.1-Flash | 未知 | 计费表未列出 |
 
-`rate` 是 App 的 tokenRatio 计费倍率（如 flash 0.18×），不是美元价格。Qwen、DeepSeek 和 GLM-5.3 的上下文按 MClaw 实测结果逐模型声明（约 984K–1.05M），未确认的模型保留 200K，输出预算仍为 32K。调度时保留输出预算，实际能提交的输入以上游判定为准。
+`rate` 是 App 的 tokenRatio 计费倍率（如 flash 0.18×），不是美元价格。Qwen、DeepSeek 和 GLM-5.3 的上下文参考贡献者在 MClaw 的实测结果（约 984K–1.05M）。GLM-5.2 的 1M 和 Seed-2.0 的 262,144 是参考值，尚无 MClaw 精确上限。目录以外的模型默认 200K，输出预算为 32K，实际能提交的输入以上游判定为准。
 
 ## 用量
 

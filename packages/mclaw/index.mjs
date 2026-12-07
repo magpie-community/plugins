@@ -112,6 +112,15 @@ const MODELS = {
     tool_call: true,
     rate: 3.5,
   },
+  // GLM-5.2 不在 2026-11-04 的抓包快照里，但账号的 agent/list 里有它
+  // （magpie 调 models() 时动态拿到的；实测本机目录含 moma_glm_5_2），补进静态目录。
+  'moma_glm_5_2': {
+    name: 'GLM-5.2',
+    limit: { context: 1000000, output: 32000 },
+    reasoning: true,
+    tool_call: true,
+    rate: 8.9,
+  },
   'blian_qwen37_plus': {
     name: 'Qwen3.7-Plus',
     limit: { context: 983616, output: 32000 },
@@ -141,7 +150,7 @@ const MODELS = {
   },
   'vlm_huoshan_2_0_lite_thinking_vision': {
     name: 'Seed-2.0-Lite',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 262144, output: 32000 },
     reasoning: true,
     tool_call: true,
     modalities: { input: ['text', 'image'] },
@@ -149,7 +158,7 @@ const MODELS = {
   },
   'vlm_huoshan_2_0_mini_thinking_vision': {
     name: 'Seed-2.0-Mini',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 262144, output: 32000 },
     reasoning: true,
     tool_call: true,
     modalities: { input: ['text', 'image'] },

@@ -38,12 +38,12 @@ test('账号模型目录缺少静态条目时按模型补窗口，未知模型�
   const p = await MclawAuthPlugin({}, {})
   const config = {}
   await p.config(config)
-  expect(config.provider.mclaw.models.moma_glm_5_2).toBeUndefined()
+  expect(config.provider.mclaw.models.moma_glm_5_2.limit.context).toBe(1000000)
   const models = await p.provider.models({ models: {} }, { auth: authOf(TICKET_A) })
   expect(models.blian_qwen38_flash.limit).toEqual({ context: 983616, output: 32000 })
-  for (const id of codes.slice(1)) {
-    expect(models[id].limit).toEqual({ context: 200000, output: 32000 })
-  }
+  expect(models.vlm_huoshan_2_0_lite_thinking_vision.limit).toEqual({ context: 262144, output: 32000 })
+  expect(models.moma_glm_5_2.limit).toEqual({ context: 1000000, output: 32000 })
+  expect(models.new_account_model.limit).toEqual({ context: 200000, output: 32000 })
 })
 
 test('票过期（01000002）向外抛 expired', async () => {
