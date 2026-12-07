@@ -408,7 +408,10 @@ function renew(site, a, save, client) {
   // the spend is shared (renewing) only once the lock is held: magpie's
   // own renewal, holding it, then never waits on one waiting for it
   return inLock(client, site, async (stored) => {
-    if (stored?.type === "oauth" && stored.access && stored.refresh && stored.refresh !== a.refresh) return merged(a, stored)
+    // stored holds a token this host spent itself when its save failed
+    // (unsavedSignIns): a is newer then, and stored isn't taken
+    const spentHere = (r) => unsavedSignIns.has(site.id + "\n" + r) || renewed.has(site.id + "\n" + r)
+    if (stored?.type === "oauth" && stored.access && stored.refresh && stored.refresh !== a.refresh && !spentHere(stored.refresh)) return merged(a, stored)
     const done = renewed.get(key)
     if (done && Date.now() - done.at < KEEP_RENEWED_MS) return merged(a, done.next)
     return merged(a, await spend(site, a, save, key))

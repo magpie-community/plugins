@@ -25,6 +25,7 @@ afterEach(() => {
     h._internal.renewing.clear()
     h._internal.renewed.clear()
     h._internal.aheadHeld.clear()
+    h._internal.unsavedSignIns.clear()
   }
 })
 
@@ -145,4 +146,36 @@ test("magpie's own renewal (auth.refresh) takes no lock of the plugin's", async 
   expect(v.spent).toEqual(["r1"])
   expect(m.locks).toBe(0)
   expect(m.sets).toBe(0)
+})
+
+test("a sign-in this host renewed and couldn't save is not traded for the spent one the store still holds", async () => {
+  const v = vendor()
+  const m = magpie()
+  const client = m.client()
+  let refuse = true
+  const set = client.auth.set
+  client.auth.set = async (x) => {
+    if (refuse) throw new Error("disk full")
+    return set(x)
+  }
+  // WorkBuddy's tokens here live 30s, so each request finds its token due
+  const once = globalThis.fetch
+  globalThis.fetch = async (url, init) => {
+    const res = await once(url, init)
+    if (new URL(String(url)).pathname !== REFRESH || res.status !== 200) return res
+    const j = await res.json()
+    j.data.expiresIn = 30
+    return new Response(JSON.stringify(j))
+  }
+  const hooks = await hostA.WorkBuddyAuthPlugin({ client })
+  const opts = await hooks.auth.loader(async () => ({ ...m.stored }))
+  const send1 = await opts.fetch("https://copilot.tencent.com/v2/chat/completions", { method: "POST", body: "{}" })
+  expect(send1.status).toBe(200)
+  expect(m.stored.refresh).toBe("r1") // r2 never reached the store
+  hostA._internal.renewed.clear() // past the memo's few seconds
+  const send2 = await opts.fetch("https://copilot.tencent.com/v2/chat/completions", { method: "POST", body: "{}" })
+  expect(send2.status).toBe(200)
+  expect(v.spent).toEqual(["r1", "r2"])
+  expect(v.revoked).toBe(false)
+  refuse = false
 })
