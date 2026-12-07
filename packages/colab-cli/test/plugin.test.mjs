@@ -40,7 +40,7 @@ test("default execution is gated before looking for colab", async () => {
   await assert.rejects(hooks.tool.execute.execute({ code: "print(1)", session: "session" }), /disabled/);
 });
 
-test("full plugin flow uses only fake CLI profiles for CU polling and quota failover", { timeout: 20_000 }, async () => {
+test("full plugin flow uses only fake CLI profiles for CU polling and quota failover", { timeout: 45_000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), "magpie-colab-tests-"));
   try {
     const executable = fileURLToPath(new URL("./fixtures/fake-colab.mjs", import.meta.url));

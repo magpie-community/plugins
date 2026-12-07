@@ -3,9 +3,18 @@ import { ColabCli } from "./src/colab.mjs";
 import { AccountRouter } from "./src/router.mjs";
 import { dispatchConsoleTool } from "./src/console/mcp-server.mjs";
 import { startConsoleServer } from "./src/console/server.mjs";
+import { MultiAccountTokenStore } from "./src/console/token-store.mjs";
 
 const PROVIDER = "colab-cli";
 let activeConsoleServerPromise = null;
+
+function discoverConsoleAccountIds() {
+  try {
+    return new MultiAccountTokenStore().listAccounts().map((a) => a.id);
+  } catch {
+    return [];
+  }
+}
 
 function ensureConsoleServer(port) {
   if (!activeConsoleServerPromise) {
@@ -44,25 +53,41 @@ export const ColabCliPlugin = async (_input, options) => {
       maxConcurrency: 1,
       methods: [{
         type: "oauth",
-        label: "Register an existing Colab profile (no Google secrets)",
+        label: "Connect a Colab CLI account (auto-discovered or configured)",
         prompts: [{
           type: "text",
           key: "profileId",
-          message: "Configured Colab profile ID",
+          message: "Colab account ID (leave empty for default local colab-cli account, or enter a configured profile ID)",
         }],
         async authorize(inputs) {
-          const profile = config.accounts.find((account) => account.id === inputs?.profileId?.trim());
-          if (!profile) {
+          const requested = String(inputs?.profileId ?? "").trim();
+          const configured = config.accounts.find((account) => account.id === requested);
+          let resolvedId = configured?.id ?? "";
+          if (!resolvedId && config.accounts.length === 0) {
+            const discovered = discoverConsoleAccountIds();
+            if (!requested) {
+              resolvedId = discovered.includes("default") ? "default" : (discovered[0] ?? "");
+            } else if (discovered.includes(requested)) {
+              resolvedId = requested;
+            }
+            if (!resolvedId) {
+              const hint = discovered.length
+                ? `Available local colab-cli accounts: ${discovered.join(", ")}`
+                : "Sign in locally with `colab usage` (or configure `accounts` in plugin options)";
+              return { type: "failed", error: `No matching Colab account found. ${hint}` };
+            }
+          }
+          if (!resolvedId) {
             return { type: "failed", error: "Enter a profile ID from the plugin's accounts options" };
           }
           return {
             url: "",
             method: "auto",
-            instructions: "Registers only this profile's name. Authenticate Colab separately in its isolated directory using the configured auth method.",
+            instructions: "Links this local Colab account reference (no Google secrets are stored in Magpie).",
             async callback() {
               return {
                 type: "success", access: "", refresh: "", expires: 0,
-                accountId: profile.id, profileId: profile.id,
+                accountId: resolvedId, profileId: resolvedId,
               };
             },
           };
@@ -76,11 +101,43 @@ export const ColabCliPlugin = async (_input, options) => {
       }),
       async usage(getAuth) {
         const auth = await getAuth();
-        const id = auth?.profileId;
-        if (!config.accounts.some((account) => account.id === id)) {
+        const id = auth?.profileId || auth?.accountId;
+        if (!id) {
           return { error: "Configure and register a Colab profile ID", windows: [], signIn: "kept" };
         }
-        return router.usage(id, { signal: budget() });
+        if (config.accounts.some((account) => account.id === id)) {
+          return router.usage(id, { signal: budget() });
+        }
+        if (config.accounts.length === 0 && discoverConsoleAccountIds().includes(id)) {
+          const overview = await dispatchConsoleTool(
+            "colab_console_overview",
+            { account: id, refresh: true },
+            { bridgePath: config.consoleBridgePath },
+          );
+          const entry = overview?.accounts?.find((a) => a.id === id);
+          const ccu = entry?.overview?.ccu_info;
+          if (ccu?.ok && Number.isFinite(ccu.balance)) {
+            const bal = Number(ccu.balance.toFixed(2));
+            return {
+              user: id,
+              balance: `${bal.toFixed(2)} CU`,
+              signIn: "kept",
+              windows: [{
+                name: "Compute units",
+                balance: bal,
+                unit: "CU",
+                display: `${bal.toFixed(2)} CU remaining`,
+              }],
+            };
+          }
+          return {
+            user: id,
+            error: entry?.overview?.errors?.[0] || "Colab balance unavailable",
+            windows: [],
+            signIn: "kept",
+          };
+        }
+        return { error: "Configure and register a Colab profile ID", windows: [], signIn: "kept" };
       },
     },
     tool: {

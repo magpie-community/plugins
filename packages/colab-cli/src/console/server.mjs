@@ -34,22 +34,44 @@ function readJsonBody(req, maxBytes = 256 * 1024) {
   });
 }
 
-function sendJson(res, status, payload) {
+const LOOPBACK_ORIGIN_RE = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i;
+
+function corsHeadersFor(req) {
+  const origin = String(req.headers.origin || "");
+  if (origin === "null" || LOOPBACK_ORIGIN_RE.test(origin)) {
+    return {
+      "Access-Control-Allow-Origin": origin,
+      Vary: "Origin",
+    };
+  }
+  return {};
+}
+
+function sendJson(res, status, payload, extraHeaders = {}) {
   const body = JSON.stringify(payload);
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
     "Content-Length": Buffer.byteLength(body),
+    ...extraHeaders,
   });
   res.end(body);
 }
 
-function isAuthorized(req, token) {
-  const headerToken = String(req.headers["x-console-token"] || "");
-  if (token && headerToken === token) return true;
+function isAuthorized(req, urlObj, token) {
   const origin = String(req.headers.origin || "");
-  if (origin && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(origin)) {
+  // Always reject external non-loopback site origins, even if a token is supplied.
+  if (origin && origin !== "null" && !LOOPBACK_ORIGIN_RE.test(origin)) {
     return false;
+  }
+  const headerToken = String(req.headers["x-console-token"] || "");
+  const queryToken = String(urlObj?.searchParams?.get("token") || "");
+  const hasValidToken = Boolean(token && (headerToken === token || queryToken === token));
+  // Sandboxed iframes (e.g. Magpie magpie.page.service) send Origin: null and must present
+  // the per-session token injected into GET /.
+  if (origin === "null") {
+    return hasValidToken;
   }
   return true;
 }
@@ -79,13 +101,34 @@ export async function startConsoleServer({
   const server = http.createServer(async (req, res) => {
     const urlObj = new URL(req.url || "/", `http://${host}`);
     const pathname = urlObj.pathname;
+    const cors = corsHeadersFor(req);
+
+    if (req.method === "OPTIONS" && pathname.startsWith("/api/")) {
+      if (!Object.keys(cors).length) {
+        sendJson(res, 403, { ok: false, error: "Forbidden cross-origin preflight" });
+        return;
+      }
+      res.writeHead(204, {
+        ...cors,
+        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type, x-console-token",
+        "Access-Control-Max-Age": "600",
+      });
+      res.end();
+      return;
+    }
 
     if (req.method === "GET" && (pathname === "/" || pathname === "/index.html")) {
       try {
-        const html = fs.readFileSync(UI_HTML_PATH, "utf8");
+        const rawHtml = fs.readFileSync(UI_HTML_PATH, "utf8");
+        const tokenScript = `<script>window.__CONSOLE_TOKEN__=${JSON.stringify(bridgeToken)};</script>`;
+        const html = rawHtml.includes("</head>")
+          ? rawHtml.replace("</head>", `${tokenScript}\n</head>`)
+          : `${tokenScript}\n${rawHtml}`;
         res.writeHead(200, {
           "Content-Type": "text/html; charset=utf-8",
           "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
         });
         res.end(html);
       } catch (err) {
@@ -95,9 +138,15 @@ export async function startConsoleServer({
     }
 
     if (req.method === "GET" && pathname === "/api/events") {
+      if (!isAuthorized(req, urlObj, bridgeToken)) {
+        sendJson(res, 403, { ok: false, error: "Forbidden cross-origin request" });
+        return;
+      }
       res.writeHead(200, {
+        ...cors,
         "Content-Type": "text/event-stream; charset=utf-8",
         "Cache-Control": "no-cache",
+        "X-Content-Type-Options": "nosniff",
         Connection: "keep-alive",
       });
       res.write(`event: state\ndata: ${JSON.stringify(mgr.getSnapshot())}\n\n`);
@@ -119,12 +168,16 @@ export async function startConsoleServer({
     }
 
     if (req.method === "GET" && pathname === "/api/snapshot") {
-      sendJson(res, 200, mgr.getSnapshot());
+      if (!isAuthorized(req, urlObj, bridgeToken)) {
+        sendJson(res, 403, { ok: false, error: "Forbidden cross-origin request" });
+        return;
+      }
+      sendJson(res, 200, mgr.getSnapshot(), cors);
       return;
     }
 
     if (req.method === "POST" && pathname.startsWith("/api/")) {
-      if (!isAuthorized(req, bridgeToken)) {
+      if (!isAuthorized(req, urlObj, bridgeToken)) {
         sendJson(res, 403, { ok: false, error: "Forbidden cross-origin request" });
         return;
       }
@@ -132,7 +185,7 @@ export async function startConsoleServer({
       try {
         body = await readJsonBody(req);
       } catch (err) {
-        sendJson(res, 400, { ok: false, error: err?.message || "Bad request" });
+        sendJson(res, 400, { ok: false, error: err?.message || "Bad request" }, cors);
         return;
       }
 
@@ -146,16 +199,16 @@ export async function startConsoleServer({
                   triggerKeepAlive: Boolean(body.trigger_keepalive),
                 })
               : mgr.getSnapshot();
-            sendJson(res, 200, payload);
+            sendJson(res, 200, payload, cors);
             return;
           }
           case "/api/accounts/reload": {
             mgr.listAccounts();
-            sendJson(res, 200, mgr.getSnapshot());
+            sendJson(res, 200, mgr.getSnapshot(), cors);
             return;
           }
           case "/api/specs": {
-            sendJson(res, 200, await mgr.getSpecs(body.account || "auto"));
+            sendJson(res, 200, await mgr.getSpecs(body.account || "auto"), cors);
             return;
           }
           case "/api/keepalive": {
@@ -167,6 +220,7 @@ export async function startConsoleServer({
                 trigger: Boolean(body.trigger),
                 account: body.account || "",
               }),
+              cors,
             );
             return;
           }
@@ -178,48 +232,49 @@ export async function startConsoleServer({
                 account: body.account || "",
                 name: body.name || "",
               }),
+              cors,
             );
             return;
           }
           case "/api/queue/start": {
-            sendJson(res, 200, await mgr.startSniper(body));
+            sendJson(res, 200, await mgr.startSniper(body), cors);
             return;
           }
           case "/api/queue/stop": {
-            sendJson(res, 200, mgr.stopSniper());
+            sendJson(res, 200, mgr.stopSniper(), cors);
             return;
           }
           case "/api/queue/status": {
-            sendJson(res, 200, { ok: true, queue: mgr.getSnapshot().queue });
+            sendJson(res, 200, { ok: true, queue: mgr.getSnapshot().queue }, cors);
             return;
           }
           case "/api/proxy/status": {
-            sendJson(res, 200, await mgr.getProxyStatus());
+            sendJson(res, 200, await mgr.getProxyStatus(), cors);
             return;
           }
           case "/api/proxy/save": {
-            sendJson(res, 200, await mgr.saveProxyConfig(body));
+            sendJson(res, 200, await mgr.saveProxyConfig(body), cors);
             return;
           }
           case "/api/proxy/detect": {
-            sendJson(res, 200, await mgr.detectProxy());
+            sendJson(res, 200, await mgr.detectProxy(), cors);
             return;
           }
           case "/api/proxy/test": {
-            sendJson(res, 200, await mgr.testProxy(body));
+            sendJson(res, 200, await mgr.testProxy(body), cors);
             return;
           }
           default:
-            sendJson(res, 404, { ok: false, error: `Unknown endpoint: ${pathname}` });
+            sendJson(res, 404, { ok: false, error: `Unknown endpoint: ${pathname}` }, cors);
             return;
         }
       } catch (err) {
-        sendJson(res, 500, { ok: false, error: err?.message || String(err) });
+        sendJson(res, 500, { ok: false, error: err?.message || String(err) }, cors);
         return;
       }
     }
 
-    sendJson(res, 404, { ok: false, error: "Not found" });
+    sendJson(res, 404, { ok: false, error: "Not found" }, cors);
   });
 
   await new Promise((resolve, reject) => {

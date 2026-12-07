@@ -181,3 +181,118 @@ test("Standalone Console server, bridge.json, CSRF guard, MCP dispatch, and Magp
   const viaMagpie = JSON.parse(await fullHooks.tool.console_overview.execute({ refresh: false }));
   assert.equal(viaMagpie.summary.account_count, 3);
 });
+
+test("Console server supports Magpie sandboxed iframe (Origin: null + injected token) while rejecting external origins", async () => {
+  const { root, colabDir, dataDir } = makeFakeConfigDir();
+  const mgr = new ColabConsoleManager({
+    dataDir,
+    configDir: colabDir,
+    fetcher: makeMockFetcher(),
+    startTimers: false,
+  });
+  const srv = await startConsoleServer({ port: 0, manager: mgr, writeBridge: true });
+  try {
+    // GET / injects per-session token and never emits CORS headers
+    const pageRes = await fetch(`${srv.url}/`, { headers: { Origin: "null" } });
+    assert.equal(pageRes.status, 200);
+    assert.equal(pageRes.headers.get("access-control-allow-origin"), null);
+    const html = await pageRes.text();
+    assert.ok(html.includes(`window.__CONSOLE_TOKEN__=${JSON.stringify(srv.token)}`));
+
+    // OPTIONS preflight from sandboxed iframe succeeds
+    const preflight = await fetch(`${srv.url}/api/overview`, {
+      method: "OPTIONS",
+      headers: { Origin: "null", "Access-Control-Request-Headers": "content-type, x-console-token" },
+    });
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get("access-control-allow-origin"), "null");
+    assert.ok(preflight.headers.get("access-control-allow-headers").includes("x-console-token"));
+
+    // Sandboxed iframe without token is rejected
+    const noTokSnap = await fetch(`${srv.url}/api/snapshot`, { headers: { Origin: "null" } });
+    assert.equal(noTokSnap.status, 403);
+    const noTokPost = await fetch(`${srv.url}/api/overview`, {
+      method: "POST",
+      headers: { Origin: "null", "Content-Type": "application/json" },
+      body: JSON.stringify({ refresh: false }),
+    });
+    assert.equal(noTokPost.status, 403);
+
+    // Sandboxed iframe with token succeeds and echoes Access-Control-Allow-Origin: null
+    const okSnap = await fetch(`${srv.url}/api/snapshot`, {
+      headers: { Origin: "null", "x-console-token": srv.token },
+    });
+    assert.equal(okSnap.status, 200);
+    assert.equal(okSnap.headers.get("access-control-allow-origin"), "null");
+    const snapJson = await okSnap.json();
+    assert.equal(snapJson.summary.account_count, 3);
+
+    const okPost = await fetch(`${srv.url}/api/overview`, {
+      method: "POST",
+      headers: { Origin: "null", "Content-Type": "application/json", "x-console-token": srv.token },
+      body: JSON.stringify({ refresh: false }),
+    });
+    assert.equal(okPost.status, 200);
+    assert.equal(okPost.headers.get("access-control-allow-origin"), "null");
+
+    // SSE with ?token= succeeds for sandboxed iframe
+    const ac = new AbortController();
+    const sseRes = await fetch(`${srv.url}/api/events?token=${encodeURIComponent(srv.token)}`, {
+      headers: { Origin: "null" },
+      signal: ac.signal,
+    });
+    assert.equal(sseRes.status, 200);
+    assert.equal(sseRes.headers.get("access-control-allow-origin"), "null");
+    assert.ok((sseRes.headers.get("content-type") || "").includes("text/event-stream"));
+    ac.abort();
+
+    // External site is rejected EVEN WITH the valid token
+    const evilWithToken = await fetch(`${srv.url}/api/overview`, {
+      method: "POST",
+      headers: { Origin: "https://evil.example", "Content-Type": "application/json", "x-console-token": srv.token },
+      body: JSON.stringify({ refresh: false }),
+    });
+    assert.equal(evilWithToken.status, 403);
+  } finally {
+    await srv.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("ColabCliPlugin auth & usage auto-discover local colab-cli accounts when options.accounts is empty", async () => {
+  const { root, colabDir, dataDir } = makeFakeConfigDir();
+  const prevDir = process.env.COLAB_CLI_CONFIG_DIR;
+  process.env.COLAB_CLI_CONFIG_DIR = colabDir;
+  const mgr = new ColabConsoleManager({
+    dataDir,
+    configDir: colabDir,
+    fetcher: makeMockFetcher(),
+    startTimers: false,
+  });
+  const srv = await startConsoleServer({ port: 0, manager: mgr, writeBridge: true });
+  try {
+    const hooks = await ColabCliPlugin({}, { consoleBridgePath: mgr.bridgePath });
+    const method = hooks.auth.methods[0];
+    // Blank input auto-selects "default"
+    const defAuth = await (await method.authorize({ profileId: "" })).callback();
+    assert.equal(defAuth.accountId, "default");
+    assert.equal(defAuth.profileId, "default");
+    // Specific discovered account works
+    const alphaAuth = await (await method.authorize({ profileId: "alpha" })).callback();
+    assert.equal(alphaAuth.accountId, "alpha");
+    // Unknown account fails with discovered hint
+    const missing = await method.authorize({ profileId: "nonexistent" });
+    assert.equal(missing.type, "failed");
+    assert.ok(missing.error.includes("alpha"));
+    // auth.usage reports live CU balance from console bridge
+    const usage = await hooks.auth.usage(async () => ({ profileId: "alpha" }));
+    assert.equal(usage.user, "alpha");
+    assert.equal(usage.windows[0].balance, 222.92);
+    assert.equal(usage.windows[0].unit, "CU");
+  } finally {
+    if (prevDir === undefined) delete process.env.COLAB_CLI_CONFIG_DIR;
+    else process.env.COLAB_CLI_CONFIG_DIR = prevDir;
+    await srv.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
