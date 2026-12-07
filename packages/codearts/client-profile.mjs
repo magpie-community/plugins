@@ -1,35 +1,33 @@
 import { createHash, randomBytes } from "node:crypto"
+import { isIP } from "node:net"
+import os from "node:os"
 
-// Local reference snapshots, not a claim of gateway acceptance. The IDE preset
-// follows the AgentKernel path of CodeArts Agent 26.11.400 (not legacy chat).
-// Optional CLI identity fields are absent when the CLI did not provide them.
-const USER_AGENT = "ai-sdk/provider-utils/4.0.21 runtime/bun/1.4.4"
-const CLIENT_PROFILES = Object.freeze({
-  cli: Object.freeze({
-    "x-ot-client-type": "CLI", "x-ot-client-version": "26.11.21", "x-ot-function": "agent-tui",
-    "ide-name": null, "ide-version": null, "plugin-name": null, "plugin-version": null,
-    "user-agent": USER_AGENT,
-  }),
-  ide: Object.freeze({
-    "x-ot-client-type": "IDE", "x-ot-client-version": "26.11.400", "x-ot-function": "agent-general",
-    "ide-name": "VSCode", "ide-version": "26.11.400",
-    "plugin-name": "codemate_vscode", "plugin-version": "26.11.400", "user-agent": USER_AGENT,
-  }),
-})
-
-// Validate both plugin options and per-provider overrides before a loader can
-// read/refresh credentials. Inference uses these same resolved values.
-export function clientOptions(options = {}) {
-  const clientType = options.clientType ?? "cli"
-  const language = options.language ?? "zh-cn"
-  const clientIp = options.clientIp ?? "127.0.0.1"
-  if (clientType !== "cli" && clientType !== "ide") throw new TypeError("clientType must be cli or ide")
-  if (typeof language !== "string" || !language.trim() || typeof clientIp !== "string" || !clientIp.trim()) {
-    throw new TypeError("language and clientIp must be nonempty strings")
+function localClientIp() {
+  for (const entries of Object.values(os.networkInterfaces())) {
+    for (const entry of entries ?? []) {
+      if (entry.family === "IPv4" && !entry.internal) return entry.address
+    }
   }
-  // Also reject values Headers cannot transmit, before any credential work.
-  new Headers({ "x-language": language, "client-ip": clientIp })
-  return { clientType, language, clientIp }
+  return "127.0.0.1"
+}
+
+// Invalid configuration must not disable the provider or enter HTTP headers.
+export function clientOptions(options = {}, warn = console.warn) {
+  const defaults = { clientType: "cli", language: "zh-cn", clientIp: localClientIp() }
+  const resolved = { ...defaults }
+  for (const key of Object.keys(defaults)) {
+    const value = options?.[key]
+    if (value === undefined) continue
+    try {
+      // Headers can trim leading CR/LF; reject controls before normalization.
+      if (typeof value !== "string" || !value.trim() || !/^[\x20-\x7e]+$/.test(value) ||
+        (key === "clientType" && value !== "cli") || (key === "clientIp" && !isIP(value))) throw new TypeError()
+      resolved[key] = new Headers({ value }).get("value")
+    } catch {
+      warn(`codearts: invalid ${key}; using default`)
+    }
+  }
+  return resolved
 }
 
 const MASK48 = (1n << 48n) - 1n
@@ -205,8 +203,8 @@ export function createTurnState(namespace, { now = Date.now, ttl = 6 * 60 * 60 *
     resolve(messages, headers = new Headers()) {
       const at = now()
       for (const [key, turn] of turns) if (at - turn.touched >= ttl) turns.delete(key)
-      const explicit = headers.get("x-ot-session-id") || headers.get("user-session-id") || ""
-      if (explicit && !SESSION_ID.test(explicit)) throw new TypeError("Session header must be an OpenCode ses_ ID")
+      const explicit = [headers.get("x-ot-session-id"), headers.get("user-session-id")]
+        .find(value => value && SESSION_ID.test(value)) ?? ""
       const users = messages.flatMap((message, index) =>
         realUserMessage(message) && !toolImageContinuation(messages, index) ? [index] : [])
       const prefixKey = (index) => hash(`${namespace}\n${explicit}\n${canonicalMessages(messages.slice(0, index + 1))}`)
@@ -228,17 +226,19 @@ export function createTurnState(namespace, { now = Date.now, ttl = 6 * 60 * 60 *
   }
 }
 
-export function inferenceHeaders(clientType, turn, body, catalog, { language = "zh-cn", clientIp = "127.0.0.1", identityHeaders } = {}) {
-  clientOptions({ clientType, language, clientIp })
-  const profile = CLIENT_PROFILES[clientType]
+export function inferenceHeaders(turn, body, catalog, { language = "zh-cn", clientIp = localClientIp(), identityHeaders } = {}) {
   const model = catalog.find((row) => row.id === body.model)
   const name = model?.name ?? body.model
-  return Object.fromEntries(Object.entries({
-    ...Object.fromEntries(Object.entries(profile).map(([key, value]) => [key, value ?? identityHeaders?.get(key)])),
+  const identity = Object.fromEntries(["ide-name", "ide-version", "plugin-name", "plugin-version"]
+    .flatMap(key => identityHeaders?.get(key)?.trim() ? [[key, identityHeaders.get(key)]] : []))
+  return Object.fromEntries(new Headers({
+    ...identity,
+    "x-ot-client-type": "CLI", "x-ot-client-version": "26.11.21", "x-ot-function": "agent-tui",
     "x-ot-session-id": turn.sessionId, "user-session-id": turn.sessionId, "user-msg-id": turn.messageId,
-    "x-ot-trace-id": turn.traceId, "x-snap-traceid": turn.traceId, "x-ot-span-id": randomBytes(8).toString("hex"),
-    "created-time": new Date(turn.at).toISOString().replace(/\.\d+Z$/, "Z"),
+    "x-ot-parent-session-id": "",
+    "x-ot-trace-id": turn.traceId, "x-snap-traceid": randomBytes(16).toString("hex"), "x-ot-span-id": randomBytes(8).toString("hex"),
+    "created-time": new Date().toISOString(),
     "model-id": body.model, "model-name": /%[0-9a-f]{2}/i.test(name) ? name : encodeURIComponent(name),
     "X-Language": language, "client-ip": clientIp,
-  }).filter(([, value]) => value !== null && value !== undefined && value !== ""))
+  }))
 }

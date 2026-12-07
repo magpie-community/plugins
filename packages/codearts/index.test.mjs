@@ -6,7 +6,7 @@
 
 import test from "node:test"
 import assert from "node:assert/strict"
-import { createCipheriv } from "node:crypto"
+import { createCipheriv, createHash, createHmac } from "node:crypto"
 import fs from "node:fs"
 import http from "node:http"
 import net from "node:net"
@@ -1002,7 +1002,7 @@ test("loader signs each chat request with SDK-HMAC-SHA256 and sends it metered",
 
   const headers = new Headers(seen[0].init.headers)
   assert.match(headers.get("authorization"), /^SDK-HMAC-SHA256 Access=AK,/)
-  assert.equal(headers.get("lang"), "en")
+  assert.equal(headers.has("lang"), false)
   assert.match(headers.get("chat-id"), /^[0-9a-f]{32}$/)
   assert.match(headers.get("session-id"), /^[0-9a-f]{32}$/)
   assert.equal(headers.has("maas_type"), false)
@@ -1196,7 +1196,9 @@ const capBody = JSON.stringify({ error_code: "TM.00001041", error_msg: "并发�
 test("TM.00001041 as a 400 is retried, re-signed, until a session frees", async () => {
   const cred = await makeCred()
   let calls = 0
-  const fetcher = async () => {
+  const seen = []
+  const fetcher = async (url, init) => {
+    seen.push(new Headers(init.headers))
     calls += 1
     return calls <= 2 ? new Response(capBody, { status: 400 }) : sseResponse(okStream)
   }
@@ -1206,6 +1208,12 @@ test("TM.00001041 as a 400 is retried, re-signed, until a session frees", async 
   assert.equal(calls, 3)
   assert.equal(res.status, 200)
   assert.equal(await res.text(), okStream)
+  for (const name of ["x-ot-session-id", "user-msg-id", "x-ot-trace-id"]) {
+    assert.equal(new Set(seen.map(headers => headers.get(name))).size, 1)
+  }
+  for (const name of ["x-snap-traceid", "x-ot-span-id"]) {
+    assert.equal(new Set(seen.map(headers => headers.get(name))).size, 3)
+  }
 })
 
 test("TM.00001041 inside a 200 stream is retried too", async () => {
@@ -1415,34 +1423,58 @@ test("embeddedErrorStatus sorts the gateway's codes into what magpie acts on", (
   assert.equal(x.embeddedErrorStatus("InferHub.001001020.406"), 400)
 })
 
-test("every chat carries the agent's session headers: one session, a fresh trace per user turn", async () => {
+test("chat signs identity and empty parent, with turn IDs and request timestamps/traces", async () => {
   const cred = await makeCred()
   const seen = []
   const plugin = await CodeArtsAuthPlugin({ client: {} }, {
     fetch: async (url, init) => {
       const headers = new Headers(init.headers)
       const signedNames = headers.get("authorization").split("SignedHeaders=")[1].split(",")[0].split(";")
-      for (const name of ["user-agent", "x-ot-client-type", "x-ot-client-version", "x-ot-function", "x-language", "client-ip",
-        "x-ot-session-id", "user-session-id", "user-msg-id", "x-ot-trace-id", "x-snap-traceid", "x-ot-span-id", "created-time", "model-id", "model-name"]) {
-        assert.ok(signedNames.includes(name), `${name} participates in signing`)
-      }
-      const signed = await x.signRequestHuawei(cred.access_key_id, cred.secret_access_key, cred.security_token,
-        init.method, String(url), init.body, Object.fromEntries(signedNames.filter(name => name !== "host").map(name => [name, headers.get(name)])), headers.get("x-sdk-date"))
-      assert.equal(headers.get("authorization"), signed.get("Authorization"), "the transmitted headers and body reproduce the signature")
+      assert.deepEqual(signedNames, ["client-ip", "content-type", "created-time", "host", "model-id", "model-name",
+        "user-msg-id", "user-session-id", "x-language", "x-ot-client-type", "x-ot-client-version", "x-ot-function",
+        "x-ot-parent-session-id", "x-ot-session-id", "x-ot-span-id", "x-ot-trace-id", "x-sdk-content-sha256", "x-sdk-date",
+        "x-security-token", "x-snap-traceid"])
+      // Independent canonical request/HMAC, using the bytes actually sent.
+      const hash = value => createHash("sha256").update(value).digest("hex")
+      const target = new URL(url)
+      assert.equal(target.search, "")
+      const canonical = ["POST", `${target.pathname}/`, "",
+        ...signedNames.map(name => `${name}:${name === "host" ? target.host : headers.get(name)}`),
+        "", signedNames.join(";"), hash(init.body)].join("\n")
+      const signature = createHmac("sha256", cred.secret_access_key)
+        .update(`SDK-HMAC-SHA256\n${headers.get("x-sdk-date")}\n${hash(canonical)}`).digest("hex")
+      assert.equal(headers.get("authorization"), `SDK-HMAC-SHA256 Access=AK,SignedHeaders=${signedNames.join(";")},Signature=${signature}`)
+      assert.equal(headers.get("created-time"), new RealDate(at).toISOString())
       seen.push(headers)
       return sseResponse(okStream)
     },
   })
   const loaded = await plugin.auth.loader(async () => makeAuth(cred))
   const messages = [{ role: "user", content: "Read the file" }]
-  await (await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages }))).text()
-  messages.push(
-    { role: "assistant", content: null, tool_calls: [{ id: "call_1", type: "function", function: { name: "read", arguments: '{"path":"example.txt"}' } }] },
-    { role: "tool", tool_call_id: "call_1", content: "File contents" },
-  )
-  await (await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages }))).text()
-  messages.push({ role: "user", content: "Now summarize it" })
-  await (await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages }))).text()
+  const RealDate = Date
+  let at = Math.floor(Date.now() / 1000) * 1000 + 123
+  globalThis.Date = class extends RealDate {
+    constructor(...args) { super(...(args.length ? args : [at])) }
+    static now() { return at }
+  }
+  try {
+    const send = async () => {
+      const init = chatInit({ model: "GLM-5.2", messages })
+      init.headers = { ...init.headers, lang: "en" }
+      await (await loaded.fetch(CHAT_URL, init)).text()
+      at += 10
+    }
+    await send()
+    messages.push(
+      { role: "assistant", content: null, tool_calls: [{ id: "call_1", type: "function", function: { name: "read", arguments: '{"path":"example.txt"}' } }] },
+      { role: "tool", tool_call_id: "call_1", content: "File contents" },
+    )
+    await send()
+    messages.push({ role: "user", content: "Now summarize it" })
+    await send()
+  } finally {
+    globalThis.Date = RealDate
+  }
   const [a, b, c] = seen
   for (const headers of seen) {
     assert.match(headers.get("x-ot-session-id"), /^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/)
@@ -1450,12 +1482,96 @@ test("every chat carries the agent's session headers: one session, a fresh trace
     assert.equal(headers.get("user-session-id"), headers.get("x-ot-session-id"))
     assert.match(headers.get("user-msg-id"), /^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/)
     assert.match(headers.get("x-ot-trace-id"), /^[0-9a-f]{32}$/)
-    assert.equal(headers.get("x-snap-traceid"), headers.get("x-ot-trace-id"))
+    assert.match(headers.get("x-snap-traceid"), /^[0-9a-f]{32}$/)
+    assert.notEqual(headers.get("x-snap-traceid"), headers.get("x-ot-trace-id"))
+    assert.equal(headers.get("x-ot-parent-session-id"), "")
+    assert.equal(headers.get("user-agent"), "ai-sdk/provider-utils/4.0.21 runtime/bun/1.4.4")
+    assert.equal(headers.has("lang"), false)
   }
-  for (const name of ["user-msg-id", "x-ot-trace-id", "x-snap-traceid"]) {
+  for (const name of ["user-msg-id", "x-ot-trace-id"]) {
     assert.equal(b.get(name), a.get(name), `${name} is reused for tool continuations`)
     assert.notEqual(c.get(name), a.get(name), `${name} rotates for a new user message`)
   }
+  for (const name of ["x-snap-traceid", "x-ot-span-id", "created-time"]) {
+    assert.equal(new Set(seen.map(headers => headers.get(name))).size, 3, `${name} changes each request`)
+  }
+})
+
+test("invalid plugin/provider options warn and fall back; valid provider options override", async () => {
+  const warnings = []
+  const originalWarn = console.warn
+  console.warn = message => warnings.push(message)
+  try {
+    const cred = await makeCred()
+    const seen = []
+    const plugin = await CodeArtsAuthPlugin({}, {
+      clientType: "ide", language: "bad\r\nheader", clientIp: "not-an-ip",
+      fetch: async (url, init) => { seen.push(new Headers(init.headers)); return sseResponse(okStream) },
+    })
+    assert.equal(warnings.length, 3)
+    const defaults = await plugin.auth.loader(async () => makeAuth(cred), {
+      options: { clientType: "bad", language: "\n", clientIp: 123 },
+    })
+    assert.equal(warnings.length, 6)
+    await (await defaults.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [] }))).text()
+    assert.equal(seen[0].get("x-ot-client-type"), "CLI")
+    assert.equal(seen[0].get("x-language"), "zh-cn")
+    const override = await plugin.auth.loader(async () => makeAuth(cred), {
+      options: { clientType: "cli", language: "en-us", clientIp: "192.0.2.42" },
+    })
+    const init = chatInit({ model: "GLM-5.2", messages: [] })
+    init.headers = { ...init.headers, "ide-name": " Host IDE ", "ide-version": "", "plugin-name": "", "plugin-version": "3.4" }
+    await (await override.fetch(CHAT_URL, init)).text()
+    assert.equal(seen[1].get("x-language"), "en-us")
+    assert.equal(seen[1].get("client-ip"), "192.0.2.42")
+    assert.equal(seen[1].get("ide-name"), "Host IDE")
+    assert.equal(seen[1].get("plugin-version"), "3.4")
+    assert.equal(seen[1].has("ide-version"), false)
+    assert.equal(seen[1].has("plugin-name"), false)
+    assert.match(seen[1].get("authorization"), /SignedHeaders=[^,]*ide-name;/)
+    assert.match(seen[1].get("authorization"), /SignedHeaders=[^,]*plugin-version;/)
+    assert.equal(warnings.length, 6)
+    await plugin.auth.loader(async () => makeAuth(cred), { options: { clientType: null, language: null, clientIp: null } })
+    assert.equal(warnings.length, 9)
+    assert.ok(warnings.every(message => /^codearts: invalid (clientType|language|clientIp); using default$/.test(message)))
+  } finally {
+    console.warn = originalWarn
+  }
+})
+
+test("turn state is shared by one account's loaders and isolated from another account", async () => {
+  const cred = await makeCred()
+  const seen = []
+  const plugin = await CodeArtsAuthPlugin({}, { fetch: async (url, init) => {
+    seen.push(new Headers(init.headers))
+    return sseResponse(okStream)
+  } })
+  const a = await plugin.auth.loader(async () => makeAuth(cred))
+  const again = await plugin.auth.loader(async () => makeAuth(cred))
+  const b = await plugin.auth.loader(async () => makeAuth({ ...cred, access_key_id: "AKB", session_id: "b".repeat(32) }))
+  for (const loaded of [a, again, b]) {
+    await (await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [{ role: "user", content: "Same input" }] }))).text()
+  }
+  for (const name of ["x-ot-session-id", "user-msg-id", "x-ot-trace-id"]) {
+    assert.equal(seen[0].get(name), seen[1].get(name))
+    assert.notEqual(seen[0].get(name), seen[2].get(name))
+  }
+})
+
+test("non-chat requests keep their original unsigned session headers and language", async () => {
+  const cred = await makeCred()
+  let headers
+  const plugin = await CodeArtsAuthPlugin({}, { fetch: async (url, init) => {
+    headers = new Headers(init.headers)
+    return new Response("{}")
+  } })
+  const loaded = await plugin.auth.loader(async () => makeAuth(cred))
+  await loaded.fetch(CHAT_URL, { method: "GET" })
+  assert.equal(headers.get("x-ot-parent-session-id"), "")
+  assert.equal(headers.get("lang"), "en")
+  assert.equal(headers.get("user-agent"), "ai-sdk/provider-utils/4.0.21 runtime/bun/1.4.4")
+  assert.equal(headers.get("authorization").split("SignedHeaders=")[1].split(",")[0],
+    "host;x-sdk-content-sha256;x-sdk-date;x-security-token")
 })
 
 const signedCred = { access_key_id: "AK", secret_access_key: "SK", security_token: "ST" }

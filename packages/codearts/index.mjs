@@ -213,8 +213,7 @@ const SESSION_HEADER = "x-ot-session-id"
 // lowercased>`; Bun's navigator.userAgent is `Bun/1.4.4`. What the plugin's
 // fetch sends never carries the caller's: Huawei's WAF answers
 // `magpie/<version>` (and `opencode/…`) with 403 `TM.00000001`.
-// Chat profile requests sign this explicit value; non-chat requests retain the
-// existing post-signing fallback below.
+// The SDK adds this value after signing, for chat and non-chat requests.
 const CHAT_USER_AGENT = "ai-sdk/provider-utils/4.0.21 runtime/bun/1.4.4"
 // What Huawei's gateway answers a request its WAF refused (`网络繁忙，请稍后重试`),
 // as a 403: the request was turned away, not the sign-in.
@@ -574,9 +573,7 @@ async function signRequestHuawei(ak, sk, securityToken, method, urlStr, body, ex
   headers.set("x-sdk-content-sha256", payloadHash)
   headers.set("x-security-token", securityToken)
   if (extraHeaders !== undefined) {
-    // Sign the transport's exact normalized names and values, including mixed
-    // case X-Language; never sign a name that is later changed by Headers.
-    for (const [k, v] of new Headers(extraHeaders)) if (v !== "") headers.set(k, v)
+    for (const [k, v] of Object.entries(extraHeaders)) headers.set(k, v)
   }
   if (method.toUpperCase() !== "GET") headers.set("content-type", "application/json")
 
@@ -2029,7 +2026,7 @@ async function signedFetch(cred, input, init, context) {
   // Hash the original history before shortening tool names or shaping thinking.
   const isChat = typeof parsed?.model === "string" && Array.isArray(parsed.messages)
   const turn = isChat ? (context.turns ??= createTurnState(context.sessionId)).resolve(parsed.messages, baseHeaders) : null
-  const chat = prepareChatBody(parsed, { ...context, station: stationOf(cred).id, headers: baseHeaders })
+  const chat = prepareChatBody(parsed, { ...context, station: stationOf(cred).id })
   if (chat) body = utf8(JSON.stringify(chat.body))
   const model = upstreamModelId(parsed?.model)
   let extra = isBenefitModel(model, context.state) ? { maas_type: "benefit" } : undefined
@@ -2037,11 +2034,14 @@ async function signedFetch(cred, input, init, context) {
 
   let active = cred
   const send = async () => {
-    const identity = turn ? inferenceHeaders(context.clientType ?? "cli", turn, chat.body, CATALOG, { ...context, identityHeaders: baseHeaders }) : {}
+    const identity = turn ? inferenceHeaders(turn, chat.body, CATALOG, { ...context, identityHeaders: baseHeaders }) : {}
     const signed = await signFor(active, method, url, body, { ...extra, ...identity })
     const headers = new Headers(baseHeaders)
     // The body may have been reshaped: the transport counts it again.
     headers.delete("content-length")
+    if (turn) {
+      for (const name of ["ide-name", "ide-version", "plugin-name", "plugin-version"]) headers.delete(name)
+    }
     signed.forEach((value, key) => headers.set(key, value))
     headers.set("Chat-Id", context.chatId)
     headers.set("Session-Id", context.sessionId)
@@ -2051,10 +2051,11 @@ async function signedFetch(cred, input, init, context) {
       headers.set("x-ot-trace-id", randomHex(16))
       headers.set("x-ot-span-id", randomHex(8))
       headers.set("x-snap-traceid", randomHex(16))
+      headers.set("x-ot-parent-session-id", "")
+      headers.set("lang", "en")
     }
-    headers.delete("x-ot-parent-session-id")
-    headers.set("lang", "en")
-    if (!turn) headers.set("user-agent", CHAT_USER_AGENT)
+    if (turn) headers.delete("lang")
+    headers.set("user-agent", CHAT_USER_AGENT)
     return context.fetcher(url, {
       ...init,
       method,
@@ -3998,11 +3999,7 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
 
       // Every request the account makes is signed here.
       async loader(getAuth, provider = {}) {
-        const clientProfile = clientOptions({
-          clientType: provider?.options?.clientType ?? profile.clientType,
-          clientIp: provider?.options?.clientIp ?? profile.clientIp,
-          language: provider?.options?.language ?? profile.language,
-        })
+        const clientProfile = clientOptions({ ...profile, ...provider?.options })
         let account = await getAuth()
         let cred = credentialOf(account)
         if (!cred?.access_key_id || !cred?.secret_access_key) return {}
