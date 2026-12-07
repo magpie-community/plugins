@@ -355,16 +355,18 @@ deliberately blunt:
   filling the missing part in from the account's current cards would ask a
   *different* card at the old operation id, which spends a second card.
 
-Only an answer that says `state: "used"`, names this card, this operation and
-this workspace, **and** names the windows it cleared is a success; the vendor's
-console checks the same five things. A reset that names no window is not a
-reset. A click reads that success from two places only: the answer to its own
-spend, or the operation record read at the start of the click. It never decides
-"settled" from a record consulted after a refusal, because a wrong guess there
-is what spends the next card. The cost is one extra click when an answer was
-lost: that click reports unconfirmed, and the click after it reads the record.
-That read settles the operation; it re-asks the same card only when the control
-plane never received it, and it never reaches for a different card.
+Only an answer that says `state: "used"` and names this card, this operation and
+this workspace is a success. The vendor's console also asks for `windows`, but a
+card it has marked used is spent whether or not the answer lists what cleared;
+treating a missing list as "not settled" would leave the record, and every later
+use, blocked. The windows are reported when the answer carries them. A click
+reads that success from two places only: the answer to its own spend, or the
+operation record read at the start of the click. It never decides "settled" from
+a record consulted after a refusal, because a wrong guess there is what spends
+the next card. The cost is one extra click when an answer was lost: that click
+reports unconfirmed, and the click after it reads the record. That read settles
+the operation; it re-asks the same card only when the control plane never
+received it, and it never reaches for a different card.
 
 One spend runs at a time, across the window's host and a command line's, so two
 clicks cannot both spend a card. A second click inside the same host, for the
@@ -471,10 +473,13 @@ magpie 每跑一次 `magpie quota action` 都是一个独立的插件宿主进�
   却沿用旧的操作号，于是又花掉一张。
 
 只有同时满足 `state: "used"` **且** `cardId`、`operationId`、`workspaceId` 三项
-都对得上，才算成功（官方控制台校验的也是这四项）。一次点击只在两个地方认定成功：
-它自己那笔花卡请求的回答，或者点击开头读到的操作记录。**它绝不在拒绝之后回头补
-读记录来判定已结算**——在那里猜错一次，下一次点击就会花掉第二张卡。代价是答复丢
-失时要多点一次：那一次报「未确认」，再下一次读记录结算，全程不多花卡。
+都对得上，才算成功（官方控制台校验的也是这四项）。官方控制台还要求 `windows`
+非空，但卡已经被标成 used 时，缺 `windows` 只是没列出清了哪几个窗口；把它当成
+未结算会让记录和之后的用卡一直卡住。有 `windows` 时照实转述。一次点击只在两个
+地方认定成功：它自己那笔花卡请求的回答，或者点击开头读到的操作记录。**它绝不在
+拒绝之后回头补读记录来判定已结算**——在那里猜错一次，下一次点击就会花掉第二张
+卡。代价是答复丢失时要多点一次：那一次报「未确认」，再下一次读记录结算，全程不
+多花卡。
 
 同一时间只允许一笔在跑，跨窗口宿主和命令行宿主都成立，所以两次点击不会各花一张
 卡。同一个宿主里、同一个账号的第二次点击，直接拿到第一次的结果，不另起一笔；其余

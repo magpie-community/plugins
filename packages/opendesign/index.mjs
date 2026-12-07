@@ -366,7 +366,7 @@ function said(body, fallback) {
   const raw = body?.error?.message ?? body?.message ?? body?.error ?? body?.__text
   const s = typeof raw === "string" ? scrub(raw.trim()) : ""
   if (!s || s.startsWith("<")) return fallback
-  const code = SAID_CODES[s]
+  const code = Object.hasOwn(SAID_CODES, s) ? SAID_CODES[s] : null
   if (code) return `${code[0]} · ${code[1]} (${s})`
   return s.length > 300 ? s.slice(0, 300) + "…" : s
 }
@@ -452,15 +452,17 @@ async function waitForDevice(d, { signal, sleep: nap = sleep } = {}) {
 // ---- shaping the readings ----------------------------------------------------
 
 // The workspace whose allowance is shown; a personal account has one.
-async function workspaceOf(controlKey, { signal } = {}) {
+// `selected` chooses the workspace the console's reset page acts on
+// (`workspaceId`); the default keeps the app's active workspace for the
+// allowance read (`activeWorkspaceId`), as it did before reset cards used it.
+async function workspaceOf(controlKey, { signal, selected = false } = {}) {
   const r = await api(CONTROL, "/api/v1/workspaces/current", { key: controlKey, signal })
   if (!r.ok) throw new Error(`the workspaces read answered ${r.status} (${said(r.body, "unauthorized")})`)
-  // `workspaceId` is the workspace the reset page itself acts on; the app's
-  // `activeWorkspaceId` can be a different one after switching in the console.
-  // Fall back to it only for an older answer that omits the selected id.
-  const id = text(r.body?.workspaceId) || text(r.body?.activeWorkspaceId)
+  const active = text(r.body?.activeWorkspaceId)
+  const chosen = text(r.body?.workspaceId)
+  const id = selected ? (chosen || active) : (active || chosen)
   if (!id) throw new Error("the account has no active workspace")
-  return { id, tier: text(r.body?.personalMembershipTier) }
+  return { id, activeId: active || chosen, selectedId: chosen || active, tier: text(r.body?.personalMembershipTier) }
 }
 
 // credits() shows the plan's credits short: whole below five figures, then
@@ -894,12 +896,13 @@ async function readOperation(controlKey, op, { signal } = {}) {
 }
 
 // usedBy says whether a body is the answer to this spend. The vendor's own
-// console checks the same five things; a body naming another card or another
-// operation, or one that cleared no window, is not evidence that this card was
-// spent. A reset with no window is not a reset.
+// console checks the same four things; a body naming another card or another
+// operation, or one that names another workspace, is not evidence that this
+// card was spent. `windows` only says what was cleared: a card the vendor has
+// marked used is spent whether or not the answer lists them, and refusing that
+// answer would leave the record unsettled forever.
 function usedBy(body, { cardId, operationId, workspaceId }) {
   return text(body?.state) === USED
-    && Array.isArray(body?.windows) && body.windows.length > 0
     && text(body?.cardId) === cardId
     && text(body?.operationId) === operationId
     && text(body?.workspaceId) === workspaceId
@@ -1218,14 +1221,16 @@ export const OpenDesignAuthPlugin = async (input) => {
   // file does the same job; this only saves the round trip.
   const running = new Map()
 
-  // the account's workspace, one read for a while
+  // the account's workspace, one read for a while; `id` is the active one
+  // (billing), `selectedId` the one the reset page acts on
   const workspaces = new Map()
   const workspace = async (controlKey) => {
     const had = workspaces.get(controlKey)
-    if (had && Date.now() - had.at < 10 * 60_000) return had.id
-    const { id } = await workspaceOf(controlKey)
-    workspaces.set(controlKey, { id, at: Date.now() })
-    return id
+    if (had && Date.now() - had.at < 10 * 60_000) return had
+    const { activeId, selectedId, tier } = await workspaceOf(controlKey)
+    const row = { id: activeId || selectedId, selectedId: selectedId || activeId, tier, at: Date.now() }
+    workspaces.set(controlKey, row)
+    return row
   }
 
   // usage is magpie's own hook: the plan, the wallet, and the Design Plan's
@@ -1241,7 +1246,8 @@ export const OpenDesignAuthPlugin = async (input) => {
     }
     const signal = AbortSignal.timeout(30_000)
     try {
-      const id = await workspace(controlKey)
+      const ws = await workspace(controlKey)
+      const id = ws.id
       const preflight = await api(CONTROL, `/api/v1/workspaces/${encodeURIComponent(id)}/billing/preflight`, { key: controlKey, signal })
       if (preflight.status === 401 || preflight.status === 403) {
         return { windows: [], error: "Open Design refused the account sign-in — sign in again. · Open Design 拒绝了这个账号的登录，请重新登录。", signIn: "expired" }
@@ -1303,11 +1309,11 @@ export const OpenDesignAuthPlugin = async (input) => {
         out.error = scrub(String(e?.message ?? e)).slice(0, 300)
       }
       if (cardActions) {
-        const first = cardToSpend(cards);
+        const first = cardToSpend(cards)
         const use = carried
           ? { id: settleActionId(carried), label: SETTLE_LABEL, confirm: SETTLE }
           : first
-            ? { id: useActionId(first.id, id), label: LABEL, confirm: confirmText(cards.length, first) }
+            ? { id: useActionId(first.id, ws.selectedId), label: LABEL, confirm: confirmText(cards.length, first) }
             : null
         out.actions = [...(use ? [use] : []), { id: HELP, label: HELP_LABEL }]
       }
@@ -1467,17 +1473,28 @@ export const OpenDesignAuthPlugin = async (input) => {
 
       // the workspace is read again here rather than taken from usage's cache:
       // this id is the target of something that cannot be undone, and an
-      // account's active workspace can change between two readings. A resumed
-      // spend keeps the workspace it was started at, because an answer is only
-      // this spend's if the workspace matches.
-      const workspaceId = carried?.workspaceId || (await workspaceOf(controlKey, { signal: bound })).id
+      // account's selected workspace can change between two readings. A
+      // resumed spend keeps the workspace it was started at, because an answer
+      // is only this spend's if the workspace matches. The fresh read also
+      // refreshes the cache, so a reading after a refusal names this workspace
+      // and the next click can match.
+      const fresh = carried ? null : await workspaceOf(controlKey, { signal: bound, selected: true })
+      const workspaceId = carried?.workspaceId || fresh.id
+      if (fresh) {
+        workspaces.set(controlKey, {
+          id: fresh.activeId || fresh.selectedId,
+          selectedId: fresh.selectedId || fresh.activeId,
+          tier: fresh.tier,
+          at: Date.now(),
+        })
+      }
       // a resumed spend re-asks the card the record names whether or not the
       // vendor still lists it: the vendor is the one that knows if it is spent,
       // and asking about it is the only way to find out
       const cardId = carried?.cardId || cardToSpend(await cardsOf(controlKey, "available", { signal: bound }))?.id
       if (!cardId) throw new Error("This account has no reset card to spend. · 这个账号没有可用的重置卡。")
       if (expectedId && !settleOnly && useActionId(cardId, workspaceId) !== expectedId) {
-        throw new Error("The card this confirmation named is not the one that would be spent now, so nothing was spent. · 这次确认的卡已不是当前会花的那张，没有花掉任何卡。")
+        throw new Error("The card or workspace this confirmation named is not the one that would be spent now, so nothing was spent. · 这次确认的卡或工作区已不是当前会花的那个，没有花掉任何卡。")
       }
 
       const operationId = carried?.operationId || randomUUID()

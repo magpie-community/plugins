@@ -237,7 +237,7 @@ test("only this card, this operation and this workspace is evidence of a spend",
   assert.equal(usedBy(used("op-9", "c2", "w1"), mine), false)
   assert.equal(usedBy(used("op-1", "c2", "w9"), { ...mine, workspaceId: "w1" }), false, "another workspace is not this spend")
   assert.equal(usedBy({ ...used("op-1", "c2", "w1"), state: "pending" }, mine), false)
-  assert.equal(usedBy({ ...used("op-1", "c2", "w1"), windows: [] }, mine), false, "a reset that cleared no window is not a reset")
+  assert.equal(usedBy({ ...used("op-1", "c2", "w1"), windows: [] }, mine), true, "a used card is spent even when the answer lists no windows")
   assert.equal(usedBy(null, mine), false)
 })
 
@@ -247,6 +247,7 @@ test("a business code is said as a sentence, not left as a code", () => {
   assert.match(said({ error: "reset_card_use_limit_reached" }, "fallback"), /use limit/)
   assert.match(said({ error: "subscription_inactive" }, "fallback"), /subscription is inactive/)
   assert.equal(said({ error: "unauthorized" }, "fallback"), "unauthorized")
+  assert.equal(said({ error: "constructor" }, "fallback"), "constructor")
   assert.equal(said({ error: "<html>" }, "fallback"), "fallback")
 })
 
@@ -729,6 +730,66 @@ test("the workspace a spend targets is the one the console selected, not its ope
   }
   await hooks.auth.action(signedIn, {}, { id: "use-reset" })
   assert.equal(spends().at(-1).body.workspaceId, "w2")
+})
+
+test("usage bills the active workspace but binds the action to the selected one", async () => {
+  wire()
+  const inner = globalThis.fetch
+  globalThis.fetch = async (url, init = {}) => {
+    if (String(url).endsWith("/api/v1/workspaces/current")) {
+      return json(200, { workspaceId: "w2", activeWorkspaceId: "w1" })
+    }
+    return inner(url, init)
+  }
+  const hooks = await plugin()
+  const u = await hooks.auth.usage(signedIn)
+  assert.match(calls.find((c) => c.url.includes("/billing/preflight")).url, /\/workspaces\/w1\/billing\/preflight/)
+  await hooks.auth.action(signedIn, {}, { id: u.actions[0].id })
+  assert.equal(spends().at(-1).body.workspaceId, "w2")
+})
+
+test("a workspace change is refused once, then the re-read targets the new one", async () => {
+  wire()
+  let current = { activeWorkspaceId: "w1" }
+  const inner = globalThis.fetch
+  globalThis.fetch = async (url, init = {}) => {
+    if (String(url).endsWith("/api/v1/workspaces/current")) return json(200, current)
+    return inner(url, init)
+  }
+  const hooks = await plugin()
+  const first = await hooks.auth.usage(signedIn)
+  const bound = first.actions[0].id
+  current = { activeWorkspaceId: "w2", workspaceId: "w2" }
+  await assert.rejects(() => hooks.auth.action(signedIn, {}, { id: bound }), /card or workspace/)
+  assert.equal(spends().length, 0)
+  const second = await hooks.auth.usage(signedIn)
+  assert.notEqual(second.actions[0].id, bound)
+  await hooks.auth.action(signedIn, {}, { id: second.actions[0].id })
+  assert.equal(spends().at(-1).body.workspaceId, "w2")
+})
+
+test("a bound use clicked while a reset is waiting spends nothing", async () => {
+  const dir = newDir()
+  wire()
+  const hooks = await OpenDesignAuthPlugin({ magpie: { cardActions: true }, stateDirectory: dir })
+  const u = await hooks.auth.usage(signedIn)
+  const bound = u.actions[0].id
+  writeFileSync(join(dir, "opendesign-reset-pending.json"), JSON.stringify({ pending: [{ ids: ["a@b.c"], cardId: "c2", operationId: "9f1c2b3a-4d5e-4f60-8a7b-1c2d3e4f5a6b", workspaceId: "w1", at: Date.now() }] }, null, 1))
+  await assert.rejects(() => hooks.auth.action(signedIn, {}, { id: bound }), /earlier reset is waiting/)
+  assert.equal(spends().length, 0)
+})
+
+test("a bound settle naming a different waiting record is refused", async () => {
+  const dir = newDir()
+  const file = join(dir, "opendesign-reset-pending.json")
+  writeFileSync(file, JSON.stringify({ pending: [{ ids: ["a@b.c"], cardId: "c2", operationId: "9f1c2b3a-4d5e-4f60-8a7b-1c2d3e4f5a6b", workspaceId: "w1", at: Date.now() }] }, null, 1))
+  wire({ cards: [] })
+  const hooks = await OpenDesignAuthPlugin({ magpie: { cardActions: true }, stateDirectory: dir })
+  const u = await hooks.auth.usage(signedIn)
+  const bound = u.actions[0].id
+  writeFileSync(file, JSON.stringify({ pending: [{ ids: ["a@b.c"], cardId: "c3", operationId: "0f1c2b3a-4d5e-4f60-8a7b-1c2d3e4f5a6b", workspaceId: "w1", at: Date.now() }] }, null, 1))
+  await assert.rejects(() => hooks.auth.action(signedIn, {}, { id: bound }), /not the one waiting/)
+  assert.equal(spends().length, 0)
 })
 
 test("a bound use that no longer names the card that would be spent is refused", async () => {
