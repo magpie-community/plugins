@@ -177,26 +177,15 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
   // reads keep — so flipping one applies without a re-sign-in. A factory
   // option of the same name is the fallback for hosts and tests without the
   // host's option read.
-  // 布尔与字符串走两条通道：宿主的 optionValues 只透传 boolean（字符串一律
-  // 读成 false，见 host optionValues 的 typeof own[o.key] === "boolean"），
-  // 所以字符串选项必须落到工厂参数——magpie 从 plugins.json 把它原样带来
-  // （2026-12-06 实测：host 读数是 false，工厂参数里才有真值）。布尔选项照旧信宿主。
   const opt = (key, fallback) => {
-    const fromFactory = () => {
-      const v = options?.[key]
-      if (typeof v === "boolean") return v
-      if (typeof v === "string" && v.trim()) return v.trim()
-      return undefined
-    }
-    const declaredString = typeof fallback === "string"
     try {
       const v = magpie?.option?.(PROVIDER_ID, key)
-      if (typeof v === "boolean" && !declaredString) return v
-      if (typeof v === "string" && v.trim()) return v.trim()
+      if (typeof v === "boolean") return v
     } catch {
       /* older host */
     }
-    return fromFactory() ?? fallback
+    if (typeof options?.[key] === "boolean") return options[key]
+    return fallback
   }
   const createKeyOn = () => opt("create_key", true)
   const pruneOn = () => opt("prune_keys", true)
@@ -519,7 +508,7 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
           const data = user?.data ?? {}
           const username = firstNonEmpty(data.name, data.username, data.nickname, data.phone, data.email)
           // 登录窗口从一次性干净 profile 开始（无旧凭据），token 必然属于这次
-          // 登录的账号；不再需要 expect_username 逐次配置。
+          // 登录的账号。
           // 如果账号段读不出，拿 token 的指纹兜底：保证两账号前缀永远不撞。
           const accountIdent = username || `anon-${fingerprint(token).slice(0, 8)}`
           const apiKey = await ensureKey(token, accountIdent, {

@@ -26,6 +26,34 @@ let pageTargetUrl = ""
 const session = process.env.FAKE_BROWSER_SESSION || ""
 let connected = false
 
+// Every launch appends one JSON line: which --user-data-dir it was given, and
+// whether a uaa-token cookie row already existed in that profile's store at
+// startup (before this process wrote anything). The sign-in tests read this
+// to prove the login window runs in a fresh profile — on the pre-fix code the
+// window was handed the kept renewal profile, whose startup line carries
+// "preexistingCookie":true.
+try {
+  appendFileSync(
+    join(profilePath, "launches.jsonl"),
+    `${JSON.stringify({
+      headless,
+      preexistingCookie: (() => {
+        try {
+          const { Database } = require("bun:sqlite")
+          const db = new Database(join(profilePath, "Default", "Cookies"), { readonly: true })
+          const row = db
+            .query("SELECT value FROM cookies WHERE name = 'uaa-token' LIMIT 1")
+            .get()
+          db.close()
+          return Boolean(row?.value)
+        } catch {
+          return false
+        }
+      })(),
+    })}\n`,
+  )
+} catch {}
+
 try {
 if (!headless) {
     // login window. On Unix it waits for the plugin's SIGTERM and records
@@ -110,12 +138,6 @@ if (!headless) {
         message(ws, raw) {
           const msg = JSON.parse(String(raw))
           if (msg.method === "Network.clearBrowserCookies") {
-            // the pre-sign-in identity check asserts this really ran
-            if (process.env.FAKE_BROWSER_LOG_CLEARS) {
-              try {
-                appendFileSync(join(profilePath, "cookie-clears.log"), `${Date.now()}\n`)
-              } catch {}
-            }
             ws.send(JSON.stringify({ id: msg.id, result: {} }))
           } else if (msg.method === "Network.getAllCookies" && session) {
             ws.send(JSON.stringify({ id: msg.id, result: { cookies: [] } }))
