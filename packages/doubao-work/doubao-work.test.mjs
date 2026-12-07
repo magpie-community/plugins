@@ -1061,7 +1061,7 @@ test("the plugin passes a sign-out on for re-sign-in and other failures as HTTP 
   const busy = await fail(Object.assign(Error("busy"), { code: "app_busy" })).auth.loader(async () => ({}))
   const rb = await busy.fetch(req({ model: "auto", messages: [] }))
   expect(rb.status).toBe(503)
-  expect((await rb.json()).error.message).toContain("退出豆包")
+  expect((await rb.json()).error.message).toContain("退出（不是只关窗口）")
   // a copy this version did not start: its TCC subject is unknown, so say
   // to quit it (⌘Q) instead of passing the bare message on
   const stale = await fail(Object.assign(Error("stale"), { code: "app_stale" })).auth.loader(async () => ({}))
@@ -1086,7 +1086,7 @@ test("sign-in waits for the Doubao window's account", async () => {
   const busy = I.createPlugin({ pick: mac, doubao: { waitSignedIn: async () => { throw Object.assign(Error("busy"), { code: "app_busy" }) } } })
   const b = await (await busy.auth.methods[0].authorize()).callback()
   expect(b.type).toBe("failed")
-  expect(b.error).toContain("退出豆包工作")
+  expect(b.error).toContain("退出（不是只关窗口）")
   // a window this version did not start is said as such, not as a failure
   // to open the app
   const stale = I.createPlugin({ pick: mac, doubao: { waitSignedIn: async () => { throw Object.assign(Error("stale"), { code: "app_stale" }) } } })

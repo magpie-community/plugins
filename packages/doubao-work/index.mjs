@@ -19,7 +19,16 @@ import { flatten } from "./prompt.mjs"
 
 const targetOf = (provider) => PROVIDERS[provider] ?? PROVIDERS["doubao-work"]
 
-const BUSY = (name) => `${name}正在运行。${name}同时只能开一个，插件要用自己的${name}窗口：请先退出${name}（⌘Q）再试。`
+// BUSY is said when the user's own copy of the app is open: macOS runs one
+// copy of an app per bundle id, so the plugin's own copy (its own profile,
+// its own debugging port) cannot start beside it. That copy can't be driven
+// either — Chromium allows remote debugging only off the default profile —
+// so the user's window has to be quit first. The plugin never touches that
+// window: it is the user's, and what is running it is not the plugin's to
+// stop.
+const BUSY = (name) =>
+  `${name}正在运行，而且 macOS 上同一个 App 只能开一个：插件要用自己的${name}窗口（独立配置、独立账号），所以得先把你现在这个${name}彻底退出。` +
+  `请在${name}里按 ⌘Q 退出（不是只关窗口），再点一次重试。插件不会去动你正在用的这个窗口。`
 
 // STALE is a window this version did not start: macOS attributes its TCC
 // checks (辅助功能, so 划词) to whatever started it, which is not the app,
