@@ -36,6 +36,9 @@
 //
 // Each message in and out is appended to VIBE_BRIDGE_STUB_LOG as JSON.
 //
+// With the key "exit-key" it exits at session/new without answering, as a
+// vibe-acp that dies while it starts.
+//
 // VIBE_BRIDGE_STUB_CATALOG names a file holding the account's model
 // catalog ({models: [...]}, Mistral's /model-catalog body). As vibe-acp
 // 3.2.0 does, the first session/new without a catalog cached in VIBE_HOME
@@ -280,6 +283,7 @@ function handle(m) {
         agentInfo: { name: "@mistralai/mistral-vibe", title: "Mistral Vibe", version: "3.2.0" },
       } })
     case "session/new": {
+      if (process.env.MISTRAL_API_KEY === "exit-key") process.exit(3)
       if (process.env.MISTRAL_API_KEY === "bad-key") {
         return send({ jsonrpc: "2.0", id: m.id, error: { code: -32000, message: "Authentication required" } })
       }

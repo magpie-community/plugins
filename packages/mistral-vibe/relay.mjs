@@ -131,6 +131,34 @@ const ALLOW = (p) => ({ outcome: { outcome: "selected", optionId: (p.options || 
 const REJECT = (p) => ({ outcome: { outcome: "selected", optionId: (p.options || []).find((o) => o.kind === "reject_once")?.optionId ?? "reject_once" } })
 const CANCELLED = { outcome: { outcome: "cancelled" } }
 
+// Starting holds a conversation while its vibe-acp starts and its session
+// opens, so a request that comes in meanwhile goes to another. It answers
+// everything a Turn is asked (Conv's onExit, onNotify, onRequest and
+// control socket, Bridge.close) without throwing. It has no response of
+// its own: when vibe-acp exits, its connection rejects the step handle()
+// was waiting on, and handle()'s catch answers the request (#2116).
+class Starting {
+  constructor() {
+    this.waiting = false
+    this.done = false
+    this.sessionId = null
+  }
+
+  fail() {}
+
+  cancel() {}
+
+  onUpdate() {}
+
+  permission(p) {
+    return REJECT(p)
+  }
+
+  control() {
+    return { error: "no turn is running" }
+  }
+}
+
 // Turn is one session/prompt, from the request that started it to its
 // end, over as many HTTP responses as it yields tool calls.
 class Turn {
@@ -859,7 +887,7 @@ export class Bridge {
     conv.used = Date.now()
     // the conversation is taken now: a request that comes in while its
     // vibe-acp starts goes to another
-    const placeholder = { waiting: false, done: false, cancel() {} }
+    const placeholder = new Starting()
     conv.turn = placeholder
     try {
       if (conv.proc && (conv.proc.tools !== tools.fingerprint || conv.proc.keyHash !== hash(apiKey))) conv.kill()

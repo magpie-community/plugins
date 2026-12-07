@@ -58,6 +58,14 @@ async function waitFor(fn, ms = 5000) {
   }
 }
 
+// STARTS_MS bounds a test that starts more than one vibe-acp. Each start
+// is a bun process plus initialize and session/new: under 100ms here, but bun's
+// 5s default is three of them at 1.7s, which a loaded machine reaches.
+// Injecting that delay into the fake's initialize reproduces #2116's red
+// exactly: the cap test timed out at 5003ms, bun killed the vibe-acp still
+// starting, and the request it was for got a 502 with no data: line.
+const STARTS_MS = 30_000
+
 const URL_ = "vibe://local/v1/messages"
 function send(body, { key = "vibe-key-1", headers = {}, signal, url = URL_ } = {}) {
   return plugin.handle(url, { method: "POST", body: JSON.stringify(body), headers, signal }, key)
@@ -692,7 +700,7 @@ test("the idle vibe-acp goes when there are more conversations than the cap", as
   } finally {
     bridge.close()
   }
-})
+}, STARTS_MS)
 
 // CyberCaius on Discord (12-04): a main agent's 40.1K prompt read 7.97%
 // from the cache, ~3.2K, Vibe's own system prompt: its conversation had
@@ -735,7 +743,7 @@ test("a conversation that went on, or an agent's, keeps its session through a lo
   } finally {
     bridge.close()
   }
-})
+}, STARTS_MS)
 
 test("at the cap, an ask made once goes before a conversation that went on", async () => {
   const bridge = new Bridge({ findAcp: () => process.env.VIBE_ACP_PATH, vibeHome: path.join(tmp, "home4"), maxProcs: 2 })
@@ -757,7 +765,37 @@ test("at the cap, an ask made once goes before a conversation that went on", asy
   } finally {
     bridge.close()
   }
-})
+}, STARTS_MS)
+
+// #2116: a vibe-acp that exits while its conversation is held for it to
+// start reached onExit's turn.fail on a placeholder with no fail(), which
+// threw out of the child's exit handler before the process was let go
+// (bun reports it as an unhandled error between tests).
+test("a vibe-acp that exits while it starts is answered, with nothing thrown", async () => {
+  const bridge = new Bridge({ findAcp: () => process.env.VIBE_ACP_PATH, vibeHome: path.join(tmp, "home-exit") })
+  try {
+    const pending = bridge.handle({ model: "mistral-medium-3.5", stream: false, system: SYSTEM, messages: [{ role: "user", content: "SAY hi" }] }, { apiKey: "exit-key" })
+    const conv = [...bridge.convs.values()][0]
+    const starting = conv.turn
+    expect(starting).toBeTruthy()
+    const res = await pending
+    expect(res.status).toBe(502)
+    expect((await res.json()).error.message).toContain("vibe-acp exited")
+    expect(conv.turn).toBe(null)
+    expect(conv.proc).toBe(null)
+    // what else a turn is asked while it is held: none of it throws
+    expect(starting.permission({ options: [{ kind: "reject_once", optionId: "no" }] })).toEqual({ outcome: { outcome: "selected", optionId: "no" } })
+    expect(starting.control("Read", {})).toEqual({ error: "no turn is running" })
+    expect(() => starting.onUpdate({ sessionUpdate: "agent_message_chunk" })).not.toThrow()
+    expect(() => starting.cancel("closing")).not.toThrow()
+
+    // the next request starts a vibe-acp of its own and is answered
+    const again = await bridge.handle({ model: "mistral-medium-3.5", stream: true, system: SYSTEM, messages: [{ role: "user", content: "SAY back" }] }, { apiKey: "k" })
+    expect(streamed(events(await again.text())).text).toBe("back")
+  } finally {
+    bridge.close()
+  }
+}, STARTS_MS)
 
 test("tool names Vibe can't call are made callable, and told apart", () => {
   const t = toolsOf({ tools: [{ name: "a.b", input_schema: {} }, { name: "a-b", input_schema: {} }, { name: "9x", input_schema: {} }] })
