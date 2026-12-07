@@ -2,7 +2,7 @@
 
 Sub2API's **OpenAI Fast/Flex 策略** (its 系统设置 → 网关服务 → OpenAI Fast/Flex policy) as [magpie](https://usemagpie.ai) gateway middleware. One switch decides whether the `service_tier` an agent asks for reaches the provider: passed through, taken out, turned away, or forced to a tier of your own — on every OpenAI Chat and Responses request magpie routes, whichever provider serves it.
 
-It ships with a visual **Service Tier** settings page — the seven policies as cards, an optional message for `block`, and a bilingual EN/ZH interface that follows magpie's language — and with a request hook that carries `pass`, `filter` and the force policies to Codex's own ChatGPT sign-in turns, the ones the middleware can't see.
+It ships with a visual **Service Tier** settings page: the seven policies as cards, an optional message for `block`, and a bilingual EN/ZH interface that follows magpie's language.
 
 ```sh
 magpie plugin add @magpie-community/middleware-service-tier
@@ -36,15 +36,9 @@ The same options are also settable from the terminal, for a script or a headless
 
 A policy magpie doesn't know is read as `pass`, so a typo changes nothing.
 
-## Codex's own ChatGPT sign-in
-
-A bare `gpt-*` turn relayed on the user's own ChatGPT sign-in — Codex's `/backend-api/codex` route — runs the request hooks, not the middleware. The hook in this package carries the same option there: `pass`, `filter`, `force_default`, `force_priority`, `force_flex` and `force_ultrafast` are applied to those turns too, after magpie's own tier settings, before the relay. A hook may change `service_tier` (only `model`, `stream` and the tools roll back), so that rewrite sticks.
-
-Two of them can't mean the same thing there: `block` is left to the middleware, because a hook cannot refuse a request — a Fast/Flex turn on the sign-in goes on, so `block` is not a spending cap; and `force_flex` is taken out by magpie before the relay (`codexTierTakenOut`), as the ChatGPT backend doesn't take `flex` — the turn runs at the standard tier. `force_priority` and `force_ultrafast` survive.
-
 ## Where it sits
 
-`service_tier` is the OpenAI APIs' field, so the middleware acts on Chat and Responses requests alone; Anthropic's `speed` and Gemini's options are other things and are left alone. It runs after magpie's own tier settings (Codex's service tier, a gateway key's), so the policy has the last word on what the client asked for. What still isn't reached: a model's Fast pick and a provider's own `extraBody` add their tier later, closer to the provider, and magpie still takes away a tier an upstream refuses. Closing those needs core ([yetone/magpie#8853](https://github.com/yetone/magpie/issues/8853)).
+`service_tier` is the OpenAI APIs' field, so the middleware acts on Chat and Responses requests alone; Anthropic's `speed` and Gemini's options are other things and are left alone. It runs after magpie's own tier settings (Codex's service tier, a gateway key's), so the policy has the last word on what the client asked for. What it can't reach: a model's Fast pick and a provider's own `extraBody` add their tier later, closer to the provider; a turn on the user's own ChatGPT sign-in, on Codex's `/backend-api/codex` route, runs the request hooks and never reaches the middleware at all — so `block` is not a spending cap. magpie also still takes away a tier an upstream refuses. Closing these needs core ([yetone/magpie#8853](https://github.com/yetone/magpie/issues/8853)).
 
 ## Recipes
 
