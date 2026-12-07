@@ -1,0 +1,71 @@
+{
+  "name": "@magpie-community/page-cloudflare-tunnel",
+  "version": "0.1.0",
+  "description": "Cloudflare Tunnel in magpie's window: share local ports with a random trycloudflare.com address by default, or a custom hostname; manage tunnels, ingress, DNS, private routes, run settings and logs. 在 magpie 窗口里管理 Cloudflare Tunnel：默认随机域名分享本地端口，也可用自定义域名；完整管理隧道、入口、DNS、私有网络、运行参数与日志。",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "server.mjs",
+    "lib",
+    "app",
+    "page",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-page",
+    "magpie-plugin",
+    "cloudflare",
+    "cloudflare-tunnel",
+    "cloudflared",
+    "quick-tunnel",
+    "trycloudflare",
+    "ingress",
+    "dns",
+    "tunnel"
+  ],
+  "license": "MIT",
+  "author": "Sam5440",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/cloudflare-tunnel"
+  },
+  "homepage": "https://github.com/magpie-community/plugins/tree/main/packages/cloudflare-tunnel",
+  "bugs": {
+    "url": "https://github.com/magpie-community/plugins/issues"
+  },
+  "engines": {
+    "magpie": ">=0.1.1340"
+  },
+  "scripts": {
+    "test": "bun test"
+  },
+  "magpie": {
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSI+CiAgPHJlY3Qgd2lkdGg9IjI0IiBoZWlnaHQ9IjI0IiByeD0iNiIgZmlsbD0iIzFGOEE1QiIvPgogIDxwYXRoIGQ9Ik03LjEgMTYuMmg5LjJhMi45IDIuOSAwIDAgMCAuMi01LjggNC4xIDQuMSAwIDAgMC03LjgtMS41IDMuNyAzLjcgMCAwIDAtMS42IDcuM1oiIGZpbGw9IiNmZmYiLz4KICA8cGF0aCBkPSJNOC40IDE5LjJ2LTIuMWEzLjYgMy42IDAgMCAxIDcuMiAwdjIuMSIgc3Ryb2tlPSIjMUY4QTVCIiBzdHJva2Utd2lkdGg9IjEuNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPHBhdGggZD0iTTEwLjMgMTkuMnYtMS45YTEuNyAxLjcgMCAwIDEgMy40IDB2MS45IiBzdHJva2U9IiMxRjhBNUIiIHN0cm9rZS13aWR0aD0iMS40IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz4KPC9zdmc+Cg==",
+    "page": {
+      "title": "Cloudflare Tunnel",
+      "titles": {
+        "zh": "Cloudflare 隧道",
+        "zh-TW": "Cloudflare 隧道",
+        "ja": "Cloudflare Tunnel"
+      },
+      "file": "page/index.html",
+      "icon": "page/icon.svg",
+      "service": {
+        "port": 3498,
+        "option": "port"
+      }
+    },
+    "options": {
+      "port": 3498
+    },
+    "permissions": [],
+    "summary": {
+      "en": "Share local ports through Cloudflare Tunnel: a random trycloudflare.com address by default, or your own hostname; manage tunnels, ingress, DNS, private routes, run settings and logs from one page.",
+      "zh": "用 Cloudflare Tunnel 分享本地端口：默认随机 trycloudflare.com 地址，也可用自定义域名；一个页面管理隧道、入口、DNS、私有网络、运行参数和日志。"
+    }
+  }
+}
