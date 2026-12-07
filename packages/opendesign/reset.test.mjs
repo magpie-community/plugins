@@ -13,7 +13,7 @@ import { join } from "node:path"
 
 import { OpenDesignAuthPlugin, _internal } from "./index.mjs"
 
-const { cardsOf, cardToSpend, clearedMessage, giveBack, lockIsLive, readOperation, said, scrub, spendCard, usedBy } = _internal
+const { cardsOf, cardToSpend, clearedMessage, eachOf, giveBack, lockIsLive, maskedLabel, readOperation, rewardsOf, said, scrub, spendCard, usedBy } = _internal
 
 // chmod does not deny access on Windows, and root reads through it, so the one
 // check that builds a permission failure is skipped there.
@@ -47,6 +47,10 @@ function stub(router) {
       url: String(url).replace("https://amr-api.open-design.ai", ""),
       method: init.method ?? "GET",
       body: init.body ? JSON.parse(init.body) : null,
+      // the headers and the budget the request was made with: a read that
+      // named the key and left no budget behind would be neither
+      headers: { ...(init.headers ?? {}) },
+      signal: init.signal,
     }
     calls.push(call)
     return router(call, calls.length)
@@ -58,10 +62,15 @@ const spends = () => calls.filter((c) => c.method === "POST")
 const reads = (path) => calls.filter((c) => c.method === "GET" && c.url.includes(path))
 
 // wire answers the reads the plugin makes around a spend, in one place, so a
-// check below only says what it is changing about the spend itself.
-function wire({ cards = [card("c2", SOON), card("c1", LATER)], spend, operation } = {}) {
+// check below only says what it is changing about the spend itself. `rewards` is
+// the invite ledger: by default an account that has invited nobody, which is a
+// reading and not a failure.
+function wire({ cards = [card("c2", SOON), card("c1", LATER)], spend, operation, rewards } = {}) {
   return stub((call, n) => {
     if (call.url.endsWith("/api/v1/workspaces/current")) return json(200, { activeWorkspaceId: "w1" })
+    if (call.url.includes("/api/v1/referrals/me/records")) {
+      return rewards ? rewards(call, n) : json(200, { items: [], myInviteeReward: null })
+    }
     if (call.url.includes("/billing/preflight")) {
       return json(200, {
         balanceUsd: "0.96",
@@ -322,6 +331,20 @@ test("a card read that failed reports no count at all, so it cannot look like no
   assert.equal(u.signIn, "kept")
 })
 
+test("a card read refused as a sign-in marks the sign-in, not silence", async () => {
+  stub((call) => {
+    if (call.url.endsWith("/api/v1/workspaces/current")) return json(200, { activeWorkspaceId: "w1" })
+    if (call.url.includes("/billing/preflight")) return json(200, { balanceUsd: "0.96", codingPlan: { eligible: true, windows: [] } })
+    if (call.url.endsWith("/api/v1/billing/summary")) return json(200, { membershipTier: "go" })
+    if (call.url.includes("/api/v1/reset-cards")) return json(401, { error: { message: "unauthorized" } })
+    return json(404, {})
+  })
+  const u = await (await plugin()).auth.usage(signedIn)
+  assert.equal(u.signIn, "expired")
+  assert.match(u.error, /sign-in/)
+  assert.equal(u.resets, undefined)
+})
+
 test("the page button opens the page and spends nothing", async () => {
   const calls = wire({ cards: [] })
   const hooks = await plugin()
@@ -329,6 +352,214 @@ test("the page button opens the page and spends nothing", async () => {
   assert.equal(r.url, "https://open-design.ai/cloud/reset")
   assert.equal(spends().length, 0)
   assert.equal(calls.length, 0, "no request was made to spend or read anything")
+})
+
+// ---- the invite campaign -----------------------------------------------------
+
+test("a pending invite is on the card with its due date, and the count stays the spendable cards", async () => {
+  wire({
+    rewards: () => json(200, {
+      items: [{ id: "r1", status: "pending", rewardState: "pending", dueAt: "2026-12-08T10:44:44Z", inviteeLabel: "qian_jia", reasonCode: "invite_subscribed" }],
+      myInviteeReward: null,
+    }),
+  })
+  const u = await (await plugin()).auth.usage(signedIn)
+  // a reward is not a card yet: counting it would offer a card that is not issued
+  assert.equal(u.resets.count, 2)
+  assert.deepEqual(u.resets.rewards, [{ status: "pending", dueAt: "2026-12-08T10:44:44.000Z", label: "q***a" }])
+})
+
+test("a reward under review is shown as review, from either field the ledger keeps it in", async () => {
+  wire({
+    rewards: () => json(200, {
+      items: [
+        { id: "r1", status: "review", inviteeLabel: "aaa" },
+        { id: "r2", rewardState: "review", inviterLabel: "bob" },
+        { id: "r3", status: "issued", rewardState: "pending", inviteeLabel: "carl" },
+        { id: "r4", status: "issued", rewardState: "issued", inviteeLabel: "dan" },
+      ],
+    }),
+  })
+  const u = await (await plugin()).auth.usage(signedIn)
+  // an issued reward is a card in the tab above, so it is not repeated here
+  assert.deepEqual(u.resets.rewards.map((r) => r.status), ["review", "review", "pending"])
+  assert.deepEqual(u.resets.rewards.map((r) => r.label), ["a**", "b**", "c***l"])
+})
+
+test("status wins when both state fields are open", () => {
+  const rewards = rewardsOf({ items: [
+    { id: "r1", status: "review", rewardState: "pending" },
+    { id: "r2", status: "pending", rewardState: "review" },
+  ] })
+  assert.deepEqual(rewards.map((r) => r.status), ["review", "pending"])
+})
+
+test("the reward owed as somebody's invitee is shown, and one record seen from both sides counts once", async () => {
+  // measured 2026-12-07: the invitee's own myInviteeReward was the inviter's
+  // item, so the two lists are one ledger seen from each side
+  const record = { id: "r1", status: "pending", rewardState: "pending", dueAt: "2026-12-08T10:44:44Z" }
+  wire({
+    rewards: () => json(200, {
+      items: [{ ...record, inviteeLabel: "qian_jia" }],
+      myInviteeReward: { ...record, inviterLabel: "1933286507" },
+    }),
+  })
+  const u = await (await plugin()).auth.usage(signedIn)
+  assert.deepEqual(u.resets.rewards, [{ status: "pending", dueAt: "2026-12-08T10:44:44.000Z", label: "q***a" }])
+})
+
+test("one record with no id on either side is still counted once", async () => {
+  // the shape this was written from gave no id, so identity falls back to the
+  // state and the instant the two sides share
+  wire({
+    rewards: () => json(200, {
+      items: [{ status: "pending", dueAt: "2026-12-08T10:44:44Z", inviteeLabel: "qian_jia" }],
+      myInviteeReward: { status: "pending", dueAt: "2026-12-08T10:44:44Z", inviterLabel: "1933286507" },
+    }),
+  })
+  const u = await (await plugin()).auth.usage(signedIn)
+  assert.equal(u.resets.rewards.length, 1)
+})
+
+test("the soonest due reward comes first, and one with no due date last", async () => {
+  wire({
+    rewards: () => json(200, {
+      items: [
+        { id: "later", status: "pending", dueAt: "2026-12-10T00:00:00Z", inviteeLabel: "a1234" },
+        { id: "undated", status: "review", inviteeLabel: "b1234" },
+        { id: "soon", status: "pending", dueAt: "2026-12-08T00:00:00Z", inviteeLabel: "c1234" },
+      ],
+    }),
+  })
+  const u = await (await plugin()).auth.usage(signedIn)
+  assert.deepEqual(u.resets.rewards.map((r) => r.dueAt), ["2026-12-08T00:00:00.000Z", "2026-12-10T00:00:00.000Z", undefined])
+  assert.deepEqual(u.resets.rewards.map((r) => r.status), ["pending", "pending", "review"])
+})
+
+test("a referral read that hangs does not hold the card behind it", async () => {
+  wire({
+    rewards: (call) => new Promise((_, reject) => {
+      call.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true })
+    }),
+  })
+  const started = Date.now()
+  const u = await (await plugin()).auth.usage(signedIn)
+  const ms = Date.now() - started
+  assert.equal(u.resets.count, 2, "the cards are read without the ledger")
+  assert.ok(ms < 3000, `usage waited ${ms}ms for the ledger`)
+})
+
+test("a referral read that failed says nothing about rewards, and the cards still report", async () => {
+  // every way the read can miss: a refusal, a server error, a body in another
+  // shape, and a connection that dropped. None of them is an empty ledger, and
+  // none of them is an error about the plan.
+  const answers = [
+    () => json(500, { error: { message: "boom" } }),
+    () => json(401, { error: { message: "unauthorized" } }),
+    () => json(200, { data: [] }),
+    () => json(200, { items: "nope" }),
+    () => { throw new Error("socket closed") },
+  ]
+  for (const answer of answers) {
+    wire({ rewards: answer })
+    const u = await (await plugin()).auth.usage(signedIn)
+    assert.equal(u.resets.count, 2, "the card line went with the ledger")
+    assert.equal(u.resets.rewards, undefined, "a failed read was shown as an empty ledger")
+    assert.equal(u.error, undefined, "the referral read put an error on the plan")
+  }
+})
+
+test("a ledger with nothing open is a reading, so it says no rewards rather than nothing", async () => {
+  wire({ rewards: () => json(200, { items: [{ id: "r0", status: "issued", dueAt: "2026-12-01T00:00:00Z" }], myInviteeReward: null }) })
+  const u = await (await plugin()).auth.usage(signedIn)
+  assert.deepEqual(u.resets.rewards, [])
+})
+
+test("the ledger is read with the control key and a budget of its own, and neither a key nor a name reaches the card", async () => {
+  const seen = wire({
+    rewards: () => json(200, {
+      items: [{ id: "r1", status: "pending", dueAt: "2026-12-08T10:44:44Z", inviteeLabel: "qian_jia", inviterLabel: "a@b.c" }],
+    }),
+  })
+  const u = await (await plugin()).auth.usage(signedIn)
+  const asked = seen.find((c) => c.url.startsWith("/api/v1/referrals/me/records"))
+  assert.ok(asked, "the invite ledger was not read")
+  assert.equal(asked.url, "/api/v1/referrals/me/records?limit=20")
+  assert.equal(asked.headers.authorization, "Bearer vela_ctrl_x")
+  assert.ok(asked.signal instanceof AbortSignal, "the read was given no budget")
+  const out = JSON.stringify(u)
+  assert.ok(!out.includes("vela_ctrl_x"), "the key reached the card")
+  assert.ok(!out.includes("qian_jia"), "the friend's name reached the card uncut")
+})
+
+test("the card list names every spendable card, soonest first, and no reward", async () => {
+  wire({
+    cards: [card("late", LATER), card("soon", SOON), { id: "undated", state: "issued", sourceLabel: "Grant" }],
+    rewards: () => json(200, { items: [{ id: "r1", status: "pending", dueAt: "2026-12-09T00:00:00Z", inviteeLabel: "qian_jia" }] }),
+  })
+  const u = await (await plugin()).auth.usage(signedIn)
+  assert.deepEqual(u.resets.each.map((c) => c.id), ["soon", "late", "undated"])
+  assert.equal(u.resets.count, 3, "an undated card is still a card")
+  assert.equal(u.resets.until, SOON)
+  // the first entry is the card a click would spend, and `until` is its expiry
+  assert.deepEqual(u.resets.each[0], { id: "soon", until: SOON, label: "Invite reward" })
+  assert.deepEqual(u.resets.each[2], { id: "undated", label: "Grant" })
+  assert.equal(u.resets.rewards.length, 1, "the list carried the reward as a card")
+})
+
+test("the card list is built from the cards alone", () => {
+  // cardsOf's shape: id, expiresAt, and the label it read from sourceLabel
+  assert.deepEqual(
+    eachOf([
+      { id: "b", expiresAt: LATER, label: "Invite reward" },
+      { id: "a", expiresAt: SOON, label: "Invite reward" },
+      { id: "undated" },
+    ]),
+    [
+      { id: "a", until: SOON, label: "Invite reward" },
+      { id: "b", until: LATER, label: "Invite reward" },
+      { id: "undated" },
+    ],
+  )
+  assert.deepEqual(eachOf([]), [])
+  assert.deepEqual(eachOf(null), [])
+})
+
+test("a name on the ledger is shown cut down, and one the vendor already cut stays as it is", () => {
+  assert.equal(maskedLabel("qian_jia"), "q***a")
+  assert.equal(maskedLabel("q***a"), "q***a")
+  assert.equal(maskedLabel("a"), "*")
+  assert.equal(maskedLabel("ab"), "**")
+  assert.equal(maskedLabel("abc"), "a**")
+  assert.equal(maskedLabel(" qian_jia "), "q***a")
+  assert.equal(maskedLabel(""), "")
+  assert.equal(maskedLabel(undefined), "")
+})
+
+test("a state is read case-insensitively, and a reward that is not open is left out", () => {
+  assert.deepEqual(
+    rewardsOf({ items: [{ id: "r1", status: "Pending", dueAt: "2026-12-08T10:44:44Z", inviteeLabel: "qian_jia" }] }),
+    [{ status: "pending", dueAt: "2026-12-08T10:44:44.000Z", label: "q***a" }],
+  )
+  assert.deepEqual(rewardsOf({ items: [{ id: "r1", status: "issued" }], myInviteeReward: { id: "r2", rewardState: "completed" } }), [])
+  assert.deepEqual(rewardsOf({}), [])
+})
+
+test("the spend action says it is a reset, and the page action says nothing", async () => {
+  wire()
+  const u = await (await plugin()).auth.usage(signedIn)
+  assert.equal(u.actions[0].kind, "reset")
+  assert.equal(u.actions[1].kind, undefined)
+})
+
+test("the settle action says it is a settle, so no front end offers it as a spend", async () => {
+  const dir = newDir()
+  writeFileSync(join(dir, "opendesign-reset-pending.json"), JSON.stringify({ pending: [{ ids: ["a@b.c"], cardId: "c2", operationId: "9f1c2b3a-4d5e-4f60-8a7b-1c2d3e4f5a6b", workspaceId: "w1", at: Date.now() }] }, null, 1))
+  wire({ cards: [] })
+  const u = await (await OpenDesignAuthPlugin({ magpie: { cardActions: true }, stateDirectory: dir })).auth.usage(signedIn)
+  assert.match(u.actions[0].id, /^settle-reset-/)
+  assert.equal(u.actions[0].kind, "settle")
+  assert.equal(u.actions[1].kind, undefined)
 })
 
 // ---- pressing the button ------------------------------------------------------

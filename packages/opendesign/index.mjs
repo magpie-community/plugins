@@ -833,15 +833,140 @@ async function cardsOf(controlKey, tab, { signal } = {}) {
     .filter((c) => !c.expiresAt || Date.parse(c.expiresAt) > now)
 }
 
-// cardToSpend is the card a click spends: the one that runs out first, so none
-// that lasts longer goes before it. A card whose expiry can't be read goes
-// last, never first — an unreadable date is not evidence of an early one.
-function cardToSpend(cards) {
+// cardsSoonestFirst is the cards by expiry, with the one that runs out first at
+// the front, so the card a click spends and the list the card shows agree. A
+// card whose expiry can't be read goes last, never first — an unreadable date
+// is not evidence of an early one.
+function cardsSoonestFirst(cards) {
   const at = (c) => {
     const t = Date.parse(c?.expiresAt ?? "")
     return Number.isFinite(t) ? t : Infinity
   }
-  return [...(cards ?? [])].sort((a, b) => at(a) - at(b))[0] ?? null
+  return [...(cards ?? [])].sort((a, b) => at(a) - at(b))
+}
+
+// cardToSpend is the card a click spends: the one that runs out first, so none
+// that lasts longer goes before it.
+function cardToSpend(cards) {
+  return cardsSoonestFirst(cards)[0] ?? null
+}
+
+// eachOf is the card list magpie draws, in the same order a click spends from:
+// the id an action names, when that card runs out, and the vendor's own label
+// for it. A card with no readable expiry keeps its id and no date, and one the
+// vendor gives no label for has none — neither is invented here.
+const eachOf = (cards) => cardsSoonestFirst(cards).map((c) => ({
+  id: c.id,
+  ...(c.expiresAt && { until: c.expiresAt }),
+  ...(c.label && { label: c.label }),
+}))
+
+// ---- invite rewards ----------------------------------------------------------
+
+// The invite campaign's own ledger. A reset card is issued once a reward can be
+// spent, so the card list above is the account's spendable side only: a reward
+// still on its way — pending, or held for review — is invisible there, and this
+// read is the only one that says so.
+//
+// Measured 2026-12-07: 1933286507's invite of qian_jia was `status: "pending"`,
+// `rewardState: "pending"`, `dueAt: "2026-12-08T10:44:44Z"` in `items`, and
+// qian_jia's `myInviteeReward` was that same record. The two are one ledger seen
+// from each side, so a record in both is one reward and is counted once.
+const REWARDS = "/api/v1/referrals/me/records"
+// The two open states. A reward that has been issued is a card in the tab above,
+// so nothing else in this ledger is shown here.
+const REWARD_OPEN = ["pending", "review"]
+// A referral read is best effort, and it has a budget of its own: the allowance
+// card must be drawn whether or not the campaign's ledger answers, so a read
+// that fails leaves `rewards` out rather than an error on the card.
+const REWARDS_TIMEOUT = 8_000
+
+// The ledger names the other side of an invite, and that name is somebody
+// else's: it is shown cut down to its first and last character, so a reader can
+// tell two rewards apart without the card carrying a friend's account name. A
+// label the vendor already cuts down is left as it is — masking it again would
+// grow it past what it looked like, and it is already not a name.
+function maskedLabel(v) {
+  const s = text(v)
+  if (!s) return ""
+  if (/[*…]/.test(s)) return s.slice(0, 64)
+  const chars = [...s]
+  if (chars.length <= 2) return "*".repeat(chars.length)
+  if (chars.length === 3) return chars[0] + "**"
+  return chars[0] + "***" + chars[chars.length - 1]
+}
+
+// openStatus is the open state a record is in, or "" for one that is not. The
+// state arrives on either of two fields — `status` on the record, `rewardState`
+// on the reward — and which of them the vendor keeps current is not documented,
+// so a record either one calls open is open: a reward shown late is a reward the
+// reader was told nothing about. `status` wins when both are open.
+function openStatus(r) {
+  // `status` is the record's own field and wins when both are open; a record
+  // whose `status` is over may still be open on `rewardState`, so that one is
+  // read next. The old order took the first of pending/review, which made
+  // review+pending read as pending whatever the fields said.
+  const status = text(r?.status).toLowerCase()
+  if (REWARD_OPEN.includes(status)) return status
+  const state = text(r?.rewardState).toLowerCase()
+  return REWARD_OPEN.includes(state) ? state : ""
+}
+
+// rewardsOf is the ledger's two shapes as one list: the invites this account
+// sent (`items`) and the reward it is owed as somebody's invitee
+// (`myInviteeReward`). The same record can be in both (measured, above), so they
+// are de-duplicated rather than counted twice. Identity is the record's own id
+// when the vendor gives one; without it, the state and the due instant are
+// taken as the identity, because the two sides of one record see those two
+// values and different labels — the label is the other person's, and it is
+// masked here anyway. The cost of that fallback is one record lost if two
+// different rewards fall due at the same instant with the same state, which is
+// a count that reads one short, not a spend made twice.
+function rewardsOf(body) {
+  const out = []
+  const seen = new Set()
+  const add = (r, label) => {
+    const status = openStatus(r)
+    if (!status) return
+    const dueAt = when(r?.dueAt)
+    const id = text(r?.id) || text(r?.recordId)
+    const key = id ? "id:" + id : `at:${status}\u0000${dueAt ?? ""}`
+    if (seen.has(key)) return
+    seen.add(key)
+    const name = maskedLabel(label)
+    out.push({ status, ...(dueAt && { dueAt }), ...(name && { label: name }) })
+  }
+  for (const r of Array.isArray(body?.items) ? body.items : []) add(r, r?.inviteeLabel ?? r?.inviterLabel)
+  const mine = body?.myInviteeReward
+  add(mine, mine?.inviterLabel ?? mine?.inviteeLabel)
+  // the soonest due first, and one with no readable due date last, as the card
+  // list is ordered: an unreadable date is not evidence of an early one
+  const at = (r) => {
+    const t = Date.parse(r?.dueAt ?? "")
+    return Number.isFinite(t) ? t : Infinity
+  }
+  return out.sort((a, b) => at(a) - at(b))
+}
+
+// readRewards is the ledger as the open rewards, or null when the read did not
+// happen. Never a throw: this is drawn beside an allowance that is fine, and a
+// campaign that could not be read is told by saying nothing about rewards —
+// never by an empty list, which would say the account is owed nothing.
+async function readRewards(controlKey, { signal } = {}) {
+  try {
+    // its own short budget, and the caller's cancel where it has one: a dialog
+    // closed while this is in flight must not wait for the budget to run out
+    const budget = AbortSignal.timeout(REWARDS_TIMEOUT)
+    const bound = signal && typeof AbortSignal.any === "function" ? AbortSignal.any([signal, budget]) : budget
+    const r = await api(CONTROL, `${REWARDS}?limit=20`, { key: controlKey, signal: bound })
+    if (!r.ok || !r.body || typeof r.body !== "object") return null
+    // an answer carrying neither list is not this endpoint's, and "no rewards"
+    // is a claim about the account this plugin cannot support from it
+    if (!Array.isArray(r.body.items) && !r.body.myInviteeReward) return null
+    return rewardsOf(r.body)
+  } catch {
+    return null
+  }
 }
 
 // spendCard asks the control plane to spend one card at the workspace whose
@@ -1285,10 +1410,42 @@ export const OpenDesignAuthPlugin = async (input) => {
       // than shown nothing at all. A reading that failed reports nothing here,
       // so the line is absent rather than a made-up zero — the two cases must
       // not look the same.
-      const cards = await cardsOf(controlKey, "available", { signal }).catch(() => null)
+      //
+      // The cards and the campaign's ledger are two reads of one account and
+      // neither needs the other, so they are asked together: the referral read
+      // has its own shorter budget, and the card line is not held back by a
+      // ledger that never answers. A referral read that failed only leaves
+      // `rewards` out; the card line is unaffected.
+      // The card line is not held back by a referral ledger that hangs: both
+      // reads start together, the cards are awaited, and the rewards get a
+      // short grace to arrive before this reading goes out without them.
+      const rewardsCtl = new AbortController()
+      const rewardsSignal = signal && typeof AbortSignal.any === "function"
+        ? AbortSignal.any([signal, rewardsCtl.signal])
+        : rewardsCtl.signal
+      const cardsP = cardsOf(controlKey, "available", { signal }).catch((e) => {
+        // a refused sign-in is the sign-in, not a silent "no card count"
+        if (e?.signIn === "expired") throw e
+        return null
+      })
+      const rewardsP = readRewards(controlKey, { signal: rewardsSignal })
+      const cards = await cardsP
+      const rewards = await Promise.race([
+        rewardsP,
+        new Promise((resolve) => setTimeout(() => resolve(null), 300)),
+      ])
+      if (rewards === null) rewardsCtl.abort()
+      const first = cardToSpend(cards)
       if (cards) {
-        const first = cardToSpend(cards)
-        out.resets = { count: cards.length, ...(first?.expiresAt && { until: first.expiresAt }) }
+        // `count` is the spendable cards and nothing else: a pending or review
+        // reward is not a card yet, and counting it would tell a reader to spend
+        // one that does not exist
+        out.resets = {
+          count: cards.length,
+          ...(first?.expiresAt && { until: first.expiresAt }),
+          each: eachOf(cards),
+          ...(rewards && { rewards }),
+        }
       }
       // the page button is offered whether or not the card read worked: it
       // spends nothing, and a read that failed is exactly when a reader wants
@@ -1309,17 +1466,21 @@ export const OpenDesignAuthPlugin = async (input) => {
         out.error = scrub(String(e?.message ?? e)).slice(0, 300)
       }
       if (cardActions) {
-        const first = cardToSpend(cards)
+        // `kind` is what a card action is for, said as a word rather than read
+        // off the id: "reset" spends a card and "settle" only settles one a
+        // lost answer left pending, and a front end that offers the second as
+        // the first would spend a card nobody asked for. The page action has no
+        // kind — it spends nothing.
         const use = carried
-          ? { id: settleActionId(carried), label: SETTLE_LABEL, confirm: SETTLE }
+          ? { id: settleActionId(carried), kind: "settle", label: SETTLE_LABEL, confirm: SETTLE }
           : first
-            ? { id: useActionId(first.id, ws.selectedId), label: LABEL, confirm: confirmText(cards.length, first) }
+            ? { id: useActionId(first.id, ws.selectedId), kind: "reset", label: LABEL, confirm: confirmText(cards.length, first) }
             : null
         out.actions = [...(use ? [use] : []), { id: HELP, label: HELP_LABEL }]
       }
       return out
     } catch (e) {
-      return { windows: [], error: `Open Design usage: ${scrub(String(e?.message ?? e))}`, signIn: "kept", ...(cardActions ? { actions: [{ id: HELP, label: HELP_LABEL }] } : {}) }
+      return { windows: [], error: `Open Design usage: ${scrub(String(e?.message ?? e))}`, signIn: e?.signIn === "expired" ? "expired" : "kept", ...(cardActions ? { actions: [{ id: HELP, label: HELP_LABEL }] } : {}) }
     }
   }
 
@@ -1649,4 +1810,4 @@ export const OpenDesignAuthPlugin = async (input) => {
 
 // _internal is what the tests read through; magpie calls every exported
 // function as a plugin, so only the plugin itself is exported bare.
-export const _internal = { accountIdsOf, authOf, signFor, plainThinkingSse, allowances, cardToSpend, cardsOf, clearedMessage, controlKeyOf, credits, giveBack, lockIsLive, modelsOf, money, readOperation, rateOf, runtimeKeyOf, said, scrub, spendCard, startDevice, thePlan, usedBy, usedPercent, waitForDevice, windowName, when, workspaceOf }
+export const _internal = { accountIdsOf, authOf, signFor, plainThinkingSse, allowances, cardToSpend, cardsOf, cardsSoonestFirst, clearedMessage, controlKeyOf, credits, eachOf, giveBack, lockIsLive, maskedLabel, modelsOf, money, openStatus, readOperation, readRewards, rateOf, rewardsOf, runtimeKeyOf, said, scrub, spendCard, startDevice, thePlan, usedBy, usedPercent, waitForDevice, windowName, when, workspaceOf }
