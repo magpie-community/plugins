@@ -190,7 +190,13 @@ export function createHandler({ portRef, token, tracker, prefs }) {
         "font-src 'self'",
         "base-uri 'none'",
         "form-action 'none'",
-        "frame-ancestors *"
+        // A `*` source matches network schemes only. magpie's desktop window on
+        // macOS and Linux is wails://localhost, so the system WebKit refuses to
+        // frame this document inside it and the page stays blank; Windows'
+        // window is http://wails.localhost and a browser tab is http(s), which
+        // `*` covers. `wails:` is what magpie's own pages (page-usage-board
+        // 0.2.2, window-warmup 0.1.11) send beside it.
+        "frame-ancestors * wails:"
       ].join("; ")
       if (full === join(APP, "index.html")) {
         const html = content
@@ -207,7 +213,7 @@ export function createHandler({ portRef, token, tracker, prefs }) {
       res.writeHead(200, {
         "Content-Type": mimeOf(full),
         ...SECURITY_HEADERS,
-        "Content-Security-Policy": "default-src 'none'; frame-ancestors *"
+        "Content-Security-Policy": "default-src 'none'; frame-ancestors * wails:"
       })
       res.end(content)
     } catch (e) {

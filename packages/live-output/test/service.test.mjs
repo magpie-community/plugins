@@ -88,6 +88,14 @@ describe("the service and its page", () => {
     expect(csp).toContain(`connect-src 'self' http://127.0.0.1:${app.port}`)
     expect(csp).toContain("script-src 'self'")
     expect(csp).not.toContain("unsafe-eval")
+    // A `*` source matches network schemes only, and magpie's macOS/Linux
+    // window is wails://localhost: without `wails:` WebKit frames nothing and
+    // the page stays blank.
+    const ancestors = csp
+      .split(";")
+      .map((part) => part.trim())
+      .find((part) => part.startsWith("frame-ancestors "))
+    expect(ancestors?.split(/\s+/)).toEqual(["frame-ancestors", "*", "wails:"])
     expect(res.headers.get("cache-control")).toBe("no-store")
   })
 
