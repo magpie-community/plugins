@@ -151,7 +151,7 @@ describe("settings page sandbox & static audit", () => {
 
     // Only Claude Desktop Code is checked by default in index.html
     expect(htmlSource).toMatch(/<input id="targetDesktopCode"[^>]*checked/i)
-    for (const id of ["targetClaudeCode", "targetCodex", "targetDsh", "targetDesktopChat", "sanitizeToggle"]) {
+    for (const id of ["targetClaudeCode", "targetCodex", "targetDsh", "targetDesktopChat", "sanitizeToggle", "shortPromptFallbackToggle"]) {
       const m = new RegExp(`<input id="${id}"[^>]*>`, "i").exec(htmlSource)
       expect(m).not.toBeNull()
       expect(m[0]).not.toMatch(/\bchecked\b/i)

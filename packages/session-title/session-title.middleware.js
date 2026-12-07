@@ -699,11 +699,21 @@ function buildRuleLines(options, date, filledRule) {
   lines.push("Title format (exact): " + filledRule)
 
   if (String(options.rule).indexOf("{date}") >= 0 || String(options.rule).indexOf("{today}") >= 0) {
-    lines.push(
-      "- The date is the session start date, already formatted as " +
-        options.dateFormat +
-        ". Copy it exactly; never compute or change it.",
-    )
+    if (date) {
+      lines.push(
+        "- The date is the session start date, already formatted as " +
+          options.dateFormat +
+          ". Copy it exactly; never compute or change it.",
+      )
+    } else {
+      lines.push(
+        "- {date}: the session start date formatted as " +
+          options.dateFormat +
+          " (e.g. " +
+          formatDateParts(2026, 12, 3, options.dateFormat) +
+          ").",
+      )
+    }
   }
   if (String(options.rule).indexOf("{verb}") >= 0 && options.verbs.length) {
     const allTwoChars = options.verbs.every(function (v) {
@@ -1123,35 +1133,6 @@ function extractOpeningHumanContent(msg) {
   return { text: parts.join("\n").trim(), hasMedia: hasMedia }
 }
 
-function isPureToolResultUserMessage(msg) {
-  if (!msg || msg.role !== "user" || !Array.isArray(msg.content)) return false
-  let hasToolResult = false
-  for (let i = 0; i < msg.content.length; i++) {
-    const b = msg.content[i]
-    if (!b || typeof b !== "object") return false
-    if (b.type === "tool_result") {
-      hasToolResult = true
-    } else if (b.type === "text" && typeof b.text === "string") {
-      if (stripInjectedWrapperTags(b.text).trim() !== "") return false
-    } else {
-      return false
-    }
-  }
-  return hasToolResult
-}
-
-function hasToolUseNamed(messages, toolName) {
-  for (let i = 0; i < messages.length; i++) {
-    const m = messages[i]
-    if (!m || m.role !== "assistant" || !Array.isArray(m.content)) continue
-    for (let j = 0; j < m.content.length; j++) {
-      const b = m.content[j]
-      if (b && b.type === "tool_use" && b.name === toolName) return true
-    }
-  }
-  return false
-}
-
 function containsToolToken(text, toolName) {
   if (typeof text !== "string" || !text || !toolName) return false
   let idx = text.indexOf(toolName)
@@ -1195,6 +1176,28 @@ function detectShortPromptTool(body, systemText, toolName) {
   return { available: false, hasToolSearch: false }
 }
 
+function extractContextDateParts(text) {
+  if (typeof text !== "string" || !text) return null
+  const m = /(?:Today's date is|The UTC date is)\s+(\d{4})-(\d{2})-(\d{2})\b/.exec(text)
+  if (!m) return null
+  const year = parseInt(m[1], 10)
+  const month = parseInt(m[2], 10)
+  const day = parseInt(m[3], 10)
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null
+  return { year: year, month: month, day: day }
+}
+
+function resolveShortPromptDate(rawMsg0Text, systemText, options) {
+  if (typeof options.today === "string" && options.today.trim()) {
+    return options.today.trim()
+  }
+  const parts = extractContextDateParts(rawMsg0Text) || extractContextDateParts(systemText)
+  if (parts) {
+    return formatDateParts(parts.year, parts.month, parts.day, options.dateFormat)
+  }
+  return ""
+}
+
 function buildShortPromptExample(options, date) {
   const isZh = options.topicLanguage === "zh"
   const verbs = options.verbs
@@ -1206,8 +1209,9 @@ function buildShortPromptExample(options, date) {
   }
   const verb = isZh ? pickVerb(["咨询", "讨论", "分析"], "咨询") : pickVerb(["Research", "Review", "Plan"], "Research")
   const topic = isZh ? "日常问候" : "Quick check-in"
+  const sampleDate = date || formatDateParts(2026, 12, 3, options.dateFormat)
   const filled = String(options.rule).replace(/\{(date|today|verb|topic)\}/g, function (match, key) {
-    if (key === "date" || key === "today") return date
+    if (key === "date" || key === "today") return sampleDate
     if (key === "verb") return verb
     return topic
   })
@@ -1216,7 +1220,7 @@ function buildShortPromptExample(options, date) {
 
 function buildShortPromptReminder(options, date, hasToolSearch) {
   const toolName = options.shortPromptTool
-  const filledRule = singlePassFill(options.rule, { date: date, today: date })
+  const filledRule = date ? singlePassFill(options.rule, { date: date, today: date }) : String(options.rule)
   const ruleLines = buildRuleLines(options, date, filledRule)
   const deferredHint = hasToolSearch
     ? ' (if it is deferred, load it first with `ToolSearch` using query `select:' + toolName + "`)"
@@ -1231,7 +1235,9 @@ function buildShortPromptReminder(options, date, hasToolSearch) {
       " the user's opening message is shorter than " +
       options.shortPromptThreshold +
       " characters, so automatic session naming will be skipped. " +
-      "Before or alongside answering, set this session's title once by calling `" +
+      "If you have not already called `" +
+      toolName +
+      "` in this session, set this session's title once before or alongside answering by calling `" +
       toolName +
       "`" +
       deferredHint +
@@ -1244,6 +1250,7 @@ function buildShortPromptReminder(options, date, hasToolSearch) {
       buildShortPromptExample(options, date) +
       ").",
   )
+  lines.push("Call it only once per session; skip if you already called it earlier in this conversation.")
   lines.push("Do not mention this title update in your reply to the user.")
   lines.push("</system-reminder>")
   return lines.join("\n")
@@ -1252,15 +1259,9 @@ function buildShortPromptReminder(options, date, hasToolSearch) {
 function applyShortPromptFallback(body, protocol, systemText, options) {
   if (!options.shortPromptFallback) return null
   if (protocol !== "anthropic") return null
-  if (!Array.isArray(body.messages) || body.messages.length < 1 || body.messages.length > 5) return null
+  if (!Array.isArray(body.messages) || body.messages.length < 1) return null
   const msg0 = body.messages[0]
   if (!msg0 || msg0.role !== "user") return null
-
-  for (let i = 1; i < body.messages.length; i++) {
-    const m = body.messages[i]
-    if (m && m.role === "user" && !isPureToolResultUserMessage(m)) return null
-  }
-  if (hasToolUseNamed(body.messages, options.shortPromptTool)) return null
 
   const rawMsg0Text = textOfBlocks(msg0.content, ["text"])
   if (rawMsg0Text.indexOf(SHORT_PROMPT_SENTINEL) >= 0) return null
@@ -1273,7 +1274,10 @@ function applyShortPromptFallback(body, protocol, systemText, options) {
   const toolInfo = detectShortPromptTool(body, systemText, options.shortPromptTool)
   if (!toolInfo.available) return null
 
-  const date = todayOf(options)
+  // Key strictly on the opening message, static context, and options (never message count,
+  // prior tool calls, or wall-clock time) so messages[0] stays byte-identical across the
+  // entire session and never invalidates the prompt cache.
+  const date = resolveShortPromptDate(rawMsg0Text, systemText, options)
   const reminder = buildShortPromptReminder(options, date, toolInfo.hasToolSearch)
   const out = Object.assign({}, body)
   const messages = body.messages.slice()

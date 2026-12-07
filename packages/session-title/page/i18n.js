@@ -56,7 +56,7 @@
     "Sanitize non-streamed replies": "清洗非流式回复",
     "Opt-in: strip stray quotes or code fences, fix ｜ to 丨, and normalize branch slugs on buffered JSON replies (does not alter SSE streams).": "按需开启：在非流式 JSON 回复中去除多余引号/代码块、将 ｜ 修正为 丨、规范化分支名（不影响 SSE 流式响应）。",
     "Short-prompt title fallback": "短消息首轮兜底命名",
-    "Opt-in: when an opening Claude Desktop message is too short for automatic naming, append a one-turn reminder to call set_session_title.": "按需开启：当 Claude Desktop 首条消息过短导致跳过自动命名时，仅在首轮附加提示，让模型顺手调用 set_session_title 命名。",
+    "Opt-in: when an opening Claude Desktop message is too short for automatic naming, append a cache-stable reminder to call set_session_title once.": "按需开启：当 Claude Desktop 首条消息过短导致跳过自动命名时，附加保持缓存稳定的提示，让模型顺手调用 set_session_title 命名一次。",
     "Short-prompt threshold (chars)": "短消息字数阈值",
     "Advanced": "高级选项",
     "Agents filter": "Agent 过滤",
