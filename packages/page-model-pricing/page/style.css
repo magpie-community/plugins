@@ -129,11 +129,15 @@ body.modal-open { overflow: hidden; }
 .channel-item.is-idle .channel-meta strong, .channel-item.is-idle .channel-total { color: var(--muted); }
 .channel-item.active { border-color: color-mix(in srgb, var(--accent) 28%, var(--border)); background: var(--accent-soft); }
 .channel-avatar {
+  position: relative; overflow: hidden; isolation: isolate;
   --avatar-h: 220;
   width: 34px; height: 34px; display: grid; place-items: center; border-radius: 10px;
   color: hsl(var(--avatar-h) 68% 27%); background: hsl(var(--avatar-h) 72% 94%);
   font-size: 10px; font-weight: 800; letter-spacing: .02em;
 }
+.channel-avatar > img { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; padding: 3px; object-fit: contain; }
+.channel-avatar.has-logo { background: #fff; box-shadow: inset 0 0 0 1px rgba(127, 127, 127, .16); }
+.channel-avatar.has-logo .channel-avatar-fallback { visibility: hidden; }
 :root[data-theme="dark"] .channel-avatar { color: hsl(var(--avatar-h) 78% 80%); background: hsl(var(--avatar-h) 34% 22%); }
 .channel-avatar.all { color: var(--on-accent); background: var(--accent); }
 .channel-meta { min-width: 0; display: flex; flex-direction: column; }

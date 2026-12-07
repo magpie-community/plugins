@@ -51,7 +51,7 @@ test("manifest declares the local page service and assets exist", () => {
   assert.equal(manifest.magpie.page.service.port, 8793);
   assert.equal(manifest.magpie.page.service.option, "port");
   assert.equal(manifest.magpie.options.port, 8793);
-  for (const relative of [manifest.magpie.page.icon, "page/app.html", "page/app.js", "page/style.css", "src/service.js"]) {
+  for (const relative of [manifest.magpie.page.icon, "page/app.html", "page/app.js", "page/channel-logos.js", "page/style.css", "src/service.js"]) {
     assert.ok(fs.existsSync(new URL(relative, root)), relative);
   }
 });
@@ -66,6 +66,25 @@ test("page service runs in-process and binds the host-assigned port", () => {
   assert.doesNotMatch(entry, /node:child_process|detached|schtasks|setInterval|process\.kill/);
   for (const obsolete of ["src/service-child.js", "scripts/task-launch.mjs", "test/service-lifetime.test.mjs"]) {
     assert.equal(fs.existsSync(new URL(obsolete, root)), false, obsolete);
+  }
+});
+
+test("channel marks are bundled locally with a graceful initials fallback", () => {
+  const html = read("page/app.html");
+  const app = read("page/app.js");
+  const logos = read("page/channel-logos.js");
+  const css = read("page/style.css");
+  assert.match(html, /<script src="channel-logos\.js"><\/script>/);
+  assert.match(app, /globalThis\.CHANNEL_LOGOS/);
+  assert.match(app, /channel-avatar-fallback/);
+  assert.match(app, /addEventListener\("error", handleLogoError, true\)/);
+  assert.match(css, /\.channel-avatar > img/);
+  const context = { window: {} };
+  vm.runInNewContext(logos, context);
+  const entries = context.window.CHANNEL_LOGOS;
+  for (const channel of ["zcode", "doubao-work", "workbuddy", "workbuddy-ai", "qoder", "qoder-cn", "qoder-team", "qwenwork", "qwenwork-enterprise", "wps-lingxi", "codearts", "officeace", "loomy", "trae-cn", "trae-global", "autoclaw", "autoclaw-cn", "dumate", "kuku", "minimax-code", "minimax-code-global", "baizhi", "monkeycode", "monkeycodeintl", "raccoon", "cline", "opencode-zen", "opencode-zen-free", "stepcode", "stepfun", "pkulaw", "siliconflow", "tokenrhythm", "deepseek"]) {
+    assert.match(entries[channel]?.src || "", /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/, channel);
+    assert.ok(Buffer.from(entries[channel].src.split(",", 2)[1], "base64").length > 100, channel);
   }
 });
 
@@ -355,6 +374,20 @@ function loadPoolFocusHelpers() {
   vm.runInNewContext(`${app.slice(start, end)}\nglobalThis.helpers = { poolReturnFocusRef, resolvePoolTrigger };`, context);
   return context.helpers;
 }
+
+test("default and name sorts order channels alphabetically in both directions", () => {
+  const data = {
+    channels: [
+      { id: "z", label: "ZCode", models: [{ model: "z" }] },
+      { id: "a", label: "Alpha", models: [{ model: "a" }] },
+      { id: "b", label: "Beta", models: [{ model: "b" }] },
+    ],
+  };
+  const helpers = loadFilterHelpers(data);
+  assert.deepEqual(helpers.filteredChannels().map((channel) => channel.id), ["a", "b", "z"]);
+  helpers.state.sort = "name";
+  assert.deepEqual(helpers.filteredChannels().map((channel) => channel.id), ["z", "b", "a"]);
+});
 
 test("rate sorting orders both channels and rows while unknown rates stay last", () => {
   const data = {

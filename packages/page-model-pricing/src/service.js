@@ -8,7 +8,7 @@ import { gatewayUrl, gatewayPortFromConfig, readServedModels } from "./gateway.j
 import { emptyChanges, trackModelChanges } from "./changes.js";
 
 const PAGE_ROOT = fileURLToPath(new URL("../page/", import.meta.url));
-export const SERVICE_BUILD = "model-pricing@1.0.0";
+export const SERVICE_BUILD = "model-pricing@1.1.0";
 export const SERVICE_LIMITS = Object.freeze({
   bodyBytes: 64 * 1024,
   bodyBytesMax: 1024 * 1024,
@@ -346,7 +346,7 @@ async function listenServer(server, port) {
 function safeStaticPath(pathname) {
   if (pathname === "/" || pathname === "/index.html") return "app.html";
   const name = pathname.replace(/^\/+/, "");
-  if (!/^(app\.js|style\.css|icon\.svg|app\.html)$/.test(name)) return null;
+  if (!/^(app\.js|channel-logos\.js|style\.css|icon\.svg|app\.html)$/.test(name)) return null;
   return name;
 }
 
