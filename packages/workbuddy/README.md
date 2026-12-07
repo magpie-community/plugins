@@ -399,8 +399,9 @@ When you are signed in, the models are the ones WorkBuddy's product config
 gives its CLI agent (`GET /v3/config`), with their context, image input and
 reasoning levels. Until then, or if WorkBuddy doesn't answer, the list below
 is used. Since 0.2.9 its models take images, as the config says of every
-model, except WorkBuddy AI's GLM models, whose images WorkBuddy AI drops
-(#572).
+model, except WorkBuddy AI's GLM-5.3, GLM-5.3-Flash and GLM-5.2, whose
+images WorkBuddy AI drops (#572). Since 0.2.58 another GLM model there, such
+as GLM-5.4, takes images when its config says so (#2108).
 
 `workbuddy`:
 - Auto

@@ -121,8 +121,8 @@ const SITES = {
     keys: "https://www.workbuddy.ai/profile/keys",
     models: AI_MODELS,
     // models whose images WorkBuddy AI drops though its config says they
-    // take them (see textOnly)
-    noImages: /^glm-/,
+    // take them (see textOnly): the ids a chat was seen to filter, by name
+    noImages: new Set(["glm-5.3-flash", "glm-5.3", "glm-5.2"]),
   },
 }
 
@@ -159,8 +159,14 @@ const OFF_TAKEN = new Set(["deepseek-v4.1-flash", "deepseek-v4.1-flash-sg"])
 // AI's GLM models alone. Said text-only, magpie's image-describing model
 // reads the image for them; a user who said the model takes images keeps
 // their own answer (magpie's settings, over what this list says).
+//
+// The list names those three ids, not every id starting glm-: on 2026-12-06
+// the config listed glm-5.4 supportsImages: true, and a chat to it with a
+// flat red, white or blue PNG named the colour, without the reminder
+// (ruan-cat, plugins#2108). A GLM model the list doesn't name follows its
+// config's supportsImages, as every other model does.
 function textOnly(site, model) {
-  return !!site.noImages?.test(model)
+  return !!site.noImages?.has(model)
 }
 
 const NPM = "@ai-sdk/openai-compatible"

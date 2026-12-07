@@ -3,7 +3,8 @@
 // own is read. That list said no model took images, while both sites'
 // /v3/config mark every one supportsImages (read 2026-11-01), and a chat to
 // www.workbuddy.ai's kimi-k3 with a blue|yellow PNG answered "Blue yellow".
-// Only WorkBuddy AI's GLM models drop images (textOnly).
+// Only WorkBuddy AI's glm-5.3-flash, glm-5.3 and glm-5.2 drop images
+// (textOnly); its glm-5.4 reads them (plugins#2108).
 import { expect, test } from "bun:test"
 import { WorkBuddyAIAuthPlugin, _internal } from "./index.mjs"
 
@@ -15,7 +16,7 @@ test("a declared model takes images unless its site drops them", () => {
   expect(ai["glm-5.3"].attachment).toBe(false)
   for (const site of ["workbuddy", "workbuddy-ai"]) {
     for (const [id, m] of Object.entries(_internal.configModels(_internal.SITES[site]))) {
-      const img = !(site === "workbuddy-ai" && id.startsWith("glm-"))
+      const img = !(site === "workbuddy-ai" && ["glm-5.3-flash", "glm-5.3", "glm-5.2"].includes(id))
       expect([site, id, m.modalities.input.includes("image")]).toEqual([site, id, img])
     }
   }
