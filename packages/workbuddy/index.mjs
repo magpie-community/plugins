@@ -793,6 +793,57 @@ function saveState(change) {
   } catch {}
 }
 
+// The models a site said are offline (OFFLINE_TEXT), kept per site in the
+// state file as {id: when it said so}: left out of the site's models for
+// OFFLINE_FOR, though its /v3/config still names them. A week on, a model
+// is listed again, and the next request for it that is refused so takes
+// it out again; one answered before then comes back at once (dropOffline).
+const OFFLINE_FOR = 7 * 24 * 3600 * 1000
+
+// offlineKept is a site's offline models as kept, those still within
+// OFFLINE_FOR, as a Map of id → when
+function offlineKept(site, now = Date.now()) {
+  const o = STATE.sites[site]?.offline
+  const out = new Map()
+  if (!o || typeof o !== "object" || Array.isArray(o)) return out
+  for (const [id, at] of Object.entries(o)) {
+    if (typeof at === "number" && now - at < OFFLINE_FOR) out.set(id, at)
+  }
+  return out
+}
+
+// isOffline says id is one of map's (offlineKept) within OFFLINE_FOR
+function isOffline(map, id, now = Date.now()) {
+  const at = map.get(id)
+  return at !== undefined && now - at < OFFLINE_FOR
+}
+
+// keepOffline marks id offline in map (the run's) and in the file, which
+// keeps those other runs marked meanwhile, without the ones past
+// OFFLINE_FOR, and STATE_KEEP at most
+function keepOffline(map, site, id, at = Date.now()) {
+  map.delete(id)
+  map.set(id, at)
+  if (map.size > STATE_KEEP) map.delete(map.keys().next().value)
+  saveState((s) => {
+    const own = (s.sites[site] ??= {})
+    const was = own.offline && typeof own.offline === "object" && !Array.isArray(own.offline) ? own.offline : {}
+    const l = Object.entries(was).filter(([k, t]) => k !== id && typeof t === "number" && at - t < OFFLINE_FOR)
+    l.push([id, at])
+    own.offline = Object.fromEntries(l.slice(-STATE_KEEP))
+  })
+}
+
+// dropOffline takes id off map and the file: the site answered a request
+// for it
+function dropOffline(map, site, id) {
+  if (!map.delete(id)) return
+  saveState((s) => {
+    const o = s.sites[site]?.offline
+    if (o && typeof o === "object" && !Array.isArray(o)) delete o[id]
+  })
+}
+
 // digestOf is a system prompt as the state file keeps it
 function digestOf(text) {
   return text ? createHash("sha256").update(text).digest("hex") : ""
@@ -5915,6 +5966,9 @@ function makePlugin(site) {
   // is latency on each request and a pattern of channel refusals on the
   // account. Bounded as refusedSystems is.
   const commaSystems = keptOf(site.id, "comma")
+  // the models this site said are offline (OFFLINE_TEXT), by when: left
+  // out of its models (shown) until a week has passed or one is answered
+  const offline = offlineKept(site.id)
   // each is the run's and the next's: kept in STATE_FILE (keep), as digests
   // for the system prompts (digestOf)
   return async ({ client, magpie }) => {
@@ -5963,6 +6017,14 @@ function makePlugin(site) {
     const free = ms.filter((m) => m.free)
     if (!free.length) throw new Error(`${site.name} lists no free model, and "Free models only" is on`)
     return free
+  }
+  // shown is a list (by id) without the models this site said are offline
+  // (offline): an account's own list, a key's and the one declared alike,
+  // on either site and for an enterprise's account too
+  const shown = (ms) => {
+    if (!offline.size || !ms || typeof ms !== "object") return ms
+    const now = Date.now()
+    return Object.fromEntries(Object.entries(ms).filter(([id]) => !isOffline(offline, id, now)))
   }
   // withSpeech is a list with the speech models on it (speechModels); with
   // "Free models only" on it has none, as WorkBuddy names no price for them
@@ -6030,7 +6092,7 @@ function makePlugin(site) {
       p.name ??= site.name
       p.npm ??= NPM
       p.api ??= api(site)
-      p.models = { ...configModels(site), ...speechConfig(site), ...(p.models ?? {}) }
+      p.models = shown({ ...configModels(site), ...speechConfig(site), ...(p.models ?? {}) })
     },
     // the conversation's id, which the chats below carry to WorkBuddy:
     // magpie's (or OpenCode's) session for this request, when it names one
@@ -6049,19 +6111,19 @@ function makePlugin(site) {
           const a = keyAccount(auth)
           if (!a || !remoteConfig(a.key)) {
             if (freeOnly()) throw new Error(`${site.name} lists no prices for this key, and "Free models only" is on`)
-            return provider.models
+            return shown(provider.models)
           }
           let ms
           try {
             ms = await listed(a, true)
           } catch (e) {
             if (freeOnly()) throw e
-            return provider.models
+            return shown(provider.models)
           }
-          if (!ms.length && !freeOnly()) return provider.models
-          return withSpeech(Object.fromEntries(onlyFree(ms).map((m) => [m.id, modelOf(site, provider, m)])), provider)
+          if (!ms.length && !freeOnly()) return shown(provider.models)
+          return shown(withSpeech(Object.fromEntries(onlyFree(ms).map((m) => [m.id, modelOf(site, provider, m)])), provider))
         }
-        if (auth?.type !== "oauth" || !(auth.access || auth.source)) return provider.models
+        if (auth?.type !== "oauth" || !(auth.access || auth.source)) return shown(provider.models)
         let ms
         try {
           const a = await current(site, client, auth)
@@ -6071,10 +6133,10 @@ function makePlugin(site) {
           // that cost credits: the failure goes up, and magpie keeps the
           // list it had
           if (freeOnly()) throw e
-          return provider.models
+          return shown(provider.models)
         }
-        if (!ms.length && !freeOnly()) return provider.models
-        return withSpeech(Object.fromEntries(onlyFree(ms).map((m) => [m.id, modelOf(site, provider, m)])), provider)
+        if (!ms.length && !freeOnly()) return shown(provider.models)
+        return shown(withSpeech(Object.fromEntries(onlyFree(ms).map((m) => [m.id, modelOf(site, provider, m)])), provider))
       },
     },
     auth: {
@@ -6374,8 +6436,24 @@ function makePlugin(site) {
               }
             }
             if (ours.has(res)) return res
+            // a model WorkBuddy says is offline, though its list names it
+            // (plugins#2158): it leaves this site's models, and the reply
+            // says so in words magpie reads as the model retired, not the
+            // account at fault (offlineAnswer)
+            if (res.status >= 400) {
+              const text = await res.text()
+              const off = offlineSaid(text, model)
+              if (off) {
+                keepOffline(offline, site.id, off.id)
+                return offlineAnswer(site, res, text, off, off.replacement ? await effortList(a) : null)
+              }
+              res = new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers })
+            } else if (model && offline.has(model)) {
+              // answered: it is served again
+              dropOffline(offline, site.id, model)
+            }
             // renewed here: a mark the account had comes off
-            if (res.status >= 400) return explained(res, native && !nativeOf(site, model) && [400, 404, 500].includes(res.status) ? messagesHint(site, model) : "")
+            if (res.status >= 400) return explained(res,native && !nativeOf(site, model) && [400, 404, 500].includes(res.status) ? messagesHint(site, model) : "")
             // kept as the account it went as, after any renewal
             const keptFor = extraConv ? extraScope(site, a, model, extraConv) : ""
             const told = native ? res : coalesced(await extraKept(unsaid(await renamed(res, names)), keptFor), FLUSH_MS, extraTap(keptFor))
@@ -6580,6 +6658,69 @@ const EXHAUSTED_HINT =
 // another error, and insufficient_quota would rest the account as out of credit.
 const EXHAUSTED_TEXT = /credits exhausted|额度已用尽|["']code["']\s*:\s*["']?14018(?![\d.])/i
 
+// OFFLINE_TEXT is WorkBuddy's word that it serves a model no more, while its
+// /v3/config still lists it: www.workbuddy.ai answered every request for
+// gemini-4-hydrogen 400 code 11166, "model [gemini-4-hydrogen] is offline
+// since 2026-12-03 (replacement: gemini-3.5-flash)", and listed the model
+// all the same (plugins#2158, zqhGeek, 2026-12-07). The id, the date and the
+// replacement are read from it. The code is matched whole, as with 14018.
+const OFFLINE_CODE = 11166
+const OFFLINE_TEXT = /model \[([^\]\s]{1,200})\] is offline since ([^\s()]{1,40})(?:\s*\(replacement:\s*([^\s()]{1,200})\))?/i
+
+// offlineSaid reads a failed reply's body as WorkBuddy saying the model is
+// offline (OFFLINE_CODE, OFFLINE_TEXT): {id, since, replacement, msg}, the
+// id the one its words name, else the request's (model). null for any other
+// failure.
+function offlineSaid(text, model) {
+  let v
+  try {
+    v = JSON.parse(text)
+  } catch {}
+  const at = v?.error && typeof v.error === "object" ? v.error : v && typeof v === "object" ? v : null
+  const codes = [at?.internal_code, at?.data?.code, at?.code, v?.code, v?.data?.code].filter((c) => c != null).map(Number)
+  const said = [at?.message, at?.msg, at?.data?.msg, v?.msg, v?.data?.msg, typeof v?.error === "string" ? v.error : undefined].find((s) => typeof s === "string" && OFFLINE_TEXT.test(s))
+  const m = (said ?? text).match(OFFLINE_TEXT)
+  if (!m && !codes.includes(OFFLINE_CODE)) return null
+  const id = m?.[1] || model
+  if (!id) return null
+  return { id, since: m?.[2] ?? "", replacement: m?.[3] ?? "", msg: (said ?? m?.[0] ?? "").trim() }
+}
+
+// offlineAnswer is the reply to a request for a model WorkBuddy said is
+// offline (offlineSaid), in the words magpie reads as the model retired:
+// only that model rests, the account keeps its sign-in and its other models,
+// and a routing group asks its next member (magpie's modelRetired and
+// modelRefused: "the model is retired", model_not_found). The replacement
+// WorkBuddy names is said, and whether this account has it (list, the
+// account's models; null when unread): the request goes nowhere else on its
+// own, as the user picks the model. text is the body res came with.
+function offlineAnswer(site, res, text, off, list) {
+  const has = off.replacement && Array.isArray(list) ? list.some((m) => m?.id === off.replacement) : null
+  const instead = !off.replacement
+    ? ""
+    : has === true
+      ? ` ${site.name} names ${off.replacement} as its replacement, which this account has: pick it instead.`
+      : has === false
+        ? ` ${site.name} names ${off.replacement} as its replacement, which this account's models don't include.`
+        : ` ${site.name} names ${off.replacement} as its replacement.`
+  const message =
+    `${off.msg || `model [${off.id}] is offline`} — ${site.name} serves ${off.id} no more: the model is retired there and not available, though ${site.name}'s model list still names it, ` +
+    `so it is left out of ${site.name}'s models.${instead}`
+  const headers = new Headers(res.headers)
+  headers.set("content-type", "application/json")
+  headers.delete("content-length")
+  headers.delete("content-encoding")
+  headers.set("X-Magpie-Sign-In", "kept")
+  const status = [400, 404, 410, 422].includes(res.status) ? res.status : 400
+  let v
+  try {
+    v = JSON.parse(text)
+  } catch {}
+  const requestId = requestIdOf(v, v?.error && typeof v.error === "object" ? v.error : v)
+  const error = { message, type: "invalid_request_error", code: "model_not_found", ...(requestId ? { request_id: requestId } : {}) }
+  return new Response(JSON.stringify({ error }), { status, statusText: status === res.status ? res.statusText : "Bad Request", headers })
+}
+
 // kept is an answer that went through, saying the sign-in is kept (the
 // built-in never cleared a WorkBuddy account's mark, as it never set one),
 // or "renewed" when it went through on a sign-in renewed for a 401, which
@@ -6709,4 +6850,4 @@ export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
+export const _internal = { OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
