@@ -393,6 +393,7 @@
       "package": "magpie-multi-usage",
       "name": "Multi-Device Usage",
       "kind": "page",
+      "icon": "https://raw.githubusercontent.com/haoyuqi/magpie-multi-usage/0e897b3f968cdabbeddbcf99a8f97d63705017d8/page/icon.svg",
       "summary": {
         "en": "View combined and per-device token usage across Magpie installations. Sync usage totals through a dedicated private GitHub repository without sharing Magpie configurations or requiring a backup passphrase.",
         "zh": "在 Magpie 中查看多台设备的 Token 用量总览和单设备明细。通过专用私有 GitHub 仓库同步用量统计，无需共享 Magpie 配置或提供备份口令。"
