@@ -616,7 +616,9 @@ const tagOf = (s) => String(s).toLowerCase().replace(/-/g, ".")
 // for). Every credit window is shown only: what stops an account is the
 // included usage it outlasts, which usage() sets aside. plan is
 // planUsage, resets its period's end, ids the account's model ids.
-function credits(plan, grants, ids, resets, now = Date.now()) {
+// baseOf names the entry an id is a mode of (auto-smart for
+// auto-smart-cost), which is what a grant names.
+function credits(plan, grants, ids, resets, now = Date.now(), baseOf = (id) => id) {
   const windows = []
   const covers = new Set()
   let all = false
@@ -638,7 +640,7 @@ function credits(plan, grants, ids, resets, now = Date.now()) {
     const limited = named.length > 0 || tags.length > 0
     const bases = new Set(named.map((m) => (poolBase(m) === "auto" ? "default" : poolBase(m))))
     const fits = (id) => {
-      const b = poolBase(id) === "auto" ? "default" : poolBase(id)
+      const b = poolBase(baseOf(id)) === "auto" ? "default" : poolBase(baseOf(id))
       return bases.has(b) || tags.some((t) => tagOf(id).includes(tagOf(t)))
     }
     const matched = limited ? ids.filter(fits) : []
@@ -815,19 +817,23 @@ async function usage(tok, ids, includedOnly = false, plan = undefined) {
     hardLimit(tok),
   ])
   const grants = creditGrants(tok)
+  // a mode (auto-smart-cost) counts as the model it is a mode of
+  // (auto-smart), which is what Cursor runs and its pool and grants name
+  const listed = lists.get(createHash("sha256").update(tok).digest("hex"))?.raw ?? []
+  const baseOf = (id) => listed.find((e) => e.id === id && e.mode)?.mode.base ?? id
   if (!res.ok) return { error: statusText(res.status), windows: [] }
   const data = await res.json()
   const u = data?.planUsage
   if (!u) {
     // Prefer measured Enterprise usage before any reset-date-only fallback.
     const windows = await enterpriseUsage(tok, includedOnly)
-    return { windows: windows ?? [], credits: credits(undefined, await grants, ids, {}).windows }
+    return { windows: windows ?? [], credits: credits(undefined, await grants, ids, {}, Date.now(), baseOf).windows }
   }
   const ms = /^[+-]?\d+$/.test(data.billingCycleEnd ?? "") ? Number(data.billingCycleEnd) : 0
   const resets = ms > 0 ? { resetsAt: new Date(ms).toISOString(), ...cycleSpan(data.billingCycleStart, data.billingCycleEnd) } : {}
   const bucket = new Set((data.autoBucketModels ?? []).map(poolBase))
   const inPool = (model) => {
-    model = poolBase(model)
+    model = poolBase(baseOf(model))
     if (model === "auto") model = "default" // the CLI's Auto is default in Cursor's API
     // the server names a family (grok-4.8); the CLI asks for one at an
     // effort or speed (grok-4.8-high-fast)
@@ -846,7 +852,7 @@ async function usage(tok, ids, includedOnly = false, plan = undefined) {
   // served past its included usage, as on-demand that can pay does; one
   // limited to some models keeps those models served past a spent pool.
   // Neither does with includedOnly.
-  const free = credits(u, await grants, [...new Set(asked)], resets)
+  const free = credits(u, await grants, [...new Set(asked)], resets, Date.now(), baseOf)
   const pooled = !includedOnly && (od.kind === "fixed" || od.kind === "unlimited" || free.all) ? { aside: true } : {}
   const covers = includedOnly ? new Set() : free.covers
   const onDemand =
@@ -1216,7 +1222,7 @@ function modelsOf(picker, ids, listed = []) {
         if (used.has(id)) continue
         used.add(id)
         const title = clean(modeDefault.displayNameOutsidePicker || modeDefault.displayName || base.title + " " + value)
-        out.push({ ...entry, id, name: title + (entry.size ? " @ " + entry.size : ""), variants: selected, def: modeDefault, offersFast: fastAt(selected, entry.size) })
+        out.push({ ...entry, id, name: title + (entry.size ? " @ " + entry.size : ""), variants: selected, def: modeDefault, offersFast: fastAt(selected, entry.size), mode: { pid: "optimize_for", value, base: entry.id } })
       }
   }
   for (const [family, fam] of fams) {
@@ -1581,6 +1587,15 @@ function request(raw, model, effort, fast) {
   if (old) {
     const r = pick(old.entry, effort || old.effort, fast || old.fast, old.seed)
     return old.max ? { ...r, maxMode: true } : r
+  }
+  // a mode the list doesn't have (auto-smart-turbo, or one Cursor has since
+  // dropped) is refused with the ones it has: never sent as a model id
+  // Cursor doesn't know, nor run as another mode unasked
+  const moded = raw.filter((e) => e.mode && model.startsWith(e.mode.base + "-"))
+  const base = moded.sort((a, b) => b.mode.base.length - a.mode.base.length)[0]?.mode
+  if (base) {
+    const has = [base.base, ...raw.filter((e) => e.mode?.base === base.base).map((e) => e.id)]
+    return { error: { status: 400, message: `Cursor has no model "${model}": ${base.base}'s ${base.pid} modes are ${has.join(", ")}` } }
   }
   return { id: model === "auto" ? "default" : model, params: [], maxMode: false }
 }
@@ -4014,6 +4029,7 @@ async function answerOf(auth, chat, signal, session = "") {
     const tier = chat.service_tier
     const fast = tier === "priority" || tier === "fast" ? true : tier ? false : undefined
     const req = request(raw, model, chat.reasoning_effort ?? "", fast)
+    if (req.error) return errorResponse(req.error)
     const id = req.id
     const params = req.params
     let maxMode = req.maxMode || maxOnly.has(id)
