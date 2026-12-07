@@ -43,17 +43,41 @@ export function tokenOK(got, want) {
 }
 
 // The last n characters of text. "Character" is a code point, so an emoji or a
-// 字 counts once; a lone surrogate is never split in half.
+// 字 counts once; a lone surrogate is never split in half. Walked from the end
+// rather than through Array.from: this runs on every frame of a live wall, and
+// a conversation's kept text can be tens of thousands of characters.
 export function tailChars(text, n) {
   const s = String(text ?? "")
   if (!Number.isFinite(n) || n <= 0) return ""
-  const chars = Array.from(s)
-  if (chars.length <= n) return s
-  return chars.slice(chars.length - n).join("")
+  if (s.length <= n) return s
+  let i = s.length
+  let count = 0
+  while (i > 0 && count < n) {
+    const c = s.charCodeAt(i - 1)
+    // a low surrogate that pairs with the code unit before it is one character
+    if (c >= 0xdc00 && c <= 0xdfff && i >= 2) {
+      const high = s.charCodeAt(i - 2)
+      if (high >= 0xd800 && high <= 0xdbff) i--
+    }
+    i--
+    count++
+  }
+  return s.slice(i)
 }
 
+// Characters (code points) in a string, without building an array of them.
 export function charCount(text) {
-  return Array.from(String(text ?? "")).length
+  const s = String(text ?? "")
+  let n = 0
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i)
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+      const low = s.charCodeAt(i + 1)
+      if (low >= 0xdc00 && low <= 0xdfff) i++
+    }
+    n++
+  }
+  return n
 }
 
 // One line, for a tool's input in a card's title.

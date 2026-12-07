@@ -232,6 +232,8 @@ svg { width: 16px; height: 16px; flex: none; display: inline-block; }
 .card-kind svg { width: 15px; height: 15px; }
 .card-kind.k-reasoning { background: var(--info-soft); color: var(--info); }
 .card-kind.k-tool { background: var(--warn-soft); color: var(--warn); }
+.card-kind.k-user { background: var(--panel-2); color: var(--fg-2); }
+.card-kind.k-info { background: var(--info-soft); color: var(--info); }
 .card-kind.k-error { background: var(--err-soft); color: var(--err); }
 
 .card-title { min-width: 0; flex: 1; display: flex; flex-direction: column; line-height: 1.3; }
@@ -282,14 +284,55 @@ svg { width: 16px; height: 16px; flex: none; display: inline-block; }
    is justified to the end cannot be scrolled back up to its first line. */
 .card-lines { margin-top: auto; }
 .card-text .part { white-space: pre-wrap; overflow-wrap: anywhere; }
-.card-text .part + .part { margin-top: .45em; }
+.card-text .part + .part { margin-top: .6em; }
 .card-text .p-reasoning { color: var(--muted); }
 .card-text .p-tool { color: var(--warn); }
 .card-text .p-tool .tool-name { font-weight: 600; }
 .card-text .p-error { color: var(--err); }
+.card-text .p-info { color: var(--muted); font-style: italic; }
 .card-text .lead { color: var(--faint); }
-.card-text .tool-status { font-size: 10px; color: var(--muted); }
+.card-text .tool-status { font-size: 10px; color: var(--muted); margin-left: 6px; }
 .card-text .tool-status.running { color: var(--accent); }
+.card-text .tool-status.bad { color: var(--err); }
+
+/* A label in front of a part's body: "you", "thinking", "output". */
+.card-text .p-label {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font: 600 9.5px/1.5 var(--font);
+  letter-spacing: .02em;
+  text-transform: uppercase;
+  vertical-align: 1px;
+  color: var(--muted);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+}
+.card-text .p-body { white-space: pre-wrap; }
+
+/* The user's own words: set apart, because they are not the agent's output. */
+.card-text .p-user { color: var(--fg); }
+.card-text .p-user .p-body { color: var(--fg-2); }
+
+/* A tool's own result: monospace, scrollable on its own, and never taller than
+   the card can show without burying the call that produced it. */
+.card-text .tool-head { display: block; }
+.card-text .tool-out {
+  margin: 4px 0 0;
+  padding: 6px 8px;
+  max-height: 180px;
+  overflow: auto;
+  font: 10.5px/1.5 var(--mono);
+  color: var(--fg-2);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+}
+.card-text .p-tool .tool-out { color: var(--fg-2); }
 .card-fade {
   position: absolute; inset: 0 0 auto 0; height: 26px; pointer-events: none; z-index: 1;
   background: linear-gradient(var(--panel), transparent);
@@ -312,10 +355,13 @@ svg { width: 16px; height: 16px; flex: none; display: inline-block; }
 .tag.t-writing { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 26%, transparent); color: var(--accent); }
 .tag.t-thinking { background: var(--info-soft); border-color: color-mix(in srgb, var(--info) 26%, transparent); color: var(--info); }
 .tag.t-tool { background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 26%, transparent); color: var(--warn); }
+.tag.t-user { color: var(--fg-2); }
+.tag.t-info { color: var(--muted); }
 .tag.t-done { color: var(--muted); }
 .tag.t-error { background: var(--err-soft); border-color: color-mix(in srgb, var(--err) 26%, transparent); color: var(--err); }
 .card-chars { font-variant-numeric: tabular-nums; }
-.card-age { font-variant-numeric: tabular-nums; }
+.card-changed { font-variant-numeric: tabular-nums; color: var(--faint); }
+.card-changed::before { content: "·"; margin-right: 5px; }
 
 /* ---- empty ---- */
 .empty { flex: 1; display: grid; place-content: center; justify-items: center; gap: 8px; text-align: center; padding: 40px 24px; }

@@ -111,9 +111,9 @@ export function createHandler({ portRef, token, tracker, prefs }) {
       } catch {}
     }, 15000)
     beat.unref?.()
-    // The tracker changes many times a second; write at most ~4 frames a second,
+    // The tracker changes many times a second; write at most ~6 frames a second,
     // and nothing when nothing changed.
-    const tick = setInterval(send, 250)
+    const tick = setInterval(send, 160)
     tick.unref?.()
     const done = () => {
       if (closed) return
@@ -159,7 +159,8 @@ export function createHandler({ portRef, token, tracker, prefs }) {
         if (url.pathname === "/api/stream" && req.method === "GET") return stream(res)
         if (url.pathname === "/api/settings" && req.method === "POST") {
           const body = await readBody(req)
-          if (body.truncate !== undefined) prefs.truncate = intIn(body.truncate, prefs.truncate, 60, 4000)
+          // 0 means "everything": no tail, the whole turn as it was produced.
+          if (body.truncate !== undefined) prefs.truncate = intIn(body.truncate, prefs.truncate, 0, 200_000)
           if (body.keepFinished !== undefined) prefs.keepFinished = intIn(body.keepFinished, prefs.keepFinished, 0, 3600)
           if (body.maxWindows !== undefined) prefs.maxWindows = intIn(body.maxWindows, prefs.maxWindows, 1, 60)
           return json(res, 200, { ok: true, prefs })
@@ -232,7 +233,8 @@ export async function serve(options = {}) {
   const client = createClient({ env: process.env })
   const tracker = createTracker({ client, log: (m) => console.log("[live-output]", m) })
   const prefs = {
-    truncate: intIn(options.truncate, 300, 60, 4000),
+    // 0 is "everything": the whole turn, nothing cut off.
+    truncate: intIn(options.truncate, 0, 0, 200_000),
     keepFinished: intIn(options.keepFinished, 90, 0, 3600),
     maxWindows: intIn(options.maxWindows, 24, 1, 60)
   }

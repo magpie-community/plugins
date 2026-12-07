@@ -125,12 +125,36 @@ describe("filling in a turn that began before the plugin", () => {
     expect(s.startedAt).toBe(900)
   })
 
-  test("a conversation that already has text is not re-read", async () => {
+  test("a conversation that already has text is not re-read while the stream is up", async () => {
     const client = fakeClient({ messages: { ses_1: [] } })
     const t = await oneLive(client)
+    t.onEvent(ev("server.connected", {}))
     t.onEvent(ev("session.text.delta", { sessionID: "ses_1", assistantMessageID: "m", ordinal: 0, delta: "hi" }))
     await t.poll({ seeds: true })
     expect(client.asked.messages.length).toBe(0)
+  })
+
+  test("a conversation is repaired from its messages when the stream was down", async () => {
+    const client = fakeClient({
+      messages: {
+        ses_1: [
+          { id: "msg_u", type: "user", text: "make the test pass", time: { created: 500 } },
+          {
+            id: "msg_a",
+            type: "assistant",
+            time: { created: 900 },
+            content: [{ id: "p1", type: "text", text: "the answer so far" }]
+          }
+        ]
+      }
+    })
+    const t = await oneLive(client)
+    // the stream never connected: the poll fills the window from OpenCode
+    await t.poll({ seeds: true })
+    const s = t.snapshot({ truncate: 0 }).sessions[0]
+    expect(s.parts.map((p) => p.kind)).toEqual(["user", "text"])
+    expect(s.parts[0].text).toBe("make the test pass")
+    expect(s.parts[1].text).toBe("the answer so far")
   })
 })
 
@@ -172,13 +196,40 @@ describe("the live event stream", () => {
     p = t.snapshot().sessions[0].parts[0]
     expect(p.text).toBe("shell · git diff")
     expect(p.name).toBe("shell")
-    // a plain success leaves the call line alone
-    t.onEvent(ev("session.tool.success", { sessionID: "ses_1", id, metadata: { status: "completed" } }))
-    expect(t.snapshot().sessions[0].parts[0].text).toBe("shell · git diff")
-    // a failure says so
-    t.onEvent(ev("session.tool.failed", { sessionID: "ses_1", id, metadata: { status: "error" } }))
-    expect(t.snapshot().sessions[0].parts[0].text).toContain("→ error")
-    expect(t.snapshot().sessions[0].parts[0].name).toBe("shell")
+    // a plain success leaves the call line alone, and its output is kept
+    t.onEvent(
+      ev("session.tool.success", {
+        sessionID: "ses_1",
+        id,
+        metadata: { status: "completed", exit: 0 },
+        content: [{ type: "text", text: "diff --git a/x b/x" }]
+      })
+    )
+    p = t.snapshot().sessions[0].parts[0]
+    expect(p.text).toBe("shell · git diff")
+    expect(p.output).toBe("diff --git a/x b/x")
+    expect(p.status).toBe("done")
+    // a failure says so, with the error the tool reported
+    t.onEvent(ev("session.tool.failed", { sessionID: "ses_1", id, error: { message: "exit 1" } }))
+    p = t.snapshot().sessions[0].parts[0]
+    expect(p.status).toBe("error")
+    expect(p.error).toBe("exit 1")
+    expect(p.output).toContain("exit 1")
+    expect(p.name).toBe("shell")
+  })
+
+  test("a tool's input is shown while it is still being written", async () => {
+    const t = await oneLive(fakeClient())
+    const id = "c_stream"
+    t.onEvent(ev("session.tool.input.started", { sessionID: "ses_1", id, name: "shell" }))
+    // the arguments arrive a few characters at a time
+    t.onEvent(ev("session.tool.input.delta", { sessionID: "ses_1", id, delta: '{"comm' }))
+    t.onEvent(ev("session.tool.input.delta", { sessionID: "ses_1", id, delta: 'and":"bun te' }))
+    let p = t.snapshot().sessions[0].parts[0]
+    expect(p.text).toBe("shell · bun te")
+    t.onEvent(ev("session.tool.input.delta", { sessionID: "ses_1", id, delta: 'st"}' }))
+    p = t.snapshot().sessions[0].parts[0]
+    expect(p.text).toBe("shell · bun test")
   })
 
   test("a tool whose input never arrives still shows its name", async () => {
@@ -212,17 +263,35 @@ describe("the live event stream", () => {
     }
   })
 
-  test("a new step starts a new message, keeping only the last few tool lines", async () => {
+  test("a new step starts a new message but the transcript stays whole", async () => {
     const t = await oneLive(fakeClient())
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 12; i++) {
       t.onEvent(ev("session.tool.input.started", { sessionID: "ses_1", id: "c" + i, name: "shell" }))
     }
     t.onEvent(ev("session.text.delta", { sessionID: "ses_1", assistantMessageID: "m1", ordinal: 0, delta: "first answer" }))
     t.onEvent(ev("session.step.started", { sessionID: "ses_1", agent: "build", model: { id: "m", providerID: "p" }, started: 5000 }))
     const s = t.snapshot().sessions[0]
     expect(s.agent).toBe("build")
-    expect(s.parts.some((p) => p.kind === "text")).toBe(false)
-    expect(s.parts.filter((p) => p.kind === "tool").length).toBe(4)
+    // nothing the earlier step produced is dropped: the card is a transcript
+    expect(s.parts.some((p) => p.kind === "text" && p.text === "first answer")).toBe(true)
+    expect(s.parts.filter((p) => p.kind === "tool").length).toBe(12)
+  })
+
+  test("thinking, errors, retries and compactions are all shown", async () => {
+    const t = await oneLive(fakeClient())
+    t.onEvent(ev("session.retry.scheduled", { sessionID: "ses_1", assistantMessageID: "m", attempt: 2, at: Date.now() + 5000, error: { message: "rate limited" } }))
+    t.onEvent(ev("session.compaction.started", { sessionID: "ses_1", reason: "auto" }))
+    t.onEvent(ev("session.compaction.ended", { sessionID: "ses_1", reason: "auto", text: "summary" }))
+    t.onEvent(ev("session.step.failed", { sessionID: "ses_1", assistantMessageID: "m", error: { message: "provider went away" } }))
+    const s = t.snapshot().sessions[0]
+    const kinds = s.parts.map((p) => p.kind)
+    expect(kinds).toContain("info")
+    expect(kinds).toContain("error")
+    expect(s.retry.attempt).toBe(2)
+    expect(s.parts.find((p) => p.kind === "info").text).toContain("rate limited")
+    expect(s.parts.find((p) => p.kind === "error").text).toContain("provider went away")
+    expect(s.error).toContain("provider went away")
+    expect(s.outcome).toBe("failed")
   })
 
   test("idle ends the conversation; an error marks it failed", async () => {
@@ -304,13 +373,29 @@ describe("what the page is sent", () => {
 
   test("the kept text stays bounded however much is streamed", async () => {
     const t = await oneLive(fakeClient())
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 120; i++) {
       t.onEvent(ev("session.text.delta", { sessionID: "ses_1", assistantMessageID: "m", ordinal: i, delta: "x".repeat(1000) }))
     }
     const s = t.snapshot({ truncate: 0 }).sessions[0]
     const kept = s.parts.reduce((n, p) => n + p.text.length, 0)
-    expect(kept).toBeLessThanOrEqual(8000)
-    expect(s.parts.length).toBeLessThanOrEqual(24)
+    expect(kept).toBeLessThanOrEqual(60_000)
+    expect(s.parts.length).toBeLessThanOrEqual(240)
+    // the newest characters are the ones that survive
+    expect(s.parts.at(-1).text.endsWith("x")).toBe(true)
+  })
+
+  test("the last-change time and kind follow what happened last", async () => {
+    const t = await oneLive(fakeClient())
+    t.onEvent(ev("session.text.delta", { sessionID: "ses_1", assistantMessageID: "m", ordinal: 0, delta: "hello" }))
+    let s = t.snapshot().sessions[0]
+    expect(s.lastChangeKind).toBe("text")
+    const first = s.lastChangeAt
+    expect(first).toBeGreaterThan(0)
+    await Bun.sleep(5)
+    t.onEvent(ev("session.reasoning.delta", { sessionID: "ses_1", assistantMessageID: "m", ordinal: 0, delta: "hmm" }))
+    s = t.snapshot().sessions[0]
+    expect(s.lastChangeKind).toBe("reasoning")
+    expect(s.lastChangeAt).toBeGreaterThan(first)
   })
 
   test("empty parts are not sent", async () => {

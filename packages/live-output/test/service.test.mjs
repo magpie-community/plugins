@@ -204,17 +204,24 @@ describe("the wall", () => {
     expect(row.chars).toBeGreaterThan(400)
   })
 
-  test("the truncate setting changes what is sent", async () => {
+  test("the truncate setting changes what is sent, and 0 sends everything", async () => {
     const set = await call("POST", "/api/settings", { truncate: 120 })
     expect(set.status).toBe(200)
     expect(set.json.prefs.truncate).toBe(120)
-    const state = await call("GET", "/api/state")
-    const row = state.json.sessions.find((s) => s.id === "ses_a")
+    let state = await call("GET", "/api/state")
+    let row = state.json.sessions.find((s) => s.id === "ses_a")
     expect(row.parts.reduce((n, p) => n + p.text.length, 0)).toBe(120)
+    // 0 is "everything": the whole turn, nothing cut off
+    const all = await call("POST", "/api/settings", { truncate: 0 })
+    expect(all.json.prefs.truncate).toBe(0)
+    state = await call("GET", "/api/state")
+    row = state.json.sessions.find((s) => s.id === "ses_a")
+    expect(row.truncated).toBe(false)
+    expect(row.parts.reduce((n, p) => n + p.text.length, 0)).toBe(row.chars)
     // a value out of range is clamped, not refused
-    const low = await call("POST", "/api/settings", { truncate: 1 })
-    expect(low.json.prefs.truncate).toBe(60)
-    await call("POST", "/api/settings", { truncate: 300 })
+    const high = await call("POST", "/api/settings", { truncate: 10_000_000 })
+    expect(high.json.prefs.truncate).toBe(200_000)
+    await call("POST", "/api/settings", { truncate: 0 })
   })
 
   test("a finished conversation is still shown for a while, then goes", async () => {
@@ -255,6 +262,7 @@ describe("the wall", () => {
     expect(row.parts.map((p) => p.kind)).toEqual(["reasoning", "text"])
     expect(row.parts[1].text).toBe("already writing before the plugin started")
     fake.setSessions([])
+    await call("POST", "/api/settings", { truncate: 0 })
   })
 
   test("live conversations are listed before finished ones", async () => {

@@ -42,11 +42,11 @@
     <div class="grow"></div>
 
     <div class="tools">
-      <label class="trunc" title="">
-        <span data-t="tail">Last</span>
-        <input id="truncate" type="range" min="100" max="1200" step="50" value="300">
-        <output id="truncate-n">300</output>
-        <span data-t="chars">chars</span>
+      <label class="trunc" id="truncate-label" title="">
+        <span id="truncate-pre" data-t="tail">Last</span>
+        <input id="truncate" type="range" min="100" max="200000" step="100" value="200000">
+        <output id="truncate-n">All</output>
+        <span id="truncate-post" data-t="chars">chars</span>
       </label>
       <button class="btn ghost icon" id="pause" type="button" title="Pause" aria-label="Pause">
         <svg viewBox="0 0 24 24" fill="none" class="i-pause"><rect x="7" y="5" width="3.4" height="14" rx="1" fill="currentColor"/><rect x="13.6" y="5" width="3.4" height="14" rx="1" fill="currentColor"/></svg>
@@ -90,7 +90,7 @@
       <span class="tag" data-role="phase"></span>
       <span class="grow"></span>
       <span class="card-chars" data-role="chars"></span>
-      <span class="card-age" data-role="age"></span>
+      <span class="card-changed" data-role="changed"></span>
     </footer>
   </article>
 </template>
