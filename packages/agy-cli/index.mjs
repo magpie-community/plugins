@@ -3332,6 +3332,7 @@ class Turn {
   fail(error) {
     if (this.done || this.finalized) return
     this.done = true
+    this.failure = error?.message || String(error)
     clearTimeout(this.timer)
     this.abortServerTools()
     this.notifyAcpTools()
@@ -3501,8 +3502,9 @@ class Proc {
     this.nativeWindow = undefined
     this.omittedHistoryTokens = 0
     this.stepUsageTrusted = true
-    // Turns that ended here; the next response books what agy counted of
-    // one whose final response never settled (owedUsage)
+    // Turns that ended here whose final response never settled: the next
+    // response books what agy counted of them (withOwed), and the turns
+    // still here when this agy stops go to owedUsage (oweTurn)
     this.endedTurns = []
     this.configOptions = []
     this.configMethodUnsupported = false
@@ -4411,6 +4413,12 @@ class Proc {
   async #runTurn(turn, content, model, selection, seeds = []) {
     let logWatch
     try {
+      // The store's rows after a left turn's cursor are its own until this
+      // turn prompts; from then on they are this turn's too (plugins#2136)
+      for (const done of this.endedTurns) {
+        if (done !== turn && owesSteps(done)) oweTurn(this, done, "next_turn")
+      }
+      this.endedTurns = this.endedTurns.filter((done) => !done.finalSettled)
       this.keepWorkspace()
       turn.arm()
       logWatch = turn.logWatch = this.#watchTurnLog(turn)
@@ -5199,7 +5207,9 @@ class Proc {
     if (turn.stepsFile && turn.promptCount > 0 && !turn.stepUsageReconciled) {
       this.stepUsageTrusted = false
     }
-    if (!turn.finalSettled && COUNT_KEYS.some((key) => turn.held[key] > 0)) {
+    // a measured turn's rows are its own only while no other turn reads the store
+    if (!turn.finalSettled && (COUNT_KEYS.some((key) => turn.held[key] > 0) ||
+      (owesSteps(turn) && (!this.turn || this.turn === turn)))) {
       turn.endedModel = this.currentModel
       this.endedTurns.push(turn)
     }
@@ -5333,6 +5343,11 @@ class Proc {
     }
     this.child = null
     if (logWatch) await logWatch.close()
+    // agy is gone and its store final: what it ran for a turn no response
+    // settled goes to the next response on this account (plugins#2136)
+    for (const turn of new Set([this.turn, ...this.endedTurns.splice(0)])) {
+      if (turn) oweTurn(this, turn, "agy_stopped")
+    }
     // A resumed session's agy starts again in this folder; never remove it
     // from under one that already has.
     if (this.workspace && this.rebaseParked) {
@@ -11368,7 +11383,15 @@ function anthropicCounts({ input = 0, read = 0, write = 0, output = 0 }) {
 
 async function settleUsage(proc, turn, step, content, result) {
   if (step.settled) return step.usage
+  const usage = await settledUsage(proc, turn, step, content, result)
+  // its agy stopped, before or while this settled, and what it ran went to
+  // owedUsage (oweTurn): told, not booked
+  return turn.owedOnEnd ? bookAs(usage, { input: 0, read: 0, write: 0, output: 0 }) : usage
+}
+
+async function settledUsage(proc, turn, step, content, result) {
   try {
+    if (turn.owedOnEnd) return responseUsage(proc, turn, step, content, result)
     const measured = result?.stopReason === "cancelled" ? null : await measuredUsage(turn, step, content, result)
     if (measured) return withOwed(proc, turn, step, measured)
     // Any unconsumed generation from this turn (cancelled, timed out, locked, or
@@ -11414,15 +11437,30 @@ function estimateBooked(turn, usage, result) {
 // none of the tool steps it held; the next response on this agy, on the
 // same model, books them as magpie_deferred: agy's count for the turn less
 // what it booked, or with no count (a cancel that reported none) the
-// windows they told, as a tool step was booked before.
+// windows they told, as a tool step was booked before. A turn of another
+// model, and what an agy that stopped owed (owedUsage), go with the next
+// response on the same account and model.
 function withOwed(proc, turn, step, usage) {
+  if (turn.owedOnEnd) return usage
   const ended = proc.endedTurns.splice(0)
   const owed = { input: 0, read: 0, write: 0, output: 0 }
   for (const done of ended) {
-    if (done === turn || done.finalSettled || done.endedModel !== proc.currentModel) continue
-    const counted = turnCounted(done)
-    for (const key of COUNT_KEYS) owed[key] += counted ? Math.max(0, counted[key] - done.booked[key]) : done.held[key]
+    if (done === turn || done.finalSettled) continue
+    if (owesSteps(done) || done.endedModel !== proc.currentModel) {
+      oweTurn(proc, done, owesSteps(done) ? "next_turn" : "model_changed")
+      continue
+    }
+    for (const [key, count] of Object.entries(owedOf(done).owed)) owed[key] += count
     done.finalSettled = true
+  }
+  for (let i = 0; i < owedUsage.length;) {
+    const entry = owedUsage[i]
+    if (entry.model !== proc.currentModel || entry.home !== (proc.home ?? null) || anotherAccount(entry.signIn, proc.signIn)) {
+      i++
+      continue
+    }
+    owedUsage.splice(i, 1)
+    for (const key of COUNT_KEYS) owed[key] += entry.owed[key]
   }
   if (!COUNT_KEYS.some((key) => owed[key] > 0)) return usage
   step.carried = owed
@@ -11431,6 +11469,63 @@ function withOwed(proc, turn, step, usage) {
     ...usage,
     magpie_deferred: anthropicCounts(Object.fromEntries(COUNT_KEYS.map((key) => [key, before[key] + owed[key]]))),
   }
+}
+
+// What agy ran for turns no response settled, kept past the agy that ran
+// them: the next response on the same account and model books it
+// (withOwed). A turn its client left on a tool call goes on in agy: the
+// bridge's still-running note has the model run again (up to
+// SELF_POLL_LIMIT times), and the turn ends by stopping its agy
+// (timeoutTurn, reclaimStaleTurn, an error), so the next response of that
+// agy (Proc.endedTurns) never came, and a measured turn was never owed at
+// all (plugins#2136).
+const owedUsage = []
+const OWED_USAGE_MAX = 256
+
+// A measured turn owes the store's rows after its cursor
+function owesSteps(turn) {
+  return !turn.finalSettled && turn.promptCount > 0 && !!turn.stepsFile && turn.stepCursor != null
+}
+
+// What a turn ran that no response of it booked: a measured turn the
+// store's rows after its cursor, each call's own prompt; an estimated one
+// agy's count less what it booked, or with no count the windows it held.
+function owedOf(turn) {
+  if (owesSteps(turn)) {
+    const batch = modelUsageAfter(turn.stepsFile, turn.stepCursor)
+    const steps = batch?.steps || []
+    if (steps.length) turn.stepCursor = { source: batch.source, idx: steps.at(-1).idx }
+    const owed = { input: 0, read: 0, write: 0, output: 0 }
+    for (const item of steps) {
+      owed.input += item.input
+      owed.read += item.read
+      owed.write += item.write
+      // store field 3 (output) already includes field 9 (thinking)
+      owed.output += Math.max(item.output, item.thinking)
+    }
+    return { owed, source: batch?.source ?? null, calls: steps.length }
+  }
+  const counted = turnCounted(turn)
+  return {
+    owed: Object.fromEntries(COUNT_KEYS.map((key) => [key, counted ? Math.max(0, counted[key] - turn.booked[key]) : turn.held[key]])),
+    source: counted ? "acp" : "estimate",
+    calls: null,
+  }
+}
+
+function oweTurn(proc, turn, reason) {
+  if (turn.finalSettled || turn.promptCount <= 0) return
+  const { owed, source, calls } = owedOf(turn)
+  turn.finalSettled = true
+  turn.owedOnEnd = true
+  if (!COUNT_KEYS.some((key) => owed[key] > 0)) return
+  const model = turn.endedModel ?? proc.currentModel
+  logBridgeEvent(proc, turn, "model_usage", reason, {}, {
+    source, owed: true, ending: turn.failure ?? null, model, model_calls: calls,
+    input_tokens: owed.input, cache_read_tokens: owed.read, cache_write_tokens: owed.write, output_tokens: owed.output,
+  })
+  owedUsage.push({ home: proc.home ?? null, signIn: proc.signIn ?? null, model, owed })
+  if (owedUsage.length > OWED_USAGE_MAX) owedUsage.splice(0, owedUsage.length - OWED_USAGE_MAX)
 }
 
 // agy's count for a turn's prompts, when every prompt it sent was answered
