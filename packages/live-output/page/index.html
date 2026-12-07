@@ -4,6 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Live Output</title>
+<!-- The last resort if boot.js never runs at all (a blocked script, a
+     document served without it): go to the local service anyway. boot.js
+     pushes it a day out as soon as it starts, since its retry says more. -->
+<meta id="go" http-equiv="refresh" content="8;url=http://127.0.0.1:3499/?embed=1">
 <link rel="icon" href="icon.svg">
 <style>
   :root { color-scheme: light dark; }
