@@ -431,7 +431,7 @@
     { "package": "@magpie-community/opencode-meoo-auth", "name": "秒悟 Meoo", "icon": "https://gw.alicdn.com/imgextra/i4/O1CN01MxUXzS1xYRjMwA2la_!!6000000006455-2-tps-184-184.png", "providers": ["meoo"], "community": true,
       "summary": { "en": "Unofficial Meoo (秒悟, meoo.com) provider: sign in to your own Meoo account and use the models behind its OpenAI-compatible gateway, with only that account's own allowance. Points are shown per grant, the daily login check-in uses the web cookie from browser sign-in or a pasted Cookie header, and chat bodies are kept under the gateway's 1 MiB limit (requests below it are untouched). Browser sign-in is magpie-only.", "zh": "非官方秒悟 Meoo（meoo.com）插件：用自己的 Meoo 账号登录，只使用该账号自身的额度，调用其 OpenAI 兼容网关上的模型。积分按批次分窗展示，每日登录积分使用浏览器登录或手动粘贴得到的网页 Cookie，请求体压在网关 1 MiB 上限内（未超限的请求原样发送）；浏览器登录仅在 magpie 提供。" } },
     { "package": "magpie-vane", "name": "Vane", "kind": "page",
-      "summary": {"en": "A Magpie dashboard for request routing, routing attempts, and usage history.", "zh": "在 Magpie 查看请求流向、路由尝试和历史用量。"} }
+      "summary": {"en": "Vane maps Magpie requests in real time, from the agent that starts them to the provider that handles them. Open the dashboard in your browser and put it full-screen on a second monitor to keep an eye on requests as you work.", "zh": "Vane 实时画出 Magpie 的请求流向，从发起请求的 Agent 到接手的渠道，一眼就能看清。用快捷入口在外部浏览器打开看板，全屏放在副屏上，手头的事照常做，抬眼就能看到哪些请求还在跑。"} }
 
   ]
 }
