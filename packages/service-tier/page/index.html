@@ -9,42 +9,48 @@
 <body>
   <main class="shell">
     <header class="intro">
-      <div class="intro-copy">
-        <h1>Service Tier</h1>
-        <p class="lede">Sub2API's OpenAI Fast/Flex policy. Pick what happens to the service_tier an agent asks for — passed through, taken out, turned away, or forced to a tier of your own.</p>
-      </div>
+      <h1 data-i18n="Service Tier">Service Tier</h1>
       <p class="current-tier" aria-live="polite">
         <strong id="currentPolicy">Pass through</strong>
-        <span>in effect now</span>
+        <span data-i18n="in effect now">in effect now</span>
+        <span id="currentScope"></span>
       </p>
     </header>
 
     <section class="policy-section" aria-labelledby="policyTitle">
-      <div class="section-heading">
-        <h2 id="policyTitle">Policy</h2>
-        <p>Applies to the OpenAI Chat and Responses requests magpie routes.</p>
-      </div>
-
-      <p class="form-message" id="reachNote">A turn on Codex's own ChatGPT sign-in never reaches this middleware, so block is not a spending cap.</p>
+      <h2 id="policyTitle" data-i18n="Policy">Policy</h2>
+      <p class="form-message" id="reachNote" data-i18n="Applies to the OpenAI Chat and Responses requests magpie routes. A turn on Codex's own ChatGPT sign-in never reaches this middleware, so block is not a spending cap.">Applies to the OpenAI Chat and Responses requests magpie routes. A turn on Codex's own ChatGPT sign-in never reaches this middleware, so block is not a spending cap.</p>
 
       <form id="policyForm">
         <fieldset id="policyFieldset" disabled>
-          <legend class="sr-only">Choose the service_tier policy</legend>
+          <legend class="sr-only" data-i18n="Choose the service_tier policy">Choose the service_tier policy</legend>
+          <div class="scope-fields" aria-describedby="scopeHint">
+            <label for="requestedModel">
+              <span data-i18n="Requested model">Requested model</span>
+              <input id="requestedModel" type="text" autocomplete="off" placeholder="team-codex/gpt-6.1-sol">
+            </label>
+            <label for="providerID">
+              <span data-i18n="Routed provider ID">Routed provider ID</span>
+              <input id="providerID" type="text" autocomplete="off" placeholder="team-codex">
+            </label>
+            <p id="scopeHint" class="form-message" data-i18n="Exact matches. Leave either field blank to match any value. Block requires a blank provider.">Exact matches. Leave either field blank to match any value. Block requires a blank provider.</p>
+          </div>
           <div id="policyList" class="policy-list"></div>
-        </fieldset>
 
-        <div class="message-row" id="messageRow" hidden>
-          <label for="blockMessage">Block message (optional)</label>
-          <input id="blockMessage" type="text" autocomplete="off" placeholder="service_tier is turned away by the service-tier policy">
-          <p class="field-note">Said to the agent when block turns a request away; leave empty for the default wording.</p>
-        </div>
+          <div class="message-row" id="messageRow" hidden>
+            <label for="blockMessage" data-i18n="Block message (optional)">Block message (optional)</label>
+            <input id="blockMessage" type="text" autocomplete="off"
+              placeholder="service_tier &quot;flex&quot; is turned away by the service-tier policy"
+              data-i18n-placeholder="service_tier &quot;flex&quot; is turned away by the service-tier policy">
+          </div>
+        </fieldset>
 
         <div class="form-footer">
           <p id="formMessage" class="form-message" role="status" aria-live="polite">Reading settings…</p>
           <button id="saveButton" type="submit" disabled>Save changes</button>
         </div>
       </form>
-      <noscript><p class="inline-error">JavaScript is required to change the policy.</p></noscript>
+      <noscript><p class="inline-error" data-i18n="JavaScript is required to change the policy.">JavaScript is required to change the policy.</p></noscript>
     </section>
   </main>
 

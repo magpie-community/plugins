@@ -61,18 +61,11 @@ h1 {
   letter-spacing: -0.035em;
 }
 
-.lede {
-  max-width: 580px;
-  margin-bottom: 0;
-  color: var(--muted);
-  font-size: 15px;
-}
-
 .current-tier {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  flex: none;
+  min-width: 0;
   margin-bottom: 1px;
   color: var(--muted);
   font-size: 12px;
@@ -89,27 +82,18 @@ h1 {
 
 .policy-section { padding-top: 28px; }
 
-.section-heading {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 11px;
+.policy-section h2 { font-size: 16px; }
+
+.scope-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 10px 16px;
+  margin-bottom: 18px;
 }
 
-.section-heading h2 {
-  flex: none;
-  margin-bottom: 0;
-  font-size: 16px;
-  font-weight: 650;
-}
-
-.section-heading p {
-  margin-bottom: 0;
-  color: var(--muted);
-  font-size: 12px;
-  text-align: right;
-}
+.scope-fields input { display: block; margin-top: 4px; }
+.scope-fields p { grid-column: 1 / -1; }
+#currentScope { max-width: 100%; overflow-wrap: anywhere; text-align: right; }
 
 fieldset {
   min-width: 0;
@@ -133,17 +117,12 @@ fieldset {
   transition: background-color 120ms ease;
 }
 
-.policy-row::before {
-  position: absolute;
-  inset: 14px auto 14px 0;
-  width: 3px;
-  background: transparent;
-  content: "";
+@media (hover: hover) and (pointer: fine) {
+  .policy-row:not(:has(input:checked)):hover {
+    background: color-mix(in srgb, var(--ink) 6%, transparent);
+  }
 }
-
-.policy-row:hover { background: rgb(255 255 255 / 55%); }
 .policy-row:has(input:checked) { background: var(--accent-soft); }
-.policy-row:has(input:checked)::before { background: var(--accent); }
 .policy-row:has(input:focus-visible) { outline: 3px solid var(--accent); outline-offset: 2px; }
 .policy-row:has(input:disabled) { cursor: default; opacity: 0.65; }
 
@@ -202,7 +181,7 @@ fieldset {
   font-weight: 620;
 }
 
-.message-row input[type="text"] {
+input[type="text"] {
   width: 100%;
   min-height: 40px;
   padding: 8px 12px;
@@ -212,15 +191,9 @@ fieldset {
   color: var(--ink);
 }
 
-.message-row input[type="text"]:focus-visible {
+input[type="text"]:focus-visible {
   outline: 3px solid var(--accent);
   outline-offset: 1px;
-}
-
-.field-note {
-  margin-bottom: 0;
-  color: var(--muted);
-  font-size: 12px;
 }
 
 .form-footer {
@@ -286,15 +259,7 @@ button:disabled {
 
 @media (max-width: 460px) {
   .intro { align-items: flex-start; }
-  .lede { font-size: 13px; }
   .current-tier strong { font-size: 17px; }
-
-  .section-heading { display: block; }
-
-  .section-heading p {
-    margin-top: 4px;
-    text-align: left;
-  }
 
   .policy-row {
     gap: 12px;

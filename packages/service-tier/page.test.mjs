@@ -5,6 +5,7 @@ import vm from "node:vm"
 
 const pageDir = resolve(import.meta.dir, "page")
 const i18nSource = readFileSync(resolve(pageDir, "i18n.js"), "utf8")
+const html = readFileSync(resolve(pageDir, "index.html"), "utf8")
 const appSource = readFileSync(resolve(pageDir, "app.js"), "utf8")
 
 // FakeElement and FakeDocument are the subset of the DOM the page uses: the
@@ -53,6 +54,7 @@ class FakeElement {
   }
   get textContent() { return this._textContent + this.children.map((c) => c.textContent).join("") }
   setAttribute(name, value) { this.attributes[name] = String(value) }
+  getAttribute(name) { return this.attributes[name] }
   addEventListener(type, listener) {
     if (!this.listeners[type]) this.listeners[type] = []
     this.listeners[type].push(listener)
@@ -76,6 +78,10 @@ class FakeDocument {
     return node
   }
   getElementById(id) { return this.nodes[id] || null }
+  querySelectorAll(selector) {
+    if (selector !== "[data-i18n]") throw new Error("Unexpected selector: " + selector)
+    return Object.values(this.nodes).filter((node) => node.getAttribute("data-i18n"))
+  }
   createElement(tagName) { return new FakeElement(tagName) }
 }
 
@@ -87,15 +93,20 @@ async function flush() {
 
 // render loads the page against a fake DOM and a fake preview bridge, and
 // gives back what the page wrote and the controls it left.
-async function render(options, bridge = true) {
+async function render(options, bridge = true, lang = "en") {
   const document = new FakeDocument()
-  for (const id of ["policyForm", "policyFieldset", "policyList", "messageRow", "blockMessage", "saveButton", "formMessage", "currentPolicy"]) {
+  for (const id of ["policyForm", "policyFieldset", "policyList", "messageRow", "blockMessage", "saveButton", "formMessage", "currentPolicy", "currentScope", "requestedModel", "providerID"]) {
     document.register(id)
   }
+  for (const [i, [, source]] of [...html.matchAll(/data-i18n="([^"]+)"/g)].entries()) {
+    document.register("static-" + i).setAttribute("data-i18n", source)
+  }
+  const placeholder = html.match(/data-i18n-placeholder="([^"]+)"/)[1].replaceAll("&quot;", '"')
+  document.getElementById("blockMessage").setAttribute("data-i18n-placeholder", placeholder)
   const writes = []
   const host = bridge
     ? {
-        theme: { lang: "en" },
+        theme: { lang },
         options: {
           get: async () => JSON.parse(JSON.stringify(options)),
           set: async (next) => {
@@ -173,10 +184,13 @@ test("an empty block message leaves the field out, and another policy drops it",
   expect(page.writes[0]).toEqual({ policy: "force_priority" })
 })
 
-test("the current policy is shown, and updates with the choice", async () => {
+test("the current policy changes only after saving", async () => {
   const page = await render({})
   expect(page.text("currentPolicy")).toBe("Pass through")
   page.choose("force_ultrafast")
+  expect(page.text("currentPolicy")).toBe("Pass through")
+  page.save()
+  await flush()
   expect(page.text("currentPolicy")).toBe("Force Ultrafast")
 })
 
@@ -185,4 +199,53 @@ test("no bridge is view only", async () => {
   expect(page.document.getElementById("policyFieldset").disabled).toBe(true)
   expect(page.document.getElementById("saveButton").disabled).toBe(true)
   expect(page.document.getElementById("formMessage").textContent).toBe("Configuration bridge unavailable; view only.")
+})
+
+test("reads, edits and clears the request scope", async () => {
+  const page = await render({ policy: "force_priority", provider: "team" })
+  const model = page.document.getElementById("requestedModel")
+  const provider = page.document.getElementById("providerID")
+  expect(provider.value).toBe("team")
+  model.value = " coding "
+  model.dispatch("input")
+  expect(page.text("currentScope")).toBe("Routed provider ID · team")
+  page.save()
+  await flush()
+  expect(page.writes[0]).toEqual({ policy: "force_priority", model: "coding", provider: "team" })
+  expect(page.text("currentScope")).toBe("Requested model · coding / Routed provider ID · team")
+  provider.value = ""
+  provider.dispatch("input")
+  page.save()
+  await flush()
+  expect(page.writes[1]).toEqual({ policy: "force_priority", model: "coding" })
+})
+
+test("Block with a provider scope cannot be saved through click or submit", async () => {
+  const page = await render({ policy: "filter", provider: "team" })
+  page.choose("block")
+  expect(page.document.getElementById("saveButton").disabled).toBe(true)
+  page.save()
+  page.document.getElementById("policyForm").dispatch("submit")
+  await flush()
+  expect(page.writes).toEqual([])
+  expect(page.text("formMessage")).toBe("Clear the provider ID to use Block.")
+})
+
+for (const lang of ["zh", "zh-TW"]) {
+  test("translates all static page copy under " + lang, async () => {
+    const page = await render({}, true, lang)
+    const nodes = page.document.querySelectorAll("[data-i18n]")
+    expect(nodes.length).toBeGreaterThan(8)
+    for (const node of nodes) expect(node.textContent).toMatch(/[\u3400-\u9fff]/)
+    expect(page.document.documentElement.lang).toBe(lang === "zh" ? "zh-CN" : "zh-TW")
+  })
+}
+
+test("page uses local assets and never calls network APIs", () => {
+  for (const [, asset] of html.matchAll(/(?:src|href)="([^"]+)"/g)) {
+    expect(["_magpie/bridge.js", "i18n.js", "app.js", "style.css"]).toContain(asset)
+  }
+  const css = readFileSync(resolve(pageDir, "style.css"), "utf8")
+  expect(css).not.toMatch(/@import|url\(/)
+  expect(appSource + i18nSource).not.toMatch(/\b(fetch|XMLHttpRequest|WebSocket|EventSource|sendBeacon)\b/)
 })
