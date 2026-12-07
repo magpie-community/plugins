@@ -1,10 +1,15 @@
-# 豆包工作 (Doubao Work)
+# 豆包工作 (Doubao Work) / Dola Work
 
-**This is not a model API.** Doubao Work has no model interface for other
-clients. An agent that picks a `doubao-work/*` model gets one run of
-Doubao's cloud agent: the request is flattened into one message, Doubao
-plans and uses its own tools, and the client's tool calls are read back
-from text. One request at a time, text only (pictures: see Images).
+**This is not a model API.** Doubao Work and Dola have no model interface for
+other clients. The two are separate services with separate accounts, so this
+package serves them as two providers: `doubao-work` for 豆包工作 (or 豆包) and
+`dola-work` for Dola (formerly Cici, www.dola.com) — see
+[Dola Work](#dola-work-dola-formerly-cici) below.
+
+An agent that picks a `doubao-work/*` model gets one run of Doubao's cloud
+agent: the request is flattened into one message, Doubao plans and uses its
+own tools, and the client's tool calls are read back from text. One request at
+a time, text only (pictures: see Images).
 
 Doubao Work runs its agent loop in ByteDance's cloud and has no API, so
 there is no request to make on its behalf. This plugin uses its desktop
@@ -98,6 +103,33 @@ Third-party models you added to 豆包工作 yourself (your own API key) are not
 served here: the plugin lists only what the app's model menu offers from
 Doubao's side, and a model that runs on your own key is a direct call to that
 vendor, not a Doubao task. Add that API to magpie as its own provider instead.
+
+## Dola Work (Dola, formerly Cici)
+
+Same Saman shell as 豆包工作 — the same window chrome, work task, action bar
+and model menus — serving `www.dola.com`: another service and another
+account, so it is a provider of its own (`dola-work`), not a setting. Install
+it beside 豆包工作; each keeps its own profile, port and model cache, and
+neither can drive the other's app.
+
+- App: `Cici.app` (`/Applications/Cici.app` or `~/Applications/Cici.app` on
+  macOS, `%LOCALAPPDATA%\Cici\Application\app\Cici.exe` on Windows), found
+  where it was installed the same way 豆包工作 is found.
+- Data: `~/Library/Application Support/magpie-dola-work` on macOS,
+  `%LOCALAPPDATA%\magpie-dola-work` on Windows. `DOLA_WORK_HOME` moves it and
+  `DOLA_WORK_APP` names the binary; 豆包工作's `DOUBAO_WORK_HOME` and
+  `DOUBAO_WORK_APP` say nothing to it, and neither does it to 豆包工作.
+- The task's mode is 云电脑 in a Chinese window, "Cloud Computer" in an
+  English one; either is taken. So is the model menu's 推理强度 / "Reasoning"
+  row, and its levels in either language.
+- No plan allowance and no daily check-in: `www.dola.com` answers 404 for both
+  `/alice/commerce/sale/subscription/quota/summary/` and
+  `/alice/ug/campaign/landing/checkin` (checked 2026-11-28), so its Usage card
+  shows no windows and magpie keeps no check-in task for it.
+- `doubao-work/seedream` is 豆包工作's image model; Dola lists no drawing
+  model.
+- Models are Dola's own, read from its menu. Before the menu has been read the
+  fallback is Auto and Dola 2.1 Lite.
 
 ## Images (Seedream)
 

@@ -17,9 +17,10 @@ import { execFileSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { App, Page, sleep } from "./cdp.mjs"
 
-// isChat says whether a page is either app's chat page. The page reports
-// itself as chrome://doubao(work)-chat/chat from inside.
-export const isChat = (url) => /^(doubao|doubaowork|chrome):\/\/(doubao|doubaowork)-chat\/chat/.test(String(url))
+// isChat says whether a page is the chat page of either provider. The page
+// reports itself as doubao(work):// or chrome://…-chat/chat from inside,
+// Dola as dola://dola-chat/chat.
+export const isChat = (url) => Object.values(PROVIDERS).some((p) => p.scheme.test(String(url)))
 
 // The models Doubao offers come from the list its own page asks for
 // (brief_list, see LIST and listOf) and change as Doubao adds models. These
@@ -105,7 +106,7 @@ export function rateOf(lines) {
 // key is Doubao's own id for the model (model_item_key), efforts its
 // 推理强度 names and effort the one it picks by default. Nothing read means
 // the fallback stays.
-export function tableFrom(rows) {
+export function tableFrom(rows, fallback = MODELS) {
   const out = {}
   for (const r of rows ?? []) {
     const label = String(r?.label ?? "").trim()
@@ -122,8 +123,8 @@ export function tableFrom(rows) {
     const rate = Number(r?.rate) || rateOf(r?.lines)
     if (Number.isFinite(rate) && rate > 0) out[id].rate = rate
   }
-  if (!Object.keys(out).length) return { ...MODELS }
-  if (out.auto && !out.auto.key) out.auto = { ...MODELS.auto, ...out.auto, label: MODELS.auto.label }
+  if (!Object.keys(out).length) return { ...fallback }
+  if (out.auto && !out.auto.key) out.auto = { ...fallback.auto, ...out.auto, label: fallback.auto.label }
   return out
 }
 
@@ -178,17 +179,87 @@ export function listOf(read) {
 // the app for the user who installs it.
 const localAppData = (home) => process.env.LOCALAPPDATA || path.win32.join(home, "AppData", "Local")
 
-// APPS are the desktop apps the plugin drives, 豆包工作 first: it is the
-// app this plugin is named for. 豆包 has the same 工作任务 and was the only
-// one the plugin knew until 0.1.5 (#917). On Windows the exe is the one
-// under app\: Application\<name>.exe beside it is a launcher. Neither has
-// a Linux build (their download pages offer macOS and Windows).
+// APPS are the desktop apps the 豆包工作 provider drives, 豆包工作 first: it
+// is the app it is named for. 豆包 has the same 工作任务 and was the only one
+// the plugin knew until 0.1.5 (#917). On Windows the exe is the one under
+// app\: Application\<name>.exe beside it is a launcher. Neither has a Linux
+// build (their download pages offer macOS and Windows).
 //   sub  the folder under dataDir() for this app's profile, port and model
 //        list; 豆包's stays at the top, where 0.1.0 to 0.1.4 kept it
+//   bin  how DOUBAO_WORK_APP's value tells this app from the other
 export const APPS = [
-  { name: "豆包工作", bundle: "com.work.pc.doubao", mac: "DoubaoWork.app/Contents/MacOS/DoubaoWork", win: ["DoubaoWork", "Application", "app", "DoubaoWork.exe"], sub: "doubaowork", download: "https://www.doubao.com/work" },
-  { name: "豆包", bundle: "com.bot.pc.doubao", mac: "Doubao.app/Contents/MacOS/Doubao", win: ["Doubao", "Application", "app", "Doubao.exe"], sub: "", download: "https://www.doubao.com/download/desktop" },
+  { name: "豆包工作", bundle: "com.work.pc.doubao", mac: "DoubaoWork.app/Contents/MacOS/DoubaoWork", win: ["DoubaoWork", "Application", "app", "DoubaoWork.exe"], sub: "doubaowork", download: "https://www.doubao.com/work", bin: /doubaowork/i },
+  { name: "豆包", bundle: "com.bot.pc.doubao", mac: "Doubao.app/Contents/MacOS/Doubao", win: ["Doubao", "Application", "app", "Doubao.exe"], sub: "", download: "https://www.doubao.com/download/desktop", bin: /doubao/i },
 ]
+
+// DOLA is the app the Dola Work provider drives: Dola (formerly Cici), the
+// same Saman shell as 豆包工作 serving www.dola.com. One app, so no sub.
+export const DOLA = { name: "Dola", bundle: "com.bot.pc.cici", mac: "Cici.app/Contents/MacOS/Cici", win: ["Cici", "Application", "app", "Cici.exe"], sub: "", download: "https://www.dola.com", bin: /cici|dola/i }
+
+// PROVIDERS are the services this package serves, one provider id each. They
+// are separate services with separate accounts, so each has its own app
+// table, data dir, env vars, site and model fallback: neither can drive the
+// other's app or read its profile. One implementation serves both.
+//   scheme    the page's own reporting of itself that says it is this
+//             provider's chat window
+//   win       what the Windows probe looks for (uninstall entries, App Paths,
+//             running copies)
+//   legacy    an app an old profile may already be signed in to (豆包, which
+//             the plugin used before 0.1.5), kept so an update never signs
+//             anyone out
+//   models    the fallback list before the app's own menu has been read
+//   quota     whether the site serves the plan's allowance endpoint
+//   checkin   whether the site has a daily 签到
+//   images    the drawing model the provider offers, "" when it draws none
+export const PROVIDERS = {
+  "doubao-work": {
+    id: "doubao-work",
+    name: "豆包工作",
+    app: "豆包",
+    apps: APPS,
+    legacy: APPS[1],
+    dataDir: "magpie-doubao-work",
+    envApp: "DOUBAO_WORK_APP",
+    envHome: "DOUBAO_WORK_HOME",
+    scheme: /^(doubao|doubaowork|chrome):\/\/(doubao|doubaowork)-chat\/chat/,
+    win: ["DoubaoWork.exe", "Doubao.exe"],
+    match: "Doubao",
+    cloud: ["云电脑"],
+    models: MODELS,
+    quota: true,
+    checkin: true,
+    images: "seedream",
+  },
+  "dola-work": {
+    id: "dola-work",
+    name: "Dola Work",
+    app: "Dola",
+    apps: [DOLA],
+    legacy: null,
+    dataDir: "magpie-dola-work",
+    envApp: "DOLA_WORK_APP",
+    envHome: "DOLA_WORK_HOME",
+    scheme: /^(dola|chrome):\/\/dola-chat\/chat/,
+    win: ["Cici.exe"],
+    match: "Cici|Dola",
+    cloud: ["云电脑", "Cloud Computer"],
+    // Dola's menu names its own models; this is only until the menu is read
+    models: { auto: { label: "Auto", name: "Auto" }, "dola-2.1-lite": { label: "Dola 2.1 Lite", name: "Dola 2.1 Lite" } },
+    // Dola serves neither /alice/commerce/sale/subscription/quota/summary/
+    // nor /alice/ug/campaign/landing/checkin (both 404, checked 2026-11-28)
+    quota: false,
+    checkin: false,
+    images: "",
+  },
+}
+
+const targetOf = (provider) => PROVIDERS[provider] ?? PROVIDERS["doubao-work"]
+
+// isChatOf says whether a url is that provider's chat page.
+export const isChatOf = (provider, url) => targetOf(provider).scheme.test(String(url))
+
+// APPS of a provider, by id.
+export const appsOf = (provider) => targetOf(provider).apps
 
 // places lists where an app can be installed: /Applications, then
 // ~/Applications on macOS; %LOCALAPPDATA% on Windows.
@@ -204,23 +275,28 @@ export function places(app, platform = process.platform, home = os.homedir()) {
 // macOS's Spotlight knows every bundle by its identifier, and a running
 // copy has its path in ps. Each finder returns paths (files or folders) the
 // install may be under; installedAt turns them into the app's binary.
-const WIN_PROBE = String.raw`
+// WIN_PROBE is PowerShell that asks Windows where the provider's apps are.
+// The uninstall entries, App Paths keys and running copies are filtered by
+// the provider's own word (Doubao, Cici|Dola), never by both providers'.
+const winProbe = ({ match, win }) => String.raw`
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $o = @()
 foreach ($r in 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*') {
-  Get-ItemProperty $r -ErrorAction SilentlyContinue | Where-Object { ($_.PSChildName + $_.DisplayIcon + $_.UninstallString + $_.InstallLocation) -match 'Doubao' } | ForEach-Object { $o += $_.InstallLocation, $_.DisplayIcon, $_.UninstallString }
+  Get-ItemProperty $r -ErrorAction SilentlyContinue | Where-Object { ($_.PSChildName + $_.DisplayIcon + $_.UninstallString + $_.InstallLocation) -match '${match}' } | ForEach-Object { $o += $_.InstallLocation, $_.DisplayIcon, $_.UninstallString }
 }
 foreach ($r in 'HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\App Paths\') {
-  foreach ($e in 'DoubaoWork.exe', 'Doubao.exe') { $k = Get-ItemProperty ($r + $e) -ErrorAction SilentlyContinue; if ($k) { $o += $k.'(default)', $k.Path } }
+  foreach ($e in ${win.map((e) => `'${e}'`).join(", ")}) { $k = Get-ItemProperty ($r + $e) -ErrorAction SilentlyContinue; if ($k) { $o += $k.'(default)', $k.Path } }
 }
-Get-CimInstance Win32_Process -Filter "Name='DoubaoWork.exe' or Name='Doubao.exe'" -ErrorAction SilentlyContinue | ForEach-Object { $o += $_.ExecutablePath }
+Get-CimInstance Win32_Process -Filter "${win.map((e) => `Name='${e}'`).join(" or ")}" -ErrorAction SilentlyContinue | ForEach-Object { $o += $_.ExecutablePath }
 ConvertTo-Json -Compress -InputObject @($o | Where-Object { $_ })
 `
 
-// hintsWin lists the paths Windows has for 豆包工作 and 豆包.
-export function hintsWin(run = (cmd, args) => execFileSync(cmd, args, { encoding: "utf8", timeout: 15000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] })) {
+// hintsWin lists the paths Windows has for a provider's apps.
+export function hintsWin(provider = "doubao-work", run = (cmd, args) => execFileSync(cmd, args, { encoding: "utf8", timeout: 15000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] })) {
+  // old call: hintsWin(run)
+  if (typeof provider === "function") { run = provider; provider = "doubao-work" }
   try {
-    const out = run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", WIN_PROBE])
+    const out = run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", winProbe(targetOf(provider))])
     const list = JSON.parse(out.trim() || "[]")
     return (Array.isArray(list) ? list : [list]).filter((x) => typeof x === "string" && x.trim())
   } catch {
@@ -230,15 +306,20 @@ export function hintsWin(run = (cmd, args) => execFileSync(cmd, args, { encoding
 
 // hintsMac lists the app bundles Spotlight knows by identifier, then the
 // paths of running copies.
-export function hintsMac(run = (cmd, args) => execFileSync(cmd, args, { encoding: "utf8", timeout: 8000, stdio: ["ignore", "pipe", "ignore"] })) {
+export function hintsMac(provider = "doubao-work", run = (cmd, args) => execFileSync(cmd, args, { encoding: "utf8", timeout: 8000, stdio: ["ignore", "pipe", "ignore"] })) {
+  // old call: hintsMac(run)
+  if (typeof provider === "function") { run = provider; provider = "doubao-work" }
+  const apps = appsOf(provider)
   const out = []
-  for (const app of APPS) {
+  for (const app of apps) {
     try {
       out.push(...run("/usr/bin/mdfind", [`kMDItemCFBundleIdentifier == '${app.bundle}'`]).split("\n"))
     } catch {}
   }
+  // the running copies: the executable's own name, as ps reports it
+  const names = apps.map((a) => a.mac.split("/").pop()).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
   try {
-    for (const l of run("/bin/ps", ["-axo", "comm="]).split("\n")) if (/\.app\/Contents\/MacOS\/Doubao(Work)?$/.test(l.trim())) out.push(l.trim())
+    for (const l of run("/bin/ps", ["-axo", "comm="]).split("\n")) if (new RegExp(`\\.app/Contents/MacOS/(${names.join("|")})$`).test(l.trim())) out.push(l.trim())
   } catch {}
   // Spotlight may be off or not indexing that disk: look one folder down
   // in the places apps are put as well
@@ -247,14 +328,16 @@ export function hintsMac(run = (cmd, args) => execFileSync(cmd, args, { encoding
   for (const r of roots.slice()) {
     try { for (const e of fs.readdirSync(r, { withFileTypes: true })) if (e.isDirectory() && !e.name.endsWith(".app")) roots.push(path.join(r, e.name)) } catch {}
   }
-  for (const r of roots) for (const app of APPS) out.push(path.join(r, app.mac.split("/")[0]))
+  for (const r of roots) for (const app of apps) out.push(path.join(r, app.mac.split("/")[0]))
   return out.map((l) => l.trim()).filter(Boolean)
 }
 
 let hinted
-const systemHints = (platform) => {
+const systemHints = (platform, provider = "doubao-work") => {
   if (platform !== "win32" && platform !== "darwin") return []
-  return (hinted ??= {})[platform] ??= platform === "win32" ? hintsWin() : hintsMac()
+  const cache = (hinted ??= {})
+  const key = provider + "|" + platform
+  return cache[key] ??= platform === "win32" ? hintsWin(provider) : hintsMac(provider)
 }
 
 // installedAt turns hint paths into the binaries app could have there.
@@ -299,51 +382,58 @@ export function installedAt(app, hints, platform = process.platform) {
 }
 
 // choose picks the app to drive: { app, binary, dataDir }. DOUBAO_WORK_APP
-// names the binary outright. A user already signed in to 豆包 through this
-// plugin (its profile exists) stays on 豆包 while it is installed, so an
-// update never signs them out. Otherwise the first app installed, 豆包工作
-// first; with neither, 豆包工作's own place, so the error names it. An app
-// is looked for in its usual place first, then where the system says it was
-// installed (find returns those hints; it runs once, and only when a usual
-// place has nothing). On Linux the binary is "".
-export function choose(platform = process.platform, home = os.homedir(), exists = fs.existsSync, find = exists === fs.existsSync ? systemHints : () => []) {
+// (DOLA_WORK_APP for Dola) names the binary outright. For 豆包工作, a user
+// already signed in to 豆包 through this plugin (its profile exists) stays on
+// 豆包 while it is installed, so an update never signs them out. Otherwise
+// the first app installed, 豆包工作 first; with neither, 豆包工作's own
+// place, so the error names it. An app is looked for in its usual place
+// first, then where the system says it was installed (find returns those
+// hints; it runs once, and only when a usual place has nothing). On Linux the
+// binary is "".
+export function choose(platform = process.platform, home = os.homedir(), exists = fs.existsSync, find, provider = "doubao-work") {
+  const p = targetOf(provider)
   const P = platform === "win32" ? path.win32 : path.posix
-  const base = dataDir(platform, home)
+  const base = dataDir(platform, home, provider)
   const out = (app, bin) => ({ app, binary: bin, dataDir: app.sub ? P.join(base, app.sub) : base })
-  const [work, doubao] = APPS
-  if (process.env.DOUBAO_WORK_APP) {
-    const bin = process.env.DOUBAO_WORK_APP
-    return out(/doubaowork/i.test(bin) ? work : doubao, bin)
-  }
+  const envApp = process.env[p.envApp]
+  if (envApp) return out(p.apps.find((a) => a.bin?.test(envApp)) ?? p.apps[0], envApp)
+  const system = find ?? (exists === fs.existsSync ? (pl) => systemHints(pl, provider) : () => [])
   let hints
   const found = (app) => {
     const usual = places(app, platform, home).find((p) => exists(p))
     if (usual) return usual
-    hints ??= find(platform) ?? []
+    hints ??= system(platform) ?? []
     return installedAt(app, hints, platform).find((p) => exists(p))
   }
-  const old = exists(P.join(base, "profile")) ? found(doubao) : ""
-  if (old) return out(doubao, old)
-  for (const app of APPS) {
+  // the app an old profile was signed in to, kept as it was
+  const old = p.legacy && exists(P.join(base, "profile")) ? found(p.legacy) : ""
+  if (old) return out(p.legacy, old)
+  for (const app of p.apps) {
     const bin = found(app)
     if (bin) return out(app, bin)
   }
-  return out(work, places(work, platform, home)[0] ?? "")
+  return out(p.apps[0], places(p.apps[0], platform, home)[0] ?? "")
 }
 
 // binary is the executable choose picks.
-export function binary(platform = process.platform, home = os.homedir(), exists = fs.existsSync, find) {
-  return choose(platform, home, exists, find).binary
+export function binary(platform = process.platform, home = os.homedir(), exists = fs.existsSync, find, provider = "doubao-work") {
+  return choose(platform, home, exists, find, provider).binary
 }
 
-export function dataDir(platform = process.platform, home = os.homedir()) {
-  if (process.env.DOUBAO_WORK_HOME) return process.env.DOUBAO_WORK_HOME
-  if (platform === "darwin") return path.posix.join(home, "Library", "Application Support", "magpie-doubao-work")
-  if (platform === "win32") return path.win32.join(localAppData(home), "magpie-doubao-work")
-  return path.join(process.env.XDG_DATA_HOME || path.join(home, ".local", "share"), "magpie-doubao-work")
+// dataDir is the provider's own folder: profile, port marker, models.json.
+// Each provider has one, so neither can read or drive the other's copy.
+export function dataDir(platform = process.platform, home = os.homedir(), provider = "doubao-work") {
+  const p = targetOf(provider)
+  if (process.env[p.envHome]) return process.env[p.envHome]
+  if (platform === "darwin") return path.posix.join(home, "Library", "Application Support", p.dataDir)
+  if (platform === "win32") return path.win32.join(localAppData(home), p.dataDir)
+  return path.join(process.env.XDG_DATA_HOME || path.join(home, ".local", "share"), p.dataDir)
 }
 
-export const owns = (list) => list.some((t) => isChat(t.url))
+// owns says whether a list of pages is this provider's chat window; without a
+// provider, whether it is either provider's.
+export const owns = (list, provider) =>
+  list.some((t) => (provider ? isChatOf(provider, t.url) : isChat(t.url)))
 
 // NOT_QUERY_CODE is Doubao's answer to an /alice/ call that carries none of
 // the app's own query (see commonQuery). It is the app's "系统错误", not a
@@ -383,7 +473,7 @@ const message = (el) => {
 // "" when the page has made no such call yet, as a window that has only just
 // opened has not.
 const commonQueryOwn = () => {
-  const names = performance.getEntriesByType("resource").map((e) => e.name).filter((u) => u.startsWith("https://www.doubao.com/") && u.includes("?"));
+  const names = performance.getEntriesByType("resource").map((e) => e.name).filter((u) => u.startsWith(location.origin + "/") && u.includes("?"));
   // A request is the app's own when it carries runtime_version: that is the
   // one value the page cannot build (see commonQuery below), so the plugin's
   // own calls never pass for the app's — and they do carry device_id and aid,
@@ -434,7 +524,7 @@ const js = (body) => `(async () => { ${LIB}\n${body} })()`
 
 export const STATE = js(`
   const sb = $("[data-testid=sidebar_bottom]");
-  const login = sb ? $$("button, [role=button]", sb).some((b) => b.innerText.trim() === "登录") : false;
+  const login = sb ? $$("button, [role=button]", sb).some((b) => /^(登录|sign ?in|log ?in)$/i.test(b.innerText.trim())) : false;
   const out = location.href.includes("from_logout");
   return { url: location.href, signedIn: !!sb && !login && !out, name: sb ? sb.innerText.split("\\n")[0].trim() : "",
     input: !!($(".ProseMirror") && $(".ProseMirror").editor), sends: $$("[data-testid=send_message]").length };
@@ -466,6 +556,8 @@ export const NEW_TASK = js(`
 // since a press on a button being replaced is lost ("no 云电脑 in the mode
 // menu", #1908).
 export const CLOUD = js(`
+  const LABELS = ["云电脑", "Cloud Computer"];
+  const on = (s) => !!s && LABELS.includes(s);
   const label = () => { const b = $("[data-testid=chat_input_action_mode]"); return b && b.isConnected !== false ? b.innerText.trim() : null; };
   const settled = async (want) => {
     let last, same = 0;
@@ -473,15 +565,15 @@ export const CLOUD = js(`
       const now = label();
       same = now === last ? same + 1 : 0;
       last = now;
-      if (same >= 2 && now !== null && (!want || now === want)) return now;
+      if (same >= 2 && now !== null && (!want || want(now))) return now;
       await wait(100);
     }
     return last;
   };
   const now = await settled();
   if (now === null) return "no mode button";
-  if (now === "云电脑") return "";
-  const find = () => $$("[role=menuitem]").find((e) => e.innerText.includes("云电脑"));
+  if (on(now)) return "";
+  const find = () => $$("[role=menuitem]").find((e) => LABELS.some((l) => e.innerText.includes(l)));
   let it;
   for (let i = 0; i < 50 && !it; i++) {
     const b = $("[data-testid=chat_input_action_mode]");
@@ -489,10 +581,10 @@ export const CLOUD = js(`
     await wait(100);
     it = find();
   }
-  if (!it) return "no 云电脑 in the mode menu";
+  if (!it) return "no 云电脑/Cloud Computer in the mode menu";
   press(it);
-  const after = await settled("云电脑");
-  return after === "云电脑" ? "" : "the mode stayed " + (after ?? "");
+  const after = await settled(on);
+  return on(after) ? "" : "the mode stayed " + (after ?? "");
 `)
 
 // pickModel picks the model whose menu row is label. A row's first line
@@ -516,7 +608,7 @@ export const pickModel = (label) =>
     it = rows.find((e) => first(e) === label) || rows.find((e) => badge(first(e)));
   }
   if (!it) { esc(); return "no " + label + " in the model menu"; }
-  if (it.innerText.includes("升级")) { esc(); return "upgrade"; }
+  if (/升级|upgrade/i.test(it.innerText)) { esc(); return "upgrade"; }
   press(it);
   await wait(200);
   return "";
@@ -527,32 +619,43 @@ export const pickModel = (label) =>
 // level alone (``高``), with the model's name gone from the button; otherwise
 // the model menu's 推理强度 row opens a submenu (hovered, then ArrowRight, as
 // Radix opens one) and the level is pressed there.
-export const EFFORT = (name) =>
-  js(`
+//
+// Dola's window can be in English, where the same row is "Reasoning" and
+// the levels are Low … Max: both are taken, so switching the app's language
+// does not break a request.
+const EN_LEVELS = { low: ["low"], medium: ["medium", "mid"], high: ["high"], xhigh: ["xhigh", "extra high", "very high"], max: ["max", "highest"] }
+export const EFFORT = (name) => {
+  const en = Object.fromEntries(EFFORTS)[name] || ""
+  return js(`
   const name = ${JSON.stringify(name)};
+  const en = ${JSON.stringify(en)};
+  const ALIAS = ${JSON.stringify(EN_LEVELS)};
+  const same = (t) => { const s = String(t ?? "").trim().toLowerCase(); return s === name || !!en && (ALIAS[en] || [en]).includes(s); };
+  const NAMES = ${JSON.stringify([...EFFORTS.map(([n]) => n), ...Object.values(EN_LEVELS).flat()])};
+  const isLevel = (t) => NAMES.includes(String(t ?? "").trim().toLowerCase());
   const b = $("[data-testid=chat_input_action_model]");
   if (!b) return "no model button";
   // the level is the line that names one, whichever of the button's layouts
   // Doubao uses: reading the second line alone said "stayed " and failed
   // every request once the model's name left the button
-  const LEVELS = ["低", "中", "高", "极高", "最高"];
-  const now = () => b.innerText.split("\\n").map((x) => x.trim()).filter(Boolean).find((x) => LEVELS.includes(x)) || "";
-  if (now() === name) return "";
+  const now = () => b.innerText.split("\\n").map((x) => x.trim()).filter(Boolean).find(isLevel) || "";
+  if (same(now())) return "";
   const esc = () => { for (let i = 0; i < 2; i++) document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); };
   press(b);
   let row;
-  for (let i = 0; i < 20 && !row; i++) { await wait(100); row = $$("[role=menu] [role=menuitem]").find((e) => e.getAttribute("aria-haspopup") === "menu" && e.innerText.includes("推理强度")); }
-  if (!row) { esc(); return "no 推理强度 in the model menu"; }
+  for (let i = 0; i < 20 && !row; i++) { await wait(100); row = $$("[role=menu] [role=menuitem]").find((e) => e.getAttribute("aria-haspopup") === "menu" && /推理强度|reasoning/i.test(e.innerText)); }
+  if (!row) { esc(); return "no 推理强度/reasoning in the model menu"; }
   for (const t of ["pointerenter", "pointermove", "pointerover"]) row.dispatchEvent(new PointerEvent(t, { bubbles: true, pointerType: "mouse" }));
   row.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
   let it;
-  for (let i = 0; i < 20 && !it; i++) { await wait(100); it = $$("[role=menu]").filter((m) => !m.contains(row)).flatMap((m) => $$("[role=menuitem]", m)).find((e) => e.innerText.split("\\n")[0].trim() === name); }
-  if (!it) { esc(); return "no " + name + " under 推理强度"; }
+  for (let i = 0; i < 20 && !it; i++) { await wait(100); it = $$("[role=menu]").filter((m) => !m.contains(row)).flatMap((m) => $$("[role=menuitem]", m)).find((e) => same(e.innerText.split("\\n")[0].trim())); }
+  if (!it) { esc(); return "no " + name + " under 推理强度/reasoning"; }
   press(it);
-  for (let i = 0; i < 10 && now() !== name; i++) await wait(100);
+  for (let i = 0; i < 10 && !same(now()); i++) await wait(100);
   await dismiss();
-  return now() === name ? "" : "推理强度 stayed " + now();
+  return same(now()) ? "" : "推理强度 stayed " + now();
 `)
+}
 
 // MENU reads the model list off the app's own menu: press the model button,
 // wait for the menu that has rows, and take the first line of each row.
@@ -571,7 +674,7 @@ export const MENU = js(`
   await wait(250);
   const rows = $$("[role=menuitem]", menu)
     .filter((e) => e.getAttribute("aria-haspopup") !== "menu")
-    .map((e) => { const l = e.innerText.split("\\n").map((x) => x.trim()).filter(Boolean); return { label: l[0] || "", lines: l.slice(1), upgrade: e.innerText.includes("升级") }; })
+    .map((e) => { const l = e.innerText.split("\\n").map((x) => x.trim()).filter(Boolean); return { label: l[0] || "", lines: l.slice(1), upgrade: /升级|upgrade/i.test(e.innerText) }; })
     .filter((r) => r.label);
   document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   return { rows };
@@ -631,8 +734,9 @@ export const ACTS = {
 }
 
 // local says the task's mode button names something other than the cloud:
-// 本地电脑, or a device of the account ("Mac"). "" is no button to read.
-export const local = (mode) => !!mode && !String(mode).includes("云")
+// 本地电脑, or a device of the account ("Mac"); Dola's English window says
+// "Local Computer". "" is no button to read.
+export const local = (mode) => !!mode && !/云|cloud/i.test(String(mode))
 
 // RUNTIME is where a task's message says the task runs: its
 // ext.general_task_param's runtime_type, the app's own RuntimeType
@@ -773,7 +877,7 @@ export const STOP = js(`
   press(b);
   for (let i = 0; i < 5; i++) {
     await wait(100);
-    const ok = $$("[role=dialog] button, [role=alertdialog] button").find((e) => /^(停止|确定|确认)/.test(e.innerText.trim()));
+    const ok = $$("[role=dialog] button, [role=alertdialog] button").find((e) => /^(停止|确定|确认|stop|ok|confirm)/i.test(e.innerText.trim()));
     if (ok) { press(ok); break; }
   }
   return "";
@@ -801,7 +905,7 @@ export const QUOTA = js(`
     return { status: r.status, body: j };
   };
   const query = commonQuery();
-  const path = "https://www.doubao.com/alice/commerce/sale/subscription/quota/summary/";
+  const path = location.origin + "/alice/commerce/sale/subscription/quota/summary/";
   try {
     let got = query ? await read(path + "?" + query) : null;
     if (!got || !got.body || got.body.code !== 0) got = await read(path);
@@ -816,7 +920,7 @@ export const QUOTA = js(`
 export const ALICE = (path, body) => js(`
   const query = commonQuery();
   try {
-    const r = await fetch("https://www.doubao.com" + ${JSON.stringify(path)} + (query ? "?" + query : ""), { method: "POST", credentials: "include", headers: { "content-type": "application/json" }, body: ${JSON.stringify(JSON.stringify(body ?? {}))} });
+    const r = await fetch(location.origin + ${JSON.stringify(path)} + (query ? "?" + query : ""), { method: "POST", credentials: "include", headers: { "content-type": "application/json" }, body: ${JSON.stringify(JSON.stringify(body ?? {}))} });
     const t = await r.text();
     let j = null;
     try { j = JSON.parse(t); } catch {}
@@ -1003,7 +1107,7 @@ export const BOT_ID = "7338286299411103781"
 // It returns the deep-thinking entry's menu_conf_v2 with the icons left out.
 export const LIST = js(`
   const query = commonQuery();
-  const url = "https://www.doubao.com/alice/slot/action_bar_v3/brief_list" + (query ? "?" + query : "");
+  const url = location.origin + "/alice/slot/action_bar_v3/brief_list" + (query ? "?" + query : "");
   try {
     const r = await fetch(url, { method: "POST", credentials: "include", headers: { "content-type": "application/json" }, body: JSON.stringify({ bot_id: ${JSON.stringify(BOT_ID)}, language_code: "zh" }) });
     const j = await r.json().catch(() => null);
@@ -1152,9 +1256,9 @@ export function backAt(when, now = Date.now()) {
 
 // spentError is the doubao_quota error for a notice: a 429 with Doubao's
 // words and, when it says, the time it is back (resetsAt, ms).
-export function spentError(notice, now = Date.now()) {
+export function spentError(notice, now = Date.now(), work = "豆包工作") {
   const at = backAt(notice.when, now)
-  return new DoubaoError("豆包工作：" + notice.words, "doubao_quota", { status: 429, ...(at > now ? { resetsAt: at } : {}) })
+  return new DoubaoError(work + "：" + notice.words, "doubao_quota", { status: 429, ...(at > now ? { resetsAt: at } : {}) })
 }
 
 // CACHE is the models.json format: 3 since the list's tag_list gives each
@@ -1197,10 +1301,17 @@ export class Doubao {
   // settle is how long the mode button must keep naming something other
   // than the cloud, after the message is sent and while no message of the
   // task says where it runs, before the task counts as gone from 云电脑.
-  constructor({ app, openPage = Page.open, poll = 150, idle = 180000, total = 900000, fresh = 6 * 60 * 60 * 1000, queryWait = 15000, settle = 5000 } = {}) {
+  constructor({ provider = "doubao-work", app, openPage = Page.open, poll = 150, idle = 180000, total = 900000, fresh = 6 * 60 * 60 * 1000, queryWait = 15000, settle = 5000 } = {}) {
+    const target = targetOf(provider)
+    this.provider = target.id
+    this.target = target
+    // the words the messages use: 豆包/Dola for the app, 豆包工作/Dola Work
+    // for the provider
+    this.name = target.app
+    this.work = target.name
     if (!app) {
-      const c = choose()
-      app = new App({ binary: c.binary, dataDir: c.dataDir, owns })
+      const c = choose(process.platform, os.homedir(), fs.existsSync, undefined, target.id)
+      app = new App({ binary: c.binary, dataDir: c.dataDir, owns: (l) => owns(l, target.id) })
     }
     this.app = app
     Object.assign(this, { openPage, poll, idle, total, fresh, queryWait, settle })
@@ -1237,7 +1348,7 @@ export class Doubao {
         return this.table
       }
     } catch {}
-    this.table = { ...MODELS }
+    this.table = { ...this.target.models }
     this.tableAt = 0
     return this.table
   }
@@ -1275,15 +1386,15 @@ export class Doubao {
     if (!rows || inTask) {
       if (!inTask) {
         const why = await page.eval(NEW_TASK)
-        if (why) throw new DoubaoError("豆包读取模型列表失败：" + why, "doubao_ui")
+        if (why) throw new DoubaoError(`${this.name}读取模型列表失败：${why}`, "doubao_ui")
       }
       const read = await page.eval(MENU)
-      if (read?.error && !rows) throw new DoubaoError("豆包读取模型列表失败：" + read.error, "doubao_ui")
+      if (read?.error && !rows) throw new DoubaoError(`${this.name}读取模型列表失败：${read.error}`, "doubao_ui")
       menu = read?.rows ?? null
     }
     if (!rows) rows = menu
     else if (menu) rows = rows.map((r) => ({ ...r, rate: rateIn(menu, r.label, rows) }))
-    const table = tableFrom(rows)
+    const table = tableFrom(rows, this.target.models)
     // a model whose multiple the menu didn't show this time keeps the one
     // it showed before
     for (const m of Object.values(table)) {
@@ -1332,8 +1443,8 @@ export class Doubao {
   // (#1117), it says the window is closed instead.
   async quota({ signal } = {}) {
     if (!(this.page && !this.page.closed)) {
-      if (!this.app?.start) throw new DoubaoError("没有找到豆包。", "app_missing")
-      if (this.app.dataDir && !fs.existsSync(this.app.dataDir)) throw new DoubaoError("还没有登录过豆包工作窗口。", "doubao_signin")
+      if (!this.app?.start) throw new DoubaoError(`没有找到${this.name}。`, "app_missing")
+      if (this.app.dataDir && !fs.existsSync(this.app.dataDir)) throw new DoubaoError(`还没有登录过${this.work}窗口。`, "doubao_signin")
     }
     const page = await this.connect(signal, { launch: false })
     return page.eval(QUOTA)
@@ -1344,8 +1455,8 @@ export class Doubao {
   // Doubao up (#1117).
   async checkin({ signal } = {}) {
     if (!(this.page && !this.page.closed)) {
-      if (!this.app?.start) throw new DoubaoError("没有找到豆包。", "app_missing")
-      if (this.app.dataDir && !fs.existsSync(this.app.dataDir)) throw new DoubaoError("还没有登录过豆包工作窗口。", "doubao_signin")
+      if (!this.app?.start) throw new DoubaoError(`没有找到${this.name}。`, "app_missing")
+      if (this.app.dataDir && !fs.existsSync(this.app.dataDir)) throw new DoubaoError(`还没有登录过${this.work}窗口。`, "doubao_signin")
     }
     const page = await this.connect(signal, { launch: false })
     // a window that has only just opened has made no call of its own yet, and
@@ -1375,10 +1486,10 @@ export class Doubao {
     if (launch) port = await this.app.start({ signal })
     else {
       port = this.app?.running ? await this.app.running() : 0
-      if (!port) throw new DoubaoError("豆包工作窗口没有打开：额度和模型列表在它打开时读取，下一次请求会打开它。", "app_closed")
+      if (!port) throw new DoubaoError(`${this.work}窗口没有打开：额度和模型列表在它打开时读取，下一次请求会打开它。`, "app_closed")
     }
-    this.page = await this.openPage(port, (t) => isChat(t.url))
-    if (!this.page) throw new DoubaoError("豆包的对话窗口没有打开。请在豆包里打开一个对话窗口后再试。", "doubao_no_window")
+    this.page = await this.openPage(port, (t) => isChatOf(this.provider, t.url))
+    if (!this.page) throw new DoubaoError(`${this.name}的对话窗口没有打开。请在${this.name}里打开一个对话窗口后再试。`, "doubao_no_window")
     return this.page
   }
 
@@ -1428,7 +1539,7 @@ export class Doubao {
       try { s = await page.eval(STATE) } catch { continue }
       if (s?.input) return
     }
-    throw new DoubaoError("豆包的页面重新加载后没有打开。", "doubao_ui")
+    throw new DoubaoError(`${this.name}的页面重新加载后没有打开。`, "doubao_ui")
   }
 
   // effort is the client's reasoning_effort ("low" ... "max"); "" is the
@@ -1437,17 +1548,17 @@ export class Doubao {
     signal?.throwIfAborted()
     const page = await this.connect(signal)
     const s = await page.eval(STATE)
-    if (!s.signedIn) throw new DoubaoError("豆包没有登录。请在 magpie 里重新登录豆包工作。", "doubao_signed_out", { signIn: "expired" })
+    if (!s.signedIn) throw new DoubaoError(`${this.name}没有登录。请在 magpie 里重新登录${this.work}。`, "doubao_signed_out", { signIn: "expired" })
     const step = async (expr, what) => {
       const why = await page.eval(expr)
-      if (why) throw new DoubaoError(`豆包${what}失败：${why}`, "doubao_ui")
+      if (why) throw new DoubaoError(`${this.name}${what}失败：${why}`, "doubao_ui")
     }
     await step(NEW_TASK, "新建任务")
     await step(CLOUD, "切换到云电脑")
     // refresh the list while here when it has not been read for a while
     if (this.cacheFile && this.stale()) { try { await this.discover({ signal, inTask: true }) } catch {} }
     const table = this.modelList()
-    const m = lookup(table, model) ?? table.auto ?? MODELS.auto
+    const m = lookup(table, model) ?? table.auto ?? this.target.models.auto
     const label = m.label
     let picked = await page.eval(pickModel(label))
     if (/^no .* in the model menu$/.test(picked)) {
@@ -1458,14 +1569,14 @@ export class Doubao {
       await step(CLOUD, "切换到云电脑")
       picked = await page.eval(pickModel(label))
     }
-    if (picked === "upgrade") throw new DoubaoError(`${label} 需要升级豆包会员。`, "doubao_upgrade", { status: 403 })
-    if (picked) throw new DoubaoError(`豆包选择模型失败：${picked}`, "doubao_ui")
+    if (picked === "upgrade") throw new DoubaoError(`${label} 需要升级${this.name}会员。`, "doubao_upgrade", { status: 403 })
+    if (picked) throw new DoubaoError(`${this.name}选择模型失败：${picked}`, "doubao_ui")
     // no effort asked: the model's own default, not the level the last
     // request left the app on (the app keeps that)
     const level = effortFor(effort, m.efforts) || (m.efforts?.includes(m.effort) ? m.effort : "")
     if (level) await step(EFFORT(level), "设置推理强度")
     const n = await page.eval(fill(prompt))
-    if (n < 0) throw new DoubaoError("豆包的输入框没有找到。", "doubao_ui")
+    if (n < 0) throw new DoubaoError(`${this.name}的输入框没有找到。`, "doubao_ui")
     signal?.throwIfAborted()
     // the send button, as a person sends; Enter when there is none. Enter
     // alone was seen not to send while a menu of the page stayed open.
@@ -1507,15 +1618,15 @@ export class Doubao {
       if (r.acts?.length || left) {
         if (drawing && r.images?.length) return r
         const what = r.acts?.length ? r.acts.join("、") : `切到了${local(r.mode) ? r.mode : "本地电脑"}`
-        throw new DoubaoError(`豆包的智能体没有只回复文字，而是开始自己动手（${what}），任务已停止，这次回复没有采用。`, "doubao_acted", { status: 502 })
+        throw new DoubaoError(`${this.name}的智能体没有只回复文字，而是开始自己动手（${what}），任务已停止，这次回复没有采用。`, "doubao_acted", { status: 502 })
       }
       if (!sent) {
         if (r.sends > 0) sent = true
-        else if (Date.now() - start > 15000) throw new DoubaoError("豆包没有发出这条消息。", "doubao_ui")
+        else if (Date.now() - start > 15000) throw new DoubaoError(`${this.name}没有发出这条消息。`, "doubao_ui")
         else continue
       }
       if (!r.reply) {
-        if (Date.now() - start > 120000) throw new DoubaoError("豆包两分钟没有回复。", "doubao_timeout", { status: 504 })
+        if (Date.now() - start > 120000) throw new DoubaoError(`${this.name}两分钟没有回复。`, "doubao_timeout", { status: 504 })
         continue
       }
       if (!last || r.text !== last.text || r.reasoning !== last.reasoning || r.images?.length !== last.images?.length) {
@@ -1526,18 +1637,18 @@ export class Doubao {
       if (r.finished) {
         finished()
         const spent = spentNotice(r.text)
-        if (spent) throw spentError(spent)
+        if (spent) throw spentError(spent, Date.now(), this.work)
         if (drawing && !r.images?.length) {
           const said = r.text.trim().slice(0, 300)
-          const why = r.refused ? "豆包拒绝了这次生图" : "豆包这次没有生成图片"
+          const why = r.refused ? `${this.name}拒绝了这次生图` : `${this.name}这次没有生成图片`
           throw new DoubaoError(said ? `${why}：${said}` : `${why}。`, "doubao_no_image", { status: r.refused ? 400 : 502 })
         }
         if (!r.text && !r.reasoning && (r.error || !/^succeed/i.test(r.reason || "succeed")))
-          throw new DoubaoError(`豆包没有回复（${r.status || r.reason || r.error || "unknown"}）`, "doubao_failed", { status: 502 })
+          throw new DoubaoError(`${this.name}没有回复（${r.status || r.reason || r.error || "unknown"}）`, "doubao_failed", { status: 502 })
         return r
       }
-      if (Date.now() - changed > this.idle) throw new DoubaoError("豆包的回复停了三分钟。", "doubao_timeout", { status: 504 })
-      if (Date.now() - start > this.total) throw new DoubaoError("豆包的回复超过了 15 分钟。", "doubao_timeout", { status: 504 })
+      if (Date.now() - changed > this.idle) throw new DoubaoError(`${this.name}的回复停了三分钟。`, "doubao_timeout", { status: 504 })
+      if (Date.now() - start > this.total) throw new DoubaoError(`${this.name}的回复超过了 15 分钟。`, "doubao_timeout", { status: 504 })
     }
   }
 }

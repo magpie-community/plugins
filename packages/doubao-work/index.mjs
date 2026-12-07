@@ -1,16 +1,23 @@
-// 豆包工作 (Doubao Work) as a model provider. Doubao Work runs its agent
-// loop in ByteDance's cloud and has no API, so this plugin uses the app
-// the way a person does: it opens 豆包工作 (or 豆包) from a profile of
-// its own, starts a new 工作任务 per request on 云电脑, writes the whole
-// request into the input, and reads the reply as Doubao renders it. The
-// client's tools are asked for as <tool_call> text blocks and given back
-// as OpenAI tool_calls. See README.md for what that costs.
-import { Doubao, DoubaoError, EFFORTS, MODELS, choose, lookup, maySpend, quotaOf, usageOf } from "./doubao.mjs"
+// 豆包工作 (Doubao Work) and Dola Work (Dola) as model providers. Both run
+// their agent loop in ByteDance's cloud and have no API, so this plugin uses
+// each app the way a person does: it opens it from a profile of its own,
+// starts a new 工作任务 per request on 云电脑, writes the whole request into
+// the input, and reads the reply as the app renders it. The client's tools
+// are asked for as <tool_call> text blocks and given back as OpenAI
+// tool_calls. See README.md for what that costs.
+//
+// The two are separate services with separate accounts — www.doubao.com and
+// www.dola.com — so they are two providers of one package: one driver
+// (doubao.mjs), one app table, data dir and env vars per provider
+// (PROVIDERS), so a fix here reaches both and neither can drive the other's
+// app or read its profile. trae does the same for its CN and Global sites.
+import os from "node:os"
+import fs from "node:fs"
+import { Doubao, DoubaoError, EFFORTS, PROVIDERS, choose, lookup, maySpend, quotaOf, usageOf } from "./doubao.mjs"
 import { completion, errorOf, sse } from "./openai.mjs"
 import { flatten } from "./prompt.mjs"
 
-const ID = "doubao-work"
-const BASE = "https://doubao-work.invalid/v1"
+const targetOf = (provider) => PROVIDERS[provider] ?? PROVIDERS["doubao-work"]
 
 const BUSY = (name) => `${name}正在运行。${name}同时只能开一个，插件要用自己的${name}窗口：请先退出${name}（⌘Q）再试。`
 
@@ -22,10 +29,9 @@ const STALE = (name) => `${name}现在开着的窗口不是本版本启动的：
 const json = (status, message, type) =>
   new Response(JSON.stringify({ error: { message, type } }), { status, headers: { "Content-Type": "application/json" } })
 
-// spent is the answer for Doubao's spent allowance (doubao_quota): a 429
-// with Doubao's words and, when the notice said, when it is back, as
-// resets_at in the error and as Retry-After, for magpie to rest the
-// account that long.
+// spent is the answer for a spent allowance (doubao_quota): a 429 with the
+// app's words and, when the notice said, when it is back, as resets_at in
+// the error and as Retry-After, for magpie to rest the account that long.
 const spent = (e) => {
   const headers = { "Content-Type": "application/json" }
   const at = Number(e?.resetsAt)
@@ -44,9 +50,10 @@ function variantsOf(m) {
   return Object.keys(out).length ? out : null
 }
 
-// IMAGE is the model that draws: a task asked to draw with Doubao's own
-// image tool (Seedream), served at /images/generations. It gives images
-// and no text, so magpie offers it in Settings › Models › Images.
+// IMAGE is the model that draws through Doubao's own image tool (Seedream),
+// served at /images/generations. It gives images and no text, so magpie
+// offers it in Settings › Models › Images. A provider that draws none (Dola,
+// no such endpoint seen) gets no such model.
 const IMAGE = "seedream"
 const imageModel = {
   name: "Seedream",
@@ -57,10 +64,10 @@ const imageModel = {
   limit: { context: 0, output: 0 },
 }
 
-// models are named as Doubao's menu names them: magpie adds the
-// provider's name. Each says it takes text only, or magpie would ask
-// models.dev about another vendor's model of the same id ("auto").
-function models(table = MODELS) {
+// models are named as the app's menu names them: magpie adds the provider's
+// name. Each says it takes text only, or magpie would ask models.dev about
+// another vendor's model of the same id ("auto").
+function models(table, image = IMAGE) {
   const out = {}
   for (const [id, m] of Object.entries(table))
     out[id] = {
@@ -75,17 +82,22 @@ function models(table = MODELS) {
       ...(m.rate > 0 ? { rate: m.rate } : {}),
       ...(variantsOf(m) ? { variants: variantsOf(m) } : {}),
     }
-  out[IMAGE] = imageModel
+  if (image) out[image] = imageModel
   return out
 }
 
-// modelTable is the list the plugin offers: Doubao's menu as discover read
-// it (never opening the app here), or the built-in fallback.
-const modelTable = (doubao) => (typeof doubao?.modelList === "function" ? doubao.modelList() : MODELS)
-
-// pick says which app the plugin drives (doubao.mjs choose): its name goes
-// in the messages, and no binary at all means Linux.
-export function createPlugin({ doubao = new Doubao(), newId, pick = choose } = {}) {
+// createPlugin is one provider of the package. provider picks the row of
+// PROVIDERS: its app, site, data dir, env vars and fallback models.
+export function createPlugin({ provider = "doubao-work", doubao, newId, pick } = {}) {
+  const target = targetOf(provider)
+  const ID = target.id
+  const BASE = `https://${ID}.invalid/v1`
+  const image = target.images
+  doubao ??= new Doubao({ provider: ID })
+  pick ??= () => choose(process.platform, os.homedir(), fs.existsSync, undefined, ID)
+  // modelTable is the list the plugin offers: the app's menu as discover read
+  // it (never opening the app here), or the provider's built-in fallback.
+  const modelTable = () => (typeof doubao?.modelList === "function" ? doubao.modelList() : target.models)
   const failed = (e) => {
     if (e?.signIn) throw e
     if (e?.name === "AbortError" || e?.name === "TimeoutError") throw e
@@ -96,11 +108,11 @@ export function createPlugin({ doubao = new Doubao(), newId, pick = choose } = {
   return {
     config: async (cfg) => {
       cfg.provider ??= {}
-      // the list comes from Doubao's menu, so it is merged in on every load
+      // the list comes from the app's menu, so it is merged in on every load
       // instead of being frozen in the declaration; a model the user
       // declared themselves keeps their settings
-      cfg.provider[ID] ??= { name: "豆包工作", npm: "@ai-sdk/openai-compatible", api: BASE }
-      cfg.provider[ID].models = { ...models(modelTable(doubao)), ...(cfg.provider[ID].models ?? {}) }
+      cfg.provider[ID] ??= { name: target.name, npm: "@ai-sdk/openai-compatible", api: BASE }
+      cfg.provider[ID].models = { ...models(modelTable(), image), ...(cfg.provider[ID].models ?? {}) }
     },
     // each account is offered the models its own menu shows (the cache
     // discover() writes; no app is opened from here)
@@ -108,11 +120,11 @@ export function createPlugin({ doubao = new Doubao(), newId, pick = choose } = {
       id: ID,
       async models() {
         // a list never read from the menu is read now, so an account that
-        // signed in before the plugin read menus isn't left with three
+        // signed in before the plugin read menus isn't left with the fallback
         if (typeof doubao?.ensureList === "function") await doubao.ensureList({ signal: AbortSignal.timeout(25000) })
-        const out = models(modelTable(doubao))
-        // a menu still never read (Doubao closed, or the read failed) gives
-        // the built-in three or an older cache: not the account's list, so
+        const out = models(modelTable(), image)
+        // a menu still never read (the app closed, or the read failed) gives
+        // the built-in fallback or an older cache: not the account's list, so
         // magpie keeps the one it had and the models picked from it
         if (typeof doubao?.modelList !== "function" || doubao.tableAt === 0) out[Symbol.for("magpie.fellBack")] = true
         return out
@@ -121,7 +133,9 @@ export function createPlugin({ doubao = new Doubao(), newId, pick = choose } = {
     auth: {
       provider: ID,
       maxConcurrency: 1,
-      // the plan's allowance, read through the app's own page
+      // the plan's allowance, read through the app's own page. A site that
+      // serves no such endpoint (Dola's answers 404) is an account without
+      // windows, not a failed read.
       usage: async () => {
         const fail = (error) => ({ plan: "", windows: [], error, signIn: "kept" })
         let read
@@ -130,24 +144,28 @@ export function createPlugin({ doubao = new Doubao(), newId, pick = choose } = {
         } catch (e) {
           return fail(e?.code === "app_busy" ? BUSY(pick().app.name) : String(e?.message ?? e))
         }
-        if (read?.error) return fail("读取豆包额度失败：" + read.error)
-        if (read?.status === 401 || read?.status === 403) return fail("豆包登录已过期，请重新登录豆包工作窗口。")
+        if (read?.error) return fail(`读取${target.app}额度失败：` + read.error)
+        if (read?.status === 401 || read?.status === 403) return fail(`${target.app}登录已过期，请重新登录${target.name}窗口。`)
+        if (read?.status === 404) return { plan: "", windows: [] }
         const u = quotaOf(read)
-        if (!u) return fail("豆包额度回复里没有额度数据（HTTP " + (read?.status ?? "?") + "）")
+        if (!u) return fail(`${target.app}额度回复里没有额度数据（HTTP ` + (read?.status ?? "?") + "）")
         if (!u.windows.length) return fail("当前套餐没有额度限制数据")
         return u
       },
-      // Doubao's daily 签到, pressed through the app's page (doubao.mjs
-      // checkinOf) once a day by magpie, or by Check in now. A closed
-      // window is not opened for it (#1117): it fails, and magpie asks
-      // again later.
+      // the daily 签到, pressed through the app's page (doubao.mjs checkinOf)
+      // once a day by magpie, or by Check in now. A closed window is not
+      // opened for it (#1117): it fails, and magpie asks again later. A site
+      // with no campaign (Dola's checkin answers 404) says inactive, so
+      // magpie keeps no failing task for it.
       checkin: async () => {
+        if (!target.checkin)
+          return { outcome: "inactive", message: `${target.name} 没有每日签到：上游没有 checkin 接口（404），签到活动只在豆包国内版有。` }
         try {
           return await doubao.checkin({ signal: AbortSignal.timeout(25000) })
         } catch (e) {
           const code = String(e?.code ?? "")
           if (code === "app_busy") return { outcome: "failed", message: BUSY(pick().app.name) }
-          if (code === "app_closed") return { outcome: "failed", message: "豆包工作窗口没有打开：签到在它打开时进行，magpie 稍后再试。" }
+          if (code === "app_closed") return { outcome: "failed", message: `${target.name}窗口没有打开：签到在它打开时进行，magpie 稍后再试。` }
           // the app or its window, not a request: said as it is; a request
           // nothing answered is thrown
           if (code.startsWith("app_") || (code.startsWith("doubao_") && code !== "doubao_network")) return { outcome: "failed", message: String(e?.message ?? e) }
@@ -157,14 +175,14 @@ export function createPlugin({ doubao = new Doubao(), newId, pick = choose } = {
       methods: [
         {
           type: "oauth",
-          label: "在豆包窗口中登录",
+          label: `在${target.app}窗口中登录`,
           authorize: async () => ({
             url: "",
             method: "auto",
-            instructions: "将打开一个单独的豆包工作窗口（不影响你平时用的豆包工作或豆包）。请在其中登录，登录后回到这里。",
+            instructions: `将打开一个单独的${target.name}窗口（不影响你平时用的${target.app}）。请在其中登录，登录后回到这里。`,
             callback: async () => {
               const { app, binary } = pick()
-              if (!binary) return { type: "failed", error: "豆包工作插件只支持 macOS 和 Windows：豆包工作和豆包都没有 Linux 版。" }
+              if (!binary) return { type: "failed", error: `${target.name}插件只支持 macOS 和 Windows：${target.apps.map((a) => a.name).join("和")}都没有 Linux 版。` }
               let s
               try {
                 s = await doubao.waitSignedIn()
@@ -172,15 +190,15 @@ export function createPlugin({ doubao = new Doubao(), newId, pick = choose } = {
                 if (e?.code === "app_missing") return { type: "failed", error: `没有找到${app.name}，请先安装：${app.download}` }
                 if (e?.code === "app_busy") return { type: "failed", error: BUSY(app.name) }
                 if (e?.code === "app_stale") return { type: "failed", error: STALE(app.name) }
-                return { type: "failed", error: "打开豆包失败：" + String(e?.message ?? e) }
+                return { type: "failed", error: `打开${target.app}失败：` + String(e?.message ?? e) }
               }
-              if (!s) return { type: "failed", error: "五分钟内没有在豆包窗口里登录，请再试一次。" }
+              if (!s) return { type: "failed", error: `五分钟内没有在${target.app}窗口里登录，请再试一次。` }
               // read the model menu now that the window is open and signed
               // in, so the models it shows are listed at once
               if (typeof doubao.discover === "function") {
                 try { await doubao.discover({ signal: AbortSignal.timeout(20000) }) } catch {}
               }
-              return { type: "success", access: "doubao-desktop", refresh: "", expires: 0, accountId: "豆包工作 · " + s.name, name: s.name }
+              return { type: "success", access: "doubao-desktop", refresh: "", expires: 0, accountId: `${target.name} · ` + s.name, name: s.name }
             },
           }),
         },
@@ -193,11 +211,11 @@ export function createPlugin({ doubao = new Doubao(), newId, pick = choose } = {
           const url = new URL(request ? request.url : String(input))
           const method = request ? request.method : init.method ?? "GET"
           const ours = url.origin === new URL(BASE).origin && method === "POST"
-          if (ours && url.pathname.endsWith("/images/edits"))
-            return json(400, "豆包工作的 Seedream 只能按文字生成图片，不能改图。", "invalid_request_error")
-          const drawing = ours && url.pathname.endsWith("/images/generations")
+          if (image && ours && url.pathname.endsWith("/images/edits"))
+            return json(400, `${target.name}的 ${image} 只能按文字生成图片，不能改图。`, "invalid_request_error")
+          const drawing = !!image && ours && url.pathname.endsWith("/images/generations")
           if (!drawing && (!ours || !url.pathname.endsWith("/chat/completions")))
-            return json(404, "豆包工作只提供 chat/completions 和 images/generations。", "not_found")
+            return json(404, image ? `${target.name}只提供 chat/completions 和 images/generations。` : `${target.name}只提供 chat/completions。`, "not_found")
           const signal = request ? request.signal : init.signal
           let body
           try {
@@ -205,9 +223,9 @@ export function createPlugin({ doubao = new Doubao(), newId, pick = choose } = {
           } catch {
             return json(400, "请求不是 JSON。", "invalid_request_error")
           }
-          const model = String(body.model ?? (drawing ? IMAGE : "auto")).replace(/^doubao-work\//, "")
+          const model = String(body.model ?? (drawing ? image : "auto")).replace(new RegExp("^" + ID + "\\/"), "")
           if (drawing) {
-            if (model !== IMAGE) return json(404, `没有生图模型 ${model}。豆包工作生图用 ${IMAGE}。`, "model_not_found")
+            if (model !== image) return json(404, `没有生图模型 ${model}。${target.name}生图用 ${image}。`, "model_not_found")
             if (!String(body.prompt ?? "").trim()) return json(400, "生图要有描述（prompt）。", "invalid_request_error")
             try {
               const r = await doubao.draw({ prompt: body.prompt, n: body.n, size: body.size, signal })
@@ -216,9 +234,9 @@ export function createPlugin({ doubao = new Doubao(), newId, pick = choose } = {
               return failed(e)
             }
           }
-          if (model === IMAGE) return json(400, `${IMAGE} 是生图模型，只在 images/generations 上用。`, "invalid_request_error")
-          const known = lookup(modelTable(doubao), model) || (typeof doubao?.known === "function" && (await doubao.known(model, { signal })))
-          if (!known) return json(404, `没有模型 ${model}。豆包工作的模型有：${Object.keys(modelTable(doubao)).join("、")}。`, "model_not_found")
+          if (image && model === image) return json(400, `${image} 是生图模型，只在 images/generations 上用。`, "invalid_request_error")
+          const known = lookup(modelTable(), model) || (typeof doubao?.known === "function" && (await doubao.known(model, { signal })))
+          if (!known) return json(404, `没有模型 ${model}。${target.name}的模型有：${Object.keys(modelTable()).join("、")}。`, "model_not_found")
           // the client's reasoning effort, as OpenAI's chat completions or
           // the Responses API write it
           const effort = String(body.reasoning_effort ?? body.reasoning?.effort ?? "")
@@ -239,8 +257,14 @@ export function createPlugin({ doubao = new Doubao(), newId, pick = choose } = {
   }
 }
 
-export default async function DoubaoWorkProvider() {
-  return createPlugin()
+export async function DoubaoWorkProvider() {
+  return createPlugin({ provider: "doubao-work" })
 }
 
-export const _internal = { createPlugin, models, BASE, ID, IMAGE, DoubaoError }
+export async function DolaWorkProvider() {
+  return createPlugin({ provider: "dola-work" })
+}
+
+export default DoubaoWorkProvider
+
+export const _internal = { createPlugin, models, BASE: "https://doubao-work.invalid/v1", ID: "doubao-work", IMAGE, DoubaoError, PROVIDERS }

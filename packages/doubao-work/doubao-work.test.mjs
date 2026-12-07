@@ -549,7 +549,7 @@ function fakeDom({ messages = [], mode = "云电脑", sends = 1, sent = [], butt
   }
   const document = { querySelectorAll: (s) => all[s] ?? [], querySelector: (s) => (all[s] ?? [])[0] ?? null, body: {} }
   class MouseEvent { constructor(type) { this.type = type } }
-  const run = (expr) => vm.runInNewContext(expr, { document, window: {}, MouseEvent, PointerEvent: MouseEvent, setTimeout, Promise, JSON, String, Object, Set, Array, location: { href: "" }, performance: { getEntriesByType: () => [] }, localStorage: { getItem: () => null } })
+  const run = (expr) => vm.runInNewContext(expr, { document, window: {}, MouseEvent, PointerEvent: MouseEvent, setTimeout, Promise, JSON, String, Object, Set, Array, location: { origin: "https://www.doubao.com", href: "https://www.doubao.com/chat/" }, performance: { getEntriesByType: () => [] }, localStorage: { getItem: () => null } })
   return { run, pressed }
 }
 
@@ -610,7 +610,7 @@ function fakeModeDom({ labels, lost = 0 }) {
   const all = { "[data-testid=chat_input_action_mode]": [button], "[role=menuitem]": items }
   const document = { querySelectorAll: (s) => (s === "[role=menuitem]" && !open ? [] : all[s] ?? []), querySelector: (s) => (s === "[role=menuitem]" && !open ? null : (all[s] ?? [])[0] ?? null), body: {} }
   class MouseEvent { constructor(type) { this.type = type } }
-  const run = (expr) => vm.runInNewContext(expr, { document, window: {}, MouseEvent, PointerEvent: MouseEvent, setTimeout, Promise, JSON, String, Object, Set, Array, location: { href: "" }, performance: { getEntriesByType: () => [] }, localStorage: { getItem: () => null } })
+  const run = (expr) => vm.runInNewContext(expr, { document, window: {}, MouseEvent, PointerEvent: MouseEvent, setTimeout, Promise, JSON, String, Object, Set, Array, location: { origin: "https://www.doubao.com", href: "https://www.doubao.com/chat/" }, performance: { getEntriesByType: () => [] }, localStorage: { getItem: () => null } })
   return { run, presses: () => presses, picked: () => picked }
 }
 
@@ -1510,7 +1510,7 @@ function effortDom({ shows = ["高"], levels = ["低", "高", "极高"], set = "
     vm.runInNewContext(expr, {
       document, window: {}, MouseEvent: Event_, PointerEvent: Event_, KeyboardEvent: Event_,
       setTimeout, Promise, JSON, String, Object, Set, Array,
-      performance: { getEntriesByType: () => [] }, localStorage: { getItem: () => null }, location: { href: "" },
+      performance: { getEntriesByType: () => [] }, localStorage: { getItem: () => null }, location: { origin: "https://www.doubao.com", href: "https://www.doubao.com/chat/" },
     })
   return { run, pressed, button }
 }
@@ -1742,6 +1742,7 @@ function fakeDoubao(routes, { entries, storage } = {}) {
       page.calls.push(expr)
       return vm.runInNewContext(expr, {
         fetch, performance, URL, URLSearchParams, JSON, String, Promise, setTimeout,
+        location: { origin: "https://www.doubao.com", href: "https://www.doubao.com/chat/" },
         localStorage: { getItem: (k) => storage?.[k] ?? null },
       })
     },
@@ -1946,7 +1947,7 @@ test("the query is taken from a request that carries the app's parameters, not f
   const page = {
     closed: false,
     async eval(expr) {
-      return vm.runInNewContext(expr, { fetch, performance: { getEntriesByType: () => entries }, URL, URLSearchParams, JSON, String, Promise, setTimeout })
+      return vm.runInNewContext(expr, { fetch, performance: { getEntriesByType: () => entries }, URL, URLSearchParams, JSON, String, Promise, setTimeout, location: { origin: "https://www.doubao.com", href: "https://www.doubao.com/chat/" } })
     },
   }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-query-"))
