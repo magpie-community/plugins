@@ -2,6 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { resolveProviderIcon } from "./logos.js";
+
 const DEFAULT_DIR = path.join(os.homedir(), ".config", "magpie");
 const MAGPIE_FILES = ["providers.json", "plugins.json", "usage.jsonl", "logins.json"];
 const DOCUMENT_CACHE_LIMIT = 8;
@@ -416,6 +418,7 @@ function normalizeStateProviders(state) {
       provider = {
         id,
         name: text(source?.name).trim(),
+        icon: text(source?.icon).trim(),
         hasKey: Boolean(text(source?.key).trim()),
         signedIn: source?.signedIn === true,
         models: [],
@@ -487,6 +490,7 @@ function normalizeCatalogProviders(catalog) {
       provider = {
         id,
         name: text(source?.name).trim(),
+        icon: text(source?.icon).trim(),
         accountCount: Array.isArray(source?.accounts) ? source.accounts.length : 0,
         signedIn: source?.signedIn === true,
         hasModels,
@@ -664,6 +668,7 @@ export function collectMagpie(options = {}) {
       id,
       name: id,
       label: provider.name || text(stateProvider?.name).trim(),
+      icon: resolveProviderIcon(provider.icon || stateProvider?.icon, dir),
       credit: "",
       token: "",
       unit: "",
@@ -711,6 +716,7 @@ export function collectMagpie(options = {}) {
       id,
       name: id,
       label: provider.name || id,
+      icon: resolveProviderIcon(provider.icon, dir),
       credit: "",
       token: "",
       unit: "",
@@ -743,6 +749,7 @@ export function collectMagpie(options = {}) {
           id,
           name: id,
           label: text(known?.name).trim() || id,
+          icon: resolveProviderIcon(known?.icon, dir),
           credit: "",
           token: "",
           unit: "",

@@ -141,9 +141,10 @@
   function channelAvatar(channel, size = "normal") {
     const title = channel.id === "*" ? "ALL" : (channel.label || channel.name || channel.id);
     const label = channel.id === "*" ? "ALL" : title.slice(0, 2).toUpperCase();
-    const logo = channel.id === "*" ? null : globalThis.CHANNEL_LOGOS?.[String(channel.id).toLowerCase()];
-    if (logo?.src) {
-      return `<span class="channel-avatar has-logo ${size}" style="--avatar-h:${avatarHue(title)}"><span class="channel-avatar-fallback" aria-hidden="true">${esc(label)}</span><img src="${esc(logo.src)}" alt="" width="96" height="96" decoding="async" data-channel-logo="${esc(channel.id)}"></span>`;
+    const logo = channel.id === "*" ? null : channel.icon || globalThis.CHANNEL_LOGOS?.[String(channel.id).toLowerCase()];
+    if (typeof logo === "string" ? /^data:image\//i.test(logo) : logo?.src) {
+      const src = typeof logo === "string" ? logo : logo.src;
+      return `<span class="channel-avatar has-logo ${size}" style="--avatar-h:${avatarHue(title)}"><span class="channel-avatar-fallback" aria-hidden="true">${esc(label)}</span><img src="${esc(src)}" alt="" width="96" height="96" decoding="async" data-channel-logo="${esc(channel.id)}"></span>`;
     }
     return `<span class="channel-avatar ${size}" style="--avatar-h:${avatarHue(title)}">${esc(label)}</span>`;
   }

@@ -76,6 +76,8 @@ test("channel marks are bundled locally with a graceful initials fallback", () =
   const css = read("page/style.css");
   assert.match(html, /<script src="channel-logos\.js"><\/script>/);
   assert.match(app, /globalThis\.CHANNEL_LOGOS/);
+  assert.match(app, /channel\.icon \|\| globalThis\.CHANNEL_LOGOS/);
+  assert.doesNotMatch(app, /https?:\/\/[^"']+\.(?:png|svg|webp)/i);
   assert.match(app, /channel-avatar-fallback/);
   assert.match(app, /addEventListener\("error", handleLogoError, true\)/);
   assert.match(css, /\.channel-avatar > img/);
