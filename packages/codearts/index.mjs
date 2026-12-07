@@ -48,7 +48,7 @@ import { createServer } from "node:http"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { clientOptions, createTurnState, inferenceHeaders, textOfUserContent, internalUserPrompt, stripSystemReminders } from "./client-profile.mjs"
+import { clientOptions, createTurnState, inferenceHeaders } from "./client-profile.mjs"
 
 const PROVIDER = "codearts"
 const NPM = "@ai-sdk/openai-compatible" // chat completions
@@ -326,31 +326,24 @@ const BENEFIT_MODEL_FALLBACK = [
 // Context windows (in tokens), keyed by the exact chat model id. Models
 // without an entry leave the window to the backend's default.
 const CONTEXT_WINDOWS = {
-  "deepseek-v4.1-flash-1017": 1048576,
-  "kimi-k3.1-pro": 1048576,
-  "kimi-k3": 1048576,
-  "glm-5.3": 1048576,
   "GLM-5.2": 202752,
-  "glm-5.2-sft-harmony": 202752,
   "glm-5.3-flash": 1048576,
-  "speed": 1048576,
-  "openpangu-2.1-pro": 524288,
   "deepseek-v4-flash": 1048576,
   "deepseek-v4-pro": 1048576,
   "deepseek-v4.1-flash": 1000000,
 }
 
-// Fallback catalog; live account models take precedence. Rates are credit multipliers.
+// The models offered before (or instead of) the account's own live list. `GLM-5`
+// is gone: the endpoint answers `InferHub.002002009.404` for it.
 const CATALOG = [
-  { id: "deepseek-v4.1-flash-1017", name: "DeepSeek-V4.1-Flash-1017", rate: 0.18 },
-  { id: "kimi-k3.1-pro", name: "Kimi-K3.1-Pro", rate: 1.63 },
-  { id: "kimi-k3", name: "Kimi-K3", rate: 2.38 },
-  { id: "glm-5.3-flash", name: "GLM-5.3-Flash", rate: 0.08 },
-  { id: "glm-5.3", name: "GLM-5.3", rate: 0.79 },
-  { id: "GLM-5.2", name: "GLM-5.2", rate: 0.7 },
-  { id: "glm-5.2-sft-harmony", name: "GLM-5.2-ArkTS-SPARK", rate: 0.7, output: 65535 },
-  { id: "speed", name: "智速模式", rate: 0.18 },
-  { id: "openpangu-2.1-pro", name: "OpenPangu-2.1-Pro", rate: 0.07, output: 65535 },
+  { id: "GLM-5.2", name: "GLM-5.2" },
+  { id: "GLM-5.1", name: "GLM-5.1" },
+  { id: "glm-5.3-flash", name: "GLM-5.3 Flash" },
+  { id: "openpangu-2.0-flash", name: "openPangu 2.0 Flash" },
+  { id: "openpangu-2.0-pro", name: "openPangu 2.0 Pro" },
+  { id: "deepseek-v4-flash-0731", name: "DeepSeek V4 Flash" },
+  { id: "deepseek-v4-pro-0813", name: "DeepSeek V4 Pro" },
+  { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash" },
 ]
 
 // CodeArts' agent kernel (0.2.9, measured 2026-11-23) declares these five in
@@ -457,9 +450,7 @@ function creditRateOf(credit) {
 // (`codearts/deepseek-v4.1-flash`): the gateway knows only the bare id, and
 // answers anything else `InferHub.002002009.404`, inside a 200 when streaming.
 function upstreamModelId(id) {
-  const route = typeof id === "string" && id.startsWith(`${PROVIDER}/`) ? id.slice(PROVIDER.length + 1) : id
-  if (typeof route !== "string") return route
-  return CATALOG.find((row) => row.id.toLowerCase() === route.toLowerCase() || row.name.toLowerCase() === route.toLowerCase())?.id ?? route
+  return typeof id === "string" && id.startsWith(`${PROVIDER}/`) ? id.slice(PROVIDER.length + 1) : id
 }
 
 // ---- WebCrypto primitives --------------------------------------------------
@@ -581,7 +572,7 @@ async function signRequestHuawei(ak, sk, securityToken, method, urlStr, body, ex
   headers.set("host", url.host)
   headers.set("x-sdk-date", dateStamp)
   headers.set("x-sdk-content-sha256", payloadHash)
-  if (securityToken) headers.set("x-security-token", securityToken)
+  headers.set("x-security-token", securityToken)
   if (extraHeaders !== undefined) {
     // Sign the transport's exact normalized names and values, including mixed
     // case X-Language; never sign a name that is later changed by Headers.
@@ -1147,34 +1138,6 @@ function isRegularModel(model, state) {
   return !state?.regular || state.regular.has(String(upstreamModelId(model) ?? ""))
 }
 
-// Billing preview only: never change the messages used for inference/turn hashes.
-function userPromptPreview(messages) {
-  if (!Array.isArray(messages)) return { text: "", internal: false }
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i]?.role !== "user") continue
-    const label = internalUserPrompt(messages[i].content)
-    if (label !== undefined) return { text: label, internal: true }
-    const text = stripSystemReminders(textOfUserContent(messages[i].content), " ")
-      .replace(/[\r\n\t]+/g, " ")
-      .trim()
-    // A recognized auxiliary turn is a boundary: never fall back to an older
-    // real user's prompt. Inspect the whole instruction before truncating it.
-    if (text) return { text: text.slice(0, 500), internal: false }
-  }
-  return { text: "", internal: false }
-}
-
-function extractUserPrompt(messages) { return userPromptPreview(messages).text }
-
-// Explicit markers identify background/subsessions; the preview extractor also
-// labels known internal host templates without altering inference messages.
-function isBackgroundChat(parsed, headers) {
-  const metadata = asRecord(parsed?.metadata)
-  return parsed?.background === true || metadata.background === true ||
-    !!firstOf(parsed?.parent_session_id, parsed?.parentSessionID, metadata.parent_session_id, metadata.parentSessionID) ||
-    !!firstOf(headers?.get("x-ot-parent-session-id"), headers?.get("x-opencode-parent-session-id"))
-}
-
 /**
  * Reshape a chat body into what the gateway accepts and meters:
  * - the bare model id, without the host's `codearts/` prefix;
@@ -1188,13 +1151,9 @@ function isBackgroundChat(parsed, headers) {
  *   agent's own, to put back in the answer; null when none was cut).
  * A body that is not a chat (no `model` + `messages`) gives null.
  */
-function prepareChatBody(parsed, { thinking = true, station = "mainland", background = false, headers } = {}) {
+function prepareChatBody(parsed, { thinking = true, station = "mainland" } = {}) {
   if (!parsed || typeof parsed.model !== "string" || !Array.isArray(parsed.messages)) return null
   const body = { ...parsed, model: upstreamModelId(parsed.model) }
-  if (!Object.hasOwn(body, "user_prompt")) {
-    const preview = userPromptPreview(parsed.messages)
-    if (preview.text && (preview.internal || (!background && !isBackgroundChat(parsed, headers)))) body.user_prompt = preview.text
-  }
   const names = shortenToolNames(body)
   // `injected`: ours to take back should a model refuse the parameter.
   //
@@ -1213,12 +1172,11 @@ function prepareChatBody(parsed, { thinking = true, station = "mainland", backgr
   // of not thinking at all.
   const spoken = typeof body.reasoning_effort === "string" ? body.reasoning_effort.trim().toLowerCase() : ""
   const levels = reasoningLevelsOf(body.model)
-  const known = CATALOG.some((row) => row.id === body.model)
   if (spoken !== "") {
-    if (NO_THINKING.has(spoken) && (!known || levels.includes("none"))) {
+    if (NO_THINKING.has(spoken)) {
       delete body.reasoning_effort
       if (body.thinking === undefined) body.thinking = DISABLE_THINKING
-    } else if ((!known && levels.length === 0) || levels.includes(spoken)) {
+    } else if (levels.length === 0 || levels.includes(spoken)) {
       body.reasoning_effort = spoken
     } else {
       // a level this model does not take: the request goes as it was written,
@@ -1226,7 +1184,7 @@ function prepareChatBody(parsed, { thinking = true, station = "mainland", backgr
       delete body.reasoning_effort
     }
   }
-  const injected = thinking && spoken === "" && body.thinking === undefined && (!known || levels.length > 0)
+  const injected = thinking && spoken === "" && body.thinking === undefined
   if (injected) body.thinking = ENABLE_THINKING
   // GLM holds a tool call's arguments back until the whole call is written
   // and then sends them in one chunk: nothing reaches the gateway meanwhile,
@@ -1241,8 +1199,7 @@ function prepareChatBody(parsed, { thinking = true, station = "mainland", backgr
     Array.isArray(body.tools) && body.tools.length > 0 && body.tool_stream === undefined
   if (toolStream) body.tool_stream = true
   for (const k of ["max_tokens", "max_completion_tokens"]) {
-    const output = CATALOG.find((row) => row.id === body.model)?.output ?? MAX_OUTPUT_TOKENS
-    if (typeof body[k] === "number" && body[k] > output) body[k] = output
+    if (typeof body[k] === "number" && body[k] > MAX_OUTPUT_TOKENS) body[k] = MAX_OUTPUT_TOKENS
   }
   normalizeStop(body, station)
   const fold = body.stream !== true
@@ -3743,14 +3700,10 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
 
   const configModel = (m) => {
     const sees = isMultimodal(m.id)
-    const levels = reasoningLevelsOf(m.id)
     return {
       name: m.name ?? m.id,
       // Declared so a caller never sends its own, larger default.
-      limit: { context: m.context ?? CONTEXT_WINDOWS[m.id] ?? 0, output: m.output ?? MAX_OUTPUT_TOKENS },
-      rate: m.rate,
-      reasoning: levels.length > 0,
-      variants: reasoningVariants(levels),
+      limit: { context: m.context ?? 0, output: MAX_OUTPUT_TOKENS },
       tool_call: true,
       // Said either way, never left out: magpie reads a missing input.image as
       // unknown and falls back to models.dev's vote for a same-named model.

@@ -54,7 +54,7 @@ function createOpenCodeId(prefix, now = Date.now()) {
   return `${prefix}_${hex}${suffix}`
 }
 
-export function textOfUserContent(content) {
+function textOfUserContent(content) {
   if (typeof content === "string") return content
   if (!Array.isArray(content)) return ""
   return content.map((part) => {
@@ -83,7 +83,7 @@ function reminderSpans(text) {
   return spans
 }
 
-export function stripSystemReminders(text, replacement = "") {
+function stripSystemReminders(text, replacement = "") {
   for (const [start, end] of reminderSpans(text).reverse()) text = text.slice(0, start) + replacement + text.slice(end)
   return text
 }
@@ -105,24 +105,22 @@ function canonicalText(text) {
   return text.trim()
 }
 
-// Shared by billing preview and real-user boundary selection. A leading
-// reminder followed by actual user text is cleaned, not discarded wholesale.
-// undefined = real user; empty = unlabelled injection; otherwise billing label.
-export function internalUserPrompt(content) {
+// Host-generated prompts do not start a user turn; reminder blocks are removed
+// before checking whether useful user text surrounds them.
+function isSyntheticUserContent(content) {
   const raw = textOfUserContent(content).trim()
   const text = stripSystemReminders(raw).replace(/[\r\n\t]+/g, " ").trim()
-  if (/^<background-result\b/i.test(text)) return "Background Shell Result"
-  if (/^<(?:task-notification|system-reminder)\b/i.test(text) || (/^<system-reminder\b/i.test(raw) && !text)) return ""
-  if (/Here is the first message of the conversation:/i.test(text) && /\bReply with only the title\.(?:\s|$)/i.test(text)) return "Title Generation"
-  if ((/^Provide a detailed prompt for continuing our conversation above\./i.test(text) &&
+  return /^<background-result\b/i.test(text) ||
+    /^<(?:task-notification|system-reminder)\b/i.test(text) ||
+    (/^<system-reminder\b/i.test(raw) && !text) ||
+    (/Here is the first message of the conversation:/i.test(text) && /\bReply with only the title\.(?:\s|$)/i.test(text)) ||
+    ((/^Provide a detailed prompt for continuing our conversation above\./i.test(text) &&
       /\b(?:helpful for continuing the conversation|summary that you write will be used)\b/i.test(text)) ||
     (/^(?:Your task is to create a detailed summary of the conversation so far|Provide a detailed summary of our conversation so far), paying close attention to the user['’]s explicit requests and your previous actions\./i.test(text) &&
       /\bcontinuing development work without losing context\b/i.test(text)) ||
     (/^You are performing a CONTEXT CHECKPOINT COMPACTION\./i.test(text) &&
-      /\bCreate a handoff summary for another LLM that will resume the task\./i.test(text))) return "Context Compaction"
+      /\bCreate a handoff summary for another LLM that will resume the task\./i.test(text)))
 }
-
-const isSyntheticUserContent = content => internalUserPrompt(content) !== undefined
 
 const textBlock = part => typeof part === "string" || (part && typeof part === "object" &&
   (["text", "input_text", "output_text"].includes(part.type) || (!part.type && typeof part.text === "string")))
