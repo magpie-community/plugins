@@ -510,12 +510,9 @@
     const stale = s.mode === "quick" && !rt.url && Boolean(s.quick.lastUrl)
     const cls = rt.status === "error" ? "error" : running ? "running" : ""
     return `<div class="share ${cls}">
-      <div>
+      <div class="main">
         <div class="title"><b>${esc(s.label || hostOf(s.target.url))}</b>${modePill(s.mode)}${runtimePill(s.mode === "custom" ? s.tunnelRuntime || { status: "stopped" } : rt)}${s.mode === "custom" ? dnsPill(s.custom.dns) : ""}${s.autostart ? pill("", L("自动", "auto")) : ""}</div>
         <div class="meta"><span class="mono">${esc(s.target.url)}</span>${s.custom && s.custom.path ? `<span class="mono">${esc(s.custom.path)}</span>` : ""}${s.createdAt ? `<span>${esc(fmtRel(Date.parse(s.createdAt)))}</span>` : ""}</div>
-        ${addr ? `<div class="mt">${urlBox(addr, { stale })}</div>` : rt.status === "starting" ? `<div class="mt small muted">${L("正在向 Cloudflare 申请地址…", "Asking Cloudflare for an address…")}</div>` : ""}
-        ${rt.error ? `<div class="notice err mt">${ic("alert")}<div class="grow">${esc(rt.error)}</div></div>` : ""}
-        ${s.mode === "custom" && s.custom.dns === "error" && s.custom.dnsMessage ? `<div class="notice warn mt">${ic("alert")}<div class="grow">${esc(s.custom.dnsMessage)}</div><button class="btn sm" data-act="share-dns" data-id="${esc(s.id)}">${L("重试 DNS", "Retry DNS")}</button></div>` : ""}
       </div>
       <div class="acts">
         ${running ? `<button class="btn sm" data-act="share-stop" data-id="${esc(s.id)}">${ic("stop")} ${L("停止", "Stop")}</button>` : `<button class="btn primary sm" data-act="share-start" data-id="${esc(s.id)}">${ic("play")} ${L("启动", "Start")}</button>`}
@@ -525,6 +522,9 @@
         <button class="btn sm icon" data-act="share-edit" data-id="${esc(s.id)}" title="${L("编辑", "Edit")}">${ic("edit")}</button>
         <button class="btn sm icon danger" data-act="share-delete" data-id="${esc(s.id)}" title="${L("删除", "Delete")}">${ic("trash")}</button>
       </div>
+      ${addr ? `<div class="addr">${urlBox(addr, { stale })}</div>` : rt.status === "starting" ? `<div class="addr small muted">${L("正在向 Cloudflare 申请地址…", "Asking Cloudflare for an address…")}</div>` : ""}
+      ${rt.error ? `<div class="addr notice err">${ic("alert")}<div class="grow">${esc(rt.error)}</div></div>` : ""}
+      ${s.mode === "custom" && s.custom.dns === "error" && s.custom.dnsMessage ? `<div class="addr notice warn">${ic("alert")}<div class="grow">${esc(s.custom.dnsMessage)}</div><button class="btn sm" data-act="share-dns" data-id="${esc(s.id)}">${L("重试 DNS", "Retry DNS")}</button></div>` : ""}
     </div>`
   }
 
@@ -538,7 +538,7 @@
       let html = ""
       if (S.ui.newShare) html += newShareForm()
       if (!shares.length) {
-        html += `<div class="card"><div class="card-b">${emptyHtml("share", L("还没有分享", "No shares yet"), L("新建一个，默认得到随机地址。", "Create one; you get a random address by default."))}</div></div>`
+        html += `<div class="card"><div class="card-b tight">${emptyHtml("share", L("还没有分享", "No shares yet"), L("新建一个，默认得到随机地址。", "Create one; you get a random address by default."))}</div></div>`
       } else {
         const running = shares.filter((s) => s.runtime.status === "running" || (s.tunnelRuntime && s.tunnelRuntime.status === "running"))
         const stopped = shares.filter((s) => !(s.runtime.status === "running" || (s.tunnelRuntime && s.tunnelRuntime.status === "running")))
@@ -625,7 +625,7 @@
                 </td></tr>`
             })
             .join("")}
-        </tbody></table></div>` : `<div class="card-b">${emptyHtml("port", L("没有保存的端口", "No saved ports"), L("在上面添加一个，或在下面的检测结果里直接保存。", "Add one above, or save one from the detected list below."))}</div>`}
+        </tbody></table></div>` : `<div class="card-b tight">${emptyHtml("port", L("没有保存的端口", "No saved ports"), L("在上面添加一个，或在下面的检测结果里直接保存。", "Add one above, or save one from the detected list below."))}</div>`}
       </div>`
 
       html += `<div class="card">
@@ -670,7 +670,7 @@
       if (S.tunnels.error) html += `<div class="notice warn mb">${ic("alert")}<div class="grow">${esc(S.tunnels.error)}</div><button class="btn sm" data-act="load-tunnels" data-fresh="1">${L("重试", "Retry")}</button></div>`
       if (!S.data.loggedIn) html += `<div class="notice warn mb">${ic("lock")}<div class="grow">${L("命名隧道需要 Cloudflare 账号。登录后可以列出和创建隧道。", "Named tunnels need a Cloudflare account. Sign in to list and create them.")}</div><button class="btn sm" data-act="login-start">${L("登录", "Sign in")}</button></div>`
       if (!local.length && !external.length) {
-        html += `<div class="card"><div class="card-b">${emptyHtml("tunnel", L("还没有管理中的隧道", "No tunnels managed here yet"), L("创建一个，或从账号里导入一个已有的。", "Create one, or import one that already exists in the account."))}</div></div>`
+        html += `<div class="card"><div class="card-b tight">${emptyHtml("tunnel", L("还没有管理中的隧道", "No tunnels managed here yet"), L("创建一个，或从账号里导入一个已有的。", "Create one, or import one that already exists in the account."))}</div></div>`
       }
       for (const t of local) html += tunnelCard(t)
       if (external.length) {
@@ -830,7 +830,7 @@
       }
       const zones = S.zones || []
       const zone = zones.find((z) => z.id === S.zoneId) || zones[0]
-      if (!zone) return `<div class="card"><div class="card-b">${emptyHtml("globe", L("这个 Token 看不到任何 Zone", "This token sees no zones"), L("检查 Token 的权限。", "Check the token's permissions."))}</div></div>`
+      if (!zone) return `<div class="card"><div class="card-b tight">${emptyHtml("globe", L("这个 Token 看不到任何 Zone", "This token sees no zones"), L("检查 Token 的权限。", "Check the token's permissions."))}</div></div>`
       return `<div class="card">
         <div class="card-h"><div class="grow"><h2>${L("DNS 记录", "DNS records")}</h2></div>
           <select class="select" data-change="pick-zone" style="width:200px">${zones.map((z) => `<option value="${esc(z.id)}" ${z.id === zone.id ? "selected" : ""}>${esc(z.name)}</option>`).join("")}</select>

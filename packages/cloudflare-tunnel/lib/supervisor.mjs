@@ -534,7 +534,7 @@ export function createSupervisor({ store, cloudflared, dataDir, log = () => {} }
   }
 
   async function decideAutostart(start) {
-    const list = pending
+    const list = pendingAutostart()
     pending = []
     if (!start) {
       store.update((s) => {
@@ -557,6 +557,13 @@ export function createSupervisor({ store, cloudflared, dataDir, log = () => {} }
   }
 
   function pendingAutostart() {
+    // A share or tunnel can be deleted after boot, while the list is still in
+    // memory; drop the ones that are gone so the banner does not offer to start
+    // something that no longer exists.
+    const state = store.get()
+    const shares = new Set(state.shares.map((s) => s.id))
+    const tunnels = new Set(state.tunnels.map((t) => t.id))
+    pending = pending.filter((p) => (p.kind === "share" ? shares.has(p.id) : tunnels.has(p.id)))
     return pending
   }
 

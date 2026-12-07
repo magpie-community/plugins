@@ -224,6 +224,17 @@ test("a quick share refuses a target cloudflared cannot serve", async () => {
   expect(res.json.error).toMatch(/http/)
 })
 
+test("the autostart prompt forgets a share deleted after boot", async () => {
+  const created = await call("POST", "/api/shares", { mode: "quick", target: { url: "8088" }, label: "boot", autostart: true, start: false })
+  const id = created.json.share.id
+  await app.supervisor.boot()
+  const before = (await call("GET", "/api/overview")).json.pendingAutostart
+  expect(before.map((p) => p.id)).toContain(id)
+
+  await call("DELETE", `/api/shares/${id}`)
+  expect((await call("GET", "/api/overview")).json.pendingAutostart).toEqual([])
+})
+
 test("a custom share creates its tunnel, its rule and its DNS record", async () => {
   const created = await call("POST", "/api/shares", {
     mode: "custom",
