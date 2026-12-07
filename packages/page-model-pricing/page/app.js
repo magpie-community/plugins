@@ -130,6 +130,14 @@
     return hash;
   }
 
+  function compareChannelNames(a, b, aId = "", bId = "") {
+    const aLatin = /^[\x00-\x7F]/.test(a);
+    const bLatin = /^[\x00-\x7F]/.test(b);
+    if (aLatin !== bLatin) return aLatin ? -1 : 1;
+    return (aLatin ? a.localeCompare(b, "en", { sensitivity: "base" }) : a.localeCompare(b, "zh-CN"))
+      || String(aId).localeCompare(String(bId), "en", { sensitivity: "base" });
+  }
+
   function channelAvatar(channel, size = "normal") {
     const title = channel.id === "*" ? "ALL" : (channel.label || channel.name || channel.id);
     const label = channel.id === "*" ? "ALL" : title.slice(0, 2).toUpperCase();
@@ -246,7 +254,7 @@
       .filter((channel) => channel.models.length > 0 || (!hasActiveFilters && (channel.catalogMissing || channel.empty === true)));
 
     const labelOf = (channel) => channel.label || channel.name;
-    const byName = (a, b) => labelOf(a).localeCompare(labelOf(b), "en", { sensitivity: "base" });
+    const byName = (a, b) => compareChannelNames(labelOf(a), labelOf(b), a.id, b.id);
     channels.sort(byName);
     if (state.sort === "name") channels.reverse();
     else if (state.sort === "models") channels.sort((a, b) => b.models.length - a.models.length || byName(a, b));
@@ -412,7 +420,7 @@
     const totalModels = channels.reduce((sum, channel) => sum + channelStats(channel).totalModels, 0);
     const totalFree = channels.reduce((sum, channel) => sum + channelStats(channel).totalFree, 0);
     const query = state.channelQuery.trim().toLowerCase();
-    const byName = (a, b) => (a.label || a.name).localeCompare(b.label || b.name, "en", { sensitivity: "base" });
+    const byName = (a, b) => compareChannelNames(a.label || a.name, b.label || b.name, a.id, b.id);
     const ordered = [...channels].sort(byName);
     const visible = ordered.filter((channel) => !query || [channel.id, channel.name, channel.label]
       .some((value) => String(value || "").toLowerCase().includes(query)));

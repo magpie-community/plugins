@@ -333,7 +333,7 @@ test("empty catalogs and explicit empty channels have distinct honest states", (
 
 function loadFilterHelpers(data) {
   const app = read("page/app.js");
-  const start = app.indexOf("  function channelStats(");
+  const start = app.indexOf("  function compareChannelNames(");
   const end = app.indexOf("  function readCapability(");
   assert.ok(start >= 0 && end > start, "filter helper source range exists");
   const context = {
@@ -387,6 +387,22 @@ test("default and name sorts order channels alphabetically in both directions", 
   assert.deepEqual(helpers.filteredChannels().map((channel) => channel.id), ["a", "b", "z"]);
   helpers.state.sort = "name";
   assert.deepEqual(helpers.filteredChannels().map((channel) => channel.id), ["z", "b", "a"]);
+});
+
+test("name sorting keeps Latin names first and orders Chinese ties deterministically", () => {
+  const data = {
+    channels: [
+      { id: "z", label: "ZCode", models: [{ model: "z" }] },
+      { id: "chinese-b", label: "百度", models: [{ model: "b" }] },
+      { id: "a", label: "Alpha", models: [{ model: "a" }] },
+      { id: "chinese-a", label: "阿里", models: [{ model: "c" }] },
+      { id: "b", label: "Beta", models: [{ model: "d" }] },
+    ],
+  };
+  const helpers = loadFilterHelpers(data);
+  assert.deepEqual(helpers.filteredChannels().map((channel) => channel.id), ["a", "b", "z", "chinese-a", "chinese-b"]);
+  helpers.state.sort = "name";
+  assert.deepEqual(helpers.filteredChannels().map((channel) => channel.id), ["chinese-b", "chinese-a", "z", "b", "a"]);
 });
 
 test("rate sorting orders both channels and rows while unknown rates stay last", () => {
