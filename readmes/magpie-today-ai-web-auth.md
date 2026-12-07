@@ -13,10 +13,18 @@ Standalone unofficial **Today AI (`today.ai`)** web provider plugin for [Magpie]
 
 ## Installation
 
-Add it to Magpie's plugin configuration:
+Install from npm with the Magpie CLI:
+
+```sh
+magpie plugin add magpie-today-ai-web-auth
+```
+
+Or add the npm package name to Magpie's plugin configuration:
 
 ```json
-"magpie-today-ai-web-auth": "github:oVu-Lab/magpie-today-ai-web-auth"
+{
+  "plugin": ["magpie-today-ai-web-auth"]
+}
 ```
 
 ## Notes
@@ -41,10 +49,18 @@ Add it to Magpie's plugin configuration:
 
 ## 安装方式
 
-在 Magpie 插件管理中添加：
+使用 Magpie CLI 从 npm 安装：
+
+```sh
+magpie plugin add magpie-today-ai-web-auth
+```
+
+或在 Magpie 插件配置中添加 npm 包名：
 
 ```json
-"magpie-today-ai-web-auth": "github:oVu-Lab/magpie-today-ai-web-auth"
+{
+  "plugin": ["magpie-today-ai-web-auth"]
+}
 ```
 
 ## 账号隔离与使用说明

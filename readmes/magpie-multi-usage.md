@@ -12,7 +12,7 @@ Magpie's built-in sync (WebDAV / S3 / Azure / GitHub) merges usage only when mul
 ## Features
 
 - **Zero-setup local dashboard**: Immediately displays local gateway usage and Magpie-discovered sessions (Claude Code, OpenCode, Codex, Antigravity) with hourly **Today** and daily **7d / 30d / All** charts.
-- **Aggregates separate configs cleanly**: Connects machines with separate Magpie configs by having each device commit only to its own folder in a private GitHub repo ([on a schedule](docs/configuration.md#scheduled-sync), on dashboard open/resume, or **Manual** mode), keeping verified offline caches when a machine is unreachable.
+- **Aggregates separate configs cleanly**: Each device publishes to its own folder in a private GitHub repo. Scheduled publishing runs independently of dashboard refreshes, and automatic pulls track freshness for each relay. Verified caches remain available offline. See [scheduled sync](docs/configuration.md#scheduled-sync).
 - **Headless CLI**: Use `magpie-multi-usage` from any terminal to configure settings, test relay permissions, sync snapshots, summarize usage, audit device identities, inspect diagnostics, and tail logs.
 - **Optional diagnostic logging**: Disabled (`"off"`) by default so zero log directories or files are created until you enable it via Settings or CLI.
 - **Privacy-first isolation**: Never reads Magpie backup passphrases or credentials, never writes to `~/.config/magpie`, and stores tokens only in an env var or `0600` credentials file.

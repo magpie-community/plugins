@@ -4,7 +4,7 @@
 
 npm 包名：[`opencode-claude-code-ua`](https://www.npmjs.com/package/opencode-claude-code-ua)。供应商 ID：`ua-pro`。无 npm 运行依赖。
 
-> GitHub 版 **0.3.15** 修复 Gemini 兼容转发和模型目录分页，完善 SSE 流式测试校验，并为通过 UA PRO Web 添加的端点提供模型选择与直接测试。要安装此版本，在 Magpie 手动添加框填写 `github:1466109846/ua-pro#v0.3.15`。管理页侧栏显示实际运行的插件版本。[更新日志](CHANGELOG.md)
+> GitHub 版 **0.4.0.1** 修复 AnyRouter 余额与签到、AgentRouter 新密码保存及宿主同步，并支持站点账号代理。在 Magpie 手动添加框填写 `github:1466109846/ua-pro#v0.4.0.1`。管理页侧栏显示实际运行版本。[更新日志](CHANGELOG.md)
 
 ## 操作入口索引
 
@@ -14,22 +14,25 @@ npm 包名：[`opencode-claude-code-ua`](https://www.npmjs.com/package/opencode-
 | 已登录后再次管理、添加账号 | [从供应商账号入口打开](#已登录后再次管理或添加账号)，不必回插件中心找设置 |
 | 编辑连接、获取模型和应用模板 | [快速配置](#快速配置) |
 | 配置站点余额与签到 | [余额与签到](#余额与签到) |
+| 站点要经代理才能访问 | [经代理访问站点](#经代理访问站点) |
 | 核对请求协议和出站 UA | [验证入站上游与出站-ua](#验证入站上游与出站-ua) |
 
 ## 安装与打开管理页
 
-在 Magpie「插件 → 添加插件」中填写：
+安装 **0.4.0.1** 时，在 Magpie「插件 → 添加插件」的手动添加框中填写：
 
 ```text
-opencode-claude-code-ua
+github:1466109846/ua-pro#v0.4.0.1
 ```
 
 或使用终端：
 
 ```sh
-magpie plugin add opencode-claude-code-ua
+magpie plugin add "github:1466109846/ua-pro#v0.4.0.1"
 magpie plugin login ua-pro
 ```
+
+也可下载本版 Release 的 ZIP，解压后使用插件目录。本版只发布到 GitHub；四段版本号 `0.4.0.1` 不是 npm 的标准三段 SemVer，npm 同名包不代表此版本。发布文件只包含插件运行代码、页面资源、README 和 CHANGELOG；许可及第三方版权说明包含在本 README 中。
 
 首次配置时，点击插件的 **登录 → 连接上游 API key**，按顺序填写上游地址、API key，再选择请求模板。列表从 Web 管理页的**模板库**读取，包含自定义模板和已保存的版本。选择具体版本会将它绑定到这次登录的账号。要沿用插件的默认规则，选择 **自动**。
 
@@ -46,6 +49,8 @@ magpie plugin login ua-pro
 在 **管理连接**中查看、编辑已保存连接；它打开“连接与模型”，不执行模型请求。从 Magpie 打开管理页保存普通连接后，连接显示在 **UA PRO → 账号列表**中，而不是新增一个同名供应商。概览会显示实际注册状态。
 
 概览中的 **宿主账号与连接对应关系**分别列出宿主账号数和 WebUI 连接数。宿主原生 Key 账号与 WebUI 保存的连接是两种来源；失效登录引用会明确标为未关联，不会当作可用 Key。只有确认后才可移除失效引用，其他账号、模板和签到记录保留。
+
+在 Magpie 里删除原生 Key 账号或改了它的上游地址后，UA PRO 中原来的 `host.*` 连接显示“宿主账号已失效”，并写明是哪种情况。这类 Key 只保存在 Magpie，**同步到宿主** 无法恢复。需要时在 Magpie 重新添加账号，否则删除这个连接；账号已改用新地址时，删除旧连接不会移除该 Magpie 账号。
 
 从 Magpie 打开的管理页点击 **保存连接**，会把本次连接的账号同步到运行中的宿主。勾选独立显示的新站点会注册成单独的供应商，无需停用、启用或重启插件；正在进行的请求继续运行。上游 Key 保留在 UA PRO 状态文件，宿主账号只保存连接引用。若由独立 `node setup.mjs` 保存，需从 Magpie 打开管理页，点击 **同步到宿主**；两者须使用同一个 UA 状态文件。
 
@@ -71,10 +76,10 @@ if (restored.ok) location.reload()
 也支持 GitHub 源码来源。在 Magpie 的手动添加框填写，或使用终端：
 
 ```sh
-magpie plugin add "github:1466109846/ua-pro#main"
+magpie plugin add "github:1466109846/ua-pro#v0.4.0.1"
 ```
 
-**发现页的 GitHub 卡片不一定安装源码**：当仓库对应的 npm 包存在时，Magpie 会优先安装 npm 的 `latest`。若 npm 尚未发布新版本，反复卸载重装该卡片仍会得到相同版本。使用上面的 `#main` 来源可明确选择 GitHub 默认分支。
+**发现页的 GitHub 卡片不一定安装源码**：当仓库对应的 npm 包存在时，Magpie 会优先安装 npm 的 `latest`。本版通过 GitHub Release 发布，请使用上面的 `#v0.4.0.1` 来源明确选择这个版本，避免获取旧 npm 包。
 
 npm 与 GitHub 来源二选一，不要重复安装。管理页侧栏显示实际运行版本，用于核对安装是否更新。
 
@@ -181,25 +186,47 @@ UA PRO 中已配置的连接可以复用模型 Key 查询站点支持的用量�
 
 | 站点类型 | 签到所需凭据 |
 |---|---|
-| NewAPI | 站点根地址、数字用户 ID、登录 Cookie 或有签到权限的系统访问令牌 |
+| NewAPI | 站点根地址、数字用户 ID、登录 Cookie 或有签到权限的系统访问令牌；AnyRouter 官方站点只能用 `nap_` 访问令牌 |
 | AgentRouter | 站点地址、登录用户名和密码；用户 ID 可留空，由成功登录确认 |
 
 NewAPI 账号可以在账号编辑页或连接内的「在此添加 Cookie / 令牌」选择签到协议：
 
-- **自动**（默认）：`https://anyrouter.top` 使用 AnyRouter 签到，其他站点使用标准 New API 签到月历。现有账号自动采用这条规则。
+- **自动**（默认）：`https://anyrouter.top` 使用 `nap_` 访问令牌签到。在站点 `/security` 页面创建令牌，勾选 `profile:read`、`wallet:read`、`wallet:write`，认证方式选 **系统访问令牌**。插件先读站点月历，站点确认当天未签到时才提交一次。该站点已不接受登录 Cookie，Cookie 和 `sk-` 模型 key 会在联网前提示改用令牌。其他站点使用标准 New API 签到月历。现有账号自动采用这条规则。
 - **标准 New API**：先查站点月历，仅在站点确认当天尚未签到时提交。站点省略余额统计字段时仍可核对用户 ID 并签到。
-- **AnyRouter**：使用 `/api/user/sign_in` 的兼容站点可手动选此项。认证方式选 **Cookie**，填写站点数字用户 ID 和含 `session` 的登录 Cookie。可直接粘贴浏览器请求中的整行 `Cookie:`。站点要求验证时，在站点页面完成验证并核对当日记录。
+- **旧版 AnyRouter**：仍使用 `/api/user/sign_in` 的兼容站点可手动选此项，AnyRouter 官方站点已不再接受这种方式。认证方式选 **Cookie**，填写站点数字用户 ID 和含 `session` 的登录 Cookie。可直接粘贴浏览器请求中的整行 `Cookie:`。站点要求验证时，在站点页面完成验证并核对当日记录。
+
+AnyRouter 官方站点的**余额和签到都不受协议选项影响**：即使保存的是“标准 New API”或旧版协议，仍按官方网页的 PAT 月历流程执行。余额需要 `profile:read`，签到状态需要 `wallet:read`，领取还需要 `wallet:write`。点击“签到”先核对站点月历；今天已签就更新为“今日已签到”，不再提交领取。余额刷新不会触发签到，也不会清除此前签到的“需要验证”记录；修复后可单独点击一次“签到”重新核对。首次余额查询失败且没有历史读数时显示“查询失败”，不会把空值称为缓存余额。
 
 AgentRouter 通过登录领取每日额度，成功返回的 session 仅保存在本机，用于之后的余额查询。模型 API key 不能替代签到账号凭据。
+
+更换 AgentRouter 密码时，编辑对应账号，直接输入新密码并保存。留空保留已存密码；要删除密码时，先清空输入框，再勾选“清除已存密码”。输入新密码后，清除选项会禁用。页面收到落盘确认后显示“登录密码已更新”，保存本身不验证站点是否接受该密码。旧编辑页保存时若提示账号已变更，请重新读取列表、关闭旧编辑框，再打开对应账号编辑。
+
+同一站点身份有多个别名时，签到只复用相同登录凭据的结果。批量签到遇到别名凭据不一致会提示冲突；请选择密码正确的那一项单独签到，或先统一各别名的凭据。旧密码请求仍在进行时，新密码不会加入该请求；等待原请求结束后再手动签到。
 
 添加账号后：
 
 1. 在 **连接与模型 → 编辑连接 → 余额与签到账号**中选择对应账号并保存；仅在账号页填 Cookie、看到余额，还不代表该账号已绑定给宿主连接。
-2. 从 Magpie 打开的管理页会把绑定同步到对应宿主账号，保存反馈应为“已保存并注册到宿主”。若提示尚未确认，使用 **同步到宿主** 重试，再在 Magpie **用量**页刷新余额或点击 **立即签到**。
+2. 从 Magpie 打开的管理页会把绑定同步到对应宿主账号。点击 **同步并返回 Magpie** 后，只有所有启用连接都获确认，才会结束本次宿主授权，由 Magpie 正常完成登录回调并恢复当前会话所属供应商的显示状态。独立 ID 超过 8 个槽位回退到主池时，从独立供应商打开的会话不会声称主 UA PRO 已恢复；回到主 UA PRO 打开管理并同步，才能恢复主行。其他 provider 会列出供分别核对。返回后刷新列表。若主 **UA PRO** 显示“已登录，但不在此列表中”，点 **加回来**，不要删除连接或重建 Key。
 
 绑定不修改模型 Key、协议或模板。同站点、同数字用户 ID 的账号修改签到类型或登录用户名时，已有 PAT／Cookie 和余额记录保留；更换站点或用户 ID 不会沿用原账号凭据。
 
 一般只能绑定同站点账号；AgentRouter 支持 `agentrouter.org` 与 `ps.air-outer.com` 的双地址配置。已删除或异站绑定会提示失效，不会自动换成另一个账号。站点要求验证码时，需前往站点完成验证。
+
+### 经代理访问站点
+
+Magpie 的「模型 → 供应商」一行是一个供应商。WebUI 概览显示的 `ua-pro` 是主供应商 **UA PRO**；点开它，在「账号」中查找连接对应的账号名。`UA PRO · 站点 ID` 是独立供应商，不是主供应商的账号列表。注册状态只表示已核对宿主账号记录，不代表该供应商行当前可见。
+
+找不到主行时，在「查找供应商」搜账号名或 `ua-pro`，也可展开「已关闭的供应商」。如果主 UA PRO 显示“已登录，但不在此列表中”，点「加回来」；提示曾被收起时，在「＋ 添加供应商 → 已从 magpie 移除」找同一项。这个操作保留账号和已选模型，不需要删除连接或重新输入 Key。
+
+UA PRO 的「代理地址」单独保存在 WebUI 的站点账号中，不会改动 Magpie 的供应商代理。
+
+- 设置 **Magpie 供应商请求代理**：在 Magpie 的供应商列表中编辑对应 UA PRO 账号，打开 **高级 → 代理**，选择“全局代理”“直连”或“自定义”。一个供应商里的多个宿主账号还可分别设置代理。
+- 设置 **UA PRO 站点账号代理**：本机直连不了站点（例如提示“无法连接站点”）时，在账号编辑页或连接内的「在此添加 Cookie / 令牌」填写 **代理地址（可选）**，例如 `http://127.0.0.1:7890`。它只用于这个站点账号的余额查询、签到和 AgentRouter 登录，不改变模型请求和连接 Key 用量。
+- 站点账号代理留空时，UA PRO 沿用宿主为**本次请求**提供的代理。Magpie 的用量查询会选取账号代理；「立即签到」、管理页操作和定时签到不能保证拿到相同设置。要让签到固定走代理，请在该连接绑定的站点账号中填写地址。
+- 独立管理工具不属于 Magpie 宿主上下文。填写站点账号代理时，独立工具也会使用它；留空时独立工具直连。
+- UA PRO 站点账号目前只支持 `http://主机:端口` 形式的 HTTP 代理。Clash、v2rayN 等客户端填 HTTP 端口或混合端口；不支持 SOCKS、HTTPS 代理和带账号密码的地址。Magpie 自身的供应商代理支持类型以宿主设置为准。
+- 代理没有运行、拒绝连接或返回代理自己的错误页时，提示“经代理访问站点失败”。站点本身返回的错误仍按站点原因显示。
+- 代理只解决网络可达。AnyRouter / AgentRouter 返回已支持的 ESA `acw_sc__v2` 数据挑战时，插件在本次操作内处理边缘 Cookie，只重试一次只读 GET，不执行站点脚本。验证码、Cloudflare 验证或不支持的页面仍提示前往站点处理；登录和签到 POST 不因验证页而重发。是否能通过真实站点验证取决于站点当前规则。
 
 ### 每日定时签到
 
@@ -261,7 +288,7 @@ Messages 模型应核对上游路径为 `/v1/messages`；模型服务可能与�
 
 **宿主能获取模型，独立管理工具却失败？**
 
-独立 Node 进程不继承 Magpie 账号代理。可从 Magpie 打开管理页，或为独立进程配置网络环境。
+独立 Node 进程不继承 Magpie 账号代理。可从 Magpie 打开管理页，或为独立进程配置网络环境。站点账号的余额和签到可以在账号里单独填写代理地址，见[经代理访问站点](#经代理访问站点)。
 
 **Magpie 原生菜单的“测试此模型”是灰色？**
 
@@ -281,7 +308,46 @@ Messages 模型应核对上游路径为 `/v1/messages`；模型服务可能与�
 - [问题反馈](https://github.com/1466109846/ua-pro/issues)
 - [npm 包](https://www.npmjs.com/package/opencode-claude-code-ua)
 
-本项目按 MIT 许可分发，版权和第三方来源见 [LICENSE](LICENSE) 与 [NOTICE.md](NOTICE.md)。
+本项目按 MIT 许可分发。为使发行包只保留插件本体、README 和 CHANGELOG，完整许可与第三方说明集中保留如下。
+
+### 第三方代码说明
+
+- Profile 配置、设置服务、New API 账号与调度以及部分界面基于 `magpie-codex-profile` 0.7.0，按 MIT 许可复用和适配。原始作者：Magpie Codex Profile contributors。
+- 初始 Codex / Claude 转换模板及部分兼容算法参考并适配 MIT 项目 [FischelChern/sub2api-magpie-plugin](https://github.com/FischelChern/sub2api-magpie-plugin) 0.4.16，固定提交 `a22d079b241e630fc05d4ed2890580156c7828dd`。
+- AnyRouter 的 ESA 数据挑战与站点接口处理参考 MIT 项目 [Guardinary/opencode-anyrouter-auth](https://github.com/Guardinary/opencode-anyrouter-auth)；AgentRouter 的站点请求处理参考 MIT 项目 [roiding/opencode-agentrouter-auth](https://github.com/roiding/opencode-agentrouter-auth)。对应版权声明为 Copyright (c) 2026 alexcarterio and contributors；AnyRouter 项目另含 Portions Copyright (c) 2026 ZhaoJun233。
+- 未包含参考项目的用户配置、凭据、抓包、截图或其他运行数据。
+
+兼容模板用于已获授权的上游 API，不提供订阅 OAuth、设备认证、账单签名或额外访问权限。
+
+### MIT License
+
+```text
+MIT License
+
+Copyright (c) 2026 Magpie Codex Profile contributors
+Copyright (c) 2026 sub2api-magpie-plugin contributors
+Copyright (c) 2026 Claude Code UA contributors
+Copyright (c) 2026 alexcarterio and contributors
+Portions Copyright (c) 2026 ZhaoJun233
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ## 更新日志
 
