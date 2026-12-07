@@ -71,11 +71,13 @@ test("OpenCode, which has no card buttons, gets the count alone", async () => {
 test("no resets, none read, or no plan: no count and no button, and the card goes on", async () => {
   f = fakeMiniMax()
   account(f)
+  // stamped before the request: the plugin reads its clock before it asks
+  const gone = Date.now() - day
   const hooks = await MiniMaxCodeAuthPlugin({ client: {}, magpie: { cardActions: true } })
   for (const reply of [
     () => json({ cards: [], total: 0, base_resp: ok }),
     () => json({ cards: null, total: 0, base_resp: ok }),
-    () => json({ cards: [card("old", Date.now() - 1)], total: 1, base_resp: ok }),
+    () => json({ cards: [card("old", gone)], total: 1, base_resp: ok }),
     () => json({ base_resp: { status_code: 1004, status_msg: "unauthorized" } }),
     () => new Response("no", { status: 500 }),
     () => new Promise(() => {}),
@@ -161,7 +163,9 @@ test("each outcome MiniMax names is said, and only SUCCESS and REPLAYED pass", a
 test("with no reset left, no plan or another id, nothing is used", async () => {
   f = fakeMiniMax()
   account(f)
-  f.route("GET /backend/account/reset_card/list", () => json({ cards: [card("old", Date.now() - 1)], total: 1, base_resp: ok }))
+  // stamped before the request: the plugin reads its clock before it asks
+  const gone = Date.now() - day
+  f.route("GET /backend/account/reset_card/list", () => json({ cards: [card("old", gone)], total: 1, base_resp: ok }))
   f.route("POST /backend/account/reset_card/use", () => json({ outcome: "SUCCESS", base_resp: ok }))
   const hooks = await MiniMaxCodeAuthPlugin({ client: {}, magpie: { cardActions: true } })
   await expect(hooks.auth.action(async () => auth, {}, { id: "reset" })).rejects.toThrow("No reset is left")
