@@ -1,4 +1,4 @@
-import { agyCandidates, childEnv, spawnAgy, windowsMcpShim, windowsNcBuild, windowsTreeKill } from "./platform.mjs"
+import { agyCandidates, childEnv, ownAgyPath, spawnAgy, windowsMcpShim, windowsNcBuild, windowsTreeKill } from "./platform.mjs"
 import { spawn, spawnSync } from "node:child_process"
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto"
 import { once } from "node:events"
@@ -385,6 +385,10 @@ let shimDir
 let shimDirOwned = false
 let shimDirPromise
 let lastShimDir
+// Why no folder tried runs the shim (a temp folder mounted noexec, and the
+// plugin's own folders too), "" once one does: a request with tools is then
+// refused at once (refuseToolsWithoutShim, plugins#2135).
+let shimNoExec = ""
 // A shim check in flight (checkShim), shared by everyone who asks meanwhile.
 let shimCheck = null
 // Counts each time the shim dir or the control port moved: an agy started
@@ -2320,8 +2324,7 @@ async function ensureShimDir() {
       ncBuildFailedAt = Date.now()
       if (shimDirOwned && shimDir) return shimDir
     }
-    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "magpie-agy-bridge-bin-"))
-    await writeShim(dir)
+    const dir = await makeShimDir()
     shimDir = dir
     shimDirOwned = true
     noteShimDir(dir)
@@ -2329,6 +2332,100 @@ async function ensureShimDir() {
   })()
   shimDirPromise.catch(() => { shimDirPromise = null })
   return shimDirPromise
+}
+
+const SHIM_DIR_PREFIX = "magpie-agy-bridge-bin-"
+
+// Where a shim dir is made, in order: the temp folder, then the plugin's own
+// data folder (where it installs agy, so agy runs from there) and its state
+// folder, for a temp folder mounted noexec (hardened /tmp, Docker's
+// --tmpfs), which ran no shim at all (plugins#2135).
+function shimParents() {
+  const home = os.homedir()
+  const state = process.env.XDG_STATE_HOME || path.join(home, ".local", "state")
+  return [...new Set([
+    os.tmpdir(),
+    path.dirname(ownAgyPath(process.env, home)),
+    path.join(state, "magpie-agy-bridge"),
+  ])]
+}
+
+// A new shim dir (0700, named for this process) in the first of
+// shimParents() whose filesystem runs the shim written there. When none
+// does, the one in the temp folder is kept, and shimNoExec says why.
+async function makeShimDir() {
+  const failed = []
+  let kept = null
+  let firstError = null
+  for (const parent of shimParents()) {
+    let dir = null
+    try {
+      if (parent !== os.tmpdir()) {
+        await fs.promises.mkdir(parent, { recursive: true, mode: 0o700 })
+        await sweepShimDirs(parent)
+      }
+      dir = await fs.promises.mkdtemp(path.join(parent, `${SHIM_DIR_PREFIX}${process.pid}-`))
+      await writeShim(dir)
+    } catch (error) {
+      if (dir) await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {})
+      firstError ??= error
+      continue
+    }
+    if (await shimState(dir, true) === "ok") {
+      if (kept) await fs.promises.rm(kept, { recursive: true, force: true }).catch(() => {})
+      shimNoExec = ""
+      return dir
+    }
+    failed.push(dir)
+    if (kept) await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {})
+    else kept = dir
+  }
+  if (!kept) throw firstError ?? new Error("agy bridge: no folder to write the nc shim in")
+  shimNoExec = `the \`nc\` shim it runs to reach them can't be executed in any folder tried (${failed.map((dir) => path.dirname(dir)).join(", ")}): is their filesystem mounted noexec? Start magpie with TMPDIR set to a folder that allows executables`
+  return kept
+}
+
+// Shim dirs a host left in one of the plugin's own folders when it didn't
+// exit cleanly: the temp folder is cleaned by the system, these are not.
+// Only a dir whose process is gone is removed.
+async function sweepShimDirs(parent) {
+  const names = await fs.promises.readdir(parent).catch(() => [])
+  for (const name of names) {
+    const pid = Number(name.startsWith(SHIM_DIR_PREFIX) && /^(\d+)-/.exec(name.slice(SHIM_DIR_PREFIX.length))?.[1])
+    if (!pid || pid === process.pid || processAlive(pid)) continue
+    await fs.promises.rm(path.join(parent, name), { recursive: true, force: true }).catch(() => {})
+  }
+}
+
+function processAlive(pid) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error?.code === "EPERM"
+  }
+}
+
+// A request that declares tools on a host where no folder runs the shim is
+// refused at once: agy would never list them, and each try waited the whole
+// tool-list time for a 502 that magpie asks again (plugins#2135). 501, not
+// a busy status, so the same provider isn't asked again for it. A shim dir
+// already made that runs is answered without a wait, so a request with
+// tools takes no more turns of the event loop than before (null).
+function refuseToolsWithoutShim(count) {
+  if (process.platform === "win32" || count === 0) return null
+  if (shimDir && !shimNoExec) return null
+  return (async () => {
+    await ensureShimDir().catch(() => {})
+    if (shimNoExec) throw toolsWithoutShim(count)
+  })()
+}
+
+function toolsWithoutShim(count) {
+  const error = new Error(`agy bridge: agy can't load the request's ${count} tool${count === 1 ? "" : "s"}: ${shimNoExec}`)
+  error.statusCode = 501
+  error.code = "tools_not_loaded"
+  return error
 }
 
 function shimName(owned) {
@@ -2388,8 +2485,16 @@ function checkShim() {
       shimDirPromise = null
       return
     }
-    const restored = await restoreShimDir(dir).catch(() => false)
-    if (dir !== shimDir || restored) return
+    const restored = await restoreShimDir(dir).catch(() => "unsafe")
+    if (dir !== shimDir || restored === "ok") return
+    if (restored === "not executable") {
+      // No folder tried runs a shim: this one is as good as any, and
+      // leaving it would retire every agy for nothing at each check.
+      if (shimNoExec) return
+      // Its filesystem runs nothing now: the dir is ours, so it goes, and
+      // the next is made where a shim runs (plugins#2135).
+      await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {})
+    }
     shimDir = undefined
     shimDirPromise = null
   })().finally(() => { shimCheck = null })
@@ -2398,21 +2503,22 @@ function checkShim() {
 
 // The owned shim dir made again where it was, when that is still safe:
 // gone (made again here, 0700), or a real dir of this user's that no one
-// else can write. false otherwise.
+// else can write. "ok" when its shim runs, "not executable" when it was
+// written but its filesystem runs nothing (noexec), "unsafe" otherwise.
 async function restoreShimDir(dir) {
   try {
     await fs.promises.mkdir(dir, { mode: 0o700 })
   } catch (error) {
-    if (error?.code !== "EEXIST") return false
+    if (error?.code !== "EEXIST") return "unsafe"
   }
   const stat = await fs.promises.lstat(dir)
-  if (!stat.isDirectory()) return false
+  if (!stat.isDirectory()) return "unsafe"
   if (process.platform !== "win32") {
-    if (typeof process.getuid === "function" && stat.uid !== process.getuid()) return false
-    if (stat.mode & 0o077) return false
+    if (typeof process.getuid === "function" && stat.uid !== process.getuid()) return "unsafe"
+    if (stat.mode & 0o077) return "unsafe"
   }
   await writeShim(dir)
-  return await shimState(dir, true) === "ok"
+  return await shimState(dir, true) === "ok" ? "ok" : "not executable"
 }
 
 // Everything an agy needs to reach the bridge's MCP server, checked and made
@@ -12717,6 +12823,8 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
 
             try {
               const { tools, hostedTools, nativeSearch } = normalizeToolCatalog(body, magpie?.askedOnlySearches === true && nativeSearchOn(), nativeWebFetchForRequest())
+              const refusing = refuseToolsWithoutShim(tools.length)
+              if (refusing) await refusing
               for (const message of body.messages) {
                 if (message.role !== "assistant" || !Array.isArray(message.content)) continue
                 for (const block of message.content) {
