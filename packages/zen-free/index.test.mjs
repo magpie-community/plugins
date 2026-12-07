@@ -99,6 +99,85 @@ async function fixture(t, input = {}) {
 
 const publicAuth = async () => ({ type: "api", key: "public" });
 
+// A replayed tool result in Responses history can carry its content as an
+// object (magpie's standalone outputs) or as an array with non-text parts.
+// Zen's strict free models validate output as a string or a list of text
+// and image parts; anything else is a 400 on the whole turn.
+test("normalizes response tool-output history before sending it upstream", async (t) => {
+  const state = { calls: [] };
+  const server = createServer(async (req, res) => {
+    let text = "";
+    for await (const chunk of req) text += chunk;
+    state.calls.push({ url: req.url, body: text && JSON.parse(text) });
+    if (req.url === "/models") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: [{ id: "responses-free" }] }));
+    } else if (req.url === "/catalog") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        opencode: {
+          npm: "@ai-sdk/openai-compatible",
+          models: { "responses-free": { provider: { npm: "@ai-sdk/openai" } } },
+        },
+      }));
+    } else if (req.url === "/docs") {
+      res.writeHead(200);
+      res.end("| Responses Free | responses-free | `https://opencode.ai/inference/v1/responses` | `@ai-sdk/openai` |");
+    } else if (req.url === "/responses") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id: "r1", output: [], usage: { input_tokens: 1, output_tokens: 1 } }));
+    } else {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const module = await import("./opencode.mjs").then((mod) => ({
+    default: { server: mod.ZenFreePlugin },
+  }));
+  const plugin = await module.default.server(
+    {},
+    { baseURL: origin, catalogURL: `${origin}/catalog`, docsURL: `${origin}/docs` },
+  );
+  await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
+  const loader = await plugin.auth.loader(publicAuth);
+  const image = "data:image/png;base64,AQID";
+  const response = await loader.fetch(`${origin}/responses`, {
+    method: "POST",
+    body: JSON.stringify({
+      model: "responses-free",
+      stream: true,
+      input: [
+        { type: "message", role: "user", content: [{ type: "input_text", text: "hi" }] },
+        { type: "function_call", call_id: "c1", name: "echo", arguments: "{}" },
+        { type: "function_call_output", call_id: "c1", output: { output: [{ text: "native notice" }] } },
+        {
+          type: "custom_tool_call_output",
+          call_id: "c2",
+          output: [
+            { type: "input_text", text: "look" },
+            { type: "input_image", image_url: image, detail: "auto" },
+          ],
+        },
+      ],
+    }),
+  });
+  assert.equal(response.status, 200, await response.text());
+  const sent = state.calls.at(-1)?.body;
+  assert.equal(typeof sent?.input?.[2]?.output, "string");
+  assert.equal(sent.input[2].output, "native notice");
+  assert.deepEqual(sent.input[3].output, [
+    { type: "input_text", text: "look" },
+    { type: "input_image", image_url: image, detail: "auto" },
+  ]);
+});
+
 for (const { protocol, path, model } of protocols) {
   for (const stream of [true, false]) {
     for (const upstreamSSE of [true, false]) {

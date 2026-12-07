@@ -507,6 +507,36 @@ function textOf(content) {
   return content.map((part) => (typeof part?.text === "string" ? part.text : "")).join("\n");
 }
 
+// A replayed tool result can carry its content as an object or an array
+// containing non-text parts. Responses accepts a string or a list of
+// text/image parts here, not an arbitrary object: a strict free model
+// answers "input/3/output: must be string; must be array; must match a
+// schema in anyOf" when one is left in the history. Keep the accepted
+// parts, as textOf does for other content; leave valid values alone.
+function responseOutput(value) {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) {
+    return value.map((part) => {
+      if (typeof part?.text !== "string") return part;
+      return { ...part, text: part.text };
+    });
+  }
+  if (value && typeof value === "object") return textOf(value.output ?? value.content ?? value);
+  return value;
+}
+
+function normalizeResponseOutputs(body) {
+  if (!Array.isArray(body?.input)) return;
+  for (const item of body.input) {
+    if (
+      item &&
+      typeof item === "object" &&
+      (item.type === "function_call_output" || item.type === "custom_tool_call_output")
+    )
+      item.output = responseOutput(item.output);
+  }
+}
+
 const SYSTEM_ROLES = ["system", "developer"];
 
 // The agent's working directory as its own prompt (system messages,
@@ -869,6 +899,7 @@ async function server(_input, options = {}) {
             }
             const streaming = body.stream === true;
             body.stream = true;
+            if (protocol === "responses") normalizeResponseOutputs(body);
             const toolPolicy = normalizeTools(body, protocol);
             addEnvironment(body, protocol);
             if (protocol === "chat")
