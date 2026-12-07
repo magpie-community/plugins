@@ -2,7 +2,19 @@
 
 Sub2API's **OpenAI Fast/Flex 策略** (its 系统设置 → 网关服务 → OpenAI Fast/Flex policy) as [magpie](https://usemagpie.ai) gateway middleware. One switch decides whether the `service_tier` an agent asks for reaches the provider: passed through, taken out, turned away, or forced to a tier of your own — on every OpenAI Chat and Responses request magpie routes, whichever provider serves it.
 
-Install it from magpie's **Plugins › Discover**, or with `magpie plugin add @magpie-community/middleware-service-tier`. Then set its options under **Plugins › Installed › Options**, or with `magpie plugin options service-tier '<json>'`. The built-in `middleware` plugin has to be on (it is by default).
+It ships with a visual **Service Tier** settings page: the seven policies as cards, an optional message for `block`, and a bilingual EN/ZH interface that follows magpie's language.
+
+```sh
+magpie plugin add @magpie-community/middleware-service-tier
+```
+
+In the app it appears under **Plugins › Discover › Gateway middleware**; once installed, open its **Service Tier** page in the sidebar or click **Options** in its Installed row. The built-in `middleware` plugin has to be on (it is by default).
+
+## Settings page
+
+The page shows the policy in effect, the seven choices with what each does (including what the forced tiers cost), and — under `block` — a field for your own refusal message. **Save changes** writes them through magpie's options; a save takes effect on the next request (the middleware reads its options every time), so there is no restart and no need to edit JSON. The page keeps fields it doesn't know, so options written by hand or by an older version survive a save.
+
+The same options are also settable from the terminal, for a script or a headless magpie: `magpie plugin options service-tier '<json>'`.
 
 ## Options
 
@@ -20,6 +32,8 @@ Install it from magpie's **Plugins › Discover**, or with `magpie plugin add @m
 | `force_flex` | Every request asks for OpenAI's Flex processing, `service_tier: "flex"`: the cheaper lane (about half of OpenAI's standard rate), but slower, and it can be refused when capacity is short. Covers every provider on those APIs the same way. |
 | `force_ultrafast` | Every request asks for Ultrafast, `service_tier: "ultrafast"`. Billed about 6× OpenAI's standard rate; covers every provider on those APIs. |
 
+`message` is the words `block` turns a request away with; empty or absent is the default wording.
+
 A policy magpie doesn't know is read as `pass`, so a typo changes nothing.
 
 ## Where it sits
@@ -35,4 +49,4 @@ A policy magpie doesn't know is read as `pass`, so a typo changes nothing.
 
 For anything conditional — one policy for one model, one agent, one provider — use [param-override](../param-override) with `{"operations":[{"path":"service_tier","mode":"set","value":"flex"}]}` and its conditions.
 
-中文：Sub2API 的「OpenAI Fast/Flex 策略」作为 magpie 网关中间件：一个开关决定 agent 请求里的 `service_tier` 是透传、删除、拒绝还是强制改写，作用于 magpie 所路由的 OpenAI Chat/Responses 请求。不作用于 Codex 自有 ChatGPT 登录的请求，所以 `block` 不是花费上限；`force_priority` 约为 OpenAI 标准价的 2 倍，`force_ultrafast` 约 6 倍。
+中文：Sub2API 的「OpenAI Fast/Flex 策略」作为 magpie 网关中间件：一个开关决定 agent 请求里的 `service_tier` 是透传、删除、拒绝还是强制改写，作用于 magpie 所路由的 OpenAI Chat/Responses 请求。自带可视化设置页（七种策略卡片、block 自定义文案、跟随 magpie 语言的 EN/ZH 界面），保存后下一个请求即生效，无需重启或手改 JSON。不作用于 Codex 自有 ChatGPT 登录的请求，所以 `block` 不是花费上限；`force_priority` 约为 OpenAI 标准价的 2 倍，`force_ultrafast` 约 6 倍。
