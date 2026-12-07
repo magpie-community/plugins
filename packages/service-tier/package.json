@@ -1,21 +1,23 @@
 {
   "name": "@magpie-community/middleware-service-tier",
   "version": "0.2.0",
-  "description": "Sub2API's OpenAI Fast/Flex policy as magpie gateway middleware: pass, filter, block or force the service_tier of Chat and Responses requests, with a visual settings page",
+  "description": "Sub2API's OpenAI Fast/Flex policy as magpie gateway middleware: pass, filter, block or force the service_tier of Chat and Responses requests, the Codex ChatGPT sign-in turns included, with a visual settings page",
   "type": "module",
   "files": [
     "service-tier.middleware.js",
+    "service-tier.hooks.mjs",
     "page/*.html",
     "page/*.css",
     "page/*.js",
     "page/*.svg",
     "README.md"
   ],
-  "keywords": ["magpie", "magpie-middleware", "sub2api", "service-tier", "fast", "flex", "llm-gateway"],
+  "keywords": ["magpie", "magpie-middleware", "magpie-hooks", "sub2api", "service-tier", "fast", "flex", "codex", "llm-gateway"],
   "license": "MIT",
   "repository": { "type": "git", "url": "git+https://github.com/magpie-community/plugins.git", "directory": "packages/service-tier" },
   "magpie": {
     "middleware": "./service-tier.middleware.js",
+    "hooks": "./service-tier.hooks.mjs",
     "page": {
       "title": "Service Tier",
       "titles": { "zh": "服务档位" },

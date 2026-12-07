@@ -9,7 +9,7 @@
     "in effect now": "当前生效",
     "Policy": "策略",
     "Applies to the OpenAI Chat and Responses requests magpie routes.": "作用于 magpie 所路由的 OpenAI Chat 与 Responses 请求。",
-    "A turn on Codex's own ChatGPT sign-in never reaches this middleware, so block is not a spending cap.": "Codex 自有 ChatGPT 登录的请求不经过此中间件，所以 block 不是花费上限。",
+    "Codex's own ChatGPT sign-in turns get pass, filter and force through a request hook; block can't refuse them, so it is not a spending cap.": "Codex 自有 ChatGPT 登录的请求由 request hook 覆盖透传、过滤和强制；block 无法拒绝这些请求，所以它不是花费上限。",
     "Choose the service_tier policy": "选择 service_tier 策略",
     "Block message (optional)": "拒绝文案（可选）",
     "Said to the agent when block turns a request away; leave empty for the default wording.": "block 拒绝请求时回复给 agent 的话；留空使用默认文案。",
