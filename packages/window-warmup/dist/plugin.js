@@ -1004,7 +1004,7 @@ import { randomBytes, timingSafeEqual } from "crypto";
 import { mkdir as mkdir2, readFile as readFile3, writeFile as writeFile2 } from "fs/promises";
 import path2, { basename, extname, join as join4, resolve as resolve2 } from "path";
 // package.json
-var version = "0.1.9";
+var version = "0.1.10";
 
 // src/diagnostics.ts
 var DIAGNOSTICS_SCHEMA = "window-warmup-diagnostics/1";
@@ -2569,6 +2569,17 @@ var instances = new Map;
 var waiting = new Set;
 var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 var inUse = (e) => e?.code === "EADDRINUSE";
+function canBind(port) {
+  try {
+    Bun.serve({ hostname: "127.0.0.1", port, fetch: () => new Response(null, { status: 503 }) }).stop(true);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function heldByOther(port) {
+  return Object.assign(new Error(`127.0.0.1:${port} \u88AB\u522B\u7684\u7A0B\u5E8F\u5360\u7740\uFF08\u4E0D\u662F\u7A97\u53E3\u9884\u70ED\uFF09\uFF0C\u670D\u52A1\u8D77\u4E0D\u6765\uFF1B\u5B83\u4E00\u677E\u624B\u5C31\u81EA\u52A8\u63A5\u4E0A\u3002` + `\u8981\u73B0\u5728\u7528\uFF0C\u5C31\u5173\u6389\u90A3\u4E2A\u7A0B\u5E8F\uFF0C\u6216\u5728\u63D2\u4EF6\u8BBE\u7F6E\u91CC\u628A\u7AEF\u53E3\u6539\u6210\u7A7A\u95F2\u7684\u3002` + ` / Port ${port} on 127.0.0.1 is in use by another program, not Window Warmup. ` + `Window Warmup starts as soon as it is free; to use it now, stop that program or set this plugin's port option to a free port.`), { code: "EADDRINUSE", plain: true });
+}
 function start(listen, dir) {
   let instance = instances.get(listen);
   if (!instance) {
@@ -2593,11 +2604,11 @@ function startWhenFree(listen, dir) {
         await sleep(1000);
         if (instances.has(listen))
           return;
-        if (await alreadyServing(listen))
+        if (!canBind(listen))
           continue;
         try {
           await start(listen, dir);
-          console.log(`[window-warmup] \u4E0A\u4E00\u4E2A\u5BBF\u4E3B\u5DF2\u677E\u624B\uFF0C${listen} \u63A5\u4E0A\u4E86`);
+          console.log(`[window-warmup] ${listen} \u7A7A\u51FA\u6765\u4E86\uFF0C\u63A5\u4E0A\u4E86`);
           return;
         } catch (e) {
           if (!inUse(e)) {
@@ -2622,7 +2633,18 @@ var plugin_default = {
       startWhenFree(listen, dir);
       return {};
     }
-    await start(listen, dir);
+    try {
+      await start(listen, dir);
+    } catch (e) {
+      if (!inUse(e))
+        throw e;
+      startWhenFree(listen, dir);
+      if (await alreadyServing(listen)) {
+        console.log(`[window-warmup] ${listen} \u88AB\u4E0A\u4E00\u4E2A\u5BBF\u4E3B\u5360\u7740\uFF0C\u5B83\u4E00\u677E\u624B\u5C31\u63A5\u4E0A`);
+        return {};
+      }
+      throw heldByOther(listen);
+    }
     return {};
   }
 };
