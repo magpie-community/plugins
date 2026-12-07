@@ -660,13 +660,28 @@ function argsObject(args, name, tools) {
 // dropped; a drifted name case is matched back to the declaration
 function callsOfPayload(parsed, tools, toolChoice, strict = false) {
   if (!parsed || typeof parsed !== "object") return []
-  let items = Array.isArray(parsed)
+  const list = Array.isArray(parsed)
     ? parsed
     : Array.isArray(parsed.tool_calls)
       ? parsed.tool_calls
       : Array.isArray(parsed.tool_uses)
         ? parsed.tool_uses
         : []
+  // a payload wrapped in another array (or object) is the same payload:
+  // [{"tool_calls":[…]}] read as an item with no name and dropped
+  const flat = []
+  for (const item of list) {
+    const nested = item && typeof item === "object" && !(item.name || item.tool || item.function?.name)
+      ? Array.isArray(item.tool_calls)
+        ? item.tool_calls
+        : Array.isArray(item.tool_uses)
+          ? item.tool_uses
+          : null
+      : null
+    if (nested) flat.push(...nested)
+    else flat.push(item)
+  }
+  let items = flat
   // a bare object is one call only when it actually carries arguments —
   // {"name":"Read"} alone reads like an answer, not a call
   if (!items.length && !Array.isArray(parsed)) {
@@ -771,6 +786,126 @@ function* lineStarts(text, from) {
   }
 }
 
+// a JSON object that carries a tool_calls array is a call, not prose,
+// however broken the JSON around it is: an extra bracket after the array,
+// an array wrapper, or a reply cut off mid-object. Left as prose it went to
+// the agent as the answer, the agent ran nothing and the turn ended (the
+// shape aaron0x10 reported for 0.2.7, still seen in 0.2.9).
+const CALL_MARKER = /"?tool_(?:calls|uses)"?\s*:\s*\[/
+
+// the objects inside the array that opens at from, tolerant of a cut-off or
+// over-closed tail: each object that starts is read to its own end, and a
+// last one still open is returned as-is for closeOpen to finish
+function callObjects(text, from) {
+  const out = []
+  let depth = 0
+  let inString = false
+  let start = -1
+  for (let i = from; i < text.length; i++) {
+    const ch = text[i]
+    if (inString) {
+      if (ch === "\\") i++
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') inString = true
+    else if (ch === "{") {
+      if (start === -1) start = i
+      depth++
+    } else if (ch === "}") {
+      depth--
+      if (depth === 0 && start !== -1) {
+        out.push(text.slice(start, i + 1))
+        start = -1
+      }
+    } else if (ch === "]" && depth === 0) break
+  }
+  if (start !== -1) out.push(text.slice(start))
+  return out
+}
+
+// what closes the brackets a cut-off fragment left open
+function closeOpen(s) {
+  const stack = []
+  let inString = false
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i]
+    if (inString) {
+      if (ch === "\\") i++
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') inString = true
+    else if (ch === "{") stack.push("}")
+    else if (ch === "[") stack.push("]")
+    else if (ch === "}" || ch === "]") stack.pop()
+  }
+  return s + (inString ? '"' : "") + stack.reverse().join("")
+}
+
+// a fragment the stream ended inside, read by closing what it left open and,
+// when that still does not parse (the cut landed in a member's name), by
+// dropping members back to the last comma first
+function parseFragment(s) {
+  let cur = s
+  for (let i = 0; i < 6; i++) {
+    for (const t of [cur, closeOpen(cur)]) {
+      const p = parsePayload(t)
+      if (p && typeof p === "object") return p
+    }
+    const cut = cur.lastIndexOf(",")
+    if (cut <= 0) break
+    cur = cur.slice(0, cut)
+  }
+  return null
+}
+
+// the calls written around a marker, salvaged from JSON the strict reader
+// will not take whole. null when there is no marker at all, so the caller
+// keeps its own answer
+function salvageCalls(text, tools, toolChoice) {
+  const raw = String(text ?? "")
+  const none = { calls: [], prose: raw }
+  if (normalizeToolChoice(toolChoice).mode === "none") return none
+  if (!Array.isArray(tools) || tools.length === 0) return none
+  const re = new RegExp(CALL_MARKER.source, "g")
+  let m
+  while ((m = re.exec(raw))) {
+    const open = raw.indexOf("[", m.index + m[0].length - 1)
+    if (open === -1) continue
+    const items = []
+    for (const o of callObjects(raw, open + 1)) {
+      const parsed = parseFragment(o)
+      if (!parsed || typeof parsed !== "object") continue
+      // a call carries its arguments; {"name":"Bash" alone is a cut-off head,
+      // not a call (same rule callsOfPayload applies to a bare object)
+      const carries = parsed.arguments ?? parsed.input ?? parsed.parameters ?? parsed.function?.arguments
+      if (carries === undefined) continue
+      items.push(parsed)
+    }
+    const calls = callsOfPayload({ tool_calls: items }, tools, toolChoice, true)
+    if (!calls.length) continue
+    const start = Math.max(0, raw.lastIndexOf("{", open))
+    const close = objectEnd(raw, start)
+    // what follows the payload on its line decides whether it is a call or an
+    // example quoted in a sentence: "例如 {…} 这样的格式。" stays text
+    const after = close === -1 ? "" : raw.slice(close + 1, (() => {
+      const nl = raw.indexOf("\n", close + 1)
+      return nl === -1 ? raw.length : nl
+    })())
+    if (!/^[\s\]\[}{)(,;:"'`]*$/.test(after)) continue
+    // the call's own line: prose before the object on it stays, the payload
+    // and whatever follows it on that line go
+    const stop = close === -1 ? raw.length : (() => {
+      const nl = raw.indexOf("\n", close + 1)
+      return nl === -1 ? raw.length : nl
+    })()
+    const prose = `${raw.slice(0, start)}${raw.slice(stop)}`.replace(/\n{3,}/g, "\n\n").trim()
+    return { calls, prose }
+  }
+  return none
+}
+
 // the reply text → its tool calls and the prose around them. The whole
 // reply may be the call (a bare object or a single fenced block), or the
 // call may follow prose ("I'll list the files.\n{"tool_calls":[…]}"), or
@@ -789,7 +924,8 @@ function splitReply(text, tools, toolChoice) {
   const fenced = whole.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)
   const calls = callsOfPayload(parsePayload(fenced ? fenced[1].trim() : whole), tools, toolChoice)
   if (calls.length) return { calls, prose: "" }
-  return callsAmongProse(raw, tools, toolChoice)
+  const among = callsAmongProse(raw, tools, toolChoice)
+  return among.calls.length ? among : salvageCalls(raw, tools, toolChoice)
 }
 
 // the calls that stand on lines of their own in raw, held to their required
@@ -813,7 +949,7 @@ function callsAmongProse(raw, tools, toolChoice) {
     kept.push(raw.slice(at, seg.start))
     at = seg.end
   }
-  if (!found.length) return none
+  if (!found.length) return salvageCalls(raw, tools, toolChoice)
   kept.push(raw.slice(at))
   return { calls: found, prose: kept.join("").replace(/\n{3,}/g, "\n\n").trim() }
 }
@@ -838,9 +974,11 @@ function streamStep(text, from, tools, toolChoice, memo) {
       continue
     }
     const nl = text.indexOf("\n", p)
-    const end = nl === -1 ? text.length : nl + 1
-    emit += text.slice(p, end)
-    p = end
+    // a line that is not whole yet is held: the prose may be followed by the
+    // call on the same line, and a call sent earlier cannot be taken back
+    if (nl === -1) break
+    emit += text.slice(p, nl + 1)
+    p = nl + 1
   }
   return { emit, next: p, calls }
 }
