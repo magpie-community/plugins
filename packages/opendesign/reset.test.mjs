@@ -7,20 +7,20 @@
 // and the windows it cleared.
 import { afterEach, beforeEach, test } from "bun:test"
 import assert from "node:assert/strict"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { OpenDesignAuthPlugin, _internal } from "./index.mjs"
 
-const { cardsOf, cardToSpend, clearedMessage, giveBack, lockIsLive, readOperation, scrub, spendCard, usedBy } = _internal
+const { cardsOf, cardToSpend, clearedMessage, giveBack, lockIsLive, readOperation, said, scrub, spendCard, usedBy } = _internal
 
 // chmod does not deny access on Windows, and root reads through it, so the one
 // check that builds a permission failure is skipped there.
 const posixOnly = process.platform !== "win32" && process.getuid?.() !== 0
 
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
-const card = (id, expiresAt, state = "available") => ({ id, state, issuedAt: "2026-11-17T13:01:36.820Z", expiresAt, sourceLabel: "Invite reward" })
+const card = (id, expiresAt, state = "issued") => ({ id, state, issuedAt: "2026-11-17T13:01:36.820Z", expiresAt, sourceLabel: "Invite reward" })
 // cardsOf drops a card whose expiry has passed, by the real clock, so a card a
 // check expects to be offered expires relative to now, never on a fixed date:
 // "2026-12-05T00:00:00Z" did, and every check of the button went red that
@@ -124,6 +124,32 @@ test("a card with no id, a spent card and an expired one are all left out", asyn
   assert.deepEqual(cards.map((c) => c.id), ["live"])
 })
 
+test("a card the vendor lists as issued is offered, as its console shows it", async () => {
+  // measured on the account: the console's "available" tab shows a card whose
+  // state is `issued`, so requiring `available` here hid every granted card
+  stub(() => json(200, { usage: { remainingSuccessfulUses: 6 }, items: [card("c1", "2099-01-01T00:00:00Z", "issued")] }))
+  const cards = await cardsOf("vela_ctrl_x", "available")
+  assert.deepEqual(cards.map((c) => c.id), ["c1"])
+})
+
+test("a state this build has never seen is offered, not hidden", async () => {
+  // the tab is the vendor's answer to "may this be spent": a state added after
+  // this build must not make a card the console offers vanish from magpie
+  stub(() => json(200, { usage: { remainingSuccessfulUses: 6 }, items: [card("c1", "2099-01-01T00:00:00Z", "reviewing")] }))
+  const cards = await cardsOf("vela_ctrl_x", "available")
+  assert.deepEqual(cards.map((c) => c.id), ["c1"])
+})
+
+test("only a state that says the card is over is dropped", async () => {
+  const over = ["used", "expired", "revoked", "canceled", "cancelled", "rejected", "failed"]
+  stub(() => json(200, {
+    usage: { remainingSuccessfulUses: 6 },
+    items: [...over.map((state, i) => card(`over-${i}`, "2099-01-01T00:00:00Z", state)), card("live", "2099-01-01T00:00:00Z", "issued")],
+  }))
+  const cards = await cardsOf("vela_ctrl_x", "available")
+  assert.deepEqual(cards.map((c) => c.id), ["live"])
+})
+
 test("a 200 in a shape this plugin does not know is a failed read, not an empty account", async () => {
   // `data` instead of `items`: saying "no cards" here would be indistinguishable
   // from an account that has none, for as long as the shape stays different
@@ -211,7 +237,17 @@ test("only this card, this operation and this workspace is evidence of a spend",
   assert.equal(usedBy(used("op-9", "c2", "w1"), mine), false)
   assert.equal(usedBy(used("op-1", "c2", "w9"), { ...mine, workspaceId: "w1" }), false, "another workspace is not this spend")
   assert.equal(usedBy({ ...used("op-1", "c2", "w1"), state: "pending" }, mine), false)
+  assert.equal(usedBy({ ...used("op-1", "c2", "w1"), windows: [] }, mine), false, "a reset that cleared no window is not a reset")
   assert.equal(usedBy(null, mine), false)
+})
+
+test("a business code is said as a sentence, not left as a code", () => {
+  assert.match(said({ error: "reset_busy" }, "fallback"), /another reset is already running/)
+  assert.match(said({ error: "reset_busy" }, "fallback"), /另一笔重置正在进行/)
+  assert.match(said({ error: "reset_card_use_limit_reached" }, "fallback"), /use limit/)
+  assert.match(said({ error: "subscription_inactive" }, "fallback"), /subscription is inactive/)
+  assert.equal(said({ error: "unauthorized" }, "fallback"), "unauthorized")
+  assert.equal(said({ error: "<html>" }, "fallback"), "fallback")
 })
 
 test("the windows named are the ones the answer names", () => {
@@ -230,7 +266,7 @@ test("the count is the cards the list holds, and the button names the first to r
   assert.equal(u.resets.count, 2)
   assert.equal(u.resets.until, SOON)
   assert.equal(u.actions.length, 2)
-  assert.equal(u.actions[0].id, "use-reset")
+  assert.match(u.actions[0].id, /^use-reset-[0-9a-f]{12}$/)
   assert.equal(u.actions[1].id, "reset-cards-help")
   // magpie does not localize a label or a confirm, and hands a plugin no
   // locale, so both languages live in the one string and both must be there
@@ -681,6 +717,48 @@ test("the workspace a spend targets is read fresh, not taken from the usage cach
   assert.equal(spends().at(-1).body.workspaceId, "w2")
 })
 
+test("the workspace a spend targets is the one the console selected, not its open tab", async () => {
+  wire()
+  const hooks = await plugin()
+  const inner = globalThis.fetch
+  globalThis.fetch = async (url, init = {}) => {
+    if (String(url).endsWith("/api/v1/workspaces/current")) {
+      return json(200, { workspaceId: "w2", activeWorkspaceId: "w1" })
+    }
+    return inner(url, init)
+  }
+  await hooks.auth.action(signedIn, {}, { id: "use-reset" })
+  assert.equal(spends().at(-1).body.workspaceId, "w2")
+})
+
+test("a bound use that no longer names the card that would be spent is refused", async () => {
+  wire({ cards: [card("c2", SOON), card("c1", LATER)] })
+  const hooks = await plugin()
+  const u = await hooks.auth.usage(signedIn)
+  const bound = u.actions[0].id
+  assert.match(bound, /^use-reset-[0-9a-f]{12}$/)
+  // between the reading and the click the soonest card goes away; the same
+  // click must not slide onto the card that is left
+  wire({ cards: [card("c1", LATER)] })
+  await assert.rejects(() => hooks.auth.action(signedIn, {}, { id: bound }), /not the one that would be spent now/)
+  assert.equal(spends().length, 0)
+})
+
+test("a bound settle that names a record no longer waiting is refused", async () => {
+  const dir = newDir()
+  const record = join(dir, "opendesign-reset-pending.json")
+  writeFileSync(record, JSON.stringify({ pending: [{ ids: ["a@b.c"], cardId: "c2", operationId: "9f1c2b3a-4d5e-4f60-8a7b-1c2d3e4f5a6b", workspaceId: "w1", at: Date.now() }] }, null, 1))
+  wire({ cards: [] })
+  const hooks = await OpenDesignAuthPlugin({ magpie: { cardActions: true }, stateDirectory: dir })
+  const u = await hooks.auth.usage(signedIn)
+  const bound = u.actions[0].id
+  assert.match(bound, /^settle-reset-[0-9a-f]{12}$/)
+  // another host settles it first; this click must not fall through to a new card
+  unlinkSync(record)
+  await assert.rejects(() => hooks.auth.action(signedIn, {}, { id: bound }), /No reset is waiting/)
+  assert.equal(spends().length, 0)
+})
+
 test("a record waiting with no cards left still offers the action, to settle it", async () => {
   wire({ cards: [] })
   const dir = newDir()
@@ -690,12 +768,21 @@ test("a record waiting with no cards left still offers the action, to settle it"
   // offering the button from the count alone would leave settling it reachable
   // only by editing the file by hand
   assert.equal(u.resets.count, 0)
-  assert.deepEqual(u.actions.map((a) => a.id), ["use-reset", "reset-cards-help"])
+  assert.match(u.actions[0].id, /^settle-reset-[0-9a-f]{12}$/)
+  assert.equal(u.actions[1].id, "reset-cards-help")
+  assert.match(u.actions[0].label, /Settle/)
   assert.match(u.actions[0].confirm, /Settle/)
   assert.match(u.actions[0].confirm, /结算/)
   // and it must not read as a promise to spend another card
   assert.doesNotMatch(u.actions[0].confirm, /Spend 1/)
   assert.ok(u.actions[0].confirm.length <= 300)
+})
+
+test("settle with nothing waiting spends nothing and says so", async () => {
+  wire()
+  const hooks = await plugin()
+  await assert.rejects(() => hooks.auth.action(signedIn, {}, { id: "settle-reset" }), /No reset is waiting/)
+  assert.equal(spends().length, 0, "a settle must never fall through to a new card")
 })
 
 test("a reading that fails outright still offers the page", async () => {

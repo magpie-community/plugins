@@ -353,11 +353,21 @@ async function readJSON(res) {
 const KEY = /(vela_ctrl_|sk-amr-)\S+/g
 const scrub = (s) => s.replace(KEY, (_, prefix) => `${prefix}…`)
 
+// The control plane's business codes, as what they mean. The console shows a
+// code alone; magpie shows this message, and a code is not a sentence.
+const SAID_CODES = {
+  subscription_inactive: ["the subscription is inactive", "订阅未生效"],
+  reset_busy: ["another reset is already running", "另一笔重置正在进行"],
+  reset_card_use_limit_reached: ["this reset card has reached its use limit", "这张重置卡已达到使用上限"],
+}
+
 // said() is the vendor's own words, never a page of HTML.
 function said(body, fallback) {
   const raw = body?.error?.message ?? body?.message ?? body?.error ?? body?.__text
   const s = typeof raw === "string" ? scrub(raw.trim()) : ""
   if (!s || s.startsWith("<")) return fallback
+  const code = SAID_CODES[s]
+  if (code) return `${code[0]} · ${code[1]} (${s})`
   return s.length > 300 ? s.slice(0, 300) + "…" : s
 }
 
@@ -445,7 +455,10 @@ async function waitForDevice(d, { signal, sleep: nap = sleep } = {}) {
 async function workspaceOf(controlKey, { signal } = {}) {
   const r = await api(CONTROL, "/api/v1/workspaces/current", { key: controlKey, signal })
   if (!r.ok) throw new Error(`the workspaces read answered ${r.status} (${said(r.body, "unauthorized")})`)
-  const id = text(r.body?.activeWorkspaceId) || text(r.body?.workspaceId)
+  // `workspaceId` is the workspace the reset page itself acts on; the app's
+  // `activeWorkspaceId` can be a different one after switching in the console.
+  // Fall back to it only for an older answer that omits the selected id.
+  const id = text(r.body?.workspaceId) || text(r.body?.activeWorkspaceId)
   if (!id) throw new Error("the account has no active workspace")
   return { id, tier: text(r.body?.personalMembershipTier) }
 }
@@ -704,6 +717,22 @@ function modelsOf(catalog) {
 // which would spend a second card to clear windows already cleared.
 const CARDS = "/api/v1/reset-cards"
 const USE_RESET = "use-reset"
+// Settling a spend whose answer was lost is a different act from spending a
+// new card: it may re-ask only the card the record names, never choose one.
+// The two have different ids so the button's words and what it runs agree.
+const SETTLE_RESET = "settle-reset"
+// A bound action id names the exact target it was drawn for: the card and
+// workspace (use), or the card, operation and workspace (settle). A click
+// recomputes it from what is true now; a mismatch means the confirmation is
+// stale, and nothing is spent. This is what keeps a stale "settle" from
+// settling first and then spending a second card, and a stale "use" from
+// moving to another card.
+const ACTION_HASH = (s) => createHash("sha256").update(s).digest("hex").slice(0, 12)
+const useActionId = (cardId, workspaceId) => `${USE_RESET}-${ACTION_HASH(`${USE_RESET}\0${cardId}\0${workspaceId}`)}`
+const settleActionId = ({ cardId, operationId, workspaceId }) =>
+  `${SETTLE_RESET}-${ACTION_HASH(`${SETTLE_RESET}\0${cardId}\0${operationId}\0${workspaceId}`)}`
+const BOUND_USE = new RegExp(`^${USE_RESET}-[0-9a-f]{12}$`)
+const BOUND_SETTLE = new RegExp(`^${SETTLE_RESET}-[0-9a-f]{12}$`)
 
 // The second button, and the only one that is always there: it opens the page
 // that says what a reset card is and how one is earned, so an account holding
@@ -763,11 +792,21 @@ const signInExpired = () => Object.assign(
   { signIn: "expired" },
 )
 
-// cardsOf reads one tab of the account's cards, and only the ones that can be
-// spent now. A body that is not this endpoint's list is a read that failed,
-// not an account holding none: an empty list is `items: []`, and answering
-// "no cards" for a shape this plugin doesn't know is the one answer it cannot
-// support — it looks exactly like an account that has none, forever.
+// A card's state is not a list of names the plugin may spend: the tab is what
+// the vendor's own console means by "available", and the vendor adds states to
+// it without this plugin knowing them. An unknown state is therefore shown,
+// not hidden — hiding it would make a card the console offers vanish from
+// magpie the day the vendor names a state something new. Only states that say
+// the card is over are dropped, so one the vendor still lists but has spent or
+// revoked is not offered again on every click.
+const CARD_OVER = new Set(["used", "expired", "revoked", "canceled", "cancelled", "rejected", "failed"])
+
+// cardsOf reads one tab of the account's cards, and only the ones the vendor
+// still lists as spendable there. A body that is not this endpoint's list is a
+// read that failed, not an account holding none: an empty list is `items: []`,
+// and answering "no cards" for a shape this plugin doesn't know is the one
+// answer it cannot support — it looks exactly like an account that has none,
+// forever.
 async function cardsOf(controlKey, tab, { signal } = {}) {
   const q = `?limit=100${tab ? `&tab=${encodeURIComponent(tab)}` : ""}`
   const r = await api(CONTROL, CARDS + q, { key: controlKey, signal })
@@ -783,10 +822,12 @@ async function cardsOf(controlKey, tab, { signal } = {}) {
       issuedAt: when(c?.issuedAt),
       expiresAt: when(c?.expiresAt),
     }))
-    // a card the vendor gives no id for cannot be spent; one that is not
-    // "available" — spent from the console, or expired — must not be offered,
-    // or the button picks it again on every click and never gets past it
-    .filter((c) => c.id && (!c.state || c.state === "available"))
+    // a card the vendor gives no id for cannot be spent; one whose state says
+    // it is over — spent from the console, or revoked — must not be offered,
+    // or the button picks it again on every click and never gets past it. Any
+    // other state, including one this build has never seen, is the vendor's
+    // to define: the tab said available, so it is offered.
+    .filter((c) => c.id && !CARD_OVER.has((c.state ?? "").toLowerCase()))
     .filter((c) => !c.expiresAt || Date.parse(c.expiresAt) > now)
 }
 
@@ -853,10 +894,12 @@ async function readOperation(controlKey, op, { signal } = {}) {
 }
 
 // usedBy says whether a body is the answer to this spend. The vendor's own
-// console checks the same four things; a body naming another card or another
-// operation is not evidence that this card was spent.
+// console checks the same five things; a body naming another card or another
+// operation, or one that cleared no window, is not evidence that this card was
+// spent. A reset with no window is not a reset.
 function usedBy(body, { cardId, operationId, workspaceId }) {
   return text(body?.state) === USED
+    && Array.isArray(body?.windows) && body.windows.length > 0
     && text(body?.cardId) === cardId
     && text(body?.operationId) === operationId
     && text(body?.workspaceId) === workspaceId
@@ -869,6 +912,7 @@ function usedBy(body, { cardId, operationId, workspaceId }) {
 // the rest of this plugin writes it, and the Chinese after a "·". The label
 // stays inside magpie's 40 characters and the confirm inside its 300.
 const LABEL = "Use a reset card · 用一张重置卡"
+const SETTLE_LABEL = "Settle the last reset · 结算上一笔重置"
 const HELP_LABEL = "Get reset cards · 获取重置卡"
 // shown instead of the spend confirm when a record is still waiting: that
 // click settles it and spends nothing
@@ -1259,10 +1303,11 @@ export const OpenDesignAuthPlugin = async (input) => {
         out.error = scrub(String(e?.message ?? e)).slice(0, 300)
       }
       if (cardActions) {
+        const first = cardToSpend(cards);
         const use = carried
-          ? { id: USE_RESET, label: LABEL, confirm: SETTLE }
-          : cards?.length
-            ? { id: USE_RESET, label: LABEL, confirm: confirmText(cards.length, cardToSpend(cards)) }
+          ? { id: settleActionId(carried), label: SETTLE_LABEL, confirm: SETTLE }
+          : first
+            ? { id: useActionId(first.id, id), label: LABEL, confirm: confirmText(cards.length, first) }
             : null
         out.actions = [...(use ? [use] : []), { id: HELP, label: HELP_LABEL }]
       }
@@ -1280,7 +1325,11 @@ export const OpenDesignAuthPlugin = async (input) => {
   // one the account still holds. The other button only opens a page.
   const action = async (getAuth, provider, { id, signal } = {}) => {
     if (id === HELP) return { url: HELP_URL }
-    if (id !== USE_RESET) throw new Error(`Open Design has no card action called ${id} · Open Design 没有这个卡片操作`)
+    const settleOnly = id === SETTLE_RESET || BOUND_SETTLE.test(id)
+    if (id !== USE_RESET && !BOUND_USE.test(id) && !settleOnly) {
+      throw new Error(`Open Design has no card action called ${id} · Open Design 没有这个卡片操作`)
+    }
+    const expectedId = BOUND_USE.test(id) || BOUND_SETTLE.test(id) ? id : ""
     // the button is only drawn where magpie runs card actions. A call from
     // anywhere else — an older magpie, OpenCode, another module importing this
     // one — is refused here rather than spend a card no one was asked about.
@@ -1300,7 +1349,7 @@ export const OpenDesignAuthPlugin = async (input) => {
     // the whole click so the click that shares this promise gets it too. A
     // message with no key-shaped run is rethrown as it is, so nothing else
     // changes shape.
-    const run = spend(controlKey, ids, { signal }).catch((e) => {
+    const run = spend(controlKey, ids, { signal, settleOnly, expectedId }).catch((e) => {
       const m = String(e?.message ?? e)
       throw KEY_SHAPED.test(m) ? new Error(scrub(m)) : e
     })
@@ -1332,7 +1381,7 @@ export const OpenDesignAuthPlugin = async (input) => {
   //
   // The record goes to disk before the POST, so a host that never sees the
   // answer can still learn what became of that operation afterwards.
-  const spend = async (controlKey, ids, { signal } = {}) => {
+  const spend = async (controlKey, ids, { signal, settleOnly = false, expectedId = "" } = {}) => {
     const budget = AbortSignal.timeout(ACTION_BUDGET)
     // where `any` is missing the caller's cancel counts for more than the
     // budget: a click the user stopped must stop, even at the cost of the
@@ -1380,6 +1429,18 @@ export const OpenDesignAuthPlugin = async (input) => {
         throw new Error(`The record of an earlier reset has two entries for this account, so nothing was spent (${store.where()}) · 上一次重置的记录里同一个账号有两条待定，没有花掉任何卡`)
       }
       const carried = held_[0] ?? null
+      // A settle with nothing waiting has nothing to do: it must not fall
+      // through to choosing a new card, which is the one thing its words
+      // promise it will never do.
+      if (settleOnly && !carried) {
+        throw new Error("No reset is waiting to settle, so nothing was spent. · 没有待结算的重置，没有花掉任何卡。")
+      }
+      if (expectedId && settleOnly && settleActionId(carried) !== expectedId) {
+        throw new Error("The reset this confirmation named is not the one waiting now, so nothing was spent. · 这次确认的那笔重置已不是当前等待的那一笔，没有花掉任何卡。")
+      }
+      if (expectedId && !settleOnly && carried) {
+        throw new Error("An earlier reset is waiting to settle, so this click spent nothing. · 上一笔重置还在等待结算，这次没有花掉任何卡。")
+      }
 
       // what became of a spend an earlier click started and never learned the
       // end of. Only NO_RECORD sends this click on to ask that same operation
@@ -1415,6 +1476,9 @@ export const OpenDesignAuthPlugin = async (input) => {
       // and asking about it is the only way to find out
       const cardId = carried?.cardId || cardToSpend(await cardsOf(controlKey, "available", { signal: bound }))?.id
       if (!cardId) throw new Error("This account has no reset card to spend. · 这个账号没有可用的重置卡。")
+      if (expectedId && !settleOnly && useActionId(cardId, workspaceId) !== expectedId) {
+        throw new Error("The card this confirmation named is not the one that would be spent now, so nothing was spent. · 这次确认的卡已不是当前会花的那张，没有花掉任何卡。")
+      }
 
       const operationId = carried?.operationId || randomUUID()
       // a resume adds this sign-in's names to the record, never replaces
