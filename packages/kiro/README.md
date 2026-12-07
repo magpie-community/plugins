@@ -310,6 +310,15 @@ multiplier as `rate` (Kiro's `rateMultiplier` when `rateUnit` is `Credit`:
 1.3 for claude-sonnet-4.5, 0.4 for claude-haiku-4.5), which magpie shows
 beside the model. Claude models and Auto have thinking budget variants. Models with native `reasoning.effort` have the effort levels from their catalog.
 
+When the list can't be read (the network is down, a renewal or the list is
+refused, or a 200 holds no models, such as a proxy's page or an empty
+object), the hook hands back the list it was given marked
+`Symbol.for("magpie.fellBack")`, with the reason as
+`Symbol.for("magpie.fellBackWhy")`. magpie then keeps the list it had and
+the picks on it, so Claude Code's dashed ids (`kiro/claude-opus-5-5`) are
+still mapped to the models Kiro serves, instead of reaching Kiro as they
+are and getting 404 `INVALID_MODEL_ID`.
+
 ## Usage in magpie
 
 `auth.usage` reads `Get-Usage-Limits`: the month's credits, the Free trial
