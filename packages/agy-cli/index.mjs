@@ -8058,10 +8058,14 @@ const MASK_DIFF_MAX_EDITS = 256
 
 // Two texts are the same but for masking when every place they differ has
 // placeholders alone on one side: a value one request sent as written went
-// masked on the other (#7223, 0.1.100), a value went under another
-// placeholder (a kind the local model found late, a span it drew wider),
-// or the model wrote a placeholder back mangled. A hunk without a
-// placeholder on either side is a real edit.
+// masked on the other (#7223, 0.1.100), or the model wrote a placeholder
+// back mangled. A hunk without a placeholder on either side is a real edit.
+// So is one placeholder in place of another (plugins#2160): the suffix is a
+// keyed hash of the kind and the value (magpie's redact placeholder()), so
+// another suffix or another kind may well be another value. When the local
+// model files a value under another kind, or draws its span wider, the
+// session starts again: a new session, never one that goes on with the old
+// value.
 function sameTextUpToMasking(a, b) {
   if (a === b) return true
   // with no placeholder in either, only made-up keys can differ, and they
@@ -8126,7 +8130,22 @@ function maskingHunk(placeholders, value) {
   const before = masked.slice(0, start).trim() ? masked.slice(0, start) : ""
   const after = masked.slice(end).trim() ? masked.slice(end) : ""
   if (written.length <= before.length + after.length || !written.startsWith(before) || !written.endsWith(after)) return false
+  // the value side placeholders too: the same ones, only mangled (spaces in
+  // the braces, braces gone, case changed), or it is another value
+  // (plugins#2160)
+  const middle = written.slice(before.length, written.length - after.length)
+  if (PLACEHOLDER_IN_TEXT_RE.test(middle)) {
+    if (middle.replace(PLACEHOLDERS_IN_TEXT_RE, "").trim()) return false
+    return samePlaceholders(masked.slice(start, end), middle)
+  }
   return written.length - before.length - after.length <= MASKED_VALUE_MAX
+}
+
+// Whether two runs of placeholders are the same ones, each read as magpie's
+// redact.Restore reads a mangled one: braces and space dropped, case folded.
+function samePlaceholders(a, b) {
+  const names = (text) => [...text.matchAll(PLACEHOLDERS_IN_TEXT_RE)].map((m) => m[0].replace(/[{}\s]/g, "").toLowerCase()).join(" ")
+  return names(a) === names(b)
 }
 
 // The places two token lists differ, each as the tokens one has there and
@@ -8291,6 +8310,7 @@ function messageDiff(a, b) {
 function sameHistoryUpToMasking(expected, actual) {
   return sameUpToMasking(historyRows(expected), historyRows(actual))
 }
+export { sameTextUpToMasking, sameHistoryUpToMasking }
 
 // What magpie's image-slim middleware writes where it took out an image the
 // model has already seen: a text block, or on Codex a whole view_image output
