@@ -246,7 +246,7 @@
       .filter((channel) => channel.models.length > 0 || (!hasActiveFilters && (channel.catalogMissing || channel.empty === true)));
 
     const labelOf = (channel) => channel.label || channel.name;
-    const byName = (a, b) => labelOf(a).localeCompare(labelOf(b), "zh-CN", { sensitivity: "base" });
+    const byName = (a, b) => labelOf(a).localeCompare(labelOf(b), "en", { sensitivity: "base" });
     channels.sort(byName);
     if (state.sort === "name") channels.reverse();
     else if (state.sort === "models") channels.sort((a, b) => b.models.length - a.models.length || byName(a, b));
@@ -412,7 +412,7 @@
     const totalModels = channels.reduce((sum, channel) => sum + channelStats(channel).totalModels, 0);
     const totalFree = channels.reduce((sum, channel) => sum + channelStats(channel).totalFree, 0);
     const query = state.channelQuery.trim().toLowerCase();
-    const byName = (a, b) => (a.label || a.name).localeCompare(b.label || b.name, "zh-CN", { sensitivity: "base" });
+    const byName = (a, b) => (a.label || a.name).localeCompare(b.label || b.name, "en", { sensitivity: "base" });
     const ordered = [...channels].sort(byName);
     const visible = ordered.filter((channel) => !query || [channel.id, channel.name, channel.label]
       .some((value) => String(value || "").toLowerCase().includes(query)));
