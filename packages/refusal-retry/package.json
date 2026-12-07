@@ -1,0 +1,13 @@
+{
+  "name": "@magpie-community/middleware-refusal-retry",
+  "version": "0.3.0",
+  "description": "Gateway middleware: when an accumulated streaming reply is a refusal, drop the end event so the client retries itself. Supports chat, anthropic and responses streams.",
+  "type": "module",
+  "files": ["refusal-retry.middleware.js", "README.md", "fixtures/chat-refusal.txt", "fixtures/chat-normal.txt", "refusal-retry.test.mjs"],
+  "keywords": ["magpie", "magpie-middleware", "refusal", "retry", "llm-gateway"],
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/magpie-community/plugins.git", "directory": "packages/refusal-retry" },
+  "magpie": {
+    "middleware": "./refusal-retry.middleware.js"
+  }
+}
