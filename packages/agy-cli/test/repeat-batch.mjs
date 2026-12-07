@@ -3283,7 +3283,11 @@ test("forked session or subagent carrying an ancestor tool_use does not hit conf
 // has an active response" seven times over.
 const SUMMARY_ASK = "Describe your most recent action in 3-5 words. Do not use tools."
 
-test("an AgentSummary beside a running worker is answered in a scope of its own", async () => {
+// plugins#2103 (joslynSmall): the ask followed by a second text part, as the
+// issue's fixture has it ("Synthetic trailing reminder"), went to the
+// worker's scope, and the sub-agent's tool result then got 503 until it was
+// done. Both shapes get the summary's scope.
+for (const [name, after] of [["", []], [", with a text part after its ask (plugins#2103)", [{ type: "text", text: "Synthetic trailing reminder" }]]]) test(`an AgentSummary beside a running worker is answered in a scope of its own${name}`, async () => {
   await withKit({}, async (kit) => {
     let release
     const gate = new Promise((resolve) => { release = resolve })
@@ -3301,7 +3305,7 @@ test("an AgentSummary beside a running worker is answered in a scope of its own"
       await agent.text(`worker got:${result?.result?.content?.[0]?.text || ""}`)
       return { stopReason: "end_turn" }
     }
-    const headers = { "x-magpie-session": "claude:worker-1545", "x-magpie-subagent": "task-1" }
+    const headers = { "x-magpie-session": `claude:worker-1545-${after.length}`, "x-magpie-subagent": "task-1" }
     const opening = baseBody({ system: "worker system", messages: [{ role: "user", content: "WORK on it" }] })
     const turn1 = await readSse(await kit.request(opening, { headers }))
     assert.equal(turn1.stopReason, "tool_use")
@@ -3310,7 +3314,7 @@ test("an AgentSummary beside a running worker is answered in a scope of its own"
     await reading
     const last = resumed.messages.at(-1)
     const summary = { ...resumed, messages: [...resumed.messages.slice(0, -1),
-      { ...last, content: [...last.content, { type: "text", text: SUMMARY_ASK }] }] }
+      { ...last, content: [...last.content, { type: "text", text: SUMMARY_ASK }, ...after] }] }
     const summaryResponse = await kit.request(summary, { headers })
     assert.equal(summaryResponse.status, 200, await summaryResponse.clone().text())
     const parsed = await readSse(summaryResponse)

@@ -90,6 +90,8 @@
   var branchToggle = byId("branchToggle")
   var branchPrefixInput = byId("branchPrefixInput")
   var sanitizeToggle = byId("sanitizeToggle")
+  var shortPromptFallbackToggle = byId("shortPromptFallbackToggle")
+  var shortPromptThresholdInput = byId("shortPromptThresholdInput")
 
   var agentsInput = byId("agentsInput")
   var modelsInput = byId("modelsInput")
@@ -199,6 +201,10 @@
     if (!isFinite(maxChars) || maxChars < 1) maxChars = PRESETS[activePreset].topicMaxChars
     if (maxChars > 200) maxChars = 200
 
+    var shortThreshold = parseInt(shortPromptThresholdInput ? shortPromptThresholdInput.value : "10", 10)
+    if (!isFinite(shortThreshold) || shortThreshold < 1) shortThreshold = 10
+    if (shortThreshold > 200) shortThreshold = 200
+
     return {
       enabled: enabledToggle ? enabledToggle.checked === true : true,
       preset: activePreset,
@@ -212,6 +218,8 @@
       branch: branchToggle ? branchToggle.checked === true : true,
       branchPrefix: branchPrefixInput && branchPrefixInput.value.trim() ? branchPrefixInput.value.trim() : "claude/",
       sanitizeResponse: sanitizeToggle ? sanitizeToggle.checked === true : false,
+      shortPromptFallback: shortPromptFallbackToggle ? shortPromptFallbackToggle.checked === true : false,
+      shortPromptThreshold: shortThreshold,
       agents: parseList(agentsInput ? agentsInput.value : ""),
       models: parseList(modelsInput ? modelsInput.value : ""),
       today: todayInput ? todayInput.value.trim() : "",
@@ -237,6 +245,12 @@
     next.branch = state.branch
     next.branchPrefix = state.branchPrefix
     next.sanitizeResponse = state.sanitizeResponse
+    next.shortPromptFallback = state.shortPromptFallback
+    if (state.shortPromptFallback || state.shortPromptThreshold !== 10) {
+      next.shortPromptThreshold = state.shortPromptThreshold
+    } else {
+      delete next.shortPromptThreshold
+    }
     if (state.agents.length) next.agents = state.agents
     else delete next.agents
     if (state.models.length) next.models = state.models
@@ -297,6 +311,11 @@
     if (branchToggle) branchToggle.checked = opts.branch !== false
     if (branchPrefixInput) branchPrefixInput.value = typeof opts.branchPrefix === "string" && opts.branchPrefix.trim() ? opts.branchPrefix : "claude/"
     if (sanitizeToggle) sanitizeToggle.checked = opts.sanitizeResponse === true
+    if (shortPromptFallbackToggle) shortPromptFallbackToggle.checked = opts.shortPromptFallback === true
+    var shortThreshold = typeof opts.shortPromptThreshold === "number" && isFinite(opts.shortPromptThreshold) && opts.shortPromptThreshold >= 1
+      ? Math.min(200, Math.floor(opts.shortPromptThreshold))
+      : 10
+    if (shortPromptThresholdInput) shortPromptThresholdInput.value = String(shortThreshold)
 
     if (agentsInput) agentsInput.value = Array.isArray(opts.agents) ? opts.agents.join(", ") : ""
     if (modelsInput) modelsInput.value = Array.isArray(opts.models) ? opts.models.join(", ") : ""
@@ -317,6 +336,7 @@
     if (enabledLabel) enabledLabel.textContent = t(state.enabled ? "Enabled" : "Paused")
     if (customPromptNotice) customPromptNotice.hidden = !state.prompt.trim()
     if (branchPrefixInput) branchPrefixInput.disabled = !loaded || saving || !state.branch
+    if (shortPromptThresholdInput) shortPromptThresholdInput.disabled = !loaded || saving || !state.shortPromptFallback
 
     var usesVerb = state.rule.indexOf("{verb}") >= 0
     if (verbsField) verbsField.className = "field" + (usesVerb ? "" : " dimmed")
@@ -373,6 +393,7 @@
     }
     if (resetButton) resetButton.disabled = unavailable
     if (branchPrefixInput) branchPrefixInput.disabled = unavailable || !(branchToggle && branchToggle.checked)
+    if (shortPromptThresholdInput) shortPromptThresholdInput.disabled = unavailable || !(shortPromptFallbackToggle && shortPromptFallbackToggle.checked)
   }
 
   function checkDirty() {
@@ -409,6 +430,8 @@
       branch: true,
       branchPrefix: "claude/",
       sanitizeResponse: false,
+      shortPromptFallback: false,
+      shortPromptThreshold: 10,
       systemIncludes: DEFAULT_SYSTEM_INCLUDES,
       promptIncludes: DEFAULT_PROMPT_INCLUDES,
       prompt: "",
@@ -467,7 +490,7 @@
     enabledToggle, targetDesktopCode, targetClaudeCode, targetCodex, targetDsh, targetDesktopChat,
     ruleInput, dateFormatInput, timezoneOffsetInput, topicLanguageSelect,
     topicMaxCharsInput, verbsInput, branchToggle, branchPrefixInput,
-    sanitizeToggle, agentsInput, modelsInput, todayInput,
+    sanitizeToggle, shortPromptFallbackToggle, shortPromptThresholdInput, agentsInput, modelsInput, todayInput,
     systemIncludesInput, promptIncludesInput, promptInput,
   ]
   for (var i = 0; i < watchInputs.length; i++) {

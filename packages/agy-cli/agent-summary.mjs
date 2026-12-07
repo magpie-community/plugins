@@ -104,29 +104,46 @@ function partsOf(content) {
   return Array.isArray(content) ? content : []
 }
 
+// summaryAskAt is where Claude Code's full-form ask is among a last user
+// message's parts, or -1: a text part whose first line starts with the ask
+// and ends in "Do not use tools.", with nothing after it but text parts. Its
+// last part, as Claude Code 2.1.330 sends it; or followed by text parts, as
+// in joslynSmall's fixture of plugins#2103 (the ask, then a second text part
+// "Synthetic trailing reminder"), which was read as the worker's turn. A tool
+// result, image or document after it, or the ask inside a tool result or
+// quoted mid-text, is not one.
+export function summaryAskAt(content) {
+  if (!Array.isArray(content)) return -1
+  for (let at = content.length - 1; at >= 0; at--) {
+    const text = textPart(content[at])
+    if (text == null) return -1
+    if (text.startsWith(FULL_ASK) && text.split("\n", 1)[0].trim().endsWith(NO_TOOLS)) return at
+  }
+  return -1
+}
+
 // The full form, as Claude Code 2.1.330 sends it (fixtures/claude-2.1.330,
-// agent-progress-*): the last user message's last part is a text part whose
-// first line is the ask, ending in "Do not use tools."; the first message is
-// the user's, holding the task beside the system reminders, as parts or as
-// one string (live streamed requests, plugins#1701). A message that only
-// quotes the ask, a tool result holding it, a string last message, or a task
-// that is the ask itself is not one.
+// agent-progress-*): the last user message holds the ask (summaryAskAt); the
+// first message is the user's, holding the task beside the system reminders,
+// as parts or as one string (live streamed requests, plugins#1701). A
+// message that only quotes the ask, a tool result holding it, a string last
+// message, or a task that is the ask itself is not one. Text after the ask
+// goes into neither the task nor the notes.
 export function fullAgentSummary(body) {
   const messages = body?.messages
   if (!Array.isArray(messages) || !messages.length) return null
   const last = messages.at(-1)
   if (last?.role !== "user" || !Array.isArray(last.content) || !last.content.length) return null
-  const ask = textPart(last.content.at(-1))
-  if (ask == null || !ask.startsWith(FULL_ASK)) return null
-  const firstLine = ask.split("\n", 1)[0].trim()
-  if (!firstLine.endsWith(NO_TOOLS)) return null
+  const askAt = summaryAskAt(last.content)
+  if (askAt < 0) return null
+  const ask = textPart(last.content[askAt])
   if (utf8Bytes(ask) > ASK_MAX_BYTES) return null
   const first = messages[0]
   if (first?.role !== "user") return null
   const fromString = typeof first.content === "string"
   if (!fromString && !Array.isArray(first.content)) return null
-  // with one message, the ask is its last part and the task what is before
-  const firstParts = messages.length === 1 ? first.content.slice(0, -1) : partsOf(first.content)
+  // with one message, the task is what is before the ask
+  const firstParts = messages.length === 1 ? first.content.slice(0, askAt) : partsOf(first.content)
   // a string's reminders, if any, are inline: they are cut out of it below
   const task = firstParts.map(textPart).filter((text) => text != null && (fromString || !isReminder(text)))
     .map(withoutReminders).filter(Boolean).join("\n")

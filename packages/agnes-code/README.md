@@ -41,6 +41,7 @@ products: neither entry replaces the other.
    登录页只给白名单里的 `redirect_uri` 发码：`agnes-code` 只认 `agnes://auth/callback`，`agh-code` 只认 `aghcode://`，而 `agnes-cli*` 才认 `http://127.0.0.1:<port>/auth/callback`。所以插件的回环登录必须用 `client=agnes-cli`；用 `agnes-code` 会被判 `invalidRedirect`，页面当普通登录直接跳首页、永不回调。另外打开链接请直接交给浏览器（或用本插件），别经 `cmd /c start`：URL 里的 `&` 会被 cmd 当命令分隔符，浏览器只会拿到第一段参数，表现和一个错的 client 完全一样。
 2. **读取 Agnes Code 桌面端登录态（仅 Windows）**——本机装有 Agnes Code 桌面版并登录过即可，不用填任何东西。没装/没登录时这一步会给出 [Agnes Code 官网页](https://agnes-ai.com/agnescode) 链接并自动等待：装好登录后自动完成，不用回来点按钮。本机已有数据但读不出来（登录已过期、DPAPI 解不开、会话里没有 accessToken）会直接说明原因，打开桌面端登录或修好后同样自动完成。插件按 Chrome 同款方案解出会话（`Local State` 的 DPAPI 包裹 AES 主密钥 → 解 `code-auth-session.v1` 的 AES-256-GCM），只在本机、当前 Windows 用户下可解，凭据不外传：
    - 会话目录：`%APPDATA%\AgnesCode\`，文件名按端区分：`code-auth-session.v1`（国际站）、`code-auth-session.cn.v1`（国内站，实测 657 字节）。只认这一族文件，别的文件不碰。macOS/Linux 下桌面端解密不可用，会明确提示改用浏览器登录或粘贴。
+   - 新版 2.x（爱思办公）换了存放方式：主密钥在 `%APPDATA%\AgnesCode\electron\Local State`，会话是 `agh\account\<id>.enc`（base64 包着的同一套 v10 帧，同一台机器可存多个账号）。插件先试 1.x 的 `code-auth-session*.v1`，没有再逐个试 2.x 的账号记录，按记录里的 `environment` 归到对应端。过期记录、别端记录、解不开的记录只跳过（不会盖掉同机上的活账号）；`environment` 存在但认不出时只拒绝这一条，没有别的可用账号才报不可信；主密钥只在一条记录都解不开时才重新向 DPAPI 要；缺这个字段时按国际站算（与 1.x 无后缀会话文件同口径）。
    - 会话里的 `bffPublicBaseUrl` 会被读出来并钉死到 `https://*.agnes-ai.cn` / `.com`：它决定这份凭据属于哪一端。会话属于另一端时会直接报错让用户换对应端的登录入口，而不是拿着 token 去打错的域名。
    - 会话 JWT 过期会提示打开 Agnes Code 重新登录后重试（桌面端负责续期）。
 3. **粘贴 accessToken**——从会话里复制 JWT（`eyJ…`）；可选填用户名便于区分账号。
@@ -82,7 +83,7 @@ products: neither entry replaces the other.
 
 ## 每日签到
 
-免费档「每日登录送 600 积分」由服务端随当日会话自动发放，没有领取接口——插件的 `auth.checkin` 每天做一次账号会话活跃（只读请求）并观测发放前后的余额差：涨了记已领取（+600）；没涨**不谎称已签**，如实报「未观测到新发放」（发放可能挂靠桌面端登录）。
+免费档「每日登录送 600 积分」由服务端随当日会话自动发放，没有领取接口——插件的 `auth.checkin` 每天做一次账号会话活跃（只读请求），再按状态轮询余额观测发放（最多 3 次、间隔 800ms，共 ≤2.4s，涨了即收工）：涨了记已领取（`+N`，实测 600）；没涨**不谎称已签**，如实报「未观测到新发放」（发放可能挂靠桌面端登录）。
 
 ## 用量
 

@@ -25,7 +25,7 @@ import { cloakUser, DEFAULT_SLASH_COMMANDS, defuseSlashCommands, hint, outgoing,
 import { modelUsageCursor, modelUsageAfter, sessionDbPath } from "./step-usage.mjs"
 import { IMAGE_MODEL_ID, handleImageFetch, imageModelEntry, imageRoute } from "./image.mjs"
 import { reapOneshotChildren } from "./oneshot-acp.mjs"
-import { agentSummaryMode, agentSummaryRewrite, runAgentSummary } from "./agent-summary.mjs"
+import { agentSummaryMode, agentSummaryRewrite, runAgentSummary, summaryAskAt } from "./agent-summary.mjs"
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { spilledOutput } from "./spilled.mjs"
 import { appGatewayOn as gatewayIn, gatewayFreeDir, usageOnlyDir } from "./gateway-free.mjs"
@@ -8531,16 +8531,22 @@ function foldSplitCalls(body) {
 // (x-magpie-subagent) is one. In the worker's scope
 // it was the worker's conversation, whose response was still running: seven
 // 503 "already has an active response" over ~34s, each try retried
-// (plugins#1545). It gets a scope of its own, beside the worker's.
+// (plugins#1545). It gets a scope of its own, beside the worker's. The ask
+// is the last part, or the full form's ask with only text parts after it
+// (summaryAskAt): a summary with a trailing text part went to the worker's
+// scope, where a sub-agent's tool result then got 503 "already has an active
+// response" until it was done (plugins#2103).
 const AGENT_SUMMARY_SCOPE = "\nagent-summary"
 
 function agentSummaryAsk(body) {
   const last = body?.messages?.at(-1)
   if (last?.role !== "user") return false
   const part = typeof last.content === "string" ? { type: "text", text: last.content } : last.content?.at?.(-1)
-  if (part?.type !== "text" || typeof part.text !== "string") return false
-  const ask = part.text.trim()
-  return ask.startsWith("Describe your ") && ask.includes(" in 3-5 words")
+  if (part?.type === "text" && typeof part.text === "string") {
+    const ask = part.text.trim()
+    if (ask.startsWith("Describe your ") && ask.includes(" in 3-5 words")) return true
+  }
+  return summaryAskAt(last.content) >= 0
 }
 
 // Claude Code appends this template to the main history after a turn. It
