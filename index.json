@@ -7252,10 +7252,109 @@
               }
             }
           }
+        },
+        "0.2.1": {
+          "file": "tgz/magpie-community-middleware-session-title-0.2.1.tgz",
+          "integrity": "sha512-iddnRXa9xRE3tjMvtHW9uEFmWparUzJuETShQQHYBwL0LOkNxyX4HyE1nGFfBTnjuPXW3+16nTb4wfK/b9ukug==",
+          "time": "2026-12-07T03:15:54.084Z",
+          "manifest": {
+            "name": "@magpie-community/middleware-session-title",
+            "version": "0.2.1",
+            "description": "Format automatic session titles across Claude Desktop, Claude Code, Codex, DeepSeek Harness (dsh), and custom clients: presets, custom format lines, verbs, timezone-aware dates, reply sanitization, and a visual settings page",
+            "type": "module",
+            "files": [
+              "session-title.middleware.js",
+              "icon.svg",
+              "page/*.html",
+              "page/*.css",
+              "page/*.js",
+              "page/*.svg",
+              "README.md"
+            ],
+            "keywords": [
+              "magpie",
+              "magpie-middleware",
+              "claude-desktop",
+              "claude-code",
+              "codex",
+              "dsh",
+              "session-title",
+              "naming",
+              "llm-gateway"
+            ],
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/session-title"
+            },
+            "magpie": {
+              "middleware": "./session-title.middleware.js",
+              "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByb2xlPSJpbWciIGFyaWEtbGFiZWw9IlNlc3Npb24gVGl0bGUiPgogIDxyZWN0IHdpZHRoPSI2NCIgaGVpZ2h0PSI2NCIgcng9IjE1IiBmaWxsPSIjMWUyMjJhIi8+CiAgPHBhdGggZD0iTTE0IDIwYTYgNiAwIDAgMSA2LTZoMjRhNiA2IDAgMCAxIDYgNnYxOWE2IDYgMCAwIDEtNiA2SDI5bC05IDZ2LTZhNiA2IDAgMCAxLTYtNlYyMHoiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSI0IiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+CiAgPHBhdGggZD0iTTI1IDI1aDE0TTMyIDI1djExIiBmaWxsPSJub25lIiBzdHJva2U9IiMzOGJkZjgiIHN0cm9rZS13aWR0aD0iNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+Cjwvc3ZnPgo=",
+              "page": {
+                "title": "Session Title",
+                "titles": {
+                  "zh": "会话命名"
+                },
+                "file": "page/index.html",
+                "icon": "page/icon.svg"
+              },
+              "permissions": [],
+              "options": {
+                "enabled": true,
+                "preset": "zh-dated",
+                "targets": [
+                  "claude-desktop-code"
+                ],
+                "rule": "{date} | {verb}丨{topic}",
+                "verbs": [
+                  "调研",
+                  "排查",
+                  "优化",
+                  "开发",
+                  "修复",
+                  "配置",
+                  "部署",
+                  "测试",
+                  "分析",
+                  "整理",
+                  "设计",
+                  "编写",
+                  "审查",
+                  "规划",
+                  "咨询",
+                  "调试",
+                  "迁移",
+                  "备份",
+                  "同步",
+                  "监控",
+                  "评估",
+                  "搭建",
+                  "评审",
+                  "学习",
+                  "讨论",
+                  "使用",
+                  "验证",
+                  "重构",
+                  "采集",
+                  "生成"
+                ],
+                "topicMaxChars": 12,
+                "topicLanguage": "zh",
+                "branch": true,
+                "branchPrefix": "claude/",
+                "dateFormat": "M.D",
+                "sanitizeResponse": false,
+                "shortPromptFallback": false,
+                "prompt": "",
+                "today": ""
+              }
+            }
+          }
         }
       },
-      "latest": "0.2.0",
-      "readme": "# @magpie-community/middleware-session-title\n\nCoding agents ask the model for a short session title when a conversation starts\n(and Claude Desktop Code also asks for a git branch name). Each client sends a\nfixed prompt with the session's opening text and parses a strict output format\nback into the sidebar.\n\nThis middleware rewrites those automatic title requests to a naming rule of your\nown — using built-in presets, a custom format line (`{date}`, `{verb}`,\n`{topic}`), verb lists, timezone-aware dates, examples, or a full prompt\ntemplate — while keeping every client's output contract intact (`<title>` /\n`<branch>` XML, JSON `{\"title\"}`, or plain text).\n\nBy default, only **Claude Desktop · Code** title requests are rewritten (same\ndefault as `0.1.0`). Additional targets (`claude-code`, `codex`, `dsh`,\n`claude-desktop-chat`) and non-streamed reply sanitization (`sanitizeResponse`)\nare opt-in.\n\nIt ships with a visual **Session Title** settings page (live preview, one-click\npresets, target toggles, bilingual EN/ZH following Magpie's language) and leaves\nevery non-matching request and SSE stream untouched.\n\n```sh\nmagpie plugin add @magpie-community/middleware-session-title\n```\n\nIn the app it appears under **Plugins › Discover › Gateway middleware**; once\ninstalled, open its **Session Title** page in the sidebar or click **Options**\nin its Installed row.\n\n## Built-in targets\n\n| Target | Default | Client | Protocols | Output contract |\n| --- | --- | --- | --- | --- |\n| `claude-desktop-code` | **on** | Claude Desktop Code tab | `anthropic` | `<title>` + optional `<branch>` |\n| `claude-code` | off (opt-in) | Claude Code CLI (`generate_session_title`) | `anthropic` | JSON `{\"title\": \"...\"}` (replaces only the title system block; billing & identity blocks stay byte-identical) |\n| `codex` | off (opt-in) | OpenAI Codex CLI / Desktop (`thread_title`) | `responses`, `chat` | JSON `{\"title\": \"...\"}` (leaves `instructions` and `text.format` schema untouched) |\n| `dsh` | off (opt-in) | DeepSeek Harness (`dsh` first-prompt & all-prompts) | `anthropic`, `chat` | Plain single-line title |\n| `claude-desktop-chat` | off (opt-in) | Claude Desktop Chat & Cowork tab | `anthropic` | `<title>` only |\n\nAny other client on any of Magpie's four protocols (`anthropic`, `chat`,\n`responses`, `gemini`) can be matched with `matchers`. Normal tool-bearing\ncoding turns are skipped automatically on `claude-code`, `codex`, and `dsh`.\nThe Responses `instructions` field is never rewritten (including by custom\nmatchers).\n\n> Note on `claude-code`: enabling `claude-code` rewrites its title-generation\n> system block (preserving the billing header and Claude Code identity blocks).\n> Because altering Claude Code requests is a user choice, `claude-code` is off\n> by default.\n\n## Built-in presets\n\n| Preset | Format | Example |\n| --- | --- | --- |\n| `zh-dated` (default) | `{date} \\| {verb}丨{topic}` | `12.3 \\| 排查丨移动端登录按钮失效` |\n| `en-dated` | `{date} \\| {verb}: {topic}` | `12.3 \\| Debug: Mobile login button` |\n| `compact` | `[{verb}] {topic}` | `[Fix] Mobile login button` |\n| `clean-zh` | `{topic}` | `移动端登录按钮失效` |\n| `clean-en` | `{topic}` | `Mobile login button bug` |\n\nWhenever you override `rule`, `verbs`, `topicLanguage`, or `branchPrefix`\nwithout providing explicit `examples`, the middleware synthesizes matching\nexamples automatically so the prompt never contradicts your rule.\n\n## Options\n\nAll options are optional; defaults match `0.1.0`.\n\n| Option | Default | Description |\n| --- | --- | --- |\n| `enabled` | `true` | `false` turns the middleware into a pass-through. |\n| `preset` | `zh-dated` | One of `zh-dated`, `en-dated`, `compact`, `clean-zh`, `clean-en`. Sets default `rule`, `verbs`, `topicMaxChars`, `topicLanguage`, `dateFormat`, and `examples`. |\n| `targets` | `[\"claude-desktop-code\"]` | Built-in targets to rewrite (`claude-desktop-code`, `claude-code`, `codex`, `dsh`, `claude-desktop-chat`). Set `[]` to disable built-ins and use only `matchers`. |\n| `rule` | preset default | Format line. `{date}`/`{today}`, `{verb}`, and `{topic}` are filled or instructed in the prompt. |\n| `verbs` | preset default | Array of allowed `{verb}` strings. |\n| `topicMaxChars` | preset default | Maximum length of `{topic}` in characters (1–200). |\n| `topicLanguage` | preset default | `zh`, `auto` (match description), `en`, or any language name. |\n| `dateFormat` | `M.D` | Tokens: `YYYY`, `YY`, `MM`, `DD`, `M`, `D`. |\n| `timezoneOffset` | local | Fixed UTC offset for `{date}`, e.g. `\"+08:00\"`, `\"-05:00\"`, `\"UTC\"`, or `-5`. Useful when Magpie runs in UTC on a server. |\n| `today` | empty | Fixed date string instead of computing today (for tests or scripts). |\n| `branch` | `true` | Ask for `<branch>` on coding targets that expect one. |\n| `branchPrefix` | `claude/` | Prefix for generated git branch names. |\n| `sanitizeResponse` | `false` (opt-in) | Clean matched **non-streamed (buffered JSON)** replies in `onResponse`: strip stray outer quotes or markdown code fences, flatten newlines, fix full-width `｜` to `丨` when `rule` uses `丨`, cap title at 200 chars, and normalize `<branch>` slugs to lowercase ASCII kebab-case (max 60 chars). **Streamed SSE replies (such as Codex and `dsh` with `stream: true`) are not cleaned**, because Magpie only invokes `onResponse` for non-streamed responses. |\n| `examples` | preset default | `[{description, title, branch?}]`; `{date}`/`{today}` become the formatted date. `[]` omits examples. |\n| `prompt` | empty | Full prompt template replacing the built-in prompt. Single-pass placeholders: `{today}`, `{date}`, `{session_description}`, `{verbs}`, `{topic_max_chars}`, `{date_format}`, `{branch_prefix}`, `{rule}`. Missing description or output contract instructions are appended automatically. |\n| `agents` | `[]` (all) | Limit rewriting to specific Magpie `ctx.agent` values (case-insensitive). |\n| `models` | `[]` (all) | Limit rewriting to specific model prefixes (matched at the start or after `/`). |\n| `protocols` | target default | Override protocols accepted by built-in targets (`anthropic`, `chat`, `responses`, `gemini`). |\n| `matchers` | `[]` | Custom matchers for any client/protocol (see below). |\n| `systemIncludes` | `You write short session titles` | System prompt substring for Claude Desktop targets. |\n| `promptIncludes` | `git branch name for a coding session` | User prompt substring for `claude-desktop-code`. |\n| `maxDescriptionChars` | `0` (unlimited) | Optional surrogate-safe cap on extracted session descriptions (`0` = no cap; positive integer `100`–`20000` truncates safely). |\n\nCLI examples:\n\n```sh\n# Opt in to Claude Code, Codex, and dsh with English dated titles\nmagpie plugin options session-title '{\"preset\":\"en-dated\",\"targets\":[\"claude-desktop-code\",\"claude-code\",\"codex\",\"dsh\"],\"timezoneOffset\":\"+08:00\"}'\n\n# Enable non-streamed reply sanitization for Claude Desktop\nmagpie plugin options session-title '{\"sanitizeResponse\":true}'\n```\n\n## Custom matchers (any protocol)\n\nAdd entries to `matchers` to rewrite title requests from any OpenAI Chat,\nOpenAI Responses, Anthropic Messages, or Gemini client:\n\n```json\n{\n  \"preset\": \"compact\",\n  \"matchers\": [\n    {\n      \"protocol\": \"chat\",\n      \"systemIncludes\": \"Generate a short conversation title\",\n      \"promptIncludes\": \"Conversation:\",\n      \"outputFormat\": \"plain\",\n      \"rewriteSystem\": true\n    }\n  ]\n}\n```\n\nEach matcher supports:\n\n- `protocol`: `\"anthropic\"`, `\"chat\"`, `\"responses\"`, `\"gemini\"`, or `\"any\"` (default `\"any\"`)\n- `systemIncludes` / `promptIncludes`: at least one non-empty substring to match\n- `descriptionTag`: optional XML tag name (e.g. `\"description\"` or `\"session\"`); if omitted, the entire user message is used as the description\n- `outputFormat`: `\"xml\"`, `\"json\"`, or `\"plain\"` (default `\"plain\"`)\n- `branch`: `true` to also request `<branch>` (only when `outputFormat` is `\"xml\"`)\n- `rewriteSystem`: `true` to replace the system block matching `systemIncludes` (requires a non-empty `systemIncludes`; ignored when `systemIncludes` is empty. On Responses, only matching `system`/`developer` items in `input` are rewritten; `instructions` is never modified)\n\n## Changes from 0.1.0\n\nFor a `0.1.0` user who keeps the default options, behavior on Claude Desktop\nCode requests is unchanged (same default target, same prompt wording, no reply\nrewriting, and no description cap). If you already customized `verbs`, `rule`,\n`topicLanguage`, or `branchPrefix` without passing explicit `examples`:\n\n- Built-in examples are now synthesized to match your custom `rule`/`verbs`/\n  `topicLanguage`/`branchPrefix` instead of repeating the default Chinese\n  examples. Pass `examples` explicitly (or `[]`) to pin them.\n- When `verbs` contains entries whose length is not 2 characters (for example\n  English verbs), the prompt now says `these verbs:` instead of\n  `these two-character verbs:`.\n\n## Why `丨` and not `｜`\n\nClaude Desktop syncs automatic titles through its CLI and reads the echo back.\nThat round trip applies Unicode NFKC, folding full-width `｜` (U+FF5C) into\nASCII `|`. U+4E28 `丨` (a CJK vertical stroke, full-width in CJK fonts) survives\nNFKC and keeps the visual spacing intact. With `sanitizeResponse: true`, any\nstray `｜` in a non-streamed reply is also normalized to `丨` when your rule\nuses `丨`.\n\n## Tests\n\n```sh\nHOME=$(mktemp -d) bun test packages/session-title\n```\n\n- `cases.json` runs through `scripts/middleware.mjs` (`check()`), covering real client request shapes across all four protocols, targets, and opt-in `onResponse` sanitization.\n- `session-title.test.mjs` covers 0.1.0 default preservation, opt-in target defaults, presets, example synthesis, placeholder injection safety, timezone math, malformed input fuzzing, immutability, and icon sync.\n- `page.test.mjs` audits the settings page CSP/sandbox compliance and exercises load, edit, preset, preview, reset, save, and EN/ZH localization flows.\n"
+      "latest": "0.2.1",
+      "readme": "# @magpie-community/middleware-session-title\n\nCoding agents ask the model for a short session title when a conversation starts\n(and Claude Desktop Code also asks for a git branch name). Each client sends a\nfixed prompt with the session's opening text and parses a strict output format\nback into the sidebar.\n\nThis middleware rewrites those automatic title requests to a naming rule of your\nown — using built-in presets, a custom format line (`{date}`, `{verb}`,\n`{topic}`), verb lists, timezone-aware dates, examples, or a full prompt\ntemplate — while keeping every client's output contract intact (`<title>` /\n`<branch>` XML, JSON `{\"title\"}`, or plain text).\n\nBy default, only **Claude Desktop · Code** title requests are rewritten (same\ndefault as `0.1.0`). Additional targets (`claude-code`, `codex`, `dsh`,\n`claude-desktop-chat`) and non-streamed reply sanitization (`sanitizeResponse`)\nare opt-in.\n\nIt ships with a visual **Session Title** settings page (live preview, one-click\npresets, target toggles, bilingual EN/ZH following Magpie's language) and leaves\nevery non-matching request and SSE stream untouched.\n\n```sh\nmagpie plugin add @magpie-community/middleware-session-title\n```\n\nIn the app it appears under **Plugins › Discover › Gateway middleware**; once\ninstalled, open its **Session Title** page in the sidebar or click **Options**\nin its Installed row.\n\n## Built-in targets\n\n| Target | Default | Client | Protocols | Output contract |\n| --- | --- | --- | --- | --- |\n| `claude-desktop-code` | **on** | Claude Desktop Code tab | `anthropic` | `<title>` + optional `<branch>` |\n| `claude-code` | off (opt-in) | Claude Code CLI (`generate_session_title`) | `anthropic` | JSON `{\"title\": \"...\"}` (replaces only the title system block; billing & identity blocks stay byte-identical) |\n| `codex` | off (opt-in) | OpenAI Codex CLI / Desktop (`thread_title`) | `responses`, `chat` | JSON `{\"title\": \"...\"}` (leaves `instructions` and `text.format` schema untouched) |\n| `dsh` | off (opt-in) | DeepSeek Harness (`dsh` first-prompt & all-prompts) | `anthropic`, `chat` | Plain single-line title |\n| `claude-desktop-chat` | off (opt-in) | Claude Desktop Chat & Cowork tab | `anthropic` | `<title>` only |\n\nAny other client on any of Magpie's four protocols (`anthropic`, `chat`,\n`responses`, `gemini`) can be matched with `matchers`. Normal tool-bearing\ncoding turns are skipped automatically on `claude-code`, `codex`, and `dsh`.\nThe Responses `instructions` field is never rewritten (including by custom\nmatchers).\n\n> Note on `claude-code`: enabling `claude-code` rewrites its title-generation\n> system block (preserving the billing header and Claude Code identity blocks).\n> Newer Claude Desktop builds (`18.35363+`) also route Code tab auto-titling\n> through this CLI request whenever routed via a custom gateway or when\n> `UserPromptSubmit` hooks are configured. Because altering Claude Code requests\n> is a user choice, `claude-code` is off by default.\n\n## Built-in presets\n\n| Preset | Format | Example |\n| --- | --- | --- |\n| `zh-dated` (default) | `{date} \\| {verb}丨{topic}` | `12.3 \\| 排查丨移动端登录按钮失效` |\n| `en-dated` | `{date} \\| {verb}: {topic}` | `12.3 \\| Debug: Mobile login button` |\n| `compact` | `[{verb}] {topic}` | `[Fix] Mobile login button` |\n| `clean-zh` | `{topic}` | `移动端登录按钮失效` |\n| `clean-en` | `{topic}` | `Mobile login button bug` |\n\nWhenever you override `rule`, `verbs`, `topicLanguage`, or `branchPrefix`\nwithout providing explicit `examples`, the middleware synthesizes matching\nexamples automatically so the prompt never contradicts your rule.\n\n## Options\n\nAll options are optional; defaults match `0.1.0`.\n\n| Option | Default | Description |\n| --- | --- | --- |\n| `enabled` | `true` | `false` turns the middleware into a pass-through. |\n| `preset` | `zh-dated` | One of `zh-dated`, `en-dated`, `compact`, `clean-zh`, `clean-en`. Sets default `rule`, `verbs`, `topicMaxChars`, `topicLanguage`, `dateFormat`, and `examples`. |\n| `targets` | `[\"claude-desktop-code\"]` | Built-in targets to rewrite (`claude-desktop-code`, `claude-code`, `codex`, `dsh`, `claude-desktop-chat`). Set `[]` to disable built-ins and use only `matchers`. |\n| `rule` | preset default | Format line. `{date}`/`{today}`, `{verb}`, and `{topic}` are filled or instructed in the prompt. |\n| `verbs` | preset default | Array of allowed `{verb}` strings. |\n| `topicMaxChars` | preset default | Maximum length of `{topic}` in characters (1–200). |\n| `topicLanguage` | preset default | `zh`, `auto` (match description), `en`, or any language name. |\n| `dateFormat` | `M.D` | Tokens: `YYYY`, `YY`, `MM`, `DD`, `M`, `D`. |\n| `timezoneOffset` | local | Fixed UTC offset for `{date}`, e.g. `\"+08:00\"`, `\"-05:00\"`, `\"UTC\"`, or `-5`. Useful when Magpie runs in UTC on a server. |\n| `today` | empty | Fixed date string instead of computing today (for tests or scripts). |\n| `branch` | `true` | Ask for `<branch>` on coding targets that expect one. |\n| `branchPrefix` | `claude/` | Prefix for generated git branch names. |\n| `sanitizeResponse` | `false` (opt-in) | Clean matched **non-streamed (buffered JSON)** replies in `onResponse`: strip stray outer quotes or markdown code fences, flatten newlines, fix full-width `｜` to `丨` when `rule` uses `丨`, cap title at 200 chars, and normalize `<branch>` slugs to lowercase ASCII kebab-case (max 60 chars). **Streamed SSE replies (such as Codex and `dsh` with `stream: true`) are not cleaned**, because Magpie only invokes `onResponse` for non-streamed responses. |\n| `shortPromptFallback` | `false` (opt-in) | Claude Code CLI skips automatic title generation when the opening message is shorter than 10 characters (e.g. `\"hi\"` / `\"你好\"`), so no title request reaches Magpie. When enabled, if an Anthropic conversation's opening user message has trimmed human text shorter than `shortPromptThreshold` and `shortPromptTool` is available (directly in `tools` or listed as a deferred tool via `ToolSearch`), appends a `<system-reminder>` to `messages[0]` instructing the model to call `shortPromptTool` once using your naming rule. Keyed strictly on the opening message (and frozen session date when present in context, never wall-clock time) so `messages[0]`, `system`, and `tools` stay byte-identical across every turn without invalidating the prompt cache. |\n| `shortPromptThreshold` | `10` | Minimum opening message length (1–200 chars); prompts strictly shorter than this trigger `shortPromptFallback`. Matches Claude Code CLI's 10-character minimum. |\n| `shortPromptTool` | `mcp__ccd_session_mgmt__set_session_title` | Tool name checked and referenced by `shortPromptFallback`. |\n| `examples` | preset default | `[{description, title, branch?}]`; `{date}`/`{today}` become the formatted date. `[]` omits examples. |\n| `prompt` | empty | Full prompt template replacing the built-in prompt. Single-pass placeholders: `{today}`, `{date}`, `{session_description}`, `{verbs}`, `{topic_max_chars}`, `{date_format}`, `{branch_prefix}`, `{rule}`. Missing description or output contract instructions are appended automatically. |\n| `agents` | `[]` (all) | Limit rewriting to specific Magpie `ctx.agent` values (case-insensitive). |\n| `models` | `[]` (all) | Limit rewriting to specific model prefixes (matched at the start or after `/`). |\n| `protocols` | target default | Override protocols accepted by built-in targets (`anthropic`, `chat`, `responses`, `gemini`). |\n| `matchers` | `[]` | Custom matchers for any client/protocol (see below). |\n| `systemIncludes` | `You write short session titles` | System prompt substring for Claude Desktop targets. |\n| `promptIncludes` | `git branch name for a coding session` | User prompt substring for `claude-desktop-code`. |\n| `maxDescriptionChars` | `0` (unlimited) | Optional surrogate-safe cap on extracted session descriptions (`0` = no cap; positive integer `100`–`20000` truncates safely). |\n\nCLI examples:\n\n```sh\n# Opt in to Claude Code, Codex, and dsh with English dated titles\nmagpie plugin options session-title '{\"preset\":\"en-dated\",\"targets\":[\"claude-desktop-code\",\"claude-code\",\"codex\",\"dsh\"],\"timezoneOffset\":\"+08:00\"}'\n\n# Enable non-streamed reply sanitization for Claude Desktop\nmagpie plugin options session-title '{\"sanitizeResponse\":true}'\n```\n\n## Custom matchers (any protocol)\n\nAdd entries to `matchers` to rewrite title requests from any OpenAI Chat,\nOpenAI Responses, Anthropic Messages, or Gemini client:\n\n```json\n{\n  \"preset\": \"compact\",\n  \"matchers\": [\n    {\n      \"protocol\": \"chat\",\n      \"systemIncludes\": \"Generate a short conversation title\",\n      \"promptIncludes\": \"Conversation:\",\n      \"outputFormat\": \"plain\",\n      \"rewriteSystem\": true\n    }\n  ]\n}\n```\n\nEach matcher supports:\n\n- `protocol`: `\"anthropic\"`, `\"chat\"`, `\"responses\"`, `\"gemini\"`, or `\"any\"` (default `\"any\"`)\n- `systemIncludes` / `promptIncludes`: at least one non-empty substring to match\n- `descriptionTag`: optional XML tag name (e.g. `\"description\"` or `\"session\"`); if omitted, the entire user message is used as the description\n- `outputFormat`: `\"xml\"`, `\"json\"`, or `\"plain\"` (default `\"plain\"`)\n- `branch`: `true` to also request `<branch>` (only when `outputFormat` is `\"xml\"`)\n- `rewriteSystem`: `true` to replace the system block matching `systemIncludes` (requires a non-empty `systemIncludes`; ignored when `systemIncludes` is empty. On Responses, only matching `system`/`developer` items in `input` are rewritten; `instructions` is never modified)\n\n## Changes from 0.1.0\n\nFor a `0.1.0` user who keeps the default options, behavior on Claude Desktop\nCode requests is unchanged (same default target, same prompt wording, no reply\nrewriting, and no description cap). If you already customized `verbs`, `rule`,\n`topicLanguage`, or `branchPrefix` without passing explicit `examples`:\n\n- Built-in examples are now synthesized to match your custom `rule`/`verbs`/\n  `topicLanguage`/`branchPrefix` instead of repeating the default Chinese\n  examples. Pass `examples` explicitly (or `[]`) to pin them.\n- When `verbs` contains entries whose length is not 2 characters (for example\n  English verbs), the prompt now says `these verbs:` instead of\n  `these two-character verbs:`.\n\n## Why `丨` and not `｜`\n\nClaude Desktop syncs automatic titles through its CLI and reads the echo back.\nThat round trip applies Unicode NFKC, folding full-width `｜` (U+FF5C) into\nASCII `|`. U+4E28 `丨` (a CJK vertical stroke, full-width in CJK fonts) survives\nNFKC and keeps the visual spacing intact. With `sanitizeResponse: true`, any\nstray `｜` in a non-streamed reply is also normalized to `丨` when your rule\nuses `丨`.\n\n## Tests\n\n```sh\nHOME=$(mktemp -d) bun test packages/session-title\n```\n\n- `cases.json` runs through `scripts/middleware.mjs` (`check()`), covering real client request shapes across all four protocols, targets, and opt-in `onResponse` sanitization.\n- `session-title.test.mjs` covers 0.1.0 default preservation, opt-in target defaults, presets, example synthesis, placeholder injection safety, timezone math, malformed input fuzzing, immutability, and icon sync.\n- `page.test.mjs` audits the settings page CSP/sandbox compliance and exercises load, edit, preset, preview, reset, save, and EN/ZH localization flows.\n"
     },
     "@magpie-community/middleware-system-prompt": {
       "versions": {
@@ -7951,10 +8050,53 @@
               "directory": "packages/agnes-code"
             }
           }
+        },
+        "0.3.3": {
+          "file": "tgz/magpie-community-opencode-agnes-code-auth-0.3.3.tgz",
+          "integrity": "sha512-SWZnCfiSNHq+JMlC2JwZK+rRYUbkwihxuMcaSErg4ecd6Xyf+HXMmv1wrlhi8x3LUc1WdTFVFTmqaXNzaSIeig==",
+          "time": "2026-12-07T03:15:53.375Z",
+          "manifest": {
+            "name": "@magpie-community/opencode-agnes-code-auth",
+            "version": "0.3.3",
+            "description": "Agnes Code sign-in (browser loopback and the desktop session) as an OpenCode/magpie provider, for both the international and the China site: OpenAI-compatible chat gateway, live model catalog, daily check-in and points balance",
+            "type": "module",
+            "main": "./opencode.mjs",
+            "exports": {
+              ".": "./opencode2.mjs"
+            },
+            "files": [
+              "index.mjs",
+              "opencode.mjs",
+              "opencode2.mjs",
+              "README.md",
+              "LICENSE"
+            ],
+            "keywords": [
+              "opencode",
+              "opencode-plugin",
+              "magpie",
+              "agnes",
+              "agnes-code",
+              "agnes-code-cn"
+            ],
+            "license": "MIT",
+            "scripts": {
+              "test": "node --test"
+            },
+            "magpie": {
+              "icon": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAALDSURBVFhHvZffS5NRGMffP6D6Q7rq3fp9o4F43n4JXQhqXQRdKFpExTISisKKCBJndJGY/YAuJr1nk9jKzCVubsOtSdOoRZFY+1E5F5W4re2Jc9rGds7rrHZ8H/gwON/nvM/3nOfAeCSpJHY2WNfLCu6Ukeo1IHXRoGAQAlITMsIeA1JNpEZpzWIY6627DAqOc5sFIytqzIhwLVdcVnCaTV4zEE4VTWxV7Bv0ODmLjHB0Y41lnUR6zoq6gVSTRB8cK+jHJLmBpIagD0hNSNxilWzfb4Pu3iCcvODlNC2EG7g7FIZC/I0J4QZsT+aKBi72vOB0FuEG0EEHYMcHGLSEYds+G6ezCDdA2NEwDC1HnbB5j5XTWIQbaD/rhsVvKdqCji43p7MINUCu//uPNGQyWWqgse0Zl8MizIBxNwbnZIQWJr/ZXI62gs1jEWbg+q0QLb6QWIbLfdMQjS9xOVoIMdB2xlW89nPX/HD/4VvwBT9zeVpUbeDQMSf8XMrQ4u6pGG1FIPQVhh6953K1qMrA4RPjkMy/eHL1dc122ndiiLSEzdeiooGm9jFurYCp2wfLqV+0eDabg+PnPfQ/YMIXpWsj4x/hjiUM5tuz3N5SKhoYHpmDKzemy9bqWxzw+Pk8LVKIS+Yg1cwDM2XrrqkY1DXZue+WUtGA/+UXyOUAvIE4/ZMZc0cglT91IUpPSPr/5l2SrvcOzHDf02JVAysFMdJ11c/tuXnvFdVbO12cpkVFA32Ds2xdGp5AHBpbR7l8AnkLqXQWDhx5ymlaVDSwZa8VevpD9OpHJz5B/4PX0Nyx8sMkkDas1vdSJKEDyD8iK3hBohOLhqgPqpsYOM0L+mCsx6fy86AaY8W1RlZwhA4mdDRDuFbv0WyTotaUz4fEBMJRLlkw5ORc8UKQKyHjEplYyAtlN/8vf76luknPi9eej986sOvbZw1S8QAAAABJRU5ErkJggg==",
+              "maxConcurrency": 4
+            },
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/agnes-code"
+            }
+          }
         }
       },
-      "latest": "0.3.2",
-      "readme": "# @magpie-community/opencode-agnes-code-auth\n\n把 **Agnes Code** 的账号额度接入 [magpie](https://usemagpie.ai/) 与 [OpenCode](https://opencode.ai/)：直连云端 OpenAI 兼容网关，agent 以 `agnes-code/<model>`（国内站 `agnes-code-cn/<model>`）使用它的模型；支持「每日登录送积分」自动观测与积分余额显示。\n\n双端：国际站 `.agnes-ai.com`（供应商 id `agnes-code`）与国内站 `.agnes-ai.cn`（供应商 id `agnes-code-cn`）各一个 id。两站账号体系与后端都不互通，国内站 token 打国际站一律 401，所以不做「按账号猜域名」。\n\n## 与 `agnes`（Agnes AI 国际版）的区别\n\nAgnes 在 registry 里有两个入口，都保留（[#614](https://github.com/magpie-community/plugins/issues/614)）：\n\n| | 本包（`agnes-code`） | [agnes](../agnes)（`agnes`） |\n| --- | --- | --- |\n| 登录 | 读 Agnes **Code 桌面端**已保存的会话（Windows，DPAPI + safeStorage），或粘贴 `accessToken` | 在 Chrome 里登录 Agnes AI 国际版网页（agnes-ai.com），不需要桌面端 |\n| 服务 | Agnes Code 编码产品：`api-agnes-code.agnes-ai.com/v1`（chat completions，编码模型目录） | Agnes AI 国际版的文本模型、Token/Agent Plan 用量与美元余额 |\n| 每日额度 | 本产品的每日积分（`api/v2/subscription/credits-balance`） | 该产品自己的套餐与余额读数 |\n| 平台 | 桌面端解密仅 Windows，其余平台走粘贴 | 有 Chrome 即可 |\n\n两者是 Agnes 同一个账号体系下的**两个不同产品**：各自读各自产品的余额读数，装的模型与端点也不同，装两个不会重复也不会互相替代。\n\nEnglish: two entries serve Agnes. This one reuses the Agnes Code desktop's\nsaved session (Windows) or a pasted `accessToken` and calls the Agnes Code\ngateway; the `agnes` entry signs in to Agnes AI international in Chrome and\nmeters that product's plans and USD balance. Same account system, different\nproducts: neither entry replaces the other.\n\n## 双端：两个供应商 id\n\n| | `agnes-code`（国际站） | `agnes-code-cn`（国内站） |\n| --- | --- | --- |\n| 登录页 | `app.agnes-ai.com/login`（Google / Apple） | `app.agnes-ai.cn/login`（微信扫码等） |\n| BFF / 模型 | `api-agnes-code.agnes-ai.com` | `api-agnes-code.agnes-ai.cn` |\n| 积分 | `api-agnes-code.agnes-ai.com/api/v2/subscription/credits-balance` | `api-agnes-code.agnes-ai.cn/api/v2/subscription/credits-balance` |\n\n安装两个包各登录一次即可并存；agent 里按 `<id>/<model>` 选。两端账号不互通，一个端的 token 拿到另一端会明确报 `401`，插件不会把凭据发去错的域名。\n\n## 登录什么\n\n三种方式（登录时三选一）：\n\n1. **浏览器登录（推荐，三平台）**——点一下就打开该站的登录页，本地 `127.0.0.1:<随机端口>` 起一个回调监听，登录成功后自动换票完成，不需要桌面端、不需要密码，因此也没有「错密码反复重试被锁号」的风险。协议细节见下节。窗口没自动弹出时把上面给的链接手动打开即可。\n   登录页只给白名单里的 `redirect_uri` 发码：`agnes-code` 只认 `agnes://auth/callback`，`agh-code` 只认 `aghcode://`，而 `agnes-cli*` 才认 `http://127.0.0.1:<port>/auth/callback`。所以插件的回环登录必须用 `client=agnes-cli`；用 `agnes-code` 会被判 `invalidRedirect`，页面当普通登录直接跳首页、永不回调。另外打开链接请直接交给浏览器（或用本插件），别经 `cmd /c start`：URL 里的 `&` 会被 cmd 当命令分隔符，浏览器只会拿到第一段参数，表现和一个错的 client 完全一样。\n2. **读取 Agnes Code 桌面端登录态（仅 Windows）**——本机装有 Agnes Code 桌面版并登录过即可，不用填任何东西。没装/没登录时这一步会给出 [Agnes Code 官网页](https://agnes-ai.com/agnescode) 链接并自动等待：装好登录后自动完成，不用回来点按钮。本机已有数据但读不出来（登录已过期、DPAPI 解不开、会话里没有 accessToken）会直接说明原因，打开桌面端登录或修好后同样自动完成。插件按 Chrome 同款方案解出会话（`Local State` 的 DPAPI 包裹 AES 主密钥 → 解 `code-auth-session.v1` 的 AES-256-GCM），只在本机、当前 Windows 用户下可解，凭据不外传：\n   - 会话目录：`%APPDATA%\\AgnesCode\\`，文件名按端区分：`code-auth-session.v1`（国际站）、`code-auth-session.cn.v1`（国内站，实测 657 字节）。只认这一族文件，别的文件不碰。macOS/Linux 下桌面端解密不可用，会明确提示改用浏览器登录或粘贴。\n   - 新版 2.x（爱思办公）换了存放方式：主密钥在 `%APPDATA%\\AgnesCode\\electron\\Local State`，会话是 `agh\\account\\<id>.enc`（base64 包着的同一套 v10 帧，同一台机器可存多个账号）。插件先试 1.x 的 `code-auth-session*.v1`，没有再逐个试 2.x 的账号记录，按记录里的 `environment` 归到对应端。过期记录、别端记录只跳过（不会盖掉同机上的活账号）；`environment` 存在但认不出时按不可信拒绝；缺这个字段时按国际站算（与 1.x 无后缀会话文件同口径）。\n   - 会话里的 `bffPublicBaseUrl` 会被读出来并钉死到 `https://*.agnes-ai.cn` / `.com`：它决定这份凭据属于哪一端。会话属于另一端时会直接报错让用户换对应端的登录入口，而不是拿着 token 去打错的域名。\n   - 会话 JWT 过期会提示打开 Agnes Code 重新登录后重试（桌面端负责续期）。\n3. **粘贴 accessToken**——从会话里复制 JWT（`eyJ…`）；可选填用户名便于区分账号。\n\n## 浏览器登录协议\n\n```\n打开  {loginUrl}?client=agnes-cli&redirect_uri=http://127.0.0.1:<port>/auth/callback&state=<uuid>\n页面  POST {code,state} 回本地（跨域：OPTIONS 预检必须回 Access-Control-Allow-Origin；GET query 兜底）\n换票  POST {bffBase}/api/v1/code/auth/exchange-code\n      headers: origin=<登录页 origin>、x-platform: 1、content-type: json\n      body:    {code, redirect_uri, state, client_id:\"agnes-cli\"}（被拒则再按 agnes-code 重试一次）\n      成功 = body.code 为 \"000000\" 或 \"0\"，token 在 data.access_token\n```\n\n`origin` 头与 `x-platform` 缺一不可（BFF 会校验）；`state` 必须比对，`code` 为空直接拒。回调监听在登录结束后关闭，超时 3 分钟。\n\n每个账号登录一次即得一个 magpie 账号，可多账号故障切换。凭据保存在 magpie 的 `plugin-auth.json`（权限 600），不上传。\n\n## 模型\n\n供应商 id `agnes-code`（国际站）/ `agnes-code-cn`（国内站）。目录**按账号实时拉取**（`GET {bffBase}/v1/models`，读取不计费，两端各拉自己那份）。2026-11 实测国际站目录：\n\n| modelId | context | 备注 |\n| --- | --- | --- |\n| `agnes-3.0-flash` | 512k | 免费，思考 |\n| `agnes-2.5-flash` | 512k | 免费，思考 |\n| `agnes-2.5-pro` | 512k | 免费，思考 |\n| `gpt-6.1-sol` | 1M | 会员 |\n| `gpt-6-astra` | 1M | 会员 |\n| `grok-4.7` | 500k | 会员 |\n| `claude-opus-5-5` | 1M | 会员 |\n| `deepseek-v4.1-flash` | 1M | 会员，思考 |\n| `deepseek-v4-pro` | 1M | 会员，思考 |\n| `glm-5.3` | 1M | 会员 |\n| `kimi-k3` | 1M | 会员 |\n\n带 `thinking_toggle` 的模型标为推理模型；会员专属模型照常列出，免费账号调用会得到上游透明的 403（`subscription_required`），不影响登录态。\n\n## 每日签到\n\n免费档「每日登录送 600 积分」由服务端随当日会话自动发放，没有领取接口——插件的 `auth.checkin` 每天做一次账号会话活跃（只读请求），再按状态轮询余额观测发放（最多 3 次、间隔 800ms，共 ≤2.4s，涨了即收工）：涨了记已领取（`+N`，实测 600）；没涨**不谎称已签**，如实报「未观测到新发放」（发放可能挂靠桌面端登录）。\n\n## 用量\n\n显示真实积分余额（`GET /api/v2/subscription/credits-balance`，读取不计费）：积分总额、限时积分、永久积分（有则显示）。401/403 会把账号标记为需要重新登录。\n\n## 协议与上游\n\n- 模型调用：`POST https://api-agnes-code.agnes-ai.com/v1/chat/completions`（OpenAI chat 协议，`Authorization: Bearer <accessToken>`，思考在 `reasoning_content`）；国内站换成 `api-agnes-code.agnes-ai.cn`。\n- 模型目录：`GET https://api-agnes-code.agnes-ai.com/v1/models`；国内站 `.cn`。\n- 积分：`GET https://api-agnes-code.agnes-ai.com/api/v2/subscription/credits-balance`；国内站 `.cn`（实测两端 bff 域都直接答 401 而不是 404，所以主路径用 bff 域，`api.agnes-ai.*` 只作兜底）。\n\n## 风险提示\n\n非官方集成，凭据与协议来自桌面客户端逆向，上游随时可能变更；共享登录态的自动化使用可能违反 Agnes Code 服务条款，账号风险自担。请勿用于批量/滥用场景。\n\n## 安装与开发\n\n```\nmagpie plugin add @magpie-community/opencode-agnes-code-auth\nmagpie plugin login agnes-code              # 国际站：浏览器登录 / 读桌面端 / 粘贴 token\nmagpie plugin login agnes-code-cn           # 国内站：浏览器登录（微信扫码等）/ 粘贴 token\nmagpie provider test agnes-code agnes-3.0-flash\n```\n\n本地改包后先在自己的副本里试装（不覆盖市场版）：\n\n```\nmagpie plugin add ./packages/agnes-code\n```\n\n测试（零依赖，Node ≥18 或 Bun）：\n\n```\nnpm test          # = node --test\n# 或 bun test\n```\n"
+      "latest": "0.3.3",
+      "readme": "# @magpie-community/opencode-agnes-code-auth\n\n把 **Agnes Code** 的账号额度接入 [magpie](https://usemagpie.ai/) 与 [OpenCode](https://opencode.ai/)：直连云端 OpenAI 兼容网关，agent 以 `agnes-code/<model>`（国内站 `agnes-code-cn/<model>`）使用它的模型；支持「每日登录送积分」自动观测与积分余额显示。\n\n双端：国际站 `.agnes-ai.com`（供应商 id `agnes-code`）与国内站 `.agnes-ai.cn`（供应商 id `agnes-code-cn`）各一个 id。两站账号体系与后端都不互通，国内站 token 打国际站一律 401，所以不做「按账号猜域名」。\n\n## 与 `agnes`（Agnes AI 国际版）的区别\n\nAgnes 在 registry 里有两个入口，都保留（[#614](https://github.com/magpie-community/plugins/issues/614)）：\n\n| | 本包（`agnes-code`） | [agnes](../agnes)（`agnes`） |\n| --- | --- | --- |\n| 登录 | 读 Agnes **Code 桌面端**已保存的会话（Windows，DPAPI + safeStorage），或粘贴 `accessToken` | 在 Chrome 里登录 Agnes AI 国际版网页（agnes-ai.com），不需要桌面端 |\n| 服务 | Agnes Code 编码产品：`api-agnes-code.agnes-ai.com/v1`（chat completions，编码模型目录） | Agnes AI 国际版的文本模型、Token/Agent Plan 用量与美元余额 |\n| 每日额度 | 本产品的每日积分（`api/v2/subscription/credits-balance`） | 该产品自己的套餐与余额读数 |\n| 平台 | 桌面端解密仅 Windows，其余平台走粘贴 | 有 Chrome 即可 |\n\n两者是 Agnes 同一个账号体系下的**两个不同产品**：各自读各自产品的余额读数，装的模型与端点也不同，装两个不会重复也不会互相替代。\n\nEnglish: two entries serve Agnes. This one reuses the Agnes Code desktop's\nsaved session (Windows) or a pasted `accessToken` and calls the Agnes Code\ngateway; the `agnes` entry signs in to Agnes AI international in Chrome and\nmeters that product's plans and USD balance. Same account system, different\nproducts: neither entry replaces the other.\n\n## 双端：两个供应商 id\n\n| | `agnes-code`（国际站） | `agnes-code-cn`（国内站） |\n| --- | --- | --- |\n| 登录页 | `app.agnes-ai.com/login`（Google / Apple） | `app.agnes-ai.cn/login`（微信扫码等） |\n| BFF / 模型 | `api-agnes-code.agnes-ai.com` | `api-agnes-code.agnes-ai.cn` |\n| 积分 | `api-agnes-code.agnes-ai.com/api/v2/subscription/credits-balance` | `api-agnes-code.agnes-ai.cn/api/v2/subscription/credits-balance` |\n\n安装两个包各登录一次即可并存；agent 里按 `<id>/<model>` 选。两端账号不互通，一个端的 token 拿到另一端会明确报 `401`，插件不会把凭据发去错的域名。\n\n## 登录什么\n\n三种方式（登录时三选一）：\n\n1. **浏览器登录（推荐，三平台）**——点一下就打开该站的登录页，本地 `127.0.0.1:<随机端口>` 起一个回调监听，登录成功后自动换票完成，不需要桌面端、不需要密码，因此也没有「错密码反复重试被锁号」的风险。协议细节见下节。窗口没自动弹出时把上面给的链接手动打开即可。\n   登录页只给白名单里的 `redirect_uri` 发码：`agnes-code` 只认 `agnes://auth/callback`，`agh-code` 只认 `aghcode://`，而 `agnes-cli*` 才认 `http://127.0.0.1:<port>/auth/callback`。所以插件的回环登录必须用 `client=agnes-cli`；用 `agnes-code` 会被判 `invalidRedirect`，页面当普通登录直接跳首页、永不回调。另外打开链接请直接交给浏览器（或用本插件），别经 `cmd /c start`：URL 里的 `&` 会被 cmd 当命令分隔符，浏览器只会拿到第一段参数，表现和一个错的 client 完全一样。\n2. **读取 Agnes Code 桌面端登录态（仅 Windows）**——本机装有 Agnes Code 桌面版并登录过即可，不用填任何东西。没装/没登录时这一步会给出 [Agnes Code 官网页](https://agnes-ai.com/agnescode) 链接并自动等待：装好登录后自动完成，不用回来点按钮。本机已有数据但读不出来（登录已过期、DPAPI 解不开、会话里没有 accessToken）会直接说明原因，打开桌面端登录或修好后同样自动完成。插件按 Chrome 同款方案解出会话（`Local State` 的 DPAPI 包裹 AES 主密钥 → 解 `code-auth-session.v1` 的 AES-256-GCM），只在本机、当前 Windows 用户下可解，凭据不外传：\n   - 会话目录：`%APPDATA%\\AgnesCode\\`，文件名按端区分：`code-auth-session.v1`（国际站）、`code-auth-session.cn.v1`（国内站，实测 657 字节）。只认这一族文件，别的文件不碰。macOS/Linux 下桌面端解密不可用，会明确提示改用浏览器登录或粘贴。\n   - 新版 2.x（爱思办公）换了存放方式：主密钥在 `%APPDATA%\\AgnesCode\\electron\\Local State`，会话是 `agh\\account\\<id>.enc`（base64 包着的同一套 v10 帧，同一台机器可存多个账号）。插件先试 1.x 的 `code-auth-session*.v1`，没有再逐个试 2.x 的账号记录，按记录里的 `environment` 归到对应端。过期记录、别端记录、解不开的记录只跳过（不会盖掉同机上的活账号）；`environment` 存在但认不出时只拒绝这一条，没有别的可用账号才报不可信；主密钥只在一条记录都解不开时才重新向 DPAPI 要；缺这个字段时按国际站算（与 1.x 无后缀会话文件同口径）。\n   - 会话里的 `bffPublicBaseUrl` 会被读出来并钉死到 `https://*.agnes-ai.cn` / `.com`：它决定这份凭据属于哪一端。会话属于另一端时会直接报错让用户换对应端的登录入口，而不是拿着 token 去打错的域名。\n   - 会话 JWT 过期会提示打开 Agnes Code 重新登录后重试（桌面端负责续期）。\n3. **粘贴 accessToken**——从会话里复制 JWT（`eyJ…`）；可选填用户名便于区分账号。\n\n## 浏览器登录协议\n\n```\n打开  {loginUrl}?client=agnes-cli&redirect_uri=http://127.0.0.1:<port>/auth/callback&state=<uuid>\n页面  POST {code,state} 回本地（跨域：OPTIONS 预检必须回 Access-Control-Allow-Origin；GET query 兜底）\n换票  POST {bffBase}/api/v1/code/auth/exchange-code\n      headers: origin=<登录页 origin>、x-platform: 1、content-type: json\n      body:    {code, redirect_uri, state, client_id:\"agnes-cli\"}（被拒则再按 agnes-code 重试一次）\n      成功 = body.code 为 \"000000\" 或 \"0\"，token 在 data.access_token\n```\n\n`origin` 头与 `x-platform` 缺一不可（BFF 会校验）；`state` 必须比对，`code` 为空直接拒。回调监听在登录结束后关闭，超时 3 分钟。\n\n每个账号登录一次即得一个 magpie 账号，可多账号故障切换。凭据保存在 magpie 的 `plugin-auth.json`（权限 600），不上传。\n\n## 模型\n\n供应商 id `agnes-code`（国际站）/ `agnes-code-cn`（国内站）。目录**按账号实时拉取**（`GET {bffBase}/v1/models`，读取不计费，两端各拉自己那份）。2026-11 实测国际站目录：\n\n| modelId | context | 备注 |\n| --- | --- | --- |\n| `agnes-3.0-flash` | 512k | 免费，思考 |\n| `agnes-2.5-flash` | 512k | 免费，思考 |\n| `agnes-2.5-pro` | 512k | 免费，思考 |\n| `gpt-6.1-sol` | 1M | 会员 |\n| `gpt-6-astra` | 1M | 会员 |\n| `grok-4.7` | 500k | 会员 |\n| `claude-opus-5-5` | 1M | 会员 |\n| `deepseek-v4.1-flash` | 1M | 会员，思考 |\n| `deepseek-v4-pro` | 1M | 会员，思考 |\n| `glm-5.3` | 1M | 会员 |\n| `kimi-k3` | 1M | 会员 |\n\n带 `thinking_toggle` 的模型标为推理模型；会员专属模型照常列出，免费账号调用会得到上游透明的 403（`subscription_required`），不影响登录态。\n\n## 每日签到\n\n免费档「每日登录送 600 积分」由服务端随当日会话自动发放，没有领取接口——插件的 `auth.checkin` 每天做一次账号会话活跃（只读请求），再按状态轮询余额观测发放（最多 3 次、间隔 800ms，共 ≤2.4s，涨了即收工）：涨了记已领取（`+N`，实测 600）；没涨**不谎称已签**，如实报「未观测到新发放」（发放可能挂靠桌面端登录）。\n\n## 用量\n\n显示真实积分余额（`GET /api/v2/subscription/credits-balance`，读取不计费）：积分总额、限时积分、永久积分（有则显示）。401/403 会把账号标记为需要重新登录。\n\n## 协议与上游\n\n- 模型调用：`POST https://api-agnes-code.agnes-ai.com/v1/chat/completions`（OpenAI chat 协议，`Authorization: Bearer <accessToken>`，思考在 `reasoning_content`）；国内站换成 `api-agnes-code.agnes-ai.cn`。\n- 模型目录：`GET https://api-agnes-code.agnes-ai.com/v1/models`；国内站 `.cn`。\n- 积分：`GET https://api-agnes-code.agnes-ai.com/api/v2/subscription/credits-balance`；国内站 `.cn`（实测两端 bff 域都直接答 401 而不是 404，所以主路径用 bff 域，`api.agnes-ai.*` 只作兜底）。\n\n## 风险提示\n\n非官方集成，凭据与协议来自桌面客户端逆向，上游随时可能变更；共享登录态的自动化使用可能违反 Agnes Code 服务条款，账号风险自担。请勿用于批量/滥用场景。\n\n## 安装与开发\n\n```\nmagpie plugin add @magpie-community/opencode-agnes-code-auth\nmagpie plugin login agnes-code              # 国际站：浏览器登录 / 读桌面端 / 粘贴 token\nmagpie plugin login agnes-code-cn           # 国内站：浏览器登录（微信扫码等）/ 粘贴 token\nmagpie provider test agnes-code agnes-3.0-flash\n```\n\n本地改包后先在自己的副本里试装（不覆盖市场版）：\n\n```\nmagpie plugin add ./packages/agnes-code\n```\n\n测试（零依赖，Node ≥18 或 Bun）：\n\n```\nnpm test          # = node --test\n# 或 bun test\n```\n"
     },
     "@magpie-community/opencode-agy-cli-auth": {
       "versions": {
@@ -45242,9 +45384,65 @@
               "maxConcurrency": 8
             }
           }
+        },
+        "0.1.10": {
+          "file": "tgz/magpie-community-opencode-mistral-vibe-auth-0.1.10.tgz",
+          "integrity": "sha512-vtLwCZWMkUFDYbB3ve3G72bEETuME516L6dDLZ4ixjl3c63f2zxhoBZLL6ZZJS1zF49yiR3uU5W70ZzWPZh+YA==",
+          "time": "2026-12-07T03:15:53.729Z",
+          "manifest": {
+            "name": "@magpie-community/opencode-mistral-vibe-auth",
+            "version": "0.1.10",
+            "description": "Magpie/OpenCode model provider for a Mistral Le Chat plan's Vibe allowance, through Mistral's own Vibe harness over the Agent Client Protocol (vibe-acp)",
+            "type": "module",
+            "main": "./opencode.mjs",
+            "exports": {
+              ".": "./opencode2.mjs"
+            },
+            "files": [
+              "index.mjs",
+              "relay.mjs",
+              "anthropic.mjs",
+              "acp.mjs",
+              "mcp-server.mjs",
+              "platform.mjs",
+              "install.mjs",
+              "signin.mjs",
+              "usage.mjs",
+              "opencode.mjs",
+              "opencode2.mjs",
+              "README.md",
+              "README.en.md",
+              "LICENSE",
+              "NOTICE.md"
+            ],
+            "keywords": [
+              "magpie",
+              "magpie-plugin",
+              "opencode",
+              "opencode-plugin",
+              "mistral",
+              "vibe",
+              "acp"
+            ],
+            "license": "MIT",
+            "repository": {
+              "type": "git",
+              "url": "git+https://github.com/magpie-community/plugins.git",
+              "directory": "packages/mistral-vibe"
+            },
+            "scripts": {
+              "test": "bun test"
+            },
+            "engines": {
+              "magpie": ">=0.1.4246"
+            },
+            "magpie": {
+              "maxConcurrency": 8
+            }
+          }
         }
       },
-      "latest": "0.1.9",
+      "latest": "0.1.10",
       "readme": "# Mistral Vibe\n\n用 Le Chat 套餐（Pro、Team、Student）里的 Vibe 额度，在任意 Agent 里使用 Mistral 的模型。\n\n请求由 Mistral 自己的 Vibe 通过 ACP（`vibe-acp`）发出，本插件自己不向 Mistral 发模型请求（唯一自己发的是卡片读取套餐账单，和 Vibe CLI 读的一样）。Mistral 的说法是：通过 ACP 在第三方工具里使用 Mistral 的 harness 是允许的。所以从 12-01 起，用量照样算在套餐的 Vibe 额度里，不算 API 额度。\n\n## 使用\n\n1. 在 magpie 的「插件」页安装 Mistral Vibe。\n2. 在「提供方」里添加 Mistral Vibe，点「使用 Mistral 登录」，在浏览器里登录并选工作区。也可以粘贴在 console.mistral.ai 上生成的 Vibe 密钥。\n3. 本机没有 `vibe-acp` 时，登录会自动把 Mistral 发布的 vibe-acp 3.2.0 装到插件自己的目录。已经用 `uv tool install mistral-vibe` 装过的，会优先用那一份。\n\n账号卡片显示套餐本月的 Vibe 额度。\n\n## 说明\n\n- 每个对话在自己的 `vibe-acp` 里运行，用的是插件自己的 Vibe 目录，不读也不改你的 `~/.vibe` 和系统钥匙串。\n- Vibe 的提示缓存跟着会话走，所以 Agent 的对话在最后一条消息后保留 `vibe-acp` 一小时，一次性的请求（生成标题、补全建议）保留十分钟。同时超过八个对话时，先让出一次性的请求。不接着上一轮的请求（比如 Claude Code 自动模式的审查请求，每次都整段重发）会把同一个会话回退到开头再整段发进去，会话不变，和上一次相同的开头都能命中缓存。Agent 带上自己的会话时（Claude Code 经 magpie 会带），同一会话、同一子 Agent、同一系统提示的请求不论第一条消息是什么都算一个对话，所以审查请求在整个 Claude Code 会话里只用一个会话。从对话历史分出去的旁路请求（补全建议、压缩、`/btw`）接着主对话的会话发，主对话的下一条消息来时会话回退到旁路请求之前，这条消息仍然只发它自己。为了拿到回退要用的消息 id，插件对 vibe-acp 自称 Mistral 的 VS Code 扩展。必须开新会话的对话（magpie 或插件重启、工具变了）这第一条消息只有 Vibe 自己的系统提示能命中缓存。\n- Agent 的工具以 MCP 的形式交给 Vibe。Vibe 每次调用工具前都会询问，插件把这个询问转成 `tool_use` 交回 Agent，拿到结果后同一轮继续。\n- Vibe 不会为对话生成标题，不保存会话记录，也不向 Mistral 发送它的使用和工具事件（Vibe 自带的遥测开关已关闭）。\n- Vibe 不会在提交里加 \"Co-Authored-By: Mistral Vibe\"（它的 `include_commit_signature` 已关闭），提交怎么署名由智能体自己的设置决定。\n- 模型：账号的 Vibe 模型目录里有的（视套餐而定，包括 DeepSeek V4.1 Flash、GLM 5.3 等）；Vibe 第一次对话后几秒下载好目录，在那之前是 Mistral Medium 3.5 和 Mistral Large 4。\n"
     },
     "@magpie-community/opencode-mobook-auth": {
