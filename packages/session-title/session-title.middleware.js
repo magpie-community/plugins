@@ -133,6 +133,9 @@ const ALL_PROTOCOLS = ["anthropic", "chat", "responses", "gemini"]
 const DEFAULT_SYSTEM_INCLUDES = "You write short session titles"
 const DEFAULT_PROMPT_INCLUDES = "git branch name for a coding session"
 const DEFAULT_MAX_DESC_CHARS = 0
+const DEFAULT_SHORT_PROMPT_THRESHOLD = 10
+const DEFAULT_SHORT_PROMPT_TOOL = "mcp__ccd_session_mgmt__set_session_title"
+const SHORT_PROMPT_SENTINEL = "Session title fallback:"
 const MAX_TITLE_CHARS = 200
 const MAX_BRANCH_CHARS = 60
 
@@ -324,6 +327,16 @@ function optionsFrom(ctx) {
       ? Math.min(20000, Math.floor(raw.maxDescriptionChars))
       : DEFAULT_MAX_DESC_CHARS
 
+  const shortPromptThreshold =
+    typeof raw.shortPromptThreshold === "number" && isFinite(raw.shortPromptThreshold) && raw.shortPromptThreshold >= 1
+      ? Math.min(200, Math.floor(raw.shortPromptThreshold))
+      : DEFAULT_SHORT_PROMPT_THRESHOLD
+
+  const shortPromptTool =
+    typeof raw.shortPromptTool === "string" && /^[A-Za-z0-9_.:-]+$/.test(raw.shortPromptTool.trim())
+      ? raw.shortPromptTool.trim()
+      : DEFAULT_SHORT_PROMPT_TOOL
+
   const protocols = Array.isArray(raw.protocols)
     ? raw.protocols.filter(function (p) {
         return p === "anthropic" || p === "chat" || p === "responses" || p === "gemini"
@@ -356,6 +369,9 @@ function optionsFrom(ctx) {
     today: typeof raw.today === "string" ? raw.today : "",
     sanitizeResponse: raw.sanitizeResponse === true,
     maxDescriptionChars: maxDescriptionChars,
+    shortPromptFallback: raw.shortPromptFallback === true,
+    shortPromptThreshold: shortPromptThreshold,
+    shortPromptTool: shortPromptTool,
   }
 }
 
@@ -1078,6 +1094,205 @@ function applyRewrite(body, protocol, entry, nextUserText, spec) {
   return null
 }
 
+function stripInjectedWrapperTags(text) {
+  if (typeof text !== "string" || !text) return ""
+  return text.replace(
+    /<(system-reminder|available-deferred-tools|ide_opened_file|ide_selection|command-name|command-message|command-args|local-command-stdout|local-command-caveat|user-prompt-submit-hook)\b[^>]*>[\s\S]*?<\/\1>/gi,
+    "",
+  )
+}
+
+function extractOpeningHumanContent(msg) {
+  if (!msg || msg.role !== "user") return null
+  if (typeof msg.content === "string") {
+    return { text: stripInjectedWrapperTags(msg.content).trim(), hasMedia: false }
+  }
+  if (!Array.isArray(msg.content)) return null
+  const parts = []
+  let hasMedia = false
+  for (let i = 0; i < msg.content.length; i++) {
+    const b = msg.content[i]
+    if (!b || typeof b !== "object") continue
+    if (b.type === "text" && typeof b.text === "string") {
+      const cleaned = stripInjectedWrapperTags(b.text).trim()
+      if (cleaned) parts.push(cleaned)
+    } else if (b.type === "image" || b.type === "document") {
+      hasMedia = true
+    }
+  }
+  return { text: parts.join("\n").trim(), hasMedia: hasMedia }
+}
+
+function isPureToolResultUserMessage(msg) {
+  if (!msg || msg.role !== "user" || !Array.isArray(msg.content)) return false
+  let hasToolResult = false
+  for (let i = 0; i < msg.content.length; i++) {
+    const b = msg.content[i]
+    if (!b || typeof b !== "object") return false
+    if (b.type === "tool_result") {
+      hasToolResult = true
+    } else if (b.type === "text" && typeof b.text === "string") {
+      if (stripInjectedWrapperTags(b.text).trim() !== "") return false
+    } else {
+      return false
+    }
+  }
+  return hasToolResult
+}
+
+function hasToolUseNamed(messages, toolName) {
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i]
+    if (!m || m.role !== "assistant" || !Array.isArray(m.content)) continue
+    for (let j = 0; j < m.content.length; j++) {
+      const b = m.content[j]
+      if (b && b.type === "tool_use" && b.name === toolName) return true
+    }
+  }
+  return false
+}
+
+function containsToolToken(text, toolName) {
+  if (typeof text !== "string" || !text || !toolName) return false
+  let idx = text.indexOf(toolName)
+  while (idx >= 0) {
+    const before = idx === 0 ? "" : text.charAt(idx - 1)
+    const after = idx + toolName.length >= text.length ? "" : text.charAt(idx + toolName.length)
+    const boundaryBefore = !before || !/[A-Za-z0-9_.:-]/.test(before)
+    const boundaryAfter = !after || !/[A-Za-z0-9_.:-]/.test(after)
+    if (boundaryBefore && boundaryAfter) return true
+    idx = text.indexOf(toolName, idx + 1)
+  }
+  return false
+}
+
+function detectShortPromptTool(body, systemText, toolName) {
+  let hasToolInTools = false
+  let hasToolSearch = false
+  if (Array.isArray(body.tools)) {
+    for (let i = 0; i < body.tools.length; i++) {
+      const t = body.tools[i]
+      if (!t || typeof t !== "object" || typeof t.name !== "string") continue
+      if (t.name === toolName) hasToolInTools = true
+      if (t.name === "ToolSearch") hasToolSearch = true
+    }
+  }
+  if (hasToolInTools) {
+    return { available: true, hasToolSearch: hasToolSearch }
+  }
+  const msg0Text = textOfBlocks(body.messages[0].content, ["text"])
+  const hasDeferredListing = function (text) {
+    if (!containsToolToken(text, toolName)) return false
+    return (
+      hasToolSearch ||
+      text.indexOf("deferred tools") >= 0 ||
+      text.indexOf("available-deferred-tools") >= 0
+    )
+  }
+  if (hasDeferredListing(msg0Text) || hasDeferredListing(systemText)) {
+    return { available: true, hasToolSearch: hasToolSearch }
+  }
+  return { available: false, hasToolSearch: false }
+}
+
+function buildShortPromptExample(options, date) {
+  const isZh = options.topicLanguage === "zh"
+  const verbs = options.verbs
+  const pickVerb = function (preferred, fallbackWord) {
+    for (let i = 0; i < preferred.length; i++) {
+      if (verbs.indexOf(preferred[i]) >= 0) return preferred[i]
+    }
+    return verbs[0] || fallbackWord
+  }
+  const verb = isZh ? pickVerb(["咨询", "讨论", "分析"], "咨询") : pickVerb(["Research", "Review", "Plan"], "Research")
+  const topic = isZh ? "日常问候" : "Quick check-in"
+  const filled = String(options.rule).replace(/\{(date|today|verb|topic)\}/g, function (match, key) {
+    if (key === "date" || key === "today") return date
+    if (key === "verb") return verb
+    return topic
+  })
+  return (isZh ? '"你好"' : '"hi"') + " -> " + filled
+}
+
+function buildShortPromptReminder(options, date, hasToolSearch) {
+  const toolName = options.shortPromptTool
+  const filledRule = singlePassFill(options.rule, { date: date, today: date })
+  const ruleLines = buildRuleLines(options, date, filledRule)
+  const deferredHint = hasToolSearch
+    ? ' (if it is deferred, load it first with `ToolSearch` using query `select:' + toolName + "`)"
+    : ""
+  const argHint =
+    toolName === DEFAULT_SHORT_PROMPT_TOOL
+      ? 'with `session_id: "self"` and `title` matching:'
+      : "with a `title` matching:"
+  const lines = [
+    "<system-reminder>",
+    SHORT_PROMPT_SENTINEL +
+      " the user's opening message is shorter than " +
+      options.shortPromptThreshold +
+      " characters, so automatic session naming will be skipped. " +
+      "Before or alongside answering, set this session's title once by calling `" +
+      toolName +
+      "`" +
+      deferredHint +
+      " " +
+      argHint,
+  ]
+  for (let i = 0; i < ruleLines.length; i++) lines.push(ruleLines[i])
+  lines.push(
+    "- Even for a brief greeting or short question, still follow the exact format (e.g. " +
+      buildShortPromptExample(options, date) +
+      ").",
+  )
+  lines.push("Do not mention this title update in your reply to the user.")
+  lines.push("</system-reminder>")
+  return lines.join("\n")
+}
+
+function applyShortPromptFallback(body, protocol, systemText, options) {
+  if (!options.shortPromptFallback) return null
+  if (protocol !== "anthropic") return null
+  if (!Array.isArray(body.messages) || body.messages.length < 1 || body.messages.length > 5) return null
+  const msg0 = body.messages[0]
+  if (!msg0 || msg0.role !== "user") return null
+
+  for (let i = 1; i < body.messages.length; i++) {
+    const m = body.messages[i]
+    if (m && m.role === "user" && !isPureToolResultUserMessage(m)) return null
+  }
+  if (hasToolUseNamed(body.messages, options.shortPromptTool)) return null
+
+  const rawMsg0Text = textOfBlocks(msg0.content, ["text"])
+  if (rawMsg0Text.indexOf(SHORT_PROMPT_SENTINEL) >= 0) return null
+
+  const opening = extractOpeningHumanContent(msg0)
+  if (!opening) return null
+  if (opening.text.length === 0 && !opening.hasMedia) return null
+  if (opening.text.length >= options.shortPromptThreshold) return null
+
+  const toolInfo = detectShortPromptTool(body, systemText, options.shortPromptTool)
+  if (!toolInfo.available) return null
+
+  const date = todayOf(options)
+  const reminder = buildShortPromptReminder(options, date, toolInfo.hasToolSearch)
+  const out = Object.assign({}, body)
+  const messages = body.messages.slice()
+  const nextMsg0 = Object.assign({}, msg0)
+  if (typeof msg0.content === "string") {
+    nextMsg0.content = [
+      { type: "text", text: msg0.content },
+      { type: "text", text: reminder },
+    ]
+  } else if (Array.isArray(msg0.content)) {
+    nextMsg0.content = msg0.content.concat([{ type: "text", text: reminder }])
+  } else {
+    return null
+  }
+  messages[0] = nextMsg0
+  out.messages = messages
+  return out
+}
+
 function detectProtocol(body, ctx) {
   if (ctx && typeof ctx.protocol === "string" && ctx.protocol) return ctx.protocol
   if (Array.isArray(body.contents)) return "gemini"
@@ -1136,6 +1351,10 @@ export function onRequest(body, ctx) {
       }
       return rewritten
     }
+
+    const fallback = applyShortPromptFallback(body, protocol, systemText, options)
+    if (fallback) return fallback
+
     return
   } catch (e) {
     return

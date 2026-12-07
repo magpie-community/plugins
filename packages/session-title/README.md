@@ -46,8 +46,10 @@ matchers).
 
 > Note on `claude-code`: enabling `claude-code` rewrites its title-generation
 > system block (preserving the billing header and Claude Code identity blocks).
-> Because altering Claude Code requests is a user choice, `claude-code` is off
-> by default.
+> Newer Claude Desktop builds (`18.35363+`) also route Code tab auto-titling
+> through this CLI request whenever routed via a custom gateway or when
+> `UserPromptSubmit` hooks are configured. Because altering Claude Code requests
+> is a user choice, `claude-code` is off by default.
 
 ## Built-in presets
 
@@ -82,6 +84,9 @@ All options are optional; defaults match `0.1.0`.
 | `branch` | `true` | Ask for `<branch>` on coding targets that expect one. |
 | `branchPrefix` | `claude/` | Prefix for generated git branch names. |
 | `sanitizeResponse` | `false` (opt-in) | Clean matched **non-streamed (buffered JSON)** replies in `onResponse`: strip stray outer quotes or markdown code fences, flatten newlines, fix full-width `｜` to `丨` when `rule` uses `丨`, cap title at 200 chars, and normalize `<branch>` slugs to lowercase ASCII kebab-case (max 60 chars). **Streamed SSE replies (such as Codex and `dsh` with `stream: true`) are not cleaned**, because Magpie only invokes `onResponse` for non-streamed responses. |
+| `shortPromptFallback` | `false` (opt-in) | Claude Code CLI skips automatic title generation when the opening message is shorter than 10 characters (e.g. `"hi"` / `"你好"`), so no title request reaches Magpie. When enabled, if an opening Anthropic conversation turn has trimmed human text shorter than `shortPromptThreshold` and `shortPromptTool` is available (directly in `tools` or listed as a deferred tool via `ToolSearch`), appends a one-turn `<system-reminder>` telling the model to call `shortPromptTool` once using your naming rule. Stops immediately once the tool has been called or on turn 2+, and leaves `system` and `tools` untouched so prompt caching stays intact. |
+| `shortPromptThreshold` | `10` | Minimum opening message length (1–200 chars); prompts strictly shorter than this trigger `shortPromptFallback`. Matches Claude Code CLI's 10-character minimum. |
+| `shortPromptTool` | `mcp__ccd_session_mgmt__set_session_title` | Tool name checked and referenced by `shortPromptFallback`. |
 | `examples` | preset default | `[{description, title, branch?}]`; `{date}`/`{today}` become the formatted date. `[]` omits examples. |
 | `prompt` | empty | Full prompt template replacing the built-in prompt. Single-pass placeholders: `{today}`, `{date}`, `{session_description}`, `{verbs}`, `{topic_max_chars}`, `{date_format}`, `{branch_prefix}`, `{rule}`. Missing description or output contract instructions are appended automatically. |
 | `agents` | `[]` (all) | Limit rewriting to specific Magpie `ctx.agent` values (case-insensitive). |
