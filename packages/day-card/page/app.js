@@ -504,8 +504,9 @@
       const span = state.span;
       const params = { date: date || "", tz: zone };
       if (span !== "day") {
-        // a week or a month ends on a date, so today's is worked out here
-        const end = date || state.day?.today || new Date().toLocaleDateString("en-CA");
+        // a week or a month ends on a date: today's is magpie's, in the
+        // zone it cuts its days in, which may not be this frame's
+        const end = date || state.day?.today || (await magpie.read("usage:day", { date: "", tz: zone })).today;
         params.date = end;
         params.from = V.spanFrom(span, end);
       }
