@@ -424,9 +424,10 @@ test("prefers Magpie provider marks and resolves custom file icons without fetch
   const fixture = customFixture([
     { id: "inline", name: "Inline", icon: inline, models: [{ id: "m1", rate: 1 }] },
     { id: "custom", name: "Custom", icon: "zcode", models: [{ id: "m1", rate: 1 }] },
+    { id: "preferred", name: "Preferred", icon: "data:image/png;base64,cHJlZmVycmVk", models: [{ id: "m1", rate: 1 }] },
     { id: "remote", name: "Remote", icon: "https://example.com/logo.png", models: [{ id: "m1", rate: 1 }] },
     { id: "named", name: "Named", icon: "zcode", models: [{ id: "m1", rate: 1 }] },
-  ], { providers: [{ id: "custom", name: "Custom", icon: "file:1acced0492a72369.png", models: ["m1"] }], groups: [] });
+  ], { providers: [{ id: "custom", name: "Custom", icon: "file:1acced0492a72369.png", models: ["m1"] }, { id: "preferred", name: "Preferred", icon: "file:1acced0492a72369.png", models: ["m1"] }], groups: [] });
   try {
     fs.mkdirSync(path.join(fixture.dir, "icons"));
     fs.writeFileSync(path.join(fixture.dir, "icons", "1acced0492a72369.png"), "host-mark");
@@ -434,6 +435,7 @@ test("prefers Magpie provider marks and resolves custom file icons without fetch
     const channels = Object.fromEntries(data.channels.map((channel) => [channel.id, channel]));
     assert.equal(channels.inline.icon, inline);
     assert.equal(channels.custom.icon, "data:image/png;base64,aG9zdC1tYXJr");
+    assert.equal(channels.preferred.icon, "data:image/png;base64,cHJlZmVycmVk");
     assert.equal(channels.remote.icon, "");
     assert.equal(channels.named.icon, "");
   } finally {

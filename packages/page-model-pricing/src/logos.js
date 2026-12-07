@@ -28,7 +28,12 @@ export function resolveProviderIcon(value, dir) {
   const name = icon.slice(5);
   if (!/^[a-f0-9]{12,64}\.(?:svg|png|webp|jpe?g|gif)$/i.test(name)) return "";
   try {
-    return imageData(fs.readFileSync(path.join(dir, "icons", name)), path.extname(name).slice(1).toLowerCase());
+    const root = fs.realpathSync(path.join(dir, "icons"));
+    const file = fs.realpathSync(path.join(root, name));
+    if (path.dirname(file) !== root) return "";
+    const stat = fs.statSync(file);
+    if (!stat.isFile() || stat.size > MAX_BYTES) return "";
+    return imageData(fs.readFileSync(file), path.extname(name).slice(1).toLowerCase());
   } catch {
     return "";
   }
