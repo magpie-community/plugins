@@ -68,6 +68,7 @@ Each `config set` command saves only the setting you specify. Other settings can
 ## Privacy & Data Model
 
 - **Strict Magpie boundary**: The service and hooks verify that plugin storage stays separate from Magpie’s host and configuration directories. Local credentials live only in `MAGPIE_MULTI_USAGE_GITHUB_TOKEN` or `0600` `<dataDir>/credentials.json`, and the plugin web UI binds strictly to `127.0.0.1`. See the [data directory rules](docs/configuration.md#data-directory-datadir).
+- **Read-only gateway hooks**: Magpie invokes `hooks.mjs` on every gateway reply; the hook ignores the reply content completely and only schedules a debounced background usage sync.
 - **Sanitized relay snapshots**: Only aggregate counters (`calls`, `errors`, `excludedForwarded`, `input`, `output`, `cacheRead`, `cacheWrite`, `cost`) and dimension labels (`model`, `agent`, `provider`) are committed per device — never prompts, responses, headers, keys, or IPs:
 
 ```text

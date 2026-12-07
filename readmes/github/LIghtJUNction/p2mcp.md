@@ -59,8 +59,12 @@ To run from source, use `cargo run --locked -- -c p2mcp.example.toml` with Rust 
 Install the [p2mcp plugin](contrib/magpie) from GitHub.
 
 ```bash
-magpie plugin add github:LIghtJUNction/p2mcp#v0.1.15
+magpie plugin add github:LIghtJUNction/p2mcp#main
 ```
+
+This tracks the current plugin on `main`. To keep a particular revision, replace `main` with its full commit SHA. Re-run `magpie plugin add` with the desired reference to update this plugin; some Magpie versions update every plugin when `plugin update` is used, even with a package name.
+
+For annotated Git tags, Bun may record the tag object's SHA while Magpie compares the commit it points to. If Magpie reports different hashes after a successful update, install the desired commit SHA or `#main` explicitly. For example, the `v0.1.15` tag object `5160e80` points to commit `0df59c4`; both identify the same release. Clearing the package cache is unnecessary.
 
 1. In Magpie, open **Providers → p2mcp** and choose **Import local virtual models**. The models appear in Magpie's model picker. After changing the p2mcp configuration, use **Fetch models** on the provider page to refresh the list.
 2. In **Usage → p2mcp**, click **Open configuration file** to open the TOML file with your system's default application. This requires a Magpie version that supports plugin card actions, such as v0.1.5840. The plugin uses `xdg-open` on Linux and `open` on macOS.

@@ -1,106 +1,108 @@
 # magpie-modelscope-videogen
 
-把魔搭（ModelScope）的免费/魔粒视频生成能力接进 [Magpie](https://github.com/MisonL/magpie-plugin-msmoli)（OpenCode 生态），在对话里直接做文生视频、首帧图生视频、首尾帧插值、魔粒估价与 LoRA/Checkpoint 检索。
+[English](README.md) | [简体中文](README.zh-CN.md)
 
-## 支持的模型
+Bring ModelScope's free and magicube video generation capabilities into [Magpie](https://github.com/MisonL/magpie-plugin-msmoli) (the OpenCode ecosystem). Generate videos from text or images, interpolate between first and last frames, estimate magicube costs, and search for LoRAs and Checkpoints directly in chat.
 
-| 模型 ID | 输入模式 | 特点 |
+## Supported models
+
+| Model ID | Input modes | Highlights |
 | --- | --- | --- |
-| `minimax-h3` | 文生视频 / 图生视频 / 首尾帧 | 默认 t2v 模型，支持 LoRA 推理加速（4 步）与自定义采样步数 |
-| `ltx-2.3` | 文生视频 / 图生视频 / 首尾帧 | 轻量快速，适合分镜草稿与高频迭代 |
-| `wan2.2-i2v-a14b` | 图生视频 | 默认 i2v 模型，支持自定义 Checkpoint / LoRA / VAE |
-| `wan2.2-ti2v-5b` | 文生视频 / 图生视频 | WAN 2.2 5B 轻量文/图生视频 |
-| `wan2.2-t2v-a14b` | 文生视频 | WAN 2.2 14B 文生视频 |
-| `wan2.1-flf2v-14b` | 首尾帧 / 图生视频 | 默认 flf2v 模型，适合镜头衔接 |
-| `wan2.1-i2v-14b` | 图生视频 | WAN 2.1 14B 图生视频 |
-| `wan2.1-t2v-14b` | 文生视频 | WAN 2.1 14B 文生视频 |
-| `wan2.1-t2v-1.3b` | 文生视频 | WAN 2.1 1.3B 快速文生视频 |
+| `minimax-h3` | Text-to-video / image-to-video / first-and-last-frame | Default text-to-video model; supports LoRA acceleration (4 steps) and custom sampling steps |
+| `ltx-2.3` | Text-to-video / image-to-video / first-and-last-frame | Lightweight and fast, suitable for storyboards and rapid iteration |
+| `wan2.2-i2v-a14b` | Image-to-video | Default image-to-video model; supports custom Checkpoint, LoRA, and VAE |
+| `wan2.2-ti2v-5b` | Text-to-video / image-to-video | Lightweight WAN 2.2 5B text and image generation |
+| `wan2.2-t2v-a14b` | Text-to-video | WAN 2.2 14B text-to-video |
+| `wan2.1-flf2v-14b` | First-and-last-frame / image-to-video | Default first-and-last-frame model, suitable for shot transitions |
+| `wan2.1-i2v-14b` | Image-to-video | WAN 2.1 14B image-to-video |
+| `wan2.1-t2v-14b` | Text-to-video | WAN 2.1 14B text-to-video |
+| `wan2.1-t2v-1.3b` | Text-to-video | Fast WAN 2.1 1.3B text-to-video |
 
-实际可用参数范围（分辨率、时长、是否支持首尾帧）以运行时 `videogen_get_models` 返回为准。
+For current limits such as resolution, duration, and first/last-frame support, see the runtime response from `videogen_get_models`.
 
-## 为什么需要本地服务 + 无头 Chrome？
+## Why a local service and headless Chrome?
 
-魔搭 AIGC 视频生成目前没有开放推理 API，只能通过已登录的浏览器会话提交与轮询；而单个视频通常需要几分钟才能出片，远超 Magpie 单次工具调用的超时上限。
+ModelScope AIGC video generation does not currently provide an inference API. Requests and status checks must use a signed-in browser session, and a video often takes several minutes to generate—longer than Magpie's single-tool-call timeout.
 
-因此这个插件拆成两部分协同工作：
+The plugin therefore has two cooperating parts:
 
-1. **本地 Python 服务（`magpie-wan-service`）**：默认绑定在 `127.0.0.1:8765`，常驻后台负责无头 Chrome 会话保活、任务排队、SQLite 持久化与成品下载。
-2. **Magpie 插件（`index.mjs`）**：把生成、查状态、下成品、估价、搜 LoRA 等能力暴露为 14 个 `videogen_*` 工具，提交任务后立刻返回任务 ID，不阻塞对话，出片后主动提醒。
+1. **Local Python service (`magpie-videogen-service`)**: binds to `127.0.0.1:8765` by default, launches headless Chrome only when a job, login, or quote needs it, queues jobs, persists state in SQLite, and downloads results. Idle sessions are reaped automatically.
+2. **Magpie plugin (`index.mjs`)**: exposes 15 `videogen_*` tools for generation, status checks, downloads, estimates, account refresh, and LoRA search. A submission immediately returns a job ID, so the conversation is not blocked while generation runs.
 
-登录时只会短暂弹出一个 Chrome 窗口让你完成短信/滑块验证码，验证通过后自动关闭并切回后台无头模式，不需要手动复制 Cookie。
+Logging in briefly opens a Chrome window for SMS or slider verification. After verification, the window closes and the service returns to headless mode; there is no need to copy cookies manually.
 
-## 3 步快速开始
+## Quick start in 3 steps
 
-环境要求：Node.js 20+、Python 3.11+、本机已安装 Chrome / Chromium。
+Requirements: Node.js 20+, Python 3.11+, and Chrome or Chromium installed locally.
 
-### 第 1 步：安装并初始化本地服务
+### Step 1: Install and initialize the local service
 
 ```bash
-# 克隆仓库并安装 Python 服务
+# Clone the repository and install the Python service
 git clone https://github.com/tviber/magpie-modelscope-videogen.git
 cd magpie-modelscope-videogen
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e .
 
-# 创建允许读取图片的目录并生成启动片段，然后自检环境
-magpie-wan-service init --media-dir ~/Pictures/wan-inputs
-magpie-wan-service doctor
+# Create an image directory, generate startup instructions, and check the environment
+magpie-videogen-service init --media-dir ~/videogen-inputs
+magpie-videogen-service doctor
 ```
 
-确认 `doctor` 全部通过后，启动本地服务（按 `init` 输出的环境变量运行）：
+After `doctor` passes, start the local service using the environment variables printed by `init`:
 
 ```bash
-export WAN_MEDIA_ROOTS=~/Pictures/wan-inputs
-magpie-wan-service
+export VIDEOGEN_MEDIA_ROOTS=~/videogen-inputs
+magpie-videogen-service
 ```
 
-### 第 2 步：在 Magpie 中安装插件
+### Step 2: Install the plugin in Magpie
 
 ```bash
-magpie plugin add /你的本地路径/magpie-modelscope-videogen
-# 或安装已发布的包名：
+magpie plugin add /path/to/your/local/magpie-modelscope-videogen
+# Or install the published package name:
 # magpie plugin add magpie-modelscope-videogen
 ```
 
-### 第 3 步：登录魔搭账号
+### Step 3: Sign in to your ModelScope account
 
-打开 Magpie 设置中的 **ModelScope VideoGen**，点击 **登录新账号**：
+In Magpie settings, open **ModelScope VideoGen** and click **Log in to a new account**:
 
-1. 插件会自动拉起一个 Chrome 登录窗口；
-2. 完成魔搭的短信和拖动验证码；
-3. 验证成功后窗口自动关闭，账号状态与可用魔粒余额会直接显示在 Magpie 中。
+1. The plugin opens a Chrome login window.
+2. Complete ModelScope's SMS and slider verification.
+3. After verification, the window closes and the account status and available magicube balance appear in Magpie.
 
-如果有多账号，可以重复点击 **登录新账号** 添加，默认开启 **VideoGen 均衡负载**（优先用剩余魔粒最多、队列最短的账号）。
+To add multiple accounts, repeat **Log in to a new account**. **Balanced VideoGen routing** is enabled by default; it prioritizes accounts with more remaining magicubes and shorter queues.
 
-## 在对话里怎么用
+## Using it in chat
 
-直接用自然语言告诉 Magpie 即可，常见用法：
+Tell Magpie what you want in natural language. For example:
 
-* **文生视频**：`用 minimax-h3 生成一段 5 秒视频：雨夜东京街头霓虹倒影，慢推镜头`
-* **图生视频 / 首尾帧**：`把 /Users/me/Pictures/wan-inputs/start.png 和 end.png 用 wan2.1-flf2v-14b 做成 5 秒过渡视频`
-* **生成前先估价**：`先估算一下用 wan2.2-i2v-a14b 生成 5 秒 720p 视频要多少魔粒，别提交`
-* **搭配 LoRA**：`先搜一下适配 wan2.2-i2v-a14b 的电影质感 LoRA，再结合首帧出片`
-* **查进度与取成品**：提交后会拿到 `job_id`，随时让 Magpie 查询进度或下载成品（会自动保存 MP4、关键帧预览和 HTML 预览页）。
+* **Text-to-video**: `Generate a 5-second video with minimax-h3: neon reflections on a rainy Tokyo street, slow dolly-in`
+* **Image-to-video / first and last frames**: `Make a 5-second transition video from /Users/me/videogen-inputs/start.png to end.png with wan2.1-flf2v-14b`
+* **Estimate before generating**: `Estimate the magicube cost for a 5-second 720p video with wan2.2-i2v-a14b; do not submit it`
+* **Use a LoRA**: `Search for a cinematic LoRA compatible with wan2.2-i2v-a14b, then generate from the first frame`
+* **Check progress and get the result**: after submission, you receive a `job_id`. Ask Magpie to check its progress or download the result. The download includes the MP4, keyframe previews, and an HTML preview page.
 
-## 常见问题
+## Frequently asked questions
 
-| 现象 | 排查方式 |
+| Issue | What to check |
 | --- | --- |
-| 提示找不到浏览器 | 运行 `magpie-wan-service doctor` 查看探测结果，确认已安装 Google Chrome 或 Chromium |
-| 图片提示不在允许目录 | 服务端只读取 `WAN_MEDIA_ROOTS` 内的文件；把图片放进该目录，或在调用时允许 `copy_to_media_root=true` |
-| 账号显示过期或余额不可用 | 在 Magpie 中重新点 **登录新账号** 刷新会话，或用 `videogen_diagnose` 检查服务与插件版本是否一致 |
-| 端口冲突或服务未启动 | 检查 `127.0.0.1:8765` 是否被占用；可用 `WAN_SERVICE_PORT` 换端口，并让插件 `serverUrl` 指向同一地址 |
-| 升级后看不到旧账号 | 插件内部 provider ID 固定为 `modelscope-wan`，升级包名不会丢账号；若更换了数据目录请参考进阶文档迁移 |
+| Browser not found | Run `magpie-videogen-service doctor` and confirm Google Chrome or Chromium is installed |
+| Image is outside the allowed directories | The service only reads files under `VIDEOGEN_MEDIA_ROOTS`; move the image there or set `copy_to_media_root=true` in the call |
+| Account expired or balance unavailable | Click **Log in to a new account** in Magpie to refresh the session, or run `videogen_diagnose` to check service and plugin versions |
+| Port conflict or service is not running | Check whether `127.0.0.1:8765` is occupied. Set `VIDEOGEN_SERVICE_PORT` to use another port and point the plugin's `serverUrl` to the same address |
+| Existing accounts are missing after an upgrade | The internal provider ID is fixed as `modelscope-wan`; changing the package name does not remove accounts. See the advanced guide if you changed the data directory |
 
-## 刻意不做的事
+## What this project intentionally does not do
 
-* **不做云端托管或代理**：账号会话、图片输入和生成结果全部留在本机，不经过任何第三方服务器。
-* **不做绕过验证码的自动化**：登录验证必须由你自己在弹出的 Chrome 窗口手动完成。
-* **不做失败自动盲重试**：如果网络在提交瞬间断开（状态为 `unknown_submission`），服务端会暂停该任务而不是自动重发，避免重复扣魔粒；核对魔搭网页记录后再决定关联已有任务或重排。
+* **No cloud hosting or proxying**: account sessions, image inputs, and generated results stay on your computer and do not pass through a third-party server.
+* **No CAPTCHA bypass**: you must complete login verification yourself in the Chrome window.
+* **No blind automatic retries after failures**: if the network disconnects during submission (`unknown_submission`), the service pauses the job instead of resubmitting and risking a duplicate charge. Check the job on ModelScope before linking it to an existing task or resubmitting it.
 
-## 进阶文档与隐私
+## Advanced documentation and privacy
 
-* 进阶配置（手动接管 CDP 端口、多账号路由、14 个工具完整参考、`unknown_submission` 对账、架构与模块划分）：见 [ADVANCED.md](ADVANCED.md)
-* 本地数据与隐私说明：见 [PRIVACY.md](PRIVACY.md)
-* 开源协议：MIT，见 [LICENSE](LICENSE)
+* Advanced configuration (manual CDP port handoff, multi-account routing, full reference for all 15 tools, `unknown_submission` reconciliation, architecture, and modules): see [ADVANCED.md](ADVANCED.md).
+* Local data and privacy: see [PRIVACY.md](PRIVACY.md).
+* License: MIT, see [LICENSE](LICENSE).

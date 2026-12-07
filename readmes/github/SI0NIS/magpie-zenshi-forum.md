@@ -1,8 +1,8 @@
 # Zenshi · Magpie 供应商插件
 
-版本 `0.1.3` · 供应商 ID `zenshi-forum` · 站点 [zenshi.cc.cd](https://zenshi.cc.cd/)
+版本 `0.1.6` · 供应商 ID `zenshi-forum` · 站点 [zenshi.cc.cd](https://zenshi.cc.cd/)
 
-这是解压即用、无 npm 运行依赖的 Magpie 供应商插件，使用 Magpie 原生的供应商登录、用量卡片、账户动作和每日签到调度。除模型、余额、用量与签到外，`0.1.3` 还可为**单个网页会话账户**每日发布一条基于公开 RSS 的中文 AI 资讯（正文至少 100 个汉字）和自制资讯卡片 PNG，并继续抽取当日免费点数宝箱。Zenshi 同时兼容 OpenAI 与 Anthropic 协议；本插件采用 OpenAI-compatible Chat Completions，由 Magpie 将 Codex Responses 请求转换为 Chat 请求。GitHub 仓库带有 `magpie-plugin` 标记，会出现在 Magpie 的 **Plugins → Discover → Unofficial**；也可以直接安装 `github:SI0NIS/magpie-zenshi-forum`。
+这是解压即用、无 npm 运行依赖的 Magpie 供应商插件，使用 Magpie 原生的供应商登录、用量卡片、账户动作和每日签到调度。除模型、余额、用量与签到外，`0.1.6` 还可按网页会话账户每日发布一条基于公开 RSS 的中文 AI 资讯（正文至少 100 个汉字；正文和配图都不显示媒体署名、来源名称、原文链接或自动化声明）和程序生成的资讯卡片 PNG，并继续抽取当日免费点数宝箱。多个已启用账户会跨账户占用当天已选资讯，优先发布不同内容。Zenshi 同时兼容 OpenAI 与 Anthropic 协议；本插件采用 OpenAI-compatible Chat Completions，由 Magpie 将 Codex Responses 请求转换为 Chat 请求。GitHub 仓库带有 `magpie-plugin` 标记，会出现在 Magpie 的 **Plugins → Discover → Unofficial**；也可以直接安装 `github:SI0NIS/magpie-zenshi-forum`。
 
 | 登录方式                     | 能力                                                                                       |
 | ---------------------------- | ------------------------------------------------------------------------------------------ |
@@ -27,7 +27,7 @@ Docker 部署可直接在容器内安装：
 docker exec magpie magpie plugin add github:SI0NIS/magpie-zenshi-forum
 ```
 
-已安装旧版时，在 Magpie 的「插件 → 已安装」中对 Zenshi 点「更新」，再刷新模型列表。`0.1.1` 及更早版本中的网页会话账户没有 API Key，旧版“仅 API Key”账户没有网页 Cookie，因此都不能单独完成“推理 + 自动签到”；升级后请用第 4 种方式重新登录一次，形成联合账户。原有纯 API Key 仍可作为备用路由保留。`0.1.3` 的每日 AI 任务对每个账户默认关闭，升级不会自动开始发帖或抽箱。
+已安装旧版时，在 Magpie 的「插件 → 已安装」中对 Zenshi 点「更新」，再刷新模型列表。`0.1.1` 及更早版本中的网页会话账户没有 API Key，旧版“仅 API Key”账户没有网页 Cookie，因此都不能单独完成“推理 + 自动签到”；升级后请用第 4 种方式重新登录一次，形成联合账户。原有纯 API Key 仍可作为备用路由保留。`0.1.6` 的每日 AI 任务对每个账户默认关闭，升级不会自动开始发帖或抽箱。
 
 也可以下载 [GitHub Release](https://github.com/SI0NIS/magpie-zenshi-forum/releases) 中的 ZIP，解压后将 `magpie-zenshi-forum` 放入 Magpie 的持久配置卷。先核对容器名和挂载：
 
@@ -136,7 +136,7 @@ docker exec magpie magpie quota action zenshi-forum/Zenshi-5 daily-automation
 
 1. 先完成签到；无论宝箱活动是否开放，都可通过 `GET /api/forum/raffle` 读取当日论坛任务与免费机会。
 2. 若今日还没有“带图长帖”记录，从 IT之家、36氪、OpenAI、Google AI、Hugging Face 的公开 RSS 中选择最近 72 小时内、可验证发布日期且与 AI 相关的资讯。
-3. 生成 1200×630 的原创资讯卡片 PNG，不使用来源网站原图；正文包含真实标题、RSS 摘要、来源、发布日期和原文链接，并保证至少 100 个汉字。
+3. 从摘要中移除媒体署名、来源栏、原文 URL 和自动订阅说明，再生成 1200×630 的原创资讯卡片 PNG，不使用来源网站原图；对外正文与配图均不显示来源信息，并保证至少 100 个汉字。
 4. 上传配图后发布到论坛 `feed` 动态区。`APPROVED` 视为发布成功，`PENDING` 视为已提交审核；两者都不会在同一天重复发帖。
 5. 读取实时剩余机会，只调用 `POST /api/forum/raffle/draw`。插件不购买机会、不发送邀请，也不在多个账户之间复用同一篇内容。
 6. 每次抽箱后都重新读取战报。请求超时或回复丢失时，先比较 `totalDraws` 和 `recentDraws`，确认机会确实被消耗后才继续；未确认时立即停手，之后随下一次签到调度继续核对。
@@ -149,6 +149,7 @@ docker exec magpie magpie quota action zenshi-forum/Zenshi-5 daily-automation
 - `*-YYYY-MM-DD-post.json`：发帖阶段、帖子 ID、内容哈希和完成状态。
 - `*-YYYY-MM-DD-draw.json`：抽箱基线、已确认结果、点数与待核对请求。
 - `.last-news.json`：上一日使用的资讯 URL，用于跨日排除重复内容。
+- `news-claims/`：按北京时间日期和资讯 URL 哈希保存的占用记录，避免多个已启用账户同一天发布相同资讯。
 
 文件名只含账户名的 SHA-256，不保存 Cookie、API Key 或密码。关闭动作只会阻止本账户后续自动执行，不会删除已有帖子或站点凭据。
 
@@ -177,9 +178,9 @@ docker exec magpie magpie quota action zenshi-forum/Zenshi-5 daily-automation
 
 | 现象                          | 处理                                                                                                                 |
 | ----------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| 网页登录成功但没有模型        | 纯网页会话不能推理；升级到 `0.1.3` 后用第 4 种方式联合登录                                                            |
+| 网页登录成功但没有模型        | 纯网页会话不能推理；升级到 `0.1.6` 后用第 4 种方式联合登录                                                            |
 | 纯 API Key 不能自动签到       | 纯 Key 没有网页 Cookie；用第 4 种方式把同一账户的 Cookie 和 Key 联合登录                                              |
-| 反复提示模型列表超时或 502    | 更新到 `0.1.3` 并刷新模型；若主站仍不可用，重新联合登录并选择官方备用入口                                             |
+| 反复提示模型列表超时或 502    | 更新到 `0.1.6` 并刷新模型；若主站仍不可用，重新联合登录并选择官方备用入口                                             |
 | 提示论坛账户尚未连接 API 账户 | 打开 `/forum/api-keys`，在网页点击“连接账户”                                                                         |
 | 密码登录被拒绝                | 账户可能启用二次验证、邮箱验证、Turnstile 或限流；改用网页 Cookie                                                    |
 | Cookie 已失效                 | 重新在浏览器登录并导入新的 `zenshi_session`                                                                          |
@@ -196,7 +197,7 @@ docker exec magpie magpie quota action zenshi-forum/Zenshi-5 daily-automation
 
 截至 2026-12-07：
 
-- 44 项离线测试通过，覆盖联合与独立登录、余额/用量、模型发现、暂时性 502 重试、取消、官方备用入口选择、Chat/SSE、签到防重、资讯筛选与配图、并发防重、跨日去重及文件导入。
+- 45 项离线测试通过，覆盖联合与独立登录、余额/用量、模型发现、暂时性 502 重试、取消、官方备用入口选择、Chat/SSE、签到防重、资讯筛选与配图、来源信息隐藏、跨账户/并发/跨日去重及文件导入。
 - 使用 Magpie `v0.1.5380`（提交 `b5a9a75eb31cc59f7b3ba42a8fd943481c8ef547`）的真实 Bun 插件宿主与模拟 Zenshi 服务完成联调，包括同一账户复用、联合账户推理/签到、每账户显式开启后的带图发帖与全部免费抽箱，以及 Cookie 轮换后 Key 与网关保留。
 - 脚本中的真实宿主测试使用模拟 Zenshi 服务；生产验收需在用户控制的 Magpie Docker 与真实 Zenshi 账户中完成。
 

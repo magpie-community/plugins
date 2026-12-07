@@ -9,9 +9,9 @@
 复用你在 Magpie 中**已登录**的个人账号，一站式完成成长任务、微信小程序链式任务、运营活动、猫猫旅行、夜猫子、Buddy 盲盒与连登管家，并提供本地可视化看板、北京时间小时排程与 8 个 MCP 智能体工具。
 
 [![GitHub Stars](https://img.shields.io/github/stars/jichie/magpie-workbuddy-tasks?style=flat-square&logo=github&color=f59e0b)](https://github.com/jichie/magpie-workbuddy-tasks/stargazers)
-[![Version](https://img.shields.io/badge/version-0.4.9-10b981?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.4.10-10b981?style=flat-square)](./CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](./LICENSE)
-[![Tests](https://img.shields.io/badge/tests-722%20passing-success?style=flat-square)](#目录与测试)
+[![Tests](https://img.shields.io/badge/tests-724%20passing-success?style=flat-square)](#目录与测试)
 [![Magpie Plugin](https://img.shields.io/badge/magpie-plugin-6366f1?style=flat-square)](https://usemagpie.ai/docs/zh/plugins)
 
 ```bash
@@ -200,7 +200,7 @@ magpie plugin add /path/to/magpie-workbuddy-tasks
 > [!CAUTION]
 > **免密钥端口边界与安全防护说明**
 > 看板与本地接口默认免手填密钥，靠网络边界与请求校验共同保护：
-> - **防 DNS Rebinding & CSRF**：全路由校验 `Host` 白名单（默认仅放行回环地址、局域网/容器纯 IP 及配置了 `dashboardUrl` / `MAGPIE_PUBLIC_URL` / `WB_ALLOWED_HOSTS` 的白名单域名）；全部写接口拦截跨站 `Origin` / `Sec-Fetch-Site` 与 `no-cors text/plain` 简单请求，禁止经 HTTP 修改上游 `host`，且 `GET` 导出永远脱敏。
+> - **防 DNS Rebinding & CSRF**：全路由校验 `Host` 白名单（默认仅放行回环地址含 RFC 6761 `*.localhost`、局域网/容器纯 IP 及配置了 `dashboardUrl` / `MAGPIE_PUBLIC_URL` / `WB_ALLOWED_HOSTS` 的白名单域名）；全部写接口拦截跨站 `Origin` / `Sec-Fetch-Site` 与 `no-cors text/plain` 简单请求，禁止经 HTTP 修改上游 `host`，且 `GET` 导出永远脱敏。
 > - 默认仅绑定 `127.0.0.1:4390`（被占用时自动顺延最多 +9 或随机端口，以 `state/daemon.json` 为准）。
 > - **严禁将 `4390` 直接暴露到公网或不受信任的局域网**（如 Docker `-p 0.0.0.0:4390:4390`）；若自建反代域名访问，请写入插件选项 `dashboardUrl` 或环境变量 `WB_ALLOWED_HOSTS`；如需自定义上游反代地址，请通过启动环境变量 `WB_GROWTH_BASE` / `WB_ALLOWED_UPSTREAM_HOSTS` 配置。
 > - 跨机或 NAS 访问建议使用 **SSH 端口转发**（以 SSH 本身作为鉴权边界）：
@@ -349,7 +349,7 @@ magpie plugin add /path/to/magpie-workbuddy-tasks
 └── tests-e2e/         # 全链路集成测试（假上游 + 可注入时钟）
 ```
 
-运行完整测试套件（零真实网络请求，全量 **722** 个用例）：
+运行完整测试套件（零真实网络请求，全量 **724** 个用例）：
 
 ```bash
 npm test
@@ -364,6 +364,7 @@ npm test
 
 完整更新日志见 **[CHANGELOG.md](./CHANGELOG.md)**：
 
+- **0.4.10**（2026-12-07）：修复 Magpie Windows 桌面端（Wails v3 / WebView2）经 `wails.localhost` 打开看板触发 403 Host 白名单拦截的问题（#17）— `daemon.mjs` 按 RFC 6761 将合法 `*.localhost` 纳入回环判定（仍严格拒绝 `localhost.evil.com` / `notlocalhost` / `.localhost` 等伪装串），`page/app.js` 同步识别 `*.localhost` 并将入口卡推导的看板地址归一为 `http://127.0.0.1:<port>`。
 - **0.4.9**（2026-12-06）：**安全加固** — 新增全路由 `Host` 白名单防 DNS Rebinding、写接口全量 CSRF 守卫（`Origin` / `Sec-Fetch-Site` / 禁止 `no-cors text/plain` / 拒绝 `OPTIONS` 预检）、`X-Frame-Options` / `CSP` 等安全响应头；禁止经 HTTP `POST /api/settings` 改写上游 `host` 并在引擎出口校核官方上游白名单；`/api/accounts/export` 改为默认脱敏（含凭据迁至 `POST`），`/api/accounts/import` 确认写盘强制一次性 `previewToken`。
 - **0.4.8**（2026-12-01）：看板排程小时窗口补全全部 7 条腿并收拢为「常用 4 项（`小程序` / `连登` / `旅行` / `夜猫子`）+ 按需折叠 3 项（`成长` / `活动` / `盲盒`）」，支持留空清除历史残留窗口并在非 `23:00–08:00` 时给出提示（#16）。
 - **0.4.7**（2026-12-01）：修复猫猫旅行自动接力在中途开启时未补探在途/待领猫猫及跨北京零点被清理的问题，看板补充接力 SSE 通知与跨天时间展示，并优化排程小时窗口格式提示（如 `9,21`，#15）。
