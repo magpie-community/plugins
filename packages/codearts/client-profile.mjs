@@ -4,7 +4,7 @@ import { createHash, randomBytes } from "node:crypto"
 // follows the AgentKernel path of CodeArts Agent 26.11.400 (not legacy chat).
 // Optional CLI identity fields are absent when the CLI did not provide them.
 const USER_AGENT = "ai-sdk/provider-utils/4.0.21 runtime/bun/1.4.4"
-export const CLIENT_PROFILES = Object.freeze({
+const CLIENT_PROFILES = Object.freeze({
   cli: Object.freeze({
     "x-ot-client-type": "CLI", "x-ot-client-version": "26.11.21", "x-ot-function": "agent-tui",
     "ide-name": null, "ide-version": null, "plugin-name": null, "plugin-version": null,
@@ -36,7 +36,7 @@ const MASK48 = (1n << 48n) - 1n
 const BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 let lastTime = 0
 let counter = 0
-export function createOpenCodeId(prefix, now = Date.now()) {
+function createOpenCodeId(prefix, now = Date.now()) {
   if (prefix !== "ses" && prefix !== "msg") throw new TypeError("Expected ses or msg")
   const time = Math.max(lastTime, Math.trunc(now))
   if (!Number.isSafeInteger(time) || time < 0) throw new TypeError("Invalid ID timestamp")
@@ -122,7 +122,7 @@ export function internalUserPrompt(content) {
       /\bCreate a handoff summary for another LLM that will resume the task\./i.test(text))) return "Context Compaction"
 }
 
-export const isSyntheticUserContent = content => internalUserPrompt(content) !== undefined
+const isSyntheticUserContent = content => internalUserPrompt(content) !== undefined
 
 const textBlock = part => typeof part === "string" || (part && typeof part === "object" &&
   (["text", "input_text", "output_text"].includes(part.type) || (!part.type && typeof part.text === "string")))
@@ -185,7 +185,7 @@ function toolImageContinuation(messages, index) {
 
 // Only the hashing copy is normalized. Never rewrite inference messages or
 // tool arguments; preserve array order, tool IDs, images and ordinary text.
-export function canonicalMessages(messages, { keepSynthetic = false } = {}) {
+function canonicalMessages(messages, { keepSynthetic = false } = {}) {
   const normalized = messages.filter(message => message?.role !== "system" &&
     (keepSynthetic || message?.role !== "user" || realUserMessage(message)))
     .map(message => message?.role === "user" && Object.hasOwn(message, "content")

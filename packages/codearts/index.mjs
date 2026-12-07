@@ -31,8 +31,8 @@
 //      `fetch`, and the account's live model list + quota are read from
 //      signed GETs.
 //   6. The gateway caps an account at 3 concurrent sessions (`TM.00001041`).
-//      Conversations keep OpenCode session IDs (`x-ot-session-id`), at most
-//      3 of an account's chats are in flight, and a cap answer is retried until a
+//      Each conversation keeps an OpenCode session ID (`x-ot-session-id`), while
+//      an account has at most 3 in-flight chats; a cap answer is retried until a
 //      session frees, then handed to magpie as a 429 so it can fail over.
 //   7. Chats always go upstream as SSE streams: CodeArts meters only streamed
 //      answers, so a caller that asked for JSON gets the stream folded back.
@@ -213,10 +213,8 @@ const SESSION_HEADER = "x-ot-session-id"
 // lowercased>`; Bun's navigator.userAgent is `Bun/1.4.4`. What the plugin's
 // fetch sends never carries the caller's: Huawei's WAF answers
 // `magpie/<version>` (and `opencode/…`) with 403 `TM.00000001`.
-// Already present since 0.3.32 (#1900). The inspected official SDK appends UA
-// after signing. Chat profiles intentionally sign the same explicit value;
-// this is a reviewable protocol difference, not a proven gateway requirement.
-// Non-chat requests retain the existing post-signing fallback below.
+// Chat profile requests sign this explicit value; non-chat requests retain the
+// existing post-signing fallback below.
 const CHAT_USER_AGENT = "ai-sdk/provider-utils/4.0.21 runtime/bun/1.4.4"
 // What Huawei's gateway answers a request its WAF refused (`网络繁忙，请稍后重试`),
 // as a 403: the request was turned away, not the sign-in.
@@ -228,8 +226,7 @@ const TRACE_QUEUE_URL = (traceId) => `${SNAP_HOST}/api/v1/concurrency/trace-queu
 const QUEUE_BUDGET_MS = 300_000
 /** magpie's: "1" when another candidate follows this request. */
 const FALLBACK_HEADER = "x-magpie-fallback"
-// All logical conversations of an account share this existing in-flight gate.
-// It limits simultaneous requests; idle session retention is gateway policy.
+// Per-account in-flight cap; options may lower, but not raise, the gateway limit.
 const ACCOUNT_MAX_INFLIGHT = 3
 const SESSION_RETRY_DELAYS_MS = [2_000, 4_000, 6_000, 8_000, 10_000] // the last repeats
 const SESSION_RETRY_BUDGET_MS = 150_000
@@ -343,8 +340,7 @@ const CONTEXT_WINDOWS = {
   "deepseek-v4.1-flash": 1000000,
 }
 
-// Offline reference snapshot supplied for 2026-12-06; live account lists keep
-// their existing precedence. Rates are credit multipliers, not currency prices.
+// Fallback catalog; live account models take precedence. Rates are credit multipliers.
 const CATALOG = [
   { id: "deepseek-v4.1-flash-1017", name: "DeepSeek-V4.1-Flash-1017", rate: 0.18 },
   { id: "kimi-k3.1-pro", name: "Kimi-K3.1-Pro", rate: 1.63 },
@@ -618,9 +614,8 @@ function credentialFromTokenResponse(token, codeVerifier, keyPair) {
     refresh_token: token?.refresh_token,
     code_verifier: codeVerifier,
     dpop_private_key_jwk: keyPair.privateKeyJwk,
-    // Minted once per sign-in and kept across refreshes: a stable account key
-    // for the existing concurrency gate and legacy transport headers. Chat
-    // session/turn IDs are resolved separately from conversation history.
+    // Stable account key for the concurrency gate and legacy transport headers.
+    // Chat session and turn IDs are resolved from conversation history.
     session_id: randomHex(16),
   }
 }
@@ -2038,8 +2033,8 @@ function gatewayRefusedResponse(text) {
 
 /**
  * The plugin's per-request fetch. A chat is reshaped (see prepareChatBody),
- * signed with the account's temporary credentials and its conversation/turn
- * headers, after taking one of the account's in-flight permits. Then:
+ * signed with the account's temporary credentials and conversation/turn
+ * headers, after taking an account in-flight permit. Then:
  * - `TM.00001041` (a 400, or a 200's first event) is retried, re-signed, until
  *   a session frees or the budget runs out — then a 429, which magpie fails
  *   over on;
@@ -4290,7 +4285,7 @@ export const _internal = {
   claimBenefit, ensureBenefitClaimed, parseAgentModel, fetchAgentModels,
   readGrants, recordGrant, readUnconfirmed, recordUnconfirmed, grantExpiry, grantBatches, soonestLapse, bucketLapse, fetchCreditBatches,
   PACKAGE_CREDIT_PAGE_URL, OPS_CREDIT_OVERVIEW_URL, OPS_CREDIT_CAMPAIGN_URL,
-  toBytes, isBenefitModel, extractUserPrompt, isBackgroundChat, prepareChatBody, signedFetch, signedGet,
+  toBytes, isBenefitModel, prepareChatBody, signedFetch, signedGet,
   TOOL_NAME_LIMIT, cutToolName, shortenToolNames, restoreToolNames, restoreToolNamesInStream,
   parseSseEvents, errorCodeOf, errorMessageOf, isStaleCredential, isRateLimitCode, embeddedErrorStatus, isNotMultimodal, classifyHead,
   peekAnswer, completionFromChunks, createConcurrencyGate, delay, retryDelayMs,
