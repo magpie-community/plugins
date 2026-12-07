@@ -144,7 +144,7 @@
     const logo = channel.id === "*" ? null : channel.icon || globalThis.CHANNEL_LOGOS?.[String(channel.id).toLowerCase()];
     if (typeof logo === "string" ? /^data:image\//i.test(logo) : logo?.src) {
       const src = typeof logo === "string" ? logo : logo.src;
-      return `<span class="channel-avatar has-logo ${size}" style="--avatar-h:${avatarHue(title)}"><span class="channel-avatar-fallback" aria-hidden="true">${esc(label)}</span><img src="${esc(src)}" alt="" width="96" height="96" decoding="async" data-channel-logo="${esc(channel.id)}"></span>`;
+      return `<span class="channel-avatar has-logo plate-${logo.plate === "dark" ? "dark" : "light"} ${size}" style="--avatar-h:${avatarHue(title)}"><span class="channel-avatar-fallback" aria-hidden="true">${esc(label)}</span><img src="${esc(src)}" alt="" width="96" height="96" decoding="async" data-channel-logo="${esc(channel.id)}"></span>`;
     }
     return `<span class="channel-avatar ${size}" style="--avatar-h:${avatarHue(title)}">${esc(label)}</span>`;
   }
@@ -358,9 +358,15 @@
 
   function syncHiddenControls() {
     const active = state.hiddenOnly || state.showHidden;
-    $("hiddenToggle").textContent = state.hiddenOnly
+    const label = state.hiddenOnly
       ? "退出隐藏视图"
       : state.showHidden ? "隐藏已隐藏项" : "显示已隐藏";
+    const icon = $("hiddenToggle").querySelector("svg");
+    const text = $("hiddenToggle").querySelector("span");
+    if (text) text.textContent = label;
+    else $("hiddenToggle").textContent = label;
+    if (icon && state.hiddenOnly) icon.style.display = "none";
+    else if (icon) icon.style.display = "";
     $("hiddenToggle").classList.toggle("active", active);
     $("hiddenToggle").setAttribute("aria-pressed", String(active));
     $("hiddenShortcut").classList.toggle("active", state.hiddenOnly);

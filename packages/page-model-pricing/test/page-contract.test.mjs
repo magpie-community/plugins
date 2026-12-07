@@ -81,12 +81,22 @@ test("channel marks are bundled locally with a graceful initials fallback", () =
   assert.match(app, /channel-avatar-fallback/);
   assert.match(app, /addEventListener\("error", handleLogoError, true\)/);
   assert.match(css, /\.channel-avatar > img/);
+  assert.match(css, /\.channel-avatar\.has-logo\.plate-light/);
+  assert.match(css, /\.channel-avatar\.has-logo\.plate-dark/);
+  let depth = 0;
+  for (const char of css) {
+    if (char === "{") depth += 1;
+    if (char === "}") depth -= 1;
+    assert.ok(depth >= 0, "CSS must not contain unmatched closing braces");
+  }
+  assert.equal(depth, 0, "CSS braces must be balanced");
   const context = { window: {} };
   vm.runInNewContext(logos, context);
   const entries = context.window.CHANNEL_LOGOS;
   for (const channel of ["zcode", "doubao-work", "workbuddy", "workbuddy-ai", "qoder", "qoder-cn", "qoder-team", "qwenwork", "qwenwork-enterprise", "wps-lingxi", "codearts", "officeace", "loomy", "trae-cn", "trae-global", "autoclaw", "autoclaw-cn", "dumate", "kuku", "minimax-code", "minimax-code-global", "baizhi", "monkeycode", "monkeycodeintl", "raccoon", "cline", "opencode-zen", "opencode-zen-free", "stepcode", "stepfun", "pkulaw", "siliconflow", "tokenrhythm", "deepseek"]) {
     assert.match(entries[channel]?.src || "", /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/, channel);
     assert.ok(Buffer.from(entries[channel].src.split(",", 2)[1], "base64").length > 100, channel);
+    assert.ok(["light", "dark"].includes(entries[channel].plate), channel);
   }
 });
 
