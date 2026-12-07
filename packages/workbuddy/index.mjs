@@ -122,7 +122,7 @@ const SITES = {
     models: AI_MODELS,
     // models whose images WorkBuddy AI drops though its config says they
     // take them (see textOnly): the ids a chat was seen to filter, by name
-    noImages: new Set(["glm-5.3-flash", "glm-5.3", "glm-5.2"]),
+    noImages: new Set(["glm-5.3", "glm-5.2"]),
   },
 }
 
@@ -165,6 +165,12 @@ const OFF_TAKEN = new Set(["deepseek-v4.1-flash", "deepseek-v4.1-flash-sg"])
 // flat red, white or blue PNG named the colour, without the reminder
 // (ruan-cat, plugins#2108). A GLM model the list doesn't name follows its
 // config's supportsImages, as every other model does.
+//
+// glm-5.3-flash left the list on 2026-12-07: with the image part really
+// sent (a per-model override), a 64x64 red PNG with a dark digit 4 came
+// back "4", HTTP 200, without the reminder (ruan-cat, plugins#2108). The
+// 10-13 filtering was not seen again. glm-5.3 and glm-5.2 weren't retested
+// with an image part, so they stay.
 function textOnly(site, model) {
   return !!site.noImages?.has(model)
 }
