@@ -1415,24 +1415,47 @@ test("embeddedErrorStatus sorts the gateway's codes into what magpie acts on", (
   assert.equal(x.embeddedErrorStatus("InferHub.001001020.406"), 400)
 })
 
-test("every chat carries the agent's session headers: one session, a fresh trace", async () => {
+test("every chat carries the agent's session headers: one session, a fresh trace per user turn", async () => {
   const cred = await makeCred()
   const seen = []
   const plugin = await CodeArtsAuthPlugin({ client: {} }, {
     fetch: async (url, init) => {
-      seen.push(new Headers(init.headers))
+      const headers = new Headers(init.headers)
+      const signedNames = headers.get("authorization").split("SignedHeaders=")[1].split(",")[0].split(";")
+      for (const name of ["user-agent", "x-ot-client-type", "x-ot-client-version", "x-ot-function", "x-language", "client-ip",
+        "x-ot-session-id", "user-session-id", "user-msg-id", "x-ot-trace-id", "x-snap-traceid", "x-ot-span-id", "created-time", "model-id", "model-name"]) {
+        assert.ok(signedNames.includes(name), `${name} participates in signing`)
+      }
+      const signed = await x.signRequestHuawei(cred.access_key_id, cred.secret_access_key, cred.security_token,
+        init.method, String(url), init.body, Object.fromEntries(signedNames.filter(name => name !== "host").map(name => [name, headers.get(name)])), headers.get("x-sdk-date"))
+      assert.equal(headers.get("authorization"), signed.get("Authorization"), "the transmitted headers and body reproduce the signature")
+      seen.push(headers)
       return sseResponse(okStream)
     },
   })
   const loaded = await plugin.auth.loader(async () => makeAuth(cred))
-  await (await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [] }))).text()
-  await (await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages: [] }))).text()
-  const [a, b] = seen
-  assert.match(a.get("x-ot-session-id"), /^[0-9a-f]{32}$/)
-  assert.equal(a.get("x-ot-session-id"), b.get("x-ot-session-id"))
-  assert.equal(a.get("user-session-id"), a.get("x-ot-session-id"))
-  assert.notEqual(a.get("x-ot-trace-id"), b.get("x-ot-trace-id"))
-  assert.notEqual(a.get("x-snap-traceid"), b.get("x-snap-traceid"))
+  const messages = [{ role: "user", content: "Read the file" }]
+  await (await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages }))).text()
+  messages.push(
+    { role: "assistant", content: null, tool_calls: [{ id: "call_1", type: "function", function: { name: "read", arguments: '{"path":"example.txt"}' } }] },
+    { role: "tool", tool_call_id: "call_1", content: "File contents" },
+  )
+  await (await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages }))).text()
+  messages.push({ role: "user", content: "Now summarize it" })
+  await (await loaded.fetch(CHAT_URL, chatInit({ model: "GLM-5.2", messages }))).text()
+  const [a, b, c] = seen
+  for (const headers of seen) {
+    assert.match(headers.get("x-ot-session-id"), /^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/)
+    assert.equal(headers.get("x-ot-session-id"), a.get("x-ot-session-id"))
+    assert.equal(headers.get("user-session-id"), headers.get("x-ot-session-id"))
+    assert.match(headers.get("user-msg-id"), /^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/)
+    assert.match(headers.get("x-ot-trace-id"), /^[0-9a-f]{32}$/)
+    assert.equal(headers.get("x-snap-traceid"), headers.get("x-ot-trace-id"))
+  }
+  for (const name of ["user-msg-id", "x-ot-trace-id", "x-snap-traceid"]) {
+    assert.equal(b.get(name), a.get(name), `${name} is reused for tool continuations`)
+    assert.notEqual(c.get(name), a.get(name), `${name} rotates for a new user message`)
+  }
 })
 
 const signedCred = { access_key_id: "AK", secret_access_key: "SK", security_token: "ST" }
