@@ -496,8 +496,13 @@ class FakeSocket extends EventEmitter {
 
 function builtinModule(name, overrides) {
   const real = require(name)
-  const exported = overrides ? { ...real, ...overrides } : real
-  const names = [...new Set([...Object.keys(exported).filter((key) => IDENTIFIER_RE.test(key)), "default"])]
+  // the rest is read from the real module when used, so a test that swaps
+  // one of its functions (fs.renameSync) reaches the bridge with an
+  // override beside it
+  const exported = overrides
+    ? new Proxy(real, { get: (target, key) => Object.hasOwn(overrides, key) ? overrides[key] : Reflect.get(target, key) })
+    : real
+  const names = [...new Set([...Object.keys({ ...real, ...overrides }).filter((key) => IDENTIFIER_RE.test(key)), "default"])]
   return new vm.SyntheticModule(names, function init() {
     for (const key of names) this.setExport(key, key === "default" ? exported : exported[key])
   }, { identifier: `${name}?agy-testkit` })
@@ -509,6 +514,26 @@ function sourceModule(file, extraSource, url, transform) {
   return new vm.SourceTextModule(source, {
     identifier: `${pathToFileURL(file).href}?agy-testkit=${++instanceSerial}`,
     initializeImportMeta(meta) { meta.url = url },
+  })
+}
+
+// fs.promises whose access(file, X_OK) fails EACCES, as Linux's does on a
+// noexec mount, for each file kit.noexec(file) names.
+function noexecPromises(kit) {
+  const real = fs.promises
+  return new Proxy(real, {
+    get(target, property) {
+      if (property === "access") {
+        return async (file, mode) => {
+          if (mode & fs.constants.X_OK && kit.noexec?.(String(file))) {
+            throw Object.assign(new Error(`EACCES: permission denied, access '${file}'`), { code: "EACCES" })
+          }
+          return target.access(file, mode)
+        }
+      }
+      const value = Reflect.get(target, property, target)
+      return typeof value === "function" ? value.bind(target) : value
+    },
   })
 }
 
@@ -569,6 +594,7 @@ export async function createBridgeKit(options = {}) {
     turns: [],
     env: null,
     module: null,
+    noexec: options.noexec ?? null,
   }
   kit.agyPath = makeFakeAgy(tmp, "agy-a")
   kit.makeFakeAgy = (name) => makeFakeAgy(tmp, name)
@@ -714,6 +740,9 @@ export async function createBridgeKit(options = {}) {
       },
     },
     "node:os": { homedir: () => home, tmpdir: () => options.tmpdir ?? tmp },
+    // kit.noexec(file): a file on a filesystem mounted noexec, which
+    // access(X_OK) turns away (plugins#2135)
+    "node:fs": { promises: noexecPromises(kit) },
   }
   const runtime = new vm.SyntheticModule(RUNTIME_NAMES, function init() {
     this.setExport("Date", clock.Date)

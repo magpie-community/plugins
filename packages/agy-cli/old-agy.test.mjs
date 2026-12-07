@@ -227,3 +227,34 @@ test.if(unix)("the agy the user named in AGY_PATH is never swapped for the plugi
   expect(out.after).toBe(false)
   expect(fs.existsSync(path.join(home, ".local", "share", "magpie-agy-cli", "agy"))).toBe(false)
 }, 70_000)
+
+// An agy the user installs while magpie runs, where the search finds one
+// first (agy's installer makes ~/.local/bin), is the one run from then on,
+// not the older one found before it (AnderLu29 on X: agy updated, magpie
+// still ran and reported the old one until it was restarted). In a bun
+// process of its own, as magpie's plugin host runs it.
+test.if(unix)("a newer agy installed ahead of the one found is used without a restart", async () => {
+  const home = path.join(root, "home")
+  fs.mkdirSync(home)
+  oldAgy(path.join(home, ".gemini", "bin", "agy"), "1.4.3")
+  const fresh = path.join(home, ".local", "bin", "agy")
+  const probe = path.join(root, "found.mjs")
+  fs.writeFileSync(probe, `
+import fs from "node:fs"
+const { default: plugin } = await import(${JSON.stringify(path.join(import.meta.dir, "index.mjs"))})
+const { auth } = await plugin.server({ client: null, directory: ${JSON.stringify(root)} }, {})
+const out = { before: await auth.cli.installed() }
+fs.mkdirSync(${JSON.stringify(path.dirname(fresh))}, { recursive: true })
+fs.writeFileSync(${JSON.stringify(fresh)}, "#!/bin/sh\\nif [ \\"$1\\" = \\"--version\\" ]; then echo ${MIN_AGY_VERSION}; exit 0; fi\\nexit 2\\n", { mode: 0o755 })
+out.after = await auth.cli.installed()
+console.log(JSON.stringify(out))
+process.exit(0)
+`)
+  const env = { ...process.env, HOME: home, XDG_DATA_HOME: path.join(home, ".local", "share"), PATH: "/usr/bin:/bin", AGY_BRIDGE_STORED_SIGNIN: "skip" }
+  delete env.AGY_PATH
+  const child = Bun.spawn({ cmd: [process.execPath, probe], env, stdout: "pipe", stderr: "pipe", timeout: 60_000 })
+  const [text, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
+  if (code !== 0) console.error(text + err)
+  expect(code).toBe(0)
+  expect(JSON.parse(text.trim().split("\n").pop())).toEqual({ before: false, after: true })
+}, 70_000)
