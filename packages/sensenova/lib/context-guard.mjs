@@ -126,30 +126,68 @@ export function estimateTokens(text) {
   return n;
 }
 
-/** Text of one message's content, skipping media parts the vendor counts differently. */
-function messageText(msg) {
-  if (typeof msg?.content === "string") return msg.content;
-  const parts = Array.isArray(msg?.content) ? msg.content : [];
+/**
+ * Text of one content part, whichever wire the request uses.
+ *
+ * The plugin speaks three wires (chat / Anthropic Messages / Responses), and
+ * their bodies differ: chat has content strings and image_url parts, Anthropic
+ * has text/image/tool_use/tool_result blocks, Responses has input_text and
+ * function_call items. Text the model must encode is counted; media is not
+ * (the vendor counts images by pixels, not by encoded bytes).
+ */
+function partText(part) {
+  if (typeof part === "string") return part;
+  if (!part || typeof part !== "object") return "";
+  if ((part.type === "text" || part.type === "input_text" || part.type === "output_text") &&
+      typeof part.text === "string") {
+    return part.text;
+  }
+  // Anthropic tool_use / Responses function_call: the name and the JSON
+  // arguments are prompt the model reads
+  if (part.type === "tool_use") {
+    return (typeof part.name === "string" ? part.name : "") + " " +
+      (part.input === undefined ? "" : JSON.stringify(part.input));
+  }
+  if (part.type === "function_call") {
+    return (typeof part.name === "string" ? part.name : "") + " " +
+      (typeof part.arguments === "string" ? part.arguments : "");
+  }
+  // Anthropic tool_result: its content is text or text blocks
+  if (part.type === "tool_result") return contentText(part.content);
+  if (part.type === "function_call_output") {
+    return typeof part.output === "string" ? part.output : "";
+  }
+  // input_image / image / input_audio / video / file and data: URLs: skipped
+  return "";
+}
+
+/** Text of a content value: a string, or an array of parts. */
+function contentText(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
   const out = [];
-  for (const part of parts) {
-    if (typeof part === "string") {
-      out.push(part);
-      continue;
-    }
-    if (part?.type === "text" && typeof part.text === "string") {
-      out.push(part.text);
-      continue;
-    }
-    // image_url / input_audio / video / file and any data: URL are skipped:
-    // the vendor counts images by pixels, not by encoded bytes.
+  for (const part of content) {
+    const t = partText(part);
+    if (t) out.push(t);
   }
   return out.join("\n");
 }
 
+/** Text of one message's content, for any of the three wires. */
+function messageText(msg) {
+  if (!msg || typeof msg !== "object") return "";
+  return contentText(msg.content);
+}
+
 /**
  * Rough token need of a chat body's PROMPT (under-counted, see header).
- * Does not count max_tokens: whether the window includes the reply budget
- * is unproven, and refusing on it would only create false refusals.
+ * Does not count the reply budget: whether the window includes it is unproven,
+ * and refusing on it would only create false refusals.
+ *
+ * Covers all three wires the plugin can speak:
+ *   chat       — messages[] with content strings/parts, tool_calls, tools
+ *   anthropic  — messages[] with blocks, TOP-LEVEL system, tools
+ *   responses  — instructions, input (string or items), tools
  */
 export function estimateNeed(body) {
   if (!body || typeof body !== "object") return 0;
@@ -160,6 +198,24 @@ export function estimateNeed(body) {
     for (const call of m?.tool_calls ?? []) {
       n += estimateTokens(typeof call?.function?.arguments === "string"
         ? call.function.arguments : "");
+    }
+  }
+  // Anthropic Messages: the system prompt is a top-level field, not a message
+  n += estimateTokens(contentText(body?.system));
+  // Responses: instructions, and input as a string or a list of items
+  if (typeof body?.instructions === "string") n += estimateTokens(body.instructions);
+  const input = body?.input;
+  if (typeof input === "string") {
+    n += estimateTokens(input);
+  } else if (Array.isArray(input)) {
+    for (const item of input) {
+      if (typeof item === "string") {
+        n += estimateTokens(item);
+        continue;
+      }
+      if (!item || typeof item !== "object") continue;
+      n += estimateTokens(contentText(item.content));
+      n += estimateTokens(partText(item));
     }
   }
   // tool definitions are part of the prompt the vendor must encode.

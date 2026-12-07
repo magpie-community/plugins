@@ -96,7 +96,9 @@ locally with 400 `context_length_exceeded` before it is sent upstream, instead o
 dying on SenseNova's generic 400 (which it shares with tool-shape and schema errors).
 The estimate deliberately under-counts — English ~6 bytes/token, CJK ~0.4 tokens/char,
 digit runs ~3.5 chars/token, emoji 2 tokens/char, images skipped entirely, reply budget
-not counted — so it never refuses what the vendor would serve. Upstream errors are never
+not counted. It reads all three wires the plugin can speak: chat (messages/tool_calls),
+Anthropic Messages (messages + top-level system + tool_use/tool_result), and Responses
+(instructions + input items) — so it never refuses what the vendor would serve. Upstream errors are never
 rewritten.
 
 The guard covers **sensenova-\* models only** by default: SenseNova's 400 is the

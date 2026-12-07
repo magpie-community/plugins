@@ -562,3 +562,45 @@ test("failure mode (combo): guard-off does not consume a stream init.body", asyn
   expect(typeof upstreamBody).toEqual("string");
   expect(JSON.parse(upstreamBody).model).toEqual("deepseek-flash");
 });
+
+// --- the guard must cover all three wires the plugin speaks ---
+
+test("wire anthropic: top-level system is counted, images skipped, tool_use counted", () => {
+  const base = [
+    { role: "user", content: [
+      { type: "text", text: "what is in this screenshot?" },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==" } },
+    ] },
+  ];
+  const without = estimateNeed({ model: "m", messages: base });
+  const withSystem = estimateNeed({ model: "m", system: "你是一个助手，请用中文回答。", messages: base });
+  expect(withSystem).toBeGreaterThan(without); // the system field is not a message; must still count
+  // image blocks are skipped: the same body with an image-only content part
+  const imageOnly = estimateNeed({ model: "m", messages: [{ role: "user", content: [
+    { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ" } },
+  ] }] });
+  expect(imageOnly).toEqual(estimateNeed({ model: "m", messages: [] }));
+  // tool_use blocks carry JSON the model reads
+  const withToolUse = estimateNeed({ model: "m", messages: [{ role: "assistant", content: [
+    { type: "tool_use", id: "t1", name: "search", input: { q: "magpie context guard" } },
+  ] }] });
+  expect(withToolUse).toBeGreaterThan(estimateNeed({ model: "m", messages: [] }));
+});
+
+test("wire responses: input string/items and instructions are counted", () => {
+  const bare = estimateNeed({ model: "m", input: "" });
+  expect(estimateNeed({ model: "m", input: "hello world" })).toBeGreaterThan(bare);
+  const items = [
+    { type: "message", role: "user", content: [{ type: "input_text", text: "hello there" }] },
+    { type: "function_call", name: "search", arguments: '{"q":"magpie"}' },
+    { type: "function_call_output", output: "some tool result text" },
+    { type: "input_image", image_url: "data:image/png;base64,iVBORw0KGgo" },
+  ];
+  const withItems = estimateNeed({ model: "m", input: items });
+  expect(withItems).toBeGreaterThan(bare);
+  // instructions count on top
+  expect(estimateNeed({ model: "m", instructions: "be brief and exact", input: items }))
+    .toBeGreaterThan(withItems);
+  // input_image adds nothing
+  expect(estimateNeed({ model: "m", input: [items[3]] })).toEqual(bare);
+});
