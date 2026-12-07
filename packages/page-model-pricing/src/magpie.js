@@ -668,7 +668,7 @@ export function collectMagpie(options = {}) {
       id,
       name: id,
       label: provider.name || text(stateProvider?.name).trim(),
-      icon: resolveProviderIcon(provider.icon || stateProvider?.icon, dir),
+      icon: resolveProviderIcon(provider.icon, dir) || resolveProviderIcon(stateProvider?.icon, dir),
       credit: "",
       token: "",
       unit: "",

@@ -423,7 +423,7 @@ test("prefers Magpie provider marks and resolves custom file icons without fetch
   const inline = "data:image/png;base64,aGVsbG8=";
   const fixture = customFixture([
     { id: "inline", name: "Inline", icon: inline, models: [{ id: "m1", rate: 1 }] },
-    { id: "custom", name: "Custom", models: [{ id: "m1", rate: 1 }] },
+    { id: "custom", name: "Custom", icon: "zcode", models: [{ id: "m1", rate: 1 }] },
     { id: "remote", name: "Remote", icon: "https://example.com/logo.png", models: [{ id: "m1", rate: 1 }] },
     { id: "named", name: "Named", icon: "zcode", models: [{ id: "m1", rate: 1 }] },
   ], { providers: [{ id: "custom", name: "Custom", icon: "file:1acced0492a72369.png", models: ["m1"] }], groups: [] });
