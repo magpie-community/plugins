@@ -806,6 +806,144 @@ test("a rotated master key is evicted and re-read on the next call", async () =>
   assert.equal(calls, 1, "第二次 read 才重新解主密钥")
 })
 
+// 实测的 2.x 记录形态（#2095 的脱敏抓包）：environment 是「端\0URL|URL」，另带 version、expiresAt、organization、membership。
+const capturedRecord = (nowMs, username) => ({
+  version: 2,
+  environment: "cn\0https://api-agnes-code.agnes-ai.cn|https://app.agnes-ai.cn/login",
+  token: jwtAt(nowMs, 3600),
+  user: { id: "00000000-0000-0000-0000-000000000000", username, email: `${username}@example.com`, avatar_url: "" },
+  refreshedAt: nowMs,
+  organization: { current: null, businesses: [], defaultBusinessId: "", switchEnabled: false },
+  expiresAt: nowMs + 3600_000,
+  membership: { level: 0, levelName: "", verifiedAt: nowMs },
+})
+
+const enoent = () => { throw Object.assign(new Error("ENOENT"), { code: "ENOENT" }) }
+
+// #2124：一条解不开的记录排在活账号前面时，跳过它，照样读出活账号；主密钥不扔。
+test("an undecryptable 2.x record listed first does not hide the live account (#2124)", async () => {
+  const key = randomBytes(32)
+  const now = Date.now()
+  const root = pjoin("C:", "Users", "tester", "AppData", "Roaming", "AgnesCode")
+  const accountDir = pjoin(root, "agh", "account")
+  const statePath = pjoin(root, "electron", "Local State")
+  const store = modernStore({ key, records: { "a.enc": capturedRecord(now, "live-cn") } })
+  const readFile = fixtureFs({
+    [statePath]: Buffer.from(JSON.stringify({ os_crypt: { encrypted_key: dpapiPrefix(key) } })),
+    // 不是 v10 帧
+    [pjoin(accountDir, "0bad.enc")]: Buffer.from("not-a-v10-frame"),
+    // 另一把主密钥封的 v10 帧（重装前留下的残档）
+    [pjoin(accountDir, "0old.enc")]: Buffer.from(frame(randomBytes(32), capturedRecord(now, "orphan")).toString("base64")),
+    [pjoin(accountDir, "a.enc")]: Buffer.from(frame(key, capturedRecord(now, "live-cn")).toString("base64")),
+  })
+  const deps = {
+    ...store,
+    readFileImpl: (path) => {
+      if (pjoin(path) === pjoin(accountDir, "0locked.enc")) throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" })
+      return readFile(path)
+    },
+    readDirImpl: (path) => (pjoin(path) === pjoin(accountDir) ? ["0bad.enc", "0locked.enc", "0old.enc", "a.enc"] : enoent()),
+  }
+  let calls = 0
+  const cache = new Map()
+  const dpapiImpl = async () => { calls += 1; return key }
+  for (let i = 0; i < 2; i++) {
+    const cred = await readDesktopCredential({ site: SITES.cn, ...deps, dpapiImpl, keyCache: cache, nowMs: now })
+    assert.equal(cred.username, "live-cn")
+    assert.equal(cred.domain, "cn")
+    assert.match(cred.source, /a\.enc$/)
+  }
+  assert.equal(calls, 1, "主密钥解得开活账号，就不该因为别的坏记录被扔掉重解")
+  assert.equal(cache.has(statePath), true)
+
+  // 国际站来读：a.enc 解得开但属于国内站，报别端；键解得开记录，也不扔。
+  await assert.rejects(
+    readDesktopCredential({ site: SITES.intl, ...deps, dpapiImpl, keyCache: cache, nowMs: now }),
+    (e) => e.code === "domain_mismatch",
+  )
+  assert.equal(cache.has(statePath), true)
+  assert.equal(calls, 1)
+
+  // 只剩坏记录：报读不出（每一条都列出来），而不是“没有会话”；一条都解不开才扔键。
+  const onlyBad = { ...deps, readDirImpl: (path) => (pjoin(path) === pjoin(accountDir) ? ["0bad.enc", "0old.enc"] : enoent()) }
+  await assert.rejects(
+    readDesktopCredential({ site: SITES.cn, ...onlyBad, dpapiImpl, keyCache: cache, nowMs: now }),
+    (e) => e.code === "unreadable" && /0bad\.enc（解密失败/.test(e.message) && /0old\.enc（解密失败/.test(e.message),
+  )
+  assert.equal(cache.has(statePath), false)
+})
+
+test("a stale cached key that opens no 2.x record is evicted, even with a bad record first", async () => {
+  const key = randomBytes(32)
+  const now = Date.now()
+  const root = pjoin("C:", "Users", "tester", "AppData", "Roaming", "AgnesCode")
+  const accountDir = pjoin(root, "agh", "account")
+  const statePath = pjoin(root, "electron", "Local State")
+  const store = modernStore({ key, records: { "a.enc": capturedRecord(now, "live-cn") } })
+  const deps = {
+    ...store,
+    readFileImpl: fixtureFs({
+      [statePath]: Buffer.from(JSON.stringify({ os_crypt: { encrypted_key: dpapiPrefix(key) } })),
+      [pjoin(accountDir, "0bad.enc")]: Buffer.from("not-a-v10-frame"),
+      [pjoin(accountDir, "a.enc")]: Buffer.from(frame(key, capturedRecord(now, "live-cn")).toString("base64")),
+    }),
+    readDirImpl: (path) => (pjoin(path) === pjoin(accountDir) ? ["0bad.enc", "a.enc"] : enoent()),
+  }
+  const cache = new Map([[statePath, randomBytes(32)]])
+  let calls = 0
+  const dpapiImpl = async () => { calls += 1; return key }
+  await assert.rejects(
+    readDesktopCredential({ site: SITES.cn, ...deps, dpapiImpl, keyCache: cache, nowMs: now }),
+    (e) => e.code === "unreadable",
+  )
+  assert.equal(cache.size, 0, "一条都解不开说明键错了，得扔")
+  const cred = await readDesktopCredential({ site: SITES.cn, ...deps, dpapiImpl, keyCache: cache, nowMs: now })
+  assert.equal(cred.username, "live-cn")
+  assert.equal(calls, 1)
+})
+
+test("an untrusted 2.x record listed first is refused alone; the live account is still read", async () => {
+  const key = randomBytes(32)
+  const now = Date.now()
+  const store = modernStore({ key, records: {
+    "0000000000000000.enc": { token: jwtAt(now, 3600), user: { username: "x" }, environment: "https://api-agnes-code.agnes-ai.dev" },
+    "a.enc": capturedRecord(now, "live-cn"),
+  } })
+  const cred = await readDesktopCredential({ site: SITES.cn, ...store, nowMs: now })
+  assert.equal(cred.username, "live-cn")
+  // 没有可用账号时，不在信任范围的记录排在“别端”之前报。
+  await assert.rejects(readDesktopCredential({ site: SITES.intl, ...store, nowMs: now }), (e) => e.code === "untrusted")
+})
+
+test("a 1.x session that fails to decrypt or is untrusted does not hide a live one beside it", async () => {
+  const key = randomBytes(32)
+  const now = Date.now()
+  const root = pjoin("C:", "Users", "tester", "AppData", "Roaming", "AgnesCode")
+  const live = frame(key, { accessToken: jwtAt(now, 3600), userInfo: { username: "live-1x" }, bffPublicBaseUrl: "https://api-agnes-code.agnes-ai.cn" })
+  const deps = (first) => ({
+    platform: "win32",
+    env: { APPDATA: pjoin("C:", "Users", "tester", "AppData", "Roaming") },
+    readFileImpl: fixtureFs({
+      [pjoin(root, "Local State")]: Buffer.from(JSON.stringify({ os_crypt: { encrypted_key: dpapiPrefix(key) } })),
+      [pjoin(root, "code-auth-session.cn.v1")]: first,
+      [pjoin(root, "code-auth-session.v1")]: live,
+    }),
+    // 站点专属文件排第一：坏的那份先被读到。
+    readDirImpl: (path) => (pjoin(path) === pjoin(root) ? ["code-auth-session.v1", "code-auth-session.cn.v1"] : enoent()),
+  })
+  const cache = new Map()
+  let calls = 0
+  const dpapiImpl = async () => { calls += 1; return key }
+  for (const first of [Buffer.from("garbage"), frame(randomBytes(32), { accessToken: "x" })]) {
+    const cred = await readDesktopCredential({ site: SITES.cn, ...deps(first), dpapiImpl, keyCache: cache, nowMs: now })
+    assert.equal(cred.username, "live-1x")
+  }
+  assert.equal(calls, 1, "1.x 的主密钥解得开活会话，也不该被扔")
+  const untrusted = frame(key, { accessToken: jwtAt(now, 3600), userInfo: { username: "evil" }, bffPublicBaseUrl: "https://evil.example.com" })
+  const cred = await readDesktopCredential({ site: SITES.cn, ...deps(untrusted), dpapiImpl, keyCache: cache, nowMs: now })
+  assert.equal(cred.username, "live-1x")
+})
+
 test("module export is a plugin factory", async () => {
   const plugin = await AgnesPlugin()
   assert.equal(typeof plugin.config, "function")

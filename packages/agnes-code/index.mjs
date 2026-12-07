@@ -282,6 +282,13 @@ async function readDesktopCredential({ site, homedir = osHomedir(), platform = p
   const problems = []
   let sawOtherSite = null
   let sawExpired = null
+  let sawUntrusted = null
+  // 一条记录解不开只算这一条坏：跳过它接着读。主密钥只在整个目录一条都解不开时才扔，
+  // 那才说明是键错了（重装、退出后重登换了主密钥），下一次 read() 重新解一次；
+  // 有一条解得开，键就是对的，坏的是那几条记录自己（例如旧主密钥留下的残档）。
+  const evictIfWrongKey = (statePath, opened, failed) => {
+    if (failed > 0 && opened === 0) keyCache?.delete(statePath)
+  }
   // 1.x：Local State + code-auth-session*.v1。
   const readLegacy = async (dir) => {
     const statePath = join(dir, "Local State")
@@ -319,6 +326,8 @@ async function readDesktopCredential({ site, homedir = osHomedir(), platform = p
       }
     }
 
+    let opened = 0
+    let failed = 0
     for (const name of sessionNames) {
       const sessionPath = join(dir, name)
       let raw
@@ -332,10 +341,11 @@ async function readDesktopCredential({ site, homedir = osHomedir(), platform = p
       try {
         session = decryptSessionWithKey(key, raw)
       } catch (error) {
-        keyCache?.delete(statePath)
+        failed += 1
         problems.push(`${dir}\\${name}（解密失败：${error?.message ?? "未知"}）`)
-        return undefined
+        continue
       }
+      opened += 1
       if (typeof session?.accessToken !== "string" || !session.accessToken.trim()) {
         problems.push(`${dir}\\${name}（会话里没有 accessToken）`)
         continue
@@ -346,7 +356,9 @@ async function readDesktopCredential({ site, homedir = osHomedir(), platform = p
       const rawBase = typeof session.bffPublicBaseUrl === "string" ? session.bffPublicBaseUrl : ""
       const sessionSite = rawBase ? siteOfBase(rawBase) : name === "code-auth-session.cn.v1" ? SITES.cn : SITES.intl
       if (rawBase && !sessionSite) {
-        throw Object.assign(new Error(`桌面端会话里的 bffPublicBaseUrl 不在信任范围（${rawBase}），已拒绝使用这份凭据`), { code: "untrusted" })
+        // 拒绝的是这一条：不拿它的 token 去请求，但同目录别的活会话照读。
+        sawUntrusted ??= Object.assign(new Error(`桌面端会话里的 bffPublicBaseUrl 不在信任范围（${rawBase}），已拒绝使用这份凭据`), { code: "untrusted" })
+        continue
       }
       // 先比端再比过期：别端的过期会话不该把本端的活账号盖掉。
       if (site && sessionSite && sessionSite.domain !== site.domain) {
@@ -366,6 +378,7 @@ async function readDesktopCredential({ site, homedir = osHomedir(), platform = p
         : undefined
       return { key: session.accessToken.trim(), accountId: username, username, source: sessionPath, bffBase, domain: sessionSite?.domain }
     }
+    evictIfWrongKey(statePath, opened, failed)
     return undefined
   }
 
@@ -406,17 +419,26 @@ async function readDesktopCredential({ site, homedir = osHomedir(), platform = p
       }
     }
 
+    let opened = 0
+    let failed = 0
     for (const name of names) {
       const sessionPath = join(accountDir, name)
+      let raw
+      try {
+        raw = readFile(sessionPath)
+      } catch (error) {
+        if (error?.code !== "ENOENT") problems.push(`${sessionPath}（${error?.message ?? "读取失败"}）`)
+        continue
+      }
       let session
       try {
-        session = decryptSessionWithKey(key, Buffer.from(readFile(sessionPath).toString("utf8").trim(), "base64"))
+        session = decryptSessionWithKey(key, Buffer.from(raw.toString("utf8").trim(), "base64"))
       } catch (error) {
-        // 主密钥轮换（重装、退出后重登）后缓存里的是旧键：扔掉，下一次 read() 重新解一次。
-        keyCache?.delete(statePath)
+        failed += 1
         problems.push(`${sessionPath}（解密失败：${error?.message ?? "未知"}）`)
-        return undefined
+        continue
       }
+      opened += 1
       const token = typeof session?.token === "string" ? session.token
         : typeof session?.accessToken === "string" ? session.accessToken : ""
       if (!token.trim()) {
@@ -429,7 +451,8 @@ async function readDesktopCredential({ site, homedir = osHomedir(), platform = p
       const rawEnvironment = typeof session?.environment === "string" ? session.environment : ""
       const sessionSite = rawEnvironment ? siteFromEnvironment(rawEnvironment) : SITES.intl
       if (rawEnvironment && !sessionSite) {
-        throw Object.assign(new Error(`桌面端账号记录里的 environment 不在信任范围（${rawEnvironment}），已拒绝使用这份凭据`), { code: "untrusted" })
+        sawUntrusted ??= Object.assign(new Error(`桌面端账号记录里的 environment 不在信任范围（${rawEnvironment}），已拒绝使用这份凭据`), { code: "untrusted" })
+        continue
       }
       // 先比端再比过期：别端的过期记录不该把本端的活账号盖掉，也不该误报“登录过期”。
       if (site && sessionSite.domain !== site.domain) {
@@ -445,6 +468,7 @@ async function readDesktopCredential({ site, homedir = osHomedir(), platform = p
         : undefined
       return { key: token.trim(), accountId: username, username, source: sessionPath, bffBase: sessionSite.bffBase, domain: sessionSite.domain }
     }
+    evictIfWrongKey(statePath, opened, failed)
     return undefined
   }
 
@@ -455,6 +479,8 @@ async function readDesktopCredential({ site, homedir = osHomedir(), platform = p
     if (modern) return modern
   }
 
+  // 没有可用凭据时才报：不在信任范围的记录最要紧，其次别端、过期，最后读不出。
+  if (sawUntrusted) throw sawUntrusted
   if (sawOtherSite) {
     throw Object.assign(
       new Error(`本机 Agnes Code 登录的是${sawOtherSite.label}，请改用「${sawOtherSite.label}」的登录入口（两站账号不互通）`),
