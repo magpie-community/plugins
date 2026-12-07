@@ -93,48 +93,48 @@ const DEVICE_INFO = `||36|13.2.5||iPhone|${DEVICE_ID}||ios 18.7|||||`
 const MODELS = {
   'blian_qwen38_flash': {
     name: 'Qwen3.8-Flash',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 983616, output: 32000 },
     reasoning: true,
     tool_call: true,
     rate: 0.18,
   },
   'blian_qwen38_max': {
     name: 'Qwen3.8-Max',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 983616, output: 32000 },
     reasoning: true,
     tool_call: true,
     rate: 1.5,
   },
   'huoshan_glm_5_3': {
     name: 'GLM-5.3',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 1000000, output: 32000 },
     reasoning: true,
     tool_call: true,
     rate: 3.5,
   },
   'blian_qwen37_plus': {
     name: 'Qwen3.7-Plus',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 983616, output: 32000 },
     reasoning: true,
     tool_call: true,
     rate: 1.5,
   },
   'blian_qwen36_plus': {
     name: 'Qwen3.6-Plus',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 983616, output: 32000 },
     tool_call: true,
     rate: 1.0,
   },
   'blian_qwen35_plus': {
     name: 'Qwen3.5-Plus',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 983616, output: 32000 },
     tool_call: true,
     modalities: { input: ['text', 'image'] },
     rate: 0.6,
   },
   'blian_deepseek_v4_pro': {
     name: 'DeepSeek-V4-Pro',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 1000000, output: 32000 },
     reasoning: true,
     tool_call: true,
     rate: 2.5,
@@ -157,7 +157,7 @@ const MODELS = {
   },
   'huoshan_deepseek_v4_1_flash': {
     name: 'DeepSeek-V4.1-Flash',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 1048568, output: 32000 },
     reasoning: true,
     tool_call: true,
     // config/get 的计费表里没有它，倍率未知
@@ -747,7 +747,8 @@ async function accountModels(provider, { auth } = {}) {
       id,
       name: names.get(id) || am.name || base.name || id,
       api: { id, url: `${activeBase}/v1`, npm: '@ai-sdk/openai-compatible' },
-      limit: { ...base.limit, context: 200000, output: 32000 },
+      // 宿主传进来的目录可能没有此模型或缺少 limit，先补插件静态值。
+      limit: { context: 200000, output: 32000, ...MODELS[id]?.limit, ...base.limit },
       tool_call: true,
       ...(id.includes('max') || id.includes('glm') || id.includes('deepseek') || id.includes('qwen37')
         ? { reasoning: true } : {}),

@@ -49,7 +49,7 @@ MCLAW_CHROME_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 | `vlm_huoshan_2_0_mini_thinking_vision` | Seed-2.0-Mini | 0.3 | 推理+视觉 |
 | `huoshan_deepseek_v4_1_flash` | DeepSeek-V4.1-Flash | 未知 | 计费表未列出 |
 
-`rate` 是 App 的 tokenRatio 计费倍率（如 flash 0.18×），不是美元价格。上下文/输出上限 App 未暴露，插件按 200k/32k 声明，仅作调度参考，以上游实际判定为准。
+`rate` 是 App 的 tokenRatio 计费倍率（如 flash 0.18×），不是美元价格。Qwen、DeepSeek 和 GLM-5.3 的上下文按 MClaw 实测结果逐模型声明（约 984K–1.05M），未确认的模型保留 200K，输出预算仍为 32K。调度时保留输出预算，实际能提交的输入以上游判定为准。
 
 ## 用量
 
