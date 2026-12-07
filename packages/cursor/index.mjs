@@ -1193,6 +1193,7 @@ function modelsOf(picker, ids, listed = []) {
     const bare = own.replace(/-thinking$/, "")
     const fam = fams.get(own) ?? fams.get(bare) ?? fams.get(bare + "-thinking") ?? []
     const base = { run: m.name, title: clean(m.clientDisplayName || m.name), pid, levels, fast: !!defs.fast?.length, variants, def, partial, model: m, fam, ids }
+    const start = out.length
     const contexts = (defs.context ?? []).filter((c) => has("context", c))
     if (contexts.length) {
       for (const c of contexts) {
@@ -1206,6 +1207,17 @@ function modelsOf(picker, ids, listed = []) {
       const limit = needsMax(m, def) ? m.contextTokenLimitForMaxMode || m.contextTokenLimit : m.contextTokenLimit
       out.push({ ...base, id: m.name === "default" ? "auto" : m.name, name: base.title, context: limit > 0 ? limit : DEFAULT_CONTEXT, size: "", offersFast: fastAt(variants, "") })
     }
+    for (const entry of out.slice(start))
+      for (const value of defs.optimize_for ?? []) {
+        const selected = variants.filter((variant) => valuesOf(variant).optimize_for === value && (!entry.size || valuesOf(variant).context === entry.size))
+        if (!selected.length) continue
+        const modeDefault = defaultVariant({ variants: selected })
+        const id = entry.id + "-" + value
+        if (used.has(id)) continue
+        used.add(id)
+        const title = clean(modeDefault.displayNameOutsidePicker || modeDefault.displayName || base.title + " " + value)
+        out.push({ ...entry, id, name: title + (entry.size ? " @ " + entry.size : ""), variants: selected, def: modeDefault, offersFast: fastAt(selected, entry.size) })
+      }
   }
   for (const [family, fam] of fams) {
     if (fam.some((u) => named.has(u.id)) || named.has(family) || used.has(family)) continue
