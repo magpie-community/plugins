@@ -294,8 +294,13 @@ pre.code {
   align-items: end;
 }
 .qs .check { height: 30px; white-space: nowrap; }
-@media (max-width: 860px) {
+/* Four across only once every caption fits on one line — "including custom
+   domains" needs ~137px of text, i.e. a ~210px card. Below that the caption
+   wraps, so the 2x2 grid is both shorter and tidier. */
+@media (max-width: 1140px) {
   .grid.c4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 860px) {
   .qs { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .qs .check { grid-column: 1; }
   .qs button[type="submit"] { grid-column: 2; justify-self: end; }
