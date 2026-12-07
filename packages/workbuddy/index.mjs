@@ -390,10 +390,33 @@ function refreshable(a) {
 
 // renew spends a's refresh token, once: those who come while it runs, or
 // within KEEP_RENEWED_MS of it, get what it gave. save keeps the result.
-function renew(site, a, save) {
+// Given magpie's client, a renewal in a request is made under the
+// account's renewal lock (inLock): another host of magpie's renews the
+// same sign-in under it, and WorkBuddy, which spends a refresh token once,
+// revoked the whole sign-in when both spent it (12153 "refresh token
+// revoked": plugins#332, plugins#2156, yetone/magpie#8763). Under the lock
+// the sign-in as stored is read again, and one another host renewed and
+// saved meanwhile is taken rather than spent again. magpie's auth.refresh
+// (refreshed) holds the lock already and passes no client.
+function renew(site, a, save, client) {
   const key = site.id + "\n" + a.refresh
   const done = renewed.get(key)
   if (done && Date.now() - done.at < KEEP_RENEWED_MS) return Promise.resolve(merged(a, done.next))
+  const r = renewing.get(key)
+  if (r) return r.then((next) => merged(a, next))
+  if (!client) return spend(site, a, save, key).then((next) => merged(a, next))
+  // the spend is shared (renewing) only once the lock is held: magpie's
+  // own renewal, holding it, then never waits on one waiting for it
+  return inLock(client, site, async (stored) => {
+    if (stored?.type === "oauth" && stored.access && stored.refresh && stored.refresh !== a.refresh) return merged(a, stored)
+    const done = renewed.get(key)
+    if (done && Date.now() - done.at < KEEP_RENEWED_MS) return merged(a, done.next)
+    return merged(a, await spend(site, a, save, key))
+  })
+}
+
+// spend is renew's refresh of a, one at a time per refresh token.
+function spend(site, a, save, key) {
   let r = renewing.get(key)
   if (!r) {
     r = (async () => {
@@ -414,7 +437,28 @@ function renew(site, a, save) {
     })().finally(() => renewing.delete(key))
     renewing.set(key, r)
   }
-  return r.then((next) => merged(a, next))
+  return r
+}
+
+// inLock runs fn(stored) holding magpie's renewal lock of the account
+// (client.auth.lock), stored being its sign-in as saved now. Without one
+// (OpenCode, a magpie before it, whose client answers a method it lacks
+// with a stub that never calls fn, or a lock that failed before fn ran)
+// fn runs as before, with nothing stored.
+async function inLock(client, site, fn) {
+  const lock = client?.auth?.lock
+  if (typeof lock !== "function") return fn(undefined)
+  let ran = false
+  let out
+  try {
+    await lock.call(client.auth, { path: { id: site.id } }, async (stored) => {
+      ran = true
+      out = await fn(stored)
+    })
+  } catch (e) {
+    if (ran) throw e
+  }
+  return ran ? out : fn(undefined)
 }
 
 // renewedTokens is whether next, what a refresh of a gave, holds another
@@ -503,7 +547,7 @@ async function fresh(site, client, a) {
     throw new Error("this WorkBuddy account is signed out; sign in again")
   }
   try {
-    const next = await renew(site, a, (next) => saveRenewed(site, client, next, a.refresh))
+    const next = await renew(site, a, (next) => saveRenewed(site, client, next, a.refresh), client)
     // an ahead renewal that gave the same access token back renewed
     // nothing: it is held as a failed one is, so the next use (a listing
     // of models, a request) doesn't ask WorkBuddy again at once
@@ -3371,7 +3415,7 @@ async function reissued(site, client, getAuth, a, began) {
   if (saved) return { a: saved }
   if (!refreshable(a)) return { why: a.refresh ? "its refresh token has ended" : "there is no refresh token to renew it with", kind: "nothing to renew with" }
   try {
-    const next = await renew(site, a, (n) => saveRenewed(site, client, n, a.refresh))
+    const next = await renew(site, a, (n) => saveRenewed(site, client, n, a.refresh), client)
     return next.access !== a.access ? { a: next } : { why: "renewing it gave the same token", kind: "unknown" }
   } catch (e) {
     if (refreshRefused(e)) {
