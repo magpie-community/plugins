@@ -344,8 +344,10 @@ function fakePage(reads, { signedIn = true, steps = {} } = {}) {
       if (expr === NEW_TASK) return steps.newTask ?? ""
       if (expr === CLOUD) return steps.cloud ?? ""
       if (expr === MENU) return steps.menu ?? { rows: [] }
-      if (expr === LIST) return typeof steps.list === "function" ? steps.list() : steps.list ?? { error: "no list step" }
-      if (expr === QUOTA) return steps.quota ?? { error: "no quota step" }
+      // LIST and QUOTA carry the site they talk to, so they are matched by
+      // what they ask for, not by identity
+      if (expr.startsWith("(async () => { const SITE = \"https://www.doubao.com\"") && expr.includes("brief_list")) return typeof steps.list === "function" ? steps.list() : steps.list ?? { error: "no list step" }
+      if (expr.startsWith("(async () => { const SITE = \"https://www.doubao.com\"") && expr.includes("quota/summary")) return steps.quota ?? { error: "no quota step" }
       if (expr === SEND) return steps.send ?? false
       if (expr === READ) return reads.length > 1 ? reads.shift() : reads[0]
       if (expr.includes("推理强度")) return steps.effort ?? ""

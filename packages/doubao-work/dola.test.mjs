@@ -4,7 +4,7 @@
 // is covered by doubao-work.test.mjs.
 import { test, expect } from "bun:test"
 import vm from "node:vm"
-import { DOLA, PROVIDERS, choose, dataDir, hintsWin, isChat, isChatOf, local, owns, CLOUD, EFFORT, STATE } from "./doubao.mjs"
+import { DOLA, PROVIDERS, choose, dataDir, hintsWin, isChat, isChatOf, local, owns, CLOUD, EFFORT, STATE, LIST, QUOTA, ALICE } from "./doubao.mjs"
 import { _internal as I, DolaWorkProvider } from "./index.mjs"
 
 // withEnv runs fn with the given environment, putting every key back after.
@@ -172,6 +172,22 @@ test("a level Dola's English window names is read and set as well", async () => 
   // Low is not: its English row is pressed, and the button reads it back
   const alone = effortDom({ shows: ["High"], levels: ["Low", "High"] })
   expect(await alone(EFFORT("低"))).toBe("")
+})
+
+
+// ---- the site -----------------------------------------------------------
+
+test("a page's own calls go to the provider's site, not to the page's", () => {
+  // the page runs on the app's own scheme (dola://dola-chat/chat), where
+  // location.origin is null: the site has to be the provider's own
+  expect(PROVIDERS["dola-work"].site).toBe("https://www.dola.com")
+  expect(PROVIDERS["doubao-work"].site).toBe("https://www.doubao.com")
+  expect(LIST("https://www.dola.com")).toContain('const SITE = "https://www.dola.com"')
+  expect(LIST("https://www.dola.com")).toContain("brief_list")
+  expect(QUOTA("https://www.dola.com")).toContain("quota/summary")
+  expect(ALICE("/alice/ug/campaign/landing/get", {}, "https://www.dola.com")).toContain('const SITE = "https://www.dola.com"')
+  // and the default is 豆包工作's own site
+  expect(LIST()).toContain('const SITE = "https://www.doubao.com"')
 })
 
 // ---- the plugin ---------------------------------------------------------

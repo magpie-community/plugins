@@ -221,6 +221,7 @@ export const PROVIDERS = {
     dataDir: "magpie-doubao-work",
     envApp: "DOUBAO_WORK_APP",
     envHome: "DOUBAO_WORK_HOME",
+    site: "https://www.doubao.com",
     scheme: /^(doubao|doubaowork|chrome):\/\/(doubao|doubaowork)-chat\/chat/,
     win: ["DoubaoWork.exe", "Doubao.exe"],
     match: "Doubao",
@@ -239,6 +240,7 @@ export const PROVIDERS = {
     dataDir: "magpie-dola-work",
     envApp: "DOLA_WORK_APP",
     envHome: "DOLA_WORK_HOME",
+    site: "https://www.dola.com",
     scheme: /^(dola|chrome):\/\/dola-chat\/chat/,
     win: ["Cici.exe"],
     match: "Cici|Dola",
@@ -444,6 +446,9 @@ const NOT_QUERY_CODE = 710010702
 // press its controls the way a pointer does (Radix menus open on
 // pointerdown, not on click()).
 const LIB = String.raw`
+// SITE is the service the app talks to: its own host, not the page's (the
+// page runs on the app's own scheme — dola://dola-chat/chat — where
+// location.origin is null). It is set per provider before the page code runs.
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -473,7 +478,7 @@ const message = (el) => {
 // "" when the page has made no such call yet, as a window that has only just
 // opened has not.
 const commonQueryOwn = () => {
-  const names = performance.getEntriesByType("resource").map((e) => e.name).filter((u) => u.startsWith(location.origin + "/") && u.includes("?"));
+  const names = performance.getEntriesByType("resource").map((e) => e.name).filter((u) => u.startsWith(SITE + "/") && u.includes("?"));
   // A request is the app's own when it carries runtime_version: that is the
   // one value the page cannot build (see commonQuery below), so the plugin's
   // own calls never pass for the app's — and they do carry device_id and aid,
@@ -520,7 +525,11 @@ const commonQuery = () => {
 };
 `
 
-const js = (body) => `(async () => { ${LIB}\n${body} })()`
+// js is a page-side script: the helpers, then the body. site is the
+// service the page talks to (the app's own host), which the page cannot
+// read from itself: it runs on the app's own scheme, where location.origin
+// is null.
+const js = (body, site = "https://www.doubao.com") => `(async () => { const SITE = ${JSON.stringify(site)};\n${LIB}\n${body} })()`
 
 export const STATE = js(`
   const sb = $("[data-testid=sidebar_bottom]");
@@ -896,7 +905,7 @@ export const OWN_QUERY = js(`return !!commonQueryOwn();`)
 // answers the amounts — used_amount / total_amount, quota_remaining_amount —
 // while the bare path answers the percentages alone, so the bare path is the
 // fallback for a query Doubao doesn't take.
-export const QUOTA = js(`
+export const QUOTA = (site = "https://www.doubao.com") => js(`
   const read = async (url) => {
     const r = await fetch(url, { method: "POST", credentials: "include", headers: { "content-type": "application/json" }, body: JSON.stringify({ product_line: "membership" }) });
     const t = await r.text();
@@ -905,28 +914,28 @@ export const QUOTA = js(`
     return { status: r.status, body: j };
   };
   const query = commonQuery();
-  const path = location.origin + "/alice/commerce/sale/subscription/quota/summary/";
+  const path = SITE + "/alice/commerce/sale/subscription/quota/summary/";
   try {
     let got = query ? await read(path + "?" + query) : null;
     if (!got || !got.body || got.body.code !== 0) got = await read(path);
     return got;
   } catch (e) { return { error: String(e && e.message || e) }; }
-`)
+`, site)
 
 // ALICE posts a JSON body to one of Doubao's /alice/ paths the way the
 // page's own calls go: with its cookies and the query its other calls carry
 // (commonQuery; msToken and a_bogus left out, as LIST leaves them). It
 // answers {status, body} or, when nothing answered, {error}.
-export const ALICE = (path, body) => js(`
+export const ALICE = (path, body, site = "https://www.doubao.com") => js(`
   const query = commonQuery();
   try {
-    const r = await fetch(location.origin + ${JSON.stringify(path)} + (query ? "?" + query : ""), { method: "POST", credentials: "include", headers: { "content-type": "application/json" }, body: ${JSON.stringify(JSON.stringify(body ?? {}))} });
+    const r = await fetch(SITE + ${JSON.stringify(path)} + (query ? "?" + query : ""), { method: "POST", credentials: "include", headers: { "content-type": "application/json" }, body: ${JSON.stringify(JSON.stringify(body ?? {}))} });
     const t = await r.text();
     let j = null;
     try { j = JSON.parse(t); } catch {}
     return { status: r.status, body: j };
   } catch (e) { return { error: String(e && e.message || e) }; }
-`)
+`, site)
 
 // Doubao's daily check-in (签到) has two surfaces, both read from the app's
 // own bundle (UgCampaignApiService). Which one an account gets is Doubao's,
@@ -1105,9 +1114,9 @@ export const BOT_ID = "7338286299411103781"
 // from (POST /alice/slot/action_bar_v3/brief_list), the way the page does:
 // with the page's cookies and the query its own calls carry (commonQuery).
 // It returns the deep-thinking entry's menu_conf_v2 with the icons left out.
-export const LIST = js(`
+export const LIST = (site = "https://www.doubao.com") => js(`
   const query = commonQuery();
-  const url = location.origin + "/alice/slot/action_bar_v3/brief_list" + (query ? "?" + query : "");
+  const url = SITE + "/alice/slot/action_bar_v3/brief_list" + (query ? "?" + query : "");
   try {
     const r = await fetch(url, { method: "POST", credentials: "include", headers: { "content-type": "application/json" }, body: JSON.stringify({ bot_id: ${JSON.stringify(BOT_ID)}, language_code: "zh" }) });
     const j = await r.json().catch(() => null);
@@ -1117,7 +1126,7 @@ export const LIST = js(`
     const bare = (x) => JSON.parse(JSON.stringify(x == null ? null : x, (k, val) => (/icon/i.test(k) ? undefined : val)));
     return { status: r.status, code: 0, conf: bare(v) };
   } catch (e) { return { error: String(e && e.message || e) }; }
-`)
+`, site)
 
 const HOUR = 3600000
 
@@ -1381,7 +1390,7 @@ export class Doubao {
     const page = await this.connect(signal, { launch })
     const old = this.modelList()
     let rows = null
-    try { rows = listOf(await page.eval(LIST)) } catch {}
+    try { rows = listOf(await page.eval(LIST(this.target.site))) } catch {}
     let menu = null
     if (!rows || inTask) {
       if (!inTask) {
@@ -1447,7 +1456,7 @@ export class Doubao {
       if (this.app.dataDir && !fs.existsSync(this.app.dataDir)) throw new DoubaoError(`还没有登录过${this.work}窗口。`, "doubao_signin")
     }
     const page = await this.connect(signal, { launch: false })
-    return page.eval(QUOTA)
+    return page.eval(QUOTA(this.target.site))
   }
 
   // checkin presses Doubao's daily 签到 through the app's page, from a
@@ -1464,7 +1473,7 @@ export class Doubao {
     // campaign's detail needs to answer for this account: wait a moment for
     // the app's first call, and say `complete` when there was one
     const complete = await this.#ownQuery(page, signal)
-    return checkinOf((p, body) => page.eval(ALICE(p, body)), { complete })
+    return checkinOf((p, body) => page.eval(ALICE(p, body, this.target.site)), { complete })
   }
 
   // #ownQuery waits up to queryWait for the page to make a call of its own
