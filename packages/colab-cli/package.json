@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/tools-colab-cli",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Magpie tools and multi-account console for isolated Google Colab CLI accounts, CU monitoring, keepalive, GPU sniper, and failover",
   "type": "module",
   "main": "./index.mjs",
@@ -28,7 +28,7 @@
     "mcp": "node bin/colab-mcp.mjs",
     "test": "node --test test/*.test.mjs",
     "test:coverage": "node --test --experimental-test-coverage test/*.test.mjs",
-    "check": "node --check index.mjs && node --check src/config.mjs && node --check src/colab.mjs && node --check src/wsl.mjs && node --check src/router.mjs && node --check src/console/token-store.mjs && node --check src/console/colab-api.mjs && node --check src/console/manager.mjs && node --check src/console/server.mjs && node --check src/console/mcp-server.mjs && node --check src/console/proxy.mjs && node --check src/console/proxy-detect.mjs && node --check bin/colab-console.mjs && node --check bin/colab-mcp.mjs && node --check ui/magpie-bootstrap.js"
+    "check": "node --check index.mjs && node --check src/config.mjs && node --check src/colab.mjs && node --check src/wsl.mjs && node --check src/router.mjs && node --check src/console/token-store.mjs && node --check src/console/oauth.mjs && node --check src/console/colab-api.mjs && node --check src/console/manager.mjs && node --check src/console/server.mjs && node --check src/console/mcp-server.mjs && node --check src/console/proxy.mjs && node --check src/console/proxy-detect.mjs && node --check bin/colab-console.mjs && node --check bin/colab-mcp.mjs && node --check ui/magpie-bootstrap.js"
   },
   "keywords": [
     "magpie",
