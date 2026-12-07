@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cloudflare Tunnel</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+  <div class="boot" id="boot">
+    <div class="boot-mark" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none"><path d="M7.1 16.2h9.2a2.9 2.9 0 0 0 .2-5.8 4.1 4.1 0 0 0-7.8-1.5 3.7 3.7 0 0 0-1.6 7.3Z" fill="currentColor" opacity=".18"/><path d="M7.1 16.2h9.2a2.9 2.9 0 0 0 .2-5.8 4.1 4.1 0 0 0-7.8-1.5 3.7 3.7 0 0 0-1.6 7.3Z" stroke="currentColor" stroke-width="1.4"/></svg>
+    </div>
+    <p>Opening Cloudflare Tunnel…</p>
+  </div>
+
+  <div class="app" id="app" hidden>
+    <aside class="side" id="side">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none"><rect width="24" height="24" rx="7" fill="currentColor"/><path d="M7.1 15.6h9a2.7 2.7 0 0 0 .2-5.4 3.9 3.9 0 0 0-7.4-1.4 3.5 3.5 0 0 0-1.8 6.8Z" fill="#fff" opacity=".95"/></svg>
+        </span>
+        <span class="brand-text"><b>Cloudflare</b><small>Tunnel</small></span>
+      </div>
+      <nav class="nav" id="nav" aria-label="Sections"></nav>
+      <div class="side-foot" id="side-foot"></div>
+    </aside>
+
+    <main class="main">
+      <header class="top" id="top"></header>
+      <div class="content" id="content" aria-live="polite"></div>
+    </main>
+  </div>
+
+  <div class="modal-root" id="modal-root" hidden></div>
+  <div class="toasts" id="toasts" aria-live="assertive"></div>
+  <div class="tip" id="tip" hidden></div>
+</body>
+</html>
