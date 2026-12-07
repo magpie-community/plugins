@@ -126,9 +126,13 @@ export function profileDir(env = process.env, platform = process.platform) {
  * 建在续期 profile 的同一父目录下（不是 /tmp）：登录成功后要把这份目录
  * rename 成续期 profile，rename 跨文件系统会报 EXDEV（Linux 的 /tmp 常是
  * tmpfs，XDG_CONFIG_HOME 也可能另挂盘）——同父目录保证 rename 恒可行。
+ * mkdtempSync 不建父目录，全新机器第一次登录时 .config/magpie 还不存在，
+ * 先补出来（openSession 对续期 profile 也做同样的 mkdir）。
  */
 export function oneOffProfileDir(env = process.env, platform = process.platform) {
-  return mkdtempSync(`${profileDir(env, platform)}-login-`)
+  const parent = profileDir(env, platform)
+  if (!existsSync(parent)) mkdirSync(parent, { recursive: true, mode: 0o700 })
+  return mkdtempSync(`${parent}-login-`)
 }
 
 function browserEnv() {
@@ -748,8 +752,10 @@ async function installSessionProfile({ dir, log = () => {} } = {}) {
   await sleep(600)
   if (!existsSync(dir)) return
   // 旧的先挪走（rename 到同父目录的 -old- 名字）；挪不动就放弃，新 profile
-  // 留给 finally 删，旧续期原样保留。
+  // 留给 finally 删，旧续期原样保留。撞名时（上次换装清残留失败又没退出）
+  // 先把上次的残迹删掉再挪。
   const old = `${keep}-old-${process.pid}`
+  if (existsSync(old)) await removeProfile(old)
   let movedOld = false
   if (existsSync(keep)) {
     try {
