@@ -20,6 +20,7 @@ test("Magpie boot page uses classic scripts and navigates without sandbox-blocke
   assert.doesNotMatch(boot, /_health/);
   assert.match(boot, /new URL\("app\.html", base\)/);
   assert.match(boot, /magpie\?\.service/);
+  assert.match(boot, /options\?\.get\?\.\(\)/);
   assert.match(boot, /options\.port/);
   assert.match(boot, /location\.replace\(target\.href\)/);
   assert.match(boot, /boot-retry/);

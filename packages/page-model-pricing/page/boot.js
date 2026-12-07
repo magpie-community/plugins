@@ -10,9 +10,14 @@
 
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-  function serviceTarget() {
+  async function serviceTarget() {
     const magpie = window.magpie;
-    const options = magpie && magpie.options && typeof magpie.options === "object" ? magpie.options : {};
+    let options = {};
+    try {
+      options = await Promise.race([magpie?.options?.get?.(), wait(1500).then(() => ({}))]) || {};
+    } catch {
+      // Use the declared default when options cannot be read.
+    }
     const configuredPort = Number(options.port);
     const port = Number.isInteger(configuredPort) && configuredPort > 0 && configuredPort <= 65535
       ? configuredPort
@@ -33,10 +38,10 @@
     status.setAttribute("aria-live", "polite");
     if (progress) progress.hidden = true;
     retry.hidden = false;
-    retry.onclick = () => {
+    retry.onclick = async () => {
       retry.hidden = true;
       status.textContent = "正在重新连接…";
-      const destination = target || lastTarget || serviceTarget();
+      const destination = target || lastTarget || await serviceTarget();
       lastTarget = destination;
       location.replace(destination.href);
     };
@@ -51,7 +56,7 @@
       if (window.magpie?.ready) {
         await Promise.race([window.magpie.ready, wait(1500)]);
       }
-      target = serviceTarget();
+      target = await serviceTarget();
     } catch {
       target = new URL(`http://127.0.0.1:8793/app.html`);
       target.searchParams.set("theme", theme);
