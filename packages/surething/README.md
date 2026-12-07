@@ -28,39 +28,36 @@ off the wire.
 Two consequences worth knowing before installing:
 
 - **The history is replayed into the message.** The platform owns the
-  conversation, not the client, so every request's `messages` are folded into
-  one text — system prompts as a preamble, then a transcript. A conversation
-  of SureThing's own is kept per (account, history) for two hours, so its
-  memory and its per-conversation cost stay sensible; a fresh one is never
+  conversation, not the client, so a request's `messages` are folded into
+  text. A conversation of SureThing's own is opened once per exchange — named
+  by its system preamble and its first question — and reused for two hours;
+  a conversation that already holds the earlier turns is sent only the new
+  one, so N turns make one project, not N. A fresh conversation is never
   wrong, only more expensive.
-- **No tool calls and no images.** The endpoint takes text. An agent that
-  needs either should route elsewhere for those turns.
+- **No tool calls and no images.** The endpoint takes text. A request that
+  carries an image with no words is refused with an error that says so.
 
 ## Signing in
 
-- **Account (browser).** SureThing's own RFC 8628 device flow, the one its
-  CLI uses: the plugin asks for a code, opens
-  `https://surething.io/device?user_code=…`, and polls until you approve.
-  Nothing is pasted. The token lives 90 days — but see below, since the chat
-  API doesn't take it.
-- **Session cookie.** The one credential the chat API reads. Copy the
-  `__Secure-better-auth.session_token` cookie from surething.io (DevTools → Application →
-  Cookies, or the desktop client's own store) and paste it. The
-  `__Secure-better-auth.session_data` cookie beside it helps but isn't required.
+Both methods can chat. In order:
+
 - **The desktop client's own sign-in.** Pick this with SureThing desktop
   running and signed in: the plugin reads its session itself, over its
   DevTools endpoint when it was started with `--remote-debugging-port=9222`,
-  else from its cookie store on disk. This is the shortest way in on a
-  machine that has the client. It is also what recovers a rotated session:
-  SureThing replaces the cookies as it runs, so a request refused with 401
-  reads them again and retries once before telling you to sign in.
+  else from its cookie store on disk. It is the shortest way in on a machine
+  that has the client, and the one that keeps working — SureThing replaces
+  the cookies as it runs, so a request refused with 401 reads them again and
+  retries once before telling you to sign in.
+- **Session cookie.** Copy the `__Secure-better-auth.session_token` cookie from surething.io
+  (DevTools → Application → Cookies, or the desktop client's own store) and
+  paste it. The `__Secure-better-auth.session_data` cookie beside it is welcome and not
+  required. Use this where the client isn't installed; note that a copied
+  session ends when that account signs in or out anywhere, since SureThing's
+  sign-out is account-wide.
 
-### The CLI token is the narrowest way in
-
-A token from `surething login` (or `~/.surething/config`) works for the CLI's
-own routes, and the chat API answers it `401` — the plugin says so in the
-error. The plugin prefers a cookie whenever it has one, so a token beside a
-cookie never shadows it.
+A CLI token from `surething login` is **not** offered: it works for the CLI's
+own routes and the chat API answers it `401`, so it would only make an
+account that cannot chat.
 
 ## What magpie shows
 

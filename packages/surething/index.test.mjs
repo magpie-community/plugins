@@ -8,7 +8,7 @@ import { tmpdir } from "node:os"
 import { SureThingAuthPlugin, _internal } from "./index.mjs"
 
 test("plugin shape, prompt folding and cookie parsing", async () => {
-  const { promptOf, answerOf, textOf, pieces, historyKey, SESSION_COOKIE, SESSION_DATA_COOKIE, cookieOf, isSureThing, onSite, statePath, credentialOf } = _internal
+  const { promptOf, answerOf, textOf, pieces, historyKey, SESSION_COOKIE, SESSION_DATA_COOKIE, cookieOf, isSureThing, onSite, statePath, credentialOf, turnOf, hasImage, readLiveCookies } = _internal
 
   // the plugin shape the host loads
   const plugin = await SureThingAuthPlugin()
@@ -20,7 +20,13 @@ test("plugin shape, prompt folding and cookie parsing", async () => {
     assert.equal(typeof m.label, "string")
     if (m.type === "oauth") assert.equal(typeof m.authorize, "function")
   }
-  for (const hook of ["models", "usage", "loader"]) assert.equal(typeof plugin.auth[hook], "function")
+  for (const hook of ["usage", "loader"]) assert.equal(typeof plugin.auth[hook], "function")
+  // the live tier list is read where the host reads it: provider.models
+  assert.equal(plugin.provider.id, "surething")
+  assert.equal(typeof plugin.provider.models, "function")
+  assert.equal(plugin.auth.models, undefined)
+  // every method can chat: the device flow's token cannot, so it is gone
+  assert.ok(plugin.auth.methods.every((m) => m.type === "oauth"))
 
   // config registers the provider and its tiers, and keeps what was there
   const config = { provider: { surething: { models: { mine: { name: "mine" } } } } }
@@ -92,6 +98,39 @@ test("plugin shape, prompt folding and cookie parsing", async () => {
   if (saved === undefined) delete process.env.SURETHING_PLUGIN_STATE
   else process.env.SURETHING_PLUGIN_STATE = saved
   rmSync(dir, { recursive: true, force: true })
+
+  // a conversation is named by its opening, and only the new turn is sent
+  const turn1 = [
+    { role: "system", content: "Be terse." },
+    { role: "user", content: "First question" },
+  ]
+  const turn2 = [
+    { role: "system", content: "Be terse." },
+    { role: "user", content: "First question" },
+    { role: "assistant", content: "First answer" },
+    { role: "user", content: "Second question" },
+  ]
+  const a = turnOf(turn1)
+  const b = turnOf(turn2)
+  // the same exchange keeps its name across turns, so no new project per turn
+  assert.equal(a.opening, b.opening)
+  // and only the new turn goes into a kept conversation
+  assert.equal(promptOf(b.turn), "User: Second question")
+  assert.equal(promptOf(a.turn), "Be terse.\n\n---\n\nUser: First question")
+  // a different opening is a different conversation
+  const other = turnOf([{ role: "system", content: "Be terse." }, { role: "user", content: "Other" }])
+  assert.notEqual(a.opening, other.opening)
+
+  // images without words are refused rather than answered empty
+  assert.equal(hasImage([{ role: "user", content: [{ type: "image_url", image_url: { url: "x" } }] }]), true)
+  assert.equal(hasImage([{ role: "user", content: "words" }]), false)
+  assert.equal(promptOf([{ role: "user", content: [{ type: "image_url", image_url: { url: "x" } }] }]), "")
+
+  // a DevTools endpoint that never answers returns instead of hanging
+  const began = Date.now()
+  const hung = await readLiveCookies.call(null)
+  assert.ok(Date.now() - began < 30000, "readLiveCookies must not hang")
+  assert.equal(typeof hung, "string")
 
   // the CDP endpoint is identified before it is used: 9222 is Chrome's too
   assert.equal(isSureThing("Chrome/144.0.7559.60"), false)

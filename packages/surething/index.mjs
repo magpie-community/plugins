@@ -44,12 +44,9 @@ const NPM = "@ai-sdk/openai-compatible"
 // really answers, this only has to look like a URL
 const API_BASE = `${SITE.origin}/api/assistant/v1`
 
-// the device flow's waits, as the CLI has them: ask every interval for at
-// most total, and give up after unanswered asks in a row
-const SIGN_IN = { poll: 5000, total: 10 * 60 * 1000, ask: 15000, unanswered: 3 }
-
 // the answer is read back by asking this often; the platform writes the
 // whole reply at once when the turn ends, so a shorter wait buys nothing
+const CDP_TIMEOUT_MS = 4000
 const POLL_MS = 700
 const POLL_GIVE_UP_MS = 10 * 60 * 1000
 
@@ -226,6 +223,42 @@ async function readDesktopCookies() {
   return readStoredCookies()
 }
 
+// desktopCache keeps the client's cookie for a moment: the usage card asks
+// on a timer, and a DevTools round trip on every ask is wasted work. Short
+// enough that a rotated cookie is picked up on the next ask after it.
+const DESKTOP_CACHE_MS = 20 * 1000
+let desktopCached = { cookie: "", at: 0 }
+
+async function desktopCookie() {
+  if (desktopCached.cookie && now() - desktopCached.at < DESKTOP_CACHE_MS) return desktopCached.cookie
+  const cookie = await readDesktopCookies()
+  desktopCached = { cookie, at: now() }
+  return cookie
+}
+
+// withFreshCookie runs a read with the account's credential, and when
+// SureThing refuses it, reads the desktop client again and retries once.
+//
+// SureThing ends a web session on its own schedule — the client rotates the
+// cookies as it runs, and a session that is signed out or revoked leaves a
+// stored cookie that no longer works. On a machine that runs the client its
+// live cookie is the one that works, so a 401 there is recovered rather
+// than reported; the client's cookie is adopted only when it belongs to the
+// same account, since the client is signed in to one.
+async function withFreshCookie(auth, run) {
+  try {
+    return await run(auth)
+  } catch (e) {
+    if (e?.status !== 401 || !auth?.cookie) throw e
+    const fresh = await desktopCookie()
+    if (!fresh || fresh === auth.cookie) throw e
+    const owner = await ownerOf(fresh)
+    if (!owner || (auth.userId && owner !== auth.userId)) throw e
+    patchState({ cookies: { ...readState().cookies, [owner]: fresh } })
+    return await run({ ...auth, cookie: fresh })
+  }
+}
+
 // cookieHeader is a Cookie header from the cookie rows or objects given.
 // The session token is the credential; the session data beside it is sent
 // when it is there, but the token alone answers every route, so a store
@@ -245,7 +278,7 @@ async function readLiveCookies() {
   const port = process.env.SURETHING_CDP_PORT || "9222"
   try {
     // 9222 is Chrome's default too, so the endpoint is identified before it
-    // is used: SureThing is Electron and says so in its browser string. A
+    // is used: SureThing is Electron and says so in its user agent. A
     // browser debugging there is left alone.
     const version = await (await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(1500) })).json()
     // the Browser field is plain Chrome even for Electron; the app names
@@ -255,35 +288,64 @@ async function readLiveCookies() {
     // and the target is one of SureThing's own pages, never another app's
     const page = targets.find((t) => t?.type === "page" && t.webSocketDebuggerUrl && onSite(t.url))
     if (!page) return ""
-    const socket = new WebSocket(page.webSocketDebuggerUrl)
-    const answered = new Map()
-    let seq = 0
-    socket.onmessage = (event) => {
-      const message = JSON.parse(event.data)
-      const resolve = answered.get(message.id)
-      if (resolve) {
-        answered.delete(message.id)
-        resolve(message)
-      }
-    }
-    await new Promise((resolve, reject) => {
-      socket.onopen = resolve
-      socket.onerror = () => reject(new Error("cdp refused"))
-      setTimeout(() => reject(new Error("cdp timed out")), 1500)
-    })
-    const ask = (method, params) =>
-      new Promise((resolve) => {
-        const id = ++seq
-        answered.set(id, resolve)
-        socket.send(JSON.stringify({ id, method, params }))
-      })
-    const result = await ask("Network.getCookies", { urls: [SITE.origin] })
-    socket.close()
-    const cookies = result?.result?.cookies ?? []
-    return cookieHeader(cookies)
+    return await cookiesOverSocket(page.webSocketDebuggerUrl)
   } catch {
     return ""
   }
+}
+
+// cookiesOverSocket asks a target for its surething.io cookies. Every wait
+// is bounded — an endpoint that names itself SureThing and then never
+// answers must not hang a sign-in or a chat's 401 retry — and the socket is
+// closed on every path, including a throw.
+function cookiesOverSocket(url) {
+  return new Promise((resolve) => {
+    let socket
+    let done = false
+    const finish = (value) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      try {
+        socket?.close()
+      } catch {}
+      resolve(value)
+    }
+    const timer = setTimeout(() => finish(""), CDP_TIMEOUT_MS)
+    try {
+      socket = new WebSocket(url)
+    } catch {
+      return finish("")
+    }
+    const answered = new Map()
+    let seq = 0
+    socket.onmessage = (event) => {
+      let message
+      try {
+        message = JSON.parse(event.data)
+      } catch {
+        return
+      }
+      const settle = answered.get(message.id)
+      if (!settle) return
+      answered.delete(message.id)
+      settle(message)
+    }
+    socket.onerror = () => finish("")
+    socket.onclose = () => finish("")
+    socket.onopen = () => {
+      const askTimer = setTimeout(() => finish(""), CDP_TIMEOUT_MS)
+      answered.set(1, (message) => {
+        clearTimeout(askTimer)
+        finish(cookieHeader(message?.result?.cookies ?? []))
+      })
+      try {
+        socket.send(JSON.stringify({ id: 1, method: "Network.getCookies", params: { urls: [SITE.origin] } }))
+      } catch {
+        finish("")
+      }
+    }
+  })
 }
 
 // isSureThing is whether a DevTools browser string is the desktop client's.
@@ -413,74 +475,6 @@ async function readJSON(res) {
 
 // ---- sign-in ------------------------------------------------------------
 
-// deviceSignIn is SureThing's own device flow: a code, the approval page,
-// then the token once the person approves. Nothing is pasted.
-async function deviceSignIn() {
-  const grant = await readJSON(
-    await fetch(`${SITE.origin}/api/cli/device/code`, {
-      method: "POST",
-      headers: { ...baseHeaders(), "x-surething-client": `${SITE.cliClient}/${SITE.cliVersion}` },
-      body: JSON.stringify({ client_id: SITE.cliClient, scope: "cli" }),
-    }),
-  )
-  if (!grant?.device_code) throw new Error(`${SITE.name} gave no sign-in code`)
-  return {
-    url: grant.verification_uri_complete ?? grant.verification_uri ?? SITE.devicePage,
-    instructions:
-      `Approve the sign-in in the browser (code ${grant.user_code}). ` +
-      `This finishes by itself once you do; the code is good for ${Math.round((grant.expires_in ?? 600) / 60)} minutes.`,
-    method: "auto",
-    async callback(_code, { signal } = {}) {
-      const deadline = now() + Math.min(grant.expires_in * 1000 || SIGN_IN.total, SIGN_IN.total)
-      let interval = Math.max(1, grant.interval || 5) * 1000
-      let missed = 0
-      for (;;) {
-        if (signal?.aborted) return { type: "failed", error: "the sign-in was cancelled" }
-        if (now() >= deadline) return { type: "failed", error: `${SITE.name} didn't confirm the sign-in in time; try again` }
-        await sleep(Math.min(interval, Math.max(0, deadline - now())), signal).catch(() => {})
-        let res
-        try {
-          res = await fetch(`${SITE.origin}/api/cli/device/token`, {
-            method: "POST",
-            headers: baseHeaders(),
-            body: JSON.stringify({
-              grant_type: "urn:ietf:params:oauth:grant-type:device_code",
-              device_code: grant.device_code,
-              client_id: SITE.cliClient,
-              device_name: "magpie",
-            }),
-            signal,
-          })
-        } catch (e) {
-          if (signal?.aborted) return { type: "failed", error: "the sign-in was cancelled" }
-          if (++missed >= SIGN_IN.unanswered) return { type: "failed", error: `${SITE.name} stopped answering: ${e?.message ?? e}` }
-          continue
-        }
-        missed = 0
-        const body = await res.json().catch(() => null)
-        if (res.ok && body?.access_token) {
-          return {
-            type: "success",
-            access: body.access_token,
-            refresh: "",
-            expires: now() + (body.expires_in ?? 0) * 1000,
-            accountId: body.email ?? body.user_id ?? SITE.name,
-            userId: body.user_id ?? "",
-            email: body.email ?? "",
-          }
-        }
-        const code = body?.error?.code ?? body?.error ?? ""
-        if (code === "authorization_pending") continue
-        if (code === "slow_down") {
-          interval += 5000
-          continue
-        }
-        return { type: "failed", error: body?.error?.description ?? body?.error?.message ?? `the sign-in failed (${code || res.status})` }
-      }
-    },
-  }
-}
-
 // desktopSignIn takes the running desktop client's sign-in: the cookies are
 // read from the app itself (see readDesktopCookies), so nothing is pasted and
 // nothing has to be started a particular way. The device flow's token is the
@@ -575,7 +569,21 @@ const LEGACY_SESSION_COOKIE = "__Secure-st.session_token"
 
 // catalog reads the account's tiers and the plan's default from
 // /api/feature-flags, and falls back to the copy above.
+// CATALOG_TTL_MS is how long a tier list is kept: SureThing changes it
+// rarely, and the chat path asks before every turn.
+const CATALOG_TTL_MS = 5 * 60 * 1000
+const catalogs = new Map()
+
 async function catalog(auth) {
+  const key = auth.userId || auth.email || "account"
+  const kept = catalogs.get(key)
+  if (kept && now() - kept.at < CATALOG_TTL_MS) return kept.value
+  const value = await readCatalog(auth)
+  catalogs.set(key, { at: now(), value })
+  return value
+}
+
+async function readCatalog(auth) {
   try {
     const flags = await readJSON(await call(auth, "/api/feature-flags"))
     const list = Array.isArray(flags?.model_tier_catalog) ? flags.model_tier_catalog : []
@@ -691,15 +699,38 @@ function answerOf(message) {
 
 // ---- conversations ------------------------------------------------------
 
-// conversationFor is the SureThing conversation this history already has,
-// or a fresh one. A conversation of the platform's own is what keeps its
-// memory and its per-conversation cost sensible; the history is replayed
-// either way, so a fresh one is never wrong, only more expensive.
-async function conversationFor(auth, account, prompt, signal) {
-  const key = historyKey(account, prompt)
+// turnOf splits a request into the conversation it belongs to and the turn
+// that is new.
+//
+// A conversation is named by what it started with — the system preamble and
+// the first thing the person asked — so the same exchange keeps its name
+// across turns, while the turn is everything after the last answer the
+// client already has. Turn 2 therefore sends "User: …" alone into the
+// conversation turn 1 opened, which is what the platform's own memory
+// expects, and a conversation is opened once rather than per turn.
+function turnOf(messages) {
+  const list = Array.isArray(messages) ? messages : []
+  let start = 0
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i]?.role === "assistant" || list[i]?.role === "tool") {
+      start = i + 1
+      break
+    }
+  }
+  const systems = list.filter((m) => m.role === "system" || m.role === "developer")
+  const firstUser = list.find((m) => m.role === "user")
+  const opening = [promptOf(systems), promptOf(firstUser ? [firstUser] : [])].join("\n\n")
+  return { opening, turn: list.slice(start), full: list }
+}
+
+// conversationFor is the conversation this exchange already has, opened if it
+// has none yet. `opening` names it; a conversation is created once per
+// exchange, not once per turn.
+async function conversationFor(auth, account, opening, signal) {
+  const key = historyKey(account, opening)
   const state = readState()
   const kept = state.conversations[key]
-  if (kept?.id && now() - (kept.at ?? 0) < CONVERSATION_TTL_MS) return kept.id
+  if (kept?.id && now() - (kept.at ?? 0) < CONVERSATION_TTL_MS) return { id: kept.id, key, kept }
 
   const project = await readJSON(
     await call(auth, "/api/projects", { method: "POST", body: { name: "magpie", icon: "Rocket" }, signal }),
@@ -709,30 +740,56 @@ async function conversationFor(auth, account, prompt, signal) {
 
   // keep the map small: drop the oldest beyond 40
   const entries = Object.entries(state.conversations).sort((a, b) => (b[1]?.at ?? 0) - (a[1]?.at ?? 0)).slice(0, 39)
-  patchState({ conversations: { ...Object.fromEntries(entries), [key]: { id, at: now() } } })
-  return id
+  const record = { id, at: now(), lastTurn: "", lastAnswer: "" }
+  patchState({ conversations: { ...Object.fromEntries(entries), [key]: record } })
+  return { id, key, kept: null }
+}
+
+// remember writes what a conversation last answered, so a retry of the same
+// turn is answered from here: sending it again would put the same words in
+// the conversation twice, which the reviewer saw happen.
+function remember(key, turn, answer) {
+  const state = readState()
+  const kept = state.conversations[key]
+  if (!kept) return
+  patchState({ conversations: { ...state.conversations, [key]: { ...kept, at: now(), lastTurn: turn, lastAnswer: answer } } })
 }
 
 // ---- the chat itself ----------------------------------------------------
 
 async function chat(auth, body, signal) {
   const messages = Array.isArray(body?.messages) ? body.messages : []
-  const prompt = promptOf(messages)
-  if (!prompt) return failure("the request has no messages")
+  const { opening, turn, full } = turnOf(messages)
+  const whole = promptOf(full)
+  // an image with no words is nothing this endpoint can answer, and saying
+  // so beats answering with an empty message
+  if (hasImage(messages) && !whole) {
+    return failure(`${SITE.name} takes text only: this request is images without words, which it cannot read`, 400, "images_unsupported")
+  }
+  if (!whole) return failure("the request has no messages")
 
   const { tiers, defaultTier } = await catalog(auth)
   const wanted = String(body?.model ?? "").trim()
   const tier = tiers.some((t) => t.id === wanted) ? wanted : defaultTier
 
   const account = auth.userId || auth.email || "account"
-  const conversationId = await conversationFor(auth, account, prompt, signal)
+  const { id: conversationId, key, kept } = await conversationFor(auth, account, opening, signal)
+
+  const turnText = promptOf(turn) || promptOf(full)
+  // a conversation that already holds this exact turn answered it before
+  if (kept?.lastTurn && kept.lastTurn === turnText && kept.lastAnswer) {
+    return { text: kept.lastAnswer, model: tier, conversationId }
+  }
+  // a conversation that already holds the earlier turns gets only the new
+  // one; a fresh one is given the whole history, since it holds nothing
+  const message = kept ? turnText : promptOf(full)
 
   const accepted = await readJSON(
     await call(auth, "/api/assistant/stream-v2", {
       method: "POST",
       signal,
       body: {
-        message: prompt,
+        message,
         conversation_id: conversationId,
         client_message_id: `magpie-${randomUUID()}`,
         model_tier: tier,
@@ -744,7 +801,16 @@ async function chat(auth, body, signal) {
   if (!messageId) throw new Error(`${SITE.name} accepted the message but named no answer`)
 
   const text = await waitForAnswer(auth, messageId, signal)
+  remember(key, turnText, text)
   return { text, model: tier, conversationId }
+}
+
+// hasImage is whether any message carries an image part, which SureThing's
+// endpoint has no field for
+function hasImage(messages) {
+  return (messages ?? []).some((m) =>
+    Array.isArray(m?.content) && m.content.some((p) => p?.type === "image_url" || p?.type === "input_image" || p?.type === "image"),
+  )
 }
 
 // waitForAnswer reads the answer back until the turn ends. The platform
@@ -828,15 +894,26 @@ export const SureThingAuthPlugin = async () => {
       p.models = { ...configModels(), ...(p.models ?? {}) }
     },
 
+    // the account's own tier list, which is where magpie's host reads a
+    // provider's models from (host.js's provider.models branch, and
+    // scripts/opencode2.mjs): a tier SureThing adds later shows up without
+    // a release of this package
+    provider: {
+      id: SITE.id,
+      async models(provider, { auth } = {}) {
+        const credential = await credentialOf(auth)
+        if (!credential) return provider.models
+        const { tiers } = await catalog(credential)
+        return Object.fromEntries(tiers.map((t) => [t.id, modelOf(provider, t)]))
+      },
+    },
+
     auth: {
       provider: SITE.id,
       methods: [
         {
-          type: "oauth",
-          label: `${SITE.name} account (browser)`,
-          authorize: () => deviceSignIn(),
-        },
-        {
+          // first, because it is the one that works without pasting
+          // anything and keeps working as the client rotates its session
           type: "oauth",
           label: `${SITE.name} desktop client's sign-in`,
           authorize: () => desktopSignIn(),
@@ -846,27 +923,15 @@ export const SureThingAuthPlugin = async () => {
           label: `${SITE.name} session cookie`,
           authorize: () => sessionSignIn(),
         },
-        {
-          // a token from `surething login`, for the CLI's own routes; the
-          // chat API doesn't take one, so this is the narrowest way in
-          type: "api",
-          label: `${SITE.name} CLI token`,
-          placeholder: "from `surething login` (~/.surething/config)",
-        },
       ],
-
-      async models(provider, { auth } = {}) {
-        const credential = await credentialOf(auth)
-        if (!credential) return provider.models
-        const { tiers } = await catalog(credential)
-        return Object.fromEntries(tiers.map((t) => [t.id, modelOf(provider, t)]))
-      },
 
       async usage(getAuth) {
         const credential = await credentialOf(await getAuth())
         if (!credential) return { error: "not signed in", signIn: "kept" }
         try {
-          const status = await readJSON(await call(credential, "/api/billing/status"))
+          // a refused session is recovered from the desktop client when it
+          // is this account's, so a rotated cookie doesn't read as signed out
+          const status = await withFreshCookie(credential, async (c) => readJSON(await call(c, "/api/billing/status")))
           const c = status?.credits ?? {}
           const round = (n) => Math.round(n * 100) / 100
           const granted = round(Number(c.daily_monthly_granted ?? 0))
@@ -927,33 +992,16 @@ export const SureThingAuthPlugin = async () => {
             }
 
             try {
-              const answer = await chat(auth, parsed, signal)
-              return parsed?.stream ? streamResponse({ ...answer, includeUsage: !!parsed?.stream_options?.include_usage }) : jsonResponse(answer)
+              // a session SureThing ended (rotated, or signed out
+              // elsewhere) is recovered from the desktop client once, when
+              // it is this account's, before the person is told to sign in
+              const answer = await withFreshCookie(auth, (c) => chat(c, parsed, signal))
+              return parsed?.stream
+                ? streamResponse({ ...answer, includeUsage: !!parsed?.stream_options?.include_usage })
+                : jsonResponse(answer)
             } catch (e) {
               if (signal?.aborted) throw e
               const status = e?.status === 401 ? 401 : 502
-              // a rotated session is the common 401: SureThing replaces the
-              // cookies as the desktop client runs, so read them from it and
-              // try once more before telling the person to sign in again
-              if (status === 401 && auth.cookie) {
-                const fresh = await readDesktopCookies()
-                // the desktop client is signed in to one account, so its
-                // cookie replaces this one only when it is this account's:
-                // otherwise the request would be answered as someone else
-                const mine = fresh && fresh !== auth.cookie && (!auth.userId || (await ownerOf(fresh)) === auth.userId)
-                if (mine) {
-                  patchState({ cookies: { ...readState().cookies, [auth.userId]: fresh } })
-                  try {
-                    const answer = await chat({ ...auth, cookie: fresh }, parsed, signal)
-                    return parsed?.stream
-                      ? streamResponse({ ...answer, includeUsage: !!parsed?.stream_options?.include_usage })
-                      : jsonResponse(answer)
-                  } catch (again) {
-                    if (signal?.aborted) throw again
-                    return failure(again?.message ?? String(again), again?.status === 401 ? 401 : 502, "unauthorized")
-                  }
-                }
-              }
               // the chat API reads cookies only: a CLI token gets this far
               // and is turned away here, so say which sign-in to use
               const message =
@@ -972,4 +1020,4 @@ export const SureThingAuthPlugin = async () => {
 export default SureThingAuthPlugin
 
 // for tests
-export const _internal = { promptOf, answerOf, textOf, pieces, historyKey, cookieOf, credentialOf, readDesktopCookies, readLiveCookies, readStoredCookies, isSureThing, onSite, statePath, SITE, TIERS, SESSION_COOKIE, SESSION_DATA_COOKIE }
+export const _internal = { promptOf, answerOf, textOf, pieces, historyKey, cookieOf, credentialOf, turnOf, hasImage, readDesktopCookies, readLiveCookies, readStoredCookies, isSureThing, onSite, statePath, SITE, TIERS, SESSION_COOKIE, SESSION_DATA_COOKIE }
