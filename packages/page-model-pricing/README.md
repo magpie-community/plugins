@@ -92,6 +92,8 @@ node --check page/app.js
 
 `verify` 会校验版本一致性并运行完整测试。测试使用临时目录，不读取真实 Magpie 配置；宿主集成测试验证第二参数端口绑定、便携目录与 XDG 路径解析，且不启动任何 OS 级任务。
 
+真实浏览器回归默认跳过。设置 `MODEL_PRICING_PLAYWRIGHT` 为 Playwright 模块路径后，可用 `node --test test/change-panel.browser.test.mjs` 验证变更面板的可见预览、展开、搜索与窄屏点击；可选 `MODEL_PRICING_BROWSER_PATH` 用于指定本机浏览器。
+
 ## 许可证
 
 MIT
