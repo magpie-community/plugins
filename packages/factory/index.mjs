@@ -3,6 +3,7 @@
 // sent to Factory's API with the headers droid sends. Ported from magpie's
 // built-in Factory account (internal/provider/factory*.go).
 
+import { breakToolRefLoops } from "./ref-loops.mjs"
 import { STATUS_CODES } from "node:http"
 import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
@@ -936,6 +937,12 @@ function geminiBody(model, body) {
   m.systemInstruction = si
   geminiTurns(m.contents)
   if (Array.isArray(m.tools)) for (const t of m.tools) if (t && typeof t === "object") toolDescriptions(t.functionDeclarations)
+  // a tool schema whose $refs loop through required fields (Codex's
+  // request_environment_input) is answered 400 "ref loops are only
+  // supported if they include optional or nullable property values" by
+  // Google for the whole request: such loops are broken (ref-loops.mjs,
+  // plugins#2183)
+  m = breakToolRefLoops(m).body
   // Gemini's route has no tool-output adaptation: escape every refused
   // phrase in its parts (functionResponse, systemInstruction) here.
   escapeDeep(m, REFUSED_PHRASES)

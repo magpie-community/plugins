@@ -12,7 +12,7 @@
 4. `agy models` 里按思考档位分成几个的模型（`claude-opus-5-5-low`、`-medium`、`-high`）只列一次，即 `claude-opus-5-5`，档位作为它的 variants。请求按 agent 要的档位（reasoning effort 或 thinking level；模型没有这一档时取最接近的，一样近取高的）运行 agy；没说档位时用 `high`，这是 Antigravity 自己默认的档位（没有 `high` 的模型用最高档）。以前选过、或在 agent、路由组里写的带档位 id 依然可用，跑的还是那一档。只有一个档位的模型和 Orchestrator 照 agy 列出的样子列。下次登录或刷新列表时才会合并。
 5. 额度：在 magpie 里刷新这个账号的额度卡片或行时，插件用 agy 自己的 `agy usage --output-format json`（agy 1.5.22 起有）在账号的 home 里读出额度，和 agy-cli 插件读法相同：每个池子（Gemini、Claude & GPT）的 5 小时和 7 天窗口，以及各模型对应的池子。magpie 不会自己去读。更旧的 agy 会提示更新（`agy update`），不会改用打印模式。
 
-每个账号都有自己的 home（`~/.local/state/magpie-agy-tui/accounts/<id>`），agy 的登录信息以文件形式存在那里。你自己的 `~/.gemini`、skills 和 MCP 服务器都不会被用到，也不会被改动。
+每个账号都有自己的 home（`~/.local/state/magpie-agy-tui/accounts/<id>`），agy 的登录信息以文件形式存在那里。你自己的 `~/.gemini`、skills 和 MCP 服务器都不会被用到，也不会被改动。mise、asdf、volta、rustup/cargo、pyenv、rbenv、nodenv 这些工具管理器的目录仍指向你真正的 home（或你设的 `XDG_*_HOME`），所以用 mise 等装的 agy 和它运行的这类工具照常找得到（0.1.43 起；之前会报 `mise ERROR agy is not a valid shim`，#2164）；你自己设过的 `MISE_DATA_DIR` 等变量原样保留。
 
 agy 运行的是它的默认 agent，不用自定义 agent（`--agent`）：agy 1.5.17 起，自定义 agent 的会话大约按 4 倍额度计费。每轮的临时目录里放一个 `AGENTS.md`（让模型只用文字回答）、一个 `.agents/skills.json`（不加载 agy 自带的 skills），以及一个 PreToolUse hook（`.agents/hooks.json`），拒绝 agy 自带工具的所有调用。agy 启动时还带上拒绝其文件、命令和 URL 工具的权限规则（`--settings` 的 `permissions.deny`）：hook 没给出决定的调用会被直接拒绝，而不是停在 agy 的确认提示上等一个不会来的批准。只有 hook 没及时给出决定、规则也管不到时，agy 才会在自己的界面上问。遇到这样的提问，请求会立即结束，不会一直等到超时，对话也能接着进行（0.1.31 起；之前都以错误 502 结束）：
 - agy 自己的提问（`ask_question` 工具）作为回复返回：模型的文字，再加上问题和编了号的选项。对话里的下一条消息就是回答，在同一个 agy 里作答：可以用选项的编号或原文，其他内容作为自填答案。有多个问题时，每个问题用一行编号的回答。和回答一起发的图片、视频不会转交。如果那个 agy 已经不在了（闲置 15 分钟，或下一个请求换了模型或工具），回答会作为一条消息进入对话。

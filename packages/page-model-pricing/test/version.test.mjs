@@ -10,7 +10,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 test("package version and SERVICE_BUILD stay aligned", () => {
   const result = checkVersion(root);
-  assert.equal(result.version, "1.0.0");
+  assert.equal(result.version, "1.1.0");
   assert.equal(result.serviceBuild, `model-pricing@${result.version}`);
 });
 

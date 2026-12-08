@@ -773,6 +773,27 @@ test("an account's agy runs in its home, its sign-in in a file", () => {
   expect(agyEnv("C:\\h", {}, "win32").USERPROFILE).toBe("C:\\h")
 })
 
+// plugins#2164: an agy installed with mise (or asdf, volta, rustup, the
+// *env managers) is a shim that finds its tools from HOME; in an
+// account's home it found none ("mise ERROR agy is not a valid shim").
+test("an account's agy finds the tool managers' folders under the real home (plugins#2164)", () => {
+  const env = agyEnv("/h", { PATH: "/bin", HOME: "/real" }, "linux")
+  expect(env.HOME).toBe("/h")
+  expect([env.MISE_DATA_DIR, env.MISE_CONFIG_DIR, env.MISE_STATE_DIR, env.MISE_CACHE_DIR, env.MISE_TILDE_HOME]).toEqual(["/real/.local/share/mise", "/real/.config/mise", "/real/.local/state/mise", "/real/.cache/mise", "/real"])
+  expect([env.ASDF_DATA_DIR, env.VOLTA_HOME, env.RUSTUP_HOME, env.CARGO_HOME, env.PYENV_ROOT, env.RBENV_ROOT, env.NODENV_ROOT]).toEqual(["/real/.asdf", "/real/.volta", "/real/.rustup", "/real/.cargo", "/real/.pyenv", "/real/.rbenv", "/real/.nodenv"])
+  expect(agyEnv("/h", { HOME: "/real" }, "darwin").MISE_CACHE_DIR).toBe("/real/Library/Caches/mise")
+  const xdg = agyEnv("/h", { HOME: "/real", XDG_DATA_HOME: "/data", XDG_CONFIG_HOME: "/cfg" }, "darwin")
+  expect([xdg.MISE_DATA_DIR, xdg.MISE_CONFIG_DIR]).toEqual(["/data/mise", "/cfg/mise"])
+  // a folder the user named is kept as written
+  expect(agyEnv("/h", { HOME: "/real", MISE_DATA_DIR: "/mine" }, "linux").MISE_DATA_DIR).toBe("/mine")
+  const win = agyEnv("C:\\h", { USERPROFILE: "C:\\Users\\me", rustup_home: "D:\\r" }, "win32")
+  expect(win.MISE_CONFIG_DIR).toBe("C:\\Users\\me\\.config\\mise")
+  expect(win.CARGO_HOME).toBe("C:\\Users\\me\\.cargo")
+  expect("MISE_DATA_DIR" in win).toBe(false)
+  expect("RUSTUP_HOME" in win).toBe(false)
+  expect(win.rustup_home).toBe("D:\\r")
+})
+
 test("an account's home is never a path out of its folder", () => {
   expect(homeOfAuth({ metadata: { agyHome: "../../etc" } })).toBeNull()
   expect(homeOfAuth({ key: "agy-tui:../x" })).toBeNull()
@@ -870,7 +891,7 @@ test("plugins#2093, #2097: agy's ending notices fail the turn as agy-cli fails t
   expect(bare.retryAfter).toBeUndefined()
   const region = of("⚠ FAILED_PRECONDITION (code 400): User location is not supported for the API use.")
   expect(region).toMatchObject({ status: 400, kind: "invalid_request_error" })
-  expect(region.message).toMatch(/turn off a VPN or proxy/)
+  expect(region.message).toMatch(/a VPN or proxy in a region Google serves, or turn off one that puts you in a region it doesn't/)
   const license = of("⚠ PERMISSION_DENIED (code 403): You do not have a valid license of this product. Please contact your administrator to request a license. (#3501)")
   expect(license).toMatchObject({ status: 403, kind: "permission_error", noRetry: true })
   expect(license.message).toContain("#3501")

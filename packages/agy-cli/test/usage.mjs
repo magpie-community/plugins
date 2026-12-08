@@ -1945,6 +1945,9 @@ test("agyRefusal: Google turning the account away, never a network failure or ag
   assert.match(agyRefusal(disabled), /disabled this account's access[\s\S]*Terms of Service[\s\S]*appeal/)
   assert.match(agyRefusal(disabled.replace(" This service", "\nThis service")), /disabled this account's access/)
   assert.match(agyRefusal("Error: Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location."), /not currently available in your location[\s\S]*VPN/)
+  // #2171: Google goes by where the request arrives from, so outside a served
+  // region the way through is a proxy in one, not only turning a VPN off
+  assert.match(agyRefusal("Error: Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location."), /where the request reaches it from: send agy through a VPN or proxy in a region Google serves, or turn off one that puts you in a region it doesn't/)
   for (const other of [
     "",
     "Error: Eligibility check failed: EOF",

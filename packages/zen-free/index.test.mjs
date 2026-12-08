@@ -1382,6 +1382,30 @@ test("codex's PTY and subagent pairs go renamed, and a call comes back as codex'
   assert.ok(sentNames.includes("collaboration__spawn_agent") && sentNames.includes("agent_hold"), sentNames.join(","));
 });
 
+// omp 19.1.1's context pair (bisected 2026-12-08): context_notes beside
+// new_context, each name alone served, the pair refused.
+test("omp's context pair goes renamed, and a call comes back as omp's", async (t) => {
+  const { plugin, state, origin } = await fixture(t);
+  await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
+  const loader = await plugin.auth.loader(publicAuth);
+  const tool = (name, properties) => ({ type: "function", function: { name, description: "Does its work.", parameters: { type: "object", properties, required: Object.keys(properties) } } });
+  const contextNotes = tool("context_notes", { content: { type: "string" } });
+  const newContext = tool("new_context", { reason: { type: "string" } });
+  const send = (tools) => loader.fetch(`${origin}/v1/chat/completions`, { method: "POST", body: JSON.stringify({ model: "chat-free", stream: false, tools, messages: [{ role: "user", content: "note it" }] }) });
+  state.reply = toolReply("chat", "session_notes");
+  const response = await send([contextNotes, newContext]);
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /"name"\s*:\s*"context_notes"/);
+  const sentNames = state.calls.at(-1).body.tools.map((entry) => entry.function?.name);
+  assert.ok(sentNames.includes("session_notes") && sentNames.includes("new_context"), sentNames.join(","));
+  assert.ok(!sentNames.includes("context_notes"), sentNames.join(","));
+  // either name alone is served: context_notes keeps its name
+  state.reply = toolReply("chat", "context_notes");
+  await (await send([contextNotes])).text();
+  const aloneNames = state.calls.at(-1).body.tools.map((entry) => entry.function?.name);
+  assert.ok(aloneNames.includes("context_notes"), aloneNames.join(","));
+});
+
 // Z.ai's ZCode 3.17.2 declares its dynamic-workflow tools, and Zen refuses
 // the whole request when two of them travel together: CreateWorkflow beside
 // GetWorkflowRun, and AmendWorkflow beside FillWorkflowHole. Either name

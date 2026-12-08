@@ -123,7 +123,7 @@ test("#1416: agy's region notice fails the turn as Google's 400, streamed and no
       assert.equal(error?.type, "invalid_request_error", text)
       assert.equal(error.status, 400)
       assert.match(error.message, /FAILED_PRECONDITION \(code 400\): User location is not supported for the API use\./)
-      assert.match(error.message, /turn off a VPN or proxy/)
+      assert.match(error.message, /a VPN or proxy in a region Google serves, or turn off one that puts you in a region it doesn't/)
       assert.ok(!text.includes("⚠"), "no notice reaches the client")
       assert.ok(!text.includes("text_delta"), "nothing of it went as the reply")
     })

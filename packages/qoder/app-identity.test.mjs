@@ -9,6 +9,11 @@
 // (bTr in that runtime). The plugin said app 0.4.8's 1.1.69 and none of
 // those fields. QwenWork and Lingma speak as their own clients and keep
 // their own versions and bodies.
+//
+// plugins#2186 (xzy369): the same frozen p4 queue on a Qoder CN account the
+// app answered at the same moment. App 0.6.6 (both feeds, 2026-12-08)
+// bundles worker runtime 1.1.102-hotfix.6, whose header middleware sets
+// Cosy-Version from that number; its chat body is 0.5.20's.
 import { test, expect } from "bun:test"
 import { _internal } from "./index.mjs"
 
@@ -20,13 +25,13 @@ const m = { key: "fast", source: "system" }
 const APP = { stream: true, chat_task: "FREE_INPUT", is_reply: true, is_retry: false, source: 1, version: "3", aliyun_user_type: "" }
 
 for (const id of ["qoder", "qoder-cn"]) {
-  test(`${id}: the envelope and the chat's business record say Qoder app 0.5.20's runtime, 1.1.96-hotfix.8`, () => {
+  test(`${id}: the envelope and the chat's business record say Qoder app 0.6.6's runtime, 1.1.102-hotfix.6`, () => {
     const site = SITES[id]
     const h = chatHeaders("https://gateway.qoder.com.cn/algo/api/v2/service/pro/sse/agent_chat_generation", cred, "", site, m)
-    expect(h["Cosy-Version"]).toBe("1.1.96-hotfix.8")
-    expect(payloadOf(h).cosyVersion).toBe("1.1.96-hotfix.8")
-    expect(cosyHeaders("https://gateway.qoder.com.cn/algo/api/v2/service/ask/queue/status", cred, "", site)["Cosy-Version"]).toBe("1.1.96-hotfix.8")
-    expect(qoderBody(chat, m, "", undefined, site).business.version).toBe("1.1.96-hotfix.8")
+    expect(h["Cosy-Version"]).toBe("1.1.102-hotfix.6")
+    expect(payloadOf(h).cosyVersion).toBe("1.1.102-hotfix.6")
+    expect(cosyHeaders("https://gateway.qoder.com.cn/algo/api/v2/service/ask/queue/status", cred, "", site)["Cosy-Version"]).toBe("1.1.102-hotfix.6")
+    expect(qoderBody(chat, m, "", undefined, site).business.version).toBe("1.1.102-hotfix.6")
   })
 
   test(`${id}: the chat body says what Qoder's app says of every request`, () => {

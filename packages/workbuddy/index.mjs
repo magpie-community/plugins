@@ -559,10 +559,28 @@ async function fresh(site, client, a) {
     return next
   } catch (e) {
     if (early) aheadFailed(key)
-    if (a.access) return a
+    if (a.access) {
+      await keptSaid(site, client, e, early)
+      return a
+    }
     if (e?.bare) throw e
     throw new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`)
   }
+}
+
+// keptSaid puts a renewal that failed, its access token gone on with, in
+// magpie's log: unsaid, a sign-in that couldn't be renewed for days (a
+// proxy resetting the connection, a revoked refresh token, 12153) was
+// first seen when WorkBuddy signed it out (plugins#2156). WorkBuddy's own
+// words, its HTTP status and code, or the network's error code; no token.
+async function keptSaid(site, client, e, early) {
+  const net = e?.cause?.code ?? e?.code
+  const why = `${e?.message ?? e}${!(e instanceof WBError) && typeof net === "string" && !String(e?.message).includes(net) ? ` (${net})` : ""}`
+  const when = early ? "ahead of its end" : "near its end"
+  const next = early ? "tried again after a wait" : "tried again at the next request"
+  try {
+    await client?.app?.log?.({ body: { service: site.id, level: "warn", message: `renewing the ${site.name} sign-in ${when} failed: ${why}; its current access token is kept, and renewal is ${next}` } })
+  } catch {}
 }
 
 // refreshed is what magpie's auth.refresh gives for a browser sign-in:

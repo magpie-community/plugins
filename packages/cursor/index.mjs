@@ -28,7 +28,7 @@
 //
 // OpenCode speaks chat completions to it (@ai-sdk/openai-compatible); the
 // fetch here answers them.
-import { estimatedUsage, estimateSteps, EXEC_META, NATIVE_LIMITS, StepScale, stepScale, nativeSessions, NativeSessionError, nativeFields, nativeMcpArgs, pendingCalls, Quiet, resumeSaid, setCheckpointResume, setEstimateSteps, setWebSearch, setWireTrace, StepCalls, webSearchAnswer, webSearchDir, webSearchQuery } from "./native-session.mjs"
+import { estimatedUsage, estimateSteps, EXEC_META, NATIVE_LIMITS, StepScale, stepScale, nativeSessions, NativeSessionError, nativeFields, nativeMcpArgs, pendingCalls, Quiet, resumeSaid, setCheckpointResume, setEstimateSteps, setWireTrace, StepCalls, webSearchAnswer, webSearchQuery } from "./native-session.mjs"
 import { isDeepStrictEqual } from "node:util"
 import http2 from "node:http2"
 import { STATUS_CODES } from "node:http"
@@ -685,13 +685,6 @@ const INCLUDED_ONLY = "included_only"
 // magpie's folder (plugins#550): see WireTrace for what one holds.
 const WIRE_TRACE = "wire_trace"
 
-// WEB_SEARCH is a test switch (off by default) for plugins#635: on, a Run
-// lets Cursor's own web search and fetch through and approves each when
-// Cursor asks, and a Run in which Cursor asked to search or fetch saves its
-// frames as Wire trace does, whether it succeeded or failed. Off, Cursor's
-// web search and fetch are refused like its other tools.
-const WEB_SEARCH = "web_search_test"
-
 // CHECKPOINT_RESUME is a switch (magpie's plugin options, on by default
 // since 0.2.57, after jjaychen1e's runs on a real account) for
 // plugins#1402: on, a conversation's next user turn goes on from the
@@ -720,9 +713,19 @@ const REPORT_CALLS = "report_calls"
 
 // allowedTools is x-cursor-agent-allowed-tools: names of ToolCall's oneof
 // fields. Only the caller's tools (MCP), and Cursor's web search and fetch
-// (web_search_tool_call 18, web_fetch_tool_call 37) under the web-search test switch.
+// (web_search_tool_call 18, web_fetch_tool_call 37) when search is on for
+// this Run.
 function allowedTools(search) {
   return "mcp_tool_call,get_mcp_tools_tool_call" + (search ? ",web_search_tool_call,web_fetch_tool_call" : "")
+}
+
+// chatRequestsSearch is whether a Chat Completions request asks for web search
+// (yetone/magpie#9027): a non-null web_search_options, or a tool whose type
+// starts with "web_search". Function tools (such as magpie's stand-in
+// web_search / magpie_web_search) are never matched by name.
+function chatRequestsSearch(chat) {
+  if (chat?.web_search_options != null) return true
+  return Array.isArray(chat?.tools) && chat.tools.some((t) => typeof t?.type === "string" && t.type.startsWith("web_search"))
 }
 
 // enterpriseUsage is the allowance GetCurrentPeriodUsage leaves out on an
@@ -3396,7 +3399,7 @@ async function runNative({ tok, base, forceH1 = false, id, tools, conv, convID, 
 
 // runOnce is one Run of the chat on the agent API at base: an async
 // iterator of the answer's pieces, or the error it failed with before any.
-async function runOnce({ tok, base, forceH1 = false, id, tools, conv, convID, signal, maxMode, params, why, scale }) {
+async function runOnce({ tok, base, forceH1 = false, id, tools, conv, convID, signal, maxMode, params, why, scale, search = false }) {
   // the Run's conversation_id, a new one when nothing names the session:
   // its usage event is found by it
   const cid = convID || randomUUID()
@@ -3407,8 +3410,6 @@ async function runOnce({ tok, base, forceH1 = false, id, tools, conv, convID, si
   // could have run up
   const book = ledger(tok, cid, since, signal, !!convID)
   const { first, blobs } = buildRun(conv.msgs, conv.last, tools, id, cid, { maxMode, params })
-  // the web-search test switch, as it is at the Run's start (plugins#635)
-  const search = webSearchDir()
   const o = await open(
     base,
     {
@@ -3435,7 +3436,7 @@ async function runOnce({ tok, base, forceH1 = false, id, tools, conv, convID, si
   let closed = false
   let heartbeat
   // a Run Cursor stops answering ends, as a retained one does (#2672)
-  const quiet = new Quiet(NATIVE_LIMITS, () => close(), { path: "stateless", model: id, why, search })
+  const quiet = new Quiet(NATIVE_LIMITS, () => close(), { path: "stateless", model: id, why })
   const send = (msg) => {
     if (!closed && !req.destroyed && req.writable) {
       quiet.trace?.frame("out", msg)
@@ -3487,7 +3488,6 @@ async function runOnce({ tok, base, forceH1 = false, id, tools, conv, convID, si
     try {
       for await (const v of it) {
         if (v?.error) quiet.failed(v.error)
-        else if (v?.stop) quiet.ended()
         yield v
       }
     } finally {
@@ -3819,9 +3819,9 @@ async function* decode(stream, { send, blobs, tools, estimate, close, stepUsage,
             break
           }
           case 7: {
-            // interaction_query: Cursor's own web search or fetch, approved under the
-            // web-search test switch (plugins#635); anything else, or the
-            // switch off, goes unanswered as before
+            // interaction_query: Cursor's own web search or fetch, approved when
+            // this Run allows search (plugins#635, yetone/magpie#9027);
+            // anything else, or with search off, goes unanswered as before
             const q = search ? webSearchQuery(m.data, fields) : null
             if (!q) {
               count(seen.messages, m.num)
@@ -3999,7 +3999,7 @@ function kept(res) {
 }
 
 // answer runs a chat completion on Cursor, the account kept (errorResponse).
-const answer = async (auth, chat, signal, session) => kept(await answerOf(auth, chat, signal, session))
+const answer = async (auth, chat, signal, session, opts) => kept(await answerOf(auth, chat, signal, session, opts))
 
 // maxOnly are the ids Cursor said it serves in Max Mode only.
 const maxOnly = new Set()
@@ -4016,7 +4016,7 @@ const refusesAccount = (e) => [401, 403, 429].includes(e?.status) || regional(St
 
 // answerOf runs a chat completion on Cursor and answers it as one, streamed
 // or not.
-async function answerOf(auth, chat, signal, session = "") {
+async function answerOf(auth, chat, signal, session = "", { chatSearches = false } = {}) {
   let tok
   try {
     tok = await tokenOf(auth)
@@ -4024,6 +4024,7 @@ async function answerOf(auth, chat, signal, session = "") {
     return errorResponse({ status: e.status ?? 401, message: e.message })
   }
   if (signal?.aborted) return errorResponse({ status: 410, message: "the request was cancelled" })
+  const search = chatSearches && chatRequestsSearch(chat)
   const tools = toolsOf(chat)
   const convID = conversationID(chat, session)
   const prepared = nativeSessions.prepare(tok, chat, convID, tools)
@@ -4050,9 +4051,9 @@ async function answerOf(auth, chat, signal, session = "") {
     const once = async () => {
       // Retention is an optimization. Admission pressure or unavailable ownership
       // uses the original history builder/decoder without cancelling a live parent.
-      const native = prepared.fallback ? null : nativeSessions.create(prepared, { id, maxMode, params }, { pb, exec, usageOf, failure })
+      const native = prepared.fallback ? null : nativeSessions.create(prepared, { id, maxMode, params }, { pb, exec, usageOf, failure }, { search })
       if (native) native.scale = scale
-      const args = { tok, base, forceH1, id, tools, conv, convID, signal, maxMode, params, scale }
+      const args = { tok, base, forceH1, id, tools, conv, convID, signal, maxMode, params, scale, search }
       let response = native ? await runNative({ ...args, native }) : await runOnce({ ...args, why: prepared.fallback || "retention capacity or reservation unavailable" })
       // A Run that went on from a kept turn and failed before any output:
       // Cursor refused the checkpoint, or lost what it names. The same
@@ -4238,14 +4239,10 @@ export async function CursorAuthPlugin(input) {
       return false
     }
   })
-  // the web-search test switch (plugins#635): the same folder, "" while off
-  setWebSearch(() => {
-    try {
-      return input?.magpie?.option?.(ID, WEB_SEARCH) === true && input.directory ? join(input.directory, "cursor-traces") : ""
-    } catch {
-      return ""
-    }
-  })
+  // chatSearches: this magpie honours searches: true on a chat-only plugin
+  // and passes a client's web search on as web_search_options or a web_search*
+  // tool (yetone/magpie#9027)
+  const chatSearches = input?.magpie?.chatSearches === true
   return {
     auth: {
       provider: ID,
@@ -4269,7 +4266,7 @@ export async function CursorAuthPlugin(input) {
               return errorResponse({ status: 400, message: "a request that isn't JSON" })
             }
             const session = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined)).get(SESSION) ?? ""
-            return answer((await getAuth()) ?? auth, chat, init.signal ?? (input instanceof Request ? input.signal : undefined), session)
+            return answer((await getAuth()) ?? auth, chat, init.signal ?? (input instanceof Request ? input.signal : undefined), session, { chatSearches })
           },
         }
       },
@@ -4292,12 +4289,6 @@ export async function CursorAuthPlugin(input) {
           label: "Wire trace",
           description:
             "For a bug report: when a Cursor request fails, saves the shape of what Cursor sent and what was sent back (each frame's kind, field numbers, size and time) to the cursor-traces folder in magpie's folder. No prompt or reply text, tool names or arguments, tokens, headers or account ids are written. The newest 20 are kept.",
-        },
-        {
-          key: WEB_SEARCH,
-          label: "Cursor web search (test)",
-          description:
-            "A test for plugins#635: lets Cursor search the web and fetch web pages itself and approves each search or fetch it asks for, and saves the trace of every request in which Cursor searched or fetched, as Wire trace does, whether it worked or not. Cursor's other tools stay refused.",
         },
         {
           key: CHECKPOINT_RESUME,
@@ -4372,6 +4363,7 @@ export async function CursorAuthPlugin(input) {
         name: "Cursor",
         npm: CHAT,
         api: AGENT,
+        ...(chatSearches ? { searches: true } : {}),
         ...was,
         models: {
           auto: { name: "Auto", limit: { context: DEFAULT_CONTEXT, output: 0 }, attachment: true, tool_call: true },
