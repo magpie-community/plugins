@@ -106,6 +106,16 @@
       "summary": { "en": "New API's parameter override: set, delete, move or rewrite fields of every request, by model or by condition.", "zh": "New API 的参数覆盖：按模型或条件设置、删除、移动或改写每个请求的字段。" } },
     { "package": "@magpie-community/middleware-model-map", "name": "Model Map", "kind": "middleware", "community": true,
       "summary": { "en": "New API's model redirection: send a model under another name, by name or pattern; replies keep the name asked for.", "zh": "New API 的模型重定向：按名称或正则把模型换成另一个发出，回复里仍是原来的名字。" } },
+    {
+      "package": "@magpie-community/middleware-call-compact",
+      "name": "Call Compact · 轮次压缩",
+      "kind": "middleware",
+      "community": true,
+      "summary": {
+        "en": "Track model calls and trigger native context compaction for Codex, Claude Desktop and Claude Code. Main agents and subagents are tracked independently. Supports local call thresholds and recognized session turn-limit errors from providers such as 星驰 (Xingchi) and Omni.",
+        "zh": "为 Codex、Claude Desktop 和 Claude Code 按模型调用次数触发原生上下文压缩。主代理和子代理独立计数，可按本地阈值触发，也可在星驰（Xingchi）、Omni 等供应商返回可识别的会话轮次上限错误时触发。"
+      }
+    },
     { "package": "@magpie-community/middleware-session-title", "name": "Session Title", "kind": "middleware", "community": true,
       "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByb2xlPSJpbWciIGFyaWEtbGFiZWw9IlNlc3Npb24gVGl0bGUiPgogIDxyZWN0IHdpZHRoPSI2NCIgaGVpZ2h0PSI2NCIgcng9IjE1IiBmaWxsPSIjMWUyMjJhIi8+CiAgPHBhdGggZD0iTTE0IDIwYTYgNiAwIDAgMSA2LTZoMjRhNiA2IDAgMCAxIDYgNnYxOWE2IDYgMCAwIDEtNiA2SDI5bC05IDZ2LTZhNiA2IDAgMCAxLTYtNlYyMHoiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSI0IiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+CiAgPHBhdGggZD0iTTI1IDI1aDE0TTMyIDI1djExIiBmaWxsPSJub25lIiBzdHJva2U9IiMzOGJkZjgiIHN0cm9rZS13aWR0aD0iNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+Cjwvc3ZnPgo=",
       "summary": { "en": "Format automatic session titles with presets or your own rule ({date}, {verb}, {topic}), timezone-aware dates, and a visual settings page. Rewrites Claude Desktop Code titles by default; Claude Code, Codex, DeepSeek Harness (dsh), Chat, custom matchers, and non-streamed reply sanitization are opt-in.", "zh": "按内置预设或自定义规则（{date}、{verb}、{topic}）格式化自动会话标题，支持时区日期与带实时预览的可视化设置页。默认仅改写 Claude Desktop Code 标题；Claude Code、Codex、DeepSeek Harness (dsh)、Chat、自定义匹配器及非流式回复清洗均可按需开启。" } },
