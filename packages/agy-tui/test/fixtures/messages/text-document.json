@@ -1,0 +1,25 @@
+{
+  "model": "gemini-4-hydrogen",
+  "max_tokens": 32000,
+  "stream": true,
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "document",
+          "title": "a.txt",
+          "source": {
+            "type": "text",
+            "media_type": "text/plain",
+            "data": "plain text body"
+          }
+        },
+        {
+          "type": "text",
+          "text": "Read it."
+        }
+      ]
+    }
+  ]
+}

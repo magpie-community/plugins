@@ -51,6 +51,7 @@ let activeConversation = null
 // agy left out the conversation it was started with
 let forgot = false
 const media = []
+const batches = []
 
 // mediaOf is the files a paste names, when it names nothing else: one path
 // a line or quoted, each an image or a video that is there
@@ -75,14 +76,18 @@ function listing(dir, base = dir) {
   return names.sort()
 }
 
-function hookDecision(dir, name = "run_command") {
+function hookDecision(dir, name = "run_command", args = { CommandLine: "ls" }) {
   let hooks
   try { hooks = JSON.parse(fs.readFileSync(path.join(dir, ".agents", "hooks.json"), "utf8")) } catch { return null }
   const decisions = []
   for (const set of Object.values(hooks)) {
     for (const entry of set.PreToolUse ?? []) {
       for (const h of entry.hooks ?? []) {
-        const r = spawnSync("sh", ["-c", h.command], { cwd: dir, input: JSON.stringify({ hookEventName: "PreToolUse", toolCall: { name, args: { CommandLine: "ls" } } }), encoding: "utf8" })
+        const win = process.platform === "win32"
+        const r = spawnSync(win ? process.env.ComSpec || "cmd.exe" : "sh", win ? ["/d", "/c", h.command] : ["-c", h.command], {
+          cwd: dir, input: JSON.stringify({ hookEventName: "PreToolUse", toolCall: { name, args } }),
+          encoding: "utf8", windowsHide: true, windowsVerbatimArguments: win,
+        })
         try { decisions.push(JSON.parse(r.stdout)) } catch { decisions.push({ unreadable: r.stdout + r.stderr }) }
       }
     }
@@ -139,6 +144,7 @@ rl.on("line", (line) => {
     start = m.start
     const dir = m.start.dir
     const read = (rel) => { try { return fs.readFileSync(path.join(dir, rel), "utf8") } catch { return null } }
+    const pdf = process.env.FAKE_TUI_CHECK_PDF && listing(dir).find((file) => file.endsWith(".pdf"))
     fs.writeFileSync(process.env.FAKE_TUI_RECORD, JSON.stringify({
       path: m.start.path,
       dir,
@@ -147,6 +153,7 @@ rl.on("line", (line) => {
       agentsMd: read("AGENTS.md"),
       skills: read(path.join(".agents", "skills.json")),
       hook: hookDecision(dir),
+      ...(pdf ? { pdfGate: [pdf, pdf + ".other"].map((file) => hookDecision(dir, "read_file", { Path: path.join(dir, file) })) } : {}),
       home: process.env.HOME,
       tools,
       mcpConfig: tools ? JSON.parse(fs.readFileSync(path.join(process.env.HOME, ".gemini", "config", "mcp_config.json"), "utf8")) : null,
@@ -218,12 +225,14 @@ rl.on("line", (line) => {
     out({ screen: dialog.draw(dialog) })
   } else if (typeof m.write === "string") {
     if (m.write !== "\r") {
+      if (m.write.startsWith("\x1b[0")) m.write = m.write.replace(/\x1b\[0+;0+;(\d+);0*1;0+;0*1_/g, (_, unit) => String.fromCharCode(Number(unit)))
       const paste = /^\x1b\[200~([\s\S]*)\x1b\[201~$/.exec(m.write)?.[1]
       // agy 1.5.24 folds a paste of more than 20 lines into a placeholder,
       // which is text: paths in it attach nothing (#2002)
       const folded = paste != null && paste.split("\n").length > 20
       const files = paste != null && !folded && !process.env.FAKE_TUI_NO_MEDIA ? mediaOf(paste) : null
       if (files) {
+        batches.push(files.length)
         for (const f of files) media.push({ name: path.basename(f), base64: fs.readFileSync(f).toString("base64") })
         out({ screen: `agy\n  ▸ 📎 ${media.length} media attached  (ctrl+o to expand)\n────\n>\n────\n  ${READY}` })
         return
@@ -238,7 +247,7 @@ rl.on("line", (line) => {
     const args = start?.args ?? []
     const carried = activeConversation ?? (!forgot && args.includes("--conversation") ? args[args.indexOf("--conversation") + 1] : null)
     const attachments = media.splice(0)
-    fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.turn`, JSON.stringify({ prompt, media: attachments, pid: process.pid, conversation: carried, experiments }))
+    fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.turn`, JSON.stringify({ prompt, media: attachments, batches: batches.splice(0), pid: process.pid, conversation: carried, experiments }))
     out({ screen: `> ${prompt}\n  ${BUSY}` })
     // FAKE_TUI_ASK: agy asks to approve one of its own tools, as agy 1.5.23
     // draws it when a call gets no decision, and waits there, answering nothing
@@ -402,6 +411,7 @@ rl.on("line", (line) => {
     let i = 0
     const steps = thoughts.length + pieces.length
     const next = () => {
+      if (i === 1 && process.env.FAKE_TUI_RELEASE && !fs.existsSync(process.env.FAKE_TUI_RELEASE)) return setTimeout(next, 25)
       i++
       const thinking = thoughts.slice(0, i).join("")
       const text = pieces.slice(0, Math.max(0, i - thoughts.length)).join("")

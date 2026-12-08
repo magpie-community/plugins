@@ -10,7 +10,24 @@ import { agyHasUsageSubcommand, agyTooOld, MIN_AGY_VERSION, oldAgyError, USAGE_S
 import { conversationDb, conversationWorkspace, liveReply, callsAfter, usageOf, lastStep } from "./live.mjs"
 import { canSeed, chunks, experimented, mendStores, resumed, writeConversation } from "./seed.mjs"
 import { MAX_SNAPSHOTS, dropSnapshot, dropStage, hasSnapshot, putBack, stageSnapshot, sweepSnapshots, takeSnapshot } from "./snapshot.mjs"
-import { mcpToolsOf, unfit } from "./tools.mjs"
+import { catalog, chatCatalogOf, unfit } from "./tools.mjs"
+import { decodeMessages, legacyView } from "./messages-in.mjs"
+import { identityKey, replyKey as visibleKey } from "./history-key.mjs"
+import { encodeReply, errorResponse } from "./messages-out.mjs"
+import { stageAssets } from "./messages-media.mjs"
+import { ATTACHMENT_MARK, attachmentNoteOf, unreadableNote } from "./documents.mjs"
+import { imageLimitsOf } from "./office.mjs"
+import { turnPolicy } from "./read-policy.mjs"
+import { refusalOfAgyFailure } from "./error-map.mjs"
+import { continued, CONTINUE_NOTE } from "./continue.mjs"
+export { continued }
+import { KIND_BY_STATUS, Refusal, badRequest, shapeRefusal } from "./refusal.mjs"
+import { usageEventOf } from "./live.mjs"
+import { replaySteps } from "./seed.mjs"
+import { approvalOf, declineState, declineStep } from "./decline.mjs"
+import { spilledForTurn } from "./spilled.mjs"
+import { nativeWebFetchEnabled, toolsWithWebFetch, buildHostedTool, filterWebFetchBatch, fetchSlots, isWebFetchCall, answerWebFetch, NATIVE_WEB_FETCH_OPTION, WEB_FETCH_TOOL_NAME } from "./web-fetch.mjs"
+import { isDeepStrictEqual } from "node:util"
 import { clientNames, MCP_SERVER, offered } from "./tool-names.mjs"
 import { agyModelOf, foldModels } from "./efforts.mjs"
 import { readUsage } from "./usage.mjs"
@@ -41,7 +58,7 @@ import { ACCOUNT_DISABLED_REFUSED, agyRefusal as googleRefusal, verifyLinkIn, ve
 
 export const PROVIDER_ID = "agy-tui"
 const PROVIDER_NAME = "Antigravity (agy TUI)"
-const NPM = "@ai-sdk/openai-compatible"
+const NPM = "@ai-sdk/anthropic"
 // what the session's AGENTS.md says; its tool gate allows nothing
 const INSTRUCTIONS = "Answer in text. Every tool is turned off in this session."
 const AGY_MANUAL = "https://antigravity.google/docs/cli"
@@ -49,6 +66,7 @@ const AGY_MANUAL = "https://antigravity.google/docs/cli"
 // functions agy names mcp_magpie_<name> (its MCP server's name and the
 // tool's), each the tool the conversation calls <name>
 const MCP_FUNCTIONS = `mcp_${MCP_SERVER}_*`
+const OFFICE_PATH_HINT = "For Office files in the user's workspace, use the client's exec_command with Python's zipfile to read the XML, or use pandoc if installed. For PDF paths in the user's workspace, use pdftotext if installed."
 const TOOL_INSTRUCTIONS = `agy's own tools are turned off in this session. The user's tools are given to you as ${MCP_FUNCTIONS.slice(0, -1)}<name>: each is the tool the conversation calls <name>, run on the user's computer. Call them when the task needs one.`
 
 // What agy 1.5's footer says: waiting for a message, and in a turn.
@@ -63,6 +81,12 @@ const leaving = (p) => {
 // spares' too
 export async function settled() {
   await closeSpares()
+  for (const key of parked.keys()) leaving(takeParked(key).turn.close())
+  for (const [key, entry] of dialogues) {
+    dialogues.delete(key)
+    clearTimeout(entry.timer)
+    leaving(entry.terminal.close())
+  }
   while (going.size) await Promise.allSettled([...going])
 }
 
@@ -381,9 +405,9 @@ const TAKES = "agy's prompt attaches images (PNG, JPEG, GIF, WebP, BMP, TIFF, SV
 // with it
 const mediaMark = (kind, n) => `[${kind === "video" ? "Video" : "Image"} ${n}]`
 const MEDIA_MARK = /\[(?:Image|Video) \d+\]/g
-// what magpie's gateway puts in a message for a file it can't send on
-// Chat (internal/gateway attachmentText): a PDF, a sound, a document
-const ATTACHMENT_NOTE = /\[attachment ([^\]\s:]+)(?::[^\]]*)?\]/
+const attachmentNotes = (text, inToolResult = false) => text.replace(ATTACHMENT_MARK, inToolResult
+  ? (_, mediaType, name) => unreadableNote({ reason: "dropped", mediaType, name, inToolResult: true })
+  : attachmentNoteOf)
 
 const refuse = (message) => Object.assign(new Error(message), { status: 400 })
 
@@ -510,7 +534,7 @@ function toolResultText(message, media, calls) {
   const status = message.is_error === true ? "error result" : "result"
   const c = calls?.byId.get(message.tool_call_id)
   const of = c ? `the assistant's call ${callNamed(c)}` : message.tool_call_id ?? "a call"
-  return `[${status} of ${of}]\n${partsOf(message.content, media).trim()}`
+  return `[${status} of ${of}]\n${attachmentNotes(partsOf(message.content, media).trim(), true)}`
 }
 
 // endsOnAssistant is whether the chat's last turn is the assistant's (its
@@ -527,20 +551,6 @@ function unanswered(m, calls) {
 // what a chat that ends on the assistant's own words (a client going on
 // from a cut or finished reply) is typed with, as opencode-agy-cli-auth's
 // continuation carrier says it
-const CONTINUE_NOTE = "(system note: the last message above is part of your own reply; continue exactly from where it stops, and do not repeat it.)"
-
-// continued is the chat with the user's note after a last message of the
-// assistant's that is words alone, so it ends on a message agy can answer.
-// A last message with calls nobody answered, or with no words, or a chat
-// in which the user never spoke, is left as it is, for the caller to
-// refuse.
-export function continued(messages) {
-  const last = Array.isArray(messages) ? messages.at(-1) : null
-  if (last?.role !== "assistant" || (Array.isArray(last.tool_calls) && last.tool_calls.length)) return messages
-  if (!partsOf(last.content, []).trim()) return messages
-  if (!messages.some((m) => m?.role === "user")) return messages
-  return [...messages, { role: "user", content: CONTINUE_NOTE }]
-}
 
 // turnOf is what goes into agy's prompt: the images and videos, attached in
 // the order they came, and the text pasted after them, the last user
@@ -553,10 +563,7 @@ export function continued(messages) {
 // oldest turns that don't are left out, with a line in their place that
 // says so, and their images with them. A last message over budget alone
 // is refused.
-// A file magpie could only name in words (ATTACHMENT_NOTE) in the last
-// user message is refused: the model would be told of a file it can't
-// see. One in an earlier turn stays, as what was said then.
-export function turnOf(messages, budget = INPUT_BUDGET) {
+export function turnOf(messages, budget = INPUT_BUDGET, replay = true) {
   if (!Array.isArray(messages) || !messages.length) throw refuse("no messages")
   messages = continued(messages)
   // read once to weigh the turns, then again with only the kept ones, so
@@ -579,7 +586,7 @@ export function turnOf(messages, budget = INPUT_BUDGET) {
         const text = partsOf(m?.content, media).trim()
         if (text) system.push(text)
       } else if (m?.role === "user") {
-        const text = partsOf(m?.content, media).trim()
+        const text = attachmentNotes(partsOf(m?.content, media).trim())
         if (text || owed) turns.push({ role: m.role, text: owing(text).trim(), m })
       } else if (m?.role === "assistant") {
         const text = partsOf(m?.content, media).trim()
@@ -594,8 +601,6 @@ export function turnOf(messages, budget = INPUT_BUDGET) {
   }
   let { system, turns } = read(messages, [])
   if (!turns.length || turns.at(-1).role === "assistant" || endsOnAssistant(messages)) throw refuse("the last message is not the user's or a tool's result")
-  const note = ATTACHMENT_NOTE.exec(turns.at(-1).text)
-  if (note) throw unfit(`${TAKES}; the message has ${named(note[1])}`)
   const said = (t) => `${{ user: "User", assistant: "Assistant", tool: "Tool" }[t.role]}: ${t.text}`
   // a user's message with nothing before it goes as it was written
   const bare = turns.length === 1 && turns[0].role === "user"
@@ -634,11 +639,14 @@ export function turnOf(messages, budget = INPUT_BUDGET) {
   if (bare && !system.length) return { prompt: turns[0].text, media, cut }
   const parts = []
   if (system.length) parts.push(cutInstructions ? instructions : system.join("\n\n"))
-  const before = turns.slice(0, -1).map(said)
+  const outgoingTurns = replay ? replaySteps(turns) : turns
+  const before = outgoingTurns.slice(0, -1).map(said)
   if (from > 0) before.unshift(`[${from} earlier message${from === 1 ? " is" : "s are"} left out here: the conversation is longer than one message takes]`)
   if (before.length) parts.push(before.join("\n\n"))
-  parts.push(bare ? turns[0].text : said(turns.at(-1)))
-  return { prompt: parts.join("\n\n"), media, cut }
+  parts.push(bare ? turns[0].text : said(outgoingTurns.at(-1)))
+  const prompt = parts.join("\n\n")
+  if (bytes(prompt) > budget) throw Object.assign(unfit("the rendered conversation exceeds the paste budget"), { long: true })
+  return { prompt, media, cut }
 }
 
 // promptOf is the text turnOf pastes.
@@ -676,7 +684,7 @@ export function seedSteps(messages, budget = INPUT_BUDGET) {
       const text = partsOf(m?.content, media).trim()
       if (text) system.push(text)
     } else if (m?.role === "user") {
-      const text = partsOf(m?.content, media).trim()
+      const text = attachmentNotes(partsOf(m?.content, media).trim())
       if (text) add("user", text)
     } else if (m?.role === "assistant") {
       // the model's words alone: its calls go with their results
@@ -695,12 +703,9 @@ export function seedSteps(messages, budget = INPUT_BUDGET) {
     else groups.unshift({ role: "user", text: instructions })
   }
   const users = (text) => chunks(text, budget - bytes(GOES_ON)).map((c, i, all) => (i < all.length - 1 ? c + GOES_ON : c))
-  const steps = []
-  const newest = groups.pop()
-  for (const g of groups) {
-    if (g.role === "model") steps.push(g)
-    else for (const text of users(g.text)) steps.push({ role: "user", text })
-  }
+  const raw = replaySteps(groups)
+  const newest = raw.pop()
+  const steps = raw.flatMap((step) => step.role === "model" ? [step] : users(step.text).map((text) => ({ role: "user", text })))
   const typed = users(newest.text)
   const prompt = typed.pop()
   for (const text of typed) steps.push({ role: "user", text })
@@ -862,7 +867,7 @@ const transcriptOf = (brain, id) => path.join(brain, id, ".system_generated", "l
 
 // A completed planner row declares the full batch. The helper's callbacks
 // alone cannot tell us if another call belongs to the same generation.
-function toolBatchOf(brain, id, after) {
+function toolBatchOf(brain, id, after, nativeFetch = false) {
   if (!id) return null
   let lines
   try { lines = fs.readFileSync(transcriptOf(brain, id), "utf8").trimEnd().split("\n") } catch { return null }
@@ -871,9 +876,22 @@ function toolBatchOf(brain, id, after) {
     try { row = JSON.parse(line) } catch { continue }
     if (row.type !== "PLANNER_RESPONSE") continue
     if (row.status !== "DONE" || !Number.isInteger(row.step_index) || row.step_index <= after || !row.tool_calls?.length) return null
-    return { step: row.step_index, calls: row.tool_calls.map((call) => toolIdentity(call.name, call.args)) }
+    return filterWebFetchBatch({ step: row.step_index, calls: row.tool_calls.map((call) => toolIdentity(call.name, call.args)) }, { enabled: nativeFetch })
   }
   return null
+}
+
+function answerAfterLocal(brain, { id, line }) {
+  try {
+    const rows = fs.readFileSync(transcriptOf(brain, id), "utf8").trimEnd().split("\n")
+    // After compaction, only the latest planner row can finish this turn.
+    for (const raw of (rows.length < line ? rows : rows.slice(line)).reverse()) {
+      let row
+      try { row = JSON.parse(raw) } catch { continue }
+      if ((row.type ?? row.Type) === "PLANNER_RESPONSE") return !!(row.content ?? row.Content) && !(row.tool_calls ?? row.toolCalls)?.length
+    }
+    return false
+  } catch { return false }
 }
 
 function toolIdentity(name, args) {
@@ -956,7 +974,7 @@ export function waitingOnUser(screen) {
 // (from it, `inclusive`, when it is the first choice), down to its "↑/↓
 // Navigate" hint: each one's text, its number when it has one, and
 // whether it is the one picked ("> ")
-export function choicesOf(screen, from, inclusive = false) {
+export function choicesOf(screen, from, inclusive = false, unnumbered = false) {
   const lines = String(screen ?? "").split("\n")
   const at = lines.findLastIndex((l) => from.test(l))
   if (at < 0) return []
@@ -964,7 +982,7 @@ export function choicesOf(screen, from, inclusive = false) {
   for (const l of lines.slice(inclusive ? at : at + 1)) {
     if (/↑\/↓ Navigate|^\s*enter (?:Submit|Confirm)/.test(l) || l.includes(BUSY) || l.includes(READY)) break
     const m = /^[ \t]*(>)?[ \t]*(?:(\d+)\.\s+)?(\S.*?)\s*$/.exec(l)
-    if (m) out.push({ n: m[2] ? Number(m[2]) : null, text: m[3], picked: Boolean(m[1]) })
+    if (m && (m[2] != null || unnumbered)) out.push({ n: m[2] ? Number(m[2]) : null, text: m[3], picked: Boolean(m[1]) })
   }
   return out
 }
@@ -1287,8 +1305,8 @@ export function mcpConfig(mcp, tools) {
 // own tools stay off. With a conversation (an id agy kept, carried), agy
 // starts with it and the prompt carries it on; `messages` is the request's
 // whole chat, which the conversation is kept under when the turn answers.
-export async function startTurn({ agy, home, model, prompt, media = [], tools = [], signal, helper = process.env.MAGPIE_EXE, conversation = null, messages = null, place = null, scope = "" }) {
-  const opts = { agy, home, model, tools, helper, conversation, place, scope }
+export async function startTurn({ agy, home, model, prompt, media = [], tools = [], signal, helper = process.env.MAGPIE_EXE, conversation = null, messages = null, place = null, scope = "", webFetch }) {
+  const opts = { agy, home, model, tools, helper, conversation, place, scope, webFetch }
   const key = spareKey(opts)
   let turn = null
   const spare = await takeSpare(key)
@@ -1298,7 +1316,7 @@ export async function startTurn({ agy, home, model, prompt, media = [], tools = 
     } catch (error) {
       // a spare that died while it waited is started again; the
       // request's own failures are its own
-      if (!error.boot || signal?.aborted) throw error
+      if (!error.boot || error.status === 401 || error.status === 500 || signal?.aborted) throw error
     }
   }
   if (!turn) turn = await (await launch(opts)).begin({ prompt, media, signal, messages })
@@ -1321,8 +1339,8 @@ const MAX_SPARES = 3
 const spares = new Map()
 const closingSpares = new Map()
 
-function spareKey({ agy, home, model, tools, helper, conversation, scope = "" }) {
-  return sha(JSON.stringify([agy, home, model ?? "", tools, helper ?? "", conversation ?? "", scope]))
+function spareKey({ agy, home, model, tools, helper, conversation, scope = "", webFetch }) {
+  return sha(JSON.stringify([agy, home, model ?? "", tools, helper ?? "", conversation ?? "", scope, webFetch ?? null]))
 }
 
 async function takeSpare(key) {
@@ -1333,7 +1351,7 @@ async function takeSpare(key) {
   }
   spares.delete(key)
   clearTimeout(s.timer)
-  const a = await s.started.catch(() => null)
+  const a = await s.started.catch((error) => { if (error?.status === 500) throw error; return null })
   if (a?.alive()) return a
   await a?.close()
   return null
@@ -1394,7 +1412,7 @@ function folderAt(want, prefix) {
 // `place`), and resolves at once: begin({ prompt, media, signal, messages
 // }) waits until it is at its prompt, types the request in and resolves
 // with the turn
-async function launch({ agy, home, model, tools = [], helper = process.env.MAGPIE_EXE, conversation = null, place = null, scope = "" }) {
+async function launch({ agy, home, model, tools = [], helper = process.env.MAGPIE_EXE, conversation = null, place = null, scope = "", prepared, webFetch }) {
   if (!helper) throw new Failure(501, oldMagpie(TUI_HELPER_MAGPIE, "has a terminal for agy"))
   settleHome(home)
   mendHome(home)
@@ -1402,7 +1420,8 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   const clients = clientNames(tools)
   // the tools (by the name agy has them under) whose schema has a toolSummary
   const summarized = new Set(tools.filter((t) => t.inputSchema?.properties && Object.hasOwn(t.inputSchema.properties, "toolSummary")).map((t) => t.name))
-  const ws = folderAt(place?.ws, "agy-tui-")
+  const ws = prepared?.ws ?? folderAt(place?.ws, "agy-tui-")
+  let policy
   // agy's default agent, never --agent: the instructions in AGENTS.md, agy's
   // bundled skills left out, and a PreToolUse hook that denies every call of
   // agy's own tools (what the old agent's `tools: []` did); with tools, the
@@ -1410,9 +1429,12 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   let hookEnv
   let ownHome = null
   try {
+    policy = prepared?.policy ?? turnPolicy({ ws, readable: [], withTools })
     hookEnv = await writeDefaultAgentFiles(ws, {
-      instructions: withTools ? TOOL_INSTRUCTIONS : INSTRUCTIONS,
-      allowed: withTools ? [MCP_FUNCTIONS] : [],
+      instructions: [policy.pdfMode ? policy.instructions : withTools ? TOOL_INSTRUCTIONS : INSTRUCTIONS,
+        policy.pdfMode && withTools ? "The declared mcp_magpie_* tools remain available." : "",
+        tools.some((tool) => !webFetch || !isWebFetchCall(tool.name)) ? OFFICE_PATH_HINT : ""].filter(Boolean).join("\n"),
+      allowed: policy.hookAllowed,
       geminiDir: path.join(home, ".gemini"),
     })
     if (withTools) {
@@ -1420,8 +1442,10 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       sessionHome(home, ownHome)
     }
   } catch (error) {
-    fs.rmSync(ws, { recursive: true, force: true })
+    if (prepared) prepared.releaseWorkspace()
+    else fs.rmSync(ws, { recursive: true, force: true })
     if (ownHome) fs.rmSync(ownHome, { recursive: true, force: true })
+    if (error instanceof Refusal) throw error
     throw new Failure(500, `agy-tui couldn't ready the turn's folder: ${error.message}`)
   }
   const brain = path.join(home, ".gemini", "antigravity-cli", "brain")
@@ -1437,7 +1461,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   // caller's tools run without agy asking at its prompt
   // agy's own tools denied by rule too (AGY_DENIED), so none waits at its
   // prompt for an approval
-  const settings = { trustedWorkspaces: [ws], permissions: { ...(withTools ? { allow: [`mcp(${MCP_SERVER}/*)`] } : {}), deny: AGY_DENIED } }
+  const settings = policy.settings
   const args = ["--settings", JSON.stringify(settings)]
   // agy's own default customizations stay out, as the old agent's
   // inheritCustomizations: false kept them
@@ -1448,7 +1472,8 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   if (model) args.push("--model", model)
   if (conversation) args.push("--conversation", conversation)
   const startedAt = Date.now()
-  const child = spawn(helper, ["tui-helper"], { env: { ...agyEnv(ownHome ?? home), ...hookEnv }, cwd: ws, stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
+  const [exe, ...prefix] = Array.isArray(helper) ? helper : [helper]
+  const child = spawn(exe, [...prefix, "tui-helper"], { env: { ...agyEnv(ownHome ?? home), ...hookEnv }, cwd: ws, stdio: ["pipe", "pipe", "pipe"], windowsHide: true })
   // the conversations this agy has open, until it has ended
   const holds = new Map()
   let gone = false
@@ -1490,7 +1515,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   let storeBaselineKnown = true
   // A scoped terminal may run beside another one typing the same prompt.
   // The workspace in agy's store ties a new conversation to its terminal.
-  const owns = scope ? (id) => {
+  const owns = (prepared ? prepared.callerScope : scope) ? (id) => {
     try {
       const dir = path.normalize(fileURLToPath(conversationWorkspace(home, id)))
       return process.platform === "win32" ? dir.toLowerCase() === ws.toLowerCase() : dir === ws
@@ -1498,6 +1523,19 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       return false
     }
   } : null
+  const diagnostics = () => {
+    let transcriptTail = ""
+    if (found?.id) try {
+      const rows = fs.readFileSync(transcriptOf(brain, found.id), "utf8").split("\n").slice(from?.line ?? 0)
+      for (const raw of rows.slice(-12).reverse()) {
+        if (!raw.trim()) continue
+        const row = JSON.parse(raw)
+        if ((row.type ?? row.Type) === "ERROR") transcriptTail = String(row.content ?? row.Content ?? "")
+        break
+      }
+    } catch {}
+    return { screen, transcriptTail, logTail: errorLine || ended?.error || stderr }
+  }
   const look = () => {
     found = answerOf(brain, before, prompt, found?.id, from, owns) ?? (from ? { id: from.id, answer: "" } : null)
     if (found?.id) {
@@ -1533,6 +1571,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       const got = found?.id ? callsAfter(home, found.id, usageAt) : null
       if (got?.calls.length) {
         usageAt = got.cursor
+        if (prepared) return usageEventOf(got.calls)
         if (deferred) {
           return got.calls.reduce((total, call) => ({
             prompt_tokens: total.prompt_tokens + call.input + call.read + call.write,
@@ -1548,6 +1587,20 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
     return null
   }
 
+  let sawTool = false
+  let localHold = null
+  let localFetch = null
+  const localCalls = new Map()
+  const localLife = new AbortController()
+  const omitLocal = (batch) => {
+    if (!batch) return null
+    const counts = new Map(localCalls)
+    return { ...batch, calls: batch.calls.filter((key) => {
+      const count = counts.get(key) ?? 0
+      if (count) counts.set(key, count - 1)
+      return !count
+    }) }
+  }
   let buf = ""
   child.stdout.setEncoding("utf8").on("data", (d) => {
     buf += d
@@ -1563,11 +1616,31 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       if (o.mcp) mcp = o.mcp
       if (o.listed) listed = true
       if (o.call?.id) {
+        sawTool = true
         // what the model wrote before the call goes first
         pending.add(o.call.id)
         if (!found?.id) look()
         if (found?.id && storeBaselineKnown) publish(liveReply(home, found.id, stepBase))
-        stop({ call: o.call })
+        const call = o.call
+        if (!tools.some((tool) => tool.name === call.name)) {
+          pending.delete(call.id)
+          send({ result: { id: call.id, content: "Tool was not offered.", isError: true } })
+          continue
+        }
+        const fetchCall = localFetch && isWebFetchCall(call.name)
+        const saved = !fetchCall && found?.id && spilledForTurn(home, tools, call, { conversationId: found.id, sessionHome: ownHome ?? home, transcriptLine: activeConversation || conversation ? from?.line : 0 })
+        if (fetchCall || saved) {
+          const identity = toolIdentity(call.name, call.arguments)
+          if (!fetchCall) localCalls.set(identity, 1 + (localCalls.get(identity) ?? 0))
+          if (found?.id) localHold = { id: found.id, line: transcriptLines(brain, found.id), text: found.answer ?? "" }
+          const answer = fetchCall ? answerWebFetch(localFetch, call).then((response) => response.mcpResult) : Promise.resolve(saved)
+          void answer.catch((error) => ({ content: [{ type: "text", text: error.message }], isError: true })).then((result) => {
+            if (pending.delete(call.id) && !localLife.signal.aborted) {
+              send({ result: { id: call.id, ...result } })
+            }
+            poke()
+          })
+        } else stop({ call })
       }
       if (o.dropped) pending.delete(o.dropped)
     }
@@ -1580,6 +1653,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   const send = (v) => { try { child.stdin.write(JSON.stringify(v) + "\n") } catch {} }
   let cleaning
   const cleanup = () => cleaning ??= (async () => {
+    localLife.abort()
     send({ stop: true })
     try { child.stdin.end() } catch {}
     const late = setTimeout(() => { try { child.kill("SIGKILL") } catch {} }, 5000)
@@ -1587,8 +1661,8 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
     clearTimeout(late)
     // the links in it go, never what they point to
     if (ownHome) fs.rmSync(ownHome, { recursive: true, force: true })
-    if (process.env.AGY_TUI_KEEP) return
-    fs.rmSync(ws, { recursive: true, force: true })
+    if (prepared) prepared.releaseWorkspace()
+    else if (!process.env.AGY_TUI_KEEP) fs.rmSync(ws, { recursive: true, force: true })
   })()
   // the request the turn answers now: its end, before the turn's, ends it
   let sig = null
@@ -1654,8 +1728,9 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       }
       await settle()
     } catch (error) {
+      const failed = classified(error, diagnostics())
       await cleanup()
-      throw error
+      throw failed
     }
   })()
   // told to the request that begins, not before
@@ -1684,8 +1759,8 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   // choicesOf reads below `from`, and presses enter
   const pick = async (what, from, want, inclusive = false) => {
     for (let i = 0; i < 16; i++) {
-      const choices = choicesOf(screen, from, inclusive)
-      const to = choices.findIndex(want)
+      const choices = choicesOf(screen, from, inclusive, what === "trust")
+      const to = choices.findIndex((choice) => (what === "trust" || choice.n != null) && want(choice))
       const at = choices.findIndex((c) => c.picked)
       if (to < 0 || at < 0) throw new Failure(502, `agy's ${what} shows no choice to pick:\n${screenTail(screen, 12)}`)
       if (to === at) {
@@ -1693,7 +1768,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         return choices[to]
       }
       send({ write: to > at ? "\x1b[B" : "\x1b[A" })
-      await waitFor(what, () => choicesOf(screen, from, inclusive).findIndex((c) => c.picked) !== at, KEY_MS, true)
+      await waitFor(what, () => choicesOf(screen, from, inclusive, what === "trust").findIndex((c) => c.picked) !== at, KEY_MS, true)
     }
     throw new Failure(502, `agy's ${what}: the choice couldn't be reached:\n${screenTail(screen, 12)}`)
   }
@@ -1725,18 +1800,20 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
   // the hook (default-agent.mjs) turns agy's own down when it decides in
   // time. What agy asked, for the reply.
   const decline = async () => {
-    const lines = screen.split("\n").map((l) => l.trimEnd())
-    const yes = lines.findIndex((l) => /^[ \t>]*1\.\s+Yes\b/.test(l))
-    const head = lines.slice(0, yes).findLastIndex((l) => /^\s*●/.test(l))
-    const asked = lines.slice(head < 0 ? Math.max(0, yes - 4) : head, yes).map((l) => l.trim().replace(/\s*\(ctrl\+o to expand\)$/, "")).filter(Boolean)
-    await pick("approval", /^[ \t>]*1\.\s+Yes\b/, (c) => /^No, (?:deny|cancel)\b/.test(c.text), true)
+    const asked = approvalOf(screen)?.question
+    if (!asked) throw new Failure(502, "agy's approval could not be identified")
+    await pick("approval", /^[ \t>]*1\.\s+Yes\b/, (c) => c.n != null && /^No, (?:deny|cancel)\b/.test(c.text), true)
     await waitFor("approval declined", () => promptKind(screen) !== "approval", SUBMIT_MS, true)
-    return asked.join("\n")
+    return asked
   }
 
   // begin types a request into this agy, its files and then its message,
   // and resolves with the turn once agy has it
   const begin = async (req) => {
+    sawTool = false
+    localHold = null
+    localCalls.clear()
+    localFetch = webFetch ? { webFetchConfig: webFetch, webFetchUses: 0, fetchSlots: fetchSlots(webFetch.limits.concurrency), get signal() { return sig ? AbortSignal.any([sig, localLife.signal]) : localLife.signal }, canReadSpilled: true } : null
     prompt = req.prompt
     const media = req.media ?? []
     live = { text: "", thinking: "", listeners: new Set() }
@@ -1806,7 +1883,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         // the images and videos, in the turn's folder: agy copies each one
         // it attaches into the conversation's own (forget removes it), and
         // the folder goes with the turn
-        files = writeMedia(path.join(ws, "attachments"), media)
+        files = req.pastes ?? writeMedia(path.join(ws, "attachments"), media)
       } catch (error) {
         throw new Failure(500, `agy-tui couldn't ready the turn's folder: ${error.message}`)
       }
@@ -1846,8 +1923,9 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       // prompt of its own agy stops at is the answer's to meet
       await waitFor("turn", () => screen.includes(BUSY) || Boolean(answerOf(brain, before, prompt, null, from, owns)), SUBMIT_MS, true)
     } catch (error) {
+      const failed = classified(error, diagnostics())
       await cleanup()
-      throw error
+      throw failed
     }
 
     let until = Date.now() + turnTimeout()
@@ -1875,7 +1953,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       // to arrive. The timeout itself is never evidence of a batch.
       for (let i = 0; i < 7; i++) {
         if (!found?.id) look()
-        batch = toolBatchOf(brain, found?.id, batchStep)
+        batch = omitLocal(toolBatchOf(brain, found?.id, batchStep, !!localFetch))
         if (batch && batch.calls.includes(identity(first))) {
           if (!parallel || batch.calls.length > MAX_PARKED || batch.calls.length === 1) break
           const queued = [first, ...stops.slice(0, batch.calls.length - 1).map((s) => s.call)]
@@ -1904,6 +1982,9 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
       // the request's chat, which the conversation is kept under once the
       // turn answers (handle gives each request's that goes on with it)
       messages: req.messages ?? null,
+      binding: req.binding,
+      usedTools: () => sawTool,
+      chatPolicy: JSON.stringify([model, tools, webFetch]),
       // the reply's text and thinking the client has had, in the responses
       // before this one
       sent: "",
@@ -1914,7 +1995,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         const next = stops.shift()
         if (!next.call) return next
         const position = previousCalls.indexOf(toolIdentity(next.call.name, next.call.arguments))
-        const latest = position < 0 ? null : toolBatchOf(brain, found?.id, batchStep - 1)
+        const latest = position < 0 ? null : toolBatchOf(brain, found?.id, batchStep - 1, !!localFetch)
         if (latest?.step !== batchStep) {
           previousCalls = []
           return toolStop(next.call, parallel)
@@ -1922,7 +2003,10 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         previousCalls.splice(position, 1)
         const late = usageMissing ? await spent(1, true) : null
         if (late) usageMissing = false
-        return { calls: [clientCall(next.call)], usage: { ...handoffUsage(), magpie_usage_state: "tool_handoff", ...(late ? { magpie_deferred: late } : {}) } }
+        const usage = prepared
+          ? late ?? { kind: "usage", input: 0, cacheRead: 1, cacheWrite: 0, output: 0, state: "observed" }
+          : { ...handoffUsage(), magpie_usage_state: "tool_handoff", ...(late ? { magpie_deferred: late } : {}) }
+        return { calls: [clientCall(next.call)], usage }
       },
       // Validate the full batch before replying to any call.
       replyAll: (replies) => {
@@ -1955,6 +2039,7 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         // the reply, agy waiting at it for the answer (begin); any other
         // ends it with what agy drew
         const declined = []
+        let flow = declineState({ withTools: tools.some((tool) => !webFetch || !isWebFetchCall(tool.name)), pdfMode: policy.pdfMode })
         let asked = false
         for (;;) try {
           await waitFor("answer", () => {
@@ -1973,7 +2058,11 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
               return false
             }
             look()
-            if (found?.answer) return true
+            if (found?.answer) {
+              if (!localHold || answerAfterLocal(brain, localHold)) { localHold = null; return true }
+              idleSince = 0
+              return false
+            }
             // agy's own ending notice (the account disabled, a quota, a
             // content filter…): nothing more comes
             if (noticeFailure(screenTail(screen))) return true
@@ -1984,7 +2073,34 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
           break
         } catch (error) {
           if (error.asking === "approval") {
+            if (sig?.aborted) throw new Failure(499, "the request was cancelled")
+            const approval = declineStep(flow, { kind: "approval", screen, streamed: !!(turn.sent || turn.live.text.trim()) })
+            flow = approval.state
+            if (approval.action?.kind === "wait") { await waitFor("approval change", () => promptKind(screen) !== "approval", KEY_MS, true); continue }
+            if (approval.action?.kind === "finish") break
+            if (approval.action?.kind !== "deny") throw new Failure(502, "unexpected approval state")
             declined.push(await decline())
+            flow = declineStep(flow, { kind: "denied" }).state
+            if (sig?.aborted) throw new Failure(499, "the request was cancelled")
+            if (!flow.withTools || flow.streamed) break
+            await waitFor("prompt", ready, START_MS, true)
+            const decision = declineStep(flow, { kind: "ready", screen })
+            flow = decision.state
+            if (decision.action?.kind === "wait") continue
+            if (decision.action?.kind === "finish") break
+            if (decision.action?.kind !== "continue") throw new Failure(502, "unexpected continuation state")
+            if (!found?.id) look()
+            if (found?.id) {
+              from = { id: found.id, line: transcriptLines(brain, found.id) }
+              stepBase = lastStep(home, found.id) ?? stepBase
+              found = { id: found.id, answer: "" }
+            }
+            prompt = decision.action.text
+            send({ write: "\x1b[200~" + prompt + "\x1b[201~" })
+            await new Promise((resolve) => setTimeout(resolve, PASTE_SETTLE_MS))
+            if (sig?.aborted) throw new Failure(499, "the request was cancelled")
+            send({ write: "\r" })
+            idleSince = 0
             until = Date.now() + turnTimeout()
             continue
           }
@@ -1993,19 +2109,20 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
           break
         }
         look()
-        const ending = !found?.answer && !declined.length && !asked && noticeFailure(screenTail(screen))
+        const ending = !found?.answer && !declined.length && !asked && (noticeFailure(screenTail(screen)) ?? refusalOfAgyFailure(diagnostics()))
         if (ending) throw ending
         if (!found?.answer && !declined.length && !asked) throw new Failure(502, `agy answered nothing${screenTail(screen) ? `:\n${screenTail(screen)}` : ""}`)
         // the whole of it, read before the conversation goes
         if (storeBaselineKnown && found?.id) publish(liveReply(home, found.id, stepBase))
+        if (sig?.aborted) throw new Failure(499, "the request was cancelled")
         const qs = asked ? questionsOf(brain, found?.id, screen) : []
         const more = asked
           ? (qs.length ? questionText(qs) : screenTail(screen, 12))
-          : declined.length ? declinedNote(declined) : ""
+          : declined.length && !(flow.retries && found?.answer) ? declinedNote(declined) : ""
         const base = found?.answer ?? ""
         last = { text: joined(base, more), base, more, usage: await spent() ?? { magpie_usage_state: "unavailable" } }
       } catch (error) {
-        last = { error }
+        last = { error: classified(error, diagnostics()) }
       } finally {
         // The client can finish while agy waits for another message or
         // shuts down. Keep the live terminal only for this conversation.
@@ -2014,17 +2131,22 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         watch(null)
         stop(last)
         const id = found?.id
-        const answered = Boolean(resumable && last.text && CONVERSATION_ID.test(id ?? "") && turn.messages && carrying())
-        if (answered) {
+        // A transcript-only answer can finish here before the encoder sees its stop sequence.
+        const retain = !last.error && (!turn.binding?.retention || await turn.binding.retention.promise)
+        const answered = Boolean(retain && resumable && last.text && CONVERSATION_ID.test(id ?? "") && turn.messages && carrying())
+        if (retain && prepared && promptKind(screen) === "question" && last.text && !cleaning) {
           activeConversation = id
-          const next = { agy, home, model, tools, helper, conversation: id, scope }
+          holdDialogue(home, scope, turn.binding, last.text, { terminal, kind: "question" })
+        } else if (answered && !policy.pdfMode) {
+          activeConversation = id
+          const next = { agy, home, model, tools, helper, conversation: id, scope, webFetch }
           const key = spareKey(next)
           // agy waiting at its question is kept for the answer, spares or
           // not: one started again has it cancelled
-          const reused = !ended && !cleaning && leaveSpare(key, next, terminal, promptKind(screen) === "question")
-          keep(home, scope, turn.messages, id, [last.text, joined(since(turn, live.text), last.more)], { ws, ownHome }, reused ? key : null, reused ? null : leaving(cleanup()))
+          const reused = !prepared && !ended && !cleaning && leaveSpare(key, next, terminal, promptKind(screen) === "question")
+          keep(home, scope, turn.messages, id, [last.text, joined(since(turn, live.text), last.more)], prepared ? null : { ws, ownHome }, reused ? key : null, reused ? null : leaving(cleanup()), turn.binding?.history)
         } else {
-          await leaving(cleanup().then(() => forget(brain, id)))
+          await leaving(cleanup().then(() => { if (!(last.error?.status === 401 && id === conversation)) forget(brain, id) }))
         }
       }
     })()
@@ -2132,7 +2254,10 @@ function contentBlocks(content) {
 // The CLI helper replies to agy through MCP. Keep the tool's own output
 // first and label the later user content as such in separate MCP blocks.
 export function resultContent(tool, notes = []) {
-  const content = toolContent(tool.content)
+  const raw = toolContent(tool.content)
+  const content = typeof raw === "string"
+    ? attachmentNotes(raw, true)
+    : raw.map((block) => (block?.type === "text" ? { ...block, text: attachmentNotes(block.text ?? "", true) } : block))
   if (!notes.length) return content
   const blocks = [...contentBlocks(content)]
   for (const message of notes) {
@@ -2345,9 +2470,9 @@ function keptKey(scope, messages) {
   return scope ? sha(JSON.stringify([scope, history])) : history
 }
 
-function keep(home, scope, messages, id, replies, place, spare, gone) {
+function keep(home, scope, messages, id, replies, place, spare, gone, history) {
   const list = keptOf(home)
-  const key = keptKey(scope, messages)
+  const key = history ?? keptKey(scope, messages)
   const old = list.get(key)
   if (old) {
     list.delete(key)
@@ -2370,7 +2495,7 @@ function carrying() {
 // answer is the one that turn gave, and what comes after it is the user's
 // alone and fits in one message. The conversation counts as open
 // (holding) until release() is called, once its agy has it.
-export async function carriedOn(home, messages, { agy, model, tools, scope = "" }) {
+export async function carriedOn(home, messages, { agy, model, tools, scope = "", history, hint }) {
   if (!carrying() || !Array.isArray(messages)) return null
   const j = messages.findLastIndex((m) => m?.role === "assistant")
   if (j < 0) return null
@@ -2379,11 +2504,11 @@ export async function carriedOn(home, messages, { agy, model, tools, scope = "" 
   if (!tail.length || !tail.every((m) => m?.role === "user")) return null
   if (Array.isArray(answer.tool_calls) && answer.tool_calls.length) return null
   const list = keptOf(home)
-  const key = keptKey(scope, messages.slice(0, j))
+  const key = history ?? keptKey(scope, messages.slice(0, j))
   const e = list.get(key)
   // one being claimed now is the other request's
   if (!e || e.claiming || !e.replies.includes(replyKey(answer.content))) return null
-  const { prompt, media } = turnOf(tail, Infinity)
+  const { prompt, media } = turnOf(hinted(tail, hint), Infinity)
   if (bytes(prompt) > INPUT_BUDGET) return null
   e.claiming = true
   try {
@@ -2599,8 +2724,8 @@ export function heldFrom(text) {
 }
 
 // answered is the turn's next stop as one completion.
-async function answered(id, model, turn, parallel, offered = new Set()) {
-  const s = await turn.next(parallel)
+async function answered(id, model, turn, parallel, first, offered = new Set()) {
+  const s = await (first ?? turn.next(parallel))
   if (s.error) throw s.error
   const thinking = since(turn, turn.live.thinking, turn.thought)
   const reasoning = thinking ? { reasoning_content: thinking } : {}
@@ -2619,7 +2744,7 @@ async function answered(id, model, turn, parallel, offered = new Set()) {
 // writes it (turn.live), each piece once; at the end, what the store has
 // whole, or, with nothing read from it, the transcript's answer; at a call,
 // the call.
-export function streamOf(id, model, turn, parallel = true, offered = new Set()) {
+export function streamOf(id, model, turn, parallel = true, first, offered = new Set()) {
   const { live } = turn
   const enc = new TextEncoder()
   const created = Math.floor(Date.now() / 1000)
@@ -2668,7 +2793,7 @@ export function streamOf(id, model, turn, parallel = true, offered = new Set()) 
         quiet = Date.now()
       }, 5_000)
       try {
-        const s = await turn.next(parallel)
+        const s = await (first ?? turn.next(parallel))
         halt()
         if (s.error) throw s.error
         const written = s.calls || s.more ? null : textCalls(since(turn, live.text) || (s.base ?? s.text), offered, parallel)
@@ -2690,21 +2815,21 @@ export function streamOf(id, model, turn, parallel = true, offered = new Set()) 
           else if (sent && s.more) c.enqueue(enc.encode(chunk({ content: `\n\n${s.more}` })))
           c.enqueue(enc.encode(chunk({}, "stop", s.usage)))
         }
+        c.enqueue(enc.encode("data: [DONE]\n\n"))
       } catch (error) {
+        const status = error.status ?? 502
+        const kind = error.kind ?? KIND_BY_STATUS[status] ?? "api_error"
         // a failure of a kind magpie reads (the account refused, a quota
         // with its reset, a content filter) names its status, as agy-cli's
         // streamErrorOf does, for magpie to read it as that
-        const refusal = error.kind
-          ? { type: error.kind, status: error.status, ...(error.noRetry ? { noRetry: true } : {}), ...(error.retryAfter ? { resets_in_seconds: error.retryAfter } : {}) }
-          : { type: "agy_tui_error" }
+        const refusal = { type: "agy_tui_error", kind, status, ...(error.noRetry ? { noRetry: true } : {}), ...(error.retryAfter ? { resets_in_seconds: error.retryAfter } : {}) }
         c.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: error.message, ...refusal } })}\n\n`))
       } finally {
         halt()
       }
-      c.enqueue(enc.encode("data: [DONE]\n\n"))
       c.close()
     },
-    cancel() { halt() },
+    cancel() { halt(); if (turn.parkedKey) takeParked(turn.parkedKey); return turn.close() },
   })
 }
 
@@ -2780,45 +2905,384 @@ function told(text) {
   }
 }
 
-function respond(id, model, turn, body) {
+function classified(error, diagnostics = error?.agyDiagnostics) {
+  if (!diagnostics || error instanceof Refusal || (error.status != null && error.status !== 502) || error.asking || error.trusting) return error
+  error.agyDiagnostics = diagnostics
+  return refusalOfAgyFailure(diagnostics) ?? error
+}
+
+// The encoders share this first read; no HTTP success or SSE frame precedes it.
+async function startWithFirstStop(start, parallel, signal, mayRetry, deliverThinking) {
+  let authRetried = false
+  for (;;) {
+    let turn, listener, abort
+    try {
+      if (signal?.aborted) throw new Refusal(499, "the request was cancelled")
+      turn = await start()
+      const first = Promise.resolve(turn.next(parallel))
+      const progress = new Promise((resolve, reject) => {
+        listener = () => { if (since(turn, turn.live.text) || (deliverThinking && since(turn, turn.live.thinking, turn.thought))) resolve() }
+        abort = () => reject(new Refusal(499, "the request was cancelled"))
+        turn.live.listeners.add(listener)
+        signal?.addEventListener("abort", abort, { once: true })
+        if (signal?.aborted) abort()
+        else listener()
+      })
+      const stop = await Promise.race([first, progress])
+      if (stop?.error) throw stop.error
+      return { turn, first }
+    } catch (error) {
+      const failure = classified(error)
+      const retry = mayRetry && !authRetried && failure.status === 401 && !signal?.aborted &&
+        !turn?.sent && !turn?.live.text && !(deliverThinking && turn?.live.thinking) && !turn?.usedTools?.()
+      await turn?.close()
+      if (!retry) throw failure
+      authRetried = true
+    } finally {
+      if (listener) turn.live.listeners.delete(listener)
+      if (abort) signal?.removeEventListener("abort", abort)
+    }
+  }
+}
+
+function respond(id, model, turn, body, first) {
   const parallel = body.parallel_tool_calls !== false
   const offered = offeredOf(body)
-  if (body.stream) return new Response(streamOf(id, model, turn, parallel, offered), { status: 200, headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } })
-  return answered(id, model, turn, parallel, offered).then(
+  if (body.stream) return new Response(streamOf(id, model, turn, parallel, first, offered), { status: 200, headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } })
+  return answered(id, model, turn, parallel, first, offered).then(
     (body) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } }),
     (error) => jsonError(error.status ?? 502, error.message, error.headers, error.kind),
   )
 }
 
-export async function handle(home, input, init = {}) {
-  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input?.url || ""
-  if (!/\/chat\/completions(?:$|[?#])/.test(url)) return jsonError(404, `agy-tui serves chat completions, not ${url}`)
-  let body
-  try {
-    const raw = init.body != null ? (typeof init.body === "string" ? init.body : new TextDecoder().decode(init.body)) : await input.text()
-    body = JSON.parse(raw)
-  } catch {
-    return jsonError(400, "the request is not JSON")
+
+const dialogues = new Map()
+
+function holdDialogue(home, scope, binding, text, value) {
+  const key = JSON.stringify([home, scope, binding.history, visibleKey(text)])
+  const discard = (id) => {
+    const entry = dialogues.get(id)
+    if (!entry) return
+    dialogues.delete(id)
+    clearTimeout(entry.timer)
+    leaving(entry.terminal.close())
   }
+  discard(key)
+  if (dialogues.size >= MAX_TRUSTING) discard(dialogues.keys().next().value)
+  const timer = setTimeout(() => discard(key), parkTimeout())
+  timer.unref?.()
+  dialogues.set(key, { ...value, grants: binding.grants, origin: binding.origin, timer })
+  return () => { if (dialogues.get(key)?.terminal === value.terminal) discard(key) }
+}
+
+function assistantPrefix(decoded, scope, text) {
+  if (!text) return identityKey(decoded, { scope })
+  const turns = [...decoded.turns]
+  const last = turns.at(-1)
+  const block = { type: "text", text }
+  if (last?.role === "assistant") turns[turns.length - 1] = { ...last, blocks: [...last.blocks, block] }
+  else turns.push({ role: "assistant", blocks: [block] })
+  return identityKey({ ...decoded, turns }, { scope })
+}
+
+function messageSteps(turn, decoded, scope, first) {
+  const { live } = turn
+  const retention = turn.binding?.retention
+  let wake
+  const notify = () => { wake?.(); wake = null }
+  let finished = false
+  const events = async function* () {
+    let final, text = "", thought = "", usageSent = false
+    live.listeners.add(notify)
+    void (first ?? turn.next(decoded.controls.parallel)).then((stop) => { final = stop; notify() }, (error) => { final = { error }; notify() })
+    try {
+      for (;;) {
+        if (final?.error) throw final.error
+        if (retention && !usageSent && final?.usage?.kind === "usage") {
+          usageSent = true
+          yield final.usage
+        }
+        const thinking = since(turn, live.thinking, turn.thought)
+        if (decoded.controls.thinking?.type !== "disabled" && thinking.startsWith(thought) && thinking.length > thought.length) {
+          const delta = thinking.slice(thought.length)
+          thought = thinking
+          yield { kind: "thinking", delta }
+        }
+        const raw = since(turn, live.text)
+        const full = raw
+        if (full.startsWith(text) && full.length > text.length) {
+          const delta = full.slice(text.length)
+          text = full
+          yield { kind: "text", delta }
+        }
+        if (final) {
+          if (final.error) throw final.error
+          // A live update may have arrived while the consumer was pulling a delta.
+          if (live.text !== turn.sent && since(turn, live.text).startsWith(raw) && since(turn, live.text).length > raw.length) continue
+          break
+        }
+        if (since(turn, live.text) !== raw || since(turn, live.thinking, turn.thought) !== thinking) continue
+        await new Promise((resolve) => { wake = resolve })
+      }
+      live.listeners.delete(notify)
+      const tools = Boolean(final.calls?.length)
+      if (tools) {
+        const calls = final.calls.map((call) => ({ id: call.id, name: call.name, input: call.arguments ?? {} }))
+        turn.binding.batch = calls
+        turn.binding.prefix = assistantPrefix(decoded, scope, text)
+        yield { kind: "tools", calls }
+        stopped(turn, final.calls)
+      } else {
+        const suffix = !text ? (turn.sent && since(turn, live.text)) || final.text || "" : final.more ? "\n\n" + final.more : ""
+        if (suffix) yield { kind: "text", delta: suffix }
+      }
+      if (!usageSent) yield final.usage?.kind === "usage" ? final.usage : usageEventOf(null)
+      finished = true
+      yield { kind: "end", stop: tools ? "tool_use" : "end_turn" }
+    } finally {
+      live.listeners.delete(notify)
+      if (!finished) {
+        if (turn.parkedKey) takeParked(turn.parkedKey)
+        await turn.close()
+      }
+    }
+  }()
+  return {
+    [Symbol.asyncIterator]() { return this },
+    next: () => events.next(),
+    return() {
+      retention?.resolve(finished)
+      if (!finished) { if (turn.parkedKey) takeParked(turn.parkedKey); void turn.close(); notify() }
+      return events.return()
+    },
+  }
+}
+
+// Reconstruct the original wire user's grant, not the merged turn or the tool-result tail.
+function sameGrants(decoded, messages, binding) {
+  if (decoded.turns[binding.origin]?.role !== "user") return false
+  let turn = -1, offset = 0, grants = []
+  for (const [index, message] of messages.entries()) {
+    if (message.role !== messages[index - 1]?.role) { turn++; offset = 0 }
+    if (turn > binding.origin) break
+    const count = Array.isArray(message.content) ? message.content.length : 1
+    if (turn === binding.origin) {
+      grants = decoded.turns[turn].blocks.slice(offset, offset + count)
+        .filter((block) => block.type === "asset" && decoded.assets.get(block.ref).kind === "pdf")
+        .map(({ ref }) => [ref, decoded.assets.get(ref).sha256])
+    }
+    offset += count
+  }
+  return isDeepStrictEqual(grants, binding.grants)
+}
+
+function requirements(forced, format) {
+  const lines = []
+  if (forced?.mode === "any") lines.push("Call one of the declared tools before answering.")
+  if (forced?.mode === "tool") lines.push(`Call the declared tool ${forced.name} before answering.`)
+  if (format) lines.push("Return only JSON matching this schema, without code fences:\n" + JSON.stringify(format.type === "json_schema" && format.schema ? format.schema : format))
+  const hint = lines.join("\n")
+  if (bytes(hint) > INPUT_BUDGET) throw badRequest("the turn instructions exceed the paste budget")
+  return hint
+}
+
+function hinted(messages, hint) {
+  if (!hint) return messages
+  const last = messages.at(-1)
+  const content = typeof last.content === "string" ? last.content + "\n\n" + hint : [...(last.content ?? []), { type: "text", text: hint }]
+  return [...messages.slice(0, -1), { ...last, content }]
+}
+
+async function handleMessages(home, body, { agyModel, callerScope, id, signal, fetchEnabled, imageLimits, helper, agyPath }) {
+  const decoded = decodeMessages(body)
+  if (decoded.newUserTurn === null || body.messages.at(-1).content.length === 0) throw badRequest("a nonempty turn and a user message are required")
+  const cat = catalog(decoded.tools, decoded.controls.toolChoice, decoded.controls.parallel, { hostedFetch: fetchEnabled })
+  const client = cat.helper.map((tool) => ({ ...tool, client: cat.nameMap.toWire.get(tool.name) }))
+  const hosted = cat.hostedFetchDeclared && decoded.controls.toolChoice.type !== "none" && decoded.tools
+    .map((tool) => buildHostedTool(tool)?.config)
+    .find((config) => config && (cat.forced?.mode !== "tool" || config.name === cat.forced.name))
+  const { tools, config: webFetch } = toolsWithWebFetch(client, { enabled: !!hosted, toolChoice: decoded.controls.toolChoice })
+  if (hosted && webFetch) {
+    Object.assign(webFetch, hosted, { name: WEB_FETCH_TOOL_NAME, maxUses: Math.min(hosted.maxUses ?? Infinity, webFetch.limits.maxUses) })
+  }
+  const forced = cat.forced?.mode === "tool" ? { ...cat.forced, name: hosted ? WEB_FETCH_TOOL_NAME : cat.nameMap.toHelper.get(cat.forced.name) } : cat.forced
+  const hint = requirements(forced, decoded.controls.format)
+  const scope = "m1:" + sha(JSON.stringify([callerScope, decoded.model, agyModel, cat.policyKey, fetchEnabled, webFetch, imageLimits.perDoc, imageLimits.perTurn]))
+  const binding = { history: identityKey(decoded, { scope }), origin: decoded.newUserTurn, grants: decoded.readablePdfIds.map((ref) => [ref, decoded.assets.get(ref).sha256]) }
+  const stopSequences = decoded.controls.stopSequences
+  if (stopSequences.length) binding.retention = Promise.withResolvers()
+  const encode = (turn, first) => encodeReply({ id, model: decoded.model, stream: decoded.controls.stream, signal }, messageSteps(turn, decoded, scope, first),
+    { stopSequences, onStopSequence: () => { binding.retention?.resolve(false); void turn.close() } })
+  const assistant = decoded.turns.findLastIndex((turn) => turn.role === "assistant")
+  const tail = decoded.turns.at(-1)
+  const afterAssistant = assistant >= 0 && assistant === decoded.turns.length - 2 && tail.role === "user"
+  const previous = afterAssistant ? identityKey(decoded, { scope, upTo: [assistant, 0] }) : null
+  const previousBlocks = afterAssistant ? decoded.turns[assistant].blocks : []
+  const results = afterAssistant ? tail.blocks.filter((block) => block.type === "tool_result") : []
+  const firstCall = previousBlocks.findIndex((block) => block.type === "tool_use")
+  const calls = previousBlocks.filter((block) => block.type === "tool_use").map(({ id, name, input }) => ({ id, name, input }))
+  const key = results.map((block) => parkedKey(home, scope, block.toolUseId)).find((candidate) => parked.has(candidate))
+  const waiting = key && parked.get(key)?.turn
+  const compatible = !binding.grants.length && waiting && !waiting.ended && firstCall >= 0 && previousBlocks.slice(firstCall).every((block) => block.type === "tool_use") &&
+    results.length === tail.blocks.length && calls.length === results.length && calls.every((call) => results.some((result) => result.toolUseId === call.id)) &&
+    waiting.binding?.prefix === identityKey(decoded, { scope, upTo: [assistant, firstCall] }) &&
+    isDeepStrictEqual(calls, waiting.binding.batch) && sameGrants(decoded, body.messages, waiting.binding)
+  if (!/^gemini-/i.test(decoded.model) && [...decoded.assets.values()].some((asset) => asset.kind === "pdf")) throw shapeRefusal("only Gemini takes PDF documents")
+  for (const asset of decoded.assets.values()) {
+    if (asset.kind === "pdf" && !asset.bytes?.subarray(0, 5).equals(Buffer.from("%PDF-"))) throw shapeRefusal("document data is not a PDF")
+  }
+  if (signal?.aborted) throw new Refusal(499, "the request was cancelled")
+  const ws = folderAt(null, "agy-tui-")
+  let handling = true, terminalHeld = false, carried
+  const releaseWorkspace = () => {
+    terminalHeld = false
+    if (!handling) fs.rmSync(ws, { recursive: true, force: true })
+  }
+  try {
+    const rendered = stageAssets(decoded, new Set(decoded.readablePdfIds), ws, { imagesPerDoc: imageLimits.perDoc, imagesPerTurn: imageLimits.perTurn })
+    const readable = [...new Set(decoded.readablePdfIds.map((ref) => rendered.get(ref)?.readable))]
+    const policy = turnPolicy({ ws, readable, withTools: tools.length > 0 })
+    const messages = continued(legacyView(decoded, rendered))
+    const promptMessages = hinted(messages, hint)
+    let paste
+    try { paste = turnOf(promptMessages, INPUT_BUDGET, true) } catch (error) { if (!error.long) throw error }
+    if (waiting && parked.get(key)?.turn === waiting) {
+      if (compatible && (!hint || paste)) {
+        const { tool, notes } = resultOf(promptMessages)
+        const replies = [tool, ...notes].map((message) => ({ id: message.tool_call_id, content: resultContent(message, []), isError: message.is_error === true }))
+        takeParked(key)
+        if (waiting.replyAll(replies)) {
+          waiting.binding.history = binding.history
+          waiting.binding.retention = binding.retention
+          waiting.messages = messages
+          waiting.watch(signal)
+          return await encode(waiting)
+        }
+      } else takeParked(key)
+      await waiting.close()
+    }
+    if (!policy.pdfMode && afterAssistant && previousBlocks.every((block) => ["text", "thinking"].includes(block.type)) && tail.blocks.length && tail.blocks.every((block) => block.type === "text")) {
+      const question = previousBlocks.filter((block) => block.type === "text").map((block) => block.text).join("")
+      const dialogueKey = JSON.stringify([home, scope, previous, visibleKey(question)])
+      const entry = dialogues.get(dialogueKey)
+      if (entry && sameGrants(decoded, body.messages, entry)) {
+        dialogues.delete(dialogueKey)
+        clearTimeout(entry.timer)
+        const answer = tail.blocks.map((block) => block.text).join("\n")
+        if (entry.kind === "trust" && !saysYes(answer)) {
+          await entry.terminal.close()
+          return await encode(told(NOT_TRUSTED))
+        }
+        binding.grants = entry.grants
+        binding.origin = entry.origin
+        return await encode(await entry.terminal.begin({ messages, signal, binding, prompt: entry.kind === "trust" ? entry.prompt : turnOf(hinted([{ role: "user", content: answer }], hint), INPUT_BUDGET).prompt,
+          pastes: entry.pastes ?? [], media: entry.media ?? [], trust: entry.kind === "trust" }))
+      }
+    }
+    const agy = agyPath ?? findAgy()
+    if (!agy) throw new Refusal(503, "agy CLI not found on this machine")
+    const refusal = await agyRefusal(agy)
+    if (refusal) throw new Refusal(503, refusal)
+    const resumable = (await agyHelp(agy)).includes("--conversation")
+    if (!binding.grants.length && previous && resumable) carried = await carriedOn(home, messages, { agy, model: agyModel, tools, scope, history: previous, hint })
+    if (!carried && (!paste || paste.cut) && resumable && process.env.AGY_TUI_SEED !== "0") carried = seedOf(home, promptMessages)
+    paste = carried ?? paste ?? turnOf(promptMessages, INPUT_BUDGET, true)
+    const paths = new Map()
+    for (const [ref, asset] of rendered) {
+      if (asset.paste) {
+        const original = decoded.assets.get(ref)
+        paths.set(original.mime + ":" + original.sha256, asset.paste)
+      }
+      for (const image of asset.images ?? []) paths.set(image.mime + ":" + image.sha256, image.file)
+    }
+    const pastes = paste.media.map(({ type, data }) => {
+      const file = paths.get(type + ":" + sha(data))
+      if (!file) throw new Refusal(500, "missing staged media")
+      return file
+    })
+    const start = async () => {
+      let terminal
+      terminalHeld = true
+      try {
+        terminal = await launch({ agy, home, model: agyModel, tools, helper, scope, conversation: carried?.id, webFetch, prepared: { ws, policy, callerScope, releaseWorkspace } })
+        return await terminal.begin({ prompt: paste.prompt, media: paste.media, pastes, messages, signal, binding })
+      } catch (error) {
+        if (terminal && error.trusting && !policy.pdfMode) {
+          const question = trustQuestion(ws)
+          const discard = holdDialogue(home, scope, binding, question, { terminal, kind: "trust", prompt: paste.prompt, pastes, media: paste.media })
+          return { ...told(question), close: discard }
+        }
+        if (terminal) await terminal.close()
+        else releaseWorkspace()
+        throw error
+      }
+    }
+    const { turn, first } = await startWithFirstStop(start, decoded.controls.parallel, signal, !results.length, decoded.controls.thinking?.type !== "disabled")
+    return await encode(turn, first)
+  } catch (error) {
+    binding.retention?.resolve(false)
+    throw classified(error)
+  } finally {
+    carried?.release?.()
+    handling = false
+    if (!terminalHeld) releaseWorkspace()
+  }
+}
+
+export async function handle(home, input, init = {}, runtime = {}) {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input?.url || ""
+  let pathname
+  try { pathname = new URL(url, "agy-tui://local").pathname } catch {}
+  const messagesRoute = pathname === "/messages" || pathname === "/v1/messages"
+  if (!messagesRoute && pathname !== "/chat/completions" && pathname !== "/v1/chat/completions") return jsonError(404, "unknown agy-tui endpoint")
+  const fail = (status, message, headers) => messagesRoute ? errorResponse(new Refusal(status, message, { headers })) : jsonError(status, message, headers)
+  if ((init.method ?? input?.method ?? "POST").toUpperCase() !== "POST") return fail(405, "POST required")
   const signal = init.signal ?? input?.signal
-  const id = `chatcmpl-${randomBytes(12).toString("hex")}`
+  const id = (messagesRoute ? "msg_" : "chatcmpl-") + randomBytes(12).toString("hex")
   const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined) ?? {})
   const caller = headers.get("x-magpie-caller-id") ?? ""
   const session = headers.get("x-magpie-session") || headers.get("x-magpie-conversation") || ""
   const subagent = headers.get("x-magpie-subagent") ?? ""
   if (process.env.AGY_TUI_REQUIRE_CALLER === "1" && !caller) {
-    return jsonError(403, "agy-tui shared mode requires an authenticated Magpie gateway caller key")
+    return fail(403, "agy-tui shared mode requires an authenticated Magpie gateway caller key")
   }
-  const scope = caller || session || subagent ? sha(JSON.stringify([caller, session, subagent])) : ""
-  if (!home) return jsonError(401, "agy-tui: no account; sign in again", { "X-Magpie-Sign-In": "expired" })
-  if (!fs.existsSync(tokenFile(home))) return jsonError(401, "agy-tui: the account's agy is signed out; sign in again", { "X-Magpie-Sign-In": "expired" })
+  let scope = caller || session || subagent ? sha(JSON.stringify([caller, session, subagent])) : ""
+  if (!home) return fail(401, "agy-tui: no account; sign in again", { "X-Magpie-Sign-In": "expired" })
+  if (!fs.existsSync(tokenFile(home))) return fail(401, "agy-tui: the account's agy is signed out; sign in again", { "X-Magpie-Sign-In": "expired" })
+  let body
+  try {
+    const raw = init.body != null ? (typeof init.body === "string" ? init.body : new TextDecoder().decode(init.body)) : await input.text()
+    body = JSON.parse(raw)
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw badRequest("expected a request object")
+  } catch { return fail(400, "expected a JSON request object") }
   const model = String(body.model ?? "")
   // the level of a model listed with its levels as variants, as the
   // agent asked (efforts.mjs); a level's own id is run as it is
   const said = headers.get("x-magpie-effort") ?? ""
   const agyModel = agyModelOf(model, (modelLists.get(home) ?? readModelList(home))?.list, body, said)
+  const fetchEnabled = runtime.fetchEnabled ?? nativeWebFetchEnabled(process.env)
+  if (messagesRoute) {
+    try { return await handleMessages(home, body, { callerScope: scope, agyModel, id, signal, fetchEnabled, imageLimits: runtime.imageLimits ?? imageLimitsOf(), helper: runtime.helper, agyPath: runtime.agyPath }) }
+    catch (error) { return errorResponse(error, { started: false }) }
+  }
+  if (fetchEnabled) scope = "chat-fetch:" + scope
+  let tools, webFetch, hint
+  try {
+    if (!Array.isArray(body.messages) || !body.messages.some((message) => message.role === "user") || (Array.isArray(body.messages.at(-1)?.content) && !body.messages.at(-1).content.length)) throw badRequest("a nonempty turn and a user message are required")
+    if (body.tools !== undefined && !Array.isArray(body.tools)) throw badRequest("tools must be an array")
+    if (body.tools?.some((entry) => entry?.type && entry.type !== "function")) throw shapeRefusal("agy-tui offers function tools only")
+    const { tools: client, forced } = chatCatalogOf(body)
+    if (body.tool_choice?.type === "function" && !forced) throw badRequest("tool_choice names a tool the request doesn't declare")
+    const options = toolsWithWebFetch(client, { enabled: fetchEnabled && !forced, toolChoice: body.tool_choice })
+    hint = requirements(forced?.mode === "tool" ? { ...forced, name: client[0].name } : forced)
+    if (forced) scope = "chat-choice:" + sha(JSON.stringify([scope, forced]))
+    tools = options.tools
+    webFetch = options.config
+    const preview = turnOf(body.messages, Infinity)
+    if (preview.media.some((media) => kindOf(media.type) === "video") && !model.startsWith("gemini-")) throw shapeRefusal("only Gemini takes video")
+  } catch (error) { return fail(error.status ?? 400, error.message, error.headers) }
   // Chat translation can put a user message immediately after a tool result.
-  const continuation = resultOf(body.messages)
+  const continuation = resultOf(hinted(body.messages, hint))
   if (continuation) {
     const { tool: result, notes } = continuation
     const noteAt = notes.findIndex((message) => message?.role !== "tool")
@@ -2827,7 +3291,7 @@ export async function handle(home, input, init = {}) {
     const key = keys.find((candidate) => parked.has(candidate))
     const entry = key && parked.get(key)
     const waiting = entry?.turn
-    if (waiting && !waiting.ended) {
+    if (waiting && !waiting.ended && !waiting.binding && waiting.chatPolicy === JSON.stringify([agyModel, tools, webFetch])) {
       const prefixMatches = parkedPrefixMatches(waiting.messages, body.messages)
       let replies
       if (prefixMatches) {
@@ -2865,17 +3329,17 @@ export async function handle(home, input, init = {}) {
     }
     waiting?.close()
   }
-  const agy = findAgy()
+  const agy = runtime.agyPath ?? findAgy()
   if (!agy) return jsonError(503, `agy CLI not found on this machine: ${AGY_MANUAL}`)
   const refusal = await agyRefusal(agy)
   if (refusal) return jsonError(503, refusal)
-  let turn
   let carried = null
   let messages = null
   let release = null
   try {
-    const tools = mcpToolsOf(body)
+    // Chat tools have already passed the same pre-launch boundary.
     messages = continued(body.messages)
+    const promptMessages = hinted(messages, hint)
     const trust = trustedNext(home, scope, messages)
     if (trust && !trust.yes) {
       trust.terminal.close()
@@ -2886,32 +3350,32 @@ export async function handle(home, input, init = {}) {
     let paste = null
     const rebuild = () => {
       try {
-        paste = turnOf(messages)
+        paste = turnOf(promptMessages, INPUT_BUDGET, true)
       } catch (error) {
         if (!error.long || !resumable || process.env.AGY_TUI_SEED === "0") throw error
       }
       if (resumable && (!paste || paste.cut) && process.env.AGY_TUI_SEED !== "0") {
-        const seeded = seedOf(home, messages)
+        const seeded = seedOf(home, promptMessages)
         if (seeded) return seeded
       }
-      paste ??= turnOf(messages)
+      paste ??= turnOf(promptMessages, INPUT_BUDGET, true)
       return null
     }
     const start = async (c) => {
       const { prompt, media } = c ?? paste
       // agy attaches a video for any model, but only Gemini's see one
       if (media.some((m) => kindOf(m.type) === "video") && !/^gemini-/.test(model)) throw unfit(`${model || "this model"} takes no video; a Gemini model does`)
-      return startTurn({ agy, home, model: agyModel, prompt, media, tools, signal, conversation: c?.id ?? null, place: c?.place ?? null, messages, scope })
+      return startTurn({ agy, home, model: agyModel, prompt, media, tools, signal, helper: runtime.helper, conversation: c?.id ?? null, place: c?.place ?? null, messages, scope, webFetch })
     }
     // Local state is an optimization. A different worker can start from
     // the request history alone, even if agy has lost a retained session.
-    carried = resumable ? await carriedOn(home, messages, { agy, model: agyModel, tools, scope }) : null
+    carried = resumable ? await carriedOn(home, messages, { agy, model: agyModel, tools, scope, hint }) : null
     release = carried?.release ?? null
     carried ??= rebuild()
     for (;;) {
       try {
-        turn = await start(carried)
-        break
+        const opened = await startWithFirstStop(() => start(carried), body.parallel_tool_calls !== false, signal, !continuation, true)
+        return await respond(id, model, opened.turn, body, opened.first)
       } catch (error) {
         if (!carried || !error.ignored) throw error
         const previous = carried
@@ -2920,20 +3384,20 @@ export async function handle(home, input, init = {}) {
         // Rebuild once from the full request if the old session vanished.
         // If agy also ignores a newly seeded store, use the prompt it takes.
         if (!previous.seeded) carried = rebuild()
-        else paste ??= turnOf(messages)
+        else paste ??= turnOf(promptMessages, INPUT_BUDGET, true)
       }
     }
   } catch (error) {
     if (error.trusting) return respond(id, model, told(holdTrusting(home, scope, messages, error.trusting)), body)
     // a conversation taken for a turn that never began is in a state
     // nothing knows
-    if (carried) forget(brainOf(home), carried.id)
-    return jsonError(error.status ?? 502, error.message, error.headers, error.kind)
+    const failure = classified(error)
+    if (carried && failure.status !== 401) forget(brainOf(home), carried.id)
+    return jsonError(failure.status ?? 502, failure.message, failure.headers, failure.kind)
   } finally {
     // its agy has it open now, or never will
     release?.()
   }
-  return respond(id, model, turn, body)
 }
 
 // ---- the plugin
@@ -2952,7 +3416,7 @@ export function modelEntry(m) {
     ...(m.variants?.length ? { reasoning: true } : {}),
     // Gemini's and Claude's see the images agy attaches, as agy-cli says,
     // and Gemini's the videos too
-    ...(/^(?:gemini-|claude-)/.test(m.id) ? { attachment: true, input: { text: true, image: true, video: m.id.startsWith("gemini-"), audio: false, pdf: false }, output: { text: true } } : {}),
+    ...(/^(?:gemini-|claude-)/.test(m.id) ? { attachment: true, input: { text: true, image: true, video: m.id.startsWith("gemini-"), audio: false, pdf: m.id.startsWith("gemini-") }, output: { text: true } } : { input: { text: true, pdf: false } }),
   }
   return {
     id: m.id,
@@ -2996,7 +3460,7 @@ function signIn(agy) {
   })
 }
 
-export const AgyTuiPlugin = async () => ({
+export const AgyTuiPlugin = async (input = {}, pluginOptions = {}) => ({
   auth: {
     provider: PROVIDER_ID,
     methods: [
@@ -3039,14 +3503,20 @@ export const AgyTuiPlugin = async () => ({
       return {
         baseURL: "agy-tui://local",
         apiKey: "agy-tui",
-        fetch: (input, init) => handle(home, input, init),
+        fetch: (url, init) => handle(home, url, init, {
+          fetchEnabled: nativeWebFetchEnabled(process.env, { magpieOption: input.magpie?.option?.(PROVIDER_ID, NATIVE_WEB_FETCH_OPTION), pluginOptions }),
+          imageLimits: imageLimitsOf(process.env, { magpieOptions: {
+            office_images_per_doc: input.magpie?.option?.(PROVIDER_ID, "office_images_per_doc"),
+            images_per_turn: input.magpie?.option?.(PROVIDER_ID, "images_per_turn"),
+          }, pluginOptions }),
+        }),
       }
     },
   },
   config: async (cfg) => {
     cfg.provider ??= {}
     const was = cfg.provider[PROVIDER_ID] ?? {}
-    cfg.provider[PROVIDER_ID] = { npm: NPM, ...was, name: was.name || PROVIDER_NAME }
+    cfg.provider[PROVIDER_ID] = { ...was, npm: NPM, name: was.name || PROVIDER_NAME }
   },
   provider: {
     id: PROVIDER_ID,

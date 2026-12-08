@@ -1,0 +1,107 @@
+{
+  "model": "gemini-4-hydrogen",
+  "max_tokens": 32000,
+  "stream": true,
+  "system": [
+    {
+      "type": "text",
+      "text": "You are a coding agent.",
+      "cache_control": {
+        "type": "ephemeral"
+      }
+    }
+  ],
+  "tools": [
+    {
+      "name": "exec_command",
+      "description": "Runs a command.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "cmd": {
+            "type": "string"
+          },
+          "yield_time_ms": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "cmd"
+        ]
+      }
+    },
+    {
+      "name": "apply_patch",
+      "description": "Edit files with a patch. Freeform grammar follows.\n...",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "input": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "input"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "view_image",
+      "description": "View a local image.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    }
+  ],
+  "messages": [
+    {
+      "role": "user",
+      "content": "Look at shot.png."
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "tool_use",
+          "id": "call_v",
+          "name": "view_image",
+          "input": {
+            "path": "shot.png"
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "tool_result",
+          "tool_use_id": "call_v",
+          "content": [
+            {
+              "type": "text",
+              "text": "image:"
+            },
+            {
+              "type": "image",
+              "source": {
+                "type": "base64",
+                "media_type": "image/png",
+                "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

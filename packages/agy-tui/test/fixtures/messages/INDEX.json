@@ -1,0 +1,94 @@
+{
+  "text-stream": {
+    "ok": true
+  },
+  "text-json": {
+    "ok": true
+  },
+  "text-nostream-flag": {
+    "ok": true,
+    "note": "stream absent = non-streaming"
+  },
+  "tools-first": {
+    "ok": true
+  },
+  "tools-result": {
+    "ok": true,
+    "note": "pure tool_result continuation of tools-first"
+  },
+  "tools-result-error": {
+    "ok": true
+  },
+  "image-in-tool-result": {
+    "ok": true
+  },
+  "image-interleaved": {
+    "ok": true
+  },
+  "pdf-new-turn": {
+    "ok": true,
+    "note": "PDF in the latest user message: readable set = {this pdf}"
+  },
+  "pdf-history": {
+    "ok": true,
+    "note": "PDF only in history: identity only, readable set empty"
+  },
+  "thinking-history": {
+    "ok": true
+  },
+  "continue-tail": {
+    "ok": true,
+    "note": "trailing assistant messages to merge"
+  },
+  "effort-output-config": {
+    "ok": true
+  },
+  "thinking-disabled": {
+    "ok": true
+  },
+  "tool-choice-none": {
+    "ok": true
+  },
+  "tool-choice-any": {
+    "ok": true,
+    "note": "tool_choice any decodes; catalog narrows and forces"
+  },
+  "tool-choice-serial": {
+    "ok": true
+  },
+  "text-document": {
+    "ok": true
+  },
+  "audio": {
+    "ok": false,
+    "status": 400,
+    "shape": true
+  },
+  "docx": {
+    "ok": true,
+    "note": "document bytes with a PK header are binary; office or a note decides later"
+  },
+  "image-url": {
+    "ok": true,
+    "note": "a URL attachment becomes a note; this route does not fetch URLs"
+  },
+  "hosted-tool": {
+    "ok": true,
+    "note": "a typed hosted tool passes decode; catalog shape-refuses it"
+  },
+  "bad-role": {
+    "ok": false,
+    "status": 400,
+    "shape": false
+  },
+  "bad-base64": {
+    "ok": false,
+    "status": 400,
+    "shape": false
+  },
+  "orphan-tool-result": {
+    "ok": false,
+    "status": 400,
+    "shape": false
+  }
+}

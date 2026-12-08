@@ -332,3 +332,150 @@ export function chunks(text, max) {
   out.push(buf.subarray(at).toString())
   return out
 }
+
+// 0.1.33 writes a replayed call with its result, never in the model's own
+// text: a model that copies "[called ...]" writes a stop, not a tool call.
+const CALL_OPEN = /^[ \t]*\[called[ \t]+(\S+)[ \t]+([\s\S]*)$/
+const CALL_CLOSE = /^(.*?)[ \t]+as[ \t]+([^\]\r\n]+)\][ \t]*$/
+const LEGACY_RESULT = /^\[(error )?result of ([^\]\r\n]+)\]$/
+
+function callParts(call) {
+  const fn = call?.function ?? call
+  const name = String(fn?.name ?? call?.name ?? "a tool")
+  let args = fn?.arguments ?? call?.arguments ?? call?.input ?? call?.args ?? {}
+  if (typeof args === "string") args = args || "{}"
+  else {
+    try {
+      args = JSON.stringify(args)
+    } catch {
+      args = String(args)
+    }
+  }
+  return { name, args, id: String(call?.id ?? "a call") }
+}
+
+export function replayCallDescription(call) {
+  const { name, args, id } = callParts(call)
+  return `${name} ${args} (${id})`
+}
+
+export function replayToolResultText(call, content = "", isError = false) {
+  return `[${isError ? "error result" : "result"} of the assistant's call ${replayCallDescription(call)}]\n${String(content ?? "")}`
+}
+
+const resultLine = (call, error) =>
+  `[${error ? "error result" : "result"} of the assistant's call ${replayCallDescription(call)}]`
+
+// legacyCalls reads a 0.1.32 model step: each [called <name> <args> as
+// <id>] may hold JSON arguments over several lines. It gives the step's
+// words without the calls, and the calls in order.
+function legacyCalls(text) {
+  const lines = String(text ?? "").split("\n")
+  const kept = []
+  const calls = []
+  for (let i = 0; i < lines.length; i++) {
+    const open = CALL_OPEN.exec(lines[i])
+    if (!open) {
+      kept.push(lines[i])
+      continue
+    }
+    let args = open[2]
+    let close = CALL_CLOSE.exec(args)
+    let end = i
+    if (close) args = close[1]
+    else {
+      for (let j = i + 1; j < lines.length; j++) {
+        const found = CALL_CLOSE.exec(lines[j])
+        if (found) {
+          args += `\n${found[1]}`
+          close = found
+          end = j
+          break
+        }
+        args += `\n${lines[j]}`
+      }
+    }
+    if (!close) {
+      kept.push(lines[i])
+      continue
+    }
+    calls.push({ name: open[1], args, id: close[2].trim() })
+    i = end
+  }
+  return { text: kept.join("\n"), calls }
+}
+
+// replaySteps rewrites history that seedSteps or turnOf wrote in 0.1.32:
+// a model step keeps only its words, and each call is described beside its
+// result in the following user or tool step. A call with no result is
+// described in the next user or tool step too, so a conversation can never
+// teach the model to write a tool call as plain text. Roles user, tool,
+// assistant and model are accepted; other fields are kept.
+export function replaySteps(steps) {
+  if (!Array.isArray(steps)) return steps
+  const words = new Map()
+  const byStep = new Map()
+  const calls = []
+  steps.forEach((step, i) => {
+    if (step?.role !== "assistant" && step?.role !== "model") return
+    const read = legacyCalls(step.text)
+    words.set(i, read.text)
+    byStep.set(i, read.calls)
+    calls.push(...read.calls)
+  })
+  if (!calls.length) return steps.map((step) => ({ ...step }))
+
+  // results take calls in the order they appear, by id: a missing or
+  // repeated id takes the next call with that id, not the last one seen
+  const results = []
+  steps.forEach((step, i) => {
+    if (step?.role === "assistant" || step?.role === "model") return
+    for (const line of String(step?.text ?? "").split("\n")) {
+      const m = LEGACY_RESULT.exec(line.trim())
+      if (m) results.push({ step: i, id: m[2].trim(), error: Boolean(m[1]) })
+    }
+  })
+  const taken = new Set()
+  const answered = new Map()
+  for (const r of results) {
+    const call = calls.find((c) => !taken.has(c) && c.id === r.id)
+    if (!call) continue
+    taken.add(call)
+    answered.set(r, call)
+  }
+
+  const out = []
+  const unanswered = []
+  let resultAt = 0
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i]
+    if (step?.role === "assistant" || step?.role === "model") {
+      for (const call of byStep.get(i) ?? []) if (!taken.has(call)) unanswered.push(call)
+      const text = String(words.get(i) ?? "").replace(/^\n+|\n+$/g, "")
+      if (text) out.push({ ...step, text })
+      continue
+    }
+    let text = String(step?.text ?? "")
+    text = text.split("\n").map((line) => {
+      const m = LEGACY_RESULT.exec(line.trim())
+      if (!m) return line
+      const r = results[resultAt++]
+      const call = r ? answered.get(r) : null
+      return call ? resultLine(call, r.error) : line
+    }).join("\n")
+    if (unanswered.length) {
+      const notes = unanswered.splice(0).map((call) =>
+        `[result of the assistant's call ${replayCallDescription(call)}: no result was recorded]`)
+      text = [...notes, text].filter(Boolean).join("\n")
+    }
+    out.push({ ...step, text })
+  }
+  if (unanswered.length) {
+    out.push({
+      role: "user",
+      text: unanswered.map((call) =>
+        `[result of the assistant's call ${replayCallDescription(call)}: no result was recorded]`).join("\n"),
+    })
+  }
+  return out
+}

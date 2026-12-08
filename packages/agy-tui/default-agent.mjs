@@ -35,7 +35,7 @@ export function toolGateCommand(allowed, { execPath = process.execPath, gate = T
   if (platform === "win32") {
     // cmd /c gets a single quoted path. Metacharacters can cause it to strip
     // the quotes or expand the path before it enters the batch file.
-    if (!wrapper || /["\x00-\x1f\x7f%!&<>()@^|\uD800-\uDFFF]/u.test(wrapper)) throw new Error("invalid Windows hook wrapper path")
+    if (!wrapper || /["\x00-\x1f\x7f%!&<>()@^|;,=\uD800-\uDFFF]/u.test(wrapper)) throw new Error("invalid Windows hook wrapper path")
     return `"${wrapper}"`
   }
   const quote = value => `'${String(value).replace(/'/g, `'\\''`)}'`
@@ -48,17 +48,17 @@ function windowsToolGate(allowed, { execPath = process.execPath, gate = TOOL_GAT
     if (/["\x00-\x1f\x7f\uD800-\uDFFF]/u.test(value)) throw new Error("invalid Windows hook argument")
     // Duplicate final backslashes for the called runtime's argv parser.
     const argument = value.replace(/\\+$/, "$&$&")
-    if (/[^\x20-\x7e]/.test(value)) {
-      // Keep the batch file ASCII on any cmd code page. Windows gives cmd
-      // the paths as Unicode, and one %VAR% expansion leaves their % literal.
-      if (!variable) throw new Error("invalid Windows hook argument")
-      env[variable] = argument
-      return `"%${variable}%"`
-    }
-    // ^ and & inside quotes are literal; % still needs doubling in a batch.
-    return `"${argument.replace(/%/g, "%%")}"`
+    // Every argument goes through the environment: the batch file stays ASCII,
+    // and cmd expands the Unicode paths without parsing their metacharacters.
+    if (!variable) throw new Error("invalid Windows hook argument")
+    env[variable] = argument
+    return `"%${variable}%"`
   }
-  const args = [quote(execPath, "MAGPIE_AGY_HOOK_RUNTIME"), quote(gate, "MAGPIE_AGY_HOOK_GATE"), ...allowed.map(value => quote(value))]
+  const args = [
+    quote(execPath, "MAGPIE_AGY_HOOK_RUNTIME"),
+    quote(gate, "MAGPIE_AGY_HOOK_GATE"),
+    ...allowed.map((value, index) => quote(value, `MAGPIE_AGY_HOOK_ALLOWED_${index}`)),
+  ]
   return { content: `@echo off\r\nsetlocal DisableDelayedExpansion\r\n${args.join(" ")}\r\n`, env }
 }
 
@@ -113,11 +113,12 @@ async function bundledSkills(geminiDir) {
 // leaves every tool to agy's own permissions, with no hook. A folder used
 // before keeps nothing of an older plugin's agent definition.
 export async function writeDefaultAgentFiles(dir, { instructions, allowed, geminiDir }, options = {}) {
+  if (allowed !== null && !Array.isArray(allowed)) throw new Error("allowed must be null or an array")
   const agents = path.join(dir, ".agents")
   const hooks = path.join(agents, "hooks.json")
   const wrapper = path.join(agents, "tool-gate.cmd")
   const platform = options.platform ?? process.platform
-  const command = allowed && toolGateCommand(allowed, { ...options, platform, wrapper })
+  const command = allowed === null ? null : toolGateCommand(allowed, { ...options, platform, wrapper })
   const batch = command && platform === "win32" ? windowsToolGate(allowed, options) : null
   await fs.mkdir(agents, { recursive: true, mode: 0o700 })
   await removeIfThere(path.join(agents, "agents"))

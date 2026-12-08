@@ -1,0 +1,14 @@
+{
+  "model": "gemini-4-hydrogen",
+  "max_tokens": 32000,
+  "stream": true,
+  "output_config": {
+    "effort": "high"
+  },
+  "messages": [
+    {
+      "role": "user",
+      "content": "hi"
+    }
+  ]
+}

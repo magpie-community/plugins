@@ -96,15 +96,17 @@ describe("promptOf", () => {
     expect(one({ type: "file", data: "JVBERi0=", mediaType: "application/pdf" })).toThrow(/a PDF$/)
     expect(one({ type: "document" })).toThrow(/a document part$/)
   })
-  test("a file magpie could only name in words, in the last message, is refused; in an earlier one it stays", () => {
-    // what magpie's gateway puts in a Chat body for a file Chat can't carry
-    expect(() => promptOf([{ role: "user", content: "summarize this[attachment application/pdf]" }])).toThrow(/the message has a PDF$/)
-    expect(() => promptOf([{ role: "user", content: "[attachment audio/wav: https://example.invalid/a.wav]what is said" }])).toThrow(/audio \(audio\/wav\)$/)
-    expect(promptOf([
+  test("dropped files have the same explanatory note in the current prompt and in history", () => {
+    const latest = promptOf([{ role: "user", content: "summarize this[attachment application/pdf]" }])
+    expect(latest).toContain("a PDF")
+    expect(latest).toContain("its content did not reach this session")
+    const history = [
       { role: "user", content: "summarize this[attachment application/pdf]" },
       { role: "assistant", content: "It is a report." },
       { role: "user", content: "thanks" },
-    ])).toBe("User: summarize this[attachment application/pdf]\n\nAssistant: It is a report.\n\nUser: thanks")
+    ]
+    expect(promptOf(history)).toBe(`User: ${latest}\n\nAssistant: It is a report.\n\nUser: thanks`)
+    expect(seedSteps(history).steps[0].text).toBe(latest)
   })
   test("the last message is the user's, or a tool's result", () => {
     expect(() => promptOf([{ role: "user", content: "a" }, { role: "assistant", content: "b", tool_calls: [{ id: "c", type: "function", function: { name: "read", arguments: "{}" } }] }])).toThrow(/user/)
@@ -643,13 +645,13 @@ describe("attaching", () => {
     expect(attached("> /t/a/image-1.png")).toBe(0)
   })
   test("Gemini's and Claude's models say they take images, Gemini's videos too, others say nothing", () => {
-    expect(modelEntry({ id: "gemini-3.1-pro-low", name: "G" }).capabilities.input).toEqual({ text: true, image: true, video: true, audio: false, pdf: false })
+    expect(modelEntry({ id: "gemini-3.1-pro-low", name: "G" }).capabilities.input).toEqual({ text: true, image: true, video: true, audio: false, pdf: true })
     expect(modelEntry({ id: "claude-sonnet-4-6", name: "C" }).capabilities.input).toEqual({ text: true, image: true, video: false, audio: false, pdf: false })
-    expect(modelEntry({ id: "gpt-oss-120b-medium", name: "O" }).capabilities).toBeUndefined()
+    expect(modelEntry({ id: "gpt-oss-120b-medium", name: "O" }).capabilities.input.pdf).toBe(false)
   })
   test("a model with levels says it thinks in its capabilities, where the host reads it", () => {
     expect(modelEntry({ id: "claude-opus-5-5", name: "C", variants: ["low", "high"], former: ["claude-opus-5-5-low", "claude-opus-5-5-high"] }).capabilities).toMatchObject({ reasoning: true, attachment: true })
-    expect(modelEntry({ id: "w", name: "W", variants: ["low", "high"], former: ["w-low", "w-high"] }).capabilities).toEqual({ reasoning: true })
+    expect(modelEntry({ id: "w", name: "W", variants: ["low", "high"], former: ["w-low", "w-high"] }).capabilities).toEqual({ reasoning: true, input: { text: true, pdf: false } })
     expect(modelEntry({ id: "claude-sonnet-4-6", name: "C" }).capabilities.reasoning).toBeUndefined()
   })
 })
@@ -1249,6 +1251,28 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
   }
   const hello = { role: "user", content: "hello on the default agent" }
 
+  test("a final transcript stop is not published to the kept list; a miss still is", async () => {
+    const mine = fs.mkdtempSync(path.join(tmp, "stop-retention-"))
+    fs.mkdirSync(path.dirname(tokenFile(mine)), { recursive: true })
+    fs.writeFileSync(tokenFile(mine), "fixture")
+    const send = async (content, sequence) => {
+      const response = await handle(mine, "agy-tui://local/messages", { body: JSON.stringify({ model: "gemini-test",
+        messages: [{ role: "user", content }], stop_sequences: [sequence] }) }, { agyPath: resumes, helper })
+      expect(response.status).toBe(200)
+      return response.json()
+    }
+    expect((await send("miss the stop", "never generated")).stop_reason).toBe("end_turn")
+    await settled()
+    const kept = () => JSON.parse(fs.readFileSync(path.join(mine, "agy-tui-conversations.json"))).kept.map((entry) => entry.id)
+    const before = kept()
+    expect(before).toHaveLength(1)
+    const reply = await send("hit the stop", "fake")
+    expect(reply.content).toEqual([{ type: "text", text: "the " }])
+    expect(reply.stop_reason).toBe("stop_sequence")
+    await settled()
+    expect(kept()).toEqual(before)
+  }, 30000)
+
   test("agy's own question (ask_question) is the turn's reply, and the next message answers it, by an option's number, in the same agy", async () => {
     set("FAKE_TUI_QUESTION", "1")
     try {
@@ -1686,7 +1710,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
   test("a PDF, a sound, or a video for a model that sees none is refused before agy starts", async () => {
     set("AGY_PATH", current)
     const cases = [
-      ["gemini-3.1-pro-low", [{ type: "text", text: "summarize[attachment application/pdf]" }], /the message has a PDF$/],
+      ["gemini-3.1-pro-low", [{ type: "input_file", file_data: "data:application/pdf;base64,JVBERi0=" }], /the message has a PDF$/],
       ["gemini-3.1-pro-low", [{ type: "input_audio", input_audio: { data: "AAAA", format: "mp3" } }], /the message has audio \(mp3\)$/],
       ["claude-sonnet-4-6", [{ type: "video_url", video_url: { url: mp4URL } }], /^claude-sonnet-4-6 takes no video; a Gemini model does$/],
     ]
@@ -2127,7 +2151,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
   test("the generation deadline restarts when a parked tool result arrives", async () => {
     await withCall(async () => {
       const previous = process.env.AGY_TUI_TURN_TIMEOUT_MS
-      // The fake answers 300ms after the result, plus its MCP relay: a
+      // The fake answers 300ms after the result, and its MCP relay: a
       // 2s turn leaves a loaded machine room, and the 2.5s wait outlasts
       // a deadline that wasn't restarted.
       process.env.AGY_TUI_TURN_TIMEOUT_MS = "2000"

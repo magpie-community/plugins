@@ -1,0 +1,79 @@
+{
+  "model": "gemini-4-hydrogen",
+  "max_tokens": 32000,
+  "stream": true,
+  "system": [
+    {
+      "type": "text",
+      "text": "You are a coding agent.",
+      "cache_control": {
+        "type": "ephemeral"
+      }
+    }
+  ],
+  "tools": [
+    {
+      "name": "exec_command",
+      "description": "Runs a command.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "cmd": {
+            "type": "string"
+          },
+          "yield_time_ms": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "cmd"
+        ]
+      }
+    },
+    {
+      "name": "apply_patch",
+      "description": "Edit files with a patch. Freeform grammar follows.\n...",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "input": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "input"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "view_image",
+      "description": "View a local image.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    }
+  ],
+  "tool_choice": {
+    "type": "auto"
+  },
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Change alpha to beta in notes.txt."
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "model": "gemini-4-hydrogen",
+  "max_tokens": 32000,
+  "stream": false,
+  "system": "Plain string system.",
+  "messages": [
+    {
+      "role": "user",
+      "content": "Say hi."
+    }
+  ]
+}

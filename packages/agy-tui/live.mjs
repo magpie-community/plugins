@@ -375,3 +375,18 @@ export function usageOf(calls) {
     completion_tokens_details: { reasoning_tokens: thinking },
   }
 }
+
+// usageEventOf is callsAfter's raw per-call counts as the stepSource usage
+// event: the last call's prompt window, every call's output (already
+// including thinking, taken as max(output, thinking) per call), and no
+// separate reasoning add. Four zero counts mean unavailable, not a
+// measured zero.
+export function usageEventOf(calls) {
+  const last = calls?.at(-1)
+  const input = count(last?.input)
+  const cacheRead = count(last?.read)
+  const cacheWrite = count(last?.write)
+  const output = calls?.reduce((n, call) => n + Math.max(count(call.output), count(call.thinking)), 0) ?? 0
+  const state = input + cacheRead + cacheWrite + output > 0 ? "observed" : "unavailable"
+  return { kind: "usage", input, cacheRead, cacheWrite, output, state }
+}

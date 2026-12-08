@@ -1,0 +1,273 @@
+{
+  "docx.docx": {
+    "kind": "docx",
+    "textContains": [
+      "# Quarterly Report",
+      "## Highlights",
+      "- Revenue grew 12%.",
+      "  - Kestrel launch shipped.",
+      "| Region | Revenue |",
+      "| North | 120 |",
+      "[image 1]",
+      "[header]",
+      "ACME Confidential",
+      "[footer]",
+      "Page 1",
+      "[^1]",
+      "Figures are unaudited.",
+      "[comment 1]",
+      "comment 1 by Alice",
+      "Please verify the totals.",
+      "[^e1]",
+      "[endnotes]",
+      "Endnote source.",
+      "Line one\nLine two",
+      "Entities: & A B \" ' < > &custom; &#0;"
+    ],
+    "images": 1,
+    "imageNames": [
+      "word/media/image1.png"
+    ]
+  },
+  "docx-emf.docx": {
+    "kind": "docx",
+    "textContains": [
+      "# EMF Example",
+      "Logo: [image 1]"
+    ],
+    "images": 0,
+    "imagesFound": 1,
+    "imagesSkipped": [
+      {
+        "index": 1,
+        "reason": "unsupported"
+      }
+    ]
+  },
+  "docx-alt.docx": {
+    "kind": "docx",
+    "textContains": [
+      "# Alternate Content",
+      "Choice block",
+      "Before [image 1] After",
+      "Fallback only"
+    ],
+    "notContains": [
+      "Fallback block",
+      "Fallback alt",
+      "[image 2]"
+    ],
+    "images": 1,
+    "imageNames": [
+      "word/media/image1.png"
+    ]
+  },
+  "docx-rels.docx": {
+    "kind": "docx",
+    "textContains": [
+      "# Rel Targets",
+      "[image 1]",
+      "[image 2]"
+    ],
+    "notContains": [
+      "[image 3]",
+      "[image 4]",
+      "[image 5]"
+    ],
+    "images": 2,
+    "imageNames": [
+      "word/media/image1.png",
+      "outside.png"
+    ]
+  },
+  "total-limit.docx": {
+    "kind": "docx",
+    "textContains": [
+      "Kestrel",
+      "Header"
+    ],
+    "cumulativeLimit": {
+      "maxTotalBytes": 1500
+    }
+  },
+  "docx-32-images.docx": {
+    "kind": "docx",
+    "tableWords": [
+      "Kestrel",
+      "Osprey",
+      "Merlin",
+      "Harrier"
+    ],
+    "images": 32,
+    "magentaIndex": 31,
+    "magentaSha256": "ef003d451c05f19c58707fcb095579c2fd068f07acee45da09d0618595160520",
+    "imageNames": [
+      "word/media/image1.png",
+      "word/media/image2.png",
+      "word/media/image3.png",
+      "word/media/image4.png",
+      "word/media/image5.png",
+      "word/media/image6.png",
+      "word/media/image7.png",
+      "word/media/image8.png",
+      "word/media/image9.png",
+      "word/media/image10.png",
+      "word/media/image11.png",
+      "word/media/image12.png",
+      "word/media/image13.png",
+      "word/media/image14.png",
+      "word/media/image15.png",
+      "word/media/image16.png",
+      "word/media/image17.png",
+      "word/media/image18.png",
+      "word/media/image19.png",
+      "word/media/image20.png",
+      "word/media/image21.png",
+      "word/media/image22.png",
+      "word/media/image23.png",
+      "word/media/image24.png",
+      "word/media/image25.png",
+      "word/media/image26.png",
+      "word/media/image27.png",
+      "word/media/image28.png",
+      "word/media/image29.png",
+      "word/media/image30.png",
+      "word/media/image31.png",
+      "word/media/image32.png"
+    ]
+  },
+  "xlsx.xlsx": {
+    "kind": "xlsx",
+    "textContains": [
+      "## Sales",
+      "| Item | Amount | Date | Status |",
+      "| Widget | 10 | 2026-01-15 | TRUE |",
+      "| Gadget | 20 | 2026-02-20 | FALSE |",
+      "60 (=SUM(B2:B4))",
+      "## Notes",
+      "Kestrel"
+    ],
+    "numberColumn": [
+      10,
+      20,
+      30
+    ],
+    "numberColumnSum": 60,
+    "dates": [
+      "2026-01-15",
+      "2026-02-20"
+    ],
+    "trimsTrailingRows": true
+  },
+  "xlsx-fallback.xlsx": {
+    "kind": "xlsx",
+    "sheetOrder": [
+      "sheet1.xml",
+      "sheet2.xml",
+      "sheet10.xml"
+    ]
+  },
+  "pptx.pptx": {
+    "kind": "pptx",
+    "textContains": [
+      "[slide 1]",
+      "Welcome to Kestrel",
+      "Speaker note one",
+      "[slide 2]",
+      "Second slide",
+      "Choice alt",
+      "[image 1]",
+      "Speaker note two"
+    ],
+    "notContains": [
+      "Fallback alt"
+    ],
+    "images": 1
+  },
+  "odt.odt": {
+    "kind": "odt",
+    "textContains": [
+      "# Kestrel Manual",
+      "The Kestrel is a fast bird.",
+      "- Alpha",
+      "- Beta",
+      "| Name | Value |",
+      "Kestrel",
+      "[image 1]"
+    ],
+    "images": 1
+  },
+  "ods.ods": {
+    "kind": "ods",
+    "textContains": [
+      "## Sales",
+      "| Item | Amount |",
+      "Widget",
+      "30 (=SUM([.B2:.B3]))",
+      "## Notes",
+      "Kestrel"
+    ]
+  },
+  "odp.odp": {
+    "kind": "odp",
+    "textContains": [
+      "[slide 1]",
+      "Kestrel opening",
+      "Notes:",
+      "Opening note",
+      "[slide 2]",
+      "Closing",
+      "[image 1]"
+    ],
+    "images": 1
+  },
+  "epub.epub": {
+    "kind": "epub",
+    "textContains": [
+      "# Chapter Two",
+      "Second chapter text.",
+      "# Chapter One",
+      "First chapter text.",
+      "&custom; & literal.",
+      "Cell",
+      "[image 1]"
+    ],
+    "spineOrder": [
+      "Chapter Two",
+      "Chapter One"
+    ],
+    "unexpandedEntity": "SHOULD NOT EXPAND",
+    "images": 1
+  },
+  "bomb.docx": {
+    "kind": "docx",
+    "error": "bomb"
+  },
+  "bomb-lying.docx": {
+    "kind": "docx",
+    "error": "bomb",
+    "declaredSize": 1024,
+    "actualSize": 100663296
+  },
+  "entries-over-limit.docx": {
+    "kind": "docx",
+    "entries": 5001,
+    "error": "too_large"
+  },
+  "encrypted.docx": {
+    "kind": "encrypted",
+    "error": "encrypted"
+  },
+  "legacy.doc": {
+    "kind": "legacy",
+    "error": "legacy"
+  },
+  "corrupt.docx": {
+    "kind": "docx",
+    "error": "corrupt"
+  },
+  "untyped.txt": {
+    "kind": null,
+    "note": "UTF-8 text with no media type; documents.mjs sniffText should accept it"
+  }
+}

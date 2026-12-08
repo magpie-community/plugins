@@ -1,0 +1,11 @@
+{
+  "model": "gemini-4-hydrogen",
+  "max_tokens": 32000,
+  "stream": true,
+  "messages": [
+    {
+      "role": "tool",
+      "content": "x"
+    }
+  ]
+}

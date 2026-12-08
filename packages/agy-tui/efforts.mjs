@@ -75,20 +75,30 @@ export function foldModels(list) {
   return { models, routes }
 }
 
-// effortOf is the level a request asks for, "" for none: what magpie says
-// the agent asked for (X-Magpie-Effort, said) first, then the body's own.
-// Thinking turned off ("none", "off", thinking disabled) asks for the
-// least there is.
+// effortOf is the level a request asks for, "" for none: thinking turned
+// off first, then what magpie says the agent asked for (X-Magpie-Effort,
+// said), then output_config.effort, then the Chat fields. Thinking off wins
+// over every explicit level: it asks for no level at all, leaving the model
+// at its default; with no effective level asked anywhere it keeps the old
+// least-level answer. An unrecognized word is not a level.
+function levelOf(word) {
+  const e = String(word ?? "").trim().toLowerCase()
+  if (!e) return ""
+  if (e === "none" || e === "off") return "minimal"
+  if (e === "ultra") return "max"
+  return EFFORT_ORDER.includes(e) ? e : ""
+}
+
 export function effortOf(body, said = "") {
-  const words = [said, body?.reasoning_effort, body?.reasoningEffort, body?.reasoning?.effort]
-  for (const w of words) {
-    const e = String(w ?? "").trim().toLowerCase()
-    if (!e) continue
-    if (e === "none" || e === "off") return "minimal"
-    if (e === "ultra") return "max"
-    if (EFFORT_ORDER.includes(e)) return e
+  const words = [said, body?.output_config?.effort, body?.reasoning_effort, body?.reasoningEffort, body?.reasoning?.effort]
+  if (body?.thinking?.type === "disabled") {
+    const asked = words.some((word) => levelOf(word))
+    return asked ? "" : "minimal"
   }
-  if (body?.thinking?.type === "disabled") return "minimal"
+  for (const w of words) {
+    const e = levelOf(w)
+    if (e) return e
+  }
   return ""
 }
 

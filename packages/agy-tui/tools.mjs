@@ -10,7 +10,10 @@ import { ensureGeminiArrayItems } from "./array-items.mjs"
 import { sanitizePatternFields } from "./re2-pattern.mjs"
 import { fitTools } from "./tool-budget.mjs"
 import { expandToolSchema } from "./tool-schema.mjs"
-import { noted, shortenTools } from "./tool-names.mjs"
+import { noted, offered, shortenTools } from "./tool-names.mjs"
+import { badRequest, shapeRefusal } from "./refusal.mjs"
+import { anthropicDefinedTool } from "./anthropic-tools.mjs"
+import { createHash } from "node:crypto"
 
 const refuse = (message) => Object.assign(new Error(message), { status: 400 })
 
@@ -179,37 +182,206 @@ function sanitizeInputSchema(schema) {
   return out
 }
 
-// mcpToolsOf is the body's tools as MCP tools; none when it declares none
-// or turns them off (tool_choice "none"). A tool_choice naming one function
-// offers only that one. A tool agy can't be given (no name, a name used
-// twice, a schema that isn't an object) is refused, never dropped. A name
-// too long for agy's functions goes under a short one (tool-names.mjs),
-// with `client`, the name the conversation knows, beside it.
-export function mcpToolsOf(body) {
+const TOOL_NAME = /^[A-Za-z0-9_.:-]+$/
+const WEB_FETCH_TYPE = /^web_fetch(?:_\d{8}|_latest)?$/
+
+function agyInputSchema(rawSchema) {
+  const inputSchema = ensureGeminiArrayItems(sanitizeInputSchema(expandToolSchema(rawSchema)))
+  // agy adds a required toolSummary to every tool it loads, and strips it
+  // before the call: one the caller already requires would be twice
+  if (Array.isArray(inputSchema.required)) inputSchema.required = inputSchema.required.filter((k) => k !== "toolSummary")
+  if (inputSchema.type === undefined) inputSchema.type = "object"
+  return inputSchema
+}
+
+const listed = (tools) => fitTools(shortenTools(tools).map(noted)).map(noted)
+
+function chatChoiceOf(toolChoice) {
+  if (toolChoice === undefined || toolChoice === null) return { type: "auto" }
+  if (toolChoice === "none" || toolChoice === "auto" || toolChoice === "required") {
+    return { type: toolChoice === "required" ? "any" : toolChoice }
+  }
+  if (!toolChoice || typeof toolChoice !== "object" || Array.isArray(toolChoice)) {
+    throw badRequest("tool_choice must be a string or an object")
+  }
+  if (toolChoice.type === "none" || toolChoice.type === "auto") return { type: toolChoice.type }
+  if (toolChoice.type === "required") return { type: "any" }
+  if (toolChoice.type === "function") {
+    const name = toolChoice.function?.name ?? toolChoice.name
+    if (typeof name !== "string" || !TOOL_NAME.test(name)) throw badRequest("tool_choice.function must name a valid tool")
+    return { type: "tool", name }
+  }
+  throw badRequest("tool_choice has an unknown type")
+}
+
+// chatCatalogOf is the Chat route's tools as MCP tools, and the force hint
+// for tool_choice required or a named function. A tool agy can't be given
+// (no name, a name used twice, a schema that isn't an object) is refused,
+// never dropped. A name too long for agy's functions goes under a short one
+// (tool-names.mjs), with `client`, the name the conversation knows, beside it.
+export function chatCatalogOf(body) {
+  const choice = chatChoiceOf(body?.tool_choice)
   const list = body?.tools
-  if (!Array.isArray(list) || !list.length) return []
-  const choice = body.tool_choice
-  if (choice === "none" || choice?.type === "none") return []
-  const selected = choice?.type === "function" ? choice.function?.name ?? choice.name : null
+  if (!Array.isArray(list) || !list.length) {
+    if (choice.type === "tool") throw refuse(`tool_choice names ${choice.name}, which the request doesn't declare`)
+    if (choice.type === "any") throw refuse("tool_choice required requires at least one declared tool")
+    return { tools: [], forced: null }
+  }
+  const selected = choice.type === "tool" ? choice.name : null
   const seen = new Set()
   const tools = []
   for (const entry of list) {
     if (entry?.type && entry.type !== "function") throw unfit(`agy-tui offers function tools only; the request has a ${entry.type} tool`)
     const fn = entry?.function ?? entry
     const name = fn?.name
-    if (typeof name !== "string" || !/^[A-Za-z0-9_.:-]+$/.test(name)) throw refuse(`a tool without a valid name${typeof name === "string" ? ` (${JSON.stringify(name.slice(0, 80))})` : ""}`)
+    if (typeof name !== "string" || !TOOL_NAME.test(name)) throw refuse(`a tool without a valid name${typeof name === "string" ? ` (${JSON.stringify(name.slice(0, 80))})` : ""}`)
     if (seen.has(name)) throw refuse(`the tool ${name} is declared twice`)
     seen.add(name)
     if (selected && name !== selected) continue
     const raw = fn.parameters ?? { type: "object", properties: {} }
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw refuse(`the tool ${name} has a schema that isn't an object`)
-    const inputSchema = ensureGeminiArrayItems(sanitizeInputSchema(expandToolSchema(raw)))
-    // agy adds a required toolSummary to every tool it loads, and strips it
-    // before the call: one the caller already requires would be twice
-    if (Array.isArray(inputSchema.required)) inputSchema.required = inputSchema.required.filter((k) => k !== "toolSummary")
-    if (inputSchema.type === undefined) inputSchema.type = "object"
-    tools.push({ name, description: typeof fn.description === "string" ? fn.description : "", inputSchema })
+    const inputSchema = agyInputSchema(raw)
+    if (choice.type !== "none") {
+      tools.push({ name, description: typeof fn.description === "string" ? fn.description : "", inputSchema })
+    }
   }
   if (selected && !tools.length) throw refuse(`tool_choice names ${selected}, which the request doesn't declare`)
-  return fitTools(shortenTools(tools).map(noted)).map(noted)
+  if (choice.type === "none") return { tools: [], forced: null }
+  const forced = choice.type === "any"
+    ? { mode: "any" }
+    : choice.type === "tool" ? { mode: "tool", name: selected } : null
+  return { tools: listed(tools), forced }
+}
+
+export function mcpToolsOf(body) {
+  return chatCatalogOf(body).tools
+}
+
+const canonical = (value) => {
+  if (Array.isArray(value)) return value.map(canonical)
+  if (!value || typeof value !== "object") return value
+  return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])]))
+}
+
+function toolChoiceOf(toolChoice) {
+  if (toolChoice === undefined || toolChoice === null) return { type: "auto" }
+  if (!toolChoice || typeof toolChoice !== "object" || Array.isArray(toolChoice)) {
+    throw badRequest("tool_choice must be an object")
+  }
+  const { type, name, disable_parallel_tool_use: noParallel } = toolChoice
+  if (!["auto", "none", "any", "tool"].includes(type)) throw badRequest("tool_choice has an unknown type")
+  if (noParallel !== undefined && typeof noParallel !== "boolean") throw badRequest("tool_choice.disable_parallel_tool_use must be a boolean")
+  if (type === "tool" && (typeof name !== "string" || !TOOL_NAME.test(name))) throw badRequest("tool_choice.tool must name a valid tool")
+  const choice = { type }
+  if (type === "tool") choice.name = name
+  if (noParallel === true) choice.disable_parallel_tool_use = true
+  return choice
+}
+
+function policyKeyOf(internal, choice, parallel, forced) {
+  const tools = internal
+    .map(({ name, helperName, description, schema }) => ({ name, helperName, description, schema }))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+  const payload = canonical({ version: "tools-2", tools, choice, parallel, forced })
+  return createHash("sha256").update(JSON.stringify(payload)).digest("hex")
+}
+
+function messagesTools(rawTools, { hostedFetch = false } = {}) {
+  if (rawTools === undefined || rawTools === null) {
+    return { tools: [], hostedFetchDeclared: false, hostedNames: new Set() }
+  }
+  if (!Array.isArray(rawTools)) throw badRequest("tools must be an array")
+  if (!rawTools.length) return { tools: [], hostedFetchDeclared: false, hostedNames: new Set() }
+  const seen = new Set()
+  const tools = []
+  const hostedNames = new Set()
+  let hostedFetchDeclared = false
+  for (const entry of rawTools) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw badRequest("a tool must be an object")
+    const type = entry.type
+
+    if (typeof type === "string" && type.startsWith("web_fetch")) {
+      if (!WEB_FETCH_TYPE.test(type) || entry.input_schema) {
+        throw shapeRefusal(`agy-tui cannot offer the tool (${type})`)
+      }
+      const name = typeof entry.name === "string" && entry.name.trim() ? entry.name.trim() : "web_fetch"
+      if (!TOOL_NAME.test(name)) {
+        throw badRequest(`a tool without a valid name${typeof entry.name === "string" ? ` (${JSON.stringify(entry.name.slice(0, 80))})` : ""}`)
+      }
+      if (seen.has(name)) throw badRequest(`the tool ${name} is declared twice`)
+      seen.add(name)
+      if (!hostedFetch) {
+        throw shapeRefusal(`the hosted tool ${name} (${type}) needs agy-tui's native web fetch option`)
+      }
+      hostedFetchDeclared = true
+      hostedNames.add(name)
+      continue
+    }
+
+    const defined = type === undefined || type === "custom" ? null : anthropicDefinedTool(entry)
+    if (type !== undefined && type !== "custom" && !defined) {
+      const kind = typeof type === "string" && type ? ` (${type})` : ""
+      throw shapeRefusal(`agy-tui cannot offer the tool${kind}`)
+    }
+
+    const name = defined ? defined.name : entry.name
+    if (typeof name !== "string" || !TOOL_NAME.test(name)) {
+      throw badRequest(`a tool without a valid name${typeof name === "string" ? ` (${JSON.stringify(name.slice(0, 80))})` : ""}`)
+    }
+    if (seen.has(name)) throw badRequest(`the tool ${name} is declared twice`)
+    seen.add(name)
+
+    const raw = defined ? defined.input_schema : entry.input_schema ?? { type: "object", properties: {} }
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw badRequest(`the tool ${name} has a schema that isn't an object`)
+    const description = defined
+      ? defined.description
+      : typeof entry.description === "string" ? entry.description : ""
+    tools.push({ name, description, inputSchema: agyInputSchema(raw) })
+  }
+  return { tools: listed(tools), hostedFetchDeclared, hostedNames }
+}
+
+// catalog is the Messages route's tools as agy's MCP tools, with the names
+// the client knows beside agy's short ones and a digest of everything that
+// makes the catalog a different tool policy for a parked turn.
+export function catalog(rawTools, toolChoice, parallel = true, { hostedFetch = false } = {}) {
+  const choice = toolChoiceOf(toolChoice)
+  const useParallel = Boolean(parallel) && choice.disable_parallel_tool_use !== true
+  const parsed = messagesTools(rawTools, { hostedFetch })
+  const tools = parsed.tools
+  if (choice.type === "any" && !tools.length && !parsed.hostedFetchDeclared) {
+    throw badRequest("tool_choice any requires at least one declared tool")
+  }
+  if (choice.type === "tool" &&
+      !parsed.hostedNames.has(choice.name) &&
+      !tools.some((tool) => (tool.client ?? tool.name) === choice.name)) {
+    throw badRequest(`tool_choice names ${choice.name}, which the request doesn't declare`)
+  }
+
+  let forced = null
+  if (choice.type === "any") forced = { mode: "any" }
+  if (choice.type === "tool") forced = { mode: "tool", name: choice.name }
+  const offeredTools = choice.type === "none"
+    ? []
+    : choice.type === "tool" ? tools.filter((tool) => (tool.client ?? tool.name) === choice.name) : tools
+  const internal = offeredTools.map((tool) => ({
+    name: tool.client ?? tool.name,
+    helperName: tool.name,
+    description: typeof tool.description === "string" ? tool.description : "",
+    schema: tool.inputSchema,
+  }))
+  const nameMap = {
+    toHelper: new Map(internal.map((tool) => [tool.name, tool.helperName])),
+    toWire: new Map(internal.map((tool) => [tool.helperName, tool.name])),
+  }
+  const policyChoice = { type: choice.type }
+  if (choice.type === "tool") policyChoice.name = choice.name
+  return {
+    internal,
+    helper: offered(offeredTools),
+    nameMap,
+    policyKey: policyKeyOf(internal, policyChoice, useParallel, forced),
+    forced,
+    hostedFetchDeclared: parsed.hostedFetchDeclared,
+  }
 }

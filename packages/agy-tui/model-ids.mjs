@@ -13,7 +13,7 @@ import { currentHome } from "./account.mjs"
 //
 // nameIndex(): display name ("Claude Opus 5.5", case- and space-insensitive)
 // → the family id ("claude-opus-5-5") and every effort variant id agy listed
-// in it, plus the bare family id itself even when agy lists no variant of
+// in it, and the bare family id itself even when agy lists no variant of
 // that name (the catalog serves it as its default).
 
 const states = new Map()
