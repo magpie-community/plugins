@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import {
   DEFAULT_RATES_TO_CNY,
   SUPPORTED_CURRENCIES,
-  readJsonFile,
   writeJsonAtomic,
 } from "./config.mjs";
 
@@ -578,26 +578,89 @@ export function createDemoLedger(lang = "en") {
   });
 }
 
+/**
+ * ledger.json 存在但读不出或不是合法的账本 JSON。账本保持原样：在文件修好或移走之前，
+ * 读取和写入都报这个错，不会用空账本覆盖它。
+ */
+export class LedgerUnreadableError extends Error {
+  constructor(filePath, cause) {
+    super(`ledger.json can't be read (${cause?.message || cause}); it was left as it is: ${filePath}`);
+    this.name = "LedgerUnreadableError";
+    this.code = "ledger_unreadable";
+    this.statusCode = 503;
+    this.filePath = filePath;
+    this.cause = cause;
+  }
+}
+
+async function readLedgerFile(filePath) {
+  let text;
+  try {
+    text = await readFile(filePath, "utf8");
+  } catch (err) {
+    if (err?.code === "ENOENT") return null;
+    throw new LedgerUnreadableError(filePath, err);
+  }
+  let raw;
+  try {
+    raw = JSON.parse(text);
+  } catch (err) {
+    throw new LedgerUnreadableError(filePath, err);
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new LedgerUnreadableError(filePath, new Error("not a ledger object"));
+  }
+  return raw;
+}
+
+// 同一个账本文件的读改写按文件路径排队：并发请求各自从同一份旧账本出发再保存，会互相覆盖。
+// 用模块级 Map 而不是实例字段，切换数据目录后重建的 LedgerStore 也共用同一条队列。
+const ledgerQueues = new Map();
+
+function runExclusive(filePath, task) {
+  const prev = ledgerQueues.get(filePath) || Promise.resolve();
+  const next = prev.then(task, task);
+  const settled = next.catch(() => {});
+  ledgerQueues.set(filePath, settled);
+  settled.then(() => {
+    if (ledgerQueues.get(filePath) === settled) ledgerQueues.delete(filePath);
+  });
+  return next;
+}
+
 export class LedgerStore {
   constructor(filePath) {
     this.filePath = filePath;
   }
 
-  async load() {
-    const raw = await readJsonFile(this.filePath, null);
-    return normalizeLedger(raw);
+  async #read() {
+    return normalizeLedger(await readLedgerFile(this.filePath));
   }
 
-  async save(ledger) {
+  async #write(ledger) {
     const normalized = normalizeLedger({ ...ledger, updatedAt: new Date().toISOString() });
     await writeJsonAtomic(this.filePath, normalized);
     return normalized;
   }
 
+  async load() {
+    return await runExclusive(this.filePath, () => this.#read());
+  }
+
+  /** 整体替换账本（导入替换、示例数据、清空）。账本读不出时同样拒绝，原文件不动。 */
+  async save(ledger) {
+    return await runExclusive(this.filePath, async () => {
+      await readLedgerFile(this.filePath);
+      return await this.#write(ledger);
+    });
+  }
+
   async update(mutator) {
-    const current = await this.load();
-    const next = (await mutator(current)) || current;
-    return await this.save(next);
+    return await runExclusive(this.filePath, async () => {
+      const current = await this.#read();
+      const next = (await mutator(current)) || current;
+      return await this.#write(next);
+    });
   }
 
   async upsertEntity(collection, normalizer, payload) {

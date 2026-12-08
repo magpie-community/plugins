@@ -35,18 +35,21 @@ import { buildViewModel } from "./lib/view-model.mjs";
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PKG = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8"));
 const VERSION = PKG.version || "0.3.0";
-const HOST = process.env.HOST || "127.0.0.1";
+// 固定只监听回环地址。插件宿主继承 Magpie 的环境变量，HOST / PORT / PAGE_KEY 这类通用名字
+// 在开发者的 shell 里很常见，读了它们就可能把账本暴露到局域网，所以模块里不读。
+const HOST = "127.0.0.1";
 let CONFIG_DIR = resolveMagpieConfigDir(ROOT);
 let DATA_DIR = pluginDataDir(CONFIG_DIR);
 let LEDGER_FILE = path.join(DATA_DIR, "ledger.json");
 let STORE = new LedgerStore(LEDGER_FILE);
 
-const PAGE_KEY = process.env.PAGE_KEY || randomBytes(24).toString("hex");
+const PAGE_KEY = randomBytes(24).toString("hex");
 const BUILD_ID = computeBuildId();
 
 const RUNTIME_OPTS = {
   port: DEFAULT_PORT,
   gateway: null,
+  gatewayKey: "",
   configDir: null,
 };
 
@@ -138,7 +141,13 @@ function loopbackOrigin(origin, boundPort) {
 // 只能靠 Host 识别。Magpie 桌面端直连与 magpie web 反代（pageservice.go 把 Host 改写为
 // 127.0.0.1:<port>）都使用回环主机名，因此只放行回环主机名。
 const ALLOWED_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]"]);
-if (!["0.0.0.0", "::", "[::]"].includes(HOST)) ALLOWED_HOSTNAMES.add(HOST.toLowerCase());
+
+// Host 头可以伪造，所以另外核对连接的真实来源：只服务本机回环地址发来的连接
+// （magpie web 反代也是从 127.0.0.1 连过来）。即使将来监听地址被改到所有网卡，局域网也读不到账本。
+export function loopbackPeer(socket) {
+  const ra = String(socket?.remoteAddress || "");
+  return ra === "::1" || ra.startsWith("127.") || ra.startsWith("::ffff:127.");
+}
 
 function allowedHost(hostHeader) {
   const host = String(hostHeader || "").trim();
@@ -195,11 +204,7 @@ function buildCspHeader(boundPort) {
 async function buildCurrentState() {
   const [ledger, magpieLive] = await Promise.all([
     STORE.load(),
-    readMagpieLive({
-      gatewayUrl: GATEWAY_URL,
-      configDir: CONFIG_DIR,
-      gatewayKey: process.env.MAGPIE_KEY || "",
-    }),
+    readMagpieLive({ gatewayUrl: GATEWAY_URL, gatewayKey: RUNTIME_OPTS.gatewayKey }),
   ]);
   const vm = buildViewModel({ ledger, magpieLive });
   return {
@@ -312,11 +317,7 @@ async function handleApi(req, res, pathname) {
   if (pathname === "/api/import-magpie" && req.method === "POST") {
     const [ledger, magpieLive] = await Promise.all([
       STORE.load(),
-      readMagpieLive({
-        gatewayUrl: GATEWAY_URL,
-        configDir: CONFIG_DIR,
-        gatewayKey: process.env.MAGPIE_KEY || "",
-      }),
+      readMagpieLive({ gatewayUrl: GATEWAY_URL, gatewayKey: RUNTIME_OPTS.gatewayKey }),
     ]);
     const vm = buildViewModel({ ledger, magpieLive });
     const { importedCount } = await STORE.importFromMagpie(vm.unmatchedMagpie || []);
@@ -396,6 +397,12 @@ async function handleRequest(req, res, getBoundPort) {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Referrer-Policy", "no-referrer");
 
+  if (!loopbackPeer(req.socket)) {
+    res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("only connections from this computer are served");
+    return;
+  }
+
   if (!allowedHost(req.headers.host)) {
     res.writeHead(421, { "Content-Type": "text/plain; charset=utf-8" });
     res.end("misdirected request: only loopback hosts are served");
@@ -435,7 +442,11 @@ async function handleRequest(req, res, getBoundPort) {
     try {
       await handleApi(req, res, pathname);
     } catch (err) {
-      return sendJson(res, err?.statusCode || 500, { ok: false, error: String(err?.message || err) });
+      return sendJson(res, err?.statusCode || 500, {
+        ok: false,
+        code: err?.code === "ledger_unreadable" ? err.code : undefined,
+        error: String(err?.message || err),
+      });
     }
     return;
   }
@@ -512,21 +523,21 @@ async function probeExisting(port) {
   }
 }
 
+/**
+ * 启动本地服务。只用显式传入的选项，不读 PORT / GATEWAY / MAGPIE_KEY 等环境变量：
+ * 插件宿主（index.mjs 的 plugin.server）从 Magpie 的插件选项传入端口；
+ * 命令行单独运行时由本文件末尾读取环境变量后再传进来。
+ */
 export async function startServer(options = {}) {
   if (options.port !== undefined) RUNTIME_OPTS.port = Number(options.port);
   if (options.gateway) RUNTIME_OPTS.gateway = options.gateway;
+  if (typeof options.gatewayKey === "string") RUNTIME_OPTS.gatewayKey = options.gatewayKey;
   if (options.configDir) {
     RUNTIME_OPTS.configDir = options.configDir;
     configureStorage(options.configDir);
   }
 
-  const rawPort =
-    options.port !== undefined
-      ? options.port
-      : process.env.PORT !== undefined && process.env.PORT !== ""
-        ? process.env.PORT
-        : RUNTIME_OPTS.port || DEFAULT_PORT;
-  const port = Number(rawPort);
+  const port = Number(options.port !== undefined ? options.port : RUNTIME_OPTS.port);
   GATEWAY_URL = resolveGatewayUrl(RUNTIME_OPTS.gateway);
 
   const server = createServer((req, res) => {
@@ -626,8 +637,14 @@ export async function startServer(options = {}) {
   return options.returnServer ? { port: actualPort, server, pageKey: PAGE_KEY, close } : actualPort;
 }
 
+// 命令行单独运行（node server.mjs）：只在这里读取环境变量。监听地址仍固定为 127.0.0.1。
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  startServer().catch((err) => {
+  const envPort = process.env.PORT ? Number(process.env.PORT) : undefined;
+  startServer({
+    port: Number.isInteger(envPort) && envPort >= 0 && envPort < 65536 ? envPort : undefined,
+    gateway: process.env.GATEWAY || process.env.MAGPIE_GATEWAY || undefined,
+    gatewayKey: process.env.MAGPIE_KEY || "",
+  }).catch((err) => {
     console.error("[magpie-account-map] fatal:", err?.message || err);
     process.exit(1);
   });

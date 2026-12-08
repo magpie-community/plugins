@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/page-account-map",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Local-first AI subscription & billing tracker for Magpie: track direct payment cards or App Store / Google Play billing accounts, live Magpie quota windows, multi-currency spend timeline, renewal calendar, and local JSON backup.",
   "type": "module",
   "main": "./index.mjs",

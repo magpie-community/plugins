@@ -262,6 +262,38 @@
     return daysUntil === 0 ? t("cards.today") : t("cards.inDays", { n: daysUntil });
   }
 
+  // 续费日：月付显示「每月 N 日」，季付、年付、周付等显示服务端推算的下一次续费日期
+  function renewDateLabel(x) {
+    if (x?.renewsMonthly) return t("ops.dayLabel", { day: x.renewDay });
+    return x?.renewsOn || "";
+  }
+
+  function renewWhenText(s) {
+    if (s.daysUntilRenew === null || s.daysUntilRenew === undefined) return "";
+    const when = fmtWhen(s.daysUntilRenew);
+    return s.renewsMonthly
+      ? t("cards.renewMonthly", { day: s.renewDay, when })
+      : t("cards.renewOnDate", { date: s.renewsOn, when });
+  }
+
+  // 额度窗口：只有百分比读数才显示「剩 N%」。重置后未读取、只有文字、不限量和余额类窗口另行显示，
+  // 不能当成剩 100%（这些窗口的 used / remaining 已由服务端置为 null）。
+  function quotaWindowView(w) {
+    if (!w) return { pct: null, label: "" };
+    if (w.notReadSince) return { pct: null, label: t("cards.quotaUnread") };
+    if (w.unlimited) return { pct: null, label: t("cards.quotaUnlimited") };
+    if (w.text || (w.balance !== null && w.balance !== undefined)) {
+      const fallback = w.balance !== null && w.balance !== undefined ? `${w.balance}${w.unit ? ` ${w.unit}` : ""}` : "";
+      return { pct: null, label: w.display || fallback };
+    }
+    let rem = null;
+    if (typeof w.remaining === "number") rem = w.remaining;
+    else if (typeof w.used === "number") rem = 100 - w.used;
+    if (rem === null) return { pct: null, label: "" };
+    rem = Math.max(0, Math.min(100, Math.round(rem)));
+    return { pct: rem, label: t("cards.quotaLeft", { rem }) };
+  }
+
   // =========================================================================
   // Magpie host bridge (theme + language synchronization)
   // =========================================================================
@@ -423,6 +455,7 @@
     if (!res.ok) {
       const err = new Error(data.error || `HTTP ${res.status}`);
       err.status = res.status;
+      err.code = data.code || "";
       if (res.status === 401) {
         showToast(t("app.sessionExpired"), "bad", 6000);
       }
@@ -984,7 +1017,7 @@
 
     const renewSub = nextRenew
       ? t("kpi.renewNext", {
-          day: nextRenew.renewDay,
+          label: renewDateLabel(nextRenew),
           when: fmtWhen(nextRenew.daysUntil),
           who: maskText(nextRenew.alias || nextRenew.email),
         })
@@ -1099,18 +1132,19 @@
         ${magpie.windows
           .slice(0, 3)
           .map((w) => {
-            const used = typeof w.used === "number" ? Math.max(0, Math.min(100, w.used)) : 0;
-            const rem =
-              typeof w.remaining === "number"
-                ? Math.max(0, Math.min(100, Math.round(w.remaining)))
-                : Math.round(100 - used);
-            const barCls = rem <= 10 ? "bad" : rem <= 30 ? "warn" : "ok";
+            const view = quotaWindowView(w);
+            const rem = view.pct;
+            const bar =
+              rem === null
+                ? ""
+                : `<i class="${rem <= 10 ? "bad" : rem <= 30 ? "warn" : "ok"}" style="width:${Math.max(3, rem)}%"></i>`;
             const reset = w.resetsAt ? fmtCountdown(w.resetsAt) : "";
+            const valStyle = rem === null ? ` style="color:var(--dim)"` : "";
             return `
               <div class="q-row">
                 <span class="q-name" title="${esc(w.name)}">${esc(w.name)}</span>
-                <div class="q-bar"><i class="${barCls}" style="width:${Math.max(3, rem)}%"></i></div>
-                <span class="q-val">${esc(t("cards.quotaLeft", { rem }))}${reset ? ` · ${esc(reset)}` : ""}</span>
+                <div class="q-bar">${bar}</div>
+                <span class="q-val"${valStyle}>${esc(view.label)}${reset ? ` · ${esc(reset)}` : ""}</span>
               </div>
             `;
           })
@@ -1263,10 +1297,7 @@
 
   function renderDirectServiceCard(s) {
     const pm = getProductMeta(s.product);
-    const renewText =
-      s.renewDay && s.status === "active" && s.autoRenew && s.billingCycle !== "payg"
-        ? t("cards.renewMonthly", { day: s.renewDay, when: fmtWhen(s.daysUntilRenew) })
-        : "";
+    const renewText = renewWhenText(s);
     const renewUrgent = s.daysUntilRenew !== null && s.daysUntilRenew <= 5;
     const priceLabel = formatServicePrice(s);
     const cardPills = (s.cards || [])
@@ -1361,10 +1392,7 @@
 
   function renderServiceSubCard(s) {
     const pm = getProductMeta(s.product);
-    const renewText =
-      s.renewDay && s.status === "active" && s.autoRenew && s.billingCycle !== "payg"
-        ? t("cards.renewMonthly", { day: s.renewDay, when: fmtWhen(s.daysUntilRenew) })
-        : "";
+    const renewText = renewWhenText(s);
     const renewUrgent = s.daysUntilRenew !== null && s.daysUntilRenew <= 5;
     const priceLabel = formatServicePrice(s);
 
@@ -1442,7 +1470,11 @@
       const sNodeId = `s::${s.id}`;
       const pm = getProductMeta(s.product);
       if (!colServices.has(sNodeId)) {
-        const dayPart = s.renewDay ? ` · ${t("graph.daySuffix", { day: s.renewDay })}` : "";
+        const dayPart = s.renewsMonthly
+          ? ` · ${t("graph.daySuffix", { day: s.renewDay })}`
+          : s.renewsOn
+            ? ` · ${s.renewsOn}`
+            : "";
         colServices.set(sNodeId, {
           id: sNodeId,
           rawId: s.id,
@@ -1459,10 +1491,8 @@
         const tNodeId = `t::magpie::${s.magpie.provider}::${s.magpie.user}`;
         if (!colTargets.has(tNodeId)) {
           const w7 = s.magpie.windows.find((w) => /7 days/i.test(w.name)) || s.magpie.windows[0];
-          const remTxt =
-            w7 && typeof w7.remaining === "number"
-              ? ` · ${t("cards.quotaLeft", { rem: Math.round(w7.remaining) })}`
-              : "";
+          const w7Label = quotaWindowView(w7).label;
+          const remTxt = w7Label ? ` · ${w7Label}` : "";
           colTargets.set(tNodeId, {
             id: tNodeId,
             rawId: s.id,
@@ -1758,8 +1788,8 @@
                         ? wins
                             .slice(0, 2)
                             .map((w) => {
-                              const rem = Math.round(w.remaining ?? 100 - (w.used ?? 0));
-                              return `${w.name.replace("Gemini · ", "G·").replace("Claude & GPT · ", "C·")}: ${t("cards.quotaLeft", { rem })}`;
+                              const label = quotaWindowView(w).label || "-";
+                              return `${w.name.replace("Gemini · ", "G·").replace("Claude & GPT · ", "C·")}: ${label}`;
                             })
                             .join(" / ")
                         : t("svc.notInMagpie");
@@ -1800,7 +1830,7 @@
                             ${s.plan ? `<span class="badge badge-subtle" style="margin-left:3px">${esc(s.plan)}</span>` : ""}
                             <div style="font-size:11px;color:var(--dim);margin-top:3px">
                               ${esc(t(`cycle.${s.billingCycle}`))}
-                              ${s.renewDay && s.billingCycle !== "payg" ? ` · ${esc(t("ops.dayLabel", { day: s.renewDay }))}` : ""}
+                              ${renewDateLabel(s) ? ` · ${esc(renewDateLabel(s))}` : ""}
                               ${s.daysUntilRenew !== null ? ` <span style="color:${s.daysUntilRenew <= 5 ? "var(--warn)" : "var(--dim)"}">(${esc(fmtWhen(s.daysUntilRenew))})</span>` : ""}
                             </div>
                             ${priceLabel ? `<div style="font-size:11px;color:var(--fg-2)">${esc(priceLabel)}</div>` : ""}
@@ -2072,7 +2102,7 @@
       touch(classifyTxPayment(tx, svc, mnt, catalogCards));
     }
     for (const s of d?.services || []) {
-      if (s.status === "active" && s.autoRenew && s.renewDay && s.billingCycle !== "payg") {
+      if (s.daysUntilRenew !== null) {
         const mnt = s.maintainerId ? allM.get(s.maintainerId) : null;
         touch(classifyTxPayment({ paymentMethod: "", currency: s.currency, cardId: s.cardIds?.[0] || "" }, s, mnt, catalogCards));
       }
@@ -2224,7 +2254,7 @@
 
     if (state.tlStatus === "all" || state.tlStatus === "paid") {
       for (const svc of ctx.services) {
-        if (svc.status !== "active" || !svc.autoRenew || !svc.renewDay || svc.billingCycle === "payg") continue;
+        if (svc.daysUntilRenew === null) continue;
         const rowKey = `svc::${svc.id}`;
         if (!rowMap.has(rowKey)) {
           const mnt = svc.maintainerId ? allM.get(svc.maintainerId) : null;
@@ -3142,7 +3172,7 @@
                     return `
                       <div class="cal-card ${cls}">
                         <div class="cal-day">
-                          <span>${esc(t("ops.dayLabel", { day: r.renewDay }))}</span>
+                          <span>${esc(renewDateLabel(r))}</span>
                           <span class="badge ${r.daysUntil <= 5 ? "badge-warn" : "badge-subtle"}">${esc(fmtWhen(r.daysUntil))}</span>
                         </div>
                         <div style="display:flex;gap:5px;align-items:center;cursor:pointer" data-open-type="service" data-open-id="${esc(r.serviceId)}">
@@ -3306,7 +3336,7 @@
       const directCardsHtml = (s.cards || []).length
         ? `<dt>${esc(t("drawer.directCards"))}</dt><dd>${s.cards.map((c) => `<span class="badge badge-card" style="margin:1px">${ICONS.card} ${esc(c.name)}${c.last4 ? ` ${esc(c.last4)}` : ""}</span>`).join("")}</dd>`
         : "";
-      const renewRuleText = `${s.renewDay && s.billingCycle !== "payg" ? t("ops.dayLabel", { day: s.renewDay }) : "-"} (${s.autoRenew ? t("drawer.autoRenewOn") : t("drawer.autoRenewOff")})`;
+      const renewRuleText = `${renewDateLabel(s) || "-"} (${s.autoRenew ? t("drawer.autoRenewOn") : t("drawer.autoRenewOff")})`;
 
       $("#drawerBody").innerHTML = `
         <div class="detail-sec">
@@ -4195,7 +4225,11 @@
       if (err?.status === 401) {
         renderSessionExpiredBanner();
       } else {
-        $("#mainView").innerHTML = `<div class="empty-box" style="color:var(--bad)">${esc(t("app.loadFailed", { err: err.message }))}</div>`;
+        const msg =
+          err?.code === "ledger_unreadable"
+            ? t("app.ledgerUnreadable", { err: err.message })
+            : t("app.loadFailed", { err: err.message });
+        $("#mainView").innerHTML = `<div class="empty-box" style="color:var(--bad)">${esc(msg)}</div>`;
       }
       return false;
     }

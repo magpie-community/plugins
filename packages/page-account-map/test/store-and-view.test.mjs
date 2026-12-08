@@ -298,7 +298,7 @@ test("buildViewModel computes multi-currency costs, Magpie matching, alerts, and
       renewDay: 12,
       autoRenew: true,
     }),
-    // 3) 显式绑定 + 年付 ¥1200 -> 月均 ¥100
+    // 3) 显式绑定 + 年付 ¥1200 -> 月均 ¥100；年付按 nextRenewDate 续费，而不是每月 5 日
     normalizeService({
       id: "s2",
       product: "openai",
@@ -310,6 +310,7 @@ test("buildViewModel computes multi-currency costs, Magpie matching, alerts, and
       currency: "CNY",
       billingCycle: "yearly",
       renewDay: 5,
+      nextRenewDate: "2027-01-05",
       autoRenew: true,
       magpieProvider: "codex",
       magpieUser: "custom-codex-id",
@@ -392,8 +393,11 @@ test("buildViewModel computes multi-currency costs, Magpie matching, alerts, and
   assert.equal(vm.renewals.length, 2);
   assert.equal(vm.renewals[0].serviceId, "s1");
   assert.equal(vm.renewals[0].daysUntil, 3);
+  assert.equal(vm.renewals[0].renewsMonthly, true);
   assert.equal(vm.renewals[1].serviceId, "s2");
   assert.equal(vm.renewals[1].daysUntil, 29);
+  assert.equal(vm.renewals[1].renewsOn, "2027-01-05");
+  assert.equal(vm.renewals[1].renewsMonthly, false);
   assert.equal(vm.renewals[1].hasCriticalAlert, true);
 
   // 设备反查
@@ -460,6 +464,7 @@ test("Direct-card subscriptions, custom products, all billing cycles, and multi-
       currency: "USD",
       billingCycle: "weekly",
       renewDay: 14,
+      nextRenewDate: "2026-12-03",
       autoRenew: true,
     });
 
@@ -513,6 +518,14 @@ test("Direct-card subscriptions, custom products, all billing cycles, and multi-
     assert.equal(vm.renewals.some((r) => r.serviceId === "svc_payg"), false);
     assert.equal(vm.renewals[0].maintainerChannel, "direct");
     assert.match(vm.renewals[0].maintainerEmail, /Primary Visa 4242/);
+    // weekly: 12-03 + 7 days; quarterly: last paid 12-01 + 3 months on renewDay 12
+    assert.deepEqual(
+      vm.renewals.map((r) => [r.serviceId, r.renewsOn, r.daysUntil]),
+      [
+        ["svc_weekly", "2026-12-10", 3],
+        ["svc_direct_qtr", "2027-03-12", 95],
+      ],
+    );
 
     // Direct card aggregation
     assert.equal(vm.paymentCards.length, 1);

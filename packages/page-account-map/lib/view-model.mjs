@@ -53,6 +53,82 @@ export function daysUntilDayOfMonth(day, now = new Date()) {
   return Math.round((target.getTime() - today.getTime()) / 86400000);
 }
 
+function startOfLocalDay(d) {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+}
+
+function parseLocalDate(text) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(text || ""));
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function formatLocalDate(d) {
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+// 加 months 个月，日取 day（缺省为原日期的日），超过当月天数时取月末
+function addMonthsClamped(date, months, day = date.getDate()) {
+  const y = date.getFullYear();
+  const mo = date.getMonth() + months;
+  const last = new Date(y, mo + 1, 0).getDate();
+  return new Date(y, mo, Math.min(day, last));
+}
+
+const CYCLE_MONTHS = { quarterly: 3, yearly: 12 };
+
+/**
+ * 下一次续费：{ date: "YYYY-MM-DD", days } 或 null（不会续费或无法推算）。
+ * - 月付（以及没写结束日期的试用）按每月 renewDay 续费；
+ * - 季付、年付、周付以 nextRenewDate 为起点，没有时以最近一笔已付流水的日期加一个周期为起点，
+ *   再按周期往后推到今天或之后；季付、年付写了 renewDay 时取它作为当月的续费日；
+ * - 写了 nextRenewDate 的试用在那天转为付费，过期后不再推算；
+ * - 一次性和按量付费没有续费。
+ */
+export function nextRenewal(service, transactions = [], now = new Date()) {
+  const s = service;
+  if (s.status !== "active" || !s.autoRenew) return null;
+  const today = startOfLocalDay(now);
+  const result = (d) => ({ date: formatLocalDate(d), days: Math.round((d - today) / 86400000) });
+  const explicit = parseLocalDate(s.nextRenewDate);
+  const cycle = s.billingCycle;
+
+  if (cycle === "payg" || cycle === "one-time") return null;
+  if (cycle === "trial" && explicit) return explicit >= today ? result(explicit) : null;
+  if (cycle === "monthly" || cycle === "trial") {
+    if (!s.renewDay) return null;
+    const days = daysUntilDayOfMonth(s.renewDay, now);
+    if (days === null) return null;
+    return result(new Date(today.getFullYear(), today.getMonth(), today.getDate() + days));
+  }
+
+  const months = CYCLE_MONTHS[cycle];
+  if (!months && cycle !== "weekly") return null;
+  // day 单独记住：月末被截短（如 31 日落到 2 月 28 日）后，下一期仍回到原来的日
+  const step = (d, day) =>
+    months ? addMonthsClamped(d, months, day) : new Date(d.getFullYear(), d.getMonth(), d.getDate() + 7);
+
+  let anchor;
+  let day;
+  if (explicit) {
+    anchor = explicit;
+    day = explicit.getDate();
+  } else {
+    const lastPaid = transactions
+      .filter((t) => t.status === "paid")
+      .map((t) => parseLocalDate(t.date))
+      .filter(Boolean)
+      .sort((a, b) => b - a)[0];
+    if (!lastPaid) return null;
+    day = s.renewDay || lastPaid.getDate();
+    anchor = step(lastPaid, day);
+  }
+  for (let i = 0; anchor < today && i < 1000; i++) anchor = step(anchor, day);
+  return anchor < today ? null : result(anchor);
+}
+
 /**
  * 1-to-1 priority matching ensuring each live Magpie account matches at most one service:
  * 1) explicit magpieProvider + magpieUser
@@ -181,10 +257,12 @@ export function buildViewModel({ ledger, magpieLive, now = new Date(), onlyRoute
     const cards = (s.cardIds || []).map((id) => cardById.get(id)).filter(Boolean);
     const mCny = monthlyAmountCny(s, rates);
     const mDisplay = convertCurrency(mCny, "CNY", displayCurrency, rates) ?? 0;
-    const daysUntilRenew =
-      s.status === "active" && s.autoRenew && s.renewDay && s.billingCycle !== "payg"
-        ? daysUntilDayOfMonth(s.renewDay, now)
-        : null;
+    const renewal = nextRenewal(s, txs, now);
+    const daysUntilRenew = renewal ? renewal.days : null;
+    // 页面据此决定续费日显示成「每月 N 日」还是具体日期
+    const renewsMonthly =
+      Boolean(s.renewDay) &&
+      (s.billingCycle === "monthly" || (s.billingCycle === "trial" && !parseLocalDate(s.nextRenewDate)));
 
     let priceKind = "none";
     let priceText = "";
@@ -229,6 +307,8 @@ export function buildViewModel({ ledger, magpieLive, now = new Date(), onlyRoute
     return {
       ...s,
       daysUntilRenew,
+      renewsOn: renewal ? renewal.date : "",
+      renewsMonthly,
       priceKind,
       priceText,
       monthlyCny: Number(mCny.toFixed(2)),
@@ -247,8 +327,6 @@ export function buildViewModel({ ledger, magpieLive, now = new Date(), onlyRoute
             user: ma.user,
             alias: ma.alias,
             plan: ma.plan,
-            active: ma.active,
-            on: ma.on,
             asOf: ma.asOf,
             readAt: ma.readAt,
             readError: ma.readError,
@@ -454,7 +532,7 @@ export function buildViewModel({ ledger, magpieLive, now = new Date(), onlyRoute
 
   // 5. Renewal calendar
   const renewals = services
-    .filter((s) => s.status === "active" && s.autoRenew && s.renewDay && s.billingCycle !== "payg")
+    .filter((s) => s.daysUntilRenew !== null)
     .map((s) => {
       const m = s.maintainerId ? maintainers.find((x) => x.id === s.maintainerId) : null;
       const directCard = !m && s.cards?.length ? s.cards[0] : null;
@@ -466,6 +544,8 @@ export function buildViewModel({ ledger, magpieLive, now = new Date(), onlyRoute
         plan: s.plan,
         billingCycle: s.billingCycle,
         renewDay: s.renewDay,
+        renewsOn: s.renewsOn,
+        renewsMonthly: s.renewsMonthly,
         daysUntil: s.daysUntilRenew,
         price: s.price,
         currency: s.currency,
@@ -480,7 +560,7 @@ export function buildViewModel({ ledger, magpieLive, now = new Date(), onlyRoute
         magpieOnline: Boolean(s.magpie),
       };
     })
-    .sort((a, b) => (a.daysUntil ?? 99) - (b.daysUntil ?? 99) || a.renewDay - b.renewDay);
+    .sort((a, b) => a.daysUntil - b.daysUntil || a.renewsOn.localeCompare(b.renewsOn));
 
   // 6. Device inventory
   const visibleDeviceIds = routedScopeActive

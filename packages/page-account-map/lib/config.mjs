@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, rename, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -50,7 +50,9 @@ export function resolveMagpieConfigDir(pluginRoot, optionsConfigDir) {
   return path.join(os.homedir(), ".config", "magpie");
 }
 
-export function resolveGatewayUrl(optionsGateway) {
+// 网关地址只认显式传入的值和 Magpie 宿主设置的 MAGPIE_ADDR。GATEWAY 这类通用环境变量
+// 由命令行单独运行的入口（server.mjs 末尾）读取后显式传入，插件宿主里不读。
+export function resolveGatewayUrl(explicitGateway) {
   const candidates = [];
   const push = (v) => {
     const text = String(v || "").trim().replace(/\/+$/, "");
@@ -58,9 +60,7 @@ export function resolveGatewayUrl(optionsGateway) {
       candidates.push(text);
     }
   };
-  push(optionsGateway);
-  push(process.env.GATEWAY);
-  push(process.env.MAGPIE_GATEWAY);
+  push(explicitGateway);
   if (process.env.MAGPIE_ADDR) {
     const addr = String(process.env.MAGPIE_ADDR)
       .trim()
@@ -75,15 +75,6 @@ export function resolveGatewayUrl(optionsGateway) {
 
 export function pluginDataDir(configDir) {
   return path.join(configDir, "magpie-account-map");
-}
-
-export async function readJsonFile(filePath, fallback = null) {
-  try {
-    const raw = await readFile(filePath, "utf8");
-    return JSON.parse(raw);
-  } catch {
-    return fallback;
-  }
 }
 
 const writeQueues = new Map();
