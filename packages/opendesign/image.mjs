@@ -7,6 +7,9 @@
 // committed asset IDs, and polled until the async task has image assets.
 
 import { randomUUID } from "node:crypto"
+import { readFileSync, statSync } from "node:fs"
+import { homedir } from "node:os"
+import { join } from "node:path"
 import {
   catalogRows,
   errorJSON,
@@ -31,8 +34,23 @@ const MAX_REDIRECTS = 5
 const COMPLETED = new Set(["succeeded", "success", "completed", "done"])
 const FAILED = new Set(["failed", "error", "cancelled", "canceled", "expired"])
 const RUNNING = new Set(["running", "processing", "in_progress", "generating"])
-const DEFAULT_BUDGET = 50_000
+// How long an edit may take from this adapter's first step (reference
+// uploads included) until it gives up polling and answers 504 "submitted
+// and may still finish". Seedream edits routinely need 40-50s, so the old
+// 50s budget cut them off. Magpie core waits Settings' Image generation
+// timeout (imageTimeout, minutes: 5 when 0, at most 60) for a drawing, so
+// the budget follows it, less a margin so this adapter's own 504 with the
+// task id comes back before core gives up. When settings.json can't be
+// read, OPENDESIGN_EDIT_BUDGET_MS (milliseconds) is used, else 270s.
+const DEFAULT_BUDGET = 270_000
+const BUDGET_MARGIN = 30_000
+const BUDGET_LEAST = 10_000
+const CORE_IMAGE_TIMEOUT_DEFAULT = 5
+const CORE_IMAGE_TIMEOUT_MOST = 60
+const BUDGET_ENV = "OPENDESIGN_EDIT_BUDGET_MS"
 const POLL_DELAYS = [1000, 2000, 4000]
+// no gap between two polls of an edit task is longer than this
+const MAX_POLL_GAP = 5_000
 const COST = { input: 0, output: 0, cache: { read: 0, write: 0 } }
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/
 const BAD_IMAGE = "reference image must be a JPEG, PNG or WebP data: URL or uploaded file"
@@ -831,6 +849,46 @@ async function downloadAsset(url, fetch, signal, maxAsset) {
   return { bytes: Buffer.concat(chunks), contentType: normalMime(res.headers.get("content-type")) }
 }
 
+function settingsFile() {
+  const xdg = process.env.XDG_CONFIG_HOME
+  if (xdg && xdg.startsWith("/")) return join(xdg, "magpie", "settings.json")
+  return join(homedir(), ".config", "magpie", "settings.json")
+}
+
+// coreImageWaitMs is magpie's Image generation timeout in milliseconds,
+// read from settings.json as core's Settings.ImageWait reads it, or null
+// when the file can't be read or isn't JSON.
+let settingsMemo = { file: "", stamp: "", minutes: null }
+function coreImageWaitMs(file = settingsFile()) {
+  let stamp
+  try {
+    const st = statSync(file)
+    stamp = `${st.mtimeMs}:${st.size}`
+  } catch {
+    return null
+  }
+  if (settingsMemo.file !== file || settingsMemo.stamp !== stamp) {
+    let minutes = null
+    try {
+      const parsed = JSON.parse(readFileSync(file, "utf8"))
+      const m = Number(parsed?.imageTimeout)
+      minutes = Number.isFinite(m) && m >= 1 ? Math.min(Math.floor(m), CORE_IMAGE_TIMEOUT_MOST) : CORE_IMAGE_TIMEOUT_DEFAULT
+    } catch {
+      minutes = null
+    }
+    settingsMemo = { file, stamp, minutes }
+  }
+  return settingsMemo.minutes === null ? null : settingsMemo.minutes * 60_000
+}
+
+export function editBudgetMs({ env = process.env, coreWaitMs = coreImageWaitMs } = {}) {
+  const core = coreWaitMs()
+  if (core !== null && core !== undefined) return Math.max(BUDGET_LEAST, core - BUDGET_MARGIN)
+  const fromEnv = Number(String(env?.[BUDGET_ENV] ?? "").trim())
+  if (Number.isFinite(fromEnv) && fromEnv > 0) return fromEnv
+  return DEFAULT_BUDGET
+}
+
 async function createEdit(input, send, { credential, fetch, signal, idempotencyKey, retryDelay, budget, now, sleep: nap, maxImage, maxAsset, pollDelays }) {
   const body = input.value
   const model = text(field(body.model))
@@ -919,7 +977,7 @@ async function createEdit(input, send, { credential, fetch, signal, idempotencyK
       }
       return json({ created: timestamp(body), data: urls.map((url) => ({ url })) })
     }
-    const wait = pollDelays[Math.min(index, pollDelays.length - 1)]
+    const wait = Math.min(MAX_POLL_GAP, pollDelays[Math.min(index, pollDelays.length - 1)])
     index++
     if (now() + wait >= budget) throw fail(504, `OpenDesign edit was submitted and may still finish. Task ID ${task}. Retrying may create another edit.`, { task })
     await nap(wait, signal)
@@ -948,7 +1006,7 @@ export async function handleImageFetch(url, { method = "GET", body, headers, sig
   fetch = globalThis.fetch,
   idempotencyKey,
   retryDelay = 1000,
-  budgetMs = DEFAULT_BUDGET,
+  budgetMs,
   now = () => Date.now(),
   sleep: nap = sleep,
   pollDelays = POLL_DELAYS,
@@ -974,7 +1032,7 @@ export async function handleImageFetch(url, { method = "GET", body, headers, sig
       signal,
       idempotencyKey,
       retryDelay,
-      budget: now() + budgetMs,
+      budget: now() + (budgetMs ?? editBudgetMs()),
       now,
       sleep: nap,
       maxAsset: limits.maxAssetBytes ?? MAX_ASSET,

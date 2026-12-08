@@ -275,6 +275,14 @@ network error, returns 502 with the task id and says the edit was submitted
 and may still finish; the adapter never submits it again. A validation error
 before submission keeps the upstream status.
 
+The adapter polls the edit task for magpie's Image generation timeout
+(`imageTimeout` in settings.json, minutes; 5 when unset, at most 60) less
+30 seconds, so its own 504 with the task id arrives before magpie stops
+waiting. When settings.json can't be read, `OPENDESIGN_EDIT_BUDGET_MS`
+(milliseconds) sets the budget, else it is 270 seconds. Polls are never more
+than 5 seconds apart. When that budget runs out the answer is 504
+`OpenDesign edit was submitted and may still finish. Task ID …`.
+
 Geometry is sent upstream as the nested `output:{aspect_ratio,resolution}`
 object for every model that publishes edit profiles. A public caller puts a
 pixel size, ratio or tier in `size`; a direct caller may also use `ratio`,

@@ -1448,3 +1448,83 @@ test("an unprefixed runtime key is scrubbed from upstream errors", async () => {
   expect(message).toContain("[secret]")
   expect(message).not.toContain(opaque)
 })
+
+test("the edit budget follows magpie's imageTimeout, then the env override, then 270s", async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  const { editBudgetMs } = await import("./image.mjs")
+  expect(editBudgetMs({ coreWaitMs: () => 5 * 60_000, env: {} })).toBe(270_000)
+  expect(editBudgetMs({ coreWaitMs: () => 10 * 60_000, env: { OPENDESIGN_EDIT_BUDGET_MS: "60000" } })).toBe(570_000)
+  expect(editBudgetMs({ coreWaitMs: () => 60_000, env: {} })).toBe(30_000)
+  expect(editBudgetMs({ coreWaitMs: () => null, env: { OPENDESIGN_EDIT_BUDGET_MS: "120000" } })).toBe(120_000)
+  expect(editBudgetMs({ coreWaitMs: () => null, env: { OPENDESIGN_EDIT_BUDGET_MS: "nope" } })).toBe(270_000)
+  expect(editBudgetMs({ coreWaitMs: () => null, env: {} })).toBe(270_000)
+
+  const dir = mkdtempSync(join(tmpdir(), "od-budget-"))
+  const saved = process.env.XDG_CONFIG_HOME
+  const savedEnv = process.env.OPENDESIGN_EDIT_BUDGET_MS
+  try {
+    const { mkdirSync } = await import("node:fs")
+    mkdirSync(join(dir, "magpie"))
+    process.env.XDG_CONFIG_HOME = dir
+    delete process.env.OPENDESIGN_EDIT_BUDGET_MS
+    // no settings.json: the env override, else 270s
+    process.env.OPENDESIGN_EDIT_BUDGET_MS = "90000"
+    expect(editBudgetMs()).toBe(90_000)
+    delete process.env.OPENDESIGN_EDIT_BUDGET_MS
+    expect(editBudgetMs()).toBe(270_000)
+    // settings.json without imageTimeout: core's default 5 minutes, less 30s
+    writeFileSync(join(dir, "magpie", "settings.json"), JSON.stringify({}))
+    expect(editBudgetMs()).toBe(270_000)
+    writeFileSync(join(dir, "magpie", "settings.json"), JSON.stringify({ imageTimeout: 8 }))
+    expect(editBudgetMs()).toBe(450_000)
+    writeFileSync(join(dir, "magpie", "settings.json"), JSON.stringify({ imageTimeout: 500 }))
+    expect(editBudgetMs()).toBe(60 * 60_000 - 30_000)
+    writeFileSync(join(dir, "magpie", "settings.json"), "{not json")
+    process.env.OPENDESIGN_EDIT_BUDGET_MS = "100000"
+    expect(editBudgetMs()).toBe(100_000)
+  } finally {
+    if (saved === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = saved
+    if (savedEnv === undefined) delete process.env.OPENDESIGN_EDIT_BUDGET_MS; else process.env.OPENDESIGN_EDIT_BUDGET_MS = savedEnv
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("an edit still running past the resolved budget gets the 504 with its task id, and polls are at most 5s apart", async () => {
+  const saved = process.env.XDG_CONFIG_HOME
+  const { mkdtempSync, rmSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  const dir = mkdtempSync(join(tmpdir(), "od-budget-"))
+  process.env.XDG_CONFIG_HOME = dir // no settings.json
+  const savedEnv = process.env.OPENDESIGN_EDIT_BUDGET_MS
+  delete process.env.OPENDESIGN_EDIT_BUDGET_MS
+  try {
+    let clock = 0
+    const pollAt = []
+    const api = fakeImageApi((call) => {
+      if (call.url.endsWith("/uploads")) return reply({ asset_id: "a1", upload_url: "https://upload.example/a1" }, 201)
+      if (call.url.startsWith("https://upload.example/")) return reply("")
+      if (call.url.endsWith("/commit")) return reply({})
+      if (call.url.endsWith("/images/edits")) return reply({ task_id: "slow_task" }, 202)
+      pollAt.push(clock)
+      return reply({ status: "running" }, 200)
+    })
+    const res = await handleImageFetch(`${pluginImages}/edits`, request(editBody()), {
+      key: "sk-test", fetch: api.fetch, idempotencyKey: "k", retryDelay: 0,
+      pollDelays: [1000, 2000, 60_000],
+      now: () => clock,
+      sleep: async (ms) => { clock += ms },
+    })
+    expect(res.status).toBe(504)
+    expect(await res.text()).toMatch(/slow_task.*may still finish|may still finish.*slow_task/)
+    expect(clock).toBeGreaterThan(240_000)
+    expect(clock).toBeLessThanOrEqual(270_000)
+    for (let i = 1; i < pollAt.length; i++) expect(pollAt[i] - pollAt[i - 1]).toBeLessThanOrEqual(5_000)
+  } finally {
+    if (saved === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = saved
+    if (savedEnv === undefined) delete process.env.OPENDESIGN_EDIT_BUDGET_MS; else process.env.OPENDESIGN_EDIT_BUDGET_MS = savedEnv
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
