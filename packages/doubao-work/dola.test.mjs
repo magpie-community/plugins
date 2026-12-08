@@ -79,6 +79,49 @@ test("the two windows are told apart by their own scheme", () => {
 
 // ---- one driver, one window each ---------------------------------------
 
+// pagesOf is a fake DevTools list and the openPage a driver is given: it
+// says which targets the driver's own match takes, and gives back the one
+// that matched (a driver whose match takes none has no window, and says so).
+function pagesOf(urls) {
+  const pages = urls.map((url) => ({ url }))
+  const page = { closed: false }
+  const opened = []
+  const openPage = async (port, match) => {
+    opened.push(pages.map((p) => match(p)))
+    return pages.some((p) => match(p)) ? page : null
+  }
+  return { opened, openPage, page }
+}
+
+test("a Dola driver takes Dola's window and leaves a 豆包 one alone", async () => {
+  const { opened, openPage, page } = pagesOf(["doubao://doubao-chat/chat", "dola://dola-chat/chat", "https://www.dola.com/chat"])
+  const d = new Doubao({ provider: "dola-work", app: { start: async () => 9000, dataDir: "" }, openPage })
+  expect(await d.connect()).toBe(page)
+  expect(opened[0]).toEqual([false, true, false])
+})
+
+test("and a 豆包工作 driver takes its own window, not Dola's", async () => {
+  const { opened, openPage, page } = pagesOf(["dola://dola-chat/chat", "doubaowork://doubaowork-chat/chat", "doubao://doubao-chat/chat"])
+  const d = new Doubao({ app: { start: async () => 9000, dataDir: "" }, openPage })
+  expect(await d.connect()).toBe(page)
+  expect(opened[0]).toEqual([false, true, true])
+  // a window of the other provider alone is no window: the plugin says so
+  const only = pagesOf(["dola://dola-chat/chat"])
+  const other = new Doubao({ app: { start: async () => 9000, dataDir: "" }, openPage: only.openPage })
+  await expect(other.connect()).rejects.toMatchObject({ code: "doubao_no_window" })
+})
+
+test("each provider's own copy of the app owns only its own window", () => {
+  // the App a provider picks is given its own match: a Dola window counts
+  // as this copy's, 豆包's does not, and the other way round
+  const dola = new Doubao({ provider: "dola-work", pick: () => ({ binary: "/Applications/Cici.app/Contents/MacOS/Cici", dataDir: "/tmp/dola-work" }) })
+  expect(dola.app.owns([{ url: "dola://dola-chat/chat" }])).toBe(true)
+  expect(dola.app.owns([{ url: "doubao://doubao-chat/chat" }])).toBe(false)
+  const work = new Doubao({ provider: "doubao-work", pick: () => ({ binary: "/Applications/DoubaoWork.app/Contents/MacOS/DoubaoWork", dataDir: "/tmp/doubao-work" }) })
+  expect(work.app.owns([{ url: "doubaowork://doubaowork-chat/chat" }])).toBe(true)
+  expect(work.app.owns([{ url: "dola://dola-chat/chat" }])).toBe(false)
+})
+
 test("the app is picked on first use, not when the provider is created", () => {
   // loading the plugin reads the list (config, models): an app the user
   // never asked for is not looked up in the system for that
