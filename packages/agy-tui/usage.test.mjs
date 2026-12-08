@@ -3,6 +3,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { AgyTuiPlugin, tokenFile } from "./index.mjs"
+import { agyRefusal } from "./usage-report.mjs"
 
 // The account's quota, as agy's own `agy usage` tells it, read as the
 // agy-cli plugin reads it. A fake agy: no agy is run and nothing reaches
@@ -183,4 +184,12 @@ describe.skipIf(process.platform === "win32")("the account's quota, as `agy usag
     said({ stdout: JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups: [{ name: "Gemini Models", buckets: [{ id: "g", window: "weekly" }] }] } } }) })
     expect(await usage()).toMatchObject({ windows: [], signIn: "kept", error: expect.stringMatching(/Limits not available/) })
   })
+})
+
+// #2171: Google goes by where the request arrives from, so outside a served
+// region the way through is a proxy in one, not only turning a VPN off.
+test("agyRefusal: a region refusal names a proxy in a served region as the way through", () => {
+  const said = agyRefusal("Error: Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location.")
+  expect(said).toContain("not currently available in your location")
+  expect(said).toMatch(/where the request reaches it from: send agy through a VPN or proxy in a region Google serves, or turn off one that puts you in a region it doesn't/)
 })

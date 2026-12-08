@@ -4614,7 +4614,7 @@ class Proc {
       : "api_error"
     // Google's region refusal (solarwind0, #1416): said with what to do
     const region = /\bUser location is not supported\b/i.test(notice)
-      ? " — Antigravity isn't offered in every region: turn off a VPN or proxy that puts you in another one" : ""
+      ? " — Antigravity isn't offered in every region, and Google goes by where the request reaches it from: send agy through a VPN or proxy in a region Google serves, or turn off one that puts you in a region it doesn't" : ""
     const error = new AgentTurnError(`agy bridge: agy stopped the turn because of an error: ${notice}${region}`, kind)
     if (code >= 400 && code < 600) error.httpStatus = code
     return error

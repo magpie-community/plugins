@@ -870,7 +870,7 @@ test("plugins#2093, #2097: agy's ending notices fail the turn as agy-cli fails t
   expect(bare.retryAfter).toBeUndefined()
   const region = of("⚠ FAILED_PRECONDITION (code 400): User location is not supported for the API use.")
   expect(region).toMatchObject({ status: 400, kind: "invalid_request_error" })
-  expect(region.message).toMatch(/turn off a VPN or proxy/)
+  expect(region.message).toMatch(/a VPN or proxy in a region Google serves, or turn off one that puts you in a region it doesn't/)
   const license = of("⚠ PERMISSION_DENIED (code 403): You do not have a valid license of this product. Please contact your administrator to request a license. (#3501)")
   expect(license).toMatchObject({ status: 403, kind: "permission_error", noRetry: true })
   expect(license.message).toContain("#3501")
