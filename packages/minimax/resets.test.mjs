@@ -160,6 +160,44 @@ test("each outcome MiniMax names is said, and only SUCCESS and REPLAYED pass", a
   await expect(run()).rejects.toThrow("reset: HTTP 502")
 })
 
+test("an unknown card status leaves the count out and is not used", async () => {
+  f = fakeMiniMax()
+  account(f)
+  const later = Date.now() + 10 * day
+  f.route("GET /backend/account/reset_card/list", () => json({
+    cards: [card("a", later, { status: 1 }), card("b", later, { status: 2 })],
+    total: 2, base_resp: ok,
+  }))
+  f.route("POST /backend/account/reset_card/use", () => json({ outcome: "SUCCESS", base_resp: ok }))
+  const hooks = await MiniMaxCodeAuthPlugin({ client: {}, magpie: { cardActions: true } })
+  const u = await hooks.auth.usage(async () => auth)
+  expect(u.resets).toBeUndefined()
+  expect(u.actions).toBeUndefined()
+  expect(u.plan).toBe("Token Plan Plus")
+  expect(u.error).toBeUndefined()
+  expect(u.windows.length).toBeGreaterThan(0)
+  await expect(_internal.resetCards(_internal.SITES["minimax-code"], "tok", "grp-7"))
+    .rejects.toThrow(/status this plugin does not know/)
+  await expect(hooks.auth.action(async () => auth, {}, { id: "reset" }))
+    .rejects.toThrow(/status this plugin does not know/)
+  expect(f.seen.some((r) => r.path.endsWith("/use"))).toBe(false)
+  // a spent word is skipped; mixed none + unknown still fails the whole list
+  f.route("GET /backend/account/reset_card/list", () => json({
+    cards: [card("ok", later), card("unk", later, { status: "available" })],
+    total: 2, base_resp: ok,
+  }))
+  expect((await hooks.auth.usage(async () => auth)).resets).toBeUndefined()
+  f.route("GET /backend/account/reset_card/list", () => json({
+    cards: [card("used", later, { status: "used" }), card("ok", later)],
+    total: 2, base_resp: ok,
+  }))
+  expect((await hooks.auth.usage(async () => auth)).resets).toEqual({
+    count: 1,
+    until: new Date(later).toISOString(),
+    each: [{ until: new Date(later).toISOString() }],
+  })
+})
+
 test("with no reset left, no plan or another id, nothing is used", async () => {
   f = fakeMiniMax()
   account(f)

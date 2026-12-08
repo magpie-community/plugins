@@ -768,6 +768,21 @@ async function planTitle(site, access, group) {
 const RESET_PAGE = 20
 const RESET_PAGES = 5
 
+// cardState is "spent", "unknown", or "" (no status: still listed if
+// unexpired). Known spent words only; a numeric status such as 1 or 2,
+// or a word like "available", is unknown. Until a real list reply shows
+// which values mean available, an unexpired unknown card fails the read
+// so the card does not show a made-up 0 or a too-low count, and useReset
+// does not pick it.
+function cardState(raw) {
+  const v = raw?.status ?? raw?.state ?? raw?.card_status ?? raw?.cardStatus
+  if (v === undefined || v === null || v === "") return ""
+  const s = String(v).trim().toLowerCase()
+  if (!s) return ""
+  if (/^(used|spent|expired|invalid|unavailable|consumed)$/.test(s)) return "spent"
+  return "unknown"
+}
+
 // resetCards is the account's cards that can still be used, the one that
 // runs out first first.
 async function resetCards(site, access, group, now = Date.now()) {
@@ -784,9 +799,16 @@ async function resetCards(site, access, group, now = Date.now()) {
     out.push(...cards)
     if (!cards.length || out.length >= (num(body?.total) ?? 0)) break
   }
-  return out
-    .filter((c) => obj(c) && c.source_type != null && c.out_biz_no != null && num(c.expire_time) > now)
-    .sort((a, b) => num(a.expire_time) - num(b.expire_time))
+  const live = []
+  for (const c of out) {
+    if (!obj(c) || c.source_type == null || c.out_biz_no == null) continue
+    if (!(num(c.expire_time) > now)) continue
+    const state = cardState(c)
+    if (state === "spent") continue
+    if (state === "unknown") throw new Error("reset cards: a status this plugin does not know")
+    live.push(c)
+  }
+  return live.sort((a, b) => num(a.expire_time) - num(b.expire_time))
 }
 
 // baseOk throws when a console reply's base_resp says it failed.

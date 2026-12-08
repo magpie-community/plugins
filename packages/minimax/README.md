@@ -289,7 +289,10 @@ lengthen the subscription or add credits, and it can't be undone.
 
 - They are listed as the console and MiniMax Code list them
   (`/backend/account/reset_card/list`, with the plan's group). A list that
-  can't be read shows no count and leaves the rest of the card alone.
+  can't be read shows no count and leaves the rest of the card alone. A
+  status the plugin does not know leaves the count out, too, rather than a
+  made-up 0 or a partial tally, and is never used. None left is omitted
+  rather than `{ count: 0 }`.
 - In magpie the card has a *Use a reset* button. After the user confirms,
   it uses the reset that runs out first (`/backend/account/reset_card/use`,
   with the card's own `source_type` and `out_biz_no`), and says what MiniMax
