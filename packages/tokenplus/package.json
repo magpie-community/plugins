@@ -1,0 +1,33 @@
+{
+  "name": "@magpie-community/opencode-tokenplus-auth",
+  "version": "0.1.0",
+  "description": "TokenPlus (tokenplus.cn) project API keys in OpenCode and magpie: live model discovery, signed Chat Completions, Responses and Anthropic Messages requests, and an optional browser sign-in that shows cash, voucher-aware credit and the remaining percentage.",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": { ".": "./opencode2.mjs" },
+  "files": [
+    "index.mjs",
+    "balance.mjs",
+    "browser.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": ["opencode", "opencode-plugin", "magpie", "tokenplus", "tokenplus-cn"],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/magpie-community/plugins",
+    "directory": "packages/tokenplus"
+  },
+  "scripts": { "test": "bun test" },
+  "magpie": {
+    "icon": "https://www.tokenplus.cn/tokenplus-favicon.ico",
+    "name": "TokenPlus",
+    "summary": {
+      "en": "TokenPlus project API keys: live model discovery, signed Chat, Responses and Messages requests, and an optional browser sign-in showing cash, voucher-aware credit and the remaining percentage.",
+      "zh": "TokenPlus 项目 API Key 接入：实时发现模型，签名转发 Chat/Responses/Messages，可选浏览器登录显示现金、含代金券的有效额度与总额度剩余百分比。"
+    }
+  }
+}
