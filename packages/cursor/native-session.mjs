@@ -513,6 +513,7 @@ export class WireTrace {
     if (!dir && !search) return null
     const t = new WireTrace(dir || search, meta)
     t.failures = !!dir
+    t.traceSearches = !!search
     return t
   }
   constructor(dir, meta = {}) {
@@ -524,15 +525,16 @@ export class WireTrace {
     this.head = []
     this.tail = []
     this.dropped = 0
-    // failures: a failed Run is saved (Wire trace on); searched: Cursor
-    // asked this Run to search the web (the web-search test switch)
+    // failures: a failed Run is saved (Wire trace on); traceSearches: a Run
+    // that searched is saved whether it worked or not (web_search_test on)
     this.failures = true
+    this.traceSearches = false
     this.searched = false
   }
-  // searchAsked notes that Cursor asked to search: the Run is saved however
-  // it ends (plugins#635)
+  // searchAsked notes that Cursor asked to search; when traceSearches is on,
+  // the Run is saved however it ends (plugins#635)
   searchAsked() {
-    this.searched = true
+    if (this.traceSearches) this.searched = true
     this.event("web search")
   }
   push(entry) {
@@ -1496,7 +1498,7 @@ export class NativeSessionPool {
     for (const [id, at] of entry.blobs) blobs.set(id, this.blobPool.get(at).buf)
     return { entry: { ...entry, blobs, kept: entry }, message: found.message }
   }
-  create(prepared, resolution, wire) {
+  create(prepared, resolution, wire, opts) {
     if (prepared.fallback || prepared.selected && this.selectors.has(prepared.account + ":" + prepared.selector)) return null
     const crowded = () => this.entries.size >= this.limits.perProcess || [...this.entries].filter((e) => e.account === prepared.account).length >= this.limits.perAccount
     while (crowded()) {
@@ -1507,7 +1509,7 @@ export class NativeSessionPool {
     }
     const from = this.take(prepared, resolution)
     let owner
-    try { owner = new NativeSession(this, prepared, resolution, wire) }
+    try { owner = new NativeSession(this, prepared, resolution, wire, opts) }
     catch (e) {
       if (!(e instanceof NativeSessionError)) throw e
       return null
@@ -1580,7 +1582,7 @@ export class NativeSessionPool {
 }
 
 class NativeSession {
-  constructor(pool, prepared, resolution, wire) {
+  constructor(pool, prepared, resolution, wire, { search = false, searchTrace = "" } = {}) {
     Object.assign(this, prepared)
     this.pool = pool
     this.limits = pool.limits
@@ -1612,9 +1614,11 @@ class NativeSession {
     this.segment = new Segment(this, prepared.chat)
     this.retain(bytes(prepared.chat))
     this.expireIn(this.limits.lifetime)
-    // the web-search test switch, as it is at the Run's start (plugins#635)
-    this.search = webSearchDir()
-    this.quiet = new Quiet(this.limits, (e) => this.fail(e), { path: "native", model: resolution?.id, search: this.search })
+    // whether this Run lets Cursor's own web search/fetch through, and the
+    // optional folder to trace Runs that searched (plugins#635, magpie#9027);
+    // defaults to off when omitted
+    this.search = !!search
+    this.quiet = new Quiet(this.limits, (e) => this.fail(e), { path: "native", model: resolution?.id, search: searchTrace ? String(searchTrace) : "" })
     this.quiet.nextStep(this.steps)
   }
   // the account's conversation, session and model, for stepScale

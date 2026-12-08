@@ -473,20 +473,31 @@ an email, id or token taken out. Look the file over before you attach it.
 
 Turn it off again when you're done.
 
-### Cursor web search (test, #635)
+### Cursor web search (#635, yetone/magpie#9027)
+
+On magpie v0.1.5888 or later (`magpie.chatSearches`), the `config` hook
+declares `searches: true` so magpie stops adding its own stand-in `web_search`
+tool beside Cursor's and passes a client's web search on as
+`web_search_options` or a `web_search*` tool. Each Run then allows Cursor's
+own web search and web fetch (`web_search_tool_call` and
+`web_fetch_tool_call`) only when the request carries a non-null
+`web_search_options` or a `web_search*` tool type (function tools named
+`web_search` or `magpie_web_search` do not enable it, so magpie's "Search
+for every model" can still take over). Cursor's other tools stay refused, and
+writes carrying a search's or fetch's call id are declined with
+`WriteResult.rejected` so Cursor returns the inline results without writing
+files or referencing local spill paths. Cursor runs these searches and
+fetches inside its own Run; they are not reported back to the client and
+are not counted in usage.
 
 **Cursor web search (test)** under **Plugin options** (`"web_search_test":
-true`) is off by default. It is a test for
-[#635](https://github.com/magpie-community/plugins/issues/635). When on,
-Cursor may search the web and fetch web pages itself (`web_search_tool_call`
-and `web_fetch_tool_call`): magpie approves each search or fetch Cursor asks
-for, as cursor-agent does when it auto-approves, and declines writes carrying
-a search's or fetch's call id with `WriteResult.rejected` so Cursor returns
-the inline results without writing files or referencing local spill paths.
-Cursor's other tools stay refused. Every request in which Cursor asked to
-search or fetch saves its trace in `cursor-traces`, whether it worked or
-failed. The trace is the same shape as a Wire trace's, with no search terms,
-URLs, or results in it.
+true`) is off by default. On magpie v0.1.5888+ it only saves a trace in
+`cursor-traces` for every Run in which Cursor searched or fetched (whether it
+worked or failed, with no search terms, URLs, or results in it); it no longer
+enables search on requests that did not ask for it. On older magpie without
+`chatSearches`, it keeps the earlier test behavior for
+[#635](https://github.com/magpie-community/plugins/issues/635): turns Cursor's
+web search and fetch on for every Run and saves their traces.
 
 Sign in to the Cursor account linked in Grok Bot. A linked SuperGrok
 subscription grants Bot access without a paid Cursor plan; see
@@ -574,8 +585,10 @@ without magpie, there are no plugin options, so it stays off.
 
 ## Not included
 
-- Web search and web fetch: Cursor's own web search and fetch are refused
-  like its other tools, except under the Cursor web search test switch above.
+- Web search and web fetch on OpenCode or older magpie without `chatSearches`:
+  Cursor's own web search and fetch are refused like its other tools, except
+  under the Cursor web search test switch above. On magpie v0.1.5888+, they
+  follow each request's web search request.
 - Switching between several accounts. OpenCode keeps one sign-in per
   provider.
 - The Responses and Messages APIs: only chat completions are answered.
