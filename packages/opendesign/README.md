@@ -415,6 +415,49 @@ WSL, because the record lives in one user's own directory. The file holds no
 plain key: the account names, the card, workspace and operation ids, and the
 first 16 hex digits of a hash.
 
+### Invite rewards
+
+A reward is not a card yet. A reward that is pending, or held for review, is
+visible only in the invite campaign's own ledger
+(`GET /api/v1/referrals/me/records?limit=20`, at the control key): the reset-card
+tab lists issued cards only, so nothing there says a reward is on its way. The
+plugin reads that ledger best effort, with a budget of its own of 8 seconds and
+beside the card read, so a ledger that never answers does not hold the allowance
+card up. A ledger that cannot be read leaves the rewards out — never an error on
+the allowance card, and never an empty list, which would say the account is owed
+nothing. An account that has invited nobody is a reading, and says so with an
+empty list.
+
+Only the two open states are shown: `pending` and `review`. A record that either
+`status` or `rewardState` calls open is open, because which of the two the vendor
+keeps current is not documented, and a reward shown late is a reward the reader
+was told nothing about. A reward that has been issued is a card in the tab above,
+so it is not repeated here. The two shapes the ledger answers with — the invites
+the account sent (`items`) and the reward it is owed as somebody's invitee
+(`myInviteeReward`) — are one list: the same record can be in both (measured
+2026-12-07), so it is counted once, by its id when the vendor gives one and
+otherwise by the state and due instant the two sides share. The label is the
+other person's name, so it is shown cut down to its first and last character
+(`qian_jia` becomes `q***a`); a label the vendor already cuts down is left as it
+is.
+
+The count on the card is the spendable cards only — a pending reward is not a
+card, and counting it would offer one that does not exist. A front end that draws
+its own card gets the same facts structurally under `usage.resets`:
+
+* `count` is the spendable cards and `until` the expiry of the soonest;
+* `each` is one entry per spendable card, soonest expiry first, as
+  `{ id, until?, label? }` — `id` is the card a use action is bound to;
+* `rewards` is `{ status, dueAt?, label? }` per open reward, soonest due first,
+  absent when the ledger could not be read.
+
+A card action also carries `kind`: `"reset"` for one that spends a card,
+`"settle"` for one that only settles a spend whose answer was lost, and nothing
+for the page action, which spends nothing. A front end that showed the spend
+sentence for a settle would promise a card it will not spend. When the card read
+itself failed, `resets` is absent altogether, as before: a failed read must not
+look like an empty account, and that includes its rewards.
+
 ## 中文
 
 重置卡可以清空一次 Design Plan 的用量窗口，具体清了哪几个由接口返回的
@@ -511,3 +554,27 @@ magpie quota action opendesign/<账号> <那个 id>   # 这个供应商下有多
 
 
 另有一条已知限制，它会真的多花一张卡。记录是按「这次登录有哪几个名字」去找的，而粘贴的控制密钥只有它自己的哈希当名字。同一个 OpenDesign 账号先用 OAuth 登录（有邮箱或账号 id），再用另一把控制密钥登进第二个 magpie 账号，两边名字没有交集——在一边丢了答复的那一笔，另一边看不见，点下去就花掉下一张。换一个操作系统用户、换一个 home 目录、或者走 WSL，也是同一个盲区，因为记录只存在某个用户自己的目录里。文件里没有任何明文密钥：存的是账号名、卡号、工作区号、操作号，以及一段哈希的前 16 位。
+
+邀请奖励还不是卡。待发放（`pending`）或审核中（`review`）的那一笔只在邀请活动自己的
+账本里（`GET /api/v1/referrals/me/records?limit=20`，用控制密钥读）：「可用」tab 只列
+已经发出的卡，所以那里看不到还在路上的奖励。这个读是尽力而为，和读卡并行，自己只有
+8 秒预算：读失败就整个不显示奖励——不会在额度卡上多出一条报错，也不会显示成空列表，
+因为空列表等于说「这个账号没有被欠奖励」。确实没有奖励是一次成功的读，会照实显示为
+空。
+
+只显示两种未完成状态：`pending` 和 `review`；`status` 和 `rewardState` 哪个说未完成就
+算未完成，因为厂商到底以哪个字段为准没有文档，而奖励显示晚了等于没告诉用户。已经发出
+的奖励就是上面那张卡，这里不重复。账本的两个形状——自己发出去的邀请（`items`）和作为
+被邀请人该得的那笔（`myInviteeReward`）——合成一份列表：同一条记录可能两边都出现
+（2026-12-07 实测），所以只算一次；有 id 按 id 认，没有 id 按两边共有的状态和到期时刻
+认。标签是别人的名字，所以只留首尾两字符（`qian_jia` 显示成 `q***a`），厂商自己已经
+打了码的标签原样保留。
+
+给前端的数据结构：`resets.count` 只数能花的卡，待发放的奖励不算——算进去会让人去点一张
+还不存在的卡。`resets.until` 是最早到期那张卡的到期时间；`resets.each` 是每张能花的卡
+（`{ id, until?, label? }`，最早到期在前，`id` 就是花卡操作绑定的那张）；
+`resets.rewards` 是每条未完成的奖励（`{ status, dueAt?, label? }`，最早到期在前），
+账本读失败时这个字段整个不存在。读卡本身失败时 `resets` 仍然整个不出现，和原来一样：
+读失败不能看起来像「确实没有」，奖励也不例外。卡片操作多了 `kind`：花卡的是 `"reset"`，
+只结算上一笔的是 `"settle"`，打开页面那个没有 `kind`，因为它不花任何卡。把 settle 当
+成花卡展示，会让前端承诺一次它并不会做的花卡。
