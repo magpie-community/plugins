@@ -61,14 +61,15 @@ const MODELS_PATH = "/algo/api/v2/model/list?Encode=1"
 // talks through — the worker runtime bundled in the app — because the
 // envelope also says Cosy-ClientType: 10 (desktop) and carries that app's
 // machine identity; the CLI's channel publishes a different, later number
-// that no desktop build runs. Taken from app 0.5.20 (both feeds, Qoder
-// and Qoder CN, 2026-11-27), whose bundled worker runtime's
-// runtime-info.json names 1.1.96-hotfix.8, the number its envelope and its
-// chat's business.version say. 0.4.8 named 1.1.69: sending that, every
-// request of one Qoder CN account was queued again after each wait, while
-// the app answered the same account at once (plugins#1560). Raise it when
-// the app moves, not when the CLI does.
-const COSY_VERSION = "1.1.96-hotfix.8"
+// that no desktop build runs. Taken from app 0.6.6 (both feeds, Qoder
+// and Qoder CN, released 2026-12-08), whose bundled worker runtime's
+// runtime-info.json names 1.1.102-hotfix.6, the number its envelope
+// (Cosy-Version) says; its chat body is 0.5.20's field for field. 0.5.20
+// named 1.1.96-hotfix.8, and 0.4.8 1.1.69: sending that, every request of
+// one Qoder CN account was queued again after each wait, while the app
+// answered the same account at once (plugins#1560). Raise it when the app
+// moves, not when the CLI does.
+const COSY_VERSION = "1.1.102-hotfix.6"
 const SIGN_IN_TIMEOUT = 15 * 60 * 1000
 const REFRESH_LEAD = 5 * 60 * 1000 // a chat token this close to its end is refreshed before a request
 const RENEW_LEAD = 10 * 60 * 1000 // and this close, magpie renews it ahead of time (auth.refresh)
@@ -1622,7 +1623,7 @@ function modelConfig(m, thinking) {
 // 0.4.3 and QwenWork 1.0.46 build their record without it, so a site that
 // ships such a client says businessModelKey: false.
 //
-// APP_CHAT is what Qoder's desktop app (0.5.20, its worker runtime's
+// APP_CHAT is what Qoder's desktop app (0.5.20 and 0.6.6, its worker runtime's
 // remote chat body) says of every chat request it sends, whatever the
 // prompt: a streamed free-input turn, version "3". It goes with
 // COSY_VERSION, so only to the sites that speak as that app; QwenWork and
