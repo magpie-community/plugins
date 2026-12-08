@@ -29,6 +29,8 @@
     dismissedChanges: new Set(),
     expandedChanges: new Set(),
     closedChangeChannels: new Set(),
+    changeViewClosures: { added: new Set(), removed: new Set() },
+    changeViewKeys: { added: "", removed: "" },
     expandedChangeModels: new Set(),
     changeQueries: { added: "", removed: "" },
     poolReturnFocus: null,
@@ -662,6 +664,12 @@
     const dismissed = rows.length > 0 && state.dismissedChanges.has(changeKey(kind, rows));
     const expanded = state.expandedChanges.has(kind);
     const query = state.changeQueries[kind].trim().toLowerCase();
+    const viewClosures = state.changeViewClosures[kind];
+    const viewKey = query ? `search:${query}` : expanded ? "all" : "";
+    if (state.changeViewKeys[kind] !== viewKey) {
+      viewClosures.clear();
+      state.changeViewKeys[kind] = viewKey;
+    }
     const filtered = query
       ? rows.map((row) => ({
           ...row,
@@ -688,7 +696,9 @@
       const expandedModels = state.expandedChangeModels.has(modelKey);
       const visibleModels = expandedModels ? row.models : row.models.slice(0, query ? CHANGE_SEARCH_ROWS : CHANGE_PREVIEW_ROWS);
       const remaining = row.models.length - visibleModels.length;
-      const open = Boolean(query) || expanded || !state.closedChangeChannels.has(`${kind}:${row.channelId}`);
+      const open = Boolean(query) || expanded
+        ? !viewClosures.has(row.channelId)
+        : !state.closedChangeChannels.has(`${kind}:${row.channelId}`);
       return `<details class="change-channel" data-change-channel="${esc(row.channelId)}" ${open ? "open" : ""}>
         <summary>
           <span class="change-channel-name">${channelAvatar({ id: row.channelId, label: row.channelName }, "small")}<span>${esc(row.channelName || row.channelId)}</span></span>
@@ -1297,7 +1307,10 @@
         const kind = details.closest(".change-panel")?.id.replace("Panel", "");
         if (!kind) return;
         const key = `${kind}:${details.dataset.changeChannel}`;
-        if (details.open) state.closedChangeChannels.delete(key);
+        if (state.changeQueries[kind].trim() || state.expandedChanges.has(kind)) {
+          if (details.open) state.changeViewClosures[kind].delete(details.dataset.changeChannel);
+          else state.changeViewClosures[kind].add(details.dataset.changeChannel);
+        } else if (details.open) state.closedChangeChannels.delete(key);
         else state.closedChangeChannels.add(key);
       }, 0);
       return;

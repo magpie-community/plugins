@@ -45,7 +45,7 @@ async function withPage(run) {
 
 const visiblePills = (page, channel) => page.locator(`[data-change-channel="${channel}"] .model-pill:visible`);
 
-test("change previews, expansion and search work in a real browser", { skip: !playwrightPath ? "set MODEL_PRICING_PLAYWRIGHT to run browser regression" : false }, async () => {
+test("change previews, expansion and search work in a real browser", { skip: !playwrightPath ? "set MODEL_PRICING_PLAYWRIGHT to run browser regression" : false, timeout: 30000 }, async () => {
   await withPage(async (page, errors) => {
     assert.equal(await visiblePills(page, "c0").count(), 5);
     assert.equal(await visiblePills(page, "c2").count(), 5);
@@ -76,7 +76,28 @@ test("change previews, expansion and search work in a real browser", { skip: !pl
   });
 });
 
-test("narrow layout does not cover change controls with the sidebar", { skip: !playwrightPath ? "set MODEL_PRICING_PLAYWRIGHT to run browser regression" : false }, async () => {
+test("closing channels in expanded or search views survives refresh", { skip: !playwrightPath ? "set MODEL_PRICING_PLAYWRIGHT to run browser regression" : false, timeout: 30000 }, async () => {
+  await withPage(async (page, errors) => {
+    await page.locator('[data-action="toggle-changes"][data-kind="added"]').click();
+    await page.locator('[data-change-channel="c4"] summary').click();
+    await page.locator("#refreshBtn").click();
+    await page.waitForFunction(() => !document.querySelector("#refreshBtn").disabled);
+    assert.equal(await visiblePills(page, "c4").count(), 0, "expanded-view close survives refresh");
+    await page.locator('[data-action="toggle-changes"][data-kind="added"]').click();
+    await page.locator("#addedSearch").fill("model-c3");
+    await page.locator('[data-change-channel="c3"] summary').click();
+    await page.locator("#refreshBtn").click();
+    await page.waitForFunction(() => !document.querySelector("#refreshBtn").disabled);
+    assert.equal(await visiblePills(page, "c3").count(), 0, "search-view close survives refresh");
+    await page.locator("#addedSearch").fill("");
+    assert.equal(await visiblePills(page, "c3").count(), 0, "leaving search removes its view-local channel");
+    await page.locator('[data-action="toggle-changes"][data-kind="added"]').click();
+    assert.equal(await visiblePills(page, "c3").count(), 5, "a new expanded view starts without the old search closure");
+    assert.deepEqual(errors, []);
+  });
+});
+
+test("narrow layout does not cover change controls with the sidebar", { skip: !playwrightPath ? "set MODEL_PRICING_PLAYWRIGHT to run browser regression" : false, timeout: 30000 }, async () => {
   await withPage(async (page, errors) => {
     await page.setViewportSize({ width: 375, height: 800 });
     const summary = page.locator('[data-change-channel="c0"] summary');

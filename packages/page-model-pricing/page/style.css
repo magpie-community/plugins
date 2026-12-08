@@ -273,7 +273,6 @@ tbody tr.is-hidden .model-name { color: var(--text-2); font-weight: 600; }
 .row-action:hover { color: var(--red); border-color: color-mix(in srgb, var(--red) 35%, var(--border)); background: var(--red-soft); }
 .row-action.restore { color: var(--green); }
 .row-action.restore:hover { border-color: color-mix(in srgb, var(--green) 35%, var(--border)); background: var(--green-soft); }
-tfoot td { padding: 0; border-top: 1px solid var(--border); }
 
 .empty-state { display: grid; place-items: center; align-content: center; min-height: 300px; padding: 44px 24px; border: 1px dashed var(--border-strong); border-radius: 14px; background: var(--surface-2); text-align: center; }
 .empty-mark { width: 54px; height: 54px; display: grid; place-items: center; margin-bottom: 14px; border-radius: 16px; color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 8px color-mix(in srgb, var(--accent) 5%, transparent); font-size: 25px; }

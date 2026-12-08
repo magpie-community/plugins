@@ -224,7 +224,7 @@ test("change panels group channels and keep model previews bounded", () => {
     nodes.set(id, value);
     return value;
   };
-  const state = { data: { meta: {} }, dismissedChanges: new Set(), expandedChanges: new Set(), closedChangeChannels: new Set(), expandedChangeModels: new Set(), changeQueries: { added: "", removed: "" } };
+  const state = { data: { meta: {} }, dismissedChanges: new Set(), expandedChanges: new Set(), closedChangeChannels: new Set(), changeViewClosures: { added: new Set(), removed: new Set() }, changeViewKeys: { added: "", removed: "" }, expandedChangeModels: new Set(), changeQueries: { added: "", removed: "" } };
   const rows = Array.from({ length: 5 }, (_, channel) => ({
     channelId: `c${channel}`,
     channelName: `Channel ${channel}`,
@@ -254,6 +254,16 @@ test("change panels group channels and keep model previews bounded", () => {
   state.closedChangeChannels.add("added:c0");
   context.render("added", changes);
   assert.equal((node("addedList").innerHTML.match(/<details[^>]* open>/g) || []).length, 2, "a manually closed preview stays closed");
+  state.expandedChanges.add("added");
+  context.render("added", changes);
+  state.changeViewClosures.added.add("c1");
+  context.render("added", changes);
+  assert.equal((node("addedList").innerHTML.match(/<details[^>]* open>/g) || []).length, 4, "expanded-view closures survive a same-view render");
+  context.render("added", changes);
+  assert.equal((node("addedList").innerHTML.match(/<details[^>]* open>/g) || []).length, 4, "expanded-view closures survive refresh");
+  state.expandedChanges.clear();
+  context.render("added", changes);
+  assert.equal((node("addedList").innerHTML.match(/<details[^>]* open>/g) || []).length, 2, "leaving the expanded view clears its local closures");
   assert.doesNotMatch(app, /state\.expanded\.clear|focusExpandButton/);
 });
 
