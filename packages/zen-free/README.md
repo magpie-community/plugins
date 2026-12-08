@@ -112,6 +112,11 @@ are refused the same way: each name alone is served, the pair together is
 refused, one renamed is served (bisected 2026-11-17). They go as
 `stdin_write` and `agent_hold`.
 
+omp 19.1.1's `context_notes` offered beside `new_context` is refused the
+same way (bisected 2026-12-08): each name alone is served, the pair
+together is refused, one renamed is served. `context_notes` goes as
+`session_notes`, and a call of it reaches the agent under omp's own name.
+
 DSH 0.2.2's `edit` and `read` are refused by name with their own
 parameters, and the descriptions of its `edit`, `read` and `skill` are
 refused under any name (#632). Those descriptions go reworded with the

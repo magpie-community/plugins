@@ -295,6 +295,12 @@ function normalizeTools(body, protocol) {
 //     host_run_code and RUN_CODE were refused too, while exec_program,
 //     runCode, run-code and code_run were served): alonewolfsy-web,
 //     2026-11-04, plugins#704.
+//   - omp 19.1.1's context_notes offered beside new_context (each one
+//     alone, and each beside find, was served): a real omp body bisected
+//     against Zen on 2026-12-08, one variable per request; the same body
+//     without new_context, and the one with context_notes renamed, were
+//     served whole, and the refusal was FreeUsageLimitError with its
+//     retry-after running to 00:00 UTC (anton1615, 2026-12-08).
 //
 // Such a tool goes to Zen under another name (the ones those bisections
 // were served under), in the agent's past calls and tool_choice too, and a
@@ -323,6 +329,10 @@ const REFUSED_TOGETHER = [
     names: ["collaboration__spawn_agent", "collaboration__wait_agent"],
     as: { collaboration__wait_agent: "agent_hold" },
   },
+  // omp's context pair, bisected 2026-12-08: context_notes alone is served,
+  // new_context alone is served, and the pair together is refused; the
+  // served name is the one its renamed variant was served under.
+  { names: ["context_notes", "new_context"], as: { context_notes: "session_notes" } },
 ];
 // A name refused together with its own parameters: the same parameters
 // under another name are served, and so is the name with none. DSH's edit
