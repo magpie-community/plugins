@@ -191,6 +191,14 @@ test("the app is found on macOS and Windows, or where DOUBAO_WORK_APP says", () 
     expect(choose("darwin", "/Users/u").app.name).toBe("豆包")
     process.env.DOUBAO_WORK_APP = "/opt/DoubaoWork.app/Contents/MacOS/DoubaoWork"
     expect(choose("darwin", "/Users/u").app.name).toBe("豆包工作")
+    // a value naming neither app (a bare path, a wrapper) keeps what main
+    // picked for it: 豆包, its profile at the top of the data dir, so the
+    // update signs no already signed-in user out
+    process.env.DOUBAO_WORK_APP = "/opt/apps/app"
+    const odd = choose("darwin", "/Users/u")
+    expect(odd.app.name).toBe("豆包")
+    expect(odd.dataDir).toBe("/Users/u/Library/Application Support/magpie-doubao-work")
+    expect(binary("darwin", "/Users/u")).toBe("/opt/apps/app")
   }))
 
 // ul3140773077392 on X: 豆包工作 installed in D:\Apps\DoubaoWork

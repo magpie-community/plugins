@@ -398,7 +398,12 @@ export function choose(platform = process.platform, home = os.homedir(), exists 
   const base = dataDir(platform, home, provider)
   const out = (app, bin) => ({ app, binary: bin, dataDir: app.sub ? P.join(base, app.sub) : base })
   const envApp = process.env[p.envApp]
-  if (envApp) return out(p.apps.find((a) => a.bin?.test(envApp)) ?? p.apps[0], envApp)
+  // a value that names neither app (a bare path, a wrapper script) keeps the
+  // app an older version picked for it: 豆包, the legacy row, whose profile
+  // sits at the top of the data dir. Falling back to the first app instead
+  // would move a signed-in 豆包工作 user to the doubaowork profile and sign
+  // them out (main picked 豆包 for any value without "doubaowork").
+  if (envApp) return out(p.apps.find((a) => a.bin?.test(envApp)) ?? p.legacy ?? p.apps[0], envApp)
   const system = find ?? (exists === fs.existsSync ? (pl) => systemHints(pl, provider) : () => [])
   let hints
   const found = (app) => {
