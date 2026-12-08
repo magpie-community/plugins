@@ -7,7 +7,8 @@ import { createHash } from "node:crypto"
 import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { StringDecoder } from "node:string_decoder"
-import { createSessionReader, finalizeUsage, readClaude, readCodex, readCopilot, readCursor, readDsh, readGemini, readGrok, readKimi, readPi } from "./readers.mjs"
+import { Database } from "bun:sqlite"
+import { createSessionReader, finalizeUsage, readAgy, readClaude, readCodex, readCopilot, readCursor, readDsh, readGemini, readGrok, readKimi, readPi } from "./readers.mjs"
 import { processExists } from "./proc.mjs"
 
 const READ_CHUNK = 64 * 1024
@@ -52,7 +53,9 @@ function ompProfiles(omp) {
   try { names = readdirSync(join(omp, "profiles"), { withFileTypes: true }) } catch { return out }
   for (const e of names) {
     if (!e.isDirectory()) continue
-    out.push({ agent: "omp", kind: "pi", root: join(omp, "profiles", e.name, "agent", "sessions"), depth: 1, match: (n) => n.endsWith(".jsonl"), profile: e.name })
+    const root = join(omp, "profiles", e.name, "agent", "sessions")
+    out.push({ agent: "omp", kind: "pi", root, depth: 1, match: (n) => n.endsWith(".jsonl"), profile: e.name })
+    out.push({ agent: "omp", kind: "pi", root, depth: 2, match: (n) => n.endsWith(".jsonl") && n !== "changes.jsonl", profile: e.name, subagent: true })
   }
   return out
 }
@@ -131,6 +134,7 @@ export function sources() {
   const dsh = agentHome("DSH_HOME", ".dsh")
   const pi = env("PI_CODING_AGENT_DIR") ? expand(env("PI_CODING_AGENT_DIR")) : home(".pi", "agent")
   const omp = agentHome("OMP_HOME", ".omp")
+  const agy = env("AGY_APP_DATA_DIR") ? expand(env("AGY_APP_DATA_DIR")) : env("AGY_HOME") ? expand(env("AGY_HOME")) : home(".gemini", "antigravity-cli")
   const kimi = agentHome("KIMI_CODE_HOME", ".kimi-code")
   const grok = agentHome("GROK_HOME", ".grok")
   const copilot = agentHome("COPILOT_HOME", ".copilot")
@@ -151,7 +155,9 @@ export function sources() {
     { agent: "qwen", kind: "gemini", root: home(".qwen", "tmp"), depth: 2, match: (n) => n.startsWith("session-") && (n.endsWith(".json") || n.endsWith(".jsonl")) },
     { agent: "pi", kind: "pi", root: join(pi, "sessions"), depth: 1, match: jsonl },
     { agent: "omp", kind: "pi", root: join(omp, "agent", "sessions"), depth: 1, match: jsonl },
+    { agent: "omp", kind: "pi", root: join(omp, "agent", "sessions"), depth: 2, match: (n) => n.endsWith(".jsonl") && n !== "changes.jsonl", subagent: true },
     ...ompProfiles(omp),
+    { agent: "agy", kind: "agy", root: join(agy, "brain"), depth: 3, match: (n, p) => n === "transcript.jsonl" && basename(dirname(p)) === "logs" && basename(dirname(dirname(p))) === ".system_generated", db: join(agy, "conversation_summaries.db") },
     { agent: "kimi", kind: "kimi", root: join(kimi, "sessions"), depth: 4, match: (n) => n === "wire.jsonl", meta: (p) => join(dirname(dirname(dirname(p))), "state.json") },
     { agent: "grok", kind: "grok", root: join(grok, "sessions"), depth: 2, match: (n) => n === "updates.jsonl", meta: (p) => join(dirname(p), "summary.json"), usage: (p) => join(dirname(p), "usage.json") },
     { agent: "copilot", kind: "copilot", root: join(copilot, "session-state"), depth: 1, match: (n) => n === "events.jsonl" },
@@ -403,12 +409,14 @@ function readerFor(kind, agent, src = {}) {
     case "kimi": return (t, id, meta, now) => readKimi(t, id, meta, { now })
     case "grok": return (t, id, meta, now, usage) => readGrok(t, id, meta, { now, usage })
     case "cursor": return (t, id, meta, now) => readCursor(t, id, meta, { now })
+    case "agy": return (t, id, meta, now) => readAgy(t, id, meta, { now })
   }
 }
 
 function idOf(src, path) {
   const name = basename(path)
   if (src.kind === "dsh") return basename(dirname(path))
+  if (src.kind === "agy") return basename(dirname(dirname(dirname(path))))
   if (src.kind === "codex") { const m = /-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_[^.]*)?\.jsonl$/i.exec(name); return m ? m[1] : name }
   // the session folder names the session: ~/.grok/sessions/<project>/<session>
   if (src.kind === "grok" || src.kind === "copilot") return basename(dirname(path))
@@ -497,6 +505,69 @@ function codexTitles(was, readBytes) {
   return Object.assign(c, f)
 }
 
+function dbSig(path, stat = statSync) {
+  try {
+    const st = stat(path)
+    if (!st.isFile()) return ""
+    let wal = "missing"
+    try {
+      const wst = stat(path + "-wal")
+      wal = `${wst.size}:${wst.mtimeMs}:${wst.ctimeMs}:${wst.ino}`
+    } catch {}
+    return `${st.size}:${st.mtimeMs}:${st.ctimeMs}:${st.ino}|${wal}`
+  } catch { return "" }
+}
+
+function parseAgyWorkspace(raw) {
+  if (!raw) return ""
+  try {
+    const uris = JSON.parse(raw)
+    if (!Array.isArray(uris)) return ""
+    for (const u of uris) {
+      if (typeof u !== "string" || !u.startsWith("file://")) continue
+      try {
+        const p = decodeURIComponent(new URL(u).pathname)
+        if (p) return process.platform === "win32" && /^\/[a-zA-Z]:/.test(p) ? p.slice(1) : p
+      } catch {}
+    }
+  } catch {}
+  return ""
+}
+
+function agySummaries(was, dbPath, ids, stat = statSync) {
+  if (!dbPath || !ids.length) return { path: dbPath || "", sig: "", map: new Map(), queried: new Set() }
+  const sig = dbSig(dbPath, stat)
+  if (!sig) return { path: dbPath, sig: "", map: new Map(), queried: new Set() }
+  if (was && was.path === dbPath && was.sig === sig && ids.every((id) => was.queried.has(id))) return was
+  const map = was && was.path === dbPath && was.sig === sig ? new Map(was.map) : new Map()
+  const queried = was && was.path === dbPath && was.sig === sig ? new Set(was.queried) : new Set()
+  const missing = ids.filter((id) => !queried.has(id))
+  if (!missing.length) return { path: dbPath, sig, map, queried }
+  let db = null
+  try {
+    db = new Database(dbPath, { readonly: true })
+    const placeholders = missing.map(() => "?").join(",")
+    const rows = db.query(`SELECT conversation_id, title, workspace_uris, parent_conversation_id, nesting_depth, killed FROM conversation_summaries WHERE conversation_id IN (${placeholders})`).all(...missing)
+    for (const id of missing) queried.add(id)
+    for (const r of rows) {
+      const id = String(r.conversation_id || "")
+      if (!id) continue
+      map.set(id, {
+        title: typeof r.title === "string" ? r.title.trim() : "",
+        cwd: parseAgyWorkspace(r.workspace_uris),
+        subagent: Boolean(r.parent_conversation_id || (Number(r.nesting_depth) > 0)),
+        parent: typeof r.parent_conversation_id === "string" ? r.parent_conversation_id : "",
+        killed: Boolean(r.killed),
+      })
+    }
+  } catch {
+    return was && was.path === dbPath ? was : { path: dbPath, sig, map, queried }
+  } finally {
+    try { db?.close() } catch {}
+  }
+  return { path: dbPath, sig, map, queried }
+}
+
 export function createScanner(opts = {}) {
   const o = { days: 2, max: 40, zstdMax: ZSTD_MAX, zstdEvery: ZSTD_EVERY, ...opts }
   const files = new Map() // path -> file identity, JSONL cursor/reader, published session
@@ -505,6 +576,7 @@ export function createScanner(opts = {}) {
   const procs = createProcesses()
   let srcs = o.sources || sources()
   let titleCache = null
+  let agyCache = null
   const tree = walker(o.statPath, o.readdir, o.racyMs)
 
   // One pass: append-only JSONL changes reuse reader state; latest sessions first.
@@ -551,6 +623,7 @@ export function createScanner(opts = {}) {
       // Keep scanner-derived path/title/time fields out of the parser's
       // stable state, so they cannot override subsequent log events.
       const parsed = c.reader ? c.reader.session : c.session
+      if (f.src.kind === "pi" && f.src.subagent && !parsed.cwd && !parsed.model && !parsed.phase && !parsed.turns) continue
       finalizeUsage(parsed, now)
       const s = c.reader ? finish({ ...parsed, path: f.path }, f) : c.session
       c.session = s
@@ -558,6 +631,18 @@ export function createScanner(opts = {}) {
         if (!titles) { titleCache = codexTitles(titleCache, readBytes); titles = titleCache.titles }
         const t = titles.get(s.id)
         if (t) s.title = t.length > 48 ? t.slice(0, 47) + "…" : t
+      }
+      if (s.agent === "agy" && f.src.db) {
+        const agyIds = keep.filter((k) => k.src.kind === "agy").map((k) => idOf(k.src, k.path))
+        agyCache = agySummaries(agyCache, f.src.db, agyIds, statSidecar)
+        const meta = agyCache.map.get(s.id)
+        if (meta) {
+          if (meta.cwd && !s.cwd) { s.cwd = meta.cwd; s.project = basename(meta.cwd) }
+          if (meta.title) s.title = meta.title.length > 48 ? meta.title.slice(0, 47) + "…" : meta.title
+          if (meta.subagent) s.subagent = true
+          if (meta.parent && !s.parent) s.parent = meta.parent
+          if (meta.killed && MIDTURN.has(s.phase)) { out.push({ ...s, phase: "aborted", pending: [] }); continue }
+        }
       }
       if (f.src.live && MIDTURN.has(s.phase) && now - f.mtime >= GONE_AFTER) {
         if (!running.has(f.src.live)) running.set(f.src.live, procs.running(f.src.live))
@@ -634,5 +719,5 @@ export function createScanner(opts = {}) {
     return s
   }
 
-  return { scan, files, setSources: (x) => { srcs = x; files.clear(); titleCache = null } }
+  return { scan, files, setSources: (x) => { srcs = x; files.clear(); titleCache = null; agyCache = null } }
 }

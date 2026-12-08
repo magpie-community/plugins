@@ -45,7 +45,7 @@ export function clip(s, n) {
   return s.length > n ? s.slice(0, n - 1).trimEnd() + "…" : s
 }
 
-const ASK_TOOLS = /^(?:askuserquestion|ask_?user(?:_?question)?|request_?user_?input|ask_?followup_?question|ask_?human|exitplanmode|exit_plan_mode|user_?input|ask_user_question)$/i
+const ASK_TOOLS = /^(?:askuserquestion|ask_?user(?:_?question)?|request_?user_?input|ask_?followup_?question|ask_?human|exitplanmode|exit_plan_mode|user_?input|ask_user_question|ask_question)$/i
 
 function parseArgs(a) {
   if (a && typeof a === "object") return a
@@ -438,11 +438,21 @@ function geminiEvents(s, opts) {
 // message lines whose message has a role (user, assistant, toolResult) and,
 // for the assistant, a stopReason (stop, toolUse, aborted, error).
 function piEvents(s, opts) {
+  if (opts.subagent) s.subagent = true
   return (d) => {
     const t = ms(d.timestamp)
-    if (d.type === "session") { s.id = d.id || s.id; if (d.cwd) { s.cwd = d.cwd; s.project = base(d.cwd) } touch(s, t); return }
+    if (d.type === "session") {
+      s.id = d.id || s.id
+      if (d.cwd) { s.cwd = d.cwd; s.project = base(d.cwd) }
+      if (typeof d.parentSession === "string" && d.parentSession) {
+        s.subagent = true
+        if (!s.parent) s.parent = base(d.parentSession).replace(/\.jsonl?$/, "").replace(/^\d{4}-\d{2}-\d{2}T[^_]+_/, "")
+      }
+      touch(s, t)
+      return
+    }
     if (d.type === "session_info" && d.name) s.title = clip(d.name, TITLE_MAX)
-    if (d.type === "title_change" && d.title) s.title = clip(d.title, TITLE_MAX)
+    if ((d.type === "title" || d.type === "title_change") && typeof d.title === "string" && d.title.trim()) s.title = clip(d.title, TITLE_MAX)
     if (d.type === "model_change") s.model = d.modelId || d.model || s.model
     const m = d.message
     if (d.type !== "message" || !m) return
@@ -450,6 +460,15 @@ function piEvents(s, opts) {
     if (m.role === "toolResult") { answered(s, m.toolCallId, t); return }
     if (m.role === "assistant") {
       if (m.model) s.model = m.model
+      const u = m.usage
+      if (u && typeof u === "object") {
+        const n = (k) => (Number.isFinite(u[k]) && u[k] > 0 ? u[k] : 0)
+        const prompt = n("input") + n("cacheRead") + n("cacheWrite")
+        const out = n("output")
+        if (prompt > 0) s.context = prompt
+        const total = n("totalTokens") || (prompt + out)
+        addTokens(s, t, total)
+      }
       const parts = Array.isArray(m.content) ? m.content : []
       const txt = parts.filter((p) => p?.type === "text").map((p) => p.text).join("\n").trim()
       if (txt) { s.reply = clip(txt, TEXT_MAX); message(s, "assistant", txt, t) }
@@ -793,11 +812,99 @@ function cursorEvents(s, opts) {
   }
 }
 
+// ---- Antigravity CLI (agy) -------------------------------------------------
+// ~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl:
+// USER_INPUT, PLANNER_RESPONSE (with thinking, tool_calls, content, tokens),
+// GENERIC (tool execution RUNNING/DONE), ERROR_MESSAGE.
+function agyUserText(raw) {
+  const s = String(raw ?? "")
+  const m = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/.exec(s)
+  if (m) return m[1].trim()
+  return s
+    .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/g, "")
+    .replace(/<USER_SETTINGS_CHANGE>[\s\S]*?<\/USER_SETTINGS_CHANGE>/g, "")
+    .replace(/<CONTEXT_SUMMARY>[\s\S]*?<\/CONTEXT_SUMMARY>/g, "")
+    .trim()
+}
+
+function unwrapAgyArgs(args) {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return args
+  const out = {}
+  for (const [k, v] of Object.entries(args)) {
+    if (typeof v === "string" && v.length >= 2 && v[0] === '"' && v[v.length - 1] === '"') {
+      try {
+        const parsed = JSON.parse(v)
+        out[k] = typeof parsed === "string" ? parsed : v
+        continue
+      } catch {}
+    }
+    out[k] = v
+  }
+  if (out.command === undefined && out.CommandLine !== undefined) out.command = out.CommandLine
+  if (out.path === undefined && out.Path !== undefined) out.path = out.Path
+  return out
+}
+
+function agyEvents(s, opts) {
+  if (opts.subagent) s.subagent = true
+  return (d) => {
+    if (!d || typeof d !== "object") return
+    const t = ms(d.created_at)
+    switch (d.type) {
+      case "USER_INPUT": {
+        const txt = agyUserText(d.content)
+        if (txt) prompted(s, txt, t)
+        else touch(s, t)
+        break
+      }
+      case "PLANNER_RESPONSE": {
+        if (d.model) s.model = d.model
+        const inTok = Number.isFinite(d.input_tokens) && d.input_tokens > 0 ? d.input_tokens : 0
+        const cacheTok = Number.isFinite(d.cache_read_tokens) && d.cache_read_tokens > 0 ? d.cache_read_tokens : 0
+        const outTok = Number.isFinite(d.output_tokens) && d.output_tokens > 0 ? d.output_tokens : 0
+        if (inTok + cacheTok > 0) s.context = inTok + cacheTok
+        addTokens(s, t, inTok + cacheTok + outTok)
+        const calls = Array.isArray(d.tool_calls) ? d.tool_calls : []
+        for (let i = 0; i < calls.length; i++) {
+          const tc = calls[i]
+          if (!tc?.name) continue
+          called(s, `${d.step_index ?? t}:${i}`, tc.name, unwrapAgyArgs(tc.args), t)
+        }
+        const txt = typeof d.content === "string" ? d.content.trim() : ""
+        if (txt) { s.reply = clip(txt, TEXT_MAX); message(s, "assistant", txt, t) }
+        if (!calls.length) {
+          if (d.status === "DONE" && txt) { s.phase = "done"; s.pending = [] }
+          else if (d.thinking) s.phase = "thinking"
+        }
+        touch(s, t)
+        break
+      }
+      case "GENERIC":
+        if (d.source === "MODEL" && d.status === "DONE" && s.pending.length > 0) {
+          answered(s, s.pending[0].id, t)
+        } else {
+          touch(s, t)
+        }
+        break
+      case "ERROR_MESSAGE":
+        s.phase = "error"
+        s.error = clip(d.error || d.content, 160)
+        s.pending = []
+        touch(s, t)
+        break
+      case "SYSTEM_MESSAGE":
+      case "CHECKPOINT":
+        touch(s, t)
+        break
+    }
+  }
+}
+
 // A reader owns only its live parsing state, bounded text, and usage/dedupe
 // indexes. update receives newly appended complete lines, never a replay.
 const PROCESSORS = { claude: claudeEvents, codex: codexEvents, dsh: dshEvents,
   gemini: geminiEvents, pi: piEvents, copilot: copilotEvents, kimi: kimiEvents, grok: grokEvents,
-  cursor: cursorEvents }
+  cursor: cursorEvents, agy: agyEvents }
 
 function refreshMetadata(s, kind, meta) {
   if (!meta || typeof meta !== "object") return
@@ -827,6 +934,11 @@ function refreshMetadata(s, kind, meta) {
     if (typeof meta.cwd === "string" && meta.cwd) { s.cwd = meta.cwd; s.project = base(meta.cwd) }
     if (typeof meta.title === "string" && meta.title.trim() && meta.title !== "New Agent") s.title = clip(meta.title.trim(), TITLE_MAX)
     touch(s, ms(meta.createdAtMs))
+  } else if (kind === "agy") {
+    if (typeof meta.cwd === "string" && meta.cwd) { s.cwd = meta.cwd; s.project = base(meta.cwd) }
+    if (typeof meta.title === "string" && meta.title.trim()) s.title = clip(meta.title.trim(), TITLE_MAX)
+    if (meta.subagent) s.subagent = true
+    if (typeof meta.parent === "string" && meta.parent) s.parent = meta.parent
   }
 }
 
@@ -836,7 +948,7 @@ export function createSessionReader(kind, agent = kind, id = "", opts = {}) {
   const session = fresh(agent, id)
   // Sidecars describe the current snapshot, not events. Keep their values out
   // of parser state so removing them restores facts already read from the log.
-  const exposed = kind === "kimi" || kind === "grok" || kind === "cursor" ? fresh(agent, id) : session
+  const exposed = kind === "kimi" || kind === "grok" || kind === "cursor" || kind === "agy" ? fresh(agent, id) : session
   const days = new Map()
   BUCKETS.set(session, days)
   BUCKETS.set(exposed, days) // cached scans finalize usage on the exposed object
@@ -931,6 +1043,9 @@ export function readGrok(text, id = "", meta = {}, opts = {}) {
 export function readCursor(text, id = "", meta = null, opts = {}) {
   return createSessionReader("cursor", "cursor-app", id, { ...opts, meta }).update(text, { mtime: opts.mtime })
 }
+export function readAgy(text, id = "", meta = null, opts = {}) {
+  return createSessionReader("agy", "agy", id, { ...opts, meta }).update(text)
+}
 
 export const READERS = { cursor: readCursor, claude: readClaude, codex: readCodex, dsh: readDsh, gemini: readGemini, pi: readPi,
-  copilot: readCopilot, kimi: readKimi, grok: readGrok }
+  copilot: readCopilot, kimi: readKimi, grok: readGrok, agy: readAgy }
