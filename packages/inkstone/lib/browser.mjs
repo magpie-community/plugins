@@ -22,7 +22,7 @@
 import { spawn, spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { profileHasNewCookie, cookieBaseline } from "./cookieProbe.mjs"
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -127,12 +127,15 @@ export function profileDir(env = process.env, platform = process.platform) {
  * rename 成续期 profile，rename 跨文件系统会报 EXDEV（Linux 的 /tmp 常是
  * tmpfs，XDG_CONFIG_HOME 也可能另挂盘）——同父目录保证 rename 恒可行。
  * mkdtempSync 不建父目录，全新机器第一次登录时 .config/magpie 还不存在，
- * 先补出来（openSession 对续期 profile 也做同样的 mkdir）。
+ * 先补出来。注意补的是续期 profile 的**父目录**（dirname），不是续期
+ * profile 本身——那样会让 renewSession 把一个空 profile 当成「有 profile
+ * 但会话没了」，把粘贴账号误 hold 成 gone，还多开一次 headless。
  */
 export function oneOffProfileDir(env = process.env, platform = process.platform) {
-  const parent = profileDir(env, platform)
+  const keep = profileDir(env, platform)
+  const parent = dirname(keep)
   if (!existsSync(parent)) mkdirSync(parent, { recursive: true, mode: 0o700 })
-  return mkdtempSync(`${parent}-login-`)
+  return mkdtempSync(`${keep}-login-`)
 }
 
 function browserEnv() {
@@ -743,9 +746,12 @@ export async function signInWithBrowser({ browserPath, keepSignIn = true, timeou
  * 之后 renewSession 照常从这里 headless 续「最后登录账号」的 token。
  * 步骤都包在 exclusive 里：登录流程此刻已在 exclusive 内，这个函数由它
  * 直接调用（同一线性段），不需要再加锁。
+ * `rename` 可注入（测试用它模拟 EXDEV/文件锁失败）；`env` 同样可注入，
+ * 不传时读 process.env——测试必须把 MAGPIE_INKSTONE_PROFILE 指到临时
+ * 目录，否则换装会动到真实的续期 profile。
  */
-async function installSessionProfile({ dir, log = () => {} } = {}) {
-  const keep = profileDir()
+export async function installSessionProfile({ dir, log = () => {}, rename = renameSync, env = process.env } = {}) {
+  const keep = profileDir(env)
   if (!dir || !existsSync(dir)) return
   killProfileProcesses(dir, log)
   killProfileProcesses(keep, log)
@@ -759,7 +765,7 @@ async function installSessionProfile({ dir, log = () => {} } = {}) {
   let movedOld = false
   if (existsSync(keep)) {
     try {
-      renameSync(keep, old)
+      rename(keep, old)
       movedOld = true
     } catch (e) {
       log(`moving the old renewal profile aside failed: ${e?.message ?? e}`)
@@ -767,12 +773,12 @@ async function installSessionProfile({ dir, log = () => {} } = {}) {
     }
   }
   try {
-    renameSync(dir, keep)
+    rename(dir, keep)
   } catch (e) {
     log(`moving the fresh profile into place failed: ${e?.message ?? e}`)
     if (movedOld) {
       try {
-        renameSync(old, keep)
+        rename(old, keep)
         log("the previous renewal profile was restored in place")
       } catch (e2) {
         log(`restoring the old renewal profile failed: ${e2?.message ?? e2} (it is parked at ${old})`)
