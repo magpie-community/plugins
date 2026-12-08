@@ -172,6 +172,8 @@
       "summary": { "en": "A bridge between Magpie agents and locally hosted ComfyUI models, exposing native workflows, model resources and generated images through Magpie's tools MCP endpoint.", "zh": "连接 Magpie Agent 与本地 ComfyUI 模型的桥接层，通过 Magpie 工具 MCP 入口提供原生工作流、模型资源和生成图片。" } },
     { "package": "@magpie-community/tools-specstream", "name": "SpecStream", "kind": "tools", "community": true,
       "summary": { "en": "SpecStream web search and page extraction for every agent: answers with the source page of each value, and the text of up to 20 URLs a call. Needs a SpecStream API key.", "zh": "给每个 agent 的 SpecStream 网页搜索和网页提取：每个值都带来源页面，一次最多读取 20 个网址的正文。需要 SpecStream API key。" } },
+    { "package": "@magpie-community/tools-searchapi", "name": "SearchApi", "icon": "https://www.searchapi.io/favicon.svg", "kind": "tools", "community": true,
+      "summary": { "en": "SearchApi Google web search for every agent: the organic results in rank order, with title, link and snippet. Needs a SearchApi API key.", "zh": "给每个 agent 的 SearchApi Google 网页搜索：按排名返回自然搜索结果，带标题、链接和摘要。需要 SearchApi API key。" } },
     { "package": "@magpie-community/tools-calc", "name": "Calc", "kind": "tools", "community": true,
       "summary": { "en": "Exact arithmetic, unit conversion and calendar date math as tools for every agent: no network, no key.", "zh": "给每个 agent 的精确计算、单位换算和日历日期计算工具：不联网，不需要 key。" } },
     {"package": "@magpie-community/tools-layerfs", "name": "LayerFS", "kind": "tools", "community": true, "summary": {"en": "LayerFS workspaces for every agent: deduplicated checkpoints and branches behind stable filesystem paths, instead of a fresh copy of the tree for every agent.", "zh": "给每个 agent 的 LayerFS 工作区：稳定的文件系统路径背后是可去重的检查点与分支，而不是每个 agent 各复制一棵项目树。"}},
