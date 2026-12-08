@@ -243,10 +243,18 @@ function run(file, args, { env, timeout = 30_000 } = {}) {
   })
 }
 
+// agyHelp is what `agy --help` says, read once for each agy binary, as
+// agyVersion is: an agy updated in place (agy update) is asked again, so a
+// flag it gained is used without a restart.
 const helps = new Map()
-async function agyHelp(agy) {
-  if (!helps.has(agy)) helps.set(agy, run(agy, ["--help"], { env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" } }).then((r) => r.stdout + r.stderr))
-  return helps.get(agy)
+export async function agyHelp(agy) {
+  let key = agy
+  try {
+    const st = fs.statSync(agy)
+    key = `${agy}\0${st.size}\0${st.mtimeMs}`
+  } catch {}
+  if (!helps.has(key)) helps.set(key, run(agy, ["--help"], { env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" } }).then((r) => r.stdout + r.stderr))
+  return helps.get(key)
 }
 
 // parseModels reads `agy models`: one "<id>  <name>" a line.

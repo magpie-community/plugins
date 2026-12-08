@@ -353,7 +353,8 @@ test("usage reports Credits window when unexpired bills account for total grante
   }))
   expect(u.balance).toBeUndefined()
   // the daily pool (daily_points: 519) is reported on its own line first,
-  // the aggregate beside it, display-only. Of 519, b1 (expiring last) holds
+  // a detail (aside); the aggregate beside it is what routing judges
+  // (plugins #2152). Of 519, b1 (expiring last) holds
   // its 300 and b2 the 219 left, so 219 runs out on 10-17, not b2's face
   // value of 300 (plugins #1776). Its limit is the two live daily grants
   // (600), not 2,100: 81 of them is spent, not 1,581 (plugins #1807)
@@ -364,6 +365,7 @@ test("usage reports Credits window when unexpired bills account for total grante
     limit: 600,
     display: "81 / 600",
     unit: "credits",
+    aside: true,
     runsOutAt: "2029-10-17T15:59:59.000Z",
     runsOut: 219,
   })
@@ -373,10 +375,10 @@ test("usage reports Credits window when unexpired bills account for total grante
     limit: 9600,
     display: "81 / 9600",
     unit: "credits",
-    aside: true,
     runsOutAt: "2029-10-17T15:59:59.000Z",
     runsOut: 219,
   })
+  expect(u.windows[1].aside).toBeUndefined()
 })
 
 test("usage asks for income bills so a busy account keeps its Credits window", async () => {
@@ -1936,7 +1938,9 @@ test("an oldest daily grant already spent is not reported as running out (plugin
   // what runs out next is the next grant that still holds credits, a day later
   expect(u.windows[0].runsOutAt).toBe(at(now + 3_600_000 + day))
   expect(u.windows[0].runsOut).toBe(300)
-  expect(u.windows[1]).toMatchObject({ name: "Credits", aside: true })
+  expect(u.windows[0].aside).toBe(true)
+  expect(u.windows[1]).toMatchObject({ name: "Credits" })
+  expect(u.windows[1].aside).toBeUndefined()
   expect(u.windows[1].runsOutAt).toBe(at(now + 3_600_000 + day))
   expect(u.windows[1].runsOut).toBe(300)
 })
@@ -2015,7 +2019,8 @@ test("an unclaimed day's grant is not read as spent (plugins #1807, account A)",
   // tomorrow's holds 1,466 less the four whole grants after it (266)
   expect(u.windows[0].runsOutAt).toBe(at(now + 3_600_000 + day))
   expect(u.windows[0].runsOut).toBe(266)
-  expect(u.windows[1]).toMatchObject({ name: "Credits", amount: 334, limit: 1800, aside: true })
+  expect(u.windows[1]).toMatchObject({ name: "Credits", amount: 334, limit: 1800 })
+  expect(u.windows[1].aside).toBeUndefined()
 })
 
 test("an unclaimed day's grant is not read as spent (plugins #1807, account B)", async () => {
@@ -2053,9 +2058,11 @@ test("unread bills fall back to 2,100, not to a pool of 0 (plugins #1807)", asyn
     balance: { available_points: 1466, daily_points: 1466, reward_points: 0, monthly_points: 0, topup_points: 0 },
     bills: () => new Response("upstream error", { status: 502 }),
   })
-  expect(u.windows.length).toBe(1)
-  expect(u.windows[0]).toMatchObject({ name: "Daily pool", amount: 634, limit: 2100 })
+  expect(u.windows.length).toBe(2)
+  expect(u.windows[0]).toMatchObject({ name: "Daily pool", amount: 634, limit: 2100, aside: true })
   expect(u.windows[0].runsOutAt).toBeUndefined()
+  // the pool is a detail: the balance is what routing reads (plugins #2152)
+  expect(u.windows[1]).toEqual({ name: "Credits", balance: 1466, unit: "credits" })
 })
 
 test("a full page of income bills may have left grants out, so the pool falls back to 2,100 (plugins #1807)", async () => {
@@ -2080,6 +2087,107 @@ test("a daily pool over the live daily grants the bills list falls back to 2,100
     items: sixDaysOfDailyGrants(now),
   })
   expect(u.windows[0]).toMatchObject({ name: "Daily pool", amount: 250, limit: 2100 })
+})
+
+// plugins #2152 (harry-aks): with a Daily pool on the card, Credits was
+// set aside, so magpie judged the account by the pool alone. The reporter's
+// two accounts, used / limit: A's pool 1,623 / 1,800 and Credits 3,041 /
+// 12,300 (9,259 left) read 90% used; B's 1,681 / 1,800 and 3,425 / 10,800
+// read 93%. Each has six live daily grants (1,800) and long-term credits
+// that make up the rest of Credits' limit.
+const accountsOf2152 = {
+  A: { daily: 1800 - 1623, rest: 12300 - 1800, avail: 12300 - 3041 },
+  B: { daily: 1800 - 1681, rest: 10800 - 1800, avail: 10800 - 3425 },
+}
+
+// routedUsed is the share magpie judges an account by: the fullest of the
+// windows not set aside (provider.Allowance.For over allowanceOf), a
+// wallet's balance read as used up at 0.
+function routedUsed(u) {
+  const routed = u.windows.filter((w) => !w.aside)
+  if (routed.length === 0) return null
+  return Math.max(...routed.map((w) => (w.balance !== undefined ? (w.balance > 0 ? 0 : 100) : w.used)))
+}
+
+test("Credits, not the Daily pool, is what routing judges (plugins #2152)", async () => {
+  for (const [name, acct, credits, pool, judged] of [
+    ["A", accountsOf2152.A, "3041 / 12300", "1623 / 1800", 24.72],
+    ["B", accountsOf2152.B, "3425 / 10800", "1681 / 1800", 31.71],
+  ]) {
+    const now = Date.now()
+    const u = await raccoonUsage({
+      balance: { available_points: acct.avail, daily_points: acct.daily, reward_points: acct.rest, monthly_points: 0, topup_points: 0 },
+      items: [...sixDaysOfDailyGrants(now), { bill_id: "r1", biz_type: "reward_grant", points: acct.rest }],
+    })
+    expect(u.balance).toBeUndefined()
+    expect(u.windows.length).toBe(2)
+    // the pool stays on the card as a detail, 90.2% and 93.4% as reported
+    expect(u.windows[0]).toMatchObject({ name: "Daily pool", display: pool, limit: 1800, aside: true })
+    expect(u.windows[1]).toMatchObject({ name: "Credits", display: credits })
+    expect(u.windows[1].aside).toBeUndefined()
+    expect(routedUsed(u)).toBeCloseTo(judged, 1)
+    // what lapses first still reaches routing (plugins #1178): the pool's
+    // balance sits in its last grant, and Credits carries it, so Use before
+    // expiry and Free quota by expiry still spend it first
+    const lapse = { runsOutAt: at(now + 3_600_000 + 5 * day), runsOut: acct.daily }
+    expect(u.windows[0]).toMatchObject(lapse)
+    expect(u.windows[1]).toMatchObject(lapse)
+    server.stop(true)
+    server = null
+  }
+})
+
+test("a Daily pool of 0 leaves Credits alone, judged as before (plugins #2152)", async () => {
+  const now = Date.now()
+  const acct = accountsOf2152.A
+  const u = await raccoonUsage({
+    balance: { available_points: acct.avail - acct.daily, daily_points: 0, reward_points: acct.rest, monthly_points: 0, topup_points: 0 },
+    items: [...sixDaysOfDailyGrants(now), { bill_id: "r1", biz_type: "reward_grant", points: acct.rest }],
+  })
+  expect(u.windows.length).toBe(1)
+  expect(u.windows[0]).toMatchObject({ name: "Credits", display: "3218 / 12300" })
+  expect(u.windows[0].aside).toBeUndefined()
+  expect(u.windows[0].runsOutAt).toBeUndefined()
+})
+
+test("unread bills judge the account by its balance, not the Daily pool (plugins #2152)", async () => {
+  const acct = accountsOf2152.A
+  const u = await raccoonUsage({
+    balance: { available_points: acct.avail, daily_points: acct.daily, reward_points: acct.rest, monthly_points: 0, topup_points: 0 },
+    bills: () => new Response("upstream error", { status: 502 }),
+  })
+  expect(u.balance).toBeUndefined()
+  expect(u.windows.length).toBe(2)
+  // the bills can't say the pool's grants: 2,100 less 177 left
+  expect(u.windows[0]).toMatchObject({ name: "Daily pool", amount: 1923, limit: 2100, aside: true })
+  expect(u.windows[1]).toEqual({ name: "Credits", balance: 9259, unit: "credits" })
+  expect(routedUsed(u)).toBe(0)
+})
+
+test("the setting_info balance has no Daily pool and Credits is judged alone (plugins #2152)", async () => {
+  const now = Date.now()
+  const acct = accountsOf2152.A
+  const u = await raccoonUsage({
+    setting: { available_points: acct.avail },
+    items: [...sixDaysOfDailyGrants(now), { bill_id: "r1", biz_type: "reward_grant", points: acct.rest }],
+  })
+  expect(u.windows.length).toBe(1)
+  expect(u.windows[0]).toMatchObject({ name: "Credits", display: "3041 / 12300" })
+  expect(u.windows[0].aside).toBeUndefined()
+  expect(routedUsed(u)).toBeCloseTo(24.72, 1)
+})
+
+test("a balance of 0 is judged used up (plugins #2152)", async () => {
+  const now = Date.now()
+  const acct = accountsOf2152.A
+  const u = await raccoonUsage({
+    balance: { available_points: 0, daily_points: 0, reward_points: 0, monthly_points: 0, topup_points: 0 },
+    items: [...sixDaysOfDailyGrants(now), { bill_id: "r1", biz_type: "reward_grant", points: acct.rest }],
+  })
+  expect(u.windows.length).toBe(1)
+  expect(u.windows[0]).toMatchObject({ name: "Credits", display: "12300 / 12300" })
+  expect(u.windows[0].aside).toBeUndefined()
+  expect(routedUsed(u)).toBe(100)
 })
 
 // plugins #1833 (sixsixdog): /points/v1/bills answers 403 to every oauth

@@ -263,6 +263,15 @@ minutes), the way pi-cursor-sdk lists Cursor's catalog:
 - Effort is not a model of its own: the model's efforts are its variants,
   and the request's `reasoning_effort` (fitted to the nearest there is) is
   sent as the model's effort parameter. `none` turns a Claude's thinking off.
+- A model with an `optimize_for` parameter also lists each mode the catalog
+  offers as `<model>-<value>`. Cursor Router's Auto offers
+  `auto-smart-cost`, `auto-smart-balanced` and `auto-smart-intelligence`.
+  Each runs as `auto-smart` with the selected `optimize_for` value, not as
+  a separate upstream model or a reasoning level. The unsuffixed
+  `auto-smart` keeps the catalog's default mode, currently Balance. Each
+  mode counts in the usage pool and the credit grants `auto-smart` is in,
+  and a mode the list doesn't have (one Cursor has since dropped) is
+  refused with the ones it has, never sent as a model id of its own.
 - Fast is not a model of its own either: a `service_tier` of `priority`
   or `fast` sends `fast=true`, anything else `fast=false` (it costs more,
   so only when asked). A model listed at a size Cursor has a fast variant
