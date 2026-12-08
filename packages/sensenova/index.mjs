@@ -263,57 +263,93 @@ export async function SenseNovaAuthPlugin({ client, magpie } = {}, options = {})
       return value;
     } catch (e) {
       if (e?.status !== 401) return { error: cleanDetail(e?.message ?? e), signIn: "kept" };
-      // A 401 may be a token the host already renewed; look before spending one.
-      const stored = await getAuth();
-      const now = await withUnsaved(stored);
-      const readWith = async (other) => {
-        try {
-          const value = toUsage(await fetchPoolUsage(await unseal(other.access)), {
-            username: other.username || other.accountId || "",
-          });
-          quotaCache.set(other.access, { at: Date.now(), value });
-          return { ...value, signIn: "renewed" };
-        } catch (e2) {
-          return { error: cleanDetail(e2?.message ?? e2), signIn: "kept" };
-        }
-      };
-      if (now?.access && now.access !== auth.access) return readWith(now);
-      if (!now?.refresh) return { error: "no refresh token; sign in again", signIn: "expired" };
-      let spent = "";
+      return inLock((held) => recover(getAuth, auth, held));
+    }
+  };
+
+  /**
+   * Runs fn(stored) holding magpie's renewal lock of the account
+   * (client.auth.lock), stored being its sign-in as saved now. Another host
+   * of magpie's renews the same sign-in under it, and Hydra, which spends a
+   * refresh token once, revokes the whole sign-in when one comes again
+   * (plugins#332, plugins#2156, yetone/magpie#8763). Without the lock
+   * (OpenCode, a magpie before it, whose client answers a method it lacks
+   * with a stub that never calls fn, or a lock that failed before fn ran) fn
+   * runs as before, with nothing stored.
+   */
+  const inLock = async (fn) => {
+    const lock = client?.auth?.lock;
+    if (typeof lock !== "function") return fn(undefined);
+    let ran = false;
+    let out;
+    try {
+      await lock.call(client.auth, { path: { id: PROVIDER_ID } }, async (stored) => {
+        ran = true;
+        out = await fn(stored);
+      });
+    } catch (e) {
+      if (ran) throw e;
+    }
+    return ran ? out : fn(undefined);
+  };
+
+  /**
+   * A usage read turned away (401): the sign-in renewed and the read made
+   * again, under the lock when there is one. held is the sign-in as stored
+   * under it: one another host renewed and saved meanwhile is read with,
+   * not spent again.
+   */
+  const recover = async (getAuth, auth, held) => {
+    // A 401 may be a token the host already renewed; look before spending one.
+    const stored = held?.type === "oauth" && held.access && held.refresh ? held : await getAuth();
+    const now = await withUnsaved(stored);
+    const readWith = async (other) => {
       try {
-        spent = await unseal(now.refresh);
-        const t = await refreshTokensFor(now, spent);
-        if (!t?.access_token) throw new Error("refresh returned no access token");
-        const next = {
-          ...now,
-          access: await seal(t.access_token, { log }),
-          refresh: await seal(t.refresh_token || (await unseal(now.refresh)), { log }),
-          expires: Date.now() + lifetimeOf(t.expires_in),
-        };
-        if (!(await save(next))) {
-          // kept, and saved again at the next use while the store holds the
-          // token it spent
-          unsaved.set(stored?.refresh || now.refresh, next);
-          while (unsaved.size > 32) unsaved.delete(unsaved.keys().next().value);
-          return { error: "renewed, but the new tokens could not be saved; tried again at the next use", signIn: "kept" };
-        }
-        unsaved.delete(stored?.refresh || now.refresh);
-        const value = toUsage(await fetchPoolUsage(t.access_token), {
-          username: next.username || next.accountId || "",
+        const value = toUsage(await fetchPoolUsage(await unseal(other.access)), {
+          username: other.username || other.accountId || "",
         });
-        quotaCache.set(next.access, { at: Date.now(), value });
+        quotaCache.set(other.access, { at: Date.now(), value });
         return { ...value, signIn: "renewed" };
       } catch (e2) {
-        if (e2?.invalidGrant) {
-          // spent by someone else (another process of magpie's), who saved
-          // the new pair, or is saving it: that one is used (plugins#1909)
-          const stale = [spent, await unseal(stored?.refresh ?? "").catch(() => "")].filter(Boolean);
-          const newer = await storedNewer(getAuth, stale);
-          if (newer) return readWith(newer);
-          return { error: `${cleanDetail(e2?.message ?? e2)}; sign in again`, signIn: "expired" };
-        }
         return { error: cleanDetail(e2?.message ?? e2), signIn: "kept" };
       }
+    };
+    if (now?.access && now.access !== auth.access) return readWith(now);
+    if (!now?.refresh) return { error: "no refresh token; sign in again", signIn: "expired" };
+    let spent = "";
+    try {
+      spent = await unseal(now.refresh);
+      const t = await refreshTokensFor(now, spent);
+      if (!t?.access_token) throw new Error("refresh returned no access token");
+      const next = {
+        ...now,
+        access: await seal(t.access_token, { log }),
+        refresh: await seal(t.refresh_token || (await unseal(now.refresh)), { log }),
+        expires: Date.now() + lifetimeOf(t.expires_in),
+      };
+      if (!(await save(next))) {
+        // kept, and saved again at the next use while the store holds the
+        // token it spent
+        unsaved.set(stored?.refresh || now.refresh, next);
+        while (unsaved.size > 32) unsaved.delete(unsaved.keys().next().value);
+        return { error: "renewed, but the new tokens could not be saved; tried again at the next use", signIn: "kept" };
+      }
+      unsaved.delete(stored?.refresh || now.refresh);
+      const value = toUsage(await fetchPoolUsage(t.access_token), {
+        username: next.username || next.accountId || "",
+      });
+      quotaCache.set(next.access, { at: Date.now(), value });
+      return { ...value, signIn: "renewed" };
+    } catch (e2) {
+      if (e2?.invalidGrant) {
+        // spent by someone else (another process of magpie's), who saved
+        // the new pair, or is saving it: that one is used (plugins#1909)
+        const stale = [spent, await unseal(stored?.refresh ?? "").catch(() => "")].filter(Boolean);
+        const newer = await storedNewer(getAuth, stale);
+        if (newer) return readWith(newer);
+        return { error: `${cleanDetail(e2?.message ?? e2)}; sign in again`, signIn: "expired" };
+      }
+      return { error: cleanDetail(e2?.message ?? e2), signIn: "kept" };
     }
   };
 

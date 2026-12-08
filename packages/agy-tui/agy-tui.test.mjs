@@ -819,27 +819,72 @@ test("an error shows agy's warning, not its whole screen", () => {
   expect(disabledNotice(`${real}\nError ID: two words`)).toBe(false)
 })
 
+// sinsoul's literal bytes (plugins#2093, agy 1.5.24/1.5.25 under
+// agy-tui): agy's quota notices, its Error ID, and its survey under them
+const THIRD_PARTY_SEEN = "⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 4h41m53s.\nError ID: 34526e3d-1c13-40bc-b614-85c5f2ddfb2d-179\nHow's the CLI experience so far? Help us improve:\n[1] Good [2] Fine [3] Bad [0] Skip"
+const QUOTA_SEEN = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 63h37m1s.\nError ID: 7a0c4044-1589-41b6-a4c7-eb931bceb328-54\nHow's the CLI experience so far? Help us improve:\n[1] Good [2] Fine [3] Bad [0] Skip"
 // sinsoul (plugins#2097): agy's content safety notice as magpie's log kept
 // it, wrapped where agy wrapped it; the log cut its Error ID short, so a
 // whole one of the same shape stands in
 const SAFETY_SEEN = "⚠ agent executor error: generating and executing: A response attempt was blocked by content safety filters: The model could not generate output because the input image violates Google's [Generative\nAI Prohibited Use policy](https://policies.google.com/terms/generative-ai/use-policy). If you think this was an error, [send feedback](https://aistudio.google.com/docs/troubleshooting).\nOutput retries exhausted after 4 attempts\nError ID: 0c1d2e3f-4a5b-6c7d-8e9f-a0b1c2d3e4f5-12"
 const onScreen = (notice) => `> hi\n\n${notice}\n────\n>\n────\n  ? for shortcuts`
 
-test("plugins#2097: agy's content safety notice fails the turn as a 400 content_filter", () => {
+test("plugins#2093: agy's survey under its notice is left out of the tail, and the notice is still its ending", () => {
+  expect(screenTail(onScreen(THIRD_PARTY_SEEN))).toBe(THIRD_PARTY_SEEN.split("\n").slice(0, 2).join("\n"))
+  expect(screenTail(onScreen(QUOTA_SEEN))).not.toContain("How's the CLI")
+  expect(screenTail(onScreen(QUOTA_SEEN))).not.toContain("[1] Good")
+  // a client showed the survey with two spaces between its choices
+  expect(screenTail(onScreen(QUOTA_SEEN.replace(/\] (\w+) /g, "] $1  ")))).not.toContain("Good")
+  // the disabled account's notice under the survey too
+  const banned = "⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.\nSubmit Appeal: https://antigravity.google.com/appeal\nError ID: 39886947-5706-4b4f-8470-102255a4e128-1\nHow's the CLI experience so far? Help us improve:\n[1] Good [2] Fine [3] Bad [0] Skip"
+  expect(disabledNotice(screenTail(onScreen(banned)))).toBe(true)
+})
+
+test("plugins#2093, #2097: agy's ending notices fail the turn as agy-cli fails them", () => {
   const of = (notice) => noticeFailure(screenTail(onScreen(notice)))
+  for (const [notice, reset] of [[THIRD_PARTY_SEEN, 4 * 3600 + 41 * 60 + 53], [QUOTA_SEEN, 63 * 3600 + 37 * 60 + 1]]) {
+    const error = of(notice)
+    expect(error).toMatchObject({ status: 429, kind: "rate_limit_error", retryAfter: reset, headers: { "Retry-After": String(reset) } })
+    expect(error.message).toContain(notice.split("\n")[0].slice(2))
+    expect(error.message).not.toMatch(/Error ID|How's the CLI|\[1\]/)
+  }
   const safety = of(SAFETY_SEEN)
   expect(safety).toMatchObject({ status: 400, kind: "content_filter" })
   expect(safety.noRetry).toBeUndefined()
   expect(safety.message).toMatch(/^agy-tui: A response attempt was blocked by content safety filters: The model could not generate output because the input image violates Google's \[Generative AI Prohibited Use policy\]/)
   expect(safety.message).toMatch(/sent again unchanged it is refused again/)
   expect(safety.message).not.toMatch(/Output retries|Error ID|⚠/)
-  // without agy's prefix
-  expect(of("⚠ A response attempt was blocked by content safety filters: no.\nOutput retries exhausted after 1 attempt")).toMatchObject({ status: 400, kind: "content_filter" })
+  // without agy's prefix, and with its survey under it
+  expect(of(`⚠ A response attempt was blocked by content safety filters: no.\nOutput retries exhausted after 1 attempt\n${QUOTA_SEEN.split("\n").slice(2).join("\n")}`)).toMatchObject({ status: 400, kind: "content_filter" })
+  // agy-cli's literal notices (its tests)
+  expect(of("⚠ Your AI credits balance is too low to continue.")).toMatchObject({ status: 429, kind: "rate_limit_error" })
+  const verify = of("⚠ Verification Required")
+  expect(verify).toMatchObject({ status: 403, kind: "permission_error", noRetry: true })
+  expect(verify.message).toContain("this Google account needs to be verified")
+  expect(of("⚠ Our servers are experiencing high traffic right now, please try again in a minute. (UNAVAILABLE (code 503): No capacity available for model gemini-3.8-flash-high on the server)")).toMatchObject({ status: 503, kind: "overloaded_error" })
+  expect(of("⚠ Authentication expired. Please log back in.")).toMatchObject({ status: 401, kind: "authentication_error" })
+  expect(of("⚠ UNAUTHENTICATED (code 401): Request had invalid authentication credentials. Expected OAuth 2 access token, login cookie or other valid authentication credential.")).toMatchObject({ status: 401, kind: "authentication_error" })
+  expect(of("⚠ RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model. Your quota will reset after 2h7m3s.")).toMatchObject({ status: 429, kind: "rate_limit_error", retryAfter: 2 * 3600 + 7 * 60 + 3 })
+  const bare = of("⚠ RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).")
+  expect(bare).toMatchObject({ status: 429, kind: "rate_limit_error" })
+  expect(bare.retryAfter).toBeUndefined()
+  const region = of("⚠ FAILED_PRECONDITION (code 400): User location is not supported for the API use.")
+  expect(region).toMatchObject({ status: 400, kind: "invalid_request_error" })
+  expect(region.message).toMatch(/turn off a VPN or proxy/)
+  const license = of("⚠ PERMISSION_DENIED (code 403): You do not have a valid license of this product. Please contact your administrator to request a license. (#3501)")
+  expect(license).toMatchObject({ status: 403, kind: "permission_error", noRetry: true })
+  expect(license.message).toContain("#3501")
+  expect(of("⚠ NOT_FOUND (code 404): Requested entity was not found.")).toMatchObject({ status: 404, kind: "not_found_error" })
+  expect(of("⚠ INTERNAL (code 500): Internal error encountered.")).toMatchObject({ status: 500, kind: "api_error" })
   // the disabled account, as before
   expect(of("⚠ This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.")).toMatchObject({ status: 403, kind: "permission_error", noRetry: true })
-  // not agy's ending: anything after its own lines, an unknown notice
+  // not agy's ending: anything after its own lines, an unknown notice, no
+  // notice
+  expect(of(`${QUOTA_SEEN.split("\n").slice(0, 2).join("\n")}\nand then the model went on`)).toBeNull()
   expect(of(`${SAFETY_SEEN}\nand then the model went on`)).toBeNull()
   expect(of("⚠ agent executor error: quota\nError ID: 1")).toBeNull()
+  expect(of("⚠ RESOURCE_EXHAUSTED (code 4290): not a status line")).toBeNull()
+  expect(of("the model said: Individual quota reached")).toBeNull()
 })
 
 test("agy asking to approve one of its own tools is told from its screen; a reply's own list isn't", () => {
@@ -1314,7 +1359,7 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
   }, 60_000)
 
   test("plugins#2097: agy's content safety notice fails the turn as a 400 content_filter, streamed or not", async () => {
-    for (const notice of [SAFETY_SEEN, SAFETY_SEEN.replace(/\n/g, "\n\n")]) {
+    for (const notice of [SAFETY_SEEN, `${SAFETY_SEEN}\nHow's the CLI experience so far? Help us improve:\n[1] Good [2] Fine [3] Bad [0] Skip`]) {
       set("FAKE_TUI_NOTICE", notice)
       try {
         clearRecords()
@@ -1323,13 +1368,56 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
         const { error } = await res.json()
         expect(error.type).toBe("content_filter")
         expect(error.message).toMatch(/blocked by content safety filters[\s\S]*sent again unchanged it is refused again/)
-        expect(error.message).not.toMatch(/⚠|Output retries|Error ID/)
+        expect(error.message).not.toMatch(/⚠|Output retries|Error ID|How's the CLI/)
         clearRecords()
         const text = await (await chatOn(resumes, [hello], true)).text()
         const events = text.split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)))
         expect(events.at(-1).error).toMatchObject({ type: "content_filter", status: 400 })
         expect(events.at(-1).error.noRetry).toBeUndefined()
         expect(events.every((e) => !e.choices?.[0]?.delta?.content)).toBe(true)
+      } finally {
+        delete process.env.FAKE_TUI_NOTICE
+      }
+    }
+  }, 60_000)
+
+  test("plugins#2093: agy's quota notice under its survey fails the turn as a 429 with its reset, streamed or not", async () => {
+    for (const [notice, reset] of [[THIRD_PARTY_SEEN, 16913], [QUOTA_SEEN, 229021]]) {
+      set("FAKE_TUI_NOTICE", notice)
+      try {
+        clearRecords()
+        const res = await chatOn(resumes, [hello])
+        expect(res.status).toBe(429)
+        expect(res.headers.get("retry-after")).toBe(String(reset))
+        const { error } = await res.json()
+        expect(error.type).toBe("rate_limit_error")
+        expect(error.message).toContain(notice.split("\n")[0].slice(2))
+        expect(error.message).not.toMatch(/How's the CLI|\[1\] Good|Error ID/)
+        clearRecords()
+        const text = await (await chatOn(resumes, [hello], true)).text()
+        const events = text.split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)))
+        expect(events.at(-1).error).toMatchObject({ type: "rate_limit_error", status: 429, resets_in_seconds: reset })
+        expect(text).not.toContain("How's the CLI")
+      } finally {
+        delete process.env.FAKE_TUI_NOTICE
+      }
+    }
+  }, 60_000)
+
+  test("plugins#2093: agy's verification, busy and status notices fail the turn with the status agy-cli gives", async () => {
+    for (const [notice, status, type] of [
+      ["⚠ Verification Required", 403, "permission_error"],
+      ["⚠ Our servers are experiencing high traffic right now, please try again in a minute. (UNAVAILABLE (code 503): No capacity available for model gemini-3.8-flash-high on the server)", 503, "overloaded_error"],
+      ["⚠ Your AI credits balance is too low to continue.", 429, "rate_limit_error"],
+      ["⚠ RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).\nError ID: 1a2b", 429, "rate_limit_error"],
+      ["⚠ FAILED_PRECONDITION (code 400): User location is not supported for the API use.", 400, "invalid_request_error"],
+    ]) {
+      set("FAKE_TUI_NOTICE", notice)
+      try {
+        clearRecords()
+        const res = await chatOn(resumes, [hello])
+        expect(res.status).toBe(status)
+        expect((await res.json()).error.type).toBe(type)
       } finally {
         delete process.env.FAKE_TUI_NOTICE
       }

@@ -204,6 +204,17 @@ are ignored. A kept signature WorkBuddy refuses (11159) is dropped and the
 chat sent again without it. They are kept in memory (2048 turns, 64 MB), so
 a restart forgets them and the next turn goes without, as before.
 
+What a run learned that shapes a chat's bytes is kept for the next (since
+0.2.55): the salt the conversation ids are made with, and for each build
+the system prompts WorkBuddy took only moved or with a comma (as their
+SHA-256, not their words) and the models given a reply after tool results.
+A conversation then goes on after magpie restarts or updates in the bytes
+its prompt cache holds, instead of being sent as written once more. The
+file is `opencode-workbuddy-auth/state.json` under `$XDG_DATA_HOME`
+(`~/.local/share`; `%LOCALAPPDATA%` on Windows), the user's alone (0600),
+written whole through a rename; one that can't be read is started over.
+`OPENCODE_WORKBUDDY_STATE` names another file.
+
 Each chat carries WorkBuddy's headers:
 - `Authorization`, `X-User-Id`, `X-Domain`, `X-Product: SaaS`, `X-IDE-Type: WorkBuddy`;
 - the desktop CLI's `User-Agent`, `WorkBuddy/<app> <appName>/<app> CLI/<cli>`:
@@ -227,7 +238,9 @@ Each chat carries WorkBuddy's headers:
   conversation's is the session magpie (or OpenCode) names the request by,
   else the chat's first user message; nothing is made up when neither names
   one, a made-up conversation of the request's own being what splits one
-  conversation into many in the usage detail;
+  conversation into many in the usage detail. The ids are made with a salt
+  kept on disk (below), so a conversation keeps its ids after magpie
+  restarts;
 - what the CLI adds to a model request alone: `X-Agent-Type: main` on both
   builds, `X-Agent-Runtime: local-agent` (new in 5.9),
   `Accept: application/json`, and the `X-Stainless-*` headers of the OpenAI
@@ -386,8 +399,9 @@ When you are signed in, the models are the ones WorkBuddy's product config
 gives its CLI agent (`GET /v3/config`), with their context, image input and
 reasoning levels. Until then, or if WorkBuddy doesn't answer, the list below
 is used. Since 0.2.9 its models take images, as the config says of every
-model, except WorkBuddy AI's GLM models, whose images WorkBuddy AI drops
-(#572).
+model, except WorkBuddy AI's GLM-5.3, GLM-5.3-Flash and GLM-5.2, whose
+images WorkBuddy AI drops (#572). Since 0.2.58 another GLM model there, such
+as GLM-5.4, takes images when its config says so (#2108).
 
 `workbuddy`:
 - Auto

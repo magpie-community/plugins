@@ -233,7 +233,9 @@ test('the page CSP lists the loopback explicitly and no third-party hosts', asyn
     assert.ok(dir.includes(`http://127.0.0.1:${port}`) && dir.includes(`http://localhost:${port}`), `${kind}: ${dir}`);
   }
   // frame-ancestors 显式声明（* = 被宿主嵌入是设计意图；宿主 origin 桌面/web 不固定）
-  assert.match(csp, /frame-ancestors/);
+  // macOS/Linux 的桌面窗口是 wails://localhost，* 不匹配它：少了 wails: 侧边栏里整页空白
+  const ancestors = csp.split(';').map((x) => x.trim()).find((x) => x.startsWith('frame-ancestors ')) || '';
+  assert.deepEqual(ancestors.split(/\s+/), ['frame-ancestors', '*', 'wails:']);
   assert.doesNotMatch(csp, /cloudflareinsights/);
   assert.equal(r.headers['referrer-policy'], 'no-referrer');
 });

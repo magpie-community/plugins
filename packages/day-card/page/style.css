@@ -41,6 +41,11 @@ svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width:
 .status.bad { color: var(--red); }
 main { max-width: 760px; margin: 0 auto; }
 canvas { display: block; width: 100%; height: auto; margin: 0 auto; border-radius: 10px; }
+#card { cursor: zoom-in; }
+/* zoomed in: <main> is a window onto the card, as wide as the column */
+main.zoomed { overflow: auto; overscroll-behavior: contain; }
+main.zoomed #card { max-width: none; cursor: grab; }
+main.zoomed #card.held { cursor: grabbing; }
 @media (prefers-reduced-motion: reduce) { #menu.closing, #menu.opening { transform: none; } button:active:not(:disabled) { transform: none; } }
 
 /* the background menu */
