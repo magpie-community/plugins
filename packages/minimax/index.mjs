@@ -142,10 +142,21 @@ async function siteFetch(site, url, init = {}, what = site.name) {
 // 524288". The advertised numbers are the same for a signed-in account and
 // for nobody, so they are not a plan's limit, and an agent that believes
 // them compacts its history about half way too early.
+//
+// M4 is measured the same way, on MiniMax Code's endpoint: an input of
+// 1,048,536 tokens with max_tokens 16 is answered, and one of 1,048,546 is
+// refused with "context window exceeds limit (2013)" (the probe steps ten
+// tokens at a time, so the cap is in [1,048,536, 1,048,545]); max_tokens of
+// 262,144 is accepted where 262,145 is refused with "does not support max
+// tokens > 262144". Its model config declares 400,000/128,000 and offers
+// 1,000,000 at higher usage, so an agent that believes it compacts a
+// quarter of the way in. Every boundary probe used max_tokens 16, so
+// whether max_tokens counts against the input cap is not established.
 const VERIFIED_LIMITS = {
   "MiniMax-M3.1-Flash": { context: 1048576, output: 524288 },
   "MiniMax-M3.1-Flash-Preview": { context: 1048576, output: 524288 },
   "MiniMax-M3": { context: 1048576, output: 524288 },
+  "MiniMax-M4": { context: 1048536, output: 262144 },
 }
 
 // limits is a model's context and output: the verified ones where they are
