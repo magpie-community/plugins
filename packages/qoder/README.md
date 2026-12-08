@@ -568,8 +568,9 @@ which sends them as the account, on the device token (`Bearer`,
 rotated once and the page asked again.
 
 International campaigns also need Qoder's native device identity:
-`Cosy-MachineToken` and `Cosy-MachineType`. Without them, the server can
-return HTTP 200 but omit the daily claim. The plugin reads them from
+`Cosy-MachineToken` and `Cosy-MachineType`, with `Cosy-MachineCode` when
+the helper names one (since 0.2.94, as Qoder's app sends it). Without them,
+the server can return HTTP 200 but omit the daily claim. The plugin reads them from
 Qoder's own `runtime-info` helper for the signed-in uid, sharing an
 in-flight read and caching it in memory for an hour. The same identity
 goes on the list, the claim and a device-token retry; it is not saved in
