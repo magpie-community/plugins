@@ -1,0 +1,34 @@
+{
+  "name": "@magpie-community/agent-bamboo",
+  "version": "0.1.0-preview.2",
+  "private": true,
+  "description": "Preview safe Bamboo model setup from Magpie",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "bamboo-magpie-preview": "./preview.mjs",
+    "bamboo-magpie-bound": "./bound-cli.mjs"
+  },
+  "files": [
+    "bamboo.agent.js",
+    "preview.mjs",
+    "routes.mjs",
+    "README.md",
+    "bound-cli.mjs",
+    "bound-client.mjs"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "magpie": {
+    "agent": "./bamboo.agent.js",
+    "name": "Bamboo (setup preview)",
+    "summary": {
+      "en": "Choose and preview a Bamboo model. Applies only through an independently confirmed paired-device command.",
+      "zh": "选择并预览 Bamboo 模型，仅通过另行确认的设备配对命令应用。"
+    }
+  }
+}
