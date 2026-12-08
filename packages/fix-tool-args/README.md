@@ -24,9 +24,10 @@ and at the chunk carrying `finish_reason` emits them as one whole call:
 - else a conservative repair, when the repair parses:
   - a bare **key** (a run in an object's key slot that a `:` follows)
     is quoted: `{pattern:**/*x*}` → `{"pattern":"**/*x*"}`;
-  - a bare **value** (a run in a value slot that starts like no JSON
-    value) is quoted up to the next structural character — colons and
-    internal spaces belong to it: `{"path":C:/x y}` → `{"path":"C:/x y"}`.
+  - a bare **value** (a run in a value slot that is not exactly
+    `true`/`false`/`null` or a JSON number) is quoted up to the next
+    structural character — colons and internal spaces belong to it:
+    `{"path":C:/x y}` → `{"path":"C:/x y"}`.
     A `,` or closing bracket still ends the value (the run cannot be
     told apart from the next member's), so a command that needs one —
     `ls a, b` — is left broken;
@@ -36,7 +37,7 @@ and at the chunk carrying `finish_reason` emits them as one whole call:
   - a backslash before an invalid escape inside a string is doubled the
     same way (the shape in deepseek-harness#14676): `{"file_path":"D:\Work"}` → `{"file_path":"D:\\Work"}`.
     **Only invalid escapes are doubled.** An escape that is already valid in
-    JSON is kept as written: `\n` stays `\\n`, `\u0041` stays `\\u0041`.
+    JSON is kept as written: `\n` stays `\n`, `\u0041` stays `\u0041`.
     That means a Windows path containing `\new.txt` becomes `D:\Work` + a
     newline + `ew.txt`, and `\bar.txt` gets a backspace for `\b` — these
     are valid escapes, not invalid ones. pi-ai's `repairJson` behaves the
