@@ -28,11 +28,11 @@ const given = (value) => value !== undefined && value !== null && value !== ""
 const fail = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra })
 const abortReason = (signal) => signal.reason ?? new Error("The operation was aborted")
 
-function json(body, status = 200, headers = {}) {
+export function json(body, status = 200, headers = {}) {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } })
 }
 
-function errorJSON(status, message, signIn) {
+export function errorJSON(status, message, signIn) {
   const type = status === 401 ? "authentication_error"
     : status === 403 ? "permission_error"
       : status === 429 ? "rate_limit_error"
@@ -40,7 +40,7 @@ function errorJSON(status, message, signIn) {
   return json({ error: { message, type } }, status, signIn ? { "X-Magpie-Sign-In": signIn } : {})
 }
 
-function sleep(ms, signal) {
+export function sleep(ms, signal) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(abortReason(signal))
     const onAbort = () => {
@@ -104,7 +104,7 @@ function videoServed(id, name) {
   }
 }
 
-function catalogRows(body) {
+export function catalogRows(body) {
   if (Array.isArray(body)) return body
   for (const key of ["data", "models"]) if (Array.isArray(body?.[key])) return body[key]
   return []
@@ -189,7 +189,7 @@ function flag(value, label) {
 
 // ---- reference images ------------------------------------------------------------
 
-function sniff(bytes) {
+export function sniff(bytes) {
   if (bytes.length >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return "image/png"
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg"
   if (bytes.length >= 12 && bytes.toString("latin1", 0, 4) === "RIFF" && bytes.toString("latin1", 8, 12) === "WEBP") return "image/webp"
@@ -314,28 +314,49 @@ async function videoInput(body, headers) {
 // ---- upstream ------------------------------------------------------------------------
 
 // transport sends the account's key to amr-link alone: a presigned upload URL
-// and a redirected download never see it.
+// and a redirected download never see it. Authorized calls use redirect
+// "manual" and follow at most MAX_REDIRECTS hops, keeping the key only when
+// the next URL is still https://amr-link.open-design.ai. A cross-origin
+// https hop is followed without the key; anything that is not https is refused.
 function transport({ key, fetch, signal }) {
-  return async (verb, target, { body, contentType, label, idempotencyKey, accept = "application/json", redirect = "follow" } = {}) => {
-    const url = /^https:\/\//i.test(target) ? target : MEDIA + target
+  return async (verb, target, { body, contentType, label, idempotencyKey, accept = "application/json", redirect = "follow", auth = true } = {}) => {
+    let url = /^https:\/\//i.test(target) ? target : MEDIA + target
     const headers = { accept }
-    if (new URL(url).origin === ORIGIN) headers.authorization = `Bearer ${key}`
     let data = body
     if (body !== undefined && !(body instanceof Uint8Array)) {
       headers["content-type"] = "application/json"
       data = JSON.stringify(body)
     } else if (contentType) headers["content-type"] = contentType
     if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey
-    try {
-      return await fetch(url, { method: verb, headers, body: data, signal, redirect })
-    } catch (error) {
-      if (signal?.aborted) throw error
-      throw fail(502, `Open Design ${label}: ${error?.message ?? error}`, { network: true })
+
+    const once = async (nextUrl) => {
+      const hopHeaders = { ...headers }
+      if (auth && new URL(nextUrl).origin === ORIGIN) hopHeaders.authorization = `Bearer ${key}`
+      try {
+        return await fetch(nextUrl, { method: verb, headers: hopHeaders, body: data, signal, redirect: "manual" })
+      } catch (error) {
+        if (signal?.aborted) throw error
+        throw fail(502, `Open Design ${label}: ${error?.message ?? error}`, { network: true })
+      }
+    }
+
+    if (redirect === "manual") return await once(url)
+
+    for (let hop = 0; ; hop++) {
+      const res = await once(url)
+      const location = REDIRECT_STATUSES.has(res.status) ? res.headers.get("location") : null
+      if (!location) return res
+      await discard(res)
+      if (hop >= MAX_REDIRECTS) throw fail(502, `Open Design ${label}: redirected too many times`)
+      let next
+      try { next = new URL(location, url) } catch { throw fail(502, `Open Design ${label}: redirected to an invalid URL`) }
+      if (next.protocol !== "https:") throw fail(502, `Open Design ${label}: redirected away from HTTPS`)
+      url = next.href
     }
   }
 }
 
-async function responseJSON(res) {
+export async function responseJSON(res) {
   try { return await res.json() } catch { return null }
 }
 
@@ -345,7 +366,7 @@ async function discard(res) {
 
 // issuesOf is what Open Design's validation names, field by field:
 // {"error":"invalid_request","issues":[{"path":"model","message":"unknown or unavailable model"}]}
-function issuesOf(body) {
+export function issuesOf(body) {
   const list = Array.isArray(body?.issues) ? body.issues : Array.isArray(body?.error?.issues) ? body.error.issues : []
   return list.map((issue) => {
     const path = Array.isArray(issue?.path) ? issue.path.join(".") : text(issue?.path)
@@ -548,4 +569,4 @@ export async function handleVideoFetch(url, { method = "GET", body, headers, sig
   }
 }
 
-export const _videoInternal = { allReferences, dataImage, decodeId, duration, encodeId, nearestRatio, planVideo, sizeOf, statusOf }
+export const _videoInternal = { allReferences, dataImage, decodeId, duration, encodeId, nearestRatio, planVideo, sizeOf, statusOf, transport }

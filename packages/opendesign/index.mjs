@@ -22,6 +22,18 @@ import pkg from "./package.json" with { type: "json" }
 
 import { MODELS } from "./models.mjs"
 import { RATES } from "./rates.mjs"
+import {
+  handleImageFetch,
+  imageCatalogFor,
+  imageConfigModels,
+  denyImageCatalog,
+  hasImageCatalog,
+  imageModels,
+  imagePath,
+  isImageRow,
+  IMAGE_MODELS,
+  learnImageCatalog,
+} from "./image.mjs"
 import { handleVideoFetch, videoConfigModels, videoModels, videoPath, withFallbackVideos } from "./video.mjs"
 
 const ID = "opendesign"
@@ -162,6 +174,19 @@ const signFor = (key) => async (input, init = {}) => {
     let body = init.body
     if (body === undefined && req && req.method !== "GET" && req.method !== "HEAD") body = Buffer.from(await req.clone().arrayBuffer())
     const media = await handleVideoFetch(url, {
+      method: init.method ?? req?.method ?? "GET",
+      body,
+      headers: init.headers ?? req?.headers,
+      signal,
+    }, { key, idempotencyKey: new Headers(init.headers ?? req?.headers).get("idempotency-key") ?? undefined })
+    if (media) return media
+  }
+  if (imagePath(url)) {
+    const signal = init.signal ?? req?.signal
+    if (signal?.aborted) throw signal.reason ?? new Error("The operation was aborted")
+    let body = init.body
+    if (body === undefined && req && req.method !== "GET" && req.method !== "HEAD") body = req.clone().body
+    const media = await handleImageFetch(url, {
       method: init.method ?? req?.method ?? "GET",
       body,
       headers: init.headers ?? req?.headers,
@@ -1558,8 +1583,14 @@ export const OpenDesignAuthPlugin = async (input) => {
       // kept from an earlier version would otherwise stay on the Responses API
       // it chose for every model, or on a rate the plan no longer charges
       const videos = videoConfigModels()
-      const models = { ...seed(), ...videos, ...(was.models ?? {}) }
+      const images = imageConfigModels()
+      const models = { ...seed(), ...videos, ...images, ...(was.models ?? {}) }
       for (const [id, m] of Object.entries(models)) {
+        if (images[id]) {
+          models[id] = { ...images[id], ...m, id, tool_call: false, reasoning: false, variants: {}, modalities: { input: ["text", "image"], output: ["image"] }, limit: { context: 0, output: 0 } }
+          delete models[id].also
+          continue
+        }
         if (videos[id]) {
           models[id] = { ...videos[id], ...m, id, tool_call: false, reasoning: false, variants: {}, modalities: { input: ["text", "image"], output: ["video"] }, limit: { context: 0, output: 0 } }
           delete models[id].also
@@ -1595,13 +1626,39 @@ export const OpenDesignAuthPlugin = async (input) => {
           throw Object.assign(new Error(`Open Design refused the account's key (${said(r.body, "unauthorized")}) — sign in again`), { signIn: "expired" })
         }
         const listed = r.ok ? videoModels(r.body) : {}
+        const imageListed = r.ok ? imageModels({ data: (r.body?.data ?? []).filter((row) => isImageRow(row)) }) : {}
+        if (media.ok) learnImageCatalog(key, media.body)
+        else if (media.status === 401 || media.status === 403) denyImageCatalog(key)
+        // a successful account list is authoritative even when it names no
+        // image models: a later media failure must not resurrect seed rows
+        const images = media.ok ? imageModels(media.body)
+          : media.status === 401 || media.status === 403 ? {}
+            : hasImageCatalog(key) ? imageCatalogFor(key) : imageConfigModels()
         const videos = media.ok ? videoModels(media.body)
           : media.status === 401 || media.status === 403 ? {}
             : withFallbackVideos(listed)
-        const previous = Object.fromEntries(Object.entries(provider.models ?? {}).filter(([, model]) => !model.capabilities?.output?.video && !model.modalities?.output?.includes("video")))
-        if (!r.ok) return { ...previous, ...videos } // magpie keeps the chat list it had
-        const models = Object.fromEntries(Object.entries(modelsOf(r.body)).filter(([id]) => !listed[id]))
-        return Object.keys(models).length ? { ...models, ...videos } : { ...previous, ...videos }
+        const chat = r.ok ? modelsOf(r.body) : {}
+        const chatImageIds = new Set((r.body?.data ?? []).filter((row) => isImageRow(row)).map((row) => row.id))
+        const imageIds = new Set(Object.keys(imageListed))
+        const isImage = (model, id) => chatImageIds.has(id) || imageIds.has(id) || !!images[id] ||
+          !!IMAGE_MODELS[id] || model.capabilities?.output?.image === true || model.modalities?.output?.includes("image")
+        const chatModels = Object.fromEntries(
+          Object.entries(chat).filter(([id, model]) =>
+            !listed[id] && !chatImageIds.has(id) && !imageListed[id] && !images[id] && !isImage(model, id)
+          ),
+        )
+        const previous = Object.fromEntries(
+          Object.entries(provider.models ?? {}).filter(([id, model]) =>
+            !isImage(model, id) && !model.capabilities?.output?.video &&
+            !model.modalities?.output?.includes("video") && !listed[id]
+          ),
+        )
+        const chatBase = Object.keys(chatModels).length ? chatModels : previous
+        // a refused media list affects only image/video rows: keep every prior
+        // chat row too, with a freshly refreshed row winning its id
+        if (media.status === 401 || media.status === 403) return { ...previous, ...chatModels }
+        if (!r.ok) return { ...previous, ...videos, ...images }
+        return { ...chatBase, ...videos, ...images }
       },
     },
     auth: {
