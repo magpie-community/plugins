@@ -31,8 +31,8 @@
 //      `fetch`, and the account's live model list + quota are read from
 //      signed GETs.
 //   6. The gateway caps an account at 3 concurrent sessions (`TM.00001041`).
-//      Each account keeps one stable session id (`x-ot-session-id`), at most
-//      3 of its chats are in flight, and a cap answer is retried until a
+//      Each conversation keeps an OpenCode session ID (`x-ot-session-id`), while
+//      an account has at most 3 in-flight chats; a cap answer is retried until a
 //      session frees, then handed to magpie as a 429 so it can fail over.
 //   7. Chats always go upstream as SSE streams: CodeArts meters only streamed
 //      answers, so a caller that asked for JSON gets the stream folded back.
@@ -48,6 +48,7 @@ import { createServer } from "node:http"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { clientOptions, createTurnState, inferenceHeaders } from "./client-profile.mjs"
 
 const PROVIDER = "codearts"
 const NPM = "@ai-sdk/openai-compatible" // chat completions
@@ -211,8 +212,8 @@ const SESSION_HEADER = "x-ot-session-id"
 // which adds `ai-sdk/provider-utils/4.0.21` and `runtime/<navigator.userAgent,
 // lowercased>`; Bun's navigator.userAgent is `Bun/1.4.4`. What the plugin's
 // fetch sends never carries the caller's: Huawei's WAF answers
-// `magpie/<version>` (and `opencode/…`) with 403 `TM.00000001`. The
-// user-agent is not signed, so this is set after signing.
+// `magpie/<version>` (and `opencode/…`) with 403 `TM.00000001`.
+// The SDK adds this value after signing, for chat and non-chat requests.
 const CHAT_USER_AGENT = "ai-sdk/provider-utils/4.0.21 runtime/bun/1.4.4"
 // What Huawei's gateway answers a request its WAF refused (`网络繁忙，请稍后重试`),
 // as a 403: the request was turned away, not the sign-in.
@@ -224,9 +225,7 @@ const TRACE_QUEUE_URL = (traceId) => `${SNAP_HOST}/api/v1/concurrency/trace-queu
 const QUEUE_BUDGET_MS = 300_000
 /** magpie's: "1" when another candidate follows this request. */
 const FALLBACK_HEADER = "x-magpie-fallback"
-// Every chat of an account goes out under its one session id, so this gate is
-// what keeps the account within the vendor's 3 sessions: an option may only
-// lower it.
+// Per-account in-flight cap; options may lower, but not raise, the gateway limit.
 const ACCOUNT_MAX_INFLIGHT = 3
 const SESSION_RETRY_DELAYS_MS = [2_000, 4_000, 6_000, 8_000, 10_000] // the last repeats
 const SESSION_RETRY_BUDGET_MS = 150_000
@@ -603,8 +602,8 @@ function credentialFromTokenResponse(token, codeVerifier, keyPair) {
     refresh_token: token?.refresh_token,
     code_verifier: codeVerifier,
     dpop_private_key_jwk: keyPair.privateKeyJwk,
-    // Minted once per sign-in and kept across refreshes: the account's one
-    // upstream session, whichever process sends the request.
+    // Stable account key for the concurrency gate and legacy transport headers.
+    // Chat session and turn IDs are resolved from conversation history.
     session_id: randomHex(16),
   }
 }
@@ -2026,8 +2025,8 @@ function gatewayRefusedResponse(text) {
 
 /**
  * The plugin's per-request fetch. A chat is reshaped (see prepareChatBody),
- * signed with the account's temporary credentials and sent under the account's
- * one Chat-Id/Session-Id, after taking one of its in-flight permits. Then:
+ * signed with the account's temporary credentials and conversation/turn
+ * headers, after taking an account in-flight permit. Then:
  * - `TM.00001041` (a 400, or a 200's first event) is retried, re-signed, until
  *   a session frees or the budget runs out — then a 429, which magpie fails
  *   over on;
@@ -2062,6 +2061,9 @@ async function signedFetch(cred, input, init, context) {
   else body = new Uint8Array()
   // The body is part of the signature, so it is reshaped before signing.
   const parsed = body.length > 0 ? safeJson(new TextDecoder().decode(body)) : null
+  // Hash the original history before shortening tool names or shaping thinking.
+  const isChat = typeof parsed?.model === "string" && Array.isArray(parsed.messages)
+  const turn = isChat ? (context.turns ??= createTurnState(context.sessionId)).resolve(parsed.messages, baseHeaders) : null
   const chat = prepareChatBody(parsed, { ...context, station: stationOf(cred).id })
   if (chat) body = utf8(JSON.stringify(chat.body))
   const model = upstreamModelId(parsed?.model)
@@ -2070,22 +2072,27 @@ async function signedFetch(cred, input, init, context) {
 
   let active = cred
   const send = async () => {
-    const signed = await signFor(active, method, url, body, extra)
+    const identity = turn ? inferenceHeaders(turn, chat.body, CATALOG, { ...context, identityHeaders: baseHeaders }) : {}
+    const signed = await signFor(active, method, url, body, { ...extra, ...identity })
     const headers = new Headers(baseHeaders)
     // The body may have been reshaped: the transport counts it again.
     headers.delete("content-length")
+    if (turn) {
+      for (const name of ["ide-name", "ide-version", "plugin-name", "plugin-version"]) headers.delete(name)
+    }
     signed.forEach((value, key) => headers.set(key, value))
     headers.set("Chat-Id", context.chatId)
     headers.set("Session-Id", context.sessionId)
-    // The session headers the CodeArts agent sends: one session per account,
-    // a fresh trace per request.
-    headers.set(SESSION_HEADER, context.sessionId)
-    headers.set("user-session-id", context.sessionId)
-    headers.set("x-ot-parent-session-id", "")
-    headers.set("x-ot-trace-id", randomHex(16))
-    headers.set("x-ot-span-id", randomHex(8))
-    headers.set("x-snap-traceid", randomHex(16))
-    headers.set("lang", "en")
+    if (!turn) {
+      headers.set(SESSION_HEADER, context.sessionId)
+      headers.set("user-session-id", context.sessionId)
+      headers.set("x-ot-trace-id", randomHex(16))
+      headers.set("x-ot-span-id", randomHex(8))
+      headers.set("x-snap-traceid", randomHex(16))
+      headers.set("x-ot-parent-session-id", "")
+      headers.set("lang", "en")
+    }
+    if (turn) headers.delete("lang")
     headers.set("user-agent", CHAT_USER_AGENT)
     return context.fetcher(url, {
       ...init,
@@ -3650,6 +3657,7 @@ async function checkDesktopCredential(cred, fetcher) {
 
 export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
   const fetcher = typeof options?.fetch === "function" ? options.fetch : fetch
+  const profile = clientOptions(options)
   // Tunables (magpie: `magpie plugin options <name> '{…}'`). `maxInflight` can
   // only lower the gate: above 3 the account would pass the vendor's cap.
   const maxInflight = Number.isInteger(options?.maxInflight) && options.maxInflight > 0
@@ -3675,6 +3683,7 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
   const accountState = (key) => {
     if (!accounts.has(key)) {
       accounts.set(key, {
+        turns: createTurnState(key),
         gate: createConcurrencyGate(maxInflight), benefit: null, regular: null, noBenefit: new Set(),
         claim: null, claiming: null, agentId: "", batches: undefined, batchesAt: 0,
         renewing: null, renewed: null, unconfirmed: null,
@@ -4027,7 +4036,8 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
       },
 
       // Every request the account makes is signed here.
-      async loader(getAuth) {
+      async loader(getAuth, provider = {}) {
+        const clientProfile = clientOptions({ ...profile, ...provider?.options })
         let account = await getAuth()
         let cred = credentialOf(account)
         if (!cred?.access_key_id || !cred?.secret_access_key) return {}
@@ -4100,13 +4110,15 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
           return (await renewCredential(cred)) ?? cred
         }
 
-        // One account = one upstream session and one in-flight budget.
+        // Stable account IDs still key the budget; wire sessions belong to turns.
         const ids = await accountSessionIds(cred)
         const state = accountState(ids.sessionId)
         // A station without opengw has no free models: none is sent as one.
         if (!stationOf(cred).opengw && state.benefit === null) state.benefit = new Set()
         const context = {
           ...ids,
+          turns: state.turns,
+          ...clientProfile,
           gate: state.gate,
           // The account's own model lists, read at each request (the models
           // hook keeps them current).
