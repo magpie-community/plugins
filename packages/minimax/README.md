@@ -255,6 +255,10 @@ every one of them, so those are the limits given here. An agent that
 believed the advertised ones would compact its history about half way too
 early.
 
+M4 is given 1,000,000: that is the context window MiniMax's own model list
+gives it, and its config offers it beside the 400,000 it declares, at
+higher usage. Its output limit is left as the config declares it.
+
 Variants map to what MiniMax Code sends:
 - a level is adaptive thinking at that effort, which becomes
   `output_config.effort`;

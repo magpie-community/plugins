@@ -96,6 +96,23 @@ test("the live list is MiniMax Code's model config", async () => {
   expect(r.headers.get("authorization")).toBe("Bearer tok")
 })
 
+test("M4 is given the 1,000,000 its docs list, whatever the config declares", async () => {
+  f = fakeMiniMax()
+  f.route("GET /mavis/api/v1/models", () => json({
+    providers: [{ providerId: "minimax", config: { models: {
+      // what MiniMax Code's own list says today
+      "MiniMax-M4": { name: "M4", limit: { context: 400000, output: 128000 }, modalities: { input: ["text", "image", "video"] }, reasoning: true, thinking_config: { mode: "forced_on" } },
+      "MiniMax-M2.7": { name: "MiniMax-M2.7", limit: { context: 200000, output: 128000 }, modalities: { input: ["text"] }, reasoning: true },
+    } } }],
+  }))
+  const hooks = await MiniMaxCodeAuthPlugin({ client: {} })
+  const ms = await hooks.provider.models(await given(hooks), { auth })
+  // the window MiniMax's model list gives it, and the output the config declares
+  expect(ms["MiniMax-M4"].limit).toEqual({ context: 1000000, output: 128000 })
+  // a model with no verified limits keeps the ones the list gave
+  expect(ms["MiniMax-M2.7"].limit).toEqual({ context: 200000, output: 128000 })
+})
+
 test("a list refused with the account is asked again without it", async () => {
   f = fakeMiniMax()
   f.route("GET /mavis/api/v1/models", (r) => (r.headers.get("authorization")

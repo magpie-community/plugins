@@ -142,10 +142,19 @@ async function siteFetch(site, url, init = {}, what = site.name) {
 // 524288". The advertised numbers are the same for a signed-in account and
 // for nobody, so they are not a plan's limit, and an agent that believes
 // them compacts its history about half way too early.
+//
+// M4 is a 1,000,000-token model: MiniMax's own model list gives it that
+// context window (platform.minimax.io/docs/guides/models-intro, and the
+// Anthropic API's Supported Models table), and its model config offers
+// 1,000,000 beside the 400,000 it declares, at higher usage. It is given
+// the documented window here, so an agent doesn't compact a quarter of
+// the way in. Its output limit is left as the config declares it, and
+// unlike the M3 family this one was not probed request by request.
 const VERIFIED_LIMITS = {
   "MiniMax-M3.1-Flash": { context: 1048576, output: 524288 },
   "MiniMax-M3.1-Flash-Preview": { context: 1048576, output: 524288 },
   "MiniMax-M3": { context: 1048576, output: 524288 },
+  "MiniMax-M4": { context: 1000000, output: 128000 },
 }
 
 // limits is a model's context and output: the verified ones where they are
