@@ -255,6 +255,12 @@ every one of them, so those are the limits given here. An agent that
 believed the advertised ones would compact its history about half way too
 early.
 
+Where the live config gives a model more than one context window
+(`context_window_options`; M4 today: 400,000 by default and 1,000,000 at
+higher usage), every one of them is handed on beside the default, as
+`contextWindowOptions` and `contextWindowOptionHints`, so a host can offer
+the choice. The default itself is left as the config declares it.
+
 Variants map to what MiniMax Code sends:
 - a level is adaptive thinking at that effort, which becomes
   `output_config.effort`;

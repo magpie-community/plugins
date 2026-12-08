@@ -242,6 +242,9 @@ function modelOf(site, provider, m, magpie) {
     },
     release_date: "",
     variants: variants(m),
+    // the windows one can choose between, as the live config gave them
+    ...(m.contextWindowOptions ? { contextWindowOptions: m.contextWindowOptions } : {}),
+    ...(m.contextWindowOptionHints ? { contextWindowOptionHints: m.contextWindowOptionHints } : {}),
   }
 }
 
@@ -264,6 +267,16 @@ function parseModels(body) {
     const mode = str(d.thinking_config, "mode")
     const efforts = (d.thinking?.effortOptions ?? d.thinking?.effort_options ?? d.effort_options ?? [])
       .filter((e) => typeof e === "string" && e && e !== "default" && e !== "none")
+    // The context windows MiniMax Code lets one choose between, and what
+    // each one costs. limit.context is the default one; the others are
+    // opt-in (M4 today: 400,000 by default, 1,000,000 at higher usage).
+    // They are kept as the config gives them, so a host can offer the
+    // choice instead of pinning every account to the default.
+    const windows = (Array.isArray(d.context_window_options) ? d.context_window_options
+      : Array.isArray(d.contextWindowOptions) ? d.contextWindowOptions : [])
+      .map((v) => num(v)).filter((v) => typeof v === "number" && v > 0)
+    const hints = Object.fromEntries(Object.entries(obj(d.context_window_option_hints) ?? obj(d.contextWindowOptionHints) ?? {})
+      .filter(([k, v]) => typeof v === "string" && v.trim() && windows.includes(num(k))))
     out.push({
       id,
       name: str(d, "name") ?? id,
@@ -276,6 +289,8 @@ function parseModels(body) {
         : mode === "forced_on" ? "forced_on"
         : d.reasoning === false ? "off" : "on",
       efforts,
+      ...(windows.length ? { contextWindowOptions: [...new Set(windows)] } : {}),
+      ...(Object.keys(hints).length ? { contextWindowOptionHints: hints } : {}),
     })
   }
   return out

@@ -75,7 +75,7 @@ test("the live list is MiniMax Code's model config", async () => {
         model_order: ["MiniMax-M4", "MiniMax-M3"],
         models: {
           "MiniMax-M3": { name: "MiniMax-M3", limit: { context: 512000, output: 128000 }, modalities: { input: ["text", "image", "video"] }, reasoning: true, thinking_config: { mode: "switchable", default_value: "true" } },
-          "MiniMax-M4": { name: "M4", limit: { context: 1000000, output: 128000 }, modalities: { input: ["text"] }, reasoning: true, thinking_config: { mode: "forced_on" }, thinking: { effortOptions: ["default", "low", "high"], defaultEffort: "default" } },
+          "MiniMax-M4": { name: "M4", limit: { context: 400000, output: 128000 }, modalities: { input: ["text"] }, reasoning: true, thinking_config: { mode: "forced_on" }, thinking: { effortOptions: ["default", "low", "high"], defaultEffort: "default" }, context_window_options: [400000, 1000000], context_window_option_hints: { "1000000": "higher_usage" } },
           "MiniMax-M2.7": { name: "MiniMax-M2.7", limit: { context: 200000, output: 128000 }, modalities: { input: ["text"] }, reasoning: true },
         },
       } },
@@ -85,7 +85,13 @@ test("the live list is MiniMax Code's model config", async () => {
   const p = await given(hooks)
   const ms = await hooks.provider.models(p, { auth })
   expect(Object.keys(ms)).toEqual(["MiniMax-M4", "MiniMax-M3", "MiniMax-M2.7", "MiniMax-Image", "MiniMax-H3", "MiniMax-H3-Max", "MiniMax-Hailuo-2.3"])
-  expect(ms["MiniMax-M4"]).toMatchObject({ id: "MiniMax-M4", providerID: "minimax-code", name: "M4", api: { id: "MiniMax-M4", npm: "@ai-sdk/anthropic" }, limit: { context: 1000000, output: 128000 } })
+  expect(ms["MiniMax-M4"]).toMatchObject({ id: "MiniMax-M4", providerID: "minimax-code", name: "M4", api: { id: "MiniMax-M4", npm: "@ai-sdk/anthropic" }, limit: { context: 400000, output: 128000 } })
+  // the default window stays the declared one, and the windows one can
+  // choose between are kept beside it
+  expect(ms["MiniMax-M4"].contextWindowOptions).toEqual([400000, 1000000])
+  expect(ms["MiniMax-M4"].contextWindowOptionHints).toEqual({ "1000000": "higher_usage" })
+  expect(ms["MiniMax-M2.7"].contextWindowOptions).toBeUndefined()
+  expect(ms["MiniMax-M2.7"].contextWindowOptionHints).toBeUndefined()
   expect(ms["MiniMax-M4"].variants).toEqual({ low: { thinking: { type: "adaptive" }, effort: "low" }, high: { thinking: { type: "adaptive" }, effort: "high" } })
   expect(ms["MiniMax-M3"].capabilities.input.image).toBe(true)
   expect(ms["MiniMax-M3"].variants.none).toEqual({ thinking: { type: "disabled" } })
@@ -94,6 +100,32 @@ test("the live list is MiniMax Code's model config", async () => {
   expect(r.query.get("region")).toBe("cn")
   expect(r.query.get("buildEnv")).toBe("prod")
   expect(r.headers.get("authorization")).toBe("Bearer tok")
+})
+
+test("the windows a model can be given are kept as the list gives them", async () => {
+  f = fakeMiniMax()
+  f.route("GET /mavis/api/v1/models", () => json({
+    providers: [{ providerId: "minimax", config: { models: {
+      // what MiniMax Code's list says today: a default, and a larger one
+      "MiniMax-M4": { name: "M4", limit: { context: 400000, output: 128000 }, context_window_options: [400000, 1000000], context_window_option_hints: { "1000000": "higher_usage" } },
+      // the camelCase spelling, as a config written by hand has it
+      "MiniMax-M3": { name: "M3", limit: { context: 512000, output: 128000 }, contextWindowOptions: [512000, 1000000], contextWindowOptionHints: { "1000000": "higher_usage" } },
+      // nothing to keep: no window list, and one that says nothing usable
+      "MiniMax-M2.7": { name: "MiniMax-M2.7", limit: { context: 200000, output: 128000 } },
+      "MiniMax-M2.7-highspeed": { name: "MiniMax-M2.7-highspeed", limit: { context: 200000, output: 128000 }, context_window_options: ["x", 0, -1, null], context_window_option_hints: { "200000": "higher_usage", "1000000": 7 } },
+    } } }],
+  }))
+  const hooks = await MiniMaxCodeAuthPlugin({ client: {} })
+  const ms = await hooks.provider.models(await given(hooks), { auth })
+  expect(ms["MiniMax-M4"].contextWindowOptions).toEqual([400000, 1000000])
+  expect(ms["MiniMax-M4"].contextWindowOptionHints).toEqual({ "1000000": "higher_usage" })
+  expect(ms["MiniMax-M3"].contextWindowOptions).toEqual([512000, 1000000])
+  expect(ms["MiniMax-M3"].contextWindowOptionHints).toEqual({ "1000000": "higher_usage" })
+  expect(ms["MiniMax-M2.7"].contextWindowOptions).toBeUndefined()
+  expect(ms["MiniMax-M2.7-highspeed"].contextWindowOptions).toBeUndefined()
+  expect(ms["MiniMax-M2.7-highspeed"].contextWindowOptionHints).toBeUndefined()
+  // the declared default is left alone: nothing here is raised on its own
+  expect(ms["MiniMax-M4"].limit).toEqual({ context: 400000, output: 128000 })
 })
 
 test("a list refused with the account is asked again without it", async () => {
