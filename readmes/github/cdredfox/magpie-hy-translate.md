@@ -39,7 +39,7 @@
     magpie plugin add github:cdredfox/magpie-hy-translate
     magpie plugin login txhy-translate
 
-登录时**直接回车即可**：服务是匿名登录，插件自动生成设备 ID、换取并续期凭据，不需要腾讯账号、Cookie、API Key 或打开浏览器。登录时会实际调用一次翻译验证连通性。凭据保存在 Magpie 配置目录的 `plugin-auth.json`（权限 600）；请勿分享此文件。
+登录时**不需要填写任何内容**：服务是匿名登录，插件自动生成设备 ID、换取并续期凭据，不需要腾讯账号、Cookie、API Key 或打开浏览器。登录时会实际调用一次翻译验证连通性。凭据保存在 Magpie 配置目录的 `plugin-auth.json`（权限 600）；请勿分享此文件。
 
 更新插件后，在 Magpie 中更新插件，或运行 `magpie plugin update`。
 

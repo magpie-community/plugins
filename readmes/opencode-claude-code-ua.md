@@ -9,13 +9,13 @@ UA PRO 是 Magpie 的上游连接与请求模板插件。它把模型服务的�
 在 Magpie **插件 → 添加插件**的手动添加框中填写：
 
 ```text
-github:1466109846/ua-pro#v0.4.0.2
+github:1466109846/ua-pro#v4.1.0
 ```
 
 也可在终端执行：
 
 ```sh
-magpie plugin add "github:1466109846/ua-pro#v0.4.0.2"
+magpie plugin add "github:1466109846/ua-pro#v4.1.0"
 magpie plugin login ua-pro
 ```
 
@@ -61,13 +61,26 @@ Agent 连接的是 **Magpie 本地网关**，使用网关密钥。模型引用�
 
 模型 Key 可以查询站点支持的 Key 用量接口。账号余额和签到需要单独配置站点凭据，不影响模型连接的使用。
 
-在 **余额与签到 → 添加账号**中选择站点类型：
+### 签到支持站点
 
-| 站点 | 所需凭据 |
-|---|---|
-| **NewAPI 兼容站点** | 站点地址、数字用户 ID、登录 Cookie 或有相应权限的系统访问令牌。 |
-| **AnyRouter 官方站点 `anyrouter.top`** | 在站点 `/security` 页面创建 `nap_` 访问令牌，勾选 `profile:read`、`wallet:read`、`wallet:write`，选择系统访问令牌认证。模型 Key 和登录 Cookie 不能代替它。 |
-| **AgentRouter** | 站点地址、登录用户名和密码；用户 ID 可由成功登录确认。 |
+在 **余额与签到 → 添加账号**中选择站点类型与对应模板：
+
+| 站点／模板 | 所需凭据 | 签到方式 |
+|---|---|---|
+| **AnyRouter 官方站点 [anyrouter.top](https://anyrouter.top)** | 数字用户 ID，以及在 `/security` 创建的 `nap_` 访问令牌，勾选 `profile:read`、`wallet:read`、`wallet:write`。 | 选择 NewAPI 类型、系统访问令牌认证；读取月历后领取。模型 Key 和登录 Cookie 不能代替访问令牌。 |
+| **AgentRouter [agentrouter.org](https://agentrouter.org)** | 站点地址、登录用户名和密码；用户 ID 可由成功登录确认。 | 选择 AgentRouter 类型，通过登录接口签到。查询余额仍需有效的 Cookie 或账号令牌及数字用户 ID。 |
+| **NewAPI 兼容站点** | 站点地址、数字用户 ID、登录 Cookie 或有相应权限的系统访问令牌。 | 选择 NewAPI 类型，站点需启用并兼容 `/api/user/checkin` 月历接口。 |
+| **Sub2API Panel**（如星驰／Xingchi） | API 站点地址、账号标识（邮箱或登录名）、Web Token；可选刷新令牌。 | 选择 Sub2API 类型和 Panel 模板，使用 `/api/v1/user/checkin`。 |
+| **Sub2API Custom**（如 ChatflowsAI、OmniAI） | 同上。 | 选择 Custom 模板，使用 `/api/checkin/status` 和 `/api/checkin`。 |
+| **Sub2API Redeem**（如 Apifuli、Apikey Casa） | 同上。 | 选择 Redeem 模板，使用 `/api/v1/redeem/checkin`。 |
+
+Sub2API 的站点名称是接口模板示例，需按站点实际接口选择，并自行提供有效凭据；不代表已逐站完成真实账号验证。站点要求验证码或浏览器验证时，需用户自行完成。
+
+Sub2API 在 **余额与签到 → 添加账号 → 站点类型**中选择，也可在连接的添加站点账号表单中选择。先登录自己的站点，在浏览器开发者工具的 **Application → Local Storage** 中获取 `auth_token`，填入 **Web Token**；`refresh_token` 可填入刷新令牌。模型 API key 不能代替 Web Token。账号标识用于区分同一站点的多个账号，请为同一个账号保持一致。
+
+Sub2API 的三个签到变体对应不同站点接口：**Panel** 使用 `/api/v1/user/checkin`（如星驰），**Custom** 使用 `/api/checkin/status` 和 `/api/checkin`（如 ChatflowsAI、OmniAI），**Redeem** 使用 `/api/v1/redeem/checkin`（如 Apifuli、Apikey Casa）。按站点实际实现选择，填写 API 根地址；网页登录地址与 API 地址不同时，可另填登录地址作为备忘。签到前读取状态，提交结果不确定时记录“结果未确认”，不自动重试。
+
+Sub2API **余额接口**默认自动识别，依次读取 `/api/v1/user/profile`、`/api/v1/auth/me`、`/api/v1/users/profile`，仅在接口返回 404 或 405 时切换；也可在账号表单中指定其中一个接口。使用 Web Token 读取 `data.balance`，按填写的单位显示，支持六位小数及负余额；专用余额、冻结余额不叠加到账户钱包。接口未提供的累计用量、请求数显示为“未知”，余额变化不当作消费统计。余额查询或签到状态读取遇到 401 时，可用刷新令牌续期一次，更新后的令牌保存在本机。
 
 保存账号后，在 **连接与模型 → 编辑连接 → 余额与签到账号**中绑定它，再保存连接。也可在编辑连接时点击 **在此添加 Cookie / 令牌（可选）**。
 
@@ -98,14 +111,6 @@ Agent 连接的是 **Magpie 本地网关**，使用网关密钥。模型引用�
 - [GitHub 仓库](https://github.com/1466109846/ua-pro)
 - [问题反馈](https://github.com/1466109846/ua-pro/issues)
 - [npm 包](https://www.npmjs.com/package/opencode-claude-code-ua)
-
-
-
-### 第三方代码说明
-
-- Profile 配置、设置服务、New API 账号与调度以及部分界面基于 `magpie-codex-profile` 0.7.0，按 MIT 许可复用和适配。原始作者：Magpie Codex Profile contributors。
-- 初始 Codex / Claude 转换模板及部分兼容算法参考并适配 MIT 项目 [FischelChern/sub2api-magpie-plugin](https://github.com/FischelChern/sub2api-magpie-plugin) 0.4.16，固定提交 `a22d079b241e630fc05d4ed2890580156c7828dd`。
-- AnyRouter 的 ESA 数据挑战与站点接口处理参考 MIT 项目 [Guardinary/opencode-anyrouter-auth](https://github.com/Guardinary/opencode-anyrouter-auth)；AgentRouter 的站点请求处理参考 MIT 项目 [roiding/opencode-agentrouter-auth](https://github.com/roiding/opencode-agentrouter-auth)。对应版权声明为 Copyright (c) 2026 alexcarterio and contributors；AnyRouter 项目另含 Portions Copyright (c) 2026 ZhaoJun233。
 
 ### MIT License
 

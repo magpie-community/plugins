@@ -1,6 +1,8 @@
-# Turn Compaction · 双宿主公开实验版
+# xingchi·API站轮数压缩 · 双宿主公开实验版
 
-**v0.1.0 · MIT · Juptu · 未发布到 npm。** 仓库：[Juptu/dsh-turn-compaction](https://github.com/Juptu/dsh-turn-compaction)。这是社区实验项目，不是 DSH 或 Magpie 的官方插件、官方推荐或配额扩容工具。
+**v0.1.1 · MIT · Juptu · 未发布到 npm。** 仓库：[Juptu/dsh-turn-compaction](https://github.com/Juptu/dsh-turn-compaction)。这是社区实验项目，不是 xingchi·API站、DSH 或 Magpie 的官方插件、官方推荐或配额扩容工具。
+
+**针对 xingchi·API站的长任务场景**：为其 `session_turn_limit_exceeded` 会话轮数上限错误设计，通过模型摘要缩短发送给上游的历史。启用后的默认策略为 **95 次 assistant 回复触发、保留最近 12 次回复**；喜鹊入口默认关闭，须先完成显式配置。**不修改 API 站账号配额，不保证解除服务端轮数限制，也未验证真实星驰超过 100 轮。** 其他服务商的兼容性不作承诺。
 
 同一个仓库提供两个**不同机制**的入口。编程、工具调用和长任务用户优先使用 **DSH 原生子包**，不要在同一路径叠加两层压缩。
 
@@ -133,4 +135,4 @@ ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" dsh/test/runtime.mjs
 
 ## 4. 发布状态与许可证
 
-公开实验版 `0.1.0`；npm 未发布。安装、启用、发布和升级均需你主动执行；仓库不会修改你的 DSH 安装目录或现有本地插件。变更见 [CHANGELOG](CHANGELOG.md)，许可证见 [MIT License](LICENSE)。
+公开实验版 `0.1.1`；npm 未发布。安装、启用、发布和升级均需你主动执行；仓库不会修改你的 DSH 安装目录或现有本地插件。变更见 [CHANGELOG](CHANGELOG.md)，许可证见 [MIT License](LICENSE)。

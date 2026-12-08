@@ -2,12 +2,14 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-A multi-device token usage dashboard plugin for [Magpie](https://github.com/yetone/magpie): even when your computers and servers use **different Magpie configs** (without sharing one Magpie Sync setup), you can view every machine's usage in one place — **no config merging, no backup password, and no exposed local ports**.
+Running separate [Magpie](https://github.com/yetone/magpie) setups across a work laptop, home desktop, and headless Linux servers? View every machine's token usage, cache hit rate, and estimated cost in one dashboard — **no config merging, no backup passphrase, and no exposed local ports**.
 
-Magpie's built-in sync (WebDAV / S3 / Azure / GitHub) merges usage only when multiple devices sync the **same** configuration. If you keep work, personal, or headless `magpie serve` setups separate, Magpie does not combine their usage. `magpie-multi-usage` saves sanitized usage totals from each machine into your own private GitHub repository and aggregates them in the plugin dashboard.
+Works out of the box with zero configuration for local usage across Claude Code, Codex, OpenCode, Antigravity, and Gemini CLI, complete with a headless CLI. Whenever you want to combine machines that do not share Magpie's built-in sync, connect a dedicated private GitHub repository in a minute: each device commits only sanitized daily aggregate counters, never prompts, responses, or credentials.
+
+![Multi-Device Usage dashboard in Magpie](docs/images/overview-light.png)
 
 > [!NOTE]
-> If all your devices already share the same config through Magpie's built-in sync, you can just turn on Magpie's own usage sync and don't need this plugin.
+> Magpie's built-in sync (WebDAV / S3 / Azure / GitHub) only combines usage across devices that sync the **same** configuration. If all your devices already share one Magpie sync config, you can simply enable Magpie's built-in usage sync instead.
 
 ## Features
 
