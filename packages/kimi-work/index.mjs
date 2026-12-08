@@ -42,6 +42,15 @@ const FAST_ROW = {serviceTiers:['priority']};
 // The same speed as a model to tick and pick by itself: k3d1-agent-fast, which
 // Kimi hears as k3d1-agent with the header.
 const FAST_SUFFIX = '-fast';
+// Work's "Extra Long" context is no model of its own either: a model lists
+// CONTEXT_LENGTH_XL among its contextLengthOptions, and the desktop asks for
+// it with this header, the window as its value (Kimi 3.2.x sends 262144 for
+// Standard). The gateway takes a longer prompt without it too (#698, 277,908
+// tokens), but XL "consumes more credits", so the plain ids stay at Standard
+// and XL is a row of its own to pick: k3d1-agent-xl.
+const CONTEXT_HEADER = 'X-Kimi-Context-Length';
+const STANDARD_CONTEXT = 262144;
+const XL_SUFFIX = '-xl';
 function webHeaders(platform=process.platform) {
   return {'User-Agent':UA,'x-msh-platform':platform==='darwin'?'mac':platform==='win32'?'windows':'web',
     'x-msh-version':DESKTOP_VERSION,'R-Timezone':Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC'};
@@ -268,6 +277,7 @@ function moonshotTools(body) {
 function fastIds(rows) {
   const out=new Map();
   for(const [id,row] of Object.entries(rows)) {
+    if(row.xlOf)continue;
     if(row.serviceTiers?.includes('priority'))out.set(id,id);
     if(row.fastOf)out.set(id,row.fastOf);
   }
@@ -293,6 +303,43 @@ function fastSpeed(body,offered) {
   if(tier)delete doc.service_tier;
   doc.model=id;
   return {body:JSON.stringify(doc),fast:true};
+}
+
+// The window XL gives a model, where the list says the account has XL on it
+// (available, as only a signed-in list says), else 0.
+function xlWindow(options,context) {
+  const on=Array.isArray(options)&&options.some(x=>pick(x,'contextLength','context_length')==='CONTEXT_LENGTH_XL'&&pick(x,'available','available')===true);
+  const n=Number(context);
+  return on&&Number.isSafeInteger(n)&&n>STANDARD_CONTEXT?n:0;
+}
+// Each XL row beside its model's: the same row at the XL window. xlOf and
+// xlContext are for xlIds alone, as fastOf is for fastIds.
+function addXl(out,xl) {
+  for(const [id,context] of xl) {
+    const row=out[id],xlId=id+XL_SUFFIX;
+    // A model Kimi itself calls <id>-xl keeps its own row.
+    if(!row||out[xlId])continue;
+    out[xlId]={...row,id:xlId,name:row.name+' XL',api:{...row.api,id:xlId},limit:{...row.limit,context},xlOf:id,xlContext:context};
+  }
+}
+// The XL rows an account has, each with the id Kimi knows it by and its window.
+function xlIds(rows) {
+  const out=new Map();
+  for(const [id,row] of Object.entries(rows))if(row.xlOf&&row.xlContext)out.set(id,{id:row.xlOf,context:row.xlContext});
+  return out;
+}
+const asksXl=body=>typeof body==='string'&&body.includes(XL_SUFFIX+'"');
+// An XL row is asked of Kimi as its model, with the window in the header.
+// Any other request goes as is, with no header: Standard, as the desktop's
+// default (defaultContextLength CONTEXT_LENGTH_L).
+function xlContext(body,offered) {
+  if(!asksXl(body))return {body,context:0};
+  let doc;
+  try{doc=JSON.parse(body);}catch{return {body,context:0};}
+  const xl=isObj(doc)?offered.get(doc.model):undefined;
+  if(!xl)return {body,context:0};
+  doc.model=xl.id;
+  return {body:JSON.stringify(doc),context:xl.context};
 }
 
 // Schema conversion reads the body before fetch; cancellation must cover that
@@ -468,9 +515,11 @@ function waitFor(ms,signal) {
 
 function modelRows(payload) {
   if(!Array.isArray(payload?.data)||payload.has_more||payload.data.length>100) throw Error('Kimi Work 模型目录暂不可用。');
-  const out={};
+  const out={},xl=[];
   for(const m of payload.data) {
     if(!isObj(m)||typeof m.id!=='string'||!m.id||m.id.length>256||/[\x00-\x20/]/.test(m.id)) continue;
+    const window=xlWindow(pick(m,'contextLengthOptions','context_length_options'),m.context_length);
+    if(window)xl.push([m.id,window]);
     // One model's effort list in a shape not seen before costs that model
     // its unreadable levels, not the account its whole catalog: a throw
     // here left only the fallback k3-agent listed. Only levels Kimi lists
@@ -484,12 +533,13 @@ function modelRows(payload) {
       api:{id:m.id,url:BASE,npm:'@ai-sdk/openai-compatible'},
       // The server lists the plan's maximum XL context; default to standard
       // context rather than silently asking for a more expensive XL session.
-      limit:{context:Math.min(Number(m.context_length)||262144,262144),output:32768},
+      limit:{context:Math.min(Number(m.context_length)||STANDARD_CONTEXT,STANDARD_CONTEXT),output:32768},
       capabilities:{reasoning:!!m.supports_reasoning,toolcall:true,attachment:!!m.supports_image_in,
         input:{text:true,image:!!m.supports_image_in,video:false,audio:false,pdf:false},output:{text:true}},
       variants};
   }
   if(!Object.keys(out).length)throw Error('Kimi Work 模型目录为空。');
+  addXl(out,xl);
   return out;
 }
 
@@ -501,7 +551,7 @@ function workConfigRows(payload) {
   const list=[...(Array.isArray(pick(payload,'models','models'))?pick(payload,'models','models'):[]),
     ...(Array.isArray(pick(payload,'moreModels','more_models'))?pick(payload,'moreModels','more_models'):[])];
   if(list.length>100)throw Error('Kimi Work 模型目录暂不可用。');
-  const out={},fast=[];
+  const out={},fast=[],xl=[];
   for(const m of list) {
     const rp=pick(m,'requestParams','request_params'),display=pick(m,'display','display');
     const dc=pick(m,'daimonModelConfig','daimon_model_config');
@@ -523,7 +573,9 @@ function workConfigRows(payload) {
     const caps=pick(dc,'capabilities','capabilities');
     const has=c=>Array.isArray(caps)&&caps.includes(c);
     const image=has('image_in'),thinking=has('thinking')||Object.keys(variants).length>0;
-    const max=Number(pick(dc,'maxContextSize','max_context_size'))||262144;
+    const max=Number(pick(dc,'maxContextSize','max_context_size'))||STANDARD_CONTEXT;
+    const window=xlWindow(pick(rp,'contextLengthOptions','context_length_options'),pick(rp,'contextLength','context_length')??max);
+    if(window)xl.push([id,window]);
     const speeds=pick(m,'speedOptions','speed_options');
     // Only the signed-in menu says available: asked without a sign-in it leaves
     // that out, for accounts with the plan and without it alike.
@@ -533,7 +585,7 @@ function workConfigRows(payload) {
       api:{id,url:BASE,npm:'@ai-sdk/openai-compatible'},
       // Standard context, as /models' rows: XL is a header the desktop
       // sends only when the user picks it.
-      limit:{context:Math.min(max,262144),output},
+      limit:{context:Math.min(max,STANDARD_CONTEXT),output},
       capabilities:{reasoning:thinking,toolcall:true,attachment:image,
         input:{text:true,image,video:false,audio:false,pdf:false},output:{text:true}},
       variants};
@@ -545,6 +597,8 @@ function workConfigRows(payload) {
     if(!out[fastId])out[fastId]={...row,id:fastId,name:row.name+' Fast',api:{...row.api,id:fastId},fastOf:id};
     Object.assign(row,FAST_ROW);
   }
+  // After fast: an XL row has the Fast switch its model has, and no -fast-xl.
+  addXl(out,xl);
   return out;
 }
 
@@ -682,6 +736,29 @@ function createPlugin({readSession=readDesktop,fetchImpl=globalThis.fetch,platfo
     const ids=fastIds(await menu(s,auth).catch(()=>({})));
     offered.set(s.uid,ids);
     return ids;
+  }
+  // What each account has XL on, from both lists: read with the models, and
+  // here for an XL request that comes before them.
+  const xlOffered=new Map();
+  async function xlOn(s,auth) {
+    if(!xlOffered.has(s.uid))await listing(s,auth).catch(()=>xlOffered.set(s.uid,new Map()));
+    return xlOffered.get(s.uid);
+  }
+  // Both lists, the desktop's menu first. Either one failing leaves the
+  // other; both failing throws, so the last good list is kept.
+  async function listing(s,auth) {
+    const [cfgList,gw]=await Promise.allSettled([
+      menu(s,auth),
+      jsonRequest(BASE+'/models',s.workToken,undefined,undefined,s.deviceId).then(modelRows)]);
+    const a=cfgList.status==='fulfilled'?cfgList.value:{},b=gw.status==='fulfilled'?gw.value:{};
+    if(cfgList.status==='fulfilled')offered.set(s.uid,fastIds(a));
+    if(gw.status==='rejected'&&!Object.keys(a).length)throw gw.reason;
+    const out={...a};
+    // An id both list keeps /models' row (the gateway's own context and
+    // image flags) under the desktop's name for it.
+    for(const [id,row] of Object.entries(b))out[id]=out[id]?{...row,name:out[id].name,...(out[id].serviceTiers?FAST_ROW:{})}:row;
+    xlOffered.set(s.uid,xlIds(out));
+    return out;
   }
   // The other users Kimi has Work keys for on this computer (#440's key
   // store), as the second sign-in method's choices: the desktop's current
@@ -885,6 +962,9 @@ function createPlugin({readSession=readDesktop,fetchImpl=globalThis.fetch,platfo
           if(raw!=null&&typeof raw!=='string')body=await bodyText(raw,signal);
           signal?.throwIfAborted();
           if(body!=null)body=moonshotTools(body);
+          const xl=xlContext(body,asksXl(body)?await xlOn(s,auth):new Map());
+          body=xl.body;
+          if(xl.context)headers.set(CONTEXT_HEADER,String(xl.context));
           const speed=fastSpeed(body,asksFast(body)?await fastOffered(s,auth):new Map());
           body=speed.body;
           if(speed.fast)headers.set(SPEED_HEADER,'fast');
@@ -945,23 +1025,10 @@ function createPlugin({readSession=readDesktop,fetchImpl=globalThis.fetch,platfo
     },
     provider:{id:ID,models:async(provider,{auth}={})=>{
       if(sourceOf(auth)!=='kimi-work-desktop'&&sourceOf(auth)!=='kimi-work-profile')return provider.models;
-      const s=current(auth);
-      // Both lists, the desktop's menu first. Either one failing leaves the
-      // other; both failing throws, so the last good list is kept.
-      const [cfgList,gw]=await Promise.allSettled([
-        menu(s,auth),
-        jsonRequest(BASE+'/models',s.workToken,undefined,undefined,s.deviceId).then(modelRows)]);
-      const a=cfgList.status==='fulfilled'?cfgList.value:{},b=gw.status==='fulfilled'?gw.value:{};
-      if(cfgList.status==='fulfilled')offered.set(s.uid,fastIds(a));
-      if(gw.status==='rejected'&&!Object.keys(a).length)throw gw.reason;
-      const out={...a};
-      // An id both list keeps /models' row (the gateway's own context and
-      // image flags) under the desktop's name for it.
-      for(const [id,row] of Object.entries(b))out[id]=out[id]?{...row,name:out[id].name,...(out[id].serviceTiers?FAST_ROW:{})}:row;
-      return out;
+      return listing(current(auth),auth);
     }},
   };
 }
 
 export default async function KimiWorkProvider(){return createPlugin();}
-export const _internal={createPlugin,fastSpeed,fastIds,spentQuota,moonshotTools,moonshotSchema,readDesktop,readKeys,readProfileSession,desktopFile,desktopFileIn,shareDir,userDataDir,modelRows,workConfigRows,BASE,MEMBER,CONFIG,UA,workHeaders,webHeaders,refreshHeaders,readDeviceId,REFRESH,REFRESH_LEAD,expiry};
+export const _internal={createPlugin,fastSpeed,fastIds,xlContext,xlIds,spentQuota,moonshotTools,moonshotSchema,readDesktop,readKeys,readProfileSession,desktopFile,desktopFileIn,shareDir,userDataDir,modelRows,workConfigRows,BASE,MEMBER,CONFIG,UA,workHeaders,webHeaders,refreshHeaders,readDeviceId,REFRESH,REFRESH_LEAD,expiry};
