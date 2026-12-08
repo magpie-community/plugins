@@ -685,10 +685,9 @@ function createPlugin({readSession=readDesktop,fetchImpl=globalThis.fetch,platfo
   }
   // The other users Kimi has Work keys for on this computer (#440's key
   // store), as the second sign-in method's choices: the desktop's current
-  // user is the first method's. Read when the method is asked and again in
-  // its callback — never at load, the desktop is read only on an explicit
-  // sign-in — and never with their keys. null: the desktop's sign-in can't
-  // be read at all.
+  // user is the first method's. Read when the method is asked, in its
+  // callback, and when OpenCode 2.x builds its form at load — never with
+  // their keys. null: the desktop's sign-in can't be read at all.
   const others=()=>{try{const s=readSession();return Object.keys(s.keys??{}).filter(u=>u&&u!==s.uid);}catch{return null;}};
   return {
     config:async cfg=>{
@@ -736,7 +735,9 @@ function createPlugin({readSession=readDesktop,fetchImpl=globalThis.fetch,platfo
       // its own Work key and reads no membership usage until it is the one
       // signed in there (#440's reference account).
       {type:'oauth',label:'添加本机另一个 Kimi Work 账号',
-        prompts:[{type:'select',key:'account',message:'选择要添加的账号（本机 Kimi Work 密钥库中的另一个账号）'}],
+        prompts:[{type:'select',key:'account',message:'选择要添加的账号（本机 Kimi Work 密钥库中的另一个账号）',
+          condition:()=>(others()?.length??0)>1,
+          get options(){return (others()??[]).map(u=>({label:'Kimi Work · '+u.slice(0,6),value:u}));}}],
         ask:async inputs=>{
           if(typeof inputs?.account==='string'&&inputs.account)return null;
           const c=others();

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {_internal as I} from './index.mjs';
+import {fieldsOf} from './opencode2.mjs';
 
 const session = {uid: 'synthetic-account', workToken: 'synthetic-work-token', webToken: 'synthetic-web-token', webRefresh:'synthetic-refresh-token'};
 const auth = {source: 'kimi-work-desktop', uid: session.uid,access:session.webToken,refresh:session.webRefresh,expires:0};
@@ -150,8 +151,8 @@ test('a 403 that is not about the allowance stays a 403', async () => {
 
 // A second account is added from #440's key store without switching the
 // desktop to it: with one other user there is nothing to ask, and its chat
-// goes out with its own Work key. The store is read on the sign-in, never
-// at load.
+// goes out with its own Work key. The store is read on the sign-in, and
+// when OpenCode 2.x loads the plugin for its form.
 test('a second account is added from the key store and chats with its own Work key', async () => {
   const store = {...session, keys: {otheruid123456: 'synthetic-other-work-token'}};
   const calls = [];
@@ -189,6 +190,43 @@ test('several other users are asked for; the host passes the selected account to
   expect((await (await hostAuthorize({account: 'nope'})).callback()).type).toBe('failed');
   const r = await (await hostAuthorize({account: 'u2'})).callback();
   expect(r).toMatchObject({type: 'success', uid: 'u2'});
+});
+
+// OpenCode 1.x's CLI: a prompt whose condition is false is skipped, and a
+// select is answered from the options it is given (providers.ts).
+const openCodeV1Answers = (method, choose) => {
+  const inputs = {};
+  for (const prompt of method.prompts ?? []) {
+    if (prompt.condition && !prompt.condition(inputs)) continue;
+    inputs[prompt.key] = choose(prompt.options);
+  }
+  return inputs;
+};
+
+test('OpenCode 1.x asks for an account only when there are several other users', async () => {
+  const one = I.createPlugin({readSession: () => ({...session, keys: {u1: 'k1'}}), fetchImpl: async () => Response.json(models)});
+  const m1 = one.auth.methods[1];
+  const inputs1 = openCodeV1Answers(m1, () => { throw Error('asked with one other user'); });
+  expect((await (await m1.authorize(inputs1)).callback()).type).toBe('success');
+  const two = I.createPlugin({readSession: () => ({...session, keys: {u1: 'k1', u2: 'k2'}}), fetchImpl: async () => Response.json(models)});
+  const m2 = two.auth.methods[1];
+  const inputs2 = openCodeV1Answers(m2, options => options.find(o => o.value === 'u2').value);
+  expect(await (await m2.authorize(inputs2)).callback()).toMatchObject({type: 'success', uid: 'u2'});
+});
+
+test('OpenCode 2.x offers the other users as options and needs no answer with one', async () => {
+  const one = I.createPlugin({readSession: () => ({...session, keys: {u1: 'k1'}}), fetchImpl: async () => Response.json(models)});
+  const form1 = fieldsOf(one.auth.methods[1].prompts);
+  expect(form1).toHaveLength(1);
+  expect(form1[0]).toMatchObject({key: 'account', type: 'string'});
+  expect(form1[0].required).toBeUndefined();
+  expect(form1[0].options.map(o => o.value)).toEqual(['u1']);
+  expect(await (await one.auth.methods[1].authorize({})).callback()).toMatchObject({type: 'success', uid: 'u1'});
+  const two = I.createPlugin({readSession: () => ({...session, keys: {u1: 'k1', u2: 'k2'}}), fetchImpl: async () => Response.json(models)});
+  const form2 = fieldsOf(two.auth.methods[1].prompts);
+  expect(form2[0].options.map(o => o.value)).toEqual(['u1', 'u2']);
+  expect(form2[0].required).toBeUndefined();
+  expect(await (await two.auth.methods[1].authorize({account: 'u2'})).callback()).toMatchObject({type: 'success', uid: 'u2'});
 });
 
 test('the desktop\'s current user is the first method\'s, and no other users says so', async () => {
