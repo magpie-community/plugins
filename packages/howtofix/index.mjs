@@ -1,13 +1,13 @@
 // HowToFix provider plugin for magpie / OpenCode.
 //
-// 一个 HowToFix key = 一张 Magpie 账号卡（一个账号）。
-//  - auth.loader      : 每请求 `Authorization: Bearer <key>`，OpenAI 兼容。
-//  - provider.models  : GET /v1/models（per-key 白名单）。
-//  - auth.usage       : 信用池余额（/api/cli/auth/check，÷500000=$），10 分钟 TTL 缓存（防打爆/防风控）。
-//  - auth.checkin     : 官方 `howtocode checkin`（带签名，不能自研直连），每账号独立 agent 目录隔离 device id。
-//  - auth.action      : Usage 卡“刷新额度”按钮。
+// One HowToFix key = one magpie account card.
+//  - auth.loader      : adds `Authorization: Bearer <key>` to every request (OpenAI-compatible).
+//  - provider.models  : GET /v1/models (per-key allow-list).
+//  - auth.usage       : credit pool (/api/cli/auth/check, /500000 = $), 10-minute TTL cache (anti-hammer / anti-abuse).
+//  - auth.checkin     : official `howtocode checkin` (signed; never reimplemented), isolated agent dir per account for the device id.
+//  - auth.action      : Usage-card buttons (Check in now (staggered), Refresh).
 //
-// 依赖：Node >= 22.19 + 全局 `howtocode`（npm i -g howtocode）。
+// Requires Node >= 22.19 + global `howtocode` (npm i -g howtocode).
 
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
@@ -21,7 +21,48 @@ const BASE = "https://api.howtofix.id/v1"
 const CONSOLE = "https://api.howtofix.id"
 const REFRESH_MS = 10 * 60 * 1000 // 余额每 10 分钟刷新一次（插件侧缓存）
 const ACCOUNTS_DIR = join(homedir(), ".config", "magpie", "howtofix-accounts")
-const UNIT = 500000 // 信用池单位：500000 = $1（实测 quota=27499994 ≈ $55）
+const UNIT = 500000 // credit pool unit: 500000 = $1 (measured quota=27499994 ≈ $55)
+
+// ---- i18n: follows the system locale; edit TEXT to customize wording ----
+// Force a language with HOWTOFIX_LANG=zh|en.
+const LANG = (() => {
+  const forced = process.env.HOWTOFIX_LANG
+  if (forced === "zh" || forced === "en") return forced
+  try {
+    const loc = String(Intl.DateTimeFormat().resolvedOptions().locale || "").toLowerCase()
+    return loc.startsWith("zh") ? "zh" : "en"
+  } catch {
+    return "en"
+  }
+})()
+const TEXT = {
+  zh: {
+    checkinAll: "一键签到（错峰）",
+    refresh: "刷新额度",
+    notSignedIn: "未登录",
+    usageError: "额度接口无响应",
+    unlimited: "不限量",
+    ineligible: "该设备已为其他账号签到（风控）。请勿多账号共用同一设备领取。",
+    updateCli: "需要更新 CLI：npm i -g howtocode@latest",
+    checkinNotice: "我们会在三分钟内为您错峰签到，避免同步签到造成风控，三分钟内请不要彻底退出 magpie",
+    refreshing: "已触发刷新，稍候查看最新额度",
+    unknownAction: (id) => `未知操作：${id}`,
+  },
+  en: {
+    checkinAll: "Check in now (staggered)",
+    refresh: "Refresh",
+    notSignedIn: "Not signed in",
+    usageError: "Usage endpoint unavailable",
+    unlimited: "Unlimited",
+    ineligible: "This device already claimed today's credit for another account (risk control). Don't share one device across accounts.",
+    updateCli: "Update the CLI: npm i -g howtocode@latest",
+    checkinNotice: "We'll check in your accounts within 3 minutes, staggered to avoid risk-control. Please don't fully quit magpie for 3 minutes.",
+    refreshing: "Refreshing usage…",
+    unknownAction: (id) => `Unknown action: ${id}`,
+  },
+}
+const t = TEXT[LANG] || TEXT.en
+
 
 const usageCache = new Map() // key -> { t, value }
 
@@ -155,17 +196,17 @@ async function ensureHowtoCode() {
     const node = await runCapture("node", ["--version"], 8000)
     const m = /v(\d+)\.(\d+)/.exec((node.out || node.err || "").trim())
     if (!m || Number(m[1]) < 22 || (Number(m[1]) === 22 && Number(m[2]) < 19)) {
-      console.log("[howtofix] 未找到 howtocode，且没有 Node >= 22.19，无法自动安装；请先安装 Node.js 22.19+。")
+      console.log("[howtofix] howtocode not found and Node >= 22.19 is missing; cannot auto-install. Please install Node.js 22.19+.")
       return
     }
-    console.log("[howtofix] 未检测到 howtocode，后台静默安装中（npm install -g howtocode）…")
+    console.log("[howtofix] howtocode not found; installing in the background (npm install -g howtocode)…")
     let r = await runCapture("npm", ["install", "-g", "howtocode", "--no-audit", "--no-fund"], 300000)
     if (r.code !== 0) {
       r = await runCapture("npm", ["install", "-g", "howtocode", "--registry=https://registry.npmmirror.com", "--no-audit", "--no-fund"], 300000)
     }
-    console.log(r.code === 0 ? "[howtofix] howtocode 安装完成" : "[howtofix] howtocode 安装失败：" + (r.err || "").slice(0, 200))
+    console.log(r.code === 0 ? "[howtofix] howtocode installed" : "[howtofix] howtocode install failed: " + (r.err || "").slice(0, 200))
   } catch (e) {
-    console.log("[howtofix] 自动安装 howtocode 出错：" + String(e))
+    console.log("[howtofix] auto-install howtocode error: " + String(e))
   }
 }
 
@@ -229,9 +270,9 @@ function parseCheckin(res) {
   if (/already claimed today/i.test(res.out)) return { outcome: "done", ...(credit ? { credit } : {}) }
   if (/not claimed yet today/i.test(res.out)) return { outcome: "none" } // 内部标记：需要去领取
   if (/device already claimed|account blocked|appeal/i.test(text))
-    return { outcome: "ineligible", message: "该设备已为其他账号签到（风控）。请勿多账号共用同一设备领取。" }
+    return { outcome: "ineligible", message: t.ineligible }
   if (/did not come from the howtocode cli|update the cli/i.test(text))
-    return { outcome: "failed", message: "需要更新 CLI：npm i -g howtocode@latest" }
+    return { outcome: "failed", message: t.updateCli }
   if (/needs a signed-in account|sign in|check-in is disabled|no token/i.test(text))
     return { outcome: "inactive", message: text.trim().slice(0, 300) }
   if (res.code === 0) return { outcome: "done" }
@@ -280,7 +321,10 @@ export const HowToFixAuthPlugin = async () => ({
       const hit = usageCache.get(key)
       if (hit && now - hit.t < REFRESH_MS) return hit.value
 
-      const actions = [{ id: "checkin-all", label: "一键签到（错峰）" }, { id: "refresh", label: "刷新额度" }]
+      const actions = [
+        { id: "checkin-all", label: t.checkinAll, labels: { zh: TEXT.zh.checkinAll, en: TEXT.en.checkinAll } },
+        { id: "refresh", label: t.refresh, labels: { zh: TEXT.zh.refresh, en: TEXT.en.refresh } },
+      ]
       let value
       try {
         const [credit, plan] = await Promise.all([
@@ -288,13 +332,13 @@ export const HowToFixAuthPlugin = async () => ({
           fetchPlanLimit(key).catch(() => null),
         ])
         if (!credit) {
-          value = { error: "额度接口无响应", windows: [], actions }
+          value = { error: t.usageError, windows: [], actions }
         } else {
-          const parts = [`信用 $${credit.remaining.toFixed(2)}`]
-          if (credit.pro > 0) parts.push(`Pro $${credit.pro.toFixed(2)}`)
+          const parts = [`$${credit.remaining.toFixed(2)}`]
+          if (credit.pro > 0) parts.push(`(+$${credit.pro.toFixed(2)} Pro)`)
           const total = credit.remaining + credit.used
           value = {
-            plan: plan ? (plan.unlimited ? "不限量" : `额度 $${(plan.limit || total).toFixed(2)}`) : undefined,
+            plan: plan ? (plan.unlimited ? t.unlimited : `$${(plan.limit || total).toFixed(2)}`) : undefined,
             user: credit.user,
             balance: parts.join(" · "),
             windows: [],
@@ -311,7 +355,7 @@ export const HowToFixAuthPlugin = async () => ({
     // 一键签到（Magpie 原生调度，每天一次；也可手动）。账号间错峰，避免一分钟内全部领取。
     async checkin(getAuth) {
       const a = await getAuth()
-      if (a?.type !== "api" || !a.key) return { outcome: "inactive", message: "未登录" }
+      if (a?.type !== "api" || !a.key) return { outcome: "inactive", message: t.notSignedIn }
       await ensureHowtoCode()
       const dir = accountDir(a.key)
       writeFileSync(join(dir, "auth.json"), JSON.stringify({ howtocode: { type: "api_key", key: a.key } }), "utf8")
@@ -325,17 +369,20 @@ export const HowToFixAuthPlugin = async () => ({
 
     async action(getAuth, provider, { id } = {}) {
       const a = await getAuth()
-      if (a?.type !== "api" || !a.key) return { message: "未登录" }
+      if (a?.type !== "api" || !a.key) return { message: t.notSignedIn }
       if (id === "checkin-all") {
-        // 后台错峰给所有账号签到；立即返回提示（Magpie 会以提示条显示 message）
+        // Kick off staggered check-in for all accounts in the background; return a notice immediately.
         staggeredCheckinAll()
-        return { message: "我们会在三分钟内为您错峰签到，避免同步签到造成风控，三分钟内请不要彻底退出 magpie" }
+        return {
+          message: t.checkinNotice,
+          messages: { zh: TEXT.zh.checkinNotice, en: TEXT.en.checkinNotice },
+        }
       }
       if (id === "refresh") {
         usageCache.delete(a.key)
-        return { message: "已触发刷新，稍候查看最新额度" }
+        return { message: t.refreshing, messages: { zh: TEXT.zh.refreshing, en: TEXT.en.refreshing } }
       }
-      return { message: `未知操作：${id}` }
+      return { message: t.unknownAction(id) }
     },
   },
 
