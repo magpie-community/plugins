@@ -5,8 +5,9 @@
 import { closeSync, existsSync, openSync, fstatSync, readFileSync, readSync, readdirSync, statSync } from "node:fs"
 import { createHash } from "node:crypto"
 import { homedir } from "node:os"
-import { basename, dirname, join } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 import { StringDecoder } from "node:string_decoder"
+import { pathToFileURL } from "node:url"
 import { Database } from "bun:sqlite"
 import { createSessionReader, finalizeUsage, readAgy, readClaude, readCodex, readCopilot, readCursor, readDsh, readGemini, readGrok, readKimi, readPi } from "./readers.mjs"
 import { processExists } from "./proc.mjs"
@@ -534,6 +535,25 @@ function parseAgyWorkspace(raw) {
   return ""
 }
 
+// A clean agy exit checkpoints and deletes -wal/-shm. With no WAL frames
+// (missing or empty -wal), immutable=1 reads the main file without creating
+// sidecars. A live -wal can hold frames the main file does not, so that path
+// stays on a normal readonly open.
+function agyImmutableUri(dbPath) {
+  const url = pathToFileURL(resolve(dbPath))
+  url.searchParams.set("immutable", "1")
+  return url.href
+}
+function openAgySummaries(dbPath, stat) {
+  let wal = false
+  try {
+    const st = stat(dbPath + "-wal")
+    wal = st.isFile() && st.size > 0
+  } catch {}
+  if (wal) return new Database(dbPath, { readonly: true })
+  return new Database(agyImmutableUri(dbPath), { readonly: true })
+}
+
 function agySummaries(was, dbPath, ids, stat = statSync) {
   if (!dbPath || !ids.length) return { path: dbPath || "", sig: "", map: new Map(), queried: new Set() }
   const sig = dbSig(dbPath, stat)
@@ -545,7 +565,7 @@ function agySummaries(was, dbPath, ids, stat = statSync) {
   if (!missing.length) return { path: dbPath, sig, map, queried }
   let db = null
   try {
-    db = new Database(dbPath, { readonly: true })
+    db = openAgySummaries(dbPath, stat)
     const placeholders = missing.map(() => "?").join(",")
     const rows = db.query(`SELECT conversation_id, title, workspace_uris, parent_conversation_id, nesting_depth, killed FROM conversation_summaries WHERE conversation_id IN (${placeholders})`).all(...missing)
     for (const id of missing) queried.add(id)

@@ -9,6 +9,7 @@
 ### Fixed
 
 - **`omp` sessions**: recognizes top-level `type: "title"` headers (ignoring empty titles), `session.parentSession` subagent lineage, `message.usage` token/context counts, and depth-2 subagent transcripts while ignoring auxiliary `changes.jsonl` files.
+- **agy / omp usage**: daily token counts leave cache reads out, matching the other readers; context still includes them. An agy retry error is cleared when a later planner step lands, and a terminal error stays. `conversation_summaries.db` stays readable after agy exits, and still sees WAL updates while agy is running.
 - **Smooth overhead name tags**: removes walking footstep bobbing from 3D tag anchors, caches measured tag dimensions instead of unhiding/reflowing every frame, replaces unstable screen-Y tie-breaking with stable list order, adds continuous obstacle-edge clearance and hysteresis to `layoutTags`, and damps `translate3d` positioning to eliminate flickering and slot jumping when workers cross.
 
 ## 0.3.9 · 2026-11-30

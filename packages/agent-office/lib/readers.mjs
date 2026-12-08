@@ -463,11 +463,18 @@ function piEvents(s, opts) {
       const u = m.usage
       if (u && typeof u === "object") {
         const n = (k) => (Number.isFinite(u[k]) && u[k] > 0 ? u[k] : 0)
-        const prompt = n("input") + n("cacheRead") + n("cacheWrite")
+        const input = n("input")
+        const cacheRead = n("cacheRead")
+        const cacheWrite = n("cacheWrite")
         const out = n("output")
+        const prompt = input + cacheRead + cacheWrite
         if (prompt > 0) s.context = prompt
-        const total = n("totalTokens") || (prompt + out)
-        addTokens(s, t, total)
+        // totalTokens includes cacheRead. Daily usage bills input, cache
+        // writes, and output — the same split Claude uses for cache creation.
+        // A missing total falls back to those parts; a missing cacheRead
+        // subtracts nothing.
+        const total = n("totalTokens")
+        addTokens(s, t, total > 0 ? Math.max(0, total - cacheRead) : input + cacheWrite + out)
       }
       const parts = Array.isArray(m.content) ? m.content : []
       const txt = parts.filter((p) => p?.type === "text").map((p) => p.text).join("\n").trim()
@@ -863,7 +870,9 @@ function agyEvents(s, opts) {
         const cacheTok = Number.isFinite(d.cache_read_tokens) && d.cache_read_tokens > 0 ? d.cache_read_tokens : 0
         const outTok = Number.isFinite(d.output_tokens) && d.output_tokens > 0 ? d.output_tokens : 0
         if (inTok + cacheTok > 0) s.context = inTok + cacheTok
-        addTokens(s, t, inTok + cacheTok + outTok)
+        // input_tokens already excludes cache_read_tokens. Daily usage matches
+        // the other readers: bill input and output, keep cache reads in context.
+        addTokens(s, t, inTok + outTok)
         const calls = Array.isArray(d.tool_calls) ? d.tool_calls : []
         for (let i = 0; i < calls.length; i++) {
           const tc = calls[i]
@@ -871,6 +880,10 @@ function agyEvents(s, opts) {
           called(s, `${d.step_index ?? t}:${i}`, tc.name, unwrapAgyArgs(tc.args), t)
         }
         const txt = typeof d.content === "string" ? d.content.trim() : ""
+        const thinking = typeof d.thinking === "string" && d.thinking.trim()
+        // A later planner step means the retry recovered. An empty event is
+        // not a recovery, so a terminal ERROR_MESSAGE stays until one lands.
+        if (txt || thinking || calls.some((tc) => tc?.name)) s.error = ""
         if (txt) { s.reply = clip(txt, TEXT_MAX); message(s, "assistant", txt, t) }
         if (!calls.length) {
           if (d.status === "DONE" && txt) { s.phase = "done"; s.pending = [] }

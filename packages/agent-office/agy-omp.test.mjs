@@ -2,7 +2,7 @@
 // Every fixture lives in a temporary HOME; no test reads a real agent folder.
 import { afterAll, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import vm from "node:vm"
@@ -21,6 +21,13 @@ function withEnv(vars, fn) {
   try { return fn() } finally {
     for (const [k, v] of saved) { if (v === undefined) delete process.env[k]; else process.env[k] = v }
   }
+}
+
+// Use child paths: a path with enough ".." segments may also resolve from /.
+function withFixtureCwd(dir, fn) {
+  const cwd = process.cwd()
+  process.chdir(dir)
+  try { return fn() } finally { process.chdir(cwd) }
 }
 
 const j = (o) => JSON.stringify(o)
@@ -88,7 +95,7 @@ test("agy: transcript states, <USER_REQUEST>, ask_question, tokens, error, and i
   expect(r.session.phase).toBe("tool")
   expect(r.session.step).toBe("run_command · bun test")
   expect(r.session.context).toBe(1500)
-  expect(r.session.tokensToday).toBe(1650)
+  expect(r.session.tokensToday).toBe(1350)
 
   // 3. Tool finishes via GENERIC DONE
   r.update([
@@ -128,7 +135,7 @@ test("agy: transcript states, <USER_REQUEST>, ask_question, tokens, error, and i
   ], { now: base + 6000 })
   expect(r.session.phase).toBe("done")
   expect(r.session.reply).toBe("All fixed and verified.")
-  expect(r.session.tokensToday).toBe(1650 + 2100)
+  expect(r.session.tokensToday).toBe(1350 + 2100)
 
   // 6. Error event transitions to error
   r.update([
@@ -162,6 +169,7 @@ test("agy: SQLite conversation_summaries.db metadata and missing-DB fallback", (
 
   // Create conversation_summaries.db
   const db = new Database(join(agyDir, "conversation_summaries.db"))
+  db.exec("PRAGMA journal_mode=DELETE")
   db.exec(`CREATE TABLE conversation_summaries (
     conversation_id text PRIMARY KEY,
     title text NOT NULL DEFAULT "",
@@ -198,6 +206,11 @@ test("agy: SQLite conversation_summaries.db metadata and missing-DB fallback", (
   expect(sub.subagent).toBe(true)
   expect(sub.parent).toBe("11111111-1111-1111-1111-111111111111")
   expect(sub.phase).toBe("aborted")
+
+  const relativeMain = withFixtureCwd(h, () => withEnv({ HOME: h, AGY_APP_DATA_DIR: join(".gemini", "antigravity-cli") }, () =>
+    createScanner({ days: 2, max: 20 }).scan(base + 6000))).find((s) => s.id === main.id)
+  expect(relativeMain.title).toBe("Router Debug")
+  expect(relativeMain.cwd).toBe("/Users/me/agent-workbench")
 
   // Append to transcript works incrementally
   appendFileSync(pMain, j({ step_index: 2, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: t(10), content: "<USER_REQUEST>\nNext\n</USER_REQUEST>" }) + "\n")
@@ -309,7 +322,7 @@ test("omp: type=title, usage tokens/context, and depth-2 subagents excluding cha
   const main = found.find((s) => s.id === "main-1")
   const sub = found.find((s) => s.id === "sub-1")
   expect(main.title).toBe("Build OMP Feature")
-  expect(main.tokensToday).toBe(5200)
+  expect(main.tokensToday).toBe(4200)
   expect(main.context).toBe(5000)
   expect(main.subagent).toBe(false)
 
@@ -324,4 +337,190 @@ test("omp: type=title, usage tokens/context, and depth-2 subagents excluding cha
     j({ type: "message", timestamp: t(1), message: { role: "user", content: "hello" } }),
   ].join("\n"), "omp", "p1", { now: base + 1000 })
   expect(pi.title).toBe("hello")
+})
+
+test("agy/omp: tokensToday drops cache reads and keeps them in context", () => {
+  const base = Date.now() - 10_000
+  const t = (n) => T(base, n)
+  const agy = createSessionReader("agy", "agy", "conv-cache", { now: base + 5000 })
+  agy.update([
+    j({
+      step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: t(1),
+      input_tokens: 2632, cache_read_tokens: 15472, output_tokens: 12, content: "ok",
+    }),
+  ], { now: base + 2000 })
+  expect(agy.session.tokensToday).toBe(2644)
+  expect(agy.session.context).toBe(2632 + 15472)
+
+  const missing = createSessionReader("agy", "agy", "conv-missing", { now: base + 5000 })
+  missing.update([
+    j({ step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: t(1), output_tokens: 12, content: "ok" }),
+    j({ step_index: 2, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: t(2), input_tokens: 10, output_tokens: 2, content: "ok" }),
+    j({ step_index: 3, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: t(3), cache_read_tokens: 5, output_tokens: 2, content: "ok" }),
+  ], { now: base + 4000 })
+  expect(missing.session.tokensToday).toBe(12 + 12 + 2)
+  expect(missing.session.context).toBe(5)
+
+  const omp = createSessionReader("pi", "omp", "omp-cache", { now: base + 5000 })
+  const assistant = (usage) => j({
+    type: "message", timestamp: t(1),
+    message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "ok" }], usage },
+  })
+  omp.update([assistant({ input: 13169, cacheRead: 12990, output: 970, totalTokens: 27129 })], { now: base + 2000 })
+  expect(omp.session.tokensToday).toBe(14139)
+  expect(omp.session.context).toBe(13169 + 12990)
+
+  const keptWrite = createSessionReader("pi", "omp", "omp-write", { now: base + 5000 })
+  keptWrite.update([assistant({ input: 100, cacheRead: 40, cacheWrite: 10, output: 5, totalTokens: 155 })], { now: base + 2000 })
+  expect(keptWrite.session.tokensToday).toBe(115)
+  expect(keptWrite.session.context).toBe(150)
+
+  const parts = createSessionReader("pi", "omp", "omp-parts", { now: base + 5000 })
+  parts.update([assistant({ input: 100, cacheRead: 80, cacheWrite: 15, output: 5 })], { now: base + 2000 })
+  expect(parts.session.tokensToday).toBe(120)
+  expect(parts.session.context).toBe(195)
+
+  const noRead = createSessionReader("pi", "omp", "omp-noread", { now: base + 5000 })
+  noRead.update([assistant({ input: 10, output: 2, totalTokens: 12, cacheRead: -5 })], { now: base + 2000 })
+  expect(noRead.session.tokensToday).toBe(12)
+  expect(noRead.session.context).toBe(10)
+})
+
+test("agy: a recovered planner step clears a retry error; a terminal error stays", () => {
+  const base = Date.now() - 20_000
+  const t = (n) => T(base, n)
+  const ev = (n, extra) => j({ step_index: n, created_at: t(n), ...extra })
+  const run = (events) => {
+    const r = createSessionReader("agy", "agy", "retry", { now: base + 30_000 })
+    r.update(events, { now: base + 30_000 })
+    return r.session
+  }
+  const user = ev(0, { source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: "<USER_REQUEST>\nGo\n</USER_REQUEST>" })
+  const err = (n, error) => ev(n, { source: "SYSTEM", type: "ERROR_MESSAGE", status: "DONE", error })
+
+  const recovered = run([
+    user,
+    err(1, "API error (attempt 1): 503 UNAVAILABLE"),
+    err(2, "API error (attempt 2): 503 UNAVAILABLE"),
+    ev(3, { source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "All done." }),
+  ])
+  expect(recovered.phase).toBe("done")
+  expect(recovered.reply).toBe("All done.")
+  expect(recovered.error).toBe("")
+
+  const stuck = run([user, err(1, "429 quota exceeded")])
+  expect(stuck.phase).toBe("error")
+  expect(stuck.error).toBe("429 quota exceeded")
+
+  const tool = run([
+    user,
+    err(1, "API error (attempt 1): 503 UNAVAILABLE"),
+    ev(2, { source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "run_command", args: { CommandLine: "\"bun test\"" } }] }),
+  ])
+  expect(tool.phase).toBe("tool")
+  expect(tool.step).toBe("run_command · bun test")
+  expect(tool.error).toBe("")
+
+  const ask = run([
+    user,
+    err(1, "API error (attempt 1): 503 UNAVAILABLE"),
+    ev(2, { source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "ask_question", args: { questions: [{ question: "Proceed?" }] } }] }),
+  ])
+  expect(ask.phase).toBe("ask")
+  expect(ask.error).toBe("")
+
+  const after = run([
+    user,
+    ev(1, { source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "All done." }),
+    err(2, "429 quota exceeded"),
+  ])
+  expect(after.phase).toBe("error")
+  expect(after.error).toBe("429 quota exceeded")
+  expect(after.reply).toBe("All done.")
+
+  const empty = run([
+    user,
+    err(1, "429 quota exceeded"),
+    ev(2, { source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "" }),
+  ])
+  expect(empty.phase).toBe("error")
+  expect(empty.error).toBe("429 quota exceeded")
+
+  const thinking = run([
+    user,
+    err(1, "API error (attempt 1): 503 UNAVAILABLE"),
+    ev(2, { source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", thinking: "Retrying the plan" }),
+  ])
+  expect(thinking.phase).toBe("thinking")
+  expect(thinking.error).toBe("")
+})
+
+test.each([
+  ["relative", "agy data"],
+  ["absolute emoji", "agy data 🐦 #%"],
+])("agy: %s summaries readable after exit and while a WAL is live", (kind, dir) => {
+  const h = tmp()
+  const alt = join(h, dir)
+  const env = { HOME: h, AGY_APP_DATA_DIR: kind === "relative" ? dir : alt }
+  const withAgy = (fn) => withFixtureCwd(h, () => withEnv(env, fn))
+  const base = Date.now() - 20_000
+  const t = (n) => T(base, n)
+  const id = "11111111-1111-1111-1111-111111111111"
+  write(alt, `brain/${id}/.system_generated/logs/transcript.jsonl`, [
+    { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: t(0), content: "<USER_REQUEST>\nHello\n</USER_REQUEST>" },
+    { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: t(1), content: "Hi!" },
+  ])
+  const dbPath = join(alt, "conversation_summaries.db")
+  const db = new Database(dbPath)
+  db.exec("PRAGMA journal_mode=WAL")
+  db.exec(`CREATE TABLE conversation_summaries (
+    conversation_id text PRIMARY KEY,
+    title text NOT NULL DEFAULT "",
+    workspace_uris text NOT NULL DEFAULT "[]",
+    parent_conversation_id text NOT NULL DEFAULT "",
+    nesting_depth integer NOT NULL DEFAULT 0,
+    killed numeric NOT NULL DEFAULT 0
+  )`)
+  db.query("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?)").run(
+    id, "Checkpointed Title", JSON.stringify(["file:///Users/me/agent-workbench"]), "", 0, 0,
+  )
+  db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
+  db.close()
+  for (const ext of ["-wal", "-shm"]) if (existsSync(dbPath + ext)) rmSync(dbPath + ext)
+  const header = readFileSync(dbPath)
+  expect(header[18]).toBe(2)
+  expect(header[19]).toBe(2)
+
+  const scanner = withAgy(() => createScanner({ days: 2, max: 20 }))
+  const scan = (now) => withAgy(() => scanner.scan(now)).find((s) => s.id === id)
+  const closed = scan(base + 5000)
+  expect(closed.title).toBe("Checkpointed Title")
+  expect(closed.cwd).toBe("/Users/me/agent-workbench")
+  expect(existsSync(dbPath + "-wal")).toBe(false)
+  expect(existsSync(dbPath + "-shm")).toBe(false)
+
+  writeFileSync(dbPath + "-wal", "")
+  const emptyWal = scan(base + 6000)
+  expect(emptyWal.title).toBe("Checkpointed Title")
+  expect(emptyWal.cwd).toBe("/Users/me/agent-workbench")
+  expect(statSync(dbPath + "-wal").size).toBe(0)
+  expect(existsSync(dbPath + "-shm")).toBe(false)
+
+  const live = new Database(dbPath)
+  try {
+    live.exec("PRAGMA wal_autocheckpoint=0")
+    live.query("UPDATE conversation_summaries SET title = ? WHERE conversation_id = ?").run("Wal Only Title", id)
+    expect(statSync(dbPath + "-wal").size).toBeGreaterThan(0)
+    const running = scan(base + 7000)
+    expect(running.title).toBe("Wal Only Title")
+    expect(running.cwd).toBe("/Users/me/agent-workbench")
+  } finally {
+    live.close()
+  }
+
+  writeFileSync(dbPath, "not a database")
+  for (const ext of ["-wal", "-shm"]) if (existsSync(dbPath + ext)) rmSync(dbPath + ext)
+  const broken = withAgy(() => createScanner({ days: 2, max: 20 }).scan(base + 8000)).find((s) => s.id === id)
+  expect(broken.title).toBe("Hello")
+  expect(broken.phase).toBe("done")
 })
