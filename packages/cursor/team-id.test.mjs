@@ -358,3 +358,77 @@ test("exchange_user_api_key omits x-cursor-team-id even when cli-config has an a
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test("/auth/poll sends only Content-Type", async () => {
+  const seen = []
+  globalThis.fetch = async (url, init) => {
+    seen.push({ url: String(url), method: init?.method, headers: init?.headers })
+    if (String(url).includes("/auth/poll?")) return Response.json({ accessToken: tok1, refreshToken: "" })
+    return Response.json({})
+  }
+  const hooks = await CursorAuthPlugin()
+  const browser = hooks.auth.methods.find((m) => m.label === "Cursor (browser)")
+  expect(browser).toBeDefined()
+  const flow = await browser.authorize()
+  const res = await flow.callback()
+  expect(res.type).toBe("success")
+  const poll = seen.find((r) => r.url.includes("/auth/poll?"))
+  expect(poll).toBeDefined()
+  expect(poll.headers).toEqual({ "Content-Type": "application/json" })
+  expect(poll.headers["Authorization"]).toBeUndefined()
+  expect(poll.headers["user-agent"]).toBeUndefined()
+  expect(poll.headers["x-cursor-timezone"]).toBeUndefined()
+  expect(poll.headers["Connect-Protocol-Version"]).toBeUndefined()
+  expect(poll.headers["x-cursor-client-version"]).toBeUndefined()
+  expect(poll.headers["x-cursor-client-type"]).toBeUndefined()
+  expect(poll.headers["x-ghost-mode"]).toBeUndefined()
+  expect(poll.headers["x-cursor-team-id"]).toBeUndefined()
+  expect(Object.hasOwn(poll.headers, "Authorization")).toBe(false)
+  expect(Object.hasOwn(poll.headers, "user-agent")).toBe(false)
+  expect(Object.hasOwn(poll.headers, "x-cursor-timezone")).toBe(false)
+  expect(Object.hasOwn(poll.headers, "Connect-Protocol-Version")).toBe(false)
+  expect(Object.hasOwn(poll.headers, "x-cursor-client-version")).toBe(false)
+  expect(Object.hasOwn(poll.headers, "x-cursor-client-type")).toBe(false)
+  expect(Object.hasOwn(poll.headers, "x-ghost-mode")).toBe(false)
+  expect(Object.hasOwn(poll.headers, "x-cursor-team-id")).toBe(false)
+})
+
+test("/auth/poll keeps sending only Content-Type across retries even when cli-config has an active team", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "cursor-poll-team-"))
+  try {
+    await writeFile(join(dir, "cli-config.json"), JSON.stringify({ authInfo: { authId: "auth0|user_abc", activeTeamId: 42 } }))
+    process.env.CURSOR_CONFIG_DIR = dir
+    _internal.expireTeam()
+    const seen = []
+    let polls = 0
+    globalThis.fetch = async (url, init) => {
+      seen.push({ url: String(url), headers: init?.headers })
+      if (String(url).includes("/auth/poll?")) {
+        if (++polls === 1) return new Response("", { status: 404 })
+        return Response.json({ accessToken: tok1, refreshToken: "ref" })
+      }
+      if (String(url).endsWith("/GetMe")) return Response.json({ email: "a@b.c" })
+      if (String(url).endsWith("/GetPlanInfo")) return Response.json({ planInfo: { planName: "Teams" } })
+      return Response.json({})
+    }
+    const hooks = await CursorAuthPlugin()
+    const browser = hooks.auth.methods.find((m) => m.label === "Cursor (browser)")
+    const flow = await browser.authorize()
+    const res = await flow.callback()
+    expect(res).toMatchObject({ type: "success", access: tok1, refresh: "ref", accountId: "a@b.c", plan: "Teams" })
+    const pollCalls = seen.filter((r) => r.url.includes("/auth/poll?"))
+    expect(pollCalls).toHaveLength(2)
+    for (const poll of pollCalls) {
+      expect(poll.headers).toEqual({ "Content-Type": "application/json" })
+      expect(Object.hasOwn(poll.headers, "x-cursor-client-version")).toBe(false)
+      expect(Object.hasOwn(poll.headers, "x-cursor-client-type")).toBe(false)
+      expect(Object.hasOwn(poll.headers, "x-cursor-team-id")).toBe(false)
+    }
+    const me = seen.find((r) => r.url.endsWith("/GetMe"))
+    expect(me).toBeDefined()
+    expect(me.headers["x-cursor-team-id"]).toBe("42")
+    expect(me.headers["x-cursor-client-type"]).toBe("cli")
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

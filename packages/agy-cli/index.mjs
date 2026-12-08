@@ -1,4 +1,4 @@
-import { agyCandidates, childEnv, spawnAgy, windowsMcpShim, windowsNcBuild, windowsTreeKill } from "./platform.mjs"
+import { agyCandidates, childEnv, ownAgyPath, spawnAgy, windowsMcpShim, windowsNcBuild, windowsTreeKill } from "./platform.mjs"
 import { spawn, spawnSync } from "node:child_process"
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto"
 import { once } from "node:events"
@@ -25,7 +25,7 @@ import { cloakUser, DEFAULT_SLASH_COMMANDS, defuseSlashCommands, hint, outgoing,
 import { modelUsageCursor, modelUsageAfter, sessionDbPath } from "./step-usage.mjs"
 import { IMAGE_MODEL_ID, handleImageFetch, imageModelEntry, imageRoute } from "./image.mjs"
 import { reapOneshotChildren } from "./oneshot-acp.mjs"
-import { agentSummaryMode, agentSummaryRewrite, runAgentSummary } from "./agent-summary.mjs"
+import { agentSummaryMode, agentSummaryRewrite, runAgentSummary, summaryAskAt } from "./agent-summary.mjs"
 import { writeDefaultAgentFiles } from "./default-agent.mjs"
 import { spilledOutput } from "./spilled.mjs"
 import { appGatewayOn as gatewayIn, gatewayFreeDir, usageOnlyDir } from "./gateway-free.mjs"
@@ -373,8 +373,6 @@ const toolCalls = new Map()
 const stoppingSessions = new Map()
 // this host among the bridges that share the state file (rebaseHolderGone)
 const HOST_ID = `${process.pid}-${randomUUID().slice(0, 8)}`
-let cachedAgyPath
-let cachedAgySearchKey
 let controlServer
 let controlServerPromise
 // The port the control server was last on: one made again asks for it
@@ -385,6 +383,10 @@ let shimDir
 let shimDirOwned = false
 let shimDirPromise
 let lastShimDir
+// Why no folder tried runs the shim (a temp folder mounted noexec, and the
+// plugin's own folders too), "" once one does: a request with tools is then
+// refused at once (refuseToolsWithoutShim, plugins#2135).
+let shimNoExec = ""
 // A shim check in flight (checkShim), shared by everyone who asks meanwhile.
 let shimCheck = null
 // Counts each time the shim dir or the control port moved: an agy started
@@ -417,26 +419,16 @@ function namedAgy(file) {
 }
 
 function agyFound() {
-  // Re-search whenever an input of the search changes (AGY_PATH, PATH/Path,
-  // LOCALAPPDATA, home): a cached path from an old environment may be gone.
-  const home = os.homedir()
-  const env = process.env
-  const searchKey = JSON.stringify([env.AGY_PATH, env.PATH, env.Path, env.LOCALAPPDATA, env.XDG_DATA_HOME, home])
-  // and whenever the path found is gone: an agy removed while magpie ran
-  // is installed again by the next sign-in, not spawned where it was
-  if (cachedAgyPath && cachedAgySearchKey === searchKey) {
-    try {
-      fs.accessSync(cachedAgyPath, fs.constants.X_OK)
-      return cachedAgyPath
-    } catch {}
-  }
-  cachedAgyPath = null
-  cachedAgySearchKey = searchKey
-  const candidates = agyCandidates(env, home)
+  // Searched again on every call, never kept: the search is a few dozen
+  // access checks, and a kept path outlived an agy the user installed
+  // where it is found first (agy's installer making ~/.local/bin, ahead
+  // of an older one in /usr/local/bin, ~/.gemini/bin or the plugin's own
+  // copy), which went on being run and reported too old until magpie
+  // restarted (AnderLu29 on X). A path gone since is not spawned either.
+  const candidates = agyCandidates(process.env, os.homedir())
   for (const candidate of candidates) {
     try {
       fs.accessSync(candidate, fs.constants.X_OK)
-      cachedAgyPath = candidate
       return candidate
     } catch {}
   }
@@ -2320,8 +2312,7 @@ async function ensureShimDir() {
       ncBuildFailedAt = Date.now()
       if (shimDirOwned && shimDir) return shimDir
     }
-    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "magpie-agy-bridge-bin-"))
-    await writeShim(dir)
+    const dir = await makeShimDir()
     shimDir = dir
     shimDirOwned = true
     noteShimDir(dir)
@@ -2329,6 +2320,91 @@ async function ensureShimDir() {
   })()
   shimDirPromise.catch(() => { shimDirPromise = null })
   return shimDirPromise
+}
+
+const SHIM_DIR_PREFIX = "magpie-agy-bridge-bin-"
+
+// Where a shim dir is made, in order: the temp folder, then the plugin's own
+// data folder (where it installs agy, so agy runs from there) and its state
+// folder, for a temp folder mounted noexec (hardened /tmp, Docker's
+// --tmpfs), which ran no shim at all (plugins#2135).
+function shimParents() {
+  const home = os.homedir()
+  const state = process.env.XDG_STATE_HOME || path.join(home, ".local", "state")
+  return [...new Set([
+    os.tmpdir(),
+    path.dirname(ownAgyPath(process.env, home)),
+    path.join(state, "magpie-agy-bridge"),
+  ])]
+}
+
+// A new shim dir (0700, named for this process) in the first of
+// shimParents() whose filesystem runs the shim written there. When none
+// does, the one in the temp folder is kept, and shimNoExec says why.
+async function makeShimDir() {
+  const failed = []
+  let kept = null
+  let firstError = null
+  for (const parent of shimParents()) {
+    let dir = null
+    try {
+      if (parent !== os.tmpdir()) {
+        await fs.promises.mkdir(parent, { recursive: true, mode: 0o700 })
+        await sweepShimDirs(parent)
+      }
+      dir = await fs.promises.mkdtemp(path.join(parent, `${SHIM_DIR_PREFIX}${process.pid}-`))
+      await writeShim(dir)
+    } catch (error) {
+      if (dir) await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {})
+      firstError ??= error
+      continue
+    }
+    if (await shimState(dir, true) === "ok") {
+      if (kept) await fs.promises.rm(kept, { recursive: true, force: true }).catch(() => {})
+      shimNoExec = ""
+      return dir
+    }
+    failed.push(dir)
+    if (kept) await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {})
+    else kept = dir
+  }
+  if (!kept) throw firstError ?? new Error("agy bridge: no folder to write the nc shim in")
+  shimNoExec = `the \`nc\` shim it runs to reach them can't be executed in any folder tried (${failed.map((dir) => path.dirname(dir)).join(", ")}): is their filesystem mounted noexec? Start magpie with TMPDIR set to a folder that allows executables`
+  return kept
+}
+
+// Shim dirs a host left in one of the plugin's own folders when it didn't
+// exit cleanly: the temp folder is cleaned by the system, these are not.
+// Only a dir whose process is gone is removed.
+async function sweepShimDirs(parent) {
+  const names = await fs.promises.readdir(parent).catch(() => [])
+  for (const name of names) {
+    const pid = Number(name.startsWith(SHIM_DIR_PREFIX) && /^(\d+)-/.exec(name.slice(SHIM_DIR_PREFIX.length))?.[1])
+    if (!pid || pid === process.pid || processExists(pid)) continue
+    await fs.promises.rm(path.join(parent, name), { recursive: true, force: true }).catch(() => {})
+  }
+}
+
+// A request that declares tools on a host where no folder runs the shim is
+// refused at once: agy would never list them, and each try waited the whole
+// tool-list time for a 502 that magpie asks again (plugins#2135). 501, not
+// a busy status, so the same provider isn't asked again for it. A shim dir
+// already made that runs is answered without a wait, so a request with
+// tools takes no more turns of the event loop than before (null).
+function refuseToolsWithoutShim(count) {
+  if (process.platform === "win32" || count === 0) return null
+  if (shimDir && !shimNoExec) return null
+  return (async () => {
+    await ensureShimDir().catch(() => {})
+    if (shimNoExec) throw toolsWithoutShim(count)
+  })()
+}
+
+function toolsWithoutShim(count) {
+  const error = new Error(`agy bridge: agy can't load the request's ${count} tool${count === 1 ? "" : "s"}: ${shimNoExec}`)
+  error.statusCode = 501
+  error.code = "tools_not_loaded"
+  return error
 }
 
 function shimName(owned) {
@@ -2388,8 +2464,16 @@ function checkShim() {
       shimDirPromise = null
       return
     }
-    const restored = await restoreShimDir(dir).catch(() => false)
-    if (dir !== shimDir || restored) return
+    const restored = await restoreShimDir(dir).catch(() => "unsafe")
+    if (dir !== shimDir || restored === "ok") return
+    if (restored === "not executable") {
+      // No folder tried runs a shim: this one is as good as any, and
+      // leaving it would retire every agy for nothing at each check.
+      if (shimNoExec) return
+      // Its filesystem runs nothing now: the dir is ours, so it goes, and
+      // the next is made where a shim runs (plugins#2135).
+      await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {})
+    }
     shimDir = undefined
     shimDirPromise = null
   })().finally(() => { shimCheck = null })
@@ -2398,21 +2482,22 @@ function checkShim() {
 
 // The owned shim dir made again where it was, when that is still safe:
 // gone (made again here, 0700), or a real dir of this user's that no one
-// else can write. false otherwise.
+// else can write. "ok" when its shim runs, "not executable" when it was
+// written but its filesystem runs nothing (noexec), "unsafe" otherwise.
 async function restoreShimDir(dir) {
   try {
     await fs.promises.mkdir(dir, { mode: 0o700 })
   } catch (error) {
-    if (error?.code !== "EEXIST") return false
+    if (error?.code !== "EEXIST") return "unsafe"
   }
   const stat = await fs.promises.lstat(dir)
-  if (!stat.isDirectory()) return false
+  if (!stat.isDirectory()) return "unsafe"
   if (process.platform !== "win32") {
-    if (typeof process.getuid === "function" && stat.uid !== process.getuid()) return false
-    if (stat.mode & 0o077) return false
+    if (typeof process.getuid === "function" && stat.uid !== process.getuid()) return "unsafe"
+    if (stat.mode & 0o077) return "unsafe"
   }
   await writeShim(dir)
-  return await shimState(dir, true) === "ok"
+  return await shimState(dir, true) === "ok" ? "ok" : "not executable"
 }
 
 // Everything an agy needs to reach the bridge's MCP server, checked and made
@@ -3226,6 +3311,7 @@ class Turn {
   fail(error) {
     if (this.done || this.finalized) return
     this.done = true
+    this.failure = error?.message || String(error)
     clearTimeout(this.timer)
     this.abortServerTools()
     this.notifyAcpTools()
@@ -3395,8 +3481,9 @@ class Proc {
     this.nativeWindow = undefined
     this.omittedHistoryTokens = 0
     this.stepUsageTrusted = true
-    // Turns that ended here; the next response books what agy counted of
-    // one whose final response never settled (owedUsage)
+    // Turns that ended here whose final response never settled: the next
+    // response books what agy counted of them (withOwed), and the turns
+    // still here when this agy stops go to owedUsage (oweTurn)
     this.endedTurns = []
     this.configOptions = []
     this.configMethodUnsupported = false
@@ -4305,6 +4392,12 @@ class Proc {
   async #runTurn(turn, content, model, selection, seeds = []) {
     let logWatch
     try {
+      // The store's rows after a left turn's cursor are its own until this
+      // turn prompts; from then on they are this turn's too (plugins#2136)
+      for (const done of this.endedTurns) {
+        if (done !== turn && owesSteps(done)) oweTurn(this, done, "next_turn")
+      }
+      this.endedTurns = this.endedTurns.filter((done) => !done.finalSettled)
       this.keepWorkspace()
       turn.arm()
       logWatch = turn.logWatch = this.#watchTurnLog(turn)
@@ -5093,7 +5186,9 @@ class Proc {
     if (turn.stepsFile && turn.promptCount > 0 && !turn.stepUsageReconciled) {
       this.stepUsageTrusted = false
     }
-    if (!turn.finalSettled && COUNT_KEYS.some((key) => turn.held[key] > 0)) {
+    // a measured turn's rows are its own only while no other turn reads the store
+    if (!turn.finalSettled && (COUNT_KEYS.some((key) => turn.held[key] > 0) ||
+      (owesSteps(turn) && (!this.turn || this.turn === turn)))) {
       turn.endedModel = this.currentModel
       this.endedTurns.push(turn)
     }
@@ -5227,6 +5322,11 @@ class Proc {
     }
     this.child = null
     if (logWatch) await logWatch.close()
+    // agy is gone and its store final: what it ran for a turn no response
+    // settled goes to the next response on this account (plugins#2136)
+    for (const turn of new Set([this.turn, ...this.endedTurns.splice(0)])) {
+      if (turn) oweTurn(this, turn, "agy_stopped")
+    }
     // A resumed session's agy starts again in this folder; never remove it
     // from under one that already has.
     if (this.workspace && this.rebaseParked) {
@@ -7958,10 +8058,14 @@ const MASK_DIFF_MAX_EDITS = 256
 
 // Two texts are the same but for masking when every place they differ has
 // placeholders alone on one side: a value one request sent as written went
-// masked on the other (#7223, 0.1.100), a value went under another
-// placeholder (a kind the local model found late, a span it drew wider),
-// or the model wrote a placeholder back mangled. A hunk without a
-// placeholder on either side is a real edit.
+// masked on the other (#7223, 0.1.100), or the model wrote a placeholder
+// back mangled. A hunk without a placeholder on either side is a real edit.
+// So is one placeholder in place of another (plugins#2160): the suffix is a
+// keyed hash of the kind and the value (magpie's redact placeholder()), so
+// another suffix or another kind may well be another value. When the local
+// model files a value under another kind, or draws its span wider, the
+// session starts again: a new session, never one that goes on with the old
+// value.
 function sameTextUpToMasking(a, b) {
   if (a === b) return true
   // with no placeholder in either, only made-up keys can differ, and they
@@ -8026,7 +8130,22 @@ function maskingHunk(placeholders, value) {
   const before = masked.slice(0, start).trim() ? masked.slice(0, start) : ""
   const after = masked.slice(end).trim() ? masked.slice(end) : ""
   if (written.length <= before.length + after.length || !written.startsWith(before) || !written.endsWith(after)) return false
+  // the value side placeholders too: the same ones, only mangled (spaces in
+  // the braces, braces gone, case changed), or it is another value
+  // (plugins#2160)
+  const middle = written.slice(before.length, written.length - after.length)
+  if (PLACEHOLDER_IN_TEXT_RE.test(middle)) {
+    if (middle.replace(PLACEHOLDERS_IN_TEXT_RE, "").trim()) return false
+    return samePlaceholders(masked.slice(start, end), middle)
+  }
   return written.length - before.length - after.length <= MASKED_VALUE_MAX
+}
+
+// Whether two runs of placeholders are the same ones, each read as magpie's
+// redact.Restore reads a mangled one: braces and space dropped, case folded.
+function samePlaceholders(a, b) {
+  const names = (text) => [...text.matchAll(PLACEHOLDERS_IN_TEXT_RE)].map((m) => m[0].replace(/[{}\s]/g, "").toLowerCase()).join(" ")
+  return names(a) === names(b)
 }
 
 // The places two token lists differ, each as the tokens one has there and
@@ -8191,6 +8310,7 @@ function messageDiff(a, b) {
 function sameHistoryUpToMasking(expected, actual) {
   return sameUpToMasking(historyRows(expected), historyRows(actual))
 }
+export { sameTextUpToMasking, sameHistoryUpToMasking }
 
 // What magpie's image-slim middleware writes where it took out an image the
 // model has already seen: a text block, or on Codex a whole view_image output
@@ -8531,16 +8651,22 @@ function foldSplitCalls(body) {
 // (x-magpie-subagent) is one. In the worker's scope
 // it was the worker's conversation, whose response was still running: seven
 // 503 "already has an active response" over ~34s, each try retried
-// (plugins#1545). It gets a scope of its own, beside the worker's.
+// (plugins#1545). It gets a scope of its own, beside the worker's. The ask
+// is the last part, or the full form's ask with only text parts after it
+// (summaryAskAt): a summary with a trailing text part went to the worker's
+// scope, where a sub-agent's tool result then got 503 "already has an active
+// response" until it was done (plugins#2103).
 const AGENT_SUMMARY_SCOPE = "\nagent-summary"
 
 function agentSummaryAsk(body) {
   const last = body?.messages?.at(-1)
   if (last?.role !== "user") return false
   const part = typeof last.content === "string" ? { type: "text", text: last.content } : last.content?.at?.(-1)
-  if (part?.type !== "text" || typeof part.text !== "string") return false
-  const ask = part.text.trim()
-  return ask.startsWith("Describe your ") && ask.includes(" in 3-5 words")
+  if (part?.type === "text" && typeof part.text === "string") {
+    const ask = part.text.trim()
+    if (ask.startsWith("Describe your ") && ask.includes(" in 3-5 words")) return true
+  }
+  return summaryAskAt(last.content) >= 0
 }
 
 // Claude Code appends this template to the main history after a turn. It
@@ -11256,7 +11382,15 @@ function anthropicCounts({ input = 0, read = 0, write = 0, output = 0 }) {
 
 async function settleUsage(proc, turn, step, content, result) {
   if (step.settled) return step.usage
+  const usage = await settledUsage(proc, turn, step, content, result)
+  // its agy stopped, before or while this settled, and what it ran went to
+  // owedUsage (oweTurn): told, not booked
+  return turn.owedOnEnd ? bookAs(usage, { input: 0, read: 0, write: 0, output: 0 }) : usage
+}
+
+async function settledUsage(proc, turn, step, content, result) {
   try {
+    if (turn.owedOnEnd) return responseUsage(proc, turn, step, content, result)
     const measured = result?.stopReason === "cancelled" ? null : await measuredUsage(turn, step, content, result)
     if (measured) return withOwed(proc, turn, step, measured)
     // Any unconsumed generation from this turn (cancelled, timed out, locked, or
@@ -11302,15 +11436,30 @@ function estimateBooked(turn, usage, result) {
 // none of the tool steps it held; the next response on this agy, on the
 // same model, books them as magpie_deferred: agy's count for the turn less
 // what it booked, or with no count (a cancel that reported none) the
-// windows they told, as a tool step was booked before.
+// windows they told, as a tool step was booked before. A turn of another
+// model, and what an agy that stopped owed (owedUsage), go with the next
+// response on the same account and model.
 function withOwed(proc, turn, step, usage) {
+  if (turn.owedOnEnd) return usage
   const ended = proc.endedTurns.splice(0)
   const owed = { input: 0, read: 0, write: 0, output: 0 }
   for (const done of ended) {
-    if (done === turn || done.finalSettled || done.endedModel !== proc.currentModel) continue
-    const counted = turnCounted(done)
-    for (const key of COUNT_KEYS) owed[key] += counted ? Math.max(0, counted[key] - done.booked[key]) : done.held[key]
+    if (done === turn || done.finalSettled) continue
+    if (owesSteps(done) || done.endedModel !== proc.currentModel) {
+      oweTurn(proc, done, owesSteps(done) ? "next_turn" : "model_changed")
+      continue
+    }
+    for (const [key, count] of Object.entries(owedOf(done).owed)) owed[key] += count
     done.finalSettled = true
+  }
+  for (let i = 0; i < owedUsage.length;) {
+    const entry = owedUsage[i]
+    if (entry.model !== proc.currentModel || entry.home !== (proc.home ?? null) || anotherAccount(entry.signIn, proc.signIn)) {
+      i++
+      continue
+    }
+    owedUsage.splice(i, 1)
+    for (const key of COUNT_KEYS) owed[key] += entry.owed[key]
   }
   if (!COUNT_KEYS.some((key) => owed[key] > 0)) return usage
   step.carried = owed
@@ -11319,6 +11468,63 @@ function withOwed(proc, turn, step, usage) {
     ...usage,
     magpie_deferred: anthropicCounts(Object.fromEntries(COUNT_KEYS.map((key) => [key, before[key] + owed[key]]))),
   }
+}
+
+// What agy ran for turns no response settled, kept past the agy that ran
+// them: the next response on the same account and model books it
+// (withOwed). A turn its client left on a tool call goes on in agy: the
+// bridge's still-running note has the model run again (up to
+// SELF_POLL_LIMIT times), and the turn ends by stopping its agy
+// (timeoutTurn, reclaimStaleTurn, an error), so the next response of that
+// agy (Proc.endedTurns) never came, and a measured turn was never owed at
+// all (plugins#2136).
+const owedUsage = []
+const OWED_USAGE_MAX = 256
+
+// A measured turn owes the store's rows after its cursor
+function owesSteps(turn) {
+  return !turn.finalSettled && turn.promptCount > 0 && !!turn.stepsFile && turn.stepCursor != null
+}
+
+// What a turn ran that no response of it booked: a measured turn the
+// store's rows after its cursor, each call's own prompt; an estimated one
+// agy's count less what it booked, or with no count the windows it held.
+function owedOf(turn) {
+  if (owesSteps(turn)) {
+    const batch = modelUsageAfter(turn.stepsFile, turn.stepCursor)
+    const steps = batch?.steps || []
+    if (steps.length) turn.stepCursor = { source: batch.source, idx: steps.at(-1).idx }
+    const owed = { input: 0, read: 0, write: 0, output: 0 }
+    for (const item of steps) {
+      owed.input += item.input
+      owed.read += item.read
+      owed.write += item.write
+      // store field 3 (output) already includes field 9 (thinking)
+      owed.output += Math.max(item.output, item.thinking)
+    }
+    return { owed, source: batch?.source ?? null, calls: steps.length }
+  }
+  const counted = turnCounted(turn)
+  return {
+    owed: Object.fromEntries(COUNT_KEYS.map((key) => [key, counted ? Math.max(0, counted[key] - turn.booked[key]) : turn.held[key]])),
+    source: counted ? "acp" : "estimate",
+    calls: null,
+  }
+}
+
+function oweTurn(proc, turn, reason) {
+  if (turn.finalSettled || turn.promptCount <= 0) return
+  const { owed, source, calls } = owedOf(turn)
+  turn.finalSettled = true
+  turn.owedOnEnd = true
+  if (!COUNT_KEYS.some((key) => owed[key] > 0)) return
+  const model = turn.endedModel ?? proc.currentModel
+  logBridgeEvent(proc, turn, "model_usage", reason, {}, {
+    source, owed: true, ending: turn.failure ?? null, model, model_calls: calls,
+    input_tokens: owed.input, cache_read_tokens: owed.read, cache_write_tokens: owed.write, output_tokens: owed.output,
+  })
+  owedUsage.push({ home: proc.home ?? null, signIn: proc.signIn ?? null, model, owed })
+  if (owedUsage.length > OWED_USAGE_MAX) owedUsage.splice(0, owedUsage.length - OWED_USAGE_MAX)
 }
 
 // agy's count for a turn's prompts, when every prompt it sent was answered
@@ -12711,6 +12917,8 @@ export const AntigravityBridgePlugin = async (input = {}, pluginOptions = {}) =>
 
             try {
               const { tools, hostedTools, nativeSearch } = normalizeToolCatalog(body, magpie?.askedOnlySearches === true && nativeSearchOn(), nativeWebFetchForRequest())
+              const refusing = refuseToolsWithoutShim(tools.length)
+              if (refusing) await refusing
               for (const message of body.messages) {
                 if (message.role !== "assistant" || !Array.isArray(message.content)) continue
                 for (const block of message.content) {

@@ -867,6 +867,44 @@ async function saveRecord(client, id, body, service) {
 }
 
 /**
+ * Run fn(stored) holding magpie's renewal lock of the account (client.auth.lock),
+ * stored being its record as saved now. A renewal in a request is made under it:
+ * another host of magpie's (one restarted while the old one finishes its calls,
+ * a CLI's) renews the same record under it, and STS, which spends a refresh
+ * token once, turned the account away when both spent it (plugins#332). Without
+ * one (OpenCode, a magpie before it, whose client answers a method it lacks
+ * with a stub that never calls fn, or a lock that failed before fn ran) fn runs
+ * as before, with nothing stored. magpie's auth.refresh holds the lock already.
+ */
+async function inLock(client, id, fn) {
+  const lock = client?.auth?.lock
+  if (typeof lock !== "function") return fn(undefined)
+  let ran = false
+  let out
+  try {
+    await lock.call(client.auth, { path: { id } }, async (stored) => {
+      ran = true
+      out = await fn(stored)
+    })
+  } catch (e) {
+    if (ran) throw e
+  }
+  return ran ? out : fn(undefined)
+}
+
+/**
+ * The credential in `stored` when another renewal saved it after `spent`'s was
+ * read: a refresh token other than `spent`, and not one a renewal here spent
+ * with its save still to come (unsavedRecords). null otherwise.
+ */
+function renewedElsewhere(stored, spent, credentialOf) {
+  const c = stored ? credentialOf(stored) : null
+  const token = firstOf(c?.refresh_token)
+  if (!c?.access_key_id || !token || token === firstOf(spent?.refresh_token) || unsavedRecords.has(token)) return null
+  return c
+}
+
+/**
  * Renewals whose save failed (saveRecord), by the refresh token each spent:
  * while the store still holds that token, the record is saved again at the
  * account's next use. Another renewal saved meanwhile stands.
@@ -4036,10 +4074,21 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
             if (first.stored) return first.stored
             const base = credentialOf(first.latest) ?? cred
             try {
-              const next = await renewOnce(base)
-              cred = next
-              account = await persistCredential(client, first.latest ?? account, next)
-              return next
+              // under the account's renewal lock (inLock): the record another
+              // host renewed and saved meanwhile is taken, not spent again;
+              // the renewal is shared (renewOnce) only once the lock is held
+              return await inLock(client, PROVIDER, async (stored) => {
+                const theirs = renewedElsewhere(stored, base, credentialOf)
+                if (theirs) {
+                  cred = theirs
+                  account = stored
+                  return theirs
+                }
+                const next = await renewOnce(base)
+                cred = next
+                account = await persistCredential(client, first.latest ?? account, next)
+                return next
+              })
             } catch (e) {
               if (!isPermanentRefreshFailure(e)) return null
               // The token was spent a moment ago by someone else: theirs stands.
@@ -5374,6 +5423,18 @@ export const OfficeAceAuthPlugin = async ({ client } = {}, options = {}) => {
   /** This account's credential, as either shape declares it. */
   const credential = (auth) => officeAceCredentialOf(auth)
   const renewNow = (cred) => renewSharedCredential(cred, () => renewOfficeAceCredential(cred, fetcher))
+  // A renewal in a request (chat's 401, the check-in), saved: made under the
+  // account's renewal lock (inLock), the record another host renewed and saved
+  // meanwhile taken rather than spent again, and shared (renewNow) only once
+  // the lock is held, so magpie's auth.refresh, holding it, never waits on one
+  // waiting for it.
+  const renewHeld = (cred, prev) => inLock(client, OFFICEACE_PROVIDER, async (stored) => {
+    const theirs = renewedElsewhere(stored, cred, credential)
+    if (theirs) return theirs
+    const next = await renewNow(cred)
+    if (next) await persistOfficeAceRecord(client, next, prev)
+    return next
+  })
 
   return {
     // The provider and the models it shows before anyone is signed in.
@@ -5582,11 +5643,7 @@ export const OfficeAceAuthPlugin = async ({ client } = {}, options = {}) => {
               fetcher,
               renew: async () => {
                 try {
-                  const next = await renewNow(fresh)
-                  if (next) {
-                    await persistOfficeAceRecord(client, next, freshRecord ?? stored)
-                  }
-                  return next
+                  return await renewHeld(fresh, freshRecord ?? stored)
                 } catch (e) {
                   log(`续期失败：${e?.message ?? e}`, "warn")
                   return undefined
@@ -5625,8 +5682,7 @@ export const OfficeAceAuthPlugin = async ({ client } = {}, options = {}) => {
           let use = cred
           if (nearOfficeAceExpiry(cred) && cred.refresh_token) {
             try {
-              use = (await renewNow(cred)) ?? cred
-              if (use !== cred) await persistOfficeAceRecord(client, use, stored)
+              use = (await renewHeld(cred, stored)) ?? cred
             } catch {
               /* try with what is stored */
             }
