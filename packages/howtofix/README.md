@@ -34,7 +34,7 @@ magpie quota
 - 错峰：账号间串行、默认最小间隔 90s + 0~30s 抖动（`HOWTOFIX_CHECKIN_GAP_MS` / `HOWTOFIX_CHECKIN_JITTER_MS`）。
 
 ### 文案（跟随系统 / 可改）
-- 插件文案集中在 `index.mjs` 顶部的 `TEXT`（`zh`/`en`），按系统语言自动选择；可用 `HOWTOFIX_LANG=zh|en` 强制。页面文案同理在 `page/app.js` 的 `TEXT`。
+- 插件文案集中在 `index.mjs` 顶部的 `TEXT`（`zh`/`en`），按 **Magpie 的「设置 → 常规 → 语言」** 选择（选「跟随系统」时用系统语言）；也可 `HOWTOFIX_LANG=zh|en` 强制。页面文案同理在 `page/app.js` 的 `TEXT`。
 
 ---
 
@@ -67,7 +67,7 @@ magpie quota
 - Staggered: serial with a minimum gap (default 90s + 0–30s jitter); tune with `HOWTOFIX_CHECKIN_GAP_MS` / `HOWTOFIX_CHECKIN_JITTER_MS`.
 
 ### Texts (follow system locale / editable)
-- UI strings live in `TEXT` (`zh`/`en`) at the top of `index.mjs`, chosen by system locale; force with `HOWTOFIX_LANG=zh|en`. Page strings in `page/app.js` likewise.
+- UI strings live in `TEXT` (`zh`/`en`) at the top of `index.mjs`, chosen by **magpie's Settings -> General -> Language** (Follow system uses the OS locale); force with `HOWTOFIX_LANG=zh|en`. Page strings in `page/app.js` likewise.
 
 ## License
 MIT (see LICENSE). Check-in approach inspired by LiuLi-Kuang/howtofix-daily-checkin (MIT).

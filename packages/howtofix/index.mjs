@@ -23,18 +23,24 @@ const REFRESH_MS = 10 * 60 * 1000 // 余额每 10 分钟刷新一次（插件侧
 const ACCOUNTS_DIR = join(homedir(), ".config", "magpie", "howtofix-accounts")
 const UNIT = 500000 // credit pool unit: 500000 = $1 (measured quota=27499994 ≈ $55)
 
-// ---- i18n: follows the system locale; edit TEXT to customize wording ----
-// Force a language with HOWTOFIX_LANG=zh|en.
-const LANG = (() => {
+// ---- i18n: follows magpie's language setting (settings.json "lang"; "system" -> OS locale). Edit TEXT to customize. ----
+// Force with HOWTOFIX_LANG=zh|en.
+function detectLang() {
   const forced = process.env.HOWTOFIX_LANG
   if (forced === "zh" || forced === "en") return forced
+  let appLang = ""
   try {
-    const loc = String(Intl.DateTimeFormat().resolvedOptions().locale || "").toLowerCase()
-    return loc.startsWith("zh") ? "zh" : "en"
+    const s = JSON.parse(readFileSync(join(homedir(), ".config", "magpie", "settings.json"), "utf8"))
+    appLang = String(s.lang || "").toLowerCase()
+  } catch {}
+  if (appLang === "zh" || appLang === "zh-tw" || appLang === "zh-hant") return "zh"
+  if (appLang === "en" || appLang === "ja" || appLang === "de") return "en"
+  try {
+    return String(Intl.DateTimeFormat().resolvedOptions().locale || "").toLowerCase().startsWith("zh") ? "zh" : "en"
   } catch {
     return "en"
   }
-})()
+}
 const TEXT = {
   zh: {
     checkinAll: "一键签到（错峰）",
@@ -61,7 +67,7 @@ const TEXT = {
     unknownAction: (id) => `Unknown action: ${id}`,
   },
 }
-const t = TEXT[LANG] || TEXT.en
+const T = () => TEXT[detectLang()] || TEXT.en
 
 
 const usageCache = new Map() // key -> { t, value }
@@ -270,9 +276,9 @@ function parseCheckin(res) {
   if (/already claimed today/i.test(res.out)) return { outcome: "done", ...(credit ? { credit } : {}) }
   if (/not claimed yet today/i.test(res.out)) return { outcome: "none" } // 内部标记：需要去领取
   if (/device already claimed|account blocked|appeal/i.test(text))
-    return { outcome: "ineligible", message: t.ineligible }
+    return { outcome: "ineligible", message: T().ineligible }
   if (/did not come from the howtocode cli|update the cli/i.test(text))
-    return { outcome: "failed", message: t.updateCli }
+    return { outcome: "failed", message: T().updateCli }
   if (/needs a signed-in account|sign in|check-in is disabled|no token/i.test(text))
     return { outcome: "inactive", message: text.trim().slice(0, 300) }
   if (res.code === 0) return { outcome: "done" }
@@ -322,8 +328,8 @@ export const HowToFixAuthPlugin = async () => ({
       if (hit && now - hit.t < REFRESH_MS) return hit.value
 
       const actions = [
-        { id: "checkin-all", label: t.checkinAll, labels: { zh: TEXT.zh.checkinAll, en: TEXT.en.checkinAll } },
-        { id: "refresh", label: t.refresh, labels: { zh: TEXT.zh.refresh, en: TEXT.en.refresh } },
+        { id: "checkin-all", label: TEXT.en.checkinAll, labels: { zh: TEXT.zh.checkinAll, en: TEXT.en.checkinAll } },
+        { id: "refresh", label: TEXT.en.refresh, labels: { zh: TEXT.zh.refresh, en: TEXT.en.refresh } },
       ]
       let value
       try {
@@ -332,13 +338,13 @@ export const HowToFixAuthPlugin = async () => ({
           fetchPlanLimit(key).catch(() => null),
         ])
         if (!credit) {
-          value = { error: t.usageError, windows: [], actions }
+          value = { error: T().usageError, windows: [], actions }
         } else {
           const parts = [`$${credit.remaining.toFixed(2)}`]
           if (credit.pro > 0) parts.push(`(+$${credit.pro.toFixed(2)} Pro)`)
           const total = credit.remaining + credit.used
           value = {
-            plan: plan ? (plan.unlimited ? t.unlimited : `$${(plan.limit || total).toFixed(2)}`) : undefined,
+            plan: plan ? (plan.unlimited ? T().unlimited : `$${(plan.limit || total).toFixed(2)}`) : undefined,
             user: credit.user,
             balance: parts.join(" · "),
             windows: [],
@@ -355,7 +361,7 @@ export const HowToFixAuthPlugin = async () => ({
     // 一键签到（Magpie 原生调度，每天一次；也可手动）。账号间错峰，避免一分钟内全部领取。
     async checkin(getAuth) {
       const a = await getAuth()
-      if (a?.type !== "api" || !a.key) return { outcome: "inactive", message: t.notSignedIn }
+      if (a?.type !== "api" || !a.key) return { outcome: "inactive", message: T().notSignedIn }
       await ensureHowtoCode()
       const dir = accountDir(a.key)
       writeFileSync(join(dir, "auth.json"), JSON.stringify({ howtocode: { type: "api_key", key: a.key } }), "utf8")
@@ -369,20 +375,20 @@ export const HowToFixAuthPlugin = async () => ({
 
     async action(getAuth, provider, { id } = {}) {
       const a = await getAuth()
-      if (a?.type !== "api" || !a.key) return { message: t.notSignedIn }
+      if (a?.type !== "api" || !a.key) return { message: T().notSignedIn }
       if (id === "checkin-all") {
         // Kick off staggered check-in for all accounts in the background; return a notice immediately.
         staggeredCheckinAll()
         return {
-          message: t.checkinNotice,
+          message: TEXT.en.checkinNotice,
           messages: { zh: TEXT.zh.checkinNotice, en: TEXT.en.checkinNotice },
         }
       }
       if (id === "refresh") {
         usageCache.delete(a.key)
-        return { message: t.refreshing, messages: { zh: TEXT.zh.refreshing, en: TEXT.en.refreshing } }
+        return { message: TEXT.en.refreshing, messages: { zh: TEXT.zh.refreshing, en: TEXT.en.refreshing } }
       }
-      return { message: t.unknownAction(id) }
+      return { message: T().unknownAction(id) }
     },
   },
 
