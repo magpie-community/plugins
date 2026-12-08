@@ -113,11 +113,17 @@ magpie plugin add pigman18/magpie-marvis
 
 ### 方式 A：本机 Marvis 客户端的 Beacon SDK（推荐，默认自动找）
 
-插件按以下顺序找 `win32-native` 目录：
+插件按以下顺序找 `win32-native` 目录，**每一层都会取同一安装根下版本最高的
+`Application\<版本>\win32-native`**：
 
-1. 环境变量 `MARVIS_NATIVE_DIR`
-2. 插件根目录 `native/`
-3. 本机 Marvis 安装目录（常见路径，取版本最高的 `Application\<版本>\win32-native`）
+1. `MARVIS_NATIVE_DIR`（兼容旧变量；指向旧版本也会自动升级到同根下的新版本）
+2. `MARVIS_CLIENT_ROOT`（推荐：稳定安装根目录）
+3. 插件根目录 `native/`
+4. 注册表卸载项的 `DisplayIcon`（`…\Application\Uninstall.exe`）反推安装根
+5. 常见安装路径
+
+默认不需要设任何变量：客户端静默升级后，注册表 / 常见路径会找到新版本；如果插件进程
+没重载，下一次出票发现旧目录失效也会自动重扫。
 
 该目录必须同时有 4 个文件：
 
@@ -128,11 +134,15 @@ beacon_sdk.dll
 beacon_wrapper.dll
 ```
 
-自定义安装 / 装在别的盘时，设：
+自定义安装 / 装在别的盘时，推荐指向**安装根目录**，不要写带版本号的路径：
 
 ```powershell
-$env:MARVIS_NATIVE_DIR = "E:\Program Files\Tencent\Marvis\Application\1.60.3700.78\win32-native"
+$env:MARVIS_CLIENT_ROOT = "E:\Program Files\Tencent\Marvis"
 ```
+
+`MARVIS_NATIVE_DIR` 仍兼容，但只建议在非常规布局时使用；即使它指向
+`…\Application\1.60.3700.78\win32-native` 这种旧版本目录，插件也会自动解析到
+同一安装根下当前最高的版本，静默升级后不需要再改。
 
 也可以运行（会搜索常见安装目录并复制到插件 `native/`）：
 
@@ -173,7 +183,8 @@ Node 出票服务（需要 `native/` 的 4 个文件）。
 
 | 变量 | 默认 | 作用 |
 |---|---|---|
-| `MARVIS_NATIVE_DIR` | 自动扫描 | Beacon SDK 目录（`win32-native` 本体） |
+| `MARVIS_CLIENT_ROOT` | 自动发现 | 稳定安装根目录（推荐自定义安装用，如 `E:\Program Files\Tencent\Marvis`） |
+| `MARVIS_NATIVE_DIR` | 自动扫描 | 兼容变量：可直接指 `win32-native` / 安装根 / `Application`；旧版本目录会自动升级到最新版本 |
 | `MARVIS_QIMEI36` | 自动读取 | 真实 qimei36（36/40 位，以实际客户端为准） |
 | `MARVIS_USKEY_URL` | 空 | 外部出票服务地址；也可写在 `native/uskey-url.txt` |
 | `MARVIS_CLIENT_VERSION` | 读客户端日志 | MarvisExt / Beacon init 用的客户端版本 |
@@ -194,6 +205,45 @@ Beacon SDK 出票；`Ual-Access-MarvisExt`、`Marvis-Conversation-ID`、`Marvis-
 - **跨平台**：native/ 的 4 个文件是 Windows 二进制；非 Windows 环境请用 `MARVIS_USKEY_URL` 的进程外出票服务。「从本机 Marvis 导入」这条登录路也仅在 Windows 可用。
 - **`/v1/chat/completions` 不需要 UAL 签名**：那是 `/v3/*` 业务接口的事。把签名头加到模型
   网关上会从 `403 风控` 变成 `401 登录态过期`。
+
+## 视觉桥接（实验，供应商卡片里的「视觉模型」）
+
+`deepseek-v4-flash-ga-260731` 是纯文本模型，不能原生识图。插件在协议层做桥接：
+
+1. 在供应商卡片顶部的 **视觉模型** 面板里选一个视觉模型：插件从本地 `GET /v1/models`
+   生成快照（`panel/vision-models.generated.js`，本地文件、已 gitignore），
+   面板用「筛选框 + 分组 Tab + 单选 chip」按模型家族展示；
+   仓库里带一份 Marvis 原生视觉槽位的内置兜底，安装后插件会自动补全为完整列表。
+2. 当请求里带图片、而主模型不是原生视觉槽位时，loader 先把每张图交给所选视觉模型，
+   生成「描述 + 逐字 OCR」。
+3. 图片 part 被替换成 `[图片 N 描述] ...` 文本，主模型只收到纯文本。
+
+默认视觉模型是 **`marvis/HY-Vision-2.0-instruct`**：面板里默认显示它，可以改成任意视觉模型，
+也可以选「关闭 / 不启用」。关闭后会显式写入空串；此时纯文本模型收到图片会返回
+`400 vision_model_required`，不会把图直接发给 0731。
+
+**会变慢**：每张图都会多一次上游请求，并额外消耗一次额度；面板和选择列表里都会提示。
+结果按图片 hash 缓存 1 小时；视觉模型失败或被风控时 fail-fast，不重试。
+
+| 选择的视觉模型 | 调用方式 |
+|---|---|
+| `marvis/*`（HY-Vision 2.0、venus-vision-llm、Claude、GPT-5.4） | 用当前 Marvis 账号 + 现签 uskey 直接打上游 |
+| 其他 provider / 路由（`auto/*`、`eazydata/*`、`loomy/*` …） | 走本地网关 `127.0.0.1:3425/v1/chat/completions`，优先复用调用方鉴权头；也可设置 `MARVIS_GATEWAY_KEY` / `MAGPIE_GATEWAY_KEY` |
+
+相关环境变量：
+
+| 变量 | 默认 | 作用 |
+|---|---|---|
+| `MARVIS_VISION_MAX_IMAGES` | `4` | 单请求最多桥接几张图 |
+| `MARVIS_VISION_TIMEOUT_MS` | `60000` | 单张图视觉请求超时 |
+| `MARVIS_VISION_PROMPT` | 内置 OCR/描述提示词 | 覆盖视觉提示词 |
+| `MARVIS_GATEWAY_KEY` / `MAGPIE_GATEWAY_KEY` | 空 | 非 Marvis 视觉模型走本地网关时的 Key |
+| `MAGPIE_GATEWAY_URL` | `http://127.0.0.1:3425` | 本地网关地址 |
+
+边界：原生视觉槽位（HY-Vision、venus、Claude、GPT-5.4）直通，不桥接；已知纯文本槽位
+（`main-auto`、`deepseek-v4-pro-external`、auto 家族等）有图但没选视觉模型时，本地返回
+`400 vision_model_required`，不会把图发给 0731。图片描述会损失细节，复杂图表/截图建议
+仍用原生视觉模型。
 
 ## 首行改写（供应商卡片里的两个开关）
 

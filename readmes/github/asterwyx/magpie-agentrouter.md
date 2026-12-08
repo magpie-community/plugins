@@ -48,6 +48,8 @@ magpie plugin add github:asterwyx/magpie-agentrouter
 
 站点选择决定模型和登录使用哪个 AgentRouter 站点，签到也使用所选站点。余额查询优先使用所选站点，站点暂时不可用时自动尝试另一个站点。
 
+登录时会用 API Key 请求一次 `/v1/models`，确认 Key 可用。Key 无效时登录直接失败；账号没有可用模型时，模型列表保持为空，不会填入兜底模型。
+
 也可以在终端登录：
 
 ```bash

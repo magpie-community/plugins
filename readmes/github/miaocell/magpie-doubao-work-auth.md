@@ -26,6 +26,48 @@
 - **带真实倍率。** 账号订阅里有什么就出什么，`DeepSeek V4.1 Flash` 和 `豆包 2.1 Lite` 只要 **0.01x**。
 - **不要中间层。** 不需要 Agent2API，不需要浏览器常驻。
 
+## 有预览版在找测试
+
+主线（你想从市场里装的那个）是 **0.5.7**。另外有个预览版 **0.6.0-rc.1** 在做新东西：模型 id 带 `acp-` 前缀的那些，走本机的豆包 CLI，**能读写你项目里的文件**——网页那条路的模型跑在服务端沙箱里，碰不到本地。
+
+预览版不在主线上，要自己指定 tag 装：
+
+```sh
+magpie plugin add github:miaocell/magpie-doubao-work-auth#0.6.0-rc.1
+```
+
+不装它的话，0.5.7 什么都不缺，`acp-` 模型压根不会出现。两者可以来回切，账号和配置都不受影响。
+
+### 装了预览版之后，还要装豆包 CLI
+
+这个是字节官方发布的命令行版（[npm 页面](https://www.npmjs.com/package/@bytedance/doubao-cli)），不是第三方的东西：
+
+```sh
+npm i -g @bytedance/doubao-cli
+doubao login          # 出二维码，用豆包 App 扫一下
+doubao auth status    # 想确认的话，这条能看出登没登上
+```
+
+装完 `doubao --version` 能出版本号就对了。安装包 200MB 出头，要下运行时，慢的时候多等一会儿。
+
+**它跟插件是两套登录，各管各的。** 插件的账号走网页 Cookie，CLI 的账号走它自己的扫码；两边可以不是同一个豆包账号。ACP 那条路消耗的是 **CLI 登录的那个账号**的额度。
+
+装的时候可能撞上这几件事：
+
+- **Windows 报「解压 ZIP 安装包需要 Windows 系统 tar.exe」**：官方安装脚本写死了要用 `C:\Windows\System32\tar.exe`，精简过的系统可能没这个文件（我自己的机器就没有）。这跟插件无关，是安装脚本的问题。两条退路：装一个 tar 进去，或者手动来——先 `npm view @bytedance/doubao-cli version` 拿到版本号，从 `https://lf-flow-web-cdn.doubao.com/obj/flow-doubao/doubao_cli/<版本>/doubao-cli-<版本>-win-x64-signed.zip` 下载，解压后把里面那层目录里的东西放进 `%LOCALAPPDATA%\doubao_cli\app\current\`。
+- **只有 Windows x64、Linux x64、Apple Silicon Mac 有构建包**。Intel Mac 和 Linux arm64 现在装不上。
+- 下载中途失败就重跑一次，它会接着下。
+
+### 装好之后
+
+插件列表里会多出十几个 `acp-` 开头的模型。
+
+这条路我很希望能有人帮忙试，原因是它全靠我自己实测：单轮、多轮、流式、工具调用、跨进程续会话都是我一个人的环境跑出来的，还没遇到第二个人的用法。**你用出问题的概率比我自测发现问题的概率大得多。**
+
+已知的取舍写在 [预览版说明](releases/0.6.0-rc.1.md) 里，主要两条：不支持 function calling（工具由 CLI 自己决定和执行，外层 agent 插不上手）、不支持图片输入。
+
+用着有问题、或者觉得哪里别扭，[开个 issue](https://github.com/miaocell/magpie-doubao-work-auth/issues) 就行，把报错和场景贴上来。
+
 ## 功能
 
 ### 对话

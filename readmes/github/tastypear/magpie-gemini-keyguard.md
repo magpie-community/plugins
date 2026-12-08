@@ -18,12 +18,13 @@ So a retired key in a routing group or a key pool sticks: magpie surfaces the
 ## What this plugin does
 
 A provider plugin's `loader` returns its own `fetch`, so this plugin sees every
-response before magpie does. It re-emits **only key-level 400s** as `401`:
+response before magpie does. It re-emits **every `400`** as `401`, whatever
+Gemini's 400 says — a dead key's (`API key expired`, `Please pass a valid
+API key`) or a request-shape one:
 
 | Gemini answers | plugin returns | magpie then |
 |---|---|---|
-| `400` key invalid / expired / not found / malformed (`Invalid Auth key.`) | **`401`** | marks that account refused and moves on at once — next key, next group member |
-| `400` anything else (shape, modality, safety) | `400` as-is | unchanged (never asked again, same as before) |
+| any `400` (key invalid / expired / malformed, or a request-shape 400) | **`401`** | marks that account refused and moves on at once — next key, next group member |
 | any other status | as-is | unchanged |
 
 The body is passed through untouched, so the agent still shows Gemini's own

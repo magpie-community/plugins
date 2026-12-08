@@ -2,8 +2,9 @@
 
 # WorkBuddy Plus
 
-**Magpie 的 WorkBuddy 补充插件（国内版 + 国际版）**<br>
-成长任务、猫猫旅行、连登福利、后台定时，加上一块看得清所有账号的看板。
+**Magpie 官方 WorkBuddy 插件的第三方补充插件（国内版 + 国际版）**<br>
+Plus 复用官方插件保存的登录状态，已登录的账号无需重新登录。登录、续期、模型 API 转发和国内版每日签到仍由官方插件负责。<br>
+Plus 提供多账号看板，以及成长任务、猫猫旅行、连登福利和定时执行。
 
 [![Tests](https://github.com/sabercomo/magpie-workbuddy-plus/actions/workflows/test.yml/badge.svg)](https://github.com/sabercomo/magpie-workbuddy-plus/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
@@ -17,7 +18,7 @@
 </div>
 
 > [!NOTE]
-> 非官方项目，支持 WorkBuddy 国内版（Magpie 中的 `workbuddy` 账号）和国际版 WorkBuddy AI（`workbuddy-ai` 账号）。账号登录、模型和 API 转发仍由 Magpie 的 WorkBuddy 插件负责；**国内版的每日签到由 Magpie 负责**，本插件不调用国内签到接口；国际版 Magpie 不签到，由本插件在国际版有签到活动时签到。
+> Magpie 中的 `workbuddy` 是国内版账号，`workbuddy-ai` 是国际版 WorkBuddy AI 账号。Plus 不调用国内版签到接口，只在国际版有签到活动时处理国际版签到。
 
 ## 一眼看懂
 

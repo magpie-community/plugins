@@ -6,7 +6,7 @@
 
 **magpie 网关中间件：把系统提示词写进每一个经过网关的请求。一个注入点，覆盖所有 Agent，客户端零改动。**
 
-上游 fork 自 [YaoGuaiLi/hangong](https://github.com/YaoGuaiLi/hangong)（MIT）· 当前版本 `0.2.5`
+上游 fork 自 [YaoGuaiLi/hangong](https://github.com/YaoGuaiLi/hangong)（MIT）· 当前版本 `0.4.0`
 
 ---
 

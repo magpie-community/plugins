@@ -11,7 +11,7 @@
   - 模型目录变更时随 Magpie 自动同步
 - **完整思考等级与元数据**：
   - 按 DSH 规范映射 `reasoningEfforts`（`off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`，含 `off: none` 等别名）；
-  - 按 `native_endpoints` 自动拆成 `magpie`（`openai-completions`）、`magpie-responses`（`openai-responses`）、`magpie-anthropic`（`anthropic-messages`）三组；
+  - 参照 Magpie 内置 `dsh` 原生协议优先级自动拆分成 `magpie`（`openai-completions`）、`magpie-responses`（`openai-responses`）、`magpie-anthropic`（`anthropic-messages`）三组：官方 OpenAI / Codex / Copilot / Bedrock GPT / ModelScope 等优先走 Responses，支持 `/v1/messages` 的 Claude 模型优先走 Anthropic，其余多协议中转模型默认走 Chat（`magpie`），避免非 Claude 模型被误强制分入 `magpie-anthropic`；
   - 自动写入 `input: [text, image]`、带 DSH compaction headroom 限幅的 `maxTokens`、`streamIdleTimeoutMs: 600000` 及 `supportsStrictMode` / `forceAdaptiveThinking` 等 `compat` 开关。
 - **无损保护企业与个人配置**：
   - 编辑 `~/.caih-harness/profiles/<name>/cordis.patch.yml` 时完整保留 `# >>> corp-sync managed` 区块、公司内置 Provider（如 `tokenhub`）、`hiddenCatalogProviders` 与个人手工 `compat` 开关；

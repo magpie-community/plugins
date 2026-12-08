@@ -1,10 +1,10 @@
 # magpie-ccode
 
-把 [CCode](https://ccode.si)（`api.ccode.si` 聚合网关）接入 [magpie](https://usemagpie.ai) 的供应商插件。
+把 [CCode](https://ccode.si)（"the coding agent for every model, in your terminal"）的订阅接入 [magpie](https://usemagpie.ai) 的供应商插件。
 
-- **Plan 覆盖**：free（$10/月）/ Starter（$1 买 $5）/ Pro（$10 买 $70），同一份 API key，登录即用。
+- **订阅**：CCode 自家的 Free（$10/月）/ Starter（$1 买 $5）/ Pro（$10 买 $70）plan，同一份 API key（[app.ccode.si/keys](https://app.ccode.si/keys) 创建），登录即用。
 - **模型**：GLM 5.3 / GLM 5.3 Flash / Kimi K3.1 Pro / DeepSeek V4.1 Flash / Qwen 4 Max / Qwen 3.8 Max（全部 1M 上下文），目录运行时拉取（`GET /v1/models`），拉不到时回落到内置静态表。
-- **计量**：美元口径的三档额度窗口（5 小时池 / 周池 / 月池，`GET /v1/limits`）+ 付费 plan 的 credits 余额（`GET /v1/key`），显示在 magpie 的账号用量里。
+- **计量**：CCode plan 的美元额度窗口（5 小时 / 周 / 月，`GET /v1/limits`）+ 付费 plan 的 credits 余额（`GET /v1/key`），显示在 magpie 的账号用量里。
 
 ## 安装
 
@@ -26,7 +26,7 @@ aqiu817/magpie-ccode
 
 ## 已知边界（请读）
 
-- **free plan 的外部调用是弱门兼容**：CCode 文档写明 free plan "仅在官方应用内使用"；实测服务端只校验 `x-ccode-client` 客户端标识头（版本号不校验、大小写不敏感）。本插件带上该头即可从外部调用，但这与文档口径存在出入——官方随时可能收紧校验。届时 free key 的请求会收到 `403 plan_required`，插件会把它翻译成友好提示（升级 Starter/Pro 或回官方应用），不会重试打爆额度。
+- **free plan 的外部调用与官方文档存在出入**：CCode 文档（[docs/api](https://ccode.si/docs/api)）写明 "Other tools need a paid plan. The Free plan and launch offers work in the CCode app only"；本插件在请求上带 `x-ccode-client: ccode/1.12.2` 客户端标识，实测（2026-11-28）服务端按该头放行了 free key。这是当前服务端的实际行为，不是文档承诺——官方随时可能收紧。届时 free key 的请求会收到 `403 plan_required`，插件把它翻译成双语提示（升级 Starter/Pro 或回官方应用），不会重试打爆额度。
 - `-free` 后缀的孪生模型（目录里与正名同价）被有意过滤：外部调用同样消耗月池且上游会额外注入系统 prompt，没有收益。
 - 不支持服务端工具（web search 等，上游 400 `unsupported_feature`）；magpie 的工具都是客户端 function tool，不受影响。
 - 429 / 503 / 529 按 `Retry-After` 退避；目录刷新 60s 一次，限流时退避到 `Retry-After`。
@@ -34,10 +34,8 @@ aqiu817/magpie-ccode
 ## 开发
 
 ```bash
-npm test        # node --test test/
+npm test        # node --test test/*.test.mjs
 ```
-
-单测 22 个，fixture 取自 2026-11-28 free key 真机响应实录。
 
 ## License
 

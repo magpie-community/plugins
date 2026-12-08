@@ -15,15 +15,19 @@ no install-time hook, so each install is one command; both are covered below.
 - **`TaskBoard.md` as the only store.** One board per project, discovered under
   a workspace root (root plus two folders deep).
 - **A task board page in Magpie's sidebar** (Plugins → Task Board), with a
-  left rail (project list plus the current board's tasks in board order), a
-  workspace picker, To Do / In Progress / Done columns, drag and drop,
-  priorities, tags, descriptions, and comments.
+  left rail (project list), a workspace picker, To Do / In Progress / Done
+  columns, drag and drop, priorities, descriptions, and comments.
+- **An all-tasks board.** The page opens on 所有任务, which merges every
+  project's board into one. Cards name their project; a task created there
+  asks which project it belongs to, and choosing a project narrows the board.
 - **Magpie's own look.** The page follows the window's light/dark mode and
   accent colour: the launcher passes Magpie's theme tokens, and the page keeps
-  following live theme changes.
+  following live theme changes. UI text is set in Inter for Latin and
+  思源黑体 (Noto Sans SC) for Chinese, both bundled under the SIL OFL.
 - **A standalone web board** at `http://127.0.0.1:8787` for use outside Magpie.
-- **An MCP server** with nine tools: list/read/create projects, list/read/
-  create/update/move/delete tasks, and add/delete comments.
+- **An MCP server over HTTP** at `http://127.0.0.1:3478/mcp` with nine tools:
+  list/read/create projects, list/read/create/update/move/delete tasks, and
+  add/delete comments. A stdio entry remains for command-only clients.
 - **A Library plugin** whose import registers the MCP server in Magpie and
   writes it into the agents you choose.
 - **An agent skill** at `skills/taskboard/SKILL.md` so agents know when and how
@@ -180,24 +184,38 @@ Environment variables: `TASKBOARD_ROOT` sets the default workspace root and
 
 ## MCP server
 
-The server speaks newline-delimited JSON-RPC 2.0 over stdio and writes nothing
-but protocol messages to stdout. Magpie's plugin import wires it up for you;
-for any other client, use the bundled entry:
+The MCP server is offered over **Streamable HTTP** at
+`http://127.0.0.1:3478/mcp`, on the same service that serves the page. The
+Library plugin's `.mcp.json` registers that URL; the service must be running,
+which it is while Magpie runs the page plugin, or when the standalone board is
+running:
+
+```sh
+node dist/taskboard.mjs serve /path/to/workspace --port 8787
+# MCP at http://127.0.0.1:8787/mcp
+```
+
+A client configuration is just the URL:
 
 ```json
 {
   "mcpServers": {
     "taskboard": {
-      "command": "node",
-      "args": ["/absolute/path/to/magpie-task-board/dist/mcp.mjs", "--root", "/path/to/workspace"]
+      "type": "http",
+      "url": "http://127.0.0.1:3478/mcp"
     }
   }
 }
 ```
 
-Point `--root` at a single project folder to work project-locally, or at a
-workspace folder and pass `project` to the tools. With no `--root`, the server
-uses the current working directory.
+The endpoint takes one JSON-RPC message per POST (notifications are answered
+with 202) and replies with JSON. It listens on loopback only and refuses
+requests that carry a browser `Origin`.
+
+The stdio transport remains available for clients that need a command:
+`taskboard-mcp` / `dist/mcp.mjs` with `--root <dir>`. Point `--root` at a
+project folder to work project-locally, or at a workspace folder and pass
+`project` to the tools.
 
 ### Tools
 
@@ -210,8 +228,8 @@ uses `--project`, then the root board (`.`).
 | `list_projects` | Discover boards and their task counts |
 | `get_board` | Read one board grouped into the three columns, including comments |
 | `create_project` | Create a project folder with an empty board |
-| `create_task` | Add a task (`title`, `description`, `status`, `priority`, `tags`) |
-| `update_task` | Edit title/description/status/priority/tags |
+| `create_task` | Add a task (`title`, `description`, `status`, `priority`) |
+| `update_task` | Edit title/description/status/priority |
 | `move_task` | Move to a column, optionally at a zero-based position |
 | `delete_task` | Delete a task and its comments |
 | `add_comment` | Append a comment to a task |
@@ -230,9 +248,8 @@ Optional intro notes stay above the first column.
 ## To Do
 
 ### Write the launch post
-- id: `t_d62a59a99b`
+- id: `TASK-1`
 - priority: high
-- tags: docs, launch
 - created: 2026-12-08T05:36:07.859Z
 - updated: 2026-12-08T05:37:26.785Z
 
@@ -251,7 +268,9 @@ Short post for the changelog.
 Column headings are authoritative: `## To Do`, `## In Progress`, and
 `## Done` (aliases `Todo`, `Doing`, `WIP`, `Completed` are accepted). New tasks
 default to To Do. `id`, `created`, and `updated` are written automatically;
-`priority` and `tags` are optional. Unknown metadata lines such as
+IDs are `TASK-1`, `TASK-2`, … and restart at 1 for every board; a board
+without TASK ids is renumbered on its next write. `priority` is optional.
+Unknown metadata lines such as
 `- estimate: 2d` are preserved.
 
 Comments are list items under `#### Comments`, with an ISO timestamp in bold
@@ -313,10 +332,16 @@ web UI, so both surfaces consume and produce identical files.
   headings in the intro or task descriptions.
 - Magpie's sync carries the plugin record and MCP entry, not the boards; boards
   travel with each project's Git repository or folder sync.
-- The MCP server needs `node` on the agent's `PATH`. If a computer has it
-  elsewhere, override the command with
-  `magpie library mcp here taskboard <node> ${CLAUDE_PLUGIN_ROOT}/dist/mcp.mjs`.
+- The HTTP MCP endpoint lives inside the board service, so it is available
+  while Magpie runs the page plugin (or `taskboard serve` runs). The optional
+  stdio entry needs `node` on the agent's `PATH`.
 
 ## License
 
 MIT
+
+The page bundles [Inter](https://rsms.me/inter/) for Latin and
+[Noto Sans SC](https://fonts.google.com/noto/specimen/Noto+Sans+SC)
+(思源黑体, a GBK subset) for Chinese, both under the SIL Open Font License
+1.1. Their license texts ship at `src/server/public/fonts/LICENSE.txt` and
+`src/server/public/fonts/LICENSE-NotoSansSC.txt`.

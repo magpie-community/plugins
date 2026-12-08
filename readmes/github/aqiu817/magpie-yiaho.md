@@ -12,7 +12,7 @@
 |------------|--------|-------|
 | 流式 SSE | ✅ | 增量 delta，`[DONE]` 收尾 |
 | 非流式 | ✅ | 标准 `chat.completion`，含用量估算 |
-| 工具调用 | ✅ | 提示词协议桥（`` ↔ OpenAI `tool_calls`） |
+| 工具调用 | ⚠️ | 提示词协议桥（`` ↔ OpenAI `tool_calls`），**尽力而为**——上游模型服从率不稳定（见已知边界） |
 | system 提示词 | ✅ | 上游无 system 角色，折叠进外发消息 |
 | 多轮记忆 | ✅ | 客户端重发全量 messages，上游按数组恢复上下文 |
 | 视觉 | ❌ | 上传链路需 multipart + WAF 重放，未暴露 |
@@ -33,6 +33,7 @@ magpie add plugin magpie-yiaho
 3. **`deepseek` / `deepseek-fr` 上游故障**（每条消息 PHP 500，网站自身复现）。插件如实报错。
 4. **站上的模型名有水分**。多个 "GPT-5" 挂件实际重指向 GPT-6 Luna 后端；`gpt-5-agi` 与 `gpt-4o` 自报 GPT-6 Luna。只有 `grok-4` 独立核验为真 Grok。
 5. **多轮记忆需客户端重发全量 messages**（OpenAI 无状态语义）；上游按 messages 数组恢复上下文。
+6. **工具调用是尽力而为**。上游是网页 bot 后端，没有原生 function calling；插件用 few-shot 提示词桥模拟。实测上游模型对指令的服从率不稳定（简单工具+明确问题多半能吐出正确的调用块，复杂场景会回落成普通文本回复）。探测时请节制——短时间高频新建会话会触发连接级临时封禁（`Chat access is temporarily suspended`，约 1 小时）。
 
 ## 架构
 

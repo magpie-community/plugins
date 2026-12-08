@@ -8,7 +8,7 @@
 
 <p>
   <img src="https://img.shields.io/badge/Status-On--Demand%20%7C%20%E6%8C%89%E9%9C%80%E7%BB%B4%E6%8A%A4-d29922?style=flat-square" alt="Status: On-Demand" />
-  <img src="https://img.shields.io/badge/Version-v2.1.4-1f6feb?style=flat-square" alt="Version v2.1.4" />
+  <img src="https://img.shields.io/badge/Version-v2.1.5-1f6feb?style=flat-square" alt="Version v2.1.5" />
   <img src="https://img.shields.io/badge/Node.js-%3E%3D20-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js >= 20" />
   <img src="https://img.shields.io/badge/License-MIT-6e7681?style=flat-square" alt="License MIT" />
 </p>
@@ -25,7 +25,7 @@
 
 ## ✨ 插件定位与架构
 
-本包版本 **2.1.4**（npm：`@fish-under-sea/magpie-dragonapi`）。专注供应商插件 + 只读看板 + 密钥管理，不做「页面内点充值」。同时承载两种身份：
+本包版本 **2.1.5**（npm：`@fish-under-sea/magpie-dragonapi`）。专注供应商插件 + 只读看板 + 密钥管理，不做「页面内点充值」。同时承载两种身份：
 
 | 身份 | 作用 |
 | :--- | :--- |

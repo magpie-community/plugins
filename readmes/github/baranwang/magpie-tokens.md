@@ -17,12 +17,14 @@ Signing in uses the same device-code flow as `tokens login`. magpie opens tokens
 
 It runs on a timer in magpie's plugin host, which lives as long as magpie does: on your computer or on a server, in Docker too. A minute after magpie starts, and then every `intervalMinutes`, it:
 
-1. runs `magpie usage --csv --days <days>`, which reads the usage history magpie keeps on this machine,
-2. adds up tokens and cost per day × client × model. It only sends whole days, and takes reasoning tokens out of the output count so they aren't counted twice,
+1. reads the last `days` days from magpie's own usage API on this machine, `GET /v1/magpie/usage/requests` on the gateway: each day's totals per agent and model (`?day=` and `?agent=`, with `by.model`), never single requests. From this machine it needs no key,
+2. adds them up per day × client × model, and takes reasoning tokens out of the output count so they aren't counted twice,
 3. POSTs the result to `https://tokens.ci/api/submit`, the same endpoint and payload as `tokens submit`.
 
 Only totals are sent: token counts, cost, model and client names, and dates. Prompts and replies are never sent.
 Usage is reported under its own device, `magpie (<MAGPIE_NAME or hostname>)`, so it never overwrites what `tokens submit` sends. In Docker, set `MAGPIE_NAME`: the hostname there is the container id, which changes each time the container is recreated.
+
+Days are cut in the time zone of the machine magpie runs on, as the API cuts them. A Docker container runs in UTC unless you set its `TZ` (e.g. `TZ=Asia/Singapore` in your compose file), so set it to your own zone to match your other devices.
 
 To preview what would be sent: `bun sync.mjs`. To send it now: `bun sync.mjs --submit`.
 
@@ -37,9 +39,8 @@ To preview what would be sent: `bun sync.mjs`. To send it now: `bun sync.mjs --s
 | `token` | the sign-in | A tokens.ci API token, used instead of the sign-in |
 | `clients` | — | Which tokens.ci client a magpie agent counts as, e.g. `{"claude-desktop": null}` to skip it, `{"t3code": "opencode"}` to report it |
 | `fallbackClient` | — | The tokens.ci client for agents with no match. If unset, those agents are skipped |
-| `timeZone` | the machine's | IANA zone that decides which day a request counts on, e.g. `"Asia/Shanghai"` on a UTC server, to match your other devices |
 | `apiUrl` | `https://tokens.ci` | For a self-hosted tokens |
-| `magpieBin` | found on PATH | Path to the `magpie` CLI |
+| `gatewayUrl` | from `MAGPIE_ADDR`, else `http://127.0.0.1:3425` | Where this machine's magpie gateway listens |
 | `dryRun` | `false` | Build the payload but don't send it |
 
 Agents are reported under the tokens.ci client with the same id (`claude`, `codex`, `pi`, `antigravity`, …). `claude-desktop` counts as `claude`, and `agy` as `antigravity-cli`.

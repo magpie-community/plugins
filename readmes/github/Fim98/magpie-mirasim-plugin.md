@@ -1,11 +1,13 @@
 # magpie-mirasim-plugin
 
-[Mirasim](https://mirasim.ai) 的订阅，作为 OpenCode / [magpie](https://github.com/yetone/magpie) 的插件使用，独立于 magpie 本体。
+[Mira](https://mira.pro)（原 Mirasim，中继与登录仍是 `*.mirasim.ai`）的订阅，作为 OpenCode / [magpie](https://github.com/yetone/magpie) 的插件使用，独立于 magpie 本体。
 
 仓库：<https://github.com/Fim98/magpie-mirasim-plugin>
 
+改名不影响标识：桌面端叫 Mira 了，中继域名、请求头（`x-mirasim-*`）、环境变量（`MIRASIM_*`）、包名 `opencode-mirasim-auth` 与 magpie 里的 provider id `mirasim` 都还是 mirasim——沿用旧名是为了不动已经保存的登录，不是没跟上改名。
+
 - 浏览器登录（GitHub / Google），或邮箱验证码登录；账号开了两步验证时，验证码登录会打开确认页并轮询到确认完成
-- 请求按官方桌面客户端（0.0.797）的方式签名（Ed25519 设备密钥 + X25519/ChaCha20-Poly1305 密封），每次推理带上 `x-mirasim-call` 与 `x-mirasim-turn`（并由 turn 派生 `traceparent`），`x-mirasim-client` 报当前客户端版本
+- 请求按官方桌面客户端（0.0.875，即已改名为 `Mira.app` 的那一版）的方式签名（Ed25519 设备密钥 + X25519/ChaCha20-Poly1305 密封），每次推理带上 `x-mirasim-call` 与 `x-mirasim-turn`（并由 turn 派生 `traceparent`），`x-mirasim-client` 报当前客户端版本
 - 模型列表与 reasoning 档位来自账号自己的 roster：roster 带 `served` 时就是这份名单（与桌面端一致，含 Grok、MiMo），没有时才退回 catalog 并按家族前缀收窄；下架的模型不列
 - 用量（额度窗口）来自 relay 的 limits 路由；额度本身（客户端「个人额度」那张卡的数字、明细与到期）来自 `/v1/credits/activity`，两者一起画一张卡：`30d ███ 83.97 / 85.91 · 98% left`。limits 给一个世纪以后的重置时间时（relay 从 2026-10-23 起这么回）只保留用量，不再显示这个倒计时；limits 一条窗口都没有时，只用额度账本画卡
 - Claude/DeepSeek/GLM/Kimi/Gemini 走 Anthropic Messages，GPT 走 OpenAI Responses
