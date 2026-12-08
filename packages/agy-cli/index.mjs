@@ -4323,7 +4323,6 @@ class Proc {
     while (split > 0 && history[split - 1].role === "assistant") split--
     let expectedSplit = this.expectedMessages.length
     while (expectedSplit > 0 && this.expectedMessages[expectedSplit - 1].role === "assistant") expectedSplit--
-    if (!sameHistory(this.expectedMessages.slice(0, expectedSplit), history.slice(0, split))) return false
     const actualAssistant = history.slice(split)
     const expectedAssistant = this.expectedMessages.slice(expectedSplit)
     const actualCalls = lastAssistantCalls(actualAssistant)
@@ -4333,7 +4332,19 @@ class Proc {
       !call.id || call.id !== expectedCalls[index].id || call.name !== expectedCalls[index].name)) {
       return false
     }
-    return sameHistory(stripToolUseInputs(expectedAssistant), stripToolUseInputs(actualAssistant))
+    if (!sameHistory(stripToolUseInputs(expectedAssistant), stripToolUseInputs(actualAssistant))) return false
+    const expectedBefore = this.expectedMessages.slice(0, expectedSplit)
+    const actualBefore = history.slice(0, split)
+    if (sameHistory(expectedBefore, actualBefore)) return true
+    // The pending round's own rows are the session's, under the call ids
+    // this turn made. Before them the client may have cut its own context
+    // down between two steps (a fold in a summary format of its own, older
+    // steps taken out, old tool results cleared in place). agy may still be
+    // draining the generation that made these calls: a call it holds behind
+    // them (tool_B after tool_A) went with the session when it was dropped
+    // for this, and the client never saw it (plugins#2205). agy still holds
+    // the earlier rows whole, so the session goes on.
+    return cutEarlierHistory(expectedBefore, actualBefore)
   }
 
   // Answers the pending calls with the results the client sent, waits for agy
@@ -7266,6 +7277,60 @@ function compactedEarlierHistory(expected, actual) {
   if (sameHistory(mine, tail)) return true
   return sameToolUseIdentities(mine, tail) &&
     sameHistory(stripToolUseInputs(mine), stripToolUseInputs(tail))
+}
+
+// Two runs of messages that are the same history: exactly, but for masking,
+// or but for tool inputs a client rewrote under the same call ids.
+function sameMessageRun(expected, actual) {
+  if (sameHistory(expected, actual) || sameHistoryUpToMasking(expected, actual)) return true
+  return sameToolUseIdentities(expected, actual) &&
+    sameHistory(stripToolUseInputs(expected), stripToolUseInputs(actual))
+}
+
+// The longest n (at most limit) for which same(n) holds, same(0) taken to
+// hold and a match taken to hold below it too (as sessionPrefix reads).
+function longestRun(limit, same) {
+  let lo = 0
+  let hi = limit
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1
+    if (same(mid)) lo = mid
+    else hi = mid - 1
+  }
+  return lo
+}
+
+// Messages with every tool result's content left out, so two runs that
+// differ only there read the same.
+function clearToolResults(messages) {
+  return messages.map((message) => !Array.isArray(message?.content) ? message : {
+    ...message,
+    content: message.content.map((block) => block?.type === "tool_result"
+      ? { type: "tool_result", tool_use_id: block.tool_use_id, content: "" }
+      : block),
+  })
+}
+
+// `actual` is `expected` with one run of earlier messages cut down: the
+// messages before the run and after it are the same, and the client's run
+// has less in it (as the history key reads it: thinking left out, an image
+// as its hash) and either fewer messages (a fold into a summary of any
+// format, older steps taken out) or the same messages but for tool results
+// (cleared in place). A run the client grew, or a message's own words
+// changed in place (a value written another way, text taken out of a
+// step), is a changed history still (plugins#2160, masking-drift).
+function cutEarlierHistory(expected, actual) {
+  if (!Array.isArray(expected) || !Array.isArray(actual) || !expected.length) return false
+  const head = longestRun(Math.min(expected.length, actual.length),
+    (n) => sameMessageRun(expected.slice(0, n), actual.slice(0, n)))
+  const tail = longestRun(Math.min(expected.length, actual.length) - head,
+    (n) => sameMessageRun(expected.slice(expected.length - n), actual.slice(actual.length - n)))
+  const mine = expected.slice(head, expected.length - tail)
+  const theirs = actual.slice(head, actual.length - tail)
+  if (!mine.length || theirs.length > mine.length) return false
+  if (historyKey(theirs).length >= historyKey(mine).length) return false
+  if (theirs.length < mine.length) return true
+  return sameMessageRun(clearToolResults(mine), clearToolResults(theirs))
 }
 
 // Whether actual is expected but for text that was there for one request

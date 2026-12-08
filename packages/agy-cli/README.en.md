@@ -63,6 +63,10 @@ channel: Antigravity's models over ACP. The differences:
   to be left out. When magpie's image-slim swaps an earlier image for its
   placeholder (on Codex, a whole view_image output for one line of text), or
   magpie leaves one out to fit a size or image limit, the session holds.
+  So does a client that cuts its earlier history down while a tool call is
+  pending (folds steps into a summary of its own, takes older steps out, or
+  clears old tool results): the calls agy still holds from the same model
+  turn come after it.
   So does a Claude Code conversation whose Bash `cd` moved its working
   folder, or whose ToolSearch loaded a tool in the middle of a turn: the
   turn goes on in the same session with the new tool listed. A subagent
