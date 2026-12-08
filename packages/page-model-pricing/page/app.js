@@ -130,9 +130,22 @@
     return hash;
   }
 
+  function compareChannelNames(a, b, aId = "", bId = "") {
+    const aLatin = /^[\x00-\x7F]/.test(a);
+    const bLatin = /^[\x00-\x7F]/.test(b);
+    if (aLatin !== bLatin) return aLatin ? -1 : 1;
+    return (aLatin ? a.localeCompare(b, "en", { sensitivity: "base" }) : a.localeCompare(b, "zh-CN"))
+      || String(aId).localeCompare(String(bId), "en", { sensitivity: "base" });
+  }
+
   function channelAvatar(channel, size = "normal") {
     const title = channel.id === "*" ? "ALL" : (channel.label || channel.name || channel.id);
     const label = channel.id === "*" ? "ALL" : title.slice(0, 2).toUpperCase();
+    const logo = channel.id === "*" ? null : channel.icon || globalThis.CHANNEL_LOGOS?.[String(channel.id).toLowerCase()];
+    if (typeof logo === "string" ? /^data:image\//i.test(logo) : logo?.src) {
+      const src = typeof logo === "string" ? logo : logo.src;
+      return `<span class="channel-avatar has-logo plate-${logo.plate === "dark" ? "dark" : "light"} ${size}" style="--avatar-h:${avatarHue(title)}"><span class="channel-avatar-fallback" aria-hidden="true">${esc(label)}</span><img src="${esc(src)}" alt="" width="96" height="96" decoding="async" data-channel-logo="${esc(channel.id)}"></span>`;
+    }
     return `<span class="channel-avatar ${size}" style="--avatar-h:${avatarHue(title)}">${esc(label)}</span>`;
   }
 
@@ -242,12 +255,14 @@
       .filter((channel) => channel.models.length > 0 || (!hasActiveFilters && (channel.catalogMissing || channel.empty === true)));
 
     const labelOf = (channel) => channel.label || channel.name;
-    if (state.sort === "name") channels.sort((a, b) => labelOf(a).localeCompare(labelOf(b), "zh-CN"));
-    else if (state.sort === "models") channels.sort((a, b) => b.models.length - a.models.length || labelOf(a).localeCompare(labelOf(b), "zh-CN"));
+    const byName = (a, b) => compareChannelNames(labelOf(a), labelOf(b), a.id, b.id);
+    channels.sort(byName);
+    if (state.sort === "name") channels.reverse();
+    else if (state.sort === "models") channels.sort((a, b) => b.models.length - a.models.length || byName(a, b));
     else if (state.sort === "rate-asc" || state.sort === "rate-desc") {
       const direction = state.sort === "rate-asc" ? 1 : -1;
       channels.sort((a, b) => compareRates(lowestRateOf(a.models), lowestRateOf(b.models), direction)
-        || labelOf(a).localeCompare(labelOf(b), "zh-CN"));
+        || byName(a, b));
     }
     return channels;
   }
@@ -343,9 +358,15 @@
 
   function syncHiddenControls() {
     const active = state.hiddenOnly || state.showHidden;
-    $("hiddenToggle").textContent = state.hiddenOnly
+    const label = state.hiddenOnly
       ? "退出隐藏视图"
       : state.showHidden ? "隐藏已隐藏项" : "显示已隐藏";
+    const icon = $("hiddenToggle").querySelector("svg");
+    const text = $("hiddenToggle").querySelector("span");
+    if (text) text.textContent = label;
+    else $("hiddenToggle").textContent = label;
+    if (icon && state.hiddenOnly) icon.style.display = "none";
+    else if (icon) icon.style.display = "";
     $("hiddenToggle").classList.toggle("active", active);
     $("hiddenToggle").setAttribute("aria-pressed", String(active));
     $("hiddenShortcut").classList.toggle("active", state.hiddenOnly);
@@ -406,7 +427,8 @@
     const totalModels = channels.reduce((sum, channel) => sum + channelStats(channel).totalModels, 0);
     const totalFree = channels.reduce((sum, channel) => sum + channelStats(channel).totalFree, 0);
     const query = state.channelQuery.trim().toLowerCase();
-    const ordered = [...channels.filter((channel) => channel.added !== false), ...channels.filter((channel) => channel.added === false)];
+    const byName = (a, b) => compareChannelNames(a.label || a.name, b.label || b.name, a.id, b.id);
+    const ordered = [...channels].sort(byName);
     const visible = ordered.filter((channel) => !query || [channel.id, channel.name, channel.label]
       .some((value) => String(value || "").toLowerCase().includes(query)));
     $("allChannelMeta").textContent = `${totalModels} 模型 · ${totalFree} 免费`;
@@ -1127,6 +1149,15 @@
     if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
     return payload;
   }
+
+  function handleLogoError(event) {
+    const image = event.target;
+    if (!(image instanceof HTMLImageElement) || !image.matches("[data-channel-logo]")) return;
+    image.closest(".channel-avatar")?.classList.remove("has-logo");
+    image.remove();
+  }
+
+  document.addEventListener("error", handleLogoError, true);
 
   document.querySelector(".skip-link")?.addEventListener("click", handleSkipLinkClick);
   $("channelNav").addEventListener("click", (event) => {

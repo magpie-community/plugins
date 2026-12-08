@@ -51,7 +51,7 @@ test("manifest declares the local page service and assets exist", () => {
   assert.equal(manifest.magpie.page.service.port, 8793);
   assert.equal(manifest.magpie.page.service.option, "port");
   assert.equal(manifest.magpie.options.port, 8793);
-  for (const relative of [manifest.magpie.page.icon, "page/app.html", "page/app.js", "page/style.css", "src/service.js"]) {
+  for (const relative of [manifest.magpie.page.icon, "page/app.html", "page/app.js", "page/channel-logos.js", "page/style.css", "src/service.js"]) {
     assert.ok(fs.existsSync(new URL(relative, root)), relative);
   }
 });
@@ -66,6 +66,37 @@ test("page service runs in-process and binds the host-assigned port", () => {
   assert.doesNotMatch(entry, /node:child_process|detached|schtasks|setInterval|process\.kill/);
   for (const obsolete of ["src/service-child.js", "scripts/task-launch.mjs", "test/service-lifetime.test.mjs"]) {
     assert.equal(fs.existsSync(new URL(obsolete, root)), false, obsolete);
+  }
+});
+
+test("channel marks are bundled locally with a graceful initials fallback", () => {
+  const html = read("page/app.html");
+  const app = read("page/app.js");
+  const logos = read("page/channel-logos.js");
+  const css = read("page/style.css");
+  assert.match(html, /<script src="channel-logos\.js"><\/script>/);
+  assert.match(app, /globalThis\.CHANNEL_LOGOS/);
+  assert.match(app, /channel\.icon \|\| globalThis\.CHANNEL_LOGOS/);
+  assert.doesNotMatch(app, /https?:\/\/[^"']+\.(?:png|svg|webp)/i);
+  assert.match(app, /channel-avatar-fallback/);
+  assert.match(app, /addEventListener\("error", handleLogoError, true\)/);
+  assert.match(css, /\.channel-avatar > img/);
+  assert.match(css, /\.channel-avatar\.has-logo\.plate-light/);
+  assert.match(css, /\.channel-avatar\.has-logo\.plate-dark/);
+  let depth = 0;
+  for (const char of css) {
+    if (char === "{") depth += 1;
+    if (char === "}") depth -= 1;
+    assert.ok(depth >= 0, "CSS must not contain unmatched closing braces");
+  }
+  assert.equal(depth, 0, "CSS braces must be balanced");
+  const context = { window: {} };
+  vm.runInNewContext(logos, context);
+  const entries = context.window.CHANNEL_LOGOS;
+  for (const channel of ["zcode", "doubao-work", "workbuddy", "workbuddy-ai", "qoder", "qoder-cn", "qoder-team", "qwenwork", "qwenwork-enterprise", "wps-lingxi", "codearts", "officeace", "loomy", "trae-cn", "trae-global", "autoclaw", "autoclaw-cn", "dumate", "kuku", "minimax-code", "minimax-code-global", "baizhi", "monkeycode", "monkeycodeintl", "raccoon", "cline", "opencode-zen", "opencode-zen-free", "stepcode", "stepfun", "pkulaw", "siliconflow", "tokenrhythm", "deepseek"]) {
+    assert.match(entries[channel]?.src || "", /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/, channel);
+    assert.ok(Buffer.from(entries[channel].src.split(",", 2)[1], "base64").length > 100, channel);
+    assert.ok(["light", "dark"].includes(entries[channel].plate), channel);
   }
 });
 
@@ -314,7 +345,7 @@ test("empty catalogs and explicit empty channels have distinct honest states", (
 
 function loadFilterHelpers(data) {
   const app = read("page/app.js");
-  const start = app.indexOf("  function channelStats(");
+  const start = app.indexOf("  function compareChannelNames(");
   const end = app.indexOf("  function readCapability(");
   assert.ok(start >= 0 && end > start, "filter helper source range exists");
   const context = {
@@ -355,6 +386,36 @@ function loadPoolFocusHelpers() {
   vm.runInNewContext(`${app.slice(start, end)}\nglobalThis.helpers = { poolReturnFocusRef, resolvePoolTrigger };`, context);
   return context.helpers;
 }
+
+test("default and name sorts order channels alphabetically in both directions", () => {
+  const data = {
+    channels: [
+      { id: "z", label: "ZCode", models: [{ model: "z" }] },
+      { id: "a", label: "Alpha", models: [{ model: "a" }] },
+      { id: "b", label: "Beta", models: [{ model: "b" }] },
+    ],
+  };
+  const helpers = loadFilterHelpers(data);
+  assert.deepEqual(helpers.filteredChannels().map((channel) => channel.id), ["a", "b", "z"]);
+  helpers.state.sort = "name";
+  assert.deepEqual(helpers.filteredChannels().map((channel) => channel.id), ["z", "b", "a"]);
+});
+
+test("name sorting keeps Latin names first and orders Chinese ties deterministically", () => {
+  const data = {
+    channels: [
+      { id: "z", label: "ZCode", models: [{ model: "z" }] },
+      { id: "chinese-b", label: "百度", models: [{ model: "b" }] },
+      { id: "a", label: "Alpha", models: [{ model: "a" }] },
+      { id: "chinese-a", label: "阿里", models: [{ model: "c" }] },
+      { id: "b", label: "Beta", models: [{ model: "d" }] },
+    ],
+  };
+  const helpers = loadFilterHelpers(data);
+  assert.deepEqual(helpers.filteredChannels().map((channel) => channel.id), ["a", "b", "z", "chinese-a", "chinese-b"]);
+  helpers.state.sort = "name";
+  assert.deepEqual(helpers.filteredChannels().map((channel) => channel.id), ["chinese-b", "chinese-a", "z", "b", "a"]);
+});
 
 test("rate sorting orders both channels and rows while unknown rates stay last", () => {
   const data = {
