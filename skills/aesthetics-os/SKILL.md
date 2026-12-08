@@ -87,7 +87,8 @@ init → propose → brief(decide) → checkpoint → evidence → measure → c
 - 复杂产品、多格式系统或最终品味验收：[product-aesthetic-os.md](product-aesthetic-os.md)。
 - 成品质量审判与生成→审判→迭代闭环：[references/critique-protocol.md](references/critique-protocol.md)，由 `scripts/critique.py` 执行；品味锚点在 [references/taste-profile.json](references/taste-profile.json)。
 - 色彩和谐与纹理自然度的数学透镜（欧拉公式 e^(iθ) 迁移）：[references/euler-lens.md](references/euler-lens.md)，由 `scripts/euler_lens.py` 执行；色相=单位圆相位，调色板相位旋转指导生成 prompt；幅度谱 α 测纹理（留白会混淆须合看），傅里叶相位 pc 测结构、gabor 方向熵测材质自然度（塑料感硬证据）、spiral 黄金螺线测构图几何（参照非裁决，含跨文化 caveat）。
-- 把审美 OS 接成任何 MCP 客户端（Hermes/Claude Desktop/Cursor）可调用的工具：[references/mcp-server.md](references/mcp-server.md)，由 `scripts/mcp_server.py` 暴露 21 工具 + 4 资源 + 闭环 prompt，KERNEL 作 instructions 下发；交付门禁 `scripts/delivery_gate.py`（亦即工具 `aos_delivery_gate`）把「未检查绝不通过」硬化成可拦截的闸。
+- 想用单个指标当「美」的代理、或想给质量定阈值窗口：[references/measured-limits.md](references/measured-limits.md)。四个被实测否掉的假设（feature_frac 当结构实质量、alpha_spread 当层次、pc_kurtosis 当焦点、单一形态上标定的质量窗口），以及「指纹分得清变没变、分不清变美变丑」的证据。**先读这篇再设计新判据**，避免重走死路。
+- 把审美 OS 接成任何 MCP 客户端（Hermes/Claude Desktop/Cursor）可调用的工具：[references/mcp-server.md](references/mcp-server.md)，由 `scripts/mcp_server.py` 暴露 22 工具 + 4 资源 + 闭环 prompt，KERNEL 作 instructions 下发；交付门禁 `scripts/delivery_gate.py`（亦即工具 `aos_delivery_gate`）把「未检查绝不通过」硬化成可拦截的闸。
 - 演示文稿、仪表盘、数据密集界面、图像或视频生成：[product-aesthetic-os.md](product-aesthetic-os.md) 的产品类型启发，再按信息密度配 [typography-aesthetics.md](typography-aesthetics.md) 或 [perception-and-form.md](perception-and-form.md)。
 - 移动端、小程序与长流程：层级与点击区域看 [perception-and-form.md](perception-and-form.md)，状态、反馈与恢复看 [interaction-design-aesthetics.md](interaction-design-aesthetics.md)。
 - 审美判断、感知形式与审美范畴：[aesthetic-judgment-theories.md](aesthetic-judgment-theories.md)、[perception-and-form.md](perception-and-form.md)、[aesthetic-categories.md](aesthetic-categories.md)。
@@ -102,6 +103,6 @@ init → propose → brief(decide) → checkpoint → evidence → measure → c
 - 参考篇是判断材料，不是引用来源展示；除用户要求考据，不把术语搬进交付物。
 - 技能路径显示为 `rN/...` 时先展开根目录映射，禁止把 `rN` 当成真实子目录。
 - Windows PowerShell 读本技能文件用 `Get-Content -Raw -Encoding utf8`。
-- 改动本技能后依次运行 [scripts/lint_skill.py](scripts/lint_skill.py)、[scripts/verify_utf8.py](scripts/verify_utf8.py)、[scripts/test_aos.py](scripts/test_aos.py)（需 Pillow）、[scripts/test_euler_lens.py](scripts/test_euler_lens.py)（需 numpy）与 [scripts/test_mcp_server.py](scripts/test_mcp_server.py)（需 mcp SDK，真实 MCP 端到端）。
+- 改动本技能后依次运行 [scripts/lint_skill.py](scripts/lint_skill.py)、[scripts/verify_utf8.py](scripts/verify_utf8.py)、[scripts/test_aos.py](scripts/test_aos.py)（需 Pillow）、[scripts/test_euler_lens.py](scripts/test_euler_lens.py)（需 numpy）、[scripts/test_dsh_bridge.py](scripts/test_dsh_bridge.py)（仅标准库，DSH 桥协议）与 [scripts/test_mcp_server.py](scripts/test_mcp_server.py)（需 mcp SDK，真实 MCP 端到端）。
 - **patch 编辑 .md 后先归一换行再 lint**：Windows 上 patch 工具可能把 LF 写成 CRLF，本技能 lint 要求全 LF；提交前对改动文件做 `replace(b'\r\n', b'\n')`，否则 lint 报换行错误。
 - **状态机断言失败，先对门再改代码**：checkpoint/verdict 失败时，先把 fixture 逐个对上门（证据 ≥2、宽度 ≥2、measured ≥1、最新成品有 pass 的 critique、理由 ≥20 字），再怀疑产品逻辑——测试图同宽会撞「覆盖两种宽度」、缺审判会撞「测过≠评过」，失败是正常拒绝，不是 bug。

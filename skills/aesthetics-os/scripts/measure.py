@@ -26,6 +26,8 @@
     python measure.py 图.png
     python measure.py 图.png --compare 另一张.png
     python measure.py 图.png --json
+
+dhash 是 64 位 dHash 像素签名——不参与 13 项指纹比较，仅作换皮检测的第二结构信号；角落/局部微调即使让个别指标越过 3% 容差，汉明距离仍会把它拦回「疑似只换皮」；旧 state.json 记录缺 dhash 时自动跳过（向后兼容）。
 """
 
 from __future__ import annotations
@@ -35,6 +37,14 @@ import json
 import math
 import sys
 from pathlib import Path
+
+# GBK 等遗留控制台无法编码 ✅/⛔：强制 UTF-8 输出（与 dsh_bridge.py 同一防护）
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8")
+        except Exception:
+            pass
 
 try:
     from PIL import Image
@@ -58,9 +68,10 @@ DIRECTION = {
 
 # 判定「换皮」的容差：任一指标超差即认为画面确实变了
 REPAINT_TOLERANCE = 0.03
+DHASH_SAME_BITS = 4  # dHash 汉明距离 ≤4 视为同一画面（容忍截图噪声），>4 即视为结构变化
 
 
-def _load(path: Path) -> tuple[int, int, list[tuple[int, int, int]]]:
+def _load(path: Path) -> tuple[int, int, list[tuple[int, int, int]], int]:
     if Image is None:
         raise RuntimeError("需要 Pillow 解码图像：pip install pillow")
     with Image.open(path) as img:
@@ -70,7 +81,14 @@ def _load(path: Path) -> tuple[int, int, list[tuple[int, int, int]]]:
         if scale > 1:
             rgb = rgb.resize((max(1, width // scale), max(1, height // scale)), Image.BOX)
         data = rgb.tobytes()
-    return width, height, data
+        small = img.convert("L").resize((9, 8), Image.BOX)
+        pixels = list(small.getdata())
+        dhash = 0
+        for y in range(8):
+            row = pixels[y * 9:(y + 1) * 9]
+            for x in range(8):
+                dhash = (dhash << 1) | (1 if row[x] > row[x + 1] else 0)
+    return width, height, data, dhash
 
 
 def fingerprint(path: str | Path) -> dict:
@@ -78,7 +96,7 @@ def fingerprint(path: str | Path) -> dict:
     path = Path(path)
     if not path.is_file():
         raise FileNotFoundError(f"成品不存在：{path}")
-    width, height, pixels = _load(path)
+    width, height, pixels, dhash = _load(path)
     if not pixels:
         raise ValueError(f"图像没有像素：{path}")
 
@@ -200,6 +218,7 @@ def fingerprint(path: str | Path) -> dict:
         "quadrant_bl": round(quad[2] / quad_total, 4),
         "quadrant_br": round(quad[3] / quad_total, 4),
         "aspect": round(width / height, 4),
+        "dhash": dhash,
         "pixels": f"{width}×{height}",
     }
     return metrics
@@ -209,7 +228,7 @@ def compare(a: dict, b: dict) -> list[tuple[str, float, float, float, float]]:
     """返回 (指标, A, B, 差, 相对差)。相对差用于判断是否只是换皮。"""
     rows = []
     for key in a:
-        if key in ("pixels", "aspect", "hue_families"):
+        if key in ("pixels", "aspect", "hue_families", "dhash"):
             continue
         left, right = float(a[key]), float(b[key])
         delta = right - left
@@ -219,14 +238,44 @@ def compare(a: dict, b: dict) -> list[tuple[str, float, float, float, float]]:
 
 
 def looks_like_repaint(a: dict, b: dict) -> tuple[bool, str]:
-    """两张图是否几乎相同（只换皮）。"""
+    """两张图是否几乎相同（只换皮）。
+
+    判「确有变化」需要双信号同时成立：形式指标越容差 **且** dHash 布局变化
+    （汉明距离 > DHASH_SAME_BITS）。只有指标动（色彩/局部微调，动不了 9×8
+    亮度布局）仍判换皮——堵住「改一个角落伪装新方向」；只有布局动而指标
+    几乎未动同样判变。任一方缺 dhash（旧 state.json 记录）时退回纯指标
+    判断，向后兼容。
+    """
     rows = compare(a, b)
     changed = [row for row in rows if row[4] > REPAINT_TOLERANCE]
-    if a.get("aspect") and b.get("aspect") and abs(a["aspect"] - b["aspect"]) > 0.05:
-        changed.append(("aspect", a["aspect"], b["aspect"], 0.0, 1.0))
-    if changed:
-        return False, "、".join(row[0] for row in changed[:4])
-    return True, "所有形式指标差异均 <3%"
+    aspect_moved = bool(
+        a.get("aspect") and b.get("aspect") and abs(a["aspect"] - b["aspect"]) > 0.05
+    )
+    da, db = a.get("dhash"), b.get("dhash")
+    if not (isinstance(da, int) and isinstance(db, int)):
+        # 向后兼容：旧记录无 dHash 信号，退回纯指标判断
+        if changed or aspect_moved:
+            names = [row[0] for row in changed[:4]] + (["aspect"] if aspect_moved else [])
+            return False, "、".join(names)
+        return True, "所有形式指标差异均 <3%"
+
+    hamming = bin(da ^ db).count("1")
+    dhash_moved = hamming > DHASH_SAME_BITS
+    metrics_moved = bool(changed or aspect_moved)
+    if metrics_moved and dhash_moved:
+        names = [row[0] for row in changed[:3]] + [f"dhashΔ{hamming}b"]
+        return False, "、".join(names)
+    if dhash_moved:
+        return False, (
+            f"形式指标几乎未动，但 dHash 汉明距离 {hamming}b >{DHASH_SAME_BITS}b：布局确有变化"
+        )
+    if metrics_moved:
+        names = "、".join(row[0] for row in changed[:3]) or "aspect"
+        return True, (
+            f"指标变化（{names}）未被 dHash 布局变化支持（汉明 {hamming}b ≤{DHASH_SAME_BITS}b）："
+            "局部微调，不是新方向"
+        )
+    return True, f"所有形式指标差异均 <3% 且 dHash 汉明距离 {hamming}b ≤{DHASH_SAME_BITS}b"
 
 
 def _print(metrics: dict, title: str) -> None:

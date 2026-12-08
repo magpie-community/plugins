@@ -26,11 +26,14 @@ PROTOCOL_EXEMPT = {
 }
 
 # 不参与参考篇检查的文件（内核与索引不是模块）
-NON_REFERENCE = {"SKILL.md", "README.md", "README.en.md", "KERNEL.md"}
+NON_REFERENCE = {"SKILL.md", "README.md", "README.en.md", "KERNEL.md", "CHANGELOG.md", "AGENTS.md"}
 
 LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)#]+?)\)")
 H2_RE = re.compile(r"^## (.+)$", re.M)
 FENCE_RE = re.compile(r"```.*?```", re.S)
+# HTML 标签（含属性值）。用于在引号检查前剥掉标签，只查正文。
+# 不用 DOTALL：标签不跨行（GitHub 白名单标签都是单行），避免误吞大段正文。
+HTML_TAG_RE = re.compile(r"<[a-zA-Z][^>\n]*>")
 
 
 def check_frontmatter(skill_md: Path, errors: list[str]) -> None:
@@ -91,9 +94,13 @@ def check_typography(root: Path, errors: list[str]) -> int:
             errors.append(f"{path.relative_to(root)}: 含 CRLF，仓库统一 LF")
         text = raw.decode("utf-8")
         body = FENCE_RE.sub("", text)
-        if '"' in body:
+        # 规则意图是「中文正文用弯引号」，不该误伤 HTML 属性值——
+        # align=center / href="..." / alt="CI" 里的直引号是 HTML 语法要求，
+        # 改成弯引号会直接破坏渲染。先剥掉 HTML 标签再查正文。
+        prose = HTML_TAG_RE.sub("", body)
+        if '"' in prose:
             errors.append(
-                f"{path.relative_to(root)}: 代码块外有 {body.count(chr(34))} 个直引号，"
+                f"{path.relative_to(root)}: 代码块外有 {prose.count(chr(34))} 个直引号，"
                 "中文正文统一用 “ ”"
             )
         files += 1

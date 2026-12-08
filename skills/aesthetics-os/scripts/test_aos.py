@@ -10,10 +10,19 @@ from __future__ import annotations
 
 import json
 import random
+import re
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+# GBK 等遗留控制台无法编码 ✅/⛔：强制 UTF-8 输出（与 dsh_bridge.py 同一防护）
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8")
+        except Exception:
+            pass
 
 AOS = Path(__file__).with_name("aos.py")
 PASS, FAIL = "✅", "⛔"
@@ -89,6 +98,11 @@ def make_critique(conclusion: str = "pass", fail_line: str | None = None,
 
 
 def register_critique(project: Path, image: Path, result: dict) -> tuple[int, str]:
+    _, out = run(project, "critique", "prepare", str(image))
+    match = re.search(r"# 品味挑战：([0-9a-f]{32})", out)
+    if not match:
+        assert False, "prepare 未签发挑战令牌"
+    result["challenge"] = match.group(1)
     file = project / "critique_tmp.json"
     file.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
     return run(project, "critique", "register", str(image), "--file", str(file))
@@ -171,6 +185,12 @@ def main() -> int:
         code, out = register_critique(project, busy, make_critique(anonymous=True))
         check(code == 1 and "匿名" in out, "匿名审判被拒绝登记")
 
+        # 未先 prepare 的审判被拒绝（挑战令牌防编造）
+        forged_file = project / "critique_forged.json"
+        forged_file.write_text(json.dumps(make_critique(), ensure_ascii=False), encoding="utf-8")
+        code, out = run(project, "critique", "register", str(busy), "--file", str(forged_file))
+        check(code == 1 and "挑战" in out, "未先 prepare 的审判被拒绝（挑战令牌防编造）")
+
         # revise 审判挡住通过
         code, out = register_critique(project, busy, make_critique(conclusion="revise"))
         check(code == 0, "revise 审判可登记")
@@ -193,6 +213,22 @@ def main() -> int:
         check("疑似只换皮" in out, "同一张图自比被判定为只换皮")
         code, out = run(project, "measure", str(busy), "--compare", str(calm))
         check("画面确有变化" in out, "两张不同图被判定为确有变化")
+
+        corner = project / "成品-calm-角落微调.png"
+        _img = Image.open(calm)
+        ImageDraw.Draw(_img).rectangle([10, 10, 44, 44], fill=(28, 26, 24))
+        _img.save(corner)
+        code, out = run(project, "measure", str(calm), "--compare", str(corner))
+        check("疑似只换皮" in out, "角落微调仍判为换皮（dHash 反绕过）")
+
+        calm_far = project / "成品-calm-远移.png"
+        calm_image(calm_far, shift=-0.30)
+        code, out = run(project, "measure", str(calm), "--compare", str(calm_far))
+        check("画面确有变化" in out, "真实位移仍判为确有变化（dHash 不误伤真改动）")
+
+        _, out_a = run(project, "measure", str(calm), "--json")
+        _, out_b = run(project, "measure", str(calm), "--json")
+        check(json.loads(out_a)["dhash"] == json.loads(out_b)["dhash"], "dHash 对同一文件稳定不变")
 
         code, out = run(project, "checkpoint")
         check(code == 0 and "可以进入完整实现" in out, "两份断点证据齐备后检查点通过")

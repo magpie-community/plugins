@@ -37,6 +37,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import measure as vmeasure  # noqa: E402  （同目录模块）
 import critique as vcritique  # noqa: E402  （质量判据：真实视觉执行）
 
+# GBK 等遗留控制台无法编码 ✅/⛔：与 dsh_bridge.py 同一防护，强制 UTF-8 输出
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8")
+        except Exception:
+            pass
+
 CST = timezone(timedelta(hours=8))
 STATE_DIR = ".aos"
 STATE_FILE = "state.json"
@@ -64,7 +72,13 @@ def load(root: Path) -> dict | None:
     path = state_path(root)
     if not path.is_file():
         return None
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        die(
+            f"状态文件损坏：{state_path(root)} 无法解析（{error}）。"
+            "修复或删除该文件后重新 init。"
+        )
 
 
 def save(root: Path, state: dict) -> None:
@@ -283,9 +297,18 @@ def cmd_evidence(args: argparse.Namespace, root: Path) -> int:
     if path.stat().st_size == 0:
         die(f"成品是空文件：{args.path}")
     width, height, fmt = parse_media(path)
+    digest = sha256(path)
+    duplicate_index = next(
+        (
+            index
+            for index, item in enumerate(state.get("evidence") or [], 1)
+            if item.get("sha256") == digest
+        ),
+        None,
+    )
     record = {
         "path": str(path.resolve()),
-        "sha256": sha256(path),
+        "sha256": digest,
         "w": width, "h": height, "format": fmt,
         "surface": args.surface or "unspecified",
         "at": now(),
@@ -300,6 +323,11 @@ def cmd_evidence(args: argparse.Namespace, root: Path) -> int:
     save(root, state)
     dims = f"{width}×{height}" if width else "尺寸未知"
     print(f"✅ 已登记成品 #{len(state['evidence'])}：{path.name}（{fmt} {dims}，{record['surface']}）")
+    if duplicate_index:
+        print(
+            f"   ⚠️ 与已有证据 #{duplicate_index} 同哈希：同一画面重复登记，"
+            "检查点与验收需要覆盖不同断点或状态的成品"
+        )
     if record["measured"]:
         m = record["metrics"]
         print(
@@ -320,6 +348,17 @@ def cmd_measure(args: argparse.Namespace, root: Path) -> int:
     except Exception as error:  # noqa: BLE001
         die(f"测量失败：{error}")
 
+    state = load(root)
+    if state is not None:
+        state.setdefault("measurements", []).append(
+            {"path": str(path.resolve()), "sha256": sha256(path), "metrics": metrics, "at": now()}
+        )
+        save(root, state)
+
+    if args.json and not args.compare:
+        print(json.dumps(metrics, ensure_ascii=False, indent=2))
+        return 0
+
     print(f"{path.name}  {metrics['pixels']}")
     print("─" * 46)
     for key, value in metrics.items():
@@ -327,12 +366,7 @@ def cmd_measure(args: argparse.Namespace, root: Path) -> int:
             continue
         print(f"  {key:18s} {value}")
 
-    state = load(root)
     if state is not None:
-        state.setdefault("measurements", []).append(
-            {"path": str(path.resolve()), "sha256": sha256(path), "metrics": metrics, "at": now()}
-        )
-        save(root, state)
         print(f"   已写入项目测量记录（共 {len(state['measurements'])} 次）")
 
     if not args.compare:
@@ -689,6 +723,7 @@ def build_parser() -> argparse.ArgumentParser:
     measure_cmd = sub.add_parser("measure", help="测量画面形式指纹，可与另一张对比")
     measure_cmd.add_argument("path")
     measure_cmd.add_argument("--compare", help="与之对比的另一张成品")
+    measure_cmd.add_argument("--json", action="store_true", help="输出 JSON（仅单图模式）")
     measure_cmd.set_defaults(func=cmd_measure)
 
     reject = sub.add_parser("reject", help="记录被拒方向与失败机制")

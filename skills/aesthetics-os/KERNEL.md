@@ -30,6 +30,7 @@ aos.py propose "面向…完成…呈现…通过…"          # 宽泛词必须
 aos.py decide "一个决策"                        # 3–5 条
 aos.py brief --purpose … --audience … --signature … --nongoal … --evidence 参考.png
 aos.py evidence 成品.png --surface desktop     # 登记真实成品（哈希 + 尺寸 + 自动测量）
+aos.py measure 成品.png --compare 旧.png       # 形式指纹 + 换皮判定（--json 机器可读）
 aos.py critique prepare 成品.png               # 生成质量审判提示，交真实视觉执行
 aos.py critique register 成品.png --file 审判.json   # 登记视觉审判（绑定像素哈希）
 aos.py loop 成品.png --fix "本轮改了什么机制"   # 记录迭代，检测是否真改动
@@ -48,6 +49,7 @@ aos.py audit                                   # 抓零证据通过、空过、�
 - 网页与界面 → `web-aesthetic-protocol.md`
 - 成品质量审判与迭代闭环 → `references/critique-protocol.md`（品味锚点 `references/taste-profile.json`）
 - 色彩和谐/纹理自然度数学透镜 → `references/euler-lens.md`（`scripts/euler_lens.py`：palette/hue/spectrum/pc/gabor/spiral/circle）
+- 想拿单个指标当「美」的代理、或想定质量阈值 → `references/measured-limits.md`（四个被实测否掉的假设：指纹测局部统计，构图是全局关系）
 - 产品、多格式系统、演示文稿、仪表盘、图像与视频 → `product-aesthetic-os.md`
 - 排版 → `typography-aesthetics.md`｜感知与层级 → `perception-and-form.md`｜交互 → `interaction-design-aesthetics.md`
 - 文化与传统 → `chinese-painting-theory.md`、`chinese-aesthetics-beyond-painting.md`、`japanese-aesthetics-deep-dive.md`、`global-aesthetic-lenses.md`、`western-aesthetics.md`、`modern-design-history.md`

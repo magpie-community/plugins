@@ -13,6 +13,7 @@
 
 红线：没有真实视觉结果，绝不签发质量结论。register 只接受完整结构，
 任何一条红线 fail 而结论 pass、或匿名审判，都会被拒绝。
+register 还须匹配 prepare 签发的挑战令牌。
 """
 
 from __future__ import annotations
@@ -23,9 +24,18 @@ import hashlib
 import io
 import json
 import os
+import secrets
 import sys
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
+
+# GBK 等遗留控制台无法编码 ✅/⛔：强制 UTF-8 输出（与 dsh_bridge.py 同一防护）
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8")
+        except Exception:
+            pass
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
 CST = timezone(timedelta(hours=8))
@@ -57,6 +67,16 @@ def image_sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def issue_challenge(root: Path, image_path: Path) -> str:
+    """签发挑战令牌并落到 .aos/critique-pending/<成品sha>.json，register 时校验后消费。"""
+    nonce = secrets.token_hex(16)
+    pending_dir = root / ".aos" / "critique-pending"
+    pending_dir.mkdir(parents=True, exist_ok=True)
+    pending = pending_dir / f"{image_sha256(image_path)}.json"
+    pending.write_text(json.dumps({"nonce": nonce, "at": now()}, ensure_ascii=False), encoding="utf-8")
+    return nonce
+
+
 def load_taste(root: Path | None = None, override: str | None = None) -> dict:
     """优先级：--taste 指定 > 项目 .aos/taste-profile.json > 技能默认锚点。"""
     candidates = []
@@ -72,7 +92,8 @@ def load_taste(root: Path | None = None, override: str | None = None) -> dict:
 
 
 def build_prompt(image_path: Path, state: dict | None = None,
-                 taste: dict | None = None, json_only: bool = False) -> str:
+                 taste: dict | None = None, json_only: bool = False,
+                 challenge: str | None = None) -> str:
     taste = taste or load_taste()
     coords = taste.get("user_taste_coordinates") or {}
     brief = (state or {}).get("brief") or {}
@@ -99,6 +120,8 @@ def build_prompt(image_path: Path, state: dict | None = None,
         "  目的信号(第一眼知道是什么/视线先落哪) / 系统一致(是否服从少量规则) / 材质真实(光与纹理有无可信来源) / 具体性(换名字还能套给别的图吗) / 克制(有无多余竞争焦点)。",
         "【结论】pass 可交付 / revise 建议改 / reject 打回；非 pass 必须给一条最优先的具体修改（改哪个机制，不是“更好看”）。",
     ]
+    if challenge:
+        lines.append(f"【挑战令牌】输出 JSON 必须包含 challenge 字段，值为：{challenge}（register 校验，防编造审判）")
     if json_only:
         lines += [
             "",
@@ -117,6 +140,7 @@ SCHEMA_EXAMPLE = {
     "conclusion": "pass",
     "priority_fix": "非 pass 时必填：最优先的具体修改",
     "judge": "vision_analyze / agnes-2.5-flash / human",
+    "challenge": "<prepare 输出的品味挑战>",
 }
 
 
@@ -171,13 +195,21 @@ def taste_deviation(result: dict, taste: dict) -> dict:
 
 
 def bind_critique(state: dict, image_path: Path, result: dict,
-                  taste: dict | None = None) -> dict:
+                  taste: dict | None = None, root: Path | None = None) -> dict:
     problems = validate_critique(result)
     if problems:
         raise ValueError("；".join(problems))
     path = Path(image_path).expanduser().resolve()
     if not path.is_file():
         raise ValueError(f"成品不存在：{image_path}")
+    if root is not None:
+        pending = root / ".aos" / "critique-pending" / f"{image_sha256(path)}.json"
+        if not pending.is_file():
+            raise ValueError("未先 critique prepare 签发挑战令牌（防编造审判）：先对同一成品跑 prepare 再 register")
+        expected = json.loads(pending.read_text(encoding="utf-8"))["nonce"]
+        if str(result.get("challenge", "")).strip() != expected:
+            raise ValueError("challenge 与 prepare 挑战令牌不符：这份审判不是对当前成品的")
+        pending.unlink()
     taste = taste or load_taste()
     record = {
         "path": str(path),
@@ -284,14 +316,16 @@ def main(argv: list[str] | None = None) -> int:
     taste = load_taste(root, getattr(args, "taste", None))
 
     if args.command == "prepare":
-        print(build_prompt(image, state, taste, json_only=args.json_only))
+        nonce = issue_challenge(root, image)
+        print(build_prompt(image, state, taste, json_only=args.json_only, challenge=nonce))
         print(f"\n# 成品哈希：{image_sha256(image)}")
+        print(f"# 品味挑战：{nonce}")
         return 0
 
     if args.command == "register":
         result = json.loads(Path(args.file).expanduser().read_text(encoding="utf-8"))
         try:
-            record = bind_critique(state, image, result, taste)
+            record = bind_critique(state, image, result, taste, root=root)
         except ValueError as error:
             die(f"审判结果不合格，拒绝登记：{error}")
         state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -303,11 +337,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "run":
-        prompt = build_prompt(image, state, taste, json_only=True)
+        nonce = issue_challenge(root, image)
+        prompt = build_prompt(image, state, taste, json_only=True, challenge=nonce)
         result = run_agnes(image, prompt)
         result.setdefault("judge", "agnes-2.5-flash")
         try:
-            record = bind_critique(state, image, result, taste)
+            record = bind_critique(state, image, result, taste, root=root)
         except ValueError as error:
             die(f"视觉返回的审判不合格，拒绝登记：{error}")
         state_path.parent.mkdir(parents=True, exist_ok=True)

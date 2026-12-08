@@ -49,9 +49,9 @@ mcp_servers:
 
 项目 `.cursor/mcp.json` 同上 `mcpServers` 结构。路径换成本机技能目录即可。
 
-## 工具目录（21）
+## 工具目录（22）
 
-**状态/裁决（14）**：`aos_init` `aos_propose` `aos_decide` `aos_brief` `aos_evidence` `aos_measure` `aos_reject` `aos_checkpoint` `aos_verdict` `aos_status` `aos_audit` `aos_critique` `aos_loop` `aos_delivery_gate`。每个都要 `project`（被设计项目目录，状态存其 `.aos/state.json`）。
+**状态/裁决（15）**：`aos_init` `aos_propose` `aos_decide` `aos_brief` `aos_evidence` `aos_measure` `aos_reject` `aos_checkpoint` `aos_verdict` `aos_status` `aos_audit` `aos_critique` `aos_appreciate` `aos_loop` `aos_delivery_gate`。每个都要 `project`（被设计项目目录，状态存其 `.aos/state.json`）。
 
 **欧拉五透镜（7）**：`euler_hue` `euler_palette` `euler_spectrum` `euler_pc` `euler_gabor` `euler_spiral` `euler_circle`。输入图像绝对路径，返回结构化指标；`pc`/`spiral`/`circle` 可给 render/out 输出叠加图。
 
@@ -78,7 +78,7 @@ Hermes 有 shell hook 机制（首次运行需 `~/.hermes/shell-hooks-allowlist.
 python scripts/test_mcp_server.py   # 真实 MCP 客户端 stdio 端到端，13 断言
 ```
 
-覆盖：initialize + KERNEL instructions 下发、21 工具/4 资源/1 提示、`euler_hue` R≈0.556 结构化、`euler_palette` triadic 3 色、`aos_init/status`、**空项目 verdict 被拒绝**、合模板 propose、**交付门禁拦截未完成项目**。门禁另经独立双向验证：已通过项目 exit 0、空项目 exit 1。
+覆盖：initialize + KERNEL instructions 下发、22 工具/4 资源/1 提示、`euler_hue` R≈0.556 结构化、`euler_palette` triadic 3 色、`aos_init/status`、**空项目 verdict 被拒绝**、合模板 propose、**交付门禁拦截未完成项目**。门禁另经独立双向验证：已通过项目 exit 0、空项目 exit 1。
 
 ## 诚实边界
 
