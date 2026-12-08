@@ -351,7 +351,7 @@ function collapseMessage(m, cfg) {
       if (!b || typeof b !== "object") continue
       if (b.type === "tool_result") changed = collapseContent(b, "content", cfg) || changed
       else if (b.type === "text" && typeof b.text === "string") changed = collapseText(b, "text", cfg) || changed
-      else if (isImage(b.type)) { note(b, b.type === "input_image", NOTE); changed = true }
+      else if (cfg.dropImages && isImage(b.type)) { note(b, b.type === "input_image", NOTE); changed = true }
     }
     return changed
   }
@@ -369,7 +369,7 @@ function collapseInput(it, cfg) {
     for (const b of it.content) {
       if (!b || typeof b !== "object") continue
       if (typeof b.text === "string") changed = collapseText(b, "text", cfg) || changed
-      else if (isImage(b.type)) { note(b, b.type === "input_image", NOTE); changed = true }
+      else if (cfg.dropImages && isImage(b.type)) { note(b, b.type === "input_image", NOTE); changed = true }
     }
     return changed
   }
@@ -384,7 +384,7 @@ function collapseContent(holder, key, cfg) {
   for (const part of c) {
     if (!part || typeof part !== "object") continue
     if ((part.type === "text" || part.type === "input_text") && typeof part.text === "string") changed = collapseText(part, "text", cfg) || changed
-    else if (isImage(part.type)) { note(part, part.type === "input_image", NOTE); changed = true }
+    else if (cfg.dropImages && isImage(part.type)) { note(part, part.type === "input_image", NOTE); changed = true }
   }
   return changed
 }
@@ -542,7 +542,7 @@ function collapseGemini(c, cfg) {
       changed = collapseFunctionResponse(p, cfg) || changed
     } else if (typeof p.text === "string") {
       changed = collapseText(p, "text", cfg) || changed
-    } else if (p.inlineData && typeof p.inlineData.mimeType === "string" && p.inlineData.mimeType.startsWith("image/")) {
+    } else if (cfg.dropImages && p.inlineData && typeof p.inlineData.mimeType === "string" && p.inlineData.mimeType.startsWith("image/")) {
       p.text = NOTE
       delete p.inlineData
       changed = true

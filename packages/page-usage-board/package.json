@@ -1,7 +1,7 @@
 {
   "name": "@magpie-community/page-usage-board",
-  "version": "0.1.1",
-  "description": "在 magpie 窗口里查看用量：额度到期卡片墙 + 每日/模型/provider 用量图表 + 可选远端归因，由插件自带的本机服务供数。A usage dashboard page in magpie's window: quota cards with expiry tiers, daily and per-provider charts, optional remote attribution, served by the plugin's own local service.",
+  "version": "0.2.2",
+  "description": "在 magpie 窗口里查看用量的可自定义看板：额度到期卡片墙、每日/模型/provider 用量图表、正在路由、脱敏，模块可显隐、排序、调宽窄，由插件自带的本机服务供数。A customizable usage board in magpie's window: quota cards with expiry tiers, daily and per-provider charts, live routing and privacy masking, with modules you show, hide, reorder and resize, served by the plugin's own local service.",
   "type": "module",
   "main": "./index.mjs",
   "files": [
@@ -50,8 +50,8 @@
   "magpie": {
     "name": "Usage Board",
     "summary": {
-      "en": "A quota card wall with expiry tiers, daily/per-provider charts, 24h cache-hit and token curves, optional remote attribution and account detail. Runs its own zero-dependency local service reading this machine's Magpie usage data; optional remote attribution queries the configured remote magpie.",
-      "zh": "额度到期卡片墙 + 每日与 provider 用量图表 + 24 小时缓存命中与 token 曲线，可选远端归因与账号明细。自带零依赖本机服务，读本机 Magpie 用量数据；远端归因会查询所配置的远端 magpie。"
+      "en": "A customizable board for a second screen: quota cards with expiry tiers, daily/per-provider charts, 24h cache-hit and token curves, live routing (agent, model, provider, masked account) and privacy masking counts. Show, hide, reorder and resize each module; the layout is kept. Runs its own zero-dependency local service reading this machine's Magpie usage, trace and masking data; optional remote attribution queries the configured remote magpie.",
+      "zh": "适合放在副屏的可自定义看板：额度到期卡片墙、每日与 provider 用量图表、24 小时缓存命中与 token 曲线、正在路由（agent、模型、provider、打码的账号）与脱敏计数。每个模块可显隐、排序、调宽窄，布局会保存。自带零依赖本机服务，读本机 Magpie 用量、路由与脱敏数据；远端归因会查询所配置的远端 magpie。"
     },
     "page": {
       "title": "Usage Board",

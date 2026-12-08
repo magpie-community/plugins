@@ -55,7 +55,9 @@ Refreshing:
 - Only one refresh runs at a time for an account. Requests that arrive
   meanwhile wait for it and use its token. When saving the new token
   fails, the plugin keeps it in memory and goes on with it, rather than
-  with the spent one on disk.
+  with the spent one on disk. That holds for as long as the process runs,
+  so a later renewal that still starts from the spent token gets the kept
+  one back instead of sending it to MiniMax again.
 - A refresh token someone else spent first (another magpie process) isn't a
   sign-out when the new one they saved is there: that one is used.
 - The account counts as signed out only when MiniMax answers the refresh
@@ -253,6 +255,11 @@ every one of them, so those are the limits given here. An agent that
 believed the advertised ones would compact its history about half way too
 early.
 
+M4 is given 1,048,536 and 262,144: on MiniMax Code's endpoint an input of
+1,048,536 tokens is answered and one of 1,048,546 is refused, and
+max_tokens of 262,144 is accepted where 262,145 is refused. Its config
+declares 400,000/128,000 and offers 1,000,000 at higher usage.
+
 Variants map to what MiniMax Code sends:
 - a level is adaptive thinking at that effort, which becomes
   `output_config.effort`;
@@ -277,6 +284,24 @@ The usage card shows:
   fallback.
 
 These are read the way MiniMax Code reads them, with its signed account API.
+
+## Reset cards
+
+An M Plan's reset cards (重置卡, MiniMax's 完全重置) are on the card: how
+many are left and when each runs out. One used starts the plan's limits
+again: the text allowance's 5 hours and week, and video's day. It doesn't
+lengthen the subscription or add credits, and it can't be undone.
+
+- They are listed as the console and MiniMax Code list them
+  (`/backend/account/reset_card/list`, with the plan's group). A list that
+  can't be read shows no count and leaves the rest of the card alone.
+- In magpie the card has a *Use a reset* button. After the user confirms,
+  it uses the reset that runs out first (`/backend/account/reset_card/use`,
+  with the card's own `source_type` and `out_biz_no`), and says what MiniMax
+  answered. Only `SUCCESS` and `REPLAYED` (used already, nothing reset
+  again) pass. magpie never uses one by itself.
+- OpenCode gets the count alone. There, use a reset on MiniMax's console
+  (Usage → 重置额度) or in MiniMax Code (Settings → Usage).
 
 ## Check-in
 

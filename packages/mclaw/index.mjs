@@ -93,55 +93,64 @@ const DEVICE_INFO = `||36|13.2.5||iPhone|${DEVICE_ID}||ios 18.7|||||`
 const MODELS = {
   'blian_qwen38_flash': {
     name: 'Qwen3.8-Flash',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 983616, output: 32000 },
     reasoning: true,
     tool_call: true,
     rate: 0.18,
   },
   'blian_qwen38_max': {
     name: 'Qwen3.8-Max',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 983616, output: 32000 },
     reasoning: true,
     tool_call: true,
     rate: 1.5,
   },
   'huoshan_glm_5_3': {
     name: 'GLM-5.3',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 1000000, output: 32000 },
     reasoning: true,
     tool_call: true,
     rate: 3.5,
   },
+  // GLM-5.2 不在 2026-11-04 的抓包快照里，但账号的 agent/list 里有它
+  // （magpie 调 models() 时动态拿到的；实测本机目录含 moma_glm_5_2），补进静态目录。
+  'moma_glm_5_2': {
+    name: 'GLM-5.2',
+    limit: { context: 1000000, output: 32000 },
+    reasoning: true,
+    tool_call: true,
+    rate: 8.9,
+  },
   'blian_qwen37_plus': {
     name: 'Qwen3.7-Plus',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 983616, output: 32000 },
     reasoning: true,
     tool_call: true,
     rate: 1.5,
   },
   'blian_qwen36_plus': {
     name: 'Qwen3.6-Plus',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 983616, output: 32000 },
     tool_call: true,
     rate: 1.0,
   },
   'blian_qwen35_plus': {
     name: 'Qwen3.5-Plus',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 983616, output: 32000 },
     tool_call: true,
     modalities: { input: ['text', 'image'] },
     rate: 0.6,
   },
   'blian_deepseek_v4_pro': {
     name: 'DeepSeek-V4-Pro',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 1000000, output: 32000 },
     reasoning: true,
     tool_call: true,
     rate: 2.5,
   },
   'vlm_huoshan_2_0_lite_thinking_vision': {
     name: 'Seed-2.0-Lite',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 262144, output: 32000 },
     reasoning: true,
     tool_call: true,
     modalities: { input: ['text', 'image'] },
@@ -149,7 +158,7 @@ const MODELS = {
   },
   'vlm_huoshan_2_0_mini_thinking_vision': {
     name: 'Seed-2.0-Mini',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 262144, output: 32000 },
     reasoning: true,
     tool_call: true,
     modalities: { input: ['text', 'image'] },
@@ -157,7 +166,7 @@ const MODELS = {
   },
   'huoshan_deepseek_v4_1_flash': {
     name: 'DeepSeek-V4.1-Flash',
-    limit: { context: 200000, output: 32000 },
+    limit: { context: 1048568, output: 32000 },
     reasoning: true,
     tool_call: true,
     // config/get 的计费表里没有它，倍率未知
@@ -478,11 +487,95 @@ function chatError(status, code, message) {
   })
 }
 
+// 额度/token 耗尽必须转成 502，magpie 才会回退到路由组的下一个供应商。
+const QUOTA_EXHAUSTED = /quota[_\s.-]*(?:exceed|exhaust|insufficient|used\s*up)|insufficient[_\s.-]*(?:quota|balance|credit|token)|(?:credit|balance|token)[_\s.已-]*(?:exhaust|insufficient|used\s*up|耗尽|用尽|用完|不足)|额度(?:已)?(?:用尽|耗尽|用完|不足)|积分(?:已)?(?:用尽|耗尽|用完|不足)/i
+
+function quotaExhausted(value) {
+  const text = typeof value === 'string' ? value : JSON.stringify(value ?? '')
+  return Boolean(text) && QUOTA_EXHAUSTED.test(text)
+}
+
+function errorText(message, fallback) {
+  return typeof message === 'string' && message.trim() ? message.slice(0, 500) : fallback
+}
+
+const TOKEN_STATUS_EXHAUSTED = /^(?:over|exhausted|exhaust|used_?up|insufficient|no_?quota)$/i
+const CHAT_SCAN_BYTES = 65536
+const CHAT_SCAN_EVENTS = 16
+
+// 普通回答可以讨论额度耗尽，绝不能凭 choices 里的文案把成功回复改成错误。
+// 只相信上游 tokenStatus 或错误信封；错误信封中的文案用于区分额度与鉴权。
+function chatFailure(json) {
+  if (!json || typeof json !== 'object') return undefined
+  const tokenStatus = json.tokenStatus ?? json.token_status
+  if (typeof tokenStatus === 'string' && TOKEN_STATUS_EXHAUSTED.test(tokenStatus.trim())) {
+    const content = json.choices?.[0]?.delta?.content ?? json.choices?.[0]?.message?.content
+    return chatError(502, 'quota_exhausted', errorText(content, 'MClaw 额度已耗尽'))
+  }
+  if (json.error || json.success === false ||
+    (json.code !== undefined && String(json.code) !== '0000' && !json.choices)) {
+    const code = json.error?.code ?? json.code
+    const message = json.error?.message ?? json.message ?? json.msg
+    const exhausted = quotaExhausted(code) || quotaExhausted(message)
+    return chatError(exhausted ? 502 : String(code) === '01000002' ? 401 : 502,
+      exhausted ? 'quota_exhausted' : code,
+      errorText(message, exhausted ? 'MClaw 额度已耗尽' : 'MClaw 请求被拒绝'))
+  }
+  return undefined
+}
+
+function sseData(event) {
+  const data = []
+  for (const line of event.split(/\r\n|\r|\n/)) {
+    if (line === 'data') data.push('')
+    else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''))
+  }
+  return data.join('\n').trim()
+}
+
+// 角色声明、空 choices、心跳还不是回答，继续检查下一帧；一旦有正文、推理或
+// 工具增量就立即放行，此后不能改 HTTP 状态。所有读过的字节都会原样重放。
+function hasChatOutput(json) {
+  return Array.isArray(json?.choices) && json.choices.some((choice) => {
+    const delta = choice?.delta ?? choice?.message
+    return choice?.finish_reason != null || (delta && Object.entries(delta).some(
+      ([key, value]) => key !== 'role' && value != null && value !== '' &&
+        (!Array.isArray(value) || value.length > 0),
+    ))
+  })
+}
+
 async function normalizeChatResponse(response) {
   if (!response.ok) {
     const headers = new Headers(response.headers)
     headers.set('x-magpie-sign-in', response.status === 401 ? 'expired' : 'kept')
-    return new Response(response.body, { status: response.status, headers })
+    if (!response.body || response.status === 401) {
+      return new Response(response.body, { status: response.status, headers })
+    }
+    // 错误体只检查有界前缀；非配额错误的字节、状态和响应头保持原样。
+    const reader = response.body.getReader()
+    const buffered = []
+    const decoder = new TextDecoder()
+    let text = '', bytes = 0, done = false
+    while (bytes < CHAT_SCAN_BYTES) {
+      const next = await reader.read()
+      if (next.done) { done = true; break }
+      buffered.push(next.value)
+      bytes += next.value.byteLength
+      text += decoder.decode(next.value, { stream: true })
+    }
+    if (done) {
+      text += decoder.decode()
+      if (quotaExhausted(text)) {
+        let message = text
+        try {
+          const json = JSON.parse(text)
+          message = json?.error?.message ?? json?.message ?? json?.msg ?? text
+        } catch {}
+        return chatError(502, 'quota_exhausted', errorText(message, 'MClaw 额度已耗尽'))
+      }
+    }
+    return replayChatResponse(response, reader, buffered, headers)
   }
   if (!response.body) return chatError(502, 'empty_response', 'MClaw 返回空响应')
   const reader = response.body.getReader()
@@ -514,22 +607,68 @@ async function normalizeChatResponse(response) {
     prefix += decoder.decode()
     let json
     try { json = JSON.parse(prefix) } catch {}
-    if (json?.error || json?.success === false ||
-      (json?.code !== undefined && json?.code !== '0000' && !json?.choices)) {
-      const code = json.error?.code ?? json.code
-      const message = json.error?.message ?? json.message
-      const status = String(code) === '01000002' ? 401 : 502
-      return chatError(status, code, typeof message === 'string'
-        ? message.slice(0, 500)
-        : 'MClaw 请求被拒绝')
-    }
+    const failure = chatFailure(json)
+    if (failure) return failure
     if (json?.choices) return Response.json(json)
     return chatError(502, 'invalid_response', 'MClaw 未返回有效的对话响应')
+  }
+  // SSE 事件不等于网络数据块。先等完整事件再判断，支持注释、event 字段、
+  // 多行 data、UTF-8 分块；最多检查 64 KiB / 16 个事件，超过就原样透传。
+  // 即使首块只有 "d"，也必须等到能区分 data: 前缀后再决定。
+  const scanDecoder = new TextDecoder()
+  let scan = '', scanBytes = 0, events = 0, ended = false
+  const inspect = (value) => {
+    const part = value.subarray(0, CHAT_SCAN_BYTES - scanBytes)
+    scanBytes += part.byteLength
+    scan += scanDecoder.decode(part, { stream: true })
+  }
+  for (const value of buffered) inspect(value)
+  let isSse = /^text\/event-stream\b/i.test(response.headers.get('content-type') ?? '') ||
+    /^(?:data:|event:|id:|retry:|:)/.test(scan.trimStart())
+  while (events < CHAT_SCAN_EVENTS) {
+    if (!isSse) {
+      const head = scan.trimStart()
+      if (!['data:', 'event:', 'id:', 'retry:', ':'].some((p) => p.startsWith(head))) break
+    }
+    const boundary = /\r?\n\r?\n|\r\r/.exec(scan)
+    if (boundary || ended) {
+      const event = boundary ? scan.slice(0, boundary.index) : scan
+      scan = boundary ? scan.slice(boundary.index + boundary[0].length) : ''
+      events++
+      const data = sseData(event)
+      if (data === '[DONE]') break
+      if (data) {
+        let json
+        try { json = JSON.parse(data) } catch { break }
+        const failure = chatFailure(json)
+        if (failure) {
+          await reader.cancel()
+          return failure
+        }
+        if (hasChatOutput(json)) break
+      }
+      if (ended && !scan) break
+      continue
+    }
+    if (scanBytes >= CHAT_SCAN_BYTES) break
+    const next = await reader.read()
+    if (next.done) {
+      scan += scanDecoder.decode()
+      ended = true
+    } else {
+      buffered.push(next.value)
+      inspect(next.value)
+      isSse ||= /^(?:data:|event:|id:|retry:|:)/.test(scan.trimStart())
+    }
   }
   // 把检查过的字节重放后正常透传流，保留工具调用增量。
   const headers = new Headers(response.headers)
   headers.delete('content-length')
   headers.delete('content-encoding')
+  return replayChatResponse(response, reader, buffered, headers)
+}
+
+function replayChatResponse(response, reader, buffered, headers) {
   return new Response(new ReadableStream({
     async pull(controller) {
       if (buffered.length) { controller.enqueue(buffered.shift()); return }
@@ -617,7 +756,8 @@ async function accountModels(provider, { auth } = {}) {
       id,
       name: names.get(id) || am.name || base.name || id,
       api: { id, url: `${activeBase}/v1`, npm: '@ai-sdk/openai-compatible' },
-      limit: { ...base.limit, context: 200000, output: 32000 },
+      // 宿主传进来的目录可能没有此模型或缺少 limit，先补插件静态值。
+      limit: { context: 200000, output: 32000, ...MODELS[id]?.limit, ...base.limit },
       tool_call: true,
       ...(id.includes('max') || id.includes('glm') || id.includes('deepseek') || id.includes('qwen37')
         ? { reasoning: true } : {}),

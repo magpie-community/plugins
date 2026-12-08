@@ -8,8 +8,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { gzipSync } from "node:zlib"
-import { EventEmitter } from "node:events"
-import { agyPlatform, drained, installAgy, installedVersion, untarMember, updateOwnAgy } from "./install.mjs"
+import { agyPlatform, installAgy, installedVersion, untarMember, updateOwnAgy } from "./install.mjs"
 import { agyCandidates, ownAgyPath } from "./platform.mjs"
 
 const unix = process.platform !== "win32"
@@ -46,6 +45,31 @@ const files = new Map() // path → body
 let manifest = null
 let slow = false
 let root
+
+// failClose makes close() of the file install.mjs opens in dir with the
+// given mode (0o600 the download, 0o755 the binary taken out of its
+// archive) close for real, then fail with error: an installer that moved
+// on before close() resolved installs a binary it never saw closed.
+// It's restored after each test: fs.promises is one object.
+function failClose(dir, mode, error) {
+  const real = fs.promises.open
+  const closed = []
+  fs.promises.open = async (file, flags, openMode) => {
+    const handle = await real(file, flags, openMode)
+    if (openMode !== mode || path.dirname(file) !== dir) return handle
+    const close = handle.close.bind(handle)
+    handle.close = async () => {
+      await close()
+      closed.push(file)
+      throw new Error(error)
+    }
+    return handle
+  }
+  return {
+    closed,
+    restore: () => { fs.promises.open = real },
+  }
+}
 
 beforeAll(() => {
   server = Bun.serve({
@@ -125,17 +149,17 @@ test("agy is taken out of its archive, past a long name and a ./ prefix", async 
 })
 
 test.if(unix)("installs the manifest's agy, checked and runnable, leaving nothing else", async () => {
-  release("1.5.9")
+  release("1.5.19")
   const bin = path.join(root, "data", "magpie-agy-cli", "agy")
-  expect(await installAgy({ bin, platform: "linux_amd64" })).toBe("1.5.9")
+  expect(await installAgy({ bin, platform: "linux_amd64" })).toBe("1.5.19")
   expect(fs.statSync(bin).mode & 0o111).not.toBe(0)
-  expect(Bun.spawnSync([bin]).stdout.toString()).toContain("agy 1.5.9")
-  expect(installedVersion(bin)).toBe("1.5.9")
+  expect(Bun.spawnSync([bin]).stdout.toString()).toContain("agy 1.5.19")
+  expect(installedVersion(bin)).toBe("1.5.19")
   expect(fs.readdirSync(path.dirname(bin)).sort()).toEqual(["agy", "agy.version"])
 })
 
 test.if(unix)("a download that isn't the manifest's is never installed", async () => {
-  release("1.5.9")
+  release("1.5.19")
   manifest.sha512 = sha(Buffer.from("something else"))
   const bin = path.join(root, "agy")
   await expect(installAgy({ bin, platform: "linux_amd64" })).rejects.toThrow(/checksum/)
@@ -143,13 +167,27 @@ test.if(unix)("a download that isn't the manifest's is never installed", async (
 })
 
 test.if(unix)("an agy that doesn't run here isn't put in place of one that does", async () => {
-  release("1.5.9")
+  release("1.5.19")
   const bin = path.join(root, "agy")
   await installAgy({ bin, platform: "linux_amd64" })
   release("1.6.0", [["antigravity", Buffer.from("#!/bin/sh\necho 'cannot execute: required file not found' >&2\nexit 126\n")]])
   await expect(installAgy({ bin, platform: "linux_amd64" })).rejects.toThrow(/doesn't run here \(cannot execute/)
-  expect(Bun.spawnSync([bin]).stdout.toString()).toContain("agy 1.5.9")
-  expect(installedVersion(bin)).toBe("1.5.9")
+  expect(Bun.spawnSync([bin]).stdout.toString()).toContain("agy 1.5.19")
+  expect(installedVersion(bin)).toBe("1.5.19")
+})
+
+test.if(unix)("install and update refuse a release below the default-agent version floor", async () => {
+  const bin = path.join(root, "agy")
+  release("1.5.18")
+  await expect(installAgy({ bin, platform: "linux_amd64" })).rejects.toThrow(/agy 1\.5\.18 is older than 1\.5\.19/)
+  expect(fs.readdirSync(root)).toEqual([])
+  release("1.5.19")
+  await installAgy({ bin, platform: "linux_amd64" })
+  release("1.5.18")
+  await expect(updateOwnAgy({ bin, used: bin, platform: "linux_amd64", env: {} })).rejects.toThrow(/older than 1\.5\.19/)
+  release("1.5.20", [["antigravity", script("1.5.18")]])
+  await expect(updateOwnAgy({ bin, used: bin, platform: "linux_amd64", env: {} })).rejects.toThrow(/older than 1\.5\.19/)
+  expect(installedVersion(bin)).toBe("1.5.19")
 })
 
 test.if(unix)("a manifest the server won't give says so", async () => {
@@ -157,7 +195,7 @@ test.if(unix)("a manifest the server won't give says so", async () => {
 })
 
 test.if(unix)("an install given up stops its download and leaves nothing", async () => {
-  release("1.5.9")
+  release("1.5.19")
   slow = true
   const bin = path.join(root, "agy")
   const ctl = new AbortController()
@@ -170,32 +208,66 @@ test.if(unix)("an install given up stops its download and leaves nothing", async
 
 test.if(unix)("only the plugin's own copy is kept current, and not when the user turned updates off", async () => {
   const bin = path.join(root, "agy")
-  release("1.5.9")
+  release("1.5.19")
   expect(await updateOwnAgy({ bin, platform: "linux_amd64", env: {} })).toBe("none")
   await installAgy({ bin, platform: "linux_amd64" })
   expect(await updateOwnAgy({ bin, platform: "linux_amd64", env: {} })).toBe("current")
   release("1.6.0")
   expect(await updateOwnAgy({ bin, platform: "linux_amd64", env: { AGY_CLI_DISABLE_AUTO_UPDATE: "true" } })).toBe("off")
   expect(await updateOwnAgy({ bin, platform: "linux_amd64", env: {}, used: "/usr/local/bin/agy" })).toBe("not used")
-  expect(installedVersion(bin)).toBe("1.5.9")
+  expect(installedVersion(bin)).toBe("1.5.19")
   expect(await updateOwnAgy({ bin, platform: "linux_amd64", env: {}, used: bin })).toBe("updated")
   expect(Bun.spawnSync([bin]).stdout.toString()).toContain("agy 1.6.0")
   expect(installedVersion(bin)).toBe("1.6.0")
 })
 
-test("waiting on a full stream leaves no listener behind", async () => {
-  // a 260MB agy waits thousands of times; each wait used to leave an
-  // error listener (MaxListenersExceededWarning in magpie's container)
-  const out = new EventEmitter()
-  for (let i = 0; i < 20; i++) {
-    const wait = drained(out)
-    out.emit("drain")
-    await wait
-  }
-  expect(out.listenerCount("error")).toBe(0)
-  expect(out.listenerCount("drain")).toBe(0)
-  const failed = drained(out)
-  out.emit("error", new Error("disk full"))
-  await expect(failed).rejects.toThrow("disk full")
-  expect(out.listenerCount("drain")).toBe(0)
+// The copy is what pickAgy falls back to where the user's agy is too old
+// for this plugin (install.mjs). A copy that is too old itself stands in
+// for nothing, so not being the agy in use can't be why it is left old:
+// a machine whose own agy never brings itself up (a shadowing `agy` on
+// PATH) would then never have a copy it can use, and would say only that
+// its agy is older than this plugin runs.
+test.if(unix)("a copy too old to stand in for the user's agy is brought up, not left", async () => {
+  const bin = path.join(root, "agy")
+  release("1.5.19")
+  await installAgy({ bin, platform: "linux_amd64" })
+  fs.writeFileSync(`${bin}.version`, "1.5.17\n")
+  release("1.6.0")
+  expect(await updateOwnAgy({ bin, platform: "linux_amd64", env: {}, used: "/usr/local/bin/agy" })).toBe("updated")
+  expect(installedVersion(bin)).toBe("1.6.0")
+  expect(Bun.spawnSync([bin]).stdout.toString()).toContain("agy 1.6.0")
 })
+
+// Both ways a release arrives (the binary inside its archive, or a raw
+// file) are written through a handle whose close the installer awaits
+// before the staged binary is run or renamed: a WriteStream's `finish`
+// came first, and Linux won't exec a file still open for writing
+// (ETXTBSY). A close that fails must fail the install, not be left
+// behind it.
+for (const [kind, mode] of [["archive", 0o755], ["raw", 0o600]]) {
+  test.if(unix)(`${kind}: a staged binary whose close fails isn't installed; the old one stays`, async () => {
+    const bin = path.join(root, "agy")
+    release("1.5.19")
+    await installAgy({ bin, platform: "linux_amd64" })
+    const before = fs.readFileSync(bin)
+    if (kind === "archive") release("1.5.20")
+    else {
+      const body = script("1.5.20")
+      files.set("/r/raw", body)
+      manifest = { version: "1.5.20", url: "/r/raw", sha512: sha(body) }
+    }
+    const failing = failClose(root, mode, "close: disk gone")
+    try {
+      await expect(installAgy({ bin, platform: "linux_amd64" })).rejects.toThrow("close: disk gone")
+      // closed for real (the fixture file), once, before the failure
+      expect(fs.readFileSync(bin).equals(before)).toBe(true)
+      expect(Bun.spawnSync([bin]).stdout.toString()).toContain("agy 1.5.19")
+      expect(installedVersion(bin)).toBe("1.5.19")
+      expect(fs.readdirSync(root).sort()).toEqual(["agy", "agy.version"])
+      expect(failing.closed.length).toBe(1)
+      expect(path.dirname(failing.closed[0])).toBe(root)
+    } finally {
+      failing.restore()
+    }
+  })
+}

@@ -1,0 +1,35 @@
+{
+  "name": "@magpie-community/opencode-elevenlabs-auth",
+  "version": "0.1.2",
+  "description": "ElevenLabs text-to-speech in OpenCode and magpie: read aloud on OpenAI's /v1/audio/speech with an ElevenLabs API key",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": { ".": "./opencode2.mjs" },
+  "files": [
+    "index.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "magpie",
+    "elevenlabs",
+    "tts",
+    "speech"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/elevenlabs"
+  },
+  "scripts": {
+    "test": "bun test"
+  },
+  "magpie": {
+    "icon": "https://elevenlabs.io/favicon.ico"
+  }
+}

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { protocols, declaredTools, toolReply } from "./tool-fixtures.mjs";
-import { addEnvironment, environment, latestVersion, projectID, traceHeaders, userAgent } from "./provider.mjs";
+import { addEnvironment, environment, latestVersion, LIMIT_NOTE, projectID, statedDirectory, traceHeaders, userAgent } from "./provider.mjs";
 
 const subject = import("./index.mjs").then((module) => ({
   default: { server: module.ZenFreePlugin },
@@ -38,6 +38,9 @@ async function fixture(t, input = {}) {
           ),
         }),
       );
+    } else if (req.url === "/catalog" && state.catalog) {
+      res.writeHead(state.catalogStatus, { "content-type": "application/json" });
+      res.end(JSON.stringify(state.catalog));
     } else if (req.url === "/catalog") {
       res.writeHead(state.catalogStatus, { "content-type": "application/json" });
       res.end(
@@ -69,7 +72,7 @@ async function fixture(t, input = {}) {
       res.write(": heartbeat\n\n");
     } else if (state.status !== 200) {
       res.writeHead(state.status, { "content-type": "application/json", "retry-after": "30" });
-      res.end('{"error":{"message":"limited","type":"rate_limit_error"}}');
+      res.end(state.errorBody ?? '{"error":{"message":"limited","type":"rate_limit_error"}}');
     } else {
       res.writeHead(200, { "content-type": "text/event-stream" });
       res.end(
@@ -226,6 +229,42 @@ test("names the project as OpenCode does: the stated folder, or its repository's
   const env = environment(join(bare, "sub"));
   assert.match(env, /Is directory a git repo: yes/);
   assert.match(env, new RegExp(`Workspace root folder: ${bare}\\n`));
+});
+
+// A folder's name may hold a space (a Windows home "C:\Users\First Last").
+// OpenCode's block names it whole, and the project read back from that block
+// is the folder's, not the part before the space (#1668).
+test("a working directory with a space in its name is read whole", async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "zen-space-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const spaced = join(root, "First Last");
+  mkdirSync(spaced);
+  const chat = (system) => ({ messages: [{ role: "system", content: system }, { role: "user", content: "hi" }] });
+  // OpenCode's own block, as addEnvironment writes it
+  assert.equal(statedDirectory(chat(environment(spaced)), "chat"), spaced);
+  const body = chat("Be brief.");
+  addEnvironment(body, "chat", spaced);
+  assert.equal(statedDirectory(body, "chat"), spaced);
+  assert.match(body.messages[0].content, new RegExp(`Working directory: ${spaced}\n`));
+  // Codex's <cwd>, Kimi's backticks and Claude Code's line, each whole
+  assert.equal(statedDirectory(chat(`<cwd>${spaced}</cwd>`), "chat"), spaced);
+  assert.equal(statedDirectory(chat(`The current working directory is \`C:\\Users\\First Last\\app\`.`), "chat"), "C:\\Users\\First Last\\app");
+  assert.equal(statedDirectory(chat(`Working directory: ${spaced}\r\nIs a git repo: no`), "chat"), spaced);
+  // a line-ending path with a space counts only when the folder is there,
+  // so words after the path on its line are not taken for part of it
+  assert.equal(statedDirectory(chat(`Working directory: ${root}/src (a git repo)`), "chat"), `${root}/src`);
+  assert.equal(statedDirectory(chat("Your working directory is /srv/app and nothing else."), "chat"), "/srv/app");
+  // and the request is sent as that folder's project
+  const { plugin, state, origin } = await fixture(t);
+  await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
+  const loader = await plugin.auth.loader(publicAuth);
+  const response = await loader.fetch(`${origin}/v1/chat/completions`, {
+    method: "POST",
+    body: JSON.stringify({ model: "chat-free", stream: true, ...chat(`Working directory: ${spaced}`) }),
+  });
+  await response.text();
+  assert.equal(state.calls.at(-1).headers["x-opencode-project"], projectID(spaced));
+  assert.match(state.calls.at(-1).body.messages[0].content, new RegExp(`  Working directory: ${spaced}\n`));
 });
 
 // OpenCode's version is the one its own updater is told is latest; a
@@ -462,12 +501,12 @@ test("listed free models are offered when the catalog and the docs can't be read
   const { plugin, state } = await fixture(t);
   state.catalogStatus = 503;
   state.docsStatus = 404;
-  state.ids = ["big-pickle", "step-5-preview-free", "cat-jam-free", "jev-1.13-free", "paid"];
+  state.ids = ["big-pickle", "nemotron-3.5-super-vl-free", "seaglass-alpha-free", "jev-1.13-free", "paid"];
   const models = await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
-  assert.deepEqual(Object.keys(models).sort(), ["big-pickle", "cat-jam-free", "step-5-preview-free"]);
-  assert.equal(models["step-5-preview-free"].api.npm, "@ai-sdk/openai-compatible");
-  assert.equal(models["step-5-preview-free"].name, "Step 5 Preview Free");
-  assert.equal(models["step-5-preview-free"].limit.context, 1000000);
+  assert.deepEqual(Object.keys(models).sort(), ["big-pickle", "nemotron-3.5-super-vl-free", "seaglass-alpha-free"]);
+  assert.equal(models["nemotron-3.5-super-vl-free"].api.npm, "@ai-sdk/openai-compatible");
+  assert.equal(models["nemotron-3.5-super-vl-free"].name, "Nemotron 3.5 Super VL Free");
+  assert.equal(models["nemotron-3.5-super-vl-free"].limit.context, 1048576);
   assert.equal(models[Symbol.for("magpie.fellBack")], undefined);
 });
 
@@ -502,7 +541,9 @@ test("a free model Zen lists that the catalog and the docs don't describe is off
   assert.deepEqual(Object.keys(models).sort(), zenFree);
   assert.equal(models["deepseek-v4.1-flash-free"].api.npm, "@ai-sdk/openai-compatible");
   assert.equal(models["deepseek-v4.1-flash-free"].free, true);
-  assert.equal(models["muse-spark-1.3-contributor-free"].api.npm, "@ai-sdk/openai");
+  // one the snapshot no longer describes either (Zen has retired it
+  // since) is asked as OpenCode asks a model with no package of its own
+  assert.equal(models["muse-spark-1.3-contributor-free"].api.npm, "@ai-sdk/openai-compatible");
   assert.equal(models[Symbol.for("magpie.fellBack")], undefined);
   // a request for it goes to Zen, at chat completions
   const options = await plugin.auth.loader(publicAuth);
@@ -588,6 +629,49 @@ test("collapses SSE for a non-streaming client and preserves upstream HTTP error
   assert.equal((await error.json()).error.message, "limited");
 });
 
+// Zen's FreeUsageLimitError reads as the address's allowance spent, while
+// a request it doesn't take for OpenCode's own is limited apart from
+// OpenCode itself (#1661): the message says so, the rest goes as sent.
+test("a FreeUsageLimitError 429 says Zen limits other agents apart from OpenCode, the rest as Zen sent it", async (t) => {
+  const { plugin, state, origin } = await fixture(t);
+  await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
+  const loader = await plugin.auth.loader(publicAuth);
+  const send = (path = "chat/completions", model = "chat-free") =>
+    loader.fetch(`${origin}/v1/${path}`, {
+      method: "POST",
+      body: JSON.stringify({ model, messages: [{ role: "user", content: "hello" }] }),
+    });
+  state.status = 429;
+  for (const [body, read] of [
+    ['{"type":"error","error":{"type":"FreeUsageLimitError","message":"Free usage limit reached"}}', (v) => v.error],
+    ['{"error":{"type":"FreeUsageLimitError","message":"Free usage limit reached","code":null}}', (v) => v.error],
+    ['{"name":"FreeUsageLimitError","message":"Free usage limit reached"}', (v) => v],
+  ]) {
+    state.errorBody = body;
+    const error = await send();
+    assert.equal(error.status, 429);
+    assert.equal(error.headers.get("retry-after"), "30");
+    const value = await error.json();
+    assert.equal(read(value).message, "Free usage limit reached" + LIMIT_NOTE);
+    // every other field as Zen sent it
+    const sent = JSON.parse(body);
+    read(sent).message = read(value).message;
+    assert.deepEqual(value, sent);
+  }
+  // every protocol
+  state.errorBody = '{"type":"error","error":{"type":"FreeUsageLimitError","message":"Free usage limit reached"}}';
+  const messages = await send("messages", "messages-free");
+  assert.equal(messages.status, 429);
+  assert.match((await messages.json()).error.message, /until 00:00 UTC/);
+  // another 429, or one that isn't JSON, goes untouched
+  for (const body of ['{"error":{"message":"limited","type":"rate_limit_error"}}', "FreeUsageLimitError: Free usage limit reached"]) {
+    state.errorBody = body;
+    const other = await send();
+    assert.equal(other.status, 429);
+    assert.equal(await other.text(), body);
+  }
+});
+
 for (const [path, model, key] of [
   ["responses", "responses-free", "parameters"],
   ["messages", "messages-free", "input_schema"],
@@ -648,6 +732,84 @@ test("accepts Request input and aborts a streaming request", async (t) => {
   const body = response.text();
   controller.abort();
   await assert.rejects(body, /abort/i);
+});
+
+// plugins#1883 (AlanWu-lab): magpie's list had cat-jam-free,
+// longcat-2.5-preview-free, muse-spark-1.3-contributor-free,
+// space-bunny-free and step-5-preview-free, and each was answered 404 in
+// 0 to 11ms: the plugin's own "not available as an OpenCode Zen free
+// model now", since Zen's list no longer had them. They came from the
+// offline snapshot, which is the list before Zen's is first read and
+// while it can't be. Zen's /models on 2026-12-03 (ids only).
+const zenListingNow = readFileSync(
+  new URL("./fixtures/zen-models-2026-12-03.json", import.meta.url),
+  "utf8",
+);
+const retiredSince = [
+  "cat-jam-free",
+  "longcat-2.5-preview-free",
+  "muse-spark-1.3-contributor-free",
+  "space-bunny-free",
+  "step-5-preview-free",
+];
+
+test("the offline list is the free models Zen lists now, none it retired (#1883)", async (t) => {
+  const { bootstrapProvider, bootstrapProtocols } = await import("./models.mjs");
+  const listed = JSON.parse(zenListingNow).data.map((item) => item.id);
+  for (const id of Object.keys(bootstrapProvider.models)) assert.ok(listed.includes(id), id);
+  for (const id of Object.keys(bootstrapProtocols)) assert.ok(listed.includes(id), id);
+  for (const id of retiredSince) {
+    assert.equal(bootstrapProvider.models[id], undefined, id);
+    assert.equal(bootstrapProtocols[id], undefined, id);
+  }
+  // what the plugin offers before Zen's list is read: config's models,
+  // and the list a first failed read falls back to
+  const { plugin, state } = await fixture(t);
+  const cfg = {};
+  await plugin.config(cfg);
+  for (const id of retiredSince) assert.equal(cfg.provider["opencode-zen-free"].models[id], undefined, id);
+  state.modelsStatus = 503;
+  state.catalogStatus = 503;
+  const fallback = await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
+  assert.equal(fallback[Symbol.for("magpie.fellBack")], true);
+  for (const id of retiredSince) assert.equal(fallback[id], undefined, id);
+  assert.ok(fallback["big-pickle"]);
+});
+
+test("Zen's list unread, a model the catalog retired since is no longer offered (#1883)", async (t) => {
+  const { plugin, state, origin } = await fixture(t);
+  const catalog = (status) => ({
+    opencode: {
+      npm: "@ai-sdk/openai-compatible",
+      models: {
+        "big-pickle": { name: "Big Pickle", cost: { input: 0, output: 0 } },
+        "cat-jam-free": { name: "Cat Jam Free", cost: { input: 0, output: 0 }, ...(status && { status }) },
+      },
+    },
+  });
+  state.ids = ["big-pickle", "cat-jam-free"];
+  state.catalog = catalog();
+  const before = await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
+  assert.deepEqual(Object.keys(before).sort(), ["big-pickle", "cat-jam-free"]);
+  // OpenCode retires it, and Zen's list can't be read this time
+  state.catalog = catalog("deprecated");
+  state.modelsStatus = 503;
+  const after = await plugin.provider.models({ models: before }, { auth: await publicAuth() });
+  assert.equal(after[Symbol.for("magpie.fellBack")], true);
+  assert.deepEqual(Object.keys(after), ["big-pickle"]);
+  // and a request for it is not sent to Zen
+  const options = await plugin.auth.loader(publicAuth);
+  const sent = state.calls.length;
+  const response = await options.fetch(`${origin}/v1/chat/completions`, {
+    method: "POST",
+    body: JSON.stringify({ model: "cat-jam-free", messages: [], stream: true }),
+  });
+  assert.equal(response.status, 404);
+  assert.ok(!state.calls.slice(sent).some((call) => call.url === "/v1/chat/completions"));
+  // the catalog unread too: the last list is kept whole, as before
+  state.catalogStatus = 503;
+  const kept = await plugin.provider.models({ models: after }, { auth: await publicAuth() });
+  assert.deepEqual(Object.keys(kept), ["big-pickle"]);
 });
 
 test("chat headers are scoped to this provider and retain the conversation session", async (t) => {
@@ -1177,6 +1339,71 @@ test("a read or edit without DSH's parameters keeps its name (#632)", async (t) 
   const response = await loader.fetch(`${origin}/v1/chat/completions`, { method: "POST", body: JSON.stringify({ model: "chat-free", stream: false, tools }) });
   await response.text();
   assert.deepEqual(state.calls.at(-1).body.tools.slice(0, 2).map((tool) => tool.function.name), ["read", "edit"]);
+});
+
+// omp's edit (bisected 2026-11-17): DSH's parameters with `path` for
+// `file_path`, refused the same way, so renamed the same way, and a call
+// of it comes back as omp's.
+test("omp's edit, with path where DSH's takes file_path, is renamed and comes back as omp's", async (t) => {
+  const { plugin, state, origin } = await fixture(t);
+  await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
+  const loader = await plugin.auth.loader(publicAuth);
+  const tools = [
+    { type: "function", function: { name: "edit", description: "Single file string replacement; fuzzy whitespace matching.", parameters: { type: "object", properties: { i: { type: "string", description: "concise intent" }, path: { type: "string" }, old_string: { type: "string" }, new_string: { type: "string" }, replace_all: { type: "boolean" } }, required: ["path", "old_string", "new_string", "i"], additionalProperties: false } } },
+  ];
+  state.reply = toolReply("chat", "text_replace", true);
+  const response = await loader.fetch(`${origin}/v1/chat/completions`, { method: "POST", body: JSON.stringify({ model: "chat-free", stream: false, tools, messages: [{ role: "user", content: "fix it" }] }) });
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /"name"\s*:\s*"edit"/);
+  const sent = state.calls.at(-1).body;
+  assert.ok(sent.tools.some((tool) => tool.function?.name === "text_replace"), sent.tools.map((tool) => tool.function?.name).join(","));
+});
+
+// Codex 0.167.0's pairs (bisected 2026-11-17): exec_command beside
+// write_stdin, and collaboration__spawn_agent beside
+// collaboration__wait_agent, each name alone served, the pair refused.
+test("codex's PTY and subagent pairs go renamed, and a call comes back as codex's", async (t) => {
+  const { plugin, state, origin } = await fixture(t);
+  await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
+  const loader = await plugin.auth.loader(publicAuth);
+  const tool = (name, properties) => ({ type: "function", function: { name, description: "Does its work.", parameters: { type: "object", properties, required: Object.keys(properties) } } });
+  const tools = [
+    tool("exec_command", { cmd: { type: "string" } }),
+    tool("write_stdin", { chars: { type: "string" }, session_id: { type: "string" } }),
+    tool("collaboration__spawn_agent", { message: { type: "string" } }),
+    tool("collaboration__wait_agent", { timeout_ms: { type: "number" } }),
+  ];
+  state.reply = toolReply("chat", "stdin_write", true);
+  const response = await loader.fetch(`${origin}/v1/chat/completions`, { method: "POST", body: JSON.stringify({ model: "chat-free", stream: false, tools, messages: [{ role: "user", content: "run it" }] }) });
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /"name"\s*:\s*"write_stdin"/);
+  const sentNames = state.calls.at(-1).body.tools.map((tool) => tool.function?.name);
+  assert.ok(sentNames.includes("exec_command") && sentNames.includes("stdin_write"), sentNames.join(","));
+  assert.ok(sentNames.includes("collaboration__spawn_agent") && sentNames.includes("agent_hold"), sentNames.join(","));
+});
+
+// omp 19.1.1's context pair (bisected 2026-12-08): context_notes beside
+// new_context, each name alone served, the pair refused.
+test("omp's context pair goes renamed, and a call comes back as omp's", async (t) => {
+  const { plugin, state, origin } = await fixture(t);
+  await plugin.provider.models({ models: {} }, { auth: await publicAuth() });
+  const loader = await plugin.auth.loader(publicAuth);
+  const tool = (name, properties) => ({ type: "function", function: { name, description: "Does its work.", parameters: { type: "object", properties, required: Object.keys(properties) } } });
+  const contextNotes = tool("context_notes", { content: { type: "string" } });
+  const newContext = tool("new_context", { reason: { type: "string" } });
+  const send = (tools) => loader.fetch(`${origin}/v1/chat/completions`, { method: "POST", body: JSON.stringify({ model: "chat-free", stream: false, tools, messages: [{ role: "user", content: "note it" }] }) });
+  state.reply = toolReply("chat", "session_notes");
+  const response = await send([contextNotes, newContext]);
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /"name"\s*:\s*"context_notes"/);
+  const sentNames = state.calls.at(-1).body.tools.map((entry) => entry.function?.name);
+  assert.ok(sentNames.includes("session_notes") && sentNames.includes("new_context"), sentNames.join(","));
+  assert.ok(!sentNames.includes("context_notes"), sentNames.join(","));
+  // either name alone is served: context_notes keeps its name
+  state.reply = toolReply("chat", "context_notes");
+  await (await send([contextNotes])).text();
+  const aloneNames = state.calls.at(-1).body.tools.map((entry) => entry.function?.name);
+  assert.ok(aloneNames.includes("context_notes"), aloneNames.join(","));
 });
 
 // Z.ai's ZCode 3.17.2 declares its dynamic-workflow tools, and Zen refuses

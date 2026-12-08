@@ -119,7 +119,7 @@ describe("Magpie's gateway is never previewed (#582 finding 2)", () => {
     const dirs = magpieConfigDirs({ HOME: home, XDG_CONFIG_HOME: xdg }, { self, cwd: join(portable, "plugin-work"), platform: "linux" });
     expect(dirs).toEqual([portable, join(xdg, "magpie"), join(home, ".config", "magpie")]);
     const denied = previewDeniedPorts({ port: 41000 }, {}, { configDirs: dirs });
-    for (const p of [3561, 3562, 3563, 3425, 3430, 3488, 41000]) expect(deniedPort(p, denied), String(p)).toBe(true);
+    for (const p of [3561, 3562, 3563, 3425, 3430, 3486, 41000]) expect(deniedPort(p, denied), String(p)).toBe(true);
     expect(deniedPort(5173, denied)).toBe(false);
     // Windows: the home folder is USERPROFILE; paths with backslashes
     expect(magpieConfigDirs({ USERPROFILE: "C:\\Users\\me" }, { self: "", cwd: "", platform: "win32" })).toEqual(process.platform === "win32" ? ["C:\\Users\\me\\.config\\magpie"] : []);

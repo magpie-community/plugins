@@ -1,0 +1,4 @@
+{"key":1764723600000001,"t":"2026-12-03T09:00:00+08:00","route":101,"what":"chat","agent":"claude","session":"s-1","provider":"claude-max","model":"claude-sonnet-4-5","n":3,"values":[{"p":"{{EMAIL_k3x9}}","k":"EMAIL","b":"rule","h":"a","l":17,"n":2},{"p":"{{API_KEY_q81z}}","k":"API_KEY","b":"rule","h":"sk-","l":40,"n":1}]}
+{"key":1764723900000002,"t":"2026-12-03T09:05:00+08:00","route":102,"what":"chat","agent":"codex","provider":"codex","model":"gpt-5.1-codex","n":2,"values":[{"p":"{{EMAIL_k3x9}}","k":"EMAIL","b":"rule","h":"a","l":17,"n":1},{"p":"{{PHONE_m2c7}}","k":"PHONE","b":"rule","h":"1","l":11,"n":1,"a":"warn"}]}
+{"key":1764723960000003,"t":"2026-12-03T09:06:00+08:00","route":103,"what":"chat","agent":"opencode","provider":"zhipu","model":"glm-4.6","n":1,"values":[{"p":"{{PASSWORD_z0r4}}","k":"PASSWORD","b":"yours","h":"h","l":12,"n":1}],"blocked":true}
+{"key":1764724020000004,"t":"2026-12-03T09:07:00+08:00","route":1

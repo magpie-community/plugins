@@ -391,6 +391,26 @@ async function exchange(refreshToken) {
   throw failure
 }
 
+// SETTLE_MS are the waits, one after another, for a save another process of
+// magpie's may be making when Warp's token service turned a refresh token
+// away: the two spent it at once, and the one answered saves what it got a
+// moment after. The sign-in is expired only once the store still holds the
+// token turned away after them (plugins#1909).
+const SETTLE_MS = [250, 500, 750]
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+// storedNewer is the sign-in as stored now when it holds a refresh token
+// other than those named (spent ones), waiting SETTLE_MS for one; else
+// undefined.
+async function storedNewer(getAuth, spent) {
+  for (const ms of [0, ..._internal.settleMs]) {
+    if (ms) await sleep(ms)
+    const now = await getAuth().catch(() => undefined)
+    const refresh = now?.refresh || now?.key
+    if (refresh && !spent.includes(refresh)) return now
+  }
+}
+
 // One refresh operation per credential lineage, shared by chat, usage, model
 // discovery and the host's refresh hook. Aliases retain rotated tokens only
 // until the next refresh, allowing a stale getAuth snapshot to join the result.
@@ -415,23 +435,48 @@ function createTokenSession(client, readUser = warpUser) {
       return { access: head.id_token, refresh: head.refresh_token, expires: Date.parse(head.expiration_time) || jwtExpires(head.id_token) }
     } catch { return null }
   }
+  // save writes the account, tried three times: a rotated refresh token
+  // replaces one Warp has spent, so one that never reaches the store signs
+  // the account out at the next start (plugins#1909). One that fails is
+  // said in magpie's log; the token stays in memory and remember saves it
+  // again at the next use.
+  const save = async (body) => {
+    if (typeof client?.auth?.set !== "function") return
+    let why
+    for (let i = 0; i < 3; i++) {
+      if (i) await sleep(100 * i)
+      try {
+        await client.auth.set({ path: { id: PROVIDER }, body })
+        return
+      } catch (e) {
+        why = e
+      }
+    }
+    try {
+      await client.app?.log?.({ body: { service: PROVIDER, level: "error", message: `saving the renewed Warp sign-in: ${why?.message ?? why}; tried again at its next use` } })
+    } catch {}
+  }
   const remember = async (state) => {
     // models() receives a snapshot, and refresh() is persisted by the host.
     // Only a current getAuth reader can authorize a write to the saved account.
     if (!state.getAuth) return
     if (state.saving) return state.saving
     state.saving = (async () => {
+      let latest
       try {
-        const latest = await state.getAuth()
-        if (!latest || states.get(keyOf(latest)) !== state) return
-        const stored = tokenOf(latest)
-        if (stored.expires > state.token.expires) {
-          state.token = stored
-          return
-        }
-        if (stored.access === state.token.access && stored.refresh === state.token.refresh) return
-        await client.auth.set({ path: { id: PROVIDER }, body: { ...latest, ...state.token } })
-      } catch {} // a transient store error must not invalidate a usable token
+        latest = await state.getAuth()
+      } catch { return } // a transient store error must not invalidate a usable token
+      if (!latest || states.get(keyOf(latest)) !== state) return
+      const stored = tokenOf(latest)
+      if (stored.expires > state.token.expires) {
+        state.token = stored
+        return
+      }
+      if (stored.access === state.token.access && stored.refresh === state.token.refresh) return
+      // a refresh token this lineage spent: written only over that one,
+      // another renewal saved meanwhile stands
+      if (state.spent && stored.refresh !== state.spent && stored.refresh !== state.token.refresh) return
+      await save({ ...latest, ...state.token })
     })()
     try { await state.saving }
     finally { state.saving = null }
@@ -445,6 +490,27 @@ function createTokenSession(client, readUser = warpUser) {
     }
     if (getAuth) state.getAuth = getAuth
     if (state.pending) return state.pending
+    // the refresh token turned away may have been spent by another process
+    // of magpie's, which saved what it got or is saving it: that one is
+    // used. Expired only when the store still holds the one turned away.
+    // Only a current getAuth reader is read again (plugins#1909).
+    const settled = async (e, token) => {
+      const spent = [token.refresh, tokenOf(auth).refresh]
+      for (let again = 0; getAuth && again < 3; again++) {
+        const now = await storedNewer(getAuth, spent)
+        if (!now) break
+        const theirs = tokenOf(now)
+        if (usable(theirs)) return { token: theirs, spent: null }
+        spent.push(theirs.refresh)
+        try {
+          return { token: await exchange(theirs.refresh), spent: theirs.refresh }
+        } catch (next) {
+          if (next.signIn !== "expired") throw next
+          e = next
+        }
+      }
+      throw e
+    }
     const stored = tokenOf(auth)
     if (stored.expires > state.token.expires) state.token = stored
     if (usable(state.token) && (!force || state.token.access !== auth.access)) {
@@ -453,22 +519,26 @@ function createTokenSession(client, readUser = warpUser) {
     }
     const run = async () => {
       let token = state.token
+      let spent = null // the refresh token this renewal spent, kept in the store
       const app = await appToken(auth)
       if (app && app.expires > token.expires && usable(app)) token = app
       else {
         try {
           if (!token.refresh) throw Object.assign(new Error("Warp needs a refresh token; sign in again"), { status: 401, signIn: "expired" })
-          token = await exchange(token.refresh)
+          const was = token.refresh
+          token = await exchange(was)
+          spent = was
         }
         catch (e) {
           if (e.signIn !== "expired") throw e
           // Warp may have rotated its file while our exchange was in flight.
           const retry = await appToken(auth, true)
-          if (!retry?.refresh || retry.refresh === token.refresh) throw e
-          token = usable(retry) ? retry : await exchange(retry.refresh)
+          if (retry?.refresh && retry.refresh !== token.refresh) token = usable(retry) ? retry : await exchange(retry.refresh)
+          else ({ token, spent } = await settled(e, token))
         }
       }
       state.token = token
+      state.spent = spent
       // Keep only the current and immediately previous refresh aliases.
       for (const alias of state.aliases) if (alias !== key) states.delete(alias)
       state.aliases = new Set([key, token.refresh])
@@ -1334,7 +1404,7 @@ export const WarpAuthPlugin = async (context) => createPlugin(context)
 // for tests
 export const _internal = {
   PB, structPB, valueMsg, fields, byNum, str, f32, structOf, valueOf, buildRequest, turnEvents,
-  warpUser, jwt, jwtExpires, exchange, endFinish,
+  settleMs: SETTLE_MS, warpUser, jwt, jwtExpires, exchange, endFinish,
   sseEvents, baseHeaders, h2post, createPlugin, createTokenSession, createUserReader, linuxUser, platformInfo,
   clientVersion, requestWindows, MAX_H2_BUFFER, MAX_SSE_LINE, MAX_ERROR_BODY,
 }

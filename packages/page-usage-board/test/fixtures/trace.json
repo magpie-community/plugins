@@ -1,0 +1,58 @@
+{
+  "object": "trace",
+  "now": "2026-12-03T10:00:09.500Z",
+  "seq": 41,
+  "pid": 51234,
+  "serves": true,
+  "lifted": [],
+  "totals": { "requests": 3, "rerouted": 1, "errors": 1 },
+  "ids": [101, 102, 103, 104],
+  "routes": [
+    {
+      "seq": 38, "id": 101, "time": "2026-12-03T10:00:01.000Z", "agent": "claude", "session": "s-1",
+      "model": "claude-sonnet-4-5", "provider": "claude-max",
+      "order": [
+        { "id": "claude-max/alice@example.com", "provider": "claude-max", "name": "Claude Max", "who": "alice@example.com", "kind": "account", "plan": "Max 20x", "model": "claude-sonnet-4-5", "routing": "usage", "used": 0.41 },
+        { "id": "kimi/k1", "provider": "kimi-code", "name": "Kimi Code", "who": "work key", "kind": "key", "model": "kimi-k2", "routing": "", "used": 0, "fallback": true }
+      ],
+      "tries": [
+        { "id": "claude-max/alice@example.com", "model": "claude-sonnet-4-5", "start": "2026-12-03T10:00:01.010Z", "done": true, "status": 429, "ms": 310, "fail": "rate", "error": "rate limited" },
+        { "id": "kimi/k1", "model": "kimi-k2", "start": "2026-12-03T10:00:01.330Z", "done": true, "status": 200, "ms": 2900, "ttft": 640, "served": "kimi-k2-0905" }
+      ],
+      "masked": { "n": 2, "distinct": 1 },
+      "done": true, "status": 200, "ms": 3240, "ttft": 960, "tokens": 5120, "out": 410, "served": "kimi-k2-0905",
+      "prompt": { "system": "secret prompt text that must not leave the service" }
+    },
+    {
+      "seq": 39, "id": 102, "time": "2026-12-03T10:00:04.000Z", "agent": "codex",
+      "model": "gpt-5.1-codex", "provider": "codex",
+      "order": [
+        { "id": "codex/bob@corp.io", "provider": "codex", "name": "Codex", "who": "bob@corp.io", "kind": "account", "plan": "Pro", "model": "gpt-5.1-codex", "routing": "order", "used": 0.1 }
+      ],
+      "tries": [
+        { "id": "codex/bob@corp.io", "model": "gpt-5.1-codex", "start": "2026-12-03T10:00:04.020Z", "done": true, "status": 499, "ms": 1200, "error": "the agent canceled the request" }
+      ],
+      "done": true, "status": 499, "error": "the agent canceled the request", "canceled": true, "ms": 1210
+    },
+    {
+      "seq": 40, "id": 103, "time": "2026-12-03T10:00:06.000Z", "agent": "opencode",
+      "model": "glm-4.6", "provider": "zhipu",
+      "order": [
+        { "id": "zhipu", "provider": "zhipu", "name": "Zhipu", "kind": "provider", "model": "glm-4.6", "routing": "", "used": 0 }
+      ],
+      "tries": [
+        { "id": "zhipu", "model": "glm-4.6", "start": "2026-12-03T10:00:06.010Z", "done": true, "status": 500, "ms": 800, "error": "upstream 500" }
+      ],
+      "done": true, "status": 500, "error": "upstream 500", "ms": 820
+    },
+    {
+      "seq": 41, "id": 104, "time": "2026-12-03T10:00:09.000Z", "agent": "claude",
+      "model": "claude-opus-4-5", "provider": "claude-max", "phase": "redact",
+      "order": [
+        { "id": "claude-max/alice@example.com", "provider": "claude-max", "name": "Claude Max", "who": "alice@example.com", "kind": "account", "model": "claude-opus-4-5", "routing": "usage", "used": 0.41 }
+      ],
+      "tries": [],
+      "done": false
+    }
+  ]
+}

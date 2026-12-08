@@ -10,6 +10,30 @@ const ID = "agnes"
 const BASE = "https://apihub.agnes-ai.com/v1"
 const PLATFORM = "https://platform-backend.agnes-ai.com/api"
 const LOGIN = "https://platform.agnes-ai.com/login?redirect=%2Fsettings%2FapiKeys"
+// Agnes's China site (plugins#1858): accounts of its own at platform.agnes-ai.cn
+// (email sign-in only), models at api.agnes-ai.cn, the base URL the China
+// docs (www.agnes-ai.cn/en/docs/overview) name. apihub.agnes-ai.cn is not
+// it: that host runs the international New API build (x-new-api-version
+// master-f4f6e0a8…, as apihub.agnes-ai.com), api.agnes-ai.cn the China
+// one (master-cn-…), so a China key is refused there. Its console has no
+// /user/subscription, so it is a provider of its own, served by an API key:
+// the international console's browser sign-in and plan endpoints are not
+// assumed to exist there.
+const CN = {
+  id: "agnes-cn",
+  name: "Agnes 中国站",
+  base: "https://api.agnes-ai.cn/v1",
+  console: "https://platform.agnes-ai.cn",
+}
+// The China console's own sign-in, localStorage.token (a JWT), is what the
+// international provider asks for as its console token; pasted as the
+// China key it is never sent anywhere, and the account says what to paste.
+const CONSOLE_TOKEN = /^eyJ[\w-]*\.[\w-]+\.[\w-]*$/
+const NOT_A_KEY =
+  "That is the console's sign-in token (localStorage.token), not an API key: " +
+  "create a key on platform.agnes-ai.cn's API 密钥 page (settings/apiKeys) and sign in with it"
+// New API's unlimited key reads as this many units on its billing endpoint.
+const UNLIMITED = 100000000
 const activeChrome = new Set()
 process.once("exit", () => {
   for (const child of activeChrome) {
@@ -54,23 +78,25 @@ const MODELS = {
   },
 }
 
-function modelRow(id, runtime = false) {
+// site is CN for agnes-cn: the same model ids and limits, but no prices,
+// since Agnes's USD list prices are the international site's.
+function modelRow(id, runtime = false, site = null) {
   const known = MODELS[id]
   const image = known?.image === true
   const reasoning = known?.reasoning ?? false
   const row = {
-    ...(runtime ? { id, providerID: ID } : {}),
+    ...(runtime ? { id, providerID: site?.id ?? ID } : {}),
     name: known?.name ?? id,
     limit: { context: known?.context ?? 0, output: known?.output ?? 0 },
     reasoning,
     tool_call: true,
     modalities: { input: image ? ["text", "image"] : ["text"], output: ["text"] },
-    ...(known?.cost ? { cost: known.cost } : {}),
+    ...(known?.cost && !site ? { cost: known.cost } : {}),
   }
   if (!runtime) return row
   return {
     ...row,
-    api: { id, url: BASE, npm: "@ai-sdk/openai-compatible" },
+    api: { id, url: site?.base ?? BASE, npm: "@ai-sdk/openai-compatible" },
     status: "active",
     headers: {},
     options: {},
@@ -92,8 +118,8 @@ const DEPRECATED = new Set(["agnes-2.0-flash", "agnes-2.5-pro-alpha"])
 const isTextModel = (id) =>
   !/^agnes-(?:image|video)-/i.test(id) && !DEPRECATED.has(id.toLowerCase())
 
-async function accountModels(fetchImpl, key) {
-  return await fetchImpl(`${BASE}/models`, {
+async function accountModels(fetchImpl, key, base = BASE) {
+  return await fetchImpl(`${base}/models`, {
     headers: { authorization: `Bearer ${key}`, accept: "application/json" },
     signal: AbortSignal.timeout(15000),
     redirect: "error",
@@ -332,43 +358,150 @@ function createPlugin({
 
     provider: {
       id: ID,
-      async models(provider, { auth } = {}) {
-        const key = apiKeyOf(auth)
-        if (!key) return provider?.models ?? {}
-        let res
-        try {
-          res = await accountModels(fetchImpl, key)
-        } catch {
-          return provider?.models ?? {}
+      models: (provider, { auth } = {}) => liveModels(fetchImpl, provider, auth),
+    },
+  }
+}
+
+// The account's live text models from GET {base}/models; site is CN for
+// agnes-cn and null for the international provider.
+async function liveModels(fetchImpl, provider, auth, site = null) {
+  const key = apiKeyOf(auth)
+  if (!key) return provider?.models ?? {}
+  let res
+  try {
+    res = await accountModels(fetchImpl, key, site?.base ?? BASE)
+  } catch {
+    return provider?.models ?? {}
+  }
+  if (res.status === 401 || res.status === 403) {
+    throw Object.assign(new Error(`Agnes refused this API key (HTTP ${res.status})`), {
+      signIn: "expired",
+    })
+  }
+  if (!res.ok) return provider?.models ?? {}
+  let body
+  try {
+    body = await res.json()
+  } catch {
+    throw new Error("Agnes sent no model list")
+  }
+  if (
+    !Array.isArray(body?.data) ||
+    body.data.some((model) => typeof model?.id !== "string" || !model.id)
+  ) {
+    throw new Error("Agnes sent no model list")
+  }
+  const ids = [...new Set(body.data.map((model) => model.id).filter(isTextModel))]
+  return Object.fromEntries(ids.map((id) => [id, modelRow(id, true, site)]))
+}
+
+// agnes-cn: Agnes's China site with a pay-as-you-go API key from
+// platform.agnes-ai.cn. Its usage card shows what the key itself can read,
+// the OpenAI-style billing routes api.agnes-ai.cn answers (New API's
+// /v1/dashboard/billing/subscription and /usage), and stays quiet, with no
+// error, when they give nothing usable.
+function createChinaPlugin({ fetchImpl = globalThis.fetch } = {}) {
+  const consoleToken = (key) => CONSOLE_TOKEN.test(key)
+
+  async function billing(path, key) {
+    try {
+      const res = await fetchImpl(`${CN.base}${path}`, {
+        headers: { authorization: `Bearer ${key}`, accept: "application/json" },
+        signal: AbortSignal.timeout(15000),
+        redirect: "error",
+      })
+      if (!res.ok) return null
+      const body = await res.json()
+      return body && typeof body === "object" ? body : null
+    } catch {
+      return null
+    }
+  }
+
+  return {
+    async config(cfg) {
+      cfg.provider ??= {}
+      const was = cfg.provider[CN.id] ?? {}
+      cfg.provider[CN.id] = {
+        name: CN.name,
+        npm: "@ai-sdk/openai-compatible",
+        api: CN.base,
+        ...was,
+        models: {
+          ...Object.fromEntries(Object.keys(MODELS).map((id) => [id, modelRow(id, false, CN)])),
+          ...(was.models ?? {}),
+        },
+      }
+    },
+
+    auth: {
+      provider: CN.id,
+      methods: [
+        {
+          type: "api",
+          label: "Agnes 中国站 API key",
+          placeholder: "API 密钥 page of platform.agnes-ai.cn (not localStorage.token)",
+        },
+      ],
+      async loader(getAuth) {
+        const key = apiKeyOf(await getAuth())
+        if (!key || consoleToken(key)) return {}
+        return { baseURL: CN.base, apiKey: key }
+      },
+      async usage(getAuth) {
+        const key = apiKeyOf(await getAuth())
+        if (!key) return {}
+        if (consoleToken(key)) {
+          return { plan: "API key", windows: [], error: NOT_A_KEY, signIn: "expired" }
         }
-        if (res.status === 401 || res.status === 403) {
-          throw Object.assign(new Error(`Agnes refused this API key (HTTP ${res.status})`), {
-            signIn: "expired",
-          })
+        const [subscription, used] = await Promise.all([
+          billing("/dashboard/billing/subscription", key),
+          billing("/dashboard/billing/usage", key),
+        ])
+        const balance = keyBalanceText(subscription, used)
+        return {
+          plan: "API key",
+          ...(balance ? { balance } : {}),
+          windows: [],
+          signIn: "kept",
         }
-        if (!res.ok) return provider?.models ?? {}
-        let body
-        try {
-          body = await res.json()
-        } catch {
-          throw new Error("Agnes sent no model list")
+      },
+    },
+
+    provider: {
+      id: CN.id,
+      models: async (provider, { auth } = {}) => {
+        if (consoleToken(apiKeyOf(auth))) {
+          throw Object.assign(new Error(NOT_A_KEY), { signIn: "expired" })
         }
-        if (
-          !Array.isArray(body?.data) ||
-          body.data.some((model) => typeof model?.id !== "string" || !model.id)
-        ) {
-          throw new Error("Agnes sent no model list")
-        }
-        const ids = [...new Set(body.data.map((model) => model.id).filter(isTextModel))]
-        return Object.fromEntries(ids.map((id) => [id, modelRow(id, true)]))
+        return liveModels(fetchImpl, provider, auth, CN)
       },
     },
   }
 }
 
+// keyBalanceText is what is left on a New API key or account: the total its
+// subscription route reports (hard_limit_usd, remaining plus used) less the
+// used amount its usage route reports (total_usage, in hundredths). Both
+// are in the site's own unit, which the routes don't name, so no currency
+// is shown. An unlimited key, or anything missing or odd, gives "".
+function keyBalanceText(subscription, used) {
+  const total = number(subscription?.hard_limit_usd)
+  const spent = number(used?.total_usage)
+  if (total === null || spent === null || total < 0 || spent < 0) return ""
+  if (total >= UNLIMITED) return ""
+  const left = Math.max(0, total - spent / 100)
+  return left.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+}
+
 export const AgnesPlugin = async () => createPlugin()
+export const AgnesCNPlugin = async () => createChinaPlugin()
 export const _internal = {
   createPlugin,
+  createChinaPlugin,
+  CN,
+  keyBalanceText,
   MODELS,
   BASE,
   PLATFORM,

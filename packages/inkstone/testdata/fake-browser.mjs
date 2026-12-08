@@ -19,6 +19,12 @@ const profilePath = /^[A-Za-z]:/.test(profile)
 const headless = args.includes("--headless=new")
 const url = args.find((a) => a.startsWith("http")) ?? ""
 let pageTargetUrl = ""
+// FAKE_BROWSER_SESSION: "" → the console hands out the session cookie;
+// "none" → the SSO session is gone, the page sits on the login page with
+// no cookie; "offline" → no cookie and, once the plugin has connected, the
+// page is Chromium's network error page
+const session = process.env.FAKE_BROWSER_SESSION || ""
+let connected = false
 
 try {
 if (!headless) {
@@ -82,7 +88,12 @@ if (!headless) {
           return Response.json([
             {
               type: "page",
-              url: url || "https://discovery.intern-ai.org.cn/token-plan/home",
+              url:
+                session === "offline" && connected
+                  ? "chrome-error://chromewebdata/"
+                  : session === "none"
+                    ? "https://sso.intern-ai.org.cn/login?redirect=" + encodeURIComponent(url || "https://discovery.intern-ai.org.cn/token-plan/home")
+                    : url || "https://discovery.intern-ai.org.cn/token-plan/home",
               webSocketDebuggerUrl: pageTargetUrl,
             },
           ])
@@ -93,10 +104,14 @@ if (!headless) {
         return new Response("not found", { status: 404 })
       },
       websocket: {
-        open() {},
+        open() {
+          connected = true
+        },
         message(ws, raw) {
           const msg = JSON.parse(String(raw))
-          if (msg.method === "Network.getAllCookies") {
+          if (msg.method === "Network.getAllCookies" && session) {
+            ws.send(JSON.stringify({ id: msg.id, result: { cookies: [] } }))
+          } else if (msg.method === "Network.getAllCookies") {
             ws.send(
               JSON.stringify({
                 id: msg.id,

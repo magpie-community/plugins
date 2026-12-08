@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process"
+import os from "node:os"
 import path from "node:path"
 import { accountEnv, currentHome } from "./account.mjs"
 
@@ -93,7 +94,7 @@ export function childEnv(parent = process.env, extra = {}, platform = process.pl
   const env = {}
   const names = new Map()
   const home = currentHome()
-  for (const source of [parent, extra, home ? accountEnv(home, platform) : null]) {
+  for (const source of [parent, extra, home ? accountEnv(home, platform, { ...parent, ...extra }) : null]) {
     for (const [key, value] of Object.entries(source || {})) {
       if (value === undefined) continue
       // Windows treats env names case-insensitively; keep the caller's PATH.

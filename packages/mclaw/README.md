@@ -41,6 +41,7 @@ MCLAW_CHROME_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 | `blian_qwen38_flash` | Qwen3.8-Flash | 0.18 | 推理；并行工具调用实测 8/8 |
 | `blian_qwen38_max` | Qwen3.8-Max | 1.5 | 推理 |
 | `huoshan_glm_5_3` | GLM-5.3 | 3.5 | 推理 |
+| `moma_glm_5_2` | GLM-5.2 | 8.9 | 推理；登录后以账号实际目录为准 |
 | `blian_qwen37_plus` | Qwen3.7-Plus | 1.5 | 推理 |
 | `blian_qwen36_plus` | Qwen3.6-Plus | 1.0 | |
 | `blian_qwen35_plus` | Qwen3.5-Plus | 0.6 | 多模态 |
@@ -49,11 +50,13 @@ MCLAW_CHROME_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 | `vlm_huoshan_2_0_mini_thinking_vision` | Seed-2.0-Mini | 0.3 | 推理+视觉 |
 | `huoshan_deepseek_v4_1_flash` | DeepSeek-V4.1-Flash | 未知 | 计费表未列出 |
 
-`rate` 是 App 的 tokenRatio 计费倍率（如 flash 0.18×），不是美元价格。上下文/输出上限 App 未暴露，插件按 200k/32k 声明，仅作调度参考，以上游实际判定为准。
+`rate` 是 App 的 tokenRatio 计费倍率（如 flash 0.18×），不是美元价格。Qwen、DeepSeek 和 GLM-5.3 的上下文参考贡献者在 MClaw 的实测结果（约 984K–1.05M）。GLM-5.2 的 1M 和 Seed-2.0 的 262,144 是参考值，尚无 MClaw 精确上限。目录以外的模型默认 200K，输出预算为 32K，实际能提交的输入以上游判定为准。
 
 ## 用量
 
 aitokens 池窗口：总量、已用、剩余与「重置于」。重置于来自消耗明细里的权威 `endTime`（当前周期终点）；vip 会话由插件自动维持（SSO 换票链，`toSourceId 001005`），没有可用会话时不显示重置时间——上游不给周期起止，插件不用别的账号的周期猜。上游报「无效的ApiKey」时插件转成明确的登录失效（401），重新登录即可。
+
+额度耗尽时，上游可能返回 HTTP 200 的 SSE 而不是 HTTP 错误。0.5.6 起，插件将明确的耗尽状态或错误信封转成 `502 quota_exhausted`，保留登录态，供宿主故障切换使用。普通回答里提到“额度已用尽”不会触发切换。检查仅覆盖回答开始前的前 64 KiB / 16 个 SSE 事件；正文、推理或工具调用开始后继续原样透传，不能再改变 HTTP 状态。
 
 ## Options
 

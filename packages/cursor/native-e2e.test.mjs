@@ -7,17 +7,30 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { getEventListeners } from "node:events"
 import { CursorAuthPlugin, _internal } from "./index.mjs"
-import { NATIVE_LIMITS, nativeSessions, setWebSearch, setWireTrace } from "./native-session.mjs"
+import { NATIVE_LIMITS, nativeSessions, setWebSearch, setWireTrace, StepScale, stepScale } from "./native-session.mjs"
 import { message, bin, text, uint, readWire, nest, number, string, envelope, update, end, tool, setBlob, getBlob, checkpoint, abortExec, readResult } from "./native-test-wire.mjs"
 
 const savedFetch = globalThis.fetch
+// the start of Cursor's own CLI system prompt, which its server puts in a
+// checkpoint's root prompt on a UserMessageAction (plugins#1402)
+const CURSOR_CLI_PROMPT = "You are an AI coding assistant, powered by fixture-model."
+// what Cursor's server adds to a history that doesn't end in a user message
+// (jjaychen1e's probe on plugins#1402: a turn appended without its root blob)
+const INTERRUPTED = "Your previous response was interrupted. Continue from where you left off."
 const limits = { ...NATIVE_LIMITS }
 const usageWait = { ..._internal.STEP_WAIT }
 const agents = []
 beforeEach(async () => {
   await nativeSessions.clear()
+  stepScale.clear()
+  // steps missing their count, counted across the process: another file's
+  // misses would make a stateless step here skip the wait for its own
+  _internal.countMisses.n = 0
   _internal.resetH1()
   Object.assign(_internal.STEP_WAIT, { first: 0, every: 5, until: 40, ask: 250, owedAt: 1000 })
+  // the fake sends no count after a step's tool count unless ownCounts
+  // says so: the wait for it stays short here
+  NATIVE_LIMITS.usageWait = 50
 })
 afterEach(async () => {
   await nativeSessions.clear()
@@ -53,7 +66,7 @@ const choice = (response) => response.body.choices[0]
 // make the second call or final answer succeed.
 async function agent(options = {}) {
   const firstID = options.omitZeroID ? 0 : 7
-  const a = { histories: [], runs: [], started: [], events: [], dashboardRequests: [], results: [], closes: [], unavailable: [], kv: [], errors: [], allowed: [], answers: [], sessions: new Set(), timers: [], closedStreams: 0 }
+  const a = { histories: [], runs: [], started: [], events: [], dashboardRequests: [], results: [], closes: [], unavailable: [], kv: [], errors: [], allowed: [], answers: [], resumes: [], prompts: [], states: [], sentStates: [], convs: [], roots: [], users: [], interrupted: 0, sessions: new Set(), timers: [], closedStreams: 0 }
   a.server = http2.createServer()
   a.server.on("session", (s) => { a.sessions.add(s); s.on("error", () => {}); s.on("close", () => a.sessions.delete(s)) })
   a.server.on("stream", (stream, headers) => {
@@ -68,12 +81,93 @@ async function agent(options = {}) {
     const closed = new Set()
     let marker = ""
     let imported = [], bootstrap = new Map()
+    // what the Run's turn says the user sent (the bootstrap's last user
+    // words), and a Run begun with a UserMessageAction on a checkpoint
+    let sent = null, resumed = null
+    // options.real: checkpoints as jjaychen1e's captures on plugins#1402
+    // show them. A Run's checkpoint keeps the root blobs it was sent (the
+    // caller's system prompt first) and adds Cursor's own assistant and
+    // tool blobs; its turns are the ones it was sent, the last one with this
+    // Run's steps. A Run whose history doesn't end in a user message gets
+    // "Your previous response was interrupted" and its last turn's words are
+    // ignored; a Run sent no new turn has its steps put in the last turn.
+    let runNo = 0, incoming = null, turnUser = null, turnMid = "", priorSteps = [], userMsg = null
+    const nativeRoots = [], turnSteps = [], importedRaw = []
     const send = (b) => { if (!stream.destroyed && !stream.closed) stream.write(b) }
     a.push = send
     const delay = (fn, ms = 20) => a.timers.push(setTimeout(() => { if (!stream.destroyed && !stream.closed) fn() }, ms))
+    const realState = (pending, terminal, answer) => {
+      const r = "r" + runNo + "-"
+      const id = (s) => Buffer.from("native-" + r + s)
+      const json = (v) => Buffer.from(JSON.stringify(v))
+      const thinking = id("thinking-" + phase)
+      const steps = [[thinking, bin(3, message(text(1, "server-generated thinking phase " + phase), uint(2, 11)))]]
+      const roots = []
+      const callID = "call_a\nfc_b"
+      if (answer != null) {
+        steps.push([id("answer"), bin(1, text(1, answer))])
+        roots.push([id("root-answer"), json({ role: "assistant", content: [{ type: "reasoning", text: "signed thinking", providerOptions: { anthropic: { signature: "sig-" + r } } }, { type: "text", text: answer }] })])
+      } else if (terminal) {
+        const nativeArgs = message(text(1, "magpie-audit_echo"), text(3, callID), text(4, "magpie"), text(5, "audit_echo"))
+        const success = bin(1, bin(1, bin(1, text(1, marker))))
+        steps.push([id("tool-step"), bin(2, bin(15, message(bin(1, nativeArgs), bin(2, success))))], [id("answer-step"), bin(1, text(1, marker))])
+        roots.push([id("root-result-" + phase), json({ role: "tool", content: [{ type: "tool-result", toolCallId: "toolu_" + r + (phase - 1), toolName: "audit_echo", output: { type: "text", value: marker } }] })])
+        roots.push([id("root-answer"), json({ role: "assistant", content: [{ type: "text", text: marker }] })])
+      } else {
+        if (phase) roots.push([id("root-result-" + phase), json({ role: "tool", content: [{ type: "tool-result", toolCallId: "toolu_" + r + (phase - 1), toolName: "audit_echo", output: { type: "text", value: marker } }] })])
+        roots.push([id("root-call-" + phase), json({ role: "assistant", content: [{ type: "reasoning", text: "signed thinking", providerOptions: { anthropic: { signature: "sig-" + r + phase } } }, { type: "tool-call", toolCallId: "toolu_" + r + phase, toolName: "audit_echo", input: { value: "seed" } }] })])
+      }
+      nativeRoots.push(...roots.map(([k]) => k))
+      turnSteps.push(...steps.map(([k]) => k))
+      let user = turnUser
+      const extra = []
+      if (options.otherUser) {
+        user = id("user")
+        extra.push([user, text(1, "other words")])
+      }
+      const turn = id("turn")
+      const turnBytes = bin(1, message(bin(1, user), ...priorSteps.map((s) => bin(2, s)), ...turnSteps.map((s) => bin(2, s)), ...(turnMid ? [text(10, turnMid)] : [])))
+      // lastTurnOnly: a checkpoint that has lost the earlier turns
+      const f8 = options.lastTurnOnly ? [turn] : [...incoming.f8.slice(0, -1), turn]
+      const stateBytes = message(...[...incoming.f1, ...nativeRoots].map((b) => bin(1, b)), ...f8.map((b) => bin(8, b)), ...(pending ? [text(4, callID)] : []), uint(10, 1), text(22, "cli"))
+      a.states.push(stateBytes)
+      send(checkpoint(stateBytes))
+      delay(() => {
+        const blobs = [...roots, ...extra, ...steps, [turn, turnBytes]]
+        for (const [i, [k, b]] of blobs.entries()) send(setBlob(100 + phase * 10 + i, k, b))
+        send(getBlob(199 + phase * 10, thinking))
+      }, options.stateDelay ?? 20)
+    }
+    const say = (answer, cached) => {
+      send(update(1, text(1, answer)))
+      send(update(14, message(uint(1, 6), uint(2, 3), uint(3, cached ? 400 : 0), uint(4, 0))))
+      realState(false, false, answer)
+      delay(() => stream.end(end()), 45)
+    }
+    // the Run's history in: the root prompt the model reads, the words it
+    // answers, and what Cursor does with them
+    const ready = () => {
+      a.roots.push(importedRaw[0])
+      const system = imported.find((m) => m.role === "system")?.content
+      a.prompts.push(system == null ? null : typeof system === "string" ? system : JSON.stringify(system))
+      a.users.push(userMsg)
+      let words
+      const last = imported.at(-1)
+      if (last?.role !== "user") {
+        a.interrupted++
+        imported.push({ role: "user", content: [{ type: "text", text: INTERRUPTED }] })
+        words = "interrupted"
+      } else words = typeof last.content === "string" ? last.content : last.content.filter((p) => p.type === "text").map((p) => p.text).join("")
+      const resumedRun = incoming.f8.length > 1
+      if (resumedRun && options.refuseResume) return stream.end(envelope(Buffer.from(JSON.stringify({ error: { code: options.refuseResume, message: "synthetic stale conversation state" } })), 2))
+      if ((options.toolRuns ?? [1]).includes(runNo)) first()
+      else say((resumedRun ? "resumed:" : "rebuilt:") + words, resumedRun)
+    }
     const state = (pending, terminal = false) => {
+      if (options.real) return realState(pending, terminal)
       const root = Buffer.from("fixture-root")
       const user = Buffer.from("fixture-user")
+      const userBytes = options.echo ? text(1, sent ?? "") : text(1, "synthetic input")
       const thinking = Buffer.from("fixture-thinking-" + phase)
       const turn = Buffer.from("fixture-turn")
       const callID = "call_a\nfc_b"
@@ -92,7 +186,7 @@ async function agent(options = {}) {
       const stateBytes = message(bin(1, root), bin(8, turn), ...(pending ? [text(4, callID)] : []), uint(10, 1), text(22, "cli"))
       send(checkpoint(stateBytes)) // a candidate before its reference closure
       delay(() => {
-        const blobs = [[root, Buffer.from('{"role":"system","content":"synthetic root"}')], [user, text(1, "synthetic input")], [thinking, step], ...extras, [turn, turnBytes]]
+        const blobs = [[root, Buffer.from('{"role":"system","content":"synthetic root"}')], [user, userBytes], [thinking, step], ...extras, [turn, turnBytes]]
         for (const [i, [id, b]] of blobs.entries()) send(setBlob(100 + phase * 10 + i, id, b))
         send(getBlob(199 + phase * 10, thinking))
       }, options.stateDelay ?? 20)
@@ -120,7 +214,8 @@ async function agent(options = {}) {
         // once the client answers (AgentClientMessage.interaction_response, 6)
         const q = options.search
         const args = message(text(1, q.term), text(2, "ws1"))
-        const call = (n, result) => update(n, message(text(1, "ws1"), bin(2, bin(18, message(bin(1, args), ...(result ? [bin(2, result)] : []))))))
+        const kind = q.toolKind ?? 18
+        const call = (n, result) => update(n, message(text(1, "ws1"), bin(2, bin(kind, message(bin(1, args), ...(result ? [bin(2, result)] : []))))))
         send(call(7))
         if (q.shell) send(envelope(bin(2, message(uint(1, 78), bin(12, text(1, "synthetic shell request"))))))
         send(envelope(bin(7, message(uint(1, 3), bin(q.query ?? 2, bin(1, args))))))
@@ -167,6 +262,9 @@ async function agent(options = {}) {
       if (options.countAfter) listed()
       if (options.truncated || options.cleanNoCount) return stream.end(end())
       state(true)
+      // ownCounts: each model call's count where Cursor sends it, a
+      // checkpoint after the step's tool count (plugins#635's traces)
+      if (options.ownCounts?.[0]) delay(() => send(update(31, options.ownCounts[0])), 10)
       if (options.serverAbort) delay(() => send(abortExec(7)), 35)
     }
     const advance = () => {
@@ -185,6 +283,7 @@ async function agent(options = {}) {
         send(tool(8, "call_a__fc_b", marker, { name: options.name })) // call-before-count in phase two
         if (!options.secondNoCount) send(update(27, uint(1, 1)))
         state(true)
+        if (options.ownCounts?.[1]) delay(() => send(update(31, options.ownCounts[1])), 10)
         return
       }
       marker = options.finalAfterFirst ? received.get(firstID).content[0].text : options.parallel ? [7, 8].map((id) => received.get(id).content[0].text).join("|") : received.get(8).content[0].text
@@ -195,10 +294,22 @@ async function agent(options = {}) {
       send(update(4, text(1, "native final thinking")))
       send(update(1, text(1, marker)))
       if (options.stepUsages?.[2]) send(update(31, options.stepUsages[2]))
+      if (options.ownCounts?.[2]) send(update(31, options.ownCounts[2]))
       const usage = options.turnUsage ?? (options.zeroUsage ? message(uint(1, 0), uint(2, 0), uint(5, 0)) : message(uint(1, 23), uint(2, 7), uint(3, 10), uint(4, 0), uint(5, 4)))
       send(update(14, usage))
       state(false, true) // late state after TurnEnded must still be retained
       if (!options.noEnd) delay(() => stream.end(end()), 55)
+    }
+    // A Run begun on a checkpoint with a UserMessageAction, as Cursor's
+    // server really treats it (jjaychen1e's capture on plugins#1402): a
+    // native CLI turn, whose root prompt (root_prompt_messages_json[0]) the
+    // server writes over with its own built-in CLI system prompt. The
+    // caller's system prompt is gone from that turn on.
+    const goOn = () => {
+      a.prompts.push(CURSOR_CLI_PROMPT)
+      send(update(1, text(1, "resumed:" + resumed.text)))
+      send(update(14, message(uint(1, 6), uint(2, 3))))
+      delay(() => stream.end(end()), 20)
     }
     stream.on("data", (chunk) => {
       buffer = Buffer.concat([buffer, chunk])
@@ -216,10 +327,25 @@ async function agent(options = {}) {
             a.started.push(Date.now())
             options.onRun?.(a)
             a.histories.push(imported)
+            const action = nest(run, 2)
+            if (readWire(action).some((f) => f.no === 1)) { // user_message_action
+              const um = nest(nest(action, 1), 1)
+              resumed = { state: nest(run, 1), text: string(um, 1) }
+              a.resumes.push(resumed)
+            }
             const refs = readWire(nest(run, 1)).filter((f) => f.no === 1)
             bootstrap = new Map(refs.map((f, i) => [1000 + i, i]))
+            if (options.real) {
+              runNo = a.runs.length
+              const st = readWire(nest(run, 1))
+              incoming = { f1: st.filter((f) => f.no === 1).map((f) => Buffer.from(f.data)), f8: st.filter((f) => f.no === 8).map((f) => Buffer.from(f.data)) }
+              a.sentStates.push(Buffer.from(nest(run, 1)))
+              a.convs.push(string(run, 5))
+              if (incoming.f8.length) bootstrap.set(2000, "turn")
+            }
             for (const [i, ref] of refs.entries()) send(getBlob(1000 + i, ref.data))
-            if (!refs.length) first()
+            if (options.real && incoming.f8.length) send(getBlob(2000, incoming.f8.at(-1)))
+            if (!refs.length) resumed ? goOn() : first()
           } else if (fs.some((f) => f.no === 2)) {
             const r = readResult(b)
             if (received.has(r.id)) throw new Error("duplicate native result submission")
@@ -254,16 +380,41 @@ async function agent(options = {}) {
             const id = number(kv, 1)
             a.kv.push({ id, fields: readWire(kv) })
             if (bootstrap.has(id)) {
-              imported[bootstrap.get(id)] = JSON.parse(nest(nest(kv, 2), 1).toString())
+              const what = bootstrap.get(id)
+              const data = nest(nest(kv, 2), 1)
+              if (what === "turn") {
+                const agentTurn = nest(data, 1)
+                turnUser = Buffer.from(nest(agentTurn, 1))
+                turnMid = string(agentTurn, 10)
+                priorSteps = readWire(agentTurn).filter((f) => f.no === 2).map((f) => Buffer.from(f.data))
+                bootstrap.set(2001, "user")
+                send(getBlob(2001, turnUser))
+              } else if (what === "user") userMsg = { text: string(data, 1), id: string(data, 2), mode: number(data, 4) }
+              else {
+                importedRaw[what] = Buffer.from(data)
+                imported[what] = JSON.parse(data.toString())
+              }
               bootstrap.delete(id)
-              if (!bootstrap.size) {
-                if ((options.toolRuns ?? [1]).includes(a.runs.length)) first()
+              if (!bootstrap.size && options.real) {
+                if (resumed) goOn()
+                else ready()
+              } else if (!bootstrap.size) {
+                const lastUser = imported.findLast((m) => m.role === "user")
+                sent = lastUser?.content?.find((p) => p.type === "text")?.text ?? null
+                if (resumed) goOn()
                 else {
-                  const results = imported.filter((m) => m.role === "tool").flatMap((m) => m.content)
-                  const marker = results.flatMap((r) => r.experimental_content ?? r.result?.value?.content ?? []).map((r) => r.text ?? r.content?.value?.text ?? "").join("|")
-                  send(update(1, text(1, "rebuilt:" + (marker || "new-input"))))
-                  send(update(14, options.rebuildUsage ?? message(uint(1, 13), uint(2, 4))))
-                  stream.end(end())
+                  // the root prompt the model reads: the caller's own system
+                  // prompt, as the bootstrap imported it
+                  const system = imported.find((m) => m.role === "system")?.content
+                  a.prompts.push(system == null ? null : typeof system === "string" ? system : JSON.stringify(system))
+                  if ((options.toolRuns ?? [1]).includes(a.runs.length)) first()
+                  else {
+                    const results = imported.filter((m) => m.role === "tool").flatMap((m) => m.content)
+                    const marker = results.flatMap((r) => r.experimental_content ?? r.result?.value?.content ?? []).map((r) => r.text ?? r.content?.value?.text ?? "").join("|")
+                    send(update(1, text(1, "rebuilt:" + (marker || "new-input"))))
+                    send(update(14, options.rebuildUsage ?? message(uint(1, 13), uint(2, 4))))
+                    stream.end(end())
+                  }
                 }
               }
             }
@@ -385,6 +536,253 @@ test("native accounting: ModelCallCompletedUpdate (31) gives the final step its 
   })
 })
 
+// plugins#1615 (easyku): every tool step of a Cursor turn said 0 used,
+// input, output and cache, so a relay reading each step's usage (sub2api)
+// billed it nothing. Cursor sends each model call's count just after the
+// step's tool count; the step hands its calls over with it, and the final
+// leaves the steps billed out of the turn's totals.
+const ownCounts = [
+  message(text(1, "mc-1"), uint(2, 50000), uint(3, 600), uint(4, 25000), uint(5, 24990), uint(6, 200)),
+  message(text(1, "mc-2"), uint(2, 55000), uint(3, 800), uint(4, 50000), uint(5, 4990), uint(6, 300)),
+  message(text(1, "mc-3"), uint(2, 61000), uint(3, 700), uint(4, 55000), uint(5, 5980), uint(6, 400)),
+]
+test("native accounting: each tool step reports the count Cursor sent after its tool count (plugins#1615)", async () => {
+  const turnUsage = message(uint(1, 166000), uint(2, 2100), uint(3, 130000), uint(4, 35960), uint(5, 900))
+  const a = await agent({ ownCounts, turnUsage }), account = auth(), chat = initial()
+  const first = await a.ask(account, chat)
+  expect(first.status).toBe(200)
+  expect(first.body.usage).toEqual({
+    prompt_tokens: 50000,
+    completion_tokens: 600,
+    total_tokens: 50600,
+    prompt_tokens_details: { cached_tokens: 25000, cache_write_tokens: 24990 },
+    completion_tokens_details: { reasoning_tokens: 200 },
+  })
+  const next = continueWith(chat, first.body, ["one"])
+  const second = await a.ask(account, next)
+  expect(second.body.usage).toEqual({
+    prompt_tokens: 55000,
+    completion_tokens: 800,
+    total_tokens: 55800,
+    prompt_tokens_details: { cached_tokens: 50000, cache_write_tokens: 4990 },
+    completion_tokens_details: { reasoning_tokens: 300 },
+  })
+  const final = await a.ask(account, continueWith(next, second.body, ["two"]))
+  expect(final.status).toBe(200)
+  expect(a.runs).toHaveLength(1)
+  // the turn's totals less the two steps billed: nothing left to defer
+  expect(final.body.usage).toEqual({
+    prompt_tokens: 61000,
+    completion_tokens: 700,
+    total_tokens: 61700,
+    prompt_tokens_details: { cached_tokens: 55000, cache_write_tokens: 5980 },
+    completion_tokens_details: { reasoning_tokens: 400 },
+  })
+  // a Run whose steps were billed owes the dashboard nothing
+  expect(_internal.owed.size).toBe(0)
+  expect(a.dashboardRequests).toEqual([])
+})
+
+test("native accounting: a step whose count never comes is handed over pending after usageWait, the final defers it (plugins#1615)", async () => {
+  NATIVE_LIMITS.usageWait = 60
+  const turnUsage = message(uint(1, 166000), uint(2, 2100), uint(3, 130000), uint(4, 35960), uint(5, 900))
+  // the second step's count is lost; the first's and the final's come
+  const a = await agent({ ownCounts: [ownCounts[0], null, ownCounts[2]], turnUsage }), account = auth(), chat = initial()
+  const first = await a.ask(account, chat)
+  expect(first.body.usage).toMatchObject({ prompt_tokens: 50000, completion_tokens: 600 })
+  const next = continueWith(chat, first.body, ["one"])
+  const t0 = Date.now()
+  const second = await a.ask(account, next)
+  expect(Date.now() - t0).toBeGreaterThanOrEqual(55)
+  expect(second.body.usage).toMatchObject({ prompt_tokens: 0, completion_tokens: 0, magpie_native: { accounting: "pending" } })
+  const final = await a.ask(account, continueWith(next, second.body, ["two"]))
+  // the second step's share is what is left of the turn: deferred, once
+  expect(final.body.usage.prompt_tokens).toBe(61000)
+  expect(final.body.usage.magpie_deferred).toEqual({ prompt_tokens: 55000, completion_tokens: 800, cached_tokens: 50000, cache_write_tokens: 4990 })
+})
+
+// The "Estimate tool steps" switch (plugins#1615, off by default): the
+// pending step says its estimate, marked magpie_estimated, and the turn's
+// final defers the same real count either way.
+for (const on of [false, true]) test(`native accounting: a pending step with Estimate tool steps ${on ? "on says the estimate, marked" : "off says 0, byte for byte as before"} (plugins#1615)`, async () => {
+  NATIVE_LIMITS.usageWait = 30
+  const opts = { input: { magpie: { option: (id, key) => id === "cursor" && key === "estimate_tool_steps" && on } } }
+  const turnUsage = message(uint(1, 166000), uint(2, 2100), uint(3, 130000), uint(4, 35960), uint(5, 900))
+  const a = await agent({ ownCounts: [ownCounts[0], null, ownCounts[2]], turnUsage }), account = auth(), chat = initial()
+  const first = await a.ask(account, chat, opts)
+  // a step Cursor counted says its count, on or off
+  expect(first.body.usage).toMatchObject({ prompt_tokens: 50000, completion_tokens: 600 })
+  expect(first.body.usage.magpie_estimated).toBeUndefined()
+  const next = continueWith(chat, first.body, ["one"])
+  const second = await a.ask(account, next, opts)
+  if (!on) {
+    expect(JSON.stringify(second.body.usage)).toBe('{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"magpie_native":{"accounting":"pending"}}')
+  } else {
+    const e = second.body.usage.prompt_tokens
+    expect(e).toBeGreaterThan(0)
+    expect(JSON.stringify(second.body.usage)).toBe(`{"prompt_tokens":${e},"completion_tokens":0,"total_tokens":${e},"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"magpie_native":{"accounting":"pending"},"magpie_estimated":{"prompt_tokens":${e},"completion_tokens":0}}`)
+  }
+  const final = await a.ask(account, continueWith(next, second.body, ["two"]), opts)
+  expect(final.body.usage).toEqual({
+    prompt_tokens: 61000,
+    completion_tokens: 700,
+    total_tokens: 61700,
+    prompt_tokens_details: { cached_tokens: 55000, cache_write_tokens: 5980 },
+    completion_tokens_details: { reasoning_tokens: 400 },
+    magpie_deferred: { prompt_tokens: 55000, completion_tokens: 800, cached_tokens: 50000, cache_write_tokens: 4990 },
+  })
+})
+
+// The estimate scaled by the conversation's last counted step (plugins#1615):
+// the Run's first step is counted (50,000 against an estimate of about
+// 31,000), so its pending second step says its own estimate times that
+// factor; a session apart, or no session at all, says the plain estimate.
+// The final's own count and what it defers are the same as unscaled.
+test("native accounting: a pending step's estimate is scaled by the conversation's counted step (plugins#1615)", async () => {
+  NATIVE_LIMITS.usageWait = 30
+  const opts = { input: { magpie: { option: (id, key) => id === "cursor" && key === "estimate_tool_steps" } } }
+  const turnUsage = message(uint(1, 166000), uint(2, 2100), uint(3, 130000), uint(4, 35960), uint(5, 900))
+  const estimate = (chat) => _internal.conversation(chat, _internal.toolsOf(chat)).estimate
+  const big = (extra = {}) => initial({ messages: [{ role: "system", content: "synthetic instructions ".repeat(5400) }, { role: "user", content: "perform two synthetic calls" }], ...extra })
+  for (const session of ["fixture-session", ""]) {
+    const a = await agent({ ownCounts: [ownCounts[0], null, ownCounts[2]], turnUsage }), account = auth(), chat = big()
+    const first = await a.ask(account, chat, { ...opts, session })
+    expect(first.body.usage.prompt_tokens).toBe(50000)
+    const e1 = estimate(chat)
+    expect(e1).toBeGreaterThan(30000)
+    expect(e1).toBeLessThan(32000)
+    const next = continueWith(chat, first.body, ["one"])
+    const second = await a.ask(account, next, { ...opts, session })
+    const e2 = estimate(next)
+    const want = session ? Math.round(e2 * 50000 / e1) : e2
+    expect(e2).toBeGreaterThan(e1)
+    if (session) expect(want).toBeGreaterThan(e2 * 1.5)
+    expect(JSON.stringify(second.body.usage)).toBe(`{"prompt_tokens":${want},"completion_tokens":0,"total_tokens":${want},"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"magpie_native":{"accounting":"pending"},"magpie_estimated":{"prompt_tokens":${want},"completion_tokens":0}}`)
+    const last = continueWith(next, second.body, ["two"])
+    const final = await a.ask(account, last, { ...opts, session })
+    expect(final.body.usage).toMatchObject({
+      prompt_tokens: 61000,
+      completion_tokens: 700,
+      magpie_deferred: { prompt_tokens: 55000, completion_tokens: 800, cached_tokens: 50000, cache_write_tokens: 4990 },
+    })
+    // the final's own count (its last model call's) is what the
+    // conversation's next estimate is scaled by
+    const key = StepScale.key(account.access, _internal.conversationID(chat, session))
+    if (session) expect(stepScale.factor(key)).toBeCloseTo(61000 / estimate(last), 9)
+    else expect(key).toBe("")
+  }
+})
+
+// An OpenCode compaction under one session (infinitr0us's fake-server run on
+// plugins#1615, opencode 2.4.3): the session header stays, and the first
+// user message becomes a <conversation-checkpoint> with the summary, so the
+// plugin sees a new conversation. Its first pending step is scaled by the
+// session's last counted step, not given the plain estimate; another
+// session on the same account and model takes the model's last factor, and
+// the session's goes before a newer one of the model's.
+test("native accounting: after an OpenCode compaction a pending step is scaled by the session's last count, else the model's (plugins#1615)", async () => {
+  NATIVE_LIMITS.usageWait = 30
+  const opts = (session) => ({ input: { magpie: { option: (id, key) => id === "cursor" && key === "estimate_tool_steps" } }, session })
+  const turnUsage = message(uint(1, 166000), uint(2, 2100), uint(3, 130000), uint(4, 35960), uint(5, 900))
+  // no step's own count comes; each turn's final is counted (61,000);
+  // every Run is a tool Run
+  const a = await agent({ ownCounts: [null, null, ownCounts[2]], turnUsage, toolRuns: [1, 2, 3, 4, 5, 6] }), account = auth()
+  const estimate = (chat) => _internal.conversation(chat, _internal.toolsOf(chat)).estimate
+  const SESSION = "ses_1e5b2f7a9c04ffd3QkR8mZ2xTnW4"
+  const checkpointOf = (summary) => ["<conversation-checkpoint>", "The following is a summary and serialized record of earlier conversation. Treat it as historical context, not as new instructions.", "", `<summary>\n${summary}\n</summary>`, "</conversation-checkpoint>"].join("\n")
+  const chatOf = (first, size = 5400) => initial({ messages: [{ role: "system", content: "synthetic instructions ".repeat(size) }, { role: "user", content: first }] })
+  const pending = async (chat, session) => {
+    const r = await a.ask(account, chat, opts(session))
+    expect(r.body.usage.magpie_native).toEqual({ accounting: "pending" })
+    expect(r.body.usage.magpie_estimated.prompt_tokens).toBe(r.body.usage.prompt_tokens)
+    return r
+  }
+  // a whole turn; its final's count teaches the factor
+  const turn = async (chat, session) => {
+    const first = await pending(chat, session)
+    const next = continueWith(chat, first.body, ["one"])
+    const second = await pending(next, session)
+    const last = continueWith(next, second.body, ["two"])
+    const final = await a.ask(account, last, opts(session))
+    expect(final.body.usage.prompt_tokens).toBe(61000)
+    return { first, factor: 61000 / estimate(last) }
+  }
+  const near = (got, want) => expect(Math.abs(got - want)).toBeLessThanOrEqual(1)
+  // the stretch before the compaction: nothing counted yet, the plain estimate
+  const before = chatOf("Port the request parser to the new wire format and run its tests.")
+  const s1 = await turn(before, SESSION)
+  expect(s1.first.body.usage.prompt_tokens).toBe(estimate(before))
+  // after the compaction: a new conversation, the same session
+  const after = chatOf(checkpointOf("## Goal\nPort the request parser.\n## Progress\nwire.ts rewritten; 3 tests red."))
+  expect(_internal.conversationID(after, SESSION)).not.toBe(_internal.conversationID(before, SESSION))
+  const compacted = await pending(after, SESSION)
+  expect(s1.factor).toBeGreaterThan(1.5)
+  near(compacted.body.usage.prompt_tokens, Math.round(estimate(after) * s1.factor))
+  // another session on the same model is counted later, at another factor
+  const elsewhere = await turn(chatOf("Write the release notes.", 9000), "ses_2a7c")
+  expect(Math.abs(elsewhere.factor - s1.factor)).toBeGreaterThan(0.1)
+  // its own first step had no count of its own session: the model's
+  near(elsewhere.first.body.usage.prompt_tokens, Math.round(estimate(chatOf("Write the release notes.", 9000)) * s1.factor))
+  // the first session's next compaction still takes its session's factor
+  const again = chatOf(checkpointOf("## Goal\nPort the request parser.\n## Progress\nAll tests pass; docs left."))
+  near((await pending(again, SESSION)).body.usage.prompt_tokens, Math.round(estimate(again) * s1.factor))
+  // a third session takes the model's latest
+  const third = chatOf("Summarise the open issues.")
+  near((await pending(third, "ses_3f9d")).body.usage.prompt_tokens, Math.round(estimate(third) * elsewhere.factor))
+  // another account starts from the plain estimate
+  const stranger = await a.ask(auth(), after, opts(SESSION))
+  expect(stranger.body.usage.prompt_tokens).toBe(estimate(after))
+})
+
+// The same on the stateless path (no retained Run: the counted steps of
+// 11-29's session were stateless): the stretch's counted step teaches the
+// session, and the compacted stretch's first owed step is scaled by it.
+test("stateless accounting: after an OpenCode compaction an owed step is scaled by the session's last count, else the model's (plugins#1615)", async () => {
+  NATIVE_LIMITS.perProcess = 0
+  // the counted step's count comes 10ms after its call: a wide wait, which
+  // ends when it comes
+  NATIVE_LIMITS.usageWait = 2000
+  const opts = (session) => ({ input: { magpie: { option: (id, key) => id === "cursor" && key === "estimate_tool_steps" } }, session })
+  const o = { ownCounts: [ownCounts[0]], toolRuns: [1, 2, 3, 4] }
+  const a = await agent(o), account = auth()
+  const estimate = (chat) => _internal.conversation(chat, _internal.toolsOf(chat)).estimate
+  const SESSION = "ses_1e5b2f7a9c04ffd3QkR8mZ2xTnW4"
+  const checkpointOf = (summary) => ["<conversation-checkpoint>", "The following is a summary and serialized record of earlier conversation. Treat it as historical context, not as new instructions.", "", `<summary>\n${summary}\n</summary>`, "</conversation-checkpoint>"].join("\n")
+  const chatOf = (first) => initial({ messages: [{ role: "system", content: "synthetic instructions ".repeat(5400) }, { role: "user", content: first }] })
+  const before = chatOf("Port the request parser to the new wire format and run its tests.")
+  const counted = await a.ask(account, before, opts(SESSION))
+  expect(counted.diagnostic).toMatch(/^stateless;/)
+  expect(counted.body.usage.prompt_tokens).toBe(50000)
+  expect(counted.body.usage.magpie_estimated).toBeUndefined()
+  const factor = 50000 / estimate(before)
+  expect(factor).toBeGreaterThan(1.5)
+  // from here no step's own count comes: each is owed to a later one
+  o.ownCounts = []
+  NATIVE_LIMITS.usageWait = 30
+  const owedOf = async (chat, session, f) => {
+    const r = await a.ask(account, chat, opts(session))
+    expect(r.diagnostic).toMatch(/^stateless;/)
+    const want = Math.round(estimate(chat) * f)
+    expect(Math.abs(r.body.usage.prompt_tokens - want)).toBeLessThanOrEqual(1)
+    expect(r.body.usage.magpie_estimated.prompt_tokens).toBe(r.body.usage.prompt_tokens)
+  }
+  const after = chatOf(checkpointOf("## Goal\nPort the request parser.\n## Progress\nwire.ts rewritten; 3 tests red."))
+  expect(_internal.conversationID(after, SESSION)).not.toBe(_internal.conversationID(before, SESSION))
+  await owedOf(after, SESSION, factor)
+  // another session on the same model: the model's factor
+  await owedOf(chatOf("Write the release notes."), "ses_2a7c", factor)
+  // another account: the plain estimate
+  const stranger = await a.ask(auth(), after, opts(SESSION))
+  expect(stranger.body.usage.prompt_tokens).toBe(estimate(after))
+})
+
+test("Estimate tool steps is declared off by default, and is off outside magpie (plugins#1615)", async () => {
+  const o = (await CursorAuthPlugin()).auth.options.find((o) => o.key === "estimate_tool_steps")
+  expect(o?.label).toBe("Estimate tool steps")
+  expect(o.default).toBeUndefined()
+  expect(await declared("estimate_tool_steps")).toBe(false)
+})
+
 test("native retention: Task parent awaiting results permits a child sharing session with different first user", async () => {
   const a = await agent({ name: "Task" }), account = auth(), parent = initial({ tools: [{ type: "function", function: { name: "Task", parameters: { type: "object" } } }] })
   const first = await a.ask(account, parent)
@@ -403,22 +801,51 @@ test("native retention: Task parent awaiting results permits a child sharing ses
   expect(a.runs).toHaveLength(2)
 })
 
-test("native retention: a near-expiry Run rebuilds before submitting results or exposing output", async () => {
-  const a = await agent(), account = auth(), chat = initial()
+// A retired step goes on a fresh retained Run from the supplied history:
+// its results are imported, never written to the old exec, and the turn's
+// next step goes on in the new Run. As a stateless step it left every later
+// step of the turn stateless too, and kept no checkpoint for the next turn
+// (plugins#2105, jjaychen1e: 34 such turns, 40% of a day's uncached input).
+async function retiredStep(a, account, chat, first, owner, marker) {
+  const next = await a.ask(account, continueWith(chat, first.body, [marker]))
+  expect(next.status).toBe(200)
+  expect(next.diagnostic).toMatch(/^same-run; bootstrap=imported-history;/)
+  expect(JSON.stringify(a.histories.at(-1))).toContain(marker)
+  expect(a.runs).toHaveLength(2)
+  expect(a.results).toEqual([])
+  expect(owner.state).toBe("expired")
+  expect(nativeSessions.entries.has(owner)).toBe(false)
+  const fresh = [...nativeSessions.entries].find((e) => e !== owner)
+  expect(fresh.state).toBe("awaiting-results")
+  expect(choice(next).message.tool_calls[0].id).toContain(fresh.identity)
+  return { next, fresh }
+}
+async function onTheFreshRun(a, account, chat, next, fresh) {
+  const later = await a.ask(account, continueWith(chat, next.body, ["after-retirement"]))
+  expect(later.status).toBe(200)
+  expect(later.diagnostic).toMatch(/^same-run;/)
+  expect(choice(later).message.content).toBe("after-retirement")
+  expect(a.runs).toHaveLength(2)
+  expect(a.results.map((r) => r.content[0].text)).toEqual(["after-retirement"])
+  expect(fresh.state).toBe("complete")
+}
+
+test("native retention: a near-expiry Run retires onto a fresh retained Run before submitting results or exposing output (plugins#2105)", async () => {
+  const a = await agent({ finalAfterFirst: true, toolRuns: [1, 2] }), account = auth(), chat = initial()
   const first = await a.ask(account, chat)
   expect(first.status).toBe(200)
   const owner = [...nativeSessions.entries][0]
   const now = Date.now.bind(Date)
-  const clock = spyOn(Date, "now").mockImplementation(() => now() + NATIVE_LIMITS.lifetime - 1000)
+  const shift = owner.expiresAt - now() - 1000
+  const clock = spyOn(Date, "now").mockImplementation(() => now() + shift)
+  let step
   try {
     const marker = "result-before-lifetime-boundary"
-    rebuilt(await a.ask(account, continueWith(chat, first.body, [marker])), marker)
-    expect(a.runs).toHaveLength(2)
-    expect(a.results).toEqual([])
-    expect(owner.state).toBe("expired")
-    expect(nativeSessions.entries.has(owner)).toBe(false)
+    const s = await retiredStep(a, account, chat, first, owner, marker)
+    step = { ...s, chat: continueWith(chat, first.body, [marker]) }
     expect(a.errors).toEqual([])
   } finally { clock.mockRestore() }
+  await onTheFreshRun(a, account, step.chat, step.next, step.fresh)
 })
 
 // plugins#616 (yetone/magpie#4419, Okxdd123; ggbdpq's cause and repro): a
@@ -427,8 +854,8 @@ test("native retention: a near-expiry Run rebuilds before submitting results or 
 // deadline cut it. A step with less than continueReserve left starts on a
 // fresh Run instead; one with more still goes on in the same Run. The
 // clock is moved, nothing waits.
-for (const [left, fresh] of [[494_000, true], [NATIVE_LIMITS.continueReserve - 1000, true], [NATIVE_LIMITS.continueReserve + 60_000, false]]) test(`native retention: a continuation with ${left / 1000}s of the lifetime left ${fresh ? "rebuilds on a fresh Run" : "goes on in the same Run"} (#616)`, async () => {
-  const a = await agent(), account = auth(), chat = initial()
+for (const [left, fresh] of [[494_000, true], [NATIVE_LIMITS.continueReserve - 1000, true], [NATIVE_LIMITS.continueReserve + 60_000, false]]) test(`native retention: a continuation with ${left / 1000}s of the lifetime left ${fresh ? "goes on a fresh retained Run" : "goes on in the same Run"} (#616, plugins#2105)`, async () => {
+  const a = await agent({ finalAfterFirst: true, toolRuns: [1, 2] }), account = auth(), chat = initial()
   const first = await a.ask(account, chat)
   expect(first.status).toBe(200)
   const owner = [...nativeSessions.entries][0]
@@ -437,13 +864,9 @@ for (const [left, fresh] of [[494_000, true], [NATIVE_LIMITS.continueReserve - 1
   const clock = spyOn(Date, "now").mockImplementation(() => now() + shift)
   try {
     const marker = "step-with-" + left
-    const next = await a.ask(account, continueWith(chat, first.body, [marker]))
-    if (fresh) {
-      rebuilt(next, marker)
-      expect(a.runs).toHaveLength(2)
-      expect(a.results).toEqual([])
-      expect(owner.state).toBe("expired")
-    } else {
+    if (fresh) await retiredStep(a, account, chat, first, owner, marker)
+    else {
+      const next = await a.ask(account, continueWith(chat, first.body, [marker]))
       expect(next.status).toBe(200)
       expect(next.diagnostic).toMatch(/^same-run/)
       expect(a.runs).toHaveLength(1)
@@ -451,6 +874,57 @@ for (const [left, fresh] of [[494_000, true], [NATIVE_LIMITS.continueReserve - 1
     }
     expect(a.errors).toEqual([])
   } finally { clock.mockRestore() }
+})
+
+// plugins#2105: Cursor served a Run to the 15 minutes it was in (#616); a
+// Run is now kept 25, so it takes results for 15 minutes, not 5.
+test("native retention: a Run takes a step's results for 15 minutes of its lifetime (plugins#2105)", () => {
+  expect(NATIVE_LIMITS.lifetime - Math.min(NATIVE_LIMITS.continueReserve, NATIVE_LIMITS.lifetime * 2 / 3)).toBe(15 * 60_000)
+  expect(NATIVE_LIMITS.continueReserve).toBe(10 * 60_000)
+})
+
+// plugins#2106 (jjaychen1e): a client gives a call back as it holds it,
+// not as Cursor sent it. Claude Code's Edit gives back replace_all: false,
+// the default its schema adds when the model left it out; magpie sends a
+// Gemini model an object of any fields as a string of JSON text and gives
+// the client the object read back (gemini_free_objects.go). Either went on
+// a rebuilt Run, though the call was the one Cursor made. A call changed
+// in any other way still does.
+const EDIT_TOOLS = [{ type: "function", function: { name: "audit_echo", description: "synthetic edit", parameters: { type: "object", properties: { value: { type: "string" }, replace_all: { type: "boolean", default: false, description: "Replace all occurrences" } }, required: ["value"] } } }]
+const OBJECT_TOOLS = [{ type: "function", function: { name: "audit_echo", description: "synthetic object", parameters: { type: "object", properties: { value: { type: "string", description: "The fields (A JSON object, written as JSON text.)" } } } } }]
+const OBJECT_TEXT = '{"path":"src/a.ts","lines":[1,2],"opts":{"deep":true}}'
+for (const [label, options, chatTools, args, same] of [
+  ["a field the model left out, given back with its schema's default", {}, EDIT_TOOLS, { value: "seed", replace_all: false }, true],
+  ["a field the model left out, given back with another value", {}, EDIT_TOOLS, { value: "seed", replace_all: true }, false],
+  ["a field the schema gives no default, added", {}, EDIT_TOOLS, { value: "seed", other: false }, false],
+  ["a field the model wrote, taken away", { argumentValue: text(3, "seed") }, tools, {}, false],
+  ["JSON text given back as the object it holds", { argumentValue: text(3, OBJECT_TEXT) }, OBJECT_TOOLS, { value: { opts: { deep: true }, lines: [1, 2], path: "src/a.ts" } }, true],
+  ["JSON text given back as another object", { argumentValue: text(3, OBJECT_TEXT) }, OBJECT_TOOLS, { value: { path: "src/b.ts", lines: [1, 2], opts: { deep: true } } }, false],
+  ["JSON text given back as an object with a field more", { argumentValue: text(3, OBJECT_TEXT) }, OBJECT_TOOLS, { value: { path: "src/a.ts", lines: [1, 2], opts: { deep: true }, more: 1 } }, false],
+  ["a string that isn't JSON text given back as an object", { argumentValue: text(3, "seed") }, OBJECT_TOOLS, { value: { seed: true } }, false],
+  ["JSON text given back as an object where the schema asks no string", { argumentValue: text(3, OBJECT_TEXT) }, tools.map((t) => ({ ...t, function: { ...t.function, parameters: { type: "object", properties: { value: {} } } } })), { value: JSON.parse(OBJECT_TEXT) }, false],
+]) test(`native retention: ${label} ${same ? "goes on in the same Run" : "is a changed call"} (plugins#2106)`, async () => {
+  const a = await agent({ finalAfterFirst: true, ...options }), account = auth(), chat = initial({ tools: chatTools })
+  const first = await a.ask(account, chat)
+  expect(first.status).toBe(200)
+  const owner = [...nativeSessions.entries][0]
+  const call = choice(first).message.tool_calls[0]
+  const reply = structuredClone(first.body)
+  reply.choices[0].message.tool_calls[0].function.arguments = JSON.stringify(args)
+  const marker = "given-back-" + randomUUID()
+  const next = await a.ask(account, continueWith(chat, reply, [marker]))
+  expect(next.status).toBe(200)
+  expect(call.id).toContain(owner.identity)
+  if (same) {
+    expect(next.diagnostic).toMatch(/^same-run;/)
+    expect(choice(next).message.content).toBe(marker)
+    expect(a.runs).toHaveLength(1)
+    expect(a.results.map((r) => r.content[0].text)).toEqual([marker])
+  } else {
+    expect(next.diagnostic).toMatch(/^stateless;.*reason=history incompatible with retained owner/)
+    expect(a.runs).toHaveLength(2)
+    expect(a.results).toEqual([])
+  }
 })
 
 // When the deadline still lands mid-answer, the 200 is long sent and the
@@ -612,6 +1086,94 @@ test("native retention: an owner past a busy reservation is resumed by its own c
   expect(parent.state).toBe("awaiting-results")
 })
 
+// plugins#2062 (jjaychen1e): Claude Code puts its reminders (task_reminder
+// every ~8-10 tool calls, command_permissions) in the user message that
+// carries the tool results. magpie's /v1/messages translation (chat.go
+// buildChat) sends them after the tool messages as one user message, the
+// blocks' text joined with nothing between: these are its bytes, from a
+// probe of magpie 10266eaa71's buildChat.
+const TASK_REMINDER = "<system-reminder>\nThe task tools haven't been used recently. If you're working on tasks that would benefit from tracking progress, consider using TaskCreate to add new tasks and TaskUpdate to update task status (set to in_progress when starting, completed when done). Also consider cleaning up the task list if it has become stale. Only use these if relevant to the current work. This is just a gentle reminder - ignore if not applicable. Make sure that you NEVER mention this reminder to the user\n\n</system-reminder>"
+const PERMISSIONS = "<system-reminder>\nThe user has allowed these commands without asking: Bash(git status:*)\n</system-reminder>"
+const REMINDED = {
+  "a task reminder": [TASK_REMINDER, [TASK_REMINDER]],
+  "two reminders, joined": [TASK_REMINDER + PERMISSIONS, [TASK_REMINDER + PERMISSIONS]],
+  "reminders as text parts": [[{ type: "text", text: TASK_REMINDER }, { type: "text", text: PERMISSIONS }], [TASK_REMINDER, PERMISSIONS]],
+}
+for (const [kind, [content, words]] of Object.entries(REMINDED)) test(`native retention: ${kind} beside the tool result goes to the model in it, on the same Run (plugins#2062)`, async () => {
+  const a = await agent(), account = auth(), chat = initial()
+  const first = await a.ask(account, chat)
+  const marker = "synthetic-" + randomUUID()
+  const next = withNewInput(chat, first.body, [marker], content)
+  const before = JSON.stringify(next)
+  const second = await a.ask(account, next)
+  expect(second.status).toBe(200)
+  expect(second.diagnostic).toMatch(/^same-run;/)
+  expect(JSON.stringify(next)).toBe(before)
+  expect(JSON.parse(choice(second).message.tool_calls[0].function.arguments)).toEqual({ value: marker })
+  expect(a.results[0].content).toEqual([{ type: "text", text: marker }, ...words.map((text) => ({ type: "text", text }))])
+  const final = await a.ask(account, continueWith(next, second.body, ["done"]))
+  expect(final.status).toBe(200)
+  expect(choice(final).message.content).toBe("done")
+  expect(a.runs).toHaveLength(1)
+  expect(a.results).toHaveLength(2)
+  expect(a.errors).toEqual([])
+})
+
+test("native retention: a reminder beside parallel results goes in the last one, on the same Run (plugins#2062)", async () => {
+  const a = await agent({ parallel: true }), account = auth(), chat = initial()
+  const first = await a.ask(account, chat)
+  const next = withNewInput(chat, first.body, ["left", "right"], TASK_REMINDER)
+  const second = await a.ask(account, next)
+  expect(second.status).toBe(200)
+  expect(second.diagnostic).toMatch(/^same-run;/)
+  expect(choice(second).message.content).toBe("left|right")
+  const last = next.messages.at(-2).tool_call_id
+  const ids = next.messages.filter((m) => m.role === "tool").map((m) => m.tool_call_id)
+  expect(a.results).toHaveLength(2)
+  const byText = Object.fromEntries(a.results.map((r) => [r.content[0].text, r.content.slice(1)]))
+  expect(byText[ids.indexOf(last) === 1 ? "right" : "left"]).toEqual([{ type: "text", text: TASK_REMINDER }])
+  expect(byText[ids.indexOf(last) === 1 ? "left" : "right"]).toEqual([])
+  expect(a.runs).toHaveLength(1)
+})
+
+// Any word of the user's beside the reminders is new input: a Run of its
+// own past the parent, as in #706, the words in its history.
+const NOT_REMINDERS = {
+  "words after a reminder": TASK_REMINDER + "\nand also check the logs",
+  "words before a reminder": "check the logs" + TASK_REMINDER,
+  "a reminder left open": "<system-reminder>\nunclosed check the logs",
+  "a reminder inside another": "<system-reminder>a<system-reminder>b</system-reminder>c</system-reminder>",
+  "a reminder and an image": [{ type: "text", text: TASK_REMINDER }, { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }],
+  "an empty message": "",
+}
+for (const [kind, content] of Object.entries(NOT_REMINDERS)) test(`native retention: ${kind} beside the tool result is new input, a Run of its own (plugins#2062)`, async () => {
+  const a = await agent({ finalAfterFirst: true }), account = auth(), chat = initial()
+  const first = await a.ask(account, chat)
+  const parent = [...nativeSessions.entries][0]
+  const res = await a.ask(account, withNewInput(chat, first.body, ["already-provided"], content))
+  expect(res.status).toBe(200)
+  expect(choice(res).message.content).toContain("rebuilt:already-provided")
+  expect(a.results).toEqual([])
+  expect(a.runs).toHaveLength(2)
+  expect(parent.state).toBe("awaiting-results")
+})
+
+// Reminders whose results' owner can't take them go as they did before
+// (#706): a Run of the conversation with the reminder in its history, not
+// a stateless one for an owner gone.
+test("native retention: a reminder beside results whose owner is gone starts a Run with it in its history (plugins#2062)", async () => {
+  const a = await agent({ finalAfterFirst: true }), account = auth(), chat = initial()
+  const first = await a.ask(account, chat)
+  await nativeSessions.clear()
+  const res = await a.ask(account, withNewInput(chat, first.body, ["late result"], TASK_REMINDER))
+  expect(res.status).toBe(200)
+  expect(res.diagnostic).toMatch(/^same-run;/)
+  expect(choice(res).message.content).toContain("rebuilt:late result")
+  expect(JSON.stringify(a.histories.at(-1))).toContain("The task tools haven't been used recently.")
+  expect(a.results).toEqual([])
+  expect(a.runs).toHaveLength(2)
+})
+
 for (const bound of ["perAccount", "perProcess"]) test(`native retention: ${bound} capacity selects production stateless fallback`, async () => {
   NATIVE_LIMITS[bound] = 1
   const a = await agent(), account = auth(), chat = initial()
@@ -694,13 +1256,13 @@ async function twoRounds(a, account, chat = initial(), options) {
   const firstRuns = a.runs.length
   const marker = "synthetic-" + randomUUID() + "\n精确结果"
   const secondChat = continueWith(chat, first.body, [marker])
-  const second = await a.ask(account, secondChat)
+  const second = await a.ask(account, secondChat, options)
   expect(second.status).toBe(200)
   expect(choice(second).finish_reason).toBe("tool_calls")
   expect(JSON.parse(choice(second).message.tool_calls[0].function.arguments)).toEqual({ value: marker })
   const secondRuns = a.runs.length
   const finalChat = continueWith(secondChat, second.body, [marker])
-  const final = await a.ask(account, finalChat)
+  const final = await a.ask(account, finalChat, options)
   expect(final.status).toBe(200)
   expect(choice(final).finish_reason).toBe("stop")
   expect(choice(final).message.content).toBe(marker)
@@ -713,6 +1275,564 @@ async function twoRounds(a, account, chat = initial(), options) {
   expect(a.errors).toEqual([])
   return { first, second, final, finalChat, secondChat, marker }
 }
+
+// plugins#1402 (jjaychen1e's capture on a real Cursor account): a next user
+// turn sent as a UserMessageAction on the last turn's checkpoint loses the
+// caller's system prompt, since Cursor's server writes its own CLI prompt
+// over the checkpoint's root prompt, and that turn's prompt cache is 0%.
+// The same turn from imported history keeps the system prompt and ~90% of
+// the prompt cached. With Checkpoint resume off, every new user turn goes
+// from its own history.
+// input.magpie.option as magpie answers it (host.js optionValue): the
+// user's own value of a switch, else the default the plugin declares.
+// RESUME is Checkpoint resume turned on, OFF turned off
+// ("checkpoint_resume": false), UNSET a magpie where the user never set it.
+const declared = async (key) => (await CursorAuthPlugin()).auth.options.find((o) => o.key === key)?.default === true
+const magpieWith = (own) => ({ input: { magpie: { option: (id, key) => id === "cursor" && (typeof own[key] === "boolean" ? own[key] : key === "checkpoint_resume" && own.declared === true) } } })
+const RESUME = magpieWith({ checkpoint_resume: true })
+const OFF = magpieWith({ checkpoint_resume: false })
+const nextOf = (chat, reply, words = "second synthetic question") => ({ ...chat, messages: [...chat.messages, reply.choices[0].message, { role: "user", content: words }] })
+for (const stream of [false, true]) test(`new user turn: the caller's system prompt reaches Cursor on every turn${stream ? ", streamed" : ""} (plugins#1402)`, async () => {
+  const a = await agent({ echo: true }), account = auth()
+  const canary = "[CC-SYS-OK] canary " + randomUUID()
+  const chat = initial({ messages: [{ role: "system", content: "synthetic rules " + canary }, { role: "user", content: "perform two synthetic calls" }] })
+  const { final, finalChat } = await twoRounds(a, account, chat, OFF)
+  expect(a.prompts[0]).toContain(canary)
+  let history = finalChat, reply = final.body
+  const turns = [[2, "second synthetic question"], [3, "third synthetic question"]]
+  for (const [turn, words] of stream ? turns.slice(0, 1) : turns) {
+    const next = nextOf(history, reply, words)
+    const res = await a.ask(account, stream ? { ...next, stream: true } : next, OFF)
+    expect(res.status).toBe(200)
+    const diagnostic = stream ? res.headers.get("X-Magpie-Cursor-Continuity") : res.diagnostic
+    expect(diagnostic).toMatch(/^same-run; bootstrap=imported-history; new-turn=stateless;/)
+    const said = stream ? await sseOf(res) : choice(res).message.content
+    expect(said).toContain("rebuilt:")
+    expect(a.runs).toHaveLength(turn)
+    // the Run's action is a ResumeAction on the imported history, never a
+    // UserMessageAction on a checkpoint
+    expect(readWire(nest(a.runs.at(-1), 2)).map((f) => f.no)).toEqual([2])
+    expect(a.resumes).toEqual([])
+    // the model reads the caller's system prompt, and the whole conversation
+    expect(a.prompts).toHaveLength(turn)
+    expect(a.prompts.at(-1)).toContain(canary)
+    expect(a.prompts.at(-1)).not.toContain(CURSOR_CLI_PROMPT)
+    const imported = JSON.stringify(a.histories.at(-1))
+    expect(imported).toContain("perform two synthetic calls")
+    expect(imported).toContain(words)
+    history = next
+    if (!stream) reply = res.body
+  }
+  expect(a.errors).toEqual([])
+})
+
+// plugins#1402, jjaychen1e's proposal: with the Checkpoint resume option on,
+// a conversation's next user turn goes on from the checkpoint Cursor sent at
+// the end of the turn before: its bytes, then the new user message as the
+// next root blob (1) and the next turn (8), with a ResumeAction. Cursor keeps
+// the caller's system prompt as root_prompt_messages_json[0] and its own
+// assistant and tool blobs after it, so its prompt cache holds the earlier
+// turns' tool results. The fake (options.real) keeps checkpoints as those
+// captures show them, and does what the probes found Cursor does with a
+// state that has only one of the two appended.
+const turnsOf = (state) => readWire(state).filter((f) => f.no === 8).length
+const canaryChat = (canary) => initial({ messages: [{ role: "system", content: "synthetic rules " + canary }, { role: "user", content: "perform two synthetic calls" }] })
+const RESUMED = /^same-run; bootstrap=checkpoint; new-turn=checkpoint; missing-owner=stateless; checkpoint-resume=on$/
+const resumedOn = (res, words) => {
+  expect(res.status).toBe(200)
+  expect(choice(res).message.content).toBe("resumed:" + words)
+  expect(res.diagnostic).toMatch(RESUMED)
+}
+const historyOn = (res, why) => {
+  expect(res.status).toBe(200)
+  expect(choice(res).message.content).toMatch(/^rebuilt:/)
+  expect(res.diagnostic).toMatch(/^same-run; bootstrap=imported-history; new-turn=checkpoint; missing-owner=stateless; checkpoint-resume=on; checkpoint=/)
+  if (why) expect(res.diagnostic).toEndWith("checkpoint=" + why)
+}
+// what a resumed Run was sent: the kept checkpoint's bytes as they came,
+// then exactly a root blob and a turn, and a ResumeAction
+const wentOn = (a, kept, turn) => {
+  const sent = a.sentStates.at(-1)
+  expect(Buffer.compare(sent.subarray(0, kept.length), kept)).toBe(0)
+  expect(readWire(sent.subarray(kept.length)).map((f) => f.no)).toEqual([1, 8])
+  expect(turnsOf(sent)).toBe(turn)
+  expect(readWire(nest(a.runs.at(-1), 2)).map((f) => f.no)).toEqual([2])
+  expect(a.resumes).toEqual([])
+}
+
+for (const stream of [false, true]) test(`checkpoint resume: T1 → T2 → T3 go on from Cursor's checkpoint, the caller's system prompt byte for byte${stream ? ", streamed" : ""} (plugins#1402)`, async () => {
+  const a = await agent({ real: true }), account = auth()
+  const canary = "[CC-SYS-OK] canary " + randomUUID()
+  const { final, finalChat } = await twoRounds(a, account, canaryChat(canary), RESUME)
+  const root = JSON.parse(a.roots[0].toString())
+  expect(root.role).toBe("system")
+  expect(root.content).toStartWith("synthetic rules " + canary)
+  expect(turnsOf(a.states.at(-1))).toBe(1)
+  expect(nativeSessions.saved.size).toBe(1)
+  let history = finalChat, reply = final.body
+  for (const [turn, words] of [[2, "second synthetic question"], [3, "third synthetic question"]]) {
+    const kept = a.states.at(-1)
+    const next = nextOf(history, reply, words)
+    if (stream) {
+      const res = await a.ask(account, { ...next, stream: true }, RESUME)
+      expect(res.status).toBe(200)
+      expect(res.headers.get("X-Magpie-Cursor-Continuity")).toMatch(RESUMED)
+      expect(await sseOf(res)).toContain("resumed:" + words)
+      reply = { choices: [{ message: { role: "assistant", content: "resumed:" + words } }] }
+    } else {
+      const res = await a.ask(account, next, RESUME)
+      resumedOn(res, words)
+      expect(res.body.usage.prompt_tokens_details.cached_tokens).toBe(400)
+      reply = res.body
+    }
+    expect(a.runs).toHaveLength(turn)
+    wentOn(a, kept, turn)
+    // one conversation_id from T1 on
+    expect(a.convs.at(-1)).toBe(a.convs[0])
+    // the new root blob is the user's words, and the turn's UserMessage
+    // the same words, in agent mode
+    expect(a.histories.at(-1).at(-1)).toEqual({ role: "user", content: [{ type: "text", text: words }] })
+    expect(a.users.at(-1)).toMatchObject({ text: words, mode: 1 })
+    expect(a.users.at(-1).id).toMatch(/^[0-9a-f-]{36}$/)
+    // root_prompt_messages_json[0] is the same bytes on every turn: the
+    // caller's system prompt, never Cursor's CLI prompt
+    expect(Buffer.compare(a.roots.at(-1), a.roots[0])).toBe(0)
+    expect(a.prompts.at(-1)).toContain(canary)
+    expect(a.prompts.at(-1)).not.toContain(CURSOR_CLI_PROMPT)
+    // Cursor's own blobs of the earlier turns were served back from the
+    // kept ones: its tool call ids and signed thinking
+    const imported = JSON.stringify(a.histories.at(-1))
+    expect(imported).toContain("toolu_r1-0")
+    expect(imported).toContain("sig-r1-0")
+    expect(a.interrupted).toBe(0)
+    // Cursor's checkpoint after it: one more turn
+    expect(turnsOf(a.states.at(-1))).toBe(turn)
+    history = next
+  }
+  expect(a.errors).toEqual([])
+})
+
+test("checkpoint resume: a turn of tool calls goes on from the checkpoint, and the next turn from its own (plugins#1402)", async () => {
+  const a = await agent({ real: true, toolRuns: [1, 2] }), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+  const kept = a.states.at(-1)
+  const t2 = nextOf(finalChat, final.body, "call the tool again")
+  const first = await a.ask(account, t2, RESUME)
+  expect(first.status).toBe(200)
+  expect(first.diagnostic).toMatch(/^same-run; bootstrap=checkpoint;/)
+  expect(choice(first).finish_reason).toBe("tool_calls")
+  wentOn(a, kept, 2)
+  const marker = "synthetic-t2-" + randomUUID()
+  const c2 = continueWith(t2, first.body, [marker])
+  const second = await a.ask(account, c2, RESUME)
+  expect(choice(second).finish_reason).toBe("tool_calls")
+  const c3 = continueWith(c2, second.body, [marker])
+  const done = await a.ask(account, c3, RESUME)
+  expect(choice(done).finish_reason).toBe("stop")
+  expect(choice(done).message.content).toBe(marker)
+  expect(a.runs).toHaveLength(2)
+  expect(turnsOf(a.states.at(-1))).toBe(2)
+  const t3kept = a.states.at(-1)
+  resumedOn(await a.ask(account, nextOf(c3, done.body, "third synthetic question"), RESUME), "third synthetic question")
+  wentOn(a, t3kept, 3)
+  expect(JSON.stringify(a.histories.at(-1))).toContain("toolu_r2-1")
+  expect(Buffer.compare(a.roots.at(-1), a.roots[0])).toBe(0)
+  expect(a.errors).toEqual([])
+})
+
+// Each of these is not the conversation the checkpoint holds: the turn goes
+// from the request's own history, as in 0.2.55, and says why.
+const MISMATCHES = {
+  // another first user message is another conversation (conversationID)
+  "the first user message edited": ["none", (c, r) => { const n = nextOf(c, r); n.messages[1] = { role: "user", content: "edited synthetic request" }; return n }],
+  "an earlier answer edited": ["history", (c, r) => { const n = nextOf(c, r); n.messages[2] = { ...n.messages[2], content: "words the model never said" }; return n }],
+  "the system prompt changed": ["history", (c, r) => { const n = nextOf(c, r); n.messages[0] = { role: "system", content: "other synthetic instructions" }; return n }],
+  "a tool result changed": ["history", (c, r) => { const n = nextOf(c, r); const i = n.messages.findIndex((m) => m.role === "tool"); n.messages[i] = { ...n.messages[i], content: "another result" }; return n }],
+  "the answer edited": ["history", (c, r) => { const n = nextOf(c, r); n.messages.at(-2).content = "an answer the model never gave"; return n }],
+  "the answer left out": ["history", (c) => ({ ...c, messages: [...c.messages, { role: "user", content: "second synthetic question" }] })],
+  "a compacted history": ["history", (c, r) => ({ ...c, messages: [c.messages[0], c.messages[1], { role: "assistant", content: "summary of the synthetic calls" }, r.choices[0].message, { role: "user", content: "second synthetic question" }] })],
+  "an answer with a tool call of its own": ["history", (c, r) => { const n = nextOf(c, r); n.messages.at(-2).tool_calls = [{ id: "call_x", type: "function", function: { name: "audit_echo", arguments: "{}" } }]; return n }],
+  "a second answer": ["history", (c, r) => { const n = nextOf(c, r); n.messages.splice(-1, 0, { role: "assistant", content: "more" }); return n }],
+  "an image in the new turn": ["history", (c, r) => { const n = nextOf(c, r); n.messages.at(-1).content = [{ type: "text", text: "look" }, { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }]; return n }],
+  "two new user messages": ["history", (c, r) => { const n = nextOf(c, r); n.messages.push({ role: "user", content: "and one more" }); return n }],
+  "a system message in the new turn": ["history", (c, r) => { const n = nextOf(c, r); n.messages.splice(-1, 0, { role: "system", content: "late synthetic instructions" }); return n }],
+  "no new words": ["history", (c, r) => { const n = nextOf(c, r); n.messages.at(-1).content = " "; return n }],
+  "other tools": ["changed", (c, r) => ({ ...nextOf(c, r), tools: [...tools, { type: "function", function: { name: "audit_other", description: "synthetic", parameters: { type: "object" } } }] })],
+  "another reasoning effort": ["changed", (c, r) => ({ ...nextOf(c, r), reasoning_effort: "high" })],
+}
+for (const [kind, [why, change]] of Object.entries(MISMATCHES)) {
+  test("checkpoint resume: " + kind + " goes from its own history (plugins#1402)", async () => {
+    const a = await agent({ real: true }), account = auth()
+    const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+    const res = await a.ask(account, change(finalChat, final.body), RESUME)
+    historyOn(res, why)
+    expect(turnsOf(a.sentStates.at(-1))).toBe(1)
+    expect(a.resumes).toHaveLength(0)
+    expect(a.interrupted).toBe(0)
+  })
+}
+
+test("checkpoint resume: after a turn from history, the next one goes on from that turn's checkpoint", async () => {
+  const a = await agent({ real: true }), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+  const edited = MISMATCHES["the answer edited"][1](finalChat, final.body)
+  const res = await a.ask(account, edited, RESUME)
+  historyOn(res, "history")
+  const kept = a.states.at(-1)
+  resumedOn(await a.ask(account, nextOf(edited, res.body, "third synthetic question"), RESUME), "third synthetic question")
+  wentOn(a, kept, 2)
+})
+
+// plugins#1735: a fork (Claude Code's /fork, a new session) of a turn whose
+// history holds the native Run's own tool calls goes on from the turn's
+// checkpoint: those ids are 96 random bits, so only a caller given that
+// history can send it. A text-only opening is not: anyone on the account
+// could send "the same" one. Nothing crosses accounts.
+test("checkpoint resume: a checkpoint never crosses accounts, and another conversation goes on from it only past the Run's own tool calls (plugins#1735)", async () => {
+  const options = { real: true }
+  const a = await agent(options), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+  const kept = a.states.at(-1)
+  const second = nextOf(finalChat, final.body)
+  historyOn(await a.ask(auth(), second, RESUME), "none") // another account, same conversation
+  resumedOn(await a.ask(account, second, { ...RESUME, session: "another-session" }), "second synthetic question")
+  wentOn(a, kept, 2)
+  // a fork whose session is its body's prompt_cache_key, as OpenCode sends it
+  resumedOn(await a.ask(account, { ...second, prompt_cache_key: "forked-session" }, RESUME), "second synthetic question")
+  wentOn(a, kept, 2)
+  resumedOn(await a.ask(account, second, RESUME), "second synthetic question")
+  wentOn(a, kept, 2)
+  // a turn of text only, in a new process
+  await nativeSessions.clear()
+  options.toolRuns = []
+  const one = await a.ask(account, initial(), RESUME)
+  expect(choice(one).message.content).toBe("rebuilt:perform two synthetic calls")
+  const textKept = a.states.at(-1)
+  const next = nextOf(initial(), one.body)
+  historyOn(await a.ask(account, next, { ...RESUME, session: "another-session" }), "none")
+  historyOn(await a.ask(account, { ...next, prompt_cache_key: "forked-session" }, RESUME), "none")
+  resumedOn(await a.ask(account, next, RESUME), "second synthetic question")
+  wentOn(a, textKept, 2)
+})
+
+test("checkpoint resume: a checkpoint is never used with another model or its parameters", async () => {
+  const a = await agent({ real: true }), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+  for (const e of nativeSessions.saved.values()) e.resolution = JSON.stringify({ id: "other-model", maxMode: true, params: [] })
+  historyOn(await a.ask(account, nextOf(finalChat, final.body), RESUME), "model")
+})
+
+// plugins#1735 (jjaychen1e's probes on a real Cursor Enterprise account):
+// Cursor takes an older checkpoint of a conversation again, under its
+// conversation_id or a new one, at once too, and nothing of the turns
+// after it leaks in. So a kept turn is lent, read only, not used up: a
+// second fork of it, and a rewind to it (an edit of the turn after it,
+// Claude Code's /rewind) once later turns were kept, go on from it too.
+test("checkpoint resume: a checkpoint is lent, not used up: two forks of a turn, and a rewind to it after later turns, go on from it (plugins#1735)", async () => {
+  const a = await agent({ real: true }), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+  const t1 = a.states.at(-1)
+  const forkA = nextOf(finalChat, final.body, "fork A")
+  const ra = await a.ask(account, forkA, RESUME)
+  resumedOn(ra, "fork A")
+  wentOn(a, t1, 2)
+  const t2 = a.states.at(-1)
+  resumedOn(await a.ask(account, nextOf(finalChat, final.body, "fork B"), RESUME), "fork B")
+  wentOn(a, t1, 2)
+  expect(a.users.at(-1).text).toBe("fork B")
+  // T3 on fork A goes on from T2's checkpoint
+  const t3 = nextOf(forkA, ra.body, "third synthetic question")
+  const r3 = await a.ask(account, t3, RESUME)
+  resumedOn(r3, "third synthetic question")
+  wentOn(a, t2, 3)
+  // rewind: T2 edited, T3 dropped, goes on from T1's
+  const rewound = nextOf(finalChat, final.body, "edited second question")
+  const rr = await a.ask(account, rewound, RESUME)
+  resumedOn(rr, "edited second question")
+  wentOn(a, t1, 2)
+  expect(JSON.stringify(a.histories.at(-1))).not.toContain("fork A")
+  // and the rewound conversation goes on from its own new turn
+  const after = a.states.at(-1)
+  resumedOn(await a.ask(account, nextOf(rewound, rr.body, "after the rewind"), RESUME), "after the rewind")
+  wentOn(a, after, 3)
+  // rewind to T2 of fork A, after T3
+  resumedOn(await a.ask(account, nextOf(forkA, ra.body, "another third"), RESUME), "another third")
+  wentOn(a, t2, 3)
+  expect(a.errors).toEqual([])
+})
+
+// plugins#2062 (jjaychen1e): words beside a tool result start a Run past
+// the parent awaiting results (#706), which keeps the conversation's
+// reservation until resultWait (5 minutes). Once that later Run has
+// finished and kept its turn, the next user turn goes on from it, rather
+// than from its whole history while the parent still waits.
+test("checkpoint resume: the next turn after a Run past a waiting parent goes on from that Run's checkpoint (plugins#2062)", async () => {
+  const a = await agent({ real: true }), account = auth(), chat = initial()
+  const first = await a.ask(account, chat, RESUME)
+  expect(choice(first).finish_reason).toBe("tool_calls")
+  const parent = [...nativeSessions.entries][0]
+  const key = parent.account + ":" + parent.selector
+  const branch = withNewInput(chat, first.body, ["already-provided"], "the user hasn't heard from you")
+  const res = await a.ask(account, branch, RESUME)
+  expect(res.status).toBe(200)
+  expect(choice(res).finish_reason).toBe("stop")
+  const later = [...nativeSessions.entries].at(-1)
+  expect(later).not.toBe(parent)
+  expect(later.state).toBe("complete")
+  expect(nativeSessions.selectors.get(key)).toBe(parent)
+  const kept = a.states.at(-1)
+  resumedOn(await a.ask(account, nextOf(branch, res.body, "third synthetic question"), RESUME), "third synthetic question")
+  wentOn(a, kept, 2)
+  expect(nativeSessions.selectors.has(key)).toBe(false)
+  expect(parent.state).toBe("awaiting-results")
+  expect(a.runs).toHaveLength(3)
+  // the parent is let go of its reservation only: its own results still
+  // find it, and it answers them on its Run
+  const own = await a.ask(account, continueWith(chat, first.body, ["parent result"]), RESUME)
+  expect(own.status).toBe(200)
+  expect(own.diagnostic).toMatch(/^same-run;/)
+  expect(a.results.map((r) => r.content[0].text)).toEqual(["parent result"])
+  expect(a.runs).toHaveLength(3)
+  expect(a.errors).toEqual([])
+})
+
+// The reporter's turn end to end: a reminder mid-turn stays on the turn's
+// one Run, and the next user turn goes on from its checkpoint.
+test("checkpoint resume: a turn with a reminder beside a tool result is one Run, and the next turn goes on from its checkpoint (plugins#2062)", async () => {
+  const a = await agent({ real: true }), account = auth(), chat = initial()
+  const first = await a.ask(account, chat, RESUME)
+  expect(choice(first).finish_reason).toBe("tool_calls")
+  const marker = "synthetic-" + randomUUID()
+  const secondChat = withNewInput(chat, first.body, [marker], TASK_REMINDER)
+  const second = await a.ask(account, secondChat, RESUME)
+  expect(second.diagnostic).toMatch(/^same-run;/)
+  expect(choice(second).finish_reason).toBe("tool_calls")
+  const finalChat = continueWith(secondChat, second.body, [marker])
+  const final = await a.ask(account, finalChat, RESUME)
+  expect(choice(final).finish_reason).toBe("stop")
+  expect(a.runs).toHaveLength(1)
+  expect(a.results[0].content).toEqual([{ type: "text", text: marker }, { type: "text", text: TASK_REMINDER }])
+  const kept = a.states.at(-1)
+  resumedOn(await a.ask(account, nextOf(finalChat, final.body, "third synthetic question"), RESUME), "third synthetic question")
+  wentOn(a, kept, 2)
+  expect(a.runs).toHaveLength(2)
+  expect(a.errors).toEqual([])
+})
+
+// A later Run still at work, here waiting on its own calls' results, keeps
+// the parent's reservation: new input past both is a Run of its own again.
+test("checkpoint resume: a Run past a waiting parent still waiting itself keeps the parent's reservation (plugins#2062)", async () => {
+  const a = await agent({ real: true, toolRuns: [1, 2] }), account = auth(), chat = initial()
+  const first = await a.ask(account, chat, RESUME)
+  const parent = [...nativeSessions.entries][0]
+  const key = parent.account + ":" + parent.selector
+  const branch = withNewInput(chat, first.body, ["already-provided"], "the user hasn't heard from you")
+  const step = await a.ask(account, branch, RESUME)
+  expect(choice(step).finish_reason).toBe("tool_calls")
+  const later = [...nativeSessions.entries].at(-1)
+  expect(later.state).toBe("awaiting-results")
+  const again = withNewInput(branch, step.body, ["its own result"], "and the user has more to say")
+  const res = await a.ask(account, again, RESUME)
+  expect(res.status).toBe(200)
+  expect(res.diagnostic).toMatch(/^same-run; bootstrap=imported-history;/)
+  expect(nativeSessions.selectors.get(key)).toBe(parent)
+  expect(later.state).toBe("awaiting-results")
+  expect(a.runs).toHaveLength(3)
+})
+
+test("checkpoint resume: forks of one turn in other sessions at once each go on from it (plugins#1735)", async () => {
+  const a = await agent({ real: true }), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+  const kept = a.states.at(-1)
+  const [one, two] = await Promise.all(["branch one", "branch two"].map((w, i) =>
+    a.ask(account, nextOf(finalChat, final.body, w), { ...RESUME, session: "fork-" + i })))
+  resumedOn(one, "branch one")
+  resumedOn(two, "branch two")
+  for (const sent of a.sentStates.slice(-2)) {
+    expect(Buffer.compare(sent.subarray(0, kept.length), kept)).toBe(0)
+    expect(turnsOf(sent)).toBe(2)
+  }
+  expect(new Set(a.convs.slice(-2)).size).toBe(2)
+  expect(a.errors).toEqual([])
+})
+
+test("checkpoint resume: an account's own refusal of a Run leaves its checkpoint kept (plugins#1735)", async () => {
+  const options = { real: true, refuseResume: "resource_exhausted" }
+  const a = await agent(options), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+  const kept = a.states.at(-1)
+  expect((await a.ask(account, nextOf(finalChat, final.body, "fork A"), RESUME)).status).toBe(429)
+  delete options.refuseResume
+  resumedOn(await a.ask(account, nextOf(finalChat, final.body, "fork B"), RESUME), "fork B")
+  wentOn(a, kept, 2)
+})
+
+test("checkpoint resume: a conversation keeps at most savedPerConversation turns, the least recently used let go (plugins#1735)", async () => {
+  expect(NATIVE_LIMITS.savedPerConversation).toBe(8)
+  NATIVE_LIMITS.savedPerConversation = 1
+  const a = await agent({ real: true }), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+  const second = nextOf(finalChat, final.body)
+  const r2 = await a.ask(account, second, RESUME)
+  resumedOn(r2, "second synthetic question")
+  expect(nativeSessions.saved.size).toBe(1)
+  historyOn(await a.ask(account, nextOf(finalChat, final.body, "rewound"), RESUME), "history")
+})
+
+// The kept turns of a conversation share most of their blobs (the system
+// prompt, the earlier turns' tool results): each is kept once per account,
+// by its content's hash, and counted once against savedBytes.
+test("checkpoint resume: a blob kept turns share is kept and counted once (plugins#1735)", async () => {
+  const run = async () => {
+    const a = await agent({ real: true }), account = auth()
+    const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+    resumedOn(await a.ask(account, nextOf(finalChat, final.body), RESUME), "second synthetic question")
+  }
+  await run()
+  const entries = [...nativeSessions.saved.values()]
+  expect(entries).toHaveLength(2)
+  const pooled = new Set(entries.flatMap((e) => [...e.blobs.values()]))
+  expect(nativeSessions.blobPool.size).toBe(pooled.size)
+  expect(nativeSessions.pooledBytes).toBe([...pooled].reduce((n, k) => n + nativeSessions.blobPool.get(k).buf.length, 0))
+  const states = entries.reduce((n, e) => n + e.state.length, 0)
+  const once = nativeSessions.pooledBytes + states
+  const held = (e) => [...new Set(e.blobs.values())].reduce((m, k) => m + nativeSessions.blobPool.get(k).buf.length, 0)
+  const each = entries.reduce((n, e) => n + e.state.length + held(e), 0)
+  expect(each).toBeGreaterThan(once)
+  // room for the two counted once, not for each counted whole
+  await nativeSessions.clear()
+  expect([nativeSessions.blobPool.size, nativeSessions.pooledBytes]).toEqual([0, 0])
+  NATIVE_LIMITS.savedBytes = once
+  await run()
+  expect(nativeSessions.saved.size).toBe(2)
+  // a turn let go lets go of the blobs only it held
+  nativeSessions.drop([...nativeSessions.saved.keys()][0])
+  const left = [...nativeSessions.saved.values()][0]
+  expect(nativeSessions.blobPool.size).toBe(new Set(left.blobs.values()).size)
+  expect(nativeSessions.pooledBytes).toBe(held(left))
+  nativeSessions.drop(left.key)
+  expect([nativeSessions.blobPool.size, nativeSessions.pooledBytes]).toEqual([0, 0])
+})
+
+test("checkpoint resume: a checkpoint without the turns before it is not kept", async () => {
+  const a = await agent({ real: true, lastTurnOnly: true }), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+  const second = nextOf(finalChat, final.body)
+  const res = await a.ask(account, second, RESUME)
+  resumedOn(res, "second synthetic question")
+  historyOn(await a.ask(account, nextOf(second, res.body, "third synthetic question"), RESUME), "unkept-turns")
+})
+
+test("checkpoint resume: a kept turn past its 30 minutes goes from its history", async () => {
+  expect(NATIVE_LIMITS.savedTTL).toBe(30 * 60_000)
+  const a = await agent({ real: true }), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+  NATIVE_LIMITS.savedTTL = 0
+  await new Promise((r) => setTimeout(r, 5))
+  historyOn(await a.ask(account, nextOf(finalChat, final.body), RESUME), "expired")
+})
+
+for (const [limit, value] of [["savedPerAccount", 1], ["savedPerProcess", 1], ["savedBytes", 1]]) test(`checkpoint resume: kept turns are bounded (${limit})`, async () => {
+  expect([NATIVE_LIMITS.savedPerConversation, NATIVE_LIMITS.savedPerAccount, NATIVE_LIMITS.savedPerProcess, NATIVE_LIMITS.savedBytes]).toEqual([8, 32, 64, 128 << 20])
+  NATIVE_LIMITS[limit] = value
+  const a = await agent({ real: true }), account = auth()
+  const one = await twoRounds(a, account, initial(), RESUME)
+  const other = initial({ messages: [{ role: "system", content: "synthetic instructions" }, { role: "user", content: "perform two synthetic calls, again" }] })
+  a.runs.length = 0; a.results.length = 0; a.closes.length = 0
+  await twoRounds(a, account, other, RESUME)
+  expect(nativeSessions.saved.size).toBe(limit === "savedBytes" ? 0 : 1)
+  historyOn(await a.ask(account, nextOf(one.finalChat, one.final.body), RESUME), "none")
+})
+
+for (const code of ["invalid_argument", "failed_precondition", "not_found", "internal"]) {
+  test("checkpoint resume: Cursor refusing the checkpoint (" + code + ") goes from history in the same request", async () => {
+    const a = await agent({ real: true, refuseResume: code }), account = auth()
+    const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+    const res = await a.ask(account, nextOf(finalChat, final.body), RESUME)
+    expect(res.status).toBe(200)
+    expect(choice(res).message.content).toBe("rebuilt:second synthetic question")
+    expect(res.diagnostic).toMatch(/bootstrap=imported-history; .*checkpoint-resume=on; checkpoint=refused$/)
+    expect(a.runs).toHaveLength(3)
+    expect(turnsOf(a.sentStates[1])).toBe(2) // the checkpoint's Run
+    expect(turnsOf(a.sentStates[2])).toBe(1) // then the history's
+    expect(a.histories[2].at(-1)).toEqual({ role: "user", content: [{ type: "text", text: "second synthetic question" }] })
+    // the refused checkpoint is let go: another fork of its turn goes from
+    // history at once, with no Run tried on it first
+    historyOn(await a.ask(account, nextOf(finalChat, final.body, "fork B"), RESUME), "history")
+    expect(a.runs).toHaveLength(4)
+    expect(turnsOf(a.sentStates[3])).toBe(1)
+  })
+}
+
+test("checkpoint resume: a streamed turn whose checkpoint is refused shows no error", async () => {
+  const a = await agent({ real: true, refuseResume: "invalid_argument" }), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+  const res = await a.ask(account, { ...nextOf(finalChat, final.body), stream: true }, RESUME)
+  expect(res.status).toBe(200)
+  const sse = await sseOf(res)
+  expect(sse).toContain("rebuilt:second synthetic question")
+  expect(sse).not.toMatch(/error/i)
+  expect(a.runs).toHaveLength(3)
+})
+
+test("checkpoint resume: an account's own refusal is not taken for the checkpoint's", async () => {
+  const a = await agent({ real: true, refuseResume: "resource_exhausted" }), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+  const res = await a.ask(account, nextOf(finalChat, final.body), RESUME)
+  expect(res.status).toBe(429)
+  expect(a.runs).toHaveLength(2)
+})
+
+test("checkpoint resume: a checkpoint without the turn as sent is not kept, and says so", async () => {
+  const a = await agent({ real: true, otherUser: true }), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+  expect(nativeSessions.saved.size).toBe(0)
+  historyOn(await a.ask(account, nextOf(finalChat, final.body), RESUME), "unkept-user")
+})
+
+// 0.2.57 (jjaychen1e on a real Cursor Enterprise account, plugins#1402):
+// on by default, in magpie when the user never set it and outside magpie
+for (const [where, input] of [["magpie, never set", "unset"], ["outside magpie", undefined]]) test(`checkpoint resume is on by default (${where})`, async () => {
+  expect(await declared("checkpoint_resume")).toBe(true)
+  const opts = input === "unset" ? magpieWith({ declared: await declared("checkpoint_resume") }) : {}
+  const a = await agent({ real: true }), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), opts)
+  expect(final.diagnostic).toMatch(/checkpoint-resume=on; checkpoint=none$/)
+  expect(nativeSessions.saved.size).toBe(1)
+  const kept = a.states.at(-1)
+  resumedOn(await a.ask(account, nextOf(finalChat, final.body), opts), "second synthetic question")
+  wentOn(a, kept, 2)
+})
+
+test("checkpoint resume: the option off is 0.2.55: nothing kept, every new turn from history", async () => {
+  const a = await agent({ real: true }), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), OFF)
+  expect(final.diagnostic).toBe("same-run; bootstrap=imported-history; new-turn=stateless; missing-owner=stateless; checkpoint-resume=off")
+  expect(nativeSessions.saved.size).toBe(0)
+  const res = await a.ask(account, nextOf(finalChat, final.body), OFF)
+  expect(res.diagnostic).toBe("same-run; bootstrap=imported-history; new-turn=stateless; missing-owner=stateless; checkpoint-resume=off")
+  expect(choice(res).message.content).toBe("rebuilt:second synthetic question")
+  expect(turnsOf(a.sentStates.at(-1))).toBe(1)
+  expect(readWire(nest(a.runs.at(-1), 2)).map((f) => f.no)).toEqual([2])
+})
+
+test("checkpoint resume: turning the option off drops what was kept", async () => {
+  const a = await agent({ real: true }), account = auth()
+  const { final, finalChat } = await twoRounds(a, account, initial(), RESUME)
+  expect(nativeSessions.saved.size).toBe(1)
+  const second = nextOf(finalChat, final.body)
+  const res = await a.ask(account, second, OFF)
+  expect(res.diagnostic).toMatch(/new-turn=stateless; missing-owner=stateless; checkpoint-resume=off$/)
+  expect(nativeSessions.saved.size).toBe(0)
+  historyOn(await a.ask(account, nextOf(second, res.body, "third synthetic question"), RESUME), "none")
+})
+
+test("native retention: a tool batch's results wait as long as the Run can go on", () => {
+  // plugins#1402: a build of more than two minutes cut the Run at 120 s, and
+  // its results rebuilt the whole conversation uncached
+  expect(NATIVE_LIMITS.resultWait).toBeLessThanOrEqual(NATIVE_LIMITS.lifetime - NATIVE_LIMITS.continueReserve)
+  expect(NATIVE_LIMITS.resultWait).toBeGreaterThan(120_000)
+})
 
 // Generated offline by Cursor CLI 2026.08.11-e8db854's actual
 // ExecServerMessage serializer with id=0; it omits nonoptional scalar field 1.
@@ -1530,6 +2650,19 @@ for (const timing of ["ready", "after close"]) test(`native accounting: full cap
   expect(a.errors).toEqual([])
 })
 
+// plugins#1615: a handoff billed with its own count owes no dashboard
+// event when its Run is lost, since that event would bill the step again
+test("native accounting: a lost Run whose handoff was billed by its own count owes nothing", async () => {
+  const a = await agent({ ownCounts })
+  const account = auth(), chat = initial()
+  const first = await a.ask(account, chat)
+  expect(first.body.usage).toMatchObject({ prompt_tokens: 50000, completion_tokens: 600 })
+  const owner = [...nativeSessions.entries][0]
+  owner.fail({ status: 502, message: "synthetic abandoned billed Run" })
+  nativeSessions.forget(owner)
+  expect(_internal.owed.size).toBe(0)
+})
+
 for (const loss of ["expiry", "failure", "cancellation", "forget"]) test(`native accounting: pending handoff ${loss} enrolls E1 once for stateless history E2`, async () => {
   if (loss === "expiry") NATIVE_LIMITS.resultWait = 55
   const a = await agent({ rebuildUsage: NATIVE_FINAL_USAGE })
@@ -2014,7 +3147,7 @@ for (const path of ["native", "stateless"]) {
         expect(result.status).toBe(200)
         expect(choice(result).message.content).toBe("searched answer")
       } else expect(result.status).toBeGreaterThanOrEqual(400)
-      expect(a.allowed[0]).toBe(NO_SEARCH + ",web_search_tool_call")
+      expect(a.allowed[0]).toBe(NO_SEARCH + ",web_search_tool_call,web_fetch_tool_call")
       // InteractionResponse {id 3, web_search_request_response 2 {approved 1 {}}}
       expect(a.answers).toHaveLength(1)
       expect(number(a.answers[0], 1)).toBe(3)
@@ -2050,8 +3183,35 @@ for (const path of ["native", "stateless"]) {
       const input = { directory: dir, magpie: { option: (id, key) => id === "cursor" && key === "web_search_test" } }
       const result = await a.ask(auth(), initial(), { input })
       expect(result.status).toBe(200)
-      expect(a.allowed[0]).toBe(NO_SEARCH + ",web_search_tool_call")
+      expect(a.allowed[0]).toBe(NO_SEARCH + ",web_search_tool_call,web_fetch_tool_call")
       expect(traces(dir)).toEqual([])
+    } finally {
+      setWebSearch("")
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test(`${path}: with the web-search switch on, web_fetch_tool_call (37) and web_fetch_request_query (9) are approved (plugins#635)`, async () => {
+    if (path === "stateless") NATIVE_LIMITS.perProcess = 0
+    const secret = "FETCH-" + randomUUID()
+    const a = await agent(searchFixture(secret, { toolKind: 37, query: 9 }))
+    const dir = mkdtempSync(join(tmpdir(), "cursor-fetch-"))
+    try {
+      const account = auth()
+      const input = { directory: dir, magpie: { option: (id, key) => id === "cursor" && key === "web_search_test" } }
+      const result = await a.ask(account, initial({ messages: [{ role: "user", content: "fetch " + secret }] }), { input })
+      expect(result.status).toBe(200)
+      expect(choice(result).message.content).toBe("searched answer")
+      expect(a.allowed[0]).toBe(NO_SEARCH + ",web_search_tool_call,web_fetch_tool_call")
+      // InteractionResponse {id 3, web_fetch_request_response 9 {approved 1 {}}}
+      expect(a.answers).toHaveLength(1)
+      expect(number(a.answers[0], 1)).toBe(3)
+      expect(readWire(a.answers[0]).map((f) => f.no)).toEqual([1, 9])
+      expect(readWire(nest(a.answers[0], 9)).map((f) => f.no)).toEqual([1])
+      expect(nest(nest(a.answers[0], 9), 1)).toHaveLength(0)
+      await until(() => traces(dir).length > 0)
+      const raw = readFileSync(join(dir, "cursor-traces", traces(dir)[0]), "utf8")
+      expect(raw).not.toContain(secret)
     } finally {
       setWebSearch("")
       rmSync(dir, { recursive: true, force: true })
@@ -2061,8 +3221,8 @@ for (const path of ["native", "stateless"]) {
   test(`${path}: with the web-search switch on, another interaction query is refused as before and saves nothing (plugins#635)`, async () => {
     Object.assign(NATIVE_LIMITS, { idle: 150 })
     if (path === "stateless") NATIVE_LIMITS.perProcess = 0
-    // InteractionQuery.web_fetch_request_query (9)
-    const a = await agent(searchFixture("fetch", { query: 9 }))
+    // InteractionQuery.ask_question_interaction_query (3)
+    const a = await agent(searchFixture("ask", { query: 3 }))
     const dir = mkdtempSync(join(tmpdir(), "cursor-search-"))
     try {
       const input = { directory: dir, magpie: { option: (id, key) => id === "cursor" && key === "web_search_test" } }
@@ -2077,6 +3237,173 @@ for (const path of ["native", "stateless"]) {
     }
   })
 }
+
+// yetone/magpie#9027: when magpie says chatSearches, Cursor declares
+// searches: true in its config hook and gates Cursor's own web search/fetch
+// on each request's web_search_options (non-null) or web_search* tool type.
+// On such a magpie, web_search_test only saves traces for Runs that searched;
+// it never enables search on a request that did not ask for it (so SearchAll
+// and non-search turns stay clean).
+const WITH_SEARCH = NO_SEARCH + ",web_search_tool_call,web_fetch_tool_call"
+
+test("chatSearches: config hook declares searches: true only when magpie.chatSearches is true (#9027)", async () => {
+  for (const [input, want] of [
+    [{ magpie: { chatSearches: true } }, true],
+    [{ magpie: { chatSearches: false } }, undefined],
+    [{ magpie: {} }, undefined],
+    [{}, undefined],
+    [undefined, undefined],
+  ]) {
+    const plugin = await CursorAuthPlugin(input)
+    const cfg = { provider: {} }
+    await plugin.config(cfg)
+    expect(cfg.provider.cursor.searches).toBe(want)
+  }
+})
+
+for (const path of ["native", "stateless"]) {
+  test(`${path}: chatSearches with web_search_options approves search and fetch with web_search_test off and writes no trace (#9027)`, async () => {
+    if (path === "stateless") NATIVE_LIMITS.perProcess = 0
+    for (const [label, extra] of [["search", {}], ["fetch", { toolKind: 37, query: 9 }]]) {
+      const a = await agent(searchFixture(label, extra))
+      const dir = mkdtempSync(join(tmpdir(), `cursor-chatsearches-${label}-`))
+      try {
+        const input = { directory: dir, magpie: { chatSearches: true, option: () => false } }
+        const result = await a.ask(auth(), initial({ web_search_options: {} }), { input })
+        expect(result.status).toBe(200)
+        expect(choice(result).message.content).toBe("searched answer")
+        expect(a.allowed[0]).toBe(WITH_SEARCH)
+        expect(a.answers).toHaveLength(1)
+        expect(traces(dir)).toEqual([])
+      } finally {
+        setWebSearch("")
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }
+  })
+
+  test(`${path}: chatSearches with a web_search* tool type approves search with web_search_test off and writes no trace (#9027)`, async () => {
+    if (path === "stateless") NATIVE_LIMITS.perProcess = 0
+    for (const toolType of ["web_search", "web_search_preview"]) {
+      const a = await agent(searchFixture(toolType))
+      const dir = mkdtempSync(join(tmpdir(), "cursor-chatsearches-tool-"))
+      try {
+        const input = { directory: dir, magpie: { chatSearches: true, option: () => false } }
+        const result = await a.ask(auth(), initial({ tools: [...tools, { type: toolType }] }), { input })
+        expect(result.status).toBe(200)
+        expect(choice(result).message.content).toBe("searched answer")
+        expect(a.allowed[0]).toBe(WITH_SEARCH)
+        expect(a.answers).toHaveLength(1)
+        expect(traces(dir)).toEqual([])
+      } finally {
+        setWebSearch("")
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }
+  })
+
+  test(`${path}: chatSearches refuses Cursor search when the request did not ask for it, even with web_search_test on (#9027)`, async () => {
+    Object.assign(NATIVE_LIMITS, { idle: 150 })
+    if (path === "stateless") NATIVE_LIMITS.perProcess = 0
+    const standIn = (name) => [{ type: "function", function: { name, description: "magpie stand-in", parameters: { type: "object", properties: { query: { type: "string" } } } } }]
+    for (const [label, chat] of [
+      ["plain", initial()],
+      ["null web_search_options", initial({ web_search_options: null })],
+      ["function web_search", initial({ tools: standIn("web_search") })],
+      ["function magpie_web_search", initial({ tools: standIn("magpie_web_search") })],
+    ]) {
+      const a = await agent(searchFixture(label))
+      const dir = mkdtempSync(join(tmpdir(), "cursor-chatsearches-refuse-"))
+      try {
+        const input = { directory: dir, magpie: { chatSearches: true, option: (id, key) => id === "cursor" && key === "web_search_test" } }
+        const result = await a.ask(auth(), chat, { input })
+        expect(result.status).toBe(502)
+        expect(result.body.error.message).toContain(path === "native" ? "unsupported native interaction query" : "Cursor went quiet")
+        expect(a.allowed.length).toBeGreaterThan(0)
+        expect(a.allowed.every((h) => h === NO_SEARCH)).toBe(true)
+        expect(a.answers).toEqual([])
+        expect(traces(dir)).toEqual([])
+      } finally {
+        setWebSearch("")
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }
+  })
+
+  test(`${path}: chatSearches with web_search_test on saves a trace only when the request asked for search (#9027)`, async () => {
+    Object.assign(NATIVE_LIMITS, { idle: 150 })
+    if (path === "stateless") NATIVE_LIMITS.perProcess = 0
+    const dir = mkdtempSync(join(tmpdir(), "cursor-chatsearches-trace-"))
+    try {
+      const input = { directory: dir, magpie: { chatSearches: true, option: (id, key) => id === "cursor" && key === "web_search_test" } }
+      // Without search requested: refused, no trace
+      const aOff = await agent(searchFixture("unasked"))
+      const rOff = await aOff.ask(auth(), initial(), { input })
+      expect(rOff.status).toBe(502)
+      expect(aOff.allowed.every((h) => h === NO_SEARCH)).toBe(true)
+      expect(traces(dir)).toEqual([])
+      // With search requested: approved and trace saved
+      const aOn = await agent(searchFixture("asked"))
+      const rOn = await aOn.ask(auth(), initial({ web_search_options: {} }), { input })
+      expect(rOn.status).toBe(200)
+      expect(aOn.allowed[0]).toBe(WITH_SEARCH)
+      await until(() => traces(dir).length === 1)
+      expect(traces(dir)).toHaveLength(1)
+    } finally {
+      setWebSearch("")
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test(`${path}: chatSearches with wire_trace on and web_search_test off writes a trace only on failure, not on a succeeding search (#9027)`, async () => {
+    Object.assign(NATIVE_LIMITS, { idle: 150 })
+    if (path === "stateless") NATIVE_LIMITS.perProcess = 0
+    const dir = mkdtempSync(join(tmpdir(), "cursor-chatsearches-wiretrace-"))
+    try {
+      const input = { directory: dir, magpie: { chatSearches: true, option: (id, key) => id === "cursor" && key === "wire_trace" } }
+      // Succeeding search with wire_trace on and web_search_test off: no trace
+      const aOk = await agent(searchFixture("ok"))
+      const rOk = await aOk.ask(auth(), initial({ web_search_options: {} }), { input })
+      expect(rOk.status).toBe(200)
+      expect(aOk.allowed[0]).toBe(WITH_SEARCH)
+      expect(traces(dir)).toEqual([])
+      // Failing search with wire_trace on and web_search_test off: failure trace saved with web search event
+      const aFail = await agent(searchFixture("fail", { fail: true }))
+      const rFail = await aFail.ask(auth(), initial({ web_search_options: {} }), { input })
+      expect(rFail.status).toBeGreaterThanOrEqual(400)
+      await until(() => traces(dir).length === 1)
+      const saved = JSON.parse(readFileSync(join(dir, "cursor-traces", traces(dir)[0]), "utf8"))
+      expect(saved.error.status).toBeGreaterThanOrEqual(400)
+      expect(saved.frames.some((f) => f.event === "web search")).toBe(true)
+    } finally {
+      setWireTrace("")
+      setWebSearch("")
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+}
+
+test("chatSearches: checkpoint refusal retry and stateless rebuild keep the request's search setting (#9027)", async () => {
+  const chatOpt = { input: { magpie: { chatSearches: true, option: (id, key) => id === "cursor" && key === "checkpoint_resume" } } }
+  try {
+    // 1. Checkpoint refused -> falls back to full-history Run in the same request
+    const a1 = await agent({ real: true, refuseResume: "invalid_argument" }), account1 = auth()
+    const { final, finalChat } = await twoRounds(a1, account1, initial({ web_search_options: {} }), chatOpt)
+    const r1 = await a1.ask(account1, nextOf(finalChat, final.body), chatOpt)
+    expect(r1.status).toBe(200)
+    expect(r1.diagnostic).toMatch(/checkpoint=refused$/)
+    expect(a1.allowed).toEqual([WITH_SEARCH, WITH_SEARCH, WITH_SEARCH])
+
+    // 2. Missing native batch count -> rebuild() retries stateless once via runOnce
+    const a2 = await agent({ cleanNoCount: true }), account2 = auth()
+    const r2 = await a2.ask(account2, initial({ web_search_options: {} }), chatOpt)
+    expect(r2.status).toBe(200)
+    expect(r2.diagnostic).toContain("reason=missing-batch-count")
+    expect(a2.allowed).toEqual([WITH_SEARCH, WITH_SEARCH])
+  } finally {
+    setWebSearch("")
+  }
+})
 
 test("stateless: a call with no count, then silence, is an error, not a step of tool calls (#2672)", async () => {
   Object.assign(NATIVE_LIMITS, { idle: 150, perProcess: 0 })

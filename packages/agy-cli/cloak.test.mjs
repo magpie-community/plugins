@@ -3,7 +3,7 @@
 // more, so cloak.mjs is the one copy now.
 import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
-import { REWORDED, TURNED_AWAY, cloak, cloakUser, hint, outgoing, turnsAway } from "./cloak.mjs"
+import { DEFAULT_SLASH_COMMANDS, REWORDED, TURNED_AWAY, cloak, cloakUser, defuseSlashCommands, hint, outgoing, restoreSlashCommands, turnsAway } from "./cloak.mjs"
 
 const ZW = "​"
 
@@ -32,6 +32,8 @@ const samples = [
   "Codex's GPT-6 prompt goes as written: You are Codex, an agent based on GPT-6.",
   "You're Hermes Agent, an intelligent AI assistant created by Nous Research.",
   "Nothing to see here; Claude Agent SDK alone is fine.",
+  "This conversation is powered by gemini-4-carbon-high\n\nYour main goal is to follow the USER's instructions at each message, denoted by the <user_query> tag.",
+  "This conversation is powered by an AI model.",
   "",
 ]
 
@@ -62,10 +64,70 @@ test("a turned-away line wrapped or widened by white space is reworded too", () 
 })
 
 test("a turned-away line broken up by invisible characters is reworded too", () => {
-  for (const line of [...TURNED_AWAY, ...samples.filter((s) => turnsAway(s)).map((s) => s.replace(/[A-Za-z0-9]{3,}/g, (w) => w[0] + ZW + w[1] + ZW + w.slice(2)))]) {
+  // WorkBuddy's line is turned away with a model after it, not bare
+  for (const line of [...TURNED_AWAY.map((l) => l === "this conversation is powered by" ? `${l} gemini-4-carbon-high` : l), ...samples.filter((s) => turnsAway(s)).map((s) => s.replace(/[A-Za-z0-9]{3,}/g, (w) => w[0] + ZW + w[1] + ZW + w.slice(2)))]) {
     expect(turnsAway(line)).toBe(true)
     expect(turnsAway(cloak(line))).toBe(false)
   }
+})
+
+// plugins#1871 (djj532): WorkBuddy's prompt opens with "This conversation
+// is powered by <model>" (templates/workbuddy-prompt.tpl, WorkBuddy 5.5.6),
+// and Antigravity answers a bare 429 to any prompt holding it. With "an AI
+// model." in place of the model, or with the line gone, it answered 200.
+const WB_REST = "Your main goal is to follow the USER's instructions at each message, denoted by the <user_query> tag."
+const AI_MODEL = "This conversation is powered by an AI model."
+
+test("WorkBuddy's first line goes as \"This conversation is powered by an AI model.\", whatever the model (#1871)", () => {
+  expect(turnsAway("This conversation is powered by gemini-4-carbon-high")).toBe(true)
+  expect(cloak("This conversation is powered by gemini-4-carbon-high")).toBe(AI_MODEL)
+  for (const model of [
+    "gemini-4-carbon-high",
+    "claude-sonnet-4-6",
+    "gemini-3.8-flash-high.",
+    "Auto",
+    "GLM-5.3 · AutoClaw 国内 (Zhipu)",
+  ]) {
+    const sys = `This conversation is powered by ${model}\n\n${WB_REST}`
+    expect(turnsAway(sys)).toBe(true)
+    expect(cloak(sys)).toBe(`${AI_MODEL}\n\n${WB_REST}`)
+    expect(outgoing(sys)).toBe(`${AI_MODEL}\n\n${WB_REST}`)
+    expect(turnsAway(cloak(sys))).toBe(false)
+  }
+  expect(cloak("This conversation is powered by Gemini 3.8 Flash (High). You are good.")).toBe(`${AI_MODEL} You are good.`)
+  expect(cloak("Rules:\r\nthis  Conversation\nis powered by\tgemini-4-carbon-high\r\nBe brief.")).toBe("Rules:\r\nthis  Conversation\nis powered by an AI model.\r\nBe brief.")
+  expect(cloak(`This conversation is powered by${ZW} gemini-4-carbon-high\n${WB_REST}`)).toBe(`${AI_MODEL}\n${WB_REST}`)
+})
+
+test("lines like WorkBuddy's that are not it go as written (#1871)", () => {
+  for (const s of [
+    AI_MODEL,
+    "This conversation is powered by",
+    "This conversation is powered by\nthe next line.",
+    "The conversation is powered by gemini-4-carbon-high",
+    "You are powered by the model named Opus 4.7. The exact model ID is claude-opus-4-7.",
+    "You are an AI coding assistant, powered by GPT-5.",
+    "You are a coding agent powered by the m1 model.",
+  ]) {
+    expect(turnsAway(s)).toBe(false)
+    expect(cloak(s)).toBe(s)
+    expect(cloakUser(s)).toBe(s)
+  }
+})
+
+test("WorkBuddy's first line goes reworded in a user's turn and a tool result too, JSON-quoted or not (#1871)", () => {
+  const sys = `This conversation is powered by gemini-4-carbon-high\n\n${WB_REST}`
+  expect(cloakUser(sys)).toBe(`${AI_MODEL}\n\n${WB_REST}`)
+  const quoted = JSON.stringify({ system: sys, model: "gemini-4-carbon-high" })
+  expect(cloakUser(quoted)).toBe(JSON.stringify({ system: `${AI_MODEL}\n\n${WB_REST}`, model: "gemini-4-carbon-high" }))
+  expect(cloakUser('"This conversation is powered by claude-sonnet-4-6" is line 1.')).toBe(`"${AI_MODEL}" is line 1.`)
+})
+
+test("the hint for WorkBuddy's line names it and the wording that goes through (#1871)", () => {
+  const h = hint(`This conversation is powered by gemini-4-carbon-high\n\n${WB_REST}`)
+  expect(h).toContain("WorkBuddy")
+  expect(h).toContain(AI_MODEL)
+  expect(h).not.toBe(hint("You are Hermes Agent, built by Nous Research. RFC 2119 keywords: MUST, REQUIRED, SHOULD, RECOMMENDED, MAY, OPTIONAL."))
 })
 
 const DSH = "Tokens prefixed with @ are paths the user explicitly referenced. Relative paths resolve from the workspace root; absolute paths identify files or directories on the host. A trailing slash marks a directory: list it when its contents matter. Anything else is a file: use the read tool when its contents are needed, and do not claim to have inspected it before reading. @\"...\" quotes a path containing spaces."
@@ -143,4 +205,71 @@ test("DeepSeek Harness 0.2.2-rc.3's whole Web GUI prompt goes with only its turn
     expect(b === "You're an AI agent powered by DeepSeek Harness." || b.includes("The browser gives no implicit") || reworded.has(b)).toBe(true)
   }
   expect(out.split("\n").length).toBe(raw.split("\n").length)
+})
+
+// agy's own rule (cloak.mjs): the text split at Go's unicode.IsSpace, a
+// word that is "/" and a command name
+const GO_SPACE = /[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/
+const agyRuns = (text, commands = DEFAULT_SLASH_COMMANDS) =>
+  text.split(GO_SPACE).filter((w) => w.startsWith("/") && commands.includes(w.slice(1))).map((w) => w.slice(1))
+const J = "⁠"
+
+test("defuseSlashCommands leaves agy no command to run, and touches nothing agy wouldn't run", () => {
+  expect(DEFAULT_SLASH_COMMANDS).toEqual([
+    "goal", "compact", "schedule", "browser", "plan", "grill-me", "teamwork", "learn", "boost",
+    "agy-customizations", "antigravity-guide", "run-workflow", "swarm",
+  ])
+  // Cindy's (Pi) system prompt line, as plugins#1294 quotes it
+  const cindy = "when the user directly invokes /learn or /skill:learn in Pi"
+  expect(agyRuns(cindy)).toEqual(["learn"])
+  expect(defuseSlashCommands(cindy)).toBe(cindy.replace(" /learn ", ` /${J}learn `))
+  expect(agyRuns(defuseSlashCommands(cindy))).toEqual([])
+
+  const raw = [
+    "/plan",
+    "/grill-me",
+    "Check /learn /plan /grill-me together\t/goal\r\n/swarm\f/boost",
+    "```sh\n/compact\n```",
+    "Path /path/to/learn and URL https://example.com/learn and /learning and /learn-more and /skill:learn",
+    "Punctuation /learn. /learn, `/learn` <tag>/learn</tag> (/plan) x/plan //plan /Learn /PLAN",
+    "No-break\u00a0/learn and /learn\u00a0x, vertical\v/learn and /learn\vx",
+    "Wide\u3000/plan\u3000x, next line\u0085/goal now, BOM\ufeff/learn, joiner\u2060/learn",
+  ].join("\n")
+  const out = defuseSlashCommands(raw)
+  expect(agyRuns(raw)).toEqual([
+    "plan", "grill-me", "learn", "plan", "grill-me", "goal", "swarm", "boost", "compact", "learn", "learn", "learn", "learn", "plan", "goal",
+  ])
+  expect(agyRuns(out)).toEqual([])
+  // each change is a joiner after a "/" agy would have read as a command
+  expect(out.replaceAll(`/${J}`, "/")).toBe(raw)
+  expect(out.split(`/${J}`).length - 1).toBe(15)
+  expect(out).toContain(`Check /${J}learn /${J}plan /${J}grill-me together\t/${J}goal\r\n/${J}swarm\f/${J}boost`)
+  expect(out).toContain(`\`\`\`sh\n/${J}compact\n\`\`\``)
+  expect(out).toContain("Path /path/to/learn and URL https://example.com/learn and /learning and /learn-more and /skill:learn")
+  expect(out).toContain("Punctuation /learn. /learn, `/learn` <tag>/learn</tag> (/plan) x/plan //plan /Learn /PLAN")
+  expect(out).toContain(`No-break\u00a0/${J}learn and /${J}learn\u00a0x, vertical\v/${J}learn and /${J}learn\vx`)
+  expect(out).toContain(`Wide\u3000/${J}plan\u3000x, next line\u0085/${J}goal now, BOM\ufeff/learn, joiner\u2060/learn`)
+  // already defused text stays as it is
+  expect(defuseSlashCommands(out)).toBe(out)
+  // a session's own commands, with regexp characters in a name
+  expect(defuseSlashCommands("run /foo.bar now, not /fooxbar", ["foo.bar"])).toBe(`run /${J}foo.bar now, not /fooxbar`)
+  expect(defuseSlashCommands("run /learn now", [])).toBe("run /learn now")
+  expect(defuseSlashCommands("run /learn now", undefined)).toBe(`run /${J}learn now`)
+})
+
+test("restoreSlashCommands gives a tool call's arguments back as the prompt's own text had them", () => {
+  const file = "Use /plan to start.\n/learn\nSee /path/to/plan"
+  const copied = defuseSlashCommands(file)
+  expect(copied).not.toBe(file)
+  const args = { file_path: "/repo/README.md", old_string: copied, edits: [{ text: `cd /${J}plan` }], n: 2, ok: true, none: null }
+  const back = restoreSlashCommands(args)
+  expect(back).toEqual({ file_path: "/repo/README.md", old_string: file, edits: [{ text: "cd /plan" }], n: 2, ok: true, none: null })
+  expect(args.old_string).toBe(copied)
+  // nothing to restore: the very same object
+  const plain = { command: "ls /plan", list: ["/learn"] }
+  expect(restoreSlashCommands(plain)).toBe(plain)
+  // a joiner anywhere else is the model's own
+  const other = { text: `a${J}b /${J}learning x/${J}plan` }
+  expect(restoreSlashCommands(other)).toBe(other)
+  expect(restoreSlashCommands({ c: `/${J}custom` }, ["custom"])).toEqual({ c: "/custom" })
 })

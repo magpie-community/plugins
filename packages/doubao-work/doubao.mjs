@@ -14,6 +14,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { execFileSync } from "node:child_process"
+import { randomUUID } from "node:crypto"
 import { App, Page, sleep } from "./cdp.mjs"
 
 // isChat says whether a page is either app's chat page. The page reports
@@ -164,7 +165,11 @@ export function listOf(read) {
     const opts = i.reasoning_effort_config?.option_list ?? []
     const efforts = opts.map((o) => String(o?.name ?? "").trim()).filter(Boolean)
     const def = opts.find((o) => o?.level === i.reasoning_effort_config?.default_level)
-    rows.push({ label, key: String(i.model_item_key ?? ""), efforts, effort: def ? String(def.name).trim() : "", upgrade: !!i.subscribe_config?.need_upgrade })
+    // the 倍率 is a tag beside the model in the menu ("0.65x", "限时优惠
+    // 0.01x", and "小额免费" for one that costs none), and the list carries the
+    // same tags: rateOf reads a rate out of them, so no menu has to be opened
+    const tags = (i.tag_list ?? []).map((t) => String(t?.text ?? "").trim()).filter(Boolean)
+    rows.push({ label, key: String(i.model_item_key ?? ""), efforts, effort: def ? String(def.name).trim() : "", upgrade: !!i.subscribe_config?.need_upgrade, ...(tags.length ? { lines: tags } : {}) })
   }
   return rows.length ? rows : null
 }
@@ -340,6 +345,11 @@ export function dataDir(platform = process.platform, home = os.homedir()) {
 
 export const owns = (list) => list.some((t) => isChat(t.url))
 
+// NOT_QUERY_CODE is Doubao's answer to an /alice/ call that carries none of
+// the app's own query (see commonQuery). It is the app's "系统错误", not a
+// statement about the account.
+const NOT_QUERY_CODE = 710010702
+
 // Page-side helpers, run through Runtime.evaluate. They read the page and
 // press its controls the way a pointer does (Radix menus open on
 // pointerdown, not on click()).
@@ -364,6 +374,59 @@ const message = (el) => {
   let f = k && el[k];
   for (let d = 0; f && d < 40; d++, f = f.return) { const m = f.memoizedProps && f.memoizedProps.message; if (m && m.message_id !== undefined && m.content_blocks_v2) return m; }
   return null;
+};
+// commonQueryOwn is the query an /alice/ call of the app's own carried: the
+// app puts the same set on every /alice/, /samantha/ and /biz/ request it
+// makes, and it is the only place some of those values exist — the page keeps
+// no runtime_version anywhere (its localStorage, its <meta>s, its globals),
+// and Doubao answers the account's own campaign only to a request that has it.
+// "" when the page has made no such call yet, as a window that has only just
+// opened has not.
+const commonQueryOwn = () => {
+  const names = performance.getEntriesByType("resource").map((e) => e.name).filter((u) => u.startsWith("https://www.doubao.com/") && u.includes("?"));
+  // A request is the app's own when it carries runtime_version: that is the
+  // one value the page cannot build (see commonQuery below), so the plugin's
+  // own calls never pass for the app's — and they do carry device_id and aid,
+  // because the built query has them. Reading device_id and aid alone did let
+  // them pass, and then every later read copied the plugin's own query: the
+  // campaign answers that one with its reduced task list, which has no
+  // daily_signin, so a check-in said "inactive" for an account Doubao does
+  // offer one to.
+  const own = (u) => /[?&]device_id=/.test(u) && /[?&]aid=/.test(u) && /[?&]runtime_version=/.test(u);
+  const found = names.filter((u) => u.includes("/alice/") && own(u)).pop() || names.filter(own).pop();
+  if (!found) return "";
+  const q = new URL(found).searchParams;
+  q.delete("msToken"); q.delete("a_bogus");
+  return String(q);
+};
+// commonQuery is what ALICE and LIST send. The app's own query when the page
+// has made a call; otherwise only what the page really has about this
+// install — its device (client_device_info: device_id, aid, pc_version,
+// chromium_version), its build channel (client_brand_info) and the country it
+// signed in from (flow_user_country). Nothing is made up to fill the gaps:
+// version_code, runtime_version, fp, web_id and web_tab_id are not on the page
+// and are left out, so Doubao answers a request built here as it does a client
+// it can't place — an /alice/ call with no query at all is answered
+// ${NOT_QUERY_CODE} 系统错误 instead.
+const commonQuery = () => {
+  const own = commonQueryOwn();
+  if (own) return own;
+  const read = (k) => { try { return JSON.parse(localStorage.getItem(k) || "{}") } catch (e) { return {} } };
+  const info = read("client_device_info"), brand = read("client_brand_info");
+  const device = String(info.deviceId || info.deviceIdCustom || "");
+  const aid = String(info.appId || ""), version = String(info.appVersion || "");
+  const country = String(localStorage.getItem("flow_user_country") || "");
+  const q = {
+    language: "zh", device_platform: "web", doubao_device_platform: "desktop",
+    aid, real_aid: aid, pkg_type: "release_version", device_id: device,
+    pc_version: version, doubao_pc_version: version, tea_uuid: device,
+    samantha_web: "1", web_platform: "desktop", "use-olympus-account": "1",
+    runtime: "web", client_platform: "pc_client",
+    chromium_version: String(info.chromiumVersion || ""),
+    os: String(info.osName || ""), channel: String(brand.buildChannel || ""),
+    region: country, sys_region: country,
+  };
+  return String(new URLSearchParams(Object.entries(q).filter(([, v]) => v !== "")));
 };
 `
 
@@ -391,17 +454,45 @@ export const NEW_TASK = js(`
 
 // Work tasks start on 本地电脑, which lets Doubao's agent read and run
 // things on this computer. A request is the client's, so it goes on 云电脑.
+// 云电脑 alone is not enough: a task there has been seen going back to the
+// computer the app runs on ("已切回 Mac 环境") and editing the project in
+// it. READ watches for that, and ask stops the task (see ACTS).
+//
+// The mode button's label is read only once it has settled (the same on
+// three reads in a row, 100ms apart): a task that has just opened can show
+// the last task's label, or 本地电脑, for a moment (#1908). The button is
+// looked up again on every read, as the page can replace it. Its menu gets
+// five seconds to open, with a second press after each second it hasn't,
+// since a press on a button being replaced is lost ("no 云电脑 in the mode
+// menu", #1908).
 export const CLOUD = js(`
-  const b = $("[data-testid=chat_input_action_mode]");
-  if (!b) return "no mode button";
-  if (b.innerText.trim() === "云电脑") return "";
-  press(b);
+  const label = () => { const b = $("[data-testid=chat_input_action_mode]"); return b && b.isConnected !== false ? b.innerText.trim() : null; };
+  const settled = async (want) => {
+    let last, same = 0;
+    for (let i = 0; i < 30; i++) {
+      const now = label();
+      same = now === last ? same + 1 : 0;
+      last = now;
+      if (same >= 2 && now !== null && (!want || now === want)) return now;
+      await wait(100);
+    }
+    return last;
+  };
+  const now = await settled();
+  if (now === null) return "no mode button";
+  if (now === "云电脑") return "";
+  const find = () => $$("[role=menuitem]").find((e) => e.innerText.includes("云电脑"));
   let it;
-  for (let i = 0; i < 20 && !it; i++) { await wait(100); it = $$("[role=menuitem]").find((e) => e.innerText.includes("云电脑")); }
+  for (let i = 0; i < 50 && !it; i++) {
+    const b = $("[data-testid=chat_input_action_mode]");
+    if (i % 10 === 0 && b && !$$("[role=menuitem]").length) press(b);
+    await wait(100);
+    it = find();
+  }
   if (!it) return "no 云电脑 in the mode menu";
   press(it);
-  for (let i = 0; i < 20; i++) { await wait(100); if (b.isConnected && b.innerText.trim() === "云电脑") return ""; }
-  return "the mode stayed " + b.innerText.trim();
+  const after = await settled("云电脑");
+  return after === "云电脑" ? "" : "the mode stayed " + (after ?? "");
 `)
 
 // pickModel picks the model whose menu row is label. A row's first line
@@ -432,15 +523,20 @@ export const pickModel = (label) =>
 `)
 
 // EFFORT sets the 推理强度 of the model picked: the model button shows it
-// under the model's name ("自动\n中"); otherwise the model menu's 推理强度
-// row opens a submenu (hovered, then ArrowRight, as Radix opens one) and
-// the level is pressed there.
+// under the model's name (``自动`` then ``中``), or — as Doubao now does — the
+// level alone (``高``), with the model's name gone from the button; otherwise
+// the model menu's 推理强度 row opens a submenu (hovered, then ArrowRight, as
+// Radix opens one) and the level is pressed there.
 export const EFFORT = (name) =>
   js(`
   const name = ${JSON.stringify(name)};
   const b = $("[data-testid=chat_input_action_model]");
   if (!b) return "no model button";
-  const now = () => b.innerText.split("\\n").map((x) => x.trim()).filter(Boolean)[1] || "";
+  // the level is the line that names one, whichever of the button's layouts
+  // Doubao uses: reading the second line alone said "stayed " and failed
+  // every request once the model's name left the button
+  const LEVELS = ["低", "中", "高", "极高", "最高"];
+  const now = () => b.innerText.split("\\n").map((x) => x.trim()).filter(Boolean).find((x) => LEVELS.includes(x)) || "";
   if (now() === name) return "";
   const esc = () => { for (let i = 0; i < 2; i++) document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); };
   press(b);
@@ -502,10 +598,155 @@ export const SEND = js(`
   return true;
 `)
 
+// ACTS are the content blocks (block_type, as the app's own enum names
+// them) of Doubao's agent doing something instead of writing: running code,
+// files, the computer, the browser, tools. The client asked for text, and
+// its own agent carries the task out with its own tools; a Doubao agent that
+// acts too works on the same files (a 云电脑 task has reached this
+// computer's project). So an answer with one of these is no answer: ask
+// stops the task at once and fails. Search (10004, 10005) only reads the
+// web and is left alone.
+export const ACTS = {
+  10008: "运行代码", // BLOCK_CODE
+  10016: "调用工具", // BLOCK_SUPERTASK_TOOL
+  10019: "操作文件", // BLOCK_FILE_OPERATION
+  10020: "生成文件", // BLOCK_FILE
+  10021: "写代码文件", // BLOCK_ARTIFACT_CODE_FILE
+  10022: "编程", // BLOCK_CODE_ASSIST_PROCESS_BLOCK
+  10024: "调用工具", // BLOCK_GENERICTOOL
+  10028: "打开本地文件夹", // BLOCK_CLIENT_FOLDER
+  10030: "生成产物", // BLOCK_ARTIFACT
+  10041: "请求确认操作", // BLOCK_O_CALL_CONFIRM
+  10047: "操作电脑", // BLOCK_O_OMNI_DETAIL_GUI_PROCESS
+  10058: "修改产物", // BLOCK_ARTIFACT_OP
+  10063: "读写本地文件", // BLOCK_LOCAL_FILE_BLOCK
+  10066: "申请权限", // BLOCK_PERMISSION_APPLY
+  10068: "操作电脑", // BLOCK_GUI_TOOL
+  10069: "操作浏览器", // BLOCK_BROWSER_CONTROL
+  10071: "调用工具", // BLOCK_AGGREGATION_TOOL
+  10083: "运行代码", // BLOCK_CUA_CODE
+  10086: "调用 MCP", // BLOCK_MCP_APP
+  10087: "改代码", // BLOCK_CODE_EDIT_DIFF
+  10100: "操作电脑", // BLOCK_PC_EVENT
+}
+
+// local says the task's mode button names something other than the cloud:
+// 本地电脑, or a device of the account ("Mac"). "" is no button to read.
+export const local = (mode) => !!mode && !String(mode).includes("云")
+
+// RUNTIME is where a task's message says the task runs: its
+// ext.general_task_param's runtime_type, the app's own RuntimeType
+// (RuntimeType_Cloud_VM 1, RuntimeType_Local_PC 2, RuntimeType_Cloud_Host 3).
+// It is what the app itself reports as computer_type and
+// is_local_computer_on ("1" for Local_PC alone), and what its mode button
+// follows: a message whose runtime differs from the task's moves the task
+// there. So it is the task's real place; the button's label is only read
+// when no message says (see Doubao#follow).
+export const RUNTIME = { 1: "cloud", 2: "local", 3: "cloud" }
+
+// FULL_SIZE is where a creation keeps its picture at full size: the keys
+// the app's own download and viewer read, in their order (image_ori
+// first, the previews after it).
+export const FULL_SIZE = [["image_ori", "url"], ["image_preview", "url"], ["image_preview_resize", "url"], ["imageOri", "url"], ["imagePreview", "url"], ["imagePreviewResize", "url"]]
+
+// IMAGES_MAX is the most pictures one request asks the task for.
+export const IMAGES_MAX = 4
+
+// ratioOf is an images request's size as the ratio a person asks Doubao
+// for: "16:9" as it is, "1536x1024" reduced to "3:2"; "" when it names
+// none ("auto", "2K").
+export function ratioOf(size) {
+  const s = String(size ?? "").trim()
+  let m = /^(\d+)\s*:\s*(\d+)$/.exec(s)
+  if (m) return `${+m[1]}:${+m[2]}`
+  m = /^(\d+)\s*[x×*]\s*(\d+)$/i.exec(s)
+  if (!m || !+m[1] || !+m[2]) return ""
+  const gcd = (a, b) => (b ? gcd(b, a % b) : a)
+  const g = gcd(+m[1], +m[2])
+  return `${m[1] / g}:${m[2] / g}`
+}
+
+// drawPrompt is the message a drawing request sends: the agent is asked
+// to draw with its own image tool and do nothing else, as a person would
+// ask it.
+export function drawPrompt({ prompt, n = 1, size = "" }) {
+  const count = Math.min(Math.max(1, Math.floor(Number(n)) || 1), IMAGES_MAX)
+  const ratio = ratioOf(size)
+  return (
+    `请用你的图片生成工具，按下面的描述生成 ${count} 张图片${ratio ? `，画面比例 ${ratio}` : ""}。` +
+    `只生成图片：不要写文件、不要运行代码、不要搜索，图片生成后就结束，不用再做别的。\n\n描述：\n${String(prompt ?? "").trim()}`
+  )
+}
+
 export const READ = js(`
   const sends = $$("[data-testid=send_message]");
+  const ACTS = ${JSON.stringify(ACTS)};
+  // every reply of the task: each request opens a task of its own, and an
+  // agent's steps can come as messages before the one that answers
+  const acts = [];
+  // the pictures the task drew, from every reply too: the agent's image
+  // tool (gen_image_block, 10010) and a creation (creation_block, 2074, or
+  // a rich media layout's, 10084), each at the full size the app's own
+  // viewer and download use (FULL_SIZE). One Doubao refused (banned 3,
+  // failed 4) is counted, not kept.
+  const FULL = ${JSON.stringify(FULL_SIZE)};
+  const at = (o, keys) => {
+    for (const k of keys) {
+      let v = o;
+      for (const p of k) v = v && typeof v === "object" ? v[p] : undefined;
+      if (typeof v === "string" && v.trim()) return v.trim();
+    }
+    return "";
+  };
+  const images = [];
+  let refused = 0;
+  const add = (u) => { if (u && /^https?:\\/\\//.test(u) && !images.includes(u)) images.push(u); };
+  const creation = (im) => {
+    if (!im || typeof im !== "object") return;
+    if (im.status === 3 || im.status === 4) { refused++; return; }
+    add(at(im, FULL));
+  };
+  for (const el of $$("[data-testid=receive_message]")) {
+    const m = message(el);
+    for (const b of (m && m.content_blocks_v2) || []) {
+      const a = ACTS[b && b.block_type];
+      if (a && !acts.includes(a)) acts.push(a);
+      const c = (b && b.content) || {};
+      if (b && b.block_type === 10010)
+        for (const im of (c.gen_image_block && c.gen_image_block.images) || [])
+          add(im && ((im.full_size_url && im.full_size_url[0]) || im.main_site_url || im.thumb_url));
+      else if (b && b.block_type === 2074)
+        for (const cr of (c.creation_block && c.creation_block.creations) || []) { if (cr && Number(cr.type) === 1) creation(cr.image); }
+      else if (b && b.block_type === 10084)
+        for (const md of (c.rich_media_layout_block && c.rich_media_layout_block.media) || []) {
+          const cr = md && Number(md.type) === 6 && (md.creation || md.creationItem);
+          if (cr) creation(cr.image);
+        }
+    }
+  }
+  const mb = $("[data-testid=chat_input_action_mode]");
+  const mode = mb ? mb.innerText.trim() : "";
+  // where the task runs (RUNTIME), from its sent message and its replies:
+  // "local" when one says this computer, "cloud" when they say the cloud,
+  // "" when none says
+  const RUNTIME = ${JSON.stringify(RUNTIME)};
+  const said = (el) => {
+    const k = el && Object.keys(el).find((k) => k.startsWith("__reactFiber"));
+    let f = k && el[k];
+    for (let d = 0; f && d < 40; d++, f = f.return) { const m = f.memoizedProps && f.memoizedProps.message; if (m && m.ext && typeof m.ext === "object") return m; }
+    return null;
+  };
+  const places = [];
+  for (const el of [...sends, ...$$("[data-testid=receive_message]")]) {
+    const m = said(el);
+    let p = m && m.ext.general_task_param;
+    if (typeof p === "string") { try { p = JSON.parse(p); } catch (e) { p = null; } }
+    const at = p && typeof p === "object" ? RUNTIME[Number(p.runtime_type)] : "";
+    if (at) places.push(at);
+  }
+  const runtime = places.includes("local") ? "local" : places.length ? "cloud" : "";
   const r = message($$("[data-testid=receive_message]").pop());
-  if (!r) return { sends: sends.length, reply: false };
+  if (!r) return { sends: sends.length, reply: false, acts, mode, runtime, images, refused };
   const blocks = r.content_blocks_v2 || [];
   const thinking = new Set(blocks.filter((b) => b.block_type === 10040).map((b) => b.block_id));
   let text = "", reasoning = "";
@@ -516,23 +757,240 @@ export const READ = js(`
     else text += t.text;
   }
   const ext = r.ext || {};
-  return { sends: sends.length, reply: true, id: String(r.message_id || r.unique_id || ""), text, reasoning,
+  return { sends: sends.length, reply: true, acts, mode, runtime, images, refused, id: String(r.message_id || r.unique_id || ""), text, reasoning,
     finished: ext.is_finish === "1" || !!(r.final_status && r.final_status.session),
     status: (r.final_status && r.final_status.session) || "", reason: ext.finish_reason_chat || "",
     usage: ext.context_window_usage || "", error: r.error_details ? JSON.stringify(r.error_details) : "" };
 `)
 
+// STOP stops the task the way its own button does: the input's break
+// button while a task runs (hidden, "!hidden", when none does), else the
+// reply's 停止. A confirmation the app asks for is answered.
+export const STOP = js(`
+  const shown = (e) => !String(e.getAttribute("class") || "").split(/\\s+/).includes("!hidden");
+  const b = $$("[data-testid=chat_input_local_break_button]").find(shown) || $("[data-testid=stop_generate]");
+  if (!b) return "no stop button";
+  press(b);
+  for (let i = 0; i < 5; i++) {
+    await wait(100);
+    const ok = $$("[role=dialog] button, [role=alertdialog] button").find((e) => /^(停止|确定|确认)/.test(e.innerText.trim()));
+    if (ok) { press(ok); break; }
+  }
+  return "";
+`)
+
+// OWN_QUERY says the page has made a call of its own that carries the app's
+// query (commonQueryOwn — one with runtime_version, which the plugin's own
+// calls never have). A check-in read before that is a read whose query the page
+// could only partly build, and the campaign's answer to it is not this
+// account's (see checkinOf's complete).
+export const OWN_QUERY = js(`return !!commonQueryOwn();`)
+
 // QUOTA asks the app's own page for the plan's allowance, the way the
-// page's 订阅 view does (its cookies sign the call).
+// page's 订阅 view does (its cookies sign the call). The body is the app's
+// own (product_line membership); with the app's query beside it Doubao also
+// answers the amounts — used_amount / total_amount, quota_remaining_amount —
+// while the bare path answers the percentages alone, so the bare path is the
+// fallback for a query Doubao doesn't take.
 export const QUOTA = js(`
+  const read = async (url) => {
+    const r = await fetch(url, { method: "POST", credentials: "include", headers: { "content-type": "application/json" }, body: JSON.stringify({ product_line: "membership" }) });
+    const t = await r.text();
+    let j = null;
+    try { j = JSON.parse(t); } catch {}
+    return { status: r.status, body: j };
+  };
+  const query = commonQuery();
+  const path = "https://www.doubao.com/alice/commerce/sale/subscription/quota/summary/";
   try {
-    const r = await fetch("https://www.doubao.com/alice/commerce/sale/subscription/quota/summary/", { method: "POST", credentials: "include", headers: { "content-type": "application/json" }, body: "{}" });
+    let got = query ? await read(path + "?" + query) : null;
+    if (!got || !got.body || got.body.code !== 0) got = await read(path);
+    return got;
+  } catch (e) { return { error: String(e && e.message || e) }; }
+`)
+
+// ALICE posts a JSON body to one of Doubao's /alice/ paths the way the
+// page's own calls go: with its cookies and the query its other calls carry
+// (commonQuery; msToken and a_bogus left out, as LIST leaves them). It
+// answers {status, body} or, when nothing answered, {error}.
+export const ALICE = (path, body) => js(`
+  const query = commonQuery();
+  try {
+    const r = await fetch("https://www.doubao.com" + ${JSON.stringify(path)} + (query ? "?" + query : ""), { method: "POST", credentials: "include", headers: { "content-type": "application/json" }, body: ${JSON.stringify(JSON.stringify(body ?? {}))} });
     const t = await r.text();
     let j = null;
     try { j = JSON.parse(t); } catch {}
     return { status: r.status, body: j };
   } catch (e) { return { error: String(e && e.message || e) }; }
 `)
+
+// Doubao's daily check-in (签到) has two surfaces, both read from the app's
+// own bundle (UgCampaignApiService). Which one an account gets is Doubao's,
+// and it has no make-up check-in (补签):
+//
+//   1. the desktop app's own 每日签到 task (daily_signin) of its PC incentive
+//      campaign — what the app shows as 每日签到 / "每天签到领 200 额度". Its
+//      detail says whether today is already in (daily_checkin) and what the
+//      streak is; landing/checkin presses it. That press is idempotent: a
+//      second one the same day answers checked_in with idempotent true and the
+//      day's reward, so a check-in magpie isn't sure it made claims nothing
+//      twice.
+//   2. the landing page of the growth campaign (豆包探索计划), for the
+//      accounts Doubao still shows it to: landing/get says what to show, and a
+//      签到 button there reports the press (landing/report) and checks in.
+//
+// An account with neither gets no 签到 today — that is "inactive", not a
+// failure.
+export const LANDING = "/alice/ug/campaign/landing/get"
+export const CHECKIN = "/alice/ug/campaign/landing/checkin"
+export const REPORT = "/alice/ug/campaign/landing/report"
+export const DETAIL = "/alice/ug/campaign/v3/detail/"
+// CHECKIN_GROUP is the campaign the app's 每日签到 belongs to (its bundle's
+// own constant), SIGNIN the task inside it.
+export const CHECKIN_GROUP = "pc_incentive_task_mvp_v3"
+const SIGNIN = "daily_signin"
+
+// landing/get's chosen_type: 1 the check-in page, 2 the page after it (today
+// is in), 3 cards. A button's type: button_type on the pages, interaction_type
+// on a card; 2 is 签到 on both.
+const MAIN_PAGE = 1, CHECKED_IN = 2, CARDS = 3, CHECK_IN = 2
+// reward_status 4 is a check-in whose reward failed
+const REWARD_FAILED = 4
+
+const words = (info) => [info?.title, info?.content].map((s) => String(s ?? "").trim()).filter(Boolean).join("，")
+
+// refusal is a reply that isn't Doubao's yes, as magpie's outcome: codes 0
+// and 200 (or none) are the page's yes.
+function refusal(read, what) {
+  if (read?.error) throw new DoubaoError(`${what}没有回复：${read.error}`, "doubao_network")
+  if (read?.status === 401 || read?.status === 403) return { outcome: "failed", message: "豆包登录已过期，请重新登录豆包工作窗口。" }
+  const b = read?.body
+  if (!b || typeof b !== "object") return { outcome: "failed", message: `${what}的回复不是 JSON（HTTP ${read?.status ?? "?"}）` }
+  if (b.code != null && !["0", "200"].includes(String(b.code))) {
+    // the app's own query missing is Doubao's 系统错误: said as what it is,
+    // not as the account having nothing
+    if (Number(b.code) === NOT_QUERY_CODE)
+      return { outcome: "failed", message: `${what}失败：豆包没有认这次请求（系统错误）。请在豆包工作窗口打开后重试。` }
+    return { outcome: "failed", message: `${what}失败：${b.msg || b.message || "code " + b.code}` }
+  }
+  return null
+}
+
+// offerOf is the 签到 button landing/get offers: on the check-in page, or
+// on a card (whose press is reported with the card's id).
+function offerOf(d) {
+  const type = Number(d?.chosen_type)
+  if (type === MAIN_PAGE && (d.main_page_info?.buttons ?? []).some((b) => Number(b?.button_type) === CHECK_IN)) return {}
+  if (type === CARDS)
+    for (const c of d.landing_cards ?? []) {
+      const b = (c?.buttons ?? []).find((b) => Number(b?.interaction_type) === CHECK_IN)
+      if (b && c.card_id) return { card: { card_id: String(c.card_id), ...(b.button_id ? { button_id: String(b.button_id) } : {}) } }
+    }
+  return null
+}
+
+// signinOf reads the 每日签到 task of the PC incentive campaign out of its
+// detail, as the app's own page does: {checked_in_today, continuous_days,
+// reward, reward_status, ...}, or null when that campaign offers this account
+// no 签到 at all.
+export function signinOf(read) {
+  const tasks = read?.body?.data?.tasks
+  const task = (Array.isArray(tasks) ? tasks : []).find((t) => t?.campaign_code === SIGNIN)
+  if (!task) return null
+  return task.daily_checkin && typeof task.daily_checkin === "object" ? task.daily_checkin : {}
+}
+
+// pressCheckIn presses the app's 签到 (landing/checkin) and says the reply as
+// magpie's outcome. The press report beside it (landing/report) is the landing
+// page's own instrumentation — event_type user_operate, biz_event_name
+// check_in, and the card the button sits on when it sits on one — so it goes
+// out only for a landing page's press: `report` is false for the campaign's
+// own 每日签到, which is not a landing page and whose press the app reports, if
+// at all, through the campaign's own calls.
+async function pressCheckIn(call, newId, { card, report = true } = {}) {
+  // the page reports the press beside the check-in and doesn't wait for it
+  const pressed = report
+    ? call(REPORT, { event_type: "user_operate", biz_event_name: "check_in", ...(card ? { card_event: { ...card, event_id: newId() } } : {}) }).catch(() => {})
+    : Promise.resolve()
+  let got
+  try {
+    got = await call(CHECKIN, {})
+  } finally {
+    await pressed
+  }
+  const refused = refusal(got, "豆包签到")
+  if (refused) return refused
+  const r = got.body.data ?? {}
+  if (!r.checked_in) return { outcome: "failed", message: got.body.msg || got.body.message || "豆包没有完成签到" }
+  const streak = Number(r.continuous_days)
+  const credit = Number(r.reward_amount)
+  const lost = Number(r.reward_status) === REWARD_FAILED
+  // idempotent: today's check-in was already in, and this press granted
+  // nothing new — the day's check-in is done, not one magpie just made
+  const already = r.idempotent === true
+  return {
+    outcome: already ? "done" : "claimed",
+    ...(streak > 0 ? { streak } : {}),
+    ...(credit > 0 && !lost ? { credit } : {}),
+    ...(lost ? { message: "已签到，但豆包这次没有发放签到奖励" } : already ? { message: "今日已签到" } : {}),
+  }
+}
+
+// checkinOf checks the account in the way the app's own 签到 button does,
+// through call(path, body) ({status, body} or {error}), and says it as
+// magpie's check-in outcome. `complete` says the query the calls carried was
+// the app's own (commonQueryOwn): the campaign detail answers for this account
+// only to one that has runtime_version, so a detail read with a query built
+// without it is not a "this account has no 签到" — it is a read that told
+// nothing, and it is said as a failure to try again rather than as `inactive`.
+// A request nothing answered is thrown.
+export async function checkinOf(call, { newId = randomUUID, complete = true } = {}) {
+  // the app's own 每日签到 task first: one read says whether Doubao gives this
+  // account one today and whether it is already in
+  const detail = await call(DETAIL, { campaign_group_code: CHECKIN_GROUP })
+  const trouble = refusal(detail, "读取豆包签到")
+  const signin = trouble ? null : signinOf(detail)
+  if (signin) {
+    const streak = Number(signin.continuous_days) > 0 ? Number(signin.continuous_days) : 0
+    const reward = Number(signin.reward?.reward_amount) > 0 ? Number(signin.reward.reward_amount) : 0
+    if (signin.checked_in_today) {
+      const said = [streak > 0 ? `已连续 ${streak} 天` : "", reward > 0 ? `今天领 ${reward} 额度` : ""].filter(Boolean)
+      return {
+        outcome: "done",
+        ...(streak > 0 ? { streak } : {}),
+        ...(reward > 0 ? { credit: reward } : {}),
+        message: "今日已签到" + (said.length ? `（${said.join("，")}）` : ""),
+      }
+    }
+    const got = await pressCheckIn(call, newId, { report: false })
+    // the reply of a press that landed names no amount when Doubao already
+    // handed the day's reward out: the task's own reward is the day's
+    if (got.outcome === "claimed") {
+      if (!(got.credit > 0) && reward > 0 && Number(signin.reward_status) !== REWARD_FAILED) got.credit = reward
+      if (!(got.streak > 0) && streak > 0) got.streak = streak
+    }
+    return got
+  }
+  // the accounts Doubao still shows the growth campaign's landing page to
+  const landing = await call(LANDING, {})
+  const no = refusal(landing, "读取豆包签到")
+  if (no) return no
+  const d = landing.body.data ?? {}
+  if (Number(d.chosen_type) === CHECKED_IN) return { outcome: "done", ...(words(d.complete_page_info) ? { message: words(d.complete_page_info) } : {}) }
+  const offer = offerOf(d)
+  if (!offer) {
+    // Doubao answered, and nothing of its is a 签到: the account has none
+    // today. A read that failed is said as it failed, not as this — and a
+    // query built without the app's own runtime_version makes even that
+    // answer not this account's, so it is asked again later instead.
+    if (trouble) return trouble
+    if (!complete) return { outcome: "failed", message: "豆包工作的页面还没有发出自己的请求，这次读到的可能不是这个账号的活动：稍后再试。" }
+    return { outcome: "inactive", message: "豆包今天没有给这个账号签到入口（签到由豆包按账号推送）。" }
+  }
+  const got = await pressCheckIn(call, newId, { card: offer.card })
+  if (got.outcome === "claimed" && !got.message && words(d.complete_page_info)) got.message = words(d.complete_page_info)
+  return got
+}
 
 // BOT_ID is the bot Doubao's page names when it asks for its action bar
 // (the app's code has it as a constant); without it brief_list answers
@@ -541,20 +999,11 @@ export const BOT_ID = "7338286299411103781"
 
 // LIST asks Doubao for the action bar its own page builds the model menu
 // from (POST /alice/slot/action_bar_v3/brief_list), the way the page does:
-// with the page's cookies and the query the page sends (version_code, aid,
-// device_id...; the bare path answers 710010702). The query is taken from
-// the page's own brief_list call, or from any other /alice/ call it made.
+// with the page's cookies and the query its own calls carry (commonQuery).
 // It returns the deep-thinking entry's menu_conf_v2 with the icons left out.
 export const LIST = js(`
-  const urls = performance.getEntriesByType("resource").map((e) => e.name).filter((u) => u.startsWith("https://www.doubao.com/alice/"));
-  const own = urls.filter((u) => u.includes("/brief_list?")).pop();
-  let url = own;
-  if (!url) {
-    const any = urls.filter((u) => u.includes("?")).pop();
-    const q = new URL(any || "https://www.doubao.com/alice/?").searchParams;
-    q.delete("msToken"); q.delete("a_bogus");
-    url = "https://www.doubao.com/alice/slot/action_bar_v3/brief_list?" + q;
-  }
+  const query = commonQuery();
+  const url = "https://www.doubao.com/alice/slot/action_bar_v3/brief_list" + (query ? "?" + query : "");
   try {
     const r = await fetch(url, { method: "POST", credentials: "include", headers: { "content-type": "application/json" }, body: JSON.stringify({ bot_id: ${JSON.stringify(BOT_ID)}, language_code: "zh" }) });
     const j = await r.json().catch(() => null);
@@ -567,28 +1016,66 @@ export const LIST = js(`
 `)
 
 const HOUR = 3600000
-// quotaOf turns quota/summary into magpie's usage: the plan's short name
-// and one window per limit, as a percent used. A window names its span when
-// the reply gives one; without times it is just 额度.
+
+// amountOf reads one of Doubao's own amounts ("1,400") as a number; 0 when it
+// says none.
+const amountOf = (v) => {
+  const n = Number(String(v ?? "").replace(/[,\s]/g, ""))
+  return Number.isFinite(n) && n > 0 ? n : 0
+}
+
+// compact writes a number back as Doubao does ("1,400").
+const compact = (n) => n.toLocaleString("en-US")
+
+// quotaOf turns quota/summary into magpie's usage: the plan's short name and
+// one window per limit, as a percent used.
+//
+// Doubao splits an account's allowance into sections and any of them can be
+// the whole of it: a paid plan's limits are in window_limit_section, an
+// enterprise plan's in enterprise_window_limit_section, and the gift quotas
+// of its campaigns (活动赠送额度 — what a free account has) in
+// incentive_quota_section. Reading only the first two left a free account
+// with no quota at all ("当前套餐没有额度限制数据"), which is what
+// incentive_quota_section is read for here; every *_window_limit_section is
+// read, so a section Doubao adds later is not lost either.
+//
+// A window names its span when the reply gives one (a plan's 5 小时 / 每周 /
+// 本月); a campaign's quota has no start (start_time 0) and is named as
+// Doubao names the group (活动赠送额度). The amounts, when the reply carries
+// them, are shown as 已用 / 总量.
 export function quotaOf(read) {
   const d = read?.body?.data
   if (!d || typeof d !== "object") return null
-  const groups = [...(d.window_limit_section?.window_limit_groups ?? []), ...(d.enterprise_window_limit_section?.window_limit_groups ?? [])]
+  // every section that has window limits: the plan's own window_limit_section,
+  // an enterprise plan's, the campaigns' incentive_quota_section and any
+  // section Doubao adds later
+  const sections = Object.keys(d).filter((k) => Array.isArray(d[k]?.window_limit_groups))
+  // the plan's own section first, then the rest as Doubao lists them
+  sections.sort((a, b) => (a === "window_limit_section" ? -1 : b === "window_limit_section" ? 1 : 0))
   const windows = []
-  for (const g of groups)
-    for (const w of g?.window_limits ?? []) {
-      const pct = Number(w?.used_percent)
-      if (!Number.isFinite(pct)) continue
-      const span = Number(w.end_time) - Number(w.start_time)
-      let name = "额度"
-      if (w.start_time > 0 && span > 0) name = span <= 6 * HOUR ? "5 小时" : span <= 8 * 24 * HOUR ? "每周" : "本月"
-      const out = { name, used: Math.max(0, Math.min(100, pct)) }
-      if (w.less_than_one_percent && pct === 0) out.display = "不到 1%"
-      if (w.end_time > 0) out.resetsAt = Number(w.end_time)
-      windows.push(out)
+  for (const key of sections) {
+    const s = d[key] ?? {}
+    const exhausted = s.usage_exhausted === true
+    for (const g of s.window_limit_groups ?? []) {
+      const group = String(g?.feature_group_name ?? "").trim()
+      for (const w of g?.window_limits ?? []) {
+        const pct = Number(w?.used_percent)
+        if (!Number.isFinite(pct)) continue
+        const start = Number(w?.start_time) || 0
+        const end = Number(w?.end_time) || 0
+        const span = end - start
+        let name = group || "额度"
+        if (start > 0 && span > 0) name = span <= 6 * HOUR ? "5 小时" : span <= 8 * 24 * HOUR ? "每周" : "本月"
+        const out = { name, used: exhausted ? 100 : Math.max(0, Math.min(100, pct)) }
+        const used = amountOf(w?.used_amount)
+        const total = amountOf(w?.total_amount)
+        if (total > 0) Object.assign(out, { display: `${compact(used)} / ${compact(total)} 额度`, amount: used, limit: total, unit: "额度" })
+        else if (w?.less_than_one_percent && pct === 0) out.display = "不到 1%"
+        if (end > 0) out.resetsAt = new Date(end).toISOString()
+        windows.push(out)
+      }
     }
-  const exhausted = d.window_limit_section?.usage_exhausted === true || d.enterprise_window_limit_section?.usage_exhausted === true
-  if (exhausted) for (const w of windows) w.used = 100
+  }
   return { plan: String(d.current_subscription?.display?.short_name || d.current_subscription?.display?.product_name || ""), windows }
 }
 
@@ -602,8 +1089,78 @@ export const usageOf = (raw) => {
   }
 }
 
-// CACHE is the models.json format: 2 since the list comes from brief_list.
-const CACHE = 2
+// A spent allowance is no error on Doubao's page. In place of running the
+// task, Doubao answers with a reply of its own, as ordinary text (aaron0x10
+// on X, 2026-11):
+//
+//   本月额度已用完，下个月恢复为你服务。升级到标准套餐畅享更多额度。
+//
+//   升级正式订阅
+//
+// Given to the agent as the model's answer, it ended the agent's work. It is
+// a 429 instead (doubao_quota), with Doubao's own words, so magpie rests the
+// account and asks the next one. Only a reply that is that notice whole is
+// one: its head (本月, or a shorter window's 本周, 今日, 今天), maybe when it
+// is back, then nothing but lines offering an upgrade. An answer that only
+// mentions 额度 is an answer.
+const SPENT_HEADS = ["本月", "本周", "今日", "今天"].map((s) => s + "额度已用完")
+const SPENT = /^(本月|本周|今日|今天)额度已用完(?:[，,]\s*(下个月|下月|下周|明天|明日)恢复为你服务)?[。！!.]?/
+// the longest a notice is: a reply longer than this is an answer
+const SPENT_MAX = 160
+
+// spentNotice reads a whole reply as Doubao's notice that the allowance is
+// spent: { words, when } (when: 下个月, 明天..., "" when it doesn't say), or
+// null when the reply is anything else.
+export function spentNotice(text) {
+  const t = String(text ?? "").trim()
+  if (!t || t.length > SPENT_MAX) return null
+  const m = t.match(SPENT)
+  if (!m) return null
+  // what may follow the head: the upgrade offer, sentence by sentence or
+  // line by line, each beginning 升级
+  const rest = t.slice(m[0].length).split(/[。！!\n]+/).map((s) => s.trim()).filter(Boolean)
+  if (!rest.every((s) => s.startsWith("升级") && s.length <= 30)) return null
+  return { words: t.replace(/\s*\n\s*/g, " "), when: m[2] ?? "" }
+}
+
+// maySpend says whether a reply still growing could be that notice: empty
+// yet, part of a head, or a head and short enough. A stream holds such a
+// reply back, so a notice is a 429 and never an answer begun.
+export function maySpend(text) {
+  const t = String(text ?? "").trimStart()
+  if (!t) return true
+  if (SPENT_HEADS.some((h) => h.startsWith(t))) return true
+  return SPENT_HEADS.some((h) => t.startsWith(h)) && t.length <= SPENT_MAX
+}
+
+// BEIJING is the clock Doubao's allowance runs on: Doubao is ByteDance's
+// China service, so a month (or a day, or a week) is Beijing's, UTC+8 with
+// no summer time.
+const BEIJING = 8 * HOUR
+
+// backAt is when a notice's "下个月 恢复为你服务" says the allowance is
+// back, in ms: the start of next month, tomorrow or next Monday on Beijing's
+// clock. 0 when it doesn't say.
+export function backAt(when, now = Date.now()) {
+  const d = new Date(now + BEIJING) // read in UTC, its fields are Beijing's
+  const y = d.getUTCFullYear(), m = d.getUTCMonth(), day = d.getUTCDate()
+  if (when === "下个月" || when === "下月") return Date.UTC(y, m + 1, 1) - BEIJING
+  if (when === "明天" || when === "明日") return Date.UTC(y, m, day + 1) - BEIJING
+  if (when === "下周") return Date.UTC(y, m, day + 7 - ((d.getUTCDay() + 6) % 7)) - BEIJING
+  return 0
+}
+
+// spentError is the doubao_quota error for a notice: a 429 with Doubao's
+// words and, when it says, the time it is back (resetsAt, ms).
+export function spentError(notice, now = Date.now()) {
+  const at = backAt(notice.when, now)
+  return new DoubaoError("豆包工作：" + notice.words, "doubao_quota", { status: 429, ...(at > now ? { resetsAt: at } : {}) })
+}
+
+// CACHE is the models.json format: 3 since the list's tag_list gives each
+// model's 倍率 (0.1.20), so a list read before it has none and is read again —
+// its models kept until then; 2 was the list from brief_list.
+const CACHE = 3
 
 // CHAT_ONLY are the 对话 menu's models, which 0.1.9 could list
 const CHAT_ONLY = ["快速", "专家"]
@@ -632,14 +1189,21 @@ export class DoubaoError extends Error {
 }
 
 // Doubao drives the app. One request runs at a time: there is one window.
+// queryWait is how long a check-in waits for the app's own first call after a
+// window that has only just opened: a cold launch here took 6.4s from the
+// window answering to its first request, so 8s had little room, and magpie
+// gives a check-in 25s.
 export class Doubao {
-  constructor({ app, openPage = Page.open, poll = 150, idle = 180000, total = 900000, fresh = 6 * 60 * 60 * 1000 } = {}) {
+  // settle is how long the mode button must keep naming something other
+  // than the cloud, after the message is sent and while no message of the
+  // task says where it runs, before the task counts as gone from 云电脑.
+  constructor({ app, openPage = Page.open, poll = 150, idle = 180000, total = 900000, fresh = 6 * 60 * 60 * 1000, queryWait = 15000, settle = 5000 } = {}) {
     if (!app) {
       const c = choose()
       app = new App({ binary: c.binary, dataDir: c.dataDir, owns })
     }
     this.app = app
-    Object.assign(this, { openPage, poll, idle, total, fresh })
+    Object.assign(this, { openPage, poll, idle, total, fresh, queryWait, settle })
     this.missAt = 0
     this.readAt = 0
     this.cacheFile = this.app?.dataDir ? path.join(this.app.dataDir, "models.json") : ""
@@ -775,6 +1339,34 @@ export class Doubao {
     return page.eval(QUOTA)
   }
 
+  // checkin presses Doubao's daily 签到 through the app's page, from a
+  // window already open only, as quota reads: a check-in never brings
+  // Doubao up (#1117).
+  async checkin({ signal } = {}) {
+    if (!(this.page && !this.page.closed)) {
+      if (!this.app?.start) throw new DoubaoError("没有找到豆包。", "app_missing")
+      if (this.app.dataDir && !fs.existsSync(this.app.dataDir)) throw new DoubaoError("还没有登录过豆包工作窗口。", "doubao_signin")
+    }
+    const page = await this.connect(signal, { launch: false })
+    // a window that has only just opened has made no call of its own yet, and
+    // the query the page can build alone lacks runtime_version, which the
+    // campaign's detail needs to answer for this account: wait a moment for
+    // the app's first call, and say `complete` when there was one
+    const complete = await this.#ownQuery(page, signal)
+    return checkinOf((p, body) => page.eval(ALICE(p, body)), { complete })
+  }
+
+  // #ownQuery waits up to queryWait for the page to make a call of its own
+  // (OWN_QUERY), and says whether it did. A document being replaced by a
+  // navigation is not an error here: the next look finds the new one.
+  async #ownQuery(page, signal) {
+    for (const until = Date.now() + this.queryWait; ; ) {
+      try { if (await page.eval(OWN_QUERY)) return true } catch {}
+      if (Date.now() >= until) return false
+      await sleep(Math.min(250, Math.max(0, until - Date.now())), signal)
+    }
+  }
+
   // connect gives the page of the app's chat window, starting the app
   // when launch says so; without it a closed app is the app_closed error
   async connect(signal, { launch = true } = {}) {
@@ -818,6 +1410,14 @@ export class Doubao {
     return run
   }
 
+  // draw asks a new task for n pictures (drawPrompt) and gives the URLs
+  // of what it drew, at full size. The task runs on the default model, as
+  // the agent only calls Doubao's image tool (Seedream).
+  async draw({ prompt, n = 1, size = "", signal } = {}) {
+    const r = await this.ask(drawPrompt({ prompt, n, size }), { model: "auto", signal, images: true })
+    return { images: r.images.slice(0, Math.min(Math.max(1, Math.floor(Number(n)) || 1), IMAGES_MAX)), text: r.text }
+  }
+
   // reload loads the chat page again: a running app keeps the model menu
   // it loaded when it started, and Doubao adds models in between.
   async #reload(page, signal) {
@@ -833,7 +1433,7 @@ export class Doubao {
 
   // effort is the client's reasoning_effort ("low" ... "max"); "" is the
   // model's own default.
-  async #ask(prompt, { model = "auto", effort = "", signal, onUpdate = () => {} }) {
+  async #ask(prompt, { model = "auto", effort = "", signal, onUpdate = () => {}, images = false }) {
     signal?.throwIfAborted()
     const page = await this.connect(signal)
     const s = await page.eval(STATE)
@@ -870,12 +1470,45 @@ export class Doubao {
     // the send button, as a person sends; Enter when there is none. Enter
     // alone was seen not to send while a menu of the page stayed open.
     if (!(await page.eval(SEND))) await page.key("Enter", { keyCode: 13, text: "\r" })
+    // a task left running goes on without anyone reading it, and Doubao's
+    // agent can act in it: whatever ends the read before the reply did
+    // (an abort, a timeout, an agent that acts) stops the task too
+    let done = false
+    try {
+      return await this.#follow(page, signal, onUpdate, () => (done = true), images)
+    } finally {
+      if (!done) { try { await page.eval(STOP) } catch {} }
+    }
+  }
+
+  // drawing is a task asked for pictures: what it drew is its answer, and
+  // an agent that goes on to act after drawing is stopped (by #ask, as the
+  // task isn't finished) with the pictures kept.
+  //
+  // Where the task runs is what its messages say (READ's runtime, see
+  // RUNTIME). The mode button's label can name 本地电脑 for a moment while
+  // the task runs on 云电脑 (#1908: computer_type "cloud",
+  // is_local_computer_on 0, the label read 本地电脑, and the picture Doubao
+  // drew and charged for was thrown away), so the label counts only when no
+  // message says, after the message was sent, and once it has named
+  // something other than the cloud for settle.
+  async #follow(page, signal, onUpdate, finished, drawing = false) {
     let last = null
     let changed = Date.now()
     const start = Date.now()
+    let away = 0
     for (let sent = false; ; ) {
       await sleep(this.poll, signal)
       const r = await page.eval(READ)
+      const runtime = r.runtime || ""
+      if (runtime || !sent || !local(r.mode)) away = 0
+      else away ||= Date.now()
+      const left = runtime === "local" || (!!away && Date.now() - away >= this.settle)
+      if (r.acts?.length || left) {
+        if (drawing && r.images?.length) return r
+        const what = r.acts?.length ? r.acts.join("、") : `切到了${local(r.mode) ? r.mode : "本地电脑"}`
+        throw new DoubaoError(`豆包的智能体没有只回复文字，而是开始自己动手（${what}），任务已停止，这次回复没有采用。`, "doubao_acted", { status: 502 })
+      }
       if (!sent) {
         if (r.sends > 0) sent = true
         else if (Date.now() - start > 15000) throw new DoubaoError("豆包没有发出这条消息。", "doubao_ui")
@@ -885,12 +1518,20 @@ export class Doubao {
         if (Date.now() - start > 120000) throw new DoubaoError("豆包两分钟没有回复。", "doubao_timeout", { status: 504 })
         continue
       }
-      if (!last || r.text !== last.text || r.reasoning !== last.reasoning) {
+      if (!last || r.text !== last.text || r.reasoning !== last.reasoning || r.images?.length !== last.images?.length) {
         changed = Date.now()
         onUpdate(r)
       }
       last = r
       if (r.finished) {
+        finished()
+        const spent = spentNotice(r.text)
+        if (spent) throw spentError(spent)
+        if (drawing && !r.images?.length) {
+          const said = r.text.trim().slice(0, 300)
+          const why = r.refused ? "豆包拒绝了这次生图" : "豆包这次没有生成图片"
+          throw new DoubaoError(said ? `${why}：${said}` : `${why}。`, "doubao_no_image", { status: r.refused ? 400 : 502 })
+        }
         if (!r.text && !r.reasoning && (r.error || !/^succeed/i.test(r.reason || "succeed")))
           throw new DoubaoError(`豆包没有回复（${r.status || r.reason || r.error || "unknown"}）`, "doubao_failed", { status: 502 })
         return r

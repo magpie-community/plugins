@@ -48,6 +48,18 @@ export const MODELS = {
 const CARBON = "95a4c0abcba24364"
 const CARBON_SLOTS = { 6: [1], 30: [], 49: 40, 68: 2, 83: 1, 91: 1, 96: 1, 98: 1 }
 
+// KNOWN adds the paid plans' models, under the id their picker entry gets
+// (slug of otAQ7b's short name). It is used only when the account's own
+// list couldn't be read: a failed read says nothing of what the account
+// has, so a model the plugin knows goes to Google, which decides (#1968).
+// Neon's hex and mode are the app's own, as github2lj's browser sent them
+// for 4 Neon (header slots 4 and 14).
+export const KNOWN = {
+  ...MODELS,
+  "gemini-neon": { name: "Neon", hex: "e6fa609c3fa255c0", mode: 3 },
+  "gemini-carbon": { name: "Carbon", hex: CARBON, mode: 8 },
+}
+
 export const slug = (name) =>
   "gemini-" +
   String(name)
@@ -79,6 +91,12 @@ export function innerRequest(prompt, model = {}) {
   inner[59] = uuid()
   inner[61] = []
   inner[68] = 1
+  // the picked model's mode and thinking level, as the app sends them
+  // beside the header's slots 14 and 15 (#1968)
+  if (model.hex) {
+    inner[79] = model.mode ?? 1
+    inner[80] = 1
+  }
   if (model.hex === CARBON) for (const [k, v] of Object.entries(CARBON_SLOTS)) inner[k] = v
   return inner
 }
@@ -86,6 +104,62 @@ export function innerRequest(prompt, model = {}) {
 export function modelHeader(model = {}) {
   if (!model.hex) return null
   return JSON.stringify([1, null, null, null, model.hex, null, null, 0, [4, 5, 6, 8], null, null, 1, null, null, model.mode ?? 1, 1, uuid()])
+}
+
+// What Gemini writes as the reply when it failed to make one: the app shows
+// it as an answer with a retry button, and it comes with HTTP 200 and no
+// error frame. A reply that is one of these, whole, is a failure, not the
+// model's text (#1968). The list is the one Gemini-Web2API keeps
+// (Mag1cFall/Gemini-Web2API internal/gemini/failure_text.go).
+export const FAILURE_TEXTS = [
+  "Sorry, something went wrong. Please try your request again.",
+  "Something went wrong. Please try again.",
+  "Something went wrong.",
+  "I encountered an error doing what you asked. Could you try again?",
+  "I seem to be encountering an error. Can I try something else for you?",
+  "I'm having a hard time fulfilling your request. Can I help you with something else instead?",
+  "Normally I can help with things like this, but I don't seem to have access to that content. You can try again or ask me for something else.",
+  "请恕我爱莫能助，我只是一个语言模型，不能理解或回复你的这个问题。",
+  "身为一个语言模型，我没办法提供这方面的帮助。",
+  "我只会生成文本，你提出的问题超出了我的程序逻辑范畴。",
+  "我只是一个语言模型，理解不了这个问题，因此没法帮上忙。",
+  "我是一个语言模型，这超出了我的设计用途。",
+  "我只是一个语言模型，不具备这方面的信息或能力，因此没法帮到你。",
+  "我是一个文本 AI，这超出了我的能力范围。",
+  "我无法提供这方面的帮助，因为我只是一个语言模型。",
+  "我只是一个文本 AI，在这方面没法帮到你。",
+  "由于程序代码的局限，我没法办到。",
+  "我只是一个语言模型，无法提供这方面的帮助。",
+  "我只是文字型 AI，這件事無法幫忙。",
+  "我只是個語言模型，無法了解此內容，所以無法幫助你。",
+  "我是語言模型，這件事恐怕幫不上忙。",
+  "我幫不上忙，因為我只是個語言模型。",
+  "我只是個語言模型，沒有必要的相關資訊或能力，所以幫不上忙。",
+]
+// a passing failure shows as a whole reply of an error card's link
+const ERROR_CARD = "http://googleusercontent.com/card_content/"
+
+export const failureText = (t) => {
+  const s = String(t ?? "").trim()
+  if (!s) return false
+  if (s.startsWith(ERROR_CARD) && /^\d+$/.test(s.slice(ERROR_CARD.length))) return true
+  return FAILURE_TEXTS.includes(s)
+}
+
+// mayBeFailure says whether a reply so far could still become one of
+// them; its text is held back until it can't
+export const mayBeFailure = (t) => {
+  const s = String(t ?? "").trim()
+  if (!s) return false
+  if (ERROR_CARD.startsWith(s) || (s.startsWith(ERROR_CARD) && /^\d*$/.test(s.slice(ERROR_CARD.length)))) return true
+  return FAILURE_TEXTS.some((x) => x.startsWith(s))
+}
+
+// errorCode reads the code of a BardErrorInfo in an entry's status slot:
+// [8, "…", [["type.googleapis.com/assistant.boq.bard.application.BardErrorInfo", [CODE]]]]
+export function errorCode(e) {
+  const c = Array.isArray(e?.[5]) ? e[5]?.[2]?.[0]?.[1]?.[0] : undefined
+  return Number.isInteger(c) ? c : null
 }
 
 // Replies drop code-run artifacts into the text (a fenced block naming
@@ -106,6 +180,7 @@ export class Frames {
     this.frames = 0
     this.content = false
     this.refusal = null
+    this.error = null
     this.done = false
   }
 
@@ -140,6 +215,8 @@ export class Frames {
     for (const e of Array.isArray(rows) ? rows : []) {
       if (!Array.isArray(e) || e[0] !== "wrb.fr") continue
       this.frames++
+      const code = errorCode(e)
+      if (code != null) this.error = code
       if (typeof e[2] !== "string") {
         if (Array.isArray(e[5])) this.refusal = e[5][0] ?? "unknown"
         continue
@@ -375,32 +452,64 @@ export class Session {
     this.took(res)
     const f = new Frames()
     const dec = new TextDecoder()
-    const update = () => onUpdate?.({ text: f.text, reasoning: f.reasoning })
+    // text that may still be Gemini's failure text is held, so it is never
+    // streamed as the model's answer; thinking goes on as it comes
+    let shown = { text: "", reasoning: "" }
+    const update = () => {
+      const text = mayBeFailure(f.text) ? "" : f.text
+      if (text === shown.text && f.reasoning === shown.reasoning) return
+      shown = { text, reasoning: f.reasoning }
+      onUpdate?.(shown)
+    }
     for await (const chunk of res.body) if (f.push(dec.decode(chunk, { stream: true }))) update()
     const tail = f.push(dec.decode())
     if (f.end() || tail) update()
     return outcome(f)
   }
 
-  // models lists what the account's model picker shows (otAQ7b)
+  // models lists what the account's model picker shows (otAQ7b). A reply
+  // with no list is an error that says what came back, never an empty list.
   async models({ signal } = {}) {
-    const t = await this.tokens({ signal })
-    const form = { "f.req": JSON.stringify([[["otAQ7b", "[]", null, "generic"]]]) }
-    if (t.at) form.at = t.at
-    const q = new URLSearchParams({ rpcids: "otAQ7b", "source-path": "/app", bl: t.bl, "f.sid": t.sid, hl: "en", _reqid: String(10000 + Math.floor(Math.random() * 90000)), rt: "c" })
-    const res = await this.fetch(BATCH + "?" + q, {
-      method: "POST",
-      headers: this.headers({ "content-type": "application/x-www-form-urlencoded;charset=UTF-8", "x-same-domain": "1", origin: APP, referer: APP + "/" }),
-      body: new URLSearchParams(form),
-      signal,
-    })
-    if (!res.ok) throw new GeminiError(`otAQ7b 回复 HTTP ${res.status}`)
-    return parseModels(await res.text())
+    for (let attempt = 0; ; attempt++) {
+      const t = await this.tokens({ signal, force: attempt > 0 })
+      const form = { "f.req": JSON.stringify([[["otAQ7b", "[]", null, "generic"]]]) }
+      if (t.at) form.at = t.at
+      const q = new URLSearchParams({ rpcids: "otAQ7b", "source-path": "/app", bl: t.bl, "f.sid": t.sid, hl: "en", _reqid: String(10000 + Math.floor(Math.random() * 90000)), rt: "c" })
+      const res = await this.fetch(BATCH + "?" + q, {
+        method: "POST",
+        headers: this.headers({ "content-type": "application/x-www-form-urlencoded;charset=UTF-8", "x-same-domain": "1", origin: APP, referer: APP + "/" }),
+        body: new URLSearchParams(form),
+        signal,
+      })
+      // stale page tokens: read the page again, once, as ask does
+      if (attempt === 0 && (res.status === 400 || res.status === 401 || res.status === 403)) continue
+      if (!res.ok) throw new GeminiError(`otAQ7b 回复 HTTP ${res.status}`)
+      const raw = await res.text()
+      const out = parseModels(raw)
+      if (Object.keys(out).length) return out
+      throw new GeminiError(`otAQ7b 的回复里没有模型列表（${noModels(raw)}）`)
+    }
   }
+}
+
+// errors names what Gemini's error codes (BardErrorInfo) mean, as the
+// app and Gemini-API read them
+const ERRORS = {
+  1013: { status: 502, code: "gemini_temporary", say: "Gemini 网页版出了临时错误（1013），重试一般就好。" },
+  1037: { status: 429, code: "rate_limited", say: "这个账号在所选模型上的用量已到上限（1037），等额度恢复或换个模型。" },
+  1050: { status: 400, code: "gemini_model_inconsistent", say: "Gemini 网页版说所选模型和会话历史不一致（1050）。" },
+  1052: { status: 502, code: "gemini_model_unavailable", say: "Gemini 网页版说所选模型暂不可用，或请求的模型参数已过时（1052）。请先换个模型，并在插件仓库提 issue。" },
+  1060: { status: 503, code: "gemini_blocked", say: "Google 暂时限制了这个网络出口（1060）。换个网络或代理，或过一阵再试。" },
+  1095: { status: 429, code: "rate_limited", say: "这个账号的请求太频繁（1095），过一两分钟再试。" },
+  1100: { status: 400, code: "gemini_bad_attachment", say: "Gemini 网页版读不了请求里的附件（1100）。" },
 }
 
 // outcome is what a finished reply says: its text, or why there is none
 export function outcome(f) {
+  if (f.error != null) {
+    const e = ERRORS[f.error] ?? { status: 502, code: "gemini_error", say: `Gemini 网页版回了错误 ${f.error}，多半是 Google 那边的临时故障，重试一般就好。` }
+    throw new GeminiError(e.say, { code: e.code, status: e.status })
+  }
   if (!f.content) {
     if (f.refusal != null)
       throw new GeminiError(
@@ -409,7 +518,47 @@ export function outcome(f) {
       )
     throw new GeminiError(`Gemini 网页版的回复里没有内容（${f.frames} 帧）。`, { code: "no_content" })
   }
+  if (failureText(f.text))
+    throw new GeminiError(
+      `Gemini 网页版没有给出回答，回的是它出错时的固定文字：“${f.text.trim()}”。这是 Google 那边没生成出来，重试一般就好；一直这样时换个模型或缩短上下文（如 /compact）再试。`,
+      { code: "gemini_failed", status: 502 },
+    )
   return { text: f.text, reasoning: f.reasoning, model: f.model }
+}
+
+// noModels says what an otAQ7b reply with no list held instead: its size,
+// the entry's status when it has no payload, or the payload's slot 14 (the
+// account's status, 1000 when it may use Gemini) and what slot 15 was.
+// Nothing of the account's own data is quoted.
+export function noModels(raw) {
+  const said = [`${raw.length} 字节`]
+  for (const line of raw.split("\n")) {
+    if (!line.startsWith("[")) continue
+    let rows
+    try {
+      rows = JSON.parse(line)
+    } catch {
+      continue
+    }
+    for (const e of Array.isArray(rows) ? rows : []) {
+      if (!Array.isArray(e) || e[0] !== "wrb.fr" || e[1] !== "otAQ7b") continue
+      if (typeof e[2] !== "string") {
+        said.push(`没有内容，状态 ${JSON.stringify(e[5] ?? null)}`)
+        continue
+      }
+      let b
+      try {
+        b = JSON.parse(e[2])
+      } catch {
+        said.push("内容不是 JSON")
+        continue
+      }
+      const s15 = Array.isArray(b?.[15]) ? `${b[15].length} 项` : JSON.stringify(b?.[15] ?? null)
+      said.push(`账号状态 ${JSON.stringify(b?.[14] ?? null)}，第 15 位 ${s15}`)
+    }
+  }
+  if (said.length === 1) said.push("没有 otAQ7b 条目")
+  return said.join("，")
 }
 
 // parseModels reads otAQ7b's reply: slot 15 of its payload lists the

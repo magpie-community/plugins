@@ -1,0 +1,425 @@
+// A stand-in for `magpie tui-helper` (internal/tuihelper) in front of a fake
+// agy: it speaks the helper's JSON lines, records what it was asked to start
+// and the turn's folder as agy would find it (FAKE_TUI_RECORD), runs the
+// folder's PreToolUse hook on a run_command call as agy would, attaches a
+// paste of image and video paths as agy 1.5.19 does (FAKE_TUI_NO_MEDIA: takes it for
+// text), and answers a typed message in agy's transcript the way agy 1.5
+// writes it, recording the message and what was attached
+// (FAKE_TUI_RECORD.turn). With FAKE_TUI_STREAM (the answer's pieces, a JSON
+// array), it commits the reply to the conversation's store piece by piece
+// as agy 1.5.20 does, status 8 while it comes and 3 once whole, before the
+// transcript has it. Given tools first ({"tools"}), it names a tool server
+// ({"mcp"}), records the HOME agy would run in and its mcp_config.json, and
+// says the tools were listed; with FAKE_TUI_CALL (a call's name and
+// arguments, JSON) the model writes a line and calls that tool, and the
+// turn waits for its result (FAKE_TUI_RECORD.result) before it answers.
+// FAKE_TUI_NO_TOOLS: a tui-helper from before tools, which refuses them.
+// Each start is added to FAKE_TUI_RECORD.starts (its pid and when), and the
+// turn names the pid that answered it. Started with --conversation <id>, it
+// carries that conversation on, as agy does: its message and answer are
+// added to the transcript and the store after what they hold. Its log names
+// its workspace as it starts, and says it has its experiments after
+// FAKE_TUI_EXPERIMENTS_MS (never with FAKE_TUI_NO_EXPERIMENTS); the turn
+// records whether its message came after them.
+import { spawnSync } from "node:child_process"
+import { createRequire } from "node:module"
+import fs from "node:fs"
+import path from "node:path"
+import readline from "node:readline"
+import { pathToFileURL } from "node:url"
+
+const require = createRequire(import.meta.url)
+const READY = "? for shortcuts"
+const BUSY = "esc to cancel"
+const out = (o) => process.stdout.write(JSON.stringify(o) + "\n")
+// a conversation's store, opened as agy 1.5 opens it (mode=rw or mode=ro,
+// &_busy_timeout=5000): a store the plugin is reading at that moment is
+// waited for, not a crash
+const openStore = (file, opts = { create: true }) => {
+  const { Database } = require("bun:sqlite")
+  const db = new Database(file, opts)
+  db.run("PRAGMA busy_timeout = 5000")
+  return db
+}
+let typed = ""
+let start = null
+// a prompt of agy's own it waits at (trust, approval, question): the keys
+// go to it, as agy's do
+let dialog = null
+let experiments = false
+let activeConversation = null
+// agy left out the conversation it was started with
+let forgot = false
+const media = []
+
+// mediaOf is the files a paste names, when it names nothing else: one path
+// a line or quoted, each an image or a video that is there
+function mediaOf(paste) {
+  const lines = paste.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => l.replace(/^'(.*)'$|^"(.*)"$/, (_, a, b) => a ?? b))
+  if (!lines.length || !lines.every((f) => path.isAbsolute(f) && /\.(png|jpe?g|gif|webp|bmp|tiff?|svg|mp4|mov|webm|avi)$/i.test(f) && fs.existsSync(f))) return null
+  return lines
+}
+
+// list is a prompt's choices as agy draws them, the highlighted one marked
+function list(options, at, numbered = true) {
+  return options.map((o, i) => `${i === at ? ">" : " "} ${numbered ? `${i + 1}. ` : ""}${o}`).join("\n")
+}
+
+function listing(dir, base = dir) {
+  const names = []
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name)
+    names.push(path.relative(base, p).split(path.sep).join("/") + (e.isDirectory() ? "/" : ""))
+    if (e.isDirectory()) names.push(...listing(p, base))
+  }
+  return names.sort()
+}
+
+function hookDecision(dir, name = "run_command") {
+  let hooks
+  try { hooks = JSON.parse(fs.readFileSync(path.join(dir, ".agents", "hooks.json"), "utf8")) } catch { return null }
+  const decisions = []
+  for (const set of Object.values(hooks)) {
+    for (const entry of set.PreToolUse ?? []) {
+      for (const h of entry.hooks ?? []) {
+        const r = spawnSync("sh", ["-c", h.command], { cwd: dir, input: JSON.stringify({ hookEventName: "PreToolUse", toolCall: { name, args: { CommandLine: "ls" } } }), encoding: "utf8" })
+        try { decisions.push(JSON.parse(r.stdout)) } catch { decisions.push({ unreadable: r.stdout + r.stderr }) }
+      }
+    }
+  }
+  return decisions
+}
+
+// a PLANNER_RESPONSE step's payload as agy writes it: 1 step type, 4
+// status, 20.1 the reply's text
+function varint(n) {
+  const out = []
+  while (n > 127) { out.push((n & 127) | 128); n = Math.floor(n / 128) }
+  out.push(n)
+  return out
+}
+const field = (f, bytes) => [...varint(f * 8 + 2), ...varint(bytes.length), ...bytes]
+// agy 1.5.20's: 20.1 the text, 20.3 the thinking
+const utf8 = (s) => [...new TextEncoder().encode(s)]
+const payload = (status, text, thinking = "") => Uint8Array.from([...varint(8), ...varint(15), ...varint(32), ...varint(status), ...field(20, [...field(1, utf8(text)), ...(thinking ? field(3, utf8(thinking)) : [])])])
+// a model call's token counts, as agy writes them to gen_metadata.data
+// (field 1.4: 2 input, 3 output, 4 cache write, 5 cache read, 9 thinking)
+const usageRow = ({ input = 0, output = 0, write = 0, read = 0, thinking = 0 }) => Uint8Array.from(field(1, field(4, [...varint(16), ...varint(input), ...varint(24), ...varint(output), ...varint(32), ...varint(write), ...varint(40), ...varint(read), ...varint(72), ...varint(thinking)])))
+const genTable = (db) => db.run("CREATE TABLE IF NOT EXISTS gen_metadata (idx integer PRIMARY KEY, data blob)")
+
+let tools = null
+let waiting = null
+const rl = readline.createInterface({ input: process.stdin })
+rl.on("line", (line) => {
+  let m
+  try { m = JSON.parse(line) } catch { return }
+  if (m.tools) {
+    if (process.env.FAKE_TUI_NO_TOOLS) {
+      out({ error: 'the first line is {"start": {"path": …}}' })
+      process.exit(1)
+    }
+    tools = m.tools
+    out({ mcp: { command: "/fake/magpie", args: ["mcp-helper", "/fake/callback", "/fake/tools.json", "/fake/listed"] } })
+  } else if (m.result) {
+    if (!waiting?.ids.delete(m.result.id)) return out({ error: `result: no call ${JSON.stringify(m.result.id)} is waiting` })
+    fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.result`, JSON.stringify(m.result))
+    waiting.results.push(m.result)
+    // agy 1.5.23 runs a step's calls one at a time: the next goes out once
+    // the one before has its result
+    if (waiting.serial?.length) {
+      const next = waiting.serial.shift()
+      setTimeout(() => out({ call: next }), 30)
+      return
+    }
+    if (waiting.ids.size) return
+    const w = waiting
+    waiting = null
+    w.go()
+  } else if (m.start) {
+    start = m.start
+    const dir = m.start.dir
+    const read = (rel) => { try { return fs.readFileSync(path.join(dir, rel), "utf8") } catch { return null } }
+    fs.writeFileSync(process.env.FAKE_TUI_RECORD, JSON.stringify({
+      path: m.start.path,
+      dir,
+      args: m.start.args,
+      files: listing(dir),
+      agentsMd: read("AGENTS.md"),
+      skills: read(path.join(".agents", "skills.json")),
+      hook: hookDecision(dir),
+      home: process.env.HOME,
+      tools,
+      mcpConfig: tools ? JSON.parse(fs.readFileSync(path.join(process.env.HOME, ".gemini", "config", "mcp_config.json"), "utf8")) : null,
+      hookMcp: tools ? hookDecision(dir, "mcp_magpie_read") : null,
+    }))
+    fs.appendFileSync(`${process.env.FAKE_TUI_RECORD}.starts`, JSON.stringify({ pid: process.pid, at: Date.now(), args: m.start.args }) + "\n")
+    const logs = path.join(process.env.HOME, ".gemini", "antigravity-cli", "log")
+    const logFile = path.join(logs, `cli-fake-${process.pid}.log`)
+    fs.mkdirSync(logs, { recursive: true })
+    fs.appendFileSync(logFile, `I Creating CLI server backend: product=antigravity workspaceDirs=[${dir}]\n`)
+    const fetched = () => { fs.appendFileSync(logFile, "I Experiments refreshed after login\n"); experiments = true }
+    const after = Number(process.env.FAKE_TUI_EXPERIMENTS_MS) || 0
+    if (!process.env.FAKE_TUI_NO_EXPERIMENTS) after ? setTimeout(fetched, after) : fetched()
+    // what agy's log says of a conversation it is started with: one laid
+    // out as agy's own store (a trajectory_meta) is taken only at
+    // user_version 1, as agy 1.5.20 to 1.5.23 do, and none is with
+    // FAKE_TUI_FORGETS; it is then left out, and the turn's conversation
+    // is one of its own
+    const given = m.start.args.includes("--conversation") ? m.start.args[m.start.args.indexOf("--conversation") + 1] : null
+    if (given) {
+      const ac = path.join(process.env.HOME, ".gemini", "antigravity-cli")
+      const file = path.join(ac, "conversations", `${given}.db`)
+      let takes = !process.env.FAKE_TUI_FORGETS && given !== process.env.FAKE_TUI_FORGETS_ID
+      if (takes && fs.existsSync(file)) {
+        const { Database, constants } = require("bun:sqlite")
+        const noSidecars = !fs.existsSync(`${file}-wal`) && !fs.existsSync(`${file}-shm`)
+        const db = noSidecars
+          ? new Database(`${pathToFileURL(path.resolve(file)).href}?immutable=1`, constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI)
+          : openStore(file, { readonly: true })
+        const seeded = db.query("SELECT name FROM sqlite_master WHERE name = 'trajectory_meta'").get()
+        if (seeded && db.query("PRAGMA user_version").get().user_version !== 1) takes = false
+        db.close()
+      }
+      fs.mkdirSync(path.join(ac, "log"), { recursive: true })
+      fs.appendFileSync(path.join(ac, "log", `cli-fake-${process.pid}.log`), takes ? `I Resuming conversation ${given}\n` : `W Conversation ${given} not found, ignoring --conversation flag\n`)
+      if (!takes) forgot = true
+    }
+    out({ started: true })
+    if (tools) out({ listed: true })
+    // FAKE_TUI_TRUST: agy asks whether to trust the folder, as agy 1.5.23
+    // draws it for one its settings don't trust, and waits there
+    if (process.env.FAKE_TUI_TRUST) {
+      dialog = {
+        options: ["Yes, I trust this folder", "No, exit"],
+        at: 0,
+        draw: (d) => `Accessing workspace:\n${dir}\nDo you trust the contents of this project?\nAntigravity CLI requires permission to read, edit, and execute files here.\n${list(d.options, d.at, false)}\n  ↑/↓ Navigate · enter Confirm`,
+        enter: (d) => {
+          fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.trust`, d.options[d.at])
+          if (d.at) {
+            out({ exit: { code: 0 } })
+            process.exit(0)
+          }
+          dialog = null
+          out({ screen: `agy\n────\n>\n────\n  ${READY}` })
+        },
+      }
+      out({ screen: dialog.draw(dialog) })
+      return
+    }
+    out({ screen: `agy\n────\n>\n────\n  ${READY}` })
+  } else if (typeof m.write === "string" && dialog) {
+    // agy's own prompt takes the keys: arrows move, enter picks; a
+    // question's write-in takes a paste first
+    const paste = /^\x1b\[200~([\s\S]*)\x1b\[201~$/.exec(m.write)?.[1]
+    if (m.write === "\x1b[B") dialog.at = Math.min(dialog.options.length - 1, dialog.at + 1)
+    else if (m.write === "\x1b[A") dialog.at = Math.max(0, dialog.at - 1)
+    else if (paste != null && dialog.writing) dialog.written = (dialog.written ?? "") + paste
+    else if (m.write === "\r") return dialog.enter(dialog)
+    out({ screen: dialog.draw(dialog) })
+  } else if (typeof m.write === "string") {
+    if (m.write !== "\r") {
+      const paste = /^\x1b\[200~([\s\S]*)\x1b\[201~$/.exec(m.write)?.[1]
+      // agy 1.5.24 folds a paste of more than 20 lines into a placeholder,
+      // which is text: paths in it attach nothing (#2002)
+      const folded = paste != null && paste.split("\n").length > 20
+      const files = paste != null && !folded && !process.env.FAKE_TUI_NO_MEDIA ? mediaOf(paste) : null
+      if (files) {
+        for (const f of files) media.push({ name: path.basename(f), base64: fs.readFileSync(f).toString("base64") })
+        out({ screen: `agy\n  ▸ 📎 ${media.length} media attached  (ctrl+o to expand)\n────\n>\n────\n  ${READY}` })
+        return
+      }
+      typed += m.write
+      if (folded) out({ screen: `agy\n────\n> [Pasted text #1 +${paste.split("\n").length} lines]\n────\n  ${READY}` })
+      else if (paste != null) out({ screen: `agy\n────\n> ${typed.replace(/\x1b\[20[01]~/g, "")}\n────\n  ${READY}` })
+      return
+    }
+    const prompt = typed.replace(/^\x1b\[200~/, "").replace(/\x1b\[201~$/, "")
+    typed = ""
+    const args = start?.args ?? []
+    const carried = activeConversation ?? (!forgot && args.includes("--conversation") ? args[args.indexOf("--conversation") + 1] : null)
+    const attachments = media.splice(0)
+    fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.turn`, JSON.stringify({ prompt, media: attachments, pid: process.pid, conversation: carried, experiments }))
+    out({ screen: `> ${prompt}\n  ${BUSY}` })
+    // FAKE_TUI_ASK: agy asks to approve one of its own tools, as agy 1.5.23
+    // draws it when a call gets no decision, and waits there, answering nothing
+    const ac = path.join(process.env.HOME, ".gemini", "antigravity-cli")
+    // a conversation of its own, as agy's are (a UUID each), or the one it
+    // was started with
+    const conversation = carried ?? `fake-conversation-${process.pid}`
+    activeConversation = conversation
+    const logs = path.join(ac, "brain", conversation, ".system_generated", "logs")
+    fs.mkdirSync(logs, { recursive: true })
+    // what a carried conversation has already: its transcript, and its
+    // store's steps and calls, which this turn's go after
+    const transcript = path.join(logs, "transcript_full.jsonl")
+    const prior = carried && fs.existsSync(transcript) ? fs.readFileSync(transcript, "utf8") : ""
+    const writeTranscript = (rows) => fs.writeFileSync(transcript, prior + rows.map((r) => JSON.stringify(r)).join("\n") + "\n")
+    let off = 0
+    let genOff = 0
+    const dbFile = path.join(ac, "conversations", `${conversation}.db`)
+    if (!carried && (process.env.FAKE_TUI_WORKSPACE_METADATA || process.env.FAKE_TUI_ANSWER_PID)) {
+      fs.mkdirSync(path.dirname(dbFile), { recursive: true })
+      const db = openStore(dbFile)
+      db.run("PRAGMA journal_mode = WAL")
+      db.run("CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_payload blob)")
+      db.run("CREATE TABLE trajectory_metadata_blob (id text PRIMARY KEY, data blob)")
+      db.run("INSERT INTO trajectory_metadata_blob VALUES ('main', ?)", [Uint8Array.from(field(7, utf8(pathToFileURL(start.dir).href)))])
+      db.close()
+    }
+    if (carried && fs.existsSync(dbFile)) {
+      const db = openStore(dbFile)
+      off = (db.query("SELECT max(idx) AS n FROM steps").get()?.n ?? -1) + 1
+      try { genOff = (db.query("SELECT max(idx) AS n FROM gen_metadata").get()?.n ?? -1) + 1 } catch {}
+      db.close()
+    }
+    const asked = { type: "USER_INPUT", content: `<USER_REQUEST>\n${prompt}\n</USER_REQUEST>${attachments.length ? `\n<ADDITIONAL_METADATA>\nThe user has uploaded ${attachments.length} image(s)\n</ADDITIONAL_METADATA>` : ""}` }
+    // FAKE_TUI_NOTICE: the model call refused, agy draws its notice (the
+    // variable's text) under the prompt and is back at it, nothing answered
+    if (process.env.FAKE_TUI_NOTICE) {
+      writeTranscript([asked])
+      setTimeout(() => out({ screen: `> ${prompt}\n\n${process.env.FAKE_TUI_NOTICE}\n────\n>\n────\n  ${READY}` }), 300)
+      return
+    }
+    // FAKE_TUI_ASK: agy asks to approve one of its own tools, as agy 1.5.23
+    // draws it when a call gets no decision, and waits there. The choice
+    // made is recorded (FAKE_TUI_RECORD.approval); declined, agy writes
+    // the refusal and is back at its prompt, calling the model no more.
+    if (process.env.FAKE_TUI_ASK) {
+      const planner = { type: "PLANNER_RESPONSE", content: "Let me read it.", tool_calls: [{ name: "view_file", args: { AbsolutePath: "/notes.txt" } }] }
+      writeTranscript([asked, planner])
+      dialog = {
+        options: ["Yes, allow access", "Yes, and always allow non-workspace access", "No, deny access"],
+        at: 0,
+        draw: (d) => `> ${prompt}\nLet me read it.\n● Explored  1 file (notes.txt) (ctrl+o to expand)\nAllow access to this file?\n${list(d.options, d.at)}\n  ${BUSY}`,
+        enter: (d) => {
+          fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.approval`, d.options[d.at])
+          dialog = null
+          writeTranscript([asked, planner, { type: "ERROR", content: "User declined the tool call" }])
+          out({ screen: `> ${prompt}\nLet me read it.\n  User declined the tool call\n  Interrupted\n────\n>\n────\n  ${READY}` })
+        },
+      }
+      setTimeout(() => out({ screen: dialog.draw(dialog) }), 200)
+      return
+    }
+    // FAKE_TUI_QUESTION: the model calls agy's own ask_question tool (its
+    // questions, JSON, or "1" for one), which agy 1.5.24 draws a question
+    // at a time and waits on, BUSY still showing. Each answer is an
+    // option or written in; once all are, agy writes them to the
+    // transcript ("A1: …") and the model answers
+    // (FAKE_TUI_RECORD.answers, with the pid that took them).
+    if (process.env.FAKE_TUI_QUESTION) {
+      const qs = process.env.FAKE_TUI_QUESTION === "1" ? [{ question: "Which one?", options: ["a", "b"] }] : JSON.parse(process.env.FAKE_TUI_QUESTION)
+      const planner = { type: "PLANNER_RESPONSE", content: "Let me ask.", tool_calls: [{ name: "ask_question", args: { questions: qs } }] }
+      writeTranscript([asked, planner])
+      const answers = []
+      const ask = (i) => ({
+        options: [...qs[i].options, "Write-in..."],
+        at: 0,
+        draw: (d) => d.writing
+          ? `> ${prompt}\nQuestion ${i + 1}/${qs.length}: ${qs[i].question}\nYour answer: ${d.written ?? ""}\n  enter Submit · esc Back\n${BUSY}`
+          : `> ${prompt}\nLet me ask.\n${qs.map((q) => `? ${q.question}`).join("\n")}\nQuestion\n────────\nQuestion ${i + 1}/${qs.length}: ${qs[i].question}\n${list(d.options, d.at)}\n  ↑/↓ Navigate · enter ${i + 1 < qs.length ? "Select" : "Submit All"} · esc Skip\n${BUSY}`,
+        enter: (d) => {
+          if (d.at === d.options.length - 1 && !d.writing) {
+            d.writing = true
+            return out({ screen: d.draw(d) })
+          }
+          answers.push(d.writing ? d.written ?? "" : d.options[d.at])
+          if (i + 1 < qs.length) {
+            dialog = ask(i + 1)
+            return out({ screen: dialog.draw(dialog) })
+          }
+          dialog = null
+          fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.answers`, JSON.stringify({ answers, pid: process.pid }))
+          const answer = `answered ${answers.join(" and ")}`
+          writeTranscript([asked, planner, { type: "GENERIC", content: `Created At: now\nCompleted At: now\n${answers.map((a, n) => `A${n + 1}: ${a}`).join("\n")}` }, { type: "PLANNER_RESPONSE", content: answer }])
+          out({ screen: `> ${prompt}\n  ${BUSY}` })
+          setTimeout(() => out({ screen: `> ${prompt}\n${answer}\n  ${READY}` }), 300)
+        },
+      })
+      dialog = ask(0)
+      setTimeout(() => out({ screen: dialog.draw(dialog) }), 200)
+      return
+    }
+    const call = process.env.FAKE_TUI_CALL ? JSON.parse(process.env.FAKE_TUI_CALL) : null
+    if (call) {
+      const calls = (Array.isArray(call) ? call : [call]).map((item, i) => ({ ...item, id: `call_fake${i + 1}` }))
+      const planner = { type: "PLANNER_RESPONSE", status: "DONE", step_index: off + 1, content: "Let me look.", tool_calls: calls.map((item) => ({
+        name: `mcp_magpie_${item.name}`, args: { ...item.arguments, toolSummary: "looking" },
+      })) }
+      writeTranscript([asked, planner])
+      fs.mkdirSync(path.join(ac, "conversations"), { recursive: true })
+      const db = openStore(dbFile)
+      db.run("PRAGMA journal_mode = WAL")
+      db.run("CREATE TABLE IF NOT EXISTS steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_payload blob)")
+      db.run("INSERT INTO steps VALUES (?, 14, 3, ?)", [off, Uint8Array.from([8, 14])])
+      db.run("INSERT INTO steps VALUES (?, 15, 3, ?)", [off + 1, payload(3, "Let me look.")])
+      genTable(db)
+      const writeUsage = () => {
+        db.run("INSERT INTO gen_metadata VALUES (?, ?)", [genOff, usageRow({ input: 1200, output: 30, thinking: 10 })])
+        // for a test that waits on the late counts being in
+        fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.usage`, "")
+      }
+      const usageDelay = Number(process.env.FAKE_TUI_USAGE_DELAY_MS || 0)
+      if (usageDelay) setTimeout(writeUsage, usageDelay)
+      else writeUsage()
+      waiting = {
+        ids: new Set(calls.map((item) => item.id)),
+        results: [],
+        go: () => {
+          fs.writeFileSync(`${process.env.FAKE_TUI_RECORD}.results`, JSON.stringify(results))
+          const answer = "the fake's answer after the tool"
+          db.run("INSERT INTO steps VALUES (?, 15, 3, ?)", [off + 2, payload(3, answer)])
+          db.run("INSERT INTO gen_metadata VALUES (?, ?)", [genOff + 1, usageRow({ input: 300, read: 1100, output: 50 })])
+          db.close()
+          writeTranscript([asked, planner, { type: "PLANNER_RESPONSE", content: answer }])
+          setTimeout(() => out({ screen: `> ${prompt}\n${answer}\n  ${READY}` }), 300)
+        },
+      }
+      const { results } = waiting
+      if (process.env.FAKE_TUI_SERIAL_CALLS) {
+        waiting.serial = calls.slice(1)
+        setTimeout(() => out({ call: calls[0] }), 200)
+        return
+      }
+      calls.forEach((item, i) => setTimeout(() => out({ call: item }), 200 + i * 30))
+      return
+    }
+    const pieces = process.env.FAKE_TUI_STREAM ? JSON.parse(process.env.FAKE_TUI_STREAM) : null
+    // the thinking, in pieces, before the text's first
+    const thoughts = process.env.FAKE_TUI_THINK ? JSON.parse(process.env.FAKE_TUI_THINK) : []
+    const answer = pieces ? pieces.join("") : process.env.FAKE_TUI_ANSWER_PID ? `answer from ${process.pid}` : process.env.FAKE_TUI_ANSWER || "the fake's answer"
+    const finish = () => {
+      writeTranscript([asked, { type: "PLANNER_RESPONSE", content: answer }])
+      setTimeout(() => out({ screen: `> ${prompt}\n${answer}\n  ${READY}` }), 300)
+    }
+    if (!pieces) return finish()
+    writeTranscript([asked])
+    fs.mkdirSync(path.join(ac, "conversations"), { recursive: true })
+    const db = openStore(dbFile)
+    db.run("PRAGMA journal_mode = WAL")
+    db.run("CREATE TABLE IF NOT EXISTS steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_payload blob)")
+    db.run("INSERT INTO steps VALUES (?, 14, 3, ?)", [off, Uint8Array.from([8, 14])])
+    let i = 0
+    const steps = thoughts.length + pieces.length
+    const next = () => {
+      i++
+      const thinking = thoughts.slice(0, i).join("")
+      const text = pieces.slice(0, Math.max(0, i - thoughts.length)).join("")
+      db.run("INSERT OR REPLACE INTO steps VALUES (?, 15, ?, ?)", [off + 1, i < steps ? 8 : 3, payload(i < steps ? 8 : 3, text, thinking)])
+      out({ screen: `> ${prompt}\n${text}\n  ${BUSY}` })
+      if (i < steps) return setTimeout(next, Number(process.env.FAKE_TUI_STREAM_MS || 300))
+      genTable(db)
+      db.run("INSERT INTO gen_metadata VALUES (?, ?)", [genOff, usageRow({ input: 2000, read: 4000, write: 100, output: 70, thinking: 20 })])
+      db.close()
+      finish()
+    }
+    setTimeout(next, 100)
+  } else if (m.stop) {
+    // agy's way out can take a while: it flushes its telemetry first
+    setTimeout(() => {
+      out({ exit: { code: 0 } })
+      process.exit(0)
+    }, Number(process.env.FAKE_TUI_EXIT_MS || 0))
+  }
+})
+rl.on("close", () => setTimeout(() => process.exit(0), Number(process.env.FAKE_TUI_EXIT_MS || 0)))

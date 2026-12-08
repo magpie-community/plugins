@@ -55,8 +55,17 @@ them, are under "Other ways to sign in…".
     again the same way goes beside it rather than replacing it: magpie
     matches a sign-in by its name, and the plugin can't see the other
     accounts to match it by `uid`.
-  - A company's own identity provider (`external_idp`) is not supported
-    here. Sign in with `kiro-cli login` and use the next method instead.
+  - A company's own identity provider (`external_idp`) is not offered as a
+    browser sign-in here. Sign in with `kiro-cli login` or the Kiro IDE and
+    use the next method instead; its management calls carry
+    `TokenType: EXTERNAL_IDP`.
+  - magpie renews the sign-in ahead of its end. A renewal that fails (Kiro
+    unreachable, a 5xx) isn't tried again on every pass: the next waits a
+    minute, then twice as long each time, up to an hour, and the failure
+    reaches magpie's log once. A refresh token Kiro refused (400, 401, 403)
+    marks the account for a new sign-in and isn't tried again until it has
+    one. A renewal that works, or a request's own refresh, starts the count
+    again.
 - **Kiro CLI's or Kiro IDE's sign-in**: uses the account kiro-cli is signed
   in to, or else the Kiro IDE's. Nothing is copied. It is read each time
   from where they keep it:
@@ -68,7 +77,10 @@ them, are under "Other ways to sign in…".
 
   kiro-cli refreshes its own token first (`kiro-cli debug refresh-auth-token`).
   A token the plugin refreshes itself is written back, so kiro-cli and the
-  IDE go on with it.
+  IDE go on with it. An external-IdP sign-in read from either source sends
+  the control-plane `TokenType` that Kiro's own clients send, and is
+  renewed by the company's identity provider itself (its token endpoint,
+  client ID and the scopes it granted), not by Kiro.
 - **Kiro API key (`ksk_…`)**: sent with `tokentype: API_KEY`, as kiro-cli
   sends it. `GetProfile` is asked in us-east-1, then eu-central-1, for the
   region the key's profile is in; a key it finds none for is used in
@@ -162,7 +174,14 @@ request:
   the API kiro-cli uses, with kiro-cli's headers. The region is the one the
   profile ARN names.
 - It turns the request into a Kiro conversation:
-  - The system prompt goes at the head of the first message.
+  - The system prompt goes as a turn of its own before the conversation,
+    answered "I will follow these instructions." as kiro2cc-proxy answers
+    it, so Kiro's prompt cache keeps it apart from the first message and a
+    new conversation or a one-off call reads it (#1774). Claude Code's
+    billing line (`x-anthropic-billing-header: …`) is left out: its fields
+    change every turn and would make the cache miss on every call. On the
+    IDE's CreateResponse API it stays at the head of the first message, as
+    the IDE sends it.
   - System messages that end the conversation (Claude Code's environment
     context) are sent as a turn before the question, answered by Kiro IDE's
     "Understood.", so the question is the message answered (#538). After
@@ -172,9 +191,14 @@ request:
   - Tool ids Kiro wouldn't take are rewritten. A tool name over 64
     characters (an MCP plugin's, in Claude Code) is sent shortened with a
     hash and its calls come back under the full name.
-  - A tool's images (a screenshot, Codex's view_image) go with the
-    message that answers the call, as Kiro's tool results hold text alone.
-  - Only the latest images are sent.
+  - A tool's images (a screenshot, Codex's view_image, Claude Code's Read
+    of an image) go with the message that answers the call, as Kiro's tool
+    results hold text alone. The result says how many it returned and that
+    they are attached, where a result of images alone said `(no output)`
+    and read as a failed call (0.1.52, #1976).
+  - Only the latest images are sent. A result whose images are no longer
+    sent says so, and that the tool can be called again to see them; one
+    whose image was left out for its size says that.
   - An image Kiro would turn away for size (over 5 MiB as Base64, which is
     3.75 MiB of file) is made smaller on the request being sent: its long
     edge brought to 2000 pixels, then WebP or JPEG, smaller each try. One
@@ -190,8 +214,8 @@ request:
     that names another type is left alone.
 - It turns the AWS event stream Kiro answers with back into Messages'
   events (streamed) or one message. The reply includes text, thinking,
-  tool calls and usage. When Kiro reports only how full the context is,
-  input tokens are estimated from that.
+  tool calls and usage. When Kiro reports no token counts, the input is
+  estimated from the prompt the plugin sent.
 - Claude models and Auto use prompt thinking budgets of low 10k, medium 20k, high 30k, and xhigh/max 50k when their catalog has no native adaptive settings. Models whose catalog advertises adaptive thinking receive `additionalModelRequestFields.thinking.type: "adaptive"` and the selected effort under `output_config.effort` or `reasoning.effort`. Claude thinking requires `thinking.type` to be `enabled` or `adaptive`. GPT and Grok models that advertise `reasoning.effort` receive that field directly, with the levels from their catalog. GPT thinking disabled maps to `none` when the model offers it. Cold request-time catalog lookups are optional and shared by account and region for ten minutes, including failures and missing models. A failed lookup does not block chat. Request-time native settings are cached separately for each account and region, and a failed refresh retains that account's last successful settings.
 - Anthropic's hosted web search is answered with Kiro's own web search
   (see [Web search](#web-search)).
@@ -286,14 +310,37 @@ multiplier as `rate` (Kiro's `rateMultiplier` when `rateUnit` is `Credit`:
 1.3 for claude-sonnet-4.5, 0.4 for claude-haiku-4.5), which magpie shows
 beside the model. Claude models and Auto have thinking budget variants. Models with native `reasoning.effort` have the effort levels from their catalog.
 
+When the list can't be read (the network is down, a renewal or the list is
+refused, or a 200 holds no models, such as a proxy's page or an empty
+object), the hook hands back the list it was given marked
+`Symbol.for("magpie.fellBack")`, with the reason as
+`Symbol.for("magpie.fellBackWhy")`. magpie then keeps the list it had and
+the picks on it, so Claude Code's dashed ids (`kiro/claude-opus-5-5`) are
+still mapped to the models Kiro serves, instead of reaching Kiro as they
+are and getting 404 `INVALID_MODEL_ID`.
+
 ## Usage in magpie
 
 `auth.usage` reads `Get-Usage-Limits`: the month's credits, the Free trial
 while it is active, and each bonus (`bonuses`: a first upgrade's trial
-credits, a promotion's) while it is `ACTIVE` and not expired, as a window of
-its own with its count and when it lapses. Bonus windows are shown only.
-Kiro spends the plan's credits first, so a month used up while a bonus has
-credits left is shown only too, and the account isn't taken for spent.
+credits, a promotion's such as re:Invent's) that is not expired, as a window
+of its own with its count and when it lapses. A bonus is read by where it
+sits in the answer, not by its `bonusType` or name, so a new promotion shows
+without a new version. One `EXPIRED` or revoked is left out; one in a status
+the plugin doesn't know is shown with its status beside its count, and
+doesn't count as credits left. Only an `ACTIVE` bonus with credits left
+tells when they lapse (`runsOutAt`, `runsOut`): one `EXHAUSTED` or in a
+status not known has nothing Kiro would spend.
+Bonus windows are shown only. Kiro spends the plan's credits first, then
+the bonus, so a month used up while a bonus has credits left goes on on
+credits (`credits: true`): magpie asks that account after the provider's
+accounts that still have plan credits, since the plan's credits are lost at
+the month's reset and a trial's last a year. The window is also set aside
+(`aside: true`), so a magpie that doesn't read `credits` doesn't take the
+account for spent. Only an `ACTIVE` bonus counts as credits left (an
+`EXHAUSTED` one is shown only), and when a bonus left lapses before the
+month's reset the month is only set aside, so that bonus isn't asked last
+and lost.
 
 With overage on (`overageConfiguration.overageStatus` `ENABLED`), the month
 is two windows, as the Kiro IDE shows it: the plan's credits, shown only
@@ -303,13 +350,23 @@ which counts the overage alone, not the plan's credits with it. A Power
 account that used 12589.24 shows `10000 / 10000` and `2589.24 / 37500`.
 With overage off, the plan's credits are the month.
 
+An Identity Center account's summed window (its regions' months added up)
+goes on on credits the same way: once every counted region is used up while
+a bonus has credits left, it says `credits: true` and `aside: true`, and
+`aside` alone when a region's bonus lapses before the month's reset.
+
 Each request's cost is what Kiro's `meteringEvent`s say, in credits, summed
 over the request (a web search's turns included). Kiro has already applied
 the model's multiplier to it, so it isn't multiplied again. It goes on as
 `usage.credit` in the last `message_delta`, or in the message's `usage`, for
 magpie's ledger (yetone/magpie#4328). Kiro gives no token counts, so the
-input is reckoned from how full the context is, and the cache is unknown
-(`magpie_cache_unknown`).
+input is an estimate of the prompt the plugin sent: four ASCII characters a
+token, a token for each other character, 1,600 for each image, over the
+instructions, messages, tool calls and results, and the tools offered. The
+cache is unknown (`magpie_cache_unknown`). It isn't reckoned from Kiro's
+context percentage, which measures how full Kiro's own context is and came
+out at 1.2 to 2.5 times the prompt (#1774). The credits are what Kiro
+charges, so judge cost by them.
 
 ### Identity Center credit regions
 
@@ -318,19 +375,36 @@ with its own overage cap, in each of Kiro's regions its organization enabled
 (`us-east-1`, `eu-central-1`). The plugin lists the profiles in both and
 keeps them with the account (`profiles`, by region; `profileArn` is the
 first). A region with no profile is not enabled, and is asked for again at
-most every 10 minutes, so one an admin enables is used without signing in
-again.
+most every 10 minutes, and at once when the account's usage is refreshed by
+hand in magpie, so one an admin enables is used without signing in again.
 
-- A request goes to the first enabled region with credits left. When Kiro
+- A request goes to the first enabled region with plan credits left, then to
+  the first with overage left: every region's plan credits are spent before
+  any region's overage, which costs twice as much. The last credits read
+  says which region is in its overage. When Kiro
   answers that its credits are used up (`MONTHLY_REQUEST_COUNT`,
   `USAGE_LIMIT`), the region rests till its reset (an hour when none is
   known) and the request is sent again in the other. A rate limit is passed
   on as it is.
 - With every enabled region used up, the answer is a 429 naming them, and a
   region not enabled, so magpie goes on to another account.
+- A region that answers 403 to a renewed token (a chat, a model list, or a
+  credits read the other region answers) refuses the sign-in: an
+  organization that changes its subscription can take a region away while
+  its profile stays saved. That region is passed over for an hour, the
+  request goes on in the other, and the profiles are listed again at once.
+  The region is dropped from the saved sign-in only when its own listing
+  answers and names no profile there; a listing that fails keeps it, passed
+  over while refused. With every region refusing, the token is at fault and
+  the 403 is passed on; no region is shut out for it.
 - `auth.usage` reads both regions: a window for each, shown only, and their
   sum, which magpie weighs the account by. With overage on, the plans' sum
   comes first, shown only, and the overages' sum is the one magpie weighs.
+  With overage on in one region and off in the other, the window magpie
+  weighs is "Credits + overage": every plan and every overage, what the account
+  spends before it stops.
+  With one region enabled the sum is that region's, so its own windows
+  aren't shown again beside it (#1845).
   From 80% of the sum, a region not enabled is pointed out in its text.
 
 Builder ID, Google, GitHub and API key sign-ins keep one region.
@@ -351,11 +425,10 @@ needs no restart:
 
 Credits past a region's plan are overage, billed at $0.04 each: twice what
 a plan's credits cost (a Power plan is $200 for 10000, $0.02 each), and a
-plan's credits do not roll over to the next month. So when one region is
-already in its overage and the other still has plan credits, pinning the
-account to the other spends the cheaper credits first. Left on the first,
-the account goes on into overage while the other region's plan credits
-expire unused.
+plan's credits do not roll over to the next month. That is why, with both
+switches off, the regions' plan credits are spent before any overage. With
+a switch on, every request stays in its region, into that region's overage
+too, while the other region's plan credits go unused.
 
 ## Not included
 

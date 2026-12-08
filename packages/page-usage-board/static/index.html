@@ -62,7 +62,6 @@ h2 .pill{font-size:11px;color:var(--dim);font-weight:400}
 .kpi .s{font-size:11.5px;color:var(--dim);line-height:1.45;height:1.45em;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .kpi .s .roll{display:block;height:1.45em;line-height:1.45em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .kpi .s .roll span{display:block;height:1.45em;line-height:1.45em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:opacity .22s ease,transform .22s ease}
-.charts{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .chart{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;box-shadow:0 10px 26px -16px rgba(0,0,0,.25)}
 .chart h3{font-size:13.5px;font-weight:650;margin:0 0 8px;color:var(--txt)}
 .cbody{height:300px}
@@ -75,7 +74,6 @@ tr:hover td{background:var(--trhov)}
 .tbtn{background:var(--card2);border:1px solid var(--line);color:var(--txt);border-radius:7px;padding:3px 12px;font-size:12px;cursor:pointer}
 .tbtn.on{background:var(--acc);border-color:var(--acc);color:#06131f;font-weight:600}
 .err{color:var(--bad);font-size:12px;padding:8px}
-@media(max-width:900px){.charts{grid-template-columns:1fr}}
 th.num,td.num{text-align:right}
 .card .hd .pill{min-width:0;max-width:42%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #remoteAcctTable table{table-layout:fixed}
@@ -132,39 +130,123 @@ th.num,td.num{text-align:right}
   .q2row{font-size:12px}
   .q2val{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:0 1 auto}
 }
+/* ---- 看板：一张网格，模块可显隐、排序、宽窄（布局见 static/layout.js） ---- */
+.wrap.full{max-width:none}
+.board{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,520px),1fr));grid-auto-flow:row dense;gap:12px;align-items:start}
+.mod{min-width:0;position:relative}
+.mod.w{grid-column:1/-1}
+.mod.off{display:none!important}
+.mod>h2:first-child{margin-top:10px}
+.mod[data-mod="kpis"] .kpis{margin-bottom:0}
+.chart h3{display:flex;align-items:center;gap:8px}
+.edctl{margin-left:auto;display:flex;gap:6px}
+.ed-only{display:none}
+.editing .ed-only{display:inline-block}
+.tbtn{transition:background-color .15s ease,border-color .15s ease,transform .12s cubic-bezier(.23,1,.32,1)}
+.tbtn:active{transform:scale(.97)}
+/* 编辑：每个模块顶上一条操作栏；隐藏的模块只剩这条栏 */
+.mbar{display:none}
+.editing .mod{display:block!important}
+.editing .mod.off{opacity:.5}
+.editing .mod.off>:not(.mbar){display:none!important}
+/* 没有数据、自己藏起来的模块（远端归因两张卡）：编辑时也只露出操作栏 */
+.editing .mod[style*="none"]>:not(.mbar){display:none!important}
+.editing .mbar{display:flex;align-items:center;gap:6px;margin:-4px 0 8px;padding:4px 0 8px;border-bottom:1px solid var(--line);font-size:12px;color:var(--dim)}
+.editing .mod:not(.chart) .mbar{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:5px 8px;margin:0 0 8px}
+.editing .mod.off .mbar{margin-bottom:0}
+.mbar .grip{cursor:grab;display:flex;align-items:center;padding:2px 2px;color:var(--dim);touch-action:none}
+.mbar .grip:active{cursor:grabbing}
+.mbar .mn{font-weight:600;color:var(--txt);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1}
+.mbar button{background:var(--card2);border:1px solid var(--line);color:var(--txt);border-radius:6px;padding:1px 8px;font-size:11.5px;cursor:pointer;line-height:1.6;transition:transform .12s cubic-bezier(.23,1,.32,1)}
+.mbar button:active{transform:scale(.97)}
+.mbar button:disabled{opacity:.35;cursor:default}
+.mbar button.on{background:var(--acc);border-color:var(--acc);color:#06131f}
+.editing .kpi:hover,.editing .chart:hover,.editing .card:hover{transform:none}
+.mod.dragging{opacity:.4}
+.mod.drop-before:not(.w){box-shadow:-3px 0 0 0 var(--acc)}
+.mod.drop-after:not(.w){box-shadow:3px 0 0 0 var(--acc)}
+.mod.w.drop-before{box-shadow:0 -3px 0 0 var(--acc)}
+.mod.w.drop-after{box-shadow:0 3px 0 0 var(--acc)}
+/* 正在路由 */
+.eye{margin-left:auto;background:none;border:1px solid transparent;color:var(--dim);border-radius:6px;padding:2px 5px;cursor:pointer;display:flex;transition:color .15s ease,border-color .15s ease}
+.eye:hover{color:var(--txt);border-color:var(--line)}
+.eye[aria-pressed="true"] .slash{display:none}
+.rt-now{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:6px 2px 12px;border-bottom:1px solid var(--tdline);min-height:52px}
+.rt-now .ag{font-size:13px;color:var(--dim)}
+.rt-now .md{font-size:20px;font-weight:650;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.rt-now .ar{color:var(--dim)}
+.rt-now .pv{display:flex;align-items:center;gap:6px;font-size:14px;font-weight:600;min-width:0}
+.rt-now .pv img{width:18px;height:18px;border-radius:4px}
+.rt-now .ac{color:var(--dim);font-weight:400}
+.rt-now .tm{margin-left:auto;font-size:13px;color:var(--dim);font-variant-numeric:tabular-nums;white-space:nowrap}
+.rt-list{max-height:330px;overflow:auto}
+.rt-list td{padding:4px 8px}
+.rt-list td.dim,.rt-now .dim{color:var(--dim)}
+.pii{filter:blur(2.2px);opacity:.5;user-select:none}
+.st.run{background:var(--acc)}
+.rt-new td{animation:rtin .24s cubic-bezier(.23,1,.32,1)}
+@keyframes rtin{from{opacity:0}}
+/* 隐私 */
+.pv-state{margin-left:auto;font-size:11.5px;font-weight:500;padding:1px 9px;border-radius:999px;background:var(--card2);color:var(--dim);white-space:nowrap}
+.pv-state.on{color:var(--ok)}
+.pv-state.off{color:var(--warn)}
+.pv-big{display:flex;align-items:baseline;gap:8px;margin:2px 0 10px}
+.pv-big b{font-size:28px;font-weight:650;font-variant-numeric:tabular-nums;line-height:1.1}
+.pv-big span{color:var(--dim)}
+.pv-nums{display:grid;grid-template-columns:repeat(auto-fit,minmax(90px,1fr));gap:8px;margin-bottom:12px}
+.pv-nums div{background:var(--card2);border-radius:8px;padding:6px 9px}
+.pv-nums b{display:block;font-size:15px;font-variant-numeric:tabular-nums}
+.pv-nums span{font-size:11px;color:var(--dim)}
+.pv-kinds .row{display:flex;align-items:baseline;gap:8px;font-size:12.5px;margin-top:5px}
+.pv-kinds .row span{color:var(--dim);flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pv-kinds .row b{font-weight:600;font-variant-numeric:tabular-nums}
+.pv-week{display:flex;align-items:flex-end;gap:4px;height:38px;margin-top:12px}
+.pv-week i{flex:1;background:var(--acc);border-radius:2px 2px 0 0;min-height:2px;opacity:.75}
+.pv-week i.z{background:var(--barbg);opacity:1}
+.pv-week i:last-child{opacity:1}
+.pv-off{color:var(--warn);font-size:12.5px;margin-bottom:10px}
+@media (prefers-reduced-motion: reduce){
+  .rt-new td{animation:none}
+  .tbtn,.mbar button{transition:none}
+  .tbtn:active,.mbar button:active{transform:none}
+}
 </style>
 </head>
 <body>
-<div class="wrap">
+<div class="wrap" id="wrap">
   <h1 data-i18n="pageTitle"></h1>
   <div class="sub"><span data-i18n="subTitle"></span> · <span id="updated" data-i18n="loading"></span> · <button class="tbtn" id="refresh" data-i18n="refresh"></button>
-    <span id="periodBtns" style="margin-left:6px"></span><span id="buildTag"></span></div>
+    <span id="periodBtns" style="margin-left:6px"></span><span id="buildTag"></span>
+    <span class="edctl"><button class="tbtn ed-only" id="edFull" data-i18n="edFull" aria-pressed="false"></button><button class="tbtn ed-only" id="edReset" data-i18n="edReset"></button><button class="tbtn" id="edBtn" data-i18n="edEdit" aria-pressed="false"></button></span></div>
+  <div class="err" id="edErr" hidden></div>
 
-  <h2 data-i18n="hOverview"></h2>
-  <div class="kpis" id="kpis"></div>
-  <div class="charts">
-    <div class="chart" style="grid-column:1/-1"><h3 data-i18n="chartDaily" data-i18n-title="dailyTip"></h3><div class="cbody" style="height:340px" id="cDaily"><div class="cover skel"><i></i><i></i><i></i></div></div></div>
-    <div class="chart"><h3 data-i18n="chartModels"></h3><div class="cbody" id="cModelsPie"><div class="cover skel"><i></i><i></i><i></i></div></div></div>
-    <div class="chart"><h3 data-i18n="chartProv"></h3><div class="cbody" id="cProv"><div class="cover skel"><i></i><i></i><i></i></div></div></div>
-    <div class="chart" id="remoteTtftWrap" style="display:none"><h3 data-i18n="chartTtft" data-i18n-title="ttftTip"></h3><div class="err" id="remoteTtftErr" style="display:none;margin:80px 20px;text-align:center"></div><div class="cbody" id="cRemoteTtft"></div></div>
-    <div class="chart" id="remoteAcctWrap" style="display:none"><h3><span data-i18n="chartAcct"></span><span class="pill" id="remotePill"></span></h3><div class="err" id="remoteAcctErr" style="display:none"></div><div id="remoteAcctTable" style="max-height:320px;overflow:auto"></div></div>
-    <div class="chart" style="grid-column:1/-1"><h3 data-i18n="chartCache24"></h3><div class="cbody" id="cCache24"><div class="cover skel"><i></i><i></i><i></i></div></div></div>
-    <div class="chart" id="flowWrap"><h3 data-i18n="chartFlow" data-i18n-title="flowTip"></h3><div class="cbody" id="cFlow"><div class="cover skel"><i></i><i></i><i></i></div></div></div>
-    <div class="chart"><h3 data-i18n="chartHeat"></h3><div class="cbody" id="cHeat"><div class="cover skel"><i></i><i></i><i></i></div></div></div>
-
-  </div>
-
-  <h2><span data-i18n="hQuotas"></span> <span class="pill" id="quotaPill"></span></h2>
-  <div class="grid" id="quotaGrid"></div>
-
-  <h2><span data-i18n="hRecent"></span> <span class="pill" data-i18n="recentPill"></span></h2>
+  <div class="board" id="board">
+  <section class="mod" data-mod="kpis"><h2 data-i18n="hOverview"></h2><div class="kpis" id="kpis"></div></section>
+  <section class="mod chart" data-mod="daily"><h3 data-i18n="chartDaily" data-i18n-title="dailyTip"></h3><div class="cbody" style="height:340px" id="cDaily"><div class="cover skel"><i></i><i></i><i></i></div></div></section>
+  <section class="mod chart" data-mod="models"><h3 data-i18n="chartModels"></h3><div class="cbody" id="cModelsPie"><div class="cover skel"><i></i><i></i><i></i></div></div></section>
+  <section class="mod chart" data-mod="prov"><h3 data-i18n="chartProv"></h3><div class="cbody" id="cProv"><div class="cover skel"><i></i><i></i><i></i></div></div></section>
+  <section class="mod chart" data-mod="ttft" id="remoteTtftWrap" style="display:none"><h3 data-i18n="chartTtft" data-i18n-title="ttftTip"></h3><div class="err" id="remoteTtftErr" style="display:none;margin:80px 20px;text-align:center"></div><div class="cbody" id="cRemoteTtft"></div></section>
+  <section class="mod chart" data-mod="acct" id="remoteAcctWrap" style="display:none"><h3><span data-i18n="chartAcct"></span><span class="pill" id="remotePill"></span></h3><div class="err" id="remoteAcctErr" style="display:none"></div><div id="remoteAcctTable" style="max-height:320px;overflow:auto"></div></section>
+  <section class="mod chart" data-mod="cache24"><h3 data-i18n="chartCache24"></h3><div class="cbody" id="cCache24"><div class="cover skel"><i></i><i></i><i></i></div></div></section>
+  <section class="mod chart" data-mod="flow" id="flowWrap"><h3 data-i18n="chartFlow" data-i18n-title="flowTip"></h3><div class="cbody" id="cFlow"><div class="cover skel"><i></i><i></i><i></i></div></div></section>
+  <section class="mod chart" data-mod="heat"><h3 data-i18n="chartHeat"></h3><div class="cbody" id="cHeat"><div class="cover skel"><i></i><i></i><i></i></div></div></section>
+  <section class="mod" data-mod="quotas"><h2><span data-i18n="hQuotas"></span> <span class="pill" id="quotaPill"></span></h2>
+  <div class="grid" id="quotaGrid"></div></section>
+  <section class="mod" data-mod="recent"><h2><span data-i18n="hRecent"></span> <span class="pill" data-i18n="recentPill"></span></h2>
   <div class="card" style="overflow:auto">
     <table>
       <thead><tr><th data-i18n="time"></th><th>agent</th><th>provider</th><th data-i18n="modelServed"></th><th class="num" data-i18n="input"></th><th class="num" data-i18n="output"></th><th class="num">TTFT</th><th class="num" data-i18n="duration"></th><th data-i18n="status"></th></tr></thead>
       <tbody id="recentBody"></tbody>
     </table>
+  </div></section>
+  <section class="mod chart" data-mod="routing"><h3><span data-i18n="hRouting"></span><button class="eye" id="rtReveal" aria-pressed="false" data-i18n-title="rtReveal"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="8" cy="8" r="2" fill="currentColor"/><path class="slash" d="M2.5 13.5l11-11" stroke="currentColor" stroke-width="1.3"/></svg></button></h3>
+    <div id="rtNow" class="rt-now"></div>
+    <div class="rt-list"><table><tbody id="rtBody"></tbody></table></div></section>
+  <section class="mod chart" data-mod="privacy"><h3><span data-i18n="hPrivacy"></span><span class="pv-state" id="pvState"></span></h3>
+    <div id="pvBody"></div></section>
   </div>
 </div>
+<script src="static/layout.js"></script>
 <script src="static/echarts.min.js?v=20261107"></script>
 <script>
 // CF 链路抖动时这 1MB 可能拉挂（服务端 no-store 不缓存）：阻塞式重试两次，第二次换旧路径
@@ -180,6 +262,39 @@ const T = {
   zh: {
     // 顶栏 / 全局
     pageTitle:'magpie 用量',
+    // 看板编辑 / 正在路由 / 脱敏
+    edEdit:'编辑',
+    edDone:'完成',
+    edFull:'铺满窗口',
+    edReset:'恢复默认',
+    edShow:'显示',
+    edHide:'隐藏',
+    edWide:'宽',
+    edNarrow:'窄',
+    edUp:'上移',
+    edDown:'下移',
+    edDrag:'拖动排序',
+    edSaveFail:'布局没存上：',
+    hRouting:'正在路由',
+    rtReveal:'显示账号',
+    rtNone:'还没有请求经过网关',
+    rtFail:'读不到路由：',
+    rtMask:'脱敏中',
+    rtSend:'发送中',
+    rtStream:'输出中',
+    rtTried:'换路中',
+    rtCanceled:'已取消',
+    hPrivacy:'脱敏',
+    pvOn:'始终开着',
+    pvOff:'已关闭',
+    pvUnknown:'读不到设置',
+    pvToday:'今天已脱敏',
+    pvReq:'请求',
+    pvDistinct:'不同的值',
+    pvBlocked:'已拦截',
+    pvWarned:'按原样发送',
+    pvOffLine:'脱敏已关闭：请求原样发给厂商',
+    pvFail:'读不到脱敏记录：',
     subTitle:'额度与调用量总览',
     loading:'加载中…',
     refresh:'刷新',
@@ -319,6 +434,39 @@ const T = {
   en: {
     // top bar / global
     pageTitle:'magpie usage',
+    // board editing / now routing / privacy
+    edEdit:'Edit',
+    edDone:'Done',
+    edFull:'Full window',
+    edReset:'Reset',
+    edShow:'Show',
+    edHide:'Hide',
+    edWide:'Wide',
+    edNarrow:'Narrow',
+    edUp:'Move up',
+    edDown:'Move down',
+    edDrag:'Drag to reorder',
+    edSaveFail:'Layout not saved: ',
+    hRouting:'Now routing',
+    rtReveal:'Show accounts',
+    rtNone:'No requests through the gateway yet',
+    rtFail:'Routing unavailable: ',
+    rtMask:'Masking',
+    rtSend:'Sending',
+    rtStream:'Streaming',
+    rtTried:'Rerouting',
+    rtCanceled:'Canceled',
+    hPrivacy:'Privacy',
+    pvOn:'Always on',
+    pvOff:'Off',
+    pvUnknown:'Settings unreadable',
+    pvToday:'masked today',
+    pvReq:'Requests',
+    pvDistinct:'Different values',
+    pvBlocked:'Held back',
+    pvWarned:'Sent as written',
+    pvOffLine:'Masking is off: requests go to vendors as they are',
+    pvFail:'Masking records unavailable: ',
     subTitle:'Quota & usage overview',
     loading:'Loading…',
     refresh:'Refresh',
@@ -499,7 +647,7 @@ async function loadRemote() {
   const ctrl = remoteCtrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(new Error(t('attrTimeout'))), 45000);
   try {
-    const r = await fetch(auth('api/attribution?period=' + period), { signal: ctrl.signal, headers: hf() });
+    const r = await api(auth('api/attribution?period=' + period), { signal: ctrl.signal, headers: hf() });
     if (seq !== remoteSeq) return; // 过期响应：直接丢弃
     if (!r.ok) {
       let msg = t('attrApiErr') + r.status;
@@ -1041,7 +1189,7 @@ function provColor(name){
 let hourlyLocal=[], hourlyRemote=[], hourlyErr='';
 
 function renderHourly(){
-  fetch(auth('api/hourly'),{headers:hf()}).then(r=>{if(!r.ok)throw new Error('hourly '+r.status);return r.json()}).then(d=>{ hourlyErr=''; hourlyLocal=(d&&d.hours)||[]; drawHourly(); })
+  api(auth('api/hourly'),{headers:hf()}).then(r=>{if(!r.ok)throw new Error('hourly '+r.status);return r.json()}).then(d=>{ hourlyErr=''; hourlyLocal=(d&&d.hours)||[]; drawHourly(); })
     .catch(e=>{ hourlyLocal=[]; hourlyErr=e&&e.message?String(e.message):String(e); drawHourly(); });
 }
 
@@ -1368,6 +1516,26 @@ function renderRecent(rows){
 const PKEY=window.__KEY__||'';
 const auth=(u)=>u;
 const hf=()=>PKEY?{'x-dash-key':PKEY}:undefined;
+// 宿主换了一份服务（自更新、重启）后，新服务的口令和本页手里的不同：本页重新载入一次，
+// 拿新口令（plugins#1813）。地址上的标记防止循环：由这种重载打开、口令从没被认过的页面
+// 不再重载，照常显示错误。不用 sessionStorage：magpie 的沙箱框架是不透明源，读它会抛错。
+let keyTaken=false,reloading=false;
+function reloadForKey(){
+  if(reloading)return true;
+  const url=new URL(location.href);
+  if(url.searchParams.has('reauth')&&!keyTaken)return false;
+  url.searchParams.set('reauth',String(Date.now()));
+  reloading=true;
+  location.replace(url.href);
+  return true;
+}
+// 本服务 /api/* 的请求都走这里：401 时换口令重载（页面即将被替换，这次请求不再回来）。
+async function api(u,init){
+  const r=await fetch(u,init);
+  if(r.status===401&&reloadForKey())return new Promise(()=>{});
+  if(r.ok)keyTaken=true;
+  return r;
+}
 // 部署时由 deploy.sh 注入 window.__BUILD__（时间+短哈希）；不常显，挂在「更新于」的悬浮提示里
 if(window.__BUILD__){const up=document.getElementById('updated');if(up)up.title='build '+window.__BUILD__;}
 // 页面级错误可见化：__errs 非空时红字显示在标题行（magpie webview 无 devtools 时的排障窗口），无错误时不占位
@@ -1409,7 +1577,7 @@ async function load(){
   const pre=window.__DATA__;
   if(pre){ window.__DATA__=null; try{ paint(pre); return; }catch(e){ $('#updated').innerHTML='<span style="color:var(--bad)">'+t('renderFail')+esc(e.message||e)+'</span>'; } }
   try{
-    const r=await fetch(auth('api/overview?period='+period),{headers:hf()});
+    const r=await api(auth('api/overview?period='+period),{headers:hf()});
     if(r.status===401)throw new Error(t('needKey'));
     const jd=await r.json();
     if(jd.note)showNote(jd.note); // 网关异常时刷新路径也要可见，不能静默显 0
@@ -1428,7 +1596,7 @@ async function load(){
     $('#updated').innerHTML='<span style="color:var(--bad)">'+t('loadFail')+esc(e.message||e)+'</span>';
   }
   try{
-    const q=await (await fetch(auth('api/quotas'),{headers:hf()})).json();
+    const q=await (await api(auth('api/quotas'),{headers:hf()})).json();
     if(q.error){ $('#quotaGrid').innerHTML='<div class="err">'+t('quotaApiErr')+esc(String(q.error).slice(0,80))+t('quotaApiErrTail')+'</div>'; return; }
     renderQuotas(q.data||[], q.limit);
   }catch(e){
@@ -1437,6 +1605,231 @@ async function load(){
   loadRemote();
   renderHourly();
 }
+
+// ---- 看板布局：显隐、排序（拖动或上移/下移）、宽窄、铺满窗口 ----
+// 布局存在本机服务（api/layout，落盘到 magpie 配置目录）：沙盒 frame 里 localStorage 读写都会抛。
+// 首帧用服务端注入的 window.__LAYOUT__（没存过 = null = 默认布局）。
+const BL=window.BoardLayout;
+const MOD_NAME={kpis:'hOverview',daily:'chartDaily',models:'chartModels',prov:'chartProv',ttft:'chartTtft',acct:'chartAcct',
+  cache24:'chartCache24',flow:'chartFlow',heat:'chartHeat',quotas:'hQuotas',recent:'hRecent',routing:'hRouting',privacy:'hPrivacy'};
+const FIXED=new Set(BL.MODULES.filter(m=>m.fixed).map(m=>m.id));
+let layout=BL.normalize(window.__LAYOUT__);
+let editing=false;
+const reduceMotion=()=>matchMedia('(prefers-reduced-motion: reduce)').matches;
+const modEl=id=>document.querySelector('#board > .mod[data-mod="'+id+'"]');
+const resizeCharts=()=>requestAnimationFrame(()=>Object.values(charts).forEach(c=>c.resize()));
+const GRIP='<svg viewBox="0 0 10 16" width="10" height="16" aria-hidden="true"><g fill="currentColor"><circle cx="3" cy="3" r="1.3"/><circle cx="7" cy="3" r="1.3"/><circle cx="3" cy="8" r="1.3"/><circle cx="7" cy="8" r="1.3"/><circle cx="3" cy="13" r="1.3"/><circle cx="7" cy="13" r="1.3"/></g></svg>';
+function modBar(id){
+  const b=document.createElement('div');
+  b.className='mbar';
+  b.innerHTML='<span class="grip" draggable="true" title="'+esc(t('edDrag'))+'">'+GRIP+'</span><span class="mn"></span>'
+    +'<button data-act="up" title="'+esc(t('edUp'))+'" aria-label="'+esc(t('edUp'))+'">↑</button>'
+    +'<button data-act="down" title="'+esc(t('edDown'))+'" aria-label="'+esc(t('edDown'))+'">↓</button>'
+    +(FIXED.has(id)?'':'<button data-act="size"></button>')
+    +'<button data-act="show"></button>';
+  b.querySelector('.mn').textContent=t(MOD_NAME[id]||id);
+  return b;
+}
+for(const m of BL.MODULES){const el=modEl(m.id);if(el)el.prepend(modBar(m.id));}
+// 按布局摆放；FLIP：先记位置，摆好后从旧位置滑到新位置（<300ms，减弱动效时不动）
+function applyLayout(animate){
+  const board=$('#board');
+  const before=new Map();
+  if(animate&&!reduceMotion())for(const el of board.children)before.set(el,el.getBoundingClientRect());
+  for(const id of layout.order){const el=modEl(id);if(el)board.appendChild(el);}
+  const n=layout.order.length;
+  layout.order.forEach((id,i)=>{
+    const el=modEl(id);if(!el)return;
+    const on=BL.shown(layout,id), wide=BL.sizeOf(layout,id)==='w';
+    el.classList.toggle('off',!on);
+    el.classList.toggle('w',wide);
+    const bar=el.querySelector('.mbar');
+    bar.querySelector('[data-act="up"]').disabled=i===0;
+    bar.querySelector('[data-act="down"]').disabled=i===n-1;
+    const sz=bar.querySelector('[data-act="size"]');
+    if(sz)sz.textContent=t(wide?'edNarrow':'edWide');
+    const sh=bar.querySelector('[data-act="show"]');
+    sh.textContent=t(on?'edHide':'edShow');
+    sh.classList.toggle('on',!on);
+  });
+  $('#wrap').classList.toggle('full',layout.full);
+  const fb=$('#edFull');fb.classList.toggle('on',layout.full);fb.setAttribute('aria-pressed',String(layout.full));
+  const rv=$('#rtReveal');rv.setAttribute('aria-pressed',String(layout.reveal));
+  for(const [el,r0] of before){
+    const r1=el.getBoundingClientRect();
+    const dx=r0.left-r1.left, dy=r0.top-r1.top;
+    if((dx||dy)&&r1.width&&r0.width)el.animate([{transform:`translate(${dx}px,${dy}px)`},{transform:'none'}],{duration:240,easing:'cubic-bezier(.23,1,.32,1)'});
+  }
+  resizeCharts();
+  pollModules();
+}
+let saveTimer=0;
+function setLayout(next){
+  layout=next;
+  applyLayout(true);
+  clearTimeout(saveTimer);
+  saveTimer=setTimeout(saveLayout,250);
+}
+async function saveLayout(){
+  const e=$('#edErr');
+  try{
+    const r=await api(auth('api/layout'),{method:'PUT',headers:{...(hf()||{}),'content-type':'application/json'},body:JSON.stringify(layout)});
+    if(!r.ok)throw new Error((await r.json().catch(()=>({}))).error||('HTTP '+r.status));
+    e.hidden=true;
+  }catch(err){ e.textContent=t('edSaveFail')+String(err&&err.message||err); e.hidden=false; }
+}
+function setEditing(on){
+  editing=on;
+  document.body.classList.toggle('editing',on);
+  const b=$('#edBtn');b.textContent=t(on?'edDone':'edEdit');b.classList.toggle('on',on);b.setAttribute('aria-pressed',String(on));
+  resizeCharts();
+}
+$('#edBtn').onclick=()=>setEditing(!editing);
+$('#edReset').onclick=()=>setLayout(BL.defaults());
+$('#edFull').onclick=()=>setLayout(BL.setFull(layout,!layout.full));
+$('#rtReveal').onclick=()=>{setLayout(BL.setReveal(layout,!layout.reveal));renderRouting(lastRouting);};
+$('#board').addEventListener('click',(e)=>{
+  const b=e.target.closest('.mbar button');if(!b)return;
+  const id=b.closest('.mod').dataset.mod;
+  const act=b.dataset.act;
+  if(act==='up')setLayout(BL.move(layout,id,-1));
+  else if(act==='down')setLayout(BL.move(layout,id,1));
+  else if(act==='size')setLayout(BL.resize(layout,id));
+  else if(act==='show')setLayout(BL.toggle(layout,id));
+});
+// 拖动：抓手拖起整个模块；落在别的模块前半/后半（宽模块看上下，窄模块看左右）
+let dragId=null;
+const clearDrop=()=>document.querySelectorAll('.drop-before,.drop-after').forEach(x=>x.classList.remove('drop-before','drop-after'));
+const dropSide=(el,e)=>{const r=el.getBoundingClientRect();return el.classList.contains('w')?e.clientY>r.top+r.height/2:e.clientX>r.left+r.width/2;};
+$('#board').addEventListener('dragstart',(e)=>{
+  const g=e.target.closest&&e.target.closest('.grip');if(!g||!editing){return;}
+  const m=g.closest('.mod');dragId=m.dataset.mod;
+  e.dataTransfer.effectAllowed='move';
+  try{e.dataTransfer.setData('text/plain',dragId);e.dataTransfer.setDragImage(m,20,16);}catch{}
+  requestAnimationFrame(()=>m.classList.add('dragging'));
+});
+$('#board').addEventListener('dragover',(e)=>{
+  if(!dragId)return;
+  const m=e.target.closest('.mod');if(!m||m.dataset.mod===dragId)return;
+  e.preventDefault();e.dataTransfer.dropEffect='move';
+  const after=dropSide(m,e);
+  if(!m.classList.contains(after?'drop-after':'drop-before')){clearDrop();m.classList.add(after?'drop-after':'drop-before');}
+});
+$('#board').addEventListener('drop',(e)=>{
+  if(!dragId)return;
+  const m=e.target.closest('.mod');
+  e.preventDefault();
+  const id=dragId;dragId=null;clearDrop();
+  document.querySelectorAll('.dragging').forEach(x=>x.classList.remove('dragging'));
+  if(m&&m.dataset.mod!==id)setLayout(BL.place(layout,id,m.dataset.mod,dropSide(m,e)));
+});
+$('#board').addEventListener('dragend',()=>{dragId=null;clearDrop();document.querySelectorAll('.dragging').forEach(x=>x.classList.remove('dragging'));});
+
+// ---- 正在路由：magpie 路由页同一份数据（本服务转 /v1/magpie/trace），看得见才轮询 ----
+let lastRouting=null, routingErr='', rtSeen=new Set();
+const secs=ms=>ms>=10000?Math.round(ms/1000)+t('secSp'):(ms/1000).toFixed(1)+t('secSp');
+function rtAccount(r){
+  const raw=layout.reveal?r.who:r.account;
+  if(!raw)return '';
+  return layout.reveal?esc(raw):'<span class="pii">'+esc(raw)+'</span>';
+}
+function rtState(r){
+  if(r.phase!=='done'){
+    const k={mask:'rtMask',send:'rtSend',stream:'rtStream',tried:'rtTried'}[r.phase]||'rtSend';
+    return {cls:'run',txt:t(k)};
+  }
+  if(r.canceled)return {cls:'',txt:t('rtCanceled')};
+  if(r.failed)return {cls:'bad',txt:String(r.status||'×')};
+  return {cls:r.fallback?'retry':'ok',txt:String(r.status||'')};
+}
+function rtTime(r){
+  if(r.phase==='done')return r.ms?secs(r.ms):'';
+  const st=Date.parse(r.t);
+  return isFinite(st)?secs(Math.max(0,Date.now()-st)):'';
+}
+function renderRouting(d){
+  const now=$('#rtNow'), body=$('#rtBody');
+  if(!d){
+    now.innerHTML='<span class="'+(routingErr?'err':'dim')+'">'+esc(routingErr?t('rtFail')+routingErr:t('loading'))+'</span>';
+    body.innerHTML='';return;
+  }
+  const rows=d.rows||[];
+  if(!rows.length){now.innerHTML='<span class="dim">'+esc(t('rtNone'))+'</span>';body.innerHTML='';return;}
+  const r=rows[0], s=rtState(r), icon=brandIcon({provider:r.providerId});
+  const swapped=r.served&&r.served!==r.asked;
+  now.innerHTML='<span class="ag">'+esc(r.agent||'—')+'</span><span class="ar">→</span>'
+    +(swapped?'<span class="ag">'+esc(r.asked)+'</span><span class="ar">→</span>':'')
+    +'<span class="md">'+esc(swapped?r.served:(r.asked||r.served||'—'))+'</span>'
+    +'<span class="pv">'+(icon?'<img src="'+icon+'" alt="">':'')+esc(r.provider||'—')+(rtAccount(r)?' <span class="ac">· '+rtAccount(r)+'</span>':'')+'</span>'
+    +'<span class="tm"><span class="st '+s.cls+'"></span>'+esc(s.txt)+(rtTime(r)?' · '+esc(rtTime(r)):'')+'</span>';
+  const fresh=new Set();
+  body.innerHTML=rows.slice(1).map(x=>{
+    const s2=rtState(x), isNew=rtSeen.size&&!rtSeen.has(x.id);
+    fresh.add(x.id);
+    const tm=new Date(x.t);
+    const model=x.served&&x.served!==x.asked?esc(x.asked)+' <span class="dim">→</span> '+esc(x.served):esc(x.asked||x.served);
+    const acct=rtAccount(x);
+    return '<tr'+(isNew?' class="rt-new"':'')+'><td class="dim">'+(isFinite(tm)?tm.toLocaleTimeString(LANG==='zh'?'zh-CN':'en-US',{hour12:false}):'')+'</td>'
+      +'<td>'+esc(x.agent)+'</td><td>'+model+'</td><td>'+esc(x.provider)+(acct?' <span class="dim">· '+acct+'</span>':'')+'</td>'
+      +'<td><span class="st '+s2.cls+'"></span>'+esc(s2.txt)+(x.tries>1?' <span class="dim">↻'+(x.tries-1)+'</span>':'')+'</td>'
+      +'<td class="num dim">'+esc(rtTime(x))+'</td></tr>';
+  }).join('');
+  fresh.add(r.id);
+  rtSeen=fresh;
+}
+async function loadRouting(){
+  try{
+    const r=await api(auth('api/routing?n=16'),{headers:hf()});
+    const d=await r.json();
+    if(!r.ok)throw new Error(d.error||('HTTP '+r.status));
+    routingErr='';lastRouting=d;
+  }catch(e){ routingErr=String(e&&e.message||e); lastRouting=null; }
+  renderRouting(lastRouting);
+}
+
+// ---- 脱敏：开关与今天的脱敏数（magpie 隐私页同一口径，读 settings.json 与 masking/ 当天记录） ----
+const KINDS={
+  zh:{API_KEY:'API 密钥',PRIVATE_KEY:'私钥',TOKEN:'令牌',PASSWORD:'密码',SECRET:'机密',EMAIL:'邮箱',PHONE:'手机号',ID_CARD:'身份证号',BANK_CARD:'银行卡号',PERSON:'姓名',ADDRESS:'地址',ACCOUNT:'账号',SSN:'社会安全号',PASSPORT:'护照号',IBAN:'IBAN',BIRTHDAY:'生日',MAC:'MAC 地址',SERIAL:'序列号',USERNAME:'用户名',HOSTNAME:'电脑名',IP:'IP 地址',BUCKET:'存储桶',TERM:'你的词'},
+  en:{API_KEY:'API keys',PRIVATE_KEY:'Private keys',TOKEN:'Tokens',PASSWORD:'Passwords',SECRET:'Secrets',EMAIL:'Emails',PHONE:'Phone numbers',ID_CARD:'ID numbers',BANK_CARD:'Bank cards',PERSON:'Names',ADDRESS:'Addresses',ACCOUNT:'Account numbers',SSN:'SSNs',PASSPORT:'Passports',IBAN:'IBANs',BIRTHDAY:'Birthdays',MAC:'MAC addresses',SERIAL:'Serial numbers',USERNAME:'User names',HOSTNAME:'Computer names',IP:'IP addresses',BUCKET:'Buckets',TERM:'Your words'},
+};
+const kindName=k=>(KINDS[LANG]||KINDS.en)[k]||KINDS.en[k]||k;
+function renderPrivacy(d,err){
+  const st=$('#pvState'), b=$('#pvBody');
+  if(err){st.className='pv-state';st.textContent='';b.innerHTML='<div class="err">'+esc(t('pvFail')+err)+'</div>';return;}
+  st.className='pv-state '+(d.on===true?'on':d.on===false?'off':'');
+  st.textContent=t(d.on===true?'pvOn':d.on===false?'pvOff':'pvUnknown');
+  const x=d.today||{};
+  const max=Math.max(1,...(d.days||[]).map(v=>v.n||0));
+  b.innerHTML=(d.on===false?'<div class="pv-off">'+esc(t('pvOffLine'))+'</div>':'')
+    +'<div class="pv-big"><b>'+fmt(x.n||0)+'</b><span>'+esc(t('pvToday'))+'</span></div>'
+    +'<div class="pv-nums"><div><b>'+fmt(x.requests||0)+'</b><span>'+esc(t('pvReq'))+'</span></div>'
+    +'<div><b>'+fmt(x.distinct||0)+'</b><span>'+esc(t('pvDistinct'))+'</span></div>'
+    +(x.blocked?'<div><b>'+fmt(x.blocked)+'</b><span>'+esc(t('pvBlocked'))+'</span></div>':'')
+    +(x.warned?'<div><b>'+fmt(x.warned)+'</b><span>'+esc(t('pvWarned'))+'</span></div>':'')+'</div>'
+    +'<div class="pv-kinds">'+(x.kinds||[]).slice(0,6).map(k=>'<div class="row"><span>'+esc(kindName(k.name))+'</span><b>'+fmt(k.n)+'</b></div>').join('')+'</div>'
+    +'<div class="pv-week">'+(d.days||[]).map(v=>'<i class="'+(v.n?'':'z')+'" style="height:'+(v.n?Math.max(6,Math.round(v.n/max*100)):6)+'%" title="'+esc(v.day+' · '+fmt(v.n||0))+'"></i>').join('')+'</div>';
+}
+async function loadPrivacy(){
+  try{
+    const r=await api(auth('api/privacy'),{headers:hf()});
+    const d=await r.json();
+    if(!r.ok)throw new Error(d.error||('HTTP '+r.status));
+    renderPrivacy(d);
+  }catch(e){ renderPrivacy(null,String(e&&e.message||e)); }
+}
+// 只为显示着的模块轮询；页面不可见时不问
+let rtTimer=0, pvTimer=0;
+function pollModules(){
+  const vis=document.visibilityState!=='hidden';
+  const rtOn=vis&&BL.shown(layout,'routing'), pvOn=vis&&BL.shown(layout,'privacy');
+  if(rtOn&&!rtTimer){loadRouting();rtTimer=setInterval(loadRouting,2000);}
+  if(!rtOn&&rtTimer){clearInterval(rtTimer);rtTimer=0;}
+  if(pvOn&&!pvTimer){loadPrivacy();pvTimer=setInterval(loadPrivacy,30000);}
+  if(!pvOn&&pvTimer){clearInterval(pvTimer);pvTimer=0;}
+}
+document.addEventListener('visibilitychange',pollModules);
+renderRouting(null);
+applyLayout(false);
 
 // period 按钮
 for(const p of ['7d','30d','all']){

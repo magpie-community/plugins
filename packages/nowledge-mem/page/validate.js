@@ -1,6 +1,16 @@
 // Shared by the gateway hook and the sandboxed settings page. This classic
 // script validates explicit settings; the hook resolves environment fallback.
 // Keep the global available for later importers: ES modules are cached.
+
+// Phrases that mark an agent's automatic turn: a title or a progress summary
+// it asks a model for on its own. Used while skipPhrases is unset; a list the
+// user saved, an empty one too, replaces them (plugins#1772).
+globalThis.__nowledgeMemDefaultSkipPhrases = Object.freeze([
+ 'Reply with only the title.',
+ 'Generate a concise, sentence-case title',
+ 'Generate a concise title. User prompt:',
+ 'Describe your most recent action in 3-5 words',
+]);
 globalThis.__nowledgeMemValidateOptions = (raw = {}) => {
  const fail = () => { throw new Error('invalidOption'); };
  const text = (name) => {
@@ -10,8 +20,10 @@ globalThis.__nowledgeMemValidateOptions = (raw = {}) => {
   return v;
  };
  for (const name of ['spaceId','agentId','hostAgentId']) text(name);
- const skip = raw.skipAgents;
- if (skip != null && typeof skip !== 'string' && (!Array.isArray(skip) || skip.some((name) => typeof name !== 'string'))) fail();
+ for (const name of ['skipAgents','skipKeys','skipPhrases']) {
+  const skip = raw[name];
+  if (skip != null && typeof skip !== 'string' && (!Array.isArray(skip) || skip.some((item) => typeof item !== 'string'))) fail();
+ }
  for (const name of ['recall','contextBundle','capture','recallRemote','captureRemote','captureTools','captureCindy'])
   if (raw[name] !== undefined && typeof raw[name] !== 'boolean') fail();
  for (const [name,fallback,min,max] of [['maxMemories',5,1,20],['maxBytes',6000,512,32768],['requestTimeoutMs',1500,50,30000],['recallBackoffMs',30000,100,300000]]) {

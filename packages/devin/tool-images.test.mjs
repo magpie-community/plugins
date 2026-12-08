@@ -99,3 +99,23 @@ test("a user's own words that look like the heading but answer no result just se
   expect(got[2]).toEqual({ role: 4, text: "text only", answers: "c1", images: [] })
   expect(got[3]).toEqual({ role: 1, text: "[From the result of read (tool call c9):]", answers: "", images: [["EEEE", "image/png"]] })
 })
+
+// OpenCode calls the plugin's language model (v2Chat), not its fetch. A read
+// of a PNG answers with a tool result holding the image alone; v2Chat sent
+// that image in a user message of its own, after a result with no text, so
+// Devin got "(no output)" for the call and an image from nowhere (#1979).
+test("an image-only result from OpenCode goes to Devin on its tool message, as the chat path sends it", () => {
+  const chat = _internal.v2Chat(
+    {
+      prompt: [
+        { role: "user", content: [{ type: "text", text: "read a.png" }] },
+        { role: "assistant", content: [{ type: "tool-call", toolCallId: "call_read1", toolName: "read", input: { filePath: "a.png" } }] },
+        { role: "tool", content: [{ type: "tool-result", toolCallId: "call_read1", toolName: "read", output: { type: "content", value: [{ type: "media", mediaType: "image/png", data: PNG }] } }] },
+      ],
+    },
+    "swe-2",
+  )
+  const got = sent(_internal.build(chat, "swe-2", "k"))
+  expect(got.map((m) => m.role)).toEqual([1, 2, 4])
+  expect(got[2]).toEqual({ role: 4, text: "(no output)", answers: "call_read1", images: [[PNG, "image/png"]] })
+})

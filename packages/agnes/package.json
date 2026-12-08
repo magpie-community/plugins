@@ -1,7 +1,7 @@
 {
   "name": "@magpie-community/opencode-agnes-auth",
-  "version": "0.1.1",
-  "description": "Agnes AI international in OpenCode and magpie: Chrome browser sign-in, live text models, OpenAI-compatible chat, plan usage and USD balance",
+  "version": "0.1.4",
+  "description": "Agnes AI in OpenCode and magpie: the international site with Chrome browser sign-in, live text models, plan usage and USD balance, and the China site (agnes-cn) with an API key",
   "type": "module",
   "main": "./opencode.mjs",
   "exports": { ".": "./opencode2.mjs" },
@@ -17,7 +17,8 @@
     "opencode-plugin",
     "magpie",
     "agnes",
-    "agnes-ai"
+    "agnes-ai",
+    "agnes-cn"
   ],
   "license": "MIT",
   "repository": {

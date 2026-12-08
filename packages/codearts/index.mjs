@@ -43,7 +43,7 @@
 // replaces its browser sign-in + bearer-token requests with CodeArts' OAuth +
 // signed-request flow. See README.md.
 
-import { createHash, createHmac } from "node:crypto"
+import { createDecipheriv, createHash, createHmac } from "node:crypto"
 import { createServer } from "node:http"
 import fs from "node:fs"
 import os from "node:os"
@@ -204,6 +204,19 @@ const SESSION_LIMIT_ERROR = "TM.00001041"
 // a request without it is a session of its own, held for about a minute, so
 // three requests in a minute used to fill the account.
 const SESSION_HEADER = "x-ot-session-id"
+// The user-agent CodeArts Agent's own chats carry (#1900). Its agent kernel
+// (agentkernelServer in the huaweicloud.codearts-snap extension of CodeArts
+// Agent 26.11.200, a Bun 1.4.4 build) signs a chat with getInferhubHcHeaders,
+// which sets no user-agent, and posts it through @ai-sdk/provider-utils 4.0.21,
+// which adds `ai-sdk/provider-utils/4.0.21` and `runtime/<navigator.userAgent,
+// lowercased>`; Bun's navigator.userAgent is `Bun/1.4.4`. What the plugin's
+// fetch sends never carries the caller's: Huawei's WAF answers
+// `magpie/<version>` (and `opencode/…`) with 403 `TM.00000001`. The
+// user-agent is not signed, so this is set after signing.
+const CHAT_USER_AGENT = "ai-sdk/provider-utils/4.0.21 runtime/bun/1.4.4"
+// What Huawei's gateway answers a request its WAF refused (`网络繁忙，请稍后重试`),
+// as a 403: the request was turned away, not the sign-in.
+const GATEWAY_REFUSED = "TM.00000001"
 // A gateway that queues the request answers 429 with `queue-status: queued`
 // and a `trace-id`; the agent polls this until the trace is `promoted`, then
 // sends the request again, and DELETEs it when it gives up.
@@ -234,6 +247,9 @@ const DISABLE_THINKING = { type: "disabled" }
 // The gateway's own word for "no thinking" is `none`; a host that says `off`
 // (or `disabled`) means the same thing.
 const NO_THINKING = new Set(["none", "off", "disabled"])
+
+/** GLM models: the ones whose tool-call arguments stream only when `tool_stream` is asked for. */
+const GLM_MODEL = /^glm-/i
 
 // The reasoning levels each model takes, measured 2026-11-04 against the
 // gateway (the account of the report that opened this): a level the model does
@@ -330,13 +346,24 @@ const CATALOG = [
   { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash" },
 ]
 
-// Every model listed takes text alone: the vision ones (`-vl`) are left out
-// (parseModelInfo), and the rest answer an image with
+// CodeArts' agent kernel (0.2.9, measured 2026-11-23) declares these five in
+// its `multimodalModels` init config. The kernel sends the image to the same
+// `/api/v2/chat/completions` endpoint as a data URL, and all five answered one
+// on a real account. Every other model is text-only: the vision ones (`-vl`)
+// are left out (parseModelInfo), and the rest answer an image with
 // `InferHub.001001020.406` "The request model is not multimodal". Said in so
 // many words (`image: false`, not left out, which magpie reads as unknown),
-// so magpie describes an image for the model or leaves it out, and an agent
-// is told it takes none.
+// so magpie describes an image for a text-only model or leaves it out, and an
+// agent is told it takes none.
 const TEXT_ONLY = { input: { text: true, image: false, audio: false, video: false, pdf: false } }
+const MULTIMODAL = new Set([
+  "deepseek-v4.1-flash-1017",
+  "glm-5.3-flash",
+  "deepseek-v4.1-flash",
+  "kimi-k3.1-pro",
+  "kimi-k3",
+])
+const isMultimodal = (id) => MULTIMODAL.has(String(id ?? "").toLowerCase())
 
 // ---- small helpers ---------------------------------------------------------
 
@@ -621,8 +648,9 @@ function profileOf(cred) {
  * the name (the `accountId` / `uid` rule in magpie-plugin-scaffold, #27).
  */
 function accountIdentityOf(cred) {
-  // A sign-in read from the CodeArts Agent is the account its domainId names.
-  if (cred?.source === IDE_SOURCE) return { id: firstOf(cred.domain_id), name: displayNameOf(cred.user_phone, cred.user_name) }
+  // A sign-in read from the CodeArts Agent or the CodeArts Desktop is the
+  // account its domainId names.
+  if (cred?.source === IDE_SOURCE || cred?.source === DESKTOP_SOURCE) return { id: firstOf(cred.domain_id), name: displayNameOf(cred.user_phone, cred.user_name) }
   const legacy = { id: firstOf(cred?.user_name, cred?.user_id), name: firstOf(cred?.user_name) }
   const profile = profileOf(cred)
   if (!profile) return { ...legacy, name: displayNameOf(cred?.user_phone, legacy.name) }
@@ -803,6 +831,100 @@ function isDeadRefreshToken(text) {
 }
 
 const isPermanentRefreshFailure = (e) => e?.signIn === "expired" || isDeadRefreshToken(e?.message ?? e)
+
+/**
+ * The waits, one after another, for a save another process of magpie's may be
+ * making when STS turned a refresh token away as spent (`STS5.1806`): the two
+ * spent it at once, and the one STS answered saves what it got a moment after.
+ * The sign-in is given up only once the store still holds the spent token after
+ * them (plugins#1909).
+ */
+const SETTLE_MS = [250, 500, 750]
+
+/**
+ * Save a record under `id`, tried three times: STS has spent the token the
+ * renewal replaced, so a record that never reaches the store signs the account
+ * out at the next start (plugins#1909). One that still fails is said in
+ * magpie's log. true when saved, false when not, undefined with no store.
+ */
+async function saveRecord(client, id, body, service) {
+  if (typeof client?.auth?.set !== "function") return undefined
+  let why
+  for (let i = 0; i < 3; i++) {
+    if (i) await delay(100 * i)
+    try {
+      await client.auth.set({ path: { id }, body })
+      return true
+    } catch (e) {
+      why = e
+    }
+  }
+  try {
+    await client.app?.log?.({ body: { service, level: "error", message: `saving the renewed sign-in: ${why?.message ?? why}; tried again at its next use` } })
+  } catch {
+    /* no log channel */
+  }
+  return false
+}
+
+/**
+ * Run fn(stored) holding magpie's renewal lock of the account (client.auth.lock),
+ * stored being its record as saved now. A renewal in a request is made under it:
+ * another host of magpie's (one restarted while the old one finishes its calls,
+ * a CLI's) renews the same record under it, and STS, which spends a refresh
+ * token once, turned the account away when both spent it (plugins#332). Without
+ * one (OpenCode, a magpie before it, whose client answers a method it lacks
+ * with a stub that never calls fn, or a lock that failed before fn ran) fn runs
+ * as before, with nothing stored. magpie's auth.refresh holds the lock already.
+ */
+async function inLock(client, id, fn) {
+  const lock = client?.auth?.lock
+  if (typeof lock !== "function") return fn(undefined)
+  let ran = false
+  let out
+  try {
+    await lock.call(client.auth, { path: { id } }, async (stored) => {
+      ran = true
+      out = await fn(stored)
+    })
+  } catch (e) {
+    if (ran) throw e
+  }
+  return ran ? out : fn(undefined)
+}
+
+/**
+ * The credential in `stored` when another renewal saved it after `spent`'s was
+ * read: a refresh token other than `spent`, and not one a renewal here spent
+ * with its save still to come (unsavedRecords). null otherwise.
+ */
+function renewedElsewhere(stored, spent, credentialOf) {
+  const c = stored ? credentialOf(stored) : null
+  const token = firstOf(c?.refresh_token)
+  if (!c?.access_key_id || !token || token === firstOf(spent?.refresh_token) || unsavedRecords.has(token)) return null
+  return c
+}
+
+/**
+ * Renewals whose save failed (saveRecord), by the refresh token each spent:
+ * while the store still holds that token, the record is saved again at the
+ * account's next use. Another renewal saved meanwhile stands.
+ */
+const unsavedRecords = new Map()
+
+function keepUnsaved(spent, record) {
+  if (!spent) return
+  unsavedRecords.set(spent, record)
+  while (unsavedRecords.size > 32) unsavedRecords.delete(unsavedRecords.keys().next().value)
+}
+
+/** Save again what a failed save left behind, if `stored` still holds the token it spent. */
+async function saveUnsaved(client, id, stored, service) {
+  const spent = stored?.refresh
+  const record = spent && unsavedRecords.get(spent)
+  if (!record) return
+  if (await saveRecord(client, id, record, service)) unsavedRecords.delete(spent)
+}
 
 function exchangeAuthorizationCode(code, codeVerifier, port, keyPair, fetcher, label = "CodeArts") {
   return requestToken({
@@ -1100,13 +1222,25 @@ function prepareChatBody(parsed, { thinking = true, station = "mainland" } = {})
   }
   const injected = thinking && spoken === "" && body.thinking === undefined
   if (injected) body.thinking = ENABLE_THINKING
+  // GLM holds a tool call's arguments back until the whole call is written
+  // and then sends them in one chunk: nothing reaches the gateway meanwhile,
+  // and its 60 s idle timeout cuts the reply off ("connection lost mid-reply",
+  // ECONNRESET) once a call takes longer than that to write. Measured
+  // 2026-11-25 on glm-5.3-flash with one write_file tool: 300 lines went
+  // silent 25 s and came as 2 frames; 600 lines were cut at the 60 s mark.
+  // GLM's own `tool_stream` streams the arguments as they are written
+  // (300 lines: 2247 frames, first at 5.8 s; 600 lines with 57 tools and a
+  // 60k-character system prompt: 71 s, 4893 frames, finish tool_calls).
+  const toolStream = GLM_MODEL.test(String(body.model ?? "")) &&
+    Array.isArray(body.tools) && body.tools.length > 0 && body.tool_stream === undefined
+  if (toolStream) body.tool_stream = true
   for (const k of ["max_tokens", "max_completion_tokens"]) {
     if (typeof body[k] === "number" && body[k] > MAX_OUTPUT_TOKENS) body[k] = MAX_OUTPUT_TOKENS
   }
   normalizeStop(body, station)
   const fold = body.stream !== true
   body.stream = true
-  return { body, fold, injected, names }
+  return { body, fold, injected, names, toolStream }
 }
 
 /**
@@ -1373,9 +1507,25 @@ function isBodyTooLarge(text) {
   return /body too large/i.test(String(text ?? ""))
 }
 
-function bodyTooLargeResponse(bytes, code = "") {
+function bodyTooLargeResponse(bytes, code = "", limit = 12) {
   const mb = (bytes / (1024 * 1024)).toFixed(1)
-  return errorResponse(413, code, `CodeArts 网关只接受 12 MB 以内的请求，这次请求有 ${mb} MB（通常是对话里的图片）。请新开会话，或去掉较大的图片后再试`)
+  return errorResponse(413, code, `CodeArts 网关只接受 ${limit} MB 以内的请求，这次请求有 ${mb} MB（通常是对话里的图片）。请新开会话、压缩上下文，或去掉较大的图片后再试`)
+}
+
+/**
+ * Past APIG, InferHub takes a chat of about 10 MB at most. A larger one is
+ * answered `InferHub.001001005.400` "The request param is invalid", the
+ * same code a bad parameter gets, on every account and every try (Discord,
+ * 2026-11-25: a 449-message session with 23 images, 9.36 MB answered and
+ * 10.03 MB refused, sent straight to the gateway). That code on a body this
+ * large is the size, so it is said as the size: a 413, never a retry, a
+ * renewal or a fault of the account. A smaller body's 001001005 is left as
+ * the gateway's own words.
+ */
+const INFERHUB_BODY_LIMIT = 10 * 1000 * 1000
+
+function isOverInferHubLimit(bytes, codeOrText) {
+  return bytes > INFERHUB_BODY_LIMIT && /InferHub\.001001005\b/.test(String(codeOrText ?? ""))
 }
 
 /** A 401/400 that only means the temporary AK/SK/security-token went stale. */
@@ -1407,6 +1557,30 @@ function embeddedErrorStatus(code) {
  */
 function isNotMultimodal(codeOrText) {
   return /InferHub\.001001020\.406|not multimodal/i.test(String(codeOrText ?? ""))
+}
+
+/**
+ * CodeArts' content check turning a request away (`InferHub.ModelArts.81011.403`
+ * "抱歉，我无法提供关于您提问内容的建议。作为 AI 编程助手…", plugins#1868: a
+ * design task from DeepSeek Harness, while the same account and model answered
+ * the requests around it). It is about what the request asks, not the account:
+ * no renewal, no mark, whatever status it comes with (its `.403` is not the
+ * sign-in). It goes to magpie as a safety-filter refusal, a 400 whose error is
+ * `content_filter`, which magpie hands to the group's next member without
+ * resting this account.
+ */
+const CONTENT_REFUSED = /InferHub\.ModelArts\.81011\b/
+
+function isContentRefused(codeOrText) {
+  return CONTENT_REFUSED.test(String(codeOrText ?? ""))
+}
+
+function contentRefusedResponse(code, text) {
+  const said = firstOf(errorMessageOf(text), "CodeArts refused the request's content")
+  return new Response(
+    JSON.stringify({ error: { message: `${said} (${code || "InferHub.ModelArts.81011.403"})`, type: "content_filter", code: "content_filter" } }),
+    { status: 400, headers: { "content-type": "application/json", "X-Magpie-Sign-In": "kept" } },
+  )
 }
 
 /** Does this event carry part of an answer (not only a role or a keepalive)? */
@@ -1825,12 +1999,29 @@ async function signFor(cred, method, url, body, extraSigned) {
   return headers
 }
 
-/** Mark a 401/403 the way magpie reads a sign-in that is gone. */
-function withSignInMark(res) {
+/**
+ * Mark a 401/403 the way magpie reads a sign-in that is gone; a 403 the
+ * gateway's WAF gave (`TM.00000001`) is the request turned away, not the
+ * sign-in (#1900).
+ */
+async function withSignInMark(res) {
   if (res.status !== 401 && res.status !== 403) return res
+  if (res.status === 403) {
+    const text = await res.text().catch(() => "")
+    if (errorCodeOf(text) === GATEWAY_REFUSED) return gatewayRefusedResponse(text)
+    return rebuildResponse(res, text, { "X-Magpie-Sign-In": "expired" })
+  }
   const h = new Headers(res.headers)
   h.set("X-Magpie-Sign-In", "expired")
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h })
+}
+
+/**
+ * A 403 `TM.00000001` (网络繁忙): the gateway's WAF turned the request away.
+ * The sign-in is kept, and magpie tries the next account or member.
+ */
+function gatewayRefusedResponse(text) {
+  return errorResponse(503, GATEWAY_REFUSED, firstOf(errorMessageOf(text), "网络繁忙，请稍后重试"), { "X-Magpie-Sign-In": "kept" })
 }
 
 /**
@@ -1895,6 +2086,7 @@ async function signedFetch(cred, input, init, context) {
     headers.set("x-ot-span-id", randomHex(8))
     headers.set("x-snap-traceid", randomHex(16))
     headers.set("lang", "en")
+    headers.set("user-agent", CHAT_USER_AGENT)
     return context.fetcher(url, {
       ...init,
       method,
@@ -1965,6 +2157,9 @@ async function signedFetch(cred, input, init, context) {
       }
 
       if (isBodyTooLarge(text)) return bodyTooLargeResponse(body.length, code)
+      if (isOverInferHubLimit(body.length, code || text)) return bodyTooLargeResponse(body.length, code, 10)
+      // before the 401/403 rules: a content refusal is never the sign-in
+      if (isContentRefused(code || text)) return contentRefusedResponse(code, text)
       if (res.status === 401 || isStaleCredential(text)) {
         if (!renewed && context.renewCredential) {
           renewed = true
@@ -1977,12 +2172,21 @@ async function signedFetch(cred, input, init, context) {
         }
         return signInExpiredResponse(text)
       }
+      if (res.status === 403 && code === GATEWAY_REFUSED) return gatewayRefusedResponse(text)
       if (res.status === 403) return rebuildResponse(res, text, { "X-Magpie-Sign-In": "expired" })
       // The thinking parameter is the plugin's own: a model that refuses it
       // gets the request again as the caller wrote it.
       if (res.status === 400 && chat.injected && /thinking/i.test(text)) {
         chat.injected = false
         delete chat.body.thinking
+        body = utf8(JSON.stringify(chat.body))
+        continue
+      }
+      // `tool_stream` is the plugin's own too: a model that refuses it gets
+      // the request without it (its arguments then come in one piece).
+      if (res.status === 400 && chat.toolStream && /tool_stream/i.test(text)) {
+        chat.toolStream = false
+        delete chat.body.tool_stream
         body = utf8(JSON.stringify(chat.body))
         continue
       }
@@ -3104,15 +3308,15 @@ function ideReader(file) {
 }
 
 /**
- * Check an IDE credential with the station's `current/user` before signing in
+ * Check a local sign-in with the station's `current/user` before signing in
  * with it, and read the account's name there. `{ error }` only when CodeArts
  * turns the credential away (401/403); a read that fails otherwise signs in
  * all the same, without the name.
  */
-async function checkIdeCredential(cred, fetcher) {
+async function checkLocalCredential(cred, fetcher, app = "CodeArts Agent") {
   const answer = await signedRead(`${stationOf(cred).snap}/snap-manager/v1/current/user`, cred, fetcher, SNAP_EXTRA_HEADERS)
   if (answer && (answer.status === 401 || answer.status === 403)) {
-    return { error: `CodeArts turned the CodeArts Agent's sign-in away (HTTP ${answer.status}): open CodeArts Agent so it signs in again, then try again` }
+    return { error: `CodeArts turned the ${app}'s sign-in away (HTTP ${answer.status}): open ${app} so it signs in again, then try again` }
   }
   if (!answer?.ok) return { fields: {} }
   const raw = asRecord(safeJson(answer.text))
@@ -3122,23 +3326,324 @@ async function checkIdeCredential(cred, fetcher) {
   return { fields: { ...(name ? { user_name: name } : {}), ...(id ? { user_id: id } : {}) } }
 }
 
+/** The CodeArts Agent's sign-in, checked the way `checkLocalCredential` says. */
+async function checkIdeCredential(cred, fetcher) {
+  return checkLocalCredential(cred, fetcher, "CodeArts Agent")
+}
+
 /**
  * The IDE's sign-in read again, in place of a renewal: the account's own,
  * renewed by the IDE. Throws (for now, never for good) when the file can't be
  * read, holds another account or station, or the IDE hasn't renewed it yet.
  */
 async function renewFromIde(cred, read) {
+  return renewFromLocal(cred, read, "CodeArts Agent")
+}
+
+/**
+ * A local sign-in read again, in place of a renewal: the account's own,
+ * renewed by the app that keeps it. Throws (for now, never for good) when the
+ * store can't be read, holds another account or station, or the app hasn't
+ * renewed it yet.
+ */
+async function renewFromLocal(cred, read, app) {
   const got = await read()
-  if (!got.cred) throw new Error(`CodeArts: ${got.reason}; open CodeArts Agent and sign in there`)
+  if (!got.cred) throw new Error(`CodeArts: ${got.reason}; open ${app} and sign in there`)
   const next = got.cred
-  if (next.domain_id !== cred.domain_id) throw new Error("CodeArts: CodeArts Agent on this machine is signed in to another account now")
-  if (next.station !== stationOf(cred).id) throw new Error("CodeArts: CodeArts Agent on this machine is signed in on another station now")
+  if (next.domain_id !== cred.domain_id) throw new Error(`CodeArts: ${app} on this machine is signed in to another account now`)
+  if (next.station !== stationOf(cred).id) throw new Error(`CodeArts: ${app} on this machine is signed in on another station now`)
   if (next.access_key_id === cred.access_key_id && next.security_token === cred.security_token) {
-    throw new Error("CodeArts: CodeArts Agent hasn't renewed its sign-in yet; open CodeArts Agent on this machine")
+    throw new Error(`CodeArts: ${app} hasn't renewed its sign-in yet; open ${app} on this machine`)
   }
   // The account's own fields outlive the credential: its session and name.
   const kept = Object.fromEntries(["session_id", "user_name", "user_id", "user_phone"].filter((k) => cred[k]).map((k) => [k, cred[k]]))
   return { ...next, ...kept }
+}
+
+// ---- the CodeArts Desktop on this machine -----------------------------------
+//
+// The CodeArts Desktop app (the Electron one the desktop shortcut starts —
+// NOT the VS Code-style Agent IDE above) keeps its sign-in in Electron's
+// safeStorage: `Local State` holds `os_crypt.encrypted_key`, the 32-byte
+// AES key sealed with DPAPI for the current Windows user; each
+// `secretStorage\*.enc` is base64 of `v10` + a 12-byte nonce + AES-256-GCM
+// ciphertext and tag, and its plaintext is `{session: {accessKey, secretKey,
+// securityToken, domainId, expiresAt (epoch ms), stationType, …}}` —
+// measured 2026-12-02 on Desktop 0.2.9, Windows: `HC` is the mainland
+// station.
+//
+// Windows only: the key is DPAPI's there; the macOS (Keychain) and Linux
+// (libsecret) stores are not read by this plugin. The files are the app's:
+// they are only ever read, never written, and the session's refresh token is
+// deliberately never spent — a Huawei Cloud refresh token is spent once, so
+// using the Desktop's here would sign the Desktop itself out. A sign-in from
+// it is renewed by reading the files again (the Desktop renews its own, about
+// every two hours, while it runs).
+
+const DESKTOP_SOURCE = "codearts-desktop"
+const DESKTOP_APP_DIR = "codearts"
+// A file larger than this is not read.
+const DESKTOP_FILE_MAX_BYTES = 8 * 1024 * 1024
+// What the Desktop calls its stations (measured: "HC" on the mainland); the
+// IDE's own words are taken too, so the same code can read either store. A
+// value not here is a station this plugin doesn't know, and nothing is
+// signed in from it.
+const DESKTOP_STATIONS = { hc: "mainland", ...IDE_STATIONS }
+
+/** Where the CodeArts Desktop keeps its state on `platform`; "" when there is no place to look. */
+function desktopStateDir(platform = process.platform, env = process.env, home = os.homedir()) {
+  // Windows only: the store's key is sealed with DPAPI there.
+  if (platform !== "win32") return ""
+  const appData = firstOf(env?.APPDATA) || (firstOf(home) ? path.win32.join(home, "AppData", "Roaming") : "")
+  return appData ? path.win32.join(appData, DESKTOP_APP_DIR) : ""
+}
+
+/** The station a Desktop `stationType` names; null for one this plugin doesn't know. */
+function desktopStationOf(stationType) {
+  if (stationType === undefined || stationType === null || stationType === "") return STATIONS.mainland
+  const id = DESKTOP_STATIONS[String(stationType).trim().toLowerCase()]
+  return id ? STATIONS[id] : null
+}
+
+/**
+ * The credential in a decrypted Desktop session (`{session: {...}}`), as
+ * `{ cred }`, or `{ reason }` when it holds none. A reason never carries any
+ * of the credential's values.
+ */
+function desktopCredentialFromSession(stored) {
+  const session = asRecord(asRecord(stored).session)
+  const ak = firstOf(session.accessKey)
+  const sk = firstOf(session.secretKey)
+  const token = firstOf(session.securityToken)
+  if (!ak || !sk || !token) return { reason: "CodeArts Desktop is not signed in on this machine (its stored sign-in has no credential)" }
+  const domainId = firstOf(String(session.domainId ?? ""))
+  if (!domainId) return { reason: "CodeArts Desktop's stored sign-in names no account (domainId)" }
+  const station = desktopStationOf(session.stationType)
+  if (!station) {
+    const said = String(session.stationType)
+    return { reason: `CodeArts Desktop is signed in on a station this plugin doesn't know (${/^[\w.-]{1,40}$/.test(said) ? said : "unrecognised"})` }
+  }
+  const expires = vendorDate(session.expiresAt)
+  return {
+    cred: {
+      access_key_id: ak,
+      secret_access_key: sk,
+      security_token: token,
+      ...(expires ? { expires_at: new Date(expires).toISOString() } : {}),
+      domain_id: domainId,
+      station: station.id,
+      source: DESKTOP_SOURCE,
+    },
+  }
+}
+
+/**
+ * The Desktop's safeStorage blob: base64(`v10` + nonce(12) + ciphertext+GCM
+ * tag(16)), the shape Electron writes on Windows. Throws on anything else —
+ * the caller reports it without any of the bytes.
+ */
+function decryptDesktopBlob(key, encoded) {
+  const blob = Buffer.from(encoded, "base64")
+  if (blob.length < 3 + 12 + 16 || blob.subarray(0, 3).toString("latin1") !== "v10") throw new Error("not a v10 blob")
+  const nonce = blob.subarray(3, 15)
+  const tagged = blob.subarray(15)
+  const decipher = createDecipheriv("aes-256-gcm", key, nonce)
+  decipher.setAuthTag(tagged.subarray(tagged.length - 16))
+  const plain = Buffer.concat([decipher.update(tagged.subarray(0, tagged.length - 16)), decipher.final()])
+  return JSON.parse(plain.toString("utf8"))
+}
+
+// The DPAPI unseal of the Desktop's key: CryptUnprotectData through Bun's
+// FFI, as packages/sensenova/lib/dpapi.mjs does it. The input buffer and the
+// two DATA_BLOB structs live at module scope: Bun's ptr() hands out the
+// address without pinning the buffer, so a short-lived one could be collected
+// while the system call runs.
+const dpapiHeld = { data: null, inBlob: new Uint8Array(16), outBlob: new Uint8Array(16) }
+let dpapiPromise = null
+
+function fillDataBlob(target, buf, ptr) {
+  const dv = new DataView(target.buffer)
+  dv.setUint32(0, buf.length, true)
+  dv.setBigUint64(8, BigInt(ptr(buf)), true)
+}
+
+function readDataBlob(target, toArrayBuffer, localFree) {
+  const dv = new DataView(target.buffer)
+  const size = dv.getUint32(0, true)
+  const p = dv.getBigUint64(8, true)
+  if (!p || !size) return null
+  const out = Buffer.from(new Uint8Array(toArrayBuffer(Number(p), 0, size)))
+  localFree(Number(p))
+  return out
+}
+
+/** The DPAPI unseal function of this host, loaded once; throws where there is none. */
+function dpapi() {
+  if (!dpapiPromise) {
+    dpapiPromise = (async () => {
+      if (process.platform !== "win32") throw new Error("Windows DPAPI is not available on this system")
+      const { dlopen, FFIType, ptr, toArrayBuffer } = await import("bun:ffi")
+      const { symbols } = dlopen("crypt32.dll", {
+        CryptUnprotectData: {
+          args: [FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.u32, FFIType.ptr],
+          returns: FFIType.bool,
+        },
+      })
+      const { symbols: k32 } = dlopen("kernel32.dll", {
+        LocalFree: { args: [FFIType.ptr], returns: FFIType.ptr },
+      })
+      return (sealed) => {
+        dpapiHeld.data = Buffer.from(sealed)
+        fillDataBlob(dpapiHeld.inBlob, dpapiHeld.data, ptr)
+        const ok = symbols.CryptUnprotectData(ptr(dpapiHeld.inBlob), null, null, null, null, 0, ptr(dpapiHeld.outBlob))
+        const out = ok ? readDataBlob(dpapiHeld.outBlob, toArrayBuffer, k32.LocalFree) : null
+        dpapiHeld.data = null
+        if (!ok) throw new Error("CryptUnprotectData failed")
+        if (!out) throw new Error("CryptUnprotectData returned nothing")
+        return out
+      }
+    })().catch((e) => {
+      // A host without FFI may still have it later (another host loads this
+      // module); nothing is cached as failed.
+      dpapiPromise = null
+      throw new Error(`Windows DPAPI is not available: ${e?.message ?? e}`)
+    })
+  }
+  return dpapiPromise
+}
+
+async function unprotectWithDpapi(sealed) {
+  const unprotect = await dpapi()
+  return unprotect(sealed)
+}
+
+/** Is the Desktop's store there? Its `Local State` and its `secretStorage`. */
+function desktopStoreThere(dir) {
+  if (!dir) return false
+  try {
+    return fs.existsSync(path.join(dir, "Local State")) && fs.existsSync(path.join(dir, "secretStorage"))
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Read the Desktop's sign-in from `dir`: `{ cred }`, or `{ reason, missing? }`
+ * when there is none to use (`missing`: nothing installed). Never throws,
+ * never writes.
+ */
+async function readDesktopCredential(dir, { unprotect } = {}) {
+  if (!dir) return { reason: "there is no place to look for the CodeArts Desktop on this system", missing: true }
+  const statePath = path.join(dir, "Local State")
+  let state
+  try {
+    const st = fs.statSync(statePath)
+    if (!st.isFile() || st.size === 0 || st.size > DESKTOP_FILE_MAX_BYTES) return { reason: "CodeArts Desktop's Local State could not be read" }
+    state = safeJson(fs.readFileSync(statePath, "utf8"))
+  } catch (e) {
+    return e?.code === "ENOENT"
+      ? { reason: "CodeArts Desktop is not installed or not signed in on this machine", missing: true }
+      : { reason: "CodeArts Desktop's Local State could not be read" }
+  }
+  const sealed = firstOf(asRecord(state?.os_crypt).encrypted_key)
+  const blob = sealed ? Buffer.from(sealed, "base64") : null
+  if (!blob || blob.length <= 5 || blob.subarray(0, 5).toString("latin1") !== "DPAPI") {
+    return { reason: "CodeArts Desktop's stored sign-in is not in the DPAPI form this plugin reads" }
+  }
+  let key
+  try {
+    key = await (unprotect ?? unprotectWithDpapi)(blob.subarray(5))
+  } catch {
+    return { reason: "CodeArts Desktop's stored sign-in could not be opened (Windows DPAPI)" }
+  }
+  if (!(key instanceof Uint8Array) || key.length !== 32) return { reason: "CodeArts Desktop's stored sign-in could not be opened" }
+
+  const secretDir = path.join(dir, "secretStorage")
+  let names
+  try {
+    names = fs.readdirSync(secretDir).filter((n) => n.endsWith(".enc"))
+  } catch {
+    return { reason: "CodeArts Desktop is not signed in on this machine" }
+  }
+  // The Desktop's own entry is the one it rewrites when it renews, so the
+  // newest file is the likeliest; the name is a hash of a key name this
+  // plugin doesn't know, so the content decides: only a whole credential ends
+  // the search, and anything else is skipped. Files written in the same tick
+  // are ordered by their name, so the order never depends on the directory's.
+  const files = names
+    .map((name) => {
+      const file = path.join(secretDir, name)
+      let mtime = 0
+      try {
+        mtime = fs.statSync(file).mtimeMs
+      } catch {
+        // unreadable: it is read later, and skipped there
+      }
+      return { file, mtime }
+    })
+    .sort((a, b) => b.mtime - a.mtime || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0))
+  for (const { file } of files) {
+    try {
+      const st = fs.statSync(file)
+      if (!st.isFile() || st.size === 0 || st.size > DESKTOP_FILE_MAX_BYTES) continue
+      const stored = decryptDesktopBlob(key, fs.readFileSync(file, "utf8").trim())
+      const got = desktopCredentialFromSession(stored)
+      if (got.cred) return got
+    } catch {
+      // not a session store, or not readable: the next one may be
+    }
+  }
+  return { reason: "CodeArts Desktop is not signed in on this machine (its stored sign-in has no credential)" }
+}
+
+/**
+ * A reader of the Desktop's sign-in at `dir`, read again only when its files
+ * changed (the bytes of `Local State` and of every `.enc`), like `ideReader`.
+ */
+function desktopReader(dir, options = {}) {
+  let last = null
+  return async () => {
+    let stamp = ""
+    try {
+      // No directory means no place to look: never a relative path.
+      if (!dir) throw new Error("nowhere to look")
+      const state = fileDigest(path.join(dir, "Local State"))
+      if (!state) throw new Error("unread or missing")
+      stamp = `state:${state}`
+      const secretDir = path.join(dir, "secretStorage")
+      const names = fs.readdirSync(secretDir).filter((n) => n.endsWith(".enc")).sort()
+      for (const name of names) {
+        const d = fileDigest(path.join(secretDir, name))
+        if (d === null) throw new Error("unread")
+        stamp += `|${name}:${d}`
+      }
+    } catch {
+      // unknown: read it again
+      stamp = ""
+    }
+    if (stamp && last?.stamp === stamp) return last.result
+    const result = await readDesktopCredential(dir, options)
+    last = stamp ? { stamp, result } : null
+    return result
+  }
+}
+
+/**
+ * The Desktop's sign-in read again, in place of a renewal: the account's own,
+ * renewed by the Desktop (it never spends the Desktop's refresh token — that
+ * would sign the Desktop out, an STS refresh token is spent once).
+ */
+async function renewFromDesktop(cred, read) {
+  return renewFromLocal(cred, read, "CodeArts Desktop")
+}
+
+/**
+ * Check a Desktop credential with the station's `current/user` before
+ * signing in with it, and read the account's name there; `{ error }` only
+ * when CodeArts turns it away (401/403).
+ */
+async function checkDesktopCredential(cred, fetcher) {
+  return checkLocalCredential(cred, fetcher, "CodeArts Desktop")
 }
 
 // ---- the plugin -------------------------------------------------------------
@@ -3190,9 +3695,19 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
     ? options.ideStateFile
     : firstOf(process.env.MAGPIE_CODEARTS_IDE_STATE) || ideStatePath()
   const readIde = ideReader(ideFile)
+  // The CodeArts Desktop on this machine (Electron's safeStorage), read again
+  // only when its files changed.
+  // (`desktopStateDir`, or MAGPIE_CODEARTS_DESKTOP_STATE: another directory,
+  // for tests; `desktopUnprotect` replaces DPAPI there.)
+  const desktopDir = typeof options?.desktopStateDir === "string"
+    ? options.desktopStateDir
+    : firstOf(process.env.MAGPIE_CODEARTS_DESKTOP_STATE) || desktopStateDir()
+  const readDesktop = desktopReader(desktopDir, typeof options?.desktopUnprotect === "function" ? { unprotect: options.desktopUnprotect } : {})
   const renewOnce = async (cred) => {
     // A sign-in from the IDE is renewed by the IDE: read it again, never STS.
     if (cred.source === IDE_SOURCE) return renewFromIde(cred, readIde)
+    // The Desktop's likewise, and its refresh token is never spent here.
+    if (cred.source === DESKTOP_SOURCE) return renewFromDesktop(cred, readDesktop)
     const token = firstOf(cred.refresh_token)
     if (!token) return refreshCredential(cred, fetcher)
     const state = await stateOf(cred)
@@ -3213,15 +3728,19 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
   // The ledger's key: the signer, which outlives a sign-in; else the session.
   const ledgerKey = async (cred) => accountIdentityOf(cred).id || (await accountSessionIds(cred)).sessionId
 
-  const configModel = (m) => ({
-    name: m.name ?? m.id,
-    // Declared so a caller never sends its own, larger default.
-    limit: { context: m.context ?? 0, output: MAX_OUTPUT_TOKENS },
-    tool_call: true,
-    // Text only (TEXT_ONLY): said, not left out, so an agent sends no image.
-    attachment: false,
-    modalities: { input: ["text"], output: ["text"] },
-  })
+  const configModel = (m) => {
+    const sees = isMultimodal(m.id)
+    return {
+      name: m.name ?? m.id,
+      // Declared so a caller never sends its own, larger default.
+      limit: { context: m.context ?? 0, output: MAX_OUTPUT_TOKENS },
+      tool_call: true,
+      // Said either way, never left out: magpie reads a missing input.image as
+      // unknown and falls back to models.dev's vote for a same-named model.
+      attachment: sees,
+      modalities: { input: sees ? ["text", "image"] : ["text"], output: ["text"] },
+    }
+  }
 
   /**
    * The reasoning levels a host is told about.
@@ -3243,12 +3762,14 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
 
   const modelOf = (provider, live, state) => {
     const base = provider.models?.[live.id] ?? {}
+    const sees = isMultimodal(live.id)
     const capabilities = {
-      temperature: true, toolcall: true, output: { text: true }, attachment: false,
+      temperature: true, toolcall: true, output: { text: true }, attachment: sees,
       ...(base.capabilities ?? {}),
       ...(live.reasoning ? { reasoning: true } : {}),
-      // what the user's own config says of a kind stands; the rest is text only
-      input: { ...TEXT_ONLY.input, ...(base.capabilities?.input ?? {}) },
+      // what the user's own config says of a kind stands; the known multimodal
+      // set and TEXT_ONLY fill the rest
+      input: { ...TEXT_ONLY.input, ...(sees ? { image: true } : {}), ...(base.capabilities?.input ?? {}) },
     }
     // magpie's own fields: `free` (from the free daily pool, the same answer
     // the signed `maas_type: benefit` header follows, so a model never shows
@@ -3380,6 +3901,60 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
     },
   }
 
+  // Sign in from the CodeArts Desktop on this machine (the Electron app, not
+  // the IDE above): its own stored sign-in, read (never written), checked
+  // once with the station, and renewed by reading the files again. No
+  // browser, and its refresh token is never spent — that would sign the
+  // Desktop out.
+  const desktopMethod = {
+    type: "oauth",
+    label: "Use the CodeArts Desktop on this machine",
+    async authorize() {
+      return {
+        url: "",
+        instructions: "Reads the sign-in of the CodeArts Desktop on this computer. Keep CodeArts Desktop signed in: its sign-in lasts about two hours, and the renewed one is read from there.",
+        method: "auto",
+        async callback() {
+          try {
+            const read = await readDesktop()
+            if (!read.cred) return { type: "failed", error: read.reason }
+            if (Date.parse(read.cred.expires_at ?? "") <= now()) {
+              return { type: "failed", error: "CodeArts Desktop's sign-in has expired: open CodeArts Desktop so it renews it, then try again" }
+            }
+            const checked = await checkDesktopCredential(read.cred, fetcher)
+            if (checked.error) return { type: "failed", error: checked.error }
+            const cred = { ...read.cred, ...checked.fields, session_id: randomHex(16) }
+            const identity = accountIdentityOf(cred)
+            // `refresh` is here, empty, for the same reason as the IDE's
+            // (#998): a host keeps an OAuth sign-in only when the result has
+            // one. Renewed by reading the Desktop's files again.
+            return {
+              type: "success",
+              refresh: "",
+              access: JSON.stringify(cred),
+              expires: expiresFromCredential(cred),
+              accountId: identity.id,
+              uid: identity.id,
+            }
+          } catch (e) {
+            return { type: "failed", error: e?.message ?? String(e) }
+          }
+        },
+      }
+    },
+  }
+
+  // The browser sign-in first, always; the CodeArts Agent's second, only
+  // while the IDE's state file is there; the international browser sign-in
+  // next; the CodeArts Desktop's last, only while its store is there (the
+  // host picks a method by its place, so the older ones keep theirs).
+  const methodsNow = () => [
+    browserMethod,
+    ...(ideFile && fs.existsSync(ideFile) ? [ideMethod] : []),
+    intlBrowserMethod,
+    ...(desktopStoreThere(desktopDir) ? [desktopMethod] : []),
+  ]
+
   return {
     // The provider and the models it has before anyone is signed in.
     config: async (config) => {
@@ -3467,13 +4042,20 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
         let signInDead = false
         // Another renewal may have landed already (magpie's own, or another
         // process's): the stored one, when it is newer than `than`.
-        const takeStored = async (than) => {
-          const latest = await getAuth().catch(() => null)
-          const stored = credentialOf(latest)
-          if (!stored || !than(stored)) return { latest, stored: null }
-          cred = stored
-          account = latest
-          return { latest, stored }
+        // `settle`: STS has just turned the token away as spent, so a save
+        // another process is making of what it got is waited for (SETTLE_MS).
+        const takeStored = async (than, settle = false) => {
+          let latest = null
+          for (const ms of settle ? [0, ..._internal.settleMs] : [0]) {
+            if (ms) await delay(ms)
+            latest = await getAuth().catch(() => null)
+            const stored = credentialOf(latest)
+            if (!stored || !than(stored)) continue
+            cred = stored
+            account = latest
+            return { latest, stored }
+          }
+          return { latest, stored: null }
         }
         const renewCredential = (stale) => {
           if (signInDead) return Promise.resolve(null)
@@ -3482,14 +4064,25 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
             if (first.stored) return first.stored
             const base = credentialOf(first.latest) ?? cred
             try {
-              const next = await renewOnce(base)
-              cred = next
-              account = await persistCredential(client, first.latest ?? account, next)
-              return next
+              // under the account's renewal lock (inLock): the record another
+              // host renewed and saved meanwhile is taken, not spent again;
+              // the renewal is shared (renewOnce) only once the lock is held
+              return await inLock(client, PROVIDER, async (stored) => {
+                const theirs = renewedElsewhere(stored, base, credentialOf)
+                if (theirs) {
+                  cred = theirs
+                  account = stored
+                  return theirs
+                }
+                const next = await renewOnce(base)
+                cred = next
+                account = await persistCredential(client, first.latest ?? account, next)
+                return next
+              })
             } catch (e) {
               if (!isPermanentRefreshFailure(e)) return null
               // The token was spent a moment ago by someone else: theirs stands.
-              const after = await takeStored((s) => !!s.refresh_token && s.refresh_token !== base.refresh_token)
+              const after = await takeStored((s) => !!s.refresh_token && s.refresh_token !== base.refresh_token, true)
               if (after.stored) return after.stored
               signInDead = true
               return null
@@ -3500,6 +4093,9 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
           return refreshing
         }
         const current = async () => {
+          // a renewal whose save failed: saved now, the store still holding
+          // the token it spent
+          if (unsavedRecords.size) await saveUnsaved(client, PROVIDER, await getAuth().catch(() => null), "codearts")
           if (signInDead || !nearExpiry(cred)) return cred
           return (await renewCredential(cred)) ?? cred
         }
@@ -3613,14 +4209,9 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
         return r
       },
 
-      // The browser sign-in first, always; the CodeArts Agent's second, only
-      // while the IDE's state file is there; the international browser
-      // sign-in last (the host picks a method by its place, so the older
-      // ones keep theirs).
+      // The methods in the order the host picks them by (see `methodsNow`).
       get methods() {
-        return ideFile && fs.existsSync(ideFile)
-          ? [browserMethod, ideMethod, intlBrowserMethod]
-          : [browserMethod, intlBrowserMethod]
+        return methodsNow()
       },
     },
   }
@@ -3653,16 +4244,15 @@ async function persistCredential(client, account, cred) {
     ...(accountId ? { accountId } : {}),
     ...(uid ? { uid } : {}),
   }
-  try {
-    await client?.auth?.set?.({ path: { id: PROVIDER }, body })
-  } catch {
-    /* best effort */
+  if ((await saveRecord(client, PROVIDER, body, "codearts")) === false) {
+    keepUnsaved(account?.refresh ?? credentialOf(account)?.refresh_token, body)
   }
   return body
 }
 
 // for tests (never a plugin: magpie only calls exported functions)
 export const _internal = {
+  settleMs: SETTLE_MS, unsavedRecords,
   PROVIDER, NPM, CATALOG, CONTEXT_WINDOWS, BENEFIT_MODEL_FALLBACK, MAX_OUTPUT_TOKENS,
   CHAT_API_BASE, SNAP_MODEL_BUILTIN_URL, SNAP_STATISTICS_URL, OPENGW_GATEWAY_CONFIG_URL, BENEFIT_BALANCE_URL,
   OPS_DELIVERY_URL, OPS_CLAIM_URL, OPS_CONFIRM_URL, SESSION_LIMIT_ERROR, ACCOUNT_MAX_INFLIGHT,
@@ -3692,6 +4282,9 @@ export const _internal = {
   STATIONS, stationOf, onStation, chatBaseOf, apiHostsOf, tokenWindows, formatCount,
   IDE_SOURCE, IDE_STATE_KEY, ideStatePath, ideStationOf, ideCredentialFromValue, readIdeCredential, ideReader,
   checkIdeCredential, renewFromIde, openSqlite,
+  DESKTOP_SOURCE, DESKTOP_APP_DIR, desktopStateDir, desktopStationOf, desktopCredentialFromSession,
+  decryptDesktopBlob, readDesktopCredential, desktopReader, renewFromDesktop, checkDesktopCredential,
+  checkLocalCredential, renewFromLocal,
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -4188,6 +4781,32 @@ function officeAceWindow({ name, used, display, unit, resetsAt = "", expired = f
   }
 }
 
+/** The one routing window's name, the same as the CodeArts card's. */
+const OA_TOTAL_WINDOW = CREDIT_METRIC_LABELS[TOTAL_CREDIT_METRIC]
+
+/**
+ * Each bucket's window name. magpie keys windows by name (the all-accounts
+ * strip adds up one name across accounts), so a name never carries what a
+ * reading says: the amount left is in `display` already. Buckets that share a
+ * name (each day's 每日签到有礼, two months of one plan) are told apart by
+ * their Beijing expiry date, then by their place in the vendor's list. The
+ * total's name is taken, so a bucket called 总积分 is told apart the same way.
+ */
+function nameOfficeAceBuckets(details) {
+  const seen = new Map([[OA_TOTAL_WINDOW, 1]])
+  for (const d of details) seen.set(d.name, (seen.get(d.name) ?? 0) + 1)
+  const dated = details.map((d) =>
+    seen.get(d.name) > 1 && d.expiresAt !== undefined ? `${d.name} · ${beijingDay(d.expiresAt)} 到期` : d.name,
+  )
+  const taken = new Map([[OA_TOTAL_WINDOW, 1]])
+  details.forEach((d, i) => {
+    const n = (taken.get(dated[i]) ?? 0) + 1
+    taken.set(dated[i], n)
+    d.window.name = n > 1 ? `${dated[i]} #${n}` : dated[i]
+  })
+  return details
+}
+
 /**
  * `GET {SUB}/v1/subscription` → magpie windows.
  *
@@ -4217,6 +4836,7 @@ async function fetchOfficeAceUsage(cred, fetcher = fetch) {
     return Number.isFinite(at) ? at : undefined
   }
   const windows = []
+  const details = []
   const nowMs = Date.now()
   let plan = ""
   let aggregateAmount = 0
@@ -4243,8 +4863,8 @@ async function fetchOfficeAceUsage(cred, fetcher = fetch) {
         aggregateLimit += total
         if (remaining > 0 && expiresAt !== undefined) aggregateBatches.push({ left: remaining, expiresAt })
       }
-      windows.push(officeAceWindow({
-        name: `${sku.sku_name ?? "套餐"} · 剩 ${round(remaining)}`,
+      details.push({ name: sku.sku_name ?? "套餐", expiresAt, window: officeAceWindow({
+        name: "",
         used: Math.min(100, Math.max(0, Math.round((amount / total) * 100))),
         // a `.trial` sku carries no expiry: nothing to invent
         resetsAt: expiresAt === undefined ? "" : new Date(expiresAt).toISOString(),
@@ -4254,7 +4874,7 @@ async function fetchOfficeAceUsage(cred, fetcher = fetch) {
         aside: true,
         amount,
         limit: total,
-      }))
+      }) })
     }
   }
 
@@ -4273,8 +4893,8 @@ async function fetchOfficeAceUsage(cred, fetcher = fetch) {
       aggregateLimit += points
       if (remaining > 0 && expiresAt !== undefined) aggregateBatches.push({ left: remaining, expiresAt })
     }
-    windows.push(officeAceWindow({
-      name: `${bonus.activity_name ?? "活动奖励"} · 剩 ${round(remaining)}`,
+    details.push({ name: bonus.activity_name ?? "活动奖励", expiresAt, window: officeAceWindow({
+      name: "",
       used: Math.min(100, Math.round((amount / points) * 100)),
       resetsAt: expiresAt === undefined ? "" : new Date(expiresAt).toISOString(),
       display: `${round(remaining)} / ${round(points)}`,
@@ -4283,8 +4903,9 @@ async function fetchOfficeAceUsage(cred, fetcher = fetch) {
       aside: true,
       amount,
       limit: points,
-    }))
+    }) })
   }
+  for (const d of nameOfficeAceBuckets(details)) windows.push(d.window)
 
   // An account whose every bucket expired still needs one used-up routing
   // window. Without it every detail is aside and magpie would keep routing.
@@ -4301,7 +4922,7 @@ async function fetchOfficeAceUsage(cred, fetcher = fetch) {
     const amount = keepRaw ? rawAmount : Math.min(limit, round(rawAmount))
     const remaining = keepRaw ? rawRemaining : round(Math.max(0, limit - amount))
     const total = officeAceWindow({
-      name: `总积分 · 剩 ${remaining}`,
+      name: OA_TOTAL_WINDOW,
       used: Math.min(100, Math.max(0, Math.round((rawAmount / rawLimit) * 100))),
       display: `${remaining} / ${limit}`,
       unit: "积分",
@@ -4321,11 +4942,43 @@ async function fetchOfficeAceUsage(cred, fetcher = fetch) {
 }
 
 /**
+ * The check-in's refusal of an account with no package: `403
+ * {"error_code":"OfficeAce.11020604","error_msg":"未订购套餐"}` (plugins #1682,
+ * a new account that never opened the free 「个人体验版」).
+ */
+const OA_NO_PACKAGE_CODE = "OfficeAce.11020604"
+
+/**
+ * What a user with no package does about it. The plugin never opens the trial
+ * itself: OfficeAce's own client opens it only when the user presses its
+ * free-plan button on the plan page (the trial's start time is that press, not
+ * the sign-up), and an order — even a ¥0 one — is the user's to place.
+ */
+const OA_NO_PACKAGE_MESSAGE =
+  "这个账号没有已开通的套餐（OfficeAce.11020604 未订购套餐），所以不能签到。" +
+  "请先在果办（OfficeAce）客户端的套餐页免费开通「个人体验版」（¥0），" +
+  "再回到 magpie 点「立即签到」。"
+
+/** Is this failed check-in answer OfficeAce saying the account has no package? */
+function isOfficeAceNoPackage(status, text) {
+  if (status < 400 || status >= 500) return false
+  let j
+  try {
+    j = JSON.parse(text)
+  } catch {
+    return false
+  }
+  return j?.error_code === OA_NO_PACKAGE_CODE || j?.error_msg === "未订购套餐"
+}
+
+/**
  * `POST {SUB}/v1/subscription/bonus/claim` — the daily check-in.
  *
  * Claiming twice is idempotent: a 2xx with no `bonus_skus` is `done` (today's
  * already taken), not a failure. A 2xx that does not parse is `done` too (the
- * claim itself may have gone through).
+ * claim itself may have gone through). An account with no package can't take
+ * part: `ineligible`, with what to open and where, not a failure magpie tries
+ * again all day.
  */
 async function officeAceCheckin(cred, fetcher = fetch) {
   if (!cred?.access_key_id || !cred?.security_token) {
@@ -4333,6 +4986,7 @@ async function officeAceCheckin(cred, fetcher = fetch) {
   }
   const r = await officeAceSigned(cred, `${OA_SUBSCRIPTION_BASE}${OA_BONUS_CLAIM_PATH}`, "POST", undefined, fetcher)
   if (!r.ok || r.status < 200 || r.status >= 300) {
+    if (isOfficeAceNoPackage(r.status, r.text)) return { outcome: "ineligible", message: OA_NO_PACKAGE_MESSAGE }
     const detail = r.text.trim().slice(0, 200)
     return {
       outcome: "failed",
@@ -4730,10 +5384,8 @@ async function persistOfficeAceRecord(client, cred, prev) {
     ...(accountId ? { accountId } : {}),
     ...(uid ? { uid } : {}),
   }
-  try {
-    await client?.auth?.set?.({ path: { id: OFFICEACE_PROVIDER }, body: record })
-  } catch {
-    /* best effort: the next renewal writes it again */
+  if ((await saveRecord(client, OFFICEACE_PROVIDER, record, "officeace")) === false) {
+    keepUnsaved(prev?.refresh ?? officeAceCredentialOf(prev)?.refresh_token, record)
   }
   return record
 }
@@ -4759,6 +5411,18 @@ export const OfficeAceAuthPlugin = async ({ client } = {}, options = {}) => {
   /** This account's credential, as either shape declares it. */
   const credential = (auth) => officeAceCredentialOf(auth)
   const renewNow = (cred) => renewSharedCredential(cred, () => renewOfficeAceCredential(cred, fetcher))
+  // A renewal in a request (chat's 401, the check-in), saved: made under the
+  // account's renewal lock (inLock), the record another host renewed and saved
+  // meanwhile taken rather than spent again, and shared (renewNow) only once
+  // the lock is held, so magpie's auth.refresh, holding it, never waits on one
+  // waiting for it.
+  const renewHeld = (cred, prev) => inLock(client, OFFICEACE_PROVIDER, async (stored) => {
+    const theirs = renewedElsewhere(stored, cred, credential)
+    if (theirs) return theirs
+    const next = await renewNow(cred)
+    if (next) await persistOfficeAceRecord(client, next, prev)
+    return next
+  })
 
   return {
     // The provider and the models it shows before anyone is signed in.
@@ -4822,10 +5486,19 @@ export const OfficeAceAuthPlugin = async ({ client } = {}, options = {}) => {
           }
           return live
         } catch (e) {
-          log(`目录拉取失败，回退静态表：${e?.message ?? e}`, "warn")
-          if (/401|403|unauthorized|被拒/i.test(String(e?.message))) {
-            throw Object.assign(new Error("OfficeAce 登录已失效，请重新登录"), { signIn: "expired" })
-          }
+          // A catalog read is not a sign-in verdict. It carries the account's
+          // MaaS Basic pair, and a 401/403 there says that pair is stale —
+          // Huawei re-issues it at `client-permission-validate`, so a pair
+          // another client renewed is refused, `APIG.1009` — not that the
+          // sign-in ended. Chat heals the same pair by renewing once
+          // (officeAceChatFetch); a sign-in that really ended is told by chat,
+          // usage and check-in, which answer 401 / signIn "expired" of their
+          // own. Reading it as a sign-out here marked working accounts for
+          // sign-in again on every listing: measured 2026-11-16,
+          // `provider.models` threw 370 times in a day while the same five
+          // accounts served 666 chats at 200, and magpie's row said
+          // 「登录已失效」 for all five.
+          log(`目录拉取失败，回退静态表（不是登录失效）：${e?.message ?? e}`, "warn")
           return provider.models
         }
       },
@@ -4884,9 +5557,13 @@ export const OfficeAceAuthPlugin = async ({ client } = {}, options = {}) => {
 
       /** Renew this account's credential — this card's record only. */
       async refresh(auth) {
-        const cred = credential(auth)
+        // a renewal here whose save failed spent the token magpie holds: it
+        // is the one given (plugins#1909)
+        const kept = auth?.refresh ? unsavedRecords.get(auth.refresh) : undefined
+        if (kept) unsavedRecords.delete(auth.refresh)
+        const cred = credential(kept ?? auth)
         if (!cred) return undefined
-        const next = await renewNow(cred)
+        const next = kept && !nearOfficeAceExpiry(cred) ? cred : await renewNow(cred)
         if (!next) return undefined
         const body = officeAceRecordBody(next)
         // magpie merges this into the stored record. `accountId` is what the
@@ -4945,6 +5622,7 @@ export const OfficeAceAuthPlugin = async ({ client } = {}, options = {}) => {
           apiKey: "",
           async fetch(input, init) {
             const freshRecord = await getAuth().catch(() => null)
+            if (unsavedRecords.size) await saveUnsaved(client, OFFICEACE_PROVIDER, freshRecord, "officeace")
             const fresh = credential(freshRecord) ?? cred
             return officeAceChatFetch({
               input,
@@ -4953,11 +5631,7 @@ export const OfficeAceAuthPlugin = async ({ client } = {}, options = {}) => {
               fetcher,
               renew: async () => {
                 try {
-                  const next = await renewNow(fresh)
-                  if (next) {
-                    await persistOfficeAceRecord(client, next, freshRecord ?? stored)
-                  }
-                  return next
+                  return await renewHeld(fresh, freshRecord ?? stored)
                 } catch (e) {
                   log(`续期失败：${e?.message ?? e}`, "warn")
                   return undefined
@@ -4996,8 +5670,7 @@ export const OfficeAceAuthPlugin = async ({ client } = {}, options = {}) => {
           let use = cred
           if (nearOfficeAceExpiry(cred) && cred.refresh_token) {
             try {
-              use = (await renewNow(cred)) ?? cred
-              if (use !== cred) await persistOfficeAceRecord(client, use, stored)
+              use = (await renewHeld(cred, stored)) ?? cred
             } catch {
               /* try with what is stored */
             }

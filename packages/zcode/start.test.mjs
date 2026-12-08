@@ -25,7 +25,7 @@ beforeAll(async () => {
     port: 0,
     async fetch(req) {
       got.push({ method: req.method, path: new URL(req.url).pathname, query: new URL(req.url).search, headers: Object.fromEntries(req.headers), body: await req.text() })
-      if (answer) return answer()
+      if (answer) return answer(req)
       return Response.json({ type: "message", content: [] })
     },
   })
@@ -48,6 +48,10 @@ afterEach(() => {
   globalThis.fetch = real
   got.length = 0
   answer = null
+  // a team seat's route, read once, would answer the next run's request
+  // without its balance read (plugins#1593)
+  _internal.routes.clear()
+  _internal.noPlan.clear()
   _internal.edge.until = 0
   _internal.busyHold.until = 0
   _internal.busyHold.hits.length = 0
@@ -62,8 +66,8 @@ afterEach(() => {
 const sha = (s) => createHash("sha256").update(s, "utf8").digest("hex").slice(0, 16)
 const jwt = ["{}", JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })].map((s) => Buffer.from(s).toString("base64url")).join(".") + ".sig"
 const DEVICE = "11111111-2222-4333-8444-555555555555"
-const start = (site) => {
-  const s = { site, device: DEVICE, jwt, plan: "Start Plan" }
+const start = (site, computer) => {
+  const s = { site, device: DEVICE, jwt, plan: "Start Plan", ...(computer === undefined ? {} : { computer }) }
   return { type: "oauth", access: jwt, refresh: JSON.stringify(s), expires: 0 }
 }
 
@@ -113,25 +117,48 @@ const environment = (where = []) =>
     " - OS Version: " + osVersion,
     " - " + UNTRUSTED,
   ].join("\n")
+// COMPUTER is the sign-in's computer, as its state may carry it: the
+// values a request then names instead of this computer's
+const COMPUTER = { platform: "darwin", arch: "arm64", osVersion: "24.6.0", language: "zh-CN", timezone: "Asia/Shanghai" }
+const computerRequest = (r, computer) => {
+  const h = own(r.headers)
+  expect(h["x-platform"]).toBe(`${computer.platform}-${computer.arch}`)
+  expect(h["x-os-category"]).toBe({ darwin: "macos", win32: "windows" }[computer.platform] ?? "linux")
+  expect(h["x-os-version"]).toBe(computer.osVersion)
+  expect(h["x-client-timezone"]).toBe(computer.timezone)
+  const text = JSON.parse(r.body).messages[0].content[0].text
+  expect(text).toContain(` - Platform: ${computer.platform}\n`)
+  expect(text).toContain(` - OS Version: ${computer.platform} ${computer.osVersion} ${computer.arch}\n`)
+  expect(JSON.parse(JSON.parse(r.body).metadata.user_id).device_id).toBe(DEVICE)
+}
 const poweredBy = (powered) => PROMPT.poweredBy.replace("{provider}", powered.split("/")[0]).replace("{model}", powered.split("/").slice(1).join("/"))
 const eph = { type: "ephemeral" }
 // zcodeSystem is ZCode's three blocks, the agent's own system texts (own)
-// joined to the end of the third
-const zcodeSystem = (powered, where, own = []) => [
+// joined to the end of the third; with a Skill tool, the slash-skill
+// guidance follows the behavior paragraphs (skill)
+const zcodeSystem = (own = [], skill = false) => [
   { type: "text", text: PROMPT.cliPrefix, cache_control: eph },
   { type: "text", text: PROMPT.stableSections.join("\n\n"), cache_control: eph },
   {
     type: "text",
     text:
       "\n\n" +
-      [PROMPT.dynamicBehavior, environment(where), ...(powered ? [poweredBy(powered)] : []), PROMPT.contextManagement, ...own].join("\n\n"),
+      [PROMPT.dynamicBehavior, ...(skill ? [PROMPT.sessionGuidance] : []), PROMPT.contextManagement, PROMPT.finishingWork, PROMPT.memoryNotes, ...own].join("\n\n"),
     cache_control: eph,
   },
 ]
-const reminder = {
+// metaTurn is the meta user turn ZCode 4.x puts first: the environment, the
+// desktop text and the powered-by line, then the day, one <system-reminder>
+const metaTurn = (powered, where = []) => ({
   role: "user",
-  content: [{ type: "text", text: "<system-reminder>Today's date is " + day + ".</system-reminder>" }],
-}
+  content: [{
+    type: "text",
+    text:
+      "<system-reminder>\n" +
+      [environment(where), PROMPT.desktopContext, ...(powered ? [poweredBy(powered)] : []), "Today's date is " + day + "."].join("\n\n") +
+      "\n</system-reminder>",
+  }],
+})
 // the device, and the conversation as x-session-id names it; the agent named none
 const userID = () => JSON.stringify({ device_id: DEVICE, account_uuid: "", session_id: _internal.sessionOf("", DEVICE) })
 
@@ -174,16 +201,16 @@ test("a Start Plan request's system is ZCode's three blocks, the agent's text at
     const r = await send(start("zai"), JSON.stringify({ model: "GLM-5.3", max_tokens: 8, system, messages: [{ role: "user", content: "hi" }] }))
     const b = JSON.parse(r.body)
     expect(b.system.length).toBe(3)
-    expect(b.system).toEqual(zcodeSystem("zai-api/GLM-5.3", undefined, own))
+    expect(b.system).toEqual(zcodeSystem(own))
     // the first two are ZCode's byte for byte; the third ends with the agent's
     expect(sha(b.system[0].text)).toBe("7779642ea44a4696")
-    expect(sha(b.system[1].text)).toBe("8eaf38ce3f1f2f15")
-    expect(b.system[2].text.endsWith(PROMPT.contextManagement + "\n\n" + own.join("\n\n"))).toBe(true)
+    expect(sha(b.system[1].text)).toBe("aac4ba4cc7b555b3")
+    expect(b.system[2].text.endsWith(PROMPT.memoryNotes + "\n\n" + own.join("\n\n"))).toBe(true)
   }
   // with no system of the agent's, the third block ends where ZCode's does
   got.length = 0
   const r = await send(start("zai"), JSON.stringify({ model: "GLM-5.3", max_tokens: 8, messages: [{ role: "user", content: "hi" }] }))
-  expect(JSON.parse(r.body).system).toEqual(zcodeSystem("zai-api/GLM-5.3"))
+  expect(JSON.parse(r.body).system).toEqual(zcodeSystem())
 })
 
 // plugins#348 (XinOrigin, 11-04): zcode.z.ai lets a Start Plan request
@@ -216,7 +243,7 @@ test("an agent's system goes out as the shape zcode.z.ai lets through (plugins#3
     expect(b.system[1].text).toBe(PROMPT.stableSections.join("\n\n"))
     expect(b.system[2].text.startsWith("\n\n" + PROMPT.dynamicBehavior)).toBe(true)
     const own = system === undefined ? [] : typeof system === "string" ? [system] : system.map((x) => x.text)
-    expect(b.system[2].text.endsWith(PROMPT.contextManagement + (own.length ? "\n\n" + own.join("\n\n") : ""))).toBe(true)
+    expect(b.system[2].text.endsWith(PROMPT.memoryNotes + (own.length ? "\n\n" + own.join("\n\n") : ""))).toBe(true)
     for (const k of Object.keys(extra)) expect(b[k]).toEqual(extra[k])
   }
 })
@@ -224,19 +251,21 @@ test("an agent's system goes out as the shape zcode.z.ai lets through (plugins#3
 test("the prompt texts are the plugin's, byte for byte", () => {
   expect(sha(PROMPT.cliPrefix)).toBe("7779642ea44a4696")
   expect(PROMPT.cliPrefix).toBe("You are ZCode, an interactive agent")
-  expect(PROMPT.stableSections.length).toBe(2)
+  expect(PROMPT.stableSections.length).toBe(1)
   expect(sha(PROMPT.stableSections[0])).toBe("aac4ba4cc7b555b3")
   expect(PROMPT.stableSections[0].length).toBe(1229)
-  expect(sha(PROMPT.stableSections[1])).toBe("86e0396775d5ed0e")
-  expect(PROMPT.stableSections[1].length).toBe(1377)
-  expect(sha(PROMPT.stableSections.join("\n\n"))).toBe("8eaf38ce3f1f2f15")
-  expect(PROMPT.stableSections.join("\n\n").length).toBe(2608)
   expect(sha(PROMPT.dynamicBehavior)).toBe("7d843753f3adae93")
   expect(PROMPT.dynamicBehavior.length).toBe(975)
   expect(sha(PROMPT.sessionGuidance)).toBe("6596a0131800c779")
   expect(PROMPT.sessionGuidance.length).toBe(163)
   expect(sha(PROMPT.contextManagement)).toBe("406a0480d88086cd")
   expect(PROMPT.contextManagement.length).toBe(559)
+  expect(sha(PROMPT.finishingWork)).toBe("1e5fddd219170280")
+  expect(PROMPT.finishingWork.length).toBe(1304)
+  expect(sha(PROMPT.memoryNotes)).toBe("6725e50b481e213a")
+  expect(PROMPT.memoryNotes.length).toBe(1710)
+  expect(sha(PROMPT.desktopContext)).toBe("39a1e86c93452c01")
+  expect(PROMPT.desktopContext.length).toBe(1100)
 })
 
 test("a Start Plan request carries ZCode's headers, and only those", async () => {
@@ -252,8 +281,8 @@ test("a Start Plan request carries ZCode's headers, and only those", async () =>
     "anthropic-version": "2023-06-01",
     "content-type": "application/json",
     "http-referer": "https://zcode.z.ai",
-    "user-agent": "ZCode/3.17.2 ai-sdk/anthropic/3.0.81",
-    "x-zcode-app-version": "3.17.2",
+    "user-agent": "ZCode/4.0.0 ai-sdk/anthropic/3.0.81",
+    "x-zcode-app-version": "4.0.0",
     "x-title": "Z Code@electron",
     "x-release-channel": "production",
     "x-client-language": o.locale,
@@ -262,6 +291,8 @@ test("a Start Plan request carries ZCode's headers, and only those", async () =>
     "x-platform": `${process.platform}-${process.arch}`,
     "x-os-category": { darwin: "macos", win32: "windows" }[process.platform] ?? "linux",
     "x-os-version": release(),
+    // the machine the sign-in stored, named on every request
+    "x-device-mid": DEVICE,
     "x-request-id": h["x-request-id"],
     "x-zcode-session-type": "main",
     "x-zcode-trace-id": h["x-zcode-trace-id"],
@@ -273,7 +304,7 @@ test("a Start Plan request carries ZCode's headers, and only those", async () =>
   })
   expect(h["x-query-id"]).toMatch(UUID)
   expect(h["x-api-key"]).toBeUndefined()
-  expect(h["x-device-mid"]).toBeUndefined()
+  expect(h["x-device-mid"]).toBe(DEVICE)
 })
 
 // What Claude Code sends magpie, which magpie's gateway passes on to a
@@ -306,7 +337,7 @@ test("a Start Plan request from Claude Code goes with ZCode's headers alone, wit
     const h = own(r.headers)
     for (const k of Object.keys(CLAUDE_CODE)) if (!TRANSPORT.has(k)) expect(h[k]).toBeUndefined()
     expect(Object.keys(h).sort()).toEqual(
-      ["authorization", "anthropic-version", "content-type", "http-referer", "user-agent", "x-zcode-app-version", "x-title", "x-release-channel", "x-client-language", "x-client-timezone", "x-zcode-agent", "x-platform", "x-os-category", "x-os-version", "x-request-id", "x-zcode-session-type", "x-zcode-trace-id", "x-zcode-query-source", "x-query-id", "x-session-id"].sort(),
+      ["authorization", "anthropic-version", "content-type", "http-referer", "user-agent", "x-zcode-app-version", "x-title", "x-release-channel", "x-client-language", "x-client-timezone", "x-zcode-agent", "x-platform", "x-os-category", "x-os-version", "x-device-mid", "x-request-id", "x-zcode-session-type", "x-zcode-trace-id", "x-zcode-query-source", "x-query-id", "x-session-id"].sort(),
     )
     expect(r.headers.accept).not.toBe(CLAUDE_CODE.accept)
   }
@@ -325,9 +356,9 @@ test("a Start Plan request's body is dressed as ZCode's", async () => {
     model: "GLM-5.3-Flash",
     max_tokens: 32000,
     thinking: { type: "enabled", budget_tokens: 16000 },
-    system: zcodeSystem("zai-api/GLM-5.3-Flash", undefined, ["You are opencode, an agent.", "Project instructions."]),
+    system: zcodeSystem(AGENT_OWN),
     messages: [
-      reminder,
+      metaTurn("account:zai-start-plan/GLM-5.3-Flash"),
       { role: "user", content: [{ type: "text", text: "hi" }] },
       { role: "assistant", content: [{ type: "text", text: "hello" }, { type: "tool_use", id: "t1", name: "read", input: { path: "a" } }] },
       { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "x" }, { type: "text", text: "and now?", cache_control: eph }] },
@@ -338,14 +369,16 @@ test("a Start Plan request's body is dressed as ZCode's", async () => {
   })
   // the blocks' texts, by the plugin's hashes
   expect(sha(b.system[0].text)).toBe("7779642ea44a4696")
-  expect(sha(b.system[1].text)).toBe("8eaf38ce3f1f2f15")
+  expect(sha(b.system[1].text)).toBe("aac4ba4cc7b555b3")
   const dyn = b.system[2].text
-  expect(dyn.startsWith("\n\n" + PROMPT.dynamicBehavior + "\n\n# Environment\n")).toBe(true)
-  expect(dyn.includes("\n\n" + poweredBy("zai-api/GLM-5.3-Flash") + "\n\n" + PROMPT.contextManagement)).toBe(true)
-  expect(dyn.endsWith("\n\n" + PROMPT.contextManagement + "\n\nYou are opencode, an agent.\n\nProject instructions.")).toBe(true)
+  expect(dyn.startsWith("\n\n" + PROMPT.dynamicBehavior + "\n\n" + PROMPT.contextManagement)).toBe(true)
+  expect(dyn.endsWith(PROMPT.memoryNotes + "\n\nYou are opencode, an agent.\n\nProject instructions.")).toBe(true)
   expect(sha(dyn.slice(2, 2 + PROMPT.dynamicBehavior.length))).toBe("7d843753f3adae93")
   // no slash-skill guidance without a Skill tool in the request
   expect(dyn.includes(PROMPT.sessionGuidance)).toBe(false)
+  // the environment and the powered-by line ride in the meta turn instead
+  expect(dyn.includes("# Environment")).toBe(false)
+  expect(sha(b.system[2].text)).toBe(sha("\n\n" + [PROMPT.dynamicBehavior, PROMPT.contextManagement, PROMPT.finishingWork, PROMPT.memoryNotes, ...AGENT_OWN].join("\n\n")))
   expect(b.metadata.user_id).toBe(userID())
   // exactly one cache mark in the turns, and none on the tools
   expect((r.body.match(/cache_control/g) ?? []).length).toBe(4)
@@ -356,19 +389,19 @@ test("a Skill tool brings the slash-skill guidance into the third block", async 
   const r = await send(start("zai"), JSON.stringify(body))
   const b = JSON.parse(r.body)
   const dyn = b.system[2].text
-  expect(dyn.startsWith("\n\n" + PROMPT.dynamicBehavior + "\n\n" + PROMPT.sessionGuidance + "\n\n# Environment\n")).toBe(true)
-  expect(b.system).toEqual(zcodeSystem("zai-api/GLM-5.3-Flash", undefined, ["You are opencode, an agent.", "Project instructions."]).map((x, i) => (i === 2 ? { ...x, text: dyn } : x)))
+  expect(dyn.startsWith("\n\n" + PROMPT.dynamicBehavior + "\n\n" + PROMPT.sessionGuidance + "\n\n" + PROMPT.contextManagement)).toBe(true)
+  expect(b.system).toEqual(zcodeSystem(AGENT_OWN, true))
 })
 
-test("a BigModel sign-in's Start Plan names bigmodel-api; a string turn takes the cache mark", async () => {
+test("a BigModel sign-in's Start Plan goes as ZCode 4.x sends it; a string turn takes the cache mark", async () => {
   const body = { model: "GLM-5.2", max_tokens: 100, system: "  Be brief.  ", messages: [{ role: "user", content: "hello" }] }
   const r = await send(start("bigmodel"), JSON.stringify(body), { url: "https://open.bigmodel.cn/api/anthropic/v1/messages" })
   expect(r.path).toBe("/zcode.z.ai/api/v1/zcode-plan/anthropic/v1/messages")
   expect(JSON.parse(r.body)).toEqual({
     model: "GLM-5.2",
     max_tokens: 100,
-    system: zcodeSystem("bigmodel-api/GLM-5.2", undefined, ["  Be brief.  "]),
-    messages: [reminder, { role: "user", content: [{ type: "text", text: "hello", cache_control: eph }] }],
+    system: zcodeSystem(["  Be brief.  "]),
+    messages: [metaTurn("account:bigmodel-start-plan/GLM-5.2"), { role: "user", content: [{ type: "text", text: "hello", cache_control: eph }] }],
     metadata: { user_id: userID() },
   })
 })
@@ -376,8 +409,8 @@ test("a BigModel sign-in's Start Plan names bigmodel-api; a string turn takes th
 test("a Start Plan body with no model has no powered-by line; a blank system adds nothing", async () => {
   const r = await send(start("zai"), JSON.stringify({ system: "   ", messages: [{ role: "user", content: [{ type: "text", text: "x" }] }] }))
   expect(JSON.parse(r.body)).toEqual({
-    system: zcodeSystem(""),
-    messages: [reminder, { role: "user", content: [{ type: "text", text: "x", cache_control: eph }] }],
+    system: zcodeSystem(),
+    messages: [metaTurn(""), { role: "user", content: [{ type: "text", text: "x", cache_control: eph }] }],
     metadata: { user_id: userID() },
   })
 })
@@ -385,7 +418,7 @@ test("a Start Plan body with no model has no powered-by line; a blank system add
 test("a Start Plan request made as a Request, its body a stream, is dressed too", async () => {
   const r = await send(start("zai"), JSON.stringify(agentBody), { asRequest: true })
   expect(r.headers["x-title"]).toBe("Z Code@electron")
-  expect(JSON.parse(r.body).system).toEqual(zcodeSystem("zai-api/GLM-5.3-Flash", undefined, AGENT_OWN))
+  expect(JSON.parse(r.body).system).toEqual(zcodeSystem(AGENT_OWN))
   expect(Number(r.headers["content-length"])).toBe(Buffer.byteLength(r.body))
 })
 
@@ -398,24 +431,25 @@ test("a Start Plan request made as a Request, its body a stream, is dressed too"
 test("a Start Plan request says the agent's folder as magpie tells it, and no folder when not told (#86)", async () => {
   const dir = "C:\\Users\\me\\My Proj 中文 & <x>"
   let r = await send(start("zai"), JSON.stringify(agentBody), { place: { dir: encodeURIComponent(dir), git: "yes" } })
-  expect(JSON.parse(r.body).system).toEqual(
-    zcodeSystem("zai-api/GLM-5.3-Flash", [" - Primary working directory: " + dir, " - Is a git repository: true"], AGENT_OWN),
+  expect(JSON.parse(r.body).system).toEqual(zcodeSystem(AGENT_OWN))
+  expect(JSON.parse(r.body).messages[0]).toEqual(
+    metaTurn("account:zai-start-plan/GLM-5.3-Flash", [" - Primary working directory: " + dir, " - Is a git repository: true"]),
   )
   expect(r.headers["x-magpie-work-dir"]).toBeUndefined()
   expect(r.headers["x-magpie-work-git"]).toBeUndefined()
   got.length = 0
   r = await send(start("zai"), JSON.stringify(agentBody), { place: { dir: encodeURIComponent("/Users/me/notes"), git: "no" } })
-  expect(JSON.parse(r.body).system[2].text).toContain(" - Primary working directory: /Users/me/notes\n - Is a git repository: false\n - Platform: ")
+  expect(JSON.parse(r.body).messages[0].content[0].text).toContain(" - Primary working directory: /Users/me/notes\n - Is a git repository: false\n - Platform: ")
   got.length = 0
   // a folder whose repository magpie doesn't know: no git line
   r = await send(start("zai"), JSON.stringify(agentBody), { place: { dir: encodeURIComponent("/srv/x") } })
-  expect(JSON.parse(r.body).system[2].text).toContain(" - Primary working directory: /srv/x\n - Platform: ")
+  expect(JSON.parse(r.body).messages[0].content[0].text).toContain(" - Primary working directory: /srv/x\n - Platform: ")
   got.length = 0
   // nothing told (an older magpie, an agent that says no folder): neither
   // line, and never the plugin's own folder or shell
   r = await send(start("zai"), JSON.stringify(agentBody), { place: { git: "yes" } })
-  const text = JSON.parse(r.body).system[2].text
-  expect(JSON.parse(r.body).system).toEqual(zcodeSystem("zai-api/GLM-5.3-Flash", undefined, AGENT_OWN))
+  const text = JSON.parse(r.body).messages[0].content[0].text
+  expect(JSON.parse(r.body).system).toEqual(zcodeSystem(AGENT_OWN))
   expect(text).not.toContain("Primary working directory")
   expect(text).not.toContain("Is a git repository")
   expect(text).not.toContain(" - Shell:")
@@ -588,6 +622,32 @@ test("the Start Plan's 3012 says ZCode blocked the account, and a block page the
 // three minutes, process-wide, and answers with a 429 + Retry-After so
 // magpie still rests the account and asks the group's next provider. The
 // coding plan, on another host, is never held.
+// plugins#1635, #1639: zcode.z.ai answers a client version it no longer
+// serves with this 200, byte for byte as #1639 has it, on a stream too. The
+// request goes as 4.0.0, and the empty answer reaches magpie as a 400 that
+// says why, never a 200 that did not stream (magpie's 502, asked again).
+test("a Start Plan request asks as ZCode 4.0.0, and the empty envelope is a 400 that names the version (plugins#1639)", async () => {
+  const EMPTY = '{"code":0,"msg":"","logid":"20261127172322c360cb19f4fd74daf8fd"}'
+  for (const stream of [true, false]) {
+    answer = () => new Response(EMPTY, { status: 200, headers: { "content-type": "application/json" } })
+    routeToFake()
+    const hooks = await ZCodeAuthPlugin({ client: { auth: { set: async () => {} } } })
+    const opts = await hooks.auth.loader(async () => start("zai"), { id: "zcode" })
+    const res = await opts.fetch("https://api.z.ai/api/anthropic/v1/messages", { method: "POST", headers: { "content-type": "application/json", "x-api-key": "zcode" }, body: JSON.stringify({ ...agentBody, stream }) })
+    const m = got.filter((r) => r.path.endsWith("/messages"))
+    expect(m.length).toBe(1)
+    expect(m[0].path).toBe("/zcode.z.ai/api/v1/zcode-plan/anthropic/v1/messages")
+    expect(m[0].headers["x-zcode-app-version"]).toBe("4.0.0")
+    expect(m[0].headers["user-agent"]).toBe("ZCode/4.0.0 ai-sdk/anthropic/3.0.81")
+    expect(res.status).toBe(400)
+    const body = await res.json()
+    expect(body.error.type).toBe("invalid_request_error")
+    expect(body.error.message).toContain("(4.0.0)")
+    got.length = 0
+    _internal.startGate.lanes.clear()
+  }
+})
+
 test("a run of busy caps holds the Start Plan off before the IP is blocked, and nothing else", async () => {
   const waits = _internal.BUSY_WAITS.splice(0)
   _internal.BUSY_WAITS.push(1)
@@ -697,9 +757,13 @@ test("the busy hold reads its clock: a spread run holds nothing, caps during the
 // accounts, one each, so each cap is a lone request's, the kind that counts
 // (two or more of one account's narrow its gate instead, plugins#438) — and
 // answer them all 3008 after they
-// have all reached the fake. No first cap counts; the 1s re-asks are
-// refused again and the fifth of those arms the hold. With the guard gone,
-// the seven after it count toward a second hold.
+// have all reached the fake. No first cap counts; the re-asks are parked on
+// a second gate until all twelve have reached the fake too, then refused
+// again, and the fifth of those arms the hold. With the guard gone, the
+// seven after it count toward a second hold. (plugins#1036: with the re-asks
+// answered as they came, a request whose first answer came late found the
+// hold already armed by the others' re-asks and never asked again, 20 asks
+// and not 24.)
 test("caps that land after the hold armed change neither hits nor until (requests in flight)", async () => {
   const waits = _internal.BUSY_WAITS.splice(0)
   _internal.BUSY_WAITS.push(1)
@@ -717,11 +781,15 @@ test("caps that land after the hold armed change neither hits nor until (request
       return { type: "oauth", access: own, refresh: JSON.stringify(s), expires: 0 }
     })
     const loaders = await Promise.all(accounts.map((a) => hooks.auth.loader(async () => a, { id: "zcode" })))
-    // the fake parks every /messages request on one gate until the test opens it
+    // the fake parks the twelve first asks on one gate and the twelve
+    // re-asks on another, each until the test opens it
     let open = () => {}
+    let openAgain = () => {}
     const gate = new Promise((r) => (open = r))
+    const again = new Promise((r) => (openAgain = r))
+    let asked = 0
     answer = async () => {
-      await gate
+      await (++asked <= 12 ? gate : again)
       return Response.json({ code: "3008", msg: "user concurrency limit exceeded" }, { status: 429 })
     }
     const all = loaders.flatMap((opts) =>
@@ -732,6 +800,11 @@ test("caps that land after the hold armed change neither hits nor until (request
     expect(got.filter((r) => r.path.endsWith("/messages")).length).toBe(12)
     clock += 1_000
     open()
+    // every re-ask is in flight before any is refused: none can find the
+    // hold armed by the others and stay home
+    while (got.filter((r) => r.path.endsWith("/messages")).length < 24) await Bun.sleep(5)
+    expect(_internal.busyHold.until).toBe(0)
+    openAgain()
     const rs = await Promise.all(all)
     // every request was refused twice; the fifth second refusal armed the
     // hold, and the ones after it changed neither hits nor until. Each
@@ -794,4 +867,66 @@ test("x-query-id is the turn's: the same through tool results, new for the next 
   // nothing the user said, or a body that doesn't read: none
   expect(q([result])).toBe("")
   expect(_internal.queryOf("{", "s1")).toBe("")
+})
+
+// The sign-in's state may carry the computer its requests are sent as:
+// then ZCode's platform, OS, language and timezone headers and the
+// prompt's platform and OS lines name it, and the day is its timezone's.
+test("a Start Plan request names the sign-in's computer", async () => {
+  const r = await send(start("zai", COMPUTER), JSON.stringify(agentBody))
+  computerRequest(r, COMPUTER)
+  expect(r.headers["x-client-language"]).toBe("zh-CN")
+})
+
+test("a computer's language is named as it is", async () => {
+  const c = { ...COMPUTER, language: "en-GB" }
+  const r = await send(start("zai", c), JSON.stringify(agentBody))
+  computerRequest(r, c)
+  expect(r.headers["x-client-language"]).toBe("en-GB")
+})
+
+test("the day is the sign-in's computer's", async () => {
+  const { setSystemTime } = await import("bun:test")
+  setSystemTime(new Date("2026-12-04T10:30:00Z"))
+  try {
+    const r = await send(start("zai", { ...COMPUTER, timezone: "Pacific/Kiritimati" }), JSON.stringify(agentBody))
+    expect(JSON.parse(r.body).messages[0].content[0].text).toContain("2026-12-05")
+  } finally {
+    setSystemTime()
+  }
+})
+
+test("a computer that isn't whole or valid names this computer instead", async () => {
+  for (const computer of ["mac", { platform: "darwin" }, { ...COMPUTER, platform: "haiku" }, { ...COMPUTER, timezone: "Mars/Olympus" }]) {
+    got.length = 0
+    const r = await send(start("zai", computer), JSON.stringify(agentBody))
+    const h = own(r.headers)
+    expect(h["x-platform"]).toBe(`${process.platform}-${process.arch}`)
+    expect(h["x-os-version"]).toBe(release())
+    expect(h["x-client-timezone"]).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone)
+    expect(JSON.parse(r.body).messages[0].content[0].text).toContain(` - Platform: ${process.platform}\n - OS Version: ${osVersion}\n`)
+  }
+})
+
+// a team seat's key, read during a request and written back into the
+// state, keeps the computer the state carried
+test("a team seat's key written into the state keeps its computer", async () => {
+  const computer = { ...COMPUTER }
+  const s = { site: "zai", key: "", token: "tok", org: "c-org", project: "c-proj", computer }
+  const auth = { type: "oauth", access: "", refresh: JSON.stringify(s), expires: 0 }
+  const sets = []
+  // the team's key list and its secret, as call unwraps them
+  answer = (req) =>
+    Response.json(
+      new URL(req.url).pathname.endsWith("/api_keys")
+        ? { code: 0, msg: "", data: [{ name: "zcode-team-api-key", keyType: 2, apiKey: "c-id" }] }
+        : { code: 0, msg: "", data: { secretKey: "c-secret" } },
+    )
+  routeToFake()
+  const hooks = await ZCodeAuthPlugin({ client: { auth: { set: async (a) => sets.push(a) } } })
+  const opts = await hooks.auth.loader(async () => auth, { id: "zcode" })
+  const res = await opts.fetch("https://api.z.ai/api/anthropic/v1/messages", { method: "POST", headers: { "content-type": "application/json", "x-api-key": "zcode" }, body: agentText })
+  await res.text()
+  expect(sets.length).toBe(1)
+  expect(JSON.parse(sets[0].body.refresh).computer).toEqual(computer)
 })

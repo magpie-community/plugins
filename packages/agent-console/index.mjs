@@ -4,7 +4,7 @@
 // - Importing this module has no side effects: no port, no process, no file writes.
 // - When Magpie calls server(input, options): generate two random secrets for this host — the gate key (written to
 //   page/session.js) and the daemon token (handed to the daemon page only via the # fragment of the gate's 302, never written to any static file) —
-//   and bind a tiny "gate" (lib/gate.mjs) on 127.0.0.1:<port> (default 3488). Only after a successful bind is
+//   and bind a tiny "gate" (lib/gate.mjs) on 127.0.0.1:<port> (default 3486). Only after a successful bind is
 //   page/session.js written atomically; the plugin page (sandbox iframe) reads it from the page directory Magpie serves. If the bind fails (port in use)
 //   it retries every 2 seconds in the background; server() itself returns immediately and never blocks the plugin host from loading.
 // - The daemon is started only when the plugin page navigates to the gate's /open?k=<key> ("start on page open"): a non-detached child,
@@ -37,7 +37,7 @@ import { processAlive } from "./lib/proc.mjs";
 import { NODE_TOO_OLD_MESSAGE, requireNode } from "./lib/pathscan.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const DEFAULT_PORT = 3488;
+const DEFAULT_PORT = 3486;
 // Longest wait for the daemon's ready line (Windows cold start + antivirus scanning can be slow)
 const READY_TIMEOUT_MS = 15000;
 const BIND_RETRY_MS = 2000;

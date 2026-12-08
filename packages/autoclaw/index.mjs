@@ -122,6 +122,17 @@ const FLAGGED = [
   // model" sentence, in any case, comes out in that one form. Only that
   // sentence: a glm-5.3 in a path, a model id or code elsewhere is left.
   [/(powered by )the GLM-([\w-]+(?:\.[\w-]+)*)(\s*\[[\w-]+\])?(\s+model\b)/gi, "$1the GLM-$2$4"],
+  // #1867 (qikairo7): DeepSeek Harness's second persona line on a GLM
+  // channel, "You are a coding agent powered by the glm-5.4 model.", is
+  // refused with 406 in the GLM form the rule above writes too ("the
+  // GLM-5.4 model."), while "the zcode/GLM-5.4 model.", "the
+  // group/auto-zai-glm-5-4 model." and "a local model." each pass. In a
+  // 1.8 MB request (677 messages, 4 images, 119 tools) that one line,
+  // changed to "a local model", turned the 406 into a 200. So that
+  // sentence, with any bare GLM id in any case (the rules above have made
+  // it "the GLM-<x> model" by now, a "[1m]" dropped), names no model. A
+  // provider-prefixed id isn't a bare GLM id and is left as it is.
+  [/You are a coding agent powered by the GLM-[\w-]+(?:\.[\w-]+)* model\b/gi, "You are a coding agent powered by a local model"],
   // WorkBuddy's CLI template still opens "You are CodeBuddy Code." (#466);
   // "You are CodeBuddy" alone passes.
   [/You are CodeBuddy Code/gi, "You are the CodeBuddy Code CLI"],
@@ -149,6 +160,15 @@ const FLAGGED = [
   // xAI" sentence is touched: a model name such as "You are Grok-Mini" is
   // not an agent's identity line.
   [/You are Grok((?: \d[\w.-]*)?) released by xAI/gi, "You are the Grok$1 assistant released by xAI"],
+  // #1703 (aesdhj): Trae CN 3.4.25 with a custom model opens "You are an
+  // interactive agent in TraeCode that helps the USER with software
+  // engineering tasks." (the reporter's Recent calls, byte for byte); every
+  // chat through AutoClaw 国内 was a 406. That line is the only one naming
+  // TraeCode, so the rewrite takes the product name out of it as well as
+  // the sentence's shape ("in the Trae app"); the rest of the prompt (its
+  // plugin list, paths, "from Trae.") is left as it is. The international
+  // Trae's wording hasn't been seen, so only this line is matched.
+  [/You are an interactive agent in TraeCode\b/gi, "You are an interactive agent in the Trae app"],
 ];
 
 function unflagged(text) {
@@ -180,17 +200,59 @@ function unflag(messages) {
   return changed;
 }
 
+// An empty 406 is all the gateway says, and an identity line is one cause of
+// it, not the only one: #1867 (qikairo7) had a long DeepSeek Harness chat
+// refused on both gateways while the same account took dsh's whole system
+// prompt (51k characters, 81 tools), a 6 MB body, images and tool history.
+// So the hint names the known cause without blaming it, and the refusal
+// carries the request's shape (requestShape) for the next report. magpie
+// (internal/gateway/fallback.go refusedWords) hands the chat to the group's
+// next member on the words "system prompt carries another agent's identity
+// line": they stay in the hint, or the group would stop at AutoClaw.
 const REFUSED_HINT =
-  "AutoClaw refuses chats whose system prompt carries another agent's identity line (Claude Code, Claude Agent SDK, Codex, opencode, Cursor, Cline, Qwen Code, ZCode, Grok CLI, pi, DeepSeek Harness, Hermes Agent); this plugin rewrites the ones it knows, so an unknown one needs another provider in this group";
+  "AutoClaw refused this chat with an empty reply. One known cause is when the system prompt carries another agent's identity line (Claude Code, Claude Agent SDK, Codex, opencode, Cursor, Cline, Qwen Code, ZCode, Grok CLI, pi, DeepSeek Harness, Hermes Agent, Trae), which this plugin rewrites for the ones it knows; the gateway doesn't say whether that was the cause, so another provider in this group should take this chat";
 
-// A 406's diagnosis is the system prompt and nothing else. The dump is off
+// The shape of a refused request, without a word of its content: the
+// system and developer text's length, the counts of messages, tools and
+// images, the body's size and the start of its SHA-256 (to match a dump to
+// its refusal). Read only on a 406 or a kept 401/403, so the hash of a
+// large body is paid once per refusal. A body that isn't JSON gives its size and hash only.
+function requestShape(sentBody) {
+  const raw = typeof sentBody === "string" ? sentBody : JSON.stringify(sentBody ?? null);
+  const shape = { bytes: Buffer.byteLength(raw), sha256: createHash("sha256").update(raw).digest("hex").slice(0, 12) };
+  let body;
+  try {
+    body = typeof sentBody === "string" ? JSON.parse(sentBody) : sentBody;
+  } catch {
+    return shape;
+  }
+  const messages = Array.isArray(body?.messages) ? body.messages : [];
+  let systemChars = 0;
+  let images = 0;
+  for (const m of messages) {
+    const parts = typeof m?.content === "string" ? [{ type: "text", text: m.content }] : Array.isArray(m?.content) ? m.content : [];
+    for (const part of parts) {
+      if (/^(?:image_url|image|input_image)$/.test(String(part?.type))) images++;
+      else if ((m.role === "system" || m.role === "developer") && typeof part?.text === "string") systemChars += part.text.length;
+    }
+  }
+  return { systemChars, messages: messages.length, tools: Array.isArray(body?.tools) ? body.tools.length : 0, images, ...shape };
+}
+
+function shapeSaid(s) {
+  const counts = s.messages === undefined ? "" : `system ${s.systemChars} chars, ${s.messages} messages, ${s.tools} tools, ${s.images} images, `;
+  return `Sent: ${counts}${s.bytes} bytes, sha256 ${s.sha256}.`;
+}
+
+// A 406's dump is the system prompt the gateway read, with the request's
+// shape (requestShape: sizes and counts, no content). The dump is off
 // by default — the body is the user's conversation, and a system prompt is
 // not free of personal data either (harnesses put the working directory, git
 // status, project instruction files and sometimes the user's email there) —
 // and runs only when AUTOCLAW_406_DUMP_DIR names a directory, or the plugin's
 // dump406 option is on (then the default directory below). What a dump holds
-// is the rewritten system and developer messages only, never user, assistant
-// or tool content, one file per refusal, the newest D406_KEEP kept, file mode
+// is the rewritten system and developer messages and that shape, never
+// user, assistant or tool content, one file per refusal, the newest D406_KEEP kept, file mode
 // 0600 in a 0700 directory. The dump directory may be any directory the user
 // points at, so rotation touches only the dump's own files — every name
 // matching the DUMP_NAME shape — never anything else's. Everything is
@@ -234,7 +296,7 @@ function dump406(sentBody, providerId, wantDump) {
     // name
     writeFileSync(
       `${dir}/autoclaw-406-${stamp}-${randomUUID().slice(0, 8)}-${providerId}.json`,
-      JSON.stringify({ model: body.model, messages }),
+      JSON.stringify({ model: body.model, shape: requestShape(sentBody), messages }),
       { mode: 0o600 },
     );
     const old = readdirSync(dir)
@@ -265,7 +327,7 @@ async function explained(res, sentBody, providerId, options) {
   } catch {}
   headers.set("content-type", "application/json");
   return new Response(
-    JSON.stringify({ error: { message: `${said || "406 Not Acceptable"} — ${REFUSED_HINT}`, type: "permission_error", code: null } }),
+    JSON.stringify({ error: { message: `${said || "406 Not Acceptable"} — ${REFUSED_HINT}.${sentBody ? ` ${shapeSaid(requestShape(sentBody))}` : ""}`, type: "permission_error", code: null } }),
     { status: res.status, statusText: res.statusText, headers },
   );
 }
@@ -288,7 +350,7 @@ function said(d) {
 }
 
 /** quotaRefusal is a 403 chat answer read as a spent quota, or null when it isn't one (a 401 or any other 403 is still the sign-in). */
-async function quotaRefusal(res) {
+async function quotaRefusal(res, ctx) {
   if (res.status !== 403) return null;
   const text = await res.clone().text().catch(() => "");
   let d;
@@ -297,6 +359,17 @@ async function quotaRefusal(res) {
   const { code, message } = said(d);
   if (!QUOTA_CODES.has(String(code)) && !(message && QUOTA_WORDS.test(message))) return null;
   try { res.body?.cancel?.(); } catch {}
+  // 记到**这次被请求的那个模型**名下：上游的免费额度门槛是按模型判的
+  // （GLM-5.4 用尽时 GLM-5.3 / Flash 仍然 200）。不记模型，magpie 只能把
+  // 整个账号歇掉。
+  //
+  // 只认 ctx.model，**不认文案里点到的名字**：上游拒绝文案里的模型名不一定
+  // 是被拒的那个。Flash 自己的官方模板写的就是「GLM5.3 免费额度已用完…」
+  // （index.test.mjs 的 SPENT fixture 正是这句），照文案记账会把从没被问过的
+  // GLM-5.3 一起挡掉，而那条窗口是 100%，一次成功清不掉它。
+  if (ctx?.accountKey && ctx?.model) {
+    modelQuotaNote(ctx.accountKey, ctx.model, "exhausted", message, "upstream", undefined, ctx.providerId);
+  }
   return new Response(JSON.stringify({ error: { message: `AutoClaw: ${message || "quota exhausted"}`, type: "rate_limit_error", code } }), {
     status: 429,
     headers: { "Content-Type": "application/json", "X-Magpie-Sign-In": "kept" },
@@ -367,33 +440,307 @@ async function fingerprintRefusal(res) {
 }
 
 /** refusedNotSignIn is a 401/403 that is the account's (quota or ban), not its sign-in, or null. */
-async function refusedNotSignIn(res) {
-  return (await quotaRefusal(res)) ?? (await accountRefusal(res));
+async function refusedNotSignIn(res, ctx) {
+  return (await quotaRefusal(res, ctx)) ?? (await accountRefusal(res));
 }
 
-// A 401 is not always the sign-in either: the CN managed gateway answers a
-// request of ~200k tokens 401 {"message":"AutoClaw 登录状态失效"}, while the
-// same token is answered 200 seconds before and after (plugins#891,
-// hj01857655: 401 at 207k and 218k tokens, every 200 that day at most
-// 129k). Read as expired, magpie marked the account signed out and stopped
-// there. The gateway's limit isn't known, so no threshold is guessed: a
-// refusal of a body larger than the largest one this provider's gateway
-// has answered has its sign-in checked on the wallets route, and a sign-in
-// that holds there makes it a 413, the request too large, with the
-// sign-in kept. magpie then asks another route, or tells the agent to
-// compact. A body no larger than one answered, a sign-in refused there,
-// or a check that fails is the sign-in as before.
-const largestServed = new Map(); // providerId → bytes of the largest chat body the gateway answered
+// ---------------------------------------------------------------------------
+// 按模型的免费额度门槛（额度显示与限流范围）
+// ---------------------------------------------------------------------------
+//
+// 上游的免费额度是**按模型**判的：2026-11-26 真机，同一账号同一分钟内
+// GLM-5.4 回 403 810000「免费额度已用完」，GLM-5.3 与 GLM-5.3-Flash 都是 200。
+// 插件原来只把这句转成账号级 429，magpie 便把整个账号歇掉（默认十几分钟），
+// 连还能用的模型一起停；歇完再问一次，又被同一句歇掉——这就是「频繁重试导致
+// 限流」的来路，而且歇的其实是没坏的那几个模型。
+//
+// 上游**不下发**按模型的额度数值：wallets.v2 只有积分总额与细分钱包，
+// autoclaw-model-config 只有每个模型的积分倍率（creditCostFactor）和
+// 「额度用尽时给客户端看什么」（metadata.forbiddenNotice）。所以这里不编造
+// 上限数字，只如实上报两件事：
+//   ① 上游明确说过「这个模型免费额度已用完」——按模型记，带官方文案；
+//   ② 本地观察到的该模型最近一次成功/被拒时刻（事实，不是推算的配额）。
+// ① 用 magpie 的按模型窗口（windows[].models）表达：用尽只挡这个模型，
+// 同账号其它模型照常路由；恢复时刻只有上游明说「24 小时后重置」时才写
+// resetsAt（Auto-Fast 的官方文案），其余不编时间，靠下一次成功调用清掉。
 
-function bodyBytes(body) {
-  if (body == null) return 0;
-  if (typeof body === "string") return Buffer.byteLength(body);
-  if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) return body.byteLength;
-  return 0;
+/** 目录条目里的官方积分倍率与「额度用尽」提示；读不到就是 undefined，不猜。 */
+function catalogQuotaFacts(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const md = raw.metadata && typeof raw.metadata === "object" ? raw.metadata : {};
+  const notice = md.forbiddenNotice && typeof md.forbiddenNotice === "object" ? md.forbiddenNotice : null;
+  const desc = notice ? String(notice.desc ?? "").trim() : "";
+  const title = notice ? String(notice.title ?? "").trim() : "";
+  return {
+    ...(desc || title ? { forbiddenNotice: desc || title } : {}),
+    // 官方文案明说 24 小时后重置（Auto-Fast），才认这个恢复周期。
+    ...(desc && /24\s*(?:小时|hours?)/i.test(desc) ? { resetHours: 24 } : {}),
+  };
 }
 
-function noteServed(providerId, bytes) {
-  if (bytes > (largestServed.get(providerId) ?? 0)) largestServed.set(providerId, bytes);
+// 账号键 → routeModelId → { exhaustedAt, said, resetAt, lastOk, lastRefusal, source }
+// 只存事实与时刻，不存 token；写盘沿用 autoclaw-usage.json（同目录、同 0600、
+// 同临时文件 + rename），键前缀 model: 与余额账本分开，30 天没动的条目一并清走。
+const MODEL_QUOTA_TTL_MS = 30 * 86400 * 1000;
+const modelQuotaMemo = new Map();
+
+function modelQuotaLoad() {
+  const st = usageStateLoad();
+  st.models ??= {};
+  return st.models;
+}
+
+function modelQuotaRead(accountKey, model) {
+  const held = modelQuotaMemo.get(`${accountKey}\u0000${model}`);
+  if (held) return held;
+  const row = modelQuotaLoad()[`${accountKey}\u0000${model}`];
+  if (!row || typeof row !== "object") return null;
+  const at = Date.parse(row.at ?? "");
+  if (!Number.isFinite(at) || Date.now() - at > MODEL_QUOTA_TTL_MS) return null;
+  return row;
+}
+
+/** 同一账号+模型的“仅刷新时刻”写盘节流：成功调用很频繁，不必每次都重写整个账本。 */
+const MODEL_QUOTA_FLUSH_MS = 5 * 60 * 1000;
+
+function modelQuotaWrite(accountKey, model, patch, { flush = true } = {}) {
+  if (!accountKey || !model) return null;
+  // 先合盘上更新的行，再写自己这条：避免本进程的旧缓存把别的宿主刚记的
+  // 用尽/成功状态覆盖掉（两个宿主都写同一个文件）。
+  modelQuotaSyncFromDisk();
+  const key = `${accountKey}\u0000${model}`;
+  const st = usageStateLoad();
+  st.models ??= {};
+  const prev = st.models[key] && typeof st.models[key] === "object" ? st.models[key] : {};
+  const nowIso = new Date().toISOString();
+  const next = { ...prev, ...patch, at: nowIso, ...(flush ? { flushedAt: nowIso } : {}) };
+  st.models[key] = next;
+  modelQuotaMemo.set(key, next);
+  if (flush) usageStateSave();
+  return next;
+}
+
+// 读盘兜底：magpie 的每个宿主进程各自缓存一份 usageState，CLI 宿主与网关宿主
+// 会互相覆盖对方刚写的行。所以判「用尽」前先按 mtime 重读一次文件，把盘上
+// 更新的行合并进内存（只补自己缺的/更旧的，不拿旧值盖新值）。
+let usageStateMtime = 0;
+function modelQuotaSyncFromDisk() {
+  try {
+    const path = usageStatePath ?? usageStatePathDefault();
+    const mtime = statSync(path).mtimeMs;
+    if (mtime === usageStateMtime) return;
+    const disk = JSON.parse(readFileSync(path, "utf8"));
+    if (!disk || typeof disk !== "object") return;
+    // 只有真的读到并解析成功才记下 mtime：Windows 上 rename 期间读到半份
+    // 文件会抛，若先记 mtime 就再也不会重试那一次合并。
+    usageStateMtime = mtime;
+    const st = usageStateLoad();
+    st.models ??= {};
+    // 余额账本同理：别的宿主记的更新一行要认，否则本进程写盘时会把它覆盖掉。
+    st.accts ??= {};
+    for (const [k, v] of Object.entries(disk.accts ?? {})) {
+      if (!v || typeof v !== "object") continue;
+      const mineAt = Date.parse(st.accts[k]?.at ?? "");
+      const diskAt = Date.parse(v.at ?? "");
+      if (!(k in st.accts) || (Number.isFinite(diskAt) && (!Number.isFinite(mineAt) || diskAt > mineAt))) {
+        st.accts[k] = v;
+      }
+    }
+    for (const [k, v] of Object.entries(disk.models ?? {})) {
+      if (!v || typeof v !== "object") continue;
+      const mine = st.models[k];
+      const mineAt = Date.parse(mine?.at ?? "");
+      const diskAt = Date.parse(v.at ?? "");
+      if (!mine || (Number.isFinite(diskAt) && (!Number.isFinite(mineAt) || diskAt > mineAt))) {
+        st.models[k] = v;
+        modelQuotaMemo.set(k, v);
+      }
+    }
+    // 目录事实同理：别的进程刚读到的官方目录，本进程直接用。
+    for (const [pid, entry] of Object.entries(disk.catalog ?? {})) {
+      const at = Date.parse(entry?.at ?? "");
+      const held = catalogFacts.get(pid);
+      if (Number.isFinite(at) && (!held || at > held.at)) catalogFacts.set(pid, { at, models: entry.models });
+    }
+  } catch { /* 读不到就用内存里那份，绝不影响对话 */ }
+}
+
+/** 上游说这个模型的免费额度用完了：记时刻与官方原话，恢复时刻只在官方给了周期时才写。 */
+function modelQuotaNote(accountKey, model, kind, said, source, resetHours, providerId = "") {
+  const now = Date.now();
+  // 周期优先取调用方给的，其次解析官方原话（「24 小时后会进行重置」），
+  // 再退回官方目录里该模型的 resetHours。三处都没有就不写 resetAt。
+  const statedSecs = noticeResetSeconds(said);
+  const factHours = Number(catalogFactsOf(providerId, now, CATALOG_DISPLAY_TTL_MS)?.[model]?.resetHours);
+  const hours = Number(resetHours)
+    || (statedSecs ? statedSecs / 3600 : 0)
+    || (Number.isFinite(factHours) && factHours > 0 ? factHours : 0);
+  const resetAt = Number.isFinite(hours) && hours > 0 ? new Date(now + hours * 3600 * 1000).toISOString() : undefined;
+  const marking = String(kind) === "exhausted";
+  // 「成功」多数时候只是刷新最近成功时刻：没有要清的账就只改内存，
+  // 每 5 分钟才落一次盘——成功调用很频繁，每次都重写整个账本既浪费，
+  // 也放大两个宿主互相覆盖的窗口。要清掉一条「用尽」时立即落盘。
+  const prev = modelQuotaRead(accountKey, model) ?? {};
+  const clearsLedger = !marking && Boolean(prev.exhaustedAt);
+  const lastFlush = Date.parse(prev.flushedAt ?? "");
+  const flush = marking || clearsLedger || !Number.isFinite(lastFlush) || now - lastFlush > MODEL_QUOTA_FLUSH_MS;
+  return modelQuotaWrite(accountKey, model, {
+    ...(kind === "exhausted"
+      ? {
+          exhaustedAt: new Date(now).toISOString(),
+          said: String(said ?? "").slice(0, 300),
+          source: String(source ?? "upstream"),
+          // 连续被拒次数：决定下一次复核间隔（见 modelQuotaHoldMs）。
+          refusals: (Number(prev.refusals) || 0) + 1,
+          ...(resetAt ? { resetAt } : {}),
+        }
+      : { lastOk: new Date(now).toISOString(), exhaustedAt: undefined, said: undefined, resetAt: undefined, refusals: undefined }),
+  }, { flush });
+}
+
+/**
+ * 这个模型此刻是否仍按「上游说用尽」处理。
+ *
+ * 时限是安全阀，不是配额推算：上游不给重置时刻时，**不能永久把模型当成用尽**
+ * （zcode 上游同样只 rest 一个短窗口，plugins#817）。所以：
+ *   · 官方明说周期（Auto-Fast 24h）→ 按该时刻放行；
+ *   · 没说 → 按下面的间隔复核一次；
+ *   · 期间任何一次成功调用立即清账。
+ *
+ * 复核间隔：第一次 15 分钟（与 magpie 自己的 quota rest 同一量级），之后每被
+ * 拒一次翻一倍，封顶 6 小时。本机 7 天 usage.jsonl 里，凡被判 429 的模型在
+ * 观察窗口内（最长约 28 小时）都没有再出现 200，没有可抄的真实恢复间隔；
+ * 所以取「先短后长」——刚开会员时最多等 15 分钟就能恢复，反复被同一句拒绝时
+ * 也不会变成每分钟一问（1 次/15m → 1 次/30m → … → 1 次/6h）。
+ *
+ * 只有窗口（magpie 的按模型 rest）用它，**不在 fetch 里短路请求**：那样会把
+ * 401「登录失效」也盖成 429，账号真的掉线时反而看不到（上游 index.test.mjs
+ * 的既有用例正是这么测的）。
+ */
+const MODEL_QUOTA_HOLD_MS = 15 * 60 * 1000;
+const MODEL_QUOTA_HOLD_MAX_MS = 6 * 3600 * 1000;
+
+/** 连续被拒次数 → 复核间隔（1→15m，2→30m，3→1h，…，封顶 6h）。 */
+function modelQuotaHoldMs(row) {
+  const n = Math.min(16, Math.max(1, Math.floor(Number(row?.refusals) || 1)));
+  return Math.min(MODEL_QUOTA_HOLD_MAX_MS, MODEL_QUOTA_HOLD_MS * 2 ** (n - 1));
+}
+
+function modelQuotaHoldUntil(row) {
+  const at = Date.parse(row?.exhaustedAt ?? "");
+  if (!Number.isFinite(at)) return 0;
+  const stated = Date.parse(row?.resetAt ?? "");
+  if (Number.isFinite(stated) && stated > at) return stated;
+  return at + modelQuotaHoldMs(row);
+}
+
+function modelQuotaBlocked(accountKey, model, now = Date.now()) {
+  modelQuotaSyncFromDisk();
+  const row = modelQuotaRead(accountKey, model);
+  if (!row?.exhaustedAt) return null;
+  const okAt = Date.parse(row.lastOk ?? "");
+  if (Number.isFinite(okAt) && okAt > Date.parse(row.exhaustedAt)) return null;
+  return now < modelQuotaHoldUntil(row) ? row : null;
+}
+
+/** 官方文案里的「24 小时后重置」→ 秒；没明说就是 undefined（绝不编一个周期）。 */
+function noticeResetSeconds(text) {
+  const m = /(\d+)\s*(小时|hours?)/i.exec(String(text ?? ""));
+  if (!m) return undefined;
+  const n = Number(m[1]);
+  return Number.isFinite(n) && n > 0 ? n * 3600 : undefined;
+}
+
+/** 北京时间的 HH:MM（只用于展示，不参与计算）。 */
+function beijingClock(iso) {
+  const ms = Date.parse(iso ?? "");
+  if (!Number.isFinite(ms)) return "";
+  return new Date(ms + 8 * 3600 * 1000).toISOString().slice(11, 16);
+}
+
+/**
+ * 按模型的额度窗口。
+ *
+ * **只在真有模型被上游判定用尽时才出一行**，`models: [id]` 把这行钉在那一个
+ * 模型上：magpie 只用它判这个模型能不能走，同账号别的模型不受影响。
+ *
+ * 为什么不再给每个模型都画一行：上游**不下发**按模型的额度数值（wallets.v2
+ * 只有积分总额；`/agent-assetmgr/api/v1/entitlements` 实测返回空数组），
+ * 没有分母就画不出 ZCode 那种 `3,000,000 / 3,000,000 已用 100%` 的条。
+ * 六行「未知」既不好看也没有信息量，所以正常账号的卡片与原版一致，只在
+ * 某个模型的免费额度真的用尽时多出一条 100% 的窗口（带官方原话）。
+ * 官方明说重置周期的写 resetsAt（Auto-Fast 24h），没说的不编时间。
+ */
+function modelQuotaWindows(providerId, auth, now = Date.now(), extraIds = []) {
+  modelQuotaSyncFromDisk();
+  // 目录事实用于「官方显示名」（GLM-5.4）与重置周期；允许旧一些（跨进程读盘），
+  // 因为 magpie 每次读额度都会起一个新宿主进程。
+  const facts = catalogFactsOf(providerId, now, CATALOG_DISPLAY_TTL_MS);
+  const ids = [...new Set([
+    ...Object.keys(autoclawModels(providerId)),
+    ...Object.keys(facts ?? {}),
+    ...(Array.isArray(extraIds) ? extraIds.filter((x) => typeof x === "string" && x) : []),
+  ])];
+  if (!ids.length) return [];
+  const key = signinAccountKey(providerId, auth);
+  const out = [];
+  for (const id of ids) {
+    const fact = facts?.[id] ?? {};
+    // 用尽、且还没到复核时刻，才占一行；到期就整行消失，让下一次真实调用
+    // 去问上游（不在 fetch 里短路，见 modelQuotaBlocked 的注释）。
+    const row = modelQuotaBlocked(key, id, now);
+    if (!row) continue;
+    // 窗口是「上游说过用尽」这条事实；resetsAt 用官方明说的周期，
+    // 没有就用本地安全阀（到点放一次真实请求），不编造厂商的重置时刻。
+    const statedSecs = noticeResetSeconds(row.said) ?? (fact.resetHours ? fact.resetHours * 3600 : undefined);
+    const resetsAt = new Date(modelQuotaHoldUntil(row)).toISOString();
+    out.push({
+      name: fact.name ?? autoclawModels(providerId)[id]?.name ?? id,
+      models: [id],
+      used: 100,
+      resetsAt,
+      ...(statedSecs ? { span: statedSecs } : {}),
+      display: statedSecs
+        ? `免费额度已用完 · 官方 ${statedSecs / 3600}h 后重置（${beijingClock(resetsAt)} UTC+8）`
+        : `免费额度已用完 · 上游未给重置时刻，${beijingClock(resetsAt)}（UTC+8）再核`,
+    });
+  }
+  return out;
+}
+
+// A 401 or 403 is not always the sign-in either. The CN managed gateway
+// answers 401 {"message":"AutoClaw 登录状态失效"} now and then while the same
+// token is answered 200 seconds before and after, for bodies of the same
+// size within a KB (plugins#891, hj01857655, whose own correction rules
+// size out). A 401/403 that is neither a spent quota nor a ban has its
+// sign-in checked on the wallets route. A sign-in that holds there keeps
+// the account and passes on AutoClaw's own status and words: why it
+// refused isn't known, so nothing else is said of it. A sign-in refused
+// there too, or a check that fails, is the sign-in as before.
+//
+// From 0.2.20 to 0.2.39 such a refusal of a body larger than the largest
+// this process had seen answered was said as a 413, "the request is too
+// large for AutoClaw". AutoClaw states no cap and #891 itself showed none;
+// the largest answered after a restart is a title request, so every long
+// conversation's refusal, whatever AutoClaw said, read as too large, its
+// words were thrown away, and magpie learned a cap of three quarters of it
+// (煮酒 on Discord, 12-06: both AutoClaw providers at a 274 KB request).
+const REFUSAL_WORDS_MAX = 400;
+
+/** refusalWords is a refusal body's code and message: its code/message fields when JSON, else its text without tags, cut to REFUSAL_WORDS_MAX. */
+function refusalWords(text) {
+  let code = null;
+  let message = "";
+  try {
+    const fields = said(JSON.parse(text));
+    code = fields.code;
+    message = fields.message;
+  } catch {
+    message = String(text ?? "").replace(/<[^>]*>/g, " ");
+  }
+  message = message.replace(/\s+/g, " ").trim();
+  if (message.length > REFUSAL_WORDS_MAX) message = message.slice(0, REFUSAL_WORDS_MAX) + "…";
+  return { code, message };
 }
 
 /** signInHolds is true when a host's wallets route takes the token, false when every answer refused it, null when unknown. */
@@ -424,14 +771,18 @@ async function signInHolds(accessToken, hosts) {
   return refused === uniqueHosts.length ? false : null;
 }
 
-/** sizeRefusal is a 401/403 for a body larger than any answered, its sign-in holding, as a 413; or null. */
-async function sizeRefusal(providerId, bytes, status, accessToken, hosts) {
-  const most = largestServed.get(providerId) ?? 0;
-  if (!(most > 0) || bytes <= most) return null;
+/**
+ * keptRefusal is a 401/403 whose sign-in holds on the wallets route, said
+ * with AutoClaw's own status and words, the request's shape (requestShape:
+ * sizes and counts, no content) for the next report, and the sign-in kept;
+ * or null.
+ */
+async function keptRefusal(status, text, accessToken, hosts, sentBody) {
   if ((await signInHolds(accessToken, hosts)) !== true) return null;
-  const message = `AutoClaw: the gateway answered a ${bytes}-byte request ${status}, but the sign-in holds; the largest request it has answered is ${most} bytes. The request is too large for AutoClaw, not signed out.`;
-  return new Response(JSON.stringify({ error: { message, type: "request_too_large", code: null } }), {
-    status: 413,
+  const { code, message: words } = refusalWords(text);
+  const message = `AutoClaw: the chat gateway answered ${status} ${words ? `"${words}"` : "with no message"}, while the credits route takes the same sign-in, so the account is not signed out.${sentBody ? ` ${shapeSaid(requestShape(sentBody))}` : ""}`;
+  return new Response(JSON.stringify({ error: { message, type: status === 401 ? "authentication_error" : "permission_error", code } }), {
+    status,
     headers: { "Content-Type": "application/json", "X-Magpie-Sign-In": "kept" },
   });
 }
@@ -511,6 +862,16 @@ const FALLBACK_EXPIRES_IN_S = 5 * 3600;
 /** 本地 OAuth 会话上限：callback 的等待是 5 分钟；宿主不调 callback 时兜底释放端口。 */
 const OAUTH_SESSION_TIMEOUT_MS = 10 * 60 * 1000;
 
+// The address the local sign-in page listens on: 127.0.0.1, unless
+// AUTOCLAW_OAUTH_HOST names another. magpie in Docker needs 0.0.0.0 there,
+// since a port published with `-p 127.0.0.1:18432:18432` arrives on the
+// container's own interface, never its loopback (#1855). The browser still
+// opens http://127.0.0.1:<port>/ on its own machine: the OAuth client only
+// takes http://localhost:<port>/auth/callback-<vendor> as its redirect.
+function oauthListenHost() {
+  return String(process.env.AUTOCLAW_OAUTH_HOST ?? "").trim() || "127.0.0.1";
+}
+
 const VARIANTS = Object.fromEntries(["low", "high", "max"].map((effort) => [effort, { reasoningEffort: effort }]));
 
 /** 模型清单：键 = magpie 里显示的 id；值里的 id = 上游接受的 routeModelId。 */
@@ -536,6 +897,266 @@ function managedModels() {
 
 function autoclawModels(providerId = "autoclaw") {
   return providerId === "autoclaw-cn" ? managedModels() : overseasModels();
+}
+
+// The official client (AutoClaw 2.5.3) reads its model list from the managed
+// gateway at start, not from a list built into the app:
+// GET <gateway>/autoclaw-proxy/proxy/autoclaw-model-config answers
+// { models: [ "id" | { id, name, api, reasoning, input, contextWindow,
+// maxTokens, reasoningLevels, metadata: { gates } } ] }, at most 128.
+// The gateway is httpOrigin of the build: autoglm-api.autoglm.ai overseas,
+// autoglm-acceleration-api.zhipuai.cn in CN. Reading it here lets a model
+// upstream adds show without a plugin release; the tables above stay the
+// fallback whenever the list can't be read.
+const CATALOG_PATH = "/autoclaw-proxy/proxy/autoclaw-model-config";
+const CATALOG_MAX = 128;
+const CATALOG_BYTES = 512 * 1024;
+const REASONING_LEVELS = new Set(["minimal", "low", "medium", "high", "xhigh", "max"]);
+
+function catalogUrl(providerId) {
+  return (providerId === "autoclaw-cn" ? MANAGED_HOST : GLOBAL_HOST) + CATALOG_PATH;
+}
+
+/** The headers the official client's managed-gateway GETs carry (headersForService). */
+function catalogHeaders(accessToken, providerId) {
+  const cn = providerId === "autoclaw-cn";
+  const headers = new Headers(bizHeaders(bareToken(accessToken)));
+  headers.delete("Content-Type");
+  headers.delete("Origin");
+  headers.delete("Referer");
+  headers.set("Accept", "*/*");
+  headers.set("X-Version", cn ? CN_CLIENT_VERSION : OFFICIAL_CLIENT_VERSION);
+  headers.set("X-Channel", cn ? CN_CHANNEL : OFFICIAL_CHANNEL);
+  headers.set("X-Lang", cn ? "zh-CN" : OFFICIAL_LANG);
+  if (cn) headers.set("User-Agent", `AutoClaw/${CN_CLIENT_VERSION} (${PLATFORM}-${process.arch})`);
+  else headers.delete("User-Agent");
+  return headers;
+}
+
+function catalogText(v, max) {
+  if (typeof v !== "string") return null;
+  const t = v.trim();
+  return !t || t.length > max || /[\u0000-\u001F\u007F]/.test(t) ? null : t;
+}
+function catalogInt(v, max) {
+  return Number.isSafeInteger(v) && v > 0 && v <= max ? v : undefined;
+}
+function versionCmp(a, b) {
+  const pa = String(a).split("-")[0].split(".").map(Number);
+  const pb = String(b).split("-")[0].split(".").map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d) return d < 0 ? -1 : 1;
+  }
+  return 0;
+}
+
+/** Whether one gate condition holds for this plugin, as the official client judges it. */
+function gateHolds(cond, ctx) {
+  if (!cond || typeof cond !== "object") return true;
+  switch (cond.dimension) {
+    case "clientVersion": {
+      if (cond.gte === undefined && cond.lt === undefined) return true;
+      if (cond.gte !== undefined && versionCmp(ctx.version, cond.gte) < 0) return false;
+      if (cond.lt !== undefined && versionCmp(ctx.version, cond.lt) >= 0) return false;
+      return true;
+    }
+    case "channel":
+      if (Array.isArray(cond.in)) return cond.in.includes(ctx.channel);
+      if (Array.isArray(cond.notIn)) return !cond.notIn.includes(ctx.channel);
+      return true;
+    // The plugin can't tell membership or a Coding Plan from here; the gateway
+    // still answers a request for a model the account may not use.
+    case "entitlement":
+      return false;
+    // No experiment buckets and no UI surface here: a bucket gate doesn't
+    // hold, a notIn one does.
+    case "experiment":
+    case "surface":
+      return !Array.isArray(cond.in) && !Array.isArray(cond.bucket);
+    // Like the official client: a gate it doesn't understand holds.
+    default:
+      return true;
+  }
+}
+
+/** Whether a catalog entry's gates hide or disable it for this plugin. */
+function gatedOut(gates, ctx) {
+  if (!Array.isArray(gates)) return false;
+  return gates.some((g) => {
+    if (!g || typeof g !== "object" || (g.effect !== "hidden" && g.effect !== "disabled")) return false;
+    if (g.when !== undefined) {
+      const all = g.when?.all;
+      return Array.isArray(all) && all.length > 0 && all.every((c) => gateHolds(c, ctx));
+    }
+    return gateHolds(g, ctx);
+  });
+}
+
+/**
+ * One catalog entry, parsed as the official client parses it (TLu), or null
+ * when the client would reject it. A string is a bare id.
+ */
+function catalogEntry(raw) {
+  if (typeof raw === "string") {
+    const id = catalogText(raw, 256);
+    return id ? { id, bare: true } : null;
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const id = catalogText(raw.id, 256);
+  if (!id) return null;
+  if (raw.api !== undefined && raw.api !== "openai-completions" && raw.api !== "anthropic-messages") return null;
+  const context = catalogInt(raw.contextWindow, 1e7);
+  const contextWindow = context !== undefined && context >= 1000 ? context : undefined;
+  const max = catalogInt(raw.maxTokens, 1e6);
+  const maxTokens = max !== undefined && (contextWindow === undefined || max < contextWindow) ? max : undefined;
+  const input = Array.isArray(raw.input) ? raw.input.filter((x) => x === "text" || x === "image") : [];
+  const levelsRaw = raw.reasoningLevel ?? raw.reasoningLevels;
+  const levels = Array.isArray(levelsRaw)
+    ? [...new Set(levelsRaw.filter((x) => typeof x === "string").map((x) => x.trim()).filter((x) => REASONING_LEVELS.has(x)))]
+    : [];
+  const metadata = raw.metadata && typeof raw.metadata === "object" && !Array.isArray(raw.metadata) ? raw.metadata : {};
+  // The vendor's per-model credit factor: what one request costs in points
+  // (Auto 0.4, Flash 0.5, GLM-5.3 and GLM-5.4 2.25). magpie's `rate` is exactly
+  // that multiplier, and it used to be 0 for every AutoClaw model, so `cheap`
+  // routing and the card could not tell an expensive model from a cheap one.
+  const factor = Number(raw.creditCostFactor);
+  const creditFactor = Number.isFinite(factor) && factor > 0 ? factor : undefined;
+  return {
+    id,
+    name: catalogText(raw.name, 2048) ?? id,
+    api: raw.api,
+    reasoning: raw.reasoning === true,
+    image: input.includes("image"),
+    contextWindow,
+    maxTokens,
+    levels,
+    gates: metadata.gates,
+    ...catalogQuotaFacts(raw),
+    creditFactor,
+  };
+}
+
+/** The runtime row magpie's host expects, built on a row it gave (same api url, npm, headers). */
+function catalogRow(entry, providerId, given, template) {
+  const base = given ?? template ?? {};
+  const known = autoclawModels(providerId)[entry.id];
+  const bare = entry.bare === true;
+  const reasoning = bare ? (known?.reasoning ?? false) : entry.reasoning;
+  const image = bare ? (known?.attachment ?? false) : entry.image;
+  const context = entry.contextWindow ?? known?.limit?.context ?? base.limit?.context ?? 0;
+  const output = entry.maxTokens ?? known?.limit?.output ?? (given ? base.limit?.output : undefined) ?? 0;
+  const variants = entry.levels?.length
+    ? Object.fromEntries(entry.levels.map((effort) => [effort, { reasoningEffort: effort }]))
+    : known?.variants ?? (providerId === "autoclaw-cn" && reasoning ? VARIANTS : {});
+  return {
+    ...base,
+    id: entry.id,
+    providerID: base.providerID ?? providerId,
+    name: entry.bare ? (known?.name ?? entry.id) : entry.name,
+    limit: { context, output },
+    reasoning,
+    tool_call: true,
+    attachment: image,
+    modalities: { input: image ? ["text", "image"] : ["text"], output: ["text"] },
+    api: { ...(base.api ?? {}), id: entry.id },
+    capabilities: {
+      ...(base.capabilities ?? {}),
+      reasoning,
+      attachment: image,
+      toolcall: true,
+      input: { ...(base.capabilities?.input ?? {}), text: true, image },
+    },
+    variants,
+    ...(entry.creditFactor !== undefined ? { rate: entry.creditFactor } : {}),
+  };
+}
+
+/**
+ * The account's model list from the managed gateway, as runtime rows, or
+ * null when it can't be read or doesn't look like the official client's
+ * catalog (the caller keeps the static table then).
+ */
+async function catalogModels(providerId, accessToken, given = {}, signal) {
+  const token = bareToken(accessToken);
+  if (!token) return null;
+  let res;
+  try {
+    res = await fetch(catalogUrl(providerId), {
+      method: "GET",
+      headers: catalogHeaders(token, providerId),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000),
+      redirect: "error",
+    });
+  } catch {
+    return null;
+  }
+  if (!res.ok) return null;
+  let body;
+  try {
+    const text = await res.text();
+    if (text.length > CATALOG_BYTES) return null;
+    body = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const list = body && typeof body === "object" && !Array.isArray(body) ? body.models : undefined;
+  if (!Array.isArray(list) || list.length === 0 || list.length > CATALOG_MAX) return null;
+  const ctx = providerId === "autoclaw-cn"
+    ? { version: CN_CLIENT_VERSION, channel: "domestic" }
+    : { version: OFFICIAL_CLIENT_VERSION, channel: "overseas" };
+  const template = Object.values(given ?? {})[0];
+  const rows = {};
+  const facts = {};
+  for (const raw of list) {
+    const entry = catalogEntry(raw);
+    // The client drops the whole list when one entry is malformed.
+    if (!entry) return null;
+    if (rows[entry.id]) continue;
+    // Requests go out on OpenAI's chat completions; an Anthropic-wire model can't.
+    if (entry.api === "anthropic-messages") continue;
+    if (gatedOut(entry.gates, ctx)) continue;
+    rows[entry.id] = catalogRow(entry, providerId, given?.[entry.id], template);
+    facts[entry.id] = {
+      name: entry.name,
+      ...(entry.forbiddenNotice ? { forbiddenNotice: entry.forbiddenNotice } : {}),
+      ...(entry.resetHours ? { resetHours: entry.resetHours } : {}),
+    };
+  }
+  if (Object.keys(rows).length === 0) return null;
+  catalogFacts.set(providerId, { at: Date.now(), models: facts });
+  catalogFactsSave(providerId, facts);
+  return rows;
+}
+
+// providerId → { at, models: { id → { name, forbiddenNotice, resetHours } } }
+// 最近一次成功读到的官方目录事实。usage() 与对话链路都读它，不再各自打一次网络。
+// 同时落盘：magpie 每次读额度会起一个**新的插件宿主进程**（CLI quota / GUI 刷新），
+// 只放内存的话新进程里 facts 为空，额度行就退化成「倍率未知」，按模型的用尽
+// 状态也认不回官方显示名。落在 autoclaw-usage.json 的 catalog 节点，与账本同文件
+// 同权限，不新增文件、不存凭据。
+const catalogFacts = new Map();
+const CATALOG_FACTS_TTL_MS = 10 * 60 * 1000;
+/** 展示与模型名认领可用的目录事实寿命：1 天（只影响卡片文案与名字映射，不放行请求）。 */
+const CATALOG_DISPLAY_TTL_MS = 24 * 3600 * 1000;
+
+function catalogFactsSave(providerId, models) {
+  try {
+    const st = usageStateLoad();
+    st.catalog ??= {};
+    st.catalog[providerId] = { at: new Date().toISOString(), models };
+    usageStateSave();
+  } catch { /* 落盘失败只影响展示新鲜度，不影响对话 */ }
+}
+
+function catalogFactsOf(providerId, now = Date.now(), maxAgeMs = CATALOG_FACTS_TTL_MS) {
+  const held = catalogFacts.get(providerId);
+  if (held && now - held.at <= maxAgeMs) return held.models;
+  const saved = usageStateLoad().catalog?.[providerId];
+  const at = Date.parse(saved?.at ?? "");
+  if (!saved?.models || !Number.isFinite(at) || now - at > maxAgeMs) return null;
+  catalogFacts.set(providerId, { at, models: saved.models });
+  return saved.models;
 }
 
 // ---------------------------------------------------------------------------
@@ -764,6 +1385,8 @@ let usageState;
 function setUsageStatePath(p) {
   usageStatePath = p;
   usageState = undefined;
+  usageStateMtime = 0;
+  modelQuotaMemo.clear();
 }
 function usageStateLoad() {
   if (usageState) return usageState;
@@ -778,10 +1401,21 @@ function usageStateLoad() {
 const USAGE_STATE_TTL_MS = 30 * 86400 * 1000;
 function usageStateSave() {
   try {
+    // 写前先合盘：magpie 会给每个宿主进程各一份内存态（网关一个、每次 CLI
+    // 读额度一个新进程），不合就把对方刚写的余额/额度行整份覆盖掉。
+    modelQuotaSyncFromDisk();
     const now = Date.now();
     for (const [k, v] of Object.entries(usageState.accts)) {
       const at = Date.parse(v?.at ?? "");
       if (!Number.isFinite(at) || now - at > USAGE_STATE_TTL_MS) delete usageState.accts[k];
+    }
+    // 按模型的额度账本同寿命清理（键含账号与模型，长期不用的号不留在盘上）。
+    for (const [k, v] of Object.entries(usageState.models ?? {})) {
+      const at = Date.parse(v?.at ?? "");
+      if (!Number.isFinite(at) || now - at > USAGE_STATE_TTL_MS) {
+        delete usageState.models[k];
+        modelQuotaMemo.delete(k);
+      }
     }
     const path = usageStatePath ?? usageStatePathDefault();
     mkdirSync(dirname(path), { recursive: true });
@@ -971,16 +1605,21 @@ const CAMPAIGN_TTL_MS = 10 * 60 * 1000;
 const CAMPAIGN_CACHE_MAX = 100;
 const campaignCache = new Map(); // accountKey → { at, value, promise }
 function campaignCached(key, loader) {
-  const held = campaignCache.get(key);
+  return heldRead(campaignCache, CAMPAIGN_TTL_MS, key, loader);
+}
+
+/** 按账号键缓存一次读：在途共享，成功缓存 ttl，失败不缓存（返回 null）。 */
+function heldRead(cache, ttl, key, loader) {
+  const held = cache.get(key);
   if (held?.promise) return held.promise;
-  if (held && Date.now() - held.at < CAMPAIGN_TTL_MS) return Promise.resolve(held.value);
+  if (held && Date.now() - held.at < ttl) return Promise.resolve(held.value);
   // 淘汰最旧的「已定」条目（跳过在途读——撕掉在途 gate 会让该次读的结果无处
   // 写回，白打一次网络）；全在途时宁可暂时超上限。长驻进程里账号数量不定，
   // 不设上限会无限堆积。
-  while (campaignCache.size >= CAMPAIGN_CACHE_MAX) {
+  while (cache.size >= CAMPAIGN_CACHE_MAX) {
     let evicted = false;
-    for (const [k, g] of campaignCache) {
-      if (!g.promise) { campaignCache.delete(k); evicted = true; break; }
+    for (const [k, g] of cache) {
+      if (!g.promise) { cache.delete(k); evicted = true; break; }
     }
     if (!evicted) break;
   }
@@ -991,16 +1630,109 @@ function campaignCached(key, loader) {
       gate.at = Date.now();
       gate.value = v;
       // 只在仍是持有者时写回：失效可能发生在读取途中。
-      if (campaignCache.get(key) === gate) campaignCache.set(key, gate);
+      if (cache.get(key) === gate) cache.set(key, gate);
       return v;
     },
     () => {
-      if (campaignCache.get(key) === gate) campaignCache.delete(key);
+      if (cache.get(key) === gate) cache.delete(key);
       return null;
     },
   );
-  campaignCache.set(key, gate);
+  cache.set(key, gate);
   return gate.promise;
+}
+
+// ---------------------------------------------------------------------------
+// 即将到期的积分（官方客户端「积分即将过期」提示读的那一个接口）
+// ---------------------------------------------------------------------------
+//
+// GET /agent-assetmgr/api/v1/points/expiring-instances —— 官方 2.6.0（国内）/
+// 2.6.1（海外）dist/main.cjs 的 bVe.readExpiringBatches/readExpiringBatchesPage
+// 与解析器 wVc/mfn：经 identity_gateway，query 为 biz_app_id、window_seconds
+// （60…366 天）、page_size=100、page_token；回包 data =
+// { server_time, summary: { expire_to, expiring_points, instance_count,
+//   nearest_expires_at }, instances: [{ wallet_id, balance, effective_at,
+//   expires_at }], next_page_token }，时间都是 epoch 秒，最多读 5 页、按
+// wallet_id 去重。任何一条缺字段，官方就把整次读当作读不到。
+//
+// 它是服务端按实例算好的「还剩多少、何时作废」，不分 wallet_scope：签到、
+// 连签卡片、活动、年度积分都在里面。活动流水（上面的 ledgers_std）只看
+// campaign，而服务端先扣的积分可能在别的实例里：煮酒（12-05 Discord）三个
+// 账号里 A 花掉 1,177 积分，流水算出的「47 积分 12-08 作废」一分没动，
+// 路由便一直停在 A 上。所以到期时间先读这个接口，读不到才退回流水。
+const EXPIRING_PATH = "/agent-assetmgr/api/v1/points/expiring-instances";
+// 看 31 天：路由只用最早一批，更远的不改变排序；窗口小，实例少，5 页够用。
+const EXPIRING_WINDOW_S = 31 * 86400;
+const EXPIRING_PAGE_SIZE = 100;
+const EXPIRING_PAGES = 5;
+// 1 分钟：magpie 每分钟至多读一次额度，账号花掉最早一批后，下一次读就换人。
+const EXPIRING_TTL_MS = 60 * 1000;
+const expiringCache = new Map(); // accountKey → { at, value, promise }
+
+/** 非负整数（epoch 秒、积分）；不是就 null。 */
+function wholeOrNull(v) {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null;
+}
+
+/**
+ * 读到期批次的各页 data → { lapseAt（毫秒，0 = 窗口内没有）, lapsing }，
+ * 读不准时 null（调用方退回流水）。与官方解析同口径：任何实例缺 wallet_id /
+ * balance / effective_at / expires_at 就整次作废；按 wallet_id 去重。
+ * 没读完（还有下一页）且服务端说的最早到期早于读到的，也按读不准。
+ */
+function expiringSoonest(pages, now = Date.now()) {
+  if (!Array.isArray(pages) || pages.length === 0) return null;
+  const seen = new Map();
+  for (const d of pages) {
+    if (!d || typeof d !== "object" || !Array.isArray(d.instances)) return null;
+    for (const i of d.instances) {
+      const id = typeof i?.wallet_id === "string" ? i.wallet_id.trim() : "";
+      const balance = wholeOrNull(i?.balance);
+      const effective = wholeOrNull(i?.effective_at);
+      const expires = wholeOrNull(i?.expires_at);
+      if (!id || balance === null || effective === null || expires === null) return null;
+      if (!seen.has(id)) seen.set(id, { balance, expires: expires * 1000 });
+    }
+  }
+  let lapseAt = 0;
+  let lapsing = 0;
+  for (const { balance, expires } of seen.values()) {
+    if (!(balance > 0) || !(expires > now)) continue;
+    if (!lapseAt || expires < lapseAt) (lapseAt = expires), (lapsing = balance);
+    else if (expires === lapseAt) lapsing += balance;
+  }
+  const last = pages[pages.length - 1];
+  const more = typeof last.next_page_token === "string" && last.next_page_token.trim() !== "";
+  if (more) {
+    const nearest = wholeOrNull(pages[0].summary?.nearest_expires_at);
+    if (nearest === null || (nearest > 0 && nearest * 1000 > now && (!lapseAt || nearest * 1000 < lapseAt))) return null;
+  }
+  return { lapseAt, lapsing };
+}
+
+/**
+ * 读到期批次的各页（官方请求形态：identity_gateway 的 host 与 2.6 请求头）。
+ * 成功返回 data 数组；任何一页失败/非 0 code/形态不对就 throw（不缓存，下次重试，
+ * usage 这次退回流水）。
+ */
+async function fetchExpiring(accessToken, providerId) {
+  const hosts = checkinCardHosts(providerId);
+  const cn = providerId === "autoclaw-cn";
+  const pages = [];
+  let token = "";
+  for (let n = 0; n < EXPIRING_PAGES; n++) {
+    const q = new URLSearchParams({ biz_app_id: PRODUCT, window_seconds: String(EXPIRING_WINDOW_S), page_size: String(EXPIRING_PAGE_SIZE) });
+    if (token) q.set("page_token", token);
+    const got = await checkinCall(hosts, `${EXPIRING_PATH}?${q}`, { method: "GET", headers: () => checkinHeaders(accessToken, cn) });
+    const env = got?.env;
+    if (!env || env.code !== 0 || !env.data || typeof env.data !== "object" || !Array.isArray(env.data.instances)) {
+      throw new Error(`AutoClaw expiring points: ${env ? `code ${env.code}` : "no reply"}`);
+    }
+    pages.push(env.data);
+    token = typeof env.data.next_page_token === "string" ? env.data.next_page_token.trim() : "";
+    if (!token) break;
+  }
+  return pages;
 }
 
 /** 每日签到（幂等）。失败（含封禁/登录失效/额度用尽）一律返回 null——
@@ -1081,6 +1813,190 @@ function checkinOutcome(r) {
   }
   if (r.already_completed) return { outcome: "done", credit: optNumber(r.reward_points) };
   return { outcome: "failed", message: String(r.message ?? r.msg ?? "签到失败") };
+}
+
+// ---------------------------------------------------------------------------
+// 连续签到卡片（AutoClaw 2.6 起的第二套签到：7 天连签，每日积分 + 连签档位）
+// ---------------------------------------------------------------------------
+//
+// 与 task-list/task-complete 的 daily_signin（每日签到 +400）是两套账：2.6 客户端
+// 的签到卡片走 identity_gateway 的 /asset-operation/api/v1/checkin/{card,claim}，
+// 流水记作「每日签到奖励」。以下全部读自官方 2.6.0（国内）/ 2.6.1（海外）的
+// dist/main.cjs（class TIt 的 readToday/claim、CIt 卡片解析、_fn 领取解析、
+// 错误码表 VNe），没有凭空推断的端点。
+const CHECKIN_CARD_PATH = "/asset-operation/api/v1/checkin/card";
+const CHECKIN_CLAIM_PATH = "/asset-operation/api/v1/checkin/claim";
+const CHECKIN_CODES = {
+  unauthenticated: 410000,
+  notEligible: 650301,
+  processing: 650302,
+  identityUnavailable: 650303,
+  alreadyClaimed: 650304,
+};
+// 2.6 客户端的 X-Version：国内包 2.6.0，海外包 2.6.1（各自 package.json）。
+const CHECKIN_CN_VERSION = "2.6.0";
+const CHECKIN_GLOBAL_VERSION = "2.6.1";
+// 请求经 Electron 的 session.fetch 发出，带 Chromium 默认 UA（app 名 zwork）。
+const CHECKIN_CHROME = "152.0.7977.130";
+const CHECKIN_ELECTRON = "44.7.0";
+
+/** identity_gateway 的 httpOrigin：国内 release 是加速域名，海外 overseas_release 是 autoglm.ai。
+ * 国内的 autoglm-api.zhipuai.cn 也有这条路由（匿名探测同样回 410000），只作备用。 */
+function checkinCardHosts(providerId) {
+  return providerId === "autoclaw-cn" ? [MANAGED_HOST, CN_HOST] : [GLOBAL_HOST];
+}
+
+/** Electron 44 里 session.fetch 的默认 User-Agent（Chromium UA + zwork/<版本> + Electron/<版本>）。 */
+function zworkUserAgent(version, platform = process.platform) {
+  const os = platform === "darwin" ? "Macintosh; Intel Mac OS X 10_15_7"
+    : platform === "win32" ? "Windows NT 10.0; Win64; x64"
+      : "X11; Linux x86_64";
+  return `Mozilla/5.0 (${os}) AppleWebKit/537.36 (KHTML, like Gecko) zwork/${version} Chrome/${CHECKIN_CHROME} Electron/${CHECKIN_ELECTRON} Safari/537.36`;
+}
+
+/** 2.6 客户端对 identity_gateway 的请求头（托管请求头 + 每次一个 X-Request-ID）。 */
+function checkinHeaders(accessToken, cn) {
+  const version = cn ? CHECKIN_CN_VERSION : CHECKIN_GLOBAL_VERSION;
+  const ts = String(Math.floor(Date.now() / 1000));
+  const h = {
+    "Accept": "application/json",
+    "User-Agent": zworkUserAgent(version),
+    "X-Version": version,
+    "X-Tm": PLATFORM_TM,
+    "X-Product": PRODUCT,
+    "X-Auth-Appid": APP_ID,
+    "X-Auth-TimeStamp": ts,
+    "X-Auth-Sign": md5Hex(`${APP_ID}&${ts}&${APP_KEY}`),
+    "X-Lang": "zh-CN",
+    "X-Channel": OFFICIAL_CHANNEL,
+    "X-Request-ID": randomUUID(),
+    "x-trace-id": randomUUID(),
+  };
+  if (accessToken) h["Authorization"] = `Bearer ${accessToken}`;
+  return h;
+}
+
+/** 依次问各 host：网络错误/5xx/非 JSON 换下一个；有 envelope 就返回 {env}，全哑返回 null。 */
+async function checkinCall(hosts, path, init) {
+  for (const h of hosts) {
+    try {
+      const res = await fetch(`${h}${path}`, { ...init, headers: init.headers(), signal: AbortSignal.timeout(15_000) });
+      if (res.status >= 500) continue;
+      const env = await res.json().catch(() => null);
+      if (!env || typeof env !== "object" || typeof env.code !== "number") {
+        if (res.ok) return { env: null, status: res.status };
+        continue;
+      }
+      return { env, status: res.status };
+    } catch { /* 换下一个 host */ }
+  }
+  return null;
+}
+
+/** 卡片/领取 envelope 的 data 里的数字字段（非负有限数，否则 undefined）。 */
+function cardNumber(v) {
+  const n = Number(v);
+  return v != null && Number.isFinite(n) && n >= 0 ? n : undefined;
+}
+
+/** 连签天数：领取/卡片里的 streak.current_streak_days（0 视为缺省）。 */
+function cardStreak(streak) {
+  return optNumber(streak?.current_streak_days);
+}
+
+/** 非零 code → 卡片部分的 outcome（650301 不可领，650304 已领，其余稍后重试）。 */
+function cardRefusal(env, what) {
+  const { code, message } = said(env);
+  if (code === CHECKIN_CODES.notEligible) return { outcome: "ineligible", message: `连续签到不可领${message ? `（${message}）` : ""}` };
+  if (code === CHECKIN_CODES.alreadyClaimed) return { outcome: "done" };
+  return { outcome: "failed", message: `连续签到${what}失败：${message || "未知错误"}（${code}）` };
+}
+
+/**
+ * 连续签到卡片：读今日卡片，未领则领取（client_request_id 幂等；服务端按
+ * biz_date 防重，已领回 650304 或 items 全 replayed）。返回契约 outcome：
+ * claimed/done 带 credit（今日卡片到账总额）与 streak；卡片对该账号隐藏
+ * （card_visible 非 true，实验组 A）→ inactive；不可领 → ineligible；
+ * 处理中/身份不可用/未登录/无响应/无法解析 → failed（magpie 30 分钟后重试）。
+ */
+async function checkinCard(accessToken, providerId) {
+  const hosts = checkinCardHosts(providerId);
+  const cn = providerId === "autoclaw-cn";
+  const read = await checkinCall(hosts, CHECKIN_CARD_PATH, { method: "GET", headers: () => checkinHeaders(accessToken, cn) });
+  if (!read) return { outcome: "failed", message: "连续签到卡片无响应" };
+  if (!read.env) return { outcome: "failed", message: "连续签到卡片无法解析" };
+  if (read.env.code !== 0) return cardRefusal(read.env, "卡片读取");
+  const card = read.env.data && typeof read.env.data === "object" ? read.env.data : null;
+  if (!card || typeof card.biz_date !== "string" || !card.biz_date) {
+    return { outcome: "failed", message: "连续签到卡片无法解析" };
+  }
+  if (card.card_visible !== true) return { outcome: "inactive" };
+  const streakBefore = card.daily?.streak;
+  if (card.claim_status === "claimed") {
+    return { outcome: "done", credit: optNumber(card.claimed_amount), streak: cardStreak(streakBefore) };
+  }
+  if (card.claim_status === "processing") return { outcome: "failed", message: "连续签到奖励发放中，稍后再查" };
+
+  const key = randomUUID();
+  const claimed = await checkinCall(hosts, CHECKIN_CLAIM_PATH, {
+    method: "POST",
+    headers: () => ({ ...checkinHeaders(accessToken, cn), "Content-Type": "application/json" }),
+    body: JSON.stringify({ client_request_id: key }),
+  });
+  if (!claimed) return { outcome: "failed", message: "连续签到领取无响应" };
+  if (!claimed.env) return { outcome: "failed", message: "连续签到领取结果无法解析" };
+  if (claimed.env.code !== 0) {
+    const r = cardRefusal(claimed.env, "领取");
+    if (r.outcome !== "done") return r;
+    // 650304：别处（官方客户端/上一轮）已领过。卡片是领之前读的，再读一次拿
+    // 今日到账额与连签天数（官方客户端领取后同样会再读卡片）；读不到就只报 done。
+    const again = await checkinCall(hosts, CHECKIN_CARD_PATH, { method: "GET", headers: () => checkinHeaders(accessToken, cn) });
+    const now = again?.env?.code === 0 && again.env.data && typeof again.env.data === "object" ? again.env.data : null;
+    return { outcome: "done", credit: optNumber(now?.claimed_amount), streak: cardStreak(now?.daily?.streak) ?? cardStreak(streakBefore) };
+  }
+  const d = claimed.env.data && typeof claimed.env.data === "object" ? claimed.env.data : {};
+  const items = Array.isArray(d.items) ? d.items.filter((x) => x && typeof x === "object") : [];
+  const amount = cardNumber(d.claimed_amount);
+  const streak = cardStreak(d.streak) ?? optNumber(streakBefore?.projected_current_streak_days) ?? cardStreak(streakBefore);
+  if (d.result === "partial_success") {
+    // 部分奖励没发出去：报 failed 让 magpie 稍后再来（领取幂等，已发的不会重复）。
+    return { outcome: "failed", credit: optNumber(amount), streak, message: `连续签到部分到账${amount ? ` +${amount}` : ""}，其余稍后重试` };
+  }
+  if (d.result !== "success") return { outcome: "failed", message: `连续签到领取失败（${String(d.result ?? "无结果")}）` };
+  if (items.length > 0 && items.every((x) => x.replayed === true)) {
+    return { outcome: "done", credit: optNumber(amount), streak };
+  }
+  return {
+    outcome: "claimed",
+    credit: optNumber(amount),
+    streak,
+    message: `连续签到${amount ? ` +${amount}` : ""}${streak ? ` · 连签 ${streak} 天` : ""}`,
+  };
+}
+
+/**
+ * 两套签到的结果合成一张卡：任一 failed → failed（magpie 重试；另一套幂等，
+ * 下次读到已领即 done），否则 claimed > done > ineligible > inactive。credit 是
+ * 两套今日到账之和；streak 取每日签到的连续天数，没有再取卡片连签。
+ * 失败/新领到的消息都保留，绝不让一套的结果盖掉另一套。
+ */
+function mergeCheckin(task, card) {
+  const rank = { failed: 0, claimed: 1, done: 2, ineligible: 3, inactive: 4 };
+  const parts = [task, card].filter(Boolean);
+  const outcome = parts.map((p) => p.outcome).sort((a, b) => (rank[a] ?? 0) - (rank[b] ?? 0))[0] ?? "failed";
+  let credit;
+  for (const p of parts) {
+    if (p.credit && (p.outcome === "claimed" || p.outcome === "done" || p.outcome === "failed")) credit = (credit ?? 0) + p.credit;
+  }
+  const streak = task?.streak ?? card?.streak;
+  const messages = parts
+    .filter((p) => p.message && (p.outcome === "failed" || p.outcome === "claimed" || p.outcome === outcome))
+    .map((p) => p.message);
+  const out = { outcome };
+  if (credit) out.credit = credit;
+  if (streak) out.streak = streak;
+  if (messages.length) out.message = messages.join(" · ");
+  return out;
 }
 
 /**
@@ -1216,13 +2132,18 @@ async function fetchUserProfile(accessToken, base, deviceId, refreshToken) {
     });
     if (!res.ok) return null;
     const env = await res.json().catch(() => null);
+    // 上游对无效 token 回的是 HTTP 200 + {"code":410000,…}，data 仍可能是个 {}：
+    // 只看 res.ok 与 data 是对象，会把「没有身份」当成「取到了身份」。
+    if (env?.code !== 0) return null;
     const d = env?.data;
     if (!d || typeof d !== "object") return null;
-    return {
+    const profile = {
       userId: nonEmptyString(d.user_id),
       name: nonEmptyString(d.user_name),
       phone: nonEmptyString(d.user_phone),
     };
+    // 没有一个字段能认出是谁：这不是一份身份
+    return profile.userId || profile.name || profile.phone ? profile : null;
   } catch {
     return null;
   }
@@ -1341,6 +2262,74 @@ function refreshShared(refreshToken, hosts) {
   return gate.promise;
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * RT 被判作废（invalid_grant）后，依次等这几段时间再复读存储：另一个 magpie
+ * 进程可能同时花了同一个 RT，服务端答应了它，它正在写回新令牌。只有等完
+ * 之后存储里仍是被拒的那个 RT，才算登录失效（plugins#1909）。
+ */
+const SETTLE_MS = [250, 500, 750];
+
+/** 存储里此刻的 oauth 记录，若它的 RT 不在 spent 之中；等 SETTLE_MS 看有没有写回，没有则 undefined。 */
+async function storedNewer(getAuth, spent) {
+  for (const ms of [0, ..._internal.settleMs]) {
+    if (ms) await sleep(ms);
+    const now = await Promise.resolve().then(getAuth).catch(() => undefined);
+    const rt = bareToken(now?.refresh ?? "");
+    if (now?.type === "oauth" && rt && !spent.includes(rt)) return now;
+  }
+  return undefined;
+}
+
+/**
+ * 写回续期结果，最多三次：旧 RT 已被服务端作废，写不进存储的新令牌会让
+ * 账号在下次启动时登出（plugins#1909）。三次都失败就记进 magpie 的日志，
+ * 并按旧 RT 记下（keepUnsaved），账号下次使用时再写。
+ * 写成 true，失败 false，没有存储 undefined。
+ */
+async function saveRenewal(client, id, body) {
+  if (typeof client?.auth?.set !== "function") return undefined;
+  let why;
+  for (let i = 0; i < 3; i++) {
+    if (i) await sleep(100 * i);
+    try {
+      await client.auth.set({ path: { id }, body });
+      return true;
+    } catch (e) {
+      why = e;
+    }
+  }
+  try {
+    await client.app?.log?.({ body: { service: id, level: "error", message: `saving the renewed AutoClaw sign-in: ${why?.message ?? why}; tried again at its next use` } });
+  } catch { /* 没有日志通道 */ }
+  return false;
+}
+
+// 写回失败的续期：已花费的 RT → { id, body }。存储仍是那个 RT 时，下次使用再写；
+// 期间别的续期已写回的，以它为准。
+const unsavedRenewals = new Map();
+function keepUnsaved(spent, id, body) {
+  unsavedRenewals.delete(spent);
+  unsavedRenewals.set(spent, { id, body });
+  while (unsavedRenewals.size > ROTATED_MEMO_MAX) unsavedRenewals.delete(unsavedRenewals.keys().next().value);
+}
+
+const hasUnsaved = (id) => [...unsavedRenewals.values()].some((k) => k.id === id);
+
+/**
+ * stored（刚从存储读到的记录）仍是写回失败那次花掉的 RT：把那次的新令牌
+ * 再写一次。返回此后该用的记录：写成了是新的，否则 stored。
+ */
+async function saveUnsaved(client, id, stored) {
+  const spent = bareToken(stored?.refresh ?? "");
+  const kept = spent && unsavedRenewals.get(spent);
+  if (!kept || kept.id !== id) return stored;
+  if (!(await saveRenewal(client, id, kept.body))) return stored;
+  unsavedRenewals.delete(spent);
+  return kept.body;
+}
+
 // ---------------------------------------------------------------------------
 // 插件工厂
 // ---------------------------------------------------------------------------
@@ -1387,6 +2376,98 @@ function rewriteManagedBody(body) {
   return { payload, model };
 }
 
+/**
+ * 粘贴的 token 要正向证明有效：上游对无效 token 回的是 HTTP 200 +
+ * {"code":410000,"msg":"Please log in to continue."}，不是 401/403，
+ * 所以只看状态码会把垃圾 token 放进来。
+ */
+async function probePastedToken(accessToken, hosts) {
+  let refused = 0;
+  const unique = dedupe(hosts);
+  for (const host of unique) {
+    try {
+      const res = await fetch(host + WALLETS_PATH, {
+        method: "GET",
+        headers: bizHeaders(accessToken),
+        redirect: "error",
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (res.status === 401 || res.status === 403) {
+        refused++;
+        try { res.body?.cancel?.(); } catch {}
+        continue;
+      }
+      const payload = await res.json().catch(() => null);
+      if (payload && payload.code === 0) return { ok: true, refused: false };
+      if (payload && payload.code === 410000) refused++;
+    } catch {}
+  }
+  return { ok: false, refused: refused === unique.length };
+}
+
+/**
+ * bareToken 先 trim 再剥前缀：粘贴内容只剩 "Bearer " 时 trim 成 "Bearer"，
+ * 前缀循环不再命中，会留下一个名为 "Bearer" 的假 token。粘贴框里这很常见。
+ */
+function pastedToken(v) {
+  const t = bareToken(v);
+  return /^bearer$/i.test(t) ? "" : t;
+}
+
+/**
+ * 粘贴 accessToken 登录：手上有可用 AT（网页/桌面端抓的）就能直接进，
+ * 不走验证码也不走本地 OAuth。refreshToken 可选——没有它 AT 到期即失效。
+ */
+function pasteTokenMethod(homeHost, providerId) {
+  const hosts = providerId === "autoclaw-cn" ? [CN_HOST, GLOBAL_HOST] : [GLOBAL_HOST, CN_HOST];
+  return {
+    type: "oauth",
+    label: "AutoClaw 粘贴 accessToken 登录",
+    async authorize(inputs) {
+      const access = pastedToken(inputs?.accessToken ?? "");
+      if (!access) throw new Error("请粘贴 accessToken（eyJ… 开头，可带 Bearer 前缀）");
+      const refresh = bareToken(inputs?.refreshToken ?? "");
+      const exp = jwtExpiresAtMs(access);
+      if (exp !== undefined && exp <= Date.now()) {
+        throw new Error(`AutoClaw: 粘贴的 accessToken 已过期（exp=${new Date(exp).toISOString()}），请重新获取`);
+      }
+      return {
+        url: "",
+        instructions: "已读取粘贴的 accessToken，正在校验账号…",
+        method: "auto",
+        async callback() {
+          const probe = await probePastedToken(access, hosts);
+          const profile = await fetchUserProfile(access, homeHost, undefined, refresh || undefined);
+          // 明确拒绝优先：每个积分 host 都说 410000 / 401 / 403 时，
+          // profile 就算给出了身份也不算数
+          if (probe.refused || (!probe.ok && !profile)) {
+            throw new Error(probe.refused
+              ? "AutoClaw: 粘贴的 accessToken 已被上游拒绝（未登录 410000 / 401），请重新获取"
+              : "AutoClaw: 粘贴的 accessToken 无法通过校验（上游未确认身份），请重新获取");
+          }
+          const name = accountDisplayName(profile, "");
+          const expiresAt = exp ?? Date.now() + FALLBACK_EXPIRES_IN_S * 1000;
+          return {
+            type: "success",
+            access,
+            refresh,
+            expires: expiresAt - OAUTH_EXPIRY_SKEW_MS,
+            accountId: name || "已登录",
+            email: name || "已登录",
+            uid: profile?.userId ?? nonEmptyString(jwtClaim(access, "user_id")),
+          };
+        },
+      };
+    },
+    prompts: [
+      { type: "password", key: "accessToken", message: "accessToken（eyJ…，可带 Bearer 前缀）",
+        placeholder: "eyJhbGciOi...",
+        validate: (v) => (pastedToken(v) ? undefined : "必填") },
+      { type: "password", key: "refreshToken", message: "refreshToken（可选，有则自动续期）", required: false },
+    ],
+  };
+}
+
 function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod }) {
   return async ({ client }, options) => ({
     config: async (cfg) => {
@@ -1401,10 +2482,17 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
 
     auth: {
       provider: providerId,
-      methods: [loginMethod],
+      methods: [loginMethod, pasteTokenMethod(homeHost, providerId)],
 
       async refresh(auth) {
-        const t = await refreshShared(bareToken(auth.refresh), [homeHost]);
+        const spent = bareToken(auth.refresh);
+        // 粘贴登录的账号没有 RT：AT 到期就是登录失效，让宿主直接回到登录
+        if (!spent) {
+          throw Object.assign(new Error("AutoClaw: 粘贴的 accessToken 已过期，请重新粘贴登录"), { signIn: "expired" });
+        }
+        const t = await refreshShared(spent, [homeHost]);
+        // 写回失败的续期已由内存兜底交给宿主，宿主会保存它：不必再在下次使用时写
+        unsavedRenewals.delete(bareToken(auth.refresh));
         // 旧链路自动补签（signinOnUsage，默认关）：task-complete 只完成每日签到，
         // 不影响活动奖励——2026-11-06 实测：task-complete 签到的次日，user-info
         // 带桌面端指纹仍照常领到 +4000/+5000（见 yetone/magpie#3681）。
@@ -1428,10 +2516,16 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
         if (auth?.type !== "oauth" || !auth.access) return {};
         const accessToken = bareToken(auth.access);
         const hosts = providerId === "autoclaw-cn" ? [CN_HOST, GLOBAL_HOST] : [GLOBAL_HOST, CN_HOST];
-
+        // 按模型记账的键：**只**用 signinAccountKey（uid，没 uid 按 refresh 哈希），
+        // 与余额账本同一把。不用 magpie.account()：它读的是宿主的 AsyncLocalStorage
+        // 作用域，而 loader.fetch 是在作用域之外被调用的（宿主缓存了 loader 的结果），
+        // 多账号时会拿回 provider id 而不是账号键，两个号会共用一本账。
+        const accountKey = signinAccountKey(providerId, auth);
         return {
           baseURL: homeHost,
           async fetch(input, init) {
+            // 写回失败的续期：存储仍是它花掉的 RT 时再写一次
+            if (hasUnsaved(providerId)) await saveUnsaved(client, providerId, await getAuth().catch(() => undefined));
             if (providerId !== "autoclaw-cn") {
               const headers = new Headers(init?.headers);
               // magpie's own hint headers (x-magpie-*) are for the plugin, never the vendor
@@ -1454,6 +2548,7 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
                   routeModel = String(sent?.model ?? "");
                 } catch {}
               }
+              const ctx = { accountKey, model: routeModel, providerId };
               // The official 2.0.3 fingerprint, except Linux omits X-Tm because
               // the gateway still refuses its official "linux" value (#367).
               setOfficialChatHeaders(headers, { accessToken, model: routeModel, sessionId: conversationSessionId(sent) });
@@ -1461,19 +2556,19 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
               const tryFetch = (host) =>
                 fetch(`${host}${CHAT_PATH}`, { ...init, headers, body: nextBody, signal: init?.signal });
 
-              const sentBytes = bodyBytes(nextBody);
               const res1 = await tryFetch(hosts[0]);
               if (res1.status !== 401 && res1.status !== 403) {
-                if (res1.ok) noteServed(providerId, sentBytes);
+                if (res1.ok) modelQuotaNote(accountKey, routeModel, "ok");
                 return explained(res1, nextBody, providerId, options);
               }
               // a spent quota or a ban is the account's on every host: not asked again
-              const spent1 = await refusedNotSignIn(res1);
+              const spent1 = await refusedNotSignIn(res1, ctx);
               if (spent1) return spent1;
               const fingerprint1 = await fingerprintRefusal(res1);
-              try { res1.body?.cancel?.(); } catch {}
+              // the account's home host's words: the other host may only be refusing a token it never issued
+              const said1 = await res1.text().catch(() => "");
               const res2 = await tryFetch(hosts[1]);
-              const spent2 = await refusedNotSignIn(res2);
+              const spent2 = await refusedNotSignIn(res2, ctx);
               if (spent2) return spent2;
               const fingerprint2 = await fingerprintRefusal(res2);
               const fingerprint = fingerprint2 ?? fingerprint1;
@@ -1504,15 +2599,17 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
                 });
               }
               if (res2.status === 401 || res2.status === 403) {
-                try { res2.body?.cancel?.(); } catch {}
-                const tooBig = await sizeRefusal(providerId, sentBytes, res2.status, accessToken, hosts);
-                if (tooBig) return tooBig;
+                const said2 = await res2.text().catch(() => "");
+                const kept = refusalWords(said1).message
+                  ? await keptRefusal(res1.status, said1, accessToken, hosts, nextBody)
+                  : await keptRefusal(res2.status, said2, accessToken, hosts, nextBody);
+                if (kept) return kept;
                 return new Response(JSON.stringify({ error: { message: "AutoClaw 登录已失效（两个 host 均拒绝该 token）", type: "invalid_request_error" } }), {
                   status: 401,
                   headers: { "Content-Type": "application/json", "X-Magpie-Sign-In": "expired" },
                 });
               }
-              if (res2.ok) noteServed(providerId, sentBytes);
+              if (res2.ok) modelQuotaNote(accountKey, routeModel, "ok");
               return explained(res2, nextBody, providerId, options);
             }
 
@@ -1527,16 +2624,14 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
               headers,
               body: sentBody,
             });
-            const sentBytes = bodyBytes(sentBody);
             if (res.status !== 401 && res.status !== 403) {
-              if (res.ok) noteServed(providerId, sentBytes);
+              if (res.ok) modelQuotaNote(accountKey, model, "ok");
               return explained(res, sentBody, providerId, options);
             }
-            const spent = await refusedNotSignIn(res);
+            const spent = await refusedNotSignIn(res, { accountKey, model, providerId });
             if (spent) return spent;
-            try { res.body?.cancel?.(); } catch {}
-            const tooBig = await sizeRefusal(providerId, sentBytes, res.status, accessToken, hosts);
-            if (tooBig) return tooBig;
+            const kept = await keptRefusal(res.status, await res.text().catch(() => ""), accessToken, hosts, sentBody);
+            if (kept) return kept;
             return new Response(JSON.stringify({ error: { message: "AutoClaw 登录已失效", type: "invalid_request_error" } }), {
               status: 401,
               headers: { "Content-Type": "application/json", "X-Magpie-Sign-In": "expired" },
@@ -1545,8 +2640,8 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
         };
       },
 
-      async usage(getAuth) {
-        const auth = await getAuth();
+      async usage(getAuth, provider) {
+        const auth = await saveUnsaved(client, providerId, await getAuth());
         if (auth?.type !== "oauth" || !auth.access) return { error: "未登录", windows: [] };
         const hosts = providerId === "autoclaw-cn" ? [CN_HOST, GLOBAL_HOST] : [GLOBAL_HOST, CN_HOST];
         const token = bareToken(auth.access);
@@ -1624,14 +2719,20 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
           // 缓存按账号键；checkin 里 user-info 成功时会清掉（活动可能刚到账）。
           let campaignRow = null;
           try {
-            const entries = await campaignCached(signinAccountKey(providerId, auth), () => fetchCampaignLedger(token, hosts));
+            const key = signinAccountKey(providerId, auth);
+            const [pages, entries] = await Promise.all([
+              heldRead(expiringCache, EXPIRING_TTL_MS, key, () => fetchExpiring(token, providerId)),
+              campaignCached(key, () => fetchCampaignLedger(token, hosts)),
+            ]);
             const camp = campaignBreakdown(entries);
-            // 活动积分到期作废：在余额窗口上标出何时丢多少（runsOutAt / runsOut），
+            // 积分到期作废：在余额窗口上标出何时丢多少（runsOutAt / runsOut），
             // 路由会在那之前先花这个账号。不另开带 balance 的窗口——那会被
-            // 当成第二个资金池。丢的不会多于账户总余额。
-            if (camp?.lapseAt && camp.lapsing > 0 && total > 0) {
+            // 当成第二个资金池。丢的不会多于账户总余额。服务端的到期批次
+            // （每个实例此刻还剩多少）为准；读不到才用活动流水算的。
+            const lapse = expiringSoonest(pages) ?? camp;
+            if (lapse?.lapseAt && lapse.lapsing > 0 && total > 0) {
               const bal = windows.find((w) => w.name === "积分余额");
-              if (bal) Object.assign(bal, { runsOutAt: new Date(camp.lapseAt).toISOString(), runsOut: Math.min(total, camp.lapsing) });
+              if (bal) Object.assign(bal, { runsOutAt: new Date(lapse.lapseAt).toISOString(), runsOut: Math.min(total, lapse.lapsing) });
             }
             if (camp && (camp.claimed > 0 || camp.expired > 0)) {
               const label = camp.labels.length === 1 ? `（${camp.labels[0].slice(0, 40)}）`
@@ -1646,6 +2747,9 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
           // magpie ≥ v0.1.1790 会把窗口的 balance 当资金池，重复计入路由）。
           const parts = named.map((w) => `${w.name} ${Math.round(w.balance)}`);
           if (campaignRow) windows.push(campaignRow);
+          // provider.models 是宿主给的当前模型清单：新模型（只在官方目录里、
+          // 静态表没有）也要有自己的额度行，否则它的用尽状态无处表达。
+          windows.push(...modelQuotaWindows(providerId, auth, Date.now(), Object.keys(provider?.models ?? {})));
           return {
             balance: `${fmtPoints(total)} 积分${parts.length ? `（${parts.join(" · ")}）` : ""}`,
             windows,
@@ -1662,7 +2766,8 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
        * 契约：返回 {outcome, credit?, streak?, message?}；throw → failed（30 分钟后重试）。
        */
       async checkin(getAuth) {
-        const first = await getAuth();
+        // 写回失败的续期：存储仍是它花掉的 RT 时再写一次
+        const first = await saveUnsaved(client, providerId, await getAuth());
         if (first?.type !== "oauth" || !first.access) throw new Error("未登录");
         const hosts = providerId === "autoclaw-cn" ? [CN_HOST, GLOBAL_HOST] : [GLOBAL_HOST, CN_HOST];
 
@@ -1676,12 +2781,31 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
         let auth = first;
         let token = bareToken(auth.access);
 
+        const refusedAccess = token;
+        const spentAll = [];
         const renewOnce = async () => {
           const spent = bareToken(auth.refresh);
           if (!spent) throw Object.assign(new Error("AutoClaw: 没有可用的 refresh token"), { signIn: "expired" });
+          spentAll.push(spent);
           // refreshShared 成功即记内存兜底（rememberRotated），写回成功与否都不影响：
           // 旧 RT 已作废，还拿着它的调用方直接拿兜底令牌。
-          const fresh = await refreshShared(spent, [homeHost]);
+          let fresh;
+          try {
+            fresh = await refreshShared(spent, [homeHost]);
+          } catch (e) {
+            if (e?.signIn !== "expired" || spentAll.length > 3) throw e;
+            // RT 被判作废：可能是另一个 magpie 进程刚花掉它，正在写回新令牌。
+            // 等它写完用它的；存储仍是被拒的 RT 才算登录失效（plugins#1909）。
+            const now = await storedNewer(getAuth, spentAll);
+            if (!now) throw e;
+            auth = now;
+            // 它的 AT 不是被拒的那个就直接用，否则拿它的 RT 再续一次
+            if (now.access && bareToken(now.access) !== refusedAccess) {
+              token = bareToken(now.access);
+              return;
+            }
+            return renewOnce();
+          }
           if (client?.auth?.set) {
             try {
               // CAS：签到期间用户可能重新登录/登出。只有记录仍是当时那份（存在、
@@ -1690,14 +2814,12 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
               const now = await getAuth();
               const unchanged = !!now && now.type === "oauth" && bareToken(now.refresh ?? "") === spent;
               if (unchanged) {
-                const written = await client.auth.set({
-                  path: { id: providerId },
-                  body: { ...auth, access: fresh.access, refresh: fresh.refresh, expires: fresh.expires },
-                }).catch(() => null);
-                // 写回失败（宿主拒绝/异常）无所谓：内存兜底已经记了这对令牌。
-                void written;
+                // 写回失败会记进日志，并在账号下次使用时再写（saveUnsaved）；
+                // 本进程内还有内存兜底（rememberRotated）。
+                const body = { ...auth, access: fresh.access, refresh: fresh.refresh, expires: fresh.expires };
+                if ((await saveRenewal(client, providerId, body)) === false) keepUnsaved(spent, providerId, body);
               }
-            } catch { /* 写回失败：走上面的内存兜底 */ }
+            } catch { /* 读不到存储：走上面的内存兜底 */ }
           }
           auth = { ...auth, access: fresh.access, refresh: fresh.refresh, expires: fresh.expires };
           token = bareToken(fresh.access);
@@ -1722,54 +2844,78 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
           // 放在 attempt 内而不是收尾处——签到随后抛错（401/网络）也不能让
           // 刚领的奖励在缓存里 stale 10 分钟。两次 attempt 的账号键可能不同
           // （无 uid 账号键含 RT 哈希，renewOnce 换 RT），各删各的，覆盖新旧。
-          if (uiReached) campaignCache.delete(signinAccountKey(providerId, auth));
+          if (uiReached) {
+            campaignCache.delete(signinAccountKey(providerId, auth));
+            expiringCache.delete(signinAccountKey(providerId, auth));
+          }
 
-          // ② 每日签到：双 host 都查不到任务时抛错（failed → 30 分钟后重试），
+          // ② 连续签到卡片（2.6 的第二套签到，与 daily_signin 分账）。先于
+          //    每日签到：每日签到的 401 会抛出去续期重试整轮，卡片已拿到的结果
+          //    （claimed/done/不可领）留在外层 cardPart 里，重试时不再领第二次；
+          //    只有 failed 才在下一轮重来。
+          if (!cardPart || cardPart.outcome === "failed") {
+            cardPart = await checkinCard(token, providerId).catch((e) => ({ outcome: "failed", message: `连续签到失败：${e?.message ?? e}` }));
+          }
+
+          // ③ 每日签到：双 host 都查不到任务时这一套记 failed（30 分钟后重试），
           //    绝不把查询失败误报成「当前没有签到活动」把当天判死（#3326）。
           //    空数组也算「host 回答了」（真没有签到任务），但 500/非 envelope
           //    不算——两个 host 都哑了就抛错。主 host 空列表时继续问备用 host
           //    （备用 host 上可能有任务；主 host 空 ≠ 整个账号没有）。
-          let task = null;
-          let lastErr = null;
-          let expiredErr = null;
-          let answered = 0;
-          for (const h of hosts) {
-            try {
-              const tasks = await taskList(token, h);
-              if (!Array.isArray(tasks)) continue; // 本 host 无响应（5xx/非 envelope）
-              answered++;
-              const t = tasks.find((x) => x?.task_id === "daily_signin") ?? null;
-              if (t) { task = t; break; }
-            } catch (e) {
-              lastErr = lastErr ?? e;
-              // 混合失败时保住 expired 标记：主 host 401、备用 host 网络抖动，
-              // 丢了标记就永远不会 refresh（账号被误标失败一整天）。
-              if (e?.signIn === "expired") expiredErr = expiredErr ?? e;
-              if (e?.banned) break;
+          const daily = async () => {
+            let task = null;
+            let lastErr = null;
+            let expiredErr = null;
+            let answered = 0;
+            for (const h of hosts) {
+              try {
+                const tasks = await taskList(token, h);
+                if (!Array.isArray(tasks)) continue; // 本 host 无响应（5xx/非 envelope）
+                answered++;
+                const t = tasks.find((x) => x?.task_id === "daily_signin") ?? null;
+                if (t) { task = t; break; }
+              } catch (e) {
+                lastErr = lastErr ?? e;
+                // 混合失败时保住 expired 标记：主 host 401、备用 host 网络抖动，
+                // 丢了标记就永远不会 refresh（账号被误标失败一整天）。
+                if (e?.signIn === "expired") expiredErr = expiredErr ?? e;
+                if (e?.banned) break;
+              }
             }
+            if (!task && expiredErr) throw expiredErr;
+            if (!task && answered === 0) throw lastErr ?? new Error("AutoClaw task-list 双 host 无响应");
+            if (!task) return { outcome: "inactive", message: "当前没有签到活动" };
+            if (String(task.status ?? "") === "completed") {
+              return { outcome: "done", credit: optNumber(task.reward_points) };
+            }
+            // 补签（主 host 优先，null/网络错误换备用 host；服务端幂等）。dailySignin
+            // 对一切失败一律返回 null（封禁/失效的判定在 taskList，先于此处发生），
+            // 两个 host 都拿不到结果 → checkinOutcome(null) → failed，30 分钟后重试。
+            const r = await dailySignin(token, hosts[0]).catch(() => null)
+              ?? await dailySignin(token, hosts[1] ?? hosts[0]).catch(() => null);
+            return checkinOutcome(r);
+          };
+
+          // 每日签到的封禁/额度用尽/登录失效照旧抛出（账号问题、续期重试）；
+          // 其余失败（双 host 无响应、网络错误）只算这一套 failed，不能盖掉
+          // 卡片已领到的连签奖励。
+          let taskPart;
+          try {
+            taskPart = await daily();
+          } catch (e) {
+            if (e?.banned || e?.signIn === "kept" || e?.signIn === "expired") throw e;
+            taskPart = { outcome: "failed", message: `每日签到失败：${e?.message ?? e}` };
           }
-          if (!task && expiredErr) throw expiredErr;
-          if (!task && answered === 0) throw lastErr ?? new Error("AutoClaw task-list 双 host 无响应");
           // 「活动奖励未触发」只追加、不覆盖：签到的真实结果（已签到 +N / 失败
           // 原因 / 当前没有活动）必须原样上卡，登录事件的缺失只补在后面。
-          const note = (result) => {
-            if (uiReached) return result;
-            const extra = "活动奖励未触发（登录未上报）";
-            return { ...result, message: result.message ? `${result.message} · ${extra}` : extra };
-          };
-          if (!task) return note({ outcome: "inactive", message: "当前没有签到活动" });
-          if (String(task.status ?? "") === "completed") {
-            return note({ outcome: "done", credit: optNumber(task.reward_points) });
-          }
-          // 补签（主 host 优先，null/网络错误换备用 host；服务端幂等）。dailySignin
-          // 对一切失败一律返回 null（封禁/失效的判定在 taskList，先于此处发生），
-          // 两个 host 都拿不到结果 → checkinOutcome(null) → failed，30 分钟后重试。
-          const r = await dailySignin(token, hosts[0]).catch(() => null)
-            ?? await dailySignin(token, hosts[1] ?? hosts[0]).catch(() => null);
-          return note(checkinOutcome(r));
+          const result = mergeCheckin(taskPart, cardPart);
+          if (uiReached) return result;
+          const extra = "活动奖励未触发（登录未上报）";
+          return { ...result, message: result.message ? `${result.message} · ${extra}` : extra };
         };
 
         let uiReached = false;
+        let cardPart = null;
         try {
           return await attempt();
         } catch (e) {
@@ -1795,8 +2941,13 @@ function makeAutoclawPlugin({ providerId, providerName, homeHost, loginMethod })
 
     provider: {
       id: providerId,
-      async models(provider) {
-        return provider.models;
+      async models(provider, { auth, signal } = {}) {
+        // Read live; on any failure (no sign-in, network, a 401 or a list the
+        // official client would reject too) the static table stands. A 401 here
+        // is never a sign-out: chat, usage and refresh judge the sign-in.
+        if (auth?.type !== "oauth" || !auth.access) return provider.models;
+        const live = await catalogModels(providerId, auth.access, provider.models, signal);
+        return live ?? provider.models;
       },
     },
   });
@@ -1913,12 +3064,19 @@ async function startLocalOAuth(vendor, openFn) {
 
   // 探测可用端口（listen → 记下 → 关闭），随后本函数末尾立即 listen 占住，
   // 直到 callback 完成或 OAUTH_SESSION_TIMEOUT_MS 超时（宿主可能不调 callback）。
+  const listenHost = oauthListenHost();
+  // Every path but the OAuth callback (which its state guards) takes this
+  // key, which only the page magpie opens carries: a listener another
+  // machine or container can reach must not hand out authorize pages, take
+  // captcha receipts or abort the sign-in for whoever asks.
+  const pageKey = randomHex(16);
+  const keyed = `?k=${pageKey}`;
   let fixedPort = 0;
   const probe = http.createServer();
   for (const p of FIXED_PORTS) {
     const ok = await new Promise((resolve) => {
       probe.once("error", () => resolve(false));
-      probe.listen(p, "127.0.0.1", () => { probe.close(() => resolve(true)); });
+      probe.listen(p, listenHost, () => { probe.close(() => resolve(true)); });
     });
     if (ok) { fixedPort = p; break; }
   }
@@ -1940,6 +3098,10 @@ async function startLocalOAuth(vendor, openFn) {
       const o = req.headers.origin;
       return !o || /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(String(o));
     };
+    if (url.pathname !== `/auth/callback-${vendor}` && req.method !== "OPTIONS" && url.searchParams.get("k") !== pageKey) {
+      send(403, "text/plain", "forbidden: open the sign-in page magpie gives");
+      return;
+    }
     if (["/captcha", "/open-auth", "/abort"].includes(url.pathname) && !localOrigin(req)) {
       send(403, "application/json", JSON.stringify({ error: "forbidden origin" }));
       return;
@@ -1951,7 +3113,7 @@ async function startLocalOAuth(vendor, openFn) {
     }
 
     if (url.pathname === "/" || url.pathname === "/index.html") {
-      send(200, "text/html; charset=utf-8", guidePageHtml(vendor));
+      send(200, "text/html; charset=utf-8", guidePageHtml(vendor, pageKey));
       return;
     }
 
@@ -2050,7 +3212,7 @@ async function startLocalOAuth(vendor, openFn) {
 
   const serverReady = new Promise((resolve, reject) => {
     server.once("error", reject);
-    server.listen(fixedPort, "127.0.0.1", () => resolve(fixedPort));
+    server.listen(fixedPort, listenHost, () => resolve(fixedPort));
   });
 
   // Do not hand the host a page until the listener is ready. The host owns
@@ -2076,12 +3238,12 @@ async function startLocalOAuth(vendor, openFn) {
   sessionTimer.unref?.();
 
   return {
-    url: `http://127.0.0.1:${fixedPort}/`, // The host opens this only after listen succeeds.
-    instructions: `本地登录页已就绪（未自动打开时手动访问 http://127.0.0.1:${fixedPort}/ ）：请完成滑块验证并登录授权，完成后自动返回 magpie。`,
+    url: `http://127.0.0.1:${fixedPort}/${keyed}`, // The host opens this only after listen succeeds.
+    instructions: `本地登录页已就绪（未自动打开时手动访问 http://127.0.0.1:${fixedPort}/${keyed} ）：请完成滑块验证并登录授权，完成后自动返回 magpie。`,
     method: "auto",
     async callback() {
       const port = await serverReady;
-      const guide = `http://127.0.0.1:${port}/`;
+      const guide = `http://127.0.0.1:${port}/${keyed}`;
       const redirectUri = `http://localhost:${port}/auth/callback-${vendor}`;
       try {
         if (openFn) openFn(guide); // Optional test hook; production uses the host URL.
@@ -2114,7 +3276,9 @@ async function startLocalOAuth(vendor, openFn) {
 }
 
 /** 引导页：滑块（如启用）→ 继续授权 → 自动跳授权页。 */
-function guidePageHtml(vendor) {
+function guidePageHtml(vendor, pageKey = "") {
+  // the key the page's own requests carry (startLocalOAuth); hex, so safe here
+  const q = /^[0-9a-f]*$/.test(pageKey) && pageKey ? `?k=${pageKey}` : "";
   const vendorName = vendor === "zai" ? "z.ai" : "Google";
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
@@ -2161,7 +3325,7 @@ function msg(m,cls){const e=document.getElementById("msg");e.textContent=m;e.cla
 async function boot(){
   let cfg={enabled:false};
   try{
-    const r=await fetch("/captcha-config");cfg=await r.json();
+    const r=await fetch("/captcha-config${q}");cfg=await r.json();
   }catch(e){}
   if(cfg&&cfg.enabled){
     document.getElementById("stepCaptcha").textContent="请点击下方按钮完成安全验证";
@@ -2179,7 +3343,7 @@ async function boot(){
       SceneId:cfg.scene_id,mode:"popup",element:"#captchaEle",button:"#"+HIDDEN_TRIGGER_ID,
         captchaVerifyCallback:(params)=>{
           const receipt=typeof params==="string"?params:(params&&typeof params.captchaVerifyParam==="string"?params.captchaVerifyParam:JSON.stringify(params||{}));
-          fetch("/captcha",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({receipt})})
+          fetch("/captcha${q}",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({receipt})})
             .then(()=>{window.__acReceiptSent=true;}).catch(()=>{window.__acReceiptSent=true;});
           return {captchaResult:true};
         },
@@ -2216,7 +3380,7 @@ let leavingForAuthorization=false;
 document.getElementById("goBtn").addEventListener("click",async()=>{
   const btn=document.getElementById("goBtn");btn.disabled=true;btn.textContent="正在获取授权页…";
   try{
-    const r=await fetch("/open-auth",{method:"POST"});
+    const r=await fetch("/open-auth${q}",{method:"POST"});
     const j=await r.json();
     if(j.error){msg(j.error,"err");btn.disabled=false;btn.textContent="继续授权";return;}
     document.getElementById("steps").style.display="none";btn.style.display="none";
@@ -2226,7 +3390,7 @@ document.getElementById("goBtn").addEventListener("click",async()=>{
 });
 window.addEventListener("beforeunload",()=>{
   if(leavingForAuthorization)return;
-  try{navigator.sendBeacon("/abort",new Blob([JSON.stringify({reason:"页面关闭"})],{type:"application/json"}));}catch(_){}
+  try{navigator.sendBeacon("/abort${q}",new Blob([JSON.stringify({reason:"页面关闭"})],{type:"application/json"}));}catch(_){}
 });
 boot().catch((e)=>msg("初始化失败："+e.message,"err"));
 </script></body></html>`;
@@ -2264,19 +3428,26 @@ export const AutoclawCnAuthPlugin = makeAutoclawPlugin({
 
 /** 测试辅助（magpie/OpenCode 不会把它当插件调用）。 */
 export const _internal = {
+  settleMs: SETTLE_MS, unsavedRenewals,
   quotaRefusal, accountRefusal, fingerprintRefusal, bannedSaid,
-  signInHolds, clearLargestServed: () => largestServed.clear(),
+  signInHolds, refusalWords,
   makePluginForTest: makeAutoclawPlugin,
+  catalogModels, catalogEntry, catalogHeaders, catalogUrl, gatedOut, autoclawModels,
+  catalogQuotaFacts, catalogFactsOf, noticeResetSeconds, beijingClock,
+  modelQuotaRead, modelQuotaNote, modelQuotaBlocked, modelQuotaWindows, modelQuotaHoldMs, modelQuotaHoldUntil,
+  clearModelQuota: () => { modelQuotaMemo.clear(); catalogFacts.clear(); },
   platformTm, setOfficialChatHeaders, conversationSessionId, stainlessOs, stainlessArch, md5Hex, jwtClaim, tokenFields, codeValue, bizHeaders, bareToken, newDeviceId,
   dailySignin, signinStatus, maybeSignin, signinAccountKey, signinConfig, checkinOutcome, refreshTokens,
+  checkinCard, mergeCheckin, checkinHeaders, checkinCardHosts, zworkUserAgent, CHECKIN_CARD_PATH, CHECKIN_CLAIM_PATH,
   refreshShared, rememberRotated, magpieCfgDir,
   clearRefreshGates: () => refreshGates.clear(),
   clearRotatedMemo: () => rotatedMemo.clear(),
-  clearCampaignLedger: () => campaignCache.clear(),
+  clearCampaignLedger: () => { campaignCache.clear(); expiringCache.clear(); },
+  expiringSoonest, EXPIRING_PATH,
   campaignBreakdown, fetchCampaignLedger, fmtPoints, campaignCached,
   balanceObserve, usageStatePath: () => usageStatePath ?? usageStatePathDefault(), setUsageStatePath, beijingDayOf,
   fetchUserProfile, accountDeviceId, accountDisplayName, startLocalOAuth,
-  FLAGGED, unflagged, unflag, tidyBody, rewriteManagedBody, autoclawRewriteBody, explained, OFFICIAL_SYSTEM_PROMPT, REFUSED_HINT,
+  FLAGGED, unflagged, unflag, tidyBody, rewriteManagedBody, autoclawRewriteBody, explained, OFFICIAL_SYSTEM_PROMPT, REFUSED_HINT, requestShape,
   dumpDefaultDir, D406_KEEP,
   guidePageHtml, callbackPageHtml,
 };

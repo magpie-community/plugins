@@ -14,6 +14,15 @@ over Anthropic's Messages API. Provider id: `zcode`.
     account's default project, or makes it if it isn't there, as ZCode does.
     Requests go to `api.z.ai/api/anthropic` or
     `open.bigmodel.cn/api/anthropic`.
+  - A key it makes is made for the coding plan (`usageScene: 1`), as
+    ZCode 4.0 makes it.
+  - Since 0.1.77, when the site refuses to copy the key's secret (BigModel
+    answers 403 「请求地址不允许访问」), the plugin does what ZCode 4.0 does
+    for every key: it keeps where the key is and asks a short-lived project
+    access token for it (`POST …/api_keys/<id>/access_tokens`, with
+    `clientType: "zcode"`), and asks a new one two minutes before it ends.
+    The token is never saved; the ZCode app's sign-in and a team seat take
+    it the same way.
   - If the account has no plan of its own, it looks for a seat on a team's
     plan and uses that team project's `zcode-team-api-key`.
   - Failing both, it uses ZCode's free **Start Plan**, served by zcode.z.ai
@@ -59,6 +68,18 @@ over Anthropic's Messages API. Provider id: `zcode`.
     when it is a UUID, else as a UUID made from it, so the vendor sees
     only ZCode's format; with none, a UUID made from the device. The same
     id is `metadata.user_id`'s `session_id`, as in ZCode's requests.
+- **ZCode: Z.ai China (国内) GLM Coding Plan**
+  - ZCode's China sign-in (国内, ZCode 3.18 and later): zcode.z.ai opens
+    the same flow with `zai_cn`, and the browser signs in at
+    `zchat.z.ai`. It is an account apart from chat.z.ai's, even with the
+    same email or phone number.
+  - Its plans are the BigModel account's that ZCode links to it by phone
+    number: the plugin takes that account's `zcode-api-key` (or a team
+    seat's) and sends requests to `open.bigmodel.cn/api/anthropic`, as the
+    BigModel sign-in does.
+  - With no BigModel account linked, it uses ZCode's Start Plan; with no
+    Start Plan either, it says so and to subscribe at
+    bigmodel.cn/glm-coding with the same phone number.
 - **ZCode: a team's GLM Coding Plan**
   - For an account with a plan of its own and a seat on a team's plan
     (#285). The sign-ins above take the account's own plan, as ZCode does
@@ -73,7 +94,10 @@ over Anthropic's Messages API. Provider id: `zcode`.
     models and allowance. Plain models spend the team plan; trial entries
     spend the personal gift, with no fallback to the team on refusal.
 - **ZCode app's sign-in**
-  - Uses the account the ZCode app on this computer is signed in to. For
+  - Uses the account the ZCode app on this computer is signed in to, its
+    China sign-in too: then the plan's key is read with the BigModel
+    account ZCode linked to it, only while that link is the signed-in
+    account's. For
     every request it reads ZCode's own credentials (`~/.zcode/v2`), so it
     follows ZCode as it signs in again, renews its session or switches to a
     team's plan, but only while ZCode is signed in to that same account.
@@ -81,6 +105,15 @@ over Anthropic's Messages API. Provider id: `zcode`.
     what it saved when it was added; when that session has run out, it
     asks to be signed in again. It never sends one account's requests with
     another's credentials: to use both, add the app's sign-in once for each.
+  - ZCode 3.18 locks its credentials with a key it keeps in the system's
+    keychain ("ZCode Credential Encryption"). The plugin reads that key
+    only while you add this sign-in, once, so your system may ask you to
+    allow it then. The key is kept with the sign-in, and nothing else (a
+    request, the model list, the usage card, the daily check-in) reads
+    the keychain again. If you deny the prompt, the sign-in says so and
+    nothing asks again until you add it again. A sign-in added before
+    this, or moved from magpie's built-in, uses what it saved; its card
+    says to add the sign-in again to follow ZCode.
 - **GLM Coding Plan API key**
   - Paste a key (`<id>.<secret>`) and say which site it is from.
   - A key reaches the GLM Coding Plan alone. ZCode's gift plans (the
@@ -90,6 +123,14 @@ over Anthropic's Messages API. Provider id: `zcode`.
     instead. For an account with a GLM Coding Plan, the card says the
     gift plans' `-Trial` models need ZCode's sign-in, since a key lists
     none of them.
+  - Since 0.1.80 a key the coding plan refused 1113 is not asked again for
+    ten minutes: the refusal is the account's, not one request's (one
+    machine: five models asked of one such account, 1113 each, twice in
+    ten minutes). The requests behind it are answered with the same 429
+    and words, `Retry-After` saying when ZCode is asked again, and none is
+    sent. A card that reads a plan lets it go at once, as a plan bought is
+    served when the card shows it; one that reads none keeps it. The hold
+    lives in this process's memory, keyed by the key.
 
 ## Where the sign-in is kept
 
@@ -99,10 +140,31 @@ In OpenCode's `auth.json` (magpie: `plugin-auth.json`), under `zcode`:
   - `access` is the key.
   - `refresh` is JSON holding the site, the endpoint, the key, ZCode's
     token, the team project, the plan and a device id of this plugin's own.
+    A key whose secret the site won't copy is kept as its location (`loc`)
+    and the sign-in's token instead, with `key` empty.
+  - `refresh` may also hold `computer`: `{platform, arch, osVersion,
+    language, timezone}`, the computer the sign-in's requests are sent as
+    (platform `darwin`, `win32` or `linux`; arch `arm64` or `x64`). When it
+    is there and whole, a Start Plan request's platform, OS, language and
+    timezone headers, the prompt's platform and OS lines, the day in its
+    first turn and the marketing touch go as that computer's; without it,
+    or with a field missing or not valid, they are the plugin's own
+    computer's. The ZCode app's sign-in keeps a `computer` it was signed in
+    with (nothing here writes one; an import or the registrar may add it to
+    `refresh` by hand).
+    The trade-off: the prompt's Platform and OS Version lines then name a
+    computer the agent's tools don't run on, so a model told `win32` while
+    the tools run on macOS may answer in PowerShell. The headers and the
+    marketing touch are the parts that must match the sign-in's computer;
+    leave `computer` out when the prompt should describe this machine.
+    ZCode's environment also has a Shell line, which is left out here: the
+    agent's shell isn't known to the plugin.
 - **A pasted key** is kept as an `api` entry, with the site in `metadata`.
 
 The plugin never writes ZCode's own credential store. It reads it only for
-the ZCode app's sign-in (`refresh` then holds `"source": "zcode"`).
+the ZCode app's sign-in (`refresh` then holds `"source": "zcode"`, and
+`osKey`, ZCode 3.18's key as the keychain gave it when the sign-in was
+added).
 
 ## How requests are routed
 
@@ -240,7 +302,12 @@ one of the three has been read to its end (or its agent went away), and
 is not sent to be refused. That covers what magpie's queue cannot see —
 a `maxConcurrency` raised past three, two magpie providers on one ZCode
 account, an older host. A request that has waited two minutes is answered
-here with a 429 that says it was not sent and why. Free first skips the
+here with a 429 that says it was not sent and why. Since 0.1.71 it also
+says what it waited behind, as the gate saw it then: how many of the
+account's requests held its slots and how long the oldest had been in
+flight, how many more were waiting, and, when the account is narrowed
+(below), for how much longer and why; a request that had been sent and
+refused before its wait says so (plugins#1572). Free first skips the
 gift while its account's gate is full, so the plain model goes to the
 coding plan rather than queueing.
 
@@ -328,6 +395,17 @@ allowances can't be read as one. The model comes first because magpie's
 ring and account row cut a long name short: "ZCODE GLOBAL BUI…" (the
 Start Plan claimed on 10-29) said neither (#504).
 
+**A read the vendor refuses for want of a coding plan.** Z.ai answers the
+usage read of a key whose account has none with `当前用户不存在coding plan`,
+in a 200 that carries a code of its own or by HTTP's own refusal. Such a
+card's error says NO_PLAN_KEY, as a card that reads no plan does. For a
+sign-in with no ZCode session it says too how the gift plans are to be had
+again: for the app's own sign-in, added before ZCode 3.18 locked its
+credentials and left with the key it saved, to add ZCode app's sign-in
+again to follow ZCode. The set-aside line a card that read carries
+(GIFT_SIGN_IN) could not say it here: magpie hides a card's windows behind
+an error, and the card showed the vendor's words alone (since 0.1.80).
+
 **Gift plans that start later.** A plan on the balance whose `starts_at`
 is still to come (a Start Plan taking effect at 23:00 today) serves
 nothing yet: no request goes to it and its buckets don't count. The card
@@ -379,20 +457,22 @@ polling with the feed alone, and the feed is gated on the client's
 version, so the plugin asks as the current client (3.17.2) sends — and
 posts each plan the feed offers to
 `POST /api/v1/zcode-plan/billing/claim` (`{"plan_id": …}`) with the
-account's ZCode session, as the app does. An answer of nothing to claim
-carries an `until` half an hour out, so magpie's loop asks again then,
-and again, all day while the feed names no plan — one GET, nothing
-posted: ZCode drops plans into the feed on its own schedule (a weekend
-banner starting at 19:00 Beijing, say), and one that arrives
-after the day's ask used to sit unclaimed past its short life. The
-other answers stand for the day — but an *ineligible* (code 1004, below)
-is read again in half an hour, as an inactive is: a claimed plan leaves
-the feed, so
-asking again half an hour later would find nothing and flip the card
-from "Checked in today" to "No check-in event now"; a captcha plan
-re-asked makes ZCode demand its captcha again; a done plan re-asked
-posts a claim ZCode already answered. So a second plan the same day,
-after one was claimed, is seen the next day. The answer is judged by
+account's ZCode session, as the app does. ZCode drops plans into the
+feed on its own schedule through the day (a weekend banner starting at
+19:00 Beijing, and another at 19:30, say), and one that arrives after the
+day's ask used to sit unclaimed past its short life. So an answer of
+nothing to claim, a claim, a done and an ineligible each carry an
+`until` half an hour out, and magpie's loop asks again then, all day —
+one GET of the feed each time. A recheck posts only plans the account
+has no answer for yet that day: a plan claimed, answered 1003 or held
+for the captcha is never posted again, so its captcha is not asked for
+again and no claim ZCode already answered is repeated. With nothing new
+after the day's claim, the answer is *done*: the card keeps "Checked in
+today" rather than "No check-in event now" (a claimed plan leaves the
+feed). An ineligible (code 1004, below) is posted again on the next
+recheck, as it may be offered later. The day's answers live in memory
+and end with the Beijing day: after a magpie restart, a plan still in
+the feed is posted once more and answers 1003, *done*. The answer is judged by
 the body's code, not the HTTP status:
 
 - nothing listed: *inactive* (ZCode answers an account with nothing to
@@ -479,7 +559,12 @@ model leaves the config's list standing.
 A gift plan's models appear again as `<model>-Trial` entries, so a
 request can spend the gift's quota on purpose. A trial entry is listed
 while any live bucket serves its model, spent buckets included (a spent
-entry answers 429 rather than vanishing mid-session).
+entry answers 429 rather than vanishing mid-session). Since 0.1.80 a trial
+entry is spelled as ZCode's config spells the model, not only as this
+plugin's own table does: a model ZCode added since the table was written
+(GLM-5.4) goes by the catalog's spelling (GLM-5.4-Trial), where a bucket's
+lowercased name went as it came (glm-5.4-Trial). With ZCode's config out of
+reach the bucket's spelling is still all there is.
 
 Two plans can give one model (ZCode Trust Build and the Start Plan both
 give GLM-5.3-Flash). The server picks the bucket, so the usage card

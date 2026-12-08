@@ -2,8 +2,9 @@ import { test, expect } from "bun:test"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { App, Page, copies, portIn } from "./cdp.mjs"
-import { Doubao, NEW_TASK, CLOUD, MENU, LIST, SEND, READ, STATE, MODELS, EFFORT, idFor, tableFrom, listOf, lookup, effortFor, rateIn, APPS, binary, choose, dataDir, installedAt, hintsWin, hintsMac, owns, isChat, usageOf, QUOTA, quotaOf, rateOf } from "./doubao.mjs"
+import vm from "node:vm"
+import { App, Page, copies, portIn, bundleOf } from "./cdp.mjs"
+import { Doubao, NEW_TASK, CLOUD, MENU, LIST, SEND, READ, STOP, ACTS, local, RUNTIME, STATE, MODELS, EFFORT, spentNotice, maySpend, backAt, idFor, tableFrom, listOf, lookup, effortFor, rateIn, APPS, binary, choose, dataDir, installedAt, hintsWin, hintsMac, owns, isChat, usageOf, QUOTA, quotaOf, OWN_QUERY, rateOf, LANDING, CHECKIN, REPORT, DETAIL, CHECKIN_GROUP, signinOf, checkinOf, drawPrompt, ratioOf, IMAGES_MAX } from "./doubao.mjs"
 import { Streamer, sse, completion } from "./openai.mjs"
 import { flatten, parse, heldFrom } from "./prompt.mjs"
 import { _internal as I } from "./index.mjs"
@@ -298,7 +299,7 @@ test("models.json is read first, and discover rewrites it", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-models-"))
   const file = path.join(dir, "models.json")
   fs.writeFileSync(file, JSON.stringify({
-    v: 2,
+    v: 3,
     at: Date.now(),
     models: { auto: MODELS.auto, "glm-5.3": { label: "GLM 5.3", name: "GLM 5.3" } },
   }))
@@ -317,7 +318,7 @@ test("models.json is read first, and discover rewrites it", async () => {
 test("ask picks a model that only the menu knows about", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-models-"))
   fs.writeFileSync(path.join(dir, "models.json"), JSON.stringify({
-    v: 2,
+    v: 3,
     at: Date.now(),
     models: { auto: MODELS.auto, "glm-5.3": { label: "GLM 5.3", name: "GLM 5.3" } },
   }))
@@ -331,12 +332,14 @@ test("ask picks a model that only the menu knows about", async () => {
 function fakePage(reads, { signedIn = true, steps = {} } = {}) {
   const calls = []
   const keys = []
-  return {
+  const page = {
     calls,
     keys,
+    stops: 0,
     closed: false,
     async eval(expr) {
       calls.push(expr)
+      if (expr === STOP) { page.stops++; return steps.stop ?? "" }
       if (expr === STATE) return { signedIn, name: "yetone", sends: 0 }
       if (expr === NEW_TASK) return steps.newTask ?? ""
       if (expr === CLOUD) return steps.cloud ?? ""
@@ -353,6 +356,7 @@ function fakePage(reads, { signedIn = true, steps = {} } = {}) {
     async key(k) { keys.push(k) },
     async call(method, params) { calls.push(method); return steps.call?.(method, params) ?? {} },
   }
+  return page
 }
 
 const fakeApp = { start: async () => 1 }
@@ -414,7 +418,240 @@ test("an aborted ask stops", async () => {
   await expect(p).rejects.toBeDefined()
 })
 
+// ---- text only: Doubao's agent never acts for the client ----
+
+test("an agent that starts acting is stopped at once, and none of its words are the answer", async () => {
+  const page = fakePage([
+    { sends: 1, reply: true, acts: [], mode: "云电脑", text: "好的，我来", reasoning: "", finished: false },
+    { sends: 1, reply: true, acts: ["操作文件"], mode: "云电脑", text: "好的，我来改 src/app.ts", reasoning: "", finished: false },
+    { sends: 1, reply: true, acts: ["操作文件"], mode: "云电脑", text: "已改好", reasoning: "", finished: true, reason: "succeed" },
+  ])
+  const d = new Doubao({ app: fakeApp, openPage: async () => page, poll: 1 })
+  const err = await d.ask("x").catch((e) => e)
+  expect(err).toMatchObject({ code: "doubao_acted", status: 502 })
+  expect(err.message).toContain("操作文件")
+  expect(page.stops).toBe(1)
+  // stopped on the read that saw it, not after the task ran to its end
+  expect(page.calls.filter((c) => c === READ).length).toBe(2)
+})
+
+test("a task that leaves 云电脑 for this computer is stopped too", async () => {
+  // no message says where the task runs: the button's label, once it has
+  // stayed off the cloud for settle
+  for (const mode of ["本地电脑", "Mac"]) {
+    const page = fakePage([{ sends: 1, reply: true, acts: [], mode, text: "已切回 Mac 环境", reasoning: "", finished: false }])
+    const d = new Doubao({ app: fakeApp, openPage: async () => page, poll: 1, idle: 200, settle: 5 })
+    await expect(d.ask("x")).rejects.toMatchObject({ code: "doubao_acted" })
+    expect(page.stops).toBe(1)
+  }
+  expect(local("云电脑")).toBe(false)
+  expect(local("")).toBe(false)
+})
+
+// #1908 (CaFeeling): Seedream ran on 云电脑 (the app's log: computer_type
+// "cloud", is_local_computer_on 0) while the mode button read 本地电脑 for a
+// moment, and the plugin stopped the task at its first read, before the send
+// was even seen: Doubao drew and charged, magpie answered 502 doubao_acted.
+
+test("a task whose messages say 云电脑 is followed to its picture, whatever the mode button reads (#1908)", async () => {
+  const url = "https://p3-flow-imagex-sign.byteimg.com/tos-cn-i-a9rns2rl98/1a2b3c.png~tplv-a9rns2rl98-image.png"
+  const page = fakePage([
+    // the issue's own read: before the send is seen
+    { mode: "本地电脑", acts: [], images: [], sends: 0 },
+    { sends: 1, reply: false, acts: [], mode: "本地电脑", runtime: "cloud", images: [], refused: 0 },
+    { ...drew([], { finished: false, text: "" }), mode: "本地电脑", runtime: "cloud" },
+    { ...drew([], { finished: false, text: "" }), mode: "本地电脑", runtime: "cloud" },
+    { ...drew([url]), mode: "本地电脑", runtime: "cloud" },
+  ])
+  // settle is 1ms: the label stays 本地电脑 well past it, and the
+  // messages still decide
+  const d = new Doubao({ app: fakeApp, openPage: async () => page, poll: 2, settle: 1 })
+  const r = await d.draw({ prompt: "生成点的图片" })
+  expect(r.images).toEqual([url])
+  expect(page.stops).toBe(0)
+})
+
+test("a message that says 本地电脑 stops the task at once, whatever the mode button reads", async () => {
+  const page = fakePage([{ sends: 1, reply: true, acts: [], mode: "云电脑", runtime: "local", text: "已切回 Mac 环境", reasoning: "", finished: false }])
+  const d = new Doubao({ app: fakeApp, openPage: async () => page, poll: 1, idle: 200 })
+  const err = await d.ask("x").catch((e) => e)
+  expect(err).toMatchObject({ code: "doubao_acted", status: 502 })
+  expect(err.message).toContain("切到了本地电脑")
+  expect(page.stops).toBe(1)
+  expect(page.calls.filter((c) => c === READ).length).toBe(1)
+})
+
+test("with no message saying, a mode button that reads 本地电脑 for a moment is waited out, before the send and after it", async () => {
+  // before the send the label never counts: four reads, at least 80ms,
+  // outlast settle's 50ms; after it, one read is less than settle
+  const before = { mode: "本地电脑", acts: [], images: [], sends: 0 }
+  const page = fakePage([
+    before, before, before, before,
+    { sends: 1, reply: false, acts: [], mode: "本地电脑", images: [] },
+    { sends: 1, reply: false, acts: [], mode: "本地电脑", images: [] },
+    { sends: 1, reply: true, acts: [], mode: "云电脑", text: "Hello", reasoning: "", finished: true, reason: "succeed" },
+  ])
+  const d = new Doubao({ app: fakeApp, openPage: async () => page, poll: 20, settle: 50 })
+  expect((await d.ask("x")).text).toBe("Hello")
+  expect(page.stops).toBe(0)
+})
+
+test("a text reply is answered and its finished task is not stopped", async () => {
+  const page = fakePage([{ sends: 1, reply: true, acts: [], mode: "云电脑", text: "Hello", reasoning: "", finished: true, reason: "succeed" }])
+  const d = new Doubao({ app: fakeApp, openPage: async () => page, poll: 1 })
+  expect((await d.ask("x")).text).toBe("Hello")
+  expect(page.stops).toBe(0)
+})
+
+test("an ask that ends before the reply did stops Doubao's task: aborted, or timed out", async () => {
+  const running = () => fakePage([{ sends: 1, reply: true, acts: [], mode: "云电脑", text: "a", reasoning: "", finished: false }])
+  const page = running()
+  const d = new Doubao({ app: fakeApp, openPage: async () => page, poll: 2 })
+  const ac = new AbortController()
+  const p = d.ask("x", { signal: ac.signal })
+  setTimeout(() => ac.abort(), 20)
+  await expect(p).rejects.toBeDefined()
+  expect(page.stops).toBe(1)
+  const idle = running()
+  await expect(new Doubao({ app: fakeApp, openPage: async () => idle, poll: 1, idle: 20 }).ask("x")).rejects.toMatchObject({ code: "doubao_timeout" })
+  expect(idle.stops).toBe(1)
+})
+
+test("the plugin answers an agent that acts with an error, whole and streamed, never a 200", async () => {
+  const acting = () => fakePage([{ sends: 1, reply: true, acts: ["运行代码"], mode: "云电脑", text: "我来运行", reasoning: "", finished: false }])
+  const d = new Doubao({ app: fakeApp, openPage: async () => acting(), poll: 1 })
+  const p = I.createPlugin({ doubao: d, newId: ids })
+  const loader = await p.auth.loader(async () => ({}))
+  const whole = await loader.fetch(req({ model: "auto", messages: [{ role: "user", content: "fix the bug" }] }))
+  expect(whole.status).toBe(502)
+  expect((await whole.json()).error.type).toBe("doubao_acted")
+  const streamed = await loader.fetch(req({ model: "auto", stream: true, messages: [{ role: "user", content: "fix the bug" }] }))
+  const body = await streamed.text()
+  expect(streamed.status === 502 || body.includes("doubao_acted")).toBe(true)
+  expect(body).not.toContain("我来运行")
+})
+
+// fakeDom is a page's document as READ and STOP read it: receive_message
+// elements carrying their message on a React fiber, and the mode button.
+function fakeDom({ messages = [], mode = "云电脑", sends = 1, sent = [], buttons = [], dialog = [] }) {
+  const pressed = []
+  const el = (props) => ({ ...props, dispatchEvent(e) { if (e.type === "click") pressed.push(props.name) }, getAttribute: (k) => (k === "class" ? props.cls ?? "" : null) })
+  const fiber = (m) => ({ __reactFiber$x: { memoizedProps: {}, return: { memoizedProps: { message: m } } } })
+  const received = messages.map((m) => el({ name: "reply", ...fiber(m) }))
+  const modeButton = mode == null ? null : el({ name: "mode", innerText: mode })
+  const all = {
+    "[data-testid=send_message]": Array.from({ length: Math.max(sends, sent.length) }, (_, i) => el({ name: "sent", ...(sent[i] ? fiber(sent[i]) : {}) })),
+    "[data-testid=receive_message]": received,
+    "[data-testid=chat_input_action_mode]": modeButton ? [modeButton] : [],
+    "[data-testid=chat_input_local_break_button]": buttons.filter((b) => b.name === "break").map(el),
+    "[data-testid=stop_generate]": buttons.filter((b) => b.name === "stop").map(el),
+    "[role=dialog] button, [role=alertdialog] button": dialog.map((t) => el({ name: t, innerText: t })),
+  }
+  const document = { querySelectorAll: (s) => all[s] ?? [], querySelector: (s) => (all[s] ?? [])[0] ?? null, body: {} }
+  class MouseEvent { constructor(type) { this.type = type } }
+  const run = (expr) => vm.runInNewContext(expr, { document, window: {}, MouseEvent, PointerEvent: MouseEvent, setTimeout, Promise, JSON, String, Object, Set, Array, location: { href: "" }, performance: { getEntriesByType: () => [] }, localStorage: { getItem: () => null } })
+  return { run, pressed }
+}
+
+const textBlock = (text, extra = {}) => ({ block_type: 10000, block_id: "t" + text, content: { text_block: { text } }, ...extra })
+
+test("READ names what the agent did, from every reply of the task, and reads the mode", async () => {
+  const quiet = fakeDom({ messages: [{ message_id: 1, content_blocks_v2: [textBlock("Hello")], ext: { is_finish: "1" } }] })
+  expect(await quiet.run(READ)).toMatchObject({ text: "Hello", acts: [], mode: "云电脑", finished: true })
+  const acting = fakeDom({
+    mode: "本地电脑",
+    messages: [
+      { message_id: 1, content_blocks_v2: [{ block_type: 10019, block_id: "f", content: {} }, { block_type: 10087, block_id: "d", content: {} }], ext: {} },
+      { message_id: 2, content_blocks_v2: [textBlock("已改好"), { block_type: 10024, block_id: "g", content: {} }, { block_type: 10019, block_id: "f2", content: {} }], ext: {} },
+    ],
+  })
+  const r = await acting.run(READ)
+  expect(r.acts).toEqual([ACTS[10019], ACTS[10087], ACTS[10024]])
+  expect(r.mode).toBe("本地电脑")
+  expect(local(r.mode)).toBe(true)
+  // web search only reads, and thinking is reasoning
+  const searching = fakeDom({ messages: [{ message_id: 1, content_blocks_v2: [{ block_type: 10004, block_id: "q", content: {} }, { block_type: 10040, block_id: "k", content: {} }, textBlock("hm", { parent_id: "k" })], ext: {} }] })
+  expect(await searching.run(READ)).toMatchObject({ acts: [], reasoning: "hm" })
+  // before any reply: still what the mode is
+  expect(await fakeDom({ messages: [], mode: "本地电脑", sends: 0 }).run(READ)).toMatchObject({ reply: false, acts: [], mode: "本地电脑" })
+})
+
+// A task's messages carry where it runs as the app's own
+// ext.general_task_param, a JSON string whose runtime_type is the app's
+// RuntimeType (1 Cloud_VM, 2 Local_PC, 3 Cloud_Host); the app reports
+// is_local_computer_on "1" for Local_PC alone. Shapes from Doubao 2.38.20's
+// page JS (hot_update_biz.pak 1.0.11.11), not captured from a real task.
+const taskParam = (runtime_type) => JSON.stringify({ runtime_type, agent_task_param: {}, client_option: {} })
+
+test("READ says where the task runs from its messages, not from the mode button (#1908)", async () => {
+  // the issue's case: the sent message is on 云电脑, the button reads 本地电脑
+  const sent = { message_id: "", local_message_id: "l1", content_blocks_v2: [textBlock("生成点的图片")], ext: { general_task_param: taskParam(1) } }
+  expect(await fakeDom({ sent: [sent], mode: "本地电脑" }).run(READ)).toMatchObject({ reply: false, mode: "本地电脑", runtime: "cloud" })
+  // a reply that says this computer is this computer, even beside a cloud one
+  const reply = (rt) => ({ message_id: 2, content_blocks_v2: [textBlock("已切回 Mac 环境")], ext: { general_task_param: taskParam(rt) } })
+  expect(await fakeDom({ sent: [sent], messages: [reply(2)] }).run(READ)).toMatchObject({ reply: true, mode: "云电脑", runtime: "local" })
+  expect(await fakeDom({ sent: [sent], messages: [reply(3)], mode: "本地电脑" }).run(READ)).toMatchObject({ runtime: "cloud" })
+  // nothing says: none set, none parsed, or no message on the element
+  const bare = { message_id: 3, content_blocks_v2: [textBlock("hi")], ext: { general_task_param: "{" } }
+  expect(await fakeDom({ messages: [bare, { ...bare, ext: {} }, { ...bare, ext: { general_task_param: taskParam(0) } }] }).run(READ)).toMatchObject({ runtime: "" })
+  expect(await fakeDom({ messages: [], sends: 1 }).run(READ)).toMatchObject({ runtime: "" })
+  expect(RUNTIME).toEqual({ 1: "cloud", 2: "local", 3: "cloud" })
+})
+
+// fakeModeDom is the mode button and its menu as CLOUD presses them. The
+// button reads labels in turn (the last one kept) until 云电脑 is picked in
+// its menu; the first lost presses of the button open nothing, as a press
+// on a button the page is replacing.
+function fakeModeDom({ labels, lost = 0 }) {
+  let reads = 0, open = false, presses = 0, picked = false
+  const button = { get innerText() { return picked ? "云电脑" : labels[Math.min(reads++, labels.length - 1)] }, dispatchEvent(e) { if (e.type === "pointerdown" && ++presses > lost) open = true } }
+  const item = (t) => ({ innerText: t, dispatchEvent(e) { if (e.type === "pointerdown" && open && t === "云电脑") { picked = true; open = false } } })
+  const items = [item("本地电脑"), item("云电脑")]
+  const all = { "[data-testid=chat_input_action_mode]": [button], "[role=menuitem]": items }
+  const document = { querySelectorAll: (s) => (s === "[role=menuitem]" && !open ? [] : all[s] ?? []), querySelector: (s) => (s === "[role=menuitem]" && !open ? null : (all[s] ?? [])[0] ?? null), body: {} }
+  class MouseEvent { constructor(type) { this.type = type } }
+  const run = (expr) => vm.runInNewContext(expr, { document, window: {}, MouseEvent, PointerEvent: MouseEvent, setTimeout, Promise, JSON, String, Object, Set, Array, location: { href: "" }, performance: { getEntriesByType: () => [] }, localStorage: { getItem: () => null } })
+  return { run, presses: () => presses, picked: () => picked }
+}
+
+test("CLOUD reads the mode button once it settles: a new task's stale 云电脑 is not taken for its own (#1908)", async () => {
+  const stale = fakeModeDom({ labels: ["云电脑", "本地电脑"] })
+  expect(await stale.run(CLOUD)).toBe("")
+  expect(stale.picked()).toBe(true)
+  // a task already on 云电脑 is left alone
+  const there = fakeModeDom({ labels: ["云电脑"] })
+  expect(await there.run(CLOUD)).toBe("")
+  expect(there.presses()).toBe(0)
+})
+
+test("CLOUD presses the mode button again when its menu didn't open (#1908: no 云电脑 in the mode menu)", async () => {
+  const dom = fakeModeDom({ labels: ["本地电脑"], lost: 1 })
+  expect(await dom.run(CLOUD)).toBe("")
+  expect(dom.presses()).toBe(2)
+  expect(dom.picked()).toBe(true)
+})
+
+test("STOP presses the break button a running task shows, the reply's 停止 else, and confirms", async () => {
+  const running = fakeDom({ buttons: [{ name: "break", cls: "break-btn !hidden" }, { name: "break", cls: "break-btn" }], dialog: ["取消", "停止"] })
+  expect(await running.run(STOP)).toBe("")
+  expect(running.pressed).toEqual(["break", "停止"])
+  const reply = fakeDom({ buttons: [{ name: "break", cls: "break-btn !hidden" }, { name: "stop" }] })
+  expect(await reply.run(STOP)).toBe("")
+  expect(reply.pressed).toEqual(["stop"])
+  expect(await fakeDom({}).run(STOP)).toBe("no stop button")
+})
+
 // ---- cdp ----
+
+// openChild is what spawn returns for /usr/bin/open in these tests: it
+// reports the exit status open would, and the stderr it printed. hang is an
+// open that never closes (a launch waiting on Gatekeeper's prompt).
+const openChild = ({ code = 0, signal = null, err = "", hang = false } = {}) => ({
+  stderr: { on: (ev, cb) => { if (ev === "data" && err) queueMicrotask(() => cb(err)) } },
+  once: (ev, cb) => { if (!hang && ev === "close") queueMicrotask(() => cb(code, signal)) },
+  removeListener() {},
+  unref() {},
+})
 
 test("App reuses its own running app and never drives a port someone else took", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
@@ -438,6 +675,215 @@ test("App reuses its own running app and never drives a port someone else took",
     expect(port).not.toBe(4567)
     expect(spawned[0][1]).toEqual([`--remote-debugging-port=${port}`, `--user-data-dir=${path.join(dir, "profile")}`])
     expect(fs.readFileSync(path.join(dir, "port"), "utf8")).toBe(String(port))
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("bundleOf gives the innermost .app a binary lives in", () => {
+  expect(bundleOf("/Applications/Doubao.app/Contents/Helpers/Doubao Browser.app/Contents/MacOS/Doubao Browser"))
+    .toBe("/Applications/Doubao.app/Contents/Helpers/Doubao Browser.app")
+  expect(bundleOf("/Applications/Doubao.app/Contents/MacOS/Doubao")).toBe("/Applications/Doubao.app")
+  expect(bundleOf("/usr/local/bin/tool")).toBe("")
+  // a folder named *.app is not a bundle unless it has Contents/MacOS
+  expect(bundleOf("/tmp/not-a-bundle.app/bin/tool")).toBe("")
+})
+
+function macBundleFixture(dir) {
+  // App recognizes bundles by their macOS path separators, even on a Windows test host.
+  const bundle = path.join(dir, "Doubao.app").split(path.sep).join("/")
+  const bin = `${bundle}/Contents/MacOS/Doubao`
+  fs.mkdirSync(path.dirname(bin), { recursive: true })
+  fs.writeFileSync(bin, "")
+  return { bundle, bin }
+}
+
+// Started directly, a macOS app is attributed to the process that started
+// it (magpie) in TCC, so the app sees its 辅助功能 grant as missing. It is
+// started through LaunchServices instead, which makes it its own subject.
+test("App starts a macOS bundle through LaunchServices, with the profile and port as its arguments", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
+  try {
+    const { bundle, bin } = macBundleFixture(dir)
+    const spawned = []
+    const app = new App({
+      binary: bin,
+      dataDir: dir,
+      owns,
+      platform: "darwin",
+      others: () => [],
+      spawn: (...a) => { spawned.push(a); return openChild() },
+      fetchImpl: async () => Response.json([{ type: "page", url: "doubao://doubao-chat/chat" }]),
+    })
+    const port = await app.start({ timeout: 2000 })
+    expect(spawned[0][0]).toBe("/usr/bin/open")
+    expect(spawned[0][1]).toEqual([
+      "-n", "-a", bundle,
+      "--args", `--remote-debugging-port=${port}`, `--user-data-dir=${path.join(dir, "profile")}`,
+    ])
+    expect(fs.readFileSync(path.join(dir, "port"), "utf8")).toBe(String(port))
+    expect(fs.readFileSync(path.join(dir, "launched"), "utf8")).toBe(`open ${port}`)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// A copy started by an older version, or by another program, is attributed
+// to that program in TCC: its 辅助功能 stays off, so it is never reused.
+test("App refuses a macOS copy it did not start through LaunchServices", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
+  try {
+    const { bin } = macBundleFixture(dir)
+    fs.writeFileSync(path.join(dir, "port"), "4567")
+    const spawned = []
+    const mk = (launched) => {
+      if (launched == null) fs.rmSync(path.join(dir, "launched"), { force: true })
+      else fs.writeFileSync(path.join(dir, "launched"), launched)
+      return new App({
+        binary: bin, dataDir: dir, owns, platform: "darwin", others: () => [],
+        spawn: (...a) => { spawned.push(a); return { unref() {} } },
+        fetchImpl: async () => Response.json([{ type: "page", url: "doubao://doubao-chat/chat" }]),
+      })
+    }
+    // the marker names another port: the copy answering now is another one
+    await expect(mk("open 9999").start({ timeout: 2000 })).rejects.toMatchObject({ code: "app_stale" })
+    // a marker from before ports were kept says nothing about this copy
+    await expect(mk("open").start({ timeout: 2000 })).rejects.toMatchObject({ code: "app_stale" })
+    await expect(mk("spawn 4567").start({ timeout: 2000 })).rejects.toMatchObject({ code: "app_stale" })
+    // no marker at all: not this version's copy
+    await expect(mk(null).start({ timeout: 2000 })).rejects.toMatchObject({ code: "app_stale" })
+    expect(spawned.length).toBe(0)
+    // the marker naming this copy's port: ours, reused
+    expect(await mk("open 4567").start({ timeout: 2000 })).toBe(4567)
+    expect(spawned.length).toBe(0)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// open refuses the bundle itself (damaged, quarantined, no GUI session) and
+// says why; waiting on the debugging port would only report a timeout.
+test("App reports open's refusal at once instead of timing out", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
+  try {
+    const { bin } = macBundleFixture(dir)
+    const app = new App({
+      binary: bin, dataDir: dir, owns, platform: "darwin", others: () => [],
+      spawn: () => openChild({ code: 1, err: "The application cannot be opened for an unexpected reason." }),
+      fetchImpl: async () => { throw Error("refused") },
+    })
+    const started = Date.now()
+    const err = await app.start({ timeout: 5000 }).catch((e) => e)
+    expect(err).toMatchObject({ code: "app_launch_failed" })
+    expect(err.message).toContain("cannot be opened")
+    expect(Date.now() - started).toBeLessThan(1000)
+    expect(fs.existsSync(path.join(dir, "launched"))).toBe(false)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// A copy found through ps on this profile has no port file to check: its
+// marker is what says whether this version started it through
+// LaunchServices.
+test("App refuses its own profile's copy when the marker does not name it", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
+  try {
+    const { bin } = macBundleFixture(dir)
+    const own = `${bin} --remote-debugging-port=4321 --user-data-dir=${path.join(dir, "profile")}`
+    const spawned = []
+    const mk = (launched) => {
+      if (launched == null) fs.rmSync(path.join(dir, "launched"), { force: true })
+      else fs.writeFileSync(path.join(dir, "launched"), launched)
+      return new App({
+        binary: bin, dataDir: dir, owns, platform: "darwin",
+        others: () => [own],
+        spawn: (...a) => { spawned.push(a); return openChild() },
+        fetchImpl: async () => Response.json([{ type: "page", url: "doubao://doubao-chat/chat" }]),
+      })
+    }
+    await expect(mk(null).start({ timeout: 2000 })).rejects.toMatchObject({ code: "app_stale" })
+    await expect(mk("spawn 4321").start({ timeout: 2000 })).rejects.toMatchObject({ code: "app_stale" })
+    await expect(mk("open 9999").start({ timeout: 2000 })).rejects.toMatchObject({ code: "app_stale" })
+    expect(spawned.length).toBe(0)
+    // the marker naming this copy's port: ours, waited for
+    expect(await mk("open 4321").start({ timeout: 2000 })).toBe(4321)
+    expect(spawned.length).toBe(0)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("App starts a bundle's binary directly where LaunchServices is not there", async () => {
+  for (const platform of ["linux", "win32"]) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
+    try {
+      const bin = path.join(dir, "Doubao.app", "Contents", "MacOS", "Doubao")
+      fs.mkdirSync(path.dirname(bin), { recursive: true })
+      fs.writeFileSync(bin, "")
+      fs.writeFileSync(path.join(dir, "port"), "4567")
+      const spawned = []
+      const mk = (pages) =>
+        new App({
+          binary: bin, dataDir: dir, owns, platform, others: () => [],
+          spawn: (...a) => { spawned.push(a); return openChild() },
+          fetchImpl: async () => Response.json(pages),
+        })
+      // a copy already up is reused, with no marker to check
+      expect(await mk([{ type: "page", url: "doubao://doubao-chat/chat" }]).start({ timeout: 2000 })).toBe(4567)
+      expect(spawned.length).toBe(0)
+      // and a start runs the binary itself, not open
+      fs.rmSync(path.join(dir, "port"), { force: true })
+      const port = await mk([{ type: "page", url: "doubao://doubao-chat/chat" }]).start({ timeout: 2000 })
+      expect(spawned[0][0]).toBe(bin)
+      expect(spawned[0][1]).toEqual([`--remote-debugging-port=${port}`, `--user-data-dir=${path.join(dir, "profile")}`])
+      expect(fs.readFileSync(path.join(dir, "launched"), "utf8")).toBe(`spawn ${port}`)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }
+})
+
+// open may still be running when the deadline passes (a launch waiting on
+// Gatekeeper's first-launch prompt). start fails within its timeout, and
+// the marker stays: the copy can still come up on the port, and without it
+// the next start would refuse the plugin's own window as app_stale.
+test("App binds a macOS start's open by the timeout", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
+  try {
+    const { bin } = macBundleFixture(dir)
+    const app = new App({
+      binary: bin, dataDir: dir, owns, platform: "darwin", others: () => [],
+      spawn: () => openChild({ hang: true }),
+      fetchImpl: async () => { throw Error("refused") },
+    })
+    const started = Date.now()
+    const err = await app.start({ timeout: 1000 }).catch((e) => e)
+    expect(err).toMatchObject({ code: "app_start_timeout" })
+    expect(Date.now() - started).toBeLessThan(2000)
+    expect(fs.readFileSync(path.join(dir, "launched"), "utf8")).toMatch(/^open \d+$/)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("App stops a macOS start's open when the signal aborts", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dw-"))
+  try {
+    const { bin } = macBundleFixture(dir)
+    const ac = new AbortController()
+    const app = new App({
+      binary: bin, dataDir: dir, owns, platform: "darwin", others: () => [],
+      spawn: () => openChild({ hang: true }),
+      fetchImpl: async () => { throw Error("refused") },
+    })
+    const started = Date.now()
+    setTimeout(() => ac.abort(), 50)
+    const err = await app.start({ timeout: 10000, signal: ac.signal }).catch((e) => e)
+    expect(err?.name).toBe("AbortError")
+    expect(Date.now() - started).toBeLessThan(1000)
+    // still maybe on its way up: marked as this version's
+    expect(fs.readFileSync(path.join(dir, "launched"), "utf8")).toMatch(/^open \d+$/)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
@@ -570,7 +1016,7 @@ test("the plugin serves chat completions through Doubao, whole and streamed", as
   const p = I.createPlugin({ doubao, newId: ids })
   const cfg = {}
   await p.config(cfg)
-  expect(Object.keys(cfg.provider["doubao-work"].models)).toEqual(["auto", "doubao-2.1-lite", "doubao-2.1-pro"])
+  expect(Object.keys(cfg.provider["doubao-work"].models)).toEqual(["auto", "doubao-2.1-lite", "doubao-2.1-pro", "seedream"])
   for (const m of Object.values(cfg.provider["doubao-work"].models)) {
     expect(m.name).not.toContain("豆包工作")
     expect(m.modalities.input).toEqual(["text"])
@@ -592,13 +1038,13 @@ test("the plugin lists the models models.json has, not only the built-in ones", 
   const p = I.createPlugin({ doubao: { modelList: () => table, ask: async () => ({ text: "ok", reasoning: "" }) } })
   const cfg = {}
   await p.config(cfg)
-  expect(Object.keys(cfg.provider["doubao-work"].models)).toEqual(["auto", "glm-5.3"])
+  expect(Object.keys(cfg.provider["doubao-work"].models)).toEqual(["auto", "glm-5.3", "seedream"])
   // a model the user declared keeps their settings
   const own = { provider: { "doubao-work": { models: { "glm-5.3": { name: "mine", limit: { context: 1000, output: 10 } } } } } }
   await p.config(own)
   expect(own.provider["doubao-work"].models["glm-5.3"].name).toBe("mine")
   expect(own.provider["doubao-work"].models.auto.name).toBe("自动")
-  expect(Object.keys(await p.provider.models({}, {}))).toEqual(["auto", "glm-5.3"])
+  expect(Object.keys(await p.provider.models({}, {}))).toEqual(["auto", "glm-5.3", "seedream"])
   const loader = await p.auth.loader(async () => ({}))
   expect((await loader.fetch(req({ model: "glm-5.3", messages: [{ role: "user", content: "hi" }] }))).status).toBe(200)
   expect((await loader.fetch(req({ model: "gpt-9", messages: [] }))).status).toBe(404)
@@ -614,6 +1060,14 @@ test("the plugin passes a sign-out on for re-sign-in and other failures as HTTP 
   const rb = await busy.fetch(req({ model: "auto", messages: [] }))
   expect(rb.status).toBe(503)
   expect((await rb.json()).error.message).toContain("退出豆包")
+  // a copy this version did not start: its TCC subject is unknown, so say
+  // to quit it (⌘Q) instead of passing the bare message on
+  const stale = await fail(Object.assign(Error("stale"), { code: "app_stale" })).auth.loader(async () => ({}))
+  const rs = await stale.fetch(req({ model: "auto", messages: [] }))
+  expect(rs.status).toBe(503)
+  const sm = (await rs.json()).error.message
+  expect(sm).toContain("不是本版本启动的")
+  expect(sm).toContain("⌘Q")
   const paid = await fail(Object.assign(Error("upgrade"), { code: "doubao_upgrade", status: 403 })).auth.loader(async () => ({}))
   const r = await paid.fetch(req({ model: "auto", messages: [] }))
   expect(r.status).toBe(403)
@@ -631,6 +1085,14 @@ test("sign-in waits for the Doubao window's account", async () => {
   const b = await (await busy.auth.methods[0].authorize()).callback()
   expect(b.type).toBe("failed")
   expect(b.error).toContain("退出豆包工作")
+  // a window this version did not start is said as such, not as a failure
+  // to open the app
+  const stale = I.createPlugin({ pick: mac, doubao: { waitSignedIn: async () => { throw Object.assign(Error("stale"), { code: "app_stale" }) } } })
+  const st = await (await stale.auth.methods[0].authorize()).callback()
+  expect(st.type).toBe("failed")
+  expect(st.error).toContain("不是本版本启动的")
+  expect(st.error).toContain("⌘Q")
+  expect(st.error).not.toContain("打开豆包失败")
   const gone = I.createPlugin({ pick: mac, doubao: { waitSignedIn: async () => { throw Object.assign(Error("gone"), { code: "app_missing" }) } } })
   expect(await (await gone.auth.methods[0].authorize()).callback()).toMatchObject({ type: "failed", error: "没有找到豆包工作，请先安装：https://www.doubao.com/work" })
   const linux = I.createPlugin({ pick: () => ({ app: { name: "豆包工作" }, binary: "" }), doubao: { waitSignedIn: async () => ({ signedIn: true, name: "x" }) } })
@@ -653,7 +1115,7 @@ test("a model the app added since the last read is found at once, and a made-up 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-models-"))
   // the list was read minutes ago, before Doubao added Kimi
   fs.writeFileSync(path.join(dir, "models.json"), JSON.stringify({
-    v: 2,
+    v: 3,
     at: Date.now(),
     models: { auto: MODELS.auto, "doubao-2.1-lite": MODELS["doubao-2.1-lite"] },
   }))
@@ -679,7 +1141,7 @@ test("a model the app added since the last read is found at once, and a made-up 
 
 test("a menu that can't be read leaves the model unknown, not the list emptied (#1048)", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-models-"))
-  fs.writeFileSync(path.join(dir, "models.json"), JSON.stringify({ v: 2, at: Date.now(), models: { auto: MODELS.auto } }))
+  fs.writeFileSync(path.join(dir, "models.json"), JSON.stringify({ v: 3, at: Date.now(), models: { auto: MODELS.auto } }))
   const page = fakePage([], { steps: { menu: { error: "no model menu" } } })
   const d = new Doubao({ app: { start: async () => 1, dataDir: dir }, openPage: async () => page, poll: 1 })
   expect(await d.known("kimi-k3")).toBe(false)
@@ -717,7 +1179,7 @@ test("a list never read from the menu is read when the plugin lists models, once
   const d = new Doubao({ app: { start: async () => 1, running: async () => 1, dataDir: dir }, openPage: async () => page, poll: 1 })
   const p = I.createPlugin({ doubao: d })
   const listed = await p.provider.models({}, {})
-  expect(Object.values(listed).map((m) => m.name)).toEqual(labels)
+  expect(Object.values(listed).map((m) => m.name)).toEqual([...labels, "Seedream"])
   await p.provider.models({}, {})
   expect(page.calls.filter((c) => c === MENU).length).toBe(1)
   // a menu that fails is not asked again within the minute
@@ -735,7 +1197,7 @@ test("a list never read from the menu is read when the plugin lists models, once
 
 test("picking a model from the full list presses that row in the app", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-models-"))
-  fs.writeFileSync(path.join(dir, "models.json"), JSON.stringify({ v: 2, at: Date.now(), models: tableFrom([{ label: "自动" }, { label: "Kimi K3.1 Pro 高速" }, { label: "DeepSeek V4 Pro" }]) }))
+  fs.writeFileSync(path.join(dir, "models.json"), JSON.stringify({ v: 3, at: Date.now(), models: tableFrom([{ label: "自动" }, { label: "Kimi K3.1 Pro 高速" }, { label: "DeepSeek V4 Pro" }]) }))
   const page = fakePage([{ sends: 1, reply: true, text: "ok", reasoning: "", finished: true, reason: "succeed" }])
   const d = new Doubao({ app: { start: async () => 1, dataDir: dir }, openPage: async () => page, poll: 1 })
   expect(Object.keys(d.modelList())).toEqual(["auto", "kimi-k3.1-pro-fast", "deepseek-v4-pro"])
@@ -754,13 +1216,72 @@ test("the plugin tells the plan's allowance from quota/summary instead of 暂无
   const p = I.createPlugin({ doubao: d })
   const u = await p.auth.usage(async () => ({}))
   expect(u).toEqual({ plan: "标准套餐", windows: [{ name: "额度", used: 0 }] })
-  // a window with times is named by its span and says when it resets
+  // a window with times is named by its span and says when it resets, on the
+  // ISO clock magpie's other providers and its saved quotas use
   const w = quotaOf({ body: { data: { window_limit_section: { window_limit_groups: [{ window_limits: [
     { start_time: 1000, end_time: 1000 + 5 * 3600000, used_percent: 42.5 },
     { start_time: 1000, end_time: 1000 + 7 * 86400000, used_percent: 8 }] }] } } } })
-  expect(w.windows).toEqual([{ name: "5 小时", used: 42.5, resetsAt: 1000 + 5 * 3600000 }, { name: "每周", used: 8, resetsAt: 1000 + 7 * 86400000 }])
+  expect(w.windows).toEqual([
+    { name: "5 小时", used: 42.5, resetsAt: new Date(1000 + 5 * 3600000).toISOString() },
+    { name: "每周", used: 8, resetsAt: new Date(1000 + 7 * 86400000).toISOString() }])
   // an exhausted plan reads 100%
   expect(quotaOf({ body: { data: { window_limit_section: { usage_exhausted: true, window_limit_groups: [{ window_limits: [{ used_percent: 99 }] }] } } } }).windows[0].used).toBe(100)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+// quota/summary as the app's page answered it for a free account: the plan's
+// own window_limit_section is empty and the whole allowance is the gift quota
+// of Doubao's campaigns (活动赠送额度)
+const FREE = { status: 200, body: { code: 0, data: {
+  current_subscription: { display: { product_name: "个人订阅", short_name: "免费体验" } },
+  window_limit_section: {},
+  enterprise_window_limit_section: { entitlement_count: 0, usage_exhausted: false, window_limit_groups: [] },
+  incentive_quota_section: { entitlement_count: 12, usage_exhausted: false, window_limit_groups: [{
+    feature_group: "doubao_activity_reward_quota", feature_group_name: "活动赠送额度",
+    window_limits: [{ end_time: 1796625182986, item_type: 0, less_than_one_percent: false, start_time: 0, total_amount: "2,600", used_amount: "1,400", used_percent: 53, window_type: 3 }],
+  }] },
+  quota_remaining_amount: "1,200",
+} } }
+
+test("a free account's allowance is its campaigns' gift quota, not an empty plan section", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-quota-"))
+  const page = fakePage([], { steps: { quota: FREE } })
+  const p = I.createPlugin({ doubao: new Doubao({ app: { start: async () => 1, running: async () => 1, dataDir: dir }, openPage: async () => page, poll: 1 }) })
+  expect(await p.auth.usage(async () => ({}))).toEqual({ plan: "免费体验", windows: [{
+    name: "活动赠送额度", used: 53, display: "1,400 / 2,600 额度", amount: 1400, limit: 2600, unit: "额度",
+    resetsAt: new Date(1796625182986).toISOString() }] })
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("every section's windows are read, and an exhausted section only tops its own up", () => {
+  const w = quotaOf({ body: { data: {
+    window_limit_section: { window_limit_groups: [{ window_limits: [{ start_time: 0, end_time: 0, used_percent: 10 }] }] },
+    incentive_quota_section: { usage_exhausted: true, window_limit_groups: [{ feature_group_name: "活动赠送额度", window_limits: [{ start_time: 0, end_time: 0, used_percent: 99 }] }] },
+    something_new_section: { window_limit_groups: [{ window_limits: [{ start_time: 0, end_time: 0, used_percent: 1.5 }] }] },
+  } } })
+  expect(w.windows.map((x) => [x.name, x.used])).toEqual([["额度", 10], ["活动赠送额度", 100], ["额度", 1.5]])
+})
+
+test("the allowance is asked with the app's own body and query", async () => {
+  const summary = "/alice/commerce/sale/subscription/quota/summary/"
+  const { seen, page } = fakeDoubao({ [summary]: { body: FREE.body } })
+  const { p, dir } = checkinPlugin(page)
+  expect((await p.auth.usage(async () => ({}))).windows[0].name).toBe("活动赠送额度")
+  expect(seen.map((s) => s.path)).toEqual([summary])
+  expect(seen[0].query).toEqual({ version_code: "20800", runtime_version: "3.47.4", aid: "497858", device_id: "7001" })
+  expect(seen[0].body).toEqual({ product_line: "membership" })
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("an answer to the query Doubao won't take falls back to the bare path", async () => {
+  const summary = "/alice/commerce/sale/subscription/quota/summary/"
+  let n = 0
+  const { seen, page } = fakeDoubao({ [summary]: () => (++n === 1
+    ? { body: { data: null, code: 710010702, msg: "系统错误" } }
+    : { body: { code: 0, data: { window_limit_section: { window_limit_groups: [{ window_limits: [{ start_time: 0, end_time: 0, used_percent: 7 }] }] } } } }) })
+  const { p, dir } = checkinPlugin(page)
+  expect((await p.auth.usage(async () => ({}))).windows).toEqual([{ name: "额度", used: 7 }])
+  expect(seen.map((s) => Object.keys(s.query).length > 0)).toEqual([true, false])
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
@@ -819,6 +1340,21 @@ test("listOf reads 工作任务's models, Doubao's ids and 推理强度 from bri
   // a 工作任务 that lists only the keys it supports takes them from the shared list
   const shared = { conf: { mode_list: { item_list: [{ mode_id: "3", agent_mode: 1, support_models: [{ model_item_key: "b" }] }] }, model_list: { item_list: [{ name: "A", model_item_key: "a" }, { name: "B", model_item_key: "b" }] } } }
   expect(listOf(shared).map((r) => r.label)).toEqual(["B"])
+  // the 倍率 is a tag beside the model in the menu, and the list carries it:
+  // no menu is opened for it, and a "小额免费" tag is no rate
+  const tagged = { conf: { mode_list: { item_list: [{ mode_id: "3", agent_mode: 1, model_list: { item_list: [
+    { name: "豆包 2.1 Pro", model_item_key: "5", tag_list: [{ text: "0.65x", type: 6 }] },
+    { name: "DeepSeek V4.1 Flash", model_item_key: "person-deepseek-v4-1-flash-261017", tag_list: [{ text: "限时优惠 0.01x", type: 6 }] },
+    { name: "GLM 5.4", model_item_key: "person-glm-5-4", tag_list: [{ text: "新上线 0.80x", type: 6 }] },
+    { name: "自动", model_item_key: "9", tag_list: [{ text: "小额免费", type: 6 }] }] } }] } } }
+  const taggedRows = listOf(tagged)
+  expect(taggedRows.map((r) => rateOf(r.lines ?? []))).toEqual([0.65, 0.01, 0.8, 0])
+  expect(tableFrom(taggedRows)).toMatchObject({
+    "doubao-2.1-pro": { rate: 0.65 },
+    "deepseek-v4.1-flash": { rate: 0.01 },
+    "glm-5.4": { rate: 0.8 },
+  })
+  expect(tableFrom(taggedRows).auto.rate).toBeUndefined()
 })
 
 test("discover takes brief_list's list over the menu, so the 对话 menu's 快速 and 专家 are never the list", async () => {
@@ -846,8 +1382,8 @@ test("a models.json 0.1.9 wrote from the 对话 menu (快速, 专家) is read ag
   const d = new Doubao({ app: { start: async () => 1, running: async () => 1, dataDir: dir }, openPage: async () => page, poll: 1 })
   const p = I.createPlugin({ doubao: d })
   const listed = await p.provider.models({}, {})
-  expect(Object.values(listed).map((m) => m.name)).toEqual(WORK)
-  expect(JSON.parse(fs.readFileSync(path.join(dir, "models.json"), "utf8")).v).toBe(2)
+  expect(Object.values(listed).map((m) => m.name)).toEqual([...WORK, "Seedream"])
+  expect(JSON.parse(fs.readFileSync(path.join(dir, "models.json"), "utf8")).v).toBe(3)
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
@@ -874,7 +1410,7 @@ test("models() and usage never start Doubao: they read from a window already ope
   app.running = async () => 1
   d.readAt = 0
   const read = await p.provider.models({}, {})
-  expect(Object.values(read).map((m) => m.name)).toEqual(WORK)
+  expect(Object.values(read).map((m) => m.name)).toEqual([...WORK, "Seedream"])
   expect(read[Symbol.for("magpie.fellBack")]).toBeUndefined()
   expect((await p.auth.usage(async () => ({}))).error).toBeUndefined()
   expect(started).toBe(0)
@@ -911,7 +1447,7 @@ test("effortFor takes the client's reasoning effort to the nearest 推理强度 
 
 test("ask picks the model and the 推理强度 the client asked for", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-models-"))
-  fs.writeFileSync(path.join(dir, "models.json"), JSON.stringify({ v: 2, at: Date.now(), models: tableFrom(listOf(BRIEF)) }))
+  fs.writeFileSync(path.join(dir, "models.json"), JSON.stringify({ v: 3, at: Date.now(), models: tableFrom(listOf(BRIEF)) }))
   const ok = { sends: 1, reply: true, text: "ok", reasoning: "", finished: true, reason: "succeed" }
   const page = fakePage([ok])
   const d = new Doubao({ app: { start: async () => 1, dataDir: dir }, openPage: async () => page, poll: 1 })
@@ -936,9 +1472,74 @@ test("ask picks the model and the 推理强度 the client asked for", async () =
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
+// effortDom is the model button and its 推理强度 submenu as EFFORT presses
+// them: pressing a level item moves `shows`, unless set is null (a button
+// that does not take the level).
+function effortDom({ shows = ["高"], levels = ["低", "高", "极高"], set = "auto" } = {}) {
+  const pressed = []
+  const node = (props) => {
+    const el = {
+      innerText: props.innerText ?? "",
+      attrs: props.attrs ?? {},
+      items: props.items ?? [],
+      dispatchEvent(e) {
+        pressed.push([props.name, e.type])
+        if (e.type === "click") props.onClick?.()
+      },
+      getAttribute: (k) => el.attrs[k] ?? null,
+      contains: (n) => el.items.includes(n),
+      querySelectorAll: (s) => (s === "[role=menuitem]" ? el.items : []),
+    }
+    return el
+  }
+  const button = node({ name: "button", innerText: shows.join("\n") })
+  const levels_ = levels.map((l) => node({ name: l, innerText: l, onClick: () => { if (set !== null) button.innerText = l } }))
+  const row = node({ name: "推理强度", innerText: "推理强度\n" + (shows.at(-1) ?? ""), attrs: { "aria-haspopup": "menu" } })
+  const menus = [node({ name: "model menu", items: [row] }), node({ name: "effort menu", items: levels_ })]
+  const document = {
+    querySelector: (s) => (s === "[data-testid=chat_input_action_model]" ? button : null),
+    querySelectorAll: (s) => {
+      if (s === "[role=menu]") return menus
+      if (s === "[role=menu] [role=menuitem]") return menus.flatMap((m) => m.items)
+      return []
+    },
+    body: node({ name: "body" }),
+  }
+  class Event_ { constructor(type) { this.type = type } }
+  const run = (expr) =>
+    vm.runInNewContext(expr, {
+      document, window: {}, MouseEvent: Event_, PointerEvent: Event_, KeyboardEvent: Event_,
+      setTimeout, Promise, JSON, String, Object, Set, Array,
+      performance: { getEntriesByType: () => [] }, localStorage: { getItem: () => null }, location: { href: "" },
+    })
+  return { run, pressed, button }
+}
+
+test("EFFORT reads the level the model button shows alone, as Doubao shows it now", async () => {
+  // The button used to read the model's name with the level under it; it now
+  // reads the level alone (高). Reading the second line said "stayed " and
+  // every request failed with 豆包设置推理强度失败.
+  const alone = effortDom({ shows: ["高"], levels: ["低", "高", "极高"] })
+  expect(await alone.run(EFFORT("高"))).toBe("")
+  // it is already that level: nothing was pressed
+  expect(alone.pressed.some(([name]) => name === "button")).toBe(false)
+  // a level the button does not show is pressed, and read back from the button
+  const other = effortDom({ shows: ["高"], levels: ["低", "高", "极高"] })
+  expect(await other.run(EFFORT("低"))).toBe("")
+  expect(other.button.innerText).toBe("低")
+  // the two-line button older builds used still reads its second line
+  const two = effortDom({ shows: ["自动", "中"], levels: ["低", "中", "高"] })
+  expect(await two.run(EFFORT("中"))).toBe("")
+  // the level is already 中, so the menu is never opened: a readback of the wrong line would press it
+  expect(two.pressed.some(([name]) => name === "button")).toBe(false)
+  // a button that does not take the level still fails, naming what it shows
+  const stuck = effortDom({ shows: ["高"], levels: ["低", "高", "极高"], set: null })
+  expect(await stuck.run(EFFORT("低"))).toBe("推理强度 stayed 高")
+})
+
 test("a model the list has and the app's menu doesn't loads the page again once", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-models-"))
-  fs.writeFileSync(path.join(dir, "models.json"), JSON.stringify({ v: 2, at: Date.now(), models: tableFrom(listOf(BRIEF)) }))
+  fs.writeFileSync(path.join(dir, "models.json"), JSON.stringify({ v: 3, at: Date.now(), models: tableFrom(listOf(BRIEF)) }))
   const ok = { sends: 1, reply: true, text: "ok", reasoning: "", finished: true, reason: "succeed" }
   let reloaded = false
   const steps = {
@@ -1000,4 +1601,547 @@ test("ask sends with the send button, and with Enter only when there is none", a
   const p2 = fakePage([ok])
   await new Doubao({ app: fakeApp, openPage: async () => p2, poll: 1 }).ask("x")
   expect(p2.keys).toEqual(["Enter"])
+})
+
+// ---- a spent allowance ----
+
+// SPENT is Doubao's reply when the month's allowance is spent, as aaron0x10
+// on X quoted it (2026-11)
+const SPENT = "本月额度已用完，下个月恢复为你服务。升级到标准套餐畅享更多额度。\n\n升级正式订阅"
+
+test("spentNotice reads Doubao's spent-allowance notice, and only a reply that is that notice whole", () => {
+  expect(spentNotice(SPENT)).toEqual({ words: "本月额度已用完，下个月恢复为你服务。升级到标准套餐畅享更多额度。 升级正式订阅", when: "下个月" })
+  expect(spentNotice("\n" + SPENT + "\n")?.when).toBe("下个月")
+  expect(spentNotice("本月额度已用完，下个月恢复为你服务。")?.when).toBe("下个月")
+  expect(spentNotice("本月额度已用完，下个月恢复为你服务。升级到标准套餐畅享更多额度。")?.when).toBe("下个月")
+  expect(spentNotice("今日额度已用完，明天恢复为你服务。升级到标准套餐畅享更多额度。\n\n升级正式订阅")?.when).toBe("明天")
+  expect(spentNotice("本周额度已用完，下周恢复为你服务。\n\n升级正式订阅")?.when).toBe("下周")
+  expect(spentNotice("本月额度已用完。\n\n升级正式订阅")).toEqual({ words: "本月额度已用完。 升级正式订阅", when: "" })
+  for (const answer of [
+    "",
+    "ok",
+    "豆包工作的额度每月 1 日恢复，本月额度已用完时可以升级到标准套餐。",
+    "你的本月额度已用完，下个月恢复为你服务。",
+    "本月额度已用完的话，可以升级到标准套餐。",
+    SPENT + "\n\n下面是你要的代码：\n```js\nconsole.log(1)\n```",
+    "本月额度已用完，下个月恢复为你服务。<tool_call>{\"name\":\"Read\",\"arguments\":{}}</tool_call>",
+    "本月额度已用完，下个月恢复为你服务。" + "升级".repeat(80),
+  ])
+    expect(spentNotice(answer)).toBeNull()
+})
+
+test("maySpend holds a reply that could still grow into the notice, and lets an answer go", () => {
+  for (const part of ["", "本", "本月额", "本月额度已用完", "本月额度已用完，下个月恢", SPENT.slice(0, 30), SPENT, "今日额度"]) expect(maySpend(part)).toBe(true)
+  for (const answer of ["好", "我来", "额度", "本月的额度", "本月额度还剩 20%", "本月额度已用完" + "。".repeat(200)]) expect(maySpend(answer)).toBe(false)
+})
+
+test("backAt is the start of next month, tomorrow or next Monday on Beijing's clock", () => {
+  const at = (s) => Date.parse(s)
+  // 2026-11-26 18:00 in Beijing
+  expect(backAt("下个月", at("2026-11-26T10:00:00Z"))).toBe(at("2026-12-01T00:00:00+08:00"))
+  expect(backAt("下月", at("2026-11-26T10:00:00Z"))).toBe(at("2026-12-01T00:00:00+08:00"))
+  // already 12-01 01:00 in Beijing, while UTC still says 11-30
+  expect(backAt("下个月", at("2026-11-30T17:00:00Z"))).toBe(at("2027-01-01T00:00:00+08:00"))
+  expect(backAt("下个月", at("2026-12-15T00:00:00Z"))).toBe(at("2027-01-01T00:00:00+08:00"))
+  expect(backAt("明天", at("2026-11-26T17:00:00Z"))).toBe(at("2026-11-28T00:00:00+08:00"))
+  // a Thursday: next Monday; a Monday: the Monday after
+  expect(backAt("下周", at("2026-11-26T10:00:00Z"))).toBe(at("2026-11-30T00:00:00+08:00"))
+  expect(backAt("下周", at("2026-11-30T01:00:00Z"))).toBe(at("2026-12-07T00:00:00+08:00"))
+  expect(backAt("", at("2026-11-26T10:00:00Z"))).toBe(0)
+})
+
+// spentReads is the notice as the page renders it, a read at a time
+const spentReads = (reasoning = "") => [
+  { sends: 1, reply: true, text: "", reasoning, finished: false },
+  { sends: 1, reply: true, text: "本月额度", reasoning, finished: false },
+  { sends: 1, reply: true, text: "本月额度已用完，下个月恢复为你服务。", reasoning, finished: false },
+  { sends: 1, reply: true, text: "本月额度已用完，下个月恢复为你服务。升级到标准套餐畅享更多额度。\n\n", reasoning, finished: false },
+  { sends: 1, reply: true, text: SPENT, reasoning, finished: true, status: "Success", reason: "succeed" },
+]
+
+test("ask fails Doubao's spent-allowance reply as a 429 that says when it is back", async () => {
+  const before = backAt("下个月")
+  const d = new Doubao({ app: fakeApp, openPage: async () => fakePage(spentReads()), poll: 1 })
+  const e = await d.ask("hi").catch((e) => e)
+  expect(e).toMatchObject({ code: "doubao_quota", status: 429 })
+  expect(e.message).toBe("豆包工作：本月额度已用完，下个月恢复为你服务。升级到标准套餐畅享更多额度。 升级正式订阅")
+  expect([before, backAt("下个月")]).toContain(e.resetsAt)
+  // an answer about 额度 is an answer
+  const text = "本月额度已用完时，可以升级到标准套餐。"
+  const ok = new Doubao({ app: fakeApp, openPage: async () => fakePage([{ sends: 1, reply: true, text, reasoning: "", finished: true, reason: "succeed" }]), poll: 1 })
+  expect((await ok.ask("hi")).text).toBe(text)
+})
+
+test("the plugin answers a spent allowance with 429, resets_at and Retry-After, whole and streamed, never a 200", async () => {
+  const plugin = () => I.createPlugin({ doubao: new Doubao({ app: fakeApp, openPage: async () => fakePage(spentReads()), poll: 1 }), newId: ids })
+  for (const stream of [false, true]) {
+    const loader = await plugin().auth.loader(async () => ({}))
+    const r = await loader.fetch(req({ model: "auto", stream, messages: [{ role: "user", content: "hello" }] }))
+    expect(r.status).toBe(429)
+    const e = (await r.json()).error
+    expect(e).toMatchObject({ type: "doubao_quota", status: 429 })
+    expect(e.message).toContain("本月额度已用完，下个月恢复为你服务")
+    expect([backAt("下个月") / 1000]).toContain(e.resets_at)
+    const after = Number(r.headers.get("retry-after"))
+    expect(Math.abs(Date.now() / 1000 + after - e.resets_at)).toBeLessThan(5)
+  }
+})
+
+test("a stream holds a reply that starts like the notice until it is an answer", async () => {
+  const answer = "本月额度已用完的话，可以升级到标准套餐，也可以换一个账号。"
+  const page = fakePage([
+    { sends: 1, reply: true, text: "本月额度", reasoning: "", finished: false },
+    { sends: 1, reply: true, text: "本月额度已用完的话，", reasoning: "", finished: false },
+    { sends: 1, reply: true, text: answer, reasoning: "", finished: true, reason: "succeed" },
+  ])
+  const loader = await I.createPlugin({ doubao: new Doubao({ app: fakeApp, openPage: async () => page, poll: 1 }), newId: ids }).auth.loader(async () => ({}))
+  const r = await loader.fetch(req({ model: "auto", stream: true, messages: [{ role: "user", content: "hello" }] }))
+  expect(r.status).toBe(200)
+  const ev = await events(r)
+  expect(ev.filter((e) => e.choices?.[0]?.delta?.content).map((e) => e.choices[0].delta.content).join("")).toBe(answer)
+  expect(ev.some((e) => e.error)).toBe(false)
+})
+
+test("a notice after a stream began with thinking ends it with a 429 frame, and none of its words as content", async () => {
+  const loader = await I.createPlugin({ doubao: new Doubao({ app: fakeApp, openPage: async () => fakePage(spentReads("想一想")), poll: 1 }), newId: ids }).auth.loader(async () => ({}))
+  const r = await loader.fetch(req({ model: "auto", stream: true, messages: [{ role: "user", content: "hello" }] }))
+  expect(r.status).toBe(200)
+  const ev = await events(r)
+  expect(ev.filter((e) => e.choices?.[0]?.delta?.content).length).toBe(0)
+  expect(ev.filter((e) => e.choices?.[0]?.delta?.reasoning_content).map((e) => e.choices[0].delta.reasoning_content).join("")).toBe("想一想")
+  const e = ev.find((x) => x.error).error
+  expect(e).toMatchObject({ type: "doubao_quota", status: 429, resets_at: backAt("下个月") / 1000 })
+})
+
+// ---- the daily check-in (签到) ----
+
+// fakeDoubao is Doubao's /alice/ug/campaign/landing endpoints as the app's
+// bundle (UgCampaignApiService, the sidebar popup host) shapes them: the
+// check-in scripts run as the page runs them, in a context whose fetch is
+// this fake and whose performance holds the page's own /alice/ calls.
+function fakeDoubao(routes, { entries, storage } = {}) {
+  const seen = []
+  // the 每日签到 the check-in reads first: the campaign's detail, which offers
+  // no daily_signin task unless a test gives one
+  const detail = routes[DETAIL] ?? { body: { code: 0, msg: "", data: { campaign_code: CHECKIN_GROUP, tasks: [] } } }
+  const fetch = async (url, init) => {
+    const u = new URL(url)
+    seen.push({ path: u.pathname, query: Object.fromEntries(u.searchParams), body: JSON.parse(init.body), credentials: init.credentials, method: init.method })
+    const r = u.pathname === DETAIL ? detail : routes[u.pathname]
+    if (!r) throw new TypeError("Failed to fetch")
+    const { status = 200, body } = typeof r === "function" ? r() : r
+    return { status, text: async () => (typeof body === "string" ? body : JSON.stringify(body)) }
+  }
+  // the app's own call, which the plugin copies the query off — one with
+  // runtime_version, as every request the app makes has it
+  const performance = { getEntriesByType: () => entries ?? [{ name: "https://www.doubao.com/alice/basic/launch?version_code=20800&runtime_version=3.47.4&aid=497858&device_id=7001&msToken=tok&a_bogus=bog" }] }
+  const page = {
+    closed: false,
+    calls: [],
+    async eval(expr) {
+      page.calls.push(expr)
+      return vm.runInNewContext(expr, {
+        fetch, performance, URL, URLSearchParams, JSON, String, Promise, setTimeout,
+        localStorage: { getItem: (k) => storage?.[k] ?? null },
+      })
+    },
+  }
+  return { seen, page }
+}
+
+const checkinPlugin = (page, extra = {}, doubao = {}) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-checkin-"))
+  const started = []
+  const d = new Doubao({ app: { start: async () => (started.push(1), 1), running: async () => (page ? 1 : 0), dataDir: dir, ...extra }, openPage: async () => page, poll: 1, ...doubao })
+  return { p: I.createPlugin({ doubao: d }), started, dir }
+}
+
+// landing/get's check-in page (chosen_type 1) with a 签到 button
+// (button_type 2), and the page it turns into once checked in
+const MAIN = { code: 0, msg: "", data: { chosen_type: 1,
+  main_page_info: { title: "每日签到领额度", content: "签到即得额外额度", buttons: [{ content: "立即签到", button_type: 2, button_style: 2 }, { content: "了解更多", button_type: 1, button_style: 1, action_link: "https://www.doubao.com/chat/" }] },
+  complete_page_info: { title: "签到成功", content: "已连续签到 3 天", buttons: [{ content: "知道了", button_type: 3, button_style: 1 }] },
+  extra_params: { campaign_code: "pc_incentive_task_mvp_v3" } } }
+const CHECKED = { code: 0, msg: "", data: { checked_in: true, reward_status: 3, reward_code: "quota", reward_type: 1, continuous_days: 3 } }
+
+test("the check-in presses Doubao's 签到 the way its page does, and says the streak", async () => {
+  const { seen, page } = fakeDoubao({ [LANDING]: { body: MAIN }, [REPORT]: { body: { code: 0, msg: "" } }, [CHECKIN]: { body: CHECKED } })
+  const { p, started, dir } = checkinPlugin(page)
+  expect(await p.auth.checkin(async () => ({}), {})).toEqual({ outcome: "claimed", streak: 3, message: "签到成功，已连续签到 3 天" })
+  // the 每日签到 the app itself shows is read first; it offers none here, so
+  // the landing page's 签到 is pressed
+  expect(seen.map((s) => s.path)).toEqual([DETAIL, LANDING, REPORT, CHECKIN])
+  expect(seen[0].body).toEqual({ campaign_group_code: CHECKIN_GROUP })
+  // the page's query and cookies, without its signature; the bodies the
+  // page sends (no scene: the landing popup has no campaign group)
+  for (const s of seen) {
+    expect(s.query).toEqual({ version_code: "20800", runtime_version: "3.47.4", aid: "497858", device_id: "7001" })
+    expect(s).toMatchObject({ method: "POST", credentials: "include" })
+  }
+  expect(seen[1].body).toEqual({})
+  expect(seen[2].body).toEqual({ event_type: "user_operate", biz_event_name: "check_in" })
+  expect(seen[3].body).toEqual({})
+  // the window is never opened for it
+  expect(started).toEqual([])
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("a 签到 card checks in and reports the card it was pressed on", async () => {
+  const cards = { code: 0, data: { chosen_type: 3, landing_cards: [
+    { card_id: "c1", card_code: "explore_task", card_style: 1, title: "完成任务", buttons: [{ button_id: "b0", content: "去完成", interaction_type: 1, button_data: "{}" }] },
+    { card_id: "c2", card_code: "daily_checkin", card_style: 1, title: "每日签到", buttons: [{ button_id: "b1", content: "签到", interaction_type: "2", button_data: "{}" }] }] } }
+  const { seen, page } = fakeDoubao({ [LANDING]: { body: cards }, [REPORT]: { body: { code: 0 } }, [CHECKIN]: { body: { code: "200", data: { checked_in: true, reward_status: 4, continuous_days: 1 } } } })
+  const { p, dir } = checkinPlugin(page)
+  expect(await p.auth.checkin(async () => ({}), {})).toEqual({ outcome: "claimed", streak: 1, message: "已签到，但豆包这次没有发放签到奖励" })
+  expect(seen[2].body).toMatchObject({ event_type: "user_operate", biz_event_name: "check_in", card_event: { card_id: "c2", button_id: "b1" } })
+  expect(seen[2].body.card_event.event_id).toBeString()
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("a day already in, or no 签到 offered, checks nothing in", async () => {
+  for (const [data, want] of [
+    [{ chosen_type: 2, complete_page_info: { title: "今日已签到", buttons: [] } }, { outcome: "done", message: "今日已签到" }],
+    [{ chosen_type: 0 }, { outcome: "inactive" }],
+    [{ chosen_type: 3, landing_cards: [{ card_id: "c1", card_code: "t", title: "完成任务", buttons: [{ button_id: "b0", interaction_type: 1 }] }] }, { outcome: "inactive" }],
+    [{ chosen_type: 1, main_page_info: { title: "下载豆包", buttons: [{ content: "去下载", button_type: 1, action_link: "https://www.doubao.com/" }] } }, { outcome: "inactive" }],
+  ]) {
+    const { seen, page } = fakeDoubao({ [LANDING]: { body: { code: 0, data } } })
+    const { p, dir } = checkinPlugin(page)
+    expect(await p.auth.checkin(async () => ({}), {})).toMatchObject(want)
+    expect(seen.map((s) => s.path)).toEqual([DETAIL, LANDING])
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a check-in Doubao refuses fails with its words, and one nobody answered throws", async () => {
+  const cases = [
+    [{ [LANDING]: { status: 401, body: "" } }, "登录已过期"],
+    [{ [LANDING]: { body: { code: 710012001, msg: "活动已结束" } } }, "活动已结束"],
+    [{ [LANDING]: { body: MAIN }, [REPORT]: { body: { code: 0 } }, [CHECKIN]: { body: { code: 710022004, msg: "签到太频繁" } } }, "签到太频繁"],
+    [{ [LANDING]: { body: MAIN }, [REPORT]: { body: { code: 0 } }, [CHECKIN]: { body: { code: 0, msg: "", data: { checked_in: false } } } }, "没有完成签到"],
+    // the press's report failing is the page's business, not the check-in's
+    [{ [LANDING]: { body: MAIN }, [CHECKIN]: { body: { code: 0, data: { checked_in: false } } } }, "没有完成签到"],
+  ]
+  for (const [routes, want] of cases) {
+    const { page } = fakeDoubao(routes)
+    const { p, dir } = checkinPlugin(page)
+    const r = await p.auth.checkin(async () => ({}), {})
+    expect(r.outcome).toBe("failed")
+    expect(r.message).toContain(want)
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+  const { page } = fakeDoubao({})
+  const { p, dir } = checkinPlugin(page)
+  await expect(p.auth.checkin(async () => ({}), {})).rejects.toThrow("Failed to fetch")
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("a closed window is not opened to check in", async () => {
+  const { p, started, dir } = checkinPlugin(null)
+  const r = await p.auth.checkin(async () => ({}), {})
+  expect(r.outcome).toBe("failed")
+  expect(r.message).toContain("没有打开")
+  expect(started).toEqual([])
+  fs.rmSync(dir, { recursive: true, force: true })
+  // never signed in through the plugin: said so, nothing started
+  const never = checkinPlugin(null, { dataDir: path.join(os.tmpdir(), "doubao-checkin-none-" + Date.now()) })
+  expect((await never.p.auth.checkin(async () => ({}), {})).message).toContain("还没有登录")
+  fs.rmSync(never.dir, { recursive: true, force: true })
+})
+
+test("checkinOf leaves the reply's own code to decide, 0 and 200 alike", async () => {
+  const call = async (p) => (p === LANDING ? { status: 200, body: MAIN } : p === CHECKIN ? { status: 200, body: { code: 200, data: { checked_in: true } } } : { status: 200, body: { code: 0 } })
+  expect(await checkinOf(call)).toEqual({ outcome: "claimed", message: "签到成功，已连续签到 3 天" })
+})
+
+// ---- the app's own 每日签到 (daily_signin) ----
+
+// the PC incentive campaign's detail, with (or without) its 每日签到 task, as
+// the app's bundle (UgCampaignApiService.GetCampaignV3Detail) asks for it
+const signinDetail = (checkin) => ({ code: 0, msg: "", data: {
+  campaign_code: CHECKIN_GROUP,
+  progress: { total_amount: 2600 },
+  tasks: [
+    { campaign_code: "pc_task_complete_work_task_daily", campaign_group_code: CHECKIN_GROUP, task_kind: "chat_activity", task_status: 1, title: "每日完成一项工作任务" },
+    { campaign_code: "daily_signin", campaign_group_code: CHECKIN_GROUP, task_kind: "daily_signin", task_status: 3, title: "每日签到", daily_checkin: checkin },
+  ],
+} })
+
+test("the app's own 每日签到 is read first: a day already in is done without pressing anything", async () => {
+  const { seen, page } = fakeDoubao({ [DETAIL]: { body: signinDetail({
+    checked_in_today: true, continuous_days: 4, last_checkin_date: "2026-11-27",
+    reward: { reward_amount: 200, reward_type: "quota_grant" }, reward_status: 3, total_days: 12 }) } })
+  const { p, dir } = checkinPlugin(page)
+  expect(await p.auth.checkin(async () => ({}), {})).toEqual({
+    outcome: "done", streak: 4, credit: 200, message: "今日已签到（已连续 4 天，今天领 200 额度）" })
+  // nothing was pressed, and no landing page was asked for
+  expect(seen.map((s) => s.path)).toEqual([DETAIL])
+  expect(seen[0].body).toEqual({ campaign_group_code: CHECKIN_GROUP })
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("a 每日签到 not in yet is pressed, and says what Doubao gave", async () => {
+  const { seen, page } = fakeDoubao({
+    [DETAIL]: { body: signinDetail({ checked_in_today: false, continuous_days: 3, reward: { reward_amount: 200 } }) },
+    [REPORT]: { body: { code: 0 } },
+    [CHECKIN]: { body: { code: 0, msg: "", data: { checked_in: true, checkin_date: "2026-11-28", continuous_days: 4, idempotent: false, reward_amount: 200, reward_code: "quota_grant", reward_status: 3 } } },
+  })
+  const { p, dir } = checkinPlugin(page)
+  expect(await p.auth.checkin(async () => ({}), {})).toEqual({ outcome: "claimed", streak: 4, credit: 200 })
+  // the campaign's own 每日签到 is not a landing page: its press is the
+  // check-in alone, with no landing/report beside it
+  expect(seen.map((s) => s.path)).toEqual([DETAIL, CHECKIN])
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("a press Doubao answers as already in is done, not claimed a second time", async () => {
+  const { page } = fakeDoubao({
+    [DETAIL]: { body: signinDetail({ checked_in_today: false, reward: { reward_amount: 200 } }) },
+    [REPORT]: { body: { code: 0 } },
+    [CHECKIN]: { body: { code: 0, msg: "", data: { checked_in: true, continuous_days: 4, idempotent: true, reward_amount: 200, reward_status: 3 } } },
+  })
+  const { p, dir } = checkinPlugin(page)
+  expect(await p.auth.checkin(async () => ({}), {})).toEqual({
+    outcome: "done", streak: 4, credit: 200, message: "今日已签到" })
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("a 每日签到 Doubao hands nothing new for keeps the task's own reward out of it", async () => {
+  const { page } = fakeDoubao({
+    [DETAIL]: { body: signinDetail({ checked_in_today: false, reward: { reward_amount: 200 }, reward_status: 4 }) },
+    [REPORT]: { body: { code: 0 } },
+    [CHECKIN]: { body: { code: 0, msg: "", data: { checked_in: true, continuous_days: 2, reward_status: 4 } } },
+  })
+  const { p, dir } = checkinPlugin(page)
+  expect(await p.auth.checkin(async () => ({}), {})).toEqual({
+    outcome: "claimed", streak: 2, message: "已签到，但豆包这次没有发放签到奖励" })
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("Doubao's 系统错误 is said as what it is, not as this account having no 签到", async () => {
+  const { page } = fakeDoubao({
+    [DETAIL]: { body: { data: null, code: 710010702, msg: "系统错误", message: "system error" } },
+    [LANDING]: { body: { code: 0, msg: "", data: { chosen_type: 0 } } },
+  })
+  const { p, dir } = checkinPlugin(page)
+  const r = await p.auth.checkin(async () => ({}), {})
+  expect(r.outcome).toBe("failed")
+  expect(r.message).toContain("系统错误")
+  expect(r.message).not.toContain("没有给这个账号")
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("the query is taken from a request that carries the app's parameters, not from a bare one", async () => {
+  // a bare path the page signed (msToken, a_bogus only) names none of them:
+  // taking one gave a query of nothing, and 系统错误 for ever after
+  const entries = [
+    { name: "https://www.doubao.com/alice/basic/launch?version_code=20800&runtime_version=3.47.4&aid=497858&device_id=7001&msToken=tok&a_bogus=bog" },
+    { name: "https://www.doubao.com/alice/ug/campaign/landing/get?msToken=late&a_bogus=later" },
+  ]
+  const seen = []
+  const fetch = async (url, init) => {
+    seen.push({ path: new URL(url).pathname, query: Object.fromEntries(new URL(url).searchParams), body: JSON.parse(init.body) })
+    return { status: 200, text: async () => JSON.stringify({ code: 0, msg: "", data: { campaign_code: CHECKIN_GROUP, tasks: [] } }) }
+  }
+  const page = {
+    closed: false,
+    async eval(expr) {
+      return vm.runInNewContext(expr, { fetch, performance: { getEntriesByType: () => entries }, URL, URLSearchParams, JSON, String, Promise, setTimeout })
+    },
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-query-"))
+  const p = I.createPlugin({ doubao: new Doubao({ app: { start: async () => 1, running: async () => 1, dataDir: dir }, openPage: async () => page, poll: 1 }) })
+  await p.auth.checkin(async () => ({}), {})
+  expect(seen[0].query).toEqual({ version_code: "20800", runtime_version: "3.47.4", aid: "497858", device_id: "7001" })
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("a check-in waits for a window that has just opened to make its own call", async () => {
+  // a cold launch took about 6s here from the window answering to the app's
+  // first request, and until then the campaign answers a query the page built
+  // alone — which is not this account's task list
+  let appCall = false
+  const reduced = { code: 0, msg: "", data: { campaign_code: CHECKIN_GROUP, tasks: [{ campaign_code: "c2b_guide", task_status: 0 }] } }
+  const { seen, page } = fakeDoubao({
+    [DETAIL]: () => ({ body: appCall ? signinDetail({ checked_in_today: true, continuous_days: 5 }) : reduced }),
+    [LANDING]: { body: { code: 0, msg: "", data: { chosen_type: 0 } } },
+  })
+  const realEval = page.eval.bind(page)
+  let looks = 0
+  page.eval = async (expr) => {
+    if (expr === OWN_QUERY) { if (++looks > 3) appCall = true; return appCall }
+    return realEval(expr)
+  }
+  const { p, dir } = checkinPlugin(page, {}, { queryWait: 2000 })
+  expect(await p.auth.checkin(async () => ({}), {})).toMatchObject({ outcome: "done", streak: 5 })
+  expect(looks).toBeGreaterThanOrEqual(4)
+  expect(seen.map((s) => s.path)).toEqual([DETAIL])
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("a call the plugin made itself is not taken for the app's own", async () => {
+  // the built query carries device_id and aid too, so having them cannot make
+  // a request the app's: runtime_version is the mark, and a query without it
+  // is the plugin's own. Reading device_id and aid alone did take it, and then
+  // every later read copied the plugin's reduced query — a check-in said
+  // inactive for an account Doubao does offer a 签到 to
+  const pluginCall = [{ name: "https://www.doubao.com/alice/ug/campaign/v3/detail/?language=zh&aid=582478&device_id=2363275611479300&msToken=tok&a_bogus=bog" }]
+  const { seen, page } = fakeDoubao({
+    [DETAIL]: { body: { code: 0, msg: "", data: { campaign_code: CHECKIN_GROUP, tasks: [{ campaign_code: "c2b_guide", task_status: 0 }] } } },
+    [LANDING]: { body: { code: 0, msg: "", data: { chosen_type: 0 } } },
+  }, { entries: pluginCall, storage: FRESH_STORAGE })
+  const { p, dir } = checkinPlugin(page, {}, { queryWait: 0 })
+  const r = await p.auth.checkin(async () => ({}), {})
+  expect(r.outcome).toBe("failed")
+  expect(r.message).toContain("还没有发出")
+  // the query it sent is the page's own build, not the call the plugin made
+  expect(seen[0].query).toMatchObject({ aid: "582478", device_id: "2363275611479300", pc_version: "2.38.12" })
+  expect(seen[0].query.runtime_version).toBeUndefined()
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+// a window that has made no call of its own: everything the plugin may build
+// a query from is what the page keeps about this install
+const FRESH_STORAGE = {
+  client_device_info: JSON.stringify({ deviceId: "2363275611479300", appId: 582478, appVersion: "2.38.12", chromiumVersion: "147.0.7727.149", osName: "windows" }),
+  client_brand_info: JSON.stringify({ channel: "1001", buildChannel: "win", version: "2.38.12" }),
+  flow_user_country: "CN",
+  s_v_web_id: "verify_mwygbqpe_fFVF52Al_aC8v_4kxO_8sIP_G2dA5Xu2XaaS",
+  samantha_web_web_id: JSON.stringify({ web_id: "7712696343000696339" }),
+}
+
+test("a window that has made no call of its own builds only the query the page has, and says so instead of inactive", async () => {
+  // the page keeps no version_code, runtime_version, fp, web_id or web_tab_id
+  // anywhere — they are the app's own call's — so the built query leaves them
+  // out, and Doubao answers it with the campaign's reduced task list, which is
+  // not this account's: that is a read to try again, not "no 签到 today"
+  const { seen, page } = fakeDoubao({
+    [DETAIL]: { body: { code: 0, msg: "", data: { campaign_code: CHECKIN_GROUP, tasks: [{ campaign_code: "c2b_guide", task_status: 0 }] } } },
+    [LANDING]: { body: { code: 0, msg: "", data: { chosen_type: 0 } } },
+  }, { entries: [], storage: FRESH_STORAGE })
+  const { p, dir } = checkinPlugin(page, {}, { queryWait: 0 })
+  const r = await p.auth.checkin(async () => ({}), {})
+  expect(r.outcome).toBe("failed")
+  expect(r.message).toContain("还没有发出")
+  // what went out: the page's device, its build channel, its country — and
+  // nothing it does not have
+  expect(seen[0].query).toEqual({
+    language: "zh", device_platform: "web", doubao_device_platform: "desktop",
+    aid: "582478", real_aid: "582478", pkg_type: "release_version", device_id: "2363275611479300",
+    pc_version: "2.38.12", doubao_pc_version: "2.38.12", tea_uuid: "2363275611479300",
+    samantha_web: "1", web_platform: "desktop", "use-olympus-account": "1", runtime: "web",
+    client_platform: "pc_client", chromium_version: "147.0.7727.149", os: "windows", channel: "win",
+    region: "CN", sys_region: "CN",
+  })
+  for (const name of ["version_code", "runtime_version", "fp", "web_id", "web_tab_id", "msToken", "a_bogus"])
+    expect(seen[0].query[name]).toBeUndefined()
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+// ---- drawing (Seedream) ----
+
+const drawReplies = JSON.parse(fs.readFileSync(path.join(import.meta.dir, "testdata", "draw-replies.json"), "utf8")).messages
+
+test("READ gives every picture the task drew, at full size, from every reply", async () => {
+  const r = await fakeDom({ messages: drawReplies }).run(READ)
+  expect(r.images).toEqual([
+    // the image tool's: full_size_url, else main_site_url
+    expect.stringContaining("x-signature=full1"),
+    expect.stringContaining("x-signature=main2"),
+    // a creation's image_ori, the one the app downloads; a video is no picture
+    "https://p9-flow-imagex-sign.byteimg.com/ocean-cloud-tos/c1.jpeg~tplv-ori.jpeg?x-signature=o",
+    // a rich media layout's creation (type 6); its other media are not
+    "https://p26-flow-imagex-sign.byteimg.com/ocean-cloud-tos/r1.jpeg~tplv-ori.jpeg?x-signature=o",
+  ])
+  // one Doubao banned is counted, not kept
+  expect(r.refused).toBe(1)
+  expect(r).toMatchObject({ acts: [], text: "图片已生成。", finished: true })
+  // a reply with no picture has none
+  expect(await fakeDom({ messages: [{ message_id: 1, content_blocks_v2: [textBlock("Hello")], ext: { is_finish: "1" } }] }).run(READ)).toMatchObject({ images: [], refused: 0 })
+})
+
+test("a drawing asks for the pictures, the count and the ratio, and nothing else", () => {
+  const p = drawPrompt({ prompt: " 一只橘猫在窗台上晒太阳 ", n: 2, size: "1536x1024" })
+  expect(p).toContain("生成 2 张图片，画面比例 3:2")
+  expect(p).toContain("不要写文件、不要运行代码")
+  expect(p.endsWith("一只橘猫在窗台上晒太阳")).toBe(true)
+  expect(drawPrompt({ prompt: "x", n: 99 })).toContain(`生成 ${IMAGES_MAX} 张图片。`)
+  expect(drawPrompt({ prompt: "x", n: 0 })).toContain("生成 1 张图片。")
+  expect(ratioOf("16:9")).toBe("16:9")
+  expect(ratioOf("2048x2048")).toBe("1:1")
+  expect(ratioOf("2848x1600")).toBe("89:50")
+  expect(ratioOf("auto")).toBe("")
+  expect(ratioOf("2K")).toBe("")
+  expect(ratioOf(undefined)).toBe("")
+})
+
+const drew = (images, extra = {}) => ({ sends: 1, reply: true, acts: [], mode: "云电脑", text: "图片已生成。", reasoning: "", images, refused: 0, finished: true, reason: "succeed", ...extra })
+
+test("draw runs a task on the default model and gives what it drew, as many as were asked", async () => {
+  const page = fakePage([{ ...drew([]), finished: false, text: "" }, drew(["https://a.example/1.png", "https://a.example/2.png", "https://a.example/3.png"])])
+  const d = new Doubao({ app: fakeApp, openPage: async () => page, poll: 1 })
+  const r = await d.draw({ prompt: "橘猫", n: 2, size: "16:9" })
+  expect(r.images).toEqual(["https://a.example/1.png", "https://a.example/2.png"])
+  expect(page.calls.find((c) => c.includes("insertContent"))).toContain("画面比例 16:9")
+  expect(page.calls.find((c) => c.includes("chat_input_action_model"))).toContain(MODELS.auto.label)
+  expect(page.stops).toBe(0)
+})
+
+test("a drawing whose agent goes on to act keeps its pictures and is stopped; one that acts first is refused", async () => {
+  const after = fakePage([drew(["https://a.example/1.png"], { finished: false }), drew(["https://a.example/1.png"], { acts: ["操作文件"], finished: false })])
+  const r = await new Doubao({ app: fakeApp, openPage: async () => after, poll: 1 }).draw({ prompt: "x" })
+  expect(r.images).toEqual(["https://a.example/1.png"])
+  expect(after.stops).toBe(1)
+  const first = fakePage([drew([], { acts: ["运行代码"], finished: false })])
+  await expect(new Doubao({ app: fakeApp, openPage: async () => first, poll: 1 }).draw({ prompt: "x" })).rejects.toMatchObject({ code: "doubao_acted" })
+  expect(first.stops).toBe(1)
+})
+
+test("a drawing that ends with no picture says why, in Doubao's words", async () => {
+  const none = fakePage([drew([], { text: "抱歉，这个内容我无法生成。" })])
+  const err = await new Doubao({ app: fakeApp, openPage: async () => none, poll: 1 }).draw({ prompt: "x" }).catch((e) => e)
+  expect(err).toMatchObject({ code: "doubao_no_image", status: 502 })
+  expect(err.message).toContain("抱歉，这个内容我无法生成。")
+  const banned = fakePage([drew([], { text: "", refused: 1 })])
+  await expect(new Doubao({ app: fakeApp, openPage: async () => banned, poll: 1 }).draw({ prompt: "x" })).rejects.toMatchObject({ code: "doubao_no_image", status: 400 })
+  // a text answer is still one when no picture was asked for
+  const text = fakePage([drew([], { text: "Hello" })])
+  expect((await new Doubao({ app: fakeApp, openPage: async () => text, poll: 1 }).ask("x")).text).toBe("Hello")
+})
+
+const draw = (body, p = "/images/generations") => new Request(I.BASE + p, { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" } })
+
+test("the plugin lists Seedream as a model that gives images, and draws with it at images/generations", async () => {
+  const asked = []
+  const doubao = { draw: async (o) => { asked.push(o); return { images: ["https://a.example/1.png", "https://a.example/2.png"], text: "" } }, ask: async () => ({ text: "ok", reasoning: "" }) }
+  const p = I.createPlugin({ doubao, newId: ids })
+  const cfg = {}
+  await p.config(cfg)
+  const m = cfg.provider["doubao-work"].models.seedream
+  expect(m.modalities).toEqual({ input: ["text"], output: ["image"] })
+  expect(cfg.provider["doubao-work"].npm).toBe("@ai-sdk/openai-compatible")
+  const loader = await p.auth.loader(async () => ({}))
+  // magpie's request as drawImages writes it
+  const res = await loader.fetch(draw({ model: "seedream", prompt: "橘猫", n: 2, size: "2048x2048" }))
+  expect(res.status).toBe(200)
+  const body = await res.json()
+  expect(body.data).toEqual([{ url: "https://a.example/1.png" }, { url: "https://a.example/2.png" }])
+  expect(body.created).toBeGreaterThan(0)
+  expect(asked[0]).toMatchObject({ prompt: "橘猫", n: 2, size: "2048x2048" })
+  expect((await loader.fetch(draw({ model: "doubao-work/seedream", prompt: "x" }))).status).toBe(200)
+  expect((await loader.fetch(draw({ model: "auto", prompt: "x" }))).status).toBe(404)
+  expect((await loader.fetch(draw({ model: "seedream", prompt: " " }))).status).toBe(400)
+  expect((await loader.fetch(draw({ model: "seedream", prompt: "x" }, "/images/edits"))).status).toBe(400)
+  // Seedream is not a chat model
+  expect((await loader.fetch(req({ model: "seedream", messages: [{ role: "user", content: "hi" }] }))).status).toBe(400)
+  expect(asked.length).toBe(2)
+})
+
+test("a drawing Doubao refused or couldn't run is an HTTP error, a sign-out passed on", async () => {
+  const fail = (e) => I.createPlugin({ doubao: { draw: async () => { throw e } } }).auth.loader(async () => ({}))
+  const none = await (await fail(new I.DoubaoError("豆包这次没有生成图片。", "doubao_no_image", { status: 502 }))).fetch(draw({ model: "seedream", prompt: "x" }))
+  expect(none.status).toBe(502)
+  expect((await none.json()).error.message).toContain("没有生成图片")
+  const out = await fail(Object.assign(Error("signed out"), { signIn: "expired" }))
+  await expect(out.fetch(draw({ model: "seedream", prompt: "x" }))).rejects.toMatchObject({ signIn: "expired" })
 })

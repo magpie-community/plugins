@@ -24,6 +24,28 @@ is a bridge-only glance at magpie's summary totals, this page is the full board.
 [`page-usage-tree`](https://github.com/magpie-community/plugins/tree/main/packages/page-usage-tree)
 drills provider → account → model, this one puts quotas, costs and quality on one screen.
 
+## Your own board
+
+The board is made of modules: the KPIs, daily tokens, models, providers, TTFT, accounts,
+24h cache hits, traffic split, heatmap, quotas, recent requests, and two that start hidden:
+
+- **Now routing** — the gateway's live routes, newest first: agent, the model asked for and
+  the one served, the provider and account it landed on, status (sending, streaming, a
+  fallback, canceled, failed) and time. Accounts are masked the way magpie masks them; the
+  eye button shows them in full. It reads magpie's `/v1/magpie/trace` every 2 seconds, only
+  while the module is shown and the page is visible. Prompts never leave the service.
+- **Privacy** — whether masking is on (magpie's Privacy switches), how many values were
+  masked today, distinct values, blocked requests, the kinds masked, and the last seven
+  days. It counts magpie's daily masking records the way magpie's Privacy page does; only
+  counts and kind names reach the page.
+
+Press **Edit** to show or hide a module, move it with the arrows or by dragging its handle,
+switch it between one column and the full row, or fill the whole window (for a second
+screen). **Reset** brings back the default board, which is the board as it was before
+modules existed. The layout is saved by the local service in
+`<magpie config dir>/page-usage-board/layout.json` (mode 0600), because the page runs in
+a sandboxed frame without storage, and it is applied before the first paint.
+
 ## What it answers
 
 1. **Which providers were used** — local direct traffic plus traffic that landed on a remote
@@ -165,8 +187,12 @@ fall back to a colored first-letter block.
   (liveness). Every other `/api/*` route requires the token via the `x-dash-key` header,
   every route checks `Host` to block DNS rebinding, and the board page itself is never
   served on a non-loopback bind or a public `Host` name.
-- No prompts or message bodies are read — the service aggregates model, provider, tokens,
-  cost, timing and error counts.
+- No prompts or message bodies reach the page — the service aggregates model, provider,
+  tokens, cost, timing and error counts. *Now routing* keeps only each route's agent,
+  models, provider, account (masked unless you press the eye), status and timing from the
+  trace. *Privacy* reads `settings.json`'s `redact` / `redactPersonal` switches and
+  `masking/<day>.jsonl`, and passes on counts and kind names only.
+- The layout file holds module ids, sizes and two switches, nothing else.
 
 ## Develop
 
@@ -174,13 +200,14 @@ These commands run from a git checkout — the npm package (`npm pack`) ships th
 docs and notices; `test/` stays in the checkout.
 
 ```sh
-node --test             # auth/host/page gate, caller filtering, package metadata
+node --test             # auth/host/page gate, caller filtering, package metadata, layout, routing, privacy
 npm run build:echarts   # rebuild static/echarts.min.js byte-for-byte (verify: git diff --exit-code static/echarts.min.js)
 ```
 
 - `static/index.html` is the page source; at request time the service injects
-  `window.__DATA__`, `window.QLOGOS` (brand logos) and, on a loopback bind, `window.__KEY__`
-  into the served HTML.
+  `window.__DATA__`, `window.QLOGOS` (brand logos), `window.__LAYOUT__` (the saved layout)
+  and, on a loopback bind, `window.__KEY__` into the served HTML.
+- `static/layout.js` is the one list of modules, shared by the page and the service.
 - `npm test` / `npm pack` run the same checks; `prepack` refuses to package a stray
   `remote.js` or a literal page key.
 - Remote attribution defaults to off and must be opted into (see *Configuration*).

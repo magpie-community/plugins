@@ -1,0 +1,60 @@
+{
+  "name": "@magpie-community/opencode-agy-tui-auth",
+  "version": "0.1.43",
+  "description": "Magpie/OpenCode model provider that runs Antigravity's models through agy's own interactive mode: each request is typed into the real agy TUI and its answer streamed from agy's own conversation store as the model writes it",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": {
+    ".": "./opencode2.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "live.mjs",
+    "seed.mjs",
+    "snapshot.mjs",
+    "login.mjs",
+    "default-agent.mjs",
+    "agy-version.mjs",
+    "tool-gate.mjs",
+    "tools.mjs",
+    "tool-names.mjs",
+    "tool-schema.mjs",
+    "re2-pattern.mjs",
+    "array-items.mjs",
+    "tool-budget.mjs",
+    "efforts.mjs",
+    "usage.mjs",
+    "usage-report.mjs",
+    "model-ids.mjs",
+    "account.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "README.md",
+    "README.en.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "opencode",
+    "opencode-plugin",
+    "antigravity",
+    "agy",
+    "tui"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/agy-tui"
+  },
+  "scripts": {
+    "test": "bun test"
+  },
+  "engines": {
+    "magpie": ">=0.1.5538"
+  },
+  "magpie": {
+    "maxConcurrency": 4
+  }
+}

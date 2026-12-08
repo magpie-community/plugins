@@ -1,7 +1,7 @@
 // 纯渲染逻辑（无 DOM/网络）。浏览器里作为 classic <script> 执行，挂到 window.FTView；
 // Bun 单测 import 时挂到 globalThis.FTView（无导出，纯副作用）。
 (function (root) {
-  const KIND = { daily: "每天", monthly: "每月", once: "新人", limited: "限时", free: "免费" };
+  const KIND = { daily: "每天", weekly: "每周", monthly: "每月", once: "新人", limited: "限时", free: "免费" };
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const safeUrl = (u) => { try { const x = new URL(String(u || "")); return x.protocol === "https:" ? x.href : null; } catch { return null; } };
   const colorFor = (n) => { const P = ["#4f46e5", "#0d9488", "#b45309", "#7c3aed", "#be123c", "#0369a1", "#15803d", "#c2410c", "#9333ea", "#0f766e", "#b91c1c", "#1d4ed8"]; let h = 0; for (const c of String(n)) h = (h * 31 + c.codePointAt(0)) >>> 0; return P[h % P.length]; };
@@ -18,7 +18,7 @@
     return { key: "ready", m, checkin: d.kind === "daily" ? st.checkin : null };
   }
   function counts(deals, mapping, demoState) { const c = { ready: 0, setup: 0, none: 0 }; for (const d of deals) c[bucketOf(d, mapping, demoState).key]++; return c; }
-  function avatarHtml(provider, icons) { const src = icons[provider]; if (src) return `<div class="avatar logo" data-ini="${esc(initials(provider))}" data-col="${colorFor(provider)}"><img src="${esc(src)}" alt=""></div>`; return `<div class="avatar gen" style="background:${colorFor(provider)}">${esc(initials(provider))}</div>`; }
+  function avatarHtml(provider, icons) { const src = icons[provider]; if (src) return `<div class="avatar logo" data-ini="${esc(initials(provider))}" data-col="${colorFor(provider)}"><img src="${esc(src)}" alt="" loading="lazy" decoding="async"></div>`; return `<div class="avatar gen" style="background:${colorFor(provider)}">${esc(initials(provider))}</div>`; }
   function summaryHtml(meta, total, c) { return `今天还能领 <b>¥${esc(meta.todayClaimable)}</b><span class="sep">·</span>共 <b>${total}</b> 项羊毛<span class="sep">·</span>已配置可用 <b>${c.ready}</b> · 待配置 <b>${c.setup}</b> · 暂无插件 <b>${c.none}</b>`; }
   // 安装/登录气泡的文案（纯函数，便于单测：确保用完整 npm 包名，不用短名）
   function installSteps(npm) { return ["在 magpie「插件 → 发现」页最下方「已有想装的?」输入框，粘贴下面的包名，点「安装」", `（终端方式：magpie plugin add ${npm}）`]; }
@@ -51,7 +51,7 @@
       sub = `<span class="dot mut"></span>暂无可用插件`;
       act = url ? `<button class="cta" data-act="copy" data-url="${esc(url)}">复制链接</button>` : "";
     }
-    return `<div class="row">${avatarHtml(d.provider, icons)}<div class="rmain"><div class="rprov">${esc(d.provider)} <span class="tag">${esc(KIND[d.kind] || d.kind || "")}</span></div><div class="rtitle">${esc(d.title)}</div><div class="rsub">${sub}</div></div><div class="rright"><div class="rval">${esc(yuan)}${yuanSub}</div>${act}</div></div>`;
+    return `<div class="row">${avatarHtml(d.provider, icons)}<div class="rmain"><div class="rtitle">${esc(d.title)}</div><div class="rmeta"><span class="rmeta-provider">${esc(d.provider)}</span><span class="tag">${esc(KIND[d.kind] || d.kind || "")}</span><span class="rmeta-status">${sub}</span></div></div><div class="rright"><div class="rval">${esc(yuan)}${yuanSub}</div>${act}</div></div>`;
   }
   const api = { KIND, esc, safeUrl, colorFor, initials, fmtYuan, resolvePid, bucketOf, counts, avatarHtml, summaryHtml, installSteps, loginSteps, actionOf, rowHtml };
   root.FTView = api;

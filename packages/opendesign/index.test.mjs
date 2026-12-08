@@ -5,6 +5,7 @@ import {
 } from "./index.mjs"
 import { MODELS } from "./models.mjs"
 import { RATES } from "./rates.mjs"
+import { VIDEO_MODELS } from "./video.mjs"
 
 // bun test runs every package's files in one process: a fetch left
 // stubbed here answers every test file after this one
@@ -206,7 +207,7 @@ test("the seed's models carry the measured levels as the config's variants", asy
   const cfg = {}
   await hooks.config(cfg)
   const models = cfg.provider.opendesign.models
-  const levels = Object.fromEntries(Object.entries(models).map(([id, m]) => [id, m.reasoning ? Object.keys(m.variants ?? {}) : null]))
+  const levels = Object.fromEntries(Object.entries(models).filter(([id]) => !VIDEO_MODELS[id]).map(([id, m]) => [id, m.reasoning ? Object.keys(m.variants ?? {}) : null]))
   expect(levels).toEqual({
     "claude-haiku-5.5": ["low", "high", "max"],
     "deepseek-v4-flash": ["low", "high", "max"],
@@ -391,7 +392,7 @@ test("the plugin declares the provider and answers its methods", async () => {
     api: "https://amr-link.open-design.ai/v1",
   })
   // the seed models.mjs carries, which a signed-in account's list replaces
-  expect(Object.keys(cfg.provider.opendesign.models)).toHaveLength(12)
+  expect(Object.keys(cfg.provider.opendesign.models)).toHaveLength(17)
   expect(cfg.provider.opendesign.models["deepseek-v4.1-flash"]).toEqual({
     id: "deepseek-v4.1-flash",
     name: "DeepSeek V4.1 Flash",
@@ -467,21 +468,65 @@ test("the account's models are read at its own key", async () => {
   const seen = []
   globalThis.fetch = async (url, init) => {
     seen.push([String(url), new Headers(init.headers).get("authorization")])
+    if (String(url).endsWith("/api/v1/media/models")) return new Response(JSON.stringify({ data: [
+      { model: "magi-2", kind: "video", capabilities: { max_input_images: 5 } },
+      { model: "seedream-5.0-flash", kind: "image", capabilities: {} },
+      { model: "elevenlabs-v3", kind: "audio", capabilities: {} },
+    ] }), { status: 200, headers: { "content-type": "application/json" } })
     return new Response(JSON.stringify(CATALOG), { status: 200, headers: { "content-type": "application/json" } })
   }
   const given = { models: {} }
   const models = await hooks.provider.models(given, { auth: { access: "sk-amr-b", control: "vela_ctrl_a" } })
-  expect(seen).toEqual([["https://amr-link.open-design.ai/v1/models", "Bearer sk-amr-b"]])
-  expect(Object.keys(models)).toEqual(["gpt-6-luna", "deepseek-v4-pro", "brand-new-9"])
+  expect(seen).toEqual([
+    ["https://amr-link.open-design.ai/v1/models", "Bearer sk-amr-b"],
+    ["https://amr-link.open-design.ai/api/v1/media/models", "Bearer sk-amr-b"],
+  ])
+  expect(Object.keys(models)).toEqual(["gpt-6-luna", "deepseek-v4-pro", "brand-new-9", "magi-2"])
+  expect(models["magi-2"].capabilities).toMatchObject({ toolcall: false, output: { text: false, video: true } })
 
   // a vendor that refuses the key marks the account
   globalThis.fetch = async () => new Response(JSON.stringify({ error: { message: "invalid_api_key" } }), { status: 401 })
   await expect(hooks.provider.models(given, { auth: { access: "sk-amr-b" } })).rejects.toThrow(/invalid_api_key/)
+  globalThis.fetch = async (url) => String(url).endsWith("/api/v1/media/models")
+    ? new Response(JSON.stringify({ error: "forbidden" }), { status: 403 })
+    : new Response(JSON.stringify(CATALOG), { status: 200 })
+  expect(Object.keys(await hooks.provider.models(given, { auth: { access: "sk-amr-b" } }))).toEqual(["gpt-6-luna", "deepseek-v4-pro", "brand-new-9"])
   // a vendor hiccup keeps the list magpie had
-  globalThis.fetch = async () => new Response("{}", { status: 500 })
-  expect(await hooks.provider.models(given, { auth: { access: "sk-amr-b" } })).toBe(given.models)
+  globalThis.fetch = async (url) => String(url).endsWith("/api/v1/media/models")
+    ? new Response(JSON.stringify({ data: [{ id: "magi-2", kind: "video" }] }), { status: 200 })
+    : new Response("{}", { status: 500 })
+  const kept = { models: { "deepseek-v4-pro": { id: "deepseek-v4-pro", capabilities: { output: { text: true } } }, "old-video": { id: "old-video", capabilities: { output: { video: true } } } } }
+  expect(Object.keys(await hooks.provider.models(kept, { auth: { access: "sk-amr-b" } }))).toEqual(["deepseek-v4-pro", "magi-2"])
+  globalThis.fetch = async (url) => String(url).endsWith("/api/v1/media/models")
+    ? new Response("{}", { status: 500 })
+    : new Response(JSON.stringify(CATALOG), { status: 200 })
+  const fallback = await hooks.provider.models(given, { auth: { access: "sk-amr-b" } })
+  expect(Object.keys(fallback)).toEqual(["gpt-6-luna", "deepseek-v4-pro", "brand-new-9", ...Object.keys(VIDEO_MODELS)])
   // nothing signed in: the list it was given
   expect(await hooks.provider.models(given, { auth: null })).toBe(given.models)
+})
+
+test("a video model amr-link also lists among its chat models is served as a video model only", async () => {
+  const hooks = await OpenDesignAuthPlugin({})
+  const withVideo = { data: [
+    ...CATALOG.data,
+    { id: "wan-2.7", architecture: { input_modalities: ["text", "image"], output_modalities: ["video"] }, metadata: { capability: "advanced" } },
+    { id: "new-video-9", architecture: { input_modalities: ["text"], output_modalities: ["video"] }, metadata: {} },
+  ] }
+  const media = { ok: { models: [{ model: "wan-2.7", kind: "video", capabilities: { max_input_images: 1 } }] } }
+  globalThis.fetch = async (url) => String(url).endsWith("/api/v1/media/models")
+    ? new Response(JSON.stringify(media.ok), { status: 200 })
+    : new Response(JSON.stringify(withVideo), { status: 200 })
+  const models = await hooks.provider.models({ models: {} }, { auth: { access: "sk-amr-b" } })
+  expect(Object.keys(models)).toEqual(["gpt-6-luna", "deepseek-v4-pro", "brand-new-9", "wan-2.7"])
+  expect(models["wan-2.7"].capabilities).toMatchObject({ toolcall: false, reasoning: false, output: { text: false, video: true } })
+
+  globalThis.fetch = async (url) => String(url).endsWith("/api/v1/media/models")
+    ? new Response("{}", { status: 502 })
+    : new Response(JSON.stringify(withVideo), { status: 200 })
+  const fallback = await hooks.provider.models({ models: {} }, { auth: { access: "sk-amr-b" } })
+  expect(Object.keys(fallback)).toEqual(["gpt-6-luna", "deepseek-v4-pro", "brand-new-9", ...Object.keys(VIDEO_MODELS), "new-video-9"])
+  expect(fallback["new-video-9"].capabilities.output).toMatchObject({ text: false, video: true })
 })
 
 test("usage reads the plan, the wallet and the windows at the control key", async () => {
@@ -560,4 +605,186 @@ test("everything the manifest ships is on disk", async () => {
   const imports = [...src.matchAll(/from "\.\/([^"]+)"/g)].map((m) => m[1]).filter((f) => f !== "package.json")
   expect(imports.length).toBeGreaterThan(0)
   for (const spec of imports) expect(pkg.files).toContain(spec)
+})
+
+// ---- the thinking block amr-link streams --------------------------------------
+
+// OpenDesign 499 (plugins#1607): amr-link opens a thinking turn on
+// Anthropic's messages with a `redacted_thinking` block and streams
+// `signature_delta` into it, which Claude Code reads as a malformed stream
+// and aborts. amr-link's block alone is renamed to the standard `thinking`
+// (its `thinking` field tells it apart from Anthropic's); its signature
+// stays, as a signature_delta on a thinking block is the normal stream.
+const sseText = (events) => events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join("")
+
+const readAll = async (stream) => {
+  const decoder = new TextDecoder()
+  let out = ""
+  for await (const chunk of stream) out += decoder.decode(chunk, { stream: true })
+  return out + decoder.decode()
+}
+
+const eventsOf = (text) =>
+  text
+    .split("\n")
+    .filter((l) => l.startsWith("data: "))
+    .map((l) => JSON.parse(l.slice(6)))
+
+test("amr-link's redacted_thinking block is renamed to thinking and its signature kept (plugins#1607)", async () => {
+  const upstream = [
+    { type: "message_start", message: { id: "m1", model: "deepseek-v4.1-flash" } },
+    { type: "content_block_start", index: 0, content_block: { type: "redacted_thinking", thinking: "", signature: "", data: "u-0" } },
+    { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "let me see" } },
+    { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "u-0" } },
+    { type: "content_block_stop", index: 0 },
+    { type: "content_block_start", index: 1, content_block: { type: "text", text: "" } },
+    { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "hi" } },
+    { type: "content_block_stop", index: 1 },
+    { type: "message_delta", delta: { stop_reason: "end_turn" } },
+    { type: "message_stop" },
+  ]
+  const out = eventsOf(await readAll(I.plainThinkingSse(new Response(sseText(upstream)).body)))
+  expect(out.map((e) => e.type)).toEqual([
+    "message_start",
+    "content_block_start",
+    "content_block_delta",
+    "content_block_delta",
+    "content_block_stop",
+    "content_block_start",
+    "content_block_delta",
+    "content_block_stop",
+    "message_delta",
+    "message_stop",
+  ])
+  // the block is a plain thinking one: no data id, no redacted marker
+  expect(out[1].content_block).toEqual({ type: "thinking", thinking: "", signature: "" })
+  expect(out[2].delta).toEqual({ type: "thinking_delta", thinking: "let me see" })
+  // the signature the model's id rode in as goes through untouched
+  expect(out[3].delta).toEqual({ type: "signature_delta", signature: "u-0" })
+  // the text block is untouched
+  expect(out[5].content_block).toEqual({ type: "text", text: "" })
+  // every event the rewrite doesn't touch, its framing included, is what upstream sent
+  const text = await readAll(I.plainThinkingSse(new Response(sseText(upstream)).body))
+  for (const ev of upstream.filter((e) => e.content_block?.type !== "redacted_thinking")) {
+    expect(text).toContain(`event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`)
+  }
+})
+
+test("Anthropic's own redacted_thinking block comes out byte for byte", async () => {
+  const upstream = [
+    { type: "message_start", message: { id: "m2", model: "claude-haiku-5.5" } },
+    { type: "content_block_start", index: 0, content_block: { type: "redacted_thinking", data: "EmwK..." } },
+    { type: "content_block_stop", index: 0 },
+    { type: "message_stop" },
+  ]
+  const source = sseText(upstream)
+  const text = await readAll(I.plainThinkingSse(new Response(source).body))
+  expect(text).toBe(source)
+})
+
+test("a signature_delta on a block that was never redacted is left alone", async () => {
+  const upstream = [
+    { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } },
+    { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "sig" } },
+    { type: "content_block_stop", index: 0 },
+  ]
+  const out = eventsOf(await readAll(I.plainThinkingSse(new Response(sseText(upstream)).body)))
+  expect(out.map((e) => e.delta?.type ?? e.type)).toEqual(["content_block_start", "signature_delta", "content_block_stop"])
+})
+
+test("two amr-link thinking blocks around a tool_use keep both signatures", async () => {
+  const upstream = [
+    { type: "message_start", message: { id: "m3", model: "deepseek-v4.1-flash" } },
+    { type: "content_block_start", index: 0, content_block: { type: "redacted_thinking", thinking: "", signature: "", data: "a-0" } },
+    { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "a-0" } },
+    { type: "content_block_stop", index: 0 },
+    { type: "content_block_start", index: 1, content_block: { type: "tool_use", id: "tu_1", name: "Bash", input: {} } },
+    { type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: '{"command":"ls"}' } },
+    { type: "content_block_stop", index: 1 },
+    { type: "content_block_start", index: 2, content_block: { type: "redacted_thinking", thinking: "", signature: "", data: "b-0" } },
+    { type: "content_block_delta", index: 2, delta: { type: "signature_delta", signature: "b-0" } },
+    { type: "content_block_stop", index: 2 },
+    { type: "message_delta", delta: { stop_reason: "tool_use" } },
+    { type: "message_stop" },
+  ]
+  const out = eventsOf(await readAll(I.plainThinkingSse(new Response(sseText(upstream)).body)))
+  const sigs = out.filter((e) => e.delta?.type === "signature_delta").map((e) => [e.index, e.delta.signature])
+  expect(sigs).toEqual([[0, "a-0"], [2, "b-0"]])
+  const starts = out.filter((e) => e.type === "content_block_start").map((e) => [e.index, e.content_block.type])
+  expect(starts).toEqual([[0, "thinking"], [1, "tool_use"], [2, "thinking"]])
+  // the tool_use block itself is upstream's
+  expect(out[4].content_block).toEqual({ type: "tool_use", id: "tu_1", name: "Bash", input: {} })
+})
+
+test("an event split across chunks is held until its newline arrives", async () => {
+  const upstream = sseText([
+    { type: "content_block_start", index: 0, content_block: { type: "redacted_thinking", thinking: "", signature: "", data: "u-0" } },
+    { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "u-0" } },
+    { type: "content_block_stop", index: 0 },
+  ])
+  // three-byte chunks: every line is cut mid-way, including the JSON
+  const pieces = []
+  for (let i = 0; i < upstream.length; i += 3) pieces.push(upstream.slice(i, i + 3))
+  const source = new ReadableStream({
+    start(c) {
+      for (const p of pieces) c.enqueue(new TextEncoder().encode(p))
+      c.close()
+    },
+  })
+  const text = await readAll(I.plainThinkingSse(source))
+  const out = eventsOf(text)
+  expect(out.map((e) => e.delta?.type ?? e.type)).toEqual(["content_block_start", "signature_delta", "content_block_stop"])
+  expect(out[0].content_block).toEqual({ type: "thinking", thinking: "", signature: "" })
+})
+
+test("only a streaming messages response is rewritten", async () => {
+  const body = sseText([{ type: "content_block_start", index: 0, content_block: { type: "redacted_thinking", thinking: "", signature: "", data: "u-0" } }])
+  const seen = []
+  globalThis.fetch = async (url, init) => {
+    const path = new URL(url instanceof Request ? url.url : String(url)).pathname
+    // only the messages endpoint streams; count_tokens and the chat API answer JSON
+    const ct = path.endsWith("/messages") ? "text/event-stream" : "application/json"
+    const res = new Response(body, { status: 200, headers: { "content-type": ct, "content-length": String(body.length) } })
+    seen.push({ path, res })
+    return res
+  }
+  const hooks = await OpenDesignAuthPlugin({})
+  const { fetch: send } = await hooks.auth.loader(async () => ({ access: "sk-amr-b", control: "vela_ctrl_a" }))
+  const base = "https://amr-link.open-design.ai/v1"
+  // the messages stream is the one rewritten
+  const streamed = await send(base + "/messages", { method: "POST", body: "{}" })
+  expect(streamed).not.toBe(seen[0].res)
+  expect(streamed.headers.get("content-length")).toBeNull()
+  expect(eventsOf(await streamed.text())[0].content_block).toEqual({ type: "thinking", thinking: "", signature: "" })
+  // a JSON response on another API is handed back as it came
+  const json = await send(base + "/chat/completions", { method: "POST", body: "{}" })
+  expect(json).toBe(seen[1].res)
+  // count_tokens is not a stream either, whatever it says
+  const counted = await send(base + "/messages/count_tokens", { method: "POST", body: "{}" })
+  expect(counted).toBe(seen[2].res)
+})
+
+test("a CRLF stream keeps its line endings", async () => {
+  const crlf = (events) => events.map((e) => `event: ${e.type}\r\ndata: ${JSON.stringify(e)}\r\n\r\n`).join("")
+  const upstream = crlf([
+    { type: "content_block_start", index: 0, content_block: { type: "redacted_thinking", thinking: "", signature: "", data: "u-0" } },
+    { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "u-0" } },
+    { type: "content_block_stop", index: 0 },
+  ])
+  const text = await readAll(I.plainThinkingSse(new Response(upstream).body))
+  expect(text).toBe(
+    "event: content_block_start\r\ndata: " + JSON.stringify({ type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "", signature: "" } }) + "\r\n\r\n" +
+      "event: content_block_delta\r\ndata: " + JSON.stringify({ type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "u-0" } }) + "\r\n\r\n" +
+      "event: content_block_stop\r\ndata: " + JSON.stringify({ type: "content_block_stop", index: 0 }) + "\r\n\r\n",
+  )
+})
+
+test("a key the vendor reflects back is cut, and cut before the body is shortened", () => {
+  expect(I.scrub("bad key vela_ctrl_abc123 here")).toBe("bad key vela_ctrl_… here")
+  expect(I.scrub("sk-amr-XYZ-99")).toBe("sk-amr-…")
+  // the cut runs before the 300-character shortening, or half a key would
+  // survive as a string that no longer matches the pattern
+  const long = "x".repeat(400) + " vela_ctrl_secret"
+  expect(I.said({ error: { message: long } }, "fallback")).not.toContain("secret")
+  expect(I.said({ error: { message: "vela_ctrl_leaked" } }, "fallback")).toBe("vela_ctrl_…")
 })

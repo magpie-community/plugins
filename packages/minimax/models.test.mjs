@@ -85,7 +85,7 @@ test("the live list is MiniMax Code's model config", async () => {
   const p = await given(hooks)
   const ms = await hooks.provider.models(p, { auth })
   expect(Object.keys(ms)).toEqual(["MiniMax-M4", "MiniMax-M3", "MiniMax-M2.7", "MiniMax-Image", "MiniMax-H3", "MiniMax-H3-Max", "MiniMax-Hailuo-2.3"])
-  expect(ms["MiniMax-M4"]).toMatchObject({ id: "MiniMax-M4", providerID: "minimax-code", name: "M4", api: { id: "MiniMax-M4", npm: "@ai-sdk/anthropic" }, limit: { context: 1000000, output: 128000 } })
+  expect(ms["MiniMax-M4"]).toMatchObject({ id: "MiniMax-M4", providerID: "minimax-code", name: "M4", api: { id: "MiniMax-M4", npm: "@ai-sdk/anthropic" }, limit: { context: 1048536, output: 262144 } })
   expect(ms["MiniMax-M4"].variants).toEqual({ low: { thinking: { type: "adaptive" }, effort: "low" }, high: { thinking: { type: "adaptive" }, effort: "high" } })
   expect(ms["MiniMax-M3"].capabilities.input.image).toBe(true)
   expect(ms["MiniMax-M3"].variants.none).toEqual({ thinking: { type: "disabled" } })
@@ -94,6 +94,23 @@ test("the live list is MiniMax Code's model config", async () => {
   expect(r.query.get("region")).toBe("cn")
   expect(r.query.get("buildEnv")).toBe("prod")
   expect(r.headers.get("authorization")).toBe("Bearer tok")
+})
+
+test("M4 is given the limits its endpoint really takes, whatever the config declares", async () => {
+  f = fakeMiniMax()
+  f.route("GET /mavis/api/v1/models", () => json({
+    providers: [{ providerId: "minimax", config: { models: {
+      // what MiniMax Code's own list says today
+      "MiniMax-M4": { name: "M4", limit: { context: 400000, output: 128000 }, modalities: { input: ["text", "image", "video"] }, reasoning: true, thinking_config: { mode: "forced_on" } },
+      "MiniMax-M2.7": { name: "MiniMax-M2.7", limit: { context: 200000, output: 128000 }, modalities: { input: ["text"] }, reasoning: true },
+    } } }],
+  }))
+  const hooks = await MiniMaxCodeAuthPlugin({ client: {} })
+  const ms = await hooks.provider.models(await given(hooks), { auth })
+  // 1,048,536 input tokens answered, 1,048,546 refused; max_tokens 262,144 accepted, 262,145 refused
+  expect(ms["MiniMax-M4"].limit).toEqual({ context: 1048536, output: 262144 })
+  // a model with no verified limits keeps the ones the list gave
+  expect(ms["MiniMax-M2.7"].limit).toEqual({ context: 200000, output: 128000 })
 })
 
 test("a list refused with the account is asked again without it", async () => {

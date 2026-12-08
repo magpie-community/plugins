@@ -33,6 +33,20 @@ async function withKit(options, fn) {
 
 const plain = (value) => JSON.parse(JSON.stringify(value))
 
+// What magpie books of a turn's responses (plugins#1917): each response's
+// usage, less what it marks magpie_estimated (told the client, not a cost),
+// plus what it marks magpie_deferred (an earlier call, not told).
+const USAGE_KEYS = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"]
+function booked(usages) {
+  const sum = Object.fromEntries(USAGE_KEYS.map((key) => [key, 0]))
+  for (const usage of usages) {
+    for (const key of USAGE_KEYS) {
+      sum[key] += (usage[key] || 0) - (usage.magpie_estimated?.[key] || 0) + (usage.magpie_deferred?.[key] || 0)
+    }
+  }
+  return sum
+}
+
 function assertCleanUsage(usage, label) {
   for (const key of ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"]) {
     assert.ok(Number.isSafeInteger(usage?.[key]) && usage[key] >= 0, `${label}: ${key}=${usage?.[key]} 不是非负有限整数`)
@@ -226,7 +240,7 @@ test("多步工具回合：各步 output 之和不超过 ACP 累计 outputTokens
 // ------------------------------------------------------------------ 25 步固定案例
 
 test("25 步/74 工具/累计 4,775,934：各步窗口有界、原始累计保留、求和不守恒反例", async () => {
-  await withKit({}, async (kit) => {
+  await withKit({ env: { AGY_BRIDGE_SEED_REPLAY: "0" } }, async (kit) => {
     const rounds = Array.from({ length: 24 }, (_unused, index) => (index < 22 ? 3 : 4))
     assert.equal(rounds.reduce((sum, value) => sum + value, 0), 74)
     let agentSawResults = 0
@@ -982,7 +996,7 @@ test("LRU 淘汰后 resume 的 agy 跑在原 session 的目录里（agy 的缓�
       const spawn = kit.acpSpawns[item.spawn]
       assert.equal(item.params.cwd, spawn?.cwd ?? item.params.cwd)
     }
-    assert.ok(fs.existsSync(path.join(a, ".agents", "agents")), "目录被删后应重新建好")
+    assert.ok(fs.existsSync(path.join(a, "AGENTS.md")) && fs.existsSync(path.join(a, ".agents", "hooks.json")), "目录被删后应重新建好")
   })
 })
 
@@ -1326,16 +1340,127 @@ test("单次生成串行派发多工具 + WAL 关库：续接工具不虚增账�
     assert.ok(secondToolElapsedMs < 500, `同次生成续接工具耗时 ${secondToolElapsedMs.toFixed(0)}ms，不应空转等待 1000ms`)
     assert.deepEqual(plain(responses.map((r) => r.usage)), [
       { input_tokens: 31_609, cache_read_input_tokens: 22_528, cache_creation_input_tokens: 0, output_tokens: 1255, output_tokens_details: { thinking_tokens: 850 } },
-      { input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 },
-      { input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 },
+      // 同次生成的续接响应：无新输入/输出，但上下文仍是该生成的整窗（读自缓存），
+      // 全零会让 dsh 等客户端的上下文占用跳成 0%（@seven_7cx）
+      // 这一窗是告诉客户端的，不是新的花费：magpie_estimated 让 magpie 不再记一遍（plugins#1917）
+      { input_tokens: 0, cache_read_input_tokens: 31_609 + 22_528, cache_creation_input_tokens: 0, output_tokens: 0, magpie_estimated: { input_tokens: 0, cache_read_input_tokens: 31_609 + 22_528, cache_creation_input_tokens: 0, output_tokens: 0 } },
+      { input_tokens: 0, cache_read_input_tokens: 31_609 + 22_528, cache_creation_input_tokens: 0, output_tokens: 0, magpie_estimated: { input_tokens: 0, cache_read_input_tokens: 31_609 + 22_528, cache_creation_input_tokens: 0, output_tokens: 0 } },
       { input_tokens: 12_852, cache_read_input_tokens: 54_133, cache_creation_input_tokens: 0, output_tokens: 509, output_tokens_details: { thinking_tokens: 171 } },
       { input_tokens: 2243, cache_read_input_tokens: 66_986, cache_creation_input_tokens: 0, output_tokens: 640, output_tokens_details: { thinking_tokens: 283 } },
     ])
+    // magpie 记账：每次原生生成恰好一次，与 ACP 累计相同
+    assert.deepEqual(booked(responses.map((r) => r.usage)), {
+      input_tokens: 31_609 + 12_852 + 2243,
+      cache_read_input_tokens: 22_528 + 54_133 + 66_986,
+      cache_creation_input_tokens: 0,
+      output_tokens: 1255 + 509 + 640,
+    })
+  })
+})
+
+// plugins#1917（Fartown）：一次原生生成读了 153,330 的提示，同一生成派发的后续工具每个都把这
+// 153,330 当作读缓存回报，magpie 每次都记一遍。客户端仍要看到这一窗（上下文占用），但它是估的，
+// 不是花费。
+test("plugins#1917：同一生成的续接工具告诉客户端 153,330 的窗口，magpie 只记一次", { skip: !openSqlite }, async () => {
+  const varint = (n) => { const out = []; while (n > 127) { out.push((n & 127) | 128); n = Math.floor(n / 128) } out.push(n); return out }
+  const field = (n, bytes) => [n * 8 + 2, ...varint(bytes.length), ...bytes]
+  const genBlob = ({ input, output, write = 0, read = 0, thinking = 0 }) => new Uint8Array(field(1, field(4, [
+    0x10, ...varint(input), 0x18, ...varint(output),
+    ...(write ? [0x20, ...varint(write)] : []),
+    ...(read ? [0x28, ...varint(read)] : []),
+    ...(thinking ? [0x48, ...varint(thinking)] : []),
+  ])))
+  await withKit({}, async (kit) => {
+    const convDir = path.join(kit.home, ".gemini", "antigravity-cli", "conversations")
+    fs.mkdirSync(convDir, { recursive: true })
+    kit.prompts.push(async (agent) => {
+      const dbFile = path.join(convDir, `${agent.sessionId}.db`)
+      const writeGen = (idx, stats) => {
+        const db = openSqlite(dbFile)
+        try {
+          db.run("CREATE TABLE IF NOT EXISTS gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)")
+          db.run("INSERT INTO gen_metadata VALUES (?, ?)", idx, genBlob(stats))
+        } finally {
+          db.close()
+        }
+      }
+      writeGen(0, { input: 4210, read: 149_120, output: 812 })
+      await agent.tool("Read", { path: "/a.ts" })
+      await agent.tool("Read", { path: "/b.ts" })
+      await agent.tool("Read", { path: "/c.ts" })
+      writeGen(1, { input: 1900, read: 153_330, output: 300 })
+      await agent.text("done")
+      return {
+        stopReason: "end_turn",
+        usage: {
+          inputTokens: 4210 + 1900 + 149_120 + 153_330,
+          cachedReadTokens: 149_120 + 153_330,
+          cachedWriteTokens: 0,
+          outputTokens: 812 + 300,
+          totalTokens: 4210 + 1900 + 149_120 + 153_330 + 812 + 300,
+        },
+      }
+    })
+    const { responses } = await runTurn(kit, baseBody())
+    const usages = plain(responses.map((r) => r.usage))
+    assert.equal(usages.length, 4)
+    for (const usage of usages.slice(1, 3)) {
+      assert.equal(usage.input_tokens + usage.cache_read_input_tokens, 153_330, JSON.stringify(usage))
+      assert.equal(usage.magpie_estimated?.cache_read_input_tokens, 153_330, JSON.stringify(usage))
+    }
+    assert.deepEqual(booked(usages), {
+      input_tokens: 4210 + 1900,
+      cache_read_input_tokens: 149_120 + 153_330,
+      cache_creation_input_tokens: 0,
+      output_tokens: 812 + 300,
+    })
+  })
+})
+
+// plugins#1917：agy 的上下文是它自己的（原生 108,527），客户端的请求估得大得多（issue 里是 1,171,408）。agy 这一步还没
+// 落盘时，估算从本会话最近一次实测的窗口加上请求此后的增长算起，不按请求的大小把客户端撑满。
+test("plugins#1917：未落盘的工具步从实测的原生窗口估，不按客户端请求的大小", { skip: !openSqlite }, async () => {
+  const varint = (n) => { const out = []; while (n > 127) { out.push((n & 127) | 128); n = Math.floor(n / 128) } out.push(n); return out }
+  const field = (n, bytes) => [n * 8 + 2, ...varint(bytes.length), ...bytes]
+  const genBlob = ({ input, output, write = 0, read = 0, thinking = 0 }) => new Uint8Array(field(1, field(4, [
+    0x10, ...varint(input), 0x18, ...varint(output),
+    ...(write ? [0x20, ...varint(write)] : []),
+    ...(read ? [0x28, ...varint(read)] : []),
+    ...(thinking ? [0x48, ...varint(thinking)] : []),
+  ])))
+  await withKit({ env: { AGY_BRIDGE_SEED_REPLAY: "0" } }, async (kit) => {
+    const convDir = path.join(kit.home, ".gemini", "antigravity-cli", "conversations")
+    fs.mkdirSync(convDir, { recursive: true })
+    kit.prompts.push(async (agent) => {
+      const db = openSqlite(path.join(convDir, `${agent.sessionId}.db`))
+      try {
+        db.run("CREATE TABLE IF NOT EXISTS gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)")
+        db.run("INSERT INTO gen_metadata VALUES (0, ?)", genBlob({ input: 2000, read: 106_527, output: 90 }))
+      } finally {
+        db.close()
+      }
+      await agent.tool("Read", { path: "/a.ts" })
+      // 新的一次生成（先有文本），但它的行没有落盘
+      await agent.text("checking")
+      await agent.tool("Read", { path: "/b.ts" })
+      await agent.text("done")
+      return { stopReason: "end_turn", usage: { inputTokens: 220_000, cachedReadTokens: 200_000, outputTokens: 200, totalTokens: 220_200 } }
+    })
+    // 108,527 / 400,000 低于校准系数的下限 0.5：按请求估是 200,000
+    const body = await padBodyToTokens(kit, baseBody(), 400_000)
+    const { responses, estimates } = await runTurn(kit, body)
+    assert.equal(responses.length, 3)
+    assert.equal(responses[0].usage.input_tokens + responses[0].usage.cache_read_input_tokens, 108_527)
+    const second = responses[1].usage
+    const window = second.input_tokens + second.cache_read_input_tokens + second.cache_creation_input_tokens
+    const grew = Math.max(0, estimates[1] - estimates[0])
+    assert.ok(window >= 108_527 && window <= 108_527 + Math.ceil(grew * 1.5) + 1,
+      `估算窗口 ${window} 应从原生 108,527 起算（请求估算 ${estimates[1]}，增长 ${grew}）`)
   })
 })
 
 test("SQLite 空表回退（.pb 冷启动）+ maxInitialPromptBytes（112KiB）历史裁剪：窗口按送达裁剪值封顶，且次轮记住空库不再空等 1s", { skip: !openSqlite }, async () => {
-  await withKit({}, async (kit) => {
+  await withKit({ env: { AGY_BRIDGE_SEED_REPLAY: "0" } }, async (kit) => {
     const convDir = path.join(kit.home, ".gemini", "antigravity-cli", "conversations")
     fs.mkdirSync(convDir, { recursive: true })
     kit.prompts.push(async (agent) => {
@@ -1679,9 +1804,16 @@ test("异步延迟 >75ms 落盘：pending 预写行等待真实落盘；无预�
       assert.equal(responses.length, 3)
       assert.deepEqual(plain(responses.map((r) => r.usage)), [
         { input_tokens: 1800, cache_read_input_tokens: 18_200, cache_creation_input_tokens: 0, output_tokens: 32, output_tokens_details: { thinking_tokens: 8 } },
-        { input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 },
-        { input_tokens: 2355, cache_read_input_tokens: 83_803, cache_creation_input_tokens: 0, output_tokens: 553, output_tokens_details: { thinking_tokens: 15 } },
+        { input_tokens: 0, cache_read_input_tokens: 1800 + 18_200, cache_creation_input_tokens: 0, output_tokens: 0, magpie_estimated: { input_tokens: 0, cache_read_input_tokens: 1800 + 18_200, cache_creation_input_tokens: 0, output_tokens: 0 } },
+        // 晚到的 gen 2 并入第 3 步：客户端看最新一次的窗口，gen 2 的提示作为 magpie_deferred 记账
+        { input_tokens: 2355, cache_read_input_tokens: 83_803, cache_creation_input_tokens: 0, output_tokens: 553, output_tokens_details: { thinking_tokens: 15 }, magpie_deferred: { input_tokens: 2582, cache_read_input_tokens: 83_270, cache_creation_input_tokens: 0, output_tokens: 0 } },
       ])
+      assert.deepEqual(booked(responses.map((r) => r.usage)), {
+        input_tokens: 1800 + 2582 + 2355,
+        cache_read_input_tokens: 18_200 + 83_270 + 83_803,
+        cache_creation_input_tokens: 0,
+        output_tokens: 32 + 453 + 100,
+      })
     } finally {
       clearTimeout(lateTimer)
     }
@@ -1777,8 +1909,15 @@ test("SQLite 异常保护：超额失真行触发回退，EXCLUSIVE 锁库立即
       `超额失真的 SQLite 行（90000）未被拦截，实际返回窗口=${usageTotal(responses[0].usage)}`)
   })
 
-  // 子场景 2：数据库被 EXCLUSIVE 锁住（SQLITE_BUSY）时立即放弃轮询，不耗满 1000ms
-  await withKit({}, async (kit) => {
+  // 子场景 2：数据库被 EXCLUSIVE 锁住（SQLITE_BUSY）时立即放弃轮询。
+  // 不量首步用了多久（plugins#1765：负载下没轮询也要 653ms，旧的 500ms 线没有余量）：
+  // 把轮询上限调到十分钟，锁一直持有到工具结果回来；只要锁住时还在轮询，首步就要等满
+  // 十分钟，下面 60s 的线两边都留足余量。
+  await withKit({ indexTransform: (source) => {
+    const pattern = /const STEP_USAGE_WAIT_MS = 1_000\n/
+    assert.match(source, pattern, "STEP_USAGE_WAIT_MS 改名或改值后这里要跟着改")
+    return source.replace(pattern, "const STEP_USAGE_WAIT_MS = 600_000\n")
+  } }, async (kit) => {
     const convDir = path.join(kit.home, ".gemini", "antigravity-cli", "conversations")
     fs.mkdirSync(convDir, { recursive: true })
     let locker = null
@@ -1801,11 +1940,14 @@ test("SQLite 异常保护：超额失真行触发回退，EXCLUSIVE 锁库立即
     })
     try {
       const body = baseBody()
-      const t0 = performance.now()
-      const toolResp = await readSse(await kit.request(body))
-      const toolElapsedMs = performance.now() - t0
+      let bound
+      const toolResp = await Promise.race([
+        kit.request(body).then(readSse),
+        new Promise((_, reject) => {
+          bound = setTimeout(() => reject(new Error("SQLITE_BUSY 时首步 60s 仍未返回：锁住的库还在被轮询")), 60_000)
+        }),
+      ]).finally(() => clearTimeout(bound))
       assert.equal(toolResp.stopReason, "tool_use")
-      assert.ok(toolElapsedMs < 500, `SQLITE_BUSY 时首步耗时 ${toolElapsedMs.toFixed(0)}ms，不应重复轮询阻塞至 1000ms`)
       const finalResp = await readSse(await kit.request(continueWithToolResults(body, toolResp, () => "ok")))
       assert.equal(finalResp.stopReason, "end_turn")
     } finally {
