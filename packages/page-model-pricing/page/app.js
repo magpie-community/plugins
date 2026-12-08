@@ -26,9 +26,11 @@
     lastAttemptAt: "",
     pending: new Set(),
     hiddenOps: new Map(),
-    expanded: new Set(),
     dismissedChanges: new Set(),
     expandedChanges: new Set(),
+    openChangeChannels: new Set(),
+    closedChangeChannels: new Set(),
+    expandedChangeModels: new Set(),
     changeQueries: { added: "", removed: "" },
     poolReturnFocus: null,
     poolReturnFocusRef: null,
@@ -334,7 +336,6 @@
     if (state.channel === "*") return;
     if (!state.data?.channels?.some((channel) => channel.id === state.channel)) {
       state.channel = "*";
-      state.expanded.clear();
       persistState();
     }
   }
@@ -660,8 +661,8 @@
     const search = $(`${kind}Search`);
     const dismiss = panel.querySelector("[data-action='dismiss-changes']");
     const dismissed = rows.length > 0 && state.dismissedChanges.has(changeKey(kind, rows));
-    const query = state.changeQueries[kind].trim().toLowerCase();
     const expanded = state.expandedChanges.has(kind);
+    const query = state.changeQueries[kind].trim().toLowerCase();
     const filtered = query
       ? rows.map((row) => ({
           ...row,
@@ -683,17 +684,20 @@
     summary.textContent = query
       ? `匹配 ${filtered.reduce((sum, row) => sum + row.models.length, 0)} 个模型 · ${filtered.length} 个渠道`
       : `共 ${count ?? rows.reduce((sum, row) => sum + row.models.length, 0)} 个模型 · ${channelCount ?? rows.length} 个渠道`;
-    list.innerHTML = filtered.length ? `<div class="change-channel-list">${previewRows.map((row) => {
-      const expandedRow = state.expandedChanges.has(`${kind}:${row.channelId}`);
-      const visibleModels = expanded || expandedRow ? row.models : row.models.slice(0, query ? CHANGE_SEARCH_ROWS : CHANGE_PREVIEW_ROWS);
+    list.innerHTML = filtered.length ? `<div class="change-channel-list">${previewRows.map((row, index) => {
+      const modelKey = `${kind}:${row.channelId}:all`;
+      const expandedModels = state.expandedChangeModels.has(modelKey);
+      const visibleModels = expandedModels ? row.models : row.models.slice(0, query ? CHANGE_SEARCH_ROWS : CHANGE_PREVIEW_ROWS);
       const remaining = row.models.length - visibleModels.length;
-      return `<details class="change-channel" data-change-channel="${esc(row.channelId)}" ${expandedRow ? "open" : ""}>
+      const open = Boolean(query) || expanded || state.openChangeChannels.has(`${kind}:${row.channelId}`)
+        || (!state.closedChangeChannels.has(`${kind}:${row.channelId}`) && index < 3);
+      return `<details class="change-channel" data-change-channel="${esc(row.channelId)}" ${open ? "open" : ""}>
         <summary>
           <span class="change-channel-name">${channelAvatar({ id: row.channelId, label: row.channelName }, "small")}<span>${esc(row.channelName || row.channelId)}</span></span>
           <span class="change-count">${row.models.length} 个模型</span>
         </summary>
         <div class="change-models">${visibleModels.map((model) => `<code class="model-pill" title="${esc(model.id)}">${esc(model.id)}</code>`).join("")}</div>
-        ${remaining > 0 ? `<button class="change-more" type="button" data-action="toggle-change-channel" data-kind="${kind}" data-channel="${esc(row.channelId)}">${expandedRow ? "收起模型" : `展开其余 ${remaining} 个`}</button>` : ""}
+        ${remaining > 0 ? `<button class="change-more" type="button" data-action="toggle-change-models" data-kind="${kind}" data-channel="${esc(row.channelId)}">${expandedModels ? "收起模型" : `展开其余 ${remaining} 个`}</button>` : ""}
       </details>`;
     }).join("")}</div>${!expanded && !query && filtered.length > previewRows.length ? `<button class="change-more" type="button" data-action="toggle-changes" data-kind="${kind}">展开全部 ${filtered.length - previewRows.length} 个渠道</button>` : ""}${expanded && !query ? `<button class="change-more" type="button" data-action="toggle-changes" data-kind="${kind}">收起渠道列表</button>` : ""}` : '<div class="change-empty">没有匹配的模型或渠道。</div>';
   }
@@ -1109,12 +1113,6 @@
     button?.focus();
   }
 
-  function focusExpandButton(channelId) {
-    const button = [...$("results").querySelectorAll('[data-action="expand"]')]
-      .find((item) => item.dataset.channel === channelId);
-    button?.focus();
-  }
-
   function resetFilters() {
     clearTimeout(searchTimer);
     searchTimer = 0;
@@ -1128,7 +1126,6 @@
     state.capabilities = { images: "any", reasoning: "any", tools: "any" };
     state.channelQuery = "";
     pendingChannelAnnouncement = false;
-    state.expanded.clear();
     syncControls();
     persistState();
     renderAll();
@@ -1266,7 +1263,6 @@
     state.sort = "recommended";
     state.capabilities = { images: "any", reasoning: "any", tools: "any" };
     state.channelQuery = "";
-    state.expanded.clear();
     syncControls();
     persistState();
     renderAll();
@@ -1289,12 +1285,17 @@
 
   document.addEventListener("toggle", (event) => {
     const details = event.target;
-    if (!(details instanceof HTMLDetailsElement) || !details.matches("[data-change-channel]")) return;
+    if (!(details instanceof HTMLDetailsElement) || !details.isConnected || !details.matches("[data-change-channel]")) return;
     const kind = details.closest(".change-panel")?.id.replace("Panel", "");
-    if (!state.expandedChanges || !kind) return;
+    if (!state.openChangeChannels || !kind || state.changeQueries[kind].trim()) return;
     const key = `${kind}:${details.dataset.changeChannel}`;
-    if (details.open) state.expandedChanges.add(key);
-    else state.expandedChanges.delete(key);
+    if (details.open) {
+      state.openChangeChannels.add(key);
+      state.closedChangeChannels.delete(key);
+    } else {
+      state.closedChangeChannels.add(key);
+      state.openChangeChannels.delete(key);
+    }
   }, true);
 
   document.addEventListener("click", (event) => {
@@ -1314,16 +1315,21 @@
       setModelHidden(actionButton.dataset.channel, actionButton.dataset.model, actionButton.dataset.hidden !== "true", actionButton);
       return;
     }
-    if (action === "toggle-changes" || action === "toggle-change-channel") {
+    if (action === "toggle-changes") {
       const kind = actionButton.dataset.kind;
-      const key = action === "toggle-changes" ? kind : `${kind}:${actionButton.dataset.channel}`;
-      if (state.expandedChanges.has(key)) state.expandedChanges.delete(key);
-      else state.expandedChanges.add(key);
+      if (state.expandedChanges.has(kind)) state.expandedChanges.delete(kind);
+      else state.expandedChanges.add(kind);
       renderChanges();
-      const selector = action === "toggle-changes"
-        ? `[data-action="toggle-changes"][data-kind="${kind}"]`
-        : `[data-action="toggle-change-channel"][data-kind="${kind}"][data-channel="${CSS.escape(actionButton.dataset.channel || "")}"]`;
-      $(action === "toggle-changes" ? `${kind}Panel` : `${kind}List`).querySelector(selector)?.focus();
+      $(`${kind}Panel`).querySelector('[data-action="toggle-changes"]')?.focus();
+      return;
+    }
+    if (action === "toggle-change-models") {
+      const kind = actionButton.dataset.kind;
+      const key = `${kind}:${actionButton.dataset.channel}:all`;
+      if (state.expandedChangeModels.has(key)) state.expandedChangeModels.delete(key);
+      else state.expandedChangeModels.add(key);
+      renderChanges();
+      $(`${kind}List`).querySelector(`[data-action="toggle-change-models"][data-channel="${CSS.escape(actionButton.dataset.channel || "")}"]`)?.focus();
       return;
     }
     if (action === "reset") resetFilters();
