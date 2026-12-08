@@ -83,6 +83,7 @@ test("channel marks are bundled locally with a graceful initials fallback", () =
   assert.match(css, /\.channel-avatar > img/);
   assert.match(css, /\.channel-avatar\.has-logo\.plate-light/);
   assert.match(css, /\.channel-avatar\.has-logo\.plate-dark/);
+  assert.match(css, /\.change-search\[hidden\] \{ display: none; \}/);
   let depth = 0;
   for (const char of css) {
     if (char === "{") depth += 1;
@@ -148,6 +149,10 @@ test("model catalog changes are rendered above the pricing metrics", () => {
   assert.match(html, /id="removedPanel"/);
   assert.match(html, /渠道新增模型/);
   assert.match(html, /渠道下架模型/);
+  assert.match(html, /id="addedSearch"/);
+  assert.match(html, /id="removedSearch"/);
+  assert.match(app, /const rows = channel\.models;/);
+  assert.doesNotMatch(app, /channel\.models\.slice\(0, COLLAPSED_ROWS\)/);
   assert.match(app, /function renderChanges\(\)/);
   assert.match(app, /dismiss-changes/);
   assert.ok(html.indexOf('id="changeFeed"') < html.indexOf('class="metrics"'));
@@ -203,8 +208,43 @@ test("large catalogs debounce search and coalesce renders while keeping channel 
   assert.match(app, /function scheduleRender\(/);
   assert.match(html, /id="channelSearch"/);
   assert.match(app, /\$\("channelSearch"\)\.addEventListener\("input"/);
-  assert.match(app, /COLLAPSED_ROWS = 8/);
-  assert.match(app, /data-action="expand"/);
+  assert.match(app, /CHANGE_PREVIEW_ROWS = 5/);
+  assert.match(app, /data-action="toggle-changes"/);
+});
+
+test("change panels group channels and keep model previews bounded", () => {
+  const app = read("page/app.js");
+  const start = app.indexOf("  function renderChangePanel(");
+  const end = app.indexOf("  function renderChanges(", start);
+  assert.ok(start >= 0 && end > start, "change panel source range exists");
+  const nodes = new Map();
+  const node = (id) => {
+    if (nodes.has(id)) return nodes.get(id);
+    const value = { id, hidden: false, innerHTML: "", textContent: "", value: "", classList: { toggle() {} }, querySelector: () => ({ hidden: false }) };
+    nodes.set(id, value);
+    return value;
+  };
+  const state = { data: { meta: {} }, dismissedChanges: new Set(), expandedChanges: new Set(), changeQueries: { added: "", removed: "" } };
+  const rows = Array.from({ length: 5 }, (_, channel) => ({
+    channelId: `c${channel}`,
+    channelName: `Channel ${channel}`,
+    models: Array.from({ length: 30 + channel }, (_, model) => ({ id: `model-${channel}-${model}` })),
+  }));
+  const context = { state, $: node, CHANGE_PREVIEW_ROWS: 5, CHANGE_SEARCH_ROWS: 20, esc: String, channelAvatar: () => "", changeKey: (kind, value) => kind + JSON.stringify(value) };
+  vm.runInNewContext(`${app.slice(start, end)}\nglobalThis.render = renderChangePanel;`, context);
+  const changes = { added: rows, addedCount: 160, addedChannels: 5, baselineReady: true };
+  context.render("added", changes);
+  assert.equal((node("addedList").innerHTML.match(/<details/g) || []).length, 3);
+  assert.equal((node("addedList").innerHTML.match(/model-pill/g) || []).length, 15);
+  assert.match(node("addedList").innerHTML, /展开全部 2 个渠道/);
+  state.changeQueries.added = "Channel 0";
+  context.render("added", changes);
+  assert.equal((node("addedList").innerHTML.match(/model-pill/g) || []).length, 20);
+  assert.match(node("addedList").innerHTML, /展开其余 10 个/);
+  state.changeQueries.added = "";
+  state.expandedChanges.add("added:c0");
+  context.render("added", changes);
+  assert.equal((node("addedList").innerHTML.match(/model-pill/g) || []).length, 40);
 });
 
 test("hidden shortcut opens a URL-addressable recovery view with an honest zero-hidden state", () => {
