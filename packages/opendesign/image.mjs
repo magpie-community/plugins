@@ -421,7 +421,8 @@ function referenceSource(value) {
   if (value instanceof Blob) return value
   if (typeof value === "string") return value
   const item = record(value)
-  return text(item.data ?? item.url ?? item.image_url ?? item.image_url?.url ?? item.b64_json ?? item.asset_id)
+  const imageURL = typeof item.image_url === "object" ? item.image_url?.url : item.image_url
+  return text(item.data ?? item.url ?? imageURL ?? item.b64_json ?? item.asset_id)
 }
 
 function addReference(out, value) {
@@ -919,6 +920,10 @@ async function createEdit(input, send, { credential, fetch, signal, idempotencyK
   const assets = []
   for (const reference of references) assets.push(await uploadBytes(reference.bytes, reference.mime, send, credential))
   if (signal?.aborted) throw abortReason(signal)
+  // Nothing is charged until the edit is submitted: if the reference uploads
+  // used up the budget, refuse here instead of submitting a paid edit that the
+  // first poll would then answer with 504.
+  if (now() >= budget) throw fail(504, "OpenDesign edit budget ran out while uploading references; nothing was submitted or charged.")
   const payload = { model, prompt, images: assets, ...options }
   const key = idempotencyKey || randomUUID()
   let task

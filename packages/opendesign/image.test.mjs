@@ -1528,3 +1528,38 @@ test("an edit still running past the resolved budget gets the 504 with its task 
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("reference uploads that use up the budget refuse before POST /images/edits (nothing submitted)", async () => {
+  // Reviewer repro: budgetMs 200, and the presigned upload PUT takes 300 ms.
+  const api = fakeImageApi(async (call) => {
+    if (call.url.endsWith("/uploads")) return reply({ asset_id: "a1", upload_url: "https://upload.example/a1" }, 201)
+    if (call.url.startsWith("https://upload.example/")) {
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      return reply("")
+    }
+    if (call.url.endsWith("/commit")) return reply({})
+    if (call.url.endsWith("/images/edits")) return reply({ task_id: "never" }, 202)
+    return reply({ status: "succeeded", assets: [{ url: "https://cdn.example/out.png" }] })
+  })
+  const res = await edit(api.fetch, editBody(), { budgetMs: 200 })
+  expect(res.status).toBe(504)
+  expect(await res.text()).toMatch(/budget ran out while uploading references; nothing was submitted or charged/)
+  expect(api.sent.filter((call) => call.url.endsWith("/images/edits"))).toHaveLength(0)
+  expect(api.sent.filter((call) => call.url.includes("/images/tasks/"))).toHaveLength(0)
+  // the uploads themselves did happen, so the refusal is after them
+  expect(api.sent.filter((call) => call.url.startsWith("https://upload.example/"))).toHaveLength(1)
+})
+
+test("an object-valued image_url reference is read from its url", async () => {
+  const api = fakeImageApi(successHandler())
+  const res = await edit(api.fetch, editBody({ image: { image_url: { url: DATA_PNG } } }))
+  expect(res.status).toBe(200)
+  expect(api.sent.filter((call) => call.url.endsWith("/uploads"))).toHaveLength(1)
+  expect(submitCall(api)).toBeDefined()
+
+  const str = fakeImageApi(successHandler())
+  expect((await edit(str.fetch, editBody({ image: { image_url: DATA_PNG } }))).status).toBe(200)
+
+  const listed = fakeImageApi(successHandler())
+  expect((await edit(listed.fetch, editBody({ image: undefined, images: [{ image_url: { url: DATA_PNG } }] }))).status).toBe(200)
+})

@@ -272,13 +272,18 @@ caller may request `response_format:"b64_json"` to have the asset
 downloaded bounded to 50 MiB and returned as base64; the default is `url`.
 After a task id is known, any polling failure, including a 4xx, 5xx, or
 network error, returns 502 with the task id and says the edit was submitted
-and may still finish; the adapter never submits it again. A validation error
+and may still finish; the adapter never submits it again. The one exception
+is the edit budget below, which answers 504. A validation error
 before submission keeps the upstream status.
 
 The adapter polls the edit task for magpie's Image generation timeout
 (`imageTimeout` in settings.json, minutes; 5 when unset, at most 60) less
 30 seconds, so its own 504 with the task id arrives before magpie stops
-waiting. When settings.json can't be read, `OPENDESIGN_EDIT_BUDGET_MS`
+waiting. The budget starts when the request arrives and covers the
+reference uploads too: if the uploads use it up, the adapter answers 504
+`OpenDesign edit budget ran out while uploading references; nothing was
+submitted or charged.` before `POST /images/edits`, so no paid edit is
+created. When settings.json can't be read, `OPENDESIGN_EDIT_BUDGET_MS`
 (milliseconds) sets the budget, else it is 270 seconds. Polls are never more
 than 5 seconds apart. When that budget runs out the answer is 504
 `OpenDesign edit was submitted and may still finish. Task ID …`.
