@@ -303,6 +303,36 @@ test("tableFrom keeps every model row, and falls back when nothing was read", ()
   expect(Object.keys(tableFrom([])).sort()).toEqual(Object.keys(MODELS).sort())
 })
 
+test("a list read from the folder the picked app doesn't use is read again from the app's own", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-dir-"))
+  const had = Object.fromEntries(["DOUBAO_WORK_HOME", "DOUBAO_WORK_APP"].map((k) => [k, process.env[k]]))
+  process.env.DOUBAO_WORK_HOME = root
+  // the env var names 豆包工作 outright, so the cheap answer is its folder
+  // whatever this machine has installed
+  process.env.DOUBAO_WORK_APP = "/opt/DoubaoWork.app/Contents/MacOS/DoubaoWork"
+  try {
+    // before the app is picked the list is read from the folder a cheap
+    // choose names — 豆包工作's
+    fs.mkdirSync(path.join(root, "doubaowork"), { recursive: true })
+    fs.writeFileSync(path.join(root, "doubaowork", "models.json"), JSON.stringify({ v: 3, at: Date.now(), models: { "glm-5.3": { label: "GLM 5.3", name: "GLM 5.3" } } }))
+    const app = path.join(root, "elsewhere")
+    const d = new Doubao({ pick: () => ({ binary: "/x/Doubao", dataDir: app }) })
+    expect(d.cacheFile).toBe(path.join(root, "doubaowork", "models.json"))
+    expect(Object.keys(d.modelList())).toEqual(["glm-5.3"])
+    // the app picked lives elsewhere (a 豆包 installed off the usual place):
+    // that list is not this app's, so it is read again from the app's folder
+    d.app
+    expect(d.cacheFile).toBe(path.join(app, "models.json"))
+    expect(Object.keys(d.modelList()).sort()).toEqual(Object.keys(MODELS).sort())
+  } finally {
+    for (const [k, v] of Object.entries(had)) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test("models.json is read first, and discover rewrites it", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doubao-models-"))
   const file = path.join(dir, "models.json")

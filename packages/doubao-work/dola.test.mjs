@@ -4,7 +4,7 @@
 // is covered by doubao-work.test.mjs.
 import { test, expect } from "bun:test"
 import vm from "node:vm"
-import { DOLA, PROVIDERS, choose, dataDir, hintsWin, isChat, isChatOf, local, owns, CLOUD, EFFORT, STATE, LIST, QUOTA, ALICE } from "./doubao.mjs"
+import { DOLA, Doubao, PROVIDERS, choose, dataDir, hintsWin, isChat, isChatOf, local, owns, CLOUD, EFFORT, STATE, LIST, QUOTA, ALICE } from "./doubao.mjs"
 import { _internal as I, DolaWorkProvider } from "./index.mjs"
 
 // withEnv runs fn with the given environment, putting every key back after.
@@ -75,6 +75,23 @@ test("the two windows are told apart by their own scheme", () => {
   expect(isChat("doubaowork://doubaowork-chat/chat")).toBe(true)
   expect(owns([{ url: "doubao://doubao-chat/chat" }], "dola-work")).toBe(false)
   expect(owns([{ url: "dola://dola-chat/chat" }], "dola-work")).toBe(true)
+})
+
+// ---- one driver, one window each ---------------------------------------
+
+test("the app is picked on first use, not when the provider is created", () => {
+  // loading the plugin reads the list (config, models): an app the user
+  // never asked for is not looked up in the system for that
+  let asked = 0
+  const d = new Doubao({ provider: "dola-work", pick: () => (asked++, { binary: "/Applications/Cici.app/Contents/MacOS/Cici", dataDir: "/tmp/dola-work" }) })
+  expect(asked).toBe(0)
+  d.modelList()
+  expect(asked).toBe(0)
+  expect(d.app.binary).toBe("/Applications/Cici.app/Contents/MacOS/Cici")
+  expect(asked).toBe(1)
+  // once is enough: the app is kept for every later use
+  expect(d.app.dataDir).toBe("/tmp/dola-work")
+  expect(asked).toBe(1)
 })
 
 // ---- the page -----------------------------------------------------------

@@ -1312,10 +1312,18 @@ export class DoubaoError extends Error {
 // window answering to its first request, so 8s had little room, and magpie
 // gives a check-in 25s.
 export class Doubao {
+  // the app to drive, chosen on first use (see app): choosing can run the
+  // system's own lookup, and a provider nobody uses must not pay that on
+  // load. dir is the folder the model list has been read from so far.
+  #app = null
+  #dir = null
+  // pick is choose, here so a test can hand the app over without the system
+  #pick
+
   // settle is how long the mode button must keep naming something other
   // than the cloud, after the message is sent and while no message of the
   // task says where it runs, before the task counts as gone from 云电脑.
-  constructor({ provider = "doubao-work", app, openPage = Page.open, poll = 150, idle = 180000, total = 900000, fresh = 6 * 60 * 60 * 1000, queryWait = 15000, settle = 5000 } = {}) {
+  constructor({ provider = "doubao-work", app, pick, openPage = Page.open, poll = 150, idle = 180000, total = 900000, fresh = 6 * 60 * 60 * 1000, queryWait = 15000, settle = 5000 } = {}) {
     const target = targetOf(provider)
     this.provider = target.id
     this.target = target
@@ -1323,19 +1331,47 @@ export class Doubao {
     // for the provider
     this.name = target.app
     this.work = target.name
-    if (!app) {
-      const c = choose(process.platform, os.homedir(), fs.existsSync, undefined, target.id)
-      app = new App({ binary: c.binary, dataDir: c.dataDir, owns: (l) => owns(l, target.id) })
-    }
-    this.app = app
+    this.#app = app ?? null
+    this.#dir = app?.dataDir ?? null
+    this.#pick = pick ?? (() => choose(process.platform, os.homedir(), fs.existsSync, undefined, target.id))
     Object.assign(this, { openPage, poll, idle, total, fresh, queryWait, settle })
     this.missAt = 0
     this.readAt = 0
-    this.cacheFile = this.app?.dataDir ? path.join(this.app.dataDir, "models.json") : ""
     this.table = null
     this.tableAt = 0
     this.page = null
     this.queue = Promise.resolve()
+  }
+
+  // app is the app to drive: the one given to the constructor, or the one
+  // choose picks the first time anything needs it (a sign-in, a request, a
+  // usage read, a check-in). Picking looks the app up in the system when it
+  // is not in its usual place — PowerShell on Windows, mdfind and ps on
+  // macOS — which is about a second of a blocked host, so loading the plugin
+  // (config, the model list) never pays it for a provider nobody uses.
+  get app() {
+    if (!this.#app) {
+      const c = this.#pick()
+      this.#app = new App({ binary: c.binary, dataDir: c.dataDir, owns: (l) => owns(l, this.target.id) })
+      // a list read from another folder before the app was chosen (see
+      // cacheFile) is read again from this one
+      if (this.#dir !== c.dataDir) {
+        this.table = null
+        this.tableAt = 0
+      }
+      this.#dir = c.dataDir
+    }
+    return this.#app
+  }
+
+  // cacheFile is models.json in the profile's folder. Until the app has been
+  // chosen it is the folder a cheap choose names — the env var, an old 豆包
+  // profile, the usual places, never the system's own lookup — so reading
+  // the list at load costs a few stats, not a second. A chosen app whose
+  // folder differs drops the list read from the old one (see app).
+  get cacheFile() {
+    const dir = this.#app ? this.#app.dataDir : (this.#dir ??= choose(process.platform, os.homedir(), fs.existsSync, () => [], this.target.id).dataDir)
+    return dir ? path.join(dir, "models.json") : ""
   }
 
   // modelList is what the plugin offers: the list read last time, or the
@@ -1428,8 +1464,15 @@ export class Doubao {
   // minute. It queues behind a running ask.
   async ensureList({ signal } = {}) {
     this.modelList()
-    if (this.tableAt || !this.app?.running || !this.cacheFile) return
+    // the cheap answers first: a list already read, no folder to keep one
+    // in, or a read just tried, never reaches for the app at all
+    if (this.tableAt || !this.cacheFile) return
     if (Date.now() - this.readAt < 60000) return
+    // the window this driver holds, or the one the app it already picked has
+    // open. A list read does not pick the app (see app): the window a sign-in
+    // or a request opened is the one this reads, and a copy left open by an
+    // earlier run is read on the next request instead.
+    if (!(this.page && !this.page.closed) && !this.#app?.running) return
     this.readAt = Date.now()
     const run = this.queue.then(() => this.tableAt || this.discover({ signal, launch: false }))
     this.queue = run.catch(() => {})
