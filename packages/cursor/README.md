@@ -246,7 +246,12 @@ The existing request builder and model selection remain in use, including the
 legacy `thinking=false` mapping for explicit `none`/`off`. Retention adds no
 request-field whitelist or strict generation-option validation. Native tool
 results preserve ordered text and data-URL images and explicit error flags;
-unsupported native result shapes use the legacy history path.
+unsupported native result shapes use the legacy history path. Images a tool
+returned, which magpie sends in a user message after the results (each
+result's under a header naming its call, the result saying how many follow),
+go to the model inside their own results on the same Run, in a parallel batch
+too, with Claude Code's reminders after them in the last result. A user's
+words or image of their own in that message is new input (plugins#2200).
 
 ## Models
 

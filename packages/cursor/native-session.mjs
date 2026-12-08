@@ -914,6 +914,59 @@ function remindersOnly(m) {
 }
 // the reminders' words, each block as sent, for the tool result they go in
 const reminderParts = (m) => (typeof m.content === "string" ? [m.content] : m.content.map((p) => p.text)).map((text) => ({ type: "text", text }))
+// The images a tool returned, as magpie sends them (plugins#2200,
+// jjaychen1e). A chat's tool message holds text alone, so magpie's gateway
+// (chat.go buildChat's seeLater for a translated request such as Claude
+// Code's, chat_text_parts.go toolImagesFollowToolMessages for a chat
+// client's own body) ends each result that had images with a note of how
+// many follow, and sends them in the user message right after the results:
+// each result's images after a header naming its call, "[From the result
+// of <tool> (tool call <id>):]" or "[From the result of tool call <id>:]",
+// then what that user message carried itself (Claude Code's reminders).
+const IMAGES_NOTE = /(?:\n\n)?\[The tool returned (?:an image; it follows|(\d+) images; they follow) in the next message\.\]$/
+const FROM = "[From the result of "
+const imagePart = (p) => p?.type === "image_url" && Object.keys(p).every((k) => k === "type" || k === "image_url")
+// liftedImages reads user message m after the tool messages before it
+// (results) as the images those results said follow. It is that only when
+// every result saying so has its images, as many as it said, under its own
+// call's header, and the rest of m is nothing or reminders alone
+// (remindersOnly). The call ids give each image its result, so any number
+// of results may share m. Anything else in m (a user's words, an image of
+// their own, an image no result announced) is new input, a Run of its
+// own, as before. Gives each result's images and text without the note,
+// by call id, and the reminders, or null.
+function liftedImages(results, m) {
+  if (m?.role !== "user" || Object.keys(m).some((k) => k !== "role" && k !== "content") || !Array.isArray(m.content)) return null
+  const owed = new Map()
+  for (const r of results) {
+    if (r?.role !== "tool" || typeof r.tool_call_id !== "string" || typeof r.content !== "string") continue
+    const said = IMAGES_NOTE.exec(r.content)
+    if (said) owed.set(r.tool_call_id, { n: said[1] ? Number(said[1]) : 1, text: r.content.slice(0, said.index) })
+  }
+  if (!owed.size) return null
+  const images = new Map()
+  const parts = m.content
+  let i = 0
+  while (typeof parts[i]?.text === "string" && parts[i].type === "text" && parts[i].text.startsWith(FROM)) {
+    const head = parts[i].text
+    const id = [...owed.keys()].find((id) => !images.has(id) && (head === `${FROM}tool call ${id}:]` || head.endsWith(` (tool call ${id}):]`)))
+    if (!id) return null
+    const got = parts.slice(i + 1, i + 1 + owed.get(id).n)
+    if (got.length !== owed.get(id).n || !got.every(imagePart)) return null
+    images.set(id, { text: owed.get(id).text, images: got })
+    i += 1 + got.length
+  }
+  if (images.size !== owed.size) return null
+  const rest = parts.slice(i)
+  if (rest.length && !remindersOnly({ role: "user", content: rest })) return null
+  return { images, reminders: rest }
+}
+// the tool messages right before messages[at], in order
+function toolRun(messages, at) {
+  let i = at
+  while (i > 0 && messages[i - 1]?.role === "tool") i--
+  return messages.slice(i, at)
+}
 // sameArgs is whether arguments a client gave back for a call (given) are
 // the ones Cursor sent for it (sent), under the tool's schema. They are the
 // same value, or differ only where a client rewrites a call it was given
@@ -995,6 +1048,24 @@ function matchResults(batch, messages, tools = []) {
     const content = typeof result.content === "string" ? [{ type: "text", text: result.content }] : result.content
     if (!Array.isArray(content)) invalid("unsupported native tool result")
     results = [{ ...result, content: [...content, ...attachment.content.slice(1)] }]
+  }
+  // magpie's do name their calls (liftedImages): each result's images go to
+  // the model in that result, in a batch of any size, and the reminders
+  // after them in the last result, as below. A new Run for them rebuilt the
+  // whole history uncached on every image a tool returned (plugins#2200).
+  // The request keeps them as sent, for the next step's history digest.
+  const lifted = results.length > 1 && results.at(-2)?.role === "tool" ? liftedImages(results.slice(0, -1), results.at(-1)) : null
+  if (lifted) {
+    results = results.slice(0, -1).map((r) => {
+      const own = lifted.images.get(r.tool_call_id)
+      return own ? { ...r, content: [{ type: "text", text: own.text }, ...own.images] } : r
+    })
+    if (lifted.reminders.length) {
+      const result = results.at(-1)
+      const content = typeof result.content === "string" ? [{ type: "text", text: result.content }] : result.content
+      if (!Array.isArray(content)) invalid("unsupported native tool result")
+      results = [...results.slice(0, -1), { ...result, content: [...content, ...reminderParts({ content: lifted.reminders })] }]
+    }
   }
   // Claude Code's reminders after the results go to the model in the last
   // result, after its own output: the live Run takes no user message
@@ -1217,7 +1288,10 @@ export class NativeSessionPool {
     const trailing = []
     const last = chat.messages.at(-1)
     const reminded = chat.messages.at(-2)?.role === "tool" && remindersOnly(last)
-    const end = chat.messages.length - (toolAttachment(last) || reminded ? 2 : 1)
+    // magpie's images after the results, which may carry reminders too
+    // (plugins#2200)
+    const lifted = chat.messages.at(-2)?.role === "tool" && !!liftedImages(toolRun(chat.messages, chat.messages.length - 1), last)
+    const end = chat.messages.length - (toolAttachment(last) || reminded || lifted ? 2 : 1)
     for (let i = end; i >= 0 && chat.messages[i]?.role === "tool"; i--) trailing.push(chat.messages[i].tool_call_id)
     const handles = trailing.filter((id) => typeof id === "string" && HANDLE.test(id))
     const goOn = () => {
@@ -1263,8 +1337,9 @@ export class NativeSessionPool {
     if (handles.length) {
       const resumed = goOn()
       // Reminders the results' owner can't take (gone, busy, changed) are
-      // new input past it, as they were before plugins#2062: below.
-      if (!reminded || !resumed.fallback) return resumed
+      // new input past it, as they were before plugins#2062: below. So are
+      // magpie's images after them (plugins#2200).
+      if (!(reminded || lifted) || !resumed.fallback) return resumed
     }
     // Pending ancestors, new input, and terminal old handles are ordinary
     // imported history, even while a parent Run is still awaiting its results.

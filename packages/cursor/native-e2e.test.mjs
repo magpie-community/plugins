@@ -2544,6 +2544,132 @@ test("native retention: exact single-result image suffix preserves images on one
   expect(a.results).toHaveLength(2)
 })
 
+// plugins#2200 (jjaychen1e): the images a tool returned, as magpie sends
+// them, from a probe of magpie 9aff4f13b6's buildChat (parseAnthropic of a
+// Claude Code body, then buildChat to "cursor"). A result with images ends
+// with a note of how many follow, and they go in one user message after
+// the results, each result's under a header naming its call, before the
+// user message's own blocks (Claude Code's reminders, or a user's words):
+//   {"role":"tool","tool_call_id":"call_cursor_ab12_1_2","content":"two pages\n\n[The tool returned 2 images; they follow in the next message.]"}
+//   {"role":"user","content":[{"type":"text","text":"[From the result of Read (tool call call_cursor_ab12_1_0):]"},{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgo="}},
+//     {"type":"text","text":"[From the result of Read (tool call call_cursor_ab12_1_2):]"},{"type":"image_url",…},{"type":"image_url",…},{"type":"text","text":"<system-reminder>\nA reminder.\n</system-reminder>"}]}
+// A result without images (Bash beside them) is as it was, and an image
+// result with no text is the note alone.
+const PNG = Buffer.from("89504e470d0a1a0a", "hex")
+const imagesNote = (n) => n === 1 ? "[The tool returned an image; it follows in the next message.]" : `[The tool returned ${n} images; they follow in the next message.]`
+const imageURL = (b) => ({ type: "image_url", image_url: { url: "data:image/png;base64," + b.toString("base64") } })
+const withToolImages = (chat, reply, outputs, after = []) => {
+  const calls = reply.choices[0].message.tool_calls
+  const seen = []
+  const results = calls.map((c, i) => {
+    const { text = "", images = [] } = outputs[i]
+    if (!images.length) return { role: "tool", tool_call_id: c.id, content: text }
+    seen.push({ type: "text", text: `[From the result of ${c.function.name} (tool call ${c.id}):]` }, ...images.map(imageURL))
+    return { role: "tool", tool_call_id: c.id, content: (text.trim() ? text + "\n\n" : text) + imagesNote(images.length) }
+  })
+  return { ...chat, messages: [...chat.messages, reply.choices[0].message, ...results, { role: "user", content: [...seen, ...after] }] }
+}
+const asImage = (b) => ({ type: "image", data: b, mimeType: "image/png" })
+
+test("native retention: an image a tool returned, as magpie sends it, goes in its result on the same Run (plugins#2200)", async () => {
+  const a = await agent(), account = auth(), chat = initial()
+  const first = await a.ask(account, chat)
+  const next = withToolImages(chat, first.body, [{ text: "synthetic screenshot", images: [PNG] }])
+  const before = JSON.stringify(next)
+  const second = await a.ask(account, next)
+  expect(second.status).toBe(200)
+  expect(second.diagnostic).toMatch(/^same-run;/)
+  expect(JSON.stringify(next)).toBe(before)
+  expect(a.results[0].content).toEqual([{ type: "text", text: "synthetic screenshot" }, asImage(PNG)])
+  const final = await a.ask(account, continueWith(next, second.body, ["image checked"]))
+  expect(final.status).toBe(200)
+  expect(choice(final).message.content).toBe("image checked")
+  expect(a.runs).toHaveLength(1)
+  expect(a.results).toHaveLength(2)
+  expect(a.errors).toEqual([])
+})
+
+test("native retention: Read's image alone, with a reminder after it, goes in its result on the same Run (plugins#2200)", async () => {
+  const a = await agent({ finalAfterFirst: true }), account = auth(), chat = initial()
+  const first = await a.ask(account, chat)
+  const next = withToolImages(chat, first.body, [{ images: [PNG] }], [{ type: "text", text: TASK_REMINDER }])
+  // the fake answers with the result's text, none here: what is checked
+  // is the result the Run was given, and that it was this Run
+  await a.ask(account, next)
+  expect(a.results[0].content).toEqual([{ type: "text", text: "" }, asImage(PNG), { type: "text", text: TASK_REMINDER }])
+  expect(a.runs).toHaveLength(1)
+  expect(a.errors).toEqual([])
+})
+
+test("native retention: images of parallel results each go in their own result, the reminder in the last, on the same Run (plugins#2200)", async () => {
+  const a = await agent({ parallel: true }), account = auth(), chat = initial()
+  const first = await a.ask(account, chat)
+  const other = Buffer.from("89504e470d0a1a0b", "hex")
+  const next = withToolImages(chat, first.body, [{ text: "left", images: [PNG] }, { text: "right", images: [PNG, other] }], [{ type: "text", text: TASK_REMINDER }])
+  const before = JSON.stringify(next)
+  const second = await a.ask(account, next)
+  expect(second.status).toBe(200)
+  expect(second.diagnostic).toMatch(/^same-run;/)
+  expect(JSON.stringify(next)).toBe(before)
+  expect(choice(second).message.content).toBe("left|right")
+  const byText = Object.fromEntries(a.results.map((r) => [r.content[0].text, r.content.slice(1)]))
+  expect(byText.left).toEqual([asImage(PNG)])
+  expect(byText.right).toEqual([asImage(PNG), asImage(other), { type: "text", text: TASK_REMINDER }])
+  expect(a.runs).toHaveLength(1)
+})
+
+test("native retention: an image in one of parallel results, beside a result without, goes in its own on the same Run (plugins#2200)", async () => {
+  const a = await agent({ parallel: true }), account = auth(), chat = initial()
+  const first = await a.ask(account, chat)
+  const second = await a.ask(account, withToolImages(chat, first.body, [{ text: "left" }, { text: "right", images: [PNG] }]))
+  expect(second.status).toBe(200)
+  expect(second.diagnostic).toMatch(/^same-run;/)
+  const byText = Object.fromEntries(a.results.map((r) => [r.content[0].text, r.content.slice(1)]))
+  expect(byText).toEqual({ left: [], right: [asImage(PNG)] })
+  expect(a.runs).toHaveLength(1)
+})
+
+// Anything of the user's in that message is new input, a Run of its own as
+// before: their words or an image of their own after the results' images,
+// images no result said follow, one fewer than said, or a header naming a
+// call that isn't this batch's.
+const NOT_TOOL_IMAGES = {
+  "the user's words after the images": (m) => m.content.push({ type: "text", text: "and check the logs" }),
+  "a reminder and the user's words after the images": (m) => m.content.push({ type: "text", text: TASK_REMINDER + "\nand check the logs" }),
+  "an image of the user's after the results' images": (m) => m.content.push(imageURL(PNG)),
+  "an image no header claims": (m) => m.content.splice(0, 1),
+  "one image fewer than the result said": (m) => m.content.pop(),
+  "a header naming another call": (m) => { m.content[0].text = "[From the result of audit_echo (tool call call_cursor_0_1_2):]" },
+  "an image with Pi's header beside magpie's": (m) => m.content.unshift({ type: "text", text: "Attached image(s) from tool result:" }),
+}
+for (const [kind, change] of Object.entries(NOT_TOOL_IMAGES)) test(`native retention: ${kind} is new input, a Run of its own (plugins#2200)`, async () => {
+  const a = await agent({ finalAfterFirst: true }), account = auth(), chat = initial()
+  const first = await a.ask(account, chat)
+  const parent = [...nativeSessions.entries][0]
+  const next = withToolImages(chat, first.body, [{ text: "already-provided", images: [PNG] }])
+  change(next.messages.at(-1))
+  const res = await a.ask(account, next)
+  expect(res.status).toBe(200)
+  expect(choice(res).message.content).toContain("rebuilt:already-provided")
+  expect(a.results).toEqual([])
+  expect(a.runs).toHaveLength(2)
+  expect(parent.state).toBe("awaiting-results")
+})
+
+// Images whose results' owner can't take them go as they did before: a Run
+// of the conversation with them in its history.
+test("native retention: an image after results whose owner is gone starts a Run with it in its history (plugins#2200)", async () => {
+  const a = await agent({ finalAfterFirst: true }), account = auth(), chat = initial()
+  const first = await a.ask(account, chat)
+  await nativeSessions.clear()
+  const res = await a.ask(account, withToolImages(chat, first.body, [{ text: "late result", images: [PNG] }]))
+  expect(res.status).toBe(200)
+  expect(res.diagnostic).toMatch(/^same-run;/)
+  expect(choice(res).message.content).toContain("rebuilt:late result")
+  expect(a.results).toEqual([])
+  expect(a.runs).toHaveLength(2)
+})
+
 test("native retention: actual capacity eviction of terminal handles permits later history rebuild", async () => {
   NATIVE_LIMITS.perAccount = 1
   const a = await agent({ finalAfterFirst: true }), account = auth(), chat = initial()
