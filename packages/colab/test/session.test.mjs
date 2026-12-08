@@ -1,11 +1,16 @@
 import "./network.mjs"
 import { afterEach, expect, test } from "bun:test"
+import { EventEmitter } from "node:events"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { mkdir } from "node:fs/promises"
 import { createProfile } from "../lib/profiles.mjs"
-import { ensureEndpoint, ensureTunnel, parseSessions, parseUsage, proxyCommand, shSingleQuote, tunnels, DEFAULT_IDLE_MINUTES } from "../lib/session.mjs"
+import { PRESETS, resolvePreset } from "../lib/models.mjs"
+import {
+  ensureEndpoint, ensureTunnel, parseSessions, parseUsage, proxyCommand, shSingleQuote,
+  tunnels, idleTimers, clearIdle, DEFAULT_IDLE_MINUTES, bootstrapSource, engineEnv,
+} from "../lib/session.mjs"
 import { fakeCli, fakeEngine } from "./fake.mjs"
 
 const dirs = []
@@ -13,6 +18,11 @@ const engines = []
 afterEach(async () => {
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true })
   for (const engine of engines.splice(0)) await engine.close()
+  for (const key of [...tunnels.keys()]) {
+    tunnels.get(key)?.child?.kill?.()
+    tunnels.delete(key)
+  }
+  for (const slug of [...idleTimers.keys()]) clearIdle({ slug })
 })
 
 test("parseSessions skips banners", () => {
@@ -62,9 +72,10 @@ test("ensureTunnel quotes a spaced colab binary and profile root for ProxyComman
   const cli = {
     colabBin: join(parent, "Google Colab", "colab"),
     envBase: process.env,
+    fetchImpl: async () => ({ ok: true }),
     spawn(bin, args) {
       spawned.push({ bin, args })
-      return { kill() {}, unref() {}, on() { return this } }
+      return { kill() {}, unref() {}, on() { return this }, once() { return this } }
     },
   }
   try {
@@ -84,4 +95,154 @@ test("ensureTunnel quotes a spaced colab binary and profile root for ProxyComman
     tunnels.get(key)?.child?.kill?.()
     tunnels.delete(key)
   }
+})
+
+function envAssign(code, key) {
+  const line = code.split("\n").find((row) => row.includes(`os.environ['${key}']=`))
+  if (!line) return undefined
+  return JSON.parse(line.slice(line.indexOf("=") + 1).trim())
+}
+
+function fakeSsh() {
+  const child = new EventEmitter()
+  child.killed = false
+  child.kill = () => {
+    child.killed = true
+    child.emit("close", 1)
+  }
+  child.unref = () => {}
+  return child
+}
+
+test("resolvePreset fills gpu and Hugging Face GGUF for t4-small and l4-mid", () => {
+  expect(resolvePreset("t4-small")).toMatchObject({
+    gpu: "T4",
+    engine: "llamacpp",
+    hfRepo: PRESETS["t4-small"].hfRepo,
+    hfFile: PRESETS["t4-small"].hfFile,
+  })
+  expect(resolvePreset("l4-mid")).toMatchObject({
+    gpu: "L4",
+    hfRepo: PRESETS["l4-mid"].hfRepo,
+    hfFile: PRESETS["l4-mid"].hfFile,
+  })
+  expect(engineEnv({ model: "t4-small" }).hfFile).toBe("qwen2.5-1.5b-instruct-q4_k_m.gguf")
+  expect(engineEnv({ model: "l4-mid" }).hfFile).toContain("qwen2.5-7b-instruct-q4_k_m")
+})
+
+test("ensureEndpoint for t4-small and l4-mid sends each preset's GGUF to bootstrap", async () => {
+  const root = await mkdtemp(join(tmpdir(), "magpie-colab-"))
+  dirs.push(root)
+  const engine = await fakeEngine()
+  engines.push(engine)
+  for (const id of ["t4-small", "l4-mid"]) {
+    const cli = fakeCli({ engine })
+    const profile = createProfile({ name: id, root })
+    await ensureEndpoint(cli, profile, { model: id })
+    const boot = cli.execStdin.find((s) => s.includes("MAGPIE_COLAB_HF_FILE"))
+    expect(boot, `${id} bootstrap`).toBeTruthy()
+    expect(envAssign(boot, "MAGPIE_COLAB_MODEL")).toBe(PRESETS[id].modelFile)
+    expect(envAssign(boot, "MAGPIE_COLAB_HF_REPO")).toBe(PRESETS[id].hfRepo)
+    expect(envAssign(boot, "MAGPIE_COLAB_HF_FILE")).toBe(PRESETS[id].hfFile)
+    expect(cli.calls.some((c) => c.op === "new" && c.gpu === PRESETS[id].gpu)).toBe(true)
+  }
+})
+
+test("ensureEndpoint stops a runtime it created when the engine never comes up", async () => {
+  const root = await mkdtemp(join(tmpdir(), "magpie-colab-"))
+  dirs.push(root)
+  const cli = fakeCli({ bootstrapReady: false })
+  const profile = createProfile({ name: "work", root })
+  let error
+  try {
+    await ensureEndpoint(cli, profile, { model: "t4-small" })
+  } catch (caught) {
+    error = caught
+  }
+  expect(error?.code).toBe("engine_missing")
+  expect(error?.status).toBe(503)
+  expect(cli.calls.some((c) => c.op === "new")).toBe(true)
+  expect(cli.calls.some((c) => c.op === "stop" && c.session === profile.sessionName)).toBe(true)
+  expect(idleTimers.size).toBe(0)
+})
+
+test("ensureTunnel waits until the local /v1 answers and does not kill a live ssh on retry", async () => {
+  const root = await mkdtemp(join(tmpdir(), "magpie-colab-"))
+  dirs.push(root)
+  const profile = createProfile({ name: "work", root })
+  const spawned = []
+  let allow = false
+  let fetches = 0
+  const cli = {
+    colabBin: "/fake/colab",
+    envBase: process.env,
+    fetchImpl: async () => {
+      fetches++
+      if (!allow) throw new Error("ECONNREFUSED")
+      return { ok: true }
+    },
+    spawn(bin, args) {
+      const child = fakeSsh()
+      spawned.push({ bin, args, child })
+      return child
+    },
+  }
+  const first = ensureTunnel(cli, profile, profile.sessionName, 8080, { localPort: 54321, tunnelWaitMs: 3000 })
+  let done = false
+  first.then(() => { done = true })
+  await new Promise((resolve) => setTimeout(resolve, 80))
+  expect(done).toBe(false)
+  expect(fetches).toBeGreaterThan(0)
+  const second = ensureTunnel(cli, profile, profile.sessionName, 8080, { localPort: 9, tunnelWaitMs: 3000 })
+  allow = true
+  const [a, b] = await Promise.all([first, second])
+  expect(a).toBe("http://127.0.0.1:54321/v1")
+  expect(b).toBe(a)
+  expect(spawned).toHaveLength(1)
+  expect(spawned[0].child.killed).toBe(false)
+})
+
+test("ensureTunnel fails if ssh exits before the local /v1 answers", async () => {
+  const root = await mkdtemp(join(tmpdir(), "magpie-colab-"))
+  dirs.push(root)
+  const profile = createProfile({ name: "work", root })
+  const cli = {
+    colabBin: "/fake/colab",
+    envBase: process.env,
+    fetchImpl: async () => { throw new Error("ECONNREFUSED") },
+    spawn() {
+      const child = fakeSsh()
+      queueMicrotask(() => child.emit("close", 255))
+      return child
+    },
+  }
+  let error
+  try {
+    await ensureTunnel(cli, profile, profile.sessionName, 8080, { localPort: 54322, tunnelWaitMs: 2000 })
+  } catch (caught) {
+    error = caught
+  }
+  expect(error?.code).toBe("runtime_gone")
+})
+
+test("bootstrap selftest points Ollama at MAGPIE_COLAB_PORT and names install sources", async () => {
+  const proc = Bun.spawn(["python3", join(import.meta.dir, "../lib/bootstrap.py")], {
+    env: {
+      ...process.env,
+      MAGPIE_COLAB_SELFTEST: "1",
+      MAGPIE_COLAB_HOST: "127.0.0.1",
+      MAGPIE_COLAB_PORT: "8080",
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const stdout = await new Response(proc.stdout).text()
+  const stderr = await new Response(proc.stderr).text()
+  expect(await proc.exited, stderr).toBe(0)
+  expect(stdout).toContain("OLLAMA_HOST=127.0.0.1:8080")
+  expect(stdout).toContain("llama-cpp-python")
+  expect(stdout).toContain("huggingface-hub")
+  expect(stdout).toContain("abetlen.github.io/llama-cpp-python/whl")
+  expect(stdout).toContain("Qwen/Qwen2.5-1.5B-Instruct-GGUF")
+  expect(bootstrapSource()).toContain('extra_env={"OLLAMA_HOST": ollama_host()}')
 })

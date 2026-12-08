@@ -84,9 +84,13 @@ not on `PATH`.
 On the first chat (and when the local endpoint is down):
 
 1. Create or attach `magpie-<profile>` (`colab sessions` / `colab new --gpu T4|L4|…`).
-2. Probe `127.0.0.1:8080/v1` on the VM; if nothing is there, start llama.cpp,
-   vLLM or Ollama **bound to 127.0.0.1 only**.
-3. Open an SSH tunnel: local `127.0.0.1:<port>` → remote `127.0.0.1:8080`.
+   The model id chooses the GPU (`t4-small` → T4, `l4-mid` → L4).
+2. Probe `127.0.0.1:8080/v1` on the VM. A stock Colab image has no engine, so
+   Magpie **installs** one (see [What the runtime downloads](#what-the-runtime-downloads))
+   and starts it **bound to 127.0.0.1 only**.
+3. Open an SSH tunnel and wait until local `127.0.0.1:<port>/v1/models` answers
+   (the Colab proxy takes a few seconds). A live tunnel is reused; a failed
+   start stops the runtime this call created.
 4. Stream `/v1/chat/completions` through Magpie (`@ai-sdk/openai-compatible`).
 
 An idle runtime is stopped after **15 minutes** with no requests (`colab stop`).
@@ -96,12 +100,32 @@ auto-stopped.
 
 ## Models
 
-The list follows the **session**, not models.dev:
+The list follows the **session**, not models.dev. Asking for a preset selects
+its GPU and the GGUF Magpie should load (`llama-server -m` / `llama_cpp.server
+--model` need a file, not a Hugging Face repo id):
 
 - `session-current` — whatever the local `/v1/models` already serves
-- `t4-small` — small GGUF preset aimed at a free-tier T4
-- `l4-mid` — mid-size GGUF preset aimed at L4
+- `t4-small` — T4, `Qwen/Qwen2.5-1.5B-Instruct-GGUF` file
+  `qwen2.5-1.5b-instruct-q4_k_m.gguf`
+- `l4-mid` — L4, `Qwen/Qwen2.5-7B-Instruct-GGUF` shard
+  `qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf` (and its `00002` sibling)
 - plus every id the live endpoint currently reports
+
+## What the runtime downloads
+
+A new runtime has none of llama.cpp, vLLM or Ollama. `lib/bootstrap.py`
+therefore installs, from the VM, only:
+
+| What | From |
+|---|---|
+| `llama-cpp-python` (CUDA wheel when `nvidia-smi` / libcudart is present) | [abetlen CUDA extra-index](https://abetlen.github.io/llama-cpp-python/whl/cu125) (`cu125` / `cu124` / `cu122` / `cu130`), else [PyPI](https://pypi.org/project/llama-cpp-python/) |
+| `huggingface-hub`, `uvicorn`, `starlette`, `sse-starlette`, `fastapi`, `pydantic-settings` | [PyPI](https://pypi.org/) |
+| Preset GGUF weights | Hugging Face: [Qwen/Qwen2.5-1.5B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF) and [Qwen/Qwen2.5-7B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-GGUF) |
+
+If `ollama` is already on the VM, Magpie starts `ollama serve` with
+`OLLAMA_HOST=127.0.0.1:8080` so it matches the tunnel, not Ollama's default
+11434. Magpie does not fetch GitHub release binaries of llama.cpp; the CUDA
+wheel is the install path.
 
 ## Platform
 

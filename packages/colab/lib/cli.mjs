@@ -158,8 +158,8 @@ export function createCli(deps = {}) {
     async stopSession(profile, name) {
       await colab(profile, ["stop", "-s", name || profile.sessionName])
     },
-    async exec(profile, session, code) {
-      return colab(profile, ["exec", "-s", session], { stdin: code, timeoutMs: 10 * 60_000 })
+    async exec(profile, session, code, opts = {}) {
+      return colab(profile, ["exec", "-s", session], { stdin: code, timeoutMs: opts.timeoutMs ?? 10 * 60_000 })
     },
     spawnLogin(profile, args = []) {
       const bin = gcloudBin ?? which("gcloud", envBase)

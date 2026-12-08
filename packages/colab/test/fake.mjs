@@ -94,7 +94,13 @@ export async function fakeEngine({ models = ["session-qwen"], reply = "hello fro
   }
 }
 
-export function fakeCli({ email = "ada@example.com", usage = "Compute Unit balance: 42.5 CU\nRate: 1.07 CU/h\n", engine } = {}) {
+export function fakeCli({
+  email = "ada@example.com",
+  usage = "Compute Unit balance: 42.5 CU\nRate: 1.07 CU/h\n",
+  engine,
+  engineUp = false,
+  bootstrapReady = true,
+} = {}) {
   const calls = []
   const sessions = new Map()
   const adcWrites = []
@@ -155,6 +161,13 @@ export function fakeCli({ email = "ada@example.com", usage = "Compute Unit balan
     async exec(profile, session, code) {
       execStdin.push(code)
       calls.push({ op: "exec", profile: profile.name, session, cloudsdkConfig: profile.cloudsdkConfig })
+      const isProbe = /MAGPIE_COLAB_NEED_ENGINE/.test(code) && !/huggingface|llama_cpp|OLLAMA_HOST/.test(code)
+      if (isProbe) {
+        return engineUp
+          ? { stdout: "MAGPIE_COLAB_READY 8080\n", stderr: "" }
+          : { stdout: "MAGPIE_COLAB_NEED_ENGINE nothing on 8080\n", stderr: "" }
+      }
+      if (!bootstrapReady) return { stdout: "MAGPIE_COLAB_NEED_ENGINE install skipped in fixture\n", stderr: "" }
       return { stdout: "MAGPIE_COLAB_READY 8080\n", stderr: "" }
     },
     async openTunnel() {
