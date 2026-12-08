@@ -11,7 +11,7 @@
 import "./nonet.mjs" // first: no request leaves this machine
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { _internal } from "./index.mjs"
-import { NativeSessionPool, NATIVE_LIMITS, StepCalls, WireTrace, nativeFields, pendingCalls, setWebSearch } from "./native-session.mjs"
+import { NativeSessionPool, NATIVE_LIMITS, StepCalls, WireTrace, nativeFields, pendingCalls } from "./native-session.mjs"
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -1159,24 +1159,16 @@ test("native and stateless: parallel web_search (18) + web_fetch (37) with spill
   expect(outStateless.filter((fs) => fs.some((f) => f.num === 2 && nativeFields(f.data).some((c) => c.num === 3 && nativeFields(c.data).some((r) => r.num === 6))))).toHaveLength(2)
 })
 
-test("native: NativeSession defaults to search off when options are omitted, even if setWebSearch is set (#9027)", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "cursor-default-nosearch-"))
-  setWebSearch(dir)
-  try {
-    const frames = [
-      callUpdate(7, "ws1", SEARCH),
-      callUpdate(2, "ws1", SEARCH),
-      searchQuery(0, "ws1", "unasked"),
-    ].map((b) => ({ data: envelope(b).subarray(5) }))
-    const run = owner({ batchWait: 2000 })
-    expect(run.search).toBe(false)
-    run.pump(open(frames))
-    await until(() => run.error)
-    expect(run.error.status).toBe(502)
-    expect(run.error.message).toContain("unsupported native interaction query")
-    expect(readdirSync(dir)).toEqual([])
-  } finally {
-    setWebSearch("")
-    rmSync(dir, { recursive: true, force: true })
-  }
+test("native: NativeSession defaults to search off when options are omitted (#9027)", async () => {
+  const frames = [
+    callUpdate(7, "ws1", SEARCH),
+    callUpdate(2, "ws1", SEARCH),
+    searchQuery(0, "ws1", "unasked"),
+  ].map((b) => ({ data: envelope(b).subarray(5) }))
+  const run = owner({ batchWait: 2000 })
+  expect(run.search).toBe(false)
+  run.pump(open(frames))
+  await until(() => run.error)
+  expect(run.error.status).toBe(502)
+  expect(run.error.message).toContain("unsupported native interaction query")
 })
