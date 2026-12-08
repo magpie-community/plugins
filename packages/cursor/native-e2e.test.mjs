@@ -7,7 +7,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { getEventListeners } from "node:events"
 import { CursorAuthPlugin, _internal } from "./index.mjs"
-import { NATIVE_LIMITS, nativeSessions, setWebSearch, setWireTrace, StepScale, stepScale } from "./native-session.mjs"
+import { NATIVE_LIMITS, nativeSessions, setWireTrace, StepScale, stepScale } from "./native-session.mjs"
 import { message, bin, text, uint, readWire, nest, number, string, envelope, update, end, tool, setBlob, getBlob, checkpoint, abortExec, readResult } from "./native-test-wire.mjs"
 
 const savedFetch = globalThis.fetch
@@ -3098,11 +3098,13 @@ test("native: Wire trace is off unless the option is on (plugins#550)", async ()
   }
 })
 
-// plugins#635: the web-search test switch. Off, Cursor's own search is
-// turned away as before: not allowed in the header, and its query fails a
-// native Run or goes unanswered on a stateless one. On, the search alone is
-// let through and approved, and the Run's trace is saved, in shape only.
+// plugins#635 & yetone/magpie#9027: Cursor's own web search and fetch are
+// allowed only when magpie says chatSearches and the request asks for search
+// (non-null web_search_options or a web_search* tool type). Otherwise they
+// are refused like Cursor's other tools. Only wire_trace writes traces, and
+// only on failure.
 const NO_SEARCH = "mcp_tool_call,get_mcp_tools_tool_call"
+const WITH_SEARCH = NO_SEARCH + ",web_search_tool_call,web_fetch_tool_call"
 const searchFixture = (secret, extra = {}) => ({ search: { term: "term " + secret, ref: "ref-" + secret, ...extra } })
 const traces = (dir) => {
   try {
@@ -3112,7 +3114,7 @@ const traces = (dir) => {
   }
 }
 for (const path of ["native", "stateless"]) {
-  test(`${path}: with the web-search switch off, Cursor's search is refused as before (plugins#635)`, async () => {
+  test(`${path}: without chatSearches, Cursor's search is refused as before (plugins#635)`, async () => {
     Object.assign(NATIVE_LIMITS, { idle: 150 })
     if (path === "stateless") NATIVE_LIMITS.perProcess = 0
     const a = await agent(searchFixture("off"))
@@ -3127,27 +3129,25 @@ for (const path of ["native", "stateless"]) {
       expect(a.answers).toEqual([])
       expect(readdirSync(dir)).toEqual([])
     } finally {
-      setWebSearch("")
       rmSync(dir, { recursive: true, force: true })
     }
   })
 
-  for (const outcome of ["succeeds", "fails"]) test(`${path}: with the web-search switch on, the search is approved, other tools refused, and a Run that ${outcome} saves its trace with no text (plugins#635)`, async () => {
+  for (const outcome of ["succeeds", "fails"]) test(`${path}: with chatSearches and web_search_options, the search is approved, other tools refused, and ${outcome === "succeeds" ? "a Run that succeeds saves no trace" : "a Run that fails saves a scrubbed trace"} (plugins#635)`, async () => {
     if (path === "stateless") NATIVE_LIMITS.perProcess = 0
     const secret = "SECRET-" + randomUUID()
     const a = await agent(searchFixture(secret, { shell: true, fail: outcome === "fails" }))
     const dir = mkdtempSync(join(tmpdir(), "cursor-search-"))
     try {
       const account = auth()
-      // Wire trace stays off: the switch alone saves the trace
-      const input = { directory: dir, magpie: { option: (id, key) => id === "cursor" && key === "web_search_test" } }
-      const chat = initial({ messages: [{ role: "user", content: "prompt " + secret }] })
+      const input = { directory: dir, magpie: { chatSearches: true, option: (id, key) => id === "cursor" && key === "wire_trace" } }
+      const chat = initial({ messages: [{ role: "user", content: "prompt " + secret }], web_search_options: {} })
       const result = await a.ask(account, chat, { input })
       if (outcome === "succeeds") {
         expect(result.status).toBe(200)
         expect(choice(result).message.content).toBe("searched answer")
       } else expect(result.status).toBeGreaterThanOrEqual(400)
-      expect(a.allowed[0]).toBe(NO_SEARCH + ",web_search_tool_call,web_fetch_tool_call")
+      expect(a.allowed[0]).toBe(WITH_SEARCH)
       // InteractionResponse {id 3, web_search_request_response 2 {approved 1 {}}}
       expect(a.answers).toHaveLength(1)
       expect(number(a.answers[0], 1)).toBe(3)
@@ -3157,82 +3157,259 @@ for (const path of ["native", "stateless"]) {
       // Cursor's shell is still turned away
       expect(a.unavailable).toHaveLength(1)
       expect(a.closes).toContain(78)
-      await until(() => traces(dir).length > 0)
-      const files = traces(dir)
-      expect(files).toHaveLength(1)
-      const raw = readFileSync(join(dir, "cursor-traces", files[0]), "utf8")
-      for (const word of [secret, "searched answer", "synthetic shell", "invalid", account.access, account.accountId, "synthetic-", "Bearer", "fixture-session"]) expect(raw).not.toContain(word)
-      const t = JSON.parse(raw)
-      expect(t).toMatchObject({ trace: 1, path, model: "fixture-model" })
-      if (outcome === "succeeds") expect(t.error).toBeUndefined()
-      else expect(t.error.status).toBeGreaterThanOrEqual(400)
-      expect(t.frames.some((f) => f.dir === "in" && f.kind === "message #7")).toBe(true)
-      expect(t.frames.some((f) => f.event === "web search")).toBe(true)
-      expect(t.frames.some((f) => f.dir === "out" && f.fields?.[0]?.[0] === 6)).toBe(true)
+      if (outcome === "succeeds") {
+        expect(traces(dir)).toEqual([])
+      } else {
+        await until(() => traces(dir).length > 0)
+        const files = traces(dir)
+        expect(files).toHaveLength(1)
+        const raw = readFileSync(join(dir, "cursor-traces", files[0]), "utf8")
+        for (const word of [secret, "searched answer", "synthetic shell", "invalid", account.access, account.accountId, "synthetic-", "Bearer", "fixture-session"]) expect(raw).not.toContain(word)
+        const t = JSON.parse(raw)
+        expect(t).toMatchObject({ trace: 1, path, model: "fixture-model" })
+        expect(t.error.status).toBeGreaterThanOrEqual(400)
+        expect(t.frames.some((f) => f.dir === "in" && f.kind === "message #7")).toBe(true)
+        expect(t.frames.some((f) => f.event === "web search")).toBe(true)
+        expect(t.frames.some((f) => f.dir === "out" && f.fields?.[0]?.[0] === 6)).toBe(true)
+      }
     } finally {
-      setWebSearch("")
+      setWireTrace("")
       rmSync(dir, { recursive: true, force: true })
     }
   })
 
-  test(`${path}: with the web-search switch on, a Run in which Cursor never searched saves nothing (plugins#635)`, async () => {
+  test(`${path}: with chatSearches and web_search_options, a Run in which Cursor never searched succeeds and saves nothing (plugins#635)`, async () => {
     if (path === "stateless") NATIVE_LIMITS.perProcess = 0
     const a = await agent({ finalOnly: true })
     const dir = mkdtempSync(join(tmpdir(), "cursor-search-"))
     try {
-      const input = { directory: dir, magpie: { option: (id, key) => id === "cursor" && key === "web_search_test" } }
-      const result = await a.ask(auth(), initial(), { input })
+      const input = { directory: dir, magpie: { chatSearches: true, option: (id, key) => id === "cursor" && key === "wire_trace" } }
+      const result = await a.ask(auth(), initial({ web_search_options: {} }), { input })
       expect(result.status).toBe(200)
-      expect(a.allowed[0]).toBe(NO_SEARCH + ",web_search_tool_call,web_fetch_tool_call")
+      expect(a.allowed[0]).toBe(WITH_SEARCH)
       expect(traces(dir)).toEqual([])
     } finally {
-      setWebSearch("")
+      setWireTrace("")
       rmSync(dir, { recursive: true, force: true })
     }
   })
 
-  test(`${path}: with the web-search switch on, web_fetch_tool_call (37) and web_fetch_request_query (9) are approved (plugins#635)`, async () => {
+  test(`${path}: with chatSearches and web_search_options, web_fetch_tool_call (37) and web_fetch_request_query (9) are approved (plugins#635)`, async () => {
     if (path === "stateless") NATIVE_LIMITS.perProcess = 0
     const secret = "FETCH-" + randomUUID()
     const a = await agent(searchFixture(secret, { toolKind: 37, query: 9 }))
     const dir = mkdtempSync(join(tmpdir(), "cursor-fetch-"))
     try {
       const account = auth()
-      const input = { directory: dir, magpie: { option: (id, key) => id === "cursor" && key === "web_search_test" } }
-      const result = await a.ask(account, initial({ messages: [{ role: "user", content: "fetch " + secret }] }), { input })
+      const input = { directory: dir, magpie: { chatSearches: true, option: () => false } }
+      const result = await a.ask(account, initial({ messages: [{ role: "user", content: "fetch " + secret }], web_search_options: {} }), { input })
       expect(result.status).toBe(200)
       expect(choice(result).message.content).toBe("searched answer")
-      expect(a.allowed[0]).toBe(NO_SEARCH + ",web_search_tool_call,web_fetch_tool_call")
+      expect(a.allowed[0]).toBe(WITH_SEARCH)
       // InteractionResponse {id 3, web_fetch_request_response 9 {approved 1 {}}}
       expect(a.answers).toHaveLength(1)
       expect(number(a.answers[0], 1)).toBe(3)
       expect(readWire(a.answers[0]).map((f) => f.no)).toEqual([1, 9])
       expect(readWire(nest(a.answers[0], 9)).map((f) => f.no)).toEqual([1])
       expect(nest(nest(a.answers[0], 9), 1)).toHaveLength(0)
-      await until(() => traces(dir).length > 0)
-      const raw = readFileSync(join(dir, "cursor-traces", traces(dir)[0]), "utf8")
-      expect(raw).not.toContain(secret)
+      expect(traces(dir)).toEqual([])
     } finally {
-      setWebSearch("")
       rmSync(dir, { recursive: true, force: true })
     }
   })
 
-  test(`${path}: with the web-search switch on, another interaction query is refused as before and saves nothing (plugins#635)`, async () => {
+  test(`${path}: with chatSearches and web_search_options, another interaction query is refused as before and saves nothing (plugins#635)`, async () => {
     Object.assign(NATIVE_LIMITS, { idle: 150 })
     if (path === "stateless") NATIVE_LIMITS.perProcess = 0
     // InteractionQuery.ask_question_interaction_query (3)
     const a = await agent(searchFixture("ask", { query: 3 }))
     const dir = mkdtempSync(join(tmpdir(), "cursor-search-"))
     try {
-      const input = { directory: dir, magpie: { option: (id, key) => id === "cursor" && key === "web_search_test" } }
-      const result = await a.ask(auth(), initial(), { input })
+      const input = { directory: dir, magpie: { chatSearches: true, option: () => false } }
+      const result = await a.ask(auth(), initial({ web_search_options: {} }), { input })
       expect(result.status).toBe(502)
       expect(result.body.error.message).toContain(path === "native" ? "unsupported native interaction query" : "Cursor went quiet")
       expect(a.answers).toEqual([])
       expect(traces(dir)).toEqual([])
     } finally {
-      setWebSearch("")
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+}
+
+// yetone/magpie#9027: when magpie says chatSearches, Cursor declares
+// searches: true in its config hook and gates Cursor's own web search/fetch
+// on each request's web_search_options (non-null) or web_search* tool type.
+
+test("chatSearches: config hook declares searches: true only when magpie.chatSearches is true (#9027)", async () => {
+  for (const [input, want] of [
+    [{ magpie: { chatSearches: true } }, true],
+    [{ magpie: { chatSearches: false } }, undefined],
+    [{ magpie: {} }, undefined],
+    [{}, undefined],
+    [undefined, undefined],
+  ]) {
+    const plugin = await CursorAuthPlugin(input)
+    const cfg = { provider: {} }
+    await plugin.config(cfg)
+    expect(cfg.provider.cursor.searches).toBe(want)
+  }
+})
+
+for (const path of ["native", "stateless"]) {
+  test(`${path}: chatSearches with web_search_options approves search and fetch and writes no trace (#9027)`, async () => {
+    if (path === "stateless") NATIVE_LIMITS.perProcess = 0
+    for (const [label, extra] of [["search", {}], ["fetch", { toolKind: 37, query: 9 }]]) {
+      const a = await agent(searchFixture(label, extra))
+      const dir = mkdtempSync(join(tmpdir(), `cursor-chatsearches-${label}-`))
+      try {
+        const input = { directory: dir, magpie: { chatSearches: true, option: () => false } }
+        const result = await a.ask(auth(), initial({ web_search_options: {} }), { input })
+        expect(result.status).toBe(200)
+        expect(choice(result).message.content).toBe("searched answer")
+        expect(a.allowed[0]).toBe(WITH_SEARCH)
+        expect(a.answers).toHaveLength(1)
+        expect(traces(dir)).toEqual([])
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }
+  })
+
+  test(`${path}: chatSearches with a web_search* tool type approves search and writes no trace (#9027)`, async () => {
+    if (path === "stateless") NATIVE_LIMITS.perProcess = 0
+    for (const toolType of ["web_search", "web_search_preview"]) {
+      const a = await agent(searchFixture(toolType))
+      const dir = mkdtempSync(join(tmpdir(), "cursor-chatsearches-tool-"))
+      try {
+        const input = { directory: dir, magpie: { chatSearches: true, option: () => false } }
+        const result = await a.ask(auth(), initial({ tools: [...tools, { type: toolType }] }), { input })
+        expect(result.status).toBe(200)
+        expect(choice(result).message.content).toBe("searched answer")
+        expect(a.allowed[0]).toBe(WITH_SEARCH)
+        expect(a.answers).toHaveLength(1)
+        expect(traces(dir)).toEqual([])
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }
+  })
+
+  test(`${path}: chatSearches refuses Cursor search when the request did not ask for it (#9027)`, async () => {
+    Object.assign(NATIVE_LIMITS, { idle: 150 })
+    if (path === "stateless") NATIVE_LIMITS.perProcess = 0
+    const standIn = (name) => [{ type: "function", function: { name, description: "magpie stand-in", parameters: { type: "object", properties: { query: { type: "string" } } } } }]
+    for (const [label, chat] of [
+      ["plain", initial()],
+      ["null web_search_options", initial({ web_search_options: null })],
+      ["function web_search", initial({ tools: standIn("web_search") })],
+      ["function magpie_web_search", initial({ tools: standIn("magpie_web_search") })],
+    ]) {
+      const a = await agent(searchFixture(label))
+      const dir = mkdtempSync(join(tmpdir(), "cursor-chatsearches-refuse-"))
+      try {
+        const input = { directory: dir, magpie: { chatSearches: true, option: (id, key) => id === "cursor" && key === "web_search_test" } }
+        const result = await a.ask(auth(), chat, { input })
+        expect(result.status).toBe(502)
+        expect(result.body.error.message).toContain(path === "native" ? "unsupported native interaction query" : "Cursor went quiet")
+        expect(a.allowed.length).toBeGreaterThan(0)
+        expect(a.allowed.every((h) => h === NO_SEARCH)).toBe(true)
+        expect(a.answers).toEqual([])
+        expect(traces(dir)).toEqual([])
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }
+  })
+
+  test(`${path}: chatSearches with wire_trace on writes a trace only on failure, not on a succeeding search (#9027)`, async () => {
+    Object.assign(NATIVE_LIMITS, { idle: 150 })
+    if (path === "stateless") NATIVE_LIMITS.perProcess = 0
+    const dir = mkdtempSync(join(tmpdir(), "cursor-chatsearches-wiretrace-"))
+    try {
+      const input = { directory: dir, magpie: { chatSearches: true, option: (id, key) => id === "cursor" && key === "wire_trace" } }
+      // Succeeding search with wire_trace on: no trace
+      const aOk = await agent(searchFixture("ok"))
+      const rOk = await aOk.ask(auth(), initial({ web_search_options: {} }), { input })
+      expect(rOk.status).toBe(200)
+      expect(aOk.allowed[0]).toBe(WITH_SEARCH)
+      expect(traces(dir)).toEqual([])
+      // Failing search with wire_trace on: failure trace saved with web search event
+      const aFail = await agent(searchFixture("fail", { fail: true }))
+      const rFail = await aFail.ask(auth(), initial({ web_search_options: {} }), { input })
+      expect(rFail.status).toBeGreaterThanOrEqual(400)
+      await until(() => traces(dir).length === 1)
+      const saved = JSON.parse(readFileSync(join(dir, "cursor-traces", traces(dir)[0]), "utf8"))
+      expect(saved.error.status).toBeGreaterThanOrEqual(400)
+      expect(saved.frames.some((f) => f.event === "web search")).toBe(true)
+    } finally {
+      setWireTrace("")
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+}
+
+test("chatSearches: checkpoint refusal retry and stateless rebuild keep the request's search setting (#9027)", async () => {
+  const chatOpt = { input: { magpie: { chatSearches: true, option: (id, key) => id === "cursor" && key === "checkpoint_resume" } } }
+  // 1. Checkpoint refused -> falls back to full-history Run in the same request
+  const a1 = await agent({ real: true, refuseResume: "invalid_argument" }), account1 = auth()
+  const { final, finalChat } = await twoRounds(a1, account1, initial({ web_search_options: {} }), chatOpt)
+  const r1 = await a1.ask(account1, nextOf(finalChat, final.body), chatOpt)
+  expect(r1.status).toBe(200)
+  expect(r1.diagnostic).toMatch(/checkpoint=refused$/)
+  expect(a1.allowed).toEqual([WITH_SEARCH, WITH_SEARCH, WITH_SEARCH])
+
+  // 2. Missing native batch count -> rebuild() retries stateless once via runOnce
+  const a2 = await agent({ cleanNoCount: true }), account2 = auth()
+  const r2 = await a2.ask(account2, initial({ web_search_options: {} }), chatOpt)
+  expect(r2.status).toBe(200)
+  expect(r2.diagnostic).toContain("reason=missing-batch-count")
+  expect(a2.allowed).toEqual([WITH_SEARCH, WITH_SEARCH])
+})
+
+test("options: web_search_test is removed from plugin options (#635, #9027)", async () => {
+  const hooks = await CursorAuthPlugin()
+  expect(hooks.auth.options.some((o) => o.key === "web_search_test")).toBe(false)
+})
+
+for (const path of ["native", "stateless"]) {
+  test(`${path}: without chatSearches, Cursor's search is refused even when legacy web_search_test is set (#635, #9027)`, async () => {
+    Object.assign(NATIVE_LIMITS, { idle: 150 })
+    if (path === "stateless") NATIVE_LIMITS.perProcess = 0
+    for (const [label, chat] of [
+      ["plain", initial()],
+      ["web_search_options", initial({ web_search_options: {} })],
+    ]) {
+      const a = await agent(searchFixture(label))
+      const dir = mkdtempSync(join(tmpdir(), "cursor-legacy-nosearch-"))
+      try {
+        const input = { directory: dir, magpie: { option: (id, key) => id === "cursor" && key === "web_search_test" } }
+        const result = await a.ask(auth(), chat, { input })
+        expect(result.status).toBe(502)
+        expect(result.body.error.message).toContain(path === "native" ? "unsupported native interaction query" : "Cursor went quiet")
+        expect(a.allowed.length).toBeGreaterThan(0)
+        expect(a.allowed.every((h) => h === NO_SEARCH)).toBe(true)
+        expect(a.answers).toEqual([])
+        expect(traces(dir)).toEqual([])
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }
+  })
+
+  test(`${path}: with chatSearches, a lingering web_search_test setting saves no trace on a succeeding search (#635, #9027)`, async () => {
+    if (path === "stateless") NATIVE_LIMITS.perProcess = 0
+    const a = await agent(searchFixture("lingering"))
+    const dir = mkdtempSync(join(tmpdir(), "cursor-lingering-notrace-"))
+    try {
+      const input = { directory: dir, magpie: { chatSearches: true, option: (id, key) => id === "cursor" && key === "web_search_test" } }
+      const result = await a.ask(auth(), initial({ web_search_options: {} }), { input })
+      expect(result.status).toBe(200)
+      expect(choice(result).message.content).toBe("searched answer")
+      expect(a.allowed[0]).toBe(WITH_SEARCH)
+      expect(a.answers).toHaveLength(1)
+      expect(traces(dir)).toEqual([])
+    } finally {
       rmSync(dir, { recursive: true, force: true })
     }
   })

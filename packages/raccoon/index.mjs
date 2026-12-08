@@ -1203,13 +1203,16 @@ async function queryUsage(token, account = "") {
   const runsOut = next ? next.left : 0
 
   // The daily pool comes first when the vendor reports it: 300 credits a day,
-  // each slice good for 7 days, so what will lapse is the vendor's
-  // daily_points - not the aggregate. Same reading direction as the aggregate
-  // (used / limit), so the card reads one way. The aggregate is display-only
-  // beside it: it also holds reward/top-up credits that never lapse, and the
-  // pool that expires is what routing should weigh. When the vendor says no
-  // daily_points (the setting_info fallback), the aggregate stays the only
-  // window and keeps its routing weight - nothing is left unweighed.
+  // each slice good for 7 days, read used / limit like the aggregate. It is
+  // a detail (aside): the account goes on spending its other credits once
+  // the pool is used up, so the aggregate Credits window is what routing
+  // judges the account by (plugins #2152: 1,623 / 1,800 of the pool read the
+  // account as 90% used while it had 9,259 of 12,300 credits left). What
+  // lapses first still reaches routing: Credits carries runsOutAt / runsOut
+  // for the soonest grant still holding credits (the daily pool's, as daily
+  // grants share daily_points), which is what Use before expiry and Free
+  // quota by expiry spend first (plugins #1178). The aside pool keeps its
+  // own runsOutAt / runsOut for the card and the lapse reminder.
   const windows = []
   // A pool of 0 shows nothing: the account may have no daily grants at all,
   // and a "2,100 / 2,100 used" line would read the whole account as spent.
@@ -1228,6 +1231,7 @@ async function queryUsage(token, account = "") {
       amount: usedPts,
       limit,
       unit: "credits",
+      aside: true,
       ...(dailyNext ? { runsOutAt: new Date(dailyNext.at).toISOString(), runsOut: dailyNext.left } : {}),
     })
   }
@@ -1241,9 +1245,16 @@ async function queryUsage(token, account = "") {
       amount: used,
       limit: grantedFromBills,
       unit: "credits",
-      // Display-only only while the daily pool is on the card too; alone it
-      // is the window routing weighs.
-      ...(dailyRemain !== null ? { aside: true } : {}),
+      ...(runsOutAt ? { runsOutAt, runsOut } : {}),
+    })
+  } else if (dailyRemain !== null) {
+    // The bills can't settle the total (unread, or a balance far over every
+    // grant they list), yet the pool, aside, can't be all routing reads:
+    // Credits is then the balance itself, a wallet's reading with no share.
+    windows.push({
+      name: "Credits",
+      balance: avail,
+      unit: "credits",
       ...(runsOutAt ? { runsOutAt, runsOut } : {}),
     })
   }

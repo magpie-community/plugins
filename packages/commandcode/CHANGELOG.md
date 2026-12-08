@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.30
+
+- A Google model's tool schema whose `$defs` refs loop through required
+  fields (Codex's `request_environment_input`, a JSON value whose object
+  branch's `additionalProperties` refers back) is sent with that loop
+  broken, the least it can be: a required property becomes optional, an
+  array's `minItems` goes, or the looping `additionalProperties` goes.
+  Vertex answers such a loop 400 "ref loops are only supported if they
+  include optional or nullable property values" for the whole request
+  (plugins#2183, viowai). Every other schema goes as it came.
+
 ## 0.1.29
 
 - Claude Code's billing line (`x-anthropic-billing-header: …; cch=…;`)

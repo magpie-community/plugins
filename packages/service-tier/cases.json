@@ -83,5 +83,18 @@
   { "name": "service_tier is the OpenAI APIs' field: Gemini is left alone",
     "ctx": { "protocol": "gemini" },
     "options": { "policy": "block" },
-    "request": { "model": "gemini-3.1-pro", "contents": [] } }
+    "request": { "model": "gemini-3.1-pro", "contents": [] } },
+  {"name": "model-only force matches the request alias", "ctx": {"protocol": "responses", "model": "coding"}, "options": {"policy": "force_priority", "model": "coding"}, "request": {"model": "coding", "service_tier": "flex"}, "expect_request": {"model": "coding", "service_tier": "priority"}},
+  {"name": "model-only filter does not match another model", "ctx": {"protocol": "responses", "model": "coding"}, "options": {"policy": "filter", "model": "other"}, "request": {"model": "coding", "service_tier": "flex"}},
+  {"name": "block can reject by requested model before routing", "ctx": {"protocol": "responses", "model": "coding"}, "options": {"policy": "block", "model": "coding"}, "request": {"model": "coding", "service_tier": "flex"}, "reject": {"status": 403, "message": "flex"}},
+  {"name": "model-scoped block lets another model through", "ctx": {"protocol": "responses", "model": "coding"}, "options": {"policy": "block", "model": "other"}, "request": {"model": "coding", "service_tier": "flex"}},
+  {"name": "provider-only force matches an actual attempt", "ctx": {"protocol": "responses", "model": "coding"}, "options": {"policy": "force_priority", "provider": "team"}, "request": {"model": "coding", "service_tier": "flex"}, "provider": {"id": "team", "model": "gpt"}, "expect_request": {"model": "coding", "service_tier": "priority"}},
+  {"name": "provider scope leaves other attempts alone", "ctx": {"protocol": "responses", "model": "coding"}, "options": {"policy": "force_priority", "provider": "team"}, "request": {"model": "coding", "service_tier": "flex"}, "provider": {"id": "other", "model": "gpt"}},
+  {"name": "provider scope leaves the pre-routing request alone", "ctx": {"protocol": "responses", "model": "coding"}, "options": {"policy": "force_priority", "provider": "team"}, "request": {"model": "coding", "service_tier": "flex"}},
+  {"name": "both selectors match independently of the upstream model ID", "ctx": {"protocol": "responses", "model": "coding"}, "options": {"policy": "filter", "provider": "team", "model": "coding"}, "request": {"model": "coding", "service_tier": "flex"}, "provider": {"id": "team", "model": "gpt"}, "expect_request": {"model": "coding"}},
+  {"name": "matching provider alone is insufficient when both are set", "ctx": {"protocol": "responses", "model": "coding"}, "options": {"policy": "filter", "provider": "team", "model": "gpt"}, "request": {"model": "coding", "service_tier": "flex"}, "provider": {"id": "team", "model": "gpt"}},
+  {"name": "matching model alone is insufficient when both are set", "ctx": {"protocol": "responses", "model": "coding"}, "options": {"policy": "filter", "provider": "team", "model": "coding"}, "request": {"model": "coding", "service_tier": "flex"}, "provider": {"id": "other", "model": "gpt"}},
+  {"name": "provider-scoped block does not reject", "ctx": {"protocol": "responses", "model": "coding"}, "options": {"policy": "block", "provider": "team"}, "request": {"model": "coding", "service_tier": "flex"}, "provider": {"id": "team", "model": "gpt"}},
+  {"name": "malformed model scope does not widen the policy", "ctx": {"protocol": "responses", "model": "coding"}, "options": {"policy": "filter", "model": ["coding"]}, "request": {"model": "coding", "service_tier": "flex"}},
+  {"name": "provider scope still respects protocol isolation", "ctx": {"protocol": "anthropic", "model": "coding"}, "options": {"policy": "force_priority", "provider": "team"}, "request": {"model": "coding", "service_tier": "flex"}, "provider": {"id": "team", "model": "gpt"}}
 ]

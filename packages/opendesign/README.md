@@ -433,13 +433,18 @@ from the invite campaign (open-design.ai/cloud/reset: a friend's first paid
 subscription within 48 hours of registering gives both sides one) and from the
 vendor's own grants. A card stops being usable 30 days after it was issued.
 
-The plugin reads the cards the account can still spend — the ones the control
-plane lists as available and whose expiry has not passed — and shows how many it
-holds, and when the soonest one runs out, on the account's allowance card. The
-count is shown even when it is none: magpie renders it as "0 resets", and an
-account that holds no card is better told that than shown nothing, which reads
-as a plugin that has no such feature. A card read that fails reports no count at
-all, so a failed read never looks like an empty account.
+The plugin reads the cards the control plane lists in its "available" tab and
+whose expiry has not passed, and shows how many it holds, and when the soonest
+one runs out, on the account's allowance card. The tab is the vendor's own
+answer to "may this be spent", so the plugin keeps no whitelist of state names:
+a state it has not seen is shown, not hidden, or a card the console offers
+would vanish from magpie the day the vendor names a state something new. Only
+a state that says the card is over — used, expired, revoked, cancelled,
+rejected — is dropped. The count is shown even when it is none: magpie renders
+it as "0 resets", and an account that holds no card is better told that than
+shown nothing, which reads as a plugin that has no such feature. A card read
+that fails reports no count at all, so a failed read never looks like an empty
+account.
 
 On a magpie that shows card actions (v0.1.5169 and later) the card always carries
 **Get reset cards**, which opens open-design.ai/cloud/reset — what a card is, and
@@ -453,8 +458,10 @@ by, so each label and confirm carries both languages in one string, English
 first and the Chinese after a "·".
 
 Spending goes to `POST /api/v1/reset-cards/{cardId}/use` with the workspace
-whose windows it clears. The card spent is the one that runs out first, so none
-that lasts longer goes before it.
+whose windows it clears. That is the `workspaceId` the console's own reset page
+uses (not the app's `activeWorkspaceId`, which can be a different tab); the
+older field is read only when the selected one is absent. The card spent is the
+one that runs out first, so none that lasts longer goes before it.
 
 The operation id is the whole of the retry safety, and it outlives the click
 that started it — and the host that ran it. magpie runs one plugin host per
@@ -506,15 +513,18 @@ deliberately blunt:
   filling the missing part in from the account's current cards would ask a
   *different* card at the old operation id, which spends a second card.
 
-Only an answer that says `state: "used"` **and** names this card, this operation
-and this workspace is a success; the vendor's console checks the same four
-things. A click reads that success from two places only: the answer to its own
-spend, or the operation record read at the start of the click. It never decides
-"settled" from a record consulted after a refusal, because a wrong guess there
-is what spends the next card. The cost is one extra click when an answer was
-lost: that click reports unconfirmed, and the click after it reads the record.
-That read settles the operation; it re-asks the same card only when the control
-plane never received it, and it never reaches for a different card.
+Only an answer that says `state: "used"` and names this card, this operation and
+this workspace is a success. The vendor's console also asks for `windows`, but a
+card it has marked used is spent whether or not the answer lists what cleared;
+treating a missing list as "not settled" would leave the record, and every later
+use, blocked. The windows are reported when the answer carries them. A click
+reads that success from two places only: the answer to its own spend, or the
+operation record read at the start of the click. It never decides "settled" from
+a record consulted after a refusal, because a wrong guess there is what spends
+the next card. The cost is one extra click when an answer was lost: that click
+reports unconfirmed, and the click after it reads the record. That read settles
+the operation; it re-asks the same card only when the control plane never
+received it, and it never reaches for a different card.
 
 One spend runs at a time, across the window's host and a command line's, so two
 clicks cannot both spend a card. A second click inside the same host, for the
@@ -532,8 +542,9 @@ is a deliberate act, not a timer. The record names an account by every id its
 sign-in answers to, plus a hash of its key; no key is ever written to disk.
 
 ```
-magpie quota action opendesign use-reset
-magpie quota action opendesign/<account> use-reset   # when the provider holds more than one account
+# the reading prints the id of the one card it would spend; copy that id
+magpie quota action opendesign <that id>
+magpie quota action opendesign/<account> <that id>   # when the provider holds more than one account
 ```
 
 Nothing is spent on a timer, on a reading, or on a request: only when the **Use a
@@ -569,10 +580,13 @@ first 16 hex digits of a hash.
 （open-design.ai/cloud/reset：好友注册后 48 小时内完成首次付费订阅，双方各得
 一张）以及厂商自己的发放；发卡后 30 天失效。
 
-账号卡片上会显示还有几张可用、最早一张什么时候到期。一张都没有时也会显示
-`0 resets`，并保留 **Get reset cards · 获取重置卡** 这个按钮，点了打开
-open-design.ai/cloud/reset，说明重置卡是什么、怎么获得，不会花掉任何卡；读到
-卡列表失败时则完全不显示张数，免得和“确实没有”混成一件事。
+账号卡片上会显示“可用”tab 里、且未过期的那几张卡，以及最早一张什么时候到期。
+“可用”是厂商自己对“这张能不能花”的回答，所以插件不维护状态名白名单：没见过的
+state 照常显示，不隐藏——否则厂商哪天给可用状态换个名字，magpie 里的卡就会
+消失。只有明确表示“已经结束”的状态（已用、已过期、已撤销、已取消、已拒绝）才
+会被排除。一张都没有时也会显示 `0 resets`，并保留 **Get reset cards · 获取重置卡**
+这个按钮，点了打开 open-design.ai/cloud/reset，说明重置卡是什么、怎么获得，不会
+花掉任何卡；读到卡列表失败时则完全不显示张数，免得和“确实没有”混成一件事。
 
 有卡时同一张卡上会多一个 **Use a reset card · 用一张重置卡** 按钮，点了先弹确认。
 `--yes` 会跳过这个确认，所以命令行是唯一能不问就用掉卡的地方。
@@ -617,10 +631,13 @@ magpie 每跑一次 `magpie quota action` 都是一个独立的插件宿主进�
   却沿用旧的操作号，于是又花掉一张。
 
 只有同时满足 `state: "used"` **且** `cardId`、`operationId`、`workspaceId` 三项
-都对得上，才算成功（官方控制台校验的也是这四项）。一次点击只在两个地方认定成功：
-它自己那笔花卡请求的回答，或者点击开头读到的操作记录。**它绝不在拒绝之后回头补
-读记录来判定已结算**——在那里猜错一次，下一次点击就会花掉第二张卡。代价是答复丢
-失时要多点一次：那一次报「未确认」，再下一次读记录结算，全程不多花卡。
+都对得上，才算成功（官方控制台校验的也是这四项）。官方控制台还要求 `windows`
+非空，但卡已经被标成 used 时，缺 `windows` 只是没列出清了哪几个窗口；把它当成
+未结算会让记录和之后的用卡一直卡住。有 `windows` 时照实转述。一次点击只在两个
+地方认定成功：它自己那笔花卡请求的回答，或者点击开头读到的操作记录。**它绝不在
+拒绝之后回头补读记录来判定已结算**——在那里猜错一次，下一次点击就会花掉第二张
+卡。代价是答复丢失时要多点一次：那一次报「未确认」，再下一次读记录结算，全程不
+多花卡。
 
 同一时间只允许一笔在跑，跨窗口宿主和命令行宿主都成立，所以两次点击不会各花一张
 卡。同一个宿主里、同一个账号的第二次点击，直接拿到第一次的结果，不另起一笔；其余
@@ -633,8 +650,9 @@ magpie 每跑一次 `magpie quota action` 都是一个独立的插件宿主进�
 邮箱、uid）再加上密钥的哈希；磁盘上不会出现密钥本身。
 
 ```
-magpie quota action opendesign use-reset
-magpie quota action opendesign/<账号> use-reset   # 这个供应商下有多个账号时
+# 读数会打印它这次会选择的那张卡的 id；原样复制
+magpie quota action opendesign <那个 id>
+magpie quota action opendesign/<账号> <那个 id>   # 这个供应商下有多个账号时
 ```
 
 不会因为定时、读用量或任何请求自动花卡，只有点 **用一张重置卡** 或敲上面这条

@@ -1,4 +1,5 @@
 import "./network.mjs"
+import { restoreFetchAfterEach } from "./restore-fetch.mjs"
 import assert from "node:assert/strict"
 import { mkdtemp, rm, rmdir, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -10,6 +11,8 @@ import { assertConsoleSession, safeGoto } from "../lib/browser.mjs"
 import { Browser } from "../lib/cdp.mjs"
 import { fetchCredits } from "../lib/credits.mjs"
 import { fakeGcloud } from "./gcloud.mjs"
+
+restoreFetchAfterEach()
 
 const timeout = () => Object.assign(new Error("Timed out after 100ms waiting for the page"), { name: "TimeoutError" })
 

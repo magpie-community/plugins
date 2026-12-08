@@ -338,7 +338,18 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
             holder?.data?.name, holder?.data?.username, holder?.data?.nickname, holder?.data?.phone, holder?.data?.email,
           )
           if (holderName && holderName !== expecting) {
-            log("warn", "inkstone: the renewed session belongs to a different account, skipping")
+            // 串号归因：续期 profile 服务「最后一次浏览器登录」的账号。
+            //   · 本账号也是浏览器登录的 → 它的会话被后来的登录顶掉了；
+            //   · 本账号是粘贴 token 的（source:"manual"）→ 它从来没有
+            //     浏览器会话，续期天然拿不到它的 token。
+            // 恢复路径都是重新浏览器登录该账号（窗口是干净的一次性 profile）。
+            const how = auth?.source === "manual" || auth?.metadata?.source === "manual"
+              ? `this account was signed in by paste and has no browser session of its own`
+              : `the shared browser profile now holds the other account's sign-in`
+            log(
+              "warn",
+              `inkstone: the renewed session belongs to ${holderName}, not ${expecting} — ${how}; sign in again for this account`,
+            )
             hold(auth, sign, "gone")
             return ""
           }
@@ -496,6 +507,8 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
           const user = await usersValidate(token).catch(() => null)
           const data = user?.data ?? {}
           const username = firstNonEmpty(data.name, data.username, data.nickname, data.phone, data.email)
+          // 登录窗口从一次性干净 profile 开始（无旧凭据），token 必然属于这次
+          // 登录的账号。
           // 如果账号段读不出，拿 token 的指纹兜底：保证两账号前缀永远不撞。
           const accountIdent = username || `anon-${fingerprint(token).slice(0, 8)}`
           const apiKey = await ensureKey(token, accountIdent, {
@@ -739,6 +752,15 @@ export async function InkStoneAuthPlugin({ client, magpie } = {}, options = {}) 
               const data = user?.data ?? {}
               const accountId = firstNonEmpty(data.name, data.username, data.nickname, data.phone, data.email, `inkstone-${fingerprint(key)}`)
               const username = firstNonEmpty(data.name, data.username)
+              // 粘贴的 token 没有浏览器 SSO 会话：续期 profile 不被这个账号
+              // 认领（那需要真实登录），它也不会有静默续期——续期 profile
+              // 里装的是「最后一次浏览器登录」的账号，这个账号的续期核对会
+              // 如实读到别人并 hold(gone)。token 本身 20 天有效，到期重登。
+              // 这里把话说在前头，别让用户以为粘贴完就能自动续。
+              log(
+                "info",
+                `inkstone: ${username || accountId} signed in by paste — no browser session, no silent renewal for this account; the token works until it expires${username ? " (the renewal profile still serves the last browser sign-in)" : ""}`,
+              )
               return {
                 type: "success",
                 key,

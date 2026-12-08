@@ -137,6 +137,27 @@ function retryAfter(r, now) {
   return Number.isFinite(seconds) ? Math.max(0, seconds * 1000) : Math.max(0, Date.parse(value) - now) || 0
 }
 
+// inLock runs fn(stored) holding magpie's renewal lock of the account
+// (client.auth.lock), stored being its sign-in as saved now. Without one
+// (OpenCode, a magpie before it, whose client answers a method it lacks
+// with a stub that never calls fn, or a lock that failed before fn ran) fn
+// runs as before, with nothing stored.
+async function inLock(client, fn) {
+  const lock = client?.auth?.lock
+  if (typeof lock !== "function") return fn(undefined)
+  let ran = false
+  let out
+  try {
+    await lock.call(client.auth, { path: { id: ID } }, async (stored) => {
+      ran = true
+      out = await fn(stored)
+    })
+  } catch (e) {
+    if (ran) throw e
+  }
+  return ran ? out : fn(undefined)
+}
+
 export function createAuth(client, { now = Date.now, clock = () => performance.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), request = (...args) => fetch(...args) } = {}) {
   // Each fingerprint points at the SAME session through every known rotation.
   // Old token bytes are not retained. No timer can evict an unsaved successor
@@ -214,6 +235,37 @@ export function createAuth(client, { now = Date.now, clock = () => performance.n
     return finished
   }
 
+  // adopt takes a sign-in stored under magpie's renewal lock when it holds a
+  // refresh token other than s's: another host of magpie's renewed and saved
+  // it, and the one s holds is spent.
+  function adopt(s, stored) {
+    if (s.pending || stored?.type !== "oauth" || !text(stored.access)) return
+    let token
+    try { token = metadata(stored).token } catch { return }
+    if (token === metadata(s.fields).token) return
+    // one s held before (its save failed, the store still holding the
+    // token s spent) is older than s, not newer
+    if (sessions.get(key(stored)) === s) return
+    s.fields = { access: stored.access, refresh: stored.refresh, expires: stored.expires }
+    sessions.set(key(stored), s)
+    s.error = undefined
+  }
+
+  // renewed is one attempt of fresh's renewal and save; undefined when the
+  // sign-in changed meanwhile, to be read again.
+  async function renewed(s, getAuth, was, rejected) {
+    let a = s.fields
+    const force = rejected !== undefined && rejected === a.access
+    if (force || !usable(a, now(), LEAD)) {
+      try { a = await renew(s) } catch (e) {
+        if (!same(await read(getAuth), was)) return undefined
+        if (e.signIn === "expired" || force || !usable(a, now())) throw e
+        // A temporary early-refresh outage does not kill a still-valid JWT.
+      }
+    }
+    return persist(s, getAuth, was)
+  }
+
   async function fresh(getAuth, rejected) {
     // Re-read after another writer wins rather than overwriting a new login.
     // Magpie also guards the host-owned refresh save atomically; OpenCode's
@@ -222,16 +274,12 @@ export function createAuth(client, { now = Date.now, clock = () => performance.n
       const was = await read(getAuth)
       if (was?.type !== "oauth") throw new AuthError("not_signed_in", true)
       const s = session(was)
-      let a = s.fields
-      const force = rejected !== undefined && rejected === a.access
-      if (force || !usable(a, now(), LEAD)) {
-        try { a = await renew(s) } catch (e) {
-          if (!same(await read(getAuth), was)) continue
-          if (e.signIn === "expired" || force || !usable(a, now())) throw e
-          // A temporary early-refresh outage does not kill a still-valid JWT.
-        }
-      }
-      a = await persist(s, getAuth, was)
+      const due = (rejected !== undefined && rejected === s.fields.access) || !usable(s.fields, now(), LEAD)
+      // A renewal is made, and saved, holding magpie's renewal lock of the
+      // account: another host of magpie's renews the same sign-in under it,
+      // and a refresh token spent twice is refresh_token_reused, the sign-in
+      // gone (plugins#332). One it renewed and saved meanwhile is taken.
+      const a = due ? await inLock(client, (stored) => { adopt(s, stored); return renewed(s, getAuth, was, rejected) }) : await persist(s, getAuth, was)
       if (!a) continue
       assertUsable(a, now())
       return { ...was, ...a, signIn: a.access !== was.access || a.refresh !== was.refresh ? "renewed" : "kept" }

@@ -141,6 +141,23 @@ test("the receipt: title, the day, its cost, then its parts", () => {
   for (const lang of Object.keys(V.TEXT)) expect(V.card(day, lang, {}, now).credit).toContain("nowdex.app")
 })
 
+test("issued by the clock of the zone magpie cuts its days in, whatever the frame's zone (JackyFill on X)", () => {
+  // 01:00 UTC on Dec 7: 09:00 on Dec 7 in Shanghai, 17:00 on Dec 6 in Los Angeles
+  const at = new Date(Date.UTC(2026, 11, 7, 1, 0))
+  const d = { ...day, date: "2026-12-07", today: "2026-12-07" }
+  expect(V.card({ ...d, zone: "Asia/Shanghai" }, "en", {}, at).head[1].value).toBe("DEC 7, 2026 AT 09:00")
+  expect(V.card({ ...d, zone: "America/Los_Angeles" }, "en", {}, at).head[1].value).toBe("DEC 6, 2026 AT 17:00")
+  expect(V.card({ ...d, zone: "UTC" }, "zh", {}, at).head[1].value).toBe(V.receiptDate("2026-12-07", "zh") + " 01:00")
+  // midnight is 00, not 24
+  expect(V.issued(new Date(Date.UTC(2026, 11, 6, 16, 5)), "en", "Asia/Shanghai")).toBe("DEC 7, 2026 AT 00:05")
+  // no zone (an older magpie, or none set) or one this browser doesn't know: the frame's own clock
+  const p = (n) => String(n).padStart(2, "0")
+  const own = `${at.getFullYear()}-${p(at.getMonth() + 1)}-${p(at.getDate())}`
+  const ownAt = `${V.receiptDate(own, "en")} AT ${p(at.getHours())}:${p(at.getMinutes())}`
+  expect(V.card(d, "en", {}, at).head[1].value).toBe(ownAt)
+  expect(V.issued(at, "en", "Nowhere/Nothing")).toBe(ownAt)
+})
+
 test("a week, a month or all time is a receipt of its own", () => {
   const span = { ...day, from: "2026-11-03", days: [{ date: "2026-11-03", calls: 5, tokens: 10, cost: 1 }, { date: "2026-11-07", calls: 5, tokens: 10, cost: 1 }, { date: "2026-11-08", calls: 5, tokens: 10, cost: 1 }, { date: "2026-11-09", calls: 5, tokens: 10, cost: 1 }] }
   const w = V.card(span, "en", { span: "week" }, now)

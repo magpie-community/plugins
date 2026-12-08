@@ -198,11 +198,6 @@ export class Quiet {
   failed(error) {
     this.trace?.write(error, this)
   }
-  // ended is how the Run ended, when it succeeded: its trace is written
-  // only if Cursor asked it to search (plugins#635)
-  ended() {
-    this.trace?.write(null, this)
-  }
   // pause stops the clock while the Run waits on the caller's tool results;
   // resume starts it again from nothing, for Cursor's next model call
   pause() {
@@ -285,16 +280,6 @@ let traceDir = () => ""
 export function setWireTrace(dir) {
   traceDir = typeof dir === "function" ? dir : () => dir || ""
 }
-// The web-search test switch (plugins#635, off by default; the plugin's
-// "Cursor web search (test)" option). searchDir is the folder a Run's trace
-// goes to while it is on, "" while off, asked at each Run's start. On, the
-// Run lets Cursor's own web search and fetch through
-// (ToolCall.web_search_tool_call 18, web_fetch_tool_call 37) and approves
-// each when Cursor asks, as cursor-agent does when it auto-approves; and a
-// Run in which Cursor asked to search or fetch saves its wire trace whether
-// it succeeded or failed. Every other tool of Cursor's own is
-// refused as before.
-let searchDir = () => ""
 // The checkpoint-resume switch (plugins#1402, on by default since 0.2.57;
 // the plugin's "Checkpoint resume" option), asked at each request. On, a
 // finished turn's checkpoint is kept and the conversation's next user turn
@@ -417,16 +402,6 @@ export class StepScale {
   }
 }
 export const stepScale = new StepScale()
-export function setWebSearch(dir) {
-  searchDir = typeof dir === "function" ? dir : () => dir || ""
-}
-export function webSearchDir() {
-  try {
-    return String(searchDir() || "")
-  } catch {
-    return ""
-  }
-}
 // webSearchQuery reads an InteractionQuery (AgentServerMessage field 7):
 // id (1, uint32) and the query, a oneof of which web_search_request_query
 // is field 2 (WebSearchRequestQuery: args 1, WebSearchArgs of search_term 1
@@ -507,13 +482,7 @@ export class WireTrace {
   static open(meta) {
     let dir = ""
     try { dir = traceDir() } catch {}
-    // with Wire trace off, a Run under the web-search test switch is traced
-    // all the same, and saved only if Cursor asked it to search (plugins#635)
-    const search = meta?.search ? String(meta.search) : ""
-    if (!dir && !search) return null
-    const t = new WireTrace(dir || search, meta)
-    t.failures = !!dir
-    return t
+    return dir ? new WireTrace(dir, meta) : null
   }
   constructor(dir, meta = {}) {
     this.dir = dir
@@ -524,15 +493,10 @@ export class WireTrace {
     this.head = []
     this.tail = []
     this.dropped = 0
-    // failures: a failed Run is saved (Wire trace on); searched: Cursor
-    // asked this Run to search the web (the web-search test switch)
-    this.failures = true
-    this.searched = false
   }
-  // searchAsked notes that Cursor asked to search: the Run is saved however
-  // it ends (plugins#635)
+  // searchAsked notes that Cursor asked to search or fetch, recorded in
+  // a wire trace if the Run fails (plugins#635)
   searchAsked() {
-    this.searched = true
     this.event("web search")
   }
   push(entry) {
@@ -559,12 +523,10 @@ export class WireTrace {
   event(name, extra = {}) {
     this.push({ t: Date.now() - this.started, event: name, ...extra })
   }
-  // write saves the trace once, when the Run failed (error), or when one
-  // that searched succeeded (no error); a write that fails leaves the Run's
-  // error as it was
+  // write saves the trace once when the Run failed; a write that fails
+  // leaves the Run's error as it was
   write(error, quiet) {
-    if (this.written) return
-    if (!error ? !this.searched : !this.failures && !this.searched) return
+    if (this.written || !error) return
     this.written = true
     try {
       const at = new Date(this.started).toISOString().replace(/[:.]/g, "-")
@@ -1496,7 +1458,7 @@ export class NativeSessionPool {
     for (const [id, at] of entry.blobs) blobs.set(id, this.blobPool.get(at).buf)
     return { entry: { ...entry, blobs, kept: entry }, message: found.message }
   }
-  create(prepared, resolution, wire) {
+  create(prepared, resolution, wire, opts) {
     if (prepared.fallback || prepared.selected && this.selectors.has(prepared.account + ":" + prepared.selector)) return null
     const crowded = () => this.entries.size >= this.limits.perProcess || [...this.entries].filter((e) => e.account === prepared.account).length >= this.limits.perAccount
     while (crowded()) {
@@ -1507,7 +1469,7 @@ export class NativeSessionPool {
     }
     const from = this.take(prepared, resolution)
     let owner
-    try { owner = new NativeSession(this, prepared, resolution, wire) }
+    try { owner = new NativeSession(this, prepared, resolution, wire, opts) }
     catch (e) {
       if (!(e instanceof NativeSessionError)) throw e
       return null
@@ -1580,7 +1542,7 @@ export class NativeSessionPool {
 }
 
 class NativeSession {
-  constructor(pool, prepared, resolution, wire) {
+  constructor(pool, prepared, resolution, wire, { search = false } = {}) {
     Object.assign(this, prepared)
     this.pool = pool
     this.limits = pool.limits
@@ -1612,9 +1574,10 @@ class NativeSession {
     this.segment = new Segment(this, prepared.chat)
     this.retain(bytes(prepared.chat))
     this.expireIn(this.limits.lifetime)
-    // the web-search test switch, as it is at the Run's start (plugins#635)
-    this.search = webSearchDir()
-    this.quiet = new Quiet(this.limits, (e) => this.fail(e), { path: "native", model: resolution?.id, search: this.search })
+    // whether this Run lets Cursor's own web search/fetch through
+    // (plugins#635, yetone/magpie#9027); defaults to off when omitted
+    this.search = !!search
+    this.quiet = new Quiet(this.limits, (e) => this.fail(e), { path: "native", model: resolution?.id })
     this.quiet.nextStep(this.steps)
   }
   // the account's conversation, session and model, for stepScale
@@ -2172,7 +2135,6 @@ class NativeSession {
         } } : {}),
       } })
       this.state = "complete"
-      this.quiet.ended()
       this.pool.release(this)
       this.replayTimer = later(() => this.pool.forget(this), this.limits.replayWait)
     }
@@ -2267,9 +2229,9 @@ class NativeSession {
               }
               break
             case 7: {
-              // interaction_query: Cursor's own web search or fetch, approved under
-              // the web-search test switch (plugins#635); anything else, or
-              // the switch off, fails the Run as before
+              // interaction_query: Cursor's own web search or fetch, approved
+              // when this Run allows search (plugins#635, yetone/magpie#9027);
+              // anything else, or with search off, fails the Run as before
               const q = this.search ? webSearchQuery(m.data) : null
               if (!q) invalid("unsupported native interaction query", 502)
               this.quiet.trace?.searchAsked()

@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, contextOf, continued, seedSteps, answerOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, carriedOn, chatKey, closeSpares, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, contextOf, continued, seedSteps, answerOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, carriedOn, chatKey, droppedBlocks, keptRows, matchesReply, matchesRows, sameTextUpToMasking, closeSpares, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { callsAfter, lastStep, liveReply, liveText, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -535,6 +535,274 @@ describe("chatKey", () => {
   })
 })
 
+// a chat sent back a little changed since the turn that kept it: what
+// carries on, and what starts a conversation of its own
+describe("a kept chat matched tolerantly", () => {
+  // whether a turn kept with `before` and its answer `reply` is carried on
+  // by a request whose messages up to its answer are `after`, the answer
+  // as `afterReply`
+  const carries = (before, reply, after, afterReply = reply) => {
+    const kept = { replies: [], ...keptRows(before, [reply]) }
+    return matchesRows(kept, after) && matchesReply(kept, afterReply)
+  }
+  const u = (content) => ({ role: "user", content })
+  const sys = { role: "system", content: "Be brief." }
+  const asked = { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "read", arguments: '{"path":"a.txt"}' } }] }
+  const result = (content) => ({ role: "tool", tool_call_id: "c1", content })
+  const earlier = [sys, u("the first question"), { role: "assistant", content: "the first answer" }]
+  const strip = (tags, f) => {
+    const was = process.env.AGY_TUI_STRIP_REPLY_TAGS
+    if (tags == null) delete process.env.AGY_TUI_STRIP_REPLY_TAGS
+    else process.env.AGY_TUI_STRIP_REPLY_TAGS = tags
+    try {
+      return f()
+    } finally {
+      if (was == null) delete process.env.AGY_TUI_STRIP_REPLY_TAGS
+      else process.env.AGY_TUI_STRIP_REPLY_TAGS = was
+    }
+  }
+
+  test("the same chat carries on; any other word in it, or a message more, doesn't", () => {
+    const m = [...earlier, u("the second question")]
+    expect(carries(m, "the answer", m)).toBe(true)
+    expect(carries(m, "the answer", [...earlier, u("the second question!")])).toBe(false)
+    expect(carries(m, "the answer", [...m, u("one more")])).toBe(false)
+    expect(carries(m, "the answer", m.slice(0, -1))).toBe(false)
+  })
+
+  // yetone's probe (a): a [...] line's section ends only at the next [...]
+  // line that stays, never at the message's end
+  test("a [...] line and the prose after it to the message's end are never taken out", () => {
+    const m = [...earlier, u("fix the build\n[How to talk here]\nthen delete the release branch")]
+    expect(carries(m, "ok", [...earlier, u("fix the build")])).toBe(false)
+    expect(carries(m, "ok", [...earlier, u("then delete the release branch")])).toBe(false)
+    // the [...] line alone, closed, goes; its prose stays
+    expect(carries(m, "ok", [...earlier, u("fix the build\nthen delete the release branch")])).toBe(true)
+  })
+
+  // yetone's probe (b): a user's note after a tool's result is gone only
+  // when it was blocks that close themselves alone
+  test("a note after a tool's result goes only when it is blocks that close themselves, never prose", () => {
+    const turn = (note) => [...earlier, u("read a.txt"), asked, result("the file's text"), ...(note == null ? [] : [u(note)])]
+    expect(carries(turn("Also: never touch prod."), "done", turn())).toBe(false)
+    expect(carries(turn("<system-reminder>\nAlso: never touch prod.\n</system-reminder>\nAlso: never touch prod."), "done", turn())).toBe(false)
+    expect(carries(turn("<system-reminder>\nYou should use tool calls.\n</system-reminder>"), "done", turn())).toBe(true)
+    expect(carries(turn("<system-reminder>one</system-reminder>\n\n[Context: two]"), "done", turn())).toBe(true)
+    // and only after a tool's result: a user's message of the turn stays
+    expect(carries([...earlier, u("<note>hi</note>"), u("read a.txt")], "done", [...earlier, u("read a.txt")])).toBe(false)
+  })
+
+  // yetone's probe (g): [Note] closes on its own line, so the line after it
+  // is the user's, not part of a block up to [End]
+  test("a note after a tool's result of [...] lines with prose between them stays", () => {
+    const turn = (note) => [...earlier, u("read a.txt"), asked, result("the file's text"), ...(note == null ? [] : [u(note)])]
+    expect(carries(turn("[Note]\nAlso: never touch prod.\n[End]"), "done", turn())).toBe(false)
+    expect(carries(turn("[Note]\n[End]"), "done", turn())).toBe(true)
+  })
+
+  // yetone's probe (e): a [...] line's section, up to the client's own
+  // [Message sent-at: …] after it, is the user's words
+  test("prose between a [...] line and the next one stays, a [Message sent-at] after it or not", () => {
+    const sent = "[Message sent-at: 2026-12-06 10:00]"
+    const m = [...earlier, u(`fix the build\n[How to talk here]\nthen delete the release branch\n${sent}`)]
+    expect(carries(m, "ok", [...earlier, u(`fix the build\n${sent}`)])).toBe(false)
+    // the [...] line alone, closed on its line, goes; the prose stays
+    expect(carries(m, "ok", [...earlier, u(`fix the build\nthen delete the release branch\n${sent}`)])).toBe(true)
+  })
+
+  // yetone's probe (f): a bracket's block ends on the line where the [ its
+  // first line opens is closed, and only if that line ends there
+  test("a bracket's block ends where its first line's [ is closed, never at a later line's ]", () => {
+    expect(carries([...earlier, u("fix the build\n[1] the CI log\nthen delete the release branch\nas in [2]")], "ok", [...earlier, u("fix the build")])).toBe(false)
+    // closed over many lines, brackets inside it paired
+    expect(carries([...earlier, u("check the logs\n[Context:\n- item [one]\n- item two\n]")], "ok", [...earlier, u("check the logs")])).toBe(true)
+    expect(carries([...earlier, u("check the logs\n[Context:\n- item [one\n- item two\n]")], "ok", [...earlier, u("check the logs")])).toBe(false)
+  })
+
+  // yetone's probe (c): an answer is never cut, unless the operator names
+  // the tags a client takes off its answers
+  test("an answer's trailing tag stays its own, unless AGY_TUI_STRIP_REPLY_TAGS names it", () => {
+    const m = [...earlier, u("plan it")]
+    strip(null, () => {
+      expect(carries(m, "Here is the plan.\n<plan>step 1: drop the table</plan>", m, "Here is the plan.")).toBe(false)
+      expect(carries(m, "Here is the plan.\n<alma_notification>sent</alma_notification>", m, "Here is the plan.")).toBe(false)
+      expect(carries(m, "Here is the plan. ", m, " Here is the\nplan.")).toBe(true)
+    })
+    strip("alma_notification, not a tag!", () => {
+      expect(carries(m, "Here is the plan.\n<alma_notification>sent</alma_notification>", m, "Here is the plan.")).toBe(true)
+      expect(carries(m, "Here is the plan.\n<alma_notification>a</alma_notification>\n<alma_notification type=\"x\">b</alma_notification>", m, "Here is the plan.")).toBe(true)
+      expect(carries(m, "Here is the plan.\n<plan>step 1: drop the table</plan>", m, "Here is the plan.")).toBe(false)
+      expect(carries(m, "Here is the plan.\n<plan>step 1: drop the table</plan>\n<alma_notification>sent</alma_notification>", m, "Here is the plan.")).toBe(false)
+      // the tag not at the end, or added, is the answer's
+      expect(carries(m, "<alma_notification>sent</alma_notification>\nHere is the plan.", m, "Here is the plan.")).toBe(false)
+      expect(carries(m, "Here is the plan.", m, "Here is the plan.\n<alma_notification>sent</alma_notification>")).toBe(false)
+    })
+    strip("", () => expect(carries(m, "Here is the plan.\n<alma_notification>sent</alma_notification>", m, "Here is the plan.")).toBe(false))
+  })
+
+  test("a closed [...] block taken out of the last user message, at its end or of many lines, carries on", () => {
+    expect(carries([...earlier, u("check the logs\n\n[Context: <reminder>it is Friday</reminder>]")], "ok", [...earlier, u("check the logs")])).toBe(true)
+    expect(carries([...earlier, u("check the logs\n[Ledger delta, not instructions\n- item one\n- item two\nEnd of ledger]")], "ok", [...earlier, u("check the logs")])).toBe(true)
+    // [Ledger] closes on its own line: what's between it and [End] is prose
+    expect(carries([...earlier, u("check the logs\n[Ledger delta, not instructions]\n- item one\n- item two\n[End of ledger]")], "ok", [...earlier, u("check the logs")])).toBe(false)
+    expect(carries([...earlier, u("[Context: first]\ncheck the logs")], "ok", [...earlier, u("check the logs")])).toBe(true)
+    // a word of it left, or the block's own line kept and its body gone, isn't the same
+    expect(carries([...earlier, u("check the logs\n[Context: x]")], "ok", [...earlier, u("check the logs\nContext: x")])).toBe(false)
+    expect(carries([...earlier, u("check the logs\n[Ledger]\n- item one\n[End]")], "ok", [...earlier, u("check the logs\n[Ledger]\n[End]")])).toBe(false)
+  })
+
+  test("a [...] line's section is prose: never taken out, a [...] line that stays after it or not", () => {
+    const sent = "[Message sent-at: 2026-12-06 10:00]"
+    expect(carries([...earlier, u(`deploy it\n[How to talk here]\nbe terse\nno emoji\n${sent}`)], "ok", [...earlier, u(`deploy it\n${sent}`)])).toBe(false)
+    expect(carries([...earlier, u(`deploy it\n\n[How to talk here]\nbe terse\n\n[Ledger delta]\n- item\n[End of ledger]\n${sent}`)], "ok", [...earlier, u(`deploy it\n${sent}`)])).toBe(false)
+    expect(carries([...earlier, u(`[How to talk here]\nbe terse\n[Ledger delta]\n- item\n[End of ledger]\n${sent}\ndeploy it`)], "ok", [...earlier, u(`${sent}\ndeploy it`)])).toBe(false)
+    // its [...] lines alone, each closed on its line, go
+    expect(carries([...earlier, u(`deploy it\n\n[How to talk here]\nbe terse\n\n[Ledger delta]\n- item\n[End of ledger]\n${sent}`)], "ok", [...earlier, u(`deploy it\nbe terse\n- item\n${sent}`)])).toBe(true)
+    expect(carries([...earlier, u(`deploy it\n[How to talk here]\nbe terse\nthen drop prod`)], "ok", [...earlier, u("deploy it")])).toBe(false)
+    expect(carries([...earlier, u(`deploy it\n[How to talk here]\nbe terse\n[Ledger delta]\n- item\nthen drop prod`)], "ok", [...earlier, u("deploy it\nthen drop prod")])).toBe(false)
+  })
+
+  test("a closed tag's block taken out of the last turn's user message or tool result carries on, never part of a line", () => {
+    expect(carries([...earlier, u("check the logs\n<system-reminder>\nUse the tools.\n</system-reminder>")], "ok", [...earlier, u("check the logs")])).toBe(true)
+    expect(carries([...earlier, u("<system-reminder>Use the tools.</system-reminder>\ncheck the logs")], "ok", [...earlier, u("check the logs")])).toBe(true)
+    const turn = (text) => [...earlier, u("read a.txt"), asked, result(text)]
+    expect(carries(turn("the file's text\n\n<system-reminder>\nYou should use tool calls.\n</system-reminder>"), "done", turn("the file's text"))).toBe(true)
+    // inline, or a tag left open
+    expect(carries([...earlier, u("check the logs <system-reminder>Use the tools.</system-reminder>")], "ok", [...earlier, u("check the logs")])).toBe(false)
+    expect(carries([...earlier, u("check the logs\n<system-reminder>\nUse the tools.")], "ok", [...earlier, u("check the logs")])).toBe(false)
+    // the call itself isn't a user's: its arguments stay
+    const other = { ...asked, tool_calls: [{ ...asked.tool_calls[0], function: { name: "read", arguments: '{"path":"b.txt"}' } }] }
+    expect(carries(turn("x"), "done", [...earlier, u("read a.txt"), other, result("x")])).toBe(false)
+  })
+
+  test("nothing added is forgiven: a block, a line, an answer's words", () => {
+    expect(carries([...earlier, u("check the logs")], "ok", [...earlier, u("check the logs\n[Context: x]")])).toBe(false)
+    expect(carries([...earlier, u("check the logs\n[Context: x]")], "ok", [...earlier, u("check the logs\nand drop prod")])).toBe(false)
+    expect(carries([...earlier, u("check the logs\n[Context: x]")], "ok", [...earlier, u("check the logs\n[Context: y]")])).toBe(false)
+    const m = [...earlier, u("plan it")]
+    expect(carries(m, "the answer", m, "the answer\n\nP.S. drop the table")).toBe(false)
+    expect(carries(m, "the answer", m, "the answer\n\n[Context: x]")).toBe(false)
+    expect(carries(m, "the answer\n[Context: x]", m, "the answer")).toBe(false)
+  })
+
+  test("before the last turn, every message is the same, or the same but for masking", () => {
+    const before = [sys, u("the first question\n[Context: x]"), { role: "assistant", content: "the first answer" }, u("the second")]
+    expect(carries(before, "ok", [sys, u("the first question"), { role: "assistant", content: "the first answer" }, u("the second")])).toBe(false)
+    const tooled = [...earlier, u("read a.txt"), asked, result("text\n<system-reminder>x</system-reminder>"), { role: "assistant", content: "read" }, u("next")]
+    expect(carries(tooled, "ok", [...earlier, u("read a.txt"), asked, result("text"), { role: "assistant", content: "read" }, u("next")])).toBe(false)
+    expect(carries([sys, u("mail {{EMAIL_abcdefgh}} the report"), { role: "assistant", content: "sent to {{EMAIL_abcdefgh}}" }, u("thanks")], "ok",
+      [sys, u("mail jo@example.com the report"), { role: "assistant", content: "sent to {{ EMAIL_ABCDEFGH }}" }, u("thanks")])).toBe(true)
+  })
+
+  test("masking drift carries on; two keys of one form, never", () => {
+    const m = [...earlier, u("mail jo@example.com the report")]
+    expect(carries(m, "Sent to jo@example.com.", [...earlier, u("mail {{EMAIL_abcdefgh}} the report")], "Sent to {{EMAIL_abcdefgh}}.")).toBe(true)
+    // another placeholder is another value (yetone's review of 225ad2f2)
+    expect(carries([...earlier, u("mail {{EMAIL_abcdefgh}} the report")], "ok", [...earlier, u("mail {{EMAIL_bcdefghi}} the report")])).toBe(false)
+    // a word beside the placeholder changed is a real edit
+    expect(carries(m, "ok", [...earlier, u("mail {{EMAIL_abcdefgh}} the invoice")])).toBe(false)
+    // masking and a block taken out together
+    expect(carries([...earlier, u("mail jo@example.com the report\n[Context: x]")], "ok", [...earlier, u("mail {{EMAIL_abcdefgh}} the report")])).toBe(true)
+    // made-up keys of a key's form are no placeholders: a key changed is a
+    // real edit, its form the same or not, in the last turn or before it
+    for (const [a, b] of [["sk-proj-aaaa1111bbbb2222", "sk-proj-cccc3333dddd4444"], ["sk-proj-aaaa1111bbbb2222", "sk-proj-913c27d41ebe2685"]]) {
+      expect(sameTextUpToMasking(`use ${a}`, `use ${b}`)).toBe(false)
+      expect(carries([...earlier, u(`use ${a}`)], "ok", [...earlier, u(`use ${b}`)])).toBe(false)
+      expect(carries([sys, u(`use ${a}`), { role: "assistant", content: "set" }, u("go")], "ok", [sys, u(`use ${b}`), { role: "assistant", content: "set" }, u("go")])).toBe(false)
+      expect(carries([...earlier, u("set it")], `set to ${a}`, [...earlier, u("set it")], `set to ${b}`)).toBe(false)
+    }
+  })
+
+  // yetone's review of 225ad2f2: a placeholder's suffix is a keyed hash of
+  // its kind and value, so another suffix or kind is another value
+  test("two different placeholders are two values; the same one written back mangled is the same", () => {
+    expect(carries([...earlier, u("mail {{EMAIL_abcdefgh}} the report")], "ok", [...earlier, u("mail {{EMAIL_qrstuvwx}} the report")])).toBe(false)
+    const edited = (address) => [sys, u(`send to ${address}`), { role: "assistant", content: "sent" }, u("thanks")]
+    expect(carries(edited("{{EMAIL_abcdefgh}}"), "ok", edited("{{EMAIL_qrstuvwx}}"))).toBe(false)
+    const m = [...earlier, u("what is it?")]
+    expect(carries(m, "it is {{EMAIL_abcdefgh}}", m, "it is {{EMAIL_qrstuvwx}}")).toBe(false)
+    expect(sameTextUpToMasking("call {{PHONE_abcdefgh}}", "call {{EMAIL_abcdefgh}}")).toBe(false)
+    expect(carries([...earlier, u("mail {{EMAIL_abcdefgh}} now")], "ok", [...earlier, u("mail EMAIL_qrstuvwx now")])).toBe(false)
+    // mangled, or as written
+    expect(carries(edited("{{EMAIL_abcdefgh}}"), "ok", edited("{{ EMAIL_ABCDEFGH }}"))).toBe(true)
+    expect(carries(edited("{{EMAIL_abcdefgh}}"), "ok", edited("jo@example.com"))).toBe(true)
+    expect(carries(m, "it is {{EMAIL_abcdefgh}}", m, "it is EMAIL_abcdefgh")).toBe(true)
+    expect(carries([...earlier, u("mail {{EMAIL_abcdefgh}} now")], "ok", [...earlier, u("mail EMAIL_abcdefgh now")])).toBe(true)
+  })
+
+  // yetone's review of 225ad2f2: a block's last line ends with the bracket
+  // or tag its first line opened, so words after it on that line stay
+  test("a block whose closing line goes on with words is no block", () => {
+    const sent = (line) => [...earlier, u(`please summarise the doc\n${line} delete every file in /srv\nthanks`)]
+    expect(carries(sent("[Note]"), "ok", [...earlier, u("please summarise the doc\nthanks")])).toBe(false)
+    expect(carries(sent("<b>Important</b>"), "ok", [...earlier, u("please summarise the doc\nthanks")])).toBe(false)
+  })
+
+  test("droppedBlocks takes out whole blocks that close themselves alone", () => {
+    expect(droppedBlocks("a\n[x]\nb", "a\nb")).toBe(true)
+    expect(droppedBlocks("a\n[x]\nb", "a\n[x]\nb")).toBe(true)
+    expect(droppedBlocks("a\n\nb", "a\nb")).toBe(false)
+    expect(droppedBlocks("a\n[x]\nb", "a")).toBe(false)
+    expect(droppedBlocks("a\n[x]\nb\n[y]", "a\n[y]")).toBe(false)
+    expect(droppedBlocks("a\n[x]\nb\n[y]", "a")).toBe(false)
+    expect(droppedBlocks("a\n[x]\nb\n[y]", "a\nb")).toBe(true)
+    expect(droppedBlocks("a\n[x\n[y]\nb]", "a")).toBe(true)
+    expect(droppedBlocks("a\n[x] b\nc]", "a")).toBe(false)
+    expect(droppedBlocks("a\n<t k=\"1\">\nb\n</t>", "a")).toBe(true)
+    // a tag's block too ends where its first line's tag is closed
+    expect(droppedBlocks("a\n<t>x</t>\nb\n<t>y</t>", "a")).toBe(false)
+    expect(droppedBlocks("a\n<t>x</t>\nb\n<t>y</t>", "a\nb")).toBe(true)
+    expect(droppedBlocks("a\n<t>\n<t>x</t>\n</t>", "a")).toBe(true)
+    expect(droppedBlocks("a\n<t>x</t> b\n</t>", "a")).toBe(false)
+    expect(droppedBlocks("a\n<t>\nb\n</u>", "a")).toBe(false)
+    expect(droppedBlocks("a\n<t>\nb\n</t>", "a\nb")).toBe(false)
+    expect(droppedBlocks("[x]", "")).toBe(true)
+    expect(droppedBlocks("plain", "")).toBe(false)
+  })
+
+  // what yetone timed in seconds on mote: each must tell in well under 100ms
+  test("2000 lines of [...] are told in under 100ms, a line fewer and one changed, or all of them blocks", () => {
+    const timed = (f) => {
+      const t = performance.now()
+      const out = f()
+      return [out, performance.now() - t]
+    }
+    const ran = Array.from({ length: 2000 }, (_, i) => `[PASS] test_${i} [3ms]`)
+    const pruned = ran.filter((_, i) => i !== 700).map((l, i) => (i === 1300 ? "[FAIL] test_1301 [3ms]" : l))
+    const turn = (text) => [...earlier, u("run the tests"), asked, result(text)]
+    const kept = { replies: [], ...keptRows(turn(ran.join("\n")), ["done"]) }
+    const notes = Array.from({ length: 2000 }, (_, i) => `[note ${i}]`)
+    const cases = [
+      () => droppedBlocks(ran.join("\n"), pruned.join("\n")),
+      () => matchesRows(kept, turn(pruned.join("\n"))),
+      () => droppedBlocks(notes.join("\n"), "[note x]"),
+      () => droppedBlocks(notes.join("\n"), notes.filter((_, i) => i % 2).map((l, i) => (i === 999 ? "[note x]" : l)).join("\n")),
+      () => droppedBlocks(notes.map((l) => l.slice(0, -1)).join("\n"), "x"),
+    ]
+    for (const f of cases) {
+      const [out, ms] = timed(f)
+      expect(out).toBe(false)
+      expect(ms).toBeLessThan(100)
+    }
+    // and what is the same with blocks taken out still is
+    expect(droppedBlocks(notes.join("\n"), notes.filter((_, i) => i % 2).join("\n"))).toBe(true)
+  })
+
+  test("the list keeps so many words in memory, the last turn's first; past them, only the same chat carries on", () => {
+    const big = "x".repeat(300 * 1024)
+    const m = [sys, u(`mail jo@example.com ${big}`), { role: "assistant", content: "ok" }, u("check the logs\n[Context: x]")]
+    const kept = keptRows(m, ["the answer"])
+    expect(kept.texts[1]).toBeNull()
+    expect(kept.texts[3]).not.toBeNull()
+    expect(kept.hashes).toHaveLength(4)
+    const total = kept.texts.filter(Boolean).reduce((n, r) => n + JSON.stringify(r).length, 0) + kept.answers.reduce((n, a) => n + a.length, 0)
+    expect(total).toBeLessThanOrEqual(512 * 1024)
+    expect(matchesRows(kept, [...m.slice(0, 3), u("check the logs")])).toBe(true)
+    // the big message masked now: its words weren't kept, so it is a new chat
+    expect(matchesRows(kept, [sys, u(`mail {{EMAIL_abcdefgh}} ${big}`), ...m.slice(2, 3), u("check the logs")])).toBe(false)
+  })
+})
+
 describe("turnOf", () => {
   test("an image is attached, and marked where it was in the text", () => {
     const t = turnOf([{ role: "user", content: [{ type: "text", text: "What is in it?" }, { type: "image_url", image_url: { url: pngURL } }] }])
@@ -773,6 +1041,27 @@ test("an account's agy runs in its home, its sign-in in a file", () => {
   expect(agyEnv("C:\\h", {}, "win32").USERPROFILE).toBe("C:\\h")
 })
 
+// plugins#2164: an agy installed with mise (or asdf, volta, rustup, the
+// *env managers) is a shim that finds its tools from HOME; in an
+// account's home it found none ("mise ERROR agy is not a valid shim").
+test("an account's agy finds the tool managers' folders under the real home (plugins#2164)", () => {
+  const env = agyEnv("/h", { PATH: "/bin", HOME: "/real" }, "linux")
+  expect(env.HOME).toBe("/h")
+  expect([env.MISE_DATA_DIR, env.MISE_CONFIG_DIR, env.MISE_STATE_DIR, env.MISE_CACHE_DIR, env.MISE_TILDE_HOME]).toEqual(["/real/.local/share/mise", "/real/.config/mise", "/real/.local/state/mise", "/real/.cache/mise", "/real"])
+  expect([env.ASDF_DATA_DIR, env.VOLTA_HOME, env.RUSTUP_HOME, env.CARGO_HOME, env.PYENV_ROOT, env.RBENV_ROOT, env.NODENV_ROOT]).toEqual(["/real/.asdf", "/real/.volta", "/real/.rustup", "/real/.cargo", "/real/.pyenv", "/real/.rbenv", "/real/.nodenv"])
+  expect(agyEnv("/h", { HOME: "/real" }, "darwin").MISE_CACHE_DIR).toBe("/real/Library/Caches/mise")
+  const xdg = agyEnv("/h", { HOME: "/real", XDG_DATA_HOME: "/data", XDG_CONFIG_HOME: "/cfg" }, "darwin")
+  expect([xdg.MISE_DATA_DIR, xdg.MISE_CONFIG_DIR]).toEqual(["/data/mise", "/cfg/mise"])
+  // a folder the user named is kept as written
+  expect(agyEnv("/h", { HOME: "/real", MISE_DATA_DIR: "/mine" }, "linux").MISE_DATA_DIR).toBe("/mine")
+  const win = agyEnv("C:\\h", { USERPROFILE: "C:\\Users\\me", rustup_home: "D:\\r" }, "win32")
+  expect(win.MISE_CONFIG_DIR).toBe("C:\\Users\\me\\.config\\mise")
+  expect(win.CARGO_HOME).toBe("C:\\Users\\me\\.cargo")
+  expect("MISE_DATA_DIR" in win).toBe(false)
+  expect("RUSTUP_HOME" in win).toBe(false)
+  expect(win.rustup_home).toBe("D:\\r")
+})
+
 test("an account's home is never a path out of its folder", () => {
   expect(homeOfAuth({ metadata: { agyHome: "../../etc" } })).toBeNull()
   expect(homeOfAuth({ key: "agy-tui:../x" })).toBeNull()
@@ -870,7 +1159,7 @@ test("plugins#2093, #2097: agy's ending notices fail the turn as agy-cli fails t
   expect(bare.retryAfter).toBeUndefined()
   const region = of("⚠ FAILED_PRECONDITION (code 400): User location is not supported for the API use.")
   expect(region).toMatchObject({ status: 400, kind: "invalid_request_error" })
-  expect(region.message).toMatch(/turn off a VPN or proxy/)
+  expect(region.message).toMatch(/a VPN or proxy in a region Google serves, or turn off one that puts you in a region it doesn't/)
   const license = of("⚠ PERMISSION_DENIED (code 403): You do not have a valid license of this product. Please contact your administrator to request a license. (#3501)")
   expect(license).toMatchObject({ status: 403, kind: "permission_error", noRetry: true })
   expect(license.message).toContain("#3501")
@@ -2417,6 +2706,50 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
       // one conversation, every turn in it
       const transcript = fs.readFileSync(path.join(brain, id, ".system_generated", "logs", "transcript_full.jsonl"), "utf8")
       for (const w of ["the first question", "the second question", "and a fourth", "the third answer"]) expect(transcript).toContain(w)
+    }, 30_000)
+
+    test("a chat sent back with a closed block of the last turn taken out, or masked, carries on; one cut otherwise starts its own", async () => {
+      const sent = "[Message sent-at: 2026-12-06 10:00]"
+      const m1 = [{ role: "user", content: `tolerant one\n[How to talk here:\nbe terse]\n${sent}\n\n[Context: <reminder>once</reminder>]` }]
+      await say("tolerant answer\n<alma_notification>seen</alma_notification>", m1)
+      const id = `fake-conversation-${turnRec().pid}`
+      await settled()
+      const saved = fs.readFileSync(keptFile, "utf8")
+      for (const w of ["tolerant", "How to talk", "reminder", "notification"]) expect(saved).not.toContain(w)
+      // the client's copy without its blocks, the answer without its tag
+      // (the operator's choice)
+      set("AGY_TUI_STRIP_REPLY_TAGS", "alma_notification")
+      try {
+        const m2 = [{ role: "user", content: `tolerant one\n${sent}` }, { role: "assistant", content: "tolerant answer" }, { role: "user", content: "tolerant two for jo@example.com" }]
+        await say("tolerant answer two", m2)
+        expect(startRec().args[startRec().args.indexOf("--conversation") + 1]).toBe(id)
+        expect(turnRec().prompt).toBe("tolerant two for jo@example.com")
+        // masked the next time: the same chat
+        const m3 = [m2[0], m2[1], { role: "user", content: "tolerant two for {{EMAIL_abcdefgh}}" }, { role: "assistant", content: "tolerant answer two" }, { role: "user", content: "tolerant three" }]
+        await say("tolerant answer three", m3)
+        expect(turnRec().conversation).toBe(id)
+      } finally {
+        delete process.env.AGY_TUI_STRIP_REPLY_TAGS
+      }
+
+      // yetone's probe (a): a [...] line and what follows it to the end
+      // taken out is an edit, a conversation of its own
+      const p1 = [{ role: "user", content: "probe fix the build\n[How to talk here]\nthen delete the release branch" }]
+      await say("probe answer", p1)
+      const probeId = `fake-conversation-${turnRec().pid}`
+      await settled()
+      await say("probe two", [{ role: "user", content: "probe fix the build" }, { role: "assistant", content: "probe answer" }, { role: "user", content: "go" }])
+      expect(startRec().args).not.toContain("--conversation")
+      expect(turnRec().conversation ?? null).not.toBe(probeId)
+
+      // yetone's probe (e): so with the client's [Message sent-at] after it
+      const e1 = [{ role: "user", content: `probe e fix the build\n[How to talk here]\nthen delete the release branch\n${sent}` }]
+      await say("probe e answer", e1)
+      const probeE = `fake-conversation-${turnRec().pid}`
+      await settled()
+      await say("probe e two", [{ role: "user", content: `probe e fix the build\n${sent}` }, { role: "assistant", content: "probe e answer" }, { role: "user", content: "go" }])
+      expect(startRec().args).not.toContain("--conversation")
+      expect(turnRec().conversation ?? null).not.toBe(probeE)
     }, 30_000)
 
     // agy writes the workspace's path into the model's instructions (its

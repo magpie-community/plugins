@@ -121,8 +121,8 @@ const SITES = {
     keys: "https://www.workbuddy.ai/profile/keys",
     models: AI_MODELS,
     // models whose images WorkBuddy AI drops though its config says they
-    // take them (see textOnly)
-    noImages: /^glm-/,
+    // take them (see textOnly): the ids a chat was seen to filter, by name
+    noImages: new Set(["glm-5.3", "glm-5.2"]),
   },
 }
 
@@ -159,8 +159,20 @@ const OFF_TAKEN = new Set(["deepseek-v4.1-flash", "deepseek-v4.1-flash-sg"])
 // AI's GLM models alone. Said text-only, magpie's image-describing model
 // reads the image for them; a user who said the model takes images keeps
 // their own answer (magpie's settings, over what this list says).
+//
+// The list names those three ids, not every id starting glm-: on 2026-12-06
+// the config listed glm-5.4 supportsImages: true, and a chat to it with a
+// flat red, white or blue PNG named the colour, without the reminder
+// (ruan-cat, plugins#2108). A GLM model the list doesn't name follows its
+// config's supportsImages, as every other model does.
+//
+// glm-5.3-flash left the list on 2026-12-07: with the image part really
+// sent (a per-model override), a 64x64 red PNG with a dark digit 4 came
+// back "4", HTTP 200, without the reminder (ruan-cat, plugins#2108). The
+// 10-13 filtering was not seen again. glm-5.3 and glm-5.2 weren't retested
+// with an image part, so they stay.
 function textOnly(site, model) {
-  return !!site.noImages?.test(model)
+  return !!site.noImages?.has(model)
 }
 
 const NPM = "@ai-sdk/openai-compatible"
@@ -378,10 +390,36 @@ function refreshable(a) {
 
 // renew spends a's refresh token, once: those who come while it runs, or
 // within KEEP_RENEWED_MS of it, get what it gave. save keeps the result.
-function renew(site, a, save) {
+// Given magpie's client, a renewal in a request is made under the
+// account's renewal lock (inLock): another host of magpie's renews the
+// same sign-in under it, and WorkBuddy, which spends a refresh token once,
+// revoked the whole sign-in when both spent it (12153 "refresh token
+// revoked": plugins#332, plugins#2156, yetone/magpie#8763). Under the lock
+// the sign-in as stored is read again, and one another host renewed and
+// saved meanwhile is taken rather than spent again. magpie's auth.refresh
+// (refreshed) holds the lock already and passes no client.
+function renew(site, a, save, client) {
   const key = site.id + "\n" + a.refresh
   const done = renewed.get(key)
   if (done && Date.now() - done.at < KEEP_RENEWED_MS) return Promise.resolve(merged(a, done.next))
+  const r = renewing.get(key)
+  if (r) return r.then((next) => merged(a, next))
+  if (!client) return spend(site, a, save, key).then((next) => merged(a, next))
+  // the spend is shared (renewing) only once the lock is held: magpie's
+  // own renewal, holding it, then never waits on one waiting for it
+  return inLock(client, site, async (stored) => {
+    // stored holds a token this host spent itself when its save failed
+    // (unsavedSignIns): a is newer then, and stored isn't taken
+    const spentHere = (r) => unsavedSignIns.has(site.id + "\n" + r) || renewed.has(site.id + "\n" + r)
+    if (stored?.type === "oauth" && stored.access && stored.refresh && stored.refresh !== a.refresh && !spentHere(stored.refresh)) return merged(a, stored)
+    const done = renewed.get(key)
+    if (done && Date.now() - done.at < KEEP_RENEWED_MS) return merged(a, done.next)
+    return merged(a, await spend(site, a, save, key))
+  })
+}
+
+// spend is renew's refresh of a, one at a time per refresh token.
+function spend(site, a, save, key) {
   let r = renewing.get(key)
   if (!r) {
     r = (async () => {
@@ -402,7 +440,28 @@ function renew(site, a, save) {
     })().finally(() => renewing.delete(key))
     renewing.set(key, r)
   }
-  return r.then((next) => merged(a, next))
+  return r
+}
+
+// inLock runs fn(stored) holding magpie's renewal lock of the account
+// (client.auth.lock), stored being its sign-in as saved now. Without one
+// (OpenCode, a magpie before it, whose client answers a method it lacks
+// with a stub that never calls fn, or a lock that failed before fn ran)
+// fn runs as before, with nothing stored.
+async function inLock(client, site, fn) {
+  const lock = client?.auth?.lock
+  if (typeof lock !== "function") return fn(undefined)
+  let ran = false
+  let out
+  try {
+    await lock.call(client.auth, { path: { id: site.id } }, async (stored) => {
+      ran = true
+      out = await fn(stored)
+    })
+  } catch (e) {
+    if (ran) throw e
+  }
+  return ran ? out : fn(undefined)
 }
 
 // renewedTokens is whether next, what a refresh of a gave, holds another
@@ -491,7 +550,7 @@ async function fresh(site, client, a) {
     throw new Error("this WorkBuddy account is signed out; sign in again")
   }
   try {
-    const next = await renew(site, a, (next) => saveRenewed(site, client, next, a.refresh))
+    const next = await renew(site, a, (next) => saveRenewed(site, client, next, a.refresh), client)
     // an ahead renewal that gave the same access token back renewed
     // nothing: it is held as a failed one is, so the next use (a listing
     // of models, a request) doesn't ask WorkBuddy again at once
@@ -500,10 +559,28 @@ async function fresh(site, client, a) {
     return next
   } catch (e) {
     if (early) aheadFailed(key)
-    if (a.access) return a
+    if (a.access) {
+      await keptSaid(site, client, e, early)
+      return a
+    }
     if (e?.bare) throw e
     throw new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`)
   }
+}
+
+// keptSaid puts a renewal that failed, its access token gone on with, in
+// magpie's log: unsaid, a sign-in that couldn't be renewed for days (a
+// proxy resetting the connection, a revoked refresh token, 12153) was
+// first seen when WorkBuddy signed it out (plugins#2156). WorkBuddy's own
+// words, its HTTP status and code, or the network's error code; no token.
+async function keptSaid(site, client, e, early) {
+  const net = e?.cause?.code ?? e?.code
+  const why = `${e?.message ?? e}${!(e instanceof WBError) && typeof net === "string" && !String(e?.message).includes(net) ? ` (${net})` : ""}`
+  const when = early ? "ahead of its end" : "near its end"
+  const next = early ? "tried again after a wait" : "tried again at the next request"
+  try {
+    await client?.app?.log?.({ body: { service: site.id, level: "warn", message: `renewing the ${site.name} sign-in ${when} failed: ${why}; its current access token is kept, and renewal is ${next}` } })
+  } catch {}
 }
 
 // refreshed is what magpie's auth.refresh gives for a browser sign-in:
@@ -779,6 +856,57 @@ function saveState(change) {
     writeFileSync(tmp, JSON.stringify(s), { mode: 0o600 })
     renameSync(tmp, STATE_FILE)
   } catch {}
+}
+
+// The models a site said are offline (OFFLINE_TEXT), kept per site in the
+// state file as {id: when it said so}: left out of the site's models for
+// OFFLINE_FOR, though its /v3/config still names them. A week on, a model
+// is listed again, and the next request for it that is refused so takes
+// it out again; one answered before then comes back at once (dropOffline).
+const OFFLINE_FOR = 7 * 24 * 3600 * 1000
+
+// offlineKept is a site's offline models as kept, those still within
+// OFFLINE_FOR, as a Map of id → when
+function offlineKept(site, now = Date.now()) {
+  const o = STATE.sites[site]?.offline
+  const out = new Map()
+  if (!o || typeof o !== "object" || Array.isArray(o)) return out
+  for (const [id, at] of Object.entries(o)) {
+    if (typeof at === "number" && now - at < OFFLINE_FOR) out.set(id, at)
+  }
+  return out
+}
+
+// isOffline says id is one of map's (offlineKept) within OFFLINE_FOR
+function isOffline(map, id, now = Date.now()) {
+  const at = map.get(id)
+  return at !== undefined && now - at < OFFLINE_FOR
+}
+
+// keepOffline marks id offline in map (the run's) and in the file, which
+// keeps those other runs marked meanwhile, without the ones past
+// OFFLINE_FOR, and STATE_KEEP at most
+function keepOffline(map, site, id, at = Date.now()) {
+  map.delete(id)
+  map.set(id, at)
+  if (map.size > STATE_KEEP) map.delete(map.keys().next().value)
+  saveState((s) => {
+    const own = (s.sites[site] ??= {})
+    const was = own.offline && typeof own.offline === "object" && !Array.isArray(own.offline) ? own.offline : {}
+    const l = Object.entries(was).filter(([k, t]) => k !== id && typeof t === "number" && at - t < OFFLINE_FOR)
+    l.push([id, at])
+    own.offline = Object.fromEntries(l.slice(-STATE_KEEP))
+  })
+}
+
+// dropOffline takes id off map and the file: the site answered a request
+// for it
+function dropOffline(map, site, id) {
+  if (!map.delete(id)) return
+  saveState((s) => {
+    const o = s.sites[site]?.offline
+    if (o && typeof o === "object" && !Array.isArray(o)) delete o[id]
+  })
 }
 
 // digestOf is a system prompt as the state file keeps it
@@ -3308,7 +3436,7 @@ async function reissued(site, client, getAuth, a, began) {
   if (saved) return { a: saved }
   if (!refreshable(a)) return { why: a.refresh ? "its refresh token has ended" : "there is no refresh token to renew it with", kind: "nothing to renew with" }
   try {
-    const next = await renew(site, a, (n) => saveRenewed(site, client, n, a.refresh))
+    const next = await renew(site, a, (n) => saveRenewed(site, client, n, a.refresh), client)
     return next.access !== a.access ? { a: next } : { why: "renewing it gave the same token", kind: "unknown" }
   } catch (e) {
     if (refreshRefused(e)) {
@@ -3397,6 +3525,13 @@ async function meter(site, a, path, body = {}) {
   return env.data ?? null
 }
 
+// vendorSaid is whether e is WorkBuddy's own answer: meter's errors carry
+// the reply's HTTP status, a number. A fetch that got no answer has none,
+// though it has a code: Bun's network errors a string ("ENOTFOUND",
+// "ECONNRESET"), AbortSignal.timeout's TimeoutError the number 23, so the
+// code says nothing of who answered (plugins#2134).
+const vendorSaid = (e) => typeof e?.status === "number"
+
 // checkinOf claims the account's daily credits. China has the /v2 meter;
 // after the activity status names an active, unchecked day. Transient
 // upstream failures are asked again twice (the bounded retry quota-hub
@@ -3410,7 +3545,7 @@ async function checkinOf(site, a, { waits = [0, 0] } = {}) {
     if (e?.code === 1001) return { outcome: "done" }
     // a reply WorkBuddy sent is the day's failed answer; only a request
     // that got no answer leaves as a throw, for magpie's offline backoff
-    if (e?.status !== undefined || e?.code !== undefined) return { outcome: "failed", message: e.message }
+    if (vendorSaid(e)) return { outcome: "failed", message: e.message }
     throw e
   }
   if (!status?.active) return { outcome: "inactive" }
@@ -3456,7 +3591,7 @@ async function checkinOf(site, a, { waits = [0, 0] } = {}) {
         }
         // a reply WorkBuddy sent is the day's failed answer; only a request
         // that got no answer leaves as a throw, for magpie's offline backoff
-        if (e?.status !== undefined || e?.code !== undefined) return { outcome: "failed", message: e.message }
+        if (vendorSaid(e)) return { outcome: "failed", message: e.message }
         throw e
       }
     }
@@ -3733,7 +3868,7 @@ function windowModel(model, win) {
 // The window is a chain: it begins at the first request answered after the
 // previous one ended, so where this window began depends on every window
 // before it. A window ends at a refusal's reset when the ledger holds one,
-// and otherwise a day after it began. readLedgerTail (which see) stops on
+// and otherwise a day after it began. ledgerBack (which see) stops on
 // both, so that these rows read the same as the whole ledger.
 function freeWindowOf(rows, account, now = Date.now(), win = FREE_WINDOW_AI) {
   const mine = (Array.isArray(rows) ? rows : []).filter(
@@ -3791,7 +3926,7 @@ function freeWindowOf(rows, account, now = Date.now(), win = FREE_WINDOW_AI) {
     return start === null ? null : { start, used }
   }
 
-  // The rows may begin before the window now: readLedgerTail goes a day past
+  // The rows may begin before the window now: ledgerBack goes a day past
   // the edge it stops at, so the run of rows that opens a window can start a
   // day after the first row kept. That window opens at a row with no answered
   // row of this account's within a day before it — where the chain is read
@@ -3900,9 +4035,10 @@ function tokensShort(n) {
   return String(Math.round(n))
 }
 
-// ledgerParsed is the rows read last and what they were read for: the file's
-// fingerprint, the account and the instant. A file that has not changed hands
-// back the rows already parsed rather than reading and decoding them again.
+// ledgerHeld is what the ledger has been read for, per file, build and
+// model: every account's rows at once, and how far into the file they go.
+// The ledger is only ever appended to, so a file that has grown is read on
+// from where the last read stopped, and only the new lines are decoded.
 //
 // Reading the ledger whole was 48 ms on 2026-10-21 (10.3 MiB, 17925 lines:
 // 6.4 ms to read, 32.8 ms to JSON.parse, 8 ms to find the window), spent
@@ -3911,13 +4047,26 @@ function tokensShort(n) {
 // beside the credits, whose reading is a network call and so blocks nothing.
 // A heavy ledger runs to hundreds of MiB, so the read starts at the end.
 //
-// The key carries the account because the rows are this account's: one
-// account's read must not answer for another's. A read for an earlier instant
-// keeps all the rows a read for a later one would — the bounds are only
-// further back, and an edge is the same time in either — so the rows held
-// over answer for the later one too: freeWindowOf is what decides with its
-// own now.
-let ledgerParsed = null
+// Through 0.2.56 the rows held were one account's, read from the file's end
+// for that account alone, and any call appended to the ledger dropped them.
+// A server with ten-odd accounts at ~9 requests a second (plugins#2114, a
+// 990 MB ledger) read the whole file once per account per usage poll, on
+// the host's one thread, holding every decoded line: magpie-bun went to
+// 2.5 GB and the machine swapped until it froze. Now one read takes every
+// account's rows, each kept as the few fields the window is counted from,
+// a call appended costs the bytes it added, and a long read gives the
+// thread back every few MiB.
+//
+// A read for an earlier instant keeps all the rows a read for a later one
+// would — the bounds are only further back, and an edge is the same time in
+// either — so the rows held over answer for the later one too: freeWindowOf
+// is what decides with its own now.
+const ledgerHeld = new Map()
+// ledgerReading is the reads under way, so that the usage polls of several
+// accounts at once read the ledger once
+const ledgerReading = new Map()
+// ledgerReads counts the reads that start over, for a test
+const ledgerReads = { count: 0, appended: 0 }
 
 // routingParsed is the WorkBuddy refusals read from a routing file, keyed by
 // that file, provider and model. The
@@ -3925,11 +4074,6 @@ let ledgerParsed = null
 // be read — least of all the gzip days — merely because usage did.
 const routingParsed = new Map()
 const routingReads = { count: 0 }
-
-// ledgerBad is the number of whole lines the ledger last had that could
-// not be decoded, and the file it was read from, so that a ledger read
-// once and read again is complained about once, not on every panel open.
-let ledgerBad = { key: "", count: 0 }
 
 // freeWindowLedger is the ledgers looked for, in magpie's own folder order
 // (appdir.Config()): the plugin host runs in that folder — the portable
@@ -4189,40 +4333,24 @@ async function freeWindowRows(account, now = Date.now(), cwd = process.cwd(), en
   }
   if (!found) return null
   const { path, st } = found
-  // size and mtime both move when a call is appended, which is the only
-  // way this ledger is written; one rewritten in place (a rotation or a
-  // compaction) moves mtime even when its size lands the same.
-  const file = path + "|" + st.mtimeMs + ":" + st.size
-  // the key carries the account, the build and the model: one account's
-  // rows are its own, the two builds' chains over one ledger must not
-  // answer for each other (the same phone number can be signed in to both),
-  // and two windows of one build count different models
-  const key = file + "|" + win.provider + "|" + win.model + "|" + account
-  let got
-  if (ledgerParsed?.key === key) {
-    got = ledgerParsed
-  } else {
-    try {
-      got = readLedgerTail(path, st, now, undefined, account, win)
-    } catch {
-      return null
-    }
-    if (got.bad && ledgerBad.key !== file) {
-      ledgerBad = { key: file, count: got.bad }
-      console.error(
-        `workbuddy: ${got.bad} whole line${got.bad === 1 ? "" : "s"} of ${path} could not be decoded ` +
-          `(not the last line, so not a write in progress); the free-token window may read short`,
-      )
-    }
-    ledgerParsed = { key, rows: got.rows }
+  let held
+  try {
+    held = await freeWindowIndex(path, st, now, win)
+  } catch {
+    return null
   }
+  const own = held.rows.get(ledgerKey(win, account)) ?? []
   const routes = freeWindowRouting(dirname(path), now)
   const current = new Set(routes)
   for (const [key, held] of routingParsed) if (!current.has(held.path)) routingParsed.delete(key)
   const refused = []
   for (const route of routes) refused.push(...(await routingRefusalRows(route, route.endsWith(".gz"), now, account, win)))
-  const rows = [...got.rows, ...refused].sort((a, b) => Date.parse(a.t) - Date.parse(b.t))
-  return rows
+  // each row's time read once, not at every comparison: an account a server
+  // spends on all day has tens of thousands of rows
+  return [...own, ...refused]
+    .map((r) => [Date.parse(r.t), r])
+    .sort((a, b) => a[0] - b[0])
+    .map(([, r]) => r)
 }
 
 // LEDGER_T is where a row's time sits: "t" is among the first keys
@@ -4282,9 +4410,90 @@ function ofAccount(row, account, win = FREE_WINDOW_AI) {
   )
 }
 
-// readLedgerTail decodes the ledger from its end backwards, and stops where
-// the chain of account's own rows can still be read from. chunks is a test's
-// way of counting reads; nothing else passes it.
+// readLedgerTail is ledgerBack (which see) for one account and window,
+// read through at once: a test's way in.
+function readLedgerTail(path, st, now, chunks, account, win = FREE_WINDOW_AI) {
+  return drained(ledgerBack(path, st, now, [win], account, chunks), (got) => ({ rows: got.rows.get(ledgerKey(win, account)) ?? [], bad: got.bad }))
+}
+
+// drained runs a reader to its end at once, for a test
+function drained(reader, then) {
+  for (;;) {
+    const step = reader.next()
+    if (step.done) return then(step.value)
+  }
+}
+
+// LEDGER_TRACKS are the windows the ledger is read for, all in one read
+const LEDGER_TRACKS = [FREE_WINDOW_AI, ...CN_WINDOWS]
+
+function trackOf(win) {
+  return `${win.provider}|${win.model}`
+}
+
+function ledgerKey(win, account) {
+  return `${trackOf(win)}\n${account}`
+}
+
+// ledgerLine is the account a line can be a row of one of tracks for, read
+// without decoding it: its account, when it names a track's provider and
+// model. Go writes neither with an escape in it. null for any other line.
+function ledgerLine(line, tracks) {
+  const account = rowAccount(line)
+  if (account === null) return null
+  for (const win of tracks) {
+    if (!line.includes(win.provider)) continue
+    if (line.includes(win.model) || win.aliases.some((alias) => line.includes(alias))) return account
+  }
+  return null
+}
+
+// ledgerRow is the few fields of a row the window is counted from: the
+// three counts summed into in, and a refusal's words, which name its reset.
+// A decoded line holds every field of the call — its price, conversation,
+// client and error text — and a server's ledger holds millions of them.
+const ledgerModels = new Map()
+function ledgerRow(row, win, account) {
+  let model = ledgerModels.get(row.model)
+  if (model === undefined) {
+    model = row.model
+    if (ledgerModels.size < 64) ledgerModels.set(model, model)
+  }
+  const kept = {
+    provider: win.provider,
+    providerAccount: account,
+    model,
+    t: row.t,
+    status: row.status,
+    in: (row.in ?? 0) + (row.cache_read ?? 0) + (row.out ?? 0),
+  }
+  if (Number(row.status) === 429) {
+    if (row.err) kept.err = row.err
+    if (row.restUntil !== undefined) kept.restUntil = row.restUntil
+  }
+  return kept
+}
+
+// ledgerOf decodes line as a row of one of tracks for account, or answers
+// null for a line of no window's; undefined is a line that would not decode.
+function ledgerOf(line, account, tracks) {
+  let row
+  try {
+    row = JSON.parse(line)
+  } catch {
+    return undefined
+  }
+  for (const win of tracks) if (ofAccount(row, account, win)) return { win, row: ledgerRow(row, win, account) }
+  return null
+}
+
+// ledgerBack decodes the ledger from its end backwards, every account's rows
+// of each of tracks at once (or only's alone), and stops where each chain can
+// still be read from. chunks is a test's way of counting reads; nothing else
+// passes it. It yields after every chunk, so that a read of a large ledger
+// can give the thread back (freeWindowIndex), and returns the rows of each
+// track and account oldest first, the lines that would not decode, and the
+// offset the file is read on from when it grows.
 //
 // Why it cannot stop at 48h: the window is a chain — each one starts at the
 // first request answered after the previous one ended — so where the window
@@ -4305,105 +4514,301 @@ function ofAccount(row, account, win = FREE_WINDOW_AI) {
 // Each edge is passed by a day (FREE_WINDOW_LEAD), the window opening at the
 // request after it, minutes to hours into the day.
 //
-// Two bounds keep that from being a whole file on every poll, and neither
-// depends on how busy the account is:
+// Two bounds keep that from being a whole file, and neither depends on how
+// busy an account is:
 //
-//   - the ledger is appended in time order, so a line whose time is under the
-//     edge — of whatever provider, of whatever account — ends the read;
-//   - a read that is past now - 24h with no answered free-model row of this
-//     account has nothing to report: the window has lapsed, and freeWindowOf
-//     says null. It stops there rather than going on to the edges.
+//   - the ledger is appended in time order, so a line whose time is under an
+//     account's edge — of whatever provider, of whatever account — ends that
+//     account's read;
+//   - a read that is past now - 24h with no answered free-model row of an
+//     account has nothing to report for it: the window has lapsed, and
+//     freeWindowOf says null. Its read stops there rather than going on to
+//     the edges, and an account first met under that line is not read at
+//     all. Should it be used again, the ledger has a day's gap before its
+//     next row, which opens a window of its own.
+//
+// The whole read stops once it is past now - 24h and every account's read
+// has stopped.
 //
 // Every line's time is read from its "t" before the line is decoded, so a
-// line of another provider or account costs one match and no JSON.parse.
+// line of another provider, model or finished account costs a match or two
+// and no JSON.parse.
 //
 // What is not covered: magpie's providerAccount is the account's label, and a
 // label two accounts share gets its slot added to it (pluginLabels,
 // plugin_accounts.go). The label then no longer equals the accountId rows are
 // written under, no row is found for this account at all, and the card
 // reports no free window.
-function readLedgerTail(path, st, now, chunks, account, win = FREE_WINDOW_AI) {
+function* ledgerBack(path, st, now, tracks, only, chunks) {
   const CHUNK = 1 << 16
   const lapsed = now - FREE_WINDOW_SPAN // a read past this holds no window now
   const fd = openSync(path, "r")
   try {
-    // a ledger whose last byte ends a line has no line being written
-    let tornEnd = false
-    if (st.size > 0) {
+    // A ledger whose last byte does not end a line has a call being written
+    // at its end. That line is passed over, and read whole from where it
+    // starts (offset) once it ends.
+    let end = st.size
+    if (end > 0) {
       const one = Buffer.allocUnsafe(1)
-      readSync(fd, one, 0, 1, st.size - 1)
-      tornEnd = one[0] !== 0x0a
+      readSync(fd, one, 0, 1, end - 1)
+      if (one[0] !== 0x0a) end = lineStart(fd, end)
     }
-    const rev = [] // the rows kept, latest first
+    const offset = end
+    const reads = new Map() // each track and account's read
+    const live = new Map() // how many reads of each account are not stopped
+    let active = 0
+    let past = false // past now - 24h
+    let bound = 0 // the highest edge of a read not stopped yet
     let bad = 0
-    let pos = st.size
-    let carry = ""
-    let firstPass = true
-    let stop = false
-    const edge = pinning() // where this account's own rows read so far say the chain is read from
-    let reach = 0 // the row below which nothing is kept: 0 until an edge is found
-    let answered = false // whether an answered free-model row of it is read
+    const open = (win, account) => {
+      const read = { win, account, edge: pinning(), reach: 0, answered: false, done: false, rev: [] }
+      reads.set(ledgerKey(win, account), read)
+      live.set(account, (live.get(account) ?? 0) + 1)
+      active++
+      return read
+    }
+    const stop = (read) => {
+      read.done = true
+      live.set(read.account, live.get(read.account) - 1)
+      active--
+    }
+    if (only !== undefined) for (const win of tracks) open(win, only)
 
-    while (pos > 0 && !stop) {
+    // one line, latest first: false when the whole read is done
+    const take = (line) => {
+      if (!line.trim()) return true
+      const t = rowTime(line)
+      // Under an edge or the bound, by time alone: nothing below it can be
+      // kept, whatever wrote it — but a line a client reported is dated
+      // where the client's call happened, not where the file has got to.
+      if (Number.isFinite(t) && !rowReported(line)) {
+        if (t < bound) {
+          bound = 0
+          for (const read of reads.values()) {
+            if (read.done || !read.reach) continue
+            if (t < read.reach) stop(read)
+            else bound = Math.max(bound, read.reach)
+          }
+        }
+        // A day back: an account with nothing answered and no edge in reach
+        // is spending no window now, and nothing below can open one
+        if (!past && t < lapsed) {
+          past = true
+          for (const read of reads.values()) if (!read.done && !read.reach && !read.answered) stop(read)
+        }
+        if (past && !active) return false
+      }
+      const account = ledgerLine(line, tracks)
+      if (account === null) return true
+      if (only !== undefined && account !== only) return true
+      if (past && !live.get(account)) return true
+      const got = ledgerOf(line, account, tracks)
+      if (got === undefined) {
+        bad++
+        return true
+      }
+      if (got === null) return true
+      let read = reads.get(ledgerKey(got.win, account))
+      if (!read) {
+        if (past) return true
+        read = open(got.win, account)
+      }
+      if (read.done) return true
+      read.rev.push(got.row)
+      if (Number(got.row.status) === 200) read.answered = true
+      if (!read.reach) {
+        read.reach = read.edge(got.row)
+        if (read.reach) bound = Math.max(bound, read.reach)
+      }
+      return true
+    }
+
+    // Lines are cut from bytes, not text, so that a character split across
+    // two chunks is decoded whole.
+    let pos = end
+    let carry = Buffer.alloc(0)
+    let going = true
+    while (pos > 0 && going) {
       const len = Math.min(CHUNK, pos)
       pos -= len
       const buf = Buffer.allocUnsafe(len)
       readSync(fd, buf, 0, len, pos)
       if (chunks) chunks(1)
-      const lines = (buf.toString("utf8") + carry).split("\n")
-      carry = lines.shift() // its first line is begun in an earlier chunk
-      for (let i = lines.length - 1; i >= 0 && !stop; i--) {
-        const line = lines[i]
-        if (!line.trim()) continue
-        const t = rowTime(line)
-        // Under an edge or the bound, by time alone: nothing below it can be
-        // kept, whatever wrote it — but a line a client reported is dated
-        // where the client's call happened, not where the file has got to.
-        const dated = Number.isFinite(t) && !rowReported(line)
-        if (dated && reach && t < reach) {
-          stop = true
-          break
-        }
-        // A day back with nothing of this account's answered and no edge in
-        // reach: no window is being spent now, and nothing below can open one
-        if (dated && !reach && !answered && t < lapsed) {
-          stop = true
-          break
-        }
-        // Another provider's or another account's line: nothing else to see
-        if (!line.includes(account) || rowAccount(line) !== account) continue
-        let row
-        try {
-          row = JSON.parse(line)
-        } catch {
-          // the last line may be a call still being written, and is passed
-          // over; anything before it is a fault worth saying
-          if (!(firstPass && tornEnd && i === lines.length - 1)) bad++
-          continue
-        }
-        if (!ofAccount(row, account, win)) continue
-        rev.push(row)
-        if (Number(row.status) === 200) answered = true
-        if (!reach) reach = edge(row)
+      const data = carry.length ? Buffer.concat([buf, carry]) : buf
+      const first = pos > 0 ? data.indexOf(0x0a) : -1
+      // the first line is begun in an earlier chunk, all but at the file's start
+      if (pos > 0 && first < 0) {
+        carry = data
+        continue
       }
-      firstPass = false
+      carry = pos > 0 ? Buffer.from(data.subarray(0, first)) : Buffer.alloc(0)
+      const lines = data.toString("utf8", first + 1).split("\n")
+      for (let i = lines.length - 1; i >= 0 && going; i--) going = take(lines[i])
+      if (going) yield
     }
-    // the file's first line, with no newline before it: kept only when the
-    // read ran to the file's start
-    if (!stop && pos === 0 && carry.trim() && carry.includes(account) && rowAccount(carry) === account) {
-      const t = rowTime(carry)
-      if (!reach || !Number.isFinite(t) || t >= reach) {
-        try {
-          const row = JSON.parse(carry)
-          if (ofAccount(row, account, win)) rev.push(row)
-        } catch {
-          bad++
-        }
-      }
-    }
-    return { rows: rev.reverse(), bad }
+
+    const rows = new Map()
+    for (const [key, read] of reads) rows.set(key, read.rev.reverse())
+    return { rows, bad, offset }
   } finally {
     closeSync(fd)
+  }
+}
+
+// ledgerOn decodes what was appended to the ledger from offset to size, every
+// account's rows of each of tracks, onto rows. It yields after every chunk,
+// and returns where the next read goes on from: the start of a line still
+// being written.
+function* ledgerOn(path, offset, size, tracks, rows) {
+  const CHUNK = 1 << 20
+  const fd = openSync(path, "r")
+  let bad = 0
+  try {
+    let pos = offset
+    let carry = Buffer.alloc(0)
+    while (pos < size) {
+      const len = Math.min(CHUNK, size - pos)
+      const buf = Buffer.allocUnsafe(len)
+      const n = readSync(fd, buf, 0, len, pos)
+      if (n <= 0) break
+      const from = pos - carry.length // where data starts in the file
+      const data = carry.length ? Buffer.concat([carry, buf.subarray(0, n)]) : buf.subarray(0, n)
+      pos += n
+      const end = data.lastIndexOf(0x0a)
+      if (end < 0) {
+        carry = Buffer.from(data)
+        continue
+      }
+      for (const line of data.toString("utf8", 0, end).split("\n")) {
+        if (!line.trim()) continue
+        const account = ledgerLine(line, tracks)
+        if (account === null) continue
+        const got = ledgerOf(line, account, tracks)
+        if (got === undefined) {
+          bad++
+          continue
+        }
+        if (got === null) continue
+        const key = ledgerKey(got.win, account)
+        let own = rows.get(key)
+        if (!own) rows.set(key, (own = []))
+        own.push(got.row)
+      }
+      carry = Buffer.from(data.subarray(end + 1))
+      offset = from + end + 1
+      yield
+    }
+    return { offset, bad }
+  } finally {
+    closeSync(fd)
+  }
+}
+
+// ledgerPrune drops the rows of a chain under where it is read from (pinned),
+// once it has doubled since the last time: the rows a read from the file's
+// end would keep, so that an index read on for weeks holds days of rows.
+// LEDGER_PRUNE.least is the rows a chain grows by before the first time; a
+// test lowers it.
+const LEDGER_PRUNE = { least: 4096 }
+function ledgerPrune(held) {
+  for (const [key, own] of held.rows) {
+    const was = held.pruned.get(key) ?? 0
+    if (own.length < 2 * was + LEDGER_PRUNE.least) continue
+    const account = key.slice(key.indexOf("\n") + 1)
+    const reach = pinned([...own].reverse(), account)
+    const kept = reach ? own.filter((r) => !(Date.parse(r.t) < reach)) : own
+    held.rows.set(key, kept)
+    held.pruned.set(key, kept.length)
+  }
+}
+
+// freeWindowIndex is the ledger at path read for win's track, as far as the
+// file goes now: read on from where it stopped while the file has only
+// grown, and read again from its end when it was replaced, cut or written
+// over. A read already under way is shared. Its reads give the thread back
+// every few MiB.
+async function freeWindowIndex(path, st, now, win) {
+  const tracks = LEDGER_TRACKS.some((w) => trackOf(w) === trackOf(win)) ? LEDGER_TRACKS : [win]
+  const key = tracks === LEDGER_TRACKS ? path : `${path}|${trackOf(win)}`
+  const going = ledgerReading.get(key)
+  if (going) return going
+  const read = (async () => {
+    const held = ledgerHeld.get(key)
+    const step = async (reader) => {
+      let n = 0
+      for (;;) {
+        const next = reader.next()
+        if (next.done) return next.value
+        if (++n % 64 === 0) await new Promise((resolve) => setImmediate(resolve))
+      }
+    }
+    const said = (bad) => {
+      if (!bad) return
+      console.error(
+        `workbuddy: ${bad} whole line${bad === 1 ? "" : "s"} of ${path} could not be decoded ` +
+          `(not the last line, so not a write in progress); the free-token window may read short`,
+      )
+    }
+    if (held && held.ino === st.ino && st.size >= held.offset && lastByte(path, held.offset) === held.last) {
+      if (st.size === held.offset) return held
+      ledgerReads.appended++
+      const got = await step(ledgerOn(path, held.offset, st.size, held.tracks, held.rows))
+      held.offset = got.offset
+      held.last = lastByte(path, got.offset)
+      said(got.bad)
+      ledgerPrune(held)
+      return held
+    }
+    ledgerReads.count++
+    const got = await step(ledgerBack(path, st, now, tracks, undefined, undefined))
+    said(got.bad)
+    const fresh = { ino: st.ino, offset: got.offset, last: lastByte(path, got.offset), tracks, rows: got.rows, pruned: new Map() }
+    for (const [k, own] of fresh.rows) fresh.pruned.set(k, own.length)
+    ledgerHeld.delete(key)
+    ledgerHeld.set(key, fresh)
+    // a ledger in another folder (a test's, or magpie's after a move) is
+    // let go of once a few more are held
+    while (ledgerHeld.size > 4) ledgerHeld.delete(ledgerHeld.keys().next().value)
+    return fresh
+  })()
+  ledgerReading.set(key, read)
+  try {
+    return await read
+  } finally {
+    ledgerReading.delete(key)
+  }
+}
+
+// lineStart is where the line that ends at end begins: just past the
+// newline before it, or the file's start.
+function lineStart(fd, end) {
+  const CHUNK = 1 << 16
+  let pos = end
+  while (pos > 0) {
+    const len = Math.min(CHUNK, pos)
+    pos -= len
+    const buf = Buffer.allocUnsafe(len)
+    readSync(fd, buf, 0, len, pos)
+    const nl = buf.lastIndexOf(0x0a)
+    if (nl >= 0) return pos + nl + 1
+  }
+  return 0
+}
+
+// lastByte is the byte before offset in the file, which a file that has
+// only grown still has: -1 at the file's start or when it cannot be read.
+function lastByte(path, offset) {
+  if (!(offset > 0)) return -1
+  try {
+    const fd = openSync(path, "r")
+    try {
+      const one = Buffer.allocUnsafe(1)
+      return readSync(fd, one, 0, 1, offset - 1) === 1 ? one[0] : -1
+    } finally {
+      closeSync(fd)
+    }
+  } catch {
+    return -1
   }
 }
 
@@ -4453,10 +4858,10 @@ function pinned(rows, account) {
 }
 
 // pinning is pinned read a row at a time: it is handed the account's own
-// rows latest first, as readLedgerTail reads them, and answers each with what
+// rows latest first, as ledgerBack reads them, and answers each with what
 // pinned would answer for every row handed so far — in constant time.
 //
-// readLedgerTail used to call pinned on its whole chain after each row, and
+// The ledger's reader used to call pinned on its whole chain after each row, and
 // pinned walks the chain, so a chain with no edge in it cost the square of
 // its rows: 10.5 s for 16,000 rows on mote, a minute and more for an account
 // a server spends on all day (a call a minute is 43,000 rows in a month).
@@ -4471,7 +4876,7 @@ function pinned(rows, account) {
 //
 //   - a refusal with a readable reset: the newest such is the first read,
 //     and pinned answers it whatever else the rows hold, once a row that is
-//     not a refusal follows (readLedgerTail asked pinned for those alone);
+//     not a refusal follows (the reader asked pinned for those alone);
 //   - a day's gap between it and the oldest answered row before it, the only
 //     pair of answered rows not already looked at. pinned answers that with
 //     the older row of the pair, this one.
@@ -5626,6 +6031,9 @@ function makePlugin(site) {
   // is latency on each request and a pattern of channel refusals on the
   // account. Bounded as refusedSystems is.
   const commaSystems = keptOf(site.id, "comma")
+  // the models this site said are offline (OFFLINE_TEXT), by when: left
+  // out of its models (shown) until a week has passed or one is answered
+  const offline = offlineKept(site.id)
   // each is the run's and the next's: kept in STATE_FILE (keep), as digests
   // for the system prompts (digestOf)
   return async ({ client, magpie }) => {
@@ -5674,6 +6082,14 @@ function makePlugin(site) {
     const free = ms.filter((m) => m.free)
     if (!free.length) throw new Error(`${site.name} lists no free model, and "Free models only" is on`)
     return free
+  }
+  // shown is a list (by id) without the models this site said are offline
+  // (offline): an account's own list, a key's and the one declared alike,
+  // on either site and for an enterprise's account too
+  const shown = (ms) => {
+    if (!offline.size || !ms || typeof ms !== "object") return ms
+    const now = Date.now()
+    return Object.fromEntries(Object.entries(ms).filter(([id]) => !isOffline(offline, id, now)))
   }
   // withSpeech is a list with the speech models on it (speechModels); with
   // "Free models only" on it has none, as WorkBuddy names no price for them
@@ -5741,7 +6157,7 @@ function makePlugin(site) {
       p.name ??= site.name
       p.npm ??= NPM
       p.api ??= api(site)
-      p.models = { ...configModels(site), ...speechConfig(site), ...(p.models ?? {}) }
+      p.models = shown({ ...configModels(site), ...speechConfig(site), ...(p.models ?? {}) })
     },
     // the conversation's id, which the chats below carry to WorkBuddy:
     // magpie's (or OpenCode's) session for this request, when it names one
@@ -5760,19 +6176,19 @@ function makePlugin(site) {
           const a = keyAccount(auth)
           if (!a || !remoteConfig(a.key)) {
             if (freeOnly()) throw new Error(`${site.name} lists no prices for this key, and "Free models only" is on`)
-            return provider.models
+            return shown(provider.models)
           }
           let ms
           try {
             ms = await listed(a, true)
           } catch (e) {
             if (freeOnly()) throw e
-            return provider.models
+            return shown(provider.models)
           }
-          if (!ms.length && !freeOnly()) return provider.models
-          return withSpeech(Object.fromEntries(onlyFree(ms).map((m) => [m.id, modelOf(site, provider, m)])), provider)
+          if (!ms.length && !freeOnly()) return shown(provider.models)
+          return shown(withSpeech(Object.fromEntries(onlyFree(ms).map((m) => [m.id, modelOf(site, provider, m)])), provider))
         }
-        if (auth?.type !== "oauth" || !(auth.access || auth.source)) return provider.models
+        if (auth?.type !== "oauth" || !(auth.access || auth.source)) return shown(provider.models)
         let ms
         try {
           const a = await current(site, client, auth)
@@ -5782,10 +6198,10 @@ function makePlugin(site) {
           // that cost credits: the failure goes up, and magpie keeps the
           // list it had
           if (freeOnly()) throw e
-          return provider.models
+          return shown(provider.models)
         }
-        if (!ms.length && !freeOnly()) return provider.models
-        return withSpeech(Object.fromEntries(onlyFree(ms).map((m) => [m.id, modelOf(site, provider, m)])), provider)
+        if (!ms.length && !freeOnly()) return shown(provider.models)
+        return shown(withSpeech(Object.fromEntries(onlyFree(ms).map((m) => [m.id, modelOf(site, provider, m)])), provider))
       },
     },
     auth: {
@@ -6085,8 +6501,24 @@ function makePlugin(site) {
               }
             }
             if (ours.has(res)) return res
+            // a model WorkBuddy says is offline, though its list names it
+            // (plugins#2158): it leaves this site's models, and the reply
+            // says so in words magpie reads as the model retired, not the
+            // account at fault (offlineAnswer)
+            if (res.status >= 400) {
+              const text = await res.text()
+              const off = offlineSaid(text, model)
+              if (off) {
+                keepOffline(offline, site.id, off.id)
+                return offlineAnswer(site, res, text, off, off.replacement ? await effortList(a) : null)
+              }
+              res = new Response(text, { status: res.status, statusText: res.statusText, headers: res.headers })
+            } else if (model && offline.has(model)) {
+              // answered: it is served again
+              dropOffline(offline, site.id, model)
+            }
             // renewed here: a mark the account had comes off
-            if (res.status >= 400) return explained(res, native && !nativeOf(site, model) && [400, 404, 500].includes(res.status) ? messagesHint(site, model) : "")
+            if (res.status >= 400) return explained(res,native && !nativeOf(site, model) && [400, 404, 500].includes(res.status) ? messagesHint(site, model) : "")
             // kept as the account it went as, after any renewal
             const keptFor = extraConv ? extraScope(site, a, model, extraConv) : ""
             const told = native ? res : coalesced(await extraKept(unsaid(await renamed(res, names)), keptFor), FLUSH_MS, extraTap(keptFor))
@@ -6291,6 +6723,69 @@ const EXHAUSTED_HINT =
 // another error, and insufficient_quota would rest the account as out of credit.
 const EXHAUSTED_TEXT = /credits exhausted|额度已用尽|["']code["']\s*:\s*["']?14018(?![\d.])/i
 
+// OFFLINE_TEXT is WorkBuddy's word that it serves a model no more, while its
+// /v3/config still lists it: www.workbuddy.ai answered every request for
+// gemini-4-hydrogen 400 code 11166, "model [gemini-4-hydrogen] is offline
+// since 2026-12-03 (replacement: gemini-3.5-flash)", and listed the model
+// all the same (plugins#2158, zqhGeek, 2026-12-07). The id, the date and the
+// replacement are read from it. The code is matched whole, as with 14018.
+const OFFLINE_CODE = 11166
+const OFFLINE_TEXT = /model \[([^\]\s]{1,200})\] is offline since ([^\s()]{1,40})(?:\s*\(replacement:\s*([^\s()]{1,200})\))?/i
+
+// offlineSaid reads a failed reply's body as WorkBuddy saying the model is
+// offline (OFFLINE_CODE, OFFLINE_TEXT): {id, since, replacement, msg}, the
+// id the one its words name, else the request's (model). null for any other
+// failure.
+function offlineSaid(text, model) {
+  let v
+  try {
+    v = JSON.parse(text)
+  } catch {}
+  const at = v?.error && typeof v.error === "object" ? v.error : v && typeof v === "object" ? v : null
+  const codes = [at?.internal_code, at?.data?.code, at?.code, v?.code, v?.data?.code].filter((c) => c != null).map(Number)
+  const said = [at?.message, at?.msg, at?.data?.msg, v?.msg, v?.data?.msg, typeof v?.error === "string" ? v.error : undefined].find((s) => typeof s === "string" && OFFLINE_TEXT.test(s))
+  const m = (said ?? text).match(OFFLINE_TEXT)
+  if (!m && !codes.includes(OFFLINE_CODE)) return null
+  const id = m?.[1] || model
+  if (!id) return null
+  return { id, since: m?.[2] ?? "", replacement: m?.[3] ?? "", msg: (said ?? m?.[0] ?? "").trim() }
+}
+
+// offlineAnswer is the reply to a request for a model WorkBuddy said is
+// offline (offlineSaid), in the words magpie reads as the model retired:
+// only that model rests, the account keeps its sign-in and its other models,
+// and a routing group asks its next member (magpie's modelRetired and
+// modelRefused: "the model is retired", model_not_found). The replacement
+// WorkBuddy names is said, and whether this account has it (list, the
+// account's models; null when unread): the request goes nowhere else on its
+// own, as the user picks the model. text is the body res came with.
+function offlineAnswer(site, res, text, off, list) {
+  const has = off.replacement && Array.isArray(list) ? list.some((m) => m?.id === off.replacement) : null
+  const instead = !off.replacement
+    ? ""
+    : has === true
+      ? ` ${site.name} names ${off.replacement} as its replacement, which this account has: pick it instead.`
+      : has === false
+        ? ` ${site.name} names ${off.replacement} as its replacement, which this account's models don't include.`
+        : ` ${site.name} names ${off.replacement} as its replacement.`
+  const message =
+    `${off.msg || `model [${off.id}] is offline`} — ${site.name} serves ${off.id} no more: the model is retired there and not available, though ${site.name}'s model list still names it, ` +
+    `so it is left out of ${site.name}'s models.${instead}`
+  const headers = new Headers(res.headers)
+  headers.set("content-type", "application/json")
+  headers.delete("content-length")
+  headers.delete("content-encoding")
+  headers.set("X-Magpie-Sign-In", "kept")
+  const status = [400, 404, 410, 422].includes(res.status) ? res.status : 400
+  let v
+  try {
+    v = JSON.parse(text)
+  } catch {}
+  const requestId = requestIdOf(v, v?.error && typeof v.error === "object" ? v.error : v)
+  const error = { message, type: "invalid_request_error", code: "model_not_found", ...(requestId ? { request_id: requestId } : {}) }
+  return new Response(JSON.stringify({ error }), { status, statusText: status === res.status ? res.statusText : "Bad Request", headers })
+}
+
 // kept is an answer that went through, saying the sign-in is kept (the
 // built-in never cleared a WorkBuddy account's mark, as it never set one),
 // or "renewed" when it went through on a sign-in renewed for a 401, which
@@ -6420,4 +6915,4 @@ export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
+export const _internal = { OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }

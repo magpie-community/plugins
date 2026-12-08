@@ -26,6 +26,26 @@ test('agent/list × apikey/get 合并出账号目录与倍率', async () => {
   expect(models.huoshan_glm_5_3.reasoning).toBe(true)
 })
 
+test('账号模型目录缺少静态条目时按模型补窗口，未知模型保持 200K', async () => {
+  f = fakeUpstream()
+  const codes = ['blian_qwen38_flash', 'vlm_huoshan_2_0_lite_thinking_vision', 'moma_glm_5_2', 'new_account_model']
+  f.route('POST /api/adapter/assistant/agent/list', () => json({
+    success: true,
+    data: { agentList: [{
+      agentType: 'mclaw', agentId: 'oclaw-1', modelList: codes.map((modelCode) => ({ modelCode })),
+    }] },
+  }))
+  const p = await MclawAuthPlugin({}, {})
+  const config = {}
+  await p.config(config)
+  expect(config.provider.mclaw.models.moma_glm_5_2.limit.context).toBe(1000000)
+  const models = await p.provider.models({ models: {} }, { auth: authOf(TICKET_A) })
+  expect(models.blian_qwen38_flash.limit).toEqual({ context: 983616, output: 32000 })
+  expect(models.vlm_huoshan_2_0_lite_thinking_vision.limit).toEqual({ context: 262144, output: 32000 })
+  expect(models.moma_glm_5_2.limit).toEqual({ context: 1000000, output: 32000 })
+  expect(models.new_account_model.limit).toEqual({ context: 200000, output: 32000 })
+})
+
 test('票过期（01000002）向外抛 expired', async () => {
   f = fakeUpstream()
   f.route('POST /api/adapter/assistant/agent/list', () => json({ success: false, code: '01000002', message: '无效的凭证' }))

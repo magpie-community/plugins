@@ -185,8 +185,9 @@ itself.
   - an MD5 signature;
   - the machine id and the client's headers.
   - `Cosy-Version`: the worker runtime version that Qoder's desktop app
-    ships (1.1.96-hotfix.8 in app 0.5.20, since 0.2.75, #1560; before
-    that 1.1.69 in app 0.4.8, from 0.2.23, #281), because
+    ships (1.1.102-hotfix.6 in app 0.6.6, since 0.2.93, #2186; before
+    that 1.1.96-hotfix.8 in app 0.5.20, from 0.2.75, #1560, and 1.1.69 in
+    app 0.4.8, from 0.2.23, #281), because
     `Cosy-ClientType` says the desktop app.
 
 **Reading the reply**
@@ -567,8 +568,9 @@ which sends them as the account, on the device token (`Bearer`,
 rotated once and the page asked again.
 
 International campaigns also need Qoder's native device identity:
-`Cosy-MachineToken` and `Cosy-MachineType`. Without them, the server can
-return HTTP 200 but omit the daily claim. The plugin reads them from
+`Cosy-MachineToken` and `Cosy-MachineType`, with `Cosy-MachineCode` when
+the helper names one (since 0.2.94, as Qoder's app sends it). Without them,
+the server can return HTTP 200 but omit the daily claim. The plugin reads them from
 Qoder's own `runtime-info` helper for the signed-in uid, sharing an
 in-flight read and caching it in memory for an hour. The same identity
 goes on the list, the claim and a device-token retry; it is not saved in

@@ -142,10 +142,21 @@ async function siteFetch(site, url, init = {}, what = site.name) {
 // 524288". The advertised numbers are the same for a signed-in account and
 // for nobody, so they are not a plan's limit, and an agent that believes
 // them compacts its history about half way too early.
+//
+// M4 is measured the same way, on MiniMax Code's endpoint: an input of
+// 1,048,536 tokens with max_tokens 16 is answered, and one of 1,048,546 is
+// refused with "context window exceeds limit (2013)" (the probe steps ten
+// tokens at a time, so the cap is in [1,048,536, 1,048,545]); max_tokens of
+// 262,144 is accepted where 262,145 is refused with "does not support max
+// tokens > 262144". Its model config declares 400,000/128,000 and offers
+// 1,000,000 at higher usage, so an agent that believes it compacts a
+// quarter of the way in. Every boundary probe used max_tokens 16, so
+// whether max_tokens counts against the input cap is not established.
 const VERIFIED_LIMITS = {
   "MiniMax-M3.1-Flash": { context: 1048576, output: 524288 },
   "MiniMax-M3.1-Flash-Preview": { context: 1048576, output: 524288 },
   "MiniMax-M3": { context: 1048576, output: 524288 },
+  "MiniMax-M4": { context: 1048536, output: 262144 },
 }
 
 // limits is a model's context and output: the verified ones where they are
@@ -1069,9 +1080,36 @@ function forgetOld() {
 
 // renew spends a's refresh token, once: those who come while it runs wait
 // for it. save keeps what it gave; one it says failed is marked unsaved,
-// and saved again at the next use (unsavedSince).
-function renew(site, a, save) {
+// and saved again at the next use (unsavedSince). Given magpie's client, a
+// renewal in a request is made under the account's renewal lock (inLock):
+// another host of magpie's (one restarted while the old one finishes its
+// calls, a CLI's) renews the same sign-in under it, and both spending it
+// had MiniMax answer invalid_grant, signing the account out (plugins#332).
+// Under the lock the sign-in as stored is read again, and one another host
+// renewed and saved meanwhile is taken rather than spent again. magpie's
+// auth.refresh holds the lock already and passes no client.
+function renew(site, a, save, client, accountID = site.id) {
   const key = site.id + "\n" + a.refresh
+  const r = renewing.get(key)
+  if (r) return r
+  if (!client) return spend(site, a, save, key)
+  // the spend is shared (renewing) only once the lock is held: magpie's
+  // own renewal, holding it, then never waits on one waiting for it
+  return inLock(client, accountID, async (stored) => {
+    if (stored?.type === "oauth" && stored.access && stored.refresh) {
+      // through what this process renewed it to, a save of which may not
+      // have reached the store yet
+      const now = latest(site, stored)
+      if (now.refresh !== a.refresh) return { access: now.access, refresh: now.refresh, expires: now.expires }
+    }
+    const done = renewed.get(key)
+    if (done) return done.got
+    return spend(site, a, save, key)
+  })
+}
+
+// spend is renew's refresh of a, one at a time per refresh token.
+function spend(site, a, save, key) {
   let r = renewing.get(key)
   if (!r) {
     r = (async () => {
@@ -1086,6 +1124,27 @@ function renew(site, a, save) {
     renewing.set(key, r)
   }
   return r
+}
+
+// inLock runs fn(stored) holding magpie's renewal lock of the account
+// (client.auth.lock), stored being its sign-in as saved now. Without one
+// (OpenCode, a magpie before it, whose client answers a method it lacks
+// with a stub that never calls fn, or a lock that failed before fn ran)
+// fn runs as before, with nothing stored.
+async function inLock(client, id, fn) {
+  const lock = client?.auth?.lock
+  if (typeof lock !== "function") return fn(undefined)
+  let ran = false
+  let out
+  try {
+    await lock.call(client.auth, { path: { id } }, async (stored) => {
+      ran = true
+      out = await fn(stored)
+    })
+  } catch (e) {
+    if (ran) throw e
+  }
+  return ran ? out : fn(undefined)
 }
 
 // unsavedSince says a refresh this process made from the stored sign-in a
@@ -1168,7 +1227,7 @@ function accountSession(site, client, accountID = site.id) {
       throw new SignInExpired(site)
     }
     try {
-      return { a: { ...a, ...(await renew(site, a, save)) }, renewed: true }
+      return { a: { ...a, ...(await renew(site, a, save, client, accountID)) }, renewed: true }
     } catch (e) {
       if (signedOut(e)) {
         // spent by someone else (magpie's renewal, another process of

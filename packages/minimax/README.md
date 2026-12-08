@@ -255,6 +255,11 @@ every one of them, so those are the limits given here. An agent that
 believed the advertised ones would compact its history about half way too
 early.
 
+M4 is given 1,048,536 and 262,144: on MiniMax Code's endpoint an input of
+1,048,536 tokens is answered and one of 1,048,546 is refused, and
+max_tokens of 262,144 is accepted where 262,145 is refused. Its config
+declares 400,000/128,000 and offers 1,000,000 at higher usage.
+
 Variants map to what MiniMax Code sends:
 - a level is adaptive thinking at that effort, which becomes
   `output_config.effort`;
