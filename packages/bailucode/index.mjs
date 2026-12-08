@@ -207,25 +207,11 @@ const numberOr = (value) => {
 // host composes for the card — `display` is never printed there, and the host's
 // convention is amount = USED (its own providers send used, not remaining; the
 // directed-pack row proves it: 0 used renders "0 / 20,000,000"). The host
-// rounds the percent to one decimal, so a tiny share prints "0.0%"; the row's
-// NAME carries the precise share so the usage is always visible.
+// rounds the percent to one decimal, so a tiny share prints "0.0%"; that is
+// the host's own rounding, and the NAME must stay fixed because magpie matches
+// windows by name for quota history and account caps. Names never carry numbers.
 // A row whose source fields are absent is left out: an unknown balance must
 // not read as an empty one.
-const pctName = (name, used, limit) => {
-  if (!(limit > 0) || !(used > 0)) return used > 0 && !(limit > 0) ? `${name}（已用完）` : name
-  const share = (used / limit) * 100
-  if (share >= 100) return `${name}（已用完）` // also keeps a wild 120% out of the row
-  // the host prints one decimal; keep enough here that the usage survives it
-  const pct =
-    share >= 1
-      ? share.toFixed(1).replace(/\.0$/, "")
-      : share >= 0.1
-        ? share.toFixed(2)
-        : share.toFixed(3) === "0.000"
-          ? share.toFixed(4)
-          : share.toFixed(3)
-  return `${name}（已用 ${pct}%）`
-}
 
 function quotaWindows(S, html, now = new Date()) {
   const windows = []
@@ -241,7 +227,7 @@ function quotaWindows(S, html, now = new Date()) {
     // planQuota; the add-on rides in the display text only.
     const planUsed = Math.max(0, planQuota - planRemain)
     windows.push({
-      name: pctName("白鹿编码", planUsed, planQuota),
+      name: "白鹿编码",
       used: planQuota > 0 ? Math.max(0, Math.min(100, (planUsed / planQuota) * 100)) : 0,
       amount: planUsed,
       limit: planQuota,
@@ -255,7 +241,7 @@ function quotaWindows(S, html, now = new Date()) {
   if (usedEff !== undefined && quotaEff !== undefined && quotaEff > 0) {
     const reset = resetsAtFrom(html, now)
     windows.push({
-      name: pctName("API 平台", usedEff, quotaEff),
+      name: "API 平台",
       used: Math.max(0, Math.min(100, (usedEff / quotaEff) * 100)),
       amount: usedEff,
       limit: quotaEff,
@@ -270,7 +256,7 @@ function quotaWindows(S, html, now = new Date()) {
     const used = numberOr(pack?.u)
     if (total === undefined || used === undefined || total <= 0) continue
     windows.push({
-      name: pctName(PACK_LABELS[pack?.id] ?? `${pack?.id} 定向`, used, total),
+      name: PACK_LABELS[pack?.id] ?? `${pack?.id} 定向`,
       used: Math.max(0, Math.min(100, (used / total) * 100)),
       amount: used,
       limit: total,
@@ -529,7 +515,7 @@ function sessionWindows(user) {
   const planUsed = n(user?.credits_used), planQuota = n(user?.credits_quota)
   if (planUsed !== undefined && planQuota !== undefined) {
     windows.push({
-      name: pctName("白鹿编码", planUsed, planQuota),
+      name: "白鹿编码",
       used: pct(planUsed, planQuota),
       amount: planUsed,
       limit: planQuota,
@@ -553,7 +539,7 @@ function sessionWindows(user) {
   const apiUsed = n(user?.api_tokens_used), apiQuota = n(user?.api_tokens_quota)
   if (apiUsed !== undefined && apiQuota !== undefined) {
     windows.push({
-      name: pctName("API 平台", apiUsed, apiQuota),
+      name: "API 平台",
       used: pct(apiUsed, apiQuota),
       amount: apiUsed,
       limit: apiQuota,
@@ -578,7 +564,7 @@ function sessionWindows(user) {
     if (total <= 0 && !(used > 0)) continue
     if (total <= 0 && used > 0) {
       windows.push({
-        name: `${PACK_LABELS[id] ?? `${id} 定向`}（已用完）`,
+        name: PACK_LABELS[id] ?? `${id} 定向`,
         used: 100,
         amount: used,
         limit: 0,
@@ -589,7 +575,7 @@ function sessionWindows(user) {
       continue
     }
     windows.push({
-      name: pctName(PACK_LABELS[id] ?? `${id} 定向`, used, total),
+      name: PACK_LABELS[id] ?? `${id} 定向`,
       used: pct(used, total),
       amount: used,
       limit: total,
@@ -683,6 +669,7 @@ fs.mkdirSync(dir, { recursive: true })
     const deadline = Date.now() + 30_000
     let port = null
     while (Date.now() < deadline && !port) {
+      if (browserGone) throw new Error("浏览器提前退出了（便携版没带 --portable？或窗口被手动关闭）；请重试登录")
       try {
         port = parseDevToolsPort(fs.readFileSync(portFile, "utf8"))
       } catch {}
@@ -1184,6 +1171,8 @@ export const _internal = {
   fmtCN,
   cookieHeader,
   sessionWindows,
+  portalSession,
+  cdpSession,
   workingKey,
   parseDevToolsPort,
   browserExecutables,

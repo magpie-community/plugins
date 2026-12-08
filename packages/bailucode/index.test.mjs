@@ -13,7 +13,7 @@ import path from "node:path"
 
 import { BailucodeAuthPlugin, _internal } from "./index.mjs"
 
-const { normalizeBase, modelEntry, modelIds, protocolOf, quotaWindows, sessionWindows, extractJson, BASE, KEY_PAGE, SEED_MODELS } = _internal
+const { normalizeBase, modelEntry, modelIds, protocolOf, quotaWindows, sessionWindows, portalSession, cdpSession, extractJson, BASE, KEY_PAGE, SEED_MODELS } = _internal
 
 function fakeAuth(metadata = {}) {
   return { type: "api", key: "sk-live-test", metadata }
@@ -264,7 +264,7 @@ test("quotaWindows turns the portal wallet into the three lines the dashboard sh
   expectEqual(code.limit, 8000) // the plan alone; the token add-on must not be folded in as credits
   expectEqual(code.used, 0)
 
-  expectEqual(api.name, "API 平台（已用 0.0002%）") // 657 / 318.5M: the host's "0.0%" said nothing
+  expectEqual(api.name, "API 平台") // the name stays fixed; the host rounds 0.0002% to 0.0%
   expectEqual(api.display, "已用 657 / 3.18 亿 Tokens")
   expectEqual(api.amount, 657)
   expectEqual(api.limit, 318500000)
@@ -660,8 +660,8 @@ test("the session numbers are the card, with the usage the portal really counts"
     rows.map((r) => r.display),
     ["已用 0 / 8,000 Credits", "已用 0 / 共 18,500 Credits", "已用 1,103,004 / 3.2 亿 Tokens", "已用 0 / 共 2000 万 Tokens"]
   )
-  const api = rows.find((r) => r.name === "API 平台（已用 0.34%）")
-  expectTruthy(api, `the precise share rides in the name: ${rows.map((r) => r.name).join(", ")}`)
+  const api = rows.find((r) => r.name === "API 平台")
+  expectTruthy(api, `the name stays fixed: ${rows.map((r) => r.name).join(", ")}`)
   expectEqual(api.amount, 1103004) // the tokens really spent
 })
 
@@ -669,15 +669,15 @@ test("a session without the numbers draws nothing rather than zeros", () => {
   expectSame(sessionWindows({}), [])
 })
 
-test("a zero-quota bucket that still shows usage says so instead of a quiet 0%", () => {
+test("a zero-quota bucket that still shows usage pins the percent to 100", () => {
   // limit 0 with used > 0: the host would print "x / 0 · 已用 0.0%" — a lie.
-  // The name says 已用完, the percent is pinned to 100.
+  // The percent is pinned to 100 and the display says 额度 0; the name is fixed.
   const rows = sessionWindows({ api_tokens_quota: 0, api_tokens_used: 1234, api_directed_packs: JSON.stringify({ anthropic: { q: 0, u: 500 } }) })
   expectEqual(rows.length, 2)
-  expectMatch(rows[0].name, /已用完/)
+  expectEqual(rows[0].name, "API 平台")
   expectEqual(rows[0].used, 100)
   expectEqual(rows[0].limit, 0)
-  expectMatch(rows[1].name, /已用完/)
+  expectEqual(rows[1].name, "Anthropic 协议 定向")
   expectEqual(rows[1].used, 100)
   expectMatch(rows[0].display, /额度 0/)
 })
@@ -685,8 +685,55 @@ test("a zero-quota bucket that still shows usage says so instead of a quiet 0%",
 test("usage above the limit is capped at 100, not a float over it", () => {
   const rows = sessionWindows({ api_tokens_quota: 1000, api_tokens_used: 1200 })
   expectEqual(rows[0].used, 100)
-  expectEqual(rows[0].name, "API 平台（已用完）") // 120% would confuse the row; spent is spent
+  expectEqual(rows[0].name, "API 平台") // the cap lives in `used`, never in the name
   expectEqual(rows[0].amount, 1200) // the real usage is still reported
+})
+
+test("check_session is asked for the live numbers, and they drive the card", async () => {
+  const fetch = mockFetch((url, init) =>
+    String(url).endsWith("/api/auth") && init?.method === "POST"
+      ? response({ success: true, user: USER }, 200)
+      : response("<html>portal</html>", 200)
+  )
+  const user = await portalSession("a=b; session_token=6", fetch)
+  expectSame(JSON.parse(fetch.calls[0].init.body), { action: "check_session" })
+  expectEqual(fetch.calls[0].init.headers.cookie, "a=b; session_token=6")
+  const api = sessionWindows(user).find((r) => r.name === "API 平台")
+  expectEqual(api.amount, 1103004) // the number check_session returned
+  expectEqual(api.limit, 320000000)
+})
+
+test("a send still pending when the DevTools socket closes is rejected", async () => {
+  const sockets = []
+  class FakeWebSocket {
+    constructor(url) {
+      this.url = url
+      this.listeners = {}
+      sockets.push(this)
+      queueMicrotask(() => this.emit("open"))
+    }
+    addEventListener(type, fn) {
+      ;(this.listeners[type] ??= []).push(fn)
+    }
+    emit(type, event = {}) {
+      for (const fn of this.listeners[type] ?? []) fn(event)
+    }
+    send() {}
+    close() {}
+  }
+  const realWebSocket = globalThis.WebSocket
+  const realFetch = globalThis.fetch
+  globalThis.WebSocket = FakeWebSocket
+  globalThis.fetch = async () => ({ json: async () => [{ type: "page", webSocketDebuggerUrl: "ws://127.0.0.1:9/devtools/page/1" }] })
+  try {
+    const cdp = await cdpSession(9, 2000)
+    const pending = cdp.send("Network.enable") // nothing answers it
+    sockets[0].emit("close")
+    await _expect(pending).rejects.toThrow(/调试连接已断开/)
+  } finally {
+    globalThis.WebSocket = realWebSocket
+    globalThis.fetch = realFetch
+  }
 })
 
 // ---- 路由：配置了代理就只走代理 ------------------------------------------------
