@@ -1,0 +1,42 @@
+﻿{
+    "name":  "@magpie-community/opencode-howtofix-auth",
+    "version":  "0.0.1",
+    "description":  "HowToFix provider for magpie / OpenCode: multi-account (one key per account), daily check-in, credit \u0026 usage, live models.",
+    "type":  "module",
+    "main":  "./index.mjs",
+    "license":  "MIT",
+    "author":  "TODO: your name \u003cyou@example.com\u003e",
+    "engines":  {
+                    "node":  "\u003e=22.19"
+                },
+    "keywords":  [
+                     "magpie",
+                     "opencode",
+                     "howtofix",
+                     "howtocode",
+                     "provider",
+                     "checkin"
+                 ],
+    "files":  [
+                  "index.mjs",
+                  "page",
+                  "docs",
+                  "README.md",
+                  "LICENSE"
+              ],
+    "magpie":  {
+                   "page":  {
+                                "title":  "HowToFix",
+                                "titles":  {
+                                               "zh":  "HowToFix",
+                                               "en":  "HowToFix"
+                                           },
+                                "file":  "page/index.html",
+                                "icon":  "page/icon.png"
+                            },
+                   "permissions":  [
+                                       "usage:summary",
+                                       "providers:list"
+                                   ]
+               }
+}
