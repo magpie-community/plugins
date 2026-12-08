@@ -55,6 +55,16 @@ test("change previews, expansion and search work in a real browser", { skip: !pl
     assert.equal(await visiblePills(page, "c2").count(), 20, "search still opens a manually closed match");
     await page.locator("#addedSearch").fill("");
     assert.equal(await visiblePills(page, "c2").count(), 0, "manual close survives later renders");
+    await page.locator('[data-action="toggle-changes"][data-kind="added"]').click();
+    assert.equal(await visiblePills(page, "c2").count(), 5, "expand-all still shows a manually closed preview");
+    await page.locator('[data-action="toggle-changes"][data-kind="added"]').click();
+    assert.equal(await visiblePills(page, "c2").count(), 0, "expand-all does not erase manual close state");
+    await page.locator('[data-action="toggle-change-models"][data-channel="c0"]').click();
+    assert.equal(await visiblePills(page, "c0").count(), 40);
+    assert.equal(await page.locator('[data-action="toggle-change-models"][data-channel="c0"]').isVisible(), true, "collapse button stays reachable");
+    await page.locator('[data-action="toggle-change-models"][data-channel="c0"]').click();
+    assert.equal(await visiblePills(page, "c0").count(), 5);
+    assert.equal(await page.locator('[data-action="toggle-change-models"][data-channel="c0"]').evaluate((node) => node === document.activeElement), true, "collapse keeps focus");
     await page.locator('[data-action="toggle-change-models"][data-channel="c0"]').click();
     assert.equal(await visiblePills(page, "c0").count(), 40);
     await page.locator("#addedSearch").fill("model-c1");

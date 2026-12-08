@@ -224,7 +224,7 @@ test("change panels group channels and keep model previews bounded", () => {
     nodes.set(id, value);
     return value;
   };
-  const state = { data: { meta: {} }, dismissedChanges: new Set(), expandedChanges: new Set(), openChangeChannels: new Set(), closedChangeChannels: new Set(), expandedChangeModels: new Set(), changeQueries: { added: "", removed: "" } };
+  const state = { data: { meta: {} }, dismissedChanges: new Set(), expandedChanges: new Set(), closedChangeChannels: new Set(), expandedChangeModels: new Set(), changeQueries: { added: "", removed: "" } };
   const rows = Array.from({ length: 5 }, (_, channel) => ({
     channelId: `c${channel}`,
     channelName: `Channel ${channel}`,
@@ -247,13 +247,11 @@ test("change panels group channels and keep model previews bounded", () => {
   state.expandedChangeModels.add("added:c0:all");
   context.render("added", changes);
   assert.equal((node("addedList").innerHTML.match(/model-pill/g) || []).length, 40);
+  assert.match(node("addedList").innerHTML, /收起模型/, "expanded models can be collapsed again");
   state.expandedChangeModels.clear();
-  state.openChangeChannels.clear();
-  state.openChangeChannels.add("added:c0");
   context.render("added", changes);
-  assert.equal((node("addedList").innerHTML.match(/model-pill/g) || []).length, 15, "channel-open and model-expansion states are independent");
+  assert.equal((node("addedList").innerHTML.match(/model-pill/g) || []).length, 15);
   state.closedChangeChannels.add("added:c0");
-  state.openChangeChannels.clear();
   context.render("added", changes);
   assert.equal((node("addedList").innerHTML.match(/<details[^>]* open>/g) || []).length, 2, "a manually closed preview stays closed");
   assert.doesNotMatch(app, /state\.expanded\.clear|focusExpandButton/);

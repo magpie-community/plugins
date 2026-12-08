@@ -564,7 +564,7 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent-soft) 42%, var(--su
 @media (hover: none), (max-width: 720px) {
   .copy-id { opacity: 1; }
   .skip-link { display: inline-flex; align-items: center; min-height: 44px; }
-  .row-action, .pool-chip, .copy-id, .change-dismiss, .toast-action, .copy-target { min-height: 44px; }
+  .row-action, .pool-chip, .copy-id, .change-more, .change-dismiss, .toast-action, .copy-target { min-height: 44px; }
   /* 40px 基础契约保留，触控态再提升到 44px。 */
   .copy-id, .pool-chip { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }
   .row-action { min-width: 76px; }
