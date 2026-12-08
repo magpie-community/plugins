@@ -64,7 +64,9 @@ leaves it unknown rather than keeping the old one's. WorkBuddy AI's
 sign-in ends a year after it was made, renewed or not. If
 the refresh fails, the old token is used while it lasts; an early renewal
 that fails is tried again after a minute, and after twice as long for each
-failure in a row.
+failure in a row. Since 0.2.64 each such failure is a warning in magpie's
+app.log (`renewing the WorkBuddy sign-in … failed`), with WorkBuddy's words
+and code or the network's error (ECONNRESET), never a token (plugins#2156).
 
 In magpie (0.1.684 or later) the plugin also gives `auth.refresh` with
 `refreshLead` of 5 minutes: magpie renews a browser sign-in 5 minutes
