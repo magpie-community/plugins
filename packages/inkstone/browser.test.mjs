@@ -1,12 +1,16 @@
 // The browser helpers that can be tested without launching a browser: the
 // cookie parse, JWT expiry, argv, and the profile location.
 import "./nonet.mjs"
-import { join } from "node:path"
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, readdirSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
 import { expect, test } from "bun:test"
 import {
   browserArgs,
   browserCandidates,
+  installSessionProfile,
   jwtExp,
+  oneOffProfileDir,
   profileDir,
   readUaaToken,
   requireBrowser,
@@ -142,3 +146,69 @@ test('the window title is read on Windows only, even when it already shows the c
   }
 })
 
+
+test("the one-off profile sits beside the renewal profile, and neither is created by merely asking for a one-off", () => {
+  // EXDEV: the fresh profile is renamed onto the renewal profile after the
+  // sign-in, so both live in the same parent folder (a /tmp one-off once
+  // broke this on tmpfs). Asking for a one-off must not create the renewal
+  // profile itself — an empty one would turn renewSession's "no profile"
+  // into "gone" and hold pasted accounts that never had a session.
+  const base = mkdtempSync(join(tmpdir(), "inkstone-oneside-"))
+  try {
+    const env = { MAGPIE_INKSTONE_PROFILE: join(base, "cfg", "magpie", "inkstone-browser") }
+    const oneOff = oneOffProfileDir(env)
+    expect(dirname(oneOff)).toBe(dirname(profileDir(env)))
+    expect(existsSync(profileDir(env))).toBe(false)
+    // a second one-off is a sibling with the same parent too
+    const again = oneOffProfileDir(env)
+    expect(dirname(again)).toBe(dirname(oneOff))
+    expect(again).not.toBe(oneOff)
+    rmSync(oneOff, { recursive: true, force: true })
+    rmSync(again, { recursive: true, force: true })
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test("a failed move-in restores the previous renewal profile in place", async () => {
+  // the swap is move-old-aside → move-fresh-in → delete-old. If the
+  // move-fresh-in step fails (EXDEV on a volume the same-parent rule can't
+  // foresee, a scanner holding the folder), the old profile must come back
+  // and no -old- sibling may be left behind.
+  const base = mkdtempSync(join(tmpdir(), "inkstone-restore-"))
+  // installSessionProfile reads the renewal spot from MAGPIE_INKSTONE_PROFILE;
+  // without this it would touch the real ~/.config/magpie profile
+  const env = { MAGPIE_INKSTONE_PROFILE: join(base, "magpie", "inkstone-browser") }
+  try {
+    const keep = join(base, "magpie", "inkstone-browser")
+    const fresh = `${keep}-login-abc123`
+    mkdirSync(join(keep, "Default"), { recursive: true, mode: 0o700 })
+    writeFileSync(join(keep, "Default", "Preferences"), JSON.stringify({ account: "previous" }))
+    mkdirSync(join(fresh, "Default"), { recursive: true, mode: 0o700 })
+    writeFileSync(join(fresh, "Default", "Preferences"), JSON.stringify({ account: "fresh" }))
+    // rename that throws EXDEV exactly for the fresh→keep move (the injected
+    // failure the real thing hits on a second volume); the old-aside and the
+    // restore moves go through
+    const realRename = (await import("node:fs")).renameSync
+    const rename = (from, to) => {
+      if (from === fresh && to === keep) throw Object.assign(new Error("EXDEV: cross-device link not permitted"), { code: "EXDEV" })
+      realRename(from, to)
+    }
+    const logs = []
+    await installSessionProfile({ dir: fresh, env, log: (m) => logs.push(String(m)), rename })
+    // the previous profile is back at the renewal spot, byte for byte
+    expect(existsSync(keep)).toBe(true)
+    expect(JSON.parse(readFileSync(join(keep, "Default", "Preferences"), "utf8")).account).toBe("previous")
+    // the fresh one-off is still there (its owner deletes it in the finally)
+    expect(existsSync(fresh)).toBe(true)
+    // no -old- sibling parked next to it
+    const siblings = readdirSync(dirname(keep)).filter((n) => n.includes("-old-"))
+    expect(siblings).toEqual([])
+    // and the log says what happened
+    expect(logs.some((l) => l.includes("moving the fresh profile into place failed"))).toBe(true)
+    expect(logs.some((l) => l.includes("restored in place"))).toBe(true)
+    rmSync(fresh, { recursive: true, force: true })
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})
