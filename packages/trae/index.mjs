@@ -332,7 +332,6 @@ const SITES = {
     regionOf: (s) => String(s?.region ?? s?.aiRegion ?? s?.Region ?? s?.AIRegion ?? "").trim(),
     // the international deployment also answers these
     lapsed: [1001, "1001", 20101, "20101", 401, "401"],
-    quota: [4008, "4008", 1005, "1005", 4011, "4011"],
     // where usage is asked, and which page it is (Global: the dollar
     // billing's entitlements)
     usage: {
@@ -671,8 +670,17 @@ function errorOf(v) {
 const CN_LAPSED = [1001, "1001", 401, "401"]
 const lapsedCode = (code, site) => (site?.lapsed ?? CN_LAPSED).includes(code)
 const lapsedWords = /not ?log(ged)? ?in|unauthori[sz]ed|token (is )?(expired|invalid)|jwt|未登录|登录(已)?(过期|失效)/i
-const CN_QUOTA = [4008, "4008", 1005, "1005"]
-const quotaCode = (code, site) => (site?.quota ?? CN_QUOTA).includes(code)
+// quota: Trae refused for now, which goes out as a 429. 4008 is a quota
+// used up, 1005 a plan's refusal, and 4011 worded as a rate limit ("your
+// requests have exceeded the rate limit. Please wait and try again
+// later."), which both realms answer: Trae CN's went out as a 502
+// (orange27 on Discord, whose account still got it after 15 minutes and
+// ~10 calls that day, while the Trae CN app answered, so it may be a
+// refusal of this request and not a real limit; the cause isn't known).
+// Its words are passed on as Trae wrote them, so magpie reads a rate limit
+// (a short rest) and not a plan used up.
+const QUOTA = [4008, "4008", 1005, "1005", 4011, "4011"]
+const quotaCode = (code) => QUOTA.includes(code)
 const quotaWords = /quota|credit|insufficient|exceed|limit|额度|积分|次数|上限|用完/i
 
 // errorResponse is an OpenAI-style error, as the agent reads one
@@ -3739,7 +3747,7 @@ function failure(site, status, code, message, ctx = "") {
   if (status === 401 || lapsedCode(code, site) || (status === 403 && lapsedWords.test(message))) {
     return errorResponse(401, `${site.realm}'s sign-in has expired (${message}); sign in again`, "expired")
   }
-  if (status === 429 || quotaCode(code, site) || (status === 403 && quotaWords.test(message))) return errorResponse(429, `${site.realm}: ${message}`)
+  if (status === 429 || quotaCode(code) || (status === 403 && quotaWords.test(message))) return errorResponse(429, `${site.realm}: ${message}`)
   return errorResponse(status >= 400 ? status : 502, `${site.realm}: ${message}${code ? ` (code ${code})` : ""}${ctx ? `; ${ctx}` : ""}`)
 }
 

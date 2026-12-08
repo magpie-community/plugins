@@ -277,6 +277,22 @@ test("out of quota (4008) is a 429, the account kept", async () => {
   expect((await res.json()).error.message).toBe("Trae CN: quota exceeded")
 })
 
+test("Trae CN's rate limit (4011) is a 429 that reads as a rate limit, the account kept", async () => {
+  // the words Trae CN answered (orange27 on Discord), in the stream and as
+  // a JSON error in a 200: a 502 had magpie treat a rate limit as trouble
+  const said = "We're sorry, your requests have exceeded the rate limit. Please wait and try again later."
+  f = fakeTrae()
+  for (const answer of [() => sse([["error", { code: 4011, message: said }]]), () => json({ code: 4011, message: said })]) {
+    f.route("POST /api/agent/v3/llm_utils_chat", answer)
+    const res = await ask({ model: "glm-5", stream: true, messages: [{ role: "user", content: "hi" }] })
+    expect(res.status).toBe(429)
+    expect(res.headers.get("X-Magpie-Sign-In")).toBe("kept")
+    const e = (await res.json()).error
+    expect(e.type).toBe("rate_limit_error")
+    expect(e.message).toBe(`Trae CN: ${said}`)
+  }
+})
+
 test("a tool block with a file's content written out raw, or its arguments beside the name, goes on whole (#799)", async () => {
   f = fakeTrae()
   const block = '<tool_call>{"name":"write","arguments":{"path":"a.py","content":"import sys\n\tprint(\\"hi\\")\n"}}</tool_call>'

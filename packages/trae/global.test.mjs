@@ -44,7 +44,7 @@ test("the model host is the account's region: SG by default, US for a US account
   expect(GLOBAL.apiOf({ api: "https://coresg-normal.trae.ai" })).toBe("https://coresg-normal.trae.ai")
 })
 
-test("the international realm's own error codes: 20101 is a lapsed sign-in, 4011 a quota", async () => {
+test("the international realm's own error codes: 20101 is a lapsed sign-in, 4011 a rate limit", async () => {
   f = fakeTrae("trae-global")
   f.route("POST /api/agent/v3/llm_utils_chat", () => sse([["error", { code: 20101, message: "token not matched" }]]))
   const hooks = await TraeGlobalAuthPlugin({ client: {} })
