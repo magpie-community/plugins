@@ -207,6 +207,7 @@ function listAccountKeys() {
 
 // 后台串行 + 错峰地给所有账号签到（不阻塞 action 的返回）
 async function staggeredCheckinAll() {
+  await ensureHowtoCode()
   for (const key of listAccountKeys()) {
     try {
       const dir = accountDir(key)
@@ -311,6 +312,7 @@ export const HowToFixAuthPlugin = async () => ({
     async checkin(getAuth) {
       const a = await getAuth()
       if (a?.type !== "api" || !a.key) return { outcome: "inactive", message: "未登录" }
+      await ensureHowtoCode()
       const dir = accountDir(a.key)
       writeFileSync(join(dir, "auth.json"), JSON.stringify({ howtocode: { type: "api_key", key: a.key } }), "utf8")
       // 先查状态（幂等）：已签/失败/未登录直接返回，不占用错峰名额
@@ -351,4 +353,3 @@ export const HowToFixAuthPlugin = async () => ({
 })
 
 // 插件宿主加载时：后台确保 howtocode 可用（静默安装），不阻塞
-ensureHowtoCode().catch(() => {})

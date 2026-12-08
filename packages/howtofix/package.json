@@ -1,42 +1,32 @@
-﻿{
-    "name":  "@magpie-community/opencode-howtofix-auth",
-    "version":  "0.0.1",
-    "description":  "HowToFix provider for magpie / OpenCode: multi-account (one key per account), daily check-in, credit \u0026 usage, live models.",
-    "type":  "module",
-    "main":  "./index.mjs",
-    "license":  "MIT",
-    "author":  "TODO: your name \u003cyou@example.com\u003e",
-    "engines":  {
-                    "node":  "\u003e=22.19"
-                },
-    "keywords":  [
-                     "magpie",
-                     "opencode",
-                     "howtofix",
-                     "howtocode",
-                     "provider",
-                     "checkin"
-                 ],
-    "files":  [
-                  "index.mjs",
-                  "page",
-                  "docs",
-                  "README.md",
-                  "LICENSE"
-              ],
-    "magpie":  {
-                   "page":  {
-                                "title":  "HowToFix",
-                                "titles":  {
-                                               "zh":  "HowToFix",
-                                               "en":  "HowToFix"
-                                           },
-                                "file":  "page/index.html",
-                                "icon":  "page/icon.png"
-                            },
-                   "permissions":  [
-                                       "usage:summary",
-                                       "providers:list"
-                                   ]
-               }
+{
+  "name": "@magpie-community/opencode-howtofix-auth",
+  "version": "0.0.1",
+  "description": "HowToFix (howtofix.id) provider for magpie / OpenCode: multi-account, daily check-in, credit & usage, live models.",
+  "type": "module",
+  "main": "./index.mjs",
+  "license": "MIT",
+  "author": "LiuLi-Kuang (https://github.com/LiuLi-Kuang)",
+  "homepage": "https://howtofix.id",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/howtofix"
+  },
+  "engines": { "node": ">=22.19" },
+  "keywords": ["magpie", "opencode", "opencode-plugin", "howtofix", "howtocode", "provider", "checkin"],
+  "files": ["index.mjs", "icon-data.mjs", "page", "docs", "README.md", "LICENSE"],
+  "magpie": {
+    "name": "HowToFix",
+    "summary": {
+      "en": "HowToFix (howtofix.id) gateway: multi-account, daily check-in, credit & usage, live models.",
+      "zh": "HowToFix（howtofix.id）网关：多账号、每日签到、额度用量、实时模型。"
+    },
+    "page": {
+      "title": "HowToFix",
+      "titles": { "zh": "HowToFix", "en": "HowToFix" },
+      "file": "page/index.html",
+      "icon": "page/icon.png"
+    },
+    "permissions": ["usage:summary", "providers:list"]
+  }
 }
