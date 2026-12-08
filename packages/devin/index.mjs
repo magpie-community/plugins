@@ -1994,7 +1994,14 @@ async function* events(it, uid = "") {
       yield { error: { status: e instanceof Quiet ? 504 : 502, message: "the reply broke off: " + e.message } }
       return
     }
-    if (r.done) break
+    if (r.done) {
+      const error = { status: 502, message: "the reply broke off: EOF" }
+      // A Chat stream can keep its partial text if no tool needs the
+      // missing end frame to confirm its arguments (#2086).
+      if (said && tools < 0 && stop !== 10) yield { error, cutShort: true, wrote: !!own.text }
+      else yield { error }
+      return
+    }
     const f = r.value
     if (f.end) {
       const e = failure(200, dec.decode(f.data))
@@ -2245,7 +2252,11 @@ async function complete({ key, server, families, keep }, chat, signal) {
     else if (e.tool) ctl.enqueue(chunk({ tool_calls: [{ index: e.tool.index, id: e.tool.id, type: "function", function: { name: e.tool.name, arguments: "" }, ...(extra ? { extra_content: extra } : {}) }] }))
     else if (e.args) ctl.enqueue(chunk({ tool_calls: [{ index: e.args.index, function: { arguments: e.args.text } }] }))
     else if (e.stop) ctl.enqueue(chunk({}, e.stop, { usage: e.usage }))
-    else if (e.error) {
+    else if (e.cutShort) {
+      const note = "(The reply was cut short when Devin closed the stream. Ask again to continue.)"
+      ctl.enqueue(chunk({ content: (e.wrote ? "\n\n" : "") + note }))
+      ctl.enqueue(chunk({}, "stop"))
+    } else if (e.error) {
       ctl.enqueue(enc.encode(`data: ${JSON.stringify({ error: { message: e.error.message, code: e.error.status } })}\n\n`))
       ctl.close()
     }
