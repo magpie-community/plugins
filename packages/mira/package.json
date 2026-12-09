@@ -1,0 +1,43 @@
+{
+  "name": "@magpie-community/opencode-mira-auth",
+  "version": "0.1.0",
+  "description": "Mira (mira.pro) subscriptions in OpenCode and magpie",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": {
+    ".": "./opencode2.mjs",
+    "./server": "./index.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "provider.mjs",
+    "egress.mjs",
+    "crypto.mjs",
+    "crypto-core.wasm",
+    "tools/egress.py",
+    "tools/login.py",
+    "tools/login.mjs",
+    "tools/import.mjs",
+    "tools/call.mjs",
+    "tools/models.mjs",
+    "tools/quota.mjs",
+    "tools/wire-check.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": ["opencode", "opencode-plugin", "magpie", "mira", "mirasim"],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/magpie-community/plugins.git",
+    "directory": "packages/mira"
+  },
+  "magpie": {
+    "icon": "https://mira.pro/favicon.ico",
+    "maxConcurrency": 4,
+    "maxAccounts": 8
+  },
+  "engines": { "node": ">=20" }
+}
