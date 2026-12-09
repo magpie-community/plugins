@@ -2456,3 +2456,109 @@ test("auth.refresh handed the spent token of a renewal whose save failed gives t
   expect(tries).toBe(3)
   expect(asked).toEqual(["R0"])
 })
+
+// plugins #2211 (bitssly): from 2026-12-09 Raccoon's daily credits are
+// claimed by hand, behind an Aliyun captcha. setting_info says how the day
+// stands in daily_point_claim, the field client 1.3.0 reads to open its
+// claim popup; the claim itself (/points/v2/daily-claim/prepare, then
+// /points/v2/daily-claim with captcha_param) is never asked.
+function raccoon2211Server({ claim, bills, failBillsAfterOpen = false, granted = false }) {
+  let opened = false
+  const calls = { settingInfo: 0, claimAsked: [] }
+  const refuseClaim = (req) => {
+    calls.claimAsked.push(new URL(req.url).pathname)
+    return Response.json({ code: 0, data: { claim_token: "T", points: 300, status: "claimed", granted_points: 300, available_points: 1 } })
+  }
+  startServer({
+    "GET /api/web/office/v3/setting_info": () => {
+      opened = true
+      calls.settingInfo += 1
+      return Response.json({ code: 0, message: "success", data: { point_grant_popups: [], daily_point_claim: claim } })
+    },
+    "POST /api/web/desktop/v1/login/points/grant": () =>
+      Response.json({ code: 0, data: granted ? { granted: true, popup: { points: 3000 } } : { granted: false } }),
+    "POST /api/web/points/v2/daily-claim/prepare": refuseClaim,
+    "POST /api/web/points/v2/daily-claim": refuseClaim,
+    "GET /api/web/points/v2/bills": () => {
+      if (opened && failBillsAfterOpen) return new Response("gateway timeout", { status: 504 })
+      return Response.json({ code: 0, data: { items: bills() } })
+    },
+  })
+  return calls
+}
+
+const claimable = () => ({ enabled: true, status: "claimable", business_date_timestamp: Date.now() })
+
+test("credits waiting to be claimed read captcha, with where to claim them, and are never claimed (plugins #2211)", async () => {
+  const today = _internal.beijingTodayKey()
+  const yesterday = beijingDayBefore(today)
+  const calls = raccoon2211Server({ claim: claimable(), bills: () => [dailyGrant("d-y", yesterday)] })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r = await hooks.auth.checkin(async () => raccoonAuth1809())
+  expect(calls.settingInfo).toBe(1)
+  expect(r.outcome).toBe("captcha")
+  expect(r.message).toContain("待领取")
+  expect(r.message).toContain("24:00")
+  expect(r.message).toContain("资源用量 › 积分明细")
+  expect(r.message).toContain("https://xiaohuanxiong.com/work")
+  expect(r.message).not.toContain("已签到")
+  expect(calls.claimAsked).toEqual([])
+})
+
+test("credits claimed in Raccoon read done (plugins #2211)", async () => {
+  const today = _internal.beijingTodayKey()
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  // claimed, and the grant is in the bills
+  let calls = raccoon2211Server({ claim: { enabled: true, status: "claimed" }, bills: () => [dailyGrant("d-t", today)] })
+  expect(await hooks.auth.checkin(async () => raccoonAuth1809())).toMatchObject({ outcome: "done" })
+  expect(calls.claimAsked).toEqual([])
+  server.stop(true)
+  // claimed, the bills not showing it yet: Raccoon's word decides
+  calls = raccoon2211Server({ claim: { enabled: true, status: "claimed" }, bills: () => [] })
+  expect(await hooks.auth.checkin(async () => raccoonAuth1809())).toMatchObject({ outcome: "done", message: "今日每日积分已领取" })
+  expect(calls.claimAsked).toEqual([])
+})
+
+test("claimable decides the day when the bills can't be read (plugins #2211)", async () => {
+  const calls = raccoon2211Server({ claim: claimable(), bills: () => [], failBillsAfterOpen: true })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r = await hooks.auth.checkin(async () => raccoonAuth1809())
+  expect(r.outcome).toBe("captcha")
+  expect(r.message).toContain("待领取")
+  expect(calls.claimAsked).toEqual([])
+})
+
+test("the onboarding grant on a day whose credits wait still says where to claim them (plugins #2211)", async () => {
+  const calls = raccoon2211Server({ claim: claimable(), bills: () => [], granted: true })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r = await hooks.auth.checkin(async () => ({ ...raccoonAuth1809(), onboardingSettled: false }))
+  expect(r).toMatchObject({ outcome: "claimed", credit: 3000 })
+  expect(r.message).toContain("待领取")
+  expect(calls.claimAsked).toEqual([])
+})
+
+test("an account whose credits aren't claimed by hand reads the bills as before (plugins #2211)", async () => {
+  const today = _internal.beijingTodayKey()
+  const yesterday = beijingDayBefore(today)
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  for (const claim of [undefined, { enabled: false, status: "claimable" }, { enabled: true, status: "something-new" }]) {
+    raccoon2211Server({ claim, bills: () => [dailyGrant("d-y", yesterday)] })
+    const r = await hooks.auth.checkin(async () => raccoonAuth1809())
+    expect(r.outcome).toBe("inactive")
+    expect(r.message).toContain("未入账")
+    server.stop(true)
+    raccoon2211Server({ claim, bills: () => [dailyGrant("d-t", today)] })
+    expect(await hooks.auth.checkin(async () => raccoonAuth1809())).toMatchObject({ outcome: "done", message: "今日已签到" })
+    server.stop(true)
+  }
+})
+
+test("dailyClaimOf reads only enabled claims it knows (plugins #2211)", () => {
+  expect(_internal.dailyClaimOf({ daily_point_claim: { enabled: true, status: "claimable" } })).toBe("claimable")
+  expect(_internal.dailyClaimOf({ daily_point_claim: { enabled: true, status: "claimed" } })).toBe("claimed")
+  expect(_internal.dailyClaimOf({ daily_point_claim: { enabled: false, status: "claimable" } })).toBe("")
+  expect(_internal.dailyClaimOf({ daily_point_claim: { enabled: "true", status: "claimable" } })).toBe("")
+  expect(_internal.dailyClaimOf({ daily_point_claim: null })).toBe("")
+  expect(_internal.dailyClaimOf({})).toBe("")
+  expect(_internal.dailyClaimOf(null)).toBe("")
+})

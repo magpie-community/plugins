@@ -120,6 +120,12 @@ MCP server. The control port listens on loopback only, with a token per process.
   `"modelProvider": "gemini"` (AI Studio key) in settings.json doesn't change
   this list: it lists the Google account's models. An AI Studio key is added on
   magpie's Providers page as Google Gemini.
+  Orchestrator (Neon, Carbon, Argon) is not listed (since 0.1.72): it pairs a
+  planner with Gemini 4 Hydrogen, which edits files and runs commands with
+  agy's own tools, and this plugin lets the model use only the client's tools,
+  so through it Orchestrator would be its planner alone. A request naming one
+  gets a 400 that says which model to choose instead (Neon, Carbon or Argon,
+  each with its thinking levels).
 - **Streaming with thought summaries**: summaries come back as `thinking` blocks.
   Set `AGY_BRIDGE_THINKING=0` to turn them off.
 - **Image input**: inline base64 PNG, JPEG, GIF and WebP. This needs agy 1.5.0 or
@@ -234,7 +240,11 @@ MCP server. The control port listens on loopback only, with a token per process.
   model's window (its pool's most used one) is what Magpie's routing weighs the
   account by for that model, so a routing group puts it by what it has left,
   and a model whose pool is used up is passed over for the next member. agy's
-  `/usage` report names no plan, so none is shown.
+  `/usage` report names no plan; the plan is that of the tier agy acp names
+  when it opens a session (g1-ultra-tier and g1-ultra-lite-tier are Google AI
+  Ultra, g1-pro-tier is Google AI Pro, any other tier has the name agy acp
+  gives it), so an account that changed plan shows its new one. A tier with
+  no name shows no plan.
 
 ## Assistant prefill
 
@@ -496,6 +506,7 @@ The plugin gets these from magpie's own process, so set them before magpie start
 | `AGY_BRIDGE_REUSE_IDLE_MS` | 60000 | A conversation with no turn running for this long is quiet: a new conversation opens its session in that conversation's agy instead of starting another, and that conversation resumes its own session in an agy of its own if it goes on |
 | `AGY_BRIDGE_MAX_IDLE` | 2 | How many quiet agy processes are kept; the rest are stopped with their sessions kept for resuming |
 | `AGY_BRIDGE_IDLE_REUSE` | on | Set to `0` to start an agy for every new conversation instead of taking a quiet one |
+| `AGY_BRIDGE_OWED_CARRY` | on | What agy ran for a turn that none of its own responses counted (its client left first, or its agy stopped) is counted with the next response on the same account and model, which can be another conversation's or another gateway key's. Set to `0` if each request is billed on its own: that usage is then only logged, in the bridge's `model_usage` line, and counted with no response |
 | `AGY_BRIDGE_SPARE` | on | Keeps one spare agy per account, started but with no session and no request sent, so a new conversation skips agy's start; set to `0` to turn it off |
 | `AGY_BRIDGE_STATELESS_REUSE` | on | A request that is not streamed, has no tools and only one message (describing an image, writing a title) opens its session in an idle agy that answered one such request, skipping the seconds agy's first session takes; that earlier conversation replays its history if it goes on. The same tool-less opening sent again, streamed or not, opens a new session in its own idle agy. Set to `0` to turn it off |
 | `AGY_BRIDGE_PRECHECK_CANCEL` | on | Set to `0` to keep the turn running when a rate-limited safety pre-check falls back to the second review |

@@ -1348,11 +1348,38 @@ async function grantBillsToday(token, today) {
   return bills.items.filter((x) => isCheckinGrantBill(x, today))
 }
 
+// DAILY_CLAIM_HINT is where the day's credits are claimed by hand (plugins
+// #2211). From 2026-12-09 Raccoon no longer grants them on its own: the
+// user presses 「领取积分」 in the day's popup or 「每日积分领取」 under
+// 资源用量 › 积分明细, before 24:00 Beijing time. The press is
+// POST /api/web/points/v2/daily-claim/prepare, then an Aliyun captcha, then
+// POST /api/web/points/v2/daily-claim with the claim token and the
+// captcha's answer (captcha_param), as client 1.3.0 does it. A claim
+// needs a human to answer that captcha, so the plugin never claims: it
+// says the credits wait, and where.
+const DAILY_CLAIM_HINT =
+  "今日每日积分待领取：请在今天 24:00 前到小浣熊客户端或网页版（https://xiaohuanxiong.com/work）「资源用量 › 积分明细」点「每日积分领取」，完成验证后到账"
+
+// dailyClaimOf is the day's claim as setting_info says it
+// (daily_point_claim, which client 1.3.0 reads to open its claim popup):
+// "claimable" (waits to be claimed), "claimed", or "" when the account's
+// credits aren't claimed by hand or the answer says neither (the bills
+// then decide, as before).
+function dailyClaimOf(info) {
+  const c = info?.daily_point_claim
+  if (!c || typeof c !== "object" || c.enabled !== true) return ""
+  return c.status === "claimable" || c.status === "claimed" ? c.status : ""
+}
+
 // performCheckIn calls setting_info, which the vendor's clients call on
-// opening and which can hand out the day's credits, and claims the desktop
-// onboarding grant once. setting_info answering is no proof of a grant
-// (plugins #1809: accounts with no daily_grant today read "今日已签到"), so
-// what it comes to is read from the income bills:
+// opening and which handed out the day's credits until Raccoon made them
+// claimed by hand (plugins #2211), and claims the desktop onboarding grant
+// once. Where setting_info says the day's credits are claimed by hand
+// (dailyClaimOf), that decides the day: claimable is a captcha (the user
+// claims them in Raccoon, the plugin never does), claimed is done.
+// Otherwise setting_info answering is no proof of a grant (plugins #1809:
+// accounts with no daily_grant today read "今日已签到"), so what it comes
+// to is read from the income bills:
 //   - a grant bill not there before the call: claimed, with its points;
 //   - a daily_grant created today (Beijing day) already there: done;
 //   - none today: inactive, said so, and asked again in 30 minutes (until);
@@ -1370,10 +1397,12 @@ async function performCheckIn(a, save) {
     beforeKeys = new Set((await grantBillsToday(token, today)).map(billKey))
   } catch {}
 
-  await apiGetJson("/api/web/office/v3/setting_info", token, {
-    ...desktopHeaders(),
-    "X-Raccoon-Language": "zh",
-  })
+  const claim = dailyClaimOf(
+    await apiGetJson("/api/web/office/v3/setting_info", token, {
+      ...desktopHeaders(),
+      "X-Raccoon-Language": "zh",
+    }),
+  )
 
   let onboardingPts = 0
   const accountKey = a?.uid || a?.accountId || a?.access
@@ -1400,9 +1429,11 @@ async function performCheckIn(a, save) {
       return {
         outcome: "claimed",
         credit: onboardingPts,
-        message: `桌面端首次登录奖励 +${onboardingPts}`,
+        message: `桌面端首次登录奖励 +${onboardingPts}` + (claim === "claimable" ? `；${DAILY_CLAIM_HINT}` : ""),
       }
     }
+    if (claim === "claimable") return { outcome: "captcha", message: DAILY_CLAIM_HINT }
+    if (claim === "claimed") return { outcome: "done", message: "今日每日积分已领取" }
     return {
       outcome: "failed",
       message: `读不到积分账单，无法确认今日是否已签到：${e?.message ?? String(e)}`,
@@ -1436,9 +1467,12 @@ async function performCheckIn(a, save) {
     return {
       outcome: "claimed",
       credit: totalCredit,
-      message: `${names.join(" + ") || "今日积分"} +${totalCredit}`,
+      // the onboarding grant came, and the day's credits still wait
+      message: `${names.join(" + ") || "今日积分"} +${totalCredit}` + (claim === "claimable" ? `；${DAILY_CLAIM_HINT}` : ""),
     }
   }
+  if (claim === "claimable") return { outcome: "captcha", message: DAILY_CLAIM_HINT }
+  if (claim === "claimed") return { outcome: "done", message: "今日每日积分已领取" }
   if (after.some((item) => String(item?.biz_type ?? "") === "daily_grant")) {
     return {
       outcome: "done",
@@ -2007,6 +2041,7 @@ export const _internal = {
   rewriteSseModel,
   beijingTodayKey,
   billKey,
+  dailyClaimOf,
   renewToken,
   desktopPlatform,
   desktopOnboardingSettled,

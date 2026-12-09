@@ -480,6 +480,17 @@
       }
     },
     {
+      "package": "@magpie-community/page-tools",
+      "name": "MCP Tools",
+      "kind": "page",
+      "community": true,
+      "icon": "https://raw.githubusercontent.com/magpie-community/plugins/main/packages/page-tools/page/icon.svg",
+      "summary": {
+        "en": "Local MCP Toolbox and bilingual control panel inside Magpie: exposes two loopback Streamable HTTP MCP endpoints (/mcp/search with 3-tier priority web search across Codex Responses, Perplexity /search and Magpie keyless websearch, plus /mcp/skills for SEP-2640 hot-reloading skill manuals). Zero runtime binary downloads; runs a zero-dependency local service strictly on 127.0.0.1 (port 3432 by default) guarded by a per-start page token, Host check and JSON-only POSTs; stores config.json (0600) and tools-mcp-token (0600) under <magpie-config-dir>/plugin-data/page-tools/ and writes nothing to Magpie's own config.",
+        "zh": "内置于 Magpie 的本地 MCP 工具箱与双语控制面板：在回环地址提供两个 Streamable HTTP MCP 端点（/mcp/search 三梯队优先级联网搜索：Codex Responses / Perplexity /search / Magpie 免 Key 搜索；/mcp/skills 支持热更新的 SEP-2640 技能手册分发）。零第三方二进制下载；零依赖本地服务固定监听 127.0.0.1（默认端口 3432），由每次启动随机生成的页面口令、Host 校验与仅限 JSON 的 POST 保护；配置 config.json（0600）与 MCP 令牌 tools-mcp-token（0600）均保存在 <magpie-config-dir>/plugin-data/page-tools/，不写入 Magpie 自身配置。"
+      }
+    },
+    {
       "package": "@magpie-community/page-fleet",
       "name": "Fleet",
       "kind": "page",

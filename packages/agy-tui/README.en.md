@@ -42,6 +42,8 @@ Behind a load balancer, send the conversation history in each request. A worker 
 
 When agy's transcript identifies a complete tool batch and all callbacks are available, the plugin can deliver them together and accept the results in any order. If the client sets `parallel_tool_calls: false` or agy exposes callbacks one at a time, the plugin continues to deliver them one at a time.
 
+agy runs one step's calls one at a time, so while the client has one call, agy may still hold others from the same step. If the client cuts its earlier history down before it sends that call's result (folds steps into a summary of its own, takes older steps out, or clears old tool results), the turn goes on and the calls agy holds still come (0.1.45; plugins#2206). This holds only when the result answers exactly the calls the client has, its calls are unchanged (ids, names and arguments), and the rest of the history is the same. The cut must be one run of messages: fewer messages, or the same messages with only tool results changed, and smaller overall. A history that grew, a message's words changed in place, or a cut with nothing held behind the call (#1991) starts over from the client's chat, as before. Only the messages the turn already holds in memory are compared; nothing more is written to disk.
+
 - `AGY_PATH`: where agy is.
 - `AGY_TUI_TURN_TIMEOUT_MS`: the generation deadline per model step, 15 minutes by default.
 - `AGY_TUI_PARK_TIMEOUT_MS`: how long a turn waits for a tool result, 15 minutes by default.

@@ -2600,6 +2600,114 @@ describe.skipIf(process.platform === "win32")("a turn on agy's default agent", (
     })
   }, 30_000)
 
+  // plugins#2206: one generation made calls agy runs one at a time (read,
+  // read, read, fold, dispatch). The client folds its earlier steps before
+  // it sends fold's result; dispatch, which agy still holds, must reach it.
+  describe("a client that cuts its earlier history mid tool turn (plugins#2206)", () => {
+    const FOLD = { type: "function", function: { name: "fold", description: "Fold earlier steps", parameters: { type: "object", properties: { keep: { type: "number" } } } } }
+    const DISPATCH = { type: "function", function: { name: "dispatch", description: "Hand work to a worker", parameters: { type: "object", properties: { to: { type: "string" } } } } }
+    const BATCH = [
+      { name: "read", arguments: { path: "a.txt" } },
+      { name: "read", arguments: { path: "b.txt" } },
+      { name: "read", arguments: { path: "c.txt" } },
+      { name: "fold", arguments: { keep: 1 } },
+      { name: "dispatch", arguments: { to: "worker" } },
+    ]
+    const initial = [{ role: "user", content: "earlier turn" }, { role: "assistant", content: "earlier answer" }, ...asked]
+    const content = (n) => `line ${n} of the file, `.repeat(60)
+    const ask = async (messages) => {
+      const res = await call({ messages, tools: [READ, FOLD, DISPATCH] })
+      expect(res.status).toBe(200)
+      return (await res.json()).choices[0]
+    }
+    // the calls up to fold, each answered, then fold's result sent with
+    // the history before fold as `fold` makes it of the client's; what
+    // comes back, and the steps the client had
+    const foldMidTurn = async (fold, { batch = BATCH, after = true } = {}) => {
+      set("FAKE_TUI_CALL", JSON.stringify(batch))
+      set("FAKE_TUI_SERIAL_CALLS", "1")
+      fs.rmSync(`${record}.results`, { force: true })
+      let messages = initial
+      const steps = []
+      for (let i = 0; i < batch.length; i++) {
+        const choice = await ask(messages)
+        expect(choice.finish_reason).toBe("tool_calls")
+        expect(choice.message.tool_calls.map((c) => c.id)).toEqual([`call_fake${i + 1}`])
+        if (choice.message.tool_calls[0].function.name === "fold") {
+          const parkedRec = JSON.parse(fs.readFileSync(record, "utf8"))
+          const turn = JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+          if (!after) {
+            delete process.env.FAKE_TUI_CALL
+            delete process.env.FAKE_TUI_SERIAL_CALLS
+          }
+          const folded = [...fold(steps), choice.message, { role: "tool", tool_call_id: choice.message.tool_calls[0].id, content: "folded" }]
+          return { next: await ask(folded), folded, parkedRec, turn }
+        }
+        steps.push(choice.message, { role: "tool", tool_call_id: `call_fake${i + 1}`, content: content(i + 1) })
+        messages = [...initial, ...steps]
+      }
+      throw new Error("no fold in the batch")
+    }
+    const results = () => JSON.parse(fs.readFileSync(`${record}.results`, "utf8")).map((r) => r.id)
+    const typed = () => JSON.parse(fs.readFileSync(`${record}.turn`, "utf8"))
+
+    for (const [shape, fold] of Object.entries({
+      "a summary of the client's own": () => [...initial, { role: "user", content: "[Summary] read a, b and c" }],
+      "older steps taken out": (steps) => [...initial, ...steps.slice(4)],
+      "tool results cleared in place": (steps) => [...initial, ...steps.map((m) => m.role === "tool" ? { ...m, content: "[cleared]" } : m)],
+    })) {
+      test(`${shape}: the parked turn goes on, and the call agy holds still comes`, async () => {
+        await withCall(async () => {
+          try {
+            const { next, folded, parkedRec, turn } = await foldMidTurn(fold)
+            expect(next.finish_reason).toBe("tool_calls")
+            expect(next.message.tool_calls).toEqual([{ id: "call_fake5", type: "function", function: { name: "dispatch", arguments: '{"to":"worker"}' } }])
+            delete process.env.FAKE_TUI_CALL
+            const last = await ask([...folded, next.message, { role: "tool", tool_call_id: "call_fake5", content: "dispatched" }])
+            expect(last.finish_reason).toBe("stop")
+            expect(last.message.content).toBe("the fake's answer after the tool")
+            expect(results()).toEqual(["call_fake1", "call_fake2", "call_fake3", "call_fake4", "call_fake5"])
+            // one agy for the whole turn: nothing typed in again
+            expect(typed()).toEqual(turn)
+            expect(await gone(parkedRec.dir)).toBe(true)
+          } finally {
+            delete process.env.FAKE_TUI_SERIAL_CALLS
+          }
+        })
+      }, 60_000)
+    }
+
+    for (const [shape, { fold, batch }] of Object.entries({
+      "a summary longer than what it folds": { fold: () => [...initial, { role: "user", content: "[Summary] " + "every line of every file, ".repeat(400) }] },
+      // the same messages, a user's words cut in place (a value written
+      // another way reads so too)
+      "the opening's words cut": { fold: (steps) => [{ role: "user", content: "earlier" }, ...initial.slice(1), ...steps] },
+      "a result's words changed but not cut": { fold: (steps) => [...initial, ...steps.slice(0, -1), { ...steps.at(-1), content: content(9) }] },
+      // fold the batch's last call: agy holds nothing more, so the
+      // compacted chat starts over (#1991)
+      "nothing held behind the call": { fold: () => [...initial, { role: "user", content: "[Summary] read a, b and c" }], batch: BATCH.slice(0, 4) },
+    })) {
+      test(`${shape}: the parked turn is closed and the client's chat replayed`, async () => {
+        await withCall(async () => {
+          try {
+            const { next, folded, parkedRec, turn } = await foldMidTurn(fold, { batch, after: false })
+            expect(next.finish_reason).toBe("stop")
+            expect(next.message.content).toBe("the fake's answer")
+            expect(fs.existsSync(`${record}.results`)).toBe(false)
+            expect(await gone(parkedRec.dir)).toBe(true)
+            // a new agy, the client's chat typed in
+            const replay = typed()
+            expect(replay.pid).not.toBe(turn.pid)
+            expect(replay.prompt).not.toBe(turn.prompt)
+            expect(folded.at(-1).tool_call_id).toBe("call_fake4")
+          } finally {
+            delete process.env.FAKE_TUI_SERIAL_CALLS
+          }
+        })
+      }, 60_000)
+    }
+  })
+
   test("a turn leaves an agy started for the next request of its account, model and tools, which only types into it", async () => {
     const starts = `${record}.starts`
     const read = () => (fs.existsSync(starts) ? fs.readFileSync(starts, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [])
@@ -3974,6 +4082,95 @@ describe("the caller's tools as agy's MCP tools", () => {
     const edited = [...asked.slice(0, 1), { role: "user", content: "turn 1 edited" }, ...asked.slice(2), called, toolMsg]
     expect(parkedPrefixMatches(asked, edited)).toBe(false)
     expect(parkedPrefixMatches(asked, [toolMsg])).toBe(false)
+  })
+
+  // plugins#2206 (as agy-cli's #2205): a client that cuts its earlier
+  // history down between two steps of one turn, while agy still holds
+  // calls of the generation, keeps the parked turn
+  describe("a parked call's earlier history cut down by the client", () => {
+    const step = (n, content = `contents of file ${n}, `.repeat(40)) => [
+      { role: "assistant", content: null, tool_calls: [{ id: `call_s${n}`, type: "function", function: { name: "read", arguments: `{"path":"${n}.txt"}` } }] },
+      { role: "tool", tool_call_id: `call_s${n}`, content },
+    ]
+    const opening = [
+      { role: "system", content: "Be brief." },
+      { role: "user", content: "earlier turn" },
+      { role: "assistant", content: "earlier answer" },
+      { role: "user", content: "read the files, then fold and dispatch" },
+    ]
+    // the chat the parked turn has: the opening and three steps
+    const kept = [...opening, ...step(1), ...step(2), ...step(3)]
+    const pending = { role: "assistant", content: null, tool_calls: [{ id: "call_fake4", type: "function", function: { name: "fold", arguments: '{"keep":2,"why":"long"}' } }] }
+    const calls = [{ id: "call_fake4", name: "fold", arguments: { why: "long", keep: 2 } }]
+    const result = { role: "tool", tool_call_id: "call_fake4", content: "folded" }
+    const sent = (before, assistant = pending) => [...before, assistant, result]
+
+    test("cuts: a summary fold, older steps taken out, every step before the call, tool results cleared in place", async () => {
+      const { parkedHistoryCut, cutEarlierHistory, parkedPrefixMatches, continued } = await import("./index.mjs")
+      const shapes = {
+        summary: [...opening, { role: "user", content: "[Summary] read 1.txt and 2.txt" }, ...step(3)],
+        olderStepsOut: [...opening, ...step(3)],
+        everyStep: [...opening],
+        cleared: [...opening, ...step(1, "[cleared]"), ...step(2, "[cleared]"), ...step(3)],
+        // a fold with a summary of the client's own in an assistant row
+        assistantSummary: [...opening, { role: "assistant", content: "Summary: 1 and 2 read." }, ...step(3)],
+      }
+      for (const [name, before] of Object.entries(shapes)) {
+        expect([name, parkedPrefixMatches(kept, sent(before))]).toEqual([name, false])
+        expect([name, parkedHistoryCut(kept, sent(before), calls)]).toEqual([name, true])
+      }
+      // the arguments as the client writes them back: another key order, spaces
+      const respaced = { ...pending, tool_calls: [{ ...pending.tool_calls[0], function: { name: "fold", arguments: '{ "why": "long", "keep": 2 }' } }] }
+      expect(parkedHistoryCut(kept, sent(shapes.summary, respaced), calls)).toBe(true)
+      // a turn that went on from an answer that ended mid-reply
+      expect(parkedHistoryCut(continued(kept), sent(shapes.summary), calls)).toBe(true)
+      // the history is all that is compared: the first message cut too
+      expect(cutEarlierHistory(kept, kept.slice(2))).toBe(true)
+    })
+
+    test("still a changed history: grown, edited in place, the newest edited, the pending call changed", async () => {
+      const { parkedHistoryCut, cutEarlierHistory } = await import("./index.mjs")
+      const long = "[Summary] " + "every word of every file, ".repeat(200)
+      const drops = {
+        // a summary longer than what it folds
+        longerSummary: [...opening, { role: "user", content: long }, ...step(3)],
+        // the same messages, a user's words cut in place
+        editedOpening: [opening[0], { role: "user", content: "earlier" }, ...opening.slice(2), ...step(1), ...step(2), ...step(3)],
+        // the newest call before the pending one edited (its words, shorter)
+        newestCallEdited: [...opening, ...step(1), ...step(2), { ...step(3)[0], tool_calls: [{ ...step(3)[0].tool_calls[0], function: { name: "read", arguments: "{}" } }] }, step(3)[1]],
+        // the newest user message's words cut, every step kept
+        newestAskEdited: [...opening.slice(0, 3), { role: "user", content: "read" }, ...step(1), ...step(2), ...step(3)],
+        // something added
+        grown: [...kept, { role: "user", content: "and one more thing" }],
+        // a result cleared and a note added after it: less, but grown
+        clearedAndAdded: [...opening, ...step(1, "[cleared]"), { role: "user", content: "note" }, ...step(2), ...step(3)],
+        // two steps made into more messages, each short: less, but not a cut
+        moreMessages: [...opening, ...["a", "b", "c", "d", "e"].map((n) => ({ role: "user", content: n })), ...step(3)],
+        // a result cleared and another call's id changed
+        clearedAndRenamed: [...opening, ...step(1, "[cleared]"), { ...step(2)[0], tool_calls: [{ ...step(2)[0].tool_calls[0], id: "call_other" }] }, { ...step(2)[1], tool_call_id: "call_other" }, ...step(3)],
+        // a step's own words (an assistant's) cut at the same count
+        assistantCut: [...opening.slice(0, 2), { role: "assistant", content: "earlier" }, ...opening.slice(3), ...step(1), ...step(2), ...step(3)],
+        // nothing cut
+        same: kept,
+      }
+      for (const [name, before] of Object.entries(drops)) {
+        expect([name, parkedHistoryCut(kept, sent(before), calls)]).toEqual([name, false])
+      }
+      const summary = [...opening, { role: "user", content: "[Summary] read 1.txt and 2.txt" }, ...step(3)]
+      // the pending call: another id, name or arguments, one more, none
+      const as = (tool_calls) => ({ ...pending, tool_calls })
+      const tc = pending.tool_calls[0]
+      expect(parkedHistoryCut(kept, sent(summary, as([{ ...tc, id: "call_fake9" }])), calls)).toBe(false)
+      expect(parkedHistoryCut(kept, sent(summary, as([{ ...tc, function: { ...tc.function, name: "dispatch" } }])), calls)).toBe(false)
+      expect(parkedHistoryCut(kept, sent(summary, as([{ ...tc, function: { ...tc.function, arguments: '{"keep":3,"why":"long"}' } }])), calls)).toBe(false)
+      expect(parkedHistoryCut(kept, sent(summary, as([tc, { ...tc, id: "call_fake5" }])), calls)).toBe(false)
+      expect(parkedHistoryCut(kept, sent(summary, as(undefined)), calls)).toBe(false)
+      // no call parked, or nothing to compare
+      expect(parkedHistoryCut(kept, sent(summary), [])).toBe(false)
+      expect(parkedHistoryCut(kept, [...summary], calls)).toBe(false)
+      expect(cutEarlierHistory([], [])).toBe(false)
+      expect(cutEarlierHistory(null, kept)).toBe(false)
+    })
   })
 })
 

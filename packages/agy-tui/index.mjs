@@ -1978,6 +1978,10 @@ async function launch({ agy, home, model, tools = [], helper = process.env.MAGPI
         }
         return true
       },
+      // whether agy still holds calls of the generation that made the
+      // parked ones: calls its transcript lists for that step and the
+      // client hasn't had, or calls already in from agy and not handed on
+      holding: () => previousCalls.length > 0 || stops.some((s) => s.call),
       watch,
       conversation: () => found?.id,
       close: () => cleanup(),
@@ -2102,7 +2106,7 @@ function park(calls, turn) {
     turn.close()
   }, parkTimeout())
   timer.unref?.()
-  parked.set(key, { turn, timer, ids })
+  parked.set(key, { turn, timer, ids, calls })
   turn.parkedKey = key
 }
 
@@ -2123,6 +2127,8 @@ export function resultOf(messages) {
 // A parked turn holds agy's live history up to its waiting tool call; if the
 // client compacted or edited the messages before that assistant message, the
 // parked agy would keep serving the old history and report uncompacted usage.
+// The one exception is a cut while agy still holds calls of the generation
+// (parkedHistoryCut, below; plugins#2206).
 export function parkedPrefixMatches(waitingMessages, messages) {
   if (!Array.isArray(waitingMessages) || !Array.isArray(messages)) return true
   const assistant = messages.findLastIndex((m) => m?.role === "assistant")
@@ -2134,6 +2140,66 @@ export function parkedPrefixMatches(waitingMessages, messages) {
     return prefixKey === chatKey(waitingMessages.slice(0, -1))
   }
   return false
+}
+
+// A client may cut its earlier history down between two steps of one turn
+// (a fold into a summary of its own, older steps taken out, old tool
+// results cleared in place). A turn parked while agy still holds calls of
+// the same generation (handle checks holding) would lose them if it were
+// closed for that: they go with its agy, and the client never sees them
+// (plugins#2206, as agy-cli's plugins#2205). parkedHistoryCut is whether
+// such a cut is all that changed: the pending assistant row has exactly
+// the parked calls (ids, names, arguments), and the chat before it is
+// the parked one with one run of messages cut down (cutEarlierHistory).
+export function parkedHistoryCut(waitingMessages, messages, calls) {
+  if (!Array.isArray(waitingMessages) || !Array.isArray(messages) || !Array.isArray(calls) || !calls.length) return false
+  const assistant = messages.findLastIndex((m) => m?.role === "assistant")
+  if (assistant < 0) return false
+  const asked = Array.isArray(messages[assistant].tool_calls) ? messages[assistant].tool_calls : []
+  const callKey = (id, name, args) => JSON.stringify([id ?? "", name ?? "", canonical(args)])
+  const given = (a) => { try { return JSON.parse(a) } catch { return a } }
+  if (asked.length !== calls.length || asked.some((c, i) =>
+    callKey(c?.id, c?.function?.name, given(c?.function?.arguments)) !== callKey(calls[i].id, calls[i].name, calls[i].arguments ?? {}))) return false
+  const last = waitingMessages.at(-1)
+  const kept = last?.role === "user" && last.content === CONTINUE_NOTE ? waitingMessages.slice(0, -1) : waitingMessages
+  return cutEarlierHistory(kept, messages.slice(0, assistant))
+}
+
+const canonical = (value) => {
+  if (Array.isArray(value)) return value.map(canonical)
+  if (!value || typeof value !== "object") return value
+  return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])]))
+}
+
+// cutEarlierHistory is whether `actual` is `expected` with one run of
+// messages cut down: the messages before the run and after it the same
+// (as a chat is kept: rowOf), and the client's run less (as rowOf reads
+// it: a file by its hash) and either fewer messages (a fold into a
+// summary of any format, older steps taken out) or the same messages but
+// for tool results' content (cleared in place). A run the client grew,
+// or any other message's words or calls changed in place (an edit, a
+// value written another way, text taken out of a step), is a changed
+// history still (as agy-cli's plugins#2160). Rows only, compared by hash:
+// nothing of it is kept anywhere but the parked turn's messages, in
+// memory.
+export function cutEarlierHistory(expected, actual) {
+  if (!Array.isArray(expected) || !Array.isArray(actual) || !expected.length) return false
+  const mine = expected.map(rowOf)
+  const theirs = actual.map(rowOf)
+  const a = mine.map(rowHash)
+  const b = theirs.map(rowHash)
+  const limit = Math.min(a.length, b.length)
+  let head = 0
+  while (head < limit && a[head] === b[head]) head++
+  let tail = 0
+  while (tail < limit - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++
+  const run = mine.slice(head, mine.length - tail)
+  const cut = theirs.slice(head, theirs.length - tail)
+  if (!run.length || cut.length > run.length) return false
+  if (JSON.stringify(cut).length >= JSON.stringify(run).length) return false
+  if (cut.length < run.length) return true
+  const cleared = (row) => row[0] === "tool" ? [row[0], "", row[2], row[3]] : row
+  return cut.every((row, i) => rowHash(cleared(row)) === rowHash(cleared(run[i])))
 }
 
 function traceToolContinuation(request, outcome, reason, conversation) {
@@ -3268,7 +3334,12 @@ export async function handle(home, input, init = {}) {
     const entry = key && parked.get(key)
     const waiting = entry?.turn
     if (waiting && !waiting.ended) {
-      const prefixMatches = parkedPrefixMatches(waiting.messages, body.messages)
+      // a cut is taken only while agy holds more of the generation: with
+      // nothing held, a compacted chat starts over from the client's
+      // history, so the usage is the compacted chat's (#1991)
+      const same = parkedPrefixMatches(waiting.messages, body.messages)
+      const cut = !same && waiting.holding?.() === true && parkedHistoryCut(waiting.messages, body.messages, entry.calls)
+      const prefixMatches = same || cut
       let replies
       if (prefixMatches) {
         try {
@@ -3288,7 +3359,7 @@ export async function handle(home, input, init = {}) {
       if (replies && waiting.replyAll(replies)) {
         waiting.messages = body.messages
         waiting.watch(signal)
-        traceToolContinuation(id, "resumed", undefined, waiting.conversation())
+        traceToolContinuation(id, "resumed", cut ? "history_cut" : undefined, waiting.conversation())
         return respond(id, model, waiting, body)
       }
       traceToolContinuation(

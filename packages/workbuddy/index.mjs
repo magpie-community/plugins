@@ -368,6 +368,33 @@ function ahead(a) {
 const renewing = new Map()
 const renewed = new Map()
 
+// refusedRefresh is each refresh token WorkBuddy turned away
+// (refreshRefused), by site and the token, with the error it gave and,
+// once a request's 401 led to it (reissued), the access token refused
+// with it. A revoked sign-in stays revoked: spent again, the refresh token
+// is refused again, and every request magpie still routes to the account
+// sent its chat (megabytes) and spent the dead token once more, 2 to 4
+// seconds a try before the next account (plugins#2156: one account tried
+// at 21:13, 21:58 and 22:10 after its 12153 at 19:36, and four requests at
+// once each spending another's). Such a token is not spent again, and a
+// request with that access token is answered as signed out unsent. A new
+// sign-in has other tokens, and isn't held by this.
+const refusedRefresh = new Map()
+const refusedKey = (site, refresh) => site.id + "\n" + refresh
+function refusedOnce(site, a, e) {
+  if (!a?.refresh) return
+  const k = refusedKey(site, a.refresh)
+  refusedRefresh.set(k, { ...refusedRefresh.get(k), e })
+  if (refusedRefresh.size > 64) refusedRefresh.delete(refusedRefresh.keys().next().value)
+}
+// refusedSignIn is why a, a stored sign-in, is known refused: its access
+// token was refused and its refresh token turned away; undefined when not.
+function refusedSignIn(site, a) {
+  if (!a?.refresh || !a.access || a.source === "desktop" || a.source === "key") return undefined
+  const r = refusedRefresh.get(refusedKey(site, a.refresh))
+  return r?.access === a.access ? r.why : undefined
+}
+
 // aheadHeld is each sign-in whose ahead renewal failed, by site and the
 // refresh token it spends: as the reference project's keepalive records a
 // failed refresh and tries it again later rather than dropping the account,
@@ -400,6 +427,8 @@ function refreshable(a) {
 // (refreshed) holds the lock already and passes no client.
 function renew(site, a, save, client) {
   const key = site.id + "\n" + a.refresh
+  const refused = refusedRefresh.get(key)
+  if (refused) return Promise.reject(Object.assign(new WBError(refused.e.message, refused.e.code, refused.e.status, refused.e.said), { known: true }))
   const done = renewed.get(key)
   if (done && Date.now() - done.at < KEEP_RENEWED_MS) return Promise.resolve(merged(a, done.next))
   const r = renewing.get(key)
@@ -428,7 +457,10 @@ function spend(site, a, save, key) {
         "X-Auth-Refresh-Source": "plugin",
         "X-Domain": domainOf(site, a),
         ...enterpriseHeaders(a),
-      }, {})
+      }, {}).catch((e) => {
+        if (refreshRefused(e)) refusedOnce(site, a, e)
+        throw e
+      })
       if (!got?.accessToken) throw Object.assign(new Error("WorkBuddy gave no refreshed token"), { bare: true })
       const next = merge(a, got)
       renewed.set(key, { next, at: Date.now() })
@@ -3336,21 +3368,48 @@ async function unanswered(site, a, body, err, signal) {
   if (signal?.aborted || err?.name === "AbortError" || err?.name === "TimeoutError") throw err
   const size = byteLength(body)
   if (size <= EDGE_READS) throw err
-  // the billing API isn't asked with a key: what it answers one is unknown
-  if (a.source === "key") throw err
-  let status = 0
-  let challenge = ""
+  const asked = await meterRefusal(site, a)
+  if (!asked) throw err
+  const mb = (size / (1024 * 1024)).toFixed(1)
+  return edgeRefused(site, a, `It closes the connection on a refused request over 2 MiB (this one was ${mb} MiB) instead of answering, which is why it read as ECONNRESET.`, asked.challenge)
+}
+
+// emptyRefusal is what a chat WorkBuddy's front door answered 550 with an
+// empty body comes to. It answers a sign-in it has refused that way too,
+// not only with 401 or a reset (plugins#2156, 2026-12-08: an account
+// whose refresh token was revoked at 19:36 got 550 on a 3.4 MiB chat at
+// 21:58, the next account's 401 on the same chat; another got 550 on a
+// ~500K-token chat, and 401 on its next, small, request), which read as
+// "a firewall in front of the API". It is asked about at the billing
+// API, as unanswered asks: a 401 there is the chat's answer, taken as a
+// 401 (renewed, else the account marked); anything else leaves res as
+// it was. The chat isn't sent again here.
+async function emptyRefusal(site, a, res, signal) {
+  if (res.status !== 550 || signal?.aborted) return res
+  const asked = await meterRefusal(site, a)
+  if (!asked) return res
+  await res.body?.cancel().catch(() => {})
+  return edgeRefused(site, a, "It answered 550 with an empty reply instead of 401.", asked.challenge)
+}
+
+// meterRefusal is the billing API's 401 to a's sign-in, { challenge }
+// (its WWW-Authenticate), or null when it answered otherwise or not at
+// all. The billing API isn't asked with a key: what it answers one is
+// unknown.
+async function meterRefusal(site, a) {
+  if (a.source === "key") return null
   try {
     const res = await meterAsked(site, a, "/billing/meter/get-user-resource-summary", {}, AbortSignal.timeout(20000))
-    status = res.status
-    challenge = res.headers.get("www-authenticate") ?? ""
-    await res.body?.cancel()
+    await res.body?.cancel().catch(() => {})
+    return res.status === 401 ? { challenge: res.headers.get("www-authenticate") ?? "" } : null
   } catch {
-    throw err
+    return null
   }
-  if (status !== 401) throw err
-  const mb = (size / (1024 * 1024)).toFixed(1)
-  const note = `It closes the connection on a refused request over 2 MiB (this one was ${mb} MiB) instead of answering, which is why it read as ECONNRESET.`
+}
+
+// edgeRefused is the 401 a chat the front door didn't answer with one
+// stands for, note saying how it answered instead.
+function edgeRefused(site, a, note, challenge) {
   const message =
     `${site.name} refused this account's sign-in (401). ${note} ` +
     (a.source === "desktop" ? `Sign in to ${site.name} desktop again.` : `Sign in to ${site.name} again in magpie.`)
@@ -3440,10 +3499,14 @@ async function reissued(site, client, getAuth, a, began) {
     return next.access !== a.access ? { a: next } : { why: "renewing it gave the same token", kind: "unknown" }
   } catch (e) {
     if (refreshRefused(e)) {
-      // spent by someone else, who saved what it gave, or is saving it
-      const saved = await newer(true)
+      // spent by someone else, who saved what it gave, or is saving it;
+      // one refused before has been waited for already
+      const saved = await newer(!e.known)
       if (saved) return { a: saved }
-      return { why: `it refused the refresh token too (${e.said ?? e.message})`, kind: "refresh refused" }
+      const why = `it refused the refresh token too (${e.said ?? e.message})`
+      const k = refusedKey(site, a.refresh)
+      if (refusedRefresh.has(k)) refusedRefresh.set(k, { ...refusedRefresh.get(k), access: a.access, why })
+      return { why, kind: "refresh refused" }
     }
     return { why: `renewing it failed: ${e?.said ?? e?.message ?? e}`, kind: "unknown" }
   }
@@ -6371,7 +6434,10 @@ function makePlugin(site) {
               const z = gzipped(completion, b)
               if (z) headers.set("Content-Encoding", "gzip")
               else headers.delete("Content-Encoding")
-              return fetch(moved(site, a, String(req ? req.url : input)), { ...init, method: init?.method ?? req?.method, headers, body: z ?? b }).catch((e) => unanswered(site, a, z ?? b, e, init?.signal))
+              return fetch(moved(site, a, String(req ? req.url : input)), { ...init, method: init?.method ?? req?.method, headers, body: z ?? b }).then(
+                (res) => emptyRefusal(site, a, res, init?.signal),
+                (e) => unanswered(site, a, z ?? b, e, init?.signal),
+              )
             }
             // a 401 is answered once, on whichever try meets it: by a
             // sign-in with another access token (reissued), the request
@@ -6395,6 +6461,10 @@ function makePlugin(site) {
             }
             const resendable = (b) => b == null || typeof b === "string" || b instanceof ArrayBuffer || ArrayBuffer.isView(b)
             const send = async (b) => {
+              // a sign-in WorkBuddy refused, its refresh token turned away
+              // too, is answered so again without sending (refusedRefresh)
+              const known = !renewed && refusedSignIn(site, a)
+              if (known) return out(known, true)
               const res = await post(b)
               if (res.status !== 401) return res
               if (renewed) return out("it refused the token renewed for it too", invalidToken(res), res)
@@ -6915,4 +6985,4 @@ export const WorkBuddyAuthPlugin = makePlugin(SITES.workbuddy)
 export const WorkBuddyAIAuthPlugin = makePlugin(SITES["workbuddy-ai"])
 
 // for tests
-export const _internal = { OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
+export const _internal = { OFFLINE_CODE, OFFLINE_TEXT, OFFLINE_FOR, offlineSaid, offlineAnswer, offlineKept, sameAccount, settleMs: SETTLE_MS, SIGN_IN, unsavedSignIns, SPEAKER, LISTENER, speechRoute, speechHeaders, spokenParts, speechAsk, spokenPcm, resampled, wavOf, speechAnswer, hearAsk, heardAnswer, speechModels, speechConfig, callText, replyFacts, reportEvents, stepOf, reporting, machineOf, endpointOf, moved, at, signInsIn, importSignIns, importFrom, otherSite, withGrowth, inputLengthOf, HIDE_DSH, hideDsh, dshHidden, planCodes, listedExtra, idFor, OFF_TAKEN, replyAfterToolsOn, withDefaultEffort, SMALL_BUDGET, defaultEffortOf, gzipped, FREE_ONLY, PRICE_TTL, keyAccount, remoteConfig, cycleOf, typeUnions, systemAsUser, systemKey, DEFAULT_SYSTEM, EDGE_READS, fitShape, replyAfterTools, AFTER_TOOLS_REFUSED, enterpriseUsageOf, accountName, notDesktop, textOnly, runsOutOf, outlastsOf, packagesOf, endOf, enterpriseHeaders, enterpriseOf, liveModels, browserSignIn, withSystem, asReasoning, normalizeToolChoice, fitTools, fitted, renamed, unsaid, coalesced, FILTER_SAYS, unflagged, usageOf, desktopHeld, explained, saidOf, requestIdOf, SAID_MAX, messagesHint, mergeExtraFields, extraTap, extraKept, extraFieldsOn, extraScope, extraConversation, keepExtra, withoutExtraFields, REFUSED_HINT, RESTRICTED_HINT, EXHAUSTED_HINT, REFUSED_DOC, commaPaused, commaPausedOn, opened, freeCredits, creditsOf, priceOf, fresh, ahead, lifeOf, ageOf, merge, renewedTokens, AHEAD_MS, AGED_MS, aheadHeld, SITES, renewing, renewed, refusedRefresh, SESSION, attend, scopeOf, turnKey, conversationKey, signatureOf, isMessages, withoutUnsigned, withoutSignedThinking, prepared, answeredBefore, nativeOf, modelOf, configModels, freeWindowOf, aiWindowApplies, tokensShort, freeWindowRows, freeWindowLedger, freeWindowRouting, routingRefusalRows, readRoutingRefusals, readLedgerTail, ledgerBack, freeWindowIndex, ledgerHeld, ledgerReads, LEDGER_PRUNE, pinned, pinning, rowTime, rowAccount, ofAccount, windowOffset, windowReset, CN_WINDOWS, CN_FLASH_CAP, CN_ESTIMATE, cnWindows, routedWindowOf, cnEstimateOption, FREE_WINDOW_AI, FREE_WINDOW_SPAN, FREE_WINDOW_GAP, FREE_WINDOW_LEAD, checkinOf, API_MESSAGES: NPM_MESSAGES, API_CHAT: NPM, routingReads, routingParsed, restIdentity, routingLines, ROUTING_LINE_MAX }
