@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import vm from "node:vm"
 
 const appSource = readFileSync(new URL("./page/app.js", import.meta.url), "utf8")
@@ -7,7 +7,7 @@ const i18nSource = readFileSync(new URL("./page/i18n.js", import.meta.url), "utf
 const html = readFileSync(new URL("./page/index.html", import.meta.url), "utf8")
 const css = readFileSync(new URL("./page/style.css", import.meta.url), "utf8")
 
-const IDS = ["settings", "preset", "factor", "minMs", "slowMs", "ttlMin", "debug", "seeds", "save", "message"]
+const IDS = ["settings", "preset", "factor", "minMs", "slowMs", "ttlMin", "debug", "seeds", "example", "save", "message"]
 
 function element(id) {
   const listeners = {}
@@ -109,6 +109,29 @@ test("saving writes the numbers and keeps keys the panel does not show", async (
   expect(nodes.save.disabled).toBe(true)
 })
 
+test("reads the three cutoff numbers back as one sentence", async () => {
+  const { nodes, setLang } = await boot({ current: {} })
+  // defaults: 2× the fastest, floor 5 s
+  expect(nodes.example.textContent).toBe("With the fastest at 3 s, anything above 6 s counts as slow.")
+  nodes.factor.value = "1.5"
+  nodes.factor.dispatch("input")
+  expect(nodes.example.textContent).toBe("With the fastest at 3 s, anything above 5 s counts as slow.")
+  nodes.preset.value = "relaxed"
+  nodes.preset.dispatch("change")
+  expect(nodes.example.textContent).toBe("With the fastest at 3 s, anything above 9 s counts as slow.")
+  setLang("zh-CN")
+  expect(nodes.example.textContent).toBe("以最快的 3 秒为例，超过 9 秒就算慢。")
+})
+
+test("the page manifest points at files that exist", () => {
+  const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"))
+  expect(pkg.magpie.page.file).toBe("page/index.html")
+  expect(pkg.magpie.page.icon).toBe("icon.svg")
+  expect(existsSync(new URL(`./page/${pkg.magpie.page.icon}`, import.meta.url))).toBe(true)
+  expect(pkg.magpie.page.titles.zh).toBeTruthy()
+  expect(pkg.files).toContain("page/*.svg")
+})
+
 test("a preset fills the three cutoff fields and saves only when asked", async () => {
   const { nodes, writes } = await boot({ current: {} })
   nodes.preset.value = "strict"
@@ -145,18 +168,18 @@ test("a failed write says so and leaves the form editable", async () => {
 
 test("a failed read disables saving and says why", async () => {
   const { nodes } = await boot({ failGet: true })
-  expect(nodes.message.textContent).toBe("Could not read settings; reopen the page.")
+  expect(nodes.message.textContent).toBe("Could not read the settings. Close and reopen this page.")
   expect(nodes.save.disabled).toBe(true)
 })
 
 test("follows the host language", async () => {
   const { nodes, setLang } = await boot({ current: {}, lang: "zh-CN" })
-  expect(nodes.save.textContent).toBe("保存更改")
+  expect(nodes.save.textContent).toBe("保存")
   setLang("en")
-  expect(nodes.save.textContent).toBe("Save changes")
+  expect(nodes.save.textContent).toBe("Save")
   // zh-TW keeps the English text, as magpie's own pages do; only the lang tag changes
   setLang("zh-TW")
-  expect(nodes.save.textContent).toBe("Save changes")
+  expect(nodes.save.textContent).toBe("Save")
 })
 
 test("the page stays inside magpie's sandbox rules", () => {

@@ -3,7 +3,7 @@
 English ｜ [中文](#中文)
 
 A routing for [magpie](https://usemagpie.ai)'s gateway that orders a pool by quota pace among the
-seats measured fast enough, and sends the seats that went slow lately last. magpie's `pace` cannot
+seats (a pool's accounts and keys) measured fast enough, and sends the seats that went slow lately last. magpie's `pace` cannot
 see speed and its `fast` cannot see allowance; a pool that mixes subscriptions with pay-per-token keys
 needs both, and the built-ins cannot be combined. This routing records the time to first token of
 every answer, groups the seats into measured fast, not measured, measured slow and resting, then
@@ -47,7 +47,7 @@ on a slow seat is moved by an affinity setting, not by this plugin.
 
 The package adds a page to magpie's sidebar, under Plugins: **Latency-Aware Pace**. It edits the same
 options through magpie's page bridge, with three presets that fill the cutoff fields, a debug switch,
-and a seeds box (one `provider=ms` per line). It follows the host language. The JSON editor in the
+and a seeds box (one `provider=ms` per line). It reads the three cutoff numbers back as a sentence, and follows the host language. The JSON editor in the
 plugin row still works and edits the same object.
 
 ## Options
@@ -107,45 +107,41 @@ bun test packages/latency-aware
 
 ## 中文
 
-[English](#) ｜ 中文
-
-magpie 网关的一条路由：在测过够快的座位之间按额度剩余速度排序，测过偏慢的排最后。magpie 自带的 `pace` 只看额度，`fast` 只看首字时间，两者不能组合；池子里订阅账号和按量 key 混在一起时，这两件事都得看。本路由记下每次回答的首字时间，把座位分成四组（测过够快、还没测过、测过偏慢、休息中），组内按额度花。
+magpie 网关的一条路由：在最近回得够快的通道里，优先用额度快到期作废的那个；最近明显变慢的通道排到最后。magpie 自带的 `pace` 只看额度，`fast` 只看速度，两者不能同时用；一个组里订阅账号和按量 key 混在一起时，这两件事都得管。插件会记住每次回答有多快（从发出请求到收到第一个字的时间，简称首字时间），把通道分成四组（测过够快、还没测过、测过偏慢、休息中），组内按额度花。
 
 装法：在 Plugins › Discover 里装，或 `magpie plugin add @magpie-community/middleware-latency-aware`；然后把组指向它：`magpie group set <id> routing=latency-aware/pace`。
 
 ### 排序
 
-每次请求调用 `strategies["pace"](pool, seats, options)`，传入池子的座位（`key`、`account`、`known`、`learns`、`used`、`soon`、`pace`、`weight`、`resting`、`tokens`），返回尝试顺序：
+每次请求调用 `strategies["pace"](pool, seats, options)`，传入组里的通道（`key`、`account`、`known`、`learns`、`used`、`soon`、`pace`、`weight`、`resting`、`tokens`），返回尝试顺序：
 
-- 测过够快：按 pace 从高到低。到期会作废的额度先花。
-- 还没测过：按池子自己的列出顺序。
-- 测过偏慢：按 pace。判慢的条件是首字时间中位数超过 `slowMs`，或超过门槛；门槛取 `minMs` 与「`factor` × 最快座位中位数」的较大者。
+- 测过够快：按额度排，剩得多、快到期作废的先花。
+- 还没测过：按组里原来的顺序。
+- 测过偏慢：按额度排。算慢的条件：首字时间的中间值超过 `slowMs`，或者超过一条判定线；判定线取 `minMs` 与「`factor` × 最快通道的中间值」里较大的那个。
 - 故障后休息中：最后。
 
-`onUsage` 每个成功请求记一个样本，保留最近 24 个，超过 `ttlMs` 的不再算数。
+`onUsage` 每个成功请求记一条首字时间，保留最近 24 条，超过 `ttlMs` 的不再算数。
 
-### 没有样本的座位按池序走
+### 没测过的通道为什么按原顺序
 
-pace 是每小时还能花多少，所以没人用得上的座位，额度才会攒下来。本机那个九座位的组里，最慢的座位首字时间中位数 21.9 秒，其余 0.9 到 4.8 秒；pace 13.6，其余 0.33 到 0.60。按 pace 排它排第一，新会话从它开始，之后 magpie 的 affinity 会把整段会话留在那儿，只要厂商的缓存还值得保留。
+额度是按小时算的：没人用得上的通道，额度自然攒着。本机那个九通道的组里，最慢的通道首字时间中间值 21.9 秒，其余 0.9 到 4.8 秒；它的额度余量是 13.6，其余只有 0.33 到 0.60。按额度排它排第一，新会话就从它开始；之后 magpie 会把整段会话留在这个通道上（会话粘滞，affinity），只要厂商的缓存还值得保留。
 
-重启还会把样本清空，样本只在本模块内存里。刚启动的网关给没有样本的座位按 pace 排，等于每次都先选最慢的。改成保持池序，代价是有可能一两次请求落在你故意列进池子的座位上；换来的是不会把请求交给池子里唯一不能用的那个。
+重启还会把记录清空（只存在内存里）。刚启动时按额度排，等于每次都先选最慢的。改成按原顺序走，代价是有可能一两次请求落在你故意列进组里的通道上；换来的是不会把请求交给组里唯一不能用的那个。
 
 ### 路由管不到的部分
 
-magpie 的 affinity 会把会话留在回答过它的 key 或账号上，这样厂商的提示缓存能被再次读到。所以路由只决定会话的第一次请求；后面的请求留在原地，直到那个座位休息、额度用尽或缓存冷掉（`internal/gateway/affinity.go`）。会话已经卡在慢座位上时，挪走它要靠 affinity 设置，不是路由能做的事。
+magpie 的会话粘滞会把一段会话留在回答过它的账号或 key 上，这样厂商的缓存能被再次读到。所以路由只决定一段会话的第一次请求；后面的请求留在原地，直到那个通道休息、额度用尽或缓存冷掉（`internal/gateway/affinity.go`）。会话已经卡在慢通道上时，要挪走它得改 magpie 的 affinity 设置，路由做不到。
 
 ### 什么时候不该用
 
-- 池子只有一个座位，没有可排的；
-- 各座位速度差不多但额度差很多：用 `pace` 更贴合意图，速度分组只会打乱额度顺序；
-- 要固定比例分发：用 `weight`；
-- 速度差异来自组里的模型而不是通道：应该拆组。
+- 组里只有一个通道，没有可排的；
+- 各通道速度差不多但额度差很多：用 `pace` 更合适，分层只会打乱额度顺序；
+- 要按固定比例分发：用 `weight`；
+- 速度差异来自组里的模型而不是通道：该拆组。
 
 ### 面板
 
-包在 magpie 侧栏的 Plugins 下加了一页：延迟感知额度路由。它通过 magpie 的页面桥接编辑同一份选项，提供三个
-预设（宽松/均衡/严格，用来填入门槛数字）、一个 debug 开关，以及一个 seeds 输入框（每行 `provider=ms`）。
-界面跟随宿主语言。插件行里的 JSON 编辑器照常可用，改的是同一个对象。
+包在 magpie 侧栏的 Plugins 下加了一页：延迟感知额度路由。它和插件行里的 JSON 编辑器改的是同一份选项，提供三个档位（宽松/均衡/严格，只负责把数字填好）、一个排查用的日志开关、一个手动填初始值的输入框（每行 `供应商=毫秒`），并把三个数字读成一句人话。界面跟随 magpie 的语言。
 
 ### 选项
 
@@ -155,21 +151,21 @@ magpie 的 affinity 会把会话留在回答过它的 key 或账号上，这样�
 
 | 选项 | 默认 | 含义 |
 | --- | --- | --- |
-| `factor` | 2 | 慢于最快座位的多少倍算慢 |
-| `minMs` | 5000 | 门槛取此值与「`factor` × 最快」的较大者 |
-| `slowMs` | 15000 | 首字时间中位数超过此值直接判慢 |
-| `ttlMs` | 3600000 | 样本有效期 |
-| `seeds` | 无 | 重启后仍生效的速度基线 |
-| `exportMs` | 900000 | 打印 seeds 行的间隔，0 关闭 |
-| `debug` | 0 | 打印顺序与每个座位的中位数、分组，每秒最多一行 |
+| `factor` | 2 | 慢到最快通道的几倍算慢 |
+| `minMs` | 5000 | 最快通道再快，低于这个毫秒数也不算慢 |
+| `slowMs` | 15000 | 首字时间超过这个毫秒数一定算慢 |
+| `ttlMs` | 3600000 | 一条记录保留多久 |
+| `seeds` | 无 | 手动填的初始参考值，重启后仍生效 |
+| `exportMs` | 900000 | 每隔多久在日志里打一行可复制的初始值，0 关闭 |
+| `debug` | 0 | 把排序和每个通道的快慢打到日志，每秒最多一行 |
 
-最快座位 2.9 秒、`factor` 为 2 时门槛是 5.8 秒；早先版本用 3，门槛 8.7 秒，7.1 秒的座位会被当成够快。
+最快通道 2.9 秒、`factor` 为 2 时，判定线是 5.8 秒；早先版本用 3，线在 8.7 秒，7.1 秒的通道会被当成够快。
 
 在 Plugins › Installed › Options 里设，或 `magpie plugin options latency-aware '<json>'`。这个命令是整体替换，要留的键得一起写上。
 
-### seeds
+### 初始值（seeds）
 
-样本只在内存里，重启或重载本文件就没了。插件自己的选项是唯一活下来的东西，所以 `seeds`（供应商到毫秒的映射，或 `["provider=ms"]`）是没有新鲜样本时的兜底中位数。插件会在日志里打一行可直接复制的：
+记录只在内存里，重启或重载本文件就没了。插件自己的选项是唯一留得下来的东西，所以 `seeds`（供应商到毫秒的对照，或 `["provider=毫秒"]`）是还没测到时的参考值。插件会在日志里打一行可直接复制的：
 
 ```sh
 magpie plugin options latency-aware '{"seeds":{"trae-cn":3200,"loomy":7700}}'
@@ -179,9 +175,9 @@ magpie plugin options latency-aware '{"seeds":{"trae-cn":3200,"loomy":7700}}'
 
 ### 说明
 
-- 座位的 `key` 可能是 `provider`、`provider#<KeyID>` 或 `provider@<account>`，usage 行把同样的三部分放在 `provider`、`providerKeyId`、`providerAccount` 里。插件用这几个字段重建 key；只按 `row.provider` 匹配，对账号型和多 key 供应商都找不到。
-- 策略抛错、超时或返回非排列时，池子回到列出顺序。本机 0.1.5959 实测时限在 200 到 240 毫秒之间，上游 `main` 是 20 毫秒，本模块按 20 毫秒写。它没有 imports、定时器、`fetch` 或 Node API；空、单座位、全 resting、512 座位的池子都验过答案是完整排列。
-- magpie 自己也会把 resting 座位排最后（`restLast`），上面的第四组是同一件事。
+- 通道的 `key` 可能是 `provider`、`provider#<KeyID>` 或 `provider@<account>`，每条用量记录把同样的三部分放在 `provider`、`providerKeyId`、`providerAccount` 里。插件用这几个字段还原 key；只看 `row.provider`，账号型和多 key 供应商都对不上。
+- 出错、超时（本机 0.1.5959 实测 200 到 240 毫秒，上游 `main` 是 20 毫秒，本模块按 20 毫秒写）或返回的顺序不完整时，按组里原来的顺序走。它没有 imports、定时器、`fetch` 或 Node API；空、单通道、全部休息、512 个通道都验过能给出完整顺序（每个通道恰好出现一次）。
+- magpie 自己也会把休息中的通道排到最后（`restLast`），上面的第四组是同一件事。
 
 ### 测试
 
@@ -189,4 +185,4 @@ magpie plugin options latency-aware '{"seeds":{"trae-cn":3200,"loomy":7700}}'
 bun test packages/latency-aware
 ```
 
-`strategies.json` 放顺序用例，走社区的 `checkStrategies()`；`latency-aware.test.mjs` 覆盖样本、座位 key、seeds 和边界。
+`strategies.json` 放顺序用例，走社区的 `checkStrategies()`；`latency-aware.test.mjs` 覆盖记录、通道 key、初始值和边界。

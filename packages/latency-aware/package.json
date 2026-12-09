@@ -8,6 +8,7 @@
     "page/*.html",
     "page/*.js",
     "page/*.css",
+    "page/*.svg",
     "README.md"
   ],
   "keywords": [
@@ -35,7 +36,8 @@
       "titles": {
         "zh": "延迟感知额度路由"
       },
-      "file": "page/index.html"
+      "file": "page/index.html",
+      "icon": "icon.svg"
     },
     "options": {
       "factor": 2,

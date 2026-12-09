@@ -13,6 +13,7 @@
   var ttlEl = byId("ttlMin")
   var debugEl = byId("debug")
   var seedsEl = byId("seeds")
+  var exampleEl = byId("example")
   var saveButton = byId("save")
   var message = byId("message")
 
@@ -29,7 +30,7 @@
   var saved = ""
   var loaded = false
   var saving = false
-  var lastMessage = ["Reading settings…", false]
+  var lastMessage = ["Loading…", false]
 
   function positive(value, fallback) {
     var n = Number(value)
@@ -70,6 +71,17 @@
 
   function dirty() { return loaded && !saving && state() !== saved }
 
+  function trim(value) { return String(Math.round(value * 10) / 10) }
+
+  // Turns the three numbers into one sentence, so the fields read back as
+  // the rule they make. 3 s is stated as the example baseline, not a default.
+  function renderExample() {
+    var factor = positive(factorEl.value, DEFAULTS.factor)
+    var floor = positive(minEl.value, DEFAULTS.minMs)
+    var cutoff = Math.max(floor, factor * 3)
+    exampleEl.textContent = t("With the fastest at 3 s, anything above {n} s counts as slow.").replace("{n}", trim(cutoff))
+  }
+
   function setMessage(text, isError) {
     lastMessage = [text, isError === true]
     message.textContent = t(text)
@@ -78,7 +90,7 @@
 
   function update() {
     saveButton.disabled = !dirty()
-    saveButton.textContent = t(saving ? "Saving…" : "Save changes")
+    saveButton.textContent = t(saving ? "Saving…" : "Save")
   }
 
   function fill(options) {
@@ -90,6 +102,7 @@
     debugEl.checked = Boolean(current.debug)
     seedsEl.value = seedsToText(current.seeds)
     presetEl.value = ""
+    renderExample()
     saved = state()
     update()
   }
@@ -132,12 +145,14 @@
     factorEl.value = String(preset.factor)
     minEl.value = String(preset.minMs)
     slowEl.value = String(preset.slowMs)
-    setMessage("Preset filled in. Press Save to apply it.")
+    renderExample()
+    setMessage("Filled in. Press Save to apply.")
     update()
   })
 
   ;[factorEl, minEl, slowEl, ttlEl, seedsEl].forEach(function (el) {
     el.addEventListener("input", function () {
+      renderExample()
       setMessage("")
       update()
     })
@@ -148,13 +163,16 @@
   })
 
   if (i18n) i18n.onChange(function () {
+    renderExample()
     setMessage(lastMessage[0], lastMessage[1])
     update()
   })
 
+  renderExample()
+
   var host = globalThis.magpie
   if (!host || !host.options || typeof host.options.get !== "function" || typeof host.options.set !== "function") {
-    setMessage("Configuration bridge unavailable; view only.", true)
+    setMessage("This page can't reach the plugin settings (view only).", true)
     return
   }
   Promise.resolve()
@@ -162,11 +180,11 @@
     .then(function (options) {
       loaded = true
       fill(options)
-      setMessage("Pick a preset or edit the numbers, then Save.")
+      setMessage("Pick a preset or type the numbers, then save.")
     })
     .catch(function () {
       loaded = false
-      setMessage("Could not read settings; reopen the page.", true)
+      setMessage("Could not read the settings. Close and reopen this page.", true)
       update()
     })
 })()
