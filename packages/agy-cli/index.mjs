@@ -1624,8 +1624,13 @@ function modelFamilyId(model) {
 // model it would really get.
 // (isOrchestrator is model-ids.mjs's, which leaves it off usage windows too)
 
+// agy 1.5.26 lists gemini-pro-orchestrator-neon "Orchestrator (Neon)",
+// gemini-pro-orchestrator "(Carbon)" and gemini-pro-orchestrator-argon
+// "(Argon)"; older agy named Argon's -g1-pro (plugins#2199).
 function orchestratorPlanner(id) {
-  return /argon|g1-pro/i.test(id) ? "gemini-4-argon" : "gemini-4-carbon"
+  if (/argon|g1-pro/i.test(id)) return "gemini-4-argon"
+  if (/neon/i.test(id)) return "gemini-4-neon"
+  return "gemini-4-carbon"
 }
 
 function orchestratorRefusal(id) {

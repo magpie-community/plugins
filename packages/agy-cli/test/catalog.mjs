@@ -1288,7 +1288,10 @@ const ORCH_ROWS = [
   ["gemini-4-argon-high", "Gemini 4 Argon (High)"], ["gemini-4-argon-low", "Gemini 4 Argon (Low)"],
   ["gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)"], ["gemini-4-hydrogen-xhigh", "Gemini 4 Hydrogen (XHigh)"],
   ["gemini-4-hydrogen-medium", "Gemini 4 Hydrogen (Medium)"], ["gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)"],
+  ["gemini-4-neon-high", "Gemini 4 Neon (High)"], ["gemini-4-neon-low", "Gemini 4 Neon (Low)"],
   ["gemini-pro-orchestrator", "Orchestrator (Carbon)"], ["gemini-pro-orchestrator-g1-pro", "Orchestrator (Argon)"],
+  // agy 1.5.26's three (plugins#2199)
+  ["gemini-pro-orchestrator-neon", "Orchestrator (Neon)"], ["gemini-pro-orchestrator-argon", "Orchestrator (Argon)"],
   ["claude-sonnet-4-6", "Claude Sonnet 4.6 (Thinking)"], ["claude-opus-4-6-thinking", "Claude Opus 4.6 (Thinking)"],
 ]
 
@@ -1297,7 +1300,7 @@ test("Orchestrator 不列出，点名它的请求得 400 并指向它实际会�
     await kit.refresh()
     await settle(kit)
     const models = await kit.models()
-    for (const id of ["gemini-pro-orchestrator", "gemini-pro-orchestrator-g1-pro"]) assert.equal(models[id], undefined, `列出了 ${id}`)
+    for (const id of ["gemini-pro-orchestrator", "gemini-pro-orchestrator-g1-pro", "gemini-pro-orchestrator-neon", "gemini-pro-orchestrator-argon"]) assert.equal(models[id], undefined, `列出了 ${id}`)
     for (const model of Object.values(models)) assert.doesNotMatch(String(model.name), /Orchestrator/i)
     const plain = (value) => JSON.parse(JSON.stringify(value))
     assert.deepEqual(plain(models["gemini-4-hydrogen"].limit), { context: 1048576, output: 65536 })
@@ -1306,11 +1309,12 @@ test("Orchestrator 不列出，点名它的请求得 400 并指向它实际会�
     assert.deepEqual(plain(models["claude-sonnet-4-6"].limit), { context: 250000, output: 64000 })
     assert.deepEqual(plain(models["claude-opus-4-6-thinking"].limit), { context: 250000, output: 64000 })
     const spawned = kit.children.size
-    for (const [requested, planner] of [["agy-cli/gemini-pro-orchestrator", "gemini-4-carbon"], ["gemini-pro-orchestrator-g1-pro", "gemini-4-argon"]]) {
+    for (const [requested, planner] of [["agy-cli/gemini-pro-orchestrator", "gemini-4-carbon"], ["gemini-pro-orchestrator-g1-pro", "gemini-4-argon"], ["gemini-pro-orchestrator-argon", "gemini-4-argon"], ["gemini-pro-orchestrator-neon", "gemini-4-neon"]]) {
       const response = await kit.request(baseBody({ model: requested, tools: [], messages: [{ role: "user", content: "hi" }] }))
       assert.equal(response.status, 400)
       const body = await response.json()
-      assert.match(body.error.message, new RegExp(`Choose ${planner}`))
+      assert.match(body.error.message, new RegExp(`Choose ${planner},`), requested)
+      assert.match(body.error.message, new RegExp(`run as ${planner} alone`), requested)
     }
     assert.equal(kit.children.size, spawned, "被拒的 Orchestrator 请求起了 agy")
   })
