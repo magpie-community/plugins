@@ -89,7 +89,7 @@ test("fills the fields from the options the routing has now", async () => {
   expect(nodes.slowMs.value).toBe("20")
   expect(nodes.ttlMin.value).toBe("30")
   expect(nodes.debug.checked).toBe(true)
-  expect(nodes.seeds.value).toBe("loomy=7700\ntrae-cn=3200")
+  expect(nodes.seeds.value).toBe("loomy=7.7s\ntrae-cn=3.2s")
   expect(nodes.save.disabled).toBe(true)
 })
 
@@ -154,6 +154,31 @@ test("an empty seeds box drops the key instead of writing an empty object", asyn
   await settle()
   expect("seeds" in writes[0]).toBe(false)
   expect(writes[0].factor).toBe(2)
+})
+
+test("starting values come in as the log prints them, or in seconds", async () => {
+  const { nodes, writes } = await boot({ current: {} })
+  nodes.seeds.value = 'latency-aware seeds: {"trae-cn":3200,"loomy":7700}'
+  nodes.seeds.dispatch("input")
+  nodes.save.dispatch("click")
+  await settle()
+  expect(writes[0].seeds).toEqual({ "trae-cn": 3200, loomy: 7700 })
+
+  nodes.seeds.value = "trae-cn=3.2s\nloomy=7.7"
+  nodes.seeds.dispatch("input")
+  nodes.save.dispatch("click")
+  await settle()
+  expect(writes[1].seeds).toEqual({ "trae-cn": 3200, loomy: 7700 })
+})
+
+test("a starting value it cannot read stops the save instead of dropping it", async () => {
+  const { nodes, writes } = await boot({ current: {} })
+  nodes.seeds.value = "trae-cn=abc"
+  nodes.seeds.dispatch("input")
+  nodes.save.dispatch("click")
+  await settle()
+  expect(writes).toHaveLength(0)
+  expect(nodes.message.textContent).toBe("Could not read the starting values; check the lines.")
 })
 
 test("a failed write says so and leaves the form editable", async () => {

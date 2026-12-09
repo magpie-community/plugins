@@ -47,7 +47,7 @@ on a slow seat is moved by an affinity setting, not by this plugin.
 
 The package adds a page to magpie's sidebar, under Plugins: **Latency-Aware Pace**. It edits the same
 options through magpie's page bridge, with three presets that fill the cutoff fields, a debug switch,
-and a seeds box (one `provider=ms` per line). It reads the three cutoff numbers back as a sentence, and follows the host language. The JSON editor in the
+and a folded-away box of starting values that takes the line the plugin logs (or `provider=3.2s` per line). It reads the three cutoff numbers back as a sentence, and follows the host language. The JSON editor in the
 plugin row still works and edits the same object.
 
 ## Options

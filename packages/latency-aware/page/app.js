@@ -41,19 +41,63 @@
     return String(positive(ms, fallbackSeconds * 1000) / 1000)
   }
 
-  function seedsToText(seeds) {
-    if (!seeds || typeof seeds !== "object" || Array.isArray(seeds)) return ""
-    return Object.keys(seeds).sort().map(function (key) { return key + "=" + seeds[key] }).join("\n")
+  function secondsText(ms) {
+    return String(Math.round(ms / 10) / 100)
   }
 
+  // Shown in seconds, the unit every field here uses.
+  function seedsToText(seeds) {
+    if (!seeds || typeof seeds !== "object" || Array.isArray(seeds)) return ""
+    return Object.keys(seeds).sort().map(function (key) {
+      return key + "=" + secondsText(seeds[key]) + "s"
+    }).join("\n")
+  }
+
+  // A value in ms. A number from the logged JSON is ms; a number a person
+  // types is seconds, unless it says ms. Each format keeps the unit its
+  // source uses, so neither has to be converted by hand.
+  function valueMs(value, bareIsMs) {
+    if (typeof value === "number") {
+      if (!Number.isFinite(value) || value <= 0) return 0
+      return Math.round(bareIsMs ? value : value * 1000)
+    }
+    var s = String(value || "").trim().toLowerCase()
+    var mult = bareIsMs ? 1 : 1000
+    if (s.slice(-2) === "ms") {
+      s = s.slice(0, -2)
+      mult = 1
+    } else if (s.slice(-1) === "s") {
+      s = s.slice(0, -1)
+      mult = 1000
+    }
+    var n = Number(s)
+    return Number.isFinite(n) && n > 0 ? Math.round(n * mult) : 0
+  }
+
+  // Either the whole "latency-aware seeds: {...}" line the plugin logs, or
+  // one provider=3.2s per line.
   function textToSeeds(text) {
+    var s = String(text || "").trim()
+    if (!s) return {}
     var out = {}
-    String(text || "").split("\n").forEach(function (line) {
-      var at = line.indexOf("=")
-      if (at < 0) return
-      var key = line.slice(0, at).trim()
-      var ms = Number(line.slice(at + 1).trim())
-      if (key && Number.isFinite(ms) && ms > 0) out[key] = ms
+    var at = s.indexOf("{")
+    if (at >= 0) {
+      var pasted = null
+      try { pasted = JSON.parse(s.slice(at)) } catch (e) { pasted = null }
+      if (pasted && typeof pasted === "object" && !Array.isArray(pasted)) {
+        Object.keys(pasted).forEach(function (key) {
+          var ms = valueMs(pasted[key], true)
+          if (key && ms) out[key] = ms
+        })
+        return out
+      }
+    }
+    s.split("\n").forEach(function (line) {
+      var i = line.indexOf("=")
+      if (i < 0) return
+      var key = line.slice(0, i).trim()
+      var ms = valueMs(line.slice(i + 1), false)
+      if (key && ms) out[key] = ms
     })
     return out
   }
@@ -116,7 +160,12 @@
     next.slowMs = Math.round(positive(slowEl.value, DEFAULTS.slowMs) * 1000)
     next.ttlMs = Math.round(positive(ttlEl.value, DEFAULTS.ttlMin) * 60000)
     next.debug = debugEl.checked ? 1 : 0
-    var seeds = textToSeeds(seedsEl.value)
+    var seedsText = seedsEl.value.trim()
+    var seeds = textToSeeds(seedsText)
+    if (seedsText && !Object.keys(seeds).length) {
+      setMessage("Could not read the starting values; check the lines.", true)
+      return
+    }
     if (Object.keys(seeds).length) next.seeds = seeds
     else delete next.seeds
     saving = true

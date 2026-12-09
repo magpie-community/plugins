@@ -10,7 +10,7 @@
   <main class="shell">
     <header class="intro">
       <h1>Latency-Aware Pace</h1>
-      <p class="lede">Decides which account or key a group's request goes to first: among those that have been answering fast enough, the one whose allowance expires soonest.</p>
+      <p class="lede">Decides which account or key a group's request goes to first. It prefers the ones that have been answering fast; among those, the one whose allowance expires soonest goes first. A provider that has been slow lately is not disabled — it is tried only after the others.</p>
     </header>
 
     <form id="settings">
@@ -25,11 +25,12 @@
             <option value="strict">Strict: 1.5× the fastest, or over 8 s</option>
           </select>
         </label>
-        <p class="hint">This only fills the numbers below. Press Save to apply them.</p>
+        <p class="hint">Stricter means more providers count as slow sooner. This only fills the numbers below; press Save to apply.</p>
       </section>
 
       <section class="card" aria-labelledby="cutoffTitle">
         <h2 id="cutoffTitle">What counts as slow</h2>
+        <p class="hint">Two lines: a relative one (this many times the fastest, never below the floor) and an absolute one. Past either, a provider counts as slow and is tried last.</p>
         <div class="grid">
           <label class="field">
             <span>Slow at this many times the fastest</span>
@@ -61,11 +62,11 @@
         </div>
       </section>
 
-      <section class="card" aria-labelledby="seedsTitle">
-        <h2 id="seedsTitle">Starting values (optional)</h2>
-        <p class="hint">Used before a provider has been measured. One per line: provider=ms. The line the plugin logs every 15 minutes can be pasted as it is.</p>
-        <textarea id="seeds" rows="4" spellcheck="false" placeholder="trae-cn=3200&#10;loomy=7700"></textarea>
-      </section>
+      <details class="card advanced">
+        <summary>Starting values (optional, usually not needed)</summary>
+        <p class="hint">A fallback used before a provider has been measured. One per line as provider=3.2s, or paste the whole line the plugin logs every 15 minutes.</p>
+        <textarea id="seeds" rows="4" spellcheck="false" placeholder="trae-cn=3.2s&#10;loomy=7.7s"></textarea>
+      </details>
 
       <footer class="bar">
         <p id="message" role="status" aria-live="polite">Loading…</p>

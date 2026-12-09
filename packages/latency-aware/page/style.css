@@ -48,6 +48,16 @@ body {
   border-radius: 12px;
 }
 
+.card summary {
+  cursor: pointer;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.card summary + .hint {
+  margin-top: 10px;
+}
+
 .card h2 {
   margin: 0 0 10px;
   font-size: 15px;
