@@ -875,11 +875,11 @@ export class Bridge {
         t.resume(writer, messages, results)
         return writer.ready
       }
-      // Vibe has the old tool list for this process. Start over in this
-      // conversation with the new list and the supplied calls and results
-      // rendered as history.
-      if (t.conv.base !== base) continue
+      // Vibe has the old tool list for this process. Cancel this account's
+      // waiting turn and replay the supplied history with the new list.
+      if (t.conv.proc?.keyHash !== keyHash) continue
       t.cancel("the client changed the tool list")
+      if (t.conv.base !== base) continue
       picked = { conv: t.conv, from: null }
       break
     }

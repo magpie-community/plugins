@@ -468,6 +468,41 @@ test("a tool search continuation uses the expanded MCP tool list and replays the
   expect(ran.map((e) => e.tool)).toEqual(["workspace_lookup"])
 }, STARTS_MS)
 
+test("a tool search continuation with a changed system clears the old waiting turn", async () => {
+  const bridge = new Bridge({ findAcp: () => process.env.VIBE_ACP_PATH, vibeHome: path.join(tmp, "home-tool-search"), maxProcs: 1 })
+  try {
+    const schema = { type: "object", properties: { text: { type: "string" } } }
+    const search = { name: "tool_search", description: "Find tools", input_schema: schema }
+    const found = { name: "workspace.lookup", description: "Look up text", input_schema: schema }
+    const user = { role: "user", content: 'ON_REPLAY TOOL workspace.lookup {"text":"README"}\nTOOL tool_search {"text":"workspace tools"}' }
+    const options = { apiKey: "k" }
+    const body = { model: "mistral-medium-3.5", stream: true, system: "SYS-A", tools: [search], messages: [user] }
+    const first = await bridge.handle(body, options)
+    expect(first.status).toBe(200)
+    const searchCall = streamed(events(await first.text())).tools[0]
+    expect(searchCall.name).toBe(search.name)
+    const oldTurn = bridge.byToolUse.get(searchCall.id).turn
+    expect(oldTurn.waiting).toBe(true)
+
+    const next = await bridge.handle({ ...body, system: "SYS-B", tools: [search, found], messages: [
+      user,
+      { role: "assistant", content: [{ type: "tool_use", id: searchCall.id, name: searchCall.name, input: searchCall.input }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: searchCall.id, content: "Discovered workspace.lookup" }] },
+    ] }, options)
+    expect(next.status).toBe(200)
+    const out = streamed(events(await next.text()))
+    expect(oldTurn.waiting).toBe(false)
+    expect(bridge.byToolUse.has(searchCall.id)).toBe(false)
+    expect(oldTurn.conv.turn).toBeNull()
+    expect(oldTurn.conv.proc).toBeNull()
+    expect(out.stop).toBe("tool_use")
+    expect(out.tools).toEqual([expect.objectContaining({ name: found.name, input: { text: "README" } })])
+    expect(prompts().at(-1).text).toContain("SYS-B")
+  } finally {
+    bridge.close()
+  }
+}, STARTS_MS)
+
 // what a streamed response reported: its message_delta's usage
 const usageIn = (evs) => evs.find((e) => e.type === "message_delta").usage
 
