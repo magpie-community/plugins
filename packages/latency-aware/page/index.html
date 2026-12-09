@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Latency-Aware Pace</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="intro">
+      <h1>Latency-Aware Pace</h1>
+      <p class="lede">Settings for the latency-aware/pace routing: it orders a pool by quota pace among the seats it has measured fast enough, and sends the seats that went slow lately last.</p>
+    </header>
+
+    <form id="settings">
+      <section class="card" aria-labelledby="presetTitle">
+        <h2 id="presetTitle">Start from a preset</h2>
+        <label class="field">
+          <span>How strict to be about slowness</span>
+          <select id="preset">
+            <option value="">Choose one…</option>
+            <option value="relaxed">Relaxed: 3× the fastest, slow past 30 s</option>
+            <option value="balanced">Balanced: 2× the fastest, slow past 15 s</option>
+            <option value="strict">Strict: 1.5× the fastest, slow past 8 s</option>
+          </select>
+        </label>
+        <p class="hint">Picking one fills the numbers below. Nothing is saved until you press Save.</p>
+      </section>
+
+      <section class="card" aria-labelledby="cutoffTitle">
+        <h2 id="cutoffTitle">Cutoff</h2>
+        <div class="grid">
+          <label class="field">
+            <span>Slow when this many times slower than the fastest seat</span>
+            <input id="factor" type="number" min="1" step="0.1" inputmode="decimal">
+          </label>
+          <label class="field">
+            <span>Floor in seconds: below this nothing counts as slow</span>
+            <input id="minMs" type="number" min="0" step="0.1" inputmode="decimal">
+          </label>
+          <label class="field">
+            <span>Slow on its own above, in seconds</span>
+            <input id="slowMs" type="number" min="0" step="0.1" inputmode="decimal">
+          </label>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="samplesTitle">
+        <h2 id="samplesTitle">Samples</h2>
+        <div class="grid">
+          <label class="field">
+            <span>Keep a speed sample for, in minutes</span>
+            <input id="ttlMin" type="number" min="1" step="1" inputmode="numeric">
+          </label>
+          <label class="field check">
+            <input id="debug" type="checkbox">
+            <span>Log the order with each seat's median and group, once a second</span>
+          </label>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="seedsTitle">
+        <h2 id="seedsTitle">Seeds</h2>
+        <p class="hint">A fallback median per provider, used before that provider has a fresh sample. One per line as provider=ms. The plugin logs a line to copy every 15 minutes.</p>
+        <textarea id="seeds" rows="4" spellcheck="false" placeholder="trae-cn=3200&#10;loomy=7700"></textarea>
+      </section>
+
+      <footer class="bar">
+        <p id="message" role="status" aria-live="polite">Reading settings…</p>
+        <button id="save" type="submit" disabled>Save changes</button>
+      </footer>
+      <noscript><p class="error">JavaScript is required to change settings.</p></noscript>
+    </form>
+  </main>
+
+  <script src="_magpie/bridge.js"></script>
+  <script src="i18n.js"></script>
+  <script src="app.js" defer></script>
+</body>
+</html>

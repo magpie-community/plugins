@@ -43,6 +43,13 @@ on a slow seat is moved by an affinity setting, not by this plugin.
 - a speed difference that comes from the models in the group rather than the channels: split the
   group.
 
+## Panel
+
+The package adds a page to magpie's sidebar, under Plugins: **Latency-Aware Pace**. It edits the same
+options through magpie's page bridge, with three presets that fill the cutoff fields, a debug switch,
+and a seeds box (one `provider=ms` per line). It follows the host language. The JSON editor in the
+plugin row still works and edits the same object.
+
 ## Options
 
 ```json
@@ -96,7 +103,7 @@ bun test packages/latency-aware
 ```
 
 `strategies.json` holds the order cases and runs through the community's `checkStrategies()`;
-`latency-aware.test.mjs` covers the samples, seat keys, seeds and boundaries.
+`latency-aware.test.mjs` covers the samples, seat keys, seeds and boundaries, and `latency-aware.page.test.mjs` runs the panel against a stand-in for the page bridge.
 
 ## 中文
 
@@ -133,6 +140,12 @@ magpie 的 affinity 会把会话留在回答过它的 key 或账号上，这样�
 - 各座位速度差不多但额度差很多：用 `pace` 更贴合意图，速度分组只会打乱额度顺序；
 - 要固定比例分发：用 `weight`；
 - 速度差异来自组里的模型而不是通道：应该拆组。
+
+### 面板
+
+包在 magpie 侧栏的 Plugins 下加了一页：延迟感知额度路由。它通过 magpie 的页面桥接编辑同一份选项，提供三个
+预设（宽松/均衡/严格，用来填入门槛数字）、一个 debug 开关，以及一个 seeds 输入框（每行 `provider=ms`）。
+界面跟随宿主语言。插件行里的 JSON 编辑器照常可用，改的是同一个对象。
 
 ### 选项
 

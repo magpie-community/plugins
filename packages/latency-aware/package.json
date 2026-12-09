@@ -1,10 +1,13 @@
 {
   "name": "@magpie-community/middleware-latency-aware",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Latency-aware pace routing for magpie's gateway: the allowance that would be lost at a reset is spent on the seats measured fast, and the seats that went slow lately are kept out of the request's way",
   "type": "module",
   "files": [
     "latency-aware.gateway.js",
+    "page/*.html",
+    "page/*.js",
+    "page/*.css",
     "README.md"
   ],
   "keywords": [
@@ -27,6 +30,13 @@
   "magpie": {
     "gateway": "./latency-aware.gateway.js",
     "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0Ij48dGl0bGU+bGF0ZW5jeS1hd2FyZSBwYWNlPC90aXRsZT48Y2lyY2xlIGN4PSIzMiIgY3k9IjMyIiByPSIyNSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMmY2ZmVkIiBzdHJva2Utb3BhY2l0eT0iLjI4IiBzdHJva2Utd2lkdGg9IjYiLz48cGF0aCBkPSJNMzIgN2EyNSAyNSAwIDAgMSAyNC42IDE5LjkiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzJmNmZlZCIgc3Ryb2tlLXdpZHRoPSI2IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48cGF0aCBkPSJNMzIgMzIgNDUgMTUuNSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMmY2ZmVkIiBzdHJva2Utd2lkdGg9IjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjxjaXJjbGUgY3g9IjMyIiBjeT0iMzIiIHI9IjQiIGZpbGw9IiMyZjZmZWQiLz48L3N2Zz4=",
+    "page": {
+      "title": "Latency-Aware Pace",
+      "titles": {
+        "zh": "延迟感知额度路由"
+      },
+      "file": "page/index.html"
+    },
     "options": {
       "factor": 2,
       "minMs": 5000,
