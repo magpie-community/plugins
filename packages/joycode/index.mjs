@@ -669,7 +669,8 @@ function normalizeResponsesSse(source) {
       return
     }
 
-    const type = payload?.type || eventName
+    // A name on its own says nothing about the response: only data can end it.
+    const type = payload?.type || (data.length ? eventName : '')
     if (type === 'response.completed') {
       const output = payload?.response?.output ?? payload?.output
       if (!sawOutput && !hasValidOutput(output)) {
@@ -726,6 +727,13 @@ function normalizeResponsesSse(source) {
     flush(controller) {
       pending += decoder.decode()
       if (pending) processLine(pending, controller)
+      // A wrapped event name still held here never got its data: the stream was cut
+      // between the two. Leave the name out, so the error below ends the stream; what
+      // was written before it ended with its own blank line.
+      if (frameLines.length === 1 && frameLines[0].unwrappedEvent) {
+        frameLines = []
+        atEventBoundary = true
+      }
       if (frameLines.length) processFrame(controller, false)
       if (!terminalSeen) {
         emitError(controller, {

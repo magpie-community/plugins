@@ -603,6 +603,36 @@ test('Responses reports incomplete_response when EOF has no terminal event', asy
   assert.equal(events.at(-1).code, 'incomplete_response')
 })
 
+{
+  for (const [label, marker] of [
+    ['a terminal', 'data: event: response.completed\n\n'],
+    ['a non-terminal', 'data: event: response.output_item.added\n\n'],
+  ]) {
+    test(`Responses reports incomplete_response when the stream is cut after ${label} wrapped event name`, async t => {
+      const upstreamText = [
+        'data: event: response.created\n\n',
+        'data: data: {"type":"response.created","sequence_number":0}\n\n',
+        'data: event: response.output_text.delta\n\n',
+        'data: data: {"type":"response.output_text.delta","delta":"OK"}\n\n',
+        marker,
+      ].join('')
+      const r = await request(t, new Response(upstreamText, {
+        headers: { 'content-type': 'text/event-stream' },
+      }), {
+        input: 'https://api-ai.jd.com/v1/responses',
+        payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+      })
+      const body = await r.text()
+      const frames = body.split('\n\n').filter(frame => frame.trim())
+      assert.deepEqual(frames.map(frame => frame.split('\n')), [
+        ['event: response.created', 'data: {"type":"response.created","sequence_number":0}'],
+        ['event: response.output_text.delta', 'data: {"type":"response.output_text.delta","delta":"OK"}'],
+        ['data: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}'],
+      ])
+    })
+  }
+}
+
 test('Responses preserves standard CRLF events byte for byte', async t => {
   const upstreamText = 'event: response.incomplete\r\ndata: {"type":"response.incomplete","response":{"status":"incomplete","output":[]}}\r\n\r\n'
   const r = await request(t, new Response(chunks([upstreamText.slice(0, 19), upstreamText.slice(19)]), {
