@@ -348,14 +348,23 @@ async function videoContent(request, siteId, id, signal) {
   const node = str(result?.node_id ?? result?.success_items?.[0]?.node_id)
   if (!node) throw new Error("MiniMax video returned no node_id")
   const url = await assetUrl(request, siteId, node, signal)
+  return download(url, "video", (t) => t || "video/mp4", signal)
+}
+
+// download answers an asset's bytes from MiniMax's CDN. Only its type and
+// disposition are passed on: the CDN's cookies and the rest are MiniMax's,
+// not the caller's, and fetch has already decoded the body, so an encoding
+// or length passed on would have the client decode it again, or expect the
+// encoded length. typeOf(cdnType) is the type answered.
+async function download(url, what, typeOf, signal) {
+  if (!/^https:\/\//i.test(url)) throw new Error("MiniMax " + what + " download: the asset URL is not HTTPS")
   const res = await _native.fetch(url, { signal, redirect: "follow" })
-  if (!res.ok) throw new Error("MiniMax video download: HTTP " + res.status)
-  const headers = new Headers(res.headers)
-  // fetch has already decoded the body: passing these on would have the
-  // client decode it again, or expect the encoded length
-  headers.delete("content-encoding")
-  headers.delete("content-length")
-  if (!headers.get("content-type")) headers.set("content-type", "video/mp4")
+  if (!res.ok) throw new Error("MiniMax " + what + " download: HTTP " + res.status)
+  const headers = new Headers()
+  const cdnType = (res.headers.get("content-type") ?? "").trim()
+  headers.set("content-type", typeOf(cdnType.toLowerCase().startsWith("application/octet-stream") ? "" : cdnType) || "application/octet-stream")
+  const disposition = res.headers.get("content-disposition")
+  if (disposition) headers.set("content-disposition", disposition)
   return new Response(res.body, { status: 200, headers })
 }
 
