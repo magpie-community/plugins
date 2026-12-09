@@ -28,6 +28,16 @@ const given = (value) => value !== undefined && value !== null && value !== ""
 const fail = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra })
 const abortReason = (signal) => signal.reason ?? new Error("The operation was aborted")
 
+// workspaceHeaders names the workspace a request is billed to, as Open
+// Design's own clients do: the console sends x-vela-workspace-id on every
+// workspace's call, and the vela CLI X-Open-Design-Workspace-Id beside it.
+// An account signed in with no workspace chosen sends neither, and its
+// requests go to the account's own default, as they always did.
+export function workspaceHeaders(workspace) {
+  const id = text(workspace?.id ?? workspace)
+  return id ? { "x-vela-workspace-id": id, "X-Open-Design-Workspace-Id": id } : {}
+}
+
 export function json(body, status = 200, headers = {}) {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } })
 }
@@ -318,7 +328,7 @@ async function videoInput(body, headers) {
 // "manual" and follow at most MAX_REDIRECTS hops, keeping the key only when
 // the next URL is still https://amr-link.open-design.ai. A cross-origin
 // https hop is followed without the key; anything that is not https is refused.
-function transport({ key, fetch, signal }) {
+function transport({ key, fetch, signal, workspace }) {
   return async (verb, target, { body, contentType, label, idempotencyKey, accept = "application/json", redirect = "follow", auth = true } = {}) => {
     let url = /^https:\/\//i.test(target) ? target : MEDIA + target
     const headers = { accept }
@@ -331,7 +341,11 @@ function transport({ key, fetch, signal }) {
 
     const once = async (nextUrl) => {
       const hopHeaders = { ...headers }
-      if (auth && new URL(nextUrl).origin === ORIGIN) hopHeaders.authorization = `Bearer ${key}`
+      if (auth && new URL(nextUrl).origin === ORIGIN) {
+        hopHeaders.authorization = `Bearer ${key}`
+        // the workspace an account was signed in to bills the task
+        Object.assign(hopHeaders, workspaceHeaders(workspace))
+      }
       try {
         return await fetch(nextUrl, { method: verb, headers: hopHeaders, body: data, signal, redirect: "manual" })
       } catch (error) {
@@ -550,11 +564,11 @@ async function readVideo(id, send, content) {
 // handleVideoFetch answers magpie's OpenAI-shaped videos API (POST /videos,
 // GET /videos/{id}, GET /videos/{id}/content) from Open Design's media task
 // API, or returns null for any other request.
-export async function handleVideoFetch(url, { method = "GET", body, headers, signal } = {}, { key, fetch = globalThis.fetch, idempotencyKey = randomUUID(), retryDelay = 1000 } = {}) {
+export async function handleVideoFetch(url, { method = "GET", body, headers, signal } = {}, { key, fetch = globalThis.fetch, idempotencyKey = randomUUID(), retryDelay = 1000, workspace } = {}) {
   const route = videoPath(url)
   if (!route) return null
   if (signal?.aborted) throw abortReason(signal)
-  const send = transport({ key, fetch, signal })
+  const send = transport({ key, fetch, signal, workspace })
   const verb = String(method).toUpperCase()
   try {
     if (route.kind === "create") {

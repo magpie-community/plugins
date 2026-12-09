@@ -446,7 +446,7 @@ test("the plugin declares the provider and answers its methods", async () => {
     rate: "x0.27",
   })
   expect(hooks.auth.provider).toBe("opendesign")
-  expect(hooks.auth.methods.map((m) => m.type)).toEqual(["oauth", "api"])
+  expect(hooks.auth.methods.map((m) => m.type)).toEqual(["oauth", "api", "oauth"])
   expect(hooks.provider.id).toBe("opendesign")
 })
 

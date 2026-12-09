@@ -34,7 +34,7 @@ import {
   IMAGE_MODELS,
   learnImageCatalog,
 } from "./image.mjs"
-import { handleVideoFetch, videoConfigModels, videoModels, videoPath, withFallbackVideos } from "./video.mjs"
+import { handleVideoFetch, videoConfigModels, videoModels, videoPath, withFallbackVideos, workspaceHeaders } from "./video.mjs"
 
 const ID = "opendesign"
 const CONTROL = "https://amr-api.open-design.ai"
@@ -165,7 +165,7 @@ async function billingLineGone(input, init = {}) {
   return bare === body ? undefined : JSON.stringify(bare)
 }
 
-const signFor = (key) => async (input, init = {}) => {
+const signFor = (key, workspace = "") => async (input, init = {}) => {
   const req = input instanceof Request ? input : null
   const url = req ? req.url : String(input)
   if (videoPath(url)) {
@@ -178,7 +178,7 @@ const signFor = (key) => async (input, init = {}) => {
       body,
       headers: init.headers ?? req?.headers,
       signal,
-    }, { key, idempotencyKey: new Headers(init.headers ?? req?.headers).get("idempotency-key") ?? undefined })
+    }, { key, workspace, idempotencyKey: new Headers(init.headers ?? req?.headers).get("idempotency-key") ?? undefined })
     if (media) return media
   }
   if (imagePath(url)) {
@@ -191,7 +191,7 @@ const signFor = (key) => async (input, init = {}) => {
       body,
       headers: init.headers ?? req?.headers,
       signal,
-    }, { key, idempotencyKey: new Headers(init.headers ?? req?.headers).get("idempotency-key") ?? undefined })
+    }, { key, workspace, idempotencyKey: new Headers(init.headers ?? req?.headers).get("idempotency-key") ?? undefined })
     if (media) return media
   }
   const h = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined))
@@ -207,6 +207,9 @@ const signFor = (key) => async (input, init = {}) => {
     h.delete("x-api-key")
     h.set("authorization", `Bearer ${key}`)
   }
+  // an account signed in to a chosen workspace is billed there; one signed in
+  // with none sends whatever the caller sent, as before
+  for (const [name, value] of Object.entries(workspaceHeaders(workspace))) h.set(name, value)
   // a model's request without Claude Code's billing line (billingLineGone)
   const body = await billingLineGone(input, init)
   if (body !== undefined) h.delete("content-length")
@@ -346,6 +349,41 @@ function authOf(user, keys = {}) {
   }
 }
 
+// pinOf is the workspace an account was signed in to, "" for an account
+// that goes to its default one.
+const pinOf = (a) => text(a?.workspace?.id)
+
+// pinned is a sign-in kept for one workspace of the account (#2259): an
+// account with plans in several workspaces signs in once per workspace, and
+// each is an account of its own, named by the workspace beside the email, so
+// magpie keeps them apart and can switch between them.
+function pinned(auth, ws) {
+  const who = text(auth.email) || text(auth.uid)
+  return { ...auth, workspace: { id: ws.id, name: ws.name }, ...(who && { accountId: `${who} · ${ws.name || ws.id}` }) }
+}
+
+// chooseWorkspace finds the workspace a sign-in asked for among the
+// account's own, by ID or by name, with case and spaces at the ends not
+// counting. A name two workspaces share, or one the account doesn't have,
+// says which there are, so the next try can name one.
+async function chooseWorkspace(controlKey, wanted, { signal } = {}) {
+  const r = await api(CONTROL, "/api/v1/workspaces", { key: controlKey, signal })
+  if (!r.ok) throw new Error(`Open Design sign-in: the workspaces read answered ${r.status} (${said(r.body, "no reading")})`)
+  if (!Array.isArray(r.body?.items)) throw new Error("Open Design sign-in: the workspaces list answered a shape this plugin does not know")
+  const all = r.body.items
+    .map((w) => ({ id: text(w?.workspaceId), name: text(w?.workspaceName) }))
+    .filter((w) => w.id)
+  const want = text(wanted).toLowerCase()
+  const byId = all.filter((w) => w.id.toLowerCase() === want)
+  const found = byId.length ? byId : all.filter((w) => w.name.toLowerCase() === want)
+  if (found.length === 1) return found[0]
+  const list = all.map((w) => (w.name ? `${w.name} (${w.id})` : w.id)).join(", ") || "none"
+  if (found.length > 1) {
+    throw new Error(`Open Design sign-in: more than one workspace is called "${text(wanted)}"; sign in again with its ID: ${list} · 有多个工作区叫这个名字，请用工作区 ID 重新登录：${list}`)
+  }
+  throw new Error(`Open Design sign-in: this account has no workspace "${text(wanted)}". Its workspaces: ${list} · 这个账号没有这个工作区，它的工作区有：${list}`)
+}
+
 // ---- HTTP --------------------------------------------------------------------
 
 async function readJSON(res) {
@@ -398,8 +436,8 @@ function said(body, fallback) {
 
 const MAX_BODY = 1 << 20
 
-async function api(base, path, { key, body, method = "GET", signal } = {}) {
-  const headers = { accept: "application/json", "user-agent": SOURCE }
+async function api(base, path, { key, body, method = "GET", signal, workspace = "" } = {}) {
+  const headers = { accept: "application/json", "user-agent": SOURCE, ...workspaceHeaders(workspace) }
   if (key) headers.authorization = "Bearer " + key
   if (body !== undefined) headers["content-type"] = "application/json"
   const res = await fetch(base + path, {
@@ -474,15 +512,40 @@ async function waitForDevice(d, { signal, sleep: nap = sleep } = {}) {
   }
 }
 
+// deviceSignIn is the account sign-in, for the account's default workspace
+// or, when one is named, for that one (pinned).
+async function deviceSignIn(wanted = "", { start = startDevice, wait = waitForDevice } = {}) {
+  const d = await start()
+  return {
+    url: d.url,
+    instructions: d.userCode
+      ? `Approve the CLI sign-in on the page that opens (code ${d.userCode}). It finishes here by itself.`
+      : "Approve the CLI sign-in on the page that opens. It finishes here by itself.",
+    method: "auto",
+    async callback() {
+      try {
+        const auth = await wait(d)
+        if (!wanted) return auth
+        return pinned(auth, await chooseWorkspace(auth.control, wanted))
+      } catch (e) {
+        return { type: "failed", error: scrub(String(e?.message ?? e)) }
+      }
+    },
+  }
+}
+
 // ---- shaping the readings ----------------------------------------------------
 
 // The workspace whose allowance is shown; a personal account has one.
 // `selected` chooses the workspace the console's reset page acts on
 // (`workspaceId`); the default keeps the app's active workspace for the
 // allowance read (`activeWorkspaceId`), as it did before reset cards used it.
-async function workspaceOf(controlKey, { signal, selected = false } = {}) {
-  const r = await api(CONTROL, "/api/v1/workspaces/current", { key: controlKey, signal })
+// An account signed in to a chosen workspace (pin) reads and acts on that
+// one, whichever the console has selected.
+async function workspaceOf(controlKey, { signal, selected = false, pin = "" } = {}) {
+  const r = await api(CONTROL, "/api/v1/workspaces/current", { key: controlKey, signal, workspace: pin })
   if (!r.ok) throw new Error(`the workspaces read answered ${r.status} (${said(r.body, "unauthorized")})`)
+  if (pin) return { id: pin, activeId: pin, selectedId: pin, tier: text(r.body?.personalMembershipTier) }
   const active = text(r.body?.activeWorkspaceId)
   const chosen = text(r.body?.workspaceId)
   const id = selected ? (chosen || active) : (active || chosen)
@@ -1271,13 +1334,15 @@ export const OpenDesignAuthPlugin = async (input) => {
 
   // the account's workspace, one read for a while; `id` is the active one
   // (billing), `selectedId` the one the reset page acts on
+  // (pin: the workspace an account was signed in to, which is both)
   const workspaces = new Map()
-  const workspace = async (controlKey) => {
-    const had = workspaces.get(controlKey)
+  const cacheKey = (controlKey, pin) => `${controlKey}\0${pin}`
+  const workspace = async (controlKey, pin = "") => {
+    const had = workspaces.get(cacheKey(controlKey, pin))
     if (had && Date.now() - had.at < 10 * 60_000) return had
-    const { activeId, selectedId, tier } = await workspaceOf(controlKey)
+    const { activeId, selectedId, tier } = await workspaceOf(controlKey, { pin })
     const row = { id: activeId || selectedId, selectedId: selectedId || activeId, tier, at: Date.now() }
-    workspaces.set(controlKey, row)
+    workspaces.set(cacheKey(controlKey, pin), row)
     return row
   }
 
@@ -1294,7 +1359,8 @@ export const OpenDesignAuthPlugin = async (input) => {
     }
     const signal = AbortSignal.timeout(30_000)
     try {
-      const ws = await workspace(controlKey)
+      const pin = pinOf(a)
+      const ws = await workspace(controlKey, pin)
       const id = ws.id
       const preflight = await api(CONTROL, `/api/v1/workspaces/${encodeURIComponent(id)}/billing/preflight`, { key: controlKey, signal })
       if (preflight.status === 401 || preflight.status === 403) {
@@ -1303,7 +1369,7 @@ export const OpenDesignAuthPlugin = async (input) => {
       if (!preflight.ok) throw new Error(`the Design Plan read answered ${preflight.status} (${said(preflight.body, "no reading")}) · 读取 Design Plan 额度失败（${preflight.status}）`)
       // the summary takes a timeZone, but nothing read here depends on it
       // (only its own updatedAt and usageCount do), so none is sent
-      const summary = await api(CONTROL, "/api/v1/billing/summary", { key: controlKey, signal })
+      const summary = await api(CONTROL, "/api/v1/billing/summary", { key: controlKey, signal, workspace: pin })
       const plan = preflight.body?.codingPlan ?? null
       // preflight's `funding` (coding_plan, wallet or gateway in Open
       // Design's own client) is not passed on: it forecasts what would pay
@@ -1315,7 +1381,7 @@ export const OpenDesignAuthPlugin = async (input) => {
       // rather than a guess (plugins#2221).
       const out = {
         plan: thePlan(summary.ok ? summary.body : null, ""),
-        user: text(a?.email) || text(a?.accountId),
+        user: pin ? text(a?.accountId) || text(a?.email) : text(a?.email) || text(a?.accountId),
         balance: money(preflight.body?.balanceUsd ?? (summary.ok ? summary.body?.balanceUsd : "")),
         windows: allowances(plan),
         signIn: "kept",
@@ -1411,7 +1477,7 @@ export const OpenDesignAuthPlugin = async (input) => {
     // the whole click so the click that shares this promise gets it too. A
     // message with no key-shaped run is rethrown as it is, so nothing else
     // changes shape.
-    const run = spend(controlKey, ids, { signal, settleOnly, expectedId }).catch((e) => {
+    const run = spend(controlKey, ids, { signal, settleOnly, expectedId, pin: pinOf(a) }).catch((e) => {
       const m = String(e?.message ?? e)
       throw KEY_SHAPED.test(m) ? new Error(scrub(m)) : e
     })
@@ -1443,7 +1509,7 @@ export const OpenDesignAuthPlugin = async (input) => {
   //
   // The record goes to disk before the POST, so a host that never sees the
   // answer can still learn what became of that operation afterwards.
-  const spend = async (controlKey, ids, { signal, settleOnly = false, expectedId = "" } = {}) => {
+  const spend = async (controlKey, ids, { signal, settleOnly = false, expectedId = "", pin = "" } = {}) => {
     const budget = AbortSignal.timeout(ACTION_BUDGET)
     // where `any` is missing the caller's cancel counts for more than the
     // budget: a click the user stopped must stop, even at the cost of the
@@ -1534,10 +1600,10 @@ export const OpenDesignAuthPlugin = async (input) => {
       // is only this spend's if the workspace matches. The fresh read also
       // refreshes the cache, so a reading after a refusal names this workspace
       // and the next click can match.
-      const fresh = carried ? null : await workspaceOf(controlKey, { signal: bound, selected: true })
+      const fresh = carried ? null : await workspaceOf(controlKey, { signal: bound, selected: true, pin })
       const workspaceId = carried?.workspaceId || fresh.id
       if (fresh) {
-        workspaces.set(controlKey, {
+        workspaces.set(cacheKey(controlKey, pin), {
           id: fresh.activeId || fresh.selectedId,
           selectedId: fresh.selectedId || fresh.activeId,
           tier: fresh.tier,
@@ -1649,9 +1715,11 @@ export const OpenDesignAuthPlugin = async (input) => {
       async models(provider, { auth } = {}) {
         const key = runtimeKeyOf(auth)
         if (!key) return provider.models
+        // a workspace's plan decides its models, so a chosen one is named
+        const workspace = pinOf(auth)
         const [r, media] = await Promise.all([
-          api(LINK, "/models", { key }),
-          api(MEDIA, "/models", { key }).catch(() => ({ ok: false, status: 0, body: null })),
+          api(LINK, "/models", { key, workspace }),
+          api(MEDIA, "/models", { key, workspace }).catch(() => ({ ok: false, status: 0, body: null })),
         ])
         if (r.status === 401 || r.status === 403) {
           throw Object.assign(new Error(`Open Design refused the account's key (${said(r.body, "unauthorized")}) — sign in again`), { signIn: "expired" })
@@ -1697,31 +1765,16 @@ export const OpenDesignAuthPlugin = async (input) => {
       usage,
       action,
       loader: async (getAuth) => {
-        const key = runtimeKeyOf(await getAuth().catch(() => null))
+        const a = await getAuth().catch(() => null)
+        const key = runtimeKeyOf(a)
         if (!key) return {}
-        return { baseURL: LINK, apiKey: key, fetch: signFor(key) }
+        return { baseURL: LINK, apiKey: key, fetch: signFor(key, pinOf(a)) }
       },
       methods: [
         {
           type: "oauth",
           label: "Open Design account",
-          async authorize() {
-            const d = await startDevice()
-            return {
-              url: d.url,
-              instructions: d.userCode
-                ? `Approve the CLI sign-in on the page that opens (code ${d.userCode}). It finishes here by itself.`
-                : "Approve the CLI sign-in on the page that opens. It finishes here by itself.",
-              method: "auto",
-              async callback() {
-                try {
-                  return await waitForDevice(d)
-                } catch (e) {
-                  return { type: "failed", error: e?.message ?? String(e) }
-                }
-              },
-            }
-          },
+          authorize: () => deviceSignIn(),
         },
         {
           // magpie's own key prompt: the key it saves is taken as it is, so
@@ -1730,6 +1783,25 @@ export const OpenDesignAuthPlugin = async (input) => {
           label: "Open Design API key",
           placeholder: "sk-amr-…",
         },
+        {
+          // an account with plans in more than one workspace (#2259): each
+          // workspace is signed in to as an account of its own. Last, so the
+          // usual sign-in stays the first and asks nothing.
+          type: "oauth",
+          label: "Open Design account, another workspace",
+          labels: { zh: "Open Design 账号，指定工作区", "zh-TW": "Open Design 帳號，指定工作區", ja: "Open Design アカウント（ワークスペースを指定）" },
+          prompts: [
+            {
+              type: "text",
+              key: "workspace",
+              message: "Workspace name or ID",
+              messages: { zh: "工作区名称或 ID", "zh-TW": "工作區名稱或 ID", ja: "ワークスペース名または ID" },
+              placeholder: "My Team",
+              validate: (v) => (text(v) ? undefined : "Name a workspace · 请填写工作区"),
+            },
+          ],
+          authorize: (inputs) => deviceSignIn(text(inputs?.workspace)),
+        },
       ],
     },
   }
@@ -1737,4 +1809,4 @@ export const OpenDesignAuthPlugin = async (input) => {
 
 // _internal is what the tests read through; magpie calls every exported
 // function as a plugin, so only the plugin itself is exported bare.
-export const _internal = { accountIdsOf, authOf, signFor, plainThinkingSse, allowances, cardToSpend, cardsOf, clearedMessage, controlKeyOf, creditCount, credits, giveBack, lockIsLive, modelsOf, money, readOperation, rateOf, runtimeKeyOf, said, scrub, spendCard, startDevice, thePlan, usedBy, usedPercent, waitForDevice, windowName, when, workspaceOf }
+export const _internal = { accountIdsOf, authOf, chooseWorkspace, deviceSignIn, pinOf, pinned, signFor, plainThinkingSse, allowances, cardToSpend, cardsOf, clearedMessage, controlKeyOf, creditCount, credits, giveBack, lockIsLive, modelsOf, money, readOperation, rateOf, runtimeKeyOf, said, scrub, spendCard, startDevice, thePlan, usedBy, usedPercent, waitForDevice, windowName, when, workspaceOf }
