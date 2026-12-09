@@ -93,10 +93,8 @@ test("fills the fields from the options the routing has now", async () => {
     },
   })
   expect(nodes.factor.value).toBe("3")
-  expect(nodes.minMs.value).toBe("5")
   expect(nodes.slowMs.value).toBe("20")
   expect(nodes.ttlMin.value).toBe("30")
-  expect(nodes.debug.checked).toBe(true)
   expect(nodes.seeds.value).toBe("loomy=7.7s\ntrae-cn=3.2s")
   expect(nodes.save.disabled).toBe(true)
 })
@@ -139,18 +137,17 @@ test("the page manifest points at files that exist", () => {
   expect(pkg.files).toContain("page/*.svg")
 })
 
-test("a preset fills the three cutoff fields and saves only when asked", async () => {
+test("a preset fills the two cutoff fields and saves only when asked", async () => {
   const { nodes, writes, chips } = await boot({ current: {} })
   const strict = chips.find((chip) => chip.getAttribute("data-preset") === "strict")
   strict.dispatch("click")
-  expect([nodes.factor.value, nodes.minMs.value, nodes.slowMs.value]).toEqual(["1.5", "3", "8"])
+  expect([nodes.factor.value, nodes.slowMs.value]).toEqual(["1.5", "8"])
   expect(strict.getAttribute("aria-pressed")).toBe("true")
   expect(writes).toHaveLength(0)
   expect(nodes.save.disabled).toBe(false)
   nodes.save.dispatch("click")
   await settle()
   expect(writes[0].factor).toBe(1.5)
-  expect(writes[0].minMs).toBe(3000)
   expect(writes[0].slowMs).toBe(8000)
   nodes.factor.value = "2"
   nodes.factor.dispatch("input")

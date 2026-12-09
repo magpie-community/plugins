@@ -7,10 +7,8 @@
 
   var form = byId("settings")
   var factorEl = byId("factor")
-  var minEl = byId("minMs")
   var slowEl = byId("slowMs")
   var ttlEl = byId("ttlMin")
-  var debugEl = byId("debug")
   var seedsEl = byId("seeds")
   var exampleEl = byId("example")
   var saveButton = byId("save")
@@ -105,10 +103,8 @@
   function state() {
     return JSON.stringify({
       factor: factorEl.value,
-      minMs: minEl.value,
       slowMs: slowEl.value,
       ttlMin: ttlEl.value,
-      debug: debugEl.checked,
       seeds: seedsEl.value.trim(),
     })
   }
@@ -117,12 +113,14 @@
 
   function trim(value) { return String(Math.round(value * 10) / 10) }
 
-  // Turns the three numbers into one sentence, so the fields read back as
-  // the rule they make. 3 s is stated as the example baseline, not a default.
+  // Turns the fields into one sentence. The floor the routing carries (5 s,
+  // not shown here) keeps a fast pool from splitting over a few hundred ms;
+  // the earlier line of the two is the one that counts.
   function renderExample() {
     var factor = positive(factorEl.value, DEFAULTS.factor)
-    var floor = positive(minEl.value, DEFAULTS.minMs)
-    var cutoff = Math.max(floor, factor * 3)
+    var slow = positive(slowEl.value, DEFAULTS.slowMs)
+    var floor = positive(current.minMs, DEFAULTS.minMs * 1000) / 1000
+    var cutoff = Math.min(Math.max(floor, factor * 3), slow)
     exampleEl.textContent = t("With the fastest at 3 s, anything above {n} s counts as slow.").replace("{n}", trim(cutoff))
   }
 
@@ -140,10 +138,8 @@
   function fill(options) {
     current = options && typeof options === "object" ? options : {}
     factorEl.value = String(positive(current.factor, DEFAULTS.factor))
-    minEl.value = asSeconds(current.minMs, DEFAULTS.minMs)
     slowEl.value = asSeconds(current.slowMs, DEFAULTS.slowMs)
     ttlEl.value = String(positive(current.ttlMs, DEFAULTS.ttlMin * 60000) / 60000)
-    debugEl.checked = Boolean(current.debug)
     seedsEl.value = seedsToText(current.seeds)
     renderExample()
     markPreset()
@@ -155,11 +151,10 @@
   // preset, so the segmented control reads back what the form holds.
   function markPreset() {
     var factor = positive(factorEl.value, DEFAULTS.factor)
-    var floor = positive(minEl.value, DEFAULTS.minMs)
     var slow = positive(slowEl.value, DEFAULTS.slowMs)
     for (var i = 0; i < chips.length; i++) {
       var preset = PRESETS[chips[i].getAttribute("data-preset")]
-      var on = !!preset && positive(factor, -1) === preset.factor && floor === preset.minMs && slow === preset.slowMs
+      var on = !!preset && factor === preset.factor && slow === preset.slowMs
       chips[i].setAttribute("aria-pressed", on ? "true" : "false")
     }
   }
@@ -168,7 +163,6 @@
     var preset = PRESETS[chip.getAttribute("data-preset")]
     if (!preset) return
     factorEl.value = String(preset.factor)
-    minEl.value = String(preset.minMs)
     slowEl.value = String(preset.slowMs)
     renderExample()
     markPreset()
@@ -181,10 +175,8 @@
     if (!loaded || saving) return
     var next = Object.assign({}, current)
     next.factor = positive(factorEl.value, DEFAULTS.factor)
-    next.minMs = Math.round(positive(minEl.value, DEFAULTS.minMs) * 1000)
     next.slowMs = Math.round(positive(slowEl.value, DEFAULTS.slowMs) * 1000)
     next.ttlMs = Math.round(positive(ttlEl.value, DEFAULTS.ttlMin) * 60000)
-    next.debug = debugEl.checked ? 1 : 0
     var seedsText = seedsEl.value.trim()
     var seeds = textToSeeds(seedsText)
     if (seedsText && !Object.keys(seeds).length) {
@@ -219,17 +211,13 @@
     })(chips[c])
   }
 
-  ;[factorEl, minEl, slowEl, ttlEl, seedsEl].forEach(function (el) {
+  ;[factorEl, slowEl, ttlEl, seedsEl].forEach(function (el) {
     el.addEventListener("input", function () {
       renderExample()
       markPreset()
       setMessage("")
       update()
     })
-  })
-  debugEl.addEventListener("change", function () {
-    setMessage("")
-    update()
   })
 
   if (i18n) i18n.onChange(function () {

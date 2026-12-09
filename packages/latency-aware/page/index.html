@@ -35,17 +35,13 @@
       <div class="row">
         <div class="row-label">
           <h2>What counts as slow</h2>
-          <p>Two lines: a relative one (this many times the fastest, never below the floor) and an absolute one. Past either, a provider counts as slow and is tried last.</p>
+          <p>Either line does it: a relative one (this many times the fastest) and an absolute one. Past either, a provider is tried last.</p>
         </div>
         <div class="row-body">
           <div class="fields">
             <label class="field">
               <span>Times the fastest</span>
               <input id="factor" type="number" min="1" step="0.1" inputmode="decimal">
-            </label>
-            <label class="field">
-              <span>Never below (s)</span>
-              <input id="minMs" type="number" min="0" step="0.1" inputmode="decimal">
             </label>
             <label class="field">
               <span>Always slow above (s)</span>
@@ -56,30 +52,20 @@
         </div>
       </div>
 
-      <div class="row">
-        <div class="row-label">
-          <h2>What it remembers</h2>
-          <p>How long a provider's recent answers count.</p>
-        </div>
+      <details class="row advanced">
+        <summary>More (usually left alone)</summary>
         <div class="row-body">
           <div class="fields">
             <label class="field">
-              <span>Minutes</span>
+              <span>Remember answers for (minutes)</span>
               <input id="ttlMin" type="number" min="1" step="1" inputmode="numeric">
             </label>
-            <label class="check">
-              <input id="debug" type="checkbox">
-              <span>Print each decision to the log (for troubleshooting)</span>
-            </label>
           </div>
-        </div>
-      </div>
-
-      <details class="row advanced">
-        <summary>Starting values (optional, usually not needed)</summary>
-        <div class="row-body">
-          <p class="note">A fallback used before a provider has been measured. One per line as provider=3.2s, or paste the whole line the plugin logs every 15 minutes.</p>
-          <textarea id="seeds" rows="4" spellcheck="false" placeholder="trae-cn=3.2s&#10;loomy=7.7s"></textarea>
+          <label class="field wide">
+            <span>Starting values (may be left empty)</span>
+            <textarea id="seeds" rows="3" spellcheck="false" placeholder="trae-cn=3.2s&#10;loomy=7.7s"></textarea>
+          </label>
+          <p class="note">Only used in the first jumps after magpie starts, before it has measured anything. Left empty, it simply follows the order the group lists.</p>
         </div>
       </details>
 

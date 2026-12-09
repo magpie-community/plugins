@@ -167,6 +167,11 @@ h1 {
   gap: 6px;
 }
 
+.field.wide {
+  width: 100%;
+  margin-top: 12px;
+}
+
 .field > span {
   color: var(--muted);
   font-size: 12px;

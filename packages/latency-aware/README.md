@@ -46,9 +46,12 @@ on a slow seat is moved by an affinity setting, not by this plugin.
 ## Panel
 
 The package adds a page to magpie's sidebar, under Plugins: **Latency-Aware Pace**. It edits the same
-options through magpie's page bridge, with three presets that fill the cutoff fields, a debug switch,
-and a folded-away box of starting values that takes the line the plugin logs (or `provider=3.2s` per line). It reads the three cutoff numbers back as a sentence, and follows the host language. The JSON editor in the
-plugin row still works and edits the same object.
+options through magpie's page bridge. The page asks two things: how strict to be (three presets that
+fill two numbers) and what counts as slow (a multiple of the fastest, and an absolute number of
+seconds). One folded section holds the sample memory and the starting values, which may be left empty.
+It reads the cutoff back as a sentence and follows the host language. The JSON editor in the plugin row
+still works and edits the same object; `debug` lives there, as a troubleshooting option, not on the
+page.
 
 ## Options
 
@@ -141,7 +144,7 @@ magpie 的会话粘滞会把一段会话留在回答过它的账号或 key 上�
 
 ### 面板
 
-包在 magpie 侧栏的 Plugins 下加了一页：延迟感知额度路由。它和插件行里的 JSON 编辑器改的是同一份选项，提供三个档位（宽松/均衡/严格，只负责把数字填好）、一个排查用的日志开关、一个手动填初始值的输入框（每行 `供应商=毫秒`），并把三个数字读成一句人话。界面跟随 magpie 的语言。
+包在 magpie 侧栏的 Plugins 下加了一页：延迟感知额度路由。它和插件行里的 JSON 编辑器改的是同一份选项。页面只问两件事：要多严格（三个档位，负责填两个数字），什么算慢（最快那个的几倍，以及一个绝对的秒数）。折叠的「更多」里放记住多久和初始值，初始值可以留空。界面跟随 magpie 的语言；日志开关留在 JSON 的 `debug` 里，属于排查工具，不放在设置页。
 
 ### 选项
 
