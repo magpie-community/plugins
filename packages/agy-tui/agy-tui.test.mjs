@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
-import { CONTEXT, INPUT_BUDGET, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, contextOf, continued, seedSteps, answerOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, carriedOn, chatKey, droppedBlocks, keptRows, matchesReply, matchesRows, sameTextUpToMasking, closeSpares, handle, homeOfAuth, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
+import { CONTEXT, INPUT_BUDGET, heldFrom, offeredOf, textCalls, agyEnv, askingApproval, waitingOnUser, promptKind, choicesOf, questionsOf, questionText, answersOf, optionFor, saysYes, declinedNote, disabledNotice, noticeFailure, contextOf, continued, seedSteps, answerOf, attached, attachmentPaste, attachmentPastes, PASTE_LINES, carriedOn, chatKey, droppedBlocks, keptRows, matchesReply, matchesRows, sameTextUpToMasking, closeSpares, handle, homeOfAuth, mcpConfig, modelEntry, noToolsHelper, oldMagpie, parkTimeout, parseModels, pastedPaths, promptOf, screenTail, settled, settleHome, tokenFile, turnOf, turnTimeout, writeMedia } from "./index.mjs"
 import { callsAfter, lastStep, liveReply, liveText, replyOf, stepOf } from "./live.mjs"
 import { agyModelOf, effortOf, foldModels } from "./efforts.mjs"
 import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, resumed, workspaceUri, writeConversation } from "./seed.mjs"
@@ -13,17 +13,37 @@ import { chunks, EXPERIMENTS, EXPERIMENTS_FAILED, experimented, resumed, workspa
 // for it: the others count what each start was given
 process.env.AGY_TUI_SPARES = "0"
 
-test("generation and tool waits default to 15 minutes", () => {
-  const names = ["AGY_TUI_TURN_TIMEOUT_MS", "AGY_TUI_PARK_TIMEOUT_MS"]
-  const previous = names.map((name) => process.env[name])
+const withEnv = (vars, f) => {
+  const previous = Object.fromEntries(Object.keys(vars).map((name) => [name, process.env[name]]))
   try {
-    for (const name of names) delete process.env[name]
-    expect(turnTimeout()).toBe(15 * 60_000)
-    expect(parkTimeout()).toBe(15 * 60_000)
-  } finally {
-    for (const [i, name] of names.entries()) {
-      if (previous[i] !== undefined) process.env[name] = previous[i]
+    for (const [name, value] of Object.entries(vars)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
     }
+    return f()
+  } finally {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  }
+}
+
+test("a model step's deadline defaults to 15 minutes, and a tool's wait to an hour", () => {
+  withEnv({ AGY_TUI_TURN_TIMEOUT_MS: undefined, AGY_TUI_PARK_TIMEOUT_MS: undefined }, () => {
+    expect(turnTimeout()).toBe(15 * 60_000)
+    // a sub-agent's task past 15 minutes keeps its conversation, and its cache
+    expect(parkTimeout()).toBe(60 * 60_000)
+  })
+})
+
+test("agy waits for a tool call longer than the turn waits for its result, whatever the wait is set to", () => {
+  const MCP = { command: "/fake/magpie", args: ["mcp-helper"] }
+  const seconds = () => mcpConfig(MCP, [{ name: "read" }]).mcpServers.magpie.timeoutSeconds
+  for (const wait of [undefined, String(15 * 60_000), String(3 * 3600_000), String(24 * 3600_000)]) {
+    withEnv({ AGY_TUI_PARK_TIMEOUT_MS: wait }, () => {
+      expect(seconds() * 1000).toBeGreaterThan(parkTimeout())
+    })
   }
 })
 

@@ -93,12 +93,24 @@ const LIVE_POLL_MS = 100
 // how many LIVE_POLL_MS a turn that starts with a conversation waits for
 // agy's log to say whether it took it
 const RESUME_TRIES = 20
-// how long agy waits for a call of the caller's tool, which the client
-// runs: as long as a turn waits for its result (parkTimeout) and more
-const MCP_CALL_SECONDS = 3600
+// how much longer agy waits for a call of the caller's tool, which the
+// client runs, than the turn waits for its result (parkTimeout): the turn
+// gives up first, never agy (mcpCallSeconds)
+const MCP_CALL_MARGIN_SECONDS = 600
 // agy lists the tools as it starts, before its prompt shows
 const LISTED_MS = 20_000
 const DEFAULT_TIMEOUT_MS = 15 * 60_000
+// A turn waiting for its call's result keeps its agy, and with it the
+// conversation's id and folders, which agy writes into the model's
+// instructions ahead of the chat. A result that comes after the turn gave
+// up starts a conversation of its own, typed or seeded in again under
+// another id, so its first step reads the whole chat uncached. A client's
+// sub-agent (Alma's, Claude Code's Task) can run past 15 minutes, which
+// cost that whole chat each time. An hour is the longest the upstream
+// keeps a prompt cache (Anthropic's 1-hour cache, Gemini's default cache
+// TTL); a result later than that finds the cache gone either way, so the
+// agy held for it (about 110 MB idle) would buy nothing.
+const PARK_DEFAULT_MS = 60 * 60_000
 // Reject new tool waits at capacity without evicting someone else's turn.
 const MAX_PARKED = 32
 // how long a response's end waits for agy to write its calls' token counts
@@ -120,7 +132,15 @@ const handoffUsage = () => ({ prompt_tokens: 1, completion_tokens: 0, total_toke
 // how long a turn waits for the request with a call's result
 export function parkTimeout() {
   const n = Number(process.env.AGY_TUI_PARK_TIMEOUT_MS)
-  return Number.isFinite(n) && n > 0 ? n : DEFAULT_TIMEOUT_MS
+  return Number.isFinite(n) && n > 0 ? n : PARK_DEFAULT_MS
+}
+
+// how long agy waits for a call of the caller's tool (its MCP
+// timeoutSeconds): longer than the turn waits for its result, however
+// long that is set to, so a result the turn still waits for is never one
+// agy gave up on
+export function mcpCallSeconds() {
+  return Math.ceil(parkTimeout() / 1000) + MCP_CALL_MARGIN_SECONDS
 }
 
 // how long a turn's message waits for agy to have its experiments
@@ -1313,7 +1333,7 @@ export function mcpConfig(mcp, tools) {
         args: mcp.args,
         disabled: false,
         env: {},
-        timeoutSeconds: MCP_CALL_SECONDS,
+        timeoutSeconds: mcpCallSeconds(),
         tools: Object.fromEntries(tools.map((t) => [t.name, { eager: true }])),
       },
     },
