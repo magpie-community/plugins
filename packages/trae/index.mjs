@@ -476,7 +476,25 @@ function accountOf(info) {
 const SIGN_IN_TIMEOUT = 10 * 60 * 1000
 const EARLY_MS = 2 * 60 * 1000 // a token this close to its end is renewed before a request
 const LEAD_MS = 10 * 60 * 1000 // and this close, magpie renews it ahead of time (auth.refresh)
+// REFRESH_LEAD_MS: a sign-in whose refresh token is this close to its own end
+// is renewed before a request, though its access token may still have days
+// left. A lapse exactly at the JWT's 14-day end fits a refresh token that ends
+// sooner, and it fits just as well a refresh token another client's renewal
+// ended (which only shows when magpie first renews at the JWT's end). So the
+// refresh token's end is read and kept, and a request renews before it when it
+// falls first; once shipped, a reporter's stored refreshExpiresAt against the
+// JWT's exp settles which it was (plugins#2247). Renewing while the token still
+// lives gives a fresh pair, and its end moves ahead — but a token that lives
+// under this lead renews at half its life (refreshLead), not on every request.
+const REFRESH_LEAD_MS = 24 * 3600 * 1000
 const DAY = 24 * 3600 * 1000
+// leadFromLife is the lead a renewal earns: never more than half the refresh
+// token's own life, so a token that lives under REFRESH_LEAD_MS renews at its
+// halfway point, not on every request (each renewal signs Trae's other clients
+// out). It is kept with the sign-in (refreshLead) so every process reads it: a
+// new process, or a second one, that only saw the full day would renew a
+// short-lived token once more on its first request.
+const leadFromLife = (life) => (life > 0 ? Math.min(REFRESH_LEAD_MS, Math.floor(life / 2)) : REFRESH_LEAD_MS)
 // REREAD_MS is how long a list read keeps its answer before a request that
 // wants levels may read the list again: it holds whether the read produced an
 // entry for the model or not, so a list answering badly (or one that doesn't
@@ -566,6 +584,14 @@ function whenOf(v) {
   if (!Number.isFinite(n) || n <= 0) return 0
   return n < 1e11 ? n * 1000 : n
 }
+// endOf reads a refresh token's end the way a renewal's answer names it: a
+// value not in the future (1, now - 60s, a clock that ran ahead) is unknown,
+// 0, like a missing or malformed one — never an end already past, which would
+// make every request renew.
+function endOf(v) {
+  const t = whenOf(v)
+  return t > Date.now() ? t : 0
+}
 
 // jwtExp is a JWT's exp, in ms, 0 when it has none
 function jwtExp(token) {
@@ -598,6 +624,18 @@ function toAuth(s, site) {
     access: s.token,
     refresh: s.refresh,
     expires: s.expires || jwtExp(s.token) || Date.now() + DAY,
+    // the refresh token's own end, when the sign-in names one: read and kept,
+    // so a request renews before it when it falls first (refreshLead), not
+    // only before the access token's
+    ...(s.refreshExpiresAt ? { refreshExpiresAt: s.refreshExpiresAt } : {}),
+    // the lead that end earns, kept so every process renews it at the same
+    // point, not only the one that renewed it last
+    ...(s.refreshLead ? { refreshLead: s.refreshLead } : {}),
+    // the refresh token's end was already renewed for, and a renewal keeps the
+    // same token without moving the end (a device-bound one): not due again.
+    // Written as false when it cleared, so a merge over an older sign-in
+    // doesn't keep a stale true
+    refreshEndSettled: !!s.refreshEndSettled,
     accountId: s.name || s.uid,
     uid: s.uid,
     clientId: s.clientId || site.clientId,
@@ -623,6 +661,9 @@ function fromAuth(auth, site) {
     token: auth.access,
     refresh: auth.refresh ?? "",
     expires: Number(auth.expires) || 0,
+    refreshExpiresAt: Number(auth.refreshExpiresAt) || 0,
+    refreshLead: Number(auth.refreshLead) || 0,
+    refreshEndSettled: auth.refreshEndSettled === true,
     uid: String(auth.uid ?? ""),
     name: String(auth.accountId ?? ""),
     clientId: auth.clientId || site.clientId,
@@ -728,6 +769,10 @@ async function exchange(refresh, clientId, site, host = site.hosts.auth) {
       token,
       refresh: r.RefreshToken ?? r.refreshToken ?? refresh,
       expires: whenOf(r.TokenExpireAt ?? r.tokenExpireAt) || jwtExp(token),
+      // the refresh token's own end, when the answer names one: read and kept,
+      // so a request renews before it when it falls first (refreshLead)
+      refreshExpiresAt: endOf(r.RefreshExpireAt ?? r.refreshExpireAt),
+      refreshLead: leadFromLife(endOf(r.RefreshExpireAt ?? r.refreshExpireAt) - Date.now()),
       clientId: r.ClientID ?? r.clientId ?? clientId,
       uid: String(info.UserID ?? info.userId ?? r.UserID ?? ""),
       name: String(info.ScreenName ?? info.screenName ?? ""),
@@ -805,10 +850,22 @@ async function boundExchange(a, site, host = site.hosts.auth) {
     const r = v.Result ?? v.result ?? {}
     const token = r.Token ?? r.token ?? ""
     if (res.ok && token) {
+      const refresh = r.RefreshToken ?? r.refreshToken ?? a.refresh
       return {
         token,
-        refresh: r.RefreshToken ?? r.refreshToken ?? a.refresh,
+        refresh,
         expires: whenOf(r.TokenExpireAt ?? r.tokenExpireAt) || jwtExp(token),
+        // the refresh token's own end: what the answer names, else — only
+        // when the same refresh token is kept (a device-bound renewal) — the
+        // one it had. A new token with no end named has an unknown one, never
+        // the old (ended) token's, which would renew on every request.
+        refreshExpiresAt: endOf(r.RefreshExpireAt ?? r.refreshExpireAt) || (refresh === a.refresh ? a.refreshExpiresAt || 0 : 0),
+        // the lead that end earns; a kept refresh token keeps the lead it had
+        refreshLead: endOf(r.RefreshExpireAt ?? r.refreshExpireAt)
+          ? leadFromLife(endOf(r.RefreshExpireAt ?? r.refreshExpireAt) - Date.now())
+          : refresh === a.refresh
+            ? a.refreshLead || 0
+            : 0,
         devicePublicKey: d.devicePublicKey,
         devicePrivateKey: d.devicePrivateKey,
       }
@@ -853,10 +910,18 @@ async function signedIn(q, device, site, { enterprise = false } = {}) {
   // (bare or not: namedHost), the first that is a Trae host
   const named = [q.get("host"), info.Host, ...(enterprise ? [q.get("consoleHost"), site.consoleHost] : [])]
   const host = named.map((h) => traeHost(namedHost(h))).find(Boolean) ?? ""
+  const namedEnd = endOf(jwt.RefreshExpireAt ?? jwt.refreshExpireAt ?? q.get("refreshExpireAt"))
   let s = {
     token: jwt.Token ?? jwt.token ?? "",
     refresh: jwt.RefreshToken ?? jwt.refreshToken ?? q.get("refreshToken") ?? "",
     expires: whenOf(jwt.TokenExpireAt ?? jwt.tokenExpireAt),
+    // the refresh token's own end, as the callback names it (the console's
+    // page sends refreshExpireAt in seconds): read and kept, so a request
+    // can renew before it when it falls first (refreshLead)
+    refreshExpiresAt: namedEnd,
+    // the lead that end earns, kept with the sign-in so every process renews
+    // it at the same point; a fresh sign-in has no end settled yet
+    ...(namedEnd ? { refreshLead: leadFromLife(namedEnd - Date.now()) } : {}),
     clientId: jwt.ClientID ?? jwt.clientId ?? q.get("clientId") ?? site.clientId,
     uid: String(info.UserID ?? info.userId ?? q.get("userId") ?? ""),
     name: String(info.ScreenName ?? info.screenName ?? ""),
@@ -4464,6 +4529,10 @@ const makePlugin = (site) => async ({ client }) => {
   // that one rather than spending the token again
   const renewing = new Map()
   const renewed = new Map()
+  // refresh tokens Trae refused in an early renewal (due only for their own
+  // end) whose JWT still had life: not tried again, so each request doesn't
+  // spend one; the sign-in prompt is left to the JWT's own end, as main did.
+  const refreshRefused = new Set()
   // the chat function that served each account last
   const fnOf = new Map()
   // the chat function whose model list has each model, and the __dev
@@ -4706,7 +4775,15 @@ const makePlugin = (site) => async ({ client }) => {
     if (!r) {
       r = (async () => {
         const x = await renewal(a, site)
-        const got = { ...a, token: x.token, refresh: x.refresh, expires: x.expires || jwtExp(x.token) || Date.now() + DAY, clientId: x.clientId || a.clientId, renewed: true }
+        // a device-bound renewal keeps the refresh token and its end can't
+        // move: once it was renewed for that end, the end is not due again for
+        // that token, or every request would renew and spend a rotating token.
+        // Kept with the sign-in (refreshEndSettled), so a second process or a
+        // restart reads it too. Only a known end that didn't move later counts
+        // (an unknown one has nothing to settle); a new token clears it.
+        const sameToken = x.refresh === a.refresh
+        const movedLater = (x.refreshExpiresAt || 0) > (a.refreshExpiresAt || 0)
+        const got = { ...a, token: x.token, refresh: x.refresh, expires: x.expires || jwtExp(x.token) || Date.now() + DAY, refreshExpiresAt: x.refreshExpiresAt || 0, refreshLead: x.refreshLead || 0, refreshEndSettled: sameToken && !!x.refreshExpiresAt && !movedLater, clientId: x.clientId || a.clientId, renewed: true }
         if (x.devicePrivateKey) Object.assign(got, { devicePublicKey: x.devicePublicKey, devicePrivateKey: x.devicePrivateKey })
         renewed.set(a.uid || a.name, { was: a.refresh, got })
         if (keep && (await saveRenewal(toAuth(got, site))) === false) {
@@ -4750,7 +4827,15 @@ const makePlugin = (site) => async ({ client }) => {
     // a renewal the sign-in doesn't hold yet. A device-bound one keeps the
     // refresh token, so the token tells it, and it is renewed in its turn
     if (newerHere(a)) a = { ...renewed.get(a.uid || a.name).got, renewed: false }
-    if (!a.expires || a.expires - Date.now() > EARLY_MS || !a.refresh) return a
+    // a renewal is due near the access token's end (EARLY_MS), or near the
+    // refresh token's own end (refreshLead, kept with the sign-in: at most
+    // REFRESH_LEAD_MS and never more than half the life the last renewal
+    // gave): the latter is read and kept, and a request renews before it when
+    // it falls first. A token that lives under the lead renews at its halfway
+    // point, not on every request
+    const dueAccess = !!a.expires && a.expires - Date.now() <= EARLY_MS
+    const dueRefresh = !!a.refreshExpiresAt && a.refreshExpiresAt - Date.now() <= (a.refreshLead || REFRESH_LEAD_MS) && !a.refreshEndSettled && !refreshRefused.has(a.refresh)
+    if (!a.refresh || (!dueAccess && !dueRefresh)) return a
     try {
       return await renew(a, true)
     } catch (e) {
@@ -4760,6 +4845,15 @@ const makePlugin = (site) => async ({ client }) => {
       if (e instanceof Expired && !snapshot && again < 3) {
         const refused = [...spent, a.refresh, stored.refresh].filter(Boolean)
         if (await storedNewer(getAuth, refused)) return fresh(getAuth, { spent: refused, again: again + 1 })
+      }
+      // a renewal that was due only for the refresh token's end, refused while
+      // the JWT still has life: the JWT is served as main did, and the refused
+      // token isn't spent again on every request — the sign-in prompt is left
+      // to the JWT's own end. A renewal due for the JWT's own end is a real
+      // lapse, as before.
+      if (e instanceof Expired && !dueAccess && a.expires > Date.now()) {
+        refreshRefused.add(a.refresh)
+        return a
       }
       // a hiccup: the token in hand may still do
       if (!(e instanceof Expired) && a.expires > Date.now()) return a
@@ -4773,19 +4867,50 @@ const makePlugin = (site) => async ({ client }) => {
     const a = fromAuth(auth, site)
     if (!a || !a.refresh) return undefined
     const last = renewed.get(a.uid || a.name)
-    // a device key made for the account is kept with the sign-in
+    // a device key made for the account is kept with the sign-in. The
+    // refresh-token end is always sent, 0 when the renewal named none:
+    // magpie merges what refresh gives over the stored sign-in
+    // (`{ ...was, ...fields }`), so leaving it out would keep the old,
+    // ended value and renew again at the next request
     const out = (s) => ({
       access: s.token,
       refresh: s.refresh,
       expires: s.expires,
+      refreshExpiresAt: s.refreshExpiresAt || 0,
+      // the lead kept with the sign-in, so every process renews at the same
+      // point; always sent for the same merge reason
+      refreshLead: s.refreshLead || 0,
+      // whether that end was already renewed for. Always sent for the same
+      // merge reason: left out, a settled `true` would survive on a new token
+      // magpie's own renewal got, and that token's end would never be renewed
+      // for — the account signed out at it though the JWT still lives
+      refreshEndSettled: !!s.refreshEndSettled,
       ...(s.devicePrivateKey && s.devicePrivateKey !== a.devicePrivateKey ? { devicePublicKey: s.devicePublicKey, devicePrivateKey: s.devicePrivateKey } : {}),
     })
+    // near: a token this close to its own end is renewed in its turn. A
+    // refresh-token end of 0 is unknown, not ended: only a known one counts.
+    // The refresh-token lead is the one kept with the sign-in (refreshLead),
+    // so a token that lives under REFRESH_LEAD_MS isn't renewed again the
+    // moment it is got; one Trae refused early isn't tried again.
+    const near = (s) => (s.expires || 0) - Date.now() <= LEAD_MS || (!!s.refreshExpiresAt && s.refreshExpiresAt - Date.now() <= (s.refreshLead || REFRESH_LEAD_MS) && !s.refreshEndSettled && !refreshRefused.has(s.refresh))
     if (newerHere(a)) {
       // a renewal whose save failed is handed to magpie here, which saves
       // what refresh gives (plugins#1909); renewed in its turn, from its own
       // refresh token, when its token is near its end too
       unsaved.delete(a.refresh)
-      if (last.got.refresh && (last.got.expires || 0) - Date.now() <= LEAD_MS) return out(await renew({ ...last.got, renewed: false }, false))
+      if (last.got.refresh && near(last.got)) {
+        try {
+          return out(await renew({ ...last.got, renewed: false }, false))
+        } catch (e) {
+          // the kept renewal's own token refused while its JWT still has life:
+          // handed over as it is, the prompt left to the JWT's own end
+          if (e instanceof Expired && (last.got.expires || 0) > Date.now()) {
+            refreshRefused.add(last.got.refresh)
+            return out(last.got)
+          }
+          throw e
+        }
+      }
       return out(last.got)
     }
     return out(await renew(a, false))
