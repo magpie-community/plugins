@@ -38,7 +38,8 @@
 // choice's delta.tool_calls array; clients merge fragments by index, so one
 // whole-argument fragment per call is exactly what a well-behaved vendor
 // would have sent. A fragment with no index and no id continues the last
-// held call on its choice.
+// held call on its choice; a fragment that repeats a call's id continues
+// that call even when it carries no index.
 //
 // mode option: "repair" (default) repairs; "off" passes everything.
 
@@ -218,7 +219,8 @@ function holdFragment(ctx, ch, tc) {
   // sends one choice per event); a choice with no index shares one key.
   // A fragment with no index and no id continues the last held call on
   // this choice, if one is open: a vendor that sends index only on the
-  // first fragment would otherwise split one call in two.
+  // first fragment would otherwise split one call in two. A fragment that
+  // repeats a call's id and carries no index continues that call too.
   let idx;
   if (typeof tc.index === 'number') {
     idx = tc.index;
@@ -237,7 +239,21 @@ function holdFragment(ctx, ch, tc) {
     const lastIdx = lastKey.slice(lastKey.indexOf('|') + 1);
     idx = lastIdx !== '' ? Number(lastIdx) : st.holdOrder.length;
   } else {
-    idx = st.holdOrder.length;
+    // A fragment with an id but no index. The same call may be streaming its
+    // arguments in pieces and repeat its id on every piece (a vendor that
+    // sends index once, or not at all): look for an open hold on THIS choice
+    // that already carries this id and continue that call. An id we have
+    // not seen starts a new call, so two parallel calls that arrive without
+    // an index stay apart.
+    const key0 = choiceKey(ch);
+    let sameId = '';
+    for (let i = st.holdOrder.length - 1; i >= 0; i--) {
+      const k = String(st.holdOrder[i]);
+      if (k.slice(0, k.lastIndexOf('|')) !== key0) continue;
+      const h = st.hold[k];
+      if (h && h.id && h.id === tc.id) { sameId = k; break; }
+    }
+    idx = sameId !== '' ? Number(sameId.slice(sameId.indexOf('|') + 1)) : st.holdOrder.length;
   }
   const key = choiceKey(ch) + '|' + idx;
   let h = st.hold[key];

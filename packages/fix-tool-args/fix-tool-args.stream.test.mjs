@@ -1116,3 +1116,63 @@ test("STREAM-8c: an index-only fragment with no follow-up produces no fabricated
   // placeholder holds without id/name/arguments emit nothing (no empty-name call)
   expect(calls.length, "fabricated call from identity-only placeholder").toBe(0);
 });
+
+// --- a repeated id with no index is one call, not two ---------------------
+// A vendor that streams a call's arguments in pieces and repeats the call's
+// id on every piece, with no tool_calls.index at all, must not be split into
+// two calls: the pieces belong to the call that id names. A different id is
+// a different call, and the same id on two choices stays two calls.
+test("REGRESSION: a fragment that repeats the call's id and has no index continues that call", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "c1", type: "function", function: { name: "t", arguments: '{"a"' } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "c1", function: { arguments: ':1}' } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(1);
+  expect(calls[0].id).toBe("c1");
+  expect(calls[0].function.name).toBe("t");
+  expect(calls[0].function.arguments).toBe('{"a":1}');
+  expect(JSON.parse(calls[0].function.arguments)).toEqual({ a: 1 });
+});
+
+test("REGRESSION: two calls without an index and with different ids stay separate", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "a", type: "function", function: { name: "t", arguments: '{"x":1}' } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "b", type: "function", function: { name: "u", arguments: '{"y":2}' } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(2);
+  const byId = Object.fromEntries(calls.map((x) => [x.id, x]));
+  expect(Object.keys(byId).sort()).toEqual(["a", "b"]);
+  expect(JSON.parse(byId.a.function.arguments)).toEqual({ x: 1 });
+  expect(JSON.parse(byId.b.function.arguments)).toEqual({ y: 2 });
+  expect(byId.a.function.name).toBe("t");
+  expect(byId.b.function.name).toBe("u");
+});
+
+test("REGRESSION: the same id on two choices does not merge their calls", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [
+      { index: 0, delta: { tool_calls: [{ id: "c1", type: "function", function: { name: "t", arguments: '{"a"' } }] } },
+      { index: 1, delta: { tool_calls: [{ id: "c1", type: "function", function: { name: "u", arguments: '{"b"' } }] } },
+    ] },
+    { choices: [
+      { index: 0, delta: { tool_calls: [{ id: "c1", function: { arguments: ':1}' } }] } },
+      { index: 1, delta: { tool_calls: [{ id: "c1", function: { arguments: ':2}' } }] } },
+    ] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }, { index: 1, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(2);
+  const c0 = calls.find((x) => x.choiceSlot === 0);
+  const c1 = calls.find((x) => x.choiceSlot === 1);
+  expect(c0.function.name).toBe("t");
+  expect(c1.function.name).toBe("u");
+  expect(JSON.parse(c0.function.arguments)).toEqual({ a: 1 });
+  expect(JSON.parse(c1.function.arguments)).toEqual({ b: 2 });
+});
