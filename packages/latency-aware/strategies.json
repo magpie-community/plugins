@@ -1,0 +1,144 @@
+[
+  {
+    "name": "pace: nothing measured yet, so the pool's own order is kept, whatever the pace",
+    "strategy": "pace",
+    "seats": [
+      { "key": "first", "pace": 0.2 },
+      { "key": "second", "pace": 9 },
+      { "key": "third", "pace": 0.5 }
+    ],
+    "expect": ["first", "second", "third"]
+  },
+  {
+    "name": "pace: measured fast seats go by pace, the one that would lose most first",
+    "strategy": "pace",
+    "options": { "seeds": { "first": 1200, "second": 1300, "third": 1100 } },
+    "seats": [
+      { "key": "first", "pace": 0.2 },
+      { "key": "second", "pace": 0.9 },
+      { "key": "third", "pace": 0.5 }
+    ],
+    "expect": ["second", "third", "first"]
+  },
+  {
+    "name": "pace: a seat measured slow goes last, though its pace is the highest there is",
+    "strategy": "pace",
+    "options": { "seeds": { "quick": 2900, "lagging": 21901 } },
+    "seats": [
+      { "key": "quick", "pace": 0.5 },
+      { "key": "lagging", "pace": 13.6 }
+    ],
+    "expect": ["quick", "lagging"]
+  },
+  {
+    "name": "pace: a seat not measured yet waits behind one measured fast, pace or no pace",
+    "strategy": "pace",
+    "options": { "seeds": { "quick": 2900 } },
+    "seats": [
+      { "key": "quick", "pace": 0.5 },
+      { "key": "untried", "pace": 13.6 }
+    ],
+    "expect": ["quick", "untried"]
+  },
+  {
+    "name": "pace: a seat not measured yet is asked before one measured slow",
+    "strategy": "pace",
+    "options": { "seeds": { "lagging": 21901 } },
+    "seats": [
+      { "key": "untried", "pace": 0.1 },
+      { "key": "lagging", "pace": 13.6 }
+    ],
+    "expect": ["untried", "lagging"]
+  },
+  {
+    "name": "pace: factor, against a 2.9 s best, 6.1 s is slow",
+    "strategy": "pace",
+    "options": { "factor": 2, "seeds": { "best": 2900, "mid": 6100 } },
+    "seats": [
+      { "key": "best", "pace": 0.4 },
+      { "key": "mid", "pace": 0.6 }
+    ],
+    "expect": ["best", "mid"]
+  },
+  {
+    "name": "pace: factor 3, the old default, let a 7.1 s seat count as fast and keep its place",
+    "strategy": "pace",
+    "options": { "factor": 3, "seeds": { "best": 2900, "slowish": 7100 } },
+    "seats": [
+      { "key": "best", "pace": 0.4 },
+      { "key": "slowish", "pace": 0.6 }
+    ],
+    "expect": ["slowish", "best"]
+  },
+  {
+    "name": "pace: minMs keeps a fast pool whole, 2.4 s against a 0.9 s best",
+    "strategy": "pace",
+    "options": { "seeds": { "quick": 900, "other": 2400 } },
+    "seats": [
+      { "key": "quick", "pace": 0.3 },
+      { "key": "other", "pace": 0.6 }
+    ],
+    "expect": ["other", "quick"]
+  },
+  {
+    "name": "pace: slowMs alone marks a seat slow when the fastest is nearly as slow",
+    "strategy": "pace",
+    "options": { "factor": 10, "slowMs": 9000, "seeds": { "quick": 1000, "lagging": 9500 } },
+    "seats": [
+      { "key": "quick", "pace": 0.2 },
+      { "key": "lagging", "pace": 0.9 }
+    ],
+    "expect": ["quick", "lagging"]
+  },
+  {
+    "name": "pace: a seat resting after a failure goes last, even the fastest",
+    "strategy": "pace",
+    "options": { "seeds": { "quick": 1000, "rested": 1000 } },
+    "seats": [
+      { "key": "rested", "pace": 9, "resting": true },
+      { "key": "quick", "pace": 0.2 }
+    ],
+    "expect": ["quick", "rested"]
+  },
+  {
+    "name": "pace: a malformed seed is skipped, and that seat stays unmeasured",
+    "strategy": "pace",
+    "options": { "factor": "lots", "slowMs": 0, "ttlMs": -1, "seeds": { "junk": "nope", "true": 3000 } },
+    "seats": [
+      { "key": "junk", "pace": 9 },
+      { "key": "true", "pace": 0.2 }
+    ],
+    "expect": ["true", "junk"]
+  },
+  {
+    "name": "pace: seeds given as \"provider=ms\" strings count too",
+    "strategy": "pace",
+    "options": { "seeds": ["quick=1000", "lagging=9000"] },
+    "seats": [
+      { "key": "lagging", "pace": 0.9 },
+      { "key": "quick", "pace": 0.2 }
+    ],
+    "expect": ["quick", "lagging"]
+  },
+  {
+    "name": "pace: an empty pool is an empty order",
+    "strategy": "pace",
+    "seats": [],
+    "expect": []
+  },
+  {
+    "name": "pace: a pool of one is that one",
+    "strategy": "pace",
+    "seats": [{ "key": "only", "pace": 0.1 }],
+    "expect": ["only"]
+  },
+  {
+    "name": "pace: with every seat resting, the pool's pace still decides",
+    "strategy": "pace",
+    "seats": [
+      { "key": "slowest-to-lose", "pace": 0.2, "resting": true },
+      { "key": "loses-most", "pace": 0.9, "resting": true }
+    ],
+    "expect": ["loses-most", "slowest-to-lose"]
+  }
+]
