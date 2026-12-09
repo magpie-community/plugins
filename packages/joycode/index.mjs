@@ -680,7 +680,7 @@ function normalizeResponsesSse(source) {
     }
 
     // [DONE] is not the completion payload a pending wrapped event name was waiting for.
-    if (eventName && data.join('\n') === '[DONE]') {
+    if (lines.some(entry => entry.body.startsWith('event:') && entry.wrapped) && data.join('\n') === '[DONE]') {
       atEventBoundary = true
       return
     }
@@ -710,7 +710,7 @@ function normalizeResponsesSse(source) {
   }
 
   const processLine = (line, controller) => {
-    if (stopAfterError) return
+    if (stopAfterError) return 'discard'
     const ending = line.endsWith('\r\n') ? '\r\n' : line.endsWith('\n') ? '\n' : line.endsWith('\r') ? '\r' : ''
     const body = ending ? line.slice(0, -ending.length) : line
     const unwrappedEvent = body.startsWith('data: event: ')
@@ -720,7 +720,7 @@ function normalizeResponsesSse(source) {
     // final error cannot become part of that comment.
     if (comment && awaitingData && ending) {
       controller.enqueue(encoder.encode(line))
-      return
+      return 'emit'
     }
     const normalizedBody = body.startsWith('data: data: ')
       ? `data: ${body.slice('data: data: '.length)}`
@@ -730,14 +730,15 @@ function normalizeResponsesSse(source) {
     if (!body && awaitingData && !frameLines.some(entry => entry.body.startsWith('data:'))) {
       // The unwrapped event name is followed by a blank line of its own. Hold that
       // separator back so the name and its data leave as one standard SSE event.
-      return
+      return 'discard'
     }
-    frameLines.push({ text: `${normalizedBody}${ending}`, body: normalizedBody, ending })
+    frameLines.push({ text: `${normalizedBody}${ending}`, body: normalizedBody, ending, wrapped: unwrappedEvent })
     if (unwrappedEvent) awaitingData = true
     if (ending) lineEnding = ending
     lastLineEnding = ending
     if (!body) processFrame(controller)
     else atEventBoundary = false
+    return frameLines.length ? 'append' : 'emit'
   }
 
   // SSE permits LF, CRLF, and a lone CR as line endings. Treat a trailing CR as a line
@@ -747,8 +748,9 @@ function normalizeResponsesSse(source) {
   let crTail = null
   const decodeChunk = (chunk, controller) => {
     let text = decoder.decode(chunk, { stream: true })
+    if (!text) return text
     if (crTail && text.startsWith('\n')) {
-      if (crTail === 'append' && frameLines.length) {
+      if (crTail === 'append') {
         const last = frameLines.at(-1)
         last.text += '\n'
         last.ending = '\r\n'
@@ -778,17 +780,9 @@ function normalizeResponsesSse(source) {
       while ((end = nextLineEnd()) !== -1) {
         const line = pending.slice(0, end)
         const atTrailingCR = end === pending.length && line.endsWith('\r')
-        const forwardedComment = line.startsWith(':') && awaitingData
-        processLine(line, controller)
+        const disposition = processLine(line, controller)
         pending = pending.slice(end)
-        if (atTrailingCR) {
-          const storedLine = frameLines.at(-1)?.text
-          const normalizedLine = line.startsWith('data: event: ') ? line.replace('data: ', '') : line
-          // A blank line whose separator was held back gets no LF continuation either.
-          if (line === '\r' && awaitingData && !frameLines.some(entry => entry.body.startsWith('data:'))) crTail = 'discard'
-          else if (!forwardedComment && storedLine === normalizedLine) crTail = 'append'
-          else crTail = 'emit'
-        } else crTail = null
+        crTail = atTrailingCR ? disposition : null
       }
     },
     flush(controller) {
