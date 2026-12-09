@@ -1116,3 +1116,332 @@ test("STREAM-8c: an index-only fragment with no follow-up produces no fabricated
   // placeholder holds without id/name/arguments emit nothing (no empty-name call)
   expect(calls.length, "fabricated call from identity-only placeholder").toBe(0);
 });
+
+// --- a repeated id with no index is one call, not two ---------------------
+// A vendor that streams a call's arguments in pieces and repeats the call's
+// id on every piece, with no tool_calls.index at all, must not be split into
+// two calls: the pieces belong to the call that id names. A different id is
+// a different call, and the same id on two choices stays two calls.
+test("REGRESSION: a fragment that repeats the call's id and has no index continues that call", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "c1", type: "function", function: { name: "t", arguments: '{"a"' } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "c1", function: { arguments: ':1}' } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(1);
+  expect(calls[0].id).toBe("c1");
+  expect(calls[0].function.name).toBe("t");
+  expect(calls[0].function.arguments).toBe('{"a":1}');
+  expect(JSON.parse(calls[0].function.arguments)).toEqual({ a: 1 });
+});
+
+test("REGRESSION: two calls without an index and with different ids stay separate", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "a", type: "function", function: { name: "t", arguments: '{"x":1}' } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "b", type: "function", function: { name: "u", arguments: '{"y":2}' } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(2);
+  const byId = Object.fromEntries(calls.map((x) => [x.id, x]));
+  expect(Object.keys(byId).sort()).toEqual(["a", "b"]);
+  expect(JSON.parse(byId.a.function.arguments)).toEqual({ x: 1 });
+  expect(JSON.parse(byId.b.function.arguments)).toEqual({ y: 2 });
+  expect(byId.a.function.name).toBe("t");
+  expect(byId.b.function.name).toBe("u");
+});
+
+test("REGRESSION: the same id on two choices does not merge their calls", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [
+      { index: 0, delta: { tool_calls: [{ id: "c1", type: "function", function: { name: "t", arguments: '{"a"' } }] } },
+      { index: 1, delta: { tool_calls: [{ id: "c1", type: "function", function: { name: "u", arguments: '{"b"' } }] } },
+    ] },
+    { choices: [
+      { index: 0, delta: { tool_calls: [{ id: "c1", function: { arguments: ':1}' } }] } },
+      { index: 1, delta: { tool_calls: [{ id: "c1", function: { arguments: ':2}' } }] } },
+    ] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }, { index: 1, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(2);
+  const c0 = calls.find((x) => x.choiceSlot === 0);
+  const c1 = calls.find((x) => x.choiceSlot === 1);
+  expect(c0.function.name).toBe("t");
+  expect(c1.function.name).toBe("u");
+  expect(JSON.parse(c0.function.arguments)).toEqual({ a: 1 });
+  expect(JSON.parse(c1.function.arguments)).toEqual({ b: 2 });
+});
+
+// Some relays reuse one id for several calls. Two whole calls that share an id
+// must stay two calls; only an unnamed continuation piece joins a hold.
+test("REGRESSION: two whole calls that share an id and have no index stay two calls", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "dup", type: "function", function: { name: "t", arguments: '{"x":1}' } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "dup", type: "function", function: { name: "t", arguments: '{"x":2}' } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(2);
+  expect(calls[0].id).toBe("dup");
+  expect(calls[1].id).toBe("dup");
+  expect(JSON.parse(calls[0].function.arguments)).toEqual({ x: 1 });
+  expect(JSON.parse(calls[1].function.arguments)).toEqual({ x: 2 });
+});
+
+test("REGRESSION: a named continuation piece still joins an incomplete hold with the same id", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "c1", type: "function", function: { name: "t", arguments: '{"a"' } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "c1", type: "function", function: { name: "t", arguments: ':1}' } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(1);
+  expect(calls[0].function.name).toBe("t");
+  expect(calls[0].function.arguments).toBe('{"a":1}');
+});
+
+// --- duplicate ids: an unnamed piece after a whole call starts a new call ----
+// A hold whose joined arguments are already a complete object cannot be
+// extended into valid JSON by more text. A non-whitespace piece — named or
+// not — therefore starts a new call; the second call keeps the id it was
+// sent with but no name is invented for it.
+test("REGRESSION: an unnamed whole call after a complete call with the same id starts a new call", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "dup", type: "function", function: { name: "t", arguments: '{"x":1}' } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "dup", function: { arguments: '{"x":2}' } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(2);
+  expect(calls[0].id).toBe("dup");
+  expect(calls[1].id).toBe("dup");
+  expect(calls[0].function.name).toBe("t");
+  expect(calls[1].function.name).toBe("");     // not fabricated
+  expect(calls[0].function.arguments).toBe('{"x":1}');
+  expect(calls[1].function.arguments).toBe('{"x":2}');
+  expect(JSON.parse(calls[0].function.arguments)).toEqual({ x: 1 });
+  expect(JSON.parse(calls[1].function.arguments)).toEqual({ x: 2 });
+});
+
+test("REGRESSION: two whole calls sharing an id in one event stay two calls", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [
+      { id: "dup", type: "function", function: { name: "t", arguments: '{"x":1}' } },
+      { id: "dup", function: { arguments: '{"x":2}' } },
+    ] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(2);
+  expect(calls[0].function.arguments).toBe('{"x":1}');
+  expect(calls[1].function.arguments).toBe('{"x":2}');
+  expect(calls[1].function.name).toBe("");
+});
+
+test("REGRESSION: three whole calls with one id stay three calls", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "dup", type: "function", function: { name: "t", arguments: '{"n":1}' } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "dup", type: "function", function: { name: "t", arguments: '{"n":2}' } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "dup", type: "function", function: { name: "t", arguments: '{"n":3}' } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(3);
+  expect(calls.map((x) => JSON.parse(x.function.arguments).n)).toEqual([1, 2, 3]);
+  expect(calls.map((x) => x.id)).toEqual(["dup", "dup", "dup"]);
+});
+
+test("REGRESSION: a same-id whole call with a different name starts a new call", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "dup", type: "function", function: { name: "t", arguments: '{"x":1}' } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "dup", type: "function", function: { name: "u", arguments: '{"y":2}' } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(2);
+  expect(calls[0].function.name).toBe("t");
+  expect(calls[1].function.name).toBe("u");
+  expect(JSON.parse(calls[0].function.arguments)).toEqual({ x: 1 });
+  expect(JSON.parse(calls[1].function.arguments)).toEqual({ y: 2 });
+});
+
+test("REGRESSION: different ids with the same function name stay separate", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "a", type: "function", function: { name: "same", arguments: '{"x":1}' } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "b", type: "function", function: { name: "same", arguments: '{"y":2}' } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(2);
+  expect(JSON.parse(calls[0].function.arguments)).toEqual({ x: 1 });
+  expect(JSON.parse(calls[1].function.arguments)).toEqual({ y: 2 });
+});
+
+// --- repairable JSON must count as complete for the duplicate-id guard ------
+test("REGRESSION: a repairable whole call followed by a new whole call with the same id", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "dup", type: "function", function: { name: "t", arguments: "{x:1}" } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "dup", type: "function", function: { name: "t", arguments: '{"y":2}' } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(2);
+  expect(calls[0].function.arguments).toBe('{"x":1}');
+  expect(calls[1].function.arguments).toBe('{"y":2}');
+  expect(JSON.parse(calls[0].function.arguments)).toEqual({ x: 1 });
+  expect(JSON.parse(calls[1].function.arguments)).toEqual({ y: 2 });
+});
+
+test("REGRESSION: a repairable whole call followed by an unnamed whole call", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "dup", type: "function", function: { name: "t", arguments: "{x:1,}" } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "dup", function: { arguments: "{y:2}" } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(2);
+  expect(JSON.parse(calls[0].function.arguments)).toEqual({ x: 1 });
+  expect(JSON.parse(calls[1].function.arguments)).toEqual({ y: 2 });
+  expect(calls[1].function.name).toBe("");
+});
+
+// --- whitespace / empty pieces after a complete call ------------------------
+test("REGRESSION: a whitespace-only piece after a complete call does not start a call", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "dup", type: "function", function: { name: "t", arguments: '{"x":1}' } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "dup", function: { arguments: "   " } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(1);
+  expect(JSON.parse(calls[0].function.arguments)).toEqual({ x: 1 });
+});
+
+test("REGRESSION: an empty-arguments named piece after a complete call starts an empty call", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "dup", type: "function", function: { name: "t", arguments: '{"x":1}' } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "dup", type: "function", function: { name: "t", arguments: "" } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(2);
+  expect(calls[0].function.arguments).toBe('{"x":1}');
+  expect(calls[1].function.arguments).toBe("{}");
+});
+
+// --- normal fragmentation stays one call ------------------------------------
+test("REGRESSION: arguments split across several fragments still complete one call", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "c1", type: "function", function: { name: "t", arguments: '{"a"' } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "c1", function: { arguments: ":1," } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "c1", function: { arguments: '"b":2}' } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(1);
+  expect(JSON.parse(calls[0].function.arguments)).toEqual({ a: 1, b: 2 });
+});
+
+test("REGRESSION: a malformed fragment that becomes valid after the final continuation", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "c1", type: "function", function: { name: "t", arguments: "{a:1" } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "c1", function: { arguments: ", b:2}" } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(1);
+  expect(JSON.parse(calls[0].function.arguments)).toEqual({ a: 1, b: 2 });
+});
+
+test("REGRESSION: an unrepairable previous call is handed over unchanged when a same-id whole call arrives", () => {
+  const c = ctx();
+  const out = stream(c, [
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "dup", type: "function", function: { name: "t", arguments: "{x:" } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ id: "dup", function: { arguments: '{"y":2}' } }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+  ]);
+  const calls = emittedCalls(out);
+  // The first run is not a complete object, so the second piece is treated as
+  // its continuation; the join is unreparable and handed over unchanged. This
+  // is the documented ambiguity: a prefix that cannot be closed cannot be
+  // told apart from a continuation of a different call.
+  expect(calls.length).toBe(1);
+  expect(() => JSON.parse(calls[0].function.arguments)).toThrow();
+  expect(calls[0].function.arguments).toBe('{x:{"y":2}');
+});
+
+// --- deterministic stress: many choices, duplicate ids, split fragments -----
+test("REGRESSION: interleaved choices with duplicate ids and split fragments keep every call", () => {
+  const nChoices = 4;
+  const nCalls = 6;
+  const events = [];
+  const expected = [];
+  // Calls whose id is reused ("dup") are sent whole: two open fragments that
+  // share an id cannot be told apart from one split call, so they must not be
+  // interleaved in this stress test. Every other call is split inside its pad
+  // string so its first piece cannot parse. Round 0 sends every call's first
+  // piece and every whole "dup" call; round 1 sends the second pieces.
+  const perChoiceCalls = Array.from({ length: nChoices }, (_, ci) =>
+    Array.from({ length: nCalls }, (_, k) => {
+      const id = k % 3 === 0 ? "dup" : `id-${ci}-${k}`;
+      const name = `f${ci}`;
+      const value = { choice: ci, k, pad: "x".repeat(12) };
+      const text = JSON.stringify(value);
+      const cut = text.indexOf("x".repeat(12)) + 5;
+      return { id, name, value, whole: id === "dup", first: text.slice(0, cut), second: text.slice(cut) };
+    })
+  );
+  for (let k = 0; k < nCalls; k++) {
+    for (let ci = 0; ci < nChoices; ci++) {
+      const call = perChoiceCalls[ci][k];
+      const args = call.whole ? JSON.stringify(call.value) : call.first;
+      events.push({ choices: [{ index: ci, delta: { tool_calls: [{ id: call.id, type: "function", function: { name: call.name, arguments: args } }] } }] });
+      expected.push(call);
+    }
+  }
+  for (let k = 0; k < nCalls; k++) {
+    for (let ci = 0; ci < nChoices; ci++) {
+      const call = perChoiceCalls[ci][k];
+      if (call.whole) continue;
+      events.push({ choices: [{ index: ci, delta: { tool_calls: [{ id: call.id, function: { arguments: call.second } }] } }] });
+    }
+  }
+  for (let ci = 0; ci < nChoices; ci++) {
+    events.push({ choices: [{ index: ci, delta: {}, finish_reason: "tool_calls" }] });
+  }
+  const out = stream(ctx(), events);
+  const calls = emittedCalls(out);
+  expect(calls.length).toBe(nChoices * nCalls);
+  for (const call of expected) {
+    const mine = calls.filter((x) => {
+      try { return JSON.stringify(JSON.parse(x.function.arguments)) === JSON.stringify(call.value); }
+      catch { return false; }
+    });
+    expect(mine.length, `one call for ${JSON.stringify(call.value)}`).toBe(1);
+    expect(mine[0].choiceSlot).toBe(call.value.choice);
+    expect(mine[0].id).toBe(call.id);
+    expect(mine[0].function.name).toBe(call.name);
+  }
+  // no call crosses choices: the parsed value's choice equals the event's choice
+  for (const call of calls) {
+    expect(JSON.parse(call.function.arguments).choice).toBe(call.choiceSlot);
+  }
+});

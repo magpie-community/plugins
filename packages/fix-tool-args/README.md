@@ -71,7 +71,22 @@ with no `finish_reason` at all. Both leave the fragments held; a client
 that defaults a fragment's missing `index` to 0 would have joined them
 without the middleware. A fragment with no `index` and no `id` continues
 the last held call, so a vendor that sends `index` only on the first
-fragment is not split in two.
+fragment is not split in two. A fragment that repeats a call's `id` and
+carries no `index` continues that call as well, so a vendor that sends the
+id on every argument piece keeps one call; a different `id` is a different
+call, and the same `id` on two choices stays two calls. Some relays reuse
+one id for several calls: once a hold's joined arguments are already a
+complete object (after the same repair this middleware applies at emission),
+a further same-id piece with a non-empty argument or a function name starts
+a new call. An unnamed piece with no arguments, or only whitespace, still
+joins; a normal continuation of an incomplete object also joins.
+
+A piece with text but no name is not assumed to be a continuation: if the
+hold it would join is already complete, the text starts a new call and the
+missing name stays missing — no name is invented. Where an earlier piece is
+an unrecoverable prefix of an object, the middleware cannot tell it apart
+from a continuation; it keeps joining pieces and hands the unrepaired text
+over unchanged, the same as without the middleware.
 
 All hooks are wrapped: a throw inside the middleware is logged by magpie
 and the event passes as it was (fail-open).

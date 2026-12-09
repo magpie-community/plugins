@@ -2827,5 +2827,368 @@
     ]
    }
   ]
+ },
+ {
+  "name": "hold: a fragment that repeats the call's id and has no index continues that call",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "id": "c1",
+          "type": "function",
+          "function": {
+           "name": "t",
+           "arguments": "{\"a\""
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "id": "c1",
+          "function": {
+           "arguments": ":1}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "c1",
+         "type": "function",
+         "function": {
+          "name": "t",
+          "arguments": "{\"a\":1}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "hold: two whole calls that share an id and have no index stay two calls",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "id": "dup",
+          "type": "function",
+          "function": {
+           "name": "t",
+           "arguments": "{\"x\":1}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "id": "dup",
+          "type": "function",
+          "function": {
+           "name": "t",
+           "arguments": "{\"x\":2}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "dup",
+         "type": "function",
+         "function": {
+          "name": "t",
+          "arguments": "{\"x\":1}"
+         }
+        },
+        {
+         "index": 1,
+         "id": "dup",
+         "type": "function",
+         "function": {
+          "name": "t",
+          "arguments": "{\"x\":2}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "hold: an unnamed whole call after a complete call with the same id starts a new call",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "id": "dup",
+          "type": "function",
+          "function": {
+           "name": "t",
+           "arguments": "{\"x\":1}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "id": "dup",
+          "function": {
+           "arguments": "{\"x\":2}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "dup",
+         "type": "function",
+         "function": {
+          "name": "t",
+          "arguments": "{\"x\":1}"
+         }
+        },
+        {
+         "index": 1,
+         "id": "dup",
+         "type": "function",
+         "function": {
+          "name": "",
+          "arguments": "{\"x\":2}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "hold: a repairable whole call and a new whole call with the same id stay two calls",
+  "ctx": {
+   "protocol": "chat",
+   "stream": true
+  },
+  "events": [
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "id": "dup",
+          "type": "function",
+          "function": {
+           "name": "t",
+           "arguments": "{x:1}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {
+        "tool_calls": [
+         {
+          "id": "dup",
+          "type": "function",
+          "function": {
+           "name": "t",
+           "arguments": "{\"y\":2}"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   },
+   {
+    "data": {
+     "choices": [
+      {
+       "index": 0,
+       "delta": {},
+       "finish_reason": "tool_calls"
+      }
+     ]
+    }
+   }
+  ],
+  "expect_events": [
+   {
+    "choices": [
+     {
+      "index": 0,
+      "delta": {
+       "tool_calls": [
+        {
+         "index": 0,
+         "id": "dup",
+         "type": "function",
+         "function": {
+          "name": "t",
+          "arguments": "{\"x\":1}"
+         }
+        },
+        {
+         "index": 1,
+         "id": "dup",
+         "type": "function",
+         "function": {
+          "name": "t",
+          "arguments": "{\"y\":2}"
+         }
+        }
+       ]
+      },
+      "finish_reason": "tool_calls"
+     }
+    ]
+   }
+  ]
  }
 ]
