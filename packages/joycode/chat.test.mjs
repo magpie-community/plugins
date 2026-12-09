@@ -660,6 +660,73 @@ test('Responses reports incomplete_response when EOF has no terminal event', asy
   }
 }
 
+test('Responses leaves out a wrapped terminal event name followed by a complete [DONE] instead of its payload', async t => {
+  const upstreamText = [
+    'data: event: response.output_text.delta\n\n',
+    'data: data: {"type":"response.output_text.delta","delta":"OK"}\n\n',
+    'data: event: response.completed\n\n',
+    'data: [DONE]\n\n',
+  ].join('')
+  const r = await request(t, new Response(upstreamText, {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  const body = await r.text()
+  assert.deepEqual(body.split('\n\n').filter(frame => frame.trim()).map(frame => frame.split('\n')), [
+    ['event: response.output_text.delta', 'data: {"type":"response.output_text.delta","delta":"OK"}'],
+    ['data: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}'],
+  ])
+})
+
+test('Responses leaves out a comment cut mid-line after a wrapped event name', async t => {
+  const upstreamText = 'data: event: response.output_text.delta\n\ndata: data: {"type":"response.output_text.delta","delta":"OK"}\n\ndata: event: response.completed\n\n: heartbee'
+  const r = await request(t, new Response(upstreamText, {
+    headers: { 'content-type': 'text/event-stream' },
+  }), {
+    input: 'https://api-ai.jd.com/v1/responses',
+    payload: { model: 'GPT-6 Astra', input: 'OK', stream: true },
+  })
+  assert.deepEqual(await r.text(), 'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"OK"}\n\ndata: {"type":"error","code":"incomplete_response","message":"JoyCode 响应流未正常终止"}\n\n')
+})
+
+test('Responses delivers a frame ended by a lone CR before more chunks arrive', async t => {
+  const completed = { type: 'response.completed', response: { output: [{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }] } }
+  const first = `event: response.completed\rdata: ${JSON.stringify(completed)}\r\r`
+  let source
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (new URL(url).searchParams.get('functionId') === 'joycode_userInfo') {
+      return Response.json({ code: 0, data: { userId: 'test-user', tenant: 'test-tenant', orgFullName: 'test-org' } })
+    }
+    return new Response(new ReadableStream({ start(controller) { source = controller; controller.enqueue(new TextEncoder().encode(first)) } }), {
+      headers: { 'content-type': 'text/event-stream' },
+    })
+  })
+  const hooks = await plugin.server({})
+  const loader = await hooks.auth.loader(async () => ({ type: 'api', key: 'fake-key' }))
+  const r = await loader.fetch('https://api-ai.jd.com/v1/responses', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'GPT-6 Astra', input: 'OK', stream: true }),
+  })
+  const reader = r.body.getReader()
+  const decoder = new TextDecoder()
+  let body = ''
+  while (!body.includes('response.completed')) {
+    const { value, done } = await reader.read()
+    assert.equal(done, false, 'the CR-terminated frame waits for another chunk or EOF')
+    body += decoder.decode(value, { stream: true })
+  }
+  source.close()
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) break
+    body += decoder.decode(value, { stream: true })
+  }
+  assert.equal(body, first)
+})
+
 test('Responses passes a heartbeat on at once while a wrapped event name waits for its data', async t => {
   const created = { type: 'response.created', sequence_number: 0 }
   const completed = { type: 'response.completed', sequence_number: 1, response: { output: [{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }] } }

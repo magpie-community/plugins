@@ -679,6 +679,12 @@ function normalizeResponsesSse(source) {
       return
     }
 
+    // [DONE] is not the completion payload a pending wrapped event name was waiting for.
+    if (eventName && data.join('\n') === '[DONE]') {
+      atEventBoundary = true
+      return
+    }
+
     // A name on its own says nothing about the response: only data can end it.
     const type = payload?.type || (data.length ? eventName : '')
     if (type === 'response.completed') {
@@ -709,9 +715,10 @@ function normalizeResponsesSse(source) {
     const body = ending ? line.slice(0, -ending.length) : line
     const unwrappedEvent = body.startsWith('data: event: ')
     const comment = body.startsWith(':')
-    // A comment names no event, so one that arrives while a wrapped event name waits for
-    // its data goes on at once instead of being held with the name.
-    if (comment && awaitingData) {
+    // A complete comment is forwarded at once while a wrapped event name waits for its
+    // data. An unterminated comment stays here and is dropped with the cut frame, so the
+    // final error cannot become part of that comment.
+    if (comment && awaitingData && ending) {
       controller.enqueue(encoder.encode(line))
       return
     }
@@ -733,22 +740,29 @@ function normalizeResponsesSse(source) {
     else atEventBoundary = false
   }
 
-  // SSE permits LF, CRLF, and a lone CR as line endings. A CR at the end of the
-  // current chunk may be joined by LF in the next one, so wait unless flushing.
-  const nextLineEnd = (atEnd = false) => {
+  // SSE permits LF, CRLF, and a lone CR as line endings. A trailing CR is already a
+  // complete lone-CR line: if the next chunk turns out to supply an LF, swallow it,
+  // rather than delaying this line until another chunk or EOF arrives.
+  let eatLeadingLF = false
+  const decodeChunk = chunk => {
+    let text = decoder.decode(chunk, { stream: true })
+    if (eatLeadingLF && text.startsWith('\n')) text = text.slice(1)
+    eatLeadingLF = false
+    return text
+  }
+  const nextLineEnd = () => {
     for (let i = 0; i < pending.length; i++) {
       if (pending[i] === '\n') return i + 1
       if (pending[i] !== '\r') continue
-      if (i + 1 < pending.length) return i + (pending[i + 1] === '\n' ? 2 : 1)
-      if (atEnd) return i + 1
-      return -1
+      if (i + 1 === pending.length) eatLeadingLF = true
+      return i + (pending[i + 1] === '\n' ? 2 : 1)
     }
     return -1
   }
 
   return source.pipeThrough(new TransformStream({
     transform(chunk, controller) {
-      pending += decoder.decode(chunk, { stream: true })
+      pending += decodeChunk(chunk)
       let end
       while ((end = nextLineEnd()) !== -1) {
         processLine(pending.slice(0, end), controller)
@@ -758,7 +772,7 @@ function normalizeResponsesSse(source) {
     flush(controller) {
       pending += decoder.decode()
       let end
-      while ((end = nextLineEnd(true)) !== -1) {
+      while ((end = nextLineEnd()) !== -1) {
         processLine(pending.slice(0, end), controller)
         pending = pending.slice(end)
       }
