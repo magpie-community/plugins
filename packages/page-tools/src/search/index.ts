@@ -1,23 +1,13 @@
-import fs from "node:fs";
 import {
-  loadRuntimeEnv,
   loadSettings,
   resolveRemoteGateway,
   scrubSecrets,
+  type RuntimeEnv,
   type SearchTierId,
   type ToolsConfig,
 } from "../config.ts";
 import type { McpServerDef, McpContent } from "../mcp-http.ts";
 import { searchCodex } from "./tier1-codex.ts";
-import {
-  AgyCircuitOpenError,
-  AgyRateLimitError,
-  checkAgyRateLimits,
-  getAgyCircuitState,
-  getAgyStatus,
-  agyBinaryPath,
-  searchAgy,
-} from "./tier2-agy.ts";
 import { buildPerplexityPayload, formatPerplexityResults, searchPerplexity } from "./tier3-perplexity.ts";
 import { callMagpieWebSearch } from "./tier4-magpie.ts";
 
@@ -52,10 +42,9 @@ export async function runTier(
   query: string,
   count: number,
   cfg: ToolsConfig,
-  dataDir: string,
+  env: RuntimeEnv,
   opts: SearchFilterOptions = {},
 ): Promise<TierOutcome> {
-  const env = loadRuntimeEnv();
   const remoteCodex = resolveRemoteGateway(
     cfg.search.codex.baseUrl || undefined,
     cfg.search.codex.apiKey || undefined,
@@ -84,11 +73,6 @@ export async function runTier(
     };
   }
 
-  if (tier === "agy") {
-    const r = await searchAgy(query, count, cfg.search.agy, dataDir);
-    return { tier, answer: r.answer, sources: r.sources, elapsedMs: r.elapsedMs };
-  }
-
   if (tier === "perplexity") {
     const key = cfg.search.perplexity.apiKey || process.env.PERPLEXITY_API_KEY || "";
     if (!key) throw new Error("perplexity tier not configured (no API key)");
@@ -102,7 +86,7 @@ export async function runTier(
         maxResults: count || cfg.search.perplexity.defaultMaxResults,
         contextSize: opts.context_size || cfg.search.perplexity.defaultContextSize,
         ...(opts.allowed_domains?.length && !opts.blocked_domains?.length ? { domainFilter: opts.allowed_domains } : {}),
-        ...(opts.blocked_domains?.length && !opts.allowed_domains?.length ? { domainFilter: domainFilter } : {}),
+        ...(opts.blocked_domains?.length && !opts.allowed_domains?.length ? { domainFilter } : {}),
         ...(opts.language ? { languageFilter: [opts.language] } : {}),
         ...(opts.country ? { country: opts.country } : {}),
       },
@@ -141,11 +125,10 @@ export async function unifiedWebSearch(
   backend: "auto" | SearchTierId,
   count: number,
   cfg: ToolsConfig,
-  dataDir: string,
+  env: RuntimeEnv,
   opts: SearchFilterOptions = {},
 ): Promise<{ outcome: TierOutcome; trace: FallbackTraceEntry[] }> {
   const trace: FallbackTraceEntry[] = [];
-  const env = loadRuntimeEnv();
   const remote = resolveRemoteGateway(
     cfg.search.codex.baseUrl || undefined,
     cfg.search.codex.apiKey || undefined,
@@ -158,26 +141,6 @@ export async function unifiedWebSearch(
     if (tier === "codex") {
       if (!s.codex.enabled) return { ok: false, reason: "disabled" };
       if (!codexReady(cfg, remote.base, remote.key)) return { ok: false, reason: "not configured" };
-      return { ok: true };
-    }
-    if (tier === "agy") {
-      if (!s.agy.enabled) return { ok: false, reason: "disabled" };
-      if (!agyBinaryPath(dataDir)) return { ok: false, reason: "binary not installed" };
-      try {
-        if (!fs.existsSync(`${dataDir}/home/.gemini/antigravity-cli/antigravity-oauth-token`)) {
-          return { ok: false, reason: "not logged in" };
-        }
-      } catch {
-        return { ok: false, reason: "not logged in" };
-      }
-      const circuit = getAgyCircuitState();
-      if (circuit.circuitOpen) return { ok: false, reason: "circuit breaker open" };
-      if (circuit.cooldownUntil > Date.now()) return { ok: false, reason: "cooling down (429)" };
-      try {
-        checkAgyRateLimits(s.agy);
-      } catch (err) {
-        return { ok: false, reason: err instanceof Error ? err.message.slice(0, 120) : "rate limited" };
-      }
       return { ok: true };
     }
     if (tier === "perplexity") {
@@ -199,21 +162,17 @@ export async function unifiedWebSearch(
       continue;
     }
     try {
-      const outcome = await runTier(tier, query, count, cfg, dataDir, opts);
+      const outcome = await runTier(tier, query, count, cfg, env, opts);
       trace.push({ tier, skipped: false, elapsedMs: outcome.elapsedMs });
       return { outcome, trace };
     } catch (err) {
       lastError = err instanceof Error ? err : new Error(String(err));
-      const skippable =
-        backend === "auto" ||
-        err instanceof AgyRateLimitError ||
-        err instanceof AgyCircuitOpenError;
       trace.push({
         tier,
         skipped: false,
-        reason: scrubSecrets(lastError.message).slice(0, 200),
+        reason: scrubSecrets(lastError.message, [], env).slice(0, 200),
       });
-      if (!skippable) break;
+      if (backend !== "auto") break;
     }
   }
 
@@ -238,21 +197,21 @@ function formatSearchAnswer(outcome: TierOutcome, trace: FallbackTraceEntry[]): 
   return parts.join("\n");
 }
 
-export function createSearchServerDef(dataDir: string): McpServerDef {
+export function createSearchServerDef(getEnv: () => RuntimeEnv): McpServerDef {
   return {
     serverName: "web-search",
     tools: [
       {
         name: "web_search",
         description:
-          "Unified 4-tier priority web search (codex → agy → perplexity → magpie). Use backend=auto to follow the configured priority order with automatic fallback.",
+          "Unified 3-tier priority web search (codex → perplexity → magpie). Use backend=auto to follow the configured priority order with automatic fallback.",
         inputSchema: {
           type: "object",
           properties: {
             query: { type: "string", description: "Search query" },
             backend: {
               type: "string",
-              enum: ["auto", "codex", "agy", "perplexity", "magpie"],
+              enum: ["auto", "codex", "perplexity", "magpie"],
               description: "Which tier to use; auto follows the configured priority order",
               default: "auto",
             },
@@ -302,18 +261,19 @@ export function createSearchServerDef(dataDir: string): McpServerDef {
       },
       {
         name: "search_status",
-        description: "Show priority order and per-tier readiness/cooldown/circuit status.",
+        description: "Show priority order and per-tier readiness status.",
         inputSchema: { type: "object", properties: {} },
       },
     ],
     handlers: {
       async web_search(args) {
-        const cfg = loadSettings(dataDir);
+        const env = getEnv();
+        const cfg = loadSettings(env.dataDir);
         const query = String(args.query || "").trim();
         if (!query) throw new Error("query is required");
         const backend = (typeof args.backend === "string" ? args.backend : "auto") as "auto" | SearchTierId;
-        if (!["auto", "codex", "agy", "perplexity", "magpie"].includes(backend)) {
-          throw new Error("backend must be auto, codex, agy, perplexity, or magpie");
+        if (!["auto", "codex", "perplexity", "magpie"].includes(backend)) {
+          throw new Error("backend must be auto, codex, perplexity, or magpie");
         }
         const count = Math.min(20, Math.max(1, Math.floor(Number(args.count) || 8)));
         const opts: SearchFilterOptions = {};
@@ -326,12 +286,13 @@ export function createSearchServerDef(dataDir: string): McpServerDef {
         if (typeof args.context_size === "string" && ["low", "medium", "high"].includes(args.context_size)) {
           opts.context_size = args.context_size as "low" | "medium" | "high";
         }
-        const { outcome, trace } = await unifiedWebSearch(query, backend, count, cfg, dataDir, opts);
+        const { outcome, trace } = await unifiedWebSearch(query, backend, count, cfg, env, opts);
         return { content: text(formatSearchAnswer(outcome, trace)) };
       },
 
       async perplexity_search(args) {
-        const cfg = loadSettings(dataDir);
+        const env = getEnv();
+        const cfg = loadSettings(env.dataDir);
         const key = cfg.search.perplexity.apiKey || process.env.PERPLEXITY_API_KEY || "";
         if (!key) throw new Error("Perplexity API key not configured");
         const input = {
@@ -359,17 +320,25 @@ export function createSearchServerDef(dataDir: string): McpServerDef {
       },
 
       async web_fetch(args) {
-        const cfg = loadSettings(dataDir);
-        const env = loadRuntimeEnv();
+        const env = getEnv();
+        const cfg = loadSettings(env.dataDir);
         const url = String(args.url || "").trim();
-        if (!/^https?:\/\//i.test(url)) throw new Error("url must be http(s)");
+        let parsed: URL;
+        try {
+          parsed = new URL(url);
+        } catch {
+          throw new Error("url must be a valid http(s) URL");
+        }
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+          throw new Error("url must be http(s)");
+        }
         const remote = resolveRemoteGateway(
           cfg.search.codex.baseUrl || undefined,
           cfg.search.codex.apiKey || undefined,
           env.modelKeysFile,
           env.modelDevice,
         );
-        const fetchArgs: Record<string, unknown> = { url };
+        const fetchArgs: Record<string, unknown> = { url: parsed.toString() };
         if (typeof args.max_chars === "number") fetchArgs.max_chars = Math.floor(args.max_chars);
         if (typeof args.offset === "number") fetchArgs.offset = Math.floor(args.offset);
         const r = await callMagpieWebSearch("web_fetch", fetchArgs, cfg.search.magpie, {
@@ -381,15 +350,14 @@ export function createSearchServerDef(dataDir: string): McpServerDef {
       },
 
       async search_status() {
-        const cfg = loadSettings(dataDir);
-        const env = loadRuntimeEnv();
+        const env = getEnv();
+        const cfg = loadSettings(env.dataDir);
         const remote = resolveRemoteGateway(
           cfg.search.codex.baseUrl || undefined,
           cfg.search.codex.apiKey || undefined,
           env.modelKeysFile,
           env.modelDevice,
         );
-        const agy = getAgyStatus(dataDir);
         const status = {
           order: cfg.search.order,
           tiers: {
@@ -397,19 +365,6 @@ export function createSearchServerDef(dataDir: string): McpServerDef {
               enabled: cfg.search.codex.enabled,
               configured: Boolean((cfg.search.codex.baseUrl || remote.base) && (cfg.search.codex.apiKey || remote.key)),
               model: cfg.search.codex.model,
-            },
-            agy: {
-              enabled: cfg.search.agy.enabled,
-              binaryInstalled: agy.binaryInstalled,
-              loggedIn: agy.loggedIn,
-              email: agy.email,
-              circuitOpen: agy.circuit.circuitOpen,
-              circuitReason: agy.circuit.circuitReason || undefined,
-              cooldownUntil: agy.circuit.cooldownUntil > Date.now()
-                ? new Date(agy.circuit.cooldownUntil).toISOString()
-                : undefined,
-              callsThisHour: agy.circuit.callsThisHour.filter((ts) => Date.now() - ts < 3600_000).length,
-              maxPerHour: cfg.search.agy.maxPerHour,
             },
             perplexity: {
               enabled: cfg.search.perplexity.enabled,

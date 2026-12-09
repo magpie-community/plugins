@@ -30,7 +30,7 @@ export async function callMcpTool(
     const sid = res.headers.get("mcp-session-id") || session;
     const text = await res.text();
     if (!res.ok) {
-      throw new Error(`MCP HTTP ${res.status}: ${scrubSecrets(text.slice(0, 200))}`);
+      throw new Error(`MCP HTTP ${res.status}: ${scrubSecrets(text.slice(0, 200), opts.token ? [opts.token] : [])}`);
     }
     const ct = res.headers.get("content-type") || "";
     let msg: any = null;
@@ -77,7 +77,7 @@ export async function callMcpTool(
     init.sid,
   );
   if (call.msg?.error) {
-    throw new Error(scrubSecrets(call.msg.error.message || "MCP tools/call error"));
+    throw new Error(scrubSecrets(call.msg.error.message || "MCP tools/call error", opts.token ? [opts.token] : []));
   }
   if (!call.msg?.result) {
     throw new Error("MCP tools/call returned no result");
@@ -134,9 +134,9 @@ export async function callMagpieWebSearch(
       if (!result.isError && text) {
         return { backend: "magpie", text, elapsedMs: Date.now() - started, via: "remote" };
       }
-      errors.push(`remote: ${scrubSecrets(text.slice(0, 150)) || "empty result"}`);
+      errors.push(`remote: ${scrubSecrets(text.slice(0, 150), [endpoints.remoteKey]) || "empty result"}`);
     } catch (err) {
-      errors.push(`remote: ${scrubSecrets(err instanceof Error ? err.message : String(err)).slice(0, 150)}`);
+      errors.push(`remote: ${scrubSecrets(err instanceof Error ? err.message : String(err), [endpoints.remoteKey]).slice(0, 150)}`);
     }
   }
 

@@ -11,6 +11,8 @@ const plugin = {
     const rawPort = options?.port;
     const n = rawPort === undefined || rawPort === null || rawPort === "" ? NaN : Number(rawPort);
     const port = Number.isInteger(n) && n >= 0 && n < 65536 ? n : undefined;
+    const stringOption = (name) =>
+      typeof options?.[name] === "string" && options[name].trim() ? options[name].trim() : undefined;
     const configDir =
       typeof input?.directory === "string" && input.directory.trim()
         ? input.directory.trim()
@@ -25,6 +27,7 @@ const plugin = {
           m.startToolsServer({
             port,
             configDir,
+            magpieLocalUrl: stringOption("magpieLocalUrl"),
           }),
         )
         .then((service) => {

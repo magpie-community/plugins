@@ -13,25 +13,9 @@ import {
   scrubSecrets,
   type RuntimeEnv,
 } from "./config.ts";
-import { serveFile } from "./media-store.ts";
-import { activityLog, McpHttpHandler } from "./mcp-http.ts";
+import { ActivityLog, McpHttpHandler } from "./mcp-http.ts";
 import { createSearchServerDef, unifiedWebSearch } from "./search/index.ts";
-import {
-  cancelAgyLogin,
-  finishAgyLogin,
-  getAgyStatus,
-  installAgyBinary,
-  logoutAgy,
-  resetAgyCircuit,
-  startAgyLogin,
-} from "./search/tier2-agy.ts";
 import { callMagpieWebSearch } from "./search/tier4-magpie.ts";
-import { createImageServerDef } from "./image/index.ts";
-import {
-  createGeminiApiServerDef,
-  getGeminiApiStatus,
-  installGeminiApiBinary,
-} from "./gemini-api/index.ts";
 import { SkillCatalog } from "./skills/catalog.ts";
 import { createSkillsServerDef } from "./skills/index.ts";
 
@@ -156,102 +140,104 @@ export function createToolsApp(opts?: {
   boundPort?: number;
   configDir?: string;
   port?: number;
+  magpieLocalUrl?: string;
 }): ToolsServiceContext {
   const pageToken = opts?.pageToken || crypto.randomBytes(32).toString("hex");
-  const getEnv = () => loadRuntimeEnv({ port: opts?.port, configDir: opts?.configDir });
-  const initialEnv = getEnv();
-
-  const searchHandler = new McpHttpHandler(createSearchServerDef(initialEnv.dataDir));
-  const imageHandler = new McpHttpHandler(createImageServerDef(initialEnv.dataDir));
-  const geminiApiHandler = new McpHttpHandler(createGeminiApiServerDef(initialEnv.dataDir));
-  const skillsCatalog = new SkillCatalog(() => getEnv().skillsDir);
-  const skillsHandler = new McpHttpHandler(createSkillsServerDef(skillsCatalog));
 
   const ctx: ToolsServiceContext = {
     pageToken,
     boundPort: opts?.boundPort,
-    getEnv,
-    handleRequest: async (req: Request, isTrustedLocal: boolean): Promise<Response> => {
-      const url = new URL(req.url);
-      const p = url.pathname;
-      const curEnv = getEnv();
+    getEnv: () =>
+      loadRuntimeEnv({
+        port: ctx.boundPort ?? opts?.port,
+        configDir: opts?.configDir,
+        magpieLocalUrl: opts?.magpieLocalUrl,
+      }),
+    handleRequest: async () => new Response("Not Ready", { status: 503 }),
+  };
 
-      // Enforce loopback Host on every route to prevent DNS rebinding.
-      const hostHeader = req.headers.get("host") || url.host;
-      if (!isAllowedLoopbackHost(hostHeader, ctx.boundPort)) {
-        return jsonResponse({ error: "Forbidden host" }, 403);
+  const getEnv = () => ctx.getEnv();
+  const activity = new ActivityLog(getEnv);
+  const searchHandler = new McpHttpHandler(createSearchServerDef(getEnv), activity, getEnv);
+  const skillsCatalog = new SkillCatalog(() => getEnv().skillsDir);
+  const skillsHandler = new McpHttpHandler(createSkillsServerDef(skillsCatalog), activity, getEnv);
+
+  ctx.handleRequest = async (req: Request, isTrustedLocal: boolean): Promise<Response> => {
+    const url = new URL(req.url);
+    const p = url.pathname;
+    const curEnv = getEnv();
+
+    // Enforce loopback Host on every route to prevent DNS rebinding.
+    const hostHeader = req.headers.get("host") || url.host;
+    if (!isAllowedLoopbackHost(hostHeader, ctx.boundPort)) {
+      return jsonResponse({ error: "Forbidden host" }, 403);
+    }
+
+    if (p === "/healthz" && req.method === "GET") {
+      if (!isTrustedLocal) return jsonResponse({ error: "Forbidden" }, 403);
+      return jsonResponse({
+        ok: true,
+        time: new Date().toISOString(),
+        skills: {
+          count: skillsCatalog.list().length,
+          generation: skillsCatalog.generation?.id ?? null,
+          errors: skillsCatalog.errors.length,
+        },
+      });
+    }
+
+    // MCP endpoints: loopback only + Bearer token.
+    if (p === "/mcp/search" || p === "/mcp/skills") {
+      if (!isTrustedLocal) return jsonResponse({ error: "Forbidden (loopback only)" }, 403);
+      if (req.method !== "POST") return jsonResponse({ error: "Method Not Allowed" }, 405);
+      const token = curEnv.mcpToken;
+      const auth = req.headers.get("authorization") || "";
+      if (!token || !auth.startsWith("Bearer ") || !timingSafeTokenEqual(auth.slice(7).trim(), token)) {
+        return jsonResponse({ error: "Unauthorized" }, 401);
       }
+      if (p === "/mcp/search") return searchHandler.handleHttp(req);
+      return skillsHandler.handleHttp(req);
+    }
 
-      if (p === "/healthz" && req.method === "GET") {
-        if (!isTrustedLocal) return jsonResponse({ error: "Forbidden" }, 403);
-        return jsonResponse({
-          ok: true,
-          time: new Date().toISOString(),
-          skills: {
-            count: skillsCatalog.list().length,
-            generation: skillsCatalog.generation?.id ?? null,
-            errors: skillsCatalog.errors.length,
+    // UI API: loopback + per-start X-Page-Token + JSON Content-Type for mutations.
+    // CORS Access-Control-Allow-Origin is granted ONLY after the token passes, so
+    // unauthenticated cross-origin web pages get 403 with no ACAO header.
+    if (p.startsWith("/api/ui/")) {
+      if (!isTrustedLocal) return jsonResponse({ error: "Forbidden (loopback only)" }, 403);
+      if (req.method === "OPTIONS") {
+        return new Response(null, {
+          status: 204,
+          headers: {
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+            "Access-Control-Allow-Headers": "Content-Type, X-Page-Token",
+            "Access-Control-Max-Age": "600",
           },
         });
       }
-
-      // MCP endpoints: loopback only + Bearer token.
-      if (p === "/mcp/search" || p === "/mcp/image" || p === "/mcp/gemini-api" || p === "/mcp/skills") {
-        if (!isTrustedLocal) return jsonResponse({ error: "Forbidden (loopback only)" }, 403);
-        if (req.method !== "POST") return jsonResponse({ error: "Method Not Allowed" }, 405);
-        const token = curEnv.mcpToken;
-        const auth = req.headers.get("authorization") || "";
-        if (!token || !auth.startsWith("Bearer ") || !timingSafeTokenEqual(auth.slice(7).trim(), token)) {
-          return jsonResponse({ error: "Unauthorized" }, 401);
-        }
-        if (p === "/mcp/search") return searchHandler.handleHttp(req);
-        if (p === "/mcp/image") return imageHandler.handleHttp(req);
-        if (p === "/mcp/skills") return skillsHandler.handleHttp(req);
-        return geminiApiHandler.handleHttp(req);
+      const supplied = req.headers.get("x-page-token") || "";
+      if (!timingSafeTokenEqual(supplied, pageToken)) {
+        return jsonResponse({ error: "Forbidden (invalid page token)" }, 403);
       }
-
-      // Signed media files: HMAC signature is the capability.
-      if (p.startsWith("/files/") && req.method === "GET") {
-        return serveFile(p, url.searchParams, curEnv.dataDir);
-      }
-
-      // UI API: loopback + per-start X-Page-Token + JSON Content-Type for mutations.
-      // CORS Access-Control-Allow-Origin is granted ONLY after the token passes, so
-      // unauthenticated cross-origin web pages get 403 with no ACAO header.
-      if (p.startsWith("/api/ui/")) {
-        if (!isTrustedLocal) return jsonResponse({ error: "Forbidden (loopback only)" }, 403);
-        if (req.method === "OPTIONS") {
-          return new Response(null, {
-            status: 204,
-            headers: {
-              "Access-Control-Allow-Origin": "*",
-              "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-              "Access-Control-Allow-Headers": "Content-Type, X-Page-Token",
-              "Access-Control-Max-Age": "600",
-            },
-          });
+      if (req.method === "POST" || req.method === "PUT") {
+        const ct = (req.headers.get("content-type") || "").toLowerCase();
+        if (!ct.includes("application/json")) {
+          return jsonResponse({ error: "Forbidden (Content-Type must be application/json)" }, 403);
         }
-        const supplied = req.headers.get("x-page-token") || "";
-        if (!timingSafeTokenEqual(supplied, pageToken)) {
-          return jsonResponse({ error: "Forbidden (invalid page token)" }, 403);
-        }
-        if (req.method === "POST" || req.method === "PUT") {
-          const ct = (req.headers.get("content-type") || "").toLowerCase();
-          if (!ct.includes("application/json")) {
-            return jsonResponse({ error: "Forbidden (Content-Type must be application/json)" }, 403);
-          }
-        }
-        return handleUiApi(req, url, curEnv, ctx.boundPort);
       }
+      return handleUiApi(req, url, curEnv, skillsCatalog, activity, ctx.boundPort);
+    }
 
-      // Static Control Panel UI on loopback (no ACAO; injects per-start pageToken into index.html).
-      if (req.method === "GET" && (p === "/" || p === "/index.html" || p === "/app.js" || p === "/style.css" || p === "/icon.svg" || p === "/_magpie/bridge.js")) {
-        if (!isTrustedLocal) return new Response("Forbidden", { status: 403 });
-        return serveStatic(p, curEnv.pageDir, pageToken);
-      }
+    // Static Control Panel UI on loopback (no ACAO; injects per-start pageToken into index.html).
+    if (
+      req.method === "GET" &&
+      (p === "/" || p === "/index.html" || p === "/app.js" || p === "/style.css" || p === "/icon.svg" || p === "/_magpie/bridge.js")
+    ) {
+      if (!isTrustedLocal) return new Response("Forbidden", { status: 403 });
+      return serveStatic(p, curEnv.pageDir, pageToken);
+    }
 
-      return jsonResponse({ error: "Not Found" }, 404);
-    },
+    return jsonResponse({ error: "Not Found" }, 404);
   };
 
   return ctx;
@@ -287,27 +273,42 @@ function serveStatic(pathname: string, pageDir: string, pageToken: string): Resp
   if (rel === "index.html") {
     const html = fs.readFileSync(filePath, "utf8").replace("__MAGPIE_PAGE_TOKEN__", pageToken);
     headers["Content-Security-Policy"] =
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: http: https:; connect-src 'self'; media-src 'self' http: https:";
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'";
     return new Response(html, { status: 200, headers });
   }
   return new Response(fs.readFileSync(filePath), { status: 200, headers });
 }
 
-async function buildUiState(dd: string, curEnv: RuntimeEnv, boundPort?: number) {
-  const cfg = loadSettings(dd);
+function buildUiState(
+  curEnv: RuntimeEnv,
+  skillsCatalog: SkillCatalog,
+  activity: ActivityLog,
+  boundPort?: number,
+) {
+  const cfg = loadSettings(curEnv.dataDir);
   const modelKeys = readModelKeys(curEnv.modelKeysFile);
+  const skillsList = skillsCatalog.listWithMeta();
   return {
     port: boundPort ?? curEnv.port,
-    config: sanitizeConfigForUi(cfg, modelKeys),
+    publicUrl: curEnv.publicUrl,
+    config: sanitizeConfigForUi(cfg, modelKeys, curEnv.modelDevice),
     mcps: {
       search: { tools: 4 },
-      image: { tools: 3 },
-      geminiApi: { tools: 12 },
       skills: { tools: 3 },
     },
-    agy: getAgyStatus(dd),
-    geminiApi: getGeminiApiStatus(dd),
-    activity: activityLog.recent(50),
+    skills: {
+      dir: curEnv.skillsDir,
+      count: skillsList.length,
+      generation: skillsCatalog.generation?.id ?? null,
+      errors: skillsCatalog.errors.length,
+      items: skillsList.map((m) => ({
+        server: m.server,
+        name: m.skill,
+        description: typeof m.entry.frontmatter.description === "string" ? m.entry.frontmatter.description : "",
+        files: Math.max(0, m.entry.resources.length - 1),
+      })),
+    },
+    activity: activity.recent(50),
   };
 }
 
@@ -321,13 +322,20 @@ async function readJsonBody(req: Request): Promise<any> {
   }
 }
 
-async function handleUiApi(req: Request, url: URL, curEnv: RuntimeEnv, boundPort?: number): Promise<Response> {
+async function handleUiApi(
+  req: Request,
+  url: URL,
+  curEnv: RuntimeEnv,
+  skillsCatalog: SkillCatalog,
+  activity: ActivityLog,
+  boundPort?: number,
+): Promise<Response> {
   const p = url.pathname;
   const dd = curEnv.dataDir;
   const ui = { "Access-Control-Allow-Origin": "*" };
 
   if (p === "/api/ui/state" && req.method === "GET") {
-    return jsonResponse(await buildUiState(dd, curEnv, boundPort), 200, ui);
+    return jsonResponse(buildUiState(curEnv, skillsCatalog, activity, boundPort), 200, ui);
   }
 
   if (p === "/api/ui/config" && (req.method === "POST" || req.method === "PUT")) {
@@ -335,61 +343,9 @@ async function handleUiApi(req: Request, url: URL, curEnv: RuntimeEnv, boundPort
     try {
       saveSettings(body, dd);
     } catch (err) {
-      return jsonResponse({ error: scrubSecrets(err instanceof Error ? err.message : String(err)) }, 400, ui);
+      return jsonResponse({ error: scrubSecrets(err instanceof Error ? err.message : String(err), [], curEnv) }, 400, ui);
     }
-    return jsonResponse(await buildUiState(dd, curEnv, boundPort), 200, ui);
-  }
-
-  if (p === "/api/ui/agy/install" && req.method === "POST") {
-    try {
-      const r = await installAgyBinary(dd);
-      return jsonResponse({ ok: true, ...r, agy: getAgyStatus(dd) }, 200, ui);
-    } catch (err) {
-      return jsonResponse({ error: scrubSecrets(err instanceof Error ? err.message : String(err)) }, 500, ui);
-    }
-  }
-
-  if (p === "/api/ui/agy/login/start" && req.method === "POST") {
-    try {
-      const r = await startAgyLogin(dd);
-      return jsonResponse(r, 200, ui);
-    } catch (err) {
-      return jsonResponse({ error: scrubSecrets(err instanceof Error ? err.message : String(err)) }, 500, ui);
-    }
-  }
-
-  if (p === "/api/ui/agy/login/finish" && req.method === "POST") {
-    const body = await readJsonBody(req);
-    try {
-      const status = await finishAgyLogin(String(body.code || ""), dd);
-      return jsonResponse({ ok: true, agy: status }, 200, ui);
-    } catch (err) {
-      return jsonResponse({ error: scrubSecrets(err instanceof Error ? err.message : String(err)) }, 500, ui);
-    }
-  }
-
-  if (p === "/api/ui/agy/login/cancel" && req.method === "POST") {
-    cancelAgyLogin();
-    return jsonResponse({ ok: true }, 200, ui);
-  }
-
-  if (p === "/api/ui/agy/logout" && req.method === "POST") {
-    logoutAgy(dd);
-    return jsonResponse({ ok: true, agy: getAgyStatus(dd) }, 200, ui);
-  }
-
-  if (p === "/api/ui/agy/reset-circuit" && req.method === "POST") {
-    resetAgyCircuit();
-    return jsonResponse({ ok: true, agy: getAgyStatus(dd) }, 200, ui);
-  }
-
-  if (p === "/api/ui/gemini-api/install" && req.method === "POST") {
-    try {
-      const r = await installGeminiApiBinary(dd);
-      return jsonResponse({ ok: true, ...r, geminiApi: getGeminiApiStatus(dd) }, 200, ui);
-    } catch (err) {
-      return jsonResponse({ error: scrubSecrets(err instanceof Error ? err.message : String(err)) }, 500, ui);
-    }
+    return jsonResponse(buildUiState(curEnv, skillsCatalog, activity, boundPort), 200, ui);
   }
 
   if (p === "/api/ui/test/search" && req.method === "POST") {
@@ -397,9 +353,12 @@ async function handleUiApi(req: Request, url: URL, curEnv: RuntimeEnv, boundPort
     const query = String(body.query || "").trim();
     if (!query) return jsonResponse({ error: "query is required" }, 400, ui);
     const backend = typeof body.backend === "string" ? body.backend : "auto";
+    if (!["auto", "codex", "perplexity", "magpie"].includes(backend)) {
+      return jsonResponse({ error: "backend must be auto, codex, perplexity, or magpie" }, 400, ui);
+    }
     try {
       const cfg = loadSettings(dd);
-      const { outcome, trace } = await unifiedWebSearch(query, backend as any, 6, cfg, dd);
+      const { outcome, trace } = await unifiedWebSearch(query, backend as any, 6, cfg, curEnv);
       return jsonResponse({
         ok: true,
         tier: outcome.tier,
@@ -409,85 +368,65 @@ async function handleUiApi(req: Request, url: URL, curEnv: RuntimeEnv, boundPort
         trace,
       }, 200, ui);
     } catch (err) {
-      return jsonResponse({ error: scrubSecrets(err instanceof Error ? err.message : String(err)) }, 200, ui);
+      return jsonResponse({ error: scrubSecrets(err instanceof Error ? err.message : String(err), [], curEnv) }, 200, ui);
     }
   }
 
   if (p === "/api/ui/test/fetch" && req.method === "POST") {
     const body = await readJsonBody(req);
     const fetchUrl = String(body.url || "").trim();
-    if (!/^https?:\/\//i.test(fetchUrl)) return jsonResponse({ error: "valid url required" }, 400, ui);
+    let parsed: URL;
+    try {
+      parsed = new URL(fetchUrl);
+    } catch {
+      return jsonResponse({ error: "valid http(s) url required" }, 400, ui);
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return jsonResponse({ error: "valid http(s) url required" }, 400, ui);
+    }
     try {
       const cfg = loadSettings(dd);
-      const remote = resolveRemoteGateway(undefined, undefined, curEnv.modelKeysFile, curEnv.modelDevice);
-      const r = await callMagpieWebSearch("web_fetch", { url: fetchUrl, max_chars: 4000 }, cfg.search.magpie, {
+      const remote = resolveRemoteGateway(
+        cfg.search.codex.baseUrl || undefined,
+        cfg.search.codex.apiKey || undefined,
+        curEnv.modelKeysFile,
+        curEnv.modelDevice,
+      );
+      const r = await callMagpieWebSearch("web_fetch", { url: parsed.toString(), max_chars: 4000 }, cfg.search.magpie, {
         localUrl: curEnv.magpieLocalUrl,
         remoteBase: remote.base,
         remoteKey: remote.key,
       });
       return jsonResponse({ ok: true, via: r.via, elapsedMs: r.elapsedMs, text: r.text.slice(0, 3000) }, 200, ui);
     } catch (err) {
-      return jsonResponse({ error: scrubSecrets(err instanceof Error ? err.message : String(err)) }, 200, ui);
-    }
-  }
-
-  if (p === "/api/ui/test/image" && req.method === "POST") {
-    const body = await readJsonBody(req);
-    const prompt = String(body.prompt || "").trim();
-    if (!prompt) return jsonResponse({ error: "prompt is required" }, 400, ui);
-    try {
-      const started = Date.now();
-      const def = createImageServerDef(dd);
-      const result = await def.handlers.generate_image({
-        prompt,
-        ...(typeof body.model === "string" && body.model ? { model: body.model } : {}),
-        ...(typeof body.size === "string" && body.size ? { size: body.size } : {}),
-      });
-      const textBlock = result.content.find((c) => c.type === "text");
-      const meta = textBlock && textBlock.type === "text" ? JSON.parse(textBlock.text) : {};
-      return jsonResponse({ ok: true, elapsedMs: Date.now() - started, ...meta }, 200, ui);
-    } catch (err) {
-      return jsonResponse({ error: scrubSecrets(err instanceof Error ? err.message : String(err)) }, 200, ui);
-    }
-  }
-
-  if (p === "/api/ui/test/gemini-api" && req.method === "POST") {
-    try {
-      const def = createGeminiApiServerDef(dd);
-      const started = Date.now();
-      const result = await def.handlers.models({ action: "list" });
-      const textBlock = result.content.find((c) => c.type === "text");
-      const out = textBlock && textBlock.type === "text" ? textBlock.text : "";
-      const modelCount = (out.match(/gemini/gi) || []).length;
-      return jsonResponse({
-        ok: true,
-        elapsedMs: Date.now() - started,
-        modelCount,
-        preview: out.slice(0, 1500),
-      }, 200, ui);
-    } catch (err) {
-      return jsonResponse({ error: scrubSecrets(err instanceof Error ? err.message : String(err)) }, 200, ui);
+      return jsonResponse({ error: scrubSecrets(err instanceof Error ? err.message : String(err), [], curEnv) }, 200, ui);
     }
   }
 
   return jsonResponse({ error: "Not Found" }, 404, ui);
 }
 
-// Default module-level app instance for unit tests and direct CLI invocation.
-const defaultApp = createToolsApp();
-export const PAGE_TOKEN = defaultApp.pageToken;
-export const handleRequest = defaultApp.handleRequest;
-
 export async function startToolsServer(opts?: {
   port?: number;
   configDir?: string;
+  magpieLocalUrl?: string;
 }): Promise<{ port: number; pageToken: string; close: () => Promise<void> }> {
   const requestedPort = opts?.port ?? DEFAULT_PORT;
-  const app = createToolsApp({ port: requestedPort, configDir: opts?.configDir });
+  const app = createToolsApp({
+    port: requestedPort,
+    configDir: opts?.configDir,
+    magpieLocalUrl: opts?.magpieLocalUrl,
+  });
   const env = app.getEnv();
   fs.mkdirSync(env.dataDir, { recursive: true, mode: 0o700 });
+  try {
+    fs.chmodSync(env.dataDir, 0o700);
+  } catch {}
   if (!env.mcpToken) {
-    ensureMcpToken(process.env.TOOLS_MCP_TOKEN_FILE || path.join(env.dataDir, "tools-mcp-token"));
+    const tokenFile = opts?.configDir
+      ? path.join(env.dataDir, "tools-mcp-token")
+      : (process.env.TOOLS_MCP_TOKEN_FILE || path.join(env.dataDir, "tools-mcp-token"));
+    ensureMcpToken(tokenFile);
   }
   const server = Bun.serve({
     hostname: "127.0.0.1",

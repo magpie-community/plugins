@@ -108,7 +108,7 @@ h2 {
   gap: 8px;
 }
 
-.btn, select {
+.btn {
   height: 28px;
   padding: 0 10px;
   border-radius: 6px;
@@ -119,8 +119,40 @@ h2 {
   cursor: pointer;
 }
 
-.btn:hover, select:hover {
+.btn:hover {
   border-color: var(--accent);
+}
+
+.seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  height: 28px;
+  align-items: center;
+}
+
+.seg-btn {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 4px;
+  font: 500 11.5px var(--font);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.seg-btn:hover {
+  color: var(--fg);
+}
+
+.seg-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .banner {
@@ -444,7 +476,7 @@ tr:last-child td {
   letter-spacing: 0.04em;
 }
 
-.field input, .field select {
+.field input {
   height: 27px;
   padding: 0 8px;
   border-radius: 6px;

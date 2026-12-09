@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { loadRuntimeEnv } from "../src/config.ts";
-import { handleRequest } from "../src/index.ts";
+import { createToolsApp } from "../src/index.ts";
 import { JsonRpcError, McpHttpHandler, type McpServerDef } from "../src/mcp-http.ts";
 import {
   isBinaryBuffer,
@@ -687,18 +687,20 @@ describe("skills endpoint wiring", () => {
   }
 
   test("/mcp/skills enforces bearer token and loopback", async () => {
-    expect((await handleRequest(post(), true)).status).toBe(401);
-    expect((await handleRequest(post("wrong-token"), true)).status).toBe(401);
-    expect((await handleRequest(post("test-mcp-token-0123456789abcdef"), false)).status).toBe(403);
-    expect((await handleRequest(post("test-mcp-token-0123456789abcdef"), true)).status).toBe(200);
+    const app = createToolsApp();
+    expect((await app.handleRequest(post(), true)).status).toBe(401);
+    expect((await app.handleRequest(post("wrong-token"), true)).status).toBe(401);
+    expect((await app.handleRequest(post("test-mcp-token-0123456789abcdef"), false)).status).toBe(403);
+    expect((await app.handleRequest(post("test-mcp-token-0123456789abcdef"), true)).status).toBe(200);
   });
 
   test("/healthz reports current skills count, generation and errors from SKILLS_DIR", async () => {
+    const app = createToolsApp();
     writeSkill("search", "healthy");
     writeSkill("search", "wrong", {}, "---\nname: other\ndescription: invalid\n---\n");
     fs.writeFileSync(path.join(rootDir, ".generation"), JSON.stringify({ id: "health-gen" }));
     expect(loadRuntimeEnv().skillsDir).toBe(rootDir);
-    const res = await handleRequest(new Request("http://127.0.0.1:3432/healthz"), true);
+    const res = await app.handleRequest(new Request("http://127.0.0.1:3432/healthz"), true);
     expect(res.status).toBe(200);
     const body = await res.json() as any;
     expect(body.skills).toEqual({ count: 1, generation: "health-gen", errors: 1 });

@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { scrubSecrets } from "./config.ts";
+import { scrubSecrets, type RuntimeEnv } from "./config.ts";
 
 export class JsonRpcError extends Error {
   constructor(public readonly code: number, message: string) {
@@ -53,10 +53,13 @@ const ACTIVITY_CAP = 100;
 export class ActivityLog {
   private entries: ActivityEntry[] = [];
 
+  constructor(private getEnv?: () => RuntimeEnv) {}
+
   record(entry: ActivityEntry): void {
+    const env = this.getEnv?.();
     this.entries.push({
       ...entry,
-      summary: scrubSecrets(entry.summary).slice(0, 500),
+      summary: scrubSecrets(entry.summary, [], env).slice(0, 500),
     });
     if (this.entries.length > ACTIVITY_CAP) {
       this.entries.splice(0, this.entries.length - ACTIVITY_CAP);
@@ -105,6 +108,7 @@ export class McpHttpHandler {
   constructor(
     private def: McpServerDef,
     private activity: ActivityLog = activityLog,
+    private getEnv?: () => RuntimeEnv,
   ) {}
 
   private async handleMessage(msg: any): Promise<any | null> {
@@ -164,7 +168,7 @@ export class McpHttpHandler {
       try {
         result = await handler(args);
       } catch (err) {
-        const message = scrubSecrets(err instanceof Error ? err.message : String(err));
+        const message = scrubSecrets(err instanceof Error ? err.message : String(err), [], this.getEnv?.());
         result = { content: [{ type: "text", text: `Error: ${message}` }], isError: true };
       }
       const durationMs = Date.now() - started;
@@ -193,9 +197,9 @@ export class McpHttpHandler {
         return jsonRpcResult(id, result);
       } catch (err) {
         if (err instanceof JsonRpcError) {
-          return jsonRpcError(id, err.code, scrubSecrets(err.message));
+          return jsonRpcError(id, err.code, scrubSecrets(err.message, [], this.getEnv?.()));
         }
-        return jsonRpcError(id, -32603, scrubSecrets(err instanceof Error ? err.message : String(err)));
+        return jsonRpcError(id, -32603, scrubSecrets(err instanceof Error ? err.message : String(err), [], this.getEnv?.()));
       }
     }
 
