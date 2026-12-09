@@ -48,10 +48,9 @@ on a slow seat is moved by an affinity setting, not by this plugin.
 The package adds a page to magpie's sidebar, under Plugins: **Latency-Aware Pace**. It edits the same
 options through magpie's page bridge. The page asks two things: how strict to be (three presets that
 fill two numbers) and what counts as slow (a multiple of the fastest, and an absolute number of
-seconds). One folded section holds the sample memory and the starting values, which may be left empty.
-It reads the cutoff back as a sentence and follows the host language. The JSON editor in the plugin row
-still works and edits the same object; `debug` lives there, as a troubleshooting option, not on the
-page.
+seconds). One folded section holds how long a sample is kept. The starting values (`seeds`) and `debug` stay
+JSON options for troubleshooting, not switches on the page. The page reads the cutoff back as a
+sentence and follows the host language; the JSON editor in the plugin row edits the same object.
 
 ## Options
 
@@ -76,11 +75,14 @@ Set them under **Plugins › Installed › Options**, or with
 `magpie plugin options latency-aware '<json>'`. The whole object is replaced, so keep the keys you
 want to keep.
 
-## `seeds`
+## `seeds`, for the first requests after a restart
 
 The samples live in this module's memory; a restart or a reload wipes them. The plugin's options are
 the one thing that survives a restart, so `seeds` (a provider to ms map, or `["provider=ms"]`) is the
-median a provider falls back to before its first fresh sample. The plugin logs a line to copy:
+median a provider falls back to before its first fresh sample. It is not a value you enter when
+setting the plugin up: it is last run's measured medians, copied by hand, to cover the few requests
+after a restart. Left empty, the pool's order decides until a seat has been measured. The plugin logs
+a line to copy:
 
 ```sh
 magpie plugin options latency-aware '{"seeds":{"trae-cn":3200,"loomy":7700}}'
@@ -144,7 +146,7 @@ magpie 的会话粘滞会把一段会话留在回答过它的账号或 key 上�
 
 ### 面板
 
-包在 magpie 侧栏的 Plugins 下加了一页：延迟感知额度路由。它和插件行里的 JSON 编辑器改的是同一份选项。页面只问两件事：要多严格（三个档位，负责填两个数字），什么算慢（最快那个的几倍，以及一个绝对的秒数）。折叠的「更多」里放记住多久和初始值，初始值可以留空。界面跟随 magpie 的语言；日志开关留在 JSON 的 `debug` 里，属于排查工具，不放在设置页。
+包在 magpie 侧栏的 Plugins 下加了一页：延迟感知额度路由。它和插件行里的 JSON 编辑器改的是同一份选项。页面只问两件事：要多严格（三个档位，负责填两个数字），什么算慢（最快那个的几倍，以及一个绝对的秒数）。折叠的「更多」里只放记住多久。初始值（`seeds`）和日志开关（`debug`）留在 JSON 里，属于排查工具，不放在设置页。界面跟随 magpie 的语言。
 
 ### 选项
 
@@ -166,9 +168,9 @@ magpie 的会话粘滞会把一段会话留在回答过它的账号或 key 上�
 
 在 Plugins › Installed › Options 里设，或 `magpie plugin options latency-aware '<json>'`。这个命令是整体替换，要留的键得一起写上。
 
-### 初始值（seeds）
+### 重启后的参考值（seeds）
 
-记录只在内存里，重启或重载本文件就没了。插件自己的选项是唯一留得下来的东西，所以 `seeds`（供应商到毫秒的对照，或 `["provider=毫秒"]`）是还没测到时的参考值。插件会在日志里打一行可直接复制的：
+记录只在内存里，重启或重载本文件就没了。插件自己的选项是唯一留得下来的东西，所以 `seeds`（供应商到毫秒的对照，或 `["provider=毫秒"]`）是**上一轮实测的中位数**：不是第一次配置要填的值，而是把上次的结果抄一份存着，magpie 重启后、新样本回来前的头几跳先用它。不填也行，就按组里列出的顺序走。插件会在日志里打一行可直接复制的：
 
 ```sh
 magpie plugin options latency-aware '{"seeds":{"trae-cn":3200,"loomy":7700}}'

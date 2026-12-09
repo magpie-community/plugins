@@ -28,25 +28,24 @@
             <button type="button" class="seg-item" data-preset="balanced" aria-pressed="false">Balanced<span>2× · 15 s</span></button>
             <button type="button" class="seg-item" data-preset="strict" aria-pressed="false">Strict<span>1.5× · 8 s</span></button>
           </div>
-          <p class="note">This only fills the numbers below. Press Save to apply them.</p>
+          <p class="note">This only fills the two numbers below. Press Save to apply them.</p>
         </div>
       </div>
 
       <div class="row">
         <div class="row-label">
           <h2>What counts as slow</h2>
-          <p>Either line does it: a relative one (this many times the fastest) and an absolute one. Past either, a provider is tried last.</p>
+          <p>Either line does it.</p>
         </div>
         <div class="row-body">
-          <div class="fields">
-            <label class="field">
-              <span>Times the fastest</span>
-              <input id="factor" type="number" min="1" step="0.1" inputmode="decimal">
-            </label>
-            <label class="field">
-              <span>Always slow above (s)</span>
-              <input id="slowMs" type="number" min="0" step="0.1" inputmode="decimal">
-            </label>
+          <div class="line">
+            <span>Slow at</span>
+            <input id="factor" type="number" min="1" step="0.1" inputmode="decimal" aria-label="times the fastest">
+            <span>× the fastest</span>
+            <span class="or">or</span>
+            <span>above</span>
+            <input id="slowMs" type="number" min="0" step="0.1" inputmode="decimal" aria-label="seconds">
+            <span>s</span>
           </div>
           <p class="note" id="example"></p>
         </div>
@@ -55,17 +54,10 @@
       <details class="row advanced">
         <summary>More (usually left alone)</summary>
         <div class="row-body">
-          <div class="fields">
-            <label class="field">
-              <span>Remember answers for (minutes)</span>
-              <input id="ttlMin" type="number" min="1" step="1" inputmode="numeric">
-            </label>
-          </div>
-          <label class="field wide">
-            <span>Starting values (may be left empty)</span>
-            <textarea id="seeds" rows="3" spellcheck="false" placeholder="trae-cn=3.2s&#10;loomy=7.7s"></textarea>
+          <label class="field">
+            <span>Remember answers for (minutes)</span>
+            <input id="ttlMin" type="number" min="1" step="1" inputmode="numeric">
           </label>
-          <p class="note">Only used in the first jumps after magpie starts, before it has measured anything. Left empty, it simply follows the order the group lists.</p>
         </div>
       </details>
 
