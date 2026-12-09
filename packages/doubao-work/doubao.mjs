@@ -791,10 +791,43 @@ export const QUOTA_PATH = "/alice/commerce/sale/subscription/quota/summary/"
 
 // SESSION is what the app's own page can hand over before it closes: the
 // query its /alice/ calls carried (commonQueryOwn: runtime_version, aid,
-// device_id — the values the page can't build alone) and its user agent. With
-// QUOTA/ALICE's own shapes, the cookies are the only other thing a call needs
-// (see #keep and replayOf).
-export const SESSION = js(`return { query: commonQueryOwn(), ua: navigator.userAgent };`)
+// device_id — the values the page can't build alone), its user agent, and the
+// Chromium hints its requests carry (sec-ch-ua*), so a replay is not a client
+// wearing a copied UA and nothing else. With QUOTA/ALICE's own shapes, the
+// cookies are the only other thing a call needs (see #keep and replayOf).
+export const SESSION = js(`return {
+  query: commonQueryOwn(),
+  ua: navigator.userAgent,
+  uaData: navigator.userAgentData ? {
+    brands: navigator.userAgentData.brands,
+    mobile: navigator.userAgentData.mobile,
+    platform: navigator.userAgentData.platform,
+  } : null,
+};`)
+
+// SIGN_IN is the cookie /alice/ is signed by, and the only one kept: on the
+// account this was read from, a jar of 25 (ttwid, sid_tt, the passport
+// tokens, Lark's SSO pair, …) answers the allowance and the check-in exactly
+// as sessionid alone does. Keeping more would be keeping a sign-in nobody
+// needs.
+export const SIGN_IN = ["sessionid"]
+
+// onlySignIn is what a jar or a kept cookie is reduced to: the sign-in, in
+// the order the source had it.
+export const onlySignIn = (cookie) => String(cookie ?? "")
+  .split(/;\s*/)
+  .map((p) => p.trim())
+  .filter((p) => SIGN_IN.includes(p.split("=")[0]))
+  .join("; ")
+
+// SESSION_AGE is how long a kept session is used: past it the cookies may be
+// stale (Doubao rotates them on its own) and the query's runtime_version is
+// older than the app, so a window is asked for again instead.
+export const SESSION_AGE = 7 * 24 * 60 * 60 * 1000
+
+// replayGone says Doubao refused the kept session itself (not the call), so
+// the file it came from must not be sent again.
+export const replayGone = (got) => got?.status === 401 || got?.status === 403
 
 // QUOTA asks the app's own page for the plan's allowance, the way the
 // page's 订阅 view does (its cookies sign the call). The body is the app's
@@ -834,20 +867,45 @@ export const ALICE = (path, body) => js(`
   } catch (e) { return { error: String(e && e.message || e) }; }
 `)
 
+// CLIENT_HINTS are the sec-ch-ua headers the app's own Chromium puts on its
+// /alice/ calls, built from what the page read (SESSION's uaData) so an app
+// update moves them with it instead of leaving a frozen version behind.
+const clientHints = (d) => {
+  const brands = Array.isArray(d?.brands) ? d.brands.filter((b) => b?.brand && b?.version) : []
+  if (!brands.length) return {}
+  return {
+    "sec-ch-ua": brands.map((b) => `"${b.brand}";v="${b.version}"`).join(", "),
+    "sec-ch-ua-mobile": d.mobile ? "?1" : "?0",
+    "sec-ch-ua-platform": `"${d.platform ?? ""}"`,
+  }
+}
+
 // replayOf posts to Doubao's /alice/ paths from the plugin's own process
 // instead of from the app's page, with the query and the cookies the page had
 // when it was last open (SESSION, #keep): /alice/ is signed by the account's
 // cookies and the query carries no msToken or a_bogus (commonQueryOwn strips
 // both), so a kept session still asks as this account does after the window
 // closes. That is what lets 额度 and 签到 be read with no window open — the
-// app itself always made these calls without opening anything. It answers
-// {status, body} or, when nothing answered, {error}, as ALICE.
+// app itself always made these calls without opening anything. The headers
+// are the app's own, header for header (its /alice/ POSTs carry accept,
+// agw-js-conv, the launch referer and the Chromium hints, and send no origin),
+// so Doubao sees the client it saw before and not a new one with a copy of the
+// user agent. It answers {status, body} or, when nothing answered, {error}, as
+// ALICE.
 export const replayOf = (session, fetchImpl = fetch) => async (path, body = {}) => {
-  const { query = "", cookie = "", ua = "" } = session ?? {}
+  const { query = "", cookie = "", ua = "", uaData = null } = session ?? {}
   try {
     const r = await fetchImpl("https://www.doubao.com" + path + (query ? "?" + query : ""), {
       method: "POST",
-      headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}), ...(ua ? { "user-agent": ua } : {}) },
+      headers: {
+        accept: "application/json, text/plain, */*",
+        "content-type": "application/json",
+        "agw-js-conv": "str",
+        referer: "chrome://doubao-chat/",
+        ...(cookie ? { cookie } : {}),
+        ...(ua ? { "user-agent": ua } : {}),
+        ...clientHints(uaData),
+      },
       body: JSON.stringify(body),
     })
     const t = await r.text()
@@ -1242,13 +1300,13 @@ export class Doubao {
   // settle is how long the mode button must keep naming something other
   // than the cloud, after the message is sent and while no message of the
   // task says where it runs, before the task counts as gone from 云电脑.
-  constructor({ app, openPage = Page.open, poll = 150, idle = 180000, total = 900000, fresh = 6 * 60 * 60 * 1000, queryWait = 15000, settle = 5000, fetch = globalThis.fetch } = {}) {
+  constructor({ app, openPage = Page.open, poll = 150, idle = 180000, total = 900000, fresh = 6 * 60 * 60 * 1000, sessionAge = SESSION_AGE, queryWait = 15000, settle = 5000, fetch = globalThis.fetch } = {}) {
     if (!app) {
       const c = choose()
       app = new App({ binary: c.binary, dataDir: c.dataDir, owns })
     }
     this.app = app
-    Object.assign(this, { openPage, poll, idle, total, fresh, queryWait, settle, fetch })
+    Object.assign(this, { openPage, poll, idle, total, fresh, sessionAge, queryWait, settle, fetch })
     this.missAt = 0
     this.readAt = 0
     this.cacheFile = this.app?.dataDir ? path.join(this.app.dataDir, "models.json") : ""
@@ -1374,34 +1432,49 @@ export class Doubao {
   }
 
   // #kept is the session the app's page handed over the last time it was
-  // open: the query and the cookies a read-outside-the-window asks with. A
-  // file without either is no session (an older one, or a half-written one).
+  // open: the query and the cookie a read-outside-the-window asks with. A
+  // file without either is no session (an older one, or a half-written one),
+  // and neither is one older than sessionAge: its cookies and its query are
+  // the ones the app had weeks ago. Whatever the file holds, only the
+  // sign-in cookie is used (a file kept before it was reduced still has 25).
   #kept() {
     try {
       const d = JSON.parse(fs.readFileSync(this.sessionFile, "utf8"))
-      if (d?.cookie && d?.query && typeof d.at === "number") return d
+      const cookie = onlySignIn(d?.cookie)
+      if (cookie && d?.query && typeof d.at === "number" && Date.now() - d.at <= this.sessionAge) return { ...d, cookie }
     } catch {}
     return null
+  }
+
+  // #drop forgets the kept session: Doubao refused it (401/403) or it went
+  // stale, so sending it again would only ask a second time with a session
+  // that is known not to work.
+  #drop() {
+    try { fs.unlinkSync(this.sessionFile) } catch {}
   }
 
   // #keep writes down what the open page can give, so a quota read or a
   // check-in still asks as this account after the window closes. A page that
   // has made no call of its own has no query yet (commonQueryOwn is ""), and
   // a session without one is not kept: replaying it would lift a check-in's
-  // `complete` for nothing.
+  // `complete` for nothing. Only the sign-in cookie is kept (SIGN_IN), and the
+  // file is written where only this user can read it (0o600) through a temp
+  // file and a rename, as models.json is.
   async #keep(page) {
     if (!this.sessionFile) return
     try {
       const s = await page.eval(SESSION)
       if (!s?.query) return
       const { cookies = [] } = await page.call("Network.getCookies", { urls: ["https://www.doubao.com/"] })
-      const cookie = cookies
+      const cookie = onlySignIn(cookies
         .filter((c) => String(c?.domain ?? "").endsWith("doubao.com"))
         .map((c) => `${c.name}=${c.value}`)
-        .join("; ")
+        .join("; "))
       if (!cookie) return
       fs.mkdirSync(path.dirname(this.sessionFile), { recursive: true })
-      fs.writeFileSync(this.sessionFile, JSON.stringify({ query: s.query, cookie, ua: s.ua ?? "", at: Date.now() }))
+      const tmp = this.sessionFile + ".tmp"
+      fs.writeFileSync(tmp, JSON.stringify({ query: s.query, cookie, ua: s.ua ?? "", uaData: s.uaData ?? null, at: Date.now() }), { mode: 0o600 })
+      fs.renameSync(tmp, this.sessionFile)
     } catch {}
   }
 
@@ -1418,7 +1491,8 @@ export class Doubao {
   // quota reads the plan's allowance through the app's page, from a window
   // already open only: a usage read never brings Doubao up (#1117). With the
   // window closed it asks from here with the kept session (replayOf), so the
-  // allowance of an app nobody opened is still this account's.
+  // allowance of an app nobody opened is still this account's. A session
+  // Doubao turns down is dropped, so it is not sent on every later poll.
   async quota({ signal } = {}) {
     const { page, error } = await this.#window(signal)
     if (page) {
@@ -1427,7 +1501,11 @@ export class Doubao {
       return read
     }
     const kept = this.#kept()
-    if (kept) return quotaReplay(kept, this.fetch)
+    if (kept) {
+      const got = await quotaReplay(kept, this.fetch)
+      if (replayGone(got)) this.#drop()
+      return got
+    }
     throw error
   }
 
@@ -1449,7 +1527,17 @@ export class Doubao {
       return got
     }
     const kept = this.#kept()
-    if (kept) return checkinOf(replayOf(kept, this.fetch), {})
+    if (kept) {
+      // a refusal anywhere in the check-in (the detail's or the press's) drops
+      // a session Doubao no longer takes, even when checkinOf raises on it
+      let gone = false
+      const call = async (p, b) => {
+        const got = await replayOf(kept, this.fetch)(p, b)
+        if (replayGone(got)) gone = true
+        return got
+      }
+      try { return await checkinOf(call, {}) } finally { if (gone) this.#drop() }
+    }
     throw error
   }
 

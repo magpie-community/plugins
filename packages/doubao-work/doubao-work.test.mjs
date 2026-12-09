@@ -4,7 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import vm from "node:vm"
 import { App, Page, copies, portIn, bundleOf } from "./cdp.mjs"
-import { Doubao, NEW_TASK, CLOUD, MENU, LIST, SEND, READ, STOP, ACTS, local, RUNTIME, STATE, MODELS, EFFORT, spentNotice, maySpend, backAt, idFor, tableFrom, listOf, lookup, effortFor, rateIn, APPS, binary, choose, dataDir, installedAt, hintsWin, hintsMac, owns, isChat, usageOf, QUOTA, QUOTA_PATH, replayOf, quotaReplay, quotaOf, OWN_QUERY, rateOf, LANDING, CHECKIN, REPORT, DETAIL, CHECKIN_GROUP, signinOf, checkinOf, drawPrompt, ratioOf, IMAGES_MAX } from "./doubao.mjs"
+import { Doubao, NEW_TASK, CLOUD, MENU, LIST, SEND, READ, STOP, ACTS, local, RUNTIME, STATE, MODELS, EFFORT, spentNotice, maySpend, backAt, idFor, tableFrom, listOf, lookup, effortFor, rateIn, APPS, binary, choose, dataDir, installedAt, hintsWin, hintsMac, owns, isChat, usageOf, QUOTA, QUOTA_PATH, replayOf, quotaReplay, quotaOf, OWN_QUERY, rateOf, LANDING, CHECKIN, REPORT, DETAIL, CHECKIN_GROUP, signinOf, checkinOf, drawPrompt, ratioOf, IMAGES_MAX, SESSION_AGE } from "./doubao.mjs"
 import { Streamer, sse, completion } from "./openai.mjs"
 import { flatten, parse, heldFrom } from "./prompt.mjs"
 import { _internal as I } from "./index.mjs"
@@ -1874,8 +1874,10 @@ const replayFetch = (routes, seen = []) => async (url, init) => {
   return { status, text: async () => (typeof body === "string" ? body : JSON.stringify(body)) }
 }
 
-// keep writes the replay.json a window that was open last time left behind
-const keep = (dir, session = { query: "runtime_version=3.47.4&aid=497858&device_id=7001", cookie: "sessionid=s1; ttwid=t1", ua: "Doubao/3.47.4", at: 1 }) =>
+// keep writes the replay.json a window that was open last time left behind.
+// The cookie it holds is a whole jar's worth on purpose: what is used is the
+// sign-in alone (onlySignIn), whichever file it comes from.
+const keep = (dir, session = { query: "runtime_version=3.47.4&aid=497858&device_id=7001", cookie: "sessionid=s1; ttwid=t1", ua: "Doubao/3.47.4", at: Date.now() }) =>
   fs.writeFileSync(path.join(dir, "replay.json"), JSON.stringify(session))
 
 test("窗口关着，额度用记下的会话读，不必拉起豆包", async () => {
@@ -1883,8 +1885,8 @@ test("窗口关着，额度用记下的会话读，不必拉起豆包", async ()
   const { p, dir } = checkinPlugin(null, {}, { fetch: replayFetch({ [QUOTA_PATH]: { body: SUMMARY.body } }, seen) })
   keep(dir)
   expect(await p.auth.usage(async () => ({}))).toEqual({ plan: "标准套餐", windows: [{ name: "额度", used: 0 }] })
-  // the app's own query, the profile's cookies, and the page's own UA
-  expect(seen).toMatchObject([{ path: QUOTA_PATH, method: "POST", cookie: "sessionid=s1; ttwid=t1", ua: "Doubao/3.47.4" }])
+  // the app's own query, the sign-in cookie alone, and the page's own UA
+  expect(seen).toMatchObject([{ path: QUOTA_PATH, method: "POST", cookie: "sessionid=s1", ua: "Doubao/3.47.4" }])
   expect(seen[0].query).toEqual({ runtime_version: "3.47.4", aid: "497858", device_id: "7001" })
   expect(seen[0].body).toEqual({ product_line: "membership" })
   fs.rmSync(dir, { recursive: true, force: true })
@@ -1917,20 +1919,72 @@ test("a kept session Doubao turns down says the sign-in is over, as an open wind
   const u = await p.auth.usage(async () => ({}))
   expect(u.signIn).toBe("kept")
   expect(u.error).toContain("过期")
+  // and it is not sent again on the next poll
+  expect(fs.existsSync(path.join(dir, "replay.json"))).toBe(false)
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
-test("a window that was open keeps the page's query and cookies for the next read", async () => {
+test("a kept session older than the app's own was is not used", async () => {
+  const seen = []
+  const { p, dir } = checkinPlugin(null, {}, { fetch: replayFetch({ [QUOTA_PATH]: { body: SUMMARY.body } }, seen) })
+  keep(dir, { query: "runtime_version=3.47.4&aid=497858&device_id=7001", cookie: "sessionid=s1", ua: "Doubao/3.47.4", at: Date.now() - SESSION_AGE - 1 })
+  expect((await p.auth.usage(async () => ({}))).error).toContain("没有打开")
+  expect(seen).toEqual([])
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("a check-in Doubao turns down drops the session even though it raises", async () => {
+  const { p, dir } = checkinPlugin(null, {}, { fetch: replayFetch({ [DETAIL]: { status: 403, body: null }, [LANDING]: { status: 403, body: null } }) })
+  keep(dir)
+  expect((await p.auth.checkin(async () => ({}), {})).outcome).not.toBe("done")
+  expect(fs.existsSync(path.join(dir, "replay.json"))).toBe(false)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("a replayed call carries the app's own headers, not a copied UA and nothing else", async () => {
+  const seen = []
+  const fetch = async (url, init) => {
+    seen.push(init.headers)
+    return { status: 200, text: async () => JSON.stringify({ code: 0 }) }
+  }
+  const uaData = { brands: [{ brand: "Chromium", version: "147" }, { brand: "Not.A/Brand", version: "8" }], mobile: false, platform: "Windows" }
+  await replayOf({ query: "", cookie: "sessionid=s1", ua: "Doubao/3.47.4", uaData }, fetch)(QUOTA_PATH, {})
+  expect(seen[0]).toEqual({
+    accept: "application/json, text/plain, */*",
+    "content-type": "application/json",
+    "agw-js-conv": "str",
+    referer: "chrome://doubao-chat/",
+    cookie: "sessionid=s1",
+    "user-agent": "Doubao/3.47.4",
+    "sec-ch-ua": '"Chromium";v="147", "Not.A/Brand";v="8"',
+    "sec-ch-ua-mobile": "?0",
+    "sec-ch-ua-platform": '"Windows"',
+  })
+})
+
+test("a window that was open keeps the page's query and sign-in for the next read", async () => {
   const { page, seen } = fakeDoubao({ [QUOTA_PATH]: { body: SUMMARY.body } })
   const { p, dir } = checkinPlugin(page)
   expect((await p.auth.usage(async () => ({}))).plan).toBe("标准套餐")
   const kept = JSON.parse(fs.readFileSync(path.join(dir, "replay.json"), "utf8"))
-  // the app's own query without msToken and a_bogus, the profile's doubao.com cookies only
+  // the app's own query without msToken and a_bogus, and of the profile's
+  // doubao.com cookies only the one /alice/ is signed by
   expect(kept.query).toBe("version_code=20800&runtime_version=3.47.4&aid=497858&device_id=7001")
-  expect(kept.cookie).toBe("sessionid=s1; ttwid=t1")
+  expect(kept.cookie).toBe("sessionid=s1")
   expect(kept.ua).toBe("Doubao/3.47.4")
   expect(typeof kept.at).toBe("number")
   expect(seen.map((s) => s.path)).toEqual([QUOTA_PATH])
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test("the kept session is written where only this user can read it", async () => {
+  // a sign-in, so not the default umask. Windows has no POSIX bits to set:
+  // there the file is protected by the profile's own ACL
+  const { page } = fakeDoubao({ [QUOTA_PATH]: { body: SUMMARY.body } })
+  const { p, dir } = checkinPlugin(page)
+  await p.auth.usage(async () => ({}))
+  if (process.platform !== "win32") expect(fs.statSync(path.join(dir, "replay.json")).mode & 0o777).toBe(0o600)
+  for (const tmp of fs.readdirSync(dir)) expect(tmp).toBe("replay.json")
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
@@ -1951,7 +2005,7 @@ test("窗口关着，签到用记下的会话按，且当作页面自己发出�
   keep(dir)
   expect(await p.auth.checkin(async () => ({}), {})).toEqual({ outcome: "claimed", streak: 4, credit: 200 })
   expect(seen.map((s) => s.path)).toEqual([DETAIL, CHECKIN])
-  expect(seen.every((s) => s.cookie === "sessionid=s1; ttwid=t1")).toBe(true)
+  expect(seen.every((s) => s.cookie === "sessionid=s1")).toBe(true)
   fs.rmSync(dir, { recursive: true, force: true })
 })
 

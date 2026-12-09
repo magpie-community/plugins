@@ -139,11 +139,22 @@ app's query beside the call Doubao also answers the amounts, so a window shows
 
 Neither this read nor the check-in below opens the app (#1117). With the window
 shut, both are asked from the plugin's own process instead: with the query and
-the cookies the window had when it was last open (`replay.json` beside
+the sign-in the window had when it was last open (`replay.json` beside
 `models.json`, written on every read through an open window). `/alice/` is
 signed by the account's cookies, and the query carries nothing that goes stale
 but the app's own version, so a shut app's allowance is still this account's.
 A session Doubao turns down says the sign-in is over, as an open window's would.
+
+**`replay.json` is a sign-in, not a cache.** It holds one cookie — `sessionid`,
+the one `/alice/` needs; of a 25-cookie jar on the account this was read from,
+that one alone answers the allowance and the check-in — plus the query and the
+user agent. It is written `0o600` through a temp file and a rename, it is not
+used after 7 days (a window is asked for again), and Doubao refusing it (401 or
+403) deletes it. Delete the file yourself to sign the plugin out of that
+account; the next read through an open window writes it again. The requests it
+sends carry the app's own headers (accept, `agw-js-conv`, the launch referer,
+and the Chromium client hints read from the page), so nothing about them is a
+new client's.
 
 ## Daily check-in (签到)
 
