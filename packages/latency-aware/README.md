@@ -57,19 +57,21 @@ sentence and follows the host language; the JSON editor in the plugin row edits 
 
 ## Seeing the order
 
-The page links to a read-only view of the current order, served by the plugin's own host part on
-`http://127.0.0.1:3488/`. It parses the order line out of magpie's log and reloads itself every five
-seconds; `order.json` beside it is the same data. The line itself is written every `exportMs` (15
-minutes) once a seat has been measured, and on every request with `debug`:
+The page links to a record of the last orders, served by the plugin's host part on
+`http://127.0.0.1:3488/` (`?n=20` for more, up to 50). It reads the order lines out of magpie's log,
+newest first, and says when each was taken: it is history, not a live view, so it is rendered when
+opened and refreshes nothing by itself.
+
+The line itself is written every `exportMs` (15 minutes) once a seat has been measured, and on every
+request with `debug`:
 
 ```text
 latency-aware order: officeace=0.9s > trae-cn=3.2s > workbuddy=untried > loomy=21.9s*
 ```
 
 `=` separates a seat's key from how it was weighed, so an account name with a space reads back whole;
-a trailing `*` marks a seat measured slow. The page's frame has no network and no fs, so it cannot
-show this itself: it links to the local view, which is the part of the plugin that can read the log.
-magpie's own Usage page shows measured speed per model.
+a trailing `*` marks a seat measured slow. The page's frame has no network and no fs, so it cannot show
+this itself: it links to the local record, which is the part of the plugin that can read the log.
 
 ## Options
 
@@ -168,19 +170,20 @@ magpie 的会话粘滞会把一段会话留在回答过它的账号或 key 上�
 
 包在 magpie 侧栏的 Plugins 下加了一页：延迟感知额度路由。它和插件行里的 JSON 编辑器改的是同一份选项。页面只问两件事：要不要按速度排（关掉就只按额度），什么算慢（最快那个的几倍，或一个绝对的秒数），并链接到一个只读的「当前排序」视图（由插件的宿主部分提供）。其余 —— 记住多久、初始值（`seeds`）、日志开关（`debug`）—— 都是 JSON 选项，页面不问。界面跟随 magpie 的语言。
 
-### 看当前排序
+### 看排序记录
 
-页面上的链接会打开一个只读视图：插件自己的宿主部分在 `http://127.0.0.1:3488/` 上把它渲染出来，
-从 magpie 的日志里解析出排序行，每 5 秒自己刷新；旁边的 `order.json` 是同一份数据。排序行本身每
-`exportMs`（15 分钟）写一行，打开 `debug` 则每次请求一行：
+页面上的链接会打开最近的排序记录：插件的宿主部分在 `http://127.0.0.1:3488/` 上渲染（`?n=20` 看更多，
+最多 50 条），从 magpie 的日志里按时间倒序读出，并标明每条是什么时候记的。它是历史记录，不是实时视图：
+打开时渲染一次，自己不会刷新。
+
+排序行每 `exportMs`（15 分钟）写一条，打开 `debug` 则每次请求一条：
 
 ```text
 latency-aware order: officeace=0.9s > trae-cn=3.2s > workbuddy=untried > loomy=21.9s*
 ```
 
 `=` 前面是通道的 key、后面是它被怎么算的，所以带空格的账号名也能整段读回；末尾的 `*` 表示测过偏慢。
-页面的框架既没有网络也没有文件系统，所以页面自己显示不了：它链接到这个本机视图，能读日志的是插件的
-宿主部分。magpie 自己的「用量」页按模型显示实测速度。
+页面的框架既没有网络也没有文件系统，所以它链接到这个本机记录 —— 能读日志的是插件的宿主部分。
 
 ### 选项
 

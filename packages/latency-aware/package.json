@@ -1,7 +1,7 @@
 {
   "name": "@magpie-community/middleware-latency-aware",
   "version": "0.6.0",
-  "description": "Latency-aware pace routing for magpie's gateway: the allowance that would be lost at a reset is spent on the seats measured fast, and the seats that went slow lately are kept out of the request's way",
+  "description": "Latency-aware pace routing for magpie's gateway, with a settings page and a record of the orders it made",
   "type": "module",
   "files": [
     "latency-aware.gateway.js",
