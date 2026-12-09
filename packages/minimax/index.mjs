@@ -1244,6 +1244,14 @@ async function storedNewer(getAuth, ...spent) {
   }
 }
 
+// voiceAccount names the account a speech's voice list is kept by: its
+// MiniMax user id, else a hash of its sign-in (never the token itself).
+function voiceAccount(a) {
+  if (a?.realUserID) return "user:" + a.realUserID
+  const key = a?.refresh || a?.access
+  return key ? "sign-in:" + createHash("sha256").update(key).digest("hex").slice(0, 16) : ""
+}
+
 function accountSession(site, client, accountID = site.id) {
   // save keeps a renewed sign-in, tried three times: MiniMax has spent the
   // token it replaces, so one that never reaches the store signs the account
@@ -1423,7 +1431,7 @@ function makePlugin(site) {
                   body,
                   headers: init?.headers ?? req?.headers,
                   signal: init?.signal ?? req?.signal,
-                }, { request: mediaRequest, siteId: site.id })
+                }, { request: mediaRequest, siteId: site.id, account: voiceAccount(a) })
                 if (res) return answer(res, did, requestModel(body))
                 res = await send(a)
                 if (res.status === 401) {
