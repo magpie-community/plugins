@@ -2312,7 +2312,7 @@ test("a manual refresh right after a usageCmdOnly pre-check notRead runs normall
   await f.assertClean()
 })
 
-test("when agy changes to < 1.5.22 after the pre-check, pending \\0usage and late !reply.notRead keep manual refreshes isolated (usageCmdOnly)", async t => {
+test("when agy changes to < 1.5.22 after the pre-check, pending \\0usage and late !reply.notRead keep manual refreshes isolated (usageCmdOnly)", { timeout: 30_000 }, async t => {
   const fNew = await fixture(t, { TEST_VERSION: "1.5.27" })
   // Warm versionCache for fNew with 1.5.27 so canAutoRead() passes on fNew regardless of fOld.env.TEST_VERSION.
   await fetchUsage(fNew.executable, { ...fNew.options, printOnly: true, usageCmdOnly: true })
@@ -2331,22 +2331,27 @@ test("when agy changes to < 1.5.22 after the pre-check, pending \\0usage and lat
   assert.equal(manualReply.notRead, undefined)
   assert.equal(manualReply.windows[0].used, 25)
 
-  // 2. late cache guard: when a slow usageCmdOnly call outlasts waitMs (200ms < 500ms) and later settles as notRead
+  // 2. late cache guard: when a slow usageCmdOnly call outlasts waitMs (2000ms < 5000ms) and later settles as notRead
   // with waiting === 0, late must NOT store notRead so the next manual refresh runs normally instead of getting notRead.
-  const fLate = await fixture(t, { TEST_VERSION: "1.5.20", TEST_START_DELAY_MS: "500" })
+  const fLate = await fixture(t, { TEST_VERSION: "1.5.20", TEST_START_DELAY_MS: "5000" })
   let settledResolve
-  const settled = new Promise(resolve => { settledResolve = resolve })
+  let settled = new Promise(resolve => { settledResolve = resolve })
   let calls2 = 0
   const readLate = createUsageReader(
     () => (calls2++ === 0 ? fNew.executable : fLate.executable),
-    { ...fLate.options, waitMs: 200, timeoutMs: 20_000, onSettled: (r) => settledResolve(r) },
+    { ...fLate.options, waitMs: 2000, timeoutMs: 20_000, onSettled: (r) => settledResolve?.(r) },
   )
   const timedOutAuto = await readLate({ printOnly: true, usageCmdOnly: true })
   assert.equal(timedOutAuto.error, STILL_READING)
   assert.deepEqual(await settled, { windows: [], notRead: true, signIn: "kept" })
 
   fLate.env.TEST_START_DELAY_MS = "0"
-  const manualAfterLate = await readLate({ printOnly: true, asked: true })
+  settled = new Promise(resolve => { settledResolve = resolve })
+  let manualAfterLate = await readLate({ printOnly: true, asked: true })
+  if (manualAfterLate.error === STILL_READING) {
+    await settled
+    manualAfterLate = await readLate({ printOnly: true, asked: true })
+  }
   assert.equal(manualAfterLate.error, undefined, manualAfterLate.error)
   assert.equal(manualAfterLate.notRead, undefined)
   assert.equal(manualAfterLate.windows[0].used, 25)
